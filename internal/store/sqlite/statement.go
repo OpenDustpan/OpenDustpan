@@ -110,6 +110,17 @@ func forwardConnQuery(
 	return rows, nil
 }
 
+// forwardConnPrepare forwards a prepare of a caller that is already checked, for
+// the same wrapper and with the same rule.
+func forwardConnPrepare(ctx context.Context, x driver.ConnPrepareContext, query string) (driver.Stmt, error) {
+	st, err := x.PrepareContext(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("forward the prepare: %w", err)
+	}
+
+	return st, nil
+}
+
 func forwardStmtExec(ctx context.Context, x driver.StmtExecContext, args []driver.NamedValue) (driver.Result, error) {
 	res, err := x.ExecContext(ctx, args)
 	if err != nil {

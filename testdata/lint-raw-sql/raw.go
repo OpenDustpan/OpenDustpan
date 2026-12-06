@@ -9,6 +9,7 @@ package rawsql
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -120,4 +121,23 @@ func forwardExec(string) {}
 // OnForwarder calls a forwarder with text that nobody checked.
 func OnForwarder(id string) {
 	forwardExec("DELETE FROM grants WHERE id = " + id) // finding
+}
+
+// OnDriver runs raw SQL on the interfaces of database/sql/driver.
+func OnDriver(ctx context.Context, c any, conn driver.Conn, prep driver.ConnPrepareContext, q driver.QueryerContext) error {
+	if _, err := c.(driver.ExecerContext).ExecContext(ctx, "SELECT 1", nil); err != nil { // finding
+		return err
+	}
+
+	if _, err := q.QueryContext(ctx, "SELECT 1", nil); err != nil { // finding
+		return err
+	}
+
+	if _, err := conn.Prepare("SELECT 1"); err != nil { // finding
+		return err
+	}
+
+	_, err := prep.PrepareContext(ctx, "SELECT 1") // finding
+
+	return err
 }

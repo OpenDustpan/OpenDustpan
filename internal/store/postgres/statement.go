@@ -137,11 +137,22 @@ func forwardQueryRow(ctx context.Context, x rowRunner, text string, args []any) 
 	return x.QueryRow(ctx, text, args...)
 }
 
+// prepareRunner and copyRunner are the parts of pgx.Tx that forwardPrepare and
+// forwardCopyFrom run through. They are named types, so that a call on them is
+// a call on a type that the rules of the linter can read.
+type (
+	prepareRunner interface {
+		Prepare(ctx context.Context, name, sql string) (*pgconn.StatementDescription, error)
+	}
+	copyRunner interface {
+		CopyFrom(ctx context.Context, table pgx.Identifier, columns []string, src pgx.CopyFromSource) (int64, error)
+	}
+)
+
 // forwardPrepare and forwardCopyFrom forward a prepare and a copy of a caller
 // that is already checked, for the same wrappers and with the same rule.
-func forwardPrepare(ctx context.Context, x interface {
-	Prepare(ctx context.Context, name, sql string) (*pgconn.StatementDescription, error)
-}, name, text string,
+func forwardPrepare(
+	ctx context.Context, x prepareRunner, name, text string,
 ) (*pgconn.StatementDescription, error) {
 	desc, err := x.Prepare(ctx, name, text)
 	if err != nil {
@@ -152,9 +163,7 @@ func forwardPrepare(ctx context.Context, x interface {
 }
 
 func forwardCopyFrom(
-	ctx context.Context, x interface {
-		CopyFrom(ctx context.Context, table pgx.Identifier, columns []string, src pgx.CopyFromSource) (int64, error)
-	}, table pgx.Identifier, columns []string, src pgx.CopyFromSource,
+	ctx context.Context, x copyRunner, table pgx.Identifier, columns []string, src pgx.CopyFromSource,
 ) (int64, error) {
 	n, err := x.CopyFrom(ctx, table, columns, src)
 	if err != nil {

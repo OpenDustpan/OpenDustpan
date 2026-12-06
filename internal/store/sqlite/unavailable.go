@@ -104,21 +104,11 @@ var errDriverShape = errors.New("the sqlite driver does not implement the forwar
 type guardedConn struct{ inner innerConn }
 
 func (c *guardedConn) Prepare(query string) (driver.Stmt, error) {
-	return c.PrepareContext(context.Background(), query)
+	return c.prepareNamed(context.Background(), query)
 }
 
 func (c *guardedConn) PrepareContext(ctx context.Context, query string) (driver.Stmt, error) {
-	st, err := c.inner.PrepareContext(ctx, query)
-	if err != nil {
-		return nil, translate(err)
-	}
-
-	inner, ok := st.(innerStmt)
-	if !ok {
-		return nil, errDriverShape
-	}
-
-	return &guardedStmt{inner: inner}, nil
+	return c.prepareNamed(ctx, query)
 }
 
 func (c *guardedConn) Close() error { return translate(c.inner.Close()) }
@@ -165,6 +155,20 @@ func (c *guardedConn) ResetSession(ctx context.Context) error {
 }
 
 func (c *guardedConn) IsValid() bool { return c.inner.IsValid() }
+
+func (c *guardedConn) prepareNamed(ctx context.Context, query string) (driver.Stmt, error) {
+	st, err := forwardConnPrepare(ctx, c.inner, query)
+	if err != nil {
+		return nil, translate(err)
+	}
+
+	inner, ok := st.(innerStmt)
+	if !ok {
+		return nil, errDriverShape
+	}
+
+	return &guardedStmt{inner: inner}, nil
+}
 
 type guardedTx struct{ inner driver.Tx }
 

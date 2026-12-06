@@ -17,6 +17,11 @@ These rules add to the rules in the root `AGENTS.md`. They do not replace them.
   call that does not match. `golangci-lint` refuses `Exec`, `Query` and
   `QueryRow` on `*sql.DB`, `*sql.Tx`, `*sql.Conn`, `pgx.Tx` and
   `*pgxpool.Pool` outside a test. Put a fixed query in `queries.sql` instead.
+- The linter reads a call by the named type of its receiver. It cannot read a
+  call on an anonymous interface, an anonymous struct or a type parameter: it
+  matches nothing for them. In a store package, never define such a type with
+  an SQL method (`Exec`, `Query`, `QueryRow` and the like). Use a named
+  interface, and a reviewer refuses the other forms.
 
 ## Schema
 

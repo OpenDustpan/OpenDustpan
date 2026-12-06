@@ -583,17 +583,22 @@ linters:
         - pattern: ^pgconn\.PgConn\.(Exec|ExecParams|ExecPrepared|Prepare|CopyFrom)$
           pkg: ^github\.com/jackc/pgx/v5/pgconn$
           msg: Run SQL through a statement (statementOf(text).exec, .query or .queryRow) or a sqlc query, never on the handle.
+        # The interfaces of database/sql/driver run SQL too. Only the guarded
+        # wrappers of unavailable.go forward calls of them.
+        - pattern: ^driver\.\w+\.(Exec|ExecContext|Query|QueryContext|Prepare|PrepareContext)$
+          pkg: ^database/sql/driver$
+          msg: Run SQL through a statement (statementOf(text).exec, .query or .queryRow) or a sqlc query, never on the driver interface.
         # A handle that a struct of a store embeds, or that an interface of a
         # store hides, has the type of the store as its receiver. A call on such a
         # type is refused by its method name. The pattern needs the form
         # package.Type.Method, so a variable that is called view or principal,
         # and a type that is called Query, do not match it.
-        - pattern: ^\w+\.\w+\.(Exec|ExecContext|Query|QueryContext|QueryRow|QueryRowContext|SendBatch|Queue)$
+        - pattern: ^\w+\.\w+\.(Exec|ExecContext|Query|QueryContext|QueryRow|QueryRowContext|SendBatch|Queue|Prepare|PrepareContext|CopyFrom)$
           pkg: ^opendustpan\.org/opendustpan/(internal/store/|testdata/lint-raw-sql)
           msg: Run SQL through a statement (statementOf(text).exec, .query or .queryRow) or a sqlc query; a raw query on a type of a store is raw SQL.
         # The forwarders of statement.go take the text of a caller that is
         # already checked. Only the guarded wrappers of unavailable.go call them.
-        - pattern: ^forward(Exec|Query|QueryRow|ConnExec|ConnQuery|StmtExec|StmtQuery|BatchExec|BatchQuery|BatchRow|Prepare|CopyFrom)$
+        - pattern: ^forward(Exec|Query|QueryRow|ConnExec|ConnQuery|ConnPrepare|StmtExec|StmtQuery|BatchExec|BatchQuery|BatchRow|Prepare|CopyFrom)$
           msg: A forwarder runs text that nobody checked; only the guarded wrappers of unavailable.go call it. Run SQL through a statement instead.
       analyze-types: true
 
@@ -833,11 +838,11 @@ linters:
         linters:
           - forbidigo
         text: Run SQL through a statement
-      # The guarded wrappers call the forwarders.
+      # The guarded wrappers call the forwarders and the driver interfaces.
       - path: ^internal/store/(sqlite|postgres)/unavailable\.go$
         linters:
           - forbidigo
-        text: A forwarder runs text
+        text: (A forwarder runs text|never on the driver interface)
       - path: ^internal/store/.*/statement\.go$
         linters:
           - forbidigo
