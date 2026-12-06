@@ -1,5 +1,5 @@
 ---
-version: 2
+version: 3
 ---
 
 Issue: #3257.
@@ -13,7 +13,7 @@ Open questions: none.
 The change `fresh-auth-enabled-setting` declares `freshAuthEnabled` as a database setting only. No flag, environment variable or configuration file key sets it. Two results follow:
 
 1. A server with console sign-in wiring and no console (as `opendustpan dev`) cannot turn the setting from on to off. The change needs a fresh step, and the server has no console to give one. The operator has no other path.
-2. A server with no console sign-in has no step to ask for. This is `opendustpan serve` with no OIDC or LDAP provider and no HTTPS `--public-url` (`newSignIn` in `pkg/dustpan/signin.go` returns no sign-in), and also a handler that an embedder of the public SDK builds without sign-in. There, an access token that holds the settings grant can turn the setting from on to off with no step. That is a weaker change with no step, reachable from the binary (the known gap). This change has high priority.
+2. A server with no console sign-in has no step to ask for. This is `opendustpan serve` with no OIDC or LDAP provider and no `--public-url` that the sign-in accepts (HTTPS, or HTTP on localhost or a loopback address) (`newSignIn` in `pkg/dustpan/signin.go` returns no sign-in), and also a handler that an embedder of the public SDK builds without sign-in. There, an access token that holds the settings grant can turn the setting from on to off with no step. That is a weaker change with no step, reachable from the binary (the known gap). This change has high priority.
 
 ADR 385 decision 1 says that a flag, an environment variable or the configuration file can set the setting, and that this needs no step. This change adds that static key. With the key, an operator can turn the setting off with no console, and a server with no console sign-in can then refuse the change from on to off through the API.
 
@@ -37,7 +37,7 @@ Errors the person may hit, and the one command that helps:
 - NEW static key of the setting `freshAuthEnabled`: flag `--fresh-auth-enabled`, environment variable `DUSTPAN_FRESH_AUTH_ENABLED`, file key `freshAuthEnabled`. Boolean. No value means no lock. The precedence is flag, then environment variable, then file, as for each serve setting.
 - The static value is a lock (ADR 219 decision 1): `true` locks the setting on, `false` locks it off. The settings API shows `locked: true` and the source. A `PATCH` of the key gets the locked error.
 - The change of the static value between two starts writes the audit entry of the static layer with the old and the new value, as for each static setting.
-- CHANGED: a server with no console sign-in (`opendustpan serve` with no provider and no HTTPS `--public-url`, or an SDK embedder) refuses a change of `freshAuthEnabled` from on to off with 403 `mfa.fresh-step-required`, writes the refusal to the audit log, and names the static key in the message. Other weaker changes keep the rule of `fresh-auth-enabled-setting` for a server with no console sign-in.
+- CHANGED: a server with no console sign-in (`opendustpan serve` with no provider and no `--public-url` that the sign-in accepts (HTTPS, or HTTP on localhost or a loopback address), or an SDK embedder) refuses a change of `freshAuthEnabled` from on to off with 403 `mfa.fresh-step-required`, writes the refusal to the audit log, and names the static key in the message. Other weaker changes keep the rule of `fresh-auth-enabled-setting` for a server with no console sign-in.
 - `docs/reference/configuration.md` gets one row for the key. The guide of the setting gets the recovery path.
 
 Out of scope: a federation-level or namespace-level value (RFC 132), and the reporting of ADR 219 decision 4 (the setting is not in its list of security switches, and its default is already off).

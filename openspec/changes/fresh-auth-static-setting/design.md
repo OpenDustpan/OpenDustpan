@@ -1,12 +1,12 @@
 ---
-version: 2
+version: 3
 ---
 
 ## Context
 
 `pkg/setting` already has the static layer (`Static`, `StaticValue`, sources `flag`, `env`, `file`). `applyEdit` (`pkg/setting/change.go:216`) refuses a database edit of a key that the static layer sets, with `ErrLocked` and the source. `--ip-allowlists` (`internal/cli/settings.go:267`, `cmd/opendustpan/main.go:1315`) is the model of a boolean lock.
 
-`requireFreshStep` (`internal/api/server/settings.go:569-583`) returns no error when `h.signIn` is nil. `h.signIn` is nil on `opendustpan serve` with no OIDC or LDAP provider and no HTTPS `--public-url` (`newSignIn`, `pkg/dustpan/signin.go:84`), and on an SDK embedder with no sign-in. `opendustpan dev` always has a console sign-in.
+`requireFreshStep` (`internal/api/server/settings.go:569-583`) returns no error when `h.signIn` is nil. `h.signIn` is nil on `opendustpan serve` with no OIDC or LDAP provider and no `--public-url` that the sign-in accepts (HTTPS, or HTTP on localhost or a loopback address) (`newSignIn`, `pkg/dustpan/signin.go:84`), and on an SDK embedder with no sign-in. `opendustpan dev` always has a console sign-in.
 
 ## Decisions
 

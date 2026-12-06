@@ -19,7 +19,7 @@ The server SHALL accept the flag `--fresh-auth-enabled`, the environment variabl
 A server with no console sign-in SHALL refuse a change of `freshAuthEnabled` from on to off with 403 `mfa.fresh-step-required`, SHALL write the refusal to the audit log, and SHALL name the static key in the message. The setting service SHALL refuse the same change when no fresh proof is present, also when the handler does not check.
 
 #### Scenario: On to off on serve with no console sign-in
-- **WHEN** the setting is on in the database, `opendustpan serve` runs with no OIDC or LDAP provider and no HTTPS `--public-url`, and a request with an access token that holds the settings grant turns the setting off
+- **WHEN** the setting is on in the database, `opendustpan serve` runs with no OIDC or LDAP provider and no `--public-url` that the sign-in accepts (HTTPS, or HTTP on localhost or a loopback address), and a request with an access token that holds the settings grant turns the setting off
 - **THEN** the answer is 403 `mfa.fresh-step-required`, the message names `--fresh-auth-enabled`, the setting stays on, and an audit entry records the refusal
 
 #### Scenario: Off to on with no console sign-in

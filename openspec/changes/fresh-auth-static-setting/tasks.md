@@ -6,7 +6,7 @@
 
 - [ ] 1.1 Test the static key in `internal/cli` and `cmd/opendustpan`: flag, environment variable and file key, the precedence, and a value that is not a boolean. Check: fails on main: the key is not declared.
 - [ ] 1.2 Test the lock in `internal/api/server`: `GET` shows `locked: true` and the source; a `PATCH` of the key gets the locked error. Check: fails on main.
-- [ ] 1.3 Test the handler with no console sign-in (hostile table; rows for `opendustpan serve` with no provider and no HTTPS `--public-url`, and for an SDK embedder): on to off gets 403 `mfa.fresh-step-required`, the message names the static key, the setting stays on, an audit entry records the refusal; off to on passes. A test removes the handler check and fails. Check: fails on main: `requireFreshStep` (`internal/api/server/settings.go:579`) returns nil when `h.signIn` is nil.
+- [ ] 1.3 Test the handler with no console sign-in (hostile table; rows for `opendustpan serve` with no provider and no `--public-url` that the sign-in accepts (HTTPS, or HTTP on localhost or a loopback address), and for an SDK embedder): on to off gets 403 `mfa.fresh-step-required`, the message names the static key, the setting stays on, an audit entry records the refusal; off to on passes. A test removes the handler check and fails. Check: fails on main: `requireFreshStep` (`internal/api/server/settings.go:579`) returns nil when `h.signIn` is nil.
 - [ ] 1.4 Test the service layer: the setting service refuses on to off with no fresh proof and no sign-in wiring, as if the handler did not check. A test removes the service check and fails. Check: fails on main.
 
 ## 2. Implementation
@@ -18,5 +18,5 @@
 ## 3. Docs and e2e
 
 - [ ] 3.1 Add the row of the key to `docs/reference/configuration.md`, and the recovery path ("restart with `--fresh-auth-enabled=false`") to the guide of the setting. Check: `make docs-lint` passes.
-- [ ] 3.2 Add e2e steps: start `opendustpan serve` with no provider and no HTTPS `--public-url`, turn the setting on, and get 403 on the change to off with an access token; then restart with `--fresh-auth-enabled=false`, read the setting as locked, and get the locked error on a `PATCH`. Check: `make e2e` runs the step.
+- [ ] 3.2 Add e2e steps: start `opendustpan serve` with no provider and with no `--public-url` (or a `--public-url` with HTTP on a host that is not a loopback address), turn the setting on, and get 403 on the change to off with an access token; then restart with `--fresh-auth-enabled=false`, read the setting as locked, and get the locked error on a `PATCH`. Check: `make e2e` runs the step.
 - [ ] 3.3 Run `make check`. Check: zero findings, output in the pull request body.
