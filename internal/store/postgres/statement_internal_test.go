@@ -100,7 +100,7 @@ func (c *countingRunner) Query(context.Context, string, ...any) (pgx.Rows, error
 func (c *countingRunner) QueryRow(context.Context, string, ...any) pgx.Row {
 	c.calls++
 
-	return nil
+	return errRow{err: errReached}
 }
 
 // TestStatementDoesNotReachTheServerOnAMismatch calls exec, query and queryRow
