@@ -24,9 +24,9 @@ Errors the person may hit, and the one command that helps:
 | The sweep hits its cap of rounds or time, for example because a step forks without a stop. | The launcher writes the record `the process sweep stopped at its cap of 64 rounds` or `the process sweep stopped at its cap of 5 seconds after <n> rounds`, fails the phase as above, and starts no next step. | `curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}"` |
 | On Linux, the launcher is not PID 1 and cannot set the child subreaper flag. | The launcher refuses the first step with the message `the launcher could not set the child subreaper flag: <error>`, writes a failure record, fails the phase and starts no step. | `curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}"` |
 | A launcher built for macOS. | The launcher log says `cleanup mode process-group: a process that leaves the process group of the step can stay`. The mode `run` then stops with exit code 67 before the first step. | `make build-launcher` (a Linux build) |
-| A step runs as a separate step user, and the launcher cannot start the sweep helper as that user. | The launcher fails the phase with the message `step <name>: the sweep helper did not end the processes of the step user: <error>`, and starts no next step. | `curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}"` |
+| After `launcher-step-user`: a step runs as a separate step user, and the launcher cannot start the sweep helper as that user. | The launcher fails the phase with the message `step <name>: the sweep helper did not end the processes of the step user: <error>`, and starts no next step. | `curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}"` |
 | The scan of `/proc` cannot see every process of the step, for example under a `hidepid` mount. | The launcher writes `the process sweep cannot see every process of the step: <check>.` with the reason `proc`, fails the phase, and starts no next step. | `grep proc /proc/self/mountinfo` (in the container of the launcher) |
-| The sweep helper does not end within the bound, for example because a process of the step user stopped it. | The launcher stops the wait, fails the phase with the reason `helper`, and starts no next step. In mode `pid1` it then exits, so the kernel ends the namespace. | `curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}"` |
+| After `launcher-step-user`: the sweep helper does not end within the bound, for example because a process of the step user stopped it. | The launcher stops the wait, fails the phase with the reason `helper`, and starts no next step. In mode `pid1` it then exits, so the kernel ends the namespace. | `curl -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}"` |
 | A launcher sends a step end with no cleanup mode, with an unknown one, or with an unknown sweep failure. | The server answers 400 with code `invalid` and writes the audit entry `runner.step.end-refused`. | `make build-launcher` (a launcher of the same release as the server) |
 | An operator looks for the reason of a failed sweep. | The audit entry `runner.step.sweep-failed` holds the reason, the job and the step. | `curl -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" "$SERVER/api/audit/entries?organization=acme&pageSize=50"` |
 
@@ -38,18 +38,26 @@ Evidence for the claims above:
 - The `kill(-1)` of the launcher misses a step that runs as a separate step user. kill(2): "the real or effective user ID of the sending process must equal the real or saved set-user-ID of the target process". The launcher has no `CAP_KILL`.
 - The server writes no audit entry for an accepted step end. Proof: in `internal/api/runnerapi/session.go`, `func stepEnd` writes an audit entry only on a refusal (`recordEndRefusal`, `recordUnphasedEndRefusal`).
 - The launcher does not read its own process ID. Proof: `rg -n 'Getpid\(\)' pkg/launcher cmd/dustpan-launcher` gives no output.
+- No step runs as a separate step user on main. The type `launcher.StepUser` exists, but no production code uses it. Proof: `git grep -n 'StepUser' origin/main -- '*.go'` (main at `03ca83c2b`) gives only `pkg/launcher/credentials.go` (comments at :45 and :197, the type at :219, `Owner` at :237, `Isolated` at :248), a comment at `pkg/launcher/launcher.go:16`, and the test `pkg/launcher/launcher_test.go:382` (`TestStepUserIsolated`). `git grep -n 'syscall.Credential' origin/main -- '*.go'` gives no output. The step command gets `sysProcAttr()` (`pkg/launcher/run/command.go:69`), which sets only `Setpgid` and, on Linux, `Pdeathsig`. The branch of `130-138-launcher-steps-execution` adds no `Credential` either.
 
 ## What Changes
+
+This change has two parts (lead, 2026-12-06):
+
+- Part 1 builds now, after `130-138-launcher-steps-execution`. It is the sweep of mode `pid1` by the own `kill(-1)` of the launcher after the `getpid()` check, and mode `subreaper`. It also has the visibility check, the scan proof, the reap and the pidfd walk. It also has the step session (`Setsid`), the mode 0711 of `copy`, the records, the step end fields and the audit entry.
+- Part 2 is gated: the sweep helper, the helper guards and the group kill of a separate step user. Each of its tasks says "BLOCKED by launcher-step-user". Task 0.3 stops them until the change `launcher-step-user` is on main. That change makes a step run as a separate step user. Before it, part 2 has no caller and no test that can run it.
+
+The changes. A bullet that starts with "Part 2" is gated by task 0.3:
 
 - The launcher selects one cleanup mode at its start: `pid1` when its process ID is 1, else `subreaper` on Linux, else `process-group` on a platform with no subreaper (macOS). On Linux, a failed `prctl(PR_SET_CHILD_SUBREAPER, 1)` refuses the first step. There is no fallback on Linux (lead, 2026-12-05).
 - In every mode, the process-group kill of the step runs first, as a layer (lead, 2026-12-05).
 - Mode `pid1`: after each step, the launcher checks that `getpid()` is 1, then sends `kill(-1, SIGKILL)`. It reaps and records each orphan, then scans `/proc` again. It repeats until the scan lists no process other than itself and its helpers (lead, 2026-12-05).
 - Mode `subreaper`: after each step, the launcher walks `/proc`. It opens each child with `pidfd_open`, checks its start time, and signals it with `pidfd_send_signal`. It never calls `kill(-1)`. It reaps and records each orphan, then scans `/proc` again. It repeats until it has no child other than its helpers. Escapees of the step are its children, because the kernel reparents an orphan to the nearest subreaper.
-- A separate step user: after its own kill, the launcher starts the sweep helper as the step user in each round. The helper is the launcher binary with the base name `dustpan-sweep-helper`. In mode `pid1`, it checks that its parent is process 1, then calls `kill(-1, SIGKILL)`. In mode `subreaper`, it walks `/proc` as the launcher does. The launcher gets no `CAP_KILL` (lead, 2026-12-05).
-- Each step starts in its own step session (`Setsid`), so it is also the leader of its process group (lead, 2026-12-05). This extends ADR 134 decision 5.
-- Before each scan, the launcher proves that the scan can see the processes of the step: `/proc/self` is the launcher, the mount has no `hidepid` and no `subset=pid`, and the scan lists the running helper. `EACCES` means that the scan cannot see. A failure gives the reason `proc`.
-- The launcher waits for the sweep helper in a goroutine and stops at the bound, with the reason `helper`. In mode `pid1` it then exits. The helper starts from `/proc/self/exe`, with an empty environment and `Setsid`, and it sets `PR_SET_NO_NEW_PRIVS` and `PR_SET_DUMPABLE` 0. Its walk skips its own process ID. Each guard has its own requirement and test.
-- With a separate step user, the group kill at a timeout and at a cancel also goes through the helper. Each wait stops at 5 seconds, with the reason `helper`.
+- Part 2. A separate step user: after its own kill, the launcher starts the sweep helper as the step user in each round. The helper is the launcher binary with the base name `dustpan-sweep-helper`. In mode `pid1`, it checks that its parent is process 1, then calls `kill(-1, SIGKILL)`. In mode `subreaper`, it walks `/proc` as the launcher does. The launcher gets no `CAP_KILL` (lead, 2026-12-05).
+- Each step starts in its own step session (`Setsid`), so it is also the leader of its process group (lead, 2026-12-05). This extends ADR 134 decision 5. The stored session of a step (`StepState.Sid` of `130-138-launcher-steps-execution`) changes: it was the session of the launcher, and it is now the process ID of the step. `validateProcess` refuses a state file with a session other than the process ID. A state file of an earlier launcher then fails closed; no tag shipped one.
+- Before each scan, the launcher proves that the scan can see the processes of the step. `/proc/self` is the launcher, and the mount has no `hidepid` and no `subset=pid`. Part 2 adds the check that the scan lists the running helper. `EACCES` means that the scan cannot see. A failure gives the reason `proc`.
+- Part 2. The launcher waits for the sweep helper in a goroutine and stops at the bound, with the reason `helper`. In mode `pid1` it then exits. The helper starts from `/proc/self/exe`, with an empty environment and `Setsid`, and it sets `PR_SET_NO_NEW_PRIVS` and `PR_SET_DUMPABLE` 0. Its walk skips its own process ID. Each guard has its own requirement and test.
+- Part 2. With a separate step user, the group kill at a timeout and at a cancel also goes through the helper. Each wait stops at 5 seconds, with the reason `helper`.
 - The proof of a sweep is the new scan of `/proc`, never the return value of `kill(-1)`. A zombie that the launcher reaped is gone, so the scan does not count it.
 - Mode `process-group`: the process-group kill that the launcher does today, with a record that a process that leaves the group can stay. This is the mode of a build for macOS. The mode `run` on macOS still stops with exit code 67 before the first step.
 - Each sweep repeats until no process is left, with a cap of 64 rounds and 5 seconds. At the cap, or when a process stays, the launcher writes a record, fails the phase and starts no next step. The record names the bound that stopped the sweep: the rounds or the time.
@@ -70,6 +78,7 @@ Out of scope:
 Depends on:
 
 - `130-138-launcher-steps-execution` (pull request 4782): the step state, the audit sink `run.StepAudit` and the step flow that this change extends.
+- Part 2 only: `launcher-step-user`, the change that runs a step as a separate step user. Task 0.3 is the gate.
 - The struct-field preflight of `job.StepRecord.CleanupMode`: `rg -l 'StepRecord\{' --type go | wc -l` gives 34 files, more than 10. The preflight lands the field with the zero value first (task 0.2).
 - No preflight for the two fields of `protocol.StepEnd`: `rg -l 'StepEnd\{' --type go | wc -l` gives 10 files, not more than 10.
 
@@ -80,7 +89,7 @@ Where the path still costs the person time or surprises them:
 - In mode `subreaper`, a crash of the launcher can leave processes on a host. The record cannot say which, because the launcher is gone. The guide says this, and tells the operator to run the launcher in a container for full cleanup.
 - An operator who runs the launcher under an init (for example `docker run --init` or a pod with a shared process namespace) gets mode `subreaper`, not `pid1`. The start record names the mode, so the operator sees it in the first step log.
 - A tool that starts a daemon on purpose, for example a credential agent, loses it at the end of the step. The guide says that a step cannot keep a process for the next step.
-- With a separate step user, the step user must be able to run the launcher binary. If it cannot, the sweep fails and the phase fails. The guide gives the file mode that the binary needs.
+- Part 2: with a separate step user, the step user must be able to run the launcher binary. If it cannot, the sweep fails and the phase fails. The guide gives the file mode that the binary needs.
 
 ## What main already does
 
@@ -94,7 +103,7 @@ Each fact names its file, line and function on main. The change specifies only t
 - The launcher writes its own lines into the log of a step with the prefix `dustpan-launcher: `. (`pkg/launcher/run/run.go:80 (const notePrefix)`, `pkg/launcher/run/step.go:269 (func note)`)
 - The server checks a step end and audits a refusal as `runner.step.end-refused`. (`internal/api/runnerapi/session.go:986 (func checkStepEnd)`)
 - The server writes no audit entry for an accepted step end. (`internal/api/runnerapi/session.go:772 (func stepEnd)`)
-- A step can run as a separate step user (`launcher.StepUser`), with the `CAP_SETUID` and `CAP_SETGID` of the launcher. (`pkg/launcher/credentials.go:219 (type StepUser)`)
+- The type `launcher.StepUser` exists, with `Owner` and `Isolated`, but no production code uses it. No step runs as a separate step user, and the step command has no `Credential`. (`pkg/launcher/credentials.go:219 (type StepUser)`, `pkg/launcher/run/command.go:69`, `pkg/launcher/run/sysproc_linux.go:11 (func sysProcAttr)`; the evidence is under "Why")
 - The launcher selects a helper mode by the base name of the program. (`pkg/launcher/launcher.go:144 (func Parse)`)
 - The mode `run` stops with exit code 67 on a system other than Linux. (`pkg/launcher/volume_other.go (func prepareVolume)`, `docs/reference/launcher.md`)
 
@@ -167,6 +176,7 @@ Questions considered and answered:
 
 - Does `kill(-1, SIGKILL)` fit the `pid1` sweep? kill(2) answers it: "If pid equals -1, then sig is sent to every process for which the calling process has permission to send signals, except for process 1 (init)", and "on Linux the call kill(-1,sig) does not signal the calling process". pid_namespaces(7) limits it to the namespace: a process "can see (e.g., send signals with kill(2) ...) only processes contained in its own PID namespace and in descendants of that namespace". So it spares the launcher and reaches no process outside the container.
 - Does `kill(-1)` spare the helpers of the launcher? The credential helper and the job proxy are goroutines of the launcher process (evidence above). The sweep helper runs as the step user, and the launcher starts it after its own `kill(-1)`. The launcher cannot signal the step user, so no `kill(-1)` of the launcher reaches the helper. A test fails if the launcher starts another process of its own (task 1.8).
+- Does a step run as a separate step user on main today? No (evidence under "Why"). So part 2 waits for `launcher-step-user` (task 0.3), and part 1 does not depend on it (lead, 2026-12-06).
 - How does the sweep reach a separate step user with no `CAP_KILL`? The sweep helper runs as the step user, so kill(2) allows its signals (lead, 2026-12-05).
 - Can a hostile process of the step user stop the helper, for example with `ptrace`? It can make the helper fail, but the helper has no right beyond the step user. The scan of the launcher then finds the survivor, and the sweep fails closed.
 - Does the end of PID 1 end the namespace? pid_namespaces(7): "If the "init" process of a PID namespace terminates, the kernel terminates all of the processes in the namespace via a SIGKILL signal."
