@@ -231,7 +231,7 @@ func TestAddressBytesAreCharged(t *testing.T) {
 	}
 
 	b = newPlanBuilder()
-	full := strings.Repeat("a", maxAddressLength)
+	full := "aws_instance." + strings.Repeat("a", maxAddressLength-len("aws_instance."))
 
 	if _, ok := b.addressText(full); !ok || b.work != 1+maxAddressLength/addressBytesPerUnit {
 		t.Fatalf("a full address: ok = %v, work = %d, want true and %d",

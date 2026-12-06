@@ -274,8 +274,9 @@ func TestDecodePriorStateLimits(t *testing.T) {
 
 // TestDecodeLargeChainStaysInBudget proves that a plan with 8000 changes in
 // one chain of dependencies decodes inside the work budget and keeps each
-// operation. A quadratic scan of the changes would pass the budget, and the
-// decoder would refuse the plan.
+// operation. A quadratic loop over the changes spends more than the work
+// budget, and the decoder would then refuse the plan. The lookup of the
+// instances of one address is a map read and is not charged.
 func TestDecodeLargeChainStaysInBudget(t *testing.T) {
 	t.Parallel()
 

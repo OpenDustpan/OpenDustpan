@@ -630,6 +630,35 @@ func validPlanAddress(s string) bool {
 	return validPlanResourceTail(s, i)
 }
 
+// IsPlanAddress reports whether s is an address that a plan graph accepts:
+// a resource, a data source or a provider configuration, with an optional
+// module path. A plan decoder uses it to refuse an address before it joins,
+// copies or scans the address, so that the decoder and the graph use one
+// grammar.
+func IsPlanAddress(s string) bool {
+	return validPlanAddress(s)
+}
+
+// IsPlanModuleAddress reports whether s is the address of a module, for
+// example "module.a" or "module.a[0].module.b". It uses the grammar of
+// IsPlanAddress and checks the length before any scan.
+func IsPlanModuleAddress(s string) bool {
+	if s == "" || len(s) > maxPlanAddressLength || ident.HasHidden(s) || strings.Contains(s, "..") {
+		return false
+	}
+
+	i, ok := scanPlanModulePath(s + ".")
+
+	return ok && i == len(s)+1 && strings.HasPrefix(s, "module.")
+}
+
+// IsPlanReference reports whether s is a token that a plan graph accepts
+// in its unresolved list. A plan decoder uses it for each name or reference
+// that is not an address.
+func IsPlanReference(s string) bool {
+	return validPlanReference(s)
+}
+
 // scanPlanModulePath scans the module steps of an address.
 func scanPlanModulePath(s string) (int, bool) {
 	i := 0

@@ -149,7 +149,7 @@ func readPlanDocument(r io.Reader, limit int64) (map[string]any, error) {
 	}
 
 	if !knownPlanFormat(doc["format_version"]) {
-		return nil, fmt.Errorf("%w: unknown format_version %q", ErrPlanFormat, doc["format_version"])
+		return nil, fmt.Errorf("%w: unknown format_version %s", ErrPlanFormat, echoValue(doc["format_version"]))
 	}
 
 	return doc, nil
@@ -160,27 +160,27 @@ func decodePlanDocument(doc map[string]any) (reviewrequest.PlanGraph, error) {
 	b := newPlanBuilder()
 
 	if err := b.registerPriorState(doc["prior_state"]); err != nil {
-		return reviewrequest.PlanGraph{}, err
+		return reviewrequest.PlanGraph{}, b.stepError(err)
 	}
 
 	if err := b.registerChanges(doc["resource_changes"]); err != nil {
-		return reviewrequest.PlanGraph{}, err
+		return reviewrequest.PlanGraph{}, b.stepError(err)
 	}
 
 	if err := b.registerDrift(doc["resource_drift"]); err != nil {
-		return reviewrequest.PlanGraph{}, err
+		return reviewrequest.PlanGraph{}, b.stepError(err)
 	}
 
 	if err := b.addPriorStateEdges(doc["prior_state"]); err != nil {
-		return reviewrequest.PlanGraph{}, err
+		return reviewrequest.PlanGraph{}, b.stepError(err)
 	}
 
 	if err := b.registerConfiguration(doc["configuration"]); err != nil {
-		return reviewrequest.PlanGraph{}, err
+		return reviewrequest.PlanGraph{}, b.stepError(err)
 	}
 
 	if err := b.applyConfiguration(doc["configuration"]); err != nil {
-		return reviewrequest.PlanGraph{}, err
+		return reviewrequest.PlanGraph{}, b.stepError(err)
 	}
 
 	if b.workLimit {
@@ -195,7 +195,7 @@ func decodePlanDocument(doc map[string]any) (reviewrequest.PlanGraph, error) {
 	}
 
 	if err := b.addRelevantAttributes(doc["relevant_attributes"]); err != nil {
-		return reviewrequest.PlanGraph{}, err
+		return reviewrequest.PlanGraph{}, b.stepError(err)
 	}
 
 	return b.graph()
@@ -250,6 +250,19 @@ func (b *planBuilder) registerPriorState(state any) error {
 	}
 
 	return b.registerPriorModule("", module)
+}
+
+// stepError returns err, or the error for a spent work budget when the budget
+// ended in the step. A step that stops at the end of the budget then gives the
+// same error as one that runs to its end.
+func (b *planBuilder) stepError(err error) error {
+	if b.workLimit {
+		return fmt.Errorf(
+			"%w: the plan needs more than %d units of work or %d dependency edges", ErrPlanTooLarge, maxWork, maxEdges,
+		)
+	}
+
+	return err
 }
 
 // registerPriorModule records the resources of one module of the prior state.
@@ -549,7 +562,12 @@ func (b *planBuilder) registerChangeHeader(address string, change map[string]any
 
 		return true, nil
 	default:
-		return false, fmt.Errorf("%w: the resource %s has the mode %q", ErrPlanFormat, ident.Echo(address), mode)
+		return false, fmt.Errorf(
+			"%w: the resource %s has the mode %s",
+			ErrPlanFormat,
+			ident.Echo(address),
+			ident.Echo(mode),
+		)
 	}
 }
 
@@ -561,7 +579,7 @@ func (b *planBuilder) registerChangeOperation(address string, change map[string]
 		return fmt.Errorf("%w: the resource %s has no change", ErrPlanFormat, ident.Echo(address))
 	}
 
-	actions, ok := stringList(details["actions"])
+	actions, ok := b.tokenList(details["actions"])
 	if !ok {
 		return fmt.Errorf("%w: the resource %s holds no list of actions", ErrPlanFormat, ident.Echo(address))
 	}
@@ -572,7 +590,12 @@ func (b *planBuilder) registerChangeOperation(address string, change map[string]
 
 	action := planOperation(actions)
 	if !action.ok {
-		return fmt.Errorf("%w: the resource %s has the actions %q", ErrPlanFormat, ident.Echo(address), actions)
+		return fmt.Errorf(
+			"%w: the resource %s has the actions %s",
+			ErrPlanFormat,
+			ident.Echo(address),
+			ident.Echo(strings.Join(actions, ",")),
+		)
 	}
 
 	if !action.present {
@@ -688,12 +711,12 @@ func (b *planBuilder) addStateResourceEdges(prefix string, resource map[string]a
 		return fmt.Errorf("%w: the address of a prior state resource is not valid with its module", ErrPlanFormat)
 	}
 
-	dependencies, ok := stringList(resource["dependencies"])
+	dependencies, ok := b.addressList(resource["dependencies"])
 	if !ok {
 		return fmt.Errorf("%w: the state resource %s holds no list of dependencies", ErrPlanFormat, ident.Echo(address))
 	}
 
-	dependsOn, ok := stringList(resource["depends_on"])
+	dependsOn, ok := b.addressList(resource["depends_on"])
 	if !ok {
 		return fmt.Errorf("%w: the state resource %s holds no list of depends_on", ErrPlanFormat, ident.Echo(address))
 	}
@@ -711,7 +734,7 @@ func (b *planBuilder) addStateResourceEdges(prefix string, resource map[string]a
 			return fmt.Errorf("%w: a state instance is not an object", ErrPlanFormat)
 		}
 
-		more, ok := stringList(instance["dependencies"])
+		more, ok := b.addressList(instance["dependencies"])
 		if !ok {
 			return fmt.Errorf("%w: a state instance holds no list of dependencies", ErrPlanFormat)
 		}
@@ -812,7 +835,12 @@ func (b *planBuilder) registerConfiguration(configuration any) error {
 	}
 
 	for key := range providers {
-		b.known[providerAddress(key)] = struct{}{}
+		address, err := b.providerAddress(key)
+		if err != nil {
+			return err
+		}
+
+		b.known[address] = struct{}{}
 	}
 
 	module, ok := optionalObject(config["root_module"])
@@ -923,7 +951,12 @@ func (b *planBuilder) applyConfiguration(configuration any) error {
 			return fmt.Errorf("%w: a provider configuration is not an object", ErrPlanFormat)
 		}
 
-		b.applyProvider(providerAddress(key), provider)
+		address, err := b.providerAddress(key)
+		if err != nil {
+			return err
+		}
+
+		b.applyProvider(address, provider)
 	}
 
 	module, ok := optionalObject(config["root_module"])
@@ -944,7 +977,11 @@ func (b *planBuilder) applyProvider(address string, provider map[string]any) {
 		return
 	}
 
-	b.applyReferences("", []string{address}, references)
+	// A reference that the decoder cannot resolve makes the provider
+	// unprovable, in the same way as for a resource.
+	if b.applyReferences("", []string{address}, references) {
+		b.addUnresolved(address)
+	}
 }
 
 // applyConfigurationModule adds the edges and the reads of one module.
@@ -1021,7 +1058,7 @@ func (b *planBuilder) applyConfigurationResource(prefix string, resource map[str
 		references = append(references, more...)
 	}
 
-	dependsOn, dependsOK := stringList(resource["depends_on"])
+	dependsOn, dependsOK := b.addressList(resource["depends_on"])
 	if !dependsOK {
 		unresolved = true
 	}
@@ -1082,7 +1119,7 @@ func (b *planBuilder) addModuleCallMarker(callPrefix string, call map[string]any
 		}
 	}
 
-	if dependsOn, ok := stringList(call["depends_on"]); !ok || len(dependsOn) > 0 {
+	if dependsOn, ok := b.addressList(call["depends_on"]); !ok || len(dependsOn) > 0 {
 		b.addUnresolved(callPrefix)
 	}
 }
@@ -1090,6 +1127,10 @@ func (b *planBuilder) addModuleCallMarker(callPrefix string, call map[string]any
 // applyOutputs adds the reads of each output of one module.
 func (b *planBuilder) applyOutputs(prefix string, outputs map[string]any) error {
 	for name, value := range outputs {
+		if !b.tokenOK(name) {
+			return fmt.Errorf("%w: the output name %s is not valid", ErrPlanFormat, ident.Echo(name))
+		}
+
 		output, ok := value.(map[string]any)
 		if !ok {
 			return fmt.Errorf("%w: an output is not an object", ErrPlanFormat)
@@ -1102,7 +1143,7 @@ func (b *planBuilder) applyOutputs(prefix string, outputs map[string]any) error 
 			continue
 		}
 
-		dependsOn, ok := stringList(output["depends_on"])
+		dependsOn, ok := b.addressList(output["depends_on"])
 		if !ok {
 			b.addUnresolved("output." + name)
 
@@ -1200,9 +1241,9 @@ func (b *planBuilder) addRelevantAttributes(value any) error {
 			return fmt.Errorf("%w: a relevant attribute is not an object", ErrPlanFormat)
 		}
 
-		resource, isString := attribute["resource"].(string)
-		if !isString {
-			return fmt.Errorf("%w: a relevant attribute names no resource", ErrPlanFormat)
+		resource, isValid := b.addressText(attribute["resource"])
+		if !isValid {
+			return fmt.Errorf("%w: a relevant attribute names no valid resource", ErrPlanFormat)
 		}
 
 		b.addRead(resource)
@@ -1350,8 +1391,8 @@ func resolveReference(reference string) (string, referenceState) {
 	// parses the plan (test "a plan that is not valid UTF-8"). The UTF-8 check
 	// stays here so that this function never resolves a reference that holds
 	// an invalid byte, and it does not rely on the decoder.
-	if reference == "" || !utf8.ValidString(reference) || ident.HasHidden(reference) ||
-		strings.Contains(reference, "..") || len(reference) > maxReferenceLength {
+	if reference == "" || len(reference) > maxReferenceLength || !utf8.ValidString(reference) ||
+		ident.HasHidden(reference) || strings.Contains(reference, "..") {
 		return "", referenceUnresolved
 	}
 
@@ -1476,7 +1517,9 @@ func collectReferenceList(value any) ([]string, bool) {
 
 	for _, item := range list {
 		reference, isString := item.(string)
-		if !isString {
+		// The length check comes first, so that no later step hashes or scans
+		// a long reference.
+		if !isString || len(reference) > maxReferenceLength {
 			return nil, false
 		}
 
@@ -1564,9 +1607,24 @@ func listOrNil(value any) ([]any, bool) {
 	return list, ok
 }
 
-// stringList returns value as a list of strings. A missing value is nil and
+// addressList returns value as a list of addresses. A missing value is nil
+// and valid. Each entry is checked, length first, and charged where the
+// decoder reads it, so that no later step holds an unchecked string. It
+// returns false for a value that is not a list or holds an entry that is not
 // valid.
-func stringList(value any) ([]string, bool) {
+func (b *planBuilder) addressList(value any) ([]string, bool) {
+	return b.textList(value, validAddressText)
+}
+
+// tokenList is addressList for a list of names or actions.
+func (b *planBuilder) tokenList(value any) ([]string, bool) {
+	return b.textList(value, validTokenText)
+}
+
+// textList returns value as a list of strings that valid accepts, and charges
+// the bytes of each one. It stops at the first entry that is not valid or
+// when the work budget ends.
+func (b *planBuilder) textList(value any, valid func(string) bool) ([]string, bool) {
 	list, ok := listOrNil(value)
 	if !ok {
 		return nil, false
@@ -1576,7 +1634,7 @@ func stringList(value any) ([]string, bool) {
 
 	for _, item := range list {
 		text, ok := item.(string)
-		if !ok {
+		if !ok || !valid(text) || !b.charge(1+len(text)/addressBytesPerUnit) {
 			return nil, false
 		}
 
@@ -1586,17 +1644,33 @@ func stringList(value any) ([]string, bool) {
 	return out, true
 }
 
-// providerAddress returns the address of one provider configuration.
-func providerAddress(key string) string {
-	return "provider." + key
+// providerAddress returns the address of one provider configuration. It
+// refuses a key that is not a valid token, and it charges the bytes of the key.
+func (b *planBuilder) providerAddress(key string) (string, error) {
+	if !b.tokenOK(key) {
+		return "", fmt.Errorf("%w: the provider key %s is not valid", ErrPlanFormat, ident.Echo(key))
+	}
+
+	return "provider." + key, nil
 }
 
-// validAddressText reports whether s can be an address, a module name or the
-// joined result of both: not empty, at most maxAddressLength bytes, valid
-// UTF-8, no hidden character and no "..".
+// tokenOK reports whether s is a valid token, and it charges the bytes of s.
+// The length check comes first, so that no scan reads a long text.
+func (b *planBuilder) tokenOK(s string) bool {
+	return validTokenText(s) && b.charge(1+len(s)/addressBytesPerUnit)
+}
+
+// validAddressText reports whether s can be an address or the address of a
+// module. It uses the grammar of the plan graph, so that the decoder and the
+// graph refuse the same text. The grammar checks the length first.
 func validAddressText(s string) bool {
-	return s != "" && len(s) <= maxAddressLength && utf8.ValidString(s) && !ident.HasHidden(s) &&
-		!strings.Contains(s, "..")
+	return reviewrequest.IsPlanAddress(s) || reviewrequest.IsPlanModuleAddress(s)
+}
+
+// validTokenText reports whether s can be a name or an action: one token of
+// the byte allowlist of the plan graph. The allowlist checks the length first.
+func validTokenText(s string) bool {
+	return reviewrequest.IsPlanReference(s)
 }
 
 // addressText returns the address that value holds, when value is a string
@@ -1609,7 +1683,9 @@ func (b *planBuilder) addressText(value any) (string, bool) {
 		return "", false
 	}
 
-	b.charge(1 + len(text)/addressBytesPerUnit)
+	if !b.charge(1 + len(text)/addressBytesPerUnit) {
+		return "", false
+	}
 
 	return text, true
 }
@@ -1627,8 +1703,8 @@ func (b *planBuilder) joinAddress(prefix, address string) (string, bool) {
 
 	joined := joinPlanPrefix(prefix, address)
 	// Defense in depth: the parts are valid, but the join of two valid parts
-	// can make ".." or exceed the limit. The check of the plan graph in
-	// pkg/reviewrequest does not replace it.
+	// can exceed the limit. The check of the plan graph in pkg/reviewrequest
+	// does not replace it, and it does not rely on the check of the parts.
 	if !validAddressText(joined) {
 		return "", false
 	}
@@ -1660,7 +1736,9 @@ func (b *planBuilder) joinInstanceKey(address, key string) (string, bool) {
 // moduleCallAddress returns the address of the call of a module: the prefix,
 // then "module." and the name. It checks the name before the join.
 func (b *planBuilder) moduleCallAddress(prefix, name string) (string, bool) {
-	if !validAddressText(name) {
+	// The length check comes first, so that the join below never copies a
+	// long name.
+	if len(name) > maxAddressLength || !validAddressText(moduleCallPrefix+name) {
 		return "", false
 	}
 
@@ -1741,4 +1819,15 @@ func skipQuoted(s string, i int) int {
 	}
 
 	return i
+}
+
+// echoValue returns the text of one plan value for an error message. It cuts
+// a long or hidden text and shows a value that is not a string by its type.
+func echoValue(value any) string {
+	text, ok := value.(string)
+	if !ok {
+		return fmt.Sprintf("of type %T", value)
+	}
+
+	return ident.Echo(text)
 }
