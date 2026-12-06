@@ -40,6 +40,10 @@ type WorkingBreakGlassCounter interface {
 	CountWorkingBreakGlassInNamespace(ctx context.Context, ns namespace.Name, at time.Time) (int64, error)
 }
 
+// HasCondition tells whether a grant has a condition. A grant with a condition
+// never makes a break-glass account work.
+type HasCondition bool
+
 // WorkingGrantScope reports whether a grant can make a break-glass account
 // work, and the scope that the grant counts for. A grant counts when it has no
 // condition and it holds an administration role: the site administrator or the
@@ -47,9 +51,7 @@ type WorkingBreakGlassCounter interface {
 // These are the grants that the count of working accounts reads. The scope is
 // the empty namespace for the installation, and ns for a namespace. A revoke of
 // any other grant never lowers the count, so no check runs for it.
-//
-//nolint:revive // conditional is a stored fact of the grant, not a mode of the function.
-func WorkingGrantScope(objectKind, role string, conditional bool, ns namespace.Name) (namespace.Name, bool) {
+func WorkingGrantScope(objectKind, role string, conditional HasCondition, ns namespace.Name) (namespace.Name, bool) {
 	if conditional {
 		return "", false
 	}

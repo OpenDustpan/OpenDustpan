@@ -194,7 +194,7 @@ func (s *Store) guardBreakGlassGrant(
 		scope, counts := principal.WorkingGrantScope(
 			row.ObjectKind,
 			row.Role,
-			row.Condition.Valid,
+			principal.HasCondition(row.Condition.Valid),
 			namespace.Name(row.Namespace),
 		)
 		if !counts {

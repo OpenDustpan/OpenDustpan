@@ -169,7 +169,7 @@ func TestWorkingGrantScope(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			scope, ok := principal.WorkingGrantScope(tc.kind, tc.role, tc.conditional, tc.ns)
+			scope, ok := principal.WorkingGrantScope(tc.kind, tc.role, principal.HasCondition(tc.conditional), tc.ns)
 			if ok != tc.want || scope != tc.wantScope {
 				t.Fatalf("WorkingGrantScope = (%q, %v), want (%q, %v)", scope, ok, tc.wantScope, tc.want)
 			}
