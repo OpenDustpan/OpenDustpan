@@ -17,7 +17,7 @@ Build it with `make build-launcher`. The binary is `bin/dustpan-launcher`.
 | Command line | What it does |
 | --- | --- |
 | `dustpan-launcher run --server <URL> --handoff <handoff>` | Runs one claimed phase. |
-| `dustpan-launcher copy --dest <directory>` | Copies the binary to the directory as `dustpan-launcher` with mode 0711 (the owner reads, writes and runs it; every other user only runs it), and stops. The init container of a Kubernetes Job uses it. |
+| `dustpan-launcher copy --dest <directory>` | Copies the binary to the directory as `dustpan-launcher` with mode 0711, and stops. The owner reads, writes and runs the copy. Every other user only runs it. The init container of a Kubernetes Job uses it. |
 | `terraform-credentials-dustpan get <host>` | The credentials helper of OpenTofu. |
 | `git-credential-dustpan get` | The git credential helper of the git credential mode `forge`. |
 
@@ -180,3 +180,31 @@ A helper mode stops with 0 when it answered, and with 1 when it failed.
 - **Handoffs.** The handoffs `kubernetes` and `vsock` stop the launcher with
   the exit code 65.
 - **Step users.** The steps run as the user of the launcher.
+
+## Cleanup mode
+
+The launcher selects one cleanup mode when it starts, and writes it to its log,
+to the log of each step and to the step end. The guide
+[End the processes that a step leaves](../guides/step-process-cleanup.md) tells
+what each mode does.
+
+| Mode | Start line |
+| --- | --- |
+| `pid1` | `cleanup mode pid1: the launcher ends every process of its namespace after each step.` |
+| `subreaper` | `cleanup mode subreaper: a process of a step can stay after a crash of the launcher.` |
+| `process-group` | `cleanup mode process-group: a process that leaves the process group of the step can stay.` |
+
+The step end has two fields:
+
+| Field | Value |
+| --- | --- |
+| `cleanupMode` | `pid1`, `subreaper` or `process-group`. The server refuses a step end with another value, or with none. |
+| `sweepFailure` | Empty when the sweep succeeded. Else `subreaper`, `survivor`, `cap-rounds`, `cap-time` or `proc`. The server refuses another value. |
+
+For each process that a sweep ends, the launcher writes one line to the log of
+the step: `the process sweep ended process <pid> (<comm>).` A failed sweep
+writes `the process sweep left <n> processes.`,
+`the process sweep stopped at its cap of 64 rounds.` or
+`the process sweep stopped at its cap of 5 seconds after <n> rounds.` A failed
+subreaper call on Linux writes `the launcher could not set the child subreaper
+flag: <error>.` and refuses the first step.
