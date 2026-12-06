@@ -49,7 +49,7 @@ When the delete of a break-glass account is stored, the server SHALL append one 
 
 ### Requirement: Delete refused in maintenance mode
 
-In maintenance mode, the server SHALL refuse the delete of a break-glass account with `maintenance.ErrInMaintenance`. It SHALL store no delete, no notice and no journal entry. It SHALL write one failure audit entry with the reason `maintenance.in-maintenance`. If that write fails, the server SHALL log the failure.
+In maintenance mode, the server SHALL refuse the delete of a break-glass account with `maintenance.ErrInMaintenance`. It SHALL store no delete, no notice and no journal entry. It SHALL write one failure audit entry with the reason `maintenance.in-maintenance`. If that write fails, the server SHALL log the failure. Every failure audit entry of a principal, break-glass or access change SHALL name `maintenance.in-maintenance` or `namespace.fenced` when the matching error refused it.
 
 #### Scenario: Delete in maintenance mode
 

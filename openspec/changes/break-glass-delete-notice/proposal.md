@@ -23,7 +23,8 @@ Errors the person may hit, and the one command that helps:
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
 | The notice cannot be stored. | The delete is not stored. The answer is 500 with the code `principal.break-glass-notice-failed`. The audit log records the refused delete. | `GET /api/server/principals/{id}` |
-| The store cannot write the delete and the notice in one transaction. | The delete is not stored. The answer is 500 with the code `principal.break-glass-notice-unavailable`. | `GET /api/server/principals/{id}` |
+| The store cannot write the delete and the notice in one transaction. | The delete is not stored. The answer is 500 with the code `principal.break-glass-notice-unavailable`. The audit log records the refused delete. | `GET /api/server/principals/{id}` |
+| The caller has an empty kind and is not the bootstrap token, or the record of the caller is deleted. | The delete is not stored. The answer is 500 with the code `principal.break-glass-notice-refused`. The audit log records the refused delete. | `GET /api/server/principals/{id}` |
 | The installation is in maintenance mode. | The delete is not stored. The answer is 503 with the code `maintenance.in-maintenance` (main). The audit log records the refused delete. | `POST /api/server/principals/{id}/disable` |
 | The account is in another namespace than the route. | The delete is not stored. The answer is 404. The audit log records the refused delete. | `GET /api/server/namespaces/{namespace}/principals` |
 
@@ -34,8 +35,9 @@ Errors the person may hit, and the one command that helps:
 - A NEW method `DeleteNamespaceBreakGlassWithNotice` of the same port, for an account of a namespace. It checks the fence in the transaction of the delete.
 - A NEW method `DeleteBreakGlass` of `principal.Service`. It uses the same input checks, the same actor rules and the same recipients as `DisableBreakGlass`.
 - A NEW method `DeleteNamespaceBreakGlass(ctx, e, caller, ns, id)` of `principal.Service`. It runs `checkInNamespace` and the steps of `removeStoredPrincipal`, then calls `DeleteNamespaceBreakGlassWithNotice`.
-- `DeleteNamespaceBreakGlassWithNotice` runs in PostgreSQL in `inLockedFencedAuditedTx` (main): the lock of @server first, then the namespace row.
-- The four notice errors of break-glass-disable-notice get text that names no single operation (design decision 7).
+- `DeleteNamespaceBreakGlassWithNotice` runs in PostgreSQL in the NEW helper `inLockedFencedAuditedTxOf` (design decision 3). It is `inLockedFencedAuditedTx` (main) with an `*audit.Entry` that fn may change: the lock of @server first, then the namespace row.
+- The four notice errors of break-glass-disable-notice get text that names no single operation (design decision 7). The doc comment of `ErrBreakGlassNeedsNotice` names the three methods that may disable or delete a break-glass account: `DisableBreakGlassWithNotice`, `DeleteBreakGlassWithNotice` and `DeleteNamespaceBreakGlassWithNotice`.
+- Each refused delete of a break-glass account writes one Warn log line with the account ID and the cause, as each refused disable does in break-glass-disable-notice.
 - `Service.DeletePrincipal`, `Service.removeStoredPrincipal`, `endNamespacePrincipal`, `Store.DeletePrincipal` and `Store.DeleteNamespacePrincipal` refuse a break-glass target with `ErrBreakGlassNeedsNotice`.
 - The delete handlers call `DeleteBreakGlass` or `DeleteNamespaceBreakGlass` for a break-glass target, and the plain delete for any other target.
 - In maintenance mode, both delete-with-notice methods refuse the delete with `maintenance.ErrInMaintenance` (main). The delete route stays off the list of reducing routes. The revocation journal gets no new kind.
@@ -53,8 +55,8 @@ Out of scope:
 Depends on:
 
 - break-glass-disable-notice
-- PR #4775 (branch `pm/break-glass-disable-notice-wiring`). It adds to break-glass-disable-notice the names that this change uses: the port `BreakGlassNoticeStore`, `DisableBreakGlass`, `DisableBreakGlassWithNotice`, and the errors `ErrNotBreakGlass`, `ErrBreakGlassNeedsNotice`, `ErrBreakGlassNoticeFailed`, `ErrBreakGlassNoticeUnavailable` and `ErrBreakGlassActorRefused` with their codes. On 2026-12-06 (main 2ed38da89), PR #4775 is open, and main has none of these names. Merge order: PR #4775, then PR #4789. The build of this change starts only after the code of break-glass-disable-notice is on main (task 0.1).
-- Issue #4804. Its fix moves the plain `DeleteNamespacePrincipal` of PostgreSQL to `inLockedFencedAuditedTx`, and its conformance row deletes a break-glass person with that plain delete. The fix of #4804 lands before the build of this change. Task 1.7 then moves its row to `DeleteNamespaceBreakGlassWithNotice`, and task 1.2a uses its barrier.
+- PR #4775 (branch `pm/break-glass-disable-notice-wiring`). It adds to break-glass-disable-notice the names that this change uses: the port `BreakGlassNoticeStore`, `DisableBreakGlass`, `DisableBreakGlassWithNotice`, and the errors `ErrNotBreakGlass`, `ErrBreakGlassNeedsNotice`, `ErrBreakGlassNoticeFailed`, `ErrBreakGlassNoticeUnavailable` and `ErrBreakGlassActorRefused` with their codes. On 2026-12-06 (main d1b4b37f1), PR #4775 is open, and main has none of these names. Merge order: PR #4775, then PR #4789. The build of this change starts only after the code of break-glass-disable-notice is on main (task 0.1).
+- Issue #4804. Its fix moves the plain `DeleteNamespacePrincipal` of PostgreSQL to `inLockedFencedAuditedTx`, and its conformance row deletes a break-glass person with that plain delete. On 2026-12-06 (main d1b4b37f1), issue #4804 is open, and `DeleteNamespacePrincipal` (`internal/store/postgres/principals_namespace.go:63`) runs in `inFencedAuditedTx`. The fix of #4804 lands before the build of this change. Task 0.5 confirms it. Task 1.7 then moves its row to `DeleteNamespaceBreakGlassWithNotice`. Task 1.2a defines its own barrier.
 
 ## Usability
 
@@ -70,7 +72,7 @@ Depends on:
 - The store ends a namespace principal with its fence. ((read only) `internal/store/postgres/principals_namespace.go:63 (func DeleteNamespacePrincipal)`, (read only) `internal/store/sqlite/principals_namespace.go:72 (func DeleteNamespacePrincipal)`)
 - The delete routes. (`internal/api/server/principals.go:981 (func deletePrincipal)`, `internal/api/server/namespace_principals.go:277`)
 - The list of reducing routes holds the disable of a principal and not its delete. (`pkg/maintenance/reducing.go:117`)
-- In maintenance mode, a write transaction returns `maintenance.ErrInMaintenance`, and the server answers 503 with `maintenance.in-maintenance`. (`internal/store/postgres/postgres.go:1244 (func inTx)`, `internal/api/server/server.go:911`)
+- In maintenance mode, a write transaction returns `maintenance.ErrInMaintenance`, and the server answers 503 with `maintenance.in-maintenance`. (`internal/store/postgres/postgres.go:1256 (func inTx)`, `internal/api/server/server.go:911`)
 - The audit append has no installation state check, so a failure entry is stored in maintenance mode. (`internal/store/postgres/audit.go:29`)
 - The catalog of notification types. (`pkg/notify/notify.go:103 (const BreakGlassUsed)`, `pkg/notify/notify.go:131 (const MembershipMassRemoval)`)
 
