@@ -19,7 +19,7 @@ The user path:
 2. **Each claim.** The coordinator puts the step user in `SandboxSpec` and in the command line of the launcher. It checks both again before it starts the sandbox.
 3. **The launcher.** The launcher checks the step user, as `launcher-step-user` says, and logs `steps run as the step user 3000:3000.`
 4. **API.** The job API shows `runAs` on each step (`launcher-step-user`).
-5. **Docs.** The guide `docs/guides/runner-step-user.md` gets a section on the coordinator setting.
+5. **Docs.** The NEW guide `docs/guides/runner-step-user.md` of the change launcher-step-user gets a section on the coordinator setting.
 
 Errors the person may hit, and the one command that helps:
 
@@ -31,7 +31,7 @@ Errors the person may hit, and the one command that helps:
 | The command line and the spec of a claim name different step users. | No sandbox starts. The job log gets the blocked line with the reason `start-failed`. The audit log gets one entry with the reason `step-user-refused`. | `curl` of the job, in the guide |
 | The sandbox gives the launcher a capability set other than the rule of `launcher-step-user` allows. | The launcher ends with `ExitSandbox` and names the missing or extra capability, for example `capability CAP_SETUID is missing from the effective set.` | `grep -E '^(Cap|NoNewPrivs)' /proc/self/status` in the image |
 | The launcher cannot read its capability sets, or `NoNewPrivs` is not 1 (`launcher-step-user`). | The launcher ends with `ExitSandbox` and names the line of `/proc/self/status`. The coordinator releases the claim with the exit code 67. | `grep -E '^(Cap|NoNewPrivs)' /proc/self/status` in the image |
-| The same job is refused 3 times. | The phase fails with the reason `the runner refused this phase 3 times.` | `opendustpan jobs get <job>` |
+| The same job is refused 3 times. | The phase fails with the reason `the runner refused this phase 3 times.` | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}` |
 
 ## What Changes
 
@@ -44,7 +44,7 @@ Errors the person may hit, and the one command that helps:
 - The release handler of the runner API releases the claim first. Then it writes one audit entry with outcome denied, the reason, the exit code and the release result (Q3).
 - If a release fails, the coordinator stops the renewal and logs the reason. The claim ends at the expiry of its lease (Q4).
 - After 3 refusals of the same phase, the phase fails with a stated reason (Q5). `job.Phase` gets `Refusals`.
-- A section of the guide `docs/guides/runner-step-user.md` and an e2e step.
+- A section of the NEW guide `docs/guides/runner-step-user.md` of the change launcher-step-user and an e2e step.
 
 Not in this change:
 
