@@ -4674,3 +4674,15 @@ decisions:
   accepted_artifact: "docs/adr/0414-the-launcher-sweeps-the-processes-of-a-step-with-no-cgroup.md"
   evidence:
   - "docs/adr/0414-the-launcher-sweeps-the-processes-of-a-step-with-no-cgroup.md"
+- id: "adr-0415"
+  title: "ADR 415: The SQLite store uses the ncruces driver"
+  decision: "1. **The driver (owner, 2026-12-06).** The SQLite store uses `github.com/ncruces/go-sqlite3` in place of `modernc.org/sqlite`. This is option B of RFC 140.\n2. **The dependency (owner, 2026-12-05).** The owner approved `github.com/ncruces/go-sqlite3` v0.38.0 and its indirect modules `github.com/ncruces/go-sqlite3-wasm/v6` and `github.com/ncruces/julianday`.\n3. **No build-time choice.** One driver only. No build tag and no setting selects a driver. No tag has shipped a SQLite database, so a revert of this decision needs no upgrade code.\n4. **What the port keeps.** The rules of RFC 140, section \"The 3 failure classes, and what a port must keep\", apply: - Each busy wait has a limit, and `translate` maps busy and locked to `storeerr.Busy` with the driver error as the cause. - Each file mode check stays with its defense-in-depth comment. A new database file, `-wal` file and `-shm` file has mode 0600 whatever the umask. A test proves it with umask 022. - The port does not make a bind less strict to pass a test. - The port does not import `github.com/ncruces/go-sqlite3/embed`.\n5. **The order.** The order of the recommendation of RFC 140 applies. The other packages that register or name the driver change in a separate pull request. That pull request removes the modernc modules with `go mod tidy`. The `checkptr` exception for `modernc.org/...` goes only if a measurement supports it."
+  reason: "The SQLite store (`internal/store/sqlite`) used `modernc.org/sqlite`. Its C library, `modernc.org/libc`, has one process-wide mutex for each memory allocation. So all connections of all stores in a process wait on one lock. RFC 140 gives the source lines."
+  scope:
+  - "internal/store/sqlite"
+  currency: "active"
+  source: "adr"
+  accepted_at: "2026-12-06"
+  accepted_artifact: "docs/adr/0415-the-sqlite-store-uses-the-ncruces-driver.md"
+  evidence:
+  - "docs/adr/0415-the-sqlite-store-uses-the-ncruces-driver.md"
