@@ -778,8 +778,8 @@ const DefaultCollectionName = "default"
 const defaultRuleCreator = "@server"
 
 // namespaceDefault builds the default collection and one catch-all placement
-// rule for each tool of ns. The rule IDs are fixed, so a user can find the
-// rule of a tool in the list of rules and in the audit.
+// rule for each tool of ns. The rules hold the creator @server, so a user can
+// tell them from the rules of a person.
 func (s *Service) namespaceDefault(e audit.Entry, ns namespace.Namespace) (*NamespaceDefault, error) {
 	name, err := collection.ParseName(DefaultCollectionName)
 	if err != nil {
@@ -796,7 +796,7 @@ func (s *Service) namespaceDefault(e audit.Entry, ns namespace.Namespace) (*Name
 
 	for i, tool := range tools {
 		rules = append(rules, collection.Rule{
-			CreatedAt: now, ID: "plr-default-" + tool, Namespace: ns.Name, Tool: tool,
+			CreatedAt: now, ID: s.newID("plr-"), Namespace: ns.Name, Tool: tool,
 			Project: "*", Stack: "*", CollectionID: col.ID, CollectionName: name,
 			CreatedBy: defaultRuleCreator, Position: i + 1,
 		})

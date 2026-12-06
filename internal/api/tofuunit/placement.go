@@ -145,8 +145,15 @@ func (p *Placer) Place(ctx context.Context, req PlaceRequest) (workspace.Placeme
 }
 
 func recordPlacementRefusal(ctx context.Context, req PlaceRequest) {
+	// The entry names the unit, so a user can ask why the workspace is
+	// missing. A ref that has no unit object falls back to the namespace.
+	obj, err := Object(req.Ref)
+	if err != nil {
+		obj = identity.NamespaceObject(req.Ref.Namespace)
+	}
+
 	req.Guard.Record(ctx, req.Request, req.Principal, refusal.Denial{
-		Action: identity.ActionCollectionCreateUnit, Object: identity.NamespaceObject(req.Ref.Namespace),
+		Action: identity.ActionCollectionCreateUnit, Object: obj,
 		Reason: "workspace placement failed", ReasonWithin: nil, Window: 0,
 	})
 }
@@ -195,7 +202,12 @@ func (p *Placer) RequireEnabled(obj identity.Object) error {
 // rule matches, a namespace that does not exist and a workspace that exists
 // get their own errors first.
 func (p *Placer) rule(ctx context.Context, req PlaceRequest) (collection.Rule, error) {
-	rule, err := p.Rules.Place(ctx, req.Ref.Namespace, Tool, req.Project, req.Ref.Name.String())
+	project := req.Project
+	if project == "" {
+		project = projectAny
+	}
+
+	rule, err := p.Rules.Place(ctx, req.Ref.Namespace, Tool, project, req.Ref.Name.String())
 	if !errors.Is(err, collection.ErrNoPlacement) {
 		return rule, err
 	}
@@ -222,10 +234,18 @@ func (p *Placer) placement(req PlaceRequest, rule collection.Rule, id string) (w
 		return workspace.Placement{}, err
 	}
 
+	// A placement with no rule ID was chosen by the project of the request.
+	// The entry then names the project, so a user can see why the collection
+	// was chosen.
+	chosenBy := "rule=" + rule.ID
+	if rule.ID == "" {
+		chosenBy = "project=" + rule.CollectionName.String()
+	}
+
 	entry := Entry(req.Request, req.Principal, obj, Detail{
 		At:        time.Time{},
 		Action:    identity.ActionCollectionCreateUnit,
-		Version:   "from=none;to=" + rule.CollectionID + ";rule=" + rule.ID,
+		Version:   "from=none;to=" + rule.CollectionID + ";" + chosenBy,
 		ValuePath: "",
 		Kind:      audit.KindChange,
 		Outcome:   audit.OutcomeSuccess,
