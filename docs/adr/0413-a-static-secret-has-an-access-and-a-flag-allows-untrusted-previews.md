@@ -119,18 +119,13 @@ RFC 143 asks how an untrusted ref can preview a unit whose profile holds a stati
   "Changes" list gets an item for ADR 412: its words "the preview entries of
   its source unit" apply only in plan-only mode. The owner's words do not
   change.
-- 2026-12-05, wording refinement (ADR 365), with the lead's word of
-  2026-12-05: the revision call of decision 7 gets a line on its overlap
-  with the mode check. When the last flagged write entry is removed, the
-  reason is `mode-changed`, not `apply-entry-removed`. The check at the
-  apply open already ran the mode check first. The owner's words do not
-  change.
-- 2026-12-05, wording refinement (ADR 365), with the lead's word of
-  2026-12-05: the check at the apply open in decision 7 said "The plan
-  record stores the stable ID of the sandbox profile and its revision ID."
-  It now says "The plan record stores the pair of the profile ID and the
-  revision number. The profile ID is the stable ID of the sandbox
-  profile." A revision has no ID of its own. The stored revision is the
-  pair of the stable profile ID and the revision number (lead, 2026-12-05),
-  as the OpenSpec change for review units already says. The call does not
-  change. The owner's words do not change.
+- 2026-12-05, amendment (ADR 413), with the lead's word of 2026-12-05:
+  decision 7 gets the order of its revision rules against the mode check,
+  and names the revision by the pair of the profile ID and the revision
+  number. The revision call gets a line on its overlap with the mode check:
+  when the last flagged write entry is removed, the reason is
+  `mode-changed`, not `apply-entry-removed`. The check at the apply open
+  said "The plan record stores the stable ID of the sandbox profile and its
+  revision ID." It now says "The plan record stores the pair of the profile
+  ID and the revision number. The profile ID is the stable ID of the
+  sandbox profile." The owner's words do not change.

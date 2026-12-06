@@ -152,13 +152,21 @@ In one read, the apply open SHALL check that `reviewUnits.enabled` is `true`, th
 - **WHEN** `reviewUnits.enabled` is set to `false` after the plan and before the apply open
 - **THEN** the apply opens nothing, stops with the reason `review-units-disabled`, and writes a denial audit entry and a line in the summary comment
 
-#### Scenario: Profile read fails at the apply open
-- **WHEN** the read of the setting or of the sandbox profile fails at the apply open
-- **THEN** the apply opens nothing and falls back to nothing. It stops with a denial audit entry and a line in the summary comment. The next push plans again
-
 #### Scenario: Mode changed between plan and apply
 - **WHEN** the sandbox profile loses its last flagged write entry after the plan, so the effective mode becomes `plan-only` before the apply open
 - **THEN** the apply opens nothing, stops with the reason `mode-changed`, not `apply-entry-removed`, writes a denial audit entry and a line in the summary comment, and the next push plans in plan-only mode
+
+### Requirement: Failed read or deleted sandbox profile at the apply open
+
+The apply open SHALL read the setting and the sandbox profile before any check. When that read fails, it SHALL open nothing and stop with the reason `profile-unavailable` (lead, 2026-12-06). When the sandbox profile is deleted, or the stored pair no longer resolves to a revision, it SHALL open nothing and stop with the reason `sandbox-profile-changed`, not `mode-changed` (lead, 2026-12-06).
+
+#### Scenario: Profile read fails at the apply open
+- **WHEN** the read of the setting or of the sandbox profile fails at the apply open
+- **THEN** the apply opens nothing and falls back to nothing. It stops with the reason `profile-unavailable`, writes one denial audit entry and a line in the summary comment, and the next push plans again
+
+#### Scenario: Sandbox profile deleted between plan and apply
+- **WHEN** after the plan and before the apply open, the sandbox profile is deleted, so its deletion time is set or the stored pair of the profile ID and the revision number no longer resolves, and `reviewUnits.sandboxProfile` still holds its ID
+- **THEN** the apply opens nothing, stops with the reason `sandbox-profile-changed`, not `mode-changed`, and writes one denial audit entry and a line in the summary comment
 
 ### Requirement: Order of the checks at the apply open
 

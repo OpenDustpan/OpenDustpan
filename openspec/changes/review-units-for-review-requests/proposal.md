@@ -28,7 +28,7 @@ Errors the person may hit, and the one command that helps:
 | A review request gets no review unit. | The list of review units shows the reason: `fork-head`, `forge-unavailable`, `limit` or `name-taken`. | `GET /api/dustpan/v1/namespaces/{namespace}/review-units` |
 | Turn on review units with a sandbox profile that the server cannot find fails with 422 sandbox profile not found. | The server names the profile ID. The caller must also have `profile:read` on that profile. An ID that the caller cannot read gets the same answer. | `GET /api/dustpan/v1/namespaces/{namespace}/profiles` |
 | A review unit plans but does not apply. | The setting read and the summary comment show the mode `plan-only` and the reason `no-sandbox-profile` or `no-flagged-write-entry`. | `GET /api/dustpan/v1/namespaces/{namespace}/settings/review-units` |
-| The apply of a review unit stops with the reason `review-units-disabled`, `mode-changed`, `sandbox-profile-changed`, `profile-changed` or `apply-entry-removed`. | The setting or the sandbox profile changed between the plan and the apply. The next push plans again. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}` |
+| The apply of a review unit stops with the reason `review-units-disabled`, `mode-changed`, `sandbox-profile-changed`, `profile-changed`, `apply-entry-removed` or `profile-unavailable`. | The setting or the sandbox profile changed, or the sandbox profile was deleted, between the plan and the apply. With `profile-unavailable`, the server could not read the setting or the sandbox profile at the apply open. The next push plans again. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}` |
 | The plan of a review unit fails with `job.ErrSecretsWithheld`. | The plan opened no profile entry for its ref. The text names the setting `reviewRequestPlans.profiles`. | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}` |
 
 ## What Changes
@@ -51,7 +51,7 @@ Depends on:
 - ephemeral-units
 - start-plan-on-push-review
 - report-plans-on-review-request
-- the change that builds the `access` field, the two flags and the stable entry ID (issue #4788). No change in `openspec/changes` builds it yet. Task 0.3 stops the work until it is on main.
+- the change that builds the `access` field, the two flags and the stable entry ID (issue #4788). No change in `openspec/changes` builds it yet. Task 0.2 stops the work until it is on main.
 
 ## Out of scope
 
@@ -205,6 +205,11 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - The checks at the apply open run in the order enabled, mode, sandbox profile ID, revision. The first difference names the one reason, with one audit entry. This refines the check at the apply open of ADR 413 decision 7.
 - A removed entry or flag gives `apply-entry-removed`, unless the current revision has no flagged write entry. Then the reason is `mode-changed`. This refines the revision call of ADR 413 decision 7.
 - The apply open matches entries across revisions by their stable entry ID, never by name or position (ADR 362). It exports the entries from the same read snapshot as the checks.
+
+**Lead decisions (lead, 2026-12-06)**, recorded in this change. They replace the call of 2026-12-05 on a failed read at the apply open, which gave no reason:
+
+- When the read of the setting or of the sandbox profile fails at the apply open, the apply opens nothing and stops with the new reason `profile-unavailable`, as `forge-unavailable` is for a failed forge read (lead, 2026-12-06).
+- When the sandbox profile is deleted between the plan and the apply, so its deletion time is set or the stored pair no longer resolves, the apply opens nothing and stops with the reason `sandbox-profile-changed` (lead, 2026-12-06).
 
 **ADR 362: Owner decisions of 8 November 2026** (owner, 2026-11-08)
 
