@@ -154,11 +154,15 @@ At the end of each step, the launcher SHALL remove its directory. With a separat
 
 ### Requirement: Helper socket in the directory of a step
 
-A step user child SHALL bind `helper.sock` in `s-<index>`, set mode 0600 with `fchmodat`, and send the listener to the launcher with `SCM_RIGHTS` over its standard output. The launcher SHALL accept one message: payload `L` and one `SCM_RIGHTS` fd, no `MSG_CTRUNC`. It SHALL check the fd and the full `sun_path`, close each fd on refusal, and end with `ExitSandbox`. `EADDRINUSE` SHALL fail the step with no unlink. `--secrets-dir` SHALL have at most 55 bytes, else `ExitUsage`.
+A step user child SHALL bind `helper.sock` in `s-<index>`, set mode 0600 with `fchmodat`, and send the listener to the launcher with `SCM_RIGHTS` over a `SOCK_SEQPACKET` `socketpair`. The launcher SHALL accept one message: payload `L` and one `SCM_RIGHTS` fd, no `MSG_CTRUNC`. It SHALL check the fd and the full `sun_path`, close each fd on refusal, and end with `ExitSandbox`. `EADDRINUSE` SHALL fail the step with no unlink. `--secrets-dir` SHALL have at most 55 bytes, else `ExitUsage`.
 
 #### Scenario: volume path too long
 - **WHEN** `run` gets a `--secrets-dir` of 56 bytes
 - **THEN** the launcher ends with `ExitUsage` before the session exchange
+
+#### Scenario: second message from the child
+- **WHEN** the child sends a second message after the listener on the `SOCK_SEQPACKET` channel
+- **THEN** the launcher refuses it, closes each received descriptor and ends with `ExitSandbox`
 
 #### Scenario: received descriptor is not a listener
 - **WHEN** the descriptor from the child is a socket that does not listen
@@ -210,11 +214,15 @@ With a separate step user, a child with the step credential SHALL resolve the `d
 
 ### Requirement: Signals to the process group of a step
 
-With a separate step user, every kill of a step group SHALL go through a child with the step credential: end of a step, interrupt, grace kill, context end, lost claim and `checkStarted`. `ESRCH` SHALL be success. Another failure SHALL fail the step and the phase, and end the launcher with `ExitSandbox`. Signals and times SHALL not change. The launcher SHALL wait with `WNOWAIT`, kill the group, and only then reap the step process.
+With a separate step user, every kill of a step group SHALL go through a child with the step credential: end of a step, interrupt, grace kill, context end, lost claim and `checkStarted`. `ESRCH` SHALL be success. Another failure SHALL fail the step and the phase, and end the launcher with `ExitSandbox`. Signals and times SHALL not change. The launcher SHALL never reap the step process before the group kill. Its only reaper SHALL be the one of `launcher-namespace-sweep` task 2.18.
 
 #### Scenario: group kill before the reap
 - **WHEN** a step process ends and its group has a process that is still running
-- **THEN** the launcher keeps the step process as a zombie, kills the group, and then reaps the step process
+- **THEN** the launcher peeks with `WNOWAIT` and keeps the step process as a zombie, kills the group, and then reaps the step process
+
+#### Scenario: group kill of a running step
+- **WHEN** a step still runs at a timeout, a cancel, a stop signal, the grace kill, the end of the context, a lost claim or `checkStarted`
+- **THEN** the unreaped leader keeps the PGID, and the launcher kills the group directly, with no `waitid` and no reap before the kill
 
 #### Scenario: timeout of a step of the step user
 - **WHEN** a step of the step user `3000:3000` runs past its timeout
