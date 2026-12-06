@@ -35,7 +35,7 @@ Errors the person may hit, and the one command that helps:
 - A NEW method `DeleteBreakGlass` of `principal.Service`. It uses the same input checks, the same actor rules and the same recipients as `DisableBreakGlass`.
 - A NEW method `DeleteNamespaceBreakGlass(ctx, e, caller, ns, id)` of `principal.Service`. It runs `checkInNamespace` and the steps of `removeStoredPrincipal`, then calls `DeleteNamespaceBreakGlassWithNotice`.
 - `DeleteNamespaceBreakGlassWithNotice` runs in PostgreSQL in `inLockedFencedAuditedTx` (main): the lock of @server first, then the namespace row.
-- The three notice errors of break-glass-disable-notice get text that names no single operation (design decision 7).
+- The four notice errors of break-glass-disable-notice get text that names no single operation (design decision 7).
 - `Service.DeletePrincipal`, `Service.removeStoredPrincipal`, `endNamespacePrincipal`, `Store.DeletePrincipal` and `Store.DeleteNamespacePrincipal` refuse a break-glass target with `ErrBreakGlassNeedsNotice`.
 - The delete handlers call `DeleteBreakGlass` or `DeleteNamespaceBreakGlass` for a break-glass target, and the plain delete for any other target.
 - In maintenance mode, both delete-with-notice methods refuse the delete with `maintenance.ErrInMaintenance` (main). The delete route stays off the list of reducing routes. The revocation journal gets no new kind.
@@ -48,12 +48,13 @@ Out of scope:
 - The disable notice (change break-glass-disable-notice, PR #4775).
 - A notice for a sweep. No sweep of break-glass accounts exists on main. A later change that adds one uses this path.
 - A notice for a namespace delete. No namespace delete exists on main (task 0.3). A change that adds a namespace delete must add the notices.
-- The bug of the plain `DeleteNamespacePrincipal` on main. A separate bug issue covers it.
+- The bug of the plain `DeleteNamespacePrincipal` on main. Issue #4804 covers it.
 
 Depends on:
 
 - break-glass-disable-notice
-- PR #4775 (branch `pm/break-glass-disable-notice-wiring`). It adds to break-glass-disable-notice the names that this change uses: the port `BreakGlassNoticeStore`, `DisableBreakGlass`, `DisableBreakGlassWithNotice`, and the errors `ErrNotBreakGlass`, `ErrBreakGlassNeedsNotice`, `ErrBreakGlassNoticeFailed`, `ErrBreakGlassNoticeUnavailable` and `ErrBreakGlassActorRefused` with their codes. On 2026-12-06 (main 2ed38da89), PR #4775 is open, and main has none of these names. This change merges only after PR #4775, and its build starts only after the code of break-glass-disable-notice is on main (task 0.1).
+- PR #4775 (branch `pm/break-glass-disable-notice-wiring`). It adds to break-glass-disable-notice the names that this change uses: the port `BreakGlassNoticeStore`, `DisableBreakGlass`, `DisableBreakGlassWithNotice`, and the errors `ErrNotBreakGlass`, `ErrBreakGlassNeedsNotice`, `ErrBreakGlassNoticeFailed`, `ErrBreakGlassNoticeUnavailable` and `ErrBreakGlassActorRefused` with their codes. On 2026-12-06 (main 2ed38da89), PR #4775 is open, and main has none of these names. Merge order: PR #4775, then PR #4789. The build of this change starts only after the code of break-glass-disable-notice is on main (task 0.1).
+- Issue #4804. Its fix moves the plain `DeleteNamespacePrincipal` of PostgreSQL to `inLockedFencedAuditedTx`, and its conformance row deletes a break-glass person with that plain delete. The fix of #4804 lands before the build of this change. Task 1.7 then moves its row to `DeleteNamespaceBreakGlassWithNotice`, and task 1.2a uses its barrier.
 
 ## Usability
 
