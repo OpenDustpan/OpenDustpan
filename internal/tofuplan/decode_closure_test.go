@@ -228,6 +228,52 @@ func TestDecodeLargePlanIsFast(t *testing.T) {
 
 	const count = 8000
 
+	plan := chainPlan(count)
+
+	nsPerOp, err := decodeNsPerOp(plan)
+	if err != nil {
+		t.Fatalf("Decode() error = %v", err)
+	}
+
+	// The limit is one second. The race detector slows the code, so the limit
+	// grows by raceSlowdown when it runs.
+	if limit := int64(time.Second) * raceSlowdown; nsPerOp > limit {
+		t.Fatalf("Decode() of %d changes took %d ns, want under %d ns", count, nsPerOp, limit)
+	}
+
+	graph, err := tofuplan.Decode(strings.NewReader(plan), tofuplan.MaxPlanBytes)
+	if err != nil {
+		t.Fatalf("Decode() error = %v", err)
+	}
+
+	if len(graph.Operations()) != count {
+		t.Fatalf("Operations() = %d, want %d", len(graph.Operations()), count)
+	}
+}
+
+// decodeNsPerOp returns the time of one decode of plan. testing.Benchmark
+// measures it, so the test reads no clock itself.
+func decodeNsPerOp(plan string) (int64, error) {
+	var decodeErr error
+
+	result := testing.Benchmark(func(b *testing.B) {
+		b.Helper()
+
+		for range b.N {
+			if _, err := tofuplan.Decode(strings.NewReader(plan), tofuplan.MaxPlanBytes); err != nil {
+				decodeErr = err
+
+				return
+			}
+		}
+	})
+
+	return result.NsPerOp(), decodeErr
+}
+
+// chainPlan returns a plan of count changes. The first change replaces a
+// resource, and each other change reads the one before it.
+func chainPlan(count int) string {
 	var b strings.Builder
 
 	b.WriteString(`{"format_version": "1.0", "resource_changes": [`)
@@ -258,40 +304,7 @@ func TestDecodeLargePlanIsFast(t *testing.T) {
 
 	b.WriteString("]}}}")
 
-	plan := b.String()
-
-	// The test guards the CPU cost of the decoder. testing.Benchmark measures
-	// the time of one decode, so the test reads no clock itself.
-	var decodeErr error
-
-	result := testing.Benchmark(func(b *testing.B) {
-		for range b.N {
-			if _, err := tofuplan.Decode(strings.NewReader(plan), tofuplan.MaxPlanBytes); err != nil {
-				decodeErr = err
-
-				return
-			}
-		}
-	})
-
-	if decodeErr != nil {
-		t.Fatalf("Decode() error = %v", decodeErr)
-	}
-
-	// The limit is one second. The race detector slows the code, so the limit
-	// grows by raceSlowdown when it runs.
-	if limit := int64(time.Second) * raceSlowdown; result.NsPerOp() > limit {
-		t.Fatalf("Decode() of %d changes took %d ns, want under %d ns", count, result.NsPerOp(), limit)
-	}
-
-	graph, err := tofuplan.Decode(strings.NewReader(plan), tofuplan.MaxPlanBytes)
-	if err != nil {
-		t.Fatalf("Decode() error = %v", err)
-	}
-
-	if len(graph.Operations()) != count {
-		t.Fatalf("Operations() = %d, want %d", len(graph.Operations()), count)
-	}
+	return b.String()
 }
 
 // changesPlan returns a plan with count updates of separate resources.
