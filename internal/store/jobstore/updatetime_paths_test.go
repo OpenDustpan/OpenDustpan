@@ -216,6 +216,7 @@ func writeStepRecord(t *testing.T, s *jobstore.Store, _ *fakeTx, id job.ID) {
 		Name: name, Token: testClaimToken, ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, Log: nil,
 		Earlier:     nil,
 		CleanupMode: "",
+		RunAs:       nil,
 	}
 
 	if err := s.AppendStepRecord(t.Context(), phaseClaimOf(id), r); err != nil {

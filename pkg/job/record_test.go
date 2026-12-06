@@ -99,6 +99,7 @@ func openRec(tok int64, log *job.LogRef) job.StepRecord {
 		Log:         log,
 		Earlier:     nil,
 		CleanupMode: "",
+		RunAs:       nil,
 	}
 }
 

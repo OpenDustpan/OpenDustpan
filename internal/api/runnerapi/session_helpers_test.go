@@ -195,6 +195,7 @@ func (f *sessionJobs) Get(_ context.Context, id job.ID) (job.Job, error) {
 			Name: name, Token: 1, ExitCode: code, StartedAt: time.Time{}, FinishedAt: time.Time{}, Log: ref,
 			Earlier:     nil,
 			CleanupMode: "",
+			RunAs:       nil,
 		})
 	}
 
@@ -310,6 +311,7 @@ func (f *sessionJobs) logJob(c job.PhaseClaim) job.Job {
 			Log:         f.logRef(name),
 			Earlier:     nil,
 			CleanupMode: "",
+			RunAs:       nil,
 		})
 	}
 

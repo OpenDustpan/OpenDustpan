@@ -166,6 +166,7 @@ func planClaim(a *job.Assignment) job.StepRecord {
 		Log:         nil,
 		Earlier:     nil,
 		CleanupMode: "",
+		RunAs:       nil,
 	}
 }
 
