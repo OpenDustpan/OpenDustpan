@@ -45,7 +45,7 @@ The profile save and the launcher SHALL each call `profile.CheckFileVariable`. I
 
 ### Requirement: Helper-socket actions as the step user run in a child
 
-The launcher SHALL do each helper-socket action as the step user in a short-lived child with the step credential. These actions are the creation of `profile/` and each file, the bind of `helper.sock`, and the removal of the per-step directory. The launcher SHALL call no `fchown` and SHALL need no `CAP_CHOWN`. A missing capability of the step user set SHALL end the launcher with `ExitSandbox` before the first child.
+With a step user, the launcher SHALL do each helper-socket action in its own `dustpan-step-child` child with the step credential. The actions are the operations `mkdir`, `write` and `bind` and the removal that `launcher-step-user` defines. The launcher SHALL call no `fchown` and SHALL need no `CAP_CHOWN`. A missing capability of the step user set SHALL end the launcher with `ExitSandbox` before the first child.
 
 #### Scenario: The child makes the files and the socket
 
@@ -61,6 +61,11 @@ The launcher SHALL do each helper-socket action as the step user in a short-live
 
 - **WHEN** the launcher has the step user `3000:3000` and no `CAP_SETUID` in its effective set
 - **THEN** the launcher ends with `ExitSandbox` with the reason `capability CAP_SETUID is missing from the effective set.`, and no child starts
+
+#### Scenario: No step user
+
+- **WHEN** the launcher has no step user
+- **THEN** no child starts, and the launcher makes the files and the socket with the same checks
 
 ### Requirement: Credential files of a profile for a tool step
 
@@ -112,7 +117,7 @@ The launcher SHALL refuse more than `MaxCredentialFiles` files, a file larger th
 
 ### Requirement: Helper socket in the per-step directory for a tool step only
 
-The step-user child SHALL bind `helper.sock` in the per-step directory of `launcher-step-user`, only for a step of the role `tool`. The child SHALL bind the relative name after `fchdir`, with umask 0177, and check mode 0600 with `fstatat` and `AT_SYMLINK_NOFOLLOW`. The child SHALL send the listener to the launcher. The launcher SHALL set `DUSTPAN_HELPER_SOCKET` only for a tool step.
+Only for a step of the role `tool`, the `bind` child SHALL bind `helper.sock` in `s-<index>`, which has mode 0700. The node SHALL get mode 0600 by `fchmodat`. The child SHALL send the listener over its standard output with `SCM_RIGHTS`. `EADDRINUSE` SHALL fail the step with no unlink and no retry. The launcher SHALL set `DUSTPAN_HELPER_SOCKET` only for a tool step.
 
 #### Scenario: A hook step finds no credential
 
@@ -124,14 +129,28 @@ The step-user child SHALL bind `helper.sock` in the per-step directory of `launc
 - **WHEN** a process of a third user ID opens the socket path or a file path
 - **THEN** the open fails with `EACCES`
 
-### Requirement: The child removes the per-step directory
+#### Scenario: A node exists at the socket name
 
-At the step end, the launcher SHALL close the socket and wait for each open connection. Then the step-user child SHALL remove the per-step directory with all of its contents. A failed removal SHALL fail the phase with `ErrStepDirRemove` before the next step starts.
+- **WHEN** a node exists at `helper.sock` and the bind gives `EADDRINUSE`
+- **THEN** the step fails before its start, and the node is not unlinked
+
+### Requirement: The launcher checks the received listener
+
+Before it uses the descriptor from the `bind` child, the launcher SHALL check that `SO_DOMAIN` is `AF_UNIX`, `SO_TYPE` is `SOCK_STREAM` and `SO_ACCEPTCONN` is 1. It SHALL check that `getsockname` gives the expected socket path. Any other value SHALL end the launcher with `ExitSandbox`.
+
+#### Scenario: A listener on another path
+
+- **WHEN** the child sends a listening Unix socket whose address is not the expected path
+- **THEN** the launcher does not accept on it and ends with `ExitSandbox`
+
+### Requirement: The per-step directory is removed with the socket
+
+At the step end, the launcher SHALL close the listener and wait for each open connection. Then the removal of `launcher-step-user` SHALL remove `s-<index>` with the socket and the files. A failed removal SHALL give its sentinel `ErrStepDirRemove`, and no later step SHALL start.
 
 #### Scenario: The removal fails
 
-- **WHEN** the child cannot remove the per-step directory
-- **THEN** the next step does not start, and the step end reason names the directory
+- **WHEN** the child cannot remove `s-<index>`
+- **THEN** no later step starts, and the step end gives the one reason text of `launcher-step-user`
 
 ### Requirement: The peer of each connection is the step user
 
@@ -200,11 +219,21 @@ The step end SHALL carry `helperDenials`: one entry for each reason with a count
 - **WHEN** the step end carries no `helperDenials`
 - **THEN** the server writes no audit entry `runner.helper.denied`
 
+#### Scenario: The audit store fails
+
+- **WHEN** the append of `runner.helper.denied` fails
+- **THEN** the server answers 503, not 204, and the launcher sends the step end again
+
 ### Requirement: Start checks of the helper
 
-Before the handoff, the launcher SHALL compute the longest socket path. It SHALL add the length of `--secrets-dir` to the fixed name lengths of the step root, the per-step directory and `helper.sock`. It SHALL end with `ExitUsage` when the sum is above 107 bytes. The launcher SHALL check that it can read the credentials of a socket peer, and end with `ExitSandbox` if not.
+Before the handoff, the launcher SHALL compute the longest socket path: the length of `--secrets-dir` plus 46 bytes. It SHALL end with `ExitUsage` when the sum is above 107 bytes, or when `--secrets-dir` holds a `:`. The launcher SHALL check that it can read the credentials of a socket peer, and end with `ExitSandbox` if not.
 
 #### Scenario: A long secrets directory
 
-- **WHEN** `--secrets-dir` makes the longest socket path 108 bytes or more
+- **WHEN** `--secrets-dir` has 62 bytes, so the longest socket path has 108 bytes
 - **THEN** the launcher ends with `ExitUsage` and logs the length, the limit and the flag `--secrets-dir`
+
+#### Scenario: A colon in the secrets directory
+
+- **WHEN** `--secrets-dir` holds a `:`
+- **THEN** the launcher ends with `ExitUsage`, because `:` separates the paths of `KUBECONFIG`

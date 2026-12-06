@@ -5,20 +5,21 @@ The launcher has a helper client (`pkg/launcher/helper`) but no server. It never
 ## Decisions
 
 - One source: `protocol.CredentialsResponse` from `PathSessionCredentials`, asked once before each tool step. The token and the files come from it only.
-- The files and the socket are in the per-step directory of `launcher-step-user`. That change defines the step root and the per-step directory. This change does not define them again. The per-step directory is on the memory volume, never in `--work-dir`. The step-user child removes it at the step end, with all of its contents.
-- Each action as the step user runs in a short-lived child with the step credential. The child makes `profile/`, writes each credential file, binds the helper socket, and removes the per-step directory.
+- The files and the socket are in the per-step directory `s-<index>` of `launcher-step-user`. It has mode 0700 and the step user as owner. It is on the memory volume, never in `--work-dir`.
+- `launcher-step-user` owns the step root, the per-step directory, the child `dustpan-step-child` and the grammar of its operations (lead, 2026-12-06). This change refers to them and does not define them again.
+- This change uses three operations of that grammar: `mkdir <s-dir> profile`, `write <s-dir> profile <file name>` and `bind <s-dir> helper.sock`. Each child does one operation. The removal of `s-<index>` is the removal of `launcher-step-user`.
 - The step user makes the helper socket and the credential files in a short-lived child with the step credential, so they get the right owner with no `fchown` and no `CAP_CHOWN`. The capability set is the one in `launcher-coordinator-step-user` (`runner.StepUserCapabilities()`).
-- This change owns the helper-socket part of decision 8 of `launcher-coordinator-step-user` (lead, 2026-12-06). The launcher process never makes `profile/`, a credential file or `helper.sock`, and never removes the per-step directory. It calls no `fchown` and needs no `CAP_CHOWN`. Before the first child, the launcher calls `runner.CheckLauncherCapabilities`. A missing capability ends it with `ExitSandbox` and the shared reason text, for example `capability CAP_SETUID is missing from the effective set.`
-- With no separate step user, the child runs with the launcher credential. The code path is the same.
+- This change owns the helper-socket part of decision 8 of `launcher-coordinator-step-user` (lead, 2026-12-06). With a step user, the launcher process never makes `profile/`, a credential file or `helper.sock`, and never removes the per-step directory. It calls no `fchown` and needs no `CAP_CHOWN`. Before the first child, the launcher calls `runner.CheckLauncherCapabilities`. A missing capability ends it with `ExitSandbox` and the shared reason text, for example `capability CAP_SETUID is missing from the effective set.`
+- With no step user, no child starts, as in `launcher-step-user`. The launcher makes `profile/`, the files and the socket itself, with the same checks. It uses the removal of `launcher-step-user` and its sentinel.
 - One request on each connection. The wire format is the format of the existing client: one JSON line `{"kind","host"}` in, one JSON line `{"token"}` out.
 - The answer uses `launcher.OpenTofuAnswer`. The Git kind answers no token, because no protocol field carries a forge token.
-- No new exit code. Start checks use `ExitUsage` and `ExitSandbox`. A failure during a step fails that step. A failed removal of the per-step directory fails the phase before the next step.
+- No new exit code. Start checks use `ExitUsage` and `ExitSandbox`. A failure during a step fails that step. A failed removal of the per-step directory starts no later step, as `launcher-step-user` says.
 
 ## Structure
 
-- NEW `pkg/launcher/run/credfiles.go`: `writeProfileFiles(root *os.Root, files []protocol.CredentialFile) ([]string, error)`. It runs in the step-user child. It returns the variable lines `NAME=<path>`.
+- NEW `pkg/launcher/run/credfiles.go`: `writeProfileFiles(files []protocol.CredentialFile, id stepIdentity, stepDir string) ([]string, error)`. It checks each name and variable, then starts one `write` child for each file, with the content on standard input. It returns the variable lines `NAME=<path>`.
 - NEW `pkg/launcher/run/helpersrv.go`: an unexported type `helperServer`. Only `startHelper` makes one. It holds the listener, the expected peer UID, the server URL, the token and the denial counts. Its fields are unexported, so no caller can change the peer UID after the start.
-- NEW `pkg/launcher/run/helperbind_linux.go`: the child action that binds the socket and gives the listener to the launcher.
+- NEW `pkg/launcher/run/helperbind_linux.go`: starts the `bind` child, receives the listener and checks it (see "Who binds the socket").
 - NEW `pkg/launcher/run/peercred_linux.go`: `peerUID(c *net.UnixConn) (uint32, error)` with `syscall.GetsockoptUcred(fd, SOL_SOCKET, SO_PEERCRED)`. Standard library only. The `run` mode is Linux only.
 - `pkg/profile`: NEW `func CheckFileVariable(name string) error` with the allowlist of Q1. NEW `parseFiles` for the schema of `exports.files`. `checkExports` (pkg/profile/exports.go) and `writeProfileFiles` both call `CheckFileVariable`. Each call is a separate layer.
 - (read only) `pkg/launcher/helper/helper.go`: `ValidHost`, `MaxHost` and the request shape. The server reuses `ValidHost` and does not copy it.
@@ -60,7 +61,9 @@ exports:
 | `ARM_CLIENT_SECRET_FILE_PATH` | a file with the client secret | https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs |
 | `ARM_OIDC_TOKEN_FILE_PATH` | a file with an OpenID Connect ID token | https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs |
 
-The launcher sets one path in each variable. For `KUBECONFIG`, that is a list of one path.
+The launcher sets one path in each variable. For `KUBECONFIG`, that is a list of one path. The launcher refuses a `:` in `--secrets-dir`, because `:` separates the paths of `KUBECONFIG`.
+
+A name on the list does not limit the content of its file. For example, the content of `AWS_SHARED_CREDENTIALS_FILE` can add keys such as `credential_process`. The accepted risk of `profile:write` below covers this.
 
 Names not on the list, on purpose:
 
@@ -71,29 +74,36 @@ A credential file can run code. An AWS profile can name `credential_process` (ht
 
 ## The step directory and the socket path
 
-`launcher-step-user` defines the step root and the per-step directory. In short: the step root is on the memory volume next to `launcher-XXXX`. It has the launcher UID, mode 0711, and its own owner and mode check. Inside it, each step has one directory with a fixed short name, made by the step-user child with mode 0700. This change uses that definition. If the names of `launcher-step-user` change, this change follows them.
+`launcher-step-user` defines the step root and the per-step directory. In short (lead, 2026-12-06):
+
+- The memory volume directory (`--secrets-dir`) has mode 0711. Other users cannot list it. The launcher checks it at the start, and ends with `ExitSandbox` if not.
+- The step root is in it, with mode 1733, so that the child can make a directory in it. Its name is 26 base32 characters of 128 random bits from `crypto/rand`. A third UID cannot list the volume directory and cannot guess the name.
+- Each step has the directory `s-<index>`, at most 6 bytes. The child makes it with mode 0700 and the step user as owner. A name that exists already fails closed with `EEXIST`.
+
+If the names or the modes of `launcher-step-user` change, this change follows them.
 
 The paths of a tool step:
 
-- `<per-step directory>/helper.sock`: the helper socket.
-- `<per-step directory>/profile/`: the credential files, mode 0700, made by the child.
+- `<s-dir>/helper.sock`: the helper socket, mode 0600.
+- `<s-dir>/profile/`: the credential files, mode 0600, in a directory of mode 0700.
 
-The longest socket path is a sum of fixed lengths. The sum is the length of `--secrets-dir`, the longest step root name, the longest per-step directory name, 11 for `helper.sock`, and 3 for the separators. The lengths come from the constants of `launcher-step-user`. `sun_path` has 108 bytes, with one byte for the end NUL, so the limit is 107. The start check computes the sum and refuses a sum above 107 with `ExitUsage`. `TestHelperSocketPathFits` builds the real path of the largest step index and asserts that its length equals the sum.
+The longest socket path is the length of `--secrets-dir` plus 46 bytes. The 46 bytes are 26 for the step root name, 6 for `s-<index>`, 11 for `helper.sock`, and 3 for the separators. `sun_path` has 108 bytes, with one byte for the end NUL, so the limit is 107. So `--secrets-dir` has at most 61 bytes. The start check computes the sum and refuses a sum above 107 with `ExitUsage`. `TestHelperSocketPathFits` builds the real path of step index 9999 and asserts that its length equals the sum.
 
-## Who binds the socket
+## Who binds the socket (lead, 2026-12-06)
 
-- The launcher makes a socket pair. It starts the step-user child with one end.
-- The child opens the per-step directory through `os.Root` and changes its current directory to it with `fchdir`. It sets the umask to 0177. It binds the relative name `helper.sock`, so the node gets mode 0600 and the step user as owner at its creation.
-- The child calls `listen`, checks the node with `fstatat` and `AT_SYMLINK_NOFOLLOW` inside `os.Root`, and sends the listener to the launcher with `SCM_RIGHTS`. Then it ends.
-- No code changes the mode or the owner of the socket by its path. A wrong owner, a wrong mode or a node that is not a socket fails the step before its start.
-- The umask is process wide. The child is short-lived and does one action, so the umask changes no other file. The credential files get mode 0600 from `O_CREATE` with the same umask.
+- The launcher makes a socket pair. One end is the standard output of the `bind` child. It is not an `ExtraFiles` entry.
+- The child opens `<s-dir>` through `os.Root` and binds `helper.sock` in it. It sets mode 0600 on the node with `fchmodat` through `os.Root`. It uses no umask. It calls `listen`.
+- The child sends the listening descriptor to the launcher with `SCM_RIGHTS` over its standard output. Then it ends.
+- The launcher checks the received descriptor before use: `SO_DOMAIN` is `AF_UNIX`, `SO_TYPE` is `SOCK_STREAM`, `SO_ACCEPTCONN` is 1, and `getsockname` gives the expected path. Any other value ends the launcher with `ExitSandbox`.
+- `EADDRINUSE` fails the step closed. The launcher does not unlink the node and does not try again.
 - The launcher accepts on the listener. It does the peer check on each connection.
+- Three layers each stop a third UID alone: the mode 0700 of `<s-dir>`, the mode 0600 of the node, and the peer UID compare.
 
 ## The removal of the step directory
 
 - At the step end, the launcher closes the listener and waits for each connection.
-- The step-user child removes the per-step directory with all of its contents, through `os.Root`.
-- A failed removal fails closed. The phase fails before the next step, and the step end records the reason.
+- The child removes `s-<index>` with the socket and the files, with the removal of `launcher-step-user`. That removal has one reason text and one sentinel, `ErrStepDirRemove`.
+- A failed removal fails closed: no later step starts, as `launcher-step-user` says.
 - The sweep of `launcher-namespace-sweep` runs before the removal, so no step process writes into the directory during the removal.
 
 ## Contract
@@ -117,8 +127,10 @@ var (
     ErrHelperRequest  = errors.New("helper request is not valid")
     ErrSocketPath     = errors.New("helper socket path is too long")
     ErrPeerCred       = errors.New("peer credentials are not available")
-    ErrStepDirRemove  = errors.New("step directory was not removed")
+    ErrHelperListener = errors.New("helper listener is not valid")
+    ErrHelperBind     = errors.New("helper socket bind failed")
 )
+// ErrStepDirRemove is the sentinel of launcher-step-user. This change adds none.
 
 // pkg/profile
 var ErrFileVariable = errors.New("variable is not a credential file variable")
@@ -155,10 +167,13 @@ The comments `// Q1` and `// Q4` in this Contract are references for the reader 
 - `ErrSocketPath` and `ErrPeerCred` end the launcher before the handoff, with `ExitUsage` and `ExitSandbox`.
 - `ErrCredentialFile`, `ErrCredentialVar` and a `startHelper` error fail the step before its start. `startHelper` refuses an empty token.
 - `ErrHelperPeer` and `ErrHelperRequest` close one connection and count one denial. The step continues.
-- `ErrStepDirRemove` fails the phase before the next step.
+- `ErrHelperListener` ends the launcher with `ExitSandbox`.
+- `ErrHelperBind` fails the step before its start. `EADDRINUSE` gives it, with no unlink and no retry.
+- `ErrStepDirRemove` of `launcher-step-user` starts no later step.
 - The launcher counts each denial under its reason. A count stops at `MaxHelperDenialCount`. The step end lists each reason with a count above 0, in the order of the enum.
 - The server checks `helperDenials`. It answers 400 for an unknown reason, a reason twice, more than 5 entries, a count below 1 or a count above `MaxHelperDenialCount`. A 400 writes the audit entry `runner.step.end-refused`.
 - The server writes one audit entry `runner.helper.denied` with outcome denied for each step with at least one entry. The entry names each reason and its count (Q2, lead, 2026-12-06).
+- A failed append of `runner.helper.denied` answers 503, and the launcher sends the step end again. The server never answers 204 before the entry is stored, so no denial is lost behind a 204.
 - Profile save: `POST /profiles` and `POST /profiles/{profile}/revisions` answer 400 with the code of `ErrInvalid` for an `exports.files` entry that is not valid. The message names the file name, the key and the value.
 
 ## Layers (defense in depth)
@@ -171,9 +186,10 @@ The comments `// Q1` and `// Q4` in this Contract are references for the reader 
 | 1. Boundary allowlist | count and size | Q4 limits | `TestCredentialFilesLimits` | remove the total check: the 1 MiB + 1 row writes |
 | 1. Boundary allowlist | request line | size, `DisallowUnknownFields`, kind in {`opentofu`, `git`}, `helper.ValidHost` | `TestHelperServerRefusesHostileRequests` | remove the kind check: the row `ssh` answers |
 | 1. Boundary allowlist | step end `helperDenials` | reason enum, unique, counts in range | the denial record test (1.13) | remove the enum check: the row `other` stores |
-| 2. Containment | file path | `os.Root` on `<per-step directory>/profile`, `O_CREATE`, `O_EXCL`, `O_NOFOLLOW` | `TestCredentialFilesStayInRoot` | replace `root.OpenFile` with `os.OpenFile`: the link row writes outside |
-| 2. Containment | socket path | `fchdir` into the `os.Root` directory, relative bind, `fstatat` with `AT_SYMLINK_NOFOLLOW` gives a socket | `TestHelperSocketPathContained` | bind the full path: the row with a link at the per-step directory binds outside |
-| 3. Smallest effect | modes and owner | 0600 files and socket, 0700 `profile/`, owner from the child with the step credential, `fstat` check | `TestHelperSocketModeAndOwner`, `TestCredentialFilesModeAndOwner` | remove the `fstat` check: a file made by the launcher process, not the child, passes |
+| 2. Containment | file path | the `write` operation of `launcher-step-user`: `os.Root`, `O_EXCL`, `O_NOFOLLOW` | `TestCredentialFilesStayInRoot` | replace `root.OpenFile` with `os.OpenFile`: the link row writes outside |
+| 2. Containment | socket path | bind through `os.Root`; `EADDRINUSE` fails closed | `TestHelperSocketPathContained` | bind the full path: the row with a link at the per-step directory binds outside |
+| 2. Containment | received listener | `SO_DOMAIN`, `SO_TYPE`, `SO_ACCEPTCONN`, `getsockname` | `TestHelperListenerChecked` | remove the `getsockname` compare: a listener on another path is used |
+| 3. Smallest effect | modes and owner | 0700 `<s-dir>`, 0600 socket by `fchmodat`, 0600 files, owner from the child, `fstat` check | `TestHelperSocketModeAndOwner`, `TestCredentialFilesModeAndOwner`, `TestHelperPathStepUserOnly` | remove the `fchmodat`, or the `fstat` check: the row of that check passes |
 | 3. Smallest effect | time and count | read deadline, connection cap, tool step only, close and removal at the step end | `TestHelperServerLimits`, `TestHookStepGetsNoSocket`, `TestStepDirRemovedByChild` | remove the deadline: the slow row blocks past 5 s |
 | 4. Point of use | peer | `peerUID(conn) == id.uid` on each connection, before the read | `TestHelperSocketRefusesAnotherPeer`, `TestHelperPathStepUserOnly` | remove the compare: the other-UID row gets a token |
 | 5. Fail closed | errors | any error closes the connection with no bytes; a `peerUID` error is a denial; each denial counted under its reason (Q2); a failed removal stops the phase | `TestHelperServerFailsClosed`, `TestStepDirRemovedByChild` | return the answer on error: the `peerUID` error row gets a token |
@@ -182,7 +198,9 @@ Each redundant check has a defense-in-depth comment. The server check of `ValidH
 
 ## Threat model
 
-- A process of another user on the same host connects to the socket. Layer 4 refuses it. The mode 0700 of the per-step directory and the mode 0600 of the socket refuse it first, when its user is not the step user.
+- A process of another user on the same host connects to the socket. The mode 0700 of `<s-dir>`, the mode 0600 of the node and the peer UID compare each refuse it alone.
+- A third UID that learns the step root name can make `s-<n+1>` first, or fill the tmpfs. The child then fails with `EEXIST`, and the step fails closed. This residual risk is a denial of service, not a leak (lead, 2026-12-06).
+- A child sends a descriptor that is not the expected listener. The launcher check refuses it with `ExitSandbox`.
 - A hostile profile sets a variable that changes the process start, for example `LD_PRELOAD`. Layer 1 (Q1) refuses it, at the save and in the launcher, because it is not on the allowlist.
 - A person with `profile:write` can store a credential file that runs code. Examples are an AWS profile with `credential_process`, a kubeconfig with an `exec` plugin, and a Google configuration with an executable source. So `profile:write` gives the right to run code in the tool steps of the attached units. This is an accepted risk (lead, 2026-12-06). The guide and the catalog of code rules say so.
 - A hostile profile names a file `../../launcher`. Layers 1 and 2 refuse it.
@@ -193,10 +211,11 @@ Each redundant check has a defense-in-depth comment. The server check of `ValidH
 - A process that a tool step or a hook step leaves running, a daemon, lives into a later step. This risk is not accepted. The sweep of `launcher-namespace-sweep` (part 1, and part 2 for a step user) ends it after each step. Task 2.4 is gated on that change.
 - One denial hides another. The step end carries one count for each reason, so each reason with a count above 0 reaches the audit entry.
 - A launcher ends with `ExitUnreported` or a crash. It sends no step end, so its denial counts are lost. The guide says so.
+- The audit store fails at the step end. The server answers 503 and the launcher sends the step end again.
 
 ## Risks
 
 - The child owns each file from its creation. A file made by the launcher process would have the launcher as owner. The `fstat` check of the owner refuses it.
 - `SO_PEERCRED` gives the credentials at `connect` time. A peer that changes its user ID after `connect` keeps the old one. A step user has no `CAP_SETUID`, so it cannot change its user ID.
-- The socket path limit of 107 bytes can refuse a long `--secrets-dir`. The start check gives the length and the flag.
+- The socket path limit of 107 bytes refuses a `--secrets-dir` longer than 61 bytes. The start check gives the length and the flag.
 - A field of a credential file that a step prints alone is not masked. The mask is the whole content. The guide says so.

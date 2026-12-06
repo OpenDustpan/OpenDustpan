@@ -19,9 +19,9 @@ The user path this change must make work:
 
 1. **Profile save.** The engineer saves a profile with an `exports.files` entry. The entry names its file name, its variable and its content. The save refuses a variable that is not on the allowlist.
 2. **Job open.** The engineer starts a run with a profile whose consumer is the launcher.
-3. **Before each tool step.** The launcher asks the session for the credentials of the step. A child with the step credential writes each credential file in the step directory and binds the helper socket. The variable of each file holds its path.
+3. **Before each tool step.** The launcher asks the session for the credentials of the step. Children with the step credential write each credential file in the step directory and bind the helper socket, one operation for each child. The variable of each file holds its path.
 4. **Tool step.** OpenTofu calls `terraform-credentials-dustpan get <host>`. The helper asks the socket. The launcher checks the user ID of the peer, and answers the job token for the server host only.
-5. **Step end.** The launcher closes the socket. A child with the step credential removes the step directory. The step end carries one denial count for each reason.
+5. **Step end.** The launcher closes the listener. A child with the step credential removes the step directory with the socket and the files. The step end carries one denial count for each reason.
 6. **Docs.** The NEW guide `docs/guides/launcher-credentials.md` tells the engineer what a tool step gets, where, and what works today. `docs/reference/profiles-api.md` gives the schema of `exports.files`.
 
 Errors the person may hit, and the one command that helps:
@@ -29,10 +29,12 @@ Errors the person may hit, and the one command that helps:
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
 | The variable of a file is not on the allowlist. | The save answers 400: `exports.files.<name>.variable <value> is not a credential file variable. Use one of the list in the guide.` | `curl` of the profile, in the guide |
-| The socket path is too long. | The launcher ends with `ExitUsage` before the handoff: `the helper socket path is <n> bytes; the limit is 107. Use a shorter --secrets-dir.` | `dustpan-launcher run --help` |
+| The socket path is too long. | The launcher ends with `ExitUsage` before the handoff: `the helper socket path is <n> bytes; the limit is 107. Use a --secrets-dir of 61 bytes or less.` | `dustpan-launcher run --help` |
+| `--secrets-dir` holds a `:`. | The launcher ends with `ExitUsage`: `--secrets-dir must not hold ":".` | `dustpan-launcher run --help` |
+| The bind child sends a descriptor that is not the expected listener. | The launcher ends with `ExitSandbox`: `the helper listener is not valid: <check>.` | `dustpan-launcher run --help` |
 | The kernel gives no peer credentials. | The launcher ends with `ExitSandbox`: `the launcher cannot read the user ID of a socket peer.` | `uname -r` in the image |
 | A credential file name or variable is not valid. | The step fails before its start. The step end gives `credential file <n> of profile <name> is not valid: <reason>.` | `curl` of the profile, in the guide |
-| The step directory cannot be removed. | The next step does not start. The phase fails with `the step directory of step <n> was not removed: <reason>.` | `curl` of the job, in the guide |
+| The step directory cannot be removed. | No later step starts. The reason text is the one of `launcher-step-user`. | `curl` of the job, in the guide |
 | The helper gets no answer, because the peer user is not the step user. | The helper ends with an error. The job shows one denial entry for the step, with a count for each reason (Q2). | `curl` of the job, in the guide |
 
 ## What Changes
@@ -40,14 +42,14 @@ Errors the person may hit, and the one command that helps:
 - `exports.files` gets a schema. Each entry has a file name, a `variable` and a `content`. The save checks the file name, the variable and the content reference (Q6).
 - One shared rule `profile.CheckFileVariable` accepts only the names of a fixed allowlist of credential file variables. The profile save and the launcher both call it (Q1).
 - Before each step of the role `tool`, the launcher calls the session route for credentials. It is the one source of the token and of the profile files.
-- A short-lived child with the step credential writes each profile file at `<step directory>/profile/<name>` through `os.Root`. The file has mode 0600 and the step user as owner from its creation (Q5).
-- The step directory is the per-step directory of `launcher-step-user`, on the memory volume. This change does not define it again. Nothing goes in `--work-dir`.
+- The `mkdir` and `write` operations of the child of `launcher-step-user` write each profile file at `<step directory>/profile/<name>` through `os.Root`. The file has mode 0600 and the step user as owner from its creation (Q5).
+- The step directory is `s-<index>` of `launcher-step-user`, mode 0700, on the memory volume. That change owns the step root, the child and its operations. This change does not define them again. Nothing goes in `--work-dir`.
 - The launcher sets the variable of each file to its path. It adds each whole file content and the token to the masks.
-- The same child binds the helper socket at `<step directory>/helper.sock` and gives the listener to the launcher. The launcher answers one request on each connection, only to a peer whose user ID is the step user.
+- The `bind` operation binds the helper socket at `<step directory>/helper.sock`, sets mode 0600 with `fchmodat`, and sends the listener over its standard output. The launcher checks the listener before use. The launcher answers one request on each connection, only to a peer whose user ID is the step user.
 - The launcher checks each request again at the boundary: size, unknown fields, kind and host. It answers with `OpenTofuAnswer`.
-- Each refused connection closes with no answer. The launcher counts the denial under one of five reasons. The step end carries one count for each reason (Q2).
-- At the step end, a child with the step credential removes the step directory. A failed removal stops the phase before the next step.
-- A start self-test of the peer credentials and a check of the longest socket path. They end the launcher with `ExitSandbox` and `ExitUsage`.
+- Each refused connection closes with no answer. The launcher counts the denial under one of five reasons. The step end carries one count for each reason (Q2). A failed audit write answers 503, and the launcher sends the step end again.
+- At the step end, the removal of `launcher-step-user` removes the step directory with the socket. A failed removal starts no later step.
+- A start self-test of the peer credentials, a check of the longest socket path, and a refusal of `:` in `--secrets-dir`. They end the launcher with `ExitSandbox` and `ExitUsage`.
 - The NEW guide `docs/guides/launcher-credentials.md`, the `exports.files` section of `docs/reference/profiles-api.md`, and e2e steps.
 
 Not in this change:
@@ -57,13 +59,13 @@ Not in this change:
 - The renewal of a token file (ADR 203 decision 7).
 - The server fill of `Files` in the credentials answer. `refuseStep` stays for a step with a profile until it lands (Q3).
 - A Git forge token. No protocol field carries one, so the Git kind gets no token.
-- The definition of the step root and of the per-step directory. `launcher-step-user` owns it.
+- The definition of the step root, the per-step directory, the child `dustpan-step-child` and its operations `mkdir`, `write` and `bind`. `launcher-step-user` owns them (lead, 2026-12-06).
 
 ## Depends on
 
-- `launcher-step-user` (PR #4817). It defines the step root, the per-step directory and the child with the step credential. This change uses them through `stepIdentity`.
+- `launcher-step-user` (PR #4817). It defines the step root, the per-step directory, the child `dustpan-step-child`, its operations and the removal with `ErrStepDirRemove`. This change uses them through `stepIdentity`.
 - `launcher-coordinator-step-user` (PR #4825). It defines the one capability set, `runner.StepUserCapabilities()`, and the child model. This change owns the helper-socket part of that child model, with its own requirement and task 1.17 (lead, 2026-12-06). The capability error text is the same in both changes.
-- `launcher-namespace-sweep`, part 1 and part 2. Part 1 sweeps the processes of a step after each step. Part 2 does it for a separate step user. Task 2.4 is gated on both (task 0.4).
+- `launcher-namespace-sweep`, part 1 and part 2. Part 1 sweeps the processes of a step after each step. Part 2 does it for a separate step user. Its reap rule names the `dustpan-step-child` processes, and the group kill goes only through `dustpan-step-child`. Task 2.4 is gated on both (task 0.4).
 - `130-138-launcher-steps-execution` (the step start and the step end).
 - This change does not repeat their scope.
 
@@ -121,8 +123,11 @@ Open questions: none. The lead answered Q1 to Q7 on 2026-12-06. Each answer is b
 Considered and answered:
 
 - Does the peer check use the user ID only? Yes. ADR 134 decision 11 names "user ID". The group ID and the PID are not part of the check.
-- What user does the check compare with when no step user is set? `StepUser.Owner(launcher).UID`, which is the launcher user. The check runs in both cases.
+- What user does the check compare with when no step user is set? The launcher user ID. The check runs in both cases.
 - Does a hook step get the socket? No (ADR 134 decision 11).
 - Can a credential file run code? Yes. An AWS profile can name `credential_process`. A kubeconfig can name an `exec` plugin. A Google credential configuration can name an executable source. So `profile:write` gives the right to run code in the tool steps of the attached units. This is an accepted risk (lead, 2026-12-06). The guide and the catalog of code rules say so.
 - Is `LANG` on a list? No. The allowlist replaces the denylist, so the earlier entry for `LANG` is gone.
 - Where do the denials go when no step end is sent? Nowhere. The guide says so.
+- Where is the socket? In `s-<index>`, mode 0700, with the node at mode 0600 (lead, 2026-12-06). This replaces an earlier layout with a socket directory of its own.
+- Can a third user find the step root? No. The volume directory has mode 0711, and the step root name has 128 random bits. A user that learns the name can only cause a fail-closed denial.
+- Can denials be lost behind a 204? No. A failed audit write answers 503, and the launcher sends the step end again.
