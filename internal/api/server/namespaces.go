@@ -49,9 +49,13 @@ var errInvalidNamespaceBody = errors.New(`invalid namespace body: provide {"name
 // before the handler. A name holds at most 100 characters, so this is ample.
 const maxNamespaceBodyBytes = 8192
 
-// createNamespaceRequest is the create body: the name of the namespace.
+// createNamespaceRequest is the create body: the name of the namespace and
+// the optional opt-out of the default placement. When defaultPlacement is
+// missing, it is true: the namespace gets the collection default and one
+// catch-all placement rule for each tool.
 type createNamespaceRequest struct {
-	Name string `json:"name"`
+	Name             string `json:"name"`
+	DefaultPlacement *bool  `json:"defaultPlacement,omitempty"`
 }
 
 // createNamespaceResponse answers a created namespace: its stable ID, name,
@@ -71,18 +75,27 @@ type createNamespaceResponse struct {
 // decodeNamespaceName reads body as a create request and answers the parsed
 // namespace name.
 func decodeNamespaceName(body []byte) (namespace.Name, error) {
+	name, _, err := decodeNamespaceCreate(body)
+
+	return name, err
+}
+
+// decodeNamespaceCreate reads body as a create request and answers the parsed
+// namespace name and whether the namespace keeps the default placement. A
+// missing defaultPlacement keeps it.
+func decodeNamespaceCreate(body []byte) (namespace.Name, bool, error) {
 	var req createNamespaceRequest
 
 	if err := json.Unmarshal(body, &req); err != nil {
-		return "", errInvalidNamespaceBody
+		return "", false, errInvalidNamespaceBody
 	}
 
 	name, err := namespace.ParseName(req.Name)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 
-	return name, nil
+	return name, req.DefaultPlacement == nil || *req.DefaultPlacement, nil
 }
 
 // resolveCreateNamespace returns the object the create acts on: the
@@ -117,14 +130,14 @@ func (h *Handler) createNamespace(w http.ResponseWriter, r *http.Request, p iden
 		return
 	}
 
-	name, err := decodeNamespaceName(body)
+	name, defaultPlacement, err := decodeNamespaceCreate(body)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
 		return
 	}
 
-	ns, err := h.storeNamespace(r, p, name)
+	ns, err := h.storeNamespace(r, p, name, defaultPlacement)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
@@ -141,14 +154,15 @@ func (h *Handler) createNamespace(w http.ResponseWriter, r *http.Request, p iden
 }
 
 // storeNamespace stores the namespace name. With an access service, the
-// namespace, the namespace-admin grant of the creator and the audit entry
-// commit together. It does not wrap the error: the error of either service
+// namespace, the namespace-admin grant of the creator, the default placement
+// (unless the request opts out) and the audit entries commit together. It does not wrap the error: the error of either service
 // already starts with "create namespace" and the name, and the 400 and 409
 // answers send its text.
 func (h *Handler) storeNamespace(
 	r *http.Request,
 	p identity.Principal,
 	name namespace.Name,
+	defaultPlacement bool,
 ) (namespace.Namespace, error) {
 	if h.access == nil {
 		return h.namespaces.Create(r.Context(), name)
@@ -157,7 +171,7 @@ func (h *Handler) storeNamespace(
 	ns := h.namespaces.New(name)
 
 	e := callerEntry(r, p, identity.ActionServerCreateNamespace)
-	if _, err := h.access.CreateNamespace(r.Context(), e, p, ns); err != nil {
+	if _, err := h.access.CreateNamespace(r.Context(), e, p, ns, access.CreateOptions{DefaultPlacement: defaultPlacement}); err != nil {
 		return namespace.Namespace{}, err
 	}
 

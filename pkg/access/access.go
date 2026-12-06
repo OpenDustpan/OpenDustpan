@@ -43,6 +43,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -587,7 +588,39 @@ type GrantStore interface {
 	// it in the chain of the new namespace, in the order of grants, so the
 	// chain starts with the grants. A grant that fails to insert leaves no
 	// namespace row.
-	CreateNamespaceWithGrants(ctx context.Context, ns namespace.Namespace, grants []Grant, e audit.Entry) error
+	//
+	// When d is not nil, the store also persists the default collection and
+	// the placement rules of d in the same transaction, after the grants. It
+	// appends one audit entry for the collection and one for each rule, built
+	// from d.Entry, in the chain of the new namespace. A collection or rule
+	// that fails to insert leaves no namespace, grant, collection or rule. It
+	// returns ErrInvalid when the collection ID or a rule is not valid. A nil d
+	// stores no collection and no rule.
+	CreateNamespaceWithGrants(
+		ctx context.Context, ns namespace.Namespace, grants []Grant, d *NamespaceDefault, e audit.Entry,
+	) error
+}
+
+// NamespaceDefault is the default placement of a new namespace: one
+// collection and the placement rules that name it. The store persists it in
+// the transaction that makes the namespace.
+type NamespaceDefault struct {
+	// Collection is the default collection.
+	Collection collection.Collection
+	// Rules are the placement rules, in order. Each names Collection by its
+	// stable ID.
+	Rules []collection.Rule
+	// Entry is the audit entry that the store copies for the collection and
+	// for each rule. It keeps the reason of the create request.
+	Entry audit.Entry
+}
+
+// CreateOptions are the options of Service.CreateNamespace.
+type CreateOptions struct {
+	// DefaultPlacement stores the collection default and one catch-all
+	// placement rule for each tool with the namespace. When it is false, the
+	// namespace has no collection and no rule.
+	DefaultPlacement bool
 }
 
 // NamespaceGrantsReason is the reason of the audit entry of each grant of a

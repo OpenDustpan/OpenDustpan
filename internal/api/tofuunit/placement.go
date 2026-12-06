@@ -81,9 +81,12 @@ type WritableNamespaces interface {
 
 // PlaceRequest is what Place needs to place one new workspace.
 type PlaceRequest struct {
-	Request    *http.Request
-	Principal  identity.Principal
-	Ref        workspace.Ref
+	Request   *http.Request
+	Principal identity.Principal
+	Ref       workspace.Ref
+	// Project is the optional project of the create request. A project that
+	// names an existing collection places the workspace; the rules read it.
+	Project    string
 	Guard      Guard
 	Namespaces WritableNamespaces
 	Workspaces WorkspaceReader
@@ -192,7 +195,7 @@ func (p *Placer) RequireEnabled(obj identity.Object) error {
 // rule matches, a namespace that does not exist and a workspace that exists
 // get their own errors first.
 func (p *Placer) rule(ctx context.Context, req PlaceRequest) (collection.Rule, error) {
-	rule, err := p.Rules.Place(ctx, req.Ref.Namespace, Tool, projectAny, req.Ref.Name.String())
+	rule, err := p.Rules.Place(ctx, req.Ref.Namespace, Tool, req.Project, req.Ref.Name.String())
 	if !errors.Is(err, collection.ErrNoPlacement) {
 		return rule, err
 	}
