@@ -227,7 +227,6 @@ func testPlanClosure(
 	return reviewrequest.PlanClosure{
 		Unit:          unit,
 		Operations:    ops,
-		Closure:       nil,
 		UnseenReaders: 0,
 		Graph:         graph,
 	}
@@ -241,6 +240,46 @@ func testGraphOf(t *testing.T, address string) reviewrequest.PlanGraph {
 		[]reviewrequest.Operation{{Address: address, Kind: reviewrequest.OperationUpdate}},
 		nil, nil, nil,
 	)
+	if err != nil {
+		t.Fatalf("NewPlanGraph: %v", err)
+	}
+
+	return graph
+}
+
+// TestCheckerCountedAddressMeetsInstance proves that the checker joins a
+// replaced address with no instance key to a write of one of its instances.
+// The graph layer has its own test; this one runs with the checker only.
+func TestCheckerCountedAddressMeetsInstance(t *testing.T) {
+	t.Parallel()
+
+	replaceOps := []reviewrequest.Operation{{
+		Address: "aws_instance.web",
+		Kind:    reviewrequest.OperationReplaceDeleteFirst,
+	}}
+	otherOps := []reviewrequest.Operation{{
+		Address: "aws_instance.web[0]",
+		Kind:    reviewrequest.OperationUpdate,
+	}}
+
+	a := testPlanClosure(t, testGraphOfOps(t, replaceOps), replaceOps)
+	b := testPlanClosure(t, testGraphOfOps(t, otherOps), otherOps)
+
+	res, err := conflictcheck.Checker{}.Check(t.Context(), a, b)
+	if err != nil {
+		t.Fatalf("Check() error = %v", err)
+	}
+
+	if res.Disjoint {
+		t.Fatalf("Check() = %+v, want a conflict", res)
+	}
+}
+
+// testGraphOfOps returns the graph of a list of operations.
+func testGraphOfOps(t *testing.T, ops []reviewrequest.Operation) reviewrequest.PlanGraph {
+	t.Helper()
+
+	graph, err := reviewrequest.NewPlanGraph(ops, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("NewPlanGraph: %v", err)
 	}

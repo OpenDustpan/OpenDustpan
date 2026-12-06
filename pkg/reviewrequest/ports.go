@@ -121,7 +121,6 @@ type ClosureResolver interface {
 type PlanClosure struct {
 	Unit          identity.Object
 	Operations    []Operation
-	Closure       []string
 	UnseenReaders int
 	Graph         PlanGraph
 }

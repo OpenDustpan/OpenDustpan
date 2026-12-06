@@ -139,22 +139,24 @@ func graphMatches(plan reviewrequest.PlanClosure) bool {
 }
 
 // sharedAddress reports the first address that one plan reads and the other
-// writes, or that both plans write.
+// writes, or that both plans write. It compares addresses without their
+// instance keys, so a read of "aws_instance.web" meets a write of
+// "aws_instance.web[0]".
 func sharedAddress(a, b reviewrequest.PlanClosure) (reviewrequest.ConflictResult, bool) {
-	aWrites := writeSet(a.Operations)
-	bWrites := writeSet(b.Operations)
+	aWrites := normalizedSet(writeAddresses(a.Operations))
+	bWrites := normalizedSet(writeAddresses(b.Operations))
 	aReads := a.Graph.Reads()
 	bReads := b.Graph.Reads()
 
-	if address, ok := firstAddress(sortedWriteIntersection(aWrites, bWrites)); ok {
+	if address, ok := firstAddress(sortedIntersection(aWrites, bWrites)); ok {
 		return conflict(reviewrequest.ReasonClosureReachesOtherPlan, []string{address}), true
 	}
 
-	if address, ok := firstAddress(sortedReadWriteIntersection(aReads, bWrites)); ok {
+	if address, ok := firstAddress(sortedReadIntersection(aReads, bWrites)); ok {
 		return conflict(reviewrequest.ReasonClosureReachesOtherPlan, []string{address}), true
 	}
 
-	if address, ok := firstAddress(sortedReadWriteIntersection(bReads, aWrites)); ok {
+	if address, ok := firstAddress(sortedReadIntersection(bReads, aWrites)); ok {
 		return conflict(reviewrequest.ReasonClosureReachesOtherPlan, []string{address}), true
 	}
 
@@ -170,20 +172,31 @@ func firstAddress(addresses []string) (string, bool) {
 	return addresses[0], true
 }
 
-// writeSet returns the addresses that the operations change.
-func writeSet(operations []reviewrequest.Operation) map[string]struct{} {
-	out := make(map[string]struct{}, len(operations))
+// writeAddresses returns the addresses that the operations change.
+func writeAddresses(operations []reviewrequest.Operation) []string {
+	out := make([]string, 0, len(operations))
 
 	for _, op := range operations {
-		out[op.Address] = struct{}{}
+		out = append(out, op.Address)
 	}
 
 	return out
 }
 
-// sortedWriteIntersection returns the sorted addresses that both write sets
+// normalizedSet returns the set of the addresses without their instance keys.
+func normalizedSet(addresses []string) map[string]struct{} {
+	out := make(map[string]struct{}, len(addresses))
+
+	for _, address := range addresses {
+		out[reviewrequest.NormalizeAddress(address)] = struct{}{}
+	}
+
+	return out
+}
+
+// sortedIntersection returns the sorted normalized addresses that both sets
 // hold.
-func sortedWriteIntersection(a, b map[string]struct{}) []string {
+func sortedIntersection(a, b map[string]struct{}) []string {
 	out := make([]string, 0, min(len(a), len(b)))
 
 	for address := range a {
@@ -194,17 +207,18 @@ func sortedWriteIntersection(a, b map[string]struct{}) []string {
 
 	slices.Sort(out)
 
-	return slices.Compact(out)
+	return out
 }
 
-// sortedReadWriteIntersection returns the sorted addresses that one read set
-// and one write set both hold.
-func sortedReadWriteIntersection(reads []string, writes map[string]struct{}) []string {
+// sortedReadIntersection returns the sorted normalized addresses that one read
+// list and one normalized write set both hold.
+func sortedReadIntersection(reads []string, writes map[string]struct{}) []string {
 	var out []string
 
 	for _, address := range reads {
-		if _, ok := writes[address]; ok {
-			out = append(out, address)
+		normalized := reviewrequest.NormalizeAddress(address)
+		if _, ok := writes[normalized]; ok {
+			out = append(out, normalized)
 		}
 	}
 

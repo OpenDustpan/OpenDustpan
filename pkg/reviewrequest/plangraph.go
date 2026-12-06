@@ -72,6 +72,7 @@ type PlanGraph struct {
 	dependents map[string][]string
 	unresolved map[string]struct{}
 	closures   map[string][]string
+	touched    map[string][]string
 	provable   bool
 }
 
@@ -93,6 +94,7 @@ func NewPlanGraph(ops []Operation, reads []string, edges []Edge, unresolved []st
 		dependents: make(map[string][]string, len(reads)),
 		unresolved: make(map[string]struct{}, len(unresolved)),
 		closures:   make(map[string][]string),
+		touched:    make(map[string][]string),
 		provable:   true,
 	}
 
@@ -127,6 +129,8 @@ func finishPlanGraph(g PlanGraph) PlanGraph {
 
 		return g
 	}
+
+	g.indexTouched()
 
 	closures, ok := computeClosures(g)
 	if !ok {
@@ -241,6 +245,51 @@ func (g *PlanGraph) addEdges(edges []Edge) error {
 	}
 
 	return nil
+}
+
+// NormalizeAddress removes each instance key from each segment of address, so
+// that two instances of one resource, and the resource itself, compare equal:
+// "aws_instance.web[0]" and "aws_instance.web" give "aws_instance.web".
+func NormalizeAddress(address string) string {
+	segments := splitPlanPath(address)
+
+	for i, segment := range segments {
+		if before, _, ok := strings.Cut(segment, "["); ok {
+			segments[i] = before
+		}
+	}
+
+	return strings.Join(segments, ".")
+}
+
+// indexTouched groups the addresses that the plan changes or reads by their
+// normalized address, so that a counted resource and each of its instances
+// meet.
+func (g *PlanGraph) indexTouched() {
+	for address := range g.writes {
+		key := NormalizeAddress(address)
+		g.touched[key] = append(g.touched[key], address)
+	}
+
+	for address := range g.reads {
+		if _, ok := g.writes[address]; ok {
+			continue
+		}
+
+		key := NormalizeAddress(address)
+		g.touched[key] = append(g.touched[key], address)
+	}
+
+	for key := range g.touched {
+		slices.Sort(g.touched[key])
+	}
+}
+
+// touching returns the sorted addresses that the plan changes or reads and
+// that have the same normalized address as addr. It matches an address with
+// an instance key to the same address without it, and the reverse.
+func (g *PlanGraph) touching(addr string) []string {
+	return g.touched[NormalizeAddress(addr)]
 }
 
 // writesAddr reports whether the plan changes addr.
@@ -433,13 +482,14 @@ func (g *PlanGraph) proveOne(replaced string, other PlanGraph) (ConflictResult, 
 
 // reaches reports a conflict when the plan reads or writes addr.
 func (g *PlanGraph) reaches(addr string) (ConflictResult, bool) {
-	if !g.writesAddr(addr) && !g.readsAddr(addr) {
+	matches := g.touching(addr)
+	if len(matches) == 0 {
 		return ConflictResult{Disjoint: false, Resources: nil, Reason: ""}, false
 	}
 
 	return ConflictResult{
 		Disjoint:  false,
-		Resources: collisionResources(addr, addr, g),
+		Resources: collisionResources(addr, matches[0], g),
 		Reason:    ReasonClosureReachesOtherPlan,
 	}, true
 }
@@ -465,21 +515,21 @@ func (g *PlanGraph) closureNotWritten(replaced string, closure []string) (Confli
 func (g *PlanGraph) touchesClosure(replaced string, closure []string) (ConflictResult, bool) {
 	closureSet := make(map[string]struct{}, len(closure))
 	for _, address := range closure {
-		closureSet[address] = struct{}{}
+		closureSet[NormalizeAddress(address)] = struct{}{}
 	}
 
 	for _, address := range closure {
-		if g.writesAddr(address) || g.readsAddr(address) {
+		if matches := g.touching(address); len(matches) > 0 {
 			return ConflictResult{
 				Disjoint:  false,
-				Resources: collisionResources(replaced, address, g),
+				Resources: collisionResources(replaced, matches[0], g),
 				Reason:    ReasonClosureReachesOtherPlan,
 			}, true
 		}
 	}
 
 	for _, e := range g.edges {
-		if _, ok := closureSet[e.To]; !ok {
+		if _, ok := closureSet[NormalizeAddress(e.To)]; !ok {
 			continue
 		}
 

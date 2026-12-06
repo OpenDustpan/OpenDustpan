@@ -513,7 +513,6 @@ func aPlanWithNoUnitIsInvalid(t *testing.T, checker reviewrequest.ConflictChecke
 	plan := reviewrequest.PlanClosure{
 		Unit:          identity.Object{},
 		Operations:    valid.Operations,
-		Closure:       nil,
 		UnseenReaders: 0,
 		Graph:         valid.Graph,
 	}
@@ -532,7 +531,6 @@ func aPlanWithNoOperationsIsInvalid(t *testing.T, checker reviewrequest.Conflict
 	plan := reviewrequest.PlanClosure{
 		Unit:          valid.Unit,
 		Operations:    nil,
-		Closure:       nil,
 		UnseenReaders: 0,
 		Graph:         reviewrequest.PlanGraph{},
 	}
@@ -629,7 +627,6 @@ func testPlan(t *testing.T, spec planFixture) reviewrequest.PlanClosure {
 	return reviewrequest.PlanClosure{
 		Unit:          unit,
 		Operations:    spec.ops,
-		Closure:       nil,
 		UnseenReaders: spec.unseen,
 		Graph:         graph,
 	}

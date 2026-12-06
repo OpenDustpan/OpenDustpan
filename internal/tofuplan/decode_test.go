@@ -164,9 +164,9 @@ func TestDecodeCountedStateDependencyExpandsTheDependency(t *testing.T) {
 	    "values": {
 	      "root_module": {
 	        "resources": [
-	          {"address": "aws_instance.web", "instances": [{}, {}]},
+	          {"address": "aws_instance.web", "instances": [{"index_key": 0}, {"index_key": 1}]},
 	          {"address": "aws_instance.app", "dependencies": ["aws_instance.web"],
-	           "instances": [{}, {}]}
+	           "instances": [{"index_key": 0}, {"index_key": 1}]}
 	        ]
 	      }
 	    }
@@ -284,7 +284,7 @@ func TestDecodeHostilePlans(t *testing.T) {
 		{
 			name: "an unknown format version",
 			plan: `{"format_version": "99.0", "resource_changes": [
-				{"address": "aws_instance.web", "change": {"actions": ["update"]}}]}`,
+				{"address": "aws_instance.web", "mode": "managed", "change": {"actions": ["update"]}}]}`,
 			want: outcomeError,
 		},
 		{
@@ -297,27 +297,27 @@ func TestDecodeHostilePlans(t *testing.T) {
 		{
 			name: "an unknown action",
 			plan: `{"format_version": "1.0", "resource_changes": [
-				{"address": "aws_instance.web", "change": {"actions": ["explode"]}}]}`,
+				{"address": "aws_instance.web", "mode": "managed", "change": {"actions": ["explode"]}}]}`,
 			want: outcomeError,
 		},
 		{
 			name: "an address with a newline",
 			plan: `{"format_version": "1.0", "resource_changes": [
-				{"address": "aws_instance.web\nwebserver", "change": {"actions": ["update"]}}]}`,
+				{"address": "aws_instance.web\nwebserver", "mode": "managed", "change": {"actions": ["update"]}}]}`,
 			want: outcomeError,
 		},
 		{
 			name: "an address with a path escape",
 			plan: `{"format_version": "1.0", "resource_changes": [
-				{"address": "../aws_instance.web", "change": {"actions": ["update"]}}]}`,
+				{"address": "../aws_instance.web", "mode": "managed", "change": {"actions": ["update"]}}]}`,
 			want: outcomeError,
 		},
 		{
 			name: "a reference cycle",
 			plan: `{"format_version": "1.0",
 				"resource_changes": [
-					{"address": "aws_instance.a", "change": {"actions": ["update"]}},
-					{"address": "aws_instance.b", "change": {"actions": ["update"]}}],
+					{"address": "aws_instance.a", "mode": "managed", "change": {"actions": ["update"]}},
+					{"address": "aws_instance.b", "mode": "managed", "change": {"actions": ["update"]}}],
 				"prior_state": {"values": {"root_module": {"resources": [
 					{"address": "aws_instance.a", "dependencies": ["aws_instance.b"]},
 					{"address": "aws_instance.b", "dependencies": ["aws_instance.a"]}]}}}}`,
@@ -326,14 +326,14 @@ func TestDecodeHostilePlans(t *testing.T) {
 		{
 			name: "duplicate operations",
 			plan: `{"format_version": "1.0", "resource_changes": [
-				{"address": "aws_instance.web", "change": {"actions": ["update"]}},
-				{"address": "aws_instance.web", "change": {"actions": ["update"]}}]}`,
+				{"address": "aws_instance.web", "mode": "managed", "change": {"actions": ["update"]}},
+				{"address": "aws_instance.web", "mode": "managed", "change": {"actions": ["update"]}}]}`,
 			want: outcomeError,
 		},
 		{
 			name: "an edge to an unknown address",
 			plan: `{"format_version": "1.0",
-				"resource_changes": [{"address": "aws_instance.web", "change": {"actions": ["update"]}}],
+				"resource_changes": [{"address": "aws_instance.web", "mode": "managed", "change": {"actions": ["update"]}}],
 				"prior_state": {"values": {"root_module": {"resources": [
 					{"address": "aws_instance.web", "dependencies": ["aws_instance.missing"]}]}}}}`,
 			want: outcomeUnprovable,
@@ -342,8 +342,8 @@ func TestDecodeHostilePlans(t *testing.T) {
 			name: "a module output with no resolution",
 			plan: `{"format_version": "1.0",
 				"resource_changes": [
-					{"address": "aws_instance.web", "change": {"actions": ["delete", "create"]}},
-					{"address": "aws_instance.app", "change": {"actions": ["update"]}}],
+					{"address": "aws_instance.web", "mode": "managed", "change": {"actions": ["delete", "create"]}},
+					{"address": "aws_instance.app", "mode": "managed", "change": {"actions": ["update"]}}],
 				"configuration": {"root_module": {"resources": [
 					{"address": "aws_instance.app",
 					 "expressions": {"web": {"references": ["module.app.output"]}}}]}}}`,
@@ -381,17 +381,17 @@ func TestDecodeHostilePlans(t *testing.T) {
 		{
 			name: "a moved resource with a previous address",
 			plan: `{"format_version": "1.0", "resource_changes": [
-				{"address": "aws_instance.web", "previous_address": "aws_instance.old",
+				{"address": "aws_instance.web", "mode": "managed", "previous_address": "aws_instance.old",
 				 "change": {"actions": ["update"]}},
-				{"address": "aws_s3_bucket.logs", "change": {"actions": ["update"]}}]}`,
+				{"address": "aws_s3_bucket.logs", "mode": "managed", "change": {"actions": ["update"]}}]}`,
 			want: outcomeUnprovable,
 		},
 		{
 			name: "an imported resource",
 			plan: `{"format_version": "1.0", "resource_changes": [
-				{"address": "aws_instance.web",
+				{"address": "aws_instance.web", "mode": "managed",
 				 "change": {"actions": ["update"], "importing": {"id": "i-1"}}},
-				{"address": "aws_s3_bucket.logs", "change": {"actions": ["update"]}}]}`,
+				{"address": "aws_s3_bucket.logs", "mode": "managed", "change": {"actions": ["update"]}}]}`,
 			want: outcomeUnprovable,
 		},
 		{
@@ -402,6 +402,43 @@ func TestDecodeHostilePlans(t *testing.T) {
 				{"address": "aws_s3_bucket.logs", "mode": "managed",
 				 "change": {"actions": ["update"]}}]}`,
 			want: outcomeUnprovable,
+		},
+		{
+			name: "a resource change with no mode",
+			plan: `{"format_version": "1.0", "resource_changes": [
+				{"address": "aws_instance.web", "change": {"actions": ["update"]}}]}`,
+			want: outcomeError,
+		},
+		{
+			name: "a drifted resource",
+			plan: `{"format_version": "1.0", "resource_changes": [
+				{"address": "aws_instance.web", "mode": "managed", "change": {"actions": ["update"]}},
+				{"address": "aws_s3_bucket.logs", "mode": "managed", "change": {"actions": ["update"]}}],
+				"resource_drift": [{"address": "aws_s3_bucket.logs", "mode": "managed",
+				 "change": {"actions": ["update"]}}]}`,
+			want: outcomeUnprovable,
+		},
+		{
+			name: "a drifted resource with no address",
+			plan: `{"format_version": "1.0", "resource_changes": [
+				{"address": "aws_instance.web", "mode": "managed", "change": {"actions": ["update"]}}],
+				"resource_drift": [{"mode": "managed"}]}`,
+			want: outcomeError,
+		},
+		{
+			name: "a drift that is not a list",
+			plan: `{"format_version": "1.0", "resource_changes": [
+				{"address": "aws_instance.web", "mode": "managed", "change": {"actions": ["update"]}}],
+				"resource_drift": {"address": "aws_instance.web"}}`,
+			want: outcomeError,
+		},
+		{
+			name: "a state instance with a key that is not valid",
+			plan: `{"format_version": "1.0", "resource_changes": [
+				{"address": "aws_instance.web", "mode": "managed", "change": {"actions": ["update"]}}],
+				"prior_state": {"values": {"root_module": {"resources": [
+					{"address": "aws_instance.web", "instances": [{"index_key": [1]}]}]}}}}`,
+			want: outcomeError,
 		},
 		{
 			name: "a deeply nested expression",
@@ -424,8 +461,8 @@ func TestDecodeHostilePlans(t *testing.T) {
 func hostileReferencePlan(reference string) string {
 	return `{"format_version": "1.0",
 		"resource_changes": [
-			{"address": "aws_instance.web", "change": {"actions": ["delete", "create"]}},
-			{"address": "aws_instance.app", "change": {"actions": ["update"]}}],
+			{"address": "aws_instance.web", "mode": "managed", "change": {"actions": ["delete", "create"]}},
+			{"address": "aws_instance.app", "mode": "managed", "change": {"actions": ["update"]}}],
 		"configuration": {"root_module": {"resources": [
 			{"address": "aws_instance.app",
 			 "expressions": {"web": {"references": [` + strconv.Quote(reference) + `]}}}]}}}`
@@ -439,8 +476,8 @@ func nestedExpressionPlan(depth int) string {
 
 	return `{"format_version": "1.0",
 		"resource_changes": [
-			{"address": "aws_instance.web", "change": {"actions": ["delete", "create"]}},
-			{"address": "aws_instance.app", "change": {"actions": ["update"]}}],
+			{"address": "aws_instance.web", "mode": "managed", "change": {"actions": ["delete", "create"]}},
+			{"address": "aws_instance.app", "mode": "managed", "change": {"actions": ["update"]}}],
 		"configuration": {"root_module": {"resources": [
 			{"address": "aws_instance.app", "expressions": ` + nested + `}]}}}`
 }
@@ -468,7 +505,11 @@ func checkHostilePlan(t *testing.T, plan string, want outcome) {
 			t.Fatalf("Decode() = %+v, want an error", graph)
 		}
 	case outcomeUnprovable:
-		if err == nil && graph.Provable() {
+		if err != nil {
+			t.Fatalf("Decode() error = %v, want a graph that is not provable", err)
+		}
+
+		if graph.Provable() {
 			t.Fatal("Decode() = a provable graph, want a graph that is not provable")
 		}
 	default:

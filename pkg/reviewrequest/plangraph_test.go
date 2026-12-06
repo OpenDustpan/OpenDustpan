@@ -495,3 +495,59 @@ func testGraph(
 func testOperation(address string, kind reviewrequest.OperationKind) reviewrequest.Operation {
 	return reviewrequest.Operation{Address: address, Kind: kind}
 }
+
+// TestProveReplaceDisjointCountedAddressMeetsInstance proves that a read or a
+// write of a resource address with no instance key meets a write or a read of
+// an instance of the same resource, in both directions.
+func TestProveReplaceDisjointCountedAddressMeetsInstance(t *testing.T) {
+	t.Parallel()
+
+	replaced := testGraph(t,
+		[]reviewrequest.Operation{testOperation("aws_instance.web", reviewrequest.OperationReplaceDeleteFirst)},
+		nil, nil, nil,
+	)
+
+	for _, other := range []string{"aws_instance.web[0]", `aws_instance.web["a"]`} {
+		t.Run(other, func(t *testing.T) {
+			t.Parallel()
+
+			writer := testGraph(t,
+				[]reviewrequest.Operation{testOperation(other, reviewrequest.OperationUpdate)},
+				nil, nil, nil,
+			)
+			reader := testGraph(t,
+				[]reviewrequest.Operation{testOperation("aws_s3_bucket.logs", reviewrequest.OperationUpdate)},
+				[]string{other}, nil, nil,
+			)
+
+			for name, b := range map[string]reviewrequest.PlanGraph{"write": writer, "read": reader} {
+				if res := reviewrequest.ProveReplaceDisjoint(replaced, b); res.Disjoint {
+					t.Fatalf("%s of %s: ProveReplaceDisjoint = %+v, want a conflict", name, other, res)
+				}
+
+				if res := reviewrequest.ProveReplaceDisjoint(b, replaced); res.Disjoint && name == "write" {
+					t.Fatalf("%s of %s reversed: ProveReplaceDisjoint = %+v, want a conflict", name, other, res)
+				}
+			}
+		})
+	}
+}
+
+// TestProveReplaceDisjointOtherResourceStaysDisjoint proves that the
+// normalization does not join resources with a shared name prefix.
+func TestProveReplaceDisjointOtherResourceStaysDisjoint(t *testing.T) {
+	t.Parallel()
+
+	a := testGraph(t,
+		[]reviewrequest.Operation{testOperation("aws_instance.web", reviewrequest.OperationReplaceDeleteFirst)},
+		nil, nil, nil,
+	)
+	b := testGraph(t,
+		[]reviewrequest.Operation{testOperation("aws_instance.web2[0]", reviewrequest.OperationUpdate)},
+		nil, nil, nil,
+	)
+
+	if res := reviewrequest.ProveReplaceDisjoint(a, b); !res.Disjoint {
+		t.Fatalf("ProveReplaceDisjoint = %+v, want disjoint", res)
+	}
+}

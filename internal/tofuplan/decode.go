@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -20,6 +22,22 @@ const MaxPlanBytes int64 = 64 << 20
 
 // maxExpressionDepth bounds the nesting of one configuration expression.
 const maxExpressionDepth = 64
+
+// maxResourceChanges bounds the resource changes of one plan.
+const maxResourceChanges = 10_000
+
+// maxReferences bounds the configuration references that Decode resolves in
+// one plan.
+const maxReferences = 100_000
+
+// maxEdges bounds the dependency edges that Decode records for one plan.
+const maxEdges = 200_000
+
+// maxInstanceIndex bounds the number key of one instance of the prior state.
+const maxInstanceIndex = 1 << 24
+
+// errInstanceKey reports an instance key that is not a number or a string.
+var errInstanceKey = errors.New("an instance key is not a valid number or string")
 
 // pathSegments is the initial capacity of a split path.
 const pathSegments = 4
@@ -57,6 +75,14 @@ type planBuilder struct {
 	edges      map[reviewrequest.Edge]struct{}
 	unresolved map[string]struct{}
 	known      map[string]struct{}
+
+	// instances maps a normalized resource address to each known instance of
+	// it: each resource change, planned or not, and each instance of the prior
+	// state. It is built once, before the configuration is applied.
+	instances   map[string][]string
+	instanceSet map[string]struct{}
+	references  int
+	edgeLimit   bool
 }
 
 // Decode reads one plan JSON document and returns its plan graph. It reads at
@@ -111,6 +137,10 @@ func decodePlanDocument(doc map[string]any) (reviewrequest.PlanGraph, error) {
 		return reviewrequest.PlanGraph{}, err
 	}
 
+	if err := b.registerDrift(doc["resource_drift"]); err != nil {
+		return reviewrequest.PlanGraph{}, err
+	}
+
 	if err := b.addPriorStateEdges(doc["prior_state"]); err != nil {
 		return reviewrequest.PlanGraph{}, err
 	}
@@ -121,6 +151,16 @@ func decodePlanDocument(doc map[string]any) (reviewrequest.PlanGraph, error) {
 
 	if err := b.applyConfiguration(doc["configuration"]); err != nil {
 		return reviewrequest.PlanGraph{}, err
+	}
+
+	if b.edgeLimit {
+		return reviewrequest.PlanGraph{}, fmt.Errorf("%w: the plan holds more than %d dependency edges",
+			ErrPlanTooLarge, maxEdges)
+	}
+
+	if b.references > maxReferences {
+		return reviewrequest.PlanGraph{}, fmt.Errorf("%w: the plan holds more than %d references",
+			ErrPlanTooLarge, maxReferences)
 	}
 
 	if err := b.addRelevantAttributes(doc["relevant_attributes"]); err != nil {
@@ -155,6 +195,11 @@ func newPlanBuilder() *planBuilder {
 		edges:      map[reviewrequest.Edge]struct{}{},
 		unresolved: map[string]struct{}{},
 		known:      map[string]struct{}{},
+
+		instances:   map[string][]string{},
+		instanceSet: map[string]struct{}{},
+		references:  0,
+		edgeLimit:   false,
 	}
 }
 
@@ -186,7 +231,12 @@ func (b *planBuilder) registerPriorModule(prefix string, module map[string]any) 
 			return fmt.Errorf("%w: a prior state resource has no address", ErrPlanFormat)
 		}
 
-		b.known[joinPlanPrefix(prefix, address)] = struct{}{}
+		full := joinPlanPrefix(prefix, address)
+		b.known[full] = struct{}{}
+
+		if instErr := b.registerPriorInstances(full, resource); instErr != nil {
+			return instErr
+		}
 	}
 
 	children, err := stateModuleChildren(prefix, module)
@@ -198,6 +248,100 @@ func (b *planBuilder) registerPriorModule(prefix string, module map[string]any) 
 		if err := b.registerPriorModule(child.prefix, child.module); err != nil {
 			return err
 		}
+	}
+
+	return nil
+}
+
+// registerPriorInstances records each instance of one resource of the prior
+// state as a known instance. A resource with no instance key is its own
+// instance.
+func (b *planBuilder) registerPriorInstances(address string, resource map[string]any) error {
+	instances, ok := listOrNil(resource["instances"])
+	if !ok {
+		return fmt.Errorf("%w: the state resource %s holds no list of instances", ErrPlanFormat, ident.Echo(address))
+	}
+
+	if len(instances) == 0 {
+		b.addInstance(address)
+
+		return nil
+	}
+
+	for _, value := range instances {
+		instance, isObject := value.(map[string]any)
+		if !isObject {
+			return fmt.Errorf("%w: a state instance is not an object", ErrPlanFormat)
+		}
+
+		key, err := instanceKeySuffix(instance["index_key"])
+		if err != nil {
+			return fmt.Errorf("%w: the state resource %s: %w", ErrPlanFormat, ident.Echo(address), err)
+		}
+
+		b.addInstance(address + key)
+	}
+
+	return nil
+}
+
+// instanceKeySuffix returns the address suffix of one instance key: none for
+// a missing key, [N] for a number and ["key"] for a string.
+func instanceKeySuffix(key any) (string, error) {
+	switch typed := key.(type) {
+	case nil:
+		return "", nil
+	case float64:
+		if typed < 0 || typed != math.Trunc(typed) || typed > maxInstanceIndex {
+			return "", errInstanceKey
+		}
+
+		return "[" + strconv.FormatFloat(typed, 'f', -1, 64) + "]", nil
+	case string:
+		return "[" + strconv.Quote(typed) + "]", nil
+	default:
+		return "", errInstanceKey
+	}
+}
+
+// addInstance records one known instance under its normalized address.
+func (b *planBuilder) addInstance(address string) {
+	if _, ok := b.instanceSet[address]; ok {
+		return
+	}
+
+	b.instanceSet[address] = struct{}{}
+
+	key := normalizePlanAddress(address)
+	b.instances[key] = append(b.instances[key], address)
+}
+
+// registerDrift marks each address of the drift of the plan unresolved. The
+// plan JSON does not name what a drift changes, so no plan with a drift is
+// proven disjoint.
+func (b *planBuilder) registerDrift(value any) error {
+	drift, ok := listOrNil(value)
+	if !ok {
+		return fmt.Errorf("%w: resource_drift is not a list", ErrPlanFormat)
+	}
+
+	if len(drift) > maxResourceChanges {
+		return fmt.Errorf("%w: the plan holds more than %d drifted resources", ErrPlanTooLarge, maxResourceChanges)
+	}
+
+	for _, entry := range drift {
+		change, isObject := entry.(map[string]any)
+		if !isObject {
+			return fmt.Errorf("%w: a drifted resource is not an object", ErrPlanFormat)
+		}
+
+		address, isString := change["address"].(string)
+		if !isString || address == "" {
+			return fmt.Errorf("%w: a drifted resource has no address", ErrPlanFormat)
+		}
+
+		b.known[address] = struct{}{}
+		b.addUnresolved(address)
 	}
 
 	return nil
@@ -262,6 +406,10 @@ func (b *planBuilder) registerChanges(value any) error {
 	changes, ok := listOrNil(value)
 	if !ok {
 		return fmt.Errorf("%w: resource_changes is not a list", ErrPlanFormat)
+	}
+
+	if len(changes) > maxResourceChanges {
+		return fmt.Errorf("%w: the plan holds more than %d resource changes", ErrPlanTooLarge, maxResourceChanges)
 	}
 
 	for _, changeValue := range changes {
@@ -329,7 +477,9 @@ func (b *planBuilder) registerChangeHeader(address string, change map[string]any
 	}
 
 	switch mode {
-	case "", "managed":
+	case "managed":
+		b.addInstance(address)
+
 		return false, nil
 	case "data":
 		b.addUnresolved(address)
@@ -512,7 +662,7 @@ func (b *planBuilder) addStateResourceEdges(prefix string, resource map[string]a
 // dependencies. A dependency on the unindexed address of a counted resource
 // expands to each planned instance.
 func (b *planBuilder) applyStateDependencies(address string, dependencies []string) {
-	readers := b.ownersOf(address)
+	readers := b.instancesOf(address)
 	if len(readers) == 0 {
 		readers = []string{address}
 	}
@@ -730,7 +880,7 @@ func (b *planBuilder) applyConfigurationResource(prefix string, resource map[str
 		return fmt.Errorf("%w: a configuration resource has no address", ErrPlanFormat)
 	}
 
-	owners := b.ownersOf(joinPlanPrefix(prefix, address))
+	owners := b.instancesOf(joinPlanPrefix(prefix, address))
 	if len(owners) == 0 {
 		// Defense in depth: an unchanged resource can read a replaced one, so
 		// its edges stay in the graph. The plan does not write the reader, so
@@ -857,6 +1007,13 @@ func (b *planBuilder) applyReferences(prefix string, owners, references []string
 
 // applyReference resolves one reference.
 func (b *planBuilder) applyReference(prefix string, owners []string, reference string) {
+	b.references++
+	if b.references > maxReferences {
+		// Decode refuses the plan after the walk. Stop the work here so that
+		// a plan with many references costs no more CPU.
+		return
+	}
+
 	target, state := resolveReference(reference)
 
 	if state == referenceIgnored {
@@ -897,7 +1054,7 @@ func (b *planBuilder) applyReference(prefix string, owners []string, reference s
 // names: each planned instance of a counted or for_each resource, or the
 // target itself when the plan knows it.
 func (b *planBuilder) closureTargets(target string) []string {
-	if instances := b.ownersOf(target); len(instances) > 0 {
+	if instances := b.instancesOf(target); len(instances) > 0 {
 		return instances
 	}
 
@@ -908,27 +1065,12 @@ func (b *planBuilder) closureTargets(target string) []string {
 	return nil
 }
 
-// ownersOf returns the operation addresses that match one configuration
-// address. It matches an address with count or for_each indexes to the same
-// address without them.
-func (b *planBuilder) ownersOf(address string) []string {
-	if _, ok := b.writes[address]; ok {
-		return []string{address}
-	}
-
-	normalized := normalizePlanAddress(address)
-
-	var owners []string
-
-	for candidate := range b.writes {
-		if normalizePlanAddress(candidate) == normalized {
-			owners = append(owners, candidate)
-		}
-	}
-
-	slices.Sort(owners)
-
-	return owners
+// instancesOf returns each known instance that matches one configuration
+// address: the instances of the plan and of the prior state, changed or not.
+// It matches an address with count or for_each indexes to the same address
+// without them. The caller must not change the result.
+func (b *planBuilder) instancesOf(address string) []string {
+	return b.instances[normalizePlanAddress(address)]
 }
 
 // addRelevantAttributes adds the read of each resource that the plan used.
@@ -1003,6 +1145,12 @@ func (b *planBuilder) addRead(address string) {
 
 // addEdge records one dependency edge.
 func (b *planBuilder) addEdge(edge reviewrequest.Edge) {
+	if len(b.edges) >= maxEdges {
+		b.edgeLimit = true
+
+		return
+	}
+
 	b.edges[edge] = struct{}{}
 }
 
