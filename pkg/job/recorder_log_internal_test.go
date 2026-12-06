@@ -132,7 +132,8 @@ func TestStoreLogChunkStopsAtEachError(t *testing.T) {
 	noUnitID.Phases = make([]Phase, 1)
 	noUnitID.Phases[0].Steps = []StepRecord{{
 		Name: "init", Token: 0, ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, Log: nil,
-		Earlier: nil,
+		Earlier:     nil,
+		CleanupMode: "",
 	}}
 
 	tests := []struct {
@@ -196,7 +197,8 @@ func TestStoreLogChunkStopsAtTheReserveError(t *testing.T) {
 	j.Phases = make([]Phase, 1)
 	j.Phases[0].Steps = []StepRecord{{
 		Name: "init", Token: 0, ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, Log: nil,
-		Earlier: nil,
+		Earlier:     nil,
+		CleanupMode: "",
 	}}
 
 	jobs := &chunkJobs{Store: nil, job: j, err: nil, reads: 0}
@@ -288,7 +290,8 @@ func TestRecordDenialWithoutAuditorLogsAndDenies(t *testing.T) {
 		"end": func(r *DurableRecorder) error {
 			rec := StepRecord{
 				Name: "apply", Token: 0, ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, Log: nil,
-				Earlier: nil,
+				Earlier:     nil,
+				CleanupMode: "",
 			}
 
 			return r.EndStepChecked(t.Context(), c, rec, LogExpectation{Chunks: 0, SHA256: ""})

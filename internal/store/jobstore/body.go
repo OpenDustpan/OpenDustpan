@@ -466,8 +466,9 @@ func decodePhase(b *phaseBody) job.Phase {
 
 		out.Steps = append(out.Steps, job.StepRecord{
 			Name: s.Name, Token: s.Token, ExitCode: s.ExitCode, StartedAt: s.StartedAt, FinishedAt: s.FinishedAt,
-			Log:     decodeLog(s.Log),
-			Earlier: earlier,
+			Log:         decodeLog(s.Log),
+			Earlier:     earlier,
+			CleanupMode: "",
 		})
 	}
 

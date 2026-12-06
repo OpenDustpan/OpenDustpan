@@ -91,13 +91,14 @@ func recordJob() *job.Job {
 // end.
 func openRec(tok int64, log *job.LogRef) job.StepRecord {
 	return job.StepRecord{
-		Name:       stepRun,
-		Token:      tok,
-		ExitCode:   0,
-		StartedAt:  epoch(),
-		FinishedAt: time.Time{},
-		Log:        log,
-		Earlier:    nil,
+		Name:        stepRun,
+		Token:       tok,
+		ExitCode:    0,
+		StartedAt:   epoch(),
+		FinishedAt:  time.Time{},
+		Log:         log,
+		Earlier:     nil,
+		CleanupMode: "",
 	}
 }
 

@@ -66,6 +66,7 @@ func fullJob(t *testing.T) job.Job {
 					ClosedAt: at.Add(time.Second), ExpiresAt: at, RedactedAt: at, ReplacedBy: "bo", Matches: 1,
 					Replaces: "",
 				}},
+				CleanupMode: "",
 			}},
 			StateVersion: "sv-1",
 			Plan: &job.PlanRef{

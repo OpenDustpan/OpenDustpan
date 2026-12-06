@@ -859,13 +859,14 @@ func (h *Handler) stepEnd(w http.ResponseWriter, r *http.Request, c *call) {
 	}
 
 	rec := job.StepRecord{
-		Name:       name,
-		Token:      sp.claim.Claim.Token,
-		ExitCode:   req.ExitCode,
-		StartedAt:  time.Time{},
-		FinishedAt: time.Time{},
-		Log:        nil,
-		Earlier:    nil,
+		Name:        name,
+		Token:       sp.claim.Claim.Token,
+		ExitCode:    req.ExitCode,
+		StartedAt:   time.Time{},
+		FinishedAt:  time.Time{},
+		Log:         nil,
+		Earlier:     nil,
+		CleanupMode: "",
 	}
 	// The recorder compares the log with the count and the hash before it
 	// writes, so a launcher that sends a wrong end changes nothing.

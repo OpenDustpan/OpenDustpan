@@ -273,8 +273,9 @@ func cancelJob(t *testing.T, h Harness, f fixture, id job.ID) job.Job {
 func begun(a *job.Assignment, name string) job.StepRecord {
 	return job.StepRecord{
 		Name: name, Token: a.Claim.Claim.Token, ExitCode: 0, StartedAt: time.Now().UTC(), FinishedAt: time.Time{},
-		Log:     nil,
-		Earlier: nil,
+		Log:         nil,
+		Earlier:     nil,
+		CleanupMode: "",
 	}
 }
 
