@@ -54,6 +54,7 @@ type RevocationStore interface {
 	principal.NamespaceRecordStore
 	tempadmin.Store
 	access.GrantStore
+	access.ReviewStore
 	namespace.Store
 
 	// RunnerPools returns the pool port of the same store.
@@ -141,6 +142,7 @@ const (
 	revNamespace     = namespace.Name("acme")
 	revGrantServer   = "grt-server"
 	revGrantSpace    = "grt-space"
+	revGrantTemp     = "grt-temp"
 )
 
 // revNoFence returns the zero fence of a write on the installation.
@@ -317,6 +319,8 @@ func seedAccess(t *testing.T, s RevocationStore) revFixture {
 
 	revMustGrant(t, s, revGrantServer, identity.ServerObject(), revNoFence())
 	revMustGrant(t, s, revGrantSpace, identity.NamespaceObject(revNamespace), fence)
+	temp := revGrantSpec{id: revGrantTemp, holder: revTempAdmin, obj: identity.ServerObject()}
+	revMustGrantFor(t, s, temp, revNoFence())
 
 	pool, token := revMustJoinToken(t, s, fence)
 
@@ -400,9 +404,24 @@ func revMustNamespace(t *testing.T, s RevocationStore) namespace.Fence {
 func revMustGrant(t *testing.T, s RevocationStore, id string, obj identity.Object, fence namespace.Fence) {
 	t.Helper()
 
+	revMustGrantFor(t, s, revGrantSpec{id: id, holder: revPerson, obj: obj}, fence)
+}
+
+// revGrantSpec names the grant that revMustGrantFor creates: its ID, the
+// principal that holds it and the object it covers.
+type revGrantSpec struct {
+	id, holder string
+	obj        identity.Object
+}
+
+// revMustGrantFor creates the grant of spec in the namespace of fence.
+func revMustGrantFor(t *testing.T, s RevocationStore, spec revGrantSpec, fence namespace.Fence) {
+	t.Helper()
+
+	id, obj := spec.id, spec.obj
 	g := access.Grant{
 		CreatedAt: revAt(0), Condition: nil, Object: obj, ID: id, Role: access.RoleWriter, CreatedBy: "admin",
-		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: revPerson},
+		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: spec.holder},
 	}
 
 	e := revEntryIn(fence.Namespace, obj.String(), revAt(0))
@@ -663,6 +682,43 @@ func revGrantRevoked(t *testing.T, s RevocationStore, id string) {
 	if _, err := s.GetGrant(t.Context(), id); !errors.Is(err, access.ErrNotFound) {
 		t.Fatalf("get revoked grant %q: err = %v, want ErrNotFound", id, err)
 	}
+}
+
+// revGrantRevokedBy fails the test unless the grant id is revoked and the
+// store holds actor as the one who revoked it. The check reads the history of
+// the review, because the live read does not return a revoked grant.
+func revGrantRevokedBy(t *testing.T, s RevocationStore, id, actor string) {
+	t.Helper()
+
+	q := access.ReviewQuery{
+		Scope: access.ReviewScope{
+			Object: identity.Object{}, Namespace: "", Inside: nil, Containers: nil, ContainerRoles: nil,
+			TokenNamespace: "", TokenNamespaceRoles: nil, All: true,
+		},
+		Subject: "", Principal: "", After: access.ReviewKey{ID: "", MemberID: "", AtMs: 0, MemberAtMs: 0},
+		AsOfMs: revAt(1000).UnixMilli(), FromMs: 0, ToMs: revAt(1000).UnixMilli(), Limit: access.MaxLimit,
+		History: true, Expand: false, Count: false,
+	}
+
+	rows, _, err := s.ReviewGrants(t.Context(), q)
+	if err != nil {
+		t.Fatalf("review the grants: %v", err)
+	}
+
+	for i := range rows {
+		if rows[i].Grant.ID != id {
+			continue
+		}
+
+		if rows[i].RevokedAt == nil || rows[i].RevokedBy != actor {
+			t.Fatalf("grant %q = revoked at %v by %q, want revoked by %q",
+				id, rows[i].RevokedAt, rows[i].RevokedBy, actor)
+		}
+
+		return
+	}
+
+	t.Fatalf("the review of the history has no grant %q", id)
 }
 
 // revGrantLive fails the test unless the grant id is current.
@@ -1403,6 +1459,10 @@ func revTakeExport(t *testing.T, s RevocationStore) revExport {
 	return revExport{sink: sink, sum: sum, files: files}
 }
 
+// revStayActor is the subject of the audit entry of each revocation of a
+// stay, and so the actor of its journal row.
+const revStayActor = "alice"
+
 // revJournaled is one revocation of a stay, with the entry that a restore
 // writes for it.
 type revJournaled struct {
@@ -1444,7 +1504,7 @@ func revStayEndSession(t *testing.T, s RevocationStore, _ revFixture) {
 	t.Helper()
 
 	e := revEntry(session.FullRef(revPerson, revSessionOne), revAt(30))
-	if err := s.EndSession(t.Context(), revSessionOne, session.ReasonEnded, e); err != nil {
+	if err := s.EndSession(t.Context(), revSessionOne, session.ReasonSignOut, e); err != nil {
 		t.Fatalf("end the session in maintenance mode: %v", err)
 	}
 }
@@ -1538,7 +1598,7 @@ func revStayDeleteProvider(t *testing.T, s RevocationStore, _ revFixture) {
 func revCheckRestored(t *testing.T, s RevocationStore, f revFixture) {
 	t.Helper()
 
-	revSessionEnded(t, s, revSessionOne, session.ReasonEnded)
+	revSessionEnded(t, s, revSessionOne, session.ReasonSignOut)
 	revSessionActive(t, s, revSessionTwo)
 	revTokenRevoked(t, s, revServiceToken)
 	revTokenActive(t, s, revPersonalToken)
@@ -1549,6 +1609,10 @@ func revCheckRestored(t *testing.T, s RevocationStore, f revFixture) {
 	revPrincipalEnabled(t, s, revPerson)
 	revGrantRevoked(t, s, revGrantServer)
 	revGrantRevoked(t, s, revGrantSpace)
+	// The replay writes the actor of the journal, not another text of the row.
+	revGrantRevokedBy(t, s, revGrantServer, revStayActor)
+	revGrantRevokedBy(t, s, revGrantSpace, revStayActor)
+	revGrantRevokedBy(t, s, revGrantTemp, revStayActor)
 	revJoinTokenRevoked(t, s, f)
 	revRunnerRetired(t, s, f)
 	revProviderDisabled(t, s, 2)

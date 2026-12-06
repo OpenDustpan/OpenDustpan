@@ -4,8 +4,8 @@ The retention change clears the key of an expired job in func sameKey. The looku
 
 ## Decisions
 
-1. **The clear needs no check on the old unit.** The key that the store keeps is a hash of the subject and the key string. A lookup finds only a job that the same principal started. The clear removes a key that this principal set. It writes no other field than the key, the version and the update time.
-2. **The entry names both units.** The audit entry `job:key-expired` carries the old job, the unit of the old job, the unit of the new start and the actor of the new start.
+1. **The clear needs no check on the old unit.** The key that the store keeps is a hash of the subject and the key string. A lookup finds only a job that the same principal started. The clear removes a key that this principal set. It writes no other field than the key, the version and the update time. The audit entry records the clear. The lead decided this on 2026-12-06, so the question is closed.
+2. **The entry names both units.** The audit entry `job:key-expired` carries the old job, the unit of the old job, the unit of the new start and the actor of the new start. The reason names both units by their stable unit IDs, not by their labels. A label can be 100 characters in each part, and two full references can pass the 500-character limit of a reason: then each clear fails and the key stays held. The reason is not truncated. A unit with no stable ID shows `(none)`.
 3. **No scope with the unit.** The key stays scoped to the principal and the namespace.
 4. **A test for each layer.** The conformance case runs the clear on two units. A hostile case sends the same key string as another principal and shows that the job of the first principal is not changed.
 
