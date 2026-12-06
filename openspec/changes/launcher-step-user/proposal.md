@@ -55,7 +55,7 @@ Errors the person may hit, and the one command that helps:
 - An unexported type `stepIdentity` in `pkg/launcher/run` holds the checked step user. Only its constructor makes a value. The phase run holds no other user or group.
 - `command` sets `SysProcAttr.Credential` from `stepIdentity`, with no supplementary groups (Q3).
 - `launcher.StepUser.Isolated` is removed. `launcher.StepUser.Owner` takes no argument and has no fallback to the launcher user (note 2).
-- The step end carries the user ID and the group ID of the step (`runAs`). The server stores them on the step record and shows them in the job API (Q7).
+- For a session with a step user, the step end carries the user ID and the group ID of the step (`runAs`). For a session with no step user, it carries no `runAs` (lead, 2026-12-06). The server stores them on the step record and shows them in the job API (Q7).
 - The session request carries the step user, or none. The server stores it with the session. It writes one audit entry `runner.phase.step-user` for each phase that runs steps as a step user (Q7).
 - A refused `stepUser` gives the audit entry `runner.session.refused` with a fixed reason (Q7, B6).
 - The proxy session exchange refuses each `stepUser` with its own reason (B5).
@@ -136,7 +136,7 @@ Open questions: none. The lead answered Q1 to Q8 and the review items B1 to B8 o
 - **R2 B5. The step `dir`.** Answer (lead, 2026-12-06): the check runs in the child as the read operation (design decision 22).
 - **R2 B6 and B7. The capability rule.** Answer (lead, 2026-12-06): `pkg/runner/capability.go` is in this change. One rule in `run` mode, with no check of the bounding set (design decision 19).
 - **R2 B8. The `CheckStepUser` maximum.** Answer (lead, 2026-12-06): 4294967294. `CheckStepUser` is in `launcher-coordinator-step-user`, so this change has no row for it.
-- **R2 notes.** A failed timeout or cancel kill ends with `ExitSandbox`. `setpgid` and `setsid` are a known limit that the sweep closes. `runner.StepUser` is in `pkg/runner`. With no step user in the session, the server accepts any `runAs` from 0 to 4294967294. A second launcher in the same work directory is not supported.
+- **R2 notes.** A failed timeout or cancel kill ends with `ExitSandbox`. `setpgid` and `setsid` are a known limit that the sweep closes. `runner.StepUser` is in `pkg/runner`. With no step user in the session, the server accepts any `runAs` from 0 to 4294967294 (replaced by the lead on 2026-12-06: with no step user, the server refuses a `runAs`, and the launcher sends none). A second launcher in the same work directory is not supported.
 - **R3 call 1. The socket.** Answer (lead, 2026-12-06): the socket is in `s-<index>`. A child binds it with mode 0600 and sends it with `SCM_RIGHTS`. The launcher checks the descriptor. `--secrets-dir` has at most 55 bytes (design decision 20).
 - **R3 call 2. The child grammar.** Answer (lead, 2026-12-06): this change owns `mkdir <s-dir> profile`, `write <s-dir> profile <file name>` and `bind <s-dir> helper.sock` (design decision 6).
 - **R3 call 3. The step root name.** Answer (lead, 2026-12-06): 128 random bits in base32, and the memory volume directory with mode 0711 (design decisions 9 and 10).
