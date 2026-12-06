@@ -45,7 +45,10 @@ func TestGroupWritesKeepBreakGlassRefusal(t *testing.T) {
 		run  func() error
 	}{
 		{"delete group", func() error { return svc.DeleteGroup(t.Context(), testEntry(), caller, "grp-any") }},
-		{"remove member", func() error { return svc.RemoveMember(t.Context(), testEntry(), caller, "grp-any", "prn-any") }},
+		{
+			"remove member",
+			func() error { return svc.RemoveMember(t.Context(), testEntry(), caller, "grp-any", "prn-any") },
+		},
 	}
 
 	for _, tc := range tests {

@@ -85,8 +85,8 @@ func TestGuardBreakGlassGroupFailsClosedWhenTheMemberCountFails(t *testing.T) {
 		CreatedAt: at, UpdatedAt: at, ID: "grp-fail", Name: "grp-fail", Description: "",
 		Source: principal.SourceLocal, MemberCount: 0, ClosedToIdentityProvider: false,
 	}
-	if err := s.CreateGroup(ctx, group, storetest.ServerChange(at, "group:grp-fail")); err != nil {
-		t.Fatalf("create group: %v", err)
+	if createErr := s.CreateGroup(ctx, group, storetest.ServerChange(at, "group:grp-fail")); createErr != nil {
+		t.Fatalf("create group: %v", createErr)
 	}
 
 	grant := access.Grant{

@@ -35,10 +35,19 @@ func RunBreakGlassGroupWrites(t *testing.T, newStore BreakGlassWriteFactory) {
 		{name: "a removal that leaves two working accounts passes", test: testMemberRemovalLeavesTwoPasses},
 		{name: "a deletion that leaves one working account is refused", test: testGroupDeletionRefused},
 		{name: "a deletion that leaves two working accounts passes", test: testGroupDeletionPasses},
-		{name: "a removal from a group with no admin-role grant never counts", test: testRemovalNoAdminGrantNeverCounts},
+		{
+			name: "a removal from a group with no admin-role grant never counts",
+			test: testRemovalNoAdminGrantNeverCounts,
+		},
 		{name: "a removal below the floor that does not lower the count passes", test: testRemovalKeepsCountBelowFloor},
-		{name: "a group with admin on a namespace changes no count of a namespace", test: testNamespaceGroupChangesNoNamespaceCount},
-		{name: "a revoke in a namespace does not count another namespace", test: testNamespaceRevokeIgnoresOtherNamespace},
+		{
+			name: "a group with admin on a namespace changes no count of a namespace",
+			test: testNamespaceGroupChangesNoNamespaceCount,
+		},
+		{
+			name: "a revoke in a namespace does not count another namespace",
+			test: testNamespaceRevokeIgnoresOtherNamespace,
+		},
 		{name: "the last-site-administrator error comes before the floor error", test: testLastSiteAdministratorFirst},
 		{name: "two parallel removals store one when they would leave one", test: testMemberRemovalParallelStoresOne},
 	}
@@ -51,9 +60,10 @@ func RunBreakGlassGroupWrites(t *testing.T, newStore BreakGlassWriteFactory) {
 	}
 }
 
-// seedGroupMemberBreakGlass stores a break-glass person of the namespace ns
-// with one live passkey and no grant of its own: it works only through a group.
-func seedGroupMemberBreakGlass(t *testing.T, s BreakGlassWriteStore, ns namespace.Name, id string, passkey bool) {
+// seedGroupMemberBreakGlass stores a break-glass person of the installation
+// with no grant of its own: it works only through a group. Call
+// addMemberPasskey to give it a live passkey.
+func seedGroupMemberBreakGlass(t *testing.T, s BreakGlassWriteStore, id string) {
 	t.Helper()
 
 	ctx := t.Context()
@@ -61,25 +71,19 @@ func seedGroupMemberBreakGlass(t *testing.T, s BreakGlassWriteStore, ns namespac
 	p := principal.Principal{
 		CreatedAt: now(), UpdatedAt: now(), DisabledAt: time.Time{},
 		ID: id, Subject: id + "@example.com", DisplayName: id, Kind: principal.KindPerson,
-		Source: principal.SourceLocal, Namespace: ns, GroupCount: 0, BreakGlass: true,
+		Source: principal.SourceLocal, Namespace: "", GroupCount: 0, BreakGlass: true,
 	}
 
-	if ns == "" {
-		if err := s.CreatePrincipal(ctx, p, ServerChange(now(), "principal:"+id)); err != nil {
-			t.Fatalf("create principal %q: %v", id, err)
-		}
-	} else {
-		ensureNamespace(t, s, ns)
-
-		fence := namespace.Fence{Namespace: ns, FailoverVersion: 1}
-		if err := s.CreateNamespacePrincipal(ctx, p, fence, revEntryIn(ns, principal.Ref(id), now())); err != nil {
-			t.Fatalf("create principal %q of %q: %v", id, ns, err)
-		}
+	if err := s.CreatePrincipal(ctx, p, ServerChange(now(), "principal:"+id)); err != nil {
+		t.Fatalf("create principal %q: %v", id, err)
 	}
+}
 
-	if !passkey {
-		return
-	}
+// addMemberPasskey gives the person id one live passkey.
+func addMemberPasskey(t *testing.T, s BreakGlassWriteStore, id string) {
+	t.Helper()
+
+	ctx := t.Context()
 
 	pk := mfa.Passkey{
 		CreatedAt: now(), LastUsedAt: time.Time{}, SuspendedAt: time.Time{},
@@ -94,9 +98,12 @@ func seedGroupMemberBreakGlass(t *testing.T, s BreakGlassWriteStore, ns namespac
 }
 
 // seedGroupWithGrant stores the group groupID and gives it the grant grt-<id>
-// of role on object (the installation when ns is empty).
-func seedGroupWithGrant(t *testing.T, s BreakGlassWriteStore, groupID string, ns namespace.Name, role string) {
+// of role on object (the installation when ns is empty). The group is
+// groupWritesGroup.
+func seedGroupWithGrant(t *testing.T, s BreakGlassWriteStore, ns namespace.Name, role string) {
 	t.Helper()
+
+	groupID := groupWritesGroup
 
 	ctx := t.Context()
 
@@ -128,8 +135,10 @@ func seedGroupWithGrant(t *testing.T, s BreakGlassWriteStore, groupID string, ns
 }
 
 // addGroupMembers puts each person of ids in the group.
-func addGroupMembers(t *testing.T, s BreakGlassWriteStore, groupID string, ids ...string) {
+func addGroupMembers(t *testing.T, s BreakGlassWriteStore, ids ...string) {
 	t.Helper()
+
+	groupID := groupWritesGroup
 
 	for _, id := range ids {
 		m := principal.Membership{
@@ -144,8 +153,10 @@ func addGroupMembers(t *testing.T, s BreakGlassWriteStore, groupID string, ids .
 }
 
 // removeGroupMember ends the membership of the person id in the group.
-func removeGroupMember(t *testing.T, s BreakGlassWriteStore, groupID, id string) error {
+func removeGroupMember(t *testing.T, s BreakGlassWriteStore, id string) error {
 	t.Helper()
+
+	groupID := groupWritesGroup
 
 	return s.RemoveMember(t.Context(), groupID, id, ServerChange(now(), "group:"+groupID+"#member:"+id))
 }
@@ -154,8 +165,10 @@ func removeGroupMember(t *testing.T, s BreakGlassWriteStore, groupID, id string)
 func memberTotal(t *testing.T, s BreakGlassWriteStore, groupID string) int64 {
 	t.Helper()
 
-	_, total, err := s.ListMembers(t.Context(), groupID, principal.Query{After: "", Low: "", High: "", Limit: 1,
-		InstallationOnly: false})
+	_, total, err := s.ListMembers(t.Context(), groupID, principal.Query{
+		After: "", Low: "", High: "", Limit: 1,
+		InstallationOnly: false,
+	})
 	if err != nil {
 		t.Fatalf("list members of %q: %v", groupID, err)
 	}
@@ -171,13 +184,14 @@ func seedGroupOfTwo(t *testing.T, s BreakGlassWriteStore, ids ...string) {
 	t.Helper()
 
 	seedPlainAdministrator(t, s, "prn-ops")
-	seedGroupWithGrant(t, s, groupWritesGroup, "", access.RoleSiteAdministrator)
+	seedGroupWithGrant(t, s, "", access.RoleSiteAdministrator)
 
 	for _, id := range ids {
-		seedGroupMemberBreakGlass(t, s, "", id, true)
+		seedGroupMemberBreakGlass(t, s, id)
+		addMemberPasskey(t, s, id)
 	}
 
-	addGroupMembers(t, s, groupWritesGroup, ids...)
+	addGroupMembers(t, s, ids...)
 }
 
 func testMemberRemovalLeavesOneRefused(t *testing.T, s BreakGlassWriteStore) {
@@ -189,7 +203,7 @@ func testMemberRemovalLeavesOneRefused(t *testing.T, s BreakGlassWriteStore) {
 		t.Fatalf("working accounts before the removal = %d, want 2", got)
 	}
 
-	wantNoWorkingBreakGlass(t, "removal leaves one", removeGroupMember(t, s, groupWritesGroup, "prn-bg-1"))
+	wantNoWorkingBreakGlass(t, "removal leaves one", removeGroupMember(t, s, "prn-bg-1"))
 
 	if got := workingCount(t, s); got != 2 {
 		t.Fatalf("working accounts after a refused removal = %d, want 2", got)
@@ -205,7 +219,7 @@ func testMemberRemovalLeavesTwoPasses(t *testing.T, s BreakGlassWriteStore) {
 
 	seedGroupOfTwo(t, s, "prn-bg-1", "prn-bg-2", "prn-bg-3")
 
-	if err := removeGroupMember(t, s, groupWritesGroup, "prn-bg-1"); err != nil {
+	if err := removeGroupMember(t, s, "prn-bg-1"); err != nil {
 		t.Fatalf("removal with two accounts left = %v, want nil", err)
 	}
 
@@ -263,10 +277,10 @@ func testRemovalNoAdminGrantNeverCounts(t *testing.T, s BreakGlassWriteStore) {
 	seedWorkingBreakGlass(t, s, "prn-bg-1")
 	seedWorkingBreakGlass(t, s, "prn-bg-2")
 	seedPlainAdministrator(t, s, "prn-ops")
-	seedGroupWithGrant(t, s, groupWritesGroup, "", access.RoleViewer)
-	addGroupMembers(t, s, groupWritesGroup, "prn-bg-1", "prn-bg-2")
+	seedGroupWithGrant(t, s, "", access.RoleViewer)
+	addGroupMembers(t, s, "prn-bg-1", "prn-bg-2")
 
-	if err := removeGroupMember(t, s, groupWritesGroup, "prn-bg-1"); err != nil {
+	if err := removeGroupMember(t, s, "prn-bg-1"); err != nil {
 		t.Fatalf("removal from a group with no admin-role grant = %v, want nil", err)
 	}
 
@@ -282,12 +296,13 @@ func testRemovalKeepsCountBelowFloor(t *testing.T, s BreakGlassWriteStore) {
 	// so it does not work. The count is one, below the floor, and the removal
 	// of the member that does not work does not lower it.
 	seedPlainAdministrator(t, s, "prn-ops")
-	seedGroupWithGrant(t, s, groupWritesGroup, "", access.RoleSiteAdministrator)
-	seedGroupMemberBreakGlass(t, s, "", "prn-bg-1", true)
-	seedGroupMemberBreakGlass(t, s, "", "prn-bg-2", false)
-	addGroupMembers(t, s, groupWritesGroup, "prn-bg-1", "prn-bg-2")
+	seedGroupWithGrant(t, s, "", access.RoleSiteAdministrator)
+	seedGroupMemberBreakGlass(t, s, "prn-bg-1")
+	addMemberPasskey(t, s, "prn-bg-1")
+	seedGroupMemberBreakGlass(t, s, "prn-bg-2")
+	addGroupMembers(t, s, "prn-bg-1", "prn-bg-2")
 
-	if err := removeGroupMember(t, s, groupWritesGroup, "prn-bg-2"); err != nil {
+	if err := removeGroupMember(t, s, "prn-bg-2"); err != nil {
 		t.Fatalf("removal that keeps the count = %v, want nil", err)
 	}
 
@@ -306,14 +321,15 @@ func testNamespaceGroupChangesNoNamespaceCount(t *testing.T, s BreakGlassWriteSt
 	t.Helper()
 
 	seedPlainAdministrator(t, s, "prn-ops")
-	seedGroupWithGrant(t, s, groupWritesGroup, "team-a", access.RoleAdmin)
-	seedGroupMemberBreakGlass(t, s, "", "prn-bg-1", true)
-	addGroupMembers(t, s, groupWritesGroup, "prn-bg-1")
+	seedGroupWithGrant(t, s, "team-a", access.RoleAdmin)
+	seedGroupMemberBreakGlass(t, s, "prn-bg-1")
+	addMemberPasskey(t, s, "prn-bg-1")
+	addGroupMembers(t, s, "prn-bg-1")
 	seedNamespaceBreakGlass(t, s, "team-a", "prn-a-1")
 	seedNamespaceBreakGlass(t, s, "team-a", "prn-a-2")
 	seedNamespaceBreakGlass(t, s, "team-b", "prn-b-1")
 
-	if err := removeGroupMember(t, s, groupWritesGroup, "prn-bg-1"); err != nil {
+	if err := removeGroupMember(t, s, "prn-bg-1"); err != nil {
 		t.Fatalf("removal from a group with admin on team-a = %v, want nil", err)
 	}
 
@@ -365,7 +381,7 @@ func testMemberRemovalParallelStoresOne(t *testing.T, s BreakGlassWriteStore) {
 		wg.Go(func() {
 			<-start
 
-			results[i] = removeGroupMember(t, s, groupWritesGroup, ids[i])
+			results[i] = removeGroupMember(t, s, ids[i])
 		})
 	}
 
@@ -401,11 +417,12 @@ func testMemberRemovalParallelStoresOne(t *testing.T, s BreakGlassWriteStore) {
 func testLastSiteAdministratorFirst(t *testing.T, s BreakGlassWriteStore) {
 	t.Helper()
 
-	seedGroupWithGrant(t, s, groupWritesGroup, "", access.RoleSiteAdministrator)
-	seedGroupMemberBreakGlass(t, s, "", "prn-bg-1", true)
-	addGroupMembers(t, s, groupWritesGroup, "prn-bg-1")
+	seedGroupWithGrant(t, s, "", access.RoleSiteAdministrator)
+	seedGroupMemberBreakGlass(t, s, "prn-bg-1")
+	addMemberPasskey(t, s, "prn-bg-1")
+	addGroupMembers(t, s, "prn-bg-1")
 
-	err := removeGroupMember(t, s, groupWritesGroup, "prn-bg-1")
+	err := removeGroupMember(t, s, "prn-bg-1")
 	if !errors.Is(err, access.ErrLastSiteAdministrator) || errors.Is(err, principal.ErrNoWorkingBreakGlass) {
 		t.Fatalf("removal of the last site administrator = %v, want only access.ErrLastSiteAdministrator", err)
 	}

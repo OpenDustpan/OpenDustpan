@@ -250,30 +250,48 @@ func (s *Store) guardBreakGlassGroup(
 			return change(q)
 		}
 
-		counter := writeCounter{q: q, at: s.now()}
-		guards := make([]*principal.BreakGlassChange, 0, len(scopes))
-
-		for _, scope := range scopes {
-			guard := principal.NewBreakGlassWrite(counter, scope)
-			if err := principal.Enforce(ctx, guard); err != nil {
-				return fmt.Errorf("check the break-glass floor: %w", err)
-			}
-
-			guards = append(guards, guard)
+		guards, err := s.enforceBeforeGroupWrite(ctx, q, scopes)
+		if err != nil {
+			return err
 		}
 
 		if err := change(q); err != nil {
 			return err
 		}
 
-		for _, guard := range guards {
-			if err := principal.Enforce(ctx, guard); err != nil {
-				return fmt.Errorf("check the break-glass floor: %w", err)
-			}
+		return enforceAfterGroupWrite(ctx, guards)
+	}
+}
+
+// enforceBeforeGroupWrite starts one floor guard for each scope and checks it
+// before the write.
+func (s *Store) enforceBeforeGroupWrite(
+	ctx context.Context, q *db.Queries, scopes []namespace.Name,
+) ([]*principal.BreakGlassChange, error) {
+	counter := writeCounter{q: q, at: s.now()}
+	guards := make([]*principal.BreakGlassChange, 0, len(scopes))
+
+	for _, scope := range scopes {
+		guard := principal.NewBreakGlassWrite(counter, scope)
+		if err := principal.Enforce(ctx, guard); err != nil {
+			return nil, fmt.Errorf("check the break-glass floor: %w", err)
 		}
 
-		return nil
+		guards = append(guards, guard)
 	}
+
+	return guards, nil
+}
+
+// enforceAfterGroupWrite checks each guard again after the write.
+func enforceAfterGroupWrite(ctx context.Context, guards []*principal.BreakGlassChange) error {
+	for _, guard := range guards {
+		if err := principal.Enforce(ctx, guard); err != nil {
+			return fmt.Errorf("check the break-glass floor: %w", err)
+		}
+	}
+
+	return nil
 }
 
 // breakGlassGroupScopes returns the scopes where the group id holds a current
@@ -281,7 +299,10 @@ func (s *Store) guardBreakGlassGroup(
 // with no repeat. It returns none when no break-glass person is an active
 // member of the group. A failed read returns the error.
 func breakGlassGroupScopes(ctx context.Context, q *db.Queries, id string) ([]namespace.Name, error) {
-	rows, err := q.GrantsOfSubject(ctx, db.GrantsOfSubjectParams{SubjectKind: string(access.SubjectGroup), SubjectID: id})
+	rows, err := q.GrantsOfSubject(
+		ctx,
+		db.GrantsOfSubjectParams{SubjectKind: string(access.SubjectGroup), SubjectID: id},
+	)
 	if err != nil {
 		return nil, fmt.Errorf("select grants of group: %w", err)
 	}

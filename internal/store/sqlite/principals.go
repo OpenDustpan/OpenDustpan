@@ -766,26 +766,30 @@ func (s *Store) RemoveMember(ctx context.Context, groupID, principalID string, e
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	return s.inAuditedTx(ctx, e, s.guardBreakGlassGroup(ctx, groupID, guardSiteAdministrator(ctx, func(q *db.Queries) error {
-		if err := localGroup(ctx, q, groupID); err != nil {
-			return err
-		}
+	return s.inAuditedTx(
+		ctx,
+		e,
+		s.guardBreakGlassGroup(ctx, groupID, guardSiteAdministrator(ctx, func(q *db.Queries) error {
+			if err := localGroup(ctx, q, groupID); err != nil {
+				return err
+			}
 
-		n, err := q.RemoveGroupMember(ctx, db.RemoveGroupMemberParams{
-			RemovedAtMs: nullMillis(codec.Millis(e.At)),
-			GroupID:     groupID,
-			PrincipalID: principalID,
-		})
-		if err != nil {
-			return fmt.Errorf("end group member: %w", err)
-		}
+			n, err := q.RemoveGroupMember(ctx, db.RemoveGroupMemberParams{
+				RemovedAtMs: nullMillis(codec.Millis(e.At)),
+				GroupID:     groupID,
+				PrincipalID: principalID,
+			})
+			if err != nil {
+				return fmt.Errorf("end group member: %w", err)
+			}
 
-		if n == 0 {
-			return principal.ErrNotFound
-		}
+			if n == 0 {
+				return principal.ErrNotFound
+			}
 
-		return nil
-	})))
+			return nil
+		})),
+	)
 }
 
 // ListMembers implements principal.Store. It reads the group, the page and
