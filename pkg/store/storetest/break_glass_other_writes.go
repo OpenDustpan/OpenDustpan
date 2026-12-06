@@ -1,0 +1,260 @@
+package storetest
+
+import (
+	"errors"
+	"sync"
+	"testing"
+	"time"
+
+	"opendustpan.org/opendustpan/pkg/access"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/mfa"
+	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/principal"
+)
+
+// breakGlassSeeder is every port that a case needs to store a working
+// break-glass account: the person, the passkey and the grant.
+type breakGlassSeeder interface {
+	principal.Store
+	mfa.PasskeyStore
+	access.GrantStore
+}
+
+// BreakGlassWriteStore is every port that the cases of the break-glass floor
+// for the other writes use.
+type BreakGlassWriteStore interface {
+	breakGlassSeeder
+	principal.WorkingBreakGlassCounter
+}
+
+// BreakGlassWriteFactory returns a fresh, empty store for one subtest.
+type BreakGlassWriteFactory func(t *testing.T) BreakGlassWriteStore
+
+// RunBreakGlassOtherWrites executes the cases of the working break-glass floor
+// for the revoke of a grant. The revoke of a grant that makes a break-glass
+// account work is refused with principal.ErrNoWorkingBreakGlass when it lowers
+// the count below principal.FloorWorkingPaths. A revoke that does not lower the
+// count is never refused, so that an installation below the floor can recover.
+func RunBreakGlassOtherWrites(t *testing.T, newStore BreakGlassWriteFactory) {
+	t.Helper()
+
+	cases := []struct {
+		test func(t *testing.T, s BreakGlassWriteStore)
+		name string
+	}{
+		{name: "a revoke that leaves one working account is refused", test: testRevokeLeavesOneRefused},
+		{name: "a revoke that leaves two working accounts passes", test: testRevokeLeavesTwoPasses},
+		{name: "a revoke that does not lower the count passes below the floor", test: testRevokeKeepsCountBelowFloor},
+		{name: "a revoke of a grant of another person never counts", test: testRevokeOtherGrantNeverCounts},
+		{name: "two parallel revokes store one when they would leave one", test: testRevokeParallelStoresOne},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tc.test(t, newStore(t))
+		})
+	}
+}
+
+// workingCount returns the installation count of working break-glass accounts
+// and fails the test when the count fails.
+func workingCount(t *testing.T, s principal.WorkingBreakGlassCounter) int64 {
+	t.Helper()
+
+	n, err := s.CountWorkingBreakGlass(t.Context(), now())
+	if err != nil {
+		t.Fatalf("count the working break-glass accounts: %v", err)
+	}
+
+	return n
+}
+
+// revokeBreakGlassGrant ends the grant of the account id on the installation.
+func revokeBreakGlassGrant(s access.GrantStore, t *testing.T, id string) error {
+	t.Helper()
+
+	return s.RevokeGrant(t.Context(), "grt-"+id, revNoFence(), ServerChange(now(), "grant:grt-"+id), nil)
+}
+
+// wantNoWorkingBreakGlass fails the test unless err is the refusal of the floor.
+func wantNoWorkingBreakGlass(t *testing.T, what string, err error) {
+	t.Helper()
+
+	if !errors.Is(err, principal.ErrNoWorkingBreakGlass) {
+		t.Fatalf("%s = %v; want principal.ErrNoWorkingBreakGlass", what, err)
+	}
+}
+
+// wantGrantCurrent fails the test unless the grant of id is current.
+func wantGrantCurrent(t *testing.T, s access.GrantStore, id string, current bool) {
+	t.Helper()
+
+	_, err := s.GetGrant(t.Context(), "grt-"+id)
+
+	switch {
+	case current && err != nil:
+		t.Fatalf("get grant of %q = %v; want the grant to stay current", id, err)
+	case !current && !errors.Is(err, access.ErrNotFound):
+		t.Fatalf("get grant of %q = %v; want access.ErrNotFound", id, err)
+	}
+}
+
+func testRevokeLeavesOneRefused(t *testing.T, s BreakGlassWriteStore) {
+	t.Helper()
+
+	seedWorkingBreakGlass(t, s, "prn-bg-1")
+	seedWorkingBreakGlass(t, s, "prn-bg-2")
+
+	wantNoWorkingBreakGlass(t, "revoke leaves one", revokeBreakGlassGrant(s, t, "prn-bg-1"))
+
+	if got := workingCount(t, s); got != 2 {
+		t.Fatalf("working accounts after a refused revoke = %d, want 2", got)
+	}
+
+	wantGrantCurrent(t, s, "prn-bg-1", true)
+}
+
+func testRevokeLeavesTwoPasses(t *testing.T, s BreakGlassWriteStore) {
+	t.Helper()
+
+	for _, id := range []string{"prn-bg-1", "prn-bg-2", "prn-bg-3"} {
+		seedWorkingBreakGlass(t, s, id)
+	}
+
+	if err := revokeBreakGlassGrant(s, t, "prn-bg-1"); err != nil {
+		t.Fatalf("revoke with two accounts left = %v, want nil", err)
+	}
+
+	if got := workingCount(t, s); got != 2 {
+		t.Fatalf("working accounts after the revoke = %d, want 2", got)
+	}
+
+	wantGrantCurrent(t, s, "prn-bg-1", false)
+}
+
+// seedBreakGlassWithoutPasskey stores a break-glass account that holds the
+// grant of the installation and no passkey, so that it does not work.
+func seedBreakGlassWithoutPasskey(t *testing.T, s breakGlassSeeder, id string) {
+	t.Helper()
+
+	storeAdministrator(t, s, id, true)
+}
+
+func testRevokeKeepsCountBelowFloor(t *testing.T, s BreakGlassWriteStore) {
+	t.Helper()
+
+	// One working account is below the floor. The account that does not work
+	// leaves the count as it is when its grant ends, so the revoke passes.
+	seedWorkingBreakGlass(t, s, "prn-bg-1")
+	seedBreakGlassWithoutPasskey(t, s, "prn-bg-2")
+
+	if err := revokeBreakGlassGrant(s, t, "prn-bg-2"); err != nil {
+		t.Fatalf("revoke that keeps the count = %v, want nil", err)
+	}
+
+	if got := workingCount(t, s); got != 1 {
+		t.Fatalf("working accounts after the revoke = %d, want 1", got)
+	}
+}
+
+func testRevokeOtherGrantNeverCounts(t *testing.T, s BreakGlassWriteStore) {
+	t.Helper()
+
+	// One working account: the count is below the floor before the write.
+	seedWorkingBreakGlass(t, s, "prn-bg-1")
+	seedPlainAdministrator(t, s, "prn-ops")
+
+	if err := revokeBreakGlassGrant(s, t, "prn-ops"); err != nil {
+		t.Fatalf("revoke of a grant of a person that is no break-glass account = %v, want nil", err)
+	}
+
+	if got := workingCount(t, s); got != 1 {
+		t.Fatalf("working accounts after the revoke = %d, want 1", got)
+	}
+}
+
+func testRevokeParallelStoresOne(t *testing.T, s BreakGlassWriteStore) {
+	t.Helper()
+
+	ids := []string{"prn-bg-1", "prn-bg-2", "prn-bg-3"}
+	for _, id := range ids {
+		seedWorkingBreakGlass(t, s, id)
+	}
+
+	results := make([]error, 2)
+
+	var wg sync.WaitGroup
+
+	start := make(chan struct{})
+
+	for i := range results {
+		wg.Go(func() {
+			<-start
+
+			results[i] = revokeBreakGlassGrant(s, t, ids[i])
+		})
+	}
+
+	close(start)
+	wg.Wait()
+
+	refused := 0
+
+	for _, err := range results {
+		switch {
+		case err == nil:
+		case errors.Is(err, principal.ErrNoWorkingBreakGlass):
+			refused++
+		default:
+			t.Fatalf("parallel revoke = %v, want nil or principal.ErrNoWorkingBreakGlass", err)
+		}
+	}
+
+	if refused != 1 {
+		t.Fatalf("parallel revokes of two of three accounts: %d refused (%v), want exactly one", refused, results)
+	}
+
+	if got := workingCount(t, s); got != 2 {
+		t.Fatalf("working accounts after the parallel revokes = %d, want 2", got)
+	}
+}
+
+// seedPlainAdministrator stores a person that is no break-glass account and
+// that holds the site-administrator grant of the installation.
+func seedPlainAdministrator(t *testing.T, s breakGlassSeeder, id string) {
+	t.Helper()
+
+	storeAdministrator(t, s, id, false)
+}
+
+// storeAdministrator stores a person with the site-administrator grant of the
+// installation, with no passkey.
+func storeAdministrator(t *testing.T, s breakGlassSeeder, id string, breakGlass bool) {
+	t.Helper()
+
+	ctx := t.Context()
+
+	p := principal.Principal{
+		CreatedAt: now(), UpdatedAt: now(), DisabledAt: time.Time{},
+		ID: id, Subject: id + "@example.com", DisplayName: id, Kind: principal.KindPerson,
+		Source: principal.SourceLocal, Namespace: "", GroupCount: 0, BreakGlass: breakGlass,
+	}
+
+	if err := s.CreatePrincipal(ctx, p, ServerChange(now(), "principal:"+id)); err != nil {
+		t.Fatalf("create principal %q: %v", id, err)
+	}
+
+	grant := access.Grant{
+		CreatedAt: now(), Condition: nil, Object: identity.ServerObject(), ID: "grt-" + id,
+		Role: access.RoleSiteAdministrator, CreatedBy: "admin",
+		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: id},
+	}
+
+	err := s.CreateGrant(ctx, grant, namespace.Fence{Namespace: "", FailoverVersion: 0},
+		ServerChange(now(), "grant:grt-"+id), nil)
+	if err != nil {
+		t.Fatalf("create grant of %q: %v", id, err)
+	}
+}

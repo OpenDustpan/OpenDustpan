@@ -84,14 +84,30 @@ type swapReader interface {
 	WorkingInScope(ctx context.Context, side Side, ns namespace.Name) (int64, error)
 }
 
+// writeReader reads, in the transaction of a write that can lower the count
+// of working break-glass accounts (the revoke of a grant), the count of one
+// scope. The SQL adapters implement it with the query of their transaction.
+type writeReader interface {
+	// CountWorkingInScope returns the count of the working break-glass
+	// accounts of the scope ns, read in the transaction of the write. An empty
+	// ns is the installation.
+	CountWorkingInScope(ctx context.Context, ns namespace.Name) (int64, error)
+}
+
 // BreakGlassChange is one write that the break-glass rules check: the disable or the
-// delete of an account, or the swap of a restore. It holds a reader and no
+// delete of an account, the swap of a restore, or another write that can lower
+// the working count. It holds a reader and no
 // count: each count comes from the reader that the adapter passes, which
 // reads in the transaction of the write.
 type BreakGlassChange struct {
 	end  endReader
 	id   string
 	swap swapReader
+
+	// write reads the count of the scope writeScope for a write that can lower
+	// it. before holds the count that the first Enforce read.
+	write      writeReader
+	writeScope namespace.Name
 
 	// before holds the counts that the first Enforce of a swap read, and
 	// scopes holds their order. phase is the number of calls of Enforce.
@@ -109,6 +125,20 @@ func NewBreakGlassChange(end endReader, id string, swap swapReader) *BreakGlassC
 	return &BreakGlassChange{end: end, id: id, swap: swap, before: nil, scopes: nil, phase: 0}
 }
 
+// NewBreakGlassWrite returns the change of one write that can lower the count
+// of working break-glass accounts of the scope ns, for example the revoke of a
+// grant that makes an account work. An empty ns is the installation. The
+// adapter calls Enforce two times in the transaction of its write: before the
+// write, and after it. The second call returns ErrNoWorkingBreakGlass when the
+// write lowers the count below FloorWorkingPaths. A nil reader fails closed
+// with ErrBreakGlassUnavailable.
+func NewBreakGlassWrite(r writeReader, ns namespace.Name) *BreakGlassChange {
+	return &BreakGlassChange{
+		end: nil, id: "", swap: nil, write: r, writeScope: ns,
+		before: nil, scopes: nil, phase: 0,
+	}
+}
+
 // Enforce counts the scope rows in the transaction of the write and refuses the
 // change that the rules do not allow. It is the one entry point of the
 // adapters. It takes no count.
@@ -118,6 +148,11 @@ func NewBreakGlassChange(end endReader, id string, swap swapReader) *BreakGlassC
 //     remains. It returns nil for an account that is not one. The call may come
 //     after the conditional write of the adapter, which refuses the same change
 //     in its own statement.
+//   - For a change that NewBreakGlassWrite made, call Enforce two times in the
+//     transaction of the write: before the write, to read the count, and after
+//     it. The second call returns ErrNoWorkingBreakGlass when the write
+//     lowers the count below FloorWorkingPaths. A write that does not lower
+//     the count passes, so that an installation below the floor can recover.
 //   - For a change with a swap reader, call Enforce two times in the swap transaction: before the
 //     swap, to read the counts of SideBefore, and after it, to read the counts
 //     of SideAfter. The second call returns ErrNoWorkingBreakGlass when the swap
@@ -138,6 +173,8 @@ func Enforce(ctx context.Context, c *BreakGlassChange) error {
 		return c.enforceEnd(ctx)
 	case c.swap != nil:
 		return c.enforceSwap(ctx)
+	case c.write != nil:
+		return c.enforceWrite(ctx)
 	default:
 		return fmt.Errorf("check the break-glass rules: no reader: %w", ErrBreakGlassUnavailable)
 	}
@@ -166,6 +203,67 @@ func (c *BreakGlassChange) enforceEnd(ctx context.Context) error {
 	}
 
 	return newBreakGlassSet(enabled, others).requireNotLast()
+}
+
+// enforceWrite reads the count of the scope of a write. The first call keeps
+// the count before the write. The second applies the floor to the count after
+// it.
+func (c *BreakGlassChange) enforceWrite(ctx context.Context) error {
+	c.phase++
+
+	switch c.phase {
+	case phaseBefore:
+		n, err := c.readWrite(ctx)
+		if err != nil {
+			return err
+		}
+
+		c.before = map[namespace.Name]int64{c.writeScope: n}
+
+		return nil
+	case phaseAfter:
+		n, err := c.readWrite(ctx)
+		if err != nil {
+			return err
+		}
+
+		if err := newBreakGlassSet(c.before[c.writeScope], n).requireFloor(); err != nil {
+			return writeFloorError(c.writeScope, err)
+		}
+
+		return nil
+	default:
+		return fmt.Errorf("check the break-glass rules: the write is checked %d times: %w",
+			c.phase, ErrBreakGlassUnavailable)
+	}
+}
+
+// readWrite reads the working count of the scope of a write.
+func (c *BreakGlassChange) readWrite(ctx context.Context) (int64, error) {
+	n, err := c.write.CountWorkingInScope(ctx, c.writeScope)
+	if err != nil {
+		return 0, fmt.Errorf("read the working break-glass count: %w", err)
+	}
+
+	// Defense in depth: the SQL count never returns a negative number. This
+	// check stays so that a broken reader cannot pass the floor check. It does
+	// not rely on the query.
+	if n < 0 {
+		return 0, fmt.Errorf("read the working break-glass count: count %d is negative: %w",
+			n, ErrBreakGlassUnavailable)
+	}
+
+	return n, nil
+}
+
+// writeFloorError names the scope of a refused write. The installation is the
+// empty namespace.
+func writeFloorError(ns namespace.Name, err error) error {
+	if ns == "" {
+		return fmt.Errorf("the write leaves too few working break-glass accounts: %w", err)
+	}
+
+	return fmt.Errorf("the write leaves too few working break-glass accounts: namespace %q: %w", ns, err)
 }
 
 // The calls of Enforce on a swap: the first reads the data before the swap and

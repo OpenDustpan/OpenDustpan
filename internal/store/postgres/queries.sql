@@ -1967,9 +1967,8 @@ WHERE deleted_at_ms IS NULL
 -- principals, with grants on its namespace object). An enabled local person
 -- of the scope with a passkey that is not suspended, and a current grant
 -- without a condition of an administration role on the scope, directly or
--- through an active membership of a group that exists. An installation-level
--- IP allowlist must join the installation count when one exists; the current
--- allowlists are per namespace and do not apply to installation sign-in.
+-- through an active membership of a group that exists. The count does not read
+-- the IP allowlists: it does not count network reach.
 SELECT COUNT(*) FROM principals p
 WHERE p.break_glass
   AND p.kind = 'person'

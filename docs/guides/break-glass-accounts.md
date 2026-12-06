@@ -193,6 +193,27 @@ sign in. The server checks the count in the same database transaction as the
 write. When two administrators disable the last two accounts at the same time,
 one request succeeds and the other answers 409.
 
+## Other writes that the guard checks
+
+The guard also checks the write that ends the grant of a working account:
+
+- `DELETE /api/server/grants/{id}`, for a grant without a condition of the
+  site administrator role or the account administrator role on the
+  installation, or of the admin role on a namespace.
+
+The server refuses the revoke when it lowers the count of working accounts of
+the scope and leaves fewer than two. It answers 409 with the error code
+`principal.no-working-break-glass`, changes nothing, and writes one audit
+entry with the outcome `failure` and the reason
+`principal.no-working-break-glass`. A revoke that does not lower the count
+works, also when the installation has fewer than two working accounts, so you
+can recover. The revoke of any other grant runs no count. The server counts in
+the same database transaction as the write.
+
+The guard does not count network reach. An IP allowlist can leave every
+break-glass person outside while the count stays as it is. The way out is host
+recovery.
+
 ## Disable one of two accounts
 
 You can disable one break-glass account at any time, also when you suspect a
