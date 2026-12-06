@@ -247,9 +247,11 @@ func testGraphOf(t *testing.T, address string) reviewrequest.PlanGraph {
 	return graph
 }
 
-// TestCheckerCountedAddressMeetsInstance proves that the checker joins a
-// replaced address with no instance key to a write of one of its instances.
-// The graph layer has its own test; this one runs with the checker only.
+// TestCheckerCountedAddressMeetsInstance proves that the checker refuses a
+// replaced address with no instance key against a write of one of its
+// instances. This plan pair holds a replace, so ProveReplaceDisjoint decides
+// the answer. TestCheckerSharedAddressMeetsInstance covers the checker layer
+// with no replace.
 func TestCheckerCountedAddressMeetsInstance(t *testing.T) {
 	t.Parallel()
 
@@ -323,5 +325,79 @@ func TestCheckerGraphThatIsNotProvableIsConflict(t *testing.T) {
 		if res.Disjoint || res.Reason != reviewrequest.ReasonClosureUnproven {
 			t.Fatalf("%s: Check() = %+v, want closure-unproven", name, res)
 		}
+	}
+}
+
+// TestCheckerSharedAddressMeetsInstance proves that the checker joins an
+// address with no instance key to an instance of it, with no replace in either
+// plan, so that ProveReplaceDisjoint does not decide the answer. It covers the
+// write against write case and the read against write case, both ways round.
+func TestCheckerSharedAddressMeetsInstance(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]sharedAddressCase{
+		"a write of the address, b write of an instance": {
+			aWrite: "aws_instance.web", bWrite: "aws_instance.web[0]", aReads: nil, bReads: nil, disjoint: false,
+		},
+		"a write of an instance, b write of the address": {
+			aWrite: "aws_instance.web[0]", bWrite: "aws_instance.web", aReads: nil, bReads: nil, disjoint: false,
+		},
+		"a read of an instance, b write of the address": {
+			aWrite: "aws_instance.app", bWrite: "aws_instance.web",
+			aReads: []string{"aws_instance.web[0]"}, bReads: nil, disjoint: false,
+		},
+		"a write of the address, b read of an instance": {
+			aWrite: "aws_instance.web", bWrite: "aws_instance.app",
+			aReads: nil, bReads: []string{"aws_instance.web[0]"}, disjoint: false,
+		},
+		"two different resources": {
+			aWrite: "aws_instance.web[0]", bWrite: "aws_instance.api[0]", aReads: nil, bReads: nil, disjoint: true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			checkSharedAddress(t, tc)
+		})
+	}
+}
+
+// sharedAddressCase is one plan pair of TestCheckerSharedAddressMeetsInstance.
+type sharedAddressCase struct {
+	aWrite, bWrite string
+	aReads, bReads []string
+	disjoint       bool
+}
+
+// checkSharedAddress runs the checker on one plan pair of two updates and
+// checks the answer.
+func checkSharedAddress(t *testing.T, tc sharedAddressCase) {
+	t.Helper()
+
+	aOps := []reviewrequest.Operation{{Address: tc.aWrite, Kind: reviewrequest.OperationUpdate}}
+	bOps := []reviewrequest.Operation{{Address: tc.bWrite, Kind: reviewrequest.OperationUpdate}}
+
+	aGraph, err := reviewrequest.NewPlanGraph(aOps, tc.aReads, nil, nil)
+	if err != nil {
+		t.Fatalf("NewPlanGraph: %v", err)
+	}
+
+	bGraph, err := reviewrequest.NewPlanGraph(bOps, tc.bReads, nil, nil)
+	if err != nil {
+		t.Fatalf("NewPlanGraph: %v", err)
+	}
+
+	res, err := conflictcheck.Checker{}.Check(t.Context(),
+		testPlanClosure(t, aGraph, aOps), testPlanClosure(t, bGraph, bOps))
+	if err != nil {
+		t.Fatalf("Check() error = %v", err)
+	}
+
+	if res.Disjoint != tc.disjoint {
+		t.Fatalf("Check() = %+v, want Disjoint = %v", res, tc.disjoint)
+	}
+
+	if !tc.disjoint && res.Reason != reviewrequest.ReasonClosureReachesOtherPlan {
+		t.Fatalf("Check() reason = %q, want %q", res.Reason, reviewrequest.ReasonClosureReachesOtherPlan)
 	}
 }

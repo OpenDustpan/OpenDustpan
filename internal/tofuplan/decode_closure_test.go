@@ -220,6 +220,46 @@ func TestDecodeLimits(t *testing.T) {
 	})
 }
 
+// TestDecodePriorStateLimits proves the limit of prior state instances and of
+// state dependency entries, and the refusal of a repeated dependency between
+// two large resources.
+func TestDecodePriorStateLimits(t *testing.T) {
+	t.Parallel()
+
+	t.Run("prior state instances", func(t *testing.T) {
+		t.Parallel()
+
+		decodePlan(t, priorInstancesPlan(100_000))
+
+		_, err := tofuplan.Decode(strings.NewReader(priorInstancesPlan(100_001)), tofuplan.MaxPlanBytes)
+		if !errors.Is(err, tofuplan.ErrPlanTooLarge) {
+			t.Fatalf("Decode() error = %v, want ErrPlanTooLarge", err)
+		}
+	})
+
+	t.Run("state dependency entries", func(t *testing.T) {
+		t.Parallel()
+
+		decodePlan(t, stateDependenciesPlan(100_000))
+
+		_, err := tofuplan.Decode(strings.NewReader(stateDependenciesPlan(100_001)), tofuplan.MaxPlanBytes)
+		if !errors.Is(err, tofuplan.ErrPlanTooLarge) {
+			t.Fatalf("Decode() error = %v, want ErrPlanTooLarge", err)
+		}
+	})
+
+	t.Run("repeated state dependency of large resources", func(t *testing.T) {
+		t.Parallel()
+
+		// 20 000 instances of a and of b, and 20 entries of b on a. Each
+		// entry would visit 400 000 000 pairs.
+		_, err := tofuplan.Decode(strings.NewReader(repeatedDependencyPlan(20_000, 20)), tofuplan.MaxPlanBytes)
+		if !errors.Is(err, tofuplan.ErrPlanTooLarge) {
+			t.Fatalf("Decode() error = %v, want ErrPlanTooLarge", err)
+		}
+	})
+}
+
 // TestDecodeLargePlanIsFast proves that a plan with 8000 changes in one chain
 // of dependencies decodes in under one second. The decoder builds its map of
 // instances one time, so the time is not quadratic.
@@ -359,4 +399,62 @@ func edgesPlan(count int) string {
 		 "expressions": {"x": {"references": ["aws_instance.web.id"]}}}]}}}`)
 
 	return b.String()
+}
+
+// priorInstancesPlan returns a plan whose prior state holds one resource with
+// count instances.
+func priorInstancesPlan(count int) string {
+	var b strings.Builder
+
+	b.WriteString(`{"format_version": "1.0", "resource_changes": [
+		{"address": "aws_s3_bucket.logs", "mode": "managed", "change": {"actions": ["update"]}}],
+		"prior_state": {"values": {"root_module": {"resources": [
+		{"address": "aws_instance.a", "instances": [`)
+
+	for i := range count {
+		if i > 0 {
+			b.WriteString(",")
+		}
+
+		fmt.Fprintf(&b, `{"index_key": %d}`, i)
+	}
+
+	b.WriteString("]}]}}}}")
+
+	return b.String()
+}
+
+// stateDependenciesPlan returns a plan whose prior state holds a resource b
+// with count dependency entries on the resource a.
+func stateDependenciesPlan(count int) string {
+	deps := strings.TrimSuffix(strings.Repeat(`"aws_instance.a",`, count), ",")
+
+	return `{"format_version": "1.0", "resource_changes": [
+		{"address": "aws_s3_bucket.logs", "mode": "managed", "change": {"actions": ["update"]}}],
+		"prior_state": {"values": {"root_module": {"resources": [
+		{"address": "aws_instance.a", "instances": [{}]},
+		{"address": "aws_instance.b", "instances": [{"dependencies": [` + deps + `]}]}]}}}}`
+}
+
+// repeatedDependencyPlan returns a plan whose prior state holds resources a
+// and b with count instances each, and b depends on a repeats times.
+func repeatedDependencyPlan(count, repeats int) string {
+	var inst strings.Builder
+
+	for i := range count {
+		if i > 0 {
+			inst.WriteString(",")
+		}
+
+		fmt.Fprintf(&inst, `{"index_key": %d}`, i)
+	}
+
+	deps := strings.TrimSuffix(strings.Repeat(`"aws_instance.a",`, repeats), ",")
+
+	return `{"format_version": "1.0", "resource_changes": [
+		{"address": "aws_s3_bucket.logs", "mode": "managed", "change": {"actions": ["update"]}}],
+		"prior_state": {"values": {"root_module": {"resources": [
+		{"address": "aws_instance.a", "instances": [` + inst.String() + `]},
+		{"address": "aws_instance.b", "instances": [` + inst.String() + `],
+		 "dependencies": [` + deps + `]}]}}}}`
 }

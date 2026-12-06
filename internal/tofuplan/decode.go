@@ -33,6 +33,10 @@ const maxReferences = 100_000
 // maxEdges bounds the dependency edges that Decode records for one plan.
 const maxEdges = 200_000
 
+// maxPriorInstances bounds the instances of the prior state that Decode
+// records for one plan.
+const maxPriorInstances = 100_000
+
 // maxInstanceIndex bounds the number key of one instance of the prior state.
 const maxInstanceIndex = 1 << 24
 
@@ -83,6 +87,14 @@ type planBuilder struct {
 	instanceSet map[string]struct{}
 	references  int
 	edgeLimit   bool
+
+	// edgeWork counts the pairs of a reader and a target that the edge loops
+	// would visit, including pairs that give an edge that exists already. It
+	// bounds the CPU of the loops, which the count of edges does not.
+	edgeWork int
+
+	// priorInstances counts the instances of the prior state.
+	priorInstances int
 }
 
 // Decode reads one plan JSON document and returns its plan graph. It reads at
@@ -200,6 +212,9 @@ func newPlanBuilder() *planBuilder {
 		instanceSet: map[string]struct{}{},
 		references:  0,
 		edgeLimit:   false,
+
+		edgeWork:       0,
+		priorInstances: 0,
 	}
 }
 
@@ -260,6 +275,11 @@ func (b *planBuilder) registerPriorInstances(address string, resource map[string
 	instances, ok := listOrNil(resource["instances"])
 	if !ok {
 		return fmt.Errorf("%w: the state resource %s holds no list of instances", ErrPlanFormat, ident.Echo(address))
+	}
+
+	b.priorInstances += max(len(instances), 1)
+	if b.priorInstances > maxPriorInstances {
+		return fmt.Errorf("%w: the prior state holds more than %d instances", ErrPlanTooLarge, maxPriorInstances)
 	}
 
 	if len(instances) == 0 {
@@ -668,6 +688,17 @@ func (b *planBuilder) applyStateDependencies(address string, dependencies []stri
 	}
 
 	for _, dependency := range dependencies {
+		// A dependency entry counts as a reference. Decode refuses the plan
+		// after the walk, so stop the work here.
+		if b.edgeLimit {
+			return
+		}
+
+		b.references++
+		if b.references > maxReferences {
+			return
+		}
+
 		targets := b.closureTargets(dependency)
 		if len(targets) == 0 {
 			b.addUnresolvedOwners(readers)
@@ -675,13 +706,9 @@ func (b *planBuilder) applyStateDependencies(address string, dependencies []stri
 			continue
 		}
 
-		for _, target := range targets {
-			for _, reader := range readers {
-				if reader != target {
-					b.addEdge(reviewrequest.Edge{From: reader, To: target})
-				}
-			}
+		b.addEdges(readers, targets)
 
+		for _, target := range targets {
 			// Defense in depth: the edge names the dependency, so the
 			// dependency is a read whether or not the plan changes its
 			// reader. The closure test relies on both.
@@ -1007,6 +1034,10 @@ func (b *planBuilder) applyReferences(prefix string, owners, references []string
 
 // applyReference resolves one reference.
 func (b *planBuilder) applyReference(prefix string, owners []string, reference string) {
+	if b.edgeLimit {
+		return
+	}
+
 	b.references++
 	if b.references > maxReferences {
 		// Decode refuses the plan after the walk. Stop the work here so that
@@ -1039,13 +1070,9 @@ func (b *planBuilder) applyReference(prefix string, owners []string, reference s
 		return
 	}
 
-	for _, instance := range targets {
-		for _, owner := range owners {
-			if owner != instance {
-				b.addEdge(reviewrequest.Edge{From: owner, To: instance})
-			}
-		}
+	b.addEdges(owners, targets)
 
+	for _, instance := range targets {
 		b.addRead(instance)
 	}
 }
@@ -1141,6 +1168,31 @@ func (b *planBuilder) addRead(address string) {
 	}
 
 	b.reads[address] = struct{}{}
+}
+
+// addEdges records an edge from each reader to each target, except a reader
+// that is the target. It charges len(readers) x len(targets) against the edge
+// work budget before the loop, and sets edgeLimit without a loop when the
+// charge passes the budget.
+func (b *planBuilder) addEdges(readers, targets []string) {
+	if b.edgeLimit {
+		return
+	}
+
+	b.edgeWork += len(readers) * len(targets)
+	if b.edgeWork > maxEdges {
+		b.edgeLimit = true
+
+		return
+	}
+
+	for _, target := range targets {
+		for _, reader := range readers {
+			if reader != target {
+				b.addEdge(reviewrequest.Edge{From: reader, To: target})
+			}
+		}
+	}
 }
 
 // addEdge records one dependency edge.
