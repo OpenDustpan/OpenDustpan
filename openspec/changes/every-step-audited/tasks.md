@@ -43,6 +43,6 @@
 
 ## 4. Definition of done
 
-- [x] 4.1 Not applicable: the e2e step of an agent step needs a route that starts a Dusty run, and main has none. The step `checkAgentAudit` in `e2e/audit_export_test.go` moved to `dusty-run-names-delegation` task 3.5, which adds that route. The tests of tasks 1.1 to 1.4 cover the audit side here. So the e2e step is BLOCKED by the missing route that starts a Dusty run, which the change dusty-run-names-delegation adds.
+- [x] 4.1 Not applicable here (lead, 2026-12-06): this change does no e2e step. The e2e step of an agent step is task 3.5 of `dusty-run-names-delegation`, the step function `checkAgentAudit` in `e2e/audit_export_test.go`, because it needs a route that starts a Dusty run, and main has none. The tests of tasks 1.1 to 1.4 cover the audit side here. So the e2e step is BLOCKED by the missing route that starts a Dusty run, which the change dusty-run-names-delegation adds.
 - [ ] 4.2 Agent pre-run (human run-through in person-steps (every-step-audited 4.2)): Run a usability check of the audit read path. Check: the persona completes the path from the docs page alone and each error names the one command that helps. Record the transcript in the pull request body.
 - [ ] 4.3 Run the full check suite. Check: `make check` with zero findings. Confirmed by: CI (the agent runs the fast checks only).

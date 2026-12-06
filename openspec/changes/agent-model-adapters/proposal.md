@@ -34,6 +34,9 @@ ADR 129 (accepted 2026-10-18, owner) says: "One adapter serves every server of i
 
 ## Usability
 
+Not reachable by a user until `agent-connect-route` lands (lead, 2026-12-06). Main has no route that connects a model or starts an agent turn, so this change ships the adapters with their unit and conformance tests only. The e2e step of the adapters is task 4.2 of `agent-connect-route` (`TestAgentConnectModelFormats`).
+
+
 The persona is the administrator who uses a model server that the project does not know. The administrator sets `format` and the fields of the table. The adapter acts only on those fields, so a difference between servers is a field and not a code release. A refusal says what failed and which field fixes it. Example: "The server refused the field max_tokens. Set outputTokens.field to the name that the server documents." The docs page gives generic examples for a local server, a gateway and a hosted API, with no default.
 
 ## What main already does
