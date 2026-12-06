@@ -164,6 +164,13 @@ The principal service and the principal store SHALL refuse a disable of a break-
 - **AND** its attributes `restore.id` and `journal.id` name the restore operation and the journal entry of the disable
 - **AND** the replay audit entry has the changes `restore.id` and `journal.id` with the same values
 
+#### Scenario: Restore replay of a disable of a namespace account
+
+- **WHEN** an administrator disables one of two working break-glass accounts of a namespace in maintenance mode
+- **AND** a restore replays the disable
+- **THEN** the restored outbox of the server scope holds exactly one notification of type `break-glass.disabled` for that account
+- **AND** the restored outbox of that namespace holds exactly one, with the scope ID of that namespace
+
 #### Scenario: Restore replay without a restore ID
 
 - **WHEN** the replay changes a break-glass row and the swap gives an empty restore ID
