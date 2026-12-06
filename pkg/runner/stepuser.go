@@ -204,10 +204,11 @@ func (t *tokenizer) pairs(ids *idSet) StepUserReason {
 		ids.set(key, n)
 		t.skipSpace()
 
-		switch {
-		case t.eat(','):
+		if t.eat(',') {
 			continue
-		case t.eat('}'):
+		}
+
+		if t.eat('}') {
 			t.skipSpace()
 
 			if t.done() {
