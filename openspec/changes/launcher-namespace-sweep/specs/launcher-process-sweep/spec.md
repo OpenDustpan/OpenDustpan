@@ -50,9 +50,45 @@ The launcher SHALL start each step command in its own step session, with `Setsid
 - **WHEN** a step command starts a child that stays in the step session, and the step ends
 - **THEN** the group kill to the process group of the step session ends the child before the sweep starts
 
+### Requirement: Group kill of the step
+
+Every kill site of a step SHALL use one group kill path. The kill sites are end of step, timeout, cancel, stop signal, grace, end of context, lost claim and `checkStarted`. With no step user, the launcher SHALL send `kill(-pgid)` itself. `ESRCH` SHALL be success. Any other error SHALL fail the step and the phase, and no next step SHALL start. A log line alone SHALL NOT be the result. With a step user, the path is `dustpan-step-child` (part 2).
+
+#### Scenario: group kill fails with no step user
+- **WHEN** a step with no step user ends, and `kill(-pgid, SIGKILL)` gives `EPERM`
+- **THEN** the step and the phase fail with the message `the launcher could not signal the process group of the step: <error>.` The step end carries it, and no next step starts
+
+#### Scenario: group with no process left
+- **WHEN** the group kill of a step with no step user gives `ESRCH`
+- **THEN** the group kill is a success, and the step does not fail because of it
+
+### Requirement: Group kill before the reap
+
+The launcher SHALL do each group kill of a step before it reaps the step command. It SHALL peek the end with `waitid(P_PID, pid, WEXITED|WNOWAIT)`, then do the group kill, then reap the command. The zombie keeps its process ID, so the process group ID cannot be used again before the kill. This order SHALL apply with and without a step user.
+
+#### Scenario: process group ID kept until the kill
+- **WHEN** the step command ends while a process of its group still runs
+- **THEN** the launcher peeks the end with `WNOWAIT`, and does the group kill while the command is a zombie. It reaps the command after the kill
+
+#### Scenario: same order through the step-user child (part 2)
+- **WHEN** a step of a separate step user ends
+- **THEN** the order is the peek with `WNOWAIT`, then `group <pgid> KILL` through `dustpan-step-child`, then the reap
+
+### Requirement: Capability rule of the launcher
+
+The sweep SHALL need no capability that the rule below does not give, and the launcher SHALL NOT get `CAP_KILL`. The capability rule is in launcher-step-user: run mode only; with a step user, permitted and effective are exactly CAP_SETUID and CAP_SETGID, ambient is empty and NoNewPrivs is 1; with no step user, all three sets are empty after capset and NoNewPrivs is 1; the bounding set is not checked. If this text and launcher-step-user differ, launcher-step-user is correct.
+
+#### Scenario: sweep with no capability
+- **WHEN** the launcher runs as process 1 with all capabilities dropped and no step user, and a step leaves a `setsid()` child
+- **THEN** the sweep ends the child, and the launcher has no `CAP_KILL`
+
+#### Scenario: sets with a step user (part 2)
+- **WHEN** the launcher runs a sweep for a step of a separate step user
+- **THEN** its permitted and effective sets are exactly `CAP_SETUID` and `CAP_SETGID`, its ambient set is empty, and `NoNewPrivs` is 1
+
 ### Requirement: Namespace sweep as PID 1
 
-In mode `pid1`, after each step ends, also after a timeout or a cancel, the launcher SHALL first send `SIGKILL` to the process group of the step. It SHALL then check that `getpid()` is 1 and send `kill(-1, SIGKILL)`. It SHALL reap each zombie child, scan `/proc` again, and repeat until the scan lists no process other than an exempt one. In part 1, the only exemption is the launcher. Part 2 adds the sweep helpers. The launcher SHALL NOT take the return value of `kill(-1)` as proof.
+In mode `pid1`, after each step ends, also after a timeout or a cancel, the launcher SHALL first do the group kill of the step. It SHALL then check that `getpid()` is 1 and send `kill(-1, SIGKILL)`. It SHALL reap each zombie child, scan `/proc` again, and repeat until the scan lists no process other than an exempt one. In part 1, the only exemption is the launcher. Part 2 adds the sweep helpers. The launcher SHALL NOT take the return value of `kill(-1)` as proof.
 
 #### Scenario: setsid escapee
 - **WHEN** a step starts a child that calls `setsid()` and keeps running, and the step ends
@@ -72,7 +108,7 @@ In mode `pid1`, after each step ends, also after a timeout or a cancel, the laun
 
 ### Requirement: Subreaper sweep
 
-In mode `subreaper`, after each step ends, the launcher SHALL first send `SIGKILL` to the process group of the step. It SHALL then walk `/proc` and signal each process whose parent is the launcher through a pidfd. It SHALL reap each zombie child, scan `/proc` again, and repeat until the launcher has no child other than an exempt one. In part 1, the only exemption is the launcher. Part 2 adds the sweep helpers. It SHALL NOT signal a process of another parent. It SHALL NOT call `kill(-1)`.
+In mode `subreaper`, after each step ends, the launcher SHALL first do the group kill of the step. It SHALL then walk `/proc` and signal each process whose parent is the launcher through a pidfd. It SHALL reap each zombie child, scan `/proc` again, and repeat until the launcher has no child other than an exempt one. In part 1, the only exemption is the launcher. Part 2 adds the sweep helpers. It SHALL NOT signal a process of another parent. It SHALL NOT call `kill(-1)`.
 
 #### Scenario: setsid escapee in subreaper mode
 - **WHEN** the launcher is a subreaper and a step leaves a child that called `setsid()`
@@ -276,14 +312,22 @@ The sweep helper SHALL read no environment variable, open no socket, and read no
 
 ### Requirement: Group kill of a separate step user (part 2)
 
-When a step runs as a separate step user, the group kill at a timeout and at a cancel SHALL go only through `dustpan-step-child`, the step-user child of `launcher-step-user` (its task 3.8). The child SHALL get `group <pgid> INT`, and after the grace period `group <pgid> KILL`. The group kill SHALL NOT go through the sweep helper or any other path. With no step user, the launcher SHALL start no `dustpan-step-child`, and SHALL kill its own group directly.
+With a separate step user, every kill site SHALL send its group signal only through `dustpan-step-child` of `launcher-step-user`. The kill sites are end of step, timeout, cancel, stop signal, grace, end of context, lost claim and `checkStarted`. The child SHALL get `group <pgid> INT` or `group <pgid> KILL`. The launcher SHALL send no group signal itself. The sweep helper SHALL have no group path. With no step user, no `dustpan-step-child` SHALL start.
 
 #### Scenario: timeout of a step of a separate step user
 - **WHEN** a step of a separate step user passes its timeout
 - **THEN** `dustpan-step-child` sends `SIGINT` to the process group of the step session, and after the grace period `SIGKILL`, and the step ends
 
+#### Scenario: end of a step of a separate step user
+- **WHEN** a step of a separate step user ends with its exit
+- **THEN** `dustpan-step-child` sends `SIGKILL` to the process group of the step session, and the launcher sends no group signal itself
+
+#### Scenario: lost claim of a step of a separate step user
+- **WHEN** the claim of the job is lost while a step of a separate step user runs
+- **THEN** `dustpan-step-child` sends `SIGKILL` to the process group at once, and the launcher sends no group signal itself
+
 #### Scenario: no group kill through the sweep helper
-- **WHEN** a step of a separate step user passes its timeout
+- **WHEN** a step of a separate step user reaches any kill site
 - **THEN** no sweep helper starts with a `group` argument list, and the launcher sends no group signal itself
 
 #### Scenario: no step user
