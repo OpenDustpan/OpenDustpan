@@ -978,7 +978,8 @@ func (b *planBuilder) applyProvider(address string, provider map[string]any) {
 	}
 
 	// A reference that the decoder cannot resolve makes the provider
-	// unprovable, in the same way as for a resource.
+	// unprovable, in the same way as for a resource. A root var.* reference
+	// reads no resource, so it is ignored and the provider stays provable.
 	if b.applyReferences("", []string{address}, references) {
 		b.addUnresolved(address)
 	}
@@ -1060,7 +1061,8 @@ func (b *planBuilder) applyConfigurationResource(prefix string, resource map[str
 
 	dependsOn, dependsOK := b.addressList(resource["depends_on"])
 	if !dependsOK {
-		unresolved = true
+		return fmt.Errorf("%w: the configuration resource %s holds a depends_on that is not valid",
+			ErrPlanFormat, ident.Echo(full))
 	}
 
 	// The owners are marked once for each resource, not once for each
@@ -1086,7 +1088,9 @@ func (b *planBuilder) applyModuleCalls(prefix string, calls map[string]any) erro
 			return fmt.Errorf("%w: a module call has a name that is not valid", ErrPlanFormat)
 		}
 
-		b.addModuleCallMarker(callPrefix, call)
+		if err := b.addModuleCallMarker(callPrefix, call); err != nil {
+			return err
+		}
 
 		child, ok := optionalObject(call["module"])
 		if !ok {
@@ -1103,25 +1107,34 @@ func (b *planBuilder) applyModuleCalls(prefix string, calls map[string]any) erro
 
 // addModuleCallMarker records that the decoder cannot prove what one module
 // call reads.
-func (b *planBuilder) addModuleCallMarker(callPrefix string, call map[string]any) {
+func (b *planBuilder) addModuleCallMarker(callPrefix string, call map[string]any) error {
+	// The list is read first, so that no path skips the check of its entries.
+	dependsOn, ok := b.addressList(call["depends_on"])
+	if !ok {
+		return fmt.Errorf("%w: the module call %s holds a depends_on that is not valid",
+			ErrPlanFormat, ident.Echo(callPrefix))
+	}
+
 	references, ok := collectReferences(call["expressions"], 0)
 	if !ok {
 		b.addUnresolved(callPrefix)
 
-		return
+		return nil
 	}
 
 	for _, reference := range references {
 		if _, state := resolveReference(reference); state == referenceResource {
 			b.addUnresolved(callPrefix)
 
-			return
+			return nil
 		}
 	}
 
-	if dependsOn, ok := b.addressList(call["depends_on"]); !ok || len(dependsOn) > 0 {
+	if len(dependsOn) > 0 {
 		b.addUnresolved(callPrefix)
 	}
+
+	return nil
 }
 
 // applyOutputs adds the reads of each output of one module.
@@ -1136,14 +1149,16 @@ func (b *planBuilder) applyOutputs(prefix string, outputs map[string]any) error 
 			return fmt.Errorf("%w: an output is not an object", ErrPlanFormat)
 		}
 
-		references, ok := collectReferences(output["expression"], 0)
+		// The list is read first, so that no path skips the check of its
+		// entries. An entry that is not valid refuses the document; only a
+		// valid reference that cannot be resolved marks the output.
+		dependsOn, ok := b.addressList(output["depends_on"])
 		if !ok {
-			b.addUnresolved("output." + name)
-
-			continue
+			return fmt.Errorf("%w: the output %s holds a depends_on that is not valid",
+				ErrPlanFormat, ident.Echo(name))
 		}
 
-		dependsOn, ok := b.addressList(output["depends_on"])
+		references, ok := collectReferences(output["expression"], 0)
 		if !ok {
 			b.addUnresolved("output." + name)
 

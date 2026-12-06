@@ -292,9 +292,8 @@ func TestRepeatedReferenceIsResolvedOnce(t *testing.T) {
 }
 
 // TestConfigurationResourceMarksItsOwnersOnce sends a resource with an unknown
-// reference, an expression that the decoder cannot read, and a depends_on that
-// is not a list. Each of the three would mark the owners; the owners are
-// marked once for each resource.
+// reference and an expression that the decoder cannot read. Each of the two
+// would mark the owners; the owners are marked once for each resource.
 func TestConfigurationResourceMarksItsOwnersOnce(t *testing.T) {
 	t.Parallel()
 
@@ -306,7 +305,7 @@ func TestConfigurationResourceMarksItsOwnersOnce(t *testing.T) {
 			"x": map[string]any{"references": []any{"aws_instance.unknown.id"}},
 		},
 		"count_expression": map[string]any{"references": "not a list"},
-		"depends_on":       "not a list",
+		"depends_on":       []any{},
 	}
 
 	if err := b.applyConfigurationResource("", resource); err != nil {

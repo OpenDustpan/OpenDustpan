@@ -64,10 +64,10 @@ func TestDecodeRefusesAHostileStateDependencyList(t *testing.T) {
 	}
 }
 
-// TestDecodeLeavesAHostileConfigurationListUnresolved sends hostile entries
-// to each list of depends_on of the configuration. The plan decodes, and the
-// resource is not provable.
-func TestDecodeLeavesAHostileConfigurationListUnresolved(t *testing.T) {
+// TestDecodeRefusesAHostileConfigurationList sends hostile entries to each
+// list of depends_on of the configuration. The decoder refuses the whole
+// document, as it does for the lists of the state.
+func TestDecodeRefusesAHostileConfigurationList(t *testing.T) {
 	t.Parallel()
 
 	places := map[string]string{
@@ -86,9 +86,9 @@ func TestDecodeLeavesAHostileConfigurationListUnresolved(t *testing.T) {
 				{"address": "aws_instance.a", "mode": "managed", "change": {"actions": ["delete", "create"]}}],
 				"configuration": {"root_module": {` + body + `}}}`
 
-				graph := decodePlan(t, plan)
-				if graph.Provable() {
-					t.Fatal("Provable() = true, want false: the list is not valid")
+				_, err := tofuplan.Decode(strings.NewReader(plan), tofuplan.MaxPlanBytes)
+				if !errors.Is(err, tofuplan.ErrPlanFormat) {
+					t.Fatalf("Decode() error = %v, want ErrPlanFormat", err)
 				}
 			})
 		}
