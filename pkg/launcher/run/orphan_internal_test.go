@@ -88,9 +88,23 @@ func startSurvivor(t *testing.T) survivor {
 	return survivor{
 		leader: leader, child: child,
 		state: StepState{
-			Name: "step", State: stepRunning, ExitCode: -1, Reason: "", StartedAt: "2026-12-05T12:00:00Z",
-			FinishedAt: "", NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: leader,
-			PidStart: ident.bootID + ":" + ident.start, BootID: ident.bootID, Sid: ident.session, Reported: false,
+			Name:         "step",
+			State:        stepRunning,
+			ExitCode:     -1,
+			Reason:       "",
+			StartedAt:    "2026-12-05T12:00:00Z",
+			FinishedAt:   "",
+			NextLogSeq:   0,
+			LogChunks:    0,
+			LogSHA256:    "",
+			LogNotStore:  false,
+			Pid:          leader,
+			PidStart:     ident.bootID + ":" + ident.start,
+			BootID:       ident.bootID,
+			Sid:          ident.session,
+			Reported:     false,
+			CleanupMode:  "",
+			SweepFailure: "",
 		},
 	}
 }
@@ -257,9 +271,23 @@ func TestEndOrphanSendsNoSignalToAReusedLeaderPid(t *testing.T) {
 	r.kill = rec.kill
 
 	st := StepState{
-		Name: "step", State: stepRunning, ExitCode: -1, Reason: "", StartedAt: "", FinishedAt: "",
-		NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: cmd.Process.Pid,
-		PidStart: ident.bootID + ":1", BootID: ident.bootID, Sid: ident.session, Reported: false,
+		Name:         "step",
+		State:        stepRunning,
+		ExitCode:     -1,
+		Reason:       "",
+		StartedAt:    "",
+		FinishedAt:   "",
+		NextLogSeq:   0,
+		LogChunks:    0,
+		LogSHA256:    "",
+		LogNotStore:  false,
+		Pid:          cmd.Process.Pid,
+		PidStart:     ident.bootID + ":1",
+		BootID:       ident.bootID,
+		Sid:          ident.session,
+		Reported:     false,
+		CleanupMode:  "",
+		SweepFailure: "",
 	}
 
 	if err = r.endOrphan(t.Context(), &st); err != nil {
@@ -340,9 +368,23 @@ func TestEndOrphanRefusesAStateWithoutProcessIdentity(t *testing.T) {
 			r.kill = rec.kill
 
 			st := StepState{
-				Name: "step", State: stepRunning, ExitCode: -1, Reason: "", StartedAt: "", FinishedAt: "",
-				NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 12345,
-				PidStart: "0123abcd-0000:42", BootID: "0123abcd-0000", Sid: 12345, Reported: false,
+				Name:         "step",
+				State:        stepRunning,
+				ExitCode:     -1,
+				Reason:       "",
+				StartedAt:    "",
+				FinishedAt:   "",
+				NextLogSeq:   0,
+				LogChunks:    0,
+				LogSHA256:    "",
+				LogNotStore:  false,
+				Pid:          12345,
+				PidStart:     "0123abcd-0000:42",
+				BootID:       "0123abcd-0000",
+				Sid:          12345,
+				Reported:     false,
+				CleanupMode:  "",
+				SweepFailure: "",
 			}
 			mutate(&st)
 
@@ -431,9 +473,23 @@ func TestStepStoreRefusesARunningStateWithoutIdentity(t *testing.T) {
 			t.Parallel()
 
 			st := StepState{
-				Name: "step", State: stepRunning, ExitCode: -1, Reason: "", StartedAt: "", FinishedAt: "",
-				NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 12345,
-				PidStart: "0123abcd-0000:42", BootID: "0123abcd-0000", Sid: 12345, Reported: false,
+				Name:         "step",
+				State:        stepRunning,
+				ExitCode:     -1,
+				Reason:       "",
+				StartedAt:    "",
+				FinishedAt:   "",
+				NextLogSeq:   0,
+				LogChunks:    0,
+				LogSHA256:    "",
+				LogNotStore:  false,
+				Pid:          12345,
+				PidStart:     "0123abcd-0000:42",
+				BootID:       "0123abcd-0000",
+				Sid:          12345,
+				Reported:     false,
+				CleanupMode:  "",
+				SweepFailure: "",
 			}
 			mutate(&st)
 
@@ -510,9 +566,23 @@ func fakeOrphan(
 	r.members = members
 
 	st := StepState{
-		Name: "step", State: stepRunning, ExitCode: -1, Reason: "", StartedAt: "2026-12-05T12:00:00Z",
-		FinishedAt: "", NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 9998,
-		PidStart: "0123abcd-0000:100", BootID: "0123abcd-0000", Sid: 9998, Reported: false,
+		Name:         "step",
+		State:        stepRunning,
+		ExitCode:     -1,
+		Reason:       "",
+		StartedAt:    "2026-12-05T12:00:00Z",
+		FinishedAt:   "",
+		NextLogSeq:   0,
+		LogChunks:    0,
+		LogSHA256:    "",
+		LogNotStore:  false,
+		Pid:          9998,
+		PidStart:     "0123abcd-0000:100",
+		BootID:       "0123abcd-0000",
+		Sid:          9998,
+		Reported:     false,
+		CleanupMode:  "",
+		SweepFailure: "",
 	}
 
 	return orphanCase{run: r, rec: rec, tr: tr}, st
@@ -869,7 +939,7 @@ func onStartCase(t *testing.T, group, session int) (StepState, error) {
 	starting := StepState{
 		Name: "step", State: stepStarting, ExitCode: -1, Reason: "", StartedAt: "2026-12-05T12:00:00Z",
 		FinishedAt: "", NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 0,
-		PidStart: "", BootID: "", Sid: 0, Reported: false,
+		PidStart: "", BootID: "", Sid: 0, Reported: false, CleanupMode: "", SweepFailure: "",
 	}
 	if err := r.store.Store("step", starting); err != nil {
 		t.Fatalf("store the starting state: %v", err)

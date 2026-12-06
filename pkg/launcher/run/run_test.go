@@ -48,9 +48,23 @@ func TestLauncherReportExitAfterRestart(t *testing.T) {
 	cfg := config(t, f)
 
 	st := run.StepState{
-		Name: "done", State: "done", ExitCode: 3, Reason: "", StartedAt: "2026-12-05T12:00:00Z",
-		FinishedAt: "2026-12-05T12:00:01Z", NextLogSeq: 1, LogChunks: 1, LogSHA256: sum("hi\n"),
-		LogNotStore: false, Pid: 0, PidStart: "", BootID: "", Sid: 0, Reported: false,
+		Name:         "done",
+		State:        "done",
+		ExitCode:     3,
+		Reason:       "",
+		StartedAt:    "2026-12-05T12:00:00Z",
+		FinishedAt:   "2026-12-05T12:00:01Z",
+		NextLogSeq:   1,
+		LogChunks:    1,
+		LogSHA256:    sum("hi\n"),
+		LogNotStore:  false,
+		Pid:          0,
+		PidStart:     "",
+		BootID:       "",
+		Sid:          0,
+		Reported:     false,
+		CleanupMode:  "",
+		SweepFailure: "",
 	}
 	if err := cfg.StepState.Store("done", st); err != nil {
 		t.Fatalf("store the done state: %v", err)
@@ -93,8 +107,12 @@ func TestLauncherRestartKeepsLogCountAndHash(t *testing.T) {
 		t.Fatalf("load the stored state: %v", err)
 	}
 
-	if st.NextLogSeq != 3 || st.LogChunks != 3 || st.LogSHA256 != sum("abc") {
-		t.Fatalf("state = %+v, want the next sequence 3, the count 3 and the hash of 3 chunks", st)
+	// The chunk size is 1, so each byte of the cleanup mode note is a chunk.
+	note := run.CleanupModeLine("process-group")
+	chunks := len(note) + 3
+
+	if st.NextLogSeq != chunks || st.LogChunks != chunks || st.LogSHA256 != sum(note+"abc") {
+		t.Fatalf("state = %+v, want the next sequence %d, the count %d and the hash of the log", st, chunks, chunks)
 	}
 
 	// A restart during the step reads the stored log values and reports
@@ -119,8 +137,8 @@ func TestLauncherRestartKeepsLogCountAndHash(t *testing.T) {
 	wantExit(t, restarted, launcher.ExitOK)
 
 	got := second.ends["chunks"]
-	if got.LogChunks != 3 || got.LogSHA256 != sum("abc") {
-		t.Fatalf("report after the restart = %+v, want the count 3 and the hash of the 3 chunks", got)
+	if got.LogChunks != chunks || got.LogSHA256 != sum(note+"abc") {
+		t.Fatalf("report after the restart = %+v, want the count %d and the hash of the stored log", got, chunks)
 	}
 
 	if chunks := len(second.logs["chunks"]); chunks != 0 {
@@ -206,16 +224,19 @@ func TestLauncherResumesTheStreamAtTheNextSeq(t *testing.T) {
 		t.Fatalf("load the stored state: %v", err)
 	}
 
-	if st.NextLogSeq != 3 || st.LogChunks != 3 || st.LogSHA256 != sum("abc") {
-		t.Fatalf("state = %+v, want the next sequence 3 and the hash of the 3 chunks", st)
+	note := run.CleanupModeLine("process-group")
+	want := len(note) + 3
+
+	if st.NextLogSeq != want || st.LogChunks != want || st.LogSHA256 != sum(note+"abc") {
+		t.Fatalf("state = %+v, want the next sequence %d and the hash of the log", st, want)
 	}
 
-	chunks := f.logs["resume"]
-	if len(chunks) != 3 {
-		t.Fatalf("chunks = %d, want 3 with no repeat", len(chunks))
+	stored := f.logs["resume"]
+	if len(stored) != want {
+		t.Fatalf("chunks = %d, want %d with no repeat", len(stored), want)
 	}
 
-	for i, chunk := range chunks {
+	for i, chunk := range stored {
 		if len(chunk) != 1 {
 			t.Fatalf("chunk %d = %q, want one byte", i, chunk)
 		}
@@ -389,13 +410,15 @@ func TestRunsTheStepsAndFinishes(t *testing.T) {
 	}
 
 	end := f.ends["say"]
-	if end.ExitCode != 0 || end.LogChunks != 1 || end.LogSHA256 != sum("hello world\n") ||
+	// The log of each step starts with the note of the cleanup mode.
+	if end.ExitCode != 0 || end.LogChunks != len(f.logs["say"]) ||
+		end.LogSHA256 != sum(run.CleanupModeLine("process-group")+"hello world\n") ||
 		end.FinishedAt.Before(end.StartedAt) {
 		t.Fatalf("end of say = %+v", end)
 	}
 
-	if end := f.ends["ok"]; end.LogChunks != 0 || end.LogSHA256 != "" {
-		t.Fatalf("end of ok = %+v, want no log", end)
+	if end := f.ends["ok"]; end.LogChunks != 1 || end.LogSHA256 != sum(run.CleanupModeLine("process-group")) {
+		t.Fatalf("end of ok = %+v, want the log of the cleanup mode note only", end)
 	}
 
 	if f.finish == nil || !f.finish.Succeeded {
@@ -460,7 +483,8 @@ func TestMasksAcrossChunkBorders(t *testing.T) {
 	}
 
 	end := f.ends["leak"]
-	if end.LogChunks != len(f.logs["leak"]) || end.LogChunks < 2 || end.LogSHA256 != sum(got) {
+	if end.LogChunks != len(f.logs["leak"]) || end.LogChunks < 2 ||
+		end.LogSHA256 != sum(run.CleanupModeLine("process-group")+got) {
 		t.Fatalf("end = %+v with %d chunks, want the count and the hash of the stored log", end, len(f.logs["leak"]))
 	}
 }
@@ -671,5 +695,32 @@ func TestTheLauncherStopsAStep(t *testing.T) {
 				t.Fatalf("end = %+v, want the exit code of SIGINT", f.ends["slow"])
 			}
 		})
+	}
+}
+
+// TestRunWritesTheCleanupMode checks that the launcher writes its cleanup
+// mode to its own log and to the log of each step, and that the step end
+// carries it.
+func TestRunWritesTheCleanupMode(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(step("say", "printf", "x"))
+	cfg := config(t, f)
+	wantExit(t, cfg, launcher.ExitOK)
+
+	if !strings.Contains(cfg.messages.String(), "cleanup mode") ||
+		!strings.Contains(cfg.messages.String(), "process-group") {
+		t.Fatalf("launcher log = %q, want the cleanup mode", cfg.messages.String())
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if got := string(bytes.Join(f.logs["say"], nil)); !strings.HasPrefix(got, run.CleanupModeLine("process-group")) {
+		t.Fatalf("step log = %q, want it to start with the cleanup mode note", got)
+	}
+
+	if end := f.ends["say"]; end.CleanupMode != "process-group" || end.SweepFailure != "" {
+		t.Fatalf("end = %+v, want the mode process-group and no failure", end)
 	}
 }

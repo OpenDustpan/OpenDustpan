@@ -278,8 +278,29 @@ the next entry.
 | `unknown` | the recorder refuses the chunk with a cap or a rule that the server does not know | the answer of the error of the recorder |
 
 The end of a step names the number of chunks and the SHA-256 of the whole log.
-The server compares both with the log that it stored, and answers `conflict`
-when they differ. A step end that repeats the first one changes nothing. A
+It also names `cleanupMode` and, after a failed sweep, `sweepFailure`. The
+`cleanupMode` is `pid1`, `subreaper` or `process-group`. The server refuses an
+empty or unknown mode with 400 and the code `invalid`. The `sweepFailure` is
+empty, or one of `subreaper`, `survivor`, `cap-rounds`, `cap-time`, `proc` and
+`helper`. The server refuses another value in the same way. The server compares
+both the chunks and the hash with the log that it stored, and answers `conflict`
+when they differ. A step end with another cleanup mode than the first one gets
+`conflict`, as an end with another exit code does.
+
+For each step end with a `sweepFailure`, the server writes an audit entry with
+the action `runner.step.sweep-failed` and the outcome `failure`, in the
+namespace of the pool, before it answers 204. The reason is
+`sweep failed: reason <reason>; claim <operation> token <n>; job <job>; step <step>`.
+When the server cannot write the entry, it answers 503 with the code
+`unavailable`. The launcher sends the end again, and the server writes the entry
+on the retry. The step end holds no process name. Read the entries with:
+
+```sh
+curl -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" \
+  "$SERVER/api/audit/entries?organization=acme&pageSize=50"
+```
+
+The server answers `conflict` when the chunks or the hash differ. A step end that repeats the first one changes nothing. A
 step end with another exit code than the first one gets `conflict`, and the
 stored exit code stays. For each step end that the server refuses after it
 checks the proof of the session, it writes an audit entry with the action

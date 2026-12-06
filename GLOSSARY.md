@@ -1120,6 +1120,10 @@ _Avoid_: Two-phase commit (the blob store is not part of a transaction), staging
 The name of the record of one step under one claim (`job.StepKey`). It has three parts: the phase of the job, the token of the claim and the name of the step. A holder with another claim token has another key. So the records of two holders of one phase stay apart.
 _Avoid_: Step ID
 
+**Step session**:
+The session that the launcher starts for each step command, with `setsid`. The step command leads its own session and its own process group, and it has no controlling terminal. So the group kill of a step reaches the same processes as before, and the stored session of a step is its process ID. A process of the step that calls `setsid()` or `setpgid()` again leaves the group, and the sweep of the launcher ends it.
+_Avoid_: Step terminal, step namespace
+
 **Log version**:
 One numbered copy of the log of a step, with an ID that has the prefix `jlv-`. A step has one log version at first. A log replacement makes a new version and keeps the old one until its retention ends. One item key seals all chunks of one log version.
 _Avoid_: Revision, log copy

@@ -58,7 +58,7 @@ func TestOwnsGroupRefusesAnEmptyStoredIdentity(t *testing.T) {
 	st := StepState{
 		Name: "step", State: stepRunning, ExitCode: -1, Reason: "", StartedAt: "", FinishedAt: "",
 		NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 4242,
-		PidStart: ":", BootID: "", Sid: 0, Reported: false,
+		PidStart: ":", BootID: "", Sid: 0, Reported: false, CleanupMode: "", SweepFailure: "",
 	}
 
 	if err := r.endOrphan(t.Context(), &st); !errors.Is(err, ErrStepState) {
@@ -280,9 +280,23 @@ func TestEndOrphanRefusesAPidBelowOne(t *testing.T) {
 	}
 
 	st := StepState{
-		Name: "step", State: stepRunning, ExitCode: -1, Reason: "", StartedAt: "", FinishedAt: "",
-		NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 0,
-		PidStart: "0123abcd-0000:42", BootID: "0123abcd-0000", Sid: 12345, Reported: false,
+		Name:         "step",
+		State:        stepRunning,
+		ExitCode:     -1,
+		Reason:       "",
+		StartedAt:    "",
+		FinishedAt:   "",
+		NextLogSeq:   0,
+		LogChunks:    0,
+		LogSHA256:    "",
+		LogNotStore:  false,
+		Pid:          0,
+		PidStart:     "0123abcd-0000:42",
+		BootID:       "0123abcd-0000",
+		Sid:          12345,
+		Reported:     false,
+		CleanupMode:  "",
+		SweepFailure: "",
 	}
 
 	if err := r.endOrphan(t.Context(), &st); !errors.Is(err, ErrStepState) {

@@ -159,7 +159,7 @@ type RecordStore interface {
 	// no begin record under the claim, for an exit code that is not in -1 to
 	// MaxExitCode, and for closing with no log. A second end with the same
 	// outcome changes nothing, and another outcome is ErrConflict.
-	EndStep(ctx context.Context, pc PhaseClaim, name string, exit int, closing *LogClose) error
+	EndStep(ctx context.Context, pc PhaseClaim, name string, end StepEndRecord) error
 	// ReserveLogChunk records the chunk c of the log of the step called step
 	// before its blob exists, and creates the log version newLog, with its item
 	// key, when this is chunk 0 of a step with no log (newLog is otherwise
@@ -277,9 +277,23 @@ func BeginStepRecord(j *Job, k StepKey, now time.Time) (bool, error) {
 	return true, nil
 }
 
+// StepEndRecord is what the end of a step stores.
+type StepEndRecord struct {
+	// Exit is the exit code of the process.
+	Exit int
+	// Closing closes the open log of the step, or is nil when the step has no
+	// open log.
+	Closing *LogClose
+	// CleanupMode is how the launcher ended the processes that the step left.
+	// It is empty for a step that no launcher ran.
+	CleanupMode CleanupMode
+}
+
 // EndStepRecord applies the end of the step k to j, at the time now. It reports whether j
 // changed. The rules are the ones of RecordStore.EndStep.
-func EndStepRecord(j *Job, k StepKey, exit int, closing *LogClose, now time.Time) (bool, error) {
+func EndStepRecord(j *Job, k StepKey, end StepEndRecord, now time.Time) (bool, error) {
+	exit, closing := end.Exit, end.Closing
+
 	if exit < -1 || exit > MaxExitCode {
 		return false, fmt.Errorf("%w: exit code %d is not in -1 to %d", ErrInvalid, exit, MaxExitCode)
 	}
@@ -298,18 +312,19 @@ func EndStepRecord(j *Job, k StepKey, exit int, closing *LogClose, now time.Time
 	r := &p.Steps[i]
 
 	if !r.FinishedAt.IsZero() {
-		if r.ExitCode == exit {
+		if r.ExitCode == exit && r.CleanupMode == end.CleanupMode {
 			return false, nil
 		}
 
-		return false, fmt.Errorf("%w: step %q ended with exit code %d, not %d", ErrConflict, k.Name, r.ExitCode, exit)
+		return false, fmt.Errorf("%w: step %q ended with exit code %d and cleanup mode %q, not %d and %q",
+			ErrConflict, k.Name, r.ExitCode, r.CleanupMode, exit, end.CleanupMode)
 	}
 
 	if err := closeLog(r, closing, now); err != nil {
 		return false, err
 	}
 
-	r.ExitCode, r.FinishedAt = exit, now
+	r.ExitCode, r.FinishedAt, r.CleanupMode = exit, now, end.CleanupMode
 
 	return true, nil
 }

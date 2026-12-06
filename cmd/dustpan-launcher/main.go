@@ -298,6 +298,25 @@ func (a logAudit) RecordStepRefusal(ctx context.Context, claim, step, reason str
 	return nil
 }
 
+// RecordSweepKill writes one record with the claim, the step, the process ID
+// and the comm name of a process that the sweep ended.
+func (a logAudit) RecordSweepKill(ctx context.Context, claim, step string, kill run.SweepKill) error {
+	a.log.InfoContext(ctx, "end a process of a step",
+		slog.String("claim", claim), slog.String("step", step),
+		slog.Int("pid", kill.PID), slog.String("comm", kill.Comm))
+
+	return nil
+}
+
+// RecordSweepFailure writes one record with the claim, the step and the
+// reason of a failed sweep.
+func (a logAudit) RecordSweepFailure(ctx context.Context, claim, step, reason string) error {
+	a.log.WarnContext(ctx, "the process sweep failed",
+		slog.String("claim", claim), slog.String("step", step), slog.String("reason", reason))
+
+	return nil
+}
+
 // readHandoff reads the handoff token through the handoff h. It reads a
 // pipe only: the standard input for runner.HandoffStdin, and the file
 // descriptor launcher.HandoffFD for runner.HandoffPipe.

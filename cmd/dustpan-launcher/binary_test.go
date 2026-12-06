@@ -134,7 +134,7 @@ func copiesItself(t *testing.T, bin string) {
 
 	info, err := os.Stat(filepath.Join(dest, launcher.Binary))
 	if err != nil || info.Mode().Perm() != launcher.ModeBinary {
-		t.Fatalf("copy = %v, %v; want the binary with mode 0755", info, err)
+		t.Fatalf("copy = %v, %v; want the binary with mode 0711", info, err)
 	}
 }
 

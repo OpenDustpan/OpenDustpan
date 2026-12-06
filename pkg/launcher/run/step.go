@@ -160,9 +160,23 @@ func (r *phaseRun) freshStep(ctx context.Context, step *protocol.Step) stepResul
 
 	started := r.now()
 	st := StepState{
-		Name: step.Name, State: stepStarting, ExitCode: -1, Reason: "",
-		StartedAt: started.UTC().Format(time.RFC3339Nano), FinishedAt: "", NextLogSeq: 0, LogChunks: 0,
-		LogSHA256: "", LogNotStore: false, Pid: 0, PidStart: "", BootID: "", Sid: 0, Reported: false,
+		Name:         step.Name,
+		State:        stepStarting,
+		ExitCode:     -1,
+		Reason:       "",
+		StartedAt:    started.UTC().Format(time.RFC3339Nano),
+		FinishedAt:   "",
+		NextLogSeq:   0,
+		LogChunks:    0,
+		LogSHA256:    "",
+		LogNotStore:  false,
+		Pid:          0,
+		PidStart:     "",
+		BootID:       "",
+		Sid:          0,
+		Reported:     false,
+		CleanupMode:  "",
+		SweepFailure: "",
 	}
 	if err := r.store.Store(step.Name, st); err != nil {
 		r.logRefusal(ctx, r.refuse(ctx, step.Name, err.Error()))
@@ -225,6 +239,8 @@ func (r *phaseRun) finishStep(ctx context.Context, step *protocol.Step, end *ste
 	st.LogChunks = end.logs.chunks
 	st.LogSHA256 = end.logs.sum()
 	st.LogNotStore = end.logErr != nil
+	st.CleanupMode = r.sweep.mode
+	st.SweepFailure = r.takeSweepFailure()
 
 	// The report must name the state that the launcher keeps: a state that it
 	// cannot store would make a restart report another code, so the step
@@ -255,7 +271,7 @@ func (r *phaseRun) reportStored(ctx context.Context, step *protocol.Step, st Ste
 	end := protocol.StepEnd{
 		ExitCode: st.ExitCode, StartedAt: parseTime(st.StartedAt), FinishedAt: parseTime(st.FinishedAt),
 		LogChunks: st.LogChunks, LogSHA256: st.LogSHA256,
-		RunAs: nil,
+		CleanupMode: st.CleanupMode, SweepFailure: st.SweepFailure, RunAs: nil,
 	}
 
 	if err := r.retry(ctx, func() error { return r.sess.EndStep(ctx, step.Name, end) }); err != nil {
@@ -822,6 +838,14 @@ func (r *phaseRun) refuseStep(step *protocol.Step, log launcher.Masker) (stepRes
 // execStep starts the process of the step and waits for its end, its
 // timeout, a cancel, a lost claim or a stop. The output goes to log.
 func (r *phaseRun) execStep(ctx context.Context, step *protocol.Step, log launcher.Masker) stepResult {
+	// On Linux, a failed subreaper call refuses the step: there is no
+	// fallback mode.
+	if r.sweepInitErr != nil {
+		return r.refuseSweepStart(ctx, step, log)
+	}
+
+	r.note(log, cleanupLine(r.sweep.mode))
+
 	if res, refused := r.refuseStep(step, log); refused {
 		return res
 	}
@@ -858,13 +882,30 @@ func (r *phaseRun) execStep(ctx context.Context, step *protocol.Step, log launch
 	if res, failed := r.startProcess(step.Name, cmd, log, pr, pw); failed {
 		// Pid 0 sends no signal: the call only reads the failed signals of
 		// the refused start, if any.
-		return r.endGroup(ctx, step.Name, 0, res)
+		res = r.endGroup(ctx, step.Name, 0, res)
+
+		// A refused start can come after the exec: the program of the step ran
+		// and can have left a process in another session before the launcher
+		// killed it. The process is reaped, so the sweep runs here too.
+		if cmd.Process != nil {
+			res = r.sweepStep(ctx, step, log, res)
+		}
+
+		return res
 	}
 
 	// The launcher keeps only the read end: the output ends when every
 	// process of the step closed the write end.
 	r.closeFile(pw)
 
+	return r.endStep(ctx, step, cmd, log, pr)
+}
+
+// endStep waits for the end of a running step, ends its group, reaps it,
+// sweeps and waits for the end of its output.
+func (r *phaseRun) endStep(
+	ctx context.Context, step *protocol.Step, cmd *exec.Cmd, log launcher.Masker, pr *os.File,
+) stepResult {
 	pumped := make(chan struct{})
 
 	go func() {
@@ -880,11 +921,24 @@ func (r *phaseRun) execStep(ctx context.Context, step *protocol.Step, log launch
 		}
 	}()
 
-	res := r.wait(ctx, cmd, step)
+	why, timeout := r.wait(ctx, cmd, step)
 
-	// The process group ends with the step, also the processes that the
-	// step left running.
-	res = r.endGroup(ctx, step.Name, cmd.Process.Pid, res)
+	// The process group ends with the step, also the processes that the step
+	// left running. The launcher kills the group before it reaps the step
+	// process: the zombie keeps the process ID, so the group number cannot
+	// name another group before the kill.
+	groupErr := r.killEndGroup(cmd.Process.Pid)
+	waitErr := cmd.Wait()
+
+	res := result(waitErr, why, timeout)
+	if groupErr != nil {
+		res = r.signalFailed(ctx, step.Name, groupErr)
+	}
+
+	// The sweep runs after the group kill and before the wait for the output
+	// pipe, so that a process that holds the pipe cannot delay the end of the
+	// step.
+	res = r.sweepStep(ctx, step, log, res)
 
 	t := time.NewTimer(pumpWait)
 
@@ -903,13 +957,19 @@ func (r *phaseRun) execStep(ctx context.Context, step *protocol.Step, log launch
 // endGroup kills the process group of a step that ended. A signal that failed
 // for another reason than an empty group ends the step closed, with a record.
 func (r *phaseRun) endGroup(ctx context.Context, step string, pid int, res stepResult) stepResult {
-	r.signalGroup(pid, syscall.SIGKILL)
-
-	if err := r.takeSignalErr(); err != nil {
+	if err := r.killEndGroup(pid); err != nil {
 		return r.signalFailed(ctx, step, err)
 	}
 
 	return res
+}
+
+// killEndGroup sends SIGKILL to the process group of a step that ended and
+// returns the first failed signal of the step, if any.
+func (r *phaseRun) killEndGroup(pid int) error {
+	r.signalGroup(pid, syscall.SIGKILL)
+
+	return r.takeSignalErr()
 }
 
 // startProcess starts the process of the step and stores its identity. It
@@ -1061,6 +1121,9 @@ const (
 	// could not store. A later chunk could repeat a sequence after a
 	// restart, so the step ends here.
 	stopLogState
+	// stopLostProcess is the end of a step whose end the launcher could not
+	// wait for.
+	stopLostProcess
 )
 
 // waiter is the state of the wait for one step.
@@ -1111,13 +1174,15 @@ func (w *waiter) onEvent() {
 	}
 }
 
-// wait waits for the end of the process of the step. At the timeout, a
+// wait waits for the end of the process of the step, and leaves the process
+// unreaped: the caller kills the group first, then reaps. At the timeout, a
 // cancel or a stop, it sends SIGINT to the process group, and SIGKILL after
-// the grace period. On a lost claim it sends SIGKILL at once.
-func (r *phaseRun) wait(ctx context.Context, cmd *exec.Cmd, step *protocol.Step) stepResult {
-	waited := make(chan error, 1)
+// the grace period. On a lost claim it sends SIGKILL at once. It returns the
+// reason of the stop and the timeout of the step.
+func (r *phaseRun) wait(ctx context.Context, cmd *exec.Cmd, step *protocol.Step) (stopKind, time.Duration) {
+	ended := make(chan error, 1)
 
-	go func() { waited <- cmd.Wait() }()
+	go func() { ended <- r.sys.waitEnd(cmd.Process.Pid) }()
 
 	timeout := step.Timeout.Std()
 	if timeout <= 0 {
@@ -1132,8 +1197,17 @@ func (r *phaseRun) wait(ctx context.Context, cmd *exec.Cmd, step *protocol.Step)
 
 	for {
 		select {
-		case err := <-waited:
-			return result(err, w.why, timeout)
+		case err := <-ended:
+			if err != nil {
+				// Fail closed: the launcher cannot tell when the step ends, so
+				// it ends the group now and reports a lost process.
+				r.log.WarnContext(ctx, "wait for the end of a step", slog.Any("error", err))
+				r.signalGroup(cmd.Process.Pid, syscall.SIGKILL)
+
+				return stopLostProcess, timeout
+			}
+
+			return w.why, timeout
 		case <-deadline.C:
 			w.interrupt(stopTimeout)
 		case <-w.kill:
@@ -1177,6 +1251,8 @@ func result(err error, why stopKind, timeout time.Duration) stepResult {
 		return stepResult{exitCode: code, reason: "the launcher got a stop signal"}
 	case stopLogState:
 		return stepResult{exitCode: code, reason: errStepState.Error()}
+	case stopLostProcess:
+		return stepResult{exitCode: -1, reason: "the launcher lost the process of the step"}
 	case stopNone:
 		return stepResult{exitCode: code, reason: ""}
 	default:
@@ -1225,4 +1301,91 @@ func pump(r io.Reader, log launcher.Masker) error {
 			return errors.Join(maskErr, fmt.Errorf("read the output: %w", err))
 		}
 	}
+}
+
+// takeSweepFailure returns the reason of the failed sweep of the step that
+// just ended, and clears it. The steps of a phase run one after the other, so
+// one field holds it.
+func (r *phaseRun) takeSweepFailure() protocol.SweepFailure {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	f := r.sweepFailure
+	r.sweepFailure = protocol.SweepFailureNone
+
+	return f
+}
+
+// noteSweepFailure keeps the reason of a failed sweep for the step end.
+func (r *phaseRun) noteSweepFailure(f protocol.SweepFailure) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.sweepFailure = f
+}
+
+// sweepStep ends the processes that the step left, with a record for each,
+// and proves it with a new scan of /proc. A failed sweep fails the step: the
+// phase finishes failed, and no next step starts.
+func (r *phaseRun) sweepStep(ctx context.Context, step *protocol.Step, log launcher.Masker, res stepResult) stepResult {
+	// The sweep must run after a cancel or the end of the context: those are the
+	// moments when a step leaves a process behind. It has its own bound of 64
+	// rounds and 5 seconds, so a detached context cannot make it hang.
+	ctx = context.WithoutCancel(ctx)
+
+	out, err := r.sweep.sweep(ctx)
+
+	for _, k := range out.Kills {
+		r.note(log, fmt.Sprintf("the process sweep ended process %d (%s).", k.PID, k.Comm))
+
+		if rerr := r.audit.RecordSweepKill(ctx, r.claim, step.Name, k); rerr != nil {
+			r.log.WarnContext(ctx, "record a process that the sweep ended", slog.Any("error", rerr))
+		}
+	}
+
+	if err == nil {
+		return res
+	}
+
+	failure := out.Failure
+	if failure == protocol.SweepFailureNone {
+		// The sweep stopped for a reason that has no value of its own, for
+		// example the end of the context. A step that no scan proved clean
+		// fails closed with the reason proc.
+		failure = protocol.SweepFailureProc
+	}
+
+	detail := out.Detail
+	if detail == "" {
+		detail = err.Error()
+	}
+
+	r.log.WarnContext(ctx, "the process sweep failed", slog.String("step", step.Name), slog.Any("error", err))
+	r.note(log, detail+".")
+	r.noteSweepFailure(failure)
+
+	if rerr := r.audit.RecordSweepFailure(ctx, r.claim, step.Name, string(failure)); rerr != nil {
+		r.log.WarnContext(ctx, "record the failed sweep", slog.Any("error", rerr))
+	}
+
+	if res.reason == "" {
+		res.reason = detail
+	}
+
+	return res
+}
+
+// refuseSweepStart ends a step that the launcher refuses to start, because
+// it could not set the child subreaper flag. The step end carries the reason.
+func (r *phaseRun) refuseSweepStart(ctx context.Context, step *protocol.Step, log launcher.Masker) stepResult {
+	reason := fmt.Sprintf("the launcher could not set the child subreaper flag: %v.", r.sweepInitErr)
+
+	r.note(log, reason)
+	r.noteSweepFailure(protocol.SweepFailureSubreaper)
+
+	if err := r.audit.RecordSweepFailure(ctx, r.claim, step.Name, string(protocol.SweepFailureSubreaper)); err != nil {
+		r.log.WarnContext(ctx, "record the refused start", slog.Any("error", err))
+	}
+
+	return stepResult{exitCode: -1, reason: reason}
 }
