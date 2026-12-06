@@ -431,7 +431,7 @@ func insertArtifactRouteLogRows(t *testing.T, env artifactEnv, logRef job.LogRef
 func openArtifactRouteDB(t *testing.T, env artifactEnv) *sql.DB {
 	t.Helper()
 
-	raw, err := sql.Open("sqlite", "file:"+env.path+"?_pragma=busy_timeout(10000)")
+	raw, err := sql.Open("sqlite3", "file:"+env.path+"?_pragma=busy_timeout(10000)")
 	if err != nil {
 		t.Fatalf("open the database: %v", err)
 	}

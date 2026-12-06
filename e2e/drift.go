@@ -100,7 +100,7 @@ func (e *Env) setJobSucceeded(ctx context.Context, tb testing.TB, id string, cre
 			Scheme: "file", Path: strings.TrimPrefix(e.dbURL, "sqlite:"), RawQuery: query.Encode(),
 		}).String()
 
-		conn, err := sql.Open("sqlite", dsn)
+		conn, err := sql.Open("sqlite3", dsn)
 		if err != nil {
 			tb.Fatalf("open the database: %v", err)
 		}
