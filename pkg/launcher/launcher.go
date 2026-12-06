@@ -60,6 +60,10 @@ const (
 	// HelperGit is the git credential helper of the mode forge: git starts
 	// it as "git-credential-dustpan get".
 	HelperGit = "git-credential-dustpan"
+	// StepChild is the base name under which the launcher starts itself as
+	// the child of the step user. The child makes and removes the files that
+	// the step user owns. It reads no flag: its arguments are an operation.
+	StepChild = "dustpan-step-child"
 )
 
 // Mode is what one start of the launcher binary does.
@@ -77,6 +81,9 @@ const (
 	ModeOpenTofuHelper Mode = "opentofu-helper"
 	// ModeGitHelper answers a token of the forge connection to git.
 	ModeGitHelper Mode = "git-helper"
+	// ModeStepChild does one file operation as the step user. The launcher
+	// starts it through the name StepChild only.
+	ModeStepChild Mode = "step-child"
 )
 
 // Default paths inside a Kubernetes pod or a sandbox.
@@ -161,6 +168,8 @@ func Parse(argv []string) (Args, error) {
 		return helperArgs(ModeOpenTofuHelper, argv[1:]), nil
 	case HelperGit:
 		return helperArgs(ModeGitHelper, argv[1:]), nil
+	case StepChild:
+		return helperArgs(ModeStepChild, argv[1:]), nil
 	}
 
 	if len(argv) < minArgs {
@@ -177,7 +186,7 @@ func Parse(argv []string) (Args, error) {
 		return runArgs(flags)
 	case ModeCopy:
 		return copyArgs(flags)
-	case ModeOpenTofuHelper, ModeGitHelper:
+	case ModeOpenTofuHelper, ModeGitHelper, ModeStepChild:
 		return Args{}, fmt.Errorf("%w: mode %s starts through the name of its link only", ErrUsage, argv[1])
 	default:
 		return Args{}, fmt.Errorf("%w: unknown mode %q", ErrUsage, argv[1])

@@ -9,6 +9,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/fakecred"
 	"opendustpan.org/opendustpan/pkg/launcher"
+	"opendustpan.org/opendustpan/pkg/launcher/stepchild"
 	"opendustpan.org/opendustpan/pkg/runner"
 )
 
@@ -464,5 +465,29 @@ func TestParseReadsAStepUser(t *testing.T) {
 	none, err := launcher.Parse(base)
 	if err != nil || none.StepUser != nil {
 		t.Fatalf("Parse with no flags = %+v, %v, want a nil StepUser", none.StepUser, err)
+	}
+}
+
+// TestParseSelectsTheStepChildByName checks that the base name of the program
+// selects the step child, that the name is the one the child expects, and that
+// no flag or mode argument selects it.
+func TestParseSelectsTheStepChildByName(t *testing.T) {
+	t.Parallel()
+
+	if launcher.StepChild != stepchild.Name {
+		t.Fatalf("launcher.StepChild = %q, stepchild.Name = %q, want the same name", launcher.StepChild, stepchild.Name)
+	}
+
+	got, err := launcher.Parse([]string{"/proc/self/" + launcher.StepChild, "mkdir", "/r", "home"})
+	if err != nil || got.Mode != launcher.ModeStepChild {
+		t.Fatalf("Parse by name = %+v, %v, want the mode step-child", got, err)
+	}
+
+	if want := []string{"mkdir", "/r", "home"}; !slices.Equal(got.HelperArgs, want) {
+		t.Fatalf("HelperArgs = %v, want %v", got.HelperArgs, want)
+	}
+
+	if _, err = launcher.Parse([]string{launcher.Binary, "step-child", "mkdir"}); !errors.Is(err, launcher.ErrUsage) {
+		t.Fatalf("Parse by mode argument error = %v, want ErrUsage", err)
 	}
 }

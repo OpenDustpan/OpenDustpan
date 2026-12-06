@@ -20,6 +20,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/launcher/helper"
 	"opendustpan.org/opendustpan/pkg/launcher/run"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
+	"opendustpan.org/opendustpan/pkg/launcher/stepchild"
 	"opendustpan.org/opendustpan/pkg/runner"
 )
 
@@ -66,6 +67,8 @@ func launch(argv []string, stderr io.Writer) launcher.ExitCode {
 		return copyMode(&args, log)
 	case launcher.ModeOpenTofuHelper, launcher.ModeGitHelper:
 		return helperMode(&args, log)
+	case launcher.ModeStepChild:
+		return stepChildMode(&args, stderr)
 	case launcher.ModeRun:
 		return runMode(&args, log)
 	default:
@@ -106,6 +109,14 @@ func helperMode(args *launcher.Args, log *slog.Logger) launcher.ExitCode {
 	}
 
 	return launcher.ExitOK
+}
+
+// stepChildMode does one file operation of the step child. The launcher
+// starts it through the name launcher.StepChild, with no environment.
+func stepChildMode(args *launcher.Args, stderr io.Writer) launcher.ExitCode {
+	return launcher.ExitCode(stepchild.Main(args.HelperArgs, stderr, &stepchild.IO{
+		Stdin: os.Stdin, Stdout: os.Stdout, Environ: os.Environ(), Sys: stepchild.Real(),
+	}))
 }
 
 // runMode runs one claimed phase.
