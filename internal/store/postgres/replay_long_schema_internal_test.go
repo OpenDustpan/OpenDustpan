@@ -84,7 +84,7 @@ func restoreOwnBackup(t *testing.T, s *Store) error {
 	ctx := t.Context()
 
 	seed := namespace.Namespace{
-		ID: namespace.NewID(), CreatedAt: time.Now().UTC(), Name: "acme", PrimaryInstallation: "eu-west",
+		ID: namespace.NewID(), CreatedAt: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC), Name: "acme", PrimaryInstallation: "eu-west",
 		FailoverVersion: 1, Overrides: namespace.Overrides{Forced: false, Unlocked: false},
 	}
 	if err := s.CreateNamespace(ctx, seed); err != nil {
