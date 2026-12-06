@@ -18,7 +18,7 @@ The launcher SHALL take the step user only from the flags `--step-uid` and `--st
 
 ### Requirement: Check of the step user at the start
 
-The launcher SHALL check the step user once, before the session exchange. It SHALL refuse UID 0, GID 0, the UID of the launcher and the GID of the launcher with `ExitUsage`. It SHALL refuse a step user when `runner.CheckLauncherCapabilities` refuses its capability sets, with `ExitSandbox`. It SHALL refuse a work directory that the step user cannot search and write, with `ExitSandbox`. No refusal SHALL fall back to the launcher user.
+The launcher SHALL check the step user once, before the session exchange. It SHALL refuse UID 0, GID 0, the UID and the GID of the launcher with `ExitUsage`. It SHALL refuse, with `ExitSandbox`, a work directory that the step user cannot search and write, and a memory volume directory that it cannot search. No refusal SHALL fall back to the launcher user.
 
 #### Scenario: step user is user 0
 - **WHEN** the step user is `0:2000`
@@ -32,10 +32,6 @@ The launcher SHALL check the step user once, before the session exchange. It SHA
 - **WHEN** the launcher runs as `2000:2000` and the step user is `3000:2000`
 - **THEN** the launcher logs `the step group must not be the group of the launcher (2000).` and ends with `ExitUsage` before the session exchange
 
-#### Scenario: capability sets refused
-- **WHEN** the step user is `3000:3000` and `runner.CheckLauncherCapabilities` refuses the capability sets of the launcher
-- **THEN** the launcher logs `the launcher cannot run steps as user 3000: <reason>` with the reason of the check, and ends with `ExitSandbox`
-
 #### Scenario: work directory not reachable
 - **WHEN** the step user is `3000:3000` and the work directory has mode 0700 with the launcher as owner
 - **THEN** the launcher logs `the step user 3000 cannot reach the work directory /dustpan/work.` and ends with `ExitSandbox`
@@ -44,9 +40,25 @@ The launcher SHALL check the step user once, before the session exchange. It SHA
 - **WHEN** no step user is configured and the launcher runs as `65532:65532`
 - **THEN** the launcher logs `steps run as the launcher user 65532:65532.` and starts each step with no `Credential`
 
+### Requirement: Capability sets of the launcher
+
+In `run` mode, the launcher SHALL read its capability sets once, before the session exchange. With no step user, it SHALL first drop permitted, effective and ambient with `capset`. Then all three SHALL be empty. With a step user, permitted and effective SHALL be exactly `CAP_SETUID` and `CAP_SETGID`, and ambient empty. `NoNewPrivs` SHALL be 1. The bounding set SHALL not be checked. A refusal SHALL end with `ExitSandbox`.
+
+#### Scenario: full bounding set and no step user
+- **WHEN** a non-root launcher with a full bounding set and no step user starts `run`
+- **THEN** the check passes, and permitted, effective and ambient are empty
+
+#### Scenario: capability missing
+- **WHEN** the step user is `3000:3000` and the effective set has no `CAP_SETUID`
+- **THEN** the launcher logs `capability CAP_SETUID is missing from the effective set.` and ends with `ExitSandbox` before the session exchange
+
+#### Scenario: extra capability
+- **WHEN** the step user is `3000:3000` and the permitted set also has `CAP_CHOWN`
+- **THEN** the launcher ends with `ExitSandbox` before the session exchange
+
 ### Requirement: Child process of the step user
 
-The launcher SHALL do each action as the step user in a short-lived child process. The child SHALL start from `/proc/self/exe` as `dustpan-step-child`, with the step credential, an empty environment, a new session and no extra files. It SHALL set `no_new_privs` and `PR_SET_DUMPABLE` 0. It SHALL refuse a non-empty environment and each operation outside its allowlist. It SHALL end itself after 5 seconds.
+The launcher SHALL do each create, remove, write, bind, kill and `stepDir` read for the step user in a short-lived child with the step credential. With no step user, no child SHALL start. The child SHALL start from `/proc/self/exe` with an empty environment, a new session and no extra files. It SHALL set `no_new_privs` and `PR_SET_DUMPABLE` 0, and end after 5 seconds. The launcher SHALL use no `fchown` and no `CAP_CHOWN`.
 
 #### Scenario: operation outside the allowlist
 - **WHEN** the child gets the operation `chmod checkout 0777`
@@ -55,6 +67,10 @@ The launcher SHALL do each action as the step user in a short-lived child proces
 #### Scenario: environment not empty
 - **WHEN** the child starts with the variable `HOME` set
 - **THEN** the child does no operation and ends with exit code 1
+
+#### Scenario: launcher without CAP_CHOWN
+- **WHEN** the step user is `3000:3000` and the launcher has only `CAP_SETUID` and `CAP_SETGID`
+- **THEN** the child creates each directory of the step user, and the launcher calls no `fchown`
 
 ### Requirement: Credential of the step command
 
@@ -98,11 +114,23 @@ Before the session exchange, a child of a separate step user SHALL create the ch
 
 ### Requirement: Step root and directory of each step
 
-The launcher SHALL create one step root next to its secrets directory on the memory volume, named `steps-` and at most 10 digits. Its owner SHALL be the launcher user, with mode 0711. The launcher SHALL check type, owner and mode with `Lstat`, and refuse a link, with `ExitSandbox`. Each step SHALL get the directory `s-<index>` in the step root, with mode 0700 and an index from 0 to 9999.
+The launcher SHALL create the step root `steps-` and 26 base32 characters of 128 `crypto/rand` bits on the memory volume. With a step user, the volume SHALL have mode 0711, and the root mode 1733 with the launcher as owner. It SHALL check type, owner and mode with `Lstat`, and refuse a link, with `ExitSandbox`. A step user child SHALL create `s-<index>` with `mkdirat`, mode 0700, index 0 to 9999, and refuse `EEXIST`. The launcher SHALL remove the empty root at the end.
+
+#### Scenario: volume with read for others
+- **WHEN** the step user is `3000:3000` and `--secrets-dir` has mode 0755
+- **THEN** the launcher ends with `ExitSandbox` before the session exchange
 
 #### Scenario: step root with a wrong mode
-- **WHEN** the step root has mode 0755 after its creation
+- **WHEN** the step root has mode 0755 or 0733 after its creation
 - **THEN** the launcher ends with `ExitSandbox` before the session exchange
+
+#### Scenario: step directory exists
+- **WHEN** a step made `s-3` before the step with index 3 starts
+- **THEN** the child refuses with `EEXIST`, and the step with index 3 does not start
+
+#### Scenario: end of the phase
+- **WHEN** the last step of a phase ends and its directory is removed
+- **THEN** the launcher removes the empty step root
 
 #### Scenario: directory of a step
 - **WHEN** the step user is `3000:3000` and the step with index 2 starts
@@ -114,15 +142,59 @@ The launcher SHALL create one step root next to its secrets directory on the mem
 
 ### Requirement: Removal of the directory of a step
 
-At the end of each step, the launcher SHALL remove its directory. With a separate step user, a child with the step credential SHALL remove it. A failed removal SHALL start no later step. The step end of the next step, when one exists, SHALL give exit code -1 and the reason `the directory of the previous step could not be removed: <error>.` The launcher SHALL then end with `ExitSandbox`.
+At the end of each step, the launcher SHALL remove its directory. With a separate step user, a child with the step credential SHALL remove it with `os.Root.RemoveAll`. A failed removal SHALL start no later step. The step end of the next step, when one exists, SHALL give exit code -1 and the reason `the directory of the previous step could not be removed: <error>.` The launcher SHALL then end with `ExitSandbox`.
 
 #### Scenario: removal fails
 - **WHEN** the step user is `3000:3000` and the removal of `s-0` fails
 - **THEN** the step with index 1 does not start, its step end gives the reason of the removal, and the launcher ends with `ExitSandbox`
 
+### Requirement: Helper socket in the directory of a step
+
+A step user child SHALL bind `helper.sock` in `s-<index>`, set mode 0600 with `fchmodat`, and send the listener to the launcher with `SCM_RIGHTS` over its standard output. The launcher SHALL check `SO_DOMAIN`, `SO_TYPE`, `SO_ACCEPTCONN` and `getsockname`, else end with `ExitSandbox`. `EADDRINUSE` SHALL fail the step with no unlink. `--secrets-dir` SHALL have at most 55 bytes, else `ExitUsage`.
+
+#### Scenario: volume path too long
+- **WHEN** `run` gets a `--secrets-dir` of 56 bytes
+- **THEN** the launcher ends with `ExitUsage` before the session exchange
+
+#### Scenario: received descriptor is not a listener
+- **WHEN** the descriptor from the child is a socket that does not listen
+- **THEN** the launcher ends with `ExitSandbox`
+
+#### Scenario: third user connects
+- **WHEN** a process of a third UID connects to `helper.sock`
+- **THEN** the connect fails with `EACCES`
+
+### Requirement: Grammar of the child operations
+
+The child SHALL do one operation: `mkdir`, `mkdir <s-dir> profile`, `write <s-dir> profile <file name>`, `bind <s-dir> helper.sock`, `remove`, `read` or `group`. For `write`, it SHALL check the name against `^[a-z0-9][a-z0-9._-]{0,62}$` with no `..`, read at most 64 KiB, and open with `O_EXCL|O_NOFOLLOW` through `os.Root`. Any other input SHALL end with exit code 1.
+
+#### Scenario: second operation in one child
+- **WHEN** the child gets `mkdir <s-dir> profile write <s-dir> profile a`
+- **THEN** the child does no operation and ends with exit code 1
+
+#### Scenario: content over the limit
+- **WHEN** `write <s-dir> profile token` gets 65537 bytes on standard input
+- **THEN** the child leaves no file and ends with exit code 1
+
+#### Scenario: link at the file name
+- **WHEN** a link exists at `<s-dir>/profile/token`
+- **THEN** the child writes nothing and ends with exit code 1
+
+### Requirement: Directory of a step in the checkout
+
+With a separate step user, a child with the step credential SHALL resolve the `dir` of a step in the checkout with `os.Root`. A path that is not local, leaves the checkout or is not a directory SHALL fail the step. The launcher SHALL not open the checkout itself.
+
+#### Scenario: step dir with a step user
+- **WHEN** the step user is `3000:3000` and a step has `dir: app` in a checkout of mode 0700
+- **THEN** the child resolves `app`, and the step runs in it as the step user
+
+#### Scenario: step dir out of the checkout
+- **WHEN** a step has `dir: ../secrets`
+- **THEN** the step does not start, and its step end gives exit code -1
+
 ### Requirement: Signals to the process group of a step
 
-With a separate step user, the launcher SHALL send each signal to the process group of a step through a child with the step credential. The signals and the times of a timeout and a cancel SHALL not change. A failed signal SHALL fail the step and the phase, with the reason in the step end. At a lost claim, the launcher SHALL also end with `ExitSandbox`.
+With a separate step user, every kill of a step group SHALL go through a child with the step credential: end of a step, interrupt, grace kill, context end, lost claim and `checkStarted`. `ESRCH` SHALL be success. Another failure SHALL fail the step and the phase, and end the launcher with `ExitSandbox`. Signals and times SHALL not change.
 
 #### Scenario: timeout of a step of the step user
 - **WHEN** a step of the step user `3000:3000` runs past its timeout
@@ -130,7 +202,15 @@ With a separate step user, the launcher SHALL send each signal to the process gr
 
 #### Scenario: group kill refused
 - **WHEN** the signal to the process group of a step fails with `EPERM`
-- **THEN** the step and the phase fail, and the step end gives the reason `the launcher could not signal the process group of the step: operation not permitted.`
+- **THEN** the step and the phase fail, the step end gives the reason `the launcher could not signal the process group of the step: operation not permitted.`, and the launcher ends with `ExitSandbox`
+
+#### Scenario: background process of a step
+- **WHEN** a step of the step user runs `sleep 1000 &` and ends
+- **THEN** the launcher kills the process group, and the next step does not see the `sleep` process
+
+#### Scenario: group already gone
+- **WHEN** the kill at the end of a step gets `ESRCH`
+- **THEN** the kill counts as success, and the next step starts
 
 ### Requirement: Places without a step user
 
@@ -142,7 +222,7 @@ The `process` coordinator and the Kubernetes coordinator SHALL start the launche
 
 ### Requirement: Record of the user of a step
 
-The step end SHALL carry `runAs` with the `uid` and the `gid` of the step, each from 0 to 4294967294. The server SHALL refuse a step end with no `runAs`, a bad value, or a `runAs` other than the step user of the session. The answer SHALL be status 400 with error code `invalid`, and the audit entry `runner.step.end-refused`. A step with no stored `runAs` SHALL show `"runAs": null` in the job API.
+The step end SHALL carry `runAs` with the `uid` and the `gid` of the step, each from 0 to 4294967294. The server SHALL refuse a step end with no `runAs`, a bad value, or a `runAs` other than the step user of the session. The answer SHALL be status 400 with error code `invalid`, and the audit entry `runner.step.end-refused`. A step with no stored `runAs` SHALL show `"runAs": null` in the job API. With no step user in the session, any `runAs` from 0 to 4294967294 SHALL pass.
 
 #### Scenario: job API shows the user
 - **WHEN** a step ran as `3000:3000` and an operator reads the job
