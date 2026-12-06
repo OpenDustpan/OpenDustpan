@@ -115,13 +115,25 @@ func helperMode(args *launcher.Args, log *slog.Logger) launcher.ExitCode {
 // stepChildMode does one file operation of the step child. The launcher
 // starts it through the name launcher.StepChild, with no environment.
 func stepChildMode(args *launcher.Args, stderr io.Writer) launcher.ExitCode {
+	done := make(chan int, 1)
+
+	go func() {
+		done <- stepchild.Main(args.HelperArgs, stderr, &stepchild.IO{
+			Stdin: os.Stdin, Stdout: os.Stdout, Environ: os.Environ(), Sys: stepchild.Real(),
+		})
+	}()
+
 	// The child ends itself: the launcher has no CAP_KILL for a process of the
 	// step user, so it only waits a little longer and then fails closed.
-	time.AfterFunc(stepchild.MaxRun, func() { syscall.Exit(int(helperFailed)) })
+	timer := time.NewTimer(stepchild.MaxRun)
+	defer timer.Stop()
 
-	return launcher.ExitCode(stepchild.Main(args.HelperArgs, stderr, &stepchild.IO{
-		Stdin: os.Stdin, Stdout: os.Stdout, Environ: os.Environ(), Sys: stepchild.Real(),
-	}))
+	select {
+	case code := <-done:
+		return launcher.ExitCode(code)
+	case <-timer.C:
+		return helperFailed
+	}
 }
 
 // runMode runs one claimed phase.
