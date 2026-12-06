@@ -212,7 +212,8 @@ the same database transaction as the write.
 
 The removal of a passkey keeps the floor without a count: the server refuses to
 remove the last live passkey of a break-glass account, so a removal never
-lowers the count.
+lowers the count. To replace a passkey, add the new passkey first, then remove
+the old one.
 
 The guard does not count network reach. An IP allowlist can leave every
 break-glass person outside while the count stays as it is. The way out is host
