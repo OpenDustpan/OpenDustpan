@@ -47,29 +47,38 @@ const maxSessionID = 128
 // key never reaches the store, and so that a request that has the token but
 // not the key never uses it.
 func (h *Handler) checkHandoff(r *http.Request, c *call) error {
-	if err := h.checkProtocol(r, c); err != nil {
-		return err
+	if err := h.checkRelease(r); err != nil {
+		return h.refuseSession(r, sessionRefusedRelease, err)
 	}
 
+	body, err := readBody(r, maxProtocolBody)
+	if err != nil {
+		return h.refuseSession(r, sessionRefusedBody, err)
+	}
+
+	c.body = body
+
 	req := protocol.SessionRequest{HandoffToken: "", PublicKey: nil, Proof: nil, Release: ""}
-	if err := decodeBody(c.body, &req); err != nil {
-		return err
+	if err = decodeBody(c.body, &req); err != nil {
+		return h.refuseSession(r, handoffRefusedBodyDecode, err)
 	}
 
 	now := h.now()
 
-	key, err := h.checkSessionRequest(&req, now)
+	key, reason, err := h.checkSessionRequest(&req, now)
 	if err != nil {
-		return err
+		return h.refuseSession(r, reason, err)
 	}
 
 	if !ed25519.Verify(key.Public, runner.SessionChallenge(h.serverURL, req.HandoffToken, key), req.Proof) {
-		return fmt.Errorf("%w: the signature of the session challenge does not match the key", runner.ErrBadProof)
+		challengeErr := fmt.Errorf("%w: the session challenge signature does not match the key", runner.ErrBadProof)
+
+		return h.refuseSession(r, handoffRefusedChallenge, challengeErr)
 	}
 
 	proof, err := parseProof(r.Header.Get(protocol.HeaderProof))
 	if err != nil {
-		return err
+		return h.refuseSession(r, sessionRefusedProofHeader, err)
 	}
 
 	subject := sha256Hex(req.HandoffToken)
@@ -77,11 +86,16 @@ func (h *Handler) checkHandoff(r *http.Request, c *call) error {
 	signed := runner.Signed{Method: r.Method, PathQuery: r.URL.RequestURI(), BodySHA256: sum[:]}
 
 	if proof.Subject != subject || runner.CheckProof(key, proof, signed, now) != nil {
-		return errProofRefused
+		return h.refuseSession(r, sessionRefusedProofKey, errProofRefused)
 	}
 
 	if err = h.handoffs.UseNonce(r.Context(), subject, proof.Nonce, runner.NonceExpiry(proof), now); err != nil {
-		return fmt.Errorf("keep nonce: %w", err)
+		reason = sessionRefusedStore
+		if errors.Is(err, runner.ErrReplay) {
+			reason = handoffRefusedNonce
+		}
+
+		return h.refuseSession(r, reason, fmt.Errorf("keep nonce: %w", err))
 	}
 
 	c.handoff = req
@@ -91,29 +105,31 @@ func (h *Handler) checkHandoff(r *http.Request, c *call) error {
 
 // checkSessionRequest checks the fields of a session exchange and returns the
 // new session key: the handoff token has the form of one, the key is an
-// Ed25519 key, and the release of the launcher is inside the skew.
-func (h *Handler) checkSessionRequest(req *protocol.SessionRequest, now time.Time) (runner.Key, error) {
+// Ed25519 key, and the release of the launcher is inside the skew. On an error
+// it returns the audit reason of the refusal.
+func (h *Handler) checkSessionRequest(req *protocol.SessionRequest, now time.Time) (runner.Key, string, error) {
 	var none runner.Key
 
 	if !strings.HasPrefix(req.HandoffToken, runner.HandoffTokenPrefix) || len(req.HandoffToken) > maxSessionID {
-		return none, fmt.Errorf("%w: the handoff token is not a handoff token", runner.ErrInvalid)
+		return none, handoffRefusedTokenForm, fmt.Errorf("%w: the handoff token is not a handoff token",
+			runner.ErrInvalid)
 	}
 
 	key := runner.Key{Public: req.PublicKey, CreatedAt: now}
 	if err := key.Validate(); err != nil {
-		return none, err
+		return none, handoffRefusedKey, err
 	}
 
 	rel, err := runner.ParseRelease(req.Release)
 	if err != nil {
-		return none, fmt.Errorf("parse launcher release: %w", err)
+		return none, handoffRefusedLauncherRelease, fmt.Errorf("parse launcher release: %w", err)
 	}
 
 	if err = runner.CheckSkew(h.release, rel); err != nil {
-		return none, fmt.Errorf("check launcher release: %w", err)
+		return none, handoffRefusedLauncherRelease, fmt.Errorf("check launcher release: %w", err)
 	}
 
-	return key, nil
+	return key, "", nil
 }
 
 // checkSession checks the release, reads the body, and checks the proof of
@@ -314,6 +330,18 @@ const (
 	sessionRefusedExpired     = "session-expired"
 	sessionRefusedRetired     = "session-retired"
 	sessionRefusedStore       = "session-store"
+)
+
+// The reasons of the audit entry of a refusal of the session exchange, in
+// addition to the reasons above. A reason is a code: no entry holds the token,
+// the key, the proof or the text of an error.
+const (
+	handoffRefusedBodyDecode      = "body-decode"
+	handoffRefusedTokenForm       = "token-form"
+	handoffRefusedKey             = "key"
+	handoffRefusedLauncherRelease = "launcher-release"
+	handoffRefusedChallenge       = "challenge"
+	handoffRefusedNonce           = "nonce-replay"
 )
 
 // sessionStoreReason returns the reason of a refusal that the session store
