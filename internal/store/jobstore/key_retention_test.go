@@ -2,6 +2,7 @@ package jobstore_test
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -708,9 +709,65 @@ func TestKeyExpiredEntryRefusesUnitsOfAnotherNamespace(t *testing.T) {
 			start.Namespace = tt.startNS
 
 			got, bErr := jobstore.BuildKeyExpiredEntries([]audit.Entry{start}, &old, tt.newUnit, clock)
-			if !errors.Is(bErr, audit.ErrInvalidEntry) || got != nil {
-				t.Fatalf("BuildKeyExpiredEntries = %v, %v; want ErrInvalidEntry and no entry", got, bErr)
+			// ErrInvalid is what makes the service write a denial entry.
+			if !errors.Is(bErr, audit.ErrInvalidEntry) || !errors.Is(bErr, job.ErrInvalid) || got != nil {
+				t.Fatalf("BuildKeyExpiredEntries = %v, %v; want ErrInvalidEntry, ErrInvalid and no entry", got, bErr)
 			}
 		})
+	}
+}
+
+// TestKeyExpiredEntryNamesAnInvalidUnitIDAsInvalid proves the second layer:
+// a unit reference with a unit ID that is not a stable ID gives "(invalid)" in
+// the reason, never the ID itself, even when the decode of the row did not
+// run.
+func TestKeyExpiredEntryNamesAnInvalidUnitIDAsInvalid(t *testing.T) {
+	t.Parallel()
+
+	clock := time.UnixMilli(testClockMs).UTC()
+
+	for _, id := range []string{
+		"unt-1\nFORGED", "unt-1\r", "unt-1" + string(rune(0x202e)) + "x", "unt-1" + string(rune(0x2028)) + "x", "a sentence with spaces",
+		"unt-" + strings.Repeat("a", 65),
+	} {
+		t.Run(fmt.Sprintf("%q", id), func(t *testing.T) {
+			t.Parallel()
+
+			old := testJob(testUnit(t), clock)
+
+			newUnit, err := identity.UnitObject("opentofu", testNamespace, "other")
+			if err != nil {
+				t.Fatalf("unit object: %v", err)
+			}
+
+			newUnit = newUnit.WithUnitID(id)
+
+			got, err := jobstore.BuildKeyExpiredEntries([]audit.Entry{startEntry(newUnit, clock)}, &old, newUnit, clock)
+			if err != nil || len(got) != 1 {
+				t.Fatalf("BuildKeyExpiredEntries = %v, %v; want one entry", got, err)
+			}
+
+			if !strings.HasSuffix(got[0].Reason, "the new start is on unit ID (invalid)") {
+				t.Fatalf("reason = %q, want the new unit ID shown as invalid", got[0].Reason)
+			}
+
+			if err := got[0].Validate(); err != nil {
+				t.Fatalf("entry is not valid: %v", err)
+			}
+		})
+	}
+}
+
+// TestKeyExpiredRefusalsMatchErrInvalid proves that each refusal of the key
+// clear matches job.ErrInvalid, so that the service writes a denial entry.
+func TestKeyExpiredRefusalsMatchErrInvalid(t *testing.T) {
+	t.Parallel()
+
+	clock := time.UnixMilli(testClockMs).UTC()
+	old := testJob(testUnit(t), clock)
+
+	if _, err := jobstore.BuildKeyExpiredEntries(nil, &old, old.Spec.Unit, clock); !errors.Is(err, job.ErrInvalid) ||
+		!errors.Is(err, audit.ErrInvalidEntry) {
+		t.Fatalf("BuildKeyExpiredEntries with no entry = %v, want ErrInvalid and ErrInvalidEntry", err)
 	}
 }

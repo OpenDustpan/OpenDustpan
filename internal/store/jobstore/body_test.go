@@ -1,6 +1,7 @@
 package jobstore_test
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -624,5 +625,54 @@ func TestBodyKeepsThePurpose(t *testing.T) {
 	var got job.Job
 	if err := jobstore.DecodeJobBody(old, &got); err != nil || got.Spec.Purpose != job.PurposeNone {
 		t.Fatalf("DecodeBody of an old body = purpose %q, %v; want none", got.Spec.Purpose, err)
+	}
+}
+
+// TestBodyRefusesAnUnitIDThatIsNotAStableID proves that a stored row with a
+// unit ID that has a hidden rune, free text or a wrong size is damaged. An
+// empty ID is allowed: the reference has no stable ID then.
+func TestBodyRefusesAnUnitIDThatIsNotAStableID(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		id     string
+		damage bool
+	}{
+		{name: "empty", id: "", damage: false},
+		{name: "stable ID", id: "unt-abc123", damage: false},
+		{name: "LF", id: "unt-1\nFORGED", damage: true},
+		{name: "CR", id: "unt-1\rx", damage: true},
+		{name: "U+202E", id: "unt-1" + string(rune(0x202e)) + "x", damage: true},
+		{name: "U+2028", id: "unt-1" + string(rune(0x2028)) + "x", damage: true},
+		{name: "spaces", id: "unt 1 and a sentence", damage: true},
+		{name: "too long", id: "unt-" + strings.Repeat("a", 65), damage: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			idJSON, err := json.Marshal(tt.id)
+			if err != nil {
+				t.Fatalf("Marshal = %v", err)
+			}
+
+			// The row column holds the same ID as the body, so that only the check
+			// of the ID can refuse the row.
+			j := fullJob(t)
+			body := damagedBody(t, `"unitID":"unt-1"`, `"unitID":`+string(idJSON))
+			r := jobstore.Row{
+				ID: j.ID, Namespace: "acme", NamespaceID: j.NamespaceID, UnitID: tt.id, Seq: 1, State: j.State,
+				Wait: j.Wait, Phase: j.Current, Changes: false, Operation: "", Key: j.IdempotencyKey,
+				Version: j.Version, Body: body, CreatedMs: j.CreatedAt.UnixMilli(), UpdatedMs: j.UpdatedAt.UnixMilli(),
+				StateChangedMs: 0,
+			}
+
+			_, err = jobstore.RowToJob(&r)
+			if got := errors.Is(err, jobstore.ErrDamaged); got != tt.damage {
+				t.Fatalf("RowToJob with unit ID %q = %v, want damaged %v", tt.id, err, tt.damage)
+			}
+		})
 	}
 }
