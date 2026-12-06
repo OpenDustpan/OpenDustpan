@@ -224,6 +224,7 @@ func Open(ctx context.Context, c *Client, handoff string) (*Session, error) {
 
 	body, err := json.Marshal(protocol.SessionRequest{
 		HandoffToken: handoff, PublicKey: pub, Release: c.Release, Proof: ed25519.Sign(priv, challenge),
+		StepUser: nil,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("encode the session exchange: %w", err)

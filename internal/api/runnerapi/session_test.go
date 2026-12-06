@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -59,6 +60,7 @@ func sessionRoutes() []sessionRoute {
 
 				return l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 					ExitCode: 0, StartedAt: now, FinishedAt: now, LogChunks: 0, LogSHA256: "",
+					RunAs: nil,
 				})
 			},
 		},
@@ -631,6 +633,7 @@ func TestStepWriteWithALostClaim(t *testing.T) {
 				l.post(stepPath(protocol.PathSessionStepBegin, "plan"), nil),
 				l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 					ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
+					RunAs: nil,
 				}),
 				l.upload(logPath(0), []byte("late output")),
 				l.post(protocol.PathSessionFinish, protocol.Finish{Succeeded: true, Message: ""}),
@@ -686,6 +689,7 @@ func TestStepEndRefusalsAreAudited(t *testing.T) {
 	end := func(l *launcher, code int) lcall {
 		return l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 			ExitCode: code, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
+			RunAs: nil,
 		})
 	}
 
@@ -854,6 +858,7 @@ func runInvalidEndRefusals(t *testing.T, b backend, end func(l *launcher, code i
 			call: func(l *launcher) lcall {
 				return l.post(stepPath(protocol.PathSessionStepEnd, "Not_Valid"), protocol.StepEnd{
 					ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
+					RunAs: nil,
 				})
 			},
 			step: "(invalid)",
@@ -989,6 +994,7 @@ func TestRecorderErrorsAnswerTheirCodes(t *testing.T) {
 		{"end", "end", func(l *launcher) lcall {
 			return l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 				ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
+				RunAs: nil,
 			})
 		}},
 		{"log", "log", func(l *launcher) lcall { return l.upload(logPath(0), []byte("x")) }},
@@ -1063,6 +1069,7 @@ func checkStepEnd(t *testing.T, l *launcher, chunks [][]byte) {
 	end := protocol.StepEnd{
 		ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: len(chunks),
 		LogSHA256: hex.EncodeToString(whole[:]),
+		RunAs:     nil,
 	}
 
 	badHash := end
@@ -1241,6 +1248,7 @@ func requestChecks() []requestCheck {
 		{"step name of an end with a NUL", func(l *launcher) lcall {
 			return l.post(stepPath(protocol.PathSessionStepEnd, "init%00"), protocol.StepEnd{
 				ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
+				RunAs: nil,
 			})
 		}, protocol.ErrorInvalid},
 		{"step name of a chunk with a CR", func(l *launcher) lcall {
@@ -1254,16 +1262,19 @@ func requestChecks() []requestCheck {
 		{"exit code above 255", func(l *launcher) lcall {
 			return l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 				ExitCode: 256, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
+				RunAs: nil,
 			})
 		}, protocol.ErrorInvalid},
 		{"negative number of chunks", func(l *launcher) lcall {
 			return l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 				ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: -1, LogSHA256: "",
+				RunAs: nil,
 			})
 		}, protocol.ErrorInvalid},
 		{"log hash that is not a hash", func(l *launcher) lcall {
 			return l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 				ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 1, LogSHA256: "nope",
+				RunAs: nil,
 			})
 		}, protocol.ErrorInvalid},
 		{"step end with an unknown field", func(l *launcher) lcall {
@@ -1306,6 +1317,7 @@ func requestChecks() []requestCheck {
 		{"step end with a JSON body above the body cap", func(l *launcher) lcall {
 			return overBodyCap(l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 				ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
+				RunAs: nil,
 			}))
 		}, protocol.ErrorInvalid},
 	}
@@ -1611,6 +1623,7 @@ func TestStepEndSubjectBoundStandsAlone(t *testing.T) {
 func lostEnd(l *launcher) lcall {
 	return l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 		ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
+		RunAs: nil,
 	})
 }
 
@@ -2664,5 +2677,72 @@ func TestStepEndUnverifiedFloodWritesCountEntry(t *testing.T) {
 				t.Fatalf("end refusal entries = %+v, want only the entry of the first reason", entries)
 			}
 		})
+	}
+}
+
+// TestSessionRefusesAStepUserForNow proves that this server refuses each
+// request that carries a stepUser, also null, an empty object and a value that
+// looks valid, with 400, the code invalid and one denial entry. A server that
+// ignored the field would let a launcher run steps as a user that nobody
+// checked or recorded.
+//
+// Removal test: remove the check in checkSessionRequest, and each row gives a
+// session.
+func TestSessionRefusesAStepUserForNow(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range wiringBackends() {
+		for _, raw := range []string{`null`, `{}`, `{"uid": 3000, "gid": 3000}`} {
+			t.Run(b.name+"/"+raw, func(t *testing.T) {
+				t.Parallel()
+
+				s, log := newAuditedSessionEnv(t, b, everyRefusalLimiter())
+				x := s.newExchange(s.runner.handoff(s.work.Operation))
+				x.stepUser = json.RawMessage(raw)
+
+				status, body := s.sendExchange(x)
+				if status != http.StatusBadRequest || errorCode(t, body) != protocol.ErrorInvalid {
+					t.Fatalf("exchange = %d %s, want 400 %s", status, body, protocol.ErrorInvalid)
+				}
+
+				requireHandoffRefusal(t, log, "step-user-unsupported", protocol.PathSession, &x)
+			})
+		}
+	}
+}
+
+// TestStepEndRefusesARunAsForNow proves that this server refuses a step end with
+// a runAs, also null, an empty object and a value that looks valid, with 400,
+// the code invalid and one runner.step.end-refused entry, and that it stores no
+// step end.
+//
+// Removal test: remove the check in checkStepEnd, and each row gives 204.
+func TestStepEndRefusesARunAsForNow(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range wiringBackends() {
+		for _, raw := range []string{`null`, `{}`, `{"uid": 3000, "gid": 3000}`} {
+			t.Run(b.name+"/"+raw, func(t *testing.T) {
+				t.Parallel()
+
+				s, log := newAuditedSessionEnv(t, b, everyRefusalLimiter())
+				l := s.launch()
+				now := time.Now().UTC()
+
+				end := protocol.StepEnd{
+					ExitCode: 0, StartedAt: now, FinishedAt: now, LogChunks: 0, LogSHA256: "",
+					RunAs: json.RawMessage(raw),
+				}
+
+				l.expect(t, "step end with runAs", l.post(stepPath(protocol.PathSessionStepEnd, "init"), end),
+					http.StatusBadRequest, protocol.ErrorInvalid)
+
+				entries := log.entriesOf("runner.step.end-refused")
+				if len(entries) != 1 || entries[0].Outcome != audit.OutcomeDenied ||
+					!strings.Contains(entries[0].Reason, "reason invalid;") {
+					t.Fatalf("entries = %+v, want one denied entry with the reason invalid", entries)
+				}
+			})
+		}
 	}
 }

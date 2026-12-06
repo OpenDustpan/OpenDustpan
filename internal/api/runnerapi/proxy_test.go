@@ -204,6 +204,7 @@ func (p *proxyEnv) proxyExchange(x exchange) (int, []byte) {
 		HandoffToken: x.token, PublicKey: x.pub, Release: x.release,
 		Proof: ed25519.Sign(x.priv,
 			runner.SessionChallenge(serverURL, x.token, runner.Key{Public: x.pub, CreatedAt: time.Time{}})),
+		StepUser: nil,
 	}
 	raw := encodeBody(p.t, req)
 

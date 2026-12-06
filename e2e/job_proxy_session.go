@@ -68,6 +68,7 @@ func (e *Env) OpenProxySession(ctx context.Context, tb testing.TB, handoff strin
 
 	raw, err := json.Marshal(protocol.SessionRequest{
 		HandoffToken: handoff, PublicKey: pub, Release: client.Release, Proof: ed25519.Sign(priv, challenge),
+		StepUser: nil,
 	})
 	if err != nil {
 		tb.Fatalf("encode the proxy session exchange: %v", err)
