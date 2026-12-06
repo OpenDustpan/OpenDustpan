@@ -134,51 +134,77 @@ func (s *Store) MarkTempAdminReviewOpened(ctx context.Context, principalID strin
 func (s *Store) ExpireTempAdmin(ctx context.Context, principalID string, e audit.Entry) error {
 	rev := revocation{kind: maintenance.RevokedTempAdmin, target: principalID, endReason: ""}
 
-	return s.inRevokingTx(ctx, e, rev, func(q *db.Queries) error {
-		return expireTempAdminTx(ctx, q, principalID, e)
+	return s.inRevokingTxOf(ctx, &e, rev, func(q *db.Queries) error {
+		kept, err := expireTempAdminTx(ctx, q, principalID, e)
+		if kept {
+			e = maintenance.KeptExpiryEntry(e)
+		}
+
+		return err
 	})
 }
 
 // expireTempAdminTx ends one temporary administrator in the transaction of
 // q. Of two concurrent expiries, the update of the record lets one end it,
-// and the other answers ErrExpired.
-func expireTempAdminTx(ctx context.Context, q *db.Queries, principalID string, e audit.Entry) error {
+// and the other answers ErrExpired. It returns kept when the principal is the
+// last enabled break-glass person of its scope: the record ends, and the
+// account stays enabled with its grants, group memberships and tokens, so the
+// scope keeps a way in. The caller then writes a denied entry.
+func expireTempAdminTx(ctx context.Context, q *db.Queries, principalID string, e audit.Entry) (bool, error) {
 	if _, err := q.GetTempAdmin(ctx, principalID); errors.Is(err, pgx.ErrNoRows) {
-		return tempadmin.ErrNotFound
+		return false, tempadmin.ErrNotFound
 	} else if err != nil {
-		return fmt.Errorf("read temporary administrator: %w", err)
+		return false, fmt.Errorf("read temporary administrator: %w", err)
 	}
 
 	at := codec.Millis(e.At)
 
 	ended, err := q.EndTempAdmin(ctx, db.EndTempAdminParams{EndedAtMs: nullMillis(at), PrincipalID: principalID})
 	if err != nil {
-		return fmt.Errorf("end temporary administrator: %w", err)
+		return false, fmt.Errorf("end temporary administrator: %w", err)
 	}
 
 	if ended == 0 {
-		return tempadmin.ErrExpired
+		return false, tempadmin.ErrExpired
 	}
 
 	disable := db.DisablePrincipalForExpiryParams{DisabledAtMs: at, ID: principalID}
-	if _, err := q.DisablePrincipalForExpiry(ctx, disable); err != nil {
-		return fmt.Errorf("disable principal %q: %w", principalID, err)
+	disabled, err := q.DisablePrincipalForExpiry(ctx, disable)
+	if err != nil {
+		return false, fmt.Errorf("disable principal %q: %w", principalID, err)
+	}
+
+	if disabled == 0 {
+		// Defense in depth: the update keeps the last enabled break-glass
+		// account in its own statement. This read decides what follows an
+		// update that changed no row: an account that is still an enabled
+		// break-glass account keeps its grants, memberships and tokens, and
+		// the caller writes the denied entry. It does not rely on the
+		// condition of the update, and the update does not rely on it.
+		working, countErr := q.CountEnabledBreakGlassTarget(ctx, principalID)
+		if countErr != nil {
+			return false, fmt.Errorf("count the break-glass account %q: %w", principalID, countErr)
+		}
+
+		if working > 0 {
+			return true, nil
+		}
 	}
 
 	if err := revokeGrantsOf(ctx, q, access.Subject{Kind: access.SubjectPrincipal, ID: principalID}, e); err != nil {
-		return err
+		return false, err
 	}
 
 	if err := endPrincipalMemberships(ctx, q, principalID, at); err != nil {
-		return fmt.Errorf("end group memberships of %q: %w", principalID, err)
+		return false, fmt.Errorf("end group memberships of %q: %w", principalID, err)
 	}
 
 	tokens := db.RevokeTempAdminTokensParams{RevokedAtMs: nullMillis(at), PrincipalID: principalID, ExpiresAtMs: at}
 	if _, err := q.RevokeTempAdminTokens(ctx, tokens); err != nil {
-		return fmt.Errorf("end tokens of %q: %w", principalID, err)
+		return false, fmt.Errorf("end tokens of %q: %w", principalID, err)
 	}
 
-	return nil
+	return false, nil
 }
 
 // tempAdminOf converts a row into its domain record.
