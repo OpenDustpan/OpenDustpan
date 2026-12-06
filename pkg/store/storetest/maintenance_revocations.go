@@ -51,6 +51,7 @@ type RevocationStore interface {
 	session.ProviderConfigStore
 	accesstoken.Store
 	principal.RecordStore
+	principal.NamespaceRecordStore
 	tempadmin.Store
 	access.GrantStore
 	namespace.Store
@@ -104,6 +105,13 @@ func RunRevocations(t *testing.T, newStore RevocationFactory) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			tc.test(t, newStore(t))
+		})
+	}
+
+	for _, tc := range breakGlassScopeCases() {
+		t.Run("a restore keeps one break-glass account of the scope: "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			testRestoreKeepsOneBreakGlassInScope(t, newStore(t), tc)
 		})
 	}
 

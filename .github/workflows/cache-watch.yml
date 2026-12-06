@@ -3,8 +3,8 @@
 # The sweep job removes:
 # - each entry of a pull request that is closed. cache-cleanup-pr.yml removes
 #   them at the close; the sweep removes an entry that a run saved after that.
-# - each Go build cache entry that a newer entry of the same job and ref
-#   replaces. A restore takes only the newest entry. The sweep keeps the 2
+# - each Go build cache entry and each test times entry (test-times-*) that a
+#   newer entry of the same job and ref replaces. A restore takes only the newest entry. The sweep keeps the 2
 #   newest entries of each job on main, so that a job that started its restore
 #   before a save still finds its entry, and the newest entry of each job of an
 #   open pull request.
@@ -68,7 +68,7 @@ jobs:
 
           list
           jq -r '
-            map(select(.key | test("^gobuild-.+-(main|pr[0-9]+)-[0-9a-f]{40}-[0-9]+-[0-9]+$")))
+            map(select(.key | test("^(gobuild|test-times)-.+-(main|pr[0-9]+)-[0-9a-f]{40}-[0-9]+-[0-9]+$")))
             | group_by(.ref + " " + (.key | sub("-[0-9a-f]{40}-[0-9]+-[0-9]+$"; "")))
             | map(sort_by(.createdAt) | reverse | if .[0].ref == "refs/heads/main" then .[2:] else .[1:] end)
             | .[][] | "\(.id) \(.key)"' "$RUNNER_TEMP/entries.json" |

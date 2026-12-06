@@ -207,14 +207,20 @@ func replayPlan(kind string) ([]replayStep, bool) {
 		}, true
 	case maintenance.RevokedPrincipal:
 		return []replayStep{
-			// The last enabled break-glass account stays enabled, as in
-			// DisablePrincipal: a restore must not leave the installation with
-			// no way in.
+			// The last enabled break-glass account of a scope stays enabled,
+			// as in DisablePrincipal: a restore must not leave the installation
+			// or a namespace with no way in. The count is in the scope of the
+			// target only (its namespace, or the installation when it is
+			// empty): an account of another scope does not let the replay
+			// disable the last one of this scope. Defense in depth: the floor
+			// check of the swap counts working accounts after the replay too;
+			// this condition stays so that the replay alone never disables the
+			// last enabled account of a scope.
 			{sql: `UPDATE main.principals SET disabled_at_ms = ?2, updated_at_ms = ?2
 WHERE id = ?1 AND deleted_at_ms IS NULL AND disabled_at_ms IS NULL
   AND (break_glass = 0 OR EXISTS (
     SELECT 1 FROM main.principals o
-    WHERE o.id <> principals.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace = ''
+    WHERE o.id <> principals.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace = principals.namespace
       AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL
   ))`, params: paramsTargetTime},
 		}, true
@@ -426,13 +432,14 @@ func applyReplayPlan(ctx context.Context, tx *sql.Tx, r maintenance.Revocation, 
 
 // keptBreakGlassEntry returns the entry of a replayed disable that changed no
 // row. When the target is an enabled break-glass account of the staged data,
-// the conditional update kept it as the last one: the entry has the outcome
-// denied and the reason principal.no-working-break-glass. Otherwise the target was
-// disabled, ended or not in the staged data, and kept is false.
+// of the installation or of a namespace, the conditional update kept it as
+// the last one of its scope: the entry has the outcome denied and the reason
+// principal.no-working-break-glass. Otherwise the target was disabled, ended
+// or not in the staged data, and kept is false.
 func keptBreakGlassEntry(ctx context.Context, tx *sql.Tx, r maintenance.Revocation) (audit.Entry, bool, error) {
 	var none audit.Entry
 
-	n, err := db.New(tx).CountEnabledBreakGlassPrincipal(ctx, r.Target)
+	n, err := db.New(tx).CountEnabledBreakGlassTarget(ctx, r.Target)
 	if err != nil {
 		return none, false, fmt.Errorf("replay revocation %d (%s): %w", r.ID, r.Kind, err)
 	}

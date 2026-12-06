@@ -30,10 +30,10 @@ The adapter SHALL send a conversation key only in the places that the document n
 - **THEN** the document fails validation
 
 ### Requirement: Errors map by type and code
-The adapter SHALL map an answer to a sentinel by status and by the fields `error.type` and `error.code`, and SHALL NOT read the text of the error. A wait above 5 minutes SHALL stop the run with `model-rate-limited`.
+The adapter SHALL map an answer to a sentinel by status and by the type and the code members of the error object of the answer body, and SHALL NOT read the text of the error. A wait above 5 minutes SHALL stop the run with `model-rate-limited`.
 
 #### Scenario: A 429 with a quota code
-- **WHEN** the answer is 429 and its `error.code` is in `errors.quota`
+- **WHEN** the answer is 429 and the code member of its error object is in the quota list of the errors field of the connection document (internal/agent/connection.go:277)
 - **THEN** the call fails with `ErrModelQuota` and the run stops with `model-quota`
 
 ### Requirement: The connection is guarded where it opens
@@ -49,3 +49,14 @@ The store SHALL seal an opaque reasoning part with the run, turn and part as add
 #### Scenario: A canary in an opaque part
 - **WHEN** an opaque reasoning part holds a canary
 - **THEN** the part comes back byte for byte and no readable record holds the canary
+
+### Requirement: The filter never changes an opaque part
+The filter SHALL NOT read or change an opaque reasoning part.
+
+#### Scenario: A canary in an opaque part
+- **WHEN** an opaque part holds the canary
+- **THEN** the part is unchanged and no readable record holds the canary
+
+#### Scenario: A canary in a readable reasoning part
+- **WHEN** the readable copy of a reasoning part holds the canary
+- **THEN** the transcript holds `[removed: secret-like text]` in place of the canary

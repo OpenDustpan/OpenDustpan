@@ -2,9 +2,11 @@ package principaltest
 
 import (
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
 
@@ -196,16 +198,21 @@ type WriteHolder interface {
 	WaitForLockWaiters(t *testing.T, n int)
 }
 
-// runParallel runs the two writes at the same time and returns their errors.
+// RunParallelWrites is the barrier of the parallel cases of the break-glass
+// rule. Another conformance case can use it for its own pair of writes. It
+// runs the two writes at the same time and returns their errors in order.
 //
-// When the store is a WriteHolder, the case holds the audit appends until both
+// When s is a WriteHolder, the barrier holds the audit appends until both
 // writes wait for a lock. A write appends its audit entry after its statement.
 // So when the store does not serialize the two writes, both statements see the
 // other account as enabled before either one commits, and both succeed: the
-// case fails every time, not only on a lucky interleaving. When the store
+// case fails on each run, not only on a lucky interleaving. When the store
 // serializes them, one write waits for the lock of the other and the case
-// passes.
-func runParallel(t *testing.T, s principal.Store, writes [2]func() error) []error {
+// passes. One run is enough: a case does not repeat it in a loop.
+//
+// The barrier counts the lock waiters of the whole store. Run one pair at a
+// time on a store, and do not share the store with another case that writes.
+func RunParallelWrites(t *testing.T, s principal.Store, writes [2]func() error) []error {
 	t.Helper()
 
 	var (
@@ -250,7 +257,7 @@ func testBreakGlassParallel(t *testing.T, s principal.Store) {
 	breakGlassPerson(t, s, "prn-1", "first")
 	breakGlassPerson(t, s, "prn-2", "second")
 
-	results := runParallel(t, s, [2]func() error{
+	results := RunParallelWrites(t, s, [2]func() error{
 		func() error { return s.DisablePrincipal(t.Context(), "prn-1", entry()) },
 		func() error { return s.DisablePrincipal(t.Context(), "prn-2", entry()) },
 	})
@@ -270,7 +277,7 @@ func testBreakGlassParallelDelete(t *testing.T, s principal.Store) {
 	breakGlassPerson(t, s, "prn-1", "first")
 	breakGlassPerson(t, s, "prn-2", "second")
 
-	results := runParallel(t, s, [2]func() error{
+	results := RunParallelWrites(t, s, [2]func() error{
 		func() error { return s.DisablePrincipal(t.Context(), "prn-1", entry()) },
 		func() error { return s.DeletePrincipal(t.Context(), "prn-2", entry()) },
 	})
@@ -282,9 +289,104 @@ func testBreakGlassParallelDelete(t *testing.T, s principal.Store) {
 	}
 }
 
+// testBreakGlassParallelNamespaceDelete is testBreakGlassParallelDelete for
+// the last two enabled break-glass persons of a namespace. Each row makes two
+// namespaces, a and b, with two enabled break-glass persons each, and runs two
+// writes at the same time: a disable through the installation port and a
+// delete through the namespace port. When both writes end a person of a, the
+// store must serialize them, so exactly one write is refused and one person of
+// a stays enabled. When the writes end persons of different namespaces, the
+// rule of one namespace does not refuse a write in the other, so both writes
+// work and each namespace keeps one enabled person.
+func testBreakGlassParallelNamespaceDelete(t *testing.T, s principal.Store) {
+	t.Helper()
+
+	store, ok := s.(workingBreakGlassStore)
+	if !ok {
+		t.Skip("the store keeps no namespaces")
+	}
+
+	ctx := t.Context()
+
+	disable := func(id string) func() error {
+		return func() error { return s.DisablePrincipal(ctx, id, entry()) }
+	}
+
+	remove := func(ns namespace.Name, id string) func() error {
+		return func() error { return s.DeleteNamespacePrincipal(ctx, id, fenceOf(ns), nsEntry(ns)) }
+	}
+
+	person := func(ns namespace.Name, n int) string { return fmt.Sprintf("%s-%d", ns, n) }
+
+	cases := []struct {
+		writes  func(a, b namespace.Name) [2]func() error
+		name    string
+		enabled [2]int
+		refused int
+	}{
+		{
+			name: "disable of one and namespace delete of the other",
+			writes: func(a, _ namespace.Name) [2]func() error {
+				return [2]func() error{disable(person(a, 1)), remove(a, person(a, 2))}
+			},
+			enabled: [2]int{1, 2},
+			refused: 1,
+		},
+		{
+			name: "namespace delete of one and disable of the other",
+			writes: func(a, _ namespace.Name) [2]func() error {
+				return [2]func() error{remove(a, person(a, 1)), disable(person(a, 2))}
+			},
+			enabled: [2]int{1, 2},
+			refused: 1,
+		},
+		{
+			name: "disable in one namespace and namespace delete in another",
+			writes: func(a, b namespace.Name) [2]func() error {
+				return [2]func() error{disable(person(a, 1)), remove(b, person(b, 2))}
+			},
+			enabled: [2]int{1, 1},
+			refused: 0,
+		},
+	}
+
+	// The rows run one after the other: RunParallelWrites counts the lock waiters
+	// of the whole store, so a second pair at the same time would confuse it.
+	for i, tc := range cases {
+		spaces := [2]namespace.Name{
+			namespace.Name(fmt.Sprintf("parallel-bg-%d-a", i)),
+			namespace.Name(fmt.Sprintf("parallel-bg-%d-b", i)),
+		}
+
+		for _, ns := range spaces {
+			countCreateNamespace(t, store, ns)
+			countNamespaceBreakGlass(t, store, ns, person(ns, 1))
+			countNamespaceBreakGlass(t, store, ns, person(ns, 2))
+		}
+
+		results := RunParallelWrites(t, s, tc.writes(spaces[0], spaces[1]))
+
+		assertRefused(t, tc.name, results, tc.refused)
+
+		for j, ns := range spaces {
+			if got := countEnabled(t, s, person(ns, 1), person(ns, 2)); got != tc.enabled[j] {
+				t.Fatalf("%s: enabled break-glass persons of %q = %d, want %d", tc.name, ns, got, tc.enabled[j])
+			}
+		}
+	}
+}
+
 // assertOneRefused fails the test unless exactly one of results is
 // principal.ErrNoWorkingBreakGlass and the others are nil.
 func assertOneRefused(t *testing.T, what string, results []error) {
+	t.Helper()
+
+	assertRefused(t, what, results, 1)
+}
+
+// assertRefused fails the test unless exactly want of results are
+// principal.ErrNoWorkingBreakGlass and the others are nil.
+func assertRefused(t *testing.T, what string, results []error, want int) {
 	t.Helper()
 
 	refused := 0
@@ -299,7 +401,7 @@ func assertOneRefused(t *testing.T, what string, results []error) {
 		}
 	}
 
-	if refused != 1 {
-		t.Fatalf("%s: %d refused (%v), want exactly one", what, refused, results)
+	if refused != want {
+		t.Fatalf("%s: %d refused (%v), want %d", what, refused, results, want)
 	}
 }

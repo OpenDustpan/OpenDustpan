@@ -8,6 +8,8 @@ Changed by:
 - ADR 409 extends decision 3: a blueprint may carry an explicit `afterDestroy`.
 - ADR 409 extends decision 5: an upgrade offer needs a runner pool.
 - ADR 409 extends decision 9: an upgrade offer also needs `unit:edit-inputs` on each unit that it changes.
+- ADR 412 extends decision 3: a review unit must have a value of `afterDestroy`, and its time to live is a safety net.
+- ADR 413 changes decision 6: an apply on each push of a review unit in the mode `apply` is the only added automatic start.
 
 Changes:
 

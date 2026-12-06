@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // ErrStoredSource reports a stored group membership whose source is not a known
@@ -170,6 +171,14 @@ type UnitState struct {
 	Deleted bool
 }
 
+// UnitRef is a unit that a grant names: its stable ID and the namespace of the
+// object of the grant. A store returns the unit only when it is in that
+// namespace.
+type UnitRef struct {
+	ID        string
+	Namespace namespace.Name
+}
+
 // ReviewStore reads access-review exports.
 type ReviewStore interface {
 	// ReviewGrants returns one page of the rows of q and, when q.Count is
@@ -184,10 +193,13 @@ type ReviewStore interface {
 	// group grant holds the membership in Via, and the member count of the
 	// group at q.AsOfMs.
 	CallerGrants(ctx context.Context, q CallerGrantsQuery) ([]ReviewRow, int64, error)
-	// ReviewUnits returns the unit of each stable ID in ids that the store
-	// keeps, a deleted one included. An ID with no unit (a purged one, or an
-	// ID of no unit) is not in the map.
-	ReviewUnits(ctx context.Context, ids []string) (map[string]UnitState, error)
+	// ReviewUnits returns the unit of each reference in units that the store
+	// keeps in the namespace of the reference, a deleted one included, keyed
+	// by the reference. A reference with no unit in its namespace (a purged
+	// one, an ID of no unit, or the ID of a unit of another namespace) is not
+	// in the map. The same ID in two namespaces is two keys. The store runs two
+	// queries for each namespace in units.
+	ReviewUnits(ctx context.Context, units []UnitRef) (map[UnitRef]UnitState, error)
 	// LastAccess returns, for each principal ID in principalIDs, the latest
 	// last-use time of its access tokens and its console sessions. A
 	// principal with no used token and no session is not in the map. It

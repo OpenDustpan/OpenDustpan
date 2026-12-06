@@ -79,3 +79,35 @@ The server SHALL keep each run in the store, with its session ID, and the store 
 #### Scenario: Restart
 - **WHEN** an instance stops during a turn and another instance takes the turn over
 - **THEN** the run continues from the last recorded step with the same session ID.
+
+### Requirement: The reason of a call is checked first
+
+The server SHALL check the reason of each tool call of a run with `audit.ValidateReason` before any other check and before any effect. When it refuses the reason, the server SHALL answer 400 with the code audit.reason-invalid, SHALL repeat no part of the reason, and SHALL write one denial entry whose reason is the fixed text "reason not valid" and that holds no part of the invalid value.
+
+#### Scenario: Invalid reason
+- **WHEN** a run calls a tool with a reason that holds a CR, an LF, U+2028, a bidirectional override, 501 code points or bytes that are not valid UTF-8
+- **THEN** the call fails with 400 and the code audit.reason-invalid, no authorization check, approval check or effect runs, and one denial entry exists with the reason "reason not valid" and no part of the value.
+
+### Requirement: No step without its entry
+
+The server SHALL write the audit entry of an allowed tool call before its effect, SHALL run the effect only when that entry is written, and SHALL answer 503 with the code audit.entry-write-unavailable when the entry of an allowed or a denied call cannot be written.
+
+#### Scenario: Entry of an allowed call fails
+- **WHEN** the audit store cannot write the entry of an allowed call
+- **THEN** the call has no effect and fails with 503 and the code audit.entry-write-unavailable.
+
+#### Scenario: Denial entry fails
+- **WHEN** the audit store cannot write the denial entry of a refused call
+- **THEN** the call has no effect and fails with 503 and the code audit.entry-write-unavailable.
+
+### Requirement: An outcome entry follows the effect
+
+After the effect of an allowed tool call, the server SHALL write one outcome entry linked to the first entry by its step ID: done, or failed with the cause. When the outcome entry cannot be written, the server SHALL keep the effect and the first entry, and SHALL write one log line with the step ID.
+
+#### Scenario: Outcome after the effect
+- **WHEN** an allowed call runs its effect
+- **THEN** one outcome entry exists, linked to the first entry of the step, with the outcome success or the outcome failure and the cause.
+
+#### Scenario: Outcome entry fails
+- **WHEN** the audit store cannot write the outcome entry after the effect
+- **THEN** the effect stays, the first entry of the step still exists, and the server writes one log line with the step ID.

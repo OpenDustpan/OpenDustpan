@@ -15,6 +15,7 @@ ADR 129 (accepted 2026-10-18, owner) decision 29 says: "`PUT /api/agent/connecti
 - The check of the value of secret items: the route calls `agent.CheckNoSecretValue`.
 - The audit entry of a connect or a change (decision 33): `changes` holds the old and the new document with references only, and the probe result.
 - The change of `agent.ConnectModel` of `dusty-agent-principal-on-model-connect`: its connection write is `ConnectionStore.Promote` of the pending document, not `SettingsStore.PutConnection`.
+- The e2e step of the model adapters (lead, 2026-12-06): the NEW test `TestAgentConnectModelFormats` (task 4.2) drives the connect route to the adapter of each format. It moved from `agent-model-adapters`, which a user cannot reach before this route.
 
 ## Out of scope
 

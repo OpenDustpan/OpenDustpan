@@ -1378,6 +1378,10 @@ _Avoid_: Label (a label is a key and a value for views), version tag
 A map in the `values` of a profile document whose keys start with `$`, for example `$secret`, `$final` or `$type`. It describes one value (ADR 201 decision 6).
 _Avoid_: Function, fn
 
+**Untrusted-preview flag**:
+The flag "allowed for untrusted previews" on a read entry of a profile: a static entry or a login block (ADR 413). The profile owner sets it, and each set writes an audit entry. The server judges nothing about the key. A flagged entry opens for a plan of an untrusted ref under the input-path rules. An unflagged entry opens for such a plan only after a preview approval. A write entry never reaches a plan.
+_Avoid_: Safe key, trusted key, preview credential
+
 **Provider block**:
 A named block under `providers` in a profile document. Its `use` names a profile provider, for example `login/aws` (ADR 201 decision 7).
 _Avoid_: Provider (alone), source, integration

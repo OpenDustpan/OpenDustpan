@@ -13,6 +13,9 @@ Changed by:
 - ADR 241 extends decision 7: the login block key sourceHost.
 - ADR 286 changes: the words catalog and promotion become self-service and
   failover.
+- ADR 413 extends decisions 6 and 7: an entry can carry an access. A read
+  entry or a login block can carry the flag "allowed for untrusted previews".
+  A write entry can carry the flag "allowed for review-unit applies".
 
 ## Context
 
