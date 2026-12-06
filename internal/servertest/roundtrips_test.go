@@ -1839,10 +1839,11 @@ func restoreModel() costModel {
 }
 
 // replaySearchPathTrips is the change in the fixed part for the search path of
-// the replay of the revocation journal: the replay sets it with one SET LOCAL
-// statement, and then runs its queries without a schema name. The count does
-// not grow with the journal or the units.
-const replaySearchPathTrips = 1
+// the replay of the revocation journal: it reads the search path of the
+// transaction, sets it to the control schema for the journal read, sets it to
+// the live schema for the queries of the replay, and sets the first value back.
+// That is 4 statements. The count does not grow with the journal or the units.
+const replaySearchPathTrips = 4
 
 // housekeepingSeedTrips is the change in the fixed part for the housekeeping
 // principals and their grants. The baseline seeds them, so the staged schema

@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
@@ -277,6 +278,41 @@ func readJournal(ctx context.Context, tx *sql.Tx) ([]maintenance.Revocation, err
 	return out, nil
 }
 
+// errReplayShadow reports an object in the temporary schema of the connection of
+// the replay. SQLite searches the temporary schema before main, so a temporary
+// table of the name of a replay table would take its place, and the replay would
+// change nothing and say nothing.
+var errReplayShadow = errors.New("the replay connection has an object in its temporary schema")
+
+// tempObjectCount counts the objects of the temporary schema. It is the one
+// statement of the replay that is not a sqlc query: sqlc does not know the
+// table sqlite_temp_schema, so it cannot generate this statement.
+const tempObjectCount = `SELECT COUNT(*) FROM sqlite_temp_schema`
+
+// refuseTempShadows fails closed when the temporary schema of the connection of
+// tx holds an object. The replay queries name no schema (sqlc refuses a
+// schema name), so they find a table in the temporary schema first, then in
+// main, then in an attached database. The attached live database comes after
+// main and takes no place of a table of main.
+//
+// Defense in depth: the connection of a restore makes no temporary object, and
+// a backup file cannot make one. This check stays so that a later change of the
+// connection cannot make a revocation vanish in silence. It does not rely on
+// that.
+func refuseTempShadows(ctx context.Context, tx *sql.Tx) error {
+	var n int64
+
+	if err := tx.QueryRowContext(ctx, tempObjectCount).Scan(&n); err != nil {
+		return fmt.Errorf("count the temporary objects of the replay connection: %w", err)
+	}
+
+	if n != 0 {
+		return fmt.Errorf("%w: %d objects", errReplayShadow, n)
+	}
+
+	return nil
+}
+
 // replayRevocations applies the journal to the staged file, in tx, and
 // appends one audit entry in the scope @server for each revocation that
 // changed a staged row. It runs after copyControlTables, which brings the live
@@ -286,6 +322,10 @@ func readJournal(ctx context.Context, tx *sql.Tx) ([]maintenance.Revocation, err
 // its checks (an unknown kind, a target that is not an ID) changes nothing
 // and gets an entry with the outcome denied.
 func replayRevocations(ctx context.Context, tx *sql.Tx) error {
+	if err := refuseTempShadows(ctx, tx); err != nil {
+		return err
+	}
+
 	journal, err := readJournal(ctx, tx)
 	if err != nil {
 		return err

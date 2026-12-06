@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 )
 
 // TestSetReplaySearchPathRefusesHostileNames sends hostile schema names
@@ -40,9 +42,8 @@ func TestSetReplaySearchPathRefusesHostileNames(t *testing.T) {
 		"empty":                "",
 		"dot":                  "live.control",
 		"newline":              "live\nx",
-		"too long":             strings.Repeat("a", maxIdentBytes-len(controlSuffix)+1),
-		"more than 63 bytes":   strings.Repeat("a", maxIdentBytes+1),
-		"multi-byte too long":  strings.Repeat("é", 40),
+		"multi-byte":           "liveé",
+		"pg_temp injection":    "live, pg_temp",
 		"leading digit":        "1live",
 		"dash":                 "live-1",
 		"backslash":            `live\`,
@@ -51,7 +52,7 @@ func TestSetReplaySearchPathRefusesHostileNames(t *testing.T) {
 	} {
 		before := recorder.sql
 
-		err := setReplaySearchPath(ctx, tx, schema)
+		err := setReplaySearchPath(ctx, db.New(tx), schema)
 		if err == nil || !errors.Is(err, errReplaySchema) {
 			t.Errorf("%s: setReplaySearchPath(%q) = %v, want errReplaySchema", name, schema, err)
 		}
@@ -61,10 +62,14 @@ func TestSetReplaySearchPathRefusesHostileNames(t *testing.T) {
 		}
 	}
 
-	// The longest name that fits with the control suffix is accepted.
-	longest := strings.Repeat("a", maxIdentBytes-len(controlSuffix))
-	if err := setReplaySearchPath(ctx, tx, longest); err != nil {
-		t.Errorf("setReplaySearchPath(%d bytes) = %v, want nil", len(longest), err)
+	// A plain name of any length is accepted: PostgreSQL cuts a name that is
+	// longer than 63 bytes in the same way at each use, as for the search path of
+	// the pool, and a store that Open accepts must restore.
+	for _, n := range []int{55, 56, 63, 64, 100} {
+		name := strings.Repeat("a", n)
+		if err := setReplaySearchPath(ctx, db.New(tx), name); err != nil {
+			t.Errorf("setReplaySearchPath(%d bytes) = %v, want nil", n, err)
+		}
 	}
 }
 
@@ -108,7 +113,7 @@ func replayTransaction(ctx context.Context, t *testing.T, conn *pgx.Conn, end fu
 		t.Fatalf("begin: %v", err)
 	}
 
-	if setErr := setReplaySearchPath(ctx, tx, "replay_probe"); setErr != nil {
+	if setErr := setReplaySearchPath(ctx, db.New(tx), "replay_probe"); setErr != nil {
 		t.Fatalf("setReplaySearchPath: %v", setErr)
 	}
 

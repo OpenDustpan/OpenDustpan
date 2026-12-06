@@ -417,10 +417,12 @@ func replayTempAdminRevokeTokens(ctx context.Context, q *db.Queries, r maintenan
 }
 
 // readJournal returns the rows of the revocation journal in the order they
-// were written. The caller sets the search path of tx (setReplaySearchPath), so
-// the journal is the one of the control schema of the live schema.
-func readJournal(ctx context.Context, tx pgx.Tx) ([]maintenance.Revocation, error) {
-	rows, err := db.New(tx).ReadMaintenanceRevocations(ctx)
+// were written. The caller sets the search path of the transaction of q to the
+// control schema of the live schema and pg_temp (setReplaySearchPath), so the
+// journal is the one of the control schema and no other relation of that
+// name.
+func readJournal(ctx context.Context, q *db.Queries) ([]maintenance.Revocation, error) {
+	rows, err := q.ReadMaintenanceRevocations(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("read revocation journal: %w", err)
 	}
@@ -438,44 +440,48 @@ func readJournal(ctx context.Context, tx pgx.Tx) ([]maintenance.Revocation, erro
 }
 
 // errReplaySchema reports a live schema name that the replay refuses to put in
-// the search path.
+// a search path.
 var errReplaySchema = errors.New("replay refuses the schema name")
-
-// maxIdentBytes is the longest name that PostgreSQL keeps: 63 bytes.
-const maxIdentBytes = 63
 
 // controlSuffix is appended to the name of the live schema to name its control
 // schema.
 const controlSuffix = "_control"
 
-// setReplaySearchPath sets the search path of the transaction tx to the live
-// schema and its control schema, for the replay. The queries of the replay name
-// no schema: the live schema holds the restored tables, and the control schema
-// holds the journal.
+// replaySearchPath returns the value of the search path for the replay: the
+// schema, quoted, and pg_temp last. Without pg_temp in the list, PostgreSQL
+// searches the schema of the temporary tables of the session first, so a
+// temporary table of the name of a replay table would take its place.
 //
-// The name is security input: it becomes SQL text. It must be a plain
-// identifier that still fits in 63 bytes with the control suffix, and each name
-// is quoted with pgx.Identifier. The statement is SET LOCAL, so the setting
-// ends with the transaction and never reaches a pooled connection.
+// The name is security input: it becomes part of a setting that decides which
+// table a statement changes. It must be a plain identifier, and it is quoted
+// with pgx.Identifier. PostgreSQL cuts a name that is longer than 63 bytes in
+// the same way at each use, as for the search path of the pool.
 //
 // Defense in depth: Open refuses a live schema name that checkIdent refuses,
 // because the name comes from the server configuration. This check stays so
-// that a caller that passes another name cannot put it in SQL. It does not rely
-// on Open.
-func setReplaySearchPath(ctx context.Context, tx pgx.Tx, live string) error {
-	if err := checkIdent(live); err != nil {
-		return fmt.Errorf("%w: %w", errReplaySchema, err)
+// that a caller that passes another name cannot put it in a search path. It
+// does not rely on Open.
+func replaySearchPath(schema string) (string, error) {
+	if err := checkIdent(schema); err != nil {
+		return "", fmt.Errorf("%w: %w", errReplaySchema, err)
 	}
 
-	if len(live)+len(controlSuffix) > maxIdentBytes {
-		return fmt.Errorf(
-			"%w: the name and the control suffix are longer than %d bytes", errReplaySchema, maxIdentBytes,
-		)
+	return pgx.Identifier{schema}.Sanitize() + ", pg_temp", nil
+}
+
+// setReplaySearchPath sets the search path of the transaction of q to schema
+// and pg_temp, until the transaction ends. The setting is local to the
+// transaction, so it never reaches a pooled connection. The replay sets one
+// schema at a time: the journal is in the control schema, and the tables of the
+// replay are in the live schema, so a table of the same name in the other
+// schema cannot take the place of the right one.
+func setReplaySearchPath(ctx context.Context, q *db.Queries, schema string) error {
+	path, err := replaySearchPath(schema)
+	if err != nil {
+		return err
 	}
 
-	path := pgx.Identifier{live}.Sanitize() + ", " + pgx.Identifier{live + controlSuffix}.Sanitize()
-
-	if _, err := tx.Exec(ctx, "SET LOCAL search_path TO "+path); err != nil {
+	if err = q.SetLocalSearchPath(ctx, path); err != nil {
 		return fmt.Errorf("set the search path of the replay: %w", err)
 	}
 
@@ -492,28 +498,47 @@ func setReplaySearchPath(ctx context.Context, tx pgx.Tx, live string) error {
 func (s *Store) replayRevocations(
 	ctx context.Context, srv serverAuditTx, tx pgx.Tx, live string,
 ) error {
-	if err := setReplaySearchPath(ctx, tx, live); err != nil {
-		return err
+	q := db.New(tx)
+
+	previous, err := q.CurrentSearchPath(ctx)
+	if err != nil {
+		return fmt.Errorf("read the search path: %w", err)
 	}
 
-	journal, err := readJournal(ctx, tx)
+	// The journal is in the control schema only.
+	if setErr := setReplaySearchPath(ctx, q, live+controlSuffix); setErr != nil {
+		return setErr
+	}
+
+	journal, err := readJournal(ctx, q)
 	if err != nil {
 		return err
 	}
 
+	// The tables of the replay are in the live schema only.
+	if setErr := setReplaySearchPath(ctx, q, live); setErr != nil {
+		return setErr
+	}
+
 	for _, r := range journal {
-		entry, err := replayRevocation(ctx, tx, r)
-		if err != nil {
-			return err
+		entry, replayErr := replayRevocation(ctx, tx, r)
+		if replayErr != nil {
+			return replayErr
 		}
 
 		if entry == nil {
 			continue
 		}
 
-		if _, err := appendServerEntry(ctx, srv, *entry); err != nil {
-			return fmt.Errorf("append replay audit entry: %w", err)
+		if _, appendErr := appendServerEntry(ctx, srv, *entry); appendErr != nil {
+			return fmt.Errorf("append replay audit entry: %w", appendErr)
 		}
+	}
+
+	// The rest of the swap runs in this transaction with the search path that
+	// it had before.
+	if err = q.SetLocalSearchPath(ctx, previous); err != nil {
+		return fmt.Errorf("restore the search path: %w", err)
 	}
 
 	return nil

@@ -1452,6 +1452,16 @@ WHERE (SELECT state FROM installation WHERE id = 1 FOR SHARE) = 'maintenance';
 DELETE FROM maintenance_revocations
 WHERE (SELECT state FROM installation WHERE id = 1) <> 'maintenance';
 
+-- name: CurrentSearchPath :one
+-- The search path of the session, so a caller that changes it for one
+-- transaction can set it back.
+SELECT current_setting('search_path')::text;
+
+-- name: SetLocalSearchPath :exec
+-- Sets the search path until the end of the transaction, as SET LOCAL does.
+-- The value is a parameter, and the caller quotes each schema name.
+SELECT set_config('search_path', sqlc.arg(path)::text, true);
+
 -- name: ReadMaintenanceRevocations :many
 -- The revocation journal, in the order of the writes. A restore reads it in the
 -- schema search path of the live schema and its control schema, and applies it

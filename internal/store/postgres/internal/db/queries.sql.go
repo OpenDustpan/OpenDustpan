@@ -3738,6 +3738,19 @@ func (q *Queries) CreateWorkspace(ctx context.Context, arg CreateWorkspaceParams
 	return result.RowsAffected(), nil
 }
 
+const currentSearchPath = `-- name: CurrentSearchPath :one
+SELECT current_setting('search_path')::text
+`
+
+// The search path of the session, so a caller that changes it for one
+// transaction can set it back.
+func (q *Queries) CurrentSearchPath(ctx context.Context) (string, error) {
+	row := q.db.QueryRow(ctx, currentSearchPath)
+	var column_1 string
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const databaseNowMs = `-- name: DatabaseNowMs :one
 SELECT FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint AS now_ms
 `
@@ -26800,6 +26813,17 @@ type SetLastSignInParams struct {
 
 func (q *Queries) SetLastSignIn(ctx context.Context, arg SetLastSignInParams) error {
 	_, err := q.db.Exec(ctx, setLastSignIn, arg.AtMs, arg.ID)
+	return err
+}
+
+const setLocalSearchPath = `-- name: SetLocalSearchPath :exec
+SELECT set_config('search_path', $1::text, true)
+`
+
+// Sets the search path until the end of the transaction, as SET LOCAL does.
+// The value is a parameter, and the caller quotes each schema name.
+func (q *Queries) SetLocalSearchPath(ctx context.Context, path string) error {
+	_, err := q.db.Exec(ctx, setLocalSearchPath, path)
 	return err
 }
 
