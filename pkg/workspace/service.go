@@ -323,6 +323,8 @@ type Config struct {
 	// ManualLocks refuses a lock request on a workspace that a manual lock
 	// covers. Nil turns the check off.
 	ManualLocks ManualLocks
+	// Claims persists apply claims. Nil turns claim-aware reads and merge off.
+	Claims ClaimStore
 }
 
 // ManualLocks is the read side of the manual locks of the shared core. A lock
@@ -374,6 +376,7 @@ type Service struct {
 	maxPending   int
 	retention    time.Duration
 	manual       ManualLocks
+	claims       ClaimStore
 	stateAt      StateAtReader
 	names        inventory.HistoryReader
 	stripes      [lockStripes]sync.Mutex
@@ -425,6 +428,7 @@ func NewService(cfg Config) (*Service, error) {
 		maxPending:   cfg.MaxPendingVersions,
 		retention:    cfg.Retention,
 		manual:       cfg.ManualLocks,
+		claims:       cfg.Claims,
 		stateAt:      nil,
 		names:        nil,
 		stripes:      [lockStripes]sync.Mutex{},
