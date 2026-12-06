@@ -202,12 +202,15 @@ func runModeWith(
 		return launcher.ExitUsage
 	}
 
-	client := &session.Client{Server: args.Server, Transport: transport, Release: release(), Now: nil}
+	client := &session.Client{
+		Server: args.Server, Transport: transport, Release: release(), Now: nil, StepUser: stepUserOf(args),
+	}
 
 	return runPhase(context.Background(), &run.Config{
 		Client: client, Handoff: handoff, WorkDir: args.WorkDir, Path: os.Getenv("PATH"), Logger: log, Stop: stop,
 		Grace: nil, RenewEvery: 0, ChunkSize: 0, FlushEvery: 0, Retry: 0, Sleep: nil,
 		StepState: state, Audit: logAudit{log: log},
+		StepUser: args.StepUser, SecretsDir: args.SecretsDir, Capabilities: run.ReadCapabilities,
 	})
 }
 
@@ -376,4 +379,14 @@ func removeSecrets(secretsDir, made string, log *slog.Logger) {
 	if err = root.Close(); err != nil {
 		log.Error("close the secrets directory", slog.Any("error", err))
 	}
+}
+
+// stepUserOf returns the step user of the arguments for the session exchange,
+// or nil for the user of the launcher.
+func stepUserOf(args *launcher.Args) *runner.StepUser {
+	if args.StepUser == nil {
+		return nil
+	}
+
+	return &runner.StepUser{UID: args.StepUser.UID, GID: args.StepUser.GID}
 }

@@ -173,7 +173,12 @@ func TestNewStepIdentityRefuses(t *testing.T) {
 }
 
 // TestNewStepIdentityWithNoStepUser checks that a nil step user gives the
-// launcher user and no credential, and that the capability rule still holds.
+// launcher user and no credential, and that a launcher with no step user and
+// its default capabilities passes: the capability rule applies to a step user
+// only.
+//
+// Removal test: apply the rule to a nil step user, and the row with the full
+// sets gives ErrStepUserCapability.
 func TestNewStepIdentityWithNoStepUser(t *testing.T) {
 	t.Parallel()
 
@@ -191,8 +196,9 @@ func TestNewStepIdentityWithNoStepUser(t *testing.T) {
 		t.Fatalf("identity = %+v, %v, want the launcher user and no credential", got, err)
 	}
 
-	if _, err = newStepIdentity(nil, self, stepCaps(), nil, nil); !errors.Is(err, ErrStepUserCapability) {
-		t.Fatalf("a launcher user with capabilities = %v, want ErrStepUserCapability", err)
+	full := runner.CapabilitySets{Permitted: 1<<41 - 1, Effective: 1<<41 - 1, Ambient: 0, NoNewPrivs: false}
+	if got, err = newStepIdentity(nil, self, full, nil, nil); err != nil || got.hasStepUser() {
+		t.Fatalf("a launcher with no step user and the full sets = %+v, %v, want the launcher user", got, err)
 	}
 }
 

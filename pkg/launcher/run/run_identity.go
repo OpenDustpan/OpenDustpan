@@ -18,11 +18,18 @@ import (
 // directory is prepared and before the session exchange. It returns an exit
 // code other than launcher.ExitOK for a refusal.
 func (r *phaseRun) setupIdentity(ctx context.Context) launcher.ExitCode {
-	caps, err := r.cfg.Capabilities()
-	if err != nil {
-		r.log.WarnContext(ctx, "read the capabilities of the launcher", slog.Any("error", err))
+	// The capability rule needs the sets of a launcher with a step user only.
+	var caps runner.CapabilitySets
 
-		return launcher.ExitSandbox
+	if r.cfg.StepUser != nil {
+		read, readErr := r.cfg.Capabilities()
+		if readErr != nil {
+			r.log.WarnContext(ctx, "read the capabilities of the launcher", slog.Any("error", readErr))
+
+			return launcher.ExitSandbox
+		}
+
+		caps = read
 	}
 
 	self, err := processOwner()
@@ -50,6 +57,10 @@ func (r *phaseRun) setupIdentity(ctx context.Context) launcher.ExitCode {
 		r.log.WarnContext(ctx, "check the step user", slog.Any("error", err))
 
 		return exitFor(err)
+	}
+
+	if r.cfg.childExe != "" {
+		id.exe = r.cfg.childExe
 	}
 
 	r.identity = id
