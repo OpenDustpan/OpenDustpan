@@ -168,10 +168,12 @@ func otherSiteEntries(t *testing.T, f accessFixture) int {
 }
 
 // TestPasswordSignInOfAnotherSiteHasABoundedAudit proves the bound of the
-// audit of the check against login CSRF: 50 refusals with 50 Origins and 50
-// source addresses on one handler write exactly one denied entry. The key of
-// the limiter holds only the fixed sign-in route, so nothing that the caller
-// sends can open a new key and a new entry.
+// audit of the check against login CSRF: 50 refusals of one client with 50
+// Origins write exactly one denied entry. The key of the limiter holds the
+// fixed sign-in route and the address of the client, so nothing else that the
+// caller sends can open a new key and a new entry. A second client in the same
+// window gets its own entry, with its own source address, so a flood of the
+// first client cannot hide it.
 func TestPasswordSignInOfAnotherSiteHasABoundedAudit(t *testing.T) {
 	t.Parallel()
 
@@ -182,7 +184,7 @@ func TestPasswordSignInOfAnotherSiteHasABoundedAudit(t *testing.T) {
 			strings.NewReader(`{"userName":"carol","password":"`+routePassword+`"}`))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Origin", fmt.Sprintf("https://evil-%d.example", i))
-		req.RemoteAddr = fmt.Sprintf("198.51.100.%d:4000", i+1)
+		req.RemoteAddr = "198.51.100.1:4000"
 
 		rec := httptest.NewRecorder()
 		f.handler.ServeHTTP(rec, req)
@@ -195,4 +197,31 @@ func TestPasswordSignInOfAnotherSiteHasABoundedAudit(t *testing.T) {
 	if got := otherSiteEntries(t, f); got != 1 {
 		t.Fatalf("denied sign-in entries after 50 refusals = %d, want 1", got)
 	}
+
+	other := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/dustpan/v1/sign-in/password",
+		strings.NewReader(`{"userName":"carol","password":"`+routePassword+`"}`))
+	other.Header.Set("Content-Type", "application/json")
+	other.Header.Set("Origin", "https://evil.example")
+	other.RemoteAddr = "203.0.113.9:4000"
+
+	f.handler.ServeHTTP(httptest.NewRecorder(), other)
+
+	if got := otherSiteEntries(t, f); got != 2 {
+		t.Fatalf("denied sign-in entries after a second client = %d, want 2", got)
+	}
+
+	if !hasSourceIP(serverEntries(t, f.store), "203.0.113.9") {
+		t.Fatal("no entry names the source address of the second client")
+	}
+}
+
+// hasSourceIP reports whether an entry of entries names ip as its source.
+func hasSourceIP(entries []audit.Entry, ip string) bool {
+	for i := range entries {
+		if entries[i].SourceIP == ip {
+			return true
+		}
+	}
+
+	return false
 }

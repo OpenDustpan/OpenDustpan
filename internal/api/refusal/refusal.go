@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -62,8 +63,10 @@ const (
 	ReasonFailed = "authorization failed"
 )
 
-// maxCodeBytes bounds the code of a KeyHint in the key of the limiter.
-const maxCodeBytes = 64
+// MaxCodeBytes bounds the code of a KeyHint in the key of the limiter. Record cuts
+// a longer code to this length, so two codes that share their first MaxCodeBytes
+// bytes share a key. A caller keeps each of its codes at most this long.
+const MaxCodeBytes = 64
 
 // unknownScope is the scope in the key of the limiter for a namespace that does
 // not exist. A caller can name any namespace, so all such names count as one.
@@ -122,10 +125,12 @@ type KeyHint struct {
 	// code from a small set that its code fixes, and never from a request. Record
 	// cuts it to a bounded length in any case.
 	Code string
-	// ByClient makes the client address the principal of the key, in place of
-	// the subject. A refusal of a caller that no credential verified has the same
+	// ByClient makes the client the principal of the key, in place of the
+	// subject. A refusal of a caller that no credential verified has the same
 	// subject for every client, so one client that floods the route would use the
-	// entry of all others. The address is cleaned and bounded.
+	// entry of all others. An IPv4 client is its address. An IPv6 client is its
+	// /64 prefix: one network of that size has 2^64 addresses, and a flood from
+	// it must not open a key for each one. The text is cleaned and bounded.
 	ByClient bool
 }
 
@@ -289,6 +294,31 @@ func (r *Recorder) RecordKeyed(
 	}
 }
 
+// ipv6KeyBits is the length of the prefix that the key of an IPv6 client holds.
+const ipv6KeyBits = 64
+
+// clientKey returns the text of the client of the key: an IPv4 address in full,
+// an IPv6 address as its /64 prefix, and for an address that does not parse the
+// cleaned and bounded text. addr is the answer of clientip.String.
+func clientKey(addr string) string {
+	parsed, err := netip.ParseAddr(addr)
+	if err != nil {
+		return Clean(addr, maxSubjectBytes)
+	}
+
+	parsed = parsed.Unmap()
+	if parsed.Is4() {
+		return parsed.String()
+	}
+
+	prefix, err := parsed.Prefix(ipv6KeyBits)
+	if err != nil {
+		return Clean(addr, maxSubjectBytes)
+	}
+
+	return prefix.String()
+}
+
 // Flush writes the counts that the limiter still holds, as entries of their
 // own, and empties the limiter. The server calls it once at shutdown, with a
 // context that has a short timeout. Flush returns after the writes ended or
@@ -303,12 +333,12 @@ func (r *Recorder) limiterKey(
 ) denylimit.Key {
 	principal := Clean(p.Subject, maxSubjectBytes)
 	if hint.ByClient {
-		principal = Clean(clientip.String(req), maxSubjectBytes)
+		principal = clientKey(clientip.String(req))
 	}
 
 	kind := r.keyKind(d.Object)
 	if hint.Code != "" {
-		kind += ":" + Clean(hint.Code, maxCodeBytes)
+		kind += ":" + Clean(hint.Code, MaxCodeBytes)
 	}
 
 	return denylimit.Key{Principal: principal, Action: string(d.Action), Kind: kind, Scope: t.key}
