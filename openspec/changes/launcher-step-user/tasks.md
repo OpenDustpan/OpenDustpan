@@ -5,6 +5,7 @@
 - [ ] 0.3 The struct-field preflight lands first, in its own pull request. It adds `RunAs *job.RunAs` to `job.StepRecord` in the existing file pkg/job/step.go. When more than 10 files have a literal, the fixer fills the zero value. Check: `go build ./...` and `go vet -tags e2e ./...` pass.
 - [ ] 0.4 Spike in kind, before task 2.1. Run a pod with `runAsNonRoot`, `allowPrivilegeEscalation: false` and only `SETUID` and `SETGID` added. Record `CapEff` of the main process in the PR body. Kubernetes gets no step user in this change, and ADR 136 decision 2 does not change. If the spike shows that a step user on Kubernetes needs a change to ADR 136 decision 2, stop and report to the PM. That change goes to the owner. Check: the PR body holds the `CapEff` value and the kind version.
 - [ ] 0.5 This change has no gate on `launcher-coordinator-step-user` (#4825). It adds pkg/runner/capability.go itself (task 3.10). Check: `git grep -n 'func CheckLauncherCapabilities' origin/main -- pkg/runner` gives no line before task 3.10, and the PR of 3.10 adds the file.
+- [ ] 0.6 Gate. Do not start tasks 2.9, 2.20 or 3.8 until task 2.18 of `launcher-namespace-sweep` (the single reaper) is on main. The other tasks do not wait for it. Check: `git grep -n 'WNOWAIT' origin/main -- pkg/launcher/run` shows the peek of the reaper.
 
 ## 1. Ports and conformance first (B4)
 
