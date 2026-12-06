@@ -427,8 +427,17 @@ func tempAdminPlan(schema string) []replayStep {
 	return []replayStep{
 		{sql: "UPDATE " + schema + ".temp_admins SET ended_at_ms = $2 " +
 			"WHERE principal_id = $1 AND ended_at_ms IS NULL", params: paramsTargetTime},
-		{sql: "UPDATE " + schema + ".principals SET disabled_at_ms = $2 " +
-			"WHERE id = $1 AND deleted_at_ms IS NULL AND disabled_at_ms IS NULL", params: paramsTargetTime},
+		// The last enabled break-glass account of a scope stays enabled, as in
+		// the replay of a disable of a principal. Defense in depth: the floor
+		// check of the swap cannot see a scope that had no working account
+		// before the restore, and the expiry of a temporary administrator
+		// does not refuse a break-glass target; this condition stays so that
+		// the replay alone never disables the last enabled account of a scope.
+		{sql: "UPDATE " + schema + ".principals AS p SET disabled_at_ms = $2 " +
+			"WHERE p.id = $1 AND p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL " +
+			"AND (NOT p.break_glass OR EXISTS (SELECT 1 FROM " + schema + ".principals o " +
+			"WHERE o.id <> p.id AND o.break_glass AND o.kind = 'person' AND o.namespace = p.namespace " +
+			"AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL))", params: paramsTargetTime},
 		{sql: "UPDATE " + schema + ".grants SET revoked_at_ms = $2, revoked_by = $3 " +
 			"WHERE subject_kind = '" + string(access.SubjectPrincipal) + "' AND subject_id = $1 " +
 			"AND revoked_at_ms IS NULL", params: paramsTargetTimeActor},
@@ -529,7 +538,10 @@ func replayRevocation(ctx context.Context, tx pgx.Tx, live string, r maintenance
 		return nil, err
 	}
 
-	if !applied && r.Kind == maintenance.RevokedPrincipal {
+	// A disable of a principal that changed no row, or an expiry of a temporary
+	// administrator that changed its row, may have left a break-glass account
+	// enabled as the last one of its scope.
+	if (!applied && r.Kind == maintenance.RevokedPrincipal) || (applied && r.Kind == maintenance.RevokedTempAdmin) {
 		entry, kept, err := keptBreakGlassEntry(ctx, tx, live, r)
 		if err != nil {
 			return nil, err

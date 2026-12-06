@@ -100,6 +100,10 @@ func RunRevocations(t *testing.T, newStore RevocationFactory) {
 		{name: "the sweep of temporary administrators expires in maintenance mode", test: testTempAdminSweepRuns},
 		{name: "the last break-glass account stays in maintenance mode", test: testBreakGlassInMaintenance},
 		{name: "a restore replays a disable but keeps one break-glass account", test: testRestoreKeepsOneBreakGlass},
+		{
+			name: "a restore replays the expiry of a temporary administrator but keeps one break-glass account",
+			test: testRestoreKeepsOneBreakGlassAtTempAdminExpiry,
+		},
 	}
 
 	for _, tc := range cases {
