@@ -1044,12 +1044,9 @@ func (s *Store) checkPortableColumns(ctx context.Context) error {
 // schema, in ordinal order. The control schema appends _control to the
 // current schema, so each live schema keeps its own control tables.
 func (s *Store) liveColumns(ctx context.Context, table string) ([]string, error) {
-	rows, err := s.reads.Query(ctx,
-		`SELECT column_name FROM information_schema.columns`+
-			` WHERE table_schema IN (current_schema(), current_schema() || '_control')`+
-			` AND table_name = $1 ORDER BY ordinal_position`,
-		table,
-	)
+	rows, err := statementOf(`SELECT column_name FROM information_schema.columns`+
+		` WHERE table_schema IN (current_schema(), current_schema() || '_control')`+
+		` AND table_name = $1 ORDER BY ordinal_position`).query(ctx, s.reads, table)
 	if err != nil {
 		return nil, fmt.Errorf("read columns of table %q: %w", table, backup.ErrSchemaRead)
 	}
@@ -1161,7 +1158,9 @@ func backupAttrs(ctx context.Context, q *db.Queries, qr pgQuerier) (pgAttrs, err
 
 	// schema_migrations is runtime bookkeeping, not a migration, so no sqlc
 	// query covers it; the adapter reads it directly.
-	if err := qr.QueryRow(ctx, `SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&version); err != nil {
+	stmt := statementOf(`SELECT COALESCE(MAX(version), 0) FROM schema_migrations`)
+
+	if err := stmt.queryRow(ctx, qr).Scan(&version); err != nil {
 		return pgAttrs{}, fmt.Errorf("read schema version: %w", err)
 	}
 
@@ -1520,7 +1519,7 @@ func stagingSchemaVersion(ctx context.Context, pool pgQuerier, staging string) (
 
 	query := "SELECT COALESCE(MAX(version), 0) FROM " + stagingTable(staging, "schema_migrations")
 
-	if err := pool.QueryRow(ctx, query).Scan(&version); err != nil {
+	if err := statementOf(query).queryRow(ctx, pool).Scan(&version); err != nil {
 		return 0, fmt.Errorf("read staged schema version: %w", err)
 	}
 
@@ -1540,7 +1539,7 @@ func checkStagedSealedState(ctx context.Context, pool pgQuerier, staging string)
 	var unsealed bool
 
 	query := "SELECT EXISTS(SELECT 1 FROM " + stagingTable(staging, "state_versions") + " WHERE NOT sealed)"
-	if err := pool.QueryRow(ctx, query).Scan(&unsealed); err != nil {
+	if err := statementOf(query).queryRow(ctx, pool).Scan(&unsealed); err != nil {
 		return fmt.Errorf("read staged state versions: %w", backup.ErrExportRead)
 	}
 
@@ -1554,7 +1553,7 @@ func checkStagedSealedState(ctx context.Context, pool pgQuerier, staging string)
 // checkStagedNamespaceIDs refuses a staged backup with a namespace whose ID is
 // not a valid namespace ID. It returns ErrCorrupt.
 func checkStagedNamespaceIDs(ctx context.Context, pool pgQuerier, staging string) error {
-	rows, err := pool.Query(ctx, "SELECT name, id FROM "+stagingTable(staging, "namespaces"))
+	rows, err := statementOf("SELECT name, id FROM "+stagingTable(staging, "namespaces")).query(ctx, pool)
 	if err != nil {
 		return fmt.Errorf("read staged namespaces: %w", backup.ErrExportRead)
 	}
@@ -1631,7 +1630,7 @@ func stagingItemKeyWrapperIDs(ctx context.Context, pool pgQuerier, staging strin
 // values, never nil. The query text comes from this package, never from the
 // network.
 func queryStrings(ctx context.Context, pool pgQuerier, query string) ([]string, error) {
-	rows, err := pool.Query(ctx, query)
+	rows, err := statementOf(query).query(ctx, pool)
 	if err != nil {
 		return nil, fmt.Errorf("read staged backup summary: %w", err)
 	}
@@ -1662,7 +1661,9 @@ func queryStrings(ctx context.Context, pool pgQuerier, query string) ([]string, 
 func stagingCount(ctx context.Context, pool pgQuerier, staging, table string) (int64, error) {
 	var count int64
 
-	if err := pool.QueryRow(ctx, "SELECT COUNT(*) FROM "+stagingTable(staging, table)).Scan(&count); err != nil {
+	stmt := statementOf("SELECT COUNT(*) FROM " + stagingTable(staging, table))
+
+	if err := stmt.queryRow(ctx, pool).Scan(&count); err != nil {
 		return 0, fmt.Errorf("count staged table %s: %w", table, err)
 	}
 
@@ -1678,18 +1679,15 @@ func stagingCount(ctx context.Context, pool pgQuerier, staging, table string) (i
 // backup leaves pending rows out. It matches BackupBlobs, so the staged summary
 // compares equal with the manifest.
 func stagingBlobRefs(ctx context.Context, pool pgQuerier, staging string) ([]backup.BlobRef, error) {
-	rows, err := pool.Query(
-		ctx,
-		"SELECT content_key, size, md5, sealed FROM "+stagingTable(staging, "state_versions")+
-			" WHERE content_key <> '' AND status = 'finalized' UNION ALL SELECT blob_key AS content_key, blob_size AS size, "+
-			"blob_md5 AS md5, FALSE AS sealed FROM "+stagingTable(staging, "checkpoints")+
-			" UNION ALL SELECT blob_key AS content_key, size AS size, "+
-			"md5 AS md5, FALSE AS sealed FROM "+stagingTable(staging, "update_journal")+
-			" UNION ALL SELECT 'namespaces/' || namespace_id || '/item-keys/' || id || '/v' || blob_version::text "+
-			"|| '-' || blob_attempt AS content_key, blob_size AS size, blob_md5 AS md5, FALSE AS sealed FROM "+
-			stagingTable(staging, "item_keys")+" WHERE shredded_at_ms = 0"+
-			" ORDER BY content_key",
-	)
+	rows, err := statementOf("SELECT content_key, size, md5, sealed FROM "+stagingTable(staging, "state_versions")+
+		" WHERE content_key <> '' AND status = 'finalized' UNION ALL SELECT blob_key AS content_key, blob_size AS size, "+
+		"blob_md5 AS md5, FALSE AS sealed FROM "+stagingTable(staging, "checkpoints")+
+		" UNION ALL SELECT blob_key AS content_key, size AS size, "+
+		"md5 AS md5, FALSE AS sealed FROM "+stagingTable(staging, "update_journal")+
+		" UNION ALL SELECT 'namespaces/' || namespace_id || '/item-keys/' || id || '/v' || blob_version::text "+
+		"|| '-' || blob_attempt AS content_key, blob_size AS size, blob_md5 AS md5, FALSE AS sealed FROM "+
+		stagingTable(staging, "item_keys")+" WHERE shredded_at_ms = 0"+
+		" ORDER BY content_key").query(ctx, pool)
 	if err != nil {
 		return nil, fmt.Errorf("read staged blob references: %w", err)
 	}
@@ -1843,7 +1841,7 @@ func (s *Store) schemaVersion(ctx context.Context) (int, error) {
 
 	const selectVersion = `SELECT COALESCE(MAX(version), 0) FROM schema_migrations`
 
-	if err := s.reads.QueryRow(ctx, selectVersion).Scan(&version); err != nil {
+	if err := statementOf(selectVersion).queryRow(ctx, s.reads).Scan(&version); err != nil {
 		return 0, fmt.Errorf("read schema version: %w", err)
 	}
 
@@ -2340,10 +2338,10 @@ func backupEndedAt(endedAt time.Time) pgtype.Int8 {
 // (schema_migrations, and audit_chain_state, the chain state of this
 // installation) is not data and stays out.
 func (s *Store) SchemaTables(ctx context.Context) ([]string, error) {
-	rows, err := s.reads.Query(ctx, `SELECT table_name FROM information_schema.tables`+
+	rows, err := statementOf(`SELECT table_name FROM information_schema.tables`+
 		` WHERE table_schema IN (current_schema(), current_schema() || '_control')`+
 		` AND table_type = 'BASE TABLE'`+
-		` AND table_name NOT IN ('schema_migrations', 'audit_chain_state') ORDER BY table_name`)
+		` AND table_name NOT IN ('schema_migrations', 'audit_chain_state') ORDER BY table_name`).query(ctx, s.reads)
 	if err != nil {
 		return nil, fmt.Errorf("select schema tables: %w", err)
 	}

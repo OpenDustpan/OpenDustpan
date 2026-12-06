@@ -67,7 +67,7 @@ func TestStatementCheckRefusesAMismatch(t *testing.T) {
 // errReached is the error of a call that reaches the runner of a test.
 var errReached = errors.New("the call reached the runner")
 
-// countingRunner is a sqlRunner that counts the calls that reach it.
+// countingRunner is a runner that counts the calls that reach it.
 type countingRunner struct {
 	calls int
 }
@@ -123,7 +123,7 @@ func TestStatementDoesNotReachTheDriverOnAMismatch(t *testing.T) {
 
 // queryError runs s with args through run and returns the error of the query
 // or of its rows.
-func queryError(t *testing.T, s statement, run sqlRunner, args ...any) error {
+func queryError(t *testing.T, s statement, run queryRunner, args ...any) error {
 	t.Helper()
 
 	rows, err := s.query(t.Context(), run, args...)

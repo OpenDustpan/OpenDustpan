@@ -562,9 +562,20 @@ linters:
         - pattern: ^pgx\.Tx\.(Exec|Query|QueryRow)$
           pkg: ^github\.com/jackc/pgx/v5$
           msg: Run SQL through a statement (statementOf(text).exec, .query or .queryRow) or a sqlc query, never on the handle.
-        - pattern: ^pgxpool\.(Pool|Conn)\.(Exec|Query|QueryRow)$
+        - pattern: ^pgxpool\.(Pool|Conn|Tx)\.(Exec|Query|QueryRow|SendBatch)$
           pkg: ^github\.com/jackc/pgx/v5/pgxpool$
           msg: Run SQL through a statement (statementOf(text).exec, .query or .queryRow) or a sqlc query, never on the handle.
+        - pattern: ^pgx\.(Conn|Batch)\.(Exec|Query|QueryRow|SendBatch|Queue)$
+          pkg: ^github\.com/jackc/pgx/v5$
+          msg: Run SQL through a statement (statementOf(text).exec, .query or .queryRow) or a sqlc query, never on the handle.
+        - pattern: ^sql\.Stmt\.(Exec|ExecContext|Query|QueryContext|QueryRow|QueryRowContext)$
+          pkg: ^database/sql$
+          msg: Run SQL through a statement (statementOf(text).exec, .query or .queryRow) or a sqlc query, never on the handle.
+        # A handle that a struct embeds, or that a store-defined interface hides,
+        # has another type name, so the patterns above do not see its calls. In a
+        # store package, a call with the name of a raw query refuses too.
+        - pattern: \.(Exec|ExecContext|Query|QueryContext|QueryRow|QueryRowContext|SendBatch|Queue)$
+          msg: Run SQL through a statement (statementOf(text).exec, .query or .queryRow) or a sqlc query; a call named Exec, Query or QueryRow in a store package is raw SQL.
       analyze-types: true
 
     funlen:
@@ -795,9 +806,42 @@ linters:
           - forbidigo
         text: Run SQL through a statement
       # The end-to-end suite damages a row of the database of a server under
-      # test, and the S3 benchmark makes its own tables. Neither is a store: they
-      # run no store code, and a statement is a type of a store package.
-      - path: ^(e2e/|cmd/s3bench/)
+      # test, the load harness and the S3 benchmark make their own schemas and
+      # tables, and the test servers make and drop databases. None of them is a
+      # store: they run no store code, and the type is package-private to each
+      # store package.
+      - path: ^(e2e/|cmd/s3bench/|load/|internal/pgtest/|internal/servertest/)
+        linters:
+          - forbidigo
+        text: Run SQL through a statement
+      # A type named Query is not a call. The call-name rule reads the text of the
+      # expression, so it also reads these names of types.
+      - path: ^internal/store/
+        linters:
+          - forbidigo
+        text: use of `((accesstoken|principal|savedview|jobstore|view)\.)?Query`
+      # The call-name rule is for the store packages only (and the fixture that
+      # shows the rule: testdata/lint-raw-sql). The statement type and the
+      # generated sqlc code run the query itself.
+      - path-except: ^(internal/store/|testdata/lint-raw-sql/)
+        linters:
+          - forbidigo
+        text: is raw SQL
+      # The Query of a URL, and the reads of the results of a batch that take no
+      # SQL text: the text went in with statement.queue.
+      - path: ^internal/store/postgres/failover\.go$
+        linters:
+          - forbidigo
+        text: use of `u\.Query`
+      - path: ^internal/store/postgres/postgres\.go$
+        linters:
+          - forbidigo
+        text: use of `results\.(Exec|QueryRow)`
+      - path: ^internal/store/.*/statement\.go$
+        linters:
+          - forbidigo
+        text: Run SQL through a statement
+      - path: /internal/db/
         linters:
           - forbidigo
         text: Run SQL through a statement

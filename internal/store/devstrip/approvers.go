@@ -273,13 +273,10 @@ func eachObject(ctx context.Context, q Querier, fn func(object) error) error {
 
 // readPage reads the page of objects after the key of after.
 func readPage(ctx context.Context, q Querier, after object) ([]object, error) {
-	rows, err := q.Query(ctx,
-		"SELECT namespace_id, scope_key, kind, id, body FROM gate_objects WHERE kind IN ('"+
-			kindApprovalRule+"', '"+kindApprovalDefault+"', '"+kindOwnershipRule+"')"+
-			" AND (namespace_id, scope_key, kind, id) > (?, ?, ?, ?)"+
-			" ORDER BY namespace_id, scope_key, kind, id LIMIT "+strconv.Itoa(approverPage),
-		after.namespace, after.scope, after.kind, after.id,
-	)
+	rows, err := statementOf("SELECT namespace_id, scope_key, kind, id, body FROM gate_objects WHERE kind IN ('"+
+		kindApprovalRule+"', '"+kindApprovalDefault+"', '"+kindOwnershipRule+"')"+
+		" AND (namespace_id, scope_key, kind, id) > (?, ?, ?, ?)"+
+		" ORDER BY namespace_id, scope_key, kind, id LIMIT "+strconv.Itoa(approverPage)).query(ctx, q, after.namespace, after.scope, after.kind, after.id)
 	if err != nil {
 		return nil, fmt.Errorf("read the approvers of the staged gate objects: %w", backup.ErrExportRead)
 	}
@@ -348,10 +345,9 @@ func removeApprovers(ctx context.Context, q Querier, _ Dialect, r *reporter) err
 			return nil
 		}
 
-		_, err = q.Exec(ctx,
+		_, err = statementOf(
 			"UPDATE gate_objects SET body = ? WHERE namespace_id = ? AND scope_key = ? AND kind = ? AND id = ?",
-			result.body, obj.namespace, obj.scope, obj.kind, obj.id,
-		)
+		).exec(ctx, q, result.body, obj.namespace, obj.scope, obj.kind, obj.id)
 		if err != nil {
 			return fmt.Errorf("write the approvers of a staged gate object: %w", backup.ErrExportRead)
 		}

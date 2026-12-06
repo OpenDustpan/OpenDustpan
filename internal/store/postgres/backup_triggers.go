@@ -50,7 +50,7 @@ func checkStagedTriggers(ctx context.Context, pool db.DBTX, staging string) erro
 		stagingTable(staging, "triggers") + " AS t LEFT JOIN " + stagingTable(staging, "namespaces") +
 		" AS n ON n.id = t.namespace_id"
 
-	rows, err := pool.Query(ctx, query)
+	rows, err := statementOf(query).query(ctx, pool)
 	if err != nil {
 		return fmt.Errorf("read staged triggers: %w", backup.ErrExportRead)
 	}

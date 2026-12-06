@@ -1853,11 +1853,6 @@ func (s *Store) checkInstances(ctx context.Context, pending []migrate.Migration)
 	return migrate.CheckInstances(pending, instances)
 }
 
-// sqlQueryer runs one query on a connection or in a transaction.
-type sqlQueryer interface {
-	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
-}
-
 // dsnModeKey is the key of the open mode of a database file in its URL.
 const dsnModeKey = "mode"
 
@@ -1868,12 +1863,13 @@ const versionSumColumn = "sha256"
 // hasVersionColumn reports whether schema_migrations has the column. The
 // baseline adds the min_binary_version and the sha256 columns, so a version
 // table from before it lacks them.
-func hasVersionColumn(ctx context.Context, q sqlQueryer, column string) (bool, error) {
+func hasVersionColumn(ctx context.Context, q rowRunner, column string) (bool, error) {
 	var count int64
 
-	err := q.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM pragma_table_info('schema_migrations') WHERE name = ?`, column,
-	).Scan(&count)
+	err := statementOf(
+		`SELECT COUNT(*) FROM pragma_table_info('schema_migrations') WHERE name = ?`,
+	).queryRow(ctx, q, column).
+		Scan(&count)
 	if err != nil {
 		return false, fmt.Errorf("check schema_migrations columns: %w", err)
 	}
@@ -1885,7 +1881,7 @@ func hasVersionColumn(ctx context.Context, q sqlQueryer, column string) (bool, e
 // ordered by version: the version, the name, the minimum binary version and
 // the SHA-256. A column that the table lacks reads as the empty value, so the
 // schema check refuses a recorded migration with no SHA-256.
-func appliedQuery(ctx context.Context, q sqlQueryer) (string, error) {
+func appliedQuery(ctx context.Context, q rowRunner) (string, error) {
 	hasMinimum, err := hasVersionColumn(ctx, q, "min_binary_version")
 	if err != nil {
 		return "", err
@@ -1916,7 +1912,7 @@ func appliedQuery(ctx context.Context, q sqlQueryer) (string, error) {
 // Defense in depth: migrate.Check compares the same rows, and the baseline
 // check refuses a database from before the baseline; this check stays so
 // that a new caller of Check, or a change to it, cannot skip the comparison.
-func verifyRecorded(ctx context.Context, q sqlQueryer, embedded []migrate.Migration) error {
+func verifyRecorded(ctx context.Context, q rowRunner, embedded []migrate.Migration) error {
 	hasSum, err := hasVersionColumn(ctx, q, versionSumColumn)
 	if err != nil {
 		return err
@@ -1925,7 +1921,7 @@ func verifyRecorded(ctx context.Context, q sqlQueryer, embedded []migrate.Migrat
 	for _, m := range embedded {
 		var count int64
 
-		countErr := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version = ?`, m.Version).
+		countErr := statementOf(`SELECT COUNT(*) FROM schema_migrations WHERE version = ?`).queryRow(ctx, q, m.Version).
 			Scan(&count)
 		if countErr != nil {
 			return fmt.Errorf("read migration %s: %w", m.Name, countErr)
@@ -1942,7 +1938,9 @@ func verifyRecorded(ctx context.Context, q sqlQueryer, embedded []migrate.Migrat
 
 		var name, digest string
 
-		readErr := q.QueryRowContext(ctx, `SELECT name, sha256 FROM schema_migrations WHERE version = ?`, m.Version).
+		readErr := statementOf(
+			`SELECT name, sha256 FROM schema_migrations WHERE version = ?`,
+		).queryRow(ctx, q, m.Version).
 			Scan(&name, &digest)
 		if readErr != nil {
 			return fmt.Errorf("read migration %s: %w", m.Name, readErr)

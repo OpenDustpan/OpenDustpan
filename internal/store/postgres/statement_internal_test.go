@@ -80,7 +80,7 @@ func TestStatementCheckRefusesAMismatch(t *testing.T) {
 // errReached is the error of a call that reaches the runner of a test.
 var errReached = errors.New("the call reached the runner")
 
-// countingRunner is a sqlRunner that counts the calls that reach it.
+// countingRunner is a runner that counts the calls that reach it.
 type countingRunner struct {
 	calls int
 }
@@ -136,7 +136,7 @@ func TestStatementDoesNotReachTheServerOnAMismatch(t *testing.T) {
 
 // queryError runs s with args through run and returns the error of the query
 // or of its rows.
-func queryError(t *testing.T, s statement, run sqlRunner, args ...any) error {
+func queryError(t *testing.T, s statement, run queryRunner, args ...any) error {
 	t.Helper()
 
 	rows, err := s.query(t.Context(), run, args...)
@@ -151,4 +151,51 @@ func queryError(t *testing.T, s statement, run sqlRunner, args ...any) error {
 	}
 
 	return nil
+}
+
+// TestSimpleTextsAreOnTheList checks that each value of simpleText that the
+// list defines has a text, that the texts have no placeholder (the simple
+// protocol takes none), and that a value off the list has no text and that
+// simpleExec refuses it before it reaches the connection.
+func TestSimpleTextsAreOnTheList(t *testing.T) {
+	t.Parallel()
+
+	for v := simpleWritable; v < simpleTextEnd; v++ {
+		text := v.text()
+		if text == "" {
+			t.Errorf("simple text %d is on the list and has no text", int(v))
+		}
+
+		if got := placeholderSet(text); len(got) != 0 {
+			t.Errorf("simple text %d = %q has placeholders %v, want none", int(v), text, got)
+		}
+	}
+
+	for _, v := range []simpleText{0, simpleTextEnd, -1, 99} {
+		if text := v.text(); text != "" {
+			t.Errorf("simple text %d = %q is off the list, want no text", int(v), text)
+		}
+
+		if _, err := simpleExec(t.Context(), nil, v); !errors.Is(err, errPlaceholders) {
+			t.Errorf("simpleExec of the value %d = %v, want errPlaceholders before any call", int(v), err)
+		}
+	}
+}
+
+// TestQueueRefusesAMismatch checks that a batch takes a statement only after
+// the check of its placeholders: a mismatch queues nothing.
+func TestQueueRefusesAMismatch(t *testing.T) {
+	t.Parallel()
+
+	var batch pgx.Batch
+
+	s := statementOf("SELECT $1, $2")
+
+	if err := s.queue(&batch, 1); !errors.Is(err, errPlaceholders) || batch.Len() != 0 {
+		t.Fatalf("queue with one argument = %v, batch of %d, want errPlaceholders and an empty batch", err, batch.Len())
+	}
+
+	if err := s.queue(&batch, 1, 2); err != nil || batch.Len() != 1 {
+		t.Fatalf("queue with two arguments = %v, batch of %d, want no error and 1 statement", err, batch.Len())
+	}
 }

@@ -138,7 +138,7 @@ func stagedSinkRows(ctx context.Context, pool pgQuerier, staging string) ([]sink
 		" s.version FROM " + stagingTable(staging, "notification_sinks") + " AS s LEFT JOIN " +
 		stagingTable(staging, "namespaces") + ` AS n ON n.id = s.scope ORDER BY s.id COLLATE "C"`
 
-	rows, err := pool.Query(ctx, query)
+	rows, err := statementOf(query).query(ctx, pool)
 	if err != nil {
 		return nil, fmt.Errorf("read staged sinks: %w", backup.ErrExportRead)
 	}
@@ -172,7 +172,7 @@ func stagedSinkSecrets(ctx context.Context, pool pgQuerier, staging string) ([]s
 	query := "SELECT scope, ref, sink_id FROM " + stagingTable(staging, "notification_sink_secrets") +
 		` ORDER BY sink_id COLLATE "C", position`
 
-	rows, err := pool.Query(ctx, query)
+	rows, err := statementOf(query).query(ctx, pool)
 	if err != nil {
 		return nil, fmt.Errorf("read staged sink secrets: %w", backup.ErrExportRead)
 	}
@@ -201,7 +201,7 @@ func stagedSinkSecrets(ctx context.Context, pool pgQuerier, staging string) ([]s
 func stagedSinkRefs(ctx context.Context, pool pgQuerier, staging string) (map[string]bool, error) {
 	query := "SELECT scope, ref FROM " + stagingTable(staging, "notification_sink_refs")
 
-	rows, err := pool.Query(ctx, query)
+	rows, err := statementOf(query).query(ctx, pool)
 	if err != nil {
 		return nil, fmt.Errorf("read staged sink refs: %w", backup.ErrExportRead)
 	}

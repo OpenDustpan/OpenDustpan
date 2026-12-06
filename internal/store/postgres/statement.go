@@ -13,13 +13,20 @@ import (
 // numbers 1 to the number of arguments of the call.
 var errPlaceholders = errors.New("postgres: the statement and its arguments do not match")
 
-// sqlRunner is the part of pgx.Tx, *pgxpool.Pool and *pgxpool.Conn that a
-// statement runs through.
-type sqlRunner interface {
-	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}
+// execRunner, queryRunner and rowRunner are the parts of pgx.Tx, *pgxpool.Pool,
+// *pgxpool.Conn and *pgx.Conn that a statement runs through. A caller that reads
+// only (pgQuerier) needs no Exec.
+type (
+	execRunner interface {
+		Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+	}
+	queryRunner interface {
+		Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	}
+	rowRunner interface {
+		QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	}
+)
 
 // statement is a hand-written SQL text. It is the only way that the adapter
 // runs such a text: each run reads the placeholders ($1, $2, ...) of the text
@@ -53,7 +60,7 @@ func (s statement) check(args []any) error {
 }
 
 // exec runs s with args through x, as Exec does.
-func (s statement) exec(ctx context.Context, x sqlRunner, args ...any) (pgconn.CommandTag, error) {
+func (s statement) exec(ctx context.Context, x execRunner, args ...any) (pgconn.CommandTag, error) {
 	if err := s.check(args); err != nil {
 		return pgconn.CommandTag{}, err
 	}
@@ -67,7 +74,7 @@ func (s statement) exec(ctx context.Context, x sqlRunner, args ...any) (pgconn.C
 }
 
 // query runs s with args through x, as Query does.
-func (s statement) query(ctx context.Context, x sqlRunner, args ...any) (pgx.Rows, error) {
+func (s statement) query(ctx context.Context, x queryRunner, args ...any) (pgx.Rows, error) {
 	if err := s.check(args); err != nil {
 		return nil, err
 	}
@@ -78,6 +85,119 @@ func (s statement) query(ctx context.Context, x sqlRunner, args ...any) (pgx.Row
 	}
 
 	return rows, nil
+}
+
+// queue adds s with args to b, after the check of the placeholders. It is the
+// only way to add a statement to a batch; send runs the batch.
+func (s statement) queue(b *pgx.Batch, args ...any) error {
+	if err := s.check(args); err != nil {
+		return err
+	}
+
+	b.Queue(s.text, args...)
+
+	return nil
+}
+
+// batchRunner is the part of pgx.Tx that sends a batch.
+type batchRunner interface {
+	SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults
+}
+
+// sendBatch sends b through x. The statements of b were added with queue, so
+// each was checked: the rule of the linter refuses a raw Queue.
+func sendBatch(ctx context.Context, x batchRunner, b *pgx.Batch) pgx.BatchResults {
+	return x.SendBatch(ctx, b)
+}
+
+// forwardExec, forwardQuery, forwardQueryRow and forwardBatch are for the
+// guarded wrappers of unavailable.go only. They forward the text and the
+// arguments of a caller that is already checked: a statement counted them, or
+// sqlc generated the query. Nothing else may call them. A new caller runs a
+// statement.
+func forwardExec(ctx context.Context, x execRunner, text string, args []any) (pgconn.CommandTag, error) {
+	tag, err := x.Exec(ctx, text, args...)
+	if err != nil {
+		return tag, fmt.Errorf("forward the statement: %w", err)
+	}
+
+	return tag, nil
+}
+
+func forwardQuery(ctx context.Context, x queryRunner, text string, args []any) (pgx.Rows, error) {
+	rows, err := x.Query(ctx, text, args...)
+	if err != nil {
+		return rows, fmt.Errorf("forward the query: %w", err)
+	}
+
+	return rows, nil
+}
+
+func forwardQueryRow(ctx context.Context, x rowRunner, text string, args []any) pgx.Row {
+	return x.QueryRow(ctx, text, args...)
+}
+
+// forwardBatchExec, forwardBatchQuery and forwardBatchRow read the next result
+// of a batch that was sent through sendBatch. They take no SQL text.
+func forwardBatchExec(r pgx.BatchResults) (pgconn.CommandTag, error) {
+	tag, err := r.Exec()
+	if err != nil {
+		return tag, fmt.Errorf("read a result of the batch: %w", err)
+	}
+
+	return tag, nil
+}
+
+func forwardBatchQuery(r pgx.BatchResults) (pgx.Rows, error) {
+	rows, err := r.Query()
+	if err != nil {
+		return rows, fmt.Errorf("read the rows of the batch: %w", err)
+	}
+
+	return rows, nil
+}
+
+func forwardBatchRow(r pgx.BatchResults) pgx.Row {
+	return r.QueryRow()
+}
+
+// simpleText names a fixed text that runs through the simple protocol of the
+// pgconn layer, which takes no placeholder. The list is closed: a caller cannot
+// pass free text, because the text is a value of this type, and the type has
+// no constructor.
+type simpleText int
+
+const (
+	// simpleWritable reads whether the server is in recovery and whether its
+	// transactions are read-only.
+	simpleWritable simpleText = iota + 1
+	simpleTextEnd
+)
+
+// text returns the SQL text of t, or the empty text for a value that is not on
+// the list.
+func (t simpleText) text() string {
+	if t == simpleWritable {
+		return writableQuery
+	}
+
+	return ""
+}
+
+// simpleExec runs the fixed text t on conn through the simple protocol. It
+// refuses a value that is not on the list.
+func simpleExec(ctx context.Context, conn *pgconn.PgConn, t simpleText) ([]*pgconn.Result, error) {
+	text := t.text()
+	if text == "" {
+		return nil, fmt.Errorf("%w: the text %d is not on the list of simple texts", errPlaceholders, int(t))
+	}
+
+	results, err := conn.Exec(ctx, text).ReadAll()
+	if err != nil {
+		return nil, fmt.Errorf("run the simple text: %w", err)
+	}
+
+	return results, nil
 }
 
 // statementRow is the row of queryRow. It holds the error of the check of the
@@ -103,7 +223,7 @@ func (r statementRow) Scan(dest ...any) error {
 }
 
 // queryRow runs s with args through x, as QueryRow does.
-func (s statement) queryRow(ctx context.Context, x sqlRunner, args ...any) statementRow {
+func (s statement) queryRow(ctx context.Context, x rowRunner, args ...any) statementRow {
 	if err := s.check(args); err != nil {
 		return statementRow{row: nil, err: err}
 	}

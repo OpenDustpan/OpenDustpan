@@ -273,11 +273,8 @@ func pgValues(table backup.PortableTable, values []any, notNull map[string]bool)
 
 // notNullColumns returns the NOT NULL columns of table in the staging schema.
 func (s *Store) notNullColumns(ctx context.Context, schema, table string) (map[string]bool, error) {
-	rows, err := s.reads.Query(ctx,
-		`SELECT column_name, is_nullable FROM information_schema.columns`+
-			` WHERE table_schema = $1 AND table_name = $2`,
-		schema, table,
-	)
+	rows, err := statementOf(`SELECT column_name, is_nullable FROM information_schema.columns`+
+		` WHERE table_schema = $1 AND table_name = $2`).query(ctx, s.reads, schema, table)
 	if err != nil {
 		return nil, fmt.Errorf("read columns of table %q: %w", table, backup.ErrSchemaRead)
 	}

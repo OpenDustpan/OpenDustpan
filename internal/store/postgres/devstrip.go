@@ -35,9 +35,9 @@ type pgTxQuerier struct {
 	tx pgx.Tx
 }
 
-// Exec implements devstrip.Querier.
-func (q pgTxQuerier) Exec(ctx context.Context, query string, args ...any) (int64, error) {
-	tag, err := statementOf(devstrip.Rebind(query)).exec(ctx, q.tx, args...)
+// Run implements devstrip.Querier.
+func (q pgTxQuerier) Run(ctx context.Context, s devstrip.Statement, args ...any) (int64, error) {
+	tag, err := statementOf(devstrip.Rebind(s.Text())).exec(ctx, q.tx, args...)
 	if err != nil {
 		return 0, fmt.Errorf("run a statement on the staging schema: %w", err)
 	}
@@ -45,11 +45,11 @@ func (q pgTxQuerier) Exec(ctx context.Context, query string, args ...any) (int64
 	return tag.RowsAffected(), nil
 }
 
-// Query implements devstrip.Querier.
+// Read implements devstrip.Querier.
 //
 //nolint:ireturn // The Querier port returns the Rows interface.
-func (q pgTxQuerier) Query(ctx context.Context, query string, args ...any) (devstrip.Rows, error) {
-	rows, err := statementOf(devstrip.Rebind(query)).query(ctx, q.tx, args...)
+func (q pgTxQuerier) Read(ctx context.Context, s devstrip.Statement, args ...any) (devstrip.Rows, error) {
+	rows, err := statementOf(devstrip.Rebind(s.Text())).query(ctx, q.tx, args...)
 	if err != nil {
 		return nil, fmt.Errorf("run a query on the staging schema: %w", err)
 	}

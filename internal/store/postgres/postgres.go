@@ -1346,12 +1346,17 @@ func readWritable(
 ) (*int64, error) {
 	var batch pgx.Batch
 
-	batch.Queue(writeLockSQL, writeLockClass)
+	if err := statementOf(writeLockSQL).queue(&batch, writeLockClass); err != nil {
+		return nil, err
+	}
 
+	readArgs := []any{}
 	if fenceName != nil {
-		batch.Queue(readSQL, *fenceName)
-	} else {
-		batch.Queue(readSQL)
+		readArgs = append(readArgs, *fenceName)
+	}
+
+	if err := statementOf(readSQL).queue(&batch, readArgs...); err != nil {
+		return nil, err
 	}
 
 	var (
@@ -1360,7 +1365,7 @@ func readWritable(
 		minimums []string
 	)
 
-	results := tx.SendBatch(ctx, &batch)
+	results := sendBatch(ctx, tx, &batch)
 
 	_, lockErr := results.Exec()
 

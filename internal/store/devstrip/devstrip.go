@@ -25,10 +25,10 @@ import (
 // placeholder of every statement is "?". An adapter whose driver uses another
 // placeholder calls Rebind.
 type Querier interface {
-	// Exec runs a statement and returns the count of rows that it changed.
-	Exec(ctx context.Context, query string, args ...any) (int64, error)
-	// Query runs a query and returns its rows. The caller closes them.
-	Query(ctx context.Context, query string, args ...any) (Rows, error)
+	// Run runs a statement and returns the count of rows that it changed.
+	Run(ctx context.Context, s Statement, args ...any) (int64, error)
+	// Read runs a query and returns its rows. The caller closes them.
+	Read(ctx context.Context, s Statement, args ...any) (Rows, error)
 }
 
 // Rows is the cursor of a query.
@@ -275,7 +275,7 @@ func Count(ctx context.Context, q Querier, d Dialect) (int64, error) {
 
 // countRows runs a query that returns one count.
 func countRows(ctx context.Context, q Querier, query string, args ...any) (int64, error) {
-	rows, err := q.Query(ctx, query, args...)
+	rows, err := statementOf(query).query(ctx, q, args...)
 	if err != nil {
 		return 0, fmt.Errorf("count staged rows: %w", backup.ErrExportRead)
 	}

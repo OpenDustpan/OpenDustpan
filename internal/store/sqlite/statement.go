@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"strconv"
@@ -12,13 +13,20 @@ import (
 // not the number of arguments of the call.
 var errPlaceholders = errors.New("sqlite: the statement and its arguments do not match")
 
-// sqlRunner is the part of *sql.DB, *sql.Tx and *sql.Conn that a statement runs
-// through.
-type sqlRunner interface {
-	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
-	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
-	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
-}
+// execRunner, queryRunner and rowRunner are the parts of *sql.DB, *sql.Tx and
+// *sql.Conn that a statement runs through. A caller that reads one row (the
+// interface rowRunner) needs no ExecContext.
+type (
+	execRunner interface {
+		ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	}
+	queryRunner interface {
+		QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	}
+	rowRunner interface {
+		QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	}
+)
 
 // statement is a hand-written SQL text. It is the only way that the adapter
 // runs such a text: each run counts the placeholders of the text and refuses a
@@ -48,7 +56,7 @@ func (s statement) check(args []any) error {
 }
 
 // exec runs s with args through x, as ExecContext does.
-func (s statement) exec(ctx context.Context, x sqlRunner, args ...any) (sql.Result, error) {
+func (s statement) exec(ctx context.Context, x execRunner, args ...any) (sql.Result, error) {
 	if err := s.check(args); err != nil {
 		return nil, err
 	}
@@ -62,7 +70,7 @@ func (s statement) exec(ctx context.Context, x sqlRunner, args ...any) (sql.Resu
 }
 
 // query runs s with args through x, as QueryContext does.
-func (s statement) query(ctx context.Context, x sqlRunner, args ...any) (*sql.Rows, error) {
+func (s statement) query(ctx context.Context, x queryRunner, args ...any) (*sql.Rows, error) {
 	if err := s.check(args); err != nil {
 		return nil, err
 	}
@@ -70,6 +78,51 @@ func (s statement) query(ctx context.Context, x sqlRunner, args ...any) (*sql.Ro
 	rows, err := x.QueryContext(ctx, s.text, args...)
 	if err != nil {
 		return nil, fmt.Errorf("run the query: %w", err)
+	}
+
+	return rows, nil
+}
+
+// forwardConnExec, forwardConnQuery, forwardStmtExec and forwardStmtQuery are
+// for the guarded wrappers of unavailable.go only. They forward the text and the
+// arguments of a caller that is already checked: a statement counted them, or
+// sqlc generated the query. Nothing else may call them. A new caller runs a
+// statement.
+func forwardConnExec(
+	ctx context.Context, x driver.ExecerContext, query string, args []driver.NamedValue,
+) (driver.Result, error) {
+	res, err := x.ExecContext(ctx, query, args)
+	if err != nil {
+		return nil, fmt.Errorf("forward the statement: %w", err)
+	}
+
+	return res, nil
+}
+
+func forwardConnQuery(
+	ctx context.Context, x driver.QueryerContext, query string, args []driver.NamedValue,
+) (driver.Rows, error) {
+	rows, err := x.QueryContext(ctx, query, args)
+	if err != nil {
+		return nil, fmt.Errorf("forward the query: %w", err)
+	}
+
+	return rows, nil
+}
+
+func forwardStmtExec(ctx context.Context, x driver.StmtExecContext, args []driver.NamedValue) (driver.Result, error) {
+	res, err := x.ExecContext(ctx, args)
+	if err != nil {
+		return nil, fmt.Errorf("forward the prepared statement: %w", err)
+	}
+
+	return res, nil
+}
+
+func forwardStmtQuery(ctx context.Context, x driver.StmtQueryContext, args []driver.NamedValue) (driver.Rows, error) {
+	rows, err := x.QueryContext(ctx, args)
+	if err != nil {
+		return nil, fmt.Errorf("forward the prepared query: %w", err)
 	}
 
 	return rows, nil
@@ -98,7 +151,7 @@ func (r statementRow) Scan(dest ...any) error {
 }
 
 // queryRow runs s with args through x, as QueryRowContext does.
-func (s statement) queryRow(ctx context.Context, x sqlRunner, args ...any) statementRow {
+func (s statement) queryRow(ctx context.Context, x rowRunner, args ...any) statementRow {
 	if err := s.check(args); err != nil {
 		return statementRow{row: nil, err: err}
 	}

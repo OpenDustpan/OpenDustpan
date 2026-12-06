@@ -961,7 +961,9 @@ func (s *Store) checkSwapStart(
 func (s *Store) schemaExists(ctx context.Context, name string) (bool, error) {
 	var n int
 
-	if err := s.reads.QueryRow(ctx, "SELECT count(*) FROM pg_namespace WHERE nspname = $1", name).Scan(&n); err != nil {
+	stmt := statementOf("SELECT count(*) FROM pg_namespace WHERE nspname = $1")
+
+	if err := stmt.queryRow(ctx, s.reads, name).Scan(&n); err != nil {
 		return false, fmt.Errorf("read schema %q: %w", name, err)
 	}
 
@@ -1099,8 +1101,9 @@ func cleanPlan(
 // schemasWithPrefix returns the names of the schemas of this database that
 // start with prefix, in order.
 func (s *Store) schemasWithPrefix(ctx context.Context, prefix string) ([]string, error) {
-	rows, err := s.reads.Query(ctx,
-		"SELECT nspname FROM pg_namespace WHERE starts_with(nspname, $1) ORDER BY nspname", prefix)
+	rows, err := statementOf(
+		"SELECT nspname FROM pg_namespace WHERE starts_with(nspname, $1) ORDER BY nspname",
+	).query(ctx, s.reads, prefix)
 	if err != nil {
 		return nil, fmt.Errorf("list schemas: %w", err)
 	}

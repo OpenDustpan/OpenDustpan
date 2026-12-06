@@ -388,19 +388,24 @@ func (t guardedTx) Prepare(ctx context.Context, name, sql string) (*pgconn.State
 func (t guardedTx) SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults {
 	bounded, cancel := t.rt.bound(ctx)
 
-	return guardedBatch{BatchResults: t.Tx.SendBatch(bounded, b), cause: causeOf(bounded), cancel: cancel, rt: t.rt}
+	return guardedBatch{
+		BatchResults: sendBatch(bounded, t.Tx, b),
+		cause:        causeOf(bounded),
+		cancel:       cancel,
+		rt:           t.rt,
+	}
 }
 
 func (t guardedTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	return t.inner().Exec(ctx, sql, args...)
+	return forwardExec(ctx, t.inner(), sql, args)
 }
 
 func (t guardedTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	return t.inner().Query(ctx, sql, args...)
+	return forwardQuery(ctx, t.inner(), sql, args)
 }
 
 func (t guardedTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	return t.inner().QueryRow(ctx, sql, args...)
+	return forwardQueryRow(ctx, t.inner(), sql, args)
 }
 
 // inner returns the statement wrapper of the transaction.
@@ -417,13 +422,13 @@ type guardedBatch struct {
 }
 
 func (b guardedBatch) Exec() (pgconn.CommandTag, error) {
-	tag, err := b.BatchResults.Exec()
+	tag, err := forwardBatchExec(b.BatchResults)
 
 	return tag, b.rt.report(b.cause, err)
 }
 
 func (b guardedBatch) Query() (pgx.Rows, error) {
-	rows, err := b.BatchResults.Query()
+	rows, err := forwardBatchQuery(b.BatchResults)
 	if err != nil {
 		return rows, b.rt.report(b.cause, err)
 	}
@@ -433,7 +438,12 @@ func (b guardedBatch) Query() (pgx.Rows, error) {
 }
 
 func (b guardedBatch) QueryRow() pgx.Row {
-	return guardedRow{Row: b.BatchResults.QueryRow(), cause: b.cause, cancel: func() {}, rt: b.rt}
+	return guardedRow{
+		Row:    forwardBatchRow(b.BatchResults),
+		cause:  b.cause,
+		cancel: func() {},
+		rt:     b.rt,
+	}
 }
 
 func (b guardedBatch) Close() error {

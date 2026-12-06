@@ -130,7 +130,7 @@ func (m *longMarks) afterRelease(conn *pgx.Conn) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), resetTimeout)
 	defer cancel()
 
-	if _, err := conn.Exec(ctx, "RESET ALL"); err != nil {
+	if _, err := statementOf("RESET ALL").exec(ctx, conn); err != nil {
 		// pgx closes a broken connection in the background: it sends a cancel
 		// request on a new connection, which the connect timeout bounds, and
 		// then reads the old socket until the server closes it, for up to 15
