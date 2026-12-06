@@ -360,6 +360,7 @@ func endRecord(a *job.Assignment, name string, exit int) job.StepRecord {
 		Log:         nil,
 		Earlier:     nil,
 		CleanupMode: "",
+		RunAs:       nil,
 	}
 }
 

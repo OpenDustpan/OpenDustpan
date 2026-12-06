@@ -867,6 +867,7 @@ func (h *Handler) stepEnd(w http.ResponseWriter, r *http.Request, c *call) {
 		Log:         nil,
 		Earlier:     nil,
 		CleanupMode: "",
+		RunAs:       nil,
 	}
 	// The recorder compares the log with the count and the hash before it
 	// writes, so a launcher that sends a wrong end changes nothing.
