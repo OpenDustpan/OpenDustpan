@@ -550,7 +550,7 @@ const (
 
 // leaderGoneLog is the text of the log line that the launcher writes when the
 // stored leader of a step has ended.
-const leaderGoneLog = "the leader of the step has ended; the launcher sent no signal and runs no sweep, so end them on the host"
+const leaderGoneLog = "the leader of the step has ended; the launcher sent no signal and runs no sweep, so end the processes of its session on the host"
 
 // leaderGoneReason is the reason that the launcher records when the stored
 // leader of a step has ended. The launcher sends no signal then: the number
