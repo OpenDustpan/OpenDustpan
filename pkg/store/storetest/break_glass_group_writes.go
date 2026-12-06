@@ -320,7 +320,7 @@ func testRemovalKeepsCountBelowFloor(t *testing.T, s BreakGlassWriteStore) {
 func testNamespaceGroupChangesNoNamespaceCount(t *testing.T, s BreakGlassWriteStore) {
 	t.Helper()
 
-	seedPlainAdministrator(t, s, "prn-ops")
+	seedPlainAdministrator(t, s, "prn-ops-2")
 	seedGroupWithGrant(t, s, "team-a", access.RoleAdmin)
 	seedGroupMemberBreakGlass(t, s, "prn-bg-1")
 	addMemberPasskey(t, s, "prn-bg-1")
@@ -341,27 +341,27 @@ func testNamespaceGroupChangesNoNamespaceCount(t *testing.T, s BreakGlassWriteSt
 }
 
 // testNamespaceRevokeIgnoresOtherNamespace proves that the guard of a revoke
-// does not count another namespace: team-a holds three working accounts and
-// team-b holds one. The revoke in team-a leaves two and passes. A guard that
+// does not count another namespace: team-b holds three working accounts and
+// team-a holds one. The revoke in team-b leaves two and passes. A guard that
 // counted the sum of both namespaces, or the wrong one, would refuse it.
 func testNamespaceRevokeIgnoresOtherNamespace(t *testing.T, s BreakGlassWriteStore) {
 	t.Helper()
 
 	seedNamespaceBreakGlass(t, s, "team-a", "prn-a-1")
-	seedNamespaceBreakGlass(t, s, "team-a", "prn-a-2")
-	seedNamespaceBreakGlass(t, s, "team-a", "prn-a-3")
 	seedNamespaceBreakGlass(t, s, "team-b", "prn-b-1")
+	seedNamespaceBreakGlass(t, s, "team-b", "prn-b-2")
+	seedNamespaceBreakGlass(t, s, "team-b", "prn-b-3")
 
-	if err := revokeNamespaceGrant(t, s, "team-a", "prn-a-1"); err != nil {
-		t.Fatalf("revoke in team-a that leaves two = %v, want nil", err)
+	if err := revokeNamespaceGrant(t, s, "team-b", "prn-b-1"); err != nil {
+		t.Fatalf("revoke in team-b that leaves two = %v, want nil", err)
 	}
 
-	if got := namespaceCount(t, s, "team-a"); got != 2 {
-		t.Fatalf("working accounts of team-a = %d, want 2", got)
+	if got := namespaceCount(t, s, "team-b"); got != 2 {
+		t.Fatalf("working accounts of team-b = %d, want 2", got)
 	}
 
-	if got := namespaceCount(t, s, "team-b"); got != 1 {
-		t.Fatalf("working accounts of team-b = %d, want 1", got)
+	if got := namespaceCount(t, s, "team-a"); got != 1 {
+		t.Fatalf("working accounts of team-a = %d, want 1", got)
 	}
 }
 
