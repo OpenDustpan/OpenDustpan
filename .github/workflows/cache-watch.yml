@@ -10,16 +10,27 @@
 #   open pull request.
 # The summary of the run lists each removed entry and the reason.
 #
+# GitHub starts the schedule much less often than every 30 minutes (about
+# every 6 hours, seen in December 2026). So each completed ci run on main
+# starts the sweep too.
+#
 # The usage job then compares the use with the limit. Near the cache limit,
 # GitHub removes the least recently used entries, also entries that a job
 # needs. From 80% of the limit, the job writes a warning with the 3 key
 # prefixes that use the most space. From 90%, the job fails, so that GitHub
 # sends a notification. The summary of each run lists the use of each prefix.
+# The repository variable CACHE_LIMIT_GB holds the limit: the token of a
+# workflow cannot read the storage-limit endpoint. Change the variable when
+# the limit of the repository changes.
 name: cache-watch
 
 on:
   schedule:
     - cron: "7,37 * * * *"
+  workflow_run:
+    workflows: [ ci ]
+    types: [ completed ]
+    branches: [ main ]
   workflow_dispatch:
 
 permissions: {}
@@ -93,11 +104,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          CACHE_LIMIT_GB: ${{ vars.CACHE_LIMIT_GB }}
         run: |
           set -euo pipefail
-          limit_gb=$(gh api "repos/$GH_REPO/actions/cache/storage-limit" --jq .max_cache_size_gb)
+          limit_gb="$CACHE_LIMIT_GB"
+          [[ "$limit_gb" =~ ^[1-9][0-9]{0,5}$ ]] || { echo "::error::the repository variable CACHE_LIMIT_GB is not a number of GiB. Set it: gh variable set CACHE_LIMIT_GB --body 100"; exit 1; }
           used=$(gh api "repos/$GH_REPO/actions/cache/usage" --jq .active_caches_size_in_bytes)
-          [[ "$limit_gb" =~ ^[0-9]+$ && "$used" =~ ^[0-9]+$ ]] || { echo "::error::the cache API gave no number"; exit 1; }
+          [[ "$used" =~ ^[0-9]+$ ]] || { echo "::error::the cache API gave no number"; exit 1; }
           limit=$(( limit_gb * 1024 * 1024 * 1024 ))
           pct=$(( used * 100 / limit ))
           # A key without its commit and run: gobuild-Linux-go-main, for example.
@@ -107,6 +120,7 @@ jobs:
             | sort_by(-.s) | .[] | "\(.s / 1048576 | floor) MiB  \(.n) entries  \(.p)"')
           {
             echo "### Actions cache: $(( used / 1048576 )) MiB of $limit_gb GiB ($pct%)"
+            echo "The limit comes from the repository variable CACHE_LIMIT_GB."
             echo '```'
             echo "$prefixes"
             echo '```'
