@@ -59,3 +59,59 @@ func TestACallRefusesASlotOfAnotherKind(t *testing.T) {
 		}
 	}
 }
+
+// TestReleaseOfASweptClientKeyDoesNotCountInTheAggregateOfAPrincipal sweeps the
+// key of a client while a principal with the same text holds an aggregate key,
+// and then gives back the write of the client. The count of the client is lost,
+// as for any swept key. It must not land in the aggregate of the principal.
+func TestReleaseOfASweptClientKeyDoesNotCountInTheAggregateOfAPrincipal(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 10, 20, 12, 0, 0, 0, time.UTC)
+	l := New(Config{
+		Window: time.Minute, MaxKeys: 16, MaxFlush: 0, MaxKeysPerPrincipal: 1,
+		Now: func() time.Time { return now },
+	})
+
+	const text = "198.51.100.7"
+
+	key := func(action string) Key {
+		return Key{Principal: text, Action: action, Kind: "k", Scope: "s", room: slotNormal}
+	}
+
+	client := l.AllowClient(key("client"), "net", 0)
+	if !client.Write {
+		t.Fatalf("client decision %+v, want a write", client)
+	}
+
+	now = now.Add(2 * time.Minute)
+
+	// The sweep of this call drops the client key. The next two calls make the
+	// key of the principal and then its aggregate key.
+	l.Allow(key("one"))
+	l.Allow(key("two"))
+
+	if l.keys[aggregateKey(text)] == nil {
+		t.Fatal("the principal has no aggregate key, so the test cannot prove the guard")
+	}
+
+	l.Release(key("client"), client)
+
+	if got := l.keys[aggregateKey(text)].suppressed; got != 0 {
+		t.Fatalf("aggregate of the principal counted %d after the release of a swept client key, want 0", got)
+	}
+}
+
+// TestSlotOfRefusesASlotOfAnotherKind puts a slot of the wrong kind under a key
+// and asks for the slot of a denial of that key. The answer is no slot.
+func TestSlotOfRefusesASlotOfAnotherKind(t *testing.T) {
+	t.Parallel()
+
+	l := fixedLimiter()
+	client := Key{Principal: "198.51.100.7", Action: "a", Kind: "k", Scope: "s", room: slotSingle}
+	l.keys[client] = &slot{start: time.Time{}, suppressed: 0, window: 0, kind: slotNormal, first: ""}
+
+	if s := l.slotOf(client, Decision{}); s != nil {
+		t.Fatalf("slotOf returned a slot of kind %v for a key of the room %v, want nil", s.kind, client.room)
+	}
+}

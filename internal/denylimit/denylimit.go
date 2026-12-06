@@ -486,7 +486,23 @@ func (l *Limiter) slotOf(key Key, d Decision) *slot {
 	}
 
 	if s, ok := l.keys[key]; ok {
+		// Defense in depth: the key already holds its room, and a slot of
+		// another kind is never the slot of this denial. This check stays so
+		// that a later change of the key cannot make a client count land in
+		// a slot of the normal room.
+		if s.kind != key.room {
+			return nil
+		}
+
 		return s
+	}
+
+	// Only a key of the normal room has the aggregate of its principal. A
+	// swept key of a client room has no such slot: its count is lost, as for
+	// any swept key, and never lands in the aggregate of a principal with the
+	// same text.
+	if key.room != slotNormal {
+		return nil
 	}
 
 	return l.keys[aggregateKey(key.Principal)]
