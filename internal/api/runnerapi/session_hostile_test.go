@@ -46,6 +46,7 @@ func TestSessionHostileRunnerKeyOnLogAndStep(t *testing.T) {
 				{"step begin", l.post(stepPath(protocol.PathSessionStepBegin, "init"), nil)},
 				{"step end", l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 					ExitCode: 0, StartedAt: now, FinishedAt: now, LogChunks: 0, LogSHA256: "",
+					RunAs: nil,
 				})},
 				{"log chunk", l.upload(logPath(0), []byte("x"))},
 				{"plan part", l.upload(planUploadPath("plan-display"), []byte("x"))},
@@ -437,6 +438,7 @@ func putLogBody(signed []byte, body io.Reader) logSender {
 		sess := runner.Session{
 			ID: "", Kind: runner.SessionKindLauncher, Operation: s.work.Operation, Token: s.work.Token,
 			Runner: s.runner.id, Key: runner.Key{Public: nil, CreatedAt: time.Time{}}, CreatedAt: time.Time{},
+			StepUser: nil,
 		}
 
 		return runnerapi.PutLog(t.Context(), s.handler, sess, runnerapi.LogPut{
@@ -692,6 +694,7 @@ func TestSessionLogBodyReadLimit(t *testing.T) {
 			sess := runner.Session{
 				ID: "", Kind: runner.SessionKindLauncher, Operation: s.work.Operation, Token: s.work.Token,
 				Runner: s.runner.id, Key: runner.Key{Public: nil, CreatedAt: time.Time{}}, CreatedAt: time.Time{},
+				StepUser: nil,
 			}
 			body := &countingReader{left: bodySize, read: 0}
 			signed := sha256.Sum256([]byte("not the hash of the body"))
@@ -828,6 +831,7 @@ func requireSweepStepRefused(t *testing.T, s *sessionEnv, l *launcher) {
 		{"log chunk", l.upload(logPath(0), []byte("x"))},
 		{"step end", l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 			ExitCode: 0, StartedAt: now, FinishedAt: now, LogChunks: 0, LogSHA256: "",
+			RunAs: nil,
 		})},
 	}
 

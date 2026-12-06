@@ -536,6 +536,7 @@ func TestJobPhaseRefusesWithoutAJobReader(t *testing.T) {
 				Runner:    s.runner.id,
 				Key:       runner.Key{Public: nil, CreatedAt: time.Time{}},
 				CreatedAt: time.Time{},
+				StepUser:  nil,
 			}
 
 			if err := runnerapi.JobPhaseOf(t.Context(), s.handler, sess); err != nil {

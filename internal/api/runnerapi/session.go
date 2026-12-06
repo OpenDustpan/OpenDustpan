@@ -19,6 +19,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/clientip"
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -62,7 +63,7 @@ func (h *Handler) checkHandoff(r *http.Request, c *call) error {
 
 	c.body = body
 
-	req := protocol.SessionRequest{HandoffToken: "", PublicKey: nil, Proof: nil, Release: ""}
+	req := protocol.SessionRequest{HandoffToken: "", PublicKey: nil, Proof: nil, Release: "", StepUser: nil}
 	if err = decodeBody(c.body, &req); err != nil {
 		return h.refuseSession(r, handoffRefusedBodyDecode, err)
 	}
@@ -581,10 +582,29 @@ func (h *Handler) openSession(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 
+	// The strict tokenizer reads the step user after the proof and the nonce,
+	// and before the token is used. A refusal has one fixed reason.
+	stepUser, hasStep, err := h.checkStepUser(r, c)
+	if err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	var step *runner.StepUser
+	if hasStep {
+		step = &stepUser
+	}
+
 	now := h.now()
 	key := runner.Key{Public: c.handoff.PublicKey, CreatedAt: now}
 	sum := sha256Hex(c.handoff.HandoffToken)
-	sess, err := h.handoffs.OpenSession(ctx, sum, runner.SessionKindLauncher, key, now)
+	sess, err := h.handoffs.OpenSession(
+		ctx,
+		sum,
+		runner.SessionOpen{Kind: runner.SessionKindLauncher, Key: key, StepUser: step},
+		now,
+	)
 	if err != nil {
 		// The request names no runner before the session opens, so the entry
 		// holds no claimed runner ID and the installation scope.
@@ -601,10 +621,94 @@ func (h *Handler) openSession(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 
+	if err = h.recordStepUser(r, &sess); err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
 	h.logger.InfoContext(ctx, "launcher opened a job session", slog.String("session", sess.ID),
 		slog.String("operation", sess.Operation), slog.String("runner", sess.Runner))
 	h.writeJSON(ctx, w, http.StatusOK, resp)
 }
+
+// checkStepUser reads the raw stepUser of the exchange. It returns nil for no
+// step user. A value that the tokenizer refuses gives 400 with error code
+// invalid, and one runner.session.refused entry with the fixed reason of the
+// tokenizer. The entry never holds the raw text.
+//
+// Defense in depth: the launcher checks its own step user at its start, and the
+// store refuses a row that is not a step user; this check stays so that a
+// launcher of another release cannot open a session for user 0 or for a value
+// that only some readers of JSON accept.
+func (h *Handler) checkStepUser(r *http.Request, c *call) (runner.StepUser, bool, error) {
+	if len(c.handoff.StepUser) == 0 {
+		return runner.StepUser{UID: 0, GID: 0}, false, nil
+	}
+
+	u, why := runner.ParseStepUser(c.handoff.StepUser)
+	if why != runner.StepUserOK {
+		err := fmt.Errorf("%w: the step user is not valid: %s", runner.ErrInvalid, why)
+
+		return runner.StepUser{UID: 0, GID: 0}, false, h.refuseSession(r, string(why), err)
+	}
+
+	return u, true, nil
+}
+
+// actionPhaseStepUser is the action of the audit entry of a phase that runs
+// its steps as a step user.
+const actionPhaseStepUser identity.Action = "runner.phase.step-user"
+
+// recordStepUser appends the entry runner.phase.step-user for a session with a
+// step user: the session, the user and the group. It appends nothing for a
+// session with none. A failed append fails the exchange: no phase runs its
+// steps as a user with no record of it.
+func (h *Handler) recordStepUser(r *http.Request, sess *runner.Session) error {
+	if sess.StepUser == nil {
+		return nil
+	}
+
+	ctx := r.Context()
+
+	rn, err := h.members.Runner(ctx, sess.Runner)
+	if err != nil {
+		return fmt.Errorf("select runner: %w", err)
+	}
+
+	fence, err := h.fenceOf(r, rn.Namespace)
+	if err != nil {
+		return err
+	}
+
+	rule := runner.AuditRule{Action: actionPhaseStepUser, Kind: audit.KindChange}
+	e := h.entry(r, rn.Namespace, sess.ID, rule, h.now())
+	e.Changes = []audit.Change{
+		{
+			Key:         "uid",
+			Old:         nil,
+			New:         strconv.FormatUint(uint64(sess.StepUser.UID), decimalBase),
+			Layer:       "",
+			TakesEffect: "",
+		},
+		{
+			Key:         "gid",
+			Old:         nil,
+			New:         strconv.FormatUint(uint64(sess.StepUser.GID), decimalBase),
+			Layer:       "",
+			TakesEffect: "",
+		},
+	}
+
+	if _, err = h.audit.Append(ctx, fence, e); err != nil {
+		return fmt.Errorf("append entry: %w", err)
+	}
+
+	return nil
+}
+
+// decimalBase is the base of the numbers in an audit change.
+const decimalBase = 10
 
 // sessionResponse returns the answer to the exchange: the session, its lease
 // and the assignment of the phase.
@@ -813,6 +917,7 @@ func (h *Handler) stepEnd(w http.ResponseWriter, r *http.Request, c *call) {
 
 	req := protocol.StepEnd{
 		ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
+		RunAs: nil,
 	}
 	// The proof of the session verified before this handler runs, so each
 	// refusal below gets an audit entry. A body or a field that is not valid is

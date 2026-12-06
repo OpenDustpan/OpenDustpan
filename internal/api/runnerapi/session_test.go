@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -59,6 +60,7 @@ func sessionRoutes() []sessionRoute {
 
 				return l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 					ExitCode: 0, StartedAt: now, FinishedAt: now, LogChunks: 0, LogSHA256: "",
+					RunAs: nil,
 				})
 			},
 		},
@@ -631,6 +633,7 @@ func TestStepWriteWithALostClaim(t *testing.T) {
 				l.post(stepPath(protocol.PathSessionStepBegin, "plan"), nil),
 				l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 					ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
+					RunAs: nil,
 				}),
 				l.upload(logPath(0), []byte("late output")),
 				l.post(protocol.PathSessionFinish, protocol.Finish{Succeeded: true, Message: ""}),
@@ -686,6 +689,7 @@ func TestStepEndRefusalsAreAudited(t *testing.T) {
 	end := func(l *launcher, code int) lcall {
 		return l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 			ExitCode: code, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
+			RunAs: nil,
 		})
 	}
 
@@ -854,6 +858,7 @@ func runInvalidEndRefusals(t *testing.T, b backend, end func(l *launcher, code i
 			call: func(l *launcher) lcall {
 				return l.post(stepPath(protocol.PathSessionStepEnd, "Not_Valid"), protocol.StepEnd{
 					ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
+					RunAs: nil,
 				})
 			},
 			step: "(invalid)",
@@ -989,6 +994,7 @@ func TestRecorderErrorsAnswerTheirCodes(t *testing.T) {
 		{"end", "end", func(l *launcher) lcall {
 			return l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 				ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
+				RunAs: nil,
 			})
 		}},
 		{"log", "log", func(l *launcher) lcall { return l.upload(logPath(0), []byte("x")) }},
@@ -1063,6 +1069,7 @@ func checkStepEnd(t *testing.T, l *launcher, chunks [][]byte) {
 	end := protocol.StepEnd{
 		ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: len(chunks),
 		LogSHA256: hex.EncodeToString(whole[:]),
+		RunAs:     nil,
 	}
 
 	badHash := end
@@ -1241,6 +1248,7 @@ func requestChecks() []requestCheck {
 		{"step name of an end with a NUL", func(l *launcher) lcall {
 			return l.post(stepPath(protocol.PathSessionStepEnd, "init%00"), protocol.StepEnd{
 				ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
+				RunAs: nil,
 			})
 		}, protocol.ErrorInvalid},
 		{"step name of a chunk with a CR", func(l *launcher) lcall {
@@ -1254,16 +1262,19 @@ func requestChecks() []requestCheck {
 		{"exit code above 255", func(l *launcher) lcall {
 			return l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 				ExitCode: 256, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
+				RunAs: nil,
 			})
 		}, protocol.ErrorInvalid},
 		{"negative number of chunks", func(l *launcher) lcall {
 			return l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 				ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: -1, LogSHA256: "",
+				RunAs: nil,
 			})
 		}, protocol.ErrorInvalid},
 		{"log hash that is not a hash", func(l *launcher) lcall {
 			return l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 				ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 1, LogSHA256: "nope",
+				RunAs: nil,
 			})
 		}, protocol.ErrorInvalid},
 		{"step end with an unknown field", func(l *launcher) lcall {
@@ -1306,6 +1317,7 @@ func requestChecks() []requestCheck {
 		{"step end with a JSON body above the body cap", func(l *launcher) lcall {
 			return overBodyCap(l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 				ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
+				RunAs: nil,
 			}))
 		}, protocol.ErrorInvalid},
 	}
@@ -1611,6 +1623,7 @@ func TestStepEndSubjectBoundStandsAlone(t *testing.T) {
 func lostEnd(l *launcher) lcall {
 	return l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 		ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
+		RunAs: nil,
 	})
 }
 
@@ -2662,6 +2675,163 @@ func TestStepEndUnverifiedFloodWritesCountEntry(t *testing.T) {
 			entries := log.endRefusals()
 			if len(entries) != 1 || entries[0].Reason != "release" {
 				t.Fatalf("end refusal entries = %+v, want only the entry of the first reason", entries)
+			}
+		})
+	}
+}
+
+// stepUserRefusalRows is one row for each class of the table of reasons of the
+// step user in the session exchange that the JSON decoder lets pass. A leading
+// zero is not JSON, so the decoder refuses the whole body first, with the reason
+// body-decode, and the tokenizer never sees it: the table test of the tokenizer
+// in pkg/runner holds that row.
+func stepUserRefusalRows() []struct{ name, raw, reason string } {
+	return []struct{ name, raw, reason string }{
+		{"null", `null`, "step-user-null"},
+		{"an empty object", `{}`, "step-user-empty"},
+		{"an array", `[3000, 3000]`, "step-user-type"},
+		{"a string", `"3000"`, "step-user-type"},
+		{"a key groups", `{"uid": 1, "gid": 1, "groups": [0]}`, "step-user-key-unknown"},
+		{"a key twice", `{"uid": 1, "uid": 2, "gid": 1}`, "step-user-key-duplicate"},
+		{"a key missing", `{"uid": 3000}`, "step-user-key-missing"},
+		{"a nested object", `{"uid": {"n": 1}, "gid": 1}`, "step-user-nested"},
+		{"a minus sign", `{"uid": -1, "gid": 1}`, "step-user-sign"},
+		{"a fraction", `{"uid": 3000.0, "gid": 1}`, "step-user-fraction"},
+		{"an exponent", `{"uid": 3e3, "gid": 1}`, "step-user-exponent"},
+		{"a string value", `{"uid": "3000", "gid": 1}`, "step-user-not-number"},
+		{"4294967295", `{"uid": 4294967295, "gid": 1}`, "step-user-range"},
+		{"user 0", `{"uid": 0, "gid": 3000}`, "step-user-invalid"},
+		{"group 0", `{"uid": 3000, "gid": 0}`, "step-user-invalid"},
+	}
+}
+
+// TestSessionRefusesABadStepUser proves that each class of a bad stepUser gives
+// 400 with the code invalid, no session, and one runner.session.refused entry
+// with the fixed reason and no part of the raw text.
+//
+// Removal test: remove the tokenizer, and the row with the key groups gives a
+// session.
+func TestSessionRefusesABadStepUser(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range wiringBackends() {
+		for _, tc := range stepUserRefusalRows() {
+			t.Run(b.name+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				s, log := newAuditedSessionEnv(t, b, everyRefusalLimiter())
+				x := s.newExchange(s.runner.handoff(s.work.Operation))
+				x.stepUser = json.RawMessage(tc.raw)
+
+				requireStepUserRefusal(t, s, log, &x, tc.reason)
+			})
+		}
+	}
+}
+
+// requireStepUserRefusal sends the exchange x and checks the refusal of the
+// step user: 400 with the code invalid, one entry with the reason, no step user
+// entry, and no part of the raw text in an entry.
+func requireStepUserRefusal(t *testing.T, s *sessionEnv, log *testAudit, x *exchange, reason string) {
+	t.Helper()
+
+	status, body := s.sendExchange(*x)
+	if status != http.StatusBadRequest || errorCode(t, body) != protocol.ErrorInvalid {
+		t.Fatalf("exchange = %d %s, want 400 %s", status, body, protocol.ErrorInvalid)
+	}
+
+	requireHandoffRefusal(t, log, reason, protocol.PathSession, x)
+
+	if entries := log.entriesOf(actionPhaseStepUserForTest); len(entries) != 0 {
+		t.Fatalf("a refused step user wrote step user entries: %+v", entries)
+	}
+
+	raw := string(x.stepUser)
+
+	entries := log.entriesOf(sessionRefusedAction)
+
+	for i := range entries {
+		if len(raw) > len("null") && strings.Contains(fmt.Sprintf("%+v", entries[i]), raw) {
+			t.Fatalf("the entry holds the raw text %q: %+v", raw, entries[i])
+		}
+	}
+}
+
+// actionPhaseStepUserForTest is the action of the entry of a phase with a step
+// user.
+const actionPhaseStepUserForTest = "runner.phase.step-user"
+
+// TestSessionRefusalOfTheProofComesFirst proves that a bad proof and a bad
+// stepUser give the reason of the proof.
+func TestSessionRefusalOfTheProofComesFirst(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range wiringBackends() {
+		t.Run(b.name, func(t *testing.T) {
+			t.Parallel()
+
+			s, log := newAuditedSessionEnv(t, b, everyRefusalLimiter())
+			x := s.newExchange(s.runner.handoff(s.work.Operation))
+			x.stepUser = json.RawMessage(`{"uid": 1, "gid": 1, "groups": [0]}`)
+			_, x.signer = newKeyPair(t)
+
+			if status, body := s.sendExchange(x); status != http.StatusUnauthorized {
+				t.Fatalf("exchange = %d %s, want 401", status, body)
+			}
+
+			entries := log.entriesOf(sessionRefusedAction)
+			if len(entries) != 1 || strings.Contains(entries[0].Reason, "step-user") {
+				t.Fatalf("entries = %+v, want one entry with the reason of the proof", entries)
+			}
+		})
+	}
+}
+
+// TestSessionAcceptsAStepUser proves that a good stepUser opens a session and
+// writes one runner.phase.step-user entry with the user and the group.
+func TestSessionAcceptsAStepUser(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range wiringBackends() {
+		t.Run(b.name, func(t *testing.T) {
+			t.Parallel()
+
+			s, log := newAuditedSessionEnv(t, b, nil)
+			x := s.newExchange(s.runner.handoff(s.work.Operation))
+			x.stepUser = json.RawMessage(`{"uid": 3000, "gid": 3001}`)
+
+			if status, body := s.sendExchange(x); status != http.StatusOK {
+				t.Fatalf("exchange = %d %s, want 200", status, body)
+			}
+
+			entries := log.entriesOf(actionPhaseStepUserForTest)
+			if len(entries) != 1 || entries[0].Outcome != audit.OutcomeSuccess || len(entries[0].Changes) != 2 ||
+				entries[0].Changes[0].New != "3000" || entries[0].Changes[1].New != "3001" {
+				t.Fatalf("entries = %+v, want one allowed entry with the user 3000 and the group 3001", entries)
+			}
+		})
+	}
+}
+
+// TestSessionWithNoStepUserWritesNoEntry proves that an exchange with no
+// stepUser writes no runner.phase.step-user entry.
+func TestSessionWithNoStepUserWritesNoEntry(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range wiringBackends() {
+		t.Run(b.name, func(t *testing.T) {
+			t.Parallel()
+
+			s, log := newAuditedSessionEnv(t, b, nil)
+
+			x := s.newExchange(s.runner.handoff(s.work.Operation))
+
+			if status, body := s.sendExchange(x); status != http.StatusOK {
+				t.Fatalf("exchange = %d %s, want 200", status, body)
+			}
+
+			if entries := log.entriesOf(actionPhaseStepUserForTest); len(entries) != 0 {
+				t.Fatalf("no step user wrote entries: %+v", entries)
 			}
 		})
 	}

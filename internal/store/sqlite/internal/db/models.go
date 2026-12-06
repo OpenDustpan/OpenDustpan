@@ -1300,6 +1300,8 @@ type RunnerSession struct {
 	KeyPublic      []byte
 	KeyCreatedAtMs int64
 	CreatedAtMs    int64
+	StepUid        sql.NullInt64
+	StepGid        sql.NullInt64
 }
 
 type SavedView struct {

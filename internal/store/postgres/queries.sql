@@ -4740,9 +4740,11 @@ FOR UPDATE;
 UPDATE runner_handoff_tokens SET used_at_ms = sqlc.arg(used_at_ms) WHERE sha256 = sqlc.arg(sha256);
 
 -- name: InsertRunnerSession :exec
-INSERT INTO runner_sessions (id, operation_id, token, runner_id, kind, key_public, key_created_at_ms, created_at_ms)
+INSERT INTO runner_sessions (id, operation_id, token, runner_id, kind, key_public, key_created_at_ms, created_at_ms,
+                             step_uid, step_gid)
 VALUES (sqlc.arg(id), sqlc.arg(operation_id), sqlc.arg(token), sqlc.arg(runner_id), sqlc.arg(kind),
-        sqlc.arg(key_public), sqlc.arg(key_created_at_ms), sqlc.arg(created_at_ms));
+        sqlc.arg(key_public), sqlc.arg(key_created_at_ms), sqlc.arg(created_at_ms),
+        sqlc.narg(step_uid), sqlc.narg(step_gid));
 
 -- name: CountRunnerSessionsOfClaim :one
 SELECT COUNT(*) FROM runner_sessions
@@ -4750,6 +4752,7 @@ WHERE operation_id = sqlc.arg(operation_id) AND token = sqlc.arg(token) AND kind
 
 -- name: GetRunnerSession :one
 SELECT s.id, s.operation_id, s.token, s.runner_id, s.kind, s.key_public, s.key_created_at_ms, s.created_at_ms,
+       s.step_uid, s.step_gid,
        COALESCE((SELECT r.retired_at_ms FROM runners r WHERE r.id = s.runner_id), 1)::bigint AS runner_retired_at_ms
 FROM runner_sessions s
 WHERE s.id = sqlc.arg(id);

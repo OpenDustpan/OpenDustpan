@@ -10022,6 +10022,7 @@ func (q *Queries) GetRunnerPoolProxySettings(ctx context.Context, poolID string)
 
 const getRunnerSession = `-- name: GetRunnerSession :one
 SELECT s.id, s.operation_id, s.token, s.runner_id, s.kind, s.key_public, s.key_created_at_ms, s.created_at_ms,
+       s.step_uid, s.step_gid,
        CAST(COALESCE((SELECT r.retired_at_ms FROM runners r WHERE r.id = s.runner_id), 1) AS INTEGER) AS runner_retired_at_ms
 FROM runner_sessions s
 WHERE s.id = ?1
@@ -10036,6 +10037,8 @@ type GetRunnerSessionRow struct {
 	KeyPublic         []byte
 	KeyCreatedAtMs    int64
 	CreatedAtMs       int64
+	StepUid           sql.NullInt64
+	StepGid           sql.NullInt64
 	RunnerRetiredAtMs int64
 }
 
@@ -10051,6 +10054,8 @@ func (q *Queries) GetRunnerSession(ctx context.Context, id string) (GetRunnerSes
 		&i.KeyPublic,
 		&i.KeyCreatedAtMs,
 		&i.CreatedAtMs,
+		&i.StepUid,
+		&i.StepGid,
 		&i.RunnerRetiredAtMs,
 	)
 	return i, err
@@ -14194,9 +14199,11 @@ func (q *Queries) InsertRunnerPoolProxySettings(ctx context.Context, arg InsertR
 }
 
 const insertRunnerSession = `-- name: InsertRunnerSession :exec
-INSERT INTO runner_sessions (id, operation_id, token, runner_id, kind, key_public, key_created_at_ms, created_at_ms)
+INSERT INTO runner_sessions (id, operation_id, token, runner_id, kind, key_public, key_created_at_ms, created_at_ms,
+                             step_uid, step_gid)
 VALUES (?1, ?2, ?3, ?4, ?5,
-        ?6, ?7, ?8)
+        ?6, ?7, ?8,
+        ?9, ?10)
 `
 
 type InsertRunnerSessionParams struct {
@@ -14208,6 +14215,8 @@ type InsertRunnerSessionParams struct {
 	KeyPublic      []byte
 	KeyCreatedAtMs int64
 	CreatedAtMs    int64
+	StepUid        sql.NullInt64
+	StepGid        sql.NullInt64
 }
 
 func (q *Queries) InsertRunnerSession(ctx context.Context, arg InsertRunnerSessionParams) error {
@@ -14220,6 +14229,8 @@ func (q *Queries) InsertRunnerSession(ctx context.Context, arg InsertRunnerSessi
 		arg.KeyPublic,
 		arg.KeyCreatedAtMs,
 		arg.CreatedAtMs,
+		arg.StepUid,
+		arg.StepGid,
 	)
 	return err
 }

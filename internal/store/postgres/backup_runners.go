@@ -126,6 +126,8 @@ func pgRunnerControlTables() []pgCopyTable {
 				"key_public",
 				pgColKeyCreatedAtMs,
 				pgColCreatedAtMs,
+				"step_uid",
+				"step_gid",
 			},
 			orderBy: []string{"id"},
 		},

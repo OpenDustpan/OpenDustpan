@@ -1173,13 +1173,24 @@ func recordClaimTime(ctx context.Context, q *db.Queries, c durable.Claim, rec cl
 
 // OpenSession implements runner.SessionStore.
 func (r *Runners) OpenSession(
-	ctx context.Context, sum string, kind runner.SessionKind, k runner.Key, now time.Time,
+	ctx context.Context, sum string, open runner.SessionOpen, now time.Time,
 ) (runner.Session, error) {
+	kind, k, step := open.Kind, open.Key, open.StepUser
+
 	// Defense in depth: the handler passes the kind of its path; this check
 	// stays so that a caller never opens a session of an unknown kind.
 	if _, err := runner.ParseSessionKind(string(kind)); err != nil {
 		return runner.Session{}, fmt.Errorf("session kind: %w", err)
 	}
+
+	// Defense in depth: the handler refuses a step user in the proxy exchange,
+	// and the schema refuses the row; this check stays so that a caller of the
+	// store cannot give a proxy session a user for steps it never runs.
+	if step != nil && kind != runner.SessionKindLauncher {
+		return runner.Session{}, fmt.Errorf("%w: a %s session has no step user", runner.ErrInvalid, kind)
+	}
+
+	cols := codec.StepUserToColumns(step)
 
 	r.store.mu.RLock()
 	defer r.store.mu.RUnlock()
@@ -1202,15 +1213,23 @@ func (r *Runners) OpenSession(
 		out = runner.Session{
 			ID: ident.NewID(runner.SessionIDPrefix), Kind: kind, Operation: t.Operation, Token: t.Token,
 			Runner: t.Runner, Key: runner.Key{Public: k.Public, CreatedAt: now.UTC()}, CreatedAt: now.UTC(),
+			StepUser: nil,
 		}
 
 		err = q.InsertRunnerSession(ctx, db.InsertRunnerSessionParams{
 			ID: out.ID, OperationID: out.Operation, Token: out.Token, RunnerID: out.Runner, Kind: string(kind),
 			KeyPublic:      k.Public,
 			KeyCreatedAtMs: now.UnixMilli(), CreatedAtMs: now.UnixMilli(),
+			StepUid: sql.NullInt64{Int64: cols.UID, Valid: cols.HasUID},
+			StepGid: sql.NullInt64{Int64: cols.GID, Valid: cols.HasGID},
 		})
 		if err != nil {
 			return fmt.Errorf("insert job session: %w", err)
+		}
+
+		if step != nil {
+			copied := *step
+			out.StepUser = &copied
 		}
 
 		return nil
@@ -1553,12 +1572,26 @@ func (r *Runners) Session(ctx context.Context, id string) (runner.Session, error
 		return runner.Session{}, runner.ErrClaimLost
 	}
 
-	return runner.Session{
+	stepUser, hasStep, err := codec.StepUserFromColumns(codec.StepUserColumns{
+		UID: row.StepUid.Int64, GID: row.StepGid.Int64, HasUID: row.StepUid.Valid, HasGID: row.StepGid.Valid,
+	})
+	if err != nil {
+		return runner.Session{}, err
+	}
+
+	out := runner.Session{
 		ID: row.ID, Kind: runner.SessionKind(row.Kind), Operation: row.OperationID, Token: row.Token,
 		Runner:    row.RunnerID,
 		Key:       runner.Key{Public: row.KeyPublic, CreatedAt: codec.RunnerTime(row.KeyCreatedAtMs)},
 		CreatedAt: codec.RunnerTime(row.CreatedAtMs),
-	}, nil
+		StepUser:  nil,
+	}
+
+	if hasStep {
+		out.StepUser = &stepUser
+	}
+
+	return out, nil
 }
 
 // UseNonce implements runner.SessionStore.
