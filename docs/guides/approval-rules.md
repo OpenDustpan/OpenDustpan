@@ -331,15 +331,19 @@ curl -X PATCH "$SERVER/api/dustpan/v1/settings" \
 ```
 
 The answer has the status 200, and the `GET` then shows `"source": "database"`.
-To turn the setting off, send `{"freshAuthEnabled": false}`. This change needs
-a console session with a recent sign-in. An access token gets 403
-`mfa.fresh-step-required` for this change. `opendustpan dev` always has a
-console sign-in, so the change to off is refused there. Turn the setting on there only if you can start a new dev server to turn
-it off again. A server with no OIDC or LDAP provider and no HTTPS `--public-url`
-has no console sign-in. On that server, no step exists, so an access token with
-the settings grant can turn the setting off. This is a known gap, and a later
-change closes it. The change writes one audit entry with the old and the new
-value.
+To turn the setting off, send `{"freshAuthEnabled": false}`. This change needs a
+console session with a recent sign-in. An access token gets 403
+`mfa.fresh-step-required` for this change. The change writes one audit entry
+with the old and the new value. What happens depends on the server:
+
+- `opendustpan dev` with `--console-dir` prints a sign-in link. Sign in with
+  the link and send the change from that session.
+- `opendustpan dev` without `--console-dir` serves no console, so the server
+  refuses the change to off. Turn the setting on there only if you can start a
+  new dev server to turn it off again.
+- A server with no OIDC or LDAP provider and no HTTPS `--public-url` has no
+  console sign-in. On that server, an access token with the settings grant can
+  turn the setting off. This is a known gap, and a later change closes it.
 
 - With the setting off, an access token that holds `job:approve` may approve a
   `destroy`, and may make a setting weaker. The grant and the audit entry are
