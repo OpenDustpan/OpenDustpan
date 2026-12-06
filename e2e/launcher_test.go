@@ -389,7 +389,18 @@ func escapee(t *testing.T, env *e2e.Env, bin string) {
 		t.Fatalf("the launcher ended with %d, want 0:\n%s", code, stderr)
 	}
 
-	raw, err := os.ReadFile(pidFile)
+	pidDir, err := os.OpenRoot(filepath.Dir(pidFile))
+	if err != nil {
+		t.Fatalf("open the directory of the process ID file: %v", err)
+	}
+
+	defer func() {
+		if closeErr := pidDir.Close(); closeErr != nil {
+			t.Errorf("close the directory of the process ID file: %v", closeErr)
+		}
+	}()
+
+	raw, err := pidDir.ReadFile(filepath.Base(pidFile))
 	if err != nil {
 		t.Fatalf("read the process ID of the escapee: %v", err)
 	}

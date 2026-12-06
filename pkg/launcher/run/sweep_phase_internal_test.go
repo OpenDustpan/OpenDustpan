@@ -3,6 +3,7 @@ package run
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"strconv"
@@ -290,51 +291,59 @@ func TestGroupKillFailureFailsTheStep(t *testing.T) {
 	t.Parallel()
 
 	for _, site := range killSites() {
-		for _, tt := range []struct {
-			name string
-			err  error
-			fail bool
-		}{{"EPERM", syscall.EPERM, true}, {"ESRCH", syscall.ESRCH, false}} {
-			t.Run(site.name+"/"+tt.name, func(t *testing.T) {
-				t.Parallel()
+		t.Run(site.name+"/EPERM", func(t *testing.T) {
+			t.Parallel()
 
-				a := assignmentOf("", "")
-				a.Steps = []protocol.Step{{
-					Name: "only", Role: "hook", Args: site.args, Env: nil, Dir: "", Timeout: site.timeout,
-					AllowFailure: false, ChangesResources: false, Outputs: nil,
-				}}
+			if res := runKillSite(t, site, syscall.EPERM); res.reason != signalFailedReason {
+				t.Fatalf("result = %+v, want the reason %q", res, signalFailedReason)
+			}
+		})
 
-				tr := newGuardTransport()
-				r := guardRun(t, tr, a)
-				r.cfg.Grace = func(bool) time.Duration { return 100 * time.Millisecond }
+		t.Run(site.name+"/ESRCH", func(t *testing.T) {
+			t.Parallel()
 
-				r.kill = func(target int, sig syscall.Signal) error {
-					err := syscall.Kill(target, sig)
-					if sig == site.failOn {
-						return tt.err
-					}
-
-					return err
-				}
-
-				ctx, cancel := context.WithCancel(t.Context())
-				defer cancel()
-
-				if site.trigger != nil {
-					site.trigger(r, cancel)
-				}
-
-				res := r.runStep(ctx, &r.sess.Assignment.Steps[0])
-				if tt.fail && res.reason != signalFailedReason {
-					t.Fatalf("result = %+v, want the reason %q", res, signalFailedReason)
-				}
-
-				if !tt.fail && res.reason == signalFailedReason {
-					t.Fatalf("result = %+v, want no signal failure for an empty group", res)
-				}
-			})
-		}
+			if res := runKillSite(t, site, syscall.ESRCH); res.reason == signalFailedReason {
+				t.Fatalf("result = %+v, want no signal failure for an empty group", res)
+			}
+		})
 	}
+}
+
+// runKillSite runs one step at the kill site. The kill of the signal failOn
+// returns killErr, after it reached the process.
+func runKillSite(t *testing.T, site killSite, killErr error) stepResult {
+	t.Helper()
+
+	a := assignmentOf("", "")
+	a.Steps = []protocol.Step{{
+		Name: "only", Role: "hook", Args: site.args, Env: nil, Dir: "", Timeout: site.timeout,
+		AllowFailure: false, ChangesResources: false, Outputs: nil,
+	}}
+
+	r := guardRun(t, newGuardTransport(), a)
+	r.cfg.Grace = func(bool) time.Duration { return 100 * time.Millisecond }
+
+	r.kill = func(target int, sig syscall.Signal) error {
+		err := syscall.Kill(target, sig)
+		if sig == site.failOn {
+			return killErr
+		}
+
+		if err != nil {
+			return fmt.Errorf("kill %d: %w", target, err)
+		}
+
+		return nil
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	if site.trigger != nil {
+		site.trigger(r, cancel)
+	}
+
+	return r.runStep(ctx, &r.sess.Assignment.Steps[0])
 }
 
 // TestSignalFailureStartsNoNextStep checks that a failed group kill ends the
@@ -353,7 +362,9 @@ func TestSignalFailureStartsNoNextStep(t *testing.T) {
 	tr := newGuardTransport()
 	r := guardRun(t, tr, a)
 	r.kill = func(target int, sig syscall.Signal) error {
-		_ = syscall.Kill(target, sig)
+		if err := syscall.Kill(target, sig); err != nil && !errors.Is(err, syscall.ESRCH) {
+			t.Errorf("kill(%d, %d) = %v", target, sig, err)
+		}
 
 		return syscall.EPERM
 	}
