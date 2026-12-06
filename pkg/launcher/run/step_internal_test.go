@@ -290,13 +290,30 @@ func guardRun(t *testing.T, tr *guardTransport, a protocol.Assignment) *phaseRun
 	cfg.Audit = audit
 
 	return &phaseRun{
-		cfg: cfg, log: slog.New(slog.DiscardHandler), sess: sess, profile: "", claim: a.Job + "/" + a.Phase,
-		store: store, audit: audit,
-		processIdent: readProcessIdentity, members: procGroupMembers, kill: syscall.Kill,
-		now: guardClock, claimKey: sess.ClaimKey,
-		start: nil, startWait: nil, startLimitValue: 0, mu: sync.Mutex{}, lost: false, canceled: false,
-		logStateStopped: false, events: make(chan struct{}, 1), checkout: filepath.Join(workDir, "checkout"),
-		home: filepath.Join(workDir, "home"), tmp: filepath.Join(workDir, "tmp"),
+		cfg:             cfg,
+		log:             slog.New(slog.DiscardHandler),
+		sess:            sess,
+		profile:         "",
+		claim:           a.Job + "/" + a.Phase,
+		store:           store,
+		audit:           audit,
+		processIdent:    readProcessIdentity,
+		members:         procGroupMembers,
+		kill:            syscall.Kill,
+		now:             guardClock,
+		claimKey:        sess.ClaimKey,
+		start:           nil,
+		startWait:       nil,
+		startLimitValue: 0,
+		mu:              sync.Mutex{},
+		lost:            false,
+		canceled:        false,
+		logStateStopped: false,
+		signalErr:       nil,
+		events:          make(chan struct{}, 1),
+		checkout:        filepath.Join(workDir, "checkout"),
+		home:            filepath.Join(workDir, "home"),
+		tmp:             filepath.Join(workDir, "tmp"),
 	}
 }
 
@@ -433,13 +450,7 @@ func TestOnStartIdentityReadFails(t *testing.T) {
 		t.Fatalf("waitStarted = %q, want the text %q", err, errStepState)
 	}
 
-	if signals := rec.signals(); len(signals) != 1 || signals[0] != syscall.SIGKILL {
-		t.Fatalf("signals = %v, want one SIGKILL", signals)
-	}
-
-	if pids := rec.pids; len(pids) != 1 || cmd.Process == nil || pids[0] != -cmd.Process.Pid {
-		t.Fatalf("kill pids = %v, want the process group of %v", pids, cmd.Process)
-	}
+	wantRefusedKill(t, rec, cmd)
 }
 
 // TestWaitStartedKillsALateProcess proves that a process whose start outlives
@@ -502,13 +513,7 @@ func TestWaitStartedKillsALateProcess(t *testing.T) {
 		t.Fatalf("waitStarted = %v, want the start deadline error", err)
 	}
 
-	if signals := rec.signals(); len(signals) != 1 || signals[0] != syscall.SIGKILL {
-		t.Fatalf("signals = %v, want one SIGKILL of the late process", signals)
-	}
-
-	if pids := rec.pids; len(pids) != 1 || cmd.Process == nil || pids[0] != -cmd.Process.Pid {
-		t.Fatalf("kill pids = %v, want the process group of %v", pids, cmd.Process)
-	}
+	wantRefusedKill(t, rec, cmd)
 }
 
 // TestWaitStartedKillsGroupWhenOnStartFails proves that a process that does
@@ -538,13 +543,7 @@ func TestWaitStartedKillsGroupWhenOnStartFails(t *testing.T) {
 		t.Fatalf("waitStarted = %v, want errStepState", err)
 	}
 
-	if signals := rec.signals(); len(signals) != 1 || signals[0] != syscall.SIGKILL {
-		t.Fatalf("signals = %v, want one SIGKILL", signals)
-	}
-
-	if pids := rec.pids; len(pids) != 1 || cmd.Process == nil || pids[0] != -cmd.Process.Pid {
-		t.Fatalf("kill pids = %v, want the process group of %v", pids, cmd.Process)
-	}
+	wantRefusedKill(t, rec, cmd)
 }
 
 // TestFreshStepLostClaimSkipsReport proves that a claim lost during a step
@@ -1272,5 +1271,30 @@ func TestStreamStopsOnALostClaim(t *testing.T) {
 
 	if refusals := guardRefusals(t, r); refusals != 1 {
 		t.Fatalf("refusals = %d, want one audit entry for the lost claim", refusals)
+	}
+}
+
+// wantRefusedKill checks that the launcher killed the group and the process
+// of a refused start, in that order.
+func wantRefusedKill(t *testing.T, rec *killRecorder, cmd *exec.Cmd) {
+	t.Helper()
+
+	if cmd.Process == nil {
+		t.Fatal("the process did not start")
+	}
+
+	pid := cmd.Process.Pid
+
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+
+	if len(rec.pids) != 2 || rec.pids[0] != -pid || rec.pids[1] != pid {
+		t.Fatalf("kill pids = %v, want the group %d and the process %d", rec.pids, -pid, pid)
+	}
+
+	for _, sig := range rec.calls {
+		if sig != syscall.SIGKILL {
+			t.Fatalf("signals = %v, want only SIGKILL", rec.calls)
+		}
 	}
 }

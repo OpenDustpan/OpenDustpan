@@ -41,7 +41,7 @@ func TestRefuseStepAfterALostClaim(t *testing.T) {
 				cfg: &cfg, log: slog.New(slog.DiscardHandler), sess: nil, profile: "", claim: "",
 				store: nil, audit: nil, processIdent: nil, members: nil, kill: nil, now: guardClock, claimKey: nil,
 				start: nil, startWait: nil, startLimitValue: 0, mu: sync.Mutex{}, lost: false, canceled: false,
-				logStateStopped: false, events: make(chan struct{}, 1), checkout: "", home: "", tmp: "",
+				logStateStopped: false, signalErr: nil, events: make(chan struct{}, 1), checkout: "", home: "", tmp: "",
 			}
 
 			if tt.lost {

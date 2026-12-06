@@ -98,7 +98,7 @@ func (r *phaseRun) resumeStep(ctx context.Context, step *protocol.Step, st StepS
 
 		return stepResult{exitCode: -1, reason: startUnknownReason}
 	case stepRunning:
-		if err := r.endOrphan(&st); err != nil {
+		if err := r.endOrphan(ctx, &st); err != nil {
 			// Fail closed: the launcher could not end the process group, so
 			// it must not store the step as ended while a process may run.
 			r.log.ErrorContext(
@@ -388,8 +388,9 @@ type startResult struct {
 }
 
 // waitStarted starts cmd, stores the identity of the process, and kills the
-// process group at once when the identity cannot be stored or the start is
-// too slow. The process ID comes from the start goroutine, so the caller
+// process and its group at once when the identity cannot be stored, the
+// process is not the leader of its session, or the start is too slow. The process ID comes from the start goroutine, so
+// the caller
 // never reads a pid that the goroutine is still writing.
 func (r *phaseRun) waitStarted(name string, cmd *exec.Cmd) error {
 	started := make(chan startResult, 1)
@@ -411,7 +412,7 @@ func (r *phaseRun) waitStarted(name string, cmd *exec.Cmd) error {
 	select {
 	case res := <-started:
 		if res.err != nil && res.pid > 0 {
-			r.killGroup(res.pid, syscall.SIGKILL)
+			r.endRefused(res.pid)
 		}
 
 		return res.err
@@ -420,7 +421,7 @@ func (r *phaseRun) waitStarted(name string, cmd *exec.Cmd) error {
 		// arrives on the channel, and the caller never reads cmd.Process.
 		res := <-started
 		if res.pid > 0 {
-			r.killGroup(res.pid, syscall.SIGKILL)
+			r.endRefused(res.pid)
 		}
 
 		return fmt.Errorf("%w: the step did not start in %v", errStepState, r.startLimit())
@@ -461,28 +462,37 @@ func (r *phaseRun) startLimit() time.Duration {
 	return startWait
 }
 
-// endOrphan kills the process group of a step that ran before a restart. It
-// fails closed: it returns an error when it cannot scan the process groups or
-// cannot decide, and the caller must then not store the step as ended.
+// endOrphan ends the process group of a step that ran before a restart. It
+// fails closed: it returns an error when it cannot scan the process groups,
+// cannot decide, or cannot signal, and the caller must then not store the
+// step as ended.
 //
 // A step starts in its own session, so the step leader has the same number as
 // its session and its group. The kernel gives that number to no new process
-// while one member of the session or the group runs, so the stored pid cannot
-// be reused while a member lives.
+// while the leader, or any member of its session or group, runs. That is all
+// that the kernel gives: when the leader and every member have ended, the
+// number is free, and a new process can take it, call setsid and fork.
 //
-// It judges the stored pid first. With the same boot, a live process with the
-// stored pid and the stored start time is the leader of the step, and its
-// group ends. A live process with the pid and another start time is a new
-// process, and no signal goes out. When the leader has ended, the members of
-// the group decide. A live member with the stored pid means that the pid runs
-// again, and no signal goes out. Each other member must be in the stored
-// session and in the group of the step, and must have started at or after the
-// leader, or the launcher refuses.
+// The launcher therefore signals the group only while the leader runs. With
+// the same boot, a live process with the stored pid and the stored start
+// time is the leader of the step, and its group ends. A live process with
+// the stored pid and another start time is a new process, and no signal goes
+// out.
 //
-// Known limit: when no member of the step lives, the launcher kills nothing.
-// A process that a step leaves in no session and no group of the step is not
-// found.
-func (r *phaseRun) endOrphan(st *StepState) error {
+// When the stored leader has ended, the launcher sends no signal. It scans
+// the group, judges each member, writes an audit record and a log line that
+// name the step and the reason, and returns no error. The namespace sweep
+// ends what is left.
+//
+// Known limits:
+//   - A process that a step leaves in no session and no group of the step is
+//     not found. A setpgid inside the session, a second setsid and the
+//     descendants of such a process are not reached by the group signal. The
+//     namespace sweep covers them.
+//   - Between the check of the leader and the signal, the leader and every
+//     member can end and a new process can take the number. The window is
+//     the time of two system calls, and the launcher cannot close it.
+func (r *phaseRun) endOrphan(ctx context.Context, st *StepState) error {
 	if st.Pid <= 0 || st.BootID == "" || st.PidStart == "" || st.Sid != st.Pid {
 		return fmt.Errorf("%w: the step has no process identity", ErrStepState)
 	}
@@ -501,7 +511,7 @@ func (r *phaseRun) endOrphan(st *StepState) error {
 		return fmt.Errorf("read the identity of pid %d: %w", st.Pid, err)
 	}
 
-	return r.endLeaderless(st, leaderStart)
+	return r.endLeaderless(ctx, st, leaderStart)
 }
 
 // endLiveLeader decides for a stored pid that runs.
@@ -520,9 +530,7 @@ func (r *phaseRun) endLiveLeader(st *StepState, leader processIdentity) error {
 		)
 	}
 
-	r.killGroup(st.Pid, syscall.SIGKILL)
-
-	return nil
+	return r.killGroup(st.Pid, syscall.SIGKILL)
 }
 
 // memberVerdict is the decision about one member of the group of an orphan
@@ -539,16 +547,28 @@ const (
 	memberOther
 )
 
-// endLeaderless decides for a stored pid that has ended: the members of the
-// group, if any, decide. The launcher sends no signal until it has judged
-// each member.
-func (r *phaseRun) endLeaderless(st *StepState, leaderStart uint64) error {
+// leaderGoneReason is the reason that the launcher records when the stored
+// leader of a step has ended. The launcher sends no signal then: the number
+// of the group may belong to a new process.
+func leaderGoneReason(step string, members int) string {
+	return fmt.Sprintf(
+		"the launcher restarted while step %q ran, and the leader of the step has ended; "+
+			"the launcher sent no signal, %d process(es) of its session may run, and the namespace sweep ends them",
+		step, members,
+	)
+}
+
+// endLeaderless handles a stored pid that has ended. It sends no signal. It
+// judges each member of the group, so that the record names the number of
+// processes that belong to the step, then writes the audit record and the
+// log line.
+func (r *phaseRun) endLeaderless(ctx context.Context, st *StepState, leaderStart uint64) error {
 	members, err := r.members(st.Pid)
 	if err != nil {
 		return fmt.Errorf("scan the process group of the step: %w", err)
 	}
 
-	found := false
+	found := 0
 
 	for _, pid := range members {
 		verdict, err := r.judgeMember(st, leaderStart, pid)
@@ -557,17 +577,28 @@ func (r *phaseRun) endLeaderless(st *StepState, leaderStart uint64) error {
 		}
 
 		if verdict == memberOther {
-			return nil
+			// The group is not the group of the step. Nothing of the step
+			// is in it.
+			found = 0
+
+			break
 		}
 
-		found = found || verdict == memberOfStep
+		if verdict == memberOfStep {
+			found++
+		}
 	}
 
-	if found {
-		r.killGroup(st.Pid, syscall.SIGKILL)
-	}
+	reason := leaderGoneReason(st.Name, found)
+	r.log.WarnContext(
+		ctx, "the leader of the step has ended; no signal sent",
+		slog.String("step", st.Name), slog.Int("members", found),
+	)
 
-	return nil
+	// Fail closed: a record that the launcher cannot write fails the end of
+	// the orphan, so the state stays running and the launcher does not
+	// report the step as ended with no record of the process that may run.
+	return r.refuse(ctx, st.Name, reason)
 }
 
 // judgeMember decides whether the process pid, listed as a member of the
@@ -818,7 +849,9 @@ func (r *phaseRun) execStep(ctx context.Context, step *protocol.Step, log launch
 	cmd.Stdout, cmd.Stderr = pw, pw
 
 	if res, failed := r.startProcess(step.Name, cmd, log, pr, pw); failed {
-		return res
+		// Pid 0 sends no signal: the call only reads the failed signals of
+		// the refused start, if any.
+		return r.endGroup(ctx, step.Name, 0, res)
 	}
 
 	// The launcher keeps only the read end: the output ends when every
@@ -844,7 +877,7 @@ func (r *phaseRun) execStep(ctx context.Context, step *protocol.Step, log launch
 
 	// The process group ends with the step, also the processes that the
 	// step left running.
-	r.killGroup(cmd.Process.Pid, syscall.SIGKILL)
+	res = r.endGroup(ctx, step.Name, cmd.Process.Pid, res)
 
 	t := time.NewTimer(pumpWait)
 
@@ -856,6 +889,18 @@ func (r *phaseRun) execStep(ctx context.Context, step *protocol.Step, log launch
 	t.Stop()
 	r.closeFile(pr)
 	<-pumped
+
+	return res
+}
+
+// endGroup kills the process group of a step that ended. A signal that failed
+// for another reason than an empty group ends the step closed, with a record.
+func (r *phaseRun) endGroup(ctx context.Context, step string, pid int, res stepResult) stepResult {
+	r.signalGroup(pid, syscall.SIGKILL)
+
+	if err := r.takeSignalErr(); err != nil {
+		return r.signalFailed(ctx, step, err)
+	}
 
 	return res
 }
@@ -906,10 +951,25 @@ func (r *phaseRun) note(log launcher.Masker, text string) {
 }
 
 // killGroup sends sig to the process group of the step whose first process
-// is pid. A group with no process left is not an error.
-func (r *phaseRun) killGroup(pid int, sig syscall.Signal) {
+// is pid. A group with no process left is not an error. Any other failure
+// is returned and written to the log: the caller must end the step closed.
+func (r *phaseRun) killGroup(pid int, sig syscall.Signal) error {
+	return r.send(-pid, pid, sig, "signal the process group of a step")
+}
+
+// killProcess sends sig to the process pid only. The caller must hold the
+// process: the pid must not be free for reuse.
+func (r *phaseRun) killProcess(pid int, sig syscall.Signal) error {
+	return r.send(pid, pid, sig, "signal the process of a step")
+}
+
+// send sends sig to target, which is pid or -pid. ESRCH is not an error.
+func (r *phaseRun) send(target, pid int, sig syscall.Signal, what string) error {
+	// Defense in depth: every caller checks the pid; this check stays so
+	// that a caller never makes the launcher signal its own process group
+	// (target 0) or every process that it may signal (target -1).
 	if pid <= 0 {
-		return
+		return nil
 	}
 
 	kill := syscall.Kill
@@ -917,9 +977,69 @@ func (r *phaseRun) killGroup(pid int, sig syscall.Signal) {
 		kill = r.kill
 	}
 
-	if err := kill(-pid, sig); err != nil && !errors.Is(err, syscall.ESRCH) {
-		r.log.Warn("signal the process group of a step", slog.Int("pid", pid), slog.Any("error", err))
+	err := kill(target, sig)
+	if err == nil || errors.Is(err, syscall.ESRCH) {
+		return nil
 	}
+
+	r.log.Warn("signal a step", slog.String("target", what), slog.Int("pid", pid), slog.Any("error", err))
+
+	return fmt.Errorf("%s %d: %w", what, pid, err)
+}
+
+// signalGroup sends sig to the process group of a running step. A failure
+// other than an empty group is kept for takeSignalErr.
+func (r *phaseRun) signalGroup(pid int, sig syscall.Signal) {
+	if err := r.killGroup(pid, sig); err != nil {
+		r.noteSignalErr(err)
+	}
+}
+
+// endRefused ends a process that the launcher refuses: the process and its
+// group. The process gets its own signal because a process that is not the
+// leader of its group is not in the group of its number, so the group
+// signal cannot reach it. The launcher has not reaped the process yet, so
+// the pid cannot name another process.
+func (r *phaseRun) endRefused(pid int) {
+	r.signalGroup(pid, syscall.SIGKILL)
+
+	if err := r.killProcess(pid, syscall.SIGKILL); err != nil {
+		r.noteSignalErr(err)
+	}
+}
+
+// noteSignalErr keeps the first failed signal of the step.
+func (r *phaseRun) noteSignalErr(err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.signalErr == nil {
+		r.signalErr = err
+	}
+}
+
+// takeSignalErr returns the failed signal of the step, if any, and clears it.
+func (r *phaseRun) takeSignalErr() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	err := r.signalErr
+	r.signalErr = nil
+
+	return err
+}
+
+// signalFailedReason is the reason of a step that the launcher could not
+// signal.
+const signalFailedReason = "the launcher could not signal the process group of the step"
+
+// signalFailed ends a step closed after a signal failed: it writes the
+// audit record and returns the result of the step.
+func (r *phaseRun) signalFailed(ctx context.Context, step string, err error) stepResult {
+	r.log.ErrorContext(ctx, "signal a step", slog.String("step", step), slog.Any("error", err))
+	r.logRefusal(ctx, r.refuse(ctx, step, signalFailedReason))
+
+	return stepResult{exitCode: -1, reason: signalFailedReason}
 }
 
 // stopKind is why the launcher stops a step.
@@ -953,7 +1073,7 @@ func (w *waiter) interrupt(k stopKind) {
 	}
 
 	w.why = k
-	w.r.killGroup(w.cmd.Process.Pid, syscall.SIGINT)
+	w.r.signalGroup(w.cmd.Process.Pid, syscall.SIGINT)
 	w.kill = time.After(w.r.grace(w.step))
 }
 
@@ -965,7 +1085,7 @@ func (w *waiter) stopNow(k stopKind) {
 	}
 
 	w.why = k
-	w.r.killGroup(w.cmd.Process.Pid, syscall.SIGKILL)
+	w.r.signalGroup(w.cmd.Process.Pid, syscall.SIGKILL)
 }
 
 // onEvent applies the state that the renewal or the log sink recorded: a
@@ -974,7 +1094,7 @@ func (w *waiter) stopNow(k stopKind) {
 func (w *waiter) onEvent() {
 	switch {
 	case w.r.isLost():
-		w.r.killGroup(w.cmd.Process.Pid, syscall.SIGKILL)
+		w.r.signalGroup(w.cmd.Process.Pid, syscall.SIGKILL)
 	case w.r.isLogStateStopped():
 		w.stopNow(stopLogState)
 	case w.r.isCanceled():
@@ -1010,7 +1130,7 @@ func (r *phaseRun) wait(ctx context.Context, cmd *exec.Cmd, step *protocol.Step)
 		case <-deadline.C:
 			w.interrupt(stopTimeout)
 		case <-w.kill:
-			r.killGroup(cmd.Process.Pid, syscall.SIGKILL)
+			r.signalGroup(cmd.Process.Pid, syscall.SIGKILL)
 		case <-stop:
 			stop = nil
 
@@ -1018,7 +1138,7 @@ func (r *phaseRun) wait(ctx context.Context, cmd *exec.Cmd, step *protocol.Step)
 		case <-done:
 			done = nil
 
-			r.killGroup(cmd.Process.Pid, syscall.SIGKILL)
+			r.signalGroup(cmd.Process.Pid, syscall.SIGKILL)
 		case <-r.events:
 			w.onEvent()
 		}

@@ -118,6 +118,7 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 		lost:            false,
 		canceled:        false,
 		logStateStopped: false,
+		signalErr:       nil,
 		events:          make(chan struct{}, 1),
 		checkout:        "",
 		home:            "",
@@ -206,12 +207,15 @@ type phaseRun struct {
 	// startLimitValue is the longest wait for the start of a step. Zero
 	// takes startWait, the constant. A test sets it.
 	startLimitValue time.Duration
-	// mu guards lost, canceled and logStateStopped, which the renewal and
-	// the log sink set.
+	// mu guards lost, canceled, logStateStopped and signalErr, which the
+	// renewal, the log sink and the signals set.
 	mu              sync.Mutex
 	lost            bool
 	canceled        bool
 	logStateStopped bool
+	// signalErr is the first signal of the running step that failed for a
+	// reason other than an empty group.
+	signalErr error
 	// events gets a value when one of those changes.
 	events   chan struct{}
 	checkout string

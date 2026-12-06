@@ -61,7 +61,7 @@ func TestOwnsGroupRefusesAnEmptyStoredIdentity(t *testing.T) {
 		PidStart: ":", BootID: "", Sid: 0, Reported: false,
 	}
 
-	if err := r.endOrphan(&st); !errors.Is(err, ErrStepState) {
+	if err := r.endOrphan(t.Context(), &st); !errors.Is(err, ErrStepState) {
 		t.Fatalf("endOrphan = %v, want ErrStepState", err)
 	}
 
@@ -285,7 +285,7 @@ func TestEndOrphanRefusesAPidBelowOne(t *testing.T) {
 		PidStart: "0123abcd-0000:42", BootID: "0123abcd-0000", Sid: 12345, Reported: false,
 	}
 
-	if err := r.endOrphan(&st); !errors.Is(err, ErrStepState) {
+	if err := r.endOrphan(t.Context(), &st); !errors.Is(err, ErrStepState) {
 		t.Fatalf("endOrphan = %v, want ErrStepState", err)
 	}
 

@@ -125,10 +125,11 @@ func waitEnded(t *testing.T, pid int) bool {
 	return true
 }
 
-// TestEndOrphanEndsAChildThatSurvivesItsLeader proves that a child that
-// outlives its leader is killed. The leader is gone, so a check that needs
-// the leader would store the step as ended and leave the child running.
-func TestEndOrphanEndsAChildThatSurvivesItsLeader(t *testing.T) {
+// TestEndOrphanSendsNoSignalWhenTheLeaderEnded proves that the launcher
+// kills nothing when the stored leader has ended: the number of the group may
+// belong to a new process. The child of the step keeps running, and the
+// launcher writes one record that names the step.
+func TestEndOrphanSendsNoSignalWhenTheLeaderEnded(t *testing.T) {
 	t.Parallel()
 
 	surv := startSurvivor(t)
@@ -137,33 +138,59 @@ func TestEndOrphanEndsAChildThatSurvivesItsLeader(t *testing.T) {
 	}
 
 	r := guardRun(t, newGuardTransport(), assignmentOf("", ""))
-
-	if err := r.endOrphan(&surv.state); err != nil {
-		t.Fatalf("endOrphan = %v", err)
-	}
-
-	if !waitEnded(t, surv.child) {
-		t.Fatalf("the child %d still runs after endOrphan", surv.child)
-	}
-}
-
-// TestEndOrphanKillsTheGroupOnceForAMemberWithTheBoot proves that a member
-// of the group in the same boot gives one kill of the group, with a leader
-// that ended.
-func TestEndOrphanKillsTheGroupOnceForAMemberWithTheBoot(t *testing.T) {
-	t.Parallel()
-
-	surv := startSurvivor(t)
-	r := guardRun(t, newGuardTransport(), assignmentOf("", ""))
 	rec := &killRecorder{mu: sync.Mutex{}, calls: nil, pids: nil}
 	r.kill = rec.kill
 
-	if err := r.endOrphan(&surv.state); err != nil {
+	if err := r.endOrphan(t.Context(), &surv.state); err != nil {
 		t.Fatalf("endOrphan = %v", err)
 	}
 
-	if pids := rec.pids; len(pids) != 1 || pids[0] != -surv.leader {
-		t.Fatalf("kill pids = %v, want [%d]", pids, -surv.leader)
+	if len(rec.pids) != 0 {
+		t.Fatalf("kill pids = %v, want no signal", rec.pids)
+	}
+
+	if processEnded(surv.child) {
+		t.Fatalf("the child %d ended: the launcher sent a signal", surv.child)
+	}
+
+	wantLeaderGoneRecord(t, r, 1)
+}
+
+// wantLeaderGoneRecord checks the audit record of a leader that ended: one
+// record, with the step name and the namespace sweep.
+func wantLeaderGoneRecord(t *testing.T, r *phaseRun, members int) {
+	t.Helper()
+
+	audit, ok := r.audit.(*guardAudit)
+	if !ok {
+		t.Fatalf("audit type = %T, want *guardAudit", r.audit)
+	}
+
+	audit.mu.Lock()
+	defer audit.mu.Unlock()
+
+	want := leaderGoneReason("step", members)
+	if len(audit.calls) != 1 || !strings.HasSuffix(audit.calls[0], " step "+want) {
+		t.Fatalf("audit = %q, want one record with %q", audit.calls, want)
+	}
+}
+
+// TestEndOrphanFailsClosedWhenTheLeaderEndedAndTheRecordFails proves that a
+// record that cannot be written fails the end of the orphan: the caller
+// must not store the step as ended.
+func TestEndOrphanFailsClosedWhenTheLeaderEndedAndTheRecordFails(t *testing.T) {
+	t.Parallel()
+
+	c, st := fakeOrphan(t, identOf(nil, nil), membersOf())
+	c.run.audit = &failingAudit{err: errScan}
+
+	err := c.run.endOrphan(t.Context(), &st)
+	if !errors.Is(err, errStepState) || !errors.Is(err, errScan) {
+		t.Fatalf("endOrphan = %v, want errStepState with the audit error", err)
+	}
+
+	if len(c.rec.pids) != 0 {
+		t.Fatalf("kill pids = %v, want no signal", c.rec.pids)
 	}
 }
 
@@ -180,7 +207,7 @@ func TestEndOrphanSendsNoSignalForAnotherBoot(t *testing.T) {
 	surv.state.BootID = "ffffffff-ffff"
 	surv.state.PidStart = "ffffffff-ffff:1"
 
-	if err := r.endOrphan(&surv.state); err != nil {
+	if err := r.endOrphan(t.Context(), &surv.state); err != nil {
 		t.Fatalf("endOrphan = %v", err)
 	}
 
@@ -227,7 +254,7 @@ func TestEndOrphanSendsNoSignalToAReusedLeaderPid(t *testing.T) {
 		PidStart: ident.bootID + ":1", BootID: ident.bootID, Sid: ident.session, Reported: false,
 	}
 
-	if err = r.endOrphan(&st); err != nil {
+	if err = r.endOrphan(t.Context(), &st); err != nil {
 		t.Fatalf("endOrphan = %v", err)
 	}
 
@@ -311,7 +338,7 @@ func TestEndOrphanRefusesAStateWithoutProcessIdentity(t *testing.T) {
 			}
 			mutate(&st)
 
-			if err := r.endOrphan(&st); !errors.Is(err, ErrStepState) {
+			if err := r.endOrphan(t.Context(), &st); !errors.Is(err, ErrStepState) {
 				t.Fatalf("endOrphan = %v, want ErrStepState", err)
 			}
 
@@ -522,7 +549,7 @@ func TestEndOrphanSendsNoSignalForALiveReusedLeaderWithAChildFirst(t *testing.T)
 
 	c, st := fakeOrphan(t, ident, membersOf(10001, 9998))
 
-	if err := c.run.endOrphan(&st); err != nil {
+	if err := c.run.endOrphan(t.Context(), &st); err != nil {
 		t.Fatalf("endOrphan = %v", err)
 	}
 
@@ -542,7 +569,7 @@ func TestEndOrphanKillsALiveLeaderOnce(t *testing.T) {
 
 	c, st := fakeOrphan(t, ident, membersOf())
 
-	if err := c.run.endOrphan(&st); err != nil {
+	if err := c.run.endOrphan(t.Context(), &st); err != nil {
 		t.Fatalf("endOrphan = %v", err)
 	}
 
@@ -563,7 +590,7 @@ func TestEndOrphanRefusesALeaderThatLeadsAnotherGroup(t *testing.T) {
 
 	c, st := fakeOrphan(t, ident, membersOf())
 
-	if err := c.run.endOrphan(&st); !errors.Is(err, ErrStepState) {
+	if err := c.run.endOrphan(t.Context(), &st); !errors.Is(err, ErrStepState) {
 		t.Fatalf("endOrphan = %v, want ErrStepState", err)
 	}
 
@@ -632,7 +659,7 @@ func TestEndOrphanFailsClosed(t *testing.T) {
 
 			c, st := fakeOrphan(t, tt.ident, tt.members)
 
-			if err := c.run.endOrphan(&st); err == nil {
+			if err := c.run.endOrphan(t.Context(), &st); err == nil {
 				t.Fatal("endOrphan = nil, want an error")
 			}
 
@@ -654,13 +681,15 @@ func TestEndOrphanSkipsAMemberThatEnded(t *testing.T) {
 
 	c, st := fakeOrphan(t, ident, membersOf(10001, 10002))
 
-	if err := c.run.endOrphan(&st); err != nil {
+	if err := c.run.endOrphan(t.Context(), &st); err != nil {
 		t.Fatalf("endOrphan = %v", err)
 	}
 
-	if pids := c.rec.pids; len(pids) != 1 || pids[0] != -9998 {
-		t.Fatalf("kill pids = %v, want [-9998]", pids)
+	if len(c.rec.pids) != 0 {
+		t.Fatalf("kill pids = %v, want no signal", c.rec.pids)
 	}
+
+	wantLeaderGoneRecord(t, c.run, 1)
 }
 
 // TestEndOrphanSendsNoSignalToAnEmptyGroup proves that a group with no
@@ -670,7 +699,7 @@ func TestEndOrphanSendsNoSignalToAnEmptyGroup(t *testing.T) {
 
 	c, st := fakeOrphan(t, identOf(nil, nil), membersOf())
 
-	if err := c.run.endOrphan(&st); err != nil {
+	if err := c.run.endOrphan(t.Context(), &st); err != nil {
 		t.Fatalf("endOrphan = %v", err)
 	}
 

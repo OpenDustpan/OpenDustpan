@@ -3,6 +3,8 @@ package run
 import (
 	"errors"
 	"os"
+	"os/exec"
+	"syscall"
 	"testing"
 )
 
@@ -18,7 +20,7 @@ func TestEndOrphanRefusesAStateWhoseSessionIsNotItsPid(t *testing.T) {
 	c, st := fakeOrphan(t, identOf(nil, nil), membersOf())
 	st.Sid = 777
 
-	if err := c.run.endOrphan(&st); !errors.Is(err, ErrStepState) {
+	if err := c.run.endOrphan(t.Context(), &st); !errors.Is(err, ErrStepState) {
 		t.Fatalf("endOrphan = %v, want ErrStepState", err)
 	}
 
@@ -42,7 +44,7 @@ func TestEndOrphanRefusesAStartTimeThatIsNotANumber(t *testing.T) {
 			c, st := fakeOrphan(t, identOf(nil, nil), membersOf())
 			st.PidStart = start
 
-			if err := c.run.endOrphan(&st); !errors.Is(err, ErrStepState) {
+			if err := c.run.endOrphan(t.Context(), &st); !errors.Is(err, ErrStepState) {
 				t.Fatalf("endOrphan = %v, want ErrStepState", err)
 			}
 
@@ -65,7 +67,7 @@ func TestEndOrphanRefusesALiveLeaderOfAnotherSession(t *testing.T) {
 
 	c, st := fakeOrphan(t, ident, membersOf())
 
-	if err := c.run.endOrphan(&st); !errors.Is(err, ErrStepState) {
+	if err := c.run.endOrphan(t.Context(), &st); !errors.Is(err, ErrStepState) {
 		t.Fatalf("endOrphan = %v, want ErrStepState", err)
 	}
 
@@ -98,7 +100,7 @@ func TestEndOrphanSendsNoSignalWhenTheStoredPidRunsAgain(t *testing.T) {
 
 	c, st := fakeOrphan(t, ident, membersOf(9998, 10001))
 
-	if err := c.run.endOrphan(&st); err != nil {
+	if err := c.run.endOrphan(t.Context(), &st); err != nil {
 		t.Fatalf("endOrphan = %v", err)
 	}
 
@@ -119,7 +121,7 @@ func TestEndOrphanRefusesAMemberInAnotherGroup(t *testing.T) {
 
 	c, st := fakeOrphan(t, ident, membersOf(10001))
 
-	if err := c.run.endOrphan(&st); !errors.Is(err, ErrStepState) {
+	if err := c.run.endOrphan(t.Context(), &st); !errors.Is(err, ErrStepState) {
 		t.Fatalf("endOrphan = %v, want ErrStepState", err)
 	}
 
@@ -142,7 +144,7 @@ func TestEndOrphanRefusesAMemberStartThatDoesNotParse(t *testing.T) {
 	// failed parse returns, so only the parse check can refuse the member.
 	st.PidStart = "0123abcd-0000:0"
 
-	if err := c.run.endOrphan(&st); !errors.Is(err, ErrStepState) {
+	if err := c.run.endOrphan(t.Context(), &st); !errors.Is(err, ErrStepState) {
 		t.Fatalf("endOrphan = %v, want ErrStepState", err)
 	}
 
@@ -163,13 +165,15 @@ func TestEndOrphanAcceptsAMemberThatStartedWithTheLeader(t *testing.T) {
 
 	c, st := fakeOrphan(t, ident, membersOf(10001))
 
-	if err := c.run.endOrphan(&st); err != nil {
+	if err := c.run.endOrphan(t.Context(), &st); err != nil {
 		t.Fatalf("endOrphan = %v", err)
 	}
 
-	if pids := c.rec.pids; len(pids) != 1 || pids[0] != -9998 {
-		t.Fatalf("kill pids = %v, want [-9998]", pids)
+	if len(c.rec.pids) != 0 {
+		t.Fatalf("kill pids = %v, want no signal", c.rec.pids)
 	}
+
+	wantLeaderGoneRecord(t, c.run, 1)
 }
 
 // TestValidateRefusesASessionThatIsNotThePid proves that a running state
@@ -179,8 +183,10 @@ func TestValidateRefusesASessionThatIsNotThePid(t *testing.T) {
 	t.Parallel()
 
 	for name, change := range map[string]func(*StepState){
-		"running with another session": func(st *StepState) { st.Sid = 777 },
-		"done with a negative session": func(st *StepState) { st.State = stepDone; st.Sid = -1 },
+		"running with another session":   func(st *StepState) { st.Sid = 777 },
+		"done with a negative session":   func(st *StepState) { st.State = stepDone; st.Sid = -1 },
+		"done with a sid other than pid": func(st *StepState) { st.State = stepDone; st.Sid = 777 },
+		"starting with a session":        func(st *StepState) { st.State = stepStarting; st.Pid = 0; st.Sid = 777 },
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -222,5 +228,184 @@ func TestRunStepRecordsOneRefusalWhenTheStateCannotBeRead(t *testing.T) {
 
 	if refusals := guardRefusals(t, r); refusals != 1 {
 		t.Fatalf("refusals = %d, want one audit entry", refusals)
+	}
+}
+
+// startingState returns the state that freshStep stores before the start.
+func startingState() StepState {
+	return StepState{
+		Name: "step", State: stepStarting, ExitCode: -1, Reason: "", StartedAt: "2026-12-05T12:00:00Z",
+		FinishedAt: "", NextLogSeq: 0, LogChunks: 0, LogSHA256: "", LogNotStore: false, Pid: 0,
+		PidStart: "", BootID: "", Sid: 0, Reported: false,
+	}
+}
+
+// TestWaitStartedKillsARefusedProcessThatIsNotALeader proves that a process
+// that is not the leader of its own group is killed when the launcher
+// refuses it. It starts with no new session, so the signal to the group of
+// its pid reaches nothing. The test uses the real kill and the real reads.
+func TestWaitStartedKillsARefusedProcessThatIsNotALeader(t *testing.T) {
+	t.Parallel()
+
+	r := guardRun(t, newGuardTransport(), assignmentOf("", ""))
+	if err := r.store.Store("step", startingState()); err != nil {
+		t.Fatalf("store the starting state: %v", err)
+	}
+
+	cmd := exec.CommandContext(t.Context(), "sleep", "60")
+	cmd.SysProcAttr = nil
+
+	t.Cleanup(func() { stopTestProcess(t, cmd) })
+
+	if err := r.waitStarted("step", cmd); !errors.Is(err, errStepState) {
+		t.Fatalf("waitStarted = %v, want errStepState", err)
+	}
+
+	if !waitEnded(t, cmd.Process.Pid) {
+		t.Fatalf("the refused process %d still runs", cmd.Process.Pid)
+	}
+}
+
+// TestStepStartsInItsOwnSession proves that a step process leads its own
+// session and its own group, and that the stored state names both.
+func TestStepStartsInItsOwnSession(t *testing.T) {
+	t.Parallel()
+
+	r := guardRun(t, newGuardTransport(), assignmentOf("", ""))
+	if err := r.store.Store("step", startingState()); err != nil {
+		t.Fatalf("store the starting state: %v", err)
+	}
+
+	cmd := exec.CommandContext(t.Context(), "sleep", "60")
+	cmd.SysProcAttr = sysProcAttr()
+
+	t.Cleanup(func() { stopTestProcess(t, cmd) })
+
+	if err := r.waitStarted("step", cmd); err != nil {
+		t.Fatalf("waitStarted = %v", err)
+	}
+
+	pid := cmd.Process.Pid
+
+	ident, err := readProcessIdentity(pid)
+	if err != nil {
+		t.Fatalf("read the identity: %v", err)
+	}
+
+	if ident.session != pid || ident.group != pid {
+		t.Fatalf("pid %d is in session %d and group %d, want both %d", pid, ident.session, ident.group, pid)
+	}
+
+	got, err := r.store.Load("step")
+	if err != nil {
+		t.Fatalf("load the state: %v", err)
+	}
+
+	if got.Pid != pid || got.Sid != pid || got.State != stepRunning {
+		t.Fatalf("stored pid %d, sid %d, state %q, want pid and sid %d, running", got.Pid, got.Sid, got.State, pid)
+	}
+}
+
+// TestSignalFailureEndsTheStepClosedWithARecord proves that a signal that
+// fails for a reason other than an empty group is kept, and that it gives a
+// failed result and one audit record with the step name.
+func TestSignalFailureEndsTheStepClosedWithARecord(t *testing.T) {
+	t.Parallel()
+
+	r := guardRun(t, newGuardTransport(), assignmentOf("", ""))
+	r.kill = func(int, syscall.Signal) error { return syscall.EPERM }
+
+	r.signalGroup(4242, syscall.SIGKILL)
+
+	err := r.takeSignalErr()
+	if !errors.Is(err, syscall.EPERM) {
+		t.Fatalf("takeSignalErr = %v, want EPERM", err)
+	}
+
+	if again := r.takeSignalErr(); again != nil {
+		t.Fatalf("takeSignalErr again = %v, want nil: the first call clears it", again)
+	}
+
+	res := r.signalFailed(t.Context(), "step", err)
+	if res.exitCode != -1 || res.reason != signalFailedReason {
+		t.Fatalf("signalFailed = %+v, want exit code -1 and %q", res, signalFailedReason)
+	}
+
+	if n := guardRefusals(t, r); n != 1 {
+		t.Fatalf("refusals = %d, want 1", n)
+	}
+}
+
+// TestSignalOfAnEmptyGroupIsNoFailure proves that ESRCH is not a failure.
+func TestSignalOfAnEmptyGroupIsNoFailure(t *testing.T) {
+	t.Parallel()
+
+	r := guardRun(t, newGuardTransport(), assignmentOf("", ""))
+	r.kill = func(int, syscall.Signal) error { return syscall.ESRCH }
+
+	r.signalGroup(4242, syscall.SIGKILL)
+
+	if err := r.takeSignalErr(); err != nil {
+		t.Fatalf("takeSignalErr = %v, want nil", err)
+	}
+}
+
+// TestRefusedStartKeepsAFailedKillOfTheProcess proves that a failed kill of
+// a refused process is kept for the record, also when the group signal
+// works.
+func TestRefusedStartKeepsAFailedKillOfTheProcess(t *testing.T) {
+	t.Parallel()
+
+	r := guardRun(t, newGuardTransport(), assignmentOf("", ""))
+	r.kill = func(pid int, _ syscall.Signal) error {
+		if pid > 0 {
+			return syscall.EPERM
+		}
+
+		return nil
+	}
+
+	r.endRefused(4242)
+
+	if err := r.takeSignalErr(); !errors.Is(err, syscall.EPERM) {
+		t.Fatalf("takeSignalErr = %v, want EPERM", err)
+	}
+}
+
+// TestEndOrphanReturnsAFailedSignal proves that the end of an orphan with a
+// live leader fails closed when the signal fails.
+func TestEndOrphanReturnsAFailedSignal(t *testing.T) {
+	t.Parallel()
+
+	ident := identOf(map[int]processIdentity{
+		9998: {bootID: "0123abcd-0000", start: "100", group: 9998, session: 9998},
+	}, nil)
+
+	c, st := fakeOrphan(t, ident, membersOf())
+	c.run.kill = func(int, syscall.Signal) error { return syscall.EPERM }
+
+	if err := c.run.endOrphan(t.Context(), &st); !errors.Is(err, syscall.EPERM) {
+		t.Fatalf("endOrphan = %v, want EPERM", err)
+	}
+}
+
+// TestRunStepFailsClosedWhenTheFinalSignalFails proves that a step that
+// ended on its own still fails closed, with one audit record, when the
+// launcher cannot signal its group at the end.
+func TestRunStepFailsClosedWhenTheFinalSignalFails(t *testing.T) {
+	t.Parallel()
+
+	r := guardRun(t, newGuardTransport(), assignmentOf("", ""))
+	r.kill = func(int, syscall.Signal) error { return syscall.EPERM }
+
+	step := stepOf()
+
+	res := r.runStep(t.Context(), &step)
+	if res.exitCode != -1 || res.reason != signalFailedReason {
+		t.Fatalf("runStep = %+v, want exit code -1 and %q", res, signalFailedReason)
+	}
+
+	if n := guardRefusals(t, r); n != 1 {
+		t.Fatalf("refusals = %d, want 1", n)
 	}
 }

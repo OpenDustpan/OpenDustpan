@@ -64,8 +64,9 @@ type StepState struct {
 	Pid         int    `json:"pid,omitempty"`
 	PidStart    string `json:"pidStart,omitempty"`
 	BootID      string `json:"bootID,omitempty"`
-	// Sid is the session of the leader of the step. A restart uses it as a
-	// second fact when the leader has ended.
+	// Sid is the session of the leader of the step. The step starts in its
+	// own session, so Sid is zero or the same as Pid, in every state. A
+	// restart uses it as a second fact when it judges a member of the group.
 	Sid      int  `json:"sid,omitempty"`
 	Reported bool `json:"reported,omitempty"`
 }
@@ -430,7 +431,7 @@ func (s StepState) validateProcess() error {
 	// launcher's own process group, and a negative pid names no process.
 	// The starting state has no process yet, so pid 0 is allowed there.
 	//
-	// Defense in depth: endOrphan and killGroup refuse a pid that is not
+	// Defense in depth: endOrphan and send refuse a pid that is not
 	// positive; this check stays so that a hostile state file cannot reach
 	// either of them.
 	if s.Pid < 0 || (s.State == stepRunning && s.Pid == 0) {
@@ -448,14 +449,28 @@ func (s StepState) validateProcess() error {
 		return fmt.Errorf("%w: boot ID", ErrStepState)
 	}
 
-	// Defense in depth: the check above covers a running step; this check
-	// stays so that a state in another state never keeps a session that no
-	// process has, and a later change of the state cannot make it valid.
-	if s.Sid < 0 {
-		return fmt.Errorf("%w: session %d", ErrStepState, s.Sid)
+	if err := s.validateSession(); err != nil {
+		return err
 	}
 
 	return s.validatePidStart()
+}
+
+// validateSession checks the stored session of a step.
+func (s StepState) validateSession() error {
+	// The leader of a step leads its own session, so a stored session is the
+	// stored pid in every state. A state with a session that is not its pid
+	// is refused, also a done state: no later code may judge a group by it.
+	//
+	// Defense in depth: endOrphan checks the same fact before it judges a
+	// group, and onStart stores only a leader of its own session; this check
+	// stays so that a state file that another release or a person wrote
+	// never keeps a session that no step process has.
+	if s.Sid < 0 || (s.Sid != 0 && s.Sid != s.Pid) {
+		return fmt.Errorf("%w: session %d for pid %d", ErrStepState, s.Sid, s.Pid)
+	}
+
+	return nil
 }
 
 // validatePidStart checks the stored start of the process of a step.
