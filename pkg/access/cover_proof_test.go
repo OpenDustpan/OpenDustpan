@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -11,11 +12,20 @@ import (
 	"opendustpan.org/opendustpan/pkg/setting"
 )
 
-// TestCoverProof tests newCoverProof: a holder that covers the target gets a
-// proof with the sorted actions of the target, a holder that lacks an action
-// gets no proof and that action, and a compare that fails gets no proof.
-func TestCoverProof(t *testing.T) {
-	t.Parallel()
+// coverReaches holds the reaches that the tests of the cover proof compare:
+// an administrator, a service principal with the viewer role only, and a
+// service principal with one more action.
+type coverReaches struct {
+	fixture *fixture
+	holder  access.Reach
+	plain   access.Reach
+	ops     access.Reach
+	holdID  string
+}
+
+// newCoverReaches seeds the cover fixture and reads the three reaches.
+func newCoverReaches(t *testing.T) coverReaches {
+	t.Helper()
 
 	f, acct := coverFixture(t)
 
@@ -24,81 +34,102 @@ func TestCoverProof(t *testing.T) {
 		t.Fatalf("admin principal: %v", err)
 	}
 
-	holder, err := access.ReachOf(t.Context(), f.reach(), acctRec.ID)
-	if err != nil {
-		t.Fatalf("holder reach: %v", err)
+	read := func(id string) access.Reach {
+		r, readErr := access.ReachOf(t.Context(), f.reach(), id)
+		if readErr != nil {
+			t.Fatalf("reach of %q: %v", id, readErr)
+		}
+
+		return r
 	}
 
-	plain, err := access.ReachOf(t.Context(), f.reach(), "prn-svc-plain")
-	if err != nil {
-		t.Fatalf("plain reach: %v", err)
+	return coverReaches{
+		fixture: f,
+		holder:  read(acctRec.ID),
+		plain:   read("prn-svc-plain"),
+		ops:     read("prn-svc-ops"),
+		holdID:  acctRec.ID,
+	}
+}
+
+// compareHeld orders held actions by object and then by action.
+func compareHeld(a, b access.HeldAction) int {
+	if c := strings.Compare(a.Object.String(), b.Object.String()); c != 0 {
+		return c
 	}
 
-	ops, err := access.ReachOf(t.Context(), f.reach(), "prn-svc-ops")
-	if err != nil {
-		t.Fatalf("ops reach: %v", err)
+	return strings.Compare(string(a.Action), string(b.Action))
+}
+
+// TestCoverProofCoveringHolder tests that a holder that covers the target
+// gets a proof with the sorted actions of the target.
+func TestCoverProofCoveringHolder(t *testing.T) {
+	t.Parallel()
+
+	r := newCoverReaches(t)
+
+	res, err := access.NewCoverProofForTest(t.Context(), r.holder, r.plain)
+	if err != nil || !res.HasProof || len(res.Missing) != 0 {
+		t.Fatalf("proof = %+v, err = %v, want a proof and no missing action", res, err)
 	}
 
-	t.Run("covering holder", func(t *testing.T) {
-		t.Parallel()
+	if len(res.Approved) == 0 {
+		t.Fatal("approved reach is empty, want the actions of the target")
+	}
 
-		res, proofErr := access.NewCoverProofForTest(t.Context(), holder, plain)
-		if proofErr != nil || !res.HasProof || len(res.Missing) != 0 {
-			t.Fatalf("proof = %+v, err = %v, want a proof and no missing action", res, proofErr)
-		}
+	if !slices.IsSortedFunc(res.Approved, compareHeld) {
+		t.Fatalf("approved reach is not sorted: %v", res.Approved)
+	}
+}
 
-		if len(res.Approved) == 0 {
-			t.Fatal("approved reach is empty, want the actions of the target")
-		}
+// TestCoverProofHolderLacksAction tests that a holder that lacks an action
+// gets no proof and the missing action.
+func TestCoverProofHolderLacksAction(t *testing.T) {
+	t.Parallel()
 
-		if !slices.IsSortedFunc(res.Approved, func(a, b access.HeldAction) int {
-			if c := compareStrings(a.Object.String(), b.Object.String()); c != 0 {
-				return c
-			}
+	r := newCoverReaches(t)
 
-			return compareStrings(string(a.Action), string(b.Action))
-		}) {
-			t.Fatalf("approved reach is not sorted: %v", res.Approved)
-		}
-	})
+	res, err := access.NewCoverProofForTest(t.Context(), r.holder, r.ops)
+	if err != nil || res.HasProof || len(res.Missing) == 0 {
+		t.Fatalf("proof = %+v, err = %v, want no proof and a missing action", res, err)
+	}
+}
 
-	t.Run("holder lacks an action", func(t *testing.T) {
-		t.Parallel()
+// TestCoverProofEmptyTarget tests that an empty target gets a proof with an
+// empty set.
+func TestCoverProofEmptyTarget(t *testing.T) {
+	t.Parallel()
 
-		res, proofErr := access.NewCoverProofForTest(t.Context(), holder, ops)
-		if proofErr != nil || res.HasProof || len(res.Missing) == 0 {
-			t.Fatalf("proof = %+v, err = %v, want no proof and a missing action", res, proofErr)
-		}
-	})
+	r := newCoverReaches(t)
 
-	t.Run("empty target", func(t *testing.T) {
-		t.Parallel()
+	res, err := access.NewCoverProofForTest(t.Context(), r.holder, access.Reach{})
+	if err != nil || !res.HasProof || len(res.Approved) != 0 || len(res.Missing) != 0 {
+		t.Fatalf("proof = %+v, err = %v, want a proof with an empty set", res, err)
+	}
+}
 
-		res, proofErr := access.NewCoverProofForTest(t.Context(), holder, access.Reach{})
-		if proofErr != nil || !res.HasProof || len(res.Approved) != 0 || len(res.Missing) != 0 {
-			t.Fatalf("proof = %+v, err = %v, want a proof with an empty set", res, proofErr)
-		}
-	})
+// TestCoverProofCompareFails tests that a compare that fails gives no proof
+// and an error.
+func TestCoverProofCompareFails(t *testing.T) {
+	t.Parallel()
 
-	t.Run("compare fails", func(t *testing.T) {
-		t.Parallel()
+	r := newCoverReaches(t)
 
-		settings := &switchSettings{inner: access.FixedSettings(true)}
-		cfg := f.reach()
-		cfg.Settings = settings
+	settings := &switchSettings{inner: access.FixedSettings(true), fail: atomic.Bool{}}
+	cfg := r.fixture.reach()
+	cfg.Settings = settings
 
-		broken, brokenErr := access.ReachOf(t.Context(), cfg, acctRec.ID)
-		if brokenErr != nil {
-			t.Fatalf("reach: %v", brokenErr)
-		}
+	broken, err := access.ReachOf(t.Context(), cfg, r.holdID)
+	if err != nil {
+		t.Fatalf("reach: %v", err)
+	}
 
-		settings.fail.Store(true)
+	settings.fail.Store(true)
 
-		res, proofErr := access.NewCoverProofForTest(t.Context(), broken, plain)
-		if proofErr == nil || res.HasProof {
-			t.Fatalf("proof = %+v, err = %v, want no proof and an error", res, proofErr)
-		}
-	})
+	res, err := access.NewCoverProofForTest(t.Context(), broken, r.plain)
+	if err == nil || res.HasProof {
+		t.Fatalf("proof = %+v, err = %v, want no proof and an error", res, err)
+	}
 }
 
 // switchSettings is a settings port whose reads fail after fail is set.
@@ -107,66 +138,43 @@ type switchSettings struct {
 	fail  atomic.Bool
 }
 
+var errSettingsDown = errors.New("settings down")
+
 // Effective answers as the inner port, or fails when fail is set.
 func (s *switchSettings) Effective(ctx context.Context, scope setting.Scope, key string) (setting.Item, error) {
 	if s.fail.Load() {
 		return setting.Item{}, errSettingsDown
 	}
 
-	return s.inner.Effective(ctx, scope, key) //nolint:wrapcheck // test double
+	return s.inner.Effective(ctx, scope, key)
 }
 
-var errSettingsDown = errors.New("settings down")
+// TestCoverProofZeroValueIsNoProof is the hostile test of the check of the
+// proof: the check refuses the zero value of the proof, and accepts a proof
+// that comes from the compare.
+func TestCoverProofZeroValueIsNoProof(t *testing.T) {
+	t.Parallel()
 
-func compareStrings(a, b string) int {
-	switch {
-	case a < b:
-		return -1
-	case a > b:
-		return 1
-	default:
-		return 0
+	if err := access.RequireNoCoverProofForTest(); !errors.Is(err, access.ErrEscalation) {
+		t.Fatalf("err = %v, want ErrEscalation", err)
+	}
+
+	if err := access.RequireCoverProofFromCompareForTest(access.Reach{}); err != nil {
+		t.Fatalf("a proof from the compare: err = %v, want nil", err)
 	}
 }
 
-// TestCoverProofOnlyFromCompare is the hostile test of the cover proof: the
-// check refuses the zero value of the proof, and a holder that covers all
-// but one action never gets a proof.
-func TestCoverProofOnlyFromCompare(t *testing.T) {
+// TestCoverProofAllButOneAction is the hostile test of the compare: a holder
+// that covers all but one action of the target never gets a proof. The
+// holder is svc-plain, which has the viewer role only. The target is
+// svc-ops, which has one more action.
+func TestCoverProofAllButOneAction(t *testing.T) {
 	t.Parallel()
 
-	f, _ := coverFixture(t)
+	r := newCoverReaches(t)
 
-	t.Run("zero value is no proof", func(t *testing.T) {
-		t.Parallel()
-
-		if err := access.RequireCoverProofForTest(false, access.Reach{}); !errors.Is(err, access.ErrEscalation) {
-			t.Fatalf("err = %v, want ErrEscalation", err)
-		}
-
-		if err := access.RequireCoverProofForTest(true, access.Reach{}); err != nil {
-			t.Fatalf("a proof from the compare: err = %v, want nil", err)
-		}
-	})
-
-	t.Run("all but one action", func(t *testing.T) {
-		t.Parallel()
-
-		// The holder is svc-plain, which has the viewer role only; the
-		// target is svc-ops, which has one more action.
-		holder, err := access.ReachOf(t.Context(), f.reach(), "prn-svc-plain")
-		if err != nil {
-			t.Fatalf("holder reach: %v", err)
-		}
-
-		target, err := access.ReachOf(t.Context(), f.reach(), "prn-svc-ops")
-		if err != nil {
-			t.Fatalf("target reach: %v", err)
-		}
-
-		res, err := access.NewCoverProofForTest(t.Context(), holder, target)
-		if err != nil || res.HasProof || len(res.Missing) == 0 {
-			t.Fatalf("proof = %+v, err = %v, want no proof and the missing actions", res, err)
-		}
-	})
+	res, err := access.NewCoverProofForTest(t.Context(), r.plain, r.ops)
+	if err != nil || res.HasProof || len(res.Missing) == 0 {
+		t.Fatalf("proof = %+v, err = %v, want no proof and the missing actions", res, err)
+	}
 }

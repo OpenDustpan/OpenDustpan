@@ -1736,7 +1736,9 @@ func (s *Service) checkPrincipalReach(
 
 	principalID := obj.PrincipalID()
 
-	holder, proof, missing, err := s.missingReachActions(ctx, granter, principalID)
+	check, err := s.missingReachActions(ctx, granter, principalID)
+	holder, proof, missing := check.holder, check.proof, check.missing
+
 	if err != nil {
 		return principalReachRefusal(ctx, holder, principalID, missing, err)
 	}
@@ -1755,38 +1757,46 @@ func (s *Service) checkPrincipalReach(
 	return nil
 }
 
-// missingReachActions returns the reach of granter, the cover proof, and the actions of the
-// reach of the service principal principalID that it does not hold. A
-// missing port and a granter with no principal record answer an error: the
-// caller then refuses the grant.
+// reachCheck is the result of the reach compare of a grant: the reach of the
+// granter, the cover proof, and the actions that the granter lacks.
+type reachCheck struct {
+	holder  Reach
+	proof   *coverProof
+	missing []HeldAction
+}
+
+// missingReachActions returns the reach of granter, the cover proof, and the
+// actions of the reach of the service principal principalID that it does not
+// hold. A missing port and a granter with no principal record answer an
+// error: the caller then refuses the grant.
 func (s *Service) missingReachActions(
 	ctx context.Context, granter identity.Principal, principalID string,
-) (Reach, *coverProof, []HeldAction, error) {
+) (reachCheck, error) {
 	if err := s.reachReady(); err != nil {
-		return Reach{}, nil, nil, err
+		return reachCheck{}, err
 	}
 
 	p, err := s.directory.GetPrincipalBySubject(ctx, granter.Subject)
 	if err != nil {
-		return Reach{}, nil, nil, fmt.Errorf("read the principal of the caller %q: %w", granter.Subject, err)
+		return reachCheck{}, fmt.Errorf("read the principal of the caller %q: %w", granter.Subject, err)
 	}
 
 	holder, err := ReachOf(ctx, s.reach, p.ID)
 	if err != nil {
-		return Reach{}, nil, nil, fmt.Errorf("read the reach of the caller: %w", err)
+		return reachCheck{}, fmt.Errorf("read the reach of the caller: %w", err)
 	}
 
 	target, err := ReachOf(ctx, s.reach, principalID)
 	if err != nil {
-		return holder, nil, nil, fmt.Errorf("read the reach of principal %q: %w", principalID, err)
+		return reachCheck{holder: holder}, fmt.Errorf("read the reach of principal %q: %w", principalID, err)
 	}
 
 	proof, missing, err := newCoverProof(ctx, holder, target)
 	if err != nil {
-		return holder, nil, nil, err
+		return reachCheck{holder: holder}, err
 	}
 
-	return holder, proof, missing, nil
+	return reachCheck{holder: holder, proof: proof, missing: missing}, nil
 }
 
 // reachReady returns an error when the reach config does not hold the ports
