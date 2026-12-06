@@ -23,7 +23,8 @@ func hostileOtherJob(r *rig, id job.ID, unit identity.Object, ref job.LogRef) {
 	other.Phases = slices.Clone(base.Phases)
 	other.Phases[0].Steps = []job.StepRecord{{
 		Name: "plan", Token: 1, ExitCode: 0, StartedAt: ref.CreatedAt, FinishedAt: ref.ClosedAt, Log: &ref,
-		Earlier: nil,
+		Earlier:     nil,
+		CleanupMode: "",
 	}}
 
 	r.store.jobs[id] = other
@@ -123,7 +124,8 @@ func TestRedactHostileServiceRefusesBeforeAnyBlobRead(t *testing.T) {
 				r.seed(func(j *job.Job) {
 					j.Phases[0].Steps = []job.StepRecord{{
 						Name: "plan", Token: 1, ExitCode: 0, StartedAt: closed, FinishedAt: closed, Log: &current,
-						Earlier: []job.LogRef{older},
+						Earlier:     []job.LogRef{older},
+						CleanupMode: "",
 					}}
 				})
 			},

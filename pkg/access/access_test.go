@@ -991,7 +991,8 @@ func redactJobOn(unit identity.Object) job.Job {
 	}
 	step := job.StepRecord{
 		Name: "plan", Token: 1, ExitCode: 0, StartedAt: closed.Add(-time.Minute), FinishedAt: closed, Log: &log,
-		Earlier: nil,
+		Earlier:     nil,
+		CleanupMode: "",
 	}
 
 	return job.Job{

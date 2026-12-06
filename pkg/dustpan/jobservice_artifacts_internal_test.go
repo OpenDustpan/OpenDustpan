@@ -453,6 +453,7 @@ func artifactRouteJobValue(t *testing.T, ns namespace.Name, log job.LogRef) job.
 
 	step := job.StepRecord{
 		Name: "plan", Token: 1, ExitCode: 0, StartedAt: at, FinishedAt: at, Log: nil, Earlier: nil,
+		CleanupMode: "",
 	}
 	if log.ID != "" {
 		step.Log = &log
