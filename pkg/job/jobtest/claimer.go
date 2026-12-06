@@ -276,6 +276,7 @@ func begun(a *job.Assignment, name string) job.StepRecord {
 		Log:         nil,
 		Earlier:     nil,
 		CleanupMode: "",
+		RunAs:       nil,
 	}
 }
 

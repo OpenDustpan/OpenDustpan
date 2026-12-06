@@ -2836,3 +2836,161 @@ func TestSessionWithNoStepUserWritesNoEntry(t *testing.T) {
 		})
 	}
 }
+
+// TestSessionRefusesAHostileStepUserKey proves that a duplicate stepUser key
+// and a key that differs from stepUser in letter case only are refused: the
+// decoder of the body would take the last of two keys and a key in any case.
+//
+// Removal test: remove the key check, and both rows give a session.
+func TestSessionRefusesAHostileStepUserKey(t *testing.T) {
+	t.Parallel()
+
+	rows := []struct {
+		name   string
+		mutate func(raw []byte) []byte
+		reason string
+	}{
+		{"a key twice", func(raw []byte) []byte {
+			return bytes.Replace(raw, []byte(`"stepUser":`), []byte(`"stepUser":{"uid":1,"gid":1},"stepUser":`), 1)
+		}, "step-user-key-duplicate"},
+		{"a key in another case", func(raw []byte) []byte {
+			return bytes.Replace(raw, []byte(`"stepUser":`), []byte(`"StepUser":`), 1)
+		}, "step-user-key-unknown"},
+	}
+
+	for _, b := range wiringBackends() {
+		for _, tc := range rows {
+			t.Run(b.name+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				s, log := newAuditedSessionEnv(t, b, everyRefusalLimiter())
+				x := s.newExchange(s.runner.handoff(s.work.Operation))
+				x.stepUser = json.RawMessage(`{"uid": 3000, "gid": 3000}`)
+				x.mutate = tc.mutate
+
+				requireStepUserRefusal(t, s, log, &x, tc.reason)
+			})
+		}
+	}
+}
+
+// TestSessionRefusesTrailingDataAfterTheBody proves that data after the first
+// JSON value of the body is refused for a request that has a stepUser.
+//
+// Removal test: remove the check after the loop of topLevelKeyReason, and the
+// row gives a session.
+func TestSessionRefusesTrailingDataAfterTheBody(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range wiringBackends() {
+		t.Run(b.name, func(t *testing.T) {
+			t.Parallel()
+
+			s, log := newAuditedSessionEnv(t, b, everyRefusalLimiter())
+			x := s.newExchange(s.runner.handoff(s.work.Operation))
+			x.stepUser = json.RawMessage(`{"uid": 3000, "gid": 3000}`)
+			x.mutate = func(raw []byte) []byte { return append(raw, []byte(` {"stepUser": null}`)...) }
+
+			requireStepUserRefusal(t, s, log, &x, "step-user-type")
+		})
+	}
+}
+
+// runAsRow is one step end for the rules of runAs.
+type runAsRow struct {
+	name string
+	// session is the stepUser of the session, or empty for none.
+	session string
+	// runAs is the raw runAs of the step end, or empty for none.
+	runAs string
+	// mutate changes the encoded body.
+	mutate func(raw []byte) []byte
+	status int
+}
+
+func runAsRows() []runAsRow {
+	const step = `{"uid": 3000, "gid": 3000}`
+
+	return []runAsRow{
+		{"no step user and no runAs", "", "", nil, http.StatusNoContent},
+		{"a step user and its runAs", step, step, nil, http.StatusNoContent},
+		{"no step user and a runAs", "", step, nil, http.StatusBadRequest},
+		{"no step user and runAs null", "", `null`, nil, http.StatusBadRequest},
+		{"a step user and no runAs", step, "", nil, http.StatusBadRequest},
+		{"a step user and another user", step, `{"uid": 3001, "gid": 3000}`, nil, http.StatusBadRequest},
+		{"a step user and another group", step, `{"uid": 3000, "gid": 3001}`, nil, http.StatusBadRequest},
+		{"a minus one", step, `{"uid": -1, "gid": 3000}`, nil, http.StatusBadRequest},
+		{"4294967295", step, `{"uid": 4294967295, "gid": 3000}`, nil, http.StatusBadRequest},
+		{"4294967296", step, `{"uid": 4294967296, "gid": 3000}`, nil, http.StatusBadRequest},
+		{"a string", step, `"3000:3000"`, nil, http.StatusBadRequest},
+		{"a fraction", step, `{"uid": 3000.0, "gid": 3000}`, nil, http.StatusBadRequest},
+		{"an exponent", step, `{"uid": 3e3, "gid": 3000}`, nil, http.StatusBadRequest},
+		{"an unknown key", step, `{"uid": 3000, "gid": 3000, "groups": [0]}`, nil, http.StatusBadRequest},
+		{"a key twice", step, step, func(raw []byte) []byte {
+			return bytes.Replace(raw, []byte(`"runAs":`), []byte(`"runAs":{"uid":1,"gid":1},"runAs":`), 1)
+		}, http.StatusBadRequest},
+		{"a key in another case", step, step, func(raw []byte) []byte {
+			return bytes.Replace(raw, []byte(`"runAs":`), []byte(`"RunAs":`), 1)
+		}, http.StatusBadRequest},
+	}
+}
+
+// TestStepEndChecksRunAs proves the rules of runAs: a session with a step user
+// needs the same runAs, a session with none accepts none, and each wrong value
+// gives 400 with the code invalid, one denial entry, and no stored step end.
+//
+// Removal test: remove checkRunAs, and the rows with a step user and no runAs,
+// and with another user, give 204.
+func TestStepEndChecksRunAs(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range wiringBackends() {
+		for _, tc := range runAsRows() {
+			t.Run(b.name+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				s, log := newAuditedSessionEnv(t, b, everyRefusalLimiter())
+				status := sendRunAsEnd(t, s, &tc)
+
+				if status != tc.status {
+					t.Fatalf("step end = %d, want %d", status, tc.status)
+				}
+
+				entries := log.entriesOf("runner.step.end-refused")
+				if want := map[bool]int{true: 1, false: 0}[tc.status == http.StatusBadRequest]; len(entries) != want {
+					t.Fatalf("denial entries = %+v, want %d", entries, want)
+				}
+			})
+		}
+	}
+}
+
+// sendRunAsEnd opens a session with the step user of the row, sends the step
+// end of the row and returns the status.
+func sendRunAsEnd(t *testing.T, s *sessionEnv, tc *runAsRow) int {
+	t.Helper()
+
+	var stepUser json.RawMessage
+	if tc.session != "" {
+		stepUser = json.RawMessage(tc.session)
+	}
+
+	l := s.launchAs(stepUser)
+	now := time.Now().UTC()
+	end := protocol.StepEnd{
+		ExitCode: 0, StartedAt: now, FinishedAt: now, LogChunks: 0, LogSHA256: "", RunAs: nil,
+	}
+
+	if tc.runAs != "" {
+		end.RunAs = json.RawMessage(tc.runAs)
+	}
+
+	call := l.post(stepPath(protocol.PathSessionStepEnd, "init"), end)
+	if tc.mutate != nil {
+		call.body = tc.mutate(call.body)
+	}
+
+	status, _ := l.do(call)
+
+	return status
+}

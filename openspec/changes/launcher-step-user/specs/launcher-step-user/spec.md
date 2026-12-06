@@ -250,7 +250,7 @@ The `process` coordinator and the Kubernetes coordinator SHALL start the launche
 
 ### Requirement: Record of the user of a step
 
-The step end SHALL carry `runAs` with the `uid` and the `gid` of the step, each from 0 to 4294967294. The server SHALL refuse a step end with no `runAs`, a bad value, or a `runAs` other than the step user of the session. The answer SHALL be status 400 with error code `invalid`, and the audit entry `runner.step.end-refused`. A step with no stored `runAs` SHALL show `"runAs": null` in the job API. With no step user in the session, any `runAs` from 0 to 4294967294 SHALL pass.
+When the session has a step user, the step end SHALL carry `runAs` with the `uid` and the `gid` of the step, each from 0 to 4294967294, and the launcher SHALL NOT send `runAs` when the session has no step user. For a session with a step user, the server SHALL refuse a step end with no `runAs`, a bad value, or a `runAs` other than the step user of the session. For a session with no step user, the server SHALL accept a step end with no `runAs` and SHALL refuse a step end with `runAs`. Each refusal SHALL be status 400 with error code `invalid`, and the audit entry `runner.step.end-refused` with outcome denied. A step with no stored `runAs` SHALL show `"runAs": null` in the job API.
 
 #### Scenario: job API shows the user
 - **WHEN** a step ran as `3000:3000` and an operator reads the job
@@ -260,8 +260,16 @@ The step end SHALL carry `runAs` with the `uid` and the `gid` of the step, each 
 - **WHEN** a step has no step end and an operator reads the job
 - **THEN** the step holds `"runAs": null`, not `{"uid": 0, "gid": 0}`
 
-#### Scenario: step end without runAs
-- **WHEN** a launcher sends a step end with no `runAs`
+#### Scenario: step end without runAs for a step user
+- **WHEN** the session has the step user `3000:3000` and a launcher sends a step end with no `runAs`
+- **THEN** the server answers 400 with error code `invalid`, stores no step end, and writes `runner.step.end-refused` with outcome denied
+
+#### Scenario: step end without runAs for the launcher user
+- **WHEN** the session has no step user and a launcher sends a step end with no `runAs`
+- **THEN** the server stores the step end, and the step in the job API holds `"runAs": null`
+
+#### Scenario: runAs from a session with no step user
+- **WHEN** the session has no step user and a step end carries `"runAs": {"uid": 0, "gid": 0}`
 - **THEN** the server answers 400 with error code `invalid`, stores no step end, and writes `runner.step.end-refused` with outcome denied
 
 #### Scenario: run as another user than the session

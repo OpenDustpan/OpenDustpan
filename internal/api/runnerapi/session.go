@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -642,6 +643,15 @@ func (h *Handler) openSession(w http.ResponseWriter, r *http.Request, c *call) {
 // launcher of another release cannot open a session for user 0 or for a value
 // that only some readers of JSON accept.
 func (h *Handler) checkStepUser(r *http.Request, c *call) (runner.StepUser, bool, error) {
+	// The decoder of the body takes a key in any letter case, and the last of
+	// two equal keys. A key that is not exactly stepUser, or that comes twice,
+	// is refused, so that no reader of the body sees another value than this one.
+	if why := topLevelKeyReason(c.body, "stepUser"); why != runner.StepUserOK {
+		err := fmt.Errorf("%w: the step user key is not valid: %s", runner.ErrInvalid, why)
+
+		return runner.StepUser{UID: 0, GID: 0}, false, h.refuseSession(r, string(why), err)
+	}
+
 	if len(c.handoff.StepUser) == 0 {
 		return runner.StepUser{UID: 0, GID: 0}, false, nil
 	}
@@ -654,6 +664,77 @@ func (h *Handler) checkStepUser(r *http.Request, c *call) (runner.StepUser, bool
 	}
 
 	return u, true, nil
+}
+
+// topLevelKeyReason checks the keys of the top-level object of body for the
+// key name: a key that is equal to name in letter case only is unknown, and a
+// key that comes twice is a duplicate. For a body that has the key, data after
+// the first JSON value is refused, so that no other reader of the body sees
+// another object than the decoder did. The decoder of the body, which accepts
+// all of these, has already passed it. It returns StepUserOK for a body with at
+// most one exact key and no other value after it.
+func topLevelKeyReason(body []byte, name string) runner.StepUserReason {
+	dec := json.NewDecoder(bytes.NewReader(body))
+
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return runner.StepUserOK
+	}
+
+	seen, reason := countKey(dec, name)
+	if reason != runner.StepUserOK {
+		return reason
+	}
+
+	if seen > 1 {
+		return runner.ReasonStepUserKeyDuplicate
+	}
+
+	if seen == 1 && trailingData(dec) {
+		return runner.ReasonStepUserType
+	}
+
+	return runner.StepUserOK
+}
+
+// countKey reads the keys of the open object. It returns how many times name
+// came, or the reason for a key that differs from name in letter case only. A
+// body that does not read is not its concern: the decoder refused it.
+func countKey(dec *json.Decoder, name string) (int, runner.StepUserReason) {
+	seen := 0
+
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return 0, runner.StepUserOK
+		}
+
+		if key, isString := tok.(string); isString {
+			if key == name {
+				seen++
+			} else if strings.EqualFold(key, name) {
+				return 0, runner.ReasonStepUserKeyUnknown
+			}
+		}
+
+		var skip json.RawMessage
+		if err = dec.Decode(&skip); err != nil {
+			return 0, runner.StepUserOK
+		}
+	}
+
+	return seen, runner.StepUserOK
+}
+
+// trailingData reports whether the decoder has data after the closing brace of
+// the object.
+func trailingData(dec *json.Decoder) bool {
+	if _, err := dec.Token(); err != nil {
+		return false
+	}
+
+	_, err := dec.Token()
+
+	return !errors.Is(err, io.EOF)
 }
 
 // actionPhaseStepUser is the action of the audit entry of a phase that runs
@@ -910,29 +991,43 @@ func (h *Handler) stepBegin(w http.ResponseWriter, r *http.Request, c *call) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// readStepEnd reads and checks the body of a step end: the fields, then the
+// runAs against the step user of the session. The proof of the session
+// verified before this handler runs, so each refusal gets an audit entry. A
+// body or a field that is not valid is refused before the phase is read. It
+// answers 400 and returns false for a refusal.
+func (h *Handler) readStepEnd(
+	w http.ResponseWriter, r *http.Request, c *call,
+) (protocol.StepEnd, *job.RunAs, bool) {
+	req := protocol.StepEnd{
+		ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
+		RunAs: nil,
+	}
+
+	err := decodeBody(c.body, &req)
+	if err == nil {
+		err = checkStepEnd(&req)
+	}
+
+	if err != nil {
+		h.recordUnphasedEndRefusal(r, c, endRefusedInvalid)
+		h.writeError(r.Context(), w, err)
+
+		return req, nil, false
+	}
+
+	runAs, ok := h.readRunAs(w, r, c, &req)
+
+	return req, runAs, ok
+}
+
 // stepEnd records the end of the step in the path, and checks that the log
 // that the server holds is the log that the launcher says it sent.
 func (h *Handler) stepEnd(w http.ResponseWriter, r *http.Request, c *call) {
 	ctx := r.Context()
 
-	req := protocol.StepEnd{
-		ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
-		RunAs: nil,
-	}
-	// The proof of the session verified before this handler runs, so each
-	// refusal below gets an audit entry. A body or a field that is not valid is
-	// refused before the phase is read.
-	if err := decodeBody(c.body, &req); err != nil {
-		h.recordUnphasedEndRefusal(r, c, endRefusedInvalid)
-		h.writeError(ctx, w, err)
-
-		return
-	}
-
-	if err := checkStepEnd(&req); err != nil {
-		h.recordUnphasedEndRefusal(r, c, endRefusedInvalid)
-		h.writeError(ctx, w, err)
-
+	req, runAs, ok := h.readStepEnd(w, r, c)
+	if !ok {
 		return
 	}
 
@@ -972,6 +1067,7 @@ func (h *Handler) stepEnd(w http.ResponseWriter, r *http.Request, c *call) {
 		Log:         nil,
 		Earlier:     nil,
 		CleanupMode: "",
+		RunAs:       runAs,
 	}
 	// The recorder compares the log with the count and the hash before it
 	// writes, so a launcher that sends a wrong end changes nothing.
@@ -1126,6 +1222,64 @@ func (h *Handler) recordUnphasedEndRefusal(r *http.Request, c *call, why string)
 	}
 
 	h.recordEndRefusal(r, c, endRefusal{job: jobID, namespace: ns, step: step, why: why})
+}
+
+// readRunAs checks the runAs of the step end. It answers 400 and writes the
+// denial entry when the check refuses, and returns false then. It returns nil
+// for a step end with no runAs.
+func (h *Handler) readRunAs(w http.ResponseWriter, r *http.Request, c *call, req *protocol.StepEnd) (*job.RunAs, bool) {
+	runAs, hasRunAs, err := checkRunAs(c.body, req, c.session.StepUser)
+	if err != nil {
+		h.recordUnphasedEndRefusal(r, c, endRefusedInvalid)
+		h.writeError(r.Context(), w, err)
+
+		return nil, false
+	}
+
+	if !hasRunAs {
+		return nil, true
+	}
+
+	return &runAs, true
+}
+
+// checkRunAs checks the runAs of a step end against the step user of the
+// session, and returns the value to store, or nil for none. A session with a
+// step user needs a runAs that is the same user and group. A session with no
+// step user needs none, and a runAs in its step end is refused. The grammar of
+// the value is the grammar of the step user (runner.ParseRunAs), and its key is
+// checked like the key of the step user.
+func checkRunAs(body []byte, req *protocol.StepEnd, step *runner.StepUser) (job.RunAs, bool, error) {
+	none := job.RunAs{UID: 0, GID: 0}
+
+	if why := topLevelKeyReason(body, "runAs"); why != runner.StepUserOK {
+		return none, false, fmt.Errorf("%w: the runAs key is not valid: %s", runner.ErrInvalid, why)
+	}
+
+	if len(req.RunAs) == 0 {
+		if step != nil {
+			return none, false, fmt.Errorf("%w: the step end of a session with a step user needs runAs",
+				runner.ErrInvalid)
+		}
+
+		return none, false, nil
+	}
+
+	got, why := runner.ParseRunAs(req.RunAs)
+	if why != runner.StepUserOK {
+		return none, false, fmt.Errorf("%w: the runAs is not valid: %s", runner.ErrInvalid, why)
+	}
+
+	if step == nil {
+		return none, false, fmt.Errorf("%w: the session has no step user, so its step end has no runAs",
+			runner.ErrInvalid)
+	}
+
+	if got != *step {
+		return none, false, fmt.Errorf("%w: the runAs is not the step user of the session", runner.ErrInvalid)
+	}
+
+	return job.RunAs{UID: got.UID, GID: got.GID}, true, nil
 }
 
 // checkStepEnd checks the fields of the end of a step that the server does not

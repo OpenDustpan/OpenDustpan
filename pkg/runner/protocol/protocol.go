@@ -365,7 +365,7 @@ type SessionRequest struct {
 	Release string `json:"release"`
 	// StepUser is the user of the steps, as {"uid": <n>, "gid": <n>}, or absent
 	// when the steps run as the user of the launcher. The server reads it with
-	// the strict tokenizer runner.ParseStepUser, so the field is raw here.
+	// a strict tokenizer, so the field is raw here.
 	StepUser json.RawMessage `json:"stepUser,omitempty"`
 }
 
@@ -560,9 +560,8 @@ type StepEnd struct {
 	LogChunks int    `json:"logChunks"`
 	LogSHA256 string `json:"logSha256"`
 	// RunAs is the user and the group that the step ran as, as
-	// {"uid": <n>, "gid": <n>}. The launcher sends it for each step, also for
-	// the user of the launcher. The server reads it with runner.ParseRunAs, so
-	// the field is raw here.
+	// {"uid": <n>, "gid": <n>}, or absent. The server reads it with a strict
+	// tokenizer, so the field is raw here.
 	RunAs json.RawMessage `json:"runAs,omitempty"`
 }
 

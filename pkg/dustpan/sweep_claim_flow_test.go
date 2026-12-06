@@ -283,6 +283,7 @@ func (f *flowRunner) openSession(handoff string) (string, ed25519.PrivateKey) {
 		PublicKey:    pub,
 		Proof:        bodyProof,
 		Release:      f.rel,
+		StepUser:     nil,
 	}
 	raw, err := json.Marshal(req)
 	if err != nil {
