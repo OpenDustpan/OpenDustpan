@@ -842,7 +842,7 @@ linters:
       - path: ^internal/store/(sqlite|postgres)/unavailable\.go$
         linters:
           - forbidigo
-        text: (A forwarder runs text|never on the driver interface)
+        text: A forwarder runs text
       - path: ^internal/store/.*/statement\.go$
         linters:
           - forbidigo

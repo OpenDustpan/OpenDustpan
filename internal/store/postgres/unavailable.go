@@ -211,19 +211,23 @@ func readOnlyAccess(opts pgx.TxOptions) bool {
 // guardedDB is the db.DBTX of the store pool. It bounds each statement by the
 // statement deadline and translates its error, so no call site does.
 type guardedDB struct {
-	inner interface {
-		Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-		Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-		QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-	}
-	rt roundTrip
+	inner dbRunner
+	rt    roundTrip
+}
+
+// dbRunner is what guardedDB wraps: a pool, a connection or a transaction. It
+// is a named type, so that the rules of the linter read a call on it.
+type dbRunner interface {
+	execRunner
+	queryRunner
+	rowRunner
 }
 
 func (g guardedDB) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
 	bounded, cancel := g.rt.bound(ctx)
 	defer cancel()
 
-	tag, err := g.inner.Exec(bounded, sql, args...)
+	tag, err := forwardExec(bounded, g.inner, sql, args)
 
 	return tag, g.rt.report(causeOf(bounded), err)
 }
@@ -231,7 +235,7 @@ func (g guardedDB) Exec(ctx context.Context, sql string, args ...any) (pgconn.Co
 func (g guardedDB) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	bounded, cancel := g.rt.bound(ctx)
 
-	rows, err := g.inner.Query(bounded, sql, args...)
+	rows, err := forwardQuery(bounded, g.inner, sql, args)
 	if err != nil {
 		cancel()
 
@@ -244,7 +248,12 @@ func (g guardedDB) Query(ctx context.Context, sql string, args ...any) (pgx.Rows
 func (g guardedDB) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	bounded, cancel := g.rt.bound(ctx)
 
-	return guardedRow{Row: g.inner.QueryRow(bounded, sql, args...), cause: causeOf(bounded), cancel: cancel, rt: g.rt}
+	return guardedRow{
+		Row:    forwardQueryRow(bounded, g.inner, sql, args),
+		cause:  causeOf(bounded),
+		cancel: cancel,
+		rt:     g.rt,
+	}
 }
 
 // guardedRows keeps the statement deadline until the read of the rows ends,
