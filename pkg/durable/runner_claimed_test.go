@@ -253,8 +253,10 @@ func (f *claimEndFixture) register(t *testing.T, jobID string) {
 }
 
 // endJobOne runs the durable operation of job-1 to success: the end of
-// the work of the job.
-func endJobOne(t *testing.T, now time.Time) {
+// the work of the job. The claim time is the real time: the runner measures
+// the lease against the real clock, and a time in the past would make the
+// lease end at once.
+func endJobOne(t *testing.T) {
 	t.Helper()
 
 	ctx := t.Context()
@@ -271,7 +273,7 @@ func endJobOne(t *testing.T, now time.Time) {
 		t.Fatalf("start the operation of job-1: %v", err)
 	}
 
-	if err := r.RunClaimed(ctx, op, now); err != nil {
+	if err := r.RunClaimed(ctx, op, time.Now()); err != nil {
 		t.Fatalf("RunClaimed: %v", err)
 	}
 
@@ -322,7 +324,7 @@ func TestClaimReleaseAtJobEnd(t *testing.T) {
 	t.Parallel()
 
 	f := newClaimEndFixture(t)
-	endJobOne(t, f.now)
+	endJobOne(t)
 
 	// ReleaseByJob ends the accepted claims of job-1 with an end time.
 	for _, c := range []struct {
