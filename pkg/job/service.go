@@ -423,7 +423,9 @@ func (s *service) StartOnce(ctx context.Context, a Actor, req StartRequest) (Job
 // unprotected. A location with a pinned revision is never protected: the ref
 // names a branch, but the runner checks out the commit, and nobody reviewed
 // that commit as part of the branch.
-func fixRefProtected(ctx context.Context, port RefProtected, unit identity.Object, req *StartRequest, spec *Spec) error {
+func fixRefProtected(
+	ctx context.Context, port RefProtected, unit identity.Object, req *StartRequest, spec *Spec,
+) error {
 	// The planner does not decide the flag: clear any value that it set.
 	spec.RefProtected = false
 
