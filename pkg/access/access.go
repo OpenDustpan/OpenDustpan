@@ -43,6 +43,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -587,13 +588,75 @@ type GrantStore interface {
 	// it in the chain of the new namespace, in the order of grants, so the
 	// chain starts with the grants. A grant that fails to insert leaves no
 	// namespace row.
-	CreateNamespaceWithGrants(ctx context.Context, ns namespace.Namespace, grants []Grant, e audit.Entry) error
+	//
+	// When d is not nil, the store also persists the default collection and
+	// the placement rules of d in the same transaction, after the grants. It
+	// appends one audit entry for the collection and one for each rule, built
+	// from d.Entry, in the chain of the new namespace. A collection or rule
+	// that fails to insert leaves no namespace, grant, collection or rule. It
+	// returns ErrInvalid when the collection ID or a rule is not valid. A nil d
+	// stores no collection and no rule.
+	CreateNamespaceWithGrants(
+		ctx context.Context, ns namespace.Namespace, grants []Grant, d *NamespaceDefault, e audit.Entry,
+	) error
+}
+
+// NamespaceDefault is the default placement of a new namespace: one
+// collection and the placement rules that name it. The store persists it in
+// the transaction that makes the namespace.
+type NamespaceDefault struct {
+	// Collection is the default collection.
+	Collection collection.Collection
+	// Rules are the placement rules, in order. Each names Collection by its
+	// stable ID.
+	Rules []collection.Rule
+	// Entry is the audit entry that the store copies for the collection and
+	// for each rule. It keeps the reason of the create request.
+	Entry audit.Entry
+}
+
+// CheckOwner reports ErrInvalid when d does not belong to the namespace ns:
+// the collection must be in ns, each rule must be in ns, and each rule must
+// name the collection of d by its ID. A store calls it before it writes the
+// default, so a default of one namespace cannot reach another namespace.
+func (d *NamespaceDefault) CheckOwner(ns namespace.Name) error {
+	if d.Collection.Ref.Namespace != ns {
+		return fmt.Errorf("%w: default collection is in namespace %q, want %q",
+			ErrInvalid, d.Collection.Ref.Namespace, ns)
+	}
+
+	for i := range d.Rules {
+		if d.Rules[i].Namespace != ns {
+			return fmt.Errorf("%w: default rule %d is in namespace %q, want %q",
+				ErrInvalid, i, d.Rules[i].Namespace, ns)
+		}
+
+		if d.Rules[i].CollectionID != d.Collection.ID {
+			return fmt.Errorf("%w: default rule %d names collection %q, want %q",
+				ErrInvalid, i, d.Rules[i].CollectionID, d.Collection.ID)
+		}
+	}
+
+	return nil
+}
+
+// CreateOptions are the options of Service.CreateNamespace.
+type CreateOptions struct {
+	// DefaultPlacement stores the collection default and one catch-all
+	// placement rule for each tool with the namespace. When it is false, the
+	// namespace has no collection and no rule.
+	DefaultPlacement bool
 }
 
 // NamespaceGrantsReason is the reason of the audit entry of each grant of a
 // housekeeping principal that GrantStore.CreateNamespaceWithGrants writes
 // with a new namespace.
 const NamespaceGrantsReason = "housekeeping grants of namespace creation"
+
+// NamespaceDefaultReason is the reason of the audit entry of the default
+// collection and of each default placement rule that a new namespace gets, so
+// that a user can ask why they exist and read that the server made them.
+const NamespaceDefaultReason = "default placement of namespace creation"
 
 // GrantLookups reads the current grants that a change of who holds them
 // must check: the grants of one subject or of many, and where a role is

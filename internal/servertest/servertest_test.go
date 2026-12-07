@@ -1,7 +1,6 @@
 package servertest_test
 
 import (
-	"encoding/json"
 	"net"
 	"net/http"
 	"strings"
@@ -262,36 +261,6 @@ func send(t *testing.T, c *servertest.Cluster, requests ...request) {
 				r.want,
 				body,
 			)
-		}
-
-		if r.path == "/api/server/namespaces" && r.want == http.StatusCreated {
-			seedPlacement(t, c, r.server, r.body)
-		}
-	}
-}
-
-// seedPlacement makes a collection, a placement rule for Pulumi stacks of any
-// project and any name, and a placement rule for OpenTofu workspaces of any
-// name in the namespace that body creates. The server refuses a new stack or
-// workspace that no rule places.
-func seedPlacement(t *testing.T, c *servertest.Cluster, server int, namespaceBody string) {
-	t.Helper()
-
-	name := strings.TrimSuffix(strings.TrimPrefix(namespaceBody, `{"name":"`), `"}`)
-	base := "/api/dustpan/v1/namespaces/" + name
-
-	status, body := c.Do(t, server, http.MethodPost, base+"/collections", `{"name":"everything"}`)
-	var target struct {
-		ID string `json:"id"`
-	}
-	if err := json.Unmarshal([]byte(body), &target); status != http.StatusCreated || err != nil || target.ID == "" {
-		t.Fatalf("create placement collection = %d %s, %v", status, body, err)
-	}
-	for _, tool := range []string{"pulumi", "opentofu"} {
-		rule := `{"tool":"` + tool + `","project":"*","stack":"*","collectionID":"` + target.ID + `"}`
-		status, body := c.Do(t, server, http.MethodPost, base+"/placement-rules", rule)
-		if status != http.StatusCreated {
-			t.Fatalf("POST placement rule = %d %s, want %d", status, body, http.StatusCreated)
 		}
 	}
 }

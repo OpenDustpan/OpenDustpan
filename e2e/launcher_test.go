@@ -20,6 +20,7 @@ import (
 
 	"opendustpan.org/opendustpan/e2e"
 	"opendustpan.org/opendustpan/pkg/launcher"
+	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
 var errLauncherRun = errors.New("the phase that the launcher ran is not as expected")
@@ -426,5 +427,131 @@ func escapee(t *testing.T, env *e2e.Env, bin string) {
 	if !strings.HasPrefix(log, subreaperNote) ||
 		strings.Count(log, "dustpan-launcher: the process sweep ended process "+strconv.Itoa(pid)+" (sleep).") != 1 {
 		t.Fatalf("stored log of init = %q, want the mode line and one sweep record of process %d", log, pid)
+	}
+}
+
+// TestLauncherStepsRunWithoutAShell drives the real launcher binary with a
+// shim that records how it was started: its parent process and its arguments.
+// The launcher starts a step with an argument list and no shell, so the parent
+// of the program is the launcher and each argument is one word.
+func TestLauncherStepsRunWithoutAShell(t *testing.T) {
+	t.Parallel()
+
+	for _, store := range launcherStores(t) {
+		t.Run(string(store), func(t *testing.T) {
+			t.Parallel()
+
+			noShell(t, e2e.NewEnvWithRealTimeSignIn(t.Context(), t, e2e.NoCLI(), store), buildLauncherBinary(t))
+		})
+	}
+}
+
+// launcherStores returns the stores that the launcher tests drive. It skips the
+// test on a host that cannot run the launcher.
+func launcherStores(t *testing.T) []e2e.Store {
+	t.Helper()
+
+	if runtime.GOOS != "linux" {
+		t.Skip("the launcher runs steps on Linux only")
+	}
+
+	if !onMemoryVolume(memoryDir) {
+		t.Skip("the launcher needs " + memoryDir + " on tmpfs")
+	}
+
+	stores, err := e2e.Databases()
+	if err != nil {
+		t.Fatalf("stores: %v", err)
+	}
+
+	return stores
+}
+
+// noShell runs a plan phase with a recording shim and checks what it saw.
+func noShell(t *testing.T, env *e2e.Env, bin string) {
+	t.Helper()
+
+	c := claimAPhase(t, env)
+	env.LogJobStepsOnFailure(t, e2e.Namespace, c.job, c.handoff)
+
+	seen := filepath.Join(t.TempDir(), "seen")
+
+	// The shim appends the name of its parent process and each of its
+	// arguments in brackets to the file, one block for each call. It reads
+	// the name from comm: the exe link needs ptrace access and is empty on
+	// some hosts.
+	shim := "#!/bin/sh\n" +
+		"{\n" +
+		"  printf 'parent=%s\\n' \"$(cat /proc/$PPID/comm)\"\n" +
+		"  printf 'arg=[%s]\\n' \"$@\"\n" +
+		"} >> " + seen + "\n"
+
+	code, stderr := runLauncherWith(t, env, bin, c.handoff, shim)
+	if code != int(launcher.ExitOK) {
+		t.Fatalf("the launcher ended with %d, want 0:\n%s", code, stderr)
+	}
+
+	root, err := os.OpenRoot(filepath.Dir(seen))
+	if err != nil {
+		t.Fatalf("open the directory of the shim record: %v", err)
+	}
+
+	got, err := root.ReadFile(filepath.Base(seen))
+	if err != nil {
+		t.Fatalf("read what the shim saw: %v", err)
+	}
+
+	if err = root.Close(); err != nil {
+		t.Fatalf("close the directory of the shim record: %v", err)
+	}
+
+	// The kernel keeps at most 15 bytes of the name in comm.
+	parent := filepath.Base(bin)
+	if len(parent) > 15 {
+		parent = parent[:15]
+	}
+
+	want := "parent=" + parent + "\narg=[init]\narg=[-input=false]\n" +
+		"parent=" + parent + "\narg=[plan]\narg=[-input=false]\narg=[-out=tfplan]\n"
+	if string(got) != want {
+		t.Fatalf("the shim saw:\n%s\nwant:\n%s", got, want)
+	}
+
+	readsThePhase(t, env, c.job)
+}
+
+// TestLauncherReportsOneExit drives the real launcher binary through a plan
+// phase and then asks for a new handoff token of the same claim: the phase
+// has ended, so the server answers claim-lost and no second report is possible.
+func TestLauncherReportsOneExit(t *testing.T) {
+	t.Parallel()
+
+	for _, store := range launcherStores(t) {
+		t.Run(string(store), func(t *testing.T) {
+			t.Parallel()
+
+			oneExit(t, e2e.NewEnvWithRealTimeSignIn(t.Context(), t, e2e.NoCLI(), store), buildLauncherBinary(t))
+		})
+	}
+}
+
+// oneExit runs a phase with the launcher and then asks for a new handoff token
+// of the same claim.
+func oneExit(t *testing.T, env *e2e.Env, bin string) {
+	t.Helper()
+
+	c := claimAPhase(t, env)
+	env.LogJobStepsOnFailure(t, e2e.Namespace, c.job, c.handoff)
+
+	code, stderr := runLauncher(t, env, bin, c.handoff)
+	if code != int(launcher.ExitOK) {
+		t.Fatalf("the launcher ended with %d, want 0:\n%s", code, stderr)
+	}
+
+	readsThePhase(t, env, c.job)
+
+	status, body := c.runner.HandoffStatus(t.Context(), t, c.operation)
+	if status != http.StatusConflict || !strings.Contains(string(body), protocol.ErrorClaimLost) {
+		t.Fatalf("second handoff = %d %s, want 409 %s", status, body, protocol.ErrorClaimLost)
 	}
 }

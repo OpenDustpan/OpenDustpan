@@ -585,13 +585,15 @@ func (s *Store) GrantsWithRoles(
 }
 
 // CreateNamespaceWithGrants implements access.GrantStore: the namespace, its
-// grants and the entries commit together. An empty list of grants stores the
-// namespace and the entry alone. With grants it stores the entry e in the
-// scope @server and builds the entry of each grant in the chain of the new
-// namespace, so the chain starts with the grants. The namespace did not exist
-// before, so no fence check runs.
+// grants, its default placement and the entries commit together. A nil
+// default stores the namespace, the grants and the entry alone. With a
+// default it stores the collection default and the catch-all rules of the
+// namespace in the same transaction, each with its audit entry. With grants
+// it stores the entry e in the scope @server and builds the entry of each
+// grant in the chain of the new namespace, so the chain starts with the
+// grants. The namespace did not exist before, so no fence check runs.
 func (s *Store) CreateNamespaceWithGrants(
-	ctx context.Context, ns namespace.Namespace, grants []access.Grant, e audit.Entry,
+	ctx context.Context, ns namespace.Namespace, grants []access.Grant, d *access.NamespaceDefault, e audit.Entry,
 ) error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -603,13 +605,172 @@ func (s *Store) CreateNamespaceWithGrants(
 		return err
 	}
 
+	defaultEntries, err := namespaceDefaultEntries(ns, d, e)
+	if err != nil {
+		return err
+	}
+
 	return s.inTx(ctx, func(q *db.Queries) error {
 		if err := insertNamespaceRow(ctx, q, row); err != nil {
 			return err
 		}
 
-		return appendNamespaceGrantEntries(ctx, q, grants, e, entries)
+		if err := appendNamespaceGrantEntries(ctx, q, grants, e, entries); err != nil {
+			return err
+		}
+
+		return insertNamespaceDefault(ctx, q, ns.Name, d, defaultEntries)
 	})
+}
+
+// namespaceDefaultEntries builds the entries of the default collection and of
+// each catch-all rule of the namespace default d, from the entry e of the
+// creator and the template of d. A nil default has no entries.
+func namespaceDefaultEntries(
+	ns namespace.Namespace, d *access.NamespaceDefault, e audit.Entry,
+) ([]audit.Entry, error) {
+	if d == nil {
+		return nil, nil
+	}
+
+	if err := validServerEntry(e); err != nil {
+		return nil, err
+	}
+
+	// The default must belong to the new namespace. The insert checks this
+	// again, and the service builds the default for ns.
+	if err := d.CheckOwner(ns.Name); err != nil {
+		return nil, err
+	}
+
+	entries := make([]audit.Entry, 0, 1+len(d.Rules))
+
+	// Defense in depth: the service builds a valid collection too, and the
+	// insert refuses an invalid one. This check keeps an unusable default
+	// out of the store, so no namespace is made with a default that no read
+	// can name again.
+	if err := collection.ValidateCollectionID(d.Collection.ID); err != nil {
+		return nil, fmt.Errorf("default collection: %w", err)
+	}
+
+	for i := range d.Rules {
+		// Defense in depth: the store refuses an invalid rule too, and the
+		// insert refuses a rule that names no collection of the namespace.
+		// This check keeps an unusable default out of the store before any
+		// row is written.
+		if err := d.Rules[i].Validate(); err != nil {
+			return nil, fmt.Errorf("default placement rule: %w", err)
+		}
+	}
+
+	collectionEntry := e
+	collectionEntry.Namespace = ns.Name
+	collectionEntry.At = d.Collection.CreatedAt
+	collectionEntry.Action = string(identity.ActionCollectionCreate)
+	collectionEntry.Object = identity.CollectionObject(ns.Name, d.Collection.Ref.Name.String()).String()
+	collectionEntry.Reason = d.Entry.Reason
+
+	if err := collectionEntry.Validate(); err != nil {
+		return nil, fmt.Errorf("audit entry: %w", err)
+	}
+
+	entries = append(entries, collectionEntry)
+
+	for i := range d.Rules {
+		ruleEntry := e
+		ruleEntry.Namespace = ns.Name
+		ruleEntry.At = d.Rules[i].CreatedAt
+		ruleEntry.Action = string(identity.ActionNamespaceManagePlacementRules)
+		ruleEntry.Object = identity.NamespaceObject(ns.Name).String()
+		ruleEntry.Version = d.Rules[i].Text()
+		ruleEntry.Reason = d.Entry.Reason
+
+		if err := ruleEntry.Validate(); err != nil {
+			return nil, fmt.Errorf("audit entry: %w", err)
+		}
+
+		entries = append(entries, ruleEntry)
+	}
+
+	return entries, nil
+}
+
+// insertNamespaceDefault stores the collection default and the catch-all
+// rules of d, and appends the entry of each, in the transaction of the
+// namespace create.
+func insertNamespaceDefault(
+	ctx context.Context,
+	q *db.Queries,
+	ns namespace.Name,
+	d *access.NamespaceDefault,
+	entries []audit.Entry,
+) error {
+	if d == nil {
+		return nil
+	}
+
+	// Defense in depth: namespaceDefaultEntries checks the owner before the
+	// transaction starts. This check stays so that a new caller of the insert
+	// cannot write a default into a namespace that does not own it.
+	if err := d.CheckOwner(ns); err != nil {
+		return err
+	}
+
+	if err := insertDefaultCollection(ctx, q, d); err != nil {
+		return err
+	}
+
+	if err := insertDefaultRules(ctx, q, d); err != nil {
+		return err
+	}
+
+	for i := range entries {
+		if _, err := appendAuditEntry(ctx, q, entries[i]); err != nil {
+			return fmt.Errorf("append audit entry: %w", err)
+		}
+	}
+
+	return nil
+}
+
+// insertDefaultCollection stores the collection of the namespace default.
+func insertDefaultCollection(ctx context.Context, q *db.Queries, d *access.NamespaceDefault) error {
+	row := db.CreateCollectionParams{
+		ID:          d.Collection.ID,
+		Namespace:   d.Collection.Ref.Namespace.String(),
+		NameKey:     d.Collection.Ref.Name.Key(),
+		Name:        d.Collection.Ref.Name.String(),
+		CreatedAtMs: codec.Millis(d.Collection.CreatedAt),
+	}
+
+	if _, err := q.CreateCollection(ctx, row); err != nil {
+		return fmt.Errorf("insert default collection: %w", err)
+	}
+
+	return nil
+}
+
+// insertDefaultRules stores the catch-all rules of the namespace default.
+func insertDefaultRules(ctx context.Context, q *db.Queries, d *access.NamespaceDefault) error {
+	for i := range d.Rules {
+		row := db.CreatePlacementRuleParams{
+			ID:           d.Rules[i].ID,
+			Namespace:    d.Rules[i].Namespace.String(),
+			Position:     int64(d.Rules[i].Position),
+			Tool:         d.Rules[i].Tool,
+			Project:      d.Rules[i].Project.String(),
+			Stack:        d.Rules[i].Stack.String(),
+			CollectionID: d.Rules[i].CollectionID,
+			CreatedBy:    d.Rules[i].CreatedBy,
+			CreatedAtMs:  codec.Millis(d.Rules[i].CreatedAt),
+		}
+
+		if err := q.CreatePlacementRule(ctx, row); err != nil {
+			return fmt.Errorf("insert default placement rule: %w", err)
+		}
+	}
+
+	return nil
 }
 
 // CreateNamespaceWithGrantRecording implements access.RecordingCreator. It

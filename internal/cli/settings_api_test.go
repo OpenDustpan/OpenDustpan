@@ -106,6 +106,41 @@ func TestAllowPlainConnectionsIsDeclaredAndLockedByTheStaticLayer(t *testing.T) 
 		staticWant{setting.SourceEnv, "false", "DUSTPAN_ALLOW_PLAIN_CONNECTIONS"})
 }
 
+// TestTLSVersionKeysAreStaticAndShowTheirSource proves that the two TLS version
+// settings are static: the database layer does not hold them, so a write
+// through the API is refused with ErrStaticOnly, which the API answers as 409
+// settings.static-only. It also proves that a variable gives each setting its
+// effective value and its source.
+func TestTLSVersionKeysAreStaticAndShowTheirSource(t *testing.T) {
+	t.Parallel()
+
+	registry, err := setting.NewRegistry(cli.SettingDeclarations())
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+
+	for _, key := range []string{"tls.allowTLS12", "tls.tls12Destinations"} {
+		d, ok := registry.Lookup(setting.LevelInstallation, key)
+		if !ok || d.Database || d.Apply != setting.ApplyRestart {
+			t.Fatalf("%s: declaration = %+v, %v; want a static setting that applies at the restart", key, d, ok)
+		}
+	}
+
+	resolved, err := cli.Resolve(serveFlagSet(t), cli.ServeSettings(), mapLookup(map[string]string{
+		"DUSTPAN_ALLOW_TLS12":        "true",
+		"DUSTPAN_TLS12_DESTINATIONS": "ldap.corp.example:636",
+	}), cli.ConfigFile{})
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+
+	layer := cli.NewStaticLayer(resolved)
+	checkStatic(t, layer, "tls.allowTLS12",
+		staticWant{setting.SourceEnv, "true", "DUSTPAN_ALLOW_TLS12"})
+	checkStatic(t, layer, "tls.tls12Destinations",
+		staticWant{setting.SourceEnv, "ldap.corp.example:636", "DUSTPAN_TLS12_DESTINATIONS"})
+}
+
 // TestIPAllowlistsFlagIsTheStaticLockOfTheSwitch proves that the flag
 // --ip-allowlists is the static lock of the switch of the IP allowlists: its
 // file key is the key of the setting, a value that a variable gives locks the

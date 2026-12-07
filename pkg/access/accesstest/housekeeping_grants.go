@@ -190,7 +190,7 @@ func testNamespaceHousekeepingGrants(t *testing.T, s access.Store) {
 
 	all := append([]access.Grant{creator}, grants...)
 
-	if err := s.CreateNamespaceWithGrants(t.Context(), ns, all, creatorEntry); err != nil {
+	if err := s.CreateNamespaceWithGrants(t.Context(), ns, all, nil, creatorEntry); err != nil {
 		t.Fatalf("create namespace with grants: %v", err)
 	}
 
@@ -230,7 +230,7 @@ func testNamespaceHousekeepingGrantsAlone(t *testing.T, s access.Store) {
 	e := entry()
 	e.Object = "namespace:acme"
 
-	if err := s.CreateNamespaceWithGrants(t.Context(), ns, grants, e); err != nil {
+	if err := s.CreateNamespaceWithGrants(t.Context(), ns, grants, nil, e); err != nil {
 		t.Fatalf("create namespace with grants: %v", err)
 	}
 
@@ -247,7 +247,7 @@ func testNamespaceHousekeepingGrantFails(t *testing.T, s access.Store) {
 	// The last grant repeats the ID of the first: its insert fails.
 	grants[len(grants)-1].ID = grants[0].ID
 
-	if err := s.CreateNamespaceWithGrants(t.Context(), ns, grants, entry()); err == nil {
+	if err := s.CreateNamespaceWithGrants(t.Context(), ns, grants, nil, entry()); err == nil {
 		t.Fatal("create namespace with a duplicate grant ID = nil, want an error")
 	}
 
@@ -268,7 +268,7 @@ func testNamespaceHousekeepingTaken(t *testing.T, s access.Store) {
 	ns := newNamespace("acme")
 	grants := housekeepingNamespaceGrants(ns)
 
-	if err := s.CreateNamespaceWithGrants(t.Context(), ns, grants, entry()); err != nil {
+	if err := s.CreateNamespaceWithGrants(t.Context(), ns, grants, nil, entry()); err != nil {
 		t.Fatalf("create namespace with grants: %v", err)
 	}
 
@@ -277,7 +277,7 @@ func testNamespaceHousekeepingTaken(t *testing.T, s access.Store) {
 		again[i].ID += "-again"
 	}
 
-	err := s.CreateNamespaceWithGrants(t.Context(), ns, again, entry())
+	err := s.CreateNamespaceWithGrants(t.Context(), ns, again, nil, entry())
 	if !errors.Is(err, namespace.ErrAlreadyExists) {
 		t.Fatalf("create taken namespace = %v, want namespace.ErrAlreadyExists", err)
 	}
@@ -309,7 +309,7 @@ func testNamespaceHousekeepingReason(t *testing.T, s access.Store) {
 
 	all := append([]access.Grant{creator}, housekeeping...)
 
-	if err := s.CreateNamespaceWithGrants(t.Context(), ns, all, e); err != nil {
+	if err := s.CreateNamespaceWithGrants(t.Context(), ns, all, nil, e); err != nil {
 		t.Fatalf("create namespace with grants: %v", err)
 	}
 
@@ -342,7 +342,7 @@ func testNamespaceHousekeepingNoID(t *testing.T, s access.Store) {
 	grants := housekeepingNamespaceGrants(ns)
 	grants[len(grants)-1].ID = ""
 
-	err := s.CreateNamespaceWithGrants(t.Context(), ns, grants, entry())
+	err := s.CreateNamespaceWithGrants(t.Context(), ns, grants, nil, entry())
 	if !errors.Is(err, access.ErrInvalid) {
 		t.Fatalf("create with a grant with no ID = %v, want ErrInvalid", err)
 	}

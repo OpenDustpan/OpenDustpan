@@ -269,50 +269,31 @@ func renumberPlacementRules(ctx context.Context, q *db.Queries, ns namespace.Nam
 	return nil
 }
 
-// purgePlacementRules deletes the rules that name the collection ref, closes
-// the gaps in the list, and returns the audit changes that name the rules. The
-// room is the number of changes that the entry still accepts. It runs in the
-// transaction of the delete of the collection.
-func purgePlacementRules(
-	ctx context.Context, q *db.Queries, ref collection.Ref, room int,
-) ([]audit.Change, error) {
-	id, err := collectionID(ctx, q, ref)
-	if err != nil {
-		return nil, err
-	}
+// refuseCollectionOfRules reports collection.ErrRuleNames when a placement
+// rule of the namespace names the collection with the stable ID id. The delete
+// of such a collection is refused: a rule names its collection by the stable
+// ID, so a deleted collection would leave the rule with no target. It runs in
+// the transaction of the delete of the collection.
+//
+// Defense in depth: the foreign key of a rule to its collection refuses the
+// delete too. This check stays so that the caller gets the sentinel of the
+// port, which names the fix, instead of a driver error.
+func refuseCollectionOfRules(
+	ctx context.Context, q *db.Queries, ref collection.Ref, id string,
+) error {
 	rows, err := q.ListPlacementRulesOfCollection(ctx, db.ListPlacementRulesOfCollectionParams{
 		Namespace: ref.Namespace.String(), CollectionID: id,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("select placement rules of collection: %w", err)
+		return fmt.Errorf("select placement rules of collection: %w", err)
 	}
 
 	if len(rows) == 0 {
-		return nil, nil
+		return nil
 	}
 
-	removed := make([]placementstore.Removed, len(rows))
-	for i := range rows {
-		removed[i] = placementstore.Removed{
-			ID: rows[i].ID, Tool: rows[i].Tool, Match: rows[i].Project + "/" + rows[i].Stack,
-		}
-	}
+	first := rows[0]
 
-	err = q.DeletePlacementRulesOfCollection(ctx, db.DeletePlacementRulesOfCollectionParams{
-		Namespace: ref.Namespace.String(), CollectionID: id,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("delete placement rules of collection: %w", err)
-	}
-
-	ids, err := q.ListPlacementRuleIDs(ctx, ref.Namespace.String())
-	if err != nil {
-		return nil, fmt.Errorf("select placement rule IDs: %w", err)
-	}
-
-	if err := renumberPlacementRules(ctx, q, ref.Namespace, ids); err != nil {
-		return nil, err
-	}
-
-	return placementstore.RemovedChanges(removed, room), nil
+	return fmt.Errorf("rule %s %s %s/%s: %w", first.ID, first.Tool, first.Project, first.Stack,
+		collection.ErrRuleNames)
 }

@@ -250,7 +250,7 @@ func TestRunTLSVersions(t *testing.T) {
 	pool.AddCert(cert)
 
 	cases := []tlsVersionCase{
-		{name: "TLS 1.2", minVersion: tls.VersionTLS12, maxVersion: tls.VersionTLS12, wantFail: false},
+		{name: "TLS 1.2 fails by default", minVersion: tls.VersionTLS12, maxVersion: tls.VersionTLS12, wantFail: true},
 		{name: "TLS 1.3", minVersion: tls.VersionTLS13, maxVersion: tls.VersionTLS13, wantFail: false},
 		{name: "TLS 1.1 fails", minVersion: tls.VersionTLS10, maxVersion: tls.VersionTLS11, wantFail: true},
 	}

@@ -118,9 +118,13 @@ type workspaceListDocument struct {
 	Meta workspaceListMeta   `json:"meta"`
 }
 
-// workspaceCreateAttributes holds the name in a workspace create body.
+// workspaceCreateAttributes holds the name and the optional project of a
+// workspace create body. The project names the collection of the workspace,
+// in the form that the cloud block of the CLI sends it. A project that names
+// no collection leaves the placement to the rules.
 type workspaceCreateAttributes struct {
-	Name string `json:"name"`
+	Name    string `json:"name"`
+	Project string `json:"project"`
 }
 
 // workspaceCreateData holds the data object of a workspace create body.
@@ -135,28 +139,39 @@ type workspaceCreateRequest struct {
 	Data workspaceCreateData `json:"data"`
 }
 
-// createRef reads the workspace reference in a create request: the namespace
-// in organization and the name in the body. A missing or bad name fails with
-// a 422 error. A missing name gets the refusal of workspace.ParseName, as a
-// bad name does.
-func createRef(r *http.Request, body []byte) (workspace.Ref, error) {
+// workspaceCreate is a decoded create body: the workspace reference and the
+// project of the request.
+type workspaceCreate struct {
+	ref     workspace.Ref
+	project string
+}
+
+// createRef reads the workspace reference and the project in a create
+// request: the namespace in organization and the name in the body. A missing
+// or bad name fails with a 422 error. A missing name gets the refusal of
+// workspace.ParseName, as a bad name does. The project is optional and is
+// not checked here: the placement resolver reads it.
+func createRef(r *http.Request, body []byte) (workspaceCreate, error) {
 	var req workspaceCreateRequest
 
 	if err := json.Unmarshal(body, &req); err != nil {
-		return workspace.Ref{}, errInvalidBody
+		return workspaceCreate{}, errInvalidBody
 	}
 
 	ns, err := namespace.ParseName(r.PathValue("organization"))
 	if err != nil {
-		return workspace.Ref{}, err
+		return workspaceCreate{}, err
 	}
 
 	name, err := workspace.ParseName(req.Data.Attributes.Name)
 	if err != nil {
-		return workspace.Ref{}, err
+		return workspaceCreate{}, err
 	}
 
-	return workspace.Ref{Namespace: ns, Name: name}, nil
+	return workspaceCreate{
+		ref:     workspace.Ref{Namespace: ns, Name: name},
+		project: req.Data.Attributes.Project,
+	}, nil
 }
 
 // resolveCreateWorkspace returns the unit the create acts on: the namespace
@@ -176,7 +191,7 @@ func resolveCreateWorkspace(w http.ResponseWriter, r *http.Request) (identity.Ob
 		return identity.Object{}, err
 	}
 
-	return unitObject(ref)
+	return unitObject(ref.ref)
 }
 
 // deleteWorkspace serves DELETE
@@ -302,7 +317,8 @@ func (h *Handler) createWorkspace(
 	// passes it, as on the OpenTofu HTTP backend. Any other token passes no
 	// job.
 	placement, err := h.placer.Place(ctx, tofuunit.PlaceRequest{
-		Request: r, Principal: p, Ref: ref, Guard: h.guard, Namespaces: h.namespaces, Workspaces: h.workspaces,
+		Request: r, Principal: p, Ref: ref.ref, Project: ref.project, Guard: h.guard,
+		Namespaces: h.namespaces, Workspaces: h.workspaces,
 	})
 	if err != nil {
 		h.writeError(ctx, w, err)
@@ -310,7 +326,7 @@ func (h *Handler) createWorkspace(
 		return
 	}
 
-	ws, err := h.workspaces.Create(workspace.WithJob(ctx, p.JobTokenID()), ref, placement)
+	ws, err := h.workspaces.Create(workspace.WithJob(ctx, p.JobTokenID()), ref.ref, placement)
 	if err != nil {
 		if errors.Is(err, workspace.ErrAlreadyExists) {
 			h.writeClassError(ctx, w, errorClass{

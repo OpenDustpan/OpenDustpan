@@ -233,9 +233,7 @@ func (r *FakeRunner) Poll(ctx context.Context, tb testing.TB, wait time.Duration
 func (r *FakeRunner) Handoff(ctx context.Context, tb testing.TB, operation string) string {
 	tb.Helper()
 
-	path := strings.NewReplacer("{operation}", operation).Replace(protocol.PathClaimHandoff)
-
-	status, body := r.call(ctx, tb, path, nil)
+	status, body := r.HandoffStatus(ctx, tb, operation)
 	if status != http.StatusOK {
 		tb.Fatalf("handoff = %d %s, want 200", status, body)
 	}
@@ -246,6 +244,16 @@ func (r *FakeRunner) Handoff(ctx context.Context, tb testing.TB, operation strin
 	}
 
 	return resp.HandoffToken
+}
+
+// HandoffStatus asks for the handoff token of the claim of operation like
+// Handoff, and returns the status and the body of the answer, whatever they are.
+func (r *FakeRunner) HandoffStatus(ctx context.Context, tb testing.TB, operation string) (int, []byte) {
+	tb.Helper()
+
+	path := strings.NewReplacer("{operation}", operation).Replace(protocol.PathClaimHandoff)
+
+	return r.call(ctx, tb, path, nil)
 }
 
 // call sends a POST of the runner with a JSON body (nil sends none), signed

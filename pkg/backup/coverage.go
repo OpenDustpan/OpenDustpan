@@ -30,8 +30,11 @@ var ErrCoverage = errors.New("backup column list and schema differ")
 // them too. A blob delete lease names a deleter that runs now, so the swap
 // keeps the live rows and the restore waits for them. The used CAS ticket
 // records stay too: a restore must not let a
-// ticket that a server used after the backup work again. The schema holds every table of Tables and of ControlTables,
-// and no other table (schema_migrations and audit_chain_state aside, which
+// ticket that a server used after the backup work again. The reservations
+// of TOTP attempts stay too. A restore that replaces access deletes only
+// the reservations of a person who has no factor in the restored data.
+// The schema holds every table of Tables and of ControlTables, and no other
+// table (schema_migrations and audit_chain_state aside, which
 // the adapters keep as bookkeeping). Treat the list as a constant and never mutate it.
 //
 //nolint:gochecknoglobals // A shared frozen table list, as Tables is.
@@ -40,6 +43,7 @@ var ControlTables = []string{
 	TableDurableSteps,
 	TableDurableSchedules,
 	TableSignInFailures,
+	TableTOTPAttempts,
 	TableNameLocks,
 	TableNameLockKey,
 	TableUsedTickets,
@@ -62,6 +66,7 @@ var ControlTables = []string{
 // a restore leaves empty: the replay records of the Idempotency-Key header and
 // the server key of their fingerprints, the heartbeats of the workers, the
 // reset codes and set-up codes of local users, the open passkey ceremonies,
+// the pending sign-ins and the recovery codes of a second factor,
 // the job tokens, the event receipts of the Git host and their counter, the open sessions of
 // profiles, the apply claims with their touches, and the state version of each unit. A reset code that a restore
 // brought back would set a password that an administrator gave out before
@@ -79,7 +84,9 @@ var ControlTables = []string{
 // ends within hours: a restore that brought one back would let a caller read
 // values after the end that the caller was told. A pending model connection
 // document belongs to a probe that runs now: a restore that brought one back
-// would let an old probe promote a document that the restore removed. The
+// would let an old probe promote a document that the restore removed. A
+// pending sign-in lives for minutes, so a restore cancels it. A recovery code
+// that a restore brought back would be valid again after its use. The
 // schema holds these tables and the tables of Tables and ControlTables, and
 // no other table.
 // Treat the list as a constant and never mutate it.
@@ -95,6 +102,8 @@ var EmptiedTables = []string{
 	TableIdempotencyServerKey,
 	TableJobTokens,
 	TableLocalUserResets,
+	TableMFAPendingSignIns,
+	TableMFARecoveryCodes,
 	TablePasskeyChallenges,
 	TableProfileOpenSessions,
 	TableUnitState,
