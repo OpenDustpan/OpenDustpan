@@ -81,7 +81,7 @@ func newClaimFinalizeWorld(t *testing.T, s ClaimFinalizeStore) claimFinalizeWorl
 	in.Origin = identity.StateOrigin{Job: "job-a", Commit: ""}
 	pending := createPendingVersion(t, s, ns, in)
 
-	insertJobClaim(t, s, ns.Fence(), w.ID, "clm-a", "job-a")
+	insertJobClaim(t, s, ns.Fence(), w.ID, jobClaim{id: "clm-a", job: "job-a"})
 
 	return claimFinalizeWorld{
 		ns: ns, ws: locked, other: other,
@@ -89,11 +89,18 @@ func newClaimFinalizeWorld(t *testing.T, s ClaimFinalizeStore) claimFinalizeWorl
 	}
 }
 
-// insertJobClaim stores the accepted claim id of job on the workspace ws.
-func insertJobClaim(t *testing.T, s ClaimFinalizeStore, fence namespace.Fence, ws workspace.ID, id, job string) {
+// jobClaim names a claim and the job that holds it.
+type jobClaim struct {
+	id  string
+	job string
+}
+
+// insertJobClaim stores the accepted claim jc on the workspace ws.
+func insertJobClaim(t *testing.T, s ClaimFinalizeStore, fence namespace.Fence, ws workspace.ID, jc jobClaim) {
 	t.Helper()
 
 	ctx := t.Context()
+	id, job := jc.id, jc.job
 	claim := workspace.Claim{
 		ID: id, WorkspaceID: ws, Base: "sv-base", Addresses: []string{"null_resource.a"}, Principal: "alice",
 		JobID: job, Trigger: "", State: workspace.ClaimAccepted, BlockerID: "", OverlapAddress: "",
@@ -178,8 +185,8 @@ func testClaimFinalizeNotTheClaim(t *testing.T, s ClaimFinalizeStore) {
 	w := newClaimFinalizeWorld(t, s)
 	fence := w.ns.Fence()
 
-	insertJobClaim(t, s, fence, w.ws.ID, "clm-b", "job-b")
-	insertJobClaim(t, s, fence, w.other.ID, "clm-a-other", "job-a")
+	insertJobClaim(t, s, fence, w.ws.ID, jobClaim{id: "clm-b", job: "job-b"})
+	insertJobClaim(t, s, fence, w.other.ID, jobClaim{id: "clm-a-other", job: "job-a"})
 
 	for _, id := range []string{"clm-b", "clm-a-other", "clm-missing", ""} {
 		err := finalizeForClaim(t, s, fence, w.version, claimAt(id))

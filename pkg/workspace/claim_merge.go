@@ -578,6 +578,27 @@ func (v mergeViews) checkSupersededSet() error {
 	return nil
 }
 
+// mergeAll merges each resource of the base and of the upload, refuses an
+// upload with no change, and refuses a base that is superseded for the claim.
+func (v mergeViews) mergeAll() error {
+	bases := map[string]struct{}{}
+	for b := range v.base {
+		bases[b] = struct{}{}
+	}
+	for b := range v.upload {
+		bases[b] = struct{}{}
+	}
+	for b := range bases {
+		if err := v.mergeBase(b); err != nil {
+			return err
+		}
+	}
+	if len(v.changed) == 0 {
+		return errEmptyUpload
+	}
+	return v.checkSupersededSet()
+}
+
 func orderedResources(curDoc, uploadDoc map[string]any, merged map[string]map[string]any) []any {
 	curEntries, _ := tofuStateResources(curDoc)
 	upEntries, _ := tofuStateResources(uploadDoc)
@@ -633,24 +654,8 @@ func mergeClaimState(
 		merged:  make(map[string]map[string]any, len(curRes)),
 	}
 	maps.Copy(v.merged, curRes)
-
-	bases := map[string]struct{}{}
-	for b := range baseRes {
-		bases[b] = struct{}{}
-	}
-	for b := range upRes {
-		bases[b] = struct{}{}
-	}
-	for b := range bases {
-		if mergeErr := v.mergeBase(b); mergeErr != nil {
-			return nil, nil, mergeErr
-		}
-	}
-	if len(v.changed) == 0 {
-		return nil, nil, errEmptyUpload
-	}
-	if supersededErr := v.checkSupersededSet(); supersededErr != nil {
-		return nil, nil, supersededErr
+	if mergeErr := v.mergeAll(); mergeErr != nil {
+		return nil, nil, mergeErr
 	}
 
 	merged, err := cloneObject(curDoc)

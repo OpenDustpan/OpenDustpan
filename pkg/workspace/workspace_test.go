@@ -758,17 +758,17 @@ func (m *memStore) FinalizeStateVersionForClaim(
 ) error {
 	m.runBeforeFinalize(sv)
 
-	if err := m.checkClaimLive(ctx, sv.ID, c); err != nil {
+	if err := memClaimLive(ctx, m, sv.ID, c); err != nil {
 		return err
 	}
 
 	return memFinalize(m, sv, fence, &c.Expect)
 }
 
-// checkClaimLive returns ErrClaimEnded unless the claim of c is on the
+// memClaimLive returns ErrClaimEnded unless the claim of c is on the
 // workspace of the stored version id, belongs to its origin job, is accepted,
 // and has no lease or a lease that ends after c.Now.
-func (m *memStore) checkClaimLive(ctx context.Context, id workspace.StateVersionID, c workspace.ClaimFinalize) error {
+func memClaimLive(ctx context.Context, m *memStore, id workspace.StateVersionID, c workspace.ClaimFinalize) error {
 	m.mu.Lock()
 	stored, ok := m.versions[id]
 	source := m.claimSource
