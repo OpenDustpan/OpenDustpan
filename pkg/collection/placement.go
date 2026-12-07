@@ -40,6 +40,10 @@ var (
 	ErrTooManyPlacementRules = errors.New("placement rule limit reached: delete a rule you do not need")
 	// ErrNoPlacement reports that no placement rule matches a new unit.
 	ErrNoPlacement = errors.New("no placement rule matches")
+
+	// ErrRuleNames reports that a delete of a collection is refused while
+	// placement rules name it.
+	ErrRuleNames = errors.New("placement rules name the collection: delete the rules first")
 )
 
 // Limits of placement rules.
@@ -52,7 +56,7 @@ const (
 	// A longer name matches no rule.
 	MaxNameLength = 255
 	// MaxPlacementRules is the most rules of one namespace.
-	MaxPlacementRules = 200
+	MaxPlacementRules = 100
 )
 
 // The tools whose new units a placement rule places. A rule for ToolOpenTofu
@@ -289,7 +293,9 @@ func (e *PlacementError) Error() string {
 	switch e.Tool {
 	case ToolOpenTofu:
 		return fmt.Sprintf(
-			"no placement rule matches %s workspace %s in namespace %s: run opendustpan placement add --tool %s",
+			"no placement rule matches %s workspace %s in namespace %s: "+
+				`set "project" in the cloud block to an existing collection, make the collection, `+
+				"or run opendustpan placement add --tool %s",
 			e.Tool, quoteName(e.Stack), e.Namespace, e.Tool,
 		)
 	case ToolPulumi:

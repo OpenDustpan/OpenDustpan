@@ -49,8 +49,11 @@ func TestServiceCreateNamespaceHousekeepingGrants(t *testing.T) {
 	account := f.person(t, "account")
 
 	ns := housekeepingNamespace("gamma")
-	if _, err := f.svc.CreateNamespace(t.Context(), testEntry(), account, ns); err != nil {
-		t.Fatalf("create namespace: %v", err)
+	_, createErr := f.svc.CreateNamespace(
+		t.Context(), testEntry(), account, ns, access.CreateOptions{DefaultPlacement: false},
+	)
+	if createErr != nil {
+		t.Fatalf("create namespace: %v", createErr)
 	}
 
 	got := housekeepingGrantsOn(t, f, "gamma")
@@ -93,7 +96,13 @@ func TestCreateNamespaceHousekeepingGrantsOfBootstrapAdmin(t *testing.T) {
 
 	f := newFixture(t)
 
-	g, err := f.svc.CreateNamespace(t.Context(), testEntry(), admin(), housekeepingNamespace("delta"))
+	g, err := f.svc.CreateNamespace(
+		t.Context(),
+		testEntry(),
+		admin(),
+		housekeepingNamespace("delta"),
+		access.CreateOptions{DefaultPlacement: false},
+	)
 	if err != nil || g != nil {
 		t.Fatalf("bootstrap admin create namespace = %v, %v, want no creator grant", g, err)
 	}
@@ -116,8 +125,15 @@ func testHousekeepingGrantStaysRevoked(t *testing.T) {
 	account := f.person(t, "account")
 	caller := admin()
 
-	if _, err := f.svc.CreateNamespace(t.Context(), testEntry(), account, housekeepingNamespace("gamma")); err != nil {
-		t.Fatalf("create namespace: %v", err)
+	_, createErr := f.svc.CreateNamespace(
+		t.Context(),
+		testEntry(),
+		account,
+		housekeepingNamespace("gamma"),
+		access.CreateOptions{DefaultPlacement: false},
+	)
+	if createErr != nil {
+		t.Fatalf("create namespace: %v", createErr)
 	}
 
 	revoked := housekeepingGrantsOn(t, f, "gamma")["housekeeping-job-reconcile"]
@@ -130,8 +146,15 @@ func testHousekeepingGrantStaysRevoked(t *testing.T) {
 		t.Fatalf("revoke: %v", err)
 	}
 
-	if _, err := f.svc.CreateNamespace(t.Context(), testEntry(), account, housekeepingNamespace("omega")); err != nil {
-		t.Fatalf("create second namespace: %v", err)
+	_, omegaErr := f.svc.CreateNamespace(
+		t.Context(),
+		testEntry(),
+		account,
+		housekeepingNamespace("omega"),
+		access.CreateOptions{DefaultPlacement: false},
+	)
+	if omegaErr != nil {
+		t.Fatalf("create second namespace: %v", omegaErr)
 	}
 
 	got := housekeepingGrantsOn(t, f, "gamma")
@@ -163,8 +186,15 @@ func checkRevokeDeniesManageAgentRuns(t *testing.T) {
 	account := f.person(t, "account")
 	revoker := admin()
 
-	if _, err := f.svc.CreateNamespace(t.Context(), testEntry(), account, housekeepingNamespace("gamma")); err != nil {
-		t.Fatalf("create namespace: %v", err)
+	_, gammaErr := f.svc.CreateNamespace(
+		t.Context(),
+		testEntry(),
+		account,
+		housekeepingNamespace("gamma"),
+		access.CreateOptions{DefaultPlacement: false},
+	)
+	if gammaErr != nil {
+		t.Fatalf("create namespace: %v", gammaErr)
 	}
 
 	reaper := agentReaperPurpose(t)

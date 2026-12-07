@@ -153,6 +153,52 @@ func TestServeCheckNamesSignInFlags(t *testing.T) {
 	}
 }
 
+// TestCheckTLSPolicyFlags proves that the start refuses a --tls12-destinations
+// key that is not an exact host:port, with the flag and the variable, and keeps
+// a good key and the --allow-tls12 flag.
+func TestCheckTLSPolicyFlags(t *testing.T) {
+	t.Parallel()
+
+	bad := []struct {
+		name string
+		args []string
+	}{
+		{"wildcard host", []string{"--tls12-destinations", "*.corp.example:636"}},
+		{"CIDR range", []string{"--tls12-destinations", "10.0.0.0/8"}},
+		{"key with no port", []string{"--tls12-destinations", "ldap.corp.example"}},
+		{"good key then a bad one", []string{"--tls12-destinations", "ldap.corp.example:636,*.corp.example:636"}},
+	}
+
+	for _, tt := range bad {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := parseCheckFlags(t, tt.args...).check()
+			if err == nil {
+				t.Fatal("check = nil, want an error")
+			}
+
+			for _, w := range []string{"--tls12-destinations", "DUSTPAN_TLS12_DESTINATIONS"} {
+				if !strings.Contains(err.Error(), w) {
+					t.Fatalf("check error %q does not hold %q", err, w)
+				}
+			}
+		})
+	}
+
+	good := [][]string{
+		{},
+		{"--allow-tls12"},
+		{"--tls12-destinations", "ldap.corp.example:636,dc.corp.example:636"},
+	}
+
+	for _, args := range good {
+		if err := parseCheckFlags(t, args...).check(); err != nil {
+			t.Fatalf("check %v = %v, want no error", args, err)
+		}
+	}
+}
+
 // TestServeCheckTLSFilesNamesTheFlag proves that a TLS file that does not
 // exist is refused with the flag, the variable and the whole path.
 func TestServeCheckTLSFilesNamesTheFlag(t *testing.T) {

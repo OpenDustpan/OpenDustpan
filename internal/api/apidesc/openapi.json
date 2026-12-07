@@ -2828,6 +2828,7 @@
           "collection.move-out-locked",
           "collection.not-empty",
           "collection.not-found",
+          "collection.rule-named",
           "context.field-from-code",
           "context.invalid",
           "context.not-set",

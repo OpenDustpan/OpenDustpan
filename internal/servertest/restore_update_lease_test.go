@@ -73,8 +73,6 @@ func startRunningUpdate(t *testing.T, c *servertest.Cluster) runningUpdate {
 		t.Fatalf("create namespace: status %d, body %s", status, body)
 	}
 
-	seedPlacement(t, c, 0, `{"name":"acme"}`)
-
 	status, body = c.Do(t, 0, http.MethodPost, "/api/stacks/acme/web", `{"stackName":"dev"}`)
 	if status != http.StatusOK {
 		t.Fatalf("create stack: status %d, body %s", status, body)

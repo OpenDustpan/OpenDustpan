@@ -1,1 +1,2 @@
+docs/guides/allow-tls12-all-connections.md
 docs/guides/freeze.md
