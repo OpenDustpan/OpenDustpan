@@ -232,6 +232,7 @@ func buildRegistryFixture(
 		SessionPolicy: nil,
 		StateGuard:    stategate.Off("the test keeps no gates"),
 		Placer:        testPlacer(),
+		Pools:         nil,
 		Authenticator: authn,
 		Authorizer:    authz,
 		AddressGate:   nil,
@@ -785,6 +786,7 @@ func TestNewHandlerRefusesAShortRegistryKey(t *testing.T) {
 
 	_, err := tfe.NewHandler(tfe.Config{
 		Sessions: nil, SessionPolicy: nil, StateGuard: stategate.Off("the test keeps no gates"), Placer: testPlacer(),
+		Pools:         nil,
 		Authenticator: tokenAuthenticator{},
 		Authorizer:    allowAll(),
 		AddressGate:   nil,

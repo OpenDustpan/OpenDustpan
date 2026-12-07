@@ -31,6 +31,7 @@ func coverageJobRoutes(tb testing.TB, namespaces *namespace.Service) []RouteRef 
 		Freezes:        struct{ job.FreezeStore }{nil},
 		Now:            func() time.Time { return time.Unix(0, 0) },
 		Pools:          nil,
+		Runners:        nil,
 		Authenticator:  coverageAuthenticator{},
 		Authorizer:     coverageAuthorizer{},
 		Audit:          coverageAuditStore{},

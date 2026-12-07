@@ -27,6 +27,7 @@ func coverageTFERoutes(tb testing.TB, namespaces *namespace.Service) []RouteRef 
 		SessionPolicy:  nil,
 		StateGuard:     stategate.Off("the test keeps no gates"),
 		Placer:         nil,
+		Pools:          nil,
 		Authenticator:  coverageAuthenticator{},
 		Authorizer:     coverageAuthorizer{},
 		AddressGate:    nil,

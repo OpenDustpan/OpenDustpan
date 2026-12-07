@@ -781,6 +781,7 @@ WITH c AS MATERIALIZED (
     OR (o.state = 'running' AND o.claim_expires_at_ms <= c.now_ms
       AND (NOT o.cancel_requested OR $5::boolean))
   )
+    AND o.required_labels::jsonb <@ $6::jsonb
   ORDER BY o.created_at_ms, o.id
   LIMIT 1
   FOR UPDATE OF o SKIP LOCKED
@@ -793,7 +794,8 @@ SET state = 'running', attempt = o.attempt + 1, claim_token = o.claim_token + 1,
 FROM c, pick
 WHERE o.id = pick.id
 RETURNING o.id, o.start_key, o.kind, o.input, o.version, o.state, o.attempt, o.expiries, o.deadline_releases, o.failures, o.last_error, o.claim_owner, o.claim_token,
-  o.claim_expires_at_ms, o.cancel_requested, o.cancel_requested_at_ms, o.not_before_ms, o.created_at_ms, o.updated_at_ms
+  o.claim_expires_at_ms, o.cancel_requested, o.cancel_requested_at_ms, o.not_before_ms, o.created_at_ms, o.updated_at_ms,
+  o.required_labels
 `
 
 type ClaimDurableOperationParams struct {
@@ -802,6 +804,7 @@ type ClaimDurableOperationParams struct {
 	Kinds        []string
 	MaxVersions  []int64
 	TakeCanceled bool
+	Labels       []byte
 }
 
 // Claims the oldest operation of the kinds, up to the version limit of its
@@ -810,7 +813,9 @@ type ClaimDurableOperationParams struct {
 // cancel request, unless take_canceled is true. A row that another claim holds is skipped, so of several
 // concurrent claims of one operation at most one gets it. The expiry is the
 // database clock plus the lease. A claim that takes over an expired claim
-// counts one more expiry.
+// counts one more expiry. The labels of the claim, one JSON object, must
+// hold each required label of the operation with the same value: jsonb
+// containment of two objects of strings is that subset match.
 func (q *Queries) ClaimDurableOperation(ctx context.Context, arg ClaimDurableOperationParams) (DurableOperation, error) {
 	row := q.db.QueryRow(ctx, claimDurableOperation,
 		arg.Owner,
@@ -818,6 +823,7 @@ func (q *Queries) ClaimDurableOperation(ctx context.Context, arg ClaimDurableOpe
 		arg.Kinds,
 		arg.MaxVersions,
 		arg.TakeCanceled,
+		arg.Labels,
 	)
 	var i DurableOperation
 	err := row.Scan(
@@ -840,6 +846,7 @@ func (q *Queries) ClaimDurableOperation(ctx context.Context, arg ClaimDurableOpe
 		&i.NotBeforeMs,
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
+		&i.RequiredLabels,
 	)
 	return i, err
 }
@@ -1030,7 +1037,8 @@ SET state = 'running', attempt = o.attempt + 1, claim_token = o.claim_token + 1,
 FROM c
 WHERE o.id = $3::text AND o.state = 'pending'
 RETURNING o.id, o.start_key, o.kind, o.input, o.version, o.state, o.attempt, o.expiries, o.deadline_releases, o.failures, o.last_error, o.claim_owner, o.claim_token,
-  o.claim_expires_at_ms, o.cancel_requested, o.cancel_requested_at_ms, o.not_before_ms, o.created_at_ms, o.updated_at_ms
+  o.claim_expires_at_ms, o.cancel_requested, o.cancel_requested_at_ms, o.not_before_ms, o.created_at_ms, o.updated_at_ms,
+  o.required_labels
 `
 
 type ClaimStartedDurableOperationParams struct {
@@ -1065,6 +1073,7 @@ func (q *Queries) ClaimStartedDurableOperation(ctx context.Context, arg ClaimSta
 		&i.NotBeforeMs,
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
+		&i.RequiredLabels,
 	)
 	return i, err
 }
@@ -7539,7 +7548,7 @@ func (q *Queries) GetDriftResult(ctx context.Context, arg GetDriftResultParams) 
 
 const getDurableOperation = `-- name: GetDurableOperation :one
 SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
-  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms
+  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels
 FROM durable_operations WHERE id = $1
 `
 
@@ -7566,13 +7575,14 @@ func (q *Queries) GetDurableOperation(ctx context.Context, id string) (DurableOp
 		&i.NotBeforeMs,
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
+		&i.RequiredLabels,
 	)
 	return i, err
 }
 
 const getDurableOperationByKey = `-- name: GetDurableOperationByKey :one
 SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
-  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms
+  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels
 FROM durable_operations WHERE start_key = $1
 `
 
@@ -7599,6 +7609,7 @@ func (q *Queries) GetDurableOperationByKey(ctx context.Context, startKey string)
 		&i.NotBeforeMs,
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
+		&i.RequiredLabels,
 	)
 	return i, err
 }
@@ -12875,22 +12886,24 @@ const insertDurableOperation = `-- name: InsertDurableOperation :one
 
 INSERT INTO durable_operations (
   id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
-  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms
+  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels
 )
 SELECT $1::text, $2::text, $3::text, $4::bytea,
-  $5::bigint, 'pending', 0, 0, 0, 0, '', NULL, 0, NULL, FALSE, 0, c.now_ms, c.now_ms, c.now_ms
+  $5::bigint, 'pending', 0, 0, 0, 0, '', NULL, 0, NULL, FALSE, 0, c.now_ms, c.now_ms, c.now_ms,
+  $6::text
 FROM (SELECT FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint AS now_ms) c
 ON CONFLICT (start_key) DO NOTHING
 RETURNING id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
-  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms
+  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels
 `
 
 type InsertDurableOperationParams struct {
-	ID       string
-	StartKey string
-	Kind     string
-	Input    []byte
-	Version  int64
+	ID             string
+	StartKey       string
+	Kind           string
+	Input          []byte
+	Version        int64
+	RequiredLabels string
 }
 
 // Durable operations. Every time comes from the database clock, read with
@@ -12905,6 +12918,7 @@ func (q *Queries) InsertDurableOperation(ctx context.Context, arg InsertDurableO
 		arg.Kind,
 		arg.Input,
 		arg.Version,
+		arg.RequiredLabels,
 	)
 	var i DurableOperation
 	err := row.Scan(
@@ -12927,6 +12941,7 @@ func (q *Queries) InsertDurableOperation(ctx context.Context, arg InsertDurableO
 		&i.NotBeforeMs,
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
+		&i.RequiredLabels,
 	)
 	return i, err
 }
@@ -16740,7 +16755,7 @@ func (q *Queries) ListDueNotificationDeliveryScopes(ctx context.Context, nowMs i
 
 const listDurableOperations = `-- name: ListDurableOperations :many
 SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
-  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms
+  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels
 FROM durable_operations
 WHERE ($1::text = '' OR kind = $1::text)
   AND (cardinality($2::text[]) = 0 OR state = ANY($2::text[]))
@@ -16785,6 +16800,7 @@ func (q *Queries) ListDurableOperations(ctx context.Context, arg ListDurableOper
 			&i.NotBeforeMs,
 			&i.CreatedAtMs,
 			&i.UpdatedAtMs,
+			&i.RequiredLabels,
 		); err != nil {
 			return nil, err
 		}
@@ -23040,7 +23056,7 @@ func (q *Queries) LockBlobDeleteLeaseShared(ctx context.Context, class int32) er
 
 const lockDurableOperation = `-- name: LockDurableOperation :one
 SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
-  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms
+  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels
 FROM durable_operations WHERE id = $1
 FOR UPDATE
 `
@@ -23070,6 +23086,7 @@ func (q *Queries) LockDurableOperation(ctx context.Context, id string) (DurableO
 		&i.NotBeforeMs,
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
+		&i.RequiredLabels,
 	)
 	return i, err
 }

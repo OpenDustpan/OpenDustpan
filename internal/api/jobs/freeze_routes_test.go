@@ -308,6 +308,7 @@ func newFreezeFixture(t *testing.T, holds ...string) freezeFixture {
 		Freezes:        freezes,
 		Workers:        nil,
 		Pools:          nil,
+		Runners:        nil,
 		Authenticator:  tokenAuthenticator{},
 		Authorizer:     authz,
 		Audit:          entries,

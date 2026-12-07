@@ -206,6 +206,7 @@ func BenchmarkRecorderPutPlan(b *testing.B) {
 
 		a, claimErr := claimer.Claim(ctx, job.ClaimRequest{
 			Owner: "runner-1", Kinds: []durable.Kind{job.RunnerKind(j.Spec.Pool)}, MaxVersions: nil, Lease: time.Hour,
+			Labels: nil,
 		})
 		if claimErr != nil {
 			b.Fatalf("claim: %v", claimErr)
@@ -239,6 +240,7 @@ func BenchmarkRunnerClaim(b *testing.B) {
 	claimer := job.NewClaimer(s.Jobs(), s.DurableOperationsPort(), s, jobtest.NoGates{})
 	req := job.ClaimRequest{
 		Owner: "runner-1", Kinds: []durable.Kind{job.RunnerKind("rpl-default")}, MaxVersions: nil, Lease: time.Hour,
+		Labels: nil,
 	}
 
 	b.ResetTimer()

@@ -251,7 +251,7 @@ func Run(t *testing.T, newHarness Factory) {
 		{"parallel creates in one namespace, then paging returns every job", testParallelCreatesOneNamespace},
 	}, concurrentCases(), freezeCases(), denyStartCases(), createRuleCases(), keyRetentionCases(), reconcileCases(), approveCases(), damagedCases(), claimerCases(),
 		missingNamespaceCases(),
-		endClaimCases(), claimBoundCases(), claimGateCases(), claimCases(), blockedCases())
+		endClaimCases(), claimBoundCases(), claimGateCases(), claimCases(), blockedCases(), labelsCases())
 
 	runCases(t, newHarness, cases)
 

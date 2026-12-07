@@ -146,8 +146,12 @@ const (
 // transaction. A method that fails returns before it changes anything, which
 // is the rollback.
 type memDB struct {
-	ops       map[durable.ID]*durable.Operation
-	byKey     map[string]durable.ID
+	ops   map[durable.ID]*durable.Operation
+	byKey map[string]durable.ID
+	// labels holds the required labels of each operation. Its key is the
+	// operation itself, so that a rollback, which puts the old maps of ops
+	// back, cannot give the labels of a rolled-back operation to another one.
+	labels    map[*durable.Operation]map[string]string
 	schedules map[string]*memSchedule
 	beats     map[string]memBeat
 	fences    map[namespace.Name]int64
@@ -162,6 +166,7 @@ func newMemDB(broken string) *memDB {
 	return &memDB{
 		ops:       map[durable.ID]*durable.Operation{},
 		byKey:     map[string]durable.ID{},
+		labels:    map[*durable.Operation]map[string]string{},
 		schedules: map[string]*memSchedule{},
 		beats:     map[string]memBeat{},
 		fences:    map[namespace.Name]int64{},
@@ -322,6 +327,7 @@ func (m *memDB) start(req durable.StartRequest, now time.Time) (durable.Operatio
 
 	m.ops[op.ID] = op
 	m.byKey[req.Key] = op.ID
+	m.labels[op] = req.Labels()
 
 	return copyOp(op), true, nil
 }
@@ -449,9 +455,14 @@ const (
 	dueTakeover
 )
 
-// allows reports whether req lets a claim take op. The broken store
-// ignores the version limits.
+// allows reports whether req lets a claim take op: the kind, the version
+// limit and the required labels of op. The broken store ignores the version
+// limits.
 func (m *memDB) allows(req durable.ClaimRequest, op *durable.Operation) bool {
+	if !req.Holds(m.labels[op]) {
+		return false
+	}
+
 	if m.broken == breakMaxVersions {
 		return slices.Contains(req.Kinds, op.Kind)
 	}

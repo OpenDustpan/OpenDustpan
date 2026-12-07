@@ -1875,6 +1875,10 @@ func newTFEHandler(
 		DenialLimiter: cfg.denialLimiter,
 		StateGuard:    svc.stateWrite.guard,
 		Placer:        newWorkspacePlacer(svc),
+		// The same runner pool store that the runner handlers get. Without
+		// runner stores the interface is nil, so the lookup stays nil and the
+		// agent token route answers 500.
+		Pools: cfg.runners,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("tfe api: %w", err)

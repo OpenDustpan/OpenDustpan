@@ -565,7 +565,10 @@ CREATE TABLE durable_operations (
     cancel_requested_at_ms INTEGER NOT NULL DEFAULT 0,
     not_before_ms       INTEGER NOT NULL,
     created_at_ms       INTEGER NOT NULL,
-    updated_at_ms       INTEGER NOT NULL
+    updated_at_ms       INTEGER NOT NULL,
+    -- The labels that a claim must hold, as a JSON object of strings.
+    required_labels     TEXT    NOT NULL DEFAULT '{}'
+        CHECK (json_valid(required_labels) AND json_type(required_labels) = 'object')
 ) STRICT;
 
 CREATE TABLE durable_steps (
