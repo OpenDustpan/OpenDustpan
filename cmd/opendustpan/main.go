@@ -356,6 +356,8 @@ type serveFlags struct {
 	tlsKey                       string
 	publicURL                    string
 	allowPlainHTTP               bool
+	allowTLS12                   bool
+	tls12Destinations            string
 	issuerBaseURL                string
 	oidcIssuer                   string
 	oidcProvider                 string
@@ -664,6 +666,8 @@ func (f *serveFlags) registerNet(fs *flag.FlagSet) {
 	cli.ByFlag("tls-key").String(fs, &f.tlsKey)
 	cli.ByFlag("public-url").String(fs, &f.publicURL)
 	cli.ByFlag(cli.AllowPlainHTTPFlag).Bool(fs, &f.allowPlainHTTP)
+	cli.ByFlag("allow-tls12").Bool(fs, &f.allowTLS12)
+	cli.ByFlag("tls12-destinations").String(fs, &f.tls12Destinations)
 	cli.ByFlag("issuer-base-url").String(fs, &f.issuerBaseURL)
 	cli.ByFlag("trusted-proxies").String(fs, &f.trustedProxies)
 	cli.ByFlag("trusted-proxy-header").String(fs, &f.trustedProxyHeader)
@@ -1285,6 +1289,13 @@ func (f *serveFlags) serverOptions(
 		return nil, cpErr
 	}
 
+	// Defense in depth: the start check builds the policy too. This call stays so
+	// that a caller of serverOptions alone cannot skip the refusal of a bad key.
+	tlsPolicy, policyErr := f.buildTLSPolicy()
+	if policyErr != nil {
+		return nil, policyErr
+	}
+
 	opts := append([]dustpan.Option{
 		dustpan.WithInstallation(namespace.InstallationName(f.installation)),
 		dustpan.WithSecretWrapper(wrapper),
@@ -1298,6 +1309,7 @@ func (f *serveFlags) serverOptions(
 		dustpan.WithTrustedProxies(proxies...),
 		dustpan.WithTrustedProxyHeader(f.trustedProxyHeader),
 		dustpan.WithTLS(f.tlsCert, f.tlsKey),
+		dustpan.WithTLSPolicy(tlsPolicy),
 		dustpan.WithPublicURL(f.publicURL),
 		dustpan.WithIssuerBaseURL(f.issuerBaseURL),
 		dustpan.WithVersion(version),

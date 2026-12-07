@@ -245,6 +245,23 @@ var Settings = []*Setting{
 			"network: tokens and state then go over the network with no encryption. The server writes a warning "+
 			"to the log at each start with it. `dev` does not read it",
 	).WithFile(AllowPlainHTTPFlag),
+	boolSetting(
+		"allow-tls12", "DUSTPAN_ALLOW_TLS12",
+		"allow TLS 1.2 on the listener of the server (DUSTPAN_ALLOW_TLS12)",
+		"(none: off, so the listener uses TLS 1.3 only). Set `true` to allow TLS 1.2 on the listener. "+
+			"Outgoing connections accept TLS 1.2 or later until the release that applies the policy to them. "+
+			"The server never retries a connection with TLS 1.2 by itself. "+
+			"The [TLS reference page](tls.md) lists the connections that this covers.",
+	).WithFile("tls.allowTLS12"),
+	stringSetting(
+		"tls12-destinations", "DUSTPAN_TLS12_DESTINATIONS", "",
+		"keys of outgoing connections for TLS 1.2, as exact host:port keys, comma-separated; "+
+			"the server checks the keys at start (DUSTPAN_TLS12_DESTINATIONS)",
+		"(none). Each key is an exact `host:port`, for example `ldap.corp.example:636`. "+
+			"No outgoing connection reads a key yet. "+
+			"The server refuses a wildcard, a CIDR range or a key with no port, and stops at start. "+
+			"A key does not change the listener. The [TLS reference page](tls.md) lists the connections that this covers.",
+	).WithFile("tls.tls12Destinations"),
 	stringSetting(
 		"issuer-base-url", "DUSTPAN_ISSUER_BASE_URL", "",
 		"host of the OIDC issuer URL of each namespace, for example https://issuer.example.com; "+
