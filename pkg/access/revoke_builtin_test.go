@@ -62,8 +62,15 @@ func TestRevokeBuiltinNeedsManageAccess(t *testing.T) {
 	f.grant(t, prn("site"), access.RoleSiteAdministrator, identity.ServerObject())
 
 	account := f.person(t, "account")
-	if _, err := f.svc.CreateNamespace(t.Context(), testEntry(), account, housekeepingNamespace("gamma")); err != nil {
-		t.Fatalf("create namespace: %v", err)
+	_, createErr := f.svc.CreateNamespace(
+		t.Context(),
+		testEntry(),
+		account,
+		housekeepingNamespace("gamma"),
+		access.CreateOptions{DefaultPlacement: false},
+	)
+	if createErr != nil {
+		t.Fatalf("create namespace: %v", createErr)
 	}
 
 	checkBuiltinGrantCounts(t, f)
@@ -164,7 +171,8 @@ func checkRefusedBuiltinRevoke(t *testing.T, f *fixture) {
 	}
 
 	g, err := f.svc.Grant(ctx, testEntry(), admin(), access.GrantInput{
-		Object: identity.ServerObject(), Role: access.RoleHousekeepingTokenSweep,
+		ExpiresAt: nil,
+		Object:    identity.ServerObject(), Role: access.RoleHousekeepingTokenSweep,
 		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: tokenSweep.ID()},
 	})
 	if err != nil {

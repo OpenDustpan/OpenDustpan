@@ -635,6 +635,7 @@ func testRedeemGrantExists(t *testing.T, h Harness) {
 	mustPrincipal(t, h, person(alice, aliceSubject))
 
 	pre := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: at(minuteBase),
 		Condition: nil,
 		Object:    identity.ServerObject(),

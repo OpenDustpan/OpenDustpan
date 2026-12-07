@@ -721,6 +721,7 @@ func seedFreshAdmin(ctx context.Context, st namespace.Store) error {
 
 	obj := identity.ServerObject()
 	grant := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: at, Condition: nil, Object: obj, ID: "grt-e2e-fresh-admin", Role: access.RoleSiteAdministrator,
 		CreatedBy: freshAdminActor, Subject: access.Subject{Kind: access.SubjectPrincipal, ID: person.ID},
 	}

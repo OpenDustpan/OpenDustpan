@@ -15,6 +15,15 @@ type PoolReader interface {
 	Pool(ctx context.Context, id string) (Pool, error)
 }
 
+// MemberLister lists the runners of one pool. MemberStore implements it. The
+// job read uses it to name the required labels of a queued job that no runner
+// of its pool reports.
+type MemberLister interface {
+	// Runners returns the runners of the pool that are not retired, ordered
+	// by name.
+	Runners(ctx context.Context, pool string) ([]Runner, error)
+}
+
 // Executor is the job.Executor of the runners. It checks the spec of a runner
 // job at start. The phases themselves run through the claims of a runner, so
 // the executor has nothing to undo.

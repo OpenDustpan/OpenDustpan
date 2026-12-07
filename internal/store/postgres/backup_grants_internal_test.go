@@ -64,6 +64,7 @@ func seedNamespacePrincipalGrant(t *testing.T, s *Store) {
 	}
 
 	g := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: at, Condition: nil, Object: identity.NamespaceObject("acme"), ID: "grt-inside",
 		Role: access.RoleViewer, CreatedBy: "admin",
 		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: p.ID},

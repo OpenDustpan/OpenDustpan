@@ -470,6 +470,7 @@ func sqliteLaterBackupTables() []sqliteBackupTable {
 		sqliteForgeLinkBackupTables(),
 		sqliteFirstAdministratorBackupTables(),
 		sqliteLocalUserBackupTables(),
+		sqliteMFABackupTables(),
 		sqliteSavedViewBackupTables(),
 		sqliteDriftBackupTables(),
 		sqliteUnitSettingsBackupTables(),
@@ -490,6 +491,68 @@ func sqliteLaterBackupTables() []sqliteBackupTable {
 		sqliteBreakGlassReviewBackupTables(),
 		sqliteProxyRuleBackupTables(),
 	)
+}
+
+// The columns of the tables of the second factors.
+const (
+	backupColTOTPID    = "totp_id"
+	backupColPersonID  = "person_id"
+	backupColTOTPCount = "count"
+	backupColFailures  = "failures"
+	backupColSourceIP  = "source_ip"
+	backupColUserAgent = "user_agent"
+)
+
+// sqliteTOTPFactorColumns lists every column of mfa_totp_factors, the one
+// table of the second factors that a backup carries.
+func sqliteTOTPFactorColumns() []string {
+	return []string{
+		"id", backupColPersonID, backupColSealed, "pending", "pending_until_ms", "last_step", backupColFailures,
+		"locked_until_ms", "disabled", "sign_in_failures", "sign_in_locked_until_ms",
+	}
+}
+
+// sqliteTOTPAttemptColumns lists every column of mfa_totp_attempts, a control
+// table: a backup leaves it out and a restore keeps the live rows.
+func sqliteTOTPAttemptColumns() []string {
+	return []string{
+		"id", backupColPersonID, backupColTOTPID, backupColTOTPCount, backupColAtMs, backupColExpiresAtMs,
+		"consumed_at_ms",
+	}
+}
+
+// sqliteMFABackupTables lists the column list of the table of TOTP factors.
+func sqliteMFABackupTables() []sqliteBackupTable {
+	return []sqliteBackupTable{{table: backup.TableTOTPFactors, columns: sqliteTOTPFactorColumns()}}
+}
+
+// sqliteMFAControlTables lists the column list of the table of TOTP attempts.
+func sqliteMFAControlTables() []sqliteBackupTable {
+	return []sqliteBackupTable{{table: backup.TableTOTPAttempts, columns: sqliteTOTPAttemptColumns()}}
+}
+
+// sqliteMFAEmptiedTables lists the column lists of the pending sign-ins and
+// of the recovery codes, which a backup leaves out and a restore empties.
+func sqliteMFAEmptiedTables() []sqliteBackupTable {
+	return []sqliteBackupTable{
+		{
+			table: backup.TableMFAPendingSignIns,
+			columns: []string{
+				backupColDigest,
+				"id",
+				backupColPersonID,
+				"method",
+				backupColSourceIP,
+				backupColUserAgent,
+				backupColFailures,
+				"enrolls_only",
+				backupColCreatedAtMs,
+				"first_at_ms",
+				backupColExpiresAtMs,
+			},
+		},
+		{table: backup.TableMFARecoveryCodes, columns: []string{backupColPersonID, backupColDigest}},
+	}
 }
 
 // sqlitePlacementBackupTables lists the column list of the placement rules.
@@ -530,7 +593,7 @@ func sqliteControlTables() []sqliteBackupTable {
 				"id", "start_key", backupColKind, "input", backupColVersion, "state", "attempt", "expiries",
 				"deadline_releases", "failures", "last_error", "claim_owner", "claim_token",
 				"claim_expires_at_ms", "cancel_requested",
-				"cancel_requested_at_ms", "not_before_ms", "created_at_ms", "updated_at_ms",
+				"cancel_requested_at_ms", "not_before_ms", "created_at_ms", "updated_at_ms", "required_labels",
 			},
 		},
 		{
@@ -588,7 +651,7 @@ func sqliteControlTables() []sqliteBackupTable {
 
 	return slices.Concat(
 		core, sqliteRevocationControlTables(), sqliteBlobDeleteLeaseControlTables(), sqliteRunnerControlTables(),
-		sqliteNameLockControlTables(),
+		sqliteNameLockControlTables(), sqliteMFAControlTables(),
 	)
 }
 
@@ -659,7 +722,9 @@ func sqliteBlobDeleteLeaseControlTables() []sqliteBackupTable {
 // sqliteEmptiedTables lists the column list of every table of
 // backup.EmptiedTables. CheckCoverage compares each list with the live schema.
 func sqliteEmptiedTables() []sqliteBackupTable {
-	return slices.Concat(sqliteEmptiedBaseTables(), sqliteClaimBackupTables(), sqliteAgentEmptiedTables())
+	return slices.Concat(
+		sqliteEmptiedBaseTables(), sqliteClaimBackupTables(), sqliteAgentEmptiedTables(), sqliteMFAEmptiedTables(),
+	)
 }
 
 // sqliteEmptiedBaseTables lists the emptied tables that are not claim tables.

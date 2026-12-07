@@ -298,6 +298,7 @@ func seedTempAdmin(t *testing.T, st *sqlite.Store, base time.Time, now func() ti
 	}
 
 	g := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: base,
 		Condition: nil,
 		Object:    identity.ServerObject(),

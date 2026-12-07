@@ -122,6 +122,7 @@ func addFloorSiteAdministrator(t *testing.T, st *sqlite.Store, p floorPerson) {
 	addFloorPrincipal(t, st, p)
 
 	grant := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: floorClock(), Condition: nil, Object: identity.ServerObject(), ID: "grt-" + p.ID,
 		Role: access.RoleSiteAdministrator, CreatedBy: "test",
 		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: p.ID},

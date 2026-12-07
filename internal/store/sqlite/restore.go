@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/stack"
 )
 
@@ -169,6 +170,8 @@ func (s *Store) swapStaged(ctx context.Context, plan swapPlan) (backup.KeepAcces
 	if err != nil {
 		return backup.KeepAccessResult{}, err
 	}
+
+	keep.keepAccess = plan.keepAccess
 
 	// Hold the write lock from the fence through the swap, so a durable
 	// claim, a control write or a revoke cannot land between the copy and
@@ -526,7 +529,7 @@ func applyStagedFence(
 		return 0, errors.Join(err, tx.Rollback())
 	}
 
-	if err := copyControlTables(ctx, tx); err != nil {
+	if err := copyControlTablesWithFactors(ctx, tx, keep); err != nil {
 		return 0, errors.Join(err, tx.Rollback())
 	}
 
@@ -699,6 +702,10 @@ func (s *Store) BumpFailoverVersions(ctx context.Context) (int64, error) {
 // rows, so the installation state needs no separate copy.
 type bookkeeping struct {
 	chain audit.ChainRecord
+	// keepAccess is true for a swap that keeps the access tables of the live
+	// database. It is not a row: the fence reads it to choose the steps of
+	// the second factors.
+	keepAccess bool
 }
 
 // liveBookkeeping reads the row of the live database that a swap keeps.
@@ -708,13 +715,13 @@ func (s *Store) liveBookkeeping(ctx context.Context) (bookkeeping, error) {
 		return bookkeeping{}, err
 	}
 
-	return bookkeeping{chain: chain}, nil
+	return bookkeeping{chain: chain, keepAccess: false}, nil
 }
 
 // durableOperationColumns lists the columns of durable_operations.
 const durableOperationColumns = `id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, ` +
 	`last_error, claim_owner, claim_token, claim_expires_at_ms, cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, ` +
-	`updated_at_ms`
+	`updated_at_ms, required_labels`
 
 // durableScheduleColumns lists every column of durable_schedules, for the
 // copy of the control tables.
@@ -743,6 +750,7 @@ var keepControlStatements = []string{
 	`DELETE FROM main.durable_operations`,
 	`DELETE FROM main.durable_schedules`,
 	`DELETE FROM main.sign_in_failures`,
+	`DELETE FROM main.mfa_totp_attempts`,
 	`DELETE FROM main.audit_chain_check`,
 	`DELETE FROM main.audit_chain_mark`,
 	`DELETE FROM main.backups`,
@@ -767,6 +775,15 @@ var keepControlStatements = []string{
 		`SELECT ` + durableScheduleColumns + ` FROM live.durable_schedules`,
 	`INSERT INTO main.sign_in_failures (` + signInFailureColumns + `) ` +
 		`SELECT ` + signInFailureColumns + ` FROM live.sign_in_failures`,
+	// A TOTP attempt names the factor of its person. The copy keeps the
+	// attempts of each person who has a factor in the staged file, and names
+	// that factor, so the foreign key holds. A reservation that names another
+	// factor ID is refused at its use, so the copy makes no attempt valid.
+	// A swap that keeps the access tables holds the live factors, so the copy
+	// changes no attempt there.
+	`INSERT INTO main.mfa_totp_attempts (` + totpAttemptColumns + `) ` +
+		`SELECT t.id, t.person_id, ` + stagedTOTPFactorOf("t") + `, t.count, t.at_ms, t.expires_at_ms, ` +
+		`t.consumed_at_ms FROM live.mfa_totp_attempts t WHERE ` + stagedTOTPFactorOf("t") + ` IS NOT NULL`,
 	`INSERT INTO main.audit_chain_check (` + auditChainCheckColumns + `) ` +
 		`SELECT ` + auditChainCheckColumns + ` FROM live.audit_chain_check`,
 	`INSERT INTO main.audit_chain_mark (` + auditChainMarkColumns + `) ` +
@@ -828,6 +845,21 @@ const (
 // revocationColumns lists every column of maintenance_revocations, for the
 // copy of the control tables.
 const revocationColumns = `id, kind, target, end_reason, actor, object, at_ms`
+
+// totpAttemptColumns lists every column of mfa_totp_attempts, for the copy of
+// the control tables.
+const totpAttemptColumns = `id, person_id, totp_id, count, at_ms, expires_at_ms, consumed_at_ms`
+
+// stagedTOTPFactorOf returns the SQL expression of the staged factor of the
+// person of the live attempt row alias: the factor that the attempt names
+// when the staged file holds it for the same person, else the active factor
+// of the person, else the pending one. The expression is NULL when the staged
+// file holds no factor of the person. alias is a fixed name of this file.
+func stagedTOTPFactorOf(alias string) string {
+	return `COALESCE((SELECT f.id FROM main.mfa_totp_factors f WHERE f.id = ` + alias + `.totp_id AND f.person_id = ` +
+		alias + `.person_id), (SELECT f.id FROM main.mfa_totp_factors f WHERE f.person_id = ` + alias +
+		`.person_id ORDER BY f.pending, f.id LIMIT 1))`
+}
 
 // signInFailureColumns lists every column of sign_in_failures, for the copy
 // of the control tables.
@@ -997,6 +1029,294 @@ func clearStaleWorkCopy(path string) error {
 
 		if rmErr := os.Remove(name); rmErr != nil {
 			return fmt.Errorf("remove stale work copy: %w", backup.ErrExportRead)
+		}
+	}
+
+	return nil
+}
+
+// copyControlTablesWithFactors runs the step of the second factors, copies the
+// control tables and appends the entries of the step, in tx. The step reads
+// the live rows before the copy replaces the attempts of the staged file.
+// keep.keepAccess chooses the step.
+func copyControlTablesWithFactors(ctx context.Context, tx *sql.Tx, keep bookkeeping) error {
+	var (
+		mfa backup.MFARestore
+		err error
+	)
+
+	if keep.keepAccess {
+		err = keepRecoveryCodes(ctx, tx)
+	} else {
+		mfa, err = replaceAccessFactors(ctx, tx)
+	}
+
+	if err != nil {
+		return err
+	}
+
+	if err := copyControlTables(ctx, tx); err != nil {
+		return err
+	}
+
+	return appendMFARestore(ctx, tx, mfa)
+}
+
+// replaceAccessFactors runs the step of the second factors in tx, which holds the
+// staged file as main and the live database as live, before the copy of the
+// control tables, for a swap that replaces the access tables: it carries the
+// live lock state of each person into the restored TOTP factors and leaves
+// the recovery codes empty. It returns the record of the audit entries. The
+// count of the removed recovery codes lives only here, never in
+// copyControlTables, so a swap that keeps the access tables never counts or
+// writes it.
+func replaceAccessFactors(ctx context.Context, tx *sql.Tx) (backup.MFARestore, error) {
+	nowMs, err := storeNow(ctx, db.New(tx))
+	if err != nil {
+		return backup.MFARestore{}, err
+	}
+
+	if foreignErr := refuseForeignTOTPFactors(ctx, tx); foreignErr != nil {
+		return backup.MFARestore{}, foreignErr
+	}
+
+	rec, err := readMFARestore(ctx, tx, nowMs)
+	if err != nil {
+		return backup.MFARestore{}, err
+	}
+
+	carried, err := carryTOTPLocks(ctx, tx)
+	if err != nil {
+		return backup.MFARestore{}, err
+	}
+
+	rec.Carried = backup.CarriedTOTPLocks{Factors: carried}
+
+	cleared, err := clearRecoveryCodes(ctx, tx)
+	if err != nil {
+		return backup.MFARestore{}, err
+	}
+
+	rec.Cleared = backup.ClearedRecoveryCodes{Codes: cleared}
+
+	return rec, nil
+}
+
+// keepRecoveryCodes copies the live recovery codes into the staged file, in
+// tx. A swap that keeps the access tables keeps the principals of the live
+// database, so each code keeps its person. A code whose person the staged
+// file does not hold fails the foreign key, and the swap fails closed.
+func keepRecoveryCodes(ctx context.Context, tx *sql.Tx) error {
+	const keep = `INSERT INTO main.mfa_recovery_codes (person_id, digest)
+SELECT person_id, digest FROM live.mfa_recovery_codes`
+
+	if _, err := statementOf(keep).exec(ctx, tx); err != nil {
+		return fmt.Errorf("keep recovery codes: %w", err)
+	}
+
+	return nil
+}
+
+// readMFARestore reads, before the carry, what a swap that replaces the
+// access tables does to the second factors: the restored factors that lose
+// the disable of their person, the live factors with a lock or a disable
+// whose person has no factor in the staged file, and the live attempts of
+// such a person. nowMs is the clock of the store.
+func readMFARestore(ctx context.Context, tx *sql.Tx, nowMs int64) (backup.MFARestore, error) {
+	const carriedDisables = `SELECT f.id, f.person_id FROM main.mfa_totp_factors f
+WHERE f.disabled = 0 AND EXISTS (
+    SELECT 1 FROM live.mfa_totp_factors l WHERE l.person_id = f.person_id AND l.disabled = 1)
+ORDER BY f.id`
+
+	const endedDisables = `SELECT l.id, l.person_id FROM live.mfa_totp_factors l
+WHERE l.disabled = 1 AND NOT EXISTS (SELECT 1 FROM main.mfa_totp_factors f WHERE f.person_id = l.person_id)
+ORDER BY l.id`
+
+	const endedLocks = `SELECT COUNT(*) FROM live.mfa_totp_factors l
+WHERE NOT EXISTS (SELECT 1 FROM main.mfa_totp_factors f WHERE f.person_id = l.person_id)
+  AND (l.disabled = 1 OR l.locked_until_ms > ? OR l.sign_in_locked_until_ms > ?)`
+
+	droppedAttempts := `SELECT COUNT(*) FROM live.mfa_totp_attempts t WHERE ` + stagedTOTPFactorOf("t") + ` IS NULL`
+
+	var rec backup.MFARestore
+
+	carried, err := factorPairsOf(ctx, tx, carriedDisables)
+	if err != nil {
+		return backup.MFARestore{}, err
+	}
+
+	for _, p := range carried {
+		rec.CarriedDisables = append(rec.CarriedDisables, backup.CarriedTOTPDisable{FactorID: p[0], PersonID: p[1]})
+	}
+
+	ended, err := factorPairsOf(ctx, tx, endedDisables)
+	if err != nil {
+		return backup.MFARestore{}, err
+	}
+
+	for _, p := range ended {
+		rec.EndedDisables = append(rec.EndedDisables, backup.EndedTOTPDisable{FactorID: p[0], PersonID: p[1]})
+	}
+
+	if err := statementOf(endedLocks).queryRow(ctx, tx, nowMs, nowMs).Scan(&rec.Ended.Factors); err != nil {
+		return backup.MFARestore{}, fmt.Errorf("count ended TOTP locks: %w", err)
+	}
+
+	if err := statementOf(droppedAttempts).queryRow(ctx, tx).Scan(&rec.Dropped.Attempts); err != nil {
+		return backup.MFARestore{}, fmt.Errorf("count dropped TOTP attempts: %w", err)
+	}
+
+	return rec, nil
+}
+
+// factorPairsOf runs query in tx and returns the factor ID and the person ID
+// of every row.
+func factorPairsOf(ctx context.Context, tx *sql.Tx, query string) ([][2]string, error) {
+	var out [][2]string
+
+	if err := readFactorPairs(ctx, tx, query, &out); err != nil {
+		return nil, err
+	}
+
+	return out, nil
+}
+
+// readFactorPairs runs query in tx and appends the factor ID and the person
+// ID of every row to out. It returns the close error of the rows too.
+func readFactorPairs(ctx context.Context, tx *sql.Tx, query string, out *[][2]string) (err error) {
+	rows, queryErr := statementOf(query).query(ctx, tx)
+	if queryErr != nil {
+		return fmt.Errorf("read TOTP factors of the restore: %w", queryErr)
+	}
+
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("close TOTP factors of the restore: %w", closeErr))
+		}
+	}()
+
+	for rows.Next() {
+		var pair [2]string
+
+		if scanErr := rows.Scan(&pair[0], &pair[1]); scanErr != nil {
+			return fmt.Errorf("read TOTP factors of the restore: %w", scanErr)
+		}
+
+		*out = append(*out, pair)
+	}
+
+	if rowsErr := rows.Err(); rowsErr != nil {
+		return fmt.Errorf("read TOTP factors of the restore: %w", rowsErr)
+	}
+
+	return nil
+}
+
+// refuseForeignTOTPFactors returns backup.ErrCorrupt, in tx, when the staged
+// file holds a TOTP factor of a principal that is not a person, so that the
+// swap rolls back. The calls that store a factor refuse such a principal, and
+// a restore must not bring one in either. Defense in depth: the check of the
+// column values of the backup reads one column and cannot see the kind of the
+// principal; this check does not rely on it.
+func refuseForeignTOTPFactors(ctx context.Context, tx *sql.Tx) error {
+	var n int64
+
+	err := statementOf(`SELECT COUNT(*) FROM main.mfa_totp_factors AS f
+JOIN main.principals AS p ON p.id = f.person_id WHERE p.kind <> ?`).queryRow(ctx, tx, string(principal.KindPerson)).Scan(&n)
+	if err != nil {
+		return fmt.Errorf("count TOTP factors of other principals: %w", err)
+	}
+
+	if n > 0 {
+		return fmt.Errorf("%d TOTP factors belong to a principal that is not a person: %w", n, backup.ErrCorrupt)
+	}
+
+	return nil
+}
+
+// carryTOTPLocks copies the live lock state of each person into each
+// restored factor of the same person, in tx, and keeps the stricter value of
+// each field: the higher failure counts and last step, the later lock ends,
+// and the disable when either side holds it. The match is by person, not by
+// factor ID: the live state of all factors of the person counts, so a lock
+// carries over also when the factor IDs differ. A restore never makes a used
+// step valid again and never ends a lock while the staged file holds a
+// factor of the person. It returns the count of the restored factors that
+// it changed.
+func carryTOTPLocks(ctx context.Context, tx *sql.Tx) (int64, error) {
+	const carry = `UPDATE main.mfa_totp_factors AS f SET
+    failures = max(f.failures, l.failures),
+    locked_until_ms = max(f.locked_until_ms, l.locked_until_ms),
+    disabled = max(f.disabled, l.disabled),
+    last_step = max(f.last_step, l.last_step),
+    sign_in_failures = max(f.sign_in_failures, l.sign_in_failures),
+    sign_in_locked_until_ms = max(f.sign_in_locked_until_ms, l.sign_in_locked_until_ms)
+FROM (
+    SELECT person_id, max(failures) AS failures, max(locked_until_ms) AS locked_until_ms,
+        max(disabled) AS disabled, max(last_step) AS last_step, max(sign_in_failures) AS sign_in_failures,
+        max(sign_in_locked_until_ms) AS sign_in_locked_until_ms
+    FROM live.mfa_totp_factors GROUP BY person_id
+) AS l
+WHERE l.person_id = f.person_id AND (
+    l.failures > f.failures OR l.locked_until_ms > f.locked_until_ms OR l.disabled > f.disabled
+    OR l.last_step > f.last_step OR l.sign_in_failures > f.sign_in_failures
+    OR l.sign_in_locked_until_ms > f.sign_in_locked_until_ms)`
+
+	res, err := statementOf(carry).exec(ctx, tx)
+	if err != nil {
+		return 0, fmt.Errorf("carry TOTP locks: %w", err)
+	}
+
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("count carried TOTP locks: %w", err)
+	}
+
+	return n, nil
+}
+
+// clearRecoveryCodes leaves the recovery codes of the staged file empty, in
+// tx, and returns the count of the live codes that the swap removes. A backup
+// carries no recovery code, so a code of an older backup never becomes valid
+// again.
+func clearRecoveryCodes(ctx context.Context, tx *sql.Tx) (int64, error) {
+	var n int64
+
+	if err := statementOf(`SELECT COUNT(*) FROM live.mfa_recovery_codes`).queryRow(ctx, tx).Scan(&n); err != nil {
+		return 0, fmt.Errorf("count live recovery codes: %w", err)
+	}
+
+	// Defense in depth: the staged file loads only the tables of a backup,
+	// and a backup carries no recovery code. This delete stays so that a
+	// staged file that holds codes cannot make them valid. It does not rely
+	// on the stage.
+	if _, err := statementOf(`DELETE FROM main.mfa_recovery_codes`).exec(ctx, tx); err != nil {
+		return 0, fmt.Errorf("clear staged recovery codes: %w", err)
+	}
+
+	return n, nil
+}
+
+// appendMFARestore appends the audit entries of rec in tx, which holds the
+// staged file, after the copy of the control tables. It writes no entry for
+// an empty count. The entries follow the chain state that the swap kept.
+func appendMFARestore(ctx context.Context, tx *sql.Tx, rec backup.MFARestore) error {
+	if rec.Empty() {
+		return nil
+	}
+
+	q := db.New(tx)
+
+	nowMs, err := storeNow(ctx, q)
+	if err != nil {
+		return err
+	}
+
+	entries := rec.Entries(codec.FromMillis(nowMs))
+
+	for i := range entries {
+		if _, err := appendAuditEntry(ctx, q, entries[i]); err != nil {
+			return fmt.Errorf("append second-factor restore entry: %w", err)
 		}
 	}
 

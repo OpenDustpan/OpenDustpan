@@ -238,6 +238,7 @@ func createReachFixture(t *testing.T, st *sqlite.Store, at time.Time) {
 	}
 
 	grant := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: at, Condition: nil, Object: identity.ServerObject(), ID: "grt-reach-viewer", Role: access.RoleViewer,
 		CreatedBy: "admin", Subject: access.Subject{Kind: access.SubjectPrincipal, ID: "prn-holder"},
 	}
@@ -248,6 +249,7 @@ func createReachFixture(t *testing.T, st *sqlite.Store, at time.Time) {
 	}
 
 	grant = access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: at, Condition: nil, Object: identity.ServerObject(), ID: "grt-reach-operator",
 		Role: access.RoleInstallationOperator, CreatedBy: "admin",
 		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: "prn-holder"},

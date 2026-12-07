@@ -61,6 +61,7 @@ func TestClaimSkipsMoveTheMetric(t *testing.T) {
 
 	_, claimErr := cfg.jobClaimer(guard).Claim(t.Context(), job.ClaimRequest{
 		Owner: "runner-1", Kinds: []durable.Kind{job.KindWriteBack}, MaxVersions: nil, Lease: time.Minute,
+		Labels: nil,
 	})
 	if !errors.Is(claimErr, durable.ErrNoWork) {
 		t.Fatalf("Claim = %v, want durable.ErrNoWork", claimErr)

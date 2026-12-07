@@ -35,7 +35,7 @@ func TestDurableClaimUsesOpenIndex(t *testing.T) {
 		MaxVersions:  map[durable.Kind]int{"kind-b": 1},
 		Lease:        time.Minute,
 		TakeCanceled: false,
-	}, 0)
+	}, 0, `{"region":"eu-west"}`)
 
 	rows, err := s.conn.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+query, args...)
 	if err != nil {

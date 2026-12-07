@@ -71,6 +71,19 @@ func (s *PlacementService) Create(
 		return Rule{}, err
 	}
 
+	// Defense in depth: the store counts the rules inside the transaction of
+	// the write, and that count is the one that holds when two callers write
+	// at the same time. This read refuses a full list before any write starts
+	// and does not rely on the store.
+	existing, err := s.store.ListPlacementRules(ctx, ns)
+	if err != nil {
+		return Rule{}, fmt.Errorf("count placement rules in %s: %w", ns, err)
+	}
+
+	if len(existing) >= MaxPlacementRules {
+		return Rule{}, fmt.Errorf("create placement rule in %s: %w", ns, ErrTooManyPlacementRules)
+	}
+
 	at := s.now().UTC()
 	r := Rule{
 		CreatedAt: at, ID: ident.NewID("plr-"), Namespace: ns, Tool: in.Tool, Project: in.Project,

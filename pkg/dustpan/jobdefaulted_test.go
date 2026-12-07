@@ -60,12 +60,26 @@ func TestJobPlannerDefaultedValues(t *testing.T) {
 			t.Parallel()
 
 			req := job.StartRequest{
-				Unit: unit, Operation: job.OperationPlan, Purpose: "", Executor: "",
+				Unit:      unit,
+				Operation: job.OperationPlan,
+				Purpose:   "",
+				Executor:  "",
 				Location: job.Location{
 					Connection: "", Repository: "acme/infra", Ref: "main", Directory: "net", Revision: "",
 				},
-				Pool: tt.pool, Edits: nil, Delivery: "", Source: "", IdempotencyKey: "", Reason: "",
-				BreakGlass: nil, Trigger: nil, Channel: "", SourceIP: "", UserAgent: "", RequestID: "",
+				Pool:           tt.pool,
+				RequiredLabels: nil,
+				Edits:          nil,
+				Delivery:       "",
+				Source:         "",
+				IdempotencyKey: "",
+				Reason:         "",
+				BreakGlass:     nil,
+				Trigger:        nil,
+				Channel:        "",
+				SourceIP:       "",
+				UserAgent:      "",
+				RequestID:      "",
 			}
 
 			spec, err := dustpan.PlanJob(t.Context(), jobPools{PoolStore: nil}, unit, &req)

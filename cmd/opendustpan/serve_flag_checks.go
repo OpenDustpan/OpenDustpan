@@ -9,6 +9,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/dustpan"
 	"opendustpan.org/opendustpan/pkg/session"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // Errors of the start-up checks of the serve flags. Each names the flag and
@@ -43,6 +44,9 @@ var (
 			"optional port, in lower case, with no path, query or fragment, for example https://console.example.com",
 	)
 	errTLSFile = errors.New("the TLS file cannot be found or read")
+	// errTLS12Destinations names the start error of --tls12-destinations; the
+	// error that it wraps names the rule and the key.
+	errTLS12Destinations = errors.New("invalid --tls12-destinations")
 )
 
 // checkSignInFlags refuses a sign-in setting that the server refuses later,
@@ -171,7 +175,30 @@ func (f *serveFlags) checkFlagValues() error {
 		return err
 	}
 
+	if err := f.checkTLS12Flags(); err != nil {
+		return err
+	}
+
 	return checkProxyFlags(f.trustedProxies, f.trustedProxyHeader)
+}
+
+// checkTLS12Flags refuses a --tls12-destinations key that the TLS version policy
+// refuses, before the listener opens.
+func (f *serveFlags) checkTLS12Flags() error {
+	_, err := f.buildTLSPolicy()
+
+	return err
+}
+
+// buildTLSPolicy builds the TLS version policy from --allow-tls12 and
+// --tls12-destinations. An error names the flag and the variable of the list.
+func (f *serveFlags) buildTLSPolicy() (tlspolicy.Policy, error) {
+	policy, err := tlspolicy.New(f.allowTLS12, splitList(f.tls12Destinations))
+	if err != nil {
+		return tlspolicy.Policy{}, fmt.Errorf("%w: %w (DUSTPAN_TLS12_DESTINATIONS)", errTLS12Destinations, err)
+	}
+
+	return policy, nil
 }
 
 // openAndClose opens the file at path for reading and closes it, so that the

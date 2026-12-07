@@ -1418,6 +1418,7 @@ func seedBackupAccess(t *testing.T, s BackupStore) {
 
 	grants := []access.Grant{
 		{
+			ExpiresAt: nil,
 			CreatedAt: now(),
 			Condition: nil,
 			Object:    identity.NamespaceObject("acme"),
@@ -1427,10 +1428,12 @@ func seedBackupAccess(t *testing.T, s BackupStore) {
 			Subject:   access.Subject{Kind: access.SubjectGroup, ID: "grp-ops"},
 		},
 		{
+			ExpiresAt: nil,
 			CreatedAt: now().Add(time.Hour), Condition: &condition, Object: identity.ServerObject(), ID: "grt-deploy",
 			Role: role.ID, CreatedBy: "admin", Subject: access.Subject{Kind: access.SubjectPrincipal, ID: "prn-deploy"},
 		},
 		{
+			ExpiresAt: nil,
 			CreatedAt: now(),
 			Condition: nil,
 			Object:    identity.NamespaceObject("acme"),

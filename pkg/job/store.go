@@ -415,6 +415,11 @@ type StartRequest struct {
 	// takes them from the settings of the unit, its blueprint or its tool,
 	// and only unit:define-steps changes those.
 	Pool string
+	// RequiredLabels is optional. It holds the labels that a runner must hold
+	// to claim a phase of the job (Spec.WithRequiredLabels). The caller sets
+	// each label explicitly: the server sets no default label, and a nil or
+	// empty map requires no label. ValidateRequiredLabels gives the syntax.
+	RequiredLabels map[string]string
 	// Edits and Delivery are for a write-back job.
 	Edits    []FileEdit
 	Delivery Delivery

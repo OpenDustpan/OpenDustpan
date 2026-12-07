@@ -97,6 +97,7 @@ func accessPortsOf(t *testing.T, f *fixture) (*access.Authorizer, *access.Servic
 	t.Helper()
 
 	authz, err := access.NewAuthorizer(access.AuthorizerConfig{
+		Now:   nil,
 		Store: f.store, Callers: f.store, Collections: nil, Units: nil, Principals: f.store,
 	})
 	if err != nil {
@@ -150,6 +151,7 @@ func grantInstallationTo(t *testing.T, f *fixture, id, role, grantID string) {
 
 	at := f.clock.now()
 	g := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: at, Condition: nil, Object: identity.ServerObject(), ID: grantID, Role: role,
 		CreatedBy: "admin", Subject: access.Subject{Kind: access.SubjectPrincipal, ID: id},
 	}

@@ -1106,6 +1106,7 @@ func seedWorkingBreakGlass(t *testing.T, s breakGlassSeeder, id string) {
 	}
 
 	grant := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: now(), Condition: nil, Object: identity.ServerObject(), ID: "grt-" + id,
 		Role: access.RoleSiteAdministrator, CreatedBy: "admin",
 		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: id},

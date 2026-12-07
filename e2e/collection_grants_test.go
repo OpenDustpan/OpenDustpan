@@ -136,8 +136,11 @@ func runCollectionGrantScopeOnStore(t *testing.T, pulumiCLI, tofuCLI e2e.Install
 func scopeSetup(ctx context.Context, t *testing.T, env *e2e.Env) {
 	t.Helper()
 
+	// The namespace opts out of the default placement, because the rules of
+	// the steps must place their units.
 	principalCall(ctx, t, env, principalStep{
-		http.MethodPost, "/api/server/namespaces", `{"name":"` + scopeNamespace + `"}`, http.StatusCreated,
+		http.MethodPost, "/api/server/namespaces",
+		`{"name":"` + scopeNamespace + `","defaultPlacement":false}`, http.StatusCreated,
 	}, nil)
 
 	base := "/api/dustpan/v1/namespaces/" + scopeNamespace

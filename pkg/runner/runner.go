@@ -203,8 +203,10 @@ const (
 	MaxConcurrency = 64
 	// MaxNameLength bounds the name of a pool and of a runner.
 	MaxNameLength = 63
-	// MaxLabels bounds the labels of a runner.
-	MaxLabels = 32
+	// MaxLabels bounds the labels of a runner. It is the bound of the
+	// required labels of a job, so a runner can hold each set that a job
+	// requires.
+	MaxLabels = job.MaxLabels
 )
 
 // Leases of a claim. The lease of a pool is the time from a claim or a

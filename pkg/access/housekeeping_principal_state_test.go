@@ -71,9 +71,15 @@ func TestHousekeepingPrincipalDisableNeedsManageAccess(t *testing.T) {
 
 	account := f.person(t, "account")
 	for _, name := range []string{"gamma", "delta"} {
-		_, err := f.svc.CreateNamespace(t.Context(), testEntry(), account, housekeepingNamespace(namespace.Name(name)))
-		if err != nil {
-			t.Fatalf("create namespace %s: %v", name, err)
+		_, createErr := f.svc.CreateNamespace(
+			t.Context(),
+			testEntry(),
+			account,
+			housekeepingNamespace(namespace.Name(name)),
+			access.CreateOptions{DefaultPlacement: false},
+		)
+		if createErr != nil {
+			t.Fatalf("create namespace %s: %v", name, createErr)
 		}
 	}
 

@@ -13,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // sweepChainServer answers a Server with the chain, the deleted-unit
@@ -24,6 +25,7 @@ func sweepChainServer(
 
 	return &Server{
 		ipLock:               ipAllowlistLockStart{settings: nil, audit: nil},
+		tlsPolicy:            tlspolicy.Policy{},
 		claimSweeper:         nil,
 		kind:                 kindState{store: nil, principals: nil, kind: ""},
 		instances:            instanceState{store: nil, id: "", version: "", registered: nil},

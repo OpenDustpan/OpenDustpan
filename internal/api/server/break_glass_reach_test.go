@@ -21,6 +21,7 @@ func grantSiteAdminByPrincipalID(t *testing.T, f accessFixture, id, grantID stri
 
 	at := time.Date(2026, time.October, 13, 12, 0, 0, 0, time.UTC)
 	g := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: at, Condition: nil, Object: identity.ServerObject(), ID: grantID,
 		Role: access.RoleSiteAdministrator, CreatedBy: "admin",
 		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: id},

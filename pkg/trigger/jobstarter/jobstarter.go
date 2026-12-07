@@ -68,7 +68,7 @@ func (s *Starter) StartPlan(ctx context.Context, actor job.Actor, unit graph.Uni
 
 	j, err := s.jobs.Start(ctx, actor, job.StartRequest{
 		Unit: obj, Operation: job.OperationPlan, Purpose: job.PurposeNone, Executor: job.ExecutorRunner,
-		Location: req.Location, Pool: "",
+		Location: req.Location, Pool: "", RequiredLabels: nil,
 		Edits: nil, Delivery: "", Source: req.Source, IdempotencyKey: req.IdempotencyKey, Reason: req.Reason,
 		BreakGlass: nil, Trigger: &job.TriggerRef{ID: string(req.Trigger), Saver: req.Saver},
 		Channel: req.Request.Channel, SourceIP: req.Request.SourceIP, UserAgent: req.Request.UserAgent,

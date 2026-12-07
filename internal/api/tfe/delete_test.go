@@ -87,6 +87,7 @@ func TestDeleteWorkspace(t *testing.T) {
 				SessionPolicy:  nil,
 				StateGuard:     stategate.Off("the test keeps no gates"),
 				Placer:         testPlacer(),
+				Pools:          nil,
 			})
 			if err != nil {
 				t.Fatalf("handler: %v", err)

@@ -159,9 +159,10 @@ func (h *Handler) grantDevAdministrator(ctx context.Context, e audit.Entry, id s
 	}
 
 	_, err := h.access.Grant(ctx, e, h.signIn.devAdmin, access.GrantInput{
-		Object:  identity.ServerObject(),
-		Role:    access.RoleSiteAdministrator,
-		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: id},
+		ExpiresAt: nil,
+		Object:    identity.ServerObject(),
+		Role:      access.RoleSiteAdministrator,
+		Subject:   access.Subject{Kind: access.SubjectPrincipal, ID: id},
 	})
 	if err != nil && !errors.Is(err, access.ErrAlreadyExists) {
 		return err

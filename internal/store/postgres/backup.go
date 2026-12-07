@@ -136,6 +136,7 @@ func pgCopyTables() []pgCopyTable {
 	tables = append(tables, pgCopyForgeLinkTables()...)
 	tables = append(tables, pgCopyFirstAdministratorTables()...)
 	tables = append(tables, pgCopyLocalUserTables()...)
+	tables = append(tables, pgCopyMFATables()...)
 	tables = append(tables, pgCopySavedViewTables()...)
 	tables = append(tables, pgCopyDriftTables()...)
 	tables = append(tables, pgCopyUnitSettingsTables()...)
@@ -429,6 +430,23 @@ func pgCopyWorkspaceTables() []pgCopyTable {
 	}
 }
 
+// pgTOTPFactorColumns holds the columns of the table of TOTP factors, the one
+// table of the second factors that a backup carries.
+func pgTOTPFactorColumns() []string {
+	return []string{
+		"id", pgColPersonID, pgColSealed, "pending", "pending_until_ms", "last_step", pgColFailures, "locked_until_ms",
+		"disabled", "sign_in_failures", "sign_in_locked_until_ms",
+	}
+}
+
+// pgCopyMFATables holds the COPY columns of the table of TOTP factors, in the
+// order of backup.Tables.
+func pgCopyMFATables() []pgCopyTable {
+	return []pgCopyTable{
+		{table: backup.TableTOTPFactors, columns: pgTOTPFactorColumns(), orderBy: []string{"id"}},
+	}
+}
+
 // pgControlTables lists the column list of every table of
 // backup.ControlTables: the durable tables live in the live schema, the
 // installation, backups and restores tables in the control schema. CheckCoverage
@@ -442,7 +460,7 @@ func pgControlTables() []pgCopyTable {
 				"id", "start_key", "kind", "input", pgColVersion, "state", "attempt", "expiries",
 				"deadline_releases", "failures", "last_error", "claim_owner", "claim_token",
 				"claim_expires_at_ms", "cancel_requested",
-				"cancel_requested_at_ms", "not_before_ms", "created_at_ms", "updated_at_ms",
+				"cancel_requested_at_ms", "not_before_ms", "created_at_ms", "updated_at_ms", "required_labels",
 			},
 			orderBy: []string{"id"},
 		},
@@ -503,7 +521,7 @@ func pgControlTables() []pgCopyTable {
 
 	return slices.Concat(
 		core, pgStoreCheckControlTables(), pgBlobDeleteLeaseControlTables(), pgRunnerControlTables(),
-		pgNameLockControlTables(),
+		pgNameLockControlTables(), pgMFAControlTables(),
 	)
 }
 
@@ -572,7 +590,7 @@ func pgProfileOpenSessionColumns() []string {
 // backup.EmptiedTables. CheckCoverage compares each list with the live
 // columns.
 func pgEmptiedTables() []pgCopyTable {
-	return slices.Concat(pgEmptiedBaseTables(), pgEmptiedAgentTables(), pgCopyClaimTables())
+	return slices.Concat(pgEmptiedBaseTables(), pgEmptiedAgentTables(), pgCopyClaimTables(), pgMFAEmptiedTables())
 }
 
 // pgEmptiedBaseTables lists the emptied tables that are not claim tables.

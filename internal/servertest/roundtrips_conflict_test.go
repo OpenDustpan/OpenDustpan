@@ -30,9 +30,12 @@ import (
 // tables of the agent records, one statement for each, which adds
 // agentStripClassTrips.
 // The swap decision reads the restore access setting at the start of each attempt, so
-// each attempt adds swapAccessSettingReadTrips.
+// each attempt adds swapAccessSettingReadTrips. The dev strip counts the TOTP
+// factors, which adds totpStripClassTrips, and the step of the second factors
+// runs before the swap fails, which adds mfaFactorStepTrips.
 const swapRetryTrips = 47 + forgeStripClassTrips + serverAuditLockTrips +
-	breakGlassFloorRetryTrips + breakGlassScopeListRetryTrips + agentStripClassTrips + swapAccessSettingReadTrips
+	breakGlassFloorRetryTrips + breakGlassScopeListRetryTrips + agentStripClassTrips + swapAccessSettingReadTrips +
+	totpStripClassTrips + mfaFactorStepTrips
 
 // swapAccessSettingReadTrips is the number of round trips of the reads of the
 // restore access setting in the swap decision of one attempt: readAccessSetting

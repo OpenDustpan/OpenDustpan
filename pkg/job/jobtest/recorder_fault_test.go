@@ -81,6 +81,7 @@ func planAssignment(t *testing.T, h *jobtest.RecorderHarness) *job.Assignment {
 		Kinds:       []durable.Kind{job.RunnerKind(stored.Spec.Pool)},
 		MaxVersions: nil,
 		Lease:       time.Minute,
+		Labels:      nil,
 	}
 
 	a, err := h.Claimer.Claim(t.Context(), req)
