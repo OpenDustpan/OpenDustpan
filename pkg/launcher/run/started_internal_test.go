@@ -3,8 +3,10 @@
 package run
 
 import (
+	"bytes"
 	"errors"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -185,5 +187,72 @@ func TestStepDirRefusesAnotherEcho(t *testing.T) {
 				t.Fatalf("stepDir = %q, %v, want ErrStepChild", got, err)
 			}
 		})
+	}
+}
+
+// TestMakeStepRootRemovesARootItCannotCheck makes a step root for an identity
+// whose launcher user is another user than the owner of the new directory. The
+// check after the mode fails, and the new root is not left in the volume.
+//
+// Removal test: remove the removeStepRoot call after a failed check, and the
+// new root stays in the volume.
+func TestMakeStepRootRemovesARootItCannotCheck(t *testing.T) {
+	t.Parallel()
+
+	volume := t.TempDir()
+	id := stepIdentity{user: nil, self: launcher.Owner{UID: testOwner(t).UID + 1, GID: testOwner(t).GID}, exe: ""}
+
+	path, err := id.makeStepRoot(volume, bytes.NewReader(make([]byte, stepRootRandomBytes)))
+	if !errors.Is(err, ErrStepRoot) || path != "" {
+		t.Fatalf("makeStepRoot = %q, %v, want ErrStepRoot and no path", path, err)
+	}
+
+	entries, readErr := os.ReadDir(volume)
+	if readErr != nil || len(entries) != 0 {
+		t.Fatalf("volume = %v, %v, want it empty", entries, readErr)
+	}
+
+	// With the right owner, the root stays.
+	good := stepIdentity{user: nil, self: testOwner(t), exe: ""}
+
+	path, err = good.makeStepRoot(volume, bytes.NewReader(make([]byte, stepRootRandomBytes)))
+	if err != nil || path == "" {
+		t.Fatalf("makeStepRoot = %q, %v, want a root", path, err)
+	}
+
+	if _, statErr := os.Lstat(path); statErr != nil {
+		t.Fatalf("the root is not in the volume: %v", statErr)
+	}
+}
+
+// TestSendNeverSignalsEveryProcess sends pids that would make the launcher
+// signal its own group or every process: 0 and negative give no call, and 1
+// gives no call, because the target -1 is every process. A pid above 1 gives
+// the call.
+//
+// Removal test: change the guard of send to pid <= 0, and the row with pid 1
+// gives the call kill(-1).
+func TestSendNeverSignalsEveryProcess(t *testing.T) {
+	t.Parallel()
+
+	for _, pid := range []int{-5, 0, 1, 2} {
+		r := &phaseRun{log: slog.New(slog.DiscardHandler)}
+
+		var targets []int
+
+		r.kill = func(target int, _ syscall.Signal) error {
+			targets = append(targets, target)
+
+			return nil
+		}
+
+		if err := r.send(-pid, pid, syscall.SIGKILL, "group"); err != nil {
+			t.Fatalf("send(pid %d) = %v, want none", pid, err)
+		}
+
+		want := pid > 1
+		if (len(targets) == 1) != want || (!want && len(targets) != 0) {
+			t.Fatalf("pid %d: calls = %v, want a call = %t", pid, targets, want)
+		}
 	}
 }

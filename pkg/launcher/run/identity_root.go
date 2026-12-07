@@ -71,12 +71,23 @@ func (s stepIdentity) makeStepRoot(volume string, random io.Reader) (string, err
 		return "", fmt.Errorf("%w: make the directory: %w", ErrStepRoot, err)
 	}
 
-	// The mode does not rely on the umask: it is set again here.
-	if err = os.Chmod(path, s.stepRootMode()); err != nil {
-		return "", fmt.Errorf("%w: set the mode: %w", ErrStepRoot, err)
+	// A root that is made but not set or not checked must not stay in the
+	// memory volume: it is removed here, and the caller sees both errors.
+	if err = s.setAndCheckStepRoot(path); err != nil {
+		return "", errors.Join(err, removeStepRoot(path))
 	}
 
-	return path, s.checkStepRoot(path)
+	return path, nil
+}
+
+// setAndCheckStepRoot sets the mode of the new step root and checks it. The
+// mode does not rely on the umask: it is set again here.
+func (s stepIdentity) setAndCheckStepRoot(path string) error {
+	if err := os.Chmod(path, s.stepRootMode()); err != nil {
+		return fmt.Errorf("%w: set the mode: %w", ErrStepRoot, err)
+	}
+
+	return s.checkStepRoot(path)
 }
 
 // checkStepRoot checks the step root with Lstat: a directory, not a link, owned

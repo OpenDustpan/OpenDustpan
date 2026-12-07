@@ -1162,8 +1162,9 @@ func (r *phaseRun) killProcess(pid int, sig syscall.Signal) error {
 func (r *phaseRun) send(target, pid int, sig syscall.Signal, what string) error {
 	// Defense in depth: every caller checks the pid; this check stays so
 	// that a caller never makes the launcher signal its own process group
-	// (target 0) or every process that it may signal (target -1).
-	if pid <= 0 {
+	// (target 0) or every process that it may signal (target -1: pid 1 gives
+	// the target -pid).
+	if pid <= 1 {
 		return nil
 	}
 
