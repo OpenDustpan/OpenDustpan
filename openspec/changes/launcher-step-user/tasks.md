@@ -82,6 +82,7 @@ The change lands in four pull requests (items 1 to 4), in this order:
 - [ ] 4.3 Update docs/reference/runner-api.md: `stepUser` in the session request with its grammar, and `runAs` in the step end. Also the reasons of `runner.session.refused`, the proxy refusal and the entry `runner.phase.step-user` (note 5). `runAs` is in the step end only for a session with a step user. With no step user in the session, the server refuses a step end with `runAs`. With a step user, `--secrets-dir` must have mode 0711 and the step user must search it, and it has at most 55 bytes (R2 note 7, R3 call 1). Update docs/reference/launcher.md: add `--step-uid` and `--step-gid` to the table of the flags of the mode run, give the limit of 55 bytes of `--secrets-dir`, and change the item "Step users" of the section "Not in this release". Update docs/reference/jobs-api.md: add `runAs` to the fields of `steps`. Check: `make docs-lint` reports nothing.
 - [ ] 4.4 Usability check: a runner operator follows the guide alone and sees `runAs` in the job API. Check: the PR body records where the path costs time.
 - [ ] 4.5 `make check` with zero findings. Check: the output in the PR body.
+- [ ] 4.6 Add the terms **Step user**, **Step child** and **Step root** to GLOSSARY.md, each with its _Avoid_ line, in the order of the file. Check: `make docs-lint` passes, and each term is in GLOSSARY.md.
 
 ## 5. Follow-up dependency
 
