@@ -1,6 +1,6 @@
 ## Context
 
-`pkg/dustpan/dustpan.go` builds the TLS configuration of the listener in `tlsConfig` with the field `tls.Config.MinVersion` set to `tls.VersionTLS12`. The serve settings are declared in `internal/cli/settings.go`. `SettingDeclarations` in `internal/cli/settings_api.go` declares each serve setting with a file key as static, so a `PATCH` answers 409 with `settings.static-only`. The start checks of the serve flags are in `cmd/opendustpan/serve_flag_checks.go`.
+`pkg/dustpan/dustpan.go` builds the TLS configuration of the listener in `tlsConfig` with the field `tls.Config.MinVersion` set to `tls.VersionTLS12`. The serve settings are declared in `internal/cli/settings.go`. `ServeFlags` in `internal/cli/serve.go` lists the names of the serve settings in reference order. `ServeSettings`, `SettingDeclarations`, the reload of the configuration file, `doctor` and the configuration reference all read that list. A setting that is not in the list is not served: `TestFileKeysAreServed` fails, the settings resource does not show it, and `docs/reference/configuration.md` does not list it. `SettingDeclarations` in `internal/cli/settings_api.go` declares each serve setting with a file key as static, so a `PATCH` answers 409 with `settings.static-only`. The start checks of the serve flags are in `cmd/opendustpan/serve_flag_checks.go`.
 
 ## Decisions
 
@@ -33,6 +33,8 @@ Changes in this part outside the package:
 | `dustpan.WithTLSPolicy(p tlspolicy.Policy) Option` | NEW option. With no option, the listener uses the zero policy. |
 | Setting `allow-tls12` | NEW. `DUSTPAN_ALLOW_TLS12`, file key `tls.allowTLS12`, default `false`, static. |
 | Setting `tls12-destinations` | NEW. `DUSTPAN_TLS12_DESTINATIONS`, file key `tls.tls12Destinations`, default empty, static. |
+| `cli.ServeFlags()` in `internal/cli/serve.go` | Names `"allow-tls12"` and `"tls12-destinations"`, in this order, directly after `"tls-key"`. No other edit in the file. |
+| `docs/reference/configuration.md` | Generated. Regenerate it with `go test ./internal/cli/ -run TestConfigurationReference -update`. Never edit it by hand. |
 | Start error | `invalid --tls12-destinations: <rule> (DUSTPAN_TLS12_DESTINATIONS)`. |
 | Log line | `TLS handshake refused: the client offers no TLS 1.3`, with the fields `listener`, `client`, `client_max_version` and `setting` (`--allow-tls12`). |
 
