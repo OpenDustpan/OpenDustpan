@@ -50,8 +50,8 @@ type memStore struct {
 	// beforeFinalize, when set, runs before a finalize takes the store lock.
 	beforeFinalize func(sv workspace.StateVersion)
 	namespaces     map[namespace.Name]namespace.Namespace
-	workspaces  map[workspace.ID]workspace.Workspace
-	deleted     map[workspace.ID]inventory.DeletedEntry
+	workspaces     map[workspace.ID]workspace.Workspace
+	deleted        map[workspace.ID]inventory.DeletedEntry
 	// removed holds each deleted workspace, so a restore brings it back.
 	removed  map[workspace.ID]workspace.Workspace
 	versions map[workspace.StateVersionID]workspace.StateVersion
@@ -729,6 +729,8 @@ func (m *memStore) FenceAndUnlock(
 func (m *memStore) FinalizeStateVersion(
 	_ context.Context, sv workspace.StateVersion, fence namespace.Fence,
 ) error {
+	m.runBeforeFinalize(sv)
+
 	return memFinalize(m, sv, fence, nil)
 }
 
@@ -737,6 +739,8 @@ func (m *memStore) FinalizeStateVersion(
 func (m *memStore) FinalizeStateVersionExpecting(
 	_ context.Context, sv workspace.StateVersion, fence namespace.Fence, expect workspace.StateVersionID,
 ) error {
+	m.runBeforeFinalize(sv)
+
 	return memFinalize(m, sv, fence, &expect)
 }
 
@@ -744,12 +748,6 @@ func (m *memStore) FinalizeStateVersionExpecting(
 func memFinalize(
 	m *memStore, sv workspace.StateVersion, fence namespace.Fence, expect *workspace.StateVersionID,
 ) error {
-	// The hook runs before the store takes its lock, so a test can land a
-	// change, such as a failover, between the caller's read and this finalize.
-	if m.beforeFinalize != nil {
-		m.beforeFinalize(sv)
-	}
-
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -1260,17 +1258,26 @@ func newFixtureSized(
 ) fixture {
 	t.Helper()
 
-	return newFixtureClaims(t, blobs, guard, wait, maxState, nil)
+	return newFixtureClaims(t, fixtureDeps{blobs: blobs, guard: guard, wait: wait, maxState: maxState}, nil)
+}
+
+// fixtureDeps holds the arguments of newFixtureSized.
+type fixtureDeps struct {
+	blobs    blob.Store
+	guard    blobguard.Leases
+	wait     blobguard.WaitCounter
+	maxState int64
 }
 
 // newFixtureClaims is newFixtureSized with wrap as the claim store of the
 // service: wrap gets the memory claim store of the fixture and returns the
 // store that the service uses. A nil wrap uses the memory claim store.
 func newFixtureClaims(
-	t *testing.T, blobs blob.Store, guard blobguard.Leases, wait blobguard.WaitCounter, maxState int64,
-	wrap func(*workspace.MemoryClaimStore) workspace.ClaimStore,
+	t *testing.T, deps fixtureDeps, wrap func(*workspace.MemoryClaimStore) workspace.ClaimStore,
 ) fixture {
 	t.Helper()
+
+	blobs, guard, wait, maxState := deps.blobs, deps.guard, deps.wait, deps.maxState
 
 	now := time.Date(2026, time.October, 9, 12, 0, 0, 0, time.UTC)
 	store := newMemStore()
@@ -5707,5 +5714,14 @@ func TestNewServiceWithClaimsRefusesNilStore(t *testing.T) {
 	}, nil)
 	if !errors.Is(err, workspace.ErrMissingDependency) {
 		t.Fatalf("NewServiceWithClaims(nil) err = %v, want ErrMissingDependency", err)
+	}
+}
+
+// runBeforeFinalize runs the hook beforeFinalize, when set. It runs before the
+// store takes its lock, so a test can land a change, such as a failover,
+// between the caller's read and the finalize.
+func (m *memStore) runBeforeFinalize(sv workspace.StateVersion) {
+	if m.beforeFinalize != nil {
+		m.beforeFinalize(sv)
 	}
 }

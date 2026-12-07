@@ -375,6 +375,7 @@ type Service struct {
 	retention    time.Duration
 	manual       ManualLocks
 	claims       ClaimStore
+	registry     *ClaimRegistry
 	stateAt      StateAtReader
 	names        inventory.HistoryReader
 	stripes      [lockStripes]sync.Mutex
@@ -427,6 +428,7 @@ func NewService(cfg Config) (*Service, error) {
 		retention:    cfg.Retention,
 		manual:       cfg.ManualLocks,
 		claims:       nil,
+		registry:     nil,
 		stateAt:      nil,
 		names:        nil,
 		stripes:      [lockStripes]sync.Mutex{},
@@ -459,8 +461,10 @@ func NewService(cfg Config) (*Service, error) {
 
 // NewServiceWithClaims returns a Service as NewService does, with the claim
 // store that persists apply claims. A claim store turns claim-aware reads and
-// the merge of a claimed upload on. A nil claims is ErrMissingDependency: a
-// caller without claims uses NewService.
+// the merge of a claimed upload on. The service records the touches of a
+// merge through a ClaimRegistry on the same claim store and on the stores of
+// cfg. A nil claims is ErrMissingDependency: a caller without claims uses
+// NewService.
 func NewServiceWithClaims(cfg Config, claims ClaimStore) (*Service, error) {
 	if claims == nil {
 		return nil, fmt.Errorf("%w: claim store", ErrMissingDependency)
@@ -471,7 +475,21 @@ func NewServiceWithClaims(cfg Config, claims ClaimStore) (*Service, error) {
 		return nil, err
 	}
 
+	registry, err := NewClaimRegistry(ClaimRegistryConfig{
+		Workspaces: cfg.Workspaces,
+		Versions:   cfg.States,
+		Deleted:    nil,
+		Manual:     nil,
+		Store:      claims,
+		Now:        s.now,
+		Lease:      0,
+	})
+	if err != nil {
+		return nil, err
+	}
+
 	s.claims = claims
+	s.registry = registry
 
 	return s, nil
 }
@@ -1373,69 +1391,7 @@ func (s *Service) Upload(
 	unlock := s.lockKey("upload/" + id.String())
 	defer unlock()
 
-	sv, err := s.states.GetStateVersion(ctx, id)
-	if err != nil {
-		return StateVersion{}, fmt.Errorf("upload state %s: %w", id, err)
-	}
-
-	if checkErr := sv.checkUploadCapability(tok, s.clock()); checkErr != nil {
-		return StateVersion{}, checkErr
-	}
-
-	if sv.retriedBy(tok) {
-		return s.confirmRetry(sv, content)
-	}
-
-	w, err := s.GetByID(ctx, sv.Workspace)
-	if err != nil {
-		return StateVersion{}, err
-	}
-
-	fence, err := s.fence(ctx, w.Ref.Namespace)
-	if err != nil {
-		return StateVersion{}, err
-	}
-
-	key, err := s.blobs.attemptKey(w.NamespaceID, w.ID, sv.ID)
-	if err != nil {
-		return StateVersion{}, err
-	}
-
-	// Note the attempt before writing: when the finalize outcome stays
-	// unknown, the row still names the content, so a later sweep deletes it.
-	if noteErr := s.noteAttempt(ctx, w, id, key, fence); noteErr != nil {
-		return StateVersion{}, noteErr
-	}
-
-	body, err := s.storeUploadBody(ctx, w, sv, key, content)
-	if err != nil {
-		return StateVersion{}, err
-	}
-
-	sv.Status = StatusFinalized
-	sv.FinalizedAt = s.clock()
-	sv.Size = body.size
-	// The stored bytes of a plain upload are the request bytes, so the
-	// receipt holds the declared MD5 and the size that was read.
-	sv.Received = UploadReceipt{MD5: sv.MD5, Size: body.size}
-	sv.Content = key
-	sv.Outputs = body.outputs.stored
-	// The bit is read from the streamed document, so Latest answers from the
-	// row and never streams the blob again.
-	sv.ClientEncrypted = NewClientEncrypted(body.encrypted)
-
-	if err := s.states.FinalizeStateVersion(ctx, sv, fence); err != nil {
-		err = fmt.Errorf("finalize state %s: %w", id, err)
-		if rejected(err) {
-			// Nothing was written, so this attempt's blob is an orphan.
-			return StateVersion{}, errors.Join(err, s.deleteOnCleanup(ctx, w, key))
-		}
-
-		// The outcome is unknown; the version may point at this blob. Keep it.
-		return StateVersion{}, err
-	}
-
-	return sv, nil
+	return s.uploadHeld(ctx, id, tok, content)
 }
 
 // CheckUpload reports whether the capability tok may upload state version id
@@ -3367,4 +3323,78 @@ func (s *Service) declareState(ctx context.Context, req declareRequest) (Pending
 	return s.createPending(ctx, w, in, sum, pendingDeclare{
 		restoredFrom: "", unlocked: unlocked, origin: originFrom(ctx),
 	})
+}
+
+// uploadHeld is the body of Upload. The caller holds the stripe lock
+// upload/<id>. MergeStateUpload calls it for each version that it does not
+// merge, so both methods share one body.
+func (s *Service) uploadHeld(
+	ctx context.Context,
+	id StateVersionID,
+	tok token.Token,
+	content io.Reader,
+) (StateVersion, error) {
+	sv, err := s.states.GetStateVersion(ctx, id)
+	if err != nil {
+		return StateVersion{}, fmt.Errorf("upload state %s: %w", id, err)
+	}
+
+	if checkErr := sv.checkUploadCapability(tok, s.clock()); checkErr != nil {
+		return StateVersion{}, checkErr
+	}
+
+	if sv.retriedBy(tok) {
+		return s.confirmRetry(sv, content)
+	}
+
+	w, err := s.GetByID(ctx, sv.Workspace)
+	if err != nil {
+		return StateVersion{}, err
+	}
+
+	fence, err := s.fence(ctx, w.Ref.Namespace)
+	if err != nil {
+		return StateVersion{}, err
+	}
+
+	key, err := s.blobs.attemptKey(w.NamespaceID, w.ID, sv.ID)
+	if err != nil {
+		return StateVersion{}, err
+	}
+
+	// Note the attempt before writing: when the finalize outcome stays
+	// unknown, the row still names the content, so a later sweep deletes it.
+	if noteErr := s.noteAttempt(ctx, w, id, key, fence); noteErr != nil {
+		return StateVersion{}, noteErr
+	}
+
+	body, err := s.storeUploadBody(ctx, w, sv, key, content)
+	if err != nil {
+		return StateVersion{}, err
+	}
+
+	sv.Status = StatusFinalized
+	sv.FinalizedAt = s.clock()
+	sv.Size = body.size
+	// The stored bytes of a plain upload are the request bytes, so the
+	// receipt holds the declared MD5 and the size that was read.
+	sv.Received = UploadReceipt{MD5: sv.MD5, Size: body.size}
+	sv.Content = key
+	sv.Outputs = body.outputs.stored
+	// The bit is read from the streamed document, so Latest answers from the
+	// row and never streams the blob again.
+	sv.ClientEncrypted = NewClientEncrypted(body.encrypted)
+
+	if err := s.states.FinalizeStateVersion(ctx, sv, fence); err != nil {
+		err = fmt.Errorf("finalize state %s: %w", id, err)
+		if rejected(err) {
+			// Nothing was written, so this attempt's blob is an orphan.
+			return StateVersion{}, errors.Join(err, s.deleteOnCleanup(ctx, w, key))
+		}
+
+		// The outcome is unknown; the version may point at this blob. Keep it.
+		return StateVersion{}, err
+	}
+
+	return sv, nil
 }

@@ -710,50 +710,6 @@ func (s *Service) mergeWorkspace(ctx context.Context, wsID ID) (Workspace, names
 	return w, fence, nil
 }
 
-// uploadAfterCheck stores and finalizes a version that takes the plain path,
-// after MergeStateUpload checked its capability and its retry. It is the twin
-// of the body of Upload after the same checks: Upload takes the stripe lock
-// upload/<id>, which MergeStateUpload already holds, so a call to Upload here
-// would wait for itself. A change of one body needs the same change of the
-// other. TestMergeStateUpload_PlainPathMatchesUpload compares their results.
-func (s *Service) uploadAfterCheck(ctx context.Context, sv StateVersion, content io.Reader) (StateVersion, error) {
-	w, err := s.GetByID(ctx, sv.Workspace)
-	if err != nil {
-		return StateVersion{}, err
-	}
-	fence, err := s.fence(ctx, w.Ref.Namespace)
-	if err != nil {
-		return StateVersion{}, err
-	}
-	key, keyErr := s.blobs.attemptKey(w.NamespaceID, w.ID, sv.ID)
-	if keyErr != nil {
-		return StateVersion{}, keyErr
-	}
-	if noteErr := s.noteAttempt(ctx, w, sv.ID, key, fence); noteErr != nil {
-		return StateVersion{}, noteErr
-	}
-	body, bodyErr := s.storeUploadBody(ctx, w, sv, key, content)
-	if bodyErr != nil {
-		return StateVersion{}, bodyErr
-	}
-	sv.Status = StatusFinalized
-	sv.FinalizedAt = s.clock()
-	sv.Size = body.size
-	// The stored bytes of a plain upload are the request bytes, as in Upload.
-	sv.Received = UploadReceipt{MD5: sv.MD5, Size: body.size}
-	sv.Content = key
-	sv.Outputs = body.outputs.stored
-	sv.ClientEncrypted = NewClientEncrypted(body.encrypted)
-	if finalizeErr := s.states.FinalizeStateVersion(ctx, sv, fence); finalizeErr != nil {
-		wrapped := fmt.Errorf("finalize state %s: %w", sv.ID, finalizeErr)
-		if rejected(wrapped) {
-			return StateVersion{}, errors.Join(wrapped, s.deleteOnCleanup(ctx, w, key))
-		}
-		return StateVersion{}, wrapped
-	}
-	return sv, nil
-}
-
 // mergeClaimResolution is the claim that a merge commit observes.
 type mergeClaimResolution struct {
 	claim Claim
@@ -1032,6 +988,13 @@ func (s *Service) finalizeMergedVersion(
 	sv.Serial = in.current.Serial + 1
 	sv.Lineage = in.current.Lineage
 	sv.MD5 = in.stored.digest.MD5
+	// NewServiceWithClaims sets the registry with the claim store, and only a
+	// service with a claim store merges. This check stays so that a merge
+	// never commits a version whose touch it cannot record.
+	if s.registry == nil {
+		missing := fmt.Errorf("%w: claim registry", ErrMissingDependency)
+		return StateVersion{}, errors.Join(missing, s.deleteOnCleanup(ctx, in.workspace, in.stored.key))
+	}
 	if liveErr := s.checkCommitLiveness(ctx, sv); liveErr != nil {
 		return StateVersion{}, errors.Join(liveErr, s.deleteOnCleanup(ctx, in.workspace, in.stored.key))
 	}
@@ -1058,7 +1021,7 @@ func (s *Service) finalizeMergedVersion(
 	// The touch runs in its own fenced transaction after the commit. A failed
 	// touch leaves the commit: the per-instance check of each later merge does
 	// not rely on the touch.
-	if touchErr := s.claims.AddClaimTouch(ctx, in.fence, sv.Workspace, sv.ID, addresses); touchErr != nil {
+	if touchErr := s.registry.NoteCommitted(ctx, in.fence, sv.Workspace, sv.ID, addresses); touchErr != nil {
 		s.logger.ErrorContext(
 			ctx,
 			"record touched addresses of committed state version",
@@ -1066,7 +1029,7 @@ func (s *Service) finalizeMergedVersion(
 			slog.String("version", sv.ID.String()),
 			slog.String("error", touchErr.Error()),
 		)
-		return StateVersion{}, fmt.Errorf("note committed version %s: %w", sv.ID, touchErr)
+		return StateVersion{}, touchErr
 	}
 	return sv, nil
 }
@@ -1100,7 +1063,9 @@ func (s *Service) MergeStateUpload(
 		return StateVersion{}, resolveErr
 	}
 	if !resolution.found {
-		return s.uploadAfterCheck(ctx, sv, content)
+		// The body of Upload, under the stripe lock that this method holds. It
+		// reads the version and checks the capability again.
+		return s.uploadHeld(ctx, id, tok, content)
 	}
 	return s.mergeClaimUpload(ctx, sv, &resolution, content)
 }

@@ -17,6 +17,21 @@ import (
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
+var (
+	// errStoreCrashed stands in for a store that fails at the commit step.
+	errStoreCrashed = errors.New("store crashed at commit")
+	// errTouchStoreDown stands in for a claim store that cannot write a touch.
+	errTouchStoreDown = errors.New("touch store down")
+)
+
+// mergeFixtureDeps returns the stores of a merge fixture: blobs in a
+// directory, no blob guard and a state size limit of 1 MiB.
+func mergeFixtureDeps(t *testing.T) fixtureDeps {
+	t.Helper()
+
+	return fixtureDeps{blobs: openFixtureBlobs(t), guard: blobguardtest.None{}, wait: nil, maxState: 1 << 20}
+}
+
 type mergeInput struct {
 	job     string
 	content string
@@ -272,12 +287,14 @@ func pushPairBase(t *testing.T, f fixture, baseContent string) workspace.StateVe
 	return base
 }
 
-// injectClaim stores an accepted claim of job on addrs with the base directly
-// in the claim store of f. It skips the overlap and touched-base checks of the
-// registry, as if they failed, so a test reaches the per-instance conflict
-// check of the merge, which does not rely on them.
-func injectClaim(t *testing.T, f fixture, job string, base workspace.StateVersionID, addrs ...string) {
+// injectClaimB stores an accepted claim of job-b on addrs with the base
+// directly in the claim store of f. It skips the overlap and touched-base
+// checks of the registry, as if they failed, so a test reaches the
+// per-instance conflict check of the merge, which does not rely on them.
+func injectClaimB(t *testing.T, f fixture, base workspace.StateVersionID, addrs ...string) {
 	t.Helper()
+
+	const job = "job-b"
 
 	ctx := t.Context()
 	fence := namespace.Fence{Namespace: f.ws.Ref.Namespace, FailoverVersion: 1}
@@ -415,7 +432,7 @@ func checkReplacementRefused(t *testing.T) {
 	}
 	// job-b holds a claim on the instance too, so the refusal comes from the
 	// per-instance conflict check and not from the claim set.
-	injectClaim(t, rf, "job-b", base.ID, "null_resource.a")
+	injectClaimB(t, rf, base.ID, "null_resource.a")
 	replacement := `{"version":4,"serial":2,"lineage":"l1","outputs":{},"resources":[{"mode":"managed","type":"null_resource","name":"a","provider":"provider[\"registry.opentofu.org/hashicorp/null\"]","instances":[{"schema_version":0,"attributes":{"id":"a-replaced"},"deposed_key":"x"}]}]}`
 	_, err := mergeUpload(ctx, t, rf, mergeInput{job: "job-b", content: replacement, serial: 3})
 	if !errors.Is(err, workspace.ErrInstanceConflict) {
@@ -434,7 +451,7 @@ func checkDeleteRefused(t *testing.T) {
 	if _, err := mergeUpload(ctx, t, df, mergeInput{job: "job-a", content: upA2, serial: 2}); err != nil {
 		t.Fatalf("delete setup merge A: %v", err)
 	}
-	injectClaim(t, df, "job-b", base.ID, "null_resource.a")
+	injectClaimB(t, df, base.ID, "null_resource.a")
 	deleted := `{"version":4,"serial":2,"lineage":"l1","outputs":{},"resources":[{"mode":"managed","type":"null_resource","name":"b","provider":"provider[\"registry.opentofu.org/hashicorp/null\"]","instances":[{"schema_version":0,"attributes":{"id":"b0"}}]}]}`
 	_, err := mergeUpload(ctx, t, df, mergeInput{job: "job-b", content: deleted, serial: 2})
 	if !errors.Is(err, workspace.ErrInstanceConflict) {
@@ -503,7 +520,7 @@ func checkConcurrentWinner(t *testing.T, baseContent string) {
 	// Both jobs change null_resource.a: job-b holds a claim on it too, so the
 	// loser fails at the compare-and-swap of the commit, or at the
 	// per-instance check when it reads the commit of the winner.
-	injectClaim(t, cf, "job-b", base.ID, "null_resource.a")
+	injectClaimB(t, cf, base.ID, "null_resource.a")
 	cctx := t.Context()
 	upA2 := `{"version":4,"serial":2,"lineage":"l1","outputs":{},"resources":[{"mode":"managed","type":"null_resource","name":"a","provider":"provider[\"registry.opentofu.org/hashicorp/null\"]","instances":[{"schema_version":0,"attributes":{"id":"a1"}}]},{"mode":"managed","type":"null_resource","name":"b","provider":"provider[\"registry.opentofu.org/hashicorp/null\"]","instances":[{"schema_version":0,"attributes":{"id":"b0"}}]}]}`
 	upB2 := `{"version":4,"serial":2,"lineage":"l1","outputs":{},"resources":[{"mode":"managed","type":"null_resource","name":"a","provider":"provider[\"registry.opentofu.org/hashicorp/null\"]","instances":[{"schema_version":0,"attributes":{"id":"a2"}}]},{"mode":"managed","type":"null_resource","name":"b","provider":"provider[\"registry.opentofu.org/hashicorp/null\"]","instances":[{"schema_version":0,"attributes":{"id":"b0"}}]}]}`
@@ -642,7 +659,7 @@ func checkCrashAtCommit(t *testing.T, baseContent string) {
 	if err != nil {
 		t.Fatalf("crash begin: %v", err)
 	}
-	crash := errors.New("store crashed at commit")
+	crash := errStoreCrashed
 	f.store.mu.Lock()
 	f.store.failFinalize = crash
 	f.store.mu.Unlock()
@@ -665,7 +682,7 @@ func TestMergeAtomicCommit_NoHalfState(t *testing.T) {
 	if _, err := mergeUpload(ctx, t, f, mergeInput{job: "job-a", content: upA, serial: 2}); err != nil {
 		t.Fatalf("merge A: %v", err)
 	}
-	injectClaim(t, f, "job-b", base.ID, "null_resource.a", "null_resource.b")
+	injectClaimB(t, f, base.ID, "null_resource.a", "null_resource.b")
 	conflictB := `{"version":4,"serial":2,"lineage":"l1","outputs":{},"resources":[{"mode":"managed","type":"null_resource","name":"a","provider":"provider[\"registry.opentofu.org/hashicorp/null\"]","instances":[{"schema_version":0,"attributes":{"id":"a-conflict"}}]},{"mode":"managed","type":"null_resource","name":"b","provider":"provider[\"registry.opentofu.org/hashicorp/null\"]","instances":[{"schema_version":0,"attributes":{"id":"b2"}}]}]}`
 	_, err := mergeUpload(ctx, t, f, mergeInput{job: "job-b", content: conflictB, serial: 2})
 	if !errors.Is(err, workspace.ErrInstanceConflict) {
@@ -927,7 +944,14 @@ func checkFenceMismatchRefused(t *testing.T) {
 	base := claimedFixture(t, f)
 	ctx := t.Context()
 	pending, err := f.svc.BeginState(
-		workspace.WithJob(ctx, "job-a"), f.ws.ID, "alice", newState("l1", 2, mergeRequest), authority(forcedOnly(), nil),
+		workspace.WithJob(
+			ctx,
+			"job-a",
+		),
+		f.ws.ID,
+		"alice",
+		newState("l1", 2, mergeRequest),
+		authority(forcedOnly(), nil),
 	)
 	if err != nil {
 		t.Fatalf("fence begin: %v", err)
@@ -947,7 +971,7 @@ func checkLeaseExpiredRefused(t *testing.T) {
 	t.Helper()
 
 	var now *time.Time
-	f := newFixtureClaims(t, openFixtureBlobs(t), blobguardtest.None{}, nil, 1<<20,
+	f := newFixtureClaims(t, mergeFixtureDeps(t),
 		func(inner *workspace.MemoryClaimStore) workspace.ClaimStore {
 			return &hostileClaimStore{MemoryClaimStore: inner, list: func(claims []workspace.Claim) []workspace.Claim {
 				for i := range claims {
@@ -962,7 +986,14 @@ func checkLeaseExpiredRefused(t *testing.T) {
 	base := claimedFixture(t, f)
 	ctx := t.Context()
 	pending, err := f.svc.BeginState(
-		workspace.WithJob(ctx, "job-a"), f.ws.ID, "alice", newState("l1", 2, mergeRequest), authority(forcedOnly(), nil),
+		workspace.WithJob(
+			ctx,
+			"job-a",
+		),
+		f.ws.ID,
+		"alice",
+		newState("l1", 2, mergeRequest),
+		authority(forcedOnly(), nil),
 	)
 	if err != nil {
 		t.Fatalf("lease begin: %v", err)
@@ -1044,7 +1075,13 @@ func checkStrictLocalRun(t *testing.T) {
 	f := newFixtureSized(t, openFixtureBlobs(t), blobguardtest.None{}, nil, 1<<20)
 	base := claimedFixture(t, f)
 	ctx := t.Context()
-	pending, err := f.svc.BeginState(ctx, f.ws.ID, "alice", newState("l1", 2, mergeRequest), authority(forcedOnly(), nil))
+	pending, err := f.svc.BeginState(
+		ctx,
+		f.ws.ID,
+		"alice",
+		newState("l1", 2, mergeRequest),
+		authority(forcedOnly(), nil),
+	)
 	if err != nil {
 		t.Fatalf("local begin: %v", err)
 	}
@@ -1354,7 +1391,7 @@ func checkCapabilityOrphan(t *testing.T) {
 	if _, err := mergeUpload(octx, t, of, mergeInput{job: "job-a", content: upA, serial: 2}); err != nil {
 		t.Fatalf("orphan setup merge A: %v", err)
 	}
-	injectClaim(t, of, "job-b", base.ID, "null_resource.a", "null_resource.b")
+	injectClaimB(t, of, base.ID, "null_resource.a", "null_resource.b")
 	before := listStateBlobs(t, of.blobs, of.ws.ID)
 	conflict := `{"version":4,"serial":2,"lineage":"l1","outputs":{},"resources":[{"mode":"managed","type":"null_resource","name":"a","provider":"provider[\"registry.opentofu.org/hashicorp/null\"]","instances":[{"schema_version":0,"attributes":{"id":"a-conflict"}}]},{"mode":"managed","type":"null_resource","name":"b","provider":"provider[\"registry.opentofu.org/hashicorp/null\"]","instances":[{"schema_version":0,"attributes":{"id":"b2"}}]}]}`
 	_, err := mergeUpload(octx, t, of, mergeInput{job: "job-b", content: conflict, serial: 2})
@@ -1824,6 +1861,41 @@ func checkFindClaimForeign(t *testing.T) {
 	f := newFixtureSized(t, openFixtureBlobs(t), blobguardtest.None{}, nil, 1<<20)
 	claimedFixture(t, f)
 	ctx := t.Context()
+	other := claimOtherWorkspace(ctx, t, f)
+	pending, err := f.svc.BeginState(
+		workspace.WithJob(ctx, "job-foreign"), f.ws.ID, "alice",
+		newState("l1", 2, mergeRequest), authority(forcedOnly(), nil),
+	)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	got, err := f.svc.MergeStateUpload(ctx, pending.Version.ID, pending.Upload, strings.NewReader(mergeRequest))
+	if err != nil {
+		t.Fatalf("upload: %v", err)
+	}
+	// The plain path stores the request bytes as sent: the MD5 is the MD5 of
+	// the request, the serial is the declared one, and the version is current.
+	if got.MD5 != rawSum(mergeRequest) || got.Received.MD5 != got.MD5 || got.Serial != 2 {
+		t.Fatalf("version = MD5 %x receipt %x serial %d, want the plain upload of the request with serial 2",
+			got.MD5, got.Received.MD5, got.Serial)
+	}
+	if body := readBody(t, f, got); body != mergeRequest {
+		t.Fatalf("stored body = %q, want the request bytes, not a merge against the base of the other workspace", body)
+	}
+	// The claim on the other workspace gets no touch, and neither does this one.
+	if touches := claimTouches(t, f, other); len(touches) != 0 {
+		t.Fatalf("touches of the other workspace = %v, want none", touches)
+	}
+	if touches := claimTouches(t, f, f.ws.ID); len(touches) != 0 {
+		t.Fatalf("touches of the workspace = %v, want none", touches)
+	}
+}
+
+// claimOtherWorkspace makes a second workspace with a state, and registers a
+// claim of job-foreign on it. It returns the ID of the second workspace.
+func claimOtherWorkspace(ctx context.Context, t *testing.T, f fixture) workspace.ID {
+	t.Helper()
+
 	otherName, err := workspace.ParseName("other-upload-path")
 	if err != nil {
 		t.Fatalf("other name: %v", err)
@@ -1858,33 +1930,8 @@ func checkFindClaimForeign(t *testing.T) {
 		t.Fatalf("unlock other: %v", err)
 	}
 	registerForeignUploadClaim(ctx, t, f, other.ID, otherBase.ID)
-	pending, err := f.svc.BeginState(
-		workspace.WithJob(ctx, "job-foreign"), f.ws.ID, "alice",
-		newState("l1", 2, mergeRequest), authority(forcedOnly(), nil),
-	)
-	if err != nil {
-		t.Fatalf("begin: %v", err)
-	}
-	got, err := f.svc.MergeStateUpload(ctx, pending.Version.ID, pending.Upload, strings.NewReader(mergeRequest))
-	if err != nil {
-		t.Fatalf("upload: %v", err)
-	}
-	// The plain path stores the request bytes as sent: the MD5 is the MD5 of
-	// the request, the serial is the declared one, and the version is current.
-	if got.MD5 != rawSum(mergeRequest) || got.Received.MD5 != got.MD5 || got.Serial != 2 {
-		t.Fatalf("version = MD5 %x receipt %x serial %d, want the plain upload of the request with serial 2",
-			got.MD5, got.Received.MD5, got.Serial)
-	}
-	if body := readBody(t, f, got); body != mergeRequest {
-		t.Fatalf("stored body = %q, want the request bytes, not a merge against the base of the other workspace", body)
-	}
-	// The claim on the other workspace gets no touch, and neither does this one.
-	if touches := claimTouches(t, f, other.ID); len(touches) != 0 {
-		t.Fatalf("touches of the other workspace = %v, want none", touches)
-	}
-	if touches := claimTouches(t, f, f.ws.ID); len(touches) != 0 {
-		t.Fatalf("touches of the workspace = %v, want none", touches)
-	}
+
+	return other.ID
 }
 
 // claimTouches returns the recorded touches of the workspace ws in the claim
@@ -2286,8 +2333,8 @@ func TestMergeStateUpload_RecordsTouches(t *testing.T) {
 func TestMergeStateUpload_FailedTouchKeepsCommit(t *testing.T) {
 	t.Parallel()
 
-	touchErr := errors.New("touch store down")
-	f := newFixtureClaims(t, openFixtureBlobs(t), blobguardtest.None{}, nil, 1<<20,
+	touchErr := errTouchStoreDown
+	f := newFixtureClaims(t, mergeFixtureDeps(t),
 		func(inner *workspace.MemoryClaimStore) workspace.ClaimStore {
 			return &hostileClaimStore{MemoryClaimStore: inner, list: nil, touchErr: touchErr}
 		})
@@ -2308,8 +2355,8 @@ func TestMergeStateUpload_FailedTouchKeepsCommit(t *testing.T) {
 }
 
 // TestMergeStateUpload_PlainPathMatchesUpload proves the plain path of
-// MergeStateUpload and Upload give the same version for one input: the body
-// of the plain path is a twin of the body of Upload.
+// MergeStateUpload and Upload give the same version for one input: both run
+// the one body of Upload.
 func TestMergeStateUpload_PlainPathMatchesUpload(t *testing.T) {
 	t.Parallel()
 
@@ -2349,7 +2396,7 @@ func TestMergeStateUpload_PlainPathMatchesUpload(t *testing.T) {
 		{"status", a.Status == b.Status},
 		{"serial", a.Serial == b.Serial},
 		{"lineage", a.Lineage == b.Lineage},
-		{"MD5", a.MD5 == b.MD5},
+		{"digest of the stored content", a.MD5 == b.MD5},
 		{"size", a.Size == b.Size},
 		{"receipt", a.Received == b.Received},
 		{"client-encryption bit", a.ClientEncrypted == b.ClientEncrypted},
