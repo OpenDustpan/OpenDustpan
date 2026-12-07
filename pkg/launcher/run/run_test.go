@@ -13,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/launcher/run"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
+	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
@@ -423,6 +424,34 @@ func TestRunsTheStepsAndFinishes(t *testing.T) {
 
 	if f.finish == nil || !f.finish.Succeeded {
 		t.Fatalf("finish = %+v, want succeeded", f.finish)
+	}
+}
+
+// TestARunWithNoStepUserIgnoresTheCapabilities is the proof that a launcher with
+// no step user behaves as before: the capability rule does not check it, so a
+// launcher with its default capabilities and without no_new_privs still runs
+// its steps as the launcher user, with no field of the step end that a server
+// without a step user would not know.
+//
+// Removal test: apply the capability rule to a launcher with no step user, and
+// the run ends with launcher.ExitSandbox.
+func TestARunWithNoStepUserIgnoresTheCapabilities(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(step("ok", "true"))
+	rc := config(t, f)
+	rc.Capabilities = func() (runner.CapabilitySets, error) {
+		return runner.CapabilitySets{Permitted: 1<<41 - 1, Effective: 1<<41 - 1, Ambient: 0, NoNewPrivs: false}, nil
+	}
+
+	wantExit(t, rc, launcher.ExitOK)
+
+	if f.finish == nil || !f.finish.Succeeded {
+		t.Fatalf("finish = %+v, want succeeded", f.finish)
+	}
+
+	if end := f.ends["ok"]; len(end.RunAs) != 0 {
+		t.Fatalf("end of ok = %+v, want no runAs for a launcher with no step user", end)
 	}
 }
 

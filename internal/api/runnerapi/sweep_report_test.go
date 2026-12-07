@@ -598,6 +598,7 @@ func sweepSessionOf(s *sessionEnv) runner.Session {
 	return runner.Session{
 		ID: "", Kind: runner.SessionKindLauncher, Operation: s.work.Operation, Token: s.work.Token,
 		Runner: s.runner.id, Key: runner.Key{Public: nil, CreatedAt: time.Time{}}, CreatedAt: time.Time{},
+		StepUser: nil,
 	}
 }
 

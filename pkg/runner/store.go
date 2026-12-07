@@ -178,7 +178,11 @@ type SessionStore interface {
 	// token stays unused), ErrTokenUsed and ErrTokenExpired
 	// from CheckUse, and ErrClaimLost when the claim is not live or when
 	// MaxSessionWait passed. A session at exactly MaxSessionWait opens.
-	OpenSession(ctx context.Context, sha256 string, kind SessionKind, k Key, now time.Time) (Session, error)
+	//
+	// open.StepUser is the user of the steps, or nil. The store keeps it with the
+	// session and returns it in Session.StepUser. It refuses a step user for a
+	// session of the kind proxy with ErrInvalid.
+	OpenSession(ctx context.Context, sha256 string, open SessionOpen, now time.Time) (Session, error)
 	// RunnerRenew is the renewal of the claim c by its runner, before the
 	// launcher opens a session. In one transaction, with the rules of
 	// CheckRunnerRenew, it checks the fence (namespace.ErrFenced for a stale

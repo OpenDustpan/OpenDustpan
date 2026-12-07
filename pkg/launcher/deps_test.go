@@ -63,6 +63,7 @@ func linkedInternalPackages() []string {
 		"opendustpan.org/opendustpan/pkg/inventory",
 		"opendustpan.org/opendustpan/pkg/job",
 		"opendustpan.org/opendustpan/pkg/launcher",
+		"opendustpan.org/opendustpan/pkg/launcher/stepchild",
 		"opendustpan.org/opendustpan/pkg/logsink",
 		"opendustpan.org/opendustpan/pkg/maintenance",
 		"opendustpan.org/opendustpan/pkg/manuallock",

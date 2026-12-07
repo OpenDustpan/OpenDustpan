@@ -113,6 +113,9 @@ type Client struct {
 	Release string
 	// Now returns the time of a proof. Nil takes time.Now.
 	Now func() time.Time
+	// StepUser is the user of the steps, sent in the session exchange, or nil
+	// for the user of the launcher.
+	StepUser *runner.StepUser
 }
 
 // nonceBytes is the length of the nonce of a proof, in bytes.
@@ -209,6 +212,20 @@ type Session struct {
 	Assignment        protocol.Assignment
 }
 
+// rawStepUser encodes the step user for the session request, or nil for none.
+func rawStepUser(u *runner.StepUser) (json.RawMessage, error) {
+	if u == nil {
+		return nil, nil
+	}
+
+	raw, err := json.Marshal(u)
+	if err != nil {
+		return nil, fmt.Errorf("encode the step user: %w", err)
+	}
+
+	return raw, nil
+}
+
 // Open makes a session key in memory and exchanges the handoff token for a
 // job session. It returns an error that wraps ErrVersionUnsupported or
 // ErrVersionAhead for a release that the server refuses, ErrUnavailable
@@ -222,9 +239,14 @@ func Open(ctx context.Context, c *Client, handoff string) (*Session, error) {
 
 	challenge := runner.SessionChallenge(c.Server, handoff, runner.Key{Public: pub, CreatedAt: time.Time{}})
 
+	stepUser, err := rawStepUser(c.StepUser)
+	if err != nil {
+		return nil, err
+	}
+
 	body, err := json.Marshal(protocol.SessionRequest{
 		HandoffToken: handoff, PublicKey: pub, Release: c.Release, Proof: ed25519.Sign(priv, challenge),
-		StepUser: nil,
+		StepUser: stepUser,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("encode the session exchange: %w", err)

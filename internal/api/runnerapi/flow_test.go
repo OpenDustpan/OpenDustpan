@@ -74,7 +74,12 @@ func endAfterSession(t *testing.T, e *env, r *fakeRunner, operation, handoff str
 
 	kind := runner.SessionKindLauncher
 
-	_, err := e.store.runners.OpenSession(t.Context(), sha256Hex(handoff), kind, launcherKey, time.Now())
+	_, err := e.store.runners.OpenSession(
+		t.Context(),
+		sha256Hex(handoff),
+		runner.SessionOpen{Kind: kind, Key: launcherKey, StepUser: nil},
+		time.Now(),
+	)
 	if err != nil {
 		t.Fatalf("open session: %v", err)
 	}

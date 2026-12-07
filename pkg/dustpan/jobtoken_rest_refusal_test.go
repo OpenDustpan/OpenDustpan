@@ -89,7 +89,7 @@ func newJobTokenServer(t *testing.T) *jobTokenServer {
 	)
 
 	client := &session.Client{
-		Server: issuerServerURL, Transport: handlerTransport{h: h}, Release: "0.0.1", Now: nil,
+		Server: issuerServerURL, Transport: handlerTransport{h: h}, Release: "0.0.1", Now: nil, StepUser: nil,
 	}
 
 	return &jobTokenServer{h: h, st: st, client: client}

@@ -515,7 +515,12 @@ func testHandoffTokenSingleUse(t *testing.T, h Harness) {
 	l := handoffSetUp(t, h)
 	r, tok, secret := l.r, l.tok, l.secret
 
-	s, err := h.Sessions.OpenSession(t.Context(), hash(secret), runner.SessionKindLauncher, newKey(t), now)
+	s, err := h.Sessions.OpenSession(
+		t.Context(),
+		hash(secret),
+		runner.SessionOpen{Kind: runner.SessionKindLauncher, Key: newKey(t), StepUser: nil},
+		now,
+	)
 	if err != nil || s.ID == "" || s.Operation != tok.Operation || s.Runner != r.ID {
 		t.Fatalf("OpenSession = %+v, %v", s, err)
 	}
@@ -525,17 +530,84 @@ func testHandoffTokenSingleUse(t *testing.T, h Harness) {
 		t.Fatalf("Session = %+v, %v", got, err)
 	}
 
-	_, err = h.Sessions.OpenSession(t.Context(), hash(secret), runner.SessionKindLauncher, newKey(t), now)
+	_, err = h.Sessions.OpenSession(
+		t.Context(),
+		hash(secret),
+		runner.SessionOpen{Kind: runner.SessionKindLauncher, Key: newKey(t), StepUser: nil},
+		now,
+	)
 	wantErr(t, "a second OpenSession with one handoff token", err, runner.ErrTokenUsed)
 
 	_, err = h.Sessions.OpenSession(
 		t.Context(),
 		hash(runner.HandoffTokenPrefix+"unknown"),
-		runner.SessionKindLauncher,
-		newKey(t),
+		runner.SessionOpen{Kind: runner.SessionKindLauncher, Key: newKey(t), StepUser: nil},
 		now,
 	)
 	wantErr(t, "OpenSession with an unknown token", err, runner.ErrNotFound)
+}
+
+// testSessionStepUser checks that OpenSession stores the step user and that
+// Session returns it, and that a proxy session refuses a step user.
+func testSessionStepUser(t *testing.T, h Harness) {
+	t.Helper()
+
+	l := handoffSetUp(t, h)
+	step := &runner.StepUser{UID: 3000, GID: 3001}
+
+	_, err := h.Sessions.OpenSession(
+		t.Context(),
+		hash(l.secret),
+		runner.SessionOpen{Kind: runner.SessionKindProxy, Key: newKey(t), StepUser: step},
+		now,
+	)
+	wantErr(t, "OpenSession of a proxy session with a step user", err, runner.ErrInvalid)
+
+	s, err := h.Sessions.OpenSession(
+		t.Context(),
+		hash(l.secret),
+		runner.SessionOpen{Kind: runner.SessionKindLauncher, Key: newKey(t), StepUser: step},
+		now,
+	)
+	if err != nil || s.StepUser == nil || *s.StepUser != *step {
+		t.Fatalf("OpenSession = %+v, %v, want the step user %+v", s, err, *step)
+	}
+
+	got, err := h.Sessions.Session(t.Context(), s.ID)
+	if err != nil || got.StepUser == nil || *got.StepUser != *step {
+		t.Fatalf("Session = %+v, %v, want the step user %+v", got, err, *step)
+	}
+
+	// The returned value is a copy: a change of it does not reach the store.
+	s.StepUser.UID = 1
+
+	again, err := h.Sessions.Session(t.Context(), s.ID)
+	if err != nil || again.StepUser == nil || again.StepUser.UID != step.UID {
+		t.Fatalf("Session after a change of the copy = %+v, %v, want the stored step user", again, err)
+	}
+}
+
+// testSessionNoStepUser checks that a session opened with no step user has a
+// nil StepUser, in the answer of OpenSession and in the answer of Session.
+func testSessionNoStepUser(t *testing.T, h Harness) {
+	t.Helper()
+
+	l := handoffSetUp(t, h)
+
+	plain, err := h.Sessions.OpenSession(
+		t.Context(),
+		hash(l.secret),
+		runner.SessionOpen{Kind: runner.SessionKindLauncher, Key: newKey(t), StepUser: nil},
+		now,
+	)
+	if err != nil || plain.StepUser != nil {
+		t.Fatalf("OpenSession with no step user = %+v, %v, want a nil StepUser", plain, err)
+	}
+
+	read, err := h.Sessions.Session(t.Context(), plain.ID)
+	if err != nil || read.StepUser != nil {
+		t.Fatalf("Session with no step user = %+v, %v, want a nil StepUser", read, err)
+	}
 }
 
 func testHandoffTokenClaim(t *testing.T, h Harness) {
@@ -547,8 +619,7 @@ func testHandoffTokenClaim(t *testing.T, h Harness) {
 	_, err := h.Sessions.OpenSession(
 		t.Context(),
 		hash(secret),
-		runner.SessionKindLauncher,
-		newKey(t),
+		runner.SessionOpen{Kind: runner.SessionKindLauncher, Key: newKey(t), StepUser: nil},
 		now.Add(runner.HandoffTokenTTL),
 	)
 	wantErr(t, "OpenSession at the expiry of the token", err, runner.ErrTokenExpired)
@@ -584,7 +655,12 @@ func testSessionAfterTakeover(t *testing.T, h Harness) {
 	l := handoffSetUp(t, h)
 	r, secret := l.r, l.secret
 
-	s, err := h.Sessions.OpenSession(t.Context(), hash(secret), runner.SessionKindLauncher, newKey(t), now)
+	s, err := h.Sessions.OpenSession(
+		t.Context(),
+		hash(secret),
+		runner.SessionOpen{Kind: runner.SessionKindLauncher, Key: newKey(t), StepUser: nil},
+		now,
+	)
 	if err != nil {
 		t.Fatalf("OpenSession: %v", err)
 	}
@@ -667,7 +743,12 @@ func testRetireEndsSessions(t *testing.T, h Harness) {
 
 	l := handoffSetUp(t, h)
 
-	s, err := h.Sessions.OpenSession(t.Context(), hash(l.secret), runner.SessionKindLauncher, newKey(t), now)
+	s, err := h.Sessions.OpenSession(
+		t.Context(),
+		hash(l.secret),
+		runner.SessionOpen{Kind: runner.SessionKindLauncher, Key: newKey(t), StepUser: nil},
+		now,
+	)
 	if err != nil {
 		t.Fatalf("OpenSession: %v", err)
 	}
@@ -711,7 +792,12 @@ func testHandoffTokenOwner(t *testing.T, h Harness) {
 		t.Fatalf("IssueHandoffToken with a claim that names another owner = %v, want ErrClaimLost or ErrNotFound", err)
 	}
 
-	_, err = h.Sessions.OpenSession(t.Context(), stolen.SHA256, runner.SessionKindLauncher, newKey(t), now)
+	_, err = h.Sessions.OpenSession(
+		t.Context(),
+		stolen.SHA256,
+		runner.SessionOpen{Kind: runner.SessionKindLauncher, Key: newKey(t), StepUser: nil},
+		now,
+	)
 	wantErr(t, "OpenSession with a refused token", err, runner.ErrNotFound)
 }
 
@@ -734,10 +820,20 @@ func testHandoffTokenReplace(t *testing.T, h Harness) {
 		t.Fatalf("IssueHandoffToken again: %v", err)
 	}
 
-	_, err := h.Sessions.OpenSession(t.Context(), hash(l.secret), runner.SessionKindLauncher, newKey(t), now)
+	_, err := h.Sessions.OpenSession(
+		t.Context(),
+		hash(l.secret),
+		runner.SessionOpen{Kind: runner.SessionKindLauncher, Key: newKey(t), StepUser: nil},
+		now,
+	)
 	wantErr(t, "OpenSession with the replaced token", err, runner.ErrNotFound)
 
-	_, err = h.Sessions.OpenSession(t.Context(), hash(secret), runner.SessionKindLauncher, newKey(t), now)
+	_, err = h.Sessions.OpenSession(
+		t.Context(),
+		hash(secret),
+		runner.SessionOpen{Kind: runner.SessionKindLauncher, Key: newKey(t), StepUser: nil},
+		now,
+	)
 	if err != nil {
 		t.Fatalf("OpenSession with the new token: %v", err)
 	}
@@ -772,23 +868,48 @@ func testSessionKindOwn(t *testing.T, h Harness) {
 		t.Fatalf("IssueHandoffToken of kind proxy for a claim with a launcher token: %v", err)
 	}
 
-	_, err := h.Sessions.OpenSession(t.Context(), hash(l.secret), runner.SessionKindProxy, newKey(t), now)
+	_, err := h.Sessions.OpenSession(
+		t.Context(),
+		hash(l.secret),
+		runner.SessionOpen{Kind: runner.SessionKindProxy, Key: newKey(t), StepUser: nil},
+		now,
+	)
 	wantErr(t, "OpenSession of the launcher token as a proxy session", err, runner.ErrNotFound)
 
-	_, err = h.Sessions.OpenSession(t.Context(), hash(proxySecret), runner.SessionKindLauncher, newKey(t), now)
+	_, err = h.Sessions.OpenSession(
+		t.Context(),
+		hash(proxySecret),
+		runner.SessionOpen{Kind: runner.SessionKindLauncher, Key: newKey(t), StepUser: nil},
+		now,
+	)
 	wantErr(t, "OpenSession of the proxy token as a launcher session", err, runner.ErrNotFound)
 
-	p, err := h.Sessions.OpenSession(t.Context(), hash(proxySecret), runner.SessionKindProxy, newKey(t), now)
+	p, err := h.Sessions.OpenSession(
+		t.Context(),
+		hash(proxySecret),
+		runner.SessionOpen{Kind: runner.SessionKindProxy, Key: newKey(t), StepUser: nil},
+		now,
+	)
 	if err != nil || p.Kind != runner.SessionKindProxy || p.Operation != l.tok.Operation || p.Token != l.tok.Token {
 		t.Fatalf("OpenSession of the proxy token as a proxy session = %+v, %v", p, err)
 	}
 
-	s, err := h.Sessions.OpenSession(t.Context(), hash(l.secret), runner.SessionKindLauncher, newKey(t), now)
+	s, err := h.Sessions.OpenSession(
+		t.Context(),
+		hash(l.secret),
+		runner.SessionOpen{Kind: runner.SessionKindLauncher, Key: newKey(t), StepUser: nil},
+		now,
+	)
 	if err != nil || s.Kind != runner.SessionKindLauncher || s.Runner != l.r.ID {
 		t.Fatalf("OpenSession of the launcher token as a launcher session = %+v, %v", s, err)
 	}
 
-	_, err = h.Sessions.OpenSession(t.Context(), hash(l.secret), runner.SessionKindLauncher, newKey(t), now)
+	_, err = h.Sessions.OpenSession(
+		t.Context(),
+		hash(l.secret),
+		runner.SessionOpen{Kind: runner.SessionKindLauncher, Key: newKey(t), StepUser: nil},
+		now,
+	)
 	wantErr(t, "a second OpenSession with the launcher token", err, runner.ErrTokenUsed)
 }
 
@@ -805,7 +926,12 @@ func testSessionKindOnePerKind(t *testing.T, h Harness) {
 		ExpiresAt: time.Time{},
 	}
 
-	_, err := h.Sessions.OpenSession(t.Context(), hash(l.secret), runner.SessionKindLauncher, newKey(t), now)
+	_, err := h.Sessions.OpenSession(
+		t.Context(),
+		hash(l.secret),
+		runner.SessionOpen{Kind: runner.SessionKindLauncher, Key: newKey(t), StepUser: nil},
+		now,
+	)
 	if err != nil {
 		t.Fatalf("OpenSession of the launcher token: %v", err)
 	}
@@ -819,7 +945,12 @@ func testSessionKindOnePerKind(t *testing.T, h Harness) {
 		t.Fatalf("IssueHandoffToken of kind proxy for a claim with a launcher session: %v", err)
 	}
 
-	_, err = h.Sessions.OpenSession(t.Context(), hash(proxySecret), runner.SessionKindProxy, newKey(t), now)
+	_, err = h.Sessions.OpenSession(
+		t.Context(),
+		hash(proxySecret),
+		runner.SessionOpen{Kind: runner.SessionKindProxy, Key: newKey(t), StepUser: nil},
+		now,
+	)
 	if err != nil {
 		t.Fatalf("OpenSession of the proxy token: %v", err)
 	}
@@ -830,7 +961,12 @@ func testSessionKindOnePerKind(t *testing.T, h Harness) {
 	err = h.Sessions.IssueHandoffToken(t.Context(), again, c)
 	wantErr(t, "IssueHandoffToken of kind proxy for a claim with a proxy session", err, runner.ErrConflict)
 
-	_, err = h.Sessions.OpenSession(t.Context(), hash(proxySecret), runner.SessionKindProxy, newKey(t), now)
+	_, err = h.Sessions.OpenSession(
+		t.Context(),
+		hash(proxySecret),
+		runner.SessionOpen{Kind: runner.SessionKindProxy, Key: newKey(t), StepUser: nil},
+		now,
+	)
 	wantErr(t, "a second proxy OpenSession for the claim", err, runner.ErrTokenUsed)
 }
 
@@ -893,7 +1029,12 @@ func testRejoinKeepsSessions(t *testing.T, h Harness) {
 	l := handoffSetUp(t, h)
 	f, r := l.f, l.r
 
-	s, err := h.Sessions.OpenSession(t.Context(), hash(l.secret), runner.SessionKindLauncher, newKey(t), now)
+	s, err := h.Sessions.OpenSession(
+		t.Context(),
+		hash(l.secret),
+		runner.SessionOpen{Kind: runner.SessionKindLauncher, Key: newKey(t), StepUser: nil},
+		now,
+	)
 	if err != nil {
 		t.Fatalf("OpenSession: %v", err)
 	}
@@ -923,7 +1064,12 @@ func testRejoinKeepsSessions(t *testing.T, h Harness) {
 	_, err = h.Sessions.RunnerRenew(t.Context(), waiting, f.fence, runner.DefaultLease, offline)
 	wantErr(t, "RunnerRenew of a claim with no session after a join again", err, runner.ErrClaimLost)
 
-	_, err = h.Sessions.OpenSession(t.Context(), tok.SHA256, runner.SessionKindLauncher, newKey(t), offline)
+	_, err = h.Sessions.OpenSession(
+		t.Context(),
+		tok.SHA256,
+		runner.SessionOpen{Kind: runner.SessionKindLauncher, Key: newKey(t), StepUser: nil},
+		offline,
+	)
 	wantErr(t, "OpenSession for a claim with no session after a join again", err, runner.ErrClaimLost)
 }
 
@@ -971,7 +1117,12 @@ func testRunnerRenew(t *testing.T, h Harness) {
 		t.Fatalf("LookupClaim after the session wait limit = %+v, %v, want the live claim with no session", rec, err)
 	}
 
-	_, err = h.Sessions.OpenSession(t.Context(), late.SHA256, runner.SessionKindLauncher, newKey(t), after)
+	_, err = h.Sessions.OpenSession(
+		t.Context(),
+		late.SHA256,
+		runner.SessionOpen{Kind: runner.SessionKindLauncher, Key: newKey(t), StepUser: nil},
+		after,
+	)
 	wantErr(t, "OpenSession after the session wait limit", err, runner.ErrClaimLost)
 
 	_, err = h.Sessions.RunnerRenew(t.Context(), c, f.fence, runner.DefaultLease, after)
@@ -1004,7 +1155,12 @@ func testRunnerRenew(t *testing.T, h Harness) {
 
 	pastLimit := start.Add(runner.MaxSessionWait + time.Second)
 
-	_, err = h.Sessions.OpenSession(t.Context(), tok.SHA256, runner.SessionKindLauncher, newKey(t), pastLimit)
+	_, err = h.Sessions.OpenSession(
+		t.Context(),
+		tok.SHA256,
+		runner.SessionOpen{Kind: runner.SessionKindLauncher, Key: newKey(t), StepUser: nil},
+		pastLimit,
+	)
 	wantErr(t, "OpenSession after the session wait limit from the recorded claim time", err, runner.ErrClaimLost)
 }
 
@@ -1031,7 +1187,12 @@ func testRunnerRenewStaleFence(t *testing.T, h Harness) {
 func sessionOf(t *testing.T, h Harness, l *handoff) runner.Session {
 	t.Helper()
 
-	s, err := h.Sessions.OpenSession(t.Context(), hash(l.secret), runner.SessionKindLauncher, newKey(t), now)
+	s, err := h.Sessions.OpenSession(
+		t.Context(),
+		hash(l.secret),
+		runner.SessionOpen{Kind: runner.SessionKindLauncher, Key: newKey(t), StepUser: nil},
+		now,
+	)
 	if err != nil {
 		t.Fatalf("OpenSession: %v", err)
 	}
@@ -1313,7 +1474,12 @@ func testSessionNearWaitLimit(t *testing.T, h Harness) {
 		t.Fatalf("IssueHandoffToken: %v", err)
 	}
 
-	s, err := h.Sessions.OpenSession(t.Context(), tok.SHA256, runner.SessionKindLauncher, newKey(t), limit)
+	s, err := h.Sessions.OpenSession(
+		t.Context(),
+		tok.SHA256,
+		runner.SessionOpen{Kind: runner.SessionKindLauncher, Key: newKey(t), StepUser: nil},
+		limit,
+	)
 	if err != nil {
 		t.Fatalf("OpenSession at the session wait limit: %v", err)
 	}
@@ -1343,8 +1509,7 @@ func testSessionNearWaitLimit(t *testing.T, h Harness) {
 	_, err = h.Sessions.OpenSession(
 		t.Context(),
 		next.SHA256,
-		runner.SessionKindLauncher,
-		newKey(t),
+		runner.SessionOpen{Kind: runner.SessionKindLauncher, Key: newKey(t), StepUser: nil},
 		limit.Add(time.Second),
 	)
 	wantErr(t, "OpenSession after the session wait limit with a new token", err, runner.ErrClaimLost)
@@ -1429,7 +1594,12 @@ func recordClaimIsOnce(t *testing.T, h Harness, in recordedClaim) {
 		t.Fatalf("IssueHandoffToken: %v", err)
 	}
 
-	_, err := h.Sessions.OpenSession(t.Context(), hash(secret), runner.SessionKindLauncher, newKey(t), hi)
+	_, err := h.Sessions.OpenSession(
+		t.Context(),
+		hash(secret),
+		runner.SessionOpen{Kind: runner.SessionKindLauncher, Key: newKey(t), StepUser: nil},
+		hi,
+	)
 	if err != nil {
 		t.Fatalf("OpenSession: %v", err)
 	}
@@ -1525,7 +1695,12 @@ func testClaimLeasePasses(t *testing.T, h Harness) {
 		t.Fatalf("IssueHandoffToken: %v", err)
 	}
 
-	s, err := h.Sessions.OpenSession(t.Context(), hash(openSecret), runner.SessionKindLauncher, newKey(t), at)
+	s, err := h.Sessions.OpenSession(
+		t.Context(),
+		hash(openSecret),
+		runner.SessionOpen{Kind: runner.SessionKindLauncher, Key: newKey(t), StepUser: nil},
+		at,
+	)
 	if err != nil {
 		t.Fatalf("OpenSession: %v", err)
 	}
@@ -1542,7 +1717,12 @@ func testClaimLeasePasses(t *testing.T, h Harness) {
 	err = h.Sessions.IssueHandoffToken(t.Context(), late, waiting)
 	wantErr(t, "IssueHandoffToken after the lease passed", err, runner.ErrClaimLost)
 
-	_, err = h.Sessions.OpenSession(t.Context(), hash(secret), runner.SessionKindLauncher, newKey(t), time.Now())
+	_, err = h.Sessions.OpenSession(
+		t.Context(),
+		hash(secret),
+		runner.SessionOpen{Kind: runner.SessionKindLauncher, Key: newKey(t), StepUser: nil},
+		time.Now(),
+	)
 	wantErr(t, "OpenSession after the lease passed", err, runner.ErrClaimLost)
 
 	_, err = h.Sessions.RunnerRenew(t.Context(), withSession, f.fence, runner.DefaultLease, time.Now())
@@ -1791,7 +1971,12 @@ func testSessionOfDeletedRunner(t *testing.T, h Harness) {
 
 	l := handoffSetUp(t, h)
 
-	s, err := h.Sessions.OpenSession(t.Context(), hash(l.secret), runner.SessionKindLauncher, newKey(t), now)
+	s, err := h.Sessions.OpenSession(
+		t.Context(),
+		hash(l.secret),
+		runner.SessionOpen{Kind: runner.SessionKindLauncher, Key: newKey(t), StepUser: nil},
+		now,
+	)
 	if err != nil {
 		t.Fatalf("OpenSession: %v", err)
 	}

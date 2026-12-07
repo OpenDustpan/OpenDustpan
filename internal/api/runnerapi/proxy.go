@@ -48,10 +48,28 @@ func (h *Handler) openProxySession(w http.ResponseWriter, r *http.Request, c *ca
 		return
 	}
 
+	// A proxy runs no step, so it has no step user. The refusal has one fixed
+	// reason, and the token stays unused.
+	//
+	// Defense in depth: the store refuses a step user for a proxy session too;
+	// this check stays so that the refusal gets its audit entry and its reason.
+	if len(c.handoff.StepUser) != 0 {
+		err := h.refuseSession(r, string(runner.ReasonStepUserProxy),
+			fmt.Errorf("%w: a proxy session has no step user", runner.ErrInvalid))
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
 	now := h.now()
 	key := runner.Key{Public: c.handoff.PublicKey, CreatedAt: now}
 
-	sess, err := h.handoffs.OpenSession(ctx, sha256Hex(c.handoff.HandoffToken), runner.SessionKindProxy, key, now)
+	sess, err := h.handoffs.OpenSession(
+		ctx,
+		sha256Hex(c.handoff.HandoffToken),
+		runner.SessionOpen{Kind: runner.SessionKindProxy, Key: key, StepUser: nil},
+		now,
+	)
 	if err != nil {
 		h.recordUnverifiedHandoffRefusal(ctx, r, err)
 

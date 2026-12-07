@@ -265,7 +265,13 @@ func guardRun(t *testing.T, tr *guardTransport, a protocol.Assignment) *phaseRun
 
 	tr.assignment = a
 
-	client := &session.Client{Server: "https://dustpan.example.com", Transport: tr, Release: "0.0.1", Now: nil}
+	client := &session.Client{
+		Server:    "https://dustpan.example.com",
+		Transport: tr,
+		Release:   "0.0.1",
+		Now:       nil,
+		StepUser:  nil,
+	}
 
 	sess, err := session.Open(t.Context(), client, "dph_0123456789abcdefSECRET")
 	if err != nil {
@@ -300,8 +306,20 @@ func guardRun(t *testing.T, tr *guardTransport, a protocol.Assignment) *phaseRun
 		t.Fatalf("defaultSweepSys: %v", err)
 	}
 
+	stepRoot, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatalf("open the step root: %v", err)
+	}
+
+	t.Cleanup(func() { closeRoot(stepRoot) })
+
 	return &phaseRun{
 		cfg:             cfg,
+		identity:        stepIdentity{user: nil, self: testOwner(t), exe: childExe},
+		stepRoot:        "",
+		stepRootDir:     stepRoot,
+		procFS:          os.DirFS("/proc"),
+		sandboxErr:      nil,
 		sys:             sys,
 		sweep:           processGroupSweeperValue(),
 		sweepInitErr:    nil,

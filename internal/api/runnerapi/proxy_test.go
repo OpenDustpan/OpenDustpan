@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"encoding/json"
 	"net/http"
 	"path/filepath"
 	"slices"
@@ -201,10 +202,9 @@ func (p *proxyEnv) proxyExchange(x exchange) (int, []byte) {
 	p.t.Helper()
 
 	req := protocol.SessionRequest{
-		HandoffToken: x.token, PublicKey: x.pub, Release: x.release,
+		HandoffToken: x.token, PublicKey: x.pub, Release: x.release, StepUser: x.stepUser,
 		Proof: ed25519.Sign(x.priv,
 			runner.SessionChallenge(serverURL, x.token, runner.Key{Public: x.pub, CreatedAt: time.Time{}})),
-		StepUser: nil,
 	}
 	raw := encodeBody(p.t, req)
 
@@ -668,5 +668,35 @@ func TestProxyPathsLauncherRoutesRefuseAProxySession(t *testing.T) {
 
 	if refused == 0 {
 		t.Error("audit entries of the refused session kind = 0, want one for each refusal")
+	}
+}
+
+// TestProxySessionRefusesAStepUser proves that a proxy exchange with a stepUser
+// gives 400 with the code invalid, no session, and one runner.session.refused
+// entry with the reason step-user-proxy. A proxy runs no step.
+//
+// Removal test: remove the check, and the row gives a session.
+func TestProxySessionRefusesAStepUser(t *testing.T) {
+	t.Parallel()
+
+	p := newProxyEnv(t)
+	x := p.newExchange(p.proxyHandoff())
+	x.stepUser = json.RawMessage(`{"uid": 3000, "gid": 3000}`)
+
+	status, body := p.proxyExchange(x)
+	if status != http.StatusBadRequest || errorCode(t, body) != protocol.ErrorInvalid {
+		t.Fatalf("proxy exchange = %d %s, want 400 %s", status, body, protocol.ErrorInvalid)
+	}
+
+	entries := p.audit.entriesOf("runner.session.refused")
+	if len(entries) != 1 || !strings.Contains(entries[0].Reason, "reason step-user-proxy") ||
+		entries[0].Outcome != audit.OutcomeDenied {
+		t.Fatalf("entries = %+v, want one denial with the reason step-user-proxy", entries)
+	}
+
+	// The token stays unused: the same token opens a session without a stepUser.
+	plain := p.newExchange(x.token)
+	if status, body = p.proxyExchange(plain); status != http.StatusOK {
+		t.Fatalf("proxy exchange after the refusal = %d %s, want 200: the token is unused", status, body)
 	}
 }
