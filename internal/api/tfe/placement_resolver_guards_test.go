@@ -107,6 +107,9 @@ func TestPlacementResolverStoreErrorRefuses(t *testing.T) {
 	rules := newFakeRules()
 	cols := newFakeCollections("", false, errResolverStoreDown)
 	resolver := tfe.NewPlacementResolver(rules, cols)
+	if resolver == nil {
+		t.Fatal("NewPlacementResolver = nil, want a resolver")
+	}
 
 	_, err := resolver.Place(t.Context(), "acme", collection.ToolOpenTofu, "payments", "ws1")
 	if !errors.Is(err, errResolverStoreDown) {
@@ -150,6 +153,9 @@ func TestPlacementResolverProjectGuards(t *testing.T) {
 			rules := newFakeRules()
 			cols := newFakeCollections(tc.id, tc.found, nil)
 			resolver := tfe.NewPlacementResolver(rules, cols)
+			if resolver == nil {
+				t.Fatal("NewPlacementResolver = nil, want a resolver")
+			}
 
 			got, err := resolver.Place(t.Context(), "acme", collection.ToolOpenTofu, tc.project, "ws1")
 			if err != nil {
