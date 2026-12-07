@@ -1,6 +1,7 @@
 package storetest
 
 import (
+	"context"
 	"crypto/sha256"
 	"errors"
 	"testing"
@@ -1223,7 +1224,8 @@ func createLiveOnlyPrincipal(t *testing.T, ports keepAccessPorts) {
 
 	memberEntry := ServerChange(at, "group:grp-ops#member:prn-live-only")
 
-	if err := ports.principals.AddMember(ctx, member, memberEntry, nil); err != nil {
+	allowCheck := principal.MemberCheck(func(_ context.Context, _ principal.GroupReads) error { return nil })
+	if err := ports.principals.AddMember(ctx, member, memberEntry, allowCheck, nil); err != nil {
 		t.Fatalf("add live-only member: %v", err)
 	}
 }

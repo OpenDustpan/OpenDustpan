@@ -1,6 +1,7 @@
 package dustpan
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -84,8 +85,8 @@ func newGroupsGuard(t *testing.T, limit gate.AccessLimit) groupsGuard {
 	for i := range members {
 		m := &members[i]
 		entry := storetest.ServerChange(time.Unix(0, 0), "principal:"+m.PrincipalID)
-
-		err = st.AddMember(t.Context(), *m, entry, nil)
+		allowCheck := principal.MemberCheck(func(_ context.Context, _ principal.GroupReads) error { return nil })
+		err = st.AddMember(t.Context(), *m, entry, allowCheck, nil)
 		if err != nil {
 			t.Fatalf("add %q to %q: %v", m.PrincipalID, m.GroupID, err)
 		}

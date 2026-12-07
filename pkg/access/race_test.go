@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
@@ -48,9 +49,17 @@ func (r *racingStore) RevokeGrant(
 	return r.Store.RevokeGrant(ctx, id, fence, e, check)
 }
 
-// racingService returns a Service and an Authorizer over the store of f,
+func (r *racingStore) AddMember(
+	ctx context.Context, m principal.Membership, e audit.Entry, check principal.MemberCheck, more principal.MemberAudit,
+) error {
+	r.race()
+
+	return r.Store.AddMember(ctx, m, e, check, more)
+}
+
+// racingService returns a Service, an Authorizer, and the racingStore over the store of f,
 // with race committed before each grant write and role write.
-func racingService(t *testing.T, f *fixture, race func()) (*access.Service, *access.Authorizer) {
+func racingService(t *testing.T, f *fixture, race func()) (*access.Service, *access.Authorizer, *racingStore) {
 	t.Helper()
 
 	return racingServiceWith(t, f, f.units, race)
@@ -59,7 +68,7 @@ func racingService(t *testing.T, f *fixture, race func()) (*access.Service, *acc
 // racingServiceWith is racingService with the collection port.
 func racingServiceWith(
 	t *testing.T, f *fixture, port access.UnitCollections, race func(),
-) (*access.Service, *access.Authorizer) {
+) (*access.Service, *access.Authorizer, *racingStore) {
 	t.Helper()
 
 	st := &racingStore{Store: f.store, race: race}
@@ -84,7 +93,7 @@ func racingServiceWith(
 		t.Fatalf("new service: %v", err)
 	}
 
-	return svc, authz
+	return svc, authz, st
 }
 
 // once returns a race that runs change on its first call only.
@@ -153,7 +162,7 @@ func TestGrantRefusedAfterARacingRevoke(t *testing.T) {
 	f.person(t, "carol")
 	f.grant(t, prn("bob"), access.RoleAdmin, acme)
 
-	svc, _ := racingService(t, f, revokeRace(t, f, prn("bob"), access.RoleAdmin, acme))
+	svc, _, _ := racingService(t, f, revokeRace(t, f, prn("bob"), access.RoleAdmin, acme))
 
 	_, err := svc.Grant(t.Context(), testEntry(), bob, access.GrantInput{
 		Object: acme, Role: access.RoleViewer, Subject: prn("carol"),
@@ -178,7 +187,7 @@ func TestGrantRefusedAfterARacingMembershipRemoval(t *testing.T) {
 	ops := f.group(t, "ops", "bob")
 	f.grant(t, ops, access.RoleAdmin, acme)
 
-	svc, authz := racingService(t, f, once(func() {
+	svc, authz, _ := racingService(t, f, once(func() {
 		e := storetest.ServerChange(time.Unix(1, 0), "group:"+ops.ID)
 		if err := f.store.RemoveMember(t.Context(), ops.ID, "prn-bob", e); err != nil {
 			t.Errorf("racing membership removal: %v", err)
@@ -218,7 +227,7 @@ func TestGrantRefusedAfterARacingRoleUpdate(t *testing.T) {
 		t.Fatalf("create role: %v", err)
 	}
 
-	svc, _ := racingService(t, f, once(func() {
+	svc, _, _ := racingService(t, f, once(func() {
 		updated := role
 		updated.Actions = []identity.Action{identity.ActionServerBackup, identity.ActionUnitRead}
 
@@ -256,7 +265,7 @@ func TestRoleUpdateRefusedAfterARacingGrant(t *testing.T) {
 		t.Fatalf("create role: %v", err)
 	}
 
-	svc, _ := racingService(t, f, once(func() {
+	svc, _, _ := racingService(t, f, once(func() {
 		f.grant(t, prn("carol"), role.ID, acme)
 	}))
 
@@ -297,7 +306,7 @@ func TestRoleUpdateRefusedAfterARacingRevoke(t *testing.T) {
 		t.Fatalf("create role: %v", err)
 	}
 
-	svc, _ := racingService(t, f, revokeRace(t, f, prn("bob"), access.RoleAccountAdministrator, server))
+	svc, _, _ := racingService(t, f, revokeRace(t, f, prn("bob"), access.RoleAccountAdministrator, server))
 
 	_, err = svc.UpdateRole(t.Context(), testEntry(), bob, role.ID, access.RoleInput{
 		Name: "reader", Description: "",
@@ -323,7 +332,7 @@ func TestGrantRefusedAfterARacingRevokeOfManageAccess(t *testing.T) {
 	f.grant(t, prn("bob"), access.RoleAdmin, acme)
 	f.grant(t, prn("bob"), access.RoleViewer, acme)
 
-	svc, authz := racingService(t, f, revokeRace(t, f, prn("bob"), access.RoleAdmin, acme))
+	svc, authz, _ := racingService(t, f, revokeRace(t, f, prn("bob"), access.RoleAdmin, acme))
 
 	ctx := access.WithRequestCache(t.Context())
 	if err := authz.Authorize(ctx, bob, identity.ActionNamespaceManageAccess, acme); err != nil {
@@ -367,7 +376,7 @@ func TestRoleUpdateRefusedAfterARacingRevokeOfManageRoles(t *testing.T) {
 		t.Fatalf("create role: %v", err)
 	}
 
-	svc, _ := racingService(t, f, revokeRace(t, f, prn("bob"), access.RoleAccountAdministrator, server))
+	svc, _, _ := racingService(t, f, revokeRace(t, f, prn("bob"), access.RoleAccountAdministrator, server))
 
 	_, err = svc.UpdateRole(t.Context(), testEntry(), bob, role.ID, access.RoleInput{
 		Name: "reader", Description: "updated", Actions: []identity.Action{identity.ActionServerReadPrincipals},
@@ -389,7 +398,7 @@ func TestGrantRefusedAfterARacingDisable(t *testing.T) {
 	bob := f.person(t, "bob")
 	f.grant(t, prn("bob"), access.RoleAdmin, acme)
 
-	svc, _ := racingService(t, f, once(func() {
+	svc, _, _ := racingService(t, f, once(func() {
 		sw := accesstoken.Sweep{Inactivity: time.Millisecond, Tokens: false, Accounts: true}
 		res, err := f.store.SweepInactive(t.Context(), sw, storetest.ServerChange)
 		if err != nil || len(res.Principals) == 0 {
@@ -423,7 +432,7 @@ func TestRevokeRefusedAfterARacingRevoke(t *testing.T) {
 	f.grant(t, prn("bob"), access.RoleAdmin, acme)
 	f.grant(t, prn("carol"), access.RoleViewer, acme)
 
-	svc, _ := racingService(t, f, revokeRace(t, f, prn("bob"), access.RoleAdmin, acme))
+	svc, _, _ := racingService(t, f, revokeRace(t, f, prn("bob"), access.RoleAdmin, acme))
 
 	target := grantID(prn("carol"), access.RoleViewer, acme)
 	if _, err := svc.RevokeByID(t.Context(), testEntry(), bob, target); !errors.Is(err, access.ErrEscalation) {
@@ -457,7 +466,7 @@ func TestRevokeRefusedAfterARacingRoleUpdate(t *testing.T) {
 
 	f.grant(t, prn("carol"), role.ID, acme)
 
-	svc, _ := racingService(t, f, once(func() {
+	svc, _, _ := racingService(t, f, once(func() {
 		updated := role
 		updated.Actions = []identity.Action{identity.ActionUnitRead, identity.ActionUnitWrite}
 
@@ -493,7 +502,7 @@ func TestRevokeRefusedAfterARacingRevokeOfManageAccess(t *testing.T) {
 	f.grant(t, prn("bob"), access.RoleViewer, acme)
 	f.grant(t, prn("carol"), access.RoleViewer, acme)
 
-	svc, _ := racingService(t, f, revokeRace(t, f, prn("bob"), access.RoleAdmin, acme))
+	svc, _, _ := racingService(t, f, revokeRace(t, f, prn("bob"), access.RoleAdmin, acme))
 
 	target := grantID(prn("carol"), access.RoleViewer, acme)
 	if _, err := svc.RevokeByID(t.Context(), testEntry(), bob, target); !errors.Is(err, identity.ErrDenied) {
@@ -585,7 +594,7 @@ func TestGrantRefusedAfterARacingMove(t *testing.T) {
 	unit := webInCollection(t, f)
 	grantOnBlue(t, f, prn("bob"), access.RoleAdmin)
 
-	svc, _ := racingServiceWith(t, f, collectionPort(t, f), once(func() { moveWeb(t, f, "blue", "green", "col-2") }))
+	svc, _, _ := racingServiceWith(t, f, collectionPort(t, f), once(func() { moveWeb(t, f, "blue", "green", "col-2") }))
 
 	_, err := svc.Grant(t.Context(), testEntry(), bob, access.GrantInput{
 		Object: unit, Role: access.RoleViewer, Subject: prn("carol"),
@@ -609,7 +618,7 @@ func TestRevokeRefusedAfterARacingMove(t *testing.T) {
 	grantOnBlue(t, f, prn("bob"), access.RoleAdmin)
 	f.grant(t, prn("carol"), access.RoleViewer, unit)
 
-	svc, _ := racingServiceWith(t, f, collectionPort(t, f), once(func() { moveWeb(t, f, "blue", "green", "col-2") }))
+	svc, _, _ := racingServiceWith(t, f, collectionPort(t, f), once(func() { moveWeb(t, f, "blue", "green", "col-2") }))
 
 	target := grantID(prn("carol"), access.RoleViewer, unit)
 	if _, err := svc.RevokeByID(t.Context(), testEntry(), bob, target); !errors.Is(err, access.ErrUnitMoved) {

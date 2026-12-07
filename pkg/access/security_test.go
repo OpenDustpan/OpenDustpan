@@ -22,18 +22,22 @@ import (
 func (f *fixture) principals(tb testing.TB) *principal.Service {
 	tb.Helper()
 
-	return f.principalsWith(tb, f.svc)
+	return f.principalsWith(tb, f.svc, nil)
 }
 
 // principalsWith returns a principal service over the fixture store whose
-// Guard, GroupReach and Tokens are svc.
-func (f *fixture) principalsWith(tb testing.TB, svc *access.Service) *principal.Service {
+// Guard, GroupReach and Tokens are svc. If store is nil, it uses f.store.
+func (f *fixture) principalsWith(tb testing.TB, svc *access.Service, store principal.Store) *principal.Service {
 	tb.Helper()
+
+	if store == nil {
+		store = f.store
+	}
 
 	p, err := principal.NewService(
 		principal.Config{
 			TempAdmins: nil,
-			Store:      f.store,
+			Store:      store,
 			Guard:      svc,
 			GroupReach: svc,
 			Namespaces: nil,

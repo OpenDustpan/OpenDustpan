@@ -1,6 +1,7 @@
 package accesstest
 
 import (
+	"context"
 	"slices"
 	"testing"
 	"time"
@@ -52,7 +53,8 @@ func testSuspendedMembershipGivesNoRights(t *testing.T, s access.Store) {
 		Source: principal.MembershipSourceSCIM, SourceID: "scim-token-1",
 		State: principal.MembershipStateSuspended, Pinned: false,
 	}
-	if err := ps.AddMember(ctx, suspended, entry(), nil); err != nil {
+	allowCheck := principal.MemberCheck(func(_ context.Context, _ principal.GroupReads) error { return nil })
+	if err := ps.AddMember(ctx, suspended, entry(), allowCheck, nil); err != nil {
 		t.Fatalf("add suspended member: %v", err)
 	}
 
@@ -61,7 +63,7 @@ func testSuspendedMembershipGivesNoRights(t *testing.T, s access.Store) {
 		Source: principal.MembershipSourceLocal, SourceID: "", State: principal.MembershipStateActive,
 		Pinned: false,
 	}
-	if err := ps.AddMember(ctx, active, entry(), nil); err != nil {
+	if err := ps.AddMember(ctx, active, entry(), allowCheck, nil); err != nil {
 		t.Fatalf("add active member: %v", err)
 	}
 
@@ -115,7 +117,8 @@ func testReviewHistoryHidesSuspendedMember(t *testing.T, s access.Store) {
 		Source: principal.MembershipSourceSCIM, SourceID: "scim-token-1",
 		State: principal.MembershipStateSuspended, Pinned: false,
 	}
-	if err := ps.AddMember(ctx, suspended, entry(), nil); err != nil {
+	allowCheck := principal.MemberCheck(func(_ context.Context, _ principal.GroupReads) error { return nil })
+	if err := ps.AddMember(ctx, suspended, entry(), allowCheck, nil); err != nil {
 		t.Fatalf("add suspended member: %v", err)
 	}
 
@@ -124,7 +127,7 @@ func testReviewHistoryHidesSuspendedMember(t *testing.T, s access.Store) {
 		Source: principal.MembershipSourceLocal, SourceID: "", State: principal.MembershipStateActive,
 		Pinned: false,
 	}
-	if err := ps.AddMember(ctx, active, entry(), nil); err != nil {
+	if err := ps.AddMember(ctx, active, entry(), allowCheck, nil); err != nil {
 		t.Fatalf("add active member: %v", err)
 	}
 
