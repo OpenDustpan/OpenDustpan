@@ -76,6 +76,9 @@ func (r *placementResolver) Place(
 func (r *placementResolver) projectCollection(
 	ctx context.Context, ns namespace.Name, project string,
 ) (string, bool, error) {
+	// Defense in depth: collection.ParseName below refuses both values too.
+	// This early return stays so that a change of the name rules cannot send
+	// an empty project or the any-project pattern to the store read.
 	if project == "" || project == ruleAnyProject {
 		return "", false, nil
 	}

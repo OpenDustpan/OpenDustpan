@@ -283,6 +283,16 @@ func placementRulesMoveAndDelete(ctx context.Context, t *testing.T, env *e2e.Env
 		t.Fatalf("after the delete the list is %+v, want the rule %s at place 1", rules, wide)
 	}
 
+	// The last rule names the collection payments. A delete of that collection
+	// is refused until the rule is gone, and the rule stays.
+	placementCall(ctx, t, env, principalStep{
+		http.MethodDelete, placementBase + "/collections/payments", "", http.StatusConflict,
+	}, "collection.rule-named")
+
+	if rules = placementList(ctx, t, env); len(rules) != 1 || rules[0].ID != wide {
+		t.Fatalf("after the refused delete the list is %+v, want the rule %s", rules, wide)
+	}
+
 	placementCall(ctx, t, env, principalStep{
 		http.MethodDelete, placementRules + "/" + wide, "", http.StatusNoContent,
 	})
