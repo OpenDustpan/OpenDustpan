@@ -134,8 +134,9 @@ func lockSignIn(t *testing.T, f *totpFixture, at time.Time) string {
 	t.Helper()
 	results := f.failN(stepup.TOTPSignInMaxFailures, at)
 	for _, r := range results[:len(results)-1] {
-		wantNoEntries(t, f.s, r.refusal, r.lockout)
+		wantCountedFailEntries(t, f.s, r)
 	}
+	countAbout(t, f.s, results[len(results)-1].refusal, 1)
 	return results[len(results)-1].lockout
 }
 
@@ -193,7 +194,7 @@ func testSignInSuccessResets(t *testing.T, s TOTPStore) {
 	at := totpAt(startSecond)
 	for round := range int64(fewAttempts) {
 		for _, r := range f.failN(stepup.TOTPSignInMaxFailures-1, at) {
-			wantNoEntries(t, s, r.refusal, r.lockout)
+			wantCountedFailEntries(t, s, r)
 		}
 		f.mustSignIn(firstStep+round, at)
 	}
@@ -273,4 +274,28 @@ func testAcceptStepUsed(t *testing.T, s TOTPStore) {
 	f.refuseAccept(a, firstStep+1, at, stepup.ErrUsed)
 	f.refuseAccept(f.mustBegin(at), firstStep, at, stepup.ErrUsed)
 	f.wantState(1, firstStep, stateActive)
+}
+
+// wantCountedFailEntries expects that a failed check that counted and did
+// not lock stored its refusal entry, because a wrong code is a denial, and
+// no lockout entry.
+func wantCountedFailEntries(t *testing.T, s audit.Store, r failed) {
+	t.Helper()
+	countAbout(t, s, r.refusal, 1)
+	countAbout(t, s, r.lockout, 0)
+}
+
+func testSignInWrongCodeEntry(t *testing.T, s TOTPStore) {
+	t.Helper()
+	f := newFixture(t, s, personOne, factorOne)
+	at := totpAt(startSecond)
+	for _, r := range f.failN(stepup.TOTPSignInMaxFailures-1, at) {
+		wantCountedFailEntries(t, s, r)
+	}
+	last := f.fail(at)
+	if last.err != nil {
+		t.Fatalf("failed check that locks: %v", last.err)
+	}
+	countAbout(t, s, last.refusal, 1)
+	countAbout(t, s, last.lockout, 1)
 }

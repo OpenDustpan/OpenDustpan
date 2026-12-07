@@ -587,13 +587,9 @@ func (s *Store) FailSignInStep(
 			return refusal{stepup.ErrLocked}
 		}
 
-		count, err := q.FailTOTPSignIn(ctx, db.FailTOTPSignInParams{ID: f.ID, AtMs: codec.Millis(at)})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return refusal{stepup.ErrLocked}
-		}
-
+		count, err := countSignInFailure(ctx, tx, f.ID, at, e)
 		if err != nil {
-			return fmt.Errorf("count TOTP sign-in failure: %w", err)
+			return err
 		}
 
 		if count < stepup.TOTPSignInMaxFailures {
@@ -608,6 +604,29 @@ func (s *Store) FailSignInStep(
 
 		return appendEntryIn(ctx, tx, lockout)
 	})
+}
+
+// countSignInFailure counts one wrong sign-in code on the factor id and
+// stores the refusal entry e in the same transaction, because a wrong code is
+// a denial. It returns a refusal of ErrLocked when the SQL lock condition
+// holds.
+func countSignInFailure(
+	ctx context.Context, tx serverAuditTx, id string, at time.Time, e audit.Entry,
+) (int64, error) {
+	count, err := tx.q.FailTOTPSignIn(ctx, db.FailTOTPSignInParams{ID: id, AtMs: codec.Millis(at)})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, refusal{stepup.ErrLocked}
+	}
+
+	if err != nil {
+		return 0, fmt.Errorf("count TOTP sign-in failure: %w", err)
+	}
+
+	if err := appendEntryIn(ctx, tx, e); err != nil {
+		return 0, err
+	}
+
+	return count, nil
 }
 
 // ResetTOTP implements stepup.TOTPStore.

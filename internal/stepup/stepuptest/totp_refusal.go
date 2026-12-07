@@ -224,8 +224,8 @@ func testFailAppendFails(t *testing.T, s TOTPStore) {
 	if err := s.FailSignInStep(t.Context(), stepup.TOTPRef{PersonID: f.person, ID: f.factor}, at, r, l); err == nil {
 		t.Fatal("failed check with a failed lockout append passed, want an error")
 	}
-	wantNoEntries(t, s, l.Object)
-	// The count and the lock rolled back: this step passes, and one more
+	wantNoEntries(t, s, l.Object, r.Object)
+	// The count, the lock and the refusal entry rolled back: this step passes, and one more
 	// failed check does not lock.
 	f.mustSignIn(firstStep, at)
 }

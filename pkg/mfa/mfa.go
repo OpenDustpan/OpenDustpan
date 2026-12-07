@@ -343,8 +343,9 @@ type PendingStore interface {
 	// The add that reaches PendingMaxFailures makes it void. Of calls at
 	// the same time, no more than PendingMaxFailures pass. It returns
 	// ErrNotFound and ErrVoid as PendingByDigest does, and counts nothing
-	// then. Each of these two refusals stores the denial entry in the same
-	// transaction, and a counted failure stores none. It returns
+	// then. A wrong factor is a denial: each call stores the denial entry in
+	// the same transaction, for a counted failure and for each of these two
+	// refusals, and never more than one. It returns
 	// audit.ErrInvalidEntry for a denial entry that fails its check, before
 	// any write.
 	FailPending(ctx context.Context, d Digest, at time.Time, denial audit.Entry) (int, error)

@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"opendustpan.org/opendustpan/internal/pgtest"
 	"opendustpan.org/opendustpan/internal/stepup"
 	"opendustpan.org/opendustpan/internal/store/codec"
@@ -385,5 +387,43 @@ func TestCheckRecoveryDigestsRefusesARepeatedDigest(t *testing.T) {
 
 	if err := checkRecoveryDigests(ds); !errors.Is(err, mfa.ErrInvalid) {
 		t.Fatalf("repeated digests: err = %v, want ErrInvalid", err)
+	}
+}
+
+// TestFailTOTPSignInCountsNothingInALock checks the SQL lock condition
+// directly, without the Go guard of FailSignInStep: the query counts no
+// failure on a factor that the sign-in lock holds.
+func TestFailTOTPSignInCountsNothingInALock(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	at := mfaGuardAt()
+	s := openMFAGuardStore(t)
+	person := mfaGuardPerson(t, s)
+
+	mfaGuardFactor(t, s, person, 0)
+
+	execErr := s.ExecForTest(
+		ctx,
+		`UPDATE mfa_totp_factors SET sign_in_locked_until_ms = $1 WHERE id = $2`,
+		codec.Millis(at.Add(time.Minute)),
+		"tot-guard",
+	)
+	if execErr != nil {
+		t.Fatalf("lock the sign-in: %v", execErr)
+	}
+
+	_, err := s.queries.FailTOTPSignIn(ctx, db.FailTOTPSignInParams{ID: "tot-guard", AtMs: codec.Millis(at)})
+	if !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("count on a locked factor: err = %v, want no rows", err)
+	}
+
+	f, err := s.queries.GetActiveTOTPFactor(ctx, person)
+	if err != nil {
+		t.Fatalf("read the factor: %v", err)
+	}
+
+	if f.SignInFailures != 0 {
+		t.Fatalf("sign-in failures after a count in a lock = %d, want 0", f.SignInFailures)
 	}
 }

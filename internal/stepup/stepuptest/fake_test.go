@@ -289,7 +289,13 @@ func (s *fakeTOTPStore) FailSignInStep(
 		}
 		return s.refuse(refusal, stepup.ErrLocked)
 	}
-	return s.countFail(f, at, lockout)
+	if err := s.countFail(f, at, lockout); err != nil {
+		return err
+	}
+	if !s.is("fail-no-count-entry") {
+		s.appendEntry(refusal)
+	}
+	return nil
 }
 
 func (s *fakeTOTPStore) ResetTOTP(

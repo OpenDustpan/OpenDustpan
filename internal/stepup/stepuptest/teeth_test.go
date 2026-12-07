@@ -230,6 +230,7 @@ func teethRows() []teethRow {
 			mutation: "fail-entry-late",
 			find:     "FailSignInStep: a refusal or a lockout entry of another scope",
 		},
+		{name: "fail-no-count-entry", mutation: "fail-no-count-entry", find: "a wrong code appends one refusal entry"},
 		{name: "fail-no-rollback", mutation: "fail-no-rollback", find: "a lockout entry whose append fails"},
 	}
 }

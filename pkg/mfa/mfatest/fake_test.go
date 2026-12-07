@@ -403,6 +403,10 @@ func (s *fakeStore) FailPending(_ context.Context, d mfa.Digest, now time.Time, 
 
 	s.pending[d] = p
 
+	if s.knob != "no-denial" {
+		s.appendEntry(denial)
+	}
+
 	return p.Failures, nil
 }
 
@@ -840,7 +844,7 @@ func teeth() []struct{ knob, name string } {
 		{"pending-truncate", "the store keeps the digest of a code and a pending secret, never the secret"},
 		{
 			"no-denial",
-			"a fail of a pending sign-in that is gone or void appends one denial entry and a counted fail none",
+			"a fail of a pending sign-in appends one denial entry, counted or refused",
 		},
 		{"no-denial", "a replace with a count other than RecoveryCodeCount fails with ErrInvalid"},
 		{"no-denial", "a code works once and the count of codes left goes down"},

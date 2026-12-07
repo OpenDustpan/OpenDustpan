@@ -239,6 +239,10 @@ func totpRefusalCases() []totpCase {
 			test: testFailAppendFails,
 		},
 		{
+			name: "FailSignInStep: a wrong code appends one refusal entry, and the failure that locks appends the lockout entry too",
+			test: testSignInWrongCodeEntry,
+		},
+		{
 			name: "EnrollTOTP: a principal that is not a person or does not exist fails with ErrInvalid, stores nothing and appends one denial entry",
 			test: testEnrollNotPerson,
 		},

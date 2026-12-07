@@ -49,7 +49,7 @@ func pendingCases() []pendingCase {
 		{name: "each failure counts and the failure at the limit makes it void", test: testPendingFailures},
 		{name: "a pending sign-in that is void fails with ErrVoid and counts nothing", test: testPendingVoid},
 		{
-			name: "a fail of a pending sign-in that is gone or void appends one denial entry and a counted fail none",
+			name: "a fail of a pending sign-in appends one denial entry, counted or refused",
 			test: testPendingFailDenial,
 		},
 		{name: "concurrent failures never pass PendingMaxFailures", test: testPendingConcurrentFailures},
@@ -746,15 +746,13 @@ func testPendingFailDenial(t *testing.T, s Store) {
 
 	d := mustCreatePending(t, s, 1, personID(t, s))
 
-	// A counted failure is no refusal: no entry.
+	// A counted failure is a wrong factor: one denied entry.
 	_, err := s.FailPending(t.Context(), d, at(1), denialEntry("pending:fail-counted", at(1)))
 	if err != nil {
 		t.Fatalf("counted fail: %v", err)
 	}
 
-	if got := entries(t, s, "pending:fail-counted"); len(got) != 0 {
-		t.Fatalf("entries after a counted fail = %+v, want none", got)
-	}
+	wantOneDenial(t, s, "pending:fail-counted")
 
 	// A pending sign-in that is not there: one denied entry.
 	_, err = s.FailPending(t.Context(), pendingDigest(99), at(1), denialEntry("pending:fail-gone", at(1)))
@@ -766,7 +764,7 @@ func testPendingFailDenial(t *testing.T, s Store) {
 
 	// A void pending sign-in: one denied entry, and no new count.
 	for range mfa.PendingMaxFailures - 1 {
-		if _, err = s.FailPending(t.Context(), d, at(1), denialEntry("pending:fail-counted", at(1))); err != nil {
+		if _, err = s.FailPending(t.Context(), d, at(1), denialEntry("pending:fail-more", at(1))); err != nil {
 			t.Fatalf("fail: %v", err)
 		}
 	}

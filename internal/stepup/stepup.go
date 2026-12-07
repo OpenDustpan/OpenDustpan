@@ -811,12 +811,12 @@ type TOTPStore interface {
 	//
 	// ErrNotFound and ErrLocked append one refusal entry in the same
 	// transaction as the refusal and change nothing else. Otherwise the
-	// sign-in count is one higher. At TOTPSignInMaxFailures the sign-in
-	// lock is set until TOTPLockDuration after at and lockout is appended:
-	// the new count, the lock and the lockout entry commit in one
-	// transaction, so a failed append rolls back the count and the lock and
-	// returns the error, and the sign-in is refused. A wrong sign-in code
-	// gets its entry from the calling service, not from the store. The
+	// sign-in count is one higher, and the call appends the refusal entry
+	// too, because a wrong code is a denial. At TOTPSignInMaxFailures the
+	// sign-in lock is set until TOTPLockDuration after at and lockout is
+	// appended: the new count, the refusal entry, the lock and the lockout
+	// entry commit in one transaction, so a failed append rolls back all of
+	// them and returns the error, and the sign-in is refused. The
 	// sign-in count stays at or above TOTPSignInMaxFailures after the lock
 	// ends, so the next wrong code locks again at once.
 	FailSignInStep(ctx context.Context, r TOTPRef, at time.Time, refusal, lockout audit.Entry) error

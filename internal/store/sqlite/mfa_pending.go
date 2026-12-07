@@ -113,7 +113,7 @@ func (s *Store) FailPending(ctx context.Context, d mfa.Digest, at time.Time, den
 
 	count := 0
 
-	err := s.inEntriesTx(ctx, nil, denial, func(q *db.Queries) error {
+	err := s.inEntriesTx(ctx, &denial, denial, func(q *db.Queries) error {
 		if _, err := livePending(ctx, q, d, at); err != nil {
 			return pendingRefusal(err)
 		}
