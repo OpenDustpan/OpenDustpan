@@ -1,5 +1,5 @@
 ---
-version: 7
+version: 8
 ---
 
 Issue: #3257.
@@ -16,6 +16,10 @@ The path after this change:
 2. For a step, the person signs in again (`/api/server/sign-in/{provider}?fresh=1` for SSO, the same sign-in for a local person). That sign-in issues a new access cookie with a new `freshAt`.
 3. Each later request that the stored session authenticates reads the cookie. A missing, expired, forged or unbound cookie gives no fresh fact, never an error for the request.
 4. Errors: none new. A request with no fact gets the refusals that exist today.
+
+Depends on:
+
+- `session-key-ring`
 
 ## Evidence
 
