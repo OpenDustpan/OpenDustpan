@@ -281,6 +281,7 @@ func storeWorkingBreakGlass(t *testing.T, svc breakGlassService, id string) {
 	}
 
 	grant := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: at, Condition: nil, Object: identity.ServerObject(), ID: "grt-" + id,
 		Role: access.RoleSiteAdministrator, CreatedBy: "test",
 		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: id},
@@ -396,6 +397,7 @@ func storeNamespaceWorkingBreakGlass(t *testing.T, svc breakGlassService, name n
 	}
 
 	grant := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: at, Condition: nil, Object: identity.NamespaceObject(name), ID: "grt-" + id,
 		Role: access.RoleAdmin, CreatedBy: "test",
 		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: id},

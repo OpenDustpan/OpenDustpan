@@ -26,6 +26,7 @@ func collectionScope(t *testing.T) (scopeFixture, *collection.Service, deletedRe
 	}
 
 	authz, err := access.NewAuthorizer(access.AuthorizerConfig{
+		Now:   nil,
 		Store: f.store, Callers: f.store, Collections: svc, Units: f.store, Principals: f.store,
 	})
 	if err != nil {

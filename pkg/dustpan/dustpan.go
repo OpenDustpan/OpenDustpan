@@ -1886,6 +1886,10 @@ func newTFEHandler(
 		DenialLimiter: cfg.denialLimiter,
 		StateGuard:    svc.stateWrite.guard,
 		Placer:        newWorkspacePlacer(svc),
+		// The same runner pool store that the runner handlers get. Without
+		// runner stores the interface is nil, so the lookup stays nil and the
+		// agent token route answers 500.
+		Pools: cfg.runners,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("tfe api: %w", err)
@@ -3531,6 +3535,7 @@ func defaultAuthorizer(cfg *settings) (identity.Authorizer, error) {
 	}
 
 	authz, err := access.NewAuthorizer(access.AuthorizerConfig{
+		Now:   nil,
 		Store: stores, Callers: stores, Collections: collections, Units: stores, Principals: stores,
 	})
 	if err != nil {
@@ -3652,6 +3657,7 @@ func newAccessService(cfg *settings) (*access.Service, error) {
 		var err error
 
 		authz, err = access.NewAuthorizer(access.AuthorizerConfig{
+			Now:   nil,
 			Store: stores, Callers: stores, Collections: collections, Units: stores, Principals: stores,
 		})
 		if err != nil {

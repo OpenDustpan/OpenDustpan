@@ -25,6 +25,9 @@ const (
 	// RunnerSweepNoFinish means that a runner asked to finish a sweep session. A
 	// sweep has no finish: the upload of its report ends it.
 	RunnerSweepNoFinish = "runner.sweep-no-finish"
+	// RunnerTFEAgentTokenRefused means that the server does not create a TFE
+	// agent token. A runner joins a pool with a one-use join token.
+	RunnerTFEAgentTokenRefused = "runner.tfe-agent-token-refused"
 	// RunnerTokenUsed means that a request already used the join token or the
 	// handoff token.
 	RunnerTokenUsed = "runner.token-used"
@@ -60,6 +63,14 @@ func runnerSpecs() []Spec {
 			Code:    RunnerSweepNoFinish,
 			Meaning: "a runner asked to finish a sweep session, and a sweep has no finish",
 			Args:    nil,
+		},
+		{
+			Code:    RunnerTFEAgentTokenRefused,
+			Meaning: "the server does not create a TFE agent token, and a runner joins a pool with a join token",
+			Args: []Arg{
+				{Name: "namespace", Kind: KindIdentifier},
+				{Name: "pool", Kind: KindIdentifier},
+			},
 		},
 		{
 			Code:    RunnerTokenUsed,

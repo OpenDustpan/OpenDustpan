@@ -456,6 +456,9 @@ func KindOf(obj identity.Object) (ObjectKind, bool) {
 type Grant struct {
 	CreatedAt time.Time
 	Condition *string
+	// ExpiresAt is the end of the grant. Nil means that the grant has no
+	// end.
+	ExpiresAt *time.Time
 	Object    identity.Object
 	ID        string
 	Role      string

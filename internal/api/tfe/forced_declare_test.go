@@ -69,6 +69,7 @@ func TestForcedDeclareWithoutOverrideIsRefused(t *testing.T) {
 		SessionPolicy:  nil,
 		StateGuard:     stategate.Off("the test keeps no gates"),
 		Placer:         testPlacer(),
+		Pools:          nil,
 	})
 	if err != nil {
 		t.Fatalf("handler: %v", err)
@@ -122,6 +123,7 @@ func TestRefusedOverrideIsAudited(t *testing.T) {
 		SessionPolicy:  nil,
 		StateGuard:     stategate.Off("the test keeps no gates"),
 		Placer:         testPlacer(),
+		Pools:          nil,
 	})
 	if err != nil {
 		t.Fatalf("handler: %v", err)
@@ -265,6 +267,7 @@ func declareRefused(t *testing.T, err error) (*httptest.ResponseRecorder, []audi
 		SessionPolicy:  nil,
 		StateGuard:     stategate.Off("the test keeps no gates"),
 		Placer:         testPlacer(),
+		Pools:          nil,
 	})
 	if newErr != nil {
 		t.Fatalf("handler: %v", newErr)

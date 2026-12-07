@@ -278,6 +278,7 @@ func testConnectStoreRefusesARepeatedGrantID(t *testing.T, h ConnectStoreHarness
 	for _, role := range []string{access.RoleAgentToolsRead, access.RoleAgentTools} {
 		grants = append(grants, agent.GrantWrite{
 			Grant: access.Grant{
+				ExpiresAt: nil,
 				CreatedAt: connectAt(2),
 				Condition: nil,
 				Object:    identity.ServerObject(),
@@ -437,6 +438,7 @@ func testConnectStoreRefusesATakenGrantID(t *testing.T, h ConnectStoreHarness) {
 	sponsor := makePerson(t, h)
 
 	taken := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: connectAt(2),
 		Condition: nil,
 		Object:    identity.ServerObject(),
@@ -823,6 +825,7 @@ func hostileShapeWrites() []hostileConnectWrite {
 				ids := sponsorIDsOf([]principal.Principal{sponsor})
 
 				grant := access.Grant{
+					ExpiresAt: nil,
 					CreatedAt: connectAt(2),
 					Condition: nil,
 					Object:    identity.ServerObject(),
@@ -1151,6 +1154,7 @@ func tryConnectWriteForCheck(
 	sponsorIDs := sponsorIDsOf(sponsors)
 
 	grant := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: connectAt(2),
 		Condition: nil,
 		Object:    identity.ServerObject(),
@@ -1182,6 +1186,7 @@ func tryConnectWriteOfAgent(
 	ids := sponsorIDsOf([]principal.Principal{sponsor})
 
 	grant := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: connectAt(2),
 		Condition: nil,
 		Object:    identity.ServerObject(),
@@ -1226,6 +1231,7 @@ func tryConnectWriteWithEntry(
 	ids := sponsorIDsOf([]principal.Principal{sponsor})
 
 	grant := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: connectAt(2),
 		Condition: nil,
 		Object:    identity.ServerObject(),
@@ -1262,6 +1268,7 @@ func tryConnectWriteForNamespaces(
 	grants := make([]agent.GrantWrite, 0, 1+len(nss))
 	grants = append(grants, agent.GrantWrite{
 		Grant: access.Grant{
+			ExpiresAt: nil,
 			CreatedAt: connectAt(2),
 			Condition: nil,
 			Object:    identity.ServerObject(),
@@ -1279,6 +1286,7 @@ func tryConnectWriteForNamespaces(
 
 	for i, ns := range nss {
 		grant := access.Grant{
+			ExpiresAt: nil,
 			CreatedAt: connectAt(2),
 			Condition: nil,
 			Object:    identity.NamespaceObject(ns),

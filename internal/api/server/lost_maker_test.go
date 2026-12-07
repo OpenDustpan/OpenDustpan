@@ -115,6 +115,7 @@ func seedDeployers(t *testing.T, f accessFixture, obj identity.Object, at time.T
 	}
 
 	grant := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: at, Condition: nil, Object: obj, ID: "grt-deployers", Role: access.RoleTokenManager,
 		CreatedBy: "admin", Subject: access.Subject{Kind: access.SubjectGroup, ID: "grp-deployers"},
 	}
@@ -293,6 +294,7 @@ func TestTokenStaysWhileItsMakerKeepsAPath(t *testing.T) {
 	fence := namespace.Fence{Namespace: "", FailoverVersion: 0}
 
 	other := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: at, Condition: nil, Object: identity.ServerObject(), ID: "grt-other",
 		Role: access.RoleViewer, CreatedBy: "admin",
 		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: "prn-bob"},

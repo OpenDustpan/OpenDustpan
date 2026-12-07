@@ -123,7 +123,9 @@ CREATE TABLE state_versions (
     lock_id               TEXT    NOT NULL DEFAULT '',
     created_at_ms         INTEGER NOT NULL,
     finalized_at_ms       INTEGER NOT NULL DEFAULT 0
-, restored_from TEXT NOT NULL DEFAULT '', sealed INTEGER NOT NULL DEFAULT 0, sensitive_marks BLOB, fenced_by TEXT NOT NULL DEFAULT '', unlocked_write INTEGER NOT NULL DEFAULT 0, origin_job TEXT NOT NULL DEFAULT '', client_encrypted INTEGER) STRICT;
+, restored_from TEXT NOT NULL DEFAULT '', sealed INTEGER NOT NULL DEFAULT 0, sensitive_marks BLOB, fenced_by TEXT NOT NULL DEFAULT '', unlocked_write INTEGER NOT NULL DEFAULT 0, origin_job TEXT NOT NULL DEFAULT '', client_encrypted INTEGER,
+    received_md5 BLOB NOT NULL DEFAULT X'' CHECK (length(received_md5) IN (0, 16)),
+    received_size INTEGER NOT NULL DEFAULT 0 CHECK (received_size >= 0)) STRICT;
 
 CREATE TABLE backups (
     id            TEXT    NOT NULL PRIMARY KEY,
@@ -565,7 +567,10 @@ CREATE TABLE durable_operations (
     cancel_requested_at_ms INTEGER NOT NULL DEFAULT 0,
     not_before_ms       INTEGER NOT NULL,
     created_at_ms       INTEGER NOT NULL,
-    updated_at_ms       INTEGER NOT NULL
+    updated_at_ms       INTEGER NOT NULL,
+    -- The labels that a claim must hold, as a JSON object of strings.
+    required_labels     TEXT    NOT NULL DEFAULT '{}'
+        CHECK (json_valid(required_labels) AND json_type(required_labels) = 'object')
 ) STRICT;
 
 CREATE TABLE durable_steps (

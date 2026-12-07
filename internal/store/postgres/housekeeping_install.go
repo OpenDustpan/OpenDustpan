@@ -51,6 +51,7 @@ func writeHousekeepingGrants(ctx context.Context, tx serverAuditTx, now time.Tim
 		}
 
 		grant := access.Grant{
+			ExpiresAt: nil,
 			ID:        ident.NewID(access.GrantIDPrefix),
 			Subject:   access.Subject{Kind: access.SubjectPrincipal, ID: p.ID()},
 			Role:      p.InstallationRole(),

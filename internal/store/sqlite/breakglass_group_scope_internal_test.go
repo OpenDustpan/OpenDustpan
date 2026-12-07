@@ -39,6 +39,7 @@ func seedGroupFloorAdministrator(t *testing.T, s *Store, at time.Time) {
 	}
 
 	grant := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: at, Condition: nil, Object: identity.ServerObject(), ID: "grt-prn-ops",
 		Role: access.RoleSiteAdministrator, CreatedBy: "admin",
 		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: "prn-ops"},
@@ -84,6 +85,7 @@ func seedGroupFloorSiteGrant(t *testing.T, s *Store, at time.Time, grantID, grou
 	t.Helper()
 
 	grant := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: at, Condition: nil, Object: identity.ServerObject(), ID: grantID,
 		Role: access.RoleSiteAdministrator, CreatedBy: "admin",
 		Subject: access.Subject{Kind: access.SubjectGroup, ID: groupID},
@@ -101,6 +103,7 @@ func seedGroupFloorNamespaceGrant(t *testing.T, s *Store, ns namespace.Namespace
 	t.Helper()
 
 	grant := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: ns.CreatedAt, Condition: nil, Object: identity.NamespaceObject(ns.Name), ID: grantID,
 		Role: access.RoleAdmin, CreatedBy: "admin",
 		Subject: access.Subject{Kind: access.SubjectGroup, ID: groupID},
@@ -233,6 +236,7 @@ func seedGroupFloorNamespaceWorker(t *testing.T, s *Store, ns namespace.Namespac
 	addWorkingPasskey(t, s, at, id)
 
 	grant := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: at, Condition: nil, Object: identity.NamespaceObject(ns.Name), ID: "grt-" + id,
 		Role: access.RoleAdmin, CreatedBy: "admin",
 		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: id},

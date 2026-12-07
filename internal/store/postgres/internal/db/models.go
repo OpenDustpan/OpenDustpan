@@ -292,6 +292,7 @@ type DurableOperation struct {
 	NotBeforeMs         int64
 	CreatedAtMs         int64
 	UpdatedAtMs         int64
+	RequiredLabels      string
 }
 
 type DurableSchedule struct {
@@ -1508,6 +1509,8 @@ type StateVersion struct {
 	UnlockedWrite     bool
 	OriginJob         string
 	ClientEncrypted   pgtype.Bool
+	ReceivedMd5       []byte
+	ReceivedSize      int64
 }
 
 type StoreCheck struct {

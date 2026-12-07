@@ -182,7 +182,14 @@ func newFAFixture(t *testing.T) faFixture {
 	}
 
 	authz, err := access.NewAuthorizer(
-		access.AuthorizerConfig{Store: st, Callers: st, Collections: stubCollections{}, Units: st, Principals: st},
+		access.AuthorizerConfig{
+			Now:         nil,
+			Store:       st,
+			Callers:     st,
+			Collections: stubCollections{},
+			Units:       st,
+			Principals:  st,
+		},
 	)
 	if err != nil {
 		t.Fatalf("authorizer: %v", err)

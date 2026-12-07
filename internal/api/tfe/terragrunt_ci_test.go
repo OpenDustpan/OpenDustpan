@@ -196,6 +196,7 @@ func newCiHandler(t *testing.T, authz identity.Authorizer, workspaces tfe.Worksp
 		SessionPolicy:  nil,
 		StateGuard:     stategate.Off("the test keeps no gates"),
 		Placer:         testPlacer(),
+		Pools:          nil,
 	})
 	if err != nil {
 		t.Fatalf("handler: %v", err)

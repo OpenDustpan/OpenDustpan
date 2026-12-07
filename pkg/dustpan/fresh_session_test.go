@@ -267,6 +267,7 @@ func seedConsoleAdmin(t *testing.T, st consoleBackend) {
 	}
 
 	grant := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: at, Condition: nil, Object: identity.ServerObject(), ID: "grt-fresh-console",
 		Role: access.RoleSiteAdministrator, CreatedBy: "admin",
 		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: person.ID},

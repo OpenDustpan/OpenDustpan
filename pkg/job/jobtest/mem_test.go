@@ -381,7 +381,7 @@ func (m *memDB) Create(ctx context.Context, j job.Job, d *durable.StartRequest, 
 			return job.Job{}, false, err
 		}
 
-		op, err := m.startOp(ctx, d)
+		op, err := m.startPhaseOp(ctx, &stored, d)
 		if err != nil {
 			return job.Job{}, false, err
 		}
@@ -1098,6 +1098,14 @@ func (m *memDB) startOp(ctx context.Context, req *durable.StartRequest) (string,
 	return string(op.ID), nil
 }
 
+// startPhaseOp starts the operation of the current phase of j with the
+// required labels of the spec of j, whatever labels req holds.
+func (m *memDB) startPhaseOp(ctx context.Context, j *job.Job, req *durable.StartRequest) (string, error) {
+	start := req.WithLabels(j.Spec.RequiredLabels())
+
+	return m.startOp(ctx, &start)
+}
+
 // followUp starts the follow-up operation of kind k of the job id.
 func (m *memDB) followUp(ctx context.Context, id job.ID, k durable.Kind) error {
 	_, err := m.startOp(ctx, &durable.StartRequest{Key: job.FollowUpKey(id, k), Kind: k, Version: 1, Input: nil})
@@ -1210,7 +1218,7 @@ func (m *memDB) dispatch(ctx context.Context, next *job.Job, c *job.Change, now 
 		return err
 	}
 
-	op, err := m.startOp(ctx, c.Dispatch)
+	op, err := m.startPhaseOp(ctx, next, c.Dispatch)
 	if err != nil {
 		return err
 	}

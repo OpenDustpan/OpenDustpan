@@ -34,6 +34,7 @@ func TestGroupProtectedFlagIgnoresPlantedNamespacePrincipalGrant(t *testing.T) {
 	// The planted grant is written before the principal belongs to a
 	// namespace, as a restore of an older backup holds it.
 	planted := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: at, Condition: nil, Object: identity.ServerObject(), ID: "grt-planted",
 		Role: access.RoleSiteAdministrator, CreatedBy: "admin",
 		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: "prn-ci-acme"},
@@ -72,6 +73,7 @@ func TestGroupProtectedFlagIgnoresPlantedNamespacePrincipalGrant(t *testing.T) {
 	}
 
 	edge := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: at, Condition: nil, Object: identity.NamespaceObject("acme"), ID: "grt-edge",
 		Role: role.ID, CreatedBy: "admin",
 		Subject: access.Subject{Kind: access.SubjectGroup, ID: group.ID},

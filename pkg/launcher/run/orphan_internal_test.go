@@ -1025,3 +1025,38 @@ func TestEndOrphanLogsThatTheLauncherSentNoSignal(t *testing.T) {
 		}
 	}
 }
+
+// TestProcessGoneSkipsAnEndedProcess gives processGone the errors that the
+// read of /proc/<pid>/stat gives for a process that ended after the scan
+// listed it, wrapped as readStat wraps them. ENOENT and ESRCH ("no such
+// process") are gone. Any other error is a failed read: the scan fails, so
+// that a partial list never lets an orphan run.
+//
+// Removal test: remove the ESRCH clause of processGone, and the row of ESRCH
+// fails.
+func TestProcessGoneSkipsAnEndedProcess(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"no such file", fmt.Errorf("read the stat of pid 7: %w", os.ErrNotExist), true},
+		{"no such process", fmt.Errorf("read the stat of pid 7: %w", syscall.ESRCH), true},
+		{"a path error with no such process", &os.PathError{Op: "openat", Path: "7/stat", Err: syscall.ESRCH}, true},
+		{"permission denied", fmt.Errorf("read the stat of pid 7: %w", syscall.EACCES), false},
+		{"an I/O error", fmt.Errorf("read the stat of pid 7: %w", syscall.EIO), false},
+		{"a stat that does not parse", fmt.Errorf("%w: stat of pid 7", ErrStepState), false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := processGone(tt.err); got != tt.want {
+				t.Fatalf("processGone(%v) = %t, want %t", tt.err, got, tt.want)
+			}
+		})
+	}
+}

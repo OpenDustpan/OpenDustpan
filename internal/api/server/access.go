@@ -642,7 +642,12 @@ func createGrant(
 		return failed(object), err
 	}
 
-	g, err := svc.Grant(r.Context(), c.e, c.p, access.GrantInput{Object: c.obj, Role: *req.Role, Subject: subject})
+	g, err := svc.Grant(
+		r.Context(),
+		c.e,
+		c.p,
+		access.GrantInput{ExpiresAt: nil, Object: c.obj, Role: *req.Role, Subject: subject},
+	)
 	if err != nil {
 		return failed(strings.Join([]string{object, subject.String(), roleText(*req.Role)}, " ")), err
 	}

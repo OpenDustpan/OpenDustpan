@@ -21,6 +21,7 @@ func (f accessFixture) seedReachGrant(t *testing.T, id, subject, role string, ob
 
 	at := time.Date(2026, time.October, 13, 12, 0, 0, 0, time.UTC)
 	grt := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: at, Condition: nil, Object: obj, ID: id, Role: role, CreatedBy: "admin",
 		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: "prn-" + subject},
 	}

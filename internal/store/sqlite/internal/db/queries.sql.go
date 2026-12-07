@@ -6112,8 +6112,8 @@ func (q *Queries) FinalizeReleasedUnitState(ctx context.Context, arg FinalizeRel
 
 const finalizeStateVersion = `-- name: FinalizeStateVersion :execrows
 UPDATE state_versions
-SET serial = ?1, lineage = ?2, md5 = ?3, outputs = ?4, status = ?5, finalized_at_ms = ?6, size = ?7, client_encrypted = ?8
-WHERE id = ?9 AND status = 'pending' AND content_key = ?10
+SET serial = ?1, lineage = ?2, md5 = ?3, outputs = ?4, status = ?5, finalized_at_ms = ?6, size = ?7, client_encrypted = ?8, received_md5 = ?9, received_size = ?10
+WHERE id = ?11 AND status = 'pending' AND content_key = ?12
 `
 
 type FinalizeStateVersionParams struct {
@@ -6125,6 +6125,8 @@ type FinalizeStateVersionParams struct {
 	FinalizedAtMs   int64
 	Size            int64
 	ClientEncrypted sql.NullInt64
+	ReceivedMd5     []byte
+	ReceivedSize    int64
 	ID              string
 	ContentKey      string
 }
@@ -6146,6 +6148,8 @@ func (q *Queries) FinalizeStateVersion(ctx context.Context, arg FinalizeStateVer
 		arg.FinalizedAtMs,
 		arg.Size,
 		arg.ClientEncrypted,
+		arg.ReceivedMd5,
+		arg.ReceivedSize,
 		arg.ID,
 		arg.ContentKey,
 	)
@@ -7182,7 +7186,7 @@ const getCurrentStateVersion = `-- name: GetCurrentStateVersion :one
 SELECT sv.id, sv.workspace_id, sv.status, sv.serial, sv.lineage, sv.md5, sv.size,
        sv.content_key, sv.outputs, sv.force, sv.upload_digest, sv.upload_expires_at_ms,
        sv.holder, sv.lock_id, sv.created_at_ms, sv.finalized_at_ms, sv.restored_from, sv.sealed,
-       sv.sensitive_marks, sv.fenced_by, unlocked_write, origin_job, sv.client_encrypted
+       sv.sensitive_marks, sv.fenced_by, unlocked_write, origin_job, sv.client_encrypted, sv.received_md5, sv.received_size
 FROM state_versions AS sv
 JOIN workspaces AS w ON w.current_state_version_id = sv.id
 WHERE w.id = ?
@@ -7217,6 +7221,8 @@ func (q *Queries) GetCurrentStateVersion(ctx context.Context, id string) (StateV
 		&i.UnlockedWrite,
 		&i.OriginJob,
 		&i.ClientEncrypted,
+		&i.ReceivedMd5,
+		&i.ReceivedSize,
 	)
 	return i, err
 }
@@ -7362,7 +7368,8 @@ func (q *Queries) GetDriftResult(ctx context.Context, arg GetDriftResultParams) 
 
 const getDurableOperation = `-- name: GetDurableOperation :one
 SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner,
-    claim_token, claim_expires_at_ms, cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms
+    claim_token, claim_expires_at_ms, cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms,
+    required_labels
 FROM durable_operations WHERE id = ?
 `
 
@@ -7389,13 +7396,15 @@ func (q *Queries) GetDurableOperation(ctx context.Context, id string) (DurableOp
 		&i.NotBeforeMs,
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
+		&i.RequiredLabels,
 	)
 	return i, err
 }
 
 const getDurableOperationByKey = `-- name: GetDurableOperationByKey :one
 SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner,
-    claim_token, claim_expires_at_ms, cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms
+    claim_token, claim_expires_at_ms, cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms,
+    required_labels
 FROM durable_operations WHERE start_key = ?
 `
 
@@ -7422,6 +7431,7 @@ func (q *Queries) GetDurableOperationByKey(ctx context.Context, startKey string)
 		&i.NotBeforeMs,
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
+		&i.RequiredLabels,
 	)
 	return i, err
 }
@@ -8708,6 +8718,30 @@ func (q *Queries) GetLatestDurableHeartbeat(ctx context.Context) (DurableHeartbe
 	var i DurableHeartbeat
 	err := row.Scan(&i.Owner, &i.AtMs, &i.LeaseMs)
 	return i, err
+}
+
+const getLiveClaimOfStateVersion = `-- name: GetLiveClaimOfStateVersion :one
+SELECT c.id
+FROM workspace_claims AS c JOIN state_versions AS v ON v.workspace_id = c.workspace_id AND v.origin_job = c.job_id
+WHERE c.id = ?1 AND v.id = ?2 AND c.job_id <> '' AND c.state = 'accepted'
+  AND (c.lease_ends_at_ms = 0 OR c.lease_ends_at_ms > ?3)
+`
+
+type GetLiveClaimOfStateVersionParams struct {
+	ClaimID   string
+	VersionID string
+	NowMs     int64
+}
+
+// The ID of the claim when it is live for the state version: it is on the
+// workspace of the version, its job is the origin job of the version and is
+// not empty, it is accepted, and it has no lease or a lease that ends after
+// now_ms. Any other claim gives no row.
+func (q *Queries) GetLiveClaimOfStateVersion(ctx context.Context, arg GetLiveClaimOfStateVersionParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, getLiveClaimOfStateVersion, arg.ClaimID, arg.VersionID, arg.NowMs)
+	var id string
+	err := row.Scan(&id)
+	return id, err
 }
 
 const getLiveProfileByID = `-- name: GetLiveProfileByID :one
@@ -11103,7 +11137,7 @@ func (q *Queries) GetStackVersion(ctx context.Context, arg GetStackVersionParams
 const getStateVersion = `-- name: GetStateVersion :one
 SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
        force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
-       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted
+       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size
 FROM state_versions
 WHERE id = ?
 `
@@ -11135,6 +11169,8 @@ func (q *Queries) GetStateVersion(ctx context.Context, id string) (StateVersion,
 		&i.UnlockedWrite,
 		&i.OriginJob,
 		&i.ClientEncrypted,
+		&i.ReceivedMd5,
+		&i.ReceivedSize,
 	)
 	return i, err
 }
@@ -11898,7 +11934,7 @@ func (q *Queries) GetWorkspaceByID(ctx context.Context, id string) (Workspace, e
 }
 
 const getWorkspaceStateVersion = `-- name: GetWorkspaceStateVersion :one
-SELECT sv.id, sv.workspace_id, sv.status, sv.serial, sv.lineage, sv.md5, sv.size, sv.content_key, sv.outputs, sv.force, sv.upload_digest, sv.upload_expires_at_ms, sv.holder, sv.lock_id, sv.created_at_ms, sv.finalized_at_ms, sv.restored_from, sv.sealed, sv.sensitive_marks, sv.fenced_by, sv.unlocked_write, sv.origin_job, sv.client_encrypted
+SELECT sv.id, sv.workspace_id, sv.status, sv.serial, sv.lineage, sv.md5, sv.size, sv.content_key, sv.outputs, sv.force, sv.upload_digest, sv.upload_expires_at_ms, sv.holder, sv.lock_id, sv.created_at_ms, sv.finalized_at_ms, sv.restored_from, sv.sealed, sv.sensitive_marks, sv.fenced_by, sv.unlocked_write, sv.origin_job, sv.client_encrypted, sv.received_md5, sv.received_size
 FROM state_versions sv
 JOIN workspaces w ON w.id = sv.workspace_id
 WHERE sv.id = ? AND sv.workspace_id = ? AND w.namespace = ?
@@ -11938,6 +11974,8 @@ func (q *Queries) GetWorkspaceStateVersion(ctx context.Context, arg GetWorkspace
 		&i.UnlockedWrite,
 		&i.OriginJob,
 		&i.ClientEncrypted,
+		&i.ReceivedMd5,
+		&i.ReceivedSize,
 	)
 	return i, err
 }
@@ -12608,19 +12646,21 @@ const insertDurableOperation = `-- name: InsertDurableOperation :exec
 
 INSERT INTO durable_operations (
     id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner,
-    claim_token, claim_expires_at_ms, cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms
-) VALUES (?, ?, ?, ?, ?, 'pending', 0, 0, 0, 0, '', NULL, 0, NULL, 0, 0, ?, ?, ?)
+    claim_token, claim_expires_at_ms, cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms,
+    required_labels
+) VALUES (?, ?, ?, ?, ?, 'pending', 0, 0, 0, 0, '', NULL, 0, NULL, 0, 0, ?, ?, ?, ?)
 `
 
 type InsertDurableOperationParams struct {
-	ID          string
-	StartKey    string
-	Kind        string
-	Input       []byte
-	Version     int64
-	NotBeforeMs int64
-	CreatedAtMs int64
-	UpdatedAtMs int64
+	ID             string
+	StartKey       string
+	Kind           string
+	Input          []byte
+	Version        int64
+	NotBeforeMs    int64
+	CreatedAtMs    int64
+	UpdatedAtMs    int64
+	RequiredLabels string
 }
 
 // Durable operations. Every time comes from DatabaseNowMs, the clock of the
@@ -12637,6 +12677,7 @@ func (q *Queries) InsertDurableOperation(ctx context.Context, arg InsertDurableO
 		arg.NotBeforeMs,
 		arg.CreatedAtMs,
 		arg.UpdatedAtMs,
+		arg.RequiredLabels,
 	)
 	return err
 }
@@ -16777,7 +16818,7 @@ func (q *Queries) ListExpiredInventoryAfter(ctx context.Context, arg ListExpired
 const listExpiredPendingStateVersions = `-- name: ListExpiredPendingStateVersions :many
 SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
        force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
-       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted
+       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size
 FROM state_versions
 WHERE workspace_id = ? AND status = 'pending' AND upload_expires_at_ms < ?
 ORDER BY upload_expires_at_ms ASC, id ASC
@@ -16823,6 +16864,8 @@ func (q *Queries) ListExpiredPendingStateVersions(ctx context.Context, arg ListE
 			&i.UnlockedWrite,
 			&i.OriginJob,
 			&i.ClientEncrypted,
+			&i.ReceivedMd5,
+			&i.ReceivedSize,
 		); err != nil {
 			return nil, err
 		}
@@ -21834,7 +21877,7 @@ func (q *Queries) ListStateContentKeys(ctx context.Context, id string) ([]string
 const listStateVersions = `-- name: ListStateVersions :many
 SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
        force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
-       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted
+       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size
 FROM state_versions
 WHERE workspace_id = ? AND status = 'finalized'
 ORDER BY finalized_at_ms DESC, id ASC
@@ -21882,6 +21925,8 @@ func (q *Queries) ListStateVersions(ctx context.Context, arg ListStateVersionsPa
 			&i.UnlockedWrite,
 			&i.OriginJob,
 			&i.ClientEncrypted,
+			&i.ReceivedMd5,
+			&i.ReceivedSize,
 		); err != nil {
 			return nil, err
 		}

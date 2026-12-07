@@ -136,6 +136,7 @@ func newConflictHandlerOver(t *testing.T, workspaces tfe.WorkspaceService) *tfe.
 		SessionPolicy:  nil,
 		StateGuard:     stategate.Off("the test keeps no gates"),
 		Placer:         testPlacer(),
+		Pools:          nil,
 	})
 	if err != nil {
 		t.Fatalf("handler: %v", err)
@@ -454,6 +455,7 @@ func TestConcurrentLocksReportHeldLock(t *testing.T) {
 		SessionPolicy:  nil,
 		StateGuard:     stategate.Off("the test keeps no gates"),
 		Placer:         testPlacer(),
+		Pools:          nil,
 	})
 	if err != nil {
 		t.Fatalf("handler: %v", err)

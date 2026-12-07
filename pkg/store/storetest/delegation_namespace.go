@@ -87,6 +87,7 @@ func testStoreChecksSubjectNamespace(t *testing.T, d *delegation) {
 	bot := d.acmeBot(t)
 	at := time.Date(2026, time.October, 15, 12, 0, 0, 0, time.UTC)
 	g := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: at, Condition: nil, Object: identity.ServerObject(), ID: "grt-race", Role: access.RoleViewer,
 		CreatedBy: "admin", Subject: access.Subject{Kind: access.SubjectPrincipal, ID: bot.ID},
 	}

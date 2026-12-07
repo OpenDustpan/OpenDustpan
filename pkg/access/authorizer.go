@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -60,6 +61,8 @@ type AuthorizerConfig struct {
 	// Authorizer confines the grants and the groups of a principal of a
 	// namespace.
 	Principals PrincipalNamespaces
+	// Now is the clock of the Authorizer. Nil means time.Now.
+	Now func() time.Time
 }
 
 // Authorizer decides with grants (ADR 52). It implements identity.Authorizer

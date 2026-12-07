@@ -395,6 +395,7 @@ func (s *Service) connectWrite(
 	subject := access.Subject{Kind: access.SubjectPrincipal, ID: p.ID}
 
 	installation := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: at,
 		Condition: nil,
 		Object:    identity.ServerObject(),
@@ -454,6 +455,7 @@ func (w connectWriter) namespaceWrites(
 
 	for i, name := range names {
 		grant := access.Grant{
+			ExpiresAt: nil,
 			CreatedAt: w.at,
 			Condition: nil,
 			Object:    identity.NamespaceObject(name),

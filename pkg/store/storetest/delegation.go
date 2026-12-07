@@ -131,6 +131,7 @@ func newDelegation(t *testing.T, st DelegationStore) *delegation {
 	t.Helper()
 
 	authz, err := access.NewAuthorizer(access.AuthorizerConfig{
+		Now:   nil,
 		Store: st, Callers: st, Collections: nil, Units: st, Principals: st,
 	})
 	if err != nil {
@@ -277,8 +278,17 @@ func (d *delegation) grant(
 ) (access.Grant, error) {
 	t.Helper()
 
-	return d.access.Grant(t.Context(), changeEntry(granter, identity.ActionServerManageAccess), granter,
-		access.GrantInput{Object: obj, Role: role, Subject: access.Subject{Kind: access.SubjectPrincipal, ID: p.ID}})
+	return d.access.Grant(
+		t.Context(),
+		changeEntry(granter, identity.ActionServerManageAccess),
+		granter,
+		access.GrantInput{
+			ExpiresAt: nil,
+			Object:    obj,
+			Role:      role,
+			Subject:   access.Subject{Kind: access.SubjectPrincipal, ID: p.ID},
+		},
+	)
 }
 
 // mustGrant is grant that fails the test on an error.
@@ -487,7 +497,8 @@ func testMembershipNeedsAccess(t *testing.T, d *delegation) {
 
 	_, err = d.access.Grant(ctx, changeEntry(bootstrap(), identity.ActionServerManageAccess), bootstrap(),
 		access.GrantInput{
-			Object: identity.PrincipalObject(deploy.ID), Role: access.RoleTokenManager,
+			ExpiresAt: nil,
+			Object:    identity.PrincipalObject(deploy.ID), Role: access.RoleTokenManager,
 			Subject: access.Subject{Kind: access.SubjectGroup, ID: group.ID},
 		})
 	if err != nil {
@@ -713,7 +724,8 @@ func testMembershipNeedsTheReach(t *testing.T, d *delegation) {
 
 	_, err = d.access.Grant(t.Context(), changeEntry(bootstrap(), identity.ActionServerManageAccess), bootstrap(),
 		access.GrantInput{
-			Object: identity.PrincipalObject(deploy.ID), Role: access.RoleTokenManager,
+			ExpiresAt: nil,
+			Object:    identity.PrincipalObject(deploy.ID), Role: access.RoleTokenManager,
 			Subject: access.Subject{Kind: access.SubjectGroup, ID: group.ID},
 		})
 	if err != nil {
@@ -843,7 +855,8 @@ func (d *delegation) grantToGroup(
 
 	granted, err := d.access.Grant(t.Context(), changeEntry(bootstrap(), identity.ActionServerManageAccess),
 		bootstrap(), access.GrantInput{
-			Object: obj, Role: access.RoleViewer, Subject: access.Subject{Kind: access.SubjectGroup, ID: g.ID},
+			ExpiresAt: nil,
+			Object:    obj, Role: access.RoleViewer, Subject: access.Subject{Kind: access.SubjectGroup, ID: g.ID},
 		})
 	if err != nil {
 		t.Fatalf("grant %s on %q to group %q: %v", access.RoleViewer, obj.String(), g.Name, err)
@@ -1011,7 +1024,8 @@ func testGroupGrantNamesGroupHolder(t *testing.T, d *delegation) {
 
 	_, err := d.access.Grant(t.Context(), changeEntry(bootstrap(), identity.ActionServerManageAccess),
 		bootstrap(), access.GrantInput{
-			Object: identity.PrincipalObject(deploy.ID), Role: access.RoleTokenManager,
+			ExpiresAt: nil,
+			Object:    identity.PrincipalObject(deploy.ID), Role: access.RoleTokenManager,
 			Subject: access.Subject{Kind: access.SubjectGroup, ID: managers.ID},
 		})
 	if err != nil {
@@ -1146,7 +1160,8 @@ func (d *delegation) grantRoleToGroup(t *testing.T, g principal.Group, role stri
 
 	granted, err := d.access.Grant(t.Context(), changeEntry(bootstrap(), identity.ActionServerManageAccess),
 		bootstrap(), access.GrantInput{
-			Object: obj, Role: role, Subject: access.Subject{Kind: access.SubjectGroup, ID: g.ID},
+			ExpiresAt: nil,
+			Object:    obj, Role: role, Subject: access.Subject{Kind: access.SubjectGroup, ID: g.ID},
 		})
 	if err != nil {
 		t.Fatalf("grant %s on %q to group %q: %v", role, obj.String(), g.Name, err)

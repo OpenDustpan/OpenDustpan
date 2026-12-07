@@ -63,7 +63,8 @@ func TestGrantCheckReadsPrincipalsOnlyInTheWrite(t *testing.T) {
 			svc := serviceOver(t, f, st)
 
 			_, err := svc.Grant(t.Context(), testEntry(), bob, access.GrantInput{
-				Object: acme, Role: access.RoleViewer, Subject: prn("carol"),
+				ExpiresAt: nil,
+				Object:    acme, Role: access.RoleViewer, Subject: prn("carol"),
 			})
 
 			if !tc.hidden {
@@ -88,6 +89,7 @@ func serviceOver(t *testing.T, f *fixture, st access.Store) *access.Service {
 	t.Helper()
 
 	authz, err := access.NewAuthorizer(access.AuthorizerConfig{
+		Now:   nil,
 		Store: st, Callers: f.store, Collections: f.units, Units: f.store, Principals: f.store,
 	})
 	if err != nil {

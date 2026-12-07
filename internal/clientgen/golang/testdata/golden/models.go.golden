@@ -370,6 +370,7 @@ const (
 	ErrorCodeRunnerPoolInUse                       ErrorCode = "runner.pool-in-use"
 	ErrorCodeRunnerRetired                         ErrorCode = "runner.retired"
 	ErrorCodeRunnerSweepNoFinish                   ErrorCode = "runner.sweep-no-finish"
+	ErrorCodeRunnerTfeAgentTokenRefused            ErrorCode = "runner.tfe-agent-token-refused"
 	ErrorCodeRunnerTokenUsed                       ErrorCode = "runner.token-used"
 	ErrorCodeSchemaBinaryBelowMinimum              ErrorCode = "schema.binary-below-minimum"
 	ErrorCodeSecretConsoleSession                  ErrorCode = "secret.console-session"

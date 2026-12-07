@@ -164,6 +164,7 @@ func newTFERepeatEnv(t *testing.T) tfeRepeatEnv {
 		OutputChecker: newTestOutputChecker(t, allowAll(), workspaces), BaseURL: baseurl.Resolver{},
 		Audit: newTestAudit(), Gate: nil, MaxStateBytes: 0, OnAuditFailure: nil, DenialLimiter: nil,
 		Sessions: nil, SessionPolicy: nil, StateGuard: stategate.Off("the test keeps no gates"), Placer: testPlacer(),
+		Pools: nil,
 	})
 	if err != nil {
 		t.Fatalf("handler: %v", err)

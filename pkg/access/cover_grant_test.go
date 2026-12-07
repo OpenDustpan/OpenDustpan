@@ -45,14 +45,16 @@ func TestGrantCoverRefusesDirect(t *testing.T) {
 	f, acct := coverFixture(t)
 
 	_, err := f.svc.Grant(t.Context(), testEntry(), acct, access.GrantInput{
-		Object: identity.PrincipalObject("prn-svc-plain"), Role: access.RoleTokenManager, Subject: prn("bob"),
+		ExpiresAt: nil,
+		Object:    identity.PrincipalObject("prn-svc-plain"), Role: access.RoleTokenManager, Subject: prn("bob"),
 	})
 	if err != nil {
 		t.Fatalf("covering direct grant: %v", err)
 	}
 
 	_, err = f.svc.Grant(t.Context(), testEntry(), acct, access.GrantInput{
-		Object: identity.PrincipalObject("prn-svc-ops"), Role: access.RoleTokenManager, Subject: prn("bob"),
+		ExpiresAt: nil,
+		Object:    identity.PrincipalObject("prn-svc-ops"), Role: access.RoleTokenManager, Subject: prn("bob"),
 	})
 	if !errors.Is(err, access.ErrEscalation) {
 		t.Fatalf("non-covering direct grant: err = %v, want ErrEscalation", err)
@@ -81,7 +83,8 @@ func TestGrantCoverChangeBetweenChecksDirect(t *testing.T) {
 	}))
 
 	_, err := svc.Grant(t.Context(), testEntry(), acct, access.GrantInput{
-		Object: identity.PrincipalObject("prn-svc-race"), Role: access.RoleTokenManager, Subject: prn("bob"),
+		ExpiresAt: nil,
+		Object:    identity.PrincipalObject("prn-svc-race"), Role: access.RoleTokenManager, Subject: prn("bob"),
 	})
 	if !errors.Is(err, access.ErrEscalation) {
 		t.Fatalf("direct grant after racing reach change: err = %v, want ErrEscalation", err)
@@ -99,14 +102,16 @@ func TestGrantCoverRefusesGroup(t *testing.T) {
 	group := f.group(t, "holders")
 
 	_, err := f.svc.Grant(t.Context(), testEntry(), acct, access.GrantInput{
-		Object: identity.PrincipalObject("prn-svc-plain"), Role: access.RoleTokenManager, Subject: group,
+		ExpiresAt: nil,
+		Object:    identity.PrincipalObject("prn-svc-plain"), Role: access.RoleTokenManager, Subject: group,
 	})
 	if err != nil {
 		t.Fatalf("covering group grant: %v", err)
 	}
 
 	_, err = f.svc.Grant(t.Context(), testEntry(), acct, access.GrantInput{
-		Object: identity.PrincipalObject("prn-svc-ops"), Role: access.RoleTokenManager, Subject: group,
+		ExpiresAt: nil,
+		Object:    identity.PrincipalObject("prn-svc-ops"), Role: access.RoleTokenManager, Subject: group,
 	})
 	if !errors.Is(err, access.ErrEscalation) {
 		t.Fatalf("non-covering group grant: err = %v, want ErrEscalation", err)
@@ -129,7 +134,8 @@ func TestGrantCoverChangeBetweenChecksGroup(t *testing.T) {
 	}))
 
 	_, err := svc.Grant(t.Context(), testEntry(), acct, access.GrantInput{
-		Object: identity.PrincipalObject("prn-svc-race"), Role: access.RoleTokenManager, Subject: group,
+		ExpiresAt: nil,
+		Object:    identity.PrincipalObject("prn-svc-race"), Role: access.RoleTokenManager, Subject: group,
 	})
 	if !errors.Is(err, access.ErrEscalation) {
 		t.Fatalf("group grant after racing reach change: err = %v, want ErrEscalation", err)
@@ -271,6 +277,7 @@ func poolServiceOver(t *testing.T, f *fixture, st access.Store, inWrite *atomic.
 	units := poolCollections{UnitCollections: f.units, pool: pool}
 
 	authz, err := access.NewAuthorizer(access.AuthorizerConfig{
+		Now:   nil,
 		Store: st, Callers: pool, Collections: units, Units: pool, Principals: pool,
 	})
 	if err != nil {
@@ -402,7 +409,8 @@ func TestGrantCoverReadsNoPoolPortInWriteTransaction(t *testing.T) {
 			}
 
 			_, err := poolService(t, f).Grant(t.Context(), testEntry(), acct, access.GrantInput{
-				Object: identity.PrincipalObject(target), Role: access.RoleTokenManager, Subject: subject,
+				ExpiresAt: nil,
+				Object:    identity.PrincipalObject(target), Role: access.RoleTokenManager, Subject: subject,
 			})
 			if err != nil {
 				t.Fatalf("covering grant: %v", err)
@@ -531,7 +539,8 @@ func TestGrantCoverRefusesWhenReadsLackReach(t *testing.T) {
 
 	f, acct := coverFixture(t)
 	in := access.GrantInput{
-		Object: identity.PrincipalObject("prn-svc-plain"), Role: access.RoleTokenManager, Subject: prn("bob"),
+		ExpiresAt: nil,
+		Object:    identity.PrincipalObject("prn-svc-plain"), Role: access.RoleTokenManager, Subject: prn("bob"),
 	}
 
 	_, err := hiddenReachService(t, f).Grant(t.Context(), testEntry(), acct, in)

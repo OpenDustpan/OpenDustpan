@@ -197,7 +197,8 @@ func groupGrant(t *testing.T, d *delegation, id, role string, obj identity.Objec
 
 	g, err := d.access.Grant(t.Context(), changeEntry(bootstrap(), identity.ActionServerManageAccess), bootstrap(),
 		access.GrantInput{
-			Object: obj, Role: role, Subject: access.Subject{Kind: access.SubjectGroup, ID: id},
+			ExpiresAt: nil,
+			Object:    obj, Role: role, Subject: access.Subject{Kind: access.SubjectGroup, ID: id},
 		})
 	if err != nil {
 		t.Fatalf("grant %s on %q to group %s: %v", role, obj.String(), id, err)

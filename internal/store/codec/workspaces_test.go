@@ -1,6 +1,7 @@
 package codec_test
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -70,6 +71,172 @@ func TestFromWorkspaceRowReleaseKind(t *testing.T) {
 
 			if back := codec.ToWorkspaceRow(codec.FromWorkspaceRow(row)); tc.want.Recorded() && back != row {
 				t.Fatalf("round trip = %+v, want %+v", back, row)
+			}
+		})
+	}
+}
+
+func TestFromStateVersionRowOriginJob(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		job  string
+	}{
+		{name: "set", job: "job-1"},
+		{name: "empty", job: ""},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			row := codec.StateVersionRow{
+				ID:                "sv-1",
+				WorkspaceID:       "ws-1",
+				Holder:            "alice",
+				LockID:            "lock-1",
+				Lineage:           "l1",
+				Status:            "pending",
+				ContentKey:        "",
+				UploadDigest:      nil,
+				Outputs:           nil,
+				MD5:               make([]byte, 16),
+				Serial:            1,
+				Size:              0,
+				Force:             false,
+				Sealed:            false,
+				RestoredFrom:      "",
+				FencedBy:          "",
+				UnlockedWrite:     false,
+				SensitiveMarks:    nil,
+				ClientEncrypted:   nil,
+				CreatedAtMs:       1,
+				FinalizedAtMs:     0,
+				UploadExpiresAtMs: 2,
+				OriginJob:         tc.job,
+				ReceivedMD5:       nil,
+				ReceivedSize:      0,
+			}
+
+			got, err := codec.FromStateVersionRow(row)
+			if err != nil {
+				t.Fatalf("FromStateVersionRow: %v", err)
+			}
+			if got.Origin.Job != tc.job {
+				t.Fatalf("origin job = %q, want %q", got.Origin.Job, tc.job)
+			}
+			if got.Origin.Commit != "" {
+				t.Fatalf("origin commit = %q, want empty", got.Origin.Commit)
+			}
+		})
+	}
+}
+
+// TestStateVersionRowUploadReceipt proves the upload receipt survives the
+// finalize row and the read, that a zero receipt stays zero, and that each
+// hostile row fails with ErrCorruptRow. Each hostile row is the removal test of
+// its check in FromStateVersionRow.
+func TestStateVersionRowUploadReceipt(t *testing.T) {
+	t.Parallel()
+
+	const digestSize = 16
+
+	sum := [digestSize]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+
+	base := func() codec.StateVersionRow {
+		return codec.StateVersionRow{
+			ID:                "sv-1",
+			WorkspaceID:       "ws-1",
+			Holder:            "alice",
+			LockID:            "lock-1",
+			Lineage:           "l1",
+			Status:            "finalized",
+			ContentKey:        "",
+			UploadDigest:      nil,
+			Outputs:           nil,
+			MD5:               make([]byte, digestSize),
+			Serial:            1,
+			Size:              4,
+			Force:             false,
+			Sealed:            false,
+			RestoredFrom:      "",
+			FencedBy:          "",
+			UnlockedWrite:     false,
+			SensitiveMarks:    nil,
+			ClientEncrypted:   nil,
+			CreatedAtMs:       1,
+			FinalizedAtMs:     2,
+			UploadExpiresAtMs: 2,
+			OriginJob:         "",
+			ReceivedMD5:       nil,
+			ReceivedSize:      0,
+		}
+	}
+
+	t.Run("a receipt that differs from MD5 and size survives", func(t *testing.T) {
+		t.Parallel()
+
+		var sv workspace.StateVersion
+		sv.ID = "sv-1"
+		sv.Workspace = "ws-1"
+		sv.Status = workspace.StatusFinalized
+		sv.ClientEncrypted = workspace.ClientEncryptedNo
+		sv.Size = 4
+		sv.Received = workspace.UploadReceipt{MD5: sum, Size: 13}
+
+		row, err := codec.FinalizeStateVersionRow(sv)
+		if err != nil {
+			t.Fatalf("FinalizeStateVersionRow: %v", err)
+		}
+
+		got, err := codec.FromStateVersionRow(row)
+		if err != nil || got.Received != sv.Received {
+			t.Fatalf("receipt = %v, %v; want %v", got.Received, err, sv.Received)
+		}
+	})
+
+	t.Run("a zero receipt is an empty MD5 and reads back zero", func(t *testing.T) {
+		t.Parallel()
+
+		var sv workspace.StateVersion
+		sv.ID = "sv-1"
+		sv.Workspace = "ws-1"
+		sv.Status = workspace.StatusFinalized
+		sv.ClientEncrypted = workspace.ClientEncryptedNo
+
+		row, err := codec.FinalizeStateVersionRow(sv)
+		if err != nil || len(row.ReceivedMD5) != 0 || row.ReceivedSize != 0 {
+			t.Fatalf("row receipt = %x, %d, %v; want empty", row.ReceivedMD5, row.ReceivedSize, err)
+		}
+
+		got, err := codec.FromStateVersionRow(row)
+		if err != nil || got.Received != (workspace.UploadReceipt{MD5: [digestSize]byte{}, Size: 0}) {
+			t.Fatalf("receipt = %v, %v; want zero", got.Received, err)
+		}
+	})
+
+	hostile := []struct {
+		name string
+		md5  []byte
+		size int64
+	}{
+		{name: "15-byte MD5", md5: make([]byte, 15), size: 1},
+		{name: "17-byte MD5", md5: make([]byte, 17), size: 1},
+		{name: "negative size", md5: sum[:], size: -1},
+		{name: "empty MD5 with a size", md5: nil, size: 10},
+	}
+
+	for _, tc := range hostile {
+		t.Run("hostile row: "+tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			row := base()
+			row.ReceivedMD5 = tc.md5
+			row.ReceivedSize = tc.size
+
+			if _, err := codec.FromStateVersionRow(row); !errors.Is(err, codec.ErrCorruptRow) {
+				t.Fatalf("error = %v, want ErrCorruptRow", err)
 			}
 		})
 	}

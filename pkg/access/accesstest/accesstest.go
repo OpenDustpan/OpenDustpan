@@ -204,6 +204,7 @@ func grantsOf(listed []access.ListedGrant) []access.Grant {
 
 func newGrant(id string, subject access.Subject, role string, obj identity.Object) access.Grant {
 	return access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: at(1),
 		Condition: nil,
 		Object:    obj,

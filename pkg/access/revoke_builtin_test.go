@@ -171,7 +171,8 @@ func checkRefusedBuiltinRevoke(t *testing.T, f *fixture) {
 	}
 
 	g, err := f.svc.Grant(ctx, testEntry(), admin(), access.GrantInput{
-		Object: identity.ServerObject(), Role: access.RoleHousekeepingTokenSweep,
+		ExpiresAt: nil,
+		Object:    identity.ServerObject(), Role: access.RoleHousekeepingTokenSweep,
 		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: tokenSweep.ID()},
 	})
 	if err != nil {

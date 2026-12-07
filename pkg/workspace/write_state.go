@@ -270,6 +270,8 @@ func (s *Service) streamVersion(ctx context.Context, sw *streamWrite, body io.Re
 	sv.Content = sw.key
 	sv.Size = stored.size
 	sv.MD5 = stored.sum
+	// A streamed write has no capability, so no retry reads this receipt.
+	sv.Received = UploadReceipt{MD5: stored.sum, Size: stored.size}
 	sv.Serial = meta.Serial
 	sv.Lineage = meta.Lineage
 	sv.Outputs = outputs.stored

@@ -120,6 +120,7 @@ func newFixtureWithSettings(tb testing.TB, units access.UnitCollections, setting
 	})
 
 	authz, err := access.NewAuthorizer(access.AuthorizerConfig{
+		Now:   nil,
 		Store: st, Callers: st, Collections: units, Units: st, Principals: st,
 	})
 	if err != nil {
@@ -319,6 +320,7 @@ func (f *fixture) grant(tb testing.TB, subject access.Subject, role string, obj 
 	fence, e := storetest.GrantWrite(tb, f.store, obj, time.Unix(0, 0), "grant:test")
 
 	err := f.store.CreateGrant(tb.Context(), access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: time.Unix(0, 0), Condition: nil, Object: obj,
 		ID:   accesstest.GrantID(fmt.Sprintf("%s-%s-%s", subject.ID, role, obj.String())),
 		Role: role, CreatedBy: "admin", Subject: subject,
@@ -651,7 +653,8 @@ func TestOperatorHoldsNoAdministrationOrData(t *testing.T) {
 	})
 
 	_, err := f.svc.Grant(t.Context(), testEntry(), op, access.GrantInput{
-		Object: identity.NamespaceObject("acme"), Role: access.RoleViewer, Subject: prn("target"),
+		ExpiresAt: nil,
+		Object:    identity.NamespaceObject("acme"), Role: access.RoleViewer, Subject: prn("target"),
 	})
 	if !errors.Is(err, access.ErrEscalation) {
 		t.Fatalf("operator grants viewer = %v, want ErrEscalation", err)
@@ -1235,7 +1238,8 @@ func TestEscalation(t *testing.T) {
 		}
 
 		_, err := f.svc.Grant(t.Context(), testEntry(), tc.granter, access.GrantInput{
-			Object: tc.obj, Role: tc.role, Subject: prn("target"),
+			ExpiresAt: nil,
+			Object:    tc.obj, Role: tc.role, Subject: prn("target"),
 		})
 
 		switch {
@@ -1270,27 +1274,44 @@ func TestGrantChecksSubjectAndNamespace(t *testing.T) {
 		want error
 	}{
 		{
-			access.GrantInput{Object: identity.NamespaceObject("acme"), Role: access.RoleViewer, Subject: prn("ghost")},
+			access.GrantInput{
+				ExpiresAt: nil,
+				Object:    identity.NamespaceObject("acme"),
+				Role:      access.RoleViewer,
+				Subject:   prn("ghost"),
+			},
 			principal.ErrNotFound,
 		},
 		{access.GrantInput{
-			Object: identity.NamespaceObject("acme"), Role: access.RoleViewer,
+			ExpiresAt: nil,
+			Object:    identity.NamespaceObject("acme"), Role: access.RoleViewer,
 			Subject: access.Subject{Kind: access.SubjectGroup, ID: "grp-ghost"},
 		}, principal.ErrNotFound},
 		{
 			access.GrantInput{
-				Object:  identity.NamespaceObject("gamma"),
-				Role:    access.RoleViewer,
-				Subject: prn("target"),
+				ExpiresAt: nil,
+				Object:    identity.NamespaceObject("gamma"),
+				Role:      access.RoleViewer,
+				Subject:   prn("target"),
 			},
 			namespace.ErrNotFound,
 		},
 		{
-			access.GrantInput{Object: identity.NamespaceObject("acme"), Role: "rol-ghost", Subject: prn("target")},
+			access.GrantInput{
+				ExpiresAt: nil,
+				Object:    identity.NamespaceObject("acme"),
+				Role:      "rol-ghost",
+				Subject:   prn("target"),
+			},
 			access.ErrNotFound,
 		},
 		{
-			access.GrantInput{Object: identity.CallerObject(), Role: access.RoleViewer, Subject: prn("target")},
+			access.GrantInput{
+				ExpiresAt: nil,
+				Object:    identity.CallerObject(),
+				Role:      access.RoleViewer,
+				Subject:   prn("target"),
+			},
 			access.ErrInvalid,
 		},
 	}
@@ -1391,6 +1412,7 @@ func TestExplainListsOnlyGrantsThatGive(t *testing.T) {
 
 	authz, err := access.NewAuthorizer(
 		access.AuthorizerConfig{
+			Now:   nil,
 			Store: lost, Callers: lost, Collections: nil, Units: lost, Principals: lost,
 		},
 	)
@@ -1580,7 +1602,8 @@ func TestRevokeChecksTheObject(t *testing.T) {
 	f.person(t, "target")
 
 	g, err := f.svc.Grant(t.Context(), testEntry(), admin, access.GrantInput{
-		Object: identity.NamespaceObject("acme"), Role: access.RoleViewer, Subject: prn("target"),
+		ExpiresAt: nil,
+		Object:    identity.NamespaceObject("acme"), Role: access.RoleViewer, Subject: prn("target"),
 	})
 	if err != nil {
 		t.Fatalf("grant: %v", err)
@@ -1642,7 +1665,8 @@ func TestRevokeByID(t *testing.T) {
 	f.grant(t, prn("nsadmin"), access.RoleAdmin, identity.NamespaceObject("acme"))
 
 	held, err := f.svc.Grant(ctx, testEntry(), admin(), access.GrantInput{
-		Object: identity.ServerObject(), Role: access.RoleViewer, Subject: prn("target"),
+		ExpiresAt: nil,
+		Object:    identity.ServerObject(), Role: access.RoleViewer, Subject: prn("target"),
 	})
 	if err != nil {
 		t.Fatalf("grant on the installation: %v", err)
@@ -1661,7 +1685,8 @@ func checkRevokeByID(t *testing.T, f *fixture, obj identity.Object, role, name s
 	ctx := t.Context()
 
 	g, err := f.svc.Grant(ctx, testEntry(), admin(), access.GrantInput{
-		Object: obj, Role: role, Subject: prn("target"),
+		ExpiresAt: nil,
+		Object:    obj, Role: role, Subject: prn("target"),
 	})
 	if err != nil {
 		t.Fatalf("grant on %s: %v", name, err)
@@ -1745,6 +1770,7 @@ func TestRequestCache(t *testing.T) {
 
 	authz, err := access.NewAuthorizer(
 		access.AuthorizerConfig{
+			Now:         nil,
 			Store:       counted,
 			Callers:     counted,
 			Collections: nil,
@@ -2019,28 +2045,32 @@ func TestNamespaceTokenGrantRule(t *testing.T) {
 	acme := identity.NamespaceObject("acme")
 
 	_, partialErr := f.svc.Grant(ctx, testEntry(), partial, access.GrantInput{
-		Object: acme, Role: tokenRole.ID, Subject: prn("target"),
+		ExpiresAt: nil,
+		Object:    acme, Role: tokenRole.ID, Subject: prn("target"),
 	})
 	if !errors.Is(partialErr, access.ErrEscalation) {
 		t.Fatalf("grant by a holder without every data action = %v, want ErrEscalation", partialErr)
 	}
 
 	_, fullErr := f.svc.Grant(ctx, testEntry(), full, access.GrantInput{
-		Object: acme, Role: tokenRole.ID, Subject: prn("target"),
+		ExpiresAt: nil,
+		Object:    acme, Role: tokenRole.ID, Subject: prn("target"),
 	})
 	if fullErr != nil {
 		t.Fatalf("grant by a holder of every data action: %v", fullErr)
 	}
 
 	_, rootErr := f.svc.Grant(ctx, testEntry(), root, access.GrantInput{
-		Object: acme, Role: tokenRole.ID, Subject: prn("target2"),
+		ExpiresAt: nil,
+		Object:    acme, Role: tokenRole.ID, Subject: prn("target2"),
 	})
 	if rootErr != nil {
 		t.Fatalf("grant by a holder of server:manage-access: %v", rootErr)
 	}
 
 	_, installErr := f.svc.Grant(ctx, testEntry(), partial, access.GrantInput{
-		Object: identity.ServerObject(), Role: tokenRole.ID, Subject: prn("target"),
+		ExpiresAt: nil,
+		Object:    identity.ServerObject(), Role: tokenRole.ID, Subject: prn("target"),
 	})
 	if !errors.Is(installErr, access.ErrEscalation) {
 		t.Fatalf("grant on the installation without server:manage-access = %v, want ErrEscalation", installErr)
