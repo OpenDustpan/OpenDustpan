@@ -272,6 +272,10 @@ The assignment of a discovery phase SHALL carry the kind `discovery`, no unit an
 - **WHEN** a runner that reads assignment version 1 polls a pool with a queued discovery phase
 - **THEN** the claim does not give it the discovery phase.
 
+#### Scenario: No compatibility path for assignment version 1
+- **WHEN** the server makes the assignment of a discovery phase
+- **THEN** the assignment carries version 2 and the kind `discovery`, and the server makes no version 1 copy of it and has no converter from version 1.
+
 #### Scenario: A discovery assignment with a unit
 - **WHEN** the launcher gets an assignment with the kind `discovery` and a unit
 - **THEN** the launcher runs no step, and the phase ends `failed`.

@@ -43,7 +43,7 @@ cannot start an apply job.
    writes the configuration of one unit, and `applyCalls(t, dir) map[string]int`
    reads the file. If the runner of the e2e step cannot write to the test
    directory, task 0.1 records it and the lead decides again before task 2.1.
-   (PM option, lead to confirm)
+   (lead-approved 2026-12-07)
 
 ## Contract
 

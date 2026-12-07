@@ -149,7 +149,12 @@ the job. The server runs no code of the repository.
    reads), and the operation of a unit phase keeps version 1, so that an
    older runner inside `runner.MaxSkew` still claims unit phases. The claim
    (`durable.ClaimRequest.MaxVersions`) never gives a discovery phase to an
-   old runner. (lead-approved 2026-12-07)
+   old runner. No release has shipped assignment version 1 to a user: the
+   repository has no tag. So this change adds no compatibility code for
+   version 1: no converter, no alias and no fallback path. Version 1 stays
+   only as the version of a unit phase, and the existing claim filter
+   `MaxVersions` keeps a discovery phase from an old runner.
+   (lead-approved 2026-12-07)
 11. **The profile comes in the start body, for a discovery job only.**
    `startBody` (`internal/api/jobs/start.go:55`) has no profile field on
    main, and its comment says that the server fixes the profile and a
@@ -180,7 +185,7 @@ the job. The server runs no code of the repository.
      profile. For a discovery job the request gives the profile, so the
      function does not list `profile` as a default for it.
    Each check has a defense-in-depth comment that names the other checks.
-   (PM option, lead to confirm)
+   (lead-approved 2026-12-07)
 
 No structure makes a path escape or a count above the limit impossible on the
 runner, because the input is a repository that a principal names. So these

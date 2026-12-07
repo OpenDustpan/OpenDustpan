@@ -188,6 +188,18 @@ When a caller lists entries or checks the chain while the database is unavailabl
 - **WHEN** the database is unavailable
 - **THEN** the server answers 503 with `Retry-After: 5` and `namespace.unavailable`
 
+### Requirement: write-in-a-database-gap-answers-unavailable
+
+When the audit store cannot write an entry of a record because the database is unavailable, the adapter SHALL return an error that wraps `namespace.ErrUnavailable`, and the server SHALL answer 503 with `Retry-After: 5` and `namespace.unavailable`, not `audit.entry-write-unavailable`.
+
+#### Scenario: write-during-a-gap
+- **WHEN** the append of the entry of an allowed record, of a denied record or of a reveal entry fails because the database is unavailable
+- **THEN** the adapter returns an error that wraps `namespace.ErrUnavailable`, no entry of the record exists, and the answer is 503 with `Retry-After: 5` and `namespace.unavailable`
+
+#### Scenario: write-gap-wins-over-the-class-of-the-domain
+- **WHEN** the error of the failed write wraps both `namespace.ErrUnavailable` and `audit.ErrInvalidEntry`, and the class of the domain maps every error to `audit.entry-write-unavailable`
+- **THEN** the answer is 503 with `Retry-After: 5` and `namespace.unavailable`
+
 ### Requirement: installation-scope-steps-are-audited
 
 When the adapter records a tool call on an object with no namespace, it SHALL write the entry in the installation scope chain.

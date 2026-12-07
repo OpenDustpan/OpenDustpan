@@ -23,3 +23,15 @@ The egress HTTP client SHALL use TLS 1.3 for each destination. It SHALL allow TL
 #### Scenario: No retry
 - **WHEN** a handshake fails on the version
 - **THEN** the client does not start a second handshake with a lower version
+
+### Requirement: Effective TLS policy of the egress HTTP client in the API
+
+The egress HTTP client SHALL use only the TLS policy that the settings resource `GET /api/dustpan/v1/settings` shows in `tls.allowTLS12` and `tls.tls12Destinations`, with their effective value, default and source. The client SHALL have no default of its own.
+
+#### Scenario: Default policy shows in the API
+- **WHEN** the server starts with no TLS setting and an operator reads `GET /api/dustpan/v1/settings`
+- **THEN** the answer shows `tls.allowTLS12` `false` and `tls.tls12Destinations` empty, each with the source `default`, and a webhook to a receiver that speaks only TLS 1.2 fails with the version error
+
+#### Scenario: Destination key shows in the API
+- **WHEN** the server starts with `--tls12-destinations hooks.example.com:443` and an operator reads `GET /api/dustpan/v1/settings`
+- **THEN** the answer shows `hooks.example.com:443` in `tls.tls12Destinations` with the source `flag`, and a webhook to `hooks.example.com:443` passes with TLS 1.2

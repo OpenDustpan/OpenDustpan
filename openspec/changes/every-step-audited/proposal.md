@@ -1,5 +1,5 @@
 ---
-version: 12
+version: 13
 ---
 
 Issue: #4155
@@ -24,7 +24,7 @@ Errors the person may hit, and the one command that helps:
 | Read of an entry in a namespace the caller may not read | 404 with the existing error code `audit.entry-not-found`. | `GET /api/audit/entries` |
 | Read or chain check during a database gap | 503 with `Retry-After: 5` and the existing error code `namespace.unavailable`, the same answer as every other API gives to a database gap. The code `audit.entry-read-unavailable` means a server that cannot read one entry (501), and a code never changes its meaning. | `GET /api/audit/check` |
 | An agent call with an invalid reason | 400 with the existing error code `audit.reason-invalid`. The answer repeats nothing of the input. One denial entry is written with the fixed reason text "reason not valid" and no part of the input. The `Toolset` of `dusty-run-names-delegation` gives this answer. | `GET /api/audit/entries` |
-| The server cannot write the audit entry of an agent step or of a denial | 503 with the NEW error code `audit.entry-write-unavailable`. The call has no effect. The `Toolset` of `dusty-run-names-delegation` gives this answer from the error of the adapter of this change. | Try again later |
+| The server cannot write the audit entry of an agent step or of a denial | 503 with the NEW error code `audit.entry-write-unavailable`. The call has no effect. The `Toolset` of `dusty-run-names-delegation` gives this answer from the error of the adapter of this change. When the cause is a database gap, the answer is the existing 503 `namespace.unavailable` with `Retry-After: 5` (task 2.10). | Try again later |
 
 Evidence for the claims above:
 

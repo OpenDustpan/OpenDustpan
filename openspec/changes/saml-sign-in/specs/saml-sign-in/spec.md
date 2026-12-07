@@ -16,6 +16,10 @@ The server SHALL accept a sign-in provider in the mode `saml` only with an `http
 - **WHEN** an administrator creates a SAML provider with a client secret or a client ID, an OIDC provider with no client secret or no client ID, or a provider of an unknown mode
 - **THEN** the server gives 400, seals no secret and stores no provider.
 
+#### Scenario: Empty client ID or secret of a provider that is not SAML
+- **WHEN** an administrator creates an `oidc` or `oauth` provider whose client ID or client secret is present but empty
+- **THEN** the HTTP handler, the service and the store adapter each refuse it alone: the server gives 400, seals no secret and stores no provider.
+
 ### Requirement: Response checks as if the library failed
 
 The server SHALL refuse a SAML response unless the whole document has exactly one assertion, the signature has exactly one reference whose URI is the ID of the signed element, the algorithms are SHA-256 or stronger, and the destination, recipient, audience, issuer, request ID and times match, also when the signature library accepts the response.
