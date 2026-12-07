@@ -34,7 +34,7 @@ If a deletion of a group lowers the count of working break-glass accounts of a s
 
 ### Requirement: group-floor-refusal-audited
 
-Each refusal of a guarded group write SHALL write a separate denied audit entry after the rollback of the write, and SHALL change no row of the write. The entry is best effort: when the write of the entry fails, the server SHALL write a log line and count the failure in the audit failure metric.
+Each refusal of a guarded group write SHALL write an audit entry in the same transaction as the check, and SHALL change no row of the write.
 
 #### Scenario: Refusal writes one audit entry
 - **WHEN** the server refuses a removal of a member or a deletion of a group

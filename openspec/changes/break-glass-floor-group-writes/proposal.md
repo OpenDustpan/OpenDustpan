@@ -35,7 +35,7 @@ Evidence for the claims above:
 - The count runs only when the group holds a current grant that makes a break-glass account work (installation site-administrator or account-administrator, or the role admin on a namespace) and a break-glass person is an active member. Other removals and deletions run no count.
 - The count runs for each scope where the group holds such a grant: the installation, and each namespace.
 - The refusal returns ErrNoWorkingBreakGlass. The principal handlers already map it to 409 with the code principal.no-working-break-glass. No new code, action or route exists.
-- Each refusal writes a separate denied audit entry after the rollback, with the action of the route and the object of the write. The write is best effort, with a log line and the failure metric on loss.
+- Each refusal writes an audit entry in the same transaction as the check, with the action of the route and the object of the write.
 - The guide for break-glass accounts adds the two group writes to the list of the writes that keep the floor.
 
 Out of scope:
