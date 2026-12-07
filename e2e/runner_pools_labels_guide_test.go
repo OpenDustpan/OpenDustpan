@@ -124,8 +124,8 @@ type labelsGuideJob struct {
 
 // labelsGuideWait is the label wait of a job document.
 type labelsGuideWait struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
+	State  string `json:"state"`
+	Reason string `json:"reason"`
 }
 
 // decode reads body into j and checks the required labels gpu=a100.
@@ -152,7 +152,7 @@ func (j *labelsGuideJob) checkWaits(body string) error {
 	const message = "job stays queued; no runner reports labels gpu=a100"
 
 	if !j.waitsForRunner() || !reflect.DeepEqual(j.MissingLabels, map[string]string{"gpu": "a100"}) ||
-		j.LabelWait == nil || j.LabelWait.Code != "queued" || j.LabelWait.Message != message {
+		j.LabelWait == nil || j.LabelWait.State != "queued" || j.LabelWait.Reason != message {
 		return fmt.Errorf("%w: job %s, want a wait for a runner with missingLabels gpu=a100 and the label wait",
 			errRunnerPoolsDocs, body)
 	}

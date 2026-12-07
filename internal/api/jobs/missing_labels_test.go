@@ -106,8 +106,8 @@ func labelledRunner(id, pool string, ns namespace.Name, labels map[string]string
 
 // labelWait is the labelWait member of a job document.
 type labelWait struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
+	State  string `json:"state"`
+	Reason string `json:"reason"`
 }
 
 // labelsAnswer is the part of a job document that this test reads.
@@ -210,7 +210,7 @@ func labelledJob(t *testing.T, state job.State, required map[string]string) job.
 }
 
 // checkLabelWait checks the labelWait member: none for an empty message, else
-// the code queued with the message.
+// the state queued with the reason.
 func checkLabelWait(t *testing.T, got *labelWait, message string) {
 	t.Helper()
 
@@ -222,8 +222,8 @@ func checkLabelWait(t *testing.T, got *labelWait, message string) {
 		return
 	}
 
-	if got == nil || got.Code != "queued" || got.Message != message {
-		t.Errorf("labelWait = %+v, want code queued and message %q", got, message)
+	if got == nil || got.State != "queued" || got.Reason != message {
+		t.Errorf("labelWait = %+v, want state queued and reason %q", got, message)
 	}
 }
 

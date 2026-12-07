@@ -13,13 +13,13 @@ import (
 // labelWaitResponse tells why a job waits for a runner: no runner of its pool
 // reports some of its required labels.
 type labelWaitResponse struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
+	State  string `json:"state"`
+	Reason string `json:"reason"`
 }
 
-// labelWaitQueued is the code of a job that waits for a runner with its
+// labelWaitStateQueued is the state of a job that waits for a runner with its
 // labels.
-const labelWaitQueued = "queued"
+const labelWaitStateQueued = "queued"
 
 // fillMissingLabels sets the missing labels of out, and the wait that names
 // them, for a queued or dispatched job j with required labels: each label that
@@ -60,8 +60,8 @@ func (h *Handler) fillMissingLabels(ctx context.Context, j *job.Job, out *jobRes
 
 	out.MissingLabels = missing
 	out.LabelWait = &labelWaitResponse{
-		Code:    labelWaitQueued,
-		Message: "job stays queued; no runner reports labels " + formatLabels(missing),
+		State:  labelWaitStateQueued,
+		Reason: "job stays queued; no runner reports labels " + formatLabels(missing),
 	}
 
 	return nil

@@ -4669,16 +4669,16 @@
       },
       "LabelWaitResponse": {
         "properties": {
-          "code": {
+          "reason": {
             "type": "string"
           },
-          "message": {
+          "state": {
             "type": "string"
           }
         },
         "required": [
-          "code",
-          "message"
+          "reason",
+          "state"
         ],
         "type": "object"
       },

@@ -149,7 +149,7 @@ For a job that waits for a label, the answer has these fields:
   "state": "dispatched",
   "requiredLabels": {"gpu": "a100"},
   "missingLabels": {"gpu": "a100"},
-  "labelWait": {"code": "queued", "message": "job stays queued; no runner reports labels gpu=a100"}
+  "labelWait": {"state": "queued", "reason": "job stays queued; no runner reports labels gpu=a100"}
 }
 ```
 
