@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -228,5 +229,86 @@ func TestSecondFactorStepRefusesAnAgentFactor(t *testing.T) {
 	_, err := secondFactorStep(ctx, tx, serverAuditTx{q: db.New(tx)}, stepsLive, stepsPrevious)
 	if !errors.Is(err, backup.ErrCorrupt) {
 		t.Fatalf("err = %v, want backup.ErrCorrupt", err)
+	}
+}
+
+// dropRestoredPrincipals removes the principals table of the restored
+// schema, so that each query that reads it fails.
+func dropRestoredPrincipals(ctx context.Context, t *testing.T, tx pgx.Tx) {
+	t.Helper()
+
+	execAll(ctx, t, tx, `DROP TABLE `+stepsLive+`.principals`)
+}
+
+// TestRefuseForeignTOTPFactorsFailsClosedOnAReadError makes the count fail
+// and checks that the check returns the error, so that a factor of an agent
+// cannot pass when the count cannot run. The test fails when the check
+// returns nil on a read error.
+func TestRefuseForeignTOTPFactorsFailsClosedOnAReadError(t *testing.T) {
+	t.Parallel()
+
+	ctx, tx := stagedRestoreTx(t)
+	seedForeignFactor(ctx, t, tx)
+	dropRestoredPrincipals(ctx, t, tx)
+
+	err := refuseForeignTOTPFactors(ctx, tx, stepsLive)
+	if err == nil {
+		t.Fatal("err = nil, want the read error")
+	}
+
+	if errors.Is(err, backup.ErrCorrupt) {
+		t.Fatalf("err = %v, want a read error that is not a verdict on the file", err)
+	}
+}
+
+// TestSecondFactorStepFailsClosedOnAReadError makes the check of the step
+// fail and checks that the step returns the error before it carries a lock or
+// clears a code: the restored factor keeps its counts, the restored code
+// stays, and the live code stays. The step runs in a savepoint, because a
+// failed statement aborts its transaction. The test fails when the step
+// ignores the error of the check, or when the check returns nil on a read
+// error.
+func TestSecondFactorStepFailsClosedOnAReadError(t *testing.T) {
+	t.Parallel()
+
+	ctx, tx := stagedRestoreTx(t)
+
+	execAll(ctx, t, tx,
+		`INSERT INTO `+stepsLive+`.principals (id, kind) VALUES ('prn-a', 'person')`,
+		`INSERT INTO `+stepsLive+`.mfa_totp_factors (id, person_id, failures) VALUES ('tot-a', 'prn-a', 0)`,
+		`INSERT INTO `+stepsPrevious+`.mfa_totp_factors (id, person_id, failures) VALUES ('tot-a', 'prn-a', 7)`,
+		`INSERT INTO `+stepsLive+`.mfa_recovery_codes (person_id, digest) VALUES ('prn-a', '\x01')`,
+		`INSERT INTO `+stepsPrevious+`.mfa_recovery_codes (person_id, digest) VALUES ('prn-a', '\x02')`,
+	)
+	dropRestoredPrincipals(ctx, t, tx)
+
+	sp, err := tx.Begin(ctx)
+	if err != nil {
+		t.Fatalf("savepoint: %v", err)
+	}
+
+	_, stepErr := secondFactorStep(ctx, sp, serverAuditTx{q: db.New(sp)}, stepsLive, stepsPrevious)
+	if stepErr == nil || !strings.Contains(stepErr.Error(), "count TOTP factors of other principals") {
+		t.Fatalf("err = %v, want the read error of the check", stepErr)
+	}
+
+	if err = sp.Rollback(ctx); err != nil {
+		t.Fatalf("roll back the savepoint: %v", err)
+	}
+
+	var failures, restored, previous int64
+	err = tx.QueryRow(ctx, `SELECT failures FROM `+stepsLive+`.mfa_totp_factors`).Scan(&failures)
+	if err != nil || failures != 0 {
+		t.Fatalf("restored factor failures = %d, %v; want 0 (no carry)", failures, err)
+	}
+
+	err = tx.QueryRow(ctx, `SELECT COUNT(*) FROM `+stepsLive+`.mfa_recovery_codes`).Scan(&restored)
+	if err != nil || restored != 1 {
+		t.Fatalf("restored codes = %d, %v; want 1 (no clear)", restored, err)
+	}
+
+	err = tx.QueryRow(ctx, `SELECT COUNT(*) FROM `+stepsPrevious+`.mfa_recovery_codes`).Scan(&previous)
+	if err != nil || previous != 1 {
+		t.Fatalf("live codes = %d, %v; want 1", previous, err)
 	}
 }

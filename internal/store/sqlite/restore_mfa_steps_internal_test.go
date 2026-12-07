@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/backup"
@@ -241,5 +242,82 @@ func TestReplaceAccessFactorsRefusesAnAgentFactor(t *testing.T) {
 
 	if _, err := replaceAccessFactors(ctx, tx); !errors.Is(err, backup.ErrCorrupt) {
 		t.Fatalf("err = %v, want backup.ErrCorrupt", err)
+	}
+}
+
+// dropStagedPrincipals removes the principals table of the staged file, so
+// that each query that reads it fails.
+func dropStagedPrincipals(ctx context.Context, t *testing.T, tx *sql.Tx) {
+	t.Helper()
+
+	if _, err := tx.ExecContext(ctx, `DROP TABLE main.principals`); err != nil {
+		t.Fatalf("drop staged principals: %v", err)
+	}
+}
+
+// TestRefuseForeignTOTPFactorsFailsClosedOnAReadError makes the count fail
+// and checks that the check returns the error, so that a factor of an agent
+// cannot pass when the count cannot run. The test fails when the check
+// returns nil on a read error.
+func TestRefuseForeignTOTPFactorsFailsClosedOnAReadError(t *testing.T) {
+	t.Parallel()
+
+	ctx, tx := stagedRestoreTx(t)
+	seedForeignFactor(ctx, t, tx)
+	dropStagedPrincipals(ctx, t, tx)
+
+	err := refuseForeignTOTPFactors(ctx, tx)
+	if err == nil {
+		t.Fatal("err = nil, want the read error")
+	}
+
+	if errors.Is(err, backup.ErrCorrupt) {
+		t.Fatalf("err = %v, want a read error that is not a verdict on the file", err)
+	}
+}
+
+// TestReplaceAccessFactorsFailsClosedOnAReadError makes the check of the step
+// fail and checks that the step returns the error before it carries a lock or
+// clears a code: the staged factor keeps its counts, the staged code stays,
+// and the live code stays. The test fails when the step ignores the error of
+// the check, or when the check returns nil on a read error.
+func TestReplaceAccessFactorsFailsClosedOnAReadError(t *testing.T) {
+	t.Parallel()
+
+	ctx, tx := stagedRestoreTx(t)
+
+	for _, q := range []string{
+		`INSERT INTO main.principals (id, kind) VALUES ('prn-a', 'person')`,
+		`INSERT INTO main.mfa_totp_factors (id, person_id, failures) VALUES ('tot-a', 'prn-a', 0)`,
+		`INSERT INTO live.mfa_totp_factors (id, person_id, failures) VALUES ('tot-a', 'prn-a', 7)`,
+		`INSERT INTO main.mfa_recovery_codes (person_id, digest) VALUES ('prn-a', x'01')`,
+		`INSERT INTO live.mfa_recovery_codes (person_id, digest) VALUES ('prn-a', x'02')`,
+	} {
+		if _, err := tx.ExecContext(ctx, q); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+	}
+
+	dropStagedPrincipals(ctx, t, tx)
+
+	_, err := replaceAccessFactors(ctx, tx)
+	if err == nil || !strings.Contains(err.Error(), "count TOTP factors of other principals") {
+		t.Fatalf("err = %v, want the read error of the check", err)
+	}
+
+	var failures, staged, live int64
+	err = tx.QueryRowContext(ctx, `SELECT failures FROM main.mfa_totp_factors`).Scan(&failures)
+	if err != nil || failures != 0 {
+		t.Fatalf("staged factor failures = %d, %v; want 0 (no carry)", failures, err)
+	}
+
+	err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM main.mfa_recovery_codes`).Scan(&staged)
+	if err != nil || staged != 1 {
+		t.Fatalf("staged codes = %d, %v; want 1 (no clear)", staged, err)
+	}
+
+	err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM live.mfa_recovery_codes`).Scan(&live)
+	if err != nil || live != 1 {
+		t.Fatalf("live codes = %d, %v; want 1", live, err)
 	}
 }
