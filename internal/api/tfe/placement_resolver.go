@@ -3,7 +3,7 @@ package tfe
 // The placement resolver of the TFE-compatible API. It chooses the collection
 // of a new OpenTofu workspace: the project of the request when it names an
 // existing collection of the namespace, else the first placement rule that
-// matches the workspace name (ADR 329).
+// matches the workspace name.
 //
 // The OpenTofu HTTP backend has no project in its protocol, so its Placer
 // keeps the plain rules. This package serves the TFE create path, where the
@@ -11,6 +11,7 @@ package tfe
 
 import (
 	"context"
+	"fmt"
 
 	"opendustpan.org/opendustpan/internal/api/tofuunit"
 	"opendustpan.org/opendustpan/pkg/collection"
@@ -50,7 +51,15 @@ func NewPlacementResolver(
 func (r *placementResolver) Place(
 	ctx context.Context, ns namespace.Name, tool, project, name string,
 ) (collection.Rule, error) {
-	if id, ok := r.projectCollection(ctx, ns, project); ok {
+	id, ok, err := r.projectCollection(ctx, ns, project)
+	if err != nil {
+		// A store error fails closed: the rules do not place the workspace
+		// when the store could not answer whether the project names a
+		// collection. The Placer records the refusal.
+		return collection.Rule{}, fmt.Errorf("read the collection of project %q: %w", project, err)
+	}
+
+	if ok {
 		return projectRule(ns, project, id), nil
 	}
 
@@ -58,16 +67,17 @@ func (r *placementResolver) Place(
 }
 
 // projectCollection returns the stable ID of the collection that project
-// names, with true. It returns false when the project is missing, when it is
-// not a valid collection name, and when the namespace holds no collection of
-// that name; the rules then place the workspace. The placement that the
+// names, with true. It returns false and no error when the project is missing,
+// when it is not a valid collection name, and when the namespace holds no
+// collection of that name; the rules then place the workspace. It returns the
+// error of the store when the store cannot answer, and the caller refuses. The placement that the
 // project chose is built by projectRule in placement_audit.go, so the audit
 // entry names the project.
 func (r *placementResolver) projectCollection(
 	ctx context.Context, ns namespace.Name, project string,
-) (string, bool) {
+) (string, bool, error) {
 	if project == "" || project == ruleAnyProject {
-		return "", false
+		return "", false, nil
 	}
 
 	// Allowlist at the boundary: only a value that is a valid collection name
@@ -75,12 +85,16 @@ func (r *placementResolver) projectCollection(
 	// rules place the workspace.
 	name, err := collection.ParseName(project)
 	if err != nil {
-		return "", false
+		return "", false, nil
 	}
 
 	id, found, err := r.collections.CollectionID(ctx, identity.CollectionObject(ns, name.String()))
-	if err != nil || !found {
-		return "", false
+	if err != nil {
+		return "", false, fmt.Errorf("collection id: %w", err)
+	}
+
+	if !found {
+		return "", false, nil
 	}
 
 	// Defense in depth: the store checks the collection ID again on the write
@@ -88,8 +102,8 @@ func (r *placementResolver) projectCollection(
 	// form is refused here, before the caller is authorized on the collection
 	// that the ID cannot name again.
 	if collection.ValidateCollectionID(id) != nil {
-		return "", false
+		return "", false, nil
 	}
 
-	return id, true
+	return id, true, nil
 }
