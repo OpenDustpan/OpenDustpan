@@ -757,6 +757,53 @@ func (s *Store) FinalizeStateVersionExpecting(
 	})
 }
 
+// FinalizeStateVersionForClaim implements workspace.StateStore. It runs the
+// checks of FinalizeStateVersionExpecting and also checks, in the same write
+// transaction, that the claim of the merge is live for the stored version.
+func (s *Store) FinalizeStateVersionForClaim(
+	ctx context.Context, sv workspace.StateVersion, fence namespace.Fence, c workspace.ClaimFinalize,
+) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	row, err := codec.FinalizeStateVersionRow(sv)
+	if err != nil {
+		return err
+	}
+
+	return s.inFencedTx(ctx, fence, func(q *db.Queries) error {
+		tx := unitStateTx{q: q, logger: s.logger}
+
+		wrow, guardErr := checkFinalizeGuards(ctx, q, sv, row, &c.Expect)
+		if guardErr != nil {
+			return guardErr
+		}
+
+		if liveErr := checkClaimLive(ctx, q, row.ID, c); liveErr != nil {
+			return liveErr
+		}
+
+		return writeFinalize(ctx, tx, wrow, row)
+	})
+}
+
+// checkClaimLive returns ErrClaimEnded unless the claim of c is live for the
+// stored version versionID, as the query reads it in the transaction of q.
+func checkClaimLive(ctx context.Context, q *db.Queries, versionID string, c workspace.ClaimFinalize) error {
+	_, err := q.GetLiveClaimOfStateVersion(ctx, db.GetLiveClaimOfStateVersionParams{
+		ClaimID: c.ClaimID, VersionID: versionID, NowMs: codec.Millis(c.Now),
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("%w: claim %s", workspace.ErrClaimEnded, c.ClaimID)
+	}
+
+	if err != nil {
+		return fmt.Errorf("read claim of the finalize: %w", err)
+	}
+
+	return nil
+}
+
 // FenceAndUnlock implements workspace.StateStore: it releases the lock of w,
 // finalizes the pending fence version sv and moves the workspace pointer to
 // it, in one fenced transaction. The inventory entry moves with the release.
@@ -922,6 +969,8 @@ func finalizeFenceRow(ctx context.Context, q *db.Queries, row codec.StateVersion
 		ContentKey:      row.ContentKey,
 		Size:            row.Size,
 		ClientEncrypted: clientEncryptedColumn(row.ClientEncrypted),
+		ReceivedMd5:     row.ReceivedMD5,
+		ReceivedSize:    row.ReceivedSize,
 		ID:              row.ID,
 	})
 	if err != nil {
@@ -1067,6 +1116,8 @@ func writeFinalize(
 		ContentKey:      row.ContentKey,
 		Size:            row.Size,
 		ClientEncrypted: clientEncryptedColumn(row.ClientEncrypted),
+		ReceivedMd5:     row.ReceivedMD5,
+		ReceivedSize:    row.ReceivedSize,
 		ID:              row.ID,
 	})
 	if err != nil {
@@ -1384,6 +1435,9 @@ func stateFromRow(row db.StateVersion) (workspace.StateVersion, error) {
 		CreatedAtMs:       row.CreatedAtMs,
 		FinalizedAtMs:     row.FinalizedAtMs,
 		UploadExpiresAtMs: row.UploadExpiresAtMs,
+		OriginJob:         row.OriginJob,
+		ReceivedMD5:       row.ReceivedMd5,
+		ReceivedSize:      row.ReceivedSize,
 	})
 	if err != nil {
 		return workspace.StateVersion{}, err

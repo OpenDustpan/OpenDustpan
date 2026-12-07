@@ -47,9 +47,11 @@ const memInventoryTool = "opentofu"
 type memStore struct {
 	// beforeFence, when set, runs before FenceAndUnlock takes the store lock.
 	beforeFence func(sv workspace.StateVersion)
-	namespaces  map[namespace.Name]namespace.Namespace
-	workspaces  map[workspace.ID]workspace.Workspace
-	deleted     map[workspace.ID]inventory.DeletedEntry
+	// beforeFinalize, when set, runs before a finalize takes the store lock.
+	beforeFinalize func(sv workspace.StateVersion)
+	namespaces     map[namespace.Name]namespace.Namespace
+	workspaces     map[workspace.ID]workspace.Workspace
+	deleted        map[workspace.ID]inventory.DeletedEntry
 	// removed holds each deleted workspace, so a restore brings it back.
 	removed  map[workspace.ID]workspace.Workspace
 	versions map[workspace.StateVersionID]workspace.StateVersion
@@ -71,6 +73,9 @@ type memStore struct {
 	released []audit.Entry
 	// placements holds the placement of each workspace that CreateWorkspacePlaced made.
 	placements map[workspace.ID]workspace.Placement
+	// claimSource holds the claims that FinalizeStateVersionForClaim checks,
+	// as the claims table of a SQL store. Nil means that no claim is live.
+	claimSource *workspace.MemoryClaimStore
 }
 
 type memInventoryKey struct {
@@ -101,6 +106,7 @@ func memPlacement(ns namespace.Name) workspace.Placement {
 func newMemStore() *memStore {
 	return &memStore{
 		beforeFence:    nil,
+		beforeFinalize: nil,
 		namespaces:     map[namespace.Name]namespace.Namespace{},
 		workspaces:     map[workspace.ID]workspace.Workspace{},
 		deleted:        map[workspace.ID]inventory.DeletedEntry{},
@@ -115,6 +121,7 @@ func newMemStore() *memStore {
 		released:       nil,
 		lastLockPass:   time.Time{},
 		placements:     map[workspace.ID]workspace.Placement{},
+		claimSource:    nil,
 	}
 }
 
@@ -726,6 +733,8 @@ func (m *memStore) FenceAndUnlock(
 func (m *memStore) FinalizeStateVersion(
 	_ context.Context, sv workspace.StateVersion, fence namespace.Fence,
 ) error {
+	m.runBeforeFinalize(sv)
+
 	return memFinalize(m, sv, fence, nil)
 }
 
@@ -734,7 +743,64 @@ func (m *memStore) FinalizeStateVersion(
 func (m *memStore) FinalizeStateVersionExpecting(
 	_ context.Context, sv workspace.StateVersion, fence namespace.Fence, expect workspace.StateVersionID,
 ) error {
+	m.runBeforeFinalize(sv)
+
 	return memFinalize(m, sv, fence, &expect)
+}
+
+// FinalizeStateVersionForClaim finalizes as FinalizeStateVersionExpecting
+// does, and also checks that the claim of c is live for the stored version, as
+// the SQL adapters do. The check reads the claims after the hook and before
+// the store lock: the memory claim store calls this store under its own lock,
+// so a read of the claims under mu could wait for each other.
+func (m *memStore) FinalizeStateVersionForClaim(
+	ctx context.Context, sv workspace.StateVersion, fence namespace.Fence, c workspace.ClaimFinalize,
+) error {
+	m.runBeforeFinalize(sv)
+
+	if err := memClaimLive(ctx, m, sv.ID, c); err != nil {
+		return err
+	}
+
+	return memFinalize(m, sv, fence, &c.Expect)
+}
+
+// memClaimLive returns ErrClaimEnded unless the claim of c is on the
+// workspace of the stored version id, belongs to its origin job, is accepted,
+// and has no lease or a lease that ends after c.Now.
+func memClaimLive(ctx context.Context, m *memStore, id workspace.StateVersionID, c workspace.ClaimFinalize) error {
+	m.mu.Lock()
+	stored, ok := m.versions[id]
+	source := m.claimSource
+	m.mu.Unlock()
+
+	if !ok {
+		return workspace.ErrStateVersionNotFound
+	}
+
+	if source == nil {
+		return fmt.Errorf("%w: the store holds no claims", workspace.ErrClaimEnded)
+	}
+
+	claims, err := source.ListClaims(ctx, stored.Workspace)
+	if err != nil {
+		return err
+	}
+
+	for i := range claims {
+		cl := &claims[i]
+		if cl.ID != c.ClaimID || cl.WorkspaceID != stored.Workspace {
+			continue
+		}
+
+		live := stored.Origin.Job != "" && cl.JobID == stored.Origin.Job && cl.State == workspace.ClaimAccepted &&
+			(cl.LeaseEndsAt.IsZero() || cl.LeaseEndsAt.After(c.Now))
+		if live {
+			return nil
+		}
+	}
+
+	return fmt.Errorf("%w: claim %s", workspace.ErrClaimEnded, c.ClaimID)
 }
 
 // memFinalize finalizes sv, and checks the current version when expect is set.
@@ -1141,6 +1207,7 @@ func memLock(lock workspace.Lock) *inventory.Lock {
 type fixture struct {
 	svc        *workspace.Service
 	store      *memStore
+	claims     *workspace.MemoryClaimStore
 	namespaces *namespace.Service
 	secrets    *secret.Service
 	blobs      blob.Store
@@ -1250,6 +1317,27 @@ func newFixtureSized(
 ) fixture {
 	t.Helper()
 
+	return newFixtureClaims(t, fixtureDeps{blobs: blobs, guard: guard, wait: wait, maxState: maxState}, nil)
+}
+
+// fixtureDeps holds the arguments of newFixtureSized.
+type fixtureDeps struct {
+	blobs    blob.Store
+	guard    blobguard.Leases
+	wait     blobguard.WaitCounter
+	maxState int64
+}
+
+// newFixtureClaims is newFixtureSized with wrap as the claim store of the
+// service: wrap gets the memory claim store of the fixture and returns the
+// store that the service uses. A nil wrap uses the memory claim store.
+func newFixtureClaims(
+	t *testing.T, deps fixtureDeps, wrap func(*workspace.MemoryClaimStore) workspace.ClaimStore,
+) fixture {
+	t.Helper()
+
+	blobs, guard, wait, maxState := deps.blobs, deps.guard, deps.wait, deps.maxState
+
 	now := time.Date(2026, time.October, 9, 12, 0, 0, 0, time.UTC)
 	store := newMemStore()
 	acme := namespace.Namespace{
@@ -1272,8 +1360,15 @@ func newFixtureSized(
 
 	secrets := newMemSealer(t, namespaces)
 	refusals := workspacetest.NewRefusals()
+	claims := workspace.NewMemoryClaimStore(store)
+	store.claimSource = claims
 
-	svc, err := workspace.NewService(workspace.Config{
+	var used workspace.ClaimStore = claims
+	if wrap != nil {
+		used = wrap(claims)
+	}
+
+	svc, err := workspace.NewServiceWithClaims(workspace.Config{
 		BlobSweep:          workspacetest.BlobSweep(t),
 		BlobGuard:          guard,
 		OnDeleteWait:       wait,
@@ -1289,7 +1384,7 @@ func newFixtureSized(
 		MaxStateBytes:      maxState,
 		MaxPendingVersions: 0,
 		Retention:          0,
-	})
+	}, used)
 	if err != nil {
 		t.Fatalf("service: %v", err)
 	}
@@ -1305,7 +1400,8 @@ func newFixtureSized(
 	}
 
 	return fixture{
-		svc: svc, store: store, namespaces: namespaces, secrets: secrets, blobs: blobs, refusals: refusals,
+		svc: svc, store: store, claims: claims, namespaces: namespaces,
+		secrets: secrets, blobs: blobs, refusals: refusals,
 		now: &now, ws: ws,
 		sealKEK: nil, sealKeyID: "",
 	}
@@ -4441,6 +4537,12 @@ func (f fencedStates) FinalizeStateVersionExpecting(
 	return namespace.ErrFenced
 }
 
+func (f fencedStates) FinalizeStateVersionForClaim(
+	_ context.Context, _ workspace.StateVersion, _ namespace.Fence, _ workspace.ClaimFinalize,
+) error {
+	return namespace.ErrFenced
+}
+
 // TestRestoreStaleFenceWritesNothing proves a restore whose writes the store
 // fences fails with ErrFenced and changes nothing: no lock, no version and
 // no blob.
@@ -4844,7 +4946,8 @@ func newSealedFixture(t *testing.T) fixture {
 
 	return fixture{
 		svc: svc, store: store, namespaces: namespaces, secrets: secrets, blobs: blobs, refusals: refusals,
-		now: &now, ws: ws,
+		claims: nil,
+		now:    &now, ws: ws,
 		sealKEK: wrapper.kek, sealKeyID: wrapper.id,
 	}
 }
@@ -5661,4 +5764,41 @@ func pendingCount(m *memStore) int {
 	}
 
 	return n
+}
+
+// TestNewServiceWithClaimsRefusesNilStore proves that the constructor of a
+// claim-aware service refuses a nil claim store with ErrMissingDependency.
+func TestNewServiceWithClaimsRefusesNilStore(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+
+	_, err := workspace.NewServiceWithClaims(workspace.Config{
+		BlobGuard:          blobguardtest.None{},
+		OnDeleteWait:       nil,
+		ManualLocks:        nil,
+		Workspaces:         f.store,
+		States:             f.store,
+		Blobs:              f.blobs,
+		Namespaces:         f.namespaces,
+		OutOfScope:         workspacetest.NewRefusals(),
+		Sealer:             f.secrets,
+		Logger:             nil,
+		Now:                func() time.Time { return *f.now },
+		MaxStateBytes:      0,
+		MaxPendingVersions: 0,
+		Retention:          0,
+	}, nil)
+	if !errors.Is(err, workspace.ErrMissingDependency) {
+		t.Fatalf("NewServiceWithClaims(nil) err = %v, want ErrMissingDependency", err)
+	}
+}
+
+// runBeforeFinalize runs the hook beforeFinalize, when set. It runs before the
+// store takes its lock, so a test can land a change, such as a failover,
+// between the caller's read and the finalize.
+func (m *memStore) runBeforeFinalize(sv workspace.StateVersion) {
+	if m.beforeFinalize != nil {
+		m.beforeFinalize(sv)
+	}
 }

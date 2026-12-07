@@ -456,6 +456,12 @@ func (fakeStates) FinalizeStateVersionExpecting(
 	return nil
 }
 
+func (fakeStates) FinalizeStateVersionForClaim(
+	context.Context, workspace.StateVersion, namespace.Fence, workspace.ClaimFinalize,
+) error {
+	return nil
+}
+
 func (fakeStates) FenceAndUnlock(
 	context.Context, workspace.Workspace, workspace.StateVersion, workspace.StateVersionID, namespace.Fence,
 	audit.Entry,
