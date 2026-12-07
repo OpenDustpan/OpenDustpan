@@ -21,7 +21,6 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/job"
-	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
@@ -316,7 +315,7 @@ func guardRun(t *testing.T, tr *guardTransport, a protocol.Assignment) *phaseRun
 
 	return &phaseRun{
 		cfg:             cfg,
-		identity:        stepIdentity{user: nil, self: launcher.Owner{UID: 0, GID: 0}, exe: childExe},
+		identity:        stepIdentity{user: nil, self: testOwner(t), exe: childExe},
 		stepRoot:        "",
 		stepRootDir:     stepRoot,
 		procFS:          os.DirFS("/proc"),

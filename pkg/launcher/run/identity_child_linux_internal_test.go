@@ -59,7 +59,7 @@ func newChildEnv(t *testing.T) childEnv {
 	}
 
 	id := stepIdentity{
-		user: &launcher.StepUser{UID: stepUID, GID: stepGID}, self: launcher.Owner{UID: 0, GID: 0}, exe: exe,
+		user: &launcher.StepUser{UID: stepUID, GID: stepGID}, self: testOwner(t), exe: exe,
 	}
 
 	return childEnv{id: id, base: base, stepRoot: root}
@@ -503,7 +503,7 @@ func TestStepDirInChildRefuses(t *testing.T) {
 
 	// The child of the launcher user leaves a mark when it starts.
 	marked := idAScript(t, e.base, "marked-child", `: > "$0.ran"; exit 1`)
-	alone := idcRun(nil, stepIdentity{user: nil, self: launcher.Owner{UID: 0, GID: 0}, exe: marked})
+	alone := idcRun(nil, stepIdentity{user: nil, self: testOwner(t), exe: marked})
 	alone.checkout = checkout
 
 	for _, dir := range []string{"../x", e.base, "out", "file"} {

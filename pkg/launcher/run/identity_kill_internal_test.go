@@ -142,7 +142,7 @@ func idBNewChild(t *testing.T, remove, intr, kill idBMode) idBChild {
 func (c idBChild) probe(t *testing.T) {
 	t.Helper()
 
-	id := stepIdentity{user: nil, self: launcher.Owner{UID: 0, GID: 0}, exe: c.exe}
+	id := stepIdentity{user: nil, self: testOwner(t), exe: c.exe}
 
 	for range 100 {
 		err := id.runChild([]string{"probe"}, nil, io.Discard)
@@ -154,7 +154,14 @@ func (c idBChild) probe(t *testing.T) {
 			t.Fatalf("probe the child: %v", err)
 		}
 
-		<-time.After(10 * time.Millisecond)
+		timer := time.NewTimer(10 * time.Millisecond)
+
+		select {
+		case <-timer.C:
+		case <-t.Context().Done():
+			timer.Stop()
+			t.Fatalf("probe the child: %v", t.Context().Err())
+		}
 	}
 
 	t.Fatal("the child stays busy")
@@ -362,7 +369,7 @@ func idBNewCase(t *testing.T, site idBSite, u *launcher.StepUser, intr, kill idB
 		r: guardRun(t, newGuardTransport(), assignmentOf("", "")),
 	}
 
-	c.r.identity = stepIdentity{user: u, self: launcher.Owner{UID: 0, GID: 0}, exe: c.child.exe}
+	c.r.identity = stepIdentity{user: u, self: testOwner(t), exe: c.child.exe}
 	c.r.kill = c.rec.kill
 	c.r.sys = idBSys{procSys: c.r.sys, rec: c.rec}
 	c.r.log = slog.New(c.h)
@@ -868,7 +875,7 @@ func idBRemovalRow(t *testing.T, tt idBRemoval) {
 
 	tr := newGuardTransport()
 	r := guardRun(t, tr, a)
-	r.identity = stepIdentity{user: idBStepUser(), self: launcher.Owner{UID: 0, GID: 0}, exe: child.exe}
+	r.identity = stepIdentity{user: idBStepUser(), self: testOwner(t), exe: child.exe}
 	r.stepRootDir = idBStepRoot(t)
 
 	// The test starts no step process: each start is counted and refused.

@@ -222,3 +222,17 @@ func TestCheckStartedRefuses(t *testing.T) {
 		t.Fatalf("checkStarted with no step user = %v, want none", err)
 	}
 }
+
+// testOwner returns the user and the group of the test process, as the
+// launcher user of an identity. A test must not assume user 0: CI runs the
+// tests as another user.
+func testOwner(t *testing.T) launcher.Owner {
+	t.Helper()
+
+	owner, err := processOwner()
+	if err != nil {
+		t.Fatalf("owner of the test process: %v", err)
+	}
+
+	return owner
+}
