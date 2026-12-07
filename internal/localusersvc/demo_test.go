@@ -355,6 +355,7 @@ func extraSiteAdministrator(t *testing.T, f *fixture, grantID, principalID strin
 	t.Helper()
 
 	g := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: time.Now().UTC().Truncate(time.Millisecond), Condition: nil, Object: identity.ServerObject(),
 		ID: grantID, Role: access.RoleSiteAdministrator, CreatedBy: "admin",
 		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: principalID},
@@ -516,6 +517,7 @@ func extraNamespaceAdmin(t *testing.T, f *fixture, grantID, principalID string) 
 	}
 
 	g := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: time.UnixMilli(1700000000000).UTC(), Condition: nil, Object: identity.NamespaceObject(spare[0]),
 		ID: grantID, Role: access.RoleAdmin, CreatedBy: "admin",
 		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: principalID},

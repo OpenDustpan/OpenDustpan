@@ -74,6 +74,7 @@ func racingServiceWith(
 	st := &racingStore{Store: f.store, race: race}
 
 	authz, err := access.NewAuthorizer(access.AuthorizerConfig{
+		Now:   nil,
 		Store: st, Callers: f.store, Collections: port, Units: f.store, Principals: f.store,
 	})
 	if err != nil {
@@ -165,7 +166,8 @@ func TestGrantRefusedAfterARacingRevoke(t *testing.T) {
 	svc, _, _ := racingService(t, f, revokeRace(t, f, prn("bob"), access.RoleAdmin, acme))
 
 	_, err := svc.Grant(t.Context(), testEntry(), bob, access.GrantInput{
-		Object: acme, Role: access.RoleViewer, Subject: prn("carol"),
+		ExpiresAt: nil,
+		Object:    acme, Role: access.RoleViewer, Subject: prn("carol"),
 	})
 	if !errors.Is(err, access.ErrEscalation) {
 		t.Fatalf("grant after a racing revoke of the granter's grant: err = %v, want ErrEscalation", err)
@@ -200,7 +202,8 @@ func TestGrantRefusedAfterARacingMembershipRemoval(t *testing.T) {
 	}
 
 	_, err := svc.Grant(ctx, testEntry(), bob, access.GrantInput{
-		Object: acme, Role: access.RoleViewer, Subject: prn("carol"),
+		ExpiresAt: nil,
+		Object:    acme, Role: access.RoleViewer, Subject: prn("carol"),
 	})
 	if !errors.Is(err, access.ErrEscalation) {
 		t.Fatalf("grant after a racing membership removal: err = %v, want ErrEscalation", err)
@@ -238,7 +241,8 @@ func TestGrantRefusedAfterARacingRoleUpdate(t *testing.T) {
 	}))
 
 	_, err = svc.Grant(t.Context(), testEntry(), admin(), access.GrantInput{
-		Object: acme, Role: role.ID, Subject: prn("carol"),
+		ExpiresAt: nil,
+		Object:    acme, Role: role.ID, Subject: prn("carol"),
 	})
 	if !errors.Is(err, access.ErrInvalid) {
 		t.Fatalf("grant on a namespace after a racing role update: err = %v, want ErrInvalid", err)
@@ -340,7 +344,8 @@ func TestGrantRefusedAfterARacingRevokeOfManageAccess(t *testing.T) {
 	}
 
 	_, err := svc.Grant(ctx, testEntry(), bob, access.GrantInput{
-		Object: acme, Role: access.RoleViewer, Subject: prn("carol"),
+		ExpiresAt: nil,
+		Object:    acme, Role: access.RoleViewer, Subject: prn("carol"),
 	})
 	if !errors.Is(err, identity.ErrDenied) {
 		t.Fatalf("grant after a racing revoke of the granter's manage-access: err = %v, want ErrDenied", err)
@@ -409,7 +414,8 @@ func TestGrantRefusedAfterARacingDisable(t *testing.T) {
 	f.person(t, "carol")
 
 	_, err := svc.Grant(t.Context(), testEntry(), bob, access.GrantInput{
-		Object: acme, Role: access.RoleViewer, Subject: prn("carol"),
+		ExpiresAt: nil,
+		Object:    acme, Role: access.RoleViewer, Subject: prn("carol"),
 	})
 	if !errors.Is(err, access.ErrEscalation) {
 		t.Fatalf("grant after a racing disable of the granter: err = %v, want ErrEscalation", err)
@@ -573,6 +579,7 @@ func grantOnBlue(t *testing.T, f *fixture, subject access.Subject, role string) 
 	fence, e := storetest.GrantWrite(t, f.store, obj, time.Unix(0, 0), "grant:test")
 
 	err := f.store.CreateGrant(t.Context(), access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: time.Unix(0, 0), Condition: nil, Object: obj, ID: "grt-blue-" + subject.ID,
 		Role: role, CreatedBy: "admin", Subject: subject,
 	}, fence, e, nil)
@@ -597,7 +604,8 @@ func TestGrantRefusedAfterARacingMove(t *testing.T) {
 	svc, _, _ := racingServiceWith(t, f, collectionPort(t, f), once(func() { moveWeb(t, f, "blue", "green", "col-2") }))
 
 	_, err := svc.Grant(t.Context(), testEntry(), bob, access.GrantInput{
-		Object: unit, Role: access.RoleViewer, Subject: prn("carol"),
+		ExpiresAt: nil,
+		Object:    unit, Role: access.RoleViewer, Subject: prn("carol"),
 	})
 	if !errors.Is(err, access.ErrUnitMoved) {
 		t.Fatalf("grant on a unit after a racing move: err = %v, want ErrUnitMoved", err)

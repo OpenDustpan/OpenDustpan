@@ -24,6 +24,7 @@ func (e *env) grant(subject access.Subject, role string, obj identity.Object) {
 
 	at := time.UnixMilli(1_700_000_000_000).UTC()
 	g := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: at, Condition: nil, Object: obj, ID: ident.NewID(access.GrantIDPrefix), Role: role,
 		CreatedBy: "admin", Subject: subject,
 	}

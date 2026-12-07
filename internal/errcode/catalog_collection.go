@@ -15,6 +15,8 @@ const (
 	CollectionNotEmpty = "collection.not-empty"
 	// CollectionNotFound means that the collection does not exist in the namespace.
 	CollectionNotFound = "collection.not-found"
+	// CollectionRuleNamed means that a placement rule names the collection, so the delete is refused.
+	CollectionRuleNamed = "collection.rule-named"
 )
 
 // collectionSpecs are the codes of the collections of units.
@@ -34,5 +36,11 @@ func collectionSpecs() []Spec {
 		},
 		{Code: CollectionNotEmpty, Meaning: "the collection still holds units", Args: nil},
 		{Code: CollectionNotFound, Meaning: "the collection does not exist in the namespace", Args: nil},
+		{
+			Code: CollectionRuleNamed,
+			Meaning: "a placement rule names the collection, so the server refuses the delete. " +
+				"Delete the rule with DELETE /api/dustpan/v1/namespaces/{namespace}/placement-rules/{rule} first",
+			Args: nil,
+		},
 	}
 }

@@ -138,6 +138,7 @@ func connectDusty(t *testing.T, store *postgres.Store, person dustyPerson) {
 	t.Helper()
 
 	authorizer, err := access.NewAuthorizer(access.AuthorizerConfig{
+		Now:         nil,
 		Store:       store,
 		Callers:     store,
 		Collections: nil,

@@ -4,3 +4,4 @@ collection.invalid-name
 collection.move-out-locked
 collection.not-empty
 collection.not-found
+collection.rule-named

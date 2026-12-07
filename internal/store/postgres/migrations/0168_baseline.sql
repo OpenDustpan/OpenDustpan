@@ -256,6 +256,8 @@ CREATE TABLE durable_operations (
     not_before_ms bigint NOT NULL,
     created_at_ms bigint NOT NULL,
     updated_at_ms bigint NOT NULL,
+    required_labels text DEFAULT '{}'::text NOT NULL,
+    CONSTRAINT durable_operations_required_labels_check CHECK ((jsonb_typeof((required_labels)::jsonb) = 'object'::text)),
     CONSTRAINT durable_operations_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'running'::text, 'succeeded'::text, 'failed'::text, 'canceled'::text])))
 );
 
@@ -876,6 +878,68 @@ CREATE TABLE member_removals (
     CONSTRAINT member_removals_source_kind_check CHECK ((source_kind = ANY (ARRAY['identity-provider'::text, 'scim-token'::text])))
 );
 
+CREATE TABLE mfa_pending_sign_ins (
+    digest text NOT NULL,
+    id text NOT NULL,
+    person_id text NOT NULL,
+    method text NOT NULL,
+    source_ip text DEFAULT ''::text NOT NULL,
+    user_agent text DEFAULT ''::text NOT NULL,
+    failures bigint DEFAULT 0 NOT NULL,
+    enrolls_only boolean DEFAULT false NOT NULL,
+    created_at_ms bigint NOT NULL,
+    first_at_ms bigint NOT NULL,
+    expires_at_ms bigint NOT NULL,
+    CONSTRAINT mfa_pending_sign_ins_check CHECK (((expires_at_ms > created_at_ms) AND ((expires_at_ms - created_at_ms) <= 300000))),
+    CONSTRAINT mfa_pending_sign_ins_digest_check CHECK ((digest ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT mfa_pending_sign_ins_failures_check CHECK (((failures >= 0) AND (failures <= 5))),
+    CONSTRAINT mfa_pending_sign_ins_id_check CHECK ((("left"(id, 4) = 'psi-'::text) AND (length(id) <= 128))),
+    CONSTRAINT mfa_pending_sign_ins_method_check CHECK ((method = ANY (ARRAY['password'::text, 'ldap'::text]))),
+    CONSTRAINT mfa_pending_sign_ins_source_ip_check CHECK ((octet_length(source_ip) <= 64)),
+    CONSTRAINT mfa_pending_sign_ins_user_agent_check CHECK ((octet_length(user_agent) <= 512))
+);
+
+CREATE TABLE mfa_recovery_codes (
+    person_id text NOT NULL,
+    digest text NOT NULL,
+    CONSTRAINT mfa_recovery_codes_digest_check CHECK ((digest ~ '^[0-9a-f]{64}$'::text))
+);
+
+CREATE TABLE mfa_totp_attempts (
+    id text NOT NULL,
+    person_id text NOT NULL,
+    totp_id text NOT NULL,
+    count bigint NOT NULL,
+    at_ms bigint NOT NULL,
+    expires_at_ms bigint NOT NULL,
+    consumed_at_ms bigint,
+    CONSTRAINT mfa_totp_attempts_check CHECK ((expires_at_ms > at_ms)),
+    CONSTRAINT mfa_totp_attempts_count_check CHECK ((count >= 0)),
+    CONSTRAINT mfa_totp_attempts_id_check CHECK ((("left"(id, 4) = 'tra-'::text) AND (length(id) <= 128)))
+);
+
+CREATE TABLE mfa_totp_factors (
+    id text NOT NULL,
+    person_id text NOT NULL,
+    sealed bytea NOT NULL,
+    pending boolean NOT NULL,
+    pending_until_ms bigint DEFAULT 0 NOT NULL,
+    last_step bigint DEFAULT 0 NOT NULL,
+    failures bigint DEFAULT 0 NOT NULL,
+    locked_until_ms bigint DEFAULT 0 NOT NULL,
+    disabled boolean DEFAULT false NOT NULL,
+    sign_in_failures bigint DEFAULT 0 NOT NULL,
+    sign_in_locked_until_ms bigint DEFAULT 0 NOT NULL,
+    CONSTRAINT mfa_totp_factors_failures_check CHECK ((failures >= 0)),
+    CONSTRAINT mfa_totp_factors_id_check CHECK ((("left"(id, 4) = 'tot-'::text) AND (length(id) <= 128))),
+    CONSTRAINT mfa_totp_factors_last_step_check CHECK (((last_step >= 0) AND (last_step <= 8446743359::bigint))),
+    CONSTRAINT mfa_totp_factors_locked_until_ms_check CHECK (((locked_until_ms >= 0) AND (locked_until_ms <= 253402300799999::bigint))),
+    CONSTRAINT mfa_totp_factors_pending_until_ms_check CHECK (((pending_until_ms >= 0) AND (pending_until_ms <= 253402300799999::bigint))),
+    CONSTRAINT mfa_totp_factors_sealed_check CHECK (((length(sealed) >= 1) AND (length(sealed) <= 4096))),
+    CONSTRAINT mfa_totp_factors_sign_in_failures_check CHECK ((sign_in_failures >= 0)),
+    CONSTRAINT mfa_totp_factors_sign_in_locked_until_ms_check CHECK (((sign_in_locked_until_ms >= 0) AND (sign_in_locked_until_ms <= 253402300799999::bigint)))
+);
+
 CREATE TABLE name_lock_key (
     id integer NOT NULL,
     key bytea NOT NULL,
@@ -1281,6 +1345,14 @@ CREATE TABLE redactions (
     CONSTRAINT redactions_item_key_id_check CHECK ((item_key_id <> ''::text)),
     CONSTRAINT redactions_item_key UNIQUE (namespace_id, tool, unit_id, kind, item_id)
 );
+
+CREATE INDEX mfa_pending_sign_ins_expiry ON mfa_pending_sign_ins USING btree (expires_at_ms);
+
+CREATE INDEX mfa_totp_attempts_totp ON mfa_totp_attempts USING btree (totp_id);
+
+CREATE UNIQUE INDEX mfa_totp_factors_active ON mfa_totp_factors USING btree (person_id) WHERE (NOT pending);
+
+CREATE UNIQUE INDEX mfa_totp_factors_pending ON mfa_totp_factors USING btree (person_id) WHERE pending;
 
 CREATE INDEX redactions_unit_time ON redactions USING btree (namespace_id, tool, unit_id, redacted_at_ms, id);
 
@@ -2157,6 +2229,21 @@ ALTER TABLE ONLY member_removal_alerts
 ALTER TABLE ONLY member_removals
     ADD CONSTRAINT member_removals_pkey PRIMARY KEY (id);
 
+ALTER TABLE ONLY mfa_pending_sign_ins
+    ADD CONSTRAINT mfa_pending_sign_ins_id_key UNIQUE (id);
+
+ALTER TABLE ONLY mfa_pending_sign_ins
+    ADD CONSTRAINT mfa_pending_sign_ins_pkey PRIMARY KEY (digest);
+
+ALTER TABLE ONLY mfa_recovery_codes
+    ADD CONSTRAINT mfa_recovery_codes_pkey PRIMARY KEY (person_id, digest);
+
+ALTER TABLE ONLY mfa_totp_attempts
+    ADD CONSTRAINT mfa_totp_attempts_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY mfa_totp_factors
+    ADD CONSTRAINT mfa_totp_factors_pkey PRIMARY KEY (id);
+
 ALTER TABLE ONLY name_lock_key
     ADD CONSTRAINT name_lock_key_pkey PRIMARY KEY (id);
 
@@ -2781,6 +2868,21 @@ ALTER TABLE ONLY local_users
 
 ALTER TABLE ONLY manual_locks
     ADD CONSTRAINT manual_locks_namespace_fkey FOREIGN KEY (namespace) REFERENCES namespaces(name);
+
+ALTER TABLE ONLY mfa_pending_sign_ins
+    ADD CONSTRAINT mfa_pending_sign_ins_person_id_fkey FOREIGN KEY (person_id) REFERENCES principals(id);
+
+ALTER TABLE ONLY mfa_recovery_codes
+    ADD CONSTRAINT mfa_recovery_codes_person_id_fkey FOREIGN KEY (person_id) REFERENCES principals(id);
+
+ALTER TABLE ONLY mfa_totp_attempts
+    ADD CONSTRAINT mfa_totp_attempts_person_id_fkey FOREIGN KEY (person_id) REFERENCES principals(id);
+
+ALTER TABLE ONLY mfa_totp_attempts
+    ADD CONSTRAINT mfa_totp_attempts_totp_id_fkey FOREIGN KEY (totp_id) REFERENCES mfa_totp_factors(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY mfa_totp_factors
+    ADD CONSTRAINT mfa_totp_factors_person_id_fkey FOREIGN KEY (person_id) REFERENCES principals(id);
 
 ALTER TABLE ONLY object_context
     ADD CONSTRAINT object_context_namespace_id_fkey FOREIGN KEY (namespace_id) REFERENCES namespaces(id);

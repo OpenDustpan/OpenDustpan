@@ -638,7 +638,32 @@ func devStripBaseCases() []devStripCase {
 // devStripCases lists the base cases, then the cases of the agent record and
 // its sponsors.
 func devStripCases() []devStripCase {
-	return append(devStripBaseCases(), devStripAgentCases()...)
+	return slices.Concat(devStripBaseCases(), devStripFactorCases(), devStripAgentCases())
+}
+
+// devStripFactorCases lists the cases of the second factors: a TOTP factor
+// of a dev person.
+func devStripFactorCases() []devStripCase {
+	return []devStripCase{
+		{
+			name: "a dev principal with a TOTP factor",
+			add: func(t *testing.T, e *devExport) *devExport {
+				t.Helper()
+
+				out := e.with(t, "principals", DevPrincipalRow("prn-dev", "dev:admin"))
+
+				return out.with(t, backup.TableTOTPFactors, DevTOTPFactorRow("tot-dev", "prn-dev"))
+			},
+			classes: map[backup.DevRemovalClass]int64{backup.RemovedPrincipals: 1, backup.RemovedTOTPFactors: 1},
+			principals: map[string]map[backup.DevRemovalClass]int64{
+				"dev:admin": {backup.RemovedTOTPFactors: 1},
+			},
+			approvers: nil,
+			noDev:     false,
+			bodies:    nil,
+			after:     nil,
+		},
+	}
 }
 
 // devStripAgentCases lists the cases of the agent record and its sponsors: a

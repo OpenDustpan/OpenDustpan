@@ -22,6 +22,8 @@ func ServeFlags() []*Setting {
 		"console-hsts",
 		"tls-cert",
 		"tls-key",
+		"allow-tls12",
+		"tls12-destinations",
 		"public-url",
 		AllowPlainHTTPFlag,
 		"issuer-base-url",

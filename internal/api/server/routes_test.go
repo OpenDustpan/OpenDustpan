@@ -633,19 +633,23 @@ func seedRouteAccess(t *testing.T, st *sqlite.Store) *access.Service {
 
 	grants := []access.Grant{
 		{
+			ExpiresAt: nil,
 			CreatedAt: at, Condition: nil, Object: identity.ServerObject(), ID: "grt-routes-tester",
 			Role: access.RoleSiteAdministrator, CreatedBy: "admin",
 			Subject: access.Subject{Kind: access.SubjectPrincipal, ID: testCallerID},
 		},
 		{
+			ExpiresAt: nil,
 			CreatedAt: at, Condition: nil, Object: identity.ServerObject(), ID: testServerGrantID,
 			Role: access.RoleViewer, CreatedBy: "admin", Subject: other,
 		},
 		{
+			ExpiresAt: nil,
 			CreatedAt: at, Condition: nil, Object: identity.NamespaceObject(testNamespace), ID: testNamespaceGrantID,
 			Role: access.RoleViewer, CreatedBy: "admin", Subject: other,
 		},
 		{
+			ExpiresAt: nil,
 			CreatedAt: at,
 			Condition: nil,
 			Object: identity.CollectionObject(testNamespace, testCollection).
@@ -656,10 +660,12 @@ func seedRouteAccess(t *testing.T, st *sqlite.Store) *access.Service {
 			Subject:   other,
 		},
 		{
+			ExpiresAt: nil,
 			CreatedAt: at, Condition: nil, Object: unit, ID: testUnitGrantID,
 			Role: access.RoleViewer, CreatedBy: "admin", Subject: other,
 		},
 		{
+			ExpiresAt: nil,
 			CreatedAt: at, Condition: nil, Object: identity.PrincipalObject(testOtherPrincipalID),
 			ID: testPrincipalGrantID, Role: access.RoleTokenManager, CreatedBy: "admin",
 			Subject: access.Subject{Kind: access.SubjectPrincipal, ID: testPrincipalID},
@@ -675,7 +681,14 @@ func seedRouteAccess(t *testing.T, st *sqlite.Store) *access.Service {
 	}
 
 	authz, err := access.NewAuthorizer(
-		access.AuthorizerConfig{Store: st, Callers: st, Collections: stubCollections{}, Units: st, Principals: st},
+		access.AuthorizerConfig{
+			Now:         nil,
+			Store:       st,
+			Callers:     st,
+			Collections: stubCollections{},
+			Units:       st,
+			Principals:  st,
+		},
 	)
 	if err != nil {
 		t.Fatalf("access authorizer: %v", err)

@@ -64,6 +64,7 @@ func seedRealPrincipal(t *testing.T, st *sqlite.Store, subject, role string, obj
 	}
 
 	grt := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: at, Condition: nil, Object: obj, ID: "grt-" + subject, Role: role, CreatedBy: "admin",
 		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: prn.ID},
 	}
@@ -103,6 +104,7 @@ func TestServerScopeWithBuiltInRoles(t *testing.T) {
 	}
 
 	authz, err := access.NewAuthorizer(access.AuthorizerConfig{
+		Now:   nil,
 		Store: st, Callers: st, Collections: nil, Units: st, Principals: st,
 	})
 	if err != nil {

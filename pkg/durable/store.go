@@ -34,7 +34,8 @@ type Store interface {
 	// It returns ErrInvalid for a request that fails Validate, and
 	// ErrKeyConflict when the key names an operation of another kind. A
 	// second start with the same key and kind returns the first operation,
-	// whatever its input, version and state.
+	// whatever its input, version, required labels and state. The store
+	// keeps req.Labels with the operation.
 	Start(ctx context.Context, req StartRequest) (op Operation, created bool, err error)
 
 	// Get returns the operation id, or ErrNotFound.
@@ -46,7 +47,10 @@ type Store interface {
 
 	// Claim takes one operation that req.Allows and that can run now, and
 	// returns it with its new claim. An operation of a version above the
-	// limit of its kind in req.MaxVersions stays for another claimer. An operation can run when it is pending and its
+	// limit of its kind in req.MaxVersions stays for another claimer. An
+	// operation whose required labels req does not hold (ClaimRequest.Holds)
+	// stays for another claimer too, also for a takeover: the store matches
+	// the labels in the transaction of the claim. An operation can run when it is pending and its
 	// NotBefore has passed, or when it is running and its claim expired.
 	// The claim sets the state to running, increments the token and the
 	// attempt, records req.Owner, and sets the expiry to now plus req.Lease.

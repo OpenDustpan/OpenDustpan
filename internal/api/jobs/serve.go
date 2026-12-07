@@ -23,36 +23,45 @@ import (
 // request takes. PoolID is the ID of the pool. A pool that no longer exists, or
 // that belongs to another namespace, has no name in the answer.
 type jobResponse struct {
-	ID           string            `json:"id"`
-	Namespace    string            `json:"namespace"`
-	Unit         unitResponse      `json:"unit"`
-	Operation    string            `json:"operation"`
-	Purpose      string            `json:"purpose,omitempty"`
-	Executor     string            `json:"executor"`
-	State        string            `json:"state"`
-	Wait         string            `json:"wait,omitempty"`
-	Reason       string            `json:"reason,omitempty"`
-	Location     locationResponse  `json:"location"`
-	Pool         string            `json:"pool,omitempty"`
-	PoolID       string            `json:"poolID,omitempty"`
-	Profile      string            `json:"profile,omitempty"`
-	Defaulted    []string          `json:"defaulted,omitempty"`
-	RefProtected bool              `json:"refProtected"`
-	Steps        []stepResponse    `json:"steps"`
-	Phases       []phaseResponse   `json:"phases"`
-	Current      int               `json:"current"`
-	StartedBy    string            `json:"startedBy,omitempty"`
-	Source       string            `json:"source,omitempty"`
-	Agent        string            `json:"agent,omitempty"`
-	AgentMode    string            `json:"agentMode,omitempty"`
-	BreakGlass   *breakGlassBody   `json:"breakGlass,omitempty"`
-	Trigger      *triggerResponse  `json:"trigger,omitempty"`
-	Delivery     *deliveryResponse `json:"delivery,omitempty"`
-	Closed       *closedResponse   `json:"closed,omitempty"`
-	Verification string            `json:"verification,omitempty"`
-	Version      int64             `json:"version"`
-	CreatedAt    time.Time         `json:"createdAt"`
-	UpdatedAt    time.Time         `json:"updatedAt"`
+	ID           string           `json:"id"`
+	Namespace    string           `json:"namespace"`
+	Unit         unitResponse     `json:"unit"`
+	Operation    string           `json:"operation"`
+	Purpose      string           `json:"purpose,omitempty"`
+	Executor     string           `json:"executor"`
+	State        string           `json:"state"`
+	Wait         string           `json:"wait,omitempty"`
+	Reason       string           `json:"reason,omitempty"`
+	Location     locationResponse `json:"location"`
+	Pool         string           `json:"pool,omitempty"`
+	PoolID       string           `json:"poolID,omitempty"`
+	Profile      string           `json:"profile,omitempty"`
+	Defaulted    []string         `json:"defaulted,omitempty"`
+	RefProtected bool             `json:"refProtected"`
+	// RequiredLabels are the labels that a runner must hold to claim a phase
+	// of the job. It is always present, and the empty object for a job that
+	// requires no label, so that the answer shows the effective value.
+	RequiredLabels map[string]string `json:"requiredLabels"`
+	// MissingLabels are the required labels that no runner of the pool of a
+	// queued or dispatched job reports. The read of one job fills it.
+	MissingLabels map[string]string `json:"missingLabels,omitempty"`
+	// LabelWait tells why the job waits when MissingLabels is not empty.
+	LabelWait    *labelWaitResponse `json:"labelWait,omitempty"`
+	Steps        []stepResponse     `json:"steps"`
+	Phases       []phaseResponse    `json:"phases"`
+	Current      int                `json:"current"`
+	StartedBy    string             `json:"startedBy,omitempty"`
+	Source       string             `json:"source,omitempty"`
+	Agent        string             `json:"agent,omitempty"`
+	AgentMode    string             `json:"agentMode,omitempty"`
+	BreakGlass   *breakGlassBody    `json:"breakGlass,omitempty"`
+	Trigger      *triggerResponse   `json:"trigger,omitempty"`
+	Delivery     *deliveryResponse  `json:"delivery,omitempty"`
+	Closed       *closedResponse    `json:"closed,omitempty"`
+	Verification string             `json:"verification,omitempty"`
+	Version      int64              `json:"version"`
+	CreatedAt    time.Time          `json:"createdAt"`
+	UpdatedAt    time.Time          `json:"updatedAt"`
 }
 
 type unitResponse struct {
@@ -222,6 +231,14 @@ func (h *Handler) answerJob(ctx context.Context, w http.ResponseWriter, status i
 
 	out.Pool = name
 
+	// A failed list of the runners answers 500, and never a document that
+	// says that no label is missing.
+	if err := h.fillMissingLabels(ctx, j, &out); err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
 	h.writeJSON(ctx, w, status, out)
 }
 
@@ -247,6 +264,11 @@ func (h *Handler) writeStartedJob(
 	}
 
 	out.Pool = name
+
+	if err := h.fillMissingLabels(ctx, j, &out); err != nil {
+		h.logger.WarnContext(ctx, "the started job has no missing labels in the answer",
+			slog.String("job", string(j.ID)), slog.String("error", err.Error()))
+	}
 
 	h.writeJSON(ctx, w, status, out)
 }
@@ -292,6 +314,18 @@ func setETag(w http.ResponseWriter, j *job.Job) {
 // at the start, so no new job holds one. This check stays so that a record
 // from before that check, or from another writer of the store, never gives a
 // caller the password or the user name that a repository URL can hold.
+// requiredLabelsOf returns the required labels of s for the answer: a copy,
+// and an empty map, not nil, for a spec that requires no label, so that the
+// document always holds the member.
+func requiredLabelsOf(s *job.Spec) map[string]string {
+	labels := s.RequiredLabels()
+	if labels == nil {
+		return map[string]string{}
+	}
+
+	return labels
+}
+
 func answerLocation(s *job.Spec) locationResponse {
 	l := s.Location
 	out := locationResponse{
@@ -343,33 +377,36 @@ func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) j
 		Unit: unitResponse{
 			ID: j.Spec.Unit.UnitID(), Tool: toolLabel(j.Spec.Unit.Tool()), Name: j.Spec.Unit.UnitName(),
 		},
-		Operation:    string(j.Spec.Operation),
-		Purpose:      string(j.Spec.Purpose),
-		Executor:     string(j.Spec.Executor),
-		State:        string(j.State),
-		Wait:         string(j.Wait),
-		Reason:       j.Reason,
-		Location:     answerLocation(&j.Spec),
-		Pool:         "",
-		PoolID:       j.Spec.Pool,
-		Profile:      j.Spec.Profile,
-		Defaulted:    slices.Clone(j.Spec.Defaulted),
-		RefProtected: j.Spec.RefProtected,
-		Steps:        make([]stepResponse, 0, len(j.Spec.Steps)),
-		Phases:       make([]phaseResponse, 0, len(j.Phases)),
-		Current:      j.Current,
-		StartedBy:    j.StartedBy,
-		Source:       string(j.Source),
-		Agent:        j.Agent,
-		AgentMode:    string(j.AgentMode),
-		BreakGlass:   nil,
-		Trigger:      nil,
-		Delivery:     nil,
-		Closed:       nil,
-		Verification: string(j.Verification),
-		Version:      j.Version,
-		CreatedAt:    j.CreatedAt,
-		UpdatedAt:    j.UpdatedAt,
+		Operation:      string(j.Spec.Operation),
+		Purpose:        string(j.Spec.Purpose),
+		Executor:       string(j.Spec.Executor),
+		State:          string(j.State),
+		Wait:           string(j.Wait),
+		Reason:         j.Reason,
+		Location:       answerLocation(&j.Spec),
+		Pool:           "",
+		PoolID:         j.Spec.Pool,
+		Profile:        j.Spec.Profile,
+		Defaulted:      slices.Clone(j.Spec.Defaulted),
+		RefProtected:   j.Spec.RefProtected,
+		RequiredLabels: requiredLabelsOf(&j.Spec),
+		MissingLabels:  nil,
+		LabelWait:      nil,
+		Steps:          make([]stepResponse, 0, len(j.Spec.Steps)),
+		Phases:         make([]phaseResponse, 0, len(j.Phases)),
+		Current:        j.Current,
+		StartedBy:      j.StartedBy,
+		Source:         string(j.Source),
+		Agent:          j.Agent,
+		AgentMode:      string(j.AgentMode),
+		BreakGlass:     nil,
+		Trigger:        nil,
+		Delivery:       nil,
+		Closed:         nil,
+		Verification:   string(j.Verification),
+		Version:        j.Version,
+		CreatedAt:      j.CreatedAt,
+		UpdatedAt:      j.UpdatedAt,
 	}
 
 	for i := range j.Spec.Steps {

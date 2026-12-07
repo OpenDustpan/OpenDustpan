@@ -75,7 +75,8 @@ func runGateRoutesOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 	defer restoreFreshAuth()
 
 	gateRoutesCall(ctx, t, env, principalStep{
-		http.MethodPost, "/api/server/namespaces", `{"name":"` + gateRoutesNamespace + `"}`, http.StatusCreated,
+		http.MethodPost, "/api/server/namespaces",
+		`{"name":"` + gateRoutesNamespace + `","defaultPlacement":false}`, http.StatusCreated,
 	})
 
 	env.SeedCatchAllPlacement(ctx, t, gateRoutesNamespace)

@@ -384,6 +384,13 @@ func (s *service) StartOnce(ctx context.Context, a Actor, req StartRequest) (Job
 		return Job{}, false, err
 	}
 
+	// The required labels come from the request alone: the service sets them
+	// itself, so a planner can neither drop them nor add a default label.
+	spec, err = spec.WithRequiredLabels(req.RequiredLabels)
+	if err != nil {
+		return Job{}, false, err
+	}
+
 	// The service sets the list itself, so a planner can neither hide a
 	// default nor invent one.
 	spec.Defaulted = DefaultedValues(&req, &spec)

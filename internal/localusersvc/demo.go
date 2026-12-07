@@ -268,6 +268,7 @@ func (d *DemoSeed) grant(ctx context.Context, subject access.Subject, role strin
 	}
 
 	g := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: d.now().UTC().Truncate(time.Millisecond), Condition: nil, Object: obj,
 		ID: ident.NewID(access.GrantIDPrefix), Role: role, CreatedBy: DemoCreator, Subject: subject,
 	}

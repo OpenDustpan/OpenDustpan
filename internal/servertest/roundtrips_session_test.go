@@ -190,6 +190,7 @@ func (h *rtHarness) createStarter() {
 	fence, entry := storetest.GrantWrite(h.t, st, obj, at, "grant:roundtrips")
 
 	grant := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: at, Condition: nil, Object: obj, ID: "grt-admin-planner", Role: access.RolePlanner,
 		CreatedBy: "admin", Subject: access.Subject{Kind: access.SubjectPrincipal, ID: p.ID},
 	}

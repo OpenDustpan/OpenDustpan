@@ -343,6 +343,10 @@ type Spec struct {
 	// fixed with the rest of the spec, so a later change of the protected
 	// branches does not change it. An absent field reads as false.
 	RefProtected bool
+	// requiredLabels are the labels that a runner must hold to claim a phase
+	// of a runner job. WithRequiredLabels checks and sets them, and
+	// RequiredLabels reads them.
+	requiredLabels map[string]string
 }
 
 // The names that Spec.Defaulted holds.

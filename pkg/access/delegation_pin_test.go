@@ -37,7 +37,8 @@ func (f *fixture) grantedRole(tb testing.TB) access.Role {
 	r := f.customRole(tb, identity.ActionPrincipalManageTokens)
 
 	g, err := f.svc.Grant(tb.Context(), testEntry(), admin(), access.GrantInput{
-		Object: identity.PrincipalObject("prn-svc"), Role: r.ID, Subject: prn("bob"),
+		ExpiresAt: nil,
+		Object:    identity.PrincipalObject("prn-svc"), Role: r.ID, Subject: prn("bob"),
 	})
 	if err != nil {
 		tb.Fatalf("grant the role on the principal: %v", err)
@@ -106,7 +107,8 @@ func TestGrantOnAPrincipalTakesDelegationActionsOnly(t *testing.T) {
 			}
 
 			g, err := f.svc.Grant(ctx, testEntry(), admin(), access.GrantInput{
-				Object: identity.PrincipalObject("prn-svc"), Role: role.ID, Subject: prn("bob"),
+				ExpiresAt: nil,
+				Object:    identity.PrincipalObject("prn-svc"), Role: role.ID, Subject: prn("bob"),
 			})
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("grant of role %s on a principal = %v, want %v", role.ID, err, tc.want)

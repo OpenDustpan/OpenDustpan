@@ -182,7 +182,8 @@ func TestRevokeAndDeleteNeedTheirActions(t *testing.T) {
 	f.person(t, "boss")
 
 	boss, err := f.svc.Grant(ctx, testEntry(), admin(), access.GrantInput{
-		Object: identity.ServerObject(), Role: access.RoleSiteAdministrator, Subject: prn("boss"),
+		ExpiresAt: nil,
+		Object:    identity.ServerObject(), Role: access.RoleSiteAdministrator, Subject: prn("boss"),
 	})
 	if err != nil {
 		t.Fatalf("grant: %v", err)
@@ -263,7 +264,8 @@ func enableSetup(tb testing.TB) (principals *principal.Service, acct, sam identi
 	f.person(tb, "boss")
 
 	_, err := f.svc.Grant(ctx, testEntry(), admin(), access.GrantInput{
-		Object: identity.ServerObject(), Role: access.RoleSiteAdministrator, Subject: prn("boss"),
+		ExpiresAt: nil,
+		Object:    identity.ServerObject(), Role: access.RoleSiteAdministrator, Subject: prn("boss"),
 	})
 	if err != nil {
 		tb.Fatalf("grant: %v", err)
@@ -363,7 +365,8 @@ func checkEqualAdmins(t *testing.T, f *fixture) {
 	f.grant(t, prn("alice"), access.RoleAdmin, acme)
 
 	_, err := f.svc.Grant(ctx, testEntry(), alice, access.GrantInput{
-		Object: acme, Role: access.RoleAdmin, Subject: prn("bob"),
+		ExpiresAt: nil,
+		Object:    acme, Role: access.RoleAdmin, Subject: prn("bob"),
 	})
 	if err != nil {
 		t.Fatalf("namespace admin grants admin: %v", err)
@@ -448,7 +451,8 @@ func TestUnitGrantsFollowTheStableID(t *testing.T) {
 	missing := unitObject(t, "acme", "api/prod")
 
 	_, err = f.svc.Grant(ctx, testEntry(), admin(), access.GrantInput{
-		Object: missing, Role: access.RoleViewer, Subject: prn("alice"),
+		ExpiresAt: nil,
+		Object:    missing, Role: access.RoleViewer, Subject: prn("alice"),
 	})
 	if !errors.Is(err, access.ErrNotFound) {
 		t.Fatalf("grant on a unit that does not exist = %v, want ErrNotFound", err)
@@ -476,7 +480,8 @@ func TestGrantRacesADelete(t *testing.T) {
 		wg.Go(func() {
 			// The grant may lose the race: then it answers ErrNotFound.
 			_, err := f.svc.Grant(ctx, testEntry(), admin(), access.GrantInput{
-				Object: identity.NamespaceObject("acme"), Role: access.RoleViewer, Subject: prn(subject),
+				ExpiresAt: nil,
+				Object:    identity.NamespaceObject("acme"), Role: access.RoleViewer, Subject: prn(subject),
 			})
 			if err != nil && !errors.Is(err, access.ErrNotFound) && !errors.Is(err, principal.ErrNotFound) {
 				t.Errorf("grant to %s: %v", subject, err)

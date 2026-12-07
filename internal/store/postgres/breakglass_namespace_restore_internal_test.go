@@ -141,6 +141,7 @@ func seedNamespaceWorkingBreakGlass(t *testing.T, s *Store, ns namespace.Namespa
 	}
 
 	grant := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: at, Condition: nil, Object: identity.NamespaceObject(ns.Name), ID: "grt-" + id,
 		Role: access.RoleAdmin, CreatedBy: "admin",
 		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: id},

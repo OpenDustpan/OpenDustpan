@@ -38,7 +38,7 @@ Changes in this part outside the package:
 | Start error | `invalid --tls12-destinations: <rule> (DUSTPAN_TLS12_DESTINATIONS)`. |
 | Log line | `TLS handshake refused: the client offers no TLS 1.3`, with the fields `listener`, `client`, `client_max_version` and `setting` (`--allow-tls12`). |
 
-The text of a version failure from `WrapHandshake`: `TLS handshake with <host:port>: TLS 1.2 is not allowed for this destination: set <setting> <host:port> or --allow-tls12`.
+The text of a version failure from `WrapHandshake`: `TLS handshake with <host:port>: TLS 1.2 is not allowed for this destination: set <setting> <host:port>`.
 
 ## Layers (defense in depth)
 

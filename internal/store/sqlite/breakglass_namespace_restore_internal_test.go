@@ -150,6 +150,7 @@ func seedInstallationWorkingBreakGlass(t *testing.T, s *Store, at time.Time, id 
 	addWorkingPasskey(t, s, at, id)
 
 	grant := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: at, Condition: nil, Object: identity.ServerObject(), ID: "grt-" + id,
 		Role: access.RoleSiteAdministrator, CreatedBy: "admin",
 		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: id},
@@ -187,6 +188,7 @@ func seedNamespaceWorkingBreakGlass(t *testing.T, s *Store, ns namespace.Namespa
 	addWorkingPasskey(t, s, at, id)
 
 	grant := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: at, Condition: nil, Object: identity.NamespaceObject(ns.Name), ID: "grt-" + id,
 		Role: access.RoleAdmin, CreatedBy: "admin",
 		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: id},

@@ -131,6 +131,7 @@ func TestClaimPollCountsBoundSkips(t *testing.T) {
 
 	_, err := claimer.Claim(t.Context(), job.ClaimRequest{
 		Owner: "runner-1", Kinds: []durable.Kind{job.KindWriteBack}, MaxVersions: nil, Lease: time.Minute,
+		Labels: nil,
 	})
 	if !errors.Is(err, durable.ErrNoWork) {
 		t.Fatalf("Claim = %v, want durable.ErrNoWork", err)

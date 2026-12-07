@@ -88,6 +88,7 @@ func TestSettingsAndGrantWritesDoNotDeadlock(t *testing.T) {
 // raceGrant returns a viewer grant in acme to a principal.
 func raceGrant(id string, n int) access.Grant {
 	return access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: time.UnixMilli(1), Condition: nil, Object: identity.NamespaceObject("acme"), ID: id,
 		Role: "viewer", CreatedBy: "admin",
 		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: "prn-lock-" + strconv.Itoa(n)},

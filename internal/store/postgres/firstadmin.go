@@ -323,6 +323,7 @@ func spendCode(
 	code db.GetFirstAdministratorCodeRow,
 ) error {
 	grant := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: in.Now,
 		Condition: nil,
 		Object:    identity.ServerObject(),

@@ -185,6 +185,7 @@ func TestGroupClaimsConformance(t *testing.T) {
 				t.Helper()
 
 				err := s.CreateGrant(t.Context(), access.Grant{
+					ExpiresAt: nil,
 					CreatedAt: time.Date(2026, time.October, 13, 21, 0, 0, 0, time.UTC), Condition: nil,
 					Object: identity.ServerObject(), ID: "grt-adm-" + subject.ID, Role: access.RoleSiteAdministrator,
 					CreatedBy: "admin", Subject: subject,

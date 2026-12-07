@@ -292,6 +292,7 @@ type DurableOperation struct {
 	NotBeforeMs         int64
 	CreatedAtMs         int64
 	UpdatedAtMs         int64
+	RequiredLabels      string
 }
 
 type DurableSchedule struct {
@@ -809,6 +810,49 @@ type MemberRemovalAlert struct {
 	SourceKind  string
 	SourceID    string
 	AlertedAtMs int64
+}
+
+type MfaPendingSignIn struct {
+	Digest      string
+	ID          string
+	PersonID    string
+	Method      string
+	SourceIp    string
+	UserAgent   string
+	Failures    int64
+	EnrollsOnly bool
+	CreatedAtMs int64
+	FirstAtMs   int64
+	ExpiresAtMs int64
+}
+
+type MfaRecoveryCode struct {
+	PersonID string
+	Digest   string
+}
+
+type MfaTotpAttempt struct {
+	ID           string
+	PersonID     string
+	TotpID       string
+	Count        int64
+	AtMs         int64
+	ExpiresAtMs  int64
+	ConsumedAtMs pgtype.Int8
+}
+
+type MfaTotpFactor struct {
+	ID                  string
+	PersonID            string
+	Sealed              []byte
+	Pending             bool
+	PendingUntilMs      int64
+	LastStep            int64
+	Failures            int64
+	LockedUntilMs       int64
+	Disabled            bool
+	SignInFailures      int64
+	SignInLockedUntilMs int64
 }
 
 type NameLock struct {

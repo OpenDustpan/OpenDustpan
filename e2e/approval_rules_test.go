@@ -213,7 +213,7 @@ func checkApprovalCreateNamespace(ctx context.Context, t *testing.T, env approva
 
 	approvalCall(ctx, t, env, approvalStep{
 		step: "create the namespace", method: http.MethodPost, path: "/api/server/namespaces",
-		body: `{"name":"approvals"}`, want: http.StatusCreated,
+		body: `{"name":"approvals","defaultPlacement":false}`, want: http.StatusCreated,
 	})
 }
 

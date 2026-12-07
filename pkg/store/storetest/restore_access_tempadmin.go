@@ -83,6 +83,7 @@ func createKeepTempAdmin(t *testing.T, ports keepAccessPorts) {
 	}
 
 	grant := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: now(), Condition: nil, Object: identity.ServerObject(), ID: keepTempAdminGrant,
 		Role: access.RoleSiteAdministrator, CreatedBy: "admin",
 		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: keepTempAdminID},
