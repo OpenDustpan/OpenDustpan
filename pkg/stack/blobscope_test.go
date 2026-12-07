@@ -504,8 +504,13 @@ func TestJournalAppendWritesUnderTheNamespacePrefix(t *testing.T) {
 
 // updatesConfigFor returns the configuration of the update service over the
 // stores of f with the given blob store and recorder.
-func updatesConfigFor(f updatesFixture, blobs blob.Store, refusals scopeaudit.Recorder) stack.UpdatesConfig {
+func updatesConfigFor(
+	t *testing.T, f updatesFixture, blobs blob.Store, refusals scopeaudit.Recorder,
+) stack.UpdatesConfig {
+	t.Helper()
+
 	return stack.UpdatesConfig{
+		CheckpointSweep:    stacktest.CheckpointSweep(t),
 		Membership:         stacktest.PlacedAll(),
 		Sealer:             secrettest.NewMemorySealer(),
 		BlobGuard:          blobguardtest.None{},
@@ -550,8 +555,8 @@ func TestNewUpdatesNeedsTheBlobDependencies(t *testing.T) {
 	f := newUpdates(t)
 
 	for name, cfg := range map[string]stack.UpdatesConfig{
-		"no blob store": updatesConfigFor(f, nil, refusals),
-		"no recorder":   updatesConfigFor(f, f.blobs, nil),
+		"no blob store": updatesConfigFor(t, f, nil, refusals),
+		"no recorder":   updatesConfigFor(t, f, f.blobs, nil),
 	} {
 		if _, err := stack.NewUpdates(cfg); !errors.Is(err, stack.ErrMissingDependency) {
 			t.Errorf("update service with %s: err = %v, want ErrMissingDependency", name, err)

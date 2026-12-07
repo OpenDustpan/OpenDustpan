@@ -12,7 +12,9 @@ import (
 	"opendustpan.org/opendustpan/internal/authgate"
 	"opendustpan.org/opendustpan/internal/instance"
 	"opendustpan.org/opendustpan/internal/localusersvc"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/stack"
@@ -333,7 +335,10 @@ func (s *Server) nameLockPruneKind() durable.KindSpec {
 		MinVersion: jobScheduleVersion,
 		Steps: []durable.Step{
 			{Name: jobStepName, Run: func(ctx context.Context, _ durable.StepContext) ([]byte, error) {
-				res, err := localusersvc.PruneLocks(ctx, s.nameLocks.locks, localusersvc.NewPruneClock(s.now))
+				res, err := localusersvc.PruneLocks(ctx, localusersvc.PruneConfig{
+					Principal: s.nameLocks.principal, Authorizer: s.nameLocks.authz, Audit: s.nameLocks.audit,
+					Locks: s.nameLocks.locks, Clock: localusersvc.NewPruneClock(s.now),
+				})
 				if err != nil {
 					// The batches before the error are deleted and have audit entries.
 					s.logger.ErrorContext(ctx, "name lock prune: a batch failed",
@@ -396,20 +401,41 @@ func (s *Server) decisionRecordPruneKind() durable.KindSpec {
 }
 
 // nameLockPrune holds the counts of the lockout by name that the schedule
-// name-lock-prune prunes. A nil counter runs no prune.
+// name-lock-prune prunes. A nil counter runs no prune. The prune acts as
+// principal, the principal of the purpose name-lock-prune, and asks authz
+// before each run. A refusal goes to audit.
 type nameLockPrune struct {
-	locks authgate.NameLockCounter
+	locks     authgate.NameLockCounter
+	authz     identity.Authorizer
+	audit     audit.ServerStore
+	principal identity.Principal
 }
 
-// nameLocksOf returns the counts of the lockout by name of the store of cfg.
-// A store that keeps no such counts gives a nil counter, and the server runs
-// no prune of them.
+// nameLocksOf returns the counts of the lockout by name of the store of cfg,
+// with the principal of the prune and the authorizer chain of cfg. A store
+// that keeps no such counts gives a nil counter, and the server runs no prune
+// of them. The caller sets cfg.authorizer before it calls nameLocksOf; a
+// missing authorizer, audit store or purpose makes each run fail closed.
 func nameLocksOf(cfg *settings) nameLockPrune {
-	if locks, ok := cfg.namespaceStore.(authgate.NameLockCounter); ok {
-		return nameLockPrune{locks: locks}
+	var none nameLockPrune
+
+	locks, ok := cfg.namespaceStore.(authgate.NameLockCounter)
+	if !ok {
+		return none
 	}
 
-	return nameLockPrune{locks: nil}
+	// A store that keeps the counts keeps the audit scope of the installation
+	// too, and the purpose is in the closed list. If one is missing, the run
+	// gets no principal and no audit port, fails closed with an error that the
+	// step logs, and prunes nothing.
+	prunePrincipal, entries, err := housekeepingSweepOf(cfg, nameLockPruneScheduleName)
+	if err != nil {
+		none.locks, none.authz = locks, cfg.authorizer
+
+		return none
+	}
+
+	return nameLockPrune{locks: locks, authz: cfg.authorizer, audit: entries, principal: prunePrincipal}
 }
 
 // jobKind returns the runner kind of a job with one step that runs body.

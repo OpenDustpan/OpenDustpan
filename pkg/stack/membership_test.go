@@ -18,7 +18,7 @@ func TestUpdatesRefuseNoMembership(t *testing.T) {
 	t.Parallel()
 
 	f := newUpdates(t)
-	cfg := updatesConfigFor(f, f.blobs, f.refusals)
+	cfg := updatesConfigFor(t, f, f.blobs, f.refusals)
 	cfg.Membership = nil
 
 	if _, err := stack.NewUpdates(cfg); !errors.Is(err, stack.ErrMissingDependency) {
@@ -150,7 +150,7 @@ func TestWriteEntriesRefuseAStackInNoCollection(t *testing.T) {
 				t.Fatalf("seed import: %v", err)
 			}
 
-			cfg := updatesConfigFor(f, f.blobs, f.refusals)
+			cfg := updatesConfigFor(t, f, f.blobs, f.refusals)
 			cfg.Membership = tc.membership
 
 			svc, err := stack.NewUpdates(cfg)
@@ -192,7 +192,7 @@ func startWithMembership(t *testing.T, f updatesFixture, membership stack.Member
 		t.Fatalf("create: %v", err)
 	}
 
-	cfg := updatesConfigFor(f, f.blobs, f.refusals)
+	cfg := updatesConfigFor(t, f, f.blobs, f.refusals)
 	cfg.Membership = membership
 
 	svc, err := stack.NewUpdates(cfg)

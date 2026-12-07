@@ -11,7 +11,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/gate"
-	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -47,6 +46,14 @@ const (
 // its default.
 type ReconcilerConfig struct {
 	Store Store
+	// Principal is the identity that the reconcile acts as. Its audit entries
+	// name it. It is required and has no default. It holds no action that
+	// starts a job.
+	Principal identity.Principal
+	// Authorizer decides, before each change of a job, whether Principal may
+	// do identity.ActionJobReconcile on the unit of the job. It is required and
+	// has no default.
+	Authorizer identity.Authorizer
 	// Namespaces gives the current fence of the namespace of a job.
 	Namespaces NamespaceReader
 	// QueueTimeout is the time that a job stays queued before it expires.
@@ -95,10 +102,15 @@ type Reconciler struct {
 
 // NewReconciler checks cfg, fills its defaults and returns a Reconciler. It
 // returns ErrInvalid for a config with no store or no namespace reader, or a
-// negative timeout, age or batch.
+// negative timeout, age or batch, and for a config with no principal or no
+// authorizer.
 func NewReconciler(cfg ReconcilerConfig) (*Reconciler, error) {
 	if cfg.Store == nil || cfg.Namespaces == nil {
 		return nil, fmt.Errorf("%w: a reconciler needs a job store and a namespace reader", ErrInvalid)
+	}
+
+	if err := checkHousekeepingIdentity(cfg.Principal, cfg.Authorizer); err != nil {
+		return nil, fmt.Errorf("a reconciler needs a principal and an authorizer: %w", err)
 	}
 
 	if cfg.QueueTimeout < 0 || cfg.DispatchTimeout < 0 || cfg.StateTimeout < 0 || cfg.MaxPlanAge < 0 || cfg.Batch < 0 {
@@ -604,12 +616,64 @@ func (run *reconcileRun) reportDamaged(ctx context.Context, rows []DamagedRow) {
 	}
 }
 
+// denyReconcile writes the denial entry of a change that the authorizer
+// refused, with the principal, the action identity.ActionJobReconcile and the
+// unit of j, in one fenced transaction. The job stays as it is. A store that
+// cannot write the entry, or a failed write, is logged and counted for the job:
+// the change stays refused.
+func (run *reconcileRun) denyReconcile(ctx context.Context, j *Job, cause error) {
+	run.fail(j, "authorize", cause)
+
+	denier, ok := run.r.cfg.Store.(StartDenier)
+	if !ok {
+		run.r.cfg.Log.WarnContext(ctx, "job reconcile wrote no denial entry: the store records no denied change",
+			slog.String("job", string(j.ID)))
+
+		return
+	}
+
+	fence, err := run.fence(ctx, j.Spec.Unit.Namespace())
+	if err != nil {
+		run.skip(j, err)
+
+		return
+	}
+
+	denial := run.entry(j, identity.ActionJobReconcile,
+		deniedReason(run.r.cfg.Principal.Subject, identity.ActionJobReconcile, cause))
+	denial.Outcome = audit.OutcomeDenied
+
+	if err := denier.DenyStart(ctx, fence, denial); err != nil {
+		run.r.cfg.Log.WarnContext(ctx, "job reconcile could not write a denial entry",
+			slog.String("job", string(j.ID)), slog.String("error", err.Error()))
+	}
+}
+
+// allowed asks the authorizer whether the principal of the reconcile may do
+// identity.ActionJobReconcile on the unit of j. It reports true for an allow.
+// A denial, and an authorizer that fails, write the denial entry and report
+// false.
+func (run *reconcileRun) allowed(ctx context.Context, j *Job) bool {
+	err := authorizeHousekeeping(ctx, run.r.cfg.Authorizer, run.r.cfg.Principal, identity.ActionJobReconcile,
+		j.Spec.Unit)
+	if err != nil {
+		run.denyReconcile(ctx, j, err)
+
+		return false
+	}
+
+	return true
+}
+
 // apply applies c to j with one audit entry, and reports whether the job
-// changed. A conflict, a stale fence and a namespace that left are not errors:
-// another writer got there first, or the namespace is gone, and the next tick
-// reads the job again. A refusal of the dispatch rules counts the job as
-// waiting. Maintenance mode is an error, because it refuses every write. Any
-// other error is logged and counted for the job.
+// changed. Before it changes anything, it asks the authorizer whether the
+// principal of the reconcile may do identity.ActionJobReconcile on the unit of
+// j. A denial changes nothing and writes a denial entry. A conflict, a stale
+// fence and a namespace that left are not errors: another writer got there
+// first, or the namespace is gone, and the next tick reads the job again. A
+// refusal of the dispatch rules counts the job as waiting. Maintenance mode is
+// an error, because it refuses every write. Any other error is logged and
+// counted for the job.
 func (run *reconcileRun) apply(
 	ctx context.Context,
 	j *Job,
@@ -617,6 +681,13 @@ func (run *reconcileRun) apply(
 	action identity.Action,
 	why string,
 ) (bool, error) {
+	// Each change of the reconcile passes here, so no change skips the check.
+	// The principal holds job:reconcile and no start action: a revoke of the
+	// grant stops the reconcile.
+	if !run.allowed(ctx, j) {
+		return false, nil
+	}
+
 	fence, err := run.fence(ctx, j.Spec.Unit.Namespace())
 	if err != nil {
 		run.skip(j, err)
@@ -626,6 +697,12 @@ func (run *reconcileRun) apply(
 
 	_, err = run.r.cfg.Store.Apply(ctx, *c, fence, []audit.Entry{run.entry(j, action, why)})
 
+	return run.afterApply(ctx, j, c, err)
+}
+
+// afterApply handles the error of Store.Apply of the change c to j, as apply
+// describes it.
+func (run *reconcileRun) afterApply(ctx context.Context, j *Job, c *Change, err error) (bool, error) {
 	switch {
 	case err == nil:
 		return true, nil
@@ -742,8 +819,8 @@ func (run *reconcileRun) fail(j *Job, what string, err error) {
 		slog.String("step", what), slog.String("error", err.Error()))
 }
 
-// entry returns the audit entry of an automatic change of j: the service
-// subject, the action that the change is an effect of, the unit, the job and
+// entry returns the audit entry of an automatic change of j: the subject of
+// the principal of the reconcile, the action that the change is an effect of, the unit, the job and
 // the reason.
 func (run *reconcileRun) entry(j *Job, action identity.Action, why string) audit.Entry {
 	unit := j.Spec.Unit
@@ -751,7 +828,7 @@ func (run *reconcileRun) entry(j *Job, action identity.Action, why string) audit
 	return audit.Entry{
 		At:            run.now,
 		Namespace:     unit.Namespace(),
-		Subject:       history.ServerSubject,
+		Subject:       run.r.cfg.Principal.Subject,
 		IDPSubject:    "",
 		TokenID:       "",
 		Action:        string(action),

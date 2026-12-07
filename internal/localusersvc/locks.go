@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/history"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -413,7 +414,20 @@ const (
 	PruneStopPauseEnded = "pause ended early"
 	// PruneStopError: a batch returned an error.
 	PruneStopError = "batch error"
+	// PruneStopDenied: the authorizer refused the principal of the run, or
+	// could not decide. The run did no batch and returns an error.
+	PruneStopDenied = "denied"
 )
+
+// pruneCauseKey is the key of the change that gives the cause of a refused
+// prune in its audit entry.
+const pruneCauseKey = "cause"
+
+// Authorizer checks one action at the point of use. identity.Authorizer
+// meets it; the prune needs Authorize only.
+type Authorizer interface {
+	Authorize(ctx context.Context, p identity.Principal, action identity.Action, obj identity.Object) error
+}
 
 // ErrPrunePauseEnded is the error of a run that stopped because the pause
 // between two batches ended before its time and the context of the run was
@@ -481,11 +495,19 @@ type PruneResult struct {
 // PruneStopPauseEnded and returns ErrPrunePauseEnded, wrapped: it does not
 // report a context that did not end. A batch that fails stops the run with
 // the error and PruneStopError. The store appends the audit entry of each batch, with
-// the server as the subject, the reason and the count that it deleted, in
+// the principal of the run as the subject, the reason and the count that it deleted, in
 // the transaction of the delete. So each batch has its entry, also a batch
 // that deletes nothing. Deleted in the result is the sum of all batches,
 // also when an error stops the run.
-func PruneLocks(ctx context.Context, locks authgate.NameLockCounter, clock PruneClock) (PruneResult, error) {
+//
+// The run acts as cfg.Principal, the principal of the purpose name-lock-prune.
+// It asks cfg.Authorizer for identity.ActionServerPruneNameLocks on the
+// installation before the first batch. A denial, or an answer that the
+// authorizer cannot give, changes nothing: the run appends one entry with the
+// outcome denied that names the principal, through cfg.Audit, and returns an
+// error that wraps the answer. The entry of each batch names the principal as
+// its subject.
+func PruneLocks(ctx context.Context, cfg PruneConfig) (PruneResult, error) {
 	p := Prune()
 	res := PruneResult{
 		Deleted:    0,
@@ -495,18 +517,19 @@ func PruneLocks(ctx context.Context, locks authgate.NameLockCounter, clock Prune
 		StopReason: "",
 	}
 
-	if locks == nil {
+	switch {
+	case cfg.Principal.Subject == "" || cfg.Authorizer == nil || cfg.Audit == nil:
+		return res, fmt.Errorf("%w: prune principal, authorizer or audit", ErrMissingDependency)
+	case cfg.Locks == nil:
 		return res, fmt.Errorf("%w: name locks", ErrMissingDependency)
-	}
-
-	if clock.Now == nil || clock.Pause == nil {
+	case cfg.Clock.Now == nil || cfg.Clock.Pause == nil:
 		return res, fmt.Errorf("%w: prune clock", ErrMissingDependency)
 	}
 
-	start := clock.Now()
+	start := cfg.Clock.Now()
 
 	e := audit.Entry{
-		At: start.UTC(), Namespace: audit.ServerScope, Subject: history.ServerSubject, IDPSubject: "", TokenID: "",
+		At: start.UTC(), Namespace: audit.ServerScope, Subject: cfg.Principal.Subject, IDPSubject: "", TokenID: "",
 		Action: ActionNameLocksPruned, Object: NameLocksObject, Version: "", ValuePath: "", ValueCount: nil,
 		Changes: nil, SourceIP: "", UserAgent: "", Channel: audit.ChannelFrom(ctx), Kind: audit.KindChange,
 		Outcome: audit.OutcomeSuccess, RequestID: "", ObjectID: "", PrevHash: "", Hash: "", Sequence: 0,
@@ -514,12 +537,43 @@ func PruneLocks(ctx context.Context, locks authgate.NameLockCounter, clock Prune
 		Origin: nil,
 	}
 
-	deadline := start.Add(p.MaxRun)
+	// The check comes before the first batch, so a denied run deletes nothing.
+	if err := denyPrune(ctx, cfg, e); err != nil {
+		res.StopReason = PruneStopDenied
+
+		return res, err
+	}
+
+	return runBatches(ctx, cfg, e, start.Add(p.MaxRun), res)
+}
+
+// PruneConfig holds the dependencies of PruneLocks. Every field is required.
+type PruneConfig struct {
+	// Principal is the principal that the run acts as: the principal of the
+	// purpose name-lock-prune.
+	Principal identity.Principal
+	// Authorizer decides the check of the run from stored grants.
+	Authorizer Authorizer
+	// Audit appends the entry of a refused run.
+	Audit Auditor
+	// Locks holds the counts that the run prunes.
+	Locks authgate.NameLockCounter
+	// Clock is the time source of the run.
+	Clock PruneClock
+}
+
+// runBatches deletes batches of old counts until a stop reason of PruneStop
+// holds, and adds each batch to res. base is the audit entry of each batch.
+func runBatches(
+	ctx context.Context, cfg PruneConfig, base audit.Entry, deadline time.Time, res PruneResult,
+) (PruneResult, error) {
+	p := Prune()
+	e := base
 
 	for {
 		// The batch gets ctx, not a context with the time bound: a deadline
 		// inside a batch would roll the batch back and fail the run.
-		n, err := locks.PruneNameLocks(ctx, p.Age, p.MaxRows, p.MaxEnded, e)
+		n, err := cfg.Locks.PruneNameLocks(ctx, p.Age, p.MaxRows, p.MaxEnded, e)
 		if err != nil {
 			res.StopReason = PruneStopError
 
@@ -536,7 +590,7 @@ func PruneLocks(ctx context.Context, locks authgate.NameLockCounter, clock Prune
 			return res, nil
 		}
 
-		if err := pauseBetweenBatches(ctx, clock, p.BatchPause); err != nil {
+		if err := pauseBetweenBatches(ctx, cfg.Clock, p.BatchPause); err != nil {
 			res.StopReason = PruneStopContext
 			if errors.Is(err, ErrPrunePauseEnded) {
 				res.StopReason = PruneStopPauseEnded
@@ -545,12 +599,45 @@ func PruneLocks(ctx context.Context, locks authgate.NameLockCounter, clock Prune
 			return res, err
 		}
 
-		if !clock.Now().Before(deadline) {
+		if !cfg.Clock.Now().Before(deadline) {
 			res.StopReason = PruneStopTimeBound
 
 			return res, nil
 		}
 	}
+}
+
+// denyPrune asks authz whether caller may prune the name counts. It returns
+// nil for an allowed run. For a denial, or for an answer that authz cannot
+// give, it appends the entry of the refusal with the outcome denied and the
+// cause, and returns an error that wraps the error of authz. A refused append
+// joins its error: the run still stops.
+func denyPrune(ctx context.Context, cfg PruneConfig, base audit.Entry) error {
+	err := cfg.Authorizer.Authorize(ctx, cfg.Principal, identity.ActionServerPruneNameLocks, identity.ServerObject())
+	if err == nil {
+		return nil
+	}
+
+	cause := "the principal may not prune the name counts"
+	if !errors.Is(err, identity.ErrDenied) {
+		cause = "the authorizer cannot decide"
+	}
+
+	e := base
+	e.Outcome = audit.OutcomeDenied
+	e.Reason = ""
+	e.Changes = []audit.Change{
+		{Key: "action", Old: nil, New: string(identity.ActionServerPruneNameLocks), Layer: "", TakesEffect: ""},
+		{Key: pruneCauseKey, Old: nil, New: cause, Layer: "", TakesEffect: ""},
+	}
+
+	refusal := fmt.Errorf("prune the name counts: %w", err)
+
+	if _, appendErr := cfg.Audit.AppendServer(ctx, e); appendErr != nil {
+		return errors.Join(refusal, fmt.Errorf("append the audit entry of a refused prune: %w", appendErr))
+	}
+
+	return refusal
 }
 
 // pauseBetweenBatches waits the pause of the clock between two batches. It

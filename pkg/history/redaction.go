@@ -41,7 +41,8 @@ const (
 	// CauseRequest is a redaction that a principal asked for.
 	CauseRequest Cause = "request"
 	// CauseRetention is the end of the retention period of an item. Its
-	// actor is ServerSubject and its reason is RetentionReason.
+	// actor is the principal of the purpose history-retention (the Expirer
+	// sets it) and its reason is RetentionReason.
 	CauseRetention Cause = "retention"
 	// CauseRestore is a redaction that a restore found in the ledger of a
 	// backup target. It has no reason, because the ledger holds none.

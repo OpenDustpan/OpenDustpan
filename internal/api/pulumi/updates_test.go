@@ -727,6 +727,7 @@ func newUpdateFixtureWithAuthenticator(
 	}
 
 	updates, err := stack.NewUpdates(stack.UpdatesConfig{
+		CheckpointSweep:    stacktest.CheckpointSweep(t),
 		Membership:         membership,
 		Sealer:             sealer,
 		BlobGuard:          blobguardtest.None{},
@@ -3004,6 +3005,7 @@ func TestNegativeDeltaCutoffFails(t *testing.T) {
 	mem := newMemUpdateStore()
 
 	updates, err := stack.NewUpdates(stack.UpdatesConfig{
+		CheckpointSweep:    stacktest.CheckpointSweep(t),
 		Membership:         stacktest.PlacedAll(),
 		Sealer:             secrettest.NewMemorySealer(),
 		BlobGuard:          blobguardtest.None{},

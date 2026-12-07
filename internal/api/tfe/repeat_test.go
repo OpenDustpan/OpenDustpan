@@ -141,6 +141,7 @@ func newTFERepeatEnv(t *testing.T) tfeRepeatEnv {
 	}
 
 	workspaces, err := workspace.NewService(workspace.Config{
+		BlobSweep: workspacetest.BlobSweep(t),
 		BlobGuard: blobguardtest.None{}, ManualLocks: nil, Workspaces: store, States: store, Blobs: blobs,
 		Namespaces: namespaces, OutOfScope: workspacetest.NewRefusals(), Sealer: repeatSealer{},
 		Logger: slog.New(slog.DiscardHandler), Now: clock.Now, MaxStateBytes: 0, MaxPendingVersions: 0,

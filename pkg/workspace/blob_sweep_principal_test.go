@@ -1,0 +1,235 @@
+package workspace_test
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"testing"
+	"time"
+
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/backup/blobguard/blobguardtest"
+	"opendustpan.org/opendustpan/pkg/housekeepingtest"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
+)
+
+// errSweepAuthorizerDown reports an authorizer that cannot decide.
+var errSweepAuthorizerDown = errors.New("the authorizer does not answer")
+
+// failingSweepAuthorizer is an identity.Authorizer whose every check fails with
+// an error that is not a denial.
+type failingSweepAuthorizer struct{}
+
+func (failingSweepAuthorizer) Authorize(context.Context, identity.Principal, identity.Action, identity.Object) error {
+	return errSweepAuthorizerDown
+}
+
+func (failingSweepAuthorizer) ListObjects(
+	context.Context, identity.Principal, identity.Action,
+) (identity.Scope, error) {
+	var none identity.Scope
+
+	return none, errSweepAuthorizerDown
+}
+
+// withBlobSweep returns f with a service that has the blob sweep access
+// access, over the same stores and blobs.
+func (f fixture) withBlobSweep(t *testing.T, access workspace.SweepAccess) fixture {
+	t.Helper()
+
+	svc, err := workspace.NewService(workspace.Config{
+		BlobSweep:          access,
+		BlobGuard:          blobguardtest.None{},
+		ManualLocks:        nil,
+		Workspaces:         f.store,
+		States:             f.store,
+		Blobs:              f.blobs,
+		Namespaces:         f.namespaces,
+		OutOfScope:         workspacetest.NewRefusals(),
+		Sealer:             f.secrets,
+		Logger:             nil,
+		Now:                func() time.Time { return *f.now },
+		MaxStateBytes:      64,
+		MaxPendingVersions: 0,
+		Retention:          0,
+		OnDeleteWait:       nil,
+	})
+	if err != nil {
+		t.Fatalf("service: %v", err)
+	}
+
+	f.svc = svc
+
+	return f
+}
+
+// requireBlobSweepDenial checks that e is the denial of the blob sweep and
+// names subject, never the installation.
+func requireBlobSweepDenial(t *testing.T, e audit.Entry, subject string) {
+	t.Helper()
+
+	if e.Subject != subject || e.Subject == "@server" {
+		t.Errorf("entry subject = %q, want %q", e.Subject, subject)
+	}
+
+	if e.Outcome != audit.OutcomeDenied {
+		t.Errorf("entry outcome = %q, want %q", e.Outcome, audit.OutcomeDenied)
+	}
+
+	if e.Action != string(identity.ActionServerSweepBlobs) || e.Object != "@server" ||
+		e.Namespace != audit.ServerScope {
+		t.Errorf("entry = action %q on %q in %q, want %q on @server in @server",
+			e.Action, e.Object, e.Namespace, identity.ActionServerSweepBlobs)
+	}
+
+	if e.PrincipalKind != audit.PrincipalKindService {
+		t.Errorf("entry principal kind = %q, want %q", e.PrincipalKind, audit.PrincipalKindService)
+	}
+}
+
+// TestNewServiceNeedsTheBlobSweepPrincipal proves that a service with no
+// principal, no authorizer or no audit log for its blob sweep does not build.
+func TestNewServiceNeedsTheBlobSweepPrincipal(t *testing.T) {
+	t.Parallel()
+
+	good := workspacetest.BlobSweep(t)
+
+	var unsetSweepPrincipal identity.Principal
+
+	cases := map[string]workspace.SweepAccess{
+		"no access":     {Principal: unsetSweepPrincipal, Authorizer: nil, Audit: nil},
+		"no principal":  {Principal: unsetSweepPrincipal, Authorizer: good.Authorizer, Audit: good.Audit},
+		"no authorizer": {Principal: good.Principal, Authorizer: nil, Audit: good.Audit},
+		"no audit log":  {Principal: good.Principal, Authorizer: good.Authorizer, Audit: nil},
+	}
+
+	for name, access := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFixture(t)
+
+			_, err := workspace.NewService(workspace.Config{
+				BlobSweep:          access,
+				BlobGuard:          blobguardtest.None{},
+				ManualLocks:        nil,
+				Workspaces:         f.store,
+				States:             f.store,
+				Blobs:              f.blobs,
+				Namespaces:         f.namespaces,
+				OutOfScope:         workspacetest.NewRefusals(),
+				Sealer:             f.secrets,
+				Logger:             nil,
+				Now:                nil,
+				MaxStateBytes:      0,
+				MaxPendingVersions: 0,
+				Retention:          0,
+				OnDeleteWait:       nil,
+			})
+			if !errors.Is(err, workspace.ErrMissingDependency) {
+				t.Fatalf("NewService with %s: err = %v, want ErrMissingDependency", name, err)
+			}
+		})
+	}
+}
+
+// TestBlobSweepDenialChangesNothing proves that a sweep that the authorizer
+// denies deletes no blob and writes an audit entry with the outcome denied
+// that names the principal of the purpose.
+func TestBlobSweepDenialChangesNothing(t *testing.T) {
+	t.Parallel()
+
+	self := workspacetest.BlobSweepPrincipal(t).Subject
+
+	cases := map[string]func() identity.Authorizer{
+		"no grant at all": func() identity.Authorizer { return housekeepingtest.NewGrants() },
+		"a grant of another purpose": func() identity.Authorizer {
+			return housekeepingtest.Allowing("housekeeping:checkpoint-sweep", identity.ActionServerSweepBlobs)
+		},
+		"the action of another purpose's role": func() identity.Authorizer {
+			return housekeepingtest.Allowing(
+				self, identity.ActionServerSweepCheckpoints, identity.ActionServerSweepArtifacts,
+			)
+		},
+		"an authorizer that fails": func() identity.Authorizer { return failingSweepAuthorizer{} },
+	}
+
+	for name, newAuthz := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			blobs, dir := openSweepBlobs(t)
+			f := newFixtureWithBlobs(t, blobs)
+			stray := putOldStray(t, f, blobs, dir)
+			log := housekeepingtest.NewAuditLog()
+
+			f = f.withBlobSweep(t, workspace.SweepAccess{
+				Principal: workspacetest.BlobSweepPrincipal(t), Authorizer: newAuthz(), Audit: log,
+			})
+
+			declareOnce(t, f)
+
+			if after := listBlobDir(t, dir); !slices.Contains(after, stray.String()) {
+				t.Fatalf("blob dir = %v, want the old stray blob kept", after)
+			}
+
+			entries := log.Entries()
+			if len(entries) == 0 {
+				t.Fatal("audit entries = none, want the denial of the sweep")
+			}
+
+			for _, e := range entries {
+				requireBlobSweepDenial(t, e, self)
+			}
+		})
+	}
+}
+
+// TestBlobSweepRevokeStopsTheSweep proves that the sweep follows the stored
+// grant on each run: a revoked grant keeps the stray blob and writes a denial,
+// and the grant that comes back lets the next declare delete the blob.
+func TestBlobSweepRevokeStopsTheSweep(t *testing.T) {
+	t.Parallel()
+
+	blobs, dir := openSweepBlobs(t)
+	f := newFixtureWithBlobs(t, blobs)
+	stray := putOldStray(t, f, blobs, dir)
+	self := workspacetest.BlobSweepPrincipal(t).Subject
+	grants := housekeepingtest.Allowing(self, identity.ActionServerSweepBlobs)
+	log := housekeepingtest.NewAuditLog()
+
+	f = f.withBlobSweep(t, workspace.SweepAccess{
+		Principal: workspacetest.BlobSweepPrincipal(t), Authorizer: grants, Audit: log,
+	})
+
+	grants.Revoke(self, identity.ActionServerSweepBlobs, identity.ServerObject())
+	declareOnce(t, f)
+
+	if after := listBlobDir(t, dir); !slices.Contains(after, stray.String()) {
+		t.Fatalf("blob dir after the revoke = %v, want the old stray blob kept", after)
+	}
+
+	denials := len(log.Entries())
+	if denials == 0 {
+		t.Fatal("audit entries after the revoke = none, want a denial")
+	}
+
+	grants.Grant(self, identity.ActionServerSweepBlobs, identity.ServerObject())
+
+	_, err := f.svc.BeginState(
+		t.Context(), f.ws.ID, "alice", newState("l1", 2, "{\"v\":2}"), authority(forcedOnly(), nil),
+	)
+	if err != nil {
+		t.Fatalf("begin with the grant back: %v", err)
+	}
+
+	if after := listBlobDir(t, dir); slices.Contains(after, stray.String()) {
+		t.Fatalf("blob dir after the grant came back = %v, want the stray blob deleted", after)
+	}
+
+	if got := len(log.Entries()); got != denials {
+		t.Fatalf("audit entries after the allowed sweep = %d, want the %d denials only", got, denials)
+	}
+}

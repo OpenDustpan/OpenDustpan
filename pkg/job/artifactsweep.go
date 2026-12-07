@@ -12,7 +12,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/backup/blobguard"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/durable"
-	"opendustpan.org/opendustpan/pkg/history"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -112,6 +112,12 @@ type ArtifactSweeperConfig struct {
 	Operations PhaseOperations
 	// Audit takes the audit entry of each run, in the scope of the server.
 	Audit audit.ServerStore
+	// Principal is the identity that the sweep acts as, and that its audit
+	// entries and its run record name. It is required and has no default.
+	Principal identity.Principal
+	// Authorizer decides, for each run, whether Principal may sweep the
+	// artifact blobs. It is required and has no default.
+	Authorizer identity.Authorizer
 	// Logger is the logger of the sweep. The default discards.
 	Logger *slog.Logger
 	// Now is the clock of the instance, which the sweep compares with the
@@ -126,6 +132,9 @@ type ArtifactSweepResult struct {
 	// not trust its clock, or because a backup or a restore runs. It is empty
 	// for a run that swept.
 	Skipped string `json:"skipped,omitempty"`
+	// Principal is the subject of the principal that the run acted as, also for
+	// a run that the authorizer denied.
+	Principal string `json:"principal"`
 	// DeletedKeys holds the full key of each deleted blob, in the order of
 	// the deletes, at most MaxSweptKeys of them.
 	DeletedKeys []string `json:"deletedKeys"`
@@ -194,6 +203,8 @@ type ArtifactSweeper struct {
 	clock        blob.DatabaseClock
 	operations   PhaseOperations
 	audit        audit.ServerStore
+	principal    identity.Principal
+	authorizer   identity.Authorizer
 	logger       *slog.Logger
 	now          func() time.Time
 }
@@ -219,6 +230,10 @@ func NewArtifactSweeper(cfg ArtifactSweeperConfig) (*ArtifactSweeper, error) {
 		return nil, fmt.Errorf("%w: audit store", ErrInvalid)
 	}
 
+	if err := checkHousekeepingIdentity(cfg.Principal, cfg.Authorizer); err != nil {
+		return nil, err
+	}
+
 	logger := cfg.Logger
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
@@ -239,6 +254,8 @@ func NewArtifactSweeper(cfg ArtifactSweeperConfig) (*ArtifactSweeper, error) {
 		clock:        cfg.Clock,
 		operations:   cfg.Operations,
 		audit:        cfg.Audit,
+		principal:    cfg.Principal,
+		authorizer:   cfg.Authorizer,
 		logger:       logger,
 		now:          now,
 	}, nil
@@ -261,13 +278,29 @@ const heldReason = "a backup or a restore runs, or the read of the backups regis
 // nothing and Skipped gives the reason. Each run, also one that deletes
 // nothing, appends one audit entry with its counts and its reason. It returns
 // an error when a list of jobs or the audit append fails.
+//
+// Before it acts, the run asks the authorizer whether its principal may do
+// identity.ActionServerSweepArtifacts on the installation. A denial, or an
+// authorizer that cannot decide, changes nothing: the run appends one audit
+// entry with the outcome denied that names the principal, and returns an error
+// that wraps identity.ErrDenied.
 func (s *ArtifactSweeper) Sweep(ctx context.Context) (ArtifactSweepResult, error) {
 	res := ArtifactSweepResult{
-		Skipped: "", DeletedKeys: []string{}, Jobs: 0, Deleted: 0, Unknown: 0, Failed: 0, Held: false,
-		Truncated: false, Capped: false,
+		Skipped: "", Principal: s.principal.Subject, DeletedKeys: []string{}, Jobs: 0, Deleted: 0, Unknown: 0,
+		Failed: 0, Held: false, Truncated: false, Capped: false,
 	}
 
 	at := s.now()
+
+	if denyErr := s.authorize(ctx); denyErr != nil {
+		res.Skipped = s.deniedReason(denyErr)
+
+		if auditErr := s.record(ctx, at, &res, audit.OutcomeDenied); auditErr != nil {
+			return res, errors.Join(denyErr, auditErr)
+		}
+
+		return res, denyErr
+	}
 
 	now, err := blob.SweepNow(ctx, s.clock, at)
 
@@ -280,7 +313,7 @@ func (s *ArtifactSweeper) Sweep(ctx context.Context) (ArtifactSweepResult, error
 		runErr = s.run(ctx, now, &res)
 	}
 
-	if auditErr := s.record(ctx, at, &res); auditErr != nil {
+	if auditErr := s.record(ctx, at, &res, audit.OutcomeSuccess); auditErr != nil {
 		return res, errors.Join(runErr, auditErr)
 	}
 
@@ -295,6 +328,18 @@ func (s *ArtifactSweeper) Sweep(ctx context.Context) (ArtifactSweepResult, error
 // audit entry: Sweep does, for its run.
 func (s *ArtifactSweeper) SweepJob(ctx context.Context, j *Job) (ArtifactSweepResult, error) {
 	var res ArtifactSweepResult
+
+	res.Principal = s.principal.Subject
+
+	// Defense in depth: Sweep authorizes before it calls this method. This
+	// public method checks too, so a caller that does not use Sweep cannot
+	// delete a blob for a principal that the authorizer denies. It does not rely
+	// on the check of Sweep.
+	if denyErr := s.authorize(ctx); denyErr != nil {
+		res.Skipped = s.deniedReason(denyErr)
+
+		return res, denyErr
+	}
 
 	now, err := blob.SweepNow(ctx, s.clock, s.now())
 	if err != nil {
@@ -632,10 +677,29 @@ func (n artifactNameSet) has(key ArtifactKey, rel, live string) bool {
 	return key.Plan == live
 }
 
+// authorize asks the authorizer whether the principal of the sweep may sweep
+// the artifact blobs of the installation. It returns nil for an allow. It
+// returns an error that wraps identity.ErrDenied for a denial and for an
+// authorizer that fails: an unknown answer is a denial.
+func (s *ArtifactSweeper) authorize(ctx context.Context) error {
+	return authorizeHousekeeping(ctx, s.authorizer, s.principal, identity.ActionServerSweepArtifacts,
+		identity.ServerObject())
+}
+
+// deniedReason returns the reason of a run that authorize denied.
+func (s *ArtifactSweeper) deniedReason(err error) string {
+	return deniedReason(s.principal.Subject, identity.ActionServerSweepArtifacts, err)
+}
+
 // record appends the audit entry of one run at the time at: the sweep, its
 // counts and the reason of its deletes, or the reason that it deleted nothing.
 // The entry names no blob key: the output of the step lists them.
-func (s *ArtifactSweeper) record(ctx context.Context, at time.Time, res *ArtifactSweepResult) error {
+func (s *ArtifactSweeper) record(
+	ctx context.Context,
+	at time.Time,
+	res *ArtifactSweepResult,
+	outcome audit.Outcome,
+) error {
 	reason := fmt.Sprintf("%s: %d jobs swept, %d blobs deleted, %d kept unknown, %d jobs failed",
 		ArtifactSweepReason, res.Jobs, res.Deleted, res.Unknown, res.Failed)
 	if res.Skipped != "" {
@@ -651,10 +715,10 @@ func (s *ArtifactSweeper) record(ctx context.Context, at time.Time, res *Artifac
 	}
 
 	entry := audit.Entry{
-		At: at.UTC(), Namespace: audit.ServerScope, Subject: history.ServerSubject, IDPSubject: "", TokenID: "",
+		At: at.UTC(), Namespace: audit.ServerScope, Subject: s.principal.Subject, IDPSubject: "", TokenID: "",
 		Action: ArtifactSweepAuditAction, Object: ArtifactSweepName, Version: "", ValuePath: "",
 		ValueCount: nil, Changes: nil, SourceIP: "", UserAgent: "", Channel: audit.ChannelFrom(ctx),
-		Kind: audit.KindChange, Outcome: audit.OutcomeSuccess, RequestID: "", ObjectID: "", PrevHash: "",
+		Kind: audit.KindChange, Outcome: outcome, RequestID: "", ObjectID: "", PrevHash: "",
 		Hash: "", Sequence: 0, FenceVersion: 0, PrincipalKind: audit.PrincipalKindService, JobID: "",
 		Reason: reason,
 		Origin: nil,

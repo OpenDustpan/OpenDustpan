@@ -9,7 +9,9 @@ import (
 	"opendustpan.org/opendustpan/internal/authgate"
 	"opendustpan.org/opendustpan/internal/localusersvc"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
@@ -89,7 +91,22 @@ func TestNameLockPruneRunLetsOtherWritesCommit(t *testing.T) {
 		},
 	}
 
-	res, err := localusersvc.PruneLocks(t.Context(), counter, clock)
+	// The authorizer reads the stored grant of the principal of the purpose.
+	authz, err := access.NewAuthorizer(access.AuthorizerConfig{
+		Store: s, Callers: s, Collections: nil, Units: s, Principals: s,
+	})
+	if err != nil {
+		t.Fatalf("new authorizer: %v", err)
+	}
+
+	purpose, found := principal.HousekeepingPurposeNamed("name-lock-prune")
+	if !found {
+		t.Fatal("no housekeeping purpose name-lock-prune")
+	}
+
+	res, err := localusersvc.PruneLocks(t.Context(), localusersvc.PruneConfig{
+		Principal: principal.Housekeeping(purpose), Authorizer: authz, Audit: s, Locks: counter, Clock: clock,
+	})
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}

@@ -2031,7 +2031,20 @@ func newWorkspaceService(
 		return nil, fmt.Errorf("workspace service: %w", err)
 	}
 
+	sweepPrincipal, err := housekeepingPrincipalOf("blob-sweep")
+	if err != nil {
+		return nil, fmt.Errorf("workspace service: %w", err)
+	}
+
+	sweepAudit, err := serverAuditOf(cfg.namespaceStore)
+	if err != nil {
+		return nil, fmt.Errorf("workspace service: %w", err)
+	}
+
 	workspaces, err := workspace.NewService(workspace.Config{
+		BlobSweep: workspace.SweepAccess{
+			Principal: sweepPrincipal, Authorizer: cfg.authorizer, Audit: sweepAudit,
+		},
 		Workspaces:         cfg.workspaceStore,
 		States:             cfg.stateStore,
 		Blobs:              blobs,
@@ -2107,7 +2120,20 @@ func newUpdateService(
 		return nil, fmt.Errorf("update service: %w", err)
 	}
 
+	sweepPrincipal, err := housekeepingPrincipalOf("checkpoint-sweep")
+	if err != nil {
+		return nil, fmt.Errorf("update service: %w", err)
+	}
+
+	sweepAudit, err := serverAuditOf(cfg.namespaceStore)
+	if err != nil {
+		return nil, fmt.Errorf("update service: %w", err)
+	}
+
 	updates, err := stack.NewUpdates(stack.UpdatesConfig{
+		CheckpointSweep: stack.SweepAccess{
+			Principal: sweepPrincipal, Authorizer: cfg.authorizer, Audit: sweepAudit,
+		},
 		Updates:            cfg.updateStore,
 		Membership:         membership,
 		Checkpoints:        cfg.checkpointStore,
@@ -3260,6 +3286,49 @@ func newForgeLinkService(st namespace.Store, now func() time.Time) *forgelinksvc
 	}
 
 	return forgelinksvc.NewService(store.ForgeLinks(), people, now, nil)
+}
+
+// sweepAuditLog is the audit log of the installation of a housekeeping
+// service. A named type keeps housekeepingSweepOf from returning an interface.
+type sweepAuditLog struct{ audit.ServerStore }
+
+// housekeepingSweepOf returns the principal of the housekeeping purpose name
+// and the audit log of the installation that receives the entry of a denied
+// run of the purpose. The caller adds the authorizer chain of the server. It
+// answers ErrMissingOption when the purpose is not in the closed list or the
+// namespace store keeps no audit log of the installation: no sweep runs
+// without its principal and its audit log.
+func housekeepingSweepOf(cfg *settings, name string) (identity.Principal, sweepAuditLog, error) {
+	var (
+		none      sweepAuditLog
+		noPrincip identity.Principal
+	)
+
+	purposePrincipal, err := housekeepingPrincipalOf(name)
+	if err != nil {
+		return noPrincip, none, err
+	}
+
+	entries, err := serverAuditOf(cfg.namespaceStore)
+	if err != nil {
+		return noPrincip, none, err
+	}
+
+	return purposePrincipal, sweepAuditLog{ServerStore: entries}, nil
+}
+
+// housekeepingPrincipalOf returns the principal of the housekeeping purpose
+// name. It answers ErrMissingOption when the purpose is not in the closed
+// list: no sweep runs without its principal.
+func housekeepingPrincipalOf(name string) (identity.Principal, error) {
+	purpose, ok := principal.HousekeepingPurposeNamed(name)
+	if !ok {
+		var none identity.Principal
+
+		return none, fmt.Errorf("housekeeping purpose %s: %w", name, ErrMissingOption)
+	}
+
+	return principal.Housekeeping(purpose), nil
 }
 
 // auditStoreOf returns the audit store of the namespace store. It answers

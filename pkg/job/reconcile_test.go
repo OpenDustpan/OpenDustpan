@@ -10,6 +10,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/principal"
 )
 
 // stubStore is a job.Store that the config checks never call.
@@ -28,7 +29,8 @@ func (stubNamespaces) GetNamespace(context.Context, namespace.Name) (namespace.N
 // reconcilerConfig returns a valid config that change then edits.
 func reconcilerConfig(change func(*job.ReconcilerConfig)) job.ReconcilerConfig {
 	cfg := job.ReconcilerConfig{
-		Store: stubStore{Store: nil}, Namespaces: stubNamespaces{}, QueueTimeout: 0, DispatchTimeout: 0,
+		Store: stubStore{Store: nil}, Principal: principal.Housekeeping(reconcilePurpose()), Authorizer: allowAll{},
+		Namespaces: stubNamespaces{}, QueueTimeout: 0, DispatchTimeout: 0,
 		StateTimeout: 0, MaxPlanAge: 0, Approvers: gate.ApproverPolicy{Production: true, IsDev: nil},
 		FreshGuard: freshstep.Guard{}, Batch: 0,
 		Now: nil, Log: nil,
@@ -50,6 +52,8 @@ func TestNewReconcilerChecksItsConfig(t *testing.T) {
 		{"defaults", func(*job.ReconcilerConfig) {}, true},
 		{"no store", func(c *job.ReconcilerConfig) { c.Store = nil }, false},
 		{"no namespace reader", func(c *job.ReconcilerConfig) { c.Namespaces = nil }, false},
+		{"no principal", func(c *job.ReconcilerConfig) { c.Principal.Subject = "" }, false},
+		{"no authorizer", func(c *job.ReconcilerConfig) { c.Authorizer = nil }, false},
 		{"negative queue timeout", func(c *job.ReconcilerConfig) { c.QueueTimeout = -time.Second }, false},
 		{"negative dispatch timeout", func(c *job.ReconcilerConfig) { c.DispatchTimeout = -time.Second }, false},
 		{"negative state timeout", func(c *job.ReconcilerConfig) { c.StateTimeout = -time.Second }, false},

@@ -4392,6 +4392,7 @@ func servicesOver(t *testing.T, s WorkspaceStore, n int) []*workspace.Service {
 
 	for i := range services {
 		svc, err := workspace.NewService(workspace.Config{
+			BlobSweep:          workspacetest.BlobSweep(t),
 			ManualLocks:        nil,
 			BlobGuard:          blobguardtest.None{},
 			Workspaces:         s,

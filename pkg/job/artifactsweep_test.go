@@ -20,6 +20,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/principal"
 )
 
 // Keys of the cases: job-1 in the namespace sweepNS.
@@ -376,6 +377,14 @@ func sweepCase(t *testing.T, names job.ArtifactKeyStore, ahead time.Duration) (*
 func newSweepRig(t *testing.T, setup sweepSetup) *sweepRig {
 	t.Helper()
 
+	return newSweepRigWith(t, setup, principal.Housekeeping(artifactSweepPurpose()), allowAll{})
+}
+
+// newSweepRigWith builds the sweep case of setup, with the principal p of the
+// sweep decided by authz.
+func newSweepRigWith(t *testing.T, setup sweepSetup, p identity.Principal, authz identity.Authorizer) *sweepRig {
+	t.Helper()
+
 	_, store, refusals := newArtifactBlobs(t)
 
 	var inner blob.Store = store
@@ -442,7 +451,8 @@ func newSweepRig(t *testing.T, setup sweepSetup) *sweepRig {
 
 	r.s, err = job.NewArtifactSweeper(job.ArtifactSweeperConfig{
 		Jobs: jobStore, Names: setup.names, Blobs: b, Namespaces: sweepNamespaces{}, Guard: guard,
-		Clock: clock, Operations: ops, Audit: r.audit, Logger: nil,
+		Clock: clock, Operations: ops, Audit: r.audit, Principal: p,
+		Authorizer: authz, Logger: nil,
 		Now:          now,
 		OnDeleteWait: setup.wait,
 	})
@@ -746,7 +756,9 @@ func TestNewArtifactSweeperNeedsItsPorts(t *testing.T) {
 		Names: sweepNames{names: job.ArtifactNames{Plans: nil, Parts: nil, ChunkKeys: nil}, err: nil},
 		Blobs: b, Namespaces: sweepNamespaces{}, Guard: blobguardtest.NewLeases(leaseNow), Clock: aheadClock{ahead: 0},
 		Operations: sweepOps{id: "", op: noOperation(), err: nil},
-		Audit:      &recordedAudit{mu: sync.Mutex{}, entries: nil}, Logger: nil, Now: nil, OnDeleteWait: nil,
+		Audit:      &recordedAudit{mu: sync.Mutex{}, entries: nil},
+		Principal:  principal.Housekeeping(artifactSweepPurpose()),
+		Authorizer: allowAll{}, Logger: nil, Now: nil, OnDeleteWait: nil,
 	}
 
 	for name, edit := range map[string]func(c *job.ArtifactSweeperConfig){
@@ -758,6 +770,8 @@ func TestNewArtifactSweeperNeedsItsPorts(t *testing.T) {
 		"clock":      func(c *job.ArtifactSweeperConfig) { c.Clock = nil },
 		"operations": func(c *job.ArtifactSweeperConfig) { c.Operations = nil },
 		"audit":      func(c *job.ArtifactSweeperConfig) { c.Audit = nil },
+		"principal":  func(c *job.ArtifactSweeperConfig) { c.Principal.Subject = "" },
+		"authorizer": func(c *job.ArtifactSweeperConfig) { c.Authorizer = nil },
 	} {
 		cfg := full
 		edit(&cfg)
