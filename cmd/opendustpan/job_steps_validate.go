@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -16,6 +17,14 @@ import (
 
 // stepInvalidCode is the code of a steps file that the command refuses.
 const stepInvalidCode = "launcher.step-invalid"
+
+// stepsValidateUsage is the usage line of the command.
+const stepsValidateUsage = "usage: opendustpan job steps validate <file>"
+
+// stepsShapeText says what shape the steps file must have.
+const stepsShapeText = "the file must hold a JSON array of steps. " +
+	"Each step is an object with a name and args. " +
+	"Run opendustpan job steps validate --help for the usage"
 
 // stepInvalidExit is the exit code of a refused steps file.
 const stepInvalidExit = 2
@@ -71,26 +80,19 @@ func jobStepsValidateCommand(run cli.RunFunc) cli.Command {
 
 // jobStepsValidate checks a local steps file. It calls no server.
 func jobStepsValidate(_ context.Context, args []string, stdout, _ io.Writer) error {
-	if len(args) != 1 {
-		return &stepInvalidError{text: "usage: opendustpan job steps validate <file>"}
-	}
-
-	raw, err := readStepsFile(args[0])
+	path, err := stepsFileArg(args, stdout)
 	if err != nil {
 		return err
 	}
 
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-
-	var steps []stepFile
-	if err = dec.Decode(&steps); err != nil {
-		return &stepInvalidError{text: fmt.Sprintf("parse %q: %v", args[0], err)}
+	raw, err := readStepsFile(path)
+	if err != nil {
+		return err
 	}
 
-	var extra any
-	if err = dec.Decode(&extra); !errors.Is(err, io.EOF) {
-		return &stepInvalidError{text: fmt.Sprintf("parse %q: the file holds more than one value", args[0])}
+	steps, err := decodeSteps(path, raw)
+	if err != nil {
+		return err
 	}
 
 	checked := make([]job.Step, len(steps))
@@ -110,6 +112,63 @@ func jobStepsValidate(_ context.Context, args []string, stdout, _ io.Writer) err
 	}
 
 	return nil
+}
+
+// stepsFileArg returns the one file name in args. A flag set with no flags
+// gives -h and --help the same meaning as in the other commands: it prints
+// the usage and returns flag.ErrHelp, which run maps to exit code 0.
+func stepsFileArg(args []string, stdout io.Writer) (string, error) {
+	fs := flag.NewFlagSet("job steps validate", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+
+	if err := fs.Parse(args); err != nil {
+		if !errors.Is(err, flag.ErrHelp) {
+			return "", &stepInvalidError{text: stepsValidateUsage}
+		}
+
+		if _, werr := fmt.Fprintln(stdout, stepsValidateUsage); werr != nil {
+			return "", fmt.Errorf("write usage: %w", werr)
+		}
+
+		return "", fmt.Errorf("show usage: %w", err)
+	}
+
+	if fs.NArg() != 1 {
+		return "", &stepInvalidError{text: stepsValidateUsage}
+	}
+
+	return fs.Arg(0), nil
+}
+
+// decodeSteps decodes the steps file. It refuses a value that is not a JSON
+// array of step objects, and it never shows a Go type to the user.
+func decodeSteps(path string, raw []byte) ([]stepFile, error) {
+	// Defense in depth: the decoder below also refuses a value that is not an
+	// array, but it accepts null as an empty array. This check refuses null,
+	// an object, a string and a number with the same message.
+	if first := bytes.TrimSpace(raw); len(first) == 0 || first[0] != '[' {
+		return nil, &stepInvalidError{text: fmt.Sprintf("parse %q: %s", path, stepsShapeText)}
+	}
+
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+
+	var steps []stepFile
+	if err := dec.Decode(&steps); err != nil {
+		if _, isType := errors.AsType[*json.UnmarshalTypeError](err); isType {
+			// The text of a type error names a Go type. Do not show it.
+			return nil, &stepInvalidError{text: fmt.Sprintf("parse %q: %s", path, stepsShapeText)}
+		}
+
+		return nil, &stepInvalidError{text: fmt.Sprintf("parse %q: %v", path, err)}
+	}
+
+	var extra any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return nil, &stepInvalidError{text: fmt.Sprintf("parse %q: the file holds more than one value", path)}
+	}
+
+	return steps, nil
 }
 
 // readStepsFile reads the steps file at path. It reads at most
