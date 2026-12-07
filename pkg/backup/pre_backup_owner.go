@@ -45,7 +45,7 @@ const (
 	CodePreBackupForeign RestoreErrorCode = "restore.pre-backup-foreign"
 	// CodeNoWorkingBreakGlass is the code of a restore that stopped because
 	// it would leave too few working break-glass accounts.
-	CodeNoWorkingBreakGlass RestoreErrorCode = "principal.no-working-break-glass"
+	CodeNoWorkingBreakGlass RestoreErrorCode = principal.ReasonNoWorkingBreakGlass
 	// CodeBreakGlassPassword is the code of a restore that stopped because
 	// the restored data holds a break-glass account with a local password.
 	CodeBreakGlassPassword RestoreErrorCode = "principal.break-glass-password"
