@@ -1,7 +1,7 @@
 # mfa Specification
 
 ## Purpose
-TBD - created by archiving change mfa-store. Update Purpose after archive.
+Multi-factor authentication (MFA) asks a person who signs in with a password to also prove identity with a second factor. This capability covers the storage of the second factors (TOTP factors and recovery codes) and of pending sign-ins. The gate, the sign-in route and the user path come in the change mfa.
 
 ## Requirements
 
