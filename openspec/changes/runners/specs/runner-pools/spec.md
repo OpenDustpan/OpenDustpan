@@ -18,11 +18,11 @@ When a second join arrives with one used join token, the server SHALL refuse it 
 
 #### Scenario: Expired token refused
 - **WHEN** a join arrives with an expired join token
-- **THEN** server answers new code token-expired and stores no runner
+- **THEN** server answers token-expired and stores no runner
 
 #### Scenario: Revoked token refused
 - **WHEN** a join arrives with a revoked join token
-- **THEN** server answers new code token-revoked and stores no runner
+- **THEN** server answers token-used and stores no runner
 
 #### Scenario: Pool mismatch refused
 - **WHEN** a join arrives with a token of another pool
