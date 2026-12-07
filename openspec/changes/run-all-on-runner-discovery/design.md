@@ -130,6 +130,58 @@ the job. The server runs no code of the repository.
    Each refusal writes one denied audit entry, and each layer has its own
    hostile test.
 
+10. **The job kind reaches the runner in the assignment.** The runner
+   protocol type `protocol.Assignment` (`pkg/runner/protocol/protocol.go:383`)
+   has no kind field on main: it has `Unit`, `Job`, `Phase`, `Sweep` and
+   `Profile`. The change adds the NEW field
+   `Kind string \`json:"kind,omitempty"\`` to it. The values are `""` (a unit
+   job, as today) and `"discovery"`. The server sets it in the assignment
+   literal of a phase in `internal/api/runnerapi/session.go:681`, from
+   `j.Spec.IsDiscovery()`, and leaves `Unit` and `Tool` empty for a discovery
+   job. The launcher reads `Kind` in `unsupported` and `runPhase`
+   (`pkg/launcher/run/run.go:413` and `:366`): it runs the discovery step for
+   `"discovery"`, refuses an unknown kind, refuses `"discovery"` with a
+   `Unit`, and refuses `""` with no `Unit`. The comment of
+   `runner.AssignmentVersion` (`pkg/runner/version.go:28`) says that a new
+   field that an old launcher cannot honor must never reach an old launcher.
+   So the operation of a discovery phase carries the assignment version 2,
+   `runner.AssignmentVersion` becomes 2 (the highest that this release
+   reads), and the operation of a unit phase keeps version 1, so that an
+   older runner inside `runner.MaxSkew` still claims unit phases. The claim
+   (`durable.ClaimRequest.MaxVersions`) never gives a discovery phase to an
+   old runner. (lead-approved 2026-12-07)
+11. **The profile comes in the start body, for a discovery job only.**
+   `startBody` (`internal/api/jobs/start.go:55`) has no profile field on
+   main, and its comment says that the server fixes the profile and a
+   client never sends it. On main, the planner of a unit job sets
+   `Profile: ""` (`pkg/dustpan/jobservice.go:696`), and `job.StartRequest`
+   (`pkg/job/store.go`) has no profile field. A discovery job has no unit,
+   so no unit setting can supply a profile. So:
+   - `startBody` gets the NEW field `Profile string \`json:"profile"\``. The
+     handler accepts it only with the kind `discovery`. A unit start with a
+     profile is refused with 422 and `job.invalid`, so the rule "a client
+     never sends the profile of a unit job" stays. The comment of
+     `startBody` says this.
+   - The handler parses the value with `profile.ParseID`
+     (`pkg/profile/name.go:27`) and refuses a value that is not valid
+     (allowlist).
+   - A profile gives the runner the credentials of the profile, so the
+     start also checks `profile:open` of the starter on the namespace of
+     the path (`identity.ActionProfileOpen`, `pkg/identity/identity.go:634`),
+     in the handler, with the same authorizer as the route. A caller
+     without it gets 403 with `access.denied`, and no job.
+   - `job.StartRequest` (`pkg/job/store.go`) gets the NEW field `Profile`.
+     The discovery planner in `pkg/dustpan/jobservice.go` reads the profile
+     from the profile store of the namespace of the job, the same way that
+     `jobPlanner.poolID` reads the pool, and refuses a profile that does not
+     exist or is in another namespace with `job.ErrInvalid`. It passes the
+     ID to `job.NewDiscoverySpec`.
+   - `job.DefaultedValues` (`pkg/job/job.go:372`) says that a request has no
+     profile. For a discovery job the request gives the profile, so the
+     function does not list `profile` as a default for it.
+   Each check has a defense-in-depth comment that names the other checks.
+   (PM option, lead to confirm)
+
 No structure makes a path escape or a count above the limit impossible on the
 runner, because the input is a repository that a principal names. So these
 are guards, each with a removal test (see "Layers").

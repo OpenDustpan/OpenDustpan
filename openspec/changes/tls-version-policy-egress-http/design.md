@@ -9,6 +9,23 @@ The egress HTTP client is the one HTTP client for outgoing calls of the server. 
 - The structure: `Client` and `NewSender` take the policy as a parameter. The compiler stops a caller that does not pass one. `exhaustruct_v5` stops an `Options` literal that does not name `TLS`.
 - The zero `Policy` gives TLS 1.3. A test helper that passes the zero value gets the strict default.
 
+### Numbered decisions
+
+1. The TLS policy goes to each egress caller as an explicit field of its `Config` type. There is no package variable and no global default. The NEW field is `TLS tlspolicy.Policy` in each of these types:
+   - `egresshttp.Options` (`internal/egress/egresshttp/egresshttp.go`), from the preflight.
+   - `trustkeys.Config` (`internal/trustkeys/trustkeys.go`).
+   - `casauth.Config` (`internal/casauth/casauth.go`).
+   - `github.Config` (`pkg/forge/github/github.go`).
+   - `sinkConfig` (`cmd/opendustpan/auditsinks.go`) carries it in its `options egresshttp.Options` field. `sinkEnv` (`cmd/opendustpan/logsinks.go`) gets the NEW field `tls tlspolicy.Policy`.
+   Each constructor copies the field into the `egresshttp.Options` that it gives to `ClientWith`. `exhaustruct` stops a literal of these types that does not name the field. (lead-approved 2026-12-07)
+2. Where the caller sets the field. The policy is built one time in `cmd/opendustpan` from the serve flags (`--allow-tls12`, `--tls12-destinations`), by the start check of the change `tls-version-policy-core`. The `cmd/opendustpan` call sites set it directly:
+   - `cmd/opendustpan/main.go:1092`: `openAuditSinks(f.auditSinks, blobs, os.LookupEnv, f.auditSinkRanges)` gets the NEW parameter `tls tlspolicy.Policy`. It passes it to `auditSinkConfig` (`cmd/opendustpan/auditsinks.go:106`), which sets `options: egresshttp.Options{..., TLS: tls}`.
+   - `cmd/opendustpan/main.go:1776` (`appLogFor`): the `sinkEnv{lookup: ..., ranges: ...}` literal sets `tls`. `cmd/opendustpan/logsinks.go:137` sets `options: egresshttp.Options{..., TLS: env.tls}`.
+   - `cmd/opendustpan/dev.go:269` and `cmd/opendustpan/devreset.go:133`: the `sinkEnv` literal sets the zero `tlspolicy.Policy` (TLS 1.3), because these commands have no TLS flag.
+   - The option `dustpan.WithTLSPolicy` of the core change carries the same policy into `pkg/dustpan`. The `trustkeys.Config` literal (`pkg/dustpan/trustrules.go:192`) and the `github.Config` literal (`pkg/dustpan/githost.go:230`) are in `pkg/dustpan`, not in `cmd/opendustpan`. `pkg/dustpan` sets their field `TLS` from the value of that option. It passes the same value to `egresshttp.Client` (`pkg/dustpan/issuer.go:84`), `webhook.New` and `chat.NewSender` (`pkg/dustpan/sinks.go:65` and `:71`).
+   - `casauth.Config` has no production literal on main (`git grep 'casauth\.'` outside `internal/casauth` finds no caller). Only its test literal sets the field. The change that wires the CAS method into `pkg/dustpan` sets it from the option.
+   Reason: the lead option says that the caller in `cmd/opendustpan` sets each `Config`. The `trustkeys.Config` and `github.Config` literals are built in `pkg/dustpan`, so `cmd/opendustpan` cannot set them without a move of that code. The value still comes from `cmd/opendustpan` only, through one explicit option, with no global. (PM option, lead to confirm)
+
 ## Contract
 
 The shared contract comes from the change `tls-version-policy-core`. This change uses it and does not change it:

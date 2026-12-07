@@ -1,5 +1,5 @@
 ---
-version: 10
+version: 12
 ---
 
 Issue: #4155
@@ -22,7 +22,7 @@ Errors the person may hit, and the one command that helps:
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
 | Read of an entry in a namespace the caller may not read | 404 with the existing error code `audit.entry-not-found`. | `GET /api/audit/entries` |
-| Read or chain check during a database gap | 503 with `Retry-After: 5` and the NEW error code `audit.unavailable`. The code `audit.entry-read-unavailable` means a server that cannot read one entry (501), and a code never changes its meaning. | `GET /api/audit/check` |
+| Read or chain check during a database gap | 503 with `Retry-After: 5` and the existing error code `namespace.unavailable`, the same answer as every other API gives to a database gap. The code `audit.entry-read-unavailable` means a server that cannot read one entry (501), and a code never changes its meaning. | `GET /api/audit/check` |
 | An agent call with an invalid reason | 400 with the existing error code `audit.reason-invalid`. The answer repeats nothing of the input. One denial entry is written with the fixed reason text "reason not valid" and no part of the input. The `Toolset` of `dusty-run-names-delegation` gives this answer. | `GET /api/audit/entries` |
 | The server cannot write the audit entry of an agent step or of a denial | 503 with the NEW error code `audit.entry-write-unavailable`. The call has no effect. The `Toolset` of `dusty-run-names-delegation` gives this answer from the error of the adapter of this change. | Try again later |
 
@@ -31,7 +31,7 @@ Evidence for the claims above:
 - The audit log port exists on main. Proof: `pkg/audit/audit.go`.
 - The entries route and the check route exist. Proof: `internal/api/audit/routes.go:49` (entries) and `:51` (check).
 - Two error codes exist. Proof: `internal/errcode/catalog_audit.go:8` (`audit.entry-not-found`) and `:17` (`audit.reason-invalid`). The earlier draft of this change called `audit.reason-invalid` NEW. It is not.
-- `audit.unavailable` is NEW. The code `audit.entry-read-unavailable` exists (`internal/errcode/catalog_audit.go:11`), but it means a store that cannot read one entry, and `internal/api/audit/audit.go:580` answers it with 501. The catalog says that a code never changes its meaning (`internal/errcode/catalog_audit.go:3`). Other domains use the same form for a store gap, for example `namespace.unavailable` (`internal/errcode/catalog_namespace.go:15`).
+- A database gap already has one answer for every API: `problem.Writer.Problem` (`internal/api/problem/problem.go:317`) answers `namespace.ErrUnavailable` with `StoreUnavailable()` (503, `namespace.unavailable`, `Retry-After` from `StoreRetryAfter`, 5 seconds, `:370`) before it calls the class of a domain. The comment there says that no class of a domain may turn it into another answer. So the audit map `requestErrors` (`internal/api/audit/audit.go:562`) cannot answer a NEW code `audit.unavailable`, and this change adds no such code (decision 10 of `design.md`). The code `audit.entry-read-unavailable` exists (`internal/errcode/catalog_audit.go:11`), but it means a store that cannot read one entry, and `internal/api/audit/audit.go:580` answers it with 501. The catalog says that a code never changes its meaning (`internal/errcode/catalog_audit.go:3`).
 - The entry has a `Reason` field and a check for it. Proof: `pkg/audit/audit.go:153` (`MaxReasonLen` is 500), `:182` (`ErrInvalidReason`) and `:195` (`ValidateReason`).
 - The agent block exists on main with six of its seven fields. Proof: `pkg/audit/audit.go:256` (`NewOrigin`). The seventh field is `DelegationID` in the code on main. ADR 402 decision 5 renames it to `approvalID`. It depends on an approval object that main does not have (`rg -n 'DelegationID' -g '*.go' .` finds no production use).
 - Main has no production `Toolset`. `agent.Toolset` is an interface (`internal/agent/toolset.go:18`). Its only implementation is the fake in (read only) `internal/agent/agenttest/toolset_fake_test.go`. No code outside a test calls `RecordToolCall`: `rg -n 'RecordToolCall' -g '*.go' -g '!*_test.go' .` prints only `internal/agent/toolset.go:133` and `:135` (the port itself). So this change tests the adapter of the port directly, and the `Toolset` assertions are in `dusty-run-names-delegation`.
@@ -49,7 +49,7 @@ Evidence for the claims above:
 - The key `stepEntry` is reserved: only the outcome path of the store writes it. A unique index on the NEW column `step_entry` refuses a second outcome (decision 9 of `design.md`).
 - A restore derives the column `step_entry` again from the hashed `stepEntry` change of each staged audit entry. It refuses a backup whose column and change do not match, and writes nothing (decision 9 of `design.md`, task 2.8b).
 - `NewOrigin` accepts a block with only `approvalID` set. Its test changes (ADR 406, D3-2).
-- When the store cannot write the entry of a record, the adapter returns an error and leaves no entry. The `Toolset` of `dusty-run-names-delegation` then gives the call no effect and answers 503 with the NEW error code `audit.entry-write-unavailable` (ADR 406, D2-6). This change adds the code to the catalog.
+- When the store cannot write the entry of a record, the adapter returns an error and leaves no entry. The `Toolset` of `dusty-run-names-delegation` then gives the call no effect and answers 503 with the NEW error code `audit.entry-write-unavailable` (ADR 406, D2-6). This change owns the code and adds it to the catalog (task 2.7). `dusty-proposes-change-order` and `dusty-run-names-delegation` use it and do not add it.
 - Audit reads return the block and the reason. The chain check covers them. The hash input has no version and no path for old entries (ADR 380 decision 3).
 - The seventh field of the block is renamed from `delegationID` to `approvalID` in the code, the store column (`approval_id`), the backup table list and the API answer (ADR 402 decision 5 and its Consequences). It holds the ID of the approval, the session approval, the approval rule or the autonomy setting that allowed the step. No migration and no alias.
 - An entry of an action with no namespace goes to the installation scope chain, as an entry of a person does on main.

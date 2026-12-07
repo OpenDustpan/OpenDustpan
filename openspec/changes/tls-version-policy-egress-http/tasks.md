@@ -25,7 +25,12 @@ Each security test below sends hostile input to one layer, as if the other layer
   - `internal/casauth/casauth.go`.
   - `pkg/forge/github/github.go`.
   - `cmd/opendustpan/auditsinks.go` and `cmd/opendustpan/logsinks.go`.
-  The `Config` of `internal/trustkeys`, `internal/casauth` and `pkg/forge/github` carries the policy to the options. In `pkg/dustpan/trustrules.go` (the `trustkeys.Config` literal) and `pkg/dustpan/githost.go` (the `github.Config` literal), pass the policy that the start builds. Set the policy in each keyed literal of these `Config` types:
+  Add the NEW field `TLS tlspolicy.Policy` to `trustkeys.Config` (`internal/trustkeys/trustkeys.go`), `casauth.Config` (`internal/casauth/casauth.go`) and `github.Config` (`pkg/forge/github/github.go`) (design decision 1). Each constructor copies it into its `egresshttp.Options`. In `pkg/dustpan/trustrules.go:192` (the `trustkeys.Config` literal) and `pkg/dustpan/githost.go:230` (the `github.Config` literal), set the field from the value of the option `dustpan.WithTLSPolicy` of the core change (design decision 2). In `cmd/opendustpan`, set the policy that the start check builds:
+  - `cmd/opendustpan/main.go:1092`: pass it to `openAuditSinks` as the NEW parameter `tls tlspolicy.Policy`. `openAuditSinks` and `auditSinkConfig` in `cmd/opendustpan/auditsinks.go` pass it on to `options: egresshttp.Options{..., TLS: tls}`.
+  - `cmd/opendustpan/main.go:1776` (`appLogFor`): set the NEW field `tls` of `sinkEnv` (`cmd/opendustpan/logsinks.go`). `cmd/opendustpan/logsinks.go:137` sets `options: egresshttp.Options{..., TLS: env.tls}`.
+  - `cmd/opendustpan/dev.go:269` and `cmd/opendustpan/devreset.go:133`: set `tls` of `sinkEnv` to the zero `tlspolicy.Policy`.
+  - Test callers of `openAuditSinks`, `auditSinkConfig` and `sinkEnv`: `cmd/opendustpan/auditsink_ranges_test.go` (4 calls), `cmd/opendustpan/auditsinks_test.go` (4 calls), `cmd/opendustpan/secret_start_hostile_test.go` (2 calls), `cmd/opendustpan/logguard_wiring_test.go` and `cmd/opendustpan/logsinks_test.go` (2 literals).
+  Set the policy in each keyed literal of these `Config` types:
   - `internal/trustkeys/trustkeys_test.go` (2 literals).
   - `internal/casauth/method_test.go`.
   - `pkg/forge/github/appbudget_internal_test.go`, `pkg/forge/github/commit_test.go`, `pkg/forge/github/conformance_test.go`, `pkg/forge/github/files_grant_test.go`, `pkg/forge/github/files_test.go`, `pkg/forge/github/github_test.go` (2 literals) and `pkg/forge/github/review_test.go`.
@@ -37,7 +42,7 @@ Each security test below sends hostile input to one layer, as if the other layer
   - `pkg/notify/webhook/webhook_test.go`.
   - `internal/egress/egresshttp/egresshttp_test.go`.
   - `e2e/sinks.go`.
-  Check: `go build ./...` and `go vet -tags e2e ./...` pass. `TestServerEgressUsesPolicy` in the NEW file `pkg/dustpan/tls_policy_egress_test.go` passes. It starts the server with a key, and a webhook to that key passes with TLS 1.2.
+  Check: `go build ./...` and `go vet -tags e2e ./...` pass. `git grep -n -E 'tlspolicy\.(Default|Global)|var .*tlspolicy\.Policy' -- '*.go'` prints nothing (no global). `TestServerEgressUsesPolicy` in the NEW file `pkg/dustpan/tls_policy_egress_test.go` passes. It starts the server with a key, and a webhook to that key passes with TLS 1.2.
 - [ ] 2.3 In `pkg/notify/chat/loopback_e2e.go`, pass the zero policy to the egress client and set the minimum version TLS 1.3 on the loopback transport. No route: the test helper builds a loopback client only. Check: `rg -n 'tls.VersionTLS12' pkg/notify/chat/loopback_e2e.go` prints nothing, and `go vet -tags e2e ./pkg/notify/chat/` passes.
 - [ ] 2.4 Add the egress HTTP client to the list of covered connections on the reference page `docs/reference/tls.md` (NEW in the change tls-version-policy-core). Check: `make docs-lint` passes.
 - [ ] 2.5 Run the fast checks of the change with `make test-changed`. It covers `internal/egress/egresshttp/egresshttp.go` and the other files of this change. Check: it passes. The pull request body lists each mutant and the test that kills it.

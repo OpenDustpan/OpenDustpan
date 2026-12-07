@@ -74,6 +74,21 @@ No field takes a SHA-1 algorithm. A field the API does not know is a 400.
 12. **Single logout (B5).** Out of scope (ADR 321 d23). A `LogoutRequest` or `LogoutResponse` at the callback is refused as a document whose root is not `Response`.
 13. **Libraries and pins (B1).** `github.com/russellhaering/gosaml2` v0.12.0, `github.com/russellhaering/goxmldsig` v1.6.1 and `github.com/beevik/etree` v1.8.1 in the root `go.mod`. They bring two indirect modules, which the pull request body names: `github.com/jonboulle/clockwork` v0.5.0 and `github.com/mattermost/xml-roundtrip-validator` v0.1.0. `make trivy` and `make licenses` run on them.
 
+14. **SAML takes no client secret (lead-approved 2026-12-07).** A SAML provider has no client secret: the response is checked with the accepted certificates of the provider (decision 7), and the encryption key is a key of the installation (decision 10). The client secret of Create is therefore required for the modes `oidc` and `oauth`, refused for the mode `saml`, and an unknown mode is refused before any seal. Each layer does its check alone:
+   - HTTP handler, create (`internal/api/server/providers.go:287`): today `req.ClientSecret == nil` is a 400 for every mode. The check moves after the read of the mode: `oidc` and `oauth` need `clientSecret`; `saml` with a `clientSecret` (also an empty string) is a 400 with `errProviderCreateBody`; a mode that is not `oidc`, `oauth` or `saml` is a 400 before the service call. The change route (`:364`) gives 400 for a `clientSecret` on a stored SAML provider.
+   - Service (`session.ProviderAdmin.Create`, `pkg/session/provideradmin.go:206`): the check `in.ClientSecret == ""` becomes a check by mode. `oidc` and `oauth` without a secret, and `saml` with a secret, give `ErrInvalidProvider`. For `saml`, Create calls no `Seal`, and `SealedSecret` stays empty. `sealChange` (`:408`) refuses a secret for a SAML provider. `createdChanges` (`:541`) records `clientSecret` only for a mode that has one. `ProviderAdmin.ClientSecret` (`:188`) returns `ErrInvalidProvider` for a SAML provider and opens nothing.
+   - Domain (`ProviderConfig.Validate`, `pkg/session/providerconfig.go:116`): `SealedSecret` has 1 to 4096 bytes for `oidc` and `oauth`, and 0 bytes for `saml`. `validateMode` refuses an unknown mode first. The store adapters call `Validate` in `providerRowOf` (`internal/store/sqlite/providers.go:353` and the postgres copy), so this check also runs at the store.
+   - Store schema: the column `client_secret` stays `NOT NULL`; a SAML row holds an empty value. A NEW CHECK in both baselines (task 3.3): `(mode = 'saml') = (length(client_secret) = 0)` in SQLite and `(mode = 'saml') = (octet_length(client_secret) = 0)` in PostgreSQL. The mode CHECK already refuses an unknown mode.
+   - Build (`pkg/dustpan/storedproviders.go:222`): the SAML method reads no client secret. The call of `s.admin.ClientSecret` moves into the `oidc` and `oauth` branches. The defense-in-depth comment at `:213-216` names this change.
+   - The provider answer shows `clientSecretSet` false for a SAML provider (`internal/api/server/providers.go:454` reads the length of `SealedSecret`).
+
+15. **SAML stores an empty client ID (PM option, lead to confirm).** A SAML provider has no OAuth client, so it has no client ID. The client ID follows the same mode rule as the client secret (decision 14): `oidc` and `oauth` need a client ID, `saml` with a client ID (also one of only spaces) is refused, and an unknown mode is refused. The field `ClientID` is not used for the entity ID of the provider: one field means one thing. The code on main has no entity ID field; the entity ID of the provider is the read-only `entityId` of the NEW `SAMLSettings` (the Contract table, task 3.1), read from the metadata. The layers are the same as in decision 14:
+   - HTTP handler, create (`internal/api/server/providers.go:287`): today `req.ClientID == nil` is a 400 for every mode. The check moves after the read of the mode: `oidc` and `oauth` need `clientID`; `saml` with a `clientID` is a 400 with `errProviderCreateBody`. The change route (`:364`) gives 400 for a `clientID` on a stored SAML provider.
+   - Service (`session.ProviderAdmin.Create`, `pkg/session/provideradmin.go:201`): `saml` with a client ID gives `ErrInvalidProvider` before any seal or binding. `createdChanges` records `clientID` only for a mode that has one.
+   - Domain (`ProviderConfig.validateNames`, `pkg/session/providerconfig.go:150`): `ClientID` has 1 to the maximum bytes for `oidc` and `oauth`, and 0 bytes for `saml`. The store adapters run this check through `providerRowOf`.
+   - Store schema: the column `client_id` stays `NOT NULL`; a SAML row holds `''`. A second NEW CHECK in both baselines (task 3.3): `(mode = 'saml') = (client_id = '')`.
+   - The provider answer shows `clientID` as `""` for a SAML provider.
+
 ## Advisories and their regression tests (C3)
 
 Each test is named for the behavior. The advisory IDs are only here and in the pull request body, not in the code.
@@ -186,6 +201,9 @@ The step runs only with `E2E_SAML_IDP=1`, as `e2e/compose_test.go:51-55` runs th
 | Replay store (port adapter) | one use, ceiling of 1 hour, fail closed | `sessiontest.RunAssertionStore` |
 | Service | IdP-started never fresh; reasons to the audit | `TestCompleteSAMLReasons` |
 | Domain settings | no SHA-1, `https:` metadata URL, subject rule | `TestValidateSAMLProvider` |
+| Client secret and client ID by mode (handler) | `oidc` and `oauth` need a secret and a client ID, `saml` refuses both, unknown mode refused | `TestProviderCreateSecretByMode` |
+| Client secret and client ID by mode (service) | the same rows; no seal for `saml` | `TestProviderAdminCreateSecretByMode` |
+| Client secret and client ID by mode (domain and store) | `Validate` by mode, the two schema CHECKs | `TestValidateSecretByMode`, `sessiontest` case `secretByMode`, `TestProviderSecretCheck` |
 | Certificates | a pending certificate does not verify | `TestAPendingCertificateDoesNotVerify` |
 
 ## Structure

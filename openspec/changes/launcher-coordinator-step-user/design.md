@@ -18,6 +18,11 @@
    - For the two reasons, the handler first calls `giveBack`. Then it appends one entry: action `runner.EventClaimRefused` (`claim-refused`), the runner as the subject, outcome denied, and the changes `reason`, `exitCode` and `release` (`released`, `failed` or `phase-failed`). An append error gives an error answer and one log line. The release stays.
    - The release of a job phase with one of the two reasons adds 1 to `job.Phase.Refusals` in the transaction of the release. When the count reaches 3, the same transaction fails the phase with the reason `the runner refused this phase 3 times.`, and `release` is `phase-failed`. A sweep claim has no step user, so the handler refuses the two reasons for it with 400 `invalid`.
    - If the release fails, the coordinator stops the renewal of the claim and logs `the release of the claim <operation> failed, and the claim ends when its lease expires: <reason>.` The claim ends at the expiry of its lease. The next poll takes the operation over, and the store adds 1 to `durable.Operation.Expiries`. That counter and the log line are the record. No session opened, so `runner.MaxSessionWait` does not apply.
+10. **`job.Claimer.Release` takes a reason.** Today `job.Claimer.Release(ctx, c PhaseClaim)` (pkg/job/executor.go) does not know why the runner gives the phase back, so `DurableClaimer.Release` cannot count a refusal. The method becomes `Release(ctx context.Context, c PhaseClaim, reason ReleaseReason) error`. pkg/job defines `ReleaseReason` with three values: `ReleaseGiveBack` (`give-back`), `ReleaseStepUserRefused` (`step-user-refused`) and `ReleaseLauncherExit` (`launcher-exit`). pkg/job does not import pkg/runner/protocol, so the handler maps the wire value to the job value.
+   - `releaseClaim` maps `protocol.ReleaseReasonStepUserRefused` to `job.ReleaseStepUserRefused`, `protocol.ReleaseReasonLauncherExit` to `job.ReleaseLauncherExit`, and each other reason text that the allowlist lets through to `job.ReleaseGiveBack`. `giveBack` gets the job reason as a new argument. The release in `claimPhase` after a failed `RecordClaim` (internal/api/runnerapi/protocol.go) sends `job.ReleaseGiveBack`. The sweep path (`runner.SweepClaimer.Release`) does not change, because the handler refuses the two refusal reasons for a sweep claim.
+   - `DurableClaimer.Release` adds 1 to `Phase.Refusals` only for `ReleaseStepUserRefused` and `ReleaseLauncherExit`, in the transaction of the release. When the new count is 3, the same transaction fails the phase with the reason of decision 9. `ReleaseGiveBack` does not change the count. An unknown value returns `ErrInvalid` and releases nothing (fail closed). Defense in depth: the handler allowlist refuses an unknown reason too; this check stays so that a new caller cannot skip it.
+   - The callers and the fakes that change: internal/api/runnerapi/protocol.go (`claimPhase`, `giveBack`, `releaseClaim`); the fake `opsClaimer.Release` in internal/api/runnerapi/helpers_test.go and in internal/api/runnerpools/helpers_test.go; the conformance suite calls in pkg/job/jobtest/claimer.go, pkg/job/jobtest/claims.go, pkg/job/jobtest/endclaim.go and pkg/job/jobtest/recorder_fault_test.go, which send `job.ReleaseGiveBack`. The conformance suite gets new rows for the count (task 1.7). (lead-approved 2026-12-07)
+11. **The runner protocol stays out of `openapi.json`.** The lead option was to add the runner protocol routes to `internal/api/apidesc/openapi.json`. The code and the decisions show that this is wrong: the description covers only the routes under `/api/dustpan/v1` (`apidesc.Prefix`). `Operations` of internal/api/runnerapi/operations.go says that the runner protocol is outside the prefix by design. docs/reference/api-description.md says that the description does not cover the runner protocol. ADR 210 decision 2 keeps a protocol endpoint that a runner stores outside `/api/dustpan/v1`, and ADR 264 decision 1 limits the description to the tool-neutral REST API. Also, `make generate` does not write `openapi.json`: it runs `sqlc generate` and the client generator on the checked-in file. The writer of the file is `go test ./pkg/dustpan -run TestAPIDescriptionGolden -update-api-description`. So this change does not change `openapi.json`. The new fields and reasons of `POST /runner/v1/claims/{operation}/release` are in docs/reference/runner-api.md (task 4.3). The check is that `go test ./pkg/dustpan -run TestAPIDescriptionGolden` passes with no update flag and `git diff --exit-code internal/api/apidesc/openapi.json` reports nothing. A description of the runner protocol is a later, separate change. (PM option, lead to confirm)
 
 ## Contract
 
@@ -50,6 +55,15 @@ type Phase struct {
 // internal/runnerproxysvc/coordinator.go
 var ErrStepUserRefused = errors.New("the step user of the claim was refused")
 type Opener interface { /* existing */ Release(ctx context.Context, operation string, r protocol.ReleaseRequest) error }
+// pkg/job/executor.go
+type ReleaseReason string
+const (
+	ReleaseGiveBack        ReleaseReason = "give-back"
+	ReleaseStepUserRefused ReleaseReason = "step-user-refused"
+	ReleaseLauncherExit    ReleaseReason = "launcher-exit"
+)
+// Claimer: Release(ctx context.Context, c PhaseClaim, reason ReleaseReason) error
+// An unknown reason returns ErrInvalid. The two refusal reasons add 1 to Phase.Refusals.
 
 // pkg/launcher/launcher.go
 func Command(bin string, a *Args) []string // also writes --step-uid, --step-gid
