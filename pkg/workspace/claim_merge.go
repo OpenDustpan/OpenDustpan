@@ -28,7 +28,7 @@ var ErrBaseSuperseded = errors.New("base state version is superseded")
 var ErrInstanceConflict = errors.New("upload changes an instance changed after the base")
 
 // ErrWholeUnitLocked reports that a strict whole-unit case holds the whole
-// workspace lock.
+// workspace lock. Code rule: docs/reference/code-rules.md lists it.
 var ErrWholeUnitLocked = errors.New("workspace holds the whole-unit lock")
 
 // errBadState reports malformed state. It matches ErrInvalidState.
