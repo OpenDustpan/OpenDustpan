@@ -1588,19 +1588,28 @@ func checkRetryOriginal(t *testing.T) {
 	}
 }
 
+// checkRetryDenied retries a merged upload with other bytes and expects
+// ErrUploadDenied. The second case has the size of the request and other
+// bytes, so it fails when the comparison drops the MD5 half.
 func checkRetryDenied(t *testing.T) {
 	t.Helper()
 
-	f := newFixtureSized(t, openFixtureBlobs(t), blobguardtest.None{}, nil, 1<<20)
-	pending, _ := mergedUpload(t, f)
-	_, err := f.svc.MergeStateUpload(
-		t.Context(),
-		pending.Version.ID,
-		pending.Upload,
-		strings.NewReader(mergeRequest+" "),
-	)
-	if !errors.Is(err, workspace.ErrUploadDenied) {
-		t.Fatalf("retry with other bytes: %v, want ErrUploadDenied", err)
+	sameSize := strings.Replace(mergeRequest, `"a1"`, `"a2"`, 1)
+	if len(sameSize) != len(mergeRequest) || sameSize == mergeRequest {
+		t.Fatal("the same-size body must have the length and not the bytes of the request")
+	}
+	for _, body := range []string{mergeRequest + " ", sameSize} {
+		f := newFixtureSized(t, openFixtureBlobs(t), blobguardtest.None{}, nil, 1<<20)
+		pending, _ := mergedUpload(t, f)
+		_, err := f.svc.MergeStateUpload(
+			t.Context(),
+			pending.Version.ID,
+			pending.Upload,
+			strings.NewReader(body),
+		)
+		if !errors.Is(err, workspace.ErrUploadDenied) {
+			t.Fatalf("retry with other bytes (size %d): %v, want ErrUploadDenied", len(body), err)
+		}
 	}
 }
 

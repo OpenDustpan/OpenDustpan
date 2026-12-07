@@ -2,9 +2,10 @@ package postgres
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
+
+	"github.com/jackc/pgx/v5"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
@@ -70,7 +71,7 @@ func checkClaimLive(ctx context.Context, q *db.Queries, versionID string, c work
 	_, err := q.GetLiveClaimOfStateVersion(ctx, db.GetLiveClaimOfStateVersionParams{
 		ClaimID: c.ClaimID, VersionID: versionID, NowMs: codec.Millis(c.Now),
 	})
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("%w: claim %s", workspace.ErrClaimEnded, c.ClaimID)
 	}
 
