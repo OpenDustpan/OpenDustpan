@@ -18,6 +18,7 @@ func reviewEntryOf(holder, source, rule string) access.ReviewEntry {
 		Row: access.ReviewRow{
 			RevokedAt: nil, LastAccessAt: nil, MemberCount: nil, Via: nil, SubjectName: "", RevokedBy: "",
 			Grant: access.Grant{
+				ExpiresAt: nil,
 				CreatedAt: time.Time{}, Condition: nil, Object: identity.Object{}, ID: "", Role: "",
 				CreatedBy: "", Subject: access.Subject{Kind: "", ID: ""},
 			},

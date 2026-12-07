@@ -21,6 +21,7 @@ var errNoPrincipal = errors.New("principal read failed")
 // refuses and that a restore or a row of another version holds.
 func plantedGrant(id string, subject access.Subject, role string, obj identity.Object) access.Grant {
 	return access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: time.Unix(0, 0), Condition: nil, Object: obj, ID: id, Role: role,
 		CreatedBy: "admin", Subject: subject,
 	}
@@ -167,18 +168,21 @@ func TestNewAuthorizerRequiresPrincipals(t *testing.T) {
 		{
 			name: "a store",
 			cfg: access.AuthorizerConfig{
+				Now:   nil,
 				Store: nil, Callers: f.store, Collections: nil, Units: nil, Principals: f.store,
 			},
 		},
 		{
 			name: "callers",
 			cfg: access.AuthorizerConfig{
+				Now:   nil,
 				Store: f.store, Callers: nil, Collections: nil, Units: nil, Principals: f.store,
 			},
 		},
 		{
 			name: "principals",
 			cfg: access.AuthorizerConfig{
+				Now:   nil,
 				Store: f.store, Callers: f.store, Collections: nil, Units: nil, Principals: nil,
 			},
 		},
@@ -248,6 +252,7 @@ func TestNamespacePrincipalGroupGrants(t *testing.T) {
 	f.grant(t, team, access.RoleViewer, identity.NamespaceObject("acme"))
 
 	authz, err := access.NewAuthorizer(access.AuthorizerConfig{
+		Now:   nil,
 		Store: f.store, Callers: groupCallers{Callers: f.store, subject: "ci-acme", group: team.ID},
 		Collections: f.units, Units: f.store, Principals: f.store,
 	})
@@ -287,6 +292,7 @@ func TestNamespacePrincipalGroupReadFailsClosed(t *testing.T) {
 	f.grant(t, team, access.RoleViewer, identity.NamespaceObject("acme"))
 
 	authz, err := access.NewAuthorizer(access.AuthorizerConfig{
+		Now:   nil,
 		Store: f.store, Callers: groupCallers{Callers: f.store, subject: "ci-acme", group: team.ID},
 		Collections: f.units, Units: f.store, Principals: failingPrincipals{},
 	})
@@ -351,6 +357,7 @@ func TestNamespacePrincipalGrantReadFailsClosed(t *testing.T) {
 	bot := namespaceEscalation(t, f).bot
 
 	authz, err := access.NewAuthorizer(access.AuthorizerConfig{
+		Now:   nil,
 		Store: f.store, Callers: f.store, Collections: f.units, Units: f.store,
 		Principals: failingPrincipals{},
 	})

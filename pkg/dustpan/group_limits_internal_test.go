@@ -464,7 +464,8 @@ func grantGroupAdministrator(t *testing.T, grants *access.Service, principalID s
 	}
 
 	grant := access.GrantInput{
-		Object: identity.ServerObject(), Role: role.ID,
+		ExpiresAt: nil,
+		Object:    identity.ServerObject(), Role: role.ID,
 		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: principalID},
 	}
 

@@ -103,6 +103,7 @@ func TestGroupProtectedFlag(t *testing.T) {
 	// The first group holds an operator grant on the installation.
 	at := time.Date(2026, time.October, 13, 12, 0, 0, 0, time.UTC)
 	grt := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: at, Condition: nil, Object: identity.ServerObject(), ID: "grt-protected",
 		Role: access.RoleInstallationOperator, CreatedBy: "admin",
 		Subject: access.Subject{Kind: access.SubjectGroup, ID: protected.ID},

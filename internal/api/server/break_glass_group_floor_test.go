@@ -49,6 +49,7 @@ func (f accessFixture) seedFloorGroup(t *testing.T, subjects ...string) {
 	}
 
 	grant := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: at, Condition: nil, Object: identity.ServerObject(), ID: "grt-floor",
 		Role: access.RoleSiteAdministrator, CreatedBy: "admin",
 		Subject: access.Subject{Kind: access.SubjectGroup, ID: "grp-floor"},

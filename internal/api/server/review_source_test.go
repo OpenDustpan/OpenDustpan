@@ -104,6 +104,7 @@ func seedBetaGroupGrant(t *testing.T, f accessFixture, at time.Time) {
 
 	beta := identity.NamespaceObject("beta")
 	grant := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: at, Condition: nil, Object: beta, ID: "grt-beta-ops", Role: access.RoleViewer,
 		CreatedBy: "admin", Subject: access.Subject{Kind: access.SubjectGroup, ID: "grp-beta"},
 	}

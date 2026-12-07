@@ -76,6 +76,7 @@ var errReadFailed = errors.New("read failed")
 
 func coverGrant(object identity.Object, role string) Grant {
 	return Grant{
+		ExpiresAt: nil,
 		CreatedAt: time.Time{}, Condition: nil, Object: object, ID: "grt-1", Role: role, CreatedBy: "",
 		Subject: Subject{Kind: SubjectGroup, ID: "grp-1"},
 	}

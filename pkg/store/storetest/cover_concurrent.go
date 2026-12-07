@@ -142,6 +142,7 @@ func coverServices(t *testing.T, st CoverConcurrentStore) (*access.Service, *pri
 	t.Helper()
 
 	authz, err := access.NewAuthorizer(access.AuthorizerConfig{
+		Now:   nil,
 		Store: st, Callers: st, Collections: nil, Units: st, Principals: st,
 	})
 	if err != nil {
@@ -289,7 +290,8 @@ func (c *coverConcurrent) mustGrant(
 	t.Helper()
 	ctx := t.Context()
 	g, err := c.access.Grant(ctx, ServerChange(now(), object.String()), caller, access.GrantInput{
-		Object: object, Role: role, Subject: access.Subject{Kind: access.SubjectPrincipal, ID: subject.ID},
+		ExpiresAt: nil,
+		Object:    object, Role: role, Subject: access.Subject{Kind: access.SubjectPrincipal, ID: subject.ID},
 	})
 	if err != nil {
 		t.Fatalf("grant %s on %s to %s: %v", role, object.String(), subject.ID, err)
@@ -307,7 +309,8 @@ func (c *coverConcurrent) mustGrantToGroup(
 	t.Helper()
 	ctx := t.Context()
 	g, err := c.access.Grant(ctx, ServerChange(now(), object.String()), caller, access.GrantInput{
-		Object: object, Role: role, Subject: access.Subject{Kind: access.SubjectGroup, ID: group.ID},
+		ExpiresAt: nil,
+		Object:    object, Role: role, Subject: access.Subject{Kind: access.SubjectGroup, ID: group.ID},
 	})
 	if err != nil {
 		t.Fatalf("grant %s on %s to group %s: %v", role, object.String(), group.ID, err)
@@ -419,7 +422,8 @@ func testGrantCoverChangeBetweenChecksDirect(t *testing.T, c *coverConcurrent) {
 	object := identity.PrincipalObject(svc.ID)
 
 	_, err := racingAccess.Grant(t.Context(), ServerChange(now(), object.String()), c.signedIn(acct), access.GrantInput{
-		Object: object, Role: access.RoleTokenManager, Subject: subject,
+		ExpiresAt: nil,
+		Object:    object, Role: access.RoleTokenManager, Subject: subject,
 	})
 	if !errors.Is(err, access.ErrEscalation) {
 		t.Fatalf("grant after a racing reach change: err = %v, want ErrEscalation", err)
@@ -452,7 +456,8 @@ func testGrantCoverChangeBetweenChecksGroup(t *testing.T, c *coverConcurrent) {
 	object := identity.PrincipalObject(svc.ID)
 
 	_, err := racingAccess.Grant(t.Context(), ServerChange(now(), object.String()), c.signedIn(acct), access.GrantInput{
-		Object: object, Role: access.RoleTokenManager, Subject: subject,
+		ExpiresAt: nil,
+		Object:    object, Role: access.RoleTokenManager, Subject: subject,
 	})
 	if !errors.Is(err, access.ErrEscalation) {
 		t.Fatalf("group grant after a racing reach change: err = %v, want ErrEscalation", err)
@@ -611,6 +616,7 @@ func (c *coverConcurrent) lockWriters(s *lockWaitState) []lockedWriter {
 func (c *coverConcurrent) accessLockWriters(s *lockWaitState) []lockedWriter {
 	ns := c.ns.Name
 	newGrant := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: now(), Condition: nil, Object: identity.NamespaceObject(ns), ID: "grt-lock-new",
 		Role: access.RoleViewer, CreatedBy: "admin", Subject: access.Subject{Kind: access.SubjectGroup, ID: s.group.ID},
 	}

@@ -72,6 +72,7 @@ func Bench(b *testing.B, s BenchStore) {
 	units, collections := seedBenchInstallation(b, s)
 
 	authz, err := access.NewAuthorizer(access.AuthorizerConfig{
+		Now:   nil,
 		Store: s, Callers: s, Collections: collections, Units: s, Principals: s,
 	})
 	if err != nil {
@@ -249,6 +250,7 @@ func seedBenchGrants(b *testing.B, s BenchStore, nss []namespace.Name, units []i
 		}
 
 		g := access.Grant{
+			ExpiresAt: nil,
 			CreatedAt: at(1), Condition: nil, Object: obj, ID: fmt.Sprintf("grt-bench-%05d", i),
 			Role: roles[i%len(roles)], CreatedBy: "admin", Subject: subject,
 		}

@@ -180,7 +180,7 @@ func (h *HostIssuer) recovery(
 
 	g := access.Grant{
 		CreatedAt: at, Condition: nil, Object: identity.ServerObject(), ID: s.newID(access.GrantIDPrefix),
-		Role: access.RoleSiteAdministrator, CreatedBy: tempadmin.HostSubject,
+		Role: access.RoleSiteAdministrator, CreatedBy: tempadmin.HostSubject, ExpiresAt: nil,
 		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: p.ID},
 	}
 

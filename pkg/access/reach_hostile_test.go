@@ -169,6 +169,7 @@ func TestReachMatchesAuthorizerOnHostileFixture(t *testing.T) {
 	}
 
 	authz, err := access.NewAuthorizer(access.AuthorizerConfig{
+		Now:   nil,
 		Store: f.store, Callers: callers, Collections: f.units, Units: f.store, Principals: f.store,
 	})
 	if err != nil {
@@ -322,6 +323,7 @@ func TestAuthorizerFailsClosedOnAStuckNamespacePage(t *testing.T) {
 	stuck := stuckPrincipals{PrincipalNamespaces: f.store, pages: new(atomic.Int64)}
 
 	authz, err := access.NewAuthorizer(access.AuthorizerConfig{
+		Now:   nil,
 		Store: f.store, Callers: f.store, Collections: f.units, Units: f.store, Principals: stuck,
 	})
 	if err != nil {
@@ -370,6 +372,7 @@ func TestEmptyPrincipalSubjectIsRefusedOnItsOwn(t *testing.T) {
 	}
 
 	authz, err := access.NewAuthorizer(access.AuthorizerConfig{
+		Now:   nil,
 		Store: f.store, Callers: callers, Collections: f.units, Units: f.store, Principals: f.store,
 	})
 	if err != nil {
@@ -425,7 +428,8 @@ func TestServiceGrantReachDropsPlantedNamespacePrincipalRows(t *testing.T) {
 			t.Parallel()
 
 			_, err := tc.service.Grant(t.Context(), testEntry(), acct, access.GrantInput{
-				Object: target, Role: access.RoleTokenManager, Subject: prn("bob"),
+				ExpiresAt: nil,
+				Object:    target, Role: access.RoleTokenManager, Subject: prn("bob"),
 			})
 			if (err != nil) != tc.wantErr || (tc.wantErr && !errors.Is(err, access.ErrEscalation)) {
 				t.Fatalf("grant = %v, want error %v", err, tc.wantErr)
@@ -459,6 +463,7 @@ func assertAuthorizerRefuses(t *testing.T, f *fixture, callers access.Callers) {
 	t.Helper()
 
 	authz, err := access.NewAuthorizer(access.AuthorizerConfig{
+		Now:   nil,
 		Store: f.store, Callers: callers, Collections: f.units, Units: f.store, Principals: f.store,
 	})
 	if err != nil {

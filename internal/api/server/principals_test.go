@@ -120,6 +120,7 @@ func newLimitedPrincipalStore(t *testing.T) (*principal.Service, *sqlite.Store) 
 	}
 
 	authz, err := access.NewAuthorizer(access.AuthorizerConfig{
+		Now:   nil,
 		Store: st, Callers: st, Collections: stubCollections{}, Units: st, Principals: st,
 	})
 	if err != nil {
@@ -1996,6 +1997,7 @@ func TestLastSiteAdministratorIsKept(t *testing.T) {
 			}, &admin)
 
 			grant := access.Grant{
+				ExpiresAt: nil,
 				CreatedAt: time.Unix(0, 0), Condition: nil, Object: identity.ServerObject(), ID: "grt-last",
 				Role: access.RoleSiteAdministrator, CreatedBy: "test",
 				Subject: access.Subject{Kind: access.SubjectPrincipal, ID: admin.ID},
@@ -2119,6 +2121,7 @@ func seedAgentRecord(t *testing.T, st *sqlite.Store) {
 	}
 
 	grant := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: at, Condition: nil, Object: identity.ServerObject(), ID: "grt-agent-test-0001",
 		Role: access.RoleAgentToolsRead, CreatedBy: sponsor.Subject,
 		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: dusty.ID},
@@ -2162,6 +2165,7 @@ func TestListAgentPrincipalsKeepsOnlyTheCeilingGrants(t *testing.T) {
 
 	at := time.Date(2026, time.November, 20, 12, 0, 0, 0, time.UTC)
 	other := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: at, Condition: nil, Object: identity.ServerObject(), ID: "grt-agent-test-0002",
 		Role: access.RoleViewer, CreatedBy: "test",
 		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: agents.Principals[0].ID},

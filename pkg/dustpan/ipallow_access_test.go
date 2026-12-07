@@ -76,6 +76,7 @@ func storeGrant(t *testing.T, st *sqlite.Store, subject, role string, obj identi
 	fence, e := storetest.GrantWrite(t, st, obj, time.Unix(0, 0), "grant:test")
 
 	g := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: time.Unix(0, 0),
 		Condition: nil,
 		Object:    obj,

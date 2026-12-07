@@ -84,7 +84,8 @@ func TestRoleOutsideDataFamilyRefusedOnDataObjects(t *testing.T) {
 		kind, _ := access.KindOf(obj)
 
 		_, err := f.svc.Grant(ctx, testEntry(), admin(), access.GrantInput{
-			Object: obj, Role: role.ID, Subject: subject,
+			ExpiresAt: nil,
+			Object:    obj, Role: role.ID, Subject: subject,
 		})
 		if err == nil {
 			t.Fatalf("grant of a role with an operator action on %s %q was allowed, want refusal",

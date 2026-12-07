@@ -478,6 +478,7 @@ func TestCheckGroupGrantsRefusesAFailedSiteAdministratorDecision(t *testing.T) {
 	ops := f.group(t, "ops")
 
 	authz, err := access.NewAuthorizer(access.AuthorizerConfig{
+		Now:   nil,
 		Store: &failingGrantsStore{Store: f.store}, Callers: f.store, Collections: nil, Units: f.store,
 		Principals: f.store,
 	})

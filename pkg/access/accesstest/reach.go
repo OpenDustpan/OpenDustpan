@@ -1647,6 +1647,7 @@ func installationAuthorizer(t *testing.T, s reachStore, reaches bool) *access.Au
 	t.Helper()
 
 	authz, err := access.NewAuthorizer(access.AuthorizerConfig{
+		Now:   nil,
 		Store: s, Callers: s, Collections: testCollections(), Units: s, Principals: s,
 	})
 	if err != nil {

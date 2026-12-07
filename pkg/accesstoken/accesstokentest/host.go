@@ -44,6 +44,7 @@ func recovery(id, subject string, when time.Time) accesstoken.HostRecovery {
 	}
 
 	g := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: when, Condition: nil, Object: identity.ServerObject(), ID: "grt-" + id,
 		Role: access.RoleSiteAdministrator, CreatedBy: tempadmin.HostSubject,
 		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: id},

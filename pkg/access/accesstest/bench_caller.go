@@ -128,6 +128,7 @@ func seedBenchCaller(b *testing.B, s BenchStore) *access.Service {
 	}
 
 	authz, err := access.NewAuthorizer(access.AuthorizerConfig{
+		Now:   nil,
 		Store: s, Callers: s, Collections: nil, Units: s, Principals: s,
 	})
 	if err != nil {
@@ -158,6 +159,7 @@ func benchGrant(b *testing.B, s BenchStore, id string, subject access.Subject, c
 
 	obj := identity.CollectionObject(namespace.Name("bench"), collection).WithCollectionID("col-" + collection)
 	g := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: at(2), Condition: nil, Object: obj, ID: id, Role: access.RoleViewer, CreatedBy: "admin",
 		Subject: subject,
 	}

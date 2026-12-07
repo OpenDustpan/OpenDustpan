@@ -16,6 +16,7 @@ import (
 // serverGrant returns a grant on the installation for the confine tests.
 func serverGrant() Grant {
 	return Grant{
+		ExpiresAt: nil,
 		CreatedAt: time.Unix(0, 0),
 		Condition: nil,
 		Object:    identity.ServerObject(),

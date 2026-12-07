@@ -61,6 +61,7 @@ func seedStarter(ctx context.Context, st namespace.Store, role string) error {
 	}
 
 	grant := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: at, Condition: nil, Object: identity.NamespaceObject(Namespace),
 		ID: "grt-e2e-starter", Role: role, CreatedBy: freshAdminActor,
 		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: person.ID},

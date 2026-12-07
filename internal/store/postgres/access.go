@@ -1162,6 +1162,7 @@ func fromGrantRow(row db.GetGrantRow) (access.Grant, error) {
 	}
 
 	return access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: codec.FromMillis(row.CreatedAtMs),
 		Condition: condition,
 		Object:    obj,

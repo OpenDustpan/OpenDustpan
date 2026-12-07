@@ -74,9 +74,10 @@ func TestGrantOnCollectionReachesItsUnits(t *testing.T) {
 		JobID:          "",
 	}
 	grantInput := access.GrantInput{
-		Object:  identity.CollectionObject(ns.Name, "payments"),
-		Role:    access.RoleViewer,
-		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: "prn-alice"},
+		ExpiresAt: nil,
+		Object:    identity.CollectionObject(ns.Name, "payments"),
+		Role:      access.RoleViewer,
+		Subject:   access.Subject{Kind: access.SubjectPrincipal, ID: "prn-alice"},
 	}
 
 	if _, grantErr := grants.Grant(ctx, nsChange(at, ns.Name, "grant:alice"), admin, grantInput); grantErr != nil {
