@@ -133,8 +133,15 @@ handoff prefix, or is too long), `key` (the key is not an Ed25519 key),
 skew), `challenge` (the signature of the session challenge does not match the
 key), `proof-header` (the proof header is missing or does not parse), `proof-key`
 (the proof has another subject or another key, or is too old), `nonce-replay`
-(the server saw the nonce before) and `session-store` (the store cannot keep the
-nonce). A refusal of the token or of the claim, after these checks, writes the
+(the server saw the nonce before), `session-store` (the store cannot keep the
+nonce) and one reason of a step user. The reasons of a step user are
+`step-user-null`, `step-user-empty`, `step-user-type`, `step-user-key-unknown`,
+`step-user-key-duplicate`, `step-user-key-missing`, `step-user-nested`,
+`step-user-sign`, `step-user-fraction`, `step-user-exponent`,
+`step-user-leading-zero`, `step-user-not-number`, `step-user-range` (above
+4294967294), `step-user-invalid` (user 0 or group 0) and `step-user-proxy` (a
+step user in the proxy exchange). A refusal of the token or of the claim, after
+these checks, writes the
 entry `handoff-refused`. The server limits the entries for each client address
 (an IPv4 address in full, an IPv6 address by its first 64 bits), each reason code
 and each window, so a flood of one reason from one address does
@@ -224,6 +231,18 @@ live, or that the launcher asks for more than 30 minutes after the claim, gets
 and the git credential mode of the pool. It holds no secret. It has no source
 and no plan yet.
 
+A session request may carry `stepUser`: an object with exactly the keys `uid`
+and `gid`, each a decimal integer from 1 to 4294967294 with no sign, fraction,
+exponent or leading zero. The launcher gives it only when its steps run as a
+user other than the launcher user. A request without `stepUser` runs its steps
+as the launcher user. A request with a valid `stepUser` opens the session and
+writes one audit entry `runner.phase.step-user` with outcome `allowed`, the UID
+and the GID. Any other value gets 400 with the code `invalid`, opens no session
+and writes one `runner.session.refused` entry with outcome `denied` and the
+fixed reason of its class. A launcher with a step user needs a memory volume
+directory (`--secrets-dir`) with mode 0711 that the step user can search. The
+path of that directory has at most 55 bytes, for the path of the helper socket.
+
 Every other path of the session has a `Dustpan-Proof` whose subject is the
 session ID, signed with the key of the session. A session that does not exist,
 and a proof that does not match its key, get the same `bad-proof` answer. A
@@ -286,6 +305,16 @@ empty, or one of `subreaper`, `survivor`, `cap-rounds`, `cap-time`, `proc` and
 both the chunks and the hash with the log that it stored, and answers `conflict`
 when they differ. A step end with another cleanup mode than the first one gets
 `conflict`, as an end with another exit code does.
+
+A step end of a session with a step user carries `runAs`: the user and the
+group that the step ran as. The value is an object with exactly the keys `uid`
+and `gid`, each a decimal integer from 0 to 4294967294 with no sign, fraction,
+exponent or leading zero. A session with a step user must send `runAs`, and it
+must name the step user of the session. A session without a step user must send
+no `runAs`. A step end that breaks these rules gets 400 with the code `invalid`.
+The server stores no step end and writes one `runner.step.end-refused` entry
+with outcome `denied`. The job API shows `runAs` on each step, or `null` when
+the step record has none.
 
 For each step end with a `sweepFailure`, the server writes an audit entry with
 the action `runner.step.sweep-failed` and the outcome `failure`, in the
@@ -472,6 +501,11 @@ The proxy assignment has the namespace, the unit, the operation, the rendered
 rules with their digest, the server host, the allowed ranges and the upstream
 URL. It never holds the credential. The proxy reads the credential with the
 second path, and each read writes an audit entry.
+
+A proxy runs no step, so the proxy exchange refuses each `stepUser`, also a
+valid one. It gets 400 with the code `invalid`, opens no session and writes one
+`runner.session.refused` entry with outcome `denied` and the reason
+`step-user-proxy`.
 
 The source of a sweep and its finish are not part of this API. A session of a
 sweep has no steps, no logs, no plan, no credentials and no finish.

@@ -520,6 +520,8 @@ type exchange struct {
 	challenge string
 	// stepUser is the raw stepUser of the request, or nil for none.
 	stepUser json.RawMessage
+	// mutate, when set, changes the encoded body before it is signed.
+	mutate func(raw []byte) []byte
 }
 
 // newExchange returns a valid exchange of the handoff token.
@@ -530,7 +532,7 @@ func (s *sessionEnv) newExchange(token string) exchange {
 
 	return exchange{
 		token: token, pub: pub, priv: priv, signer: priv, release: "0.4.0", at: s.clock.now(),
-		nonce: newNonce(s.t), subject: "", challenge: "", stepUser: nil,
+		nonce: newNonce(s.t), subject: "", challenge: "", stepUser: nil, mutate: nil,
 	}
 }
 
@@ -562,6 +564,9 @@ func (s *sessionEnv) exchangeAt(url string, x exchange) (int, []byte) {
 		),
 	}
 	raw := encodeBody(s.t, req)
+	if x.mutate != nil {
+		raw = x.mutate(raw)
+	}
 
 	subject := sha256Hex(x.token)
 	if x.subject != "" {
@@ -630,7 +635,16 @@ func (s *sessionEnv) sendSigned(method, path string, raw, signed []byte, sg sign
 func (s *sessionEnv) launch() *launcher {
 	s.t.Helper()
 
+	return s.launchAs(nil)
+}
+
+// launchAs is launch for a launcher with the step user stepUser, a raw JSON
+// object, or none for nil.
+func (s *sessionEnv) launchAs(stepUser json.RawMessage) *launcher {
+	s.t.Helper()
+
 	x := s.newExchange(s.runner.handoff(s.work.Operation))
+	x.stepUser = stepUser
 
 	status, body := s.sendExchange(x)
 	if status != http.StatusOK {

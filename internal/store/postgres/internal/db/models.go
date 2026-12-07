@@ -1300,6 +1300,8 @@ type RunnerSession struct {
 	KeyPublic      []byte
 	KeyCreatedAtMs int64
 	CreatedAtMs    int64
+	StepUid        pgtype.Int8
+	StepGid        pgtype.Int8
 }
 
 type SavedView struct {

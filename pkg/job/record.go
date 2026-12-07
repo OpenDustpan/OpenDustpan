@@ -287,6 +287,9 @@ type StepEndRecord struct {
 	// CleanupMode is how the launcher ended the processes that the step left.
 	// It is empty for a step that no launcher ran.
 	CleanupMode CleanupMode
+	// RunAs is the user and the group that the step ran as, or nil when the
+	// launcher reported none.
+	RunAs *RunAs
 }
 
 // EndStepRecord applies the end of the step k to j, at the time now. It reports whether j
@@ -312,12 +315,19 @@ func EndStepRecord(j *Job, k StepKey, end StepEndRecord, now time.Time) (bool, e
 	r := &p.Steps[i]
 
 	if !r.FinishedAt.IsZero() {
-		if r.ExitCode == exit && r.CleanupMode == end.CleanupMode {
+		if r.ExitCode == exit && r.CleanupMode == end.CleanupMode && sameRunAs(r.RunAs, end.RunAs) {
 			return false, nil
 		}
 
-		return false, fmt.Errorf("%w: step %q ended with exit code %d and cleanup mode %q, not %d and %q",
-			ErrConflict, k.Name, r.ExitCode, r.CleanupMode, exit, end.CleanupMode)
+		return false, fmt.Errorf(
+			"%w: step %q ended with exit code %d, cleanup mode %q and another run-as, not %d and %q",
+			ErrConflict,
+			k.Name,
+			r.ExitCode,
+			r.CleanupMode,
+			exit,
+			end.CleanupMode,
+		)
 	}
 
 	if err := closeLog(r, closing, now); err != nil {
@@ -325,8 +335,30 @@ func EndStepRecord(j *Job, k StepKey, end StepEndRecord, now time.Time) (bool, e
 	}
 
 	r.ExitCode, r.FinishedAt, r.CleanupMode = exit, now, end.CleanupMode
+	r.RunAs = copyRunAs(end.RunAs)
 
 	return true, nil
+}
+
+// sameRunAs reports whether a and b are both nil or the same user and group.
+func sameRunAs(a, b *RunAs) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+
+	return *a == *b
+}
+
+// copyRunAs returns a copy of r, or nil, so that the job holds no pointer of
+// the caller.
+func copyRunAs(r *RunAs) *RunAs {
+	if r == nil {
+		return nil
+	}
+
+	c := *r
+
+	return &c
 }
 
 // closeLog closes the open log version of r with closing, at the time now.

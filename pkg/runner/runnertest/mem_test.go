@@ -1007,10 +1007,16 @@ func (m *mem) LookupClaim(_ context.Context, c durable.Claim) (runner.ClaimRecor
 }
 
 func (m *mem) OpenSession(
-	_ context.Context, sum string, kind runner.SessionKind, k runner.Key, now time.Time,
+	_ context.Context, sum string, open runner.SessionOpen, now time.Time,
 ) (runner.Session, error) {
+	kind, k, step := open.Kind, open.Key, open.StepUser
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
+	if step != nil && kind != runner.SessionKindLauncher {
+		return runner.Session{}, fmt.Errorf("%w: a %s session has no step user", runner.ErrInvalid, kind)
+	}
 
 	t, ok := m.launches[sum]
 	if !ok || t.Kind != kind {
@@ -1036,10 +1042,11 @@ func (m *mem) OpenSession(
 
 	s := runner.Session{
 		ID: nextID(m, runner.SessionIDPrefix), Kind: kind, Operation: t.Operation, Token: t.Token, Runner: t.Runner,
-		Key: runner.Key{Public: k.Public, CreatedAt: now}, CreatedAt: now,
+		Key: runner.Key{Public: k.Public, CreatedAt: now}, CreatedAt: now, StepUser: copyStepUser(step),
 	}
 	m.sessions[s.ID] = s
 	m.sessionOf[sessionSlot{op: op, kind: kind}] = s.ID
+	s.StepUser = copyStepUser(step)
 
 	return s, nil
 }
@@ -1149,6 +1156,8 @@ func (m *mem) Session(_ context.Context, id string) (runner.Session, error) {
 		return runner.Session{}, runner.ErrClaimLost
 	}
 
+	s.StepUser = copyStepUser(s.StepUser)
+
 	return s, nil
 }
 
@@ -1176,4 +1185,15 @@ func compare(a, b string) int {
 	default:
 		return 0
 	}
+}
+
+// copyStepUser returns a copy of u, or nil.
+func copyStepUser(u *runner.StepUser) *runner.StepUser {
+	if u == nil {
+		return nil
+	}
+
+	c := *u
+
+	return &c
 }

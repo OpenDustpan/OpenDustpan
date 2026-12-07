@@ -218,6 +218,21 @@ type Session struct {
 	Runner    string
 	Key       Key
 	CreatedAt time.Time
+	// StepUser is the user of the steps of a launcher session, or nil when the
+	// steps run as the user of the launcher. A proxy session has none.
+	StepUser *StepUser
+}
+
+// SessionOpen is what a caller gives to OpenSession besides the handoff token:
+// the kind of the session, its key and the user of its steps.
+type SessionOpen struct {
+	// Kind is the kind of the session.
+	Kind SessionKind
+	// Key is the key of the session.
+	Key Key
+	// StepUser is the user of the steps of a launcher session, or nil for the
+	// user of the launcher. A proxy session has none.
+	StepUser *StepUser
 }
 
 // Proofs of possession. A request of a runner or of a launcher carries the
