@@ -2,8 +2,7 @@ package tfe_test
 
 // The default placement of a new namespace: the namespace create route stores
 // a collection named default and a catch-all placement rule per tool in the
-// transaction that makes the namespace, unless the request opts out (ADR 51,
-// decision 4, with the owner decision of 13 Nov 2026). The tests here run
+// transaction that makes the namespace, unless the request opts out. The tests here run
 // over the real store, so a rollback leaves nothing behind.
 
 import (

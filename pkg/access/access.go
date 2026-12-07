@@ -653,6 +653,11 @@ type CreateOptions struct {
 // with a new namespace.
 const NamespaceGrantsReason = "housekeeping grants of namespace creation"
 
+// NamespaceDefaultReason is the reason of the audit entry of the default
+// collection and of each default placement rule that a new namespace gets, so
+// that a user can ask why they exist and read that the server made them.
+const NamespaceDefaultReason = "default placement of namespace creation"
+
 // GrantLookups reads the current grants that a change of who holds them
 // must check: the grants of one subject or of many, and where a role is
 // granted.

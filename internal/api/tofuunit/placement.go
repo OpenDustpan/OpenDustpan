@@ -240,6 +240,12 @@ func (p *Placer) placement(req PlaceRequest, rule collection.Rule, id string) (w
 	chosenBy := "rule=" + rule.ID
 	if rule.ID == "" {
 		chosenBy = "project=" + rule.CollectionName.String()
+	} else if req.Project != "" && req.Project != projectAny {
+		// A rule chose the collection although the request named a project.
+		// The entry says that the project was not used. It prints the value
+		// only when it is a valid collection name, so that no text of the
+		// request reaches the entry unchecked.
+		chosenBy += ";project=" + ignoredProject(req.Project) + " ignored"
 	}
 
 	entry := Entry(req.Request, req.Principal, obj, Detail{
@@ -257,4 +263,15 @@ func (p *Placer) placement(req PlaceRequest, rule collection.Rule, id string) (w
 		CollectionID: id,
 		Entry:        entry,
 	}, nil
+}
+
+// ignoredProject returns project when it is a valid collection name, and a
+// fixed label when it is not.
+func ignoredProject(project string) string {
+	name, err := collection.ParseName(project)
+	if err != nil {
+		return "not a collection name"
+	}
+
+	return name.String()
 }

@@ -1171,6 +1171,8 @@ func (s *Service) namespaceDefault(e audit.Entry, ns namespace.Namespace) (*Name
 		})
 	}
 
+	e.Reason = NamespaceDefaultReason
+
 	return &NamespaceDefault{Collection: col, Rules: rules, Entry: e}, nil
 }
 
