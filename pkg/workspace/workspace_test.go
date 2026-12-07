@@ -47,7 +47,9 @@ const memInventoryTool = "opentofu"
 type memStore struct {
 	// beforeFence, when set, runs before FenceAndUnlock takes the store lock.
 	beforeFence func(sv workspace.StateVersion)
-	namespaces  map[namespace.Name]namespace.Namespace
+	// beforeFinalize, when set, runs before a finalize takes the store lock.
+	beforeFinalize func(sv workspace.StateVersion)
+	namespaces     map[namespace.Name]namespace.Namespace
 	workspaces  map[workspace.ID]workspace.Workspace
 	deleted     map[workspace.ID]inventory.DeletedEntry
 	// removed holds each deleted workspace, so a restore brings it back.
@@ -101,6 +103,7 @@ func memPlacement(ns namespace.Name) workspace.Placement {
 func newMemStore() *memStore {
 	return &memStore{
 		beforeFence:    nil,
+		beforeFinalize: nil,
 		namespaces:     map[namespace.Name]namespace.Namespace{},
 		workspaces:     map[workspace.ID]workspace.Workspace{},
 		deleted:        map[workspace.ID]inventory.DeletedEntry{},
@@ -741,6 +744,12 @@ func (m *memStore) FinalizeStateVersionExpecting(
 func memFinalize(
 	m *memStore, sv workspace.StateVersion, fence namespace.Fence, expect *workspace.StateVersionID,
 ) error {
+	// The hook runs before the store takes its lock, so a test can land a
+	// change, such as a failover, between the caller's read and this finalize.
+	if m.beforeFinalize != nil {
+		m.beforeFinalize(sv)
+	}
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -1251,6 +1260,18 @@ func newFixtureSized(
 ) fixture {
 	t.Helper()
 
+	return newFixtureClaims(t, blobs, guard, wait, maxState, nil)
+}
+
+// newFixtureClaims is newFixtureSized with wrap as the claim store of the
+// service: wrap gets the memory claim store of the fixture and returns the
+// store that the service uses. A nil wrap uses the memory claim store.
+func newFixtureClaims(
+	t *testing.T, blobs blob.Store, guard blobguard.Leases, wait blobguard.WaitCounter, maxState int64,
+	wrap func(*workspace.MemoryClaimStore) workspace.ClaimStore,
+) fixture {
+	t.Helper()
+
 	now := time.Date(2026, time.October, 9, 12, 0, 0, 0, time.UTC)
 	store := newMemStore()
 	acme := namespace.Namespace{
@@ -1275,6 +1296,11 @@ func newFixtureSized(
 	refusals := workspacetest.NewRefusals()
 	claims := workspace.NewMemoryClaimStore(store)
 
+	var used workspace.ClaimStore = claims
+	if wrap != nil {
+		used = wrap(claims)
+	}
+
 	svc, err := workspace.NewServiceWithClaims(workspace.Config{
 		BlobGuard:          guard,
 		OnDeleteWait:       wait,
@@ -1290,7 +1316,7 @@ func newFixtureSized(
 		MaxStateBytes:      maxState,
 		MaxPendingVersions: 0,
 		Retention:          0,
-	}, claims)
+	}, used)
 	if err != nil {
 		t.Fatalf("service: %v", err)
 	}

@@ -2456,7 +2456,11 @@ func (s *Service) confirmRetry(sv StateVersion, content io.Reader) (StateVersion
 	// A version with a zero receipt, such as a restore, has no upload to
 	// retry. The MD5 and size of the stored content never replace a missing
 	// receipt. Defense in depth: the capability check of the caller denies
-	// such a version too; this check stays so that a new caller cannot skip it.
+	// such a version too, and the comparison with the receipt below denies
+	// each retry with content, because no content has a zero MD5. This check
+	// does not rely on either of them, and it stays so that a new caller or a
+	// change of the comparison cannot accept a retry of a version that no
+	// upload finalized.
 	if sv.Received == (UploadReceipt{MD5: [md5.Size]byte{}, Size: 0}) {
 		return StateVersion{}, fmt.Errorf(
 			"%w: state version %s has no upload receipt", ErrUploadDenied, sv.ID,

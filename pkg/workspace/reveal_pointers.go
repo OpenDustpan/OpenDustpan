@@ -243,7 +243,7 @@ func (o *objectWalk) note(name string) {
 		o.hasValue = true
 	}
 
-	if name == typeFieldName {
+	if name == "type" {
 		o.hasType = true
 	}
 }
