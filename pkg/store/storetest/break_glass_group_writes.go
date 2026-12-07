@@ -51,6 +51,14 @@ func RunBreakGlassGroupWrites(t *testing.T, newStore BreakGlassWriteFactory) {
 			test: testNamespaceGroupDeletionChangesNoNamespaceCount,
 		},
 		{name: "the last-site-administrator error comes before the floor error", test: testLastSiteAdministratorFirst},
+		{
+			name: "a deletion of a group that does not exist writes no refusal entry",
+			test: testMissingGroupDeletionNoRefusal,
+		},
+		{
+			name: "a removal of the last site administrator writes no refusal entry",
+			test: testLastSiteAdministratorRemovalNoRefusal,
+		},
 		{name: "two parallel removals store one when they would leave one", test: testMemberRemovalParallelStoresOne},
 	}
 
@@ -167,9 +175,12 @@ func removeGroupMember(t *testing.T, s BreakGlassWriteStore, id string) error {
 	return s.RemoveMember(t.Context(), groupID, id, ServerChange(now(), "group:"+groupID+"#member:"+id))
 }
 
-// memberTotal returns the number of current members of the group.
-func memberTotal(t *testing.T, s BreakGlassWriteStore, groupID string) int64 {
+// memberTotal returns the number of current members of the group
+// groupWritesGroup.
+func memberTotal(t *testing.T, s BreakGlassWriteStore) int64 {
 	t.Helper()
+
+	groupID := groupWritesGroup
 
 	_, total, err := s.ListMembers(t.Context(), groupID, principal.Query{
 		After: "", Low: "", High: "", Limit: 1,
@@ -216,7 +227,7 @@ func testMemberRemovalLeavesOneRefused(t *testing.T, s BreakGlassWriteStore) {
 		t.Fatalf("working accounts after a refused removal = %d, want 2", got)
 	}
 
-	if got := memberTotal(t, s, groupWritesGroup); got != 2 {
+	if got := memberTotal(t, s); got != 2 {
 		t.Fatalf("members after a refused removal = %d, want 2", got)
 	}
 }
@@ -248,7 +259,7 @@ func testGroupDeletionRefused(t *testing.T, s BreakGlassWriteStore) {
 		t.Fatalf("get group after a refused deletion = %v, want the group to stay", getErr)
 	}
 
-	if got := memberTotal(t, s, groupWritesGroup); got != 2 {
+	if got := memberTotal(t, s); got != 2 {
 		t.Fatalf("members after a refused deletion = %d, want 2", got)
 	}
 
@@ -352,7 +363,7 @@ func testNamespaceGroupChangesNoNamespaceCount(t *testing.T, s BreakGlassWriteSt
 		t.Fatalf("working accounts after the refused removal = %d, want 2", got)
 	}
 
-	if got := memberTotal(t, s, groupWritesGroup); got != 2 {
+	if got := memberTotal(t, s); got != 2 {
 		t.Fatalf("members after the refused removal = %d, want 2", got)
 	}
 
@@ -483,6 +494,93 @@ func testLastSiteAdministratorFirst(t *testing.T, s BreakGlassWriteStore) {
 	err = s.DeleteGroup(t.Context(), groupWritesGroup, ServerChange(now(), "group:"+groupWritesGroup))
 	if !errors.Is(err, access.ErrLastSiteAdministrator) || errors.Is(err, principal.ErrNoWorkingBreakGlass) {
 		t.Fatalf("deletion of the last site administrator group = %v, want only access.ErrLastSiteAdministrator", err)
+	}
+}
+
+// testMissingGroupDeletionNoRefusal proves that a guarded group write that
+// fails with an error other than the floor refusal returns that error and
+// writes no denied entry of the floor: the deletion of a group that does not
+// exist answers principal.ErrNotFound, and no entry and no row change.
+func testMissingGroupDeletionNoRefusal(t *testing.T, s BreakGlassWriteStore) {
+	t.Helper()
+
+	seedGroupOfTwo(t, s, "prn-bg-1", "prn-bg-2")
+
+	before := serverEntryCount(t, s)
+
+	err := s.DeleteGroup(t.Context(), "grp-missing", ServerChange(now(), "group:grp-missing"))
+	if !errors.Is(err, principal.ErrNotFound) || errors.Is(err, principal.ErrNoWorkingBreakGlass) {
+		t.Fatalf("deletion of a missing group = %v, want only principal.ErrNotFound", err)
+	}
+
+	wantNoFloorRefusal(t, s, before)
+
+	if got := memberTotal(t, s); got != 2 {
+		t.Fatalf("members after the failed deletion = %d, want 2", got)
+	}
+
+	if got := workingCount(t, s); got != 2 {
+		t.Fatalf("working accounts after the failed deletion = %d, want 2", got)
+	}
+}
+
+// testLastSiteAdministratorRemovalNoRefusal proves that the removal of the
+// last site administrator returns access.ErrLastSiteAdministrator and writes
+// no denied entry of the floor, and that the member stays.
+func testLastSiteAdministratorRemovalNoRefusal(t *testing.T, s BreakGlassWriteStore) {
+	t.Helper()
+
+	seedGroupWithGrant(t, s, "", access.RoleSiteAdministrator)
+	seedGroupMemberBreakGlass(t, s, "prn-bg-1")
+	addMemberPasskey(t, s, "prn-bg-1")
+	addGroupMembers(t, s, "prn-bg-1")
+
+	before := serverEntryCount(t, s)
+
+	err := removeGroupMember(t, s, "prn-bg-1")
+	if !errors.Is(err, access.ErrLastSiteAdministrator) || errors.Is(err, principal.ErrNoWorkingBreakGlass) {
+		t.Fatalf("removal of the last site administrator = %v, want only access.ErrLastSiteAdministrator", err)
+	}
+
+	wantNoFloorRefusal(t, s, before)
+
+	if got := memberTotal(t, s); got != 1 {
+		t.Fatalf("members after the failed removal = %d, want 1", got)
+	}
+}
+
+// serverEntryCount returns the number of entries of the installation audit
+// log.
+func serverEntryCount(t *testing.T, s BreakGlassWriteStore) int {
+	t.Helper()
+
+	listing, err := s.List(t.Context(), audit.ServerScope, audit.Page{Size: audit.MaxPageSize, Before: 0})
+	if err != nil {
+		t.Fatalf("list the entries of the installation: %v", err)
+	}
+
+	return len(listing.Entries)
+}
+
+// wantNoFloorRefusal fails the test when the installation audit log holds a
+// denied entry with the reason of the floor, or when its number of entries is
+// not before.
+func wantNoFloorRefusal(t *testing.T, s BreakGlassWriteStore, before int) {
+	t.Helper()
+
+	listing, err := s.List(t.Context(), audit.ServerScope, audit.Page{Size: audit.MaxPageSize, Before: 0})
+	if err != nil {
+		t.Fatalf("list the entries of the installation: %v", err)
+	}
+
+	for i := range listing.Entries {
+		if e := &listing.Entries[i]; e.Reason == principal.ReasonNoWorkingBreakGlass {
+			t.Fatalf("entry %+v holds the reason of the floor, want none", *e)
+		}
+	}
+
+	if got := len(listing.Entries); got != before {
+		t.Fatalf("entries of the installation after the failed write = %d, want %d", got, before)
 	}
 }
 

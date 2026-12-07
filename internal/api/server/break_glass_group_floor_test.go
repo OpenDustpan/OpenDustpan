@@ -230,6 +230,97 @@ func TestBreakGlassFloorGroupWrites(t *testing.T) {
 	})
 }
 
+// TestBreakGlassFloorGroupOtherErrors proves that a guarded group write that
+// fails with an error other than the floor refusal writes exactly one entry,
+// a failure entry, and no denied entry of the floor: the delete of a group
+// that does not exist and the removal of the last site administrator.
+func TestBreakGlassFloorGroupOtherErrors(t *testing.T) {
+	t.Parallel()
+
+	t.Run("delete a group that does not exist", func(t *testing.T) {
+		t.Parallel()
+
+		f := newAccessFixture(t)
+		f.seed(t, "boss", access.RoleSiteAdministrator, identity.ServerObject())
+		f.seedFloorGroup(t, "bg-a", "bg-b")
+
+		f.as(t, "boss",
+			apiCall{http.MethodDelete, "/api/server/groups/grp-missing", "", http.StatusNotFound}, nil)
+
+		wantOneGroupFailure(t, f, "group:grp-missing")
+	})
+
+	t.Run("remove the last site administrator", func(t *testing.T) {
+		t.Parallel()
+
+		// The caller holds the site administrator role only through the
+		// group, and is its only member, so the removal of the caller ends
+		// the last site administrator path.
+		f := newAccessFixture(t)
+		f.seed(t, "boss", "", identity.Object{})
+		f.seedFloorGroup(t)
+
+		at := floorSeedTime()
+		mem := principal.Membership{
+			AddedAt: at, SuspendedAt: time.Time{}, GroupID: "grp-floor", PrincipalID: "prn-boss",
+			Source: principal.MembershipSourceLocal, SourceID: "", State: principal.MembershipStateActive,
+			Pinned: false,
+		}
+		allow := principal.MemberCheck(func(_ context.Context, _ principal.GroupReads) error { return nil })
+
+		err := f.store.AddMember(t.Context(), mem, storetest.ServerChange(at, "group:grp-floor#member:prn-boss"),
+			allow, nil)
+		if err != nil {
+			t.Fatalf("add member: %v", err)
+		}
+
+		cookie, csrf := f.sessionOf(t, "boss", f.sessions.Now())
+
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodDelete,
+			"/api/server/groups/grp-floor/members/prn-boss", nil)
+		req.AddCookie(cookie)
+		req.Header.Set(apiserver.CSRFHeader, csrf)
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+
+		rec := httptest.NewRecorder()
+		f.handler.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("status %d, want 409: %s", rec.Code, rec.Body.String())
+		}
+
+		if got := floorMemberCount(t, f); got != 1 {
+			t.Fatalf("members after the refused removal = %d, want 1", got)
+		}
+
+		wantOneGroupFailure(t, f, "group:grp-floor#member:prn-boss")
+	})
+}
+
+// wantOneGroupFailure fails the test unless the scope @server holds exactly
+// one entry of the group management on object, with the outcome failure and
+// a reason that is not the reason of the floor.
+func wantOneGroupFailure(t *testing.T, f accessFixture, object string) {
+	t.Helper()
+
+	var entries []audit.Entry
+
+	all := serverEntries(t, f.store)
+	for i := range all {
+		if all[i].Action == string(identity.ActionServerManageGroups) && all[i].Object == object {
+			entries = append(entries, all[i])
+		}
+	}
+
+	if len(entries) != 1 {
+		t.Fatalf("entries of the group write on %s = %+v, want one", object, entries)
+	}
+
+	if entries[0].Outcome != audit.OutcomeFailure || entries[0].Reason == errcode.PrincipalNoWorkingBreakGlass {
+		t.Fatalf("entry of the group write = %+v, want a failure that is not the floor refusal", entries[0])
+	}
+}
+
 // TestBreakGlassFloorGroupHostileIDs sends hostile ids at the guarded
 // removal route: a malformed id and an id with SQL text. Each id matches no
 // row, answers 404, and changes no count.

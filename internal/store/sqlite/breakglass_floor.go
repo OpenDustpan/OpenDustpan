@@ -486,6 +486,10 @@ const savepointBreakGlassGroup = "break_glass_group_write"
 // transaction, commits and returns the refusal. A failed append, of e or of
 // the denied entry, rolls the whole transaction back and returns that error.
 func (s *Store) inBreakGlassGroupTx(ctx context.Context, e audit.Entry, fn func(q *db.Queries) error) error {
+	// Defense in depth: the HTTP handler and the service build and check the
+	// entry too. This check stays so that a new caller of the store cannot
+	// write a group change with an invalid entry or an entry of another scope.
+	// It does not rely on those layers.
 	if err := validServerEntry(e); err != nil {
 		return err
 	}
@@ -539,6 +543,11 @@ func appendGroupRefusal(ctx context.Context, q *db.Queries, e audit.Entry) error
 	denied.Outcome = audit.OutcomeDenied
 	denied.Reason = principal.ReasonNoWorkingBreakGlass
 
+	// Defense in depth: inBreakGlassGroupTx checks the entry before the
+	// transaction, and the HTTP handler checks it too. The append of an entry
+	// does not refuse another scope, so this check stays so that a new caller
+	// cannot write a denied entry that is invalid or of another scope. It does
+	// not rely on those layers.
 	if err := validServerEntry(denied); err != nil {
 		return err
 	}

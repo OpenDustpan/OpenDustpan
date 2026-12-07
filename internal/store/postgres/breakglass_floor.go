@@ -301,6 +301,10 @@ func enforceAfterGroupWrite(ctx context.Context, guards []*principal.BreakGlassC
 // transaction, commits and returns the refusal. A failed append, of e or of
 // the denied entry, rolls the whole transaction back and returns that error.
 func (s *Store) inBreakGlassGroupTx(ctx context.Context, e audit.Entry, fn func(q *db.Queries) error) error {
+	// Defense in depth: appendServerEntry checks the entry again in the
+	// transaction, and the HTTP handler and the service check it too. This
+	// check stays so that an invalid entry stops the write before the
+	// transaction starts. It does not rely on those layers.
 	if err := validServerEntry(e); err != nil {
 		return err
 	}
@@ -366,6 +370,11 @@ func appendGroupRefusal(ctx context.Context, stx serverAuditTx, e audit.Entry) e
 	denied.Outcome = audit.OutcomeDenied
 	denied.Reason = principal.ReasonNoWorkingBreakGlass
 
+	// Defense in depth: appendServerEntry checks the entry again,
+	// inBreakGlassGroupTx checks it before the transaction, and the HTTP
+	// handler checks it too. This check stays so that a change of
+	// appendServerEntry cannot let an invalid denied entry through. It does
+	// not rely on those layers.
 	if err := validServerEntry(denied); err != nil {
 		return err
 	}
