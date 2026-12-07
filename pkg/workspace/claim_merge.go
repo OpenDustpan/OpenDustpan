@@ -65,9 +65,11 @@ func claimEnded(c *Claim, now time.Time) bool {
 // finalized version of the workspace. The fence is not checked here: the store
 // checks it in the commit transaction.
 //
-// Defense in depth: claimForJob selects the claim by the same job, and the
-// claim store lists the claims of one workspace. This check does not rely on
-// either, so that a claim of another job or workspace never reaches a merge.
+// Defense in depth: claimForJob selects the claim by the same job and the same
+// workspace, and the claim store lists the claims of one workspace. The
+// workspace check and the job check below do not rely on claimForJob or on the
+// claim store; they stay so that a new caller that skips claimForJob never
+// merges under a claim of another job or workspace.
 func newClaimMerge(nowClaim Claim, base StateVersion, sv *StateVersion, now time.Time) (claimMerge, error) {
 	ws := sv.Workspace
 	if nowClaim.WorkspaceID != ws {
@@ -405,14 +407,18 @@ func checkMergeDocs(
 	baseDoc, curDoc, uploadDoc map[string]any,
 	opts mergeStrictOptions,
 ) error {
-	if err := checkBaseSerial(cm, baseDoc); err != nil {
-		return err
-	}
 	if _, err := stateSerial(curDoc); err != nil {
 		return err
 	}
-	if err := checkLineagePair(baseDoc, curDoc); err != nil {
-		return err
+	// A forced upload skips the serial and lineage checks, as a plain forced
+	// upload does. The fence and the other strict cases still apply.
+	if !opts.forced {
+		if err := checkBaseSerial(cm, baseDoc); err != nil {
+			return err
+		}
+		if err := checkLineagePair(baseDoc, curDoc); err != nil {
+			return err
+		}
 	}
 	if err := checkStrictContent(baseDoc, curDoc, uploadDoc, opts); err != nil {
 		return err
@@ -699,11 +705,11 @@ func (s *Service) claimForJob(ctx context.Context, ws ID, jobID string) (Claim, 
 	)
 	for i := range claims {
 		c := claims[i]
-		// ListClaims returns the claims of ws only. A claim of the job that
-		// names another workspace is a store row that breaks that rule: it
-		// stays a match, so that newClaimMerge refuses the upload, and the
-		// version never takes the plain path on such a row.
-		if c.JobID != jobID {
+		// ListClaims returns the claims of ws only. A claim that names another
+		// workspace is a store row that breaks that rule. It is not a claim of
+		// this workspace, so it is not a match, and the version takes the plain
+		// path as for a job with no claim.
+		if c.JobID != jobID || c.WorkspaceID != ws {
 			continue
 		}
 		if c.State == ClaimRefused {

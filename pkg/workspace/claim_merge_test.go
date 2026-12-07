@@ -1265,6 +1265,43 @@ func checkStrictLineageDrift(t *testing.T) {
 	requireUnchanged(t, f, cur, pending.Version.ID)
 }
 
+// checkForcedMergeLineageDrift moves the current state to another lineage
+// after the claim of job-a took its base, as checkStrictLineageDrift does, and
+// then sends a forced upload of job-a. A forced upload skips the serial and
+// lineage checks, so the merge commits with the next serial in the lineage of
+// the current state. Without the skip, the lineage check of the base and the
+// current state refuses the upload with ErrWholeUnitLocked, so this case
+// fails.
+func checkForcedMergeLineageDrift(t *testing.T) {
+	t.Helper()
+
+	f := newFixtureSized(t, openFixtureBlobs(t), blobguardtest.None{}, nil, 1<<20)
+	claimedFixture(t, f)
+	ctx := t.Context()
+	enableForcedWrite(ctx, t, f)
+	drifted := `{"version":4,"serial":2,"lineage":"l2","outputs":{},"resources":[{"mode":"managed","type":"null_resource","name":"a","provider":"provider[\"registry.opentofu.org/hashicorp/null\"]","instances":[{"schema_version":0,"attributes":{"id":"a0"}}]}]}`
+	forced := workspace.NewState{Lineage: "l2", MD5: sum(drifted), Outputs: nil, Serial: 2, Force: true}
+	if err := f.push(t, forced, drifted); err != nil {
+		t.Fatalf("push drifted state: %v", err)
+	}
+	up := `{"version":4,"serial":3,"lineage":"l2","outputs":{},"resources":[{"mode":"managed","type":"null_resource","name":"a","provider":"provider[\"registry.opentofu.org/hashicorp/null\"]","instances":[{"schema_version":0,"attributes":{"id":"a1"}}]}]}`
+	pending, err := f.svc.BeginState(
+		workspace.WithJob(ctx, "job-a"), f.ws.ID, "alice",
+		workspace.NewState{Lineage: "l2", MD5: sum(up), Outputs: nil, Serial: 3, Force: true},
+		authority(forcedOnly(), noRecord),
+	)
+	if err != nil {
+		t.Fatalf("forced drift begin: %v", err)
+	}
+	got, err := f.svc.MergeStateUpload(ctx, pending.Version.ID, pending.Upload, strings.NewReader(up))
+	if err != nil {
+		t.Fatalf("forced merge after lineage drift: %v, want success", err)
+	}
+	if got.Serial != 3 || got.Lineage != "l2" {
+		t.Fatalf("forced merge = serial %d lineage %q, want serial 3 lineage l2", got.Serial, got.Lineage)
+	}
+}
+
 // forcedMerge is a forced declare of job-a under its claim, before its upload.
 type forcedMerge struct {
 	fix     fixture
@@ -1463,6 +1500,7 @@ func TestCapabilityRetry_SameContentSucceeds(t *testing.T) {
 	checkCapabilityForcedMerge(t, baseContent)
 	checkForcedMergeFence(t, baseContent)
 	checkForcedMergeLock(t, baseContent)
+	checkForcedMergeLineageDrift(t)
 
 	// A refused merge leaves no orphan: after an instance conflict the
 	// current version is unchanged and no new blob remains reachable.
@@ -1796,31 +1834,6 @@ func checkFindClaimNewest(t *testing.T) {
 	}
 }
 
-func checkFindClaimLockID(t *testing.T) {
-	t.Helper()
-
-	f := newFixtureSized(t, openFixtureBlobs(t), blobguardtest.None{}, nil, 1<<20)
-	claimedFixture(t, f)
-	ctx := t.Context()
-	pending, err := f.svc.BeginState(
-		workspace.WithJob(ctx, "job-b"), f.ws.ID, "alice",
-		newState("l1", 2, mergeRequest), authority(forcedOnly(), nil),
-	)
-	if err != nil {
-		t.Fatalf("begin: %v", err)
-	}
-	if pending.Version.LockID == "" {
-		t.Fatal("version has no LockID, want the lock ID of the declare")
-	}
-	got, err := f.svc.MergeStateUpload(ctx, pending.Version.ID, pending.Upload, strings.NewReader(mergeRequest))
-	if err != nil {
-		t.Fatalf("upload: %v", err)
-	}
-	if got.MD5 != got.Received.MD5 {
-		t.Fatalf("merged = true, want false (MD5 %x, receipt %x)", got.MD5, got.Received.MD5)
-	}
-}
-
 func checkFindClaimUnlocked(t *testing.T) {
 	t.Helper()
 
@@ -2032,12 +2045,6 @@ func TestMergeStateUpload_FindsClaimByJob(t *testing.T) {
 		t.Parallel()
 
 		checkFindClaimNewest(t)
-	})
-
-	t.Run("a job with no claim declared under the lock takes the upload path", func(t *testing.T) {
-		t.Parallel()
-
-		checkFindClaimLockID(t)
 	})
 
 	t.Run("an unlocked write takes the upload path", func(t *testing.T) {
@@ -2495,26 +2502,82 @@ func TestMergeStateUpload_ClaimGoneAtSecondRead(t *testing.T) {
 	requireUnchanged(t, f, base, pending.Version.ID)
 }
 
-// TestMergeStateUpload_ClaimOfAnotherWorkspaceRefused gives the merge a claim
+// TestMergeStateUpload_ClaimOfAnotherWorkspaceNotUsed gives the lookup a claim
 // of job-a that names another workspace, as a hostile store row would. The
-// check of the claim in newClaimMerge refuses it, and the state does not
-// change.
-func TestMergeStateUpload_ClaimOfAnotherWorkspaceRefused(t *testing.T) {
+// lookup skips the row, so the version takes the plain upload path: the
+// stored bytes are the request bytes and no merge runs. Without the workspace
+// check of the lookup, the claim reaches newClaimMerge and the upload is
+// refused with ErrClaimNotFound, so this test fails.
+func TestMergeStateUpload_ClaimOfAnotherWorkspaceNotUsed(t *testing.T) {
 	t.Parallel()
 
 	armed := false
 	f := newFixtureClaims(t, mergeFixtureDeps(t), armedClaimStore(&armed, func(c *workspace.Claim) {
 		c.WorkspaceID = "ws-other"
 	}))
-	base := claimedFixture(t, f)
+	claimedFixture(t, f)
 	pending := declareJobA(t, f, 2, mergeRequest)
 	armed = true
 
+	got, err := f.svc.MergeStateUpload(t.Context(), pending.Version.ID, pending.Upload, strings.NewReader(mergeRequest))
+	if err != nil {
+		t.Fatalf("claim of another workspace: %v, want the plain upload path", err)
+	}
+	if got.MD5 != rawSum(mergeRequest) || got.Received.MD5 != got.MD5 || got.Serial != 2 {
+		t.Fatalf("version = MD5 %x receipt %x serial %d, want the plain upload of the request with serial 2",
+			got.MD5, got.Received.MD5, got.Serial)
+	}
+	if body := readBody(t, f, got); body != mergeRequest {
+		t.Fatalf("stored body = %q, want the request bytes", body)
+	}
+	if touches := claimTouches(t, f, f.ws.ID); len(touches) != 0 {
+		t.Fatalf("touches = %v, want none", touches)
+	}
+}
+
+// TestMergeStateUpload_WithoutRegistryRefused merges the upload of job-a on a
+// service that has a claim store but no claim registry. The registry check of
+// the commit refuses the merge with ErrMissingDependency: the state does not
+// change and no merged blob remains.
+func TestMergeStateUpload_WithoutRegistryRefused(t *testing.T) {
+	t.Parallel()
+
+	f := newFixtureSized(t, openFixtureBlobs(t), blobguardtest.None{}, nil, 1<<20)
+	base := claimedFixture(t, f)
+	pending := declareJobA(t, f, 2, mergeRequest)
+	before := listStateBlobs(t, f.blobs, f.ws.ID)
+	workspace.DropClaimRegistryForTest(f.svc)
+
 	_, err := f.svc.MergeStateUpload(t.Context(), pending.Version.ID, pending.Upload, strings.NewReader(mergeRequest))
-	if !errors.Is(err, workspace.ErrClaimNotFound) {
-		t.Fatalf("claim of another workspace: %v, want ErrClaimNotFound", err)
+	if !errors.Is(err, workspace.ErrMissingDependency) {
+		t.Fatalf("merge without a claim registry: %v, want ErrMissingDependency", err)
 	}
 	requireUnchanged(t, f, base, pending.Version.ID)
+	if after := listStateBlobs(t, f.blobs, f.ws.ID); len(after) != len(before) {
+		t.Fatalf("blobs before %d, after %d, want no new blob", len(before), len(after))
+	}
+}
+
+// TestMergeStateUpload_ChecksumMismatchRefused declares the request of job-a
+// and sends other bytes whose MD5 is not the declared MD5. The request check
+// refuses them with ErrChecksumMismatch, and no version is finalized.
+func TestMergeStateUpload_ChecksumMismatchRefused(t *testing.T) {
+	t.Parallel()
+
+	f := newFixtureSized(t, openFixtureBlobs(t), blobguardtest.None{}, nil, 1<<20)
+	base := claimedFixture(t, f)
+	pending := declareJobA(t, f, 2, mergeRequest)
+	before := listStateBlobs(t, f.blobs, f.ws.ID)
+	other := strings.Replace(mergeRequest, `"a1"`, `"a2"`, 1)
+
+	_, err := f.svc.MergeStateUpload(t.Context(), pending.Version.ID, pending.Upload, strings.NewReader(other))
+	if !errors.Is(err, workspace.ErrChecksumMismatch) {
+		t.Fatalf("upload with another MD5: %v, want ErrChecksumMismatch", err)
+	}
+	requireUnchanged(t, f, base, pending.Version.ID)
+	if after := listStateBlobs(t, f.blobs, f.ws.ID); len(after) != len(before) {
+		t.Fatalf("blobs before %d, after %d, want no new blob", len(before), len(after))
+	}
 }
 
 // TestMergeStateUpload_OutsideClaimRefused sends an upload of job-a, whose

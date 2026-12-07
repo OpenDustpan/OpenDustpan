@@ -274,6 +274,13 @@ const MaskedMaxCursorBytes = maskedMaxCursorBytes
 // MaskedPageMarkers is the size of a page of the masked read, for the tests.
 const MaskedPageMarkers = maskedPageMarkers
 
+// DropClaimRegistryForTest removes the claim registry of s and keeps its claim
+// store, as a service built another way than NewServiceWithClaims would. The
+// tests call it to reach the registry check of the merge commit.
+func DropClaimRegistryForTest(s *Service) {
+	s.registry = nil
+}
+
 // MaskedPageAt answers the page of paths that starts at offset, as the masked
 // read does after the cursor check. The tests call it with an offset that a
 // signed cursor never holds, to reach the guard against a negative offset.
