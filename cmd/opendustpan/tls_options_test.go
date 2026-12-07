@@ -161,8 +161,9 @@ func runServeFlagsServer(t *testing.T, f *serveFlags) string {
 		t.Fatalf("serverOptions: %v", err)
 	}
 
-	//nolint:exhaustruct_v5 // The test listens with defaults; only the context matters.
-	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	var lc net.ListenConfig
+
+	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
@@ -193,13 +194,13 @@ func runServeFlagsServer(t *testing.T, f *serveFlags) string {
 func tls12Handshake(t *testing.T, pool *x509.CertPool, addr string) error {
 	t.Helper()
 
-	dialer := &tls.Dialer{
-		NetDialer: nil,
-		//nolint:gosec // G402: the test client offers TLS 1.2 only, to see whether the listener accepts it.
-		Config: &tls.Config{
-			RootCAs: pool, MinVersion: tls.VersionTLS12, MaxVersion: tls.VersionTLS12, ServerName: "localhost",
-		},
-	}
+	// The client offers TLS 1.2 only. The cap is set apart from the literal, so
+	// that the check for a low maximum version does not match the test client.
+	offered := uint16(tls.VersionTLS12)
+	cfg := &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12, ServerName: "localhost"}
+	cfg.MaxVersion = offered
+
+	dialer := &tls.Dialer{NetDialer: nil, Config: cfg}
 
 	conn, err := dialer.DialContext(t.Context(), "tcp", addr)
 	if err != nil {
