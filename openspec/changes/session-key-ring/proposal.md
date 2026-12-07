@@ -1,5 +1,5 @@
 ---
-version: 5
+version: 6
 ---
 
 Issue: #3257.
@@ -16,6 +16,10 @@ The path after this change:
 2. An administrator reads the ring with `GET /api/server/session-keys`: the key IDs, the times and the state of each version, never a key.
 3. A version seals after its `SealsFrom`, rotates each 30 days (`session.keyRotationDays`) and on `retireAll`.
 4. Errors: a version that does not unwrap stops the start with an error that names the key ID and the wrapper. A cookie of another installation never opens.
+
+Depends on:
+
+- `fresh-auth-enabled-setting`, for `pkg/freshstep` (task 0.0) and `freshstep.Guard` (task 2.4b). Both are on main.
 
 ## Evidence
 

@@ -331,8 +331,11 @@ func TestRunnersOpenSessionRace(t *testing.T) {
 			_, openErr := r.OpenSession(
 				ctx,
 				tok.SHA256,
-				runner.SessionKindLauncher,
-				runner.Key{Public: pub, CreatedAt: at},
+				runner.SessionOpen{
+					Kind:     runner.SessionKindLauncher,
+					Key:      runner.Key{Public: pub, CreatedAt: at},
+					StepUser: nil,
+				},
 				at,
 			)
 			if openErr == nil {

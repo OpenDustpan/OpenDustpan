@@ -174,8 +174,16 @@ func (s *tokenEnv) launchDirect() *launcher {
 
 	x := s.newExchange(s.runner.handoff(s.work.Operation))
 
-	sess, err := s.store.runners.OpenSession(s.t.Context(), sha256Hex(x.token),
-		runner.SessionKindLauncher, runner.Key{Public: x.pub, CreatedAt: time.Time{}}, s.clock.now())
+	sess, err := s.store.runners.OpenSession(
+		s.t.Context(),
+		sha256Hex(x.token),
+		runner.SessionOpen{
+			Kind:     runner.SessionKindLauncher,
+			Key:      runner.Key{Public: x.pub, CreatedAt: time.Time{}},
+			StepUser: nil,
+		},
+		s.clock.now(),
+	)
 	if err != nil {
 		s.t.Fatalf("open session: %v", err)
 	}

@@ -14,12 +14,14 @@ import (
 	"os/signal"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/logguard"
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/launcher/helper"
 	"opendustpan.org/opendustpan/pkg/launcher/run"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
+	"opendustpan.org/opendustpan/pkg/launcher/stepchild"
 	"opendustpan.org/opendustpan/pkg/runner"
 )
 
@@ -66,6 +68,8 @@ func launch(argv []string, stderr io.Writer) launcher.ExitCode {
 		return copyMode(&args, log)
 	case launcher.ModeOpenTofuHelper, launcher.ModeGitHelper:
 		return helperMode(&args, log)
+	case launcher.ModeStepChild:
+		return stepChildMode(&args, stderr)
 	case launcher.ModeRun:
 		return runMode(&args, log)
 	default:
@@ -106,6 +110,30 @@ func helperMode(args *launcher.Args, log *slog.Logger) launcher.ExitCode {
 	}
 
 	return launcher.ExitOK
+}
+
+// stepChildMode does one file operation of the step child. The launcher
+// starts it through the name launcher.StepChild, with no environment.
+func stepChildMode(args *launcher.Args, stderr io.Writer) launcher.ExitCode {
+	done := make(chan int, 1)
+
+	go func() {
+		done <- stepchild.Main(args.HelperArgs, stderr, &stepchild.IO{
+			Stdin: os.Stdin, Stdout: os.Stdout, Environ: os.Environ(), Sys: stepchild.Real(),
+		})
+	}()
+
+	// The child ends itself: the launcher has no CAP_KILL for a process of the
+	// step user, so it only waits a little longer and then fails closed.
+	timer := time.NewTimer(stepchild.MaxRun)
+	defer timer.Stop()
+
+	select {
+	case code := <-done:
+		return launcher.ExitCode(code)
+	case <-timer.C:
+		return helperFailed
+	}
 }
 
 // runMode runs one claimed phase.
@@ -174,12 +202,15 @@ func runModeWith(
 		return launcher.ExitUsage
 	}
 
-	client := &session.Client{Server: args.Server, Transport: transport, Release: release(), Now: nil}
+	client := &session.Client{
+		Server: args.Server, Transport: transport, Release: release(), Now: nil, StepUser: stepUserOf(args),
+	}
 
 	return runPhase(context.Background(), &run.Config{
 		Client: client, Handoff: handoff, WorkDir: args.WorkDir, Path: os.Getenv("PATH"), Logger: log, Stop: stop,
 		Grace: nil, RenewEvery: 0, ChunkSize: 0, FlushEvery: 0, Retry: 0, Sleep: nil,
 		StepState: state, Audit: logAudit{log: log},
+		StepUser: args.StepUser, SecretsDir: args.SecretsDir, Capabilities: run.ReadCapabilities,
 	})
 }
 
@@ -348,4 +379,14 @@ func removeSecrets(secretsDir, made string, log *slog.Logger) {
 	if err = root.Close(); err != nil {
 		log.Error("close the secrets directory", slog.Any("error", err))
 	}
+}
+
+// stepUserOf returns the step user of the arguments for the session exchange,
+// or nil for the user of the launcher.
+func stepUserOf(args *launcher.Args) *runner.StepUser {
+	if args.StepUser == nil {
+		return nil
+	}
+
+	return &runner.StepUser{UID: args.StepUser.UID, GID: args.StepUser.GID}
 }

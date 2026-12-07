@@ -114,7 +114,12 @@ func testRestoreDropsRunnerCredentials(t *testing.T, newStore RestoreFactory) {
 
 	launcher := runner.SessionKindLauncher
 
-	_, err := ports.Sessions.OpenSession(ctx, credentials.token.SHA256, launcher, newRunnerKey(t), now())
+	_, err := ports.Sessions.OpenSession(
+		ctx,
+		credentials.token.SHA256,
+		runner.SessionOpen{Kind: launcher, Key: newRunnerKey(t), StepUser: nil},
+		now(),
+	)
 	if !errors.Is(err, runner.ErrNotFound) {
 		t.Errorf("OpenSession with the handoff token of a runner that the restored data does not hold = %v, "+
 			"want runner.ErrNotFound", err)
@@ -216,7 +221,12 @@ func issueRunnerCredentials(
 		t.Fatalf("issue the handoff token of the runner credentials: %v", issueErr)
 	}
 
-	session, err := ports.Sessions.OpenSession(ctx, token.SHA256, runner.SessionKindLauncher, newRunnerKey(t), now())
+	session, err := ports.Sessions.OpenSession(
+		ctx,
+		token.SHA256,
+		runner.SessionOpen{Kind: runner.SessionKindLauncher, Key: newRunnerKey(t), StepUser: nil},
+		now(),
+	)
 	if err != nil {
 		t.Fatalf("open the job session of the runner credentials: %v", err)
 	}

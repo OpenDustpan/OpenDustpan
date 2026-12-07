@@ -1418,7 +1418,10 @@ CREATE TABLE runner_sessions (
     key_public bytea NOT NULL,
     key_created_at_ms bigint NOT NULL,
     created_at_ms bigint NOT NULL,
-    CONSTRAINT runner_sessions_kind_check CHECK ((kind = ANY (ARRAY['launcher'::text, 'proxy'::text])))
+    step_uid bigint,
+    step_gid bigint,
+    CONSTRAINT runner_sessions_kind_check CHECK ((kind = ANY (ARRAY['launcher'::text, 'proxy'::text]))),
+    CONSTRAINT runner_sessions_step_user_check CHECK ((((step_uid IS NULL) AND (step_gid IS NULL)) OR ((kind = 'launcher'::text) AND ((step_uid >= 1) AND (step_uid <= 4294967294)) AND ((step_gid >= 1) AND (step_gid <= 4294967294)))))
 );
 
 CREATE TABLE runners (

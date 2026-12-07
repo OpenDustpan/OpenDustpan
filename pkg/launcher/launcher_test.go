@@ -9,6 +9,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/fakecred"
 	"opendustpan.org/opendustpan/pkg/launcher"
+	"opendustpan.org/opendustpan/pkg/launcher/stepchild"
 	"opendustpan.org/opendustpan/pkg/runner"
 )
 
@@ -126,14 +127,21 @@ func TestCommandParsesBack(t *testing.T) {
 
 	cases := []launcher.Args{
 		{ //nolint:gosec // The token file is a path, not a credential.
-			Mode: launcher.ModeRun, Server: server, Handoff: runner.HandoffKubernetes,
-			Coordinator: "https://coordinator:8443", CAFile: "/dustpan/ca.pem",
-			TokenFile: "/var/run/token",
-			WorkDir:   launcher.DefaultWorkDir, SecretsDir: launcher.DefaultSecretsDir, Dest: "", HelperArgs: nil,
+			Mode:        launcher.ModeRun,
+			Server:      server,
+			Handoff:     runner.HandoffKubernetes,
+			Coordinator: "https://coordinator:8443",
+			CAFile:      "/dustpan/ca.pem",
+			TokenFile:   "/var/run/token",
+			WorkDir:     launcher.DefaultWorkDir,
+			SecretsDir:  launcher.DefaultSecretsDir,
+			Dest:        "",
+			HelperArgs:  nil,
+			StepUser:    nil,
 		},
 		{
 			Mode: launcher.ModeRun, Server: server, Handoff: runner.HandoffStdin, Coordinator: "", CAFile: "",
-			TokenFile: "", WorkDir: "/work", SecretsDir: "/secrets", Dest: "", HelperArgs: nil,
+			TokenFile: "", WorkDir: "/work", SecretsDir: "/secrets", Dest: "", HelperArgs: nil, StepUser: nil,
 		},
 	}
 
@@ -379,36 +387,154 @@ func TestGitConfigRefusesUnsafeCharacters(t *testing.T) {
 	}
 }
 
-func TestStepUserIsolated(t *testing.T) {
+// TestStepUserOwner checks that Owner is the step user and its group, with no
+// argument and no fallback to the launcher user.
+func TestStepUserOwner(t *testing.T) {
 	t.Parallel()
 
-	cases := []struct {
-		user launcher.StepUser
-		want bool
+	u := launcher.StepUser{UID: 3000, GID: 3100}
+	if got, want := u.Owner(), (launcher.Owner{UID: 3000, GID: 3100}); got != want {
+		t.Fatalf("Owner = %+v, want %+v", got, want)
+	}
+}
+
+// TestParseRefusesAHostileStepUser is the table of the flags --step-uid and
+// --step-gid. Each row gives launcher.ErrUsage. The range check and the
+// grammar are the guards at the boundary of the command line.
+//
+// Removal test: remove the range check, and the row 4294967295 passes.
+func TestParseRefusesAHostileStepUser(t *testing.T) {
+	t.Parallel()
+
+	base := []string{"dustpan-launcher", "run", "--server", "https://dustpan.example.com", "--handoff", "pipe"}
+
+	tests := []struct {
+		name string
+		args []string
 	}{
-		{launcher.StepUser{UID: 0, GID: 0}, false},
-		{launcher.StepUser{UID: 1000, GID: 1000}, false},
-		{launcher.StepUser{UID: 2000, GID: 2000}, true},
+		{"a minus sign", []string{"--step-uid", "-1", "--step-gid", "3000"}},
+		{"a plus sign", []string{"--step-uid", "+1", "--step-gid", "3000"}},
+		{"hexadecimal", []string{"--step-uid", "0x10", "--step-gid", "3000"}},
+		{"a leading zero", []string{"--step-uid", "03000", "--step-gid", "3000"}},
+		{"no change value", []string{"--step-uid", "4294967295", "--step-gid", "3000"}},
+		{"above 32 bits", []string{"--step-uid", "4294967296", "--step-gid", "3000"}},
+		{"a group of no change value", []string{"--step-uid", "3000", "--step-gid", "4294967295"}},
+		{"an empty value", []string{"--step-uid", "", "--step-gid", "3000"}},
+		{"a space", []string{"--step-uid", " 3000", "--step-gid", "3000"}},
+		{"a long value", []string{"--step-uid", strings.Repeat("9", 4096), "--step-gid", "3000"}},
+		{"only the user", []string{"--step-uid", "3000"}},
+		{"only the group", []string{"--step-gid", "3000"}},
+		{"the user twice", []string{"--step-uid", "3000", "--step-uid", "3001", "--step-gid", "3000"}},
+		{"the group twice", []string{"--step-uid", "3000", "--step-gid", "3000", "--step-gid", "3001"}},
 	}
 
-	self := launcher.Owner{UID: 1000, GID: 1000}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	for _, tc := range cases {
-		if got := tc.user.Isolated(1000); got != tc.want {
-			t.Errorf("%+v.Isolated(1000) = %v, want %v", tc.user, got, tc.want)
-		}
+			_, err := launcher.Parse(append(slices.Clone(base), tt.args...))
+			if !errors.Is(err, launcher.ErrUsage) {
+				t.Fatalf("Parse = %v, want ErrUsage", err)
+			}
+		})
+	}
+}
 
-		want := self
-		if tc.want {
-			want = launcher.Owner(tc.user)
-		}
+// TestParseReadsAStepUser checks the flags that are valid, also the largest
+// value, and that the command line of a coordinator has them again.
+func TestParseReadsAStepUser(t *testing.T) {
+	t.Parallel()
 
-		if got := tc.user.Owner(self); got != want {
-			t.Errorf("%+v.Owner = %+v, want %+v", tc.user, got, want)
-		}
+	base := []string{"dustpan-launcher", "run", "--server", "https://dustpan.example.com", "--handoff", "pipe"}
+
+	got, err := launcher.Parse(append(slices.Clone(base), "--step-uid", "3000", "--step-gid", "4294967294"))
+	if err != nil {
+		t.Fatalf("Parse = %v", err)
 	}
 
-	if launcher.ModeDir != 0o700 || launcher.ModeFile != 0o600 || launcher.ModeSocket != 0o600 {
-		t.Errorf("modes %o %o %o, want 0700 0600 0600", launcher.ModeDir, launcher.ModeFile, launcher.ModeSocket)
+	want := launcher.StepUser{UID: 3000, GID: 4294967294}
+	if got.StepUser == nil || *got.StepUser != want {
+		t.Fatalf("StepUser = %+v, want %+v", got.StepUser, want)
+	}
+
+	cmd := launcher.Command("/dustpan/bin", &got)
+	if !slices.Contains(cmd, "--step-uid") || !slices.Contains(cmd, "4294967294") {
+		t.Fatalf("Command = %v, want the step flags", cmd)
+	}
+
+	none, err := launcher.Parse(base)
+	if err != nil || none.StepUser != nil {
+		t.Fatalf("Parse with no flags = %+v, %v, want a nil StepUser", none.StepUser, err)
+	}
+}
+
+// TestParseSelectsTheStepChildByName checks that the base name of the program
+// selects the step child, that the name is the one the child expects, and that
+// no flag or mode argument selects it.
+func TestParseSelectsTheStepChildByName(t *testing.T) {
+	t.Parallel()
+
+	if launcher.StepChild != stepchild.Name {
+		t.Fatalf("launcher.StepChild = %q, stepchild.Name = %q, want the same name", launcher.StepChild, stepchild.Name)
+	}
+
+	got, err := launcher.Parse([]string{"/proc/self/" + launcher.StepChild, "mkdir", "/r", "home"})
+	if err != nil || got.Mode != launcher.ModeStepChild {
+		t.Fatalf("Parse by name = %+v, %v, want the mode step-child", got, err)
+	}
+
+	if want := []string{"mkdir", "/r", "home"}; !slices.Equal(got.HelperArgs, want) {
+		t.Fatalf("HelperArgs = %v, want %v", got.HelperArgs, want)
+	}
+
+	if _, err = launcher.Parse([]string{launcher.Binary, "step-child", "mkdir"}); !errors.Is(err, launcher.ErrUsage) {
+		t.Fatalf("Parse by mode argument error = %v, want ErrUsage", err)
+	}
+}
+
+// TestParseRefusesALongSecretsDir checks the limit of the memory volume
+// directory, and that the limit follows from the shared constants.
+//
+// Removal test: remove the check, and the row of 56 bytes passes.
+func TestParseRefusesALongSecretsDir(t *testing.T) {
+	t.Parallel()
+
+	if launcher.SocketFixedBytes != 52 || launcher.MaxSecretsDirBytes != 55 {
+		t.Fatalf("budget = %d fixed and %d volume bytes, want 52 and 55",
+			launcher.SocketFixedBytes, launcher.MaxSecretsDirBytes)
+	}
+
+	tests := []struct {
+		name    string
+		bytes   int
+		wantErr bool
+	}{
+		{"the limit passes", launcher.MaxSecretsDirBytes, false},
+		{"one byte more", launcher.MaxSecretsDirBytes + 1, true},
+		{"a long path", 4096, true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := "/" + strings.Repeat("a", tt.bytes-1)
+			_, err := launcher.Parse([]string{
+				"/dustpan/bin/dustpan-launcher", "run", "--server", server, "--handoff", "stdin",
+				"--secrets-dir", dir,
+			})
+
+			if tt.wantErr && !errors.Is(err, launcher.ErrSecretsDirLong) {
+				t.Fatalf("Parse error = %v, want ErrSecretsDirLong", err)
+			}
+
+			if tt.wantErr && !errors.Is(err, launcher.ErrUsage) {
+				t.Fatalf("Parse error = %v, want ErrUsage", err)
+			}
+
+			if !tt.wantErr && err != nil {
+				t.Fatalf("Parse error = %v, want none", err)
+			}
+		})
 	}
 }

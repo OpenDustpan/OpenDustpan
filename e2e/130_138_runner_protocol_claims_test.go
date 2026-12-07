@@ -167,7 +167,7 @@ func joinLoopRunner(t *testing.T, env *e2e.Env, rec *loopRecorder, poolID string
 		now = env.Clock(t).Now
 	}
 
-	joinClient := &session.Client{Server: env.URL, Transport: rec.inner, Release: loopRelease, Now: now}
+	joinClient := &session.Client{Server: env.URL, Transport: rec.inner, Release: loopRelease, Now: now, StepUser: nil}
 
 	resp, err := joinClient.Send(t.Context(), &session.Request{
 		Method: http.MethodPost, Path: protocol.PathJoin, Body: raw, Header: nil,

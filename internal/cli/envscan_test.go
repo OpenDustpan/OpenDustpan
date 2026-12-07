@@ -91,6 +91,10 @@ func dynamicEnvReadsAllowed() map[string]siteAllowance {
 				"no server code uses it",
 			1,
 		},
+		"cmd/dustpan-launcher/main.go#stepChildMode": {
+			"the step child mode gives its own environment to the step child code, which refuses to run " +
+				"when the environment is not empty; the launcher starts it with an empty one", 1,
+		},
 		"internal/testchild/testchild.go#Run": {
 			"the test child process inherits the environment of the test on purpose; no server code uses it", 1,
 		},

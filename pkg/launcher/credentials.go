@@ -215,11 +215,9 @@ const (
 )
 
 // StepUser is the user and the group of the processes of the steps, when
-// the place lets the launcher run them as a user other than its own.
-type StepUser struct {
-	UID uint32
-	GID uint32
-}
+// the place lets the launcher run them as a user other than its own. The
+// fields have one definition, runner.StepUser.
+type StepUser runner.StepUser
 
 // Owner is the user and the group that own a file.
 type Owner struct {
@@ -227,24 +225,13 @@ type Owner struct {
 	GID uint32
 }
 
-// Owner returns the owner of the directory of each step, of its
-// credential files, of SocketHelper and of the checkout, for the launcher
-// user launcher. With an isolated StepUser it is u: the step reads its
-// files with ModeDir and ModeFile, and other steps and processes of other
-// users read nothing. The launcher creates each of them, sets the owner
-// before it writes a credential, and keeps its own files (the session key
-// stays in memory) out of them. Else it is the launcher user.
-func (u StepUser) Owner(launcher Owner) Owner {
-	if !u.Isolated(launcher.UID) {
-		return launcher
-	}
-
+// Owner returns the owner of the directory of each step, of its credential
+// files, of SocketHelper and of the checkout: the step user and its group.
+// There is no fallback to the launcher user. A step user that is the launcher
+// user is refused at the start of the launcher, not mapped. The step reads its
+// files with ModeDir and ModeFile, and other steps and processes of other users
+// read nothing. The launcher keeps its own files (the session key stays in
+// memory) out of them.
+func (u StepUser) Owner() Owner {
 	return Owner(u)
-}
-
-// Isolated reports whether the steps of u run as a user other than the
-// launcher user launcherUID. A zero StepUser runs the steps as the user of
-// the launcher.
-func (u StepUser) Isolated(launcherUID uint32) bool {
-	return u.UID != 0 && u.UID != launcherUID
 }

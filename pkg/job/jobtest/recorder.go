@@ -258,6 +258,10 @@ func stepCases() []recorderCase {
 			"steps: the cleanup mode of the end reads back, and another mode on a second end is ErrConflict",
 			testStepEndCleanupMode,
 		},
+		{
+			"steps: the run-as of the end reads back, and another run-as on a second end is ErrConflict",
+			testStepEndRunAs,
+		},
 		{"steps: during a cancel a begin is ErrCanceled and an end is recorded", testStepCancel},
 		{"steps: the steps of an earlier claim stay after a takeover", testStepTakeover},
 		{"steps: after a takeover a begin of a step that the replaced claim ended is new", testStepTakeoverEnded},
@@ -1025,5 +1029,66 @@ func testStepEndCleanupMode(t *testing.T, h RecorderHarness) {
 	err := h.Recorder.EndStep(t.Context(), a.Claim, withMode(job.CleanupSubreaper))
 	if !errors.Is(err, job.ErrConflict) {
 		t.Fatalf("a second end with another mode = %v, want ErrConflict", err)
+	}
+}
+
+// testStepEndRunAs proves that the run-as of an end reads back, that a step
+// with none reads back nil, that the store keeps a copy, that a second end with
+// the same run-as changes nothing, and that another run-as, or none, is
+// ErrConflict.
+// The run-as values of the step end tests.
+const (
+	runAsUID      uint32 = 3000
+	runAsGID      uint32 = 3001
+	runAsOtherUID uint32 = 3001
+	runAsOtherGID uint32 = 3002
+)
+
+func testStepEndRunAs(t *testing.T, h RecorderHarness) {
+	t.Helper()
+
+	a := openApply(t, h, setUp(t, h.Harness), "unit-0")
+
+	mustBegin(t, h, a, stepPrepare)
+	mustBegin(t, h, a, stepApply)
+
+	withRunAs := func(runAs *job.RunAs) job.StepRecord {
+		rec := endRecord(a, stepPrepare, 0)
+		rec.RunAs = runAs
+
+		return rec
+	}
+
+	given := &job.RunAs{UID: runAsUID, GID: runAsGID}
+	if err := h.Recorder.EndStep(t.Context(), a.Claim, withRunAs(given)); err != nil {
+		t.Fatalf("EndStep with a run-as = %v", err)
+	}
+
+	mustEnd(t, h, a, stepApply, 0)
+
+	// The store holds a copy: a change of the value of the caller changes nothing.
+	given.UID = 1
+
+	got := stepsOf(t, h, a)
+	if got[0].RunAs == nil || *got[0].RunAs != (job.RunAs{UID: runAsUID, GID: runAsGID}) || got[1].RunAs != nil {
+		t.Fatalf("run-as = %+v, %+v, want 3000:3001 and nil", got[0].RunAs, got[1].RunAs)
+	}
+
+	before := versionOf(t, h, a)
+
+	same := &job.RunAs{UID: runAsUID, GID: runAsGID}
+	if err := h.Recorder.EndStep(t.Context(), a.Claim, withRunAs(same)); err != nil {
+		t.Fatalf("a second end with the same run-as = %v, want no error", err)
+	}
+
+	if after := versionOf(t, h, a); after != before {
+		t.Fatalf("version after a second end = %d, want %d", after, before)
+	}
+
+	for _, other := range []*job.RunAs{{UID: runAsUID, GID: runAsOtherGID}, {UID: runAsOtherUID, GID: runAsGID}, nil} {
+		err := h.Recorder.EndStep(t.Context(), a.Claim, withRunAs(other))
+		if !errors.Is(err, job.ErrConflict) {
+			t.Fatalf("a second end with the run-as %+v = %v, want ErrConflict", other, err)
+		}
 	}
 }

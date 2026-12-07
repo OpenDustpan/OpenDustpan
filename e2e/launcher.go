@@ -82,7 +82,13 @@ func (e *Env) protocolClient() *session.Client {
 		now = e.signIn.clock.Now
 	}
 
-	return &session.Client{Server: e.URL, Transport: envTransport{env: e}, Release: launcherRelease, Now: now}
+	return &session.Client{
+		Server:    e.URL,
+		Transport: envTransport{env: e},
+		Release:   launcherRelease,
+		Now:       now,
+		StepUser:  nil,
+	}
 }
 
 // FakeRunner is a runner that joined a pool and claims phases over the runner

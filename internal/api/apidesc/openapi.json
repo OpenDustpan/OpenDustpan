@@ -4498,6 +4498,23 @@
         ],
         "type": "object"
       },
+      "JobRunAs": {
+        "properties": {
+          "gid": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "uid": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "gid",
+          "uid"
+        ],
+        "type": "object"
+      },
       "JobStep": {
         "properties": {
           "changesResources": {
@@ -4540,6 +4557,16 @@
           "name": {
             "type": "string"
           },
+          "runAs": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/JobRunAs"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "startedAt": {
             "format": "date-time",
             "type": "string"
@@ -4547,7 +4574,8 @@
         },
         "required": [
           "exitCode",
-          "name"
+          "name",
+          "runAs"
         ],
         "type": "object"
       },

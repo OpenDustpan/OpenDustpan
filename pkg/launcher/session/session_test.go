@@ -163,7 +163,7 @@ func errorAnswer(t *testing.T, status int, code string) *session.Response {
 }
 
 func client(f *fakeServer) *session.Client {
-	return &session.Client{Server: server, Transport: f, Release: release, Now: nil}
+	return &session.Client{Server: server, Transport: f, Release: release, Now: nil, StepUser: nil}
 }
 
 func open(t *testing.T, f *fakeServer) *session.Session {

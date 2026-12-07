@@ -950,7 +950,13 @@ CREATE TABLE runner_sessions (
     key_public        BLOB    NOT NULL,
     key_created_at_ms INTEGER NOT NULL,
     created_at_ms     INTEGER NOT NULL,
-    UNIQUE (operation_id, token, kind)
+    step_uid          INTEGER,
+    step_gid          INTEGER,
+    UNIQUE (operation_id, token, kind),
+    -- Both are null, or both are a user and a group of a launcher session:
+    -- not 0, and not 4294967295.
+    CHECK ((step_uid IS NULL AND step_gid IS NULL)
+        OR (kind = 'launcher' AND step_uid BETWEEN 1 AND 4294967294 AND step_gid BETWEEN 1 AND 4294967294))
 ) STRICT;
 
 CREATE TABLE runner_nonces (

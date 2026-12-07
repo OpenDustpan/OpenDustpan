@@ -18,11 +18,11 @@ When a second join arrives with one used join token, the server SHALL refuse it 
 
 #### Scenario: Expired token refused
 - **WHEN** a join arrives with an expired join token
-- **THEN** server answers new code token-expired and stores no runner
+- **THEN** server answers token-expired and stores no runner
 
 #### Scenario: Revoked token refused
 - **WHEN** a join arrives with a revoked join token
-- **THEN** server answers new code token-revoked and stores no runner
+- **THEN** server answers token-used and stores no runner
 
 #### Scenario: Pool mismatch refused
 - **WHEN** a join arrives with a token of another pool
@@ -42,11 +42,20 @@ When a principal with namespace:manage-runners revokes an unused join token, the
 
 ### Requirement: Refuse TFE agent token
 
-When a request creates a TFE agent token, the server SHALL refuse it with a JSON:API error that names POST /pools/{pool}/join-tokens.
+When a request creates a TFE agent token on POST /api/v2/agent-pools/{id}/authentication-tokens, the server SHALL resolve the pool ID to its namespace, answer not-found for an unknown pool, answer forbidden without the namespace:manage-runners grant on that namespace, and otherwise refuse the request with a JSON:API error that names POST /pools/{pool}/join-tokens. No answer stores a token.
+
+#### Scenario: Unknown pool ID
+- **WHEN** a request creates a TFE agent token for a pool ID that does not exist
+- **THEN** server answers 404 with the JSON:API not-found error
+
+#### Scenario: No manage-runners grant
+- **WHEN** a caller without the namespace:manage-runners grant on the namespace of the pool creates a TFE agent token
+- **THEN** server answers 403
 
 #### Scenario: TFE token create refused
-- **WHEN** a request creates a TFE agent token
+- **WHEN** a caller with the namespace:manage-runners grant on the namespace of the pool creates a TFE agent token
 - **THEN** server answers a JSON:API error that names POST /pools/{pool}/join-tokens
+- **AND** server writes the refusal to the audit log and stores no token
 
 ### Requirement: Claim both tools
 
