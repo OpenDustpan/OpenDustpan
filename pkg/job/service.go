@@ -384,21 +384,9 @@ func (s *service) StartOnce(ctx context.Context, a Actor, req StartRequest) (Job
 		return Job{}, false, err
 	}
 
-	// The required labels come from the request alone: the service sets them
-	// itself, so a planner can neither drop them nor add a default label.
-	spec, err = spec.WithRequiredLabels(req.RequiredLabels)
+	err = fixServerFacts(ctx, s.refProtected, unit, &req, &spec)
 	if err != nil {
 		return Job{}, false, err
-	}
-
-	// The service sets the list itself, so a planner can neither hide a
-	// default nor invent one.
-	spec.Defaulted = DefaultedValues(&req, &spec)
-	spec.LocationSource = locationSource(&req, &spec)
-
-	err = fixRefProtected(ctx, s.refProtected, unit, &req, &spec)
-	if err != nil {
-		return Job{}, false, startRefusal(&spec, err)
 	}
 
 	err = s.authorize(ctx, a, &spec, &req)
@@ -420,6 +408,35 @@ func (s *service) StartOnce(ctx context.Context, a Actor, req StartRequest) (Job
 	}
 
 	return j, created, nil
+}
+
+// fixServerFacts sets the facts of the spec that the server decides, so a
+// planner can neither hide nor invent them: the required labels, the list of
+// defaulted values, the source of the location and the protected flag. An
+// unreadable source filter refuses the start with a *SourceFilterError.
+func fixServerFacts(
+	ctx context.Context, port RefProtected, unit identity.Object, req *StartRequest, spec *Spec,
+) error {
+	// The required labels come from the request alone: the service sets them
+	// itself, so a planner can neither drop them nor add a default label.
+	planned, err := spec.WithRequiredLabels(req.RequiredLabels)
+	if err != nil {
+		return err
+	}
+
+	*spec = planned
+
+	// The service sets the list itself, so a planner can neither hide a
+	// default nor invent one.
+	spec.Defaulted = DefaultedValues(req, spec)
+	spec.LocationSource = locationSource(req, spec)
+
+	err = fixRefProtected(ctx, port, unit, req, spec)
+	if err != nil {
+		return startRefusal(spec, err)
+	}
+
+	return nil
 }
 
 // fixRefProtected sets Spec.RefProtected from the source-filter port, so a

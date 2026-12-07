@@ -4078,6 +4078,9 @@
           "reason": {
             "type": "string"
           },
+          "refProtected": {
+            "type": "boolean"
+          },
           "requiredLabels": {
             "additionalProperties": {
               "type": "string"
@@ -4121,9 +4124,6 @@
           },
           "wait": {
             "type": "string"
-          },
-          "refProtected": {
-            "type": "boolean"
           }
         },
         "required": [
