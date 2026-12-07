@@ -146,9 +146,6 @@ const (
 	// RemovedTOTPFactors counts the TOTP factors of a removed principal, with
 	// the sealed secret.
 	RemovedTOTPFactors DevRemovalClass = "totp-factors"
-	// RemovedRecoveryCodes counts the recovery code digests of a removed
-	// principal.
-	RemovedRecoveryCodes DevRemovalClass = "recovery-codes"
 	// RemovedAgentRecords counts the agent records and the agent sponsor rows
 	// that go with a removed principal: the record of a removed agent, and a
 	// sponsor row whose agent, sponsor or adder the strip removes. A record
@@ -187,8 +184,8 @@ type DevRemoval struct {
 	// owns: RemovedGrants, RemovedGroupMembers, RemovedSessions,
 	// RemovedAccessTokens, RemovedPreferences, RemovedForgeLinks,
 	// RemovedForgeLinkRequests, RemovedTempAdmins, RemovedTrustRules,
-	// RemovedLocalUsers, RemovedSessionGenerations, RemovedPasskeys,
-	// RemovedTOTPFactors and RemovedRecoveryCodes. The other classes are not in it.
+	// RemovedLocalUsers, RemovedSessionGenerations, RemovedPasskeys and
+	// RemovedTOTPFactors. The other classes are not in it.
 	Counts map[DevRemovalClass]int64 `json:"counts"`
 }
 

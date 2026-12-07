@@ -225,8 +225,8 @@ func (r *reporter) remove(ctx context.Context, q Querier, d Dialect) error {
 
 // dangling removes the rows that name a principal that the strip removes:
 // grants, group memberships, sessions, access tokens, preferences, trust
-// rules, local users, session generations, passkeys, the TOTP factors, the TOTP
-// attempts and the recovery codes (RemovedTOTPFactors, RemovedRecoveryCodes). The foreign keys of
+// rules, local users, session generations, passkeys and the TOTP factors of
+// the table mfa_totp_factors (RemovedTOTPFactors). The foreign keys of
 // the staged data may be wrong already, so the strip does not rely on them.
 //
 // An agent stays only with its record and 1 to 5 sponsors that are persons.
@@ -286,8 +286,6 @@ WHERE NOT (kind = 'agent' AND id NOT IN (SELECT principal_id FROM agent_record))
 		{table: backup.TableLocalUsers, where: "principal_id " + gone},
 		{table: backup.TableSessionGenerations, where: "principal_id " + gone},
 		{table: backup.TablePasskeys, where: "principal_id " + gone},
-		{table: backup.TableMFARecoveryCodes, where: "person_id " + gone},
-		{table: backup.TableTOTPAttempts, where: "person_id " + gone},
 		{table: backup.TableTOTPFactors, where: "person_id " + gone},
 		{table: "job_tokens", where: "starter_id " + gone},
 		{

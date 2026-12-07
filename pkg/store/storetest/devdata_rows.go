@@ -206,11 +206,6 @@ func DevTOTPFactorRow(id, personID string) map[string]any {
 	}
 }
 
-// DevRecoveryCodeRow returns an mfa_recovery_codes row.
-func DevRecoveryCodeRow(personID, digest string) map[string]any {
-	return map[string]any{"person_id": personID, "digest": digest}
-}
-
 // DevGroupRow returns a principal_groups row.
 func DevGroupRow(id string) map[string]any {
 	return map[string]any{
