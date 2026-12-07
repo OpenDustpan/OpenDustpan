@@ -499,7 +499,8 @@ func (s *Store) inBreakGlassGroupTx(ctx context.Context, e audit.Entry, fn func(
 	var refusal error
 
 	txErr := s.runTxHandle(ctx, func(tx *sql.Tx, q *db.Queries) error {
-		if _, err := statementOf("SAVEPOINT " + savepointBreakGlassGroup).exec(ctx, tx); err != nil {
+		begin := statementOf("SAVEPOINT " + savepointBreakGlassGroup)
+		if _, err := begin.exec(ctx, tx); err != nil {
 			return fmt.Errorf("start the savepoint of the group write: %w", err)
 		}
 
@@ -516,31 +517,37 @@ func (s *Store) inBreakGlassGroupTx(ctx context.Context, e audit.Entry, fn func(
 			return fnErr
 		}
 
-		if _, err := statementOf("ROLLBACK TO SAVEPOINT " + savepointBreakGlassGroup).exec(ctx, tx); err != nil {
+		undo := statementOf("ROLLBACK TO SAVEPOINT " + savepointBreakGlassGroup)
+		if _, err := undo.exec(ctx, tx); err != nil {
 			return fmt.Errorf("roll back the rows of the refused group write: %w", err)
-		}
-
-		denied := e
-		denied.Outcome = audit.OutcomeDenied
-		denied.Reason = principal.ReasonNoWorkingBreakGlass
-
-		if err := validServerEntry(denied); err != nil {
-			return err
-		}
-
-		if _, err := appendAuditEntry(ctx, q, denied); err != nil {
-			return fmt.Errorf("append the audit entry of the break-glass refusal: %w", err)
 		}
 
 		refusal = fnErr
 
-		return nil
+		return appendGroupRefusal(ctx, q, e)
 	}, s.checkWritable)
 	if txErr != nil {
 		return txErr
 	}
 
 	return refusal
+}
+
+// appendGroupRefusal appends the denied entry of a break-glass refusal.
+func appendGroupRefusal(ctx context.Context, q *db.Queries, e audit.Entry) error {
+	denied := e
+	denied.Outcome = audit.OutcomeDenied
+	denied.Reason = principal.ReasonNoWorkingBreakGlass
+
+	if err := validServerEntry(denied); err != nil {
+		return err
+	}
+
+	if _, err := appendAuditEntry(ctx, q, denied); err != nil {
+		return fmt.Errorf("append the audit entry of the break-glass refusal: %w", err)
+	}
+
+	return nil
 }
 
 // breakGlassGroupScopes returns the scopes where the group id holds a current

@@ -1,7 +1,10 @@
 package server_test
 
 import (
+	"bytes"
+	"context"
 	"database/sql"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -84,8 +87,9 @@ func (f accessFixture) seedFloorGroup(t *testing.T, subjects ...string) {
 			Pinned: false,
 		}
 		change := storetest.ServerChange(at, "group:grp-floor#member:"+id)
+		allow := principal.MemberCheck(func(_ context.Context, _ principal.GroupReads) error { return nil })
 
-		if err := f.store.AddMember(ctx, mem, change, nil, nil); err != nil {
+		if err := f.store.AddMember(ctx, mem, change, allow, nil); err != nil {
 			t.Fatalf("add member: %v", err)
 		}
 	}
@@ -395,40 +399,76 @@ func TestBreakGlassFloorGroupHostileCallers(t *testing.T) {
 
 // TestBreakGlassFloorGroupAuditFailure proves that the denied entry of a
 // refused group write is a required write: when the audit insert fails, the
-// answer is 500, no entry stays and the write does not happen.
+// answer is 500, no entry stays, the write does not happen, and the server
+// logs the action and the object.
 func TestBreakGlassFloorGroupAuditFailure(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
-		name string
-		path string
+		name   string
+		path   string
+		object string
 	}{
-		{name: "remove a member below the floor", path: "/api/server/groups/grp-floor/members/prn-bg-a"},
-		{name: "delete a group below the floor", path: "/api/server/groups/grp-floor"},
+		{
+			name: "remove a member below the floor", path: "/api/server/groups/grp-floor/members/prn-bg-a",
+			object: "group:grp-floor#member:prn-bg-a",
+		},
+		{name: "delete a group below the floor", path: "/api/server/groups/grp-floor", object: "group:grp-floor"},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			f := newAccessFixture(t)
+			var logs bytes.Buffer
+
+			f := newAccessFixtureAll(t, accessFixtureParts{
+				entries:  func(st *sqlite.Store) auditStore { return st },
+				passkeys: nil, tweak: nil, links: noGitHostLinks,
+				ports: accessPorts{collections: nil, settings: nil, authzSettings: nil},
+				now:   nil, logger: slog.New(slog.NewTextHandler(&logs, nil)), noSignIn: false,
+				getGrantErr: nil, afterRevoke: nil, tokenList: nil, principalReadFails: "",
+				groupCountFails: false,
+			})
 			f.seed(t, "boss", access.RoleSiteAdministrator, identity.ServerObject())
 			f.seedFloorGroup(t, "bg-a", "bg-b")
+
+			// The console session writes its own audit entry, so it starts
+			// before the trigger breaks each insert.
+			cookie, csrf := f.sessionOf(t, "boss", f.sessions.Now())
+			before := groupFloorEntryCount(t, f)
 			failGroupAuditInserts(t, f.path)
 
-			f.as(t, "boss", apiCall{http.MethodDelete, tc.path, "", http.StatusInternalServerError}, nil)
+			f.asSessionCookie(t, cookie, csrf,
+				apiCall{http.MethodDelete, tc.path, "", http.StatusInternalServerError}, nil)
 
-			if got := floorMemberCount(t, f); got != 2 {
-				t.Fatalf("members after the failed refusal entry = %d, want 2", got)
-			}
-
-			if _, err := f.store.GetGroup(t.Context(), "grp-floor"); err != nil {
-				t.Fatalf("group after the failed refusal entry: %v, want the group to stay", err)
-			}
-
-			wantNoDeniedGroupEntry(t, f, "group:grp-floor#member:prn-bg-a")
-			wantNoDeniedGroupEntry(t, f, "group:grp-floor")
+			requireGroupWriteFailedClosed(t, f, before, logs.String(), tc.object)
 		})
+	}
+}
+
+// requireGroupWriteFailedClosed checks that a group write whose refusal entry
+// failed left no entry and no change, and that the log names the action and
+// the object.
+func requireGroupWriteFailedClosed(t *testing.T, f accessFixture, before int, logs, object string) {
+	t.Helper()
+
+	if got := groupFloorEntryCount(t, f); got != before {
+		t.Fatalf("entries after the failed refusal entry = %d, want %d", got, before)
+	}
+
+	if got := floorMemberCount(t, f); got != 2 {
+		t.Fatalf("members after the failed refusal entry = %d, want 2", got)
+	}
+
+	if _, err := f.store.GetGroup(t.Context(), "grp-floor"); err != nil {
+		t.Fatalf("group after the failed refusal entry: %v, want the group to stay", err)
+	}
+
+	for _, want := range []string{"action=server:manage-groups", "object=" + object} {
+		if !strings.Contains(logs, want) {
+			t.Fatalf("log after the failed refusal entry = %q, want %q", logs, want)
+		}
 	}
 }
 
@@ -454,6 +494,19 @@ func failGroupAuditInserts(t *testing.T, path string) {
 	if _, execErr := conn.ExecContext(t.Context(), query); execErr != nil {
 		t.Fatalf("create the forced error trigger: %v", execErr)
 	}
+}
+
+// groupFloorEntryCount returns the number of entries of the installation
+// audit log.
+func groupFloorEntryCount(t *testing.T, f accessFixture) int {
+	t.Helper()
+
+	listing, err := f.store.List(t.Context(), audit.ServerScope, audit.Page{Size: audit.MaxPageSize, Before: 0})
+	if err != nil {
+		t.Fatalf("list the entries of the installation: %v", err)
+	}
+
+	return len(listing.Entries)
 }
 
 // floorMemberCount returns the number of current members of grp-floor.

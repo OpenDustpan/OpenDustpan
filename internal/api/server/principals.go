@@ -12,9 +12,10 @@ package server
 // Each change writes its audit entry in the transaction of the change (fail
 // closed): when the entry cannot be written, the change fails with 500 and
 // the store does not change. A refused change writes a failure entry after
-// the fact, best effort: a lost failure entry is logged and counted. A
-// refusal that leaves too few working break-glass accounts writes one denied
-// entry before the answer instead.
+// the fact: a lost failure entry is logged and counted. A group write that
+// leaves too few working break-glass accounts writes its denied entry in the
+// transaction of the write, so a failed entry fails the write. A disable or
+// delete that does so writes one denied entry before the answer instead.
 //
 // The list routes answer one page: the query parameters limit (1 to 1000;
 // 100 when the request names none, and 0 answers 400), cursor (the
@@ -499,11 +500,11 @@ const (
 
 // servePrincipalChange adapts a change to a route handler. The Service
 // writes the success entry in the transaction of the change. A refused
-// change writes one failure entry here, best effort, with the missing
-// actions of a reach refusal. A refusal that leaves too few working
-// break-glass accounts writes one denied entry in the layer that refusal says
-// and no failure entry. So does a refusal of a principal of a namespace that
-// the installation grants do not reach.
+// change writes one failure entry here, and a lost failure entry is logged
+// and counted. A refusal that leaves too few working break-glass accounts
+// writes one denied entry in the layer that refusal says and no failure
+// entry. A group write writes that entry in the store. So does a refusal of a
+// principal of a namespace that the installation grants do not reach.
 func (h *Handler) servePrincipalChange(action identity.Action, op principalOp) RouteHandler {
 	return h.servePrincipalChangeWithRefusal(action, op, refusalInHandler)
 }
@@ -530,7 +531,7 @@ func (h *Handler) servePrincipalChangeWithRefusal(
 
 		if errors.Is(err, principal.ErrNoWorkingBreakGlass) {
 			if refusal == refusalInHandler {
-				h.appendBreakGlassRefusal(r, p, action, res.object)
+				err = h.handlerRefusalError(r, p, action, res.object, err)
 			}
 
 			h.writeError(r.Context(), w, err)
@@ -544,6 +545,12 @@ func (h *Handler) servePrincipalChangeWithRefusal(
 			return
 		}
 
+		if refusal == refusalInStore && res.object != "" {
+			h.logger.WarnContext(r.Context(), "the group write failed",
+				slog.String("action", string(action)), slog.String("object", res.object),
+				slog.String("cause", causeType(err)))
+		}
+
 		h.writeError(r.Context(), w, err)
 
 		if res.object != "" && h.principals != nil {
@@ -552,6 +559,23 @@ func (h *Handler) servePrincipalChangeWithRefusal(
 			}, refusalReason(err))
 		}
 	}
+}
+
+// handlerRefusalError writes the denied entry of a break-glass refusal and
+// returns the error to answer: the refusal, or the error of a failed append.
+func (h *Handler) handlerRefusalError(
+	r *http.Request, p identity.Principal, action identity.Action, object string, refusalErr error,
+) error {
+	appendErr := h.appendBreakGlassRefusal(r, p, action, object)
+	if appendErr == nil {
+		return refusalErr
+	}
+
+	h.logger.WarnContext(r.Context(), "the break-glass refusal entry was not written",
+		slog.String("action", string(action)), slog.String("object", object),
+		slog.String("cause", causeType(appendErr)))
+
+	return appendErr
 }
 
 // runPrincipalOp runs op and answers its result and its error. It writes

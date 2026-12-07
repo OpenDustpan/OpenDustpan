@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"context"
 	"errors"
 	"os"
 	"testing"
@@ -166,7 +167,8 @@ func seedGroupFloorInstallMember(t *testing.T, s *Store, at time.Time, groupID, 
 		Source: principal.MembershipSourceLocal, SourceID: "", State: principal.MembershipStateActive,
 		Pinned: false,
 	}
-	err := s.AddMember(ctx, mem, storetest.ServerChange(at, "group:"+groupID+"#member:"+id), nil, nil)
+	allow := principal.MemberCheck(func(_ context.Context, _ principal.GroupReads) error { return nil })
+	err := s.AddMember(ctx, mem, storetest.ServerChange(at, "group:"+groupID+"#member:"+id), allow, nil)
 	if err != nil {
 		t.Fatalf("add member %q: %v", id, err)
 	}
