@@ -368,9 +368,13 @@ func (s *fakeStore) PendingByDigest(_ context.Context, d mfa.Digest, now time.Ti
 	return s.live(d, now)
 }
 
-func (s *fakeStore) FailPending(_ context.Context, d mfa.Digest, now time.Time) (int, error) {
+func (s *fakeStore) FailPending(_ context.Context, d mfa.Digest, now time.Time, denial audit.Entry) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if err := denial.Validate(); err != nil {
+		return 0, fmt.Errorf("check the denial entry: %w", err)
+	}
 
 	p, err := s.live(d, now)
 	if err != nil {
@@ -382,7 +386,7 @@ func (s *fakeStore) FailPending(_ context.Context, d mfa.Digest, now time.Time) 
 			return p.Failures, nil
 		}
 
-		return 0, err
+		return 0, s.refuse(denial, err)
 	}
 
 	if s.knob == "split-fail" {
@@ -834,6 +838,10 @@ func teeth() []struct{ knob, name string } {
 		{"prune-all", "a prune deletes the expired pending sign-ins only"},
 		{"no-scope", "a change with an entry of another scope fails with audit.ErrInvalidEntry and changes nothing"},
 		{"pending-truncate", "the store keeps the digest of a code and a pending secret, never the secret"},
+		{
+			"no-denial",
+			"a fail of a pending sign-in that is gone or void appends one denial entry and a counted fail none",
+		},
 		{"no-denial", "a replace with a count other than RecoveryCodeCount fails with ErrInvalid"},
 		{"no-denial", "a code works once and the count of codes left goes down"},
 		{"no-denial", "a code of another person fails with ErrNotFound"},

@@ -48,6 +48,10 @@ func pendingCases() []pendingCase {
 		{name: "a pending sign-in after its expiry fails with ErrNotFound", test: testPendingExpiry},
 		{name: "each failure counts and the failure at the limit makes it void", test: testPendingFailures},
 		{name: "a pending sign-in that is void fails with ErrVoid and counts nothing", test: testPendingVoid},
+		{
+			name: "a fail of a pending sign-in that is gone or void appends one denial entry and a counted fail none",
+			test: testPendingFailDenial,
+		},
 		{name: "concurrent failures never pass PendingMaxFailures", test: testPendingConcurrentFailures},
 		{
 			name: "a complete makes the session, deletes the pending sign-in and appends one entry in one transaction",
@@ -691,7 +695,8 @@ func testPendingExpiry(t *testing.T, s Store) {
 		t.Fatalf("pending at its expiry: err = %v, want ErrNotFound", err)
 	}
 
-	if _, err := s.FailPending(t.Context(), d, at(life)); !errors.Is(err, mfa.ErrNotFound) {
+	_, err := s.FailPending(t.Context(), d, at(life), denialEntry("pending:fail-expired", at(life)))
+	if !errors.Is(err, mfa.ErrNotFound) {
 		t.Fatalf("fail after the expiry: err = %v, want ErrNotFound", err)
 	}
 }
@@ -702,7 +707,7 @@ func testPendingFailures(t *testing.T, s Store) {
 	d := mustCreatePending(t, s, 1, personID(t, s))
 
 	for i := 1; i <= mfa.PendingMaxFailures; i++ {
-		n, err := s.FailPending(t.Context(), d, at(1))
+		n, err := s.FailPending(t.Context(), d, at(1), denialEntry("pending:fail", at(1)))
 		if err != nil || n != i {
 			t.Fatalf("failure %d = %d, %v; want %d, nil", i, n, err, i)
 		}
@@ -723,15 +728,62 @@ func testPendingVoid(t *testing.T, s Store) {
 	d := mustCreatePending(t, s, 1, personID(t, s))
 
 	for range mfa.PendingMaxFailures {
-		if _, err := s.FailPending(t.Context(), d, at(1)); err != nil {
+		if _, err := s.FailPending(t.Context(), d, at(1), denialEntry("pending:fail", at(1))); err != nil {
 			t.Fatalf("fail: %v", err)
 		}
 	}
 
 	for range 2 {
-		if n, err := s.FailPending(t.Context(), d, at(1)); !errors.Is(err, mfa.ErrVoid) || n != 0 {
+		n, err := s.FailPending(t.Context(), d, at(1), denialEntry("pending:fail", at(1)))
+		if !errors.Is(err, mfa.ErrVoid) || n != 0 {
 			t.Fatalf("fail of a void pending sign-in = %d, %v; want 0, ErrVoid", n, err)
 		}
+	}
+}
+
+func testPendingFailDenial(t *testing.T, s Store) {
+	t.Helper()
+
+	d := mustCreatePending(t, s, 1, personID(t, s))
+
+	// A counted failure is no refusal: no entry.
+	_, err := s.FailPending(t.Context(), d, at(1), denialEntry("pending:fail-counted", at(1)))
+	if err != nil {
+		t.Fatalf("counted fail: %v", err)
+	}
+
+	if got := entries(t, s, "pending:fail-counted"); len(got) != 0 {
+		t.Fatalf("entries after a counted fail = %+v, want none", got)
+	}
+
+	// A pending sign-in that is not there: one denied entry.
+	_, err = s.FailPending(t.Context(), pendingDigest(99), at(1), denialEntry("pending:fail-gone", at(1)))
+	if !errors.Is(err, mfa.ErrNotFound) {
+		t.Fatalf("fail of a pending sign-in that is not there: err = %v, want ErrNotFound", err)
+	}
+
+	wantOneDenial(t, s, "pending:fail-gone")
+
+	// A void pending sign-in: one denied entry, and no new count.
+	for range mfa.PendingMaxFailures - 1 {
+		if _, err = s.FailPending(t.Context(), d, at(1), denialEntry("pending:fail-counted", at(1))); err != nil {
+			t.Fatalf("fail: %v", err)
+		}
+	}
+
+	_, err = s.FailPending(t.Context(), d, at(1), denialEntry("pending:fail-void", at(1)))
+	if !errors.Is(err, mfa.ErrVoid) {
+		t.Fatalf("fail of a void pending sign-in: err = %v, want ErrVoid", err)
+	}
+
+	wantOneDenial(t, s, "pending:fail-void")
+
+	// An entry that fails its check is refused before any write.
+	bad := denialEntry("pending:fail-bad", at(1))
+	bad.Action = ""
+
+	if _, err = s.FailPending(t.Context(), d, at(1), bad); !errors.Is(err, audit.ErrInvalidEntry) {
+		t.Fatalf("fail with an invalid entry: err = %v, want audit.ErrInvalidEntry", err)
 	}
 }
 
@@ -749,7 +801,7 @@ func testPendingConcurrentFailures(t *testing.T, s Store) {
 
 	for range callers {
 		wg.Go(func() {
-			_, err := s.FailPending(t.Context(), d, at(1))
+			_, err := s.FailPending(t.Context(), d, at(1), denialEntry("pending:fail", at(1)))
 
 			switch {
 			case err == nil:
@@ -952,7 +1004,7 @@ func testPendingCompleteVoid(t *testing.T, s Store) {
 	d := mustCreatePending(t, s, 1, id)
 
 	for range mfa.PendingMaxFailures {
-		if _, err := s.FailPending(t.Context(), d, at(1)); err != nil {
+		if _, err := s.FailPending(t.Context(), d, at(1), denialEntry("pending:fail", at(1))); err != nil {
 			t.Fatalf("fail: %v", err)
 		}
 	}

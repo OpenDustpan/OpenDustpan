@@ -343,8 +343,11 @@ type PendingStore interface {
 	// The add that reaches PendingMaxFailures makes it void. Of calls at
 	// the same time, no more than PendingMaxFailures pass. It returns
 	// ErrNotFound and ErrVoid as PendingByDigest does, and counts nothing
-	// then.
-	FailPending(ctx context.Context, d Digest, at time.Time) (int, error)
+	// then. Each of these two refusals stores the denial entry in the same
+	// transaction, and a counted failure stores none. It returns
+	// audit.ErrInvalidEntry for a denial entry that fails its check, before
+	// any write.
+	FailPending(ctx context.Context, d Digest, at time.Time, denial audit.Entry) (int, error)
 	// CompletePending turns the pending sign-in d into the session s, in
 	// one transaction: it checks that the pending sign-in exists, did not
 	// expire at or before at and is not void, deletes it, stores s with the

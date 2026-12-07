@@ -102,12 +102,12 @@ func pendingOf(r db.MfaPendingSignIn) mfa.Pending {
 }
 
 // FailPending implements mfa.PendingStore.
-func (s *Store) FailPending(ctx context.Context, d mfa.Digest, at time.Time) (int, error) {
+func (s *Store) FailPending(ctx context.Context, d mfa.Digest, at time.Time, denial audit.Entry) (int, error) {
 	count := 0
 
-	err := s.inTx(ctx, func(q *db.Queries) error {
+	err := s.inEntriesTx(ctx, nil, denial, func(q *db.Queries) error {
 		if _, err := livePending(ctx, q, d, at); err != nil {
-			return err
+			return pendingRefusal(err)
 		}
 
 		n, err := q.FailMFAPendingSignIn(ctx, db.FailMFAPendingSignInParams{
@@ -115,7 +115,7 @@ func (s *Store) FailPending(ctx context.Context, d mfa.Digest, at time.Time) (in
 			MaxFailures: mfa.PendingMaxFailures,
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
-			return mfa.ErrVoid
+			return refusal{mfa.ErrVoid}
 		}
 
 		if err != nil {
@@ -131,6 +131,17 @@ func (s *Store) FailPending(ctx context.Context, d mfa.Digest, at time.Time) (in
 	}
 
 	return count, nil
+}
+
+// pendingRefusal makes the refusal of a pending sign-in that is not there,
+// expired or void, so that the denial entry commits. Any other error rolls
+// back.
+func pendingRefusal(err error) error {
+	if errors.Is(err, mfa.ErrNotFound) || errors.Is(err, mfa.ErrVoid) {
+		return refusal{err}
+	}
+
+	return err
 }
 
 // pendingKey names the pending sign-in of one lookup at the time at.
