@@ -1165,6 +1165,8 @@ func (r *phaseRun) send(target, pid int, sig syscall.Signal, what string) error 
 	// (target 0) or every process that it may signal (target -1: pid 1 gives
 	// the target -pid).
 	if pid <= 1 {
+		r.log.Warn("refuse to signal a process that is not above 1", slog.String("target", what), slog.Int("pid", pid))
+
 		return nil
 	}
 

@@ -286,3 +286,31 @@ func TestSendNeverSignalsEveryProcess(t *testing.T) {
 		}
 	}
 }
+
+// TestErrSuffixIsOneLine gives errSuffix a standard error of the child with
+// CR, LF and an escape character, as the answer of a child that does not end.
+// The suffix has no control character. An empty standard error gives no
+// suffix.
+//
+// Removal test: remove the oneLine call of errSuffix, and the suffix holds the
+// CR, the LF and the escape character.
+func TestErrSuffixIsOneLine(t *testing.T) {
+	t.Parallel()
+
+	var out capped
+
+	if _, err := out.Write([]byte("a\r\nb\x1b")); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	got := errSuffix(&out)
+	if got != ": a??b?" || strings.ContainsAny(got, "\r\n\x1b") {
+		t.Fatalf("errSuffix = %q, want %q", got, ": a??b?")
+	}
+
+	var empty capped
+
+	if got = errSuffix(&empty); got != "" {
+		t.Fatalf("errSuffix of an empty answer = %q, want none", got)
+	}
+}
