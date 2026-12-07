@@ -836,6 +836,10 @@ func secondFactorStep(
 		return backup.MFARestore{}, err
 	}
 
+	if foreignErr := refuseForeignTOTPFactors(ctx, tx, live); foreignErr != nil {
+		return backup.MFARestore{}, foreignErr
+	}
+
 	rec, err := readMFARestore(ctx, tx, mfaSchemas{live: live, previous: previous}, nowMs)
 	if err != nil {
 		return backup.MFARestore{}, err
@@ -942,6 +946,28 @@ func factorPairsOf(ctx context.Context, tx pgx.Tx, query string) ([][2]string, e
 	}
 
 	return out, nil
+}
+
+// refuseForeignTOTPFactors returns backup.ErrCorrupt, in tx, when the
+// restored schema live holds a TOTP factor of a principal that is not a
+// person, so that the swap rolls back. The calls that store a factor refuse
+// such a principal, and a restore must not bring one in either. Defense in
+// depth: the check of the column values of the backup reads one column and
+// cannot see the kind of the principal; this check does not rely on it.
+func refuseForeignTOTPFactors(ctx context.Context, tx pgx.Tx, live string) error {
+	var n int64
+
+	count := "SELECT COUNT(*) FROM " + pgIdent(live) + "." + backup.TableTOTPFactors + " AS f JOIN " +
+		pgIdent(live) + "." + backup.TablePrincipals + " AS p ON p.id = f.person_id WHERE p.kind <> $1"
+	if err := statementOf(count).queryRow(ctx, tx, string(principal.KindPerson)).Scan(&n); err != nil {
+		return fmt.Errorf("count TOTP factors of other principals: %w", err)
+	}
+
+	if n > 0 {
+		return fmt.Errorf("%d TOTP factors belong to a principal that is not a person: %w", n, backup.ErrCorrupt)
+	}
+
+	return nil
 }
 
 // carryTOTPLocks copies the live lock state of each person of the schema

@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/stack"
 )
 
@@ -1074,6 +1075,10 @@ func replaceAccessFactors(ctx context.Context, tx *sql.Tx) (backup.MFARestore, e
 		return backup.MFARestore{}, err
 	}
 
+	if foreignErr := refuseForeignTOTPFactors(ctx, tx); foreignErr != nil {
+		return backup.MFARestore{}, foreignErr
+	}
+
 	rec, err := readMFARestore(ctx, tx, nowMs)
 	if err != nil {
 		return backup.MFARestore{}, err
@@ -1201,6 +1206,28 @@ func readFactorPairs(ctx context.Context, tx *sql.Tx, query string, out *[][2]st
 
 	if rowsErr := rows.Err(); rowsErr != nil {
 		return fmt.Errorf("read TOTP factors of the restore: %w", rowsErr)
+	}
+
+	return nil
+}
+
+// refuseForeignTOTPFactors returns backup.ErrCorrupt, in tx, when the staged
+// file holds a TOTP factor of a principal that is not a person, so that the
+// swap rolls back. The calls that store a factor refuse such a principal, and
+// a restore must not bring one in either. Defense in depth: the check of the
+// column values of the backup reads one column and cannot see the kind of the
+// principal; this check does not rely on it.
+func refuseForeignTOTPFactors(ctx context.Context, tx *sql.Tx) error {
+	var n int64
+
+	err := statementOf(`SELECT COUNT(*) FROM main.mfa_totp_factors AS f
+JOIN main.principals AS p ON p.id = f.person_id WHERE p.kind <> ?`).queryRow(ctx, tx, string(principal.KindPerson)).Scan(&n)
+	if err != nil {
+		return fmt.Errorf("count TOTP factors of other principals: %w", err)
+	}
+
+	if n > 0 {
+		return fmt.Errorf("%d TOTP factors belong to a principal that is not a person: %w", n, backup.ErrCorrupt)
 	}
 
 	return nil

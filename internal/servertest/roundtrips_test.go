@@ -1996,10 +1996,11 @@ const totpStripClassTrips = 1
 // mfaFactorStepTrips is the number of round trips of the step of the second
 // factors in a swap that replaces the access tables: the lock of the factor
 // and recovery code tables, the clock, the two reads of the disables, the
-// counts of the ended locks and of the dropped attempts, the carry, and the
+// counts of the ended locks and of the dropped attempts, the carry, the check
+// that no TOTP factor belongs to a principal that is not a person, and the
 // count and the delete of the recovery codes. The step runs once for each
 // attempt of the swap step. The count does not grow with the units.
-const mfaFactorStepTrips = 9
+const mfaFactorStepTrips = 10
 
 // mfaEmptiedTableTrips is the change in the fixed part for the two emptied
 // tables of the second factors, mfa_pending_sign_ins and mfa_recovery_codes.

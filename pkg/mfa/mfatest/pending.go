@@ -1139,6 +1139,31 @@ func testScopeRefused(t *testing.T, s Store) {
 	scoped := entry("pending:complete-scope", at(2))
 	scoped.Namespace = "team"
 
+	// The denial entry of another scope is refused as well when the success
+	// entry is good: the check of the denial entry must not hide behind the
+	// check of the success entry.
+	err = s.ReplaceRecoveryCodes(
+		t.Context(),
+		id,
+		recoveryDigestsOf("c"),
+		entry("recovery:replace-denial-scope", at(11)),
+		otherScope("recovery:replace-denial-scope", at(11)),
+	)
+	if !errors.Is(err, audit.ErrInvalidEntry) {
+		t.Fatalf("replace with a denial entry of another scope: err = %v, want audit.ErrInvalidEntry", err)
+	}
+
+	_, err = s.UseRecoveryCode(
+		t.Context(),
+		id,
+		set[1],
+		entry("recovery:use-denial-scope", at(12)),
+		otherScope("recovery:use-denial-scope", at(12)),
+	)
+	if !errors.Is(err, audit.ErrInvalidEntry) {
+		t.Fatalf("use with a denial entry of another scope: err = %v, want audit.ErrInvalidEntry", err)
+	}
+
 	_, err = completePending(
 		t, s, d, completionWith(t, sessionOf(2, id), sessionDigest("y"), scoped), "pending:complete-scope",
 	)
@@ -1176,6 +1201,7 @@ func testScopeRefused(t *testing.T, s Store) {
 
 	for _, object := range []string{
 		"recovery:replace-scope", "recovery:use-scope", "pending:complete-scope",
+		"recovery:replace-denial-scope", "recovery:use-denial-scope",
 		"pending:complete-denial-scope", "pending:create-denial-scope",
 	} {
 		if got := entries(t, s, object); len(got) != 0 {

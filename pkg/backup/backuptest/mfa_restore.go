@@ -68,6 +68,10 @@ func RunMFARestore(t *testing.T, newStore MFARestoreFactory) {
 		},
 		{name: "a restored factor keeps the live lock of its person", test: testMFARestoredFactorKeepsLock},
 		{
+			name: "a restore that keeps access keeps the live factor and its lock, and writes no carry entry",
+			test: testMFAKeepAccessKeepsFactor,
+		},
+		{
 			name: "the lock of a factor enrolled after the backup carries over to the restored factor of the person",
 			test: testMFALockMatchedByPerson,
 		},
@@ -489,6 +493,49 @@ func testMFARestoredFactorKeepsLock(t *testing.T, newStore MFARestoreFactory) {
 
 	if got := r.entriesOf(backup.ActionEndedTOTPLocks); len(got) != 0 {
 		t.Fatalf("ended lock entries = %d, want 0: the restored data holds the factor", len(got))
+	}
+}
+
+// testMFAKeepAccessKeepsFactor resets the factor of the backup, enrolls
+// another factor and locks it, and restores the backup with the live access
+// tables: the live factor and its locks stay, the factor of the backup does
+// not come back, and the restore writes no carry entry. The test fails when
+// the table of the factors is not an access table.
+func testMFAKeepAccessKeepsFactor(t *testing.T, newStore MFARestoreFactory) {
+	t.Helper()
+
+	r := newMFARig(t, newStore)
+	r.person("prn-kept")
+	r.activeFactor("prn-kept", "tot-old")
+
+	b := r.backup()
+
+	resetErr := r.s.ResetTOTP(
+		t.Context(),
+		"prn-kept",
+		r.entry(audit.OutcomeSuccess),
+		r.entry(audit.OutcomeDenied),
+	)
+	if resetErr != nil {
+		t.Fatalf("reset the factor: %v", resetErr)
+	}
+
+	r.activeFactor("prn-kept", "tot-new")
+	r.lockStepUp("prn-kept")
+	r.lockSignIn("prn-kept", "tot-new")
+
+	r.keepAccess(b)
+
+	f, err := r.s.TOTP(t.Context(), "prn-kept")
+	if err != nil || f.ID != "tot-new" {
+		t.Fatalf("factor after the restore = %+v, %v; want the live factor tot-new", f, err)
+	}
+
+	r.mustStepUpLocked("prn-kept")
+	r.mustSignInLocked("prn-kept", "tot-new")
+
+	if got := r.entriesOf(backup.ActionCarriedTOTPLocks); len(got) != 0 {
+		t.Fatalf("carried lock entries = %d, want 0: the swap kept the live factor", len(got))
 	}
 }
 

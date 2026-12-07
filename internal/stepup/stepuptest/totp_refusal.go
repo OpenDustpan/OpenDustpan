@@ -1,6 +1,7 @@
 package stepuptest
 
 import (
+	"strconv"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/stepup"
@@ -228,4 +229,31 @@ func testFailAppendFails(t *testing.T, s TOTPStore) {
 	// The count, the lock and the refusal entry rolled back: this step passes, and one more
 	// failed check does not lock.
 	f.mustSignIn(firstStep, at)
+}
+
+// testEnrollForeignEntries sends an entry of another scope to EnrollTOTP, once
+// as the success entry and once as the refusal entry, each time with a good
+// entry in the other place. Each call must fail before it writes.
+func testEnrollForeignEntries(t *testing.T, s TOTPStore) {
+	t.Helper()
+	f := newFixture(t, s, personOne, factorOne)
+	at := totpAt(entrySecond)
+
+	for i, c := range []struct {
+		name    string
+		foreign func(success, denial audit.Entry) (audit.Entry, audit.Entry)
+	}{
+		{"success entry", func(ok, denial audit.Entry) (audit.Entry, audit.Entry) { return foreign(ok), denial }},
+		{"refusal entry", func(ok, denial audit.Entry) (audit.Entry, audit.Entry) { return ok, foreign(denial) }},
+	} {
+		object := "totp:enroll-foreign-" + strconv.Itoa(i)
+		success, denial := c.foreign(serverSuccessEntry(object, at), serverEntry(object, at))
+		err := s.EnrollTOTP(t.Context(), newPending(personOne, "tot-foreign", []byte{1}), success, denial)
+		wantErr(t, "enroll with a "+c.name+" of another scope", err, audit.ErrInvalidEntry)
+		wantNoEntries(t, s, object)
+	}
+
+	if got := f.factorNow(); got.ID != factorOne {
+		t.Fatalf("factor after the refused enrolls = %s, want %s", got.ID, factorOne)
+	}
 }

@@ -246,6 +246,10 @@ func totpRefusalCases() []totpCase {
 			name: "EnrollTOTP: a principal that is not a person or does not exist fails with ErrInvalid, stores nothing and appends one denial entry",
 			test: testEnrollNotPerson,
 		},
+		{
+			name: "EnrollTOTP: an entry of another scope, as the success entry or as the refusal entry, fails with audit.ErrInvalidEntry, stores no factor and appends no entry",
+			test: testEnrollForeignEntries,
+		},
 	}
 }
 
