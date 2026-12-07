@@ -67,6 +67,7 @@ func grantViewerOn(t *testing.T, f accessFixture, ns, grantID string) {
 	obj := identity.NamespaceObject(namespace.Name(ns))
 	at := time.Date(2026, time.October, 13, 12, 0, 0, 0, time.UTC)
 	grt := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: at, Condition: nil, Object: obj, ID: grantID, Role: access.RoleViewer, CreatedBy: "admin",
 		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: "prn-bob"},
 	}
@@ -318,6 +319,7 @@ func TestNamespaceListSkipsUnitGrant(t *testing.T) {
 
 	at := time.Date(2026, time.October, 13, 12, 0, 0, 0, time.UTC)
 	grt := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: at, Condition: nil, Object: unit, ID: "grt-list-unit", Role: access.RoleViewer,
 		CreatedBy: "admin", Subject: access.Subject{Kind: access.SubjectPrincipal, ID: "prn-bob"},
 	}
@@ -350,6 +352,7 @@ func TestNamespaceListSkipsCollectionGrant(t *testing.T) {
 
 	at := time.Date(2026, time.October, 13, 12, 0, 0, 0, time.UTC)
 	grt := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: at, Condition: nil, Object: obj, ID: "grt-list-collection", Role: access.RoleViewer,
 		CreatedBy: "admin", Subject: access.Subject{Kind: access.SubjectPrincipal, ID: "prn-bob"},
 	}

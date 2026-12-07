@@ -203,6 +203,7 @@ func seedNamespaceGrant(
 	}
 
 	grant := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: at, Condition: nil, Object: identity.NamespaceObject(Namespace),
 		ID: "grt-e2e-passkey-" + principalID, Role: role, CreatedBy: freshAdminActor,
 		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: principalID},

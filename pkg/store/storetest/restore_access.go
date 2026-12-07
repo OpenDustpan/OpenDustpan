@@ -922,6 +922,7 @@ func checkKeepMismatchNamespace(t *testing.T, s RestoreStore) {
 	}
 
 	grant := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: now(),
 		Condition: nil,
 		Object:    identity.NamespaceObject("freshns"),
@@ -978,6 +979,7 @@ func checkKeepMismatchUnit(t *testing.T, s RestoreStore) {
 	obj = obj.WithUnitID(stored.ID.String())
 
 	grant := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: now(),
 		Condition: nil,
 		Object:    obj,

@@ -81,6 +81,7 @@ func newScopeFixture(t *testing.T) scopeFixture {
 	}
 
 	authz, err := access.NewAuthorizer(access.AuthorizerConfig{
+		Now:   nil,
 		Store: st, Callers: st, Collections: nil, Units: st, Principals: st,
 	})
 	if err != nil {
@@ -113,6 +114,7 @@ func (f scopeFixture) seed(t *testing.T, subject string, obj identity.Object) {
 	}
 
 	grt := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: scopeAt(), Condition: nil, Object: obj, ID: "grt-" + subject, Role: access.RoleViewer,
 		CreatedBy: "admin", Subject: access.Subject{Kind: access.SubjectPrincipal, ID: prn.ID},
 	}

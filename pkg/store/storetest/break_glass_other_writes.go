@@ -262,6 +262,7 @@ func storeAdministrator(t *testing.T, s breakGlassSeeder, id string, breakGlass 
 	}
 
 	grant := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: now(), Condition: nil, Object: identity.ServerObject(), ID: "grt-" + id,
 		Role: access.RoleSiteAdministrator, CreatedBy: "admin",
 		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: id},
@@ -368,6 +369,7 @@ func seedNamespaceBreakGlass(t *testing.T, s BreakGlassWriteStore, ns namespace.
 	}
 
 	grant := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: now(), Condition: nil, Object: identity.NamespaceObject(ns), ID: "grt-" + id,
 		Role: access.RoleAdmin, CreatedBy: "admin",
 		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: id},

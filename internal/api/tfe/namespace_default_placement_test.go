@@ -47,7 +47,7 @@ func newDefaultFixture(t *testing.T) *defaultFixture {
 	})
 
 	authz, err := access.NewAuthorizer(access.AuthorizerConfig{
-		Store: store, Callers: store, Collections: nil, Units: store, Principals: store,
+		Now: nil, Store: store, Callers: store, Collections: nil, Units: store, Principals: store,
 	})
 	if err != nil {
 		t.Fatalf("authorizer: %v", err)

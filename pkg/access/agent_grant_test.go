@@ -27,9 +27,10 @@ func TestAgentCannotJoinAGroupOrHoldAProtectedRole(t *testing.T) {
 	dusty := makeAgent(t, f)
 
 	_, err := f.svc.Grant(ctx, grantEntry(), agentGranter(), access.GrantInput{
-		Object:  identity.ServerObject(),
-		Role:    access.RoleSiteAdministrator,
-		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: dusty.ID},
+		ExpiresAt: nil,
+		Object:    identity.ServerObject(),
+		Role:      access.RoleSiteAdministrator,
+		Subject:   access.Subject{Kind: access.SubjectPrincipal, ID: dusty.ID},
 	})
 	if !errors.Is(err, access.ErrInvalid) {
 		t.Fatalf("grant the protected role to the agent = %v, want ErrInvalid", err)
@@ -68,9 +69,10 @@ func TestGrantRefusalHidesTheKindOfTheGranteeFromAnUnauthorizedCaller(t *testing
 
 	grant := func(id string) error {
 		_, err := f.svc.Grant(ctx, grantEntry(), carol, access.GrantInput{
-			Object:  identity.ServerObject(),
-			Role:    access.RoleSiteAdministrator,
-			Subject: access.Subject{Kind: access.SubjectPrincipal, ID: id},
+			ExpiresAt: nil,
+			Object:    identity.ServerObject(),
+			Role:      access.RoleSiteAdministrator,
+			Subject:   access.Subject{Kind: access.SubjectPrincipal, ID: id},
 		})
 
 		return err
@@ -233,7 +235,8 @@ func TestGrantRefusesAProtectedRoleWhenTheGranteeCannotBeRead(t *testing.T) {
 	subject := access.Subject{Kind: access.SubjectPrincipal, ID: dusty.ID}
 
 	_, err = svc.Grant(ctx, grantEntry(), agentGranter(), access.GrantInput{
-		Object: identity.ServerObject(), Role: access.RoleSiteAdministrator, Subject: subject,
+		ExpiresAt: nil,
+		Object:    identity.ServerObject(), Role: access.RoleSiteAdministrator, Subject: subject,
 	})
 	if !errors.Is(err, errNoPrincipal) {
 		t.Fatalf("grant with a failed grantee read = %v, want the read error", err)
@@ -295,7 +298,8 @@ func TestGrantRefusalKeepsTheAppendError(t *testing.T) {
 	subject := access.Subject{Kind: access.SubjectPrincipal, ID: dusty.ID}
 
 	_, err = svc.Grant(ctx, grantEntry(), agentGranter(), access.GrantInput{
-		Object: identity.ServerObject(), Role: access.RoleSiteAdministrator, Subject: subject,
+		ExpiresAt: nil,
+		Object:    identity.ServerObject(), Role: access.RoleSiteAdministrator, Subject: subject,
 	})
 	if !errors.Is(err, access.ErrInvalid) {
 		t.Fatalf("grant with a failed append = %v, want ErrInvalid", err)
@@ -346,6 +350,7 @@ func TestConnectGrantCheckRefusesAProtectedRoleForAnAgent(t *testing.T) {
 
 	for _, tc := range cases {
 		g := access.Grant{
+			ExpiresAt: nil,
 			CreatedAt: time.Unix(0, 0), Condition: nil, Object: tc.object, ID: tc.id,
 			Role: tc.role, CreatedBy: "admin", Subject: subject,
 		}
@@ -391,6 +396,7 @@ func TestConnectGrantCheckProtectedRoleGuardRefuses(t *testing.T) {
 	subject := access.Subject{Kind: access.SubjectPrincipal, ID: dusty.ID}
 
 	g := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: time.Unix(0, 0), Condition: nil, Object: identity.ServerObject(), ID: "grt-connect-guard",
 		Role: access.RoleSiteAdministrator, CreatedBy: "admin", Subject: subject,
 	}
@@ -453,6 +459,7 @@ func TestConnectGrantCheckAuthorizesTheGranter(t *testing.T) {
 
 	for _, tc := range cases {
 		g := access.Grant{
+			ExpiresAt: nil,
 			CreatedAt: time.Unix(0, 0), Condition: nil, Object: tc.object, ID: tc.id,
 			Role: tc.role, CreatedBy: carol.Subject, Subject: subject,
 		}
@@ -503,6 +510,7 @@ func TestConnectGrantCheckFailsClosedOnAReadError(t *testing.T) {
 	subject := access.Subject{Kind: access.SubjectPrincipal, ID: dusty.ID}
 
 	authz, err := access.NewAuthorizer(access.AuthorizerConfig{
+		Now:   nil,
 		Store: f.store, Callers: f.store, Collections: f.units, Units: f.store,
 		Principals: discoveryFailingPrincipals{PrincipalNamespaces: f.store},
 	})
@@ -525,6 +533,7 @@ func TestConnectGrantCheckFailsClosedOnAReadError(t *testing.T) {
 	}
 
 	chainGrant := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: time.Unix(0, 0), Condition: nil, Object: identity.PrincipalObject(dusty.ID),
 		ID: "grt-connect-chain", Role: access.RoleTokenManager, CreatedBy: "admin", Subject: subject,
 	}
@@ -539,6 +548,7 @@ func TestConnectGrantCheckFailsClosedOnAReadError(t *testing.T) {
 	// store in the write.
 	role := f.customRole(t, identity.ActionPrincipalManageTokens)
 	roleGrant := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: time.Unix(0, 0), Condition: nil, Object: identity.ServerObject(),
 		ID: "grt-connect-role", Role: role.ID, CreatedBy: "admin", Subject: subject,
 	}
@@ -574,6 +584,7 @@ func TestConnectGrantCheckRefusesAnObjectOfNoKind(t *testing.T) {
 	dusty := makeAgent(t, f)
 
 	g := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: time.Unix(0, 0), Condition: nil, Object: identity.CallerObject(), ID: "grt-connect-caller",
 		Role: access.RoleAgentToolsRead, CreatedBy: "admin",
 		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: dusty.ID},

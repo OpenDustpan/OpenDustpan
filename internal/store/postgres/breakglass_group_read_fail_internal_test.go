@@ -95,6 +95,7 @@ func TestGuardBreakGlassGroupFailsClosedWhenTheMemberCountFails(t *testing.T) {
 	}
 
 	grant := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: at, Condition: nil, Object: identity.ServerObject(), ID: "grt-grp-fail",
 		Role: access.RoleSiteAdministrator, CreatedBy: "admin",
 		Subject: access.Subject{Kind: access.SubjectGroup, ID: "grp-fail"},

@@ -331,9 +331,12 @@ func validateRole(r Role) error {
 
 // GrantInput names a new grant.
 type GrantInput struct {
-	Object  identity.Object
-	Role    string
-	Subject Subject
+	// ExpiresAt is the end of the new grant. Nil means that the grant has
+	// no end.
+	ExpiresAt *time.Time
+	Object    identity.Object
+	Role      string
+	Subject   Subject
 }
 
 // Grant gives the role in to the subject in on the object in, for granter,
@@ -400,6 +403,7 @@ func (s *Service) Grant(ctx context.Context, e audit.Entry, granter identity.Pri
 	}
 
 	g := Grant{
+		ExpiresAt: nil,
 		CreatedAt: s.Now(), Condition: nil, Object: in.Object, ID: s.newID(grantIDPrefix),
 		Role: role.ID, CreatedBy: granter.Subject, Subject: in.Subject,
 	}
@@ -703,6 +707,7 @@ func housekeepingNamespaceGrants(newID func(prefix string) string, ns namespace.
 		}
 
 		grants = append(grants, Grant{
+			ExpiresAt: nil,
 			CreatedAt: ns.CreatedAt, Condition: nil, Object: identity.NamespaceObject(ns.Name),
 			ID: newID(grantIDPrefix), Role: p.NamespaceRole(), CreatedBy: housekeepingGrantCreator,
 			Subject: Subject{Kind: SubjectPrincipal, ID: p.ID()},
@@ -754,6 +759,7 @@ func (s *Service) CreateNamespace(
 	}
 
 	g := Grant{
+		ExpiresAt: nil,
 		CreatedAt: s.Now(), Condition: nil, Object: identity.NamespaceObject(ns.Name), ID: s.newID(grantIDPrefix),
 		Role: RoleNamespaceAdmin, CreatedBy: creator.Subject,
 		Subject: Subject{Kind: SubjectPrincipal, ID: record.ID},

@@ -52,6 +52,7 @@ func newAuthorizerEnv(t *testing.T) *authorizerEnv {
 	}
 
 	authz, err := access.NewAuthorizer(access.AuthorizerConfig{
+		Now:   nil,
 		Store: st, Callers: st, Collections: nil, Units: st, Principals: st,
 	})
 	if err != nil {
@@ -100,6 +101,7 @@ func (env *authorizerEnv) grantTo(t *testing.T, obj identity.Object) {
 	at := time.Date(2026, time.November, 7, 12, 0, 0, 0, time.UTC)
 
 	grt := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: at,
 		Condition: nil,
 		Object:    obj,
