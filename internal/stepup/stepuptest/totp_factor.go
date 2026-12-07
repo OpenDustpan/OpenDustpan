@@ -409,6 +409,32 @@ func testDisabledStale(t *testing.T, s TOTPStore) {
 	f.wantState(stepup.TOTPDisableLimit, 0, stateDisabled)
 }
 
+func testDisabledConsumed(t *testing.T, s TOTPStore) {
+	t.Helper()
+	f := newFixture(t, s, personOne, factorOne)
+	at := totpAt(startSecond)
+	consumed := f.mustBegin(at)
+	f.mustAccept(consumed, firstStep)
+	f.drive(stepup.TOTPDisableLimit, at)
+	f.wantState(stepup.TOTPDisableLimit, firstStep, stateDisabled)
+	for range 2 {
+		f.refuseAccept(consumed, firstStep+1, consumed.At, stepup.ErrDisabled)
+	}
+	f.wantState(stepup.TOTPDisableLimit, firstStep, stateDisabled)
+}
+
+func testDisabledExpired(t *testing.T, s TOTPStore) {
+	t.Helper()
+	f := newFixture(t, s, personOne, factorOne)
+	list, _ := f.drive(stepup.TOTPDisableLimit, totpAt(startSecond))
+	f.wantState(stepup.TOTPDisableLimit, 0, stateDisabled)
+	expired := list[0]
+	for range 2 {
+		f.refuseAccept(expired, firstStep, expired.ExpiresAt.Add(stepup.ReservationTTL), stepup.ErrDisabled)
+	}
+	f.wantState(stepup.TOTPDisableLimit, 0, stateDisabled)
+}
+
 func testDisabledReplayedStep(t *testing.T, s TOTPStore) {
 	t.Helper()
 	f := newFixture(t, s, personOne, factorOne)

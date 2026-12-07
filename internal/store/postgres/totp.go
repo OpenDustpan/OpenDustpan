@@ -416,13 +416,15 @@ func acceptStepIn(ctx context.Context, q *db.Queries, a stepup.Attempt, step int
 
 	atMs := codec.Millis(at)
 
+	// A disabled factor comes first: any reservation of it returns ErrDisabled
+	// and consumes nothing, whatever its state.
 	switch {
+	case f.Disabled:
+		return refusal{stepup.ErrDisabled}
 	case rec.ConsumedAtMs.Valid:
 		return refusal{stepup.ErrUsed}
 	case rec.ExpiresAtMs <= atMs:
 		return refusal{stepup.ErrExpired}
-	case f.Disabled:
-		return refusal{stepup.ErrDisabled}
 	// Defense in depth: AcceptTOTPStep also refuses an equal or lower step.
 	// This check stays so that a new caller cannot replay a step.
 	case step <= f.LastStep:

@@ -45,7 +45,7 @@ const (
 		"ErrInvalid, stores nothing and appends one denial entry"
 	completeZeroCase     = "a complete with a zero completion fails with ErrInvalid and keeps the pending sign-in"
 	pendingNotPersonCase = "a created pending sign-in of a principal that is not a person or does not exist fails " +
-		"with ErrInvalid and stores nothing"
+		"with ErrInvalid, stores nothing and appends one denial entry"
 )
 
 // errNotUsed is the error of a fake method that no case of Run calls.
@@ -249,13 +249,11 @@ func (s *fakeStore) ReplaceRecoveryCodes(
 	}
 
 	if err := s.requirePerson(personID); err != nil {
-		s.appendEntry(refusal)
-
-		return err
+		return s.refuse(refusal, err)
 	}
 
 	if s.knob != "no-count" && (len(ds) != mfa.RecoveryCodeCount || !distinctDigests(ds)) {
-		return mfa.ErrInvalid
+		return s.refuse(refusal, mfa.ErrInvalid)
 	}
 
 	if s.knob == "no-delete" {
@@ -284,9 +282,7 @@ func (s *fakeStore) UseRecoveryCode(
 	}
 
 	if err := s.requirePerson(personID); err != nil {
-		s.appendEntry(refusal)
-
-		return 0, err
+		return 0, s.refuse(refusal, err)
 	}
 
 	owner := personID
@@ -306,7 +302,7 @@ func (s *fakeStore) UseRecoveryCode(
 	}
 
 	if idx < 0 {
-		return len(codes), mfa.ErrNotFound
+		return 0, s.refuse(refusal, mfa.ErrNotFound)
 	}
 
 	if s.knob == "split-use" {
@@ -335,24 +331,29 @@ func (s *fakeStore) RecoveryCodesLeft(_ context.Context, personID string) (int, 
 	return len(s.recovery[personID]), nil
 }
 
-func (s *fakeStore) CreatePending(_ context.Context, p mfa.Pending, d mfa.Digest) error {
+func (s *fakeStore) CreatePending(_ context.Context, p mfa.Pending, d mfa.Digest, denial audit.Entry) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if err := s.requirePerson(p.PersonID); err != nil {
-		return err
-	}
-
+	// Pending.Validate stores no entry.
 	if s.knob != "no-validate" {
 		if err := p.Validate(); err != nil {
 			return err
 		}
 	}
 
+	if err := s.scopeRefusal(denial); err != nil {
+		return err
+	}
+
+	if err := s.requirePerson(p.PersonID); err != nil {
+		return s.refuse(denial, err)
+	}
+
 	d = s.key(d)
 
 	if _, ok := s.pending[d]; ok && s.knob != "overwrite" {
-		return mfa.ErrAlreadyExists
+		return s.refuse(denial, mfa.ErrAlreadyExists)
 	}
 
 	s.pending[d] = p
@@ -402,40 +403,28 @@ func (s *fakeStore) FailPending(_ context.Context, d mfa.Digest, now time.Time) 
 }
 
 func (s *fakeStore) CompletePending(
-	_ context.Context, d mfa.Digest, now time.Time, c *mfa.Completion,
+	_ context.Context, d mfa.Digest, now time.Time, c *mfa.Completion, denial audit.Entry,
 ) (mfa.Pending, error) {
-	if c == nil {
-		return mfa.Pending{}, fmt.Errorf("%w: the completion is nil", mfa.ErrInvalid)
-	}
-
-	// Defense in depth: mfa.NewCompletion refuses a zero session ID, so a
-	// value it builds never fails this check. A zero value of the type
-	// (new(mfa.Completion)) skips NewCompletion, and the store must refuse
-	// it without the help of the constructor.
-	if !s.acceptZero && c.Session().ID == "" {
-		return mfa.Pending{}, fmt.Errorf("%w: the completion has no session", mfa.ErrInvalid)
-	}
-
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if err := s.scopeRefusal(c.Entry()); err != nil {
+	if err := s.completionRefusal(c, denial); err != nil {
 		return mfa.Pending{}, err
 	}
 
 	p, err := s.live(d, now)
 	if err != nil {
-		return mfa.Pending{}, err
+		return mfa.Pending{}, s.refuse(denial, err)
 	}
 
 	if err := s.requirePerson(p.PersonID); err != nil {
-		return mfa.Pending{}, err
+		return mfa.Pending{}, s.refuse(denial, err)
 	}
 
 	sess := c.Session()
 
 	if err := s.checkCompletion(p, sess); err != nil {
-		return mfa.Pending{}, err
+		return mfa.Pending{}, s.refuse(denial, err)
 	}
 
 	if s.knob == "split-complete" {
@@ -449,7 +438,7 @@ func (s *fakeStore) CompletePending(
 	}
 
 	if _, ok := s.sessions[sess.ID]; ok {
-		return mfa.Pending{}, session.ErrAlreadyExists
+		return mfa.Pending{}, s.refuse(denial, session.ErrAlreadyExists)
 	}
 
 	if s.knob != "keep-pending" {
@@ -721,6 +710,49 @@ func (s *fakeStore) requirePerson(id string) error {
 	return nil
 }
 
+// completionRefusal checks the entries of a complete before any write, and
+// refuses a nil or a zero completion with the denial entry. The caller holds
+// the lock.
+func (s *fakeStore) completionRefusal(c *mfa.Completion, denial audit.Entry) error {
+	// A completion with no action has no entry to check: its refusal below
+	// stores denial. The fault acceptZero checks the entry of a zero
+	// completion too, so that it fails with the entry error and not with
+	// ErrInvalid.
+	if c != nil && (c.Entry().Action != "" || s.acceptZero) {
+		if err := s.scopeRefusal(c.Entry()); err != nil {
+			return err
+		}
+	}
+
+	if err := s.scopeRefusal(denial); err != nil {
+		return err
+	}
+
+	if c == nil {
+		return s.refuse(denial, fmt.Errorf("%w: the completion is nil", mfa.ErrInvalid))
+	}
+
+	// Defense in depth: mfa.NewCompletion refuses a zero session ID, so a
+	// value it builds never fails this check. A zero value of the type
+	// (new(mfa.Completion)) skips NewCompletion, and the store must refuse
+	// it without the help of the constructor.
+	if !s.acceptZero && c.Session().ID == "" {
+		return s.refuse(denial, fmt.Errorf("%w: the completion has no session", mfa.ErrInvalid))
+	}
+
+	return nil
+}
+
+// refuse appends the denial entry e and returns err. The caller holds the
+// lock. The knob "no-denial" removes the entry.
+func (s *fakeStore) refuse(e audit.Entry, err error) error {
+	if s.knob != "no-denial" {
+		s.appendEntry(e)
+	}
+
+	return err
+}
+
 // appendEntry gives e its sequence and appends it. The caller holds the
 // lock.
 func (s *fakeStore) appendEntry(e audit.Entry) audit.Entry {
@@ -802,6 +834,21 @@ func teeth() []struct{ knob, name string } {
 		{"prune-all", "a prune deletes the expired pending sign-ins only"},
 		{"no-scope", "a change with an entry of another scope fails with audit.ErrInvalidEntry and changes nothing"},
 		{"pending-truncate", "the store keeps the digest of a code and a pending secret, never the secret"},
+		{"no-denial", "a replace with a count other than RecoveryCodeCount fails with ErrInvalid"},
+		{"no-denial", "a code works once and the count of codes left goes down"},
+		{"no-denial", "a code of another person fails with ErrNotFound"},
+		{"no-denial", "a second complete fails with ErrNotFound and makes no session"},
+		{"no-denial", "a complete whose session write fails keeps the pending sign-in"},
+		{"no-denial", "a complete for a session of another person fails with ErrInvalid"},
+		{"no-denial", "a complete of a void pending sign-in fails with ErrVoid"},
+		{"no-denial", "a complete with a nil completion fails with ErrInvalid and keeps the pending sign-in"},
+		{"no-denial", "a complete with a zero completion fails with ErrInvalid and keeps the pending sign-in"},
+		{"no-denial", "a created pending sign-in reads back by its digest"},
+		{
+			"no-denial",
+			"a created pending sign-in of a principal that is not a person or does not exist fails " +
+				"with ErrInvalid, stores nothing and appends one denial entry",
+		},
 	}
 }
 

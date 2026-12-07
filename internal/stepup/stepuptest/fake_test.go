@@ -645,14 +645,29 @@ func (s *fakeTOTPStore) findReservation(a stepup.Attempt) (*fakeReservation, *fa
 	return r, f, nil
 }
 
-// acceptRefusal returns the refusal of an accept for a reservation that is
-// found.
-func (s *fakeTOTPStore) acceptRefusal(r *fakeReservation, f *fakeFactor, step int64, at time.Time) error {
+// reservationRefusal returns ErrUsed for a consumed reservation and
+// ErrExpired for an expired one.
+func (s *fakeTOTPStore) reservationRefusal(r *fakeReservation, at time.Time) error {
 	if r.consumed && !s.is("accept-ignores-consumed") {
 		return stepup.ErrUsed
 	}
 	if !at.Before(r.attempt.ExpiresAt) && !s.is("accept-ignores-expiry") {
 		return stepup.ErrExpired
+	}
+	return nil
+}
+
+// acceptRefusal returns the refusal of an accept for a reservation that is
+// found.
+func (s *fakeTOTPStore) acceptRefusal(r *fakeReservation, f *fakeFactor, step int64, at time.Time) error {
+	// A disabled factor comes first, so any reservation of it gets ErrDisabled.
+	// The mutation "disabled-checked-last" puts the check after the
+	// reservation state, as a store that checks the state first does.
+	if f.Disabled && !s.is("disabled-accept-ok") && !s.is("disabled-checked-last") {
+		return stepup.ErrDisabled
+	}
+	if err := s.reservationRefusal(r, at); err != nil {
+		return err
 	}
 	if f.Disabled && !s.is("disabled-accept-ok") {
 		return stepup.ErrDisabled

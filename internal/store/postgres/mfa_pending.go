@@ -10,26 +10,27 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
 var _ mfa.PendingStore = (*Store)(nil)
 
-// CreatePending implements mfa.PendingStore. The call has no audit entry, so
-// a refusal of a principal that is not a person writes none.
-func (s *Store) CreatePending(ctx context.Context, p mfa.Pending, d mfa.Digest) error {
+// CreatePending implements mfa.PendingStore. A refusal of a principal that
+// is not a person, and a digest in use, store the entry denial. A value that
+// Pending.Validate refuses stores no entry.
+func (s *Store) CreatePending(ctx context.Context, p mfa.Pending, d mfa.Digest, denial audit.Entry) error {
 	// Defense in depth: the service builds the value from its own checks.
 	// This check does not rely on it, and the table checks the same bounds.
 	if err := p.Validate(); err != nil {
 		return err
 	}
 
-	return s.inTx(ctx, func(q *db.Queries) error {
+	return s.inEntriesTx(ctx, nil, denial, func(q *db.Queries) error {
 		// Defense in depth: the service checks the kind of the principal
-		// too. This guard does not rely on that check. CreatePending has no
-		// entry parameter, so its refusal writes no entry.
-		if err := requirePerson(ctx, q, p.PersonID, mfa.ErrInvalid); err != nil {
+		// too. This guard does not rely on that check.
+		if err := personRefusal(ctx, q, p.PersonID, mfa.ErrInvalid); err != nil {
 			return err
 		}
 
@@ -50,7 +51,7 @@ func (s *Store) CreatePending(ctx context.Context, p mfa.Pending, d mfa.Digest) 
 		}
 
 		if n != 1 {
-			return mfa.ErrAlreadyExists
+			return refusal{mfa.ErrAlreadyExists}
 		}
 
 		return nil
@@ -139,30 +140,25 @@ type pendingKey struct {
 }
 
 // CompletePending implements mfa.PendingStore. The pending sign-in, the
-// session and the entry change together, or none does.
+// session and the entry change together, or none does. A refusal stores the
+// entry denial and nothing else.
 func (s *Store) CompletePending(
-	ctx context.Context, d mfa.Digest, at time.Time, c *mfa.Completion,
+	ctx context.Context, d mfa.Digest, at time.Time, c *mfa.Completion, denial audit.Entry,
 ) (mfa.Pending, error) {
-	// Defense in depth: mfa.NewCompletion refuses these parts, but a zero
-	// Completion is a valid Go value. This check does not rely on the
-	// constructor, so that a zero value makes no session.
-	if c == nil {
-		return mfa.Pending{}, fmt.Errorf("%w: no completion", mfa.ErrInvalid)
-	}
+	// The entry of c is checked before the first write, when c has one. A
+	// completion with no action has no entry to check: its refusal below
+	// stores denial.
+	var success *audit.Entry
 
-	ss, sd, e := c.Session(), c.Digest(), c.Entry()
-
-	if ss.ID == "" || sd == (session.Digest{}) || e.Action == "" {
-		return mfa.Pending{}, fmt.Errorf("%w: the completion is not complete", mfa.ErrInvalid)
-	}
-
-	if err := ss.Validate(); err != nil {
-		return mfa.Pending{}, err
+	if c != nil {
+		if e := c.Entry(); e.Action != "" {
+			success = &e
+		}
 	}
 
 	var done mfa.Pending
 
-	err := s.inAuditedTx(ctx, e, func(q *db.Queries) error {
+	err := s.inEntriesTx(ctx, success, denial, func(q *db.Queries) error {
 		var err error
 
 		done, err = completePendingIn(ctx, q, pendingKey{digest: d, at: at}, c)
@@ -177,26 +173,31 @@ func (s *Store) CompletePending(
 }
 
 // completePendingIn stores the session of c for the pending sign-in in one
-// transaction of q, after the person guard accepts its person.
+// transaction of q, after the person guard accepts its person. Each refusal
+// comes before the first write of the function, or after a write that the
+// function does not make for it, so that the commit of a refusal stores
+// nothing but the denial entry. The session comes before the delete of the
+// pending sign-in for this reason: the insert of a refused session writes
+// nothing.
 func completePendingIn(
 	ctx context.Context, q *db.Queries, key pendingKey, c *mfa.Completion,
 ) (mfa.Pending, error) {
-	p, err := livePending(ctx, q, key.digest, key.at)
+	ss, sd, err := completionParts(c)
 	if err != nil {
 		return mfa.Pending{}, err
 	}
 
-	if personErr := requirePerson(ctx, q, p.PersonID, mfa.ErrInvalid); personErr != nil {
-		return mfa.Pending{}, personErr
+	p, err := pendingOfPerson(ctx, q, key, ss.PrincipalID)
+	if err != nil {
+		return mfa.Pending{}, err
 	}
 
-	ss, sd := c.Session(), c.Digest()
+	if sessionErr := insertSession(ctx, q, ss, sd); sessionErr != nil {
+		if isSessionRefusal(sessionErr) {
+			return mfa.Pending{}, refusal{sessionErr}
+		}
 
-	if ss.PrincipalID != p.PersonID {
-		return mfa.Pending{}, fmt.Errorf(
-			"%w: the session names another person than the pending sign-in",
-			mfa.ErrInvalid,
-		)
+		return mfa.Pending{}, sessionErr
 	}
 
 	n, deleteErr := q.DeleteMFAPendingSignIn(ctx, key.digest.String())
@@ -204,15 +205,77 @@ func completePendingIn(
 		return mfa.Pending{}, fmt.Errorf("delete pending sign-in: %w", deleteErr)
 	}
 
+	// The transaction holds the lock of the scope @server before the read of
+	// livePending, so no other completion deletes the row, and n is 1. A
+	// plain error rolls back the session that the insert made.
 	if n != 1 {
-		return mfa.Pending{}, mfa.ErrNotFound
-	}
-
-	if sessionErr := insertSession(ctx, q, ss, sd); sessionErr != nil {
-		return mfa.Pending{}, sessionErr
+		return mfa.Pending{}, fmt.Errorf("%w: the pending sign-in is gone", mfa.ErrNotFound)
 	}
 
 	return p, nil
+}
+
+// completionParts returns the session and the session digest of c. It returns
+// a refusal for a nil c, a part that is zero, and a session that fails
+// Validate.
+//
+// Defense in depth: mfa.NewCompletion refuses these parts, but a nil pointer
+// and a zero Completion are valid Go values. These checks do not rely on the
+// constructor, so that such a value makes no session.
+func completionParts(c *mfa.Completion) (session.Session, session.Digest, error) {
+	if c == nil {
+		return session.Session{}, session.Digest{}, refusal{fmt.Errorf("%w: no completion", mfa.ErrInvalid)}
+	}
+
+	ss, sd, e := c.Session(), c.Digest(), c.Entry()
+
+	if ss.ID == "" || sd == (session.Digest{}) || e.Action == "" {
+		return session.Session{}, session.Digest{}, refusal{
+			fmt.Errorf("%w: the completion is not complete", mfa.ErrInvalid),
+		}
+	}
+
+	if err := ss.Validate(); err != nil {
+		return session.Session{}, session.Digest{}, refusal{err}
+	}
+
+	return ss, sd, nil
+}
+
+// pendingOfPerson returns the pending sign-in of key when it is live, its
+// person is a person that exists, and that person is personID. Each refusal
+// writes nothing.
+func pendingOfPerson(ctx context.Context, q *db.Queries, key pendingKey, personID string) (mfa.Pending, error) {
+	p, err := livePending(ctx, q, key.digest, key.at)
+	if errors.Is(err, mfa.ErrNotFound) || errors.Is(err, mfa.ErrVoid) {
+		return mfa.Pending{}, refusal{err}
+	}
+
+	if err != nil {
+		return mfa.Pending{}, err
+	}
+
+	if personErr := personRefusal(ctx, q, p.PersonID, mfa.ErrInvalid); personErr != nil {
+		return mfa.Pending{}, personErr
+	}
+
+	if personID != p.PersonID {
+		return mfa.Pending{}, refusal{fmt.Errorf(
+			"%w: the session names another person than the pending sign-in",
+			mfa.ErrInvalid,
+		)}
+	}
+
+	return p, nil
+}
+
+// isSessionRefusal reports whether err is a refusal of the session insert
+// that changed nothing, and not a failure of the database.
+func isSessionRefusal(err error) bool {
+	return errors.Is(err, session.ErrAlreadyExists) ||
+		errors.Is(err, session.ErrPrincipalNotFound) ||
+		errors.Is(err, session.ErrPrincipalDisabled) ||
+		errors.Is(err, session.ErrGenerationChanged)
 }
 
 // PrunePending implements mfa.PendingStore.

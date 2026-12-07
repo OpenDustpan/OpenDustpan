@@ -80,6 +80,16 @@ func teethRows() []teethRow {
 		{name: "disabled-accept-ok", mutation: "disabled-accept-ok", find: "disabled factor with a stale reservation"},
 		{name: "disabled-accept-ok-b", mutation: "disabled-accept-ok", find: "the attempt that disabled the factor"},
 		{
+			name:     "disabled-checked-last",
+			mutation: "disabled-checked-last",
+			find:     "disabled factor with a consumed reservation",
+		},
+		{
+			name:     "disabled-checked-last-b",
+			mutation: "disabled-checked-last",
+			find:     "disabled factor with an expired reservation",
+		},
+		{
 			name:     "stale-reservation-ok",
 			mutation: "stale-reservation-ok",
 			find:     "ends the reservations of the earlier factor",

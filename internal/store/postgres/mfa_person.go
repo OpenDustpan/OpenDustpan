@@ -103,6 +103,64 @@ func (s *Store) inPersonAuditedTx(
 	return refused
 }
 
+// personRefusal runs requirePerson and marks its refusal (the principal is
+// not a person that exists) as a refusal, so that inEntriesTx commits the
+// denial entry. A read failure stays a plain error and rolls back.
+func personRefusal(ctx context.Context, q *db.Queries, id string, sentinel error) error {
+	err := requirePerson(ctx, q, id, sentinel)
+	if err != nil && errors.Is(err, principal.ErrNotFound) {
+		return refusal{err}
+	}
+
+	return err
+}
+
+// inEntriesTx runs fn in one transaction that holds the lock of the scope
+// @server. It checks success (when it is not nil) and denial before the first
+// write. When fn returns nil, the call appends success, if any. When fn
+// returns a refusal, the call commits what fn wrote, which is nothing for the
+// callers of this function, and appends denial, then returns the error of the
+// refusal. Any other error rolls everything back.
+func (s *Store) inEntriesTx(
+	ctx context.Context, success *audit.Entry, denial audit.Entry, fn func(q *db.Queries) error,
+) error {
+	if success != nil {
+		if err := validServerEntry(*success); err != nil {
+			return err
+		}
+	}
+
+	if err := validServerEntry(denial); err != nil {
+		return err
+	}
+
+	var refused error
+
+	err := s.inServerAuditTx(ctx, func(tx serverAuditTx) error {
+		fnErr := fn(tx.q)
+		if fnErr == nil {
+			if success == nil {
+				return nil
+			}
+
+			return appendEntryIn(ctx, tx, *success)
+		}
+
+		if r, ok := errors.AsType[refusal](fnErr); ok {
+			refused = r.err
+
+			return appendEntryIn(ctx, tx, denial)
+		}
+
+		return fnErr
+	})
+	if err != nil {
+		return err
+	}
+
+	return refused
+}
+
 // appendEntryIn appends e in the locked transaction tx.
 func appendEntryIn(ctx context.Context, tx serverAuditTx, e audit.Entry) error {
 	if _, err := appendServerEntry(ctx, tx, e); err != nil {

@@ -281,14 +281,16 @@ type SignInChallengeStore interface {
 type RecoveryCodeStore interface {
 	// ReplaceRecoveryCodes deletes every code of the person personID,
 	// stores the digests ds, and appends e, in one transaction. It returns
-	// ErrInvalid unless ds holds RecoveryCodeCount distinct digests. A
-	// refusal appends refusal instead of e.
-	ReplaceRecoveryCodes(ctx context.Context, personID string, ds []Digest, e, refusal audit.Entry) error
+	// ErrInvalid unless ds holds RecoveryCodeCount distinct digests. Each
+	// refusal appends denial instead of e and changes nothing else. It
+	// checks both entries before the first write and returns
+	// audit.ErrInvalidEntry for an entry that fails, with no entry stored.
+	ReplaceRecoveryCodes(ctx context.Context, personID string, ds []Digest, e, denial audit.Entry) error
 	// UseRecoveryCode deletes the code d of the person personID and appends
 	// e, in one transaction, and returns the count of codes that remain. It
-	// returns ErrNotFound when the person has no such code. A refusal
-	// appends refusal instead of e. Of two uses at the same time, one wins.
-	UseRecoveryCode(ctx context.Context, personID string, d Digest, e, refusal audit.Entry) (int, error)
+	// returns ErrNotFound when the person has no such code. Each refusal
+	// appends denial instead of e. Of two uses at the same time, one wins.
+	UseRecoveryCode(ctx context.Context, personID string, d Digest, e, denial audit.Entry) (int, error)
 	// RecoveryCodesLeft returns the count of codes of the person personID.
 	RecoveryCodesLeft(ctx context.Context, personID string) (int, error)
 }
@@ -325,8 +327,13 @@ type Pending struct {
 // PendingStore is the persistence port of pending sign-ins.
 type PendingStore interface {
 	// CreatePending stores p keyed by d. It returns ErrInvalid for a value
-	// that fails a check, and ErrAlreadyExists when d is taken.
-	CreatePending(ctx context.Context, p Pending, d Digest) error
+	// that Pending.Validate refuses, and no entry is stored then. It
+	// returns ErrInvalid for a principal that is not a person that exists,
+	// and ErrAlreadyExists when d is taken. Each of these two refusals
+	// stores the entry denial and nothing else. A successful call stores
+	// no entry. It checks denial before the first write and returns
+	// audit.ErrInvalidEntry for an entry that fails.
+	CreatePending(ctx context.Context, p Pending, d Digest, denial audit.Entry) error
 	// PendingByDigest returns the pending sign-in d. It returns ErrNotFound
 	// when none has the digest or when it expired at or before at, and
 	// ErrVoid after PendingMaxFailures failures.
@@ -352,8 +359,12 @@ type PendingStore interface {
 	// action. The adapter does not keep c after the call. It
 	// returns the errors of PendingByDigest, ErrInvalid when s names another
 	// person than the pending sign-in, and the errors of
-	// session.Store.CreateSession.
-	CompletePending(ctx context.Context, d Digest, at time.Time, c *Completion) (Pending, error)
+	// session.Store.CreateSession. Each refusal stores the entry denial
+	// instead of the entry of c, and changes nothing else: the pending
+	// sign-in stays. It checks denial and the entry of c before the first
+	// write and returns audit.ErrInvalidEntry for an entry that fails, with
+	// no entry stored.
+	CompletePending(ctx context.Context, d Digest, at time.Time, c *Completion, denial audit.Entry) (Pending, error)
 	// PrunePending deletes the pending sign-ins that expired at or before
 	// at, and returns how many it deleted.
 	PrunePending(ctx context.Context, at time.Time) (int64, error)

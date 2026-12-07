@@ -751,16 +751,17 @@ type TOTPStore interface {
 	//  3. ErrNotFound for a reservation that the store did not record or
 	//     whose values differ from the record, and when the factor a.TOTPID
 	//     is not the active factor. It changes nothing.
-	//  4. ErrUsed for a reservation that was consumed. It changes nothing,
+	//  4. ErrDisabled for any reservation of a factor that the step-up
+	//     failures disabled: a reservation that was consumed, one that
+	//     expired, one with a step that is not higher, and the reservation of
+	//     the attempt that disabled it. It consumes nothing.
+	//  5. ErrUsed for a reservation that was consumed. It changes nothing,
 	//     also with a higher step.
-	//  5. ErrExpired for a reservation that expired at or before at. It
+	//  6. ErrExpired for a reservation that expired at or before at. It
 	//     changes nothing.
-	//  6. ErrUsed for a step that is not higher than the stored step. It
+	//  7. ErrUsed for a step that is not higher than the stored step. It
 	//     consumes the reservation and keeps the failure count of the
 	//     attempt, so that a retry of the reservation with another step fails.
-	//  7. ErrDisabled for a reservation of a factor that the step-up
-	//     failures disabled, also the reservation of the attempt that
-	//     disabled it. It consumes nothing.
 	//
 	// Each of ErrNotFound, ErrExpired, ErrUsed and ErrDisabled appends one
 	// refusal entry in the same transaction as the refusal. A lock that a

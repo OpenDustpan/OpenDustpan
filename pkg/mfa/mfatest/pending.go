@@ -83,7 +83,7 @@ func pendingCases() []pendingCase {
 		{name: "the store keeps the digest of a code and a pending secret, never the secret", test: testDigestOnly},
 		{
 			name: "a created pending sign-in of a principal that is not a person or does not exist fails " +
-				"with ErrInvalid and stores nothing",
+				"with ErrInvalid, stores nothing and appends one denial entry",
 			test: testPendingNotPerson,
 		},
 	}
@@ -151,8 +151,8 @@ func testRecoveryNotPerson(t *testing.T, s Store) {
 
 // testPendingNotPerson proves that a created pending sign-in of a
 // principal that is not a person, or that does not exist, is refused with
-// mfa.ErrInvalid wrapped with principal.ErrNotFound and stores no row.
-// The refusal writes no entry: CreatePending has no entry parameter.
+// mfa.ErrInvalid wrapped with principal.ErrNotFound, stores no row and
+// appends one denial entry each.
 func testPendingNotPerson(t *testing.T, s Store) {
 	t.Helper()
 
@@ -161,9 +161,11 @@ func testPendingNotPerson(t *testing.T, s Store) {
 
 	for i, id := range []string{"prn-svc", "prn-agent", "prn-missing"} {
 		d := pendingDigest(i)
+		object := "pending:refuse-create-" + strconv.Itoa(i)
 
-		err := s.CreatePending(t.Context(), pendingOf(i, id), d)
+		err := createPending(t, s, pendingOf(i, id), d, object)
 		wantPersonRefusal(t, "create for "+id, err, mfa.ErrInvalid)
+		wantOneDenial(t, s, object)
 
 		if _, err := s.PendingByDigest(t.Context(), d, at(60)); !errors.Is(err, mfa.ErrNotFound) {
 			t.Fatalf("pending of %s after the refusal: err = %v, want ErrNotFound", id, err)
@@ -172,20 +174,18 @@ func testPendingNotPerson(t *testing.T, s Store) {
 }
 
 // testCompleteNil proves that a complete with a nil completion fails with
-// mfa.ErrInvalid, makes no panic and keeps the pending sign-in as it was.
+// mfa.ErrInvalid, makes no panic, appends one denial entry and keeps the
+// pending sign-in as it was.
 func testCompleteNil(t *testing.T, s Store) {
 	t.Helper()
 
-	mustPrincipal(t, s, principalOf("prn-person", "person-1", principal.KindPerson))
+	d := mustCreatePending(t, s, 0, personID(t, s))
 
-	d := pendingDigest(0)
-	if err := s.CreatePending(t.Context(), pendingOf(0, "prn-person"), d); err != nil {
-		t.Fatalf("create pending: %v", err)
-	}
-
-	if _, err := s.CompletePending(t.Context(), d, at(1), nil); !errors.Is(err, mfa.ErrInvalid) {
+	if _, err := completePending(t, s, d, nil, "pending:complete-nil"); !errors.Is(err, mfa.ErrInvalid) {
 		t.Fatalf("complete with a nil completion: err = %v, want ErrInvalid", err)
 	}
+
+	wantOneDenial(t, s, "pending:complete-nil")
 
 	if _, err := s.PendingByDigest(t.Context(), d, at(1)); err != nil {
 		t.Fatalf("pending sign-in after the refusal: err = %v, want nil", err)
@@ -194,22 +194,20 @@ func testCompleteNil(t *testing.T, s Store) {
 
 // testCompleteZero proves that a complete with a zero completion, a value
 // that skips mfa.NewCompletion, fails with mfa.ErrInvalid and keeps the
-// pending sign-in as it was. The suite has no reader of sessions, so it
-// cannot read that no session exists; the port promises the refusal before
-// any write.
+// pending sign-in as it was, with one denial entry. The suite has no reader
+// of sessions, so it cannot read that no session exists; the port promises
+// the refusal before any write.
 func testCompleteZero(t *testing.T, s Store) {
 	t.Helper()
 
-	mustPrincipal(t, s, principalOf("prn-person", "person-1", principal.KindPerson))
+	d := mustCreatePending(t, s, 0, personID(t, s))
 
-	d := pendingDigest(0)
-	if err := s.CreatePending(t.Context(), pendingOf(0, "prn-person"), d); err != nil {
-		t.Fatalf("create pending: %v", err)
-	}
-
-	if _, err := s.CompletePending(t.Context(), d, at(1), new(mfa.Completion)); !errors.Is(err, mfa.ErrInvalid) {
+	_, err := completePending(t, s, d, new(mfa.Completion), "pending:complete-zero")
+	if !errors.Is(err, mfa.ErrInvalid) {
 		t.Fatalf("complete with a zero completion: err = %v, want ErrInvalid", err)
 	}
+
+	wantOneDenial(t, s, "pending:complete-zero")
 
 	if _, err := s.PendingByDigest(t.Context(), d, at(1)); err != nil {
 		t.Fatalf("pending sign-in after the refusal: err = %v, want nil", err)
@@ -338,12 +336,28 @@ func wantLeft(t *testing.T, s Store, id string, left int) {
 	}
 }
 
+// createPending stores p keyed by d. A refusal stores the denial entry about
+// object.
+func createPending(t *testing.T, s Store, p mfa.Pending, d mfa.Digest, object string) error {
+	t.Helper()
+
+	return s.CreatePending(t.Context(), p, d, denialEntry(object, at(0)))
+}
+
+// completePending completes the pending sign-in d at the time at(2). A
+// refusal stores the denial entry about object.
+func completePending(t *testing.T, s Store, d mfa.Digest, c *mfa.Completion, object string) (mfa.Pending, error) {
+	t.Helper()
+
+	return s.CompletePending(t.Context(), d, at(2), c, denialEntry(object, at(2)))
+}
+
 // mustCreatePending stores the pending sign-in n of the person id.
 func mustCreatePending(t *testing.T, s Store, n int, id string) mfa.Digest {
 	t.Helper()
 
 	d := pendingDigest(n)
-	if err := s.CreatePending(t.Context(), pendingOf(n, id), d); err != nil {
+	if err := createPending(t, s, pendingOf(n, id), d, "pending:create-"+strconv.Itoa(n)); err != nil {
 		t.Fatalf("create pending %d: %v", n, err)
 	}
 
@@ -427,6 +441,8 @@ func testRecoveryReplace(t *testing.T, s Store) {
 		t.Fatalf("use of a code of the earlier set: err = %v, want ErrNotFound", err)
 	}
 
+	wantOneDenial(t, s, "recovery:use-old")
+
 	left, err := s.UseRecoveryCode(
 		t.Context(),
 		id,
@@ -475,10 +491,7 @@ func testRecoveryCount(t *testing.T, s Store) {
 			t.Fatalf("replace with %s: err = %v, want ErrInvalid", name, err)
 		}
 
-		if got := entries(t, s, object); len(got) != 0 {
-			t.Fatalf("replace with %s appended %d entries, want 0", name, len(got))
-		}
-
+		wantOneDenial(t, s, object)
 		wantLeft(t, s, id, mfa.RecoveryCodeCount)
 	}
 
@@ -530,9 +543,7 @@ func testRecoveryUseOnce(t *testing.T, s Store) {
 		t.Fatalf("entries of the first use = %d, want 1", len(got))
 	}
 
-	if got := entries(t, s, "recovery:use-2"); len(got) != 0 {
-		t.Fatalf("entries of the refused use = %d, want 0", len(got))
-	}
+	wantOneDenial(t, s, "recovery:use-2")
 
 	// The store keeps and compares the digest it gets: one changed bit finds nothing.
 	_, err = s.UseRecoveryCode(
@@ -546,6 +557,8 @@ func testRecoveryUseOnce(t *testing.T, s Store) {
 	if !errors.Is(err, mfa.ErrNotFound) {
 		t.Fatalf("use of a changed digest: err = %v, want ErrNotFound", err)
 	}
+
+	wantOneDenial(t, s, "recovery:use-3")
 }
 
 func testRecoveryOtherPerson(t *testing.T, s Store) {
@@ -566,6 +579,8 @@ func testRecoveryOtherPerson(t *testing.T, s Store) {
 	if !errors.Is(err, mfa.ErrNotFound) {
 		t.Fatalf("use of a code of another person: err = %v, want ErrNotFound", err)
 	}
+
+	wantOneDenial(t, s, "recovery:use-other")
 
 	wantLeft(t, s, id, mfa.RecoveryCodeCount)
 	wantLeft(t, s, other, 0)
@@ -632,9 +647,12 @@ func testPendingReadBack(t *testing.T, s Store) {
 		t.Fatalf("pending = %+v, want %+v", got, want)
 	}
 
-	if err := s.CreatePending(t.Context(), pendingOf(2, id), d); !errors.Is(err, mfa.ErrAlreadyExists) {
+	err = createPending(t, s, pendingOf(2, id), d, "pending:create-in-use")
+	if !errors.Is(err, mfa.ErrAlreadyExists) {
 		t.Fatalf("create with a digest in use: err = %v, want ErrAlreadyExists", err)
 	}
+
+	wantOneDenial(t, s, "pending:create-in-use")
 
 	if _, err := s.PendingByDigest(t.Context(), flipped(d), at(1)); !errors.Is(err, mfa.ErrNotFound) {
 		t.Fatalf("pending by a changed digest: err = %v, want ErrNotFound", err)
@@ -643,8 +661,13 @@ func testPendingReadBack(t *testing.T, s Store) {
 	bad := pendingOf(3, id)
 	bad.Method = "telepathy"
 
-	if err := s.CreatePending(t.Context(), bad, pendingDigest(3)); !errors.Is(err, mfa.ErrInvalid) {
+	if err := createPending(t, s, bad, pendingDigest(3), "pending:create-bad"); !errors.Is(err, mfa.ErrInvalid) {
 		t.Fatalf("create with a method that is not allowed: err = %v, want ErrInvalid", err)
+	}
+
+	// Pending.Validate is the one refusal with no entry.
+	if got := entries(t, s, "pending:create-bad"); len(got) != 0 {
+		t.Fatalf("entries of the invalid create = %d, want 0", len(got))
 	}
 }
 
@@ -752,7 +775,7 @@ func testPendingComplete(t *testing.T, s Store) {
 	id := personID(t, s)
 	d := mustCreatePending(t, s, 1, id)
 
-	p, err := s.CompletePending(t.Context(), d, at(2), completionOf(t, 1, id, "pending:complete"))
+	p, err := completePending(t, s, d, completionOf(t, 1, id, "pending:complete"), "pending:complete")
 	if err != nil || p.ID != pendingOf(1, id).ID {
 		t.Fatalf("complete = %+v, %v; want the pending sign-in psi-1, nil", p, err)
 	}
@@ -777,16 +800,12 @@ func testPendingSecondComplete(t *testing.T, s Store) {
 	id := personID(t, s)
 	d := mustCreatePending(t, s, 1, id)
 
-	if _, err := s.CompletePending(t.Context(), d, at(2), completionOf(t, 1, id, "pending:complete-1")); err != nil {
-		t.Fatalf("first complete: %v", err)
+	_, firstErr := completePending(t, s, d, completionOf(t, 1, id, "pending:complete-1"), "pending:complete-1")
+	if firstErr != nil {
+		t.Fatalf("first complete: %v", firstErr)
 	}
 
-	_, err := s.CompletePending(
-		t.Context(),
-		d,
-		at(2),
-		completionOf(t, 2, id, "pending:complete-2"),
-	)
+	_, err := completePending(t, s, d, completionOf(t, 2, id, "pending:complete-2"), "pending:complete-2")
 
 	if !errors.Is(err, mfa.ErrNotFound) {
 		t.Fatalf("second complete: err = %v, want ErrNotFound", err)
@@ -796,9 +815,7 @@ func testPendingSecondComplete(t *testing.T, s Store) {
 		t.Fatalf("session of the second complete: err = %v, want ErrNotFound", err)
 	}
 
-	if got := entries(t, s, "pending:complete-2"); len(got) != 0 {
-		t.Fatalf("entries of the second complete = %d, want 0", len(got))
-	}
+	wantOneDenial(t, s, "pending:complete-2")
 }
 
 func testPendingSessionWriteFails(t *testing.T, s Store) {
@@ -808,23 +825,20 @@ func testPendingSessionWriteFails(t *testing.T, s Store) {
 	first := mustCreatePending(t, s, 1, id)
 	second := mustCreatePending(t, s, 2, id)
 
-	_, chkErr := s.CompletePending(t.Context(), first, at(2), completionOf(t, 1, id, "pending:complete-1"))
+	_, chkErr := completePending(t, s, first, completionOf(t, 1, id, "pending:complete-1"), "pending:complete-1")
 
 	if chkErr != nil {
 		t.Fatalf("first complete: %v", chkErr)
 	}
 
 	// The session ID ses-1 is in use, so the session write fails.
-	_, err := s.CompletePending(t.Context(), second, at(2), completionOf(t, 1, id, "pending:complete-2"))
+	_, err := completePending(t, s, second, completionOf(t, 1, id, "pending:complete-2"), "pending:complete-2")
 	if !errors.Is(err, session.ErrAlreadyExists) {
 		t.Fatalf("complete with a session ID in use: err = %v, want session.ErrAlreadyExists", err)
 	}
 
 	wantPending(t, s, second, 2)
-
-	if got := entries(t, s, "pending:complete-2"); len(got) != 0 {
-		t.Fatalf("entries of the failed complete = %d, want 0", len(got))
-	}
+	wantOneDenial(t, s, "pending:complete-2")
 }
 
 func testPendingOtherPersonSession(t *testing.T, s Store) {
@@ -833,18 +847,14 @@ func testPendingOtherPersonSession(t *testing.T, s Store) {
 	id, other := personID(t, s), secondPerson(t, s)
 	d := mustCreatePending(t, s, 1, id)
 
-	_, err := s.CompletePending(
-		t.Context(),
-		d,
-		at(2),
-		completionOf(t, 1, other, "pending:complete"),
-	)
+	_, err := completePending(t, s, d, completionOf(t, 1, other, "pending:complete"), "pending:complete")
 
 	if !errors.Is(err, mfa.ErrInvalid) {
 		t.Fatalf("complete with a session of another person: err = %v, want ErrInvalid", err)
 	}
 
 	wantPending(t, s, d, 2)
+	wantOneDenial(t, s, "pending:complete")
 
 	if _, err := s.GetSession(t.Context(), "ses-1"); !errors.Is(err, session.ErrNotFound) {
 		t.Fatalf("session after the refusal: err = %v, want ErrNotFound", err)
@@ -861,11 +871,8 @@ func testPendingPersonDeleted(t *testing.T, s Store) {
 		t.Fatalf("delete the person: %v", err)
 	}
 
-	_, err := s.CompletePending(
-		t.Context(),
-		d,
-		at(2),
-		completionOf(t, 1, id, "pending:complete-deleted"),
+	_, err := completePending(
+		t, s, d, completionOf(t, 1, id, "pending:complete-deleted"), "pending:complete-deleted",
 	)
 
 	if !errors.Is(err, mfa.ErrInvalid) {
@@ -878,9 +885,7 @@ func testPendingPersonDeleted(t *testing.T, s Store) {
 		t.Fatalf("session after the refusal: err = %v, want ErrNotFound", err)
 	}
 
-	if got := entries(t, s, "pending:complete-deleted"); len(got) != 0 {
-		t.Fatalf("entries of the refused complete = %d, want 0", len(got))
-	}
+	wantOneDenial(t, s, "pending:complete-deleted")
 }
 
 func testPendingSessionChecks(t *testing.T, s Store) {
@@ -894,11 +899,12 @@ func testPendingSessionChecks(t *testing.T, s Store) {
 	bad := sessionOf(1, id)
 	bad.ID = "not-a-session-id"
 
-	_, err := s.CompletePending(
-		t.Context(),
+	_, err := completePending(
+		t,
+		s,
 		d,
-		at(2),
 		completionWith(t, bad, sessionDigest("x"), entry("pending:complete-bad", at(2))),
+		"pending:complete-bad",
 	)
 
 	if !errors.Is(err, session.ErrInvalid) {
@@ -906,16 +912,14 @@ func testPendingSessionChecks(t *testing.T, s Store) {
 	}
 
 	wantPending(t, s, d, 2)
+	wantOneDenial(t, s, "pending:complete-bad")
 
 	if disErr := s.DisablePrincipal(t.Context(), id, entry(principal.Ref(id), at(1))); disErr != nil {
 		t.Fatalf("disable the person: %v", disErr)
 	}
 
-	_, err = s.CompletePending(
-		t.Context(),
-		d,
-		at(2),
-		completionOf(t, 2, id, "pending:complete-disabled"),
+	_, err = completePending(
+		t, s, d, completionOf(t, 2, id, "pending:complete-disabled"), "pending:complete-disabled",
 	)
 
 	if !errors.Is(err, session.ErrPrincipalDisabled) {
@@ -923,12 +927,13 @@ func testPendingSessionChecks(t *testing.T, s Store) {
 	}
 
 	wantPending(t, s, d, 2)
+	wantOneDenial(t, s, "pending:complete-disabled")
 
 	if enErr := s.EnablePrincipal(t.Context(), id, entry(principal.Ref(id), at(3))); enErr != nil {
 		t.Fatalf("enable the person: %v", enErr)
 	}
 
-	_, goodErr := s.CompletePending(t.Context(), d, at(4), completionOf(t, 3, id, "pending:complete-good"))
+	_, goodErr := completePending(t, s, d, completionOf(t, 3, id, "pending:complete-good"), "pending:complete-good")
 
 	if goodErr != nil {
 		t.Fatalf("complete after the enable: %v", goodErr)
@@ -952,16 +957,13 @@ func testPendingCompleteVoid(t *testing.T, s Store) {
 		}
 	}
 
-	_, err := s.CompletePending(
-		t.Context(),
-		d,
-		at(2),
-		completionOf(t, 1, id, "pending:complete"),
-	)
+	_, err := completePending(t, s, d, completionOf(t, 1, id, "pending:complete"), "pending:complete")
 
 	if !errors.Is(err, mfa.ErrVoid) {
 		t.Fatalf("complete of a void pending sign-in: err = %v, want ErrVoid", err)
 	}
+
+	wantOneDenial(t, s, "pending:complete")
 
 	if _, err := s.GetSession(t.Context(), "ses-1"); !errors.Is(err, session.ErrNotFound) {
 		t.Fatalf("session after the refusal: err = %v, want ErrNotFound", err)
@@ -985,7 +987,9 @@ func testPendingConcurrentComplete(t *testing.T, s Store) {
 		c := completionOf(t, i+1, id, "pending:complete-"+strconv.Itoa(i))
 
 		wg.Go(func() {
-			_, err := s.CompletePending(t.Context(), d, at(2), c)
+			object := "pending:complete-" + strconv.Itoa(i)
+
+			_, err := completePending(t, s, d, c, object)
 
 			switch {
 			case err == nil:
@@ -1028,11 +1032,11 @@ func testPendingPrune(t *testing.T, s Store) {
 	late.CreatedAt, late.FirstAt = at(100), at(100)
 	late.ExpiresAt = at(100).Add(mfa.PendingLifetime)
 
-	if err := s.CreatePending(t.Context(), early, pendingDigest(1)); err != nil {
+	if err := createPending(t, s, early, pendingDigest(1), "pending:create-early"); err != nil {
 		t.Fatalf("create early: %v", err)
 	}
 
-	if err := s.CreatePending(t.Context(), late, pendingDigest(2)); err != nil {
+	if err := createPending(t, s, late, pendingDigest(2), "pending:create-late"); err != nil {
 		t.Fatalf("create late: %v", err)
 	}
 
@@ -1085,21 +1089,45 @@ func testScopeRefused(t *testing.T, s Store) {
 	scoped := entry("pending:complete-scope", at(2))
 	scoped.Namespace = "team"
 
-	_, err = s.CompletePending(
-		t.Context(),
-		d,
-		at(2),
-		completionWith(t, sessionOf(2, id), sessionDigest("y"), scoped),
+	_, err = completePending(
+		t, s, d, completionWith(t, sessionOf(2, id), sessionDigest("y"), scoped), "pending:complete-scope",
 	)
 
 	if !errors.Is(err, audit.ErrInvalidEntry) {
 		t.Fatalf("complete with an entry of another scope: err = %v, want audit.ErrInvalidEntry", err)
 	}
 
+	// The denial entry of another scope is refused as well, with a good
+	// completion.
+	_, err = s.CompletePending(
+		t.Context(),
+		d,
+		at(2),
+		completionOf(t, 3, id, "pending:complete-denial-scope"),
+		otherScope("pending:complete-denial-scope", at(2)),
+	)
+	if !errors.Is(err, audit.ErrInvalidEntry) {
+		t.Fatalf("complete with a denial entry of another scope: err = %v, want audit.ErrInvalidEntry", err)
+	}
+
+	err = s.CreatePending(
+		t.Context(), pendingOf(5, id), pendingDigest(5), otherScope("pending:create-denial-scope", at(2)),
+	)
+	if !errors.Is(err, audit.ErrInvalidEntry) {
+		t.Fatalf("create with a denial entry of another scope: err = %v, want audit.ErrInvalidEntry", err)
+	}
+
+	if _, byErr := s.PendingByDigest(t.Context(), pendingDigest(5), at(2)); !errors.Is(byErr, mfa.ErrNotFound) {
+		t.Fatalf("pending after the refused create: err = %v, want ErrNotFound", byErr)
+	}
+
 	wantPending(t, s, d, 2)
 	wantLeft(t, s, id, mfa.RecoveryCodeCount)
 
-	for _, object := range []string{"recovery:replace-scope", "recovery:use-scope", "pending:complete-scope"} {
+	for _, object := range []string{
+		"recovery:replace-scope", "recovery:use-scope", "pending:complete-scope",
+		"pending:complete-denial-scope", "pending:create-denial-scope",
+	} {
 		if got := entries(t, s, object); len(got) != 0 {
 			t.Fatalf("entries about %s = %d, want 0", object, len(got))
 		}
@@ -1113,7 +1141,7 @@ func testDigestOnly(t *testing.T, s Store) {
 	secret := []byte("pending-secret-0")
 	d := mfa.DigestOf(secret)
 
-	if err := s.CreatePending(t.Context(), pendingOf(0, id), d); err != nil {
+	if err := createPending(t, s, pendingOf(0, id), d, "pending:create-digest"); err != nil {
 		t.Fatalf("create pending: %v", err)
 	}
 

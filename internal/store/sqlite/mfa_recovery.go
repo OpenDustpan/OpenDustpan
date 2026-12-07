@@ -13,14 +13,8 @@ var _ mfa.RecoveryCodeStore = (*Store)(nil)
 
 // ReplaceRecoveryCodes implements mfa.RecoveryCodeStore.
 func (s *Store) ReplaceRecoveryCodes(
-	ctx context.Context, personID string, ds []mfa.Digest, e, refusal audit.Entry,
+	ctx context.Context, personID string, ds []mfa.Digest, e, denial audit.Entry,
 ) error {
-	// Defense in depth: the service makes the codes. This check does not rely
-	// on it, so that a new caller cannot store a short or a repeated set.
-	if err := checkRecoveryDigests(ds); err != nil {
-		return err
-	}
-
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -28,8 +22,16 @@ func (s *Store) ReplaceRecoveryCodes(
 		ctx,
 		personID,
 		mfa.ErrInvalid,
-		&personEntries{success: e, denial: refusal},
+		&personEntries{success: e, denial: denial},
 		func(q *db.Queries) error {
+			// Defense in depth: the service makes the codes. This check does
+			// not rely on it, so that a new caller cannot store a short or a
+			// repeated set. It runs before the first write, so its refusal
+			// commits the denial entry and nothing else.
+			if err := checkRecoveryDigests(ds); err != nil {
+				return refusal{err}
+			}
+
 			if err := q.DeleteMFARecoveryCodes(ctx, personID); err != nil {
 				return fmt.Errorf("delete recovery codes: %w", err)
 			}
@@ -42,6 +44,10 @@ func (s *Store) ReplaceRecoveryCodes(
 					return fmt.Errorf("insert recovery code: %w", err)
 				}
 
+				// checkRecoveryDigests refused a repeated digest, so this case
+				// does not happen. It is a plain error on purpose: the
+				// delete above is already written, and a refusal would
+				// commit it.
 				if n != 1 {
 					return fmt.Errorf("%w: a recovery code is not unique", mfa.ErrInvalid)
 				}
@@ -74,7 +80,7 @@ func checkRecoveryDigests(ds []mfa.Digest) error {
 
 // UseRecoveryCode implements mfa.RecoveryCodeStore.
 func (s *Store) UseRecoveryCode(
-	ctx context.Context, personID string, d mfa.Digest, e, refusal audit.Entry,
+	ctx context.Context, personID string, d mfa.Digest, e, denial audit.Entry,
 ) (int, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -85,7 +91,7 @@ func (s *Store) UseRecoveryCode(
 		ctx,
 		personID,
 		mfa.ErrInvalid,
-		&personEntries{success: e, denial: refusal},
+		&personEntries{success: e, denial: denial},
 		func(q *db.Queries) error {
 			n, err := q.DeleteMFARecoveryCode(
 				ctx,
@@ -96,7 +102,9 @@ func (s *Store) UseRecoveryCode(
 			}
 
 			if n != 1 {
-				return mfa.ErrNotFound
+				// The delete wrote nothing, so the refusal commits the denial
+				// entry only.
+				return refusal{mfa.ErrNotFound}
 			}
 
 			count, err := q.CountMFARecoveryCodes(ctx, personID)
