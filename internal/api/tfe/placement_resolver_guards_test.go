@@ -17,6 +17,21 @@ import (
 
 var errResolverStoreDown = errors.New("store down")
 
+// placeWith asks a resolver over rules and cols to place the workspace ws1 of
+// project, and stops the test when there is no resolver.
+func placeWith(
+	t *testing.T, rules *fakeRules, cols *fakeCollections, project string,
+) (collection.Rule, error) {
+	t.Helper()
+
+	resolver := tfe.NewPlacementResolver(rules, cols)
+	if resolver == nil {
+		t.Fatal("NewPlacementResolver = nil, want a resolver")
+	}
+
+	return resolver.Place(t.Context(), "acme", collection.ToolOpenTofu, project, "ws1")
+}
+
 // newFakeRules returns fake rules that answer every Place with the rule
 // rule-1 of the collection col-rule.
 func newFakeRules() *fakeRules {
@@ -106,12 +121,7 @@ func TestPlacementResolverStoreErrorRefuses(t *testing.T) {
 
 	rules := newFakeRules()
 	cols := newFakeCollections("", false, errResolverStoreDown)
-	resolver := tfe.NewPlacementResolver(rules, cols)
-	if resolver == nil {
-		t.Fatal("NewPlacementResolver = nil, want a resolver")
-	}
-
-	_, err := resolver.Place(t.Context(), "acme", collection.ToolOpenTofu, "payments", "ws1")
+	_, err := placeWith(t, rules, cols, "payments")
 	if !errors.Is(err, errResolverStoreDown) {
 		t.Fatalf("Place with a store error = %v, want the store error", err)
 	}
@@ -152,12 +162,7 @@ func TestPlacementResolverProjectGuards(t *testing.T) {
 
 			rules := newFakeRules()
 			cols := newFakeCollections(tc.id, tc.found, nil)
-			resolver := tfe.NewPlacementResolver(rules, cols)
-			if resolver == nil {
-				t.Fatal("NewPlacementResolver = nil, want a resolver")
-			}
-
-			got, err := resolver.Place(t.Context(), "acme", collection.ToolOpenTofu, tc.project, "ws1")
+			got, err := placeWith(t, rules, cols, tc.project)
 			if err != nil {
 				t.Fatalf("Place = %v, want the rules to place it", err)
 			}
