@@ -450,7 +450,9 @@ settings of the unit.
 - The job answer always shows the field: `"refProtected":true` for a job from
   a protected ref, and `"refProtected":false` for every other job.
 
-To try it, set one protected branch, start two jobs and read the answer of each:
+To try it, you need the workspace `net` and the runner pool `ci` in the
+namespace. If one is missing, the start is refused with its own error. Set one
+protected branch, start two jobs and read the answer of each:
 
 ```sh
 curl -X PUT -H "Authorization: token $TOKEN" -H "Content-Type: application/json" \

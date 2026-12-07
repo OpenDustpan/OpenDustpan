@@ -22,7 +22,7 @@
 
 ## 3. Definition of done
 
-- [ ] 3.1 Add an e2e step that starts one job from a protected ref and one from another ref against a real server through `POST /api/dustpan/v1/namespaces/{namespace}/jobs` with an access token, and reads both flags from the job answer. The step is in NEW file e2e/job_ref_protected_test.go. Check: E2E step shows `refProtected` true for the protected ref and false for the other.
+- [x] 3.1 Add an e2e step that starts one job from a protected ref and one from another ref against a real server through `POST /api/dustpan/v1/namespaces/{namespace}/jobs` with an access token, and reads both flags from the job answer. The step is in NEW file e2e/job_ref_protected_test.go. Check: E2E step shows `refProtected` true for the protected ref and false for the other.
 - [x] 3.2 Write the docs page text for the job facts in docs/guides/state-write-gates.md: which facts the server fixes at start, that a later change of the source filter does not change a job, and that a branch name is exact. Check: Docs page ships in the same pull request. `make docs-lint` passes on each edited guide.
 - [ ] 3.3 Run usability check of the namespace administrator path: a person reads the docs page, sets one protected branch with the commands of the page, starts two jobs and reads the flag of each. Check: the person reaches the end of the page with the commands of the page alone, and each refusal shows its exact error text.
 - [ ] 3.4 Run full check suite Check: `make check` passes with zero findings. Confirmed by: CI (the agent runs the fast checks only)
