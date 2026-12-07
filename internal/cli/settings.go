@@ -247,17 +247,18 @@ var Settings = []*Setting{
 	).WithFile(AllowPlainHTTPFlag),
 	boolSetting(
 		"allow-tls12", "DUSTPAN_ALLOW_TLS12",
-		"allow TLS 1.2 for all connections of the server, the listener and each outgoing connection "+
-			"(DUSTPAN_ALLOW_TLS12)",
-		"(none: off, so TLS 1.3 only). Set `true` to allow TLS 1.2 on the listener and on each outgoing "+
-			"connection of the server. The server never retries a connection with TLS 1.2 by itself. "+
+		"allow TLS 1.2 on the listener of the server (DUSTPAN_ALLOW_TLS12)",
+		"(none: off, so the listener uses TLS 1.3 only). Set `true` to allow TLS 1.2 on the listener. "+
+			"Outgoing connections accept TLS 1.2 or later until the release that applies the policy to them. "+
+			"The server never retries a connection with TLS 1.2 by itself. "+
 			"The [TLS reference page](tls.md) lists the connections that this covers.",
 	).WithFile("tls.allowTLS12"),
 	stringSetting(
 		"tls12-destinations", "DUSTPAN_TLS12_DESTINATIONS", "",
-		"outgoing connections that allow TLS 1.2, as exact host:port keys, comma-separated "+
-			"(DUSTPAN_TLS12_DESTINATIONS)",
-		"(none: TLS 1.3 only). Each key is an exact `host:port`, for example `ldap.corp.example:636`. "+
+		"keys of outgoing connections for TLS 1.2, as exact host:port keys, comma-separated; "+
+			"the server checks the keys at start (DUSTPAN_TLS12_DESTINATIONS)",
+		"(none). Each key is an exact `host:port`, for example `ldap.corp.example:636`. "+
+			"No outgoing connection reads a key yet. "+
 			"The server refuses a wildcard, a CIDR range or a key with no port, and stops at start. "+
 			"A key does not change the listener. The [TLS reference page](tls.md) lists the connections that this covers.",
 	).WithFile("tls.tls12Destinations"),

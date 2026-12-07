@@ -508,6 +508,20 @@ func WithTLSPolicy(p tlspolicy.Policy) Option {
 	return func(o *settings) { o.tlsPolicy = p }
 }
 
+// ListenerMinVersionOf answers the lowest TLS version that NewServer would give
+// to the listener for opts. It applies opts to the default settings and reads
+// the result. It checks nothing and builds nothing, so a test can show which
+// version a set of options carries.
+func ListenerMinVersionOf(opts ...Option) uint16 {
+	cfg := defaultSettings()
+
+	for _, opt := range opts {
+		opt(cfg)
+	}
+
+	return cfg.tlsPolicy.Listener()
+}
+
 // WithPublicURL sets the external base URL of the server, for example
 // "https://dustpan.acme.internal". Adapters use it for absolute URLs. It
 // must be an absolute http or https URL with a host and no query. Empty

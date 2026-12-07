@@ -1,9 +1,9 @@
 # TLS versions
 
-OpenDustpan uses TLS 1.3 for each TLS connection by default. An operator can
-allow TLS 1.2 in two ways: for all connections of the server, or for one
-outgoing destination. TLS 1.2 is the lowest version. No setting allows TLS 1.1
-or TLS 1.0.
+The listener of OpenDustpan uses TLS 1.3 by default. Outgoing connections
+accept TLS 1.2 or later until the release that applies the policy to them. An
+operator can allow TLS 1.2 on the listener with `--allow-tls12`. TLS 1.2 is the
+lowest version. No setting allows TLS 1.1 or TLS 1.0.
 
 The server never retries a connection with TLS 1.2 by itself. A handshake that
 fails on the version gives an error. The error names the listener or the
@@ -20,8 +20,8 @@ them. A change takes effect at the next start of the server.
 
 | Setting | Flag | Variable | File key | Default |
 | --- | --- | --- | --- | --- |
-| Allow TLS 1.2 for all connections | `--allow-tls12` | `DUSTPAN_ALLOW_TLS12` | `tls.allowTLS12` | `false` |
-| Allow TLS 1.2 for destinations | `--tls12-destinations` | `DUSTPAN_TLS12_DESTINATIONS` | `tls.tls12Destinations` | empty |
+| Allow TLS 1.2 on the listener | `--allow-tls12` | `DUSTPAN_ALLOW_TLS12` | `tls.allowTLS12` | `false` |
+| Keys of destinations for TLS 1.2 | `--tls12-destinations` | `DUSTPAN_TLS12_DESTINATIONS` | `tls.tls12Destinations` | empty |
 
 The settings resource of the installation shows the effective value and the
 source of each setting. Read it with `GET /api/dustpan/v1/settings`.
@@ -30,11 +30,13 @@ source of each setting. Read it with `GET /api/dustpan/v1/settings`.
 
 | Setting | Connections |
 | --- | --- |
-| `--allow-tls12` | The listener of the server, and each outgoing connection of the server. |
-| `--tls12-destinations` | Each outgoing connection to a listed `host:port`, in the releases that read the key. The listener is not affected by a key. |
+| `--allow-tls12` | The listener of the server. |
+| `--tls12-destinations` | No connection yet. The server checks each key at start. A key does not change the listener. |
 
 In this release, only the listener reads the TLS version policy. The
 destination key is checked at start, and no outgoing connection reads it yet.
+Each outgoing connection accepts TLS 1.2 or later until the release that
+applies the policy to it.
 
 ## Destination keys
 
@@ -75,7 +77,7 @@ The line has these fields:
 | `listener` | The address of the listener. |
 | `client` | The address of the client. |
 | `client_max_version` | The highest TLS version that the client offers. |
-| `setting` | `--allow-tls12`, the setting that allows TLS 1.2 for all connections. |
+| `setting` | `--allow-tls12`, the setting that allows TLS 1.2 on the listener. |
 
 ## Refusals
 

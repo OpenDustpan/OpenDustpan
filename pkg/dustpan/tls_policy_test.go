@@ -180,3 +180,82 @@ func checkNoRefusalLog(t *testing.T, out string) {
 		t.Fatalf("log holds a refusal line, want none:\n%s", out)
 	}
 }
+
+// TestListenerNegotiatesHTTP2 proves that the TLS listener offers h2 and
+// http/1.1 and selects h2 for a client that offers both.
+func TestListenerNegotiatesHTTP2(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	certPath, keyPath := filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
+	cert := writeTestCertificate(t, certPath, keyPath)
+
+	pool := x509.NewCertPool()
+	pool.AddCert(cert)
+
+	ln := openTestListener(t)
+	addr := ln.Addr().String()
+
+	srv := newServerWithOptions(t, addr, dustpan.WithTLS(certPath, keyPath), dustpan.WithListener(ln))
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := runServer(ctx, srv)
+
+	t.Cleanup(func() {
+		cancel()
+
+		if err := <-done; err != nil {
+			t.Errorf("run: %v", err)
+		}
+	})
+
+	waitForTCP(t, addr)
+
+	tests := []struct {
+		name   string
+		protos []string
+		want   string
+	}{
+		{"client offers h2 and http/1.1", []string{"h2", "http/1.1"}, "h2"},
+		{"client offers http/1.1 only", []string{"http/1.1"}, "http/1.1"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := negotiatedProtocol(t, pool, addr, tc.protos); got != tc.want {
+				t.Errorf("negotiated protocol %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// negotiatedProtocol dials addr with TLS 1.3, offers protos and answers the
+// application protocol that the server selects.
+func negotiatedProtocol(t *testing.T, pool *x509.CertPool, addr string, protos []string) string {
+	t.Helper()
+
+	dialer := &tls.Dialer{
+		NetDialer: nil,
+		Config:    &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13, NextProtos: protos},
+	}
+
+	conn, err := dialer.DialContext(t.Context(), "tcp", addr)
+	if err != nil {
+		t.Fatalf("dial %s: %v", addr, err)
+	}
+
+	defer func() {
+		if closeErr := conn.Close(); closeErr != nil {
+			t.Errorf("close: %v", closeErr)
+		}
+	}()
+
+	tlsConn, ok := conn.(*tls.Conn)
+	if !ok {
+		t.Fatalf("connection is %T, want *tls.Conn", conn)
+	}
+
+	return tlsConn.ConnectionState().NegotiatedProtocol
+}

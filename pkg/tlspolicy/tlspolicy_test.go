@@ -22,31 +22,81 @@ func (e fakeError) Error() string {
 	return string(e)
 }
 
+const (
+	ruleWildcard = "a wildcard is not allowed"
+	ruleCIDR     = "a CIDR range is not allowed"
+	ruleNoPort   = "the key needs an exact host:port"
+	ruleHost     = "the host is not a DNS name or an IP literal"
+	rulePort     = "the port must be 1 to 65535"
+	ruleTwice    = "is listed twice"
+)
+
+// dnsName answers a DNS name of n characters that has valid labels of at most
+// 63 characters.
+func dnsName(n int) string {
+	var b strings.Builder
+
+	for b.Len() < n {
+		if b.Len() > 0 {
+			b.WriteByte('.')
+		}
+
+		b.WriteString(strings.Repeat("a", min(63, n-b.Len())))
+	}
+
+	return b.String()[:n]
+}
+
 // TestNew proves that New accepts only an exact host:port key and refuses
-// every other form, with ErrBadKey.
+// every other form, with ErrBadKey and the text of the rule that the key breaks.
 func TestNew(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
+	type testCase struct {
 		name  string
 		keys  []string
 		valid bool
-	}{
-		{name: "exact key", keys: []string{testDest}, valid: true},
-		{name: "upper case is normalized", keys: []string{"LDAP.Corp.Example:636"}, valid: true},
-		{name: "IPv4 literal", keys: []string{"10.1.2.3:636"}, valid: true},
-		{name: "IPv6 literal", keys: []string{"[2001:db8::1]:636"}, valid: true},
-		{name: "wildcard host", keys: []string{"*.corp.example:636"}, valid: false},
-		{name: "CIDR range", keys: []string{"10.0.0.0/8"}, valid: false},
-		{name: "CIDR range with a port", keys: []string{"10.0.0.0/8:636"}, valid: false},
-		{name: "no port", keys: []string{"ldap.corp.example"}, valid: false},
-		{name: "no host", keys: []string{":636"}, valid: false},
-		{name: "port zero", keys: []string{"ldap.corp.example:0"}, valid: false},
-		{name: "port above 65535", keys: []string{"ldap.corp.example:65536"}, valid: false},
-		{name: "port not a number", keys: []string{"ldap.corp.example:ldap"}, valid: false},
-		{name: "IPv6 zone", keys: []string{"[fe80::1%eth0]:636"}, valid: false},
-		{name: "empty key", keys: []string{""}, valid: false},
-		{name: "duplicate key", keys: []string{testDest, "LDAP.corp.example:636"}, valid: false},
+		rule  string
+	}
+
+	accepted := func(name string, keys ...string) testCase {
+		return testCase{name: name, keys: keys, valid: true, rule: ""}
+	}
+
+	refused := func(name, rule string, keys ...string) testCase {
+		return testCase{name: name, keys: keys, valid: false, rule: rule}
+	}
+
+	tests := []testCase{
+		accepted("exact key", testDest),
+		accepted("upper case is normalized", "LDAP.Corp.Example:636"),
+		accepted("IPv4 literal", "10.1.2.3:636"),
+		accepted("IPv6 literal", "[2001:db8::1]:636"),
+		accepted("253 characters", dnsName(253)+":636"),
+		accepted("63 character label", strings.Repeat("a", 63)+".example:636"),
+		accepted("hyphen inside a label", "ldap-1.corp.example:636"),
+		refused("wildcard host", ruleWildcard, "*.corp.example:636"),
+		refused("CIDR range", ruleCIDR, "10.0.0.0/8"),
+		refused("CIDR range with a port", ruleCIDR, "10.0.0.0/8:636"),
+		refused("no port", ruleNoPort, "ldap.corp.example"),
+		refused("no host", ruleHost, ":636"),
+		refused("port zero", rulePort, "ldap.corp.example:0"),
+		refused("port above 65535", rulePort, "ldap.corp.example:65536"),
+		refused("port not a number", rulePort, "ldap.corp.example:ldap"),
+		refused("IPv6 zone", ruleHost, "[fe80::1%eth0]:636"),
+		refused("empty key", ruleNoPort, ""),
+		refused("duplicate key", ruleTwice, testDest, "LDAP.corp.example:636"),
+		refused("254 characters", ruleHost, dnsName(254)+":636"),
+		refused("64 character label", ruleHost, strings.Repeat("a", 64)+".example:636"),
+		refused("empty label", ruleHost, "ldap..example:636"),
+		refused("leading dot", ruleHost, ".example:636"),
+		refused("trailing dot", ruleHost, "ldap.example.:636"),
+		refused("dot", ruleHost, ".:636"),
+		refused("two dots", ruleHost, "..:636"),
+		refused("hyphen", ruleHost, "-:636"),
+		refused("label starts with a hyphen", ruleHost, "-ldap.example:636"),
+		refused("label ends with a hyphen", ruleHost, "ldap-.example:636"),
+		refused("underscore", ruleHost, "ldap_1.example:636"),
 	}
 
 	for _, tc := range tests {
@@ -65,6 +115,10 @@ func TestNew(t *testing.T) {
 
 			if !errors.Is(err, tlspolicy.ErrBadKey) {
 				t.Fatalf("New(%q) = %v, want ErrBadKey", tc.keys, err)
+			}
+
+			if !strings.Contains(err.Error(), tc.rule) {
+				t.Fatalf("New(%q) = %q, want the rule %q", tc.keys, err, tc.rule)
 			}
 		})
 	}

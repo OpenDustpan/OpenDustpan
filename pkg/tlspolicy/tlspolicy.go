@@ -173,18 +173,36 @@ func normalizeKey(raw string) (string, error) {
 	return net.JoinHostPort(host, strconv.FormatUint(number, 10)), nil
 }
 
-// isDNSName reports whether host has only the letters, digits, hyphens and dots
-// of a lower-case DNS name, and a non-empty host.
+// isDNSName reports whether host is a lower-case DNS name: labels of letters,
+// digits and hyphens, separated by single dots. A label has 1 to 63 characters
+// and does not start or end with a hyphen. The whole name has at most 253
+// characters.
 func isDNSName(host string) bool {
 	if host == "" || len(host) > 253 {
 		return false
 	}
 
-	for i := range len(host) {
-		c := host[i]
+	for label := range strings.SplitSeq(host, ".") {
+		if !isDNSLabel(label) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// isDNSLabel reports whether label has 1 to 63 letters, digits or hyphens, and
+// does not start or end with a hyphen.
+func isDNSLabel(label string) bool {
+	if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+		return false
+	}
+
+	for i := range len(label) {
+		c := label[i]
 
 		switch {
-		case c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '-', c == '.':
+		case c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '-':
 		default:
 			return false
 		}

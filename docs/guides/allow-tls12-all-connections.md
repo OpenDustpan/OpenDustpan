@@ -14,8 +14,9 @@ network. TLS 1.3 has neither weakness.
 Allow TLS 1.2 only when a client that you cannot update must connect. Update
 the client first when you can. Stop the allowance when the client is updated.
 
-The setting covers all connections of the server. For the exact list of the
-connections, see the [TLS reference page](../reference/tls.md).
+The setting covers the listener of the server. Outgoing connections accept TLS
+1.2 or later until the release that applies the policy to them. For the exact
+list of the connections, see the [TLS reference page](../reference/tls.md).
 
 ## Start the server with the setting
 
