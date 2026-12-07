@@ -440,6 +440,7 @@ func (s *Service) bootstrapEntries(scope ReviewScope) []ReviewEntry {
 			Row: ReviewRow{
 				RevokedAt: nil, LastAccessAt: nil, MemberCount: nil, Via: nil, SubjectName: subject, RevokedBy: "",
 				Grant: Grant{
+					ExpiresAt: nil,
 					CreatedAt: time.Time{}, Condition: nil, Object: server, ID: "", Role: RoleAdmin,
 					CreatedBy: "", Subject: Subject{Kind: "", ID: ""},
 				},

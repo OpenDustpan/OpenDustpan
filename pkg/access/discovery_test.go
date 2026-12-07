@@ -212,6 +212,7 @@ func TestDiscoveryGrantIDFailsClosedOnAReadError(t *testing.T) {
 	f.grant(t, prn("alice"), access.RoleViewer, web)
 
 	base := access.AuthorizerConfig{
+		Now:   nil,
 		Store: f.store, Callers: f.store, Collections: f.units, Units: f.store, Principals: f.store,
 	}
 
@@ -268,6 +269,7 @@ func TestDiscoveryGrantIDOfNoSubjects(t *testing.T) {
 	alice := f.person(t, "alice")
 
 	authz, err := access.NewAuthorizer(access.AuthorizerConfig{
+		Now:         nil,
 		Store:       failingRoles{Store: discoveryFailingGrants{Store: f.store}},
 		Callers:     noSubjects{},
 		Collections: f.units,

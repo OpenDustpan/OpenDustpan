@@ -848,6 +848,7 @@ WITH c AS MATERIALIZED (
     OR (o.state = 'running' AND o.claim_expires_at_ms <= c.now_ms
       AND (NOT o.cancel_requested OR $5::boolean))
   )
+    AND o.required_labels::jsonb <@ $6::jsonb
   ORDER BY o.created_at_ms, o.id
   LIMIT 1
   FOR UPDATE OF o SKIP LOCKED
@@ -860,7 +861,8 @@ SET state = 'running', attempt = o.attempt + 1, claim_token = o.claim_token + 1,
 FROM c, pick
 WHERE o.id = pick.id
 RETURNING o.id, o.start_key, o.kind, o.input, o.version, o.state, o.attempt, o.expiries, o.deadline_releases, o.failures, o.last_error, o.claim_owner, o.claim_token,
-  o.claim_expires_at_ms, o.cancel_requested, o.cancel_requested_at_ms, o.not_before_ms, o.created_at_ms, o.updated_at_ms
+  o.claim_expires_at_ms, o.cancel_requested, o.cancel_requested_at_ms, o.not_before_ms, o.created_at_ms, o.updated_at_ms,
+  o.required_labels
 `
 
 type ClaimDurableOperationParams struct {
@@ -869,6 +871,7 @@ type ClaimDurableOperationParams struct {
 	Kinds        []string
 	MaxVersions  []int64
 	TakeCanceled bool
+	Labels       []byte
 }
 
 // Claims the oldest operation of the kinds, up to the version limit of its
@@ -877,7 +880,9 @@ type ClaimDurableOperationParams struct {
 // cancel request, unless take_canceled is true. A row that another claim holds is skipped, so of several
 // concurrent claims of one operation at most one gets it. The expiry is the
 // database clock plus the lease. A claim that takes over an expired claim
-// counts one more expiry.
+// counts one more expiry. The labels of the claim, one JSON object, must
+// hold each required label of the operation with the same value: jsonb
+// containment of two objects of strings is that subset match.
 func (q *Queries) ClaimDurableOperation(ctx context.Context, arg ClaimDurableOperationParams) (DurableOperation, error) {
 	row := q.db.QueryRow(ctx, claimDurableOperation,
 		arg.Owner,
@@ -885,6 +890,7 @@ func (q *Queries) ClaimDurableOperation(ctx context.Context, arg ClaimDurableOpe
 		arg.Kinds,
 		arg.MaxVersions,
 		arg.TakeCanceled,
+		arg.Labels,
 	)
 	var i DurableOperation
 	err := row.Scan(
@@ -907,6 +913,7 @@ func (q *Queries) ClaimDurableOperation(ctx context.Context, arg ClaimDurableOpe
 		&i.NotBeforeMs,
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
+		&i.RequiredLabels,
 	)
 	return i, err
 }
@@ -1097,7 +1104,8 @@ SET state = 'running', attempt = o.attempt + 1, claim_token = o.claim_token + 1,
 FROM c
 WHERE o.id = $3::text AND o.state = 'pending'
 RETURNING o.id, o.start_key, o.kind, o.input, o.version, o.state, o.attempt, o.expiries, o.deadline_releases, o.failures, o.last_error, o.claim_owner, o.claim_token,
-  o.claim_expires_at_ms, o.cancel_requested, o.cancel_requested_at_ms, o.not_before_ms, o.created_at_ms, o.updated_at_ms
+  o.claim_expires_at_ms, o.cancel_requested, o.cancel_requested_at_ms, o.not_before_ms, o.created_at_ms, o.updated_at_ms,
+  o.required_labels
 `
 
 type ClaimStartedDurableOperationParams struct {
@@ -1132,6 +1140,7 @@ func (q *Queries) ClaimStartedDurableOperation(ctx context.Context, arg ClaimSta
 		&i.NotBeforeMs,
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
+		&i.RequiredLabels,
 	)
 	return i, err
 }
@@ -6608,8 +6617,8 @@ func (q *Queries) FinalizeReleasedUnitState(ctx context.Context, arg FinalizeRel
 
 const finalizeStateVersion = `-- name: FinalizeStateVersion :execrows
 UPDATE state_versions
-SET serial = $1, lineage = $2, md5 = $3, outputs = $4, status = 'finalized', finalized_at_ms = $5, size = $6, client_encrypted = $7
-WHERE id = $8 AND status = 'pending' AND content_key = $9
+SET serial = $1, lineage = $2, md5 = $3, outputs = $4, status = 'finalized', finalized_at_ms = $5, size = $6, client_encrypted = $7, received_md5 = $8, received_size = $9
+WHERE id = $10 AND status = 'pending' AND content_key = $11
 `
 
 type FinalizeStateVersionParams struct {
@@ -6620,6 +6629,8 @@ type FinalizeStateVersionParams struct {
 	FinalizedAtMs   int64
 	Size            int64
 	ClientEncrypted pgtype.Bool
+	ReceivedMd5     []byte
+	ReceivedSize    int64
 	ID              string
 	ContentKey      string
 }
@@ -6640,6 +6651,8 @@ func (q *Queries) FinalizeStateVersion(ctx context.Context, arg FinalizeStateVer
 		arg.FinalizedAtMs,
 		arg.Size,
 		arg.ClientEncrypted,
+		arg.ReceivedMd5,
+		arg.ReceivedSize,
 		arg.ID,
 		arg.ContentKey,
 	)
@@ -7756,7 +7769,7 @@ const getCurrentStateVersion = `-- name: GetCurrentStateVersion :one
 SELECT sv.id, sv.workspace_id, sv.status, sv.serial, sv.lineage, sv.md5, sv.size,
        sv.content_key, sv.outputs, sv.force, sv.upload_digest, sv.upload_expires_at_ms,
        sv.holder, sv.lock_id, sv.created_at_ms, sv.finalized_at_ms, sv.restored_from, sv.sealed,
-       sv.sensitive_marks, sv.fenced_by, unlocked_write, origin_job, sv.client_encrypted
+       sv.sensitive_marks, sv.fenced_by, unlocked_write, origin_job, sv.client_encrypted, sv.received_md5, sv.received_size
 FROM state_versions AS sv
 JOIN workspaces AS w ON w.current_state_version_id = sv.id
 WHERE w.id = $1
@@ -7791,6 +7804,8 @@ func (q *Queries) GetCurrentStateVersion(ctx context.Context, id string) (StateV
 		&i.UnlockedWrite,
 		&i.OriginJob,
 		&i.ClientEncrypted,
+		&i.ReceivedMd5,
+		&i.ReceivedSize,
 	)
 	return i, err
 }
@@ -7936,7 +7951,7 @@ func (q *Queries) GetDriftResult(ctx context.Context, arg GetDriftResultParams) 
 
 const getDurableOperation = `-- name: GetDurableOperation :one
 SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
-  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms
+  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels
 FROM durable_operations WHERE id = $1
 `
 
@@ -7963,13 +7978,14 @@ func (q *Queries) GetDurableOperation(ctx context.Context, id string) (DurableOp
 		&i.NotBeforeMs,
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
+		&i.RequiredLabels,
 	)
 	return i, err
 }
 
 const getDurableOperationByKey = `-- name: GetDurableOperationByKey :one
 SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
-  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms
+  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels
 FROM durable_operations WHERE start_key = $1
 `
 
@@ -7996,6 +8012,7 @@ func (q *Queries) GetDurableOperationByKey(ctx context.Context, startKey string)
 		&i.NotBeforeMs,
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
+		&i.RequiredLabels,
 	)
 	return i, err
 }
@@ -9392,6 +9409,32 @@ func (q *Queries) GetLatestDurableHeartbeat(ctx context.Context) (DurableHeartbe
 	var i DurableHeartbeat
 	err := row.Scan(&i.Owner, &i.AtMs, &i.LeaseMs)
 	return i, err
+}
+
+const getLiveClaimOfStateVersion = `-- name: GetLiveClaimOfStateVersion :one
+SELECT c.id
+FROM workspace_claims AS c JOIN state_versions AS v ON v.workspace_id = c.workspace_id AND v.origin_job = c.job_id
+WHERE c.id = $1 AND v.id = $2 AND c.job_id <> '' AND c.state = 'accepted'
+  AND (c.lease_ends_at_ms = 0 OR c.lease_ends_at_ms > $3)
+FOR SHARE OF c
+`
+
+type GetLiveClaimOfStateVersionParams struct {
+	ClaimID   string
+	VersionID string
+	NowMs     int64
+}
+
+// The ID of the claim when it is live for the state version: it is on the
+// workspace of the version, its job is the origin job of the version and is
+// not empty, it is accepted, and it has no lease or a lease that ends after
+// now_ms. Any other claim gives no row. The claim row stays locked FOR SHARE
+// until the end of the transaction, so an end of the claim waits for it.
+func (q *Queries) GetLiveClaimOfStateVersion(ctx context.Context, arg GetLiveClaimOfStateVersionParams) (string, error) {
+	row := q.db.QueryRow(ctx, getLiveClaimOfStateVersion, arg.ClaimID, arg.VersionID, arg.NowMs)
+	var id string
+	err := row.Scan(&id)
+	return id, err
 }
 
 const getLiveProfileByID = `-- name: GetLiveProfileByID :one
@@ -11946,7 +11989,7 @@ func (q *Queries) GetStackWithTags(ctx context.Context, arg GetStackWithTagsPara
 const getStateVersion = `-- name: GetStateVersion :one
 SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
        force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
-       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted
+       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size
 FROM state_versions
 WHERE id = $1
 `
@@ -11978,6 +12021,8 @@ func (q *Queries) GetStateVersion(ctx context.Context, id string) (StateVersion,
 		&i.UnlockedWrite,
 		&i.OriginJob,
 		&i.ClientEncrypted,
+		&i.ReceivedMd5,
+		&i.ReceivedSize,
 	)
 	return i, err
 }
@@ -12742,7 +12787,7 @@ func (q *Queries) GetWorkspaceByID(ctx context.Context, id string) (Workspace, e
 }
 
 const getWorkspaceStateVersion = `-- name: GetWorkspaceStateVersion :one
-SELECT sv.id, sv.workspace_id, sv.status, sv.serial, sv.lineage, sv.md5, sv.size, sv.content_key, sv.outputs, sv.force, sv.upload_digest, sv.upload_expires_at_ms, sv.holder, sv.lock_id, sv.created_at_ms, sv.finalized_at_ms, sv.restored_from, sv.sealed, sv.sensitive_marks, sv.fenced_by, sv.unlocked_write, sv.origin_job, sv.client_encrypted
+SELECT sv.id, sv.workspace_id, sv.status, sv.serial, sv.lineage, sv.md5, sv.size, sv.content_key, sv.outputs, sv.force, sv.upload_digest, sv.upload_expires_at_ms, sv.holder, sv.lock_id, sv.created_at_ms, sv.finalized_at_ms, sv.restored_from, sv.sealed, sv.sensitive_marks, sv.fenced_by, sv.unlocked_write, sv.origin_job, sv.client_encrypted, sv.received_md5, sv.received_size
 FROM state_versions sv
 JOIN workspaces w ON w.id = sv.workspace_id
 WHERE sv.id = $1 AND sv.workspace_id = $2 AND w.namespace = $3
@@ -12782,6 +12827,8 @@ func (q *Queries) GetWorkspaceStateVersion(ctx context.Context, arg GetWorkspace
 		&i.UnlockedWrite,
 		&i.OriginJob,
 		&i.ClientEncrypted,
+		&i.ReceivedMd5,
+		&i.ReceivedSize,
 	)
 	return i, err
 }
@@ -13364,22 +13411,24 @@ const insertDurableOperation = `-- name: InsertDurableOperation :one
 
 INSERT INTO durable_operations (
   id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
-  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms
+  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels
 )
 SELECT $1::text, $2::text, $3::text, $4::bytea,
-  $5::bigint, 'pending', 0, 0, 0, 0, '', NULL, 0, NULL, FALSE, 0, c.now_ms, c.now_ms, c.now_ms
+  $5::bigint, 'pending', 0, 0, 0, 0, '', NULL, 0, NULL, FALSE, 0, c.now_ms, c.now_ms, c.now_ms,
+  $6::text
 FROM (SELECT FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint AS now_ms) c
 ON CONFLICT (start_key) DO NOTHING
 RETURNING id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
-  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms
+  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels
 `
 
 type InsertDurableOperationParams struct {
-	ID       string
-	StartKey string
-	Kind     string
-	Input    []byte
-	Version  int64
+	ID             string
+	StartKey       string
+	Kind           string
+	Input          []byte
+	Version        int64
+	RequiredLabels string
 }
 
 // Durable operations. Every time comes from the database clock, read with
@@ -13394,6 +13443,7 @@ func (q *Queries) InsertDurableOperation(ctx context.Context, arg InsertDurableO
 		arg.Kind,
 		arg.Input,
 		arg.Version,
+		arg.RequiredLabels,
 	)
 	var i DurableOperation
 	err := row.Scan(
@@ -13416,6 +13466,7 @@ func (q *Queries) InsertDurableOperation(ctx context.Context, arg InsertDurableO
 		&i.NotBeforeMs,
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
+		&i.RequiredLabels,
 	)
 	return i, err
 }
@@ -17229,7 +17280,7 @@ func (q *Queries) ListDueNotificationDeliveryScopes(ctx context.Context, nowMs i
 
 const listDurableOperations = `-- name: ListDurableOperations :many
 SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
-  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms
+  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels
 FROM durable_operations
 WHERE ($1::text = '' OR kind = $1::text)
   AND (cardinality($2::text[]) = 0 OR state = ANY($2::text[]))
@@ -17274,6 +17325,7 @@ func (q *Queries) ListDurableOperations(ctx context.Context, arg ListDurableOper
 			&i.NotBeforeMs,
 			&i.CreatedAtMs,
 			&i.UpdatedAtMs,
+			&i.RequiredLabels,
 		); err != nil {
 			return nil, err
 		}
@@ -17557,7 +17609,7 @@ func (q *Queries) ListExpiredInventoryAfter(ctx context.Context, arg ListExpired
 const listExpiredPendingStateVersions = `-- name: ListExpiredPendingStateVersions :many
 SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
        force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
-       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted
+       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size
 FROM state_versions
 WHERE workspace_id = $1 AND status = 'pending' AND upload_expires_at_ms < $2
 ORDER BY upload_expires_at_ms ASC, id ASC
@@ -17603,6 +17655,8 @@ func (q *Queries) ListExpiredPendingStateVersions(ctx context.Context, arg ListE
 			&i.UnlockedWrite,
 			&i.OriginJob,
 			&i.ClientEncrypted,
+			&i.ReceivedMd5,
+			&i.ReceivedSize,
 		); err != nil {
 			return nil, err
 		}
@@ -22304,7 +22358,7 @@ func (q *Queries) ListStateContentKeys(ctx context.Context, id string) ([]string
 const listStateVersions = `-- name: ListStateVersions :many
 SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
        force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
-       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted
+       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size
 FROM state_versions
 WHERE workspace_id = $1 AND status = 'finalized'
 ORDER BY finalized_at_ms DESC, id ASC
@@ -22352,6 +22406,8 @@ func (q *Queries) ListStateVersions(ctx context.Context, arg ListStateVersionsPa
 			&i.UnlockedWrite,
 			&i.OriginJob,
 			&i.ClientEncrypted,
+			&i.ReceivedMd5,
+			&i.ReceivedSize,
 		); err != nil {
 			return nil, err
 		}
@@ -23529,7 +23585,7 @@ func (q *Queries) LockBlobDeleteLeaseShared(ctx context.Context, class int32) er
 
 const lockDurableOperation = `-- name: LockDurableOperation :one
 SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
-  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms
+  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels
 FROM durable_operations WHERE id = $1
 FOR UPDATE
 `
@@ -23559,6 +23615,7 @@ func (q *Queries) LockDurableOperation(ctx context.Context, id string) (DurableO
 		&i.NotBeforeMs,
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
+		&i.RequiredLabels,
 	)
 	return i, err
 }

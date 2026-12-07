@@ -142,6 +142,7 @@ func seedBenchProtection(b *testing.B, s BenchStore) {
 // protectionGrant returns a grant of BenchProtectedGroups.
 func protectionGrant(id string, subject access.Subject, role string, obj identity.Object) access.Grant {
 	return access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: at(1), Condition: nil, Object: obj, ID: id, Role: role, CreatedBy: "admin", Subject: subject,
 	}
 }

@@ -554,7 +554,7 @@ func (r *phaseRun) endOrphan(ctx context.Context, st *StepState) error {
 		return r.endLiveLeader(st, leader)
 	}
 
-	if !errors.Is(err, os.ErrNotExist) {
+	if !processGone(err) {
 		return fmt.Errorf("read the identity of pid %d: %w", st.Pid, err)
 	}
 
@@ -670,7 +670,7 @@ func (r *phaseRun) judgeMember(st *StepState, leaderStart uint64, pid int) (memb
 	ident, err := r.processIdent(pid)
 	if err != nil {
 		// A member that ended during the scan is not a member.
-		if errors.Is(err, os.ErrNotExist) {
+		if processGone(err) {
 			return memberEnded, nil
 		}
 

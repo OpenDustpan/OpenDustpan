@@ -876,6 +876,21 @@ func TestWorkspaceConformance(t *testing.T) {
 	})
 }
 
+func TestClaimFinalizeConformance(t *testing.T) {
+	t.Parallel()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL conformance suite", envURL)
+	}
+
+	storetest.RunClaimFinalize(t, func(t *testing.T) storetest.ClaimFinalizeStore {
+		t.Helper()
+
+		return openAuditedWorkspaces(t, base)
+	})
+}
+
 func TestIPAllowlistConformance(t *testing.T) {
 	t.Parallel()
 
@@ -1704,6 +1719,40 @@ var _ storetest.AuditBreaker = (*auditedWorkspaces)(nil)
 // BreakAuditAppends implements storetest.AuditBreaker.
 func (s *auditedWorkspaces) BreakAuditAppends(ctx context.Context) error {
 	return breakAuditAppends(ctx, s.url)
+}
+
+var _ storetest.ClaimLeaseForcer = (*auditedWorkspaces)(nil)
+
+// ForceClaimLease implements storetest.ClaimLeaseForcer. It drops the table
+// check that refuses a lease on a claim of a job, in the throwaway schema of
+// the test only.
+func (s *auditedWorkspaces) ForceClaimLease(ctx context.Context, claimID string, endsAt time.Time) (err error) {
+	conn, err := pgx.Connect(ctx, s.url)
+	if err != nil {
+		return fmt.Errorf("connect: %w", err)
+	}
+
+	defer func() {
+		if closeErr := conn.Close(ctx); closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("close: %w", closeErr))
+		}
+	}()
+
+	_, err = conn.Exec(
+		ctx, `ALTER TABLE workspace_claims DROP CONSTRAINT IF EXISTS workspace_claims_lease_job_check`,
+	)
+	if err != nil {
+		return fmt.Errorf("drop the table check: %w", err)
+	}
+
+	_, err = conn.Exec(
+		ctx, `UPDATE workspace_claims SET lease_ends_at_ms = $1 WHERE id = $2`, endsAt.UnixMilli(), claimID,
+	)
+	if err != nil {
+		return fmt.Errorf("plant the lease: %w", err)
+	}
+
+	return nil
 }
 
 // openAuditedWorkspaces returns a store in a fresh schema of the database at

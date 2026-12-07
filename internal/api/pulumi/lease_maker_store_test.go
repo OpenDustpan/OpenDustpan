@@ -63,6 +63,7 @@ func seedMakerGrant(t *testing.T, st *sqlite.Store, at time.Time, subject access
 	}
 
 	grant := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: at, Condition: nil, Object: obj, ID: makerGrantID, Role: access.RoleTokenManager,
 		CreatedBy: "admin", Subject: subject,
 	}
@@ -102,7 +103,7 @@ func makerChecker(t *testing.T, st *sqlite.Store) *access.Service {
 	t.Helper()
 
 	authz, err := access.NewAuthorizer(
-		access.AuthorizerConfig{Store: st, Callers: st, Collections: nil, Units: st, Principals: st},
+		access.AuthorizerConfig{Now: nil, Store: st, Callers: st, Collections: nil, Units: st, Principals: st},
 	)
 	if err != nil {
 		t.Fatalf("authorizer: %v", err)

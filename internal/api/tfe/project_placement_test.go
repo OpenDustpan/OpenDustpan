@@ -150,6 +150,7 @@ func newPlacedHandlerAudit(
 		SessionPolicy:  nil,
 		StateGuard:     stategate.Off("the test keeps no gates"),
 		Placer:         placer,
+		Pools:          nil,
 	})
 	if err != nil {
 		t.Fatalf("handler: %v", err)

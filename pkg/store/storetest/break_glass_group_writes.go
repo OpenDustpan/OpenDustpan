@@ -136,6 +136,7 @@ func seedGroupWithGrant(t *testing.T, s BreakGlassWriteStore, ns namespace.Name,
 	}
 
 	grant := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: now(), Condition: nil, Object: object, ID: "grt-" + groupID, Role: role, CreatedBy: "admin",
 		Subject: access.Subject{Kind: access.SubjectGroup, ID: groupID},
 	}
@@ -382,6 +383,7 @@ func grantGroupOnNamespace(t *testing.T, s BreakGlassWriteStore, ns namespace.Na
 	ensureNamespace(t, s, ns)
 
 	grant := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: now(), Condition: nil, Object: identity.NamespaceObject(ns),
 		ID: "grt-" + groupWritesGroup + "-" + string(ns), Role: role, CreatedBy: "admin",
 		Subject: access.Subject{Kind: access.SubjectGroup, ID: groupWritesGroup},

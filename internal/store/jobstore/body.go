@@ -74,6 +74,8 @@ type specBody struct {
 	// Defaulted is absent from a body that an older server wrote and from a
 	// job whose request gave every value, and both decode to no list.
 	Defaulted []string `json:"defaulted,omitempty"`
+	// RequiredLabels is absent from a body of a job that requires no label.
+	RequiredLabels map[string]string `json:"requiredLabels,omitempty"`
 }
 
 type logBody struct {
@@ -261,6 +263,7 @@ func encodeSpec(s *job.Spec) specBody {
 		Executor: string(s.Executor),
 		Location: locationBody(s.Location), LocationSource: string(s.LocationSource), Steps: nil, Pool: s.Pool,
 		Profile: s.Profile, Edits: nil, Delivery: string(s.Delivery), Defaulted: slices.Clone(s.Defaulted),
+		RequiredLabels: s.RequiredLabels(),
 	}
 
 	for i := range s.Steps {
@@ -298,6 +301,17 @@ func decodeSpec(b *specBody) (job.Spec, error) {
 		Pool: b.Pool, Profile: b.Profile, Edits: nil, Delivery: job.Delivery(b.Delivery),
 		Defaulted:    slices.Clone(b.Defaulted),
 		RefProtected: false,
+	}
+
+	// A stored row is untrusted, so the labels pass the checks of a new spec.
+	// The error names the field only, never the value.
+	//
+	// Defense in depth: the spec was checked when the job started. This check
+	// stays so that a row that a restore or another version wrote cannot give
+	// a claim labels that no start allows.
+	out, err = out.WithRequiredLabels(b.RequiredLabels)
+	if err != nil {
+		return job.Spec{}, fmt.Errorf("%w: required labels", errBodyValue)
 	}
 
 	for i := range b.Steps {

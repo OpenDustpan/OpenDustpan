@@ -56,7 +56,12 @@ func startDispatch(ctx context.Context, tx Tx, j *job.Job, d *durable.StartReque
 		return fmt.Errorf("%w: job %s has no phase to dispatch", job.ErrInvalid, j.ID)
 	}
 
-	op, err := tx.StartOperation(ctx, d)
+	// The operation takes the required labels from the stored spec, never
+	// from the caller, so the claim of each phase matches the labels of the
+	// job.
+	start := d.WithLabels(j.Spec.RequiredLabels())
+
+	op, err := tx.StartOperation(ctx, &start)
 	if err != nil {
 		return fmt.Errorf("start %s: %w", d.Kind, err)
 	}

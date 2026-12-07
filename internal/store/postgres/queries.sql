@@ -1136,7 +1136,7 @@ INSERT INTO state_versions (
 -- name: GetStateVersion :one
 SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
        force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
-       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted
+       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size
 FROM state_versions
 WHERE id = $1;
 
@@ -1152,7 +1152,7 @@ WHERE sv.id = $1 AND sv.workspace_id = $2 AND w.namespace = $3;
 -- break by ID, as the port comment promises. The caller normalizes the page.
 SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
        force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
-       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted
+       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size
 FROM state_versions
 WHERE workspace_id = $1 AND status = 'finalized'
 ORDER BY finalized_at_ms DESC, id ASC
@@ -1231,7 +1231,7 @@ WHERE w.id = $1;
 -- expiry break by ID, as the port comment promises.
 SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
        force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
-       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted
+       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size
 FROM state_versions
 WHERE workspace_id = $1 AND status = 'pending' AND upload_expires_at_ms < $2
 ORDER BY upload_expires_at_ms ASC, id ASC;
@@ -1263,7 +1263,7 @@ WHERE id = $2;
 SELECT sv.id, sv.workspace_id, sv.status, sv.serial, sv.lineage, sv.md5, sv.size,
        sv.content_key, sv.outputs, sv.force, sv.upload_digest, sv.upload_expires_at_ms,
        sv.holder, sv.lock_id, sv.created_at_ms, sv.finalized_at_ms, sv.restored_from, sv.sealed,
-       sv.sensitive_marks, sv.fenced_by, unlocked_write, origin_job, sv.client_encrypted
+       sv.sensitive_marks, sv.fenced_by, unlocked_write, origin_job, sv.client_encrypted, sv.received_md5, sv.received_size
 FROM state_versions AS sv
 JOIN workspaces AS w ON w.current_state_version_id = sv.id
 WHERE w.id = $1;
@@ -1277,7 +1277,7 @@ WHERE w.id = $1;
 -- document: a streamed write declares them only after its content is read
 -- and its row holds placeholders until then.
 UPDATE state_versions
-SET serial = @serial, lineage = @lineage, md5 = @md5, outputs = @outputs, status = 'finalized', finalized_at_ms = @finalized_at_ms, size = @size, client_encrypted = @client_encrypted
+SET serial = @serial, lineage = @lineage, md5 = @md5, outputs = @outputs, status = 'finalized', finalized_at_ms = @finalized_at_ms, size = @size, client_encrypted = @client_encrypted, received_md5 = @received_md5, received_size = @received_size
 WHERE id = @id AND status = 'pending' AND content_key = @content_key;
 
 -- name: SetWorkspaceCurrent :exec
@@ -3643,23 +3643,24 @@ SELECT COUNT(*) FROM principals WHERE starts_with(subject, sqlc.arg('prefix'));
 -- the start key names an operation, and then returns no row.
 INSERT INTO durable_operations (
   id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
-  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms
+  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels
 )
 SELECT sqlc.arg('id')::text, sqlc.arg('start_key')::text, sqlc.arg('kind')::text, sqlc.arg('input')::bytea,
-  sqlc.arg('version')::bigint, 'pending', 0, 0, 0, 0, '', NULL, 0, NULL, FALSE, 0, c.now_ms, c.now_ms, c.now_ms
+  sqlc.arg('version')::bigint, 'pending', 0, 0, 0, 0, '', NULL, 0, NULL, FALSE, 0, c.now_ms, c.now_ms, c.now_ms,
+  sqlc.arg('required_labels')::text
 FROM (SELECT FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint AS now_ms) c
 ON CONFLICT (start_key) DO NOTHING
 RETURNING id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
-  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms;
+  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels;
 
 -- name: GetDurableOperation :one
 SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
-  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms
+  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels
 FROM durable_operations WHERE id = $1;
 
 -- name: GetDurableOperationByKey :one
 SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
-  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms
+  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels
 FROM durable_operations WHERE start_key = $1;
 
 -- name: CountRunnableDurableOperations :one
@@ -3673,7 +3674,7 @@ SELECT COUNT(*) FROM durable_operations WHERE kind = $1 AND state IN ('pending',
 -- Holds the row of one operation until the transaction ends, so the checks
 -- and the write of a holder see one state.
 SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
-  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms
+  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels
 FROM durable_operations WHERE id = $1
 FOR UPDATE;
 
@@ -3681,7 +3682,7 @@ FOR UPDATE;
 -- An empty kind or state list matches every operation. A limit of 0 means
 -- no limit.
 SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
-  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms
+  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels
 FROM durable_operations
 WHERE (sqlc.arg('kind')::text = '' OR kind = sqlc.arg('kind')::text)
   AND (cardinality(sqlc.arg('states')::text[]) = 0 OR state = ANY(sqlc.arg('states')::text[]))
@@ -3720,7 +3721,9 @@ WHERE o.id = ended.id;
 -- cancel request, unless take_canceled is true. A row that another claim holds is skipped, so of several
 -- concurrent claims of one operation at most one gets it. The expiry is the
 -- database clock plus the lease. A claim that takes over an expired claim
--- counts one more expiry.
+-- counts one more expiry. The labels of the claim, one JSON object, must
+-- hold each required label of the operation with the same value: jsonb
+-- containment of two objects of strings is that subset match.
 WITH c AS MATERIALIZED (
   SELECT FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint AS now_ms
 ), pick AS (
@@ -3731,6 +3734,7 @@ WITH c AS MATERIALIZED (
     OR (o.state = 'running' AND o.claim_expires_at_ms <= c.now_ms
       AND (NOT o.cancel_requested OR sqlc.arg('take_canceled')::boolean))
   )
+    AND o.required_labels::jsonb <@ sqlc.arg('labels')::jsonb
   ORDER BY o.created_at_ms, o.id
   LIMIT 1
   FOR UPDATE OF o SKIP LOCKED
@@ -3743,7 +3747,8 @@ SET state = 'running', attempt = o.attempt + 1, claim_token = o.claim_token + 1,
 FROM c, pick
 WHERE o.id = pick.id
 RETURNING o.id, o.start_key, o.kind, o.input, o.version, o.state, o.attempt, o.expiries, o.deadline_releases, o.failures, o.last_error, o.claim_owner, o.claim_token,
-  o.claim_expires_at_ms, o.cancel_requested, o.cancel_requested_at_ms, o.not_before_ms, o.created_at_ms, o.updated_at_ms;
+  o.claim_expires_at_ms, o.cancel_requested, o.cancel_requested_at_ms, o.not_before_ms, o.created_at_ms, o.updated_at_ms,
+  o.required_labels;
 
 -- name: ClaimStartedDurableOperation :one
 -- Claims the pending operation id that the transaction started, for the
@@ -3759,7 +3764,8 @@ SET state = 'running', attempt = o.attempt + 1, claim_token = o.claim_token + 1,
 FROM c
 WHERE o.id = sqlc.arg('id')::text AND o.state = 'pending'
 RETURNING o.id, o.start_key, o.kind, o.input, o.version, o.state, o.attempt, o.expiries, o.deadline_releases, o.failures, o.last_error, o.claim_owner, o.claim_token,
-  o.claim_expires_at_ms, o.cancel_requested, o.cancel_requested_at_ms, o.not_before_ms, o.created_at_ms, o.updated_at_ms;
+  o.claim_expires_at_ms, o.cancel_requested, o.cancel_requested_at_ms, o.not_before_ms, o.created_at_ms, o.updated_at_ms,
+  o.required_labels;
 
 -- name: ExtendDurableClaim :exec
 -- Moves the expiry. It leaves the count of deadline releases in a row as it
@@ -4364,6 +4370,18 @@ DELETE FROM workspace_claims WHERE workspace_id = $1;
 -- name: EndWorkspaceClaim :execrows
 -- Ends one accepted claim. A claim that is not accepted stays as it is.
 UPDATE workspace_claims SET state = 'ended', ended_at_ms = $1 WHERE id = $2 AND state = 'accepted';
+
+-- name: GetLiveClaimOfStateVersion :one
+-- The ID of the claim when it is live for the state version: it is on the
+-- workspace of the version, its job is the origin job of the version and is
+-- not empty, it is accepted, and it has no lease or a lease that ends after
+-- now_ms. Any other claim gives no row. The claim row stays locked FOR SHARE
+-- until the end of the transaction, so an end of the claim waits for it.
+SELECT c.id
+FROM workspace_claims AS c JOIN state_versions AS v ON v.workspace_id = c.workspace_id AND v.origin_job = c.job_id
+WHERE c.id = sqlc.arg(claim_id) AND v.id = sqlc.arg(version_id) AND c.job_id <> '' AND c.state = 'accepted'
+  AND (c.lease_ends_at_ms = 0 OR c.lease_ends_at_ms > sqlc.arg(now_ms))
+FOR SHARE OF c;
 
 -- name: InsertWorkspaceClaim :exec
 -- The sequence number is the next one of the workspace. The caller holds the

@@ -72,6 +72,7 @@ func (f *fixture) serviceOverStore(
 	tb.Helper()
 
 	authz, err := access.NewAuthorizer(access.AuthorizerConfig{
+		Now:   nil,
 		Store: store, Callers: f.store, Collections: f.units, Units: f.store, Principals: f.store,
 	})
 	if err != nil {
@@ -276,7 +277,7 @@ func checkGrantOfTokenRole(ctx context.Context, t *testing.T, f *fixture, tc *gr
 	}
 
 	g, err := svc.Grant(ctx, testEntry(), tc.granter,
-		access.GrantInput{Object: tc.object, Role: access.RoleTokenManager, Subject: tc.subject})
+		access.GrantInput{ExpiresAt: nil, Object: tc.object, Role: access.RoleTokenManager, Subject: tc.subject})
 
 	if !errors.Is(err, tc.want) {
 		t.Fatalf("grant = %v, want %v", err, tc.want)

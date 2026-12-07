@@ -207,6 +207,7 @@ func (g unitGrantLookups) GrantsOf(ctx context.Context, subject access.Subject) 
 	}
 
 	return append(grants, access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: time.Time{}, Condition: nil, Object: g.unit, ID: "grt-unit", Role: access.RoleViewer,
 		CreatedBy: "admin", Subject: subject,
 	}), nil

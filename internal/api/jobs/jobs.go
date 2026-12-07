@@ -68,7 +68,12 @@ type Config struct {
 	Workers admit.Source
 	// Pools names the runner pool of a job in the answer. Nil answers the pool
 	// ID only: a server without runner stores has no pool to name.
-	Pools         runner.PoolReader
+	Pools runner.PoolReader
+	// Runners lists the runners of the pool of a job. The read of a queued
+	// job with required labels uses it to list the labels that no runner of
+	// the pool reports. Nil answers no missing labels: a server without
+	// runner stores has no runner to list.
+	Runners       runner.MemberLister
 	Authenticator identity.Authenticator
 	Authorizer    identity.Authorizer
 	// Audit keeps the entries of the requests that the Authorizer refuses. Nil
@@ -117,6 +122,7 @@ type Handler struct {
 	freezes    job.FreezeStore
 	workers    admit.Source
 	pools      runner.PoolReader
+	runners    runner.MemberLister
 	authn      identity.Authenticator
 	sessions   *sessionauth.Checker
 	guard      *refusal.Recorder
@@ -167,6 +173,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		freezes:    cfg.Freezes,
 		workers:    cfg.Workers,
 		pools:      cfg.Pools,
+		runners:    cfg.Runners,
 		authn:      cfg.Authenticator,
 		sessions:   cfg.Sessions,
 		guard:      recorder.WithLimiter(cfg.DenialLimiter).WithSurface("jobs"),

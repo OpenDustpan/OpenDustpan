@@ -195,6 +195,17 @@ type StateStore interface {
 	FinalizeStateVersionExpecting(
 		ctx context.Context, sv StateVersion, fence namespace.Fence, expect StateVersionID,
 	) error
+	// FinalizeStateVersionForClaim works as FinalizeStateVersionExpecting
+	// with c.Expect, and also checks in the same transaction, after it locks
+	// the workspace row, that the claim c.ClaimID is live: the claim is on the
+	// workspace of sv, its job is the origin job of the stored version and is
+	// not empty, it is accepted, and it has no lease or a lease that ends
+	// after c.Now. Else it returns ErrClaimEnded. A claim that ends before
+	// this transaction thus stops the commit of a merge. ErrClaimEnded means
+	// nothing was written.
+	FinalizeStateVersionForClaim(
+		ctx context.Context, sv StateVersion, fence namespace.Fence, c ClaimFinalize,
+	) error
 	// FenceAndUnlock releases the lock of w and makes sv the workspace's current
 	// state, in one fenced transaction. sv is a finalized fence version of w:
 	// it names the content, the new lineage, its serial and FenceBy. The
@@ -374,6 +385,8 @@ type Service struct {
 	maxPending   int
 	retention    time.Duration
 	manual       ManualLocks
+	claims       ClaimStore
+	registry     *ClaimRegistry
 	stateAt      StateAtReader
 	names        inventory.HistoryReader
 	stripes      [lockStripes]sync.Mutex
@@ -425,6 +438,8 @@ func NewService(cfg Config) (*Service, error) {
 		maxPending:   cfg.MaxPendingVersions,
 		retention:    cfg.Retention,
 		manual:       cfg.ManualLocks,
+		claims:       nil,
+		registry:     nil,
 		stateAt:      nil,
 		names:        nil,
 		stripes:      [lockStripes]sync.Mutex{},
@@ -451,6 +466,37 @@ func NewService(cfg Config) (*Service, error) {
 	if s.retention <= 0 {
 		s.retention = inventory.DeletedRetention
 	}
+
+	return s, nil
+}
+
+// NewServiceWithClaims returns a Service as NewService does, with the claim
+// store that persists apply claims. A claim store turns claim-aware reads and
+// the merge of a claimed upload on. The service records the touches of a
+// merge through a ClaimRegistry on the same claim store and on the stores of
+// cfg. A nil claims is ErrMissingDependency from NewClaimRegistry: a caller
+// without claims uses NewService.
+func NewServiceWithClaims(cfg Config, claims ClaimStore) (*Service, error) {
+	s, err := NewService(cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	registry, err := NewClaimRegistry(ClaimRegistryConfig{
+		Workspaces: cfg.Workspaces,
+		Versions:   cfg.States,
+		Deleted:    nil,
+		Manual:     nil,
+		Store:      claims,
+		Now:        s.now,
+		Lease:      0,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	s.claims = claims
+	s.registry = registry
 
 	return s, nil
 }
@@ -1352,66 +1398,7 @@ func (s *Service) Upload(
 	unlock := s.lockKey("upload/" + id.String())
 	defer unlock()
 
-	sv, err := s.states.GetStateVersion(ctx, id)
-	if err != nil {
-		return StateVersion{}, fmt.Errorf("upload state %s: %w", id, err)
-	}
-
-	if checkErr := sv.checkUploadCapability(tok, s.clock()); checkErr != nil {
-		return StateVersion{}, checkErr
-	}
-
-	if sv.retriedBy(tok) {
-		return s.confirmRetry(sv, content)
-	}
-
-	w, err := s.GetByID(ctx, sv.Workspace)
-	if err != nil {
-		return StateVersion{}, err
-	}
-
-	fence, err := s.fence(ctx, w.Ref.Namespace)
-	if err != nil {
-		return StateVersion{}, err
-	}
-
-	key, err := s.blobs.attemptKey(w.NamespaceID, w.ID, sv.ID)
-	if err != nil {
-		return StateVersion{}, err
-	}
-
-	// Note the attempt before writing: when the finalize outcome stays
-	// unknown, the row still names the content, so a later sweep deletes it.
-	if noteErr := s.noteAttempt(ctx, w, id, key, fence); noteErr != nil {
-		return StateVersion{}, noteErr
-	}
-
-	body, err := s.storeUploadBody(ctx, w, sv, key, content)
-	if err != nil {
-		return StateVersion{}, err
-	}
-
-	sv.Status = StatusFinalized
-	sv.FinalizedAt = s.clock()
-	sv.Size = body.size
-	sv.Content = key
-	sv.Outputs = body.outputs.stored
-	// The bit is read from the streamed document, so Latest answers from the
-	// row and never streams the blob again.
-	sv.ClientEncrypted = NewClientEncrypted(body.encrypted)
-
-	if err := s.states.FinalizeStateVersion(ctx, sv, fence); err != nil {
-		err = fmt.Errorf("finalize state %s: %w", id, err)
-		if rejected(err) {
-			// Nothing was written, so this attempt's blob is an orphan.
-			return StateVersion{}, errors.Join(err, s.deleteOnCleanup(ctx, w, key))
-		}
-
-		// The outcome is unknown; the version may point at this blob. Keep it.
-		return StateVersion{}, err
-	}
-
-	return sv, nil
+	return s.uploadHeld(ctx, id, tok, content)
 }
 
 // CheckUpload reports whether the capability tok may upload state version id
@@ -2429,6 +2416,20 @@ func (s *Service) copyBlob(
 // confirmRetry answers a retried upload of a finalized version: the same
 // content succeeds without being stored again, other content is denied.
 func (s *Service) confirmRetry(sv StateVersion, content io.Reader) (StateVersion, error) {
+	// A version with a zero receipt, such as a restore, has no upload to
+	// retry. The MD5 and size of the stored content never replace a missing
+	// receipt. The capability check of the caller passes such a version when
+	// the same capability retries it, so this check is the layer that denies
+	// it. Defense in depth: the comparison with the receipt below denies each
+	// retry with content, because no content has a zero MD5. This check does
+	// not rely on it, and it stays so that a change of the comparison cannot
+	// accept a retry of a version that no upload finalized.
+	if sv.Received == (UploadReceipt{MD5: [md5.Size]byte{}, Size: 0}) {
+		return StateVersion{}, fmt.Errorf(
+			"%w: state version %s has no upload receipt", ErrUploadDenied, sv.ID,
+		)
+	}
+
 	digest := md5.New() //nolint:gosec // Required by the TFE protocol; integrity only.
 
 	n, err := io.Copy(digest, io.LimitReader(content, s.maxState+1))
@@ -2436,7 +2437,7 @@ func (s *Service) confirmRetry(sv StateVersion, content io.Reader) (StateVersion
 		return StateVersion{}, fmt.Errorf("read retried upload of %s: %w", sv.ID, err)
 	}
 
-	if n != sv.Size || [md5.Size]byte(digest.Sum(nil)) != sv.MD5 {
+	if n != sv.Received.Size || [md5.Size]byte(digest.Sum(nil)) != sv.Received.MD5 {
 		return StateVersion{}, fmt.Errorf(
 			"%w: state version %s is finalized with other content",
 			ErrUploadDenied,
@@ -3329,4 +3330,78 @@ func (s *Service) declareState(ctx context.Context, req declareRequest) (Pending
 	return s.createPending(ctx, w, in, sum, pendingDeclare{
 		restoredFrom: "", unlocked: unlocked, origin: originFrom(ctx),
 	})
+}
+
+// uploadHeld is the body of Upload. The caller holds the stripe lock
+// upload/<id>. MergeStateUpload calls it for each version that it does not
+// merge, so both methods share one body.
+func (s *Service) uploadHeld(
+	ctx context.Context,
+	id StateVersionID,
+	tok token.Token,
+	content io.Reader,
+) (StateVersion, error) {
+	sv, err := s.states.GetStateVersion(ctx, id)
+	if err != nil {
+		return StateVersion{}, fmt.Errorf("upload state %s: %w", id, err)
+	}
+
+	if checkErr := sv.checkUploadCapability(tok, s.clock()); checkErr != nil {
+		return StateVersion{}, checkErr
+	}
+
+	if sv.retriedBy(tok) {
+		return s.confirmRetry(sv, content)
+	}
+
+	w, err := s.GetByID(ctx, sv.Workspace)
+	if err != nil {
+		return StateVersion{}, err
+	}
+
+	fence, err := s.fence(ctx, w.Ref.Namespace)
+	if err != nil {
+		return StateVersion{}, err
+	}
+
+	key, err := s.blobs.attemptKey(w.NamespaceID, w.ID, sv.ID)
+	if err != nil {
+		return StateVersion{}, err
+	}
+
+	// Note the attempt before writing: when the finalize outcome stays
+	// unknown, the row still names the content, so a later sweep deletes it.
+	if noteErr := s.noteAttempt(ctx, w, id, key, fence); noteErr != nil {
+		return StateVersion{}, noteErr
+	}
+
+	body, err := s.storeUploadBody(ctx, w, sv, key, content)
+	if err != nil {
+		return StateVersion{}, err
+	}
+
+	sv.Status = StatusFinalized
+	sv.FinalizedAt = s.clock()
+	sv.Size = body.size
+	// The stored bytes of a plain upload are the request bytes, so the
+	// receipt holds the declared MD5 and the size that was read.
+	sv.Received = UploadReceipt{MD5: sv.MD5, Size: body.size}
+	sv.Content = key
+	sv.Outputs = body.outputs.stored
+	// The bit is read from the streamed document, so Latest answers from the
+	// row and never streams the blob again.
+	sv.ClientEncrypted = NewClientEncrypted(body.encrypted)
+
+	if err := s.states.FinalizeStateVersion(ctx, sv, fence); err != nil {
+		err = fmt.Errorf("finalize state %s: %w", id, err)
+		if rejected(err) {
+			// Nothing was written, so this attempt's blob is an orphan.
+			return StateVersion{}, errors.Join(err, s.deleteOnCleanup(ctx, w, key))
+		}
+
+		// The outcome is unknown; the version may point at this blob. Keep it.
+		return StateVersion{}, err
+	}
+
+	return sv, nil
 }

@@ -59,6 +59,14 @@ const (
 	// the stable ID of the grant, never a name. Only these two routes may
 	// use it.
 	ScopeDiscovery
+	// ScopeRunnerPool serves a route whose path names a runner pool by its ID
+	// and no organization. It needs a signed-in principal. The resolver finds
+	// the namespace of the pool through the pool lookup: an unknown pool
+	// answers 404, and a nil or failed lookup answers 500. Then the Authorizer
+	// must allow every declared action on that namespace. A refusal answers
+	// 403 and never the hidden 404, and the answer names no namespace. Only the
+	// agent token route may use it.
+	ScopeRunnerPool
 )
 
 // ObjectResolver returns the authorization object for a request: the unit
@@ -108,7 +116,29 @@ func (h *Handler) buildRoutes() []Route {
 		h.stateRoutes(),
 		h.stateWriteRoutes(),
 		h.registryRoutes(),
+		h.agentTokenRoutes(),
 	)
+}
+
+// agentTokenRoutes returns the agent token create of the tool. The server
+// creates no TFE agent token: a runner joins a pool with a one-use join token
+// of the runner pools API.
+func (h *Handler) agentTokenRoutes() []Route {
+	return []Route{
+		{
+			Method: http.MethodPost,
+			Path:   "/api/v2/agent-pools/{id}/authentication-tokens",
+			// The path has no organization, so the resolver finds the
+			// namespace of the pool through the pool lookup. A caller with
+			// namespace:manage-runners on that namespace gets the refusal
+			// that names the join-token route, with an audit entry. No
+			// answer stores a token.
+			Scope:   ScopeRunnerPool,
+			Actions: []identity.Action{identity.ActionNamespaceManageRunners},
+			Resolve: h.resolvePoolID,
+			Serve:   h.refuseAgentToken,
+		},
+	}
 }
 
 // discoveryRoutes returns service discovery, ping and the entitlement set.
@@ -578,6 +608,8 @@ func (h *Handler) enforce(route Route) http.HandlerFunc {
 		return h.enforceRegistry(route)
 	case ScopeSigned:
 		return h.enforceSigned(route)
+	case ScopeRunnerPool:
+		return h.enforceRunnerPool(route)
 	}
 
 	return h.enforceAuthorized(route)

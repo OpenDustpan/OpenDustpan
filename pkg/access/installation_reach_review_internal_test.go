@@ -129,6 +129,7 @@ func reviewScopeServiceWithSettings(tb testing.TB, settings Settings) reviewScop
 	}
 
 	authz, err := NewAuthorizer(AuthorizerConfig{
+		Now:   nil,
 		Store: emptyReviewStore{Store: nil}, Callers: emptyReviewCallers{}, Collections: nil,
 		Units: nil, Principals: emptyReviewPrincipals{},
 	})

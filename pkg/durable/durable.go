@@ -18,6 +18,7 @@ package durable
 
 import (
 	"errors"
+	"maps"
 	"slices"
 	"time"
 )
@@ -168,6 +169,29 @@ type StartRequest struct {
 	// more.
 	Version int
 	Input   []byte
+	// labels are the required labels of the operation. WithLabels sets them.
+	labels map[string]string
+}
+
+// MaxLabels bounds the required labels of an operation and the labels of a
+// claim.
+const MaxLabels = 32
+
+// WithLabels returns req with the required labels of the operation: a claim
+// takes the operation only when the claim holds each label with the same
+// value (ClaimRequest.WithLabels). The match is exact, and the claim can
+// hold more labels. A nil or empty map requires no label. The store keeps the
+// labels of the first start of a key. WithLabels copies labels.
+func (req StartRequest) WithLabels(labels map[string]string) StartRequest {
+	req.labels = cloneLabels(labels)
+
+	return req
+}
+
+// Labels returns a copy of the required labels of req, or nil when req
+// requires no label.
+func (req StartRequest) Labels() map[string]string {
+	return cloneLabels(req.labels)
 }
 
 // ClaimRequest asks for one operation to run. Lease is the time from the
@@ -188,6 +212,59 @@ type ClaimRequest struct {
 	// never sees it. A caller whose domain has to react to the end of the
 	// operation, so that it does not leave a state behind, sets it.
 	TakeCanceled bool
+	// labels are the labels that the claimer holds. WithLabels sets them.
+	labels map[string]string
+}
+
+// WithLabels returns req with the labels that the claimer holds. The claim
+// takes an operation only when these labels hold each required label of the
+// operation (StartRequest.WithLabels) with the same value. A claim with no
+// labels takes only operations that require no label. WithLabels copies
+// labels.
+func (req ClaimRequest) WithLabels(labels map[string]string) ClaimRequest {
+	req.labels = cloneLabels(labels)
+
+	return req
+}
+
+// Labels returns a copy of the labels that the claimer of req holds, or nil
+// when it holds none.
+func (req ClaimRequest) Labels() map[string]string {
+	return cloneLabels(req.labels)
+}
+
+// Holds reports whether the labels of req hold each label of required with
+// the same value. Each label must match exactly. The claim can hold more
+// labels. Every claim holds an empty or nil required set.
+func (req ClaimRequest) Holds(required map[string]string) bool {
+	for k, v := range required {
+		if got, ok := req.labels[k]; !ok || got != v {
+			return false
+		}
+	}
+
+	return true
+}
+
+// validLabels reports whether labels has at most MaxLabels labels and no
+// empty key.
+func validLabels(labels map[string]string) bool {
+	if len(labels) > MaxLabels {
+		return false
+	}
+
+	_, empty := labels[""]
+
+	return !empty
+}
+
+// cloneLabels returns a copy of labels, or nil for an empty map.
+func cloneLabels(labels map[string]string) map[string]string {
+	if len(labels) == 0 {
+		return nil
+	}
+
+	return maps.Clone(labels)
 }
 
 // StartClaim asks a start for the claim of the operation that it creates, in
@@ -230,10 +307,10 @@ type Filter struct {
 	Limit  int
 }
 
-// Validate returns ErrInvalid when req has an empty key or kind, or a
-// negative version.
+// Validate returns ErrInvalid when req has an empty key or kind, a negative
+// version, more than MaxLabels labels or a label with an empty key.
 func (req StartRequest) Validate() error {
-	if req.Key == "" || req.Kind == "" || req.Version < 0 {
+	if req.Key == "" || req.Kind == "" || req.Version < 0 || !validLabels(req.labels) {
 		return ErrInvalid
 	}
 
@@ -241,9 +318,11 @@ func (req StartRequest) Validate() error {
 }
 
 // Validate returns ErrInvalid when req has no owner, no kind, an empty kind,
-// a negative version limit or a lease that is not positive.
+// a negative version limit, a lease that is not positive, more than MaxLabels
+// labels or a label with an empty key.
 func (req ClaimRequest) Validate() error {
-	if req.Owner == "" || len(req.Kinds) == 0 || req.Lease <= 0 || slices.Contains(req.Kinds, "") {
+	if req.Owner == "" || len(req.Kinds) == 0 || req.Lease <= 0 || slices.Contains(req.Kinds, "") ||
+		!validLabels(req.labels) {
 		return ErrInvalid
 	}
 

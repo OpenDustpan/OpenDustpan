@@ -712,6 +712,16 @@ func (s *Store) FinalizeStateVersionExpecting(
 	return newStateCommit(s, fence).FinalizeStateVersionExpecting(ctx, sv, expect)
 }
 
+// FinalizeStateVersionForClaim implements workspace.StateStore. It runs the
+// checks of FinalizeStateVersionExpecting and also checks, in the same
+// transaction and under the workspace row lock, that the claim of the merge is
+// live for the stored version.
+func (s *Store) FinalizeStateVersionForClaim(
+	ctx context.Context, sv workspace.StateVersion, fence namespace.Fence, c workspace.ClaimFinalize,
+) error {
+	return newStateCommit(s, fence).FinalizeStateVersionForClaim(ctx, sv, c)
+}
+
 // FenceAndUnlock implements workspace.StateStore: it releases the lock of w,
 // finalizes the pending fence version sv and moves the workspace pointer to
 // it, in one fenced transaction. The inventory entry moves with the release,
@@ -876,6 +886,8 @@ func finalizeFenceRow(ctx context.Context, q *db.Queries, row codec.StateVersion
 		ContentKey:      row.ContentKey,
 		Size:            row.Size,
 		ClientEncrypted: clientEncryptedColumn(row.ClientEncrypted),
+		ReceivedMd5:     row.ReceivedMD5,
+		ReceivedSize:    row.ReceivedSize,
 		ID:              row.ID,
 	})
 	if err != nil {
@@ -1000,6 +1012,33 @@ func stampAfterLatest(
 	return row, nil
 }
 
+// finalizeVersionRow writes the finalized columns of the version. It reports
+// ErrUploadDenied when no pending row matches the attempt key.
+func finalizeVersionRow(ctx context.Context, q *db.Queries, row codec.StateVersionRow) error {
+	n, err := q.FinalizeStateVersion(ctx, db.FinalizeStateVersionParams{
+		Serial:          row.Serial,
+		Lineage:         row.Lineage,
+		Md5:             row.MD5,
+		Outputs:         row.Outputs,
+		FinalizedAtMs:   row.FinalizedAtMs,
+		ContentKey:      row.ContentKey,
+		Size:            row.Size,
+		ClientEncrypted: clientEncryptedColumn(row.ClientEncrypted),
+		ReceivedMd5:     row.ReceivedMD5,
+		ReceivedSize:    row.ReceivedSize,
+		ID:              row.ID,
+	})
+	if err != nil {
+		return fmt.Errorf("finalize state version: %w", err)
+	}
+
+	if n == 0 {
+		return workspace.ErrUploadDenied
+	}
+
+	return nil
+}
+
 // writeFinalize marks the version finalized, moves the workspace pointer and
 // publishes the inventory entry. The write matches only the recorded attempt
 // key, so a superseded attempt reports ErrUploadDenied instead of
@@ -1012,23 +1051,8 @@ func writeFinalize(
 		return err
 	}
 
-	n, err := tx.q.FinalizeStateVersion(ctx, db.FinalizeStateVersionParams{
-		Serial:          row.Serial,
-		Lineage:         row.Lineage,
-		Md5:             row.MD5,
-		Outputs:         row.Outputs,
-		FinalizedAtMs:   row.FinalizedAtMs,
-		ContentKey:      row.ContentKey,
-		Size:            row.Size,
-		ClientEncrypted: clientEncryptedColumn(row.ClientEncrypted),
-		ID:              row.ID,
-	})
-	if err != nil {
-		return fmt.Errorf("finalize state version: %w", err)
-	}
-
-	if n == 0 {
-		return workspace.ErrUploadDenied
+	if finErr := finalizeVersionRow(ctx, tx.q, row); finErr != nil {
+		return finErr
 	}
 
 	setParams := db.SetWorkspaceCurrentParams{
@@ -1335,6 +1359,9 @@ func stateFromRow(row db.StateVersion) (workspace.StateVersion, error) {
 		CreatedAtMs:       row.CreatedAtMs,
 		FinalizedAtMs:     row.FinalizedAtMs,
 		UploadExpiresAtMs: row.UploadExpiresAtMs,
+		OriginJob:         row.OriginJob,
+		ReceivedMD5:       row.ReceivedMd5,
+		ReceivedSize:      row.ReceivedSize,
 	})
 	if err != nil {
 		return workspace.StateVersion{}, err

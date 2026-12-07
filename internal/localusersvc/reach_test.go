@@ -21,6 +21,7 @@ func (f *fixture) grantInstallation(t *testing.T, principalID, role, grantID str
 	obj := identity.ServerObject()
 	at := time.Date(2026, time.October, 13, 12, 0, 0, 0, time.UTC)
 	g := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: at, Condition: nil, Object: obj, ID: grantID, Role: role, CreatedBy: "test",
 		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: principalID},
 	}

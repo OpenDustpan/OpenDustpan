@@ -602,6 +602,7 @@ func seedOpsGrants(t *testing.T, f accessFixture) {
 
 	grants := []access.Grant{
 		{
+			ExpiresAt: nil,
 			CreatedAt: at,
 			Condition: nil,
 			Object:    identity.NamespaceObject("acme"),
@@ -611,6 +612,7 @@ func seedOpsGrants(t *testing.T, f accessFixture) {
 			Subject:   access.Subject{Kind: access.SubjectPrincipal, ID: "prn-bob"},
 		},
 		{
+			ExpiresAt: nil,
 			CreatedAt: at.Add(time.Second), Condition: nil, Object: identity.ServerObject(), ID: "grt-ops",
 			Role: access.RoleInstallationOperator, CreatedBy: "admin",
 			Subject: access.Subject{Kind: access.SubjectGroup, ID: "grp-ops"},
@@ -739,6 +741,7 @@ func TestCallerAccessPaging(t *testing.T) {
 
 	for i, o := range []identity.Object{identity.CollectionObject("acme", "payments").WithCollectionID("col-payments"), web, api} {
 		g := access.Grant{
+			ExpiresAt: nil,
 			CreatedAt: at, Condition: nil, Object: o, ID: "grt-page-" + strconv.Itoa(i), Role: access.RoleViewer,
 			CreatedBy: "admin", Subject: access.Subject{Kind: access.SubjectPrincipal, ID: "prn-bob"},
 		}

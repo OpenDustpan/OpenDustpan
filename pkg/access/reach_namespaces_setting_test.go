@@ -49,7 +49,8 @@ func TestReachNamespacesSettingRevokedNamespaceGrant(t *testing.T) {
 			f.grant(t, prn("member"), access.RoleInstallationOperator, identity.ServerObject())
 
 			g, err := f.svc.Grant(t.Context(), testEntry(), admin, access.GrantInput{
-				Object: identity.NamespaceObject("acme"), Role: access.RoleViewer, Subject: prn("member"),
+				ExpiresAt: nil,
+				Object:    identity.NamespaceObject("acme"), Role: access.RoleViewer, Subject: prn("member"),
 			})
 			if err != nil {
 				t.Fatalf("grant on the namespace: %v", err)

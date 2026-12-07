@@ -189,7 +189,7 @@ func Run(t *testing.T, newHarness Factory) {
 		{"a step write from before a restore fails", testStepWriteAfterRestore},
 	}
 
-	for _, tc := range cases {
+	for _, tc := range slices.Concat(cases, labelCases()) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			tc.run(t, newHarness(t))

@@ -229,9 +229,11 @@ func (c *DurableClaimer) UseApplyGate(gate ApplyClaimGate) error {
 
 // Claim implements Claimer.
 func (c *DurableClaimer) Claim(ctx context.Context, req ClaimRequest) (Assignment, error) {
+	// The durable store matches the labels in the transaction of the claim,
+	// so a runner that lost a label cannot take a phase that needs it.
 	dreq := durable.ClaimRequest{
 		Owner: req.Owner, Kinds: req.Kinds, MaxVersions: req.MaxVersions, Lease: req.Lease, TakeCanceled: true,
-	}
+	}.WithLabels(req.Labels)
 	if err := dreq.Validate(); err != nil {
 		return Assignment{}, claimError(fmt.Errorf("claim request: %w", err))
 	}

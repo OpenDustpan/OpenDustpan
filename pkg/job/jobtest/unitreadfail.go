@@ -109,10 +109,24 @@ func readFailStart(
 	}
 
 	return svc.Start(t.Context(), actor, job.StartRequest{
-		Unit: unit, Operation: job.OperationPlan, Purpose: "", Executor: "",
-		Location: job.Location{Connection: "", Repository: "", Ref: "", Directory: "", Revision: ""},
-		Pool:     "", Edits: nil, Delivery: "", Source: "", IdempotencyKey: "", Reason: "", BreakGlass: nil,
-		Trigger: nil, Channel: audit.ChannelAPI, SourceIP: "192.0.2.7", UserAgent: "test", RequestID: "req-1",
+		Unit:           unit,
+		Operation:      job.OperationPlan,
+		Purpose:        "",
+		Executor:       "",
+		Location:       job.Location{Connection: "", Repository: "", Ref: "", Directory: "", Revision: ""},
+		Pool:           "",
+		RequiredLabels: nil,
+		Edits:          nil,
+		Delivery:       "",
+		Source:         "",
+		IdempotencyKey: "",
+		Reason:         "",
+		BreakGlass:     nil,
+		Trigger:        nil,
+		Channel:        audit.ChannelAPI,
+		SourceIP:       "192.0.2.7",
+		UserAgent:      "test",
+		RequestID:      "req-1",
 	})
 }
 

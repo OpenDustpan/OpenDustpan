@@ -84,6 +84,7 @@ func authorizerOver(t *testing.T, s moveStore, port access.UnitCollections) (*ac
 	t.Helper()
 
 	authz, err := access.NewAuthorizer(access.AuthorizerConfig{
+		Now:   nil,
 		Store: s, Callers: s, Collections: port, Units: s, Principals: s,
 	})
 	if err != nil {
@@ -198,7 +199,8 @@ func testMoveEscalation(t *testing.T, s access.Store) {
 	_, svc := authorizerOver(t, ms, namedCollections{})
 
 	_, err := svc.Grant(t.Context(), entry(), mallory, access.GrantInput{
-		Object: unit, Role: access.RoleAdmin, Subject: principalSubject("prn-carol"),
+		ExpiresAt: nil,
+		Object:    unit, Role: access.RoleAdmin, Subject: principalSubject("prn-carol"),
 	})
 	if !errors.Is(err, access.ErrEscalation) {
 		t.Fatalf("direct grant of admin on the unit = %v, want ErrEscalation", err)

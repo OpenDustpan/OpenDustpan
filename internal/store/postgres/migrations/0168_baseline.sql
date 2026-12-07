@@ -256,6 +256,8 @@ CREATE TABLE durable_operations (
     not_before_ms bigint NOT NULL,
     created_at_ms bigint NOT NULL,
     updated_at_ms bigint NOT NULL,
+    required_labels text DEFAULT '{}'::text NOT NULL,
+    CONSTRAINT durable_operations_required_labels_check CHECK ((jsonb_typeof((required_labels)::jsonb) = 'object'::text)),
     CONSTRAINT durable_operations_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'running'::text, 'succeeded'::text, 'failed'::text, 'canceled'::text])))
 );
 
@@ -1679,7 +1681,11 @@ CREATE TABLE state_versions (
     fenced_by text DEFAULT ''::text NOT NULL,
     unlocked_write boolean DEFAULT false NOT NULL,
     origin_job text DEFAULT ''::text NOT NULL,
-    client_encrypted boolean
+    client_encrypted boolean,
+    received_md5 bytea DEFAULT '\x'::bytea NOT NULL,
+    received_size bigint DEFAULT 0 NOT NULL,
+    CONSTRAINT state_versions_received_md5_check CHECK ((octet_length(received_md5) = ANY (ARRAY[0, 16]))),
+    CONSTRAINT state_versions_received_size_check CHECK ((received_size >= 0))
 );
 
 CREATE TABLE temp_admins (
