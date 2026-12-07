@@ -344,6 +344,13 @@ func providerChanged(baseRes, otherRes map[string]map[string]any) bool {
 	return false
 }
 
+// checkBaseSerial refuses a base document whose serial cannot be read, or
+// differs from the serial of the base row.
+//
+// Defense in depth: checkMergeDocs and the merge itself also read the serial of
+// the current document, and the current state may be the base. This check does
+// not rely on them. It stays so that a damaged base document never passes as
+// serial 0, which is a valid serial.
 func checkBaseSerial(cm claimMerge, baseDoc map[string]any) error {
 	baseSerial, err := stateSerial(baseDoc)
 	if err != nil {
