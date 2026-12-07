@@ -13,6 +13,7 @@ import (
 const (
 	labelRegion = "region"
 	labelGPU    = "gpu"
+	labelA100   = "a100"
 	regionEU    = "eu-west"
 	gpuYes      = "yes"
 )

@@ -69,7 +69,11 @@ func TestSpecRequiredLabels(t *testing.T) {
 		{"a value with a slash", map[string]string{"zone": "eu/west"}, false},
 		{"a value with a line feed", map[string]string{"zone": "eu\nwest"}, false},
 		{"a value with a control character", map[string]string{"zone": "eu\x01west"}, false},
-		{"a value with a hidden character", map[string]string{"zone": "eu" + string(rightToLeftOverride) + "west"}, false},
+		{
+			"a value with a hidden character",
+			map[string]string{"zone": "eu" + string(rightToLeftOverride) + "west"},
+			false,
+		},
 		{"a value that is not UTF-8", map[string]string{"zone": "eu\xffwest"}, false},
 	}
 
@@ -150,6 +154,10 @@ func TestSpecRequiredLabelsCopy(t *testing.T) {
 
 	in["region"] = "us-east"
 	out := spec.RequiredLabels()
+	if out == nil {
+		t.Fatal("RequiredLabels = nil, want a copy of the labels")
+	}
+
 	out["gpu"] = "yes"
 
 	if got := spec.RequiredLabels(); len(got) != 1 || got["region"] != "eu-west" {

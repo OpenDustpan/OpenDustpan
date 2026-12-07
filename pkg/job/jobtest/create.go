@@ -160,9 +160,9 @@ func testCreateKeyOtherLabels(t *testing.T, h Harness) {
 		return j
 	}
 
-	stored := create(t, h, f, withLabels(map[string]string{labelGPU: "a100"}), nil)
+	stored := create(t, h, f, withLabels(map[string]string{labelGPU: labelA100}), nil)
 
-	again, created, err := h.Jobs.Create(t.Context(), *withLabels(map[string]string{labelGPU: "a100"}), nil, f.fence,
+	again, created, err := h.Jobs.Create(t.Context(), *withLabels(map[string]string{labelGPU: labelA100}), nil, f.fence,
 		[]audit.Entry{entry(f.unit, job.ActionUnitRunPlan)})
 	if err != nil || created || again.ID != stored.ID {
 		t.Fatalf("Create with the same labels = %s, created %v, error %v; want the first job %s", again.ID, created,
@@ -171,7 +171,7 @@ func testCreateKeyOtherLabels(t *testing.T, h Harness) {
 
 	for name, labels := range map[string]map[string]string{
 		"another value": {labelGPU: "h100"},
-		"one more":      {labelGPU: "a100", labelRegion: regionEU},
+		"one more":      {labelGPU: labelA100, labelRegion: regionEU},
 		"none":          nil,
 	} {
 		_, _, err = h.Jobs.Create(t.Context(), *withLabels(labels), nil, f.fence,

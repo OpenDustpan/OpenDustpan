@@ -68,6 +68,10 @@ func TestPollRefusesClaimWithMissingLabels(t *testing.T) {
 		t.Fatalf("poll with a claim of a job that requires gpu=yes = %+v, want 204", work)
 	}
 
+	if base == nil {
+		t.Fatal("the claimer was not made")
+	}
+
 	if base.released.Load() == 0 {
 		t.Fatal("the handler did not give back the claim of a job whose labels the runner does not hold")
 	}

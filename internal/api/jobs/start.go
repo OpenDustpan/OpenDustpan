@@ -54,15 +54,15 @@ const maxOperationEcho = 32
 // the source kind, the executor, the steps and the profile. A client never
 // sends them, and a field that is not in this type fails the request.
 type startBody struct {
-	Unit      *unitRequest     `json:"unit"`
-	Operation string           `json:"operation"`
-	Pool      string           `json:"pool"`
+	Unit      *unitRequest `json:"unit"`
+	Operation string       `json:"operation"`
+	Pool      string       `json:"pool"`
 	// RequiredLabels is optional: the labels that a runner must hold to claim
 	// a phase of the job. The server sets no default label. readStartBody
 	// refuses a member that is null or is not an object of strings.
 	RequiredLabels map[string]string `json:"requiredLabels,omitempty"`
 	Location       *locationRequest  `json:"location"`
-	Reason    string           `json:"reason"`
+	Reason         string            `json:"reason"`
 	// BreakFreezeReason, when it is present, asks for a break-glass start through
 	// an active freeze. The reason must not be empty. An absent field is no
 	// break-glass.
@@ -350,7 +350,19 @@ func checkLabelsShape(raw []byte) error {
 		RequiredLabels json.RawMessage `json:"requiredLabels"`
 	}
 
-	if json.Unmarshal(raw, &probe) != nil || probe.RequiredLabels == nil {
+	// A body that is not a valid JSON object passes: the strict decode of the
+	// body refuses it, so this check has nothing to say.
+	body := bytes.TrimSpace(raw)
+	if len(body) == 0 || body[0] != '{' || !json.Valid(body) {
+		return nil
+	}
+
+	// A valid object always decodes into the probe. A failure fails closed.
+	if err := json.Unmarshal(body, &probe); err != nil {
+		return fmt.Errorf("%w: %s", job.ErrInvalid, errLabelsShape)
+	}
+
+	if probe.RequiredLabels == nil {
 		return nil
 	}
 
@@ -368,6 +380,26 @@ func checkLabelsShape(raw []byte) error {
 	}
 
 	return nil
+}
+
+// startLabels refuses required labels that break the label syntax, and returns
+// a copy of them for the request. An empty object is no labels.
+//
+// Defense in depth: the job service checks the required labels too. This check
+// stays so that labels that break the syntax are refused at the boundary,
+// before the service sees them, and it does not rely on the service. The
+// request gets its own copy, so that it never shares memory with the body.
+func startLabels(in map[string]string) (map[string]string, error) {
+	if err := job.ValidateRequiredLabels(in); err != nil {
+		return nil, err
+	}
+
+	var out map[string]string
+	if len(in) > 0 {
+		out = maps.Clone(in)
+	}
+
+	return out, nil
 }
 
 // startRequest builds the request to the job service from the body. It checks
@@ -390,11 +422,8 @@ func (h *Handler) startRequest(r *http.Request, t *target, b *startBody, key str
 			job.ErrInvalid, refusal.Clean(b.Operation, maxOperationEcho))
 	}
 
-	// Defense in depth: the job service checks the required labels too. This
-	// check stays so that labels that break the syntax are refused at the
-	// boundary, before the service sees them, and it does not rely on the
-	// service.
-	if err := job.ValidateRequiredLabels(b.RequiredLabels); err != nil {
+	labels, err := startLabels(b.RequiredLabels)
+	if err != nil {
 		return job.StartRequest{}, err
 	}
 
@@ -418,13 +447,6 @@ func (h *Handler) startRequest(r *http.Request, t *target, b *startBody, key str
 			Connection: l.Connection, Repository: l.Repository, Ref: l.Ref, Directory: l.Directory,
 			Revision: l.Revision,
 		}
-	}
-
-	// The request gets its own copy, so that it never shares memory with the
-	// body. An empty object is no labels.
-	var labels map[string]string
-	if len(b.RequiredLabels) > 0 {
-		labels = maps.Clone(b.RequiredLabels)
 	}
 
 	return job.StartRequest{

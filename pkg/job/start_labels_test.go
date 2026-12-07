@@ -44,34 +44,48 @@ func TestStartRequiredLabelsService(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			r := newRig(t)
-			req := r.plan("k")
-			req.RequiredLabels = tc.labels
-
-			_, err := r.svc.Start(t.Context(), actorOf("ada"), req)
-			if !errors.Is(err, job.ErrInvalid) {
-				t.Fatalf("Start = %v, want ErrInvalid", err)
-			}
-
-			for k, v := range tc.labels {
-				if len(k) >= 4 && strings.Contains(err.Error(), k) || len(v) >= 4 && strings.Contains(err.Error(), v) {
-					t.Fatalf("Start = %q, want a text that does not repeat the key or the value", err)
-				}
-			}
-
-			if len(r.store.creates) != 0 {
-				t.Fatalf("Create calls = %d, want none", len(r.store.creates))
-			}
-
-			// The start checks refuse the labels before the unit and the
-			// actions are read: bob holds no start action, and still gets
-			// ErrInvalid, not a denial.
-			_, err = r.svc.Start(t.Context(), actorOf("bob"), req)
-			if !errors.Is(err, job.ErrInvalid) || errors.Is(err, identity.ErrDenied) {
-				t.Fatalf("Start by bob = %v, want ErrInvalid before the actions are checked", err)
-			}
+			checkHostileLabels(t, tc.labels)
 		})
 	}
+}
+
+// checkHostileLabels sends the set labels to the service, with the actor ada
+// and then with the actor bob. Each start gets ErrInvalid, with a text that
+// does not repeat the key or the value, and no job is stored.
+func checkHostileLabels(t *testing.T, labels map[string]string) {
+	t.Helper()
+
+	r := newRig(t)
+	req := r.plan("k")
+	req.RequiredLabels = labels
+
+	_, err := r.svc.Start(t.Context(), actorOf("ada"), req)
+	if !errors.Is(err, job.ErrInvalid) {
+		t.Fatalf("Start = %v, want ErrInvalid", err)
+	}
+
+	for k, v := range labels {
+		if len(k) >= 4 && strings.Contains(err.Error(), k) || len(v) >= 4 && strings.Contains(err.Error(), v) {
+			t.Fatalf("Start = %q, want a text that does not repeat the key or the value", err)
+		}
+	}
+
+	if len(r.store.creates) != 0 {
+		t.Fatalf("Create calls = %d, want none", len(r.store.creates))
+	}
+
+	// The start checks refuse the labels before the unit and the
+	// actions are read: bob holds no start action, and still gets
+	// ErrInvalid, not a denial.
+	_, err = r.svc.Start(t.Context(), actorOf("bob"), req)
+	if !errors.Is(err, job.ErrInvalid) || errors.Is(err, identity.ErrDenied) {
+		t.Fatalf("Start by bob = %v, want ErrInvalid before the actions are checked", err)
+	}
+}
+
+// TestStartRequiredLabelsServiceAudit checks the audit change of a start with labels and of a start with none.
+func TestStartRequiredLabelsServiceAudit(t *testing.T) {
+	t.Parallel()
 
 	t.Run("a valid start writes the change required-labels", func(t *testing.T) {
 		t.Parallel()
@@ -108,6 +122,11 @@ func TestStartRequiredLabelsService(t *testing.T) {
 			t.Fatalf("change required-labels = %q, want none", got)
 		}
 	})
+}
+
+// TestStartRequiredLabelsServiceHash checks that two requests that differ only in labels have two request hashes.
+func TestStartRequiredLabelsServiceHash(t *testing.T) {
+	t.Parallel()
 
 	t.Run("two requests that differ only in labels have two hashes", func(t *testing.T) {
 		t.Parallel()
@@ -115,11 +134,11 @@ func TestStartRequiredLabelsService(t *testing.T) {
 		hashes := map[string]string{}
 
 		for name, labels := range map[string]map[string]string{
-			"none":         nil,
-			"one":          {"gpu": "a100"},
-			"other value":  {"gpu": "h100"},
-			"two":          {"gpu": "a100", "zone": "b"},
-			"other split":  {"gpua": "100"},
+			"none":        nil,
+			"one":         {"gpu": "a100"},
+			"other value": {"gpu": "h100"},
+			"two":         {"gpu": "a100", "zone": "b"},
+			"other split": {"gpua": "100"},
 		} {
 			r := newRig(t)
 			req := r.plan("k")
