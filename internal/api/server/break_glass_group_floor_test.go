@@ -83,7 +83,7 @@ func (f accessFixture) seedFloorGroup(t *testing.T, subjects ...string) {
 		}
 		change := storetest.ServerChange(at, "group:grp-floor#member:"+id)
 
-		if err := f.store.AddMember(ctx, mem, change, nil); err != nil {
+		if err := f.store.AddMember(ctx, mem, change, nil, nil); err != nil {
 			t.Fatalf("add member: %v", err)
 		}
 	}

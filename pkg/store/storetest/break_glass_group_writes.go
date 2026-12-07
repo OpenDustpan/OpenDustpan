@@ -150,7 +150,7 @@ func addGroupMembers(t *testing.T, s BreakGlassWriteStore, ids ...string) {
 			Source: principal.MembershipSourceLocal, SourceID: "", State: principal.MembershipStateActive,
 			Pinned: false,
 		}
-		if err := s.AddMember(t.Context(), m, ServerChange(now(), "group:"+groupID+"#member:"+id), nil); err != nil {
+		if err := s.AddMember(t.Context(), m, ServerChange(now(), "group:"+groupID+"#member:"+id), nil, nil); err != nil {
 			t.Fatalf("add member %q: %v", id, err)
 		}
 	}
