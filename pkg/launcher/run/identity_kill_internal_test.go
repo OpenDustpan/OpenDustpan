@@ -44,6 +44,9 @@ const (
 	idBOther
 	// idBHang does not end before the launcher stops its wait.
 	idBHang
+	// idBPathErr ends with exit code 1 and an error text with the path of the
+	// directory that it works on, like the error of a failed system call.
+	idBPathErr
 )
 
 // idBShell returns the shell commands of the fake child for mode m.
@@ -57,6 +60,8 @@ func idBShell(m idBMode) string {
 		return `echo "invalid argument" >&2; exit 1`
 	case idBHang:
 		return `echo "hang $$" >> "$rec"; exec /bin/sleep 30`
+	case idBPathErr:
+		return `echo "cannot remove $2/$3" >&2; exit 1`
 	}
 
 	return "exit 1"
@@ -837,6 +842,10 @@ func TestStepDirRemovalFailsClosed(t *testing.T) {
 			name: "a failed first step and a child that fails remove", remove: idBEPERM, firstFails: true,
 			text: "operation not permitted",
 		},
+		{
+			name: "an error with the path of the step root", remove: idBPathErr, firstFails: false,
+			text: "cannot remove the step root/s-0", hidesRoot: true,
+		},
 		{name: "a child that removes the directory", remove: idBPass, firstFails: false, text: ""},
 	}
 
@@ -858,6 +867,9 @@ type idBRemoval struct {
 	remove     idBMode
 	firstFails bool
 	text       string
+	// hidesRoot says that the error of the child holds the path of the step
+	// root, and that no output of the launcher may hold it.
+	hidesRoot bool
 }
 
 // idBRemovalRow runs the steps first and second with the remove mode of the
@@ -877,6 +889,11 @@ func idBRemovalRow(t *testing.T, tt idBRemoval) {
 	r := guardRun(t, tr, a)
 	r.identity = stepIdentity{user: idBStepUser(), self: testOwner(t), exe: child.exe}
 	r.stepRootDir = idBStepRoot(t)
+
+	root := r.stepRootDir.Name()
+	if tt.hidesRoot {
+		r.stepRoot = root
+	}
 
 	// The test starts no step process: each start is counted and refused.
 	var starts atomic.Int32
@@ -925,6 +942,36 @@ func idBRemovalRow(t *testing.T, tt idBRemoval) {
 	}
 
 	idBWantRemovalFailed(t, tt, loop, tr)
+
+	if tt.hidesRoot {
+		idBWantNoRoot(t, root, loop, tr)
+	}
+}
+
+// idBWantNoRoot checks that the path of the step root is in no refusal record,
+// no step log and no finish message of the phase, and that the refusal record
+// names "the step root" in its place.
+//
+// Removal test: remove the strings.ReplaceAll of sandboxDetail, and the path
+// is in the refusal record and in the log.
+func idBWantNoRoot(t *testing.T, root string, got idBLoop, tr *guardTransport) {
+	t.Helper()
+
+	tr.mu.Lock()
+	logged := string(slices.Concat(slices.Collect(idBChunks(tr.logs["second"]))...))
+	tr.mu.Unlock()
+
+	outputs := append([]string{got.fin.Message, logged}, got.refusals...)
+	for _, out := range outputs {
+		if strings.Contains(out, root) {
+			t.Fatalf("output %q holds the path of the step root %q", out, root)
+		}
+	}
+
+	if !strings.Contains(strings.Join(got.refusals, "\n"), "the step root") ||
+		!strings.Contains(logged, "the step root") {
+		t.Fatalf("refusals = %q, log = %q; want \"the step root\" in place of the path", got.refusals, logged)
+	}
 }
 
 // idBLoop is what the step loop did: its finish, the calls of the child,
