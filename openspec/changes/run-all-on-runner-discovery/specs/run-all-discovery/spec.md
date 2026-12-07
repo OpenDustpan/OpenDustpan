@@ -26,7 +26,7 @@ The jobs API SHALL start a discovery job when the request names the kind `discov
 
 ### Requirement: discovery-start-action
 
-The jobs API SHALL check the NEW action `namespace:start-run-all` on the namespace to start and to cancel a discovery job, and `job:read` on the namespace to read it. Each built-in role with `unit:run-plan` SHALL hold `namespace:start-run-all`, except `agent-tools`. These are the built-in roles that hold `changeorder:author` (ADR 197 decision 3), except `agent-tools`. `agent-tools` holds `unit:run-plan`, so it holds `changeorder:author`, and it SHALL NOT hold `namespace:start-run-all`. `admin` and `site-administrator` SHALL hold it, as they hold every other data action. No housekeeping role SHALL hold it. A grant of `site-administrator` on `@server` SHALL reach the action in a namespace only when `access.installationGrantsReachNamespaces` is `true`.
+The jobs API SHALL check the NEW action `namespace:start-run-all` on the namespace to start and to cancel a discovery job, and `job:read` on the namespace to read it. A grant of `site-administrator` on `@server` SHALL reach the action in a namespace only when `access.installationGrantsReachNamespaces` is `true`.
 
 #### Scenario: A caller without the action is refused
 - **WHEN** a principal without `namespace:start-run-all` on the namespace starts a discovery job
@@ -39,6 +39,10 @@ The jobs API SHALL check the NEW action `namespace:start-run-all` on the namespa
 #### Scenario: A site administrator on the installation, setting false
 - **WHEN** `access.installationGrantsReachNamespaces` is `false` and a principal with `site-administrator` on `@server` starts a discovery job in a namespace
 - **THEN** the server answers 403 with `access.denied`, starts no job and writes an audit entry with the outcome denied.
+
+### Requirement: discovery-start-action-roles
+
+Each built-in role with `unit:run-plan` SHALL hold `namespace:start-run-all`, except `agent-tools`. These are the built-in roles that hold `changeorder:author` (ADR 197 decision 3), except `agent-tools`. `agent-tools` holds `unit:run-plan`, so it holds `changeorder:author`, and it SHALL NOT hold `namespace:start-run-all`. `admin` and `site-administrator` SHALL hold it, as they hold every other data action. No housekeeping role SHALL hold it.
 
 #### Scenario: An admin of the namespace
 - **WHEN** a principal with `admin` on the namespace starts a discovery job
@@ -58,11 +62,15 @@ The jobs API SHALL check the NEW action `namespace:start-run-all` on the namespa
 
 ### Requirement: discovery-agent-refused
 
-An agent principal SHALL NOT start a discovery job or make a change order through one. Each layer SHALL stop it alone: the jobs API SHALL refuse a discovery start by a principal of the kind agent before the job exists; the token rule SHALL refuse a discovery token whose starter is an agent; the change order create SHALL keep its refusal of an agent principal with `ErrAgentDenied`. Each refusal SHALL write an audit entry with the outcome denied. Dusty SHALL propose a change order only through the confirm path of ADR 402.
+An agent principal SHALL NOT start a discovery job or make a change order through one. Dusty SHALL propose a change order only through the confirm path of ADR 402. The jobs API SHALL refuse a discovery start by a principal of the kind agent before the job exists. Each layer SHALL stop it alone, and each refusal SHALL write an audit entry with the outcome denied.
 
 #### Scenario: The jobs API refuses an agent start
 - **WHEN** a principal of the kind agent with a grant that holds `namespace:start-run-all` starts a discovery job
 - **THEN** the server answers 403, makes no job and writes an audit entry with the outcome denied.
+
+### Requirement: discovery-agent-refused-later-layers
+
+The token rule SHALL refuse a discovery token whose starter is an agent. The change order create SHALL keep its refusal of an agent principal with `ErrAgentDenied`. Each of these layers SHALL stop it alone, also when the jobs API check is skipped, and each refusal SHALL write an audit entry with the outcome denied.
 
 #### Scenario: The token rule refuses an agent starter
 - **WHEN** the jobs API check is skipped and the token of a discovery job whose starter is an agent calls the change order create route
@@ -74,7 +82,7 @@ An agent principal SHALL NOT start a discovery job or make a change order throug
 
 ### Requirement: discovery-token-limit
 
-The token of a discovery job SHALL have no stored grant. It SHALL act as the starting principal, with the grants of that principal. The server SHALL limit it to the namespace of the job and to the change order of this job: it SHALL create that change order one time and attach revisions to it, and SHALL do nothing else. The token rule SHALL deny each unit action before it asks the next authorizer. The pass-through of `unit:read-outputs` and `unit:read-secrets` that a unit job token has SHALL NOT apply to a discovery token. The token SHALL end at the job end or at its expiry, whichever comes first.
+The token of a discovery job SHALL have no stored grant. It SHALL act as the starting principal, with the grants of that principal. The server SHALL limit it to the namespace of the job and to the change order of this job: it SHALL create that change order one time and attach revisions to it, and SHALL do nothing else. The token SHALL end at the job end or at its expiry, whichever comes first.
 
 #### Scenario: A second create is denied
 - **WHEN** the token of a discovery job that already created its change order calls the change order create route again
@@ -91,6 +99,10 @@ The token of a discovery job SHALL have no stored grant. It SHALL act as the sta
 #### Scenario: The token expires before the job ends
 - **WHEN** the token of a running discovery job expires and the shim then attaches a revision
 - **THEN** the server returns 401 with `identity.ErrJobTokenEnded`, attaches no revision, and the authentication step of the change order route writes an audit entry with the outcome denied. The entry holds neither the token nor its digest.
+
+### Requirement: discovery-token-no-unit-action
+
+The token rule SHALL deny each unit action of a discovery token before it asks the next authorizer. The pass-through of `unit:read-outputs` and `unit:read-secrets` that a unit job token has SHALL NOT apply to a discovery token.
 
 #### Scenario: Unit reads and writes are denied
 - **WHEN** the token of a discovery job calls `unit:read-secrets`, `unit:read-outputs` or `unit:write` on a unit of its namespace, and the next authorizer would allow each call
@@ -186,15 +198,23 @@ A revision that discovery makes SHALL store the dependency edges between its uni
 
 ### Requirement: discovery-job-id-from-token
 
-The server SHALL take the discovery job ID of a change order only from the job token of the caller, never from the request body. The handler of the create SHALL refuse a body that carries a job ID field. The change order service SHALL read the job ID only from the authenticated principal; its input type SHALL have no job ID field. The service SHALL read the stored job by the job ID of the principal and SHALL refuse with `changeorder.ErrInvalid` when the job does not exist, is not of the kind discovery, is not running, is in another namespace than the path, or already has a change order. The handler and the service SHALL read the job kind from the stored job, never from a claim in the request, and SHALL refuse a read error or an unknown kind. Each layer SHALL refuse alone, and each refusal SHALL write one denied audit entry.
+The server SHALL take the discovery job ID of a change order only from the job token of the caller, never from the request body. The handler of the create SHALL refuse a body that carries a job ID field. Each layer SHALL refuse alone, and each refusal SHALL write one denied audit entry.
 
 #### Scenario: A body with a job ID field
 - **WHEN** a discovery job token sends a create with the field `discoveryJob` in the body
 - **THEN** the server answers 400, creates no change order, and writes one audit entry with the outcome denied.
 
+### Requirement: discovery-job-id-service-check
+
+The change order service SHALL read the job ID only from the authenticated principal; its input type SHALL have no job ID field. The service SHALL read the stored job by the job ID of the principal and SHALL refuse with `changeorder.ErrInvalid` when the job does not exist, is not of the kind discovery, is not running, is in another namespace than the path, or already has a change order. Each refusal SHALL write one denied audit entry.
+
 #### Scenario: The job of the token is not a running discovery job of the namespace
 - **WHEN** a create reaches the change order service with no handler check, and the job of the token does not exist, is not of the kind discovery, is not running, is in another namespace than the path, or already has a change order
 - **THEN** the service refuses it with `changeorder.ErrInvalid`, stores nothing, and writes one audit entry with the outcome denied.
+
+### Requirement: discovery-job-kind-from-store
+
+The handler and the service SHALL read the job kind from the stored job, never from a claim in the request, and SHALL refuse a read error or an unknown kind. Each layer SHALL refuse alone, and each refusal SHALL write one denied audit entry.
 
 #### Scenario: The handler cannot read the job of the token
 - **WHEN** a discovery job token sends a create, and the handler's read of the job of the token fails or returns an unknown kind, with no service check
@@ -227,3 +247,35 @@ Only a discovery job token SHALL send `discoveredUnits` or `edges` in a create. 
 #### Scenario: The service gets discovery fields from a person
 - **WHEN** a create with discovered units from a person reaches the change order service with no handler check
 - **THEN** the service refuses it with `changeorder.ErrInvalid`, stores nothing, and writes one audit entry with the outcome denied.
+
+### Requirement: discovery-profile
+
+Only a discovery start SHALL send a profile in the start body. The server SHALL refuse a profile on a unit start, a profile ID that is not valid, and a profile that does not exist in the namespace of the job. The starter SHALL hold `profile:open` on the namespace of the job. Each layer SHALL refuse alone, and each refusal SHALL write one denied audit entry.
+
+#### Scenario: A unit start with a profile
+- **WHEN** a start request of the kind `unit` names a profile
+- **THEN** the server answers 422 with `job.invalid`, starts no job and writes an audit entry with the outcome denied.
+
+#### Scenario: A profile of another namespace
+- **WHEN** a discovery start names a profile that exists only in another namespace
+- **THEN** the server answers 422 with `job.invalid`, starts no job and writes an audit entry with the outcome denied.
+
+#### Scenario: A starter without profile:open
+- **WHEN** a principal with `namespace:start-run-all` and without `profile:open` on the namespace starts a discovery job
+- **THEN** the server answers 403 with `access.denied`, starts no job and writes an audit entry with the outcome denied.
+
+### Requirement: discovery-assignment-kind
+
+The assignment of a discovery phase SHALL carry the kind `discovery`, no unit and the assignment version 2. The assignment of a unit phase SHALL keep version 1. A runner that reads only version 1 SHALL NOT claim a discovery phase. The launcher SHALL refuse an unknown kind, a discovery assignment with a unit, and a unit assignment with no unit.
+
+#### Scenario: An old runner
+- **WHEN** a runner that reads assignment version 1 polls a pool with a queued discovery phase
+- **THEN** the claim does not give it the discovery phase.
+
+#### Scenario: No compatibility path for assignment version 1
+- **WHEN** the server makes the assignment of a discovery phase
+- **THEN** the assignment carries version 2 and the kind `discovery`, and the server makes no version 1 copy of it and has no converter from version 1.
+
+#### Scenario: A discovery assignment with a unit
+- **WHEN** the launcher gets an assignment with the kind `discovery` and a unit
+- **THEN** the launcher runs no step, and the phase ends `failed`.

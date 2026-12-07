@@ -1,5 +1,5 @@
 ---
-version: 5
+version: 7
 ---
 
 Roadmap: `docs/roadmap.md:769` (A person delegates to Dusty).
@@ -76,7 +76,7 @@ Out of scope:
 Depends on:
 
 - `person-delegates-dusty`, re-written after ADR 402. The re-written change does not exist yet.
-- `every-step-audited` (the field `ApprovalID`, the fields `ApprovalID`, `Reason` and `Cause` of `ToolCallRecord`, the `ToolAuditor` adapter, the `StepID` that `RecordToolCall` returns, the method `RecordToolOutcome`, the port `audit.MultiAppender` and the code `audit.entry-write-unavailable`). Task 2.8 fills those fields at each tool call. Tasks 1.7 to 1.11 hold the `Toolset` assertions that moved from `every-step-audited` (its old tasks 1.1 to 1.2c), because main has no production `Toolset` and this change edits it. Task 3.5 holds the e2e step of an agent step that moved from `every-step-audited`. `every-step-audited` does not depend on this change.
+- `every-step-audited` (the field `ApprovalID`, the fields `ApprovalID`, `Reason` and `Cause` of `ToolCallRecord`, the `ToolAuditor` adapter, the `StepID` that `RecordToolCall` returns, the method `RecordToolOutcome`, the port `audit.MultiAppender` and the code `audit.entry-write-unavailable`, which `every-step-audited` owns and adds). Task 2.8 fills those fields at each tool call. Tasks 1.7 to 1.11 hold the `Toolset` assertions that moved from `every-step-audited` (its old tasks 1.1 to 1.2c), because main has no production `Toolset` and this change edits it. Task 3.5 holds the e2e step of an agent step that moved from `every-step-audited`. `every-step-audited` does not depend on this change.
 - `dusty-agent-principal-on-model-connect` (archived 2026-12-05, on main).
 
 Builds on (not a change):

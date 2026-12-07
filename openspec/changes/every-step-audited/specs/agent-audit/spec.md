@@ -182,11 +182,23 @@ The chain check SHALL include the approval ID and the reason of each agent entry
 
 ### Requirement: reads-fail-fast-in-a-database-gap
 
-When a caller lists entries or checks the chain while the database is unavailable, the server SHALL answer 503 with `Retry-After: 5` and `audit.unavailable`.
+When a caller lists entries or checks the chain while the database is unavailable, the server SHALL answer 503 with `Retry-After: 5` and `namespace.unavailable`, the answer of every API to a database gap.
 
 #### Scenario: read-during-a-gap
 - **WHEN** the database is unavailable
-- **THEN** the server answers 503 with `Retry-After: 5` and `audit.unavailable`
+- **THEN** the server answers 503 with `Retry-After: 5` and `namespace.unavailable`
+
+### Requirement: write-in-a-database-gap-answers-unavailable
+
+When the audit store cannot write an entry of a record because the database is unavailable, the adapter SHALL return an error that wraps `namespace.ErrUnavailable`, and the server SHALL answer 503 with `Retry-After: 5` and `namespace.unavailable`, not `audit.entry-write-unavailable`.
+
+#### Scenario: write-during-a-gap
+- **WHEN** the append of the entry of an allowed record, of a denied record or of a reveal entry fails because the database is unavailable
+- **THEN** the adapter returns an error that wraps `namespace.ErrUnavailable`, no entry of the record exists, and the answer is 503 with `Retry-After: 5` and `namespace.unavailable`
+
+#### Scenario: write-gap-wins-over-the-class-of-the-domain
+- **WHEN** the error of the failed write wraps both `namespace.ErrUnavailable` and `audit.ErrInvalidEntry`, and the class of the domain maps every error to `audit.entry-write-unavailable`
+- **THEN** the answer is 503 with `Retry-After: 5` and `namespace.unavailable`
 
 ### Requirement: installation-scope-steps-are-audited
 

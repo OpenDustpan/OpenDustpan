@@ -1,5 +1,5 @@
 ---
-version: 3
+version: 4
 ---
 
 ## Context
@@ -14,6 +14,11 @@ version: 3
 2. **No step for the static layer.** A start with the key reads no request, so no step applies (ADR 385 decision 1, ADR 212 decision 3). The change between two starts writes the audit entry that `SyncStatic` writes for each static setting.
 3. **A server with no console sign-in refuses on to off.** `requireFreshStep` takes the edits. When `h.signIn` is nil and an edit turns `freshAuthEnabled` from on to off, it returns the fresh-step error. The message names `--fresh-auth-enabled` and `DUSTPAN_FRESH_AUTH_ENABLED`. The refusal writes an audit entry, as each refusal of the settings handler does. Other edits keep the current rule for a handler with no sign-in wiring.
 4. **Defense in depth.** The setting service checks the same rule: a weaker change of `freshAuthEnabled` with no fresh proof in the request context and no sign-in wiring is refused, also when the handler does not check. A test sends the edit to the service directly.
+
+5. **The e2e harness gets the static key.** Three files of `e2e/` change, and no other file of `e2e/`:
+   - `e2e/binary.go`: `backendConfig` gets the field `freshAuthEnabled string`, in the form of `auditChain`. `serveArgs` appends `--fresh-auth-enabled=<value>` when the field is not empty. The three keyed literals of `backendConfig` set `freshAuthEnabled: ""`: the literal in `binary.go` that `cfg := backendConfig{` starts, the literal of `binaryBackendConfig` in `binary.go`, and the literal of `plainBackendConfig` in `e2e/upgrade.go`.
+   - `e2e/upgrade.go`: the restart helper `func (e *Env) SetFreshAuthEnabled(setting string)`, next to `SetAuditChain`. It sets the value that the next `StartServer` uses. It also gets the literal fill above.
+   - `e2e/settings_test.go`: the new test `TestFreshAuthStaticSettingNoSignIn`, with the steps of task 3.2. The env of the test has no sign-in and no `--public-url`.
 
 ## Risks
 
