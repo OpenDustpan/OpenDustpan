@@ -23,22 +23,36 @@ The change check-reach-when-grant-membership checks cover inside the write trans
 Go (pkg/access):
 
 ```go
-// ReachPair is one action on one object of an approved reach. (NEW)
-type ReachPair struct {
-	Action identity.Action
-	Object identity.Object
-}
+// The element type is the existing HeldAction (pkg/access/reach.go:137):
+// one action on one object. coverProof.ApprovedReach (pkg/access/cover.go:22)
+// returns []HeldAction already. This change adds no second type for the pair.
 
-// Grant gets one NEW field. The preflight adds it with the zero value (nil, the empty set).
+// Grant gets one NEW field. This change adds it; existing literals get the zero value (nil, the empty set).
 type Grant struct {
 	// ... the fields of main (pkg/access/access.go:455)
-	ApprovedReach []ReachPair // NEW: sorted by Action, then by Object.String(); no duplicates
+	ApprovedReach []HeldAction // NEW: sorted by Action, then by Object.String(); no duplicates
 }
 
 // RoleApprovedReach gives the sorted pairs of the delegation actions of role on obj.
 // A role with no delegation action gives nil (the empty set). (NEW)
-func RoleApprovedReach(role Role, obj identity.Object) []ReachPair
+func RoleApprovedReach(role Role, obj identity.Object) []HeldAction
 ```
+
+Field and fills (in this change, with no change of behavior for the filled literals): add the field `ApprovedReach []HeldAction` as the last field of `access.Grant` (pkg/access/access.go:455), with the doc comment above. Set `ApprovedReach: nil` in each keyed `access.Grant{...}` literal that golangci-lint (exhaustruct) requires to be complete, and in no other place. These are 19 literals in 11 files on main:
+
+- e2e/jobs_starter.go:63
+- e2e/passkey_signin.go:205
+- e2e/signin_token.go:723
+- internal/agent/agenttest/connectstore.go:280, 439, 825, 1153, 1184, 1228, 1264, 1281
+- pkg/access/accesstest/accesstest.go:206
+- pkg/access/accesstest/bench.go:251
+- pkg/access/accesstest/bench_protected.go:144
+- pkg/accesstoken/accesstokentest/host.go:46
+- pkg/firstadmin/firstadmintest/suite.go:637
+- pkg/principal/principaltest/breakglass_count.go:708
+- pkg/tempadmin/tempadmintest/tempadmintest.go:387, 500
+
+No nolint comment and no lint exclusion. Check: `make test-changed` passes, and `git grep -n "ApprovedReach"` shows the field, its doc comment, the nil fills above and the uses of this change only.
 
 Errors. `CreateGrant` and `CreateHostRecovery` of each adapter return an error that wraps `access.ErrInvalid` (pkg/access/access.go:63) and write no row when the reach is not sorted, has a duplicate pair, or differs from the reference of decision 5. They return an error that wraps `access.ErrUnknownAction` (pkg/access/access.go:96) and write no row when a pair names an action that is not known. The signatures of `Service.Grant`, `CreateGrant` and `CreateHostRecovery` do not change.
 

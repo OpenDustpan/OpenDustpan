@@ -239,7 +239,18 @@ func (s *Store) inFencedAuditedTx(
 func (s *Store) inLockedFencedAuditedTx(
 	ctx context.Context, fence namespace.Fence, e audit.Entry, fn func(q *db.Queries) error,
 ) error {
-	if err := checkFencedEntry(fence, e); err != nil {
+	return s.inLockedFencedAuditedTxOf(ctx, fence, &e, fn)
+}
+
+// inLockedFencedAuditedTxOf is inLockedFencedAuditedTx with an entry that fn
+// may change before the append, as inFencedAuditedTx allows. It takes the same
+// locks in the same order and appends the entry that e points to after fn. A
+// writer that sets the object ID or the changes inside fn uses it: the value
+// form would append the entry as it was before fn.
+func (s *Store) inLockedFencedAuditedTxOf(
+	ctx context.Context, fence namespace.Fence, e *audit.Entry, fn func(q *db.Queries) error,
+) error {
+	if err := checkFencedEntry(fence, *e); err != nil {
 		return err
 	}
 
@@ -252,7 +263,7 @@ func (s *Store) inLockedFencedAuditedTx(
 			return err
 		}
 
-		if _, err := appendAuditEntry(ctx, tx.q, e); err != nil {
+		if _, err := appendAuditEntry(ctx, tx.q, *e); err != nil {
 			return fmt.Errorf("append audit entry: %w", err)
 		}
 

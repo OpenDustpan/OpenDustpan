@@ -42,11 +42,11 @@ The launcher SHALL check the step user once, before the session exchange. It SHA
 
 ### Requirement: Capability sets of the launcher
 
-In `run` mode, the launcher SHALL read its capability sets once, before the session exchange. With no step user, it SHALL first drop permitted, effective and ambient with `capset`. Then all three SHALL be empty. With a step user, permitted and effective SHALL be exactly `CAP_SETUID` and `CAP_SETGID`, and ambient empty. `NoNewPrivs` SHALL be 1. The bounding set SHALL not be checked. A refusal SHALL end with `ExitSandbox`. The launcher SHALL be built with `CGO_ENABLED=0`.
+In `run` mode with a step user, the launcher SHALL read its capability sets once, before the session exchange. Permitted and effective SHALL be exactly `CAP_SETUID` and `CAP_SETGID`, and ambient empty. `NoNewPrivs` SHALL be 1. The bounding set SHALL not be checked. With no step user, the launcher SHALL not drop, read or check the capability sets. A refusal SHALL end with `ExitSandbox`. The launcher SHALL be built with `CGO_ENABLED=0`.
 
-#### Scenario: full bounding set and no step user
-- **WHEN** a non-root launcher with a full bounding set and no step user starts `run`
-- **THEN** the check passes, and permitted, effective and ambient are empty
+#### Scenario: no step user and no capability check
+- **WHEN** a root launcher with its default capabilities and no step user starts `run`
+- **THEN** the launcher does not read or check its capability sets, and starts the session exchange
 
 #### Scenario: capability missing
 - **WHEN** the step user is `3000:3000` and the effective set has no `CAP_SETUID`
@@ -250,7 +250,7 @@ The `process` coordinator and the Kubernetes coordinator SHALL start the launche
 
 ### Requirement: Record of the user of a step
 
-When the session has a step user, the step end SHALL carry `runAs` with the `uid` and the `gid` of the step, each from 0 to 4294967294, and the launcher SHALL NOT send `runAs` when the session has no step user. For a session with a step user, the server SHALL refuse a step end with no `runAs`, a bad value, or a `runAs` other than the step user of the session. For a session with no step user, the server SHALL accept a step end with no `runAs` and SHALL refuse a step end with `runAs`. Each refusal SHALL be status 400 with error code `invalid`, and the audit entry `runner.step.end-refused` with outcome denied. A step with no stored `runAs` SHALL show `"runAs": null` in the job API.
+When the session has a step user, the step end SHALL carry `runAs` with the `uid` and the `gid` of the step, each from 0 to 4294967294, and the launcher SHALL NOT send `runAs` when the session has no step user. A step with no stored `runAs` SHALL show `"runAs": null` in the job API.
 
 #### Scenario: job API shows the user
 - **WHEN** a step ran as `3000:3000` and an operator reads the job
@@ -259,6 +259,10 @@ When the session has a step user, the step end SHALL carry `runAs` with the `uid
 #### Scenario: step with no record of its user
 - **WHEN** a step has no step end and an operator reads the job
 - **THEN** the step holds `"runAs": null`, not `{"uid": 0, "gid": 0}`
+
+### Requirement: Server check of the user of a step
+
+For a session with a step user, the server SHALL refuse a step end with no `runAs`, a bad value, or a `runAs` other than the step user of the session. For a session with no step user, the server SHALL accept a step end with no `runAs` and SHALL refuse a step end with `runAs`. Each refusal SHALL be status 400 with error code `invalid`, and the audit entry `runner.step.end-refused` with outcome denied.
 
 #### Scenario: step end without runAs for a step user
 - **WHEN** the session has the step user `3000:3000` and a launcher sends a step end with no `runAs`

@@ -1036,6 +1036,65 @@ func (s *Service) CheckGroupReach(ctx context.Context, caller identity.Principal
 	return nil
 }
 
+// GroupReachCheck implements principal.GroupReach: it returns the MemberCheck
+// that a member add to the group groupID, by caller, runs in its write
+// transaction. The check reads the grants of the group, their roles and the
+// reach of each target through the existing scope helper (Service.within), as
+// the existing grant check does, and builds the cover proof. When r does not
+// give the grant reads of the access package, it refuses with an error that
+// wraps the denied error of the identity package.
+func (s *Service) GroupReachCheck(caller identity.Principal, groupID string) principal.MemberCheck {
+	return func(ctx context.Context, r principal.GroupReads) error {
+		if caller.Admin {
+			return nil
+		}
+
+		// The store passes a value that implements principal.GroupReads,
+		// access.GrantReads and access.ReachReads. We need the reach reads
+		// for the check.
+		reachReads, ok := r.(ReachReads)
+		if !ok {
+			return fmt.Errorf("%w: the store passed reads that do not implement access.ReachReads", identity.ErrDenied)
+		}
+
+		// Use the same pattern as grantCheck: create a service copy with
+		// the transaction reads and run the check on it.
+		w, ctx := s.within(ctx, reachReads, identity.ServerObject(), []identity.Object{identity.ServerObject()})
+
+		grants, err := reachReads.GrantsOf(ctx, Subject{Kind: SubjectGroup, ID: groupID})
+		if err != nil {
+			return fmt.Errorf("%w: read the grants of group %q: %w", identity.ErrDenied, groupID, err)
+		}
+
+		for i := range grants {
+			if err := checkOneGroupGrant(ctx, w, caller, grants[i]); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+}
+
+// checkOneGroupGrant checks the cover of one grant of the group: it reads the
+// role and checks that caller covers the reach of its target. A deleted custom
+// role gives nothing, so it checks nothing.
+func checkOneGroupGrant(ctx context.Context, w *Service, caller identity.Principal, grant Grant) error {
+	role, err := w.getRoleFromReads(ctx, grant.Role)
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("%w: read the role %q: %w", identity.ErrDenied, grant.Role, err)
+	}
+
+	if err := w.checkPrincipalReach(ctx, caller, grant.Object, role); err != nil {
+		return fmt.Errorf("%w: %w", identity.ErrDenied, err)
+	}
+
+	return nil
+}
+
 // CheckMove runs the escalation check of a move. A grant on the target that is
 // added after the check and before the move is written is not checked here.
 // Only a caller with manage-access on the collection can add a grant to it, and
@@ -1113,6 +1172,11 @@ func (s *Service) namespaceDefault(e audit.Entry, ns namespace.Namespace) (*Name
 	}
 
 	return &NamespaceDefault{Collection: col, Rules: rules, Entry: e}, nil
+}
+
+// getRoleFromReads reads a single role from the transaction reads.
+func (s *Service) getRoleFromReads(ctx context.Context, id string) (Role, error) {
+	return s.GetRole(ctx, id)
 }
 
 // isSiteAdministrator reports whether the access decision makes caller a

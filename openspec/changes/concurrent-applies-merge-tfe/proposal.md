@@ -1,3 +1,7 @@
+---
+version: 2
+---
+
 Roadmap: `docs/roadmap.md:638` (Serve base per claim and merge atomically.).
 
 Issue: #4127

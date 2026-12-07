@@ -80,9 +80,9 @@ While a claim is active, the server SHALL reject a state write that carries a mi
 - **WHEN** a claim expires between read and commit
 - **THEN** the server rejects the commit with 409 and the code claim.ended and keeps current state unchanged
 
-#### Scenario: Foreign claim is rejected
-- **WHEN** an upload carries a claim of another workspace
-- **THEN** the server rejects the write with no state change
+#### Scenario: Claim on another workspace is not used
+- **WHEN** the job of a version holds a claim only on another workspace
+- **THEN** the server does not use that claim, does not merge against its base, writes no touch on it, and takes the plain upload path with its existing checks
 
 ### Requirement: Superseded base
 
@@ -141,8 +141,16 @@ Where a strict whole-unit case applies to a run, the server SHALL hold the whole
 - **THEN** the server answers 423 whole-unit-locked until the running apply ends
 
 #### Scenario: Local run without wrapper holds lock
-- **WHEN** a local run without a job credential writes while a runner apply runs
-- **THEN** the server answers 423 whole-unit-locked and a concurrent runner job waits
+- **WHEN** a state version with no origin job is uploaded while an accepted claim of a runner job is live on the workspace
+- **THEN** the upload fails with ErrWholeUnitLocked, the server answers 423 whole-unit-locked, and nothing is written
+
+#### Scenario: Locked upload without a claim keeps the existing path
+- **WHEN** a job that holds the workspace lock and has no claim on the workspace uploads state
+- **THEN** the upload takes the existing upload path, and the lock ID of the version does not select the merge
+
+#### Scenario: Claim ends before the commit
+- **WHEN** the claim of a merge ends after the claim lookup and before the commit transaction
+- **THEN** the commit transaction finds no live claim, the upload fails with ErrClaimEnded, and nothing is written
 
 ### Requirement: Capability retry and force
 
