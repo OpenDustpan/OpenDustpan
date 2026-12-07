@@ -1,5 +1,5 @@
 ---
-version: 2
+version: 3
 ---
 
 Issue: #3257.
@@ -42,7 +42,7 @@ The path after this change (setting on):
 
 - `pkg/session/proof.go` (NEW) and `pkg/session/proof_test.go` (NEW)
 - `internal/sessionauth/sessionauth.go`
-- `internal/api/jobs/approve.go`, `internal/api/jobs/confirm.go`, `internal/api/jobs/jobs.go`
+- `internal/api/jobs/approve.go`, `internal/api/jobs/confirm.go`, `internal/api/jobs/jobs.go`, `internal/api/jobs/routes.go`
 - `internal/api/jobs/approve_test.go`, `internal/api/jobs/confirm_redact_test.go`
 - `e2e/e2e_test.go`
 - `docs/guides/approval-rules.md`

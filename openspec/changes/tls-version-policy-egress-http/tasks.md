@@ -25,6 +25,10 @@ Each security test below sends hostile input to one layer, as if the other layer
   - `internal/casauth/casauth.go`.
   - `pkg/forge/github/github.go`.
   - `cmd/opendustpan/auditsinks.go` and `cmd/opendustpan/logsinks.go`.
+  The `Config` of `internal/trustkeys`, `internal/casauth` and `pkg/forge/github` carries the policy to the options. In `pkg/dustpan/trustrules.go` (the `trustkeys.Config` literal) and `pkg/dustpan/githost.go` (the `github.Config` literal), pass the policy that the start builds. Set the policy in each keyed literal of these `Config` types:
+  - `internal/trustkeys/trustkeys_test.go` (2 literals).
+  - `internal/casauth/method_test.go`.
+  - `pkg/forge/github/appbudget_internal_test.go`, `pkg/forge/github/commit_test.go`, `pkg/forge/github/conformance_test.go`, `pkg/forge/github/files_grant_test.go`, `pkg/forge/github/files_test.go`, `pkg/forge/github/github_test.go` (2 literals) and `pkg/forge/github/review_test.go`.
   Update the doc comments in `pkg/notify/ports.go` and `internal/issuerfetch/issuerfetch.go`. The callers, fakes, suites, docs and e2e files that refer to the symbols of this task are in its scope. Update each one that the compiler shows must change:
   - `pkg/notify/chat/export_internal_test.go`.
   - `pkg/notify/chat/sender_test.go`.
