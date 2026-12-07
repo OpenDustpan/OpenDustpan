@@ -4080,7 +4080,10 @@
             "additionalProperties": {
               "type": "string"
             },
-            "type": "object"
+            "type": [
+              "object",
+              "null"
+            ]
           },
           "source": {
             "type": "string"
@@ -4127,6 +4130,7 @@
           "namespace",
           "operation",
           "phases",
+          "requiredLabels",
           "state",
           "steps",
           "unit",
@@ -9578,6 +9582,12 @@
           },
           "reason": {
             "type": "string"
+          },
+          "requiredLabels": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
           },
           "unit": {
             "oneOf": [
