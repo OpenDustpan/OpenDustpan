@@ -8,6 +8,10 @@ Each housekeeping run SHALL authorize its action through the stored grants of it
 - **WHEN** the artifact sweep deletes an expired artifact
 - **THEN** the audit entry names the housekeeping principal of the artifact sweep, never `@server`
 
+#### Scenario: Operator reads the entry of a sweep in the audit API
+- **WHEN** an operator reads the audit entry of a sweep with `GET /api/audit/entries` or `GET /api/audit/entries/{sequence}`
+- **THEN** the `subject` of the entry is the housekeeping principal of that sweep, never `@server`
+
 ### Requirement: A revoke stops only its purpose
 
 When an operator revokes the grant of one housekeeping principal, the server SHALL refuse only the work of that purpose, write a denial audit entry, and run the other purposes as before.
