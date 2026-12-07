@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"opendustpan.org/opendustpan/e2e"
+	"opendustpan.org/opendustpan/pkg/access"
 )
 
 // rulesPath is the placement rule route of the namespace of the harness.
@@ -51,7 +52,8 @@ func catchAllRuleID(t *testing.T, env *e2e.Env, tool string) string {
 	}
 
 	for _, rule := range list.Rules {
-		if rule.Tool == tool && rule.Project == "*" && rule.Stack == "*" && rule.Collection == e2e.CatchAllCollection {
+		isCatchAll := rule.Project == "*" && rule.Stack == "*"
+		if rule.Tool == tool && isCatchAll && rule.Collection == access.DefaultCollectionName {
 			return rule.ID
 		}
 	}
@@ -71,7 +73,7 @@ func withoutCatchAllRule(t *testing.T, env *e2e.Env, tool string, fn func()) {
 
 	ctx := t.Context()
 	id := catchAllRuleID(t, env, tool)
-	collectionID := placementCollectionID(ctx, t, env, e2e.Namespace, e2e.CatchAllCollection)
+	collectionID := placementCollectionID(ctx, t, env, e2e.Namespace, access.DefaultCollectionName)
 
 	status, body, err := env.ServerAPIStatus(ctx, http.MethodDelete, rulesPath+"/"+id, "")
 	if err != nil || status != http.StatusNoContent {

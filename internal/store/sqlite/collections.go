@@ -112,6 +112,13 @@ func (s *Store) DeleteCollection(
 			return idErr
 		}
 
+		// The rules name the collection by its stable ID, so the delete of a
+		// collection that a rule names is refused, before any row of the
+		// collection changes. The administrator deletes the rule first.
+		if err := refuseCollectionOfRules(ctx, q, ref, id); err != nil {
+			return err
+		}
+
 		if revokeErr := s.revokeCollectionGrants(ctx, q, id, e); revokeErr != nil {
 			return revokeErr
 		}
@@ -126,13 +133,6 @@ func (s *Store) DeleteCollection(
 		}
 
 		e.Changes = append(e.Changes, removed...)
-
-		rules, placementErr := purgePlacementRules(ctx, q, ref, audit.MaxChanges-len(e.Changes))
-		if placementErr != nil {
-			return placementErr
-		}
-
-		e.Changes = append(e.Changes, rules...)
 
 		return removeCollection(ctx, q, ref)
 	})

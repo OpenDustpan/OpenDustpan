@@ -706,6 +706,8 @@ func classifyCollection(err error) (problem.Problem, bool) {
 		return problem.New(http.StatusConflict, errcode.CollectionAlreadyExists, err.Error()), true
 	case errors.Is(err, collection.ErrNotEmpty):
 		return problem.New(http.StatusConflict, errcode.CollectionNotEmpty, err.Error()), true
+	case errors.Is(err, collection.ErrRuleNames):
+		return problem.New(http.StatusConflict, errcode.CollectionRuleNamed, err.Error()), true
 	case errors.Is(err, collection.ErrCollectionChanged):
 		return problem.New(http.StatusConflict, errcode.CollectionChanged, err.Error()), true
 	case errors.Is(err, collection.ErrNoCollection):

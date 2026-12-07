@@ -157,7 +157,8 @@ func checkIPAllowlistCreateLocked(ctx context.Context, t *testing.T, env *e2e.En
 
 	ipAllowlistCall(ctx, t, env, ipAllowlistStep{
 		step:   "create the locked namespace",
-		method: http.MethodPost, path: "/api/server/namespaces", body: `{"name":"locked"}`,
+		method: http.MethodPost, path: "/api/server/namespaces",
+		body: `{"name":"locked","defaultPlacement":false}`,
 		want: http.StatusCreated,
 	})
 }
@@ -380,7 +381,8 @@ func checkIPAllowlistLeavesOpenAlone(ctx context.Context, t *testing.T, env *e2e
 
 	ipAllowlistCall(ctx, t, env, ipAllowlistStep{
 		step:   "create the open namespace",
-		method: http.MethodPost, path: "/api/server/namespaces", body: `{"name":"open"}`,
+		method: http.MethodPost, path: "/api/server/namespaces",
+		body: `{"name":"open","defaultPlacement":false}`,
 		want: http.StatusCreated,
 	})
 	ipAllowlistCall(ctx, t, env, ipAllowlistStep{

@@ -69,6 +69,59 @@ func newFake() *fakePlacer {
 	return &fakePlacer{missing: false, remade: false, invalid: false}
 }
 
+// orderedPlacer holds an ordered list of rules and places a new stack by the
+// first rule that matches it, as the store does.
+type orderedPlacer struct {
+	rules []collection.Rule
+	// ids maps the name of a collection to its stable ID.
+	ids map[string]string
+}
+
+func (f *orderedPlacer) Place(
+	_ context.Context, ns namespace.Name, tool, project, stackName string,
+) (collection.Rule, error) {
+	rule, ok := collection.FirstMatch(f.rules, tool, project, stackName)
+	if !ok {
+		return collection.Rule{}, &collection.PlacementError{
+			Namespace: ns, Tool: tool, Project: project, Stack: stackName,
+		}
+	}
+
+	return rule, nil
+}
+
+func (f *orderedPlacer) CollectionID(_ context.Context, obj identity.Object) (string, bool, error) {
+	id, ok := f.ids[obj.CollectionName()]
+
+	return id, ok, nil
+}
+
+// placer returns the Placer that uses f.
+func (f *orderedPlacer) placer() *pulumi.Placer {
+	return &pulumi.Placer{Rules: f, Collections: f}
+}
+
+// ruleSpec holds the fields of a Pulumi placement rule that a test makes.
+type ruleSpec struct {
+	id             string
+	project        string
+	stack          string
+	collectionID   string
+	collectionName string
+	position       int
+}
+
+// byRule returns a rule of the Pulumi tool for the patterns and the
+// collection that the spec names.
+func byRule(spec ruleSpec) collection.Rule {
+	return collection.Rule{
+		CreatedAt: time.Unix(1, 0), ID: spec.id, Namespace: "acme", Tool: collection.ToolPulumi,
+		Project: collection.Pattern(spec.project), Stack: collection.Pattern(spec.stack),
+		CollectionID: spec.collectionID, CollectionName: collection.Name(spec.collectionName),
+		CreatedBy: "tester", Position: spec.position,
+	}
+}
+
 func (f *fakePlacer) Place(
 	_ context.Context, ns namespace.Name, tool, project, stackName string,
 ) (collection.Rule, error) {
@@ -257,6 +310,148 @@ func TestCreateStackPlacement(t *testing.T) {
 				)
 			}
 		})
+	}
+}
+
+// TestCreateStackFirstRuleWins proves that a stack that matches two rules
+// goes into the collection of the first one.
+func TestCreateStackFirstRuleWins(t *testing.T) {
+	t.Parallel()
+
+	narrow := byRule(
+		ruleSpec{
+			id:             "plr-narrow",
+			project:        "*",
+			stack:          "dev",
+			collectionID:   "col-2",
+			collectionName: "payments-prod",
+			position:       1,
+		},
+	)
+	wide := byRule(
+		ruleSpec{
+			id:             "plr-wide",
+			project:        "*",
+			stack:          "*",
+			collectionID:   "col-1",
+			collectionName: "payments",
+			position:       2,
+		},
+	)
+	p := &orderedPlacer{
+		rules: []collection.Rule{narrow, wide},
+		ids:   map[string]string{"payments": "col-1", "payments-prod": "col-2"},
+	}
+
+	h, stores := newPlacingHandler(t, selectiveAuthorizer{deny: nil}, nil,
+		stategate.Off("the test keeps no gates"), p.placer())
+
+	if rec := postStack(t, h, "web", "dev"); rec.Code != http.StatusOK {
+		t.Fatalf("status = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+
+	got := stores.placed[0]
+	if got.Collection.String() != "acme/payments-prod" || got.CollectionID != "col-2" {
+		t.Fatalf("the stack went into %s (%s), want acme/payments-prod (col-2)", got.Collection, got.CollectionID)
+	}
+}
+
+// TestCreateStackCatchAllPlacesRest proves that a catch-all rule after a
+// narrow rule places only the stacks that the narrow rule does not match.
+func TestCreateStackCatchAllPlacesRest(t *testing.T) {
+	t.Parallel()
+
+	narrow := byRule(
+		ruleSpec{
+			id:             "plr-narrow",
+			project:        "*",
+			stack:          "prod*",
+			collectionID:   "col-2",
+			collectionName: "payments-prod",
+			position:       1,
+		},
+	)
+	wide := byRule(
+		ruleSpec{
+			id:             "plr-wide",
+			project:        "*",
+			stack:          "*",
+			collectionID:   "col-1",
+			collectionName: "payments",
+			position:       2,
+		},
+	)
+	p := &orderedPlacer{
+		rules: []collection.Rule{narrow, wide},
+		ids:   map[string]string{"payments": "col-1", "payments-prod": "col-2"},
+	}
+
+	h, stores := newPlacingHandler(t, selectiveAuthorizer{deny: nil}, nil,
+		stategate.Off("the test keeps no gates"), p.placer())
+
+	if rec := postStack(t, h, "web", "prod-eu"); rec.Code != http.StatusOK {
+		t.Fatalf("status = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	if got := stores.placed[0]; got.Collection.String() != "acme/payments-prod" {
+		t.Fatalf("the narrow rule did not place the stack: %s", got.Collection)
+	}
+
+	h2, stores2 := newPlacingHandler(t, selectiveAuthorizer{deny: nil}, nil,
+		stategate.Off("the test keeps no gates"), p.placer())
+
+	if rec := postStack(t, h2, "web", "anything-else"); rec.Code != http.StatusOK {
+		t.Fatalf("status = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	if got := stores2.placed[0]; got.Collection.String() != "acme/payments" {
+		t.Fatalf("the catch-all did not place the stack: %s", got.Collection)
+	}
+}
+
+// TestCreateStackPlacementByRule proves that a refused create writes one
+// audit entry that names the unit, so a user can ask why the stack is missing.
+func TestCreateStackPlacementByRule(t *testing.T) {
+	t.Parallel()
+
+	log := newTestAudit()
+	other := byRule(
+		ruleSpec{
+			id:             "plr-other",
+			project:        "other",
+			stack:          "*",
+			collectionID:   "col-1",
+			collectionName: "payments",
+			position:       1,
+		},
+	)
+	p := &orderedPlacer{rules: []collection.Rule{other}, ids: map[string]string{"payments": "col-1"}}
+
+	h, stores := newPlacingHandler(t, selectiveAuthorizer{deny: nil}, log,
+		stategate.Off("the test keeps no gates"), p.placer())
+
+	rec := postStack(t, h, "web", unknownStackName)
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("status = %d %s, want 422", rec.Code, rec.Body.String())
+	}
+
+	checkErrorCode(t, rec.Body.Bytes(), errcode.PlacementNoMatch)
+
+	if len(stores.created) != 0 || len(stores.placed) != 0 {
+		t.Fatal("a refused placement created a stack")
+	}
+
+	entries, err := log.List(t.Context(), "acme", audit.Page{Size: 0, Before: 0})
+	if err != nil || len(entries.Entries) != 1 {
+		t.Fatalf("refusal audit has %d entries, %v, want 1", len(entries.Entries), err)
+	}
+
+	e := entries.Entries[0]
+	if e.Outcome != audit.OutcomeDenied || e.Action != string(identity.ActionCollectionCreateUnit) ||
+		e.Namespace != "acme" || e.Subject != "tester" || e.Reason == "" {
+		t.Errorf("refusal audit = %+v", e)
+	}
+
+	if e.Object != "pulumi:acme/web/"+unknownStackName {
+		t.Errorf("refusal audit names %q, want the unit pulumi:acme/web/%s", e.Object, unknownStackName)
 	}
 }
 

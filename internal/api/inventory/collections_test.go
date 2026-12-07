@@ -30,6 +30,9 @@ type memCollections struct {
 	members     map[collection.UnitRef]collection.Name
 	units       map[collection.UnitRef]bool
 	entries     []audit.Entry
+	// ruleNamed holds the keys of the collections that a placement rule names.
+	// A delete of one fails with collection.ErrRuleNames.
+	ruleNamed map[string]bool
 }
 
 func newMemCollections() *memCollections {
@@ -38,6 +41,7 @@ func newMemCollections() *memCollections {
 		members:     map[collection.UnitRef]collection.Name{},
 		units:       map[collection.UnitRef]bool{},
 		entries:     nil,
+		ruleNamed:   map[string]bool{},
 	}
 }
 
@@ -130,6 +134,10 @@ func (m *memCollections) DeleteCollection(
 	key := collectionKey(ref.Namespace, ref.Name)
 	if _, ok := m.collections[key]; !ok {
 		return collection.ErrNotFound
+	}
+
+	if m.ruleNamed[key] {
+		return collection.ErrRuleNames
 	}
 
 	for _, name := range m.members {

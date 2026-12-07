@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/e2e"
+	"opendustpan.org/opendustpan/pkg/access"
 )
 
 // collectionAgent is the User-Agent of the collection requests. The route
@@ -133,7 +134,7 @@ func collectionsScenario(t *testing.T, env *e2e.Env) {
 		{
 			name: "move the workspace into payments", method: http.MethodPut, path: collectionUnitPath(),
 			body: moveBody(t, "payments"), want: http.StatusOK,
-			check: collectionHolds(`"previousCollection":"` + e2e.CatchAllCollection + `"`),
+			check: collectionHolds(`"previousCollection":"` + access.DefaultCollectionName + `"`),
 		},
 		{
 			name: "a collection with a unit cannot be deleted", method: http.MethodDelete,
