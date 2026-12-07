@@ -83,6 +83,10 @@ func TestStartPinnedRevisionReachesTheService(t *testing.T) {
 	if loc.Ref != "main" || loc.Revision != revision {
 		t.Errorf("location = %+v, want ref main and the pinned revision", loc)
 	}
+
+	if strings.Contains(rec.Body.String(), `"refProtected":true`) {
+		t.Errorf("body = %s, want refProtected not true for a pinned revision", rec.Body.String())
+	}
 }
 
 // TestStartSourceFilterUnavailable proves that a start whose source filter
