@@ -438,6 +438,7 @@ func putLogBody(signed []byte, body io.Reader) logSender {
 		sess := runner.Session{
 			ID: "", Kind: runner.SessionKindLauncher, Operation: s.work.Operation, Token: s.work.Token,
 			Runner: s.runner.id, Key: runner.Key{Public: nil, CreatedAt: time.Time{}}, CreatedAt: time.Time{},
+			StepUser: nil,
 		}
 
 		return runnerapi.PutLog(t.Context(), s.handler, sess, runnerapi.LogPut{
@@ -693,6 +694,7 @@ func TestSessionLogBodyReadLimit(t *testing.T) {
 			sess := runner.Session{
 				ID: "", Kind: runner.SessionKindLauncher, Operation: s.work.Operation, Token: s.work.Token,
 				Runner: s.runner.id, Key: runner.Key{Public: nil, CreatedAt: time.Time{}}, CreatedAt: time.Time{},
+				StepUser: nil,
 			}
 			body := &countingReader{left: bodySize, read: 0}
 			signed := sha256.Sum256([]byte("not the hash of the body"))

@@ -155,6 +155,24 @@ func (s *Store) inServerAuditTx(ctx context.Context, fn func(tx serverAuditTx) e
 	return runServerAuditTx(ctx, s.inTx, fn)
 }
 
+// inServerAuditTxHandle is inServerAuditTx with the driver transaction, for a
+// caller that runs statements of its own, such as a savepoint, in it.
+func (s *Store) inServerAuditTxHandle(
+	ctx context.Context, fn func(tx pgx.Tx, stx serverAuditTx) error,
+) error {
+	return s.runTxHandle(ctx, func(tx pgx.Tx, q *db.Queries) error {
+		if err := q.LockServerAuditScope(ctx); err != nil {
+			return fmt.Errorf("lock server audit scope: %w", err)
+		}
+
+		return fn(tx, serverAuditTx{q: q})
+	}, func(tx pgx.Tx) error {
+		_, err := readWritable(ctx, tx, readStateSQL, nil, s.binaryVersion)
+
+		return err
+	})
+}
+
 // inAuditedTx runs fn and appends e in the scope @server in one
 // transaction: the change and its audit entry commit together, or neither
 // does (ADR 60, fail closed). An entry that fails validation changes

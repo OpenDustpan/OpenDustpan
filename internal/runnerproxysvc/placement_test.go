@@ -3,10 +3,12 @@ package runnerproxysvc_test
 import (
 	"errors"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/runnerproxysvc"
+	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/runner"
 )
 
@@ -136,6 +138,70 @@ func TestProxyStartedPerClaim(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestProcessCoordinatorSetsNoStepUser checks that a coordinator of the
+// process and the Kubernetes isolation kinds starts the launcher with no step
+// user: the command line of the started sandbox has no --step-uid and no
+// --step-gid, also for a claim with proxy rules, where the coordinator changes
+// the spec.
+func TestProcessCoordinatorSetsNoStepUser(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		iso     runner.Isolation
+		handoff runner.Handoff
+	}{
+		{runner.IsolationProcess, runner.HandoffPipe},
+		{runner.IsolationKubernetes, runner.HandoffKubernetes},
+	}
+
+	for _, tt := range tests {
+		t.Run(string(tt.iso), func(t *testing.T) {
+			t.Parallel()
+
+			args := startedLauncherArgs(t, tt.iso, tt.handoff)
+			if len(args) == 0 {
+				t.Fatal("the launcher has no command line")
+			}
+
+			for _, flag := range []string{"--step-uid", "--step-gid"} {
+				if slices.Contains(args, flag) {
+					t.Errorf("the launcher command line %q has %s", args, flag)
+				}
+			}
+		})
+	}
+}
+
+// startedLauncherArgs starts one proxied claim on a sandbox of iso, with the
+// launcher command line that a coordinator gives for handoff, ends the claim,
+// and returns the command line of the started sandbox.
+func startedLauncherArgs(t *testing.T, iso runner.Isolation, handoff runner.Handoff) []string {
+	t.Helper()
+
+	sb := newFakeSandbox(iso)
+	claim := claimWith(newLogBuf())
+	claim.Spec.Args = launcher.Command(launcher.DefaultBinDir, &launcher.Args{
+		Mode: launcher.ModeRun, Server: "https://dustpan.example.com", Handoff: handoff,
+		Coordinator: "", CAFile: "", TokenFile: "", WorkDir: "", SecretsDir: "", Dest: "",
+		HelperArgs: nil, StepUser: nil,
+	})
+
+	ph, err := coordinatorFor(sb, openerFor(inspectRule(testHost, 443))).Start(t.Context(), claim)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	args := sb.spec(t).Args
+
+	sb.handle(t).End(0)
+
+	if _, err = ph.Wait(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	return args
 }
 
 // hostileCase is one input that PlanStart refuses.

@@ -23,6 +23,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/launcher/run"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
+	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
@@ -438,6 +439,12 @@ type runConfig struct {
 	audit    *recordingAudit
 }
 
+// noCapabilities is the capability reader of a launcher with no capability and
+// no_new_privs set: the state of a launcher with no step user.
+func noCapabilities() (runner.CapabilitySets, error) {
+	return runner.CapabilitySets{Permitted: 0, Effective: 0, Ambient: 0, NoNewPrivs: true}, nil
+}
+
 // config returns the configuration of a run against f.
 func config(t *testing.T, f *fakeServer) runConfig {
 	t.Helper()
@@ -448,12 +455,13 @@ func config(t *testing.T, f *fakeServer) runConfig {
 	store := stepStore(t, workDir)
 
 	cfg := &run.Config{
-		Client:  &session.Client{Server: server, Transport: f, Release: "0.0.1", Now: nil},
+		Client:  &session.Client{Server: server, Transport: f, Release: "0.0.1", Now: nil, StepUser: nil},
 		Handoff: handoff, WorkDir: workDir, Path: os.Getenv("PATH"), Stop: nil,
 		Logger:     slog.New(slog.NewTextHandler(messages, nil)),
 		Grace:      func(bool) time.Duration { return 2 * time.Second },
 		RenewEvery: 50 * time.Millisecond, ChunkSize: 0, FlushEvery: 50 * time.Millisecond, Retry: time.Millisecond,
-		Sleep: nil, StepState: store, Audit: audit,
+		Sleep: nil, StepState: store, Audit: audit, StepUser: nil, SecretsDir: t.TempDir(),
+		Capabilities: noCapabilities,
 	}
 
 	// The tests run steps in parallel in one process: a sweep of one run

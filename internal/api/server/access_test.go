@@ -166,6 +166,10 @@ type accessFixtureParts struct {
 	// principalReadFails, when not empty, is the ID of a principal whose read
 	// by the principal service fails with a store error.
 	principalReadFails string
+	// groupCountFails makes the removal of a member fail with
+	// principal.ErrBreakGlassUnavailable, as the store answers a floor count
+	// that cannot run.
+	groupCountFails bool
 }
 
 // newAccessFixturePorts is newAccessFixture with the collection port and the
@@ -177,6 +181,7 @@ func newAccessFixturePorts(t *testing.T, ports accessPorts) accessFixture {
 		entries: func(st *sqlite.Store) auditStore { return st }, passkeys: nil, tweak: nil,
 		links: noGitHostLinks, ports: ports, now: nil, logger: nil,
 		noSignIn: false, getGrantErr: nil, afterRevoke: nil, tokenList: nil, principalReadFails: "",
+		groupCountFails: false,
 	})
 }
 
@@ -193,6 +198,7 @@ func newAccessFixtureSignIn(
 		entries: entries, passkeys: passkeys, tweak: tweak, links: noGitHostLinks,
 		ports: accessPorts{collections: nil, settings: nil, authzSettings: nil}, now: nil, logger: nil,
 		noSignIn: false, getGrantErr: nil, afterRevoke: nil, tokenList: nil, principalReadFails: "",
+		groupCountFails: false,
 	})
 }
 
@@ -216,6 +222,7 @@ func newAccessFixtureLinks(
 		entries: entries, passkeys: nil, tweak: nil, links: links,
 		ports: accessPorts{collections: nil, settings: nil, authzSettings: nil}, now: nil, logger: nil,
 		noSignIn: false, getGrantErr: nil, afterRevoke: nil, tokenList: nil, principalReadFails: "",
+		groupCountFails: false,
 	})
 }
 
@@ -231,6 +238,7 @@ func newAccessFixtureClock(
 		entries: entries, passkeys: nil, tweak: nil, links: noGitHostLinks,
 		ports: accessPorts{collections: nil, settings: nil, authzSettings: nil}, now: now, logger: logger,
 		noSignIn: false, getGrantErr: nil, afterRevoke: nil, tokenList: nil, principalReadFails: "",
+		groupCountFails: false,
 	})
 }
 
@@ -308,7 +316,9 @@ func newAccessFixtureAll(t *testing.T, parts accessFixtureParts) accessFixture {
 	principals, err := principal.NewService(
 		principal.Config{
 			TempAdmins: nil,
-			Store:      readFailPrincipals{Store: st, failID: parts.principalReadFails},
+			Store: readFailPrincipals{
+				Store: st, failID: parts.principalReadFails, countFails: parts.groupCountFails,
+			},
 			Guard:      grants,
 			GroupReach: grants,
 			Namespaces: st,

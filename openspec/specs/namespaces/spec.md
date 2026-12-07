@@ -11,8 +11,7 @@ is sealed and bound to the query that made it. The server SHALL answer 400
 with the code `request.page-token-invalid` for a cursor that another query
 made, a cursor that was changed, a cursor that is not the wire shape, or a
 cursor that holds no namespace name. The server SHALL answer the next page in
-name order for the `nextCursor` of the page before with the same query, and
-SHALL answer an empty `nextCursor` on the last page.
+name order for the `nextCursor` of the page before with the same query.
 
 #### Scenario: A cursor of another query
 - **GIVEN** a caller that reads a page as an administrator and takes `nextCursor`
@@ -32,7 +31,7 @@ SHALL answer an empty `nextCursor` on the last page.
 #### Scenario: The last page
 - **GIVEN** a page that holds the last namespace of the query
 - **WHEN** the caller reads it
-- **THEN** `nextCursor` is empty
+- **THEN** the server answers an empty `nextCursor`
 
 #### Scenario: A query without a cursor
 - **GIVEN** a list request with no cursor

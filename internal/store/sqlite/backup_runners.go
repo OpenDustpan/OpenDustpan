@@ -113,6 +113,8 @@ func sqliteRunnerControlTables() []sqliteBackupTable {
 				"key_public",
 				backupColKeyCreatedAtMs,
 				backupColCreatedAtMs,
+				"step_uid",
+				"step_gid",
 			},
 		},
 		{table: "runner_nonces", columns: []string{"subject", "nonce", backupColExpiresAtMs}},

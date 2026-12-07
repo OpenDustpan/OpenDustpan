@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/launcher"
@@ -102,8 +103,18 @@ func (r *phaseRun) command(step *protocol.Step) (*exec.Cmd, error) {
 	// nosemgrep: go.lang.security.audit.dangerous-exec-cmd.dangerous-exec-cmd
 	return &exec.Cmd{
 		Path: prog, Args: checked.args, Env: env, Dir: dir, Stdin: nil, Stdout: nil, Stderr: nil, ExtraFiles: nil,
-		SysProcAttr: sysProcAttr(), Process: nil, ProcessState: nil, Err: nil, Cancel: nil, WaitDelay: 0,
+		SysProcAttr: r.stepAttr(), Process: nil, ProcessState: nil, Err: nil, Cancel: nil, WaitDelay: 0,
 	}, nil
+}
+
+// stepAttr returns the attributes of the step process: its own session, and the
+// credential of the step identity. The credential is nil for the user of the
+// launcher.
+func (r *phaseRun) stepAttr() *syscall.SysProcAttr {
+	attr := sysProcAttr()
+	attr.Credential = r.identity.credential()
+
+	return attr
 }
 
 // program returns the absolute path of the program of the argument list
@@ -166,8 +177,25 @@ func (r *phaseRun) stepDir(dir string) (string, error) {
 		return r.checkout, nil
 	}
 
+	// Defense in depth: with a step user the step child refuses a directory
+	// outside the checkout, and with none os.OpenRoot does; this check stays so
+	// that a path out of the checkout never reaches the child or the root.
 	if !filepath.IsLocal(dir) {
 		return "", fmt.Errorf("%w: the directory of the step is not inside the checkout", ErrStepRefused)
+	}
+
+	// With a step user, the checkout has mode 0700 and the step user owns it,
+	// so the launcher cannot open it: the step child checks the directory.
+	if r.identity.hasStepUser() {
+		path, err := r.identity.stepDir(r.checkout, dir)
+		if err != nil {
+			return "", fmt.Errorf(
+				"%w: the directory of the step is not a directory inside the checkout",
+				ErrStepRefused,
+			)
+		}
+
+		return path, nil
 	}
 
 	root, err := os.OpenRoot(r.checkout)

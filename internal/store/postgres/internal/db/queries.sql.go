@@ -1336,6 +1336,23 @@ func (q *Queries) CountAccessTokens(ctx context.Context, arg CountAccessTokensPa
 	return count, err
 }
 
+const countActiveBreakGlassMembers = `-- name: CountActiveBreakGlassMembers :one
+SELECT COUNT(*)
+FROM group_members m JOIN principals p ON p.id = m.principal_id
+WHERE m.group_id = $1 AND m.removed_at_ms IS NULL AND m.state = 'active'
+  AND p.break_glass AND p.kind = 'person' AND p.deleted_at_ms IS NULL
+`
+
+// The break-glass persons that are active members of one group. The floor
+// guard of a group write counts the accounts of a scope only when this is not
+// zero.
+func (q *Queries) CountActiveBreakGlassMembers(ctx context.Context, groupID string) (int64, error) {
+	row := q.db.QueryRow(ctx, countActiveBreakGlassMembers, groupID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countActiveMembershipsInGroups = `-- name: CountActiveMembershipsInGroups :one
 SELECT COUNT(*)
 FROM group_members m JOIN principal_groups g ON g.id = m.group_id
@@ -10849,6 +10866,7 @@ func (q *Queries) GetRunnerPoolProxySettings(ctx context.Context, poolID string)
 
 const getRunnerSession = `-- name: GetRunnerSession :one
 SELECT s.id, s.operation_id, s.token, s.runner_id, s.kind, s.key_public, s.key_created_at_ms, s.created_at_ms,
+       s.step_uid, s.step_gid,
        COALESCE((SELECT r.retired_at_ms FROM runners r WHERE r.id = s.runner_id), 1)::bigint AS runner_retired_at_ms
 FROM runner_sessions s
 WHERE s.id = $1
@@ -10863,6 +10881,8 @@ type GetRunnerSessionRow struct {
 	KeyPublic         []byte
 	KeyCreatedAtMs    int64
 	CreatedAtMs       int64
+	StepUid           pgtype.Int8
+	StepGid           pgtype.Int8
 	RunnerRetiredAtMs int64
 }
 
@@ -10878,6 +10898,8 @@ func (q *Queries) GetRunnerSession(ctx context.Context, id string) (GetRunnerSes
 		&i.KeyPublic,
 		&i.KeyCreatedAtMs,
 		&i.CreatedAtMs,
+		&i.StepUid,
+		&i.StepGid,
 		&i.RunnerRetiredAtMs,
 	)
 	return i, err
@@ -14995,9 +15017,11 @@ func (q *Queries) InsertRunnerPoolProxySettings(ctx context.Context, arg InsertR
 }
 
 const insertRunnerSession = `-- name: InsertRunnerSession :exec
-INSERT INTO runner_sessions (id, operation_id, token, runner_id, kind, key_public, key_created_at_ms, created_at_ms)
+INSERT INTO runner_sessions (id, operation_id, token, runner_id, kind, key_public, key_created_at_ms, created_at_ms,
+                             step_uid, step_gid)
 VALUES ($1, $2, $3, $4, $5,
-        $6, $7, $8)
+        $6, $7, $8,
+        $9, $10)
 `
 
 type InsertRunnerSessionParams struct {
@@ -15009,6 +15033,8 @@ type InsertRunnerSessionParams struct {
 	KeyPublic      []byte
 	KeyCreatedAtMs int64
 	CreatedAtMs    int64
+	StepUid        pgtype.Int8
+	StepGid        pgtype.Int8
 }
 
 func (q *Queries) InsertRunnerSession(ctx context.Context, arg InsertRunnerSessionParams) error {
@@ -15021,6 +15047,8 @@ func (q *Queries) InsertRunnerSession(ctx context.Context, arg InsertRunnerSessi
 		arg.KeyPublic,
 		arg.KeyCreatedAtMs,
 		arg.CreatedAtMs,
+		arg.StepUid,
+		arg.StepGid,
 	)
 	return err
 }

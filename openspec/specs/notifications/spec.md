@@ -24,8 +24,6 @@ notifications, the sequences, the cursors, the subscriptions and the
 deliveries. A row of the installation SHALL keep the scope `@server`. The server
 SHALL NOT key a notification row by a namespace name. The namespace name SHALL
 stay a label in the API answers, the webhook payload and the chat message.
-The only stored value that keeps the namespace name is the secret scope of a
-sealed sink value in the secret store; it is not a row key.
 
 #### Scenario: A namespace is made again under the same name
 - **GIVEN** namespace `shop` with a sink and a subscription
@@ -46,6 +44,11 @@ sealed sink value in the secret store; it is not a row key.
 - **GIVEN** namespace `shop` with a sink and a subscription
 - **WHEN** a client reads the sink or the subscription, and a webhook sink sends a notification
 - **THEN** the `namespace` field and the webhook `scope` text are `shop`, not the namespace ID
+
+#### Scenario: The secret scope keeps the name
+- **GIVEN** namespace `shop` with a sink that has a sealed value
+- **WHEN** the server stores the sealed sink value in the secret store
+- **THEN** the secret scope of the value is `shop`; it is the only stored value that keeps the namespace name, and it is not a row key
 
 ### Requirement: A reader refuses a scope that is not the live namespace
 The server SHALL decide the read of a notification only for a scope whose

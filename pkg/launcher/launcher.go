@@ -32,6 +32,7 @@ import (
 	"net/url"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 
 	"opendustpan.org/opendustpan/pkg/job"
@@ -59,6 +60,10 @@ const (
 	// HelperGit is the git credential helper of the mode forge: git starts
 	// it as "git-credential-dustpan get".
 	HelperGit = "git-credential-dustpan"
+	// StepChild is the base name under which the launcher starts itself as
+	// the child of the step user. The child makes and removes the files that
+	// the step user owns. It reads no flag: its arguments are an operation.
+	StepChild = "dustpan-step-child"
 )
 
 // Mode is what one start of the launcher binary does.
@@ -76,6 +81,9 @@ const (
 	ModeOpenTofuHelper Mode = "opentofu-helper"
 	// ModeGitHelper answers a token of the forge connection to git.
 	ModeGitHelper Mode = "git-helper"
+	// ModeStepChild does one file operation as the step user. The launcher
+	// starts it through the name StepChild only.
+	ModeStepChild Mode = "step-child"
 )
 
 // Default paths inside a Kubernetes pod or a sandbox.
@@ -111,6 +119,9 @@ type Args struct {
 	// HelperArgs are the arguments of a helper mode after the program
 	// name.
 	HelperArgs []string
+	// StepUser is the user of the steps, from --step-uid and --step-gid, or
+	// nil when the steps run as the launcher user.
+	StepUser *StepUser
 }
 
 // Command returns the command line that a coordinator gives to the
@@ -119,6 +130,12 @@ type Args struct {
 // when they are the defaults.
 func Command(bin string, a *Args) []string {
 	args := []string{path.Join(bin, Binary), string(ModeRun), "--server", a.Server, "--handoff", string(a.Handoff)}
+
+	if a.StepUser != nil {
+		args = append(args,
+			"--step-uid", strconv.FormatUint(uint64(a.StepUser.UID), decimal),
+			"--step-gid", strconv.FormatUint(uint64(a.StepUser.GID), decimal))
+	}
 
 	for _, f := range []struct{ name, value, def string }{
 		{"--coordinator", a.Coordinator, ""},
@@ -151,6 +168,8 @@ func Parse(argv []string) (Args, error) {
 		return helperArgs(ModeOpenTofuHelper, argv[1:]), nil
 	case HelperGit:
 		return helperArgs(ModeGitHelper, argv[1:]), nil
+	case StepChild:
+		return helperArgs(ModeStepChild, argv[1:]), nil
 	}
 
 	if len(argv) < minArgs {
@@ -167,7 +186,7 @@ func Parse(argv []string) (Args, error) {
 		return runArgs(flags)
 	case ModeCopy:
 		return copyArgs(flags)
-	case ModeOpenTofuHelper, ModeGitHelper:
+	case ModeOpenTofuHelper, ModeGitHelper, ModeStepChild:
 		return Args{}, fmt.Errorf("%w: mode %s starts through the name of its link only", ErrUsage, argv[1])
 	default:
 		return Args{}, fmt.Errorf("%w: unknown mode %q", ErrUsage, argv[1])
@@ -178,7 +197,7 @@ func Parse(argv []string) (Args, error) {
 func helperArgs(m Mode, rest []string) Args {
 	return Args{
 		Mode: m, Server: "", Handoff: "", Coordinator: "", CAFile: "", TokenFile: "",
-		WorkDir: "", SecretsDir: "", Dest: "", HelperArgs: slices.Clone(rest),
+		WorkDir: "", SecretsDir: "", Dest: "", HelperArgs: slices.Clone(rest), StepUser: nil,
 	}
 }
 
@@ -190,6 +209,7 @@ const minArgs = 2
 //nolint:gochecknoglobals // A fixed list, read only.
 var knownFlags = []string{
 	"--server", "--handoff", "--coordinator", "--ca-file", "--token-file", "--work-dir", "--secrets-dir", "--dest",
+	"--step-uid", "--step-gid",
 }
 
 // parseFlags parses "--name value" pairs.
@@ -221,7 +241,7 @@ func runArgs(flags map[string]string) (Args, error) {
 	a := Args{
 		Mode: ModeRun, Server: flags["--server"], Handoff: runner.Handoff(flags["--handoff"]),
 		Coordinator: flags["--coordinator"], CAFile: flags["--ca-file"], TokenFile: flags["--token-file"],
-		WorkDir: flags["--work-dir"], SecretsDir: flags["--secrets-dir"], Dest: "", HelperArgs: nil,
+		WorkDir: flags["--work-dir"], SecretsDir: flags["--secrets-dir"], Dest: "", HelperArgs: nil, StepUser: nil,
 	}
 
 	if a.WorkDir == "" {
@@ -232,8 +252,21 @@ func runArgs(flags map[string]string) (Args, error) {
 		a.SecretsDir = DefaultSecretsDir
 	}
 
+	if err := checkSecretsDir(a.SecretsDir); err != nil {
+		return Args{}, err
+	}
+
 	if flags["--dest"] != "" {
 		return Args{}, fmt.Errorf("%w: flag --dest is for mode %s only", ErrUsage, ModeCopy)
+	}
+
+	step, hasStep, err := stepUserOf(flags)
+	if err != nil {
+		return Args{}, err
+	}
+
+	if hasStep {
+		a.StepUser = &step
 	}
 
 	if err := checkHTTPS(a.Server, "--server"); err != nil {
@@ -270,13 +303,21 @@ func checkHandoff(a *Args) error {
 
 // copyArgs checks the flags of ModeCopy.
 func copyArgs(flags map[string]string) (Args, error) {
+	if _, ok := flags["--step-uid"]; ok {
+		return Args{}, fmt.Errorf("%w: flag --step-uid is for mode %s only", ErrUsage, ModeRun)
+	}
+
+	if _, ok := flags["--step-gid"]; ok {
+		return Args{}, fmt.Errorf("%w: flag --step-gid is for mode %s only", ErrUsage, ModeRun)
+	}
+
 	if len(flags) != 1 || flags["--dest"] == "" || !path.IsAbs(flags["--dest"]) {
 		return Args{}, fmt.Errorf("%w: mode %s takes only --dest with an absolute path", ErrUsage, ModeCopy)
 	}
 
 	return Args{
 		Mode: ModeCopy, Server: "", Handoff: "", Coordinator: "", CAFile: "", TokenFile: "",
-		WorkDir: "", SecretsDir: "", Dest: path.Clean(flags["--dest"]), HelperArgs: nil,
+		WorkDir: "", SecretsDir: "", Dest: path.Clean(flags["--dest"]), HelperArgs: nil, StepUser: nil,
 	}, nil
 }
 
@@ -482,4 +523,66 @@ func checkStepVar(name string, env map[string]string) error {
 	}
 
 	return nil
+}
+
+// decimal is the base of the step user flags.
+const decimal = 10
+
+// stepUserOf reads the flags --step-uid and --step-gid. Both or none must be
+// there. Each value is decimal digits with no leading zero and no sign, and at
+// most runner.MaxStepID, because the kernel reads 4294967295 as "no change".
+// The value 0 is valid here: newStepIdentity of the run package refuses it
+// with its own reason.
+func stepUserOf(flags map[string]string) (StepUser, bool, error) {
+	uidText, hasUID := flags["--step-uid"]
+	gidText, hasGID := flags["--step-gid"]
+
+	if !hasUID && !hasGID {
+		return StepUser{UID: 0, GID: 0}, false, nil
+	}
+
+	if !hasUID || !hasGID {
+		return StepUser{UID: 0, GID: 0}, false, fmt.Errorf("%w: give --step-uid and --step-gid together", ErrUsage)
+	}
+
+	uid, err := stepID("--step-uid", uidText)
+	if err != nil {
+		return StepUser{UID: 0, GID: 0}, false, err
+	}
+
+	gid, err := stepID("--step-gid", gidText)
+	if err != nil {
+		return StepUser{UID: 0, GID: 0}, false, err
+	}
+
+	return StepUser{UID: uid, GID: gid}, true, nil
+}
+
+// maxStepIDDigits is the number of digits of runner.MaxStepID.
+const maxStepIDDigits = 10
+
+// stepID parses one step user flag with an allowlist of characters.
+func stepID(name, text string) (uint32, error) {
+	// Defense in depth: a value of more than ten digits cannot be in range, and
+	// the check keeps a hostile long value out of ParseUint and the message.
+	if text == "" || len(text) > maxStepIDDigits {
+		return 0, fmt.Errorf("%w: flag %s needs 1 to %d decimal digits", ErrUsage, name, maxStepIDDigits)
+	}
+
+	for _, r := range text {
+		if r < '0' || r > '9' {
+			return 0, fmt.Errorf("%w: flag %s takes decimal digits only", ErrUsage, name)
+		}
+	}
+
+	if len(text) > 1 && text[0] == '0' {
+		return 0, fmt.Errorf("%w: flag %s takes no leading zero", ErrUsage, name)
+	}
+
+	n, err := strconv.ParseUint(text, decimal, 32)
+	if err != nil || n > runner.MaxStepID {
+		return 0, fmt.Errorf("%w: flag %s is 0 to %d", ErrUsage, name, uint64(runner.MaxStepID))
+	}
+
+	return uint32(n), nil
 }

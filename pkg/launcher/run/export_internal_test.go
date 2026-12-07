@@ -97,3 +97,7 @@ func stepCommand(mode string) *exec.Cmd {
 		return cmd
 	}
 }
+
+// SetChildExe makes the run of cfg start the step child from the program at
+// path, so that a step user can run it.
+func SetChildExe(cfg *Config, path string) { cfg.childExe = path }

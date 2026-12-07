@@ -2,11 +2,13 @@ package main
 
 import (
 	"bytes"
+	"debug/buildinfo"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -27,6 +29,31 @@ func buildLauncher(t *testing.T) string {
 	}
 
 	return bin
+}
+
+// TestLauncherBuiltWithoutCgo checks that the launcher binary, built as the
+// Makefile builds it, records CGO_ENABLED=0 in its build settings. A binary
+// with cgo cannot set a flag on each thread of the runtime with
+// AllThreadsSyscall, so the launcher must stay a binary with no cgo.
+func TestLauncherBuiltWithoutCgo(t *testing.T) {
+	t.Parallel()
+
+	info, err := buildinfo.ReadFile(buildLauncher(t))
+	if err != nil {
+		t.Fatalf("read the build settings: %v", err)
+	}
+
+	cgo := ""
+
+	for _, s := range info.Settings {
+		if s.Key == "CGO_ENABLED" {
+			cgo = s.Value
+		}
+	}
+
+	if cgo != "0" {
+		t.Fatalf("CGO_ENABLED = %q, want \"0\"", cgo)
+	}
 }
 
 // startLauncher runs the binary with args and the extra file fd3 as file
@@ -99,8 +126,21 @@ func TestTheBinary(t *testing.T) {
 	}
 
 	// A test directory on tmpfs would pass the check: the case runs only on
-	// a disk.
-	if disk := t.TempDir(); !onMemory(disk) {
+	// a disk. The path stays short, because the launcher refuses a memory
+	// volume directory above 55 bytes. A directory of the test root is too
+	// long for that.
+	disk := filepath.Join(os.TempDir(), "d"+strconv.Itoa(os.Getpid()))
+	if err := os.Mkdir(disk, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if rmErr := os.RemoveAll(disk); rmErr != nil {
+			t.Errorf("remove the disk directory: %v", rmErr)
+		}
+	})
+
+	if !onMemory(disk) {
 		cases = append(cases, struct {
 			name string
 			fd3  *os.File

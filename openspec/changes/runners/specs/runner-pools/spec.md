@@ -18,11 +18,11 @@ When a second join arrives with one used join token, the server SHALL refuse it 
 
 #### Scenario: Expired token refused
 - **WHEN** a join arrives with an expired join token
-- **THEN** server answers new code token-expired and stores no runner
+- **THEN** server answers token-expired and stores no runner
 
 #### Scenario: Revoked token refused
 - **WHEN** a join arrives with a revoked join token
-- **THEN** server answers new code token-revoked and stores no runner
+- **THEN** server answers token-used and stores no runner
 
 #### Scenario: Pool mismatch refused
 - **WHEN** a join arrives with a token of another pool
@@ -42,11 +42,20 @@ When a principal with namespace:manage-runners revokes an unused join token, the
 
 ### Requirement: Refuse TFE agent token
 
-When a request creates a TFE agent token, the server SHALL refuse it with a JSON:API error that names POST /pools/{pool}/join-tokens.
+When a request creates a TFE agent token on POST /api/v2/agent-pools/{id}/authentication-tokens, the server SHALL resolve the pool ID to its namespace, answer not-found for an unknown pool, answer forbidden without the namespace:manage-runners grant on that namespace, and otherwise refuse the request with a JSON:API error that names POST /pools/{pool}/join-tokens. No answer stores a token.
+
+#### Scenario: Unknown pool ID
+- **WHEN** a request creates a TFE agent token for a pool ID that does not exist
+- **THEN** server answers 404 with the JSON:API not-found error
+
+#### Scenario: No manage-runners grant
+- **WHEN** a caller without the namespace:manage-runners grant on the namespace of the pool creates a TFE agent token
+- **THEN** server answers 403
 
 #### Scenario: TFE token create refused
-- **WHEN** a request creates a TFE agent token
+- **WHEN** a caller with the namespace:manage-runners grant on the namespace of the pool creates a TFE agent token
 - **THEN** server answers a JSON:API error that names POST /pools/{pool}/join-tokens
+- **AND** server writes the refusal to the audit log and stores no token
 
 ### Requirement: Claim both tools
 
@@ -67,6 +76,22 @@ When a job asks for labels that no runner has, the server SHALL keep the job in 
 #### Scenario: No runner matches
 - **WHEN** a job asks for labels that no runner has
 - **THEN** job stays queued and the job read lists each requested label that no runner reports
+
+### Requirement: Start a job with required labels
+
+The REST start of a job SHALL take an optional field `requiredLabels`, an object of label keys and values. The server SHALL set no default label. The server SHALL refuse a start with more than 32 labels, a key or a value that breaks the label syntax, or a key or a value longer than 63 bytes, with 400 and the code `job.invalid`, and the error SHALL NOT repeat the value. The idempotency compare SHALL include the required labels, and the audit entry of the start SHALL list them.
+
+#### Scenario: Start with required labels
+- **WHEN** a caller starts a job with `requiredLabels` `{"gpu":"a100"}`
+- **THEN** the job document lists `requiredLabels` `{"gpu":"a100"}` and the audit entry of the start has the change `required-labels` with the value `gpu=a100`
+
+#### Scenario: Label set not valid
+- **WHEN** a caller starts a job with 33 labels, or with the key `GPU!`
+- **THEN** the start fails with 400 and the code `job.invalid`, and the server stores no job
+
+#### Scenario: Same key with other labels
+- **WHEN** a caller retries a start with the same `Idempotency-Key` and other required labels
+- **THEN** the start fails with 422 and the code `request.idempotency-key-reused`
 
 ### Requirement: Lease expiry and takeover
 

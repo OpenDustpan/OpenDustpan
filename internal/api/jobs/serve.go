@@ -106,6 +106,15 @@ type stepRecordResponse struct {
 	// pid1, subreaper or process-group. A step that no launcher ran, or that
 	// has not ended, has no mode.
 	CleanupMode string `json:"cleanupMode,omitempty"`
+	// RunAs is the user and the group that the launcher ran the step as. It is
+	// null for a step with no record of it.
+	RunAs *runAsResponse `json:"runAs"`
+}
+
+// runAsResponse is the user and the group that a step ran as.
+type runAsResponse struct {
+	UID uint32 `json:"uid"`
+	GID uint32 `json:"gid"`
 }
 
 type logRef struct {
@@ -407,7 +416,7 @@ func toPhaseResponse(p *job.Phase, startedBy string, policy gate.ApproverPolicy,
 		s := &p.Steps[i]
 		rec := stepRecordResponse{
 			Name: s.Name, ExitCode: s.ExitCode, StartedAt: timeOrNil(s.StartedAt), FinishedAt: timeOrNil(s.FinishedAt),
-			Log: nil, CleanupMode: cleanupModeOf(s.CleanupMode),
+			Log: nil, CleanupMode: cleanupModeOf(s.CleanupMode), RunAs: runAsOf(s.RunAs),
 		}
 
 		if l := s.Log; l != nil {
@@ -497,4 +506,13 @@ func cleanupModeOf(m job.CleanupMode) string {
 	}
 
 	return string(mode)
+}
+
+// runAsOf returns the response form of r, or nil for none.
+func runAsOf(r *job.RunAs) *runAsResponse {
+	if r == nil {
+		return nil
+	}
+
+	return &runAsResponse{UID: r.UID, GID: r.GID}
 }

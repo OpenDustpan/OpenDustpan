@@ -1,29 +1,35 @@
 ## Context
 
-Server side of runner pools: join tokens, join, poll and claim for jobs of both tools, lease expiry with takeover, live log read stream. The runner binary lives in its own repository and is out of scope.
+Server side of runner pools. Main already has the join tokens, the one-use join, poll and claim for jobs of both tools, renew, heartbeat, the lease takeover with its runner:claim audit entry, and the live log read (proposal, "What main already does"). This change adds the difference: the required runner labels of a job with the subset match in the claim, the missing-labels read of a queued job, the refusal of a TFE agent token, and a route test of the join-token TTL. The runner binary lives in its own repository and is out of scope.
 
 ## Decisions
 
-1. **One-use join in one transaction.** Join uses stored SHA-256 of the token and consumes it in the same transaction as the runner insert. The runner gets a stable runner ID. A lost join response is not retried with the same token; the operator retires the orphan record and creates a fresh token.
-2. **Claim with lease and takeover.** Poll maps to job.Claimer.Claim for the pool with an immediate try, then a recheck at least every 5 seconds inside the 50 second hold. Unmatched labels return no work and the job stays queued. Lease expiry returns the claim to the queue. Provisional lease is 60 seconds, renew every 20 seconds, takeover after expiry plus 30 seconds grace.
+1. **Required labels match as a subset inside a pool.** A job can carry required labels. The durable claim query gives the job to a runner of the pool only when the runner holds each required label, with an exact match per label. A runner with more labels matches. A job whose labels no runner holds stays queued. The comment at `pkg/runner/member.go:164` changes with the code.
+2. **The read of a queued job names the missing labels.** The job read lists each required label that no runner of the pool reports, so the operator sees which label to add.
+3. **A TFE agent token is refused, after a pool lookup.** The tool calls the top-level path `POST /api/v2/agent-pools/{id}/authentication-tokens`, which has no organization. The action ActionNamespaceManageRunners has a namespace as its object. So the TFE handler gets a read-only pool lookup: the existing port `runner.PoolReader`, as `Pools` in `tfe.Config`, wired in `pkg/dustpan`. The order is: an unknown pool ID gets 404 (the JSON:API not-found); a caller without the grant on the namespace of the pool gets 403; otherwise the request gets a JSON:API error that names the join-token route of the runner pools API, and the denial has an audit entry. A nil lookup or a lookup error answers 500. The TFE adapter uses the `pkg/runner` port only and never calls `internal/api/runnerpools`.
+4. **A revoked join token answers token-used.** Main answers token-used for a revoked token (`pkg/runner/runnertest/cases.go:194`). The change keeps this and adds no token-revoked code: the one command that helps is the same, create a new join token.
+5. **The join-token routes stay in internal/api/runnerpools.** Main declares them there (`internal/api/runnerpools/routes.go:66`). The new TTL route test goes there too.
+6. **The start body names the required labels explicitly.** The REST start body and `job.StartRequest` get the field `requiredLabels` (`RequiredLabels map[string]string`). The server sets no default label: a start without the field has no required labels, and the job document shows the empty object. The label syntax is an allowlist: a key has 1 to 63 bytes of lowercase letters, digits, `.`, `_` and `-`, and starts and ends with a letter or a digit; a value has 1 to 63 bytes of letters, digits, `.`, `_` and `-`. A start has at most `runner.MaxLabels` (32) labels. A refusal is `job.ErrInvalid`, which the HTTP adapter answers with 400 and the code `job.invalid`, and the error does not repeat the value. The runner join keeps its free-text labels; a runner label outside the syntax never matches a required label. The idempotency compare covers the labels twice: `requestHash` adds each pair in sorted key order, and `sameSpec` compares the labels of the spec. The audit entry of the start gets one change `required-labels` with the sorted pairs as `key=value`, joined by `,`, only when the set is not empty.
 
 ## Structure
 
-Unexported claimLease type with constructor newClaimLease that checks pool, owner, expiry and monotonic renew; only the constructor builds a live lease.
+The required labels are a field of the job spec, checked in its constructor (at most `runner.MaxLabels` labels, each key valid). The match is in the claim query of each job store adapter, not in the HTTP adapter, so that each caller of the claim gets the same match.
 
 ## Risks
 
-- Token replay without nonce cache gives double join.
-- Lease renewal without owner check lets one runner hold the claim of another runner.
+- A match outside the claim transaction can give a job to a runner that lost a label in a rejoin.
+- A missing-labels read that names the labels of runners of another pool shows data of that pool.
+- The 404 and 403 answers of the TFE agent token route tell a caller that a pool ID exists in some namespace. Pool IDs are random, and the answer gives no name or namespace. The lead accepted this order.
 
 ## Layers (defense in depth)
 
 | Layer | Guard | Hostile test |
 | --- | --- | --- |
-| HTTP adapter | Handler checks Dustpan-Proof signature, time window, nonce cache and Dustpan-Release header before any state read. | Replay a poll proof and a stale proof; both get bad-proof and no claim. |
-| service | Service checks join-token hash, expiry, prior use and pool match; checks claim owner on renew; checks runner live on each claim use. | Join twice with one token; second join gets token-used. Renew a claim from another runner; request is refused. |
-| runner package | pkg/runner builds the one-transaction join, the conditional claim write and the renew owner check. | Send a foreign renew and a conflicting claim write straight to pkg/runner; both are refused. |
-| port adapter | Store consumes token and inserts runner in one transaction; claim insert uses conditional write on lease owner and expiry. | Run two concurrent joins with one token; one wins and the other gets token-used. |
+| HTTP adapter | The TFE route resolves the pool ID through the pool lookup, answers 404 for an unknown ID and 403 without the grant on the namespace of the pool, fails closed with 500 when the lookup is nil or fails, and refuses the agent token create with an audit entry. The job read lists only labels of runners of the pool of the job. | One table: an unknown ID gets 404; a pool in another namespace gets 403; a holder without the grant gets 403; a failed or nil lookup gets 500; a holder of the grant gets the refusal. No row stores a token. |
+| HTTP adapter (start) | The start decode refuses a `requiredLabels` that is not an object of strings, more than 32 labels, and a key or a value that breaks the label syntax or the length limit, with 400 and `job.invalid`, before the service. | One table sent to the start handler: `null`, an array, a number value, 33 labels, the key `GPU!`, a key of 64 bytes, a value of 64 bytes, an empty value; each gets 400 and `job.invalid`, the body does not repeat the value, and the service fake gets no call. |
+| service (start) | The start validates `StartRequest.RequiredLabels` with the same rules, and adds the labels to the request hash and to the audit entry. | One table sent to the service with the HTTP check skipped: each hostile set of the HTTP row gets `ErrInvalid` and no stored job; the same key with other labels gets `ErrKeyConflict`; a valid start writes the `required-labels` change. |
+| service | The job spec constructor refuses more than MaxLabels labels and a label key that is not valid. | Create a job with 33 labels and with a key that is not valid; each gets invalid. |
+| port adapter | The claim query matches the required labels as a subset in the claim transaction. | A runner that misses one label polls; it gets no work, and the job stays queued. |
 
 ## Diagrams
 
@@ -132,7 +138,7 @@ end
 - Invariant: One use per join token
 - Invariant: Retired runner owns no live claim
 - `join`: pre: Join token hash matches, unexpired, unused; pool matches. Post: Runner stored with Ed25519 public key; join token marked used.
-- `claim`: pre: Runner live; pool has queued job whose labels the runner reports. Post: Live lease with owner runner, expiry and labels.
+- `claim`: pre: Runner live; pool has a queued job whose required labels are a subset of the labels of the runner. Post: Live lease with owner runner and expiry.
 - `renew`: pre: Caller owns the live claim; runner live; session not open. Post: Lease expiry extended for same owner.
 
 ## Failure modes

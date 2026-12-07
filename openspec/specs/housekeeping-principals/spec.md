@@ -39,9 +39,9 @@ The server SHALL NOT give any role that a housekeeping principal holds on `@serv
 
 ### Requirement: A site administrator can revoke a grant of a built-in principal
 
-The server SHALL allow the revoke of a grant whose holder has the source `builtin` to a caller that holds `server:manage-access` on `@server` (for a grant on a namespace: `namespace:manage-access` on that namespace), and SHALL NOT apply `checkEscalation` to that revoke. The server SHALL deny the revoke to any other caller, fail closed, and write the denial to the audit log. A create and a change of a grant SHALL keep `checkEscalation`.
+The server SHALL allow the revoke of a grant whose holder has the source `builtin` to a caller that holds `server:manage-access` on `@server` (for a grant on a namespace: `namespace:manage-access` on that namespace), and SHALL NOT apply `checkEscalation` to that revoke.
 
-The server SHALL allow a caller that holds the manage-access action on every object of the grants of a built-in principal to disable and enable that principal, and SHALL deny the disable and the enable to any other caller, fail closed.
+The server SHALL allow a caller that holds the manage-access action on every object of the grants of a built-in principal to disable and enable that principal.
 
 #### Scenario: Site administrator revokes a housekeeping grant
 - **WHEN** a site administrator that is not the bootstrap administrator revokes the grant of `housekeeping-history-retention` on a namespace
@@ -50,6 +50,18 @@ The server SHALL allow a caller that holds the manage-access action on every obj
 #### Scenario: Caller with no manage-access action
 - **WHEN** a caller that does not hold `server:manage-access` revokes a grant of a housekeeping principal on `@server`
 - **THEN** the server answers 403 and writes the denial to the audit log
+
+#### Scenario: Any other caller is denied the revoke
+- **WHEN** any other caller revokes a grant whose holder has the source `builtin`
+- **THEN** the server denies the revoke, fails closed, and writes the denial to the audit log
+
+#### Scenario: Any other caller is denied the disable and the enable
+- **WHEN** a caller that does not hold the manage-access action on every object of the grants of a built-in principal disables or enables that principal
+- **THEN** the server denies the disable or the enable, and fails closed
+
+#### Scenario: A create and a change keep the escalation check
+- **WHEN** a caller creates or changes a grant
+- **THEN** the server applies `checkEscalation` to the create or the change
 
 #### Scenario: Holder that is not built in
 - **WHEN** a caller revokes a grant of a principal with another source and does not hold every action of that grant

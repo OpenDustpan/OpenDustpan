@@ -1876,6 +1876,15 @@ WHERE m.group_id = sqlc.arg('group_id') AND m.removed_at_ms IS NULL
   AND p.subject >= sqlc.arg('low')
   AND (CAST(sqlc.arg('high') AS TEXT) = '' OR p.subject < sqlc.arg('high'));
 
+-- name: CountActiveBreakGlassMembers :one
+-- The break-glass persons that are active members of one group. The floor
+-- guard of a group write counts the accounts of a scope only when this is not
+-- zero.
+SELECT COUNT(*)
+FROM group_members m JOIN principals p ON p.id = m.principal_id
+WHERE m.group_id = ? AND m.removed_at_ms IS NULL AND m.state = 'active'
+  AND p.break_glass = 1 AND p.kind = 'person' AND p.deleted_at_ms IS NULL;
+
 -- name: ListActiveGroupNamesOfPrincipal :many
 SELECT g.name
 FROM group_members m JOIN principal_groups g ON g.id = m.group_id
@@ -4284,9 +4293,11 @@ WHERE sha256 = sqlc.arg(sha256);
 UPDATE runner_handoff_tokens SET used_at_ms = sqlc.arg(used_at_ms) WHERE sha256 = sqlc.arg(sha256);
 
 -- name: InsertRunnerSession :exec
-INSERT INTO runner_sessions (id, operation_id, token, runner_id, kind, key_public, key_created_at_ms, created_at_ms)
+INSERT INTO runner_sessions (id, operation_id, token, runner_id, kind, key_public, key_created_at_ms, created_at_ms,
+                             step_uid, step_gid)
 VALUES (sqlc.arg(id), sqlc.arg(operation_id), sqlc.arg(token), sqlc.arg(runner_id), sqlc.arg(kind),
-        sqlc.arg(key_public), sqlc.arg(key_created_at_ms), sqlc.arg(created_at_ms));
+        sqlc.arg(key_public), sqlc.arg(key_created_at_ms), sqlc.arg(created_at_ms),
+        sqlc.narg(step_uid), sqlc.narg(step_gid));
 
 -- name: CountRunnerSessionsOfClaim :one
 SELECT COUNT(*) FROM runner_sessions
@@ -4294,6 +4305,7 @@ WHERE operation_id = sqlc.arg(operation_id) AND token = sqlc.arg(token) AND kind
 
 -- name: GetRunnerSession :one
 SELECT s.id, s.operation_id, s.token, s.runner_id, s.kind, s.key_public, s.key_created_at_ms, s.created_at_ms,
+       s.step_uid, s.step_gid,
        CAST(COALESCE((SELECT r.retired_at_ms FROM runners r WHERE r.id = s.runner_id), 1) AS INTEGER) AS runner_retired_at_ms
 FROM runner_sessions s
 WHERE s.id = sqlc.arg(id);

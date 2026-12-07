@@ -649,7 +649,7 @@ func (r *DurableRecorder) finishStep(ctx context.Context, c PhaseClaim, rec Step
 		ctx,
 		c,
 		rec.Name,
-		StepEndRecord{Exit: rec.ExitCode, Closing: closing, CleanupMode: rec.CleanupMode},
+		StepEndRecord{Exit: rec.ExitCode, Closing: closing, CleanupMode: rec.CleanupMode, RunAs: rec.RunAs},
 	)
 }
 

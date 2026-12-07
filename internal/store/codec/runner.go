@@ -97,6 +97,44 @@ func RunnerTime(ms int64) time.Time {
 	return time.UnixMilli(ms).UTC()
 }
 
+// StepUserColumns is the column form of a step user: a user and a group, each
+// with a flag that tells a stored value from a null.
+type StepUserColumns struct {
+	UID, GID       int64
+	HasUID, HasGID bool
+}
+
+// StepUserToColumns encodes the step user u. A nil u gives two nulls.
+func StepUserToColumns(u *runner.StepUser) StepUserColumns {
+	if u == nil {
+		return StepUserColumns{UID: 0, GID: 0, HasUID: false, HasGID: false}
+	}
+
+	return StepUserColumns{UID: int64(u.UID), GID: int64(u.GID), HasUID: true, HasGID: true}
+}
+
+// StepUserFromColumns decodes the step user of a session row. Two nulls give
+// ok = false. A row with one null, or with a value that is not a step user,
+// fails closed with runner.ErrInvalid: the schema forbids such a row, so a row
+// of another version must not run a step as a wrong user.
+func StepUserFromColumns(c StepUserColumns) (runner.StepUser, bool, error) {
+	if !c.HasUID && !c.HasGID {
+		return runner.StepUser{UID: 0, GID: 0}, false, nil
+	}
+
+	if !c.HasUID || !c.HasGID || c.UID < 1 || c.UID > runner.MaxStepID || c.GID < 1 || c.GID > runner.MaxStepID {
+		return runner.StepUser{
+			UID: 0,
+			GID: 0,
+		}, false, fmt.Errorf(
+			"%w: the stored step user is not valid",
+			runner.ErrInvalid,
+		)
+	}
+
+	return runner.StepUser{UID: uint32(c.UID), GID: uint32(c.GID)}, true, nil
+}
+
 // PoolToRow encodes the settings of p. The caller sets the namespace.
 func PoolToRow(p *runner.Pool) (RunnerPoolRow, error) {
 	isolation, err := json.Marshal(append([]runner.Isolation{}, p.Isolation...))

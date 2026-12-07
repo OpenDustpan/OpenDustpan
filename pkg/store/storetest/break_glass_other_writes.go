@@ -30,6 +30,7 @@ type BreakGlassWriteStore interface {
 	principal.NamespaceRecordStore
 	namespace.Store
 	principal.WorkingBreakGlassCounter
+	audit.Store
 }
 
 // BreakGlassWriteFactory returns a fresh, empty store for one subtest.

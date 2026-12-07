@@ -1124,6 +1124,18 @@ _Avoid_: Step ID
 The session that the launcher starts for each step command, with `setsid`. The step command leads its own session and its own process group, and it has no controlling terminal. So the group kill of a step reaches the same processes as before, and the stored session of a step is its process ID. A process of the step that calls `setsid()` or `setpgid()` again leaves the group, and the sweep of the launcher ends it.
 _Avoid_: Step terminal, step namespace
 
+**Step user**:
+The user and group that the launcher gives to the steps of a phase. The operator sets them with `--step-uid` and `--step-gid`. A step user is not user 0, and it is not the user or the group of the launcher. The step command and the files that it makes belong to the step user, so a step cannot read the files of the launcher. A launcher with no step user runs the steps as the launcher user. The job API shows the user and the group of each step as `runAs`, and `null` for a step that has no step user.
+_Avoid_: Sandbox user, run-as user
+
+**Step child**:
+A short copy of the launcher that runs as the step user, with an empty environment and no extra groups. The launcher uses it for the file work of a step: it makes and deletes the directory of the step and writes the profile files. It also reads the working directory of the step and binds the helper socket. It signals the process group of the step too. The step child ends by itself after five seconds. For a step user, the launcher never does this file work as the launcher user.
+_Avoid_: Helper process, sidecar
+
+**Step root**:
+The directory in the memory volume that holds the directory of each step of a phase. Its name starts with `steps-` and has 26 random characters. With a step user its mode is 1733: the step user can make and open an entry in it, but cannot list it. Without a step user its mode is 0700. The directory of one step in it is `s-` and the index of the step, with mode 0700.
+_Avoid_: Step temp directory, scratch directory
+
 **Log version**:
 One numbered copy of the log of a step, with an ID that has the prefix `jlv-`. A step has one log version at first. A log replacement makes a new version and keeps the old one until its retention ends. One item key seals all chunks of one log version.
 _Avoid_: Revision, log copy

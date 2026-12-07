@@ -95,6 +95,7 @@ var jobDeclarations = []apidesc.Declaration{
 	apidesc.Named[phaseResponse]("JobPhase"),
 	apidesc.Named[stepRecordResponse]("JobStepRecord"),
 	apidesc.Named[logRef]("JobLog"),
+	apidesc.Named[runAsResponse]("JobRunAs"),
 	apidesc.Named[planResponse]("JobPlan"),
 	apidesc.Named[planPartResponse]("JobPlanPart"),
 	apidesc.Named[gateResponse]("JobGate"),
