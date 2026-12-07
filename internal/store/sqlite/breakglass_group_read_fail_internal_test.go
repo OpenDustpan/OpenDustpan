@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -33,7 +34,9 @@ func (f failingMemberCountDB) QueryRowContext(ctx context.Context, query string,
 
 // TestGuardBreakGlassGroupFailsClosedWhenTheGrantReadFails proves that the
 // floor guard of a group write does not run the change when it cannot read
-// the grants of the group. The queries run on a closed database.
+// the grants of the group. The queries run on a closed database. The error
+// matches principal.ErrBreakGlassUnavailable, so a caller can tell a failed
+// read from a refusal of the floor.
 func TestGuardBreakGlassGroupFailsClosedWhenTheGrantReadFails(t *testing.T) {
 	t.Parallel()
 
@@ -59,6 +62,11 @@ func TestGuardBreakGlassGroupFailsClosedWhenTheGrantReadFails(t *testing.T) {
 	got := guarded(db.New(closed))
 	if got == nil {
 		t.Fatal("guard on unreadable grants = nil, want an error")
+	}
+
+	if !errors.Is(got, principal.ErrBreakGlassUnavailable) {
+		t.Fatalf("guard on unreadable grants = %v, want an error that matches %v",
+			got, principal.ErrBreakGlassUnavailable)
 	}
 
 	if ran {
@@ -107,6 +115,11 @@ func TestGuardBreakGlassGroupFailsClosedWhenTheMemberCountFails(t *testing.T) {
 	got := guarded(db.New(failingMemberCountDB{DBTX: s.conn}))
 	if got == nil {
 		t.Fatal("guard with a failing member count = nil, want an error")
+	}
+
+	if !errors.Is(got, principal.ErrBreakGlassUnavailable) {
+		t.Fatalf("guard with a failing member count = %v, want an error that matches %v",
+			got, principal.ErrBreakGlassUnavailable)
 	}
 
 	if ran {

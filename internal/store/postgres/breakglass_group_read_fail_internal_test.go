@@ -36,8 +36,8 @@ func (f failingMemberCountDB) QueryRow(ctx context.Context, query string, args .
 
 // TestGuardBreakGlassGroupFailsClosedWhenTheGrantReadFails proves that the
 // floor guard of a group write does not run the change when it cannot read
-// the grants of the group. The guard must return an error and must not run
-// the change.
+// the grants of the group. The guard must return an error that matches
+// principal.ErrBreakGlassUnavailable and must not run the change.
 func TestGuardBreakGlassGroupFailsClosedWhenTheGrantReadFails(t *testing.T) {
 	t.Parallel()
 
@@ -53,6 +53,11 @@ func TestGuardBreakGlassGroupFailsClosedWhenTheGrantReadFails(t *testing.T) {
 	got := guarded(db.New(failingDBTX{}))
 	if got == nil {
 		t.Fatal("guard on unreadable grants = nil, want an error")
+	}
+
+	if !errors.Is(got, principal.ErrBreakGlassUnavailable) {
+		t.Fatalf("guard on unreadable grants = %v, want an error that matches %v",
+			got, principal.ErrBreakGlassUnavailable)
 	}
 
 	if ran {
@@ -112,6 +117,11 @@ func TestGuardBreakGlassGroupFailsClosedWhenTheMemberCountFails(t *testing.T) {
 	got := guarded(db.New(failingMemberCountDB{DBTX: s.pool}))
 	if got == nil {
 		t.Fatal("guard with a failing member count = nil, want an error")
+	}
+
+	if !errors.Is(got, principal.ErrBreakGlassUnavailable) {
+		t.Fatalf("guard with a failing member count = %v, want an error that matches %v",
+			got, principal.ErrBreakGlassUnavailable)
 	}
 
 	if errors.Is(got, pgx.ErrNoRows) {

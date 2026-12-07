@@ -286,3 +286,115 @@ func TestGuardBreakGlassGroupEnforcesEveryScopeAfter(t *testing.T) {
 		t.Fatalf("remove namespace break-glass member = %v, want %v", err, principal.ErrNoWorkingBreakGlass)
 	}
 }
+
+// seedGroupFloorNamespaceWorker stores the namespace break-glass person id
+// with a passkey and the admin grant on their namespace, with no membership.
+func seedGroupFloorNamespaceWorker(t *testing.T, s *Store, ns namespace.Namespace, id string) {
+	t.Helper()
+
+	at := ns.CreatedAt
+
+	p := principal.Principal{
+		CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{}, ID: id, Subject: id,
+		DisplayName: id, Kind: principal.KindPerson, Source: principal.SourceLocal,
+		Namespace: ns.Name, GroupCount: 0, BreakGlass: true,
+	}
+	err := s.CreateNamespacePrincipal(t.Context(), p, ns.Fence(), serverEntryInNamespace(at, ns.Name, "principal:"+id))
+	if err != nil {
+		t.Fatalf("create break-glass principal %q: %v", id, err)
+	}
+
+	addGroupFloorPasskey(t, s, at, id)
+
+	grant := access.Grant{
+		CreatedAt: at, Condition: nil, Object: identity.NamespaceObject(ns.Name), ID: "grt-" + id,
+		Role: access.RoleAdmin, CreatedBy: "admin",
+		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: id},
+	}
+	entry := serverEntryInNamespace(at, ns.Name, "grant:grt-"+id)
+	if err := s.CreateGrant(t.Context(), grant, ns.Fence(), entry, nil); err != nil {
+		t.Fatalf("create grant of %q: %v", id, err)
+	}
+}
+
+// namespaceWorkingCount returns the count of working break-glass accounts of
+// the namespace ns at the time at.
+func namespaceWorkingCount(t *testing.T, s *Store, at time.Time, ns namespace.Name) int64 {
+	t.Helper()
+
+	n, err := s.CountWorkingBreakGlassInNamespace(t.Context(), ns, at)
+	if err != nil {
+		t.Fatalf("count the working accounts of %q: %v", ns, err)
+	}
+
+	return n
+}
+
+// TestGuardBreakGlassGroupDeleteRefusesNamespaceScope is the deletion case of
+// the namespace scope: a group holds the role admin on team-a and gives one
+// of the two working team-a accounts that role through its membership. The
+// membership of the namespace person is a direct group_members row, because
+// AddMember refuses a principal of a namespace. Deleting the group lowers the
+// count of team-a from two to one, below FloorWorkingPaths, so the store
+// refuses the deletion, and the group, its memberships and its grants stay.
+// Skips without a PostgreSQL database.
+//
+// Catches the mutation where breakGlassGroupScopes keeps only the
+// installation scope (counts && scope == ""): with the mutation, the team-a
+// scope is not recorded, so no floor check runs and the deletion wrongly
+// commits.
+func TestGuardBreakGlassGroupDeleteRefusesNamespaceScope(t *testing.T) {
+	t.Parallel()
+
+	base := os.Getenv(agentChecksURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL group scope check", agentChecksURL)
+	}
+
+	at := time.Date(2026, time.October, 13, 12, 0, 0, 0, time.UTC)
+
+	s, err := Open(t.Context(), pgtest.MigratedURL(t, base))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(s.Close)
+
+	seedGroupFloorAdministrator(t, s, at)
+
+	ns := seedGroupFloorNamespace(t, s, at, "team-a")
+
+	groupID := "grp-team-a"
+	seedGroupFloorGroup(t, s, at, groupID)
+	seedGroupFloorNamespaceGrant(t, s, ns, "grt-"+groupID, groupID)
+
+	seedGroupFloorNamespaceMember(t, s, ns, groupID, "prn-bg-team-a")
+	seedGroupFloorNamespaceWorker(t, s, ns, "prn-bg-team-a-direct")
+
+	if got := namespaceWorkingCount(t, s, at, ns.Name); got != 2 {
+		t.Fatalf("working accounts of team-a before the deletion = %d, want 2", got)
+	}
+
+	err = s.DeleteGroup(t.Context(), groupID, storetest.ServerChange(at, "group:"+groupID))
+	if !errors.Is(err, principal.ErrNoWorkingBreakGlass) {
+		t.Fatalf("delete the team-a admin group = %v, want %v", err, principal.ErrNoWorkingBreakGlass)
+	}
+
+	if _, getErr := s.GetGroup(t.Context(), groupID); getErr != nil {
+		t.Fatalf("get group after the refused deletion = %v, want the group to stay", getErr)
+	}
+
+	_, total, listErr := s.ListMembers(t.Context(), groupID, principal.Query{
+		After: "", Low: "", High: "", Limit: 1, InstallationOnly: false,
+	})
+	if listErr != nil || total != 1 {
+		t.Fatalf("members after the refused deletion = %d, %v; want 1 and no error", total, listErr)
+	}
+
+	if _, grantErr := s.GetGrant(t.Context(), "grt-"+groupID); grantErr != nil {
+		t.Fatalf("get grant after the refused deletion = %v, want the grant to stay", grantErr)
+	}
+
+	if got := namespaceWorkingCount(t, s, at, ns.Name); got != 2 {
+		t.Fatalf("working accounts of team-a after the refused deletion = %d, want 2", got)
+	}
+}

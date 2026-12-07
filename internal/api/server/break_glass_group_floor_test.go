@@ -2,10 +2,14 @@ package server_test
 
 import (
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"testing"
 	"time"
 
+	apiserver "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -16,6 +20,11 @@ import (
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
+// floorSeedTime is the time of the seed of the group floor tests.
+func floorSeedTime() time.Time {
+	return time.Date(2026, time.October, 13, 12, 0, 0, 0, time.UTC)
+}
+
 // seedFloorGroup stores the group grp-floor with the grant of the site
 // administrator role, and one working break-glass person with a passkey and
 // no direct grant for each subject. Each person is a member of the group, so
@@ -24,7 +33,7 @@ func (f accessFixture) seedFloorGroup(t *testing.T, subjects ...string) {
 	t.Helper()
 
 	ctx := t.Context()
-	at := time.Date(2026, time.October, 13, 12, 0, 0, 0, time.UTC)
+	at := floorSeedTime()
 
 	grp := principal.Group{
 		CreatedAt: at, UpdatedAt: at, ID: "grp-floor", Name: "floor", Description: "",
@@ -80,8 +89,8 @@ func (f accessFixture) seedFloorGroup(t *testing.T, subjects ...string) {
 	}
 }
 
-// wantOneGroupRefusal fails the test unless the scope @server holds exactly
-// one denied entry of the group management on object, with the reason
+// wantOneGroupRefusal fails the test unless the scope holds exactly one
+// denied entry of the group management on object, with the reason
 // principal.no-working-break-glass.
 func wantOneGroupRefusal(t *testing.T, f accessFixture, scope namespace.Name, object string) {
 	t.Helper()
@@ -110,11 +119,23 @@ func wantOneGroupRefusal(t *testing.T, f accessFixture, scope namespace.Name, ob
 	}
 }
 
+// wantNoDeniedGroupEntry fails the test when the scope @server holds a denied
+// entry of the group management on object.
+func wantNoDeniedGroupEntry(t *testing.T, f accessFixture, object string) {
+	t.Helper()
+
+	denied := floorEntries(t, f.store, identity.ActionServerManageGroups, audit.OutcomeDenied, object)
+	if len(denied) != 0 {
+		t.Fatalf("denied entries on %s = %+v, want none", object, denied)
+	}
+}
+
 // TestBreakGlassFloorGroupWrites proves that the removal of a member and the
 // delete of a group, when they leave fewer than two working break-glass
 // accounts, answer 409 with the catalog code, keep the member and the group,
 // and write one denied entry with the same code as its reason. The same
-// writes work when two accounts stay.
+// writes work when two accounts stay, and the accepted removal writes one
+// audit entry with the action and the object of the write.
 func TestBreakGlassFloorGroupWrites(t *testing.T) {
 	t.Parallel()
 
@@ -135,7 +156,7 @@ func TestBreakGlassFloorGroupWrites(t *testing.T) {
 			t.Fatalf("error code = %q, want %q", answer.ErrorCode, errcode.PrincipalNoWorkingBreakGlass)
 		}
 
-		if got := memberCountOf(t, f, "grp-floor"); got != 2 {
+		if got := floorMemberCount(t, f); got != 2 {
 			t.Fatalf("members after the refused removal = %d, want 2", got)
 		}
 
@@ -174,6 +195,20 @@ func TestBreakGlassFloorGroupWrites(t *testing.T) {
 
 		f.as(t, "boss",
 			apiCall{http.MethodDelete, "/api/server/groups/grp-floor/members/prn-bg-a", "", http.StatusNoContent}, nil)
+
+		// The accepted removal writes one audit entry with the action and the
+		// object of the write, and no denial.
+		accepted := floorEntries(t, f.store, identity.ActionServerManageGroups, audit.OutcomeSuccess,
+			"group:grp-floor#member:prn-bg-a")
+		if len(accepted) != 1 {
+			t.Fatalf("accepted entries of the removal = %+v, want one", accepted)
+		}
+
+		if accepted[0].Kind != audit.KindChange || accepted[0].Namespace != audit.ServerScope {
+			t.Fatalf("accepted entry = %+v, want a change of the scope @server", accepted[0])
+		}
+
+		wantNoDeniedGroupEntry(t, f, "group:grp-floor#member:prn-bg-a")
 	})
 
 	t.Run("delete a group when a direct grant keeps two", func(t *testing.T) {
@@ -189,11 +224,172 @@ func TestBreakGlassFloorGroupWrites(t *testing.T) {
 	})
 }
 
-// memberCountOf returns the number of current members of the group.
-func memberCountOf(t *testing.T, f accessFixture, groupID string) int64 {
+// TestBreakGlassFloorGroupHostileIDs sends hostile ids at the guarded
+// removal route: a malformed id and an id with SQL text. Each id matches no
+// row, answers 404, and changes no count.
+func TestBreakGlassFloorGroupHostileIDs(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a malformed id answers 404 and changes no count", func(t *testing.T) {
+		t.Parallel()
+
+		f := newAccessFixture(t)
+		f.seed(t, "boss", access.RoleSiteAdministrator, identity.ServerObject())
+		f.seedFloorGroup(t, "bg-a", "bg-b")
+
+		for _, path := range []string{
+			"/api/server/groups/grp-%2e%2e%2fetc/members/prn-bg-a",
+			"/api/server/groups/grp-floor/members/prn-%2e%2e%2fetc",
+			"/api/server/groups/grp-floor/members/prn-bg-a%00",
+			"/api/server/groups/grp-floor/members/prn-bg-a/extra",
+		} {
+			f.as(t, "boss", apiCall{http.MethodDelete, path, "", http.StatusNotFound}, nil)
+		}
+
+		if got := floorMemberCount(t, f); got != 2 {
+			t.Fatalf("members after the hostile paths = %d, want 2", got)
+		}
+
+		if got := workingCountOf(t, f); got != 2 {
+			t.Fatalf("working accounts after the hostile paths = %d, want 2", got)
+		}
+	})
+
+	t.Run("SQL text in an id matches no row", func(t *testing.T) {
+		t.Parallel()
+
+		f := newAccessFixture(t)
+		f.seed(t, "boss", access.RoleSiteAdministrator, identity.ServerObject())
+		f.seedFloorGroup(t, "bg-a", "bg-b")
+
+		f.as(t, "boss", apiCall{
+			http.MethodDelete,
+			"/api/server/groups/grp-floor/members/" + url.PathEscape("prn-bg-a' OR '1'='1"),
+			"",
+			http.StatusNotFound,
+		}, nil)
+
+		f.as(t, "boss", apiCall{
+			http.MethodDelete,
+			"/api/server/groups/" + url.PathEscape("grp-floor'; DROP TABLE group_members;--") + "/members/prn-bg-a",
+			"",
+			http.StatusNotFound,
+		}, nil)
+
+		if got := floorMemberCount(t, f); got != 2 {
+			t.Fatalf("members after the hostile ids = %d, want 2", got)
+		}
+
+		if _, err := f.store.GetGroup(t.Context(), "grp-floor"); err != nil {
+			t.Fatalf("get group after the hostile ids: %v, want the group to stay", err)
+		}
+	})
+}
+
+// TestBreakGlassFloorGroupHostileCallers sends hostile callers at the
+// guarded removal route: a caller without the action, a caller with a forged
+// actor header, and a store whose floor count fails. Each answer names the
+// checked caller in its entry, and a failed count answers 500 with one
+// failure entry that holds the object of the write.
+func TestBreakGlassFloorGroupHostileCallers(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a caller without the action is refused and changes no count", func(t *testing.T) {
+		t.Parallel()
+
+		f := newAccessFixture(t)
+		f.seed(t, "boss", access.RoleSiteAdministrator, identity.ServerObject())
+		f.seedFloorGroup(t, "bg-a", "bg-b")
+
+		// bob holds no grant, so the route refuses the action.
+		f.as(t, "bob",
+			apiCall{http.MethodDelete, "/api/server/groups/grp-floor/members/prn-bg-a", "", http.StatusForbidden}, nil)
+
+		if got := floorMemberCount(t, f); got != 2 {
+			t.Fatalf("members after the refused call = %d, want 2", got)
+		}
+
+		if got := workingCountOf(t, f); got != 2 {
+			t.Fatalf("working accounts after the refused call = %d, want 2", got)
+		}
+	})
+
+	t.Run("a forged actor header does not name the refusal entry", func(t *testing.T) {
+		t.Parallel()
+
+		f := newAccessFixture(t)
+		f.seed(t, "boss", access.RoleSiteAdministrator, identity.ServerObject())
+		f.seedFloorGroup(t, "bg-a", "bg-b")
+
+		// The actor of an entry comes from the checked session, never from a
+		// header of the request.
+		cookie, csrf := f.sessionOf(t, "boss", f.sessions.Now())
+
+		const path = "/api/server/groups/grp-floor/members/prn-bg-a"
+
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, path, nil)
+		req.AddCookie(cookie)
+		req.Header.Set(apiserver.CSRFHeader, csrf)
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		req.Header.Set("Dustpan-Actor", "intruder")
+		req.Header.Set("X-Forwarded-User", "intruder")
+
+		rec := httptest.NewRecorder()
+		f.handler.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("delete with a forged actor header answers %d, want 409 (%s)", rec.Code, rec.Body.String())
+		}
+
+		refusals := floorEntries(t, f.store, identity.ActionServerManageGroups, audit.OutcomeDenied,
+			"group:grp-floor#member:prn-bg-a")
+		if len(refusals) != 1 {
+			t.Fatalf("denied entries with a forged actor = %+v, want one", refusals)
+		}
+
+		if refusals[0].Subject != "boss" {
+			t.Fatalf("denied entry subject = %q, want the checked caller boss", refusals[0].Subject)
+		}
+	})
+
+	t.Run("a failed count answers 500 and one failure entry", func(t *testing.T) {
+		t.Parallel()
+
+		f := newAccessFixtureAll(t, accessFixtureParts{
+			entries:  func(st *sqlite.Store) auditStore { return st },
+			passkeys: nil, tweak: nil, links: noGitHostLinks,
+			ports: accessPorts{collections: nil, settings: nil, authzSettings: nil},
+			now:   nil, logger: nil, noSignIn: false, getGrantErr: nil, afterRevoke: nil, tokenList: nil,
+			principalReadFails: "", groupCountFails: true,
+		})
+		f.seed(t, "boss", access.RoleSiteAdministrator, identity.ServerObject())
+		f.seedFloorGroup(t, "bg-a", "bg-b")
+
+		f.as(t, "boss", apiCall{
+			http.MethodDelete, "/api/server/groups/grp-floor/members/prn-bg-a", "", http.StatusInternalServerError,
+		}, nil)
+
+		if got := floorMemberCount(t, f); got != 2 {
+			t.Fatalf("members after a failed count = %d, want 2", got)
+		}
+
+		// A failed count is not a refusal of the floor: it answers 500 and
+		// writes one failure entry with the object of the write.
+		failed := floorEntries(t, f.store, identity.ActionServerManageGroups, audit.OutcomeFailure,
+			"group:grp-floor#member:prn-bg-a")
+		if len(failed) != 1 {
+			t.Fatalf("failure entries after a failed count = %+v, want one with the object", failed)
+		}
+
+		wantNoDeniedGroupEntry(t, f, "group:grp-floor#member:prn-bg-a")
+	})
+}
+
+// floorMemberCount returns the number of current members of grp-floor.
+func floorMemberCount(t *testing.T, f accessFixture) int64 {
 	t.Helper()
 
-	_, total, err := f.store.ListMembers(t.Context(), groupID, principal.Query{
+	_, total, err := f.store.ListMembers(t.Context(), "grp-floor", principal.Query{
 		After: "", Low: "", High: "", Limit: 1, InstallationOnly: false,
 	})
 	if err != nil {
@@ -201,4 +397,17 @@ func memberCountOf(t *testing.T, f accessFixture, groupID string) int64 {
 	}
 
 	return total
+}
+
+// workingCountOf returns the count of working break-glass accounts of the
+// fixture store at the seed time.
+func workingCountOf(t *testing.T, f accessFixture) int64 {
+	t.Helper()
+
+	n, err := f.store.CountWorkingBreakGlass(t.Context(), floorSeedTime())
+	if err != nil {
+		t.Fatalf("count the working accounts: %v", err)
+	}
+
+	return n
 }

@@ -45,6 +45,10 @@ func RunBreakGlassGroupWrites(t *testing.T, newStore BreakGlassWriteFactory) {
 			test: testNamespaceGroupChangesNoNamespaceCount,
 		},
 		{
+			name: "a deletion of a group with admin on a namespace changes no count of a namespace",
+			test: testNamespaceGroupDeletionChangesNoNamespaceCount,
+		},
+		{
 			name: "a revoke in a namespace does not count another namespace",
 			test: testNamespaceRevokeIgnoresOtherNamespace,
 		},
@@ -272,20 +276,22 @@ func testGroupDeletionPasses(t *testing.T, s BreakGlassWriteStore) {
 func testRemovalNoAdminGrantNeverCounts(t *testing.T, s BreakGlassWriteStore) {
 	t.Helper()
 
-	// Two accounts work directly. The group holds the viewer role only, so a
-	// removal from it cannot lower the count.
+	// One account works directly, below the floor. The group holds the viewer
+	// role only, so a removal from it runs no count. A guard that counts
+	// anyway would see no fall and let the removal pass, and a guard that
+	// refuses at or below the floor would refuse the removal and fail the
+	// case.
 	seedWorkingBreakGlass(t, s, "prn-bg-1")
-	seedWorkingBreakGlass(t, s, "prn-bg-2")
 	seedPlainAdministrator(t, s, "prn-ops")
 	seedGroupWithGrant(t, s, "", access.RoleViewer)
-	addGroupMembers(t, s, "prn-bg-1", "prn-bg-2")
+	addGroupMembers(t, s, "prn-bg-1")
 
 	if err := removeGroupMember(t, s, "prn-bg-1"); err != nil {
 		t.Fatalf("removal from a group with no admin-role grant = %v, want nil", err)
 	}
 
-	if got := workingCount(t, s); got != 2 {
-		t.Fatalf("working accounts after the removal = %d, want 2", got)
+	if got := workingCount(t, s); got != 1 {
+		t.Fatalf("working accounts after the removal = %d, want 1", got)
 	}
 }
 
@@ -311,16 +317,78 @@ func testRemovalKeepsCountBelowFloor(t *testing.T, s BreakGlassWriteStore) {
 	}
 }
 
-// testNamespaceGroupChangesNoNamespaceCount proves that a group with the role
-// admin on a namespace changes no count of a namespace. A principal of a
-// namespace cannot be a member of a group, so the members of the group are
-// installation accounts and do not work in the namespace. Team-a holds two
-// working accounts and team-b holds one, below the floor. The removal passes,
-// and no count of a namespace changes.
+// testNamespaceGroupChangesNoNamespaceCount proves that the guard of a group
+// with the role admin on a namespace reads the scope of that grant, and that
+// a refusal there changes no count of a namespace. A principal of a namespace
+// cannot be a member of a group, so the members of the group are installation
+// accounts and no namespace count can fall. The group holds the
+// site-administrator grant on the installation and the role admin on team-a.
+// Two accounts work through the installation grant, so the removal is
+// refused, and the counts of team-a (two) and team-b (one, below the floor)
+// stay. A guard that reads a namespace instead of the installation sees no
+// fall, lets the removal pass, and fails the case.
 func testNamespaceGroupChangesNoNamespaceCount(t *testing.T, s BreakGlassWriteStore) {
 	t.Helper()
 
 	seedPlainAdministrator(t, s, "prn-ops-2")
+	seedGroupWithGrant(t, s, "", access.RoleSiteAdministrator)
+	grantGroupOnNamespace(t, s, "team-a", access.RoleAdmin)
+	seedGroupMemberBreakGlass(t, s, "prn-bg-1")
+	addMemberPasskey(t, s, "prn-bg-1")
+	seedGroupMemberBreakGlass(t, s, "prn-bg-2")
+	addMemberPasskey(t, s, "prn-bg-2")
+	addGroupMembers(t, s, "prn-bg-1", "prn-bg-2")
+	seedNamespaceBreakGlass(t, s, "team-a", "prn-a-1")
+	seedNamespaceBreakGlass(t, s, "team-a", "prn-a-2")
+	seedNamespaceBreakGlass(t, s, "team-b", "prn-b-1")
+
+	wantNoWorkingBreakGlass(t, "removal from a group with admin on team-a", removeGroupMember(t, s, "prn-bg-1"))
+
+	if got := workingCount(t, s); got != 2 {
+		t.Fatalf("working accounts after the refused removal = %d, want 2", got)
+	}
+
+	if got := memberTotal(t, s, groupWritesGroup); got != 2 {
+		t.Fatalf("members after the refused removal = %d, want 2", got)
+	}
+
+	for ns, want := range map[namespace.Name]int64{"team-a": 2, "team-b": 1} {
+		if got := namespaceCount(t, s, ns); got != want {
+			t.Fatalf("working accounts of %s after the removal = %d, want %d", ns, got, want)
+		}
+	}
+}
+
+// grantGroupOnNamespace gives the group groupWritesGroup the grant
+// grt-<group>-<ns> of role on the namespace ns. The group must exist.
+func grantGroupOnNamespace(t *testing.T, s BreakGlassWriteStore, ns namespace.Name, role string) {
+	t.Helper()
+
+	ensureNamespace(t, s, ns)
+
+	grant := access.Grant{
+		CreatedAt: now(), Condition: nil, Object: identity.NamespaceObject(ns),
+		ID: "grt-" + groupWritesGroup + "-" + string(ns), Role: role, CreatedBy: "admin",
+		Subject: access.Subject{Kind: access.SubjectGroup, ID: groupWritesGroup},
+	}
+
+	err := s.CreateGrant(t.Context(), grant, namespace.Fence{Namespace: ns, FailoverVersion: 1},
+		inNamespace(ns, ServerChange(now(), "grant:"+grant.ID)), nil)
+	if err != nil {
+		t.Fatalf("grant the group on %q: %v", ns, err)
+	}
+}
+
+// testNamespaceGroupDeletionChangesNoNamespaceCount is the deletion of a
+// group that holds the role admin on a namespace. A principal of a namespace
+// cannot be a member of a group, so the deletion cannot lower a namespace
+// count: the deletion passes, and the counts of team-a (two, at the floor)
+// and team-b (one, below the floor) stay. A guard that refuses a scope at or
+// below the floor without a fall would refuse the deletion and fail the case.
+func testNamespaceGroupDeletionChangesNoNamespaceCount(t *testing.T, s BreakGlassWriteStore) {
+	t.Helper()
+
+	seedPlainAdministrator(t, s, "prn-ops-3")
 	seedGroupWithGrant(t, s, "team-a", access.RoleAdmin)
 	seedGroupMemberBreakGlass(t, s, "prn-bg-1")
 	addMemberPasskey(t, s, "prn-bg-1")
@@ -329,13 +397,19 @@ func testNamespaceGroupChangesNoNamespaceCount(t *testing.T, s BreakGlassWriteSt
 	seedNamespaceBreakGlass(t, s, "team-a", "prn-a-2")
 	seedNamespaceBreakGlass(t, s, "team-b", "prn-b-1")
 
-	if err := removeGroupMember(t, s, "prn-bg-1"); err != nil {
-		t.Fatalf("removal from a group with admin on team-a = %v, want nil", err)
+	if err := s.DeleteGroup(t.Context(), groupWritesGroup, ServerChange(now(), "group:"+groupWritesGroup)); err != nil {
+		t.Fatalf("deletion of a group with admin on team-a = %v, want nil", err)
 	}
+
+	if _, err := s.GetGroup(t.Context(), groupWritesGroup); !errors.Is(err, principal.ErrNotFound) {
+		t.Fatalf("get the deleted group = %v, want %v", err, principal.ErrNotFound)
+	}
+
+	wantGrantCurrent(t, s, groupWritesGroup, false)
 
 	for ns, want := range map[namespace.Name]int64{"team-a": 2, "team-b": 1} {
 		if got := namespaceCount(t, s, ns); got != want {
-			t.Fatalf("working accounts of %s after the removal = %d, want %d", ns, got, want)
+			t.Fatalf("working accounts of %s after the deletion = %d, want %d", ns, got, want)
 		}
 	}
 }
