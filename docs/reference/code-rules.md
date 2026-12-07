@@ -395,18 +395,6 @@ suffix" for each reason that gets this text.
   the reason of a blocked job and the audit log refuse such text, and a refusal
   must always end with the job blocked. The reason of a blocked job holds only
   printable ASCII of the address, cut at 64 characters.
-<!-- code-rule: workspace.ErrWholeUnitLocked -->
-- While an accepted claim of the local wrapper is on a workspace, the server
-  refuses the state upload of a runner job on that workspace. The upload of a
-  runner job merges into the base of its claim, and the wrapper claim holds
-  the whole workspace. No grant, setting or administrator changes this. The
-  server answers 423 with the code `state-version.whole-unit-locked`, stores
-  no state version and writes an audit entry for the action `unit:write` with
-  the outcome `denied` and a reason that names the refusal. To find the claim
-  that holds the workspace, list the claims with
-  `GET /runner/v1/workspaces/{id}/claims`: the blocking claim has the state
-  `accepted` and no `jobID`. Wait for that claim to end, then run the job
-  again.
 
 ## IP allowlists
 

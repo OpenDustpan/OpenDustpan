@@ -1330,6 +1330,48 @@ func (s *auditedWorkspaces) BreakAuditAppends(ctx context.Context) error {
 	return breakAuditAppends(ctx, s.path)
 }
 
+var _ storetest.ClaimLeaseForcer = (*auditedWorkspaces)(nil)
+
+// ForceClaimLease implements storetest.ClaimLeaseForcer. It skips the table
+// check that refuses a lease on a claim of a job, on one connection of the
+// throwaway database.
+func (s *auditedWorkspaces) ForceClaimLease(ctx context.Context, claimID string, endsAt time.Time) (err error) {
+	db, err := openRawDB(s.path)
+	if err != nil {
+		return fmt.Errorf("open raw database: %w", err)
+	}
+
+	defer func() {
+		if closeErr := db.Close(); closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("close raw database: %w", closeErr))
+		}
+	}()
+
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("take a connection: %w", err)
+	}
+
+	defer func() {
+		if closeErr := conn.Close(); closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("release the connection: %w", closeErr))
+		}
+	}()
+
+	if _, err = conn.ExecContext(ctx, `PRAGMA ignore_check_constraints = ON`); err != nil {
+		return fmt.Errorf("skip the table checks: %w", err)
+	}
+
+	_, err = conn.ExecContext(
+		ctx, `UPDATE workspace_claims SET lease_ends_at_ms = ? WHERE id = ?`, endsAt.UnixMilli(), claimID,
+	)
+	if err != nil {
+		return fmt.Errorf("plant the lease: %w", err)
+	}
+
+	return nil
+}
+
 // openAuditedWorkspaces returns a fresh store in a temporary directory whose
 // audit appends the suite can break, copied from the migrated template.
 func openAuditedWorkspaces(t *testing.T) *auditedWorkspaces {

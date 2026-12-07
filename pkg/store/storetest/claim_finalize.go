@@ -1,6 +1,7 @@
 package storetest
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -17,6 +18,17 @@ import (
 type ClaimFinalizeStore interface {
 	WorkspaceStore
 	workspace.ClaimStore
+}
+
+// ClaimLeaseForcer is an optional capability of the claim finalize store. A
+// claim of a job never has a lease: validation and a table check refuse it.
+// ForceClaimLease writes a lease end on such a claim anyway, as a damaged row
+// from another version would have it, so that the lease clause of the claim
+// lookup has its own test. An adapter implements it with SQL that skips the
+// table check, on the throwaway store of the test only.
+type ClaimLeaseForcer interface {
+	// ForceClaimLease sets the lease end of the claim to endsAt.
+	ForceClaimLease(ctx context.Context, claimID string, endsAt time.Time) error
 }
 
 // ClaimFinalizeFactory returns a fresh, empty store for one subtest.
@@ -43,6 +55,14 @@ func RunClaimFinalize(t *testing.T, newStore ClaimFinalizeFactory) {
 		{
 			name: "a finalize under a claim of another job or workspace, or no claim, is ErrClaimEnded",
 			test: testClaimFinalizeNotTheClaim,
+		},
+		{
+			name: "a finalize under a claim whose lease ended or ends now is ErrClaimEnded; a later lease commits",
+			test: testClaimFinalizeLease,
+		},
+		{
+			name: "a finalize of a version with no origin job under a claim with no job is ErrClaimEnded",
+			test: testClaimFinalizeWrapperClaim,
 		},
 		{
 			name: "a finalize under a live claim keeps the fence and the expected current version checks",
@@ -81,7 +101,7 @@ func newClaimFinalizeWorld(t *testing.T, s ClaimFinalizeStore) claimFinalizeWorl
 	in.Origin = identity.StateOrigin{Job: "job-a", Commit: ""}
 	pending := createPendingVersion(t, s, ns, in)
 
-	insertJobClaim(t, s, ns.Fence(), w.ID, jobClaim{id: "clm-a", job: "job-a"})
+	insertJobClaim(t, s, ns.Fence(), w.ID, jobClaim{id: "clm-a", job: "job-a", lease: time.Time{}})
 
 	return claimFinalizeWorld{
 		ns: ns, ws: locked, other: other,
@@ -89,10 +109,12 @@ func newClaimFinalizeWorld(t *testing.T, s ClaimFinalizeStore) claimFinalizeWorl
 	}
 }
 
-// jobClaim names a claim and the job that holds it.
+// jobClaim names a claim, the job that holds it and its lease end. A zero
+// lease means that the claim has no lease.
 type jobClaim struct {
-	id  string
-	job string
+	lease time.Time
+	id    string
+	job   string
 }
 
 // insertJobClaim stores the accepted claim jc on the workspace ws.
@@ -104,7 +126,7 @@ func insertJobClaim(t *testing.T, s ClaimFinalizeStore, fence namespace.Fence, w
 	claim := workspace.Claim{
 		ID: id, WorkspaceID: ws, Base: "sv-base", Addresses: []string{"null_resource.a"}, Principal: "alice",
 		JobID: job, Trigger: "", State: workspace.ClaimAccepted, BlockerID: "", OverlapAddress: "",
-		StartedAt: now(), EndedAt: time.Time{}, LeaseEndsAt: time.Time{}, RenewedAt: time.Time{},
+		StartedAt: now(), EndedAt: time.Time{}, LeaseEndsAt: jc.lease, RenewedAt: time.Time{},
 	}
 
 	err := s.WithClaims(ctx, ws, fence, func(tx workspace.ClaimTx) error {
@@ -185,8 +207,8 @@ func testClaimFinalizeNotTheClaim(t *testing.T, s ClaimFinalizeStore) {
 	w := newClaimFinalizeWorld(t, s)
 	fence := w.ns.Fence()
 
-	insertJobClaim(t, s, fence, w.ws.ID, jobClaim{id: "clm-b", job: "job-b"})
-	insertJobClaim(t, s, fence, w.other.ID, jobClaim{id: "clm-a-other", job: "job-a"})
+	insertJobClaim(t, s, fence, w.ws.ID, jobClaim{id: "clm-b", job: "job-b", lease: time.Time{}})
+	insertJobClaim(t, s, fence, w.other.ID, jobClaim{id: "clm-a-other", job: "job-a", lease: time.Time{}})
 
 	for _, id := range []string{"clm-b", "clm-a-other", "clm-missing", ""} {
 		err := finalizeForClaim(t, s, fence, w.version, claimAt(id))
@@ -233,4 +255,70 @@ func testClaimFinalizeKeepsChecks(t *testing.T, s ClaimFinalizeStore) {
 	}
 
 	assertPendingAndNoCurrent(t, s, w.ws.ID, w.version.ID)
+}
+
+// testClaimFinalizeLease proves the lease clause of the claim lookup against a
+// hostile row: a claim of a job that has a lease end. A lease that ended before
+// ClaimFinalize.Now, and a lease that ends at Now, are not live: each is
+// ErrClaimEnded and writes nothing. A lease that ends after Now commits.
+func testClaimFinalizeLease(t *testing.T, s ClaimFinalizeStore) {
+	t.Helper()
+
+	forcer, ok := s.(ClaimLeaseForcer)
+	if !ok {
+		t.Skip("the store cannot plant a lease on a claim of a job")
+	}
+
+	w := newClaimFinalizeWorld(t, s)
+	fence := w.ns.Fence()
+	at := claimAt(w.claimID).Now
+
+	insertJobClaim(t, s, fence, w.ws.ID, jobClaim{id: "clm-lease-past", job: "job-a", lease: time.Time{}})
+	insertJobClaim(t, s, fence, w.ws.ID, jobClaim{id: "clm-lease-now", job: "job-a", lease: time.Time{}})
+	insertJobClaim(t, s, fence, w.ws.ID, jobClaim{id: "clm-lease-later", job: "job-a", lease: time.Time{}})
+
+	for id, end := range map[string]time.Time{
+		"clm-lease-past":  at.Add(-time.Minute),
+		"clm-lease-now":   at,
+		"clm-lease-later": at.Add(time.Minute),
+	} {
+		if err := forcer.ForceClaimLease(t.Context(), id, end); err != nil {
+			t.Fatalf("plant lease on %q: %v", id, err)
+		}
+	}
+
+	for _, id := range []string{"clm-lease-past", "clm-lease-now"} {
+		err := finalizeForClaim(t, s, fence, w.version, claimAt(id))
+		if !errors.Is(err, workspace.ErrClaimEnded) {
+			t.Fatalf("finalize under claim %q: err = %v, want ErrClaimEnded", id, err)
+		}
+
+		assertPendingAndNoCurrent(t, s, w.ws.ID, w.version.ID)
+	}
+
+	if err := finalizeForClaim(t, s, fence, w.version, claimAt("clm-lease-later")); err != nil {
+		t.Fatalf("finalize under a claim whose lease ends later: %v", err)
+	}
+}
+
+// testClaimFinalizeWrapperClaim proves the lookup refuses a claim with no job
+// even when the version has no origin job either. Without the clause, two
+// empty job names would match each other.
+func testClaimFinalizeWrapperClaim(t *testing.T, s ClaimFinalizeStore) {
+	t.Helper()
+
+	w := newClaimFinalizeWorld(t, s)
+	fence := w.ns.Fence()
+
+	insertJobClaim(t, s, fence, w.ws.ID, jobClaim{id: "clm-wrapper", job: "", lease: claimAt("").Now.Add(time.Hour)})
+
+	in := newPendingVersion(t, w.ws, w.ws.Lock.ID, stateInput("lin-1", "v3", 1))
+	noJob := finalizedVersion(createPendingVersion(t, s, w.ns, in), now().Add(time.Hour), "v3")
+
+	err := finalizeForClaim(t, s, fence, noJob, claimAt("clm-wrapper"))
+	if !errors.Is(err, workspace.ErrClaimEnded) {
+		t.Fatalf("finalize under a wrapper claim of a version with no origin job: err = %v, want ErrClaimEnded", err)
+	}
+
+	assertPendingAndNoCurrent(t, s, w.ws.ID, noJob.ID)
 }

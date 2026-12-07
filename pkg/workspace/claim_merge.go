@@ -28,7 +28,7 @@ var ErrBaseSuperseded = errors.New("base state version is superseded")
 var ErrInstanceConflict = errors.New("upload changes an instance changed after the base")
 
 // ErrWholeUnitLocked reports that a strict whole-unit case holds the whole
-// workspace lock. Code rule: docs/reference/code-rules.md lists it.
+// workspace lock.
 var ErrWholeUnitLocked = errors.New("workspace holds the whole-unit lock")
 
 // errBadState reports malformed state. It matches ErrInvalidState.
@@ -357,6 +357,11 @@ func checkBaseSerial(cm claimMerge, baseDoc map[string]any) error {
 
 // checkLineagePair holds the whole-unit lock when the lineage of the current
 // state drifted from the lineage of the base.
+//
+// Defense in depth: checkStrictContent compares the whole top level of the
+// documents with topLevelEqual, and the lineage is part of it. This check does
+// not rely on topLevelEqual; it stays so that a change of the comparison
+// never lets a merge cross a lineage change.
 func checkLineagePair(baseDoc, curDoc map[string]any) error {
 	if stateLineage(baseDoc) != stateLineage(curDoc) {
 		return fmt.Errorf("%w: lineage of the current state differs from the base", ErrWholeUnitLocked)
@@ -364,6 +369,16 @@ func checkLineagePair(baseDoc, curDoc map[string]any) error {
 	return nil
 }
 
+// checkStrictContent holds the whole-unit lock for the cases that the merge
+// never takes apart: a lineage change of the upload, a data resource, and an
+// encrypted envelope.
+//
+// Defense in depth: topLevelEqual compares every top-level member of the
+// documents, so it also sees the encrypted envelope and, unless the upload is
+// forced, the lineage. The lineage check and the envelope check below do not
+// rely on topLevelEqual; they stay so that a change of the comparison never
+// lets a merge cross them. The data resource check has no other layer, because
+// topLevelEqual skips the resources.
 func checkStrictContent(
 	baseDoc, curDoc, uploadDoc map[string]any,
 	opts mergeStrictOptions,

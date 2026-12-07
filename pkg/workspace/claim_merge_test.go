@@ -2688,6 +2688,93 @@ func TestMergeStateUpload_SupersededBaseKeptRefused(t *testing.T) {
 	requireUnchanged(t, f, cur, pending.Version.ID)
 }
 
+// TestStrictCase_SameEnvelopeRefused proves the encrypted envelope check on its
+// own. The base, the current state and the upload carry the same envelope and
+// differ only in the serial, which the top-level comparison skips, so only the
+// envelope check can refuse the upload with ErrWholeUnitLocked.
+func TestStrictCase_SameEnvelopeRefused(t *testing.T) {
+	t.Parallel()
+
+	f := newFixtureSized(t, openFixtureBlobs(t), blobguardtest.None{}, nil, 1<<20)
+	ctx := t.Context()
+	if _, err := f.svc.Lock(ctx, f.ws.ID, "alice", "apply"); err != nil {
+		t.Fatalf("lock: %v", err)
+	}
+	baseContent := `{"serial":1,"lineage":"l1","meta":{},"encrypted_data":"x","encryption_version":"v0"}`
+	if err := f.push(t, newState("l1", 1, baseContent), baseContent); err != nil {
+		t.Fatalf("push base: %v", err)
+	}
+	base, err := f.svc.Current(ctx, f.ws.ID)
+	if err != nil {
+		t.Fatalf("current: %v", err)
+	}
+	if _, err = f.svc.Unlock(ctx, f.ws.ID, "alice"); err != nil {
+		t.Fatalf("unlock: %v", err)
+	}
+	registerClaim(t, f, "job-a", base.ID, "null_resource.a")
+	if _, err = f.svc.Lock(ctx, f.ws.ID, "alice", "apply"); err != nil {
+		t.Fatalf("lock again: %v", err)
+	}
+
+	up := `{"serial":2,"lineage":"l1","meta":{},"encrypted_data":"x","encryption_version":"v0"}`
+	_, err = mergeUpload(ctx, t, f, mergeInput{job: "job-a", content: up, serial: 2})
+	if !errors.Is(err, workspace.ErrWholeUnitLocked) {
+		t.Fatalf("same envelope: %v, want ErrWholeUnitLocked", err)
+	}
+}
+
+// TestMergeStateUpload_BaseRowSerialMismatchRefused plants a hostile row: the
+// stored base version names serial 7, and its stored document says serial 1.
+// The merge compares the serial of the document with the serial of the row, so
+// it is refused with ErrBaseSuperseded and creates no state version. This is
+// the test of the serial check on its own: the claim, the base ID and the
+// fence are valid.
+func TestMergeStateUpload_BaseRowSerialMismatchRefused(t *testing.T) {
+	t.Parallel()
+
+	f := newFixtureSized(t, openFixtureBlobs(t), blobguardtest.None{}, nil, 1<<20)
+	ctx := t.Context()
+	baseContent := pairState(1, "a0", "b0")
+	if _, err := f.svc.Lock(ctx, f.ws.ID, "alice", "apply"); err != nil {
+		t.Fatalf("lock: %v", err)
+	}
+	if err := f.push(t, newState("l1", 1, baseContent), baseContent); err != nil {
+		t.Fatalf("push base: %v", err)
+	}
+	base, err := f.svc.Current(ctx, f.ws.ID)
+	if err != nil {
+		t.Fatalf("current: %v", err)
+	}
+	if _, err = f.svc.Unlock(ctx, f.ws.ID, "alice"); err != nil {
+		t.Fatalf("unlock: %v", err)
+	}
+	registerClaim(t, f, "job-a", base.ID, "null_resource.a")
+	if _, err = f.svc.Lock(ctx, f.ws.ID, "alice", "apply"); err != nil {
+		t.Fatalf("lock again: %v", err)
+	}
+
+	up := pairState(2, "a1", "b0")
+	pending := declareJobA(t, f, 2, up)
+
+	f.store.mu.Lock()
+	hostile := f.store.versions[base.ID]
+	hostile.Serial = 7
+	f.store.versions[base.ID] = hostile
+	f.store.mu.Unlock()
+
+	_, err = f.svc.MergeStateUpload(ctx, pending.Version.ID, pending.Upload, strings.NewReader(up))
+	if !errors.Is(err, workspace.ErrBaseSuperseded) {
+		t.Fatalf("base row serial differs from its document: %v, want ErrBaseSuperseded", err)
+	}
+
+	f.store.mu.Lock()
+	stored := f.store.versions[pending.Version.ID]
+	f.store.mu.Unlock()
+	if stored.Status != workspace.StatusPending {
+		t.Fatalf("version %s status = %v, want pending", pending.Version.ID, stored.Status)
+	}
+}
+
 // TestMergeStateUpload_DeadWrapperLockExpires holds the whole-unit lock with
 // an accepted claim of the local wrapper, whose holder then dies without a
 // release. A merge of job-a waits with ErrWholeUnitLocked. After the lease of
