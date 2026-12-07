@@ -5,6 +5,7 @@ package run
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -23,7 +24,12 @@ import (
 type anyStatusFS struct{ status string }
 
 func (a anyStatusFS) Open(name string) (fs.File, error) {
-	return fstest.MapFS{name: {Data: []byte(a.status), Mode: 0, ModTime: time.Time{}, Sys: nil}}.Open(name)
+	f, err := fstest.MapFS{name: {Data: []byte(a.status), Mode: 0, ModTime: time.Time{}, Sys: nil}}.Open(name)
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", name, err)
+	}
+
+	return f, nil
 }
 
 // TestExecStepKillsAStartedProcessWithAnotherCredential starts a real step
@@ -57,39 +63,8 @@ func TestExecStepKillsAStartedProcessWithAnotherCredential(t *testing.T) {
 
 			idBNeedRoot(t)
 
-			child := idBNewChild(t, idBPass, idBPass, idBKillGroup)
-			r := guardRun(t, newGuardTransport(), assignmentOf("", ""))
-			r.identity = stepIdentity{user: idBStepUser(), self: testOwner(t), exe: child.exe}
-			r.procFS = anyStatusFS{status: tt.status}
-
-			// The step user starts in the checkout.
-			for _, dir := range []string{r.checkout, filepath.Dir(r.checkout), filepath.Dir(filepath.Dir(r.checkout))} {
-				if err := syscall.Chmod(dir, 0o711); err != nil {
-					t.Fatalf("chmod: %v", err)
-				}
-			}
-
-			step := stepOf()
-			step.Args = []string{"/bin/sleep", "30"}
-
 			if !tt.refuse {
-				step.Args = []string{"/bin/true"}
-			}
-
-			// freshStep stores the starting state before it runs the step.
-			if err := r.store.Store(step.Name, newStartingState(step.Name, r.now())); err != nil {
-				t.Fatalf("store the state: %v", err)
-			}
-
-			log := launcher.NewMasker(func([]byte) error { return nil })
-
-			res := r.execStep(t.Context(), &step, log)
-
-			if closeErr := log.Close(); closeErr != nil {
-				t.Fatalf("close the log: %v", closeErr)
-			}
-
-			if !tt.refuse {
+				res, r, _ := idBStartedRun(t, tt.status, []string{"/bin/true"})
 				if res.exitCode != 0 || r.sandboxFailed() {
 					t.Fatalf(
 						"result = %+v, sandbox = %t; want exit code 0 and no sandbox failure",
@@ -101,9 +76,47 @@ func TestExecStepKillsAStartedProcessWithAnotherCredential(t *testing.T) {
 				return
 			}
 
+			res, r, child := idBStartedRun(t, tt.status, []string{"/bin/sleep", "30"})
 			idBWantStartedRefused(t, res, r, child)
 		})
 	}
+}
+
+// idBStartedRun starts a real step process as the step user with a /proc that
+// gives status, and runs the step with the arguments args to its end. It
+// returns the result of the step, the run and the fake child.
+func idBStartedRun(t *testing.T, status string, args []string) (stepResult, *phaseRun, idBChild) {
+	t.Helper()
+
+	child := idBNewChild(t, idBPass, idBPass, idBKillGroup)
+	r := guardRun(t, newGuardTransport(), assignmentOf("", ""))
+	r.identity = stepIdentity{user: idBStepUser(), self: testOwner(t), exe: child.exe}
+	r.procFS = anyStatusFS{status: status}
+
+	// The step user starts in the checkout.
+	for _, dir := range []string{r.checkout, filepath.Dir(r.checkout), filepath.Dir(filepath.Dir(r.checkout))} {
+		if err := syscall.Chmod(dir, 0o711); err != nil {
+			t.Fatalf("chmod: %v", err)
+		}
+	}
+
+	step := stepOf()
+	step.Args = args
+
+	// freshStep stores the starting state before it runs the step.
+	if err := r.store.Store(step.Name, newStartingState(step.Name, r.now())); err != nil {
+		t.Fatalf("store the state: %v", err)
+	}
+
+	log := launcher.NewMasker(func([]byte) error { return nil })
+
+	res := r.execStep(t.Context(), &step, log)
+
+	if closeErr := log.Close(); closeErr != nil {
+		t.Fatalf("close the log: %v", closeErr)
+	}
+
+	return res, r, child
 }
 
 // idBWantStartedRefused checks the end of a started process that has another
@@ -125,7 +138,11 @@ func idBWantStartedRefused(t *testing.T, res stepResult, r *phaseRun, child idBC
 	for _, line := range child.lines(t) {
 		fields := strings.Fields(line)
 		if len(fields) >= 3 && fields[0] == "group" && fields[2] == "KILL" {
-			pgid, _ = strconv.Atoi(fields[1])
+			var err error
+
+			if pgid, err = strconv.Atoi(fields[1]); err != nil {
+				t.Fatalf("group call %q: %v", line, err)
+			}
 		}
 	}
 
@@ -165,29 +182,41 @@ func TestStepDirRefusesAnotherEcho(t *testing.T) {
 
 			idBNeedRoot(t)
 
-			child := idBNewChild(t, idBPass, idBPass, idBPass)
-			script := "#!/bin/sh\ncase \"$1\" in\nread) printf %s '" + tt.echo + "';;\n*) exit 1;;\nesac\n"
-
-			if err := os.WriteFile(child.exe, []byte(script), 0o755); err != nil {
-				t.Fatalf("write the child: %v", err)
-			}
-
-			id := stepIdentity{user: idBStepUser(), self: testOwner(t), exe: child.exe}
-
-			got, err := id.stepDir("/checkout", "sub")
-			if !tt.want {
-				if err != nil || got != "/checkout/sub" {
-					t.Fatalf("stepDir = %q, %v, want the directory", got, err)
+			got, err := idBEcho(t, tt.echo)
+			if tt.want {
+				if !errors.Is(err, ErrStepChild) {
+					t.Fatalf("stepDir = %q, %v, want ErrStepChild", got, err)
 				}
 
 				return
 			}
 
-			if !errors.Is(err, ErrStepChild) {
-				t.Fatalf("stepDir = %q, %v, want ErrStepChild", got, err)
+			if err != nil || got != "/checkout/sub" {
+				t.Fatalf("stepDir = %q, %v, want the directory", got, err)
 			}
 		})
 	}
+}
+
+// idBEcho runs stepDir with a fake child that answers the read of the
+// directory sub with echo.
+func idBEcho(t *testing.T, echo string) (string, error) {
+	t.Helper()
+
+	child := idBNewChild(t, idBPass, idBPass, idBPass)
+	script := "#!/bin/sh\ncase \"$1\" in\nread) printf %s '" + echo + "';;\n*) exit 1;;\nesac\n"
+
+	if err := os.WriteFile(child.exe, []byte(script), 0o600); err != nil {
+		t.Fatalf("write the child: %v", err)
+	}
+
+	if err := syscall.Chmod(child.exe, 0o755); err != nil {
+		t.Fatalf("chmod the child: %v", err)
+	}
+
+	id := stepIdentity{user: idBStepUser(), self: testOwner(t), exe: child.exe}
+
+	return id.stepDir("/checkout", "sub")
 }
 
 // TestMakeStepRootRemovesARootItCannotCheck makes a step root for an identity
@@ -236,7 +265,8 @@ func TestSendNeverSignalsEveryProcess(t *testing.T) {
 	t.Parallel()
 
 	for _, pid := range []int{-5, 0, 1, 2} {
-		r := &phaseRun{log: slog.New(slog.DiscardHandler)}
+		r := new(phaseRun)
+		r.log = slog.New(slog.DiscardHandler)
 
 		var targets []int
 

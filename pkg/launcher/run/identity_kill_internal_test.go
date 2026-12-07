@@ -846,21 +846,12 @@ func TestStepDirRemovalFailsClosed(t *testing.T) {
 	t.Parallel()
 
 	tests := []idBRemoval{
-		{name: "a child that fails remove", remove: idBEPERM, firstFails: false, text: "operation not permitted"},
-		{name: "a child that does not end", remove: idBHang, firstFails: false, text: "did not end"},
-		{
-			name: "a failed first step and a child that fails remove", remove: idBEPERM, firstFails: true,
-			text: "operation not permitted",
-		},
-		{
-			name: "an error with the path of the step root", remove: idBPathErr, firstFails: false,
-			text: "cannot remove the step root/s-0", hidesRoot: true,
-		},
-		{
-			name: "an error with CR, LF and a control character", remove: idBCtlErr, firstFails: false,
-			text: "bad??line?end", oneLine: true,
-		},
-		{name: "a child that removes the directory", remove: idBPass, firstFails: false, text: ""},
+		{"a child that fails remove", idBEPERM, false, "operation not permitted", false, false},
+		{"a child that does not end", idBHang, false, "did not end", false, false},
+		{"a failed first step and a child that fails remove", idBEPERM, true, "operation not permitted", false, false},
+		{"an error with the path of the step root", idBPathErr, false, "cannot remove the step root/s-0", true, false},
+		{"an error with CR, LF and a control character", idBCtlErr, false, "bad??line?end", false, true},
+		{"a child that removes the directory", idBPass, false, "", false, false},
 	}
 
 	for _, tt := range tests {
@@ -921,22 +912,7 @@ func idBRemovalRow(t *testing.T, tt idBRemoval) {
 		return errIDBNoStart
 	}
 
-	stored := []StepState{idBDone("first", 0, "")}
-	if tt.firstFails {
-		stored[0] = idBDone("first", -1, "the job was canceled")
-	}
-
-	// The second step of the control row is stored too, so that it starts no
-	// process as the step user. In the other rows it is fresh.
-	if tt.text == "" {
-		stored = append(stored, idBDone("second", 0, ""))
-	}
-
-	for i := range stored {
-		if err := r.store.Store(stored[i].Name, stored[i]); err != nil {
-			t.Fatalf("store the state of %s: %v", stored[i].Name, err)
-		}
-	}
+	idBStoreSteps(t, r, tt)
 
 	fin := r.runSteps(t.Context())
 	lines := child.lines(t)
@@ -959,6 +935,13 @@ func idBRemovalRow(t *testing.T, tt idBRemoval) {
 	}
 
 	idBWantRemovalFailed(t, tt, loop, tr)
+	idBWantHidden(t, tt, root, loop, tr)
+}
+
+// idBWantHidden runs the checks of a row that has a path of the step root or a
+// control character in the error of the child.
+func idBWantHidden(t *testing.T, tt idBRemoval, root string, loop idBLoop, tr *guardTransport) {
+	t.Helper()
 
 	if tt.hidesRoot {
 		idBWantNoRoot(t, root, loop, tr)
@@ -1012,6 +995,28 @@ func idBWantNoRoot(t *testing.T, root string, got idBLoop, tr *guardTransport) {
 	if !strings.Contains(strings.Join(got.refusals, "\n"), "the step root") ||
 		!strings.Contains(logged, "the step root") {
 		t.Fatalf("refusals = %q, log = %q; want \"the step root\" in place of the path", got.refusals, logged)
+	}
+}
+
+// idBStoreSteps stores the state of the first step as reported. The second
+// step of the control row is stored too, so that it starts no process as the
+// step user. In the other rows it is fresh.
+func idBStoreSteps(t *testing.T, r *phaseRun, tt idBRemoval) {
+	t.Helper()
+
+	stored := []StepState{idBDone("first", 0, "")}
+	if tt.firstFails {
+		stored[0] = idBDone("first", -1, "the job was canceled")
+	}
+
+	if tt.text == "" {
+		stored = append(stored, idBDone("second", 0, ""))
+	}
+
+	for i := range stored {
+		if err := r.store.Store(stored[i].Name, stored[i]); err != nil {
+			t.Fatalf("store the state of %s: %v", stored[i].Name, err)
+		}
 	}
 }
 

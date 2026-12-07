@@ -373,6 +373,9 @@ func assertRefused(t *testing.T, root string, env []string, stdin string, args [
 	}
 }
 
+// errControl is an error text with CR, LF and other control characters.
+var errControl = errors.New("x\r\ny\x01z\x7fw")
+
 // TestMainAnswersOneLine gives the child a signal that fails with an error text
 // that holds CR, LF and other control characters. The answer on standard error
 // is one line, with a '?' in place of each control character.
@@ -381,7 +384,7 @@ func assertRefused(t *testing.T, root string, env []string, stdin string, args [
 func TestMainAnswersOneLine(t *testing.T) {
 	t.Parallel()
 
-	f := &fake{killErr: errors.New("x\r\ny\x01z\x7fw")}
+	f := &fake{hardened: 0, umasks: nil, kills: nil, killErr: errControl}
 
 	r := call(f, nil, "", "group", "1234", "KILL")
 	if r.code != 1 {

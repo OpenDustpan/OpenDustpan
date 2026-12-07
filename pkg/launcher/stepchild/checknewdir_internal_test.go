@@ -29,16 +29,16 @@ func TestCheckNewDirRefuses(t *testing.T) {
 		wantOwner bool
 		refused   bool
 	}{
-		{name: "a correct directory", make: mkDir(0o700), wantOwner: false, refused: false},
-		{name: "another user", make: mkDir(0o700), euidShift: 1, wantOwner: true, refused: true},
-		{name: "mode 0750", make: mkDir(0o750), wantOwner: true, refused: true},
-		{name: "mode 0701", make: mkDir(0o701), wantOwner: true, refused: true},
-		{name: "mode 0500", make: mkDir(0o500), wantOwner: true, refused: true},
-		{name: "the setuid bit", make: mkDir(0o700 | fs.ModeSetuid), wantOwner: true, refused: true},
-		{name: "the setgid bit", make: mkDir(0o700 | fs.ModeSetgid), wantOwner: true, refused: true},
-		{name: "the sticky bit", make: mkDir(0o700 | fs.ModeSticky), wantOwner: true, refused: true},
-		{name: "a regular file", make: mkFile, wantOwner: false, refused: true},
-		{name: "a link to a correct directory", make: mkLink, wantOwner: false, refused: true},
+		{"a correct directory", mkDir(0o700), 0, false, false},
+		{"another user", mkDir(0o700), 1, true, true},
+		{"mode 0750", mkDir(0o750), 0, true, true},
+		{"mode 0701", mkDir(0o701), 0, true, true},
+		{"mode 0500", mkDir(0o500), 0, true, true},
+		{"the setuid bit", mkDir(0o700 | fs.ModeSetuid), 0, true, true},
+		{"the setgid bit", mkDir(0o700 | fs.ModeSetgid), 0, true, true},
+		{"the sticky bit", mkDir(0o700 | fs.ModeSticky), 0, true, true},
+		{"a regular file", mkFile, 0, false, true},
+		{"a link to a correct directory", mkLink, 0, false, true},
 	}
 
 	for _, tt := range tests {
@@ -48,7 +48,9 @@ func TestCheckNewDirRefuses(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "entry")
 			tt.make(t, path)
 
-			in := &IO{Sys: System{Euid: func() int { return os.Geteuid() + tt.euidShift }}}
+			in := &IO{Stdin: nil, Stdout: nil, Environ: nil, Sys: System{
+				Harden: nil, Umask: nil, Kill: nil, Euid: func() int { return os.Geteuid() + tt.euidShift },
+			}}
 
 			err := checkNewDir(path, in)
 			if !tt.refused {
@@ -79,7 +81,7 @@ func mkDir(m fs.FileMode) func(t *testing.T, path string) {
 			t.Fatalf("mkdir: %v", err)
 		}
 
-		if err := os.Chmod(path, m); err != nil {
+		if err := syscall.Chmod(path, chmodBits(m)); err != nil {
 			t.Fatalf("chmod: %v", err)
 		}
 	}
@@ -89,8 +91,12 @@ func mkDir(m fs.FileMode) func(t *testing.T, path string) {
 func mkFile(t *testing.T, path string) {
 	t.Helper()
 
-	if err := os.WriteFile(path, nil, 0o700); err != nil {
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
 		t.Fatalf("write: %v", err)
+	}
+
+	if err := syscall.Chmod(path, 0o700); err != nil {
+		t.Fatalf("chmod: %v", err)
 	}
 }
 
@@ -104,4 +110,24 @@ func mkLink(t *testing.T, path string) {
 	if err := syscall.Symlink(target, path); err != nil {
 		t.Fatalf("symlink: %v", err)
 	}
+}
+
+// chmodBits returns the permission and special bits of m as the number that
+// chmod takes.
+func chmodBits(m fs.FileMode) uint32 {
+	mode := uint32(m.Perm())
+
+	if m&fs.ModeSetuid != 0 {
+		mode |= syscall.S_ISUID
+	}
+
+	if m&fs.ModeSetgid != 0 {
+		mode |= syscall.S_ISGID
+	}
+
+	if m&fs.ModeSticky != 0 {
+		mode |= syscall.S_ISVTX
+	}
+
+	return mode
 }

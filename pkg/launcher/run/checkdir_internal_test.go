@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/launcher"
@@ -30,7 +31,7 @@ func cdDir(m fs.FileMode, uid, gid int) cdEntry {
 			t.Fatalf("chown: %v", err)
 		}
 
-		if err := os.Chmod(path, m); err != nil {
+		if err := syscall.Chmod(path, syscallMode(m)); err != nil {
 			t.Fatalf("chmod: %v", err)
 		}
 	}
@@ -40,8 +41,14 @@ func cdDir(m fs.FileMode, uid, gid int) cdEntry {
 func cdFile(t *testing.T, dir, name string) {
 	t.Helper()
 
-	if err := os.WriteFile(filepath.Join(dir, name), nil, 0o700); err != nil {
+	path := filepath.Join(dir, name)
+
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
 		t.Fatalf("write: %v", err)
+	}
+
+	if err := syscall.Chmod(path, 0o700); err != nil {
+		t.Fatalf("chmod: %v", err)
 	}
 }
 
@@ -76,16 +83,16 @@ func TestCheckDirRefuses(t *testing.T) {
 		entry cdEntry
 		want  bool
 	}{
-		{name: "a correct directory", entry: cdDir(0o700, -1, -1), want: false},
-		{name: "mode 0750", entry: cdDir(0o750, -1, -1), want: true},
-		{name: "mode 0701", entry: cdDir(0o701, -1, -1), want: true},
-		{name: "mode 0500", entry: cdDir(0o500, -1, -1), want: true},
-		{name: "mode 0700 with setgid", entry: cdDir(0o700|fs.ModeSetgid, -1, -1), want: true},
-		{name: "mode 0700 with sticky", entry: cdDir(0o700|fs.ModeSticky, -1, -1), want: true},
-		{name: "mode 0700 with setuid", entry: cdDir(0o700|fs.ModeSetuid, -1, -1), want: true},
-		{name: "a regular file", entry: cdFile, want: true},
-		{name: "a link to a correct directory", entry: cdLink, want: true},
-		{name: "another user", root: true, entry: cdDir(0o700, os.Getuid()+1, -1), want: true},
+		{"a correct directory", nil, false, cdDir(0o700, -1, -1), false},
+		{"mode 0750", nil, false, cdDir(0o750, -1, -1), true},
+		{"mode 0701", nil, false, cdDir(0o701, -1, -1), true},
+		{"mode 0500", nil, false, cdDir(0o500, -1, -1), true},
+		{"mode 0700 with setgid", nil, false, cdDir(0o700|fs.ModeSetgid, -1, -1), true},
+		{"mode 0700 with sticky", nil, false, cdDir(0o700|fs.ModeSticky, -1, -1), true},
+		{"mode 0700 with setuid", nil, false, cdDir(0o700|fs.ModeSetuid, -1, -1), true},
+		{"a regular file", nil, false, cdFile, true},
+		{"a link to a correct directory", nil, false, cdLink, true},
+		{"another user", nil, true, cdDir(0o700, os.Getuid()+1, -1), true},
 		{
 			name:  "a correct directory of the step user",
 			user:  step,
@@ -117,30 +124,52 @@ func TestCheckDirRefuses(t *testing.T) {
 				idBNeedRoot(t)
 			}
 
-			base := t.TempDir()
-			tt.entry(t, base, "entry")
-
-			parent, err := os.OpenRoot(base)
-			if err != nil {
-				t.Fatalf("open the parent: %v", err)
+			var want error
+			if tt.want {
+				want = ErrStepOwner
 			}
 
-			t.Cleanup(func() { closeRoot(parent) })
-
-			id := stepIdentity{user: tt.user, self: own, exe: ""}
-
-			err = id.checkDir(parent, "entry")
-			if !tt.want {
-				if err != nil {
-					t.Fatalf("checkDir = %v, want no error", err)
-				}
-
-				return
-			}
-
-			if !errors.Is(err, ErrStepOwner) {
-				t.Fatalf("checkDir = %v, want ErrStepOwner", err)
-			}
+			cdRow(t, stepIdentity{user: tt.user, self: own, exe: ""}, tt.entry, want)
 		})
 	}
+}
+
+// cdRow makes the entry and gives it to checkDir of id. It expects the error
+// want, or no error for nil.
+func cdRow(t *testing.T, id stepIdentity, entry cdEntry, want error) {
+	t.Helper()
+
+	base := t.TempDir()
+	entry(t, base, "entry")
+
+	parent, err := os.OpenRoot(base)
+	if err != nil {
+		t.Fatalf("open the parent: %v", err)
+	}
+
+	t.Cleanup(func() { closeRoot(parent) })
+
+	if err = id.checkDir(parent, "entry"); !errors.Is(err, want) || (want == nil && err != nil) {
+		t.Fatalf("checkDir = %v, want %v", err, want)
+	}
+}
+
+// syscallMode returns the permission and special bits of m as the number that
+// chmod takes.
+func syscallMode(m fs.FileMode) uint32 {
+	mode := uint32(m.Perm())
+
+	if m&fs.ModeSetuid != 0 {
+		mode |= syscall.S_ISUID
+	}
+
+	if m&fs.ModeSetgid != 0 {
+		mode |= syscall.S_ISGID
+	}
+
+	if m&fs.ModeSticky != 0 {
+		mode |= syscall.S_ISVTX
+	}
+
+	return mode
 }
