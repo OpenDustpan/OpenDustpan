@@ -4069,7 +4069,7 @@ func testStateVersionOriginJob(t *testing.T, s WorkspaceStore) {
 	}
 
 	row := finalizedVersion(pending, now().Add(time.Hour), "v1")
-	if err := finalizeRecorded(t, s, ns.Fence(), row); err != nil {
+	if err = finalizeRecorded(t, s, ns.Fence(), row); err != nil {
 		t.Fatalf("finalize: %v", err)
 	}
 
@@ -4093,7 +4093,10 @@ func testFinalizeKeepsUploadReceipt(t *testing.T, s WorkspaceStore) {
 		t, locked, locked.Lock.ID, stateInput("lin-1", "v1", 1),
 	))
 	mergedRow := finalizedVersion(merged, now().Add(time.Hour), "v1")
-	mergedRow.Received = workspace.UploadReceipt{MD5: md5.Sum([]byte("request bytes")), Size: 13} //nolint:gosec // The TFE protocol names state by MD5 for integrity.
+	mergedRow.Received = workspace.UploadReceipt{
+		MD5:  [md5.Size]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16},
+		Size: 13,
+	}
 
 	if err := finalizeRecorded(t, s, ns.Fence(), mergedRow); err != nil {
 		t.Fatalf("finalize with a receipt: %v", err)
@@ -4103,7 +4106,7 @@ func testFinalizeKeepsUploadReceipt(t *testing.T, s WorkspaceStore) {
 		t, locked, locked.Lock.ID, stateInput("lin-1", "v2", 2),
 	))
 	zeroRow := finalizedVersion(zero, now().Add(2*time.Hour), "v2")
-	zeroRow.Received = workspace.UploadReceipt{}
+	zeroRow.Received = workspace.UploadReceipt{MD5: [md5.Size]byte{}, Size: 0}
 
 	if err := finalizeRecorded(t, s, ns.Fence(), zeroRow); err != nil {
 		t.Fatalf("finalize with a zero receipt: %v", err)
@@ -4111,8 +4114,8 @@ func testFinalizeKeepsUploadReceipt(t *testing.T, s WorkspaceStore) {
 
 	for _, tc := range []struct {
 		id   workspace.StateVersionID
-		want workspace.StateVersion
-	}{{merged.ID, mergedRow}, {zero.ID, zeroRow}} {
+		want *workspace.StateVersion
+	}{{merged.ID, &mergedRow}, {zero.ID, &zeroRow}} {
 		got, err := s.GetStateVersion(t.Context(), tc.id)
 		if err != nil {
 			t.Fatalf("get state version %s: %v", tc.id, err)
@@ -4477,7 +4480,6 @@ func servicesOver(t *testing.T, s WorkspaceStore, n int) []*workspace.Service {
 
 	for i := range services {
 		svc, err := workspace.NewService(workspace.Config{
-			Claims:             nil,
 			ManualLocks:        nil,
 			BlobGuard:          blobguardtest.None{},
 			Workspaces:         s,

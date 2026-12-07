@@ -145,7 +145,6 @@ func newCrashFixture(
 	namespaces := crashNamespaces(t, wrappedSQL)
 
 	service, err := workspace.NewService(workspace.Config{
-		Claims:             nil,
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
 		Workspaces:         wrappedSQL,
@@ -179,7 +178,6 @@ func newCrashFixture(
 	// service over the store under the wrapper makes the workspace in a
 	// collection.
 	placer, err := workspace.NewService(workspace.Config{
-		Claims:             nil,
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
 		Workspaces:         innerSQL,

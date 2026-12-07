@@ -1002,19 +1002,10 @@ func stampAfterLatest(
 	return row, nil
 }
 
-// writeFinalize marks the version finalized, moves the workspace pointer and
-// publishes the inventory entry. The write matches only the recorded attempt
-// key, so a superseded attempt reports ErrUploadDenied instead of
-// finalizing over a newer one.
-func writeFinalize(
-	ctx context.Context, tx unitStateTx, wrow db.Workspace, row codec.StateVersionRow,
-) error {
-	row, err := stampAfterLatest(ctx, tx.q, row)
-	if err != nil {
-		return err
-	}
-
-	n, err := tx.q.FinalizeStateVersion(ctx, db.FinalizeStateVersionParams{
+// finalizeVersionRow writes the finalized columns of the version. It reports
+// ErrUploadDenied when no pending row matches the attempt key.
+func finalizeVersionRow(ctx context.Context, q *db.Queries, row codec.StateVersionRow) error {
+	n, err := q.FinalizeStateVersion(ctx, db.FinalizeStateVersionParams{
 		Serial:          row.Serial,
 		Lineage:         row.Lineage,
 		Md5:             row.MD5,
@@ -1033,6 +1024,25 @@ func writeFinalize(
 
 	if n == 0 {
 		return workspace.ErrUploadDenied
+	}
+
+	return nil
+}
+
+// writeFinalize marks the version finalized, moves the workspace pointer and
+// publishes the inventory entry. The write matches only the recorded attempt
+// key, so a superseded attempt reports ErrUploadDenied instead of
+// finalizing over a newer one.
+func writeFinalize(
+	ctx context.Context, tx unitStateTx, wrow db.Workspace, row codec.StateVersionRow,
+) error {
+	row, err := stampAfterLatest(ctx, tx.q, row)
+	if err != nil {
+		return err
+	}
+
+	if finErr := finalizeVersionRow(ctx, tx.q, row); finErr != nil {
+		return finErr
 	}
 
 	setParams := db.SetWorkspaceCurrentParams{

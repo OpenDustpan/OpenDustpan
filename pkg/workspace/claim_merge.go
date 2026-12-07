@@ -229,11 +229,22 @@ func resourcesByBase(doc map[string]any) (map[string]map[string]any, error) {
 	return out, nil
 }
 
-func topLevelNonInstanceEqual(a, b map[string]any) bool {
+// mergeStrictOptions carries the merge modifiers that change the strict
+// checks. A forced upload skips the lineage comparison, as a plain forced
+// upload skips the lineage check, while it still holds the whole-unit lock
+// for the other strict cases.
+type mergeStrictOptions struct {
+	forced bool
+}
+
+func topLevelEqual(a, b map[string]any, opts mergeStrictOptions) bool {
 	keys := map[string]struct{}{}
 	for _, doc := range []map[string]any{a, b} {
 		for k := range doc {
 			if k == resourcesMemberName || k == stateKeySerial {
+				continue
+			}
+			if opts.forced && k == stateKeyLineage {
 				continue
 			}
 			keys[k] = struct{}{}
@@ -271,31 +282,118 @@ func sortedInstances(inst map[string]map[string]any) []any {
 	return out
 }
 
-func checkMergeDocs(cm claimMerge, baseDoc, curDoc, uploadDoc map[string]any) error {
-	baseSerial, err := stateSerial(baseDoc)
-	if err != nil {
-		return err
+func hasDataResource(doc map[string]any) bool {
+	entries, _ := tofuStateResources(doc)
+	for _, e := range entries {
+		if tofuField(e.obj, "mode") == "data" {
+			return true
+		}
 	}
-	_, err = stateSerial(curDoc)
+	return false
+}
+
+func hasEncryptedEnvelope(doc map[string]any) bool {
+	_, ok := doc["encrypted_data"]
+	return ok
+}
+
+func providerOf(obj map[string]any) string {
+	return tofuField(obj, "provider")
+}
+
+func providerChanged(baseRes, otherRes map[string]map[string]any) bool {
+	for b, baseObj := range baseRes {
+		otherObj, ok := otherRes[b]
+		if !ok {
+			continue
+		}
+		if providerOf(baseObj) != providerOf(otherObj) {
+			return true
+		}
+	}
+	return false
+}
+
+func checkBaseSerial(cm claimMerge, baseDoc map[string]any) error {
+	baseSerial, err := stateSerial(baseDoc)
 	if err != nil {
 		return err
 	}
 	if baseSerial != cm.baseSerial {
 		return fmt.Errorf("%w: base serial changed", ErrBaseSuperseded)
 	}
+	return nil
+}
+
+func checkLineagePair(baseDoc, curDoc map[string]any) error {
 	if stateLineage(baseDoc) != stateLineage(curDoc) {
 		return fmt.Errorf("%w: lineage mismatch", ErrBadState)
 	}
-	if stateLineage(uploadDoc) != stateLineage(curDoc) {
+	return nil
+}
+
+func checkStrictContent(
+	baseDoc, curDoc, uploadDoc map[string]any,
+	opts mergeStrictOptions,
+) error {
+	if !opts.forced && stateLineage(uploadDoc) != stateLineage(curDoc) {
 		return ErrWholeUnitLocked
 	}
-	if !topLevelNonInstanceEqual(baseDoc, uploadDoc) || !topLevelNonInstanceEqual(curDoc, uploadDoc) {
+	if hasDataResource(baseDoc) || hasDataResource(curDoc) || hasDataResource(uploadDoc) {
+		return ErrWholeUnitLocked
+	}
+	if hasEncryptedEnvelope(baseDoc) || hasEncryptedEnvelope(curDoc) || hasEncryptedEnvelope(uploadDoc) {
+		return ErrWholeUnitLocked
+	}
+	if !topLevelEqual(baseDoc, uploadDoc, opts) || !topLevelEqual(curDoc, uploadDoc, opts) {
 		return ErrWholeUnitLocked
 	}
 	return nil
 }
 
-func checkInstanceConflicts(instChanges, curChanges map[string]struct{}, upInst, curInst map[string]map[string]any) error {
+func checkProviderUnchanged(baseDoc, curDoc, uploadDoc map[string]any) error {
+	baseRes, err := resourcesByBase(baseDoc)
+	if err != nil {
+		return err
+	}
+	upRes, err := resourcesByBase(uploadDoc)
+	if err != nil {
+		return err
+	}
+	curRes, err := resourcesByBase(curDoc)
+	if err != nil {
+		return err
+	}
+	if providerChanged(baseRes, upRes) || providerChanged(baseRes, curRes) {
+		return ErrWholeUnitLocked
+	}
+	return nil
+}
+
+func checkMergeDocs(
+	cm claimMerge,
+	baseDoc, curDoc, uploadDoc map[string]any,
+	opts mergeStrictOptions,
+) error {
+	if err := checkBaseSerial(cm, baseDoc); err != nil {
+		return err
+	}
+	if _, err := stateSerial(curDoc); err != nil {
+		return err
+	}
+	if err := checkLineagePair(baseDoc, curDoc); err != nil {
+		return err
+	}
+	if err := checkStrictContent(baseDoc, curDoc, uploadDoc, opts); err != nil {
+		return err
+	}
+	return checkProviderUnchanged(baseDoc, curDoc, uploadDoc)
+}
+
+func checkInstanceConflicts(
+	instChanges, curChanges map[string]struct{},
+	upInst, curInst map[string]map[string]any,
+) error {
 	for addr := range instChanges {
 		if _, conflict := curChanges[addr]; !conflict {
 			continue
@@ -438,8 +536,12 @@ func orderedResources(curDoc, uploadDoc map[string]any, merged map[string]map[st
 	return out
 }
 
-func mergeClaimState(cm claimMerge, baseDoc, curDoc, uploadDoc map[string]any) (map[string]any, map[string]struct{}, error) {
-	if err := checkMergeDocs(cm, baseDoc, curDoc, uploadDoc); err != nil {
+func mergeClaimState(
+	cm claimMerge,
+	baseDoc, curDoc, uploadDoc map[string]any,
+	opts mergeStrictOptions,
+) (map[string]any, map[string]struct{}, error) {
+	if err := checkMergeDocs(cm, baseDoc, curDoc, uploadDoc, opts); err != nil {
 		return nil, nil, err
 	}
 	baseRes, err := resourcesByBase(baseDoc)
@@ -473,8 +575,8 @@ func mergeClaimState(cm claimMerge, baseDoc, curDoc, uploadDoc map[string]any) (
 		bases[b] = struct{}{}
 	}
 	for b := range bases {
-		if err := v.mergeBase(b); err != nil {
-			return nil, nil, err
+		if mergeErr := v.mergeBase(b); mergeErr != nil {
+			return nil, nil, mergeErr
 		}
 	}
 	if len(v.changed) == 0 {
@@ -537,6 +639,22 @@ func (s *Service) claimForJob(ctx context.Context, ws ID, jobID string) (Claim, 
 	return out, found, nil
 }
 
+// wrapperHoldsLock reports whether the local wrapper holds an accepted claim
+// on the workspace. A local run without the wrapper cannot merge while such
+// a claim holds the whole unit.
+func (s *Service) wrapperHoldsLock(ctx context.Context, wsID ID) (bool, error) {
+	claims, err := s.claims.ListClaims(ctx, wsID)
+	if err != nil {
+		return false, fmt.Errorf("list claims of %s: %w", wsID, err)
+	}
+	for i := range claims {
+		if claims[i].JobID == "" && claims[i].State == ClaimAccepted {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (s *Service) mergeWorkspace(ctx context.Context, wsID ID) (Workspace, namespace.Fence, error) {
 	w, err := s.GetByID(ctx, wsID)
 	if err != nil {
@@ -558,16 +676,16 @@ func (s *Service) uploadAfterCheck(ctx context.Context, sv StateVersion, content
 	if err != nil {
 		return StateVersion{}, err
 	}
-	key, err := s.blobs.attemptKey(w.NamespaceID, w.ID, sv.ID)
-	if err != nil {
-		return StateVersion{}, err
+	key, keyErr := s.blobs.attemptKey(w.NamespaceID, w.ID, sv.ID)
+	if keyErr != nil {
+		return StateVersion{}, keyErr
 	}
-	if err := s.noteAttempt(ctx, w, sv.ID, key, fence); err != nil {
-		return StateVersion{}, err
+	if noteErr := s.noteAttempt(ctx, w, sv.ID, key, fence); noteErr != nil {
+		return StateVersion{}, noteErr
 	}
-	body, err := s.storeUploadBody(ctx, w, sv, key, content)
-	if err != nil {
-		return StateVersion{}, err
+	body, bodyErr := s.storeUploadBody(ctx, w, sv, key, content)
+	if bodyErr != nil {
+		return StateVersion{}, bodyErr
 	}
 	sv.Status = StatusFinalized
 	sv.FinalizedAt = s.clock()
@@ -577,174 +695,350 @@ func (s *Service) uploadAfterCheck(ctx context.Context, sv StateVersion, content
 	sv.Content = key
 	sv.Outputs = body.outputs.stored
 	sv.ClientEncrypted = NewClientEncrypted(body.encrypted)
-	if err := s.states.FinalizeStateVersion(ctx, sv, fence); err != nil {
-		err = fmt.Errorf("finalize state %s: %w", sv.ID, err)
-		if rejected(err) {
-			return StateVersion{}, errors.Join(err, s.deleteOnCleanup(ctx, w, key))
+	if finalizeErr := s.states.FinalizeStateVersion(ctx, sv, fence); finalizeErr != nil {
+		wrapped := fmt.Errorf("finalize state %s: %w", sv.ID, finalizeErr)
+		if rejected(wrapped) {
+			return StateVersion{}, errors.Join(wrapped, s.deleteOnCleanup(ctx, w, key))
 		}
-		return StateVersion{}, err
+		return StateVersion{}, wrapped
+	}
+	return sv, nil
+}
+
+// mergeClaimResolution is the claim that a merge commit observes.
+type mergeClaimResolution struct {
+	claim Claim
+	base  StateVersion
+	merge claimMerge
+	found bool
+}
+
+func noMergeResolution() mergeClaimResolution {
+	var emptyClaim Claim
+	var emptyBase StateVersion
+	var emptyMerge claimMerge
+	return mergeClaimResolution{
+		claim: emptyClaim,
+		base:  emptyBase,
+		merge: emptyMerge,
+		found: false,
+	}
+}
+
+// checkMergePreconditions refuses an ended claim and a wrapper lock, or
+// reports that the version takes the plain path.
+func (s *Service) checkMergePreconditions(
+	ctx context.Context,
+	sv StateVersion,
+	claim Claim,
+) error {
+	if claim.State == ClaimEnded {
+		return fmt.Errorf("%w: claim %s", ErrClaimEnded, claim.ID)
+	}
+	held, heldErr := s.wrapperHoldsLock(ctx, sv.Workspace)
+	if heldErr != nil {
+		return heldErr
+	}
+	if held {
+		return fmt.Errorf("%w: local run without wrapper", ErrWholeUnitLocked)
+	}
+	return nil
+}
+
+// loadResolutionBase reads the base of the claim and builds the merge.
+func (s *Service) loadResolutionBase(
+	ctx context.Context,
+	sv StateVersion,
+	claim Claim,
+) (StateVersion, claimMerge, error) {
+	var none StateVersion
+	base, baseErr := s.states.GetStateVersion(ctx, claim.Base)
+	if baseErr != nil {
+		if errors.Is(baseErr, ErrStateVersionNotFound) {
+			return none, claimMerge{}, fmt.Errorf("%w: base %s", ErrBaseSuperseded, claim.Base)
+		}
+		return none, claimMerge{}, baseErr
+	}
+	cm, cmErr := newClaimMerge(claim, base, sv.Workspace)
+	if cmErr != nil {
+		return none, claimMerge{}, cmErr
+	}
+	return base, cm, nil
+}
+
+// checkMergeLiveness re-reads the claim before computing the merged version.
+// It reports whether the claim is still present; an ended claim is a refusal.
+func (s *Service) checkMergeLiveness(
+	ctx context.Context,
+	sv StateVersion,
+) (bool, error) {
+	live, liveFound, liveErr := s.claimForJob(ctx, sv.Workspace, sv.Origin.Job)
+	if liveErr != nil {
+		return false, liveErr
+	}
+	if !liveFound {
+		return false, nil
+	}
+	if live.State == ClaimEnded {
+		return false, fmt.Errorf("%w: claim %s", ErrClaimEnded, live.ID)
+	}
+	return true, nil
+}
+
+// resolveMergeClaim finds the live claim of the stored job, or reports that
+// the version takes the plain upload path. An ended claim and a wrapper lock
+// are refusals, never the plain path.
+func (s *Service) resolveMergeClaim(
+	ctx context.Context,
+	sv StateVersion,
+) (mergeClaimResolution, error) {
+	if s.claims == nil || sv.Origin.Job == "" || sv.UnlockedWrite {
+		return noMergeResolution(), nil
+	}
+	claim, found, listErr := s.claimForJob(ctx, sv.Workspace, sv.Origin.Job)
+	if listErr != nil {
+		return noMergeResolution(), listErr
+	}
+	if !found {
+		return noMergeResolution(), nil
+	}
+	if preErr := s.checkMergePreconditions(ctx, sv, claim); preErr != nil {
+		return noMergeResolution(), preErr
+	}
+	base, cm, baseErr := s.loadResolutionBase(ctx, sv, claim)
+	if baseErr != nil {
+		return noMergeResolution(), baseErr
+	}
+	liveFound, liveErr := s.checkMergeLiveness(ctx, sv)
+	if liveErr != nil {
+		return noMergeResolution(), liveErr
+	}
+	if !liveFound {
+		return noMergeResolution(), nil
+	}
+	return mergeClaimResolution{claim: claim, base: base, merge: cm, found: true}, nil
+}
+
+// readMergeUpload reads the request bytes, checks them against the declared
+// MD5, and decodes the state object.
+func readMergeUpload(sv StateVersion, content io.Reader) ([]byte, map[string]any, error) {
+	data, readErr := io.ReadAll(content)
+	if readErr != nil {
+		return nil, nil, fmt.Errorf("read upload of %s: %w", sv.ID, readErr)
+	}
+	if len(data) == 0 {
+		return nil, nil, ErrBadState
+	}
+	uploadDigest := blob.DigestBytes(data)
+	if uploadDigest.MD5 != sv.MD5 {
+		return nil, nil, fmt.Errorf("%w: upload of %s", ErrChecksumMismatch, sv.ID)
+	}
+	uploadDoc, decodeErr := decodeStateObject(data)
+	if decodeErr != nil {
+		return nil, nil, fmt.Errorf("%w: %w", ErrBadState, decodeErr)
+	}
+	return data, uploadDoc, nil
+}
+
+// mergeDocs are the base and current state documents of a merge.
+type mergeDocs struct {
+	base map[string]any
+	cur  map[string]any
+}
+
+// loadMergeDocs reads the base and current state documents of a merge.
+func (s *Service) loadMergeDocs(
+	ctx context.Context,
+	base, cur StateVersion,
+) (mergeDocs, error) {
+	baseDoc, baseErr := s.readStateDoc(ctx, base)
+	if baseErr != nil {
+		if errors.Is(baseErr, ErrStateVersionNotFound) {
+			return mergeDocs{}, fmt.Errorf("%w: base %s", ErrBaseSuperseded, base.ID)
+		}
+		return mergeDocs{}, baseErr
+	}
+	curDoc, curErr := s.readStateDoc(ctx, cur)
+	if curErr != nil {
+		return mergeDocs{}, curErr
+	}
+	return mergeDocs{base: baseDoc, cur: curDoc}, nil
+}
+
+const (
+	metaKeyOutputs         = "outputs"
+	metaKeyClientEncrypted = "ClientEncrypted"
+)
+
+// storedMerge is the stored form of a merged state.
+type storedMerge struct {
+	key    blob.Key
+	digest blob.Digest
+	meta   map[string]any
+}
+
+// storeMergedInput carries one merged-state write.
+type storeMergedInput struct {
+	workspace Workspace
+	fence     namespace.Fence
+	version   StateVersion
+	merged    map[string]any
+}
+
+// storeMergedState writes the merged bytes under a new attempt key and
+// reports the key, the digest, and the metadata of the merged document.
+func (s *Service) storeMergedState(
+	ctx context.Context,
+	in *storeMergedInput,
+) (storedMerge, error) {
+	mergedBytes, marshalErr := json.Marshal(in.merged)
+	if marshalErr != nil {
+		return storedMerge{}, fmt.Errorf("marshal merged state: %w", marshalErr)
+	}
+	mergedDigest := blob.DigestBytes(mergedBytes)
+	key, keyErr := s.blobs.attemptKey(in.workspace.NamespaceID, in.workspace.ID, in.version.ID)
+	if keyErr != nil {
+		return storedMerge{}, keyErr
+	}
+	if noteErr := s.noteAttempt(ctx, in.workspace, in.version.ID, key, in.fence); noteErr != nil {
+		return storedMerge{}, noteErr
+	}
+	_, storeErr := s.store(ctx, storeInput{
+		namespace:   in.workspace.Ref.Namespace,
+		namespaceID: in.workspace.NamespaceID,
+		workspace:   in.workspace.ID,
+		version:     string(in.version.ID),
+		key:         key,
+		want:        mergedDigest.MD5,
+		content:     bytes.NewReader(mergedBytes),
+		unchecked:   false,
+	})
+	if storeErr != nil {
+		return storedMerge{}, storeErr
+	}
+	meta, metaErr := readStateMeta(bytes.NewReader(mergedBytes), func(int) error { return nil })
+	if metaErr != nil {
+		return storedMerge{}, errors.Join(metaErr, s.deleteOnCleanup(ctx, in.workspace, key))
+	}
+	outputs, outputsErr := s.streamedOutputs(ctx, in.workspace, string(in.version.ID), meta)
+	if outputsErr != nil {
+		return storedMerge{}, errors.Join(outputsErr, s.deleteOnCleanup(ctx, in.workspace, key))
+	}
+	metaMap := map[string]any{metaKeyClientEncrypted: meta.ClientEncrypted, metaKeyOutputs: outputs.stored}
+	return storedMerge{key: key, digest: mergedDigest, meta: metaMap}, nil
+}
+
+// finalizeMergedInput carries one merged finalize.
+type finalizeMergedInput struct {
+	workspace Workspace
+	fence     namespace.Fence
+	version   StateVersion
+	current   StateVersion
+	stored    storedMerge
+	dataLen   int
+	changed   map[string]struct{}
+}
+
+// finalizeMergedVersion finalizes the merged version with the next serial and
+// records the touched addresses.
+func (s *Service) finalizeMergedVersion(
+	ctx context.Context,
+	in *finalizeMergedInput,
+) (StateVersion, error) {
+	sv := in.version
+	sv.Status = StatusFinalized
+	sv.FinalizedAt = s.clock()
+	// The receipt is the declared MD5 and the size of the request bytes. The
+	// request check above refused bytes with another MD5. Copy it before MD5
+	// and Size take the digest of the merged bytes.
+	sv.Received = UploadReceipt{MD5: sv.MD5, Size: int64(in.dataLen)}
+	sv.Size = in.stored.digest.Size
+	sv.Content = in.stored.key
+	if out, ok := in.stored.meta[metaKeyOutputs].([]byte); ok {
+		sv.Outputs = out
+	}
+	if enc, ok := in.stored.meta[metaKeyClientEncrypted].(bool); ok {
+		sv.ClientEncrypted = NewClientEncrypted(enc)
+	}
+	sv.Serial = in.current.Serial + 1
+	sv.Lineage = in.current.Lineage
+	sv.MD5 = in.stored.digest.MD5
+	if finalizeErr := s.states.FinalizeStateVersionExpecting(ctx, sv, in.fence, in.current.ID); finalizeErr != nil {
+		wrapped := fmt.Errorf("finalize state %s: %w", sv.ID, finalizeErr)
+		if rejected(wrapped) {
+			return StateVersion{}, errors.Join(wrapped, s.deleteOnCleanup(ctx, in.workspace, in.stored.key))
+		}
+		return StateVersion{}, wrapped
+	}
+	addresses := make([]string, 0, len(in.changed))
+	for addr := range in.changed {
+		addresses = append(addresses, addr)
+	}
+	slices.Sort(addresses)
+	if touchErr := s.claims.AddClaimTouch(ctx, in.fence, sv.Workspace, sv.ID, addresses); touchErr != nil {
+		return StateVersion{}, fmt.Errorf("note committed version %s: %w", sv.ID, touchErr)
 	}
 	return sv, nil
 }
 
 // MergeStateUpload merges the upload of a claim-bound version and gives every
 // other version to Upload.
-func (s *Service) MergeStateUpload(ctx context.Context, id StateVersionID, tok token.Token, content io.Reader) (StateVersion, error) {
+func (s *Service) MergeStateUpload(
+	ctx context.Context,
+	id StateVersionID,
+	tok token.Token,
+	content io.Reader,
+) (StateVersion, error) {
 	unlock := s.lockKey("upload/" + id.String())
 	defer unlock()
 
-	sv, err := s.states.GetStateVersion(ctx, id)
-	if err != nil {
-		return StateVersion{}, fmt.Errorf("upload state %s: %w", id, err)
+	sv, loadErr := s.states.GetStateVersion(ctx, id)
+	if loadErr != nil {
+		return StateVersion{}, fmt.Errorf("upload state %s: %w", id, loadErr)
 	}
-	if err := sv.checkUploadCapability(tok, s.clock()); err != nil {
-		return StateVersion{}, err
+	if capErr := sv.checkUploadCapability(tok, s.clock()); capErr != nil {
+		return StateVersion{}, capErr
 	}
 	if sv.retriedBy(tok) {
 		return s.confirmRetry(sv, content)
 	}
-
-	if s.claims == nil || sv.Origin.Job == "" {
+	resolution, resolveErr := s.resolveMergeClaim(ctx, sv)
+	if resolveErr != nil {
+		return StateVersion{}, resolveErr
+	}
+	if !resolution.found {
 		return s.uploadAfterCheck(ctx, sv, content)
 	}
-
-	claim, found, err := s.claimForJob(ctx, sv.Workspace, sv.Origin.Job)
-	if err != nil {
-		return StateVersion{}, err
+	w, fence, wsErr := s.mergeWorkspace(ctx, sv.Workspace)
+	if wsErr != nil {
+		return StateVersion{}, wsErr
 	}
-	if !found {
-		return s.uploadAfterCheck(ctx, sv, content)
+	data, uploadDoc, readErr := readMergeUpload(sv, content)
+	if readErr != nil {
+		return StateVersion{}, readErr
 	}
-	if claim.State == ClaimEnded {
-		return StateVersion{}, fmt.Errorf("%w: claim %s", ErrClaimEnded, claim.ID)
+	cur, curErr := s.Current(ctx, sv.Workspace)
+	if curErr != nil {
+		return StateVersion{}, curErr
 	}
-
-	w, fence, err := s.mergeWorkspace(ctx, sv.Workspace)
-	if err != nil {
-		return StateVersion{}, err
+	docs, docsErr := s.loadMergeDocs(ctx, resolution.base, cur)
+	if docsErr != nil {
+		return StateVersion{}, docsErr
 	}
-	base, err := s.states.GetStateVersion(ctx, claim.Base)
-	if err != nil {
-		if errors.Is(err, ErrStateVersionNotFound) {
-			return StateVersion{}, fmt.Errorf("%w: base %s", ErrBaseSuperseded, claim.Base)
-		}
-		return StateVersion{}, err
+	merged, changed, mergeErr := mergeClaimState(
+		resolution.merge, docs.base, docs.cur, uploadDoc, mergeStrictOptions{forced: sv.Force},
+	)
+	if mergeErr != nil {
+		return StateVersion{}, mergeErr
 	}
-	cm, err := newClaimMerge(claim, base, sv.Workspace)
-	if err != nil {
-		return StateVersion{}, err
-	}
-	// The commit must observe a live claim. Re-read the claim before computing
-	// the merged version; the final store write is fenced by namespace.
-	live, liveFound, err := s.claimForJob(ctx, sv.Workspace, sv.Origin.Job)
-	if err != nil {
-		return StateVersion{}, err
-	}
-	if !liveFound {
-		return s.uploadAfterCheck(ctx, sv, content)
-	}
-	if live.State == ClaimEnded {
-		return StateVersion{}, fmt.Errorf("%w: claim %s", ErrClaimEnded, live.ID)
-	}
-
-	data, err := io.ReadAll(content)
-	if err != nil {
-		return StateVersion{}, fmt.Errorf("read upload of %s: %w", sv.ID, err)
-	}
-	if len(data) == 0 {
-		return StateVersion{}, ErrBadState
-	}
-	uploadDigest := blob.DigestBytes(data)
-	if uploadDigest.MD5 != sv.MD5 {
-		return StateVersion{}, fmt.Errorf("%w: upload of %s", ErrChecksumMismatch, sv.ID)
-	}
-	uploadDoc, err := decodeStateObject(data)
-	if err != nil {
-		return StateVersion{}, fmt.Errorf("%w: %w", ErrBadState, err)
-	}
-
-	cur, err := s.Current(ctx, sv.Workspace)
-	if err != nil {
-		return StateVersion{}, err
-	}
-	baseDoc, err := s.readStateDoc(ctx, base)
-	if err != nil {
-		if errors.Is(err, ErrStateVersionNotFound) {
-			return StateVersion{}, fmt.Errorf("%w: base %s", ErrBaseSuperseded, base.ID)
-		}
-		return StateVersion{}, err
-	}
-	curDoc, err := s.readStateDoc(ctx, cur)
-	if err != nil {
-		return StateVersion{}, err
-	}
-	merged, changed, err := mergeClaimState(cm, baseDoc, curDoc, uploadDoc)
-	if err != nil {
-		return StateVersion{}, err
-	}
-	mergedBytes, err := json.Marshal(merged)
-	if err != nil {
-		return StateVersion{}, fmt.Errorf("marshal merged state: %w", err)
-	}
-	mergedDigest := blob.DigestBytes(mergedBytes)
-
-	key, err := s.blobs.attemptKey(w.NamespaceID, w.ID, sv.ID)
-	if err != nil {
-		return StateVersion{}, err
-	}
-	if err := s.noteAttempt(ctx, w, sv.ID, key, fence); err != nil {
-		return StateVersion{}, err
-	}
-
-	_, err = s.store(ctx, storeInput{
-		namespace:   w.Ref.Namespace,
-		namespaceID: w.NamespaceID,
-		workspace:   w.ID,
-		version:     string(sv.ID),
-		key:         key,
-		want:        mergedDigest.MD5,
-		content:     bytes.NewReader(mergedBytes),
-		unchecked:   false,
+	stored, storeErr := s.storeMergedState(ctx, &storeMergedInput{
+		workspace: w, fence: fence, version: sv, merged: merged,
 	})
-	if err != nil {
-		return StateVersion{}, err
+	if storeErr != nil {
+		return StateVersion{}, storeErr
 	}
-	meta, err := readStateMeta(bytes.NewReader(mergedBytes), func(int) error { return nil })
-	if err != nil {
-		return StateVersion{}, errors.Join(err, s.deleteOnCleanup(ctx, w, key))
-	}
-	outputs, err := s.streamedOutputs(ctx, w, string(sv.ID), meta)
-	if err != nil {
-		return StateVersion{}, errors.Join(err, s.deleteOnCleanup(ctx, w, key))
-	}
-	sv.Status = StatusFinalized
-	sv.FinalizedAt = s.clock()
-	// The receipt is the declared MD5 and the size of the request bytes. The
-	// request check above refused bytes with another MD5. Copy it before MD5
-	// and Size take the digest of the merged bytes.
-	sv.Received = UploadReceipt{MD5: sv.MD5, Size: int64(len(data))}
-	sv.Size = mergedDigest.Size
-	sv.Content = key
-	sv.Outputs = outputs.stored
-	sv.ClientEncrypted = NewClientEncrypted(meta.ClientEncrypted)
-	sv.Serial = cur.Serial + 1
-	sv.Lineage = cur.Lineage
-	sv.MD5 = mergedDigest.MD5
-
-	if err := s.states.FinalizeStateVersionExpecting(ctx, sv, fence, cur.ID); err != nil {
-		err = fmt.Errorf("finalize state %s: %w", sv.ID, err)
-		if rejected(err) {
-			return StateVersion{}, errors.Join(err, s.deleteOnCleanup(ctx, w, key))
-		}
-		return StateVersion{}, err
-	}
-	addresses := make([]string, 0, len(changed))
-	for addr := range changed {
-		addresses = append(addresses, addr)
-	}
-	slices.Sort(addresses)
-	if err := s.claims.AddClaimTouch(ctx, fence, sv.Workspace, sv.ID, addresses); err != nil {
-		return StateVersion{}, fmt.Errorf("note committed version %s: %w", sv.ID, err)
-	}
-	return sv, nil
+	return s.finalizeMergedVersion(ctx, &finalizeMergedInput{
+		workspace: w, fence: fence, version: sv, current: cur,
+		stored: stored, dataLen: len(data), changed: changed,
+	})
 }

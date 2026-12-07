@@ -256,7 +256,6 @@ func TestForceUnlockWithFailedPutLeavesNoFence(t *testing.T) {
 	failing := &failPutBlobs{Store: f.blobs, mu: sync.Mutex{}, keys: nil}
 
 	failingSvc, err := workspace.NewService(workspace.Config{
-		Claims:             nil,
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
 		Workspaces:         f.store,

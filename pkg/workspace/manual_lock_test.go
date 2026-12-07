@@ -123,7 +123,6 @@ func withManualLocks(t *testing.T, f fixture, locks workspace.ManualLocks) *work
 	t.Helper()
 
 	svc, err := workspace.NewService(workspace.Config{
-		Claims:             nil,
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        locks,
 		Workspaces:         f.store,
@@ -657,7 +656,6 @@ func TestDeleteFailsClosedWhenTheWorkspaceCannotBeRead(t *testing.T) {
 	f := newFixture(t)
 
 	svc, err := workspace.NewService(workspace.Config{
-		Claims:             nil,
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        failing(manuallock.ErrNotLocked),
 		Workspaces:         getFailingStore{f.store},

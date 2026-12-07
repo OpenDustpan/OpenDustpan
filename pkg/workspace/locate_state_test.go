@@ -55,7 +55,6 @@ func faultService(t *testing.T, f sealFixture, fault error) (*workspace.Service,
 	opens := &atomic.Int32{}
 
 	svc, err := workspace.NewService(workspace.Config{
-		Claims:             nil,
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
 		Workspaces:         f.store,

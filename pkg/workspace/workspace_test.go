@@ -1275,7 +1275,7 @@ func newFixtureSized(
 	refusals := workspacetest.NewRefusals()
 	claims := workspace.NewMemoryClaimStore(store)
 
-	svc, err := workspace.NewService(workspace.Config{
+	svc, err := workspace.NewServiceWithClaims(workspace.Config{
 		BlobGuard:          guard,
 		OnDeleteWait:       wait,
 		ManualLocks:        nil,
@@ -1290,8 +1290,7 @@ func newFixtureSized(
 		MaxStateBytes:      maxState,
 		MaxPendingVersions: 0,
 		Retention:          0,
-		Claims:             claims,
-	})
+	}, claims)
 	if err != nil {
 		t.Fatalf("service: %v", err)
 	}
@@ -1323,7 +1322,6 @@ func TestDeleteRecordsRetention(t *testing.T) {
 	f := newFixture(t)
 
 	svc, err := workspace.NewService(workspace.Config{
-		Claims:             nil,
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
 		Workspaces:         f.store,
@@ -1439,7 +1437,6 @@ func TestDeleteSweepTreatsGoneRowAsDone(t *testing.T) {
 	}
 
 	svc, err := workspace.NewService(workspace.Config{
-		Claims:             nil,
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
 		Workspaces:         f.store,
@@ -1554,7 +1551,6 @@ func newStuckBackupFixture(ctx context.Context, t *testing.T) stuckBackupFixture
 	var svc *workspace.Service
 
 	svc, err = workspace.NewService(workspace.Config{
-		Claims:             nil,
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
 		Workspaces:         store,
@@ -1733,7 +1729,6 @@ func (f fixture) cappedService(t *testing.T, limit int) *workspace.Service {
 	t.Helper()
 
 	svc, err := workspace.NewService(workspace.Config{
-		Claims:             nil,
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
 		Workspaces:         f.store,
@@ -3385,7 +3380,6 @@ func newGatedService(t *testing.T, f fixture, gated *gateCounter) *workspace.Ser
 	t.Helper()
 
 	svc, err := workspace.NewService(workspace.Config{
-		Claims:             nil,
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
 		Workspaces:         gated,
@@ -3573,7 +3567,6 @@ func newSecondService(t *testing.T, f fixture, blobs blob.Store) *workspace.Serv
 	t.Helper()
 
 	second, err := workspace.NewService(workspace.Config{
-		Claims:             nil,
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
 		Workspaces:         f.store,
@@ -4466,7 +4459,6 @@ func TestRestoreStaleFenceWritesNothing(t *testing.T) {
 	}
 
 	fenced, err := workspace.NewService(workspace.Config{
-		Claims:             nil,
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
 		Workspaces:         fencedWorkspaces{memStore: f.store},
@@ -4631,7 +4623,6 @@ func TestRestoreLockRaceNamesHolder(t *testing.T) {
 	}
 
 	raced, err := workspace.NewService(workspace.Config{
-		Claims:             nil,
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
 		Workspaces:         &raceWorkspaces{memStore: f.store, raced: false},
@@ -4815,7 +4806,6 @@ func newSealedFixture(t *testing.T) fixture {
 	refusals := workspacetest.NewRefusals()
 
 	svc, err := workspace.NewService(workspace.Config{
-		Claims:             nil,
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
 		Workspaces:         store,
@@ -4895,7 +4885,6 @@ func TestNewServiceWithoutSealerFails(t *testing.T) {
 	}
 
 	_, err = workspace.NewService(workspace.Config{
-		Claims:             nil,
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
 		Workspaces:         store,
@@ -5665,4 +5654,32 @@ func pendingCount(m *memStore) int {
 	}
 
 	return n
+}
+
+// TestNewServiceWithClaimsRefusesNilStore proves that the constructor of a
+// claim-aware service refuses a nil claim store with ErrMissingDependency.
+func TestNewServiceWithClaimsRefusesNilStore(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+
+	_, err := workspace.NewServiceWithClaims(workspace.Config{
+		BlobGuard:          blobguardtest.None{},
+		OnDeleteWait:       nil,
+		ManualLocks:        nil,
+		Workspaces:         f.store,
+		States:             f.store,
+		Blobs:              f.blobs,
+		Namespaces:         f.namespaces,
+		OutOfScope:         workspacetest.NewRefusals(),
+		Sealer:             f.secrets,
+		Logger:             nil,
+		Now:                func() time.Time { return *f.now },
+		MaxStateBytes:      0,
+		MaxPendingVersions: 0,
+		Retention:          0,
+	}, nil)
+	if !errors.Is(err, workspace.ErrMissingDependency) {
+		t.Fatalf("NewServiceWithClaims(nil) err = %v, want ErrMissingDependency", err)
+	}
 }

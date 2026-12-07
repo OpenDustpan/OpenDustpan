@@ -323,8 +323,6 @@ type Config struct {
 	// ManualLocks refuses a lock request on a workspace that a manual lock
 	// covers. Nil turns the check off.
 	ManualLocks ManualLocks
-	// Claims persists apply claims. Nil turns claim-aware reads and merge off.
-	Claims ClaimStore
 }
 
 // ManualLocks is the read side of the manual locks of the shared core. A lock
@@ -428,7 +426,7 @@ func NewService(cfg Config) (*Service, error) {
 		maxPending:   cfg.MaxPendingVersions,
 		retention:    cfg.Retention,
 		manual:       cfg.ManualLocks,
-		claims:       cfg.Claims,
+		claims:       nil,
 		stateAt:      nil,
 		names:        nil,
 		stripes:      [lockStripes]sync.Mutex{},
@@ -455,6 +453,25 @@ func NewService(cfg Config) (*Service, error) {
 	if s.retention <= 0 {
 		s.retention = inventory.DeletedRetention
 	}
+
+	return s, nil
+}
+
+// NewServiceWithClaims returns a Service as NewService does, with the claim
+// store that persists apply claims. A claim store turns claim-aware reads and
+// the merge of a claimed upload on. A nil claims is ErrMissingDependency: a
+// caller without claims uses NewService.
+func NewServiceWithClaims(cfg Config, claims ClaimStore) (*Service, error) {
+	if claims == nil {
+		return nil, fmt.Errorf("%w: claim store", ErrMissingDependency)
+	}
+
+	s, err := NewService(cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	s.claims = claims
 
 	return s, nil
 }

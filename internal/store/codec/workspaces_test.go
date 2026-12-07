@@ -1,7 +1,6 @@
 package codec_test
 
 import (
-	"crypto/md5" //nolint:gosec // The TFE protocol names state by MD5 for integrity.
 	"errors"
 	"testing"
 	"time"
@@ -141,7 +140,9 @@ func TestFromStateVersionRowOriginJob(t *testing.T) {
 func TestStateVersionRowUploadReceipt(t *testing.T) {
 	t.Parallel()
 
-	sum := md5.Sum([]byte("request bytes")) //nolint:gosec // The TFE protocol names state by MD5 for integrity.
+	const digestSize = 16
+
+	sum := [digestSize]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
 
 	base := func() codec.StateVersionRow {
 		return codec.StateVersionRow{
@@ -154,7 +155,7 @@ func TestStateVersionRowUploadReceipt(t *testing.T) {
 			ContentKey:        "",
 			UploadDigest:      nil,
 			Outputs:           nil,
-			MD5:               make([]byte, md5.Size),
+			MD5:               make([]byte, digestSize),
 			Serial:            1,
 			Size:              4,
 			Force:             false,
@@ -176,11 +177,13 @@ func TestStateVersionRowUploadReceipt(t *testing.T) {
 	t.Run("a receipt that differs from MD5 and size survives", func(t *testing.T) {
 		t.Parallel()
 
-		sv := workspace.StateVersion{
-			ID: "sv-1", Workspace: "ws-1", Status: workspace.StatusFinalized,
-			ClientEncrypted: workspace.ClientEncryptedNo, Size: 4,
-			Received: workspace.UploadReceipt{MD5: sum, Size: 13},
-		}
+		var sv workspace.StateVersion
+		sv.ID = "sv-1"
+		sv.Workspace = "ws-1"
+		sv.Status = workspace.StatusFinalized
+		sv.ClientEncrypted = workspace.ClientEncryptedNo
+		sv.Size = 4
+		sv.Received = workspace.UploadReceipt{MD5: sum, Size: 13}
 
 		row, err := codec.FinalizeStateVersionRow(sv)
 		if err != nil {
@@ -196,10 +199,11 @@ func TestStateVersionRowUploadReceipt(t *testing.T) {
 	t.Run("a zero receipt is an empty MD5 and reads back zero", func(t *testing.T) {
 		t.Parallel()
 
-		sv := workspace.StateVersion{
-			ID: "sv-1", Workspace: "ws-1", Status: workspace.StatusFinalized,
-			ClientEncrypted: workspace.ClientEncryptedNo,
-		}
+		var sv workspace.StateVersion
+		sv.ID = "sv-1"
+		sv.Workspace = "ws-1"
+		sv.Status = workspace.StatusFinalized
+		sv.ClientEncrypted = workspace.ClientEncryptedNo
 
 		row, err := codec.FinalizeStateVersionRow(sv)
 		if err != nil || len(row.ReceivedMD5) != 0 || row.ReceivedSize != 0 {
@@ -207,7 +211,7 @@ func TestStateVersionRowUploadReceipt(t *testing.T) {
 		}
 
 		got, err := codec.FromStateVersionRow(row)
-		if err != nil || got.Received != (workspace.UploadReceipt{MD5: [md5.Size]byte{}, Size: 0}) {
+		if err != nil || got.Received != (workspace.UploadReceipt{MD5: [digestSize]byte{}, Size: 0}) {
 			t.Fatalf("receipt = %v, %v; want zero", got.Received, err)
 		}
 	})

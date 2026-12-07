@@ -49,7 +49,6 @@ func serviceOver(t *testing.T, f fixture, store workspace.Store, locks workspace
 	t.Helper()
 
 	svc, err := workspace.NewService(workspace.Config{
-		Claims:             nil,
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        locks,
 		Workspaces:         store,

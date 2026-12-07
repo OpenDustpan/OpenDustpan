@@ -303,6 +303,32 @@ func decodeSensitiveMarks(id string, raw []byte) (workspace.SensitiveMarks, erro
 	return marks, nil
 }
 
+// decodeUploadAndContent reads the upload digest and the content key of a row.
+// An empty column reads as the zero value.
+func decodeUploadAndContent(row StateVersionRow) (token.Digest, blob.Key, error) {
+	var (
+		upload  token.Digest
+		content blob.Key
+		err     error
+	)
+
+	if len(row.UploadDigest) != 0 {
+		upload, err = DecodeDigest(row.UploadDigest)
+		if err != nil {
+			return upload, content, fmt.Errorf("decode upload of state version %s: %w", row.ID, err)
+		}
+	}
+
+	if row.ContentKey != "" {
+		content, err = blob.ParseKey(row.ContentKey)
+		if err != nil {
+			return upload, content, fmt.Errorf("decode content of state version %s: %w", row.ID, err)
+		}
+	}
+
+	return upload, content, nil
+}
+
 // FromStateVersionRow converts a row into a domain state version.
 func FromStateVersionRow(row StateVersionRow) (workspace.StateVersion, error) {
 	if len(row.MD5) != md5.Size {
@@ -314,24 +340,9 @@ func FromStateVersionRow(row StateVersionRow) (workspace.StateVersion, error) {
 	// The check above bounds the row to the MD5 size, so the conversion holds.
 	sum := [md5.Size]byte(row.MD5)
 
-	var upload token.Digest
-	if len(row.UploadDigest) != 0 {
-		var err error
-
-		upload, err = DecodeDigest(row.UploadDigest)
-		if err != nil {
-			return workspace.StateVersion{}, fmt.Errorf("decode upload of state version %s: %w", row.ID, err)
-		}
-	}
-
-	var content blob.Key
-	if row.ContentKey != "" {
-		var err error
-
-		content, err = blob.ParseKey(row.ContentKey)
-		if err != nil {
-			return workspace.StateVersion{}, fmt.Errorf("decode content of state version %s: %w", row.ID, err)
-		}
+	upload, content, err := decodeUploadAndContent(row)
+	if err != nil {
+		return workspace.StateVersion{}, err
 	}
 
 	status := workspace.StateStatus(row.Status)
