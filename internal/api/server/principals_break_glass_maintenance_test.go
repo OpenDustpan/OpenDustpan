@@ -45,7 +45,7 @@ func TestBreakGlassDisableInMaintenanceMode(t *testing.T) {
 				t.Fatalf("enter maintenance mode: %v", err)
 			}
 
-			h, _, _ := floorHandler(t, svc, st, tc)
+			h := floorHandler(t, svc, st, tc)
 
 			status, body := floorCall(t, h, tc.method, floorPath(tc.method, floorIDA), tc.caller)
 
@@ -70,7 +70,7 @@ func assertDisabledInMaintenance(t *testing.T, h testHandler, tc floorCase, stat
 		t.Fatalf("%s answers %d %q in maintenance mode, want 200", tc.name, status, body)
 	}
 
-	if got := floorGet(t, h, floorIDA, tc.caller); got.DisabledAt == nil {
+	if got := floorGet(t, h, tc.caller); got.DisabledAt == nil {
 		t.Fatalf("%s left A enabled, want A disabled", tc.name)
 	}
 }

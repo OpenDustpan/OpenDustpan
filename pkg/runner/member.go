@@ -161,8 +161,11 @@ type Runner struct {
 	Name      string
 	Kind      Kind
 	Isolation Isolation
-	// Labels are free text for people, for example a region. A job does not
-	// match on labels.
+	// Labels describe the runner, for example a region. A job matches on its
+	// required labels: the runner claims a phase of the job only when Labels
+	// hold each required label with the same value (job.Spec.WithRequiredLabels).
+	// The runner can hold more labels. The server takes them from this stored
+	// runner at each claim, never from the poll of the runner.
 	Labels map[string]string
 	// Release is the release of the runner from its last request.
 	Release Release

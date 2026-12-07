@@ -203,7 +203,10 @@ func seedJobTokenState(
 	st := f.store
 	_ = st
 
-	status, body := serveServerAPI(t, f, http.MethodPost, "/api/server/namespaces", `{"name":"acme"}`)
+	// The seed opts out of the default placement and sets the collection and
+	// the rule itself, through the routes.
+	status, body := serveServerAPI(t, f, http.MethodPost, "/api/server/namespaces",
+		`{"name":"acme","defaultPlacement":false}`)
 	if status != http.StatusCreated {
 		t.Fatalf("create namespace: status %d, body %s", status, body)
 	}

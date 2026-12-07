@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -208,12 +209,12 @@ func (h *Handler) appendObjectChangeReason(
 }
 
 // appendBreakGlassRefusal writes the denied entry of a change that leaves
-// too few working break-glass accounts, before the answer. A lost entry does
-// not change the refusal: the server logs it and counts it on the failure
-// metric instead.
+// too few working break-glass accounts, before the answer, and returns the
+// error of a failed write. The caller answers an error, never the refusal as
+// if the entry were recorded.
 func (h *Handler) appendBreakGlassRefusal(
 	r *http.Request, p identity.Principal, action identity.Action, object string,
-) {
+) error {
 	entry := callerEntry(r, p, action)
 	entry.At = h.principals.Now()
 	entry.Namespace = audit.ServerScope
@@ -223,18 +224,10 @@ func (h *Handler) appendBreakGlassRefusal(
 	entry.Reason = errcode.PrincipalNoWorkingBreakGlass
 
 	if _, err := h.audit.AppendServer(r.Context(), entry); err != nil {
-		h.failBreakGlassAudit(r.Context())
+		return fmt.Errorf("append the audit entry of the break-glass refusal: %w", err)
 	}
-}
 
-// failBreakGlassAudit records a lost denial entry of a break-glass refusal:
-// one log line and one count on the failure metric. It names no error text,
-// no principal and no request text.
-func (h *Handler) failBreakGlassAudit(ctx context.Context) {
-	faultlog.LogFault(ctx, h.logger, "audit write of a break-glass refusal failed",
-		faultlog.CauseUnclassified, "audit.append")
-
-	h.countAuditFailure()
+	return nil
 }
 
 // failAudit records a lost audit entry: one log line and one count on the

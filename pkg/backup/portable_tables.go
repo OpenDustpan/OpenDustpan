@@ -832,6 +832,7 @@ func portableSpec() []PortableTable {
 		portableForgeLinkTables(),
 		portableFirstAdministratorTables(),
 		portableLocalUserTables(),
+		portableMFATables(),
 		portableSavedViewTables(),
 		portableDriftTables(),
 		portableUnitSettingsTables(),

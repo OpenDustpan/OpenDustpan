@@ -327,7 +327,7 @@ func (h *Handler) createWorkspace(
 	// the lock passes it, as it does for the LOCK that follows.
 	placement, err := h.placer.Place(ctx, tofuunit.PlaceRequest{
 		Request: c.request, Principal: c.principal, Ref: c.ref, Guard: h.guard,
-		Namespaces: h.namespaces, Workspaces: h.ws,
+		Project: "", Namespaces: h.namespaces, Workspaces: h.ws,
 	})
 	if err != nil {
 		return workspace.Workspace{}, err

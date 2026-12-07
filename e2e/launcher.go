@@ -100,11 +100,32 @@ type FakeRunner struct {
 	priv ed25519.PrivateKey
 }
 
+// RunnerJoin names the runner that JoinFakeRunnerAs joins: the pool in the
+// namespace, its name and the labels that it holds. A nil Labels joins a runner
+// with no label.
+type RunnerJoin struct {
+	Namespace string
+	Pool      string
+	Name      string
+	Labels    map[string]string
+}
+
 // JoinFakeRunner makes a join token of the pool in the namespace ns and joins a
-// runner named name with it. It fails the test when the join does not answer
-// 200.
+// runner named name with it, with no label. It fails the test when the join
+// does not answer 200.
 func (e *Env) JoinFakeRunner(ctx context.Context, tb testing.TB, ns, poolID, name string) *FakeRunner {
 	tb.Helper()
+
+	return e.JoinFakeRunnerAs(ctx, tb, RunnerJoin{Namespace: ns, Pool: poolID, Name: name, Labels: nil})
+}
+
+// JoinFakeRunnerAs makes a join token of the pool of j in its namespace and
+// joins a runner with the name and the labels of j. It fails the test when the
+// join does not answer 200.
+func (e *Env) JoinFakeRunnerAs(ctx context.Context, tb testing.TB, j RunnerJoin) *FakeRunner {
+	tb.Helper()
+
+	ns, poolID, name := j.Namespace, j.Pool, j.Name
 
 	var created struct {
 		Token string `json:"token"`
@@ -125,7 +146,7 @@ func (e *Env) JoinFakeRunner(ctx context.Context, tb testing.TB, ns, poolID, nam
 
 	req := protocol.JoinRequest{
 		Token: created.Token, Pool: poolID, Name: name, Kind: string(runner.KindMachine),
-		Isolation: string(runner.IsolationGVisor), Labels: nil, PublicKey: pub,
+		Isolation: string(runner.IsolationGVisor), Labels: j.Labels, PublicKey: pub,
 		Proof: ed25519.Sign(priv, runner.JoinChallenge(e.URL, poolID, name, created.Token)),
 	}
 
@@ -212,9 +233,7 @@ func (r *FakeRunner) Poll(ctx context.Context, tb testing.TB, wait time.Duration
 func (r *FakeRunner) Handoff(ctx context.Context, tb testing.TB, operation string) string {
 	tb.Helper()
 
-	path := strings.NewReplacer("{operation}", operation).Replace(protocol.PathClaimHandoff)
-
-	status, body := r.call(ctx, tb, path, nil)
+	status, body := r.HandoffStatus(ctx, tb, operation)
 	if status != http.StatusOK {
 		tb.Fatalf("handoff = %d %s, want 200", status, body)
 	}
@@ -225,6 +244,16 @@ func (r *FakeRunner) Handoff(ctx context.Context, tb testing.TB, operation strin
 	}
 
 	return resp.HandoffToken
+}
+
+// HandoffStatus asks for the handoff token of the claim of operation like
+// Handoff, and returns the status and the body of the answer, whatever they are.
+func (r *FakeRunner) HandoffStatus(ctx context.Context, tb testing.TB, operation string) (int, []byte) {
+	tb.Helper()
+
+	path := strings.NewReplacer("{operation}", operation).Replace(protocol.PathClaimHandoff)
+
+	return r.call(ctx, tb, path, nil)
 }
 
 // call sends a POST of the runner with a JSON body (nil sends none), signed

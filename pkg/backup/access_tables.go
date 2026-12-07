@@ -142,6 +142,7 @@ var AccessTables = []string{ //nolint:gochecknoglobals // Shared frozen list, li
 	TableLocalUsers,
 	TableSessionGenerations,
 	TablePasskeys,
+	TableTOTPFactors,
 	TableTrustRules,
 	TableTrustBundles,
 	TableTrustBundleVersions,

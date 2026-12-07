@@ -11,7 +11,46 @@ A placement rule chooses the collection of a new stack from its project name
 and its stack name. See [Placement rules API](../reference/placement-rules-api.md)
 for the pattern rules and the full list of the routes.
 
+A new namespace gets a collection named `default` and one catch-all rule per
+tool unless the create request opts out. The catch-all rules place every new
+stack and workspace in `default`. An administrator can delete the rules and
+the collection again.
+
+For OpenTofu, the `project` of the `cloud` block names the collection when it
+matches. The project wins over the rules. The rules apply when no project is
+set or when the project names no collection.
+
 The examples use a token in `$TOKEN` and the host `dustpan.example.com`.
+
+## Make a namespace
+
+`POST /api/server/namespaces` makes a namespace. The caller needs
+`server:create-namespace`. The answer is `201`.
+
+```sh
+curl -s -X POST -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"acme"}' \
+  https://dustpan.example.com/api/server/namespaces
+```
+
+The new namespace holds a collection named `default` and two catch-all rules,
+one for `pulumi` and one for `opentofu`. Each rule has the patterns `*` and
+`*` and names the ID of `default`. The server writes one audit entry for the
+collection and one for each rule in the same transaction as the namespace.
+
+To skip the default, set `defaultPlacement` to `false`:
+
+```sh
+curl -s -X POST -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"acme-strict","defaultPlacement":false}' \
+  https://dustpan.example.com/api/server/namespaces
+```
+
+The strict namespace holds no collection and no rule. A CLI create there is
+refused until the administrator adds a collection and a rule. Namespaces made
+before this default existed keep their data and get no backfill.
 
 ## Make a collection
 
@@ -67,6 +106,10 @@ A collection that still holds a live unit cannot be deleted. The answer is `409`
 with the code `collection.not-empty`. Move the units first, as described below.
 The server deletes the memberships of the soft-deleted units in the same
 transaction.
+
+A collection that a placement rule names cannot be deleted either. The answer
+is `409` with the code `collection.rule-named`. Delete the rule first with
+`DELETE /api/dustpan/v1/namespaces/{namespace}/placement-rules/{rule}`.
 
 ## Move a unit into a collection
 
@@ -138,9 +181,10 @@ CLI sends no collection, and you do not set one.
   project and the stack of the Pulumi stack, the namespace, and the command to
   run, for example `no placement rule matches pulumi stack "payments"/"api-prod"
   in namespace acme: run opendustpan placement add --tool pulumi`. The route
-  that adds a rule is `POST /api/dustpan/v1/namespaces/{namespace}/placement-rules`. The server does not use a default
-  collection. To allow every stack, add a last rule with the patterns `*` and
-  `*`.
+  that adds a rule is `POST /api/dustpan/v1/namespaces/{namespace}/placement-rules`.
+  A namespace that you made with the default placement has a catch-all rule, so
+  this refusal does not occur there until you delete that rule. To allow every
+  stack again, add a last rule with the patterns `*` and `*`.
 - The server makes the stack and its place in the collection in one
   transaction. A stack never exists without its collection.
 - A server that keeps no placement rules makes no stack. The answer is `501`
@@ -149,12 +193,43 @@ CLI sends no collection, and you do not set one.
 ### A new OpenTofu workspace
 
 OpenTofu makes a workspace on first use, for example with `tofu init` or with
-the first lock of a workspace. The server puts the new workspace in a collection
-with the same rules. A workspace has no project, so the server matches the rules
-with the project `*`. A rule for a workspace has the `tool` `opentofu`. The
-`stack` pattern of the rule matches the name of the workspace.
+the first lock of a workspace. The `project` of the `cloud` block names the
+collection when a collection of that name exists in the namespace. The project
+wins over the rules. When no project is set, or when the project names no
+collection, the server places the workspace by the first matching rule. A rule
+for a workspace has the `tool` `opentofu`. The server matches the rules with
+the project `*`, and the `stack` pattern of the rule matches the name of the
+workspace.
 
-This example uses a collection named `platform`. Create it first.
+When the project names an existing collection, the workspace goes there with
+no rule needed:
+
+```sh
+curl -s -X POST -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"data":{"type":"workspaces","attributes":{"name":"payments-web","project":"payments"}}}' \
+  https://dustpan.example.com/api/v2/organizations/acme/workspaces
+```
+
+Then point the CLI at that workspace and run `tofu init`:
+
+```hcl
+terraform {
+  cloud {
+    hostname     = "dustpan.example.com"
+    organization = "acme"
+    workspaces {
+      name = "payments-web"
+    }
+  }
+}
+```
+
+```sh
+tofu init -input=false -no-color
+```
+
+This example uses a collection named `platform` for rule placement. Create it first.
 Read its ID, then write the rule. These commands use `jq` to read the JSON:
 
 ```sh
@@ -172,7 +247,8 @@ The refusals are the same as for a stack. The caller needs
 matches, the answer is `422` with the code `placement.no-match`, and the server
 makes no workspace. The message names the tool, the workspace and the namespace, and it shows no
 project, for example `no placement rule matches opentofu workspace "ws1" in
-namespace acme: run opendustpan placement add --tool opentofu`. A server that keeps no placement rules answers `501` with the
+namespace acme: set "project" in the cloud block to an existing collection,
+make the collection, or run opendustpan placement add --tool opentofu`. A server that keeps no placement rules answers `501` with the
 code `placement.unavailable`.
 
 ### A unit in no collection
@@ -226,7 +302,10 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/placement-rules
 ```
 
-A namespace holds at most 200 rules.
+A namespace holds at most 100 rules. The pattern grammar and the limits are
+provisional: a pattern holds 1 to 64 characters of ASCII letters, digits, `.`,
+`_`, `-` and `*`, with at most 3 `*` characters and no two next to each other.
+The match is case sensitive.
 
 ### Order the rules
 
@@ -242,8 +321,8 @@ with the project `payments` and the stack `*` hides a later rule with the projec
 required. A `position` moves the rule.
 
 `DELETE` deletes the rule and closes the gap in the positions. The stacks that
-the rule placed keep their collections. When a collection is deleted, the server
-deletes the rules that name it in the same transaction.
+the rule placed keep their collections. A collection that a rule names cannot
+be deleted. Delete the rule first.
 
 ### A rule does not give a right
 
@@ -261,6 +340,7 @@ stack.
 | `collection.already-exists` | `409` | Another collection has the name, without regard to case. |
 | `collection.not-found` | `404` | The collection does not exist. |
 | `collection.not-empty` | `409` | The collection holds a live unit. |
+| `collection.rule-named` | `409` | A placement rule names the collection. Delete the rule first. |
 | `collection.changed` | `409` | The source collection of a move is not the one the caller expects. |
 | `unit.no-collection` | `409` | A step needs a unit that is in a collection, and the unit is in none. |
 | `placement.collection-id-required` | `400` | The rule needs `collectionID`. A name in `collection` is not a write field. |

@@ -81,9 +81,12 @@ type WritableNamespaces interface {
 
 // PlaceRequest is what Place needs to place one new workspace.
 type PlaceRequest struct {
-	Request    *http.Request
-	Principal  identity.Principal
-	Ref        workspace.Ref
+	Request   *http.Request
+	Principal identity.Principal
+	Ref       workspace.Ref
+	// Project is the optional project of the create request. A project that
+	// names an existing collection places the workspace; the rules read it.
+	Project    string
 	Guard      Guard
 	Namespaces WritableNamespaces
 	Workspaces WorkspaceReader
@@ -142,8 +145,15 @@ func (p *Placer) Place(ctx context.Context, req PlaceRequest) (workspace.Placeme
 }
 
 func recordPlacementRefusal(ctx context.Context, req PlaceRequest) {
+	// The entry names the unit, so a user can ask why the workspace is
+	// missing. A ref that has no unit object falls back to the namespace.
+	obj, err := Object(req.Ref)
+	if err != nil {
+		obj = identity.NamespaceObject(req.Ref.Namespace)
+	}
+
 	req.Guard.Record(ctx, req.Request, req.Principal, refusal.Denial{
-		Action: identity.ActionCollectionCreateUnit, Object: identity.NamespaceObject(req.Ref.Namespace),
+		Action: identity.ActionCollectionCreateUnit, Object: obj,
 		Reason: "workspace placement failed", ReasonWithin: nil, Window: 0,
 	})
 }
@@ -192,7 +202,12 @@ func (p *Placer) RequireEnabled(obj identity.Object) error {
 // rule matches, a namespace that does not exist and a workspace that exists
 // get their own errors first.
 func (p *Placer) rule(ctx context.Context, req PlaceRequest) (collection.Rule, error) {
-	rule, err := p.Rules.Place(ctx, req.Ref.Namespace, Tool, projectAny, req.Ref.Name.String())
+	project := req.Project
+	if project == "" {
+		project = projectAny
+	}
+
+	rule, err := p.Rules.Place(ctx, req.Ref.Namespace, Tool, project, req.Ref.Name.String())
 	if !errors.Is(err, collection.ErrNoPlacement) {
 		return rule, err
 	}
@@ -219,10 +234,24 @@ func (p *Placer) placement(req PlaceRequest, rule collection.Rule, id string) (w
 		return workspace.Placement{}, err
 	}
 
+	// A placement with no rule ID was chosen by the project of the request.
+	// The entry then names the project, so a user can see why the collection
+	// was chosen.
+	chosenBy := "rule=" + rule.ID
+	if rule.ID == "" {
+		chosenBy = "project=" + rule.CollectionName.String()
+	} else if req.Project != "" && req.Project != projectAny {
+		// A rule chose the collection although the request named a project.
+		// The entry says that the project was not used. It prints the value
+		// only when it is a valid collection name, so that no text of the
+		// request reaches the entry unchecked.
+		chosenBy += ";project=" + ignoredProject(req.Project) + " ignored"
+	}
+
 	entry := Entry(req.Request, req.Principal, obj, Detail{
 		At:        time.Time{},
 		Action:    identity.ActionCollectionCreateUnit,
-		Version:   "from=none;to=" + rule.CollectionID + ";rule=" + rule.ID,
+		Version:   "from=none;to=" + rule.CollectionID + ";" + chosenBy,
 		ValuePath: "",
 		Kind:      audit.KindChange,
 		Outcome:   audit.OutcomeSuccess,
@@ -234,4 +263,15 @@ func (p *Placer) placement(req PlaceRequest, rule collection.Rule, id string) (w
 		CollectionID: id,
 		Entry:        entry,
 	}, nil
+}
+
+// ignoredProject returns project when it is a valid collection name, and a
+// fixed label when it is not.
+func ignoredProject(project string) string {
+	name, err := collection.ParseName(project)
+	if err != nil {
+		return "not a collection name"
+	}
+
+	return name.String()
 }

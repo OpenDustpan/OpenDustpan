@@ -77,6 +77,22 @@ When a job asks for labels that no runner has, the server SHALL keep the job in 
 - **WHEN** a job asks for labels that no runner has
 - **THEN** job stays queued and the job read lists each requested label that no runner reports
 
+### Requirement: Start a job with required labels
+
+The REST start of a job SHALL take an optional field `requiredLabels`, an object of label keys and values. The server SHALL set no default label. The server SHALL refuse a start with more than 32 labels, a key or a value that breaks the label syntax, or a key or a value longer than 63 bytes, with 400 and the code `job.invalid`, and the error SHALL NOT repeat the value. The idempotency compare SHALL include the required labels, and the audit entry of the start SHALL list them.
+
+#### Scenario: Start with required labels
+- **WHEN** a caller starts a job with `requiredLabels` `{"gpu":"a100"}`
+- **THEN** the job document lists `requiredLabels` `{"gpu":"a100"}` and the audit entry of the start has the change `required-labels` with the value `gpu=a100`
+
+#### Scenario: Label set not valid
+- **WHEN** a caller starts a job with 33 labels, or with the key `GPU!`
+- **THEN** the start fails with 400 and the code `job.invalid`, and the server stores no job
+
+#### Scenario: Same key with other labels
+- **WHEN** a caller retries a start with the same `Idempotency-Key` and other required labels
+- **THEN** the start fails with 422 and the code `request.idempotency-key-reused`
+
 ### Requirement: Lease expiry and takeover
 
 When the claim lease of a dead runner expires, the server SHALL return the claim to the queue for takeover by another runner.

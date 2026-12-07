@@ -62,6 +62,7 @@ func newPoolHandler(
 		Freezes:        nil,
 		Workers:        nil,
 		Pools:          pools,
+		Runners:        nil,
 		Authenticator:  tokenAuthenticator{},
 		Authorizer:     newAuthorizer(holdsBoth()...),
 		Audit:          newTestAudit(),

@@ -5,10 +5,13 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
+	"opendustpan.org/opendustpan/pkg/access"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
@@ -397,4 +400,204 @@ func (s *Store) guardBreakGlassGrant(
 
 		return nil
 	}
+}
+
+// guardBreakGlassGroup wraps a write that ends a membership of the group id:
+// the removal of a member and the deletion of the group. It reads the current
+// grants of the group. For each scope where the group holds a grant that makes
+// a break-glass account work, and only when a break-glass person is an active
+// member, it counts the working accounts before and after the change, in the
+// same transaction. It returns principal.ErrNoWorkingBreakGlass when the
+// change lowers the count of a scope below the floor, and the change stays
+// out of the commit. For any other group it runs the change and counts
+// nothing. A failed read denies the write.
+//
+// The guard of the last site administrator is the inner part of the change, so
+// when both rules refuse, its error comes first.
+//
+// Defense in depth: the service and the HTTP handler do not check the floor
+// for a group write. This guard stops the write alone, so a new caller of the
+// store cannot skip it.
+func (s *Store) guardBreakGlassGroup(
+	ctx context.Context, id string, change func(q *db.Queries) error,
+) func(q *db.Queries) error {
+	return func(q *db.Queries) error {
+		scopes, err := breakGlassGroupScopes(ctx, q, id)
+		if err != nil {
+			return err
+		}
+
+		if len(scopes) == 0 {
+			return change(q)
+		}
+
+		guards, err := s.enforceBeforeGroupWrite(ctx, q, scopes)
+		if err != nil {
+			return err
+		}
+
+		if err := change(q); err != nil {
+			return err
+		}
+
+		return enforceAfterGroupWrite(ctx, guards)
+	}
+}
+
+// enforceBeforeGroupWrite starts one floor guard for each scope and checks it
+// before the write.
+func (s *Store) enforceBeforeGroupWrite(
+	ctx context.Context, q *db.Queries, scopes []namespace.Name,
+) ([]*principal.BreakGlassChange, error) {
+	counter := writeCounter{q: q, at: s.now()}
+	guards := make([]*principal.BreakGlassChange, 0, len(scopes))
+
+	for _, scope := range scopes {
+		guard := principal.NewBreakGlassWrite(counter, scope)
+		if err := principal.Enforce(ctx, guard); err != nil {
+			return nil, fmt.Errorf("check the break-glass floor: %w", err)
+		}
+
+		guards = append(guards, guard)
+	}
+
+	return guards, nil
+}
+
+// enforceAfterGroupWrite checks each guard again after the write.
+func enforceAfterGroupWrite(ctx context.Context, guards []*principal.BreakGlassChange) error {
+	for _, guard := range guards {
+		if err := principal.Enforce(ctx, guard); err != nil {
+			return fmt.Errorf("check the break-glass floor: %w", err)
+		}
+	}
+
+	return nil
+}
+
+// savepointBreakGlassGroup is the savepoint of a guarded group write. It holds
+// the rows of the write, so that a floor refusal rolls them back and commits
+// only the denied entry of the refusal.
+const savepointBreakGlassGroup = "break_glass_group_write"
+
+// inBreakGlassGroupTx runs fn and appends e in the transaction of the write.
+// When fn refuses with principal.ErrNoWorkingBreakGlass, it rolls the rows of
+// fn back to a savepoint, appends the denied entry of the refusal in the same
+// transaction, commits and returns the refusal. A failed append, of e or of
+// the denied entry, rolls the whole transaction back and returns that error.
+func (s *Store) inBreakGlassGroupTx(ctx context.Context, e audit.Entry, fn func(q *db.Queries) error) error {
+	// Defense in depth: the HTTP handler and the service build and check the
+	// entry too. This check stays so that a new caller of the store cannot
+	// write a group change with an invalid entry or an entry of another scope.
+	// It does not rely on those layers.
+	if err := validServerEntry(e); err != nil {
+		return err
+	}
+
+	release, err := s.holdWrite(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+
+	var refusal error
+
+	txErr := s.runTxHandle(ctx, func(tx *sql.Tx, q *db.Queries) error {
+		begin := statementOf("SAVEPOINT " + savepointBreakGlassGroup)
+		if _, err := begin.exec(ctx, tx); err != nil {
+			return fmt.Errorf("start the savepoint of the group write: %w", err)
+		}
+
+		fnErr := fn(q)
+		if fnErr == nil {
+			if _, err := appendAuditEntry(ctx, q, e); err != nil {
+				return fmt.Errorf("append audit entry: %w", err)
+			}
+
+			return nil
+		}
+
+		if !errors.Is(fnErr, principal.ErrNoWorkingBreakGlass) {
+			return fnErr
+		}
+
+		undo := statementOf("ROLLBACK TO SAVEPOINT " + savepointBreakGlassGroup)
+		if _, err := undo.exec(ctx, tx); err != nil {
+			return fmt.Errorf("roll back the rows of the refused group write: %w", err)
+		}
+
+		refusal = fnErr
+
+		return appendGroupRefusal(ctx, q, e)
+	}, s.checkWritable)
+	if txErr != nil {
+		return txErr
+	}
+
+	return refusal
+}
+
+// appendGroupRefusal appends the denied entry of a break-glass refusal.
+func appendGroupRefusal(ctx context.Context, q *db.Queries, e audit.Entry) error {
+	denied := e
+	denied.Outcome = audit.OutcomeDenied
+	denied.Reason = principal.ReasonNoWorkingBreakGlass
+
+	// Defense in depth: inBreakGlassGroupTx checks the entry before the
+	// transaction, and the HTTP handler checks it too. The append of an entry
+	// does not refuse another scope, so this check stays so that a new caller
+	// cannot write a denied entry that is invalid or of another scope. It does
+	// not rely on those layers.
+	if err := validServerEntry(denied); err != nil {
+		return err
+	}
+
+	if _, err := appendAuditEntry(ctx, q, denied); err != nil {
+		return fmt.Errorf("append the audit entry of the break-glass refusal: %w", err)
+	}
+
+	return nil
+}
+
+// breakGlassGroupScopes returns the scopes where the group id holds a current
+// grant that makes a break-glass account work, in the order of the grants and
+// with no repeat. It returns none when no break-glass person is an active
+// member of the group. A failed read returns the error.
+func breakGlassGroupScopes(ctx context.Context, q *db.Queries, id string) ([]namespace.Name, error) {
+	rows, err := q.GrantsOfSubject(
+		ctx,
+		db.GrantsOfSubjectParams{SubjectKind: string(access.SubjectGroup), SubjectID: id},
+	)
+	if err != nil {
+		return nil, fmt.Errorf("select grants of group: %w: %w", principal.ErrBreakGlassUnavailable, err)
+	}
+
+	var scopes []namespace.Name
+
+	for i := range rows {
+		scope, counts := principal.WorkingGrantScope(
+			rows[i].ObjectKind,
+			rows[i].Role,
+			principal.HasCondition(rows[i].Condition.Valid),
+			namespace.Name(rows[i].Namespace),
+		)
+		if counts && !slices.Contains(scopes, scope) {
+			scopes = append(scopes, scope)
+		}
+	}
+
+	if len(scopes) == 0 {
+		return nil, nil
+	}
+
+	n, err := q.CountActiveBreakGlassMembers(ctx, id)
+	if err != nil {
+		return nil, fmt.Errorf("count break-glass members of group: %w: %w", principal.ErrBreakGlassUnavailable, err)
+	}
+
+	if n == 0 {
+		return nil, nil
+	}
+
+	return scopes, nil
 }

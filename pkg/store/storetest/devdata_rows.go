@@ -196,6 +196,16 @@ func DevPasskeyRow(id, principalID string) map[string]any {
 	}
 }
 
+// DevTOTPFactorRow returns an active mfa_totp_factors row of the person
+// personID.
+func DevTOTPFactorRow(id, personID string) map[string]any {
+	return map[string]any{
+		"id": id, "person_id": personID, "sealed": []byte{0x01, 0x02, 0x03}, "pending": false,
+		"pending_until_ms": 0, "last_step": 0, "failures": 0, "locked_until_ms": 0, "disabled": false,
+		"sign_in_failures": 0, "sign_in_locked_until_ms": 0,
+	}
+}
+
 // DevGroupRow returns a principal_groups row.
 func DevGroupRow(id string) map[string]any {
 	return map[string]any{

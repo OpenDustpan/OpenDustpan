@@ -55,7 +55,7 @@ func (s *Service) Check(ctx context.Context, actor job.Actor, req drift.CheckReq
 
 	j, err := s.starter.Start(ctx, actor, job.StartRequest{
 		Unit: req.Unit, Operation: job.OperationRefresh, Purpose: job.PurposeDriftCheck, Executor: "",
-		Location: req.Location, Pool: req.Pool, Edits: nil, Delivery: "", Source: job.SourceAPI,
+		Location: req.Location, Pool: req.Pool, RequiredLabels: nil, Edits: nil, Delivery: "", Source: job.SourceAPI,
 		IdempotencyKey: checkKey(req.Unit.String(), s.now()), Reason: req.Reason, BreakGlass: nil,
 		Trigger: nil,
 		Channel: req.Channel, SourceIP: req.SourceIP, UserAgent: req.UserAgent, RequestID: req.RequestID,

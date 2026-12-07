@@ -77,7 +77,7 @@ const (
 
 // request returns a claim request of owner for the kinds ks.
 func request(owner string, lease time.Duration, ks ...durable.Kind) job.ClaimRequest {
-	return job.ClaimRequest{Owner: owner, Kinds: ks, MaxVersions: nil, Lease: lease}
+	return job.ClaimRequest{Owner: owner, Kinds: ks, MaxVersions: nil, Lease: lease, Labels: nil}
 }
 
 // runnerKind returns the durable kind of the runner phases of j.
@@ -375,6 +375,11 @@ func testClaimerInvalid(t *testing.T, h Harness) {
 		{"a negative lease", request(runnerOne, -time.Second, k)},
 		{"a negative version limit", job.ClaimRequest{
 			Owner: runnerOne, Kinds: []durable.Kind{k}, MaxVersions: map[durable.Kind]int{k: -1}, Lease: time.Minute,
+			Labels: nil,
+		}},
+		{"a label with an empty key", job.ClaimRequest{
+			Owner: runnerOne, Kinds: []durable.Kind{k}, MaxVersions: nil, Lease: time.Minute,
+			Labels: map[string]string{"": regionEU},
 		}},
 	}
 
@@ -427,7 +432,9 @@ func testClaimerMaxVersions(t *testing.T, h Harness) {
 	}
 
 	for _, tc := range limits {
-		req := job.ClaimRequest{Owner: runnerOne, Kinds: []durable.Kind{k}, MaxVersions: tc.limit, Lease: time.Minute}
+		req := job.ClaimRequest{
+			Owner: runnerOne, Kinds: []durable.Kind{k}, MaxVersions: tc.limit, Lease: time.Minute, Labels: nil,
+		}
 
 		a, err := h.Claimer.Claim(t.Context(), req)
 		if tc.won {
