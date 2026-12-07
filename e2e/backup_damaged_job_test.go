@@ -51,7 +51,7 @@ func insertDamagedJobRowsSQLite(t *testing.T, path, unitID string) {
 	query := url.Values{}
 	query.Add("_pragma", "busy_timeout(10000)")
 
-	conn, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: path, RawQuery: query.Encode()}).String())
+	conn, err := sql.Open("sqlite3", (&url.URL{Scheme: "file", Path: path, RawQuery: query.Encode()}).String())
 	if err != nil {
 		t.Fatalf("open the database: %v", err)
 	}

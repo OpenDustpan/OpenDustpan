@@ -16,7 +16,7 @@ that the named part applies, and the later ADR adds to it.
 | --- | --- | --- | --- | --- | --- |
 | [1](0001-record-architecture-decisions.md) | Record architecture decisions | accepted | - | ADR 15 extends; ADR 16 changes; ADR 296 extends; ADR 365 changes | this ADR, with ADR 15, 16, 296, 365 |
 | [2](0002-server-as-an-sdk-with-ports-and-adapters.md) | The server is an SDK with ports and adapters | superseded by ADR 35 | - | ADR 35 supersedes; ADR 272 changes | ADR 35 |
-| [3](0003-sql-persistence-per-dialect.md) | SQL persistence: hand-written per dialect, sqlc for fixed queries | accepted | - | ADR 274 changes | this ADR, with ADR 274 |
+| [3](0003-sql-persistence-per-dialect.md) | SQL persistence: hand-written per dialect, sqlc for fixed queries | accepted | - | ADR 274 changes; ADR 415 extends | this ADR, with ADR 274, 415 |
 | [4](0004-namespaces-regions-and-fencing.md) | Namespaces, home regions and failover-version fencing | accepted | - | ADR 38 extends; ADR 248 changes; ADR 286 changes | this ADR, with ADR 38, 248, 286 |
 | [5](0005-console-decoupled-from-api.md) | The web console is built and hosted separately from the API | accepted | - | ADR 8 changes; ADR 17 changes | this ADR, with ADR 8, 17 |
 | [6](0006-identity-tokens-and-sso.md) | Identity: OpenDustpan issues tokens; SSO only signs humans in | accepted | - | ADR 17 changes; ADR 52 extends; ADR 53 extends; ADR 237 changes; ADR 339 extends | this ADR, with ADR 17, 52, 53, 237, 339 |
@@ -380,3 +380,4 @@ that the named part applies, and the later ADR adds to it.
 | [412](0412-a-review-unit-is-an-ephemeral-unit-of-a-review-request.md) | A review unit is an ephemeral unit of a review request | accepted | extends ADR 405 decision 2; extends ADR 407 decision 3 | ADR 413 changes; ADR 413 extends; ADR 413 extends decision 3 | this ADR, with ADR 413 |
 | [413](0413-a-static-secret-has-an-access-and-a-flag-allows-untrusted-previews.md) | A static secret has an access, and a flag allows untrusted previews | accepted | extends ADR 201 decisions 6 and 7; extends ADR 203 decision 6; changes ADR 267 decision 9; changes ADR 407 decision 6; changes ADR 412; extends ADR 412; extends ADR 412 decision 3 | - | this ADR |
 | [414](0414-the-launcher-sweeps-the-processes-of-a-step-with-no-cgroup.md) | The launcher sweeps the processes of a step, with no cgroup | accepted | extends ADR 134; extends ADR 134 decision 2; extends ADR 134 decision 5; extends ADR 134 decision 9; extends ADR 134 decision 11 | - | this ADR |
+| [415](0415-the-sqlite-store-uses-the-ncruces-driver.md) | The SQLite store uses the ncruces driver | accepted | extends ADR 3 | - | this ADR |

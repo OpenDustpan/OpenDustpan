@@ -323,7 +323,7 @@ func (p purgingStore) PurgeNamespace(ctx context.Context, ns namespace.Name) err
 
 	dsn := (&url.URL{Scheme: "file", Path: p.path, RawQuery: query.Encode()}).String()
 
-	conn, err := sql.Open("sqlite", dsn)
+	conn, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		return fmt.Errorf("open raw database: %w", err)
 	}

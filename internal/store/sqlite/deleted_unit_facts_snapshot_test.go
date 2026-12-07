@@ -320,7 +320,7 @@ func TestDeletedUnitFactsSelectFailure(t *testing.T) {
 	s, path := snapshotStore(t)
 	fence, id := seedSnapshotStore(t, s)
 
-	raw, rawErr := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(10000)")
+	raw, rawErr := sql.Open("sqlite3", "file:"+path+"?_pragma=busy_timeout(10000)")
 	if rawErr != nil {
 		t.Fatalf("open the database file: %v", rawErr)
 	}

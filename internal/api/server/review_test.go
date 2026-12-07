@@ -595,8 +595,8 @@ func seedOpsGrants(t *testing.T, f accessFixture) {
 		Source: principal.MembershipSourceLocal, SourceID: "", State: principal.MembershipStateActive, Pinned: false,
 	}
 	joined := storetest.ServerChange(at, "group:grp-ops#member:prn-bob")
-
-	if err := f.store.AddMember(t.Context(), member, joined, nil); err != nil {
+	allowCheck := principal.MemberCheck(func(_ context.Context, _ principal.GroupReads) error { return nil })
+	if err := f.store.AddMember(t.Context(), member, joined, allowCheck, nil); err != nil {
 		t.Fatalf("seed member: %v", err)
 	}
 
@@ -695,7 +695,8 @@ func seedSuspendedReviewMember(t *testing.T, f accessFixture) {
 		State: principal.MembershipStateSuspended, Pinned: false,
 	}
 	joined := storetest.ServerChange(at, "group:grp-ops#member:prn-olga")
-	if err := f.store.AddMember(t.Context(), m, joined, nil); err != nil {
+	allowCheck := principal.MemberCheck(func(_ context.Context, _ principal.GroupReads) error { return nil })
+	if err := f.store.AddMember(t.Context(), m, joined, allowCheck, nil); err != nil {
 		t.Fatalf("seed suspended member: %v", err)
 	}
 }

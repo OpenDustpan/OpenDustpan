@@ -59,7 +59,7 @@ func breakGlassTestTime() time.Time {
 func refusedBeforeTransaction(t *testing.T, s *Store, call func() error) error {
 	t.Helper()
 
-	closed, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "closed.db"))
+	closed, err := sql.Open("sqlite3", filepath.Join(t.TempDir(), "closed.db"))
 	if err != nil {
 		t.Fatalf("open the closed connection: %v", err)
 	}

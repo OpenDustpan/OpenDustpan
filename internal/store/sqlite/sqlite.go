@@ -25,8 +25,9 @@ import (
 	"sync"
 	"time"
 
-	// Registers the "sqlite" database/sql driver.
-	_ "modernc.org/sqlite"
+	// Registers the "sqlite3" database/sql driver. The SQLite library is in
+	// the driver package.
+	_ "github.com/ncruces/go-sqlite3/driver"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/gatestore"
@@ -398,6 +399,7 @@ func openDatabaseForStore(ctx context.Context, resolved string, probe *Store) (*
 	// The file gets mode 0600 before SQLite opens it, so the file and the
 	// -wal and -shm files that SQLite copies the mode to never have a wider
 	// mode. An existing file with a wider mode fails here.
+
 	wide, prepareErr := prepareDatabaseFile(resolved, probe.widePolicy())
 	if prepareErr != nil {
 		return nil, nil, prepareErr
@@ -408,7 +410,7 @@ func openDatabaseForStore(ctx context.Context, resolved string, probe *Store) (*
 		extra = url.Values{dsnModeKey: {"rw"}}
 	}
 
-	conn, connected, err := openDatabase(ctx, resolved, extra, probe.widePolicy())
+	conn, connected, err := openDatabase(ctx, resolved, extra, probe.widePolicy(), probe.logger)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -541,12 +543,17 @@ func followLinkChain(abs string) (string, error) {
 // the extra URL parameters. The parameter mode=rw opens a file that exists
 // and creates none.
 func openDatabase(
-	ctx context.Context, abs string, extra url.Values, policy widePolicy,
+	ctx context.Context, abs string, extra url.Values, policy widePolicy, logger *slog.Logger,
 ) (*sql.DB, []WideFile, error) {
 	query := url.Values{}
 	maps.Copy(query, extra)
 
 	query.Set("_txlock", "immediate")
+	// The driver gives the -wal file the mode of the database file, as SQLite
+	// does: it makes the file with mode 0666 narrowed by the umask and then
+	// sets the mode. It also sets the mode of a -wal file that exists, so the
+	// check of the files below must come first (see the pre-connect check).
+	query.Set("modeof", abs)
 	query.Add("_pragma", "busy_timeout(10000)")
 	query.Add("_pragma", "journal_mode(wal)")
 	query.Add("_pragma", "synchronous(normal)")
@@ -554,9 +561,18 @@ func openDatabase(
 	query.Add("_pragma", fmt.Sprintf("wal_autocheckpoint(%d)", walAutoCheckpointFrames))
 	query.Add("_pragma", fmt.Sprintf("journal_size_limit(%d)", walJournalSizeLimitBytes))
 
-	dsn := (&url.URL{Scheme: fileScheme, Path: abs, RawQuery: query.Encode()}).String()
+	dsn := (&url.URL{Scheme: fileScheme, Path: abs, RawQuery: encodeDSNQuery(query)}).String()
 
-	conn, err := openGuarded(dsn)
+	// The driver sets the mode of an existing -wal file to the mode of the
+	// database file when it opens it. The check comes first, so that a wide
+	// or linked file that was there is refused and not changed. The check
+	// after the connect stays: it checks the files that the connect made, and
+	// it does not rely on this one.
+	if _, err := inspectFiles(policy, databaseFiles(abs)...); err != nil {
+		return nil, nil, err
+	}
+
+	conn, err := openGuardedFile(dsn, abs, policy, logger)
 	if err != nil {
 		return nil, nil, fmt.Errorf("open sqlite database: %w", err)
 	}

@@ -779,7 +779,8 @@ func seedRoutePrincipals(t *testing.T, st *sqlite.Store) *principal.Service {
 		Source: principal.MembershipSourceLocal, SourceID: "", State: principal.MembershipStateActive, Pinned: false,
 	}
 	joined := storetest.ServerChange(at, "group:"+testGroupID+"#member:"+testPrincipalID)
-	if err := st.AddMember(ctx, member, joined, nil); err != nil {
+	allowCheck := principal.MemberCheck(func(_ context.Context, _ principal.GroupReads) error { return nil })
+	if err := st.AddMember(ctx, member, joined, allowCheck, nil); err != nil {
 		t.Fatalf("seed member: %v", err)
 	}
 
@@ -864,7 +865,7 @@ func openRouteTestStore(t *testing.T) *sqlite.Store {
 func setStoredTokenKind(t *testing.T, path, id, kind string) {
 	t.Helper()
 
-	conn, err := sql.Open("sqlite", path)
+	conn, err := sql.Open("sqlite3", path)
 	if err != nil {
 		t.Fatalf("open database: %v", err)
 	}

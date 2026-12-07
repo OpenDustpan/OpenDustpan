@@ -17,12 +17,33 @@ The member add and the lock order of the other writers of a reach input are in t
 
 An unexported coverProof type with a constructor that returns a value only when the caller reach covers the target reach. The grant takes this type, so no grant write path skips the check.
 
+```go
+// coverProof is the reach that a cover check approved. Only newCoverProof
+// makes one, and only when the reach of the caller covers the reach of the
+// target.
+type coverProof struct {
+	reach []HeldAction // the action and object pairs of the target, sorted
+}
+
+// newCoverProof returns a proof and no missing actions when holder covers
+// target. It returns no proof and the actions of target that holder does
+// not hold when it does not cover, and no proof and an error when the
+// compare fails.
+func newCoverProof(ctx context.Context, holder, target Reach) (*coverProof, []HeldAction, error)
+
+// ApprovedReach returns a copy of the sorted action and object pairs that
+// the proof approved.
+func (p *coverProof) ApprovedReach() []HeldAction
+```
+
+`newCoverProof` is the only caller of `Reach.Missing` in the code of pkg/access that is not a test. `Service.missingReachActions` gets its result from it, so the check before the write transaction and the check inside it (which runs the same method on the copy of the service from `Service.within`) both get their result from the proof. A check that gets no proof refuses the grant. The proof has no exported field and no exported constructor, so code outside pkg/access cannot make one. The changes check-reach-when-grant-membership and store-approved-reach-of-grant use the proof and its `ApprovedReach`.
+
 The store method CreateGrant keeps its signature on main: `CreateGrant(ctx, g Grant, fence, e, check GrantCheck) error`, with the grant as a value parameter. The cover check inside the transaction runs in the existing `GrantCheck` callback (pkg/access/access.go), which CreateGrant calls with the reads of its write transaction. No pointer to the grant is added, so no referrer of CreateGrant changes. This change adds no store column, no backup or restore change, no field on the grant and no e2e step. The change store-approved-reach-of-grant has them.
 
 
 ## Contract
 
-The NEW interface in pkg/access/check.go (unexported methods keep the contracts of the port methods of the same name):
+Main has this interface since commit f321f4162 (pkg/access/check.go:21). Main adds `GetPrincipal`, `CollectionOf` and `UnitID` to the shape below. This change does not change it. The shape that version 3 of this change specified:
 
 ```go
 // ReachReads is the reads of a write transaction that the reach needs.

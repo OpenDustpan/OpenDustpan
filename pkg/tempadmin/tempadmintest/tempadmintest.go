@@ -471,6 +471,8 @@ func testExpireEndsTokens(t *testing.T, s Store) {
 func mustGroupMember(t *testing.T, s Store, id, principalID string) {
 	t.Helper()
 
+	allowCheck := principal.MemberCheck(func(_ context.Context, _ principal.GroupReads) error { return nil })
+
 	g := principal.Group{
 		CreatedAt: at(0), UpdatedAt: at(0), ID: id, Name: "Group " + id, Description: "",
 		Source: principal.SourceLocal, MemberCount: 0, ClosedToIdentityProvider: false,
@@ -485,7 +487,7 @@ func mustGroupMember(t *testing.T, s Store, id, principalID string) {
 		Source: "", SourceID: "", State: "", Pinned: false,
 	}
 
-	if err := s.AddMember(t.Context(), m, entry(principal.GroupRef(id)), nil); err != nil {
+	if err := s.AddMember(t.Context(), m, entry(principal.GroupRef(id)), allowCheck, nil); err != nil {
 		t.Fatalf("add %q to group %q: %v", principalID, id, err)
 	}
 }
