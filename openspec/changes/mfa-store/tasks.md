@@ -36,4 +36,4 @@
 ## 5. Definition of done
 
 - [x] 5.1 No route: the test of this task checks the text of the pull request body only. This change adds no route, no gate and no setting, so the wiring, the e2e step, the docs page and the usability check do not apply, and no person can reach the stores yet. The person reaches them through the change `mfa`. Check: the pull request body says so.
-- [ ] 5.2 Pass the full check. Check: `make check` passes with zero findings. Confirmed by: CI (the agent runs the fast checks only)
+- [x] 5.2 Pass the full check. Check: `make check` passes with zero findings. Confirmed by: CI (the agent runs the fast checks only)
