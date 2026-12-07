@@ -35,6 +35,7 @@ The server SHALL set the flag false for a job whose code location names a revisi
 #### Scenario: Protected ref with a pinned revision keeps the flag false
 - **WHEN** a job starts from a ref that equals a protected branch name and the location names a revision
 - **THEN** the job record holds the flag false
+- **THEN** the source filter is not asked
 
 ### Requirement: A caller cannot set the flag
 
