@@ -51,6 +51,17 @@ type Planner interface {
 	Plan(ctx context.Context, unit identity.Object, req *StartRequest) (Spec, error)
 }
 
+// RefProtected tells the service whether the ref of a start is protected by
+// the source filter of the namespace. The adapter reads the filter of the
+// namespace and calls Filter.Protects with the ref of the request. The
+// service sets Spec.RefProtected from the answer, after the planner, so the
+// planner cannot set or hide it.
+type RefProtected interface {
+	// RefProtected reports whether ref is protected in ns. It returns
+	// ErrInvalid for a ref that is not valid, and its store errors wrapped.
+	RefProtected(ctx context.Context, ns namespace.Name, ref string) (bool, error)
+}
+
 // FenceSource gives the fence of a namespace for the writes of the service.
 type FenceSource interface {
 	// Fence returns the current fence of ns. It returns namespace.ErrNotFound
@@ -120,11 +131,14 @@ type GroupReader interface {
 // ServiceConfig holds the ports of a service. Every port but Freezes,
 // Switches, Now and NewID is required.
 type ServiceConfig struct {
-	Store     Store
-	Units     UnitResolver
-	Planner   Planner
-	Executors []Executor
-	Decider   Decider
+	Store   Store
+	Units   UnitResolver
+	Planner Planner
+	// RefProtected tells whether the ref of a start is protected. Nil keeps
+	// Spec.RefProtected false for every start.
+	RefProtected RefProtected
+	Executors    []Executor
+	Decider      Decider
 	// Authorizer decides the start actions. The server gives it the access
 	// limits of the starter (gate.LimitedAuthorizer).
 	Authorizer identity.Authorizer
@@ -195,25 +209,26 @@ func NewFreshGuard(p freshstep.Policy) (freshstep.Guard, error) {
 // service is the Service of this package. It starts, reads, cancels,
 // approves and confirms a job, and redacts its logs.
 type service struct {
-	store      Store
-	units      UnitResolver
-	planner    Planner
-	executors  map[ExecutorKind]Executor
-	decider    Decider
-	authorizer identity.Authorizer
-	gates      GateGuard
-	fences     FenceSource
-	denials    DenialAuditor
-	freezes    FreezeStore
-	switches   func(ctx context.Context, ns namespace.Name, user string) DirectSwitches
-	now        func() time.Time
-	newID      func() ID
-	log        *slog.Logger
-	approvers  gate.ApproverPolicy
-	groups     GroupReader
-	maxPlanAge time.Duration
-	artifacts  ArtifactStore
-	fresh      freshstep.Guard
+	store        Store
+	units        UnitResolver
+	planner      Planner
+	refProtected RefProtected
+	executors    map[ExecutorKind]Executor
+	decider      Decider
+	authorizer   identity.Authorizer
+	gates        GateGuard
+	fences       FenceSource
+	denials      DenialAuditor
+	freezes      FreezeStore
+	switches     func(ctx context.Context, ns namespace.Name, user string) DirectSwitches
+	now          func() time.Time
+	newID        func() ID
+	log          *slog.Logger
+	approvers    gate.ApproverPolicy
+	groups       GroupReader
+	maxPlanAge   time.Duration
+	artifacts    ArtifactStore
+	fresh        freshstep.Guard
 }
 
 // Starter is a Service that tells a retry from a first start. The REST API
@@ -241,20 +256,21 @@ func NewService(cfg ServiceConfig) (Starter, error) { //nolint:ireturn // The po
 	}
 
 	s := &service{
-		store:      cfg.Store,
-		units:      cfg.Units,
-		planner:    cfg.Planner,
-		executors:  executors,
-		decider:    cfg.Decider,
-		authorizer: cfg.Authorizer,
-		gates:      cfg.Gates,
-		fences:     cfg.Fences,
-		denials:    cfg.Denials,
-		freezes:    cfg.Freezes,
-		switches:   cfg.Switches,
-		now:        cfg.Now,
-		newID:      cfg.NewID,
-		log:        cfg.Log,
+		store:        cfg.Store,
+		units:        cfg.Units,
+		planner:      cfg.Planner,
+		refProtected: cfg.RefProtected,
+		executors:    executors,
+		decider:      cfg.Decider,
+		authorizer:   cfg.Authorizer,
+		gates:        cfg.Gates,
+		fences:       cfg.Fences,
+		denials:      cfg.Denials,
+		freezes:      cfg.Freezes,
+		switches:     cfg.Switches,
+		now:          cfg.Now,
+		newID:        cfg.NewID,
+		log:          cfg.Log,
 		// A nil policy is the closed one: it counts no signature (fail closed).
 		approvers:  gate.ApproverPolicy{Production: true, IsDev: nil},
 		groups:     cfg.Groups,
@@ -344,6 +360,11 @@ func (s *service) StartOnce(ctx context.Context, a Actor, req StartRequest) (Job
 	spec.Defaulted = DefaultedValues(&req, &spec)
 	spec.LocationSource = locationSource(&req, &spec)
 
+	err = fixRefProtected(ctx, s.refProtected, unit, &req, &spec)
+	if err != nil {
+		return Job{}, false, err
+	}
+
 	err = s.authorize(ctx, a, &spec, &req)
 	if err != nil {
 		return Job{}, false, err
@@ -363,6 +384,27 @@ func (s *service) StartOnce(ctx context.Context, a Actor, req StartRequest) (Job
 	}
 
 	return j, created, nil
+}
+
+// fixRefProtected sets Spec.RefProtected from the source-filter port, so a
+// planner can neither set it nor hide it. A nil port keeps it false. A port
+// error refuses the start: an unreadable filter must not start a job as
+// unprotected.
+func fixRefProtected(
+	ctx context.Context, port RefProtected, unit identity.Object, req *StartRequest, spec *Spec,
+) error {
+	if port == nil {
+		return nil
+	}
+
+	protected, err := port.RefProtected(ctx, unit.Namespace(), req.Location.Ref)
+	if err != nil {
+		return fmt.Errorf("%w: ref protected: %w", ErrInvalid, err)
+	}
+
+	spec.RefProtected = protected
+
+	return nil
 }
 
 // locationSource returns the source of the effective code location of spec.

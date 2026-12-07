@@ -4062,6 +4062,9 @@
           "reason": {
             "type": "string"
           },
+          "refProtected": {
+            "type": "boolean"
+          },
           "source": {
             "type": "string"
           },
