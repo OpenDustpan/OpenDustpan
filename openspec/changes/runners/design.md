@@ -6,7 +6,7 @@ Server side of runner pools. Main already has the join tokens, the one-use join,
 
 1. **Required labels match as a subset inside a pool.** A job can carry required labels. The durable claim query gives the job to a runner of the pool only when the runner holds each required label, with an exact match per label. A runner with more labels matches. A job whose labels no runner holds stays queued. The comment at `pkg/runner/member.go:164` changes with the code.
 2. **The read of a queued job names the missing labels.** The job read lists each required label that no runner of the pool reports, so the operator sees which label to add.
-3. **A TFE agent token is refused.** `POST /api/v2/agent-pools/{id}/authentication-tokens` gets a JSON:API error that names the join-token route of the runner pools API. The route row declares ActionNamespaceManageRunners, and the denial has an audit entry.
+3. **A TFE agent token is refused, after a pool lookup.** The tool calls the top-level path `POST /api/v2/agent-pools/{id}/authentication-tokens`, which has no organization. The action ActionNamespaceManageRunners has a namespace as its object. So the TFE handler gets a read-only pool lookup: the existing port `runner.PoolReader`, as `Pools` in `tfe.Config`, wired in `pkg/dustpan`. The order is: an unknown pool ID gets 404 (the JSON:API not-found); a caller without the grant on the namespace of the pool gets 403; otherwise the request gets a JSON:API error that names the join-token route of the runner pools API, and the denial has an audit entry. A nil lookup or a lookup error answers 500. The TFE adapter uses the `pkg/runner` port only and never calls `internal/api/runnerpools`.
 4. **A revoked join token answers token-used.** Main answers token-used for a revoked token (`pkg/runner/runnertest/cases.go:194`). The change keeps this and adds no token-revoked code: the one command that helps is the same, create a new join token.
 5. **The join-token routes stay in internal/api/runnerpools.** Main declares them there (`internal/api/runnerpools/routes.go:66`). The new TTL route test goes there too.
 
@@ -18,12 +18,13 @@ The required labels are a field of the job spec, checked in its constructor (at 
 
 - A match outside the claim transaction can give a job to a runner that lost a label in a rejoin.
 - A missing-labels read that names the labels of runners of another pool shows data of that pool.
+- The 404 and 403 answers of the TFE agent token route tell a caller that a pool ID exists in some namespace. Pool IDs are random, and the answer gives no name or namespace. The lead accepted this order.
 
 ## Layers (defense in depth)
 
 | Layer | Guard | Hostile test |
 | --- | --- | --- |
-| HTTP adapter | The TFE route refuses the agent token create and writes the denial to the audit log. The job read lists only labels of runners of the pool of the job. | Send the agent token create with a valid token; it gets the JSON:API error and stores nothing. |
+| HTTP adapter | The TFE route resolves the pool ID through the pool lookup, answers 404 for an unknown ID and 403 without the grant on the namespace of the pool, fails closed with 500 when the lookup is nil or fails, and refuses the agent token create with an audit entry. The job read lists only labels of runners of the pool of the job. | One table: an unknown ID gets 404; a pool in another namespace gets 403; a holder without the grant gets 403; a failed or nil lookup gets 500; a holder of the grant gets the refusal. No row stores a token. |
 | service | The job spec constructor refuses more than MaxLabels labels and a label key that is not valid. | Create a job with 33 labels and with a key that is not valid; each gets invalid. |
 | port adapter | The claim query matches the required labels as a subset in the claim transaction. | A runner that misses one label polls; it gets no work, and the job stays queued. |
 
