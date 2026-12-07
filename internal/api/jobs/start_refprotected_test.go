@@ -51,6 +51,44 @@ func TestStartRefusesRefProtectedField(t *testing.T) {
 	}
 }
 
+// TestStartPinnedRevisionReachesTheService proves that a start body with a
+// protected ref and a pinned revision gives the starter both values. The
+// service decides the flag from the revision, so a handler that drops the
+// revision would let a pinned commit count as a protected ref.
+func TestStartPinnedRevisionReachesTheService(t *testing.T) {
+	t.Parallel()
+
+	const revision = "0123456789abcdef0123456789abcdef01234567"
+
+	starter := newFakeStarter(t)
+	h := newStartHandler(t, newAuthorizer(readsNamespace()...), newFakeJobs(), starter, nil)
+
+	b := `{"unit":{"tool":"opentofu","name":"net"},"operation":"plan","pool":"ci",` +
+		`"location":{"repository":"acme/infra","ref":"main","revision":"` + revision + `","directory":"net"},` +
+		`"reason":"check"}`
+
+	rec := post(t, h, testToken, b)
+	if rec.Code != http.StatusCreated && rec.Code != http.StatusOK {
+		t.Fatalf("POST = %d %s, want a started job", rec.Code, rec.Body.String())
+	}
+
+	starter.mu.Lock()
+	defer starter.mu.Unlock()
+
+	if len(starter.requests) != 1 {
+		t.Fatalf("starts = %d, want 1", len(starter.requests))
+	}
+
+	loc := starter.requests[0].Location
+	if loc.Ref != "main" || loc.Revision != revision {
+		t.Errorf("location = %+v, want ref main and the pinned revision", loc)
+	}
+
+	if strings.Contains(rec.Body.String(), `"refProtected":true`) {
+		t.Errorf("body = %s, want refProtected not true for a pinned revision", rec.Body.String())
+	}
+}
+
 // TestStartSourceFilterUnavailable proves that a start whose source filter
 // the service cannot read answers 503 with a fixed text that names the
 // namespace, holds no text of the port error, and writes a denial entry.

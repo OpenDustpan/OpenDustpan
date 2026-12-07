@@ -443,6 +443,10 @@ settings of the unit.
 - A branch name is exact. The entry `release/1` does not match `release/10` or
   `release/1/x`, and a glob such as `release/*` is not a valid entry. The
   match is case-sensitive.
+- A pinned revision never counts as protected. A start that names a `revision`
+  in the location gets `"refProtected":false`, also when the `ref` is a
+  protected branch, because the runner checks out the commit and not the
+  branch.
 - If the server cannot read the filter, it refuses the start with `503`, the
   code `job.source-filter-unavailable` and the text `Source filter of
   <namespace> is not available. Retry the start.` It does not start a job as

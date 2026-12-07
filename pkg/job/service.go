@@ -389,7 +389,7 @@ func (s *service) StartOnce(ctx context.Context, a Actor, req StartRequest) (Job
 	spec.Defaulted = DefaultedValues(&req, &spec)
 	spec.LocationSource = locationSource(&req, &spec)
 
-	err = fixRefProtected(ctx, s.refProtected, unit, &spec)
+	err = fixRefProtected(ctx, s.refProtected, unit, &req, &spec)
 	if err != nil {
 		return Job{}, false, startRefusal(&spec, err)
 	}
@@ -420,10 +420,20 @@ func (s *service) StartOnce(ctx context.Context, a Actor, req StartRequest) (Job
 // location, which is also the ref of a location that the server took from the
 // settings. A nil port sets it false. A port error refuses the start with a
 // *SourceFilterError: an unreadable filter must not start a job as
-// unprotected.
-func fixRefProtected(ctx context.Context, port RefProtected, unit identity.Object, spec *Spec) error {
+// unprotected. A location with a pinned revision is never protected: the ref
+// names a branch, but the runner checks out the commit, and nobody reviewed
+// that commit as part of the branch.
+func fixRefProtected(ctx context.Context, port RefProtected, unit identity.Object, req *StartRequest, spec *Spec) error {
 	// The planner does not decide the flag: clear any value that it set.
 	spec.RefProtected = false
+
+	// Fail closed. The port is not asked for a pinned revision, so no filter
+	// answer can mark a pinned commit as protected. Defense in depth: the
+	// request and the planned location are both checked, so a planner that
+	// drops the revision of the request cannot make the flag true.
+	if spec.Location.Revision != "" || req.Location.Revision != "" {
+		return nil
+	}
 
 	if port == nil {
 		return nil

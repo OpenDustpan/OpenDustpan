@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/source"
 )
@@ -136,6 +137,52 @@ func TestJobRefProtectedAdapter_HostileInput(t *testing.T) {
 
 		if got {
 			t.Error("RefProtected = true, want false: a glob name does not match")
+		}
+	})
+}
+
+// TestSetJobRefProtectedWiring proves that the job service config gets the
+// port of the source filters when the settings hold them, and keeps no port
+// when they do not.
+func TestSetJobRefProtectedWiring(t *testing.T) {
+	t.Parallel()
+
+	ns, err := namespace.ParseName("acme")
+	if err != nil {
+		t.Fatalf("ParseName = %v", err)
+	}
+
+	t.Run("filters set the port", func(t *testing.T) {
+		t.Parallel()
+
+		var c job.ServiceConfig
+
+		cfg := new(settings)
+		cfg.sourceFilters = namespaceFilters{ns: protectedFilter("main")}
+
+		setJobRefProtected(&c, cfg)
+
+		if c.RefProtected == nil {
+			t.Fatal("RefProtected = nil, want the port of the source filters")
+		}
+
+		for ref, want := range map[string]bool{"main": true, "feature/x": false} {
+			got, err := c.RefProtected.RefProtected(t.Context(), ns, ref)
+			if err != nil || got != want {
+				t.Errorf("RefProtected(%q) = %v, %v, want %v", ref, got, err, want)
+			}
+		}
+	})
+
+	t.Run("no filters keep no port", func(t *testing.T) {
+		t.Parallel()
+
+		var c job.ServiceConfig
+
+		setJobRefProtected(&c, new(settings))
+
+		if c.RefProtected != nil {
+			t.Error("RefProtected is set, want nil with no source filters")
 		}
 	})
 }

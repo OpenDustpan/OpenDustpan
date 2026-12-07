@@ -119,6 +119,66 @@ func TestStartFixesRefProtected(t *testing.T) {
 	})
 }
 
+// pinnedRevision is a commit ID that a request pins in its location.
+const pinnedRevision = "0123456789abcdef0123456789abcdef01234567"
+
+// TestStartRefProtectedPinnedRevision proves that a protected ref with a
+// pinned revision keeps the flag false, whether the request or the planner
+// pinned the revision, and that the port is not asked.
+func TestStartRefProtectedPinnedRevision(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name         string
+		requestPins  bool
+		plannerPins  bool
+		plannerSetsT bool
+	}{
+		{name: "the request pins the revision", requestPins: true, plannerPins: false, plannerSetsT: false},
+		{name: "the planner pins the revision", requestPins: false, plannerPins: true, plannerSetsT: false},
+		{name: "the planner sets the flag and the request pins", requestPins: true, plannerPins: false, plannerSetsT: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			r, p := refProtectedRig(t, []string{"main"}, nil)
+			planLocationRef(r, "main")
+
+			inner := r.planner.spec
+			r.planner.spec = func(u identity.Object, req *job.StartRequest) job.Spec {
+				s := inner(u, req)
+				if tc.plannerPins {
+					s.Location.Revision = pinnedRevision
+				}
+
+				s.RefProtected = tc.plannerSetsT
+
+				return s
+			}
+
+			req := r.plan("")
+			req.Location.Ref = "main"
+
+			if tc.requestPins {
+				req.Location.Revision = pinnedRevision
+			}
+
+			j, err := r.svc.Start(t.Context(), actorOf("ada"), req)
+			if err != nil {
+				t.Fatalf("Start = %v", err)
+			}
+
+			if j.Spec.RefProtected {
+				t.Error("RefProtected = true, want false for a pinned revision")
+			}
+
+			if got := p.refs(); len(got) != 0 {
+				t.Errorf("port refs = %q, want no question for a pinned revision", got)
+			}
+		})
+	}
+}
+
 // TestStartRefProtectedReadsThePlannedRef proves that the flag comes from the
 // ref of the planned location: a location that the server takes from the
 // settings has no ref in the request.
