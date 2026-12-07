@@ -30,6 +30,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -108,8 +109,9 @@ var (
 
 // ReasonNoWorkingBreakGlass is the audit reason of a refusal that leaves too
 // few working break-glass accounts. It is the stable code
-// principal.no-working-break-glass.
-const ReasonNoWorkingBreakGlass = "principal.no-working-break-glass"
+// principal.no-working-break-glass. The text is defined once, in the maintenance
+// package, which pkg/launcher links and which must not import this package.
+const ReasonNoWorkingBreakGlass = maintenance.ReasonNoWorkingBreakGlass
 
 // Kind names what a principal is.
 type Kind string
