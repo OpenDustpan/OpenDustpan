@@ -41,6 +41,7 @@ func newStoredFixture(t *testing.T, reaches bool) *storedFixture {
 	})
 
 	authz, err := access.NewAuthorizer(access.AuthorizerConfig{
+		Now:   nil,
 		Store: st, Callers: st, Collections: nil, Units: st, Principals: st,
 	})
 	if err != nil {
@@ -92,7 +93,9 @@ func (f *storedFixture) namespace(t *testing.T, name namespace.Name) {
 		PrimaryInstallation: "", Overrides: namespace.Overrides{Forced: false, Unlocked: false}, FailoverVersion: 1,
 	}
 
-	if _, err := f.svc.CreateNamespace(t.Context(), accessEntry(), siteAdmin(), ns); err != nil {
+	opts := access.CreateOptions{DefaultPlacement: false}
+
+	if _, err := f.svc.CreateNamespace(t.Context(), accessEntry(), siteAdmin(), ns, opts); err != nil {
 		t.Fatalf("create namespace %s: %v", name, err)
 	}
 }

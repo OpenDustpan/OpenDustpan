@@ -319,6 +319,7 @@ func storedAuthorizer(t *testing.T, reaches bool) (*access.Authorizer, *access.S
 	})
 
 	authz, err := access.NewAuthorizer(access.AuthorizerConfig{
+		Now:   nil,
 		Store: st, Callers: st, Collections: nil, Units: st, Principals: st,
 	})
 	if err != nil {
@@ -361,7 +362,9 @@ func createNamespace(t *testing.T, svc *access.Service, name namespace.Name) {
 		PrevHash: "", Hash: "", Sequence: 0, FenceVersion: 0, PrincipalKind: "", JobID: "", Reason: "", Origin: nil,
 	}
 
-	if _, err := svc.CreateNamespace(t.Context(), e, admin, ns); err != nil {
+	opts := access.CreateOptions{DefaultPlacement: false}
+
+	if _, err := svc.CreateNamespace(t.Context(), e, admin, ns, opts); err != nil {
 		t.Fatalf("create namespace %s: %v", name, err)
 	}
 }

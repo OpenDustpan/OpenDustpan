@@ -21,7 +21,9 @@ func TestNamespacePurposesWorkWithoutInstallationReach(t *testing.T) {
 	w := newHousekeepingWorld(t, access.FixedSettings(false), "acme")
 
 	// A namespace that a later call makes gets its grants at its creation.
-	if _, err := w.svc.CreateNamespace(t.Context(), grantEntry(), bootstrapAdmin(), newNamespace("gamma")); err != nil {
+	gamma, opts := newNamespace("gamma"), access.CreateOptions{DefaultPlacement: false}
+
+	if _, err := w.svc.CreateNamespace(t.Context(), grantEntry(), bootstrapAdmin(), gamma, opts); err != nil {
 		t.Fatalf("create namespace: %v", err)
 	}
 

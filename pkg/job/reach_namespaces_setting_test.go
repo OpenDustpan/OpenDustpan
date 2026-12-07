@@ -40,7 +40,9 @@ func TestReachNamespacesSettingNamespacePurposes(t *testing.T) {
 			w := newHousekeepingWorld(t, access.FixedSettings(tc.reaches))
 
 			ns := newNamespace("acme")
-			if _, err := w.svc.CreateNamespace(t.Context(), grantEntry(), bootstrapAdmin(), ns); err != nil {
+			opts := access.CreateOptions{DefaultPlacement: false}
+
+			if _, err := w.svc.CreateNamespace(t.Context(), grantEntry(), bootstrapAdmin(), ns, opts); err != nil {
 				t.Fatalf("create namespace: %v", err)
 			}
 

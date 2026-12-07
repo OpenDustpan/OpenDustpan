@@ -199,13 +199,13 @@ func jobApprovers(cfg *settings) gate.ApproverPolicy {
 // that the closed list of purposes lacks.
 var errNoJobHousekeepingPurpose = errors.New("the housekeeping purpose is not in the closed list")
 
-// newJobReconciler builds the reconcile of the job model, or returns nil when
-// the server lacks the job store or the namespace service. A server without a
-// durable store runs no reconcile, because the schedule job.reconcile is a
-// durable schedule.
-func newJobReconciler(svc services, cfg *settings) (*job.Reconciler, error) {
-	if cfg.jobStore == nil || svc.namespaces == nil || cfg.durableStore == nil {
-		return nil, nil //nolint:nilnil // No reconcile: the server lacks a port that it needs.
+// warnReconcileLacksAuthorizer says that the reconcile does not run because
+// the server has no authorizer. The reconcile has no default principal and no
+// fallback. It says nothing when another port is missing, because the server
+// then has no reconcile for that reason.
+func warnReconcileLacksAuthorizer(svc services, cfg *settings) {
+	if cfg.authorizer != nil || cfg.jobStore == nil || svc.namespaces == nil || cfg.durableStore == nil {
+		return
 	}
 
 	log := cfg.logger
@@ -213,12 +213,23 @@ func newJobReconciler(svc services, cfg *settings) (*job.Reconciler, error) {
 		log = slog.Default()
 	}
 
-	// The reconcile has no default principal and no fallback: a server with no
-	// authorizer runs no reconcile, and says so.
-	if cfg.authorizer == nil {
-		log.Warn("the server has no authorizer: the reconcile of jobs does not run")
+	log.Warn("the server has no authorizer: the reconcile of jobs does not run")
+}
 
-		return nil, nil //nolint:nilnil // No reconcile: the server lacks the authorizer that it needs.
+// newJobReconciler builds the reconcile of the job model, or returns nil when
+// the server lacks the job store or the namespace service. A server without a
+// durable store runs no reconcile, because the schedule job.reconcile is a
+// durable schedule.
+func newJobReconciler(svc services, cfg *settings) (*job.Reconciler, error) {
+	if cfg.jobStore == nil || svc.namespaces == nil || cfg.durableStore == nil || cfg.authorizer == nil {
+		warnReconcileLacksAuthorizer(svc, cfg)
+
+		return nil, nil //nolint:nilnil // No reconcile: the server lacks a port that it needs.
+	}
+
+	log := cfg.logger
+	if log == nil {
+		log = slog.Default()
 	}
 
 	purpose, ok := principal.HousekeepingPurposeNamed("job-reconcile")

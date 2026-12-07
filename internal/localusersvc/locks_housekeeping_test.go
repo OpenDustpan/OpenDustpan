@@ -103,6 +103,7 @@ func (f *fixture) realAuthorizer(t *testing.T) *access.Authorizer {
 	t.Helper()
 
 	authz, err := access.NewAuthorizer(access.AuthorizerConfig{
+		Now:   nil,
 		Store: f.store, Callers: f.store, Collections: nil, Units: f.store, Principals: f.store,
 	})
 	if err != nil {
@@ -118,6 +119,7 @@ func (f *fixture) prune(
 	ctx context.Context, locks authgate.NameLockCounter, clock localusersvc.PruneClock,
 ) (localusersvc.PruneResult, error) {
 	authz, err := access.NewAuthorizer(access.AuthorizerConfig{
+		Now:   nil,
 		Store: f.store, Callers: f.store, Collections: nil, Units: f.store, Principals: f.store,
 	})
 	if err != nil {

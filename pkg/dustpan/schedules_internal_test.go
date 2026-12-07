@@ -647,6 +647,7 @@ func TestJobScheduleNameLockPruneRuns(t *testing.T) {
 
 	// The authorizer reads the stored grants of the store, as the server does.
 	authz, err := access.NewAuthorizer(access.AuthorizerConfig{
+		Now:   nil,
 		Store: store, Callers: store, Collections: nil, Units: store, Principals: store,
 	})
 	if err != nil {

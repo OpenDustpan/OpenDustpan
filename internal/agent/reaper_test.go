@@ -282,6 +282,7 @@ func newReachFixture(t *testing.T, reaches bool) *reachFixture {
 	})
 
 	authz, err := access.NewAuthorizer(access.AuthorizerConfig{
+		Now:   nil,
 		Store: st, Callers: st, Collections: nil, Units: st, Principals: st,
 	})
 	if err != nil {
@@ -308,7 +309,7 @@ func newReachFixture(t *testing.T, reaches bool) *reachFixture {
 	_, err = svc.CreateNamespace(t.Context(), reachEntry(), reachAdmin(), namespace.Namespace{
 		ID: namespace.NewID(), CreatedAt: time.UnixMilli(1_700_000_000_000).UTC(), Name: "gamma",
 		PrimaryInstallation: "", Overrides: namespace.Overrides{Forced: false, Unlocked: false}, FailoverVersion: 1,
-	})
+	}, access.CreateOptions{DefaultPlacement: false})
 	if err != nil {
 		t.Fatalf("create namespace: %v", err)
 	}
@@ -354,7 +355,8 @@ func (f *reachFixture) revokeReaperOnGamma(t *testing.T) {
 			continue
 		}
 
-		if _, revokeErr := f.svc.Revoke(t.Context(), reachEntry(), reachAdmin(), gamma, list[i].Grant.ID); revokeErr != nil {
+		_, revokeErr := f.svc.Revoke(t.Context(), reachEntry(), reachAdmin(), gamma, list[i].Grant.ID)
+		if revokeErr != nil {
 			t.Fatalf("revoke: %v", revokeErr)
 		}
 
@@ -426,7 +428,8 @@ func TestReapNoGrantAndOtherPurposeAreDenied(t *testing.T) {
 
 			_, err := agent.Reap(t.Context(), cfg)
 			if !errors.Is(err, identity.ErrDenied) || runs.sweeps != 0 || len(runs.reaped) != 0 {
-				t.Fatalf("Reap() = %v after %d sweeps and %v, want a denial and no change", err, runs.sweeps, runs.reaped)
+				t.Fatalf("Reap() = %v after %d sweeps and %v, want a denial and no change",
+					err, runs.sweeps, runs.reaped)
 			}
 
 			checkReapEntries(t, log.list(), subject, []string{

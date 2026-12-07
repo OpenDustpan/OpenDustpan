@@ -46,6 +46,7 @@ func newHousekeepingWorld(t *testing.T, settings access.Settings, namespaces ...
 	})
 
 	authz, err := access.NewAuthorizer(access.AuthorizerConfig{
+		Now:   nil,
 		Store: st, Callers: st, Collections: nil, Units: st, Principals: st,
 	})
 	if err != nil {
@@ -77,7 +78,7 @@ func newHousekeepingWorld(t *testing.T, settings access.Settings, namespaces ...
 			ID: namespace.NewID(), CreatedAt: time.UnixMilli(1_700_000_000_000).UTC(), Name: name,
 			PrimaryInstallation: "", Overrides: namespace.Overrides{Forced: false, Unlocked: false},
 			FailoverVersion: 1,
-		})
+		}, access.CreateOptions{DefaultPlacement: false})
 		if createErr != nil {
 			t.Fatalf("create namespace %q: %v", name, createErr)
 		}

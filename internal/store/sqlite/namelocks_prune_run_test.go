@@ -93,6 +93,7 @@ func TestNameLockPruneRunLetsOtherWritesCommit(t *testing.T) {
 
 	// The authorizer reads the stored grant of the principal of the purpose.
 	authz, err := access.NewAuthorizer(access.AuthorizerConfig{
+		Now:   nil,
 		Store: s, Callers: s, Collections: nil, Units: s, Principals: s,
 	})
 	if err != nil {
