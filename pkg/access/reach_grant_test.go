@@ -341,8 +341,8 @@ func TestAddMemberToAGroupNeedsTheReachOfTheCaller(t *testing.T) {
 	custom := f.group(t, "custom-holders")
 	f.grant(t, custom, customRole.ID, identity.PrincipalObject("prn-svc-ops"))
 
-	failing := f.principalsWith(t, f.serviceWith(t, f.failingReach()))
-	portless := f.principalsWith(t, f.serviceWith(t, portlessReach()))
+	failing := f.principalsWith(t, f.serviceWith(t, f.failingReach()), nil)
+	portless := f.principalsWith(t, f.serviceWith(t, portlessReach()), nil)
 
 	tests := []memberRow{
 		{
