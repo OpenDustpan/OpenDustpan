@@ -1,5 +1,5 @@
 ---
-version: 4
+version: 5
 ---
 
 Issue: #3257.
@@ -24,6 +24,11 @@ The path after this change (setting on):
 - The owner chose a sealed session cookie as the source of the fresh-auth fact (issue 3257, question 2; ADR 297). This change therefore depends on the change `session-fresh-cookie`, which issues the cookie at sign-in and at each step and reads it in `sessionauth`. That change is planned next. This change starts only when it is on main.
 - The job service checks the proof three times and needs no change in its rules: `newDestroyFresh` (pkg/job/service_approve.go:380), `checkConfirmation` (pkg/job/service_confirm.go:126) and `checkDestroyProof` on the store clock (internal/store/jobstore/events.go:46).
 - No session store is shared between instances. The fact is read from the cookie of the request, so it works behind any instance.
+
+Depends on:
+
+- `session-fresh-cookie`
+- `fresh-auth-enabled-setting`
 
 ## Order of work
 

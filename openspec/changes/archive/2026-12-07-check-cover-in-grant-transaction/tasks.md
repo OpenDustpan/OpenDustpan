@@ -20,4 +20,4 @@
 
 ## 3. Definition of done
 
-- [ ] 3.1 Run the full check. Check: make check with zero findings. Confirmed by: CI (the agent runs the fast checks only)
+- [x] 3.1 Run the full check. Check: make check with zero findings. Confirmed by: CI (the agent runs the fast checks only) Evidence: #4891 merged as 38b5ad311; CI on that merge commit: 78 check runs success, 1 skipped, 0 failed.

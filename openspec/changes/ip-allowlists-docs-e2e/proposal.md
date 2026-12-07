@@ -1,5 +1,5 @@
 ---
-version: 11
+version: 12
 ---
 
 Issue: #3373.
@@ -35,6 +35,7 @@ Depends on:
 - ip-allowlists-list-limit
 - ip-allowlists-lock-record
 - ip-allowlists-namespace-view
+- `ip-allowlists-namespace-key`, for task 1.1 only (its task 2.5 removes the exemption of the bootstrap admin token)
 
 ## Usability
 
