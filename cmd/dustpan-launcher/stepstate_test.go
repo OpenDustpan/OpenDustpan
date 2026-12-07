@@ -292,7 +292,7 @@ func TestLogAuditWritesTheRefusal(t *testing.T) {
 func argsOf(workDir string) *launcher.Args {
 	return &launcher.Args{
 		Mode: launcher.ModeRun, Server: "https://dustpan.example.com", Handoff: "", Coordinator: "", CAFile: "",
-		TokenFile: "", WorkDir: workDir, SecretsDir: "", Dest: "", HelperArgs: nil, StepUser: nil,
+		TokenFile: "", WorkDir: workDir, SecretsDir: "", Dest: "", Listen: "", HelperArgs: nil, StepUser: nil,
 	}
 }
 

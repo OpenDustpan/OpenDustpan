@@ -70,6 +70,8 @@ func launch(argv []string, stderr io.Writer) launcher.ExitCode {
 		return helperMode(&args, log)
 	case launcher.ModeStepChild:
 		return stepChildMode(&args, stderr)
+	case launcher.ModeProxy:
+		return proxyMode(&args, os.Stdin, stderr, log)
 	case launcher.ModeRun:
 		return runMode(&args, log)
 	default:
@@ -146,6 +148,13 @@ func runMode(args *launcher.Args, log *slog.Logger) launcher.ExitCode {
 func runModeWith(
 	args *launcher.Args, log *slog.Logger, runPhase func(context.Context, *run.Config) launcher.ExitCode,
 ) launcher.ExitCode {
+	// The isolation probe of a proxied claim runs before the launcher
+	// prepares anything else, so a sandbox with a route around the job proxy
+	// ends before any step starts, and the claim keeps nothing of the run.
+	if code := probeIsolation(args, log); code != launcher.ExitOK {
+		return code
+	}
+
 	state, code := prepareStepState(args.WorkDir, log)
 	if code != launcher.ExitOK {
 		return code
