@@ -4356,6 +4356,18 @@ DELETE FROM workspace_claims WHERE workspace_id = $1;
 -- Ends one accepted claim. A claim that is not accepted stays as it is.
 UPDATE workspace_claims SET state = 'ended', ended_at_ms = $1 WHERE id = $2 AND state = 'accepted';
 
+-- name: GetLiveClaimOfStateVersion :one
+-- The ID of the claim when it is live for the state version: it is on the
+-- workspace of the version, its job is the origin job of the version and is
+-- not empty, it is accepted, and it has no lease or a lease that ends after
+-- now_ms. Any other claim gives no row. The claim row stays locked FOR SHARE
+-- until the end of the transaction, so an end of the claim waits for it.
+SELECT c.id
+FROM workspace_claims AS c JOIN state_versions AS v ON v.workspace_id = c.workspace_id AND v.origin_job = c.job_id
+WHERE c.id = sqlc.arg(claim_id) AND v.id = sqlc.arg(version_id) AND c.job_id <> '' AND c.state = 'accepted'
+  AND (c.lease_ends_at_ms = 0 OR c.lease_ends_at_ms > sqlc.arg(now_ms))
+FOR SHARE OF c;
+
 -- name: InsertWorkspaceClaim :exec
 -- The sequence number is the next one of the workspace. The caller holds the
 -- claim lock of the workspace, and the unique key refuses a repeat.

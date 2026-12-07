@@ -59,9 +59,22 @@ func claimEnded(c *Claim, now time.Time) bool {
 	return c.State == ClaimAccepted && !c.LeaseEndsAt.IsZero() && !c.LeaseEndsAt.After(now)
 }
 
-func newClaimMerge(nowClaim Claim, base StateVersion, ws ID, now time.Time) (claimMerge, error) {
+// newClaimMerge checks the claim that a merge runs under and the base of the
+// claim. The claim must belong to the stored job of the version and to the
+// workspace of the version, be accepted and not ended, and name base, a
+// finalized version of the workspace. The fence is not checked here: the store
+// checks it in the commit transaction.
+//
+// Defense in depth: claimForJob selects the claim by the same job, and the
+// claim store lists the claims of one workspace. This check does not rely on
+// either, so that a claim of another job or workspace never reaches a merge.
+func newClaimMerge(nowClaim Claim, base StateVersion, sv *StateVersion, now time.Time) (claimMerge, error) {
+	ws := sv.Workspace
 	if nowClaim.WorkspaceID != ws {
 		return claimMerge{}, fmt.Errorf("%w: claim workspace mismatch", ErrClaimNotFound)
+	}
+	if sv.Origin.Job == "" || nowClaim.JobID != sv.Origin.Job {
+		return claimMerge{}, fmt.Errorf("%w: claim %s belongs to another job", ErrClaimNotFound, nowClaim.ID)
 	}
 	if claimEnded(&nowClaim, now) {
 		return claimMerge{}, fmt.Errorf("%w: claim %s", ErrClaimEnded, nowClaim.ID)
@@ -528,6 +541,43 @@ func (v mergeViews) mergeBase(b string) error {
 	return v.writeBase(b, r, instChanges)
 }
 
+// checkSupersededSet refuses an upload whose claim set holds an instance that
+// a commit after the base changed and that the upload did not change. The job
+// planned that instance from the base, so the base is superseded for its set.
+// An instance that the upload changed too is an instance conflict, which
+// mergeBase checks first.
+func (v mergeViews) checkSupersededSet() error {
+	bases := map[string]struct{}{}
+	for b := range v.base {
+		bases[b] = struct{}{}
+	}
+	for b := range v.cur {
+		bases[b] = struct{}{}
+	}
+	for b := range bases {
+		bObj, ok := v.base[b]
+		if !ok {
+			bObj = map[string]any{typeFieldName: "", nameFieldName: "", instancesMemberName: []any{}}
+		}
+		cObj, ok := v.cur[b]
+		if !ok {
+			cObj = resourceLike(bObj)
+		}
+		curChanges, err := changedInstanceAddresses(bObj, cObj)
+		if err != nil {
+			return err
+		}
+		for addr := range curChanges {
+			_, claimed := v.allowed[addr]
+			_, uploaded := v.changed[addr]
+			if claimed && !uploaded {
+				return fmt.Errorf("%w: %s changed after the base", ErrBaseSuperseded, addr)
+			}
+		}
+	}
+	return nil
+}
+
 func orderedResources(curDoc, uploadDoc map[string]any, merged map[string]map[string]any) []any {
 	curEntries, _ := tofuStateResources(curDoc)
 	upEntries, _ := tofuStateResources(uploadDoc)
@@ -599,6 +649,9 @@ func mergeClaimState(
 	if len(v.changed) == 0 {
 		return nil, nil, errEmptyUpload
 	}
+	if supersededErr := v.checkSupersededSet(); supersededErr != nil {
+		return nil, nil, supersededErr
+	}
 
 	merged, err := cloneObject(curDoc)
 	if err != nil {
@@ -641,7 +694,11 @@ func (s *Service) claimForJob(ctx context.Context, ws ID, jobID string) (Claim, 
 	)
 	for i := range claims {
 		c := claims[i]
-		if c.JobID != jobID || c.WorkspaceID != ws {
+		// ListClaims returns the claims of ws only. A claim of the job that
+		// names another workspace is a store row that breaks that rule: it
+		// stays a match, so that newClaimMerge refuses the upload, and the
+		// version never takes the plain path on such a row.
+		if c.JobID != jobID {
 			continue
 		}
 		if c.State == ClaimRefused {
@@ -764,7 +821,7 @@ func (s *Service) loadResolutionBase(
 		}
 		return none, claimMerge{}, baseErr
 	}
-	cm, cmErr := newClaimMerge(claim, base, sv.Workspace, s.clock())
+	cm, cmErr := newClaimMerge(claim, base, &sv, s.clock())
 	if cmErr != nil {
 		return none, claimMerge{}, cmErr
 	}
@@ -792,9 +849,12 @@ func (s *Service) checkMergeLiveness(
 }
 
 // checkCommitLiveness reads the claim of the stored job right before the
-// commit, and refuses with ErrClaimEnded when it is no longer live. The read
-// is not in the commit transaction: the store has no claim check in its
-// finalize.
+// commit, and refuses with ErrClaimEnded when it is no longer live.
+//
+// Defense in depth: FinalizeStateVersionForClaim checks the claim again in the
+// commit transaction. This read does not rely on that store check; it stays so
+// that a store that skips the check still refuses a claim that ended before
+// the commit.
 func (s *Service) checkCommitLiveness(ctx context.Context, sv StateVersion) error {
 	live, err := s.checkMergeLiveness(ctx, sv)
 	if err != nil {
@@ -834,8 +894,10 @@ func (s *Service) resolveMergeClaim(
 	if liveErr != nil {
 		return noMergeResolution(), liveErr
 	}
+	// The first read found the claim of the job. A claim that is gone at the
+	// second read ended in between: refuse, never fall back to the plain path.
 	if !liveFound {
-		return noMergeResolution(), nil
+		return noMergeResolution(), fmt.Errorf("%w: the claim of job %s is gone", ErrClaimEnded, sv.Origin.Job)
 	}
 	return mergeClaimResolution{claim: claim, base: base, merge: cm, found: true}, nil
 }
@@ -962,6 +1024,7 @@ type finalizeMergedInput struct {
 	stored    storedMerge
 	dataLen   int
 	changed   map[string]struct{}
+	claimID   string
 }
 
 // finalizeMergedVersion finalizes the merged version with the next serial and
@@ -988,9 +1051,10 @@ func (s *Service) finalizeMergedVersion(
 	sv.Serial = in.current.Serial + 1
 	sv.Lineage = in.current.Lineage
 	sv.MD5 = in.stored.digest.MD5
-	// NewServiceWithClaims sets the registry with the claim store, and only a
-	// service with a claim store merges. This check stays so that a merge
-	// never commits a version whose touch it cannot record.
+	// Defense in depth: NewServiceWithClaims sets the registry with the claim
+	// store, and only a service with a claim store merges. This check does not
+	// rely on NewServiceWithClaims; it stays so that a service built another
+	// way never commits a merge whose touch it cannot record.
 	if s.registry == nil {
 		missing := fmt.Errorf("%w: claim registry", ErrMissingDependency)
 		return StateVersion{}, errors.Join(missing, s.deleteOnCleanup(ctx, in.workspace, in.stored.key))
@@ -1000,8 +1064,14 @@ func (s *Service) finalizeMergedVersion(
 	}
 	// The finalize is a compare-and-swap on the current version in the fenced
 	// transaction: of two merges from the same current version, one commits.
-	if finalizeErr := s.states.FinalizeStateVersionExpecting(ctx, sv, in.fence, in.current.ID); finalizeErr != nil {
+	// The same transaction checks that the claim is still live, so a claim
+	// that ends after the read above still stops the commit.
+	commit := ClaimFinalize{Expect: in.current.ID, ClaimID: in.claimID, Now: s.clock()}
+	if finalizeErr := s.states.FinalizeStateVersionForClaim(ctx, sv, in.fence, commit); finalizeErr != nil {
 		wrapped := fmt.Errorf("finalize state %s: %w", sv.ID, finalizeErr)
+		if errors.Is(finalizeErr, ErrClaimEnded) {
+			return StateVersion{}, errors.Join(wrapped, s.deleteOnCleanup(ctx, in.workspace, in.stored.key))
+		}
 		// The merged serial is the next serial of the current version that the
 		// merge read, so a stale serial also means that another commit landed.
 		if errors.Is(finalizeErr, ErrConcurrentModification) || errors.Is(finalizeErr, ErrStaleSerial) {
@@ -1102,7 +1172,7 @@ func (s *Service) mergeClaimUpload(
 	}
 	return s.finalizeMergedVersion(ctx, &finalizeMergedInput{
 		workspace: w, fence: fence, version: sv, current: cur,
-		stored: stored, dataLen: len(data), changed: changed,
+		stored: stored, dataLen: len(data), changed: changed, claimID: resolution.claim.ID,
 	})
 }
 

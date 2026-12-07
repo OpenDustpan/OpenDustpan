@@ -8319,6 +8319,30 @@ func (q *Queries) GetLatestDurableHeartbeat(ctx context.Context) (DurableHeartbe
 	return i, err
 }
 
+const getLiveClaimOfStateVersion = `-- name: GetLiveClaimOfStateVersion :one
+SELECT c.id
+FROM workspace_claims AS c JOIN state_versions AS v ON v.workspace_id = c.workspace_id AND v.origin_job = c.job_id
+WHERE c.id = ?1 AND v.id = ?2 AND c.job_id <> '' AND c.state = 'accepted'
+  AND (c.lease_ends_at_ms = 0 OR c.lease_ends_at_ms > ?3)
+`
+
+type GetLiveClaimOfStateVersionParams struct {
+	ClaimID   string
+	VersionID string
+	NowMs     int64
+}
+
+// The ID of the claim when it is live for the state version: it is on the
+// workspace of the version, its job is the origin job of the version and is
+// not empty, it is accepted, and it has no lease or a lease that ends after
+// now_ms. Any other claim gives no row.
+func (q *Queries) GetLiveClaimOfStateVersion(ctx context.Context, arg GetLiveClaimOfStateVersionParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, getLiveClaimOfStateVersion, arg.ClaimID, arg.VersionID, arg.NowMs)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
 const getLiveProfileByID = `-- name: GetLiveProfileByID :one
 SELECT namespace_id, id, name, latest, created_by, created_at_ms, updated_at_ms, deleted_at_ms
 FROM profiles

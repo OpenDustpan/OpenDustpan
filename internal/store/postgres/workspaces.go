@@ -712,6 +712,16 @@ func (s *Store) FinalizeStateVersionExpecting(
 	return newStateCommit(s, fence).FinalizeStateVersionExpecting(ctx, sv, expect)
 }
 
+// FinalizeStateVersionForClaim implements workspace.StateStore. It runs the
+// checks of FinalizeStateVersionExpecting and also checks, in the same
+// transaction and under the workspace row lock, that the claim of the merge is
+// live for the stored version.
+func (s *Store) FinalizeStateVersionForClaim(
+	ctx context.Context, sv workspace.StateVersion, fence namespace.Fence, c workspace.ClaimFinalize,
+) error {
+	return newStateCommit(s, fence).FinalizeStateVersionForClaim(ctx, sv, c)
+}
+
 // FenceAndUnlock implements workspace.StateStore: it releases the lock of w,
 // finalizes the pending fence version sv and moves the workspace pointer to
 // it, in one fenced transaction. The inventory entry moves with the release,

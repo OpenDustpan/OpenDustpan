@@ -195,6 +195,17 @@ type StateStore interface {
 	FinalizeStateVersionExpecting(
 		ctx context.Context, sv StateVersion, fence namespace.Fence, expect StateVersionID,
 	) error
+	// FinalizeStateVersionForClaim works as FinalizeStateVersionExpecting
+	// with c.Expect, and also checks in the same transaction, after it locks
+	// the workspace row, that the claim c.ClaimID is live: the claim is on the
+	// workspace of sv, its job is the origin job of the stored version and is
+	// not empty, it is accepted, and it has no lease or a lease that ends
+	// after c.Now. Else it returns ErrClaimEnded. A claim that ends before
+	// this transaction thus stops the commit of a merge. ErrClaimEnded means
+	// nothing was written.
+	FinalizeStateVersionForClaim(
+		ctx context.Context, sv StateVersion, fence namespace.Fence, c ClaimFinalize,
+	) error
 	// FenceAndUnlock releases the lock of w and makes sv the workspace's current
 	// state, in one fenced transaction. sv is a finalized fence version of w:
 	// it names the content, the new lineage, its serial and FenceBy. The

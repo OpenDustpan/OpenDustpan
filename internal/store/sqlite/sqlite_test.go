@@ -859,6 +859,16 @@ func TestWorkspaceConformance(t *testing.T) {
 	})
 }
 
+func TestClaimFinalizeConformance(t *testing.T) {
+	t.Parallel()
+
+	storetest.RunClaimFinalize(t, func(t *testing.T) storetest.ClaimFinalizeStore {
+		t.Helper()
+
+		return openAuditedWorkspaces(t)
+	})
+}
+
 func TestIPAllowlistConformance(t *testing.T) {
 	t.Parallel()
 

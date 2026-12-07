@@ -73,6 +73,9 @@ type memStore struct {
 	released []audit.Entry
 	// placements holds the placement of each workspace that CreateWorkspacePlaced made.
 	placements map[workspace.ID]workspace.Placement
+	// claimSource holds the claims that FinalizeStateVersionForClaim checks,
+	// as the claims table of a SQL store. Nil means that no claim is live.
+	claimSource *workspace.MemoryClaimStore
 }
 
 type memInventoryKey struct {
@@ -118,6 +121,7 @@ func newMemStore() *memStore {
 		released:       nil,
 		lastLockPass:   time.Time{},
 		placements:     map[workspace.ID]workspace.Placement{},
+		claimSource:    nil,
 	}
 }
 
@@ -744,6 +748,61 @@ func (m *memStore) FinalizeStateVersionExpecting(
 	return memFinalize(m, sv, fence, &expect)
 }
 
+// FinalizeStateVersionForClaim finalizes as FinalizeStateVersionExpecting
+// does, and also checks that the claim of c is live for the stored version, as
+// the SQL adapters do. The check reads the claims after the hook and before
+// the store lock: the memory claim store calls this store under its own lock,
+// so a read of the claims under mu could wait for each other.
+func (m *memStore) FinalizeStateVersionForClaim(
+	ctx context.Context, sv workspace.StateVersion, fence namespace.Fence, c workspace.ClaimFinalize,
+) error {
+	m.runBeforeFinalize(sv)
+
+	if err := m.checkClaimLive(ctx, sv.ID, c); err != nil {
+		return err
+	}
+
+	return memFinalize(m, sv, fence, &c.Expect)
+}
+
+// checkClaimLive returns ErrClaimEnded unless the claim of c is on the
+// workspace of the stored version id, belongs to its origin job, is accepted,
+// and has no lease or a lease that ends after c.Now.
+func (m *memStore) checkClaimLive(ctx context.Context, id workspace.StateVersionID, c workspace.ClaimFinalize) error {
+	m.mu.Lock()
+	stored, ok := m.versions[id]
+	source := m.claimSource
+	m.mu.Unlock()
+
+	if !ok {
+		return workspace.ErrStateVersionNotFound
+	}
+
+	if source == nil {
+		return fmt.Errorf("%w: the store holds no claims", workspace.ErrClaimEnded)
+	}
+
+	claims, err := source.ListClaims(ctx, stored.Workspace)
+	if err != nil {
+		return err
+	}
+
+	for i := range claims {
+		cl := &claims[i]
+		if cl.ID != c.ClaimID || cl.WorkspaceID != stored.Workspace {
+			continue
+		}
+
+		live := stored.Origin.Job != "" && cl.JobID == stored.Origin.Job && cl.State == workspace.ClaimAccepted &&
+			(cl.LeaseEndsAt.IsZero() || cl.LeaseEndsAt.After(c.Now))
+		if live {
+			return nil
+		}
+	}
+
+	return fmt.Errorf("%w: claim %s", workspace.ErrClaimEnded, c.ClaimID)
+}
+
 // memFinalize finalizes sv, and checks the current version when expect is set.
 func memFinalize(
 	m *memStore, sv workspace.StateVersion, fence namespace.Fence, expect *workspace.StateVersionID,
@@ -1302,6 +1361,7 @@ func newFixtureClaims(
 	secrets := newMemSealer(t, namespaces)
 	refusals := workspacetest.NewRefusals()
 	claims := workspace.NewMemoryClaimStore(store)
+	store.claimSource = claims
 
 	var used workspace.ClaimStore = claims
 	if wrap != nil {
@@ -4466,6 +4526,12 @@ func (f fencedStates) FinalizeStateVersion(
 
 func (f fencedStates) FinalizeStateVersionExpecting(
 	_ context.Context, _ workspace.StateVersion, _ namespace.Fence, _ workspace.StateVersionID,
+) error {
+	return namespace.ErrFenced
+}
+
+func (f fencedStates) FinalizeStateVersionForClaim(
+	_ context.Context, _ workspace.StateVersion, _ namespace.Fence, _ workspace.ClaimFinalize,
 ) error {
 	return namespace.ErrFenced
 }

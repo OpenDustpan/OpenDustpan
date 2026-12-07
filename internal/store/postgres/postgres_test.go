@@ -876,6 +876,21 @@ func TestWorkspaceConformance(t *testing.T) {
 	})
 }
 
+func TestClaimFinalizeConformance(t *testing.T) {
+	t.Parallel()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL conformance suite", envURL)
+	}
+
+	storetest.RunClaimFinalize(t, func(t *testing.T) storetest.ClaimFinalizeStore {
+		t.Helper()
+
+		return openAuditedWorkspaces(t, base)
+	})
+}
+
 func TestIPAllowlistConformance(t *testing.T) {
 	t.Parallel()
 

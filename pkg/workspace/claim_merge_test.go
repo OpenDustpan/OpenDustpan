@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"sync"
@@ -1566,10 +1567,10 @@ func checkRetryDenied(t *testing.T) {
 }
 
 // checkRetryZeroReceipt retries a version with a zero receipt with the bytes
-// that match its MD5 and size, and expects ErrUploadDenied. The zero-receipt
-// guard of confirmRetry is redundant with its comparison of the receipt: a
-// zero receipt never matches content. So this case proves the refusal, and it
-// does not fail when only that guard is removed.
+// that match its MD5 and size, and expects ErrUploadDenied from the
+// zero-receipt guard of confirmRetry. The comparison of the receipt also
+// denies the retry, with another text, so the case checks the text of the
+// guard: it fails when the guard is removed.
 func checkRetryZeroReceipt(t *testing.T) {
 	t.Helper()
 
@@ -1594,8 +1595,8 @@ func checkRetryZeroReceipt(t *testing.T) {
 	}
 	clearUploadReceipt(t, f, done.ID)
 	_, err = f.svc.MergeStateUpload(ctx, pending.Version.ID, pending.Upload, strings.NewReader(mergeBase))
-	if !errors.Is(err, workspace.ErrUploadDenied) {
-		t.Fatalf("retry of a zero receipt: %v, want ErrUploadDenied", err)
+	if !errors.Is(err, workspace.ErrUploadDenied) || !strings.Contains(err.Error(), "upload receipt") {
+		t.Fatalf("retry of a zero receipt: %v, want ErrUploadDenied from the zero-receipt guard", err)
 	}
 }
 
@@ -2408,5 +2409,228 @@ func TestMergeStateUpload_PlainPathMatchesUpload(t *testing.T) {
 		if !c.same {
 			t.Errorf("the %s of the plain path differs from Upload", c.name)
 		}
+	}
+}
+
+// pairState is a state at serial with the instances null_resource.a and
+// null_resource.b, whose ids are a and b.
+func pairState(serial int, a, b string) string {
+	return fmt.Sprintf(`{"version":4,"serial":%d,"lineage":"l1","outputs":{},"resources":[`+
+		`{"mode":"managed","type":"null_resource","name":"a","provider":"provider[\"registry.opentofu.org/hashicorp/null\"]","instances":[{"schema_version":0,"attributes":{"id":%q}}]},`+
+		`{"mode":"managed","type":"null_resource","name":"b","provider":"provider[\"registry.opentofu.org/hashicorp/null\"]","instances":[{"schema_version":0,"attributes":{"id":%q}}]}]}`,
+		serial, a, b)
+}
+
+// armedClaimStore returns a wrap for newFixtureClaims whose ListClaims passes
+// the claims through until *armed is true. From then on it gives each claim of
+// job-a that a ListClaims call returns to change, as a hostile store row
+// would.
+func armedClaimStore(
+	armed *bool, change func(c *workspace.Claim),
+) func(*workspace.MemoryClaimStore) workspace.ClaimStore {
+	return func(inner *workspace.MemoryClaimStore) workspace.ClaimStore {
+		return &hostileClaimStore{MemoryClaimStore: inner, list: func(claims []workspace.Claim) []workspace.Claim {
+			if !*armed {
+				return claims
+			}
+			for i := range claims {
+				if claims[i].JobID == "job-a" {
+					change(&claims[i])
+				}
+			}
+			return claims
+		}, touchErr: nil}
+	}
+}
+
+// TestMergeStateUpload_ClaimEndsBeforeCommit ends the claim of job-a after
+// the service read it and before the commit transaction. The store checks the
+// claim in the commit transaction, so the commit is refused with ErrClaimEnded
+// and the state does not change.
+func TestMergeStateUpload_ClaimEndsBeforeCommit(t *testing.T) {
+	t.Parallel()
+
+	f := newFixtureSized(t, openFixtureBlobs(t), blobguardtest.None{}, nil, 1<<20)
+	base := claimedFixture(t, f)
+	pending := declareJobA(t, f, 2, mergeRequest)
+	before := listStateBlobs(t, f.blobs, f.ws.ID)
+	ctx := t.Context()
+	f.store.beforeFinalize = func(workspace.StateVersion) { endClaimOfJob(ctx, t, f, "job-a") }
+
+	_, err := f.svc.MergeStateUpload(ctx, pending.Version.ID, pending.Upload, strings.NewReader(mergeRequest))
+	if !errors.Is(err, workspace.ErrClaimEnded) {
+		t.Fatalf("claim ended before the commit: %v, want ErrClaimEnded", err)
+	}
+	requireUnchanged(t, f, base, pending.Version.ID)
+	if after := listStateBlobs(t, f.blobs, f.ws.ID); len(after) != len(before) {
+		t.Fatalf("blobs before %d, after %d, want no new blob", len(before), len(after))
+	}
+}
+
+// TestMergeStateUpload_ClaimGoneAtSecondRead gives the second read of the
+// claim of job-a no claim of the job, as a claim that ended between the
+// reads. The upload is refused with ErrClaimEnded and never takes the plain
+// path.
+func TestMergeStateUpload_ClaimGoneAtSecondRead(t *testing.T) {
+	t.Parallel()
+
+	armed := false
+	calls := 0
+	f := newFixtureClaims(t, mergeFixtureDeps(t), armedClaimStore(&armed, func(c *workspace.Claim) {
+		calls++
+		// The first read is the lookup. Each later read, the check of the
+		// wrapper lock and the second read of the claim, finds no claim of job-a.
+		if calls > 1 {
+			c.JobID = "job-gone"
+		}
+	}))
+	base := claimedFixture(t, f)
+	pending := declareJobA(t, f, 2, mergeRequest)
+	armed = true
+
+	_, err := f.svc.MergeStateUpload(t.Context(), pending.Version.ID, pending.Upload, strings.NewReader(mergeRequest))
+	if !errors.Is(err, workspace.ErrClaimEnded) {
+		t.Fatalf("claim gone at the second read: %v, want ErrClaimEnded", err)
+	}
+	requireUnchanged(t, f, base, pending.Version.ID)
+}
+
+// TestMergeStateUpload_ClaimOfAnotherWorkspaceRefused gives the merge a claim
+// of job-a that names another workspace, as a hostile store row would. The
+// check of the claim in newClaimMerge refuses it, and the state does not
+// change.
+func TestMergeStateUpload_ClaimOfAnotherWorkspaceRefused(t *testing.T) {
+	t.Parallel()
+
+	armed := false
+	f := newFixtureClaims(t, mergeFixtureDeps(t), armedClaimStore(&armed, func(c *workspace.Claim) {
+		c.WorkspaceID = "ws-other"
+	}))
+	base := claimedFixture(t, f)
+	pending := declareJobA(t, f, 2, mergeRequest)
+	armed = true
+
+	_, err := f.svc.MergeStateUpload(t.Context(), pending.Version.ID, pending.Upload, strings.NewReader(mergeRequest))
+	if !errors.Is(err, workspace.ErrClaimNotFound) {
+		t.Fatalf("claim of another workspace: %v, want ErrClaimNotFound", err)
+	}
+	requireUnchanged(t, f, base, pending.Version.ID)
+}
+
+// TestMergeStateUpload_OutsideClaimRefused sends an upload of job-a, whose
+// claim holds null_resource.a, that also adds null_resource.b. The upload is
+// rejected and the state does not change.
+func TestMergeStateUpload_OutsideClaimRefused(t *testing.T) {
+	t.Parallel()
+
+	f := newFixtureSized(t, openFixtureBlobs(t), blobguardtest.None{}, nil, 1<<20)
+	base := claimedFixture(t, f)
+	outside := pairState(2, "a1", "b-new")
+	pending := declareJobA(t, f, 2, outside)
+
+	_, err := f.svc.MergeStateUpload(t.Context(), pending.Version.ID, pending.Upload, strings.NewReader(outside))
+	if err == nil || !strings.Contains(err.Error(), "outside its claim") {
+		t.Fatalf("upload outside the claim: %v, want the outside-claim refusal", err)
+	}
+	requireUnchanged(t, f, base, pending.Version.ID)
+}
+
+// TestMergeStateUpload_SupersededBaseKeptRefused keeps the base of the claim
+// of job-a on null_resource.a and null_resource.b, and commits a later state
+// that changes null_resource.b. The upload of job-a changes only
+// null_resource.a, so it is not an instance conflict, but its base is
+// superseded for its set: it is refused with ErrBaseSuperseded and creates no
+// state version.
+func TestMergeStateUpload_SupersededBaseKeptRefused(t *testing.T) {
+	t.Parallel()
+
+	f := newFixtureSized(t, openFixtureBlobs(t), blobguardtest.None{}, nil, 1<<20)
+	ctx := t.Context()
+	baseContent := pairState(1, "a0", "b0")
+	if _, err := f.svc.Lock(ctx, f.ws.ID, "alice", "apply"); err != nil {
+		t.Fatalf("lock: %v", err)
+	}
+	if err := f.push(t, newState("l1", 1, baseContent), baseContent); err != nil {
+		t.Fatalf("push base: %v", err)
+	}
+	base, err := f.svc.Current(ctx, f.ws.ID)
+	if err != nil {
+		t.Fatalf("current: %v", err)
+	}
+	if _, err = f.svc.Unlock(ctx, f.ws.ID, "alice"); err != nil {
+		t.Fatalf("unlock: %v", err)
+	}
+	registerClaim(t, f, "job-a", base.ID, "null_resource.a", "null_resource.b")
+	if _, err = f.svc.Lock(ctx, f.ws.ID, "alice", "apply"); err != nil {
+		t.Fatalf("lock again: %v", err)
+	}
+	later := pairState(2, "a0", "b-later")
+	if err = f.push(t, newState("l1", 2, later), later); err != nil {
+		t.Fatalf("push later state: %v", err)
+	}
+	cur, err := f.svc.Current(ctx, f.ws.ID)
+	if err != nil {
+		t.Fatalf("current: %v", err)
+	}
+
+	up := pairState(3, "a1", "b0")
+	pending := declareJobA(t, f, 3, up)
+	_, err = f.svc.MergeStateUpload(ctx, pending.Version.ID, pending.Upload, strings.NewReader(up))
+	if !errors.Is(err, workspace.ErrBaseSuperseded) {
+		t.Fatalf("superseded base: %v, want ErrBaseSuperseded", err)
+	}
+	requireUnchanged(t, f, cur, pending.Version.ID)
+}
+
+// TestMergeStateUpload_DeadWrapperLockExpires holds the whole-unit lock with
+// an accepted claim of the local wrapper, whose holder then dies without a
+// release. A merge of job-a waits with ErrWholeUnitLocked. After the lease of
+// the wrapper claim, the expiry of the server ends the claim, and the next
+// merge of job-a goes on.
+func TestMergeStateUpload_DeadWrapperLockExpires(t *testing.T) {
+	t.Parallel()
+
+	f := newFixtureSized(t, openFixtureBlobs(t), blobguardtest.None{}, nil, 1<<20)
+	ctx := t.Context()
+	if _, err := f.svc.Lock(ctx, f.ws.ID, "alice", "apply"); err != nil {
+		t.Fatalf("lock: %v", err)
+	}
+	if err := f.push(t, newState("l1", 1, mergeBase), mergeBase); err != nil {
+		t.Fatalf("push base: %v", err)
+	}
+	base, err := f.svc.Current(ctx, f.ws.ID)
+	if err != nil {
+		t.Fatalf("current: %v", err)
+	}
+	if _, err = f.svc.Unlock(ctx, f.ws.ID, "alice"); err != nil {
+		t.Fatalf("unlock: %v", err)
+	}
+	registerClaim(t, f, "job-a", base.ID, "null_resource.a")
+	registerWrapperClaim(ctx, t, f, base.ID)
+	if _, err = f.svc.Lock(ctx, f.ws.ID, "alice", "apply"); err != nil {
+		t.Fatalf("lock again: %v", err)
+	}
+
+	waiting := declareJobA(t, f, 2, mergeRequest)
+	_, err = f.svc.MergeStateUpload(ctx, waiting.Version.ID, waiting.Upload, strings.NewReader(mergeRequest))
+	if !errors.Is(err, workspace.ErrWholeUnitLocked) {
+		t.Fatalf("merge under the wrapper lock: %v, want ErrWholeUnitLocked", err)
+	}
+
+	*f.now = f.now.Add(workspace.ClaimLease + time.Minute)
+	fence := namespace.Fence{Namespace: f.ws.Ref.Namespace, FailoverVersion: 1}
+	ended, err := f.claims.ExpireClaims(ctx, fence, *f.now, 10)
+	if err != nil || ended != 1 {
+		t.Fatalf("expire claims = %d, %v; want the wrapper claim ended", ended, err)
+	}
+
+	next := declareJobA(t, f, 2, mergeRequest)
+	got, err := f.svc.MergeStateUpload(ctx, next.Version.ID, next.Upload, strings.NewReader(mergeRequest))
+	if err != nil {
+		t.Fatalf("merge after the lease of the dead holder: %v", err)
+	}
+	if got.Serial != base.Serial+1 || got.MD5 == got.Received.MD5 {
+		t.Fatalf("version = serial %d, merged %v; want the merge at serial %d",
+			got.Serial, got.MD5 != got.Received.MD5, base.Serial+1)
 	}
 }
