@@ -121,6 +121,17 @@ func checkStepUser(u launcher.StepUser, self launcher.Owner) error {
 // checkStepUserDirs checks the work directory and the memory volume directory
 // for a step user.
 func checkStepUserDirs(u launcher.StepUser, self launcher.Owner, work, volume fs.FileInfo) error {
+	// Defense in depth: newStepIdentity and its caller refuse a failed Stat
+	// before this call; this check stays so that a new caller cannot pass a
+	// missing directory and skip the mode checks below.
+	if work == nil {
+		return fmt.Errorf("%w: the work directory is missing", ErrStepUserWorkDir)
+	}
+
+	if volume == nil {
+		return fmt.Errorf("%w: the memory volume directory is missing", ErrVolumeMode)
+	}
+
 	if !searchAndWrite(work, u) {
 		return fmt.Errorf("%w: give the user %d or its group %d the modes to search and write it",
 			ErrStepUserWorkDir, u.UID, u.GID)

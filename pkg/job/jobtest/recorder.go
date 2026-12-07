@@ -1036,6 +1036,14 @@ func testStepEndCleanupMode(t *testing.T, h RecorderHarness) {
 // with none reads back nil, that the store keeps a copy, that a second end with
 // the same run-as changes nothing, and that another run-as, or none, is
 // ErrConflict.
+// The run-as values of the step end tests.
+const (
+	runAsUID      uint32 = 3000
+	runAsGID      uint32 = 3001
+	runAsOtherUID uint32 = 3001
+	runAsOtherGID uint32 = 3002
+)
+
 func testStepEndRunAs(t *testing.T, h RecorderHarness) {
 	t.Helper()
 
@@ -1051,7 +1059,7 @@ func testStepEndRunAs(t *testing.T, h RecorderHarness) {
 		return rec
 	}
 
-	given := &job.RunAs{UID: 3000, GID: 3001}
+	given := &job.RunAs{UID: runAsUID, GID: runAsGID}
 	if err := h.Recorder.EndStep(t.Context(), a.Claim, withRunAs(given)); err != nil {
 		t.Fatalf("EndStep with a run-as = %v", err)
 	}
@@ -1062,13 +1070,13 @@ func testStepEndRunAs(t *testing.T, h RecorderHarness) {
 	given.UID = 1
 
 	got := stepsOf(t, h, a)
-	if got[0].RunAs == nil || *got[0].RunAs != (job.RunAs{UID: 3000, GID: 3001}) || got[1].RunAs != nil {
+	if got[0].RunAs == nil || *got[0].RunAs != (job.RunAs{UID: runAsUID, GID: runAsGID}) || got[1].RunAs != nil {
 		t.Fatalf("run-as = %+v, %+v, want 3000:3001 and nil", got[0].RunAs, got[1].RunAs)
 	}
 
 	before := versionOf(t, h, a)
 
-	same := &job.RunAs{UID: 3000, GID: 3001}
+	same := &job.RunAs{UID: runAsUID, GID: runAsGID}
 	if err := h.Recorder.EndStep(t.Context(), a.Claim, withRunAs(same)); err != nil {
 		t.Fatalf("a second end with the same run-as = %v, want no error", err)
 	}
@@ -1077,7 +1085,7 @@ func testStepEndRunAs(t *testing.T, h RecorderHarness) {
 		t.Fatalf("version after a second end = %d, want %d", after, before)
 	}
 
-	for _, other := range []*job.RunAs{{UID: 3000, GID: 3002}, {UID: 3001, GID: 3001}, nil} {
+	for _, other := range []*job.RunAs{{UID: runAsUID, GID: runAsOtherGID}, {UID: runAsOtherUID, GID: runAsGID}, nil} {
 		err := h.Recorder.EndStep(t.Context(), a.Claim, withRunAs(other))
 		if !errors.Is(err, job.ErrConflict) {
 			t.Fatalf("a second end with the run-as %+v = %v, want ErrConflict", other, err)

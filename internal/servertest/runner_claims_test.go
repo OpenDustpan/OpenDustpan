@@ -205,7 +205,13 @@ func TestRunnerOfAnotherPoolGetsNoWork(t *testing.T) {
 	h := newRoundTripHarness(t, traceOff, dustpan.WithPublicURL(publicURL))
 	h.workspace = h.createWorkspace("web")
 
-	client := &session.Client{Server: publicURL, Transport: httpTransport{h: h}, Release: "0.0.1", Now: nil, StepUser: nil}
+	client := &session.Client{
+		Server:    publicURL,
+		Transport: httpTransport{h: h},
+		Release:   "0.0.1",
+		Now:       nil,
+		StepUser:  nil,
+	}
 
 	poolA := createJobPool(h, "pool-a")
 	poolB := createJobPool(h, "pool-b")
@@ -250,7 +256,13 @@ func TestSingleRequestsRefuseRetiredAndLostClaim(t *testing.T) {
 	h := newRoundTripHarness(t, traceOff, dustpan.WithPublicURL(publicURL))
 	h.workspace = h.createWorkspace("web")
 
-	client := &session.Client{Server: publicURL, Transport: httpTransport{h: h}, Release: "0.0.1", Now: nil, StepUser: nil}
+	client := &session.Client{
+		Server:    publicURL,
+		Transport: httpTransport{h: h},
+		Release:   "0.0.1",
+		Now:       nil,
+		StepUser:  nil,
+	}
 
 	// The pool takes the default lease; expireClaim shortens the claim.
 	poolID := createJobPool(h, "short-lease")
@@ -302,7 +314,13 @@ func TestRenewWithAStaleFenceIsDenied(t *testing.T) {
 	h := newRoundTripHarness(t, traceOff, dustpan.WithPublicURL(publicURL))
 	h.workspace = h.createWorkspace("web")
 
-	client := &session.Client{Server: publicURL, Transport: httpTransport{h: h}, Release: "0.0.1", Now: nil, StepUser: nil}
+	client := &session.Client{
+		Server:    publicURL,
+		Transport: httpTransport{h: h},
+		Release:   "0.0.1",
+		Now:       nil,
+		StepUser:  nil,
+	}
 
 	poolID := createJobPool(h, "fence-pool")
 	live := joinPoolRunner(h, client, poolID, "builder-fence")

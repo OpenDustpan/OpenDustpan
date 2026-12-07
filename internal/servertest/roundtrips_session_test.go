@@ -72,7 +72,13 @@ func encodeJSON(h *rtHarness, v any) []byte {
 func (h *rtHarness) jobSession() *session.Session {
 	h.t.Helper()
 
-	client := &session.Client{Server: publicURL, Transport: httpTransport{h: h}, Release: "0.0.1", Now: nil, StepUser: nil}
+	client := &session.Client{
+		Server:    publicURL,
+		Transport: httpTransport{h: h},
+		Release:   "0.0.1",
+		Now:       nil,
+		StepUser:  nil,
+	}
 
 	if h.runnerKey == nil {
 		h.joinRunner(client)

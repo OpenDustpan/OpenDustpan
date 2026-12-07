@@ -251,3 +251,35 @@ func TestStepIdentityCredential(t *testing.T) {
 		t.Fatalf("credential = %+v, want the step user, an empty list and setgroups", cred)
 	}
 }
+
+// TestCheckStepUserDirsRefusesAMissingDirectory sends a nil directory
+// straight to the check, as if the caller did not check its Stat.
+//
+// Removal test: remove the nil checks of checkStepUserDirs, and the nil rows
+// panic.
+func TestCheckStepUserDirsRefusesAMissingDirectory(t *testing.T) {
+	t.Parallel()
+
+	user := launcher.StepUser{UID: stepUID, GID: stepGID}
+	self := launcher.Owner{UID: launcherUID, GID: launcherGID}
+
+	tests := []struct {
+		name   string
+		work   fs.FileInfo
+		volume fs.FileInfo
+		want   error
+	}{
+		{"no work directory", nil, dir(0o711, launcherUID), ErrStepUserWorkDir},
+		{"no volume directory", dir(0o777, launcherUID), nil, ErrVolumeMode},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if err := checkStepUserDirs(user, self, tt.work, tt.volume); !errors.Is(err, tt.want) {
+				t.Fatalf("checkStepUserDirs = %v, want %v", err, tt.want)
+			}
+		})
+	}
+}
