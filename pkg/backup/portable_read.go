@@ -230,12 +230,16 @@ func checkPortableValue(table, column string, value any) error {
 	}
 }
 
-// checkOtherValue runs the checks of the local users, of the kind of the last
-// release of a workspace and of the unit settings, so that checkPortableValue
-// stays short.
+// checkOtherValue runs the checks of the local users, of the TOTP factors, of
+// the kind of the last release of a workspace and of the unit settings, so
+// that checkPortableValue stays short.
 func checkOtherValue(table, column string, value any) error {
 	if table == TableLocalUsers {
 		return checkLocalUserValue(column, value)
+	}
+
+	if table == TableTOTPFactors {
+		return checkMFAFactorValue(column, value)
 	}
 
 	if table == TableOutputSharingRules {
