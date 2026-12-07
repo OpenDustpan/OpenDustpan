@@ -2927,6 +2927,9 @@ func runAsRows() []runAsRow {
 		{"a string", step, `"3000:3000"`, nil, http.StatusBadRequest},
 		{"a fraction", step, `{"uid": 3000.0, "gid": 3000}`, nil, http.StatusBadRequest},
 		{"an exponent", step, `{"uid": 3e3, "gid": 3000}`, nil, http.StatusBadRequest},
+		{"a leading zero", step, step, func(raw []byte) []byte {
+			return bytes.Replace(raw, []byte(`"runAs":{"uid":3000`), []byte(`"runAs":{"uid":03000`), 1)
+		}, http.StatusBadRequest},
 		{"an unknown key", step, `{"uid": 3000, "gid": 3000, "groups": [0]}`, nil, http.StatusBadRequest},
 		{"a key twice", step, step, func(raw []byte) []byte {
 			return bytes.Replace(raw, []byte(`"runAs":`), []byte(`"runAs":{"uid":1,"gid":1},"runAs":`), 1)
@@ -2937,13 +2940,13 @@ func runAsRows() []runAsRow {
 	}
 }
 
-// TestStepEndChecksRunAs proves the rules of runAs: a session with a step user
+// TestStepEndRefusesABadRunAs proves the rules of runAs: a session with a step user
 // needs the same runAs, a session with none accepts none, and each wrong value
 // gives 400 with the code invalid, one denial entry, and no stored step end.
 //
 // Removal test: remove checkRunAs, and the rows with a step user and no runAs,
 // and with another user, give 204.
-func TestStepEndChecksRunAs(t *testing.T) {
+func TestStepEndRefusesABadRunAs(t *testing.T) {
 	t.Parallel()
 
 	for _, b := range wiringBackends() {
