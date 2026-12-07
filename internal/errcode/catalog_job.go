@@ -37,6 +37,9 @@ const (
 	JobPolicyDenied = "job.policy-denied"
 	// JobSelfApproval means that the person who started the job cannot approve it.
 	JobSelfApproval = "job.self-approval"
+	// JobSourceFilterUnavailable means that the source filter of the namespace
+	// cannot be read, so the server refuses the start.
+	JobSourceFilterUnavailable = "job.source-filter-unavailable"
 	// JobUnsupported means that the server cannot run this kind of job.
 	JobUnsupported = "job.unsupported"
 	// JobWrongState means that the state of the job does not allow the request.
@@ -63,6 +66,7 @@ func jobSpecs() []Spec {
 		{JobPlanStale, "the stored plan is too old, or was redacted"},
 		{JobPolicyDenied, "the policy refuses the job"},
 		{JobSelfApproval, "the person who started the job cannot approve it"},
+		{JobSourceFilterUnavailable, "the source filter of the namespace cannot be read, so the server refuses the start"},
 		{JobUnsupported, "the server cannot run this kind of job"},
 		{JobWrongState, "the state of the job does not allow the request"},
 	}
