@@ -152,6 +152,186 @@ func TestAcceptTOTPStepRefusesAnEqualStep(t *testing.T) {
 	}
 }
 
+// TestAcceptTOTPSignInStepRefusesALockedOrDisabledFactor checks the SQL
+// guards of the sign-in accept directly, without the Go checks of
+// AcceptSignInStep.
+func TestAcceptTOTPSignInStepRefusesALockedOrDisabledFactor(t *testing.T) {
+	t.Parallel()
+
+	const step = 5
+
+	ctx := t.Context()
+	at := mfaGuardAt()
+	s := openMFAGuardStore(t)
+	person := mfaGuardPerson(t, s)
+
+	mfaGuardFactor(t, s, person, 0)
+
+	locked := codec.Millis(at.Add(time.Minute))
+	execErr := s.ExecForTest(
+		ctx,
+		`UPDATE mfa_totp_factors SET sign_in_locked_until_ms = $1 WHERE id = $2`,
+		locked,
+		"tot-guard",
+	)
+	if execErr != nil {
+		t.Fatalf("lock the sign-in: %v", execErr)
+	}
+
+	n, err := s.queries.AcceptTOTPSignInStep(ctx, db.AcceptTOTPSignInStepParams{
+		Step: step, ID: "tot-guard", AtMs: codec.Millis(at),
+	})
+	if err != nil {
+		t.Fatalf("accept the step on a locked factor: %v", err)
+	}
+
+	if n != 0 {
+		t.Fatalf("rows accepted on a locked factor = %d, want 0", n)
+	}
+
+	execErr = s.ExecForTest(
+		ctx,
+		`UPDATE mfa_totp_factors SET sign_in_locked_until_ms = 0, disabled = TRUE WHERE id = $1`,
+		"tot-guard",
+	)
+	if execErr != nil {
+		t.Fatalf("disable the factor: %v", execErr)
+	}
+
+	n, err = s.queries.AcceptTOTPSignInStep(ctx, db.AcceptTOTPSignInStepParams{
+		Step: step, ID: "tot-guard", AtMs: codec.Millis(at),
+	})
+	if err != nil {
+		t.Fatalf("accept the step on a disabled factor: %v", err)
+	}
+
+	if n != 0 {
+		t.Fatalf("rows accepted on a disabled factor = %d, want 0", n)
+	}
+}
+
+// TestConfirmTOTPRaceKeepsTheActiveFactor plants a trigger that deletes the
+// pending factor when the active factor is deleted, as a concurrent reset
+// would. The failed activation must roll the delete back.
+func TestConfirmTOTPRaceKeepsTheActiveFactor(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	at := mfaGuardAt()
+	s := openMFAGuardStore(t)
+	person := mfaGuardPerson(t, s)
+
+	mfaGuardFactor(t, s, person, 0)
+
+	const pending = "tot-next"
+
+	err := s.queries.CreateTOTPFactor(ctx, db.CreateTOTPFactorParams{
+		ID:             pending,
+		PersonID:       person,
+		Sealed:         []byte{2},
+		Pending:        true,
+		PendingUntilMs: codec.Millis(at.Add(time.Hour)),
+		LastStep:       0,
+		Failures:       0,
+		LockedUntilMs:  0,
+		Disabled:       false,
+	})
+	if err != nil {
+		t.Fatalf("create the pending factor: %v", err)
+	}
+
+	fn := `CREATE FUNCTION drop_pending_with_active() RETURNS trigger LANGUAGE plpgsql AS
+$$ BEGIN DELETE FROM mfa_totp_factors WHERE person_id = OLD.person_id AND pending = TRUE; RETURN OLD; END $$`
+	trg := `CREATE TRIGGER drop_pending_with_active AFTER DELETE ON mfa_totp_factors
+FOR EACH ROW WHEN (OLD.pending = FALSE) EXECUTE FUNCTION drop_pending_with_active()`
+
+	for _, q := range []string{fn, trg} {
+		if err = s.ExecForTest(ctx, q); err != nil {
+			t.Fatalf("create the trigger: %v", err)
+		}
+	}
+
+	refusal := storetest.ServerChange(at, "mfa:confirm-race-refusal")
+
+	err = s.ConfirmTOTP(
+		ctx,
+		stepup.TOTPRef{PersonID: person, ID: pending},
+		at,
+		storetest.ServerChange(at, "mfa:confirm-race"),
+		refusal,
+	)
+	if err == nil {
+		t.Fatal("confirm with a pending factor that vanished: got nil, want an error")
+	}
+
+	if _, readErr := s.queries.GetActiveTOTPFactor(ctx, person); readErr != nil {
+		t.Fatalf("active factor after the failed confirm: %v", readErr)
+	}
+
+	var n int
+
+	countErr := s.pool.QueryRow(
+		ctx,
+		`SELECT COUNT(*) FROM audit_entries WHERE object = $1`,
+		refusal.Object,
+	).Scan(&n)
+	if countErr != nil {
+		t.Fatalf("count the refusal entries: %v", countErr)
+	}
+
+	if n != 0 {
+		t.Fatalf("refusal entries after the failed confirm = %d, want 0", n)
+	}
+}
+
+// TestPersonAuditRollsBackOnAReadFailure checks that a failing principal read
+// returns an error and writes no denial entry.
+func TestPersonAuditRollsBackOnAReadFailure(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	at := mfaGuardAt()
+	s := openMFAGuardStore(t)
+	person := mfaGuardPerson(t, s)
+
+	if err := s.ExecForTest(ctx, `ALTER TABLE principals RENAME TO principals_gone`); err != nil {
+		t.Fatalf("rename the principal table: %v", err)
+	}
+
+	var f stepup.TOTP
+	f.ID = "tot-read-failure"
+	f.PersonID = person
+	f.Sealed = []byte{1}
+	f.Pending = true
+	f.PendingUntil = at.Add(time.Hour)
+
+	refusal := storetest.ServerChange(at, "mfa:read-failure-refusal")
+
+	err := s.EnrollTOTP(ctx, f, storetest.ServerChange(at, "mfa:read-failure"), refusal)
+	if err == nil {
+		t.Fatal("enroll with a failing principal read: got nil, want an error")
+	}
+
+	if errors.Is(err, stepup.ErrInvalid) || errors.Is(err, principal.ErrNotFound) {
+		t.Fatalf("a read failure returned a refusal: %v", err)
+	}
+
+	var n int
+
+	countErr := s.pool.QueryRow(
+		ctx,
+		`SELECT COUNT(*) FROM audit_entries WHERE object = $1`,
+		refusal.Object,
+	).Scan(&n)
+	if countErr != nil {
+		t.Fatalf("count the denial entries: %v", countErr)
+	}
+
+	if n != 0 {
+		t.Fatalf("denial entries after a read failure = %d, want 0", n)
+	}
+}
+
 // TestSignInLockGuardHoldsUntilTheLockEnds checks the defense-in-depth guard
 // that the sign-in code applies before the SQL lock condition.
 func TestSignInLockGuardHoldsUntilTheLockEnds(t *testing.T) {

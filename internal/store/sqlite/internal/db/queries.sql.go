@@ -38,19 +38,23 @@ func (q *Queries) AbandonIdempotencyRecord(ctx context.Context, arg AbandonIdemp
 
 const acceptTOTPSignInStep = `-- name: AcceptTOTPSignInStep :execrows
 UPDATE mfa_totp_factors SET last_step = ?1, sign_in_failures = 0
-WHERE id = ?2 AND pending = 0 AND last_step < ?1
+WHERE id = ?2 AND pending = 0 AND disabled = 0
+  AND sign_in_locked_until_ms <= ?3 AND last_step < ?1
 `
 
 type AcceptTOTPSignInStepParams struct {
 	Step int64
 	ID   string
+	AtMs int64
 }
 
-// The sign-in accept of a time step on an active factor: the step must be
+// The sign-in accept of a time step on an active factor that is not disabled
+// and whose sign-in lock does not hold at the given time: the step must be
 // higher than the stored step. It changes no step-up counter. A row count of
-// 0 is a step that is not higher, or a factor that is not active.
+// 0 is a step that is not higher, a disabled factor, a factor that is not
+// active or a held sign-in lock.
 func (q *Queries) AcceptTOTPSignInStep(ctx context.Context, arg AcceptTOTPSignInStepParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, acceptTOTPSignInStep, arg.Step, arg.ID)
+	result, err := q.db.ExecContext(ctx, acceptTOTPSignInStep, arg.Step, arg.ID, arg.AtMs)
 	if err != nil {
 		return 0, err
 	}

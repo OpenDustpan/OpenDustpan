@@ -2,6 +2,7 @@ package stepuptest
 
 import (
 	"bytes"
+	"strconv"
 	"testing"
 	"time"
 
@@ -83,8 +84,10 @@ func testEnrollInvalid(t *testing.T, s TOTPStore) {
 	bad = append(bad, withStep, withFailures, withLock, disabled, tooLong)
 	for i := range bad {
 		e := serverSuccessEntry("totp:enroll-invalid", totpAt(entrySecond))
-		err := s.EnrollTOTP(t.Context(), bad[i], e, serverEntry(e.Object, e.At))
+		r := serverEntry("totp:enroll-invalid-refusal-"+strconv.Itoa(i), totpAt(entrySecond))
+		err := s.EnrollTOTP(t.Context(), bad[i], e, r)
 		wantErr(t, "enroll of an invalid factor", err, stepup.ErrInvalid)
+		countAbout(t, s, r.Object, 1)
 	}
 	err := s.ConfirmTOTP(
 		t.Context(),
@@ -101,13 +104,15 @@ func testEnrollIDInUse(t *testing.T, s TOTPStore) {
 	f := newFixture(t, s, personOne, factorOne)
 	newPerson(t, s, personTwo)
 	for _, p := range []string{personOne, personTwo} {
+		r := f.entry("enroll")
 		err := s.EnrollTOTP(
 			t.Context(),
 			newPending(p, factorOne, []byte{5}),
 			f.successEntry("enroll"),
-			f.entry("enroll"),
+			r,
 		)
 		wantErr(t, "enroll with the ID of the active factor of "+p, err, stepup.ErrInvalid)
+		countAbout(t, s, r.Object, 1)
 	}
 	if got := f.factorNow(); got.ID != factorOne || !bytes.Equal(got.Sealed, []byte{1, 2, 3}) {
 		t.Fatalf("active factor after a refused enroll = %+v, want the first factor", got)
@@ -122,13 +127,15 @@ func testEnrollIDInUse(t *testing.T, s TOTPStore) {
 	wantErr(t, "confirm of a refused enroll", err, stepup.ErrNotFound)
 
 	f.enroll(factorTwo, []byte{6})
+	r := f.entry("enroll")
 	err = s.EnrollTOTP(
 		t.Context(),
 		newPending(personTwo, factorTwo, []byte{7}),
 		f.successEntry("enroll"),
-		f.entry("enroll"),
+		r,
 	)
 	wantErr(t, "enroll with the ID of a pending factor", err, stepup.ErrInvalid)
+	countAbout(t, s, r.Object, 1)
 	err = s.ConfirmTOTP(
 		t.Context(),
 		stepup.TOTPRef{PersonID: personTwo, ID: factorTwo},
@@ -400,6 +407,20 @@ func testDisabledStale(t *testing.T, s TOTPStore) {
 		f.refuseAccept(stale, firstStep, stale.At, stepup.ErrDisabled)
 	}
 	f.wantState(stepup.TOTPDisableLimit, 0, stateDisabled)
+}
+
+func testDisabledReplayedStep(t *testing.T, s TOTPStore) {
+	t.Helper()
+	f := newFixture(t, s, personOne, factorOne)
+	at := totpAt(startSecond)
+	f.mustAccept(f.mustBegin(at), firstStep)
+	list, _ := f.drive(stepup.TOTPDisableLimit, at)
+	replayed := list[0]
+	f.wantState(stepup.TOTPDisableLimit, firstStep, stateDisabled)
+	for range 2 {
+		f.refuseAccept(replayed, firstStep, replayed.At, stepup.ErrDisabled)
+	}
+	f.wantState(stepup.TOTPDisableLimit, firstStep, stateDisabled)
 }
 
 func testResetEndsReservations(t *testing.T, s TOTPStore) {

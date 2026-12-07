@@ -72,6 +72,20 @@ func TestCompletePendingZeroCompletion(t *testing.T) {
 			t.Errorf("%s completion: got %v, want mfa.ErrInvalid", name, err)
 		}
 	}
+
+	var n int
+
+	countErr := sqlite.DB(s).QueryRowContext(
+		t.Context(),
+		`SELECT COUNT(*) FROM sessions`,
+	).Scan(&n)
+	if countErr != nil {
+		t.Fatalf("count the session rows: %v", countErr)
+	}
+
+	if n != 0 {
+		t.Fatalf("session rows after a zero completion = %d, want 0", n)
+	}
 }
 
 // mfaRestoreStore adds the hooks of the second-factor restore suite to a

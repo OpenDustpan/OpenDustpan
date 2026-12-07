@@ -26,10 +26,9 @@ func (s *Store) CreatePending(ctx context.Context, p mfa.Pending, d mfa.Digest) 
 	}
 
 	return s.inTx(ctx, func(q *db.Queries) error {
-		// Defense in depth: the service of the later change mfa checks the
-		// kind of the principal too. This guard does not rely on that check.
-		// CreatePending has no entry parameter, so its refusal writes no
-		// entry.
+		// Defense in depth: the service checks the kind of the principal
+		// too. This guard does not rely on that check. CreatePending has no
+		// entry parameter, so its refusal writes no entry.
 		if err := requirePerson(ctx, q, p.PersonID, mfa.ErrInvalid); err != nil {
 			return err
 		}

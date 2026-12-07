@@ -654,6 +654,9 @@ func (s *fakeTOTPStore) acceptRefusal(r *fakeReservation, f *fakeFactor, step in
 	if !at.Before(r.attempt.ExpiresAt) && !s.is("accept-ignores-expiry") {
 		return stepup.ErrExpired
 	}
+	if f.Disabled && !s.is("disabled-accept-ok") {
+		return stepup.ErrDisabled
+	}
 	notHigher := step <= f.LastStep
 	if s.is("accept-earlier-ok") {
 		notHigher = step == f.LastStep
@@ -664,9 +667,6 @@ func (s *fakeTOTPStore) acceptRefusal(r *fakeReservation, f *fakeFactor, step in
 			f.Failures = 0
 		}
 		return stepup.ErrUsed
-	}
-	if f.Disabled && !s.is("disabled-accept-ok") {
-		return stepup.ErrDisabled
 	}
 	if s.is("accept-refuses-locked") && s.locked(f.LockedUntil, at, "never") {
 		return stepup.ErrLocked

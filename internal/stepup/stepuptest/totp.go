@@ -81,6 +81,10 @@ func totpFactorCases() []totpCase {
 		},
 		{name: "disabled factor with a stale reservation", test: testDisabledStale},
 		{
+			name: "disabled factor with a replayed step fails with ErrDisabled and consumes nothing",
+			test: testDisabledReplayedStep,
+		},
+		{
 			name: "a reset or a new active factor ends the reservations of the earlier factor",
 			test: testResetEndsReservations,
 		},

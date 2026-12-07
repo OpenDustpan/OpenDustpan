@@ -24,15 +24,12 @@ const (
 	totpSealedMax     = 4096
 )
 
+// errTOTPFactorGone marks a confirm whose pending factor vanished before the
+// activation. The transaction rolls back the delete of the active factor.
+var errTOTPFactorGone = errors.New("the pending TOTP factor is gone")
+
 // EnrollTOTP implements stepup.TOTPStore.
 func (s *Store) EnrollTOTP(ctx context.Context, f stepup.TOTP, e, refusalEntry audit.Entry) error {
-	// Defense in depth: the service builds the factor. This check does not rely
-	// on it, so that a new caller cannot store an active factor, a counter or a
-	// lock through the enroll.
-	if err := checkNewTOTP(f); err != nil {
-		return err
-	}
-
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -42,17 +39,23 @@ func (s *Store) EnrollTOTP(ctx context.Context, f stepup.TOTP, e, refusalEntry a
 		stepup.ErrInvalid,
 		&personEntries{success: e, denial: refusalEntry},
 		func(q *db.Queries) error {
-			if _, err := q.DeletePendingTOTPFactor(ctx, f.PersonID); err != nil {
-				return fmt.Errorf("delete pending TOTP factor: %w", err)
+			// Defense in depth: the service builds the factor. This check does
+			// not rely on it, so that a new caller cannot store an active
+			// factor, a counter or a lock through the enroll.
+			if err := checkNewTOTP(f); err != nil {
+				return refusal{err}
 			}
 
 			_, err := q.GetTOTPFactor(ctx, f.ID)
-			if err == nil {
-				return fmt.Errorf("%w: the factor ID is in use", stepup.ErrInvalid)
+			switch {
+			case err == nil:
+				return refusal{fmt.Errorf("%w: the factor ID is in use", stepup.ErrInvalid)}
+			case !errors.Is(err, sql.ErrNoRows):
+				return fmt.Errorf("select TOTP factor: %w", err)
 			}
 
-			if !errors.Is(err, sql.ErrNoRows) {
-				return fmt.Errorf("select TOTP factor: %w", err)
+			if _, err = q.DeletePendingTOTPFactor(ctx, f.PersonID); err != nil {
+				return fmt.Errorf("delete pending TOTP factor: %w", err)
 			}
 
 			err = q.CreateTOTPFactor(ctx, db.CreateTOTPFactorParams{
@@ -179,7 +182,7 @@ func confirmTOTPIn(ctx context.Context, q *db.Queries, r stepup.TOTPRef, at time
 	}
 
 	if n != 1 {
-		return refusal{stepup.ErrNotFound}
+		return fmt.Errorf("%w: %d rows, want 1", errTOTPFactorGone, n)
 	}
 
 	return nil
@@ -318,8 +321,9 @@ func (b *totpBegin) run(ctx context.Context, q *db.Queries) (stepup.Attempt, err
 }
 
 // limits sets the lock at each multiple of the lock limit, with its lockout
-// entry, and the disable at the upper limit. The attempt that sets them
-// still passes.
+// entry, and the disable at the upper limit. The attempt that sets the lock
+// passes and its reservation stays valid. The attempt that sets the disable
+// passes too, but its reservation is refused, because a disable is final.
 func (b *totpBegin) limits(ctx context.Context, q *db.Queries, f db.MfaTotpFactor) error {
 	if f.Failures%stepup.TOTPLockLimit == 0 {
 		until := codec.Millis(b.at.Add(stepup.TOTPLockDuration))
@@ -424,12 +428,12 @@ func acceptStepIn(ctx context.Context, q *db.Queries, a stepup.Attempt, step int
 		return refusal{stepup.ErrUsed}
 	case rec.ExpiresAtMs <= atMs:
 		return refusal{stepup.ErrExpired}
+	case f.Disabled:
+		return refusal{stepup.ErrDisabled}
 	// Defense in depth: AcceptTOTPStep also refuses an equal or lower step.
 	// This check stays so that a new caller cannot replay a step.
 	case step <= f.LastStep:
 		return consumeThenRefuse(ctx, q, a.ID, atMs)
-	case f.Disabled:
-		return refusal{stepup.ErrDisabled}
 	}
 
 	if consumeErr := consumeAttempt(ctx, q, a.ID, atMs); consumeErr != nil {
@@ -531,6 +535,9 @@ func (s *Store) AcceptSignInStep(
 			return err
 		}
 
+		// Defense in depth: AcceptTOTPSignInStep also refuses a disabled
+		// factor. This check stays so that a new caller cannot accept a step
+		// on one.
 		if f.Disabled {
 			return refusal{stepup.ErrDisabled}
 		}
@@ -542,7 +549,9 @@ func (s *Store) AcceptSignInStep(
 			return refusal{stepup.ErrLocked}
 		}
 
-		n, err := q.AcceptTOTPSignInStep(ctx, db.AcceptTOTPSignInStepParams{Step: step, ID: f.ID})
+		n, err := q.AcceptTOTPSignInStep(ctx, db.AcceptTOTPSignInStepParams{
+			Step: step, ID: f.ID, AtMs: codec.Millis(at),
+		})
 		if err != nil {
 			return fmt.Errorf("accept TOTP sign-in step: %w", err)
 		}
