@@ -50,6 +50,9 @@ const (
 	// idBKillGroup ends the process group of the call with the signal KILL,
 	// as the real child does, and ends with exit code 0.
 	idBKillGroup
+	// idBCtlErr ends with exit code 1 and an error text with CR, LF and
+	// another control character, in two lines.
+	idBCtlErr
 )
 
 // idBShell returns the shell commands of the fake child for mode m.
@@ -67,6 +70,8 @@ func idBShell(m idBMode) string {
 		return `echo "cannot remove $2/$3" >&2; exit 1`
 	case idBKillGroup:
 		return `/bin/kill -s KILL -- "-$2"`
+	case idBCtlErr:
+		return `printf 'bad\r\nline\001end\n' >&2; exit 1`
 	}
 
 	return "exit 1"
@@ -851,6 +856,10 @@ func TestStepDirRemovalFailsClosed(t *testing.T) {
 			name: "an error with the path of the step root", remove: idBPathErr, firstFails: false,
 			text: "cannot remove the step root/s-0", hidesRoot: true,
 		},
+		{
+			name: "an error with CR, LF and a control character", remove: idBCtlErr, firstFails: false,
+			text: "bad??line?end", oneLine: true,
+		},
 		{name: "a child that removes the directory", remove: idBPass, firstFails: false, text: ""},
 	}
 
@@ -875,6 +884,9 @@ type idBRemoval struct {
 	// hidesRoot says that the error of the child holds the path of the step
 	// root, and that no output of the launcher may hold it.
 	hidesRoot bool
+	// oneLine says that the error of the child has control characters, and that
+	// no output of the launcher may hold one.
+	oneLine bool
 }
 
 // idBRemovalRow runs the steps first and second with the remove mode of the
@@ -950,6 +962,30 @@ func idBRemovalRow(t *testing.T, tt idBRemoval) {
 
 	if tt.hidesRoot {
 		idBWantNoRoot(t, root, loop, tr)
+	}
+
+	if tt.oneLine {
+		idBWantOneLine(t, loop, tr)
+	}
+}
+
+// idBWantOneLine checks that no refusal record, no step log and no finish
+// message holds a control character other than the one newline of a log line.
+//
+// Removal test: remove the oneLine calls of the launcher, and the CR and the
+// LF of the child reach the refusal record and the log.
+func idBWantOneLine(t *testing.T, got idBLoop, tr *guardTransport) {
+	t.Helper()
+
+	tr.mu.Lock()
+	logged := string(slices.Concat(slices.Collect(idBChunks(tr.logs["second"]))...))
+	tr.mu.Unlock()
+
+	outputs := append([]string{got.fin.Message, strings.TrimSuffix(logged, "\n")}, got.refusals...)
+	for _, out := range outputs {
+		if strings.ContainsAny(out, "\r\n\x01") {
+			t.Fatalf("output %q holds a control character of the child", out)
+		}
 	}
 }
 

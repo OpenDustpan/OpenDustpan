@@ -89,7 +89,7 @@ func (s stepIdentity) runChild(args []string, stdin io.Reader, stdout io.Writer)
 // errSuffix returns what the child wrote to its standard error, for a message.
 func errSuffix(errOut *capped) string {
 	if line := bytes.TrimSpace(errOut.buf.Bytes()); len(line) != 0 {
-		return ": " + string(line)
+		return ": " + oneLine(string(line))
 	}
 
 	return ""
@@ -98,10 +98,27 @@ func errSuffix(errOut *capped) string {
 // childMessage returns the one line of the child, or the error of its wait.
 func childMessage(errOut *capped, err error) string {
 	if line := bytes.TrimSpace(errOut.buf.Bytes()); len(line) != 0 {
-		return string(line)
+		return oneLine(string(line))
 	}
 
 	return err.Error()
+}
+
+// oneLine returns s with each control character replaced by '?', so that the
+// text of the child is one line in a reason, a log and an audit record.
+//
+// Defense in depth: the child makes its answer one line already; this layer
+// stays so that a child that lies, or a changed child, cannot put a second
+// line into a refusal reason or a log of the launcher. It does not rely on the
+// check of the child.
+func oneLine(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r < ' ' || r == 0x7f {
+			return '?'
+		}
+
+		return r
+	}, s)
 }
 
 // mkdir makes the directory name in parent with mode 0700 and the owner of the

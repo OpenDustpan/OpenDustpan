@@ -372,3 +372,31 @@ func assertRefused(t *testing.T, root string, env []string, stdin string, args [
 		t.Fatalf("kills = %v, want none", f.kills)
 	}
 }
+
+// TestMainAnswersOneLine gives the child a signal that fails with an error text
+// that holds CR, LF and other control characters. The answer on standard error
+// is one line, with a '?' in place of each control character.
+//
+// Removal test: remove the oneLine call of Main, and the answer has two lines.
+func TestMainAnswersOneLine(t *testing.T) {
+	t.Parallel()
+
+	f := &fake{killErr: errors.New("x\r\ny\x01z\x7fw")}
+
+	r := call(f, nil, "", "group", "1234", "KILL")
+	if r.code != 1 {
+		t.Fatalf("exit %d, want 1; stderr %q", r.code, r.stderr)
+	}
+
+	if strings.Count(r.stderr, "\n") != 1 || !strings.HasSuffix(r.stderr, "\n") {
+		t.Fatalf("stderr = %q, want one line", r.stderr)
+	}
+
+	if strings.ContainsAny(strings.TrimSuffix(r.stderr, "\n"), "\r\n\x01\x7f") {
+		t.Fatalf("stderr = %q, want no control character", r.stderr)
+	}
+
+	if !strings.Contains(r.stderr, "x??y?z?w") {
+		t.Fatalf("stderr = %q, want the control characters as '?'", r.stderr)
+	}
+}
