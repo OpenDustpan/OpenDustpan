@@ -11,11 +11,11 @@
 
 ## 2. Implementation
 
-- [ ] 2.1 Declare the serve setting `fresh-auth-enabled` (`DUSTPAN_FRESH_AUTH_ENABLED`, file key `freshAuthEnabled`) in `internal/cli`, and give it to the static layer as a lock, as `--ip-allowlists` does. Check: 1.1 and 1.2 pass.
+- [ ] 2.1 Declare the serve setting `fresh-auth-enabled` (`DUSTPAN_FRESH_AUTH_ENABLED`, file key `freshAuthEnabled`) in `internal/cli`, and give it to the static layer as a lock, as `--ip-allowlists` does. Then `cli.SettingDeclarations()` holds the key, and `settingDeclarations` in `pkg/dustpan/settings_resource.go` appends `setting.FreshAuthEnabledDeclaration()` again, so each serve or dev start fails with "freshAuthEnabled is declared twice". Edit `pkg/dustpan/settings_resource.go`: `settingDeclarations` appends `setting.FreshAuthEnabledDeclaration()` only when the declarations of the caller do not hold the key `freshAuthEnabled`, in the same form as the allowlist block (the `given` map). Add a test in `pkg/dustpan` that starts the server with the declarations of `cli.SettingDeclarations()` and shows that the settings resource declares `freshAuthEnabled` exactly once. Check: 1.1 and 1.2 pass, and the new test passes and fails when the skip is removed.
 - [ ] 2.2 Change `requireFreshStep` and the setting service as the design says, with a defense-in-depth comment on each check. Check: 1.3 and 1.4 pass.
 
 ## 3. Docs and e2e
 
-- [ ] 3.1 Add the row of the key to `docs/reference/configuration.md`, and the recovery path ("restart with `--fresh-auth-enabled=false`") to the guide of the setting. Check: `make docs-lint` passes.
+- [ ] 3.1 Add the row of the key to `docs/reference/configuration.md`, next to the row of `--ip-allowlists`, with the flag, `DUSTPAN_FRESH_AUTH_ENABLED`, `freshAuthEnabled`, the default and a pointer to Recovery in docs/explanation/security-model.md. Add the recovery path ("restart with `--fresh-auth-enabled=false`") to `docs/explanation/security-model.md`, in the section "Recovery", next to the text of `--ip-allowlists`. Check: `make docs-lint` passes.
 - [ ] 3.2 Add e2e steps: start `opendustpan serve` with no provider and with no `--public-url` (or a `--public-url` with HTTP on a host that is not a loopback address), turn the setting on, and get 403 on the change to off with an access token; then restart with `--fresh-auth-enabled=false`, read the setting as locked, and get the locked error on a `PATCH`. Check: `make e2e` runs the step.
 - [ ] 3.3 Run `make check`. Check: zero findings, output in the pull request body.
