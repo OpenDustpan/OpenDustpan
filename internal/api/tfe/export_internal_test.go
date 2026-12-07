@@ -88,3 +88,9 @@ func (h *Handler) HandleRegistryAnswerForTest(pattern string, answer errcode.Ans
 		h.writeRegistryAnswer(r.Context(), w, http.StatusBadRequest, "fixture", answer)
 	})
 }
+
+// RefuseAgentToken calls refuseAgentToken of h directly, so that a test can
+// send a value that the resolver of the route never gives.
+func RefuseAgentToken(h *Handler, w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
+	h.refuseAgentToken(w, r, p, obj)
+}

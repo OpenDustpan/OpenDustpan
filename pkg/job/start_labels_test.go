@@ -139,6 +139,7 @@ func TestStartRequiredLabelsServiceHash(t *testing.T) {
 			"other value": {"gpu": "h100"},
 			"two":         {"gpu": "a100", "zone": "b"},
 			"other split": {"gpua": "100"},
+			"other key":   {"zone": "a100"},
 		} {
 			r := newRig(t)
 			req := r.plan("k")

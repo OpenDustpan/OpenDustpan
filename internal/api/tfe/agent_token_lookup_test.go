@@ -39,6 +39,13 @@ func lookupRows() []lookupRow {
 	readAcme := runnerGrants{manage: nil, read: map[namespace.Name]bool{"acme": true}}
 	failing := &stubPools{mu: sync.Mutex{}, pools: nil, err: errPoolStoreDown, reads: 0}
 	tooLong := "rp-" + "a0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	otherID := &stubPools{
+		mu: sync.Mutex{}, pools: map[string]runner.Pool{acmePoolID: testPool(globexPoolID, "acme")}, err: nil, reads: 0,
+	}
+	badNamespace := &stubPools{
+		mu: sync.Mutex{}, pools: map[string]runner.Pool{acmePoolID: testPool(acmePoolID, "Not Valid!")}, err: nil,
+		reads: 0,
+	}
 
 	return []lookupRow{
 		{
@@ -60,6 +67,20 @@ func lookupRows() []lookupRow {
 		{
 			name: "pool ID prefix only", authz: manageAcme, pools: newStubPools(), nilPools: false,
 			id: "rp-", status: http.StatusNotFound, code: errcode.RunnerNotFound, reads: 0, refusal: false,
+		},
+		{
+			name: "pool ID without the prefix", authz: manageAcme, pools: newStubPools(), nilPools: false,
+			id: "acme0123", status: http.StatusNotFound, code: errcode.RunnerNotFound, reads: 0, refusal: false,
+		},
+		{
+			name: "pool row with another ID than the one asked", authz: manageAcme, pools: otherID, nilPools: false,
+			id: acmePoolID, status: http.StatusInternalServerError, code: errcode.ServerInternal, reads: 1,
+			refusal: false,
+		},
+		{
+			name: "pool row with a namespace name that is not valid", authz: manageAcme, pools: badNamespace,
+			nilPools: false, id: acmePoolID, status: http.StatusInternalServerError, code: errcode.ServerInternal,
+			reads: 1, refusal: false,
 		},
 		{
 			name: "pool ID that is too long", authz: manageAcme, pools: newStubPools(), nilPools: false,
