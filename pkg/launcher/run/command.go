@@ -177,6 +177,9 @@ func (r *phaseRun) stepDir(dir string) (string, error) {
 		return r.checkout, nil
 	}
 
+	// Defense in depth: with a step user the step child refuses a directory
+	// outside the checkout, and with none os.OpenRoot does; this check stays so
+	// that a path out of the checkout never reaches the child or the root.
 	if !filepath.IsLocal(dir) {
 		return "", fmt.Errorf("%w: the directory of the step is not inside the checkout", ErrStepRefused)
 	}

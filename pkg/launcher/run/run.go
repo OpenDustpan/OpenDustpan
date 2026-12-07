@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -80,6 +81,9 @@ type Config struct {
 	// childExe is the program that starts as the step child. A test replaces it.
 	// Empty takes the launcher itself.
 	childExe string
+	// stepRootRandom is the source of the name of the step root. A test
+	// replaces it. Nil takes crypto/rand.Reader.
+	stepRootRandom io.Reader
 }
 
 // StepAudit records a step that the launcher refuses before it starts, each
@@ -659,8 +663,10 @@ func (r *phaseRun) runSteps(ctx context.Context) protocol.Finish {
 
 		res := r.runStep(ctx, step)
 
-		if err := r.endStepDir(i); err != nil && res.reason == "" {
-			return r.sandboxFinish(ctx, step.Name, err)
+		// A failed removal counts also after a failed step: the directory can
+		// still hold the files of the step.
+		if err := r.endStepDir(i); err != nil {
+			return r.removeFailed(ctx, i, err)
 		}
 
 		switch {
@@ -688,6 +694,26 @@ func (r *phaseRun) sandboxFinish(ctx context.Context, step string, err error) pr
 	r.setSandboxErr(err)
 
 	return protocol.Finish{Succeeded: false, Message: fmt.Sprintf("step %s: %s", step, sandboxReason(err))}
+}
+
+// removeFailed fails the phase after the directory of the step with the index
+// i could not be removed. No later step starts: the next step, when one
+// exists, gets a step end with exit code -1 and the reason. The launcher ends
+// with launcher.ExitSandbox after the report.
+func (r *phaseRun) removeFailed(ctx context.Context, i int, err error) protocol.Finish {
+	steps := r.sess.Assignment.Steps
+	finish := r.sandboxFinish(ctx, steps[i].Name, err)
+
+	if i+1 >= len(steps) || r.isLost() {
+		return finish
+	}
+
+	next := &steps[i+1]
+	reason := fmt.Sprintf("the directory of the previous step could not be removed: %s.",
+		r.sandboxDetail(err, ErrStepDirRemove))
+	r.refuseUnstarted(ctx, next, reason)
+
+	return protocol.Finish{Succeeded: false, Message: fmt.Sprintf("step %s: %s", next.Name, sandboxReason(err))}
 }
 
 // sandboxReason returns the text of a failure of the sandbox that the server

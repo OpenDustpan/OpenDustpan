@@ -78,7 +78,12 @@ func (r *phaseRun) setupIdentity(ctx context.Context) launcher.ExitCode {
 
 // openStepRoot makes the step root and opens it.
 func (r *phaseRun) openStepRoot(ctx context.Context) launcher.ExitCode {
-	path, err := r.identity.makeStepRoot(r.cfg.SecretsDir, rand.Reader)
+	random := r.cfg.stepRootRandom
+	if random == nil {
+		random = rand.Reader
+	}
+
+	path, err := r.identity.makeStepRoot(r.cfg.SecretsDir, random)
 	if err != nil {
 		r.log.WarnContext(ctx, "make the step root", slog.Any("error", err))
 

@@ -137,6 +137,30 @@ func (r *phaseRun) resumeStep(ctx context.Context, step *protocol.Step, st StepS
 // freshStep records the begin of the step, runs it, sends its log and
 // records its end.
 func (r *phaseRun) freshStep(ctx context.Context, step *protocol.Step) stepResult {
+	return r.freshStepWith(ctx, step, r.execStep)
+}
+
+// refuseUnstarted records the begin and the end of a step that must not start,
+// with exit code -1 and reason in its log and in its refusal record. A step
+// with a stored state was already reported, so it gets no second end.
+func (r *phaseRun) refuseUnstarted(ctx context.Context, step *protocol.Step, reason string) stepResult {
+	if _, err := r.store.Load(step.Name); err == nil {
+		return stepResult{exitCode: -1, reason: reason}
+	}
+
+	return r.freshStepWith(ctx, step, func(ctx context.Context, step *protocol.Step, log launcher.Masker) stepResult {
+		r.logRefusal(ctx, r.refuse(ctx, step.Name, reason))
+		r.note(log, reason)
+
+		return stepResult{exitCode: -1, reason: reason}
+	})
+}
+
+// freshStepWith is freshStep with run in place of the start of the process.
+func (r *phaseRun) freshStepWith(
+	ctx context.Context, step *protocol.Step,
+	run func(ctx context.Context, step *protocol.Step, log launcher.Masker) stepResult,
+) stepResult {
 	if err := r.authorizeClaimAtUse(r.claim); err != nil {
 		r.markLost()
 		r.logRefusal(ctx, r.refuse(ctx, step.Name, claimLostReason))
@@ -158,26 +182,7 @@ func (r *phaseRun) freshStep(ctx context.Context, step *protocol.Step) stepResul
 		return r.callFailed("record the begin of the step", err)
 	}
 
-	started := r.now()
-	st := StepState{
-		Name:         step.Name,
-		State:        stepStarting,
-		ExitCode:     -1,
-		Reason:       "",
-		StartedAt:    started.UTC().Format(time.RFC3339Nano),
-		FinishedAt:   "",
-		NextLogSeq:   0,
-		LogChunks:    0,
-		LogSHA256:    "",
-		LogNotStore:  false,
-		Pid:          0,
-		PidStart:     "",
-		BootID:       "",
-		Sid:          0,
-		Reported:     false,
-		CleanupMode:  "",
-		SweepFailure: "",
-	}
+	st := newStartingState(step.Name, r.now())
 	if err := r.store.Store(step.Name, st); err != nil {
 		r.logRefusal(ctx, r.refuse(ctx, step.Name, err.Error()))
 
@@ -199,7 +204,7 @@ func (r *phaseRun) freshStep(ctx context.Context, step *protocol.Step) stepResul
 	}
 
 	stopFlush := logs.flushEvery(r.flushEvery())
-	res := r.execStep(ctx, step, masker)
+	res := run(ctx, step, masker)
 
 	if err := masker.Close(); err != nil {
 		r.log.WarnContext(ctx, "close the log of the step", slog.String("step", step.Name), slog.Any("error", err))
@@ -212,6 +217,30 @@ func (r *phaseRun) freshStep(ctx context.Context, step *protocol.Step) stepResul
 	res = r.finishStep(ctx, step, &stepFinish{state: st, res: res, logs: logs, logErr: logErr})
 
 	return res
+}
+
+// newStartingState returns the state of the step name that starts at started,
+// before its process exists.
+func newStartingState(name string, started time.Time) StepState {
+	return StepState{
+		Name:         name,
+		State:        stepStarting,
+		ExitCode:     -1,
+		Reason:       "",
+		StartedAt:    started.UTC().Format(time.RFC3339Nano),
+		FinishedAt:   "",
+		NextLogSeq:   0,
+		LogChunks:    0,
+		LogSHA256:    "",
+		LogNotStore:  false,
+		Pid:          0,
+		PidStart:     "",
+		BootID:       "",
+		Sid:          0,
+		Reported:     false,
+		CleanupMode:  "",
+		SweepFailure: "",
+	}
 }
 
 // stepFinish is the end of a step, before the launcher stores and reports it.
@@ -865,15 +894,8 @@ func (r *phaseRun) execStep(ctx context.Context, step *protocol.Step, log launch
 		return stepResult{exitCode: -1, reason: err.Error()}
 	}
 
-	// Defense in depth: command takes the credential from the identity, and the
-	// kernel sets it at the start; this check stays so that a changed command
-	// never starts a step as another user than the identity.
-	if !r.identity.credentialMatches(cmd.SysProcAttr.Credential) {
-		reason := "the credential of the step is not the step identity"
-		r.logRefusal(ctx, r.refuse(ctx, step.Name, reason))
-		r.note(log, reason)
-
-		return stepResult{exitCode: -1, reason: reason}
+	if res, refused := r.refuseCredential(ctx, step.Name, cmd, log); refused {
+		return res
 	}
 
 	// This release does not deliver credentials. A tool step whose
@@ -916,6 +938,37 @@ func (r *phaseRun) execStep(ctx context.Context, step *protocol.Step, log launch
 	r.closeFile(pw)
 
 	return r.endStep(ctx, step, cmd, log, pr)
+}
+
+// refuseCredential refuses a step whose command does not run as the step
+// identity, before the start. It writes the refusal record and the reason to
+// the step log, and returns the result of the refused step. It returns false
+// for a command with the credential of the identity.
+func (r *phaseRun) refuseCredential(
+	ctx context.Context, step string, cmd *exec.Cmd, log launcher.Masker,
+) (stepResult, bool) {
+	var cred *syscall.Credential
+	if cmd.SysProcAttr != nil {
+		cred = cmd.SysProcAttr.Credential
+	}
+
+	// Defense in depth: command takes the credential from the identity, and the
+	// kernel sets it at the start; this check stays so that a changed command
+	// never starts a step as another user than the identity.
+	if r.identity.credentialMatches(cred) {
+		return stepResult{exitCode: 0, reason: ""}, false
+	}
+
+	reason := "the step command does not run as the user of the launcher."
+	if r.identity.hasStepUser() {
+		o := r.identity.owner()
+		reason = fmt.Sprintf("the step command does not run as the step user %d:%d.", o.UID, o.GID)
+	}
+
+	r.logRefusal(ctx, r.refuse(ctx, step, reason))
+	r.note(log, reason)
+
+	return stepResult{exitCode: -1, reason: reason}, true
 }
 
 // startedStep is a step whose process started: the step, the process, its log
@@ -1176,12 +1229,33 @@ func (r *phaseRun) takeSignalErr() error {
 const signalFailedReason = "the launcher could not signal the process group of the step"
 
 // signalFailed ends a step closed after a signal failed: it writes the
-// audit record and returns the result of the step.
+// audit record and returns the result of the step. A signal of the step child
+// for a step user also gives its error in the reason, and keeps a failure of
+// the sandbox, so the launcher ends with launcher.ExitSandbox.
 func (r *phaseRun) signalFailed(ctx context.Context, step string, err error) stepResult {
 	r.log.ErrorContext(ctx, "signal a step", slog.String("step", step), slog.Any("error", err))
-	r.logRefusal(ctx, r.refuse(ctx, step, signalFailedReason))
 
-	return stepResult{exitCode: -1, reason: signalFailedReason}
+	reason := signalFailedReason
+	if errors.Is(err, ErrStepSignal) {
+		reason = fmt.Sprintf("%s: %s.", signalFailedReason, r.sandboxDetail(err, ErrStepSignal))
+		r.setSandboxErr(err)
+	}
+
+	r.logRefusal(ctx, r.refuse(ctx, step, reason))
+
+	return stepResult{exitCode: -1, reason: reason}
+}
+
+// sandboxDetail returns the text of err after its sentinel, with the path of
+// the step root removed, so that a reason never holds the name of the step
+// root.
+func (r *phaseRun) sandboxDetail(err, sentinel error) string {
+	text := strings.TrimPrefix(err.Error(), sentinel.Error()+": ")
+	if r.stepRoot != "" {
+		text = strings.ReplaceAll(text, r.stepRoot, "the step root")
+	}
+
+	return strings.TrimSuffix(text, ".")
 }
 
 // stopKind is why the launcher stops a step.

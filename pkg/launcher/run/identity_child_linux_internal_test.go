@@ -3,15 +3,20 @@
 package run
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/launcher"
+	"opendustpan.org/opendustpan/pkg/launcher/session"
+	"opendustpan.org/opendustpan/pkg/runner"
 )
 
 // childID is the identity of a test: the step user 3000:3000 with the test
@@ -281,5 +286,283 @@ func TestStepDirName(t *testing.T) {
 		if (err == nil) != tt.ok || got != tt.want || (!tt.ok && !errors.Is(err, ErrStepOwner)) {
 			t.Fatalf("stepDirName(%d) = %q, %v, want %q and ok = %v", tt.index, got, err, tt.want, tt.ok)
 		}
+	}
+}
+
+// errIDANoServer is the answer of the transport of a test that has no server.
+var errIDANoServer = errors.New("the test has no server")
+
+// idATransport counts the calls of the session exchange and answers none.
+type idATransport struct {
+	calls atomic.Int32
+}
+
+func (c *idATransport) Do(context.Context, *session.Request) (*session.Response, error) {
+	c.calls.Add(1)
+
+	return nil, errIDANoServer
+}
+
+// idAScript writes an executable shell script with the body into dir and
+// returns its path. The step user can run it.
+func idAScript(t *testing.T, dir, name, body string) string {
+	t.Helper()
+
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0o600); err != nil {
+		t.Fatalf("write the script: %v", err)
+	}
+
+	if err := syscall.Chmod(path, 0o755); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+
+	return path
+}
+
+// idAEntry is the owner and the mode of an entry.
+type idAEntry struct {
+	uid  uint32
+	mode os.FileMode
+}
+
+// idASnapshot returns the owner and the mode of each path, with no following
+// of a link.
+func idASnapshot(t *testing.T, paths []string) []idAEntry {
+	t.Helper()
+
+	out := make([]idAEntry, 0, len(paths))
+
+	for _, p := range paths {
+		uid, mode := owner(t, p)
+		out = append(out, idAEntry{uid: uid, mode: mode})
+	}
+
+	return out
+}
+
+// idAPrepare makes the entry at the name checkout and returns the paths whose
+// owner and mode must not change.
+type idAPrepare func(t *testing.T, base, checkout string) []string
+
+// idAChild writes a fake child into base and returns its program.
+type idAChild func(t *testing.T, base string) string
+
+// TestMkdirRefusesAWrongOwner gives the step user a checkout that it did not
+// make. A directory or a link at the name is refused by the child with
+// EEXIST. A child that reports success for a directory of another owner is
+// refused by the Lstat check of the launcher. Each row refuses with
+// ErrStepOwner, changes no mode, ends the launcher with ExitSandbox and makes
+// no session exchange.
+//
+// Removal test: remove the Lstat check of mkdir (checkDir), and the row of the
+// other owner passes.
+func TestMkdirRefusesAWrongOwner(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		prepare idAPrepare
+		// child is nil for the real child.
+		child idAChild
+	}{
+		{"a directory that exists with mode 0777", idAOpenDir, nil},
+		{"a link at the name", idALinkAtName, nil},
+		{"a child that made the directory with another owner", idAOtherOwnerDir, idALyingChild},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			idAMkdirRefused(t, tt.prepare, tt.child)
+		})
+	}
+}
+
+// idALyingChild writes a child that makes nothing and reports success.
+func idALyingChild(t *testing.T, base string) string {
+	t.Helper()
+
+	return idAScript(t, base, "lying-child", "exit 0")
+}
+
+// idADir makes the directory path with the mode, set again after the umask.
+func idADir(t *testing.T, path string, mode uint32) {
+	t.Helper()
+
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+
+	if err := syscall.Chmod(path, mode); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+}
+
+// idAOpenDir makes a directory with mode 0777 at the name checkout.
+func idAOpenDir(t *testing.T, _, checkout string) []string {
+	t.Helper()
+
+	idADir(t, checkout, 0o777)
+
+	return []string{checkout}
+}
+
+// idALinkAtName makes a link at the name checkout to a directory with mode
+// 0755 out of the work directory.
+func idALinkAtName(t *testing.T, base, checkout string) []string {
+	t.Helper()
+
+	target := filepath.Join(base, "elsewhere")
+	idADir(t, target, 0o755)
+
+	if err := os.Symlink(target, checkout); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	return []string{checkout, target}
+}
+
+// idAOtherOwnerDir makes a directory with mode 0700 and the owner
+// 65532:65532 at the name checkout.
+func idAOtherOwnerDir(t *testing.T, _, checkout string) []string {
+	t.Helper()
+
+	idADir(t, checkout, 0o700)
+
+	if err := os.Chown(checkout, 65532, 65532); err != nil {
+		t.Fatalf("chown: %v", err)
+	}
+
+	return []string{checkout}
+}
+
+// idAMkdirRefused prepares the work directory of a step user with prepare and
+// checks that the launcher refuses it: ErrStepOwner, launcher.ExitSandbox, no
+// session exchange and no change of owner or mode. A non-nil child gives the
+// program of a fake child.
+func idAMkdirRefused(t *testing.T, prepare idAPrepare, child idAChild) {
+	t.Helper()
+
+	e := newChildEnv(t)
+
+	work := filepath.Join(e.base, "work")
+	idADir(t, work, 0o777)
+
+	paths := prepare(t, e.base, filepath.Join(work, "checkout"))
+	before := idASnapshot(t, paths)
+
+	id := e.id
+	if child != nil {
+		id.exe = child(t, e.base)
+	}
+
+	transport := new(idATransport)
+	r := idcRun(nil, id)
+	r.cfg.WorkDir = work
+	r.cfg.Handoff = runner.HandoffTokenPrefix + "0123456789abcdef"
+	r.cfg.Client = &session.Client{
+		Server: "https://server.invalid", Transport: transport, Release: "0.0.1", Now: nil, StepUser: nil,
+	}
+	NoSweep(r.cfg)
+
+	if err := r.prepareDirs(); !errors.Is(err, ErrStepOwner) {
+		t.Fatalf("prepareDirs = %v, want ErrStepOwner", err)
+	}
+
+	if code := r.runAfterSetup(t.Context()); code != launcher.ExitSandbox {
+		t.Fatalf("runAfterSetup = %d, want ExitSandbox", code)
+	}
+
+	if n := transport.calls.Load(); n != 0 {
+		t.Fatalf("the launcher made %d session calls, want none", n)
+	}
+
+	if after := idASnapshot(t, paths); !slices.Equal(before, after) {
+		t.Fatalf("%v changed from %+v to %+v, want no change", paths, before, after)
+	}
+}
+
+// TestStepDirInChildRefuses checks the step dir with a step user, where the
+// child checks it, against the launcher user, where the launcher checks it.
+// Each hostile dir is refused with the same reason as for the launcher user.
+// The child alone refuses each hostile dir too, as if the launcher check
+// failed. The launcher user starts no child.
+//
+// Removal test: remove the filepath.IsLocal check of phaseRun.stepDir, and the
+// child still refuses ../x.
+func TestStepDirInChildRefuses(t *testing.T) {
+	t.Parallel()
+
+	e := newChildEnv(t)
+	checkout := idACheckout(t, e.base)
+
+	withUser := idcRun(nil, e.id)
+	withUser.checkout = checkout
+
+	// The child of the launcher user leaves a mark when it starts.
+	marked := idAScript(t, e.base, "marked-child", `: > "$0.ran"; exit 1`)
+	alone := idcRun(nil, stepIdentity{user: nil, self: launcher.Owner{UID: 0, GID: 0}, exe: marked})
+	alone.checkout = checkout
+
+	for _, dir := range []string{"../x", e.base, "out", "file"} {
+		_, err := withUser.stepDir(dir)
+		_, aloneErr := alone.stepDir(dir)
+
+		if !errors.Is(err, ErrStepRefused) || !errors.Is(aloneErr, ErrStepRefused) || err.Error() != aloneErr.Error() {
+			t.Fatalf("stepDir(%q) = %v with a step user and %v alone, want the same refusal", dir, err, aloneErr)
+		}
+
+		if _, childErr := e.id.stepDir(checkout, dir); !errors.Is(childErr, ErrStepChild) {
+			t.Fatalf("the child alone for %q = %v, want ErrStepChild", dir, childErr)
+		}
+	}
+
+	idAStepDirPasses(t, withUser, alone, marked)
+}
+
+// idACheckout makes a checkout of the step user in base: the directory sub,
+// the file file, and the link out to base.
+func idACheckout(t *testing.T, base string) string {
+	t.Helper()
+
+	checkout := filepath.Join(base, "checkout")
+	if err := os.MkdirAll(filepath.Join(checkout, "sub"), 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+
+	if err := os.WriteFile(filepath.Join(checkout, "file"), nil, 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	for _, p := range []string{checkout, filepath.Join(checkout, "sub"), filepath.Join(checkout, "file")} {
+		if err := os.Chown(p, stepUID, stepGID); err != nil {
+			t.Fatalf("chown: %v", err)
+		}
+	}
+
+	if err := os.Symlink(base, filepath.Join(checkout, "out")); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	return checkout
+}
+
+// idAStepDirPasses checks that the directory sub passes with a step user and
+// alone, and that the run alone started no child.
+func idAStepDirPasses(t *testing.T, withUser, alone *phaseRun, marked string) {
+	t.Helper()
+
+	want := filepath.Join(withUser.checkout, "sub")
+	got, err := withUser.stepDir("sub")
+	gotAlone, aloneErr := alone.stepDir("sub")
+
+	if err != nil || aloneErr != nil || got != want || gotAlone != want {
+		t.Fatalf("stepDir(sub) = %q, %v with a step user and %q, %v alone, want %q", got, err, gotAlone, aloneErr, want)
+	}
+
+	if _, err = os.Lstat(marked + ".ran"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the mark of the child = %v, want none: the launcher user starts no child", err)
 	}
 }

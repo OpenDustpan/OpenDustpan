@@ -1,13 +1,22 @@
 package run
 
 import (
+	"bytes"
+	"crypto/rand"
 	"errors"
+	"io"
 	"io/fs"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
 	"syscall"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/launcher"
+	"opendustpan.org/opendustpan/pkg/launcher/stepchild"
 	"opendustpan.org/opendustpan/pkg/runner"
 )
 
@@ -279,6 +288,222 @@ func TestCheckStepUserDirsRefusesAMissingDirectory(t *testing.T) {
 
 			if err := checkStepUserDirs(user, self, tt.work, tt.volume); !errors.Is(err, tt.want) {
 				t.Fatalf("checkStepUserDirs = %v, want %v", err, tt.want)
+			}
+		})
+	}
+}
+
+// idABase32Lower is the lowercase base32 alphabet of the name of the step root.
+const idABase32Lower = "abcdefghijklmnopqrstuvwxyz234567"
+
+// errIDANoRandom is the error of a random reader that fails.
+var errIDANoRandom = errors.New("no random bytes")
+
+// TestStepRootName checks the name of the step root: "steps-" and 26
+// lowercase base32 characters from the random reader. A failed or a short
+// read of the reader refuses the name, and the start of the step root ends the
+// launcher with launcher.ExitSandbox and makes no directory.
+//
+// Removal test: give stepRootName a fallback name on a failed read, and the
+// rows of the failed and the short read pass.
+func TestStepRootName(t *testing.T) {
+	t.Parallel()
+
+	for _, random := range []io.Reader{rand.Reader, bytes.NewReader(make([]byte, stepRootRandomBytes))} {
+		name, err := stepRootName(random)
+		if err != nil {
+			t.Fatalf("stepRootName: %v", err)
+		}
+
+		rest, ok := strings.CutPrefix(name, stepRootPrefix)
+		if !ok || len(name) != launcher.StepRootBytes ||
+			strings.ContainsFunc(rest, func(r rune) bool { return !strings.ContainsRune(idABase32Lower, r) }) {
+			t.Fatalf("stepRootName = %q, want %q and %d lowercase base32 characters",
+				name, stepRootPrefix, launcher.StepRootBytes-len(stepRootPrefix))
+		}
+	}
+
+	tests := []struct {
+		name   string
+		random io.Reader
+	}{
+		{"a failed read", iotest.ErrReader(errIDANoRandom)},
+		{"a short read", bytes.NewReader(make([]byte, stepRootRandomBytes-1))},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			idAStepRootFails(t, tt.random)
+		})
+	}
+}
+
+// idAStepRootFails checks that the random reader gives no name of the step
+// root, and that the start of the step root with it ends the launcher with
+// launcher.ExitSandbox and makes no directory.
+func idAStepRootFails(t *testing.T, random io.Reader) {
+	t.Helper()
+
+	if name, err := stepRootName(random); !errors.Is(err, ErrStepRoot) || name != "" {
+		t.Fatalf("stepRootName = %q, %v, want ErrStepRoot and no name", name, err)
+	}
+
+	self, err := processOwner()
+	if err != nil {
+		t.Fatalf("processOwner: %v", err)
+	}
+
+	volume := t.TempDir()
+	r := idcRun(nil, stepIdentity{user: nil, self: self, exe: childExe})
+	r.cfg.SecretsDir = volume
+	r.cfg.stepRootRandom = random
+
+	if code := r.openStepRoot(t.Context()); code != launcher.ExitSandbox || r.stepRoot != "" || r.stepRootDir != nil {
+		t.Fatalf("openStepRoot = %d, root %q, want ExitSandbox and no step root", code, r.stepRoot)
+	}
+
+	if entries, err := os.ReadDir(volume); err != nil || len(entries) != 0 {
+		t.Fatalf("the volume holds %v, %v, want no entry", entries, err)
+	}
+}
+
+// idAUserFields returns the names of the fields of typ that hold a user or a
+// group of a step outside the step identity: a launcher.StepUser, a pointer to
+// one, or a uint32 with a name of a user or a group.
+func idAUserFields(typ reflect.Type) []string {
+	stepUser := reflect.TypeFor[launcher.StepUser]()
+
+	var found []string
+
+	for f := range typ.Fields() {
+		name := strings.ToLower(f.Name)
+
+		isUser := f.Type == stepUser || (f.Type.Kind() == reflect.Pointer && f.Type.Elem() == stepUser)
+		isID := f.Type.Kind() == reflect.Uint32 &&
+			(strings.Contains(name, "uid") || strings.Contains(name, "gid") ||
+				strings.Contains(name, "user") || strings.Contains(name, "group"))
+
+		if isUser || isID {
+			found = append(found, f.Name)
+		}
+	}
+
+	return found
+}
+
+// TestPhaseRunHoldsOneIdentity checks that the run holds the user of the steps
+// in one field only, the checked step identity. A second field with a step
+// user or a user ID could start a step as a user that the launcher did not
+// check.
+func TestPhaseRunHoldsOneIdentity(t *testing.T) {
+	t.Parallel()
+
+	// The check finds each kind of field that it must refuse.
+	bad := reflect.TypeFor[struct {
+		user     launcher.StepUser
+		userPtr  *launcher.StepUser
+		stepUID  uint32
+		runGroup uint32
+		count    uint32
+	}]()
+	if got := idAUserFields(bad); len(got) != 4 {
+		t.Fatalf("the check found %v, want the four fields of a user or a group", got)
+	}
+
+	typ := reflect.TypeFor[phaseRun]()
+
+	if got := idAUserFields(typ); len(got) != 0 {
+		t.Fatalf("phaseRun has the fields %v of a user or a group; keep the user of the steps in identity only", got)
+	}
+
+	identities := 0
+
+	for f := range typ.Fields() {
+		if f.Type == reflect.TypeFor[stepIdentity]() {
+			identities++
+		}
+	}
+
+	if identities != 1 {
+		t.Fatalf("phaseRun has %d fields of type stepIdentity, want 1", identities)
+	}
+}
+
+// errIDAHarden is the error of the fake hardening of the child. A child that
+// returns it accepted the argument list.
+var errIDAHarden = errors.New("the fake child does not harden")
+
+// idAFakeSystem is the system of a child that stops after the check of its
+// arguments: the hardening fails, so no operation runs in the test process.
+func idAFakeSystem() stepchild.System {
+	return stepchild.System{
+		Harden: func() error { return errIDAHarden },
+		Umask:  func(int) int { return 0 },
+		Kill:   func(int, syscall.Signal) error { return syscall.EPERM },
+		Euid:   func() int { return -1 },
+	}
+}
+
+// TestHelperSocketPathBudget checks the path budget of the helper socket with
+// the shared constants: the longest memory volume directory, the name of the
+// step root and the largest step index give a socket path of the longest
+// length that sun_path holds. One byte more is refused by the child.
+//
+// Removal test: remove the length check of the bind arguments in the child,
+// and the row of one byte more passes to the hardening.
+func TestHelperSocketPathBudget(t *testing.T) {
+	t.Parallel()
+
+	if launcher.SocketFixedBytes+launcher.MaxSecretsDirBytes != stepchild.MaxSocketPath {
+		t.Fatalf("the fixed part %d and the volume limit %d do not make the socket path limit %d",
+			launcher.SocketFixedBytes, launcher.MaxSecretsDirBytes, stepchild.MaxSocketPath)
+	}
+
+	rootName, err := stepRootName(bytes.NewReader(make([]byte, stepRootRandomBytes)))
+	if err != nil || len(rootName) != launcher.StepRootBytes {
+		t.Fatalf("stepRootName = %q, %v, want %d bytes", rootName, err, launcher.StepRootBytes)
+	}
+
+	dirName, err := stepDirName(launcher.MaxStepIndex)
+	if err != nil || len(dirName) != launcher.StepDirBytes {
+		t.Fatalf("stepDirName(%d) = %q, %v, want %d bytes", launcher.MaxStepIndex, dirName, err, launcher.StepDirBytes)
+	}
+
+	tests := []struct {
+		name    string
+		volume  int
+		pathLen int
+		want    string
+	}{
+		{"the longest volume", launcher.MaxSecretsDirBytes, stepchild.MaxSocketPath, errIDAHarden.Error()},
+		{
+			"one byte more",
+			launcher.MaxSecretsDirBytes + 1, stepchild.MaxSocketPath + 1, stepchild.ErrSocketPath.Error(),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			volume := string(filepath.Separator) + strings.Repeat("v", tt.volume-1)
+			sDir := filepath.Join(volume, rootName, dirName)
+			path := filepath.Join(sDir, stepchild.HelperSocket)
+
+			if len(volume) != tt.volume || len(path) != tt.pathLen {
+				t.Fatalf("the volume has %d bytes and the socket path %d, want %d and %d",
+					len(volume), len(path), tt.volume, tt.pathLen)
+			}
+
+			var stderr bytes.Buffer
+
+			code := stepchild.Main([]string{"bind", sDir, stepchild.HelperSocket}, &stderr, &stepchild.IO{
+				Stdin: nil, Stdout: io.Discard, Environ: nil, Sys: idAFakeSystem(),
+			})
+			if code != 1 || !strings.Contains(stderr.String(), tt.want) {
+				t.Fatalf("the child = %d, %q, want 1 and %q", code, stderr.String(), tt.want)
 			}
 		})
 	}
