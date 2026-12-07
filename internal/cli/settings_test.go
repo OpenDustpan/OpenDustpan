@@ -138,11 +138,12 @@ var (
 // secret, each with the reason. A new entry needs a real reason.
 func notSecretSettings() map[string]string {
 	return map[string]string{
-		"allowed-origins": "a list of console origins; the help names the CORS headers",
-		"recovery-mode":   "a mode name; the help names the offline operator key",
-		"tls-cert":        "a path of a certificate file; the help names the key file",
-		"tls-key":         "a path of a key file, not its content",
-		"out":             "a path of the new key file, not its content",
+		"allowed-origins":       "a list of console origins; the help names the CORS headers",
+		"recovery-mode":         "a mode name; the help names the offline operator key",
+		"tls.tls12Destinations": "a list of host:port destinations; the help names the exact keys, which hold no secret",
+		"tls-cert":              "a path of a certificate file; the help names the key file",
+		"tls-key":               "a path of a key file, not its content",
+		"out":                   "a path of the new key file, not its content",
 	}
 }
 

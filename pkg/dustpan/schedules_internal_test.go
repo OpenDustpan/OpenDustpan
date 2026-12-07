@@ -26,6 +26,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/stack"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // scheduleTestEvery is the tick of the schedule tests: short enough for a
@@ -146,6 +147,7 @@ func checkTickKeysOnce(t *testing.T, srv *Server, kind durable.Kind) {
 func testServer(durableStore DurableStore, owner string) *Server {
 	return &Server{
 		ipLock:               ipAllowlistLockStart{settings: nil, audit: nil},
+		tlsPolicy:            tlspolicy.Policy{},
 		claimSweeper:         nil,
 		kind:                 kindState{store: nil, principals: nil, kind: ""},
 		instances:            instanceState{store: nil, id: "", version: "", registered: nil},
