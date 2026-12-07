@@ -54,6 +54,30 @@ func protectedFilter(branches ...string) source.Filter {
 	}
 }
 
+// TestJobRefProtectedAdapter proves that the adapter reads the filter of the
+// namespace and answers true for a listed branch and false for another.
+func TestJobRefProtectedAdapter(t *testing.T) {
+	t.Parallel()
+
+	ns, err := namespace.ParseName("acme")
+	if err != nil {
+		t.Fatalf("ParseName = %v", err)
+	}
+
+	a := jobRefProtected{filters: namespaceFilters{ns: protectedFilter("main")}}
+
+	for ref, want := range map[string]bool{"main": true, "feature/x": false, "": false} {
+		got, err := a.RefProtected(t.Context(), ns, ref)
+		if err != nil {
+			t.Fatalf("RefProtected(%q) = %v, want no error", ref, err)
+		}
+
+		if got != want {
+			t.Errorf("RefProtected(%q) = %v, want %v", ref, got, want)
+		}
+	}
+}
+
 func TestJobRefProtectedAdapter_HostileInput(t *testing.T) {
 	t.Parallel()
 

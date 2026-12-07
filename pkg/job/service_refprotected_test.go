@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -37,22 +38,55 @@ func (p *svcRefProtected) RefProtected(_ context.Context, _ namespace.Name, ref 
 	return slices.Contains(p.branches, ref), nil
 }
 
-func refProtectedRig(t *testing.T, branches []string, portErr error) *rig {
+// protect replaces the protected branches, as a change of the source filter
+// does.
+func (p *svcRefProtected) protect(branches []string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	p.branches = branches
+}
+
+// refs returns the refs that the service asked about.
+func (p *svcRefProtected) refs() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return slices.Clone(p.calls)
+}
+
+func refProtectedRig(t *testing.T, branches []string, portErr error) (*rig, *svcRefProtected) {
 	t.Helper()
 
 	p := &svcRefProtected{mu: sync.Mutex{}, branches: branches, err: portErr, calls: nil}
 
-	return newRig(t, func(c *job.ServiceConfig, r *rig) {
+	r := newRig(t, func(c *job.ServiceConfig, r *rig) {
 		r.refProtected = p
 		c.RefProtected = p
 	})
+
+	return r, p
 }
 
-// startRefProtectedFlag starts a job on ref and returns Spec.RefProtected.
+// planLocationRef makes the planner of r plan the location with ref, as the planner
+// does for a location that it takes from the request or from the settings.
+func planLocationRef(r *rig, ref string) {
+	inner := r.planner.spec
+	r.planner.spec = func(u identity.Object, req *job.StartRequest) job.Spec {
+		s := inner(u, req)
+		s.Location.Ref = ref
+
+		return s
+	}
+}
+
+// startRefProtectedFlag starts a job whose planned location has ref and
+// returns Spec.RefProtected.
 func startRefProtectedFlag(t *testing.T, ref string, branches []string) bool {
 	t.Helper()
 
-	r := refProtectedRig(t, branches, nil)
+	r, _ := refProtectedRig(t, branches, nil)
+	planLocationRef(r, ref)
 
 	req := r.plan("")
 	req.Location.Ref = ref
@@ -85,10 +119,70 @@ func TestStartFixesRefProtected(t *testing.T) {
 	})
 }
 
+// TestStartRefProtectedReadsThePlannedRef proves that the flag comes from the
+// ref of the planned location: a location that the server takes from the
+// settings has no ref in the request.
+func TestStartRefProtectedReadsThePlannedRef(t *testing.T) {
+	t.Parallel()
+
+	r, p := refProtectedRig(t, []string{"main"}, nil)
+	planLocationRef(r, "main")
+
+	req := r.plan("")
+	req.Location.Ref = ""
+
+	j, err := r.svc.Start(t.Context(), actorOf("ada"), req)
+	if err != nil {
+		t.Fatalf("Start = %v", err)
+	}
+
+	if !j.Spec.RefProtected {
+		t.Error("RefProtected = false, want true for a planned protected ref")
+	}
+
+	if got := p.refs(); !slices.Equal(got, []string{"main"}) {
+		t.Errorf("port refs = %q, want the planned ref only", got)
+	}
+}
+
+// TestStartRefProtectedLaterFilterChange proves that a change of the source
+// filter after the start does not change the flag of the job.
+func TestStartRefProtectedLaterFilterChange(t *testing.T) {
+	t.Parallel()
+
+	r, p := refProtectedRig(t, []string{"main"}, nil)
+	planLocationRef(r, "main")
+
+	j, err := r.svc.Start(t.Context(), actorOf("ada"), r.plan(""))
+	if err != nil {
+		t.Fatalf("Start = %v", err)
+	}
+
+	p.protect(nil)
+
+	got, err := r.svc.Get(t.Context(), actorOf("ada"), j.ID)
+	if err != nil {
+		t.Fatalf("Get = %v", err)
+	}
+
+	if !got.Spec.RefProtected {
+		t.Error("RefProtected = false after a filter change, want the value of the start")
+	}
+}
+
 func TestStartRefProtectedWithoutPort(t *testing.T) {
 	t.Parallel()
 
 	r := newRig(t, func(c *job.ServiceConfig, _ *rig) { c.RefProtected = nil })
+
+	// A planner that sets the flag must not decide it, also with no port.
+	inner := r.planner.spec
+	r.planner.spec = func(u identity.Object, req *job.StartRequest) job.Spec {
+		s := inner(u, req)
+		s.RefProtected = true
+
+		return s
+	}
 
 	req := r.plan("")
 	req.Location.Ref = "main"
@@ -106,13 +200,27 @@ func TestStartRefProtectedWithoutPort(t *testing.T) {
 func TestStartRefProtectedFailingPortRefusesStart(t *testing.T) {
 	t.Parallel()
 
-	r := refProtectedRig(t, []string{"main"}, errFilterStoreDown)
+	r, _ := refProtectedRig(t, []string{"main"}, errFilterStoreDown)
 
 	req := r.plan("")
 	req.Location.Ref = "main"
 
-	if _, err := r.svc.Start(t.Context(), actorOf("ada"), req); !errors.Is(err, job.ErrInvalid) {
-		t.Fatalf("Start = %v, want ErrInvalid", err)
+	_, err := r.svc.Start(t.Context(), actorOf("ada"), req)
+	if !errors.Is(err, job.ErrSourceFilterUnavailable) {
+		t.Fatalf("Start = %v, want ErrSourceFilterUnavailable", err)
+	}
+
+	unavailable, ok := errors.AsType[*job.SourceFilterError](err)
+	if !ok || unavailable.Namespace != r.unit.Namespace() {
+		t.Fatalf("Start = %v, want a SourceFilterError of the namespace of the unit", err)
+	}
+
+	if errors.Is(err, job.ErrInvalid) {
+		t.Errorf("Start = %v, a failure of the server is not a request that is not valid", err)
+	}
+
+	if strings.Contains(unavailable.Text(), errFilterStoreDown.Error()) {
+		t.Errorf("Text = %q, holds the text of the port error", unavailable.Text())
 	}
 
 	if len(r.store.creates) != 0 {
@@ -123,12 +231,13 @@ func TestStartRefProtectedFailingPortRefusesStart(t *testing.T) {
 func TestStartRefProtectedPlannerCannotSetFlag(t *testing.T) {
 	t.Parallel()
 
-	r := refProtectedRig(t, nil, nil)
+	r, _ := refProtectedRig(t, nil, nil)
 
 	inner := r.planner.spec
 	r.planner.spec = func(u identity.Object, req *job.StartRequest) job.Spec {
 		s := inner(u, req)
 		s.RefProtected = true
+
 		return s
 	}
 

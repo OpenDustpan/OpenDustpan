@@ -37,7 +37,7 @@ type jobResponse struct {
 	PoolID       string            `json:"poolID,omitempty"`
 	Profile      string            `json:"profile,omitempty"`
 	Defaulted    []string          `json:"defaulted,omitempty"`
-	RefProtected bool              `json:"refProtected,omitempty"`
+	RefProtected bool              `json:"refProtected"`
 	Steps        []stepResponse    `json:"steps"`
 	Phases       []phaseResponse   `json:"phases"`
 	Current      int               `json:"current"`

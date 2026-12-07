@@ -19,8 +19,8 @@ type jobRefProtected struct {
 var _ job.RefProtected = jobRefProtected{filters: nil}
 
 // RefProtected implements job.RefProtected. It reports whether ref is
-// protected by the source filter of ns. It returns ErrInvalid for a ref that
-// is not valid, and its store errors wrapped.
+// protected by the source filter of ns. It returns the error of a filter that
+// it cannot read, wrapped.
 func (a jobRefProtected) RefProtected(ctx context.Context, ns namespace.Name, ref string) (bool, error) {
 	f, err := a.filters.Filter(ctx, ns)
 	if err != nil {

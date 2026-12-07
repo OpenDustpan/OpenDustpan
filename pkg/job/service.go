@@ -53,13 +53,42 @@ type Planner interface {
 
 // RefProtected tells the service whether the ref of a start is protected by
 // the source filter of the namespace. The adapter reads the filter of the
-// namespace and calls Filter.Protects with the ref of the request. The
-// service sets Spec.RefProtected from the answer, after the planner, so the
-// planner cannot set or hide it.
+// namespace and calls Filter.Protects with the ref of the planned location.
+// The service sets Spec.RefProtected from the answer, after the planner, so
+// the planner cannot set or hide it.
 type RefProtected interface {
-	// RefProtected reports whether ref is protected in ns. It returns
-	// ErrInvalid for a ref that is not valid, and its store errors wrapped.
+	// RefProtected reports whether ref is protected in ns. It returns the
+	// error of a filter that it cannot read, wrapped.
 	RefProtected(ctx context.Context, ns namespace.Name, ref string) (bool, error)
+}
+
+// ErrSourceFilterUnavailable reports a start whose source filter the service
+// could not read, so it cannot tell whether the ref is protected. The start
+// fails closed and no job is created.
+var ErrSourceFilterUnavailable = errors.New("the source filter of the namespace is not available")
+
+// SourceFilterError is the refusal of a start whose source filter the service
+// could not read. It wraps ErrSourceFilterUnavailable and the error of the
+// port.
+type SourceFilterError struct {
+	Namespace namespace.Name
+	Err       error
+}
+
+// Error implements error.
+func (e *SourceFilterError) Error() string {
+	return fmt.Sprintf("%s: %s: %v", ErrSourceFilterUnavailable, e.Namespace, e.Err)
+}
+
+// Unwrap returns ErrSourceFilterUnavailable and the error of the port.
+func (e *SourceFilterError) Unwrap() []error {
+	return []error{ErrSourceFilterUnavailable, e.Err}
+}
+
+// Text returns the text of the refusal for the caller. It names the namespace
+// and holds no text of the port error, which can hold driver text.
+func (e *SourceFilterError) Text() string {
+	return fmt.Sprintf("Source filter of %s is not available. Retry the start.", e.Namespace)
 }
 
 // FenceSource gives the fence of a namespace for the writes of the service.
@@ -128,8 +157,8 @@ type GroupReader interface {
 	MemberOfAny(ctx context.Context, subject string, groupIDs []string) (bool, error)
 }
 
-// ServiceConfig holds the ports of a service. Every port but Freezes,
-// Switches, Now and NewID is required.
+// ServiceConfig holds the ports of a service. Every port but RefProtected,
+// Freezes, Switches, Now and NewID is required.
 type ServiceConfig struct {
 	Store   Store
 	Units   UnitResolver
@@ -360,9 +389,9 @@ func (s *service) StartOnce(ctx context.Context, a Actor, req StartRequest) (Job
 	spec.Defaulted = DefaultedValues(&req, &spec)
 	spec.LocationSource = locationSource(&req, &spec)
 
-	err = fixRefProtected(ctx, s.refProtected, unit, &req, &spec)
+	err = fixRefProtected(ctx, s.refProtected, unit, &spec)
 	if err != nil {
-		return Job{}, false, err
+		return Job{}, false, startRefusal(&spec, err)
 	}
 
 	err = s.authorize(ctx, a, &spec, &req)
@@ -387,19 +416,22 @@ func (s *service) StartOnce(ctx context.Context, a Actor, req StartRequest) (Job
 }
 
 // fixRefProtected sets Spec.RefProtected from the source-filter port, so a
-// planner can neither set it nor hide it. A nil port keeps it false. A port
-// error refuses the start: an unreadable filter must not start a job as
+// planner can neither set it nor hide it. The ref is the ref of the planned
+// location, which is also the ref of a location that the server took from the
+// settings. A nil port sets it false. A port error refuses the start with a
+// *SourceFilterError: an unreadable filter must not start a job as
 // unprotected.
-func fixRefProtected(
-	ctx context.Context, port RefProtected, unit identity.Object, req *StartRequest, spec *Spec,
-) error {
+func fixRefProtected(ctx context.Context, port RefProtected, unit identity.Object, spec *Spec) error {
+	// The planner does not decide the flag: clear any value that it set.
+	spec.RefProtected = false
+
 	if port == nil {
 		return nil
 	}
 
-	protected, err := port.RefProtected(ctx, unit.Namespace(), req.Location.Ref)
+	protected, err := port.RefProtected(ctx, unit.Namespace(), spec.Location.Ref)
 	if err != nil {
-		return fmt.Errorf("%w: ref protected: %w", ErrInvalid, err)
+		return &SourceFilterError{Namespace: unit.Namespace(), Err: err}
 	}
 
 	spec.RefProtected = protected

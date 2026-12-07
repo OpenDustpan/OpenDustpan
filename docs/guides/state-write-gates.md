@@ -427,6 +427,44 @@ a gate in error, and 503 when the engine does not answer.
 | `gate.rule-failed` | A gate gave an error, or its message cannot render. |
 | `gate.unavailable` | The policy engine did not answer. |
 
+## Facts that the server fixes when a job starts
+
+The server fixes some facts of a job at the start and keeps them in the job
+record. One fact is `refProtected`. It is `true` when the ref of the code
+location of the job is an exact entry of `protectedBranches` in the source
+filter of the namespace. The ref can come from the start body or from the
+settings of the unit.
+
+- The caller cannot set `refProtected`. A start body that has the field gets
+  `400` with the code `job.invalid` and the text `Unknown field refProtected.
+  The server sets this fact.`, and the server makes no job.
+- The server reads the source filter at the start only. A later change of the
+  filter does not change a job that already started.
+- A branch name is exact. The entry `release/1` does not match `release/10` or
+  `release/1/x`, and a glob such as `release/*` is not a valid entry. The
+  match is case-sensitive.
+- If the server cannot read the filter, it refuses the start with `503`, the
+  code `job.source-filter-unavailable` and the text `Source filter of
+  <namespace> is not available. Retry the start.` It does not start a job as
+  not protected, and the audit log records the refusal.
+- The job answer always shows the field: `"refProtected":true` for a job from
+  a protected ref, and `"refProtected":false` for every other job.
+
+To try it, set one protected branch, start two jobs and read the answer of each:
+
+```sh
+curl -X PUT -H "Authorization: token $TOKEN" -H "Content-Type: application/json" \
+  -d '{"submodules":[],"largeFiles":[],"failOnDenied":false,"protectedBranches":["main"]}' \
+  http://127.0.0.1:8080/api/dustpan/v1/namespaces/$NAMESPACE/source-filter
+curl -X POST -H "Authorization: token $TOKEN" -H "Content-Type: application/json" \
+  -d '{"unit":{"tool":"opentofu","name":"net"},"operation":"plan","pool":"ci","location":{"repository":"acme/infra","ref":"main","directory":"net"},"reason":"check"}' \
+  http://127.0.0.1:8080/api/dustpan/v1/namespaces/$NAMESPACE/jobs
+```
+
+Send the same start with `"ref":"feature/x"` for the second job. The first
+answer shows `"refProtected":true`. The second answer shows
+`"refProtected":false`.
+
 ## Outcomes
 
 - `deny`: the write is refused.
