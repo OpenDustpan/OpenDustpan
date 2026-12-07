@@ -312,10 +312,6 @@ func classifyStart(err error) (problem.Problem, bool) {
 		return problem.Refused(err, http.StatusUnprocessableEntity, errcode.RequestIdempotencyKeyReused), true
 	case errors.Is(err, namespace.ErrFenced):
 		return problem.Refused(err, http.StatusConflict, errcode.NamespaceFenced), true
-	case errors.Is(err, job.ErrSourceFilterUnavailable):
-		// The text is fixed: the port error can hold driver text.
-		return problem.RefusedText(sourceFilterText(err),
-			http.StatusServiceUnavailable, errcode.JobSourceFilterUnavailable), true
 	default:
 		return classifyJobRefusal(err)
 	}
@@ -342,6 +338,10 @@ func classifyJobRefusal(err error) (problem.Problem, bool) {
 		// start fails closed, and the text names the requirement to change.
 		return problem.RefusedText(problem.Detail(err, gate.ErrUnavailable),
 			http.StatusServiceUnavailable, errcode.GateUnavailable), true
+	case errors.Is(err, job.ErrSourceFilterUnavailable):
+		// The text is fixed: the port error can hold driver text.
+		return problem.RefusedText(sourceFilterText(err),
+			http.StatusServiceUnavailable, errcode.JobSourceFilterUnavailable), true
 	case errors.Is(err, job.ErrPolicyDenied):
 		return problem.Refused(err, http.StatusForbidden, errcode.JobPolicyDenied), true
 	case errors.Is(err, job.ErrGateEnforced):
@@ -353,6 +353,15 @@ func classifyJobRefusal(err error) (problem.Problem, bool) {
 		return problem.Refused(err, http.StatusConflict, errcode.JobWrongState), true
 	case errors.Is(err, job.ErrNotRequester):
 		return problem.Refused(err, http.StatusForbidden, errcode.AccessDenied), true
+	}
+
+	return classifyJobHold(err)
+}
+
+// classifyJobHold maps a freeze and a limit that hold a job back. An error
+// that no case knows goes on to classifyApproval.
+func classifyJobHold(err error) (problem.Problem, bool) {
+	switch {
 	case errors.Is(err, job.ErrFrozen), errors.Is(err, job.ErrFreezeActive):
 		return problem.Refused(err, http.StatusConflict, errcode.JobFrozen), true
 	case errors.Is(err, job.ErrLimit):

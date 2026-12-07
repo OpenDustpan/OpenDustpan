@@ -78,11 +78,23 @@ func TestStartSourceFilterUnavailable(t *testing.T) {
 		t.Errorf("body = %s, want the code and the text of an unavailable source filter", body)
 	}
 
+	if loc := rec.Header().Get("Location"); loc != "" || strings.Contains(body, `"id":"job-`) {
+		t.Errorf("Location = %q, body = %s, want no job in the answer", loc, body)
+	}
+
 	for _, leak := range []string{"hunter2", "10.0.0.7", "pq:"} {
 		if strings.Contains(body, leak) {
 			t.Errorf("body = %s, leaks %q", body, leak)
 		}
 	}
+
+	assertSourceFilterDenial(t, entries)
+}
+
+// assertSourceFilterDenial checks that the start left one denial entry whose
+// reason names the unreadable source filter and holds no driver text.
+func assertSourceFilterDenial(t *testing.T, entries *recordingAudit) {
+	t.Helper()
 
 	if len(entries.entries) != 1 {
 		t.Fatalf("audit entries = %d, want 1", len(entries.entries))
