@@ -1658,6 +1658,34 @@ func clearUploadReceipt(t *testing.T, f fixture, id workspace.StateVersionID) {
 	f.store.mu.Unlock()
 }
 
+// checkRetrySizeMismatch keeps the MD5 of the receipt and sets its size to
+// one byte more than the request. A retry with the request bytes then
+// matches the MD5 and not the size, so the case fails when the comparison
+// drops the size half.
+func checkRetrySizeMismatch(t *testing.T) {
+	t.Helper()
+
+	f := newFixtureSized(t, openFixtureBlobs(t), blobguardtest.None{}, nil, 1<<20)
+	pending, merged := mergedUpload(t, f)
+	f.store.mu.Lock()
+	stored := f.store.versions[merged.ID]
+	stored.Received.Size = int64(len(mergeRequest)) + 1
+	f.store.versions[merged.ID] = stored
+	f.store.mu.Unlock()
+	if stored.Received.MD5 != rawSum(mergeRequest) {
+		t.Fatal("the receipt must keep the MD5 of the request")
+	}
+	_, err := f.svc.MergeStateUpload(
+		t.Context(),
+		pending.Version.ID,
+		pending.Upload,
+		strings.NewReader(mergeRequest),
+	)
+	if !errors.Is(err, workspace.ErrUploadDenied) {
+		t.Fatalf("retry with the MD5 and not the size of the receipt: %v, want ErrUploadDenied", err)
+	}
+}
+
 func checkRetryTampered(t *testing.T) {
 	t.Helper()
 
@@ -1719,6 +1747,12 @@ func TestMergeRetry_ComparesUploadReceipt(t *testing.T) {
 		t.Parallel()
 
 		checkRetryTampered(t)
+	})
+
+	t.Run("e: a receipt with the MD5 and another size denies the request bytes", func(t *testing.T) {
+		t.Parallel()
+
+		checkRetrySizeMismatch(t)
 	})
 }
 
