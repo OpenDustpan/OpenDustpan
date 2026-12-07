@@ -501,6 +501,47 @@ func checkConcurrentWinner(t *testing.T, baseContent string) {
 	}
 }
 
+// TestMergeAtomicCommit_LaterCommitFromSameSerialRefused creates two versions
+// from the same current serial and merges them one after the other. The
+// second merge commits from a serial that is no longer current, so it fails
+// with ErrInstanceConflict and the serial stays at the serial of the first.
+func TestMergeAtomicCommit_LaterCommitFromSameSerialRefused(t *testing.T) {
+	t.Parallel()
+
+	f := newFixtureSized(t, openFixtureBlobs(t), blobguardtest.None{}, nil, 1<<20)
+	ctx := t.Context()
+	baseContent := `{"version":4,"serial":1,"lineage":"l1","outputs":{},"resources":[{"mode":"managed","type":"null_resource","name":"a","provider":"provider[\"registry.opentofu.org/hashicorp/null\"]","instances":[{"schema_version":0,"attributes":{"id":"a0"}}]},{"mode":"managed","type":"null_resource","name":"b","provider":"provider[\"registry.opentofu.org/hashicorp/null\"]","instances":[{"schema_version":0,"attributes":{"id":"b0"}}]}]}`
+	pushPairBase(t, f, baseContent)
+	upA := `{"version":4,"serial":2,"lineage":"l1","outputs":{},"resources":[{"mode":"managed","type":"null_resource","name":"a","provider":"provider[\"registry.opentofu.org/hashicorp/null\"]","instances":[{"schema_version":0,"attributes":{"id":"a1"}}]},{"mode":"managed","type":"null_resource","name":"b","provider":"provider[\"registry.opentofu.org/hashicorp/null\"]","instances":[{"schema_version":0,"attributes":{"id":"b0"}}]}]}`
+	upB := `{"version":4,"serial":2,"lineage":"l1","outputs":{},"resources":[{"mode":"managed","type":"null_resource","name":"a","provider":"provider[\"registry.opentofu.org/hashicorp/null\"]","instances":[{"schema_version":0,"attributes":{"id":"a0"}}]},{"mode":"managed","type":"null_resource","name":"b","provider":"provider[\"registry.opentofu.org/hashicorp/null\"]","instances":[{"schema_version":0,"attributes":{"id":"b1"}}]}]}`
+	pendingA, err := f.svc.BeginState(
+		workspace.WithJob(ctx, "job-a"), f.ws.ID, "alice", newState("l1", 2, upA), authority(forcedOnly(), nil),
+	)
+	if err != nil {
+		t.Fatalf("begin A: %v", err)
+	}
+	pendingB, err := f.svc.BeginState(
+		workspace.WithJob(ctx, "job-b"), f.ws.ID, "alice", newState("l1", 2, upB), authority(forcedOnly(), nil),
+	)
+	if err != nil {
+		t.Fatalf("begin B: %v", err)
+	}
+	if _, err = f.svc.MergeStateUpload(ctx, pendingA.Version.ID, pendingA.Upload, strings.NewReader(upA)); err != nil {
+		t.Fatalf("merge A: %v", err)
+	}
+	_, err = f.svc.MergeStateUpload(ctx, pendingB.Version.ID, pendingB.Upload, strings.NewReader(upB))
+	if !errors.Is(err, workspace.ErrInstanceConflict) {
+		t.Fatalf("merge B: %v, want ErrInstanceConflict", err)
+	}
+	cur, err := f.svc.Current(ctx, f.ws.ID)
+	if err != nil {
+		t.Fatalf("current: %v", err)
+	}
+	if cur.ID != pendingA.Version.ID || cur.Serial != 2 {
+		t.Fatalf("current = %s serial %d, want %s serial 2", cur.ID, cur.Serial, pendingA.Version.ID)
+	}
+}
+
 func checkCrashSafety(ctx context.Context, t *testing.T, f fixture) {
 	t.Helper()
 
@@ -1360,6 +1401,39 @@ func endClaimOfJob(ctx context.Context, t *testing.T, f fixture, job string) {
 	}
 }
 
+// checkFindClaimNewest ends the first claim of job-a and registers a second
+// claim for job-a. The lookup takes the newest claim, so the upload merges
+// and does not answer ErrClaimEnded from the older claim.
+func checkFindClaimNewest(t *testing.T) {
+	t.Helper()
+
+	f := newFixtureSized(t, openFixtureBlobs(t), blobguardtest.None{}, nil, 1<<20)
+	base := claimedFixture(t, f)
+	ctx := t.Context()
+	endClaimOfJob(ctx, t, f, "job-a")
+	if _, err := f.svc.Unlock(ctx, f.ws.ID, "alice"); err != nil {
+		t.Fatalf("unlock: %v", err)
+	}
+	registerClaim(t, f, "job-a", base.ID, "null_resource.a")
+	if _, err := f.svc.Lock(ctx, f.ws.ID, "alice", "apply"); err != nil {
+		t.Fatalf("lock again: %v", err)
+	}
+	pending, err := f.svc.BeginState(
+		workspace.WithJob(ctx, "job-a"), f.ws.ID, "alice",
+		newState("l1", 2, mergeRequest), authority(forcedOnly(), nil),
+	)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	got, err := f.svc.MergeStateUpload(ctx, pending.Version.ID, pending.Upload, strings.NewReader(mergeRequest))
+	if err != nil {
+		t.Fatalf("upload: %v, want the merge of the newest claim", err)
+	}
+	if got.MD5 == got.Received.MD5 {
+		t.Fatalf("merged = false, want true (MD5 %x, receipt %x)", got.MD5, got.Received.MD5)
+	}
+}
+
 func checkFindClaimLockID(t *testing.T) {
 	t.Helper()
 
@@ -1536,6 +1610,12 @@ func TestMergeStateUpload_FindsClaimByJob(t *testing.T) {
 			checkFindClaimTableCase(t, findClaimCase{job: tc.job, end: tc.end, wantErr: tc.wantErr, merged: tc.merged})
 		})
 	}
+
+	t.Run("the newest claim of the job selects the path", func(t *testing.T) {
+		t.Parallel()
+
+		checkFindClaimNewest(t)
+	})
 
 	t.Run("a version with a LockID takes the upload path", func(t *testing.T) {
 		t.Parallel()

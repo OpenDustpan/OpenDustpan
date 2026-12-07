@@ -607,6 +607,9 @@ func cloneObject(obj map[string]any) (map[string]any, error) {
 	if err := d.Decode(&out); err != nil {
 		return nil, fmt.Errorf("%w: copy state object: %w", ErrBadState, err)
 	}
+	if out == nil {
+		return nil, fmt.Errorf("%w: copy state object: not an object", ErrBadState)
+	}
 	return out, nil
 }
 
@@ -630,11 +633,10 @@ func (s *Service) claimForJob(ctx context.Context, ws ID, jobID string) (Claim, 
 		if c.State != ClaimAccepted && c.State != ClaimEnded {
 			continue
 		}
-		// ListClaims returns newest first; keep the newest matching claim.
-		if !found {
-			out = c
-			found = true
-		}
+		// ListClaims returns the claims in accept order, oldest first, so
+		// the last match is the newest claim.
+		out = c
+		found = true
 	}
 	return out, found, nil
 }
@@ -963,8 +965,14 @@ func (s *Service) finalizeMergedVersion(
 	sv.Serial = in.current.Serial + 1
 	sv.Lineage = in.current.Lineage
 	sv.MD5 = in.stored.digest.MD5
+	// The finalize is a compare-and-swap on the current version in the fenced
+	// transaction: of two merges from the same current version, one commits.
 	if finalizeErr := s.states.FinalizeStateVersionExpecting(ctx, sv, in.fence, in.current.ID); finalizeErr != nil {
 		wrapped := fmt.Errorf("finalize state %s: %w", sv.ID, finalizeErr)
+		if errors.Is(finalizeErr, ErrConcurrentModification) {
+			lost := fmt.Errorf("%w: another merge committed after %s: %w", ErrInstanceConflict, in.current.ID, wrapped)
+			return StateVersion{}, errors.Join(lost, s.deleteOnCleanup(ctx, in.workspace, in.stored.key))
+		}
 		if rejected(wrapped) {
 			return StateVersion{}, errors.Join(wrapped, s.deleteOnCleanup(ctx, in.workspace, in.stored.key))
 		}
@@ -1009,6 +1017,17 @@ func (s *Service) MergeStateUpload(
 	if !resolution.found {
 		return s.uploadAfterCheck(ctx, sv, content)
 	}
+	return s.mergeClaimUpload(ctx, sv, &resolution, content)
+}
+
+// mergeClaimUpload merges the upload of a claim-bound version into the
+// current state and commits the result with the next serial.
+func (s *Service) mergeClaimUpload(
+	ctx context.Context,
+	sv StateVersion,
+	resolution *mergeClaimResolution,
+	content io.Reader,
+) (StateVersion, error) {
 	w, fence, wsErr := s.mergeWorkspace(ctx, sv.Workspace)
 	if wsErr != nil {
 		return StateVersion{}, wsErr
@@ -1017,17 +1036,11 @@ func (s *Service) MergeStateUpload(
 	if readErr != nil {
 		return StateVersion{}, readErr
 	}
-	cur, curErr := s.Current(ctx, sv.Workspace)
+	cur, curErr := s.mergeCurrent(ctx, sv)
 	if curErr != nil {
 		return StateVersion{}, curErr
 	}
-	docs, docsErr := s.loadMergeDocs(ctx, resolution.base, cur)
-	if docsErr != nil {
-		return StateVersion{}, docsErr
-	}
-	merged, changed, mergeErr := mergeClaimState(
-		resolution.merge, docs.base, docs.cur, uploadDoc, mergeStrictOptions{forced: sv.Force},
-	)
+	merged, changed, mergeErr := s.computeMerge(ctx, sv, resolution, cur, uploadDoc)
 	if mergeErr != nil {
 		return StateVersion{}, mergeErr
 	}
@@ -1041,4 +1054,39 @@ func (s *Service) MergeStateUpload(
 		workspace: w, fence: fence, version: sv, current: cur,
 		stored: stored, dataLen: len(data), changed: changed,
 	})
+}
+
+// mergeCurrent returns the current version that the merge commits from. The
+// create of sv declared the next serial of the current version at that time.
+// A current version with another serial means that a different commit landed
+// after the create, so the merge refuses it and the client replans from
+// latest. The commit compares the current version again in its transaction.
+func (s *Service) mergeCurrent(ctx context.Context, sv StateVersion) (StateVersion, error) {
+	cur, err := s.Current(ctx, sv.Workspace)
+	if err != nil {
+		return StateVersion{}, err
+	}
+	if cur.Serial != sv.Serial-1 {
+		return StateVersion{}, fmt.Errorf(
+			"%w: current serial %d is not the serial %d of the create of %s",
+			ErrInstanceConflict, cur.Serial, sv.Serial-1, sv.ID,
+		)
+	}
+	return cur, nil
+}
+
+// computeMerge reads the base and the current state and merges the upload
+// into the current state.
+func (s *Service) computeMerge(
+	ctx context.Context,
+	sv StateVersion,
+	resolution *mergeClaimResolution,
+	cur StateVersion,
+	uploadDoc map[string]any,
+) (map[string]any, map[string]struct{}, error) {
+	docs, docsErr := s.loadMergeDocs(ctx, resolution.base, cur)
+	if docsErr != nil {
+		return nil, nil, docsErr
+	}
+	return mergeClaimState(resolution.merge, docs.base, docs.cur, uploadDoc, mergeStrictOptions{forced: sv.Force})
 }
