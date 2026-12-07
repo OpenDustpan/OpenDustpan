@@ -297,6 +297,10 @@ The server SHALL authorize start, resume, finish and the reads of a rotation wit
 - **WHEN** A caller sends an access token to start or finish.
 - **THEN** The answer is `mfa.fresh-step-required`.
 
+#### Scenario: Fresh guard of the start and finish routes
+- **WHEN** A request reaches the start or the finish route.
+- **THEN** `Handler.fresh` calls `requireFresh` (`internal/api/server/freshness.go`) before the handler runs. A request with no console session gets 403 `mfa.fresh-step-required`. A request with a console session and no freshness check in its context fails closed. Each refusal writes one failure entry for `installation:rotate-key-encryption-key` on `ServerObject()`, and the rotation does not change. The resume route and the two read routes have no fresh guard.
+
 ### Requirement: Stage the old key
 
 The process SHALL read the old key from `DUSTPAN_KEY_ENCRYPTION_KEY_OLD` or `DUSTPAN_KEY_ENCRYPTION_KEY_OLD_FILE`, never from a flag.
@@ -340,6 +344,10 @@ The server SHALL give five routes under `/api/dustpan/v1/key-rotations`, and the
 #### Scenario: Status and resume
 - **WHEN** The user runs `opendustpan key-rotation status` or `resume` with a token.
 - **THEN** The command sends the matching requests and prints the result.
+
+#### Scenario: Settings of the command
+- **WHEN** The user runs a command of the group `opendustpan key-rotation`.
+- **THEN** The command takes the settings `SettingsFor("server", "ca-file")` and no `target`. The store check (`internal/cli/store_check.go:11`) takes `SettingsFor("server", "ca-file", "target")`, but a rotation holds no backup target.
 
 #### Scenario: Start and finish print the path
 - **WHEN** The user runs `opendustpan key-rotation start` or `finish`.

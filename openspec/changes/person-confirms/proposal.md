@@ -1,3 +1,6 @@
+---
+version: 3
+---
 Roadmap: `docs/roadmap.md:775` (A person confirms it).
 
 ## Re-scope (ADR 402, 2026-12-05)

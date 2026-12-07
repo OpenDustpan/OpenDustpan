@@ -20,9 +20,30 @@ cannot start an apply job.
    layer that it can reach: the HTTP handler of the reviews route, of the
    apply route and of the jobs start route, the change order service and the
    store transaction of the apply.
-3. **The e2e step counts provider calls.** The e2e test provider records each
-   apply call. The step checks zero apply calls and zero new state versions
-   before the apply request, and one for each changed unit after it.
+3. **The e2e step counts apply calls.** Each unit of the e2e step records
+   each apply call (decision 4). The step checks zero apply calls and zero
+   new state versions before the apply request, and one for each changed unit
+   after it.
+4. **The apply counter is the built-in `terraform_data` resource, not a new
+   provider binary.** The given option was an e2e test provider that counts
+   apply calls. The e2e suite builds no runnable provider: it fills a
+   verified mirror of pinned real providers (`e2e/providers.go`), and
+   `buildProvider` in `e2e/registry_test.go` zips a fake binary for the
+   registry tests only. A provider that OpenTofu can run needs the plugin
+   protocol, and `go.mod` has no gRPC or plugin library, so a new provider
+   needs a new dependency that the owner must approve. The suite already
+   counts apply work without a provider: `tofuSlowConfig` in
+   `e2e/e2e_test.go` uses `terraform_data` with a `local-exec` provisioner.
+   So each unit of the step has one `terraform_data` resource with
+   `triggers_replace` set to the input of the unit and a `local-exec`
+   provisioner that appends the unit name as one line to a counter file in a
+   directory of the test (`t.TempDir()`). A plan does not run a provisioner,
+   so the file stays empty until the apply. The helpers live in NEW file
+   `e2e/apply_counter_test.go`: `applyCounterUnit(dir, unit string) string`
+   writes the configuration of one unit, and `applyCalls(t, dir) map[string]int`
+   reads the file. If the runner of the e2e step cannot write to the test
+   directory, task 0.1 records it and the lead decides again before task 2.1.
+   (lead-approved 2026-12-07)
 
 ## Contract
 

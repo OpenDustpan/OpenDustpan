@@ -1,3 +1,6 @@
+---
+version: 4
+---
 Issue: #4100.
 
 Roadmap: `docs/roadmap.md:729` (The review holds).
