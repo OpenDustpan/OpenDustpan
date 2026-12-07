@@ -23,6 +23,6 @@
 ## 4. Definition of done
 
 - [ ] 4.1 Confirm the wiring of the report route and its declared action. Check: TestRouteHookReadsTheScopeAndTheEnforcedFields passes
-- [ ] 4.2 Add an e2e step in the NEW file e2e/sweep_claim_test.go: a runner with a runner key polls and claims a sweep on /runner/v1, then sends a header with a scope outside the target to PUT /runner/v1/session/sweep-report. Expect 400 invalid and a failed sweep. Check: make e2e step passes.
+- [ ] 4.2 Add an e2e step in the NEW file e2e/sweep_claim_test.go, with its seed helper in the NEW file e2e/sweep_seed.go (it seeds a sweep target and a scan, and reads the status of the scan; no helper with this job exists in e2e/): a runner with a runner key polls and claims a sweep on /runner/v1, then sends a header with a scope outside the target to PUT /runner/v1/session/sweep-report. Expect 400 invalid and a failed sweep. Check: make e2e step passes.
 - [ ] 4.3 Run the usability check from the guide alone. Check: each error names its one command.
 - [ ] 4.4 Run make check and make docs-lint. Check: make check with zero findings. Confirmed by: CI (the agent runs the fast checks only)
