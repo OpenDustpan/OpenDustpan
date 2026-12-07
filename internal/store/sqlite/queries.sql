@@ -1014,7 +1014,7 @@ INSERT INTO state_versions (
 -- name: GetStateVersion :one
 SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
        force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
-       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted
+       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size
 FROM state_versions
 WHERE id = ?;
 
@@ -1030,7 +1030,7 @@ WHERE sv.id = ? AND sv.workspace_id = ? AND w.namespace = ?;
 -- break by ID, as the port comment promises. The caller normalizes the page.
 SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
        force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
-       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted
+       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size
 FROM state_versions
 WHERE workspace_id = ? AND status = 'finalized'
 ORDER BY finalized_at_ms DESC, id ASC
@@ -1095,7 +1095,7 @@ WHERE w.id = ?;
 -- expiry break by ID, as the port comment promises.
 SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
        force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
-       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted
+       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size
 FROM state_versions
 WHERE workspace_id = ? AND status = 'pending' AND upload_expires_at_ms < ?
 ORDER BY upload_expires_at_ms ASC, id ASC;
@@ -1130,7 +1130,7 @@ WHERE id = ?;
 -- document: a streamed write declares them only after its content is read
 -- and its row holds placeholders until then.
 UPDATE state_versions
-SET serial = @serial, lineage = @lineage, md5 = @md5, outputs = @outputs, status = @status, finalized_at_ms = @finalized_at_ms, size = @size, client_encrypted = @client_encrypted
+SET serial = @serial, lineage = @lineage, md5 = @md5, outputs = @outputs, status = @status, finalized_at_ms = @finalized_at_ms, size = @size, client_encrypted = @client_encrypted, received_md5 = @received_md5, received_size = @received_size
 WHERE id = @id AND status = 'pending' AND content_key = @content_key;
 
 -- name: SetWorkspaceCurrent :exec
@@ -1144,7 +1144,7 @@ WHERE id = ?;
 SELECT sv.id, sv.workspace_id, sv.status, sv.serial, sv.lineage, sv.md5, sv.size,
        sv.content_key, sv.outputs, sv.force, sv.upload_digest, sv.upload_expires_at_ms,
        sv.holder, sv.lock_id, sv.created_at_ms, sv.finalized_at_ms, sv.restored_from, sv.sealed,
-       sv.sensitive_marks, sv.fenced_by, unlocked_write, origin_job, sv.client_encrypted
+       sv.sensitive_marks, sv.fenced_by, unlocked_write, origin_job, sv.client_encrypted, sv.received_md5, sv.received_size
 FROM state_versions AS sv
 JOIN workspaces AS w ON w.current_state_version_id = sv.id
 WHERE w.id = ?;
@@ -3917,6 +3917,16 @@ DELETE FROM workspace_claims WHERE workspace_id = ?;
 -- name: EndWorkspaceClaim :execrows
 -- Ends one accepted claim. A claim that is not accepted stays as it is.
 UPDATE workspace_claims SET state = 'ended', ended_at_ms = ? WHERE id = ? AND state = 'accepted';
+
+-- name: GetLiveClaimOfStateVersion :one
+-- The ID of the claim when it is live for the state version: it is on the
+-- workspace of the version, its job is the origin job of the version and is
+-- not empty, it is accepted, and it has no lease or a lease that ends after
+-- now_ms. Any other claim gives no row.
+SELECT c.id
+FROM workspace_claims AS c JOIN state_versions AS v ON v.workspace_id = c.workspace_id AND v.origin_job = c.job_id
+WHERE c.id = sqlc.arg(claim_id) AND v.id = sqlc.arg(version_id) AND c.job_id <> '' AND c.state = 'accepted'
+  AND (c.lease_ends_at_ms = 0 OR c.lease_ends_at_ms > sqlc.arg(now_ms));
 
 -- name: InsertWorkspaceClaim :exec
 -- The sequence number is the next one of the workspace. The caller holds the

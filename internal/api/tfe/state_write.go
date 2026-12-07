@@ -9,10 +9,12 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/api/tofuunit"
 	"opendustpan.org/opendustpan/internal/bodygate"
 	"opendustpan.org/opendustpan/internal/token"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -335,12 +337,63 @@ func (h *Handler) uploadState(
 	ctx = workspace.WithBudget(ctx, release)
 
 	if _, err := h.workspaces.Upload(ctx, id, tok, r.Body); err != nil {
+		// The server audits each call that reaches it, a refusal included. A
+		// refusal whose entry is lost answers 500, never the refusal alone.
+		if errors.Is(err, workspace.ErrUploadDenied) {
+			if auditErr := h.appendUploadDenial(r, id, err); auditErr != nil {
+				h.failAudit(ctx)
+				h.writeInternal(ctx, w)
+
+				return
+			}
+		}
+
 		h.writeError(ctx, w, err)
 
 		return
 	}
 
 	w.WriteHeader(http.StatusOK)
+}
+
+// appendUploadDenial writes the audit entry of an upload that the service
+// refused with ErrUploadDenied after the capability check of the route
+// passed, such as a retry of a version with no upload receipt or a retry with
+// other content. The upload carries no sign-in, so the subject is the holder
+// that declared the version and got its capability. The reason is the text of
+// the refusal. It returns an error when it cannot read the version or write
+// the entry, so the caller fails closed.
+func (h *Handler) appendUploadDenial(r *http.Request, id workspace.StateVersionID, refusal error) error {
+	ctx := r.Context()
+
+	sv, err := h.workspaces.ReadState(ctx, id)
+	if err != nil {
+		return fmt.Errorf("read state version %s for the denial entry: %w", id, err)
+	}
+
+	ws, err := h.workspaces.GetByID(ctx, sv.Workspace)
+	if err != nil {
+		return fmt.Errorf("read workspace of state version %s for the denial entry: %w", id, err)
+	}
+
+	obj, err := unitObject(ws.Ref)
+	if err != nil {
+		return err
+	}
+
+	// The holder of the capability is known only by the subject and the job
+	// that the version recorded at create. The other facts of a principal
+	// stay empty: no credential signed this request in.
+	holder := identity.Principal{
+		Subject: sv.Holder, DisplayName: "", Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
+		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: "", Credential: "",
+		JobID: sv.Origin.Job,
+	}
+
+	return h.rules().Append(ctx, tofuunit.Entry(r, holder, obj, tofuunit.Detail{
+		At: time.Now().UTC(), Action: identity.ActionUnitWrite, Version: sv.ID.String(), ValuePath: "",
+		Kind: audit.KindChange, Outcome: audit.OutcomeDenied, Reason: refusal.Error(),
+	}))
 }
 
 // uploadJSONState serves PUT /api/v2/json-state-uploads/{id}/{token}. It

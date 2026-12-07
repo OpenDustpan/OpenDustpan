@@ -1509,6 +1509,8 @@ type StateVersion struct {
 	UnlockedWrite     bool
 	OriginJob         string
 	ClientEncrypted   pgtype.Bool
+	ReceivedMd5       []byte
+	ReceivedSize      int64
 }
 
 type StoreCheck struct {

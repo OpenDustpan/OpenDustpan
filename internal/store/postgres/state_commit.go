@@ -2,6 +2,10 @@ package postgres
 
 import (
 	"context"
+	"errors"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
@@ -31,6 +35,51 @@ func (c stateCommit) FinalizeStateVersionExpecting(
 	ctx context.Context, sv workspace.StateVersion, expect workspace.StateVersionID,
 ) error {
 	return c.commitFinalize(ctx, sv, &expect)
+}
+
+// FinalizeStateVersionForClaim finalizes sv as FinalizeStateVersionExpecting
+// does with c.Expect, and checks in the same transaction, under the workspace
+// row lock, that the claim of c is live for the stored version.
+func (c stateCommit) FinalizeStateVersionForClaim(
+	ctx context.Context, sv workspace.StateVersion, claim workspace.ClaimFinalize,
+) error {
+	row, err := codec.FinalizeStateVersionRow(sv)
+	if err != nil {
+		return err
+	}
+
+	return c.store.inFencedTx(ctx, c.fence, func(q *db.Queries) error {
+		tx := unitStateTx{q: q, logger: c.store.logger}
+
+		wrow, guardErr := checkFinalizeGuards(ctx, q, sv, row, &claim.Expect)
+		if guardErr != nil {
+			return guardErr
+		}
+
+		if liveErr := checkClaimLive(ctx, q, row.ID, claim); liveErr != nil {
+			return liveErr
+		}
+
+		return writeFinalize(ctx, tx, wrow, row)
+	})
+}
+
+// checkClaimLive returns ErrClaimEnded unless the claim of c is live for the
+// stored version versionID. The query locks the claim row FOR SHARE, so an end
+// of the claim waits for this transaction.
+func checkClaimLive(ctx context.Context, q *db.Queries, versionID string, c workspace.ClaimFinalize) error {
+	_, err := q.GetLiveClaimOfStateVersion(ctx, db.GetLiveClaimOfStateVersionParams{
+		ClaimID: c.ClaimID, VersionID: versionID, NowMs: codec.Millis(c.Now),
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("%w: claim %s", workspace.ErrClaimEnded, c.ClaimID)
+	}
+
+	if err != nil {
+		return fmt.Errorf("read claim of the finalize: %w", err)
+	}
+
+	return nil
 }
 
 // commitFinalize finalizes sv in one fenced transaction, with the expected

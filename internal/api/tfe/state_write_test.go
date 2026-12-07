@@ -631,10 +631,12 @@ func TestUploadStateErrors(t *testing.T) {
 				return workspace.StateVersion{}, tc.upload
 			})
 
+			// A denied upload reads its finalized version for the denial
+			// entry, so the cases upload to a version that the stub holds.
 			rec := httptest.NewRecorder()
 			setup.handler.ServeHTTP(
 				rec,
-				uploadRequest(t, "/api/v2/state-uploads/sv-new123/"+setup.reveal, "state"),
+				uploadRequest(t, "/api/v2/state-uploads/sv-test123/"+setup.reveal, "state"),
 			)
 
 			checkJSONAPIError(t, rec, tc.want)

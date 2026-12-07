@@ -1838,6 +1838,14 @@ func (s *fakeBackupStore) FinalizeStateVersionExpecting(
 	return backupFinalize(s, sv, fence, &expect)
 }
 
+// FinalizeStateVersionForClaim implements workspace.StateStore. The fake keeps
+// no claims, so no claim is live and each call is ErrClaimEnded.
+func (s *fakeBackupStore) FinalizeStateVersionForClaim(
+	context.Context, workspace.StateVersion, namespace.Fence, workspace.ClaimFinalize,
+) error {
+	return workspace.ErrClaimEnded
+}
+
 // backupFinalize finalizes sv, and checks the current version when expect is set.
 func backupFinalize(
 	s *fakeBackupStore, sv workspace.StateVersion, fence namespace.Fence, expect *workspace.StateVersionID,
