@@ -615,6 +615,31 @@ type NamespaceDefault struct {
 	Entry audit.Entry
 }
 
+// CheckOwner reports ErrInvalid when d does not belong to the namespace ns:
+// the collection must be in ns, each rule must be in ns, and each rule must
+// name the collection of d by its ID. A store calls it before it writes the
+// default, so a default of one namespace cannot reach another namespace.
+func (d *NamespaceDefault) CheckOwner(ns namespace.Name) error {
+	if d.Collection.Ref.Namespace != ns {
+		return fmt.Errorf("%w: default collection is in namespace %q, want %q",
+			ErrInvalid, d.Collection.Ref.Namespace, ns)
+	}
+
+	for i := range d.Rules {
+		if d.Rules[i].Namespace != ns {
+			return fmt.Errorf("%w: default rule %d is in namespace %q, want %q",
+				ErrInvalid, i, d.Rules[i].Namespace, ns)
+		}
+
+		if d.Rules[i].CollectionID != d.Collection.ID {
+			return fmt.Errorf("%w: default rule %d names collection %q, want %q",
+				ErrInvalid, i, d.Rules[i].CollectionID, d.Collection.ID)
+		}
+	}
+
+	return nil
+}
+
 // CreateOptions are the options of Service.CreateNamespace.
 type CreateOptions struct {
 	// DefaultPlacement stores the collection default and one catch-all

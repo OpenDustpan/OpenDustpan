@@ -583,7 +583,7 @@ func (s *Store) CreateNamespaceWithGrants(
 			return err
 		}
 
-		return insertNamespaceDefault(ctx, tx.q, d, defaultEntries)
+		return insertNamespaceDefault(ctx, tx.q, ns.Name, d, defaultEntries)
 	})
 }
 
@@ -598,6 +598,12 @@ func namespaceDefaultEntries(
 	}
 
 	if err := validServerEntry(e); err != nil {
+		return nil, err
+	}
+
+	// The default must belong to the new namespace. The insert checks this
+	// again, and the service builds the default for ns.
+	if err := d.CheckOwner(ns.Name); err != nil {
 		return nil, err
 	}
 
@@ -659,11 +665,19 @@ func namespaceDefaultEntries(
 func insertNamespaceDefault(
 	ctx context.Context,
 	q *db.Queries,
+	ns namespace.Name,
 	d *access.NamespaceDefault,
 	entries []audit.Entry,
 ) error {
 	if d == nil {
 		return nil
+	}
+
+	// Defense in depth: namespaceDefaultEntries checks the owner before the
+	// transaction starts. This check stays so that a new caller of the insert
+	// cannot write a default into a namespace that does not own it.
+	if err := d.CheckOwner(ns); err != nil {
+		return err
 	}
 
 	if err := insertDefaultCollection(ctx, q, d); err != nil {

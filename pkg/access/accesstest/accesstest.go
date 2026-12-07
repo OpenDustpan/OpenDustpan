@@ -101,7 +101,7 @@ func Run(t *testing.T, newStore Factory) {
 		{name: "a grant inside a namespace checks its fence and audits there", test: testGrantFence},
 	}
 
-	for _, tc := range slices.Concat(cases, checkCases(), housekeepingCases(), reviewCases(), unitCases(), moveCases(), reachCases()) {
+	for _, tc := range slices.Concat(cases, checkCases(), housekeepingCases(), namespaceDefaultCases(), reviewCases(), unitCases(), moveCases(), reachCases()) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			tc.test(t, newStore(t))
