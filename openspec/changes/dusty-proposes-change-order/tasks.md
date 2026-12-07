@@ -11,7 +11,7 @@
   - By-ID paths, one test each: `TestApprovalOfADraftIsRefused`, `TestVerdictOnADraftIsRefused`, `TestSignatureOnADraftIsRefused`, `TestPlanJobOfADraftIsRefused`, `TestApplyOfADraftIsRefused`, `TestJobRequestForADraftIsRefused`, `TestMergeQueueEntryOfADraftIsRefused` and `TestScheduleOfADraftIsRefused`. Each test is a table with one hostile row for each layer: the port adapter, the service with a fake adapter that skips its check, and the HTTP handler with a fake service that skips its check. Each row checks 403 `access.denied` (the adapter row checks the refusal), no change, and one denial entry at the service and the handler. Each test also has a row for a caller with no read on the change order: the caller gets the existing denial (404 or 403), not the draft refusal, because the state check runs after the authorization check.
   - Path class: `TestByIDLoadRefusesAnUnknownPathClass`, a table at the port adapter with a zero path class row and an unknown path class row. Each row checks the refusal and no change order.
   - Routes: `TestReadShowsTheDraftState` and `TestListShowsTheDraftState`.
-- [ ] 1.2 Add the line of the NEW error code `audit.entry-write-unavailable` (503) in its place in the name order of the catalog file, and its row in `docs/reference/tool-neutral-error-codes.md`, section "Audit API". Add the NEW action `changeorder:draft` to the action catalog. Check: `go test ./internal/errcode/ -run TestNewCodesHaveTheirLine -count=1` passes.
+- [ ] 1.2 Add the line of the NEW error code `audit.entry-write-unavailable` (503) in its place in the name order of the catalog file, and its row in `docs/reference/tool-neutral-error-codes.md`, section "Audit API". The catalog file is `internal/errcode/catalog_audit.go`. Add the golden line of the code to `internal/errcode/testdata/catalog/audit.txt`. Add the NEW action `changeorder:draft` to the action catalog: the constant and the entry in `Actions` in `pkg/identity/identity.go`. Increase `catalogCount` by 1 in `pkg/identity/actions_test.go`. Give the action a family in the family table of `pkg/access/access.go`, or list it in `unclassifiedActions` in `pkg/access/access_test.go`. Check: `go test ./internal/errcode/ -run TestNewCodesHaveTheirLine -count=1` passes. `go test ./pkg/identity ./pkg/access -count=1` passes.
 
 ## 2. Build
 
@@ -32,7 +32,7 @@
 
 ## 3. Side effects (computed from main)
 
-- [ ] 3.1 Regenerate `internal/api/apidesc/openapi.json` and the clients when a route or an answer changes. Never edit a generated file by hand. Check: the generators leave no diff.
+- [ ] 3.1 Regenerate `internal/api/apidesc/openapi.json` and the clients when a route or an answer changes. The NEW code of task 1.2 changes the `ErrorCode` enum. Regenerate `internal/api/apidesc/openapi.json` with `go test ./pkg/dustpan -run TestAPIDescriptionGolden -update-api-description`. Then regenerate `internal/clientgen/golang/testdata/golden/models.go.golden` with `go test ./internal/clientgen/golang -run TestRenderGolden -update`. Never edit a generated file by hand. Check: the generators leave no diff.
 
 ## 4. Definition of done
 

@@ -1,3 +1,6 @@
+---
+version: 2
+---
 Roadmap: `docs/roadmap.md:772` (Dusty proposes a change order).
 
 ## Re-scope (ADR 402, 2026-12-05)
