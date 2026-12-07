@@ -47,6 +47,9 @@ const (
 	// idBPathErr ends with exit code 1 and an error text with the path of the
 	// directory that it works on, like the error of a failed system call.
 	idBPathErr
+	// idBKillGroup ends the process group of the call with the signal KILL,
+	// as the real child does, and ends with exit code 0.
+	idBKillGroup
 )
 
 // idBShell returns the shell commands of the fake child for mode m.
@@ -62,6 +65,8 @@ func idBShell(m idBMode) string {
 		return `echo "hang $$" >> "$rec"; exec /bin/sleep 30`
 	case idBPathErr:
 		return `echo "cannot remove $2/$3" >&2; exit 1`
+	case idBKillGroup:
+		return `/bin/kill -s KILL -- "-$2"`
 	}
 
 	return "exit 1"
