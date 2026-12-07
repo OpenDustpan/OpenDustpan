@@ -181,6 +181,9 @@ type MemberStore interface {
 	// writes of grants and roles take, and adds the changes that more
 	// returns to e before it appends e. An error from more refuses the
 	// write.
+	//
+	// The check runs before more and the insert. A nil check returns
+	// ErrInvalid and writes nothing.
 	AddMember(ctx context.Context, m Membership, e audit.Entry, check MemberCheck, more MemberAudit) error
 	// RemoveMember ends the membership of the principal principalID in the
 	// group groupID, at e.At. It returns ErrNotFound when no such

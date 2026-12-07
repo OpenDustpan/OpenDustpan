@@ -398,6 +398,11 @@ func (c *coverConcurrent) signedIn(p principal.Principal) identity.Principal {
 // testGrantCoverChangeBetweenChecksDirect tests that a revoke that commits
 // after the checks of the service and before the write of a direct grant
 // refuses the grant: the check in the write transaction reads the new reach.
+// The store writes no entry for the refused grant: the check error aborts
+// the write transaction, so the entry rolls back with it. The service writes
+// none either. The HTTP route writes the denied and failure entries in its
+// own write; TestEscalationRefusalIsAudited and
+// TestGrantChangesWriteAuditEntries cover those entries.
 func testGrantCoverChangeBetweenChecksDirect(t *testing.T, c *coverConcurrent) {
 	t.Helper()
 
@@ -425,7 +430,11 @@ func testGrantCoverChangeBetweenChecksDirect(t *testing.T, c *coverConcurrent) {
 
 // testGrantCoverChangeBetweenChecksGroup tests that a revoke that commits
 // after the checks of the service and before the write of a group grant
-// refuses the grant.
+// refuses the grant. The store writes no entry for the refused grant: the
+// check error aborts the write transaction, so the entry rolls back with it.
+// The service writes none either. The HTTP route writes the denied and
+// failure entries in its own write; TestEscalationRefusalIsAudited and
+// TestGrantChangesWriteAuditEntries cover those entries.
 func testGrantCoverChangeBetweenChecksGroup(t *testing.T, c *coverConcurrent) {
 	t.Helper()
 
@@ -454,7 +463,11 @@ func testGrantCoverChangeBetweenChecksGroup(t *testing.T, c *coverConcurrent) {
 
 // testMemberAddCoverChangeBetweenChecks tests that a revoke that commits
 // after the check of the service and before the write of a member add
-// refuses the add and stores no membership.
+// refuses the add and stores no membership. The store writes no entry for
+// the refused add: the check error aborts the write transaction, so the
+// entry rolls back with it. The service writes none either. The HTTP route
+// writes one failure entry in its own write;
+// TestMemberAddRefusedInWriteWritesFailureEntry covers that entry.
 func testMemberAddCoverChangeBetweenChecks(t *testing.T, c *coverConcurrent) {
 	t.Helper()
 
