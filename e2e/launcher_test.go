@@ -489,9 +489,18 @@ func noShell(t *testing.T, env *e2e.Env, bin string) {
 		t.Fatalf("the launcher ended with %d, want 0:\n%s", code, stderr)
 	}
 
-	got, err := os.ReadFile(seen)
+	root, err := os.OpenRoot(filepath.Dir(seen))
+	if err != nil {
+		t.Fatalf("open the directory of the shim record: %v", err)
+	}
+
+	got, err := root.ReadFile(filepath.Base(seen))
 	if err != nil {
 		t.Fatalf("read what the shim saw: %v", err)
+	}
+
+	if err = root.Close(); err != nil {
+		t.Fatalf("close the directory of the shim record: %v", err)
 	}
 
 	want := "parent=" + bin + "\narg=[init]\narg=[-input=false]\n" +
