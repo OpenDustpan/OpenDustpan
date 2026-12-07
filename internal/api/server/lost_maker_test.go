@@ -108,7 +108,9 @@ func seedDeployers(t *testing.T, f accessFixture, obj identity.Object, at time.T
 		AddedAt: at, SuspendedAt: time.Time{}, GroupID: "grp-deployers", PrincipalID: "prn-tina",
 		Source: principal.MembershipSourceLocal, SourceID: "", State: principal.MembershipStateActive, Pinned: false,
 	}
-	if err := f.store.AddMember(ctx, mem, storetest.ServerChange(at, "group:grp-deployers"), nil); err != nil {
+	allowCheck := principal.MemberCheck(func(_ context.Context, _ principal.GroupReads) error { return nil })
+	change := storetest.ServerChange(at, "group:grp-deployers")
+	if err := f.store.AddMember(ctx, mem, change, allowCheck, nil); err != nil {
 		t.Fatalf("add tina: %v", err)
 	}
 

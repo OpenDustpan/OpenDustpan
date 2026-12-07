@@ -34,6 +34,10 @@ type GroupReach interface {
 	// grants of the group groupID reach, and when it cannot read what it
 	// needs.
 	CheckGroupReach(ctx context.Context, caller identity.Principal, groupID string) error
+	// GroupReachCheck returns the MemberCheck that a member add to the group
+	// groupID, by caller, runs in its write: the check of CheckGroupReach,
+	// with the reads of the transaction.
+	GroupReachCheck(caller identity.Principal, groupID string) MemberCheck
 }
 
 // Config holds the dependencies of a Service.
@@ -699,7 +703,8 @@ func (s *Service) AddMember(
 		})
 	}
 
-	err := s.store.AddMember(ctx, m, entry, actsAsChange(groupID))
+	check := s.groupReachCheckForMemberAdd(caller, groupID)
+	err := s.store.AddMember(ctx, m, entry, check, actsAsChange(groupID))
 	if errors.Is(err, ErrAlreadyExists) {
 		return Membership{}, fmt.Errorf("add principal %q to group %q: %w: the principal is a member of the group, "+
 			"or it left the group in this millisecond. If it is not a member, try again", principalID, groupID, err)
@@ -1022,6 +1027,11 @@ func (s *Service) checkPrincipal(ctx context.Context, caller identity.Principal,
 // checkGroupReach asks GroupReach whether the reach of caller holds the
 // reach of every service principal that the grants of the group groupID
 // reach.
+//
+// This check is a defense-in-depth layer. The store runs the MemberCheck of
+// groupReachCheckForMemberAdd in the write transaction and does not rely on
+// this check. This check does not rely on the store check either: each one
+// stops a member add alone.
 func (s *Service) checkGroupReach(ctx context.Context, caller identity.Principal, groupID string) error {
 	// Defense in depth: NewService allows a missing GroupReach, for an
 	// installation that keeps no grants. This check stays so that a Service
@@ -1032,13 +1042,35 @@ func (s *Service) checkGroupReach(ctx context.Context, caller identity.Principal
 			return nil
 		}
 
-		return fmt.Errorf(
-			"%w: only an administrator adds a member when the server cannot check the reach of the group",
-			identity.ErrDenied,
-		)
+		return errMemberAddAdminOnly()
 	}
 
 	return s.groupReach.CheckGroupReach(ctx, caller, groupID)
+}
+
+// groupReachCheckForMemberAdd returns the MemberCheck that a member add to
+// the group groupID, by caller, runs in its write. When the Service has no
+// GroupReach port, it returns a check that allows an administrator only.
+func (s *Service) groupReachCheckForMemberAdd(caller identity.Principal, groupID string) MemberCheck {
+	if s.groupReach == nil {
+		return func(_ context.Context, _ GroupReads) error {
+			if caller.Admin {
+				return nil
+			}
+			return errMemberAddAdminOnly()
+		}
+	}
+	return s.groupReach.GroupReachCheck(caller, groupID)
+}
+
+// errMemberAddAdminOnly is the refusal of a member add by a caller that is not
+// an administrator, when the Service has no GroupReach port.
+func errMemberAddAdminOnly() error {
+	return fmt.Errorf(
+		"%w: only an administrator can add a member to a group on this server; "+
+			"ask an administrator to send POST /api/server/groups/{id}/members",
+		identity.ErrDenied,
+	)
 }
 
 // existingSignIn returns the principal with the subject for a sign-in,

@@ -198,6 +198,8 @@ func seedBenchPrincipals(b *testing.B, s BenchStore) {
 			groups = benchWideGroups
 		}
 
+		allowCheck := principal.MemberCheck(func(_ context.Context, _ principal.GroupReads) error { return nil })
+
 		for k := range groups {
 			m := principal.Membership{
 				AddedAt:     at(1),
@@ -209,7 +211,7 @@ func seedBenchPrincipals(b *testing.B, s BenchStore) {
 				State:       principal.MembershipStateActive,
 				Pinned:      false,
 			}
-			if err := s.AddMember(ctx, m, entry(), nil); err != nil {
+			if err := s.AddMember(ctx, m, entry(), allowCheck, nil); err != nil {
 				b.Fatalf("seed member: %v", err)
 			}
 		}

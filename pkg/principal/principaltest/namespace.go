@@ -1,6 +1,7 @@
 package principaltest
 
 import (
+	"context"
 	"slices"
 	"testing"
 	"time"
@@ -305,10 +306,11 @@ func testNamespacePrincipalNoGroup(t *testing.T, s NamespaceStore) {
 		AddedAt: at(1), SuspendedAt: time.Time{}, GroupID: "grp-1", PrincipalID: "prn-1",
 		Source: principal.MembershipSourceLocal, SourceID: "", State: principal.MembershipStateActive, Pinned: false,
 	}
+	allowCheck := principal.MemberCheck(func(_ context.Context, _ principal.GroupReads) error { return nil })
 	wantErr(
 		t,
 		"membership of a principal of a namespace",
-		s.AddMember(t.Context(), m, entry(), nil),
+		s.AddMember(t.Context(), m, entry(), allowCheck, nil),
 		principal.ErrInvalid,
 	)
 }

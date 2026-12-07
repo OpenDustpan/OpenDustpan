@@ -1,6 +1,7 @@
 package accesstest
 
 import (
+	"context"
 	"slices"
 	"testing"
 	"time"
@@ -560,11 +561,12 @@ func seedMemberships(t *testing.T, ps principal.Store) {
 	}{{true, 2}, {false, 6}, {true, 8}} {
 		var err error
 		if step.add {
+			allowCheck := principal.MemberCheck(func(_ context.Context, _ principal.GroupReads) error { return nil })
 			err = ps.AddMember(ctx, principal.Membership{
 				AddedAt: at(step.minute), SuspendedAt: time.Time{}, GroupID: "grp-ops", PrincipalID: "prn-a",
 				Source: principal.MembershipSourceLocal, SourceID: "", State: principal.MembershipStateActive,
 				Pinned: false,
-			}, entryAt(at(step.minute)), nil)
+			}, entryAt(at(step.minute)), allowCheck, nil)
 		} else {
 			err = ps.RemoveMember(ctx, "grp-ops", "prn-a", entryAt(at(step.minute)))
 		}

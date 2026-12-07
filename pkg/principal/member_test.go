@@ -28,7 +28,13 @@ func (memberStore) GetPrincipal(_ context.Context, id string) (principal.Princip
 	}, nil
 }
 
-func (s memberStore) AddMember(context.Context, principal.Membership, audit.Entry, principal.MemberAudit) error {
+func (s memberStore) AddMember(
+	context.Context,
+	principal.Membership,
+	audit.Entry,
+	principal.MemberCheck,
+	principal.MemberAudit,
+) error {
 	*s.added++
 
 	return nil
@@ -59,7 +65,7 @@ func (captureMemberStore) GetPrincipal(_ context.Context, id string) (principal.
 }
 
 func (s captureMemberStore) AddMember(
-	ctx context.Context, _ principal.Membership, e audit.Entry, more principal.MemberAudit,
+	ctx context.Context, _ principal.Membership, e audit.Entry, _ principal.MemberCheck, more principal.MemberAudit,
 ) error {
 	if more != nil {
 		changes, err := more(ctx, fixedActs(s.actsAs))

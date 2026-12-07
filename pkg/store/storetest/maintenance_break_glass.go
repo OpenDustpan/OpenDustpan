@@ -1,6 +1,7 @@
 package storetest
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -393,6 +394,8 @@ func testRestoreKeepsAccessOfKeptBreakGlassAtTempAdminExpiry(t *testing.T, s Rev
 func revMustGroupWithMembers(t *testing.T, s RevocationStore, id string, principals ...string) {
 	t.Helper()
 
+	allowCheck := principal.MemberCheck(func(_ context.Context, _ principal.GroupReads) error { return nil })
+
 	ctx := t.Context()
 	at := revAt(0)
 
@@ -412,7 +415,7 @@ func revMustGroupWithMembers(t *testing.T, s RevocationStore, id string, princip
 			Pinned: false,
 		}
 
-		if err := s.AddMember(ctx, m, revEntry("group:"+id+"#member:"+p, at), nil); err != nil {
+		if err := s.AddMember(ctx, m, revEntry("group:"+id+"#member:"+p, at), allowCheck, nil); err != nil {
 			t.Fatalf("add %q to group %q: %v", p, id, err)
 		}
 	}

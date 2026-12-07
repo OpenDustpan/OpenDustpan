@@ -21,11 +21,11 @@ type memberAddSpy struct {
 }
 
 func (s *memberAddSpy) AddMember(
-	ctx context.Context, m principal.Membership, e audit.Entry, more principal.MemberAudit,
+	ctx context.Context, m principal.Membership, e audit.Entry, check principal.MemberCheck, more principal.MemberAudit,
 ) error {
 	s.adds.Add(1)
 
-	return s.Store.AddMember(ctx, m, e, more)
+	return s.Store.AddMember(ctx, m, e, check, more)
 }
 
 // adminCaller is the administrator that changes the membership.

@@ -23,22 +23,22 @@ The change check-reach-when-grant-membership checks cover inside the write trans
 Go (pkg/access):
 
 ```go
-// ReachPair is one action on one object of an approved reach. (NEW)
-type ReachPair struct {
-	Action identity.Action
-	Object identity.Object
-}
+// The element type is the existing HeldAction (pkg/access/reach.go:137):
+// one action on one object. coverProof.ApprovedReach (pkg/access/cover.go:22)
+// returns []HeldAction already. This change adds no second type for the pair.
 
 // Grant gets one NEW field. The preflight adds it with the zero value (nil, the empty set).
 type Grant struct {
 	// ... the fields of main (pkg/access/access.go:455)
-	ApprovedReach []ReachPair // NEW: sorted by Action, then by Object.String(); no duplicates
+	ApprovedReach []HeldAction // NEW: sorted by Action, then by Object.String(); no duplicates
 }
 
 // RoleApprovedReach gives the sorted pairs of the delegation actions of role on obj.
 // A role with no delegation action gives nil (the empty set). (NEW)
-func RoleApprovedReach(role Role, obj identity.Object) []ReachPair
+func RoleApprovedReach(role Role, obj identity.Object) []HeldAction
 ```
+
+Preflight (a separate pull request before this change, with no change of behavior): add the field `ApprovedReach []HeldAction` as the last field of `access.Grant` (pkg/access/access.go:455), with the doc comment above. Set `ApprovedReach: nil` in each keyed `access.Grant{...}` literal that golangci-lint requires to be complete, and in no other place. The preflight adds no type, no column, no read and no write of the field. Check: `make test-changed` passes, and `git grep -n "ApprovedReach"` shows the field, its doc comment and the nil fills only.
 
 Errors. `CreateGrant` and `CreateHostRecovery` of each adapter return an error that wraps `access.ErrInvalid` (pkg/access/access.go:63) and write no row when the reach is not sorted, has a duplicate pair, or differs from the reference of decision 5. They return an error that wraps `access.ErrUnknownAction` (pkg/access/access.go:96) and write no row when a pair names an action that is not known. The signatures of `Service.Grant`, `CreateGrant` and `CreateHostRecovery` do not change.
 
