@@ -1,6 +1,7 @@
 package server_test
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"net/http"
@@ -96,7 +97,8 @@ func seedBetaGroupGrant(t *testing.T, f accessFixture, at time.Time) {
 		State: principal.MembershipStateActive, Pinned: false,
 	}
 	joined := storetest.ServerChange(at, "group:grp-beta#member:prn-olga")
-	if memberErr := f.store.AddMember(t.Context(), member, joined, nil); memberErr != nil {
+	allowCheck := principal.MemberCheck(func(_ context.Context, _ principal.GroupReads) error { return nil })
+	if memberErr := f.store.AddMember(t.Context(), member, joined, allowCheck, nil); memberErr != nil {
 		t.Fatalf("seed member: %v", memberErr)
 	}
 

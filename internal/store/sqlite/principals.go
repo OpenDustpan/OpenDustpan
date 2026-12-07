@@ -626,10 +626,10 @@ func (s *Store) DeleteGroup(ctx context.Context, id string, e audit.Entry) error
 }
 
 // AddMember implements principal.Store. It checks the group and the
-// principal, and runs more, in the same transaction as the insert. An empty source or state
-// defaults to local and active.
+// principal, runs the cover check, and runs more, in the same transaction as the insert. An empty source or state
+// defaults to local and active. A nil check returns ErrInvalid and writes nothing.
 func (s *Store) AddMember(
-	ctx context.Context, m principal.Membership, e audit.Entry, more principal.MemberAudit,
+	ctx context.Context, m principal.Membership, e audit.Entry, check principal.MemberCheck, more principal.MemberAudit,
 ) error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -638,8 +638,16 @@ func (s *Store) AddMember(
 		return err
 	}
 
+	if check == nil {
+		return principal.ErrInvalid
+	}
+
 	return s.inTx(ctx, func(q *db.Queries) error {
 		if err := groupAndPrincipalExist(ctx, q, m.GroupID, m.PrincipalID); err != nil {
+			return err
+		}
+
+		if err := check(ctx, grantReads{q: q}); err != nil {
 			return err
 		}
 

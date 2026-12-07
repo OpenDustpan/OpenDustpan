@@ -1,5 +1,5 @@
 ---
-version: 2
+version: 5
 ---
 
 Issue: #4843.
@@ -47,7 +47,7 @@ Errors the person may hit, and the one command that helps:
 
 - The launcher gets the step user from the flags `--step-uid` and `--step-gid` of `run`, which the coordinator sets (Q1). With no step user, the steps run as the launcher user, as today, and the launcher logs that.
 - The launcher checks the step user at its start, before the session exchange: not 0, not the launcher user and not the launcher group. A failed check ends the launcher with `ExitUsage` or `ExitSandbox` (Q8). No new exit code.
-- One capability rule in `run` mode, in the NEW file `pkg/runner/capability.go` of this change (R2 B6, B7). No step user: the launcher drops permitted, effective and ambient with `capset`, and all three must be empty. With a step user: permitted and effective are exactly `CAP_SETUID` and `CAP_SETGID`, and ambient is empty. `NoNewPrivs` is 1 in both cases. The bounding set is not checked.
+- One capability rule in `run` mode, in the NEW file `pkg/runner/capability.go` of this change (R2 B6, B7). The rule applies only with a step user: permitted and effective are exactly `CAP_SETUID` and `CAP_SETGID`, ambient is empty and `NoNewPrivs` is 1. With no step user, this change does not drop, read or check the capability sets. The drop with `capset` and the empty-set rule for a launcher with no step user are in the separate change `launcher-no-step-user-capability-drop` (lead, 2026-12-07). The bounding set is not checked.
 - `runner.StepUser` is defined in the NEW file `pkg/runner/stepuser.go`. `pkg/launcher` uses it (R2 note 3).
 - Least privilege (B1, lead, 2026-12-06). The launcher keeps only `CAP_SETUID` and `CAP_SETGID`. Each action as the step user runs in a short-lived child process with the step credential.
 - The child is a NEW mode of the launcher binary, `dustpan-step-child`. It follows the model of the sweep helper of `launcher-namespace-sweep` part 2, but it is its own mode.

@@ -226,7 +226,8 @@ func seedMemberships(t *testing.T, st *sqlite.Store) {
 			t.Fatalf("create %s: %v", name, err)
 		}
 
-		if err := st.AddMember(t.Context(), m, storeEntry(), nil); err != nil {
+		allowCheck := principal.MemberCheck(func(_ context.Context, _ principal.GroupReads) error { return nil })
+		if err := st.AddMember(t.Context(), m, storeEntry(), allowCheck, nil); err != nil {
 			t.Fatalf("add %s: %v", name, err)
 		}
 	}
@@ -281,7 +282,8 @@ func joinGroup(t *testing.T, st *sqlite.Store, groupID, subject string) {
 		AddedAt: at, SuspendedAt: time.Time{}, GroupID: groupID, PrincipalID: id,
 		Source: principal.MembershipSourceLocal, SourceID: "", State: principal.MembershipStateActive, Pinned: false,
 	}
-	if err := st.AddMember(t.Context(), m, storeEntry(), nil); err != nil {
+	allowCheck := principal.MemberCheck(func(_ context.Context, _ principal.GroupReads) error { return nil })
+	if err := st.AddMember(t.Context(), m, storeEntry(), allowCheck, nil); err != nil {
 		t.Fatalf("add %s to %s: %v", subject, groupID, err)
 	}
 }

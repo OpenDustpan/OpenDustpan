@@ -15,6 +15,7 @@ Dusty drafts in a live Dusty session, as a step of the action family `propose` (
 6. **Two actions** (ADR 406, D2-2). The draft write needs `changeorder:draft` (NEW) and the reach of the person on each unit of the draft. The confirm needs `changeorder:confirm` on the namespace (in `person-confirms`).
 7. **The draft outlives the session** (ADR 406, D2-3). The end of a session or an approval does not touch a `draft` change order.
 8. **Fail closed on the audit write** (ADR 406, D2-6). The draft row and its audit entry are in one transaction. When the entry cannot be written, the server rolls back and answers 503 with the NEW code `audit.entry-write-unavailable`. A refusal answers 403 `access.denied`.
+9. **The code `audit.entry-write-unavailable` comes from `every-step-audited`** (lead-approved 2026-12-07). The rule is: the first change to land owns the code. This change depends on `every-step-audited`, so that change lands first and adds the code to the catalog, the golden file, the error code reference and the generated files. This change uses the code and adds none of it.
 
 ## Structure
 

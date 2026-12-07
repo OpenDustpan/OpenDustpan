@@ -71,7 +71,7 @@ func TestGrantCoverChangeBetweenChecksDirect(t *testing.T) {
 	f.person(t, "bob")
 	f.installationService(t, "prn-svc-race", "svc-race")
 	f.grant(t, prn("svc-race"), access.RoleViewer, identity.ServerObject())
-	svc, _ := racingService(t, f, once(func() {
+	svc, _, _ := racingService(t, f, once(func() {
 		fence, e := storetest.GrantWrite(t, f.store, identity.ServerObject(), time.Unix(1, 0), "grant:raced")
 		id := grantID(prn("svc-race"), access.RoleViewer, identity.ServerObject())
 		if revokeErr := f.store.RevokeGrant(t.Context(), id, fence, e, nil); revokeErr != nil {
@@ -124,7 +124,7 @@ func TestGrantCoverChangeBetweenChecksGroup(t *testing.T) {
 	group := f.group(t, "holders")
 	f.installationService(t, "prn-svc-race", "svc-race")
 	f.grant(t, prn("svc-race"), access.RoleViewer, identity.ServerObject())
-	svc, _ := racingService(t, f, once(func() {
+	svc, _, _ := racingService(t, f, once(func() {
 		f.grant(t, prn("svc-race"), access.RoleInstallationOperator, identity.ServerObject())
 	}))
 
@@ -444,6 +444,82 @@ func (s readsHidingStore) CreateGrant(
 
 		return check(ctx, hiddenReach{GrantReads: reads, reads: rr})
 	})
+}
+
+// TestMemberAddCoverCheckedInWriteTransaction tests the cover check of a
+// member add with a covering and a non-covering caller and with a revoke that
+// commits between the read and the write. The revoke commits after the check
+// of the service before the write and before the member add takes its write
+// transaction; the test expects an error that wraps the denied error of the
+// identity package and no membership.
+func TestMemberAddCoverCheckedInWriteTransaction(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	ctx := t.Context()
+
+	acct := f.accountAdministrator(t, "acct")
+	f.person(t, "bob")
+	f.installationService(t, "prn-svc-race", "svc-race")
+	f.grant(t, prn("svc-race"), access.RoleViewer, identity.ServerObject())
+
+	ops := f.group(t, "operators")
+	f.grant(t, ops, access.RoleTokenManager, identity.PrincipalObject("prn-svc-race"))
+
+	principals := f.principals(t)
+
+	// Covering caller adds a member to the group - should succeed.
+	_, err := principals.AddMember(ctx, testEntry(), acct, ops.ID, "prn-bob")
+	if err != nil {
+		t.Fatalf("covering member add: %v", err)
+	}
+
+	// Non-covering caller (no account-admin role) adds a member - should fail.
+	nonCovering := f.person(t, "carol")
+	_, err = principals.AddMember(ctx, testEntry(), nonCovering, ops.ID, "prn-carol")
+	if !errors.Is(err, access.ErrEscalation) {
+		t.Fatalf("non-covering member add: err = %v, want ErrEscalation", err)
+	}
+
+	// Race: a revoke commits between the check before the write and the write
+	// transaction. The check before the write sees the viewer role, so it
+	// passes. The concurrent revoke removes the viewer role and grants the
+	// operator role. The check in the write transaction must see the operator
+	// role and refuse because the account administrator does not cover the
+	// operator reach.
+	f.person(t, "dave")
+	svc, _, raceStore := racingService(t, f, once(func() {
+		fence, e := storetest.GrantWrite(t, f.store, identity.ServerObject(), time.Unix(1, 0), "grant:raced")
+		id := grantID(prn("svc-race"), access.RoleViewer, identity.ServerObject())
+		if revokeErr := f.store.RevokeGrant(t.Context(), id, fence, e, nil); revokeErr != nil {
+			t.Errorf("racing revoke: %v", revokeErr)
+		}
+		f.grant(t, prn("svc-race"), access.RoleInstallationOperator, identity.ServerObject())
+	}))
+
+	racingPrincipals := f.principalsWith(t, svc, raceStore)
+	_, err = racingPrincipals.AddMember(ctx, testEntry(), acct, ops.ID, "prn-dave")
+	if !errors.Is(err, access.ErrEscalation) {
+		t.Fatalf("member add after racing reach change: err = %v, want ErrEscalation", err)
+	}
+
+	// Verify no membership was added.
+	members, _, err := f.store.ListMembers(ctx, ops.ID, principal.Query{
+		After: "", Low: "", High: "", Limit: principal.MaxLimit + 1, InstallationOnly: false,
+	})
+	if err != nil {
+		t.Fatalf("list members: %v", err)
+	}
+	found := false
+	for _, m := range members {
+		if m.PrincipalID == "prn-dave" {
+			found = true
+			break
+		}
+	}
+	if found {
+		t.Fatal("membership was added despite cover failure")
+	}
 }
 
 // TestGrantCoverRefusesWhenReadsLackReach tests that a grant check whose reads

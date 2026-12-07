@@ -52,7 +52,7 @@ func (s *Store) CreateWorkspacePlaced(
 
 	e := p.Entry
 
-	return s.inFencedAuditedTx(ctx, fence, &e, func(q *db.Queries) error {
+	return s.inLockedFencedAuditedTx(ctx, fence, e, func(q *db.Queries) error {
 		if err := createWorkspaceRows(ctx, q, w, causeOfEntry(fence, e)); err != nil {
 			return err
 		}

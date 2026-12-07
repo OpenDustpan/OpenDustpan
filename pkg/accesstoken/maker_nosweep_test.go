@@ -269,7 +269,8 @@ func claimNoSweepPath(t *testing.T, rf *reachFixture) {
 		Pinned: false,
 	}
 
-	err = rf.store.AddMember(t.Context(), mem, storetest.ServerChange(at, principal.Ref(group.ID)), nil)
+	allowCheck := principal.MemberCheck(func(_ context.Context, _ principal.GroupReads) error { return nil })
+	err = rf.store.AddMember(t.Context(), mem, storetest.ServerChange(at, principal.Ref(group.ID)), allowCheck, nil)
 	if err != nil {
 		t.Fatalf("add the membership of the claim: %v", err)
 	}

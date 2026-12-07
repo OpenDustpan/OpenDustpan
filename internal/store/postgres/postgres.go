@@ -480,7 +480,7 @@ func (s *Store) CreateStackPlaced(
 
 	e := p.Entry
 
-	return s.inFencedAuditedTx(ctx, fence, &e, func(q *db.Queries) error {
+	return s.inLockedFencedAuditedTx(ctx, fence, e, func(q *db.Queries) error {
 		if err := createStackRows(ctx, q, st, causeOfEntry(fence, e)); err != nil {
 			return err
 		}
