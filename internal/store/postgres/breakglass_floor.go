@@ -12,6 +12,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/access"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
@@ -292,6 +293,83 @@ func enforceAfterGroupWrite(ctx context.Context, guards []*principal.BreakGlassC
 	}
 
 	return nil
+}
+
+// inBreakGlassGroupTx runs fn and appends e in the transaction of the write.
+// When fn refuses with principal.ErrNoWorkingBreakGlass, it rolls the rows of
+// fn back to a savepoint, appends the denied entry of the refusal in the same
+// transaction, commits and returns the refusal. A failed append, of e or of
+// the denied entry, rolls the whole transaction back and returns that error.
+func (s *Store) inBreakGlassGroupTx(ctx context.Context, e audit.Entry, fn func(q *db.Queries) error) error {
+	if err := validServerEntry(e); err != nil {
+		return err
+	}
+
+	var refusal error
+
+	txErr := s.inServerAuditTxHandle(ctx, func(tx pgx.Tx, stx serverAuditTx) error {
+		savepoint, err := tx.Begin(ctx)
+		if err != nil {
+			return fmt.Errorf("start the savepoint of the group write: %w", err)
+		}
+
+		released := false
+
+		defer func() {
+			if released {
+				return
+			}
+
+			//nolint:errcheck // The write failed; its error is the one to report.
+			_ = savepoint.Rollback(context.WithoutCancel(ctx))
+		}()
+
+		fnErr := fn(stx.q)
+		if fnErr == nil {
+			if _, err := appendServerEntry(ctx, stx, e); err != nil {
+				return fmt.Errorf("append audit entry: %w", err)
+			}
+
+			if err := savepoint.Commit(ctx); err != nil {
+				return fmt.Errorf("release the savepoint of the group write: %w", err)
+			}
+
+			released = true
+
+			return nil
+		}
+
+		if !errors.Is(fnErr, principal.ErrNoWorkingBreakGlass) {
+			return fnErr
+		}
+
+		if err := savepoint.Rollback(ctx); err != nil {
+			return fmt.Errorf("roll back the rows of the refused group write: %w", err)
+		}
+
+		released = true
+
+		denied := e
+		denied.Outcome = audit.OutcomeDenied
+		denied.Reason = principal.ReasonNoWorkingBreakGlass
+
+		if err := validServerEntry(denied); err != nil {
+			return err
+		}
+
+		if _, err := appendServerEntry(ctx, stx, denied); err != nil {
+			return fmt.Errorf("append the audit entry of the break-glass refusal: %w", err)
+		}
+
+		refusal = fnErr
+
+		return nil
+	})
+	if txErr != nil {
+		return txErr
+	}
+
+	return refusal
 }
 
 // breakGlassGroupScopes returns the scopes where the group id holds a current

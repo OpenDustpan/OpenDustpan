@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/access"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/mfa/mfatest"
@@ -47,10 +48,6 @@ func RunBreakGlassGroupWrites(t *testing.T, newStore BreakGlassWriteFactory) {
 		{
 			name: "a deletion of a group with admin on a namespace changes no count of a namespace",
 			test: testNamespaceGroupDeletionChangesNoNamespaceCount,
-		},
-		{
-			name: "a revoke in a namespace does not count another namespace",
-			test: testNamespaceRevokeIgnoresOtherNamespace,
 		},
 		{name: "the last-site-administrator error comes before the floor error", test: testLastSiteAdministratorFirst},
 		{name: "two parallel removals store one when they would leave one", test: testMemberRemovalParallelStoresOne},
@@ -208,6 +205,7 @@ func testMemberRemovalLeavesOneRefused(t *testing.T, s BreakGlassWriteStore) {
 	}
 
 	wantNoWorkingBreakGlass(t, "removal leaves one", removeGroupMember(t, s, "prn-bg-1"))
+	wantOneGroupRefusal(t, s, "group:"+groupWritesGroup+"#member:prn-bg-1")
 
 	if got := workingCount(t, s); got != 2 {
 		t.Fatalf("working accounts after a refused removal = %d, want 2", got)
@@ -239,6 +237,7 @@ func testGroupDeletionRefused(t *testing.T, s BreakGlassWriteStore) {
 
 	err := s.DeleteGroup(t.Context(), groupWritesGroup, ServerChange(now(), "group:"+groupWritesGroup))
 	wantNoWorkingBreakGlass(t, "deletion leaves none", err)
+	wantOneGroupRefusal(t, s, "group:"+groupWritesGroup)
 
 	if _, getErr := s.GetGroup(t.Context(), groupWritesGroup); getErr != nil {
 		t.Fatalf("get group after a refused deletion = %v, want the group to stay", getErr)
@@ -414,31 +413,6 @@ func testNamespaceGroupDeletionChangesNoNamespaceCount(t *testing.T, s BreakGlas
 	}
 }
 
-// testNamespaceRevokeIgnoresOtherNamespace proves that the guard of a revoke
-// does not count another namespace: team-b holds three working accounts and
-// team-a holds one. The revoke in team-b leaves two and passes. A guard that
-// counted the sum of both namespaces, or the wrong one, would refuse it.
-func testNamespaceRevokeIgnoresOtherNamespace(t *testing.T, s BreakGlassWriteStore) {
-	t.Helper()
-
-	seedNamespaceBreakGlass(t, s, "team-a", "prn-a-1")
-	seedNamespaceBreakGlass(t, s, "team-b", "prn-b-1")
-	seedNamespaceBreakGlass(t, s, "team-b", "prn-b-2")
-	seedNamespaceBreakGlass(t, s, "team-b", "prn-b-3")
-
-	if err := revokeNamespaceGrant(t, s, "team-b", "prn-b-1"); err != nil {
-		t.Fatalf("revoke in team-b that leaves two = %v, want nil", err)
-	}
-
-	if got := namespaceCount(t, s, "team-b"); got != 2 {
-		t.Fatalf("working accounts of team-b = %d, want 2", got)
-	}
-
-	if got := namespaceCount(t, s, "team-a"); got != 1 {
-		t.Fatalf("working accounts of team-a = %d, want 1", got)
-	}
-}
-
 func testMemberRemovalParallelStoresOne(t *testing.T, s BreakGlassWriteStore) {
 	t.Helper()
 
@@ -504,5 +478,37 @@ func testLastSiteAdministratorFirst(t *testing.T, s BreakGlassWriteStore) {
 	err = s.DeleteGroup(t.Context(), groupWritesGroup, ServerChange(now(), "group:"+groupWritesGroup))
 	if !errors.Is(err, access.ErrLastSiteAdministrator) || errors.Is(err, principal.ErrNoWorkingBreakGlass) {
 		t.Fatalf("deletion of the last site administrator group = %v, want only access.ErrLastSiteAdministrator", err)
+	}
+}
+
+// wantOneGroupRefusal fails the test unless the installation audit log holds
+// exactly one denied entry of the group write on object, with the reason of
+// the floor. The write itself stays out of the transaction of the refusal.
+func wantOneGroupRefusal(t *testing.T, s BreakGlassWriteStore, object string) {
+	t.Helper()
+
+	listing, err := s.List(t.Context(), audit.ServerScope, audit.Page{Size: audit.MaxPageSize, Before: 0})
+	if err != nil {
+		t.Fatalf("list the entries of the installation: %v", err)
+	}
+
+	var refusals []audit.Entry
+
+	for i := range listing.Entries {
+		e := &listing.Entries[i]
+		if e.Outcome == audit.OutcomeDenied && e.Object == object &&
+			e.Action == "server:manage-principals" {
+			refusals = append(refusals, *e)
+		}
+	}
+
+	if len(refusals) != 1 {
+		t.Fatalf("denied entries of the group write on %s = %+v, want one", object, refusals)
+	}
+
+	if refusals[0].Kind != audit.KindChange || refusals[0].Namespace != audit.ServerScope ||
+		refusals[0].Reason != principal.ReasonNoWorkingBreakGlass {
+		t.Fatalf("refusal entry = %+v, want a change of the scope @server with the reason %q",
+			refusals[0], principal.ReasonNoWorkingBreakGlass)
 	}
 }

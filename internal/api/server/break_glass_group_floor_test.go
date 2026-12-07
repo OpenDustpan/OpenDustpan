@@ -1,9 +1,11 @@
 package server_test
 
 import (
+	"database/sql"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -242,6 +244,12 @@ func TestBreakGlassFloorGroupHostileIDs(t *testing.T) {
 			"/api/server/groups/grp-floor/members/prn-%2e%2e%2fetc",
 			"/api/server/groups/grp-floor/members/prn-bg-a%00",
 			"/api/server/groups/grp-floor/members/prn-bg-a/extra",
+			"/api/server/groups/grp-floor%0d%0aInjected/members/prn-bg-a",
+			"/api/server/groups/grp-floor/members/prn-bg-a%0d%0aInjected",
+			"/api/server/groups/" + strings.Repeat("g", 2000) + "/members/prn-bg-a",
+			"/api/server/groups/grp-floor/members/" + strings.Repeat("p", 2000),
+			"/api/server/groups/grp-floor/members/prn-bg-a,prn-bg-b",
+			"/api/server/groups/grp-floor/members/prn-bg-a/prn-bg-b",
 		} {
 			f.as(t, "boss", apiCall{http.MethodDelete, path, "", http.StatusNotFound}, nil)
 		}
@@ -383,6 +391,69 @@ func TestBreakGlassFloorGroupHostileCallers(t *testing.T) {
 
 		wantNoDeniedGroupEntry(t, f, "group:grp-floor#member:prn-bg-a")
 	})
+}
+
+// TestBreakGlassFloorGroupAuditFailure proves that the denied entry of a
+// refused group write is a required write: when the audit insert fails, the
+// answer is 500, no entry stays and the write does not happen.
+func TestBreakGlassFloorGroupAuditFailure(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		path string
+	}{
+		{name: "remove a member below the floor", path: "/api/server/groups/grp-floor/members/prn-bg-a"},
+		{name: "delete a group below the floor", path: "/api/server/groups/grp-floor"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newAccessFixture(t)
+			f.seed(t, "boss", access.RoleSiteAdministrator, identity.ServerObject())
+			f.seedFloorGroup(t, "bg-a", "bg-b")
+			failGroupAuditInserts(t, f.path)
+
+			f.as(t, "boss", apiCall{http.MethodDelete, tc.path, "", http.StatusInternalServerError}, nil)
+
+			if got := floorMemberCount(t, f); got != 2 {
+				t.Fatalf("members after the failed refusal entry = %d, want 2", got)
+			}
+
+			if _, err := f.store.GetGroup(t.Context(), "grp-floor"); err != nil {
+				t.Fatalf("group after the failed refusal entry: %v, want the group to stay", err)
+			}
+
+			wantNoDeniedGroupEntry(t, f, "group:grp-floor#member:prn-bg-a")
+			wantNoDeniedGroupEntry(t, f, "group:grp-floor")
+		})
+	}
+}
+
+// failGroupAuditInserts makes each later insert of an audit entry fail in the
+// database of the fixture. It uses a second connection to its file.
+func failGroupAuditInserts(t *testing.T, path string) {
+	t.Helper()
+
+	conn, err := sql.Open("sqlite3", path)
+	if err != nil {
+		t.Fatalf("open database: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if closeErr := conn.Close(); closeErr != nil {
+			t.Errorf("close database: %v", closeErr)
+		}
+	})
+
+	const query = `CREATE TRIGGER break_glass_group_forced_error BEFORE INSERT ON audit_entries
+		BEGIN SELECT RAISE(ABORT, 'forced error'); END`
+
+	if _, execErr := conn.ExecContext(t.Context(), query); execErr != nil {
+		t.Fatalf("create the forced error trigger: %v", execErr)
+	}
 }
 
 // floorMemberCount returns the number of current members of grp-floor.

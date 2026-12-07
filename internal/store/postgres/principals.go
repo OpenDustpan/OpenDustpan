@@ -537,7 +537,7 @@ func (s *Store) DeleteGroup(ctx context.Context, id string, e audit.Entry) error
 		members: func(q *db.Queries, at int64) error { return endGroupMemberships(ctx, q, id, at) },
 	}
 
-	return s.inAuditedTx(ctx, e, s.guardBreakGlassGroup(ctx, id, endRecordTx(ctx, e, subject, end)))
+	return s.inBreakGlassGroupTx(ctx, e, s.guardBreakGlassGroup(ctx, id, endRecordTx(ctx, e, subject, end)))
 }
 
 // AddMember implements principal.Store. It checks the group and the
@@ -676,7 +676,7 @@ func localGroup(ctx context.Context, q *db.Queries, groupID string) error {
 // RemoveMember implements principal.Store. It ends the membership in the
 // transaction of the entry.
 func (s *Store) RemoveMember(ctx context.Context, groupID, principalID string, e audit.Entry) error {
-	return s.inAuditedTx(
+	return s.inBreakGlassGroupTx(
 		ctx,
 		e,
 		s.guardBreakGlassGroup(ctx, groupID, guardSiteAdministrator(ctx, func(q *db.Queries) error {

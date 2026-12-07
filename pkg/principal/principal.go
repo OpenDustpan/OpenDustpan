@@ -106,6 +106,11 @@ var (
 	ErrMissingDependency = errors.New("missing dependency")
 )
 
+// ReasonNoWorkingBreakGlass is the audit reason of a refusal that leaves too
+// few working break-glass accounts. It is the stable code
+// principal.no-working-break-glass.
+const ReasonNoWorkingBreakGlass = "principal.no-working-break-glass"
+
 // Kind names what a principal is.
 type Kind string
 

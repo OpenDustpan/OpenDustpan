@@ -483,14 +483,42 @@ func (h *Handler) servePrincipalRead(op principalOp) RouteHandler {
 	}
 }
 
+// refusalWriter names the layer that writes the denied entry of a change
+// that leaves too few working break-glass accounts.
+type refusalWriter int
+
+const (
+	// refusalInHandler writes the denied entry in the handler, before the
+	// answer. The handler keeps this entry for a write whose store does not
+	// write it in the transaction of the change.
+	refusalInHandler refusalWriter = iota
+	// refusalInStore: the store writes the denied entry in the transaction
+	// of the refused write, so the handler writes no second entry.
+	refusalInStore
+)
+
 // servePrincipalChange adapts a change to a route handler. The Service
 // writes the success entry in the transaction of the change. A refused
 // change writes one failure entry here, best effort, with the missing
 // actions of a reach refusal. A refusal that leaves too few working
-// break-glass accounts writes one denied entry in its own write before the
-// answer, and no failure entry. So does a refusal of a principal of a
-// namespace that the installation grants do not reach.
+// break-glass accounts writes one denied entry in the layer that refusal says
+// and no failure entry. So does a refusal of a principal of a namespace that
+// the installation grants do not reach.
 func (h *Handler) servePrincipalChange(action identity.Action, op principalOp) RouteHandler {
+	return h.servePrincipalChangeWithRefusal(action, op, refusalInHandler)
+}
+
+// servePrincipalGroupChange is servePrincipalChange for a group write whose
+// store writes the denied entry of a break-glass refusal in its transaction.
+func (h *Handler) servePrincipalGroupChange(action identity.Action, op principalOp) RouteHandler {
+	return h.servePrincipalChangeWithRefusal(action, op, refusalInStore)
+}
+
+// servePrincipalChangeWithRefusal is servePrincipalChange with the layer that
+// writes the denied entry of a break-glass refusal.
+func (h *Handler) servePrincipalChangeWithRefusal(
+	action identity.Action, op principalOp, refusal refusalWriter,
+) RouteHandler {
 	return func(w http.ResponseWriter, r *http.Request, p identity.Principal, _ identity.Object) {
 		res, err := h.runPrincipalOp(w, r, op, &call{p: p, obj: identity.Object{}, e: callerEntry(r, p, action)})
 		if err == nil {
@@ -501,7 +529,10 @@ func (h *Handler) servePrincipalChange(action identity.Action, op principalOp) R
 		}
 
 		if errors.Is(err, principal.ErrNoWorkingBreakGlass) {
-			h.appendBreakGlassRefusal(r, p, action, res.object)
+			if refusal == refusalInHandler {
+				h.appendBreakGlassRefusal(r, p, action, res.object)
+			}
+
 			h.writeError(r.Context(), w, err)
 
 			return
@@ -662,7 +693,7 @@ func (h *Handler) groupRoutes() []Route {
 			h.servePrincipalChange(identity.ActionServerManageGroups, h.changeGroup)),
 		authorizedRoute(http.MethodDelete, groupPath, manage, resolveServer,
 			h.fresh(identity.ActionServerManageGroups,
-				h.servePrincipalChange(identity.ActionServerManageGroups, deleteGroup))),
+				h.servePrincipalGroupChange(identity.ActionServerManageGroups, deleteGroup))),
 		authorizedRoute(http.MethodGet, membersPath, read, resolveServer,
 			h.servePrincipalRead(listMembers)),
 		authorizedRoute(http.MethodPost, membersPath, manage, resolveServer,
@@ -670,7 +701,7 @@ func (h *Handler) groupRoutes() []Route {
 				h.servePrincipalChange(identity.ActionServerManageGroups, addMember))),
 		authorizedRoute(http.MethodDelete, membersPath+"/{principal}", manage, resolveServer,
 			h.fresh(identity.ActionServerManageGroups,
-				h.servePrincipalChange(identity.ActionServerManageGroups, removeMember))),
+				h.servePrincipalGroupChange(identity.ActionServerManageGroups, removeMember))),
 	}
 }
 
