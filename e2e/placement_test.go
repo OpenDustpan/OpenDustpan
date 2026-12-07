@@ -730,7 +730,7 @@ func TestPlacementDefault(t *testing.T) {
 			}
 
 			ctx := t.Context()
-			env := e2e.NewEnv(ctx, t, pulumiCLI, db)
+			env := e2e.NewEnvWithSignIn(ctx, t, pulumiCLI, db)
 
 			checkReady(ctx, t, env)
 			placementDefaultOnStore(ctx, t, env, pulumiCLI, tofuCLI)
@@ -909,10 +909,12 @@ func placementDeveloper(ctx context.Context, t *testing.T, env *e2e.Env, ns stri
 		http.StatusCreated,
 	}, &role)
 
+	// Each namespace gets its own person: a second call on the same env must
+	// not make the same subject again.
 	var person e2ePrincipal
 	principalCall(ctx, t, env, principalStep{
 		http.MethodPost, "/api/server/principals",
-		`{"subject":"` + e2e.SignInSubject(placementDefaultLoader) + `","kind":"person"}`,
+		`{"subject":"` + e2e.SignInSubject(placementDefaultLoader+"-"+ns) + `","kind":"person"}`,
 		http.StatusCreated,
 	}, &person)
 
