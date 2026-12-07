@@ -1,5 +1,5 @@
 ---
-version: 2
+version: 4
 ---
 Roadmap: `docs/roadmap.md:772` (Dusty proposes a change order).
 
@@ -57,7 +57,7 @@ Out of scope:
 Depends on:
 
 - `person-delegates-dusty`, re-written after ADR 402. The re-written change does not exist yet.
-- `every-step-audited` and `dusty-run-names-delegation`.
+- `every-step-audited` and `dusty-run-names-delegation`. `every-step-audited` is also the source of the error code `audit.entry-write-unavailable`. Neither of the two depends on this change.
 - A change that makes the change order package (ADR 190, ADR 196). None is in `openspec/changes/` on 20 November 2026. It is a dependency to be written.
 - `dusty-agent-principal-on-model-connect` (archived 2026-12-05, on main) makes Dusty.
 

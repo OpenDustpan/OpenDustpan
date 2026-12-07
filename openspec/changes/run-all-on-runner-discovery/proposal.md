@@ -1,5 +1,5 @@
 ---
-version: 2
+version: 4
 ---
 Issue: #4100.
 
@@ -97,6 +97,12 @@ Evidence for the claims above:
   handler and the service each refuse them from any other caller.
 - The discovery step uses the step timeout. No code constant holds a count
   or a time.
+- The runner protocol type `protocol.Assignment` gets the NEW field `Kind`.
+  A discovery phase has the kind `discovery`, no unit and the assignment
+  version 2, so an old runner does not claim it.
+- The start body of the jobs API gets the NEW field `profile`, for a
+  discovery start only. The starter needs `profile:open` on the namespace,
+  and the profile must be in the namespace of the job.
 
 Out of scope:
 
@@ -107,12 +113,17 @@ Out of scope:
 - The cause fields on history and audit entries (record-names-cause).
 - Local run-all and run-all in the CI of a team (ADR 304 decision 4).
 
-Depends on:
+Depends on: `change-order-core`, `change-order-core-store`, `change-order-core-api`.
 
-- The change order core of ADR 190 and ADR 196 (`pkg/changeorder`, its store
-  and the change order API of ADR 197). The changes `change-order-core`,
-  `change-order-core-store` and `change-order-core-api` build it. This change
-  starts only when the three are on main.
+- The change order core of ADR 190 and ADR 196: `pkg/changeorder` (the
+  change `change-order-core`), its store and the conformance suite
+  `pkg/changeorder/changeordertest` (the change `change-order-core-store`),
+  and `internal/changeordersvc` with the change order API
+  `internal/api/changeorders` of ADR 197 (the change `change-order-core-api`).
+  None of the three is on main: `ls pkg/changeorder` fails.
+- This change is not ready. It stays not ready until the three changes of
+  the change order core are merged on main. No task of this change starts
+  before that.
 - The core create with the units is the attach of revision 1 (ADR 196 and
   ADR 401 decision 4). The attach route for later revisions comes with the
   changes of ADR 191. This change does not need it.
