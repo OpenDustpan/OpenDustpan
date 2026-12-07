@@ -304,3 +304,14 @@ func (coverageWorkspaces) forceUnlockUnfenced(
 
 	return none, workspace.ErrNotFound
 }
+
+// agentTokenAllowEntries lists the route that refuses the creation of a TFE
+// agent token. OpenTofu clients never call it, so only the steps of
+// TestRunnerPoolsGuideCommands reach it, through the API.
+func agentTokenAllowEntries() []AllowEntry {
+	return allowRoutes(
+		"TestRunnerPoolsGuideCommands",
+		"No CLI creates an agent token. The steps of TestRunnerPoolsGuideCommands call it through the API.",
+		RouteRef{Method: http.MethodPost, Path: "/api/v2/agent-pools/{id}/authentication-tokens"},
+	)
+}
