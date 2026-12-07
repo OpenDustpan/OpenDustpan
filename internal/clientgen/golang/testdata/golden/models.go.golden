@@ -124,6 +124,7 @@ const (
 	ErrorCodeCollectionMoveOutLocked               ErrorCode = "collection.move-out-locked"
 	ErrorCodeCollectionNotEmpty                    ErrorCode = "collection.not-empty"
 	ErrorCodeCollectionNotFound                    ErrorCode = "collection.not-found"
+	ErrorCodeCollectionRuleNamed                   ErrorCode = "collection.rule-named"
 	ErrorCodeContextFieldFromCode                  ErrorCode = "context.field-from-code"
 	ErrorCodeContextInvalid                        ErrorCode = "context.invalid"
 	ErrorCodeContextNotSet                         ErrorCode = "context.not-set"
