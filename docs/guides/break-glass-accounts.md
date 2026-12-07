@@ -200,6 +200,9 @@ The guard also checks the write that ends the grant of a working account:
 - `DELETE /api/server/grants/{id}`, for a grant without a condition of the
   site administrator role or the account administrator role on the
   installation, or of the admin role on a namespace.
+- `DELETE /api/server/groups/{id}/members/{principalId}` and
+  `DELETE /api/server/groups/{id}`, when the group holds such a grant and a
+  break-glass person is a member of the group.
 
 The server refuses the revoke when it lowers the count of working accounts of
 the scope and leaves fewer than two. It answers 409 with the error code
@@ -209,6 +212,14 @@ entry with the outcome `failure` and the reason
 works, also when the installation has fewer than two working accounts, so you
 can recover. The revoke of any other grant runs no count. The server counts in
 the same database transaction as the write.
+
+The two group writes follow the same rule, with the same 409 answer and the
+same error code. Their audit entry has the outcome `denied` and the reason
+`principal.no-working-break-glass`. A group write that does not lower the count
+works. To keep a break-glass account working when you change a group, give each
+break-glass account a direct grant: the account then works without the group,
+and the group write does not lower the count. A person of a namespace cannot be
+a member of a group, so a group write never lowers the count of a namespace.
 
 The delete of a passkey keeps the floor without a count: the server refuses to
 delete the last live passkey of a break-glass account, so a delete never

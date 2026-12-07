@@ -944,6 +944,23 @@ func (q *Queries) CountAccessTokens(ctx context.Context, arg CountAccessTokensPa
 	return count, err
 }
 
+const countActiveBreakGlassMembers = `-- name: CountActiveBreakGlassMembers :one
+SELECT COUNT(*)
+FROM group_members m JOIN principals p ON p.id = m.principal_id
+WHERE m.group_id = ? AND m.removed_at_ms IS NULL AND m.state = 'active'
+  AND p.break_glass = 1 AND p.kind = 'person' AND p.deleted_at_ms IS NULL
+`
+
+// The break-glass persons that are active members of one group. The floor
+// guard of a group write counts the accounts of a scope only when this is not
+// zero.
+func (q *Queries) CountActiveBreakGlassMembers(ctx context.Context, groupID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countActiveBreakGlassMembers, groupID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countActiveMembershipsInGroups = `-- name: CountActiveMembershipsInGroups :one
 SELECT COUNT(*)
 FROM group_members m JOIN principal_groups g ON g.id = m.group_id

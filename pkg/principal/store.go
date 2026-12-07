@@ -29,11 +29,14 @@ import (
 // or disabled and that holds a current grant of the role site-administrator
 // on the installation, directly or through an active membership of a group.
 // An installation with no site administrator before the change refuses
-// nothing. The store counts and changes in one transaction, and it serializes
-// these changes with each other and with access.Store.RevokeGrant: two
-// concurrent changes that each end one of the last two site administrators
-// must not both commit. The store takes the lock that serializes them itself,
-// so a caller does not take it.
+// nothing. DeleteGroup and RemoveMember also return ErrNoWorkingBreakGlass,
+// and change nothing, when the change lowers the count of working break-glass
+// accounts of a scope below FloorWorkingPaths (see DeleteGroup). The store
+// counts and changes in one transaction, and it serializes these changes
+// with each other and with access.Store.RevokeGrant: two concurrent changes
+// that each end one of the last two site administrators, or that each lower
+// a working count below the floor, must not both commit. The store takes the
+// lock that serializes them itself, so a caller does not take it.
 type Store interface {
 	RecordStore
 	NamespaceRecordStore
@@ -140,7 +143,9 @@ type GroupStore interface {
 	// DeleteGroup ends the group with the ID id and each membership in it,
 	// at e.At. It returns ErrNotFound when no such group exists, and
 	// access.ErrLastSiteAdministrator when it ends the last site
-	// administrator (see Store).
+	// administrator (see Store), and ErrNoWorkingBreakGlass when it lowers
+	// the count of working break-glass accounts of a scope below
+	// FloorWorkingPaths.
 	DeleteGroup(ctx context.Context, id string, e audit.Entry) error
 }
 
@@ -188,8 +193,10 @@ type MemberStore interface {
 	// RemoveMember ends the membership of the principal principalID in the
 	// group groupID, at e.At. It returns ErrNotFound when no such
 	// membership exists, ErrManagedByDirectory when the source of the
-	// group is not SourceLocal, and access.ErrLastSiteAdministrator when it
-	// ends the last site administrator (see Store).
+	// group is not SourceLocal, access.ErrLastSiteAdministrator when it
+	// ends the last site administrator (see Store), and
+	// ErrNoWorkingBreakGlass when it lowers the count of working
+	// break-glass accounts of a scope below FloorWorkingPaths.
 	RemoveMember(ctx context.Context, groupID, principalID string, e audit.Entry) error
 	// ListMembers returns the members of the group groupID, ordered by
 	// subject: the rows of q, with the subject as the key. It returns

@@ -1312,6 +1312,14 @@ func writeTxOptions() pgx.TxOptions {
 // runTx runs before, when set, and then fn in one transaction at the level of
 // writeTxOptions.
 func (s *Store) runTx(ctx context.Context, fn func(q *db.Queries) error, before func(tx pgx.Tx) error) error {
+	return s.runTxHandle(ctx, func(_ pgx.Tx, q *db.Queries) error { return fn(q) }, before)
+}
+
+// runTxHandle is runTx with the transaction handle, for a caller that runs
+// statements of its own, such as a savepoint, in the transaction of fn.
+func (s *Store) runTxHandle(
+	ctx context.Context, fn func(tx pgx.Tx, q *db.Queries) error, before func(tx pgx.Tx) error,
+) error {
 	err := pgx.BeginTxFunc(ctx, s.txs, writeTxOptions(), func(tx pgx.Tx) error {
 		if before != nil {
 			if err := before(tx); err != nil {
@@ -1319,7 +1327,7 @@ func (s *Store) runTx(ctx context.Context, fn func(q *db.Queries) error, before 
 			}
 		}
 
-		return fn(s.queries.WithTx(tx))
+		return fn(tx, s.queries.WithTx(tx))
 	})
 	if err != nil {
 		return fmt.Errorf("transaction: %w", err)

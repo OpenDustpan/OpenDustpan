@@ -38,19 +38,96 @@ type Grant struct {
 func RoleApprovedReach(role Role, obj identity.Object) []HeldAction
 ```
 
-Field and fills (in this change, with no change of behavior for the filled literals): add the field `ApprovedReach []HeldAction` as the last field of `access.Grant` (pkg/access/access.go:455), with the doc comment above. Set `ApprovedReach: nil` in each keyed `access.Grant{...}` literal that golangci-lint (exhaustruct) requires to be complete, and in no other place. These are 19 literals in 11 files on main:
+Field and fills (in this change, with no change of behavior for the filled literals): add the field `ApprovedReach []HeldAction` as the last field of `access.Grant` (pkg/access/access.go:455), with the doc comment above. Set `ApprovedReach: nil` in each keyed `access.Grant{...}` literal that golangci-lint (exhaustruct) requires to be complete, and in no other place. On main (4386b0d79), golangci-lint (exhaustruct) reports 125 keyed `access.Grant{...}` literals in 86 files when the field is added. 118 literals in 80 files get `ApprovedReach: nil`:
 
 - e2e/jobs_starter.go:63
 - e2e/passkey_signin.go:205
 - e2e/signin_token.go:723
-- internal/agent/agenttest/connectstore.go:280, 439, 825, 1153, 1184, 1228, 1264, 1281
+- internal/agent/agenttest/connectstore.go (280, 439, 825, 1153, 1184, 1228, 1264, 1281)
+- internal/agent/connect.go (397, 456)
+- internal/api/audit/server_authorizer_test.go:66
+- internal/api/pulumi/lease_maker_store_test.go:65
+- internal/api/selfservice/authorizer_test.go:102
+- internal/api/server/access_test.go:489
+- internal/api/server/break_glass_reach_test.go:23
+- internal/api/server/installation_reach_test.go:112
+- internal/api/server/last_admin_reason_test.go:53
+- internal/api/server/localusers_test.go:373
+- internal/api/server/lost_maker_test.go (117, 295)
+- internal/api/server/namespaces_list_test.go (69, 320, 352)
+- internal/api/server/principals_break_glass_floor_test.go:126
+- internal/api/server/principals_test.go (1998, 2121, 2164)
+- internal/api/server/protected_planted_test.go (36, 74)
+- internal/api/server/protected_test.go:105
+- internal/api/server/reach_audit_test.go:23
+- internal/api/server/review_row_internal_test.go:20
+- internal/api/server/review_source_test.go:106
+- internal/api/server/review_test.go (604, 613, 741)
+- internal/api/server/routes_test.go (635, 640, 644, 648, 658, 662)
+- internal/api/server/signin_test.go:1717
+- internal/api/trustrules/reach_test.go:26
+- internal/localusersvc/demo.go:270
+- internal/localusersvc/demo_test.go (357, 518)
+- internal/localusersvc/reach_test.go:23
+- internal/mfasvc/breakglass_reach_test.go:152
+- internal/mfasvc/breakglass_rotate_reach_test.go:209
+- internal/servertest/job_token_wiring_test.go:91
+- internal/servertest/roundtrips_session_test.go:192
+- internal/store/postgres/backup_grant_ids_internal_test.go:122
+- internal/store/postgres/backup_grants_internal_test.go:66
+- internal/store/postgres/breakglass_namespace_restore_internal_test.go:143
+- internal/store/postgres/group_claims_test.go:210
+- internal/store/postgres/settings_lock_test.go:90
+- internal/store/sqlite/backup_grant_ids_internal_test.go:134
+- internal/store/sqlite/backup_grants_internal_test.go:66
+- internal/store/sqlite/breakglass_namespace_restore_internal_test.go (152, 189)
+- internal/store/sqlite/breakglass_swap_fail_internal_test.go:269
+- internal/store/sqlite/group_claims_test.go:187
+- pkg/access/access_test.go:321
 - pkg/access/accesstest/accesstest.go:206
 - pkg/access/accesstest/bench.go:251
+- pkg/access/accesstest/bench_caller.go:160
 - pkg/access/accesstest/bench_protected.go:144
+- pkg/access/agent_grant_test.go (348, 393, 455, 527, 541, 576)
+- pkg/access/cover_internal_test.go:78
+- pkg/access/installation_reach_internal_test.go:18
+- pkg/access/namespace_principal_grant_test.go:23
+- pkg/access/race_test.go:575
+- pkg/access/review_service.go:442
+- pkg/access/review_source_internal_test.go:19
+- pkg/access/review_test.go:118
+- pkg/access/service.go (704, 742)
 - pkg/accesstoken/accesstokentest/host.go:46
+- pkg/accesstoken/host.go:181
+- pkg/accesstoken/reach_test.go:207
+- pkg/backup/restore_breakglass_test.go (215, 497)
+- pkg/dustpan/fresh_session_test.go:269
+- pkg/dustpan/installation_reach_internal_test.go (240, 250)
+- pkg/dustpan/ipallow_access_test.go:78
+- pkg/dustpan/lifecycle_internal_test.go:115
+- pkg/dustpan/route_actions_test.go:978
+- pkg/dustpan/tempadmin_test.go:300
 - pkg/firstadmin/firstadmintest/suite.go:637
+- pkg/principal/breakglass_add_test.go (283, 398)
 - pkg/principal/principaltest/breakglass_count.go:708
-- pkg/tempadmin/tempadmintest/tempadmintest.go:387, 500
+- pkg/store/storetest/backup.go (1420, 1429, 1433)
+- pkg/store/storetest/break_glass_other_writes.go (263, 369)
+- pkg/store/storetest/cover_concurrent.go:613
+- pkg/store/storetest/delegation_namespace.go:89
+- pkg/store/storetest/lifecycle.go:497
+- pkg/store/storetest/maintenance_revocations.go (453, 1156)
+- pkg/store/storetest/restore.go:1108
+- pkg/store/storetest/restore_access.go (924, 980)
+- pkg/store/storetest/restore_access_tempadmin.go:85
+- pkg/tempadmin/tempadmintest/tempadmintest.go (387, 500)
+
+The production literals in this list keep nil because the grant has no reach to set at the literal: internal/agent/connect.go and pkg/access/service.go:704 (housekeeping grants) and :742 (the creator grant, role namespace-admin, which is admin) give roles with no delegation action, so the empty set is the reach; pkg/accesstoken/host.go:181 and internal/localusersvc/demo.go:270 pass nil and the store adapter computes the reach (task 2.1b); pkg/access/review_service.go:442 is a review row of a bootstrap admin token, which is not stored.
+
+7 literals in 6 files get a value from another task, not nil:
+
+- pkg/access/service.go:401, the grant of the method Grant of the service: task 2.1 sets the reach from the cover proof.
+- internal/store/sqlite/access.go:1228 and internal/store/postgres/access.go:1164, the row scan: task 3.1 reads the column.
+- internal/store/sqlite/firstadmin.go:331, internal/store/postgres/firstadmin.go:325, internal/store/sqlite/housekeeping_install.go:56 and internal/store/postgres/housekeeping_install.go:53: task 2.1b sets the reach of the role in the write transaction.
 
 No nolint comment and no lint exclusion. Check: `make test-changed` passes, and `git grep -n "ApprovedReach"` shows the field, its doc comment, the nil fills above and the uses of this change only.
 

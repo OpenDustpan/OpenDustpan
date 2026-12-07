@@ -531,10 +531,13 @@ func (s *Store) UpdateGroup(ctx context.Context, g principal.Group, e audit.Entr
 // DeleteGroup implements principal.Store. It ends the group, its
 // memberships and its grants in the transaction of the entry.
 func (s *Store) DeleteGroup(ctx context.Context, id string, e audit.Entry) error {
-	return s.endRecord(ctx, e, access.Subject{Kind: access.SubjectGroup, ID: id}, ending{
+	subject := access.Subject{Kind: access.SubjectGroup, ID: id}
+	end := ending{
 		record:  func(q *db.Queries, at int64) (int64, error) { return endGroup(ctx, q, id, at) },
 		members: func(q *db.Queries, at int64) error { return endGroupMemberships(ctx, q, id, at) },
-	})
+	}
+
+	return s.inBreakGlassGroupTx(ctx, e, s.guardBreakGlassGroup(ctx, id, endRecordTx(ctx, e, subject, end)))
 }
 
 // AddMember implements principal.Store. It checks the group and the
@@ -673,26 +676,30 @@ func localGroup(ctx context.Context, q *db.Queries, groupID string) error {
 // RemoveMember implements principal.Store. It ends the membership in the
 // transaction of the entry.
 func (s *Store) RemoveMember(ctx context.Context, groupID, principalID string, e audit.Entry) error {
-	return s.inAuditedTx(ctx, e, guardSiteAdministrator(ctx, func(q *db.Queries) error {
-		if err := localGroup(ctx, q, groupID); err != nil {
-			return err
-		}
+	return s.inBreakGlassGroupTx(
+		ctx,
+		e,
+		s.guardBreakGlassGroup(ctx, groupID, guardSiteAdministrator(ctx, func(q *db.Queries) error {
+			if err := localGroup(ctx, q, groupID); err != nil {
+				return err
+			}
 
-		n, err := q.RemoveGroupMember(ctx, db.RemoveGroupMemberParams{
-			RemovedAtMs: nullMillis(codec.Millis(e.At)),
-			GroupID:     groupID,
-			PrincipalID: principalID,
-		})
-		if err != nil {
-			return fmt.Errorf("end group member: %w", err)
-		}
+			n, err := q.RemoveGroupMember(ctx, db.RemoveGroupMemberParams{
+				RemovedAtMs: nullMillis(codec.Millis(e.At)),
+				GroupID:     groupID,
+				PrincipalID: principalID,
+			})
+			if err != nil {
+				return fmt.Errorf("end group member: %w", err)
+			}
 
-		if n == 0 {
-			return principal.ErrNotFound
-		}
+			if n == 0 {
+				return principal.ErrNotFound
+			}
 
-		return nil
-	}))
+			return nil
+		})),
+	)
 }
 
 // ListMembers implements principal.Store. It reads the group, the page and

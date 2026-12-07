@@ -2162,6 +2162,15 @@ WHERE m.group_id = @group_id AND m.removed_at_ms IS NULL
   AND p.subject COLLATE "C" >= @low::text
   AND (@high::text = '' OR p.subject COLLATE "C" < @high::text);
 
+-- name: CountActiveBreakGlassMembers :one
+-- The break-glass persons that are active members of one group. The floor
+-- guard of a group write counts the accounts of a scope only when this is not
+-- zero.
+SELECT COUNT(*)
+FROM group_members m JOIN principals p ON p.id = m.principal_id
+WHERE m.group_id = $1 AND m.removed_at_ms IS NULL AND m.state = 'active'
+  AND p.break_glass AND p.kind = 'person' AND p.deleted_at_ms IS NULL;
+
 -- name: ListActiveGroupNamesOfPrincipal :many
 SELECT g.name
 FROM group_members m JOIN principal_groups g ON g.id = m.group_id
