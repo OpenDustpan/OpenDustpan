@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
@@ -753,6 +754,15 @@ func parseStat(raw []byte) (statInfo, bool) {
 	return statInfo{group: group, session: session, start: start}, true
 }
 
+// processGone reports whether err says that the process of a stat read has
+// ended: the file is gone (ENOENT), or the kernel says that the process is
+// gone (ESRCH, "no such process"), which it does for a process that ended
+// between the list of /proc and the read of its stat. Any other error is a
+// failed read and is not "gone".
+func processGone(err error) bool {
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH)
+}
+
 // scanGroupMembers returns the process IDs of root whose process group is
 // pgid. A failed read of a stat file fails the whole scan: a partial list
 // could let an orphan run. A process that ended during the scan is skipped.
@@ -787,7 +797,7 @@ func scanGroupMembers(root *os.Root, pgid int) ([]int, error) {
 
 		info, err := readStat(root, pid)
 		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
+			if processGone(err) {
 				continue
 			}
 
