@@ -1878,6 +1878,90 @@ type allowAllReach struct{}
 
 func (allowAllReach) CheckGroupReach(context.Context, identity.Principal, string) error { return nil }
 
+func (allowAllReach) GroupReachCheck(_ identity.Principal, _ string) principal.MemberCheck {
+	return func(_ context.Context, _ principal.GroupReads) error { return nil }
+}
+
+// refuseInWriteReach is a principal.GroupReach whose check before the write
+// allows and whose check in the write transaction refuses: the reach changed
+// between the two checks.
+type refuseInWriteReach struct{}
+
+func (refuseInWriteReach) CheckGroupReach(context.Context, identity.Principal, string) error {
+	return nil
+}
+
+func (refuseInWriteReach) GroupReachCheck(_ identity.Principal, _ string) principal.MemberCheck {
+	return func(_ context.Context, _ principal.GroupReads) error {
+		return fmt.Errorf("%w: the reach of the group changed", identity.ErrDenied)
+	}
+}
+
+// TestMemberAddRefusedInWriteWritesFailureEntry proves that a member add that
+// the check in the write transaction refuses answers 403, stores no
+// membership, and writes one failure entry in its own write: the store rolls
+// back its own entry with the refused write.
+func TestMemberAddRefusedInWriteWritesFailureEntry(t *testing.T) {
+	t.Parallel()
+
+	st := openServerTemplateStore(t, filepath.Join(t.TempDir(), "dustpan.db"))
+
+	svc, err := principal.NewService(principal.Config{
+		TempAdmins: nil, Store: st, Guard: allowAllGuard{}, GroupReach: refuseInWriteReach{},
+		Namespaces: nil, Tokens: nil, Now: nil, NewID: nil,
+	})
+	if err != nil {
+		t.Fatalf("principal service: %v", err)
+	}
+
+	principalSessions.Store(svc, newStoreSessions(t, st))
+
+	h := newAuditedPrincipalHandler(t, svc, st)
+
+	var alice principalDoc
+	mustCall(t, h, apiCall{
+		http.MethodPost, "/api/server/principals", `{"subject":"alice","kind":"person"}`, http.StatusCreated,
+	}, &alice)
+
+	var group groupDoc
+	mustCall(t, h, apiCall{http.MethodPost, "/api/server/groups", `{"name":"ops"}`, http.StatusCreated}, &group)
+	mustCall(t, h, apiCall{
+		http.MethodPost, "/api/server/groups/" + group.ID + "/members",
+		`{"principalID":"` + alice.ID + `"}`, http.StatusForbidden,
+	}, nil)
+
+	members, _, err := st.ListMembers(t.Context(), group.ID, principal.Query{
+		After: "", Low: "", High: "", Limit: principal.MaxLimit, InstallationOnly: false,
+	})
+	if err != nil || len(members) != 0 {
+		t.Fatalf("members after the refused add = %+v, %v; want none", members, err)
+	}
+
+	listing, err := st.List(t.Context(), audit.ServerScope, audit.Page{Size: audit.DefaultPageSize, Before: 0})
+	if err != nil {
+		t.Fatalf("list server entries: %v", err)
+	}
+
+	object := "group:" + group.ID + "#member:" + alice.ID
+	failures := 0
+
+	for _, e := range withoutSessionEntries(afterInstallEntries(t, listing.Entries)) {
+		if e.Object != object {
+			continue
+		}
+
+		if e.Outcome != audit.OutcomeFailure || e.Action != "server:manage-groups" {
+			t.Fatalf("entry of the refused add = %+v, want one failure of server:manage-groups", e)
+		}
+
+		failures++
+	}
+
+	if failures != 1 {
+		t.Fatalf("failure entries of the refused add = %d, want 1", failures)
+	}
+}
+
 // TestLastSiteAdministratorIsKept proves that each principal route that could end the
 // last site administrator answers 409 with a JSON error, changes nothing, and
 // leaves the administrator as it was.

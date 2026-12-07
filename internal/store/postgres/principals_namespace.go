@@ -19,7 +19,7 @@ func (s *Store) CreateNamespacePrincipal(
 		return err
 	}
 
-	return s.inFencedAuditedTx(ctx, fence, &e, func(q *db.Queries) error {
+	return s.inLockedFencedAuditedTx(ctx, fence, e, func(q *db.Queries) error {
 		return insertPrincipal(ctx, q, p)
 	})
 }
@@ -52,7 +52,7 @@ func (s *Store) UpdateNamespacePrincipal(
 		return err
 	}
 
-	return s.inFencedAuditedTx(ctx, fence, &e, func(q *db.Queries) error {
+	return s.inLockedFencedAuditedTx(ctx, fence, e, func(q *db.Queries) error {
 		return updatePrincipalRow(ctx, q, p, p.Namespace)
 	})
 }

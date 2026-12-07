@@ -1,6 +1,7 @@
 package sqlite
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -53,7 +54,8 @@ func TestActiveMemberIgnoresAMembershipThatOutlivesItsGroup(t *testing.T) {
 		AddedAt: at, SuspendedAt: time.Time{}, GroupID: "grp-1", PrincipalID: "prn-1",
 		Source: principal.MembershipSourceLocal, SourceID: "", State: principal.MembershipStateActive, Pinned: false,
 	}
-	if err := s.AddMember(ctx, m, activeMemberEntry(), nil); err != nil {
+	allowCheck := principal.MemberCheck(func(_ context.Context, _ principal.GroupReads) error { return nil })
+	if err := s.AddMember(ctx, m, activeMemberEntry(), allowCheck, nil); err != nil {
 		t.Fatalf("add the member: %v", err)
 	}
 

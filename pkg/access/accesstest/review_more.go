@@ -66,7 +66,8 @@ func seedReviewMembers(t *testing.T, s access.Store, members []principal.Members
 			t.Fatalf("create principal: %v", err)
 		}
 
-		if err := ps.AddMember(ctx, m, entryAt(m.AddedAt), nil); err != nil {
+		allowCheck := principal.MemberCheck(func(_ context.Context, _ principal.GroupReads) error { return nil })
+		if err := ps.AddMember(ctx, m, entryAt(m.AddedAt), allowCheck, nil); err != nil {
 			t.Fatalf("add member: %v", err)
 		}
 	}
@@ -391,7 +392,8 @@ func seedTeam(t *testing.T, ps principal.Store) {
 			Source: principal.MembershipSourceLocal, SourceID: "", State: principal.MembershipStateActive,
 			Pinned: false,
 		}
-		if err := ps.AddMember(ctx, m, entryAt(at(1)), nil); err != nil {
+		allowCheck := principal.MemberCheck(func(_ context.Context, _ principal.GroupReads) error { return nil })
+		if err := ps.AddMember(ctx, m, entryAt(at(1)), allowCheck, nil); err != nil {
 			t.Fatalf("add member: %v", err)
 		}
 	}

@@ -80,9 +80,9 @@ While a claim is active, the server SHALL reject a state write that carries a mi
 - **WHEN** a claim expires between read and commit
 - **THEN** the server rejects the commit with 409 and the code claim.ended and keeps current state unchanged
 
-#### Scenario: Foreign claim is rejected
-- **WHEN** an upload carries a claim of another workspace
-- **THEN** the server rejects the write with no state change
+#### Scenario: Claim on another workspace is not used
+- **WHEN** the job of a version holds a claim only on another workspace
+- **THEN** the server does not use that claim, does not merge against its base, writes no touch on it, and takes the plain upload path with its existing checks
 
 ### Requirement: Superseded base
 
