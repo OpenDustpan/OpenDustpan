@@ -25,3 +25,25 @@ A server with no console sign-in SHALL refuse a change of `freshAuthEnabled` fro
 #### Scenario: Off to on with no console sign-in
 - **WHEN** the setting is off, the server has no console sign-in, and a request turns the setting on
 - **THEN** the change needs no step, and an audit entry holds both values
+
+## MODIFIED Requirements
+
+### Requirement: Turning the setting off is a weaker change
+
+A change of `freshAuthEnabled` from on to off SHALL need a fresh step while it is on. A change from off to on SHALL need none. Each change SHALL write an audit entry with the old and the new value. A server with no console sign-in has no step to ask for, so it SHALL refuse the change from on to off; the static key is the path to off there.
+
+#### Scenario: On to off without a step
+- **WHEN** the setting is on and a request with no fresh step turns it off
+- **THEN** the answer is 403 `mfa.fresh-step-required` and the setting stays on
+
+#### Scenario: On to off with sign-in wiring and no console
+- **WHEN** the setting is on, the server has its console sign-in wiring but serves no console (as `opendustpan dev` does), and a request with an access token turns the setting off
+- **THEN** the answer is 403 `mfa.fresh-step-required`, the setting stays on, and the refusal writes an audit entry
+
+#### Scenario: On to off with no sign-in wiring
+- **WHEN** the setting is on, the server has no console sign-in (`opendustpan serve` with no OIDC or LDAP provider and no `--public-url` that the sign-in accepts (HTTPS, or HTTP on localhost or a loopback address), or a handler that an embedder of the public SDK builds without sign-in), and a request with an access token that holds the settings grant turns the setting off
+- **THEN** the answer is 403 `mfa.fresh-step-required`, the message names `--fresh-auth-enabled`, the setting stays on, and an audit entry records the refusal
+
+#### Scenario: Off to on
+- **WHEN** the setting is off and a request with an access token turns it on
+- **THEN** the setting is on and an audit entry holds both values
