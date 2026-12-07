@@ -7362,7 +7362,8 @@ func (q *Queries) GetDriftResult(ctx context.Context, arg GetDriftResultParams) 
 
 const getDurableOperation = `-- name: GetDurableOperation :one
 SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner,
-    claim_token, claim_expires_at_ms, cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms
+    claim_token, claim_expires_at_ms, cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms,
+    required_labels
 FROM durable_operations WHERE id = ?
 `
 
@@ -7389,13 +7390,15 @@ func (q *Queries) GetDurableOperation(ctx context.Context, id string) (DurableOp
 		&i.NotBeforeMs,
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
+		&i.RequiredLabels,
 	)
 	return i, err
 }
 
 const getDurableOperationByKey = `-- name: GetDurableOperationByKey :one
 SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner,
-    claim_token, claim_expires_at_ms, cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms
+    claim_token, claim_expires_at_ms, cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms,
+    required_labels
 FROM durable_operations WHERE start_key = ?
 `
 
@@ -7422,6 +7425,7 @@ func (q *Queries) GetDurableOperationByKey(ctx context.Context, startKey string)
 		&i.NotBeforeMs,
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
+		&i.RequiredLabels,
 	)
 	return i, err
 }
@@ -12608,19 +12612,21 @@ const insertDurableOperation = `-- name: InsertDurableOperation :exec
 
 INSERT INTO durable_operations (
     id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner,
-    claim_token, claim_expires_at_ms, cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms
-) VALUES (?, ?, ?, ?, ?, 'pending', 0, 0, 0, 0, '', NULL, 0, NULL, 0, 0, ?, ?, ?)
+    claim_token, claim_expires_at_ms, cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms,
+    required_labels
+) VALUES (?, ?, ?, ?, ?, 'pending', 0, 0, 0, 0, '', NULL, 0, NULL, 0, 0, ?, ?, ?, ?)
 `
 
 type InsertDurableOperationParams struct {
-	ID          string
-	StartKey    string
-	Kind        string
-	Input       []byte
-	Version     int64
-	NotBeforeMs int64
-	CreatedAtMs int64
-	UpdatedAtMs int64
+	ID             string
+	StartKey       string
+	Kind           string
+	Input          []byte
+	Version        int64
+	NotBeforeMs    int64
+	CreatedAtMs    int64
+	UpdatedAtMs    int64
+	RequiredLabels string
 }
 
 // Durable operations. Every time comes from DatabaseNowMs, the clock of the
@@ -12637,6 +12643,7 @@ func (q *Queries) InsertDurableOperation(ctx context.Context, arg InsertDurableO
 		arg.NotBeforeMs,
 		arg.CreatedAtMs,
 		arg.UpdatedAtMs,
+		arg.RequiredLabels,
 	)
 	return err
 }

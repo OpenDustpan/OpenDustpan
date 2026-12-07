@@ -324,11 +324,11 @@ func checkKind(k KindSpec) error {
 func (r *Runner) StartRequest(kind Kind, key string, input []byte) (StartRequest, error) {
 	spec, ok := r.kinds[kind]
 	if !ok {
-		return StartRequest{Key: "", Kind: "", Version: 0, Input: nil},
+		return StartRequest{Key: "", Kind: "", Version: 0, Input: nil, labels: nil},
 			fmt.Errorf("%w: kind %q is not registered", ErrInvalid, kind)
 	}
 
-	return StartRequest{Key: key, Kind: kind, Version: spec.Version, Input: input}, nil
+	return StartRequest{Key: key, Kind: kind, Version: spec.Version, Input: input, labels: nil}, nil
 }
 
 // Run claims and runs operations, one at a time, until ctx ends. When ctx
@@ -384,7 +384,7 @@ func (r *Runner) RunOnce(ctx context.Context) error {
 
 	op, err := r.cfg.Store.Claim(ctx, ClaimRequest{
 		Owner: r.cfg.Owner, Kinds: r.names, MaxVersions: r.versions, Lease: r.cfg.Lease,
-		TakeCanceled: false,
+		TakeCanceled: false, labels: nil,
 	})
 	if err != nil {
 		return fmt.Errorf("claim a durable operation: %w", err)

@@ -96,6 +96,7 @@ func newWriteHandlerWithAuthz(t *testing.T, ws tfe.WorkspaceService, authz ident
 		SessionPolicy:  nil,
 		StateGuard:     stategate.Off("the test keeps no gates"),
 		Placer:         testPlacer(),
+		Pools:          nil,
 	})
 	if err != nil {
 		t.Fatalf("handler: %v", err)

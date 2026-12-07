@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -59,7 +60,7 @@ var errUnknownDurableState = errors.New("durable operation row has an unknown st
 // db.DurableOperation.
 const durableColumns = `SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, ` +
 	`last_error, claim_owner, claim_token, claim_expires_at_ms, cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, ` +
-	`updated_at_ms`
+	`updated_at_ms, required_labels`
 
 // ErrStepTransactionBound reports a step transaction that stayed open past
 // the bound of the store and rolled back. The write of the step changed
@@ -275,7 +276,12 @@ func claimNext(
 		return durable.Operation{}, false, err
 	}
 
-	query, args := durableClaimQuery(req, now)
+	labels, err := encodeLabels(req.Labels())
+	if err != nil {
+		return durable.Operation{}, false, err
+	}
+
+	query, args := durableClaimQuery(req, now, labels)
 
 	for {
 		rows, err := queryDurableRows(ctx, tx, query, args)
@@ -370,9 +376,11 @@ func takeClaim(row db.DurableOperation, req durable.ClaimRequest, now int64) db.
 
 // durableClaimQuery builds the query for the oldest operation that req
 // allows and that can run at now: a pending operation whose not_before_ms
-// passed, or a running operation whose claim expired. The kinds of req and
-// the version limit of each kind are bind parameters.
-func durableClaimQuery(req durable.ClaimRequest, now int64) (string, []any) {
+// passed, or a running operation whose claim expired. The labels of req must
+// hold each required label of the operation with the same value. The kinds
+// of req, the version limit of each kind and the labels of req, as one JSON
+// object, are bind parameters.
+func durableClaimQuery(req durable.ClaimRequest, now int64, labels string) (string, []any) {
 	kinds := make([]string, 0, len(req.Kinds))
 	var args []any
 
@@ -389,13 +397,18 @@ func durableClaimQuery(req durable.ClaimRequest, now int64) (string, []any) {
 		args = append(args, string(kind), limit)
 	}
 
-	args = append(args, now, now)
+	args = append(args, now, now, labels)
 
+	// A required label that the claim does not hold with the same value
+	// keeps the operation for another claimer. The match runs in the
+	// transaction of the claim.
 	query := durableColumns + " FROM durable_operations" +
 		" WHERE (" + strings.Join(kinds, " OR ") + ")" +
 		" AND state IN ('pending', 'running')" +
 		" AND ((state = 'pending' AND not_before_ms <= ?)" +
 		" OR (state = 'running' AND claim_expires_at_ms <= ?))" +
+		" AND NOT EXISTS (SELECT 1 FROM json_each(durable_operations.required_labels) AS r" +
+		" WHERE NOT EXISTS (SELECT 1 FROM json_each(?) AS h WHERE h.key = r.key AND h.value = r.value))" +
 		" ORDER BY created_at_ms, id LIMIT 1"
 
 	return query, args
@@ -794,17 +807,23 @@ func startDurable(ctx context.Context, q *db.Queries, req durable.StartRequest) 
 		input = []byte{}
 	}
 
+	labels, err := encodeLabels(req.Labels())
+	if err != nil {
+		return durable.Operation{}, false, err
+	}
+
 	id := ident.NewID(durableIDPrefix)
 
 	err = q.InsertDurableOperation(ctx, db.InsertDurableOperationParams{
-		ID:          id,
-		StartKey:    req.Key,
-		Kind:        string(req.Kind),
-		Input:       input,
-		Version:     int64(req.Version),
-		NotBeforeMs: now,
-		CreatedAtMs: now,
-		UpdatedAtMs: now,
+		ID:             id,
+		StartKey:       req.Key,
+		Kind:           string(req.Kind),
+		Input:          input,
+		Version:        int64(req.Version),
+		NotBeforeMs:    now,
+		CreatedAtMs:    now,
+		UpdatedAtMs:    now,
+		RequiredLabels: labels,
 	})
 	if err != nil {
 		return durable.Operation{}, false, fmt.Errorf("insert durable operation: %w", err)
@@ -1038,6 +1057,21 @@ func loadDurable(ctx context.Context, q *db.Queries, row db.DurableOperation) (d
 	}, nil
 }
 
+// encodeLabels returns labels as one JSON object, "{}" for no labels: the
+// form of the required_labels column and of the labels of a claim.
+func encodeLabels(labels map[string]string) (string, error) {
+	if len(labels) == 0 {
+		return "{}", nil
+	}
+
+	b, err := json.Marshal(labels)
+	if err != nil {
+		return "", fmt.Errorf("encode labels: %w", err)
+	}
+
+	return string(b), nil
+}
+
 // queryDurableRows runs query in tx and scans the operation rows.
 func queryDurableRows(ctx context.Context, tx *sql.Tx, query string, args []any) ([]db.DurableOperation, error) {
 	rows, err := statementOf(query).query(ctx, tx, args...)
@@ -1073,6 +1107,7 @@ func queryDurableRows(ctx context.Context, tx *sql.Tx, query string, args []any)
 			&row.NotBeforeMs,
 			&row.CreatedAtMs,
 			&row.UpdatedAtMs,
+			&row.RequiredLabels,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("read durable operation: %w", err)

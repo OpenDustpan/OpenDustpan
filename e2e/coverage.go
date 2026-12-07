@@ -255,6 +255,7 @@ func CoverageAllowlist() []AllowEntry {
 		proxyRulesAllowEntries(),
 		apiDescriptionAllowEntries(),
 		issuerAllowEntries(),
+		agentTokenAllowEntries(),
 	)
 }
 

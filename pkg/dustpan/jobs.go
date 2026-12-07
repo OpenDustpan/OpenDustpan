@@ -53,9 +53,13 @@ func newJobsHandler(svc services, cfg *settings, onFailure func(), starter job.S
 
 	// A nil runner store must stay a nil interface: a typed nil would pass the
 	// nil check of the handler and panic at the first read.
-	var pools runner.PoolReader
+	var (
+		pools   runner.PoolReader
+		members runner.MemberLister
+	)
+
 	if cfg.runners != nil {
-		pools = cfg.runners
+		pools, members = cfg.runners, cfg.runners
 	}
 
 	// A nil reader must stay a nil interface: a typed nil would pass the nil
@@ -97,6 +101,7 @@ func newJobsHandler(svc services, cfg *settings, onFailure func(), starter job.S
 		Now:            cfg.now,
 		Workers:        cfg.watch,
 		Pools:          pools,
+		Runners:        members,
 		Authenticator:  cfg.authenticator,
 		Authorizer:     cfg.authorizer,
 		Audit:          neutralAudit,

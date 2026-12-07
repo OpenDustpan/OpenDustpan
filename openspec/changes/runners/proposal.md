@@ -21,7 +21,7 @@ Errors the person may hit, and the one command that helps:
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
 | Second join with one join token fails. | {"code":"token-used","message":"join token already used; create a new join token with POST /pools/{pool}/join-tokens of the runner API"} | `POST /pools/{pool}/join-tokens` |
-| Plan job with unmatched labels stays queued. | {"code":"queued","message":"job stays queued; no runner reports labels <labels>"} | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{id}` |
+| Plan job with unmatched labels stays queued. | {"state":"queued","reason":"job stays queued; no runner reports labels <labels>"} | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{id}` |
 | Killed runner loses its claim after lease expiry. | {"code":"claim-expired","message":"claim lease expired; claim returned to queue"} | `GET /api/dustpan/v1/namespaces/{namespace}/jobs/{id}` |
 
 Evidence for the claims above:

@@ -152,6 +152,7 @@ func newAuditFixtureFor(t *testing.T, err error, authn identity.Authenticator) a
 		SessionPolicy: nil,
 		StateGuard:    stategate.Off("the test keeps no gates"),
 		Placer:        testPlacer(),
+		Pools:         nil,
 	})
 	if handlerErr != nil {
 		t.Fatalf("handler: %v", handlerErr)
