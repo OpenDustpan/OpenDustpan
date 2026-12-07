@@ -474,13 +474,9 @@ func NewService(cfg Config) (*Service, error) {
 // store that persists apply claims. A claim store turns claim-aware reads and
 // the merge of a claimed upload on. The service records the touches of a
 // merge through a ClaimRegistry on the same claim store and on the stores of
-// cfg. A nil claims is ErrMissingDependency: a caller without claims uses
-// NewService.
+// cfg. A nil claims is ErrMissingDependency from NewClaimRegistry: a caller
+// without claims uses NewService.
 func NewServiceWithClaims(cfg Config, claims ClaimStore) (*Service, error) {
-	if claims == nil {
-		return nil, fmt.Errorf("%w: claim store", ErrMissingDependency)
-	}
-
 	s, err := NewService(cfg)
 	if err != nil {
 		return nil, err
@@ -2422,12 +2418,12 @@ func (s *Service) copyBlob(
 func (s *Service) confirmRetry(sv StateVersion, content io.Reader) (StateVersion, error) {
 	// A version with a zero receipt, such as a restore, has no upload to
 	// retry. The MD5 and size of the stored content never replace a missing
-	// receipt. Defense in depth: the capability check of the caller denies
-	// such a version too, and the comparison with the receipt below denies
-	// each retry with content, because no content has a zero MD5. This check
-	// does not rely on either of them, and it stays so that a new caller or a
-	// change of the comparison cannot accept a retry of a version that no
-	// upload finalized.
+	// receipt. The capability check of the caller passes such a version when
+	// the same capability retries it, so this check is the layer that denies
+	// it. Defense in depth: the comparison with the receipt below denies each
+	// retry with content, because no content has a zero MD5. This check does
+	// not rely on it, and it stays so that a change of the comparison cannot
+	// accept a retry of a version that no upload finalized.
 	if sv.Received == (UploadReceipt{MD5: [md5.Size]byte{}, Size: 0}) {
 		return StateVersion{}, fmt.Errorf(
 			"%w: state version %s has no upload receipt", ErrUploadDenied, sv.ID,

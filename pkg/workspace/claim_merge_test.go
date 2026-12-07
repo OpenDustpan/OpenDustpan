@@ -2697,3 +2697,117 @@ func TestMergeStateUpload_DeadWrapperLockExpires(t *testing.T) {
 			got.Serial, got.MD5 != got.Received.MD5, base.Serial+1)
 	}
 }
+
+// guardedMerge is a claim, a base and a version that pass each guard of
+// newClaimMerge. Each case of TestNewClaimMerge_RefusesHostileRow changes one
+// field, so only one guard can refuse it.
+type guardedMerge struct {
+	claim workspace.Claim
+	base  workspace.StateVersion
+	sv    workspace.StateVersion
+}
+
+func validGuardedMerge(now time.Time) guardedMerge {
+	var g guardedMerge
+
+	g.claim.ID = "clm-1"
+	g.claim.WorkspaceID = "ws-1"
+	g.claim.Base = "sv-base"
+	g.claim.JobID = "job-1"
+	g.claim.State = workspace.ClaimAccepted
+	g.claim.LeaseEndsAt = now.Add(time.Hour)
+
+	g.base.ID = "sv-base"
+	g.base.Workspace = "ws-1"
+	g.base.Status = workspace.StatusFinalized
+	g.base.Serial = 4
+
+	g.sv.ID = "sv-new"
+	g.sv.Workspace = "ws-1"
+	g.sv.Origin = identity.StateOrigin{Job: "job-1", Commit: ""}
+
+	return g
+}
+
+// TestNewClaimMerge_RefusesHostileRow sends a hostile claim or base directly to
+// newClaimMerge, as if claimForJob had not skipped it, so each guard must refuse
+// it alone.
+func TestNewClaimMerge_RefusesHostileRow(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+
+	cases := []struct {
+		name   string
+		change func(g *guardedMerge)
+		want   error
+	}{
+		{
+			name:   "claim of another workspace",
+			change: func(g *guardedMerge) { g.claim.WorkspaceID = "ws-2" },
+			want:   workspace.ErrClaimNotFound,
+		},
+		{
+			name:   "claim of another job",
+			change: func(g *guardedMerge) { g.claim.JobID = "job-2" },
+			want:   workspace.ErrClaimNotFound,
+		},
+		{
+			name: "version with no job and a wrapper claim",
+			change: func(g *guardedMerge) {
+				g.claim.JobID = ""
+				g.sv.Origin.Job = ""
+			},
+			want: workspace.ErrClaimNotFound,
+		},
+		{
+			name:   "ended claim",
+			change: func(g *guardedMerge) { g.claim.State = workspace.ClaimEnded },
+			want:   workspace.ErrClaimEnded,
+		},
+		{
+			name:   "accepted claim with an ended lease",
+			change: func(g *guardedMerge) { g.claim.LeaseEndsAt = now },
+			want:   workspace.ErrClaimEnded,
+		},
+		{
+			name:   "refused claim",
+			change: func(g *guardedMerge) { g.claim.State = workspace.ClaimRefused },
+			want:   workspace.ErrClaimNotFound,
+		},
+		{
+			name:   "base other than the claim base",
+			change: func(g *guardedMerge) { g.base.ID = "sv-other" },
+			want:   workspace.ErrBaseSuperseded,
+		},
+		{
+			name:   "base of another workspace",
+			change: func(g *guardedMerge) { g.base.Workspace = "ws-2" },
+			want:   workspace.ErrBaseSuperseded,
+		},
+		{
+			name:   "base not finalized",
+			change: func(g *guardedMerge) { g.base.Status = workspace.StatusPending },
+			want:   workspace.ErrBaseSuperseded,
+		},
+	}
+
+	valid := validGuardedMerge(now)
+	if err := workspace.NewClaimMergeForTest(valid.claim, valid.base, valid.sv, now); err != nil {
+		t.Fatalf("valid row: %v, want no error", err)
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			g := validGuardedMerge(now)
+			tc.change(&g)
+
+			err := workspace.NewClaimMergeForTest(g.claim, g.base, g.sv, now)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("newClaimMerge = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}

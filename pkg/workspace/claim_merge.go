@@ -1117,6 +1117,7 @@ func (s *Service) finalizeMergedVersion(
 
 // MergeStateUpload merges the upload of a claim-bound version and gives every
 // other version to Upload.
+// It writes no audit entry for a refusal: the upload route that calls it audits each refusal.
 func (s *Service) MergeStateUpload(
 	ctx context.Context,
 	id StateVersionID,

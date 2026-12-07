@@ -281,6 +281,14 @@ func DropClaimRegistryForTest(s *Service) {
 	s.registry = nil
 }
 
+// NewClaimMergeForTest runs newClaimMerge on a claim, a base and a version that
+// claimForJob did not select, so a test reaches each guard of newClaimMerge.
+func NewClaimMergeForTest(c Claim, base, sv StateVersion, now time.Time) error {
+	_, err := newClaimMerge(c, base, &sv, now)
+
+	return err
+}
+
 // MaskedPageAt answers the page of paths that starts at offset, as the masked
 // read does after the cursor check. The tests call it with an offset that a
 // signed cursor never holds, to reach the guard against a negative offset.
