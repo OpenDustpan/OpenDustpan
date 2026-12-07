@@ -1,5 +1,5 @@
 ---
-version: 10
+version: 11
 ---
 
 Roadmap: `docs/roadmap.md:259` (Runners).
@@ -36,6 +36,7 @@ Main already has the join tokens, the join, poll, claim, renew, heartbeat, the l
 
 - Required runner labels on a job, matched as a subset inside a pool in the durable claim query (ADR 300 decision 3). A job whose labels no runner holds stays queued.
 - The read of a queued job lists each required label that no runner of the pool reports.
+- A field `requiredLabels` in the REST start body of a job and in `job.StartRequest`. The caller sets it explicitly. The server sets no default label. The start refuses a label set that breaks the label syntax, the count limit or the length limit with 400 and the code `job.invalid`.
 - A request to create a TFE agent token is refused with a JSON:API error that names the join-token route of the runner pools API. The TFE handler first resolves the pool ID to its namespace through the read-only `runner.PoolReader` port: an unknown ID gets 404, and a caller without namespace:manage-runners on that namespace gets 403.
 - A route test for the 1 hour default and the 7 day maximum of the join-token TTL in internal/api/runnerpools.
 
