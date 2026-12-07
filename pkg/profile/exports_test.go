@@ -310,9 +310,13 @@ const allExports = `schemaVersion: 1
 values:
   region: eu-west-1
   token: { $secret: abc }
+  kube: { $secret: kube }
 exports:
   variables: { AWS_REGION: "${ values.region }" }
-  files: { KUBECONFIG: "x" }
+  files:
+    kubeconfig.yaml:
+      variable: KUBECONFIG
+      content: "${ values.kube }"
   pulumi: { "aws:region": "${ values.region }" }
   opentofu: { region: "${ values.region }" }
   proxy:
@@ -484,7 +488,9 @@ values:
   note: hello
 exports:
   files:
-    DB_PASSWORD_FILE: "${ values.dbPassword }"
+    db-password.json:
+      variable: KUBECONFIG
+      content: "${ values.dbPassword }"
 `
 
 	tests := []struct {
@@ -506,7 +512,7 @@ exports:
 		},
 		{
 			"file export text",
-			strings.Replace(base, "DB_PASSWORD_FILE", "OTHER_FILE", 1),
+			strings.Replace(base, "db-password.json", "other.json", 1),
 			[]string{"exports"},
 		},
 	}
@@ -523,12 +529,18 @@ values:
   note: hello
 exports:
   files:
-    F: "${ values.a }"
+    f.json:
+      variable: KUBECONFIG
+      content: "${ values.a }"
 `
-	env := strings.Replace(base, `DB_PASSWORD_FILE: "${ values.dbPassword }"`,
-		`DB_PASSWORD_FILE: "${ $env.X + values.dbPassword }"`, 1)
-	index := strings.Replace(base, `DB_PASSWORD_FILE: "${ values.dbPassword }"`,
-		`DB_PASSWORD_FILE: "${ values[values.key] }"`, 1)
+	// A file entry holds one secret reference, so a computed expression is
+	// refused there. The computed reads use the variables export instead.
+	computed := strings.Replace(base, "  files:\n    db-password.json:\n      variable: KUBECONFIG\n      content: \"${ values.dbPassword }\"\n",
+		"  variables:\n    DB_PASSWORD: \"${ values.dbPassword }\"\n", 1)
+	env := strings.Replace(computed, `DB_PASSWORD: "${ values.dbPassword }"`,
+		`DB_PASSWORD: "${ $env.X + values.dbPassword }"`, 1)
+	index := strings.Replace(computed, `DB_PASSWORD: "${ values.dbPassword }"`,
+		`DB_PASSWORD: "${ values[values.key] }"`, 1)
 	index = strings.Replace(index, "note: hello", "note: hello\n  key: dbPassword", 1)
 
 	for _, tc := range []struct {
@@ -579,7 +591,7 @@ func TestRoutingChangesReadsOfEachLauncherExport(t *testing.T) {
 
 	exports := map[string]string{
 		"variables": "  variables:\n    DB_PASSWORD: \"${ values.secretRef }\"\n",
-		"files":     "  files:\n    DB_PASSWORD_FILE: \"${ values.secretRef }\"\n",
+		"files":     "  files:\n    db-password.json:\n      variable: KUBECONFIG\n      content: \"${ values.secretRef }\"\n",
 		"pulumi":    "  pulumi:\n    \"app:dbPassword\": \"${ values.secretRef }\"\n",
 		"opentofu":  "  opentofu:\n    db_password: \"${ values.secretRef }\"\n",
 	}

@@ -1,0 +1,490 @@
+package run
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"opendustpan.org/opendustpan/pkg/launcher"
+	"opendustpan.org/opendustpan/pkg/profile"
+	"opendustpan.org/opendustpan/pkg/runner/protocol"
+)
+
+// cfIdentity returns the identity of the launcher user, with no step user, so
+// that a test writes the files in process.
+func cfIdentity(t *testing.T) stepIdentity {
+	t.Helper()
+
+	return stepIdentity{user: nil, self: testOwner(t), exe: childExe}
+}
+
+// cfStepDir makes the directory of a step, s-0, in a new temporary directory,
+// as the launcher user, and returns its path.
+func cfStepDir(t *testing.T) string {
+	t.Helper()
+
+	sDir := filepath.Join(t.TempDir(), "s-0")
+	if err := os.Mkdir(sDir, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+
+	return sDir
+}
+
+// cfFile returns a credential file with the name, the variable and the content.
+func cfFile(name, variable string, content []byte) protocol.CredentialFile {
+	return protocol.CredentialFile{Name: name, Content: content, PathVariable: variable}
+}
+
+// cfFiles returns n credential files of size bytes each, with the names f000
+// and up, all under KUBECONFIG.
+func cfFiles(n, size int) []protocol.CredentialFile {
+	files := make([]protocol.CredentialFile, 0, n)
+
+	for i := range n {
+		files = append(files, cfFile(fmt.Sprintf("f%03d.json", i), "KUBECONFIG", make([]byte, size)))
+	}
+
+	return files
+}
+
+// cfNoProfile checks that the profile directory of the step does not exist, so
+// that a refused call wrote no file.
+func cfNoProfile(t *testing.T, sDir string) {
+	t.Helper()
+
+	if _, err := os.Lstat(filepath.Join(sDir, profileDir)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("profile directory after the refusal: %v, want it absent", err)
+	}
+}
+
+// cfTool returns the absolute path of a system tool, for the fake child.
+func cfTool(t *testing.T, name string) string {
+	t.Helper()
+
+	path, err := exec.LookPath(name)
+	if err != nil {
+		t.Skipf("the tool %s is missing: %v", name, err)
+	}
+
+	return path
+}
+
+// cfFakeChild writes a shell script that stands for the step child. It appends
+// its user and group to rec, and it does the operations mkdir and write in the
+// same way as the child. The script has no environment: it uses absolute paths.
+func cfFakeChild(t *testing.T, dir, rec string) string {
+	t.Helper()
+
+	script := fmt.Sprintf(`#!/bin/sh
+umask 077
+{ %[1]s -u; %[1]s -g; } >> "%[2]s"
+case "$1" in
+mkdir) %[3]s -m 700 "$2/$3" ;;
+write) %[4]s > "$2/$3/$4" ;;
+*) exit 2 ;;
+esac
+`, cfTool(t, "id"), rec, cfTool(t, "mkdir"), cfTool(t, "cat"))
+
+	path := filepath.Join(dir, "fake-child")
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatalf("write the fake child: %v", err)
+	}
+
+	return path
+}
+
+// TestCredentialFilesRefuseHostileNames checks the name of each credential
+// file at the boundary of writeProfileFiles. The refusal comes before any write.
+func TestCredentialFilesRefuseHostileNames(t *testing.T) {
+	t.Parallel()
+
+	const variable = "KUBECONFIG"
+
+	tests := []struct {
+		name  string
+		files []protocol.CredentialFile
+	}{
+		{"a parent path", []protocol.CredentialFile{cfFile("../x", variable, []byte("x"))}},
+		{"an absolute path", []protocol.CredentialFile{cfFile("/etc/x", variable, []byte("x"))}},
+		{"a separator", []protocol.CredentialFile{cfFile("a/b", variable, []byte("x"))}},
+		{"a dot", []protocol.CredentialFile{cfFile(".", variable, []byte("x"))}},
+		{"an empty name", []protocol.CredentialFile{cfFile("", variable, []byte("x"))}},
+		{"a name of 64 bytes", []protocol.CredentialFile{cfFile(strings.Repeat("a", 64), variable, []byte("x"))}},
+		{"a NUL byte", []protocol.CredentialFile{cfFile("a\x00b", variable, []byte("x"))}},
+		{"an upper-case name", []protocol.CredentialFile{cfFile("Key.json", variable, []byte("x"))}},
+		{"a name twice", []protocol.CredentialFile{
+			cfFile("key.json", variable, []byte("x")),
+			cfFile("key.json", "AWS_SHARED_CREDENTIALS_FILE", []byte("y")),
+		}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			sDir := cfStepDir(t)
+
+			got, err := writeProfileFiles(tc.files, cfIdentity(t), sDir)
+			if !errors.Is(err, launcher.ErrCredentialFile) {
+				t.Fatalf("writeProfileFiles = %v, %v, want ErrCredentialFile", got, err)
+			}
+
+			if got != nil {
+				t.Fatalf("variable lines = %v, want none", got)
+			}
+
+			cfNoProfile(t, sDir)
+		})
+	}
+}
+
+// TestCredentialFilesRefuseHostileVariables checks the variable of each
+// credential file. Each name of the allowlist is accepted, and each other name
+// is refused with ErrCredentialVar before any write.
+func TestCredentialFilesRefuseHostileVariables(t *testing.T) {
+	t.Parallel()
+
+	accepted := []string{
+		"AWS_SHARED_CREDENTIALS_FILE",
+		"AWS_WEB_IDENTITY_TOKEN_FILE",
+		"GOOGLE_APPLICATION_CREDENTIALS",
+		"KUBECONFIG",
+		"ARM_CLIENT_CERTIFICATE_PATH",
+		"ARM_CLIENT_ID_FILE_PATH",
+		"ARM_CLIENT_SECRET_FILE_PATH",
+		"ARM_OIDC_TOKEN_FILE_PATH",
+	}
+
+	refused := []string{
+		"LD_PRELOAD",
+		"LD_AUDIT",
+		"PATH",
+		"HOME",
+		"LANG",
+		"DUSTPAN_HELPER_SOCKET",
+		"TF_CLI_CONFIG_FILE",
+		"PULUMI_HOME",
+		"GIT_CONFIG_GLOBAL",
+		"HTTPS_PROXY",
+		"https_proxy",
+		"SSL_CERT_FILE",
+		"AWS_CONFIG_FILE",
+		"AWS_SECRET_ACCESS_KEY",
+		"GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES",
+		"kubeconfig",
+		"KUBECONFIG_X",
+		"X_KUBECONFIG",
+		"KUBECONFIG=/tmp/x",
+		"",
+	}
+
+	for _, name := range accepted {
+		t.Run("accepts "+name, func(t *testing.T) {
+			t.Parallel()
+
+			sDir := cfStepDir(t)
+
+			got, err := writeProfileFiles([]protocol.CredentialFile{cfFile("key.json", name, []byte("x"))}, cfIdentity(t), sDir)
+			if err != nil {
+				t.Fatalf("writeProfileFiles: %v", err)
+			}
+
+			want := []string{name + "=" + filepath.Join(sDir, profileDir, "key.json")}
+			if strings.Join(got, "\n") != strings.Join(want, "\n") {
+				t.Fatalf("variable lines = %q, want %q", got, want)
+			}
+		})
+	}
+
+	for _, name := range refused {
+		t.Run("refuses "+name, func(t *testing.T) {
+			t.Parallel()
+
+			sDir := cfStepDir(t)
+
+			got, err := writeProfileFiles([]protocol.CredentialFile{cfFile("key.json", name, []byte("x"))}, cfIdentity(t), sDir)
+			if !errors.Is(err, launcher.ErrCredentialVar) || !errors.Is(err, profile.ErrFileVariable) {
+				t.Fatalf("writeProfileFiles = %v, %v, want ErrCredentialVar", got, err)
+			}
+
+			cfNoProfile(t, sDir)
+		})
+	}
+
+	t.Run("refuses a variable twice", func(t *testing.T) {
+		t.Parallel()
+
+		sDir := cfStepDir(t)
+
+		files := []protocol.CredentialFile{
+			cfFile("a.json", "KUBECONFIG", []byte("x")),
+			cfFile("b.json", "KUBECONFIG", []byte("y")),
+		}
+
+		if _, err := writeProfileFiles(files, cfIdentity(t), sDir); !errors.Is(err, launcher.ErrCredentialVar) {
+			t.Fatalf("writeProfileFiles = %v, want ErrCredentialVar", err)
+		}
+
+		cfNoProfile(t, sDir)
+	})
+}
+
+// TestCredentialFilesLimits checks the count and the size limits of the
+// credential files. A count or a size one over the limit is refused before any
+// write. The total limit is checked on the files alone, because the allowlist
+// has eight names and so writeProfileFiles can hold at most eight files with
+// one variable each.
+func TestCredentialFilesLimits(t *testing.T) {
+	t.Parallel()
+
+	t.Run("64 files pass and 65 files are refused", func(t *testing.T) {
+		t.Parallel()
+
+		if err := checkCredentialLimits(cfFiles(launcher.MaxCredentialFiles, 1)); err != nil {
+			t.Fatalf("checkCredentialLimits(64 files) = %v, want nil", err)
+		}
+
+		over := cfFiles(launcher.MaxCredentialFiles+1, 1)
+		if err := checkCredentialLimits(over); !errors.Is(err, launcher.ErrCredentialFile) {
+			t.Fatalf("checkCredentialLimits(65 files) = %v, want ErrCredentialFile", err)
+		}
+
+		sDir := cfStepDir(t)
+		if _, err := writeProfileFiles(over, cfIdentity(t), sDir); !errors.Is(err, launcher.ErrCredentialFile) {
+			t.Fatalf("writeProfileFiles(65 files) = %v, want ErrCredentialFile", err)
+		}
+
+		cfNoProfile(t, sDir)
+	})
+
+	t.Run("a file of 64 KiB is written and 64 KiB + 1 is refused", func(t *testing.T) {
+		t.Parallel()
+
+		sDir := cfStepDir(t)
+
+		atLimit := []protocol.CredentialFile{cfFile("big.bin", "KUBECONFIG", make([]byte, launcher.MaxCredentialFileBytes))}
+		if _, err := writeProfileFiles(atLimit, cfIdentity(t), sDir); err != nil {
+			t.Fatalf("writeProfileFiles(64 KiB) = %v, want nil", err)
+		}
+
+		info, err := os.Stat(filepath.Join(sDir, profileDir, "big.bin"))
+		if err != nil || info.Size() != launcher.MaxCredentialFileBytes {
+			t.Fatalf("big.bin = %v, %v, want 64 KiB", info, err)
+		}
+
+		other := cfStepDir(t)
+		over := []protocol.CredentialFile{cfFile("big.bin", "KUBECONFIG", make([]byte, launcher.MaxCredentialFileBytes+1))}
+		if _, err := writeProfileFiles(over, cfIdentity(t), other); !errors.Is(err, launcher.ErrCredentialFile) {
+			t.Fatalf("writeProfileFiles(64 KiB + 1) = %v, want ErrCredentialFile", err)
+		}
+
+		cfNoProfile(t, other)
+	})
+
+	t.Run("1 MiB in total passes and 1 MiB + 1 is refused", func(t *testing.T) {
+		t.Parallel()
+
+		const size = 32 << 10 // Each file is under 64 KiB.
+
+		atLimit := cfFiles(launcher.MaxCredentialBytes/size, size)
+		if err := checkCredentialLimits(atLimit); err != nil {
+			t.Fatalf("checkCredentialLimits(1 MiB) = %v, want nil", err)
+		}
+
+		over := append(cfFiles(launcher.MaxCredentialBytes/size, size), cfFile("last.json", "AWS_WEB_IDENTITY_TOKEN_FILE", []byte("x")))
+		if err := checkCredentialLimits(over); !errors.Is(err, launcher.ErrCredentialFile) {
+			t.Fatalf("checkCredentialLimits(1 MiB + 1) = %v, want ErrCredentialFile", err)
+		}
+	})
+}
+
+// TestCredentialFilesStayInRoot checks that no credential file is written
+// outside the directory of the step. Each row puts a link, or a file, where the
+// write would go.
+func TestCredentialFilesStayInRoot(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		setup func(t *testing.T, sDir, outside string)
+		// existing is the content that the file at the name must keep, or empty.
+		existing string
+	}{
+		{"a link at profile", func(t *testing.T, sDir, outside string) {
+			t.Helper()
+
+			if err := os.Symlink(outside, filepath.Join(sDir, profileDir)); err != nil {
+				t.Fatalf("symlink: %v", err)
+			}
+		}, ""},
+		{"a link at a file name", func(t *testing.T, sDir, outside string) {
+			t.Helper()
+
+			if err := os.Mkdir(filepath.Join(sDir, profileDir), 0o700); err != nil {
+				t.Fatalf("mkdir: %v", err)
+			}
+
+			link := filepath.Join(sDir, profileDir, "key.json")
+			if err := os.Symlink(filepath.Join(outside, "target"), link); err != nil {
+				t.Fatalf("symlink: %v", err)
+			}
+		}, ""},
+		{"an existing file at a name", func(t *testing.T, sDir, _ string) {
+			t.Helper()
+
+			if err := os.Mkdir(filepath.Join(sDir, profileDir), 0o700); err != nil {
+				t.Fatalf("mkdir: %v", err)
+			}
+
+			if err := os.WriteFile(filepath.Join(sDir, profileDir, "key.json"), []byte("old"), 0o600); err != nil {
+				t.Fatalf("write: %v", err)
+			}
+		}, "old"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			base := t.TempDir()
+			sDir := filepath.Join(base, "s-0")
+			outside := filepath.Join(base, "outside")
+
+			for _, dir := range []string{sDir, outside} {
+				if err := os.Mkdir(dir, 0o700); err != nil {
+					t.Fatalf("mkdir: %v", err)
+				}
+			}
+
+			tc.setup(t, sDir, outside)
+
+			_, err := writeProfileFiles([]protocol.CredentialFile{cfFile("key.json", "KUBECONFIG", []byte("secret"))}, cfIdentity(t), sDir)
+			if err == nil {
+				t.Fatal("writeProfileFiles = nil, want an error")
+			}
+
+			entries, err := os.ReadDir(outside)
+			if err != nil || len(entries) != 0 {
+				t.Fatalf("the directory outside the step holds %v (%v), want nothing", entries, err)
+			}
+
+			if tc.existing != "" {
+				data, err := os.ReadFile(filepath.Join(sDir, profileDir, "key.json"))
+				if err != nil || string(data) != tc.existing {
+					t.Fatalf("the existing file = %q, %v, want %q unchanged", data, err, tc.existing)
+				}
+			}
+		})
+	}
+}
+
+// TestCredentialFilesModeAndOwner checks the mode and the owner of each
+// credential file. The first row runs a fake child with the credential of the
+// step user, and the child records that credential. The other rows give
+// checkProfileFile a file that the launcher user made.
+func TestCredentialFilesModeAndOwner(t *testing.T) {
+	t.Parallel()
+
+	t.Run("the child writes 0600 as the step user", func(t *testing.T) {
+		t.Parallel()
+
+		e := newChildEnv(t)
+		rec := filepath.Join(e.stepRoot, "creds")
+
+		id := e.id
+		id.exe = cfFakeChild(t, e.base, rec)
+
+		root, err := os.OpenRoot(e.stepRoot)
+		if err != nil {
+			t.Fatalf("open root: %v", err)
+		}
+
+		t.Cleanup(func() { closeRoot(root) })
+
+		if err = id.mkdir(root, "s-0"); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+
+		sDir := filepath.Join(e.stepRoot, "s-0")
+
+		got, err := writeProfileFiles([]protocol.CredentialFile{cfFile("key.json", "KUBECONFIG", []byte("secret"))}, id, sDir)
+		if err != nil {
+			t.Fatalf("writeProfileFiles: %v", err)
+		}
+
+		want := "KUBECONFIG=" + filepath.Join(sDir, profileDir, "key.json")
+		if len(got) != 1 || got[0] != want {
+			t.Fatalf("variable lines = %q, want %q", got, want)
+		}
+
+		raw, err := os.ReadFile(rec)
+		if err != nil {
+			t.Fatalf("read the record of the fake child: %v", err)
+		}
+
+		ids := strings.Fields(string(raw))
+		if len(ids) == 0 || len(ids)%2 != 0 {
+			t.Fatalf("record = %q, want pairs of user and group", raw)
+		}
+
+		for i := 0; i < len(ids); i += 2 {
+			if ids[i] != fmt.Sprint(stepUID) || ids[i+1] != fmt.Sprint(stepGID) {
+				t.Fatalf("the child ran as %s:%s, want %d:%d", ids[i], ids[i+1], stepUID, stepGID)
+			}
+		}
+
+		uid, mode := owner(t, filepath.Join(sDir, profileDir, "key.json"))
+		if uid != stepUID || mode.Perm() != 0o600 {
+			t.Fatalf("key.json = owner %d, mode %v, want the step user and 0600", uid, mode)
+		}
+	})
+
+	t.Run("a file that the launcher user made is refused", func(t *testing.T) {
+		t.Parallel()
+
+		sDir := cfStepDir(t)
+		profile := filepath.Join(sDir, profileDir)
+
+		if err := os.Mkdir(profile, 0o700); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+
+		if err := os.WriteFile(filepath.Join(profile, "key.json"), []byte("x"), 0o600); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+
+		// The file has the launcher user as owner, not the step user.
+		if err := checkProfileFile(sDir, "key.json", launcher.Owner{UID: stepUID, GID: stepGID}); !errors.Is(err, ErrStepOwner) {
+			t.Fatalf("checkProfileFile = %v, want ErrStepOwner", err)
+		}
+	})
+
+	t.Run("a file with the wrong mode is refused", func(t *testing.T) {
+		t.Parallel()
+
+		sDir := cfStepDir(t)
+		profile := filepath.Join(sDir, profileDir)
+
+		if err := os.Mkdir(profile, 0o700); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+
+		path := filepath.Join(profile, "wide.json")
+		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+
+		if err := os.Chmod(path, 0o644); err != nil {
+			t.Fatalf("chmod: %v", err)
+		}
+
+		if err := checkProfileFile(sDir, "wide.json", cfIdentity(t).owner()); !errors.Is(err, ErrStepOwner) {
+			t.Fatalf("checkProfileFile = %v, want ErrStepOwner", err)
+		}
+	})
+}

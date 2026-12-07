@@ -425,3 +425,32 @@ suffix" for each reason that gets this text.
   (`namespace.ErrUnreachable`), or an error that the `Deferred` function of the
   runner matches. The server releases the operation with no count, and the
   count goes to 0. A database gap does not fail an operation with this limit.
+
+## Credential file variables
+
+- A credential file of `exports.files` sets one variable of the tool. The
+  variable must be one of these names. The save of a profile and the launcher
+  each refuse any other name, and a name appears at most once in a profile.
+  The launcher sets the variable to the path of the file, never to its
+  content.
+
+| Variable | The tool reads from the path | Source |
+| --- | --- | --- |
+| `AWS_SHARED_CREDENTIALS_FILE` | the AWS shared credentials file | [AWS CLI environment variables](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-envvars.html) |
+| `AWS_WEB_IDENTITY_TOKEN_FILE` | an OAuth 2.0 access token or an OpenID Connect ID token | [AWS CLI environment variables](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-envvars.html) |
+| `GOOGLE_APPLICATION_CREDENTIALS` | a credential JSON file | [Application Default Credentials](https://docs.cloud.google.com/docs/authentication/application-default-credentials) |
+| `KUBECONFIG` | a kubeconfig file | [Organize cluster access with kubeconfig](https://kubernetes.io/docs/concepts/configuration/organize-cluster-access-kubeconfig/) |
+| `ARM_CLIENT_CERTIFICATE_PATH` | the client certificate of a service principal | [AzureRM provider](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs) |
+| `ARM_CLIENT_ID_FILE_PATH` | a file with the client ID | [AzureRM provider](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs) |
+| `ARM_CLIENT_SECRET_FILE_PATH` | a file with the client secret | [AzureRM provider](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs) |
+| `ARM_OIDC_TOKEN_FILE_PATH` | a file with an OpenID Connect ID token | [AzureRM provider](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs) |
+
+- These names are not on the list, on purpose. `AWS_CONFIG_FILE` also sets
+  the endpoint and the `ca_bundle`, so it is not only a credential path. A
+  variable that holds a credential value, such as `AWS_SECRET_ACCESS_KEY`, is
+  refused, because a variable holds only a path.
+- Accepted risk: a credential file can run code. An AWS profile can name a
+  `credential_process`. A kubeconfig can name an `exec` plugin. A Google
+  credential configuration can name an executable source. So a person with
+  `profile:write` can run code in the tool steps of the units that use the
+  profile. The allowlist does not limit the content of a file.

@@ -8,8 +8,43 @@ import (
 	"net/url"
 	"path"
 	"strings"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/runner"
+)
+
+// Limits of the credential files and of the helper socket. Each limit is
+// checked at its boundary, and each has a test at the limit and one over it.
+const (
+	// MaxCredentialFiles is the most files that a step gets.
+	MaxCredentialFiles = 64
+	// MaxCredentialFileBytes is the largest content of one credential file.
+	MaxCredentialFileBytes = 64 << 10
+	// MaxCredentialBytes is the largest total content of the files of a step.
+	MaxCredentialBytes = 1 << 20
+	// MaxHelperRequest is the longest request line of the helper socket.
+	MaxHelperRequest = 1 << 10
+	// HelperReadTimeout is the longest wait for a full request line.
+	HelperReadTimeout = 5 * time.Second
+	// MaxHelperConns is the most connections that the helper socket holds open.
+	MaxHelperConns = 16
+)
+
+// Errors of the credential files and of the helper socket.
+var (
+	// ErrCredentialFile reports a credential file whose name or content is
+	// not valid.
+	ErrCredentialFile = errors.New("credential file is not valid")
+	// ErrCredentialVar reports a variable that is not a credential file
+	// variable.
+	ErrCredentialVar = errors.New("credential variable is not valid")
+	// ErrHelperPeer reports a peer of the helper socket that is not the step
+	// user.
+	ErrHelperPeer = errors.New("helper peer is not the step user")
+	// ErrHelperRequest reports a helper request that failed a boundary check.
+	ErrHelperRequest = errors.New("helper request is not valid")
+	// ErrPeerCred reports that the kernel gave no peer credentials.
+	ErrPeerCred = errors.New("peer credentials are not available")
 )
 
 // ErrNoCredentials reports a helper request for a host that the launcher
