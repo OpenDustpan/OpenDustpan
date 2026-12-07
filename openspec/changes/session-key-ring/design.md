@@ -3,6 +3,10 @@
 - One ring for every cookie kind. The associated data names the kind, so a value of one kind never opens as another.
 - The ring is read from SQL at the start, each minute and on an unknown key ID (at most each 10 seconds).
 
+Numbered decisions (2026-12-07):
+
+1. **The ring goes in `apiserver.Config`.** internal/api/server/server.go `Config` gets the NEW field `SessionKeys *session.Ring`. The routes `GET /api/server/session-keys` and `POST /api/server/session-keys/rotate` read it. A nil ring mounts neither route, as other optional fields of `Config` do. The ring is not a field of `apiserver.SignIn`, because many handlers run with `SignIn` nil, and the session-key routes are installation routes, not sign-in routes. So the 9 keyed `SignIn{` literals do not change. `pkg/dustpan/area_installation.go` sets the field from the ring that `pkg/dustpan` makes at the start (task 2.5). The 47 keyed `Config{` literals set the field: 46 set nil, and pkg/dustpan/area_installation.go sets the ring. The NEW test file internal/api/server/sessionkeys_test.go sets a ring in its own literal. (lead-approved 2026-12-07)
+
 ## Contract
 
 ```go

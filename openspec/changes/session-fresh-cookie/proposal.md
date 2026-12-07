@@ -1,5 +1,5 @@
 ---
-version: 5
+version: 7
 ---
 
 Issue: #3257.
@@ -20,7 +20,7 @@ The path after this change:
 ## Evidence
 
 - `Checker.Authenticate` reads the stored session only (internal/sessionauth/sessionauth.go:109). The stored `session.Session` has `AuthTime` and `Provider` and no factor kind (pkg/session/session.go:124).
-- The six places that set a session cookie (five sign-ins and the renewal): `internal/api/server/signin.go:450`, `internal/api/server/passwordsignin.go:294`, `internal/api/server/passkeysignin.go:303`, `internal/api/server/localusers.go:467` and `:807` (the renewal), `internal/api/server/devsignin.go:146` (each calls `sessionCookie(...)`).
+- The six places that set a session cookie (five sign-ins and the renewal): `internal/api/server/signin.go:450`, `internal/api/server/passwordsignin.go:294`, `internal/api/server/passkeysignin.go:309`, `internal/api/server/localusers.go:469` and `:813` (the renewal), `internal/api/server/devsignin.go:146` (each calls `sessionCookie(...)`).
 - The claim types exist (`Claims`, `AccessClaims`, `FreshKind`, pkg/session/cookie.go:194-273). The sealer is the change `session-key-ring`.
 
 ## Fix boundary
@@ -57,10 +57,10 @@ Out of scope:
 - The stored session has the fields AuthTime and Provider and no factor kind. (`pkg/session/session.go:124 (type Session)`)
 - The claims types of the access cookie, with the fields FreshKind, FreshAt and MFAAt, are ports and types only: the change `session-key-ring` implements the sealer and the ring. (`pkg/session/cookie.go:226 (type Claims)`)
 - The name of the access cookie is a constant. (`pkg/session/cookie.go:29 (const AccessCookie)`)
-- `apidesc.Cookie` reads only a cookie that is on the list `requestCookies`. For any other name it reports a violation and gives false. The list holds the session cookie only, so a read of the access cookie fails on main. (`internal/api/apidesc/request.go:322 (func Cookie)`, `internal/api/apidesc/request.go:284 (var requestCookies)`)
+- `apidesc.Cookie` reads only a cookie that is on the list `requestCookies`. For any other name it reports a violation and gives false. The list holds the session cookie only, so a read of the access cookie fails on main. (`internal/api/apidesc/request.go:325 (func Cookie)`, `internal/api/apidesc/request.go:284 (var requestCookies)`)
 - `SignIn` has no sealer. `pkg/dustpan` builds it from the sessions, the providers and the origins, so a handler has nothing to seal a cookie with. (`internal/api/server/signin.go:112 (type SignIn)`)
 - `sessionCookie` builds the stored session cookie, and each of the six sites calls it. (`internal/api/server/signin.go:721 (func sessionCookie)`)
-- The renewal after a password change is a new stored session with no sign-in. (`internal/api/server/localusers.go:786 (func renewSession)`)
+- The renewal after a password change is a new stored session with no sign-in. (`internal/api/server/localusers.go:792 (func renewSession)`)
 
 ## ADR check
 

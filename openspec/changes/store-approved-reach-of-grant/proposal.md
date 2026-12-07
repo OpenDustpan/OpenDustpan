@@ -1,5 +1,5 @@
 ---
-version: 5
+version: 6
 ---
 
 Issue: #609, #610.
@@ -8,7 +8,7 @@ Issue: #609, #610.
 
 **Persona: site administrator.** A site administrator gives token rights on a service principal to a person or to a group. The server checks cover at the time of the grant, but it stores no record of the reach that the granter approved, so no later check can tell that an edge grew. This change stores the approved reach with each grant and shows it in the access review export. The flag of a grown edge is in the change flag-widened-act-as-edges, which reads this record.
 
-Depends on the open change check-reach-when-grant-membership, and on a mechanical preflight that adds the field `ApprovedReach` to `access.Grant` (`access.Grant` literals are in 87 files on main). The preflight PR adds ApprovedReach to access.Grant in every existing literal; this change does not touch those files.
+Depends on the open change check-reach-when-grant-membership, This change adds the field `ApprovedReach` to `access.Grant` and sets it to its zero value in the 19 keyed `access.Grant{...}` literals in 11 files that golangci-lint requires to be complete (design, Contract). It edits no other literal.
 
 The user path this change must make work:
 
