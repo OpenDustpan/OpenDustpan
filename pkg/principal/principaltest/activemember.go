@@ -1,6 +1,7 @@
 package principaltest
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"testing"
@@ -22,7 +23,8 @@ func addMemberInState(t *testing.T, s principal.Store, groupID, principalID stri
 		m.SuspendedAt = at(2)
 	}
 
-	if err := s.AddMember(t.Context(), m, entry(), nil); err != nil {
+	allowCheck := principal.MemberCheck(func(_ context.Context, _ principal.GroupReads) error { return nil })
+	if err := s.AddMember(t.Context(), m, entry(), allowCheck, nil); err != nil {
 		t.Fatalf("add %q to %q as %s: %v", principalID, groupID, state, err)
 	}
 }

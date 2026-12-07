@@ -538,17 +538,25 @@ func (s *Store) DeleteGroup(ctx context.Context, id string, e audit.Entry) error
 }
 
 // AddMember implements principal.Store. It checks the group and the
-// principal, and runs more, in the same transaction as the insert. An empty source or state
+// principal, runs the cover check, and runs more, in the same transaction as the insert. An empty source or state
 // defaults to local and active.
 func (s *Store) AddMember(
-	ctx context.Context, m principal.Membership, e audit.Entry, more principal.MemberAudit,
+	ctx context.Context, m principal.Membership, e audit.Entry, check principal.MemberCheck, more principal.MemberAudit,
 ) error {
 	if err := validServerEntry(e); err != nil {
 		return err
 	}
 
+	if check == nil {
+		return principal.ErrInvalid
+	}
+
 	return runServerAuditTx(ctx, s.inTx, func(tx serverAuditTx) error {
 		if err := groupAndPrincipalExist(ctx, tx.q, m.GroupID, m.PrincipalID); err != nil {
+			return err
+		}
+
+		if err := check(ctx, grantReads(tx)); err != nil {
 			return err
 		}
 

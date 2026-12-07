@@ -160,6 +160,15 @@ type GroupReads interface {
 // audit entry, from the reads of the transaction of the write.
 type MemberAudit func(ctx context.Context, r GroupReads) ([]audit.Change, error)
 
+// MemberCheck is a rule that a member add runs in its own transaction,
+// before the write changes anything. The store runs it after the write
+// holds its locks and after it finds the group and the principal, and
+// before the insert and the append of the audit entry. r reads in that
+// transaction, as the reads of a GrantCheck do. The value r also
+// implements access.GrantReads on the same transaction. An error refuses
+// the write: the write changes nothing and returns that error.
+type MemberCheck func(ctx context.Context, r GroupReads) error
+
 // MemberStore keeps the memberships of principals in groups. A membership
 // starts at AddedAt and ends at a removal. An ended membership stays for
 // the history, and the principal can join the group again.
@@ -172,7 +181,7 @@ type MemberStore interface {
 	// writes of grants and roles take, and adds the changes that more
 	// returns to e before it appends e. An error from more refuses the
 	// write.
-	AddMember(ctx context.Context, m Membership, e audit.Entry, more MemberAudit) error
+	AddMember(ctx context.Context, m Membership, e audit.Entry, check MemberCheck, more MemberAudit) error
 	// RemoveMember ends the membership of the principal principalID in the
 	// group groupID, at e.At. It returns ErrNotFound when no such
 	// membership exists, ErrManagedByDirectory when the source of the

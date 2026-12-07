@@ -845,7 +845,8 @@ func testGrantWaitsForMemberAudit(t *testing.T, a, b access.Store) {
 		AddedAt: at(2), SuspendedAt: time.Time{}, GroupID: "grp-1", PrincipalID: "prn-new",
 		Source: principal.MembershipSourceLocal, SourceID: "", State: principal.MembershipStateActive, Pinned: false,
 	}
-	if err := ps.AddMember(ctx, m, entry(), more); err != nil {
+	allowCheck := principal.MemberCheck(func(_ context.Context, _ principal.GroupReads) error { return nil })
+	if err := ps.AddMember(ctx, m, entry(), allowCheck, more); err != nil {
 		t.Fatalf("add member: %v", err)
 	}
 
