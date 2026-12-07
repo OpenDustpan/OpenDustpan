@@ -5,11 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -206,19 +204,19 @@ func floorPath(method, id string) string {
 	return "/api/server/principals/" + id + "/disable"
 }
 
-// floorGet returns the principal of id.
-func floorGet(t *testing.T, h testHandler, id, token string) breakGlassAnswer {
+// floorGet returns the principal floorIDA.
+func floorGet(t *testing.T, h testHandler, token string) breakGlassAnswer {
 	t.Helper()
 
-	status, body := floorCall(t, h, http.MethodGet, "/api/server/principals/"+id, token)
+	status, body := floorCall(t, h, http.MethodGet, "/api/server/principals/"+floorIDA, token)
 	if status != http.StatusOK {
-		t.Fatalf("get principal %q answers %d %q, want 200", id, status, body)
+		t.Fatalf("get principal %q answers %d %q, want 200", floorIDA, status, body)
 	}
 
 	var got breakGlassAnswer
 
 	if err := json.Unmarshal([]byte(body), &got); err != nil {
-		t.Fatalf("decode principal %q: %v", id, err)
+		t.Fatalf("decode principal %q: %v", floorIDA, err)
 	}
 
 	return got
@@ -256,8 +254,8 @@ type floorCase struct {
 // TestBreakGlassFloorRefusalAtTheAPI proves that a disable and a delete that
 // the break-glass floor refuses answer 409 with the catalog code, keep the
 // account as it was, and write one denied entry and no failure entry. A
-// change that leaves another enabled break-glass account works. A lost
-// denial entry still refuses with one ERROR log record.
+// change that leaves another enabled break-glass account works. A failed
+// denial entry answers 500, never 409 as if the entry were recorded.
 func TestBreakGlassFloorRefusalAtTheAPI(t *testing.T) {
 	t.Parallel()
 
@@ -310,6 +308,14 @@ func TestBreakGlassFloorRefusalAtTheAPI(t *testing.T) {
 			auditFails: true,
 			wantRefuse: true,
 		},
+		{
+			name:       "X deletes A when the audit write fails",
+			method:     http.MethodDelete,
+			caller:     "x-token",
+			second:     false,
+			auditFails: true,
+			wantRefuse: true,
+		},
 	}
 
 	for _, tc := range cases {
@@ -327,11 +333,26 @@ func runFloorCase(t *testing.T, tc floorCase) {
 	svc, st := floorStore(t)
 	seedFloorCase(t, st, tc)
 
-	h, recorder, failures := floorHandler(t, svc, st, tc)
+	h := floorHandler(t, svc, st, tc)
 
 	var result floorResult
 
-	if tc.wantRefuse && !tc.auditFails {
+	if tc.auditFails {
+		status, body := floorCall(t, h, tc.method, floorPath(tc.method, floorIDA), tc.caller)
+		result = floorResult{body: body, status: status}
+
+		if result.status != http.StatusInternalServerError {
+			t.Fatalf("%s answers %d %q, want 500 when the denial entry fails", tc.name, result.status, result.body)
+		}
+
+		if got := floorGet(t, h, tc.caller); got.DisabledAt != nil {
+			t.Fatalf("%s disabled A at %q, want A enabled", tc.name, *got.DisabledAt)
+		}
+
+		return
+	}
+
+	if tc.wantRefuse {
 		action := identity.ActionServerManagePrincipals
 		object := principal.Ref(floorIDA)
 		countAtAnswer := -1
@@ -354,7 +375,7 @@ func runFloorCase(t *testing.T, tc floorCase) {
 			t.Fatalf("%s answers %d %q, want 200", tc.name, result.status, result.body)
 		}
 
-		if got := floorGet(t, h, floorIDA, tc.caller); got.DisabledAt == nil {
+		if got := floorGet(t, h, tc.caller); got.DisabledAt == nil {
 			t.Fatalf("%s left A enabled, want A disabled", tc.name)
 		}
 
@@ -362,7 +383,6 @@ func runFloorCase(t *testing.T, tc floorCase) {
 	}
 
 	assertFloorRefused(t, h, st, tc, result)
-	assertFloorAuditFailure(t, recorder, *failures, tc)
 }
 
 // floorResult is the answer of one floor row.
@@ -390,37 +410,25 @@ func seedFloorCase(t *testing.T, st *sqlite.Store, tc floorCase) {
 	})
 }
 
-// floorHandler returns the handler of one floor row, its log recorder and the
-// count of the audit-failure hook.
-func floorHandler(
-	t *testing.T, svc *principal.Service, st *sqlite.Store, tc floorCase,
-) (testHandler, *floorLogRecorder, *int) {
+// floorHandler returns the handler of one floor row.
+func floorHandler(t *testing.T, svc *principal.Service, st *sqlite.Store, tc floorCase) testHandler {
 	t.Helper()
 
-	var (
-		auditStore audit.ServerStore = st
-		recorder                     = newFloorLogRecorder()
-		failures                     = new(int)
-		hook       func()
-	)
-
+	var auditStore audit.ServerStore = st
 	if tc.auditFails {
 		auditStore = failingServerAppend{Store: st}
-		hook = func() { *failures++ }
 	}
 
-	h := newReachPrincipalHandlerWith(t, svc, auditStore, reachConfigOf(svc), principalHandlerOptions{
+	return newReachPrincipalHandlerWith(t, svc, auditStore, reachConfigOf(svc), principalHandlerOptions{
 		now: floorClock,
 		authenticator: floorAuth{
 			"a-token": floorIdentity(floorSubjectA, "Account A"),
 			"x-token": floorIdentity(floorSubjectX, "Site administrator X"),
 		},
-		logger:         slog.New(recorder),
-		onAuditFailure: hook,
+		logger:         nil,
+		onAuditFailure: nil,
 		tempAdmins:     nil,
 	})
-
-	return h, recorder, failures
 }
 
 // assertFloorRefused checks the refusal of one floor row.
@@ -440,12 +448,8 @@ func assertFloorRefused(t *testing.T, h testHandler, st *sqlite.Store, tc floorC
 		t.Fatalf("%s answers %+v, want 409 with the code %q", tc.name, answer, errcode.PrincipalNoWorkingBreakGlass)
 	}
 
-	if got := floorGet(t, h, floorIDA, tc.caller); got.DisabledAt != nil {
+	if got := floorGet(t, h, tc.caller); got.DisabledAt != nil {
 		t.Fatalf("%s disabled A at %q, want A enabled", tc.name, *got.DisabledAt)
-	}
-
-	if tc.auditFails {
-		return
 	}
 
 	action := identity.ActionServerManagePrincipals
@@ -467,30 +471,6 @@ func assertFloorRefused(t *testing.T, h testHandler, st *sqlite.Store, tc floorC
 	}
 }
 
-// assertFloorAuditFailure checks the log record and the hook of a lost denial
-// entry.
-func assertFloorAuditFailure(t *testing.T, recorder *floorLogRecorder, failures int, tc floorCase) {
-	t.Helper()
-
-	if !tc.auditFails {
-		return
-	}
-
-	records := recorder.errorRecords()
-	if len(records) != 1 {
-		t.Fatalf("the lost denial entry logs %d ERROR records, want 1: %+v", len(records), records)
-	}
-
-	if !strings.Contains(records[0].message, "break-glass refusal") {
-		t.Fatalf("the lost denial entry logs %q, want a record about the failed break-glass refusal audit write",
-			records[0].message)
-	}
-
-	if failures != 1 {
-		t.Fatalf("the lost denial entry calls the audit-failure hook %d times, want 1", failures)
-	}
-}
-
 // failingServerAppend is an audit store whose AppendServer fails.
 type failingServerAppend struct {
 	*sqlite.Store
@@ -500,52 +480,4 @@ var errFloorAuditAppend = errors.New("append the server entry: disk I/O error at
 
 func (failingServerAppend) AppendServer(context.Context, audit.Entry) (audit.Entry, error) {
 	return audit.Entry{}, errFloorAuditAppend
-}
-
-// floorLogRecord is one record of the floor log recorder.
-type floorLogRecord struct {
-	message string
-	level   slog.Level
-}
-
-// floorLogRecorder keeps the records of a slog handler.
-type floorLogRecorder struct {
-	mu      sync.Mutex
-	records []floorLogRecord
-}
-
-// newFloorLogRecorder returns an empty recorder.
-func newFloorLogRecorder() *floorLogRecorder {
-	return &floorLogRecorder{mu: sync.Mutex{}, records: nil}
-}
-
-func (r *floorLogRecorder) Enabled(context.Context, slog.Level) bool { return true }
-
-func (r *floorLogRecorder) Handle(_ context.Context, rec slog.Record) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	r.records = append(r.records, floorLogRecord{message: rec.Message, level: rec.Level})
-
-	return nil
-}
-
-func (r *floorLogRecorder) WithAttrs([]slog.Attr) slog.Handler { return r }
-
-func (r *floorLogRecorder) WithGroup(string) slog.Handler { return r }
-
-// errorRecords returns the records at level ERROR.
-func (r *floorLogRecorder) errorRecords() []floorLogRecord {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	out := make([]floorLogRecord, 0, len(r.records))
-
-	for _, rec := range r.records {
-		if rec.level == slog.LevelError {
-			out = append(out, rec)
-		}
-	}
-
-	return out
 }

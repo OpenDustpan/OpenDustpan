@@ -314,6 +314,7 @@ func TestRevokeGrantReadFailureDoesNotEchoTheID(t *testing.T) {
 				links: noGitHostLinks, ports: accessPorts{collections: nil, settings: nil, authzSettings: nil},
 				now: nil, logger: nil, noSignIn: false,
 				getGrantErr: readErr, afterRevoke: nil, tokenList: nil, principalReadFails: "",
+				groupCountFails: false,
 			})
 
 			for _, path := range []string{"/api/server/grants/", "/api/server/namespaces/acme/grants/"} {

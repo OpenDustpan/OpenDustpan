@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -1206,15 +1207,22 @@ func TestBreakGlassRotateMapsOutsideReach(t *testing.T) {
 
 // readFailPrincipals is the SQLite store with a read of one ID that fails with
 // a store error that is not principal.ErrNotFound. With an empty failID it
-// fails no read. It embeds the concrete store, so each optional method of the
-// store stays visible to the principal service.
+// fails no read. With countFails, the removal of a member fails the way a
+// store fails when the floor count of the write cannot run. It embeds the
+// concrete store, so each optional method of the store stays visible to the
+// principal service.
 type readFailPrincipals struct {
 	*sqlite.Store
 
-	failID string
+	failID     string
+	countFails bool
 }
 
 var errPrincipalReadFailed = errors.New("select principal: the database is not available")
+
+// errFloorCountFailed stands for the driver error of a floor count that
+// cannot run.
+var errFloorCountFailed = errors.New("count working break-glass accounts: the database is not available")
 
 func (s readFailPrincipals) GetPrincipal(ctx context.Context, id string) (principal.Principal, error) {
 	if s.failID != "" && id == s.failID {
@@ -1222,6 +1230,19 @@ func (s readFailPrincipals) GetPrincipal(ctx context.Context, id string) (princi
 	}
 
 	return s.Store.GetPrincipal(ctx, id)
+}
+
+// RemoveMember fails with principal.ErrBreakGlassUnavailable when countFails
+// is set, as the store answers a floor count that cannot run.
+func (s readFailPrincipals) RemoveMember(
+	ctx context.Context, groupID, principalID string, e audit.Entry,
+) error {
+	if s.countFails {
+		return fmt.Errorf("remove principal %q from group %q: %w: %w",
+			principalID, groupID, principal.ErrBreakGlassUnavailable, errFloorCountFailed)
+	}
+
+	return s.Store.RemoveMember(ctx, groupID, principalID, e)
 }
 
 // TestBreakGlassRotateReadFailureReason makes the read of the principal fail
@@ -1238,6 +1259,7 @@ func TestBreakGlassRotateReadFailureReason(t *testing.T) {
 		passkeys: nil, tweak: nil, links: noGitHostLinks,
 		ports: accessPorts{collections: nil, settings: nil, authzSettings: nil}, now: nil, logger: nil,
 		noSignIn: false, getGrantErr: nil, afterRevoke: nil, tokenList: nil, principalReadFails: id,
+		groupCountFails: false,
 	})
 	f.seedSessionAdmin(t, "admin")
 	account := addBreakGlassAccount(t, f)

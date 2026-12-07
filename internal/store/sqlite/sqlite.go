@@ -1563,6 +1563,15 @@ func (s *Store) checkMinimum(ctx context.Context, q *db.Queries) error {
 func (s *Store) runTx(
 	ctx context.Context, fn func(q *db.Queries) error, before func(context.Context, *db.Queries) error,
 ) error {
+	return s.runTxHandle(ctx, func(_ *sql.Tx, q *db.Queries) error { return fn(q) }, before)
+}
+
+// runTxHandle is runTx with the transaction handle, for a caller that runs
+// statements of its own, such as a savepoint, in the transaction of fn.
+func (s *Store) runTxHandle(
+	ctx context.Context, fn func(tx *sql.Tx, q *db.Queries) error,
+	before func(context.Context, *db.Queries) error,
+) error {
 	tx, err := s.conn.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin transaction: %w", err)
@@ -1576,7 +1585,7 @@ func (s *Store) runTx(
 		}
 	}
 
-	if err := fn(q); err != nil {
+	if err := fn(tx, q); err != nil {
 		return errors.Join(err, rollback(tx))
 	}
 
