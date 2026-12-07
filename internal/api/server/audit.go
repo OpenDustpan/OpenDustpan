@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/principal"
 )
 
 // channelHeader is the request header that declares where a request comes
@@ -52,11 +53,17 @@ func reachReason(err error) string {
 
 // refusalReason returns the audit reason of a refused change: the code
 // access.last-site-administrator for a change that would leave the
-// installation with no site administrator, and the reason of reachReason for
-// any other error.
+// installation with no site administrator, the code
+// principal.no-working-break-glass for a change that would leave too few
+// working break-glass accounts, and the reason of reachReason for any other
+// error.
 func refusalReason(err error) string {
 	if errors.Is(err, access.ErrLastSiteAdministrator) {
 		return errcode.AccessLastSiteAdministrator
+	}
+
+	if errors.Is(err, principal.ErrNoWorkingBreakGlass) {
+		return errcode.PrincipalNoWorkingBreakGlass
 	}
 
 	return reachReason(err)
@@ -81,7 +88,7 @@ func callerEntry(r *http.Request, p identity.Principal, action identity.Action) 
 		ValueCount:    nil,
 		Changes:       sessionChanges(r),
 		SourceIP:      clientip.String(r),
-		UserAgent:     audit.TruncateUserAgent(userAgent(r)),
+		UserAgent:     audit.UserAgentFromHeader(userAgent(r)),
 		Channel:       callerChannel(r),
 		Kind:          "",
 		Outcome:       "",

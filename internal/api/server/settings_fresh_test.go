@@ -11,7 +11,9 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/idempotent"
+	apiserver "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/idempotency/idempotencytest"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -50,6 +52,26 @@ func newKeyedSettingsEnvWith(t *testing.T, reg *setting.Registry) keyedSettingsE
 func newKeyedSettingsEnvAs(t *testing.T, reg *setting.Registry, authz identity.Authorizer) keyedSettingsEnv {
 	t.Helper()
 
+	return newKeyedSettingsEnvPick(t, reg, authz, func(signIn *apiserver.SignIn) *apiserver.SignIn { return signIn })
+}
+
+// newKeyedSettingsEnvNoSignIn is newKeyedSettingsEnvAs with no console
+// sign-in: the handler has no sign-in, as a server with no console sign-in
+// has.
+func newKeyedSettingsEnvNoSignIn(t *testing.T, reg *setting.Registry, authz identity.Authorizer) keyedSettingsEnv {
+	t.Helper()
+
+	return newKeyedSettingsEnvPick(t, reg, authz, func(*apiserver.SignIn) *apiserver.SignIn { return nil })
+}
+
+// newKeyedSettingsEnvPick is newKeyedSettingsEnvAs with the sign-in that pick
+// returns for the sign-in that the test store gives.
+func newKeyedSettingsEnvPick(
+	t *testing.T, reg *setting.Registry, authz identity.Authorizer,
+	pick func(*apiserver.SignIn) *apiserver.SignIn,
+) keyedSettingsEnv {
+	t.Helper()
+
 	st := openRouteTestStore(t)
 
 	namespaces, err := namespace.NewService(namespace.Config{Store: st, Now: nil, Installation: "test"})
@@ -68,7 +90,8 @@ func newKeyedSettingsEnvAs(t *testing.T, reg *setting.Registry, authz identity.A
 	cfg := settingsConfig(t, st, namespaces, authz, svc)
 
 	signIn, sessions := signInOf(t, st)
-	cfg.SignIn = signIn
+	cfg.SignIn = pick(signIn)
+
 	cfg.Principals = seedRoutePrincipals(t, st)
 
 	mw := settingsIdempotency(t, st)
@@ -200,11 +223,17 @@ func TestSettingsPatchFreshStep(t *testing.T) {
 	}
 
 	for name, p := range refused {
+		failuresBefore := e.failureEntries(t)
 		r := e.patch(t, p)
 		wantSettingsStatus(t, r, http.StatusForbidden)
 
 		if !strings.Contains(r.body, settingsFreshCode) {
 			t.Fatalf("%s: body = %s, want the code mfa.fresh-step-required", name, r.body)
+		}
+
+		// Each refusal writes one failure entry, and no more.
+		if got := e.failureEntries(t); got != failuresBefore+1 {
+			t.Fatalf("%s: failure entries = %d, want %d", name, got, failuresBefore+1)
 		}
 	}
 
@@ -325,11 +354,17 @@ func TestSettingsPatchSessionLimitFreshStep(t *testing.T) {
 	}
 
 	for name, p := range refused {
+		failuresBefore := e.failureEntries(t)
 		r := e.patch(t, p)
 		wantSettingsStatus(t, r, http.StatusForbidden)
 
 		if !strings.Contains(r.body, settingsFreshCode) {
 			t.Fatalf("%s: body = %s, want the code mfa.fresh-step-required", name, r.body)
+		}
+
+		// Each refusal writes one failure entry, and no more.
+		if got := e.failureEntries(t); got != failuresBefore+1 {
+			t.Fatalf("%s: failure entries = %d, want %d", name, got, failuresBefore+1)
 		}
 	}
 
@@ -338,6 +373,23 @@ func TestSettingsPatchSessionLimitFreshStep(t *testing.T) {
 	}
 
 	wantSettingsStatus(t, e.patch(t, sessionPatch(`"1"`, longer, 0)), http.StatusOK)
+}
+
+// failureEntries returns the number of failure entries in the server scope.
+func (e keyedSettingsEnv) failureEntries(t *testing.T) int {
+	t.Helper()
+
+	count := 0
+
+	entries := serverEntries(t, e.st)
+
+	for i := range entries {
+		if entries[i].Outcome == audit.OutcomeFailure {
+			count++
+		}
+	}
+
+	return count
 }
 
 // freshAuthChange returns the change entry of the key freshAuthEnabled that
@@ -399,11 +451,17 @@ func TestFreshAuthEnabledChangeNeedsStep(t *testing.T) {
 	}
 
 	for name, p := range refused {
+		failuresBefore := e.failureEntries(t)
 		r := e.patch(t, p)
 		wantSettingsStatus(t, r, http.StatusForbidden)
 
 		if !strings.Contains(r.body, settingsFreshCode) {
 			t.Fatalf("%s: body = %s, want the code mfa.fresh-step-required", name, r.body)
+		}
+
+		// Each refusal writes one failure entry, and no more.
+		if got := e.failureEntries(t); got != failuresBefore+1 {
+			t.Fatalf("%s: failure entries = %d, want %d", name, got, failuresBefore+1)
 		}
 	}
 
@@ -447,5 +505,40 @@ func TestFreshAuthEnabledOnKeepsTheWeakerChangeStep(t *testing.T) {
 
 	if !strings.Contains(r.body, settingsFreshCode) {
 		t.Fatalf("body = %s, want the code mfa.fresh-step-required", r.body)
+	}
+}
+
+// TestFreshAuthEnabledOffWithNoConsoleSignIn pins the behavior of a server with
+// no console sign-in as it is today. `opendustpan serve` has no console sign-in
+// when it has no OIDC or LDAP provider and no --public-url that the sign-in
+// accepts: HTTPS, or HTTP on localhost or a loopback address. A handler that an
+// embedder builds with no sign-in wiring has none either. There, no
+// authentication step exists, so an access token with the settings grant
+// changes freshAuthEnabled from on to off, and the change writes one audit
+// entry with the old and the new value. This is a known gap. A later change
+// closes it, and it must flip this test on purpose.
+func TestFreshAuthEnabledOffWithNoConsoleSignIn(t *testing.T) {
+	t.Parallel()
+
+	reg, err := setting.NewRegistry(append(settingtest.Declarations(), setting.FreshAuthEnabledDeclaration()))
+	if err != nil {
+		t.Fatalf("registry: %v", err)
+	}
+
+	e := newKeyedSettingsEnvNoSignIn(t, reg, allowAll{})
+
+	wantSettingsStatus(
+		t, e.patch(t, tokenPatch(settingsURL, `"0"`, "key-nc-on", `{"freshAuthEnabled":true}`)), http.StatusOK,
+	)
+	e.freshAuthChange(t, "false", "true")
+
+	wantSettingsStatus(
+		t, e.patch(t, tokenPatch(settingsURL, `"1"`, "key-nc-off", `{"freshAuthEnabled":false}`)), http.StatusOK,
+	)
+	e.freshAuthChange(t, "true", "false")
+
+	got := e.read(t)
+	if isTrue(decodeSettings(t, got)[setting.SettingFreshAuthEnabled]["value"]) {
+		t.Fatalf("freshAuthEnabled is still on after the change to off: %s", got.body)
 	}
 }

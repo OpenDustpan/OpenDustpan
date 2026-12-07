@@ -340,7 +340,7 @@ func (h *Handler) recordExport(r *http.Request, p identity.Principal, ns namespa
 		ValueCount:    nil,
 		Changes:       nil,
 		SourceIP:      clientip.String(r),
-		UserAgent:     audit.TruncateUserAgent(apidesc.Header(r, "User-Agent")),
+		UserAgent:     audit.UserAgentFromHeader(apidesc.Header(r, "User-Agent")),
 		Channel:       audit.NormalizeChannel(apidesc.Header(r, channelHeader)),
 		Kind:          audit.KindAuditRead,
 		Outcome:       audit.OutcomeSuccess,

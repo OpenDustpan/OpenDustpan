@@ -326,8 +326,7 @@ func EndStepRecord(j *Job, k StepKey, end StepEndRecord, now time.Time) (bool, e
 			r.ExitCode,
 			r.CleanupMode,
 			exit,
-			end.CleanupMode,
-		)
+			end.CleanupMode)
 	}
 
 	if err := closeLog(r, closing, now); err != nil {

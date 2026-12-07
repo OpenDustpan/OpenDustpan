@@ -308,8 +308,46 @@ again. The
 The installation setting `freshAuthEnabled` turns the fresh step on and off for
 the approval of a `destroy` and for the changes that make a setting weaker. Its
 default is `false`: no person gets a request for a fresh authentication. Read
-the value and its source with `GET /api/dustpan/v1/settings`. Change it with
-`PATCH /api/dustpan/v1/settings`.
+the value and its source with `GET /api/dustpan/v1/settings`. The entry
+`freshAuthEnabled` shows `value`, `default` and `source`. Change it with
+`PATCH /api/dustpan/v1/settings`. The request needs three headers:
+
+- `Content-Type: application/merge-patch+json`
+- `If-Match` with the `ETag` that the `GET` returned
+- `Idempotency-Key` with a new random value
+
+The `ETag` already has its quotes, so send it as it is:
+
+```sh
+ETAG=$(curl -sI -H "Authorization: Bearer $TOKEN" "$SERVER/api/dustpan/v1/settings" \
+  | tr -d '\r' | awk 'tolower($1) == "etag:" {print $2}')
+
+curl -X PATCH "$SERVER/api/dustpan/v1/settings" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/merge-patch+json" \
+  -H "If-Match: $ETAG" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -d '{"freshAuthEnabled": true}'
+```
+
+The answer has the status 200, and the `GET` then shows `"source": "database"`.
+To turn the setting off, send `{"freshAuthEnabled": false}`.
+
+On a server with a console sign-in, turning the setting off needs a console
+session with a recent sign-in. An access token gets 403
+`mfa.fresh-step-required`. The change writes one audit entry with the old and
+the new value.
+
+- `opendustpan dev` has a console sign-in. Its built-in sign-in method is the link
+  that it prints with `--console-dir` on the first start of its directory, on a
+  terminal. The link works one time, for 10 minutes. Sign in with it and send
+  the change from that session. After a restart there is no link, and the
+  server refuses the change to off. Turn the setting on in a dev directory only
+  if you can start a new directory to turn it off again.
+- A server has no console sign-in when it has no OIDC or LDAP provider and no
+  `--public-url` that the sign-in accepts (HTTPS, or HTTP on localhost or a
+  loopback address). On such a server, an access token with the settings grant
+  can turn the setting off. This is a known gap. A later change closes it.
 
 - With the setting off, an access token that holds `job:approve` may approve a
   `destroy`, and may make a setting weaker. The grant and the audit entry are

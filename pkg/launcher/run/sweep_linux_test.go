@@ -4,6 +4,7 @@ package run_test
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -77,7 +78,10 @@ func assertSwept(t *testing.T, pid, records int) {
 		t.Fatalf("records = %d, want at least one record of the escapee %d", records, pid)
 	}
 
-	deadline := time.Now().Add(5 * time.Second)
+	// The wait ends with the deadline of a context, not with a read of the
+	// clock: the context closes after five seconds.
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
 
 	for {
 		err := syscall.Kill(pid, 0)
@@ -85,11 +89,14 @@ func assertSwept(t *testing.T, pid, records int) {
 			return
 		}
 
-		if time.Now().After(deadline) {
-			t.Fatalf("escapee %d still exists after the sweep: %v", pid, err)
-		}
+		pause := time.NewTimer(10 * time.Millisecond)
 
-		<-time.After(10 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			pause.Stop()
+			t.Fatalf("escapee %d still exists after the sweep: %v", pid, err)
+		case <-pause.C:
+		}
 	}
 }
 

@@ -160,7 +160,14 @@ func joinLoopRunner(t *testing.T, env *e2e.Env, rec *loopRecorder, poolID string
 		t.Fatalf("encode the join request: %v", err)
 	}
 
-	joinClient := &session.Client{Server: env.URL, Transport: rec.inner, Release: loopRelease, Now: nil}
+	// The join proof follows the clock of the server, as the client of the
+	// harness does: a slow start of the env must not make the proof too old.
+	var now func() time.Time
+	if env.SharesClock() {
+		now = env.Clock(t).Now
+	}
+
+	joinClient := &session.Client{Server: env.URL, Transport: rec.inner, Release: loopRelease, Now: now}
 
 	resp, err := joinClient.Send(t.Context(), &session.Request{
 		Method: http.MethodPost, Path: protocol.PathJoin, Body: raw, Header: nil,

@@ -148,7 +148,7 @@ func Entry(r *http.Request, p identity.Principal, obj identity.Object, detail De
 		ValueCount:    nil,
 		Changes:       nil,
 		SourceIP:      clientip.String(r),
-		UserAgent:     audit.TruncateUserAgent(r.UserAgent()),
+		UserAgent:     audit.UserAgentFromHeader(r.UserAgent()),
 		Channel:       audit.NormalizeChannel(r.Header.Get(ChannelHeader)),
 		Kind:          detail.Kind,
 		Outcome:       detail.Outcome,

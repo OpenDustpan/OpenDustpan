@@ -427,7 +427,7 @@ func allowlistDenialEntry(now func() time.Time, r *http.Request, denial allowDen
 	var requestID string
 
 	if r != nil {
-		userAgent = audit.TruncateUserAgent(apidesc.Header(r, "User-Agent"))
+		userAgent = audit.UserAgentFromHeader(apidesc.Header(r, "User-Agent"))
 		channel = sessionauth.AuditChannel(r, "Dustpan-Channel")
 		requestID = requestid.FromContext(r.Context())
 	}

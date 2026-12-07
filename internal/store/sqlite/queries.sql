@@ -2022,6 +2022,51 @@ INSERT INTO grants (id, subject, subject_kind, subject_id, role, object, target,
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT DO NOTHING;
 
+-- name: CountWorkingBreakGlassPrincipals :one
+-- The working break-glass accounts of one scope at one time, for the write
+-- that can lower the count. ?1 is the time in milliseconds, ?2 the namespace
+-- of the scope (empty for the installation) and ?3 the object kind of its
+-- grants. It reads the same rows as the count of the store port.
+SELECT COUNT(*) FROM principals p
+WHERE p.break_glass = 1
+  AND p.kind = 'person'
+  AND p.namespace = ?2
+  AND p.deleted_at_ms IS NULL
+  AND p.disabled_at_ms IS NULL
+  AND p.source = 'local'
+  AND p.created_at_ms <= ?1
+  AND EXISTS (
+    SELECT 1 FROM passkeys pk
+    WHERE pk.principal_id = p.id AND pk.suspended_at_ms = 0
+      AND pk.created_at_ms <= ?1
+  )
+  AND EXISTS (
+    SELECT 1 FROM grants g
+    WHERE g.object_kind = ?3
+      AND g.namespace = ?2
+      AND (
+        (g.object_kind = 'installation' AND g.role IN ('site-administrator', 'account-administrator'))
+        OR (g.object_kind = 'namespace' AND g.role = 'admin')
+      )
+      AND g.revoked_at_ms IS NULL
+      AND g.condition IS NULL
+      AND g.created_at_ms <= ?1
+      AND (
+        (g.subject_kind = 'principal' AND g.subject_id = p.id)
+        OR (g.subject_kind = 'group' AND EXISTS (
+          SELECT 1 FROM group_members m
+          JOIN principal_groups pg ON pg.id = m.group_id
+          WHERE m.group_id = g.subject_id
+            AND m.principal_id = p.id
+            AND m.removed_at_ms IS NULL
+            AND m.state = 'active'
+            AND pg.deleted_at_ms IS NULL
+            AND m.added_at_ms <= ?1
+            AND pg.created_at_ms <= ?1
+        ))
+      )
+  );
+
 -- name: GetGrant :one
 SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by
 FROM grants WHERE id = ? AND revoked_at_ms IS NULL;

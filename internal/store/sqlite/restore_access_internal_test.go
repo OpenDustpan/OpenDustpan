@@ -268,7 +268,7 @@ func openStagedWithoutForeignKeys(t *testing.T, path string) *sql.DB {
 	query.Add("_pragma", "busy_timeout(10000)")
 	query.Add("_pragma", "foreign_keys(off)")
 
-	conn, err := sql.Open("sqlite", (&url.URL{
+	conn, err := sql.Open("sqlite3", (&url.URL{
 		Scheme: fileScheme, Path: abs, RawQuery: query.Encode(),
 	}).String())
 	if err != nil {

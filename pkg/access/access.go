@@ -551,6 +551,12 @@ type GrantStore interface {
 	// revokes in one transaction, serialized with the changes of
 	// principal.Store that end a site administrator (see the doc of
 	// principal.Store).
+	// It returns principal.ErrNoWorkingBreakGlass, and changes nothing,
+	// when the grant makes a break-glass account work and the end of the
+	// grant lowers the count of working break-glass accounts of its scope
+	// below principal.FloorWorkingPaths. The store counts and revokes in the
+	// same transaction. A revoke that does not lower the count never
+	// returns it.
 	RevokeGrant(ctx context.Context, id string, fence namespace.Fence, e audit.Entry, check GrantCheck) error
 	// ListGrantsOn returns one page of the current grants on obj that
 	// match the filters of q, ordered by subject then role, each with its

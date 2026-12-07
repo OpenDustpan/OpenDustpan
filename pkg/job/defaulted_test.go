@@ -78,6 +78,7 @@ func TestStartRecordsTheDefaultedValues(t *testing.T) {
 					Unit: u, Operation: req.Operation, Purpose: req.Purpose, Executor: job.ExecutorRunner,
 					Location: named, LocationSource: tt.plannerSource, Steps: nil, Pool: "pool-1",
 					Profile: tt.profile, Edits: nil, Delivery: "", Defaulted: tt.plannerList,
+					RefProtected: false,
 				}
 			}
 
@@ -130,6 +131,7 @@ func TestDefaultedStaysAfterTheSettingsChange(t *testing.T) {
 			Unit: u, Operation: req.Operation, Purpose: req.Purpose, Executor: job.ExecutorRunner,
 			Location: req.Location, LocationSource: "", Steps: nil, Pool: "pool-2", Profile: "prf-2", Edits: nil,
 			Delivery: "", Defaulted: nil,
+			RefProtected: false,
 		}
 	}
 

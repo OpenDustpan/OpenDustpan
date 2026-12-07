@@ -2192,6 +2192,65 @@ func (q *Queries) CountUnmanagedTargetsOfPool(ctx context.Context, poolID string
 	return count, err
 }
 
+const countWorkingBreakGlassPrincipals = `-- name: CountWorkingBreakGlassPrincipals :one
+SELECT COUNT(*) FROM principals p
+WHERE p.break_glass = 1
+  AND p.kind = 'person'
+  AND p.namespace = ?2
+  AND p.deleted_at_ms IS NULL
+  AND p.disabled_at_ms IS NULL
+  AND p.source = 'local'
+  AND p.created_at_ms <= ?1
+  AND EXISTS (
+    SELECT 1 FROM passkeys pk
+    WHERE pk.principal_id = p.id AND pk.suspended_at_ms = 0
+      AND pk.created_at_ms <= ?1
+  )
+  AND EXISTS (
+    SELECT 1 FROM grants g
+    WHERE g.object_kind = ?3
+      AND g.namespace = ?2
+      AND (
+        (g.object_kind = 'installation' AND g.role IN ('site-administrator', 'account-administrator'))
+        OR (g.object_kind = 'namespace' AND g.role = 'admin')
+      )
+      AND g.revoked_at_ms IS NULL
+      AND g.condition IS NULL
+      AND g.created_at_ms <= ?1
+      AND (
+        (g.subject_kind = 'principal' AND g.subject_id = p.id)
+        OR (g.subject_kind = 'group' AND EXISTS (
+          SELECT 1 FROM group_members m
+          JOIN principal_groups pg ON pg.id = m.group_id
+          WHERE m.group_id = g.subject_id
+            AND m.principal_id = p.id
+            AND m.removed_at_ms IS NULL
+            AND m.state = 'active'
+            AND pg.deleted_at_ms IS NULL
+            AND m.added_at_ms <= ?1
+            AND pg.created_at_ms <= ?1
+        ))
+      )
+  )
+`
+
+type CountWorkingBreakGlassPrincipalsParams struct {
+	CreatedAtMs int64
+	Namespace   string
+	ObjectKind  string
+}
+
+// The working break-glass accounts of one scope at one time, for the write
+// that can lower the count. ?1 is the time in milliseconds, ?2 the namespace
+// of the scope (empty for the installation) and ?3 the object kind of its
+// grants. It reads the same rows as the count of the store port.
+func (q *Queries) CountWorkingBreakGlassPrincipals(ctx context.Context, arg CountWorkingBreakGlassPrincipalsParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countWorkingBreakGlassPrincipals, arg.CreatedAtMs, arg.Namespace, arg.ObjectKind)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countWorkspacePage = `-- name: CountWorkspacePage :one
 SELECT COUNT(*)
 FROM workspaces AS w

@@ -128,7 +128,7 @@ func TestWithStoreLoggerReachesTheAdapter(t *testing.T) {
 func plantStoredFollowTrigger(ctx context.Context, t *testing.T, path string) {
 	t.Helper()
 
-	conn, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(10000)")
+	conn, err := sql.Open("sqlite3", "file:"+path+"?_pragma=busy_timeout(10000)")
 	if err != nil {
 		t.Fatalf("open the database file: %v", err)
 	}

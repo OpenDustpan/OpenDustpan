@@ -27,7 +27,7 @@ func TestReplayChangesTheStagedFileNotTheAttachedLiveDatabase(t *testing.T) {
 		seedProvider(ctx, t, path)
 	}
 
-	conn, err := sql.Open("sqlite", "file:"+staged+"?_pragma=foreign_keys(off)")
+	conn, err := sql.Open("sqlite3", "file:"+staged+"?_pragma=foreign_keys(off)")
 	if err != nil {
 		t.Fatalf("open staged file: %v", err)
 	}

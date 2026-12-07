@@ -1,13 +1,13 @@
 ---
 rfc: 140
 title: The SQLite driver of the SQLite store
-status: discussing
+status: accepted
 created: 2026-12-05
 ---
 
 # RFC 140. The SQLite driver of the SQLite store
 
-Status: discussing. The project owner asked for this RFC and gave it priority. It edits no ADR.
+Status: accepted. The project owner accepted this RFC on 2026-12-06 as [ADR 415](../adr/0415-the-sqlite-store-uses-the-ncruces-driver.md). See "Outcome".
 
 ## Problem
 
@@ -49,6 +49,40 @@ What the numbers show, and what they do not show:
 - All runs were on macOS. CI runs on Linux. Nobody has measured Linux yet.
 - The runs measure the tests under `-race`. They do not measure a production server without `-race`.
 - The runs do not measure memory. The ncruces README says: "Because each database connection executes within a Wasm sandboxed environment, memory usage will be higher than alternatives."
+
+## The Linux measurement
+
+This measurement is step 2 of the recommendation. It ran on Linux, on a machine with 4 CPUs (`nproc`) and 15 GB of RAM, with `-test.parallel=16`. It compares main at `7744c2c62` with the ncruces port at `64adf3a53` (draft PR #4880).
+
+Wall time is the median of 3 runs. For the whole package with `-race`, it is the mean of 2 runs. Memory is the peak memory of the test process.
+
+| Run | modernc (main) | ncruces (port) |
+| --- | --- | --- |
+| `TestRestoreConformance`, `-race` | 525.8 s, 610 MB | 344.1 s, 515 MB |
+| `TestRestoreConformance` | 41.2 s, 203 MB | 27.5 s, 227 MB |
+| whole package | 148.3 s, 331 MB | 83.3 s, 343 MB |
+| whole package, `-race` | 1861.9 s, 1.93 GB | 1076.7 s, 1.60 GB |
+
+The memory of one open store with its read pool, as the peak of 2 runs. The load is 32 goroutines that each call `ListStacks` 200 times.
+
+| State | modernc (main) | ncruces (port) |
+| --- | --- | --- |
+| idle | 33.8 to 35.3 MB | 33.2 to 33.9 MB |
+| under load | 59.6 to 61.3 MB | 42.9 to 45.1 MB |
+
+The CI job `store-sqlite-shard`:
+
+| Branch | Wall time |
+| --- | --- |
+| ncruces (port) | 266 s, 358 s and 293 s (median 293 s) |
+| modernc (main) | median 358 s, range 237 to 489 s, over 18 jobs of 4 recent runs |
+
+The CI figures come from shared runners. Each port figure is one run. Other jobs on the same runners can change the time of a job, so these figures are less exact than the figures above.
+
+What the numbers show:
+
+- With and without `-race`, the port took less wall time in each run above.
+- Without `-race`, the port used more peak memory in the restore suite (227 MB against 203 MB) and in the whole package (343 MB against 331 MB). With `-race`, and in one store under load, it used less.
 
 ## What ncruces v0.38.0 is
 
@@ -206,4 +240,4 @@ Open questions: none. The owner accepts or changes the decision on the pull requ
 
 ## Outcome
 
-Empty until the RFC is accepted or dropped.
+Accepted by the owner on 6 December 2026 as [ADR 415](../adr/0415-the-sqlite-store-uses-the-ncruces-driver.md). The SQLite store uses `github.com/ncruces/go-sqlite3` (option B), in the order of the recommendation.

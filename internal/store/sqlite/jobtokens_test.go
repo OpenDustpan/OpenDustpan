@@ -287,6 +287,7 @@ func (w *jobTokenWorld) makeJob(
 			Edits:          nil,
 			Delivery:       "",
 			Defaulted:      nil,
+			RefProtected:   false,
 		},
 		State: job.StateQueued, Wait: job.WaitNone, Reason: "", Phases: phases, Current: 0,
 		StartedBy: starter.Principal.Subject, Source: job.SourceAPI, Agent: "", AgentMode: "", BreakGlass: nil,

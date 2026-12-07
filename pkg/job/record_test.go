@@ -77,6 +77,7 @@ func recordJob() *job.Job {
 			Edits:          nil,
 			Delivery:       "",
 			Defaulted:      nil,
+			RefProtected:   false,
 		},
 		Phases: []job.Phase{
 			emptyPhase(job.PhasePlan),

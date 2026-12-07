@@ -201,7 +201,7 @@ func migratedFile(ctx context.Context, t *testing.T, name string) string {
 func openOneConn(t *testing.T, path string) *sql.DB {
 	t.Helper()
 
-	conn, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(off)")
+	conn, err := sql.Open("sqlite3", "file:"+path+"?_pragma=foreign_keys(off)")
 	if err != nil {
 		t.Fatalf("open %s: %v", path, err)
 	}

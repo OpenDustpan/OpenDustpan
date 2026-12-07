@@ -303,6 +303,7 @@ func artifactJobSpec(unit identity.Object) job.Spec {
 		Edits:          nil,
 		Delivery:       "",
 		Defaulted:      nil,
+		RefProtected:   false,
 	}
 }
 
