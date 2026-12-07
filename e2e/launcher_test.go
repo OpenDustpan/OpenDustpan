@@ -476,11 +476,13 @@ func noShell(t *testing.T, env *e2e.Env, bin string) {
 
 	seen := filepath.Join(t.TempDir(), "seen")
 
-	// The shim appends the executable of its parent process and each of its
-	// arguments in brackets to the file, one block for each call.
+	// The shim appends the name of its parent process and each of its
+	// arguments in brackets to the file, one block for each call. It reads
+	// the name from comm: the exe link needs ptrace access and is empty on
+	// some hosts.
 	shim := "#!/bin/sh\n" +
 		"{\n" +
-		"  printf 'parent=%s\\n' \"$(readlink /proc/$PPID/exe)\"\n" +
+		"  printf 'parent=%s\\n' \"$(cat /proc/$PPID/comm)\"\n" +
 		"  printf 'arg=[%s]\\n' \"$@\"\n" +
 		"} >> " + seen + "\n"
 
@@ -503,8 +505,14 @@ func noShell(t *testing.T, env *e2e.Env, bin string) {
 		t.Fatalf("close the directory of the shim record: %v", err)
 	}
 
-	want := "parent=" + bin + "\narg=[init]\narg=[-input=false]\n" +
-		"parent=" + bin + "\narg=[plan]\narg=[-input=false]\narg=[-out=tfplan]\n"
+	// The kernel keeps at most 15 bytes of the name in comm.
+	parent := filepath.Base(bin)
+	if len(parent) > 15 {
+		parent = parent[:15]
+	}
+
+	want := "parent=" + parent + "\narg=[init]\narg=[-input=false]\n" +
+		"parent=" + parent + "\narg=[plan]\narg=[-input=false]\narg=[-out=tfplan]\n"
 	if string(got) != want {
 		t.Fatalf("the shim saw:\n%s\nwant:\n%s", got, want)
 	}
