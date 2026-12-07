@@ -194,6 +194,12 @@ it sends hostile input straight to that layer. The denial entry test reads the
 audit entry with the outcome denied. A guard task without both tests is not
 complete, and a later task or a review round does not add them.
 
+**A new term has its own task.** A change that adds a term to `GLOSSARY.md`, or
+changes one, has a task that names `GLOSSARY.md` and each term. The scope check
+of a lane refuses an edit to a file that no task names, and it makes no
+exception for `GLOSSARY.md`. The check of the task: `make docs-lint` passes, and
+each term is in `GLOSSARY.md` with its _Avoid_ line.
+
 **A failing test first.** Each spec scenario maps to a named test that fails on
 main before the fix. The pull request lists the mapping and shows the failure on
 main. A scenario that cannot be written as a failing test is an open question.

@@ -47,7 +47,7 @@ When the archives and the registry pushes pass, the release workflow SHALL creat
 
 ### Requirement: The upload checks the set itself
 
-When `scripts/release-upload.sh` runs, it SHALL check the version, run the verify step of the release tool (`release verify`), check the shape of the set against an allowlist (exactly the five names as regular files, exactly one SHA256SUMS line for each archive and no other line), and run `sha256sum --check --strict SHA256SUMS` on the files in its directory, and call `gh` only after all pass. The directory argument may be a link; the script resolves it once and uses the resolved path for every step.
+When `scripts/release-upload.sh` runs, it SHALL check the version, run the verify step of the release tool (`release verify`), check the shape of the set against an allowlist (exactly the five names as regular files, exactly one SHA256SUMS line for each archive and no other line), and run `sha256sum --check --strict SHA256SUMS` on the files in its directory, and call `gh` only after all pass.
 
 #### Scenario: A changed archive
 - **WHEN** one byte of an archive differs from its `SHA256SUMS` line
@@ -60,6 +60,10 @@ When `scripts/release-upload.sh` runs, it SHALL check the version, run the verif
 #### Scenario: A directory name that another set can answer to
 - **WHEN** `CDPATH` holds a directory with a second good set of the same name, or the directory argument is `-` and `OLDPWD` is a second good set
 - **THEN** the script checks and uploads the same directory: it makes no `gh` call, or the `gh` call runs in the checked directory, also when the release tool is replaced by a script that passes.
+
+#### Scenario: A directory argument that is a link
+- **WHEN** the directory argument is a link
+- **THEN** the script accepts it, because the directory argument may be a link. The script resolves it once and uses the resolved path for every step.
 
 #### Scenario: A hidden byte in SHA256SUMS
 - **WHEN** a `SHA256SUMS` line is followed by a NUL byte and more bytes, or by a carriage return, or the file has no final newline
