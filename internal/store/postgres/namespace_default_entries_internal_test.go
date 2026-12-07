@@ -35,19 +35,18 @@ func entriesFixture(t *testing.T) (namespace.Namespace, *access.NamespaceDefault
 
 	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 
-	e := audit.Entry{
-		At: at, Namespace: audit.ServerScope, Subject: "admin", Action: "server:manage-access",
-		Object: "namespace:acme", SourceIP: "192.0.2.1", UserAgent: "test",
-		Channel: audit.ChannelAPI, Kind: audit.KindChange, Outcome: audit.OutcomeSuccess,
-		Reason: "default placement of a new namespace",
-	}
+	var e audit.Entry
 
-	d := &access.NamespaceDefault{
-		Collection: collection.Collection{
-			CreatedAt: at, ID: entriesCollectionID, Ref: collection.Ref{Namespace: nsName, Name: name},
-		},
-		Entry: e,
-	}
+	e.At, e.Namespace, e.Subject = at, audit.ServerScope, "admin"
+	e.Action, e.Object = "server:manage-access", "namespace:acme"
+	e.SourceIP, e.UserAgent = "192.0.2.1", "test"
+	e.Channel, e.Kind, e.Outcome = audit.ChannelAPI, audit.KindChange, audit.OutcomeSuccess
+	e.Reason = "default placement of a new namespace"
+
+	d := new(access.NamespaceDefault)
+	d.Collection.CreatedAt, d.Collection.ID = at, entriesCollectionID
+	d.Collection.Ref = collection.Ref{Namespace: nsName, Name: name}
+	d.Entry = e
 
 	for i, tool := range collection.PlacementTools() {
 		d.Rules = append(d.Rules, collection.Rule{
@@ -56,7 +55,11 @@ func entriesFixture(t *testing.T) (namespace.Namespace, *access.NamespaceDefault
 		})
 	}
 
-	return namespace.Namespace{Name: nsName}, d, e
+	var ns namespace.Namespace
+
+	ns.Name = nsName
+
+	return ns, d, e
 }
 
 func TestNamespaceDefaultEntriesGuards(t *testing.T) {

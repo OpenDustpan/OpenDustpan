@@ -86,8 +86,8 @@ func (r *placementResolver) projectCollection(
 	// Allowlist at the boundary: only a value that is a valid collection name
 	// reaches the store read. Any other value names no collection, and the
 	// rules place the workspace.
-	name, err := collection.ParseName(project)
-	if err != nil {
+	name, parsed := parseCollectionName(project)
+	if !parsed {
 		return "", false, nil
 	}
 
@@ -104,9 +104,22 @@ func (r *placementResolver) projectCollection(
 	// of the workspace. This check stays so that a stored ID of an invalid
 	// form is refused here, before the caller is authorized on the collection
 	// that the ID cannot name again.
-	if collection.ValidateCollectionID(id) != nil {
+	if !validCollectionID(id) {
 		return "", false, nil
 	}
 
 	return id, true, nil
+}
+
+// parseCollectionName returns the name that project holds, with true. It
+// returns false when project is not a valid collection name.
+func parseCollectionName(project string) (collection.Name, bool) {
+	name, err := collection.ParseName(project)
+
+	return name, err == nil
+}
+
+// validCollectionID reports whether id has the form of a collection ID.
+func validCollectionID(id string) bool {
+	return collection.ValidateCollectionID(id) == nil
 }

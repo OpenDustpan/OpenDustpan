@@ -17,6 +17,31 @@ import (
 
 var errResolverStoreDown = errors.New("store down")
 
+// newFakeRules returns fake rules that answer every Place with the rule
+// rule-1 of the collection col-rule.
+func newFakeRules() *fakeRules {
+	var r collection.Rule
+
+	r.ID = "rule-1"
+	r.CollectionID = "col-rule"
+
+	var f fakeRules
+
+	f.rule = r
+
+	return &f
+}
+
+// newFakeCollections returns a fake that answers CollectionID with id, found
+// and err.
+func newFakeCollections(id string, found bool, err error) *fakeCollections {
+	var f fakeCollections
+
+	f.id, f.found, f.err = id, found, err
+
+	return &f
+}
+
 // fakeRules answers every Place with one fixed rule and counts the calls.
 type fakeRules struct {
 	mu    sync.Mutex
@@ -79,8 +104,8 @@ func (f *fakeCollections) count() int {
 func TestPlacementResolverStoreErrorRefuses(t *testing.T) {
 	t.Parallel()
 
-	rules := &fakeRules{rule: collection.Rule{ID: "rule-1", CollectionID: "col-rule"}}
-	cols := &fakeCollections{err: errResolverStoreDown}
+	rules := newFakeRules()
+	cols := newFakeCollections("", false, errResolverStoreDown)
 	resolver := tfe.NewPlacementResolver(rules, cols)
 
 	_, err := resolver.Place(t.Context(), "acme", collection.ToolOpenTofu, "payments", "ws1")
@@ -122,8 +147,8 @@ func TestPlacementResolverProjectGuards(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			rules := &fakeRules{rule: collection.Rule{ID: "rule-1", CollectionID: "col-rule"}}
-			cols := &fakeCollections{id: tc.id, found: tc.found}
+			rules := newFakeRules()
+			cols := newFakeCollections(tc.id, tc.found, nil)
 			resolver := tfe.NewPlacementResolver(rules, cols)
 
 			got, err := resolver.Place(t.Context(), "acme", collection.ToolOpenTofu, tc.project, "ws1")

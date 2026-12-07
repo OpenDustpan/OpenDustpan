@@ -48,7 +48,11 @@ func TestPlacementServiceCreateRuleLimit(t *testing.T) {
 				Tool: collection.ToolPulumi, Project: "web", Stack: "*", CollectionID: "col-payments", Position: 0,
 			}
 
-			_, err = svc.Create(t.Context(), "acme", in, audit.Entry{Subject: "tester"})
+			var entry audit.Entry
+
+			entry.Subject = "tester"
+
+			_, err = svc.Create(t.Context(), "acme", in, entry)
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("Create = %v, want %v", err, tc.wantErr)
 			}

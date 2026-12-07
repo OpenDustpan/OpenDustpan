@@ -24,11 +24,34 @@ func TestNamespaceCreateDefaultPlacementField(t *testing.T) {
 		wantDefault bool
 	}{
 		{name: "field missing", body: `{"name":"fresh"}`, status: http.StatusCreated, wantDefault: true},
-		{name: "field null", body: `{"name":"fresh","defaultPlacement":null}`, status: http.StatusCreated, wantDefault: true},
-		{name: "field true", body: `{"name":"fresh","defaultPlacement":true}`, status: http.StatusCreated, wantDefault: true},
-		{name: "field false", body: `{"name":"fresh","defaultPlacement":false}`, status: http.StatusCreated, wantDefault: false},
-		{name: "field is a string", body: `{"name":"fresh","defaultPlacement":"false"}`, status: http.StatusBadRequest},
-		{name: "field is a number", body: `{"name":"fresh","defaultPlacement":0}`, status: http.StatusBadRequest},
+		{
+			name: "field null", body: `{"name":"fresh","defaultPlacement":null}`,
+			status: http.StatusCreated, wantDefault: true,
+		},
+		{
+			name:        "field true",
+			body:        `{"name":"fresh","defaultPlacement":true}`,
+			status:      http.StatusCreated,
+			wantDefault: true,
+		},
+		{
+			name:        "field false",
+			body:        `{"name":"fresh","defaultPlacement":false}`,
+			status:      http.StatusCreated,
+			wantDefault: false,
+		},
+		{
+			name:        "field is a string",
+			body:        `{"name":"fresh","defaultPlacement":"false"}`,
+			status:      http.StatusBadRequest,
+			wantDefault: false,
+		},
+		{
+			name:        "field is a number",
+			body:        `{"name":"fresh","defaultPlacement":0}`,
+			status:      http.StatusBadRequest,
+			wantDefault: false,
+		},
 	}
 
 	for _, tc := range tests {
@@ -39,28 +62,14 @@ func TestNamespaceCreateDefaultPlacementField(t *testing.T) {
 			f.seed(t, "site", access.RoleSiteAdministrator, identity.ServerObject())
 			f.as(t, "site", apiCall{http.MethodPost, "/api/server/namespaces", tc.body, tc.status}, nil)
 
-			cols, err := f.store.ListCollections(t.Context(), "fresh")
-			if err != nil {
-				t.Fatalf("list collections: %v", err)
-			}
-
-			rules, err := f.store.ListPlacementRules(t.Context(), "fresh")
-			if err != nil {
-				t.Fatalf("list placement rules: %v", err)
-			}
-
-			wantCols, wantRules := 0, 0
 			if tc.wantDefault {
-				wantCols, wantRules = 1, 2
+				wantDefaultCounts(t, f, 1, 2)
+				wantDefaultEntriesCarryReason(t, f, "fresh", 3)
+
+				return
 			}
 
-			if tc.wantDefault {
-				wantDefaultEntriesCarryReason(t, f, "fresh", wantCols+wantRules)
-			}
-
-			if len(cols) != wantCols || len(rules) != wantRules {
-				t.Fatalf("collections = %d, rules = %d, want %d and %d", len(cols), len(rules), wantCols, wantRules)
-			}
+			wantDefaultCounts(t, f, 0, 0)
 		})
 	}
 }
@@ -86,5 +95,26 @@ func wantDefaultEntriesCarryReason(t *testing.T, f accessFixture, ns namespace.N
 
 	if got != want {
 		t.Fatalf("entries with the reason of the default = %d, want %d", got, want)
+	}
+}
+
+// wantDefaultCounts checks that the namespace fresh holds wantCols collections
+// and wantRules placement rules. The default holds one collection and two
+// rules, and no default holds none.
+func wantDefaultCounts(t *testing.T, f accessFixture, wantCols, wantRules int) {
+	t.Helper()
+
+	cols, err := f.store.ListCollections(t.Context(), "fresh")
+	if err != nil {
+		t.Fatalf("list collections: %v", err)
+	}
+
+	rules, err := f.store.ListPlacementRules(t.Context(), "fresh")
+	if err != nil {
+		t.Fatalf("list placement rules: %v", err)
+	}
+
+	if len(cols) != wantCols || len(rules) != wantRules {
+		t.Fatalf("collections = %d, rules = %d, want %d and %d", len(cols), len(rules), wantCols, wantRules)
 	}
 }

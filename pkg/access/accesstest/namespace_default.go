@@ -27,11 +27,17 @@ func namespaceDefaultCases() []struct {
 		test func(t *testing.T, s access.Store)
 		name string
 	}{
-		{name: "namespace default: collection, rules and entries commit with the namespace", test: testNamespaceDefaultStored},
+		{
+			name: "namespace default: collection, rules and entries commit with the namespace",
+			test: testNamespaceDefaultStored,
+		},
 		{name: "namespace default: a failed rule rolls the namespace back", test: testNamespaceDefaultRollback},
 		{name: "namespace default: a collection ID that is not valid is refused", test: testNamespaceDefaultBadID},
 		{name: "namespace default: a rule that is not valid is refused", test: testNamespaceDefaultBadRule},
-		{name: "namespace default: an entry that is not in the scope @server is refused", test: testNamespaceDefaultBadEntry},
+		{
+			name: "namespace default: an entry that is not in the scope @server is refused",
+			test: testNamespaceDefaultBadEntry,
+		},
 		{
 			name: "namespace default: a collection of another namespace is refused",
 			test: testNamespaceDefaultCollectionOwner,
@@ -66,6 +72,7 @@ func newNamespaceDefault(ns namespace.Name) *access.NamespaceDefault {
 			CreatedAt: at(1), ID: defaultCollectionID, Ref: collection.Ref{Namespace: ns, Name: name},
 		},
 		Entry: e,
+		Rules: nil,
 	}
 
 	for i, tool := range collection.PlacementTools() {
@@ -114,38 +121,60 @@ func testNamespaceDefaultStored(t *testing.T, s access.Store) {
 		t.Fatalf("create namespace with a default: %v", err)
 	}
 
-	if cols, ok := s.(collection.Store); ok {
-		got, err := cols.GetCollection(t.Context(), d.Collection.Ref)
-		if err != nil || got.ID != d.Collection.ID {
-			t.Fatalf("default collection = %+v, %v, want the ID %q", got, err, d.Collection.ID)
-		}
+	wantDefaultCollection(t, s, d)
+	wantDefaultRules(t, s, ns.Name, d)
+	wantDefaultEntries(t, s, ns.Name, d)
+}
+
+func wantDefaultCollection(t *testing.T, s access.Store, d *access.NamespaceDefault) {
+	t.Helper()
+
+	cols, ok := s.(collection.Store)
+	if !ok {
+		return
 	}
 
-	if rules, ok := s.(collection.PlacementStore); ok {
-		list, err := rules.ListPlacementRules(t.Context(), ns.Name)
-		if err != nil || len(list) != len(d.Rules) {
-			t.Fatalf("default rules = %v, %v, want %d", list, err, len(d.Rules))
-		}
+	got, err := cols.GetCollection(t.Context(), d.Collection.Ref)
+	if err != nil || got.ID != d.Collection.ID {
+		t.Fatalf("default collection = %+v, %v, want the ID %q", got, err, d.Collection.ID)
+	}
+}
 
-		for i := range list {
-			if list[i].ID != d.Rules[i].ID || list[i].CollectionID != d.Collection.ID || list[i].CreatedBy != "@server" {
-				t.Fatalf("rule %d = %+v, want %+v", i, list[i], d.Rules[i])
-			}
+func wantDefaultRules(t *testing.T, s access.Store, ns namespace.Name, d *access.NamespaceDefault) {
+	t.Helper()
+
+	rules, ok := s.(collection.PlacementStore)
+	if !ok {
+		return
+	}
+
+	list, err := rules.ListPlacementRules(t.Context(), ns)
+	if err != nil || len(list) != len(d.Rules) {
+		t.Fatalf("default rules = %v, %v, want %d", list, err, len(d.Rules))
+	}
+
+	for i := range list {
+		if list[i].ID != d.Rules[i].ID || list[i].CollectionID != d.Collection.ID || list[i].CreatedBy != "@server" {
+			t.Fatalf("rule %d = %+v, want %+v", i, list[i], d.Rules[i])
 		}
 	}
+}
+
+func wantDefaultEntries(t *testing.T, s access.Store, ns namespace.Name, d *access.NamespaceDefault) {
+	t.Helper()
 
 	log, ok := s.(audit.Store)
 	if !ok {
 		return
 	}
 
-	listing, err := log.List(t.Context(), ns.Name, audit.Page{Size: audit.MaxPageSize, Before: 0})
+	listing, err := log.List(t.Context(), ns, audit.Page{Size: audit.MaxPageSize, Before: 0})
 	if err != nil {
-		t.Fatalf("list audit of %q: %v", ns.Name, err)
+		t.Fatalf("list audit of %q: %v", ns, err)
 	}
 
 	if want := 1 + len(d.Rules); len(listing.Entries) != want {
-		t.Fatalf("entries of %q = %d, want %d (the collection and each rule)", ns.Name, len(listing.Entries), want)
+		t.Fatalf("entries of %q = %d, want %d (the collection and each rule)", ns, len(listing.Entries), want)
 	}
 
 	for i := range listing.Entries {
@@ -154,9 +183,9 @@ func testNamespaceDefaultStored(t *testing.T, s access.Store) {
 		}
 	}
 
-	check, err := log.Check(t.Context(), ns.Name)
+	check, err := log.Check(t.Context(), ns)
 	if err != nil || !check.Valid {
-		t.Fatalf("check of %q = %+v, %v, want a valid chain", ns.Name, check, err)
+		t.Fatalf("check of %q = %+v, %v, want a valid chain", ns, check, err)
 	}
 }
 
@@ -177,8 +206,8 @@ func testNamespaceDefaultRollback(t *testing.T, s access.Store) {
 }
 
 // wantDefaultRefused checks that a store refuses d, and leaves nothing. When
-// wantInvalid is true, the error is access.ErrInvalid.
-func wantDefaultRefused(t *testing.T, s access.Store, d *access.NamespaceDefault, wantInvalid bool) {
+// wantErr is not nil, the error wraps it.
+func wantDefaultRefused(t *testing.T, s access.Store, d *access.NamespaceDefault, wantErr error) {
 	t.Helper()
 
 	ns := newNamespace("acme")
@@ -188,8 +217,8 @@ func wantDefaultRefused(t *testing.T, s access.Store, d *access.NamespaceDefault
 		t.Fatal("create namespace with a hostile default = nil, want an error")
 	}
 
-	if wantInvalid && !errors.Is(err, access.ErrInvalid) {
-		t.Fatalf("create namespace with a hostile default = %v, want access.ErrInvalid", err)
+	if wantErr != nil && !errors.Is(err, wantErr) {
+		t.Fatalf("create namespace with a hostile default = %v, want %v", err, wantErr)
 	}
 
 	wantNoNamespaceDefault(t, s, ns.Name)
@@ -205,7 +234,7 @@ func testNamespaceDefaultBadID(t *testing.T, s access.Store) {
 		d.Rules[i].CollectionID = "../x"
 	}
 
-	wantDefaultRefused(t, s, d, false)
+	wantDefaultRefused(t, s, d, nil)
 }
 
 func testNamespaceDefaultBadRule(t *testing.T, s access.Store) {
@@ -214,7 +243,7 @@ func testNamespaceDefaultBadRule(t *testing.T, s access.Store) {
 	d := newNamespaceDefault("acme")
 	d.Rules[1].Tool = "bogus"
 
-	wantDefaultRefused(t, s, d, false)
+	wantDefaultRefused(t, s, d, nil)
 }
 
 func testNamespaceDefaultBadEntry(t *testing.T, s access.Store) {
@@ -239,7 +268,7 @@ func testNamespaceDefaultCollectionOwner(t *testing.T, s access.Store) {
 	d := newNamespaceDefault("acme")
 	d.Collection.Ref.Namespace = "beta"
 
-	wantDefaultRefused(t, s, d, true)
+	wantDefaultRefused(t, s, d, access.ErrInvalid)
 }
 
 func testNamespaceDefaultRuleOwner(t *testing.T, s access.Store) {
@@ -248,7 +277,7 @@ func testNamespaceDefaultRuleOwner(t *testing.T, s access.Store) {
 	d := newNamespaceDefault("acme")
 	d.Rules[1].Namespace = "beta"
 
-	wantDefaultRefused(t, s, d, true)
+	wantDefaultRefused(t, s, d, access.ErrInvalid)
 }
 
 func testNamespaceDefaultRuleCollection(t *testing.T, s access.Store) {
@@ -257,5 +286,5 @@ func testNamespaceDefaultRuleCollection(t *testing.T, s access.Store) {
 	d := newNamespaceDefault("acme")
 	d.Rules[1].CollectionID = "col-fedcba9876543210"
 
-	wantDefaultRefused(t, s, d, true)
+	wantDefaultRefused(t, s, d, access.ErrInvalid)
 }

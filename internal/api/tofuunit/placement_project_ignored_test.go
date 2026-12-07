@@ -24,7 +24,12 @@ func TestPlaceEntryNamesAnIgnoredProject(t *testing.T) {
 	}{
 		{name: "no project", project: "", want: "to=col-1;rule=rule-7", without: "project="},
 		{name: "any project", project: "*", want: "to=col-1;rule=rule-7", without: "project="},
-		{name: "a project that no collection used", project: "web", want: "rule=rule-7;project=web ignored"},
+		{
+			name:    "a project that no collection used",
+			project: "web",
+			want:    "rule=rule-7;project=web ignored",
+			without: "",
+		},
 		{
 			name: "a project that is not a name", project: "a\nb;rule=other",
 			want: "rule=rule-7;project=not a collection name ignored", without: "other",
