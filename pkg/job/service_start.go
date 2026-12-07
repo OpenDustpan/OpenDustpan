@@ -146,9 +146,19 @@ func checkKinds(req *StartRequest) error {
 	return nil
 }
 
-// checkText checks the idempotency key and the reason of req.
+// checkText checks the idempotency key, the required labels and the reason
+// of req.
 func checkText(req *StartRequest) error {
 	err := checkKey(req.IdempotencyKey)
+	if err != nil {
+		return err
+	}
+
+	// Defense in depth: the HTTP decode of the start body refuses the same
+	// labels. This check stays so that a feature of the server, or a new
+	// caller, cannot start a job with labels that break the syntax, and it
+	// does not rely on the decode.
+	err = ValidateRequiredLabels(req.RequiredLabels)
 	if err != nil {
 		return err
 	}
@@ -685,8 +695,9 @@ func scopedKey(subject, key string) string {
 
 // requestHash returns the hash of the whole request of a start, or "" for a
 // request with no idempotency key. The store compares it when a key names a
-// job that exists: the same key with another reason, another pool name,
-// another code location or another source kind is another request, and fails
+// job that exists: the same key with another reason, another pool name, other
+// required labels, another code location or another source kind is another
+// request, and fails
 // with ErrKeyConflict. The store compares the spec too. The spec alone is not
 // enough, because it holds neither the reason nor the pool name as the caller
 // gave it.
@@ -712,6 +723,15 @@ func requestHash(source SourceKind, req *StartRequest) string {
 	put(string(req.Purpose))
 	put(string(req.Executor))
 	put(req.Pool)
+
+	// The count of the labels joins the hash, so that the labels never read
+	// as the fields after them.
+	put(strconv.Itoa(len(req.RequiredLabels)))
+
+	for _, k := range slices.Sorted(maps.Keys(req.RequiredLabels)) {
+		put(k)
+		put(req.RequiredLabels[k])
+	}
 
 	loc := &req.Location
 	for _, f := range []string{loc.Connection, loc.Repository, loc.Ref, loc.Directory, loc.Revision} {
@@ -833,6 +853,17 @@ func startChanges(j *Job) []audit.Change {
 	if j.Spec.Purpose != PurposeNone {
 		changes = append(changes, audit.Change{
 			Key: "purpose", Old: nil, New: string(j.Spec.Purpose), Layer: "", TakesEffect: "",
+		})
+	}
+
+	if labels := j.Spec.RequiredLabels(); len(labels) > 0 {
+		pairs := make([]string, 0, len(labels))
+		for _, k := range slices.Sorted(maps.Keys(labels)) {
+			pairs = append(pairs, k+"="+labels[k])
+		}
+
+		changes = append(changes, audit.Change{
+			Key: "required-labels", Old: nil, New: strings.Join(pairs, ","), Layer: "", TakesEffect: "",
 		})
 	}
 

@@ -205,6 +205,7 @@ func Run(t *testing.T, newHarness Factory) {
 		{"get of an unknown ID is ErrNotFound", testGetUnknown},
 		{"two creates with one key and one spec give one job", testCreateKeyOnce},
 		{"a key with another spec conflicts", testCreateKeyConflict},
+		{"a key with other required labels conflicts", testCreateKeyOtherLabels},
 		{"create with a dispatch starts the durable operation", testCreateDispatch},
 		{"create with a dispatch obeys the one-change rule", testCreateUnitBusy},
 		{"a create with an invalid entry stores no job and no entry", testCreateInvalidEntryStoresNothing},

@@ -38,8 +38,9 @@ type jobResponse struct {
 	Profile   string           `json:"profile,omitempty"`
 	Defaulted []string         `json:"defaulted,omitempty"`
 	// RequiredLabels are the labels that a runner must hold to claim a phase
-	// of the job.
-	RequiredLabels map[string]string `json:"requiredLabels,omitempty"`
+	// of the job. It is always present, and the empty object for a job that
+	// requires no label, so that the answer shows the effective value.
+	RequiredLabels map[string]string `json:"requiredLabels"`
 	// MissingLabels are the required labels that no runner of the pool of a
 	// queued or dispatched job reports. The read of one job fills it.
 	MissingLabels map[string]string `json:"missingLabels,omitempty"`
@@ -312,6 +313,18 @@ func setETag(w http.ResponseWriter, j *job.Job) {
 // at the start, so no new job holds one. This check stays so that a record
 // from before that check, or from another writer of the store, never gives a
 // caller the password or the user name that a repository URL can hold.
+// requiredLabelsOf returns the required labels of s for the answer: a copy,
+// and an empty map, not nil, for a spec that requires no label, so that the
+// document always holds the member.
+func requiredLabelsOf(s *job.Spec) map[string]string {
+	labels := s.RequiredLabels()
+	if labels == nil {
+		return map[string]string{}
+	}
+
+	return labels
+}
+
 func answerLocation(s *job.Spec) locationResponse {
 	l := s.Location
 	out := locationResponse{
@@ -374,7 +387,7 @@ func toJobResponse(j *job.Job, policy gate.ApproverPolicy, freshRequired bool) j
 		PoolID:         j.Spec.Pool,
 		Profile:        j.Spec.Profile,
 		Defaulted:      slices.Clone(j.Spec.Defaulted),
-		RequiredLabels: j.Spec.RequiredLabels(),
+		RequiredLabels: requiredLabelsOf(&j.Spec),
 		MissingLabels:  nil,
 		LabelWait:      nil,
 		Steps:          make([]stepResponse, 0, len(j.Spec.Steps)),

@@ -133,6 +133,55 @@ func testCreateKeyConflict(t *testing.T, h Harness) {
 	}
 }
 
+// testCreateKeyOtherLabels proves that the store compares the required labels
+// of the spec: the same key and the same request hash with other required
+// labels conflict, and the same labels give the first job again.
+//
+// Defense in depth: the request hash holds the labels too. The jobs of this
+// test have one hash, so the store does not rely on it.
+func testCreateKeyOtherLabels(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+
+	withLabels := func(labels map[string]string) *job.Job {
+		t.Helper()
+
+		j := newJob(f.unit, job.OperationPlan, "start-1")
+		j.RequestHash = hashA
+
+		spec, err := j.Spec.WithRequiredLabels(labels)
+		if err != nil {
+			t.Fatalf("WithRequiredLabels = %v", err)
+		}
+
+		j.Spec = spec
+
+		return j
+	}
+
+	stored := create(t, h, f, withLabels(map[string]string{labelGPU: "a100"}), nil)
+
+	again, created, err := h.Jobs.Create(t.Context(), *withLabels(map[string]string{labelGPU: "a100"}), nil, f.fence,
+		[]audit.Entry{entry(f.unit, job.ActionUnitRunPlan)})
+	if err != nil || created || again.ID != stored.ID {
+		t.Fatalf("Create with the same labels = %s, created %v, error %v; want the first job %s", again.ID, created,
+			err, stored.ID)
+	}
+
+	for name, labels := range map[string]map[string]string{
+		"another value": {labelGPU: "h100"},
+		"one more":      {labelGPU: "a100", labelRegion: regionEU},
+		"none":          nil,
+	} {
+		_, _, err = h.Jobs.Create(t.Context(), *withLabels(labels), nil, f.fence,
+			[]audit.Entry{entry(f.unit, job.ActionUnitRunPlan)})
+		if !errors.Is(err, job.ErrKeyConflict) {
+			t.Fatalf("Create with %s = %v, want ErrKeyConflict", name, err)
+		}
+	}
+}
+
 // hashA and hashB are two request hashes.
 const (
 	hashA = "hash-a"

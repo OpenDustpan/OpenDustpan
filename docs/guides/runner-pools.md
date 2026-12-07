@@ -2,7 +2,8 @@
 
 This guide shows how to make a runner pool, how to make a join token for a
 runner, how to list the runners of a pool, and how to drain and retire a
-runner.
+runner. It also shows how to give a job required labels, how to find why a job
+stays queued, and why the server refuses a TFE agent token.
 
 A runner pool is a set of runners in one namespace. A runner joins a pool with
 a join token. The server serves these routes only when the installation has a
@@ -80,7 +81,8 @@ curl -sS https://dustpan.example.com/api/dustpan/v1/namespaces/acme/runner-pools
 ```
 
 The list holds the runners that are not retired. Each entry has the fields
-`status`, `draining` and `keyIdentifier`.
+`status`, `draining`, `keyIdentifier` and `labels`. The field `labels` holds the
+labels that the runner sent when it joined, for example `{"gpu":"a100"}`.
 
 ## Drain a runner
 
@@ -100,6 +102,107 @@ runner in the same transaction.
 curl -sS -X POST https://dustpan.example.com/api/dustpan/v1/namespaces/acme/runners/{runner}/retire \
   -H "Authorization: Bearer $TOKEN"
 ```
+
+## Start a job with required labels
+
+A job can require runner labels. Only a runner of the pool that holds each
+required label, with the same value, claims the job. A runner with more labels
+also claims it. The server adds no label of its own: a job without the field
+`requiredLabels` has no required labels.
+
+```sh
+curl -sS -X POST https://dustpan.example.com/api/dustpan/v1/namespaces/acme/jobs \
+  -H "Authorization: Bearer $TOKEN" \
+  -d '{"unit":{"tool":"opentofu","name":"network"},"operation":"plan","pool":"jobs","location":{"repository":"acme/infra","ref":"main","directory":"net"},"requiredLabels":{"gpu":"a100"},"reason":"needs a GPU"}'
+```
+
+The answer is `201` with the job. The field `requiredLabels` of the job holds
+`{"gpu":"a100"}`. The audit entry of the start lists the labels as
+`gpu=a100`. The [jobs API reference](../reference/jobs-api.md) has the other
+fields of the start.
+
+These are the rules for the labels:
+
+| Part | Valid values |
+| --- | --- |
+| Key | 1 to 63 bytes of lowercase letters, digits, `.`, `_` and `-`. It starts and ends with a letter or a digit. |
+| Value | 1 to 63 bytes of letters, digits, `.`, `_` and `-`. |
+| Count | At most 32 labels. |
+
+A start that breaks a rule gets `400` with the code `job.invalid`. The message
+does not repeat the value.
+
+## Find why a job stays queued
+
+A job stays queued when no runner of its pool holds each required label. Read
+the job:
+
+```sh
+curl -sS https://dustpan.example.com/api/dustpan/v1/namespaces/acme/jobs/{job} \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+For a job that waits for a label, the answer has these fields:
+
+```json
+{
+  "state": "dispatched",
+  "requiredLabels": {"gpu": "a100"},
+  "missingLabels": {"gpu": "a100"},
+  "labelWait": {"code": "queued", "message": "job stays queued; no runner reports labels gpu=a100"}
+}
+```
+
+The field `missingLabels` holds each required label that no runner of the pool
+reports. The job read shows `missingLabels` and `labelWait` only for a job in
+the state `queued` or `dispatched`, and only when a label is missing. A job in
+the state `dispatched` waits for the claim of a runner of its pool.
+
+To compare, list the runners of the pool and read the field `labels` of each
+runner (see [List the runners of a pool](#list-the-runners-of-a-pool)).
+
+To let the job start, join a runner that reports each label of
+`missingLabels`:
+
+1. Make a join token for the pool (see [Make a join token](#make-a-join-token)).
+2. Join the runner with the token. The join request of the runner holds the
+   field `labels`, for example `{"gpu":"a100"}`. The
+   [runner API reference](../reference/runner-api.md) has the join request.
+
+A runner that is online cannot join again with the same name. To change the
+labels of a runner, retire it, then join it again with a new join token and
+the new labels. When a runner with the labels polls, it claims the job.
+
+## TFE agent tokens are refused
+
+A runner of OpenDustpan joins a pool with a one-use join token. The server
+makes no TFE agent token. A request to make one gets an error:
+
+```sh
+curl -sS -X POST https://dustpan.example.com/api/v2/agent-pools/{pool-id}/authentication-tokens \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/vnd.api+json" \
+  -d '{"data":{"type":"authentication-tokens","attributes":{"description":"runner"}}}'
+```
+
+The answer is a JSON:API error document:
+
+| Case | Status | Code |
+| --- | --- | --- |
+| No pool has the ID. | `404` | `runner.not-found` |
+| The caller does not hold `namespace:manage-runners` on the namespace of the pool. | `403` | an access code |
+| The caller holds `namespace:manage-runners`. | `403` | `runner.tfe-agent-token-refused` |
+
+The `detail` of the refusal names the one command that helps, with the
+namespace and the pool ID:
+
+```text
+TFE agent tokens are refused: a runner joins a pool with a one-use join token. To create a join token, send POST /api/dustpan/v1/namespaces/acme/runner-pools/{pool-id}/join-tokens
+```
+
+Send that request to make a join token (see
+[Make a join token](#make-a-join-token)). The refusal writes one audit entry
+with the outcome denied. No answer stores a token.
 
 ## Errors
 

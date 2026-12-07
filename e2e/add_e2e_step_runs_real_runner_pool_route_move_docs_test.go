@@ -22,7 +22,10 @@ var errRunnerPoolsDocs = errors.New("runner pools guide")
 
 // TestRunnerPoolsGuideCommands runs each command of docs/guides/runner-pools.md
 // against a server of each store: make a pool, list the pools, make, list and
-// revoke a join token, list the runners of a pool, drain a runner and retire it.
+// revoke a join token, list the runners of a pool, drain a runner and retire it,
+// start a job with required labels and read why it stays queued, join a runner
+// with the label that claims the job, and send the refused TFE agent token
+// requests.
 func TestRunnerPoolsGuideCommands(t *testing.T) {
 	t.Parallel()
 
@@ -87,6 +90,9 @@ func runnerPoolsGuideScenario(ctx context.Context, t *testing.T, env *e2e.Env) {
 	step("list the runners of a pool", http.MethodGet, pools+"/jobs/runners", "", http.StatusOK, listed.check)
 	step("drain a runner", http.MethodPost, base+"/runners/"+listed.first+"/drain", "", http.StatusNoContent, nil)
 	step("retire a runner", http.MethodPost, base+"/runners/"+listed.first+"/retire", "", http.StatusNoContent, nil)
+
+	runnerPoolsLabelSteps(ctx, t, env, pool.ID)
+	runnerPoolsAgentTokenSteps(ctx, t, env, pool.ID)
 }
 
 // poolsGuideRunner is the part of a runner that the guide steps read.
@@ -111,7 +117,7 @@ func (l *poolsGuideRunnerList) check(body string) error {
 
 	l.first = l.Runners[0].ID
 
-	for _, field := range []string{`"status"`, `"draining"`, `"keyIdentifier"`} {
+	for _, field := range []string{`"status"`, `"draining"`, `"keyIdentifier"`, `"labels"`} {
 		if !strings.Contains(body, field) {
 			return fmt.Errorf("%w: runner list lacks %s: %s", errRunnerPoolsDocs, field, body)
 		}

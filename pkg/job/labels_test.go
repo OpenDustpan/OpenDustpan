@@ -43,21 +43,34 @@ func TestSpecRequiredLabels(t *testing.T) {
 		ok     bool
 	}{
 		{"no labels", nil, true},
+		{"an empty set", map[string]string{}, true},
 		{"two labels", map[string]string{"region": "eu-west", "gpu": "yes"}, true},
-		{"a key with a dot, a slash and an underscore", map[string]string{"example.org/disk_type": "ssd"}, true},
-		{"an empty value", map[string]string{"gpu": ""}, true},
+		{"a key with a dot, a dash and an underscore", map[string]string{"disk_type.v-2": "ssd"}, true},
+		{"a value with uppercase letters, a dot and an underscore", map[string]string{"gpu": "A100_80.GB"}, true},
+		{"a value that starts with a dash", map[string]string{"gpu": "-a100"}, true},
+		{"a key and a value of the maximum length", map[string]string{
+			strings.Repeat("k", job.MaxLabelKeyLength): strings.Repeat("v", job.MaxLabelValueLength),
+		}, true},
 		{"MaxLabels labels", numberedLabels(job.MaxLabels), true},
 		{"MaxLabels plus one labels", numberedLabels(job.MaxLabels + 1), false},
 		{"an empty key", map[string]string{"": "v"}, false},
 		{"an uppercase key", map[string]string{"Region": "eu"}, false},
+		{"a key with a mark", map[string]string{"GPU!": "yes"}, false},
 		{"a key with a space", map[string]string{"re gion": "eu"}, false},
-		{"a key that starts with a dash", map[string]string{"-region": "eu"}, false},
+		{"a key with a slash", map[string]string{"example.org/disk": "ssd"}, false},
+		{"a key that starts with a dash", map[string]string{"-gpu": "eu"}, false},
+		{"a key that ends with a dash", map[string]string{"gpu-": "eu"}, false},
+		{"a key that ends with a dot", map[string]string{"gpu.": "eu"}, false},
 		{"a key with a hidden character", map[string]string{"region" + string(zeroWidthSpace): "eu"}, false},
 		{"a key that is too long", map[string]string{strings.Repeat("k", job.MaxLabelKeyLength+1): "v"}, false},
-		{"a value that is too long", map[string]string{"k": strings.Repeat("v", job.MaxLabelValueLength+1)}, false},
-		{"a value with a line feed", map[string]string{"k": "a\nb"}, false},
-		{"a value with a hidden character", map[string]string{"k": "a" + string(rightToLeftOverride) + "b"}, false},
-		{"a value that is not UTF-8", map[string]string{"k": "a\xffb"}, false},
+		{"an empty value", map[string]string{"gpu": ""}, false},
+		{"a value that is too long", map[string]string{"zone": strings.Repeat("v", job.MaxLabelValueLength+1)}, false},
+		{"a value with a space", map[string]string{"zone": "eu west"}, false},
+		{"a value with a slash", map[string]string{"zone": "eu/west"}, false},
+		{"a value with a line feed", map[string]string{"zone": "eu\nwest"}, false},
+		{"a value with a control character", map[string]string{"zone": "eu\x01west"}, false},
+		{"a value with a hidden character", map[string]string{"zone": "eu" + string(rightToLeftOverride) + "west"}, false},
+		{"a value that is not UTF-8", map[string]string{"zone": "eu\xffwest"}, false},
 	}
 
 	for _, tc := range tests {
@@ -70,19 +83,35 @@ func TestSpecRequiredLabels(t *testing.T) {
 			if tc.ok {
 				checkLabelsAccepted(t, &got, err, len(tc.labels))
 			} else {
-				checkLabelsRefused(t, &got, err)
+				checkLabelsRefused(t, &got, err, tc.labels)
+			}
+
+			if verr := job.ValidateRequiredLabels(tc.labels); (verr == nil) != tc.ok {
+				t.Fatalf("ValidateRequiredLabels = %v, want ok %v", verr, tc.ok)
 			}
 		})
 	}
 }
 
-// checkLabelsRefused checks that WithRequiredLabels returned ErrInvalid and a
-// spec with no labels.
-func checkLabelsRefused(t *testing.T, got *job.Spec, err error) {
+// checkLabelsRefused checks that WithRequiredLabels returned ErrInvalid, an
+// error text that repeats no key and no value of labels, and a spec with no
+// labels.
+func checkLabelsRefused(t *testing.T, got *job.Spec, err error, labels map[string]string) {
 	t.Helper()
 
 	if !errors.Is(err, job.ErrInvalid) {
 		t.Fatalf("WithRequiredLabels = %v, want ErrInvalid", err)
+	}
+
+	// A short key or value can be a word of the text, so only a key or a
+	// value of four bytes or more is checked.
+	const minEcho = 4
+
+	for k, v := range labels {
+		if len(k) >= minEcho && strings.Contains(err.Error(), k) ||
+			len(v) >= minEcho && strings.Contains(err.Error(), v) {
+			t.Fatalf("WithRequiredLabels = %q, want a text that does not repeat the key or the value", err)
+		}
 	}
 
 	if len(got.RequiredLabels()) != 0 {
