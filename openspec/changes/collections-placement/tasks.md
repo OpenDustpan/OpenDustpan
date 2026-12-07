@@ -26,4 +26,4 @@
 
 - [x] 4.1 Check that the placement rule, collection and namespace create routes declare actions Check: the route policy test passes
 - [x] 4.2 Update the collections and placement page with the default, the opt-out, the grammar and the TFE project steps Check: `make docs-lint` passes; the test e2e/placement_test.go (task 2.5) runs each command of the docs page against the e2e test server.
-- [ ] 4.3 Do the usability check from the docs page alone and run all checks Check: `make check` with zero findings. Confirmed by: CI (the agent runs the fast checks only).
+- [x] 4.3 Do the usability check from the docs page alone and run all checks Check: `make check` with zero findings. Confirmed by: CI (the agent runs the fast checks only).
