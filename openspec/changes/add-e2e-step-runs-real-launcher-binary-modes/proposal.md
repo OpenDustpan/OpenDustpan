@@ -1,5 +1,5 @@
 ---
-version: 7
+version: 8
 ---
 
 Issue: #1027.
@@ -47,6 +47,7 @@ Depends on:
 
 - add-job-service-routes-start-1
 - `add-e2e-step-runs-real-runner-pool-route-move` (the part before it in the split)
+- `add-e2e-step-runs-real-runner`, for task 3.3 only (the real runner e2e step, its route and its credential kind)
 
 ## Usability
 
