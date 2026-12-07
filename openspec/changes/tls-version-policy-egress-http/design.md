@@ -50,7 +50,7 @@ Changes in this part:
 | `egresshttp.Client(r egress.Redirects, s egress.Scheme, p tlspolicy.Policy) *http.Client` | CHANGED: NEW parameter `p`. |
 | `chat.NewSender(p tlspolicy.Policy, renderers []Renderer, opts ...Option) *Sender` | CHANGED: NEW first parameter. |
 | `webhook.New(p tlspolicy.Policy, opts ...Option) *Sender` in `pkg/notify/webhook` | CHANGED: NEW first parameter. |
-| Error text | `TLS handshake with <host:port>: TLS 1.2 is not allowed for this destination: set --tls12-destinations <host:port> or --allow-tls12` (from `tlspolicy.WrapHandshake`). |
+| Error text | `TLS handshake with <host:port>: TLS 1.2 is not allowed for this destination: set --tls12-destinations <host:port>` (from `tlspolicy.WrapHandshake`). |
 
 ## Layers (defense in depth)
 

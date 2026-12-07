@@ -1,15 +1,22 @@
 package main
 
 import (
+	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
+	"fmt"
 	"log/slog"
+	"net"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/blob/fs"
 	"opendustpan.org/opendustpan/pkg/dustpan"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/secret"
 )
 
 // parseTLSServeFlags parses args as the flags of serve and runs the flag check.
@@ -44,26 +51,38 @@ func serverOptionsOf(t *testing.T, f *serveFlags) ([]dustpan.Option, error) {
 		t.Fatalf("open blob directory: %v", err)
 	}
 
-	return f.serverOptions(st, blobs, nil, nil, slog.New(slog.DiscardHandler))
+	wrapper, err := secret.NewBuiltinWrapper([]byte("0123456789abcdef0123456789abcdef"))
+	if err != nil {
+		t.Fatalf("key wrapper: %v", err)
+	}
+
+	authn, err := identity.NewStaticTokens("tls-test-token-0123456789-0123456789-abcdef")
+	if err != nil {
+		t.Fatalf("authenticator: %v", err)
+	}
+
+	return f.serverOptions(st, blobs, authn, wrapper, slog.New(slog.DiscardHandler))
 }
 
-// TestServerOptionsCarryTheListenerTLSVersion proves that --allow-tls12 reaches
-// the options of the server, and so the listener. Without the option the
-// listener would take TLS 1.3 again and no other test would fail.
-func TestServerOptionsCarryTheListenerTLSVersion(t *testing.T) {
+// TestServeFlagsReachTheListenerTLSVersion builds the server from the options
+// of serve and does a handshake that offers TLS 1.2 only. With --allow-tls12
+// the handshake succeeds. Without it, and with only a destination key, the
+// listener refuses it. This proves that the flag reaches the listener: a
+// server that dropped the policy would take TLS 1.3 again for each case.
+func TestServeFlagsReachTheListenerTLSVersion(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name string
-		args []string
-		want uint16
+		name     string
+		args     []string
+		wantFail bool
 	}{
-		{"default", nil, tls.VersionTLS13},
-		{"--allow-tls12", []string{"--allow-tls12"}, tls.VersionTLS12},
+		{"default refuses TLS 1.2", nil, true},
+		{"--allow-tls12 accepts TLS 1.2", []string{"--allow-tls12"}, false},
 		{
 			"a destination key does not change the listener",
 			[]string{"--tls12-destinations", "ldap.corp.example:636"},
-			tls.VersionTLS13,
+			true,
 		},
 	}
 
@@ -71,21 +90,127 @@ func TestServerOptionsCarryTheListenerTLSVersion(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			f := parseTLSServeFlags(t, tc.args...)
-			if err := f.check(); err != nil {
-				t.Fatalf("check: %v", err)
+			cert := serveTestCertificate(t)
+			args := append([]string{"--tls-cert", cert.certPath, "--tls-key", cert.keyPath}, tc.args...)
+			addr := runServeFlagsServer(t, parseTLSServeFlags(t, args...))
+
+			err := tls12Handshake(t, cert.pool, addr)
+			if tc.wantFail && err == nil {
+				t.Error("a TLS 1.2 handshake succeeded, want a refusal")
 			}
 
-			opts, err := serverOptionsOf(t, f)
-			if err != nil {
-				t.Fatalf("serverOptions: %v", err)
-			}
-
-			if got := dustpan.ListenerMinVersionOf(opts...); got != tc.want {
-				t.Errorf("listener minimum version = %#x, want %#x", got, tc.want)
+			if !tc.wantFail && err != nil {
+				t.Errorf("a TLS 1.2 handshake failed: %v", err)
 			}
 		})
 	}
+}
+
+// serveCertificate holds the files of a test certificate and a pool that
+// trusts it.
+type serveCertificate struct {
+	certPath, keyPath string
+	pool              *x509.CertPool
+}
+
+// serveTestCertificate writes a certificate and a key for localhost.
+func serveTestCertificate(t *testing.T) serveCertificate {
+	t.Helper()
+
+	dir := t.TempDir()
+	certPath, keyPath := filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
+	writeHealthCertificate(t, certPath, keyPath)
+
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatalf("open the certificate directory: %v", err)
+	}
+
+	defer func() {
+		if closeErr := root.Close(); closeErr != nil {
+			t.Errorf("close the certificate directory: %v", closeErr)
+		}
+	}()
+
+	certPEM, err := root.ReadFile("cert.pem")
+	if err != nil {
+		t.Fatalf("read certificate: %v", err)
+	}
+
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(certPEM) {
+		t.Fatal("certificate is not valid PEM")
+	}
+
+	return serveCertificate{certPath: certPath, keyPath: keyPath, pool: pool}
+}
+
+// runServeFlagsServer builds a server from the serverOptions result of f,
+// serves it on a loopback listener until the test ends, and answers the
+// address. The listener is bound before Run starts, so a client that dials at
+// once waits in the queue of the listener.
+func runServeFlagsServer(t *testing.T, f *serveFlags) string {
+	t.Helper()
+
+	if err := f.check(); err != nil {
+		t.Fatalf("check: %v", err)
+	}
+
+	opts, err := serverOptionsOf(t, f)
+	if err != nil {
+		t.Fatalf("serverOptions: %v", err)
+	}
+
+	//nolint:exhaustruct_v5 // The test listens with defaults; only the context matters.
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+
+	srv, err := dustpan.NewServer(append(opts, dustpan.WithListener(ln))...)
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+
+	go func() { done <- srv.Run(ctx) }()
+
+	t.Cleanup(func() {
+		cancel()
+
+		if runErr := <-done; runErr != nil {
+			t.Errorf("run: %v", runErr)
+		}
+	})
+
+	return ln.Addr().String()
+}
+
+// tls12Handshake dials addr with a client that offers TLS 1.2 only and answers
+// the error of the handshake, or nil when it succeeds.
+func tls12Handshake(t *testing.T, pool *x509.CertPool, addr string) error {
+	t.Helper()
+
+	dialer := &tls.Dialer{
+		NetDialer: nil,
+		//nolint:gosec // G402: the test client offers TLS 1.2 only, to see whether the listener accepts it.
+		Config: &tls.Config{
+			RootCAs: pool, MinVersion: tls.VersionTLS12, MaxVersion: tls.VersionTLS12, ServerName: "localhost",
+		},
+	}
+
+	conn, err := dialer.DialContext(t.Context(), "tcp", addr)
+	if err != nil {
+		return fmt.Errorf("dial %s: %w", addr, err)
+	}
+
+	if closeErr := conn.Close(); closeErr != nil {
+		t.Errorf("close: %v", closeErr)
+	}
+
+	return nil
 }
 
 // TestServerOptionsRefuseABadTLS12Destination calls serverOptions alone, with

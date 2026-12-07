@@ -300,9 +300,15 @@ func checkRefusedWrap(t *testing.T, got error) {
 		t.Fatalf("WrapHandshake = %v, want ErrVersionRefused", got)
 	}
 
-	for _, part := range []string{testDest, testSetting, "--allow-tls12"} {
+	for _, part := range []string{testDest, testSetting} {
 		if !strings.Contains(got.Error(), part) {
 			t.Fatalf("WrapHandshake = %q, want it to name %q", got, part)
 		}
+	}
+
+	// The flag covers the listener only, so the text of an outgoing refusal
+	// must not offer it as a fix.
+	if strings.Contains(got.Error(), "--allow-tls12") {
+		t.Fatalf("WrapHandshake = %q, must not offer --allow-tls12", got)
 	}
 }

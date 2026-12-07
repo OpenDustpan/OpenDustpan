@@ -114,7 +114,7 @@ type refusedError struct {
 // setting, and holds no other value.
 func (e refusedError) Error() string {
 	return fmt.Sprintf(
-		"TLS handshake with %s: TLS 1.2 is not allowed for this destination: set %s %s or --allow-tls12",
+		"TLS handshake with %s: TLS 1.2 is not allowed for this destination: set %s %s",
 		e.dest, e.setting, e.dest,
 	)
 }
