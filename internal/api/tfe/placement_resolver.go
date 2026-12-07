@@ -66,6 +66,13 @@ func (r *placementResolver) Place(
 	return r.rules.Place(ctx, ns, tool, ruleAnyProject, name)
 }
 
+// skipProjectLookup reports whether project can never name a collection, so
+// that the store read is skipped: the empty project and the any-project
+// pattern.
+func skipProjectLookup(project string) bool {
+	return project == "" || project == ruleAnyProject
+}
+
 // projectCollection returns the stable ID of the collection that project
 // names, with true. It returns false and no error when the project is missing,
 // when it is not a valid collection name, and when the namespace holds no
@@ -79,7 +86,7 @@ func (r *placementResolver) projectCollection(
 	// Defense in depth: collection.ParseName below refuses both values too.
 	// This early return stays so that a change of the name rules cannot send
 	// an empty project or the any-project pattern to the store read.
-	if project == "" || project == ruleAnyProject {
+	if skipProjectLookup(project) {
 		return "", false, nil
 	}
 
