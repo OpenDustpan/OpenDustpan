@@ -663,6 +663,24 @@ func devStripFactorCases() []devStripCase {
 			bodies:    nil,
 			after:     nil,
 		},
+		{
+			name: "a dev principal with a recovery code",
+			add: func(t *testing.T, e *devExport) *devExport {
+				t.Helper()
+
+				out := e.with(t, "principals", DevPrincipalRow("prn-dev", "dev:admin"))
+
+				return out.with(t, backup.TableMFARecoveryCodes, DevRecoveryCodeRow("prn-dev", strings.Repeat("a", 64)))
+			},
+			classes: map[backup.DevRemovalClass]int64{backup.RemovedPrincipals: 1, backup.RemovedRecoveryCodes: 1},
+			principals: map[string]map[backup.DevRemovalClass]int64{
+				"dev:admin": {backup.RemovedRecoveryCodes: 1},
+			},
+			approvers: nil,
+			noDev:     false,
+			bodies:    nil,
+			after:     nil,
+		},
 	}
 }
 

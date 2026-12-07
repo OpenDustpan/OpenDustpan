@@ -142,7 +142,7 @@ func countDenied(t *testing.T, s *sqlite.Store, object string) int {
 
 // TestMFARefusalsStoreOneDenialEntry sends a refused call of each write port
 // of the second factors straight to the store, and counts the denied entries
-// and the rows that it wrote. Each refusal stores exactly one denied entry,
+// of the store. Each refusal stores exactly one denied entry,
 // and Pending.Validate is the one refusal that stores none.
 func TestMFARefusalsStoreOneDenialEntry(t *testing.T) {
 	t.Parallel()

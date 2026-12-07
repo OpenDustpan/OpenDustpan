@@ -65,7 +65,7 @@ func (q *recordingQuerier) Read(_ context.Context, s devstrip.Statement, _ ...an
 func allowedTables() []string {
 	return []string{
 		"access_tokens", "agent_record", "agent_sponsor", "forge_account_links", "forge_link_requests",
-		"gate_objects", "group_members", "grants", "job_tokens", "local_users", "mfa_totp_factors", "oidc_providers",
+		"gate_objects", "group_members", "grants", "job_tokens", "local_users", "mfa_recovery_codes", "mfa_totp_attempts", "mfa_totp_factors", "oidc_providers",
 		"passkeys",
 		"person_preferences", "principal_session_generations", "principals", "sessions", "sign_in_providers",
 		"sign_in_requests", "temp_admins", "trust_rules",

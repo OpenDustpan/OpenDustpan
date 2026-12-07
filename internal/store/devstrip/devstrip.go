@@ -153,6 +153,7 @@ var classes = []class{
 	{name: backup.RemovedPasskeys, table: backup.TablePasskeys, link: colPrincipalID, only: "", extra: nil},
 	// The factor table names the principal in person_id, not in principal_id.
 	{name: backup.RemovedTOTPFactors, table: backup.TableTOTPFactors, link: "person_id", only: "", extra: nil},
+	{name: backup.RemovedRecoveryCodes, table: backup.TableMFARecoveryCodes, link: "person_id", only: "", extra: nil},
 	{
 		name: backup.RemovedAgentRecords, table: backup.TableAgentSponsor, link: colPrincipalID, only: "",
 		extra: func(d Dialect) string {
