@@ -239,6 +239,94 @@ func TestJobStepsValidateRefusesTwoArguments(t *testing.T) {
 	}
 }
 
+// TestJobStepsValidateRefusesAWrongShape sends a JSON value that is not an
+// array of steps. Each case must fail with the code and the exit code, and
+// the text must name the shape and must not name a Go type.
+func TestJobStepsValidateRefusesAWrongShape(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		body string
+	}{
+		{"an object", `{"name":"plan","args":["tofu"]}`},
+		{"a string", `"plan"`},
+		{"a number", `7`},
+		{"null", `null`},
+		{"a step that is a number", `[7]`},
+		{"a name that is a number", `[{"name":7,"args":["tofu"]}]`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			path := filepath.Join(t.TempDir(), "steps.json")
+			if err := os.WriteFile(path, []byte(tt.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			checkWrongShapeRefused(t, path)
+		})
+	}
+}
+
+// checkWrongShapeRefused checks the code, the exit code and the text of the
+// refusal of a file that is not an array of steps.
+func checkWrongShapeRefused(t *testing.T, path string) {
+	t.Helper()
+
+	var stdout, stderr bytes.Buffer
+
+	err := jobStepsValidate(t.Context(), []string{path}, &stdout, &stderr)
+	if err == nil {
+		t.Fatal("jobStepsValidate = nil error, want a refusal")
+	}
+
+	if !strings.HasPrefix(err.Error(), stepInvalidCode) {
+		t.Fatalf("jobStepsValidate = %v, want the code %q", err, stepInvalidCode)
+	}
+
+	var coder exitCoder
+	if !errors.As(err, &coder) || coder.ExitCode() != stepInvalidExit {
+		t.Fatalf("jobStepsValidate = %v, want the exit code %d", err, stepInvalidExit)
+	}
+
+	for _, bad := range []string{"Go value", "main.", "[]", "unmarshal"} {
+		if strings.Contains(strings.ReplaceAll(err.Error(), "JSON array", ""), bad) {
+			t.Fatalf("jobStepsValidate = %v, the text names %q", err, bad)
+		}
+	}
+
+	if !strings.Contains(err.Error(), "JSON array of steps") ||
+		!strings.Contains(err.Error(), "job steps validate --help") {
+		t.Fatalf("jobStepsValidate = %v, want the shape and the help command", err)
+	}
+}
+
+// TestJobStepsValidateHelp checks that -h and --help print the usage and are
+// not an error through the command table, and are not read as a file name.
+func TestJobStepsValidateHelp(t *testing.T) {
+	t.Parallel()
+
+	for _, flagName := range []string{"--help", "-h"} {
+		t.Run(flagName, func(t *testing.T) {
+			t.Parallel()
+
+			var stdout, stderr bytes.Buffer
+
+			err := run(t.Context(), []string{"job", "steps", "validate", flagName}, &stdout, &stderr)
+			if err != nil {
+				t.Fatalf("run = %v, want nil (exit code 0)", err)
+			}
+
+			if !strings.Contains(stdout.String(), "usage: opendustpan job steps validate <file>") {
+				t.Fatalf("stdout = %q, want the usage line", stdout.String())
+			}
+		})
+	}
+}
+
 // jobStepsOf returns the steps as the server sees them in a settings write.
 func jobStepsOf(steps []stepFile) []job.Step {
 	out := make([]job.Step, len(steps))
