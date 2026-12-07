@@ -5,6 +5,7 @@ package run
 import (
 	"errors"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -132,5 +133,57 @@ func idBWantStartedRefused(t *testing.T, res stepResult, r *phaseRun, child idBC
 
 	if err := syscall.Kill(-pgid, 0); !errors.Is(err, syscall.ESRCH) {
 		t.Fatalf("kill(-%d, 0) = %v, want ESRCH: no process of the step is left", pgid, err)
+	}
+}
+
+// TestStepDirRefusesAnotherEcho runs the read of the working directory of a
+// step with a fake child that answers with another directory than the one that
+// the launcher asked for. The call fails with ErrStepChild. A child that
+// answers with the same directory passes.
+//
+// Removal test: remove the comparison of the answer in stepDir, and the row of
+// another directory passes.
+func TestStepDirRefusesAnotherEcho(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		echo string
+		want bool
+	}{
+		{"the same directory", "sub", false},
+		{"another directory", "other", true},
+		{"a longer answer", "sub/more", true},
+		{"no answer", "", true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			idBNeedRoot(t)
+
+			child := idBNewChild(t, idBPass, idBPass, idBPass)
+			script := "#!/bin/sh\ncase \"$1\" in\nread) printf %s '" + tt.echo + "';;\n*) exit 1;;\nesac\n"
+
+			if err := os.WriteFile(child.exe, []byte(script), 0o755); err != nil {
+				t.Fatalf("write the child: %v", err)
+			}
+
+			id := stepIdentity{user: idBStepUser(), self: testOwner(t), exe: child.exe}
+
+			got, err := id.stepDir("/checkout", "sub")
+			if !tt.want {
+				if err != nil || got != "/checkout/sub" {
+					t.Fatalf("stepDir = %q, %v, want the directory", got, err)
+				}
+
+				return
+			}
+
+			if !errors.Is(err, ErrStepChild) {
+				t.Fatalf("stepDir = %q, %v, want ErrStepChild", got, err)
+			}
+		})
 	}
 }

@@ -198,6 +198,10 @@ func (s stepIdentity) stepDir(checkout, dir string) (string, error) {
 		return "", err
 	}
 
+	// Defense in depth: the child refuses a directory outside the checkout in
+	// its own argument check and its read check; this check stays so that a
+	// child that lies, or a changed child, cannot make the launcher run the
+	// step in another directory. It does not rely on the checks of the child.
 	if out.buf.String() != dir {
 		return "", fmt.Errorf("%w: the child checked another directory", ErrStepChild)
 	}
