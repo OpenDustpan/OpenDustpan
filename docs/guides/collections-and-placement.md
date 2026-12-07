@@ -181,9 +181,10 @@ CLI sends no collection, and you do not set one.
   project and the stack of the Pulumi stack, the namespace, and the command to
   run, for example `no placement rule matches pulumi stack "payments"/"api-prod"
   in namespace acme: run opendustpan placement add --tool pulumi`. The route
-  that adds a rule is `POST /api/dustpan/v1/namespaces/{namespace}/placement-rules`. The server does not use a default
-  collection. To allow every stack, add a last rule with the patterns `*` and
-  `*`.
+  that adds a rule is `POST /api/dustpan/v1/namespaces/{namespace}/placement-rules`.
+  A namespace that you made with the default placement has a catch-all rule, so
+  this refusal does not occur there until you delete that rule. To allow every
+  stack again, add a last rule with the patterns `*` and `*`.
 - The server makes the stack and its place in the collection in one
   transaction. A stack never exists without its collection.
 - A server that keeps no placement rules makes no stack. The answer is `501`
@@ -246,7 +247,8 @@ The refusals are the same as for a stack. The caller needs
 matches, the answer is `422` with the code `placement.no-match`, and the server
 makes no workspace. The message names the tool, the workspace and the namespace, and it shows no
 project, for example `no placement rule matches opentofu workspace "ws1" in
-namespace acme: run opendustpan placement add --tool opentofu`. A server that keeps no placement rules answers `501` with the
+namespace acme: set "project" in the cloud block to an existing collection,
+make the collection, or run opendustpan placement add --tool opentofu`. A server that keeps no placement rules answers `501` with the
 code `placement.unavailable`.
 
 ### A unit in no collection
