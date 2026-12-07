@@ -64,7 +64,7 @@ func TestNamespaceCreateDefaultPlacementField(t *testing.T) {
 
 			if tc.wantDefault {
 				wantDefaultCounts(t, f, 1, 2)
-				wantDefaultEntriesCarryReason(t, f, "fresh", 3)
+				wantDefaultEntriesCarryReason(t, f, "fresh", 2)
 
 				return
 			}
@@ -74,10 +74,10 @@ func TestNamespaceCreateDefaultPlacementField(t *testing.T) {
 	}
 }
 
-// wantDefaultEntriesCarryReason checks that the namespace holds want entries
-// of the default (the collection and each rule) and that each one gives the
-// reason of the default.
-func wantDefaultEntriesCarryReason(t *testing.T, f accessFixture, ns namespace.Name, want int) {
+// wantDefaultEntriesCarryReason checks that the audit of the namespace holds
+// one entry of the collection create and wantRules entries of the placement
+// rule write, and that each one gives the reason of the default.
+func wantDefaultEntriesCarryReason(t *testing.T, f accessFixture, ns namespace.Name, wantRules int) {
 	t.Helper()
 
 	listing, err := f.store.List(t.Context(), ns, audit.Page{Size: audit.MaxPageSize, Before: 0})
@@ -85,16 +85,30 @@ func wantDefaultEntriesCarryReason(t *testing.T, f accessFixture, ns namespace.N
 		t.Fatalf("list audit of %q: %v", ns, err)
 	}
 
-	got := 0
+	var collections, rules int
 
 	for i := range listing.Entries {
-		if listing.Entries[i].Reason == access.NamespaceDefaultReason {
-			got++
+		e := listing.Entries[i]
+
+		switch e.Action {
+		case string(identity.ActionCollectionCreate):
+			collections++
+
+			if e.Reason != access.NamespaceDefaultReason {
+				t.Fatalf("collection entry reason = %q, want %q", e.Reason, access.NamespaceDefaultReason)
+			}
+		case string(identity.ActionNamespaceManagePlacementRules):
+			rules++
+
+			if e.Reason != access.NamespaceDefaultReason {
+				t.Fatalf("rule entry reason = %q, want %q", e.Reason, access.NamespaceDefaultReason)
+			}
+		default:
 		}
 	}
 
-	if got != want {
-		t.Fatalf("entries with the reason of the default = %d, want %d", got, want)
+	if collections != 1 || rules != wantRules {
+		t.Fatalf("default entries: %d collection and %d rule, want 1 and %d", collections, rules, wantRules)
 	}
 }
 
