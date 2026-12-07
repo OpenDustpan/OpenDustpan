@@ -276,11 +276,17 @@ type plannerCase struct {
 
 func plannerRequest(unit identity.Object) job.StartRequest {
 	return job.StartRequest{
-		Unit:           unit,
-		Operation:      job.OperationPlan,
-		Purpose:        "",
-		Executor:       "",
-		Location:       job.Location{Connection: "", Repository: "acme/infra", Ref: "main", Directory: "net", Revision: ""},
+		Unit:      unit,
+		Operation: job.OperationPlan,
+		Purpose:   "",
+		Executor:  "",
+		Location: job.Location{
+			Connection: "",
+			Repository: "acme/infra",
+			Ref:        "main",
+			Directory:  "net",
+			Revision:   "",
+		},
 		Pool:           "",
 		RequiredLabels: nil,
 		Edits:          nil,
