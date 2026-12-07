@@ -1,5 +1,5 @@
 ---
-version: 8
+version: 9
 ---
 
 Roadmap: `docs/roadmap.md:259` (Runners).
@@ -32,9 +32,12 @@ Evidence for the claims above:
 
 ## What Changes
 
-- New pool join-token create, revoke and list under /api/dustpan/v1/namespaces/{namespace}/runner-pools; one-use join with SHA-256 store, 1 hour default and 7 day maximum
-- Poll, claim, renew and heartbeat under ANY /runner/v1 for jobs of both tools in one pool with 60 second lease, 20 second renew and 50 second poll hold
-- Lease expiry with takeover and live ordered log read stream with unit:read-logs
+Main already has the join tokens, the join, poll, claim, renew, heartbeat, the lease takeover with its audit entry and the live log read (see "What main already does"). This change adds only the difference:
+
+- Required runner labels on a job, matched as a subset inside a pool in the durable claim query (ADR 300 decision 3). A job whose labels no runner holds stays queued.
+- The read of a queued job lists each required label that no runner of the pool reports.
+- A request to create a TFE agent token is refused with a JSON:API error that names the join-token route of the runner pools API.
+- A route test for the 1 hour default and the 7 day maximum of the join-token TTL in internal/api/runnerpools.
 
 Out of scope:
 
@@ -70,6 +73,14 @@ Each fact names its file, line and function on main. The change specifies only t
 - Runner error codes exist with runner.retired (`internal/errcode/catalog_runner.go:24`)
 - Job state machine reaches every state from queued (`pkg/job/state_test.go:135`)
 - Lost claim ends the step (`pkg/launcher/run/run_test.go:162`)
+- Join tokens and the one-use join (`pkg/runner/token.go:17-77`, `pkg/runner/store.go:52-64`, Join at `pkg/runner/store.go:96`)
+- Conformance cases testJoinTokenSingleUse and testJoinTokenExpiredRevoked (`pkg/runner/runnertest/cases.go:166`, `:194`); a revoked token answers token-used
+- Join-token routes in the runner pools API, not in the runner protocol (`internal/api/runnerpools/routes.go:66-103`)
+- Proof check, nonce, renew owner, lease and claim (`pkg/runner/token.go:233-339`, `pkg/runner/store.go:200`, `:244`, `internal/api/runnerapi/protocol.go`, `internal/api/runnerapi/claims.go`)
+- A takeover is a claim and writes its runner:claim audit entry (`pkg/job/claimer.go:1041`, claimEntries)
+- Live log read with unit:read-logs (`internal/api/jobs/logs.go:286`)
+- A job does not match on runner labels yet (`pkg/runner/member.go:164`)
+- No TFE agent token route (`internal/api/tfe/routes.go`)
 
 ## ADR check
 
@@ -121,6 +132,16 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Quote: "A TFE agent token is refused (owner, 2026-11-07). A TFE agent token is long-lived and has many uses."
 - Effect: Change refuses a request to create a TFE agent token with a JSON:API error that names POST /pools/{pool}/join-tokens of the runner API.
 - Conflict: none.
+
+**ADR 300: PM answers on runs, recorded** (project manager answers; not owner-tagged).
+
+- Decisions that apply: 3 (current).
+- Changed by: none.
+- Current rule: this ADR.
+- Quote: "Required runner labels match as a subset inside a pool."
+- Quote: "The required set must be a subset of the labels of the runner."
+- Effect: Change adds the required labels of a job and the subset match to the durable claim query. A job whose labels no runner holds stays queued, and its read lists the missing labels.
+- Conflict: none. It answers the open question of ADR 130 on labels inside a pool.
 
 ## Open questions
 
