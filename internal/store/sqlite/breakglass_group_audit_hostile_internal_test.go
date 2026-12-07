@@ -150,6 +150,8 @@ func TestInBreakGlassGroupTxRefusesHostileEntries(t *testing.T) {
 			server, teamA := serverEntries(t, s), namespaceEntries(t, s, "team-a")
 
 			err := s.inBreakGlassGroupTx(t.Context(), tc.entry, func(q *db.Queries) error {
+				t.Error("fn ran for a hostile entry")
+
 				return removeHostileMember(t, q)
 			})
 
