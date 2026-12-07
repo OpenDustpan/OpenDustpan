@@ -64,7 +64,7 @@ Every kill site of a step SHALL use one group kill path. The kill sites are end 
 
 ### Requirement: Group kill before the reap
 
-The launcher SHALL never reap the step process before the group kill. At a site where the step still runs, the launcher SHALL kill the group directly, with no wait first. Only at the end-of-step site SHALL the launcher wait for the end of the step on a pidfd (`pidfd_open` and a blocking `epoll_wait`, which does not reap), kill the group, then reap. This rule SHALL apply with and without a step user. One reaper SHALL replace the `cmd.Wait` goroutine, and no second reaper of the step command SHALL exist.
+The launcher SHALL never reap the step process before the group kill. At a site where the step still runs, the launcher SHALL kill the group directly, with no wait first. Only at the end-of-step site SHALL the launcher wait for the end of the step on a pidfd (`pidfd_open` and a blocking `epoll_wait`, which does not reap), kill the group, then reap. This rule SHALL apply with and without a step user.
 
 #### Scenario: process group ID kept until the kill
 - **WHEN** the step command ends while a process of its group still runs
@@ -77,6 +77,10 @@ The launcher SHALL never reap the step process before the group kill. At a site 
 #### Scenario: same order through the step-user child (part 2)
 - **WHEN** a step of a separate step user ends
 - **THEN** the order is the pidfd wait, then `group <pgid> KILL` through `dustpan-step-child`, then the reap after the child ends
+
+#### Scenario: one reaper of the step command
+- **WHEN** the launcher runs a step command
+- **THEN** one reaper replaces the `cmd.Wait` goroutine, and no second reaper of the step command exists
 
 ### Requirement: Capability rule of the launcher
 

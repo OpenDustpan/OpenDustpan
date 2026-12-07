@@ -73,12 +73,22 @@ The `nextPageToken` SHALL be opaque to the caller. It SHALL hold the last sequen
 
 ### Requirement: A token that is not valid is refused
 
-A token that does not decode, is longer than 4096 bytes, holds a member that is not part of the token, holds a sequence below 1, or holds the fingerprint of another scope SHALL answer `400` with the error code `request.page-token-invalid` and the text "pageToken is not valid for this scope: send the request again without pageToken". A repeated `pageToken` SHALL answer the same error. The server SHALL read a token only when it is the canonical form that its encoder writes: base64url text with no byte outside `A-Z`, `a-z`, `0-9`, `-` and `_`, no padding, and no unused bits, that decodes to one JSON object with each member name exactly as the wire struct spells it and no name twice. A token whose canonical form differs from the text that was sent SHALL be refused. The refusal SHALL NOT call the store.
+A token that does not decode, is longer than 4096 bytes, holds a member that is not part of the token, holds a sequence below 1, or holds the fingerprint of another scope SHALL answer `400` with the error code `request.page-token-invalid`. The server SHALL read a token only when it is the canonical form that its encoder writes. A token whose canonical form differs from the text that was sent SHALL be refused. The refusal SHALL NOT call the store.
 
 #### Scenario: Token of another scope
 
 - **WHEN** the token of a page of the scope `acme` is sent with `organization=other`
-- **THEN** the answer is `400` with `request.page-token-invalid` and the store is not called
+- **THEN** the answer is `400` with `request.page-token-invalid` and the text "pageToken is not valid for this scope: send the request again without pageToken", and the store is not called
+
+#### Scenario: A repeated page token
+
+- **WHEN** the request holds `pageToken` two times
+- **THEN** the answer is the same error: `400` with `request.page-token-invalid`
+
+#### Scenario: The canonical form of a token
+
+- **WHEN** the server reads a token
+- **THEN** the token is the canonical form only when it is base64url text with no byte outside `A-Z`, `a-z`, `0-9`, `-` and `_`, no padding, and no unused bits, that decodes to one JSON object with each member name exactly as the wire struct spells it and no name twice
 
 #### Scenario: Token of the installation
 
@@ -112,7 +122,7 @@ A token that does not decode, is longer than 4096 bytes, holds a member that is 
 
 ### Requirement: A refused page token is recorded
 
-The server SHALL write one audit entry of the outcome denied for each request that it refuses with `request.page-token-invalid`, whatever the cause (a token of another scope, a token that does not decode, a token that is not the canonical form, a repeated `pageToken`). The server SHALL write the entry through the shared refusal recorder, with the action `namespace:read-audit` (or `server:read-audit` for `@server`) on the object of the request, so the denial limiter counts it as for any other refusal. The entry SHALL NOT hold the token. A refusal with `request.page-size-invalid` and with `request.invalid-query` stays unrecorded.
+The server SHALL write one audit entry of the outcome denied for each request that it refuses with `request.page-token-invalid`, whatever the cause. The server SHALL write the entry through the shared refusal recorder, with the action `namespace:read-audit` (or `server:read-audit` for `@server`) on the object of the request, so the denial limiter counts it as for any other refusal. The entry SHALL NOT hold the token.
 
 #### Scenario: Token of another scope is recorded
 
@@ -123,6 +133,16 @@ The server SHALL write one audit entry of the outcome denied for each request th
 
 - **WHEN** the caller sends `pageToken=not-a-token`
 - **THEN** the answer is `400` with `request.page-token-invalid`, and one entry with the outcome denied is written, with no token text in it
+
+#### Scenario: Each cause of the refusal is recorded
+
+- **WHEN** the server refuses a request with `request.page-token-invalid` for a token of another scope, a token that does not decode, a token that is not the canonical form, or a repeated `pageToken`
+- **THEN** the server writes one audit entry of the outcome denied for the request
+
+#### Scenario: Other refusals of the query stay unrecorded
+
+- **WHEN** the server refuses a request with `request.page-size-invalid` or with `request.invalid-query`
+- **THEN** the refusal stays unrecorded
 
 ### Requirement: Authorization runs before the token is read
 
