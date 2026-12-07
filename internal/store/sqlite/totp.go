@@ -25,7 +25,7 @@ const (
 )
 
 // EnrollTOTP implements stepup.TOTPStore.
-func (s *Store) EnrollTOTP(ctx context.Context, f stepup.TOTP, e audit.Entry) error {
+func (s *Store) EnrollTOTP(ctx context.Context, f stepup.TOTP, e, refusalEntry audit.Entry) error {
 	// Defense in depth: the service builds the factor. This check does not rely
 	// on it, so that a new caller cannot store an active factor, a counter or a
 	// lock through the enroll.
@@ -36,37 +36,43 @@ func (s *Store) EnrollTOTP(ctx context.Context, f stepup.TOTP, e audit.Entry) er
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	return s.inPersonAuditedTx(ctx, f.PersonID, stepup.ErrInvalid, e, func(q *db.Queries) error {
-		if _, err := q.DeletePendingTOTPFactor(ctx, f.PersonID); err != nil {
-			return fmt.Errorf("delete pending TOTP factor: %w", err)
-		}
+	return s.inPersonAuditedTx(
+		ctx,
+		f.PersonID,
+		stepup.ErrInvalid,
+		&personEntries{success: e, denial: refusalEntry},
+		func(q *db.Queries) error {
+			if _, err := q.DeletePendingTOTPFactor(ctx, f.PersonID); err != nil {
+				return fmt.Errorf("delete pending TOTP factor: %w", err)
+			}
 
-		_, err := q.GetTOTPFactor(ctx, f.ID)
-		if err == nil {
-			return fmt.Errorf("%w: the factor ID is in use", stepup.ErrInvalid)
-		}
+			_, err := q.GetTOTPFactor(ctx, f.ID)
+			if err == nil {
+				return fmt.Errorf("%w: the factor ID is in use", stepup.ErrInvalid)
+			}
 
-		if !errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("select TOTP factor: %w", err)
-		}
+			if !errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("select TOTP factor: %w", err)
+			}
 
-		err = q.CreateTOTPFactor(ctx, db.CreateTOTPFactorParams{
-			ID:             f.ID,
-			PersonID:       f.PersonID,
-			Sealed:         f.Sealed,
-			Pending:        true,
-			PendingUntilMs: codec.Millis(f.PendingUntil),
-			LastStep:       0,
-			Failures:       0,
-			LockedUntilMs:  0,
-			Disabled:       false,
-		})
-		if err != nil {
-			return fmt.Errorf("insert TOTP factor: %w", err)
-		}
+			err = q.CreateTOTPFactor(ctx, db.CreateTOTPFactorParams{
+				ID:             f.ID,
+				PersonID:       f.PersonID,
+				Sealed:         f.Sealed,
+				Pending:        true,
+				PendingUntilMs: codec.Millis(f.PendingUntil),
+				LastStep:       0,
+				Failures:       0,
+				LockedUntilMs:  0,
+				Disabled:       false,
+			})
+			if err != nil {
+				return fmt.Errorf("insert TOTP factor: %w", err)
+			}
 
-		return nil
-	})
+			return nil
+		},
+	)
 }
 
 // checkNewTOTP returns stepup.ErrInvalid unless f is a new pending factor
@@ -81,6 +87,9 @@ func checkNewTOTP(f stepup.TOTP) error {
 		return fmt.Errorf("%w: the sealed secret has %d bytes", stepup.ErrInvalid, len(f.Sealed))
 	case !f.Pending || f.PendingUntil.IsZero():
 		return fmt.Errorf("%w: the factor is not pending", stepup.ErrInvalid)
+	// Defense in depth: the service builds a new factor without a counter, a
+	// lock or a disable. This check stays so that a new caller cannot store
+	// one.
 	case f.LastStep != 0 || f.Failures != 0 || !f.LockedUntil.IsZero() || f.Disabled:
 		return fmt.Errorf("%w: a new factor holds a counter, a lock or a disable", stepup.ErrInvalid)
 	}
@@ -96,9 +105,10 @@ func (r refusal) Error() string { return r.err.Error() }
 func (r refusal) Unwrap() error { return r.err }
 
 // inRefusingTx runs fn in one transaction. When fn returns a refusal, the
-// transaction commits what fn changed and the entry e, and the call returns
-// the error of the refusal. Any other error of fn rolls back everything.
-func (s *Store) inRefusingTx(ctx context.Context, e audit.Entry, fn func(q *db.Queries) error) error {
+// transaction commits what fn changed and the entry refusalEntry, and the
+// call returns the error of the refusal. Any other error of fn rolls back
+// everything.
+func (s *Store) inRefusingTx(ctx context.Context, refusalEntry audit.Entry, fn func(q *db.Queries) error) error {
 	var refused error
 
 	err := s.inTx(ctx, func(q *db.Queries) error {
@@ -107,7 +117,7 @@ func (s *Store) inRefusingTx(ctx context.Context, e audit.Entry, fn func(q *db.Q
 		if r, ok := errors.AsType[refusal](fnErr); ok {
 			refused = r.err
 
-			return appendEntryIn(ctx, q, e)
+			return appendEntryIn(ctx, q, refusalEntry)
 		}
 
 		return fnErr
@@ -119,44 +129,60 @@ func (s *Store) inRefusingTx(ctx context.Context, e audit.Entry, fn func(q *db.Q
 	return refused
 }
 
-// ConfirmTOTP implements stepup.TOTPStore. A refusal commits the entry e.
-func (s *Store) ConfirmTOTP(ctx context.Context, personID, id string, at time.Time, e audit.Entry) error {
+// ConfirmTOTP implements stepup.TOTPStore. A refusal commits the entry
+// refusalEntry.
+func (s *Store) ConfirmTOTP(ctx context.Context, r stepup.TOTPRef, at time.Time, e, refusalEntry audit.Entry) error {
 	if err := validServerEntry(e); err != nil {
+		return err
+	}
+
+	if err := validServerEntry(refusalEntry); err != nil {
 		return err
 	}
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	return s.inRefusingTx(ctx, e, func(q *db.Queries) error {
-		f, err := q.GetPendingTOTPFactor(ctx, personID)
-		if errors.Is(err, sql.ErrNoRows) || (err == nil && f.ID != id) {
-			return refusal{stepup.ErrNotFound}
-		}
-
-		if err != nil {
-			return fmt.Errorf("select pending TOTP factor: %w", err)
-		}
-
-		if f.PendingUntilMs < codec.Millis(at) {
-			return refusal{stepup.ErrExpired}
-		}
-
-		if _, delErr := q.DeleteActiveTOTPFactor(ctx, personID); delErr != nil {
-			return fmt.Errorf("delete active TOTP factor: %w", delErr)
-		}
-
-		n, err := q.ActivateTOTPFactor(ctx, db.ActivateTOTPFactorParams{ID: id, PersonID: personID})
-		if err != nil {
-			return fmt.Errorf("activate TOTP factor: %w", err)
-		}
-
-		if n != 1 {
-			return stepup.ErrNotFound
+	return s.inRefusingTx(ctx, refusalEntry, func(q *db.Queries) error {
+		if err := confirmTOTPIn(ctx, q, r, at); err != nil {
+			return err
 		}
 
 		return appendEntryIn(ctx, q, e)
 	})
+}
+
+// confirmTOTPIn activates the pending factor r in the transaction of q. It
+// returns a refusal for a factor that does not exist, is not the pending
+// factor, or expired at the time at.
+func confirmTOTPIn(ctx context.Context, q *db.Queries, r stepup.TOTPRef, at time.Time) error {
+	f, err := q.GetPendingTOTPFactor(ctx, r.PersonID)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && f.ID != r.ID) {
+		return refusal{stepup.ErrNotFound}
+	}
+
+	if err != nil {
+		return fmt.Errorf("select pending TOTP factor: %w", err)
+	}
+
+	if f.PendingUntilMs < codec.Millis(at) {
+		return refusal{stepup.ErrExpired}
+	}
+
+	if _, delErr := q.DeleteActiveTOTPFactor(ctx, r.PersonID); delErr != nil {
+		return fmt.Errorf("delete active TOTP factor: %w", delErr)
+	}
+
+	n, err := q.ActivateTOTPFactor(ctx, db.ActivateTOTPFactorParams{ID: r.ID, PersonID: r.PersonID})
+	if err != nil {
+		return fmt.Errorf("activate TOTP factor: %w", err)
+	}
+
+	if n != 1 {
+		return refusal{stepup.ErrNotFound}
+	}
+
+	return nil
 }
 
 // TOTP implements stepup.TOTPStore.
@@ -398,6 +424,8 @@ func acceptStepIn(ctx context.Context, q *db.Queries, a stepup.Attempt, step int
 		return refusal{stepup.ErrUsed}
 	case rec.ExpiresAtMs <= atMs:
 		return refusal{stepup.ErrExpired}
+	// Defense in depth: AcceptTOTPStep also refuses an equal or lower step.
+	// This check stays so that a new caller cannot replay a step.
 	case step <= f.LastStep:
 		return consumeThenRefuse(ctx, q, a.ID, atMs)
 	case f.Disabled:
@@ -460,6 +488,11 @@ type signInCheck struct {
 	at       time.Time
 }
 
+// locked reports whether the sign-in lock of f holds at c.at.
+func (c signInCheck) locked(f db.MfaTotpFactor) bool {
+	return f.SignInLockedUntilMs > codec.Millis(c.at)
+}
+
 // factor returns the active factor of the check. A refusal tells why a
 // sign-in check cannot run on it.
 func (c signInCheck) factor(ctx context.Context, q *db.Queries) (db.MfaTotpFactor, error) {
@@ -480,10 +513,8 @@ func (c signInCheck) factor(ctx context.Context, q *db.Queries) (db.MfaTotpFacto
 }
 
 // AcceptSignInStep implements stepup.TOTPStore.
-//
-//nolint:revive // The signature is the one of the port.
 func (s *Store) AcceptSignInStep(
-	ctx context.Context, personID, totpID string, step int64, at time.Time, e audit.Entry,
+	ctx context.Context, r stepup.TOTPRef, step int64, at time.Time, e audit.Entry,
 ) error {
 	if err := validServerEntry(e); err != nil {
 		return err
@@ -492,7 +523,7 @@ func (s *Store) AcceptSignInStep(
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	c := signInCheck{personID: personID, totpID: totpID, at: at}
+	c := signInCheck{personID: r.PersonID, totpID: r.ID, at: at}
 
 	return s.inRefusingTx(ctx, e, func(q *db.Queries) error {
 		f, err := c.factor(ctx, q)
@@ -504,7 +535,10 @@ func (s *Store) AcceptSignInStep(
 			return refusal{stepup.ErrDisabled}
 		}
 
-		if f.SignInLockedUntilMs > codec.Millis(at) {
+		// Defense in depth: AcceptTOTPSignInStep also refuses a step during
+		// the sign-in lock. This check stays so that a new caller cannot
+		// bypass the lock.
+		if c.locked(f) {
 			return refusal{stepup.ErrLocked}
 		}
 
@@ -522,10 +556,8 @@ func (s *Store) AcceptSignInStep(
 }
 
 // FailSignInStep implements stepup.TOTPStore.
-//
-//nolint:revive // The signature is the one of the port.
 func (s *Store) FailSignInStep(
-	ctx context.Context, personID, totpID string, at time.Time, e, lockout audit.Entry,
+	ctx context.Context, r stepup.TOTPRef, at time.Time, e, lockout audit.Entry,
 ) error {
 	if err := validServerEntry(e); err != nil {
 		return err
@@ -538,7 +570,7 @@ func (s *Store) FailSignInStep(
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	c := signInCheck{personID: personID, totpID: totpID, at: at}
+	c := signInCheck{personID: r.PersonID, totpID: r.ID, at: at}
 
 	return s.inRefusingTx(ctx, e, func(q *db.Queries) error {
 		f, err := c.factor(ctx, q)
@@ -546,7 +578,10 @@ func (s *Store) FailSignInStep(
 			return err
 		}
 
-		if f.SignInLockedUntilMs > codec.Millis(at) {
+		// Defense in depth: FailTOTPSignIn also refuses a count during the
+		// sign-in lock. This check stays so that a new caller cannot
+		// bypass the lock.
+		if c.locked(f) {
 			return refusal{stepup.ErrLocked}
 		}
 
@@ -574,15 +609,19 @@ func (s *Store) FailSignInStep(
 }
 
 // ResetTOTP implements stepup.TOTPStore.
-func (s *Store) ResetTOTP(ctx context.Context, personID string, e audit.Entry) error {
+func (s *Store) ResetTOTP(ctx context.Context, personID string, e, refusalEntry audit.Entry) error {
 	if err := validServerEntry(e); err != nil {
+		return err
+	}
+
+	if err := validServerEntry(refusalEntry); err != nil {
 		return err
 	}
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	return s.inRefusingTx(ctx, e, func(q *db.Queries) error {
+	return s.inRefusingTx(ctx, refusalEntry, func(q *db.Queries) error {
 		if !ident.Valid(personID, totpIDMax) {
 			return refusal{fmt.Errorf("%w: the person ID is not valid", stepup.ErrInvalid)}
 		}

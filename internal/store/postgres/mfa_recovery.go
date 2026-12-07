@@ -12,33 +12,41 @@ import (
 var _ mfa.RecoveryCodeStore = (*Store)(nil)
 
 // ReplaceRecoveryCodes implements mfa.RecoveryCodeStore.
-func (s *Store) ReplaceRecoveryCodes(ctx context.Context, personID string, ds []mfa.Digest, e audit.Entry) error {
+func (s *Store) ReplaceRecoveryCodes(
+	ctx context.Context, personID string, ds []mfa.Digest, e, refusal audit.Entry,
+) error {
 	// Defense in depth: the service makes the codes. This check does not rely
 	// on it, so that a new caller cannot store a short or a repeated set.
 	if err := checkRecoveryDigests(ds); err != nil {
 		return err
 	}
 
-	return s.inPersonAuditedTx(ctx, personID, mfa.ErrInvalid, e, func(q *db.Queries) error {
-		if err := q.DeleteMFARecoveryCodes(ctx, personID); err != nil {
-			return fmt.Errorf("delete recovery codes: %w", err)
-		}
-
-		for _, d := range ds {
-			n, err := q.CreateMFARecoveryCode(ctx, db.CreateMFARecoveryCodeParams{
-				PersonID: personID, Digest: d.String(),
-			})
-			if err != nil {
-				return fmt.Errorf("insert recovery code: %w", err)
+	return s.inPersonAuditedTx(
+		ctx,
+		personID,
+		mfa.ErrInvalid,
+		&personEntries{success: e, denial: refusal},
+		func(q *db.Queries) error {
+			if err := q.DeleteMFARecoveryCodes(ctx, personID); err != nil {
+				return fmt.Errorf("delete recovery codes: %w", err)
 			}
 
-			if n != 1 {
-				return fmt.Errorf("%w: a recovery code is not unique", mfa.ErrInvalid)
-			}
-		}
+			for _, d := range ds {
+				n, err := q.CreateMFARecoveryCode(ctx, db.CreateMFARecoveryCodeParams{
+					PersonID: personID, Digest: d.String(),
+				})
+				if err != nil {
+					return fmt.Errorf("insert recovery code: %w", err)
+				}
 
-		return nil
-	})
+				if n != 1 {
+					return fmt.Errorf("%w: a recovery code is not unique", mfa.ErrInvalid)
+				}
+			}
+
+			return nil
+		},
+	)
 }
 
 // checkRecoveryDigests returns mfa.ErrInvalid unless ds holds
@@ -62,28 +70,39 @@ func checkRecoveryDigests(ds []mfa.Digest) error {
 }
 
 // UseRecoveryCode implements mfa.RecoveryCodeStore.
-func (s *Store) UseRecoveryCode(ctx context.Context, personID string, d mfa.Digest, e audit.Entry) (int, error) {
+func (s *Store) UseRecoveryCode(
+	ctx context.Context, personID string, d mfa.Digest, e, refusal audit.Entry,
+) (int, error) {
 	left := 0
 
-	err := s.inPersonAuditedTx(ctx, personID, mfa.ErrInvalid, e, func(q *db.Queries) error {
-		n, err := q.DeleteMFARecoveryCode(ctx, db.DeleteMFARecoveryCodeParams{PersonID: personID, Digest: d.String()})
-		if err != nil {
-			return fmt.Errorf("delete recovery code: %w", err)
-		}
+	err := s.inPersonAuditedTx(
+		ctx,
+		personID,
+		mfa.ErrInvalid,
+		&personEntries{success: e, denial: refusal},
+		func(q *db.Queries) error {
+			n, err := q.DeleteMFARecoveryCode(
+				ctx,
+				db.DeleteMFARecoveryCodeParams{PersonID: personID, Digest: d.String()},
+			)
+			if err != nil {
+				return fmt.Errorf("delete recovery code: %w", err)
+			}
 
-		if n != 1 {
-			return mfa.ErrNotFound
-		}
+			if n != 1 {
+				return mfa.ErrNotFound
+			}
 
-		count, err := q.CountMFARecoveryCodes(ctx, personID)
-		if err != nil {
-			return fmt.Errorf("count recovery codes: %w", err)
-		}
+			count, err := q.CountMFARecoveryCodes(ctx, personID)
+			if err != nil {
+				return fmt.Errorf("count recovery codes: %w", err)
+			}
 
-		left = int(count)
+			left = int(count)
 
-		return nil
-	})
+			return nil
+		},
+	)
 	if err != nil {
 		return 0, err
 	}

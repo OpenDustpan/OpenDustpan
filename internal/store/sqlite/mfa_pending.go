@@ -141,6 +141,12 @@ func (s *Store) FailPending(ctx context.Context, d mfa.Digest, at time.Time) (in
 	return count, nil
 }
 
+// pendingKey names the pending sign-in of one lookup at the time at.
+type pendingKey struct {
+	digest mfa.Digest
+	at     time.Time
+}
+
 // CompletePending implements mfa.PendingStore. The pending sign-in, the
 // session and the entry change together, or none does.
 func (s *Store) CompletePending(
@@ -169,37 +175,56 @@ func (s *Store) CompletePending(
 	var done mfa.Pending
 
 	err := s.inAuditedTx(ctx, e, func(q *db.Queries) error {
-		p, err := livePending(ctx, q, d, at)
-		if err != nil {
-			return err
-		}
+		var err error
 
-		if ss.PrincipalID != p.PersonID {
-			return fmt.Errorf("%w: the session names another person than the pending sign-in", mfa.ErrInvalid)
-		}
+		done, err = completePendingIn(ctx, q, pendingKey{digest: d, at: at}, c)
 
-		n, err := q.DeleteMFAPendingSignIn(ctx, d.String())
-		if err != nil {
-			return fmt.Errorf("delete pending sign-in: %w", err)
-		}
-
-		if n != 1 {
-			return mfa.ErrNotFound
-		}
-
-		if err := insertSession(ctx, q, ss, sd); err != nil {
-			return err
-		}
-
-		done = p
-
-		return nil
+		return err
 	})
 	if err != nil {
 		return mfa.Pending{}, err
 	}
 
 	return done, nil
+}
+
+// completePendingIn stores the session of c for the pending sign-in in one
+// transaction of q, after the person guard accepts its person.
+func completePendingIn(
+	ctx context.Context, q *db.Queries, key pendingKey, c *mfa.Completion,
+) (mfa.Pending, error) {
+	p, err := livePending(ctx, q, key.digest, key.at)
+	if err != nil {
+		return mfa.Pending{}, err
+	}
+
+	if personErr := requirePerson(ctx, q, p.PersonID, mfa.ErrInvalid); personErr != nil {
+		return mfa.Pending{}, personErr
+	}
+
+	ss, sd := c.Session(), c.Digest()
+
+	if ss.PrincipalID != p.PersonID {
+		return mfa.Pending{}, fmt.Errorf(
+			"%w: the session names another person than the pending sign-in",
+			mfa.ErrInvalid,
+		)
+	}
+
+	n, deleteErr := q.DeleteMFAPendingSignIn(ctx, key.digest.String())
+	if deleteErr != nil {
+		return mfa.Pending{}, fmt.Errorf("delete pending sign-in: %w", deleteErr)
+	}
+
+	if n != 1 {
+		return mfa.Pending{}, mfa.ErrNotFound
+	}
+
+	if sessionErr := insertSession(ctx, q, ss, sd); sessionErr != nil {
+		return mfa.Pending{}, sessionErr
+	}
+
+	return p, nil
 }
 
 // PrunePending implements mfa.PendingStore.

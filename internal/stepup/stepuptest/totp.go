@@ -295,6 +295,12 @@ func serverEntry(object string, when time.Time) audit.Entry {
 	return e
 }
 
+func serverSuccessEntry(object string, when time.Time) audit.Entry {
+	e := serverEntry(object, when)
+	e.Outcome = audit.OutcomeSuccess
+	return e
+}
+
 func mustTOTPPrincipal(t *testing.T, s TOTPStore, p principal.Principal) {
 	t.Helper()
 	var e audit.Entry
@@ -359,7 +365,12 @@ func testEnrollNotPerson(t *testing.T, s TOTPStore) {
 		f.Sealed = []byte{1, 2, 3}
 		f.Pending = true
 		f.PendingUntil = totpAt(pendingUntilSecond)
-		err := s.EnrollTOTP(t.Context(), f, serverEntry(object, totpAt(entrySecond)))
+		err := s.EnrollTOTP(
+			t.Context(),
+			f,
+			serverSuccessEntry(object, totpAt(entrySecond)),
+			serverEntry(object, totpAt(entrySecond)),
+		)
 		if !errors.Is(err, stepup.ErrInvalid) || !errors.Is(err, principal.ErrNotFound) {
 			t.Fatalf("enroll for %s: err = %v, want ErrInvalid wrapped with principal.ErrNotFound", id, err)
 		}

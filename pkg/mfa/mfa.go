@@ -281,13 +281,14 @@ type SignInChallengeStore interface {
 type RecoveryCodeStore interface {
 	// ReplaceRecoveryCodes deletes every code of the person personID,
 	// stores the digests ds, and appends e, in one transaction. It returns
-	// ErrInvalid unless ds holds RecoveryCodeCount distinct digests.
-	ReplaceRecoveryCodes(ctx context.Context, personID string, ds []Digest, e audit.Entry) error
+	// ErrInvalid unless ds holds RecoveryCodeCount distinct digests. A
+	// refusal appends refusal instead of e.
+	ReplaceRecoveryCodes(ctx context.Context, personID string, ds []Digest, e, refusal audit.Entry) error
 	// UseRecoveryCode deletes the code d of the person personID and appends
 	// e, in one transaction, and returns the count of codes that remain. It
-	// returns ErrNotFound when the person has no such code. Of two uses at
-	// the same time, one wins.
-	UseRecoveryCode(ctx context.Context, personID string, d Digest, e audit.Entry) (int, error)
+	// returns ErrNotFound when the person has no such code. A refusal
+	// appends refusal instead of e. Of two uses at the same time, one wins.
+	UseRecoveryCode(ctx context.Context, personID string, d Digest, e, refusal audit.Entry) (int, error)
 	// RecoveryCodesLeft returns the count of codes of the person personID.
 	RecoveryCodesLeft(ctx context.Context, personID string) (int, error)
 }

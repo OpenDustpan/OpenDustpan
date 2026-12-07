@@ -235,23 +235,27 @@ func (s *fakeStore) TakeChallenge(_ context.Context, _ mfa.Digest, _ time.Time) 
 }
 
 func (s *fakeStore) ReplaceRecoveryCodes(
-	_ context.Context, personID string, ds []mfa.Digest, e audit.Entry,
+	_ context.Context, personID string, ds []mfa.Digest, e, refusal audit.Entry,
 ) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if err := s.scopeRefusal(e); err != nil {
+		return err
+	}
+
+	if err := s.scopeRefusal(refusal); err != nil {
+		return err
+	}
+
 	if err := s.requirePerson(personID); err != nil {
-		s.appendEntry(e)
+		s.appendEntry(refusal)
 
 		return err
 	}
 
 	if s.knob != "no-count" && (len(ds) != mfa.RecoveryCodeCount || !distinctDigests(ds)) {
 		return mfa.ErrInvalid
-	}
-
-	if err := s.scopeRefusal(e); err != nil {
-		return err
 	}
 
 	if s.knob == "no-delete" {
@@ -265,17 +269,23 @@ func (s *fakeStore) ReplaceRecoveryCodes(
 	return nil
 }
 
-func (s *fakeStore) UseRecoveryCode(_ context.Context, personID string, d mfa.Digest, e audit.Entry) (int, error) {
+func (s *fakeStore) UseRecoveryCode(
+	_ context.Context, personID string, d mfa.Digest, e, refusal audit.Entry,
+) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if err := s.requirePerson(personID); err != nil {
-		s.appendEntry(e)
-
+	if err := s.scopeRefusal(e); err != nil {
 		return 0, err
 	}
 
-	if err := s.scopeRefusal(e); err != nil {
+	if err := s.scopeRefusal(refusal); err != nil {
+		return 0, err
+	}
+
+	if err := s.requirePerson(personID); err != nil {
+		s.appendEntry(refusal)
+
 		return 0, err
 	}
 
@@ -415,6 +425,10 @@ func (s *fakeStore) CompletePending(
 
 	p, err := s.live(d, now)
 	if err != nil {
+		return mfa.Pending{}, err
+	}
+
+	if err := s.requirePerson(p.PersonID); err != nil {
 		return mfa.Pending{}, err
 	}
 

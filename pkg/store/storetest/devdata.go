@@ -643,8 +643,6 @@ func devStripCases() []devStripCase {
 
 // devStripFactorCases lists the cases of the second factors: a TOTP factor
 // of a dev person.
-//
-//nolint:exhaustruct_v5 // Each case names only the fields that it tests.
 func devStripFactorCases() []devStripCase {
 	return []devStripCase{
 		{
@@ -660,6 +658,10 @@ func devStripFactorCases() []devStripCase {
 			principals: map[string]map[backup.DevRemovalClass]int64{
 				"dev:admin": {backup.RemovedTOTPFactors: 1},
 			},
+			approvers: nil,
+			noDev:     false,
+			bodies:    nil,
+			after:     nil,
 		},
 	}
 }

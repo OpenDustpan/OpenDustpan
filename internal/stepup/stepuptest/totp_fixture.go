@@ -24,6 +24,8 @@ const (
 	personOne    = "prn-p1"
 	personTwo    = "prn-p2"
 	factorOne    = "tot-1"
+	factorTwo    = "tot-2"
+	factorNine   = "tot-9"
 	factorOther  = "tot-other"
 	slashBad     = "prn/bad"
 	// firstStep is the time step that a case accepts first.
@@ -41,6 +43,9 @@ const (
 	badFactor = "tot bad"
 	// otherScope is a scope that a refusal entry must not name.
 	otherScope = namespace.Name("acme")
+	// sealedTooLong is one byte above the largest sealed value that a store
+	// takes.
+	sealedTooLong = 4097
 )
 
 // totpFixture is one person with one active factor, and the means to make
@@ -85,21 +90,40 @@ func (f *totpFixture) object(kind string) string {
 	return "totp:" + kind + "-" + f.person + "-" + strconv.FormatInt(f.n.Add(1), 10)
 }
 
-// entry returns a valid entry for a new object of the kind kind.
+// entry returns a valid denial entry for a new object of the kind kind.
 func (f *totpFixture) entry(kind string) audit.Entry {
 	return serverEntry(f.object(kind), totpAt(entrySecond))
 }
 
+// successEntry returns a valid success entry for a new object of the kind
+// kind.
+func (f *totpFixture) successEntry(kind string) audit.Entry {
+	return serverSuccessEntry(f.object(kind), totpAt(entrySecond))
+}
+
 func (f *totpFixture) enroll(id string, sealed []byte) {
 	f.t.Helper()
-	if err := f.s.EnrollTOTP(f.t.Context(), newPending(f.person, id, sealed), f.entry("enroll")); err != nil {
+	err := f.s.EnrollTOTP(
+		f.t.Context(),
+		newPending(f.person, id, sealed),
+		f.successEntry("enroll"),
+		f.entry("enroll-refusal"),
+	)
+	if err != nil {
 		f.t.Fatalf("enroll %s: %v", id, err)
 	}
 }
 
 func (f *totpFixture) confirm(id string) {
 	f.t.Helper()
-	if err := f.s.ConfirmTOTP(f.t.Context(), f.person, id, totpAt(confirmSecond), f.entry("confirm")); err != nil {
+	err := f.s.ConfirmTOTP(
+		f.t.Context(),
+		stepup.TOTPRef{PersonID: f.person, ID: id},
+		totpAt(confirmSecond),
+		f.successEntry("confirm"),
+		f.entry("confirm-refusal"),
+	)
+	if err != nil {
 		f.t.Fatalf("confirm %s: %v", id, err)
 	}
 	f.factor = id
@@ -186,7 +210,9 @@ func (f *totpFixture) refuseAccept(a stepup.Attempt, step int64, at time.Time, w
 // signIn calls AcceptSignInStep with a new refusal entry.
 func (f *totpFixture) signIn(step int64, at time.Time) (string, error) {
 	e := f.entry("signin")
-	return e.Object, f.s.AcceptSignInStep(f.t.Context(), f.person, f.factor, step, at, e)
+	return e.Object, f.s.AcceptSignInStep(
+		f.t.Context(), stepup.TOTPRef{PersonID: f.person, ID: f.factor}, step, at, e,
+	)
 }
 
 func (f *totpFixture) mustSignIn(step int64, at time.Time) {
@@ -219,7 +245,9 @@ func (f *totpFixture) fail(at time.Time) failed {
 	var out failed
 	out.refusal = r.Object
 	out.lockout = l.Object
-	out.err = f.s.FailSignInStep(f.t.Context(), f.person, f.factor, at, r, l)
+	out.err = f.s.FailSignInStep(
+		f.t.Context(), stepup.TOTPRef{PersonID: f.person, ID: f.factor}, at, r, l,
+	)
 	return out
 }
 
@@ -284,11 +312,24 @@ func countAbout(t *testing.T, s audit.Store, object string, want int) {
 	}
 }
 
+// stateKind is the expected lock and disable state of a factor.
+type stateKind int
+
+// The lock and disable states of a factor.
+const (
+	// stateActive is a factor with no lock and no disable.
+	stateActive stateKind = iota
+	// stateLocked is a factor with a lock and no disable.
+	stateLocked
+	// stateDisabled is a factor with a lock and a disable.
+	stateDisabled
+)
+
 // wantState expects the step-up state of the active factor.
-//
-//nolint:revive // One flag for each field of the state keeps each call short.
-func (f *totpFixture) wantState(failures int, lastStep int64, locked, disabled bool) {
+func (f *totpFixture) wantState(failures int, lastStep int64, state stateKind) {
 	f.t.Helper()
+	locked := state != stateActive
+	disabled := state == stateDisabled
 	got := f.factorNow()
 	if got.Failures != failures || got.LastStep != lastStep || got.Disabled != disabled ||
 		got.LockedUntil.IsZero() == locked {
@@ -322,20 +363,26 @@ func atOnce(n int, fn func(i int) error) []error {
 	return errs
 }
 
+// tallyResult holds the counts of tally.
+type tallyResult struct {
+	passed  int
+	refused int
+	other   int
+}
+
 // tally counts the errors that are nil, the errors that match want and the
 // other errors.
-//
-//nolint:nonamedreturns // The names tell the three counts of one type apart.
-func tally(errs []error, want error) (passed, refused, other int) {
+func tally(errs []error, want error) tallyResult {
+	var out tallyResult
 	for _, err := range errs {
 		switch {
 		case err == nil:
-			passed++
+			out.passed++
 		case errors.Is(err, want):
-			refused++
+			out.refused++
 		default:
-			other++
+			out.other++
 		}
 	}
-	return passed, refused, other
+	return out
 }

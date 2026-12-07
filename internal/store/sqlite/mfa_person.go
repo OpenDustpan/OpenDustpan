@@ -20,7 +20,7 @@ import (
 // It returns the refusal of the requirement second-factor-writes-refuse-
 // non-person. EnrollTOTP, ReplaceRecoveryCodes and UseRecoveryCode call it
 // through inPersonAuditedTx, which commits their denial entry, and
-// CreatePending calls it directly.
+// CreatePending and CompletePending call it directly.
 //
 // Defense in depth: the service of the later change mfa checks the kind of
 // the principal too. This guard does not rely on that check, so that a new
@@ -42,15 +42,26 @@ func requirePerson(ctx context.Context, q *db.Queries, id string, refusal error)
 	return nil
 }
 
-// inPersonAuditedTx runs fn and appends e in one transaction, after
-// requirePerson accepts the principal personID. A refusal of requirePerson
-// commits the entry e, as the denial record, and then returns the refusal:
-// it does not return inside the transaction, which would roll the entry back.
-// An error of fn rolls everything back.
+// personEntries holds the entry of a successful write and the entry of the
+// refusal of the person guard that comes before it.
+type personEntries struct {
+	success audit.Entry
+	denial  audit.Entry
+}
+
+// inPersonAuditedTx runs fn and appends entries.success in one transaction,
+// after requirePerson accepts the principal personID. A refusal of
+// requirePerson commits the entry entries.denial, as the denial record, and
+// then returns the refusal: it does not return inside the transaction, which
+// would roll the entry back. An error of fn rolls everything back.
 func (s *Store) inPersonAuditedTx(
-	ctx context.Context, personID string, refusal error, e audit.Entry, fn func(q *db.Queries) error,
+	ctx context.Context, personID string, refusal error, entries *personEntries, fn func(q *db.Queries) error,
 ) error {
-	if err := validServerEntry(e); err != nil {
+	if err := validServerEntry(entries.success); err != nil {
+		return err
+	}
+
+	if err := validServerEntry(entries.denial); err != nil {
 		return err
 	}
 
@@ -62,14 +73,14 @@ func (s *Store) inPersonAuditedTx(
 		if err := requirePerson(ctx, q, personID, refusal); err != nil {
 			refused = err
 
-			return appendEntryIn(ctx, q, e)
+			return appendEntryIn(ctx, q, entries.denial)
 		}
 
 		if err := fn(q); err != nil {
 			return err
 		}
 
-		return appendEntryIn(ctx, q, e)
+		return appendEntryIn(ctx, q, entries.success)
 	})
 	if err != nil {
 		return err

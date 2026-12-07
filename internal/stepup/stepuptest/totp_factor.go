@@ -19,9 +19,15 @@ func testEnrollSealed(t *testing.T, s TOTPStore) {
 	t.Helper()
 	newPerson(t, s, personOne)
 	sealed := []byte{9, 8, 7, 6}
-	e := serverEntry("totp:enroll-sealed", totpAt(entrySecond))
-	if err := s.EnrollTOTP(t.Context(), newPending(personOne, factorOne, sealed), e); err != nil {
-		t.Fatalf("enroll: %v", err)
+	e := serverSuccessEntry("totp:enroll-sealed", totpAt(entrySecond))
+	enrollErr := s.EnrollTOTP(
+		t.Context(),
+		newPending(personOne, factorOne, sealed),
+		e,
+		serverEntry(e.Object, e.At),
+	)
+	if enrollErr != nil {
+		t.Fatalf("enroll: %v", enrollErr)
 	}
 	countAbout(t, s, e.Object, 1)
 	if _, err := s.TOTP(t.Context(), personOne); err == nil {
@@ -31,10 +37,10 @@ func testEnrollSealed(t *testing.T, s TOTPStore) {
 	sealed[0] = 0
 	err := s.ConfirmTOTP(
 		t.Context(),
-		personOne,
-		factorOne,
+		stepup.TOTPRef{PersonID: personOne, ID: factorOne},
 		totpAt(confirmSecond),
-		serverEntry("totp:confirm-sealed", totpAt(entrySecond)),
+		serverSuccessEntry("totp:confirm-sealed", totpAt(entrySecond)),
+		serverEntry("totp:confirm-sealed-refusal", totpAt(entrySecond)),
 	)
 	if err != nil {
 		t.Fatalf("confirm: %v", err)
@@ -65,16 +71,27 @@ func testEnrollInvalid(t *testing.T, s TOTPStore) {
 	bad[2].Pending = false
 	bad[3].PendingUntil = time.Time{}
 	bad[4].PersonID = ""
+	withStep := newPending(personOne, factorOne, []byte{1})
+	withStep.LastStep = 1
+	withFailures := newPending(personOne, factorOne, []byte{1})
+	withFailures.Failures = 1
+	withLock := newPending(personOne, factorOne, []byte{1})
+	withLock.LockedUntil = totpAt(confirmSecond)
+	disabled := newPending(personOne, factorOne, []byte{1})
+	disabled.Disabled = true
+	tooLong := newPending(personOne, factorOne, make([]byte, sealedTooLong))
+	bad = append(bad, withStep, withFailures, withLock, disabled, tooLong)
 	for i := range bad {
-		err := s.EnrollTOTP(t.Context(), bad[i], serverEntry("totp:enroll-invalid", totpAt(entrySecond)))
+		e := serverSuccessEntry("totp:enroll-invalid", totpAt(entrySecond))
+		err := s.EnrollTOTP(t.Context(), bad[i], e, serverEntry(e.Object, e.At))
 		wantErr(t, "enroll of an invalid factor", err, stepup.ErrInvalid)
 	}
 	err := s.ConfirmTOTP(
 		t.Context(),
-		personOne,
-		factorOne,
+		stepup.TOTPRef{PersonID: personOne, ID: factorOne},
 		totpAt(confirmSecond),
-		serverEntry("totp:confirm-none", totpAt(entrySecond)),
+		serverSuccessEntry("totp:confirm-none", totpAt(entrySecond)),
+		serverEntry("totp:confirm-none-refusal", totpAt(entrySecond)),
 	)
 	wantErr(t, "confirm after invalid enrolls", err, stepup.ErrNotFound)
 }
@@ -84,21 +101,43 @@ func testEnrollIDInUse(t *testing.T, s TOTPStore) {
 	f := newFixture(t, s, personOne, factorOne)
 	newPerson(t, s, personTwo)
 	for _, p := range []string{personOne, personTwo} {
-		err := s.EnrollTOTP(t.Context(), newPending(p, factorOne, []byte{5}), f.entry("enroll"))
+		err := s.EnrollTOTP(
+			t.Context(),
+			newPending(p, factorOne, []byte{5}),
+			f.successEntry("enroll"),
+			f.entry("enroll"),
+		)
 		wantErr(t, "enroll with the ID of the active factor of "+p, err, stepup.ErrInvalid)
 	}
 	if got := f.factorNow(); got.ID != factorOne || !bytes.Equal(got.Sealed, []byte{1, 2, 3}) {
 		t.Fatalf("active factor after a refused enroll = %+v, want the first factor", got)
 	}
-	err := s.ConfirmTOTP(t.Context(), personTwo, factorOne, totpAt(confirmSecond), f.entry("confirm"))
+	err := s.ConfirmTOTP(
+		t.Context(),
+		stepup.TOTPRef{PersonID: personTwo, ID: factorOne},
+		totpAt(confirmSecond),
+		f.successEntry("confirm"),
+		f.entry("confirm"),
+	)
 	wantErr(t, "confirm of a refused enroll", err, stepup.ErrNotFound)
 
-	f.enroll("tot-2", []byte{6})
-	err = s.EnrollTOTP(t.Context(), newPending(personTwo, "tot-2", []byte{7}), f.entry("enroll"))
+	f.enroll(factorTwo, []byte{6})
+	err = s.EnrollTOTP(
+		t.Context(),
+		newPending(personTwo, factorTwo, []byte{7}),
+		f.successEntry("enroll"),
+		f.entry("enroll"),
+	)
 	wantErr(t, "enroll with the ID of a pending factor", err, stepup.ErrInvalid)
-	err = s.ConfirmTOTP(t.Context(), personTwo, "tot-2", totpAt(confirmSecond), f.entry("confirm"))
+	err = s.ConfirmTOTP(
+		t.Context(),
+		stepup.TOTPRef{PersonID: personTwo, ID: factorTwo},
+		totpAt(confirmSecond),
+		f.successEntry("confirm"),
+		f.entry("confirm"),
+	)
 	wantErr(t, "confirm of a refused enroll", err, stepup.ErrNotFound)
-	f.confirm("tot-2")
+	f.confirm(factorTwo)
 	if got := f.factorNow(); !bytes.Equal(got.Sealed, []byte{6}) {
 		t.Fatalf("sealed bytes of the confirmed factor = %v, want the bytes of the first enroll", got.Sealed)
 	}
@@ -107,37 +146,62 @@ func testEnrollIDInUse(t *testing.T, s TOTPStore) {
 func testPendingKeepsActive(t *testing.T, s TOTPStore) {
 	t.Helper()
 	f := newFixture(t, s, personOne, factorOne)
-	f.enroll("tot-2", []byte{2})
+	f.enroll(factorTwo, []byte{2})
 	if got := f.factorNow(); got.ID != factorOne {
 		t.Fatalf("active factor = %s, want tot-1", got.ID)
 	}
 	f.enroll("tot-3", []byte{3})
-	err := s.ConfirmTOTP(t.Context(), personOne, "tot-2", totpAt(confirmSecond), f.entry("confirm"))
+	err := s.ConfirmTOTP(
+		t.Context(),
+		stepup.TOTPRef{PersonID: personOne, ID: factorTwo},
+		totpAt(confirmSecond),
+		f.successEntry("confirm"),
+		f.entry("confirm"),
+	)
 	wantErr(t, "confirm of a pending factor that a new enroll replaced", err, stepup.ErrNotFound)
 }
 
 func testConfirmActivates(t *testing.T, s TOTPStore) {
 	t.Helper()
 	f := newFixture(t, s, personOne, factorOne)
-	f.enroll("tot-2", []byte{2})
-	e := f.entry("confirm")
-	if err := s.ConfirmTOTP(t.Context(), personOne, "tot-2", totpAt(confirmSecond), e); err != nil {
-		t.Fatalf("confirm: %v", err)
+	f.enroll(factorTwo, []byte{2})
+	e := f.successEntry("confirm")
+	confirmErr := s.ConfirmTOTP(
+		t.Context(),
+		stepup.TOTPRef{PersonID: personOne, ID: factorTwo},
+		totpAt(confirmSecond),
+		e,
+		f.entry("confirm-refusal"),
+	)
+	if confirmErr != nil {
+		t.Fatalf("confirm: %v", confirmErr)
 	}
 	countAbout(t, s, e.Object, 1)
-	if got := f.factorNow(); got.ID != "tot-2" || got.Pending || !bytes.Equal(got.Sealed, []byte{2}) {
+	if got := f.factorNow(); got.ID != factorTwo || got.Pending || !bytes.Equal(got.Sealed, []byte{2}) {
 		t.Fatalf("active factor = %+v, want tot-2", got)
 	}
-	err := s.ConfirmTOTP(t.Context(), personOne, "tot-2", totpAt(confirmSecond), f.entry("confirm"))
+	err := s.ConfirmTOTP(
+		t.Context(),
+		stepup.TOTPRef{PersonID: personOne, ID: factorTwo},
+		totpAt(confirmSecond),
+		f.successEntry("confirm"),
+		f.entry("confirm"),
+	)
 	wantErr(t, "second confirm", err, stepup.ErrNotFound)
 }
 
 func testConfirmExpired(t *testing.T, s TOTPStore) {
 	t.Helper()
 	f := newFixture(t, s, personOne, factorOne)
-	f.enroll("tot-2", []byte{2})
+	f.enroll(factorTwo, []byte{2})
 	e := f.entry("confirm")
-	err := s.ConfirmTOTP(t.Context(), personOne, "tot-2", totpAt(pendingUntilSecond+1), e)
+	err := s.ConfirmTOTP(
+		t.Context(),
+		stepup.TOTPRef{PersonID: personOne, ID: factorTwo},
+		totpAt(pendingUntilSecond+1),
+		f.successEntry("confirm"),
+		e,
+	)
 	wantErr(t, "confirm after the pending expiry", err, stepup.ErrExpired)
 	countAbout(t, s, e.Object, 1)
 	if got := f.factorNow(); got.ID != factorOne {
@@ -146,9 +210,9 @@ func testConfirmExpired(t *testing.T, s TOTPStore) {
 	// The end of the wait is the last moment of a valid confirm.
 	err = s.ConfirmTOTP(
 		t.Context(),
-		personOne,
-		"tot-2",
+		stepup.TOTPRef{PersonID: personOne, ID: factorTwo},
 		totpAt(pendingUntilSecond),
+		f.successEntry("confirm"),
 		f.entry("confirm"),
 	)
 	if err != nil {
@@ -162,12 +226,24 @@ func testConfirmNoPending(t *testing.T, s TOTPStore) {
 	newPerson(t, s, personTwo)
 	for _, p := range []string{personOne, personTwo} {
 		e := f.entry("confirm")
-		err := s.ConfirmTOTP(t.Context(), p, "tot-9", totpAt(confirmSecond), e)
+		err := s.ConfirmTOTP(
+			t.Context(),
+			stepup.TOTPRef{PersonID: p, ID: factorNine},
+			totpAt(confirmSecond),
+			f.successEntry("confirm"),
+			e,
+		)
 		wantErr(t, "confirm with no pending factor", err, stepup.ErrNotFound)
 		countAbout(t, s, e.Object, 1)
 	}
-	f.enroll("tot-2", []byte{2})
-	err := s.ConfirmTOTP(t.Context(), personOne, "tot-9", totpAt(confirmSecond), f.entry("confirm"))
+	f.enroll(factorTwo, []byte{2})
+	err := s.ConfirmTOTP(
+		t.Context(),
+		stepup.TOTPRef{PersonID: personOne, ID: factorNine},
+		totpAt(confirmSecond),
+		f.successEntry("confirm"),
+		f.entry("confirm"),
+	)
 	wantErr(t, "confirm with another ID", err, stepup.ErrNotFound)
 }
 
@@ -179,7 +255,8 @@ func testNoActiveFactor(t *testing.T, s TOTPStore) {
 	err := s.EnrollTOTP(
 		t.Context(),
 		newPending(personOne, factorOne, []byte{1}),
-		serverEntry("totp:enroll-only", totpAt(entrySecond)),
+		serverSuccessEntry("totp:enroll-only", totpAt(entrySecond)),
+		serverEntry("totp:enroll-only-refusal", totpAt(entrySecond)),
 	)
 	if err != nil {
 		t.Fatalf("enroll: %v", err)
@@ -196,7 +273,7 @@ func testAcceptedStepOnce(t *testing.T, s TOTPStore) {
 	at := totpAt(startSecond)
 	f.mustAccept(f.mustBegin(at), firstStep)
 	f.refuseAccept(f.mustBegin(at), firstStep, at, stepup.ErrUsed)
-	f.wantState(1, firstStep, false, false)
+	f.wantState(1, firstStep, stateActive)
 }
 
 func testBeginRecordsReservation(t *testing.T, s TOTPStore) {
@@ -249,7 +326,7 @@ func testAcceptFabricated(t *testing.T, s TOTPStore) {
 	for i := range copies {
 		f.refuseAccept(copies[i], firstStep, at, stepup.ErrNotFound)
 	}
-	f.wantState(1, 0, false, false)
+	f.wantState(1, 0, stateActive)
 	f.mustAccept(live, firstStep)
 }
 
@@ -259,7 +336,7 @@ func testAcceptConsumed(t *testing.T, s TOTPStore) {
 	a := f.mustBegin(totpAt(startSecond))
 	f.mustAccept(a, firstStep)
 	f.refuseAccept(a, firstStep+1, a.At, stepup.ErrUsed)
-	f.wantState(0, firstStep, false, false)
+	f.wantState(0, firstStep, stateActive)
 }
 
 func testAcceptExpired(t *testing.T, s TOTPStore) {
@@ -271,7 +348,7 @@ func testAcceptExpired(t *testing.T, s TOTPStore) {
 	b := f.mustBegin(at)
 	f.refuseAccept(b, firstStep+1, b.ExpiresAt, stepup.ErrExpired)
 	f.refuseAccept(b, firstStep+1, b.ExpiresAt.Add(stepup.ReservationTTL), stepup.ErrExpired)
-	f.wantState(1, firstStep, false, false)
+	f.wantState(1, firstStep, stateActive)
 	// The expired reservation was not consumed.
 	f.mustAccept(b, firstStep+1)
 	// A reservation is valid up to its expiry.
@@ -287,9 +364,9 @@ func testAcceptNotHigher(t *testing.T, s TOTPStore) {
 	f.mustAccept(f.mustBegin(at), firstStep)
 	a := f.mustBegin(at)
 	f.refuseAccept(a, firstStep, at, stepup.ErrUsed)
-	f.wantState(1, firstStep, false, false)
+	f.wantState(1, firstStep, stateActive)
 	f.refuseAccept(a, firstStep+1, at, stepup.ErrUsed)
-	f.wantState(1, firstStep, false, false)
+	f.wantState(1, firstStep, stateActive)
 }
 
 func testPassAfterOwnLock(t *testing.T, s TOTPStore) {
@@ -297,9 +374,9 @@ func testPassAfterOwnLock(t *testing.T, s TOTPStore) {
 	f := newFixture(t, s, personOne, factorOne)
 	at := totpAt(startSecond)
 	list, _ := f.drive(stepup.TOTPLockLimit, at)
-	f.wantState(stepup.TOTPLockLimit, 0, true, false)
+	f.wantState(stepup.TOTPLockLimit, 0, stateLocked)
 	f.mustAccept(list[len(list)-1], firstStep)
-	f.wantState(0, firstStep, false, false)
+	f.wantState(0, firstStep, stateActive)
 }
 
 func testPassAfterConcurrentLock(t *testing.T, s TOTPStore) {
@@ -307,10 +384,10 @@ func testPassAfterConcurrentLock(t *testing.T, s TOTPStore) {
 	f := newFixture(t, s, personOne, factorOne)
 	at := totpAt(startSecond)
 	list, _ := f.drive(stepup.TOTPLockLimit, at)
-	f.wantState(stepup.TOTPLockLimit, 0, true, false)
+	f.wantState(stepup.TOTPLockLimit, 0, stateLocked)
 	// The ninth attempt came before the attempt that set the lock.
 	f.mustAccept(list[smallBatch-1], firstStep)
-	f.wantState(0, firstStep, false, false)
+	f.wantState(0, firstStep, stateActive)
 }
 
 func testDisabledStale(t *testing.T, s TOTPStore) {
@@ -318,11 +395,11 @@ func testDisabledStale(t *testing.T, s TOTPStore) {
 	f := newFixture(t, s, personOne, factorOne)
 	list, _ := f.drive(stepup.TOTPDisableLimit, totpAt(startSecond))
 	stale := list[stepup.TOTPDisableLimit-6]
-	f.wantState(stepup.TOTPDisableLimit, 0, true, true)
+	f.wantState(stepup.TOTPDisableLimit, 0, stateDisabled)
 	for range 2 {
 		f.refuseAccept(stale, firstStep, stale.At, stepup.ErrDisabled)
 	}
-	f.wantState(stepup.TOTPDisableLimit, 0, true, true)
+	f.wantState(stepup.TOTPDisableLimit, 0, stateDisabled)
 }
 
 func testResetEndsReservations(t *testing.T, s TOTPStore) {
@@ -330,17 +407,23 @@ func testResetEndsReservations(t *testing.T, s TOTPStore) {
 	f := newFixture(t, s, personOne, factorOne)
 	at := totpAt(startSecond)
 	a := f.mustBegin(at)
-	if err := s.ResetTOTP(t.Context(), personOne, f.entry("reset")); err != nil {
-		t.Fatalf("reset: %v", err)
+	resetErr := s.ResetTOTP(
+		t.Context(),
+		personOne,
+		f.successEntry("reset"),
+		f.entry("reset-refusal"),
+	)
+	if resetErr != nil {
+		t.Fatalf("reset: %v", resetErr)
 	}
 	f.refuseAccept(a, firstStep, at, stepup.ErrNotFound)
 
-	g := newFixture(t, s, personTwo, "tot-2")
+	g := newFixture(t, s, personTwo, factorTwo)
 	b := g.mustBegin(at)
 	g.enroll("tot-3", []byte{3})
 	g.confirm("tot-3")
 	g.refuseAccept(b, firstStep, at, stepup.ErrNotFound)
-	g.wantState(0, 0, false, false)
+	g.wantState(0, 0, stateActive)
 }
 
 func testEarlierStep(t *testing.T, s TOTPStore) {
@@ -349,7 +432,7 @@ func testEarlierStep(t *testing.T, s TOTPStore) {
 	at := totpAt(startSecond)
 	f.mustAccept(f.mustBegin(at), firstStep)
 	f.refuseAccept(f.mustBegin(at), firstStep-1, at, stepup.ErrUsed)
-	f.wantState(1, firstStep, false, false)
+	f.wantState(1, firstStep, stateActive)
 }
 
 func testTwoAcceptsOneStep(t *testing.T, s TOTPStore) {
@@ -364,12 +447,13 @@ func testTwoAcceptsOneStep(t *testing.T, s TOTPStore) {
 		_, err := f.accept(list[i], firstStep, at)
 		return err
 	})
-	if passed, refused, other := tally(errs, stepup.ErrUsed); passed != 1 || refused != racers-1 || other != 0 {
+	got := tally(errs, stepup.ErrUsed)
+	if got.passed != 1 || got.refused != racers-1 || got.other != 0 {
 		t.Fatalf(
 			"accepts at the same time = %d passed, %d ErrUsed, %d other; want 1, %d, 0",
-			passed,
-			refused,
-			other,
+			got.passed,
+			got.refused,
+			got.other,
 			racers-1,
 		)
 	}

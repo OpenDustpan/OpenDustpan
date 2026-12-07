@@ -76,18 +76,26 @@ func (s *fakeTOTPStore) FailAppendOf(object string) {
 	s.failAppend[object] = true
 }
 
-func (s *fakeTOTPStore) EnrollTOTP(_ context.Context, f stepup.TOTP, e audit.Entry) error {
+func (s *fakeTOTPStore) EnrollTOTP(
+	_ context.Context, f stepup.TOTP, e, refusalEntry audit.Entry,
+) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := entryErr(e); err != nil {
+		return err
+	}
+	if err := entryErr(refusalEntry); err != nil {
+		return err
+	}
 	if err := s.requirePerson(f.PersonID); err != nil {
 		if s.is("enroll-no-entry") {
 			return err
 		}
-		s.appendEntry(e)
+		s.appendEntry(refusalEntry)
 		return err
 	}
 	if err := s.checkEnroll(f); err != nil {
-		s.appendEntry(e)
+		s.appendEntry(refusalEntry)
 		return err
 	}
 	if !s.is("keep-caller-sealed") {
@@ -101,28 +109,36 @@ func (s *fakeTOTPStore) EnrollTOTP(_ context.Context, f stepup.TOTP, e audit.Ent
 	return nil
 }
 
-func (s *fakeTOTPStore) ConfirmTOTP(_ context.Context, personID, id string, at time.Time, e audit.Entry) error {
+func (s *fakeTOTPStore) ConfirmTOTP(
+	_ context.Context, r stepup.TOTPRef, at time.Time, e, refusalEntry audit.Entry,
+) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	p, ok := s.pending[personID]
-	if !ok || (p.ID != id && !s.is("confirm-any-pending")) {
-		s.appendEntry(e)
-		return fmt.Errorf("%w: no pending factor %q", stepup.ErrNotFound, id)
+	if err := entryErr(e); err != nil {
+		return err
+	}
+	if err := entryErr(refusalEntry); err != nil {
+		return err
+	}
+	p, ok := s.pending[r.PersonID]
+	if !ok || (p.ID != r.ID && !s.is("confirm-any-pending")) {
+		s.appendEntry(refusalEntry)
+		return fmt.Errorf("%w: no pending factor %q", stepup.ErrNotFound, r.ID)
 	}
 	expired := at.After(p.PendingUntil)
 	if s.is("confirm-expiry-inclusive") {
 		expired = !at.Before(p.PendingUntil)
 	}
 	if expired {
-		s.appendEntry(e)
-		return fmt.Errorf("%w: the pending factor %q", stepup.ErrExpired, id)
+		s.appendEntry(refusalEntry)
+		return fmt.Errorf("%w: the pending factor %q", stepup.ErrExpired, r.ID)
 	}
 	p.Pending = false
-	delete(s.pending, personID)
-	s.forgetReservations(personID)
+	delete(s.pending, r.PersonID)
+	s.forgetReservations(r.PersonID)
 	next := new(fakeFactor)
 	next.TOTP = p
-	s.active[personID] = next
+	s.active[r.PersonID] = next
 	if !s.is("confirm-no-entry") {
 		s.appendEntry(e)
 	}
@@ -207,10 +223,9 @@ func (s *fakeTOTPStore) AcceptStep(
 	return nil
 }
 
-//nolint:revive // The port fixes the signature of this method.
 func (s *fakeTOTPStore) AcceptSignInStep(
 	_ context.Context,
-	personID, totpID string,
+	r stepup.TOTPRef,
 	step int64,
 	at time.Time,
 	refusal audit.Entry,
@@ -221,10 +236,10 @@ func (s *fakeTOTPStore) AcceptSignInStep(
 	if s.is("signin-foreign-ok") {
 		entries = nil
 	}
-	if err := s.gate(refusal, entries, personID, totpID); err != nil {
+	if err := s.gate(refusal, entries, r.PersonID, r.ID); err != nil {
 		return err
 	}
-	f, err := s.signInFactor(personID, totpID)
+	f, err := s.signInFactor(r.PersonID, r.ID)
 	if err != nil {
 		return s.refuse(refusal, err)
 	}
@@ -244,27 +259,26 @@ func (s *fakeTOTPStore) AcceptSignInStep(
 	return nil
 }
 
-//nolint:revive // The port fixes the signature of this method.
 func (s *fakeTOTPStore) FailSignInStep(
 	_ context.Context,
-	personID, totpID string,
+	r stepup.TOTPRef,
 	at time.Time,
 	refusal, lockout audit.Entry,
 ) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.is("fail-entry-late") {
-		if f, ok := s.active[personID]; ok {
+		if f, ok := s.active[r.PersonID]; ok {
 			f.signFailures++
 			if f.signFailures >= stepup.TOTPSignInMaxFailures {
 				f.signLockedUntil = at.Add(stepup.TOTPLockDuration)
 			}
 		}
 	}
-	if err := s.gate(refusal, []audit.Entry{refusal, lockout}, personID, totpID); err != nil {
+	if err := s.gate(refusal, []audit.Entry{refusal, lockout}, r.PersonID, r.ID); err != nil {
 		return err
 	}
-	f, err := s.failFactor(personID, totpID)
+	f, err := s.failFactor(r.PersonID, r.ID)
 	if err != nil {
 		return s.refuse(refusal, err)
 	}
@@ -278,11 +292,19 @@ func (s *fakeTOTPStore) FailSignInStep(
 	return s.countFail(f, at, lockout)
 }
 
-func (s *fakeTOTPStore) ResetTOTP(_ context.Context, personID string, e audit.Entry) error {
+func (s *fakeTOTPStore) ResetTOTP(
+	_ context.Context, personID string, e, refusalEntry audit.Entry,
+) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := entryErr(e); err != nil {
+		return err
+	}
+	if err := entryErr(refusalEntry); err != nil {
+		return err
+	}
 	if !s.idOK(personID) && !s.is("reset-id-unchecked") {
-		s.appendEntry(e)
+		s.appendEntry(refusalEntry)
 		return fmt.Errorf("%w: person ID %q", stepup.ErrInvalid, personID)
 	}
 	if !s.is("reset-no-delete") {
@@ -475,24 +497,44 @@ func (s *fakeTOTPStore) gate(refusal audit.Entry, entries []audit.Entry, ids ...
 }
 
 func (s *fakeTOTPStore) checkEnroll(f stepup.TOTP) error {
-	if !s.is("enroll-no-validate") &&
-		(f.ID == "" || len(f.Sealed) == 0 || !f.Pending || f.PendingUntil.IsZero() || f.PersonID == "") {
+	if !s.is("enroll-no-validate") && !validNewTOTP(f) {
 		return fmt.Errorf("%w: a field of the factor is empty or the factor is not pending", stepup.ErrInvalid)
 	}
 	if s.is("enroll-id-reuse") {
 		return nil
 	}
-	for _, a := range s.active {
-		if a.ID == f.ID {
-			return fmt.Errorf("%w: the factor ID %q is in use", stepup.ErrInvalid, f.ID)
-		}
-	}
-	for id := range s.pending {
-		if s.pending[id].ID == f.ID {
-			return fmt.Errorf("%w: the factor ID %q is in use", stepup.ErrInvalid, f.ID)
-		}
+	if s.activeHasID(f.ID) || s.pendingHasID(f.ID) {
+		return fmt.Errorf("%w: the factor ID %q is in use", stepup.ErrInvalid, f.ID)
 	}
 	return nil
+}
+
+// validNewTOTP reports whether f is a new pending factor with no counter, lock
+// or disable.
+func validNewTOTP(f stepup.TOTP) bool {
+	return f.ID != "" && len(f.Sealed) > 0 && len(f.Sealed) <= 4096 && f.Pending &&
+		!f.PendingUntil.IsZero() && f.PersonID != "" && f.LastStep == 0 && f.Failures == 0 &&
+		f.LockedUntil.IsZero() && !f.Disabled
+}
+
+// activeHasID reports whether an active factor has the ID id.
+func (s *fakeTOTPStore) activeHasID(id string) bool {
+	for _, a := range s.active {
+		if a.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// pendingHasID reports whether a pending factor has the ID id.
+func (s *fakeTOTPStore) pendingHasID(id string) bool {
+	for personID := range s.pending {
+		if s.pending[personID].ID == id {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *fakeTOTPStore) requirePerson(id string) error {

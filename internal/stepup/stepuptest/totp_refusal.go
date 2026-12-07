@@ -29,7 +29,12 @@ func badIDs(person, factor string) [][2]string {
 func testEnrollNoPerson(t *testing.T, s TOTPStore) {
 	t.Helper()
 	e := serverEntry("totp:enroll-no-person", totpAt(entrySecond))
-	err := s.EnrollTOTP(t.Context(), newPending("prn-missing", factorOne, []byte{1}), e)
+	err := s.EnrollTOTP(
+		t.Context(),
+		newPending("prn-missing", factorOne, []byte{1}),
+		serverSuccessEntry(e.Object, e.At),
+		e,
+	)
 	wantErr(t, "enroll for a person that does not exist", err, stepup.ErrInvalid)
 	countAbout(t, s, e.Object, 1)
 	wantErr(t, "factor of the missing person", errOf(s.TOTP(t.Context(), "prn-missing")), stepup.ErrNotFound)
@@ -47,7 +52,7 @@ func testBeginBadID(t *testing.T, s TOTPStore) {
 		countAbout(t, s, e.Object, 1)
 		countAbout(t, s, l.Object, 0)
 	}
-	f.wantState(0, 0, false, false)
+	f.wantState(0, 0, stateActive)
 }
 
 func testSignInBadID(t *testing.T, s TOTPStore) {
@@ -56,11 +61,11 @@ func testSignInBadID(t *testing.T, s TOTPStore) {
 	at := totpAt(startSecond)
 	for _, c := range badIDs(personOne, factorOne) {
 		e := f.entry("signin")
-		err := s.AcceptSignInStep(t.Context(), c[0], c[1], firstStep, at, e)
+		err := s.AcceptSignInStep(t.Context(), stepup.TOTPRef{PersonID: c[0], ID: c[1]}, firstStep, at, e)
 		wantErr(t, "sign-in step with "+c[0]+"/"+c[1], err, stepup.ErrInvalid)
 		countAbout(t, s, e.Object, 1)
 	}
-	f.wantState(0, 0, false, false)
+	f.wantState(0, 0, stateActive)
 }
 
 func testFailBadID(t *testing.T, s TOTPStore) {
@@ -71,7 +76,7 @@ func testFailBadID(t *testing.T, s TOTPStore) {
 		for range stepup.TOTPSignInMaxFailures {
 			r := f.entry("signin-refusal")
 			l := f.entry("signin-lockout")
-			err := s.FailSignInStep(t.Context(), c[0], c[1], at, r, l)
+			err := s.FailSignInStep(t.Context(), stepup.TOTPRef{PersonID: c[0], ID: c[1]}, at, r, l)
 			wantErr(t, "failed check with "+c[0]+"/"+c[1], err, stepup.ErrInvalid)
 			countAbout(t, s, r.Object, 1)
 			countAbout(t, s, l.Object, 0)
@@ -102,10 +107,15 @@ func testResetBadID(t *testing.T, s TOTPStore) {
 	f := newFixture(t, s, personOne, factorOne)
 	for _, bad := range []string{badPerson, "", slashBad} {
 		e := f.entry("reset")
-		wantErr(t, "reset of person "+bad, s.ResetTOTP(t.Context(), bad, e), stepup.ErrInvalid)
+		wantErr(
+			t,
+			"reset of person "+bad,
+			s.ResetTOTP(t.Context(), bad, f.successEntry("reset"), e),
+			stepup.ErrInvalid,
+		)
 		countAbout(t, s, e.Object, 1)
 	}
-	f.wantState(0, 0, false, false)
+	f.wantState(0, 0, stateActive)
 	if got := f.factorNow(); got.ID != factorOne {
 		t.Fatalf("factor after a refused reset = %s, want tot-1", got.ID)
 	}
@@ -138,7 +148,7 @@ func testSignInBadIDForeign(t *testing.T, s TOTPStore) {
 	at := totpAt(startSecond)
 	for _, c := range badIDs(personOne, factorOne) {
 		e := foreign(f.entry("signin"))
-		err := s.AcceptSignInStep(t.Context(), c[0], c[1], firstStep, at, e)
+		err := s.AcceptSignInStep(t.Context(), stepup.TOTPRef{PersonID: c[0], ID: c[1]}, firstStep, at, e)
 		wantErr(t, "sign-in step with "+c[0]+"/"+c[1]+" and a foreign entry", err, audit.ErrInvalidEntry)
 		wantNoEntries(t, s, e.Object)
 	}
@@ -156,7 +166,7 @@ func testFailForeignEntry(t *testing.T, s TOTPStore) {
 			r := f.entry("signin-refusal")
 			l := f.entry("signin-lockout")
 			mutate(&r, &l)
-			err := s.FailSignInStep(t.Context(), f.person, f.factor, at, r, l)
+			err := s.FailSignInStep(t.Context(), stepup.TOTPRef{PersonID: f.person, ID: f.factor}, at, r, l)
 			wantErr(t, "failed check with an entry of another scope", err, audit.ErrInvalidEntry)
 			wantNoEntries(t, s, r.Object, l.Object)
 		}
@@ -172,7 +182,7 @@ func testFailBadIDForeign(t *testing.T, s TOTPStore) {
 	for _, c := range badIDs(personOne, factorOne) {
 		r := foreign(f.entry("signin-refusal"))
 		l := f.entry("signin-lockout")
-		err := s.FailSignInStep(t.Context(), c[0], c[1], at, r, l)
+		err := s.FailSignInStep(t.Context(), stepup.TOTPRef{PersonID: c[0], ID: c[1]}, at, r, l)
 		wantErr(t, "failed check with "+c[0]+"/"+c[1]+" and a foreign entry", err, audit.ErrInvalidEntry)
 		wantNoEntries(t, s, r.Object, l.Object)
 	}
@@ -211,7 +221,7 @@ func testFailAppendFails(t *testing.T, s TOTPStore) {
 	r := f.entry("signin-refusal")
 	l := f.entry("signin-lockout")
 	fa.FailAppendOf(l.Object)
-	if err := s.FailSignInStep(t.Context(), f.person, f.factor, at, r, l); err == nil {
+	if err := s.FailSignInStep(t.Context(), stepup.TOTPRef{PersonID: f.person, ID: f.factor}, at, r, l); err == nil {
 		t.Fatal("failed check with a failed lockout append passed, want an error")
 	}
 	wantNoEntries(t, s, l.Object)

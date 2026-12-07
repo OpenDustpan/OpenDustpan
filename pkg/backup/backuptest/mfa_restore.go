@@ -148,11 +148,24 @@ func (r *mfaRig) activeFactor(person, id string) {
 	f.Pending = true
 	f.PendingUntil = r.now.Add(mfaPendingFor)
 
-	if err := r.s.EnrollTOTP(r.t.Context(), f, r.entry(audit.OutcomeSuccess)); err != nil {
+	err := r.s.EnrollTOTP(
+		r.t.Context(),
+		f,
+		r.entry(audit.OutcomeSuccess),
+		r.entry(audit.OutcomeDenied),
+	)
+	if err != nil {
 		r.t.Fatalf("enroll factor %s: %v", id, err)
 	}
 
-	if err := r.s.ConfirmTOTP(r.t.Context(), person, id, r.now, r.entry(audit.OutcomeSuccess)); err != nil {
+	err = r.s.ConfirmTOTP(
+		r.t.Context(),
+		stepup.TOTPRef{PersonID: person, ID: id},
+		r.now,
+		r.entry(audit.OutcomeSuccess),
+		r.entry(audit.OutcomeDenied),
+	)
+	if err != nil {
 		r.t.Fatalf("confirm factor %s: %v", id, err)
 	}
 }
@@ -182,7 +195,11 @@ func (r *mfaRig) lockSignIn(person, factor string) {
 
 	for i := range stepup.TOTPSignInMaxFailures {
 		err := r.s.FailSignInStep(
-			r.t.Context(), person, factor, r.now, r.entry(audit.OutcomeDenied), r.entry(audit.OutcomeSuccess),
+			r.t.Context(),
+			stepup.TOTPRef{PersonID: person, ID: factor},
+			r.now,
+			r.entry(audit.OutcomeDenied),
+			r.entry(audit.OutcomeSuccess),
 		)
 		if err != nil {
 			r.t.Fatalf("failed sign-in check %d of %s: %v", i, factor, err)
@@ -212,7 +229,13 @@ func (r *mfaRig) mustStepUpLocked(person string) {
 func (r *mfaRig) mustSignInLocked(person, factor string) {
 	r.t.Helper()
 
-	err := r.s.AcceptSignInStep(r.t.Context(), person, factor, r.step()+1, r.now, r.entry(audit.OutcomeDenied))
+	err := r.s.AcceptSignInStep(
+		r.t.Context(),
+		stepup.TOTPRef{PersonID: person, ID: factor},
+		r.step()+1,
+		r.now,
+		r.entry(audit.OutcomeDenied),
+	)
 	if !errors.Is(err, stepup.ErrLocked) {
 		r.t.Fatalf("sign-in of %s with %s: err = %v, want ErrLocked", person, factor, err)
 	}
@@ -309,19 +332,40 @@ func testMFAUsedCode(t *testing.T, newStore MFARestoreFactory) {
 	r.person("prn-code")
 
 	ds := codes("a", mfa.RecoveryCodeCount)
-	if err := r.s.ReplaceRecoveryCodes(t.Context(), "prn-code", ds, r.entry(audit.OutcomeSuccess)); err != nil {
+	err := r.s.ReplaceRecoveryCodes(
+		t.Context(),
+		"prn-code",
+		ds,
+		r.entry(audit.OutcomeSuccess),
+		r.entry(audit.OutcomeDenied),
+	)
+	if err != nil {
 		t.Fatalf("store recovery codes: %v", err)
 	}
 
 	b := r.backup()
 
-	if _, err := r.s.UseRecoveryCode(t.Context(), "prn-code", ds[0], r.entry(audit.OutcomeSuccess)); err != nil {
-		t.Fatalf("use a recovery code: %v", err)
+	_, useErr := r.s.UseRecoveryCode(
+		t.Context(),
+		"prn-code",
+		ds[0],
+		r.entry(audit.OutcomeSuccess),
+		r.entry(audit.OutcomeDenied),
+	)
+	if useErr != nil {
+		t.Fatalf("use a recovery code: %v", useErr)
 	}
 
 	r.replaceAccess(b)
 
-	if _, err := r.s.UseRecoveryCode(t.Context(), "prn-code", ds[0], r.entry(audit.OutcomeDenied)); err == nil {
+	_, useErr = r.s.UseRecoveryCode(
+		t.Context(),
+		"prn-code",
+		ds[0],
+		r.entry(audit.OutcomeSuccess),
+		r.entry(audit.OutcomeDenied),
+	)
+	if useErr == nil {
 		t.Fatal("the used recovery code works again after the restore")
 	}
 
@@ -343,7 +387,13 @@ func testMFALockAndStepKept(t *testing.T, newStore MFARestoreFactory) {
 
 	b := r.backup()
 
-	err := r.s.AcceptSignInStep(t.Context(), "prn-lock", "tot-lock", r.step(), r.now, r.entry(audit.OutcomeDenied))
+	err := r.s.AcceptSignInStep(
+		t.Context(),
+		stepup.TOTPRef{PersonID: "prn-lock", ID: "tot-lock"},
+		r.step(),
+		r.now,
+		r.entry(audit.OutcomeDenied),
+	)
 	if err != nil {
 		t.Fatalf("use a step: %v", err)
 	}
@@ -456,8 +506,14 @@ func testMFALockMatchedByPerson(t *testing.T, newStore MFARestoreFactory) {
 
 	b := r.backup()
 
-	if err := r.s.ResetTOTP(t.Context(), "prn-match", r.entry(audit.OutcomeSuccess)); err != nil {
-		t.Fatalf("reset the factor: %v", err)
+	resetErr := r.s.ResetTOTP(
+		t.Context(),
+		"prn-match",
+		r.entry(audit.OutcomeSuccess),
+		r.entry(audit.OutcomeDenied),
+	)
+	if resetErr != nil {
+		t.Fatalf("reset the factor: %v", resetErr)
 	}
 
 	r.activeFactor("prn-match", "tot-new")
@@ -488,7 +544,14 @@ func testMFAClearedCodes(t *testing.T, newStore MFARestoreFactory) {
 	b := r.backup()
 
 	ds := codes("b", mfa.RecoveryCodeCount)
-	if err := r.s.ReplaceRecoveryCodes(t.Context(), "prn-codes", ds, r.entry(audit.OutcomeSuccess)); err != nil {
+	err := r.s.ReplaceRecoveryCodes(
+		t.Context(),
+		"prn-codes",
+		ds,
+		r.entry(audit.OutcomeSuccess),
+		r.entry(audit.OutcomeDenied),
+	)
+	if err != nil {
 		t.Fatalf("store recovery codes: %v", err)
 	}
 
@@ -530,7 +593,14 @@ func testMFANoCodeEntry(t *testing.T, newStore MFARestoreFactory) {
 		b := r.backup()
 
 		ds := codes("c", mfa.RecoveryCodeCount)
-		if err := r.s.ReplaceRecoveryCodes(t.Context(), "prn-kept", ds, r.entry(audit.OutcomeSuccess)); err != nil {
+		err := r.s.ReplaceRecoveryCodes(
+			t.Context(),
+			"prn-kept",
+			ds,
+			r.entry(audit.OutcomeSuccess),
+			r.entry(audit.OutcomeDenied),
+		)
+		if err != nil {
 			t.Fatalf("store recovery codes: %v", err)
 		}
 
@@ -601,7 +671,13 @@ func mfaRefusals() []mfaRefusal {
 			name: "confirm with no pending factor",
 			want: stepup.ErrNotFound,
 			call: func(r *mfaRig, e audit.Entry) error {
-				return r.s.ConfirmTOTP(r.t.Context(), "prn-refused", "tot-none", r.now, e)
+				return r.s.ConfirmTOTP(
+					r.t.Context(),
+					stepup.TOTPRef{PersonID: "prn-refused", ID: "tot-none"},
+					r.now,
+					r.entry(audit.OutcomeSuccess),
+					e,
+				)
 			},
 		},
 		{
@@ -615,14 +691,24 @@ func mfaRefusals() []mfaRefusal {
 				f.Pending = true
 				f.PendingUntil = r.now.Add(mfaPendingFor)
 
-				return r.s.EnrollTOTP(r.t.Context(), f, e)
+				return r.s.EnrollTOTP(
+					r.t.Context(),
+					f,
+					r.entry(audit.OutcomeSuccess),
+					e,
+				)
 			},
 		},
 		{
 			name: "reset with a person ID that is not valid",
 			want: stepup.ErrInvalid,
 			call: func(r *mfaRig, e audit.Entry) error {
-				return r.s.ResetTOTP(r.t.Context(), "prn refused", e)
+				return r.s.ResetTOTP(
+					r.t.Context(),
+					"prn refused",
+					r.entry(audit.OutcomeSuccess),
+					e,
+				)
 			},
 		},
 	}

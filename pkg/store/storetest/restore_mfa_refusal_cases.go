@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -306,7 +307,12 @@ func (l *lockedLog) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	return l.buf.Write(p) //nolint:wrapcheck // bytes.Buffer.Write never fails.
+	n, err := l.buf.Write(p)
+	if err != nil {
+		return n, fmt.Errorf("write the log buffer: %w", err)
+	}
+
+	return n, nil
 }
 
 // String returns the text of the buffer.

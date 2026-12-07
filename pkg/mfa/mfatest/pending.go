@@ -57,6 +57,11 @@ func pendingCases() []pendingCase {
 		{name: "a complete whose session write fails keeps the pending sign-in", test: testPendingSessionWriteFails},
 		{name: "a complete for a session of another person fails with ErrInvalid", test: testPendingOtherPersonSession},
 		{
+			name: "a complete for a person that was deleted during the pending sign-in fails with ErrInvalid " +
+				"and keeps the pending sign-in",
+			test: testPendingPersonDeleted,
+		},
+		{
 			name: "a session from CompletePending reads back through session.Store and meets each check of CreateSession",
 			test: testPendingSessionChecks,
 		},
@@ -117,12 +122,24 @@ func testRecoveryNotPerson(t *testing.T, s Store) {
 
 	for i, id := range []string{"prn-svc", "prn-agent", "prn-missing"} {
 		replaceObject := "recovery:refuse-replace-" + strconv.Itoa(i)
-		err := s.ReplaceRecoveryCodes(t.Context(), id, ds, denialEntry(replaceObject, at(40)))
+		err := s.ReplaceRecoveryCodes(
+			t.Context(),
+			id,
+			ds,
+			entry(replaceObject, at(40)),
+			denialEntry(replaceObject, at(40)),
+		)
 		wantPersonRefusal(t, "replace for "+id, err, mfa.ErrInvalid)
 		wantOneDenial(t, s, replaceObject)
 
 		useObject := "recovery:refuse-use-" + strconv.Itoa(i)
-		_, err = s.UseRecoveryCode(t.Context(), id, ds[0], denialEntry(useObject, at(41)))
+		_, err = s.UseRecoveryCode(
+			t.Context(),
+			id,
+			ds[0],
+			entry(useObject, at(41)),
+			denialEntry(useObject, at(41)),
+		)
 		wantPersonRefusal(t, "use for "+id, err, mfa.ErrInvalid)
 		wantOneDenial(t, s, useObject)
 
@@ -299,7 +316,14 @@ func recoveryDigestsOf(set string) []mfa.Digest {
 func mustReplace(t *testing.T, s Store, id string, ds []mfa.Digest, object string) {
 	t.Helper()
 
-	if err := s.ReplaceRecoveryCodes(t.Context(), id, ds, entry(object, at(10))); err != nil {
+	err := s.ReplaceRecoveryCodes(
+		t.Context(),
+		id,
+		ds,
+		entry(object, at(10)),
+		denialEntry(object, at(10)),
+	)
+	if err != nil {
 		t.Fatalf("replace the codes of %s: %v", id, err)
 	}
 }
@@ -396,6 +420,7 @@ func testRecoveryReplace(t *testing.T, s Store) {
 		id,
 		first[0],
 		entry("recovery:use-old", at(11)),
+		denialEntry("recovery:use-old", at(11)),
 	)
 
 	if !errors.Is(err, mfa.ErrNotFound) {
@@ -407,6 +432,7 @@ func testRecoveryReplace(t *testing.T, s Store) {
 		id,
 		second[0],
 		entry("recovery:use-new", at(12)),
+		denialEntry("recovery:use-new", at(12)),
 	)
 
 	if err != nil || left != mfa.RecoveryCodeCount-1 {
@@ -438,7 +464,13 @@ func testRecoveryCount(t *testing.T, s Store) {
 	} {
 		object := "recovery:replace-bad-" + strings.ReplaceAll(name, " ", "-")
 
-		err := s.ReplaceRecoveryCodes(t.Context(), id, ds, entry(object, at(11)))
+		err := s.ReplaceRecoveryCodes(
+			t.Context(),
+			id,
+			ds,
+			entry(object, at(11)),
+			denialEntry(object, at(11)),
+		)
 		if !errors.Is(err, mfa.ErrInvalid) {
 			t.Fatalf("replace with %s: err = %v, want ErrInvalid", name, err)
 		}
@@ -450,8 +482,15 @@ func testRecoveryCount(t *testing.T, s Store) {
 		wantLeft(t, s, id, mfa.RecoveryCodeCount)
 	}
 
-	if _, err := s.UseRecoveryCode(t.Context(), id, set[0], entry("recovery:use-kept", at(12))); err != nil {
-		t.Fatalf("use of a code of the kept set: %v", err)
+	_, useErr := s.UseRecoveryCode(
+		t.Context(),
+		id,
+		set[0],
+		entry("recovery:use-kept", at(12)),
+		denialEntry("recovery:use-kept", at(12)),
+	)
+	if useErr != nil {
+		t.Fatalf("use of a code of the kept set: %v", useErr)
 	}
 }
 
@@ -462,7 +501,13 @@ func testRecoveryUseOnce(t *testing.T, s Store) {
 	set := recoveryDigestsOf("a")
 	mustReplace(t, s, id, set, "recovery:replace")
 
-	left, err := s.UseRecoveryCode(t.Context(), id, set[3], entry("recovery:use-1", at(11)))
+	left, err := s.UseRecoveryCode(
+		t.Context(),
+		id,
+		set[3],
+		entry("recovery:use-1", at(11)),
+		denialEntry("recovery:use-1", at(11)),
+	)
 	if err != nil || left != mfa.RecoveryCodeCount-1 {
 		t.Fatalf("first use = %d, %v; want %d, nil", left, err, mfa.RecoveryCodeCount-1)
 	}
@@ -472,6 +517,7 @@ func testRecoveryUseOnce(t *testing.T, s Store) {
 		id,
 		set[3],
 		entry("recovery:use-2", at(12)),
+		denialEntry("recovery:use-2", at(12)),
 	)
 
 	if !errors.Is(err, mfa.ErrNotFound) {
@@ -494,6 +540,7 @@ func testRecoveryUseOnce(t *testing.T, s Store) {
 		id,
 		flipped(set[4]),
 		entry("recovery:use-3", at(13)),
+		denialEntry("recovery:use-3", at(13)),
 	)
 
 	if !errors.Is(err, mfa.ErrNotFound) {
@@ -513,6 +560,7 @@ func testRecoveryOtherPerson(t *testing.T, s Store) {
 		other,
 		set[0],
 		entry("recovery:use-other", at(11)),
+		denialEntry("recovery:use-other", at(11)),
 	)
 
 	if !errors.Is(err, mfa.ErrNotFound) {
@@ -539,7 +587,14 @@ func testRecoveryConcurrent(t *testing.T, s Store) {
 
 	for i := range callers {
 		wg.Go(func() {
-			_, err := s.UseRecoveryCode(t.Context(), id, set[0], entry("recovery:use-"+strconv.Itoa(i), at(11)))
+			object := "recovery:use-" + strconv.Itoa(i)
+			_, err := s.UseRecoveryCode(
+				t.Context(),
+				id,
+				set[0],
+				entry(object, at(11)),
+				denialEntry(object, at(11)),
+			)
 
 			switch {
 			case err == nil:
@@ -796,6 +851,38 @@ func testPendingOtherPersonSession(t *testing.T, s Store) {
 	}
 }
 
+func testPendingPersonDeleted(t *testing.T, s Store) {
+	t.Helper()
+
+	id := personID(t, s)
+	d := mustCreatePending(t, s, 1, id)
+
+	if err := s.DeletePrincipal(t.Context(), id, entry(principal.Ref(id), at(2))); err != nil {
+		t.Fatalf("delete the person: %v", err)
+	}
+
+	_, err := s.CompletePending(
+		t.Context(),
+		d,
+		at(2),
+		completionOf(t, 1, id, "pending:complete-deleted"),
+	)
+
+	if !errors.Is(err, mfa.ErrInvalid) {
+		t.Fatalf("complete for a deleted person: err = %v, want ErrInvalid", err)
+	}
+
+	wantPending(t, s, d, 2)
+
+	if _, err := s.GetSession(t.Context(), "ses-1"); !errors.Is(err, session.ErrNotFound) {
+		t.Fatalf("session after the refusal: err = %v, want ErrNotFound", err)
+	}
+
+	if got := entries(t, s, "pending:complete-deleted"); len(got) != 0 {
+		t.Fatalf("entries of the refused complete = %d, want 0", len(got))
+	}
+}
+
 func testPendingSessionChecks(t *testing.T, s Store) {
 	t.Helper()
 
@@ -972,7 +1059,13 @@ func testScopeRefused(t *testing.T, s Store) {
 	mustReplace(t, s, id, set, "recovery:replace")
 	d := mustCreatePending(t, s, 1, id)
 
-	err := s.ReplaceRecoveryCodes(t.Context(), id, recoveryDigestsOf("b"), otherScope("recovery:replace-scope", at(11)))
+	err := s.ReplaceRecoveryCodes(
+		t.Context(),
+		id,
+		recoveryDigestsOf("b"),
+		otherScope("recovery:replace-scope", at(11)),
+		denialEntry("recovery:replace-scope", at(11)),
+	)
 	if !errors.Is(err, audit.ErrInvalidEntry) {
 		t.Fatalf("replace with an entry of another scope: err = %v, want audit.ErrInvalidEntry", err)
 	}
@@ -982,6 +1075,7 @@ func testScopeRefused(t *testing.T, s Store) {
 		id,
 		set[0],
 		otherScope("recovery:use-scope", at(12)),
+		denialEntry("recovery:use-scope", at(12)),
 	)
 
 	if !errors.Is(err, audit.ErrInvalidEntry) {
