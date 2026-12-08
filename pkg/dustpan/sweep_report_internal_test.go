@@ -1722,25 +1722,113 @@ func (c *countingPuts) Put(ctx context.Context, key blob.Key, r io.Reader) error
 func TestBadHeaderCreatesNoBlob(t *testing.T) {
 	t.Parallel()
 
-	f := newSweepFixture(t)
-	seed := seedReportSweep(t, f)
-
-	counting := &countingPuts{Store: f.blobs, puts: 0}
-	seed.store.blobs = counting
-
-	body := `{"format":"opendustpan-sweep-report","version":1,` +
-		`"scopes":[{"provider":"aws","scope":"999999999999"}]}` + "\n"
-
-	err := seed.store.StoreSweepReport(t.Context(), seed.claim, seed.fence, strings.NewReader(body))
-	if err == nil {
-		t.Fatal("StoreSweepReport with a refused header: nil error, want a refusal")
+	tests := []struct {
+		name string
+		body string
+		want error
+	}{
+		{
+			name: "scope outside the target",
+			body: `{"format":"opendustpan-sweep-report","version":1,` +
+				`"scopes":[{"provider":"aws","scope":"999999999999"}]}` + "\n",
+			want: nil,
+		},
+		{name: "empty body", body: "", want: errNoReportHeader},
+		{name: "empty first line", body: "\n", want: errNoReportHeader},
 	}
 
-	if counting.puts != 0 {
-		t.Fatalf("blob puts after a refused header = %d, want 0", counting.puts)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newSweepFixture(t)
+			seed := seedReportSweep(t, f)
+
+			counting := &countingPuts{Store: f.blobs, puts: 0}
+			seed.store.blobs = counting
+
+			err := seed.store.StoreSweepReport(t.Context(), seed.claim, seed.fence, strings.NewReader(tt.body))
+			if err == nil {
+				t.Fatal("StoreSweepReport with a refused header: nil error, want a refusal")
+			}
+
+			if tt.want != nil && !errors.Is(err, tt.want) {
+				t.Fatalf("StoreSweepReport error = %v, want %v", err, tt.want)
+			}
+
+			if counting.puts != 0 {
+				t.Fatalf("blob puts after a refused header = %d, want 0", counting.puts)
+			}
+
+			requireSweepFailed(t, f, seed)
+		})
+	}
+}
+
+// anyPoolStore returns a valid sweep pool of one namespace for every ID,
+// the empty ID too. It stands for a pool store that does not refuse a bad ID,
+// so a test reaches the layer above it.
+type anyPoolStore struct {
+	runner.PoolStore
+
+	ns namespace.Name
+}
+
+func (a anyPoolStore) Pool(_ context.Context, id string) (runner.Pool, error) {
+	var p runner.Pool
+
+	p.ID = id
+	p.Namespace = a.ns
+	p.Purpose = runner.PurposeSweeps
+
+	return p, nil
+}
+
+// operationOfKind returns an operation that has only the kind set.
+func operationOfKind(kind durable.Kind) durable.Operation {
+	var op durable.Operation
+
+	op.Kind = kind
+
+	return op
+}
+
+// TestCheckSweepPoolRefusesBadKind proves that checkSweepPool refuses the kind
+// of an operation that is not a sweep kind, with no help from the pool store:
+// the fake store accepts every ID.
+func TestCheckSweepPoolRefusesBadKind(t *testing.T) {
+	t.Parallel()
+
+	ns := namespace.Name("acme")
+	var store sweepReportStore
+
+	store.pools = anyPoolStore{PoolStore: nil, ns: ns}
+	fence := namespace.Fence{Namespace: ns, FailoverVersion: 1}
+
+	tests := []struct {
+		name string
+		kind durable.Kind
+	}{
+		{name: "kind of another form", kind: durable.Kind("runner.job")},
+		{name: "sweep prefix with an empty ID", kind: durable.Kind(runner.SweepKindPrefix)},
 	}
 
-	requireSweepFailed(t, f, seed)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := store.checkSweepPool(t.Context(), operationOfKind(tt.kind), fence)
+			if !errors.Is(err, durable.ErrClaimLost) {
+				t.Fatalf("checkSweepPool(%q) = %v, want ErrClaimLost", tt.kind, err)
+			}
+		})
+	}
+
+	// Control: a sweep kind with an ID passes, so the refusals above come from the kind.
+	good := operationOfKind(durable.Kind(runner.SweepKindPrefix + "pool-1"))
+	if err := store.checkSweepPool(t.Context(), good, fence); err != nil {
+		t.Fatalf("checkSweepPool with a sweep kind = %v, want nil", err)
+	}
 }
 
 // poolIDOfClaim returns the pool ID of the operation of the claim, from its

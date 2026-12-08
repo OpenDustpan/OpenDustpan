@@ -312,6 +312,9 @@ func checkLiveClaim(op durable.Operation, c durable.Claim, now time.Time) error 
 func (s *sweepReportStore) checkSweepPool(
 	ctx context.Context, op durable.Operation, fence namespace.Fence,
 ) error {
+	// Defense in depth: the pool store refuses an unknown or empty pool ID too.
+	// This check stays so that a kind that is not a sweep kind never reaches
+	// the pool store, and it does not rely on that layer.
 	poolID, err := runner.SweepPoolID(op.Kind)
 	if err != nil {
 		return fmt.Errorf("%w: %w", durable.ErrClaimLost, err)
@@ -427,10 +430,6 @@ func readAndCheckHeader(r io.Reader, target unmanaged.Target) ([]byte, io.Reader
 		)
 	case err != nil && !errors.Is(err, io.EOF):
 		return nil, nil, fmt.Errorf("read the sweep report: %w", err)
-	}
-
-	if len(raw) == 0 {
-		return nil, nil, errNoReportHeader
 	}
 
 	line := bytes.TrimSuffix(raw, []byte("\n"))
