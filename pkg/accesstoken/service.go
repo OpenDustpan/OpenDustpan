@@ -287,7 +287,7 @@ func (s *Service) Get(ctx context.Context, id string) (Token, error) {
 func (s *Service) CheckActive(ctx context.Context, id string) error {
 	t, err := s.store.GetToken(ctx, id)
 	if errors.Is(err, ErrNotFound) {
-		return fmt.Errorf("%w: access token not found", identity.ErrUnauthenticated)
+		return refuse(ReasonUnknown, "", nil)
 	}
 
 	if err != nil {
@@ -295,12 +295,12 @@ func (s *Service) CheckActive(ctx context.Context, id string) error {
 	}
 
 	if status := t.StatusAt(s.Now()); status != StatusActive {
-		return fmt.Errorf("%w: access token %s", identity.ErrUnauthenticated, status)
+		return refuse(reasonOfStatus(status), t.ID, nil)
 	}
 
 	owner, err := s.principals.GetPrincipal(ctx, t.PrincipalID)
 	if errors.Is(err, principal.ErrNotFound) {
-		return fmt.Errorf("%w: principal of access token is gone", identity.ErrUnauthenticated)
+		return refuse(ReasonPrincipalDisabled, t.ID, nil)
 	}
 
 	if err != nil {
@@ -308,7 +308,7 @@ func (s *Service) CheckActive(ctx context.Context, id string) error {
 	}
 
 	if !owner.DisabledAt.IsZero() {
-		return fmt.Errorf("%w: the principal of the access token is disabled", identity.ErrUnauthenticated)
+		return refuse(ReasonPrincipalDisabled, t.ID, nil)
 	}
 
 	// Defense in depth: the check at the use of the token runs when an update
@@ -681,20 +681,20 @@ func (s *Service) SweepInactive(ctx context.Context, e audit.Entry) (SweepResult
 // closed.
 func (s *Service) AuthenticateToken(ctx context.Context, raw string) (identity.Principal, error) {
 	if !LooksLikeSecret(raw) {
-		return identity.Principal{}, identity.ErrUnauthenticated
+		return identity.Principal{}, refuse(ReasonNotSecret, "", nil)
 	}
 
 	digest := digestOfRaw(raw)
 
 	m, err := s.store.GetTokenByDigest(ctx, digest)
 	if errors.Is(err, ErrNotFound) {
-		return identity.Principal{}, identity.ErrUnauthenticated
+		return identity.Principal{}, refuse(ReasonUnknown, "", nil)
 	}
 
 	// A stored token of a kind that this version does not know never
 	// authenticates: it is a row of another version.
 	if errors.Is(err, ErrUnknownKind) {
-		return identity.Principal{}, fmt.Errorf("%w: %w", identity.ErrUnauthenticated, err)
+		return identity.Principal{}, refuse(ReasonUnknownKind, "", err)
 	}
 
 	if err != nil {
@@ -702,7 +702,7 @@ func (s *Service) AuthenticateToken(ctx context.Context, raw string) (identity.P
 	}
 
 	if !m.Digest.Equal(digest) {
-		return identity.Principal{}, identity.ErrUnauthenticated
+		return identity.Principal{}, refuse(ReasonUnknown, "", nil)
 	}
 
 	// Defense in depth: the store decode refuses an unknown kind too. This
@@ -710,17 +710,16 @@ func (s *Service) AuthenticateToken(ctx context.Context, raw string) (identity.P
 	// lets a token of an unknown kind act as a token of a person.
 	credential, err := credentialOf(m.Token.Kind)
 	if err != nil {
-		return identity.Principal{}, fmt.Errorf("%w: %w", identity.ErrUnauthenticated, err)
+		return identity.Principal{}, refuse(ReasonUnknownKind, m.Token.ID, err)
 	}
 
 	now := s.Now()
 	if status := m.Token.StatusAt(now); status != StatusActive {
-		return identity.Principal{}, fmt.Errorf("%w: access token %s", identity.ErrUnauthenticated, status)
+		return identity.Principal{}, refuse(reasonOfStatus(status), m.Token.ID, nil)
 	}
 
 	if !m.Owner.DisabledAt.IsZero() {
-		return identity.Principal{}, fmt.Errorf("%w: the principal of the access token is disabled",
-			identity.ErrUnauthenticated)
+		return identity.Principal{}, refuse(ReasonPrincipalDisabled, m.Token.ID, nil)
 	}
 
 	// Defense in depth: no token is made for this subject, and the
@@ -728,8 +727,7 @@ func (s *Service) AuthenticateToken(ctx context.Context, raw string) (identity.P
 	// that a token row of another version never acts as the namespace
 	// service principal.
 	if identity.IsNamespaceServiceSubject(m.Owner.Subject) {
-		return identity.Principal{}, fmt.Errorf("%w: an access token cannot act as the namespace service principal",
-			identity.ErrUnauthenticated)
+		return identity.Principal{}, refuse(ReasonNamespaceService, m.Token.ID, nil)
 	}
 
 	if err := s.checkPolicyActive(ctx, m, now); err != nil {
@@ -813,7 +811,7 @@ func (s *Service) checkPolicyActive(ctx context.Context, m Match, now time.Time)
 		if allow, err := s.tempAdminExempt(ctx, o.Subject, now); err != nil {
 			return err
 		} else if !allow {
-			return fmt.Errorf("%w: access token inactive for %s", identity.ErrUnauthenticated, p.Inactivity)
+			return refuse(ReasonTokenInactive, t.ID, nil)
 		}
 	}
 
@@ -821,8 +819,7 @@ func (s *Service) checkPolicyActive(ctx context.Context, m Match, now time.Time)
 		if allow, err := s.tempAdminExempt(ctx, o.Subject, now); err != nil {
 			return err
 		} else if !allow {
-			return fmt.Errorf("%w: the user account of the access token is inactive for %s",
-				identity.ErrUnauthenticated, p.Inactivity)
+			return refuse(ReasonAccountInactive, t.ID, nil)
 		}
 	}
 

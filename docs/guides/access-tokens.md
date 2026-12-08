@@ -61,15 +61,27 @@ administrator with `server:read-tokens` lists every token with
 `GET /api/server/tokens`. A service principal's tokens are listed with
 `GET /api/server/principals/{principal}/tokens`.
 
-The own list takes these query values. Any other name, for example `status`,
+The own list takes these query values. Any other name, for example
 `principal`, `limit` or `cursor`, gets `400` with the code `request.invalid-query`.
 A `pageSize` that is not a number from 1 to 200 gets `400` with the code
-`request.page-size-invalid`.
+`request.page-size-invalid`. A `status` that is not one of the three values, or
+that appears more than once, gets `400` with the code `request.invalid-query`.
 
 | Query | Meaning |
 | --- | --- |
 | `pageSize` | From 1 to 200. The default is 50. |
 | `pageToken` | The `nextPageToken` of the page before. |
+| `status` | `active`, `expiring` or `ended`. Without it, the list shows every token of the person. `ended` is a token that is expired, revoked or disabled. |
+
+To find your own ended tokens, list them with `status=ended`:
+
+```sh
+curl -s -H "Authorization: Bearer $TOKEN" \
+  "https://dustpan.example.com/api/dustpan/v1/me/tokens?status=ended"
+```
+
+The list always shows the tokens of the person that sends the request. No query
+value shows the tokens of another person.
 
 The own list is ordered with the newest token first. The answer has `tokens`
 and `nextPageToken`. It has no `total`.
@@ -264,8 +276,10 @@ person account when the policy allows it. The break-glass accounts and the
 temporary administrators in use are exempt.
 
 A token that the server refuses gets `401` with the code `auth.unauthenticated`.
-The reason stays in the server log. The answer does not name the reason, so
-an expired, revoked, disabled or replaced token look the same to the client.
+The answer does not name the reason, so an expired, revoked, disabled or
+replaced token look the same to the client, and the same as a value that no
+token has. The server writes the reason in the audit log: see
+[Refused access token entries](audit-log.md#refused-access-token-entries).
 
 ## Expiry warnings
 
@@ -308,6 +322,7 @@ The policy has these fields. A `PATCH` takes any subset of them:
 | `disableTokens` | `true` | `true` or `false` | Disable the inactive tokens. |
 | `disableAccounts` | `true` | `true` or `false` | Disable the inactive person accounts. |
 | `exchangeLifetimeSeconds` | 3600 | 60 to 86400 | The life of a token that a workload gets in an exchange. |
+| `rotationOverlapSeconds` | 86400 (24 hours) | Read only | How long the old token of a rotation stays valid when the request names no end time. A `PATCH` that holds this field gets `400`. |
 | `updatedAt` | `null` | Read only | The time of the last change. |
 
 The field `disableBreakGlass` has no effect. A read of the policy still shows it,
@@ -357,7 +372,7 @@ change is 900 seconds by default. Set the window to `0` to turn the check off.
 | `token.already-exists` | `409` | The name or the secret is already used. |
 | `token.unknown-kind` | `409` | The stored token has a kind that this version does not know. A read, a revoke or a rotation fails and the token stays as it is. The token never signs in. On the routes for your own tokens, only the owner of the token gets this answer. Any other person gets `token.not-found`. |
 | `token.wrong-kind` | `400` | The route is for the other kind of token. |
-| `request.invalid-query` | `400` | On `GET /api/server/tokens`, a `status` value that is not `active`, `expiring` or `ended`, or a `limit` that is not a number. `limit=0` also gets this code. On the own list, a query name other than `pageSize` and `pageToken`. |
+| `request.invalid-query` | `400` | On `GET /api/server/tokens`, a `status` value that is not `active`, `expiring` or `ended`, or a `limit` that is not a number. `limit=0` also gets this code. On the own list, a query name other than `pageSize`, `pageToken` and `status`, or a `status` that is not `active`, `expiring` or `ended`. |
 | `token.invalid` | `400` | On `GET /api/server/tokens`, a `limit` above 1000, or a `cursor` that is not a `nextCursor` of the server. |
 | `request.page-size-invalid` | `400` | On the own list, a `pageSize` that is not a number from 1 to 200. |
 | `access.denied` | `403` | The caller lacks the action of the route. A revoke of an unknown ID on `DELETE /api/server/tokens/{id}` gets this answer when the caller lacks `server:manage-tokens`. |

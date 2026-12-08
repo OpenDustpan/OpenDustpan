@@ -301,7 +301,7 @@ Repeated refusals in a window of 1 minute write one entry and a count (see [The 
 Every API writes it. These are the Pulumi Cloud-compatible API, the TFE-compatible API, the OpenTofu HTTP backend, the inventory, context, audit, profile and runner APIs, and the installation API.
 A list that shows only the items that the principal may read does not write an entry for each item that it leaves out.
 The entry is in the namespace of the object. An object with no namespace, or with a namespace that does not exist, writes the entry in the installation log (`@server`). For a namespace that does not exist, the `reason` ends with `(namespace NAME does not exist)`.
-A request with no valid credential answers 401 and writes no entry, because it has no principal.
+A request with no valid credential answers 401 and writes no denial entry, because it has no principal. A value that has the form of an access token and that the server refuses writes the entry in [Refused access token entries](#refused-access-token-entries).
 
 - `subject`, `tokenID`, `principalKind` and `jobID`: the principal that was refused.
 - `action` and `object`: the action that the route needs, and the object that it needs it on.
@@ -355,6 +355,42 @@ The aggregate writes one entry for each window in the installation log (`@server
 The server starts no background task for the limit, so the count of a quiet key waits for the next denial.
 When the server stops with a signal, it writes the counts that it still holds, within 5 seconds.
 A server that ends in another way loses these counts, and a restart starts with no counts.
+
+### Refused access token entries
+
+The server refuses a value that has the form of an access token secret. It then writes one entry in the installation log (`@server`). The client gets the same `401` for each reason. The entry is the only place that tells the reasons apart.
+
+- `action`: `token:authenticate`. No role holds this action: it names the refusal only.
+- `outcome`: `denied`. `kind`: `change`. `channel`: `api`.
+- `subject`: `token:` and the ID of the token, or `token:unknown` when no token has the value.
+- `tokenID`: the ID of the token. It is empty when no token has the value.
+- `reason`: one of the values below.
+- `sourceIP` and `requestID`: the address and the request ID of the refused request.
+
+An entry never holds the value, its digest or a part of it.
+
+| `reason` | Meaning |
+| --- | --- |
+| `unknown token` | No token has the value. |
+| `expired` | The expiry of the token passed. |
+| `revoked` | The token was revoked. |
+| `disabled` | The inactivity sweep disabled the token. |
+| `principal disabled` | The principal of the token is disabled or deleted. |
+| `namespace service principal` | The token belongs to the namespace service principal, which no token can act as. |
+| `token inactive` | The token was not used for longer than the inactivity period of the policy. |
+| `account inactive` | The account of the person was not used for longer than the inactivity period. |
+| `unknown kind` | The token has a kind that this version does not know. |
+| `maker without path` | A service token whose maker lost access to its principal. |
+
+A value that does not have the form of an access token secret writes no entry here: another sign-in method can accept it. A source that sent too many refused values gets the rate-limit answer and writes no entry for the refusals over the limit.
+If the server cannot write the entry, the client still gets the `401`. The server logs the failure and counts it in `dustpan_audit_append_failures_total` (see "Alert on failed logging").
+
+To find the refusals of one token, read the entries of `@server` and look for the `tokenID`.
+
+```sh
+curl -s -H "Authorization: Bearer $TOKEN" \
+  "https://dustpan.example.com/api/audit/entries?organization=@server"
+```
 
 ### Refused dev sign-ins
 

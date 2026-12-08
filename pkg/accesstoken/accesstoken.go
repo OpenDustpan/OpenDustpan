@@ -194,7 +194,8 @@ const (
 	// FilterExpiring keeps the active tokens that expire within
 	// ExpiringWithin.
 	FilterExpiring Filter = "expiring"
-	// FilterEnded keeps the tokens that were revoked or that expired.
+	// FilterEnded keeps the tokens that were revoked, that expired or that
+	// the inactivity disable ended.
 	FilterEnded Filter = "ended"
 )
 

@@ -67,7 +67,10 @@ var (
 		"invalid token list query: status is active, expiring or ended, and limit is a number from 1 to 1000",
 	)
 	errOwnTokenQuery = errors.New(
-		"invalid token list query: the names are pageSize and pageToken; cursor, limit and status are not names of this route",
+		"invalid token list query: the names are pageSize, pageToken and status; cursor, limit and principal are not names of this route",
+	)
+	errOwnTokenStatus = errors.New(
+		"invalid status: send one value, active, expiring or ended, or send no status for every token",
 	)
 	errOwnTokenPageSize = errors.New(
 		"invalid pageSize: send a number from 1 to " + strconv.Itoa(audit.MaxPageSize) +
@@ -787,8 +790,9 @@ func listTokens(
 
 // listOwnTokens serves GET /api/dustpan/v1/me/tokens: one page of the
 // tokens of the person of the caller, newest first. The route names its page
-// with pageSize and pageToken. A name that the route does not know, such as
-// cursor, limit, principal or status, answers 400.
+// with pageSize and pageToken, and filters it with status (active, expiring
+// or ended). A name that the route does not know, such as cursor, limit or
+// principal, answers 400.
 func listOwnTokens(
 	_ http.ResponseWriter, r *http.Request, svc *accesstoken.Service, p identity.Principal, _ audit.Entry,
 ) (principalResult, error) {
@@ -813,8 +817,8 @@ func listOwnTokens(
 	}, ""), nil
 }
 
-// ownTokenPageRequest reads the query of the own token list: pageSize and
-// pageToken. A name that the route does not declare answers 400.
+// ownTokenPageRequest reads the query of the own token list: pageSize,
+// pageToken and status. A name that the route does not declare answers 400.
 func ownTokenPageRequest(r *http.Request) (accesstoken.PageRequest, error) {
 	q := queryOf(r)
 
@@ -825,8 +829,22 @@ func ownTokenPageRequest(r *http.Request) (accesstoken.PageRequest, error) {
 		return accesstoken.PageRequest{}, errOwnTokenQuery
 	}
 
+	// The same parser as the lists of the administrator, so the values and
+	// the refusal of a value are the same. The list stays scoped to the person
+	// of the caller: Service.ListOwn sets the principal ID after this call.
+	// A repeated status is refused, so the filter never depends on the order
+	// of the values.
+	if len(q.All("status")) > 1 {
+		return accesstoken.PageRequest{}, errOwnTokenStatus
+	}
+
+	filter, err := accesstoken.ParseFilter(q.Get("status"))
+	if err != nil {
+		return accesstoken.PageRequest{}, errOwnTokenStatus
+	}
+
 	req := accesstoken.PageRequest{
-		PrincipalID: "", Cursor: q.Get("pageToken"), Filter: accesstoken.FilterAll, Limit: audit.DefaultPageSize,
+		PrincipalID: "", Cursor: q.Get("pageToken"), Filter: filter, Limit: audit.DefaultPageSize,
 	}
 
 	if raw := q.Get("pageSize"); raw != "" {
@@ -1071,7 +1089,7 @@ func classifyTokenRequest(err error) (failure, bool) {
 	case errors.Is(err, errTokenBody), errors.Is(err, errRotateBody), errors.Is(err, errPolicyBody),
 		errors.Is(err, errBreakGlassGone), errors.Is(err, errPrincipalTokenBody):
 		return failCoded(http.StatusBadRequest, err.Error(), errcode.RequestBodyInvalid), true
-	case errors.Is(err, errTokenQuery), errors.Is(err, errOwnTokenQuery):
+	case errors.Is(err, errTokenQuery), errors.Is(err, errOwnTokenQuery), errors.Is(err, errOwnTokenStatus):
 		return failCoded(http.StatusBadRequest, err.Error(), errcode.RequestInvalidQuery), true
 	case errors.Is(err, errOwnTokenPageSize):
 		return failCoded(http.StatusBadRequest, err.Error(), errcode.RequestPageSizeInvalid), true

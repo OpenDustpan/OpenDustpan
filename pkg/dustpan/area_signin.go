@@ -59,13 +59,27 @@ type gateEnv struct {
 	failures authgate.FailureCounter
 	logger   *slog.Logger
 	now      func() time.Time
+	// refusals writes the entries of the refused access tokens, and its next
+	// is not set yet. nil means the store keeps no server scope: the access
+	// token gates then fail.
+	refusals *tokenRefusalAudit
 }
 
 // newGateEnv returns the environment of the gates of cfg. A store that keeps a
 // shared failure count gives it, so every instance on one database shares the
 // budget.
 func newGateEnv(cfg *settings) gateEnv {
-	env := gateEnv{failures: nil, logger: cfg.logger, now: cfg.now}
+	env := gateEnv{failures: nil, logger: cfg.logger, now: cfg.now, refusals: nil}
+
+	if server, ok := cfg.namespaceStore.(audit.ServerStore); ok {
+		env.refusals = &tokenRefusalAudit{
+			next: nil, store: server, logger: cfg.logger, now: cfg.now, onFailure: nil,
+		}
+
+		if cfg.observed != nil {
+			env.refusals.onFailure = cfg.observed.IncAuditAppendFailure
+		}
+	}
 
 	if counter, ok := cfg.namespaceStore.(authgate.FailureCounter); ok {
 		env.failures = counter
@@ -121,8 +135,20 @@ func newAccessTokenGates(tokens *accesstoken.Service, env gateEnv) (*authgate.Ga
 		return nil, noSignInGates(), nil
 	}
 
+	if env.refusals == nil {
+		return nil, noSignInGates(), fmt.Errorf("%w: WithNamespaceStore store must also implement "+
+			"audit.ServerStore, for the entries of refused access tokens", ErrMissingOption)
+	}
+
+	// The audit decorator sits between the failure gate and the service. The
+	// gate keeps one answer for each request, so a request writes one entry
+	// however often the server asks for the principal. A source over its
+	// budget gets the rate-limit answer from the gate and writes no entry.
+	refusals := *env.refusals
+	refusals.next = tokens
+
 	gate, err := authgate.New(authgate.Config{
-		Next: tokens, Charge: accesstoken.LooksLikeSecret, Logger: env.logger, Now: env.now,
+		Next: refusals, Charge: accesstoken.LooksLikeSecret, Logger: env.logger, Now: env.now,
 		Failures: env.failures, Window: 0, CounterErrors: nil, Scope: "",
 		Burst: 0, Refill: 0, Penalty: 0, MaxWaiting: 0, MaxSources: 0,
 	})
