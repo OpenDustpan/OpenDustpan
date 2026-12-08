@@ -6,7 +6,7 @@
 
 - [ ] 1.1 In the conformance suite `pkg/principal/principaltest/groupclaims.go` (`RunGroupClaims`), remove the skips of `AProtectedGroupRefusesTheAdd` and `AGroupClosedToTheIdentityProviderRefusesTheAdd`, and add rows for each source: a protected check that fails, unmapped values and repeat adds. Keep `AProtectedGroupThatTrustsTheIdentityProviderAcceptsTheAdd` and the full-sync and suspension cases skipped, with reasons that name the data they lack. Check: `go test -timeout 60m ./internal/store/sqlite/ ./internal/store/postgres/ -run GroupClaims -count=1` fails on main.
 - [ ] 1.2 Add failing audit rows to `RunGroupClaims` for a refused closed add and a refused protected add (the audit entry names the rule), audit failure and local-source retention. Check: the command of 1.1 fails on main.
-- [ ] 1.3 Add failing route tests in NEW file pkg/principal/idpconfig_test.go for server:manage-sign-in and the fresh step. Check: `go test ./internal/api/... -run TestIdpConfigAction -count=1` (NEW test) fails on main.
+- [ ] 1.3 Add failing route tests in NEW file internal/api/server/idpconfig_test.go for server:manage-sign-in and the fresh step. Check: `go test ./internal/api/... -run TestIdpConfigAction -count=1` (NEW test) fails on main.
 - [ ] 1.4 Add a failing race test in NEW file pkg/principal/idprace_test.go for a concurrent group close. The race with a trust change goes to let-group-trust-identity-provider. Check: `go test ./pkg/principal -run TestIdentityProviderRace -count=1` (NEW test) fails on main.
 - [ ] 1.5 Add failing tests in NEW file pkg/principal/scimbatch_test.go for an atomic SCIM PATCH and a per-operation Bulk status. Check: `go test ./pkg/principal -run TestScimBatchRules -count=1` (NEW test) fails on main.
 
