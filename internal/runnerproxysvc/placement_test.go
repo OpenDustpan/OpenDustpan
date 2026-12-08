@@ -190,7 +190,7 @@ func startedLauncherArgs(t *testing.T, iso runner.Isolation, handoff runner.Hand
 	claim := claimWith(newLogBuf())
 	claim.Spec.Args = launcher.Command(launcher.DefaultBinDir, &launcher.Args{
 		Mode: launcher.ModeRun, Server: "https://dustpan.example.com", Handoff: handoff,
-		Coordinator: "", CAFile: "", TokenFile: "", WorkDir: "", SecretsDir: "", Dest: "", Listen: "",
+		Coordinator: "", CAFile: "", TokenFile: "", WorkDir: "", SecretsDir: "", Dest: "",
 		HelperArgs: nil, StepUser: nil,
 	})
 

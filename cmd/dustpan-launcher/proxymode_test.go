@@ -90,17 +90,12 @@ func TestProxyMode(t *testing.T) {
 	errBuf := &lockedErr{mu: sync.Mutex{}, b: strings.Builder{}}
 	log := newLogger(errBuf)
 
-	args := &launcher.Args{
-		Mode: launcher.ModeProxy, Server: "", Handoff: "", Coordinator: "", CAFile: "", TokenFile: "",
-		WorkDir: "", SecretsDir: "", Dest: "", Listen: "127.0.0.1:0", HelperArgs: nil, StepUser: nil,
-	}
-
 	stop := make(chan struct{})
 
 	code := make(chan launcher.ExitCode, 1)
 
 	go func() {
-		code <- proxyModeWith(args, strings.NewReader(proxyHandoffDoc(t)), errBuf, log, stop)
+		code <- proxyModeWith("127.0.0.1:0", strings.NewReader(proxyHandoffDoc(t)), errBuf, log, stop)
 	}()
 
 	addr := waitForProxyLine(t, errBuf, "127.0.0.1:")
@@ -174,21 +169,46 @@ func TestProxyModeUsage(t *testing.T) {
 		name string
 		argv []string
 	}{
-		{name: "no listen", argv: []string{"proxy"}},
-		{name: "unspecified listen", argv: []string{"proxy", "--listen", "0.0.0.0:3128"}},
-		{name: "run flag", argv: []string{"proxy", "--listen", "127.0.0.1:3128", "--server", "https://x"}},
-		{name: "listen without a port", argv: []string{"proxy", "--listen", "127.0.0.1"}},
+		{name: "no listen", argv: []string{launcher.Binary, proxyModeName}},
+		{
+			name: "unspecified listen",
+			argv: []string{launcher.Binary, proxyModeName, proxyListenFlag, "0.0.0.0:3128"},
+		},
+		{
+			name: "a flag of another mode",
+			argv: []string{launcher.Binary, proxyModeName, proxyListenFlag, "127.0.0.1:3128", "--server", "https://x"},
+		},
+		{
+			name: "listen without a port",
+			argv: []string{launcher.Binary, proxyModeName, proxyListenFlag, "127.0.0.1"},
+		},
+		{
+			name: "listen twice",
+			argv: []string{
+				launcher.Binary, proxyModeName, proxyListenFlag, "127.0.0.1:1", proxyListenFlag, "127.0.0.1:2",
+			},
+		},
+		{name: "another mode", argv: []string{launcher.Binary, "run"}},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			if _, err := launcher.Parse(append([]string{launcher.Binary}, tc.argv...)); err == nil {
-				t.Errorf("Parse(%q) = nil error, want one", tc.argv)
+			if _, err := parseProxyArgv(tc.argv); err == nil {
+				t.Errorf("parseProxyArgv(%q) = nil error, want one", tc.argv)
 			}
 		})
 	}
+
+	t.Run("the command line of the proxy mode parses back", func(t *testing.T) {
+		t.Parallel()
+
+		listen, err := parseProxyArgv([]string{launcher.Binary, proxyModeName, proxyListenFlag, "10.20.0.1:3128"})
+		if err != nil || listen != "10.20.0.1:3128" {
+			t.Fatalf("parseProxyArgv = %q, %v; want 10.20.0.1:3128", listen, err)
+		}
+	})
 
 	handoff := proxyHandoffDoc(t)
 

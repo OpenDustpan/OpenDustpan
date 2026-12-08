@@ -58,6 +58,13 @@ func launch(argv []string, stderr io.Writer) launcher.ExitCode {
 
 	args, err := launcher.Parse(argv)
 	if err != nil {
+		// The proxy mode has its own command line, so its name reaches no
+		// parse of the modes of the steps: the coordinator starts it with
+		// --listen only.
+		if len(argv) > 1 && argv[1] == proxyModeName {
+			return launchProxy(argv, stderr, log)
+		}
+
 		log.Error("read the command line", slog.Any("error", err))
 
 		return launcher.ExitUsage
@@ -70,8 +77,6 @@ func launch(argv []string, stderr io.Writer) launcher.ExitCode {
 		return helperMode(&args, log)
 	case launcher.ModeStepChild:
 		return stepChildMode(&args, stderr)
-	case launcher.ModeProxy:
-		return proxyMode(&args, os.Stdin, stderr, log)
 	case launcher.ModeRun:
 		return runMode(&args, log)
 	default:

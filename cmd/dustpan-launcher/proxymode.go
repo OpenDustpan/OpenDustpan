@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/netip"
 	"os"
 	"os/signal"
 	"syscall"
@@ -21,6 +22,14 @@ import (
 // maxProxyHandoff is the largest document that the proxy mode reads from its
 // standard input.
 const maxProxyHandoff = 1 << 20
+
+// proxyModeName is the name of the proxy mode in the command line of the
+// binary.
+const proxyModeName = "proxy"
+
+// proxyListenFlag is the flag of the proxy mode: the address that the job
+// proxy of the claim listens on.
+const proxyListenFlag = "--listen"
 
 // refusalRoot is the message of the refusal of the user of the process. The
 // job proxy runs as a user of its own, with no capability: a user with every
@@ -56,19 +65,59 @@ func proxyUIDRefused(euid int) bool {
 	return euid == 0
 }
 
-// proxyMode runs the job proxy of one claim. The coordinator starts this
-// mode as a user of its own, outside the step sandbox. The mode writes one
-// line with its bound address to stderr, so that the coordinator can name
-// the address in the environment of the sandbox, and serves until it gets
-// SIGTERM or SIGINT.
-func proxyMode(args *launcher.Args, stdin io.Reader, stderr io.Writer, log *slog.Logger) launcher.ExitCode {
-	return proxyModeWith(args, stdin, stderr, log, nil)
+// launchProxy parses the command line of the proxy mode and runs it. The
+// mode takes --listen only, and reads the handoff of the coordinator from
+// its standard input.
+func launchProxy(argv []string, stderr io.Writer, log *slog.Logger) launcher.ExitCode {
+	listen, err := parseProxyArgv(argv)
+	if err != nil {
+		log.Error("read the command line", slog.Any("error", err))
+
+		return launcher.ExitUsage
+	}
+
+	return proxyModeWith(listen, os.Stdin, stderr, log, nil)
 }
 
-// proxyModeWith is proxyMode with a stop channel of the tests. A nil stop
-// channel ends the mode on SIGTERM and SIGINT only.
+// parseProxyArgv parses the command line of the proxy mode: the program, the
+// mode name, and --listen with the address and the port of the proxy. The
+// mode takes that flag only: each other flag is a command line of another
+// mode.
+func parseProxyArgv(argv []string) (string, error) {
+	if len(argv) < 2 || argv[1] != proxyModeName {
+		return "", fmt.Errorf("%w: the mode is not %s", launcher.ErrUsage, proxyModeName)
+	}
+
+	rest := argv[2:]
+	if len(rest) != 2 || rest[0] != proxyListenFlag || rest[1] == "" {
+		return "", fmt.Errorf("%w: mode %s takes only %s with an address and a port",
+			launcher.ErrUsage, proxyModeName, proxyListenFlag)
+	}
+
+	ap, err := netip.ParseAddrPort(rest[1])
+	if err != nil {
+		return "", fmt.Errorf("%w: %s is not an address and a port", launcher.ErrUsage, proxyListenFlag)
+	}
+
+	// The plan of the claim names the address of the proxy; a proxy that
+	// listens on each interface of the host serves the claims of other
+	// runners too, so the address is never unspecified.
+	if !ap.IsValid() || ap.Addr().IsUnspecified() {
+		return "", fmt.Errorf("%w: %s needs the address of the host on the network of the sandbox",
+			launcher.ErrUsage, proxyListenFlag)
+	}
+
+	return ap.String(), nil
+}
+
+// proxyModeWith runs the job proxy of one claim on the address listen. The
+// coordinator starts this mode as a user of its own, outside the step
+// sandbox. The mode writes one line with its bound address to stderr, so
+// that the coordinator can name the address in the environment of the
+// sandbox, and serves until it gets SIGTERM or SIGINT. A test gives a stop
+// channel; a nil stop channel ends the mode on the signals only.
 func proxyModeWith(
-	args *launcher.Args, stdin io.Reader, stderr io.Writer, log *slog.Logger, stop <-chan struct{},
+	listen string, stdin io.Reader, stderr io.Writer, log *slog.Logger, stop <-chan struct{},
 ) launcher.ExitCode {
 	if proxyUIDRefused(os.Geteuid()) {
 		log.Error(refusalRoot)
@@ -87,7 +136,7 @@ func proxyModeWith(
 		}
 	}()
 
-	ln, err := listenProxy(args.Listen)
+	ln, err := listenProxy(listen)
 	if err != nil {
 		log.Error("listen for the job proxy", slog.Any("error", err))
 

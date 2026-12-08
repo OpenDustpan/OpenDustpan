@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"strings"
 
 	"opendustpan.org/opendustpan/internal/runnerroute"
 	"opendustpan.org/opendustpan/pkg/launcher"
@@ -26,7 +27,7 @@ func probeIsolation(args *launcher.Args, log *slog.Logger) launcher.ExitCode {
 // probeIsolationWith is probeIsolation with the environment as a parameter,
 // so that a test gives one.
 func probeIsolationWith(environ []string, server string, log *slog.Logger) launcher.ExitCode {
-	if !launcher.HasProxyEnv(environ) {
+	if !hasProxyEnv(environ) {
 		return launcher.ExitOK
 	}
 
@@ -73,3 +74,17 @@ func serverAddrPort(server string) (string, error) {
 
 // errServerAddr reports a server URL with no host.
 var errServerAddr = errors.New("the server URL names no host")
+
+// hasProxyEnv reports whether environ holds one of the four proxy variables.
+// The launcher of a claim whose unit has no proxy rules gets none, and runs
+// no probe and no route: its sandbox behaves as it does without rules.
+func hasProxyEnv(environ []string) bool {
+	for _, kv := range environ {
+		name, _, _ := strings.Cut(kv, "=")
+		if name == "HTTP_PROXY" || name == "HTTPS_PROXY" || name == "http_proxy" || name == "https_proxy" {
+			return true
+		}
+	}
+
+	return false
+}
