@@ -164,13 +164,38 @@ func checkProfileFile(stepDir, name string, want launcher.Owner) error {
 		return fmt.Errorf("%w: the credential file entry is not a regular file", ErrStepOwner)
 	}
 
-	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	f, err := openProfileFile(root, name)
 	if err != nil {
-		return fmt.Errorf("%w: open the credential file: %w", ErrStepOwner, err)
+		return err
 	}
 
 	defer closeQuietly(f)
 
+	return checkOpenProfileFile(f, want)
+}
+
+// openProfileFile opens the file name in root for reading. The flag O_NONBLOCK
+// keeps the open from blocking on a FIFO. The flag O_NOFOLLOW has no effect on
+// a link that points inside the root, because os.Root follows such a link
+// itself: the lstat in checkProfileFile refuses it. The flag stays as one more
+// layer.
+func openProfileFile(root *os.Root, name string) (*os.File, error) {
+	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, fmt.Errorf("%w: open the credential file: %w", ErrStepOwner, err)
+	}
+
+	return f, nil
+}
+
+// checkOpenProfileFile checks the open file f: a regular file with mode 0600,
+// and the owner and the group want. It reads the type, the mode and the owner
+// with fstat on the open descriptor.
+//
+// Defense in depth: checkProfileFile looks at the entry with lstat first. This
+// check stays so that a file that changed type between that look and the open
+// is still refused.
+func checkOpenProfileFile(f *os.File, want launcher.Owner) error {
 	info, err := f.Stat()
 	if err != nil {
 		return fmt.Errorf("%w: stat the credential file: %w", ErrStepOwner, err)

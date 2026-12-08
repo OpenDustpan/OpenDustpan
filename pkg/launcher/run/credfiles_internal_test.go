@@ -10,7 +10,6 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/profile"
@@ -474,6 +473,10 @@ func TestCredentialFilesModeAndOwner(t *testing.T) {
 	t.Run("a link to a valid file is refused", cfLinkRefused)
 	t.Run("a directory is refused", cfDirectoryRefused)
 	t.Run("a FIFO is refused", cfFIFORefused)
+	t.Run("a missing file is refused", cfMissingRefused)
+	t.Run("the open file checks refuse a FIFO", cfOpenFIFORefused)
+	t.Run("the open file checks refuse a directory", cfOpenDirRefused)
+	t.Run("the open of a FIFO does not block", cfOpenNonBlocking)
 	t.Run("a child that leaves a wide mode is refused", cfWideChildRefused)
 }
 
@@ -590,17 +593,9 @@ func cfFIFORefused(t *testing.T) {
 		t.Fatalf("mkfifo: %v", err)
 	}
 
-	done := make(chan error, 1)
-
-	go func() { done <- checkProfileFile(sDir, "fifo.json", cfIdentity(t).owner()) }()
-
-	select {
-	case err := <-done:
-		if !errors.Is(err, ErrStepOwner) {
-			t.Fatalf("checkProfileFile = %v, want ErrStepOwner", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("checkProfileFile blocks on a FIFO")
+	// A check that blocks on the FIFO ends with the test binary timeout.
+	if err := checkProfileFile(sDir, "fifo.json", cfIdentity(t).owner()); !errors.Is(err, ErrStepOwner) {
+		t.Fatalf("checkProfileFile = %v, want ErrStepOwner", err)
 	}
 }
 
@@ -745,5 +740,106 @@ func cfWideFileRefused(t *testing.T) {
 
 	if err := checkProfileFile(sDir, "wide.json", cfIdentity(t).owner()); !errors.Is(err, ErrStepOwner) {
 		t.Fatalf("checkProfileFile = %v, want ErrStepOwner", err)
+	}
+}
+
+// cfMissingRefused checks that a name with no entry in the profile directory is
+// refused: the lstat of the entry fails.
+func cfMissingRefused(t *testing.T) {
+	t.Parallel()
+
+	sDir := cfProfileWith(t)
+
+	err := checkProfileFile(sDir, "missing.json", cfIdentity(t).owner())
+	if !errors.Is(err, ErrStepOwner) || !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("checkProfileFile = %v, want ErrStepOwner that wraps a missing file", err)
+	}
+}
+
+// cfOpenProfile opens name in the profile directory of sDir with
+// openProfileFile, as the check does after its lstat.
+func cfOpenProfile(t *testing.T, sDir, name string) *os.File {
+	t.Helper()
+
+	root, err := os.OpenRoot(filepath.Join(sDir, profileDir))
+	if err != nil {
+		t.Fatalf("open root: %v", err)
+	}
+
+	t.Cleanup(func() { closeRoot(root) })
+
+	f, err := openProfileFile(root, name)
+	if err != nil {
+		t.Fatalf("openProfileFile: %v", err)
+	}
+
+	t.Cleanup(func() { closeQuietly(f) })
+
+	return f
+}
+
+// cfOpenFIFORefused sends a FIFO with the right owner and a mode of 0600
+// straight to the checks of the open file, as if the lstat check were absent.
+func cfOpenFIFORefused(t *testing.T) {
+	t.Parallel()
+
+	sDir := cfProfileWith(t)
+
+	if err := syscall.Mkfifo(filepath.Join(sDir, profileDir, "fifo.json"), 0o600); err != nil {
+		t.Fatalf("mkfifo: %v", err)
+	}
+
+	f := cfOpenProfile(t, sDir, "fifo.json")
+
+	if err := checkOpenProfileFile(f, cfIdentity(t).owner()); !errors.Is(err, ErrStepOwner) {
+		t.Fatalf("checkOpenProfileFile = %v, want ErrStepOwner", err)
+	}
+}
+
+// cfOpenDirRefused sends a directory with the right owner and a mode of 0600
+// straight to the checks of the open file. Only the type check refuses it.
+func cfOpenDirRefused(t *testing.T) {
+	t.Parallel()
+
+	sDir := cfProfileWith(t)
+	dir := filepath.Join(sDir, profileDir, "dir.json")
+
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+
+	if err := syscall.Chmod(dir, 0o600); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+
+	f := cfOpenProfile(t, sDir, "dir.json")
+
+	if err := checkOpenProfileFile(f, cfIdentity(t).owner()); !errors.Is(err, ErrStepOwner) {
+		t.Fatalf("checkOpenProfileFile = %v, want ErrStepOwner", err)
+	}
+}
+
+// cfOpenNonBlocking checks that openProfileFile opens a FIFO in the mode that
+// does not block. A FIFO with no writer would block an open without that mode.
+// The test reads the file status flags of the descriptor, so a failure is an
+// error and not a hang.
+func cfOpenNonBlocking(t *testing.T) {
+	t.Parallel()
+
+	sDir := cfProfileWith(t)
+
+	if err := syscall.Mkfifo(filepath.Join(sDir, profileDir, "fifo.json"), 0o600); err != nil {
+		t.Fatalf("mkfifo: %v", err)
+	}
+
+	f := cfOpenProfile(t, sDir, "fifo.json")
+
+	flags, _, errno := syscall.Syscall(syscall.SYS_FCNTL, f.Fd(), syscall.F_GETFL, 0)
+	if errno != 0 {
+		t.Fatalf("fcntl: %v", errno)
+	}
+
+	if flags&syscall.O_NONBLOCK == 0 {
+		t.Fatalf("the file status flags = %#x, want O_NONBLOCK set", flags)
 	}
 }

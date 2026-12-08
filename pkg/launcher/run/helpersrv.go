@@ -44,6 +44,10 @@ type helperConfig struct {
 	token string
 	// timeout is the longest wait for a full request line, and for a write.
 	timeout time.Duration
+	// deadline returns the end of a wait of the length it gets. The server
+	// calls it with timeout. A test replaces it, so that no test waits for
+	// the clock.
+	deadline func(wait time.Duration) time.Time
 	// peer returns the user ID of the peer of a connection.
 	peer func(*net.UnixConn) (uint32, error)
 }
@@ -57,6 +61,7 @@ type helperServer struct {
 	server   *url.URL
 	token    string
 	timeout  time.Duration
+	deadline func(wait time.Duration) time.Time
 	peer     func(*net.UnixConn) (uint32, error)
 
 	// slots holds one value for each open connection: at most
@@ -85,7 +90,10 @@ func startHelper(listener *net.UnixListener, id stepIdentity, server *url.URL, t
 		server:  server,
 		token:   token,
 		timeout: launcher.HelperReadTimeout,
-		peer:    peerUID,
+		deadline: func(wait time.Duration) time.Time {
+			return time.Now().Add(wait)
+		},
+		peer: peerUID,
 	})
 }
 
@@ -109,6 +117,7 @@ func startHelperWith(listener *net.UnixListener, cfg helperConfig) (*helperServe
 		server:   cfg.server,
 		token:    cfg.token,
 		timeout:  cfg.timeout,
+		deadline: cfg.deadline,
 		peer:     cfg.peer,
 		slots:    make(chan struct{}, launcher.MaxHelperConns),
 		wg:       sync.WaitGroup{},
@@ -135,6 +144,8 @@ func checkHelperConfig(listener *net.UnixListener, cfg helperConfig) error {
 		return fmt.Errorf("%w: the server URL has no host", errHelperConfig)
 	case cfg.peer == nil:
 		return fmt.Errorf("%w: no peer check", errHelperConfig)
+	case cfg.deadline == nil:
+		return fmt.Errorf("%w: no deadline function", errHelperConfig)
 	case cfg.timeout <= 0:
 		return fmt.Errorf("%w: the timeout is not positive", errHelperConfig)
 	default:
@@ -238,7 +249,7 @@ func (s *helperServer) serve(conn *net.UnixConn) {
 		return
 	}
 
-	if err := conn.SetWriteDeadline(time.Now().Add(s.timeout)); err != nil {
+	if err := conn.SetWriteDeadline(s.deadline(s.timeout)); err != nil {
 		s.deny(protocol.HelperDeniedRequest)
 
 		return
@@ -253,7 +264,7 @@ func (s *helperServer) serve(conn *net.UnixConn) {
 // with its newline, before the read deadline. A longer line returns
 // bufio.ErrBufferFull.
 func (s *helperServer) readLine(conn net.Conn) ([]byte, error) {
-	if err := conn.SetReadDeadline(time.Now().Add(s.timeout)); err != nil {
+	if err := conn.SetReadDeadline(s.deadline(s.timeout)); err != nil {
 		return nil, fmt.Errorf("set the read deadline: %w", err)
 	}
 

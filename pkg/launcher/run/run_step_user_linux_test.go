@@ -3,6 +3,7 @@
 package run_test
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -101,6 +102,54 @@ func TestARunRefusesWhenTheCapabilitiesChangeAfterTheStartCheck(t *testing.T) {
 		t.Fatalf("capability reads = %d, want 2: the start check and the check before the first child", n)
 	}
 }
+
+// TestARunRefusesWhenTheSecondCapabilityReadFails is the proof of the error
+// check of the read before the first child. The launcher gives the right sets
+// to each read, and an error to the second read. The sets are valid, so only
+// the error refuses the run. The run must exit with the sandbox code and start
+// no step. If the error check is removed, the run starts the step and the test
+// fails.
+func TestARunRefusesWhenTheSecondCapabilityReadFails(t *testing.T) {
+	t.Parallel()
+
+	if os.Geteuid() != 0 {
+		t.Skip("the test starts a process as another user: it needs user 0")
+	}
+
+	f := newFake(step("who", "id", "-u"))
+	rc := config(t, f)
+
+	paths := stepUserDirs(t, rc.workDir)
+
+	rc.StepUser = &launcher.StepUser{UID: 3000, GID: 3001}
+	rc.SecretsDir = paths.secrets
+
+	var reads atomic.Int32
+
+	rc.Capabilities = func() (runner.CapabilitySets, error) {
+		sets := runner.StepUserCapabilities()
+		if reads.Add(1) > 1 {
+			return sets, errCapabilityRead
+		}
+
+		return sets, nil
+	}
+
+	run.SetChildExe(rc.Config, paths.child)
+
+	wantExit(t, rc, launcher.ExitSandbox)
+
+	if got := f.log("who"); got != "" {
+		t.Fatalf("log of who = %q, want no step to start", got)
+	}
+
+	if n := reads.Load(); n != 2 {
+		t.Fatalf("capability reads = %d, want 2: the start check and the check before the first child", n)
+	}
+}
+
+// errCapabilityRead is the error of a failed read of the capability sets.
+var errCapabilityRead = errors.New("the capability read failed in the test")
 
 // stepUserDirs makes the directories that a step user needs, and returns the
 // memory volume directory and the step child program in it.

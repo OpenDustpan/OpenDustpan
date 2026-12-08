@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -89,12 +90,51 @@ func testConfig(t *testing.T, timeout time.Duration) helperConfig {
 	t.Helper()
 
 	return helperConfig{
-		uid:     testUID(t),
-		server:  testURL(t),
-		token:   testToken,
-		timeout: timeout,
-		peer:    peerUID,
+		uid:      testUID(t),
+		server:   testURL(t),
+		token:    testToken,
+		timeout:  timeout,
+		deadline: fixedDeadline(farFuture()),
+		peer:     peerUID,
 	}
+}
+
+// farFuture returns a deadline that no test reaches.
+func farFuture() time.Time { return time.Date(3000, time.January, 1, 0, 0, 0, 0, time.UTC) }
+
+// longPast returns a deadline that has passed already.
+func longPast() time.Time { return time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC) }
+
+// fixedDeadline returns a deadline function that ignores the wait and returns
+// end.
+func fixedDeadline(end time.Time) func(time.Duration) time.Time {
+	return func(time.Duration) time.Time { return end }
+}
+
+// waitLog records the waits that the server asks a deadline for.
+type waitLog struct {
+	mu    sync.Mutex
+	waits []time.Duration
+}
+
+// deadline returns a deadline function that records each wait and returns end.
+func (l *waitLog) deadline(end time.Time) func(time.Duration) time.Time {
+	return func(wait time.Duration) time.Time {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+
+		l.waits = append(l.waits, wait)
+
+		return end
+	}
+}
+
+// recorded returns a copy of the waits.
+func (l *waitLog) recorded() []time.Duration {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return slices.Clone(l.waits)
 }
 
 // paddedLine returns a request line of total bytes, with its newline. The
@@ -373,13 +413,9 @@ func TestHelperServerLimits(t *testing.T) {
 	t.Run("a newline before the deadline is answered", func(t *testing.T) {
 		t.Parallel()
 
-		const timeout = 500 * time.Millisecond
-
-		s, path := startTestHelper(t, testConfig(t, timeout))
+		s, path := startTestHelper(t, testConfig(t, testTimeout))
 		c := dialHelper(t, path)
 
-		// The deadline minus 100 ms, as the line of the launcher has it at 5 s.
-		pause(t, timeout-100*time.Millisecond)
 		sendAll(c, []byte(gitLine))
 
 		if got := readReply(t, c); string(got) != emptyAnswer {
@@ -389,32 +425,8 @@ func TestHelperServerLimits(t *testing.T) {
 		checkDenials(t, denialsAfterClose(t, s), nil)
 	})
 
-	t.Run("no newline by the deadline is a deadline denial", func(t *testing.T) {
-		t.Parallel()
-
-		const timeout = 500 * time.Millisecond
-
-		s, path := startTestHelper(t, testConfig(t, timeout))
-		c := dialHelper(t, path)
-
-		start := time.Now()
-
-		sendAll(c, []byte(`{"kind":"git"`))
-
-		if got := readReply(t, c); len(got) != 0 {
-			t.Fatalf("the server sent %q, want no bytes", got)
-		}
-
-		// The server must not close before the deadline, and it must close soon
-		// after: a server with no deadline waits for the end of the test binary.
-		if elapsed := time.Since(start); elapsed < timeout*4/5 || elapsed > 10*timeout {
-			t.Fatalf("the server closed after %v, want about %v", elapsed, timeout)
-		}
-
-		checkDenials(t, denialsAfterClose(t, s), []protocol.HelperDenial{
-			{Reason: protocol.HelperDeniedDeadline, Count: 1},
-		})
-	})
+	t.Run("the read and the write wait for the configured timeout", checkWaitsAreTheTimeout)
+	t.Run("no newline by the deadline is a deadline denial", checkDeadlineDenial)
 
 	t.Run("16 connections are served and the 17th is refused", func(t *testing.T) {
 		t.Parallel()
@@ -652,6 +664,7 @@ func TestStartHelperRefusesAnUnusableConfig(t *testing.T) {
 			"the server URL has no host",
 		},
 		{"no peer check", func(cfg *helperConfig) { cfg.peer = nil }, "no peer check"},
+		{"no deadline function", func(cfg *helperConfig) { cfg.deadline = nil }, "no deadline function"},
 		{"a timeout of 0", func(cfg *helperConfig) { cfg.timeout = 0 }, "the timeout is not positive"},
 		{"a negative timeout", func(cfg *helperConfig) { cfg.timeout = -time.Second }, "the timeout is not positive"},
 	}
@@ -711,4 +724,56 @@ func TestParseRequestRefusesInvalidUTF8(t *testing.T) {
 			}
 		})
 	}
+}
+
+// checkWaitsAreTheTimeout checks that the read and the write each ask for a
+// deadline as long as the configured timeout.
+func checkWaitsAreTheTimeout(t *testing.T) {
+	t.Parallel()
+
+	const timeout = 7 * time.Second
+
+	var log waitLog
+
+	cfg := testConfig(t, timeout)
+	cfg.deadline = log.deadline(farFuture())
+
+	s, path := startTestHelper(t, cfg)
+	c := dialHelper(t, path)
+
+	sendAll(c, []byte(gitLine))
+
+	if got := readReply(t, c); string(got) != emptyAnswer {
+		t.Fatalf("the answer = %q, want %q", got, emptyAnswer)
+	}
+
+	checkDenials(t, denialsAfterClose(t, s), nil)
+
+	// One wait for the read and one for the write, each as long as the
+	// timeout: a server with no deadline, or a longer one, fails here.
+	if got := log.recorded(); !slices.Equal(got, []time.Duration{timeout, timeout}) {
+		t.Fatalf("the waits = %v, want [%v %v]", got, timeout, timeout)
+	}
+}
+
+// checkDeadlineDenial checks that a request line that stays open past the
+// deadline gets a deadline denial.
+func checkDeadlineDenial(t *testing.T) {
+	t.Parallel()
+
+	cfg := testConfig(t, testTimeout)
+	cfg.deadline = fixedDeadline(longPast())
+
+	s, path := startTestHelper(t, cfg)
+	c := dialHelper(t, path)
+
+	sendAll(c, []byte(`{"kind":"git"`))
+
+	if got := readReply(t, c); len(got) != 0 {
+		t.Fatalf("the server sent %q, want no bytes", got)
+	}
+
+	checkDenials(t, denialsAfterClose(t, s), []protocol.HelperDenial{
+		{Reason: protocol.HelperDeniedDeadline, Count: 1},
+	})
 }
