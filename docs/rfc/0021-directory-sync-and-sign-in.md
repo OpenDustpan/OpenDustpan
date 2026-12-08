@@ -1450,12 +1450,6 @@ default from the project lead for the owner to decide. It is not a decision.
   request of break-glass mode 2? Lead proposal: an Ed25519 key pair. The
   request is a small signed document with the installation, a nonce and an
   expiry.
-- Which change adds the alert for a change of a sign-in provider, a claim
-  mapping or an account matching rule (ADR 70 decision 22, ADR 332
-  decision 8)? Main already requires server:manage-sign-in and a fresh
-  authentication on these routes, and writes an audit entry. Not yet on
-  main: a WARN line, and a refusal with 500 when the audit write fails.
-  PM proposal: sign-in-methods, which owns the sign-in provider routes.
 
 ## Owner direction (2026-10-11)
 
