@@ -60,6 +60,13 @@ func TestSchemaMinorPerSubject(t *testing.T) {
 			schema:  schemaOf(string(gate.PointStateWrite), 1),
 			wantErr: true,
 		},
+		{
+			// Defense in depth: the engine refuses a subject that it does not know, whatever the minor is, so a
+			// new subject cannot pass because 1.0 is the known minor of another subject.
+			name:    "an unknown subject at minor 1.0 is refused",
+			schema:  schemaOf("unknown-subject", 0),
+			wantErr: true,
+		},
 	}
 
 	for _, tc := range cases {

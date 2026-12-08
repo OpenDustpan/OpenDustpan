@@ -53,12 +53,17 @@ type claimStateVersionAttributes struct {
 
 // claimVersionWrite is one state version write of the test, with the answer that it expects.
 type claimVersionWrite struct {
-	wsID    string
-	token   string
-	serial  int64
-	lineage string
-	want    int
-	refusal string
+	wsID string
+	// lockToken takes and releases the workspace lock. token writes the state version. They differ when the
+	// test sends the write of one ref while another ref holds the lock.
+	lockToken string
+	token     string
+	serial    int64
+	lineage   string
+	want      int
+	refusal   string
+	// limit is the ID of the access limit that the refusal must name. It is empty when the write succeeds.
+	limit string
 }
 
 func TestAccessLimitReadsTokenClaims(t *testing.T) {
@@ -111,18 +116,18 @@ func accessLimitReadsTokenClaims(t *testing.T, env *e2e.Env) {
 	wsID := env.WorkspaceIDByName(ctx, t, claimLimitUnit)
 
 	serial, lineage := claimCreateStateVersion(ctx, t, env, claimVersionWrite{
-		wsID: wsID, token: protected, serial: 1, lineage: "", want: http.StatusCreated, refusal: "",
+		wsID: wsID, lockToken: protected, token: protected, serial: 1, lineage: "", want: http.StatusCreated, refusal: "", limit: "",
 	})
 	if serial != 1 || lineage == "" {
 		t.Fatalf("protected ref created version serial=%d lineage=%q", serial, lineage)
 	}
 
-	_, _ = claimCreateStateVersion(ctx, t, env, claimVersionWrite{
-		wsID: wsID, token: other, serial: 2, lineage: lineage, want: http.StatusForbidden, refusal: "gate.limited",
-	})
-	// The refused write left no version behind: the next write of the protected ref takes serial 2.
+	// The state gate runs at the lock, so the unprotected ref is refused there, before it can write a version.
+	claimLockRefused(ctx, t, env, wsID, other, string(limit.ID))
+	// The refused lock left no version behind: the next write of the protected ref takes serial 2.
 	next, _ := claimCreateStateVersion(ctx, t, env, claimVersionWrite{
-		wsID: wsID, token: protected, serial: 2, lineage: lineage, want: http.StatusCreated, refusal: "",
+		wsID: wsID, lockToken: protected, token: protected, serial: 2, lineage: lineage, want: http.StatusCreated,
+		refusal: "", limit: "",
 	})
 	if next != 2 {
 		t.Fatalf("protected ref wrote serial %d after the refused write, want 2", next)
@@ -218,24 +223,19 @@ func claimLimitPoolID(ctx context.Context, t *testing.T, env *e2e.Env, ns string
 	return ""
 }
 
-// claimLock locks the workspace of w with the token of w. It returns true when the lock is refused with the
-// refusal that w expects. It stops the test for any other answer.
-func claimLock(ctx context.Context, t *testing.T, env *e2e.Env, w claimVersionWrite) bool {
+// claimLock locks the workspace of w with the lock token of w. Each call expects the one answer 200 and stops the
+// test for any other answer, so a refusal at the lock cannot hide a write that never reached the create.
+func claimLock(ctx context.Context, t *testing.T, env *e2e.Env, w claimVersionWrite) {
 	t.Helper()
 
 	lockPath := "/api/v2/workspaces/" + w.wsID + "/actions/lock"
-	lockStatus, lockBody, err := env.TFEStatus(ctx, w.token, http.MethodPost, lockPath, `{"data":{}}`)
+	lockStatus, lockBody, err := env.TFEStatus(ctx, w.lockToken, http.MethodPost, lockPath, `{"data":{}}`)
 	if err != nil {
 		t.Fatalf("lock: %v", err)
 	}
-	if lockStatus == http.StatusOK {
-		return false
+	if lockStatus != http.StatusOK {
+		t.Fatalf("lock status=%d want=%d body=%s", lockStatus, http.StatusOK, lockBody)
 	}
-	if w.want != http.StatusCreated && lockStatus == http.StatusForbidden && strings.Contains(lockBody, w.refusal) {
-		return true
-	}
-	t.Fatalf("lock status=%d body=%s", lockStatus, lockBody)
-	return false
 }
 
 // claimUnlock releases the lock that claimLock took with the token of w.
@@ -243,23 +243,22 @@ func claimUnlock(ctx context.Context, t *testing.T, env *e2e.Env, w claimVersion
 	t.Helper()
 
 	unlockPath := "/api/v2/workspaces/" + w.wsID + "/actions/unlock"
-	status, body, err := env.TFEStatus(ctx, w.token, http.MethodPost, unlockPath, `{"data":{}}`)
+	status, body, err := env.TFEStatus(ctx, w.lockToken, http.MethodPost, unlockPath, `{"data":{}}`)
 	if err != nil || status != http.StatusOK {
 		t.Errorf("unlock status=%d err=%v body=%s", status, err, body)
 	}
 }
 
 // claimCreateStateVersion writes a state version as w describes it. It returns the serial and the lineage of the
-// created version, or zero values when the write is refused as w expects.
+// created version, or zero values when the create is refused as w expects. The lock is taken with the lock token
+// and released when the write ends.
 func claimCreateStateVersion(ctx context.Context, t *testing.T, env *e2e.Env, w claimVersionWrite) (int64, string) {
 	t.Helper()
 
 	if w.lineage == "" {
 		w.lineage = "claim-limit-lineage"
 	}
-	if claimLock(ctx, t, env, w) {
-		return 0, ""
-	}
+	claimLock(ctx, t, env, w)
 	// The lock stays held until the unlock. A later write with another token would get 409 workspace.locked
 	// and never reach the access limit, so each write releases its own lock.
 	defer claimUnlock(context.WithoutCancel(ctx), t, env, w)
@@ -277,6 +276,9 @@ func claimCreateStateVersion(ctx context.Context, t *testing.T, env *e2e.Env, w 
 	if w.refusal != "" && !strings.Contains(resp, w.refusal) {
 		t.Fatalf("refusal missing %q: %s", w.refusal, resp)
 	}
+	if w.limit != "" && !strings.Contains(resp, w.limit) {
+		t.Fatalf("refusal does not name the limit %q: %s", w.limit, resp)
+	}
 	if w.want != http.StatusCreated {
 		return 0, ""
 	}
@@ -286,4 +288,24 @@ func claimCreateStateVersion(ctx context.Context, t *testing.T, env *e2e.Env, w 
 		t.Fatalf("decode state version: %v (%s)", err, resp)
 	}
 	return doc.Data.Attributes.Serial, doc.Data.Attributes.Lineage
+}
+
+// claimLockRefused sends the lock of the workspace with token and expects the refusal 403 gate.limited that names the
+// access limit.
+func claimLockRefused(ctx context.Context, t *testing.T, env *e2e.Env, wsID, token, limitID string) {
+	t.Helper()
+
+	status, body, err := env.TFEStatus(ctx, token, http.MethodPost, "/api/v2/workspaces/"+wsID+"/actions/lock", `{"data":{}}`)
+	if err != nil {
+		t.Fatalf("lock: %v", err)
+	}
+	if status != http.StatusForbidden {
+		t.Fatalf("lock status=%d want=%d body=%s", status, http.StatusForbidden, body)
+	}
+	if !strings.Contains(body, "gate.limited") {
+		t.Fatalf("refusal missing gate.limited: %s", body)
+	}
+	if !strings.Contains(body, limitID) {
+		t.Fatalf("refusal does not name the limit %q: %s", limitID, body)
+	}
 }
