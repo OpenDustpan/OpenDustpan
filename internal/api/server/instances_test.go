@@ -102,13 +102,13 @@ func seedInstances(t *testing.T, st *sqlite.Store) {
 }
 
 // installEntryCount is the number of entries that a new store holds in the
-// server scope: one entry for each of the seven install grants.
-const installEntryCount = 7
+// server scope: one entry for each of the eight install grants.
+const installEntryCount = 8
 
 // installEntryActions is the action list of the install entries, in the
 // order that the test helpers print them, with the comma that ends the list.
 const installEntryActions = "server:manage-access,server:manage-access,server:manage-access," +
-	"server:manage-access,server:manage-access,server:manage-access,server:manage-access,"
+	"server:manage-access,server:manage-access,server:manage-access,server:manage-access,server:manage-access,"
 
 // serverEntries returns the entries of the server scope that come after the
 // install entries of a new store, newest first. It fails the test unless the
@@ -147,7 +147,7 @@ func afterInstallEntries(t *testing.T, entries []audit.Entry) []audit.Entry {
 		}
 
 		if grants[e.Object] {
-			t.Fatalf("entry %d of the server scope names %s again, want seven distinct grants", newer+i, e.Object)
+			t.Fatalf("entry %d of the server scope names %s again, want eight distinct grants", newer+i, e.Object)
 		}
 
 		grants[e.Object] = true

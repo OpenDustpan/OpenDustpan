@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/housekeepingtest"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -103,10 +104,30 @@ func (w *grantSweepWorld) sweeper(t *testing.T, maxPerRun int, every time.Durati
 
 	purpose := namedPurpose(t, grantExpiryPurpose)
 
+	return w.sweeperWith(
+		t, maxPerRun, every, housekeepingtest.Allowing(purpose.Subject(), identity.ActionServerExpireGrants),
+		housekeepingtest.NewAuditLog(),
+	)
+}
+
+// sweeperWith returns the sweep of the world with the authorizer authz and the
+// installation audit log denials.
+func (w *grantSweepWorld) sweeperWith(
+	t *testing.T, maxPerRun int, every time.Duration, authz identity.Authorizer, denials audit.ServerStore,
+) *grantExpirySweeper {
+	t.Helper()
+
+	housekeeper, err := housekeepingPrincipalOf(grantExpiryPurpose)
+	if err != nil {
+		t.Fatalf("principal of the purpose: %v", err)
+	}
+
 	return &grantExpirySweeper{
 		expirer:    w.store,
 		namespaces: fakeSweepNamespaces{list: []namespace.Namespace{w.ns}, err: nil},
-		subject:    purpose.Subject(),
+		principal:  housekeeper,
+		authorizer: authz,
+		audit:      denials,
 		now:        func() time.Time { return w.now },
 		logger:     slog.New(slog.DiscardHandler),
 		maxPerRun:  maxPerRun,
@@ -197,6 +218,36 @@ func TestGrantExpirySweepEndsAndWritesOneEntry(t *testing.T) {
 
 	if got := w.entries(t); got != 1 {
 		t.Fatalf("entries after a run with nothing to end = %d, want 1: an empty run writes no entry", got)
+	}
+}
+
+// TestGrantExpirySweepDeniedEndsNothing proves that a run whose principal holds
+// no grant of server:expire-grants ends no grant, and that it writes the
+// entry of the denial in the installation scope.
+func TestGrantExpirySweepDeniedEndsNothing(t *testing.T) {
+	t.Parallel()
+
+	w := newGrantSweepWorld(t, 3)
+	denials := housekeepingtest.NewAuditLog()
+	// The authorizer holds a grant of another action only.
+	authz := housekeepingtest.Allowing(namedPurpose(t, grantExpiryPurpose).Subject(), identity.ActionServerSweepBlobs)
+	s := w.sweeperWith(t, 500, time.Second, authz, denials)
+
+	s.sweepOnce(t.Context())
+
+	if got := w.ended(t); got != 0 {
+		t.Fatalf("ended grants = %d, want 0: a denied run ends nothing", got)
+	}
+
+	if got := w.entries(t); got != 0 {
+		t.Fatalf("entries in the namespace = %d, want 0", got)
+	}
+
+	entries := denials.Entries()
+	if len(entries) != 1 || entries[0].Outcome != audit.OutcomeDenied ||
+		entries[0].Action != string(identity.ActionServerExpireGrants) ||
+		entries[0].Subject != namedPurpose(t, grantExpiryPurpose).Subject() {
+		t.Fatalf("denial entries = %+v, want one denied entry of server:expire-grants", entries)
 	}
 }
 

@@ -138,7 +138,7 @@ change refuses a token and a trust rule for a housekeeping principal.
 
 At the start of a new installation, the server writes the installation grant of
 each housekeeping principal on `@server`, each with the install time. The audit
-log shows one entry for each of the seven grants. The server does not write
+log shows one entry for each of the eight grants. The server does not write
 these grants again. A revoked grant stays revoked after a restart.
 
 ## Change a principal

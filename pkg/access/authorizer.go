@@ -386,6 +386,9 @@ func (a *Authorizer) reachGrants(ctx context.Context, subjects []Subject, action
 		return nil, fmt.Errorf("read grants: %w", err)
 	}
 
+	// Defense in depth: the grant expiry sweep ends an expired grant, and the
+	// handler and the service bound its expiry. This check stays because the
+	// sweep runs one time each minute and can fail.
 	grants = liveGrants(grants, a.clock())
 	grants, err = a.confineGrants(ctx, grants)
 	if err != nil {
@@ -660,6 +663,9 @@ func (a *Authorizer) heldActions(ctx context.Context, p identity.Principal, obj 
 		return none, fmt.Errorf("read grants: %w", err)
 	}
 
+	// Defense in depth: the grant expiry sweep ends an expired grant, and the
+	// handler and the service bound its expiry. This check stays because the
+	// sweep runs one time each minute and can fail.
 	grants = liveGrants(grants, a.clock())
 	grants, err = a.confineGrants(ctx, grants)
 	if err != nil {

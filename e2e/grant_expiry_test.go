@@ -49,7 +49,8 @@ type expiryReview struct {
 // holder reads the access review of the namespace while the grant lives, and
 // gets 403 access.denied after the expiry, before the sweep runs. After the
 // sweep, the access review of the admin shows the end of the grant at its
-// expiry.
+// expiry. The last step needs E2E_SERVER=binary, because only the binary runs
+// the sweep together with the sign-in.
 func TestGrantExpiry(t *testing.T) {
 	t.Parallel()
 
@@ -110,6 +111,14 @@ func runGrantExpiryOnStore(t *testing.T, store e2e.Store) {
 	body := expiryReadReview(ctx, t, env, holderToken, http.StatusForbidden)
 	if !strings.Contains(body, "access.denied") {
 		t.Fatalf("read after the expiry = %s, want the code access.denied", body)
+	}
+
+	// The in-process server of a sign-in env serves the handler only, and the
+	// sweep runs in Server.Run. The binary runs the sweep.
+	if !e2e.UseBinaryServer() {
+		t.Log("the sweep step needs E2E_SERVER=binary: the in-process sign-in server runs no sweep")
+
+		return
 	}
 
 	checkExpiryReview(ctx, t, env, adminToken, expiryReviewWant{
@@ -213,36 +222,12 @@ func checkExpiryReview(ctx context.Context, t *testing.T, env *e2e.Env, token st
 	var last string
 
 	for time.Now().Before(deadline) {
-		query := url.Values{
-			"subject": {want.subject},
-			"from":    {strconv.FormatInt(want.beforeMs, 10)},
-			"to":      {strconv.FormatInt(time.Now().UnixMilli()+1000, 10)},
+		body, ended := expiryReviewEnded(ctx, t, env, token, want)
+		if ended {
+			return
 		}
 
-		body := expiryReadReviewQuery(ctx, t, env, token, query)
-
-		var page expiryReview
-		if err := json.Unmarshal([]byte(body), &page); err != nil {
-			t.Fatalf("decode the access review %q: %v", body, err)
-		}
-
-		for i := range page.Grants {
-			row := &page.Grants[i]
-			if row.GrantID != want.grantID {
-				continue
-			}
-
-			last = body
-
-			if row.RevokedAtMs != nil && row.EffectiveUntilMs != nil {
-				if *row.EffectiveUntilMs != want.untilMs || *row.RevokedAtMs != want.untilMs {
-					t.Fatalf("row of the expired grant = revoked %d until %d, want both %d",
-						*row.RevokedAtMs, *row.EffectiveUntilMs, want.untilMs)
-				}
-
-				return
-			}
-		}
+		last = body
 
 		select {
 		case <-time.After(grantExpiryPoll):
@@ -252,6 +237,44 @@ func checkExpiryReview(ctx context.Context, t *testing.T, env *e2e.Env, token st
 	}
 
 	t.Fatalf("the sweep did not end grant %s within %s: %s", want.grantID, grantExpirySweepLimit, last)
+}
+
+// expiryReviewEnded reads the history once. It returns the body, and true when
+// the row of the grant shows its end. It fails the test when the end is not
+// the expiry.
+func expiryReviewEnded(
+	ctx context.Context, t *testing.T, env *e2e.Env, token string, want expiryReviewWant,
+) (string, bool) {
+	t.Helper()
+
+	query := url.Values{
+		"subject": {want.subject},
+		"from":    {strconv.FormatInt(want.beforeMs, 10)},
+		"to":      {strconv.FormatInt(time.Now().UnixMilli()+1000, 10)},
+	}
+
+	body := expiryReadReviewQuery(ctx, t, env, token, query)
+
+	var page expiryReview
+	if err := json.Unmarshal([]byte(body), &page); err != nil {
+		t.Fatalf("decode the access review %q: %v", body, err)
+	}
+
+	for i := range page.Grants {
+		row := &page.Grants[i]
+		if row.GrantID != want.grantID || row.RevokedAtMs == nil || row.EffectiveUntilMs == nil {
+			continue
+		}
+
+		if *row.EffectiveUntilMs != want.untilMs || *row.RevokedAtMs != want.untilMs {
+			t.Fatalf("row of the expired grant = revoked %d until %d, want both %d",
+				*row.RevokedAtMs, *row.EffectiveUntilMs, want.untilMs)
+		}
+
+		return body, true
+	}
+
+	return body, false
 }
 
 // expiryReadReviewQuery reads the access review of the namespace with query

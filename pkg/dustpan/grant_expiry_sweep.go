@@ -3,6 +3,7 @@ package dustpan
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sync/atomic"
 	"time"
@@ -39,11 +40,16 @@ const kindGrantExpiry = grantExpiryScheduleName
 type grantExpirySweeper struct {
 	expirer    access.GrantExpirer
 	namespaces claimNamespaces
-	// subject is the subject of the housekeeping principal of the sweep. It
-	// is the revoked_by of each grant that the sweep ends.
-	subject string
-	now     func() time.Time
-	logger  *slog.Logger
+	// principal is the housekeeping principal of the sweep. Its subject is the
+	// revoked_by of each grant that the sweep ends.
+	principal identity.Principal
+	// authorizer decides each run from the stored grants of the principal.
+	authorizer identity.Authorizer
+	// audit receives the entry of a denied run, in the scope of the
+	// installation.
+	audit  audit.ServerStore
+	now    func() time.Time
+	logger *slog.Logger
 	// maxPerRun is the most grants that one run ends.
 	maxPerRun int
 	// every is the period of the sweep.
@@ -64,10 +70,15 @@ func newGrantExpirySweeper(cfg *settings, svc services) (*grantExpirySweeper, er
 		return nil, err
 	}
 
+	serverAudit, err := serverAuditOf(cfg.namespaceStore)
+	if err != nil {
+		return nil, fmt.Errorf("grant expiry sweep: %w", err)
+	}
+
 	return &grantExpirySweeper{
-		expirer: expirer, namespaces: svc.namespaces, subject: housekeeper.Subject,
-		now: cfg.now, logger: cfg.logger, maxPerRun: grantExpiryMaxPerRun, every: grantExpiryEvery,
-		cursor: atomic.Int64{},
+		expirer: expirer, namespaces: svc.namespaces, principal: housekeeper, authorizer: cfg.authorizer,
+		audit: serverAudit, now: cfg.now, logger: cfg.logger, maxPerRun: grantExpiryMaxPerRun,
+		every: grantExpiryEvery, cursor: atomic.Int64{},
 	}, nil
 }
 
@@ -88,7 +99,7 @@ func (s *Server) grantExpirySchedule() []durable.ScheduleSpec {
 // is the housekeeping principal of the purpose grant-expiry.
 func (g *grantExpirySweeper) entry(ns namespace.Name, at time.Time) audit.Entry {
 	return audit.Entry{
-		At: at, Namespace: ns, Subject: g.subject, IDPSubject: "", TokenID: "",
+		At: at, Namespace: ns, Subject: g.principal.Subject, IDPSubject: "", TokenID: "",
 		Action: string(identity.ActionNamespaceManageAccess), Object: identity.NamespaceObject(ns).String(),
 		Version: "", ValuePath: "", ValueCount: nil, Changes: nil, SourceIP: "", UserAgent: "",
 		Channel: audit.ChannelAPI, Kind: audit.KindChange, Outcome: audit.OutcomeSuccess,
@@ -97,11 +108,49 @@ func (g *grantExpirySweeper) entry(ns namespace.Name, at time.Time) audit.Entry 
 	}
 }
 
+// authorize asks the authorizer whether the principal of the sweep may end
+// grants on the installation. It reports false on a denial and on an error of
+// the authorizer: the run fails closed and ends nothing. A denied run writes an
+// audit entry with the outcome denied that names the principal.
+func (g *grantExpirySweeper) authorize(ctx context.Context) bool {
+	err := g.authorizer.Authorize(ctx, g.principal, identity.ActionServerExpireGrants, identity.ServerObject())
+	if err == nil {
+		return true
+	}
+
+	// The entry must reach the log also when the caller canceled the run.
+	ctx = context.WithoutCancel(ctx)
+
+	entry := audit.Entry{
+		At: g.now().UTC(), Namespace: audit.ServerScope, Subject: g.principal.Subject, IDPSubject: "",
+		TokenID: "", Action: string(identity.ActionServerExpireGrants), Object: identity.ServerObject().String(),
+		Version: "", ValuePath: "", ValueCount: nil, Changes: nil, SourceIP: "", UserAgent: "",
+		Channel: audit.ChannelFrom(ctx), Kind: audit.KindSecurity, Outcome: audit.OutcomeDenied, RequestID: "",
+		ObjectID: "", PrevHash: "", Hash: "", Sequence: 0, FenceVersion: 0,
+		PrincipalKind: audit.PrincipalKindService, JobID: "",
+		Reason: "end of expired grants denied: no grant of " + string(identity.ActionServerExpireGrants),
+		Origin: nil,
+	}
+
+	if _, appendErr := g.audit.AppendServer(ctx, entry); appendErr != nil {
+		g.logger.WarnContext(ctx, "could not write the entry of a denied grant expiry run")
+	}
+
+	g.logger.WarnContext(ctx, "grant expiry denied: the principal holds no grant of the action",
+		slog.String("principal", g.principal.Subject))
+
+	return false
+}
+
 // sweepOnce ends the grants whose expiry passed, in each namespace, until it
 // has ended maxPerRun grants. A failure of one namespace is logged without the
 // error text, which may hold driver detail, and the sweep goes on; the next run
 // tries again.
 func (g *grantExpirySweeper) sweepOnce(ctx context.Context) {
+	if !g.authorize(ctx) {
+		return
+	}
+
 	list, err := g.namespaces.List(ctx)
 	if err != nil {
 		if !errors.Is(ctx.Err(), context.Canceled) {

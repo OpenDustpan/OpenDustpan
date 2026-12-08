@@ -41,6 +41,10 @@ func housekeepingRoles() []housekeepingRoleCase {
 			actions: []identity.Action{identity.ActionServerSweepCheckpoints},
 		},
 		{
+			role:    access.RoleHousekeepingGrantExpiry,
+			actions: []identity.Action{identity.ActionServerExpireGrants},
+		},
+		{
 			role:    access.RoleHousekeepingHistoryRetention,
 			actions: []identity.Action{identity.ActionUnitRedact},
 		},
@@ -163,6 +167,7 @@ func TestHousekeepingActionsInNoOtherRole(t *testing.T) {
 		identity.ActionJobReconcile,
 		identity.ActionServerPruneNameLocks,
 		identity.ActionServerExpireTemporaryAdministrators,
+		identity.ActionServerExpireGrants,
 	}
 
 	for _, a := range exclusive {
@@ -213,7 +218,7 @@ func checkUnitRedactHolders(t *testing.T, owner map[identity.Action]string) {
 }
 
 // TestHousekeepingActionFamilies checks the family of each action of the
-// table: the two actions that the family map classifies and the seven new
+// table: the two actions that the family map classifies and the eight new
 // actions.
 func TestHousekeepingActionFamilies(t *testing.T) {
 	t.Parallel()
@@ -231,6 +236,7 @@ func TestHousekeepingActionFamilies(t *testing.T) {
 		{action: identity.ActionServerPruneNameLocks, family: access.FamilyOperator},
 		{action: identity.ActionServerExpireTemporaryAdministrators, family: access.FamilyOperator},
 		{action: identity.ActionServerSweepAgentReveals, family: access.FamilyOperator},
+		{action: identity.ActionServerExpireGrants, family: access.FamilyOperator},
 	}
 
 	for _, tc := range checks {

@@ -1,8 +1,10 @@
 package server_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,25 +23,30 @@ func grantTotal(t *testing.T, f accessFixture) int64 {
 }
 
 // TestCreateGrantRejectsHostileExpiry sends a bad expiresAt straight to the
-// route of a grant. Each answers 400 and stores no grant. The test fails when
-// the check of the handler and the check of the service are both removed.
+// route of a grant. Each answers 400 and stores no grant. The text of the
+// answer shows that the check of the route refused it, so the test fails when
+// the check of the route is removed.
 func TestCreateGrantRejectsHostileExpiry(t *testing.T) {
 	t.Parallel()
 
 	now := time.Now().UTC()
 
+	// byHandler is true when the check of the route, and not the body decoder,
+	// must refuse the case. The service refuses a bad time too, with other
+	// text, so the text of the answer shows which layer refused.
 	tests := []struct {
-		name string
-		body string
+		name      string
+		body      string
+		byHandler bool
 	}{
-		{"a time in the past", `"expiresAt":"` + now.Add(-time.Hour).Format(time.RFC3339) + `"`},
-		{"the time now", `"expiresAt":"` + now.Format(time.RFC3339) + `"`},
-		{"367 days ahead", `"expiresAt":"` + now.Add(367*24*time.Hour).Format(time.RFC3339) + `"`},
-		{"an empty string", `"expiresAt":""`},
-		{"a number", `"expiresAt":` + strconv.FormatInt(now.Add(time.Hour).Unix(), 10)},
-		{"year 10000", `"expiresAt":"10000-01-01T00:00:00Z"`},
-		{"null text", `"expiresAt":"null"`},
-		{"a date with no time", `"expiresAt":"2999-01-01"`},
+		{"a time in the past", `"expiresAt":"` + now.Add(-time.Hour).Format(time.RFC3339) + `"`, true},
+		{"the time now", `"expiresAt":"` + now.Format(time.RFC3339) + `"`, true},
+		{"367 days ahead", `"expiresAt":"` + now.Add(367*24*time.Hour).Format(time.RFC3339) + `"`, true},
+		{"an empty string", `"expiresAt":""`, true},
+		{"a number", `"expiresAt":` + strconv.FormatInt(now.Add(time.Hour).Unix(), 10), false},
+		{"year 10000", `"expiresAt":"10000-01-01T00:00:00Z"`, true},
+		{"null text", `"expiresAt":"null"`, true},
+		{"a date with no time", `"expiresAt":"2999-01-01"`, true},
 	}
 
 	for _, tc := range tests {
@@ -49,10 +56,15 @@ func TestCreateGrantRejectsHostileExpiry(t *testing.T) {
 			f := newAccessFixture(t)
 			before := grantTotal(t, f)
 
+			var answer json.RawMessage
 			f.as(t, "ann", apiCall{
 				http.MethodPost, "/api/server/grants",
 				`{"subject":"principal:prn-olga","role":"viewer",` + tc.body + `}`, http.StatusBadRequest,
-			}, nil)
+			}, &answer)
+
+			if tc.byHandler && !strings.Contains(string(answer), "invalid expiresAt") {
+				t.Fatalf("answer = %s, want the refusal of the route (invalid expiresAt)", answer)
+			}
 
 			if after := grantTotal(t, f); after != before {
 				t.Fatalf("grants = %d after the refusal, want %d", after, before)

@@ -402,6 +402,9 @@ func (s *Service) Grant(ctx context.Context, e audit.Entry, granter identity.Pri
 		return Grant{}, err
 	}
 
+	// Defense in depth: the HTTP handler checks the same bound of the expiry;
+	// this check stays so that a new caller cannot skip it. The authorizer
+	// drops an expired grant, and the grant expiry sweep ends it.
 	expiresAt := normalizeGrantExpiry(in.ExpiresAt)
 	now := s.Now()
 	if err := validateGrantExpiry(expiresAt, now); err != nil {

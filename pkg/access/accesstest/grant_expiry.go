@@ -170,7 +170,9 @@ func testExpireGrantRevokedKeepsEnd(t *testing.T, s access.Store) {
 	ctx := t.Context()
 	ns := namespace.Name("acme")
 	fence := fenceOf(t, s, ns)
-	expiry := at(20)
+	// The expiry is before the time of the call, so only the revoke keeps the
+	// grant out of the sweep.
+	expiry := at(8)
 	g := newGrant("grt-rev", principalSubject("prn-a"), access.RoleViewer, identity.NamespaceObject(ns))
 	g.ExpiresAt = &expiry
 	mustCreateGrant(t, s, g)

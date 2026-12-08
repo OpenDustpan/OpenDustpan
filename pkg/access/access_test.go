@@ -783,6 +783,7 @@ func checkSiteAdministratorActions(t *testing.T) {
 		identity.ActionServerSweepCheckpoints,
 		identity.ActionServerPruneNameLocks,
 		identity.ActionServerExpireTemporaryAdministrators,
+		identity.ActionServerExpireGrants,
 		identity.ActionServerSweepAgentReveals,
 		identity.ActionJobReconcile,
 		identity.ActionNamespaceManageAgentRuns,

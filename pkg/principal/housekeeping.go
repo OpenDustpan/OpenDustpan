@@ -69,7 +69,7 @@ func housekeepingPurposeList() []HousekeepingPurpose {
 		},
 		{
 			name: "grant-expiry", subject: "housekeeping:grant-expiry",
-			installationRole: "", namespaceRole: "",
+			installationRole: "housekeeping-grant-expiry", namespaceRole: "",
 		},
 		{
 			name: "history-retention", subject: "housekeeping:history-retention",
