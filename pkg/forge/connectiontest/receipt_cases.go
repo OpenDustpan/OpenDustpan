@@ -42,6 +42,7 @@ func receiptCases() []suiteCase {
 		{"a receipt older than 24 hours is purged by the next receipt", testReceiptPurge},
 		{"the table is bounded and the bound counts after the purge", testReceiptBound},
 		{"a duplicate at the bound is a duplicate", testReceiptDuplicateAtBound},
+		{"a duplicate that purges rows keeps the free slots exact", testReceiptDuplicatePurgeKeepsCount},
 		{"receipts at the same time never pass the bound", testReceiptConcurrentBound},
 		{"concurrent receipts below the bound all store", testReceiptConcurrentBelowBound},
 		{"concurrent receipts that purge the same rows keep the count exact", testReceiptConcurrentPurge},
@@ -531,6 +532,54 @@ func testReceiptDuplicateAtBound(t *testing.T, h Harness) {
 
 	if !record(t, h, newReceipt("k", later)) {
 		t.Fatal("same delivery ID after 24 hours = false, want true")
+	}
+}
+
+// testReceiptDuplicatePurgeKeepsCount fills the table to the bound. Some rows
+// expire, and the receipt k is live. A duplicate of k adds no row, but it
+// purges the expired rows, so the count must go down by the purged rows. A store
+// that leaves the count unchanged for a duplicate refuses new receipts while the
+// table has free slots.
+func testReceiptDuplicatePurgeKeepsCount(t *testing.T, h Harness) {
+	t.Helper()
+
+	if h.SeedReceipts == nil {
+		t.Skip("the harness has no SeedReceipts, so the bound cannot be reached")
+	}
+
+	const expired = 10
+
+	t0 := receiptTime()
+	live := t0.Add(time.Hour)
+	later := t0.Add(receiptMemory + time.Millisecond)
+
+	// The expiring rows, the live rows and k fill the table to the bound.
+	h.SeedReceipts(t, expired, t0)
+	h.SeedReceipts(t, receiptBound-expired-1, live)
+
+	k := newReceipt("k", live)
+
+	if !record(t, h, k) {
+		t.Fatal("receipt in the last slot = false, want true")
+	}
+
+	// The duplicate of k purges the expiring rows and adds no row.
+	k.ReceivedAt = later
+
+	if record(t, h, k) {
+		t.Fatal("duplicate of k that purges rows = true, want false")
+	}
+
+	// The purge freed expired slots: the last one stores, and one more is refused.
+	h.SeedReceipts(t, expired-1, later)
+
+	if !record(t, h, newReceipt("last-slot", later)) {
+		t.Fatal("receipt in the last free slot = false, want true: the duplicate must count its purge")
+	}
+
+	_, err := h.Store.RecordEventReceipt(t.Context(), newReceipt("no-slot", later))
+	if !errors.Is(err, forge.ErrReceiptsFull) {
+		t.Fatalf("receipt over the bound = %v, want ErrReceiptsFull", err)
 	}
 }
 
