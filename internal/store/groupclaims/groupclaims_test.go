@@ -77,7 +77,7 @@ func (f *fakeStore) Mappings(
 func (f *fakeStore) Group(_ context.Context, id string) (groupclaims.GroupInfo, bool, error) {
 	source, ok := f.groupSource[id]
 	if !ok {
-		return groupclaims.GroupInfo{}, false, nil
+		return groupclaims.GroupInfo{Source: "", ClosedToIdentityProvider: false}, false, nil
 	}
 
 	return groupclaims.GroupInfo{Source: source, ClosedToIdentityProvider: false}, true, nil
@@ -269,7 +269,8 @@ func TestApplierEndsOnlyItsOwnMemberships(t *testing.T) {
 
 	mapper := fakeMapper{out: map[string][]string{}, err: nil}
 
-	res, err := groupclaims.NewApplier(f, mapper, func(context.Context, []string) (map[string]bool, error) { return map[string]bool{}, nil }).ApplyGroupClaims(t.Context(), testEntry(), testClaims())
+	res, err := groupclaims.NewApplier(f, mapper, func(context.Context, []string) (map[string]bool, error) { return map[string]bool{}, nil }).
+		ApplyGroupClaims(t.Context(), testEntry(), testClaims())
 	if err != nil {
 		t.Fatalf("ApplyGroupClaims: %v", err)
 	}
@@ -309,7 +310,8 @@ func TestApplierKeepsAMembershipThatTheStoreWillNotEnd(t *testing.T) {
 	store := endRefusingStore{fakeStore: f}
 	mapper := fakeMapper{out: map[string][]string{}, err: nil}
 
-	res, err := groupclaims.NewApplier(store, mapper, func(context.Context, []string) (map[string]bool, error) { return map[string]bool{}, nil }).ApplyGroupClaims(t.Context(), testEntry(), testClaims())
+	res, err := groupclaims.NewApplier(store, mapper, func(context.Context, []string) (map[string]bool, error) { return map[string]bool{}, nil }).
+		ApplyGroupClaims(t.Context(), testEntry(), testClaims())
 	if err != nil {
 		t.Fatalf("ApplyGroupClaims: %v", err)
 	}
@@ -336,7 +338,8 @@ func TestApplierChecksThePrincipalAgainInTheTransaction(t *testing.T) {
 	runner := splitRunner{Reads: outside, tx: inside}
 	mapper := fakeMapper{out: map[string][]string{"v": {"g1"}}, err: nil}
 
-	_, err := groupclaims.NewApplier(runner, mapper, func(context.Context, []string) (map[string]bool, error) { return map[string]bool{}, nil }).ApplyGroupClaims(t.Context(), testEntry(), testClaims("v"))
+	_, err := groupclaims.NewApplier(runner, mapper, func(context.Context, []string) (map[string]bool, error) { return map[string]bool{}, nil }).
+		ApplyGroupClaims(t.Context(), testEntry(), testClaims("v"))
 	if !errors.Is(err, principal.ErrDisabled) {
 		t.Fatalf("ApplyGroupClaims error = %v, want ErrDisabled", err)
 	}
@@ -369,7 +372,8 @@ func TestApplierReturnsAnAuditFailure(t *testing.T) {
 
 	mapper := fakeMapper{out: map[string][]string{"v": {"g1"}}, err: nil}
 
-	_, err := groupclaims.NewApplier(f, mapper, func(context.Context, []string) (map[string]bool, error) { return map[string]bool{}, nil }).ApplyGroupClaims(t.Context(), testEntry(), testClaims("v"))
+	_, err := groupclaims.NewApplier(f, mapper, func(context.Context, []string) (map[string]bool, error) { return map[string]bool{}, nil }).
+		ApplyGroupClaims(t.Context(), testEntry(), testClaims("v"))
 	if !errors.Is(err, namespace.ErrUnavailable) {
 		t.Fatalf("ApplyGroupClaims error = %v, want the error of the audit append", err)
 	}

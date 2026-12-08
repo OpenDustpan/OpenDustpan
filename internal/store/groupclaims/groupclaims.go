@@ -192,13 +192,16 @@ type Applier struct {
 
 var _ principal.GroupClaimApplier = (*Applier)(nil)
 
+// errProtectedUnavailable is the error of the default protected-groups check.
+var errProtectedUnavailable = errors.New("protected-groups check unavailable")
+
 // NewApplier returns an Applier that changes memberships with r and reads
 // the mapping with m. protected reports the groups that are protected. A nil
 // protected function treats every group as protected.
 func NewApplier(r Runner, m principal.GroupMapper, protected ProtectedGroups) *Applier {
 	if protected == nil {
 		protected = func(context.Context, []string) (map[string]bool, error) {
-			return nil, errors.New("protected-groups check unavailable")
+			return nil, errProtectedUnavailable
 		}
 	}
 
@@ -275,7 +278,7 @@ func (a *Applier) noMapping(
 			return err
 		}
 
-		r := &run{tx: tx, e: e, c: c, res: nil}
+		r := &run{tx: tx, e: e, c: c, protected: nil, protectErr: nil, res: nil}
 
 		return tx.Append(ctx, r.entry(principal.AuditActionClaimNoMapping, audit.OutcomeDenied,
 			"principal:"+c.PrincipalID, change("valueCount", strconv.Itoa(len(values)))))
@@ -340,6 +343,30 @@ func (r *run) apply(ctx context.Context, plan groupPlan) error {
 		"principal:"+r.c.PrincipalID, unmappedChanges(unmapped)...))
 }
 
+// refuse records the refusal of the group gid with the reason.
+func (r *run) refuse(ctx context.Context, gid, reason string) error {
+	r.res.Refused = append(r.res.Refused, gid)
+
+	return r.tx.Append(ctx, r.entry(principal.AuditActionClaimRefuse, audit.OutcomeDenied,
+		"group:"+gid, change("reason", reason)))
+}
+
+// protectionReason returns the reason to refuse an add to the group gid, or
+// an empty string when the group is not protected. It fails closed: an
+// unknown group or a failed check gives a reason.
+func (r *run) protectionReason(gid string) string {
+	protected, known := r.protected[gid]
+	if r.protectErr != nil || !known {
+		return "the group is protected (the protection check failed)"
+	}
+
+	if protected {
+		return "the group is protected"
+	}
+
+	return ""
+}
+
 // add adds the membership in gid, or refuses the group.
 func (r *run) add(ctx context.Context, gid string, held map[string]bool) error {
 	info, ok, err := r.tx.Group(ctx, gid)
@@ -352,30 +379,15 @@ func (r *run) add(ctx context.Context, gid string, held map[string]bool) error {
 	// that does not exist, was deleted or is kept by a directory never gets
 	// a member from a claim, even when the mapper returned it.
 	if !ok || principal.Source(info.Source) != principal.SourceLocal {
-		r.res.Refused = append(r.res.Refused, gid)
-
-		return r.tx.Append(ctx, r.entry(principal.AuditActionClaimRefuse, audit.OutcomeDenied,
-			"group:"+gid, change("reason", "the group cannot take a member from a claim")))
+		return r.refuse(ctx, gid, "the group cannot take a member from a claim")
 	}
 
 	if info.ClosedToIdentityProvider {
-		r.res.Refused = append(r.res.Refused, gid)
-
-		return r.tx.Append(ctx, r.entry(principal.AuditActionClaimRefuse, audit.OutcomeDenied,
-			"group:"+gid, change("reason", "the group is closed to the identity provider")))
+		return r.refuse(ctx, gid, "the group is closed to the identity provider")
 	}
 
-	protected, protectedKnown := r.protected[gid]
-	if r.protectErr != nil || !protectedKnown || protected {
-		r.res.Refused = append(r.res.Refused, gid)
-
-		reason := "the group is protected"
-		if r.protectErr != nil || !protectedKnown {
-			reason = "the group is protected (the protection check failed)"
-		}
-
-		return r.tx.Append(ctx, r.entry(principal.AuditActionClaimRefuse, audit.OutcomeDenied,
-			"group:"+gid, change("reason", reason)))
+	if reason := r.protectionReason(gid); reason != "" {
+		return r.refuse(ctx, gid, reason)
 	}
 
 	// A principal that is a member of the group already, from any source,

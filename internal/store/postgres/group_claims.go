@@ -28,7 +28,10 @@ func (s *Store) GroupMapper() *groupclaims.Mapper {
 // memberships of the store. It reads the mapping with mapper. A nil mapper
 // is the one of GroupMapper. protected reports which groups are protected; a
 // nil function treats every group as protected.
-func (s *Store) GroupClaimApplier(mapper principal.GroupMapper, protected groupclaims.ProtectedGroups) *groupclaims.Applier {
+func (s *Store) GroupClaimApplier(
+	mapper principal.GroupMapper,
+	protected groupclaims.ProtectedGroups,
+) *groupclaims.Applier {
 	if mapper == nil {
 		mapper = s.GroupMapper()
 	}
@@ -226,11 +229,17 @@ type claimTx struct {
 func (t claimTx) Group(ctx context.Context, groupID string) (groupclaims.GroupInfo, bool, error) {
 	row, err := t.q.GetGroup(ctx, groupID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return groupclaims.GroupInfo{}, false, nil
+		return groupclaims.GroupInfo{Source: "", ClosedToIdentityProvider: false}, false, nil
 	}
 
 	if err != nil {
-		return groupclaims.GroupInfo{}, false, fmt.Errorf("select group: %w", err)
+		return groupclaims.GroupInfo{
+			Source:                   "",
+			ClosedToIdentityProvider: false,
+		}, false, fmt.Errorf(
+			"select group: %w",
+			err,
+		)
 	}
 
 	return groupclaims.GroupInfo{Source: row.Source, ClosedToIdentityProvider: row.ClosedToIdentityProvider}, true, nil

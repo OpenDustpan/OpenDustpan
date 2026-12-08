@@ -1314,8 +1314,17 @@ func testFailedAudit(t *testing.T, fx GroupClaimsFixture) {
 	}
 }
 
+// errProtectCheck is the error of a failed protected-groups check.
+var errProtectCheck = errors.New("boom")
+
 func claimsFor(source principal.MembershipSource, groups ...string) principal.GroupClaims {
-	return principal.GroupClaims{PrincipalID: claimPerson, Source: source, SourceID: claimSourceID, Groups: groups, Present: true}
+	return principal.GroupClaims{
+		PrincipalID: claimPerson,
+		Source:      source,
+		SourceID:    claimSourceID,
+		Groups:      groups,
+		Present:     true,
+	}
 }
 
 func requireRefusedAdd(t *testing.T, fx GroupClaimsFixture, source principal.MembershipSource, reason string) {
@@ -1338,18 +1347,24 @@ func requireRefusedAdd(t *testing.T, fx GroupClaimsFixture, source principal.Mem
 		t.Fatal("membership in grp-eng was added")
 	}
 	got := entriesAfter(t, fx.Store, n)
-	if len(got) != 1 || got[0].Action != principal.AuditActionClaimRefuse || got[0].Outcome != audit.OutcomeDenied || got[0].Object != "group:grp-eng" {
+	if len(got) != 1 || got[0].Action != principal.AuditActionClaimRefuse || got[0].Outcome != audit.OutcomeDenied ||
+		got[0].Object != "group:grp-eng" {
 		t.Fatalf("entries = %+v, want one denied refusal for grp-eng", got)
 	}
-	found := false
-	for _, c := range got[0].Changes {
-		if c.Key == "reason" && c.New == reason {
-			found = true
-		}
-	}
-	if !found {
+	if !hasReason(got[0].Changes, reason) {
 		t.Fatalf("refusal changes = %+v, want reason %q", got[0].Changes, reason)
 	}
+}
+
+// hasReason reports whether the changes hold the reason.
+func hasReason(changes []audit.Change, reason string) bool {
+	for _, c := range changes {
+		if c.Key == "reason" && c.New == reason {
+			return true
+		}
+	}
+
+	return false
 }
 
 func testProtectedGroupRefusesAdd(t *testing.T, fx GroupClaimsFixture) {
@@ -1372,7 +1387,7 @@ func testProtectedCheckFailureRefusesAdd(t *testing.T, fx GroupClaimsFixture) {
 	claimsWorld(t, fx)
 	n := len(auditEntries(t, fx.Store))
 	res, err := fx.WithProtected(func(context.Context, []string) (map[string]bool, error) {
-		return nil, errors.New("boom")
+		return nil, errProtectCheck
 	}).ApplyGroupClaims(t.Context(), entry(), claims("eng-team"))
 	if err != nil {
 		t.Fatalf("ApplyGroupClaims: %v", err)

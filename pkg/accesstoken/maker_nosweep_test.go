@@ -98,11 +98,11 @@ func TestTokenIsRefusedAfterAPathWithNoSweep(t *testing.T) {
 				t.Helper()
 
 				// No group is protected here: this test covers the sweep, not the protected rule.
-	noneProtected := func(_ context.Context, ids []string) (map[string]bool, error) {
-		return make(map[string]bool, len(ids)), nil
-	}
+				noneProtected := func(_ context.Context, ids []string) (map[string]bool, error) {
+					return make(map[string]bool, len(ids)), nil
+				}
 
-	applier := rf.store.GroupClaimApplier(noGroupsMapper{}, noneProtected)
+				applier := rf.store.GroupClaimApplier(noGroupsMapper{}, noneProtected)
 
 				res, err := applier.ApplyGroupClaims(t.Context(),
 					storetest.ServerChange(rf.clock.Now(), principal.Ref(rf.holder.ID)), principal.GroupClaims{
