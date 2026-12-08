@@ -24,7 +24,7 @@ Evidence (read on main at the merge base of this split):
 - The launcher adds each whole file content to the masks before the step starts.
 - At the step end, the launcher closes the helper and uses the removal of `launcher-step-user`. A failed removal starts no later step.
 - A hook step gets no socket, no `profile/` and no `DUSTPAN_HELPER_SOCKET`.
-- The launcher calls `runner.CheckLauncherCapabilities` after `newStepIdentity` and before the first child.
+- The launcher adds no capability. The call of `runner.CheckLauncherCapabilities` before the first child is in part 1.
 
 Not in this change: everything under "Not in this change" of `launcher-helper-socket`.
 

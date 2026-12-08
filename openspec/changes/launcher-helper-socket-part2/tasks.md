@@ -1,6 +1,6 @@
 ## 0. Confirm against the code first
 
-- [ ] 0.1 Gate. `launcher-helper-socket` (part 1) is on main. Check: `git grep -n 'func newHelperServer\|func receiveListener' origin/main -- pkg/launcher/run` gives at least one line, and the tasks of part 1 that this change names are ticked on main.
+- [ ] 0.1 Gate. `launcher-helper-socket` (part 1) is on main. Check: `git grep -n 'func startHelper\|func receiveListener' origin/main -- pkg/launcher/run` gives at least one line, and the tasks of part 1 that this change names are ticked on main.
 
 - [ ] 0.2 Gate for task 2.2. `launcher-namespace-sweep` part 1 and part 2 are on main. The reap rule of the sweep names the `dustpan-step-child` processes, and the group kill goes only through `dustpan-step-child`. Check: its tasks of part 1 and part 2 are ticked on main. `git grep -n 'dustpan-step-child' origin/main -- pkg/launcher` gives at least one line.
 
@@ -21,8 +21,6 @@
 - [ ] 2.1 Add each whole content of a credential file to the masks before the step start, in pkg/launcher/run/step.go. The launcher sends each content to the child over a pipe, never in an argument or a variable (the writer of part 1 is pkg/launcher/run/credfiles.go). Check: 1.2 passes.
 
 - [ ] 2.2 Gate: task 0.2. In pkg/launcher/run/step.go, call the credentials route before each tool step. In the step-user child, write the files and bind the socket in the per-step directory of `launcher-step-user`. Start the helper. Set `DUSTPAN_HELPER_SOCKET` and the file variables. At the step end, close the helper, then use the removal of `launcher-step-user`. A failed removal starts no later step. Keep `refuseStep` for a step with a profile until the server fills `Files` (Q3). Check: 1.1 and 1.3 pass.
-
-- [ ] 2.3 Call `runner.CheckLauncherCapabilities` after `newStepIdentity` and before the first child, and keep its reason text. Give the call a defense-in-depth comment that names the start check of the launcher as the other layer. Check: 1.4 passes.
 
 ## 3. E2e and definition of done
 

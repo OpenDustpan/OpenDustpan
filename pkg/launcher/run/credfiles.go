@@ -151,7 +151,20 @@ func checkProfileFile(stepDir, name string, want launcher.Owner) error {
 
 	defer closeRoot(root)
 
-	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	// os.Root follows a link inside the root and ignores the no-follow flag
+	// for it, and an open of a FIFO can block. So the check looks at the entry
+	// itself first. The checks of the open file below stay: they do not rely
+	// on this one, and this one does not rely on them.
+	link, err := root.Lstat(name)
+	if err != nil {
+		return fmt.Errorf("%w: stat the credential file entry: %w", ErrStepOwner, err)
+	}
+
+	if !link.Mode().IsRegular() {
+		return fmt.Errorf("%w: the credential file entry is not a regular file", ErrStepOwner)
+	}
+
+	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return fmt.Errorf("%w: open the credential file: %w", ErrStepOwner, err)
 	}

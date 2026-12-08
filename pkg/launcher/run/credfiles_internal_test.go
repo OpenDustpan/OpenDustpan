@@ -10,6 +10,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/profile"
@@ -82,15 +83,23 @@ func cfTool(t *testing.T, name string) string {
 func cfFakeChild(t *testing.T, dir, rec string) string {
 	t.Helper()
 
+	return cfFakeChildUmask(t, dir, rec, "077")
+}
+
+// cfFakeChildUmask is cfFakeChild with the umask of the child set to mask. A
+// wide mask makes a child that leaves a file with a mode over 0600.
+func cfFakeChildUmask(t *testing.T, dir, rec, mask string) string {
+	t.Helper()
+
 	script := fmt.Sprintf(`#!/bin/sh
-umask 077
+umask %[5]s
 { %[1]s -u; %[1]s -g; } >> "%[2]s"
 case "$1" in
 mkdir) %[3]s -m 700 "$2/$3" ;;
 write) %[4]s > "$2/$3/$4" ;;
 *) exit 2 ;;
 esac
-`, cfTool(t, "id"), rec, cfTool(t, "mkdir"), cfTool(t, "cat"))
+`, cfTool(t, "id"), rec, cfTool(t, "mkdir"), cfTool(t, "cat"), mask)
 
 	path := filepath.Join(dir, "fake-child")
 	if err := os.WriteFile(path, []byte(script), 0o600); err != nil {
@@ -119,6 +128,7 @@ func TestCredentialFilesRefuseHostileNames(t *testing.T) {
 		{"a parent path", []protocol.CredentialFile{cfFile("../x", variable, []byte("x"))}},
 		{"an absolute path", []protocol.CredentialFile{cfFile("/etc/x", variable, []byte("x"))}},
 		{"a separator", []protocol.CredentialFile{cfFile("a/b", variable, []byte("x"))}},
+		{"two dots inside a name", []protocol.CredentialFile{cfFile("a..b", variable, []byte("x"))}},
 		{"a dot", []protocol.CredentialFile{cfFile(".", variable, []byte("x"))}},
 		{"an empty name", []protocol.CredentialFile{cfFile("", variable, []byte("x"))}},
 		{"a name of 64 bytes", []protocol.CredentialFile{cfFile(strings.Repeat("a", 64), variable, []byte("x"))}},
@@ -459,6 +469,169 @@ func TestCredentialFilesModeAndOwner(t *testing.T) {
 	t.Run("the child writes 0600 as the step user", cfChildWritesAsStepUser)
 	t.Run("a file that the launcher user made is refused", cfLauncherFileRefused)
 	t.Run("a file with the wrong mode is refused", cfWideFileRefused)
+	t.Run("a file with the wrong user only is refused", cfWrongUserRefused)
+	t.Run("a file with the wrong group only is refused", cfWrongGroupRefused)
+	t.Run("a link to a valid file is refused", cfLinkRefused)
+	t.Run("a directory is refused", cfDirectoryRefused)
+	t.Run("a FIFO is refused", cfFIFORefused)
+	t.Run("a child that leaves a wide mode is refused", cfWideChildRefused)
+}
+
+// cfProfileWith makes the profile directory of a new step directory and
+// returns the step directory.
+func cfProfileWith(t *testing.T) string {
+	t.Helper()
+
+	sDir := cfStepDir(t)
+
+	if err := os.Mkdir(filepath.Join(sDir, profileDir), 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+
+	return sDir
+}
+
+// cfWrongUserRefused checks that a file with the right group and mode, and
+// another user, is refused. The user is the only field that is wrong.
+func cfWrongUserRefused(t *testing.T) {
+	t.Parallel()
+
+	sDir := cfProfileWith(t)
+	profDir := filepath.Join(sDir, profileDir)
+	if err := os.WriteFile(filepath.Join(profDir, "key.json"), []byte("x"), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	want := cfIdentity(t).owner()
+	want.UID++
+
+	if err := checkProfileFile(sDir, "key.json", want); !errors.Is(err, ErrStepOwner) {
+		t.Fatalf("checkProfileFile = %v, want ErrStepOwner", err)
+	}
+}
+
+// cfWrongGroupRefused checks that a file with the right user and mode, and
+// another group, is refused. The group is the only field that is wrong.
+func cfWrongGroupRefused(t *testing.T) {
+	t.Parallel()
+
+	sDir := cfProfileWith(t)
+	profDir := filepath.Join(sDir, profileDir)
+	if err := os.WriteFile(filepath.Join(profDir, "key.json"), []byte("x"), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	want := cfIdentity(t).owner()
+	want.GID++
+
+	if err := checkProfileFile(sDir, "key.json", want); !errors.Is(err, ErrStepOwner) {
+		t.Fatalf("checkProfileFile = %v, want ErrStepOwner", err)
+	}
+}
+
+// cfLinkRefused checks that a link in the profile directory is refused, also
+// when it points to a valid file of the right owner and mode inside the same
+// directory. Only the no-follow open refuses it.
+func cfLinkRefused(t *testing.T) {
+	t.Parallel()
+
+	sDir := cfProfileWith(t)
+	profDir := filepath.Join(sDir, profileDir)
+	if err := os.WriteFile(filepath.Join(profDir, "real.json"), []byte("x"), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	if err := os.Symlink("real.json", filepath.Join(profDir, "link.json")); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	own := cfIdentity(t).owner()
+
+	if err := checkProfileFile(sDir, "real.json", own); err != nil {
+		t.Fatalf("checkProfileFile of the real file = %v, want nil", err)
+	}
+
+	if err := checkProfileFile(sDir, "link.json", own); !errors.Is(err, ErrStepOwner) {
+		t.Fatalf("checkProfileFile of the link = %v, want ErrStepOwner", err)
+	}
+}
+
+// cfDirectoryRefused checks that a directory with the right owner and a mode
+// of 0600 is refused. Only the type check refuses it.
+func cfDirectoryRefused(t *testing.T) {
+	t.Parallel()
+
+	sDir := cfProfileWith(t)
+	profDir := filepath.Join(sDir, profileDir)
+	dir := filepath.Join(profDir, "dir.json")
+
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+
+	if err := syscall.Chmod(dir, 0o600); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+
+	if err := checkProfileFile(sDir, "dir.json", cfIdentity(t).owner()); !errors.Is(err, ErrStepOwner) {
+		t.Fatalf("checkProfileFile = %v, want ErrStepOwner", err)
+	}
+}
+
+// cfFIFORefused checks that a FIFO with the right owner and a mode of 0600 is
+// refused, and that the check does not block on it.
+func cfFIFORefused(t *testing.T) {
+	t.Parallel()
+
+	sDir := cfProfileWith(t)
+	profDir := filepath.Join(sDir, profileDir)
+
+	if err := syscall.Mkfifo(filepath.Join(profDir, "fifo.json"), 0o600); err != nil {
+		t.Fatalf("mkfifo: %v", err)
+	}
+
+	done := make(chan error, 1)
+
+	go func() { done <- checkProfileFile(sDir, "fifo.json", cfIdentity(t).owner()) }()
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrStepOwner) {
+			t.Fatalf("checkProfileFile = %v, want ErrStepOwner", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("checkProfileFile blocks on a FIFO")
+	}
+}
+
+// cfWideChildRefused runs a fake child with a wide umask, so that its file has
+// a mode over 0600, and checks that writeProfileFiles refuses the result after
+// the write.
+func cfWideChildRefused(t *testing.T) {
+	t.Parallel()
+
+	e := newChildEnv(t)
+
+	id := e.id
+	id.exe = cfFakeChildUmask(t, e.base, filepath.Join(e.stepRoot, "creds"), "000")
+
+	root, err := os.OpenRoot(e.stepRoot)
+	if err != nil {
+		t.Fatalf("open root: %v", err)
+	}
+
+	t.Cleanup(func() { closeRoot(root) })
+
+	if err = id.mkdir(root, "s-0"); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+
+	files := []protocol.CredentialFile{cfFile("key.json", "KUBECONFIG", []byte("secret"))}
+
+	got, err := writeProfileFiles(files, id, filepath.Join(e.stepRoot, "s-0"))
+	if !errors.Is(err, ErrStepOwner) || got != nil {
+		t.Fatalf("writeProfileFiles = %v, %v, want no lines and ErrStepOwner", got, err)
+	}
 }
 
 // cfChildWritesAsStepUser runs a fake child that records its credential, and

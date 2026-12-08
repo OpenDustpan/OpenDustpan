@@ -392,13 +392,23 @@ func TestHelperServerLimits(t *testing.T) {
 	t.Run("no newline by the deadline is a deadline denial", func(t *testing.T) {
 		t.Parallel()
 
-		s, path := startTestHelper(t, testConfig(t, 500*time.Millisecond))
+		const timeout = 500 * time.Millisecond
+
+		s, path := startTestHelper(t, testConfig(t, timeout))
 		c := dialHelper(t, path)
+
+		start := time.Now()
 
 		sendAll(c, []byte(`{"kind":"git"`))
 
 		if got := readReply(t, c); len(got) != 0 {
 			t.Fatalf("the server sent %q, want no bytes", got)
+		}
+
+		// The server must not close before the deadline, and it must close soon
+		// after: a server with no deadline waits for the end of the test binary.
+		if elapsed := time.Since(start); elapsed < timeout*4/5 || elapsed > 10*timeout {
+			t.Fatalf("the server closed after %v, want about %v", elapsed, timeout)
 		}
 
 		checkDenials(t, denialsAfterClose(t, s), []protocol.HelperDenial{
@@ -620,4 +630,85 @@ func TestHelperServerFailsClosed(t *testing.T) {
 			{Reason: protocol.HelperDeniedRequest, Count: protocol.MaxHelperDenialCount},
 		})
 	})
+}
+
+// TestStartHelperRefusesAnUnusableConfig checks each refusal of
+// checkHelperConfig alone. Each row breaks one field of a valid configuration,
+// and the start fails closed: an error with the text of that field, no server
+// and a closed listener.
+func TestStartHelperRefusesAnUnusableConfig(t *testing.T) {
+	t.Parallel()
+
+	rows := []struct {
+		name   string
+		change func(cfg *helperConfig)
+		want   string
+	}{
+		{"an empty token", func(cfg *helperConfig) { cfg.token = "" }, "the token is empty"},
+		{"no server URL", func(cfg *helperConfig) { cfg.server = nil }, "the server URL has no host"},
+		{
+			"a server URL with no host",
+			func(cfg *helperConfig) { cfg.server = &url.URL{Path: "/x"} },
+			"the server URL has no host",
+		},
+		{"no peer check", func(cfg *helperConfig) { cfg.peer = nil }, "no peer check"},
+		{"a timeout of 0", func(cfg *helperConfig) { cfg.timeout = 0 }, "the timeout is not positive"},
+		{"a negative timeout", func(cfg *helperConfig) { cfg.timeout = -time.Second }, "the timeout is not positive"},
+	}
+
+	for _, tc := range rows {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			l, _ := listenSocket(t)
+			cfg := testConfig(t, testTimeout)
+			tc.change(&cfg)
+
+			s, err := startHelperWith(l, cfg)
+			if s != nil || !errors.Is(err, errHelperConfig) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("startHelperWith = %v, %v; want no server and an error with %q", s, err, tc.want)
+			}
+
+			if _, err := l.Accept(); err == nil {
+				t.Fatal("the listener still accepts, want it closed")
+			}
+		})
+	}
+
+	t.Run("no listener", func(t *testing.T) {
+		t.Parallel()
+
+		s, err := startHelperWith(nil, testConfig(t, testTimeout))
+		if s != nil || !errors.Is(err, errHelperConfig) || !strings.Contains(err.Error(), "no listener") {
+			t.Fatalf("startHelperWith = %v, %v; want no server and an error with %q", s, err, "no listener")
+		}
+	})
+}
+
+// TestParseRequestRefusesInvalidUTF8 sends invalid UTF-8 to parseRequest alone.
+// The JSON decoder replaces such a byte and gives no error, and the later host
+// check refuses the replaced host too, so the test reads the error text: only
+// the UTF-8 check gives it.
+func TestParseRequestRefusesInvalidUTF8(t *testing.T) {
+	t.Parallel()
+
+	rows := []struct {
+		name string
+		line string
+	}{
+		{"in the host", `{"kind":"git","host":"` + testHost + "\xff" + `"}` + "\n"},
+		{"in the kind", `{"kind":"git` + "\xff" + `","host":"` + testHost + `"}` + "\n"},
+		{"a lone continuation byte", `{"kind":"git","host":"` + testHost + `"}` + "\x80\n"},
+	}
+
+	for _, tc := range rows {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := parseRequest([]byte(tc.line))
+			if !errors.Is(err, launcher.ErrHelperRequest) || !strings.Contains(err.Error(), "the line is not UTF-8") {
+				t.Fatalf("parseRequest = %v, want ErrHelperRequest with %q", err, "the line is not UTF-8")
+			}
+		})
+	}
 }

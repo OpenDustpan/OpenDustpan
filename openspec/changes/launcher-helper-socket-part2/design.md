@@ -7,7 +7,7 @@ This change holds the step wiring of `launcher-helper-socket`. The design of tha
 1. The order of a tool step is: ask for the credentials, make `profile/` and each file in a child with the step credential, bind the socket in a child, start the helper, set the variables, add the contents to the masks, start the step. A failure before the step start fails the step and starts no later step.
 2. A step of another role does none of this. The helper starts only for the role `tool`, so a hook step has no socket to find.
 3. At the step end the launcher closes the listener, waits for the open connections, and then calls the removal of `launcher-step-user`. The removal runs in a child with the step credential. A failed removal gives `ErrStepDirRemove` and starts no later step.
-4. The launcher adds no capability. `runner.CheckLauncherCapabilities` runs after `newStepIdentity`, and its reason text stays.
+4. The launcher adds no capability. The call of `runner.CheckLauncherCapabilities` after `newStepIdentity` is in part 1 with its test, and its reason text stays.
 
 ## Layers (defense in depth)
 

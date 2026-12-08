@@ -3,6 +3,9 @@
 This guide shows how to check a steps file before a job uses it, and how the
 same steps look in a unit settings write.
 
+For the credential files that a tool step can get, see [Credential files for
+tool steps](launcher-credentials.md).
+
 A launcher step is one command that a runner starts with an argument list and
 no shell. The server checks each step when it stores the step list. The command
 `opendustpan job steps validate` runs the same rules on a local file, so a

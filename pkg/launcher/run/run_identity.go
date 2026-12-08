@@ -59,17 +59,8 @@ func (r *phaseRun) setupIdentity(ctx context.Context) launcher.ExitCode {
 		return exitFor(err)
 	}
 
-	// Defense in depth: newStepIdentity checks the capability rule at the start
-	// of the launcher. This call stays before the first child, so that a change
-	// of that start check cannot start a child of a launcher that keeps a
-	// capability. It keeps the reason text of the rule.
-	if id.hasStepUser() {
-		step := &runner.StepUser{UID: id.user.UID, GID: id.user.GID}
-		if capErr := runner.CheckLauncherCapabilities(caps, step); capErr != nil {
-			r.log.WarnContext(ctx, "check the capabilities of the launcher", slog.Any("error", capErr))
-
-			return launcher.ExitSandbox
-		}
+	if code := r.recheckCapabilities(ctx, &id); code != launcher.ExitOK {
+		return code
 	}
 
 	if r.cfg.childExe != "" {
@@ -190,4 +181,34 @@ func ReadCapabilities() (runner.CapabilitySets, error) {
 	}
 
 	return sets, nil
+}
+
+// recheckCapabilities is the check of the capability rule before the first
+// child. It returns ExitOK when the launcher has no step user or the sets pass.
+//
+// Defense in depth: newStepIdentity checks the capability rule at the start of
+// the launcher. This check reads the sets again, so that a change of the start
+// check, or a change of the sets after it, cannot start a child of a launcher
+// that keeps a capability. It does not rely on the start check. It keeps the
+// reason text of the rule.
+func (r *phaseRun) recheckCapabilities(ctx context.Context, id *stepIdentity) launcher.ExitCode {
+	if !id.hasStepUser() {
+		return launcher.ExitOK
+	}
+
+	again, readErr := r.cfg.Capabilities()
+	if readErr != nil {
+		r.log.WarnContext(ctx, "read the capabilities of the launcher again", slog.Any("error", readErr))
+
+		return launcher.ExitSandbox
+	}
+
+	step := &runner.StepUser{UID: id.user.UID, GID: id.user.GID}
+	if capErr := runner.CheckLauncherCapabilities(again, step); capErr != nil {
+		r.log.WarnContext(ctx, "check the capabilities of the launcher", slog.Any("error", capErr))
+
+		return launcher.ExitSandbox
+	}
+
+	return launcher.ExitOK
 }

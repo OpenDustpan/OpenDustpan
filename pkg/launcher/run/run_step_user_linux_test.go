@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 
@@ -53,6 +54,51 @@ func TestRunStepsAsAStepUser(t *testing.T) {
 	entries, err := os.ReadDir(secrets)
 	if err != nil || len(entries) != 1 || entries[0].Name() != "child" {
 		t.Fatalf("memory volume = %v, %v, want the step root removed", entries, err)
+	}
+}
+
+// TestARunRefusesWhenTheCapabilitiesChangeAfterTheStartCheck is the proof of
+// the check before the first child. The launcher gives the right sets to the
+// start check and a set with one more capability to each later read. The run
+// must exit with the sandbox code and start no step. If the check before the
+// first child is removed, the run starts the step and the test fails.
+func TestARunRefusesWhenTheCapabilitiesChangeAfterTheStartCheck(t *testing.T) {
+	t.Parallel()
+
+	if os.Geteuid() != 0 {
+		t.Skip("the test starts a process as another user: it needs user 0")
+	}
+
+	f := newFake(step("who", "id", "-u"))
+	rc := config(t, f)
+
+	paths := stepUserDirs(t, rc.workDir)
+
+	rc.StepUser = &launcher.StepUser{UID: 3000, GID: 3001}
+	rc.SecretsDir = paths.secrets
+
+	var reads atomic.Int32
+
+	rc.Capabilities = func() (runner.CapabilitySets, error) {
+		sets := runner.StepUserCapabilities()
+		if reads.Add(1) > 1 {
+			// Capability 21 is CAP_SYS_ADMIN.
+			sets.Permitted |= 1 << 21
+		}
+
+		return sets, nil
+	}
+
+	run.SetChildExe(rc.Config, paths.child)
+
+	wantExit(t, rc, launcher.ExitSandbox)
+
+	if got := f.log("who"); got != "" {
+		t.Fatalf("log of who = %q, want no step to start", got)
+	}
+
+	if n := reads.Load(); n != 2 {
+		t.Fatalf("capability reads = %d, want 2: the start check and the check before the first child", n)
 	}
 }
 
