@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/notify/chat/teams"
 	"opendustpan.org/opendustpan/pkg/notify/sinks"
 	"opendustpan.org/opendustpan/pkg/notify/webhook"
+	"opendustpan.org/opendustpan/pkg/principal"
 )
 
 // sinkSettings holds the options of the notification sinks.
@@ -138,9 +139,18 @@ func newSinksHandler(svc services, cfg *settings, onFailure func()) (http.Handle
 		return nil, err
 	}
 
+	// A subscription keeps the stable ID of the principal who made it, and the
+	// dispatcher reads that principal by the ID, so the routes need the store
+	// of principals.
+	principals, ok := cfg.namespaceStore.(principal.Store)
+	if !ok {
+		return nil, fmt.Errorf("sink routes need a store that keeps principals: %w", ErrMissingOption)
+	}
+
 	handler, err := notificationsapi.NewHandler(notificationsapi.Config{
 		Sinks:          service,
 		Subscriptions:  subscriptionService,
+		Principals:     principals,
 		Authenticator:  cfg.authenticator,
 		Authorizer:     cfg.authorizer,
 		Audit:          entries,

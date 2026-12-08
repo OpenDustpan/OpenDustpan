@@ -384,9 +384,6 @@ func (m *memStore) PutSubscription(
 	fence namespace.Fence,
 	e audit.Entry,
 ) error {
-	// The subject of the write is the creator, so each delivery uses the
-	// access of the person who last approved the subscription.
-	s.CreatedBy = e.Subject
 	if err := s.Validate(); err != nil {
 		return err
 	}

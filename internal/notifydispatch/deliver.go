@@ -232,6 +232,10 @@ func secretsOf(dest notify.Destination) [][]byte {
 // abandons at once; a temporary failure retries with the wait of RetryAt, and
 // the 15th failed attempt abandons.
 func (r *run) deliver(ctx context.Context, sender notify.Sender, m notify.Message) string {
+	// Defense in depth: the webhook client has its own timeout too. This
+	// deadline stays so that a sender with no timeout of its own cannot hold
+	// the group of its sink until the lease ends. It does not rely on the
+	// client of the sender.
 	sendCtx, cancel := context.WithTimeout(ctx, sinks.SendTimeout)
 	defer cancel()
 

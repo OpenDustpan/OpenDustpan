@@ -52,7 +52,7 @@ func (r testReader) CanRead(_ context.Context, id string, _ notify.Notification)
 }
 
 func allowAlice() testReader {
-	return testReader{allow: map[string]bool{"alice": true}, err: nil}
+	return testReader{allow: map[string]bool{aliceID: true}, err: nil}
 }
 
 func denyAll() testReader {
@@ -272,12 +272,16 @@ func (r *rig) addSink(id string) {
 	r.putSink(r.sink(id), "https://hooks.example.com/hook")
 }
 
+// aliceID is the stable principal ID of the person of the tests. A
+// subscription keeps it as its creator, and each delivery as its principal.
+const aliceID = "prn-alice"
+
 // sub returns an active subscription that selects every notification.
 func (r *rig) sub(id, sink string) notify.Subscription {
 	return notify.Subscription{
 		ID: id, Scope: r.scope, Sink: sink,
 		Filter: notify.Filter{Types: nil, Objects: nil, MinSeverity: 0},
-		State:  notify.SubscriptionStateActive, Reason: "", CreatedBy: "alice", Version: 0,
+		State:  notify.SubscriptionStateActive, Reason: "", CreatedBy: aliceID, Version: 0,
 	}
 }
 
@@ -308,7 +312,7 @@ func (r *rig) append(n notify.Notification) {
 func (r *rig) delivery(id, sub, sink string) notify.Delivery {
 	return notify.Delivery{
 		ID: id, Notification: "ntf-1", Scope: r.scope, Subscription: sub, Sink: sink, Contact: "",
-		Principal: "alice", State: notify.DeliveryPending, Attempts: 0, CreatedAt: r.now, Redeliveries: 0,
+		Principal: aliceID, State: notify.DeliveryPending, Attempts: 0, CreatedAt: r.now, Redeliveries: 0,
 		NextAt: r.now, LastError: "", DeliveredAt: time.Time{}, Owner: "", LeaseUntil: time.Time{}, Version: 0,
 	}
 }

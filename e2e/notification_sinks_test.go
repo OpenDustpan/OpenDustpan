@@ -108,12 +108,19 @@ func (c sinkCall) checking(check func(string) error) sinkCall {
 func sinkStep(t *testing.T, env *e2e.Env, c sinkCall) {
 	t.Helper()
 
+	sinkStepAs(t, env, env.TokenA(), c)
+}
+
+// sinkStepAs is sinkStep with the access token of another principal.
+func sinkStepAs(t *testing.T, env *e2e.Env, token string, c sinkCall) {
+	t.Helper()
+
 	headers := map[string]string{}
 	if c.key != "" {
 		headers["Idempotency-Key"] = c.key
 	}
 
-	env.APIStepWithHeaders(t.Context(), t, e2e.APIStepSpec{
+	env.APIStepWithHeadersAs(t.Context(), t, token, e2e.APIStepSpec{
 		UserAgent: sinksAgent, Name: c.name, Method: c.method, Path: c.path, Body: c.body, Want: c.want, Check: c.check,
 		Scheme: "token",
 	}, headers)

@@ -903,31 +903,7 @@ func storeOptions(builtin *dustpan.BuiltinStore, args serverArgs) []dustpan.Opti
 		settingStoreOptions(builtin), trustRuleOptions(args.issuer),
 		publicURLOptions(args.publicURL),
 		[]dustpan.Option{dustpan.WithSinkSenders(args.sinkSenders...)},
-		notifyReaderOptions(args),
 	)
-}
-
-// readAll is the notify.Reader of the in-process server of a test that sets
-// sink senders: every principal may read every notification. The subscriber
-// of these tests is the bootstrap administrator, who has no stored principal
-// record, so the Reader that the server binary builds (it reads the principal
-// by its stable ID) would refuse each delivery. The Reader of the server
-// binary has its own wiring tests in pkg/dustpan.
-type readAll struct{}
-
-func (readAll) CanRead(_ context.Context, _ string, _ notify.Notification) (bool, error) {
-	return true, nil
-}
-
-// notifyReaderOptions starts the notification dispatcher of the in-process
-// server when the test sets sink senders, so that a test reads the deliveries
-// that the senders got.
-func notifyReaderOptions(args serverArgs) []dustpan.Option {
-	if len(args.sinkSenders) == 0 {
-		return nil
-	}
-
-	return []dustpan.Option{dustpan.WithNotifyReader(readAll{})}
 }
 
 // featureStoreOptions returns the options that give the in-process server the

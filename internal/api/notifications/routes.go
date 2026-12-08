@@ -163,11 +163,19 @@ func resolveNamespace(_ http.ResponseWriter, r *http.Request) (identity.Object, 
 type requestState struct {
 	signingKey string
 	test       sinks.TestResult
+	// creatorID and creatorSubject are the stable ID and the subject of the
+	// stored principal of a subscription write. The answer shows the subject,
+	// the label for people, where the subscription holds the ID.
+	creatorID      string
+	creatorSubject string
 }
 
 // newState returns an empty state of a request.
 func newState() *requestState {
-	return &requestState{signingKey: "", test: sinks.TestResult{Delivered: false, Class: "", Message: ""}}
+	return &requestState{
+		signingKey: "", test: sinks.TestResult{Delivered: false, Class: "", Message: ""},
+		creatorID: "", creatorSubject: "",
+	}
 }
 
 type stateKey struct{}

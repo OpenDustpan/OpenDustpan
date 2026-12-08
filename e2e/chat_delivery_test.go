@@ -91,34 +91,59 @@ func TestChatDeliveryE2E(t *testing.T) {
 	}
 }
 
+// chatDeliveryMember stores the person that writes the subscriptions of the
+// scenario, gives it the admin role in the namespace of the sinks, and returns
+// its token. The dispatcher reads the creator of a subscription by the stable
+// ID of its principal record and checks its grants, so the creator is a stored
+// person that holds the actions to read and to manage the notifications of the
+// namespace. The bootstrap administrator has no principal record, so the create
+// of a subscription by it is refused (the last step of the scenario).
+func chatDeliveryMember(t *testing.T, env *e2e.Env) string {
+	t.Helper()
+
+	return env.SeedMember(t.Context(), t, e2e.Namespace, "admin")
+}
+
 func chatDeliveryScenario(t *testing.T, env *e2e.Env, recv *chatDeliveryReceiver) {
 	t.Helper()
+
+	member := chatDeliveryMember(t, env)
 
 	url1 := "https://hooks.slack.com/services/T000/B000/" + chatDeliveryMarker
 	body1 := `{"kind":"chat","platform":"slack","name":"Ops1","url":"` + url1 + `"}`
 	var sink1 sinkDoc
-	sinkStep(t, env, sinkCase("make first chat sink", http.MethodPost, sinksBase, http.StatusCreated).withBody(body1).
-		checking(func(answer string) error { return rememberSink(answer, &sink1, nil) }))
+	sinkStepAs(
+		t,
+		env,
+		member,
+		sinkCase("make first chat sink", http.MethodPost, sinksBase, http.StatusCreated).withBody(body1).
+			checking(func(answer string) error { return rememberSink(answer, &sink1, nil) }),
+	)
 
 	url2 := "https://hooks.slack.com/services/T111/B111/" + chatDeliveryMarker
 	body2 := `{"kind":"chat","platform":"slack","name":"Ops2","url":"` + url2 + `"}`
 	var sink2 sinkDoc
-	sinkStep(t, env, sinkCase("make second chat sink", http.MethodPost, sinksBase, http.StatusCreated).withBody(body2).
-		checking(func(answer string) error { return rememberSink(answer, &sink2, nil) }))
+	sinkStepAs(
+		t,
+		env,
+		member,
+		sinkCase("make second chat sink", http.MethodPost, sinksBase, http.StatusCreated).withBody(body2).
+			checking(func(answer string) error { return rememberSink(answer, &sink2, nil) }),
+	)
 
 	subBase := "/api/dustpan/v1/namespaces/" + e2e.Namespace + "/subscriptions"
 	var sub1, sub2 sinkSubDoc
-	sinkStep(t, env, sinkCase("make first subscription", http.MethodPost, subBase, http.StatusCreated).
+	sinkStepAs(t, env, member, sinkCase("make first subscription", http.MethodPost, subBase, http.StatusCreated).
 		withBody(`{"sink":"`+sink1.ID+`"}`).
 		checking(func(answer string) error { return rememberSub(answer, &sub1) }))
-	sinkStep(t, env, sinkCase("make second subscription", http.MethodPost, subBase, http.StatusCreated).
+	sinkStepAs(t, env, member, sinkCase("make second subscription", http.MethodPost, subBase, http.StatusCreated).
 		withBody(`{"sink":"`+sink2.ID+`"}`).
 		checking(func(answer string) error { return rememberSub(answer, &sub2) }))
 
 	// Change the address of the second sink so that PutSink appends the notice.
 	changeBody := fmt.Sprintf(`{"version":%d,"name":"Ops2","url":"https://hooks.slack.com/services/T222/B222/%s"}`,
 		sink2.Version, chatDeliveryMarker)
-	sinkStep(t, env, sinkCase("change second sink", http.MethodPut, sinksBase+"/"+sink2.ID, http.StatusOK).
+	sinkStepAs(t, env, member, sinkCase("change second sink", http.MethodPut, sinksBase+"/"+sink2.ID, http.StatusOK).
 		withBody(changeBody).checking(sinkNeverContains(chatDeliveryMarker)))
 
 	// The change suspends the second subscription, so only the first
@@ -129,20 +154,30 @@ func chatDeliveryScenario(t *testing.T, env *e2e.Env, recv *chatDeliveryReceiver
 
 	// Receiver 500 gives pending with attempts, nextAt and lastError temporary.
 	recv.set(http.StatusInternalServerError, "fail")
-	resumeSubscription(t, env, subBase+"/"+sub2.ID, sink2.ID, 2)
-	sinkStep(t, env, sinkCase("change second sink again", http.MethodPut, sinksBase+"/"+sink2.ID, http.StatusOK).
-		withBody(fmt.Sprintf(`{"version":%d,"name":"Ops2b","url":"https://hooks.slack.com/services/T333/B333/%s"}`,
-			sink2.Version+1, chatDeliveryMarker)))
+	resumeSubscription(t, env, member, subBase+"/"+sub2.ID, sink2.ID, 2)
+	sinkStepAs(
+		t,
+		env,
+		member,
+		sinkCase("change second sink again", http.MethodPut, sinksBase+"/"+sink2.ID, http.StatusOK).
+			withBody(fmt.Sprintf(`{"version":%d,"name":"Ops2b","url":"https://hooks.slack.com/services/T333/B333/%s"}`,
+				sink2.Version+1, chatDeliveryMarker)),
+	)
 	awaitDelivery(t, env, path1, "pending after a 500", func(d deliveryDoc) bool {
 		return d.State == "pending" && d.LastError == "temporary" && d.Attempts > 0 && d.NextAt != ""
 	})
 
 	// Receiver 400 gives abandoned with permanent.
 	recv.set(http.StatusBadRequest, "bad")
-	resumeSubscription(t, env, subBase+"/"+sub2.ID, sink2.ID, 4)
-	sinkStep(t, env, sinkCase("change second sink third", http.MethodPut, sinksBase+"/"+sink2.ID, http.StatusOK).
-		withBody(fmt.Sprintf(`{"version":%d,"name":"Ops2c","url":"https://hooks.slack.com/services/T444/B444/%s"}`,
-			sink2.Version+2, chatDeliveryMarker)))
+	resumeSubscription(t, env, member, subBase+"/"+sub2.ID, sink2.ID, 4)
+	sinkStepAs(
+		t,
+		env,
+		member,
+		sinkCase("change second sink third", http.MethodPut, sinksBase+"/"+sink2.ID, http.StatusOK).
+			withBody(fmt.Sprintf(`{"version":%d,"name":"Ops2c","url":"https://hooks.slack.com/services/T444/B444/%s"}`,
+				sink2.Version+2, chatDeliveryMarker)),
+	)
 	abandoned := awaitDelivery(t, env, path1, "abandoned after a 400", func(d deliveryDoc) bool {
 		return d.State == "abandoned" && d.LastError == "permanent"
 	})
@@ -154,6 +189,11 @@ func chatDeliveryScenario(t *testing.T, env *e2e.Env, recv *chatDeliveryReceiver
 	awaitDelivery(t, env, path1, "redelivered", func(d deliveryDoc) bool {
 		return d.Notification == abandoned.Notification && d.State == "delivered"
 	})
+
+	// The bootstrap administrator has no principal record, so a subscription of
+	// it could never be read by the dispatcher: the create is refused.
+	sinkStep(t, env, sinkCase("the bootstrap administrator makes no subscription", http.MethodPost, subBase,
+		http.StatusForbidden).withBody(`{"sink":"`+sink1.ID+`"}`))
 }
 
 // redeliver sends the stopped delivery at path again. The server refuses it
@@ -199,11 +239,12 @@ func redeliver(t *testing.T, env *e2e.Env, path string) {
 // resumeSubscription makes the suspended subscription at path active again, so
 // that the next change of its sink appends a notice again. A change of a sink
 // suspends each active subscription of it.
-func resumeSubscription(t *testing.T, env *e2e.Env, path, sink string, version int) {
+func resumeSubscription(t *testing.T, env *e2e.Env, member, path, sink string, version int) {
 	t.Helper()
 
 	body := fmt.Sprintf(`{"version":%d,"sink":%q,"state":"active"}`, version, sink)
-	sinkStep(t, env, sinkCase("resume the second subscription", http.MethodPut, path, http.StatusOK).withBody(body))
+	sinkStepAs(t, env, member, sinkCase("resume the second subscription", http.MethodPut, path, http.StatusOK).
+		withBody(body))
 }
 
 type sinkSubDoc struct {

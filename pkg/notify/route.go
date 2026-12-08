@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/egress"
+	"opendustpan.org/opendustpan/pkg/principal"
 )
 
 // Bounds of sinks and subscriptions.
@@ -659,10 +660,11 @@ func NotificationsObject(scope Scope) string {
 
 // Subscription sends the notifications of its scope that match Filter to
 // Sink. A subscription of the server scope receives the notifications of
-// the server scope only. CreatedBy is the principal whose actions the
-// dispatcher checks before each delivery, and the Principal of each of
-// its deliveries. The store sets it to the principal of the last create
-// or change.
+// the server scope only. CreatedBy is the stable ID of the principal whose
+// actions the dispatcher checks before each delivery, and the Principal of
+// each of its deliveries. A subject is a label for people and is never
+// stored here. The service sets it to the principal of the last create or
+// change.
 type Subscription struct {
 	ID        string
 	Scope     Scope
@@ -675,14 +677,16 @@ type Subscription struct {
 }
 
 // Validate returns ErrInvalid for a subscription with no ID of the prefix
-// SubscriptionIDPrefix, no scope, no sink, no creator, an unknown state,
-// or a filter that fails Filter.Validate.
+// SubscriptionIDPrefix, no scope, no sink, a creator that is not the stable
+// ID of a principal, an unknown state, or a filter that fails Filter.Validate.
 func (s Subscription) Validate() error {
 	switch {
 	case !strings.HasPrefix(s.ID, SubscriptionIDPrefix):
 		return fmt.Errorf("%w: a subscription ID starts with %q", ErrInvalid, SubscriptionIDPrefix)
-	case s.Scope.Validate() != nil || s.Sink == "" || s.CreatedBy == "":
-		return fmt.Errorf("%w: a subscription needs a scope, a sink and a creator", ErrInvalid)
+	case s.Scope.Validate() != nil || s.Sink == "":
+		return fmt.Errorf("%w: a subscription needs a scope and a sink", ErrInvalid)
+	case !validPrincipalID(s.CreatedBy):
+		return fmt.Errorf("%w: the creator of a subscription is the stable ID of a principal", ErrInvalid)
 	case s.State != SubscriptionStateActive && s.State != SubscriptionStateSuspended:
 		return fmt.Errorf("%w: unknown subscription state %q", ErrInvalid, s.State)
 	default:
@@ -1119,4 +1123,11 @@ func SinkTestNotification(s Sink, id string, at time.Time) Notification {
 		At:         at,
 		Sequence:   0,
 	}.Fit()
+}
+
+// validPrincipalID reports whether id has the shape of the stable ID of a
+// principal: the prefix of principal.IDPrefix and at least one more byte. The
+// Reader looks a principal up by this ID, so a subject never matches it.
+func validPrincipalID(id string) bool {
+	return len(id) > len(principal.IDPrefix) && strings.HasPrefix(id, principal.IDPrefix)
 }

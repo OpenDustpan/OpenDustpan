@@ -33,7 +33,9 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/notify/sinks"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
 // packageSources holds every Go file in this package, so TestNoMuxBypass can
@@ -61,6 +63,10 @@ const (
 
 // grantsOf returns the actions of a subject. The token of a subject is its
 // name.
+// principalIDOf is the stable ID of the stored principal of subject. It differs
+// from the subject, so a test that confuses the two fails.
+func principalIDOf(subject string) string { return "prn-id-of-" + subject }
+
 func grantsOf(subject string) []identity.Action {
 	switch subject {
 	case "admin":
@@ -69,6 +75,10 @@ func grantsOf(subject string) []identity.Action {
 		return []identity.Action{read}
 	case "manageonly":
 		return []identity.Action{manage}
+	case "norecord":
+		// A caller that holds the grants and has no stored principal record, as
+		// the bootstrap administrator has none.
+		return []identity.Action{read, manage}
 	default:
 		return nil
 	}
@@ -284,6 +294,21 @@ func openStore(t *testing.T, path string) (*sqlite.Store, *secret.Service, *name
 		}
 	}
 
+	// The callers that write subscriptions have a stored principal record: the
+	// subscription keeps its stable ID.
+	for _, subject := range []string{"admin", "manageonly"} {
+		id := principalIDOf(subject)
+
+		err = store.CreatePrincipal(t.Context(), principal.Principal{
+			CreatedAt: time.Unix(0, 0), UpdatedAt: time.Unix(0, 0), ID: id, Subject: subject, DisplayName: "",
+			Kind: principal.KindPerson, Source: principal.SourceLocal, Namespace: "", GroupCount: 0, BreakGlass: false,
+			DisabledAt: time.Time{},
+		}, storetest.ServerChange(time.Unix(0, 0), "principal:"+id))
+		if err != nil {
+			t.Fatalf("create principal %s: %v", subject, err)
+		}
+	}
+
 	wrapper, err := secret.NewBuiltinWrapper([]byte("0123456789abcdef0123456789abcdef"))
 	if err != nil {
 		t.Fatalf("wrapper: %v", err)
@@ -443,6 +468,7 @@ func buildFixtureParts(t *testing.T, parts fixtureParts, deny ...identity.Action
 	cfg := apinotifications.Config{
 		Sinks:          svc,
 		Subscriptions:  subscriptionSvc,
+		Principals:     store,
 		Authenticator:  testAuthn{},
 		Authorizer:     testAuthz{deny: denied},
 		Audit:          store,

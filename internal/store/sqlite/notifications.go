@@ -772,10 +772,6 @@ func (k NotificationStore) RecordSinkTest(ctx context.Context, id string, fence 
 func (k NotificationStore) PutSubscription(
 	ctx context.Context, s notify.Subscription, fence namespace.Fence, e audit.Entry,
 ) error {
-	// The subject of the write is the creator, so each delivery uses the
-	// access of the person who last approved the subscription.
-	s.CreatedBy = e.Subject
-
 	if err := s.Validate(); err != nil {
 		return fmt.Errorf("put subscription: %w", err)
 	}
