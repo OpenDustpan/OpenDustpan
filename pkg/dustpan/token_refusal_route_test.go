@@ -69,7 +69,7 @@ func newRefusalRoutes(t *testing.T) refusalRoutes {
 		Makers: nil,
 		Store:  st, Principals: st, Audit: st, TempAdmins: nil, Guard: noFreshStepGuard(t), Authorizer: nil,
 		Reach: access.ReachConfig{
-			Grants: nil, Roles: nil, Callers: nil, Principals: nil, Collections: nil, Units: nil,
+			Grants: nil, Roles: nil, Callers: nil, Principals: nil, Collections: nil, Units: nil, Now: clock.Now,
 			Settings: access.FixedSettings(true),
 		},
 		Logger: nil, Now: clock.Now, NewID: nil,

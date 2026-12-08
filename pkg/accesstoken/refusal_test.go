@@ -80,7 +80,7 @@ func serviceWithLookup(t *testing.T, f *fixture, l *lookupStore) *accesstoken.Se
 		Authorizer: nil,
 		Reach: access.ReachConfig{
 			Settings: nil,
-			Grants:   nil, Roles: nil, Callers: nil, Principals: nil, Collections: nil, Units: nil,
+			Grants:   nil, Roles: nil, Callers: nil, Principals: nil, Collections: nil, Units: nil, Now: f.clock.Now,
 		},
 		Logger: nil, Now: f.clock.Now, NewID: nil,
 	})
