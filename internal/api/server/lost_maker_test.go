@@ -80,7 +80,7 @@ func seedLostMaker(t *testing.T, f accessFixture, path makerPath) {
 	tok := accesstoken.Token{
 		CreatedAt: at, ExpiresAt: at.Add(24 * time.Hour), LastUsedAt: time.Time{}, RevokedAt: time.Time{},
 		DisabledAt: time.Time{}, ID: lostMakerToken, PrincipalID: "prn-ci", Name: "deploy",
-		Kind: accesstoken.KindService, ReplacedBy: "", CreatedBy: "tina",
+		Kind: accesstoken.KindService, ReplacedBy: "", CreatedBy: "tina", MakerID: "prn-tina",
 	}
 	created := f.store.CreateToken(ctx, tok, sha256.Sum256([]byte(lostMakerToken)),
 		storetest.ServerChange(at, "token:"+lostMakerToken))

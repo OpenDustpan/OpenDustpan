@@ -144,7 +144,11 @@ const (
 // revoked. DisabledAt is zero for a token that the inactivity disable did
 // not end. ReplacedBy names the token that a rotation issued for this one.
 // CreatedBy is the subject of the caller that made the token: by a create,
-// or by the rotation that issued it.
+// or by the rotation that issued it. It is a label for people. MakerID is the
+// stable ID of the principal of that caller, empty when the caller was no
+// principal (a bootstrap admin token or the host operator). The check of the
+// maker reads MakerID, so a principal that is removed and made again with the
+// same subject is not the maker of the old token.
 type Token struct {
 	CreatedAt   time.Time
 	ExpiresAt   time.Time
@@ -157,6 +161,7 @@ type Token struct {
 	Kind        Kind
 	ReplacedBy  string
 	CreatedBy   string
+	MakerID     string
 }
 
 // StatusAt returns the status of t at the time now.

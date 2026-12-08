@@ -17,6 +17,7 @@ type AccessTokenRow struct {
 	Kind         string
 	ReplacedBy   string
 	CreatedBy    string
+	MakerID      string
 	CreatedAtMs  int64
 	ExpiresAtMs  int64
 	LastUsedAtMs int64
@@ -47,6 +48,7 @@ func FromAccessTokenRow(row AccessTokenRow) (accesstoken.Token, error) {
 		Kind:        accesstoken.Kind(row.Kind),
 		ReplacedBy:  row.ReplacedBy,
 		CreatedBy:   row.CreatedBy,
+		MakerID:     row.MakerID,
 	}, nil
 }
 

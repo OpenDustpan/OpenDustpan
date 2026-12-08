@@ -11,7 +11,7 @@ import (
 // knownRow returns a row with the stored kind and no other field but the ID.
 func knownRow(kind string) codec.AccessTokenRow {
 	return codec.AccessTokenRow{
-		ID: "tok-1", PrincipalID: "", Name: "", Kind: kind, ReplacedBy: "", CreatedBy: "",
+		ID: "tok-1", PrincipalID: "", Name: "", Kind: kind, ReplacedBy: "", CreatedBy: "", MakerID: "",
 		CreatedAtMs: 0, ExpiresAtMs: 0, LastUsedAtMs: 0, RevokedAtMs: 0, DisabledAtMs: 0,
 	}
 }

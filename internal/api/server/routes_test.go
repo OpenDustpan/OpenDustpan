@@ -538,6 +538,7 @@ func seedRouteTokens(t *testing.T, st *sqlite.Store) *accesstoken.Service {
 			Kind:        seed.kind,
 			ReplacedBy:  "",
 			CreatedBy:   "admin",
+			MakerID:     "",
 		}
 
 		d := accesstoken.Digest{byte(i + 1)}

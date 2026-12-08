@@ -30,6 +30,7 @@ func hostToken(id, principalID string, created time.Time) accesstoken.Token {
 		Kind:        accesstoken.KindPersonal,
 		ReplacedBy:  "",
 		CreatedBy:   tempadmin.HostSubject,
+		MakerID:     "",
 	}
 }
 

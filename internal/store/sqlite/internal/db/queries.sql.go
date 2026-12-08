@@ -2389,11 +2389,11 @@ func (q *Queries) CountWorkspacePage(ctx context.Context, arg CountWorkspacePage
 
 const createAccessToken = `-- name: CreateAccessToken :execrows
 
-INSERT INTO access_tokens (id, principal_id, name, kind, digest, created_at_ms, expires_at_ms, created_by)
+INSERT INTO access_tokens (id, principal_id, name, kind, digest, created_at_ms, expires_at_ms, created_by, maker_id)
 SELECT ?1, p.id, ?2, ?3, ?4,
-  ?5, ?6, ?7
+  ?5, ?6, ?7, ?8
 FROM principals p
-WHERE p.id = ?8 AND p.deleted_at_ms IS NULL
+WHERE p.id = ?9 AND p.deleted_at_ms IS NULL
 ON CONFLICT DO NOTHING
 `
 
@@ -2405,6 +2405,7 @@ type CreateAccessTokenParams struct {
 	CreatedAtMs int64
 	ExpiresAtMs int64
 	CreatedBy   string
+	MakerID     string
 	PrincipalID string
 }
 
@@ -2418,6 +2419,7 @@ func (q *Queries) CreateAccessToken(ctx context.Context, arg CreateAccessTokenPa
 		arg.CreatedAtMs,
 		arg.ExpiresAtMs,
 		arg.CreatedBy,
+		arg.MakerID,
 		arg.PrincipalID,
 	)
 	if err != nil {
@@ -2594,15 +2596,15 @@ func (q *Queries) CreateDemoLocalUser(ctx context.Context, arg CreateDemoLocalUs
 }
 
 const createFirstHostToken = `-- name: CreateFirstHostToken :execrows
-INSERT INTO access_tokens (id, principal_id, name, kind, digest, created_at_ms, expires_at_ms, created_by)
+INSERT INTO access_tokens (id, principal_id, name, kind, digest, created_at_ms, expires_at_ms, created_by, maker_id)
 SELECT ?1, p.id, ?2, ?3, ?4,
-  CAST(?5 AS INTEGER), CAST(?6 AS INTEGER), ?7
+  CAST(?5 AS INTEGER), CAST(?6 AS INTEGER), ?7, ?8
 FROM principals p
 JOIN temp_admins t ON t.principal_id = p.id
-WHERE p.id = ?8 AND p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL
+WHERE p.id = ?9 AND p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL
   AND p.kind = 'person' AND p.namespace = ''
   AND p.created_at_ms <= CAST(?5 AS INTEGER)
-  AND p.created_at_ms >= CAST(?5 AS INTEGER) - CAST(?9 AS INTEGER)
+  AND p.created_at_ms >= CAST(?5 AS INTEGER) - CAST(?10 AS INTEGER)
   AND t.expires_at_ms > CAST(?5 AS INTEGER)
   AND t.expires_at_ms >= CAST(?6 AS INTEGER)
   AND NOT EXISTS (SELECT 1 FROM access_tokens a WHERE a.principal_id = p.id)
@@ -2617,6 +2619,7 @@ type CreateFirstHostTokenParams struct {
 	CreatedAtMs int64
 	ExpiresAtMs int64
 	CreatedBy   string
+	MakerID     string
 	PrincipalID string
 	WindowMs    int64
 }
@@ -2635,6 +2638,7 @@ func (q *Queries) CreateFirstHostToken(ctx context.Context, arg CreateFirstHostT
 		arg.CreatedAtMs,
 		arg.ExpiresAtMs,
 		arg.CreatedBy,
+		arg.MakerID,
 		arg.PrincipalID,
 		arg.WindowMs,
 	)
@@ -6366,7 +6370,7 @@ func (q *Queries) GateUnitCollection(ctx context.Context, arg GateUnitCollection
 }
 
 const getAccessToken = `-- name: GetAccessToken :one
-SELECT id, principal_id, name, kind, created_at_ms, expires_at_ms, last_used_at_ms, revoked_at_ms, replaced_by, created_by, disabled_at_ms
+SELECT id, principal_id, name, kind, created_at_ms, expires_at_ms, last_used_at_ms, revoked_at_ms, replaced_by, created_by, maker_id, disabled_at_ms
 FROM access_tokens WHERE id = ?
 `
 
@@ -6381,6 +6385,7 @@ type GetAccessTokenRow struct {
 	RevokedAtMs  sql.NullInt64
 	ReplacedBy   sql.NullString
 	CreatedBy    string
+	MakerID      string
 	DisabledAtMs sql.NullInt64
 }
 
@@ -6398,6 +6403,7 @@ func (q *Queries) GetAccessToken(ctx context.Context, id string) (GetAccessToken
 		&i.RevokedAtMs,
 		&i.ReplacedBy,
 		&i.CreatedBy,
+		&i.MakerID,
 		&i.DisabledAtMs,
 	)
 	return i, err
@@ -6405,7 +6411,7 @@ func (q *Queries) GetAccessToken(ctx context.Context, id string) (GetAccessToken
 
 const getAccessTokenByDigest = `-- name: GetAccessTokenByDigest :one
 SELECT t.id, t.principal_id, t.name, t.kind, t.digest, t.created_at_ms, t.expires_at_ms, t.last_used_at_ms,
-  t.revoked_at_ms, t.replaced_by, t.created_by, t.disabled_at_ms, p.subject, p.display_name, p.kind AS principal_kind,
+  t.revoked_at_ms, t.replaced_by, t.created_by, t.maker_id, t.disabled_at_ms, p.subject, p.display_name, p.kind AS principal_kind,
   p.disabled_at_ms AS principal_disabled_at_ms, p.break_glass AS principal_break_glass,
   CAST(MAX(p.created_at_ms, p.last_active_at_ms, COALESCE(p.last_sign_in_at_ms, 0), COALESCE((
     SELECT MAX(MAX(o.created_at_ms, COALESCE(o.last_used_at_ms, 0))) FROM access_tokens o WHERE o.principal_id = p.id
@@ -6434,6 +6440,7 @@ type GetAccessTokenByDigestRow struct {
 	RevokedAtMs              sql.NullInt64
 	ReplacedBy               sql.NullString
 	CreatedBy                string
+	MakerID                  string
 	DisabledAtMs             sql.NullInt64
 	Subject                  string
 	DisplayName              string
@@ -6467,6 +6474,7 @@ func (q *Queries) GetAccessTokenByDigest(ctx context.Context, digest string) (Ge
 		&i.RevokedAtMs,
 		&i.ReplacedBy,
 		&i.CreatedBy,
+		&i.MakerID,
 		&i.DisabledAtMs,
 		&i.Subject,
 		&i.DisplayName,
@@ -15666,7 +15674,7 @@ func (q *Queries) LatestWorkspaceStateFinalize(ctx context.Context, workspaceID 
 }
 
 const listAccessTokens = `-- name: ListAccessTokens :many
-SELECT id, principal_id, name, kind, created_at_ms, expires_at_ms, last_used_at_ms, revoked_at_ms, replaced_by, created_by, disabled_at_ms
+SELECT id, principal_id, name, kind, created_at_ms, expires_at_ms, last_used_at_ms, revoked_at_ms, replaced_by, created_by, maker_id, disabled_at_ms
 FROM access_tokens
 WHERE (CAST(?1 AS TEXT) = '' OR principal_id = ?1)
   AND (CAST(?2 AS INTEGER) = 0
@@ -15702,6 +15710,7 @@ type ListAccessTokensRow struct {
 	RevokedAtMs  sql.NullInt64
 	ReplacedBy   sql.NullString
 	CreatedBy    string
+	MakerID      string
 	DisabledAtMs sql.NullInt64
 }
 
@@ -15734,6 +15743,7 @@ func (q *Queries) ListAccessTokens(ctx context.Context, arg ListAccessTokensPara
 			&i.RevokedAtMs,
 			&i.ReplacedBy,
 			&i.CreatedBy,
+			&i.MakerID,
 			&i.DisabledAtMs,
 		); err != nil {
 			return nil, err

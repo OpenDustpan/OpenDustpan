@@ -183,6 +183,7 @@ func newToken(id, principalID string, created int) accesstoken.Token {
 		Kind:        accesstoken.KindService,
 		ReplacedBy:  "",
 		CreatedBy:   "admin",
+		MakerID:     "prn-maker",
 	}
 }
 
@@ -229,6 +230,12 @@ func wantErr(t *testing.T, what string, err, want error) {
 	}
 }
 
+// sameMaker reports whether two tokens have the same replacement and the same
+// maker, by label and by stable ID.
+func sameMaker(got, want accesstoken.Token) bool {
+	return got.ReplacedBy == want.ReplacedBy && got.CreatedBy == want.CreatedBy && got.MakerID == want.MakerID
+}
+
 func equalToken(t *testing.T, got, want accesstoken.Token) {
 	t.Helper()
 
@@ -236,7 +243,7 @@ func equalToken(t *testing.T, got, want accesstoken.Token) {
 		got.LastUsedAt.Equal(want.LastUsedAt) && got.RevokedAt.Equal(want.RevokedAt) &&
 		got.DisabledAt.Equal(want.DisabledAt) &&
 		got.ID == want.ID && got.PrincipalID == want.PrincipalID && got.Name == want.Name &&
-		got.Kind == want.Kind && got.ReplacedBy == want.ReplacedBy && got.CreatedBy == want.CreatedBy
+		got.Kind == want.Kind && sameMaker(got, want)
 
 	if !same {
 		t.Fatalf("token = %+v, want %+v", got, want)
