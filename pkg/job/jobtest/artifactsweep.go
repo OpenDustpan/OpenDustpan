@@ -126,7 +126,8 @@ func newSweeper(
 
 	s, err := job.NewArtifactSweeper(job.ArtifactSweeperConfig{
 		Jobs: h.Jobs, Names: h.Names, Blobs: artifacts, Namespaces: h.Namespaces, Guard: g,
-		Clock: aheadClock{inner: h.Clock, ahead: ahead}, Operations: h.Durable, Audit: h.Audit, Logger: nil,
+		Clock: aheadClock{inner: h.Clock, ahead: ahead}, Operations: h.Durable, Audit: h.Audit,
+		Principal: HousekeepingPrincipal(t, "artifact-sweep"), Authorizer: AllowAll{}, Logger: nil,
 		Now: func() time.Time { return clk.Now().Add(ahead) }, OnDeleteWait: nil,
 	})
 	if err != nil {
@@ -597,7 +598,8 @@ func tappedSweeper(
 
 	s, err := job.NewArtifactSweeper(job.ArtifactSweeperConfig{
 		Jobs: h.Jobs, Names: h.Names, Blobs: artifacts, Namespaces: h.Namespaces, Guard: newGuardSwitch(clk),
-		Clock: aheadClock{inner: h.Clock, ahead: ahead}, Operations: h.Durable, Audit: tap, Logger: nil,
+		Clock: aheadClock{inner: h.Clock, ahead: ahead}, Operations: h.Durable, Audit: tap,
+		Principal: HousekeepingPrincipal(t, "artifact-sweep"), Authorizer: AllowAll{}, Logger: nil,
 		Now: func() time.Time { return clk.Now().Add(ahead + instance) }, OnDeleteWait: nil,
 	})
 	if err != nil {

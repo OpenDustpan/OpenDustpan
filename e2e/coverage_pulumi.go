@@ -37,8 +37,9 @@ func coveragePulumiRoutes(tb testing.TB, namespaces *namespace.Service) []RouteR
 	}
 
 	updates, err := stack.NewUpdates(stack.UpdatesConfig{
-		Sealer:      secrettest.NewMemorySealer(),
-		ManualLocks: nil,
+		CheckpointSweep: stacktest.CheckpointSweep(tb),
+		Sealer:          secrettest.NewMemorySealer(),
+		ManualLocks:     nil,
 		// The updates service never deletes a blob here, so it has no guard.
 		BlobGuard: nil,
 		// The store never serves a request: only ActiveUpdate runs, and it

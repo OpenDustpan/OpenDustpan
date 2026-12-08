@@ -56,10 +56,11 @@ func (f updatesFixture) withTokens(t *testing.T, checker stack.TokenChecker) *st
 	t.Helper()
 
 	svc, err := stack.NewUpdates(stack.UpdatesConfig{
-		Membership:  stacktest.PlacedAll(),
-		Sealer:      secrettest.NewMemorySealer(),
-		BlobGuard:   blobguardtest.None{},
-		ManualLocks: nil, Updates: f.store, Tokens: checker,
+		CheckpointSweep: stacktest.CheckpointSweep(t),
+		Membership:      stacktest.PlacedAll(),
+		Sealer:          secrettest.NewMemorySealer(),
+		BlobGuard:       blobguardtest.None{},
+		ManualLocks:     nil, Updates: f.store, Tokens: checker,
 		Checkpoints: f.store,
 		Events:      f.store, Namespaces: f.namespaces, Stacks: f.store, Blobs: f.blobs,
 		Now: f.clock.Now, Logger: nil, MaxCheckpointBytes: 1024,

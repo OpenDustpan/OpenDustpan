@@ -249,7 +249,16 @@ func newViewFixtureWith(t *testing.T, opts viewFixtureOptions) *viewFixture {
 
 	wrapped := views
 
-	service, err := savedview.NewService(savedview.Config{Store: views, Namespaces: store, Now: nil})
+	purpose, ok := principal.HousekeepingPurposeNamed("saved-view-cleanup")
+	if !ok {
+		t.Fatal("no housekeeping purpose saved-view-cleanup")
+	}
+
+	// The routes never run the cleanup, so the authorizer is a shell.
+	service, err := savedview.NewService(savedview.Config{
+		Store: views, Namespaces: store, Housekeeping: principal.Housekeeping(purpose),
+		Authorizer: struct{ identity.Authorizer }{nil}, Denials: store, Now: nil,
+	})
 	if err != nil {
 		t.Fatalf("saved view service: %v", err)
 	}

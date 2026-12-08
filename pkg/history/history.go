@@ -68,6 +68,9 @@ var (
 	ErrTombstoneNotFound = errors.New("tombstone not found")
 	// ErrInvalidTombstone reports a tombstone that fails validation.
 	ErrInvalidTombstone = errors.New("invalid tombstone")
+	// ErrMissingDependency reports an Expirer config without a required port
+	// or without the housekeeping principal of the retention.
+	ErrMissingDependency = errors.New("missing dependency")
 )
 
 // Limits of the references.

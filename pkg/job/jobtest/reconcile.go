@@ -9,11 +9,12 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/gate"
-	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // The pause that lets the clock of a store pass a millisecond, and the number
@@ -83,6 +84,8 @@ func reconcilerWithGuard(
 
 	r, err := job.NewReconciler(job.ReconcilerConfig{
 		Store:           jobs,
+		Principal:       HousekeepingPrincipal(t, "job-reconcile"),
+		Authorizer:      AllowAll{},
 		Namespaces:      h.Namespaces,
 		QueueTimeout:    0,
 		DispatchTimeout: 0,
@@ -127,7 +130,7 @@ func reconcileEntries(t *testing.T, h Harness, f fixture, id job.ID) int {
 
 	for i := range entries {
 		e := &entries[i]
-		if e.Subject == history.ServerSubject && e.JobID == string(id) && e.PrincipalKind == "service" &&
+		if e.Subject == "housekeeping:job-reconcile" && e.JobID == string(id) && e.PrincipalKind == "service" &&
 			strings.HasPrefix(e.Reason, job.ReconcileName+": ") {
 			n++
 		}
@@ -810,7 +813,20 @@ type failingOrphans struct {
 	job.Store
 }
 
-var errOrphanRead = errors.New("the read of the orphans failed")
+var (
+	errOrphanRead = errors.New("the read of the orphans failed")
+	errNoDenier   = errors.New("the job store records no denied change")
+)
+
+// DenyStart implements job.StartDenier with the store under the wrapper.
+func (f failingOrphans) DenyStart(ctx context.Context, fence namespace.Fence, e audit.Entry) error {
+	d, ok := f.Store.(job.StartDenier)
+	if !ok {
+		return errNoDenier
+	}
+
+	return d.DenyStart(ctx, fence, e)
+}
 
 // Orphans implements job.Store.
 func (failingOrphans) Orphans(context.Context, int) ([]job.Orphan, []job.DamagedRow, error) {

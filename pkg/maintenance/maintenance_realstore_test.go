@@ -79,10 +79,11 @@ func newRealStack(t *testing.T) *realStack {
 	}
 
 	updates, err := stack.NewUpdates(stack.UpdatesConfig{
-		Membership:  stacktest.PlacedAll(),
-		Sealer:      secrettest.NewMemorySealer(),
-		BlobGuard:   blobguardtest.None{},
-		ManualLocks: nil, Updates: st, Tokens: nil, Checkpoints: st, Events: st, Namespaces: namespaces,
+		CheckpointSweep: stacktest.CheckpointSweep(t),
+		Membership:      stacktest.PlacedAll(),
+		Sealer:          secrettest.NewMemorySealer(),
+		BlobGuard:       blobguardtest.None{},
+		ManualLocks:     nil, Updates: st, Tokens: nil, Checkpoints: st, Events: st, Namespaces: namespaces,
 		Stacks: stacks, Blobs: newTestBlobs(t), Now: nil, Logger: nil, MaxCheckpointBytes: 0, Journal: nil,
 		Replayer: nil, Refusals: stacktest.NewRefusals(), OnDeleteWait: nil,
 	})
@@ -91,6 +92,7 @@ func newRealStack(t *testing.T) *realStack {
 	}
 
 	workspaces, err := workspace.NewService(workspace.Config{
+		BlobSweep:   workspacetest.BlobSweep(t),
 		BlobGuard:   blobguardtest.None{},
 		ManualLocks: nil, Workspaces: st, States: st, Blobs: newTestBlobs(t), Namespaces: namespaces,
 		OutOfScope: workspacetest.NewRefusals(),
