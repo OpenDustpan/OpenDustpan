@@ -8,7 +8,7 @@
 ## 1. Failing tests first
 
 - [ ] 1.1 A corpus of secrets (prefixes, PEM, JWT, `Authorization`, `password=`) that the filter removes, and a corpus of IDs and hashes from state checks that it keeps.
-- [ ] 1.2 The table tests of the layers table: canary in text, in tool call arguments, in a prompt, in a tool result. `FilterModel` runs against a fake model. The cases of readable reasoning and of an opaque part are in the change `agent-model-adapters` (task 2.1a).
+- [ ] 1.2 The table tests of the layers table: canary in text, in tool call arguments, in a prompt, in a tool result. `FilterModel` runs against a fake model. Add the cases `TestFilter_CanaryInReasoning` (a canary in the readable copy of a reasoning part becomes `[removed: secret-like text]`) and `TestFilter_OpaqueUnchanged` (a canary in an opaque part: the part is unchanged and no readable record holds the canary) when `agent-model-adapters` is on main (lead, 2026-12-08).
 - [ ] 1.3 The tests of the limits: a text above 4 MiB, a hostile text for the pattern scan, the no-off-switch test.
 - [ ] 1.4 `TestCheckNoSecretValue_Table`.
 - [ ] 1.5 For each guard of the layers table, a test that fails when the guard is removed. Check: remove the guard, see the test fail, put the guard back.
@@ -36,7 +36,6 @@ Moved tasks (first version numbers):
 - 2.2 (issue #4829) Wire `FilterModel` where the loop gets its model. Keep `MaskText` for the revealed values until the pull request shows it is not needed.
 - 2.3 (issue #4829) The count of removals in the run record (the schema file of each dialect), and `make generate` for that schema change.
 - 4.1 (issue #4829) e2e step: a fake model answers a canary secret; the transcript holds the marker and the count.
-- The reasoning and opaque part cases of 1.2 and the layers table, and the requirement "The filter never changes an opaque part": now in the change `agent-model-adapters` (task 2.1a and its spec delta).
 
 Moved requirement words (first version of `specs/secret-filter/spec.md`, issue #4829):
 

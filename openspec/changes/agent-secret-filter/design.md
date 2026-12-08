@@ -45,15 +45,14 @@ const RemovedMarker = "[removed: secret-like text]"
 | document field | Boundary | `CheckNoSecretValue` | `TestCheckNoSecretValue_Table` |
 | no off switch | Structure | No option, flag or field | `TestFilter_NoOffSwitch` (reflect over exported fields and options) |
 
-The rows for readable reasoning (`TestFilter_CanaryInReasoning`) and for an opaque part (`TestFilter_OpaqueUnchanged`) move to the change `agent-model-adapters`, which adds the part kinds that they need.
+The rows for readable reasoning (`TestFilter_CanaryInReasoning`) and for an opaque part (`TestFilter_OpaqueUnchanged`) need the part kinds of `agent-model-adapters`. They are in this change again (lead, 2026-12-08) and are added when that change is on main.
 
 Each check that looks redundant gets the comment: "Defense in depth: the record writer and the log layer hold no value by rule; this filter stays so that a new caller cannot skip it."
 
 ## Moved out (PM, 2026-12-06, provisional)
 
-The first three parts below move to issue #4829, for the future change that builds the model step of the agent loop. No change in `openspec/changes/` builds that step today. The fourth part moves to the change `agent-model-adapters`. Section 5 of `tasks.md` lists them.
+The parts below move to issue #4829, for the future change that builds the model step of the agent loop. No change in `openspec/changes/` builds that step today. Section 5 of `tasks.md` lists them.
 
 - The call of `FilterModel` where the loop gets its model (first version of decision 5).
 - The count of removals in the run record, in the schema file of each dialect (first version of decision 6).
 - The e2e canary step.
-- The readable reasoning case and the opaque part case (first version of decision 4), with the layer rows `TestFilter_CanaryInReasoning` and `TestFilter_OpaqueUnchanged`: the change `agent-model-adapters`, which adds the part kinds.
