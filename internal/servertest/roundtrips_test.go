@@ -489,6 +489,10 @@ type rtHarness struct {
 	cluster *servertest.Cluster
 	client  *http.Client
 	tracer  *roundTripTracer
+	// token is the secret that call sends. Empty means the bootstrap token.
+	token string
+	// bots counts the principals that storedTokens made.
+	bots int
 	// warm makes measure run its body with no count.
 	warm bool
 	// mode is the mode that measure counts in.
@@ -543,6 +547,8 @@ func newRoundTripHarness(t *testing.T, mode traceMode, opts ...dustpan.Option) *
 		tracer:     tracer,
 		warm:       false,
 		mode:       mode,
+		token:      "",
+		bots:       0,
 		trips:      nil,
 		serial:     0,
 		workspace:  "",
@@ -620,7 +626,12 @@ func (h *rtHarness) call(method, path, body string, want int) string {
 		scheme = "Bearer "
 	}
 
-	status, answer := h.send(method, h.cluster.URL(0)+path, scheme+servertest.Token, body)
+	secret := servertest.Token
+	if h.token != "" {
+		secret = h.token
+	}
+
+	status, answer := h.send(method, h.cluster.URL(0)+path, scheme+secret, body)
 	if status != want {
 		h.t.Fatalf("%s %s = %d %s, want %d", method, path, status, answer, want)
 	}
@@ -635,6 +646,49 @@ func (h *rtHarness) decode(answer string, v any) {
 	if err := json.Unmarshal([]byte(answer), v); err != nil {
 		h.t.Fatalf("decode %s: %v", answer, err)
 	}
+}
+
+// storedTokens makes a service principal with the writer role on the namespace
+// and two stored access tokens of it, and returns their secrets. The principal
+// is one subject with two tokens: the lock binds to the token, not to the
+// subject. Each call makes a new pair, so the flows of one test do not share
+// them.
+func (h *rtHarness) storedTokens() [2]string {
+	h.t.Helper()
+
+	// The setup runs as the bootstrap admin, also when an earlier flow cycle
+	// left a stored token in h.token.
+	h.token = ""
+	h.bots++
+
+	var bot struct {
+		ID string `json:"id"`
+	}
+
+	h.decode(h.call(http.MethodPost, "/api/server/principals",
+		`{"subject":"round-trips-bot-`+strconv.Itoa(h.bots)+`","kind":"service"}`, http.StatusCreated), &bot)
+
+	h.call(http.MethodPost, "/api/server/namespaces/acme/grants",
+		`{"subject":"principal:`+bot.ID+`","role":"writer"}`, http.StatusCreated)
+
+	secrets := make([]string, 0, 2)
+
+	for _, name := range []string{"token-a", "token-b"} {
+		var created struct {
+			Secret string `json:"secret"`
+		}
+
+		h.decode(h.call(http.MethodPost, "/api/server/principals/"+bot.ID+"/tokens",
+			`{"name":"`+name+`"}`, http.StatusCreated), &created)
+
+		if created.Secret == "" {
+			h.t.Fatalf("token %s answer has no secret", name)
+		}
+
+		secrets = append(secrets, created.Secret)
+	}
+
+	return [2]string{secrets[0], secrets[1]}
 }
 
 // createWorkspace creates the workspace name and returns its ID.
@@ -1076,8 +1130,9 @@ func requestFlows() []requestFlow {
 	return []requestFlow{
 		{
 			"opentofu upload",
-			42 + 2*reachSettingReadTrips + allowlistSwitchReadTrips + blobSweepAuthorizeTrips + unboundLockGuardTrips,
+			51 + 2*reachSettingReadTrips + allowlistSwitchReadTrips + blobSweepAuthorizeTrips,
 			func(h *rtHarness) {
+				h.token = h.storedTokens()[0]
 				h.lock()
 				h.measure(h.upload)
 				h.unlock()
@@ -1119,8 +1174,9 @@ func requestFlows() []requestFlow {
 		}},
 		{
 			"lock, upload and unlock",
-			94 + 4*reachSettingReadTrips + 7*allowlistSwitchReadTrips + blobSweepAuthorizeTrips + unboundLockGuardTrips,
+			145 + 4*reachSettingReadTrips + 7*allowlistSwitchReadTrips + blobSweepAuthorizeTrips,
 			func(h *rtHarness) {
+				h.token = h.storedTokens()[0]
 				h.measure(func() {
 					h.lock()
 					h.upload()
@@ -1704,13 +1760,6 @@ const claimReadTrips = 4
 // make one such check, and an update cycle makes three. The numbers are
 // measured with PostgreSQL.
 const gateExactScopeTrips = 1
-
-// unboundLockGuardTrips is the number of round trips that the state writes of
-// "opentofu upload" pay for the full state-write guard. The harness signs in
-// with the bootstrap token. It has no stored token ID, so the lock that it
-// takes names no token, and a write under that lock does not skip the guard.
-// A caller with a stored access token that took the lock pays none of these.
-const unboundLockGuardTrips = 20
 
 // blobSweepAuthorizeTrips is the number of round trips of the check of the
 // grant of the blob sweep. A declare of an upload sweeps the unreferenced blobs
