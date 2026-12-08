@@ -319,7 +319,7 @@ func newClaimWorldWith(
 			NamespaceID:  namespace.ID("ns-acme"),
 			CreatedAt:    now,
 			UpdatedAt:    now,
-			Lock:         workspace.Lock{TokenID: "", LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
+			Lock:         workspace.Lock{TokenID: "", JobID: "", LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
 			LastRelease:  workspace.NoRelease(),
 			InCollection: false,
 			Overrides:    namespace.Overrides{Forced: false, Unlocked: false},
@@ -954,6 +954,7 @@ func TestClaimRegisterWorkspaceRefusals(t *testing.T) {
 		locked := w.spaces.spaces[workspace.ID(w.wsID)]
 		locked.Lock = workspace.Lock{
 			TokenID:  "",
+			JobID:    "",
 			LockedAt: time.UnixMilli(1_700_000_000_000).UTC(),
 			ID:       "lock-1",
 			Holder:   "bob",

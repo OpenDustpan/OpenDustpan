@@ -576,7 +576,7 @@ func releaseStagedLeases(ctx context.Context, tx *sql.Tx) (int64, error) {
 // the restore must take a new lock and read the restored state first.
 func releaseStagedWorkspaceLocks(ctx context.Context, tx *sql.Tx) error {
 	const release = `UPDATE main.workspaces
-SET lock_id = '', lock_holder = '', lock_reason = '', lock_token_id = '', locked_at_ms = 0
+SET lock_id = '', lock_holder = '', lock_reason = '', lock_token_id = '', lock_job_id = '', locked_at_ms = 0
 WHERE lock_id <> ''`
 
 	if _, err := statementOf(release).exec(ctx, tx); err != nil {

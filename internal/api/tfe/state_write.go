@@ -255,25 +255,35 @@ func (h *Handler) createStateVersion(
 	h.writeStateVersionCreate(ctx, w, r, pending)
 }
 
-// holdsLock reports whether the token of p took the lock of ws. Only a write
-// of that token skips the gates, because its lock met them and its access
-// limit. Another token of the same subject has its own access limit, and the
-// lock met no check of that limit, so it does not pass as the holder.
+// holdsLock reports whether the caller p took the lock of ws. Only a write of
+// that caller skips the gates, because its lock met them and its access limit.
+// The subject must match, and the caller must also match the binding of the
+// lock: the stored access token that took it, or the job whose job token took
+// it. Another token or another job of the same subject has its own access
+// limit, and the lock met no check of that limit, so it does not pass as the
+// holder.
 //
-// Defense in depth: the lock stores the token, and the gates and the access
-// limit run again here for each other token. This check does not rely on the
-// subject match of the lock, on the domain refusal of an unlocked write, or on
-// the access limit at the lock.
+// A lock with no binding, a console session, the bootstrap token and a caller
+// with no token ID and no job ID never match. An empty ID names no one
+// caller, so two such callers of one subject would match each other. Such a
+// write runs the full guard.
+//
+// Defense in depth: the lock stores the token and the job, and the gates and
+// the access limit run again here for each other caller. This check does not
+// rely on the subject match of the lock, on the domain refusal of an unlocked
+// write, or on the access limit at the lock.
 func holdsLock(ws workspace.Workspace, p identity.Principal) bool {
-	// A lock with an empty token ID never counts as held by the caller. A
-	// console session, a job token and the bootstrap token have no stored
-	// access token ID, so an empty ID names no one token: two such callers of
-	// one subject would match each other. Such a write runs the full guard.
-	if ws.Lock.TokenID == "" {
+	if !ws.Lock.Locked() || ws.Lock.Holder != p.Subject {
 		return false
 	}
 
-	return ws.Lock.Locked() && ws.Lock.Holder == p.Subject && ws.Lock.TokenID == p.TokenID
+	if ws.Lock.TokenID != "" && p.TokenID == ws.Lock.TokenID {
+		return true
+	}
+
+	jobID := p.JobTokenID()
+
+	return ws.Lock.JobID != "" && jobID == ws.Lock.JobID
 }
 
 // lineageLockedDetail names the force-unlock command in a refused state

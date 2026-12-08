@@ -33,7 +33,7 @@ func unitOf(t *testing.T, s stores, fence namespace.Fence, name string) identity
 		NamespaceID:  "",
 		CreatedAt:    now,
 		UpdatedAt:    now,
-		Lock:         workspace.Lock{TokenID: "", LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
+		Lock:         workspace.Lock{TokenID: "", JobID: "", LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
 		LastRelease:  workspace.NoRelease(),
 		ID:           workspace.ID(ident.NewID("ws-")),
 		Ref:          workspace.Ref{Namespace: fence.Namespace, Name: ref},

@@ -80,7 +80,7 @@ func unitStore(t *testing.T, s access.Store) UnitStore {
 		NamespaceID: "",
 		CreatedAt:   at(0),
 		UpdatedAt:   at(0),
-		Lock:        workspace.Lock{TokenID: "", LockedAt: at(0), ID: "", Holder: "", Reason: ""},
+		Lock:        workspace.Lock{TokenID: "", JobID: "", LockedAt: at(0), ID: "", Holder: "", Reason: ""},
 		LastRelease: workspace.NoRelease(),
 		ID:          "ws-network",
 		Ref:         workspace.Ref{Namespace: "acme", Name: name},

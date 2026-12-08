@@ -123,6 +123,7 @@ func TestNewUnitRuleEntryNamesTheCauseOfThePlacement(t *testing.T) {
 			Holder:   "",
 			Reason:   "",
 			TokenID:  "",
+			JobID:    "",
 		},
 		LastRelease: workspace.NoRelease(),
 		ID:          workspace.ID(ident.NewID("ws-")),

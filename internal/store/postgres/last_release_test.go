@@ -23,7 +23,7 @@ func createReleaseWorkspace(t *testing.T, s *postgres.Store) workspace.Workspace
 	w := workspace.Workspace{
 		CreatedAt:   at,
 		UpdatedAt:   at,
-		Lock:        workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: ""},
+		Lock:        workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: "", JobID: ""},
 		LastRelease: workspace.NoRelease(),
 		ID:          workspace.ID(ident.NewID("ws-")),
 		Ref:         workspace.Ref{Namespace: "acme", Name: "web"},

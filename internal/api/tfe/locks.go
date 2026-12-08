@@ -415,7 +415,14 @@ func (h *Handler) forceUnlockWorkspace(
 		return h.appendOverrideAudit(r, p, obj, identity.ActionUnitWriteForced, "")
 	}
 
-	expect := workspace.Lock{LockedAt: time.Time{}, ID: attrs.LockID, Holder: attrs.LockHolder, Reason: "", TokenID: ""}
+	expect := workspace.Lock{
+		LockedAt: time.Time{},
+		ID:       attrs.LockID,
+		Holder:   attrs.LockHolder,
+		Reason:   "",
+		TokenID:  "",
+		JobID:    "",
+	}
 
 	unlocked, _, err := h.workspaces.ForceUnlockLock(
 		workspace.WithJob(ctx, p.JobTokenID()), id, expect, p.Subject, allow, record,

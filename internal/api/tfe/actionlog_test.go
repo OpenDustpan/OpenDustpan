@@ -142,6 +142,7 @@ func (lockedActionWorkspaces) GetByID(_ context.Context, id workspace.ID) (works
 			Holder:   "alice",
 			Reason:   "apply",
 			TokenID:  "",
+			JobID:    "",
 		},
 		LastRelease: workspace.NoRelease(),
 		ID:          id,

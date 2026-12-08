@@ -124,7 +124,7 @@ func makeWorkspace(t *testing.T, s Store, f namespace.Fence, id workspace.ID) {
 		NamespaceID: "",
 		CreatedAt:   suiteTime(),
 		UpdatedAt:   suiteTime(),
-		Lock:        workspace.Lock{TokenID: "", LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
+		Lock:        workspace.Lock{TokenID: "", JobID: "", LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
 		LastRelease: workspace.NoRelease(),
 		ID:          id,
 		Ref:         workspace.Ref{Namespace: f.Namespace, Name: name},

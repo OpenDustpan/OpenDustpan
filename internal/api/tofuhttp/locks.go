@@ -405,6 +405,7 @@ func (h *Handler) unlockFree(w http.ResponseWriter, r *http.Request, c call, ws 
 		// the repeat on the lock ID and on the holder of the record.
 		expect := workspace.Lock{
 			TokenID:  "",
+			JobID:    "",
 			LockedAt: time.Time{},
 			ID:       lockID,
 			Holder:   ws.LastRelease.Holder,

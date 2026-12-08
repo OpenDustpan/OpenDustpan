@@ -102,7 +102,7 @@ func (d *jobDomain) CreateUnit(
 			NamespaceID:  "",
 			CreatedAt:    now,
 			UpdatedAt:    now,
-			Lock:         workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: ""},
+			Lock:         workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: "", JobID: ""},
 			LastRelease:  workspace.NoRelease(),
 			ID:           workspace.ID(ident.NewID("ws-")),
 			Ref:          workspace.Ref{Namespace: fence.Namespace, Name: ref},
@@ -379,6 +379,7 @@ func (d *jobDomain) lockForStateWrite(
 		Holder:   writeStateHolder,
 		Reason:   "state write",
 		TokenID:  "",
+		JobID:    "",
 	}
 	w.Revision++
 	w.UpdatedAt = now
@@ -456,7 +457,7 @@ func (d *jobDomain) releaseStateWrite(ctx context.Context, fence namespace.Fence
 	now := time.Now().UTC()
 	lock := w.Lock
 
-	w.Lock = workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: ""}
+	w.Lock = workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: "", JobID: ""}
 	w.LastRelease = workspace.Release{
 		At: now, LockID: lock.ID, Holder: lock.Holder, By: writeStateHolder, Kind: workspace.ReleaseNormal,
 	}

@@ -439,6 +439,7 @@ func lockTestWorkspace(
 		Holder:   holder,
 		Reason:   "apply",
 		TokenID:  "tok-" + holder,
+		JobID:    "job-" + holder,
 	}
 	locked.UpdatedAt = now().Add(time.Hour)
 	locked.Revision++
@@ -470,7 +471,7 @@ func forcedInput(lineage, content string, serial int64) pendingInput {
 
 // clearedLock is the zero Lock: an unlocked workspace.
 func clearedLock() workspace.Lock {
-	return workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: ""}
+	return workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: "", JobID: ""}
 }
 
 func newPendingVersion(
@@ -576,6 +577,7 @@ func assertWorkspace(t *testing.T, got, want workspace.Workspace) {
 // sameLock reports whether two locks are the same.
 func sameLock(got, want workspace.Lock) bool {
 	return got.ID == want.ID && got.Holder == want.Holder && got.Reason == want.Reason && got.TokenID == want.TokenID &&
+		got.JobID == want.JobID &&
 		got.LockedAt.Equal(want.LockedAt)
 }
 
@@ -1029,6 +1031,7 @@ func testFinalizeLockedByOther(t *testing.T, s WorkspaceStore) {
 		Holder:   "bob",
 		Reason:   "apply",
 		TokenID:  "",
+		JobID:    "",
 	}
 	taken.UpdatedAt = now().Add(2 * time.Hour)
 	taken.Revision++
@@ -1682,6 +1685,7 @@ func testWorkspaceInventoryLockFenced(t *testing.T, s WorkspaceStore) {
 		Holder:   "alice",
 		Reason:   "apply",
 		TokenID:  "",
+		JobID:    "",
 	}
 	locked.UpdatedAt = now().Add(time.Hour)
 	locked.Revision++
@@ -3473,7 +3477,7 @@ func unlockTestWorkspace(t *testing.T, s WorkspaceStore, ns namespace.Namespace,
 		t.Fatalf("get workspace %s: %v", ref, err)
 	}
 
-	current.Lock = workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: ""}
+	current.Lock = workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: "", JobID: ""}
 	current.Revision++
 
 	if err := s.SaveWorkspace(t.Context(), current, ns.Fence()); err != nil {
@@ -4361,6 +4365,7 @@ func testFinalizeSameLockIDOtherHolder(t *testing.T, s WorkspaceStore) {
 		Holder:   "bob",
 		Reason:   "apply",
 		TokenID:  "",
+		JobID:    "",
 	}
 	taken.UpdatedAt = now().Add(2 * time.Hour)
 	taken.Revision++
@@ -4711,7 +4716,7 @@ func testConditionalUnlock(t *testing.T, s WorkspaceStore) {
 	_, _, err := svc.ForceUnlockLock(
 		ctx,
 		w.ID,
-		workspace.Lock{LockedAt: time.Time{}, ID: "lock-x", Holder: "alice", Reason: "", TokenID: ""},
+		workspace.Lock{LockedAt: time.Time{}, ID: "lock-x", Holder: "alice", Reason: "", TokenID: "", JobID: ""},
 		"admin",
 		namespace.Overrides{Forced: true, Unlocked: false},
 		nil,
@@ -4729,7 +4734,7 @@ func testConditionalUnlock(t *testing.T, s WorkspaceStore) {
 	_, _, err = svc.ForceUnlockLock(
 		ctx,
 		w.ID,
-		workspace.Lock{LockedAt: time.Time{}, ID: "lock-x", Holder: "bob", Reason: "", TokenID: ""},
+		workspace.Lock{LockedAt: time.Time{}, ID: "lock-x", Holder: "bob", Reason: "", TokenID: "", JobID: ""},
 		"admin",
 		namespace.Overrides{Forced: true, Unlocked: false},
 		nil,
@@ -4748,7 +4753,7 @@ func testConditionalUnlock(t *testing.T, s WorkspaceStore) {
 	_, _, err = svc.ForceUnlockLock(
 		ctx,
 		w.ID,
-		workspace.Lock{LockedAt: time.Time{}, ID: "lock-x", Holder: "bob", Reason: "", TokenID: ""},
+		workspace.Lock{LockedAt: time.Time{}, ID: "lock-x", Holder: "bob", Reason: "", TokenID: "", JobID: ""},
 		"admin",
 		namespace.Overrides{Forced: true, Unlocked: false},
 		nil,

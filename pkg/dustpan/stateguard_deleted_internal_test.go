@@ -51,7 +51,7 @@ func seedDeletedWorkspace(t *testing.T, st *sqlite.Store, n namespace.Namespace)
 	w := workspace.Workspace{
 		CreatedAt:   time.Now(),
 		UpdatedAt:   time.Now(),
-		Lock:        workspace.Lock{TokenID: "", LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
+		Lock:        workspace.Lock{TokenID: "", JobID: "", LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
 		LastRelease: workspace.NoRelease(),
 		ID: workspace.ID(
 			ident.NewID("ws-"),

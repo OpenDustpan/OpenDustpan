@@ -164,7 +164,7 @@ func releaseStateWriteAs(
 	at := time.UnixMilli(unitStateWriteAtMs + 3000).UTC()
 	lock := w.Lock
 
-	w.Lock = workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: ""}
+	w.Lock = workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: "", JobID: ""}
 	w.LastRelease = workspace.Release{
 		At: at, LockID: lock.ID, Holder: lock.Holder, By: writeStateHolder, Kind: workspace.ReleaseNormal,
 	}

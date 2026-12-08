@@ -95,7 +95,7 @@ func newGroupsGuard(t *testing.T, limit gate.AccessLimit) groupsGuard {
 	w := workspace.Workspace{
 		CreatedAt:   time.Unix(0, 0),
 		UpdatedAt:   time.Unix(0, 0),
-		Lock:        workspace.Lock{TokenID: "", LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
+		Lock:        workspace.Lock{TokenID: "", JobID: "", LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
 		LastRelease: workspace.NoRelease(),
 		ID:          "ws-web",
 		NamespaceID: n.ID,

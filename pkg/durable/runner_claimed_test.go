@@ -200,7 +200,7 @@ func newClaimEndFixture(t *testing.T) *claimEndFixture {
 		NamespaceID:  namespace.ID("ns-acme"),
 		CreatedAt:    now,
 		UpdatedAt:    now,
-		Lock:         workspace.Lock{TokenID: "", LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
+		Lock:         workspace.Lock{TokenID: "", JobID: "", LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
 		LastRelease:  workspace.NoRelease(),
 		InCollection: false,
 		Overrides:    namespace.Overrides{Forced: false, Unlocked: false},

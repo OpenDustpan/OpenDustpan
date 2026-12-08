@@ -25,6 +25,7 @@ type WorkspaceRow struct {
 	LockHolder          string
 	LockReason          string
 	LockTokenID         string
+	LockJobID           string
 	CurrentStateVersion string
 	Revision            int64
 	LockedAtMs          int64
@@ -89,6 +90,7 @@ func ToWorkspaceRow(w workspace.Workspace) WorkspaceRow {
 		LockHolder:          w.Lock.Holder,
 		LockReason:          w.Lock.Reason,
 		LockTokenID:         w.Lock.TokenID,
+		LockJobID:           w.Lock.JobID,
 		CurrentStateVersion: "",
 		Revision:            w.Revision,
 		LockedAtMs:          OptionalMillis(w.Lock.LockedAt),
@@ -115,6 +117,7 @@ func FromWorkspaceRow(row WorkspaceRow) workspace.Workspace {
 			Holder:   row.LockHolder,
 			Reason:   row.LockReason,
 			TokenID:  row.LockTokenID,
+			JobID:    row.LockJobID,
 		},
 		ID:          workspace.ID(row.ID),
 		NamespaceID: namespace.ID(row.NamespaceID),

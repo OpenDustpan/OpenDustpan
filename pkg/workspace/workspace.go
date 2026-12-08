@@ -135,6 +135,10 @@ type Lock struct {
 	// the token of the caller. Another token of the same subject then does not
 	// pass as the holder, and the gates and the access limit of that token run.
 	TokenID string
+	// JobID names the job whose job token took the lock, or is empty when no
+	// job token took it. The TFE declare compares it with the job of the
+	// caller, so another job of the same subject does not pass as the holder.
+	JobID string
 }
 
 // Locked reports whether the lock is held.
@@ -285,14 +289,16 @@ func (w Workspace) lock(now time.Time, holder, reason string) (Workspace, error)
 	return w.lockAs(now, holder, reason, ident.NewID("lock-"))
 }
 
-// lockWithToken is lock that records tokenID, the token that takes the lock.
-func (w Workspace) lockWithToken(now time.Time, holder, reason, tokenID string) (Workspace, error) {
+// lockBound is lock that records tokenID and jobID, the stored access token
+// and the job that take the lock. Each is empty when the caller has none.
+func (w Workspace) lockBound(now time.Time, holder, reason, tokenID, jobID string) (Workspace, error) {
 	next, err := w.lock(now, holder, reason)
 	if err != nil {
 		return Workspace{}, err
 	}
 
 	next.Lock.TokenID = tokenID
+	next.Lock.JobID = jobID
 
 	return next, nil
 }
@@ -310,7 +316,7 @@ func (w Workspace) lockAs(now time.Time, holder, reason, lockID string) (Workspa
 		))
 	}
 
-	return w.withLock(now, Lock{LockedAt: now, ID: lockID, Holder: holder, Reason: reason, TokenID: ""}), nil
+	return w.withLock(now, Lock{LockedAt: now, ID: lockID, Holder: holder, Reason: reason, TokenID: "", JobID: ""}), nil
 }
 
 // unlock releases holder's lock, and records a normal release.
@@ -335,7 +341,7 @@ func (w Workspace) forceUnlock(now time.Time, by string) (Workspace, error) {
 // released returns a copy of w without its lock, one revision on, with the
 // record of the release of the lock of w by the principal by.
 func (w Workspace) released(now time.Time, by string, kind ReleaseKind) Workspace {
-	next := w.withLock(now, Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: ""})
+	next := w.withLock(now, Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: "", JobID: ""})
 	next.LastRelease = Release{At: now, LockID: w.Lock.ID, Holder: w.Lock.Holder, By: by, Kind: kind}
 
 	return next
@@ -405,5 +411,5 @@ func RefusingLock(err error) (Lock, bool) {
 		return refused.Lock, true
 	}
 
-	return Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: ""}, false
+	return Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: "", JobID: ""}, false
 }

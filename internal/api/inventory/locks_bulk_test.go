@@ -1929,7 +1929,7 @@ func newLatencyFixture(t *testing.T, s latencyStore, records idempotency.Store) 
 	for i := range latencyUnits {
 		w := workspace.Workspace{
 			NamespaceID: "", CreatedAt: changeTime(), UpdatedAt: changeTime(),
-			Lock:        workspace.Lock{TokenID: "", LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
+			Lock:        workspace.Lock{TokenID: "", JobID: "", LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
 			LastRelease: workspace.NoRelease(), ID: workspace.ID(ident.NewID("ws-")),
 			Ref:      workspace.Ref{Namespace: ns.Name, Name: workspace.Name(fmt.Sprintf("bulk-%03d", i))},
 			Revision: 1, Overrides: namespace.Overrides{Forced: false, Unlocked: false},

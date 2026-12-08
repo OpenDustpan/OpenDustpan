@@ -14,7 +14,7 @@ import (
 // expectedLock returns the lock that a caller expects to find: the lock with
 // id held by holder. Both can be empty.
 func expectedLock(id, holder string) workspace.Lock {
-	return workspace.Lock{LockedAt: time.Time{}, ID: id, Holder: holder, Reason: "", TokenID: ""}
+	return workspace.Lock{LockedAt: time.Time{}, ID: id, Holder: holder, Reason: "", TokenID: "", JobID: ""}
 }
 
 // changeValue returns the old value of the change with key, or "" and false.

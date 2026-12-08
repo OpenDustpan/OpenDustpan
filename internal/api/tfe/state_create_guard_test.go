@@ -21,6 +21,8 @@ type lockedByWorkspaces struct {
 	holder string
 	// tokenID is the token that took the lock.
 	tokenID string
+	// jobID is the job whose job token took the lock.
+	jobID string
 }
 
 func (l lockedByWorkspaces) GetByID(ctx context.Context, id workspace.ID) (workspace.Workspace, error) {
@@ -31,6 +33,7 @@ func (l lockedByWorkspaces) GetByID(ctx context.Context, id workspace.ID) (works
 		Holder:   l.holder,
 		Reason:   "",
 		TokenID:  l.tokenID,
+		JobID:    l.jobID,
 	}
 
 	return w, err
@@ -57,7 +60,7 @@ func TestUnlockedDeclareMeetsTheAccessLimit(t *testing.T) {
 		t.Run("holder "+holder, func(t *testing.T) {
 			t.Parallel()
 
-			ws := lockedByWorkspaces{writeCounter: newWriteCounter(), holder: holder, tokenID: ""}
+			ws := lockedByWorkspaces{writeCounter: newWriteCounter(), holder: holder, tokenID: "", jobID: ""}
 			guard := newFakeGuard(limited.err)
 
 			req := createStateRequest(t, "/api/v2/workspaces/ws-test123/state-versions", stateCreateBody(1, "{}"))
@@ -86,7 +89,7 @@ func TestUnlockedDeclareMeetsTheAccessLimit(t *testing.T) {
 func TestLockedDeclareAsksNoGuard(t *testing.T) {
 	t.Parallel()
 
-	ws := lockedByWorkspaces{writeCounter: newWriteCounter(), holder: "tester", tokenID: "tok-a"}
+	ws := lockedByWorkspaces{writeCounter: newWriteCounter(), holder: "tester", tokenID: "tok-a", jobID: ""}
 	guard := newFakeGuard(guardRefusals()[1].err)
 
 	req := createStateRequest(t, "/api/v2/workspaces/ws-test123/state-versions", stateCreateBody(1, "{}"))

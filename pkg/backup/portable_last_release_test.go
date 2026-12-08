@@ -80,7 +80,7 @@ func readWorkspaceRowWith(t *testing.T, kind any) (int, error) {
 	}
 
 	row := []any{
-		"ws-1", "acme", "network", int64(2), "", "", "", "", int64(0), "", int64(1000), int64(2000),
+		"ws-1", "acme", "network", int64(2), "", "", "", "", "", int64(0), "", int64(1000), int64(2000),
 		false, false, nil, nil, "lock-1", "alice", "alice", kind, int64(1500),
 	}
 	if len(row) != len(table.Columns) {

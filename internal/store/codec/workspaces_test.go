@@ -64,6 +64,7 @@ func TestFromWorkspaceRowReleaseKind(t *testing.T) {
 				LockHolder:          "",
 				LockReason:          "",
 				LockTokenID:         "",
+				LockJobID:           "",
 				CurrentStateVersion: "",
 				Revision:            2,
 				LockedAtMs:          0,

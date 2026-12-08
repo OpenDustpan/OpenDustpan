@@ -409,6 +409,7 @@ func sqliteWorkspaceBackupTables() []sqliteBackupTable {
 				"lock_holder",
 				"lock_reason",
 				"lock_token_id",
+				"lock_job_id",
 				"locked_at_ms",
 				"current_state_version_id",
 				backupColCreatedAtMs,

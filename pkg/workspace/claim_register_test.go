@@ -109,7 +109,7 @@ func newClaimFixture() *claimFixture {
 		NamespaceID:  namespace.ID("ns-acme"),
 		CreatedAt:    now,
 		UpdatedAt:    now,
-		Lock:         workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: ""},
+		Lock:         workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: "", JobID: ""},
 		LastRelease:  workspace.NoRelease(),
 		InCollection: false,
 		Overrides:    namespace.Overrides{Forced: false, Unlocked: false},
@@ -648,7 +648,7 @@ func TestClaimBadWorkspaceOrBase(t *testing.T) {
 
 		f := newClaimFixture()
 		w := f.workspaces.spaces[f.ws]
-		w.Lock = workspace.Lock{LockedAt: time.Time{}, ID: "lock-1", Holder: "bob", Reason: "", TokenID: ""}
+		w.Lock = workspace.Lock{LockedAt: time.Time{}, ID: "lock-1", Holder: "bob", Reason: "", TokenID: "", JobID: ""}
 		f.workspaces.spaces[f.ws] = w
 		r := f.registry()
 

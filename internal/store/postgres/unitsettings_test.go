@@ -83,7 +83,7 @@ func makeUnit(t *testing.T, s *postgres.Store, ns, tool, name string) identity.O
 			NamespaceID: "",
 			CreatedAt:   now,
 			UpdatedAt:   now,
-			Lock:        workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: ""},
+			Lock:        workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: "", JobID: ""},
 			LastRelease: workspace.NoRelease(),
 			ID:          workspace.ID(ident.NewID("ws-")),
 			Revision:    1,

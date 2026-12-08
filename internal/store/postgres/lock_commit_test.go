@@ -130,7 +130,7 @@ func lockService(t *testing.T, s *postgres.Store) *workspace.Service {
 // withTestLock returns ws one revision on, locked by alice under lock-1 at at.
 func withTestLock(ws workspace.Workspace, at time.Time) workspace.Workspace {
 	locked := ws
-	locked.Lock = workspace.Lock{LockedAt: at, ID: "lock-1", Holder: "alice", Reason: "reason", TokenID: ""}
+	locked.Lock = workspace.Lock{LockedAt: at, ID: "lock-1", Holder: "alice", Reason: "reason", TokenID: "", JobID: ""}
 	locked.Revision++
 	locked.UpdatedAt = at
 
@@ -153,7 +153,7 @@ func seedLockWorkspace(t *testing.T, s *postgres.Store) (workspace.Workspace, na
 		CreatedAt: at, UpdatedAt: at, ID: workspace.ID(ident.NewID("ws-")),
 		NamespaceID: ns.ID,
 		Ref:         workspace.Ref{Namespace: ns.Name, Name: workspace.Name("web")},
-		Lock:        workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: ""},
+		Lock:        workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: "", JobID: ""},
 		LastRelease: workspace.NoRelease(), Revision: 1,
 		Overrides:    namespace.Overrides{Forced: false, Unlocked: false},
 		InCollection: false,
