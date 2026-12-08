@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -13,8 +14,18 @@ import (
 	"opendustpan.org/opendustpan/pkg/principal"
 )
 
-// stubStore is a job.Store that the config checks never call.
+// stubStore is a job.Store and a job.StartDenier that the config checks never
+// call.
 type stubStore struct {
+	job.Store
+}
+
+// DenyStart implements job.StartDenier.
+func (stubStore) DenyStart(context.Context, namespace.Fence, audit.Entry) error { return nil }
+
+// noDenierStore is a job.Store that records no denied change: it is no
+// job.StartDenier.
+type noDenierStore struct {
 	job.Store
 }
 
@@ -51,6 +62,9 @@ func TestNewReconcilerChecksItsConfig(t *testing.T) {
 	}{
 		{"defaults", func(*job.ReconcilerConfig) {}, true},
 		{"no store", func(c *job.ReconcilerConfig) { c.Store = nil }, false},
+		{"a store that records no denied change", func(c *job.ReconcilerConfig) {
+			c.Store = noDenierStore{Store: nil}
+		}, false},
 		{"no namespace reader", func(c *job.ReconcilerConfig) { c.Namespaces = nil }, false},
 		{"no principal", func(c *job.ReconcilerConfig) { c.Principal.Subject = "" }, false},
 		{"no authorizer", func(c *job.ReconcilerConfig) { c.Authorizer = nil }, false},

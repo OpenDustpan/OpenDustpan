@@ -148,7 +148,13 @@ func (s *entryStore) Apply(
 }
 
 // changes returns how many changes the store accepted.
-func (s *entryStore) changes() int { return int(s.applied.Load()) }
+func (s *entryStore) changes() int {
+	if s == nil || s.queuedStore == nil {
+		return 0
+	}
+
+	return int(s.applied.Load())
+}
 
 // reconcileOnce runs the reconcile with the principal p and the authorizer authz
 // over one queued job on a unit of the namespace ns, with no freeze. It returns
@@ -158,12 +164,28 @@ func reconcileOnce(
 ) (*entryStore, job.ReconcileResult, error) {
 	t.Helper()
 
+	store, r := newReconcileRig(t, ns, p, authz, nil)
+	res, err := r.Reconcile(t.Context())
+
+	return store, res, err
+}
+
+// newReconcileRig returns the reconciler and its store: one queued job on a
+// unit of the namespace ns. The write of a denial entry in the store fails with
+// denyErr, when it is not nil.
+func newReconcileRig(
+	t *testing.T, ns string, p identity.Principal, authz identity.Authorizer, denyErr error,
+) (*entryStore, *job.Reconciler) {
+	t.Helper()
+
 	unit, err := identity.UnitObject("opentofu", namespace.Name(ns), "network")
 	if err != nil {
 		t.Fatalf("unit object: %v", err)
 	}
 
-	queued := &queuedStore{Store: nil, queued: *newFreezeJob(unit), applied: atomic.Int32{}, denied: nil, denyErr: nil}
+	queued := &queuedStore{
+		Store: nil, queued: *newFreezeJob(unit), applied: atomic.Int32{}, denied: nil, denyErr: denyErr,
+	}
 	freezes := listedFreezes{FreezeStore: nil, freezes: nil, err: nil}
 	inner := freezingStore{queuedStore: queued, listedFreezes: freezes}
 	store := &entryStore{freezingStore: inner, mu: sync.Mutex{}, entries: nil}
@@ -178,13 +200,27 @@ func reconcileOnce(
 		t.Fatalf("NewReconciler = %v", err)
 	}
 
-	res, err := r.Reconcile(t.Context())
-
-	return store, res, err
+	return store, r
 }
 
 // errAuthorizerGone is the failure of an authorizer that cannot read its store.
 var errAuthorizerGone = errors.New("authorizer store is gone")
+
+// errDenialWrite is the failure of the write of a denial entry.
+var errDenialWrite = errors.New("denial entry store is gone")
+
+// denyingAuthorizer is an identity.Authorizer that denies every call.
+type denyingAuthorizer struct{}
+
+// Authorize implements identity.Authorizer.
+func (denyingAuthorizer) Authorize(context.Context, identity.Principal, identity.Action, identity.Object) error {
+	return identity.ErrDenied
+}
+
+// ListObjects implements identity.Authorizer.
+func (denyingAuthorizer) ListObjects(context.Context, identity.Principal, identity.Action) (identity.Scope, error) {
+	return identity.Scope{}, identity.ErrDenied
+}
 
 // failingAuthorizer is an identity.Authorizer that fails every call with an
 // error that is no denial.

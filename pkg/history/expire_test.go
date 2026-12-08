@@ -199,6 +199,42 @@ func TestRetentionIsAttributed(t *testing.T) {
 	}
 }
 
+// TestRetentionEntryCarriesTheChannelOfItsRun checks that the entry of an
+// allowed expiry and the entry of a denied expiry take the channel of the run
+// from its context, and do not name another channel.
+func TestRetentionEntryCarriesTheChannelOfItsRun(t *testing.T) {
+	t.Parallel()
+
+	ctx := audit.WithChannel(t.Context(), audit.ChannelConsole)
+	fence := namespace.Fence{Namespace: "acme", FailoverVersion: 1}
+
+	unit := unitObject(t, "acme")
+
+	allowed := newRecorder(nil)
+	allowing := newExpirer(t, allowed, allowRedact("acme"))
+
+	if _, err := allowing.Expire(ctx, unit, expiry("acme"), nil, fence); err != nil {
+		t.Fatalf("expire: %v", err)
+	}
+
+	denied := newRecorder(nil)
+	denying := newExpirer(t, denied, identitytest.NewPolicyAuthorizer(retentionSubject, nil))
+
+	if _, err := denying.Expire(ctx, unit, expiry("acme"), nil, fence); !errors.Is(err, identity.ErrDenied) {
+		t.Fatalf("expire without the grant = %v, want a denial", err)
+	}
+
+	if len(allowed.entries) != 1 || allowed.entries[0].Channel != audit.ChannelConsole {
+		t.Errorf("entries of the allowed expiry = %+v, want one with the channel %s",
+			allowed.entries, audit.ChannelConsole)
+	}
+
+	if len(denied.denied) != 1 || denied.denied[0].Channel != audit.ChannelConsole {
+		t.Errorf("entries of the denied expiry = %+v, want one with the channel %s",
+			denied.denied, audit.ChannelConsole)
+	}
+}
+
 // TestRevokeStopsRetention is the hostile table of the service layer: the
 // authorizer refuses the expiry, and the expiry redacts nothing and writes one
 // denied entry that names the principal.
@@ -297,6 +333,11 @@ func TestExpireRefusesAUnitThatIsNotTheUnitOfTheItem(t *testing.T) {
 		if !errors.Is(err, history.ErrInvalidRedaction) || len(rec.redactions) != 0 {
 			t.Errorf("%s: expire = %v with %d redactions; want ErrInvalidRedaction and none", name, err,
 				len(rec.redactions))
+		}
+
+		if len(rec.denied) != 1 || rec.denied[0].Outcome != audit.OutcomeDenied ||
+			rec.denied[0].Namespace != "acme" || rec.denied[0].Validate() != nil {
+			t.Errorf("%s: denied entries = %+v; want one denied entry in namespace acme", name, rec.denied)
 		}
 	}
 }

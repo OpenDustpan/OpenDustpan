@@ -631,7 +631,12 @@ func denyPrune(ctx context.Context, cfg PruneConfig, base audit.Entry) error {
 		{Key: pruneCauseKey, Old: nil, New: cause, Layer: "", TakesEffect: ""},
 	}
 
+	// An answer that the authorizer cannot give is a denial (fail closed): the
+	// refusal wraps identity.ErrDenied and the answer.
 	refusal := fmt.Errorf("prune the name counts: %w", err)
+	if !errors.Is(err, identity.ErrDenied) {
+		refusal = fmt.Errorf("prune the name counts: %w: %w", identity.ErrDenied, err)
+	}
 
 	if _, appendErr := cfg.Audit.AppendServer(ctx, e); appendErr != nil {
 		return errors.Join(refusal, fmt.Errorf("append the audit entry of a refused prune: %w", appendErr))

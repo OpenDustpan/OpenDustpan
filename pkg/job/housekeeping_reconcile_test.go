@@ -49,6 +49,28 @@ func TestReconcileHoldsNoStartAction(t *testing.T) {
 	t.Run("the grant of job:reconcile is revoked", checkRevokedReconcile)
 	t.Run("the grant of another purpose", checkOtherPurposeReconcile)
 	t.Run("an authorizer that fails", checkFailingAuthorizerReconcile)
+	t.Run("a denial entry that cannot be written", checkFailedDenialEntryReconcile)
+}
+
+// checkFailedDenialEntryReconcile checks that a refused change whose denial
+// entry cannot be written is not a silent refusal: Reconcile returns the write
+// error with the refusal, and the job stays as it is. Layer: the reconcile.
+// Remove the returned error of denyReconcile and this case fails.
+func checkFailedDenialEntryReconcile(t *testing.T) {
+	t.Parallel()
+
+	reconciler := principal.Housekeeping(reconcilePurpose())
+
+	for name, authz := range map[string]identity.Authorizer{
+		"an authorizer that fails":  failingAuthorizer{},
+		"an authorizer that denies": denyingAuthorizer{},
+	} {
+		_, r := newReconcileRig(t, "acme", reconciler, authz, errDenialWrite)
+
+		if _, err := r.Reconcile(t.Context()); !errors.Is(err, errDenialWrite) {
+			t.Errorf("%s: Reconcile = %v, want the error of the denial write", name, err)
+		}
+	}
 }
 
 func checkNoStartAction(t *testing.T) {

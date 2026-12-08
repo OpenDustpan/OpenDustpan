@@ -42,6 +42,52 @@ func requireDeniedSweep(t *testing.T, r *sweepRig, subject string) {
 	}
 }
 
+// TestSweepJobDenialWritesAnEntry checks that SweepJob, a public entry point
+// that does not go through Sweep, refuses a principal with no grant, deletes
+// nothing and writes its own denied entry that names the principal and the
+// action. Remove the append of SweepJob and this test fails.
+func TestSweepJobDenialWritesAnEntry(t *testing.T) {
+	t.Parallel()
+
+	sweeper := principal.Housekeeping(artifactSweepPurpose())
+
+	cases := []struct {
+		name  string
+		authz identity.Authorizer
+	}{
+		{name: "the grant is revoked", authz: nil},
+		{name: "an authorizer that fails", authz: failingAuthorizer{}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			authz := tc.authz
+			if authz == nil {
+				w := newHousekeepingWorld(t, nil)
+				w.revoke(t, identity.ServerObject(), access.RoleHousekeepingArtifactSweep)
+				authz = w.authz
+			}
+
+			r := newSweepRigWith(t, deletingSweepSetup(), sweeper, authz)
+
+			res, err := r.s.SweepJob(t.Context(), &r.jobs.j)
+			if !errors.Is(err, identity.ErrDenied) || res.Deleted != 0 {
+				t.Fatalf("SweepJob = %+v, %v; want ErrDenied and nothing deleted", res, err)
+			}
+
+			requireStored(t, r.store, chunkKey, planPart)
+
+			e := r.audit.only(t)
+			if e.Outcome != audit.OutcomeDenied || e.Subject != sweeper.Subject ||
+				!strings.Contains(e.Reason, string(identity.ActionServerSweepArtifacts)) {
+				t.Errorf("audit entry = %+v, want a denied entry of %q with the action", e, sweeper.Subject)
+			}
+		})
+	}
+}
+
 // TestRevokeStopsOnlyItsSweep checks that the revoke of the grant of the
 // artifact sweep stops the artifact sweep and no other purpose: the sweep
 // deletes nothing and writes a denial entry, and the reconcile still works with
@@ -77,6 +123,9 @@ func TestRevokeStopsOnlyItsSweep(t *testing.T) {
 		if err != nil || res.Dispatched != 1 || store.changes() != 1 {
 			t.Fatalf("Reconcile = %+v, %v with %d changes; want one dispatch", res, err, store.changes())
 		}
+
+		// The retention of history holds its own grant too: it runs as before.
+		runRetentionIn(t, w)
 	})
 
 	t.Run("the revoke of the reconcile leaves the sweep", func(t *testing.T) {

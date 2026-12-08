@@ -199,7 +199,7 @@ func TestRevokeStopsThePrune(t *testing.T) {
 		{name: "a refusing authorizer", caller: pruner(), storedGrants: false, authz: denyAll{}, wantDenied: true},
 		{
 			name: "an authorizer that cannot decide", caller: pruner(), storedGrants: false, authz: brokenAuthorizer{},
-			wantDenied: false,
+			wantDenied: true,
 		},
 	}
 
@@ -224,6 +224,12 @@ func TestRevokeStopsThePrune(t *testing.T) {
 
 			if errors.Is(err, identity.ErrDenied) != tc.wantDenied {
 				t.Fatalf("prune = %v, want a denial: %v", err, tc.wantDenied)
+			}
+
+			// An authorizer that cannot decide is a denial, and the refusal keeps
+			// its answer.
+			if _, broken := tc.authz.(brokenAuthorizer); broken && !errors.Is(err, errDiskOnFire) {
+				t.Fatalf("prune = %v, want the answer of the authorizer", err)
 			}
 
 			checkDeniedPrune(t, rec, tc.caller.Subject)

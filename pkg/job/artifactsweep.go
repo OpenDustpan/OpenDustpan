@@ -324,19 +324,25 @@ func (s *ArtifactSweeper) Sweep(ctx context.Context) (ArtifactSweepResult, error
 // older than the grace period, at now from the clock of the database. It
 // returns blob.ErrClockSkew, wrapped, when the clocks do not agree, errHeld,
 // wrapped, when a backup or a restore runs or the guard cannot tell, and the
-// error of a read. No log line and no error names a blob key. It writes no
-// audit entry: Sweep does, for its run.
+// error of a read. No log line and no error names a blob key. An allowed run
+// writes no audit entry. A run that the authorizer denies, or that it cannot
+// decide, changes nothing, appends one audit entry with the outcome denied
+// that names the principal, and returns an error that wraps
+// identity.ErrDenied.
 func (s *ArtifactSweeper) SweepJob(ctx context.Context, j *Job) (ArtifactSweepResult, error) {
 	var res ArtifactSweepResult
 
 	res.Principal = s.principal.Subject
 
-	// Defense in depth: Sweep authorizes before it calls this method. This
-	// public method checks too, so a caller that does not use Sweep cannot
-	// delete a blob for a principal that the authorizer denies. It does not rely
-	// on the check of Sweep.
+	// Defense in depth: Sweep authorizes for its own run too. This public
+	// method checks on its own, so a caller that does not use Sweep cannot
+	// delete a blob for a principal that the authorizer denies.
 	if denyErr := s.authorize(ctx); denyErr != nil {
 		res.Skipped = s.deniedReason(denyErr)
+
+		if auditErr := s.record(ctx, s.now(), &res, audit.OutcomeDenied); auditErr != nil {
+			return res, errors.Join(denyErr, auditErr)
+		}
 
 		return res, denyErr
 	}

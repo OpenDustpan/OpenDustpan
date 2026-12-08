@@ -79,7 +79,8 @@ func NewExpirer(cfg ExpirerConfig) (*Expirer, error) {
 // Expire sets the actor, the cause, the reason and the time of r itself, so a
 // caller cannot name another actor or reason. r holds the ID, the item, the
 // item key and the blobs. It returns:
-//   - ErrInvalidRedaction when unit is not the unit of the item,
+//   - ErrInvalidRedaction when unit is not the unit of the item. It changes
+//     nothing, and it writes one audit entry with the outcome denied,
 //   - an error that wraps identity.ErrDenied when the authorizer refuses. It
 //     changes nothing, and it writes one audit entry with the outcome denied
 //     that names the principal,
@@ -88,7 +89,7 @@ func (x *Expirer) Expire(
 	ctx context.Context, unit identity.Object, r Redaction, targets []string, fence namespace.Fence,
 ) (Redaction, error) {
 	if err := checkExpiryUnit(unit, r.Item.Unit); err != nil {
-		return Redaction{}, err
+		return Redaction{}, x.refuseUnit(ctx, unit, r, fence, err)
 	}
 
 	if err := x.authorizer.Authorize(ctx, x.housekeeping, identity.ActionUnitRedact, unit); err != nil {
@@ -100,7 +101,9 @@ func (x *Expirer) Expire(
 	r.Cause = CauseRetention
 	r.Reason = RetentionReason
 
-	stored, err := x.redactor.Redact(ctx, r, targets, x.entry(unit, r, audit.OutcomeSuccess, RetentionReason), fence)
+	entry := x.entry(ctx, unit, r, audit.OutcomeSuccess, RetentionReason)
+
+	stored, err := x.redactor.Redact(ctx, r, targets, entry, fence)
 	if err != nil {
 		return Redaction{}, fmt.Errorf("expire item %s: %w", r.Item.Item, err)
 	}
@@ -120,6 +123,30 @@ func checkExpiryUnit(obj identity.Object, u Unit) error {
 	return nil
 }
 
+// refuseUnit writes the audit entry of an expiry whose unit object is not the
+// unit of the item, and returns the refusal. The entry names the namespace of
+// the item, so it is in the namespace of the fence. Defense in depth: the
+// authorizer and the redactor do not rely on this refusal, and this refusal
+// does not rely on them.
+func (x *Expirer) refuseUnit(
+	ctx context.Context, unit identity.Object, r Redaction, fence namespace.Fence, refusal error,
+) error {
+	e := x.entry(ctx, unit, r, audit.OutcomeDenied, "the unit object does not name the unit of the item")
+	e.Namespace = r.Item.Unit.Namespace
+
+	// A zero unit object has no text, and an entry needs an object, so the
+	// entry names the namespace of the item instead.
+	if e.Object == "" {
+		e.Object = identity.NamespaceObject(r.Item.Unit.Namespace).String()
+	}
+
+	if _, err := x.denials.Append(ctx, fence, e); err != nil {
+		return errors.Join(refusal, fmt.Errorf("write the denial entry: %w", err))
+	}
+
+	return refusal
+}
+
 // deny writes the audit entry of a refused expiry and returns the refusal.
 // An authorizer error that is not a denial also refuses the expiry (fail
 // closed).
@@ -131,7 +158,7 @@ func (x *Expirer) deny(
 		refusal = fmt.Errorf("expire item %s: %w: %w", r.Item.Item, identity.ErrDenied, cause)
 	}
 
-	e := x.entry(unit, r, audit.OutcomeDenied, "the housekeeping principal may not redact the unit")
+	e := x.entry(ctx, unit, r, audit.OutcomeDenied, "the housekeeping principal may not redact the unit")
 	if _, err := x.denials.Append(ctx, fence, e); err != nil {
 		return errors.Join(refusal, fmt.Errorf("write the denial entry: %w", err))
 	}
@@ -140,12 +167,15 @@ func (x *Expirer) deny(
 }
 
 // entry makes the audit entry of an expiry. It names the principal, the unit
-// and the item, and never the content.
-func (x *Expirer) entry(unit identity.Object, r Redaction, outcome audit.Outcome, reason string) audit.Entry {
+// and the item, and never the content. The channel is the channel of the run,
+// from ctx.
+func (x *Expirer) entry(
+	ctx context.Context, unit identity.Object, r Redaction, outcome audit.Outcome, reason string,
+) audit.Entry {
 	return audit.Entry{
 		At: x.now().UTC(), Namespace: unit.Namespace(), Subject: x.housekeeping.Subject, IDPSubject: "", TokenID: "",
 		Action: string(identity.ActionUnitRedact), Object: unit.String(), Version: "", ValuePath: "",
-		ValueCount: nil, Changes: nil, SourceIP: "", UserAgent: "", Channel: audit.ChannelAPI,
+		ValueCount: nil, Changes: nil, SourceIP: "", UserAgent: "", Channel: audit.ChannelFrom(ctx),
 		Kind: audit.KindChange, Outcome: outcome, RequestID: "", ObjectID: r.Item.Item, PrevHash: "", Hash: "",
 		Sequence: 0, FenceVersion: 0, PrincipalKind: audit.PrincipalKindService, JobID: "", Reason: reason,
 		Origin: nil,

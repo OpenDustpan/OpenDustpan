@@ -26,12 +26,16 @@ func TestHousekeepingServicesDoNotUseTheNamespaceServicePrincipal(t *testing.T) 
 		"internal/localusersvc/locks.go",
 		"internal/agent/reaper.go",
 		"pkg/history/redaction.go",
+		"pkg/history/expire.go",
+		"pkg/workspace/service.go",
 	}
 
 	// These are the names in package identity that make or decide the
-	// principal of a namespace service.
+	// principal of a namespace service. identity.NamespaceService without the
+	// parenthesis also finds a use as a value.
 	names := []string{
 		"identity.NamespaceService(",
+		"identity.NamespaceService",
 		"NamespaceServiceSubject",
 		"NamespaceServiceOf",
 		"NamespaceServiceRule",

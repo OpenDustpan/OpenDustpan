@@ -5774,6 +5774,7 @@ func TestNewServiceWithClaimsRefusesNilStore(t *testing.T) {
 	f := newFixture(t)
 
 	_, err := workspace.NewServiceWithClaims(workspace.Config{
+		BlobSweep:          workspacetest.BlobSweep(t),
 		BlobGuard:          blobguardtest.None{},
 		OnDeleteWait:       nil,
 		ManualLocks:        nil,

@@ -2,6 +2,7 @@ package stack
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -95,14 +96,18 @@ func (s *Updates) authorizeSweep(ctx context.Context) error {
 		return nil
 	}
 
-	s.recordSweepDenied(ctx)
+	refusal := fmt.Errorf("sweep superseded checkpoint blobs: %w", err)
+	if appendErr := s.recordSweepDenied(ctx); appendErr != nil {
+		return errors.Join(refusal, appendErr)
+	}
 
-	return fmt.Errorf("sweep superseded checkpoint blobs: %w", err)
+	return refusal
 }
 
 // recordSweepDenied appends the audit entry of a denied run. A failure to
-// append is logged and does not change the denial: the run stays denied.
-func (s *Updates) recordSweepDenied(ctx context.Context) {
+// append is logged and returned: the run stays denied, and the caller sees
+// that the denial has no entry.
+func (s *Updates) recordSweepDenied(ctx context.Context) error {
 	// The entry must reach the log also when the caller canceled the run.
 	ctx = context.WithoutCancel(ctx)
 
@@ -121,7 +126,11 @@ func (s *Updates) recordSweepDenied(ctx context.Context) {
 	if _, err := s.sweep.Audit.AppendServer(ctx, entry); err != nil {
 		s.logger.WarnContext(ctx, "append the audit entry of a denied checkpoint sweep",
 			slog.String("principal", s.sweep.Principal.Subject), slog.String("error", err.Error()))
+
+		return fmt.Errorf("write the denial entry: %w", err)
 	}
+
+	return nil
 }
 
 // SweepSuperseded deletes the checkpoint blobs that a later save of the same

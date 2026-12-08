@@ -2,8 +2,10 @@ package workspace
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -29,6 +31,12 @@ func (a SweepAccess) check(what string) error {
 	switch {
 	case a.Principal.Subject == "":
 		return fmt.Errorf("%w: principal of the %s", ErrMissingDependency, what)
+	// Defense in depth: the caller passes principal.Housekeeping, which never
+	// holds a server subject. This check stays so that a caller cannot build the
+	// sweep as the installation. It does not rely on the authorizer or on the
+	// caller.
+	case strings.HasPrefix(a.Principal.Subject, "@"):
+		return fmt.Errorf("%w: principal of the %s is a server subject", ErrMissingDependency, what)
 	case a.Authorizer == nil:
 		return fmt.Errorf("%w: authorizer of the %s", ErrMissingDependency, what)
 	case a.Audit == nil:
@@ -50,17 +58,23 @@ func (s *Service) authorizeBlobSweep(ctx context.Context) error {
 		return nil
 	}
 
-	s.recordBlobSweepDenied(ctx)
+	s.recordBlobSweepDenied(ctx, err)
 
 	return fmt.Errorf("sweep unreferenced state content: %w", err)
 }
 
 // recordBlobSweepDenied appends the audit entry of a denied blob sweep. A
 // failure to append is logged and does not change the denial: the sweep stays
-// denied.
-func (s *Service) recordBlobSweepDenied(ctx context.Context) {
+// denied. The reason names a missing grant only when the authorizer denied the
+// sweep. An authorizer that could not decide gets its own reason.
+func (s *Service) recordBlobSweepDenied(ctx context.Context, cause error) {
 	// The entry must reach the log also when the caller canceled the request.
 	ctx = context.WithoutCancel(ctx)
+
+	reason := "sweep of unreferenced state content denied: no grant of " + string(identity.ActionServerSweepBlobs)
+	if !errors.Is(cause, identity.ErrDenied) {
+		reason = "sweep of unreferenced state content denied: the authorizer could not decide"
+	}
 
 	entry := audit.Entry{
 		At: s.clock().UTC(), Namespace: audit.ServerScope, Subject: s.blobSweep.Principal.Subject, IDPSubject: "",
@@ -69,8 +83,7 @@ func (s *Service) recordBlobSweepDenied(ctx context.Context) {
 		Channel: audit.ChannelFrom(ctx), Kind: audit.KindSecurity, Outcome: audit.OutcomeDenied, RequestID: "",
 		ObjectID: "", PrevHash: "", Hash: "", Sequence: 0, FenceVersion: 0,
 		PrincipalKind: audit.PrincipalKindService, JobID: "",
-		Reason: "sweep of unreferenced state content denied: no grant of " + string(identity.ActionServerSweepBlobs),
-		Origin: nil,
+		Reason: reason, Origin: nil,
 	}
 
 	if _, err := s.blobSweep.Audit.AppendServer(ctx, entry); err != nil {

@@ -150,6 +150,42 @@ func TestSupersededSweepDenialChangesNothing(t *testing.T) {
 	}
 }
 
+// errAuditDown reports an audit log that cannot write.
+var errAuditDown = errors.New("the audit log does not write")
+
+// failingAudit is an audit.ServerStore whose every write fails.
+type failingAudit struct{}
+
+func (failingAudit) AppendServer(context.Context, audit.Entry) (audit.Entry, error) {
+	var none audit.Entry
+
+	return none, errAuditDown
+}
+
+// TestSupersededSweepDenialReportsAFailedEntry proves that a denied sweep whose
+// audit entry cannot be written returns the write error with the denial, so
+// the denial is never silent. The sweep still deletes nothing. Layer: the
+// sweep. Remove the returned write error of recordSweepDenied and this test
+// fails.
+func TestSupersededSweepDenialReportsAFailedEntry(t *testing.T) {
+	t.Parallel()
+
+	f := newUpdates(t)
+	key := readyToSweep(t, f)
+	access := stack.SweepAccess{
+		Principal:  stacktest.CheckpointSweepPrincipal(t),
+		Authorizer: housekeepingtest.NewGrants(),
+		Audit:      failingAudit{},
+	}
+
+	_, err := sweepServiceWith(t, f, access).SweepSuperseded(t.Context())
+	if !errors.Is(err, identity.ErrDenied) || !errors.Is(err, errAuditDown) {
+		t.Fatalf("sweep = %v, want the denial and the write error", err)
+	}
+
+	requireBlobStored(t, f, key, "after the denied sweep")
+}
+
 // requireDeniedEntry checks that e is the denial of the checkpoint sweep and
 // names subject, never the installation.
 func requireDeniedEntry(t *testing.T, e audit.Entry, subject string) {

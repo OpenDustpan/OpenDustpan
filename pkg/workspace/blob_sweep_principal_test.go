@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -89,6 +90,13 @@ func requireBlobSweepDenial(t *testing.T, e audit.Entry, subject string) {
 	}
 }
 
+// serverSubjectOf returns p with the subject of the installation.
+func serverSubjectOf(p identity.Principal) identity.Principal {
+	p.Subject = "@server"
+
+	return p
+}
+
 // TestNewServiceNeedsTheBlobSweepPrincipal proves that a service with no
 // principal, no authorizer or no audit log for its blob sweep does not build.
 func TestNewServiceNeedsTheBlobSweepPrincipal(t *testing.T) {
@@ -103,6 +111,9 @@ func TestNewServiceNeedsTheBlobSweepPrincipal(t *testing.T) {
 		"no principal":  {Principal: unsetSweepPrincipal, Authorizer: good.Authorizer, Audit: good.Audit},
 		"no authorizer": {Principal: good.Principal, Authorizer: nil, Audit: good.Audit},
 		"no audit log":  {Principal: good.Principal, Authorizer: good.Authorizer, Audit: nil},
+		"a server subject": {
+			Principal: serverSubjectOf(good.Principal), Authorizer: good.Authorizer, Audit: good.Audit,
+		},
 	}
 
 	for name, access := range cases {
@@ -143,20 +154,36 @@ func TestBlobSweepDenialChangesNothing(t *testing.T) {
 
 	self := workspacetest.BlobSweepPrincipal(t).Subject
 
-	cases := map[string]func() identity.Authorizer{
-		"no grant at all": func() identity.Authorizer { return housekeepingtest.NewGrants() },
-		"a grant of another purpose": func() identity.Authorizer {
-			return housekeepingtest.Allowing("housekeeping:checkpoint-sweep", identity.ActionServerSweepBlobs)
+	cases := map[string]struct {
+		newAuthz func() identity.Authorizer
+		reason   string
+	}{
+		"no grant at all": {
+			newAuthz: func() identity.Authorizer { return housekeepingtest.NewGrants() },
+			reason:   "no grant of " + string(identity.ActionServerSweepBlobs),
 		},
-		"the action of another purpose's role": func() identity.Authorizer {
-			return housekeepingtest.Allowing(
-				self, identity.ActionServerSweepCheckpoints, identity.ActionServerSweepArtifacts,
-			)
+		"a grant of another purpose": {
+			newAuthz: func() identity.Authorizer {
+				return housekeepingtest.Allowing("housekeeping:checkpoint-sweep", identity.ActionServerSweepBlobs)
+			},
+			reason: "no grant of " + string(identity.ActionServerSweepBlobs),
 		},
-		"an authorizer that fails": func() identity.Authorizer { return failingSweepAuthorizer{} },
+		"the action of another purpose's role": {
+			newAuthz: func() identity.Authorizer {
+				return housekeepingtest.Allowing(
+					self, identity.ActionServerSweepCheckpoints, identity.ActionServerSweepArtifacts,
+				)
+			},
+			reason: "no grant of " + string(identity.ActionServerSweepBlobs),
+		},
+		// An authorizer that cannot decide is no missing grant: the reason must not say so.
+		"an authorizer that fails": {
+			newAuthz: func() identity.Authorizer { return failingSweepAuthorizer{} },
+			reason:   "the authorizer could not decide",
+		},
 	}
 
-	for name, newAuthz := range cases {
+	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
@@ -166,7 +193,7 @@ func TestBlobSweepDenialChangesNothing(t *testing.T) {
 			log := housekeepingtest.NewAuditLog()
 
 			f = f.withBlobSweep(t, workspace.SweepAccess{
-				Principal: workspacetest.BlobSweepPrincipal(t), Authorizer: newAuthz(), Audit: log,
+				Principal: workspacetest.BlobSweepPrincipal(t), Authorizer: tc.newAuthz(), Audit: log,
 			})
 
 			declareOnce(t, f)
@@ -182,6 +209,10 @@ func TestBlobSweepDenialChangesNothing(t *testing.T) {
 
 			for _, e := range entries {
 				requireBlobSweepDenial(t, e, self)
+
+				if !strings.HasSuffix(e.Reason, tc.reason) {
+					t.Errorf("entry reason = %q, want it to end with %q", e.Reason, tc.reason)
+				}
 			}
 		})
 	}
