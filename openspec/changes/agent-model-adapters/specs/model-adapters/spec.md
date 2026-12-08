@@ -49,3 +49,14 @@ The store SHALL seal an opaque reasoning part with the run, turn and part as add
 #### Scenario: A canary in an opaque part
 - **WHEN** an opaque reasoning part holds a canary
 - **THEN** the part comes back byte for byte and no readable record holds the canary
+
+### Requirement: A run ends when its connection changes
+The run SHALL keep the format, the model and the base URL of the connection at its first turn. The `check` step of a later turn SHALL end the run with the stop reason `connection-changed` when one of them changed, and SHALL write one audit entry that names the old and the new values. When the connection cannot be read, the run SHALL stop with a recorded reason.
+
+#### Scenario: The base URL changed
+- **WHEN** the base URL of the connection differs from the stored value at a later turn
+- **THEN** the run ends with `connection-changed` and the audit entry names the old and the new base URL
+
+#### Scenario: The connection cannot be read
+- **WHEN** the reader of the connection returns an error at the `check` step
+- **THEN** the run stops with a recorded reason and no later step runs
