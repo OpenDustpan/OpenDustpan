@@ -1,5 +1,5 @@
 ---
-version: 4
+version: 5
 ---
 
 Issue: #4844.
@@ -70,7 +70,7 @@ The changes. A bullet that starts with "Part 2" is gated by task 0.3:
 - The launcher writes its mode to its log at the start, to the log of each step, and in the step end (NEW field `cleanupMode` of `protocol.StepEnd`). The server checks the value on an allowlist and stores it in the step record (NEW field `job.StepRecord.CleanupMode`). The jobs API shows it as `cleanupMode` of `JobStepRecord`.
 - A failed sweep or a refused start goes into the step end as the reason (NEW field `sweepFailure` of `protocol.StepEnd`). The server checks it on an allowlist. It writes the audit entry `runner.step.sweep-failed` with outcome failure, and the entry stores the reason (lead, 2026-12-05).
 - An e2e step proves that the end of the launcher as PID 1 ends every process of its namespace. The `pid1` tests run the launcher as PID 1 in a container with no privilege and all capabilities dropped. The unit tests cover mode `subreaper`.
-- The `pid1` e2e steps run from a NEW test image, e2e/testdata/launcher-pid1/Dockerfile: `FROM scratch` with the static launcher and a static step helper (NEW package e2e/launcherpid1/stephelper). The build helper `buildLauncherPID1Image` builds the two binaries and the image. The steps have the build constraint `e2e && launcherpid1` and their own Makefile target, `make launcher-pid1-smoke`, as `make compose-smoke` has. `make e2e` and the gate of the driver do not run them. Inside the target they never skip (lead, 2026-12-07). The image puts the step helper on its PATH as `tofu`. The helper maps `init` to its test mode, read from the read-only mounted file `/step-helper-mode`, and `plan` to exit 0. Its modes include `term-pid1`. The driver does not run Docker: the lane runs the target by hand and pastes its output in the pull request body (lead, 2026-12-08).
+- The `pid1` e2e steps run from a NEW test image, e2e/testdata/launcher-pid1/Dockerfile: `FROM scratch` with the static launcher and a static step helper (NEW package e2e/launcherpid1/stephelper). The build helper `buildLauncherPID1Image` builds the two binaries and the image. The steps have the build constraint `e2e && launcherpid1` and their own Makefile target, `make launcher-pid1-smoke`, as `make compose-smoke` has. `make e2e` and the gate of the driver do not run them. Inside the target they never skip (lead, 2026-12-07). The image puts the step helper on its PATH as `tofu`. The helper maps `init` to its test mode, read from the read-only mounted file `/step-helper-mode`, and `plan` to exit 0. Its modes include `term-pid1`. On a bad mode or a bad mode file, its function `run` writes the refusal to standard error and returns 2, and `main` returns: the helper does not call `os.Exit` (lead, 2026-12-08). The driver does not run Docker: the lane runs the target by hand and pastes its output in the pull request body (lead, 2026-12-08).
 - Not part of this change: a CI job that runs `make launcher-pid1-smoke`. Agents do not edit the CI workflow files, so this is a separate task of the project owner (lead, 2026-12-07). The tasks file has it in its section "Owner task".
 
 Out of scope:
