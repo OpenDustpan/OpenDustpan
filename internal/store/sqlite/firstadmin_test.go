@@ -37,6 +37,8 @@ func TestFirstAdministratorConformance(t *testing.T) {
 			InsertMarker: func(ctx context.Context, r firstadmintest.MarkerRow) error {
 				return insertFirstAdminMarker(ctx, conn, r)
 			},
+			// SQLite has one writer and no row locks, so the lock-order case does not apply.
+			HoldRedeem: nil,
 		}
 	})
 }
