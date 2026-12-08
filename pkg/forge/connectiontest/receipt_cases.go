@@ -521,13 +521,8 @@ func testReceiptDuplicateAtBound(t *testing.T, h Harness) {
 	}
 
 	// 3. A new receipt is refused.
-	if _, err := h.Store.RecordEventReceipt(
-		t.Context(),
-		newReceipt("new", now),
-	); !errors.Is(
-		err,
-		forge.ErrReceiptsFull,
-	) {
+	_, err := h.Store.RecordEventReceipt(t.Context(), newReceipt("new", now))
+	if !errors.Is(err, forge.ErrReceiptsFull) {
 		t.Fatalf("new receipt at the bound = %v, want ErrReceiptsFull", err)
 	}
 
@@ -603,13 +598,8 @@ func testReceiptConcurrentOverlappingPurge(t *testing.T, h Harness) {
 		t.Fatal("receipt in the last free slot = false, want true: the free slots are exact")
 	}
 
-	if _, err := h.Store.RecordEventReceipt(
-		t.Context(),
-		newReceipt("no-slot", large),
-	); !errors.Is(
-		err,
-		forge.ErrReceiptsFull,
-	) {
+	_, err := h.Store.RecordEventReceipt(t.Context(), newReceipt("no-slot", large))
+	if !errors.Is(err, forge.ErrReceiptsFull) {
 		t.Fatalf("receipt over the bound = %v, want ErrReceiptsFull", err)
 	}
 }
