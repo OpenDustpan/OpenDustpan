@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -253,20 +254,21 @@ func (w *grantSweepWorld) checkEntriesNameGrants(t *testing.T) {
 // TestGrantExpirySweepEndsAnInstallationGrant proves that a run also ends a
 // grant on the installation that is past its expiry, and writes its entry in
 // the installation scope.
-func TestGrantExpirySweepEndsAnInstallationGrant(t *testing.T) {
-	t.Parallel()
+// addInstallationGrant stores a grant on the installation that ended one hour
+// before the time of the world, and returns it.
+func (w *grantSweepWorld) addInstallationGrant(t *testing.T, id string) access.Grant {
+	t.Helper()
 
-	w := newGrantSweepWorld(t, 0)
 	expiry := w.now.Add(-time.Hour)
 	g := access.Grant{
 		ExpiresAt: &expiry,
 		CreatedAt: w.now.Add(-24 * time.Hour),
 		Condition: nil,
 		Object:    identity.ServerObject(),
-		ID:        "grt-sweep-server",
+		ID:        id,
 		Role:      access.RoleViewer,
 		CreatedBy: "admin",
-		Subject:   access.Subject{Kind: access.SubjectPrincipal, ID: "prn-sweep-server"},
+		Subject:   access.Subject{Kind: access.SubjectPrincipal, ID: "prn-" + id},
 	}
 
 	entry := grantSweepEntry(audit.ServerScope, "admin", w.now.Add(-24*time.Hour))
@@ -274,12 +276,21 @@ func TestGrantExpirySweepEndsAnInstallationGrant(t *testing.T) {
 
 	err := w.store.CreateGrant(t.Context(), g, fence, entry, nil)
 	if err != nil {
-		t.Fatalf("create installation grant: %v", err)
+		t.Fatalf("create installation grant %s: %v", id, err)
 	}
+
+	return g
+}
+
+func TestGrantExpirySweepEndsAnInstallationGrant(t *testing.T) {
+	t.Parallel()
+
+	w := newGrantSweepWorld(t, 0)
+	g := w.addInstallationGrant(t, "grt-sweep-server")
 
 	w.sweeper(t, 500, time.Second).sweepOnce(t.Context())
 
-	_, err = w.store.GetGrant(t.Context(), g.ID)
+	_, err := w.store.GetGrant(t.Context(), g.ID)
 	if !errors.Is(err, access.ErrNotFound) {
 		t.Fatalf("installation grant after the run: err = %v, want ErrNotFound", err)
 	}
@@ -294,13 +305,46 @@ func TestGrantExpirySweepEndsAnInstallationGrant(t *testing.T) {
 	n := 0
 
 	for i := range page.Entries {
-		if page.Entries[i].Subject == purpose.Subject() && page.Entries[i].ObjectID == g.ID {
-			n++
+		e := page.Entries[i]
+		if e.Subject != purpose.Subject() || e.ObjectID != g.ID {
+			continue
+		}
+
+		n++
+
+		if e.Action != string(identity.ActionServerExpireGrants) {
+			t.Fatalf("entry action = %q, want %q", e.Action, identity.ActionServerExpireGrants)
+		}
+
+		if !strings.HasPrefix(e.Object, access.GrantRef(g)) {
+			t.Fatalf("entry object = %q, want the reference of grant %s", e.Object, g.ID)
 		}
 	}
 
 	if n != 1 {
 		t.Fatalf("entries of the sweep in @server that name the grant = %d, want 1", n)
+	}
+}
+
+// TestGrantExpirySweepInstallationSpendsTheBudget proves that the grants that
+// the sweep ends on the installation count against the limit of the run: one
+// installation grant and three namespace grants with a limit of 2 end one
+// grant of the namespace, not two.
+func TestGrantExpirySweepInstallationSpendsTheBudget(t *testing.T) {
+	t.Parallel()
+
+	w := newGrantSweepWorld(t, 3)
+	g := w.addInstallationGrant(t, "grt-sweep-server")
+
+	w.sweeper(t, 2, time.Second).sweepOnce(t.Context())
+
+	_, err := w.store.GetGrant(t.Context(), g.ID)
+	if !errors.Is(err, access.ErrNotFound) {
+		t.Fatalf("installation grant after the run: err = %v, want ErrNotFound", err)
+	}
+
+	if got := w.ended(t); got != 1 {
+		t.Fatalf("ended grants of the namespace after the run = %d, want 1: the installation grant used one of 2", got)
 	}
 }
 
@@ -437,5 +481,28 @@ func TestGrantExpirySweepScheduleListed(t *testing.T) {
 
 	if kinds != 1 {
 		t.Fatalf("kinds of %s = %d, want 1", kindGrantExpiry, kinds)
+	}
+}
+
+// TestGrantExpirySweepServerEntryTemplate proves the template of the entries of
+// the installation: the scope @server, the action server:expire-grants and the
+// installation object. The store replaces the object of each entry with the
+// grant reference, so only this test sees the object of the template.
+func TestGrantExpirySweepServerEntryTemplate(t *testing.T) {
+	t.Parallel()
+
+	w := newGrantSweepWorld(t, 0)
+	e := w.sweeper(t, 500, time.Second).serverEntry(w.now)
+
+	if e.Namespace != audit.ServerScope {
+		t.Fatalf("template scope = %q, want %q", e.Namespace, audit.ServerScope)
+	}
+
+	if e.Action != string(identity.ActionServerExpireGrants) {
+		t.Fatalf("template action = %q, want %q", e.Action, identity.ActionServerExpireGrants)
+	}
+
+	if e.Object != identity.ServerObject().String() {
+		t.Fatalf("template object = %q, want %q", e.Object, identity.ServerObject().String())
 	}
 }
