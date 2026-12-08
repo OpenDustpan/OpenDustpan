@@ -95,6 +95,21 @@ type Harness struct {
 	// InsertMarker inserts a row in the marker table with no validation of
 	// the service. The schema alone can refuse it.
 	InsertMarker func(ctx context.Context, r MarkerRow) error
+	// HoldRedeem starts the effect of a redeem that has not committed: it locks
+	// the code row, stores the marker row m and removes the code row, all in one
+	// transaction that stays open. A store whose writes run one at a time (the
+	// transaction of another writer cannot overlap) leaves it nil, and the case
+	// that needs it is skipped.
+	HoldRedeem func(t *testing.T, m MarkerRow) HeldRedeem
+}
+
+// HeldRedeem is the open transaction of Harness.HoldRedeem.
+type HeldRedeem struct {
+	// Commit commits the transaction.
+	Commit func()
+	// WaitForWaiter returns when one transaction of the store waits for a lock
+	// that the held transaction owns.
+	WaitForWaiter func()
 }
 
 // Factory returns a fresh harness for one subtest.
@@ -150,6 +165,7 @@ func RunFirstAdministrator(t *testing.T, newHarness Factory) {
 		{name: "TestOfferRefusedAfterMarker", test: testOfferRefusedAfterMarker},
 		{name: "TestOfferUnknownPrincipal", test: testOfferUnknownPrincipal},
 		{name: "TestOfferReplacesCode", test: testOfferReplacesCode},
+		{name: "TestOfferLosesToCommittingRedeem", test: testOfferLosesToCommittingRedeem},
 		{name: "TestRedeemWrongPrincipal", test: testRedeemWrongPrincipal},
 		{name: "TestRedeemExpired", test: testRedeemExpired},
 		{name: "TestRedeemSpent", test: testRedeemSpent},
@@ -492,6 +508,45 @@ func testOfferRefusedAfterMarker(t *testing.T, h Harness) {
 
 	if got := serverEntries(t, h); got != entries {
 		t.Fatalf("audit entries = %d, want %d: a refused offer wrote one", got, entries)
+	}
+}
+
+// testOfferLosesToCommittingRedeem starts an offer while a redeem has locked
+// the code row, stored the marker and removed the code, and has not committed
+// yet. The offer waits. After the commit it must find the marker and refuse. An
+// offer that read the marker before the wait would store a new code row next to
+// the marker.
+func testOfferLosesToCommittingRedeem(t *testing.T, h Harness) {
+	t.Helper()
+
+	if h.HoldRedeem == nil {
+		t.Skip("the store runs one write at a time: no offer can start inside a redeem")
+	}
+
+	mustPrincipal(t, h, person(alice, aliceSubject))
+	mustPrincipal(t, h, person(bob, "bob"))
+	mustOffer(t, h, alice, digestA())
+
+	held := h.HoldRedeem(t, MarkerRow{
+		ID: 1, PrincipalID: alice, GrantID: aliceGrantID, SessionID: sessionID, CreatedBy: createdBy,
+		MadeAtMs: at(minuteRedeem).UnixMilli(),
+	})
+
+	done := make(chan error, 1)
+
+	go func() {
+		_, err := h.Store.Offer(t.Context(), offerInput(bob, digestB()), entry(offerAction, principal.Ref(bob)))
+		done <- err
+	}()
+
+	held.WaitForWaiter()
+	held.Commit()
+
+	wantErr(t, "offer that waited for a redeem", <-done, firstadmin.ErrAlreadyMade)
+
+	st := mustState(t, h, at(minuteRedeem))
+	if st.Marker == nil || st.Offer != nil {
+		t.Fatalf("state = %+v %+v, want the marker and no open offer", st.Marker, st.Offer)
 	}
 }
 
