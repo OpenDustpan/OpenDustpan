@@ -125,7 +125,7 @@ func DevGrantRow(id, principalID string) map[string]any {
 		"id": id, "subject": "principal:" + principalID, "subject_kind": "principal",
 		"subject_id": principalID, "role": "role-" + id, "object": "installation", "target": "",
 		"object_kind": "installation", "namespace": "", "condition": nil, "created_at_ms": 1,
-		"created_by": "", "revoked_at_ms": nil, "revoked_by": "",
+		"created_by": "", "revoked_at_ms": nil, "revoked_by": "", "expires_at_ms": nil,
 	}
 }
 

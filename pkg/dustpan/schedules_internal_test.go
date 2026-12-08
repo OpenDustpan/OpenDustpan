@@ -150,6 +150,7 @@ func testServer(durableStore DurableStore, owner string) *Server {
 		ipLock:               ipAllowlistLockStart{settings: nil, audit: nil},
 		tlsPolicy:            tlspolicy.Policy{},
 		claimSweeper:         nil,
+		grantExpiry:          nil,
 		kind:                 kindState{store: nil, principals: nil, kind: ""},
 		instances:            instanceState{store: nil, id: "", version: "", registered: nil},
 		ready:                nil,

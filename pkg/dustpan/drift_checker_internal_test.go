@@ -210,6 +210,7 @@ func newCheckerStarter(t *testing.T, b checkerBackend, now func() time.Time) che
 		stateWrite:   gates,
 		deleted:      nil,
 		claimSweeper: nil,
+		grantExpiry:  nil,
 		access:       nil,
 		tempAdmins:   nil,
 		issuer:       nil,

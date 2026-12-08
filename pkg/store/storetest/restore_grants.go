@@ -23,6 +23,7 @@ func namespacePrincipalGrantRow(id, role string, obj identity.Object, target str
 		"subject_id": "prn-ci-acme", "role": role, "object": obj.String(), "target": target,
 		"object_kind": string(kind), "namespace": obj.Namespace().String(), "condition": nil,
 		"created_at_ms": 1, "created_by": "admin", "revoked_at_ms": nil, "revoked_by": "",
+		"expires_at_ms": nil,
 	}
 }
 

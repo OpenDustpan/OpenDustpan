@@ -1,0 +1,304 @@
+package dustpan
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"opendustpan.org/opendustpan/internal/store/sqlite"
+	"opendustpan.org/opendustpan/pkg/access"
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/durable"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/principal"
+)
+
+// grantSweepWorld holds a store with one namespace and grants that have an
+// expiry in the past.
+type grantSweepWorld struct {
+	store  *sqlite.Store
+	ns     namespace.Namespace
+	now    time.Time
+	grants []string
+}
+
+// newGrantSweepWorld opens a store and gives the namespace acme count grants
+// whose expiry is one hour before now.
+func newGrantSweepWorld(t *testing.T, count int) *grantSweepWorld {
+	t.Helper()
+
+	store, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if closeErr := store.Close(); closeErr != nil {
+			t.Errorf("close store: %v", closeErr)
+		}
+	})
+
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	ns := namespace.Namespace{
+		CreatedAt: now.Add(-48 * time.Hour), ID: namespace.NewID(), Name: "acme", PrimaryInstallation: "",
+		Overrides: namespace.Overrides{Forced: false, Unlocked: false}, FailoverVersion: 0,
+	}
+
+	if createErr := store.CreateNamespace(t.Context(), ns); createErr != nil {
+		t.Fatalf("create namespace: %v", createErr)
+	}
+
+	got, err := store.GetNamespace(t.Context(), ns.Name)
+	if err != nil {
+		t.Fatalf("get namespace: %v", err)
+	}
+
+	w := &grantSweepWorld{store: store, ns: got, now: now, grants: nil}
+	expiry := now.Add(-time.Hour)
+
+	for i := range count {
+		g := access.Grant{
+			ExpiresAt: &expiry,
+			CreatedAt: now.Add(-24 * time.Hour),
+			Condition: nil,
+			Object:    identity.NamespaceObject(got.Name),
+			ID:        "grt-sweep-" + string(rune('a'+i)),
+			Role:      access.RoleViewer,
+			CreatedBy: "admin",
+			Subject:   access.Subject{Kind: access.SubjectPrincipal, ID: "prn-sweep-" + string(rune('a'+i))},
+		}
+
+		entry := grantSweepEntry(got.Name, "admin", now.Add(-24*time.Hour))
+		if grantErr := store.CreateGrant(t.Context(), g, got.Fence(), entry, nil); grantErr != nil {
+			t.Fatalf("create grant %s: %v", g.ID, grantErr)
+		}
+
+		w.grants = append(w.grants, g.ID)
+	}
+
+	return w
+}
+
+// grantSweepEntry returns a valid audit entry of the namespace ns.
+func grantSweepEntry(ns namespace.Name, subject string, at time.Time) audit.Entry {
+	return audit.Entry{
+		At: at, Namespace: ns, Subject: subject, IDPSubject: "", TokenID: "",
+		Action: string(identity.ActionNamespaceManageAccess), Object: "grant:test", Version: "",
+		ValuePath: "", ValueCount: nil, Changes: nil, SourceIP: "", UserAgent: "",
+		Channel: audit.ChannelAPI, Kind: audit.KindChange, Outcome: audit.OutcomeSuccess,
+		RequestID: "", ObjectID: "", PrevHash: "", Hash: "", Sequence: 0, FenceVersion: 0,
+		Reason: "", PrincipalKind: "", JobID: "", Origin: nil,
+	}
+}
+
+// sweeper returns the sweep of the world with the period every.
+func (w *grantSweepWorld) sweeper(t *testing.T, maxPerRun int, every time.Duration) *grantExpirySweeper {
+	t.Helper()
+
+	purpose := namedPurpose(t, grantExpiryPurpose)
+
+	return &grantExpirySweeper{
+		expirer:    w.store,
+		namespaces: fakeSweepNamespaces{list: []namespace.Namespace{w.ns}, err: nil},
+		subject:    purpose.Subject(),
+		now:        func() time.Time { return w.now },
+		logger:     slog.New(slog.DiscardHandler),
+		maxPerRun:  maxPerRun,
+		every:      every,
+		cursor:     atomic.Int64{},
+	}
+}
+
+// ended returns how many grants of the world the store no longer holds.
+func (w *grantSweepWorld) ended(t *testing.T) int {
+	t.Helper()
+
+	ended := 0
+
+	for _, id := range w.grants {
+		_, err := w.store.GetGrant(t.Context(), id)
+
+		if err != nil && !errors.Is(err, access.ErrNotFound) {
+			t.Fatalf("get grant %s: %v", id, err)
+		}
+
+		if err != nil {
+			ended++
+		}
+	}
+
+	return ended
+}
+
+// entries returns how many audit entries the subject of the sweep wrote.
+func (w *grantSweepWorld) entries(t *testing.T) int {
+	t.Helper()
+
+	purpose := namedPurpose(t, grantExpiryPurpose)
+
+	page, err := w.store.List(t.Context(), w.ns.Name, audit.Page{Size: audit.MaxPageSize, Before: 0})
+	if err != nil {
+		t.Fatalf("list entries: %v", err)
+	}
+
+	n := 0
+
+	for i := range page.Entries {
+		if page.Entries[i].Subject == purpose.Subject() {
+			n++
+		}
+	}
+
+	return n
+}
+
+// TestGrantExpirySweepPurposeAndPeriod proves the schedule name, the period and
+// the bound of a run, and that the principal of the sweep is in the closed list.
+func TestGrantExpirySweepPurposeAndPeriod(t *testing.T) {
+	t.Parallel()
+
+	if grantExpiryScheduleName != "grant-expire" || grantExpiryEvery != time.Minute || grantExpiryMaxPerRun != 500 {
+		t.Fatalf("schedule = %s every %s for %d grants, want grant-expire every 1m0s for 500 grants",
+			grantExpiryScheduleName, grantExpiryEvery, grantExpiryMaxPerRun)
+	}
+
+	purpose, ok := principal.HousekeepingPurposeNamed("grant-expiry")
+	if !ok || purpose.Subject() != "housekeeping:grant-expiry" {
+		t.Fatalf("purpose grant-expiry = %+v, found %v", purpose, ok)
+	}
+}
+
+// TestGrantExpirySweepEndsAndWritesOneEntry proves that one run ends each
+// grant past its expiry with one entry, and that a run with nothing to end
+// writes no entry.
+func TestGrantExpirySweepEndsAndWritesOneEntry(t *testing.T) {
+	t.Parallel()
+
+	w := newGrantSweepWorld(t, 3)
+	s := w.sweeper(t, 500, time.Second)
+
+	s.sweepOnce(t.Context())
+
+	if got := w.ended(t); got != 3 {
+		t.Fatalf("ended grants = %d, want 3", got)
+	}
+
+	if got := w.entries(t); got != 1 {
+		t.Fatalf("entries after the first run = %d, want 1", got)
+	}
+
+	s.sweepOnce(t.Context())
+
+	if got := w.entries(t); got != 1 {
+		t.Fatalf("entries after a run with nothing to end = %d, want 1: an empty run writes no entry", got)
+	}
+}
+
+// TestGrantExpirySweepBoundsARun proves that one run ends at most maxPerRun
+// grants and the next run ends the rest.
+func TestGrantExpirySweepBoundsARun(t *testing.T) {
+	t.Parallel()
+
+	w := newGrantSweepWorld(t, 3)
+	s := w.sweeper(t, 2, time.Second)
+
+	for _, want := range []int{2, 3, 3} {
+		s.sweepOnce(t.Context())
+
+		if got := w.ended(t); got != want {
+			t.Fatalf("ended grants after a run = %d, want %d", got, want)
+		}
+	}
+}
+
+// TestGrantExpirySweepWorkersEndEachGrantOnce proves that two workers under one
+// lease end each grant once: the store holds one entry for the ended grants,
+// and the ticks are not in two operations with one key.
+func TestGrantExpirySweepWorkersEndEachGrantOnce(t *testing.T) {
+	t.Parallel()
+
+	w := newGrantSweepWorld(t, 3)
+
+	servers := make([]*Server, 0, 2)
+
+	for _, owner := range []string{"a", "b"} {
+		srv := testServer(w.store.DurableOperations(), owner)
+		srv.grantExpiry = w.sweeper(t, 500, scheduleTestEvery)
+		srv.now = func() time.Time { return w.now }
+		servers = append(servers, srv)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), scheduleTestDeadline)
+	defer cancel()
+
+	var wg sync.WaitGroup
+
+	for _, srv := range servers {
+		pair := newPair(t, srv)
+
+		for _, r := range []func(context.Context){pair.Sched.Run, pair.Run.Run} {
+			wg.Go(func() { r(ctx) })
+		}
+	}
+
+	waitForTwoRuns(t, servers[0], kindGrantExpiry)
+	cancel()
+	wg.Wait()
+
+	if got := w.ended(t); got != 3 {
+		t.Fatalf("ended grants = %d, want 3", got)
+	}
+
+	if got := w.entries(t); got != 1 {
+		t.Fatalf("entries of the sweep = %d, want 1: each grant ends once and an empty run writes none", got)
+	}
+
+	checkTickKeysOnce(t, servers[0], kindGrantExpiry)
+}
+
+// TestGrantExpirySweepScheduleListed proves that the schedule and the kind exist
+// with a sweeper, and not without one.
+func TestGrantExpirySweepScheduleListed(t *testing.T) {
+	t.Parallel()
+
+	w := newGrantSweepWorld(t, 0)
+	srv := testServer(w.store.DurableOperations(), "a")
+
+	for _, spec := range srv.jobSchedules() {
+		if spec.Name == grantExpiryScheduleName {
+			t.Fatalf("schedule %s listed without a sweeper", spec.Name)
+		}
+	}
+
+	srv.grantExpiry = w.sweeper(t, 500, grantExpiryEvery)
+
+	found := false
+
+	for _, spec := range srv.jobSchedules() {
+		if spec.Name == grantExpiryScheduleName && spec.Kind == kindGrantExpiry && spec.Interval == time.Minute {
+			found = true
+		}
+	}
+
+	if !found {
+		t.Fatalf("schedules = %+v, want %s every minute", srv.jobSchedules(), grantExpiryScheduleName)
+	}
+
+	kinds := 0
+
+	for _, k := range srv.jobKinds() {
+		if k.Kind == durable.Kind(kindGrantExpiry) {
+			kinds++
+		}
+	}
+
+	if kinds != 1 {
+		t.Fatalf("kinds of %s = %d, want 1", kindGrantExpiry, kinds)
+	}
+}

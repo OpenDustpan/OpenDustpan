@@ -60,6 +60,9 @@ var (
 	errGrantBody = errors.New(
 		`invalid grant body: provide {"subject":"principal:<id>|group:<id>#member","role":"..."}`,
 	)
+	errGrantExpiry = errors.New(
+		`invalid expiresAt: provide an RFC 3339 time after the server time and at most 366 days after it`,
+	)
 	errUnitQuery = errors.New(`invalid unit: provide the query parameters "tool" and "unit"`)
 )
 
@@ -652,12 +655,14 @@ func createGrant(
 	}
 
 	var expiresAt *time.Time
+
 	if req.ExpiresAt != nil {
-		parsed, parseErr := time.Parse(time.RFC3339, *req.ExpiresAt)
-		if parseErr != nil {
-			return failed(object), errGrantBody
+		expiry, expiryErr := grantExpiryOf(*req.ExpiresAt, svc.Now())
+		if expiryErr != nil {
+			return failed(object), expiryErr
 		}
-		expiresAt = &parsed
+
+		expiresAt = &expiry
 	}
 
 	g, err := svc.Grant(
@@ -671,6 +676,32 @@ func createGrant(
 	}
 
 	return ok(http.StatusCreated, grantOf(g), access.GrantRef(g)), nil
+}
+
+// grantMaxExpiry is the longest life of a grant: 366 days.
+const grantMaxExpiry = 366 * 24 * time.Hour
+
+// grantExpiryOf reads the expiresAt text of a grant body (RFC 3339). It
+// answers errGrantBody for text that is not a time, and a 400 error for a
+// time that is not after now or is more than 366 days after now.
+//
+// Defense in depth: the access service checks the same bound before it
+// writes. This check stays so that the route refuses a bad time before the
+// service call, and it does not rely on the check of the service.
+func grantExpiryOf(text string, now time.Time) (time.Time, error) {
+	parsed, err := time.Parse(time.RFC3339, text)
+	if err != nil {
+		return time.Time{}, errGrantExpiry
+	}
+
+	expiry := parsed.UTC().Truncate(time.Millisecond)
+	now = now.UTC().Truncate(time.Millisecond)
+
+	if !expiry.After(now) || expiry.After(now.Add(grantMaxExpiry)) {
+		return time.Time{}, errGrantExpiry
+	}
+
+	return expiry, nil
 }
 
 // roleText returns role when it can be a role ID, and "invalid" otherwise,
@@ -928,7 +959,7 @@ func classifyAccess(err error) (failure, bool) {
 	case errors.Is(err, errCallerPageToken):
 		return failCoded(http.StatusBadRequest, err.Error(), errcode.RequestPageTokenInvalid), true
 	case errors.Is(err, errRoleBody), errors.Is(err, errRoleChangeBody), errors.Is(err, errGrantBody),
-		errors.Is(err, errUnitQuery), errors.Is(err, errReviewQuery), errors.Is(err, errCallerAccessQuery),
+		errors.Is(err, errGrantExpiry), errors.Is(err, errUnitQuery), errors.Is(err, errReviewQuery), errors.Is(err, errCallerAccessQuery),
 		errors.Is(err, errExpandQuery),
 		errors.Is(err, access.ErrInvalid):
 		return fail(http.StatusBadRequest, err.Error()), true
