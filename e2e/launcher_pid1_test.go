@@ -61,10 +61,12 @@ const (
 	// names the mode.
 	pid1StartLine = "cleanup mode pid1"
 	// pid1Marker is the file that the step helper writes in mode marker.
-	pid1Marker = "/step-helper-started"
+	pid1Marker = "/work/step-helper-started"
 	// dockerStartFailed is the exit code of docker run when the container
 	// does not start. 126 and 127 are the codes of a command that cannot run.
 	dockerStartFailed = 125
+	// pid1SignalExitBase is the first exit code of a process that a signal ended.
+	pid1SignalExitBase = 128
 )
 
 var (
@@ -300,7 +302,7 @@ func newPID1Phase(t *testing.T, store e2e.Store, image, mode string) *pid1Phase 
 	args := []string{
 		"run", "-i", "--rm", "--name", name, "--network", "host",
 		"--cap-drop=ALL", "--security-opt", "no-new-privileges",
-		"--tmpfs", "/work:mode=0700",
+		"--tmpfs", "/work:mode=0700,uid=65532,gid=65532",
 		"-e", "SSL_CERT_FILE=/ca.pem",
 		"-v", caFile + ":/ca.pem:ro",
 		"-v", modeFile + ":/step-helper-mode:ro",
@@ -478,7 +480,10 @@ func TestLauncherPID1StopOnStepSignalIsRecorded(t *testing.T) {
 			const want = "step init: the launcher got a stop signal"
 
 			p.readJob(t, func(doc *pid1Job, body string) error {
-				if len(doc.Phases) == 0 || doc.Phases[0].FinishedAt == nil || !strings.Contains(doc.Reason, want) {
+				// A stop leaves the phase open. The record of the stop is the reason
+				// of the job and the closed log of the step that the stop ended.
+				if len(doc.Phases) == 0 || len(doc.Phases[0].Steps) == 0 || doc.Phases[0].Steps[0].Log == nil ||
+					!doc.Phases[0].Steps[0].Log.Closed || !strings.Contains(doc.Reason, want) {
 					return fmt.Errorf("%w: state %s, reason %q, want the reason %q: %s", errPID1Run, doc.State,
 						doc.Reason, want, body)
 				}
@@ -524,7 +529,8 @@ func TestLauncherPID1CrashEndsTheNamespace(t *testing.T) {
 			docker(t, pid1RunLimit, "kill", "--signal", "KILL", p.name)
 
 			res := run.wait(t, pid1RunLimit)
-			if res.code >= dockerStartFailed {
+			// The kill gives the exit code 137 (128 and the signal), not a start failure.
+			if res.code >= dockerStartFailed && res.code < pid1SignalExitBase {
 				t.Fatalf("docker could not start the container: exit %d\n%s", res.code, res.stderr)
 			}
 

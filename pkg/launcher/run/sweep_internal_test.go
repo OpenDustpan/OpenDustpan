@@ -53,6 +53,9 @@ type fakeWorld struct {
 	nextStart uint64
 	// reapDisabled makes reap leave the zombie in place.
 	reapDisabled bool
+	// reapNotYet is the count of reap calls that collect nothing and give
+	// errNotReaped, like wait4 with WNOHANG for a process that is not ready.
+	reapNotYet int
 	// onReap runs at each reap, before it removes the process.
 	onReap func()
 	// killed lists the process IDs that got a signal through a pidfd.
@@ -152,6 +155,12 @@ func (w *fakeWorld) reap(pid int) error {
 
 	if w.onReap != nil {
 		w.onReap()
+	}
+
+	if w.reapNotYet > 0 {
+		w.reapNotYet--
+
+		return errNotReaped
 	}
 
 	if !w.reapDisabled {
@@ -539,6 +548,26 @@ func TestSweepRecordsTheZombieBeforeTheReap(t *testing.T) {
 
 	if comm < 0 || reap < 0 || comm > reap {
 		t.Fatalf("calls = %v, want the read of comm before the reap", w.calls)
+	}
+}
+
+// TestSweepRecordsAZombieOnceWhenTheFirstReapCollectsNothing checks that the
+// record of a process follows its collection: a reap that collects nothing
+// leaves no record, and the next round records the process one time.
+func TestSweepRecordsAZombieOnceWhenTheFirstReapCollectsNothing(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld(1)
+	w.add(10, 1, "daemon")
+	w.reapNotYet = 1
+
+	res, err := w.pid1(t, newClock(time.Millisecond)).sweep(t.Context())
+	if err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+
+	if len(res.Kills) != 1 || res.Kills[0].PID != 10 {
+		t.Fatalf("kills = %+v, want one record of process 10", res.Kills)
 	}
 }
 

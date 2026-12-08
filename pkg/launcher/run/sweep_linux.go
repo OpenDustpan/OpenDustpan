@@ -51,9 +51,15 @@ func (l *linuxSys) kill(pid int, sig syscall.Signal) error {
 func (l *linuxSys) reap(pid int) error {
 	var status syscall.WaitStatus
 
-	_, err := syscall.Wait4(pid, &status, syscall.WNOHANG, nil)
+	got, err := syscall.Wait4(pid, &status, syscall.WNOHANG, nil)
 	if err != nil {
 		return fmt.Errorf("wait4 %d: %w", pid, err)
+	}
+
+	// WNOHANG gives 0 for a process that the wait call does not collect yet,
+	// for example one that the kernel just gave to the launcher.
+	if got != pid {
+		return errNotReaped
 	}
 
 	return nil
