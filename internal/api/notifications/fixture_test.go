@@ -69,7 +69,7 @@ func principalIDOf(subject string) string { return "prn-id-of-" + subject }
 
 func grantsOf(subject string) []identity.Action {
 	switch subject {
-	case "admin", "norecord":
+	case "admin", "norecord", "disabled":
 		return []identity.Action{read, manage}
 	case "reader":
 		return []identity.Action{read}
@@ -292,7 +292,7 @@ func openStore(t *testing.T, path string) (*sqlite.Store, *secret.Service, *name
 
 	// The callers that write subscriptions have a stored principal record: the
 	// subscription keeps its stable ID.
-	for _, subject := range []string{"admin", "manageonly"} {
+	for _, subject := range []string{"admin", "manageonly", "disabled"} {
 		id := principalIDOf(subject)
 
 		err = store.CreatePrincipal(t.Context(), principal.Principal{
@@ -302,6 +302,17 @@ func openStore(t *testing.T, path string) (*sqlite.Store, *secret.Service, *name
 		}, storetest.ServerChange(time.Unix(0, 0), "principal:"+id))
 		if err != nil {
 			t.Fatalf("create principal %s: %v", subject, err)
+		}
+
+		// The record of the caller "disabled" is disabled after it is made.
+		if subject == "disabled" {
+			if err = store.DisablePrincipal(
+				t.Context(),
+				id,
+				storetest.ServerChange(time.Unix(1, 0), "principal:"+id),
+			); err != nil {
+				t.Fatalf("disable principal %s: %v", subject, err)
+			}
 		}
 	}
 

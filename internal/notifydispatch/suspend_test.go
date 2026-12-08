@@ -24,6 +24,15 @@ func TestSuspend24HoursOfFailures(t *testing.T) {
 	if len(subs) != 1 || subs[0].State != notify.SubscriptionStateSuspended {
 		t.Fatalf("Subscriptions = %+v, want suspended", subs)
 	}
+	// The dispatcher writes the suspend as another subject than the creator, and
+	// the subscription keeps its creator.
+	if subs[0].CreatedBy != aliceID {
+		t.Fatalf(
+			"CreatedBy after the suspend = %q, want %q, the creator of the subscription",
+			subs[0].CreatedBy,
+			aliceID,
+		)
+	}
 	found := false
 	for _, nn := range r.outbox() {
 		if nn.Type == notify.SubscriptionSuspended {

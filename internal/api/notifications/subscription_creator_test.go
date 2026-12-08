@@ -83,16 +83,20 @@ func TestSubscriptionWriterNeedsAStoredPrincipal(t *testing.T) {
 	made := f.makeSubscription(t)
 	sink := made.Sink
 
-	for name, req := range map[string]request{
-		"create": send("norecord", http.MethodPost, subscriptionsBase, `{"sink":"`+sink+`"}`),
-		"replace": send("norecord", http.MethodPut, subscriptionsBase+"/"+made.ID,
-			`{"version":1,"sink":"`+sink+`","state":"suspended"}`),
-	} {
-		got := f.do(t, req)
-		wantCode(t, name, got, http.StatusForbidden)
+	callers := []string{"norecord", "disabled"}
 
-		if strings.Contains(got.body, "prn-") {
-			t.Errorf("%s answer holds a principal ID: %s", name, got.body)
+	for _, caller := range callers {
+		for name, req := range map[string]request{
+			"create": send(caller, http.MethodPost, subscriptionsBase, `{"sink":"`+sink+`"}`),
+			"replace": send(caller, http.MethodPut, subscriptionsBase+"/"+made.ID,
+				`{"version":1,"sink":"`+sink+`","state":"suspended"}`),
+		} {
+			got := f.do(t, req)
+			wantCode(t, caller+" "+name, got, http.StatusForbidden)
+
+			if strings.Contains(got.body, "prn-") {
+				t.Errorf("%s %s answer holds a principal ID: %s", caller, name, got.body)
+			}
 		}
 	}
 
@@ -102,15 +106,17 @@ func TestSubscriptionWriterNeedsAStoredPrincipal(t *testing.T) {
 		t.Fatalf("stored subscriptions = %+v, want the one of admin, active and unchanged", subs)
 	}
 
-	var denied int
+	denied := map[string]int{}
 
 	for _, e := range f.entries(t) {
-		if e.Outcome == audit.OutcomeDenied && e.Subject == "norecord" {
-			denied++
+		if e.Outcome == audit.OutcomeDenied {
+			denied[e.Subject]++
 		}
 	}
 
-	if denied == 0 {
-		t.Error("no denied entry for the caller with no principal record")
+	for _, caller := range callers {
+		if denied[caller] == 0 {
+			t.Errorf("no denied entry for the caller %q", caller)
+		}
 	}
 }
