@@ -56,15 +56,15 @@ func launch(argv []string, stderr io.Writer) launcher.ExitCode {
 		return launcher.ExitSandbox
 	}
 
+	// The proxy mode has its own command line, so it is chosen by its name
+	// before any parse of the modes of the steps: the coordinator starts it
+	// with --listen only, and no flag of another mode reaches it.
+	if len(argv) > 1 && argv[1] == proxyModeName {
+		return launchProxy(argv, stderr, log)
+	}
+
 	args, err := launcher.Parse(argv)
 	if err != nil {
-		// The proxy mode has its own command line, so its name reaches no
-		// parse of the modes of the steps: the coordinator starts it with
-		// --listen only.
-		if len(argv) > 1 && argv[1] == proxyModeName {
-			return launchProxy(argv, stderr, log)
-		}
-
 		log.Error("read the command line", slog.Any("error", err))
 
 		return launcher.ExitUsage
@@ -145,18 +145,23 @@ func stepChildMode(args *launcher.Args, stderr io.Writer) launcher.ExitCode {
 
 // runMode runs one claimed phase.
 func runMode(args *launcher.Args, log *slog.Logger) launcher.ExitCode {
-	return runModeWith(args, log, run.Run)
+	return runModeWith(args, log, run.Run, probeIsolation)
 }
 
+// phaseFunc runs the claimed phase.
+type phaseFunc func(context.Context, *run.Config) launcher.ExitCode
+
+// probeFunc is the isolation probe of a claim.
+type probeFunc func(*launcher.Args, *slog.Logger) launcher.ExitCode
+
 // runModeWith runs one claimed phase through runPhase. A test gives its own
-// runPhase to observe the call.
-func runModeWith(
-	args *launcher.Args, log *slog.Logger, runPhase func(context.Context, *run.Config) launcher.ExitCode,
-) launcher.ExitCode {
+// runPhase to observe the call, and its own probe, so that the test does not
+// depend on the environment of the process.
+func runModeWith(args *launcher.Args, log *slog.Logger, runPhase phaseFunc, probe probeFunc) launcher.ExitCode {
 	// The isolation probe of a proxied claim runs before the launcher
 	// prepares anything else, so a sandbox with a route around the job proxy
 	// ends before any step starts, and the claim keeps nothing of the run.
-	if code := probeIsolation(args, log); code != launcher.ExitOK {
+	if code := probe(args, log); code != launcher.ExitOK {
 		return code
 	}
 

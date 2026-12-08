@@ -59,6 +59,21 @@ func TestAdapterReadsSpecEnv(t *testing.T) {
 			spec: specWith([]string{"run"}, []string{"TEAM=acme"}),
 			want: nil, err: runnerroute.ErrProxyEnv,
 		},
+		// Guard under test: the name check for a variable with no "=".
+		"variable with no value separator": {
+			spec: specWith([]string{"run"}, []string{"HTTP_PROXY"}),
+			want: nil, err: runnerroute.ErrProxyEnv,
+		},
+		// Guard under test: the check of the password of each variable, not
+		// only the last: the first variable holds the credential that Args
+		// holds, and the last one holds another.
+		"credential of the first variable in Args": {
+			spec: specWith([]string{"run", "--token=" + proxyEnvValue}, []string{
+				"HTTP_PROXY=http://claim:" + proxyEnvValue + "@10.200.0.1:3128",
+				"HTTPS_PROXY=http://claim:another-credential-0123456789@10.200.0.1:3128",
+			}),
+			want: nil, err: runnerroute.ErrProxyEnv,
+		},
 		"credential in Args": {
 			spec: specWith([]string{"run", "--token=" + proxyEnvValue}, fourProxyVars()),
 			want: nil, err: runnerroute.ErrProxyEnv,

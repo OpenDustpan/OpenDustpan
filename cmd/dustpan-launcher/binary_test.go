@@ -65,6 +65,9 @@ func startLauncher(t *testing.T, bin string, fd3 *os.File, args ...string) (int,
 
 	cmd := command(bin, args...)
 	cmd.Stderr = &stderr
+	// The launcher of a claim with no proxy variable runs no probe. The test
+	// does not depend on the proxy variables of the host that runs it.
+	cmd.Env = withoutProxyEnv(cmd.Environ())
 
 	if fd3 != nil {
 		cmd.ExtraFiles = []*os.File{fd3}
@@ -78,6 +81,22 @@ func startLauncher(t *testing.T, bin string, fd3 *os.File, args ...string) (int,
 	}
 
 	return cmd.ProcessState.ExitCode(), stderr.String()
+}
+
+// withoutProxyEnv returns environ without the four proxy variables.
+func withoutProxyEnv(environ []string) []string {
+	var out []string
+
+	for _, kv := range environ {
+		name, _, _ := strings.Cut(kv, "=")
+		if name == "HTTP_PROXY" || name == "HTTPS_PROXY" || name == "http_proxy" || name == "https_proxy" {
+			continue
+		}
+
+		out = append(out, kv)
+	}
+
+	return out
 }
 
 // TestTheBinary drives the modes of the binary that need no server: the

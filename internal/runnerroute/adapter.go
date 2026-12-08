@@ -43,8 +43,8 @@ func isProxyEnvName(name string) bool {
 // through the variables only, never through the command line.
 func ProxyEnv(spec runner.SandboxSpec) ([]string, error) {
 	var (
-		out        []string
-		credential string
+		out         []string
+		credentials []string
 	)
 
 	for _, kv := range spec.Env {
@@ -54,8 +54,12 @@ func ProxyEnv(spec runner.SandboxSpec) ([]string, error) {
 				ErrProxyEnv)
 		}
 
+		// Each variable has its own password: the check below covers all of
+		// them, not only the last.
 		if u, err := url.Parse(value); err == nil && u.User != nil {
-			credential, _ = u.User.Password()
+			if password, ok := u.User.Password(); ok && password != "" {
+				credentials = append(credentials, password)
+			}
 		}
 
 		out = append(out, kv)
@@ -69,10 +73,10 @@ func ProxyEnv(spec runner.SandboxSpec) ([]string, error) {
 	// of the coordinator tests checks it too; this check stays so that an
 	// adapter that reads the spec cannot start a step with the credential on
 	// its command line, where a process of the host can read it.
-	if credential != "" && slices.ContainsFunc(spec.Args, func(a string) bool {
-		return strings.Contains(a, credential)
-	}) {
-		return nil, fmt.Errorf("%w: the credential is in Args", ErrProxyEnv)
+	for _, credential := range credentials {
+		if slices.ContainsFunc(spec.Args, func(a string) bool { return strings.Contains(a, credential) }) {
+			return nil, fmt.Errorf("%w: the credential is in Args", ErrProxyEnv)
+		}
 	}
 
 	return out, nil

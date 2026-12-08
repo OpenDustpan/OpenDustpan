@@ -322,9 +322,8 @@ func (w *routeBuffer) String() string {
 func routeWaitFor(t *testing.T, out *routeBuffer, key, prefix string) string {
 	t.Helper()
 
-	deadline := time.Now().Add(30 * time.Second)
-
-	for time.Now().Before(deadline) {
+	// 30 seconds at most: 1500 tries with a wait of 20 ms.
+	for range 1500 {
 		for line := range strings.SplitSeq(out.String(), "\n") {
 			if _, addr, found := strings.Cut(line, key); found && strings.HasPrefix(addr, prefix) {
 				return strings.Fields(addr)[0]

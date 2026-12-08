@@ -1,8 +1,15 @@
 # Run a unit with proxy rules in an isolated sandbox
 
-This guide is for the operator of the runner hosts. It shows which isolation
-kinds support the proxy rules of a unit, which rights the runner host needs,
-and what the reason `network-not-isolated` in a job log means.
+This guide is for the operator of the runner hosts. It says what the platform
+ships today for the isolation of a job that has proxy rules, which rights the
+runner host needs for the proxy, and what the reason `network-not-isolated`
+in a job log means.
+
+No sandbox applies the route yet. The platform has the route plan, the job
+proxy mode of the launcher and the isolation probe, but no isolation kind sets
+the route or drops the other packets. A job with proxy rules is not isolated
+by this version. Do not rely on the proxy rules to stop a direct connection of
+a step.
 
 The proxy rules say which connections a job can make. See
 [Set the proxy rules of a job](job-proxy-rules.md). The proxy settings of a
@@ -21,20 +28,10 @@ The examples use these values:
 - `$SERVER` is the address of your OpenDustpan server, for example
   `https://dustpan.example.com`.
 
-## Which isolation kinds support proxy rules
+## Make a pool
 
-A unit with proxy rules needs a sandbox that can keep one rule: the sandbox
-reaches the job proxy of its claim, and each other packet of the sandbox
-drops, the DNS packets included.
-
-| Isolation kind | Proxy rules | Note |
-| --- | --- | --- |
-| `firecracker` | yes | The proxy of the claim runs on the runner host. |
-| `gvisor` | yes | The proxy of the claim runs on the runner host. |
-| `process` | no | The start of the claim fails. See the table of messages. |
-| `kubernetes` | not in this version | The proxy of the claim runs in the pod. This version sets no route for the pod. |
-
-To make a pool for these kinds, save the isolation kinds of the pool:
+A pool saves the isolation kinds that it accepts. The kinds are a label of the
+pool: no kind applies the route in this version.
 
 ```
 curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
@@ -42,48 +39,36 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
   "$SERVER/api/dustpan/v1/namespaces/acme/runner-pools"
 ```
 
-## The route of the sandbox
-
-For a claim of a unit with proxy rules on `firecracker` or `gvisor` isolation,
-the sandbox of the claim gets one route, to the job proxy of the claim. Each
-other packet of the sandbox drops. The name of each rule host reaches the
-proxy in the CONNECT request of the tool, so the sandbox needs no DNS.
-
-The route is set before the first step and removed with the sandbox. If the
-job proxy stops during a phase, the phase fails and the sandbox keeps no
-direct route. See "When the proxy stops" in
-[Know what the job proxy does while a job runs](job-proxy-runtime.md).
-
 ## The rights of the runner host
-
-The step that sets the route needs the right `CAP_NET_ADMIN` in the network
-namespace of the sandbox. It needs no other right on the host.
 
 The job proxy runs as a user of its own, with no capability. The launcher
 refuses to start the proxy as root.
 
-When the runner lacks the right to set the route, the claim ends failed before
-any step starts, and the message names the missing right. Give the right in
-the network namespace of the sandbox only, and start a new job.
-
 ## The isolation probe
 
-Before the first step of a claim with proxy rules, the launcher opens one
-direct connection to the server, with a limit of 2 seconds. The connection is
-the check of the route: when the connection opens, the sandbox has a way
-around the job proxy, and the platform does not run a step.
+Before the first step of a claim whose environment holds a proxy variable, the
+launcher opens one direct connection to the IP address and the port of the
+server, with a limit of 2 seconds. The server address in the command line of
+the launcher must be an IP address: the launcher does not look up a name,
+because a lookup that fails inside a sandbox with no route looks like a drop.
 
-When the connection opens, the launcher runs no step and ends the claim with
-the reason `network-not-isolated` and the exit code 72. The claim does not
-retry. Fix the route rules of the host, and start a new job.
+The probe reports the sandbox as isolated only for a clear sign of a drop: the
+connection does not open before the limit ends, or the kernel answers that the
+network is not reachable. Each other result ends the claim: the connection
+opens, a host refuses it, a host is not reachable, the server address is a
+name, or the probe ends for another reason. A refusal means that a host
+answered, so the packet did not drop.
+
+In each of these cases the launcher runs no step and ends the claim with the
+reason `network-not-isolated` and the exit code 72. The log line says why. The
+claim does not retry. Fix the route rules of the host, use an IP address for
+the server, and start a new job.
 
 ## The messages of a claim that did not start
 
 | Message | What it means | The step that helps |
 | --- | --- | --- |
-| `network-not-isolated`, exit code 72 | The sandbox had a direct route to the server. The route of the host dropped no packet. | Fix the route rules of the host, and start a new job. |
-| `the unit <unit> has proxy rules, and the isolation process cannot keep the drop of the other packets` | The claim went to a pool whose only isolation kind is `process`. A unit with proxy rules never runs on that kind. | Make a pool with `isolation` `firecracker` or `gvisor`, and start a new job. |
-| a message that names the right `CAP_NET_ADMIN` | The runner host lacked the right to set the route. | Give the right in the network namespace of the sandbox, and start a new job. |
+| `network-not-isolated`, exit code 72 | The probe did not prove a drop: the connection opened, or the result is not a clear sign of a drop. | Fix the route rules of the host, use an IP address for the server, and start a new job. |
 
 ## Check what a job got
 

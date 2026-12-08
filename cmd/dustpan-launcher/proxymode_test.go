@@ -135,12 +135,15 @@ func TestProxyMode(t *testing.T) {
 
 	close(stop)
 
+	stopTimer := time.NewTimer(10 * time.Second)
+	defer stopTimer.Stop()
+
 	select {
 	case got := <-code:
 		if got != launcher.ExitOK {
 			t.Errorf("proxyModeWith = %d, want %d", got, launcher.ExitOK)
 		}
-	case <-time.After(10 * time.Second):
+	case <-stopTimer.C:
 		t.Fatal("the proxy mode did not stop")
 	}
 }
@@ -189,6 +192,12 @@ func TestProxyModeUsage(t *testing.T) {
 			},
 		},
 		{name: "another mode", argv: []string{launcher.Binary, "run"}},
+		// Guard under test: the check that the one flag is --listen. A flag
+		// of another name with a valid address is not the proxy mode.
+		{
+			name: "another flag with an address",
+			argv: []string{launcher.Binary, proxyModeName, "--other", "127.0.0.1:1"},
+		},
 	}
 
 	for _, tc := range cases {
@@ -225,6 +234,33 @@ func TestProxyModeUsage(t *testing.T) {
 		},
 		{name: "no rule", input: strings.Replace(handoff, `"rules":[{`, `"rules":[x{`, 1)},
 		{name: "too long", input: strings.Repeat("x", maxProxyHandoff+10)},
+		// Guard under test: the size limit. The document is valid, and the
+		// padding after it is white space, so only the limit refuses it.
+		{name: "valid but over the size limit", input: handoff + strings.Repeat(" ", maxProxyHandoff)},
+		// Guard under test: the strict decode. A field that the document
+		// does not define is refused, not dropped.
+		{
+			name:  "unknown field",
+			input: strings.Replace(handoff, `"credential":`, `"extra":"x","credential":`, 1),
+		},
+		// Guard under test: the check that the claim has a rule. A claim
+		// with no rule needs no proxy, so the mode refuses to start one.
+		{name: "no rules", input: mutateHandoff(t, handoff, func(m map[string]any) {
+			a, ok := m["assignment"].(map[string]any)
+			if !ok {
+				t.Fatal("the handoff holds no assignment")
+			}
+
+			a["rules"] = []any{}
+		})},
+		// Guard under test: an upstream credential needs the upstream URL
+		// of the assignment.
+		{
+			name: "upstream credential with no upstream URL",
+			input: mutateHandoff(t, handoff, func(m map[string]any) {
+				m["upstream"] = map[string]any{"username": "u", "password": "p"}
+			}),
+		},
 	}
 
 	for _, tc := range docCases {
@@ -249,14 +285,33 @@ func TestProxyModeUsage(t *testing.T) {
 	})
 }
 
+// mutateHandoff decodes the handoff document, applies edit and encodes it
+// again.
+func mutateHandoff(t *testing.T, doc string, edit func(map[string]any)) string {
+	t.Helper()
+
+	var m map[string]any
+	if err := json.Unmarshal([]byte(doc), &m); err != nil {
+		t.Fatalf("decode the handoff: %v", err)
+	}
+
+	edit(m)
+
+	raw, err := json.Marshal(m)
+	if err != nil {
+		t.Fatalf("encode the handoff: %v", err)
+	}
+
+	return string(raw)
+}
+
 // waitForProxyLine waits until out holds the line of the listening proxy and
 // returns the bound address.
 func waitForProxyLine(t *testing.T, out *lockedErr, prefix string) string {
 	t.Helper()
 
-	deadline := time.Now().Add(10 * time.Second)
-
-	for time.Now().Before(deadline) {
+	// 10 seconds at most: 500 tries with a wait of 20 ms.
+	for range 500 {
 		for line := range strings.SplitSeq(out.String(), "\n") {
 			if _, addr, found := strings.Cut(line, "addr="); found && strings.HasPrefix(addr, prefix) {
 				return strings.Fields(addr)[0]

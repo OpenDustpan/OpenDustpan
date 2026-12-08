@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"strings"
@@ -33,16 +34,12 @@ func probeIsolationWith(environ []string, server string, log *slog.Logger) launc
 
 	addr, err := serverAddrPort(server)
 	if err != nil {
-		log.Error("read the address of the server", slog.Any("error", err))
-
-		return launcher.ExitUsage
+		return notProved(log, "read the address of the server", err)
 	}
 
 	res, err := runnerroute.Probe(context.Background(), addr, runnerroute.ProbeLimit)
 	if err != nil {
-		log.Error("run the isolation probe", slog.Any("error", err))
-
-		return launcher.ExitInternal
+		return notProved(log, "run the isolation probe", err)
 	}
 
 	if res.Isolated {
@@ -56,12 +53,34 @@ func probeIsolationWith(environ []string, server string, log *slog.Logger) launc
 	return launcher.ExitCode(runnerroute.ExitNetworkNotIsolated)
 }
 
-// serverAddrPort returns the address and the port of an https URL of the
-// server, with 443 for a URL that names no port.
+// notProved fails closed for a probe that could not prove the drop: the
+// claim ends with the reason network-not-isolated and the exit code 72, as for
+// an open connection, and the log line says why. The text of err holds no
+// credential.
+func notProved(log *slog.Logger, what string, err error) launcher.ExitCode {
+	log.Error("the isolation is not proved, so no step runs",
+		slog.String("failed", what),
+		slog.Any("error", err),
+		slog.String("reason", runnerroute.ReasonNetworkNotIsolated),
+		slog.Int("exit_code", runnerroute.ExitNetworkNotIsolated))
+
+	return launcher.ExitCode(runnerroute.ExitNetworkNotIsolated)
+}
+
+// serverAddrPort returns the IP address and the port of an https URL of the
+// server, with 443 for a URL that names no port. The probe dials an address
+// and never resolves a name: in a sandbox with a drop of other packets a
+// lookup fails, and that failure would read as a drop. So the host of the
+// URL is an IP address. A host that is a name is refused, and the claim
+// fails closed instead of passing on an unproved isolation.
 func serverAddrPort(server string) (string, error) {
 	u, err := url.Parse(server)
-	if err != nil || u.Hostname() == "" {
+	if err != nil {
 		return "", errServerAddr
+	}
+
+	if _, perr := netip.ParseAddr(u.Hostname()); perr != nil {
+		return "", errServerName
 	}
 
 	port := u.Port()
@@ -74,6 +93,12 @@ func serverAddrPort(server string) (string, error) {
 
 // errServerAddr reports a server URL with no host.
 var errServerAddr = errors.New("the server URL names no host")
+
+// errServerName reports a server URL whose host is a name and not an IP
+// address, so that the probe has nothing to dial that proves the drop.
+var errServerName = errors.New(
+	"the server URL names a host that is not an IP address, so the isolation cannot be proved",
+)
 
 // hasProxyEnv reports whether environ holds one of the four proxy variables.
 // The launcher of a claim whose unit has no proxy rules gets none, and runs

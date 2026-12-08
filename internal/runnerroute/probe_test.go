@@ -1,8 +1,12 @@
 package runnerroute_test
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net"
+	"syscall"
 	"testing"
 	"time"
 
@@ -67,9 +71,8 @@ func TestProbeOpenConnection(t *testing.T) {
 	}
 }
 
-// TestProbeRefusedConnection checks the pass path of the probe: a direct
-// connection that the host refuses leaves the claim isolated, with no reason
-// and no exit code, so that the launcher runs the phase.
+// TestProbeRefusedConnection checks that a direct connection that a host
+// refuses is no proof of a drop: a host answered, so the probe fails closed.
 func TestProbeRefusedConnection(t *testing.T) {
 	t.Parallel()
 
@@ -88,17 +91,8 @@ func TestProbeRefusedConnection(t *testing.T) {
 	}
 
 	got, perr := runnerroute.Probe(t.Context(), server, runnerroute.ProbeLimit)
-	if perr != nil {
-		t.Fatalf("Probe: %v", perr)
-	}
-
-	if !got.Isolated {
-		t.Fatalf("Probe = not isolated for %s, want isolated", server)
-	}
-
-	if got.Reason != "" || got.ExitCode != 0 {
-		t.Errorf("Reason = %q, ExitCode = %d; want none for an isolated claim",
-			got.Reason, got.ExitCode)
+	if !errors.Is(perr, runnerroute.ErrNotProved) || got.Isolated {
+		t.Fatalf("Probe = %+v, %v; want not isolated and ErrNotProved", got, perr)
 	}
 }
 
@@ -109,5 +103,188 @@ func TestProbeBadAddress(t *testing.T) {
 
 	if _, err := runnerroute.Probe(t.Context(), "not an address", runnerroute.ProbeLimit); err == nil {
 		t.Fatal("Probe of an address that is not valid = nil error, want one")
+	}
+}
+
+// TestProbeAddressRefused is the table of hostile addresses of the probe. The
+// probe dials an IP address and a port only: a name, a missing part or a
+// port of zero is refused with an error, and no dial runs. Guard under test:
+// the parse of the address in probe. Without it a name that the sandbox
+// cannot resolve would read as a dial that failed, and the claim would pass.
+func TestProbeAddressRefused(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct{ name, addr string }{
+		{"empty", ""},
+		{"no host", ":443"},
+		{"no port", "127.0.0.1:"},
+		{"port zero", "127.0.0.1:0"},
+		{"a name", "server.invalid:443"},
+		{"no separator", "127.0.0.1"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			dialed := false
+			dial := func(context.Context, string, string) (net.Conn, error) {
+				dialed = true
+
+				return nil, errTestDial
+			}
+
+			res, err := runnerroute.ProbeWith(t.Context(), tc.addr, runnerroute.ProbeLimit, dial)
+			if err == nil {
+				t.Fatalf("Probe(%q) = %+v, nil error; want an error", tc.addr, res)
+			}
+
+			if res.Isolated {
+				t.Errorf("Probe(%q) reports isolated for an address that was not dialed", tc.addr)
+			}
+
+			if dialed {
+				t.Errorf("Probe(%q) dialed", tc.addr)
+			}
+		})
+	}
+}
+
+// errTestDial and errTestBoom are the dial errors of the tests that the probe
+// does not know.
+var (
+	errTestDial = errors.New("dial")
+	errTestBoom = errors.New("boom")
+)
+
+// TestProbeFailsClosed is the table of dial errors that are no proof of a
+// drop. Each gets an error that wraps ErrNotProved and never isolated. Guard
+// under test: droppedBy. A probe that reported isolated for each dial error
+// would let a claim run when its sandbox has a route and the dial failed for
+// another reason.
+func TestProbeFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name     string
+		canceled bool
+		err      error
+	}{
+		{"unknown error", false, errTestBoom},
+		{"dns error", false, &net.DNSError{
+			UnwrapErr: nil, Err: "no such host", Name: "server.invalid", Server: "", IsTimeout: false,
+			IsTemporary: false, IsNotFound: true,
+		}},
+		{"connection reset", false, syscall.ECONNRESET},
+		{"canceled context", true, context.Canceled},
+		{"canceled context with a refusal", true, syscall.ECONNREFUSED},
+		// A refused connection and an unreachable host mean that a host
+		// answered, so the packet did not drop.
+		{"refused", false, fmt.Errorf("dial: %w", syscall.ECONNREFUSED)},
+		{"host unreachable", false, fmt.Errorf("dial: %w", syscall.EHOSTUNREACH)},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			dial := func(context.Context, string, string) (net.Conn, error) { return nil, tc.err }
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			if tc.canceled {
+				cancel()
+			}
+
+			res, err := runnerroute.ProbeWith(ctx, "10.20.0.2:443", runnerroute.ProbeLimit, dial)
+			if !errors.Is(err, runnerroute.ErrNotProved) {
+				t.Fatalf("Probe = %+v, %v; want an error that wraps ErrNotProved", res, err)
+			}
+
+			if res.Isolated {
+				t.Error("Probe reports isolated with no sign of a drop")
+			}
+		})
+	}
+}
+
+// TestProbeDropSigns is the table of the positive signs of a drop: the kernel
+// names the network unreachable, and the limit ends the wait. Each leaves the claim isolated.
+func TestProbeDropSigns(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		err  error
+	}{
+		{"network unreachable", fmt.Errorf("dial: %w", syscall.ENETUNREACH)},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			dial := func(context.Context, string, string) (net.Conn, error) { return nil, tc.err }
+
+			res, err := runnerroute.ProbeWith(t.Context(), "10.20.0.2:443", runnerroute.ProbeLimit, dial)
+			if err != nil || !res.Isolated {
+				t.Fatalf("Probe = %+v, %v; want isolated", res, err)
+			}
+		})
+	}
+
+	t.Run("limit ends the wait", func(t *testing.T) {
+		t.Parallel()
+
+		// A dial that eats the packets: it ends only when its context ends.
+		dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
+			<-ctx.Done()
+
+			return nil, fmt.Errorf("dial: %w", ctx.Err())
+		}
+
+		res, err := runnerroute.ProbeWith(t.Context(), "10.20.0.2:443", 20*time.Millisecond, dial)
+		if err != nil || !res.Isolated {
+			t.Fatalf("Probe = %+v, %v; want isolated after the limit", res, err)
+		}
+	})
+}
+
+// TestProbeSetsTheLimit checks that the probe gives the dial a deadline that
+// is not later than the limit. Guard under test: the timeout of the dial in
+// probe. Without it a drop that eats the packets would hang the claim for the
+// timeout of the kernel.
+func TestProbeSetsTheLimit(t *testing.T) {
+	t.Parallel()
+
+	var (
+		deadline time.Time
+		has      bool
+	)
+
+	dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
+		deadline, has = ctx.Deadline()
+
+		return nil, syscall.ENETUNREACH
+	}
+
+	// The parent has a deadline far after the limit: a dial deadline before
+	// it shows that the probe set its own.
+	parent, cancel := context.WithTimeout(t.Context(), time.Hour)
+	defer cancel()
+
+	parentDeadline, _ := parent.Deadline()
+
+	if _, err := runnerroute.ProbeWith(parent, "10.20.0.2:443", runnerroute.ProbeLimit, dial); err != nil {
+		t.Fatalf("Probe: %v", err)
+	}
+
+	if !has {
+		t.Fatal("the dial context has no deadline")
+	}
+
+	if !deadline.Before(parentDeadline.Add(-time.Minute)) {
+		t.Errorf("the deadline of the dial = %s, want the limit of the probe, not that of the caller", deadline)
 	}
 }

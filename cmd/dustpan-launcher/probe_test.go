@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/runnerroute"
 	"opendustpan.org/opendustpan/pkg/launcher"
 )
 
@@ -62,20 +63,62 @@ func TestProbeIsolation(t *testing.T) {
 		}
 	})
 
+	// A refusal is no proof of a drop: a host answered.
 	t.Run("connection refused", func(t *testing.T) {
 		t.Parallel()
 
 		var b strings.Builder
 
 		code := probeIsolationWith(
-			[]string{"https_proxy=http://claim:credential@10.20.0.1:3128"}, "https://127.0.0.1:1", log,
+			[]string{"https_proxy=http://claim:credential@10.20.0.1:3128"}, "https://127.0.0.1:1",
+			slog.New(slog.NewTextHandler(&b, nil)),
 		)
-		if code != launcher.ExitOK {
-			t.Errorf("probeIsolationWith = %d, want the run to go on", code)
+		if code != launcher.ExitCode(runnerroute.ExitNetworkNotIsolated) {
+			t.Errorf("probeIsolationWith = %d, want 72", code)
 		}
 
-		if b.String() != "" {
-			t.Errorf("the log = %q, want empty for an isolated claim", b.String())
+		if b.String() == "" {
+			t.Error("the refusal wrote no log line")
 		}
 	})
+}
+
+// TestProbeIsolationFailsClosed is the table of server URLs that the probe
+// cannot dial. Each ends the claim closed with the reason network-not-isolated, the exit code 72 and a log
+// line, and never lets the run go on. Guards under test: the host check and
+// the IP check of serverAddrPort. Without them a URL with no host, or a host
+// that is a name that the sandbox cannot resolve, would read as a drop.
+func TestProbeIsolationFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct{ name, server string }{
+		{"empty", ""},
+		{"no host", "https://:443"},
+		{"not a URL", "://bad"},
+		{"a name", "https://server.invalid:443"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var b strings.Builder
+
+			code := probeIsolationWith(
+				[]string{"HTTPS_PROXY=http://claim:credential@10.20.0.1:3128"}, tc.server,
+				slog.New(slog.NewTextHandler(&b, nil)),
+			)
+			if code != launcher.ExitCode(runnerroute.ExitNetworkNotIsolated) {
+				t.Errorf("probeIsolationWith(%q) = %d, want 72", tc.server, code)
+			}
+
+			if b.String() == "" {
+				t.Error("the refusal wrote no log line")
+			}
+
+			if strings.Contains(b.String(), "credential") {
+				t.Errorf("the log = %q, holds a credential", b.String())
+			}
+		})
+	}
 }

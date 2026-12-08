@@ -173,8 +173,8 @@ func jobProxySandboxUnitID(t *testing.T, call func(method, path, body string) st
 }
 
 // jobProxySandboxDocsPageText fails unless the page holds the isolation
-// kinds, the right of the route, the reason and the exit code of the probe,
-// and the paths of its commands.
+// kinds of the pool, the reason and the exit code of the probe, and the paths
+// of its commands.
 func jobProxySandboxDocsPageText(t *testing.T) {
 	t.Helper()
 
@@ -191,7 +191,6 @@ func jobProxySandboxDocsPageText(t *testing.T) {
 	page := string(data)
 
 	for _, want := range []string{
-		"CAP_NET_ADMIN",
 		"network-not-isolated",
 		"exit code 72",
 		"firecracker",
