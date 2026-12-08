@@ -357,8 +357,9 @@ wrong password, and the principal stays as it is.
 
 ## Groups
 
-The server reads the groups of a person and does not apply them: a sign-in
-changes no membership.
+The server reads the groups of a person. When a mapping names a group, a
+sign-in applies it (see "Mappings"). A group with no mapping changes no
+membership.
 
 | Groups | Settings | What the server reads |
 | --- | --- | --- |
@@ -389,15 +390,34 @@ in `memberOf`.
 
 ### Mappings
 
-The server does not apply the groups of a directory to the memberships of a
-person yet. A sign-in reads the groups, but it changes no membership. A person
-who signs in keeps the memberships that a person made with the API.
+A mapping names the sign-in provider, one group name from the directory and
+one group of OpenDustpan. The server compares the name byte for byte: `Eng`
+and `eng` are two names. No route to read or write a mapping exists yet. A
+backup holds the mappings. A restore brings them back only for a caller with
+the `server:restore-access` action.
 
-The server can store mappings. A mapping names the sign-in provider, one group
-name from the directory and one group of OpenDustpan. The server compares the
-name byte for byte: `Eng` and `eng` are two names. No route to read or write a
-mapping exists yet. A backup holds the mappings. A restore brings them back
-only for a caller with the `server:restore-access` action.
+With groups on, each sign-in applies the groups of the person to the
+memberships that come from this provider:
+
+1. The server adds the person to each group that a mapping names and the
+   person does not yet belong to.
+2. The server removes the memberships that came from this provider and that
+   the groups of the person no longer name.
+3. A group name with no mapping changes nothing. The server writes one audit
+   entry with the action `group-claim:unmapped-values`.
+4. A provider with no mapping at all changes no membership. The server writes
+   one audit entry with the action `group-claim:no-mapping`.
+
+The server never adds a person to a closed group or to a protected group. A
+closed group is a group with `closedToIdentityProvider` on. A protected group
+is a group that holds a sensitive action on the installation. If the server
+cannot check whether a group is protected, it treats the group as protected.
+For each refused group, the server writes one audit entry with the action
+`group-claim:refuse-member`, and the sign-in goes on. The memberships that a
+person made with the API stay as they are.
+
+A sign-in fails when the server cannot store the membership changes. No
+session starts then.
 
 ## Limits
 

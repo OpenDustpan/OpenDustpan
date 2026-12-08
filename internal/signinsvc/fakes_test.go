@@ -50,6 +50,7 @@ type world struct {
 	startEntries []audit.Entry
 	entries      []audit.Entry
 	claims       []principal.GroupClaims
+	claimEntries []audit.Entry
 	removals     []principal.RemovalSource
 	removedIDs   [][]string
 	auditFailed  int
@@ -197,12 +198,13 @@ func (w *world) AppendServer(_ context.Context, e audit.Entry) (audit.Entry, err
 }
 
 func (w *world) ApplyGroupClaims(
-	_ context.Context, _ audit.Entry, c principal.GroupClaims,
+	_ context.Context, e audit.Entry, c principal.GroupClaims,
 ) (principal.GroupClaimResult, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
 	w.claims = append(w.claims, c)
+	w.claimEntries = append(w.claimEntries, e)
 
 	return w.groupsResult, w.groupsErr
 }

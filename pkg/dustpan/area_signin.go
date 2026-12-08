@@ -11,6 +11,8 @@ import (
 	"opendustpan.org/opendustpan/internal/oauth"
 	"opendustpan.org/opendustpan/internal/removalalertsvc"
 	"opendustpan.org/opendustpan/internal/signinsvc"
+	"opendustpan.org/opendustpan/internal/store/groupclaims"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -344,17 +346,42 @@ type signInServiceInputs struct {
 	// removals records the removals of a group claim sync for the removal
 	// alert. nil records nothing.
 	removals *removalalertsvc.Service
+	// reach is the reach config that the protected-group check reads. A reach
+	// config with a missing port makes every group protected.
+	reach access.ReachConfig
+}
+
+// groupClaimStore is the part of a store that gives the group claim applier.
+type groupClaimStore interface {
+	GroupClaimApplier(mapper principal.GroupMapper, protected groupclaims.ProtectedGroups) *groupclaims.Applier
+}
+
+// protectedGroupsOf returns the protected-group check of a group claim sync.
+// A check that fails gives every group of the list as protected, so that an
+// error never lets a claim add a membership.
+func protectedGroupsOf(reach access.ReachConfig) groupclaims.ProtectedGroups {
+	return func(ctx context.Context, ids []string) (map[string]bool, error) {
+		found, err := access.ProtectedGroups(ctx, reach, ids)
+		if err != nil {
+			all := make(map[string]bool, len(ids))
+			for _, id := range ids {
+				all[id] = true
+			}
+
+			return all, nil
+		}
+
+		return found, nil
+	}
 }
 
 // errSignInStore reports a store that cannot serve the sign-in service.
 var errSignInStore = errors.New("the store cannot serve the sign-in service")
 
-// newSignInService builds the sign-in service of the console sign-in. It has
-// no group applier on purpose. The membership function of the stores
-// (GroupClaimApplier) applies the closed-group rule and the protected-group
-// rule, but the sign-in does not call it yet. No group claim adds a
-// membership at sign-in until a change wires the applier with the protection
-// check.
+// newSignInService builds the sign-in service of the console sign-in. Its
+// group applier is the one of the store. It applies the closed-group rule and
+// the protected-group rule. A store that gives no applier fails the build:
+// the sign-in never runs without one.
 func newSignInService(in signInServiceInputs) (*signinsvc.Service, error) {
 	records, ok := in.store.(principal.RecordStore)
 	if !ok {
@@ -364,6 +391,16 @@ func newSignInService(in signInServiceInputs) (*signinsvc.Service, error) {
 	generations, ok := in.store.(session.PrincipalStateStore)
 	if !ok {
 		return nil, fmt.Errorf("%w: it keeps no session generations", errSignInStore)
+	}
+
+	applierStore, ok := in.store.(groupClaimStore)
+	if !ok {
+		return nil, fmt.Errorf("%w: it gives no group claim applier", errSignInStore)
+	}
+
+	applier := applierStore.GroupClaimApplier(nil, protectedGroupsOf(in.reach))
+	if applier == nil {
+		return nil, fmt.Errorf("%w: its group claim applier is nil", errSignInStore)
 	}
 
 	var removals signinsvc.Removals
@@ -398,7 +435,7 @@ func newSignInService(in signInServiceInputs) (*signinsvc.Service, error) {
 		Sessions:       in.sessions,
 		Audit:          in.audit,
 		TempAdmins:     tempAdmins,
-		Groups:         nil,
+		Groups:         applier,
 		Removals:       removals,
 		States:         generations,
 		Locks:          locks,

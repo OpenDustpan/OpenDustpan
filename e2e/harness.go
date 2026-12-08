@@ -307,6 +307,7 @@ func defaultEnvInput(tb testing.TB, cli Install, store Store) envInput {
 		claimTiming:            false,
 		issuer:                 nil,
 		ldap:                   nil,
+		ldapGroups:             false,
 		disableJournaling:      false,
 		ipAllowlists:           false,
 		signIn:                 false,
@@ -460,30 +461,7 @@ func NewEnvWithPasskeys(ctx context.Context, tb testing.TB, cli Install, store S
 func journalTestInput(tb testing.TB, cli Install, store Store) envInput {
 	tb.Helper()
 
-	return envInput{
-		deltaCutoff:            0,
-		sinkSenders:            nil,
-		auditSinks:             nil,
-		claimTiming:            false,
-		issuer:                 nil,
-		ldap:                   nil,
-		disableJournaling:      false,
-		ipAllowlists:           false,
-		signIn:                 false,
-		signInSecretInVariable: false,
-		signInRealTime:         false,
-		passkeys:               false,
-		journalRefuser:         nil,
-		journalCap:             nil,
-		overTLS:                tlsForTool(cli),
-		tb:                     tb,
-		cli:                    cli,
-		store:                  store,
-		dir:                    tb.TempDir(),
-		token:                  newToken(tb),
-		tokenB:                 newToken(tb),
-		rec:                    &Recorder{step: "", entries: nil, arrived: 0, mu: sync.Mutex{}},
-	}
+	return defaultEnvInput(tb, cli, store)
 }
 
 // NewEnvWithJournalRefuser starts a server as NewEnv does, with the refuser
@@ -533,6 +511,7 @@ func NewEnvWithDeltaCutoff(ctx context.Context, tb testing.TB, cli Install, stor
 		claimTiming:            false,
 		issuer:                 nil,
 		ldap:                   nil,
+		ldapGroups:             false,
 		disableJournaling:      false,
 		ipAllowlists:           false,
 		signIn:                 false,
@@ -601,6 +580,7 @@ func startInprocessServer(
 
 		signIn = newSignInSetup(tb, "https://"+ts.Listener.Addr().String(), shared)
 		signIn.ldap = in.ldap
+		signIn.ldapGroups = in.ldapGroups
 	}
 
 	// Binary mode proves the DUSTPAN_DISABLE_PULUMI_JOURNALING variable;

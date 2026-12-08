@@ -612,6 +612,14 @@ func (s *Service) applyGroups(
 		return noGroupMapping, nil
 	}
 
+	// The membership entries are server-scope change entries, like the entry
+	// of a refused sign-in. The caller's base entry holds no time or scope.
+	e.At = s.cfg.Sessions.Now()
+	e.Namespace = audit.ServerScope
+	e.Kind = audit.KindChange
+	e.Object = "principal:" + principalID
+	e.Outcome = audit.OutcomeSuccess
+
 	res, err := s.cfg.Groups.ApplyGroupClaims(ctx, e, principal.GroupClaims{
 		PrincipalID: principalID, Source: principal.MembershipSourceClaim, SourceID: p.ID, Groups: a.Groups,
 		Present: true,
