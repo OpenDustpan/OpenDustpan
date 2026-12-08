@@ -2,9 +2,9 @@ package server_test
 
 import (
 	"net/http"
+	"strconv"
 	"testing"
 
-	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 )
 
@@ -36,7 +36,7 @@ func TestRedeemStoresTheEscapedUserAgentOnce(t *testing.T) {
 				t.Fatalf("redeem entries = %d, want 1", len(redeems))
 			}
 
-			want := audit.UserAgentFromHeader(agent)
+			want := "escaped-user-agent:" + strconv.QuoteToASCII(agent)
 			if got := redeems[0].UserAgent; got != want || got == agent {
 				t.Fatalf("user agent of the entry = %q, want the single escaped %q", got, want)
 			}

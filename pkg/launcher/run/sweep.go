@@ -50,6 +50,9 @@ var (
 	errSweepProc = errors.New("the process sweep cannot see every process of the step")
 	// errProcView reports a /proc that hides a process or lies about self.
 	errProcView = errors.New("the proc file system hides a process")
+	// errNotReaped reports a zombie that the wait call did not collect yet. The
+	// next round collects it, and the sweep records it then.
+	errNotReaped = errors.New("the zombie is not ready to collect")
 	// errProcStat reports a stat file that the launcher cannot read.
 	errProcStat = errors.New("the stat file of a process is not valid")
 )
@@ -622,7 +625,11 @@ func (c *sweepCore) reapAll() ([]SweepKill, error) {
 
 		comm := c.readComm(e.pid)
 
-		if err := c.sys.reap(e.pid); err != nil {
+		if err := c.sys.reap(e.pid); errors.Is(err, errNotReaped) {
+			// A record is for a process that the launcher collected. Another
+			// round collects this one and records it once.
+			continue
+		} else if err != nil {
 			return kills, fmt.Errorf("reap process %d: %w", e.pid, err)
 		}
 

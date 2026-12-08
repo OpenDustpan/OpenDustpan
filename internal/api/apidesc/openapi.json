@@ -9793,6 +9793,7 @@
           "opentofu.tfe.force-unlock",
           "opentofu.tfe.rollback",
           "opentofu.tfe.delete",
+          "opentofu.tfe.state-version-without-lock",
           "opentofu.http.lock",
           "opentofu.http.force-unlock",
           "opentofu.http.unlocked-write",
@@ -9803,7 +9804,6 @@
           "pulumi.rename",
           "pulumi.delete",
           "pulumi.cancel",
-          "opentofu.tfe.state-version-without-lock",
           "pulumi.update"
         ],
         "type": "string"

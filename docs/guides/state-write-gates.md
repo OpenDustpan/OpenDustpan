@@ -528,6 +528,7 @@ curl -H "Authorization: Bearer $TOKEN" https://dustpan.example.com/api/dustpan/v
       "opentofu.tfe.force-unlock",
       "opentofu.tfe.rollback",
       "opentofu.tfe.delete",
+      "opentofu.tfe.state-version-without-lock",
       "opentofu.http.lock",
       "opentofu.http.force-unlock",
       "opentofu.http.unlocked-write",
@@ -540,7 +541,6 @@ curl -H "Authorization: Bearer $TOKEN" https://dustpan.example.com/api/dustpan/v
       "pulumi.cancel"
     ],
     "unchecked": [
-      "opentofu.tfe.state-version-without-lock",
       "pulumi.update"
     ]
   }

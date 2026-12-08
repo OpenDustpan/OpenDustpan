@@ -147,6 +147,7 @@ func checkTickKeysOnce(t *testing.T, srv *Server, kind durable.Kind) {
 // testServer returns a Server with only the fields that the job tests use.
 func testServer(durableStore DurableStore, owner string) *Server {
 	return &Server{
+		notifyDispatcher:     nil,
 		ipLock:               ipAllowlistLockStart{settings: nil, audit: nil},
 		tlsPolicy:            tlspolicy.Policy{},
 		claimSweeper:         nil,

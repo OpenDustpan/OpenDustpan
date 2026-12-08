@@ -24,6 +24,7 @@ func sweepChainServer(
 	t.Helper()
 
 	return &Server{
+		notifyDispatcher:     nil,
 		ipLock:               ipAllowlistLockStart{settings: nil, audit: nil},
 		tlsPolicy:            tlspolicy.Policy{},
 		claimSweeper:         nil,

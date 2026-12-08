@@ -509,6 +509,8 @@ func TestValidateRefusesHiddenRunesInTheObject(t *testing.T) {
 		{"object with line break", "pulumi:acme/web/a\nb", "", true},
 		{"object with bell", "pulumi:acme/web/a\x07b", "", true},
 		{"object with NUL", "pulumi:acme/web/a\x00b", "", true},
+		{"object with carriage return", "pulumi:acme/web/a\rb", "", true},
+		{"object with C0 control", "pulumi:acme/web/a\x1bb", "", true},
 		{"object with C1 control", "pulumi:acme/web/a\u0085b", "", true},
 		{"object ID with right-to-left override", "pulumi:acme/web/prod", "stk_\u202e1", true},
 		{"object ID with line break", "pulumi:acme/web/prod", "stk_\n1", true},
@@ -586,5 +588,41 @@ func TestValidatePrincipalKinds(t *testing.T) {
 
 	if err := e.Validate(); !errors.Is(err, audit.ErrInvalidEntry) {
 		t.Fatalf("validate a robot entry = %v, want ErrInvalidEntry", err)
+	}
+}
+
+// TestValidateRefusesHostileUserAgents proves that Entry.Validate refuses a
+// user agent with a line break, a C0 control, a hidden rune or invalid UTF-8,
+// and accepts a plain one. It fails when the user agent check is removed.
+func TestValidateRefusesHostileUserAgents(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name    string
+		agent   string
+		invalid bool
+	}{
+		{"plain value", "tofu/1.9", false},
+		{"carriage return", "tofu/1.9\rx", true},
+		{"line feed", "tofu/1.9\nx", true},
+		{"carriage return and line feed", "tofu/1.9\r\nx", true},
+		{"C0 control", "tofu/1.9\x1bx", true},
+		{"NUL", "tofu/1.9\x00x", true},
+		{"invalid UTF-8", "tofu/1.9\xff", true},
+		{"right-to-left override", "tofu/1.9\u202ex", true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			e := testEntry()
+			e.UserAgent = tc.agent
+
+			err := e.Validate()
+			if tc.invalid != errors.Is(err, audit.ErrInvalidEntry) {
+				t.Fatalf("validate error = %v, want invalid = %t", err, tc.invalid)
+			}
+		})
 	}
 }

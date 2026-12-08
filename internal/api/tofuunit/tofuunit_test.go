@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -446,7 +447,8 @@ func TestEntryEscapesHostileUserAgent(t *testing.T) {
 				Kind: audit.KindReveal, Outcome: audit.OutcomeSuccess, Reason: "why",
 			})
 
-			if want := audit.UserAgentFromHeader(agent); e.UserAgent != want || e.UserAgent == agent {
+			want := "escaped-user-agent:" + strconv.QuoteToASCII(agent)
+			if e.UserAgent != want || e.UserAgent == agent {
 				t.Errorf("user agent = %q, want %q", e.UserAgent, want)
 			}
 
