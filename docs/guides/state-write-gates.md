@@ -292,6 +292,19 @@ groups. The server knows the time of the last authentication only for a
 session. A session of a break-glass account is outside the access limits, and
 an access token of that account is not.
 
+The access-limit context also carries the token claims of the run when the
+request uses a job token: `context.ref`, `context.refProtected` and
+`context.eventSource`. For a call that does not use a job token, or for a job
+token with no job claims, these fields are `""`, `false` and `""`.
+
+For example, this limit allows a state write from a job token only when the run
+came from a protected ref:
+
+```text
+forbid(principal, action == OpenDustpan::Action::"unit:write", resource)
+when { context.principal.credential == "job-token" && not context.refProtected };
+```
+
 A limit can test the group of the principal: `principal in
 OpenDustpan::Group::"sre"`. The right side of that test must name a group: one
 group entity, or a set of group entities. The save refuses any other right side
