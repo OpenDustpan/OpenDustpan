@@ -200,7 +200,7 @@ func (h *Handler) createStateVersion(
 	// Defense in depth: BeginStateInCollection checks the membership too; this
 	// check stays so that a service that lets the declare through still gets
 	// the 409 of this layer.
-	if err = h.placer.RequireEnabled(obj); err != nil {
+	if err = h.requireEnabled(r, p, obj); err != nil {
 		h.writeError(ctx, w, err)
 
 		return
@@ -213,7 +213,7 @@ func (h *Handler) createStateVersion(
 		return
 	}
 
-	if err = h.requireMember(obj, ws); err != nil {
+	if err = h.requireMember(r, p, obj, ws); err != nil {
 		h.writeError(ctx, w, err)
 
 		return
