@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/runnerroute"
 	"opendustpan.org/opendustpan/pkg/launcher/proxy"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
@@ -139,6 +140,19 @@ func (c *Coordinator) Start(ctx context.Context, claim *Claim) (*Phase, error) {
 	plan, err := PlanStart(&opened.Assignment, Isolation(c.sandbox.Isolation()), c.hostAddr)
 	if err != nil {
 		return nil, failStart(log, ReasonStartFailed, err)
+	}
+
+	// A unit with proxy rules never runs on the process isolation: the drop
+	// of the other packets needs a kernel boundary that the process
+	// isolation has not.
+	if plan.Proxy {
+		// Defense in depth: PlanStart gives the process isolation a plan
+		// today; this check stays so that a claim on that isolation never
+		// starts a job proxy or a sandbox, whatever a later change of the
+		// plan does. It does not rely on PlanStart or on the sandbox adapter.
+		if refuseErr := runnerroute.Refuse(c.sandbox.Isolation(), opened.Assignment.Unit); refuseErr != nil {
+			return nil, failStart(log, ReasonStartFailed, refuseErr)
+		}
 	}
 
 	ph := newPhase(log)

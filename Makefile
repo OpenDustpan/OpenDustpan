@@ -495,15 +495,19 @@ E2E_SHARD ?=
 # does for the store shards. Empty means no time file.
 E2E_TEST_TIMES ?=
 
+# E2E_FOCUS runs one scenario of the suite: make e2e E2E_FOCUS=job-proxy-sandbox-route
+# passes -run with the value as the pattern of the suite. Empty runs all.
+E2E_FOCUS ?=
+
 E2E_GO_TEST = go test $(if $(strip $(E2E_TEST_JSON)),-json) -tags e2e $(RACE_TEST_FLAGS) -count=1 -parallel 16 -timeout 60m
 E2E_TEXT = $(if $(strip $(E2E_TEST_JSON)),python3 -I scripts/go-test-json-text.py --slowest 25 --run "$(E2E_TEST_JSON)" --)
 
-e2e: ## Drive real Pulumi CLI and OpenTofu versions against the server (downloads CLIs; see e2e/doc.go), all or one shard (E2E_SHARD=1/3). Not part of check; CI runs it as its own job.
+e2e: ## Drive real Pulumi CLI and OpenTofu versions against the server (downloads CLIs; see e2e/doc.go), all or one shard (E2E_SHARD=1/3), or one scenario (E2E_FOCUS=<pattern>). Not part of check; CI runs it as its own job.
 ifneq ($(strip $(E2E_TEST_JSON)),)
 	python3 -I scripts/go-test-json-text.py --selftest
 endif
 ifeq ($(strip $(E2E_SHARD)),)
-	$(E2E_TEXT) $(E2E_GO_TEST) ./e2e/...
+	$(E2E_TEXT) $(E2E_GO_TEST) $(if $(strip $(E2E_FOCUS)),-run '^($(E2E_FOCUS))$$') ./e2e/...
 else
 	@tests=$$(go test -tags e2e $(RACE_TEST_FLAGS) -list '.*' ./e2e/... | grep '^Test' | grep -vx 'TestReportChecks' | sort -u | python3 -I scripts/go-test-shard.py --times $(if $(strip $(E2E_TEST_TIMES)),"$(E2E_TEST_TIMES)",/dev/null) $(E2E_SHARD)) || exit 1; \
 	test -n "$$tests" || { echo "e2e: no test in shard $(E2E_SHARD)"; exit 1; }; \
