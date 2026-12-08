@@ -193,6 +193,7 @@ func newCrashFixture(
 	}
 
 	updates, err := stack.NewUpdates(stack.UpdatesConfig{
+		CheckpointSweep:    stacktest.CheckpointSweep(t),
 		Membership:         stacktest.PlacedAll(),
 		Sealer:             secrettest.NewMemorySealer(),
 		BlobGuard:          blobguardtest.None{},

@@ -371,10 +371,15 @@ func testRedactAuditFails(t *testing.T, f RedactorFixture, s Situation) {
 	assertUnchanged(t, f, item)
 }
 
+// retentionSubject is the subject of the principal of the purpose
+// history-retention, the actor of the end of a retention period.
+const retentionSubject = "housekeeping:history-retention"
+
 // retentionOf returns r as the end of a retention period: the actor is the
-// server, the cause CauseRetention and the reason RetentionReason.
+// principal of the retention, the cause CauseRetention and the reason
+// RetentionReason.
 func retentionOf(r history.Redaction) history.Redaction {
-	r.By = history.Actor{Subject: history.ServerSubject, TokenID: "", JobID: ""}
+	r.By = history.Actor{Subject: retentionSubject, TokenID: "", JobID: ""}
 	r.Cause = history.CauseRetention
 	r.Reason = history.RetentionReason
 
@@ -382,10 +387,10 @@ func retentionOf(r history.Redaction) history.Redaction {
 }
 
 // retentionEntry returns the audit entry of the end of a retention period
-// of item: the subject is the server.
+// of item: the subject is the principal of the retention.
 func retentionEntry(item history.ItemRef) audit.Entry {
 	e := changeEntry(item)
-	e.Subject = history.ServerSubject
+	e.Subject = retentionSubject
 	e.TokenID = ""
 
 	return e
@@ -404,8 +409,8 @@ func testRetainCurrentLog(t *testing.T, f RedactorFixture, s Situation) {
 		t.Fatalf("redact at the end of retention: %v", err)
 	}
 
-	if stored.Cause != history.CauseRetention || stored.By.Subject != history.ServerSubject {
-		t.Errorf("stored record = %+v, want the cause retention and the actor %s", stored, history.ServerSubject)
+	if stored.Cause != history.CauseRetention || stored.By.Subject != retentionSubject {
+		t.Errorf("stored record = %+v, want the cause retention and the actor %s", stored, retentionSubject)
 	}
 
 	if mark, markErr := f.Mark(t.Context(), item); markErr != nil || mark != r.ID {

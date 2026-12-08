@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/blob/blobtest"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // spyBlobs counts the calls that reach the blob store.
@@ -637,6 +638,7 @@ func serviceWith(t *testing.T, f fixture, states workspace.StateStore) *workspac
 	t.Helper()
 
 	svc, err := workspace.NewService(workspace.Config{
+		BlobSweep:          workspacetest.BlobSweep(t),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
 		Workspaces:         f.store,

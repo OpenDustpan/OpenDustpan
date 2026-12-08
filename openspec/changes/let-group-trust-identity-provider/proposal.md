@@ -1,5 +1,5 @@
 ---
-version: 6
+version: 7
 ---
 
 Issue: #615, #617, #619, #626.
@@ -36,6 +36,7 @@ Evidence for the claims above:
 - Trust overrides the protected-group refusal for that group, as ADR 70 decision 16 says. A group that a person closed with the switch of ADR 70 decision 15 stays closed. A cleared group refuses the add again.
 - The membership function skips the protected-group refusal for a trusted group, and for every group when full sync is on. A sync reads the trust value committed when it starts. A removed and recreated group has a new stable ID and starts not trusted.
 - When full sync is on, each removal is final with no suspension.
+- The rules go into the one function `ApplyGroupClaims` (`internal/store/groupclaims/groupclaims.go`), after the closed and protected rules of one-membership-function-identity-provider. This change takes over its trusted, full-sync, closed-plus-trusted and closed-plus-full-sync cases and the race with a trust change.
 - Full sync setting, registered through the generic settings API of its dependency, with the action server:manage-sign-in on the installation, a fresh step and an audit entry. Provisional decision: the API is the only layer until the owner confirms.
 - Schema edits go into the baseline of each dialect in place and into the backup table list. This supersedes the numbered migrations that the issues name, because no tag has shipped. A dev installation runs `opendustpan dev reset`.
 

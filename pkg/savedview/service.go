@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -42,10 +43,27 @@ type Namespaces interface {
 	ListNamespaces(ctx context.Context) ([]namespace.Namespace, error)
 }
 
+// DenialLog appends the audit entry of a cleanup that the authorizer
+// refused. audit.Store implements it.
+type DenialLog interface {
+	Append(ctx context.Context, fence namespace.Fence, e audit.Entry) (audit.Entry, error)
+}
+
 // Config holds the dependencies of a Service.
 type Config struct {
 	Store      Store
 	Namespaces Namespaces
+	// Housekeeping is the principal of the purpose saved-view-cleanup
+	// (principal.Housekeeping). The cleanup of the views of a removed principal
+	// acts as this principal. It is required: it must be a service principal
+	// whose subject is not a server subject.
+	Housekeeping identity.Principal
+	// Authorizer decides each action of the cleanup from stored grants. It is
+	// required.
+	Authorizer identity.Authorizer
+	// Denials takes the audit entry of a cleanup that the authorizer refused.
+	// It is required.
+	Denials DenialLog
 	// Now is the clock. Nil means time.Now.
 	Now func() time.Time
 }
@@ -55,16 +73,32 @@ type Config struct {
 // caller that is not a person (defense in depth: the HTTP adapter refuses it
 // too).
 type Service struct {
-	store      Store
-	namespaces Namespaces
-	now        func() time.Time
+	store        Store
+	namespaces   Namespaces
+	housekeeping identity.Principal
+	authorizer   identity.Authorizer
+	denials      DenialLog
+	now          func() time.Time
 }
 
 // NewService returns a Service. It returns ErrMissingDependency when the
-// store or the namespace port is missing.
+// store, the namespace port, the authorizer or the denial log is missing, or
+// when Housekeeping is not a service principal with a subject of its own.
 func NewService(cfg Config) (*Service, error) {
 	if cfg.Store == nil || cfg.Namespaces == nil {
 		return nil, fmt.Errorf("%w: store and namespaces", ErrMissingDependency)
+	}
+
+	if cfg.Authorizer == nil || cfg.Denials == nil {
+		return nil, fmt.Errorf("%w: authorizer and denial log", ErrMissingDependency)
+	}
+
+	// Defense in depth: the caller passes principal.Housekeeping. This check
+	// stays so that a caller cannot build the cleanup with no principal, a
+	// person, or a server subject. It does not rely on the authorizer.
+	if cfg.Housekeeping.Subject == "" || strings.HasPrefix(cfg.Housekeeping.Subject, "@") ||
+		cfg.Housekeeping.Kind != identity.KindService {
+		return nil, fmt.Errorf("%w: housekeeping principal of the cleanup", ErrMissingDependency)
 	}
 
 	now := cfg.Now
@@ -72,7 +106,10 @@ func NewService(cfg Config) (*Service, error) {
 		now = time.Now
 	}
 
-	return &Service{store: cfg.Store, namespaces: cfg.Namespaces, now: now}, nil
+	return &Service{
+		store: cfg.Store, namespaces: cfg.Namespaces, housekeeping: cfg.Housekeeping, authorizer: cfg.Authorizer,
+		denials: cfg.Denials, now: now,
+	}, nil
 }
 
 // Caller is the person who calls a use case. Owner is the ID of the principal
@@ -216,6 +253,19 @@ func (s *Service) RemoveOwner(ctx context.Context, owner string) (int, error) {
 	for _, n := range all {
 		e := s.systemEntry(n.Name)
 
+		// The views of a namespace are one object for the action view:delete,
+		// and DeleteOwned is one transaction for that namespace, so one check
+		// before it covers each delete. A denial changes nothing in this
+		// namespace and does not stop the other namespaces.
+		object := identity.NamespaceObject(n.Name)
+
+		authErr := s.authorizer.Authorize(ctx, s.housekeeping, identity.ActionViewDelete, object)
+		if authErr != nil {
+			errs = append(errs, s.deny(ctx, n, owner, authErr))
+
+			continue
+		}
+
 		removed, delErr := s.store.DeleteOwned(ctx, n.Name, owner, n.Fence(), e)
 		total += removed
 
@@ -254,13 +304,33 @@ func (s *Service) entry(c *Caller, ns namespace.Name, id ID, verb string) audit.
 	return e
 }
 
+// deny writes the audit entry of a cleanup that the authorizer refused in
+// namespace n, and returns the error of the refusal. An authorizer error that
+// is not a denial also refuses the cleanup (fail closed). The entry names the
+// housekeeping principal and the owner ID, never the name of a view.
+func (s *Service) deny(ctx context.Context, n namespace.Namespace, owner string, cause error) error {
+	e := s.systemEntry(n.Name)
+	e.Outcome = audit.OutcomeDenied
+	e.ObjectID = owner
+	e.Reason = "the housekeeping principal may not delete saved views"
+
+	refusal := fmt.Errorf("remove saved views in namespace %s: %w", n.Name, cause)
+
+	if _, err := s.denials.Append(ctx, n.Fence(), e); err != nil {
+		return errors.Join(refusal, fmt.Errorf("write the denial entry in namespace %s: %w", n.Name, err))
+	}
+
+	return refusal
+}
+
 // systemEntry makes the template of the audit entries of the cleanup of a
-// principal. The store sets the view ID on each copy.
+// principal. The store sets the view ID on each copy. The subject is the
+// housekeeping principal.
 func (s *Service) systemEntry(ns namespace.Name) audit.Entry {
 	return audit.Entry{
 		At:            s.now().UTC(),
 		Namespace:     ns,
-		Subject:       cleanupSubject,
+		Subject:       s.housekeeping.Subject,
 		IDPSubject:    "",
 		TokenID:       "",
 		Action:        "view:delete",
@@ -280,14 +350,9 @@ func (s *Service) systemEntry(ns namespace.Name) audit.Entry {
 		Hash:          "",
 		Sequence:      0,
 		FenceVersion:  0,
-		PrincipalKind: "",
+		PrincipalKind: audit.PrincipalKindService,
 		JobID:         "",
 		Reason:        "the owner of the view was removed",
 		Origin:        nil,
 	}
 }
-
-// cleanupSubject is the subject of the audit entries of the cleanup. It starts
-// with '@', which no subject of a principal holds, so it never names a
-// principal.
-const cleanupSubject = "@server"

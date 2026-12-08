@@ -2,18 +2,22 @@
 
 ### Requirement: One membership function
 
-When the identity provider adds a member to a group, the server SHALL apply the change only through one domain function that records the source and refuses protected groups without trust or full sync and closed groups.
+When the identity provider adds a member to a group, the server SHALL apply the change only through the one function ApplyGroupClaims, which records the source and refuses closed groups and protected groups.
 
 #### Scenario: Refused protected add
-- **WHEN** The identity provider adds a member to a protected group that does not trust it while full sync is off.
-- **THEN** The server returns ErrIdpAddRefused, adds no membership and writes one audit entry that names the refusing rule.
+- **WHEN** The identity provider adds a member to a protected group.
+- **THEN** The server lists the group in Refused, adds no membership and writes one audit entry that names the protected-group rule.
 
-#### Scenario: Closed wins
-- **WHEN** The identity provider adds a member to a closed group that trusts it or while full sync is on.
-- **THEN** The server refuses the add, adds no membership and writes one audit entry that names the closed switch.
+#### Scenario: Refused closed add
+- **WHEN** The identity provider adds a member to a group that a person closed with the switch.
+- **THEN** The server lists the group in Refused, adds no membership and writes one audit entry that names the closed switch.
 
-#### Scenario: Trusted add
-- **WHEN** The identity provider adds a member to a protected open group that trusts it.
+#### Scenario: Protected check fails
+- **WHEN** The check of the protected state of the group returns an error.
+- **THEN** The server treats the group as protected, refuses the add and adds no membership.
+
+#### Scenario: Open add
+- **WHEN** The identity provider adds a member to a group that is not closed and not protected.
 - **THEN** The server adds the membership with its source and writes one audit entry.
 
 #### Scenario: Repeat add keeps source

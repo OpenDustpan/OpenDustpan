@@ -1,20 +1,28 @@
 package run
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
 	"os"
+	"strconv"
+	"strings"
 	"syscall"
 
 	"opendustpan.org/opendustpan/pkg/launcher/stepchild"
 )
 
 // checkSocket checks the descriptor before its first use: AF_UNIX,
-// SOCK_STREAM, listening, and bound to the path want. getsockname gives an
-// abstract name with a leading "@" and an unnamed socket with an empty name, so
-// the comparison with the absolute path want refuses both.
-func checkSocket(fd int, want string) error {
+// SOCK_STREAM, listening, and bound through the descriptor of a directory:
+// /proc/self/fd/<digits>/helper.sock. getsockname gives an abstract name with a
+// leading "@" and an unnamed socket with an empty name, so the form check
+// refuses both.
+//
+// Defense in depth: the check of the node (checkNode) refuses a socket in
+// another place by device and inode, and the child refuses a link at the step
+// directory. This check stays so that it does not rely on them.
+func checkSocket(fd int) error {
 	domain, err := syscall.GetsockoptInt(fd, syscall.SOL_SOCKET, soDomain)
 	if err != nil || domain != syscall.AF_UNIX {
 		return fmt.Errorf("%w: the socket is not of AF_UNIX (%d): %w", ErrHelperSocket, domain, errOrNil(err))
@@ -36,8 +44,78 @@ func checkSocket(fd int, want string) error {
 	}
 
 	unix, ok := addr.(*syscall.SockaddrUnix)
-	if !ok || unix.Name != want {
-		return fmt.Errorf("%w: the socket is not bound to the path of the step", ErrHelperSocket)
+	if !ok || !boundThroughDescriptor(unix.Name) {
+		return fmt.Errorf("%w: the socket is not bound through a directory descriptor of the child", ErrHelperSocket)
+	}
+
+	return nil
+}
+
+// boundThroughDescriptor reports whether name is /proc/self/fd/<digits>/helper.sock.
+func boundThroughDescriptor(name string) bool {
+	const prefix = "/proc/self/fd/"
+
+	suffix := "/" + stepchild.HelperSocket
+
+	if !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, suffix) || len(name) <= len(prefix)+len(suffix) {
+		return false
+	}
+
+	digits := name[len(prefix) : len(name)-len(suffix)]
+
+	for _, c := range digits {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+
+	return true
+}
+
+// oPath is O_PATH of open(2): the std syscall package has no name for it.
+const oPath = 0o10000000
+
+// checkNode checks the node of the socket against the report of the child. It
+// opens the step directory dir with no following of a link, reads the node
+// helper.sock in it with no following of a link, and requires a socket with
+// mode 0600 of the user uid, and the device and the inode that the child
+// reported. It does not trust the report alone: the report only ties the
+// descriptor to the node.
+//
+// Defense in depth: the child makes the same check of type, mode and owner; it
+// does not rely on the child.
+func checkNode(dir string, uid uint32, dev, ino uint64) error {
+	fd, err := syscall.Open(dir, oPath|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return fmt.Errorf("%w: open the directory of the step: %w", ErrHelperSocket, err)
+	}
+
+	defer func() {
+		if cerr := syscall.Close(fd); cerr != nil {
+			return
+		}
+	}()
+
+	root, err := os.OpenRoot("/proc/self/fd/" + strconv.Itoa(fd))
+	if err != nil {
+		return fmt.Errorf("%w: open the directory of the step: %w", ErrHelperSocket, err)
+	}
+
+	defer closeRoot(root)
+
+	info, err := root.Lstat(stepchild.HelperSocket)
+	if err != nil {
+		return fmt.Errorf("%w: stat the socket: %w", ErrHelperSocket, err)
+	}
+
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || info.Mode().Type() != os.ModeSocket || info.Mode().Perm() != ownerFileMode ||
+		info.Mode()&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) != 0 || st.Uid != uid {
+		return fmt.Errorf("%w: the socket node has another type, owner or mode", ErrHelperSocket)
+	}
+
+	if st.Dev != dev || st.Ino != ino {
+		return fmt.Errorf("%w: the socket node is not the node that the child bound", ErrHelperSocket)
 	}
 
 	return nil
@@ -55,17 +133,19 @@ const maxReceivedFDs = 2
 const fdBytes = 4
 
 // receiveListener reads the one message of the step child from the channel fd
-// and returns the listener in it. The message has the data byte L and one
-// SCM_RIGHTS descriptor. The launcher refuses any other message, any second
-// message, and a descriptor that is not a listening stream socket of AF_UNIX
-// that is bound to want. On each refusal it closes every descriptor that it
+// and returns the listener in it. The message has the data PayloadLen bytes
+// (the byte L, the device and the inode of the node) and one SCM_RIGHTS
+// descriptor. The launcher refuses any other message, any second message, a
+// descriptor that is not a listening stream socket of AF_UNIX, and a node in
+// the step directory dir that is not the node of the report, a socket of the
+// user uid with mode 0600. On each refusal it closes every descriptor that it
 // received.
 //
 // The child has ended and the launcher has closed its copy of the child end
 // before this call, so each message is queued and a read of an empty channel
 // ends with no data.
-func receiveListener(fd int, want string) (*net.UnixListener, error) {
-	return realSock().receive(fd, want)
+func receiveListener(fd int, dir string, uid uint32) (*net.UnixListener, error) {
+	return realSock().receive(fd, dir, uid)
 }
 
 // sockCalls holds the calls on a received descriptor that a test replaces. It
@@ -97,8 +177,9 @@ func realSock() sockCalls {
 }
 
 // receive is receiveListener with its calls.
-func (c sockCalls) receive(fd int, want string) (*net.UnixListener, error) {
-	buf := make([]byte, maxReceivedFDs)
+func (c sockCalls) receive(fd int, dir string, uid uint32) (*net.UnixListener, error) {
+	// One byte more than the good message, so that a longer message is seen.
+	buf := make([]byte, stepchild.PayloadLen+1)
 	oob := make([]byte, syscall.CmsgSpace(maxReceivedFDs*fdBytes))
 
 	n, oobn, flags, err := c.recvmsg(fd, buf, oob, syscall.MSG_CMSG_CLOEXEC|syscall.MSG_DONTWAIT)
@@ -119,7 +200,14 @@ func (c sockCalls) receive(fd int, want string) (*net.UnixListener, error) {
 		return nil, c.closeAll(received.fds, err)
 	}
 
-	if err = checkSocket(received.fds[0], want); err != nil {
+	if err = checkSocket(received.fds[0]); err != nil {
+		return nil, c.closeAll(received.fds, err)
+	}
+
+	dev := binary.LittleEndian.Uint64(buf[1:9])
+	ino := binary.LittleEndian.Uint64(buf[9:stepchild.PayloadLen])
+
+	if err = checkNode(dir, uid, dev, ino); err != nil {
 		return nil, c.closeAll(received.fds, err)
 	}
 
@@ -166,13 +254,18 @@ func parseMessage(oob []byte) (message, error) {
 }
 
 // checkMessage checks the shape of the one message: no truncation, the data
-// byte L, one control message of SCM_RIGHTS with one descriptor.
+// of PayloadLen bytes that starts with the byte L, one control message of SCM_RIGHTS with one descriptor.
 func checkMessage(n int, buf []byte, flags int, m message) error {
 	switch {
 	case flags&(syscall.MSG_CTRUNC|syscall.MSG_TRUNC) != 0:
 		return fmt.Errorf("%w: the message is truncated", ErrHelperSocket)
-	case n != 1 || buf[0] != stepchild.SocketPayload:
-		return fmt.Errorf("%w: the data is not the single byte %c", ErrHelperSocket, stepchild.SocketPayload)
+	case n != stepchild.PayloadLen || buf[0] != stepchild.SocketPayload:
+		return fmt.Errorf(
+			"%w: the data is not %d bytes that start with %c",
+			ErrHelperSocket,
+			stepchild.PayloadLen,
+			stepchild.SocketPayload,
+		)
 	case m.count != 1 || !m.rights:
 		return fmt.Errorf("%w: the control data is not one SCM_RIGHTS message", ErrHelperSocket)
 	case len(m.fds) != 1:

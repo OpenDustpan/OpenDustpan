@@ -20,6 +20,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
+	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
 
 // maskedStateWithAttributes returns a state with one resource instance that has the
@@ -405,6 +406,7 @@ func serviceOverStore(t *testing.T, f fixture, states workspace.StateStore) *wor
 	t.Helper()
 
 	svc, err := workspace.NewService(workspace.Config{
+		BlobSweep: workspacetest.BlobSweep(t),
 		BlobGuard: nil, OnDeleteWait: nil, ManualLocks: nil,
 		Workspaces: f.store, States: states, Blobs: f.blobs, Namespaces: f.namespaces,
 		OutOfScope: f.refusals, Sealer: f.secrets, Logger: nil,

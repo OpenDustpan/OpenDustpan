@@ -20,6 +20,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/objectcontext"
 	"opendustpan.org/opendustpan/pkg/outputshare"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/savedview"
 )
 
@@ -517,8 +518,15 @@ func savedViewAllowEntries() []AllowEntry {
 func coverageViews(tb testing.TB) *inventoryapi.ViewsConfig {
 	tb.Helper()
 
+	purpose, ok := principal.HousekeepingPurposeNamed("saved-view-cleanup")
+	if !ok {
+		tb.Fatal("no housekeeping purpose saved-view-cleanup")
+	}
+
 	service, err := savedview.NewService(savedview.Config{
-		Store: struct{ savedview.Store }{nil}, Namespaces: coverageNamespaceStore{}, Now: nil,
+		Store: struct{ savedview.Store }{nil}, Namespaces: coverageNamespaceStore{},
+		Housekeeping: principal.Housekeeping(purpose), Authorizer: struct{ identity.Authorizer }{nil},
+		Denials: struct{ savedview.DenialLog }{nil}, Now: nil,
 	})
 	if err != nil {
 		tb.Fatalf("saved view service: %v", err)

@@ -1,6 +1,7 @@
 package storetest
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -11,7 +12,35 @@ import (
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/principal"
 )
+
+// reconcilePrincipal returns the principal of the job-reconcile purpose.
+func reconcilePrincipal(t *testing.T) identity.Principal {
+	t.Helper()
+
+	purpose, ok := principal.HousekeepingPurposeNamed("job-reconcile")
+	if !ok {
+		t.Fatal("no housekeeping purpose named job-reconcile")
+	}
+
+	return principal.Housekeeping(purpose)
+}
+
+// allowEveryAction is an identity.Authorizer that allows every action. The
+// case of a restore tests the reconcile of the jobs that the restore leaves,
+// not the grants of its principal.
+type allowEveryAction struct{}
+
+// Authorize implements identity.Authorizer.
+func (allowEveryAction) Authorize(context.Context, identity.Principal, identity.Action, identity.Object) error {
+	return nil
+}
+
+// ListObjects implements identity.Authorizer.
+func (allowEveryAction) ListObjects(context.Context, identity.Principal, identity.Action) (identity.Scope, error) {
+	return identity.Every(), nil
+}
 
 // RunJobRestoreReconcile proves that a restore which leaves jobs with no
 // durable operation gets reconciled. The backup holds the jobs of a namespace
@@ -104,7 +133,8 @@ func reconcileRestored(t *testing.T, b JobBackup, seeded restoredJobs) {
 	t.Helper()
 
 	r, err := job.NewReconciler(job.ReconcilerConfig{
-		Store: b.Jobs, Namespaces: b.Namespaces, QueueTimeout: 0, DispatchTimeout: 0, StateTimeout: 0,
+		Store: b.Jobs, Principal: reconcilePrincipal(t), Authorizer: allowEveryAction{},
+		Namespaces: b.Namespaces, QueueTimeout: 0, DispatchTimeout: 0, StateTimeout: 0,
 		MaxPlanAge: 0, Approvers: gate.ApproverPolicy{Production: false, IsDev: nil}, FreshGuard: freshstep.Guard{},
 		Batch: 0, Now: nil, Log: nil,
 	})

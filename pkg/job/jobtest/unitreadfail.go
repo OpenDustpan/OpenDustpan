@@ -85,13 +85,14 @@ func readFailStart(
 
 	svc, err := job.NewService(job.ServiceConfig{
 		Store: fx.Harness.Jobs, Units: readFailUnits{unit: unit}, Planner: readFailPlanner{},
-		Executors:  []job.Executor{readFailExecutor{}},
-		Decider:    readFailDecider{},
-		Authorizer: identity.AdminOnly{},
-		Gates:      readFailGates{},
-		Fences:     readFailFences{fence: fence},
-		Denials:    fx.Denials,
-		Freezes:    fx.Harness.Freezes, Switches: nil, Now: nil, NewID: nil,
+		Executors:    []job.Executor{readFailExecutor{}},
+		Decider:      readFailDecider{},
+		Authorizer:   identity.AdminOnly{},
+		Gates:        readFailGates{},
+		Fences:       readFailFences{fence: fence},
+		Denials:      fx.Denials,
+		RefProtected: nil,
+		Freezes:      fx.Harness.Freezes, Switches: nil, Now: nil, NewID: nil,
 		Log:       slog.New(slog.DiscardHandler),
 		Approvers: nil, MaxPlanAge: 0, Groups: nil, Artifacts: nil, FreshGuard: freshstep.Guard{},
 	})
