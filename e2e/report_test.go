@@ -365,57 +365,22 @@ func TestWriteRunNeverShowsAPartialFile(t *testing.T) {
 	)
 
 	dir := t.TempDir()
-	name := filepath.Join(dir, "opentofu-1.10.0-pair-sqlite-v1.10.0.json")
 
-	runOf := func(skipped int) e2e.Run {
-		return e2e.Run{
-			Tool:    "opentofu",
-			Label:   "1.10.0-pair",
-			Store:   e2e.StoreSQLite,
-			Version: "1.10.0",
-			Skipped: make([]e2e.SkippedScenario, skipped),
-		}
-	}
-
-	if err := e2e.WriteRun(dir, runOf(1)); err != nil {
+	if err := e2e.WriteRun(dir, sizedRun(1)); err != nil {
 		t.Fatalf("first write: %v", err)
 	}
 
 	stop := make(chan struct{})
 	readerDone := make(chan error, 1)
 
-	go func() {
-		for {
-			select {
-			case <-stop:
-				readerDone <- nil
-
-				return
-			default:
-			}
-
-			data, err := os.ReadFile(name)
-			if err != nil {
-				readerDone <- fmt.Errorf("read: %w", err)
-
-				return
-			}
-
-			var run e2e.Run
-			if err := json.Unmarshal(data, &run); err != nil {
-				readerDone <- fmt.Errorf("decode %d bytes: %w", len(data), err)
-
-				return
-			}
-		}
-	}()
+	go func() { readerDone <- decodeUntil(dir, stop) }()
 
 	var wg sync.WaitGroup
 
 	for w := range writers {
 		wg.Go(func() {
 			for r := range rounds {
-				if err := e2e.WriteRun(dir, runOf(1+(w+r)%2*400)); err != nil {
+				if err := e2e.WriteRun(dir, sizedRun(1+(w+r)%2*400)); err != nil {
 					t.Errorf("write: %v", err)
 
 					return
@@ -438,5 +403,56 @@ func TestWriteRunNeverShowsAPartialFile(t *testing.T) {
 	left, err := filepath.Glob(filepath.Join(dir, ".report-*"))
 	if err != nil || len(left) != 0 {
 		t.Fatalf("temporary files left: %v, %v", left, err)
+	}
+}
+
+// sizedRun returns an OpenTofu pair run with skipped scenarios, so that runs
+// of different sizes can share one report name.
+func sizedRun(skipped int) e2e.Run {
+	return e2e.Run{
+		Tool:           "opentofu",
+		Label:          "1.10.0-pair",
+		Store:          e2e.StoreSQLite,
+		Blobs:          "",
+		Version:        "1.10.0",
+		ChecksumSource: "",
+		Steps:          nil,
+		Requests:       nil,
+		Skipped:        make([]e2e.SkippedScenario, skipped),
+	}
+}
+
+// decodeUntil reads and decodes the one report in dir again and again until
+// stop closes. It returns the first error.
+func decodeUntil(dir string, stop <-chan struct{}) (err error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return fmt.Errorf("open dir: %w", err)
+	}
+
+	defer func() {
+		if closeErr := root.Close(); closeErr != nil && err == nil {
+			err = fmt.Errorf("close dir: %w", closeErr)
+		}
+	}()
+
+	const name = "opentofu-1.10.0-pair-sqlite-v1.10.0.json"
+
+	for {
+		select {
+		case <-stop:
+			return nil
+		default:
+		}
+
+		data, err := root.ReadFile(name)
+		if err != nil {
+			return fmt.Errorf("read: %w", err)
+		}
+
+		var run e2e.Run
+		if err := json.Unmarshal(data, &run); err != nil {
+			return fmt.Errorf("decode %d bytes: %w", len(data), err)
+		}
 	}
 }
