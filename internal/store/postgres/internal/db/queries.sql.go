@@ -25009,9 +25009,19 @@ func (q *Queries) PublishUnitState(ctx context.Context, arg PublishUnitStatePara
 }
 
 const purgeGitHostEventReceipts = `-- name: PurgeGitHostEventReceipts :execrows
-DELETE FROM git_host_event_receipts WHERE received_at_ms < $1::bigint
+DELETE FROM git_host_event_receipts
+WHERE ctid IN (
+    SELECT r.ctid FROM git_host_event_receipts AS r
+    WHERE r.received_at_ms < $1::bigint
+    ORDER BY r.ctid
+    FOR UPDATE SKIP LOCKED
+)
 `
 
+// Deletes the receipts that are older than before_ms. It locks the rows in the order of ctid and skips a
+// row that another transaction has locked, so two purges with overlapping sets never wait for each other
+// and never deadlock. The transaction that holds the lock deletes the skipped row, and each purge counts
+// only the rows that it deleted, so the counter stays exact.
 func (q *Queries) PurgeGitHostEventReceipts(ctx context.Context, beforeMs int64) (int64, error) {
 	result, err := q.db.Exec(ctx, purgeGitHostEventReceipts, beforeMs)
 	if err != nil {

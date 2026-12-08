@@ -5649,7 +5649,17 @@ VALUES (TRUE, 0, sqlc.arg(max_receipts)::bigint)
 ON CONFLICT (id) DO NOTHING;
 
 -- name: PurgeGitHostEventReceipts :execrows
-DELETE FROM git_host_event_receipts WHERE received_at_ms < sqlc.arg(before_ms)::bigint;
+-- Deletes the receipts that are older than before_ms. It locks the rows in the order of ctid and skips a
+-- row that another transaction has locked, so two purges with overlapping sets never wait for each other
+-- and never deadlock. The transaction that holds the lock deletes the skipped row, and each purge counts
+-- only the rows that it deleted, so the counter stays exact.
+DELETE FROM git_host_event_receipts
+WHERE ctid IN (
+    SELECT r.ctid FROM git_host_event_receipts AS r
+    WHERE r.received_at_ms < sqlc.arg(before_ms)::bigint
+    ORDER BY r.ctid
+    FOR UPDATE SKIP LOCKED
+);
 
 -- name: InsertGitHostEventReceipt :execrows
 -- A receipt that hits the key of the delivery ID or the key of the body digest writes nothing.
