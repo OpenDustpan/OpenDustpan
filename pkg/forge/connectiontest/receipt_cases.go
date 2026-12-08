@@ -41,9 +41,11 @@ func receiptCases() []suiteCase {
 		{"a receipt whose audit append fails stores nothing", testReceiptFailedAppendStoresNothing},
 		{"a receipt older than 24 hours is purged by the next receipt", testReceiptPurge},
 		{"the table is bounded and the bound counts after the purge", testReceiptBound},
+		{"a duplicate at the bound is a duplicate", testReceiptDuplicateAtBound},
 		{"receipts at the same time never pass the bound", testReceiptConcurrentBound},
 		{"concurrent receipts below the bound all store", testReceiptConcurrentBelowBound},
 		{"concurrent receipts that purge the same rows keep the count exact", testReceiptConcurrentPurge},
+		{"concurrent purges of different sets leave the free slots exact", testReceiptConcurrentOverlappingPurge},
 		{"a receipt that fails its checks is invalid and stores nothing", testReceiptInvalid},
 	}
 }
@@ -480,6 +482,123 @@ func testReceiptConcurrentPurge(t *testing.T, h Harness) {
 	}
 
 	_, err := h.Store.RecordEventReceipt(t.Context(), newReceipt("no-slot", later))
+	if !errors.Is(err, forge.ErrReceiptsFull) {
+		t.Fatalf("receipt over the bound = %v, want ErrReceiptsFull", err)
+	}
+}
+
+// testReceiptDuplicateAtBound fills the table to the bound, and the last slot
+// holds the receipt k. A duplicate adds no row, so the bound does not refuse it.
+// A check of the bound before the insert refuses the duplicate with the wrong error.
+func testReceiptDuplicateAtBound(t *testing.T, h Harness) {
+	t.Helper()
+
+	if h.SeedReceipts == nil {
+		t.Skip("the harness has no SeedReceipts, so the bound cannot be reached")
+	}
+
+	now := receiptTime()
+
+	h.SeedReceipts(t, receiptBound-1, now)
+
+	k := newReceipt("k", now)
+
+	if !record(t, h, k) {
+		t.Fatal("receipt in the last slot = false, want true")
+	}
+
+	// 1. The same delivery ID is a duplicate.
+	if record(t, h, k) {
+		t.Fatal("same delivery ID at the bound = true, want false")
+	}
+
+	// 2. The same body digest with another delivery ID is a duplicate.
+	sameDigest := k
+	sameDigest.DeliveryID = "k-with-a-new-delivery-id"
+
+	if record(t, h, sameDigest) {
+		t.Fatal("same body digest at the bound = true, want false")
+	}
+
+	// 3. A new receipt is refused.
+	_, err := h.Store.RecordEventReceipt(t.Context(), newReceipt("new", now))
+	if !errors.Is(err, forge.ErrReceiptsFull) {
+		t.Fatalf("new receipt at the bound = %v, want ErrReceiptsFull", err)
+	}
+
+	// 4. After 24 hours and 2 seconds the rows expire, and the same delivery ID stores again.
+	later := now.Add(receiptMemory + 2*time.Second)
+
+	if !record(t, h, newReceipt("k", later)) {
+		t.Fatal("same delivery ID after 24 hours = false, want true")
+	}
+}
+
+// testReceiptConcurrentOverlappingPurge records receipts at the same time
+// with two times. The receipts of the later time purge two groups of rows,
+// and the receipts of the earlier time purge only the first group, so the sets
+// overlap and have different sizes. The free slots after the run are exact.
+func testReceiptConcurrentOverlappingPurge(t *testing.T, h Harness) {
+	t.Helper()
+
+	if h.SeedReceipts == nil {
+		t.Skip("the harness has no SeedReceipts, so the bound cannot be reached")
+	}
+
+	const (
+		first   = 600
+		second  = 400
+		writers = 8
+	)
+
+	t0 := receiptTime()
+	t1 := t0.Add(time.Hour)
+	small := t0.Add(receiptMemory + time.Millisecond)
+	large := t1.Add(receiptMemory + time.Millisecond)
+	live := large.Add(time.Millisecond)
+
+	// The table holds the two groups of expiring rows, the live rows and room for the writers.
+	h.SeedReceipts(t, first, t0)
+	h.SeedReceipts(t, second, t1)
+	h.SeedReceipts(t, receiptBound-first-second-writers, live)
+
+	var (
+		wg  sync.WaitGroup
+		mu  sync.Mutex
+		bad []error
+	)
+
+	for i := range writers {
+		at := small
+		if i%2 == 1 {
+			at = large
+		}
+
+		wg.Go(func() {
+			stored, err := h.Store.RecordEventReceipt(t.Context(), newReceipt("overlap-"+strconv.Itoa(i), at))
+			if err != nil || !stored {
+				mu.Lock()
+				bad = append(bad, err)
+				mu.Unlock()
+			}
+		})
+	}
+
+	wg.Wait()
+
+	if len(bad) != 0 {
+		t.Fatalf("%d receipts did not store: %v", len(bad), bad)
+	}
+
+	// All the expiring rows are gone: the table holds the live rows and the writers.
+	free := first + second
+	h.SeedReceipts(t, free-1, live.Add(time.Millisecond))
+
+	if !record(t, h, newReceipt("last-slot", large)) {
+		t.Fatal("receipt in the last free slot = false, want true: the free slots are exact")
+	}
+
+	_, err := h.Store.RecordEventReceipt(t.Context(), newReceipt("no-slot", large))
 	if !errors.Is(err, forge.ErrReceiptsFull) {
 		t.Fatalf("receipt over the bound = %v, want ErrReceiptsFull", err)
 	}

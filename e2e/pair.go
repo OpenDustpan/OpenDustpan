@@ -69,6 +69,7 @@ func NewPair(ctx context.Context, tb testing.TB, cli Install, store Store) *Pair
 		claimTiming:            false,
 		issuer:                 nil,
 		ldap:                   nil,
+		ldapGroups:             false,
 	})
 	dst := newInprocessEnv(ctx, envInput{
 		disableJournaling:      false,
@@ -93,6 +94,7 @@ func NewPair(ctx context.Context, tb testing.TB, cli Install, store Store) *Pair
 		claimTiming:            false,
 		issuer:                 nil,
 		ldap:                   nil,
+		ldapGroups:             false,
 	})
 
 	return &Pair{Src: src, Dst: dst}

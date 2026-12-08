@@ -298,7 +298,7 @@ func seedSwapFailWorkspace(t *testing.T, s *Store) {
 
 	w := workspace.Workspace{
 		NamespaceID: "", CreatedAt: at, UpdatedAt: at,
-		Lock:        workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
+		Lock:        workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: "", JobID: ""},
 		LastRelease: workspace.NoRelease(),
 		ID:          workspace.ID("ws-swap-fail"),
 		Ref:         workspace.Ref{Namespace: ns.Name, Name: "network"},

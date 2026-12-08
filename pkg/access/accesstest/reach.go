@@ -693,7 +693,7 @@ func mustCreateWorkspace(t *testing.T, s access.Store, ws interface {
 		NamespaceID: "",
 		CreatedAt:   at(0),
 		UpdatedAt:   at(0),
-		Lock:        workspace.Lock{LockedAt: at(0), ID: "", Holder: "", Reason: ""},
+		Lock:        workspace.Lock{TokenID: "", JobID: "", LockedAt: at(0), ID: "", Holder: "", Reason: ""},
 		LastRelease: workspace.NoRelease(),
 		ID:          workspace.ID(id),
 		Ref:         workspace.Ref{Namespace: "acme", Name: parsed},

@@ -51,6 +51,10 @@ type tokenPolicyResponse struct {
 	// ExchangeLifetimeSeconds is the lifetime of the access token that a
 	// workload gets in a token exchange. The maximum lifetime bounds it too.
 	ExchangeLifetimeSeconds int64 `json:"exchangeLifetimeSeconds"`
+	// RotationOverlapSeconds is how long the old token of a rotation stays
+	// valid when the request names no end time. It is read only: the request
+	// has no such field.
+	RotationOverlapSeconds int64 `json:"rotationOverlapSeconds"`
 }
 
 // tokenPolicyRequest is the body of a policy change. A missing field keeps
@@ -91,6 +95,7 @@ func tokenPolicyOf(p accesstoken.Policy) tokenPolicyResponse {
 		DisableBreakGlass:  false,
 
 		ExchangeLifetimeSeconds: int64(p.ExchangeLifetime / time.Second),
+		RotationOverlapSeconds:  int64(accesstoken.DefaultRotationOverlap / time.Second),
 	}
 }
 

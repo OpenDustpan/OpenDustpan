@@ -77,7 +77,7 @@ func createContextUnit(t *testing.T, s *sqlite.Store, u graph.Unit) error {
 	w := workspace.Workspace{
 		NamespaceID: "",
 		CreatedAt:   n.CreatedAt, UpdatedAt: n.CreatedAt,
-		Lock:        workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
+		Lock:        workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: "", JobID: ""},
 		LastRelease: workspace.NoRelease(),
 		ID:          workspace.ID(u.ID),
 		Ref:         workspace.Ref{Namespace: n.Name, Name: name},

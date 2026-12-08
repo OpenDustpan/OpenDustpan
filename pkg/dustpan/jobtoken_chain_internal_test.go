@@ -745,7 +745,7 @@ func TestNewAuthPortsRefusesJobTokensWithoutUnitIDs(t *testing.T) {
 func TestNewJobTokenGateRefusesNoService(t *testing.T) {
 	t.Parallel()
 
-	env := gateEnv{failures: nil, logger: slog.New(slog.DiscardHandler), now: jobTokenNow}
+	env := gateEnv{failures: nil, logger: slog.New(slog.DiscardHandler), now: jobTokenNow, refusals: nil}
 
 	_, err := newJobTokenGate(nil, env)
 	if !errors.Is(err, errNoJobTokens) {

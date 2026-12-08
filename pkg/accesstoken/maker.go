@@ -241,6 +241,5 @@ func (s *Service) revokeLostMakerAtUse(ctx context.Context, t Token) error {
 			slog.String("token_id", t.ID))
 	}
 
-	return fmt.Errorf("%w: the maker of the access token has no act-as path to its principal",
-		identity.ErrUnauthenticated)
+	return refuse(ReasonMakerPath, t.ID, nil)
 }

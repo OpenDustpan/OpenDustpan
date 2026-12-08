@@ -27,6 +27,25 @@ type budgetFixture struct {
 	chain  identity.Authenticator
 	gates  signInGates
 	valid  string
+	// ended names the valid token and ends it on request.
+	ended *endableToken
+}
+
+// endableToken is the valid token of a budgetFixture.
+type endableToken struct {
+	id     string
+	tokens *accesstoken.Service
+	admin  identity.Principal
+	entry  audit.Entry
+}
+
+// revoke ends the token.
+func (e *endableToken) revoke(t *testing.T) {
+	t.Helper()
+
+	if err := e.tokens.Revoke(t.Context(), e.admin, e.entry, accesstoken.ScopeService, e.id); err != nil {
+		t.Fatalf("revoke: %v", err)
+	}
 }
 
 func newBudgetFixture(t *testing.T) budgetFixture {
@@ -82,7 +101,7 @@ func newBudgetFixture(t *testing.T) budgetFixture {
 		t.Fatalf("create principal: %v", err)
 	}
 
-	_, secret, err := tokens.Create(t.Context(), admin, entry, accesstoken.ScopeService, accesstoken.Input{
+	created, secret, err := tokens.Create(t.Context(), admin, entry, accesstoken.ScopeService, accesstoken.Input{
 		ExpiresAt: now.Add(24 * time.Hour), PrincipalID: owner.ID, Name: "budget",
 	})
 	if err != nil {
@@ -98,7 +117,10 @@ func newBudgetFixture(t *testing.T) budgetFixture {
 		t.Fatalf("gated authenticator: %v", err)
 	}
 
-	return budgetFixture{cfg: cfg, tokens: tokens, chain: chain, gates: gates, valid: secret.Reveal()}
+	return budgetFixture{
+		cfg: cfg, tokens: tokens, chain: chain, gates: gates, valid: secret.Reveal(),
+		ended: &endableToken{id: created.ID, tokens: tokens, admin: admin, entry: entry},
+	}
 }
 
 // guess is a value with the form of a secret that no token holds.

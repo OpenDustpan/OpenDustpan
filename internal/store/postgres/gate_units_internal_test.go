@@ -160,7 +160,7 @@ func createGateUnitWorkspace(t *testing.T, s *Store, ns namespace.Namespace, id 
 		NamespaceID: "",
 		CreatedAt:   time.Now(),
 		UpdatedAt:   time.Now(),
-		Lock:        workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
+		Lock:        workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: "", JobID: ""},
 		LastRelease: workspace.NoRelease(),
 		ID:          id,
 		Ref:         workspace.Ref{Namespace: ns.Name, Name: name},

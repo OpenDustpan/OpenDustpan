@@ -11,6 +11,8 @@ import (
 	"opendustpan.org/opendustpan/internal/oauth"
 	"opendustpan.org/opendustpan/internal/removalalertsvc"
 	"opendustpan.org/opendustpan/internal/signinsvc"
+	"opendustpan.org/opendustpan/internal/store/groupclaims"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -59,13 +61,27 @@ type gateEnv struct {
 	failures authgate.FailureCounter
 	logger   *slog.Logger
 	now      func() time.Time
+	// refusals writes the entries of the refused access tokens, and its next
+	// is not set yet. nil means the store keeps no server scope: the access
+	// token gates then fail.
+	refusals *tokenRefusalAudit
 }
 
 // newGateEnv returns the environment of the gates of cfg. A store that keeps a
 // shared failure count gives it, so every instance on one database shares the
 // budget.
 func newGateEnv(cfg *settings) gateEnv {
-	env := gateEnv{failures: nil, logger: cfg.logger, now: cfg.now}
+	env := gateEnv{failures: nil, logger: cfg.logger, now: cfg.now, refusals: nil}
+
+	if server, ok := cfg.namespaceStore.(audit.ServerStore); ok {
+		env.refusals = &tokenRefusalAudit{
+			next: nil, store: server, logger: cfg.logger, now: cfg.now, onFailure: nil,
+		}
+
+		if cfg.observed != nil {
+			env.refusals.onFailure = cfg.observed.IncAuditAppendFailure
+		}
+	}
 
 	if counter, ok := cfg.namespaceStore.(authgate.FailureCounter); ok {
 		env.failures = counter
@@ -121,8 +137,20 @@ func newAccessTokenGates(tokens *accesstoken.Service, env gateEnv) (*authgate.Ga
 		return nil, noSignInGates(), nil
 	}
 
+	if env.refusals == nil {
+		return nil, noSignInGates(), fmt.Errorf("%w: WithNamespaceStore store must also implement "+
+			"audit.ServerStore, for the entries of refused access tokens", ErrMissingOption)
+	}
+
+	// The audit decorator sits between the failure gate and the service. The
+	// gate keeps one answer for each request, so a request writes one entry
+	// however often the server asks for the principal. A source over its
+	// budget gets the rate-limit answer from the gate and writes no entry.
+	refusals := *env.refusals
+	refusals.next = tokens
+
 	gate, err := authgate.New(authgate.Config{
-		Next: tokens, Charge: accesstoken.LooksLikeSecret, Logger: env.logger, Now: env.now,
+		Next: refusals, Charge: accesstoken.LooksLikeSecret, Logger: env.logger, Now: env.now,
 		Failures: env.failures, Window: 0, CounterErrors: nil, Scope: "",
 		Burst: 0, Refill: 0, Penalty: 0, MaxWaiting: 0, MaxSources: 0,
 	})
@@ -344,17 +372,32 @@ type signInServiceInputs struct {
 	// removals records the removals of a group claim sync for the removal
 	// alert. nil records nothing.
 	removals *removalalertsvc.Service
+	// reach is the reach config that the protected-group check reads. A reach
+	// config with a missing port makes every group protected.
+	reach access.ReachConfig
+}
+
+// groupClaimStore is the part of a store that gives the group claim applier.
+type groupClaimStore interface {
+	GroupClaimApplier(mapper principal.GroupMapper, protected groupclaims.ProtectedGroups) *groupclaims.Applier
+}
+
+// protectedGroupsOf returns the protected-group check of a group claim sync.
+// A check that fails returns its error unchanged. The applier then refuses
+// each add with the reason that the check failed, and the sync fails closed.
+func protectedGroupsOf(reach access.ReachConfig) groupclaims.ProtectedGroups {
+	return func(ctx context.Context, ids []string) (map[string]bool, error) {
+		return access.ProtectedGroups(ctx, reach, ids)
+	}
 }
 
 // errSignInStore reports a store that cannot serve the sign-in service.
 var errSignInStore = errors.New("the store cannot serve the sign-in service")
 
-// newSignInService builds the sign-in service of the console sign-in. It has
-// no group applier on purpose. The membership function of the stores
-// (GroupClaimApplier) applies the closed-group rule and the protected-group
-// rule, but the sign-in does not call it yet. No group claim adds a
-// membership at sign-in until a change wires the applier with the protection
-// check.
+// newSignInService builds the sign-in service of the console sign-in. Its
+// group applier is the one of the store. It applies the closed-group rule and
+// the protected-group rule. A store that gives no applier fails the build:
+// the sign-in never runs without one.
 func newSignInService(in signInServiceInputs) (*signinsvc.Service, error) {
 	records, ok := in.store.(principal.RecordStore)
 	if !ok {
@@ -364,6 +407,16 @@ func newSignInService(in signInServiceInputs) (*signinsvc.Service, error) {
 	generations, ok := in.store.(session.PrincipalStateStore)
 	if !ok {
 		return nil, fmt.Errorf("%w: it keeps no session generations", errSignInStore)
+	}
+
+	applierStore, ok := in.store.(groupClaimStore)
+	if !ok {
+		return nil, fmt.Errorf("%w: it gives no group claim applier", errSignInStore)
+	}
+
+	applier := applierStore.GroupClaimApplier(nil, protectedGroupsOf(in.reach))
+	if applier == nil {
+		return nil, fmt.Errorf("%w: its group claim applier is nil", errSignInStore)
 	}
 
 	var removals signinsvc.Removals
@@ -398,7 +451,7 @@ func newSignInService(in signInServiceInputs) (*signinsvc.Service, error) {
 		Sessions:       in.sessions,
 		Audit:          in.audit,
 		TempAdmins:     tempAdmins,
-		Groups:         nil,
+		Groups:         applier,
 		Removals:       removals,
 		States:         generations,
 		Locks:          locks,

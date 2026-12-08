@@ -157,7 +157,7 @@ func TestCallerPagingNames(t *testing.T) {
 	for _, c := range []struct{ path, code string }{
 		{"/api/dustpan/v1/me/tokens?cursor=x", "request.invalid-query"},
 		{"/api/dustpan/v1/me/tokens?limit=1", "request.invalid-query"},
-		{"/api/dustpan/v1/me/tokens?status=active", "request.invalid-query"},
+		{"/api/dustpan/v1/me/tokens?status=gone", "request.invalid-query"},
 		{"/api/dustpan/v1/me/tokens?pageToken=%21", "request.page-token-invalid"},
 		{"/api/dustpan/v1/me/tokens?pageSize=201", "request.page-size-invalid"},
 		{"/api/dustpan/v1/me/tokens?pageSize=0", "request.page-size-invalid"},

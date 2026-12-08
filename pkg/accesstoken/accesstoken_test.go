@@ -597,6 +597,14 @@ func TestCheckActive(t *testing.T) {
 			t.Errorf("%s token: err = %v, want ErrUnauthenticated", name, err)
 		}
 	}
+
+	// The ID of a missing token comes from the caller, so the refusal of an
+	// unknown token holds no token ID.
+	refusal, ok := accesstoken.AsRefusal(f.svc.CheckActive(ctx, "acc-unknown"))
+	if !ok || refusal.Reason != accesstoken.ReasonUnknown || refusal.TokenID != "" {
+		t.Errorf("unknown token: refusal = %+v (%v), want the reason %q and no token ID",
+			refusal, ok, accesstoken.ReasonUnknown)
+	}
 }
 
 func TestCheckActiveRefusesADisabledPrincipal(t *testing.T) {

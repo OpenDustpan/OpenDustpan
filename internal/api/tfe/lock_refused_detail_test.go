@@ -79,8 +79,15 @@ func TestLockRefusedAfterFreeReadKeepsTheHolderDetail(t *testing.T) {
 		{
 			name: "refusal with a lock names the holder of that lock, not of a later read",
 			refusal: &workspace.LockRefusedError{
-				Lock: workspace.Lock{LockedAt: stubWorkspaceTime(), ID: "lock-dana", Holder: "dana", Reason: ""},
-				Err:  workspace.ErrLocked,
+				Lock: workspace.Lock{
+					LockedAt: stubWorkspaceTime(),
+					ID:       "lock-dana",
+					Holder:   "dana",
+					Reason:   "",
+					TokenID:  "",
+					JobID:    "",
+				},
+				Err: workspace.ErrLocked,
 			},
 			laterHolder: "alice",
 			wantHolder:  "dana",
@@ -88,8 +95,15 @@ func TestLockRefusedAfterFreeReadKeepsTheHolderDetail(t *testing.T) {
 		{
 			name: "refusal with a lock names its holder when the later read sees no lock",
 			refusal: &workspace.LockRefusedError{
-				Lock: workspace.Lock{LockedAt: stubWorkspaceTime(), ID: "lock-dana", Holder: "dana", Reason: ""},
-				Err:  workspace.ErrLocked,
+				Lock: workspace.Lock{
+					LockedAt: stubWorkspaceTime(),
+					ID:       "lock-dana",
+					Holder:   "dana",
+					Reason:   "",
+					TokenID:  "",
+					JobID:    "",
+				},
+				Err: workspace.ErrLocked,
 			},
 			laterHolder: "",
 			wantHolder:  "dana",

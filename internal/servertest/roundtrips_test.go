@@ -1076,7 +1076,7 @@ func requestFlows() []requestFlow {
 	return []requestFlow{
 		{
 			"opentofu upload",
-			42 + 2*reachSettingReadTrips + allowlistSwitchReadTrips + blobSweepAuthorizeTrips,
+			42 + 2*reachSettingReadTrips + allowlistSwitchReadTrips + blobSweepAuthorizeTrips + unboundLockGuardTrips,
 			func(h *rtHarness) {
 				h.lock()
 				h.measure(h.upload)
@@ -1119,7 +1119,7 @@ func requestFlows() []requestFlow {
 		}},
 		{
 			"lock, upload and unlock",
-			94 + 4*reachSettingReadTrips + 7*allowlistSwitchReadTrips + blobSweepAuthorizeTrips,
+			94 + 4*reachSettingReadTrips + 7*allowlistSwitchReadTrips + blobSweepAuthorizeTrips + unboundLockGuardTrips,
 			func(h *rtHarness) {
 				h.measure(func() {
 					h.lock()
@@ -1704,6 +1704,13 @@ const claimReadTrips = 4
 // make one such check, and an update cycle makes three. The numbers are
 // measured with PostgreSQL.
 const gateExactScopeTrips = 1
+
+// unboundLockGuardTrips is the number of round trips that the state writes of
+// "opentofu upload" pay for the full state-write guard. The harness signs in
+// with the bootstrap token. It has no stored token ID, so the lock that it
+// takes names no token, and a write under that lock does not skip the guard.
+// A caller with a stored access token that took the lock pays none of these.
+const unboundLockGuardTrips = 20
 
 // blobSweepAuthorizeTrips is the number of round trips of the check of the
 // grant of the blob sweep. A declare of an upload sweeps the unreferenced blobs
