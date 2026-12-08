@@ -41,7 +41,7 @@ type switchMaker struct {
 	fail atomic.Bool
 }
 
-func (m *switchMaker) CanActAs(context.Context, string, string) (bool, error) {
+func (m *switchMaker) CanActAs(context.Context, access.Maker, string) (bool, error) {
 	if m.fail.Load() {
 		return false, errMakerStore
 	}
@@ -85,7 +85,7 @@ func seedMakerToken(t *testing.T, st *sqlite.Store) {
 	tok := accesstoken.Token{
 		CreatedAt: at, ExpiresAt: at.Add(24 * time.Hour), LastUsedAt: time.Time{}, RevokedAt: time.Time{},
 		DisabledAt: time.Time{}, ID: makerToken, PrincipalID: "prn-ci", Name: "deploy",
-		Kind: accesstoken.KindService, ReplacedBy: "", CreatedBy: "maker",
+		Kind: accesstoken.KindService, ReplacedBy: "", CreatedBy: "maker", MakerID: "prn-maker",
 	}
 	digest := sha256.Sum256([]byte(makerToken))
 

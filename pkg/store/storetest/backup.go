@@ -1325,6 +1325,7 @@ func backupToken(id, principalID string, kind accesstoken.Kind) accesstoken.Toke
 		Kind:        kind,
 		ReplacedBy:  "",
 		CreatedBy:   "admin",
+		MakerID:     "",
 	}
 }
 

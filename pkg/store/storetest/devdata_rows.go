@@ -144,7 +144,7 @@ func DevTokenRow(id, principalID string) map[string]any {
 		"id": id, "principal_id": principalID, "name": "token", "kind": "service",
 		"digest": "digest-" + id, "created_at_ms": 1, "expires_at_ms": 4_000_000_000_000,
 		"last_used_at_ms": nil, "revoked_at_ms": nil, "replaced_by": nil, "created_by": "",
-		"disabled_at_ms": nil,
+		"maker_id": "", "disabled_at_ms": nil,
 	}
 }
 

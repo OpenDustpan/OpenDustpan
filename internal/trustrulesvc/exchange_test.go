@@ -144,7 +144,7 @@ func (fakeTokens) NewTrustToken(
 	t := accesstoken.Token{
 		CreatedAt: at, ExpiresAt: at.Add(time.Hour), LastUsedAt: time.Time{}, RevokedAt: time.Time{},
 		DisabledAt: time.Time{}, ID: "tok-exchanged", PrincipalID: principalID, Name: name,
-		Kind: accesstoken.KindJWTExchange, ReplacedBy: "", CreatedBy: createdBy,
+		Kind: accesstoken.KindJWTExchange, ReplacedBy: "", CreatedBy: createdBy, MakerID: "",
 	}
 
 	return accesstoken.Issued{Token: t, Secret: accesstoken.Secret{}, Digest: accesstoken.Digest{}}, nil

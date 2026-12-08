@@ -40,6 +40,7 @@ CREATE TABLE access_tokens (
     revoked_at_ms bigint,
     replaced_by text,
     created_by text DEFAULT ''::text NOT NULL,
+    maker_id text DEFAULT ''::text NOT NULL,
     disabled_at_ms bigint
 );
 

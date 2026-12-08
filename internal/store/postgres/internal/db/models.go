@@ -20,6 +20,7 @@ type AccessToken struct {
 	RevokedAtMs  pgtype.Int8
 	ReplacedBy   pgtype.Text
 	CreatedBy    string
+	MakerID      string
 	DisabledAtMs pgtype.Int8
 }
 

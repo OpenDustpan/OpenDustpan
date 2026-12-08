@@ -20,6 +20,7 @@ type AccessToken struct {
 	RevokedAtMs  sql.NullInt64
 	ReplacedBy   sql.NullString
 	CreatedBy    string
+	MakerID      string
 	DisabledAtMs sql.NullInt64
 }
 
