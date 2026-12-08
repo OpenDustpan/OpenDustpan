@@ -1,5 +1,5 @@
 ---
-version: 8
+version: 9
 ---
 
 Roadmap: `docs/roadmap.md:153` (SCIM).
@@ -35,7 +35,9 @@ Evidence for the claims above:
 ## What Changes
 
 - NEW routes /api/dustpan/v1/scim/v2/Users and /api/dustpan/v1/scim/v2/Users/{id}, and NEW routes under /api/dustpan/v1/scim/v2: Groups, ServiceProviderConfig, Schemas, ResourceTypes.
-- NEW routes for the SCIM credential: create, rotate, revoke.
+- NEW routes for the SCIM credential: create, rotate, revoke. Each change needs server:manage-sign-in and a fresh authentication, writes an audit entry and a WARN line, and fails with 500 and no change when the audit write fails. (Moved from one-membership-function-identity-provider.)
+- An alert 168 hours before a SCIM credential expires: one audit entry and one WARN line for each credential and expiry value, kept in a stored alert record. (Moved from one-membership-function-identity-provider.)
+- A SCIM PATCH is atomic. A SCIM Bulk request answers a status for each operation. A refused add answers the SCIM error access.denied that names the group and the rule. (Moved from one-membership-function-identity-provider.)
 - A provisioning port with a conformance suite, and a service that writes persons with source scim, groups and memberships.
 - A SCIM removal disables the person, adds 1 to the session generation and disables the access tokens. The revocation setting revokes them.
 - Audit entries for each SCIM write, disable and revocation.
@@ -88,11 +90,24 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 **ADR 70: Act-as reach, identity provider groups and break-glass accounts** (not owner-tagged).
 
-- Decisions that apply: 19 (extended).
+- Decisions that apply: 19 (extended), 22 (extended).
 - Changed by: ADR 142 changes decision 26; ADR 142 extends decision 13; ADR 210 changes; ADR 216 changes decisions 11, 23, 24 and 28; ADR 222 extends decisions 16, 17 and 23; ADR 227 extends decisions 16, 17 and 23; ADR 245 changes decisions 26 and 27; ADR 306 changes decisions 24, 25 and 26; ADR 306 extends decision 21; ADR 320 extends decision 12; ADR 321 extends decision 19; ADR 332 extends decisions 12, 14, 16 and 22; ADR 354 changes decision 13; ADR 369 changes decision 9. Chain to the end: ADR 142, ADR 210, ADR 216, ADR 222, ADR 227, ADR 245, ADR 306, ADR 320, ADR 321, ADR 332, ADR 354, ADR 369, ADR 149, ADR 297, ADR 247, ADR 286, ADR 273, ADR 335, ADR 351, ADR 301, ADR 339, ADR 295, ADR 370, ADR 333.
 - Current rule: this ADR, with ADR 142, 210, 216, 222, 227, 245, 306, 320, 321, 332, 354, 369.
 - Quote: "A termination applies at once."
-- Effect: A SCIM DELETE disables the person with no delay.
+- Quote: "A change to a trusted identity provider, a claim mapping, an account
+      matching rule or a SCIM token is a sensitive action on the
+      installation. Each change raises an alert."
+- Quote: "The server raises an alert before a SCIM token expires."
+- Effect: A SCIM DELETE disables the person with no delay. A SCIM credential change is a sensitive action with an audit entry and a WARN line. The server writes an alert 168 hours before a SCIM credential expires.
+- Conflict: none.
+
+**ADR 227: One fresh authentication window** (owner-tagged: decision 2).
+
+- Decisions that apply: 2 (current).
+- Changed by: -. Chain to the end: none.
+- Current rule: this ADR.
+- Quote: "One window everywhere (owner)."
+- Effect: A SCIM credential change checks the one fresh authentication window. It adds no window of its own.
 - Conflict: none.
 
 **ADR 320: One sign-in path for every sign-in method** (owner-tagged: decision 14).
@@ -146,5 +161,7 @@ Questions considered and answered:
 - Does SCIM need a new group model? No. ADR 55 decision 4 says SCIM groups are the groups of ADR 52. ADR 332 decision 9 says SCIM uses the same mapping.
 - What happens to sessions and tokens on removal? ADR 55 decision 9 and ADR 70 decision 19: disable at once and keep. ADR 297 decision 12 gives the session generation.
 - Can SCIM remove the last break-glass principal? No. ADR 306 decision 3 refuses it.
+- Is a SCIM PATCH partial or atomic, and what does a Bulk request answer? PM decision: a PATCH is atomic (RFC 7644 section 3.5.2), and a Bulk request answers a status for each operation (RFC 7644 section 3.7). Moved from one-membership-function-identity-provider.
+- Which channel carries a SCIM credential alert? PM decision: an audit entry and a WARN line with the injected logger, and a stored alert record for the expiry alert so that a restart writes no second alert. Moved from one-membership-function-identity-provider.
 
 Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs. Every quote, path and ADR citation was checked by code.
