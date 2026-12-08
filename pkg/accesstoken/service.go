@@ -224,7 +224,7 @@ func (s *Service) Create(
 	}
 
 	n, err := s.newToken(
-		tokenSpec{
+		ctx, tokenSpec{
 			at:          at,
 			expiresAt:   expiresAt,
 			principalID: p.ID,
@@ -499,7 +499,7 @@ func (s *Service) Rotate(
 		return Rotation{}, Secret{}, err
 	}
 
-	n, err := s.newToken(tokenSpec{
+	n, err := s.newToken(ctx, tokenSpec{
 		at:          at,
 		expiresAt:   expiresAt,
 		principalID: old.PrincipalID,
@@ -1048,7 +1048,7 @@ type tokenSpec struct {
 }
 
 // newToken returns a new token record with its secret and digest.
-func (s *Service) newToken(spec tokenSpec) (issued, error) {
+func (s *Service) newToken(ctx context.Context, spec tokenSpec) (issued, error) {
 	// Defense in depth: every caller takes the kind from a closed set, and the
 	// store refuses an unknown kind on write too. This check stays so that a
 	// new caller cannot issue a token that the read path refuses.
@@ -1057,6 +1057,11 @@ func (s *Service) newToken(spec tokenSpec) (issued, error) {
 	}
 
 	secret, err := newSecret()
+	if err != nil {
+		return issued{}, err
+	}
+
+	makerID, err := s.makerID(ctx, spec)
 	if err != nil {
 		return issued{}, err
 	}
@@ -1073,9 +1078,32 @@ func (s *Service) newToken(spec tokenSpec) (issued, error) {
 		Kind:        spec.kind,
 		ReplacedBy:  "",
 		CreatedBy:   spec.createdBy,
+		MakerID:     makerID,
 	}
 
 	return issued{token: t, secret: secret, digest: DigestOf(secret)}, nil
+}
+
+// makerID returns the stable ID of the principal that made a service token,
+// or empty when its maker is no principal: a bootstrap admin token or the
+// host operator. The later check of the maker reads this ID, not the subject.
+// Other kinds of token have no check of the maker and no ID. A failed read
+// returns its error, so no token is made with an unknown maker (fail closed).
+func (s *Service) makerID(ctx context.Context, spec tokenSpec) (string, error) {
+	if spec.kind != KindService || spec.createdBy == "" {
+		return "", nil
+	}
+
+	p, err := s.principals.GetPrincipalBySubject(ctx, spec.createdBy)
+	if errors.Is(err, principal.ErrNotFound) {
+		return "", nil
+	}
+
+	if err != nil {
+		return "", fmt.Errorf("read the maker %q of the access token: %w", spec.createdBy, err)
+	}
+
+	return p.ID, nil
 }
 
 // checkRotateOwner returns ErrPrincipalNotFound when the principal of t

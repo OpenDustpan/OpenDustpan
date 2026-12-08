@@ -205,12 +205,20 @@ func accessPlanCases(ctx context.Context, q *db.Queries) []accessPlanCase {
 		},
 		{
 			name: "CreateFirstHostToken",
-			args: "('t-x', 'x', 'x', 'x', '1', '2', 'x', 'p-x', '1')",
+			args: "('t-x', 'x', 'x', 'x', '1', '2', 'x', 'x', 'p-x', '1')",
 			pkey: "principals_pkey",
 			send: func() error {
 				_, err := q.CreateFirstHostToken(ctx, db.CreateFirstHostTokenParams{
-					ID: "t-x", Name: "x", Kind: "x", Digest: "x", CreatedAtMs: 1, ExpiresAtMs: 2, CreatedBy: "x",
-					PrincipalID: "p-x", WindowMs: 1,
+					ID:          "t-x",
+					Name:        "x",
+					Kind:        "x",
+					Digest:      "x",
+					CreatedAtMs: 1,
+					ExpiresAtMs: 2,
+					CreatedBy:   "x",
+					MakerID:     "x",
+					PrincipalID: "p-x",
+					WindowMs:    1,
 				})
 
 				return err

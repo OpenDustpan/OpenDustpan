@@ -848,7 +848,7 @@ func mustOldToken(t *testing.T, s Store, principalID string, created time.Time) 
 	tok := accesstoken.Token{
 		CreatedAt: created, ExpiresAt: testNow().Add(24 * time.Hour), LastUsedAt: time.Time{},
 		RevokedAt: time.Time{}, DisabledAt: time.Time{}, ID: "tok-1", PrincipalID: principalID, Name: "laptop",
-		Kind: accesstoken.KindPersonal, ReplacedBy: "", CreatedBy: principalID,
+		Kind: accesstoken.KindPersonal, ReplacedBy: "", CreatedBy: principalID, MakerID: "",
 	}
 	d := accesstoken.Digest(digest(9))
 

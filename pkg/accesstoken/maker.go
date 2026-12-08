@@ -15,12 +15,13 @@ import (
 // MakerChecker decides whether the maker of a service token still has an
 // act-as path to the principal of the token. access.Service meets it.
 type MakerChecker interface {
-	// CanActAs reports whether the subject maker holds
-	// principal:manage-tokens on the principal principalID, through any
-	// grant, directly or through a group, or as a bootstrap admin. A maker
-	// that is not a principal any more, or that is disabled, has no path.
-	// An error means that it could not decide.
-	CanActAs(ctx context.Context, maker, principalID string) (bool, error)
+	// CanActAs reports whether the maker holds principal:manage-tokens on
+	// the principal principalID, through any grant, directly or through a
+	// group, or as a bootstrap admin. A maker that is not a principal any
+	// more, or that is disabled, has no path. A principal that was made again
+	// with the subject of the maker is not the maker. An error means that it
+	// could not decide.
+	CanActAs(ctx context.Context, maker access.Maker, principalID string) (bool, error)
 }
 
 // Cause names the committed change after which the server checks the makers
@@ -52,6 +53,7 @@ const (
 // token whose maker lost the act-as path.
 const (
 	changeMaker    = "maker"
+	changeMakerID  = "makerId"
 	changeCause    = "cause"
 	changeCausedBy = "causedBy"
 )
@@ -123,7 +125,7 @@ func (s *Service) RevokeLostMakers(ctx context.Context, cause Cause) (RevokeResu
 // makerKey is one maker and one principal, so a check decides each pair
 // once.
 type makerKey struct {
-	maker     string
+	maker     access.Maker
 	principal string
 }
 
@@ -138,13 +140,13 @@ func (s *Service) checkMakerOf(
 		return false, nil
 	}
 
-	key := makerKey{maker: t.CreatedBy, principal: t.PrincipalID}
+	key := makerKey{maker: makerOf(t), principal: t.PrincipalID}
 
 	can, known := decided[key]
 	if !known {
 		var err error
 
-		can, err = s.makers.CanActAs(ctx, t.CreatedBy, t.PrincipalID)
+		can, err = s.makers.CanActAs(ctx, makerOf(t), t.PrincipalID)
 		if err != nil {
 			return false, fmt.Errorf("check the maker of access token %q: %w", t.ID, err)
 		}
@@ -180,9 +182,16 @@ func lostMakerEntry(at time.Time, t Token, cause Cause, reason string) audit.Ent
 		{Key: changeCause, Old: nil, New: cause.Action + " " + cause.Object, Layer: "", TakesEffect: ""},
 		{Key: changeCausedBy, Old: nil, New: cause.Subject, Layer: "", TakesEffect: ""},
 		{Key: changeMaker, Old: nil, New: t.CreatedBy, Layer: "", TakesEffect: ""},
+		{Key: changeMakerID, Old: nil, New: t.MakerID, Layer: "", TakesEffect: ""},
 	}
 
 	return change(e, at, TokenRef(t.PrincipalID, t.ID))
+}
+
+// makerOf returns the maker of t: its stable principal ID and its subject as
+// a label.
+func makerOf(t Token) access.Maker {
+	return access.Maker{ID: t.MakerID, Subject: t.CreatedBy}
 }
 
 // useCause returns the cause of a check at the use of the token t.
@@ -211,7 +220,7 @@ func (s *Service) checkMakerAtUse(ctx context.Context, t Token) error {
 		return nil
 	}
 
-	can, err := s.makers.CanActAs(ctx, t.CreatedBy, t.PrincipalID)
+	can, err := s.makers.CanActAs(ctx, makerOf(t), t.PrincipalID)
 	if err != nil {
 		return fmt.Errorf("check the maker of access token %q: %w", t.ID, err)
 	}

@@ -198,9 +198,15 @@ the object of the token and this reason:
 the maker of the service token has no act-as path to its principal
 ```
 
-The entry has three changes: `maker` is the subject of the maker, `cause` is
+The entry has four changes: `maker` is the subject of the maker, `makerId` is
+the stable ID of the maker (empty for a bootstrap admin token), `cause` is
 the action and the object of the change, and `causedBy` is the subject of the
 caller of the change.
+
+The server keeps the maker by its stable ID, not by its subject. A person who
+is deleted and made again with the same subject is a new principal. It is not
+the maker of the old token, so the old token has no path and the server
+revokes it.
 
 The server also checks the maker each time a service token is used. This
 covers a path that ends in another way, for example a sync of the groups of
