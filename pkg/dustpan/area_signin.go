@@ -357,21 +357,11 @@ type groupClaimStore interface {
 }
 
 // protectedGroupsOf returns the protected-group check of a group claim sync.
-// A check that fails gives every group of the list as protected, so that an
-// error never lets a claim add a membership.
+// A check that fails returns its error unchanged. The applier then refuses
+// each add with the reason that the check failed, and the sync fails closed.
 func protectedGroupsOf(reach access.ReachConfig) groupclaims.ProtectedGroups {
 	return func(ctx context.Context, ids []string) (map[string]bool, error) {
-		found, err := access.ProtectedGroups(ctx, reach, ids)
-		if err != nil {
-			all := make(map[string]bool, len(ids))
-			for _, id := range ids {
-				all[id] = true
-			}
-
-			return all, nil
-		}
-
-		return found, nil
+		return access.ProtectedGroups(ctx, reach, ids)
 	}
 }
 

@@ -119,38 +119,60 @@ func TestSignInAppliesGroupClaims(t *testing.T) {
 func assertClaimAudit(t *testing.T, st *sqlite.Store, groups map[string]string) {
 	t.Helper()
 
-	list, err := st.List(t.Context(), audit.ServerScope, audit.Page{Size: audit.MaxPageSize, Before: 0})
-	if err != nil {
-		t.Fatalf("list the entries of the installation scope: %v", err)
-	}
+	refused, added := claimEntries(t, st)
 
-	refused := map[string]int{}
-	added := map[string]int{}
-
-	for i := range list.Entries {
-		switch e := &list.Entries[i]; e.Action {
-		case principal.AuditActionClaimRefuse:
-			refused[e.Object]++
-		case principal.AuditActionClaimAdd:
-			added[e.Object]++
-		default:
-		}
+	wantReason := map[string]string{
+		claimClosedGroup:    "the group is closed to the identity provider",
+		claimProtectedGroup: "the group is protected",
 	}
 
 	for _, name := range []string{claimClosedGroup, claimProtectedGroup} {
-		if refused["group:"+groups[name]] != 1 {
-			t.Errorf(
-				"refusal entries of group %s = %d, want 1 (all: %v)",
-				name,
-				refused["group:"+groups[name]],
-				refused,
-			)
+		got := refused["group:"+groups[name]]
+		if len(got) != 1 || got[0] != wantReason[name] {
+			t.Errorf("refusal reasons of group %s = %q, want [%q]", name, got, wantReason[name])
 		}
 	}
 
 	if len(added) != 1 || added["group:"+groups[claimOpenGroup]] != 1 {
 		t.Errorf("add entries = %v, want one for group %s", added, claimOpenGroup)
 	}
+}
+
+// claimEntries reads the installation scope. It returns the reasons of the
+// refusal entries by object, and the count of the add entries by object.
+func claimEntries(t *testing.T, st *sqlite.Store) (map[string][]string, map[string]int) {
+	t.Helper()
+
+	list, err := st.List(t.Context(), audit.ServerScope, audit.Page{Size: audit.MaxPageSize, Before: 0})
+	if err != nil {
+		t.Fatalf("list the entries of the installation scope: %v", err)
+	}
+
+	refused := map[string][]string{}
+	added := map[string]int{}
+
+	for i := range list.Entries {
+		switch e := &list.Entries[i]; e.Action {
+		case principal.AuditActionClaimRefuse:
+			refused[e.Object] = append(refused[e.Object], reasonOf(e))
+		case principal.AuditActionClaimAdd:
+			added[e.Object]++
+		default:
+		}
+	}
+
+	return refused, added
+}
+
+// reasonOf returns the reason change of an audit entry, or an empty string.
+func reasonOf(e *audit.Entry) string {
+	for _, c := range e.Changes {
+		if c.Key == "reason" {
+			return c.New
+		}
+	}
+
+	return ""
 }
 
 // seedClaimGroups stores the three groups, a mapping of each to its name for
