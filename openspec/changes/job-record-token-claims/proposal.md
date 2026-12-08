@@ -10,7 +10,7 @@ The user path this change must make work:
 
 1. **API.** Set the protected branches in the source filter of the namespace
 2. **API.** Start a job from a ref and read, in the job record, whether the ref was protected
-3. **CLI.** Read the job record and see the ref, the protected flag and the source of the start
+3. **CLI.** None in this change: the CLI has no command that shows a job record. The job answer of the REST API shows the ref, the protected flag and the source of the start.
 4. **E2e.** Start one job from a protected ref and one from another ref, and read both flags
 5. **Docs page.** Read which job facts the server fixes at start
 

@@ -85,13 +85,16 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 		Authorizer: unitLimits{grants: cfg.authorizer, limited: gate.LimitedAuthorizer(cfg.authorizer, svc.gates)},
 		Gates:      jobGates{snapshots: gates, members: facts},
 		Fences:     jobFences{namespaces: svc.namespaces}, Denials: denials,
-		Freezes: freezes, Switches: nil, Now: cfg.now, NewID: nil,
+		RefProtected: nil,
+		Freezes:      freezes, Switches: nil, Now: cfg.now, NewID: nil,
 		Log: log, Approvers: &approvers, MaxPlanAge: 0, Groups: jobGroups{principals: principalStoreOf(cfg)},
 		// The store of job logs: setJobArtifacts sets it.
 		Artifacts: nil,
 		// The same setting decides in the handler, the service and the store.
 		FreshGuard: freshGuard,
 	}
+
+	setJobRefProtected(&svcCfg, cfg)
 
 	if err := setJobArtifacts(&svcCfg, svc, cfg); err != nil {
 		return nil, err
@@ -103,6 +106,15 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 	}
 
 	return starter, nil
+}
+
+// setJobRefProtected gives the service the source filters of the namespace,
+// which decide whether the ref of a start is protected. Nil keeps
+// RefProtected false for every start.
+func setJobRefProtected(c *job.ServiceConfig, cfg *settings) {
+	if cfg.sourceFilters != nil {
+		c.RefProtected = jobRefProtected{filters: cfg.sourceFilters}
+	}
 }
 
 // setStoreFreshResolver gives the job store the same setting that the service
