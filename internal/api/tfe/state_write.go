@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/internal/bodygate"
 	"opendustpan.org/opendustpan/internal/token"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -218,6 +219,19 @@ func (h *Handler) createStateVersion(
 		return
 	}
 
+	// A declare under the lock of the caller met the gates at that lock. Each
+	// other declare met no gate at a lock, so the gates and the access limit
+	// run here, before the version exists.
+	//
+	// Defense in depth: the domain refuses an unlocked write without the
+	// switch and the permission. This check does not rely on that refusal: a
+	// token with an access limit meets the limit here all the same.
+	if !holdsLock(ws, p.Subject) && !h.guardStateWrite(
+		w, r, p, obj, newStateCheck(identity.ActionUnitWriteUnlocked, gate.OperationUnlockedWrite),
+	) {
+		return
+	}
+
 	// The domain reports each override the declare uses, before it writes: the
 	// audit entry of that override is written by the record callback, and a
 	// failed entry refuses the declare (ADR 41, decision 5).
@@ -239,6 +253,12 @@ func (h *Handler) createStateVersion(
 	}
 
 	h.writeStateVersionCreate(ctx, w, r, pending)
+}
+
+// holdsLock reports whether holder holds the lock of ws. Only a write of the
+// lock holder skips the gates, because its lock met them.
+func holdsLock(ws workspace.Workspace, holder string) bool {
+	return ws.Lock.Locked() && ws.Lock.Holder == holder
 }
 
 // lineageLockedDetail names the force-unlock command in a refused state

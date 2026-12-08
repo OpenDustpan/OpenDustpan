@@ -15,11 +15,10 @@ import (
 	"opendustpan.org/opendustpan/internal/api/idempotent"
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/route"
-	"opendustpan.org/opendustpan/internal/clientip"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/pagetoken"
 	"opendustpan.org/opendustpan/internal/registry/service"
-	"opendustpan.org/opendustpan/internal/requestid"
+	"opendustpan.org/opendustpan/internal/requestfacts"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/idempotency"
@@ -151,11 +150,13 @@ func toKey(k registry.KeyRecord) keyDocument {
 
 // callerOf returns the caller of the service for a request.
 func callerOf(r *http.Request, p identity.Principal) *service.Caller {
+	facts := requestfacts.Read(r, sessionauth.AuditChannel(r, channelHeader))
+
 	by := audit.Entry{
 		At: time.Time{}, Namespace: "", Subject: "", IDPSubject: "", TokenID: "", Action: "", Object: "",
-		Version: "", ValuePath: "", ValueCount: nil, Changes: nil, SourceIP: clientip.String(r),
-		UserAgent: audit.UserAgentFromHeader(userAgent(r)), Channel: sessionauth.AuditChannel(r, channelHeader),
-		Kind: audit.KindChange, Outcome: audit.OutcomeSuccess, RequestID: requestid.FromContext(r.Context()),
+		Version: "", ValuePath: "", ValueCount: nil, Changes: nil, SourceIP: facts.SourceIP(),
+		UserAgent: facts.UserAgent(), Channel: facts.Channel(),
+		Kind: audit.KindChange, Outcome: audit.OutcomeSuccess, RequestID: facts.RequestID(),
 		ObjectID: "", PrevHash: "", Hash: "", Sequence: 0, FenceVersion: 0, Reason: "", PrincipalKind: string(p.Kind),
 		JobID:  p.JobID,
 		Origin: nil,

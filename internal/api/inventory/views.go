@@ -15,9 +15,8 @@ import (
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/route"
-	"opendustpan.org/opendustpan/internal/clientip"
 	"opendustpan.org/opendustpan/internal/errcode"
-	"opendustpan.org/opendustpan/internal/requestid"
+	"opendustpan.org/opendustpan/internal/requestfacts"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/idempotency"
@@ -269,11 +268,13 @@ func (h *Handler) viewCaller(
 // viewAuditTemplate returns the fields of the audit entry that the request
 // knows. The service fills the rest.
 func viewAuditTemplate(r *http.Request) audit.Entry {
+	facts := requestfacts.Read(r, sessionauth.AuditChannel(r, channelHeader))
+
 	return audit.Entry{
 		At: time.Time{}, Namespace: "", Subject: "", IDPSubject: "", TokenID: "", Action: "", Object: "",
-		Version: "", ValuePath: "", ValueCount: nil, Changes: nil, SourceIP: clientip.String(r),
-		UserAgent: audit.UserAgentFromHeader(userAgent(r)), Channel: sessionauth.AuditChannel(r, channelHeader),
-		Kind: audit.KindChange, Outcome: audit.OutcomeSuccess, RequestID: requestid.FromContext(r.Context()),
+		Version: "", ValuePath: "", ValueCount: nil, Changes: nil, SourceIP: facts.SourceIP(),
+		UserAgent: facts.UserAgent(), Channel: facts.Channel(),
+		Kind: audit.KindChange, Outcome: audit.OutcomeSuccess, RequestID: facts.RequestID(),
 		ObjectID: "", PrevHash: "", Hash: "", Sequence: 0, FenceVersion: 0, Reason: "", PrincipalKind: "", JobID: "",
 		Origin: nil,
 	}

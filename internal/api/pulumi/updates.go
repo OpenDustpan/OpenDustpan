@@ -601,7 +601,7 @@ func (h *Handler) auditItemKeyRefusal(r *http.Request, call LeaseCall) {
 		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: "", Credential: "", JobID: "",
 	}
 
-	entry := requestEntry(ctx, r, p, obj, auditDetail{
+	entry := requestEntry(r, p, obj, auditDetail{
 		at:         time.Now().UTC(),
 		action:     string(identity.ActionUnitWrite),
 		version:    call.ID.String(),

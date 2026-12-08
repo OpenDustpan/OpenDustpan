@@ -1,5 +1,5 @@
 ---
-version: 7
+version: 8
 ---
 
 Issue: #615, #617, #619, #626.
@@ -14,6 +14,7 @@ The user path this change must make work:
 2. **API.** Set or clear group trust with PUT or DELETE on the new route /api/server/groups/{id}/trust, with a fresh step. Read the refusal when the step is stale, no factor is enrolled, or the reach is not covered.
 3. **API.** Turn full sync on or off through the settings resource.
 4. **E2e.** Run the path against the real server with the access token of a site administrator principal on PUT and DELETE /api/server/groups/{id}/trust, and check the audit entry of each change.
+5. **E2e.** A person signs in through an LDAP provider that sends group claims. The server applies the mapped membership through the one membership function, and refuses an add to a closed or a protected group with an audit entry.
 
 Errors the person may hit, and the one command that helps:
 
@@ -36,6 +37,7 @@ Evidence for the claims above:
 - Trust overrides the protected-group refusal for that group, as ADR 70 decision 16 says. A group that a person closed with the switch of ADR 70 decision 15 stays closed. A cleared group refuses the add again.
 - The membership function skips the protected-group refusal for a trusted group, and for every group when full sync is on. A sync reads the trust value committed when it starts. A removed and recreated group has a new stable ID and starts not trusted.
 - When full sync is on, each removal is final with no suspension.
+- The server wires the group-claim applier into the sign-in service, with the protected check over `access.ProtectedGroups` injected. Today the sign-in service has no applier, so no sign-in applies group claims and the trust rules have no production caller. A store with no applier fails the start of the server.
 - The rules go into the one function `ApplyGroupClaims` (`internal/store/groupclaims/groupclaims.go`), after the closed and protected rules of one-membership-function-identity-provider. This change takes over its trusted, full-sync, closed-plus-trusted and closed-plus-full-sync cases and the race with a trust change.
 - Full sync setting, registered through the generic settings API of its dependency, with the action server:manage-sign-in on the installation, a fresh step and an audit entry. Provisional decision: the API is the only layer until the owner confirms.
 - Schema edits go into the baseline of each dialect in place and into the backup table list. This supersedes the numbered migrations that the issues name, because no tag has shipped. A dev installation runs `opendustpan dev reset`.
@@ -71,6 +73,8 @@ Each fact names its file, line and function on main. The change specifies only t
 - Membership column suspended_at_ms exists in the backup table list. (`pkg/backup/portable_tables.go:554 (func portable table list)`)
 - The settings registry holds soft-delete-retention in the CLI package. (`internal/cli/settings.go:345 (func settings registry)`)
 - A test covers group grants. (`pkg/access/access_test.go:394 (func TestGroupGrants)`)
+- The sign-in service is built with no group-claim applier. (`pkg/dustpan/area_signin.go:403 (Groups: nil in signinsvc.Config)`)
+- The protected check of a list of groups has one production caller, the group list of the server API. (`pkg/access/protected_batch.go:25 (func ProtectedGroups)`, `internal/api/server/principals.go:413`)
 
 ## Owner decisions that apply
 
