@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -116,7 +117,9 @@ func beginPlanTx(t *testing.T, s *Store, p purgePlan) pgx.Tx {
 	t.Cleanup(func() {
 		// The commit ends the transaction, so a closed transaction is not an
 		// error here, and the test checks the commit.
-		_ = tx.Rollback(context.WithoutCancel(t.Context())) //nolint:errcheck // See the comment above.
+		if err := tx.Rollback(context.WithoutCancel(t.Context())); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
+			t.Errorf("roll back the transaction of the %s: %v", p.name, err)
+		}
 	})
 
 	for _, guc := range p.gucs {
