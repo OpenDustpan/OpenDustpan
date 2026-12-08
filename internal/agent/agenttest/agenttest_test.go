@@ -14,6 +14,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/agent"
 	"opendustpan.org/opendustpan/internal/agent/agenttest"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/durable/durabletest"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -533,6 +534,30 @@ func validNewRun(req agent.NewRun) bool {
 	return req.ID != "" && req.Key != "" && req.Subject != "" && req.Prompt != "" && req.Limits.Validate() == nil
 }
 
+// allowAllReap is the authorizer of a test of the reap that does not test the
+// authorization: it allows each action.
+type allowAllReap struct{}
+
+func (allowAllReap) Authorize(context.Context, identity.Principal, identity.Action, identity.Object) error {
+	return nil
+}
+
+// discardRefusals is the refusal auditor of a test that expects no refusal.
+type discardRefusals struct{}
+
+func (discardRefusals) AppendServer(_ context.Context, e audit.Entry) (audit.Entry, error) {
+	return e, nil
+}
+
+// reapConfig returns the configuration of a reap of runs as the principal of
+// its purpose, with an authorizer that allows it.
+func reapConfig(runs agent.RunStore) agent.ReapConfig {
+	return agent.ReapConfig{
+		Principal: principal("housekeeping:agent-reaper"), Authorizer: allowAllReap{}, Audit: discardRefusals{},
+		Runs: runs, Now: time.Now,
+	}
+}
+
 func TestReap(t *testing.T) {
 	t.Parallel()
 
@@ -540,7 +565,9 @@ func TestReap(t *testing.T) {
 	runs := newFakeRuns(ops)
 	run := orphanWithExpiredReveal(t, ops, runs)
 
-	spec := agent.ReapKind(runs)
+	cfg := reapConfig(runs)
+
+	spec := agent.ReapKind(cfg)
 	if spec.Kind != agent.KindReap || len(spec.Steps) != 1 || agent.ReapSchedule().Kind != agent.KindReap {
 		t.Fatalf("ReapKind() = %+v, want one step of the kind of the reap schedule", spec)
 	}
@@ -557,7 +584,7 @@ func TestReap(t *testing.T) {
 		t.Fatalf("Get() = %+v, %v, want the run failed with turn-failed", got, err)
 	}
 
-	if res, err := agent.Reap(t.Context(), runs); err != nil || res != (agent.ReapResult{Swept: 0, Reaped: 0}) {
+	if res, err := agent.Reap(t.Context(), cfg); err != nil || res != (agent.ReapResult{Swept: 0, Reaped: 0}) {
 		t.Fatalf("second Reap() = %+v, %v, want nothing to do", res, err)
 	}
 }

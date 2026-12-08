@@ -12,7 +12,6 @@ import (
 	"opendustpan.org/opendustpan/internal/localusersvc"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
-	"opendustpan.org/opendustpan/pkg/history"
 	"opendustpan.org/opendustpan/pkg/installation"
 	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/localuser/blocklist"
@@ -328,7 +327,7 @@ func TestPruneLocksKeepsRecentCountsWithItsRecord(t *testing.T) {
 
 	f.fail(t, 1, "alice")
 
-	res, err := localusersvc.PruneLocks(t.Context(), f.store, newFakePruneClock().clock())
+	res, err := f.prune(t.Context(), f.store, newFakePruneClock().clock())
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
@@ -357,7 +356,7 @@ func TestPruneLocksKeepsRecentCountsWithItsRecord(t *testing.T) {
 func checkPruneEntry(t *testing.T, e *audit.Entry) {
 	t.Helper()
 
-	if e.Subject != history.ServerSubject || e.PrincipalKind != audit.PrincipalKindService ||
+	if e.Subject != pruneSubject || e.PrincipalKind != audit.PrincipalKindService ||
 		e.Reason != localusersvc.ReasonNameLocksPruned || e.Object != localusersvc.NameLocksObject {
 		t.Fatalf("entry of the prune = %+v, want the server, the reason and the object", e)
 	}
@@ -388,13 +387,13 @@ func TestPruneLocksFailsClosed(t *testing.T) {
 
 	f := newFixture(t)
 
-	if _, err := localusersvc.PruneLocks(t.Context(), nil, newFakePruneClock().clock()); !errors.Is(
+	if _, err := f.prune(t.Context(), nil, newFakePruneClock().clock()); !errors.Is(
 		err, localusersvc.ErrMissingDependency,
 	) {
 		t.Fatalf("prune with no counter = %v, want ErrMissingDependency", err)
 	}
 
-	_, err := localusersvc.PruneLocks(t.Context(), failingPrune{NameLockCounter: f.store}, newFakePruneClock().clock())
+	_, err := f.prune(t.Context(), failingPrune{NameLockCounter: f.store}, newFakePruneClock().clock())
 	if !errors.Is(err, errDiskOnFire) {
 		t.Fatalf("prune with a failing store = %v, want its error", err)
 	}
@@ -529,7 +528,7 @@ func TestPruneLocksRunsAgainWhileBatchesAreFull(t *testing.T) {
 	full := int64(authgate.MaxNamePruneRows)
 	b := &batchPrune{NameLockCounter: nil, after: nil, calls: 0, batches: []int64{full, full, full, 7, full}}
 
-	res, err := localusersvc.PruneLocks(t.Context(), b, newFakePruneClock().clock())
+	res, err := runPrune(t.Context(), b, newFakePruneClock().clock())
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
@@ -559,7 +558,7 @@ func TestPruneLocksStopsWhenItsContextEnds(t *testing.T) {
 		b.batches[i] = full
 	}
 
-	res, err := localusersvc.PruneLocks(ctx, b, newFakePruneClock().clock())
+	res, err := runPrune(ctx, b, newFakePruneClock().clock())
 	if !errors.Is(err, context.Canceled) || res.StopReason != localusersvc.PruneStopContext {
 		t.Fatalf("prune = %+v, %v, want the error of the context and the stop reason %q",
 			res, err, localusersvc.PruneStopContext)
@@ -581,7 +580,7 @@ func TestPruneLocksKeepsTheCountOfBatchesBeforeAnError(t *testing.T) {
 		batchPrune{NameLockCounter: nil, after: nil, calls: 0, batches: []int64{full, full}},
 	}
 
-	res, err := localusersvc.PruneLocks(t.Context(), b, newFakePruneClock().clock())
+	res, err := runPrune(t.Context(), b, newFakePruneClock().clock())
 	if !errors.Is(err, errDiskOnFire) || res.Deleted != 2*full {
 		t.Fatalf("prune = %+v, %v, want %d deleted and the error of the store", res, err, 2*full)
 	}
@@ -665,7 +664,7 @@ func TestPruneLocksStopsAtTheTimeBoundWithNoError(t *testing.T) {
 		b.batches[i] = full
 	}
 
-	res, err := localusersvc.PruneLocks(t.Context(), b, c.clock())
+	res, err := runPrune(t.Context(), b, c.clock())
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
@@ -691,7 +690,7 @@ func TestPruneLocksStopReasons(t *testing.T) {
 	full := int64(authgate.MaxNamePruneRows)
 
 	b := &batchPrune{NameLockCounter: nil, after: nil, calls: 0, batches: []int64{full, 3}}
-	if res, err := localusersvc.PruneLocks(t.Context(), b, newFakePruneClock().clock()); err != nil ||
+	if res, err := runPrune(t.Context(), b, newFakePruneClock().clock()); err != nil ||
 		res.StopReason != localusersvc.PruneStopShortBatch || res.Batches != 2 {
 		t.Fatalf("short batch: %+v, %v", res, err)
 	}
@@ -700,13 +699,13 @@ func TestPruneLocksStopReasons(t *testing.T) {
 	cancel()
 
 	b = &batchPrune{NameLockCounter: nil, after: nil, calls: 0, batches: []int64{full, full}}
-	if res, err := localusersvc.PruneLocks(ctx, b, newFakePruneClock().clock()); !errors.Is(err, context.Canceled) ||
+	if res, err := runPrune(ctx, b, newFakePruneClock().clock()); !errors.Is(err, context.Canceled) ||
 		res.StopReason != localusersvc.PruneStopContext || res.Batches != 1 {
 		t.Fatalf("context: %+v, %v", res, err)
 	}
 
 	e := &errAfterPrune{batchPrune{NameLockCounter: nil, after: nil, calls: 0, batches: []int64{full}}}
-	if res, err := localusersvc.PruneLocks(t.Context(), e, newFakePruneClock().clock()); err == nil ||
+	if res, err := runPrune(t.Context(), e, newFakePruneClock().clock()); err == nil ||
 		res.StopReason != localusersvc.PruneStopError || res.Batches != 1 || res.Deleted != full {
 		t.Fatalf("error: %+v, %v", res, err)
 	}
@@ -740,7 +739,7 @@ func TestPruneLocksChecksItsContextAfterThePause(t *testing.T) {
 		Pause: func(context.Context, time.Duration) bool { return true },
 	}
 
-	res, err := localusersvc.PruneLocks(ctx, b, clock)
+	res, err := runPrune(ctx, b, clock)
 	if !errors.Is(err, context.Canceled) || res.StopReason != localusersvc.PruneStopContext ||
 		res.Batches != stopAfter || b.calls != stopAfter {
 		t.Fatalf("prune = %+v, %v after %d calls, want %d batches, the stop reason %q and the error of the context",
@@ -762,7 +761,7 @@ func TestPruneLocksStopsWhenThePauseEndsEarly(t *testing.T) {
 		Pause: func(context.Context, time.Duration) bool { return false },
 	}
 
-	res, err := localusersvc.PruneLocks(t.Context(), b, clock)
+	res, err := runPrune(t.Context(), b, clock)
 	if !errors.Is(err, localusersvc.ErrPrunePauseEnded) {
 		t.Fatalf("error = %v, want ErrPrunePauseEnded", err)
 	}
@@ -782,7 +781,7 @@ func TestPruneLocksNeedsAClock(t *testing.T) {
 	t.Parallel()
 
 	b := &batchPrune{NameLockCounter: nil, after: nil, calls: 0, batches: nil}
-	if _, err := localusersvc.PruneLocks(t.Context(), b, localusersvc.PruneClock{Now: nil, Pause: nil}); !errors.Is(
+	if _, err := runPrune(t.Context(), b, localusersvc.PruneClock{Now: nil, Pause: nil}); !errors.Is(
 		err, localusersvc.ErrMissingDependency,
 	) {
 		t.Fatalf("prune with no clock = %v, want ErrMissingDependency", err)

@@ -905,6 +905,7 @@ func newUpdatesFull(
 	sealer := secrettest.NewMemorySealer()
 
 	svc, err := stack.NewUpdates(stack.UpdatesConfig{
+		CheckpointSweep:    stacktest.CheckpointSweep(t),
 		Membership:         stacktest.PlacedAll(),
 		Sealer:             sealer,
 		BlobGuard:          guard,
@@ -2343,6 +2344,7 @@ func (f updatesFixture) withStacks(t *testing.T, stacks stack.CheckpointStacks) 
 	t.Helper()
 
 	svc, err := stack.NewUpdates(stack.UpdatesConfig{
+		CheckpointSweep:    stacktest.CheckpointSweep(t),
 		Membership:         stacktest.PlacedAll(),
 		Sealer:             f.sealer,
 		BlobGuard:          blobguardtest.None{},
@@ -2450,10 +2452,11 @@ func (f updatesFixture) withKeepSetHook(t *testing.T, before func()) *stack.Upda
 	t.Helper()
 
 	svc, err := stack.NewUpdates(stack.UpdatesConfig{
-		Membership:  stacktest.PlacedAll(),
-		Sealer:      secrettest.NewMemorySealer(),
-		BlobGuard:   blobguardtest.None{},
-		ManualLocks: nil, Updates: f.store, Tokens: nil,
+		CheckpointSweep: stacktest.CheckpointSweep(t),
+		Membership:      stacktest.PlacedAll(),
+		Sealer:          secrettest.NewMemorySealer(),
+		BlobGuard:       blobguardtest.None{},
+		ManualLocks:     nil, Updates: f.store, Tokens: nil,
 		Checkpoints: hookedKeepSet{memUpdates: f.store, before: before},
 		Events:      f.store, Namespaces: f.namespaces, Stacks: f.store, Blobs: f.blobs,
 		Now: f.clock.Now, Logger: nil, MaxCheckpointBytes: 1024,
@@ -2472,10 +2475,11 @@ func (f updatesFixture) withKeepSetHookAndGuard(t *testing.T, guard blobguard.Le
 	t.Helper()
 
 	svc, err := stack.NewUpdates(stack.UpdatesConfig{
-		Membership:  stacktest.PlacedAll(),
-		Sealer:      secrettest.NewMemorySealer(),
-		BlobGuard:   guard,
-		ManualLocks: nil, Updates: f.store, Tokens: nil,
+		CheckpointSweep: stacktest.CheckpointSweep(t),
+		Membership:      stacktest.PlacedAll(),
+		Sealer:          secrettest.NewMemorySealer(),
+		BlobGuard:       guard,
+		ManualLocks:     nil, Updates: f.store, Tokens: nil,
 		Checkpoints: hookedKeepSet{memUpdates: f.store, before: before},
 		Events:      f.store, Namespaces: f.namespaces, Stacks: f.store, Blobs: f.blobs,
 		Now: f.clock.Now, Logger: nil, MaxCheckpointBytes: 1024,

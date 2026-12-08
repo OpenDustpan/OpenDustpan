@@ -227,14 +227,8 @@ func (c *sweepClaimer) Claim(ctx context.Context, req durable.ClaimRequest) (Swe
 // that calls it has claimed nothing. The adapters of SweepClaimStore.ClaimSweep
 // call it with the pool that they read in the claim transaction.
 func CheckSweepClaim(p Pool, req durable.ClaimRequest, fence namespace.Fence) error {
-	if p.Purpose != PurposeSweeps {
-		return fmt.Errorf("%w: %w: pool %s runs %s, not sweeps",
-			ErrSweepClaimDenied, ErrInvalid, p.ID, p.Purpose)
-	}
-
-	if fence.Namespace != p.Namespace {
-		return fmt.Errorf("%w: %w: the fence names %s, not the namespace of pool %s",
-			ErrSweepClaimDenied, ErrInvalid, fence.Namespace, p.ID)
+	if err := CheckSweepPool(p, fence); err != nil {
+		return fmt.Errorf("%w: %w", ErrSweepClaimDenied, err)
 	}
 
 	if len(req.Kinds) == 0 {
@@ -251,9 +245,26 @@ func CheckSweepClaim(p Pool, req durable.ClaimRequest, fence namespace.Fence) er
 	return nil
 }
 
-// sweepPoolID returns the pool ID of a sweep kind, or ErrInvalid for a kind of
-// another form.
-func sweepPoolID(kind durable.Kind) (string, error) {
+// CheckSweepPool returns ErrInvalid when the pool p may not run a sweep under
+// fence: p does not run sweeps, or fence names another namespace than p.
+// CheckSweepClaim applies it in the claim transaction, and the intake of a
+// sweep report applies it again to the stored pool of the claim.
+func CheckSweepPool(p Pool, fence namespace.Fence) error {
+	if p.Purpose != PurposeSweeps {
+		return fmt.Errorf("%w: pool %s runs %s, not sweeps", ErrInvalid, p.ID, p.Purpose)
+	}
+
+	if fence.Namespace != p.Namespace {
+		return fmt.Errorf("%w: the fence names %s, not the namespace of pool %s",
+			ErrInvalid, fence.Namespace, p.ID)
+	}
+
+	return nil
+}
+
+// SweepPoolID returns the pool ID of a sweep kind, or ErrInvalid for a kind of
+// another form. It is the inverse of SweepKind.
+func SweepPoolID(kind durable.Kind) (string, error) {
 	id, ok := strings.CutPrefix(string(kind), SweepKindPrefix)
 	if !ok || id == "" {
 		return "", fmt.Errorf("%w: kind %q is not a sweep kind", ErrInvalid, kind)
@@ -439,7 +450,7 @@ func (c *sweepClaimer) scopeOf(ctx context.Context, kinds []durable.Kind) (strin
 		return "", namespace.Fence{}, fmt.Errorf("scope of the sweep pool: %w", err)
 	}
 
-	want, err := sweepPoolID(kinds[0])
+	want, err := SweepPoolID(kinds[0])
 	if err != nil {
 		return "", namespace.Fence{}, err
 	}
@@ -453,7 +464,7 @@ func (c *sweepClaimer) scopeOf(ctx context.Context, kinds []durable.Kind) (strin
 	}
 
 	for _, kind := range kinds[1:] {
-		id, idErr := sweepPoolID(kind)
+		id, idErr := SweepPoolID(kind)
 		if idErr != nil {
 			return "", namespace.Fence{}, idErr
 		}

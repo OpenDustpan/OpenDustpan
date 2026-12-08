@@ -835,6 +835,8 @@ func explicitStoreOptions(store *postgres.Store, wrapper secret.Wrapper, logger 
 		dustpan.WithDurableStore(store.DurableOperations()),
 		// The job, trigger and drift routes need their stores, as the binary gives them.
 		dustpan.WithRunners(store.Runners()),
+		// The sweep poll and report flow needs the sweep store.
+		dustpan.WithScanStore(store.UnmanagedScans()),
 		dustpan.WithSourceFilters(store.SourceFilters()),
 		dustpan.WithTrustRules(store.TrustRules()),
 		dustpan.WithJobStore(store.Jobs()),
