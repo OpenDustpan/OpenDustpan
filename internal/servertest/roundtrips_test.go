@@ -1060,11 +1060,15 @@ type requestFlow struct {
 // reads the stack.
 func requestFlows() []requestFlow {
 	return []requestFlow{
-		{"opentofu upload", 42 + 2*reachSettingReadTrips + allowlistSwitchReadTrips + blobSweepAuthorizeTrips, func(h *rtHarness) {
-			h.lock()
-			h.measure(h.upload)
-			h.unlock()
-		}},
+		{
+			"opentofu upload",
+			42 + 2*reachSettingReadTrips + allowlistSwitchReadTrips + blobSweepAuthorizeTrips,
+			func(h *rtHarness) {
+				h.lock()
+				h.measure(h.upload)
+				h.unlock()
+			},
+		},
 		{"lock", 34 + reachSettingReadTrips + 3*allowlistSwitchReadTrips, func(h *rtHarness) {
 			h.measure(h.lock)
 			h.unlock()
@@ -1099,13 +1103,17 @@ func requestFlows() []requestFlow {
 			h.lock()
 			h.measure(h.unlock)
 		}},
-		{"lock, upload and unlock", 94 + 4*reachSettingReadTrips + 7*allowlistSwitchReadTrips + blobSweepAuthorizeTrips, func(h *rtHarness) {
-			h.measure(func() {
-				h.lock()
-				h.upload()
-				h.unlock()
-			})
-		}},
+		{
+			"lock, upload and unlock",
+			94 + 4*reachSettingReadTrips + 7*allowlistSwitchReadTrips + blobSweepAuthorizeTrips,
+			func(h *rtHarness) {
+				h.measure(func() {
+					h.lock()
+					h.upload()
+					h.unlock()
+				})
+			},
+		},
 		{
 			"pulumi checkpoint save",
 			14 + gateExactScopeTrips + reachSettingReadTrips + allowlistSwitchReadTrips,
