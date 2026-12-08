@@ -166,3 +166,136 @@ func TestLockForJobInCollectionRecordsTheToken(t *testing.T) {
 		})
 	}
 }
+
+// TestLockForJobInCollectionRecordsTheJob proves that the lock keeps the job ID
+// of the caller, so the declare and the unlock can tell the job from another
+// job of the same subject.
+func TestLockForJobInCollectionRecordsTheJob(t *testing.T) {
+	t.Parallel()
+
+	for _, jobID := range []string{"job-a", ""} {
+		t.Run("job "+jobID, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFixture(t)
+			putInCollection(f)
+
+			if _, err := f.svc.LockForJobInCollection(t.Context(), f.ws.ID, "alice", "plan", jobID); err != nil {
+				t.Fatalf("lock: %v", err)
+			}
+
+			got, err := f.svc.GetByID(t.Context(), f.ws.ID)
+			if err != nil {
+				t.Fatalf("get: %v", err)
+			}
+
+			if got.Lock.JobID != jobID {
+				t.Fatalf("lock job = %q, want %q", got.Lock.JobID, jobID)
+			}
+		})
+	}
+}
+
+// TestUnlockByTokenNeedsTheTokenOfTheLock is the hostile table of the unlock
+// that names its token. The holder subject is the same in each row, so only
+// the token and the job decide. Each refusal leaves the lock held.
+func TestUnlockByTokenNeedsTheTokenOfTheLock(t *testing.T) {
+	t.Parallel()
+
+	tests := []unlockCase{
+		unlockRow("same token", [2]string{"tok-a", ""}, [2]string{"tok-a", ""}, true),
+		unlockRow("another token of the subject", [2]string{"tok-a", ""}, [2]string{"tok-b", ""}, false),
+		unlockRow("no token against a token lock", [2]string{"tok-a", ""}, [2]string{"", ""}, false),
+		unlockRow("token against a lock with no token", [2]string{"", ""}, [2]string{"tok-b", ""}, false),
+		unlockRow("no token against a lock with no token", [2]string{"", ""}, [2]string{"", ""}, true),
+		unlockRow("same job", [2]string{"", "job-a"}, [2]string{"", "job-a"}, true),
+		unlockRow("another job", [2]string{"", "job-a"}, [2]string{"", "job-b"}, false),
+		unlockRow("job against a lock with no job", [2]string{"", ""}, [2]string{"", "job-b"}, false),
+		unlockRow(
+			"empty call against a lock with a token and job",
+			[2]string{"tok-a", "job-a"},
+			[2]string{"", ""},
+			false,
+		),
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			checkUnlockCase(t, tc)
+		})
+	}
+}
+
+// unlockCase is one row of TestUnlockByTokenNeedsTheTokenOfTheLock.
+type unlockCase struct {
+	name      string
+	lockToken string
+	lockJob   string
+	token     string
+	job       string
+	released  bool
+}
+
+// unlockRow builds a row. The lock names (lockToken, lockJob) come first, then
+// the caller (token, job); released is true when the unlock must succeed.
+func unlockRow(name string, lock, caller [2]string, released bool) unlockCase {
+	return unlockCase{
+		name: name, lockToken: lock[0], lockJob: lock[1], token: caller[0], job: caller[1], released: released,
+	}
+}
+
+func checkUnlockCase(t *testing.T, tc unlockCase) {
+	t.Helper()
+
+	f := newFixture(t)
+	putInCollection(f)
+
+	lockCtx := workspace.WithLockToken(t.Context(), tc.lockToken)
+	if _, err := f.svc.LockForJobInCollection(lockCtx, f.ws.ID, "alice", "plan", tc.lockJob); err != nil {
+		t.Fatalf("lock: %v", err)
+	}
+
+	ctx := workspace.WithLockToken(workspace.WithJob(t.Context(), tc.job), tc.token)
+	_, err := f.svc.Unlock(ctx, f.ws.ID, "alice")
+
+	got, getErr := f.svc.GetByID(t.Context(), f.ws.ID)
+	if getErr != nil {
+		t.Fatalf("get: %v", getErr)
+	}
+
+	if tc.released {
+		if err != nil || got.Lock.Locked() {
+			t.Fatalf("unlock = %v, locked = %v, want a release", err, got.Lock.Locked())
+		}
+
+		return
+	}
+
+	if !errors.Is(err, workspace.ErrLockTokenMismatch) || !errors.Is(err, workspace.ErrLockedByOther) {
+		t.Fatalf("unlock error = %v, want ErrLockTokenMismatch", err)
+	}
+
+	if !got.Lock.Locked() {
+		t.Fatal("the refused unlock released the lock")
+	}
+}
+
+// TestUnlockWithoutATokenKeepsTheHolderRule proves that a request that names
+// no token (the HTTP backend) still releases a lock by its holder alone.
+func TestUnlockWithoutATokenKeepsTheHolderRule(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	putInCollection(f)
+
+	lockCtx := workspace.WithLockToken(t.Context(), "tok-a")
+	if _, err := f.svc.LockForJobInCollection(lockCtx, f.ws.ID, "alice", "plan", ""); err != nil {
+		t.Fatalf("lock: %v", err)
+	}
+
+	if _, err := f.svc.Unlock(t.Context(), f.ws.ID, "alice"); err != nil {
+		t.Fatalf("unlock: %v", err)
+	}
+}

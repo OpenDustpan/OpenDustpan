@@ -1011,7 +1011,9 @@ func (s *Service) Unlock(ctx context.Context, id ID, holder string) (Workspace, 
 }
 
 // UnlockLock releases holder's lock when the lock is lockID. An empty lockID
-// releases any lock holder holds. The check and the release read and save the
+// releases any lock holder holds. A request that names its token with
+// WithLockToken releases the lock only when that token, or the job of the
+// request, took it (ErrLockTokenMismatch otherwise). The check and the release read and save the
 // same revision, so a lock that another caller took after this one read the
 // unit is refused with ErrLockMismatch, and it is not released (ADR 49,
 // decision 6).
@@ -1032,6 +1034,13 @@ func (s *Service) UnlockLock(ctx context.Context, id ID, lockID, holder string) 
 
 		if lockErr := checkLockID(w, given); lockErr != nil {
 			return Workspace{}, lockErr
+		}
+
+		// Defense in depth: the TFE handler passes the token of the caller; this
+		// check stays so that a caller of the service cannot skip it, and it does
+		// not rely on the subject match above.
+		if tokenID, bound := lockCallerFrom(ctx); bound {
+			return w.unlockBound(now, holder, tokenID, JobFrom(ctx))
 		}
 
 		return w.unlock(now, holder)
