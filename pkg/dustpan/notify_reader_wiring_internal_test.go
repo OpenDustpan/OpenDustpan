@@ -225,7 +225,7 @@ func TestNotifyDenialsWriteTheEntryOfARefusal(t *testing.T) {
 		JobID: "",
 	}
 
-	if err := denials.Deny(t.Context(), who, "notification:read", identity.ServerObject(), reasonNoGrant); err != nil {
+	if err = denials.Deny(t.Context(), who, "notification:read", identity.ServerObject(), reasonNoGrant); err != nil {
 		t.Fatalf("Deny = %v", err)
 	}
 

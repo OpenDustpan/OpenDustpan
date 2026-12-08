@@ -149,12 +149,15 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 	"softDeleteRetention": {"checkSettings": "all", "newServices": "all", "newWorkspaceService": "all"},
 	// The api component lists the sinks. The worker component ships to them.
 	"auditSinks": {"newAuditShipper": "all"},
-	// The sink routes and the built-in webhook sender take the ports. Both
-	// serve the api component only. allHandlers names the adapter field of the
-	// same name for the description of the routes. The removal alert service
+	// The sink routes and the built-in webhook sender take the ports. The
+	// routes serve the api component only. The notification dispatcher of the
+	// worker component sends with the same senders and ports, so the ports
+	// flag is not api-only. allHandlers names the adapter field of the same
+	// name for the description of the routes. The removal alert service
 	// writes to the outbox of the sinks for the sign-in routes only.
 	"sinks": {
 		"allHandlers": "api", "mountAPI": "api", "newSinksHandler": "api",
+		"newNotifyDispatcher": "worker", "newNotifyWorker": "worker",
 		"removalAlertServiceOf": "api", "sinkSenders": "api",
 	},
 }

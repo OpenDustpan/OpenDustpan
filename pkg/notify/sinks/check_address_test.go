@@ -73,7 +73,7 @@ func TestCheckAddressErrorHoldsNoSecret(t *testing.T) {
 	t.Parallel()
 
 	err := sinks.CheckAddress(checkSink(), "https://127.0.0.1/hook/token-secret", egress.Ports{})
-	if !errors.Is(err, egress.ErrRefused) {
+	if err == nil || !errors.Is(err, egress.ErrRefused) {
 		t.Fatalf("CheckAddress = %v, want ErrRefused", err)
 	}
 
