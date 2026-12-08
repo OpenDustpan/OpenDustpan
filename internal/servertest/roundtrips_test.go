@@ -514,6 +514,12 @@ type rtHarness struct {
 	// session flows, after it joined.
 	runnerKey ed25519.PrivateKey
 	runnerID  string
+	// sweepPoolID, sweepTarget and sweepRunner hold the sweep pool, the target
+	// and the runner of the sweep poll and report flow, after the first run
+	// creates them. Later runs reuse them and start a new sweep.
+	sweepPoolID string
+	sweepTarget string
+	sweepRunner poolRunner
 }
 
 // newRoundTripHarness starts a cluster whose store has the tracer, and a client
@@ -1233,6 +1239,15 @@ func requestFlows() []requestFlow {
 			h.createProfile(name)
 			id := h.openProfile(name)
 			h.measure(func() { h.readSession(id) })
+		}},
+		// The sweep poll and report flow polls a sweep as a runner of a sweep
+		// pool and uploads its report, which ends the sweep. The budget counts
+		// the poll, the handoff, the session exchange and the report upload.
+		// It was set from a run on PostgreSQL; lower it when the count drops.
+		{"sweep poll and report", 34, func(h *rtHarness) {
+			h.ensureSweepPool()
+			sweepID := h.startSweepScan()
+			h.measure(func() { h.pollAndReportSweep(sweepID) })
 		}},
 	}
 }

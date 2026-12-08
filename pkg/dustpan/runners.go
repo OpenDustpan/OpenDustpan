@@ -223,7 +223,7 @@ func newSweepClaimerSlot(cfg *settings, svc services) (sweepClaimerSlot, error) 
 		withHome(&sweepHome{operations: cfg.durableStore, scopes: scopes})
 	states := newSweepStateStore(cfg.scanStore, cfg.now, denials)
 	reports := newSweepReportStore(
-		cfg.blobStore, svc.secrets, cfg.scanStore, cfg.durableStore, denials,
+		cfg.blobStore, svc.secrets, cfg.scanStore, cfg.durableStore, cfg.runners, denials,
 	)
 
 	operations := sweepOperations{Store: cfg.durableStore, claims: cfg.runners}

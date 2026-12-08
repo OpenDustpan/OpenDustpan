@@ -2,6 +2,7 @@ package dustpan
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -66,7 +67,7 @@ func seedReportSweep(t *testing.T, f sweepFixture) reportSeed {
 	}
 
 	store := newSweepReportStore(
-		f.blobs, f.svc.secrets, f.store.UnmanagedScans(), f.store.DurableOperations(),
+		f.blobs, f.svc.secrets, f.store.UnmanagedScans(), f.store.DurableOperations(), f.store.Runners(),
 		fixtureDenials(f),
 	)
 
@@ -854,6 +855,13 @@ func recordWithTags(n int) string {
 		`"tags":{` + strings.Join(tags, ",") + `}}` + "\n"
 }
 
+// recordWithTag returns one record line whose tags hold one entry with the
+// key and the value.
+func recordWithTag(key, value string) string {
+	return `{"provider":"aws","id":"arn:aws:s3:::bucket","type":"AWS::S3::Bucket","name":"bucket",` +
+		`"tags":{` + fmt.Sprintf("%q:%q", key, value) + `}}` + "\n"
+}
+
 // headerWithScopes returns a valid header line whose scopes hold n scopes of
 // the aws provider.
 func headerWithScopes(n int) string {
@@ -905,6 +913,23 @@ func TestSweepReportReader(t *testing.T) {
 			// gives no byte of it.
 			name: "a header above the scope cap", body: headerWithScopes(unmanaged.MaxReportScopes + 1),
 			maxBytes: 1 << 20, maxRecords: 10, want: unmanaged.ErrInvalidReport,
+		},
+		{
+			name:     "a record with a tag key above the bound",
+			body:     header + recordWithTag(strings.Repeat("k", unmanaged.MaxTagKeyBytes+1), "v"),
+			maxBytes: 1 << 20, maxRecords: 10, want: unmanaged.ErrInvalidReport,
+		},
+		{
+			name:     "a record with a tag value above the bound",
+			body:     header + recordWithTag("k", strings.Repeat("v", unmanaged.MaxTagValueBytes+1)),
+			maxBytes: 1 << 20, maxRecords: 10, want: unmanaged.ErrInvalidReport,
+		},
+		{
+			name: "a record with a tag key and value at the bound",
+			body: header + recordWithTag(
+				strings.Repeat("k", unmanaged.MaxTagKeyBytes), strings.Repeat("v", unmanaged.MaxTagValueBytes),
+			),
+			maxBytes: 1 << 20, maxRecords: 10, want: nil,
 		},
 	}
 
@@ -1229,7 +1254,7 @@ func runShortBlobStore(t *testing.T, f sweepFixture) {
 	seed := seedReportSweep(t, f)
 	seed.store = newSweepReportStore(
 		shortBlobs{Store: f.blobs}, f.svc.secrets, f.store.UnmanagedScans(), f.store.DurableOperations(),
-		fixtureDenials(f),
+		f.store.Runners(), fixtureDenials(f),
 	)
 
 	requireRefusedReport(t, f, seed, strings.NewReader(reportBody()))
@@ -1255,7 +1280,7 @@ func runFailingBlobStore(t *testing.T, f sweepFixture) {
 	seed := seedReportSweep(t, f)
 	seed.store = newSweepReportStore(
 		failBlobs{Store: f.blobs}, f.svc.secrets, f.store.UnmanagedScans(), f.store.DurableOperations(),
-		fixtureDenials(f),
+		f.store.Runners(), fixtureDenials(f),
 	)
 
 	err := seed.store.StoreSweepReport(t.Context(), seed.claim, seed.fence, strings.NewReader(reportBody()))
@@ -1330,7 +1355,7 @@ func runStagedKeyRefusal(t *testing.T, f sweepFixture) {
 	// not valid.
 	seed.store = newSweepReportStore(
 		f.blobs, f.svc.secrets, badIDScans{ScanStore: f.store.UnmanagedScans()}, f.store.DurableOperations(),
-		testDenials(t, f),
+		f.store.Runners(), testDenials(t, f),
 	)
 
 	err := seed.store.StoreSweepReport(t.Context(), seed.claim, seed.fence, strings.NewReader(reportBody()))
@@ -1464,7 +1489,7 @@ func runOpenReportOperationNotReadable(t *testing.T, f sweepFixture) {
 
 	seed := seedReportSweep(t, f)
 	store := newSweepReportStore(
-		f.blobs, f.svc.secrets, f.store.UnmanagedScans(), failingOps{}, fixtureDenials(f),
+		f.blobs, f.svc.secrets, f.store.UnmanagedScans(), failingOps{}, f.store.Runners(), fixtureDenials(f),
 	)
 
 	_, err := store.OpenSweepReport(t.Context(), seed.name, seed.claim.Operation)
@@ -1481,7 +1506,7 @@ func runOpenReportSweepNotReadable(t *testing.T, f sweepFixture) {
 	seed := seedReportSweep(t, f)
 	store := newSweepReportStore(
 		f.blobs, f.svc.secrets, failingScanRead{ScanStore: f.store.UnmanagedScans()},
-		f.store.DurableOperations(), fixtureDenials(f),
+		f.store.DurableOperations(), f.store.Runners(), fixtureDenials(f),
 	)
 
 	_, err := store.OpenSweepReport(t.Context(), seed.name, seed.claim.Operation)
@@ -1514,7 +1539,7 @@ func runOpenReportBadBlobKey(t *testing.T, f sweepFixture) {
 	seed := seedReportSweep(t, f)
 	store := newSweepReportStore(
 		f.blobs, f.svc.secrets, badReportKeyScans{ScanStore: f.store.UnmanagedScans()},
-		f.store.DurableOperations(), fixtureDenials(f),
+		f.store.DurableOperations(), f.store.Runners(), fixtureDenials(f),
 	)
 
 	_, err := store.OpenSweepReport(t.Context(), seed.name, seed.claim.Operation)
@@ -1553,7 +1578,7 @@ func runOpenReportScopeError(t *testing.T, f sweepFixture) {
 	badOp.Key = "other-sweep"
 	store := newSweepReportStore(
 		f.blobs, f.svc.secrets, fixedScanStore{ScanStore: f.store.UnmanagedScans(), scan: scan},
-		foreignOpReader{op: badOp}, fixtureDenials(f),
+		foreignOpReader{op: badOp}, f.store.Runners(), fixtureDenials(f),
 	)
 
 	_, err = store.OpenSweepReport(t.Context(), seed.name, seed.claim.Operation)
@@ -1611,7 +1636,8 @@ func runOpenReportDecryptFailure(t *testing.T, f sweepFixture) {
 	}
 
 	store := newSweepReportStore(
-		f.blobs, f.svc.secrets, f.store.UnmanagedScans(), f.store.DurableOperations(), fixtureDenials(f),
+		f.blobs, f.svc.secrets, f.store.UnmanagedScans(), f.store.DurableOperations(), f.store.Runners(),
+		fixtureDenials(f),
 	)
 
 	_, err = store.OpenSweepReport(t.Context(), seed.name, seed.claim.Operation)
@@ -1620,6 +1646,181 @@ func runOpenReportDecryptFailure(t *testing.T, f sweepFixture) {
 	}
 
 	requireDenial(t, f, seed.name, "unknown-runner", 1)
+}
+
+// TestUnknownReportVersionFailsTheSweep proves that a report whose header
+// names an unknown version is refused through StoreSweepReport: the server
+// answers ErrInvalidReport, the sweep ends failed and one audit entry is
+// written.
+func TestUnknownReportVersionFailsTheSweep(t *testing.T) {
+	t.Parallel()
+
+	f := newSweepFixture(t)
+	seed := seedReportSweep(t, f)
+
+	body := `{"format":"opendustpan-sweep-report","version":99,` +
+		`"scopes":[{"provider":"aws","scope":"111111111111"}]}` + "\n"
+
+	err := seed.store.StoreSweepReport(t.Context(), seed.claim, seed.fence, strings.NewReader(body))
+	if !errors.Is(err, unmanaged.ErrInvalidReport) {
+		t.Fatalf("StoreSweepReport with an unknown version = %v, want ErrInvalidReport", err)
+	}
+
+	requireSweepFailed(t, f, seed)
+}
+
+// countingPuts is a blob store that counts each Put that reaches it.
+type countingPuts struct {
+	blob.Store
+
+	puts int
+}
+
+func (c *countingPuts) Put(ctx context.Context, key blob.Key, r io.Reader) error {
+	c.puts++
+
+	return c.Store.Put(ctx, key, r)
+}
+
+// TestBadHeaderCreatesNoBlob proves that a refused header creates no blob:
+// the intake reads and checks the header before it calls blobs.Put, so a bad
+// header reaches no Put.
+func TestBadHeaderCreatesNoBlob(t *testing.T) {
+	t.Parallel()
+
+	f := newSweepFixture(t)
+	seed := seedReportSweep(t, f)
+
+	counting := &countingPuts{Store: f.blobs, puts: 0}
+	seed.store.blobs = counting
+
+	body := `{"format":"opendustpan-sweep-report","version":1,` +
+		`"scopes":[{"provider":"aws","scope":"999999999999"}]}` + "\n"
+
+	err := seed.store.StoreSweepReport(t.Context(), seed.claim, seed.fence, strings.NewReader(body))
+	if err == nil {
+		t.Fatal("StoreSweepReport with a refused header: nil error, want a refusal")
+	}
+
+	if counting.puts != 0 {
+		t.Fatalf("blob puts after a refused header = %d, want 0", counting.puts)
+	}
+
+	requireSweepFailed(t, f, seed)
+}
+
+// poolIDOfClaim returns the pool ID of the operation of the claim, from its
+// sweep kind.
+func poolIDOfClaim(t *testing.T, f sweepFixture, seed reportSeed) string {
+	t.Helper()
+
+	op, err := f.store.DurableOperations().Get(t.Context(), seed.claim.Operation)
+	if err != nil {
+		t.Fatalf("get operation: %v", err)
+	}
+
+	id, ok := strings.CutPrefix(string(op.Kind), string(runner.SweepKindPrefix))
+	if !ok || id == "" {
+		t.Fatalf("operation kind %q is not a sweep kind", op.Kind)
+	}
+
+	return id
+}
+
+// setPoolPurpose sets the purpose of the pool id with direct SQL, as a row
+// of another version would bring it in. The pool API never changes the
+// purpose.
+func setPoolPurpose(t *testing.T, f sweepFixture, id, purpose string) {
+	t.Helper()
+
+	raw, err := sql.Open("sqlite3", "file:"+f.dbPath+"?_pragma=busy_timeout(10000)")
+	if err != nil {
+		t.Fatalf("open the database: %v", err)
+	}
+
+	defer func() {
+		if closeErr := raw.Close(); closeErr != nil {
+			t.Errorf("close the database: %v", closeErr)
+		}
+	}()
+
+	if _, err := raw.ExecContext(t.Context(), `UPDATE runner_pools SET purpose = ? WHERE id = ?`, purpose, id); err != nil {
+		t.Fatalf("change the purpose of pool %s: %v", id, err)
+	}
+}
+
+// movePoolToNamespace moves the pool id to the namespace other with direct
+// SQL, as a row of another version would bring it in. The pool API never
+// changes the namespace of a pool.
+func movePoolToNamespace(t *testing.T, f sweepFixture, id string, other namespace.Name) {
+	t.Helper()
+
+	raw, err := sql.Open("sqlite3", "file:"+f.dbPath+"?_pragma=busy_timeout(10000)")
+	if err != nil {
+		t.Fatalf("open the database: %v", err)
+	}
+
+	defer func() {
+		if closeErr := raw.Close(); closeErr != nil {
+			t.Errorf("close the database: %v", closeErr)
+		}
+	}()
+
+	if _, err := raw.ExecContext(
+		t.Context(), `UPDATE runner_pools SET namespace_id = (SELECT id FROM namespaces WHERE name = ?) WHERE id = ?`,
+		other.String(), id,
+	); err != nil {
+		t.Fatalf("move pool %s to %s: %v", id, other, err)
+	}
+}
+
+// TestReportPoolCheckedAtIntake is the hostile table of the pool check at
+// intake: the intake reads the stored pool of the claim and refuses the
+// report with durable.ErrClaimLost when the pool is no longer a pool of the
+// namespace with the sweep purpose. Each case fails the sweep and writes one
+// audit entry.
+func TestReportPoolCheckedAtIntake(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name   string
+		mutate func(t *testing.T, f sweepFixture, seed reportSeed)
+	}{
+		{
+			"a pool that changed to the jobs purpose",
+			func(t *testing.T, f sweepFixture, seed reportSeed) {
+				setPoolPurpose(t, f, poolIDOfClaim(t, f, seed), string(runner.PurposeJobs))
+			},
+		},
+		{
+			"a pool of another namespace",
+			func(t *testing.T, f sweepFixture, seed reportSeed) {
+				other := namespace.Name("other-" + ident.NewID("ns"))
+				if _, err := f.svc.namespaces.Create(t.Context(), other); err != nil {
+					t.Fatalf("create other namespace: %v", err)
+				}
+
+				movePoolToNamespace(t, f, poolIDOfClaim(t, f, seed), other)
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newSweepFixture(t)
+			seed := seedReportSweep(t, f)
+			tc.mutate(t, f, seed)
+
+			err := seed.store.StoreSweepReport(t.Context(), seed.claim, seed.fence, strings.NewReader(reportBody()))
+			if !errors.Is(err, durable.ErrClaimLost) {
+				t.Fatalf("StoreSweepReport after the pool changed = %v, want ErrClaimLost", err)
+			}
+
+			requireSweepFailed(t, f, seed)
+		})
+	}
 }
 
 // TestSweepReport is the hostile table of the sweep report store: a valid

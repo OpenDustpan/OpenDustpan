@@ -50,6 +50,7 @@ func (c *sweepClock) advance(d time.Duration) {
 // store, with a retention of one hour and a clock that the test moves.
 type sweepFixture struct {
 	store    *sqlite.Store
+	dbPath   string
 	blobs    blob.Store
 	clock    *sweepClock
 	svc      services
@@ -61,7 +62,9 @@ type sweepFixture struct {
 func newSweepFixture(t *testing.T) sweepFixture {
 	t.Helper()
 
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	dbPath := filepath.Join(t.TempDir(), "dustpan.db")
+
+	st, err := sqlite.Open(t.Context(), dbPath)
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -115,7 +118,8 @@ func newSweepFixture(t *testing.T) sweepFixture {
 	}
 
 	return sweepFixture{
-		store: st, blobs: blobs, clock: clock, svc: svc, sweeper: sweeper, observed: observed, log: log,
+		store: st, dbPath: dbPath, blobs: blobs, clock: clock, svc: svc, sweeper: sweeper, observed: observed,
+		log:   log,
 	}
 }
 
