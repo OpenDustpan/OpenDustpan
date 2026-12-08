@@ -280,9 +280,11 @@ Each `server:read-*` action is not in the table:
 group that holds one is not protected.
 
 The server shows the `protected` flag on the group list and the group read.
-The accepted rule refuses an add by the identity provider to a protected
-group. SCIM and the group claims of a sign-in do not refuse that add yet. The
-server does not enforce the rule yet.
+The server refuses an add by the identity provider to a protected group. The
+group claims of a sign-in go on with the sign-in and add no membership to that
+group. The audit entry names the group and the reason `the group is protected`.
+If the server cannot check the group, it treats the group as protected, and the
+reason is `the group is protected (the protection check failed)`.
 
 A read that can return secret material stays sensitive. A secret setting, for
 example the database URL or a credential, shows only whether it holds a value,
@@ -324,9 +326,10 @@ entry names the new value: `the identity provider may add members: off` for a
 closed group, and `the identity provider may add members: on` for an open one.
 A call that names the current value again is not an error.
 
-The server stores the switch. SCIM and the group claims of a sign-in do not
-read it yet, so the identity provider can still add a member to a closed
-group.
+The server refuses an add by the identity provider to a closed group. The group
+claims of a sign-in go on with the sign-in and add no membership to that group.
+The audit entry names the group and the reason
+`the group is closed to the identity provider`.
 
 ## Manage group members
 
