@@ -305,7 +305,8 @@ CREATE TABLE access_tokens (
     last_used_at_ms INTEGER,
     revoked_at_ms   INTEGER,
     replaced_by     TEXT,
-    created_by      TEXT    NOT NULL DEFAULT ''
+    created_by      TEXT    NOT NULL DEFAULT '',
+    maker_id        TEXT    NOT NULL DEFAULT ''
 , disabled_at_ms INTEGER) STRICT;
 
 CREATE TABLE roles (

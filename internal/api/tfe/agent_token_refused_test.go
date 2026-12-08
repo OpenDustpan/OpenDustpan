@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/tfe"
 	"opendustpan.org/opendustpan/internal/baseurl"
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -131,6 +132,17 @@ func newAgentTokenHandler(
 ) *tfe.Handler {
 	t.Helper()
 
+	return newAgentTokenHandlerWith(t, authz, pools, entries, nil)
+}
+
+// newAgentTokenHandlerWith is newAgentTokenHandler with the session cookie
+// check sessions. Nil accepts access tokens only.
+func newAgentTokenHandlerWith(
+	t *testing.T, authz identity.Authorizer, pools runner.PoolReader, entries *testAudit,
+	sessions *sessionauth.Checker,
+) *tfe.Handler {
+	t.Helper()
+
 	handler, err := tfe.NewHandler(tfe.Config{
 		Registry:       nil,
 		Authenticator:  tokenAuthenticator{},
@@ -146,7 +158,7 @@ func newAgentTokenHandler(
 		MaxStateBytes:  0,
 		OnAuditFailure: nil,
 		DenialLimiter:  nil,
-		Sessions:       nil,
+		Sessions:       sessions,
 		SessionPolicy:  nil,
 		StateGuard:     stategate.Off("the test keeps no gates"),
 		Placer:         testPlacer(),

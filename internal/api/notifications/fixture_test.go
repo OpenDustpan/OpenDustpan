@@ -33,7 +33,9 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/notify/sinks"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
 // packageSources holds every Go file in this package, so TestNoMuxBypass can
@@ -61,9 +63,13 @@ const (
 
 // grantsOf returns the actions of a subject. The token of a subject is its
 // name.
+// principalIDOf is the stable ID of the stored principal of subject. It differs
+// from the subject, so a test that confuses the two fails.
+func principalIDOf(subject string) string { return "prn-id-of-" + subject }
+
 func grantsOf(subject string) []identity.Action {
 	switch subject {
-	case "admin":
+	case "admin", "norecord", "disabled":
 		return []identity.Action{read, manage}
 	case "reader":
 		return []identity.Action{read}
@@ -257,6 +263,35 @@ func keyMiddleware(t *testing.T, store *sqlite.Store, clock *testClock) *idempot
 // noMiddleware returns no middleware: the handler refuses the header.
 func noMiddleware(*testing.T, *sqlite.Store, *testClock) *idempotent.Middleware { return nil }
 
+// seedPrincipals stores the principals that write subscriptions: each has a
+// stored record, so the subscription keeps its stable ID. The record of the
+// caller "disabled" is disabled after it is made.
+func seedPrincipals(t *testing.T, store *sqlite.Store) {
+	t.Helper()
+
+	for _, subject := range []string{"admin", "manageonly", "disabled"} {
+		id := principalIDOf(subject)
+
+		err := store.CreatePrincipal(t.Context(), principal.Principal{
+			CreatedAt: time.Unix(0, 0), UpdatedAt: time.Unix(0, 0), ID: id, Subject: subject, DisplayName: "",
+			Kind: principal.KindPerson, Source: principal.SourceLocal, Namespace: "", GroupCount: 0, BreakGlass: false,
+			DisabledAt: time.Time{},
+		}, storetest.ServerChange(time.Unix(0, 0), "principal:"+id))
+		if err != nil {
+			t.Fatalf("create principal %s: %v", subject, err)
+		}
+
+		if subject != "disabled" {
+			continue
+		}
+
+		err = store.DisablePrincipal(t.Context(), id, storetest.ServerChange(time.Unix(1, 0), "principal:"+id))
+		if err != nil {
+			t.Fatalf("disable principal %s: %v", subject, err)
+		}
+	}
+}
+
 // openStore returns a SQLite store at path with the namespaces acme and
 // other, and the secret service over it.
 func openStore(t *testing.T, path string) (*sqlite.Store, *secret.Service, *namespace.Service) {
@@ -283,6 +318,8 @@ func openStore(t *testing.T, path string) (*sqlite.Store, *secret.Service, *name
 			t.Fatalf("create namespace %s: %v", name, err)
 		}
 	}
+
+	seedPrincipals(t, store)
 
 	wrapper, err := secret.NewBuiltinWrapper([]byte("0123456789abcdef0123456789abcdef"))
 	if err != nil {
@@ -443,6 +480,7 @@ func buildFixtureParts(t *testing.T, parts fixtureParts, deny ...identity.Action
 	cfg := apinotifications.Config{
 		Sinks:          svc,
 		Subscriptions:  subscriptionSvc,
+		Principals:     store,
 		Authenticator:  testAuthn{},
 		Authorizer:     testAuthz{deny: denied},
 		Audit:          store,

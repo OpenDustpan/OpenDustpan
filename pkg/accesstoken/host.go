@@ -190,7 +190,7 @@ func (h *HostIssuer) recovery(
 		return nil, Secret{}, fmt.Errorf("create temporary administrator: %w", validErr)
 	}
 
-	n, err := s.newToken(tokenSpec{
+	n, err := s.newToken(ctx, tokenSpec{
 		at: at, expiresAt: rec.ExpiresAt, principalID: p.ID,
 		name: tempadmin.HostTokenName, kind: KindPersonal, createdBy: tempadmin.HostSubject,
 	})

@@ -2663,9 +2663,9 @@ SELECT id, namespace, name FROM workspaces WHERE id = ANY(@ids::text[]) AND dele
 -- Access tokens (ADR 53).
 
 -- name: CreateAccessToken :execrows
-INSERT INTO access_tokens (id, principal_id, name, kind, digest, created_at_ms, expires_at_ms, created_by)
+INSERT INTO access_tokens (id, principal_id, name, kind, digest, created_at_ms, expires_at_ms, created_by, maker_id)
 SELECT sqlc.arg('id'), p.id, sqlc.arg('name'), sqlc.arg('kind'), sqlc.arg('digest'),
-  sqlc.arg('created_at_ms'), sqlc.arg('expires_at_ms'), sqlc.arg('created_by')
+  sqlc.arg('created_at_ms'), sqlc.arg('expires_at_ms'), sqlc.arg('created_by'), sqlc.arg('maker_id')
 FROM principals p
 WHERE p.id = sqlc.arg('principal_id') AND p.deleted_at_ms IS NULL
 ON CONFLICT DO NOTHING;
@@ -2677,7 +2677,7 @@ SELECT COUNT(*) FROM principals WHERE id = $1 AND deleted_at_ms IS NULL;
 SELECT COUNT(*) FROM access_tokens WHERE id = $1;
 
 -- name: GetAccessToken :one
-SELECT id, principal_id, name, kind, created_at_ms, expires_at_ms, last_used_at_ms, revoked_at_ms, replaced_by, created_by, disabled_at_ms
+SELECT id, principal_id, name, kind, created_at_ms, expires_at_ms, last_used_at_ms, revoked_at_ms, replaced_by, created_by, maker_id, disabled_at_ms
 FROM access_tokens WHERE id = $1;
 
 -- name: GetAccessTokenByDigest :one
@@ -2687,7 +2687,7 @@ FROM access_tokens WHERE id = $1;
 -- partial index of the live rows can serve this lookup by ID.
 -- Only NULL reads as live: a stored -1 or 0 does not, as with IS NULL.
 SELECT t.id, t.principal_id, t.name, t.kind, t.digest, t.created_at_ms, t.expires_at_ms, t.last_used_at_ms,
-  t.revoked_at_ms, t.replaced_by, t.created_by, t.disabled_at_ms, p.subject, p.display_name, p.kind AS principal_kind,
+  t.revoked_at_ms, t.replaced_by, t.created_by, t.maker_id, t.disabled_at_ms, p.subject, p.display_name, p.kind AS principal_kind,
   p.disabled_at_ms AS principal_disabled_at_ms, p.break_glass AS principal_break_glass,
   GREATEST(p.created_at_ms, p.last_active_at_ms, COALESCE(p.last_sign_in_at_ms, 0), COALESCE((
     SELECT MAX(GREATEST(o.created_at_ms, COALESCE(o.last_used_at_ms, 0))) FROM access_tokens o WHERE o.principal_id = p.id
@@ -2704,7 +2704,7 @@ CROSS JOIN access_token_policy ap
 WHERE t.digest = $1 AND num_nulls(p.deleted_at_ms) = 1 AND ap.id = 1;
 
 -- name: ListAccessTokens :many
-SELECT id, principal_id, name, kind, created_at_ms, expires_at_ms, last_used_at_ms, revoked_at_ms, replaced_by, created_by, disabled_at_ms
+SELECT id, principal_id, name, kind, created_at_ms, expires_at_ms, last_used_at_ms, revoked_at_ms, replaced_by, created_by, maker_id, disabled_at_ms
 FROM access_tokens
 WHERE (sqlc.arg('principal_id')::text = '' OR principal_id = sqlc.arg('principal_id')::text)
   AND (sqlc.arg('status')::bigint = 0
@@ -3302,9 +3302,9 @@ WHERE principal_id = sqlc.arg('principal_id') AND ended_at_ms IS NOT NULL AND re
 -- The live check is num_nulls(p.deleted_at_ms) = 1, not IS NULL, so no
 -- partial index of the live rows can serve this lookup by ID.
 -- Only NULL reads as live: a stored -1 or 0 does not, as with IS NULL.
-INSERT INTO access_tokens (id, principal_id, name, kind, digest, created_at_ms, expires_at_ms, created_by)
+INSERT INTO access_tokens (id, principal_id, name, kind, digest, created_at_ms, expires_at_ms, created_by, maker_id)
 SELECT sqlc.arg('id'), p.id, sqlc.arg('name'), sqlc.arg('kind'), sqlc.arg('digest'),
-  sqlc.arg('created_at_ms')::bigint, sqlc.arg('expires_at_ms')::bigint, sqlc.arg('created_by')
+  sqlc.arg('created_at_ms')::bigint, sqlc.arg('expires_at_ms')::bigint, sqlc.arg('created_by'), sqlc.arg('maker_id')
 FROM principals p
 JOIN temp_admins t ON t.principal_id = p.id
 WHERE p.id = sqlc.arg('principal_id') AND num_nulls(p.deleted_at_ms) = 1 AND p.disabled_at_ms IS NULL
@@ -5840,6 +5840,13 @@ SELECT COUNT(*) FROM notifications WHERE id = sqlc.arg(id);
 
 -- name: GetNotificationScopeByID :one
 SELECT scope FROM notifications WHERE id = sqlc.arg(id);
+
+-- name: GetNotification :one
+SELECT n.scope, COALESCE(ns.name, '') AS scope_name, n.sequence, n.id, n.type, n.object, n.object_id, n.subject,
+       n.agent, n.severity, n.summary, n.links, n.attributes, n.recipients, n.dedupe_key, n.at_ms
+FROM notifications AS n
+LEFT JOIN namespaces AS ns ON ns.id = n.scope
+WHERE n.scope = sqlc.arg(scope) AND n.id = sqlc.arg(id);
 
 -- name: InsertNotification :exec
 INSERT INTO notifications (

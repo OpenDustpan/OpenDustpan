@@ -824,6 +824,7 @@ func pgCopyPrincipalTables() []pgCopyTable {
 				"revoked_at_ms",
 				"replaced_by",
 				pgColCreatedBy,
+				"maker_id",
 				"disabled_at_ms",
 			},
 			orderBy: []string{"id"},

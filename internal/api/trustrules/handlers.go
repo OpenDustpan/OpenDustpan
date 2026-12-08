@@ -8,14 +8,12 @@ import (
 	"net/url"
 	"time"
 
-	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/api/faultlog"
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/route"
-	"opendustpan.org/opendustpan/internal/clientip"
 	"opendustpan.org/opendustpan/internal/errcode"
-	"opendustpan.org/opendustpan/internal/requestid"
+	"opendustpan.org/opendustpan/internal/requestfacts"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/trustrulesvc"
 	"opendustpan.org/opendustpan/pkg/access"
@@ -438,12 +436,14 @@ func (h *Handler) delete(w http.ResponseWriter, r *http.Request, p identity.Prin
 // acted, from where and through which channel. The service fills the time,
 // the namespace, the action, the object and the changes.
 func (h *Handler) entryOf(r *http.Request, p identity.Principal) audit.Entry {
+	facts := requestfacts.Read(r, sessionauth.AuditChannel(r, channelHeader))
+
 	return audit.Entry{
 		At: h.now().UTC(), Namespace: "", Subject: p.Subject, IDPSubject: "", TokenID: p.TokenID,
 		Action: "", Object: "", Version: "", ValuePath: "", ValueCount: nil, Changes: nil,
-		SourceIP: clientip.String(r), UserAgent: audit.UserAgentFromHeader(apidesc.Header(r, "User-Agent")),
-		Channel: sessionauth.AuditChannel(r, channelHeader), Kind: audit.KindChange, Outcome: audit.OutcomeSuccess,
-		RequestID: requestid.FromContext(r.Context()), ObjectID: "", PrevHash: "", Hash: "", Sequence: 0,
+		SourceIP: facts.SourceIP(), UserAgent: facts.UserAgent(),
+		Channel: facts.Channel(), Kind: audit.KindChange, Outcome: audit.OutcomeSuccess,
+		RequestID: facts.RequestID(), ObjectID: "", PrevHash: "", Hash: "", Sequence: 0,
 		FenceVersion: 0, PrincipalKind: string(p.Kind), JobID: "", Reason: "",
 		Origin: nil,
 	}

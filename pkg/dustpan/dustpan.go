@@ -721,6 +721,8 @@ type Server struct {
 	stateWrite stateWriteStart
 	// ipLock is what the start needs to record a lock of the IP allowlists to off.
 	ipLock ipAllowlistLockStart
+	// notifyDispatcher routes the notification outbox to deliveries.
+	notifyDispatcher notifyRunner
 }
 
 // services holds the domain services that NewServer wires together.
@@ -799,7 +801,7 @@ func defaultSettings() *settings {
 		issuerStore:             nil,
 		issuerBaseURL:           "",
 		issuerOutbox:            nil,
-		sinks:                   sinkSettings{store: nil, senders: nil, ports: egress.Ports{}},
+		sinks:                   sinkSettings{store: nil, senders: nil, ports: egress.Ports{}, reader: nil},
 		jobStore:                nil,
 		jobTokenStore:           nil,
 		triggerStore:            nil,
@@ -1241,19 +1243,21 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		components: cfg.components, nameLocks: nameLocksOf(cfg), closeBuiltin: nil,
 		recordPrune: recordPrunerOf(cfg), recordPruneEvery: decisionRecordPruneEvery,
 		watch: cfg.watch, auditChainEvery: cfg.auditChainInterval, stateWrite: newStateWriteStart(cfg, svc),
+		notifyDispatcher: workers.notifier,
 	}
-
 	cfg.watch.attach(srv, observed.Registry())
 
 	return srv, nil
 }
 
 // assembleWorkersOut holds the background workers of assemble: the denial
-// flusher and the job reconciler with its artifact sweeper.
+// flusher, the job reconciler with its artifact sweeper, and the notification
+// dispatcher.
 type assembleWorkersOut struct {
 	flush      func(context.Context)
 	reconciler *job.Reconciler
 	sweeper    *job.ArtifactSweeper
+	notifier   notifyRunner
 }
 
 // assembleWorkers starts the background flushers and sweepers of assemble:
@@ -1271,7 +1275,20 @@ func assembleWorkers(
 		return assembleWorkersOut{}, err
 	}
 
-	return assembleWorkersOut{flush: flushDenials, reconciler: reconciler, sweeper: artifactSweeper}, nil
+	out := assembleWorkersOut{flush: flushDenials, reconciler: reconciler, sweeper: artifactSweeper, notifier: nil}
+
+	dispatcher, started, err := newNotifyWorker(cfg, svc, observed)
+	if err != nil {
+		return assembleWorkersOut{}, err
+	}
+
+	// A nil dispatcher in the interface would be a worker that is not nil, so
+	// the interface is set only for a dispatcher that started.
+	if started {
+		out.notifier = dispatcher
+	}
+
+	return out, nil
 }
 
 // prepareBackground binds the recorder of the refused dev sign-ins and builds
@@ -2542,6 +2559,10 @@ func (s *Server) startBackground(ctx context.Context, sweeps *sync.WaitGroup) er
 	}
 
 	if s.components.Has(ComponentWorker) {
+		// The notification dispatcher stops with the sweeps, in the worker
+		// component only.
+		s.startNotifyDispatcher(ctx, sweeps)
+
 		return s.startSweeps(ctx, sweeps)
 	}
 

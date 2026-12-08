@@ -403,6 +403,9 @@ type GroupClaimsFixture struct {
 	// WithMapper returns an applier over the same store that reads the
 	// mapping with mapper.
 	WithMapper func(mapper principal.GroupMapper) principal.GroupClaimApplier
+	// WithProtected returns an applier over the same store that uses the
+	// given protected-groups check.
+	WithProtected func(fn func(ctx context.Context, ids []string) (map[string]bool, error)) principal.GroupClaimApplier
 	// MakeTempAdmin makes the principal a temporary administrator.
 	MakeTempAdmin func(t *testing.T, principalID string)
 	// GrantSiteAdministrator gives the subject the site-administrator role on
@@ -416,12 +419,9 @@ type GroupClaimsFixture struct {
 
 // protectionSkip is the reason of a case whose rule has no stored data yet.
 const (
-	skipProtectedGroup = "skipped: the protected-group rule has no data yet: " +
-		"the server computes no protection for a group"
-	skipClosedGroup = "skipped: the closed-group rule is not applied yet: " +
-		"the applier does not read the closed flag of a group"
-	skipFullSync = "skipped: the full-sync rule has no data yet: no installation setting for full sync exists"
-	skipSuspend  = "skipped: the suspension rule has no data yet: " +
+	skipTrustedData = "skipped: no data for trust exists yet: let-group-trust-identity-provider adds it"
+	skipFullSync    = "skipped: the full-sync rule has no data yet: no installation setting for full sync exists"
+	skipSuspend     = "skipped: the suspension rule has no data yet: " +
 		"no protected group exists, so no removal can suspend a membership"
 	skipMassAlert = "skipped: the mass-suspension alert has no data yet: no counter of removals exists"
 )
@@ -456,9 +456,20 @@ func RunGroupClaims(t *testing.T, fixture func(t *testing.T) GroupClaimsFixture)
 		{"AMembershipOfAnotherSourceIDNeverChanges", "", testOtherSourceIDNeverChanges},
 		{"APinnedMembershipNeverChanges", "", testPinnedNeverChanges},
 		// The rules for groups from an identity provider.
-		{"AProtectedGroupRefusesTheAdd", skipProtectedGroup, nil},
-		{"AProtectedGroupThatTrustsTheIdentityProviderAcceptsTheAdd", skipClosedGroup, nil},
-		{"AGroupClosedToTheIdentityProviderRefusesTheAdd", skipClosedGroup, nil},
+		{"AProtectedGroupRefusesTheAdd", "", testProtectedGroupRefusesAdd},
+		{"AProtectedGroupRefusesTheAddForSCIM", "", testProtectedGroupRefusesAddSCIM},
+		{"AProtectedGroupRefusesTheAddForLDAP", "", testProtectedGroupRefusesAddLDAP},
+		{"AProtectedCheckFailureRefusesTheAdd", "", testProtectedCheckFailureRefusesAdd},
+		{"AProtectedCheckErrorWithAnAnswerRefusesTheAdd", "", testProtectedCheckErrorWithAnswerRefusesAdd},
+		{"AProtectedCheckWithNoAnswerRefusesTheAdd", "", testProtectedCheckMissingAnswerRefusesAdd},
+		{"AMissingProtectedCheckRefusesTheAdd", "", testNoProtectedCheckRefusesAdd},
+		{"AProtectedGroupThatTrustsTheIdentityProviderAcceptsTheAdd", skipTrustedData, nil},
+		{"AGroupClosedToTheIdentityProviderRefusesTheAdd", "", testClosedGroupRefusesAdd},
+		{"AGroupClosedToTheIdentityProviderRefusesTheAddForSCIM", "", testClosedGroupRefusesAddSCIM},
+		{"AGroupClosedToTheIdentityProviderRefusesTheAddForLDAP", "", testClosedGroupRefusesAddLDAP},
+		{"ARefusedClosedAddWritesAuditAndKeepsLocalSource", "", testRefusedClosedAddKeepsLocalSource},
+		{"ARefusedProtectedAddWritesAuditAndKeepsLocalSource", "", testRefusedProtectedAddKeepsLocalSource},
+		{"ARefusedAddAuditFailureKeepsLocalSource", "", testRefusedAddAuditFailureKeepsLocalSource},
 		{"FullSyncAcceptsTheAddToAProtectedGroup", skipFullSync, nil},
 		{"ARemovalFromAProtectedGroupSuspendsTheMembership", skipSuspend, nil},
 		{"ARemovalFromAProtectedGroupWithFullSyncIsFinal", skipFullSync, nil},
@@ -1303,5 +1314,244 @@ func testFailedAudit(t *testing.T, fx GroupClaimsFixture) {
 	// The log refuses appends now, so a read of the count is all that remains.
 	if got := len(auditEntries(t, fx.Store)); got != before {
 		t.Fatalf("audit entries = %d, want %d", got, before)
+	}
+}
+
+// errProtectCheck is the error of a failed protected-groups check.
+var errProtectCheck = errors.New("boom")
+
+func claimsFor(source principal.MembershipSource, groups ...string) principal.GroupClaims {
+	return principal.GroupClaims{
+		PrincipalID: claimPerson,
+		Source:      source,
+		SourceID:    claimSourceID,
+		Groups:      groups,
+		Present:     true,
+	}
+}
+
+func requireRefusedAdd(t *testing.T, fx GroupClaimsFixture, source principal.MembershipSource, reason string) {
+	t.Helper()
+	claimsWorld(t, fx)
+	if source != claimSource {
+		fx.Mapping.SetMapping(t, source, claimSourceID, "eng-team", "grp-eng")
+	}
+	n := len(auditEntries(t, fx.Store))
+	res, err := fx.WithProtected(func(context.Context, []string) (map[string]bool, error) {
+		return map[string]bool{"grp-eng": true}, nil
+	}).ApplyGroupClaims(t.Context(), entry(), claimsFor(source, "eng-team"))
+	if err != nil {
+		t.Fatalf("ApplyGroupClaims: %v", err)
+	}
+	if !slices.Equal(res.Refused, []string{"grp-eng"}) || len(res.Added) != 0 {
+		t.Fatalf("result = %+v, want refused grp-eng only", res)
+	}
+	if _, ok := memberOf(t, fx.Store, "grp-eng"); ok {
+		t.Fatal("membership in grp-eng was added")
+	}
+	got := entriesAfter(t, fx.Store, n)
+	if len(got) != 1 || got[0].Action != principal.AuditActionClaimRefuse || got[0].Outcome != audit.OutcomeDenied ||
+		got[0].Object != "group:grp-eng" {
+		t.Fatalf("entries = %+v, want one denied refusal for grp-eng", got)
+	}
+	if !hasReason(got[0].Changes, reason) {
+		t.Fatalf("refusal changes = %+v, want reason %q", got[0].Changes, reason)
+	}
+}
+
+// hasReason reports whether the changes hold the reason.
+func hasReason(changes []audit.Change, reason string) bool {
+	for _, c := range changes {
+		if c.Key == "reason" && c.New == reason {
+			return true
+		}
+	}
+
+	return false
+}
+
+func testProtectedGroupRefusesAdd(t *testing.T, fx GroupClaimsFixture) {
+	t.Helper()
+	requireRefusedAdd(t, fx, claimSource, "the group is protected")
+}
+
+func testProtectedGroupRefusesAddSCIM(t *testing.T, fx GroupClaimsFixture) {
+	t.Helper()
+	requireRefusedAdd(t, fx, principal.MembershipSourceSCIM, "the group is protected")
+}
+
+func testProtectedGroupRefusesAddLDAP(t *testing.T, fx GroupClaimsFixture) {
+	t.Helper()
+	requireRefusedAdd(t, fx, principal.MembershipSourceLDAP, "the group is protected")
+}
+
+// requireCheckFailedRefusal proves that an add is refused with the
+// check-failed reason when the protected check gives the answer of fn.
+func requireCheckFailedRefusal(
+	t *testing.T, fx GroupClaimsFixture, fn func(context.Context, []string) (map[string]bool, error),
+) {
+	t.Helper()
+	claimsWorld(t, fx)
+	n := len(auditEntries(t, fx.Store))
+	res, err := fx.WithProtected(fn).ApplyGroupClaims(t.Context(), entry(), claims("eng-team"))
+	if err != nil {
+		t.Fatalf("ApplyGroupClaims: %v", err)
+	}
+	if !slices.Equal(res.Refused, []string{"grp-eng"}) || len(res.Added) != 0 {
+		t.Fatalf("result = %+v, want refused grp-eng", res)
+	}
+	if _, ok := memberOf(t, fx.Store, "grp-eng"); ok {
+		t.Fatal("membership in grp-eng was added")
+	}
+	got := entriesAfter(t, fx.Store, n)
+	if len(got) != 1 || got[0].Outcome != audit.OutcomeDenied {
+		t.Fatalf("entries = %+v, want one denied refusal", got)
+	}
+	if !hasReason(got[0].Changes, "the group is protected (the protection check failed)") {
+		t.Fatalf("changes = %+v, want fail-closed reason", got[0].Changes)
+	}
+}
+
+func testProtectedCheckFailureRefusesAdd(t *testing.T, fx GroupClaimsFixture) {
+	t.Helper()
+	requireCheckFailedRefusal(t, fx, func(context.Context, []string) (map[string]bool, error) {
+		return nil, errProtectCheck
+	})
+}
+
+// testProtectedCheckErrorWithAnswerRefusesAdd covers a check that gives a
+// "not protected" answer and an error: the error wins.
+func testProtectedCheckErrorWithAnswerRefusesAdd(t *testing.T, fx GroupClaimsFixture) {
+	t.Helper()
+	requireCheckFailedRefusal(t, fx, func(context.Context, []string) (map[string]bool, error) {
+		return map[string]bool{"grp-eng": false}, errProtectCheck
+	})
+}
+
+// testProtectedCheckMissingAnswerRefusesAdd covers a check that gives no
+// answer for the group: an unknown group is protected.
+func testProtectedCheckMissingAnswerRefusesAdd(t *testing.T, fx GroupClaimsFixture) {
+	t.Helper()
+	requireCheckFailedRefusal(t, fx, func(context.Context, []string) (map[string]bool, error) {
+		return map[string]bool{}, nil
+	})
+}
+
+// testNoProtectedCheckRefusesAdd covers an applier that has no protected
+// check: it refuses the add.
+func testNoProtectedCheckRefusesAdd(t *testing.T, fx GroupClaimsFixture) {
+	t.Helper()
+	requireCheckFailedRefusal(t, fx, nil)
+}
+
+func closeGroup(t *testing.T, fx GroupClaimsFixture, id string) {
+	t.Helper()
+	g, err := fx.Store.GetGroup(t.Context(), id)
+	if err != nil {
+		t.Fatalf("get group: %v", err)
+	}
+	g.ClosedToIdentityProvider = true
+	g.UpdatedAt = at(5)
+	if err := fx.Store.UpdateGroup(t.Context(), g, entry()); err != nil {
+		t.Fatalf("update group: %v", err)
+	}
+}
+
+func requireClosedRefused(t *testing.T, fx GroupClaimsFixture, source principal.MembershipSource) {
+	t.Helper()
+	claimsWorld(t, fx)
+	closeGroup(t, fx, "grp-eng")
+	if source != claimSource {
+		fx.Mapping.SetMapping(t, source, claimSourceID, "eng-team", "grp-eng")
+	}
+	n := len(auditEntries(t, fx.Store))
+	res, err := fx.Applier.ApplyGroupClaims(t.Context(), entry(), claimsFor(source, "eng-team"))
+	if err != nil {
+		t.Fatalf("ApplyGroupClaims: %v", err)
+	}
+	if !slices.Equal(res.Refused, []string{"grp-eng"}) || len(res.Added) != 0 {
+		t.Fatalf("result = %+v, want refused grp-eng", res)
+	}
+	got := entriesAfter(t, fx.Store, n)
+	if len(got) != 1 || got[0].Action != principal.AuditActionClaimRefuse || got[0].Outcome != audit.OutcomeDenied {
+		t.Fatalf("entries = %+v, want denied refusal", got)
+	}
+	found := false
+	for _, c := range got[0].Changes {
+		if c.Key == "reason" && c.New == "the group is closed to the identity provider" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("changes = %+v, want closed reason", got[0].Changes)
+	}
+}
+
+func testClosedGroupRefusesAdd(t *testing.T, fx GroupClaimsFixture) {
+	t.Helper()
+	requireClosedRefused(t, fx, claimSource)
+}
+
+func testClosedGroupRefusesAddSCIM(t *testing.T, fx GroupClaimsFixture) {
+	t.Helper()
+	requireClosedRefused(t, fx, principal.MembershipSourceSCIM)
+}
+
+func testClosedGroupRefusesAddLDAP(t *testing.T, fx GroupClaimsFixture) {
+	t.Helper()
+	requireClosedRefused(t, fx, principal.MembershipSourceLDAP)
+}
+
+func testRefusedClosedAddKeepsLocalSource(t *testing.T, fx GroupClaimsFixture) {
+	t.Helper()
+	claimsWorld(t, fx)
+	mustAddMember(t, fx.Store, "grp-eng", claimPerson)
+	closeGroup(t, fx, "grp-eng")
+	res, err := fx.Applier.ApplyGroupClaims(t.Context(), entry(), claims("eng-team"))
+	if err != nil {
+		t.Fatalf("ApplyGroupClaims: %v", err)
+	}
+	if len(res.Added) != 0 {
+		t.Fatalf("result = %+v, want no add", res)
+	}
+	m, ok := memberOf(t, fx.Store, "grp-eng")
+	if !ok || m.Source != principal.MembershipSourceLocal {
+		t.Fatalf("membership = %+v (found %v), want local membership kept", m, ok)
+	}
+}
+
+func testRefusedProtectedAddKeepsLocalSource(t *testing.T, fx GroupClaimsFixture) {
+	t.Helper()
+	claimsWorld(t, fx)
+	mustAddMember(t, fx.Store, "grp-eng", claimPerson)
+	res, err := fx.WithProtected(func(context.Context, []string) (map[string]bool, error) {
+		return map[string]bool{"grp-eng": true}, nil
+	}).ApplyGroupClaims(t.Context(), entry(), claims("eng-team"))
+	if err != nil {
+		t.Fatalf("ApplyGroupClaims: %v", err)
+	}
+	if !slices.Equal(res.Refused, []string{"grp-eng"}) {
+		t.Fatalf("result = %+v, want refused", res)
+	}
+	m, ok := memberOf(t, fx.Store, "grp-eng")
+	if !ok || m.Source != principal.MembershipSourceLocal {
+		t.Fatalf("membership = %+v (found %v), want local membership kept", m, ok)
+	}
+}
+
+func testRefusedAddAuditFailureKeepsLocalSource(t *testing.T, fx GroupClaimsFixture) {
+	t.Helper()
+	claimsWorld(t, fx)
+	mustAddMember(t, fx.Store, "grp-eng", claimPerson)
+	fx.BreakAuditAppends(t)
+	_, err := fx.WithProtected(func(context.Context, []string) (map[string]bool, error) {
+		return map[string]bool{"grp-eng": true}, nil
+	}).ApplyGroupClaims(t.Context(), entry(), claims("eng-team"))
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	m, ok := memberOf(t, fx.Store, "grp-eng")
+	if !ok || m.Source != principal.MembershipSourceLocal {
+		t.Fatalf("membership = %+v (found %v), want local membership kept on audit failure", m, ok)
 	}
 }

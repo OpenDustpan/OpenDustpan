@@ -272,7 +272,7 @@ func (h *Handler) appendRevealEntry(ctx context.Context, a revealAudit) bool {
 		return false
 	}
 
-	entry := requestEntry(ctx, a.request, a.principal, a.object, auditDetail{
+	entry := requestEntry(a.request, a.principal, a.object, auditDetail{
 		at:         time.Now().UTC(),
 		action:     string(identity.ActionUnitReadSecrets),
 		version:    a.version,

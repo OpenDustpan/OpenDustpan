@@ -95,12 +95,15 @@ func NewService(cfg Config) (*Service, error) {
 	}, nil
 }
 
-// Caller is the principal who calls a use case. By is the template of the
-// audit entry: the caller fills where the request came from, and the service
-// fills the action, the object and the time.
+// Caller is the principal who calls a use case. PrincipalID is the stable ID
+// of the stored principal record of the caller: a subscription keeps it as its
+// creator, and the dispatcher reads the principal by it. By is the template of
+// the audit entry: the caller fills where the request came from, and the
+// service fills the action, the object and the time.
 type Caller struct {
-	Principal identity.Principal
-	By        audit.Entry
+	Principal   identity.Principal
+	PrincipalID string
+	By          audit.Entry
 }
 
 // New describes a subscription to make. It starts active.
@@ -129,7 +132,7 @@ func (s *Service) Create(ctx context.Context, c *Caller, ns namespace.Name, in N
 
 	sub := notify.Subscription{
 		ID: ident.NewID(notify.SubscriptionIDPrefix), Scope: scope, Sink: in.Sink, Filter: in.Filter,
-		State: notify.SubscriptionStateActive, Reason: "", CreatedBy: c.Principal.Subject, Version: 0,
+		State: notify.SubscriptionStateActive, Reason: "", CreatedBy: c.PrincipalID, Version: 0,
 	}
 
 	// Defense in depth: the store validates the subscription again, and the
@@ -179,7 +182,7 @@ func (s *Service) Replace(
 
 	next := old
 	next.Version, next.Sink, next.Filter, next.State = ch.Version, ch.Sink, ch.Filter, ch.State
-	next.CreatedBy = c.Principal.Subject
+	next.CreatedBy = c.PrincipalID
 
 	switch ch.State {
 	case notify.SubscriptionStateActive:

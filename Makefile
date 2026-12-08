@@ -11,7 +11,7 @@
 # nilaway and govulncheck need no install: the targets build the pinned versions below
 # (govulncheck with go run, nilaway with go install into NILAWAY_BIN_DIR).
 
-.PHONY: lint-raw-sql-fixture cover regenerate-baseline release-record-check release-build release-verify ai-pr-spec-check pin-frozen files-check ignored-check check fmt lint subtestcheck nolint-check nilaway vuln semgrep trivy trivy-canary trufflehog licenses docs-lint openspec-validate adr-index adr-decisions chart-lint test test-changed test-nocache test-notify test-postgres test-s3 bench bench-s3 bench-s3-protocol load e2e e2e-report-checks docs-commands-check e2e-ha upgrade-test mixed-version-test crash-test soak faults generate build build-launcher image-smoke compose-smoke demo checks-agent clients-conformance clients-generate clients-check clients-ts-test pr-body-check change-archived-check test-docs
+.PHONY: lint-raw-sql-fixture cover regenerate-baseline release-record-check release-build release-verify ai-pr-spec-check pin-frozen files-check ignored-check check fmt lint subtestcheck nolint-check nilaway vuln semgrep trivy trivy-canary trufflehog licenses docs-lint openspec-validate adr-index adr-decisions chart-lint test test-changed test-nocache test-notify test-postgres test-s3 bench bench-s3 bench-s3-protocol load e2e e2e-report-checks docs-commands-check e2e-ha upgrade-test mixed-version-test crash-test soak faults generate build build-launcher image-smoke compose-smoke launcher-pid1-smoke demo checks-agent clients-conformance clients-generate clients-check clients-ts-test pr-body-check change-archived-check test-docs
 
 check: lint subtestcheck lint-journal-build nilaway vuln semgrep trivy trufflehog licenses docs-lint openspec-validate release-record-check pin-frozen files-check ignored-check test bench journal-guard journal-test ## Everything CI checks.
 
@@ -66,7 +66,8 @@ lint-journal-build: ## Lint the journal recording build: some files are left out
 	golangci-lint run $(LINT_FLAGS) --build-tags e2e,journalrecording $(LINT_PKGS)
 
 # The same build tags as .golangci.yml, so the e2e and upgrade packages are checked too.
-ANALYSIS_TAGS := e2e,upgrade,soak
+# soak and launcherpid1 check the soak run and the launcher PID 1 steps; make check runs neither.
+ANALYSIS_TAGS := e2e,upgrade,soak,launcherpid1
 NILAWAY_MOD   := go.uber.org/nilaway/cmd/nilaway@v0.0.0-20260918162853-acb8859b9031
 GOVULNCHECK   := go run golang.org/x/vuln/cmd/govulncheck@v1.8.0
 
@@ -494,15 +495,19 @@ E2E_SHARD ?=
 # does for the store shards. Empty means no time file.
 E2E_TEST_TIMES ?=
 
+# E2E_FOCUS runs one scenario of the suite: make e2e E2E_FOCUS=job-proxy-sandbox-route
+# passes -run with the value as the pattern of the suite. Empty runs all.
+E2E_FOCUS ?=
+
 E2E_GO_TEST = go test $(if $(strip $(E2E_TEST_JSON)),-json) -tags e2e $(RACE_TEST_FLAGS) -count=1 -parallel 16 -timeout 60m
 E2E_TEXT = $(if $(strip $(E2E_TEST_JSON)),python3 -I scripts/go-test-json-text.py --slowest 25 --run "$(E2E_TEST_JSON)" --)
 
-e2e: ## Drive real Pulumi CLI and OpenTofu versions against the server (downloads CLIs; see e2e/doc.go), all or one shard (E2E_SHARD=1/3). Not part of check; CI runs it as its own job.
+e2e: ## Drive real Pulumi CLI and OpenTofu versions against the server (downloads CLIs; see e2e/doc.go), all or one shard (E2E_SHARD=1/3), or one scenario (E2E_FOCUS=<pattern>). Not part of check; CI runs it as its own job.
 ifneq ($(strip $(E2E_TEST_JSON)),)
 	python3 -I scripts/go-test-json-text.py --selftest
 endif
 ifeq ($(strip $(E2E_SHARD)),)
-	$(E2E_TEXT) $(E2E_GO_TEST) ./e2e/...
+	$(E2E_TEXT) $(E2E_GO_TEST) $(if $(strip $(E2E_FOCUS)),-run '^($(E2E_FOCUS))$$') ./e2e/...
 else
 	@tests=$$(go test -tags e2e $(RACE_TEST_FLAGS) -list '.*' ./e2e/... | grep '^Test' | grep -vx 'TestReportChecks' | sort -u | python3 -I scripts/go-test-shard.py --times $(if $(strip $(E2E_TEST_TIMES)),"$(E2E_TEST_TIMES)",/dev/null) $(E2E_SHARD)) || exit 1; \
 	test -n "$$tests" || { echo "e2e: no test in shard $(E2E_SHARD)"; exit 1; }; \
@@ -621,3 +626,6 @@ endif
 
 compose-smoke: ## Start the stack of deploy/compose and drive the real Pulumi CLI and OpenTofu against it (needs docker with compose and openssl; not part of check).
 	E2E_COMPOSE=1 go test -tags e2e $(RACE_TEST_FLAGS) -count=1 -timeout 30m -run '^TestComposeQuickstart$$' ./e2e/...
+
+launcher-pid1-smoke: ## Run the launcher as PID 1 of a container and check the sweep of its namespace (needs docker; not part of check).
+	E2E_SERVER=binary go test -tags "e2e launcherpid1" $(RACE_TEST_FLAGS) -count=1 -v -timeout 20m ./e2e/ -run '^TestLauncherPID1'

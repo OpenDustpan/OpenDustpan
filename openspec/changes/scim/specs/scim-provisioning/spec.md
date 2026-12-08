@@ -87,3 +87,71 @@ The server SHALL write an audit entry for each SCIM write, disable and revocatio
 #### Scenario: Entries
 - **WHEN** SCIM writes and removals happen
 - **THEN** the audit export lists each entry with actor and time.
+
+### Requirement: scim-error-mapping
+
+If the one membership function refuses a SCIM add, then the server SHALL answer a SCIM error. (Moved from one-membership-function-identity-provider.)
+
+#### Scenario: SCIM error
+- **WHEN** the function refuses a SCIM add
+- **THEN** the server answers a SCIM error with code access.denied that names the group and the rule.
+
+#### Scenario: Audit failure on refused add
+- **WHEN** the audit write for a refused SCIM add fails
+- **THEN** the server answers 500 and adds no membership.
+
+### Requirement: atomic-patch
+
+If one operation of a SCIM PATCH request is refused, then the server SHALL refuse the whole request and commit no operation. (Moved from one-membership-function-identity-provider.)
+
+#### Scenario: Atomic SCIM patch
+- **WHEN** one operation of a SCIM PATCH is refused and another is accepted
+- **THEN** the server refuses the whole request and commits no row.
+
+### Requirement: bulk-status
+
+When a SCIM Bulk request holds several operations, the server SHALL answer a status for each operation. (Moved from one-membership-function-identity-provider.)
+
+#### Scenario: Mixed bulk
+- **WHEN** one operation of a SCIM Bulk request is refused and another is accepted
+- **THEN** the server commits the accepted operation, and the answer gives the refusal status for the refused operation and the success status for the other.
+
+### Requirement: credential-gate
+
+When a caller creates, rotates or revokes a SCIM credential, the server SHALL require server:manage-sign-in on the installation and a fresh authentication inside the one window. (Moved from one-membership-function-identity-provider.)
+
+#### Scenario: Missing action
+- **WHEN** a caller without server:manage-sign-in changes a SCIM credential
+- **THEN** the server answers 403.
+
+#### Scenario: Missing fresh step
+- **WHEN** a caller with the action has no fresh authentication inside the one window
+- **THEN** the server answers 403 with code mfa.fresh-step-required.
+
+#### Scenario: No factor
+- **WHEN** a caller with the action has enrolled no factor
+- **THEN** the server answers 403 with a message that names the enrollment page and each way to enroll.
+
+### Requirement: credential-alert
+
+When a SCIM credential changes, the server SHALL write an audit entry and a WARN line with the injected logger, and SHALL fail the change with no state change when the audit write fails. (Moved from one-membership-function-identity-provider.)
+
+#### Scenario: Alert on change
+- **WHEN** a SCIM credential is created, rotated or revoked
+- **THEN** the server writes one audit entry and one WARN line.
+
+#### Scenario: Failed audit ends change
+- **WHEN** the audit write fails
+- **THEN** the server answers 500 and changes no credential.
+
+### Requirement: credential-expiry-alert
+
+When a SCIM credential is within 168 hours of its expiry, the server SHALL write one audit entry and one WARN line for that credential and expiry value. (Moved from one-membership-function-identity-provider.)
+
+#### Scenario: Expiry warning
+- **WHEN** a credential nears expiry
+- **THEN** one alert is written for each credential and expiry value, also after a restart.
+
+#### Scenario: Expired credential flood
+- **WHEN** a client uses an expired credential 1000 times in one minute
+- **THEN** the server refuses each use and writes one audit entry for that credential and expiry value.

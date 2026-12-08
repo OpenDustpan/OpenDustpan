@@ -8,12 +8,11 @@ import (
 	"net/http"
 	"time"
 
-	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/route"
 	"opendustpan.org/opendustpan/internal/clientip"
 	"opendustpan.org/opendustpan/internal/errcode"
-	"opendustpan.org/opendustpan/internal/requestid"
+	"opendustpan.org/opendustpan/internal/requestfacts"
 	"opendustpan.org/opendustpan/internal/trustrulesvc"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -117,11 +116,13 @@ func (h *Handler) exchange(w http.ResponseWriter, r *http.Request, _ identity.Pr
 // requestEntry returns the template of the audit entries of an exchange:
 // where the request came from. The service fills the rest.
 func (h *Handler) requestEntry(r *http.Request) audit.Entry {
+	facts := requestfacts.Read(r, audit.ChannelAPI)
+
 	return audit.Entry{
 		At: h.now().UTC(), Namespace: "", Subject: "", IDPSubject: "", TokenID: "", Action: "", Object: "",
-		Version: "", ValuePath: "", ValueCount: nil, Changes: nil, SourceIP: clientip.String(r),
-		UserAgent: audit.UserAgentFromHeader(apidesc.Header(r, "User-Agent")), Channel: audit.ChannelAPI,
-		Kind: audit.KindChange, Outcome: audit.OutcomeSuccess, RequestID: requestid.FromContext(r.Context()),
+		Version: "", ValuePath: "", ValueCount: nil, Changes: nil, SourceIP: facts.SourceIP(),
+		UserAgent: facts.UserAgent(), Channel: facts.Channel(),
+		Kind: audit.KindChange, Outcome: audit.OutcomeSuccess, RequestID: facts.RequestID(),
 		ObjectID: "", PrevHash: "", Hash: "", Sequence: 0, FenceVersion: 0, PrincipalKind: "", JobID: "",
 		Reason: "",
 		Origin: nil,

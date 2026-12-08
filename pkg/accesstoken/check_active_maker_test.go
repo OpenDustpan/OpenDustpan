@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/identity"
 )
@@ -18,7 +19,7 @@ type switchMakers struct {
 	err error
 }
 
-func (m *switchMakers) CanActAs(context.Context, string, string) (bool, error) {
+func (m *switchMakers) CanActAs(context.Context, access.Maker, string) (bool, error) {
 	if m.err != nil {
 		return false, m.err
 	}

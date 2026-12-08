@@ -475,7 +475,8 @@ encrypted under a key for each attempt, and deletes it when the report is
 refused or the sweep does not end. A crash between the upload and the end of
 the sweep can leave the encrypted report without a reference. No cleanup
 deletes such a report yet. The upload ends the claim, so a second upload gets 409
-`claim-lost`.
+`claim-lost`. A report whose pool is no longer a pool of the namespace with
+the sweep purpose gets 409 `claim-lost`. The sweep ends failed.
 
 The exchange of the handoff token of a sweep claim at `POST /session` answers
 the session and the assignment of the sweep, with no steps. A sweep session

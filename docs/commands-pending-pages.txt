@@ -5,6 +5,7 @@ docs/guides/approval-rules.md
 docs/guides/architecture-and-sizing.md
 docs/guides/audit-log.md
 docs/guides/backup-restore-upgrade.md
+docs/guides/chat-notifications.md
 docs/guides/claims.md
 docs/guides/collections-and-placement.md
 docs/guides/connect-github.md
@@ -47,6 +48,7 @@ docs/guides/registry-publish.md
 docs/guides/restore-access-setting.md
 docs/guides/roles-and-grants.md
 docs/guides/runner-pools.md
+docs/guides/runners.md
 docs/guides/s3-blobs.md
 docs/guides/saved-views.md
 docs/guides/settings.md

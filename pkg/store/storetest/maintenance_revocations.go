@@ -298,6 +298,7 @@ func revToken(id, principalID string, kind accesstoken.Kind) accesstoken.Token {
 		Kind:        kind,
 		ReplacedBy:  "",
 		CreatedBy:   "admin",
+		MakerID:     "",
 	}
 }
 
@@ -1135,7 +1136,7 @@ func testGrantsRefused(t *testing.T, s RevocationStore) {
 				tok := accesstoken.Token{
 					CreatedAt: revAt(20), ExpiresAt: revAt(20).Add(time.Hour), LastUsedAt: time.Time{},
 					RevokedAt: time.Time{}, DisabledAt: time.Time{}, ID: "tok-new", PrincipalID: revPerson,
-					Name: "new", Kind: accesstoken.KindPersonal, ReplacedBy: "", CreatedBy: "admin",
+					Name: "new", Kind: accesstoken.KindPersonal, ReplacedBy: "", CreatedBy: "admin", MakerID: "",
 				}
 
 				return s.CreateToken(t.Context(), tok, revDigest(101), revEntry(accesstoken.Ref("tok-new"), revAt(20)))

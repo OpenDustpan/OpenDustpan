@@ -15,10 +15,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"opendustpan.org/opendustpan/internal/clientip"
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/pagetoken"
-	"opendustpan.org/opendustpan/internal/requestid"
+	"opendustpan.org/opendustpan/internal/requestfacts"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
@@ -527,6 +526,8 @@ func (h *Handler) purgeUnit(
 // purge of the unit obj (ADR 60, decision 4). The tool appends it in the
 // transaction of the change and stamps the time.
 func changeEntry(r *http.Request, p identity.Principal, obj identity.Object, action identity.Action) audit.Entry {
+	facts := requestfacts.Read(r, sessionauth.AuditChannel(r, channelHeader))
+
 	return audit.Entry{
 		At:            time.Time{},
 		Namespace:     obj.Namespace(),
@@ -539,12 +540,12 @@ func changeEntry(r *http.Request, p identity.Principal, obj identity.Object, act
 		ValuePath:     "",
 		ValueCount:    nil,
 		Changes:       nil,
-		SourceIP:      clientip.String(r),
-		UserAgent:     audit.UserAgentFromHeader(userAgent(r)),
-		Channel:       sessionauth.AuditChannel(r, channelHeader),
+		SourceIP:      facts.SourceIP(),
+		UserAgent:     facts.UserAgent(),
+		Channel:       facts.Channel(),
 		Kind:          audit.KindChange,
 		Outcome:       audit.OutcomeSuccess,
-		RequestID:     requestid.FromContext(r.Context()),
+		RequestID:     facts.RequestID(),
 		ObjectID:      obj.UnitID(),
 		PrevHash:      "",
 		Hash:          "",

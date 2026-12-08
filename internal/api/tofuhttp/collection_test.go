@@ -5,11 +5,14 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/api/tofuhttp"
 	"opendustpan.org/opendustpan/internal/api/tofuunit"
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -195,5 +198,71 @@ func TestWriteToAWorkspaceInNoCollectionIsRefused(t *testing.T) {
 
 	if len(units.lockJobs) != 0 {
 		t.Fatalf("workspace took %d locks, want none", len(units.lockJobs))
+	}
+}
+
+// TestPlacementRefusalIsAudited proves that a write that the check of the
+// collection refuses writes a denied entry with the unit and the reason: for a
+// workspace in no collection, and for a handler with no Placer.
+func TestPlacementRefusalIsAudited(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		placer     *tofuunit.Placer
+		wantStatus int
+		wantReason string
+	}{
+		{
+			name: "workspace in no collection",
+			placer: &tofuunit.Placer{
+				Rules: fixedRules{none: false}, Collections: fixedCollections{missing: true},
+			},
+			wantStatus: http.StatusConflict,
+			wantReason: "workspace is in no collection",
+		},
+		{
+			name:       "no placer",
+			placer:     nil,
+			wantStatus: http.StatusNotImplemented,
+			wantReason: "workspace placement could not be checked",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			store := &recordingAudit{Store: nil, err: nil, entries: nil, mu: sync.Mutex{}}
+
+			h, err := tofuhttp.NewHandler(tofuhttp.Config{
+				Authenticator: tokenAuth{}, Authorizer: userAuthz{}, Logger: slog.New(slog.DiscardHandler),
+				Workspaces: newFakeUnits(true), Namespaces: fakeNamespaces{}, Audit: store,
+				Gate: nil, OnAuditFailure: nil, DenialLimiter: nil,
+				StateGuard: stategate.Off("the test keeps no gates"),
+				Placer:     tc.placer,
+			})
+			if err != nil {
+				t.Fatalf("new handler: %v", err)
+			}
+
+			rec := do(h, "LOCK", unitPath, lockBody(lockOne, "alice"), bearer(adminToken))
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("LOCK = %d %q, want %d", rec.Code, rec.Body.String(), tc.wantStatus)
+			}
+
+			store.mu.Lock()
+			defer store.mu.Unlock()
+
+			if len(store.entries) != 1 {
+				t.Fatalf("entries = %+v, want one denied entry", store.entries)
+			}
+
+			e := store.entries[0]
+			if e.Outcome != audit.OutcomeDenied || !strings.HasPrefix(e.Reason, tc.wantReason) ||
+				e.Object != "opentofu:acme/net" || e.Action != string(identity.ActionUnitWrite) {
+				t.Fatalf("entry = %+v, want denied, the unit, the write action and %q", e, tc.wantReason)
+			}
+		})
 	}
 }
