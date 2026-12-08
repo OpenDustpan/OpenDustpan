@@ -582,7 +582,7 @@ func startInprocessServer(
 	tb := in.tb
 	tb.Helper()
 
-	if len(in.auditSinks) > 0 || in.claimTiming {
+	if len(in.auditSinks) > 0 || in.claimTiming || len(in.sinkSenders) > 0 {
 		return startRunInprocessServer(ctx, in, member)
 	}
 
