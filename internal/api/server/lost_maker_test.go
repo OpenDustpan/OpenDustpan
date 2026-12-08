@@ -434,3 +434,88 @@ func TestRevokeOfLostMakersEndsAtItsTimeout(t *testing.T) {
 		t.Fatalf("revocation entry = %+v, want the reason of a use", e)
 	}
 }
+
+// TestTokenOfAMakerThatWasMadeAgainIsRefused removes the maker of a service
+// token in the store, with no revoke sweep, and makes a new principal with the
+// same subject and another ID. The token names its maker by the stable ID, so
+// the new principal is not its maker. The new principal has no grant, and the
+// routes that manage the token refuse it with a denied audit entry. The use of
+// the token is refused too, and it ends the token.
+func TestTokenOfAMakerThatWasMadeAgainIsRefused(t *testing.T) {
+	t.Parallel()
+
+	f := newAccessFixture(t)
+	seedLostMaker(t, f, pathDirect)
+
+	ctx := t.Context()
+	at := lostMakerAt()
+
+	if err := f.store.DeletePrincipal(ctx, "prn-tina", storetest.ServerChange(at, "principal:prn-tina")); err != nil {
+		t.Fatalf("delete the maker: %v", err)
+	}
+
+	again := principal.Principal{
+		CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{}, ID: "prn-tina-again", Subject: "tina",
+		DisplayName: "", Kind: principal.KindPerson, Source: principal.SourceLocal,
+		Namespace: "", GroupCount: 0, BreakGlass: false,
+	}
+	if err := f.store.CreatePrincipal(ctx, again, storetest.ServerChange(at, "principal:prn-tina-again")); err != nil {
+		t.Fatalf("make the principal again: %v", err)
+	}
+
+	for _, c := range []apiCall{
+		{http.MethodPost, "/api/server/principals/prn-ci/tokens/" + lostMakerToken + "/rotate", `{}`, http.StatusForbidden},
+		{http.MethodPost, "/api/server/principals/prn-ci/tokens", `{"name":"again"}`, http.StatusForbidden},
+		{http.MethodGet, "/api/server/principals/prn-ci/tokens", "", http.StatusForbidden},
+	} {
+		req := httptest.NewRequestWithContext(ctx, c.method, c.path, strings.NewReader(c.body))
+		req.Header.Set("Authorization", "Bearer tina")
+
+		rec := httptest.NewRecorder()
+		f.handler.ServeHTTP(rec, req)
+
+		if rec.Code != c.want {
+			t.Fatalf("%s %s answers %d, want %d (%s)", c.method, c.path, rec.Code, c.want, rec.Body.String())
+		}
+	}
+
+	if tok, err := f.store.GetToken(ctx, lostMakerToken); err != nil || !tok.RevokedAt.IsZero() {
+		t.Fatalf("token after the refused calls = %+v, %v, want it unchanged and active", tok, err)
+	}
+
+	listing, err := f.store.List(ctx, audit.ServerScope, audit.Page{Size: audit.MaxPageSize, Before: 0})
+	if err != nil {
+		t.Fatalf("list entries: %v", err)
+	}
+
+	denied := 0
+
+	for i := range listing.Entries {
+		if e := &listing.Entries[i]; e.Outcome == audit.OutcomeDenied && e.Subject == "tina" {
+			denied++
+		}
+	}
+
+	if denied == 0 {
+		t.Fatal("the refused calls wrote no denied audit entry")
+	}
+
+	// The new principal now holds the role on the service principal by its
+	// subject. A check that read the subject of the token would keep it. The
+	// check reads the stable ID of the maker, so the use is still refused.
+	obj, err := identity.ParsePrincipalObject("prn-ci")
+	if err != nil {
+		t.Fatalf("parse the principal object: %v", err)
+	}
+
+	f.grant(t, "tina-again", access.RoleTokenManager, obj)
+
+	if err := f.tokens.CheckActive(ctx, lostMakerToken); !errors.Is(err, identity.ErrUnauthenticated) {
+		t.Fatalf("check at use = %v, want ErrUnauthenticated", err)
+	}
+
+	e := lostMakerRevocation(t, f)
+	if e == nil || e.Reason != accesstoken.ReasonMakerLostPathAtUse {
+		t.Fatalf("revocation entry = %+v, want the reason of a use", e)
+	}
+}

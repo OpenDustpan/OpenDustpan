@@ -786,6 +786,12 @@ func MemberRef(groupID, principalID string) string {
 	return GroupRef(groupID) + "#member:" + safeID(principalIDPrefix, principalID)
 }
 
+// ValidID reports whether id has the form of a principal ID: the prefix
+// IDPrefix and then 1 to 64 ID characters in total.
+func ValidID(id string) bool {
+	return len(id) > len(IDPrefix) && safeID(IDPrefix, id) == id
+}
+
 // safeID returns id when it has prefix and is 1 to 64 ID characters, and
 // "invalid" otherwise.
 func safeID(prefix, id string) string {

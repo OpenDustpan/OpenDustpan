@@ -36,7 +36,7 @@ func exchangeOfKind(kind accesstoken.Kind, spiffeID string) trustrule.Exchange {
 		Token: accesstoken.Token{
 			CreatedAt: at, ExpiresAt: at.Add(time.Hour), LastUsedAt: time.Time{}, RevokedAt: time.Time{},
 			DisabledAt: time.Time{}, ID: "tok-1", PrincipalID: "prn-worker", Name: "trust rule", Kind: kind,
-			ReplacedBy: "", CreatedBy: "trust-rule",
+			ReplacedBy: "", CreatedBy: "trust-rule", MakerID: "",
 		},
 		Digest: accesstoken.Digest{}, Rule: trustrule.NewID(), SPIFFEID: spiffeID,
 		BundleID: bundle, BundleVersion: version,

@@ -492,3 +492,80 @@ func (f *fixture) checkedBy(t *testing.T, makers accesstoken.MakerChecker) *acce
 
 	return svc
 }
+
+// TestServiceTokenFailsClosedOnAMakerReadError makes and rotates a service
+// token as a person while the principal reader fails to read the maker. A
+// failed read must not give a token with an empty maker ID, because that
+// token would fall back to the check of the subject. Create and Rotate fail,
+// and the store holds no new token.
+func TestServiceTokenFailsClosedOnAMakerReadError(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t, nil)
+	ctx := t.Context()
+
+	in := accesstoken.Input{
+		ExpiresAt: f.clock.Now().Add(accesstoken.DefaultLifetime), PrincipalID: f.service.ID, Name: "deploy",
+	}
+
+	asPerson := as(f.person)
+	asPerson.Admin = true
+
+	existing, _, err := f.svc.Create(ctx, asPerson, caller(), accesstoken.ScopeService, in)
+	if err != nil {
+		t.Fatalf("create with a healthy reader: %v", err)
+	}
+
+	failing, err := accesstoken.NewService(accesstoken.Config{
+		Makers:     nil,
+		TempAdmins: nil,
+		Store:      f.store,
+		Principals: failingSubject{Store: f.store},
+		Audit:      f.store,
+		Guard:      noStepGuard(t),
+		Authorizer: nil,
+		Reach: access.ReachConfig{
+			Settings: nil,
+			Grants:   nil, Roles: nil, Callers: nil, Principals: nil, Collections: nil, Units: nil,
+		},
+		Logger: nil, Now: f.clock.Now, NewID: nil,
+	})
+	if err != nil {
+		t.Fatalf("token service: %v", err)
+	}
+
+	count := func() int64 {
+		page, listErr := f.svc.List(ctx, accesstoken.PageRequest{
+			PrincipalID: "", Cursor: "", Filter: "", Limit: 100,
+		})
+		if listErr != nil {
+			t.Fatalf("list: %v", listErr)
+		}
+
+		return page.Total
+	}
+
+	before := count()
+
+	if _, _, err := failing.Create(
+		ctx,
+		asPerson,
+		caller(),
+		accesstoken.ScopeService,
+		in,
+	); !errors.Is(
+		err,
+		errReachRead,
+	) {
+		t.Fatalf("create with a failed maker read = %v, want %v", err, errReachRead)
+	}
+
+	rin := accesstoken.RotateInput{ID: existing.ID, Scope: accesstoken.ScopeService}
+	if _, _, err := failing.Rotate(ctx, asPerson, caller(), rin); !errors.Is(err, errReachRead) {
+		t.Fatalf("rotate with a failed maker read = %v, want %v", err, errReachRead)
+	}
+
+	if after := count(); after != before {
+		t.Fatalf("tokens after the failed calls = %d, want %d", after, before)
+	}
+}

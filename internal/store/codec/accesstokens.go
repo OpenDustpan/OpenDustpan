@@ -1,6 +1,7 @@
 package codec
 
 import (
+	"fmt"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/accesstoken"
@@ -34,6 +35,13 @@ func FromAccessTokenRow(row AccessTokenRow) (accesstoken.Token, error) {
 			PrincipalID: row.PrincipalID,
 			Kind:        row.Kind,
 		}
+	}
+
+	// Defense in depth: the service and the restore check the maker ID too.
+	// This check stays so that a row that a database tool or another version
+	// wrote never gives a maker ID that is not a principal ID.
+	if row.MakerID != "" && !principal.ValidID(row.MakerID) {
+		return accesstoken.Token{}, fmt.Errorf("access token %q: %w", row.ID, accesstoken.ErrInvalidMakerID)
 	}
 
 	return accesstoken.Token{

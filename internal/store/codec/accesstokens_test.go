@@ -2,6 +2,7 @@ package codec_test
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
@@ -71,5 +72,44 @@ func TestFromAccessTokenRowUnknownKindCarriesOwner(t *testing.T) {
 
 	if unknown.PrincipalID != "prn-1" || unknown.Kind != "trust" || unknown.ID != "tok-1" {
 		t.Errorf("UnknownKindError = %+v, want the owner prn-1, the kind trust and the ID tok-1", unknown)
+	}
+}
+
+// TestFromAccessTokenRowRefusesAHostileMakerID sends the maker ID of a row
+// straight to the codec, as if the service and the restore did not check it.
+// A value that is not empty and is not a principal ID gives
+// ErrInvalidMakerID and the zero token.
+func TestFromAccessTokenRowRefusesAHostileMakerID(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		makerID string
+		refused bool
+	}{
+		{"empty", "", false},
+		{"a principal ID", "prn-abc123", false},
+		{"a subject", "alice@example.com", true},
+		{"the prefix alone", "prn-", true},
+		{"a path", "prn-../x", true},
+		{"a line break", "prn-a\nb", true},
+		{"too long", "prn-" + strings.Repeat("a", 80), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			row := knownRow(string(accesstoken.KindService))
+			row.MakerID = tc.makerID
+
+			tok, err := codec.FromAccessTokenRow(row)
+
+			if got := errors.Is(err, accesstoken.ErrInvalidMakerID); got != tc.refused {
+				t.Fatalf("maker ID %q: err = %v, want refused = %v", tc.makerID, err, tc.refused)
+			}
+
+			if tc.refused && tok.ID != "" {
+				t.Fatalf("maker ID %q: returned %+v, want the zero token", tc.makerID, tok)
+			}
+		})
 	}
 }

@@ -58,6 +58,9 @@ var (
 	// ErrUnknownKind reports a stored token of a kind that this version does
 	// not know. No code acts on such a token.
 	ErrUnknownKind = errors.New("unknown access token kind")
+	// ErrInvalidMakerID reports a stored token whose maker ID is not empty
+	// and is not the form of a principal ID.
+	ErrInvalidMakerID = errors.New("access token maker ID is not a principal ID")
 	// ErrMissingDependency reports a Config without a required port.
 	ErrMissingDependency = errors.New("missing dependency")
 )
