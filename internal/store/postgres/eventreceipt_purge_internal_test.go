@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 )
@@ -20,6 +21,10 @@ type purgePlan struct {
 	gucs  []string
 }
 
+// purgeRounds is the number of races of the lock order test. One race finds a
+// deadlock in some runs only, so the test repeats the race with a new seed.
+const purgeRounds = 5
+
 // TestPurgeEventReceiptsTakeRowLocksInOneOrder runs two purges of overlapping
 // row sets at the same time. The heap order of the rows is the reverse of
 // their time order, and the index on the time follows the time order. One
@@ -28,13 +33,28 @@ type purgePlan struct {
 // purges deadlock (SQLSTATE 40P01). The purge locks the rows in heap order
 // with an explicit sort, so each purge must succeed with any plan. The test
 // has no retry on purpose: a retry would hide a regression of the lock order.
+// It repeats the race purgeRounds times, each time with a new seed, and fails
+// on the first deadlock.
 func TestPurgeEventReceiptsTakeRowLocksInOneOrder(t *testing.T) {
 	t.Parallel()
 
-	const rows = 5000
-
 	s := openAt(t, membershipURL(t), "")
-	seedReversedReceipts(t, s, rows)
+
+	for round := range purgeRounds {
+		runPurgeRound(t, s, round)
+	}
+}
+
+// runPurgeRound seeds the receipts and runs one race of two purges. The seed
+// is the number of the round: it sets the number of rows and the prefix of
+// the delivery IDs, so that each round has its own data and its own timing.
+func runPurgeRound(t *testing.T, s *Store, round int) {
+	t.Helper()
+
+	// A step that is prime to the range gives a different size in each round.
+	rows := int64(4000 + (round*1237)%2000)
+
+	seedReversedReceipts(t, s, rows, fmt.Sprintf("round-%d-", round))
 
 	// Both purges take every row. The index scan locks the oldest row first
 	// and the heap scan locks the newest row first, so the two meet in the
@@ -73,28 +93,35 @@ func TestPurgeEventReceiptsTakeRowLocksInOneOrder(t *testing.T) {
 	wg.Wait()
 
 	for _, err := range errs {
-		if err != nil {
-			t.Errorf("concurrent purge: %v", err)
+		if err == nil {
+			continue
 		}
+
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "40P01" {
+			t.Fatalf("round %d (%d rows): deadlock between the purges: %v", round, rows, err)
+		}
+
+		t.Fatalf("round %d (%d rows): concurrent purge: %v", round, rows, err)
 	}
 
 	var left int
 	if err := s.pool.QueryRow(t.Context(), "SELECT count(*) FROM git_host_event_receipts").Scan(&left); err != nil ||
 		left != 0 {
-		t.Fatalf("receipts after both purges = %d, %v; want 0", left, err)
+		t.Fatalf("round %d: receipts after both purges = %d, %v; want 0", round, left, err)
 	}
 }
 
 // seedReversedReceipts inserts rows receipts, the newest first, so that the
 // heap order is the reverse of the time order. The time of a receipt is its
-// number.
-func seedReversedReceipts(t *testing.T, s *Store, rows int64) {
+// number. The delivery ID of a receipt starts with prefix.
+func seedReversedReceipts(t *testing.T, s *Store, rows int64, prefix string) {
 	t.Helper()
 
 	_, err := s.pool.Exec(t.Context(), `INSERT INTO git_host_event_receipts
 		(kind, delivery_id, body_digest, installation_id, event_kind, repo, review_id, received_at_ms)
-		SELECT 'github', 'delivery-' || n, 'digest-' || n, '1', 'push', 'acme/web', '', n
-		FROM generate_series($1::bigint, 1, -1) AS n`, rows)
+		SELECT 'github', $2::text || n, 'digest-' || $2::text || n, '1', 'push', 'acme/web', '', n
+		FROM generate_series($1::bigint, 1, -1) AS n`, rows, prefix)
 	if err != nil {
 		t.Fatalf("seed the receipts: %v", err)
 	}
