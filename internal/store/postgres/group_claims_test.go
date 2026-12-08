@@ -1,6 +1,7 @@
 package postgres_test
 
 import (
+	"context"
 	"errors"
 	"os"
 	"testing"
@@ -183,12 +184,23 @@ func TestGroupClaimsConformance(t *testing.T) {
 
 		s, schemaURL := openClaimsStoreAt(t, conformanceInstallTime())
 
+		notProtected := func(_ context.Context, ids []string) (map[string]bool, error) {
+			out := make(map[string]bool, len(ids))
+			for _, id := range ids {
+				out[id] = false
+			}
+			return out, nil
+		}
+
 		return principaltest.GroupClaimsFixture{
-			Applier: s.GroupClaimApplier(nil),
+			Applier: s.GroupClaimApplier(nil, notProtected),
 			Store:   s,
 			Mapping: groupMapperFixture(s, schemaURL),
 			WithMapper: func(m principal.GroupMapper) principal.GroupClaimApplier {
-				return s.GroupClaimApplier(m)
+				return s.GroupClaimApplier(m, notProtected)
+			},
+			WithProtected: func(fn func(ctx context.Context, ids []string) (map[string]bool, error)) principal.GroupClaimApplier {
+				return s.GroupClaimApplier(nil, fn)
 			},
 			MakeTempAdmin: func(t *testing.T, principalID string) {
 				t.Helper()
