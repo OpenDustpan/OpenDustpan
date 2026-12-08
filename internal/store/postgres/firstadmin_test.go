@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -43,6 +44,11 @@ func TestFirstAdministratorConformance(t *testing.T) {
 			InsertMarkerBeforeRedeem: func(ctx context.Context) error { return insertFirstAdminMarkerOnGrant(ctx, pool) },
 			InsertMarker: func(ctx context.Context, r firstadmintest.MarkerRow) error {
 				return insertFirstAdminMarker(ctx, pool, r)
+			},
+			HoldRedeem: func(t *testing.T, m firstadmintest.MarkerRow) firstadmintest.HeldRedeem {
+				t.Helper()
+
+				return holdFirstAdminRedeem(t, s, m)
 			},
 		}
 	})
@@ -157,4 +163,61 @@ FOR EACH ROW EXECUTE FUNCTION insert_marker_on_grant()`)
 	}
 
 	return nil
+}
+
+// holdFirstAdminRedeem opens the transaction of a redeem that has not
+// committed: it locks the code row, stores the marker row m and removes the
+// code row. The cleanup of t rolls the transaction back if the case did not
+// commit it.
+func holdFirstAdminRedeem(t *testing.T, s *postgres.Store, m firstadmintest.MarkerRow) firstadmintest.HeldRedeem {
+	t.Helper()
+
+	ctx := context.WithoutCancel(t.Context())
+
+	tx, err := postgres.Pool(s).Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the held redeem: %v", err)
+	}
+
+	var ended sync.Once
+
+	end := func(commit bool) {
+		ended.Do(func() {
+			var endErr error
+
+			if commit {
+				endErr = tx.Commit(ctx)
+			} else {
+				endErr = tx.Rollback(ctx)
+			}
+
+			if endErr != nil {
+				t.Errorf("end the held redeem (commit %v): %v", commit, endErr)
+			}
+		})
+	}
+
+	t.Cleanup(func() { end(false) })
+
+	for _, step := range []struct {
+		sql  string
+		args []any
+	}{
+		{sql: `SELECT 1 FROM first_administrator_codes WHERE id = 1 FOR UPDATE`, args: nil},
+		{
+			sql: `INSERT INTO first_administrator (id, principal_id, grant_id, session_id, created_by, made_at_ms)
+VALUES ($1, $2, $3, $4, $5, $6)`,
+			args: []any{m.ID, m.PrincipalID, m.GrantID, m.SessionID, m.CreatedBy, m.MadeAtMs},
+		},
+		{sql: `DELETE FROM first_administrator_codes WHERE id = 1`, args: nil},
+	} {
+		if _, execErr := tx.Exec(ctx, step.sql, step.args...); execErr != nil {
+			t.Fatalf("hold the redeem: %v", execErr)
+		}
+	}
+
+	return firstadmintest.HeldRedeem{
+		Commit:        func() { end(true) },
+		WaitForWaiter: func() { s.WaitForLockWaiters(t, 1) },
+	}
 }
