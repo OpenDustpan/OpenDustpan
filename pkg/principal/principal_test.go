@@ -305,10 +305,19 @@ func TestServiceEntries(t *testing.T) {
 	}
 
 	listing, err := st.List(t.Context(), audit.ServerScope, audit.Page{Size: audit.DefaultPageSize, Before: 0})
-	// A new store holds the eight entries of the install grants. The list is
-	// newest first, so entry 0 is the create.
-	if err != nil || len(listing.Entries) != 9 {
-		t.Fatalf("entries = %+v, %v; want nine (the create and the eight install entries)", listing.Entries, err)
+	// A new store holds one install entry for each housekeeping purpose that
+	// acts on the installation. The list is newest first, so entry 0 is the
+	// create.
+	installs := 0
+	for _, p := range principal.HousekeepingPurposes() {
+		if p.ActsOnInstallation() {
+			installs++
+		}
+	}
+
+	if err != nil || len(listing.Entries) != installs+1 {
+		t.Fatalf("entries = %+v, %v; want %d (the create and the %d install entries)",
+			listing.Entries, err, installs+1, installs)
 	}
 
 	// The store never puts an entry before the entry that precedes it. The

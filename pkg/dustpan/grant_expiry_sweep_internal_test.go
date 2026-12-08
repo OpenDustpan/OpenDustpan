@@ -45,7 +45,7 @@ func newGrantSweepWorld(t *testing.T, count int) *grantSweepWorld {
 		}
 	})
 
-	now := time.Now().UTC().Truncate(time.Millisecond)
+	now := time.Date(2031, time.March, 4, 5, 6, 7, 0, time.UTC)
 	ns := namespace.Namespace{
 		CreatedAt: now.Add(-48 * time.Hour), ID: namespace.NewID(), Name: "acme", PrimaryInstallation: "",
 		Overrides: namespace.Overrides{Forced: false, Unlocked: false}, FailoverVersion: 0,

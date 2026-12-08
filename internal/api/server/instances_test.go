@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/installation"
 	"opendustpan.org/opendustpan/pkg/maintenance"
+	"opendustpan.org/opendustpan/pkg/principal"
 )
 
 // newInstanceHandler builds a Handler with the instance routes on st, and an
@@ -101,14 +102,25 @@ func seedInstances(t *testing.T, st *sqlite.Store) {
 	}
 }
 
-// installEntryCount is the number of entries that a new store holds in the
-// server scope: one entry for each of the eight install grants.
-const installEntryCount = 8
+// installEntryCount returns the number of entries that a new store holds in
+// the server scope: one entry for each housekeeping purpose that acts on the
+// installation, because the install writes one grant for each of them.
+func installEntryCount() int {
+	n := 0
+	for _, p := range principal.HousekeepingPurposes() {
+		if p.ActsOnInstallation() {
+			n++
+		}
+	}
 
-// installEntryActions is the action list of the install entries, in the
+	return n
+}
+
+// installEntryActions returns the action list of the install entries, in the
 // order that the test helpers print them, with the comma that ends the list.
-const installEntryActions = "server:manage-access,server:manage-access,server:manage-access," +
-	"server:manage-access,server:manage-access,server:manage-access,server:manage-access,server:manage-access,"
+func installEntryActions() string {
+	return strings.Repeat(string(identity.ActionServerManageAccess)+",", installEntryCount())
+}
 
 // serverEntries returns the entries of the server scope that come after the
 // install entries of a new store, newest first. It fails the test unless the
@@ -131,12 +143,13 @@ func serverEntries(t *testing.T, st *sqlite.Store) []audit.Entry {
 func afterInstallEntries(t *testing.T, entries []audit.Entry) []audit.Entry {
 	t.Helper()
 
-	if len(entries) < installEntryCount {
-		t.Fatalf("server entries = %d, want at least the %d install entries", len(entries), installEntryCount)
+	installs := installEntryCount()
+	if len(entries) < installs {
+		t.Fatalf("server entries = %d, want at least the %d install entries", len(entries), installs)
 	}
 
-	newer := len(entries) - installEntryCount
-	grants := make(map[string]bool, installEntryCount)
+	newer := len(entries) - installs
+	grants := make(map[string]bool, installs)
 
 	for i := range entries[newer:] {
 		e := entries[newer+i]
@@ -147,7 +160,7 @@ func afterInstallEntries(t *testing.T, entries []audit.Entry) []audit.Entry {
 		}
 
 		if grants[e.Object] {
-			t.Fatalf("entry %d of the server scope names %s again, want eight distinct grants", newer+i, e.Object)
+			t.Fatalf("entry %d of the server scope names %s again, want distinct grants", newer+i, e.Object)
 		}
 
 		grants[e.Object] = true

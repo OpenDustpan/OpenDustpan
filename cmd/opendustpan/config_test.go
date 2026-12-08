@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/principal"
 )
 
 // writeConfig writes text to a configuration file in a new directory and
@@ -112,10 +113,19 @@ func checkStartEntry(t *testing.T, path, logs string, secrets ...string) {
 		t.Fatalf("list server entries: %v", err)
 	}
 
-	// A new store holds the seven entries of the install grants. The list is
-	// newest first, so entry 0 is the start entry.
-	if len(listing.Entries) != 8 {
-		t.Fatalf("server scope holds %d entries, want 1 start entry and 7 install entries", len(listing.Entries))
+	// A new store holds one install entry for each housekeeping purpose that
+	// acts on the installation. The list is newest first, so entry 0 is the
+	// start entry.
+	installs := 0
+	for _, p := range principal.HousekeepingPurposes() {
+		if p.ActsOnInstallation() {
+			installs++
+		}
+	}
+
+	if len(listing.Entries) != installs+1 {
+		t.Fatalf("server scope holds %d entries, want 1 start entry and %d install entries",
+			len(listing.Entries), installs)
 	}
 
 	entry := listing.Entries[0]

@@ -931,12 +931,29 @@ func (h *Handler) serveRevokeGrantByID(
 	h.writePrincipalResult(w, r, ok(http.StatusNoContent, nil, access.GrantRef(revoked)), committedWrite)
 }
 
+// callerPageCode returns the catalog code of a page error of the caller
+// routes, or the empty text for another error.
+func callerPageCode(err error) string {
+	switch {
+	case errors.Is(err, errCallerPageSize):
+		return errcode.RequestPageSizeInvalid
+	case errors.Is(err, errCallerPageToken):
+		return errcode.RequestPageTokenInvalid
+	default:
+		return ""
+	}
+}
+
 // classifyAccess maps the role and grant errors to their status and
 // message: a bad body or role answers 400, an escalation 403, an unknown
 // role or grant 404, a taken name or grant, a built-in role, a role in use,
 // the end of the last site administrator and a unit that moved to another
 // collection during the request 409, and a store with no access or review port 501.
 func classifyAccess(err error) (failure, bool) {
+	if code := callerPageCode(err); code != "" {
+		return failCoded(http.StatusBadRequest, err.Error(), code), true
+	}
+
 	switch {
 	case errors.Is(err, access.ErrLastSiteAdministrator):
 		// The first case, so that an error that also wraps another error of
@@ -954,15 +971,13 @@ func classifyAccess(err error) (failure, bool) {
 		return failCoded(http.StatusConflict, noWorkingBreakGlassMessage, errcode.PrincipalNoWorkingBreakGlass), true
 	case errors.Is(err, errCallerQuery), errors.Is(err, errCallerObjectsQuery):
 		return failCoded(http.StatusBadRequest, err.Error(), errcode.RequestInvalidQuery), true
-	case errors.Is(err, errCallerPageSize):
-		return failCoded(http.StatusBadRequest, err.Error(), errcode.RequestPageSizeInvalid), true
-	case errors.Is(err, errCallerPageToken):
-		return failCoded(http.StatusBadRequest, err.Error(), errcode.RequestPageTokenInvalid), true
 	case errors.Is(err, errRoleBody), errors.Is(err, errRoleChangeBody), errors.Is(err, errGrantBody),
-		errors.Is(err, errGrantExpiry), errors.Is(err, errUnitQuery), errors.Is(err, errReviewQuery), errors.Is(err, errCallerAccessQuery),
+		errors.Is(err, errUnitQuery), errors.Is(err, errReviewQuery), errors.Is(err, errCallerAccessQuery),
 		errors.Is(err, errExpandQuery),
 		errors.Is(err, access.ErrInvalid):
 		return fail(http.StatusBadRequest, err.Error()), true
+	case errors.Is(err, errGrantExpiry):
+		return failCoded(http.StatusBadRequest, err.Error(), errcode.RequestBodyInvalid), true
 	case errors.Is(err, access.ErrEscalation):
 		return fail(http.StatusForbidden, err.Error()), true
 	case errors.Is(err, access.ErrNotFound):

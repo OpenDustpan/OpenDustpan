@@ -16,8 +16,10 @@ import (
 )
 
 const (
-	// grantExpiryAhead is how far ahead the grant of the step ends.
-	grantExpiryAhead = 2 * time.Second
+	// grantExpiryAhead is how far after the grant of the namespace admin the
+	// expiring grant ends. The server gives the base time, so the step reads
+	// no clock of its own. The time covers the sign-in of the two people.
+	grantExpiryAhead = 15 * time.Second
 	// grantExpirySweepLimit is how long the step waits for the sweep to end
 	// the grant. The sweep runs each minute.
 	grantExpirySweepLimit = 150 * time.Second
@@ -28,6 +30,7 @@ const (
 // expiryGrant is the part of the answer of a new grant that the step reads.
 type expiryGrant struct {
 	ID        string `json:"id"`
+	CreatedAt string `json:"createdAt"`
 	ExpiresAt string `json:"expiresAt"`
 }
 
@@ -89,10 +92,19 @@ func runGrantExpiryOnStore(t *testing.T, store e2e.Store) {
 	erin := expiryPerson(ctx, t, env, "erin")
 
 	// The namespace admin holds the admin role on the namespace only.
+	var adminGrant expiryGrant
+
 	principalCall(ctx, t, env, principalStep{
 		http.MethodPost, "/api/server/namespaces/expiry/grants",
 		`{"subject":"principal:` + dana.ID + `","role":"admin"}`, http.StatusCreated,
-	}, nil)
+	}, &adminGrant)
+
+	// The time of the server, from the answer, is the base of every time of
+	// the step.
+	serverNow, err := time.Parse(time.RFC3339Nano, adminGrant.CreatedAt)
+	if err != nil {
+		t.Fatalf("grant createdAt = %q: %v", adminGrant.CreatedAt, err)
+	}
 
 	// Access tokens and the console session exist before the grant, so that
 	// the first read of the holder comes before the expiry.
@@ -100,13 +112,13 @@ func runGrantExpiryOnStore(t *testing.T, store e2e.Store) {
 	holderToken := env.PersonalToken(ctx, t, erin.ID, "expiry-holder").Secret
 	adminSession := env.FreshSession(ctx, t, dana.ID)
 
-	beforeMs := time.Now().UnixMilli() - 1
+	beforeMs := serverNow.UnixMilli() - 1
 
-	grant, expiry := makeExpiringGrant(t, adminSession, erin.ID)
+	grant, expiry := makeExpiringGrant(t, adminSession, erin.ID, serverNow)
 
 	expiryReadReview(ctx, t, env, holderToken, http.StatusOK)
 
-	waitForExpiry(ctx, t, expiry)
+	waitForExpiry(ctx, t)
 
 	body := expiryReadReview(ctx, t, env, holderToken, http.StatusForbidden)
 	if !strings.Contains(body, "access.denied") {
@@ -145,11 +157,11 @@ func expiryPerson(ctx context.Context, t *testing.T, env *e2e.Env, name string) 
 // authentication, so an access token cannot make it. It returns the grant and
 // its expiry, which the answer must show at the same millisecond.
 func makeExpiringGrant(
-	t *testing.T, session func(e2e.SessionRequest) (int, string), principalID string,
+	t *testing.T, session func(e2e.SessionRequest) (int, string), principalID string, base time.Time,
 ) (expiryGrant, time.Time) {
 	t.Helper()
 
-	expiry := time.Now().Add(grantExpiryAhead).UTC().Truncate(time.Millisecond)
+	expiry := base.Add(grantExpiryAhead).UTC().Truncate(time.Millisecond)
 
 	status, answer := session(e2e.SessionRequest{
 		Method: http.MethodPost,
@@ -189,11 +201,12 @@ func expiryReadReview(ctx context.Context, t *testing.T, env *e2e.Env, token str
 	return body
 }
 
-// waitForExpiry waits until the clock is past expiry.
-func waitForExpiry(ctx context.Context, t *testing.T, expiry time.Time) {
+// waitForExpiry waits for the time that the expiry needs at most: the whole
+// time ahead, and a margin.
+func waitForExpiry(ctx context.Context, t *testing.T) {
 	t.Helper()
 
-	timer := time.NewTimer(time.Until(expiry) + 250*time.Millisecond)
+	timer := time.NewTimer(grantExpiryAhead + 250*time.Millisecond)
 	defer timer.Stop()
 
 	select {
@@ -217,11 +230,12 @@ type expiryReviewWant struct {
 func checkExpiryReview(ctx context.Context, t *testing.T, env *e2e.Env, token string, want expiryReviewWant) {
 	t.Helper()
 
-	deadline := time.Now().Add(grantExpirySweepLimit)
+	ctx, cancel := context.WithTimeout(ctx, grantExpirySweepLimit)
+	defer cancel()
 
 	var last string
 
-	for time.Now().Before(deadline) {
+	for ctx.Err() == nil {
 		body, ended := expiryReviewEnded(ctx, t, env, token, want)
 		if ended {
 			return
@@ -229,11 +243,14 @@ func checkExpiryReview(ctx context.Context, t *testing.T, env *e2e.Env, token st
 
 		last = body
 
+		timer := time.NewTimer(grantExpiryPoll)
+
 		select {
-		case <-time.After(grantExpiryPoll):
+		case <-timer.C:
 		case <-ctx.Done():
-			t.Fatalf("wait for the sweep: %v", ctx.Err())
 		}
+
+		timer.Stop()
 	}
 
 	t.Fatalf("the sweep did not end grant %s within %s: %s", want.grantID, grantExpirySweepLimit, last)
@@ -250,7 +267,7 @@ func expiryReviewEnded(
 	query := url.Values{
 		"subject": {want.subject},
 		"from":    {strconv.FormatInt(want.beforeMs, 10)},
-		"to":      {strconv.FormatInt(time.Now().UnixMilli()+1000, 10)},
+		"to":      {strconv.FormatInt(want.untilMs+1000, 10)},
 	}
 
 	body := expiryReadReviewQuery(ctx, t, env, token, query)

@@ -8,9 +8,29 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
+
+// expiryTestNow returns the fixed time of the access service in the tests of
+// the expiry of a grant. A test does not read the wall clock.
+func expiryTestNow() time.Time {
+	return time.Date(2031, time.March, 4, 5, 6, 7, 0, time.UTC)
+}
+
+// newExpiryFixture returns an access fixture whose access service runs on
+// the fixed time expiryTestNow().
+func newExpiryFixture(t *testing.T) accessFixture {
+	t.Helper()
+
+	return newAccessFixtureClock(
+		t,
+		func(st *sqlite.Store) auditStore { return st },
+		expiryTestNow,
+		nil,
+	)
+}
 
 // grantTotal returns the number of grants on the installation.
 func grantTotal(t *testing.T, f accessFixture) int64 {
@@ -29,7 +49,7 @@ func grantTotal(t *testing.T, f accessFixture) int64 {
 func TestCreateGrantRejectsHostileExpiry(t *testing.T) {
 	t.Parallel()
 
-	now := time.Now().UTC()
+	now := expiryTestNow()
 
 	// byHandler is true when the check of the route, and not the body decoder,
 	// must refuse the case. The service refuses a bad time too, with other
@@ -53,7 +73,7 @@ func TestCreateGrantRejectsHostileExpiry(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			f := newAccessFixture(t)
+			f := newExpiryFixture(t)
 			before := grantTotal(t, f)
 
 			var answer json.RawMessage
@@ -85,8 +105,8 @@ type grantExpiryDoc struct {
 func TestCreateGrantExpiresAtRoundTrip(t *testing.T) {
 	t.Parallel()
 
-	f := newAccessFixture(t)
-	want := time.Now().UTC().Add(48 * time.Hour).Truncate(time.Millisecond)
+	f := newExpiryFixture(t)
+	want := expiryTestNow().Add(48 * time.Hour).Truncate(time.Millisecond)
 
 	var created grantExpiryDoc
 	f.as(t, "ann", apiCall{
@@ -130,8 +150,8 @@ type expiryReviewDoc struct {
 func TestReviewHistoryEndsAnExpiredGrantAtItsExpiry(t *testing.T) {
 	t.Parallel()
 
-	f := newAccessFixture(t)
-	expiry := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
+	f := newExpiryFixture(t)
+	expiry := expiryTestNow().Add(time.Hour).Truncate(time.Second)
 
 	var created grantExpiryDoc
 	f.as(t, "ann", apiCall{
