@@ -10,6 +10,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/profile"
@@ -821,20 +822,74 @@ func cfOpenDirRefused(t *testing.T) {
 
 // cfOpenNonBlocking checks that openProfileFile opens a FIFO in the mode that
 // does not block. A FIFO with no writer would block an open without that mode.
-// The test reads the file status flags of the descriptor, so a failure is an
-// error and not a hang.
+// The open runs in a goroutine, so a missing mode fails the test after a short
+// wait and does not hang it. The cleanup opens the write end of the FIFO, which
+// lets a blocked open return and the goroutine end.
 func cfOpenNonBlocking(t *testing.T) {
 	t.Parallel()
 
 	sDir := cfProfileWith(t)
+	fifo := filepath.Join(sDir, profileDir, "fifo.json")
 
-	if err := syscall.Mkfifo(filepath.Join(sDir, profileDir, "fifo.json"), 0o600); err != nil {
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
 		t.Fatalf("mkfifo: %v", err)
 	}
 
-	f := cfOpenProfile(t, sDir, "fifo.json")
+	root, err := os.OpenRoot(filepath.Join(sDir, profileDir))
+	if err != nil {
+		t.Fatalf("open root: %v", err)
+	}
 
-	flags, _, errno := syscall.Syscall(syscall.SYS_FCNTL, f.Fd(), syscall.F_GETFL, 0)
+	t.Cleanup(func() { closeRoot(root) })
+
+	type opened struct {
+		f   *os.File
+		err error
+	}
+
+	done := make(chan opened, 1)
+	received := false
+
+	go func() {
+		f, openErr := openProfileFile(root, "fifo.json")
+		done <- opened{f: f, err: openErr}
+	}()
+
+	// Unblock a blocked open on every path, then close the file that it gave.
+	t.Cleanup(func() {
+		w, wErr := root.OpenFile("fifo.json", os.O_WRONLY|syscall.O_NONBLOCK, 0)
+		if wErr == nil {
+			closeQuietly(w)
+		}
+
+		if received {
+			return
+		}
+
+		if got := <-done; got.f != nil {
+			closeQuietly(got.f)
+		}
+	})
+
+	wait := time.NewTimer(5 * time.Second)
+	defer wait.Stop()
+
+	var got opened
+
+	select {
+	case got = <-done:
+		received = true
+	case <-wait.C:
+		t.Fatal("openProfileFile did not return for a FIFO with no writer, want a non-blocking open")
+	}
+
+	if got.err != nil {
+		t.Fatalf("openProfileFile: %v", got.err)
+	}
+
+	t.Cleanup(func() { closeQuietly(got.f) })
+
+	flags, _, errno := syscall.Syscall(syscall.SYS_FCNTL, got.f.Fd(), syscall.F_GETFL, 0)
 	if errno != 0 {
 		t.Fatalf("fcntl: %v", errno)
 	}
