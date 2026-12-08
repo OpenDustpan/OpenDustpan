@@ -349,30 +349,117 @@ func (createRefusingWorkspaces) Create(
 	return workspace.Workspace{}, collection.ErrNoCollection
 }
 
-// TestCreateRefusalForNoCollectionIsAudited proves that a refusal of the
-// service for a create with collection.ErrNoCollection answers 409 and writes
-// exactly one denied unit:write entry. The entry does not rely on the Placer:
-// the test passes a Placer that places the workspace, so only the handler can
-// write the entry.
-func TestCreateRefusalForNoCollectionIsAudited(t *testing.T) {
-	t.Parallel()
+// internalErrorWorkspaces is stubWorkspaces whose create returns a plain
+// internal error, not a refusal for no collection.
+type internalErrorWorkspaces struct{ stubWorkspaces }
+
+func (internalErrorWorkspaces) Create(
+	_ context.Context, _ workspace.Ref, _ workspace.Placement,
+) (workspace.Workspace, error) {
+	return workspace.Workspace{}, errStoreDown
+}
+
+// createFreshWorkspace sends the create of the workspace "fresh" in the
+// namespace acme to a handler with placer and workspaces, and returns the
+// answer and the audit entries.
+func createFreshWorkspace(
+	t *testing.T, placer *tofuunit.Placer, workspaces tfe.WorkspaceService,
+) (*httptest.ResponseRecorder, *testAudit) {
+	t.Helper()
 
 	rec := httptest.NewRecorder()
 	entries := newTestAudit()
-	handler := newPlacedHandlerEntries(
-		t, testPlacer(), createRefusingWorkspaces{stubWorkspaces: stubWorkspaces{}}, entries,
-	)
-
-	handler.ServeHTTP(rec, workspaceRequest(
+	newPlacedHandlerEntries(t, placer, workspaces, entries).ServeHTTP(rec, workspaceRequest(
 		t, http.MethodPost, "/api/v2/organizations/acme/workspaces", createBody("fresh"),
 	))
+
+	return rec, entries
+}
+
+// entriesWithAction returns the denied entries with the action.
+func entriesWithAction(entries *testAudit, action identity.Action) []audit.Entry {
+	entries.mu.Lock()
+	defer entries.mu.Unlock()
+
+	var found []audit.Entry
+
+	for i := range entries.entries {
+		e := &entries.entries[i]
+		if e.Outcome == audit.OutcomeDenied && e.Action == string(action) {
+			found = append(found, *e)
+		}
+	}
+
+	return found
+}
+
+// TestCreateRefusalForNoCollectionIsAudited proves that a refusal of the
+// service for a create with collection.ErrNoCollection answers 409 and writes
+// exactly one denied unit:write entry for the new unit. The entry does not
+// rely on the Placer: the test passes a Placer that places the workspace, so
+// only the handler can write the entry.
+func TestCreateRefusalForNoCollectionIsAudited(t *testing.T) {
+	t.Parallel()
+
+	rec, entries := createFreshWorkspace(
+		t, testPlacer(), createRefusingWorkspaces{stubWorkspaces: stubWorkspaces{}},
+	)
 
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "unit.no-collection") {
 		t.Fatalf("create = %d %s, want 409 with unit.no-collection", rec.Code, rec.Body.String())
 	}
 
+	obj, err := tofuunit.Object(workspace.Ref{Namespace: "acme", Name: "fresh"})
+	if err != nil {
+		t.Fatalf("unit object: %v", err)
+	}
+
 	denied := deniedEntriesWithReason(entries, "workspace is in no collection")
-	if len(denied) != 1 || denied[0].Action != string(identity.ActionUnitWrite) {
-		t.Fatalf("entries = %+v, want one denied unit:write entry with the reason", denied)
+	if len(denied) != 1 || denied[0].Action != string(identity.ActionUnitWrite) ||
+		denied[0].Object != obj.String() {
+		t.Fatalf("entries = %+v, want one denied unit:write entry for %s", denied, obj)
+	}
+}
+
+// TestCreateInternalErrorWritesNoNoCollectionEntry proves that the entry of a
+// refusal for no collection depends on the error: a create that fails with
+// any other error writes no such entry.
+func TestCreateInternalErrorWritesNoNoCollectionEntry(t *testing.T) {
+	t.Parallel()
+
+	rec, entries := createFreshWorkspace(
+		t, testPlacer(), internalErrorWorkspaces{stubWorkspaces: stubWorkspaces{}},
+	)
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("create = %d %s, want 500", rec.Code, rec.Body.String())
+	}
+
+	if denied := deniedEntriesWithReason(entries, "workspace is in no collection"); len(denied) != 0 {
+		t.Fatalf("entries = %+v, want none for an internal error", denied)
+	}
+}
+
+// TestCreatePlacerRefusalWritesOnlyThePlacerEntry proves that a refusal of the
+// Placer on create writes exactly one denied collection:create-unit entry and
+// no unit:write entry: the handler does not add an entry of its own for a
+// refusal that the Placer recorded.
+func TestCreatePlacerRefusalWritesOnlyThePlacerEntry(t *testing.T) {
+	t.Parallel()
+
+	placer := &tofuunit.Placer{Rules: fixedRules{none: true}, Collections: fixedCollections{missing: false}}
+
+	rec, entries := createFreshWorkspace(t, placer, stubWorkspaces{})
+
+	if rec.Code == http.StatusCreated {
+		t.Fatalf("create = %d %s, want a refusal", rec.Code, rec.Body.String())
+	}
+
+	if got := entriesWithAction(entries, identity.ActionCollectionCreateUnit); len(got) != 1 {
+		t.Fatalf("collection:create-unit entries = %+v, want exactly one", got)
+	}
+
+	if got := entriesWithAction(entries, identity.ActionUnitWrite); len(got) != 0 {
+		t.Fatalf("unit:write entries = %+v, want none", got)
 	}
 }
