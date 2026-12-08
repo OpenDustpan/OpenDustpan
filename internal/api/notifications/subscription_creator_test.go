@@ -14,7 +14,12 @@ import (
 func (f fixture) storedSubscriptions(t *testing.T) []notify.Subscription {
 	t.Helper()
 
-	subs, err := f.store.NotificationSinks().(notify.Subscriptions).Subscriptions(t.Context(), f.scope(t))
+	port, ok := f.store.NotificationSinks().(notify.Subscriptions)
+	if !ok {
+		t.Fatal("the sink store is not a notify.Subscriptions")
+	}
+
+	subs, err := port.Subscriptions(t.Context(), f.scope(t))
 	if err != nil {
 		t.Fatalf("Subscriptions: %v", err)
 	}
@@ -106,6 +111,6 @@ func TestSubscriptionWriterNeedsAStoredPrincipal(t *testing.T) {
 	}
 
 	if denied == 0 {
-		t.Errorf("no denied entry for the caller with no principal record")
+		t.Error("no denied entry for the caller with no principal record")
 	}
 }

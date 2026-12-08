@@ -154,7 +154,7 @@ func chatDeliveryScenario(t *testing.T, env *e2e.Env, recv *chatDeliveryReceiver
 
 	// Receiver 500 gives pending with attempts, nextAt and lastError temporary.
 	recv.set(http.StatusInternalServerError, "fail")
-	resumeSubscription(t, env, member, subBase+"/"+sub2.ID, sink2.ID, 2)
+	resumeSubscription(t, env, member, resumeTarget{subBase + "/" + sub2.ID, sink2.ID, 2})
 	sinkStepAs(
 		t,
 		env,
@@ -169,7 +169,7 @@ func chatDeliveryScenario(t *testing.T, env *e2e.Env, recv *chatDeliveryReceiver
 
 	// Receiver 400 gives abandoned with permanent.
 	recv.set(http.StatusBadRequest, "bad")
-	resumeSubscription(t, env, member, subBase+"/"+sub2.ID, sink2.ID, 4)
+	resumeSubscription(t, env, member, resumeTarget{subBase + "/" + sub2.ID, sink2.ID, 4})
 	sinkStepAs(
 		t,
 		env,
@@ -236,13 +236,22 @@ func redeliver(t *testing.T, env *e2e.Env, path string) {
 	}
 }
 
+// resumeTarget names the subscription that resumeSubscription resumes: its
+// path, its sink and the version that the step read.
+type resumeTarget struct {
+	path    string
+	sink    string
+	version int
+}
+
 // resumeSubscription makes the suspended subscription at path active again, so
 // that the next change of its sink appends a notice again. A change of a sink
 // suspends each active subscription of it.
-func resumeSubscription(t *testing.T, env *e2e.Env, member, path, sink string, version int) {
+func resumeSubscription(t *testing.T, env *e2e.Env, member string, sub resumeTarget) {
 	t.Helper()
 
-	body := fmt.Sprintf(`{"version":%d,"sink":%q,"state":"active"}`, version, sink)
+	path := sub.path
+	body := fmt.Sprintf(`{"version":%d,"sink":%q,"state":"active"}`, sub.version, sub.sink)
 	sinkStepAs(t, env, member, sinkCase("resume the second subscription", http.MethodPut, path, http.StatusOK).
 		withBody(body))
 }

@@ -25,8 +25,6 @@ type memberStore interface {
 	access.Callers
 	access.PrincipalNamespaces
 	access.Units
-	access.GrantLookups
-	access.RoleStore
 }
 
 // memberPrincipalID is the stable ID of the stored person of SeedMember. It
@@ -90,7 +88,7 @@ func (e *Env) SeedMember(ctx context.Context, tb testing.TB, ns namespace.Name, 
 	entry := audit.Entry{
 		At: at, Namespace: ns, Subject: granter.Subject, IDPSubject: "", TokenID: "", Action: "grant:create",
 		Object: identity.NamespaceObject(ns).String(), Version: "", ValuePath: "", ValueCount: nil, Changes: nil,
-		SourceIP: "192.0.2.1", UserAgent: "e2e-member-seed", Channel: audit.ChannelAPI, Kind: audit.KindChange,
+		SourceIP: sweepSeedIP, UserAgent: "e2e-member-seed", Channel: audit.ChannelAPI, Kind: audit.KindChange,
 		Outcome: audit.OutcomeSuccess, RequestID: "", ObjectID: "", PrevHash: "", Hash: "", Sequence: 0,
 		FenceVersion: 0, PrincipalKind: audit.PrincipalKindPerson, JobID: "", Reason: "", Origin: nil,
 	}

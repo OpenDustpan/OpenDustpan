@@ -69,16 +69,12 @@ func principalIDOf(subject string) string { return "prn-id-of-" + subject }
 
 func grantsOf(subject string) []identity.Action {
 	switch subject {
-	case "admin":
+	case "admin", "norecord":
 		return []identity.Action{read, manage}
 	case "reader":
 		return []identity.Action{read}
 	case "manageonly":
 		return []identity.Action{manage}
-	case "norecord":
-		// A caller that holds the grants and has no stored principal record, as
-		// the bootstrap administrator has none.
-		return []identity.Action{read, manage}
 	default:
 		return nil
 	}

@@ -1928,27 +1928,17 @@ func testSubscriptionCreator(t *testing.T, h Harness) {
 		t.Fatalf("PutSubscription of carol: %v", err)
 	}
 
-	if got := subscriptionOf(
-		t,
-		h,
-		"sub-1",
-	); got.CreatedBy != creatorID("carol") ||
-		got.State != notify.SubscriptionStateActive {
+	got := subscriptionOf(t, h, "sub-1")
+	if got.CreatedBy != creatorID("carol") || got.State != notify.SubscriptionStateActive {
 		t.Fatalf("after the resume of carol = %+v, want an active subscription of carol", got)
 	}
 
 	// A creator that is a subject and no principal ID is refused: the Reader
 	// looks a principal up by its stable ID.
 	s.Version, s.CreatedBy = 3, "carol"
-	if err := h.Subscriptions.PutSubscription(
-		t.Context(),
-		s,
-		fence,
-		manageBy("carol"),
-	); !errors.Is(
-		err,
-		notify.ErrInvalid,
-	) {
+
+	err := h.Subscriptions.PutSubscription(t.Context(), s, fence, manageBy("carol"))
+	if !errors.Is(err, notify.ErrInvalid) {
 		t.Fatalf("PutSubscription with a subject as creator = %v, want ErrInvalid", err)
 	}
 }

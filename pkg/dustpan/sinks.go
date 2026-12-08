@@ -113,25 +113,9 @@ func newSinksHandler(svc services, cfg *settings, onFailure func()) (http.Handle
 		return nil, fmt.Errorf("sink service: %w", err)
 	}
 
-	// The store of sinks is the store of notifications, which also keeps the
-	// subscriptions and the deliveries. A store that keeps only sinks cannot
-	// serve the subscription routes, so the server refuses to build them.
-	subscriptions, ok := cfg.sinks.store.(notify.Subscriptions)
-	if !ok {
-		return nil, fmt.Errorf("sink store keeps no subscriptions: %w", ErrMissingOption)
-	}
-
-	deliveries, ok := cfg.sinks.store.(notify.Deliveries)
-	if !ok {
-		return nil, fmt.Errorf("sink store keeps no deliveries: %w", ErrMissingOption)
-	}
-
-	subscriptionService, err := subscriptionsvc.NewService(subscriptionsvc.Config{
-		Subscriptions: subscriptions, Deliveries: deliveries, Namespaces: svc.namespaces,
-		Now: cfg.now,
-	})
+	subscriptionService, err := newSubscriptionService(svc, cfg)
 	if err != nil {
-		return nil, fmt.Errorf("subscription service: %w", err)
+		return nil, err
 	}
 
 	idem, err := idempotencyMiddleware(cfg)
@@ -167,4 +151,29 @@ func newSinksHandler(svc services, cfg *settings, onFailure func()) (http.Handle
 	}
 
 	return handler, nil
+}
+
+// newSubscriptionService builds the subscription service from the store of
+// notifications. A store that keeps only sinks cannot serve the subscription
+// routes, so the server refuses to build them.
+func newSubscriptionService(svc services, cfg *settings) (*subscriptionsvc.Service, error) {
+	subscriptions, ok := cfg.sinks.store.(notify.Subscriptions)
+	if !ok {
+		return nil, fmt.Errorf("sink store keeps no subscriptions: %w", ErrMissingOption)
+	}
+
+	deliveries, ok := cfg.sinks.store.(notify.Deliveries)
+	if !ok {
+		return nil, fmt.Errorf("sink store keeps no deliveries: %w", ErrMissingOption)
+	}
+
+	service, err := subscriptionsvc.NewService(subscriptionsvc.Config{
+		Subscriptions: subscriptions, Deliveries: deliveries, Namespaces: svc.namespaces,
+		Now: cfg.now,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("subscription service: %w", err)
+	}
+
+	return service, nil
 }

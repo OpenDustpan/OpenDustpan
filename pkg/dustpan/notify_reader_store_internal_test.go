@@ -15,13 +15,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
-// readerStore is what the reader test needs of a real store: the namespace
-// store of the namespace service and the principal store.
-type readerStore interface {
-	namespace.Store
-	principal.Store
-}
-
 // TestReaderReadsThePrincipalByItsStableID proves, over a real store, that the
 // Reader finds the principal by its stable ID and not by its subject: a
 // subscription keeps the ID as its creator, and the ID differs from the
@@ -67,7 +60,7 @@ func TestReaderReadsThePrincipalByItsStableID(t *testing.T) {
 	})
 }
 
-func checkReaderByStableID(t *testing.T, st readerStore) {
+func checkReaderByStableID(t *testing.T, st stubStores) {
 	t.Helper()
 
 	const (
