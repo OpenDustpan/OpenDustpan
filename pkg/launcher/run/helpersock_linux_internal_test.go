@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -306,6 +307,9 @@ func payloadRows() []refusalRow {
 		row("another device in the report", withPayload(func(p []byte) []byte { p[1]++; return p })),
 		row("a node that another socket replaced after the bind", sendSwappedNode),
 		row("a node that is not a socket", sendFileNode),
+		row("a regular file of mode 0600 that the report names", sendReportedFile),
+		row("a node with the setuid bit", sendSetuidNode),
+		row("a socket bound through a dot-dot path", sendDotDotBind),
 		row("a node with the mode 0660", func(t *testing.T, dir string) []send {
 			t.Helper()
 
@@ -381,6 +385,57 @@ func sendFileNode(t *testing.T, dir string) []send {
 	}
 
 	return []send{s}
+}
+
+// sendReportedFile binds a listener, replaces the node with a regular file of
+// mode 0600, and reports the device and the inode of that file. The report
+// matches the node, so only the check of the node type refuses it.
+func sendReportedFile(t *testing.T, dir string) []send {
+	t.Helper()
+
+	b := bindThrough(t, dir)
+	node := filepath.Join(dir, "helper.sock")
+
+	if err := os.Remove(node); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+
+	if err := os.WriteFile(node, nil, 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	return []send{msg(payloadOf(t, node), syscall.UnixRights(b.fd))}
+}
+
+// sendSetuidNode sets the setuid bit on the good node. The permission bits
+// stay 0600, so only the check of the special bits refuses it.
+func sendSetuidNode(t *testing.T, dir string) []send {
+	t.Helper()
+
+	b := bindThrough(t, dir)
+
+	if err := os.Chmod(filepath.Join(dir, "helper.sock"), 0o600|os.ModeSetuid); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+
+	return []send{msg(b.payload, syscall.UnixRights(b.fd))}
+}
+
+// sendDotDotBind binds the socket at a name that reaches the step directory
+// through dot-dot parts, and reports the real node. The node check passes, so
+// only the check of the bound name refuses it.
+func sendDotDotBind(t *testing.T, dir string) []send {
+	t.Helper()
+
+	name := "/proc/self/fd/../../../" + strings.TrimPrefix(dir, "/") + "/helper.sock"
+	fd := listenFD(t, name)
+	node := filepath.Join(dir, "helper.sock")
+
+	if err := os.Chmod(node, 0o600); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+
+	return []send{msg(payloadOf(t, node), syscall.UnixRights(fd))}
 }
 
 func sendTwoDescriptors(t *testing.T, dir string) []send {
@@ -621,4 +676,36 @@ func shortDir(t *testing.T, base, id string) string {
 	}
 
 	return dir
+}
+
+// TestBoundThroughDescriptor checks the form of the bound name of the socket.
+func TestBoundThroughDescriptor(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		path string
+		want bool
+	}{
+		{"one digit", "/proc/self/fd/3/helper.sock", true},
+		{"many digits", "/proc/self/fd/123/helper.sock", true},
+		{"no number, the parts overlap", "/proc/self/fd/helper.sock", false},
+		{"an empty number", "/proc/self/fd//helper.sock", false},
+		{"a dot-dot path", "/proc/self/fd/3/../../x/helper.sock", false},
+		{"a dot-dot number", "/proc/self/fd/../../../tmp/x/helper.sock", false},
+		{"another prefix", "/tmp/3/helper.sock", false},
+		{"another name at the end", "/proc/self/fd/3/helper.sockx", false},
+		{"a letter in the number", "/proc/self/fd/3a/helper.sock", false},
+		{"an empty name", "", false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := boundThroughDescriptor(tt.path); got != tt.want {
+				t.Fatalf("boundThroughDescriptor(%q) = %v, want %v", tt.path, got, tt.want)
+			}
+		})
+	}
 }
