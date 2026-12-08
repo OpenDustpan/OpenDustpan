@@ -62,6 +62,7 @@ func (swSubjects) Subject(_ context.Context, p identity.Principal) (gate.Subject
 		if p.Subject != "runner" && err == nil {
 			s.Job = &gate.JobClaim{
 				Job: "42", Phase: "apply", PassedApply: p.Subject != "runner-plan", Units: []identity.Object{held},
+				Ref: "", RefProtected: false, EventSource: "",
 			}
 		}
 	case "glass":

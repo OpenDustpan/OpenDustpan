@@ -137,9 +137,13 @@ func accessRequest(t *testing.T, id string, kind gate.PrincipalKind) gate.Reques
 		ID: id, Principal: "alice", Groups: nil, Action: string(identity.ActionUnitWrite),
 		Resource: unitObject(t, "pulumi", "web/prod"), Facts: nil,
 		Access: &gate.AccessFacts{
-			Schema:         gate.SchemaVersion{Subject: gate.SchemaAccess, Major: 1, Minor: 0},
+			Schema:         gate.SchemaVersion{Subject: gate.SchemaAccess, Major: 1, Minor: 1},
 			Principal:      gate.PrincipalFacts{Kind: kind, Credential: gate.CredentialAccessToken},
-			AuthAgeSeconds: 10, Unit: gate.AccessUnitFacts{Collection: "prod", Labels: nil},
+			AuthAgeSeconds: 10,
+			Unit:           gate.AccessUnitFacts{Collection: "prod", Labels: nil},
+			Ref:            "",
+			RefProtected:   false,
+			EventSource:    "",
 		},
 	}
 }
@@ -792,4 +796,6 @@ func engineRunners() map[string]engineRunner {
 
 func plannedSchema() gate.Schema { return schemaOf(string(pointPlanned)) }
 
-func accessSchema() gate.Schema { return schemaOf(gate.SchemaAccess) }
+func accessSchema() gate.Schema {
+	return gate.Schema{Version: gate.SchemaVersion{Subject: gate.SchemaAccess, Major: 1, Minor: 1}, PathSets: nil}
+}

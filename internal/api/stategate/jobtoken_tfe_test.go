@@ -21,9 +21,18 @@ func TestOpenTofuJobTokenStateWrites(t *testing.T) {
 	web := jobUnit(t, "opentofu", "web")
 	api := jobUnit(t, "opentofu", "api")
 
-	plan := gate.JobClaim{Job: jobID, Phase: "plan", PassedApply: false, Units: []identity.Object{web}}
-	planOfAPI := gate.JobClaim{Job: jobID, Phase: "plan", PassedApply: false, Units: []identity.Object{api}}
-	applied := gate.JobClaim{Job: jobID, Phase: "apply", PassedApply: true, Units: []identity.Object{web}}
+	plan := gate.JobClaim{
+		Job: jobID, Phase: "plan", PassedApply: false, Units: []identity.Object{web},
+		Ref: "", RefProtected: false, EventSource: "",
+	}
+	planOfAPI := gate.JobClaim{
+		Job: jobID, Phase: "plan", PassedApply: false, Units: []identity.Object{api},
+		Ref: "", RefProtected: false, EventSource: "",
+	}
+	applied := gate.JobClaim{
+		Job: jobID, Phase: "apply", PassedApply: true, Units: []identity.Object{web},
+		Ref: "", RefProtected: false, EventSource: "",
+	}
 
 	runJobCases(t, []jobCase{
 		{name: "force unlock in the plan phase", job: plan, unit: web, op: gate.OperationUnlock, refused: true},

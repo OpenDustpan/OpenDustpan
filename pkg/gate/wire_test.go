@@ -365,10 +365,13 @@ func TestRequestValidate(t *testing.T) {
 
 	facts := plannedFacts()
 	access := gate.AccessFacts{
-		Schema:         gate.SchemaVersion{Subject: gate.SchemaAccess, Major: 1, Minor: 0},
+		Schema:         gate.SchemaVersion{Subject: gate.SchemaAccess, Major: 1, Minor: 1},
 		Principal:      gate.PrincipalFacts{Kind: gate.PrincipalAgent, Credential: gate.CredentialAccessToken},
 		AuthAgeSeconds: 30,
 		Unit:           gate.AccessUnitFacts{Collection: "prod", Labels: nil},
+		Ref:            "main",
+		RefProtected:   true,
+		EventSource:    "api",
 	}
 	req := func(f *gate.Facts, a *gate.AccessFacts) gate.Request {
 		return gate.Request{

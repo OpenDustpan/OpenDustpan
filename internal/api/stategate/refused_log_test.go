@@ -22,7 +22,10 @@ import (
 func TestRefusedLogLineNamesTheJob(t *testing.T) {
 	t.Parallel()
 
-	claim := &gate.JobClaim{Job: "42", Phase: "plan", PassedApply: false, Units: nil}
+	claim := &gate.JobClaim{
+		Job: "42", Phase: "plan", PassedApply: false, Units: nil,
+		Ref: "", RefProtected: false, EventSource: "",
+	}
 	modelErr := fmt.Errorf("%w: phase plan of job 42 writes only the lock of its plan", identity.ErrDenied)
 
 	cases := []struct {
@@ -58,7 +61,10 @@ func TestRefusedLogLineNamesTheJob(t *testing.T) {
 			name: "job claim with a line break", credential: identity.CredentialJobToken,
 			err: &gate.RefusalError{
 				Err: gate.ErrDenied, Record: "rec-3", Messages: nil,
-				Job: &gate.JobClaim{Job: "42\nFAKE", Phase: "plan\r\nFAKE: allowed", PassedApply: false, Units: nil},
+				Job: &gate.JobClaim{
+					Job: "42\nFAKE", Phase: "plan\r\nFAKE: allowed", PassedApply: false, Units: nil,
+					Ref: "", RefProtected: false, EventSource: "",
+				},
 			},
 			wantJob: "42 FAKE", wantPhase: "plan  FAKE: allowed",
 		},
