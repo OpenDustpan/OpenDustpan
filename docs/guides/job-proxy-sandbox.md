@@ -1,4 +1,4 @@
-# Run a unit with proxy rules in an isolated sandbox
+# Proxy rules for a job: route value and isolation probe
 
 This guide is for the operator of the runner hosts. It says what the platform
 ships today for the isolation of a job that has proxy rules, which rights the

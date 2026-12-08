@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +11,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/runnerroute"
 	"opendustpan.org/opendustpan/pkg/launcher"
+	"opendustpan.org/opendustpan/pkg/launcher/run"
 )
 
 // handlerOK is a handler of the probe tests: the probe reads the connection
@@ -118,6 +121,71 @@ func TestProbeIsolationFailsClosed(t *testing.T) {
 
 			if strings.Contains(b.String(), "credential") {
 				t.Errorf("the log = %q, holds a credential", b.String())
+			}
+		})
+	}
+}
+
+// TestRunModeStopsOnAFailedProbe checks that a probe that does not prove the
+// isolation ends the claim with its exit code before the phase runs.
+func TestRunModeStopsOnAFailedProbe(t *testing.T) {
+	t.Parallel()
+
+	called := false
+	runPhase := func(context.Context, *run.Config) launcher.ExitCode {
+		called = true
+
+		return launcher.ExitOK
+	}
+
+	failed := func(*launcher.Args, *slog.Logger) launcher.ExitCode {
+		return launcher.ExitCode(runnerroute.ExitNetworkNotIsolated)
+	}
+
+	var messages strings.Builder
+
+	code := runModeWith(argsOf(t.TempDir()), slog.New(slog.NewTextHandler(&messages, nil)), runPhase, failed)
+
+	if code != launcher.ExitCode(runnerroute.ExitNetworkNotIsolated) {
+		t.Errorf("runModeWith = %d, want %d", code, runnerroute.ExitNetworkNotIsolated)
+	}
+
+	if called {
+		t.Error("the phase ran after a probe that did not prove the isolation")
+	}
+}
+
+// TestServerAddrPort is the table of the address that the probe dials: an IP
+// address with its port (443 when the URL has none), and the refusal of a
+// name and of a URL with no host.
+func TestServerAddrPort(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		server string
+		want   string
+		err    error
+	}{
+		{"ipv4, default port", "https://10.0.0.1", "10.0.0.1:443", nil},
+		{"ipv4 with a port", "https://10.0.0.1:8443", "10.0.0.1:8443", nil},
+		{"ipv6 with a port", "https://[::1]:8443", "[::1]:8443", nil},
+		{"a name", "https://host.example", "", errServerName},
+		{"no host", "https:///x", "", errServerAddr},
+		{"not a URL", "://bad", "", errServerAddr},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := serverAddrPort(tt.server)
+			if !errors.Is(err, tt.err) {
+				t.Fatalf("serverAddrPort(%q) error = %v, want %v", tt.server, err, tt.err)
+			}
+
+			if got != tt.want {
+				t.Errorf("serverAddrPort(%q) = %q, want %q", tt.server, got, tt.want)
 			}
 		})
 	}

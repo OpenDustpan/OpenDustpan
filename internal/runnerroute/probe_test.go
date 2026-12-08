@@ -168,20 +168,26 @@ func TestProbeFailsClosed(t *testing.T) {
 	cases := []struct {
 		name     string
 		canceled bool
+		expired  bool
 		err      error
 	}{
-		{"unknown error", false, errTestBoom},
-		{"dns error", false, &net.DNSError{
+		// Guard under test: the check of the parent context. A parent that
+		// ended makes every dial fail, so the signs of a drop are no proof,
+		// even the sign of the kernel.
+		{"canceled parent with an unreachable network", true, false, syscall.ENETUNREACH},
+		{"expired parent with an unreachable network", false, true, syscall.ENETUNREACH},
+		{"unknown error", false, false, errTestBoom},
+		{"dns error", false, false, &net.DNSError{
 			UnwrapErr: nil, Err: "no such host", Name: "server.invalid", Server: "", IsTimeout: false,
 			IsTemporary: false, IsNotFound: true,
 		}},
-		{"connection reset", false, syscall.ECONNRESET},
-		{"canceled context", true, context.Canceled},
-		{"canceled context with a refusal", true, syscall.ECONNREFUSED},
+		{"connection reset", false, false, syscall.ECONNRESET},
+		{"canceled context", true, false, context.Canceled},
+		{"canceled context with a refusal", true, false, syscall.ECONNREFUSED},
 		// A refused connection and an unreachable host mean that a host
 		// answered, so the packet did not drop.
-		{"refused", false, fmt.Errorf("dial: %w", syscall.ECONNREFUSED)},
-		{"host unreachable", false, fmt.Errorf("dial: %w", syscall.EHOSTUNREACH)},
+		{"refused", false, false, fmt.Errorf("dial: %w", syscall.ECONNREFUSED)},
+		{"host unreachable", false, false, fmt.Errorf("dial: %w", syscall.EHOSTUNREACH)},
 	}
 
 	for _, tc := range cases {
@@ -195,6 +201,14 @@ func TestProbeFailsClosed(t *testing.T) {
 
 			if tc.canceled {
 				cancel()
+			}
+
+			if tc.expired {
+				var stop context.CancelFunc
+
+				// A deadline long past: the parent ended before the dial.
+				ctx, stop = context.WithDeadline(ctx, time.Unix(1, 0))
+				defer stop()
 			}
 
 			res, err := runnerroute.ProbeWith(ctx, "10.20.0.2:443", runnerroute.ProbeLimit, dial)

@@ -229,3 +229,21 @@ func onMemory(dir string) bool {
 
 	return os.Remove(made) == nil
 }
+
+// TestTheBinaryDispatchesTheProxyMode checks that the name proxy reaches the
+// proxy mode before the parse of the modes of the steps. The command line has
+// only --listen, which the parse of a step refuses with the usage exit code,
+// so any other exit code shows that the proxy mode ran.
+func TestTheBinaryDispatchesTheProxyMode(t *testing.T) {
+	t.Parallel()
+
+	if runtime.GOOS != "linux" {
+		t.Skip("the launcher hardens the process on Linux")
+	}
+
+	code, stderr := startLauncher(t, buildLauncher(t), nil, "proxy", "--listen", "127.0.0.1:1")
+
+	if code == int(launcher.ExitUsage) || strings.Contains(stderr, "read the command line") {
+		t.Fatalf("exit %d, stderr %q: the proxy mode did not run", code, stderr)
+	}
+}

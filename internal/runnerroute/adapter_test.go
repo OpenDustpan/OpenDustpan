@@ -74,6 +74,21 @@ func TestAdapterReadsSpecEnv(t *testing.T) {
 			}),
 			want: nil, err: runnerroute.ErrProxyEnv,
 		},
+		// Guard under test: the check of every password. The credential of
+		// the last variable is in Args, and the first holds another.
+		"credential of the last variable in Args": {
+			spec: specWith([]string{"run", "--token=" + proxyEnvValue}, []string{
+				"HTTP_PROXY=http://claim:another-credential-0123456789@10.200.0.1:3128",
+				"HTTPS_PROXY=http://claim:" + proxyEnvValue + "@10.200.0.1:3128",
+			}),
+			want: nil, err: runnerroute.ErrProxyEnv,
+		},
+		// Guard under test: `password != ""`. An empty password is no
+		// credential, and it must not match every argument.
+		"empty password": {
+			spec: specWith([]string{"run"}, []string{"HTTP_PROXY=http://claim:@10.200.0.1:3128"}),
+			want: []string{"HTTP_PROXY=http://claim:@10.200.0.1:3128"}, err: nil,
+		},
 		"credential in Args": {
 			spec: specWith([]string{"run", "--token=" + proxyEnvValue}, fourProxyVars()),
 			want: nil, err: runnerroute.ErrProxyEnv,
