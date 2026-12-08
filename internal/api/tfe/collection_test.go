@@ -337,3 +337,42 @@ func deniedEntriesWithReason(entries *testAudit, reason string) []audit.Entry {
 
 	return denied
 }
+
+// createRefusingWorkspaces is stubWorkspaces whose create returns
+// collection.ErrNoCollection, as the service does when a defect of the Placer
+// lets a create through with no complete placement.
+type createRefusingWorkspaces struct{ stubWorkspaces }
+
+func (createRefusingWorkspaces) Create(
+	_ context.Context, _ workspace.Ref, _ workspace.Placement,
+) (workspace.Workspace, error) {
+	return workspace.Workspace{}, collection.ErrNoCollection
+}
+
+// TestCreateRefusalForNoCollectionIsAudited proves that a refusal of the
+// service for a create with collection.ErrNoCollection answers 409 and writes
+// exactly one denied unit:write entry. The entry does not rely on the Placer:
+// the test passes a Placer that places the workspace, so only the handler can
+// write the entry.
+func TestCreateRefusalForNoCollectionIsAudited(t *testing.T) {
+	t.Parallel()
+
+	rec := httptest.NewRecorder()
+	entries := newTestAudit()
+	handler := newPlacedHandlerEntries(
+		t, testPlacer(), createRefusingWorkspaces{stubWorkspaces: stubWorkspaces{}}, entries,
+	)
+
+	handler.ServeHTTP(rec, workspaceRequest(
+		t, http.MethodPost, "/api/v2/organizations/acme/workspaces", createBody("fresh"),
+	))
+
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "unit.no-collection") {
+		t.Fatalf("create = %d %s, want 409 with unit.no-collection", rec.Code, rec.Body.String())
+	}
+
+	denied := deniedEntriesWithReason(entries, "workspace is in no collection")
+	if len(denied) != 1 || denied[0].Action != string(identity.ActionUnitWrite) {
+		t.Fatalf("entries = %+v, want one denied unit:write entry with the reason", denied)
+	}
+}

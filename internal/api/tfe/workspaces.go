@@ -294,7 +294,7 @@ func (h *Handler) readWorkspaceByID(
 // reads. An unknown organization answers 404. The store publishes the
 // inventory entry in the same transaction as the workspace.
 func (h *Handler) createWorkspace(
-	w http.ResponseWriter, r *http.Request, p identity.Principal, _ identity.Object,
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
 	ctx := r.Context()
 
@@ -337,6 +337,10 @@ func (h *Handler) createWorkspace(
 			return
 		}
 
+		// Defense in depth: the Placer refuses a create with no complete
+		// placement and records its own refusal; this entry does not rely on it,
+		// so a defect of the Placer still leaves an entry.
+		h.recordServiceNoCollection(r, p, obj, err)
 		h.writeError(ctx, w, err)
 
 		return
