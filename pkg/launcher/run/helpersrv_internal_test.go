@@ -3,6 +3,7 @@
 package run
 
 import (
+	"crypto/rand"
 	"errors"
 	"io"
 	"net"
@@ -10,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -107,30 +107,14 @@ func paddedLine(total int) string {
 }
 
 // pathDir returns a new temporary directory. Its path is short, so that a
-// socket path in it fits in sun_path.
+// socket path in it fits in sun_path. The name is random, because the path of
+// t.TempDir holds the test name and can be too long.
 func pathDir(t *testing.T) string {
 	t.Helper()
 
-	// The name is made from the clock. A name that exists is tried again.
-	var dir string
-
-	for try := range 100 {
-		name := filepath.Join(os.TempDir(), "hs"+strconv.FormatInt(time.Now().UnixNano(), 36)+"-"+strconv.Itoa(try))
-
-		err := os.Mkdir(name, 0o700)
-		if err == nil {
-			dir = name
-
-			break
-		}
-
-		if !errors.Is(err, os.ErrExist) {
-			t.Fatalf("make a temporary directory: %v", err)
-		}
-	}
-
-	if dir == "" {
-		t.Fatal("no free temporary directory name")
+	dir := filepath.Join(os.TempDir(), "hs"+rand.Text()[:12])
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatalf("make a temporary directory: %v", err)
 	}
 
 	t.Cleanup(func() {
@@ -250,11 +234,15 @@ func sendAll(c net.Conn, b []byte) {
 
 // readReply reads c until the server closes it, and returns what the server
 // sent. A reset by the server is accepted; a read that times out is a failure.
+// The read deadline is the deadline of the test binary, so that a server that
+// does not close the connection fails the test with a read error.
 func readReply(t *testing.T, c net.Conn) []byte {
 	t.Helper()
 
-	if err := c.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
-		t.Fatalf("set the read deadline: %v", err)
+	if deadline, ok := t.Deadline(); ok {
+		if err := c.SetReadDeadline(deadline); err != nil {
+			t.Fatalf("set the read deadline: %v", err)
+		}
 	}
 
 	b, err := io.ReadAll(c)

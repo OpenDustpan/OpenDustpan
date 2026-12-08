@@ -56,17 +56,8 @@ func parseFile(d *Document, name string, n *yaml.Node, seenVars map[string]strin
 
 	path := "exports.files." + name
 
-	if n.Kind != yaml.MappingNode {
-		return fmt.Errorf("%w: %s must be a map with %q and %q", ErrInvalid, path, fileKeyVariable, fileKeyContent)
-	}
-
-	for i := 0; i+1 < len(n.Content); i += pairSize {
-		switch k := n.Content[i].Value; k {
-		case fileKeyVariable, fileKeyContent:
-		default:
-			return fmt.Errorf("%w: %s: unknown key %q, use only %q and %q",
-				ErrInvalid, path, truncate(k), fileKeyVariable, fileKeyContent)
-		}
+	if err := checkFileKeys(path, n); err != nil {
+		return err
 	}
 
 	v := mapGet(n, fileKeyVariable)
@@ -95,4 +86,23 @@ func parseFile(d *Document, name string, n *yaml.Node, seenVars map[string]strin
 	_, err := d.proxyField(path+"."+fileKeyContent, "", fieldSecretRef, c)
 
 	return err
+}
+
+// checkFileKeys checks that the entry n at path is a map that holds only the
+// keys variable and content.
+func checkFileKeys(path string, n *yaml.Node) error {
+	if n.Kind != yaml.MappingNode {
+		return fmt.Errorf("%w: %s must be a map with %q and %q", ErrInvalid, path, fileKeyVariable, fileKeyContent)
+	}
+
+	for i := 0; i+1 < len(n.Content); i += pairSize {
+		switch k := n.Content[i].Value; k {
+		case fileKeyVariable, fileKeyContent:
+		default:
+			return fmt.Errorf("%w: %s: unknown key %q, use only %q and %q",
+				ErrInvalid, path, truncate(k), fileKeyVariable, fileKeyContent)
+		}
+	}
+
+	return nil
 }

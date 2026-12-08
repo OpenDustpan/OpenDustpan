@@ -21,6 +21,12 @@ exports:
 ` + body
 }
 
+// fileEntry returns one entry of exports.files with the file name, the
+// variable and the content, indented for filesDoc.
+func fileEntry(name, variable, content string) string {
+	return "    " + name + ":\n      variable: " + variable + "\n      content: " + content + "\n"
+}
+
 // manyFilesDoc returns a document with n files, all of one variable.
 func manyFilesDoc(n int) string {
 	var sb strings.Builder
@@ -35,8 +41,13 @@ func manyFilesDoc(n int) string {
 func TestParseExportsFiles(t *testing.T) {
 	t.Parallel()
 
-	const good = "    gcp-key.json:\n      variable: GOOGLE_APPLICATION_CREDENTIALS\n      content: ${ values.gcp.key }\n"
+	const (
+		gcpVar = "GOOGLE_APPLICATION_CREDENTIALS"
+		key    = "gcp-key.json"
+		ref    = "${ values.gcp.key }"
+	)
 
+	good := fileEntry(key, gcpVar, ref)
 	longName := strings.Repeat("a", 64)
 
 	tests := []struct {
@@ -47,18 +58,27 @@ func TestParseExportsFiles(t *testing.T) {
 		want error
 	}{
 		{"the example of the design", filesDoc(good), "", nil},
-		{"a name of 63 bytes", filesDoc("    " + strings.Repeat("a", 63) + ":\n      variable: KUBECONFIG\n      content: ${ values.gcp.key }\n"), "", nil},
-		{"variable LD_PRELOAD", filesDoc(strings.Replace(good, "GOOGLE_APPLICATION_CREDENTIALS", "LD_PRELOAD", 1)), "gcp-key.json", profile.ErrInvalid},
-		{"variable DUSTPAN_HELPER_SOCKET", filesDoc(strings.Replace(good, "GOOGLE_APPLICATION_CREDENTIALS", "DUSTPAN_HELPER_SOCKET", 1)), "gcp-key.json", profile.ErrInvalid},
-		{"no variable", filesDoc("    gcp-key.json:\n      content: ${ values.gcp.key }\n"), "gcp-key.json", profile.ErrInvalid},
-		{"no content", filesDoc("    gcp-key.json:\n      variable: KUBECONFIG\n"), "gcp-key.json", profile.ErrInvalid},
-		{"an unknown key", filesDoc(good + "      mode: 0777\n"), "gcp-key.json", profile.ErrInvalid},
-		{"a literal content", filesDoc("    gcp-key.json:\n      variable: KUBECONFIG\n      content: literal\n"), "gcp-key.json", profile.ErrInvalid},
-		{"content with text around a reference", filesDoc("    gcp-key.json:\n      variable: KUBECONFIG\n      content: \"x ${ values.gcp.key }\"\n"), "gcp-key.json", profile.ErrInvalid},
-		{"two entries with one variable", filesDoc(good + "    other.json:\n      variable: GOOGLE_APPLICATION_CREDENTIALS\n      content: ${ values.gcp.key }\n"), "", profile.ErrInvalid},
-		{"file name ../x", filesDoc("    \"../x\":\n      variable: KUBECONFIG\n      content: ${ values.gcp.key }\n"), "../x", profile.ErrInvalid},
-		{"file name A.json", filesDoc("    A.json:\n      variable: KUBECONFIG\n      content: ${ values.gcp.key }\n"), "A.json", profile.ErrInvalid},
-		{"file name of 64 bytes", filesDoc("    " + longName + ":\n      variable: KUBECONFIG\n      content: ${ values.gcp.key }\n"), longName, profile.ErrInvalid},
+		{"a name of 63 bytes", filesDoc(fileEntry(strings.Repeat("a", 63), "KUBECONFIG", ref)), "", nil},
+		{"variable LD_PRELOAD", filesDoc(fileEntry(key, "LD_PRELOAD", ref)), key, profile.ErrInvalid},
+		{
+			"variable DUSTPAN_HELPER_SOCKET",
+			filesDoc(fileEntry(key, "DUSTPAN_HELPER_SOCKET", ref)), key, profile.ErrInvalid,
+		},
+		{"no variable", filesDoc("    gcp-key.json:\n      content: " + ref + "\n"), key, profile.ErrInvalid},
+		{"no content", filesDoc("    gcp-key.json:\n      variable: KUBECONFIG\n"), key, profile.ErrInvalid},
+		{"an unknown key", filesDoc(good + "      mode: 0777\n"), key, profile.ErrInvalid},
+		{"a literal content", filesDoc(fileEntry(key, "KUBECONFIG", "literal")), key, profile.ErrInvalid},
+		{
+			"content with text around a reference",
+			filesDoc(fileEntry(key, "KUBECONFIG", `"x `+ref+`"`)), key, profile.ErrInvalid,
+		},
+		{
+			"two entries with one variable",
+			filesDoc(good + fileEntry("other.json", gcpVar, ref)), "", profile.ErrInvalid,
+		},
+		{"file name ../x", filesDoc(fileEntry(`"../x"`, "KUBECONFIG", ref)), "../x", profile.ErrInvalid},
+		{"file name A.json", filesDoc(fileEntry("A.json", "KUBECONFIG", ref)), "A.json", profile.ErrInvalid},
+		{"file name of 64 bytes", filesDoc(fileEntry(longName, "KUBECONFIG", ref)), longName, profile.ErrInvalid},
 		{"65 entries", manyFilesDoc(65), "", profile.ErrInvalid},
 		{"files as a list", filesDoc("    - gcp-key.json\n"), "", profile.ErrInvalid},
 	}

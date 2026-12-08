@@ -32,41 +32,8 @@ func writeProfileFiles(files []protocol.CredentialFile, id stepIdentity, stepDir
 		return nil, nil
 	}
 
-	// Defense in depth: the save of exports.files checks the count, but it cannot
-	// know the size of a value. This check does not rely on the save or on the
-	// checks of the child.
-	if err := checkCredentialLimits(files); err != nil {
+	if err := checkCredentialFiles(files); err != nil {
 		return nil, err
-	}
-
-	names := make(map[string]struct{}, len(files))
-	variables := make(map[string]struct{}, len(files))
-
-	for _, f := range files {
-		// Defense in depth: the save and the child check the name too; this check stays
-		// so that a caller of this function cannot write a name that the save refuses.
-		if err := checkCredentialName(f.Name); err != nil {
-			return nil, err
-		}
-
-		if _, dup := names[f.Name]; dup {
-			return nil, fmt.Errorf("%w: the file %q is named twice", launcher.ErrCredentialFile, f.Name)
-		}
-
-		names[f.Name] = struct{}{}
-
-		// Defense in depth: the save of exports.files and checkExports call
-		// CheckFileVariable too; this call stays so that a caller of this function
-		// cannot set a variable that the save refuses.
-		if err := profile.CheckFileVariable(f.PathVariable); err != nil {
-			return nil, fmt.Errorf("%w: %w", launcher.ErrCredentialVar, err)
-		}
-
-		if _, dup := variables[f.PathVariable]; dup {
-			return nil, fmt.Errorf("%w: the variable %s names two files", launcher.ErrCredentialVar, f.PathVariable)
-		}
-
-		variables[f.PathVariable] = struct{}{}
 	}
 
 	if err := id.mkdirProfile(stepDir); err != nil {
@@ -92,11 +59,55 @@ func writeProfileFiles(files []protocol.CredentialFile, id stepIdentity, stepDir
 	return lines, nil
 }
 
+// checkCredentialFiles refuses a count or a size over the limits, a name or a
+// variable that is not valid, and a name or a variable that is given twice.
+func checkCredentialFiles(files []protocol.CredentialFile) error {
+	// Defense in depth: the save of exports.files checks the count, but it cannot
+	// know the size of a value. This check does not rely on the save or on the
+	// checks of the child.
+	if err := checkCredentialLimits(files); err != nil {
+		return err
+	}
+
+	names := make(map[string]struct{}, len(files))
+	variables := make(map[string]struct{}, len(files))
+
+	for _, f := range files {
+		// Defense in depth: the save and the child check the name too; this check stays
+		// so that a caller of this function cannot write a name that the save refuses.
+		if err := checkCredentialName(f.Name); err != nil {
+			return err
+		}
+
+		if _, dup := names[f.Name]; dup {
+			return fmt.Errorf("%w: the file %q is named twice", launcher.ErrCredentialFile, f.Name)
+		}
+
+		names[f.Name] = struct{}{}
+
+		// Defense in depth: the save of exports.files and checkExports call
+		// CheckFileVariable too; this call stays so that a caller of this function
+		// cannot set a variable that the save refuses.
+		if err := profile.CheckFileVariable(f.PathVariable); err != nil {
+			return fmt.Errorf("%w: %w", launcher.ErrCredentialVar, err)
+		}
+
+		if _, dup := variables[f.PathVariable]; dup {
+			return fmt.Errorf("%w: the variable %s names two files", launcher.ErrCredentialVar, f.PathVariable)
+		}
+
+		variables[f.PathVariable] = struct{}{}
+	}
+
+	return nil
+}
+
 // checkCredentialLimits refuses more than MaxCredentialFiles files, a file
 // larger than MaxCredentialFileBytes, and more than MaxCredentialBytes in total.
 func checkCredentialLimits(files []protocol.CredentialFile) error {
 	if len(files) > launcher.MaxCredentialFiles {
-		return fmt.Errorf("%w: %d files, the limit is %d", launcher.ErrCredentialFile, len(files), launcher.MaxCredentialFiles)
+		return fmt.Errorf("%w: %d files, the limit is %d",
+			launcher.ErrCredentialFile, len(files), launcher.MaxCredentialFiles)
 	}
 
 	total := 0
@@ -153,7 +164,8 @@ func checkProfileFile(stepDir, name string, want launcher.Owner) error {
 	}
 
 	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || !info.Mode().IsRegular() || info.Mode().Perm() != ownerFileMode || st.Uid != want.UID || st.Gid != want.GID {
+	if !ok || !info.Mode().IsRegular() || info.Mode().Perm() != ownerFileMode ||
+		st.Uid != want.UID || st.Gid != want.GID {
 		return fmt.Errorf("%w: the credential file has another type, owner or mode", ErrStepOwner)
 	}
 

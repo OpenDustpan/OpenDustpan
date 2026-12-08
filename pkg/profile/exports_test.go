@@ -535,7 +535,9 @@ exports:
 `
 	// A file entry holds one secret reference, so a computed expression is
 	// refused there. The computed reads use the variables export instead.
-	computed := strings.Replace(base, "  files:\n    db-password.json:\n      variable: KUBECONFIG\n      content: \"${ values.dbPassword }\"\n",
+	fileExport := "  files:\n    db-password.json:\n" +
+		"      variable: KUBECONFIG\n      content: \"${ values.dbPassword }\"\n"
+	computed := strings.Replace(base, fileExport,
 		"  variables:\n    DB_PASSWORD: \"${ values.dbPassword }\"\n", 1)
 	env := strings.Replace(computed, `DB_PASSWORD: "${ values.dbPassword }"`,
 		`DB_PASSWORD: "${ $env.X + values.dbPassword }"`, 1)

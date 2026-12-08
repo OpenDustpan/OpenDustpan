@@ -106,6 +106,22 @@ func TestHelperSocketPathContained(t *testing.T) {
 	}
 }
 
+// childStepDir makes the step directory s-0 through the step child.
+func childStepDir(t *testing.T, e childEnv) {
+	t.Helper()
+
+	root, err := os.OpenRoot(e.stepRoot)
+	if err != nil {
+		t.Fatalf("open root: %v", err)
+	}
+
+	t.Cleanup(func() { closeRoot(root) })
+
+	if err = e.id.mkdir(root, "s-0"); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+}
+
 // checkContainedBind makes the step directory with setup, runs the bind of the
 // socket, and checks that the bind fails with no listener and that it wrote no
 // node outside the step root.
@@ -215,21 +231,49 @@ func TestHelperSocketModeChild(t *testing.T) {
 
 	syscall.Umask(0)
 
-	steps := filepath.Join(pathDir(t), "steps")
-	if err := os.Mkdir(steps, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
+	t.Run("the launcher binds in process", func(t *testing.T) {
+		t.Parallel()
 
-	sDir := makeStepDir(t, steps, "s-0")
+		steps := filepath.Join(pathDir(t), "steps")
+		if err := os.Mkdir(steps, 0o700); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
 
-	l, err := inProcessIdentity(t).bindHelper(sDir)
-	if err != nil {
-		t.Fatalf("bindHelper: %v", err)
-	}
+		sDir := makeStepDir(t, steps, "s-0")
 
-	closeListener(t, l)
+		l, err := inProcessIdentity(t).bindHelper(sDir)
+		if err != nil {
+			t.Fatalf("bindHelper: %v", err)
+		}
 
-	info, err := os.Lstat(filepath.Join(sDir, stepchild.HelperSocket))
+		closeListener(t, l)
+		checkSocketNode(t, filepath.Join(sDir, stepchild.HelperSocket), testUID(t))
+	})
+
+	t.Run("the step child binds as the step user", func(t *testing.T) {
+		t.Parallel()
+
+		e := newChildEnv(t)
+		childStepDir(t, e)
+
+		sDir := filepath.Join(e.stepRoot, "s-0")
+
+		l, err := e.id.bindHelper(sDir)
+		if err != nil {
+			t.Fatalf("bindHelper: %v", err)
+		}
+
+		closeListener(t, l)
+		checkSocketNode(t, filepath.Join(sDir, stepchild.HelperSocket), stepUID)
+	})
+}
+
+// checkSocketNode checks with Lstat that path is a socket node with mode 0600
+// and the owner uid.
+func checkSocketNode(t *testing.T, path string, uid uint32) {
+	t.Helper()
+
+	info, err := os.Lstat(path)
 	if err != nil {
 		t.Fatalf("lstat the node: %v", err)
 	}
@@ -243,7 +287,7 @@ func TestHelperSocketModeChild(t *testing.T) {
 		t.Fatalf("node mode = %v, want a socket with mode %o", info.Mode(), launcher.ModeSocket)
 	}
 
-	if uid := testUID(t); st.Uid != uid {
+	if st.Uid != uid {
 		t.Fatalf("node owner = %d, want %d", st.Uid, uid)
 	}
 }
