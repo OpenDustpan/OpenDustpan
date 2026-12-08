@@ -103,6 +103,7 @@ func TestWithinRefusesEveryReachPortWhenReadsLackReach(t *testing.T) {
 			Principals:  tripPrincipals{PrincipalNamespaces: nil, trip: trip},
 			Units:       tripUnits{Units: nil, trip: trip},
 			Collections: tripCollections{UnitCollections: nil, trip: trip},
+			Now:         nil,
 		},
 	}
 

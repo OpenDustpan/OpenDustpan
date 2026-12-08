@@ -5939,7 +5939,7 @@ WHERE id IN (
     ORDER BY g.expires_at_ms, g.id
     LIMIT ?
 )
-RETURNING id
+RETURNING id, subject, role, object
 `
 
 type ExpireGrantsParams struct {
@@ -5949,7 +5949,14 @@ type ExpireGrantsParams struct {
 	Limit       int64
 }
 
-func (q *Queries) ExpireGrants(ctx context.Context, arg ExpireGrantsParams) ([]string, error) {
+type ExpireGrantsRow struct {
+	ID      string
+	Subject string
+	Role    string
+	Object  string
+}
+
+func (q *Queries) ExpireGrants(ctx context.Context, arg ExpireGrantsParams) ([]ExpireGrantsRow, error) {
 	rows, err := q.db.QueryContext(ctx, expireGrants,
 		arg.RevokedBy,
 		arg.Namespace,
@@ -5960,13 +5967,18 @@ func (q *Queries) ExpireGrants(ctx context.Context, arg ExpireGrantsParams) ([]s
 		return nil, err
 	}
 	defer rows.Close()
-	var items []string
+	var items []ExpireGrantsRow
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+		var i ExpireGrantsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Subject,
+			&i.Role,
+			&i.Object,
+		); err != nil {
 			return nil, err
 		}
-		items = append(items, id)
+		items = append(items, i)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err

@@ -2688,7 +2688,7 @@ WHERE id IN (
     ORDER BY g.expires_at_ms, g.id
     LIMIT ?
 )
-RETURNING id;
+RETURNING id, subject, role, object;
 
 -- name: InsertBlobPurge :exec
 -- Records a purged unit whose blobs may still exist (ADR 47). A second

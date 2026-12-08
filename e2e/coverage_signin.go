@@ -196,6 +196,7 @@ func coverageLocalUsers(
 		Reach: access.ReachConfig{
 			Grants: st, Roles: st, Callers: st, Principals: st, Collections: nil, Units: st,
 			Settings: settings,
+			Now:      nil,
 		},
 		Subjects: st,
 		Kind:     installation.KindDev,

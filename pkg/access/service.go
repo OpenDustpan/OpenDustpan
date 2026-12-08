@@ -1031,6 +1031,10 @@ func (s *Service) CheckGroupReach(ctx context.Context, caller identity.Principal
 		return fmt.Errorf("%w: read the grants of group %q: %w", identity.ErrDenied, groupID, err)
 	}
 
+	// Defense in depth: the sweep ends an expired grant; a check of what a
+	// group can reach drops one that has ended.
+	grants = liveGrants(grants, s.Now())
+
 	for i := range grants {
 		role, err := s.GetRole(ctx, grants[i].Role)
 		if errors.Is(err, ErrNotFound) {
@@ -1079,6 +1083,9 @@ func (s *Service) GroupReachCheck(caller identity.Principal, groupID string) pri
 		if err != nil {
 			return fmt.Errorf("%w: read the grants of group %q: %w", identity.ErrDenied, groupID, err)
 		}
+
+		// Defense in depth: same expiry check as in CheckGroupReach.
+		grants = liveGrants(grants, w.Now())
 
 		for i := range grants {
 			if err := checkOneGroupGrant(ctx, w, caller, grants[i]); err != nil {
@@ -2234,6 +2241,10 @@ func (s *Service) checkSubjectGrants(ctx context.Context, caller identity.Princi
 	if err != nil {
 		return fmt.Errorf("read grants of %s: %w", subject.String(), err)
 	}
+
+	// Defense in depth: the sweep ends an expired grant; a check of what a
+	// subject holds drops one that has ended.
+	grants = liveGrants(grants, s.Now())
 
 	for i := range grants {
 		if err := s.checkGrantHeld(ctx, caller, grants[i]); err != nil {

@@ -17,14 +17,22 @@ import (
 // check that it returns reads only through the reads that the test passes.
 func coverService() *Service {
 	return &Service{
-		store: nil, directory: nil, namespaces: nil, now: nil, newID: nil, bootstrap: nil, settings: nil,
-		limits: nil, holder: nil,
+		store:      nil,
+		directory:  nil,
+		namespaces: nil,
+		now:        func() time.Time { return time.Unix(0, 0) },
+		newID:      nil,
+		bootstrap:  nil,
+		settings:   nil,
+		limits:     nil,
+		holder:     nil,
 		authz: &Authorizer{
 			store: nil, callers: nil, collections: nil, units: nil, principals: nil, settings: nil, now: nil,
 			chains: nil,
 		},
 		reach: ReachConfig{
 			Grants: nil, Roles: nil, Callers: nil, Settings: nil, Principals: nil, Units: nil, Collections: nil,
+			Now: nil,
 		},
 	}
 }

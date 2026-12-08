@@ -380,6 +380,7 @@ func TestJobSchedulesRunInactivityDisableOncePerTick(t *testing.T) {
 			Collections: nil,
 			Units:       nil,
 			Settings:    access.FixedSettings(true),
+			Now:         nil,
 		},
 		Logger: slog.New(slog.DiscardHandler), Now: time.Now, NewID: nil,
 	})

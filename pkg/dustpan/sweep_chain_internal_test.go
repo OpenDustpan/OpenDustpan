@@ -242,6 +242,7 @@ func TestSweepOnceSkipsWhileChainChangeWaits(t *testing.T) {
 			Collections: nil,
 			Units:       nil,
 			Settings:    access.FixedSettings(true),
+			Now:         nil,
 		},
 		Logger: nil, Now: nil,
 		NewID: nil,

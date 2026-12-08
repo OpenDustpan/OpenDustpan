@@ -34,9 +34,10 @@ const (
 
 const kindGrantExpiry = grantExpiryScheduleName
 
-// grantExpirySweeper ends the grants whose expiry passed, in each namespace.
-// Each call of the port ends the grants of one namespace in one transaction
-// with one audit entry. A call that ends no grant writes no entry.
+// grantExpirySweeper ends the grants whose expiry passed, in each namespace
+// and on the installation. Each call of the port ends the grants of one scope
+// in one transaction with one audit entry for each ended grant. A call that
+// ends no grant writes no entry.
 type grantExpirySweeper struct {
 	expirer    access.GrantExpirer
 	namespaces claimNamespaces
@@ -108,6 +109,16 @@ func (g *grantExpirySweeper) entry(ns namespace.Name, at time.Time) audit.Entry 
 	}
 }
 
+// serverEntry returns the template of the audit entries of the grants on the
+// installation, in the scope @server.
+func (g *grantExpirySweeper) serverEntry(at time.Time) audit.Entry {
+	e := g.entry(audit.ServerScope, at)
+	e.Action = string(identity.ActionServerExpireGrants)
+	e.Object = identity.ServerObject().String()
+
+	return e
+}
+
 // authorize asks the authorizer whether the principal of the sweep may end
 // grants on the installation. It reports false on a denial and on an error of
 // the authorizer: the run fails closed and ends nothing. A denied run writes an
@@ -160,12 +171,26 @@ func (g *grantExpirySweeper) sweepOnce(ctx context.Context) {
 		return
 	}
 
-	if len(list) == 0 {
-		return
-	}
-
 	now := g.now().UTC()
 	budget, ended := g.maxPerRun, 0
+
+	// The grants on the installation come first. Their number is small, and a
+	// namespace with many grants must not starve them.
+	serverIDs, serverErr := g.expirer.ExpireGrants(
+		ctx, namespace.Fence{Namespace: "", FailoverVersion: 0}, now, budget, g.serverEntry(now),
+	)
+	if serverErr != nil && !errors.Is(ctx.Err(), context.Canceled) {
+		g.logger.WarnContext(ctx, "grant expiry failed on the installation")
+	}
+
+	budget -= len(serverIDs)
+	ended += len(serverIDs)
+
+	if len(list) == 0 {
+		g.logEnded(ctx, ended)
+
+		return
+	}
 
 	// Each run starts at the next namespace of the list, so that a namespace
 	// with many grants cannot use the whole budget of every run and starve the
@@ -188,6 +213,11 @@ func (g *grantExpirySweeper) sweepOnce(ctx context.Context) {
 		ended += len(ids)
 	}
 
+	g.logEnded(ctx, ended)
+}
+
+// logEnded logs the number of grants that a run ended.
+func (g *grantExpirySweeper) logEnded(ctx context.Context, ended int) {
 	if ended > 0 {
 		g.logger.InfoContext(ctx, "ended the grants whose expiry passed", slog.Int("grants", ended))
 	}

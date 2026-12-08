@@ -34,8 +34,12 @@ func RunGrantExpiry(t *testing.T, newStore Factory) {
 		{name: "grant of another namespace stays", test: testExpireGrantOtherNamespace},
 		{name: "stale fence ends nothing", test: testExpireGrantStaleFence},
 		{name: "limit bounds the count", test: testExpireGrantLimit},
-		{name: "one audit entry holds the ended IDs", test: testExpireGrantAudit},
+		{name: "one audit entry for one ended grant", test: testExpireGrantAudit},
 		{name: "created grant reads back with its expiry", test: testGrantExpiryRoundTrip},
+		{name: "one audit entry for each ended grant names the grant", test: testExpireGrantEntryEach},
+		{name: "a call that ends nothing writes no entry", test: testExpireGrantNoopWritesNothing},
+		{name: "a limit under 1 ends nothing and writes nothing", test: testExpireGrantLimitUnderOne},
+		{name: "installation grant ends with an entry in @server", test: testExpireGrantInstallation},
 	}
 
 	for _, tc := range cases {
@@ -355,5 +359,184 @@ func testGrantExpiryRoundTrip(t *testing.T, s access.Store) {
 	}
 	if got.ExpiresAt == nil || !got.ExpiresAt.Equal(expiry) {
 		t.Fatalf("ExpiresAt = %v, want %v", got.ExpiresAt, expiry)
+	}
+}
+
+// housekeepingEntries returns the entries of the scope with the housekeeping
+// subject, which the calls of this suite set.
+func housekeepingEntries(t *testing.T, s access.Store, ns namespace.Name) []audit.Entry {
+	t.Helper()
+
+	var out []audit.Entry
+
+	entries := auditEntries(t, s, ns)
+	for i := range entries {
+		if entries[i].Subject == "housekeeping:grant-expiry" {
+			out = append(out, entries[i])
+		}
+	}
+
+	return out
+}
+
+func testExpireGrantEntryEach(t *testing.T, s access.Store) {
+	t.Helper()
+
+	const n = 3
+
+	ns := namespace.Name("acme")
+	expiry := at(5)
+	want := make(map[string]access.Grant, n)
+
+	for i := range n {
+		id := "grt-each-" + string(rune('a'+i))
+		g := newGrant(id, principalSubject("prn-each-"+string(rune('a'+i))), access.RoleViewer,
+			identity.NamespaceObject(ns))
+		g.ExpiresAt = &expiry
+		mustCreateGrant(t, s, g)
+		want[id] = g
+	}
+
+	call := expiryOf(fenceOf(t, s, ns))
+	call.Entry.Subject = "housekeeping:grant-expiry"
+
+	ids, err := expireGrants(t, s, call)
+	if err != nil {
+		t.Fatalf("ExpireGrants: %v", err)
+	}
+
+	if len(ids) != n {
+		t.Fatalf("ended IDs = %v, want %d", ids, n)
+	}
+
+	got := housekeepingEntries(t, s, ns)
+	if len(got) != n {
+		t.Fatalf("housekeeping entries = %d, want %d (one for each ended grant)", len(got), n)
+	}
+
+	seen := make(map[string]bool, n)
+
+	for i := range got {
+		g, ok := want[got[i].ObjectID]
+		if !ok {
+			t.Fatalf("entry %d names object ID %q, which is not an ended grant", i, got[i].ObjectID)
+		}
+
+		if seen[g.ID] {
+			t.Fatalf("two entries name grant %s", g.ID)
+		}
+
+		seen[g.ID] = true
+
+		if wantObject := access.GrantRef(g); got[i].Object != wantObject {
+			t.Fatalf("entry of %s: Object = %q, want %q", g.ID, got[i].Object, wantObject)
+		}
+	}
+}
+
+func testExpireGrantNoopWritesNothing(t *testing.T, s access.Store) {
+	t.Helper()
+
+	ns := namespace.Name("acme")
+	expiry := at(20)
+	g := newGrant("grt-noop", principalSubject("prn-a"), access.RoleViewer, identity.NamespaceObject(ns))
+	g.ExpiresAt = &expiry
+	mustCreateGrant(t, s, g)
+
+	fence := fenceOf(t, s, ns)
+	before := len(auditEntries(t, s, ns))
+
+	call := expiryOf(fence)
+	call.Entry.Subject = "housekeeping:grant-expiry"
+
+	ids, err := expireGrants(t, s, call)
+	if err != nil {
+		t.Fatalf("ExpireGrants: %v", err)
+	}
+
+	if len(ids) != 0 {
+		t.Fatalf("ended IDs = %v, want none", ids)
+	}
+
+	if after := len(auditEntries(t, s, ns)); after != before {
+		t.Fatalf("entries of %q after a no-op = %d, want %d", ns, after, before)
+	}
+}
+
+func testExpireGrantLimitUnderOne(t *testing.T, s access.Store) {
+	t.Helper()
+
+	ns := namespace.Name("acme")
+	expiry := at(5)
+	g := newGrant("grt-lim0", principalSubject("prn-a"), access.RoleViewer, identity.NamespaceObject(ns))
+	g.ExpiresAt = &expiry
+	mustCreateGrant(t, s, g)
+
+	fence := fenceOf(t, s, ns)
+	before := len(auditEntries(t, s, ns))
+
+	for _, limit := range []int{0, -1} {
+		call := expiryOf(fence)
+		call.Limit = limit
+		call.Entry.Subject = "housekeeping:grant-expiry"
+
+		ids, err := expireGrants(t, s, call)
+		if err != nil {
+			t.Fatalf("ExpireGrants limit %d: %v", limit, err)
+		}
+
+		if len(ids) != 0 {
+			t.Fatalf("limit %d: ended IDs = %v, want none", limit, ids)
+		}
+	}
+
+	if after := len(auditEntries(t, s, ns)); after != before {
+		t.Fatalf("entries of %q after limits under 1 = %d, want %d", ns, after, before)
+	}
+
+	// The grant is still open: a call with a real limit ends it.
+	ids, err := expireGrants(t, s, expiryOf(fence))
+	if err != nil {
+		t.Fatalf("ExpireGrants: %v", err)
+	}
+
+	if !slices.Equal(ids, []string{g.ID}) {
+		t.Fatalf("ended IDs = %v, want [%s]", ids, g.ID)
+	}
+}
+
+func testExpireGrantInstallation(t *testing.T, s access.Store) {
+	t.Helper()
+
+	expiry := at(5)
+	g := newGrant("grt-inst", principalSubject("prn-a"), access.RoleViewer, identity.ServerObject())
+	g.ExpiresAt = &expiry
+	mustCreateGrant(t, s, g)
+
+	live := at(20)
+	keep := newGrant("grt-inst-live", principalSubject("prn-b"), access.RoleViewer, identity.ServerObject())
+	keep.ExpiresAt = &live
+	mustCreateGrant(t, s, keep)
+
+	call := expiryOf(namespace.Fence{Namespace: "", FailoverVersion: 0})
+	call.Entry = scoped(call.Entry, audit.ServerScope)
+	call.Entry.Subject = "housekeeping:grant-expiry"
+
+	ids, err := expireGrants(t, s, call)
+	if err != nil {
+		t.Fatalf("ExpireGrants: %v", err)
+	}
+
+	if !slices.Equal(ids, []string{g.ID}) {
+		t.Fatalf("ended IDs = %v, want [%s]", ids, g.ID)
+	}
+
+	got := housekeepingEntries(t, s, audit.ServerScope)
+	if len(got) != 1 {
+		t.Fatalf("housekeeping entries in @server = %d, want 1", len(got))
+	}
+
+	if got[0].ObjectID != g.ID || got[0].Object != access.GrantRef(g) {
+		t.Fatalf("entry = (%q, %q), want the grant %s", got[0].ObjectID, got[0].Object, g.ID)
 	}
 }

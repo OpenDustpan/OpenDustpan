@@ -96,6 +96,7 @@ func authorizerOver(t *testing.T, s moveStore, port access.UnitCollections) (*ac
 		Reach: access.ReachConfig{
 			Grants: s, Roles: s, Callers: s, Principals: s, Collections: port, Units: s,
 			Settings: access.FixedSettings(true),
+			Now:      nil,
 		},
 		Now: nil, NewID: nil, BootstrapAdmins: nil,
 		Settings:    nil,

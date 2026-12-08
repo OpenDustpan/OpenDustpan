@@ -157,6 +157,7 @@ func TestWithinCopiesSettingsPort(t *testing.T) {
 				},
 				reach: ReachConfig{
 					Grants: nil, Roles: nil, Units: nil, Collections: nil, Callers: nil, Principals: nil, Settings: nil,
+					Now: nil,
 				},
 				now: nil, newID: nil, bootstrap: nil, settings: nil, limits: nil,
 				holder: nil,

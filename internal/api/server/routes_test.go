@@ -296,6 +296,7 @@ func routeReach(st *sqlite.Store) access.ReachConfig {
 		Principals:  st,
 		Collections: nil,
 		Units:       st,
+		Now:         nil,
 	}
 }
 
@@ -305,6 +306,7 @@ func noReach() access.ReachConfig {
 	return access.ReachConfig{
 		Settings: nil,
 		Grants:   nil, Roles: nil, Callers: nil, Principals: nil, Collections: nil, Units: nil,
+		Now: nil,
 	}
 }
 
@@ -564,6 +566,7 @@ func seedRouteTokens(t *testing.T, st *sqlite.Store) *accesstoken.Service {
 		Reach: access.ReachConfig{
 			Settings: access.FixedSettings(true),
 			Grants:   st, Roles: st, Callers: st, Principals: st, Collections: stubCollections{}, Units: st,
+			Now: nil,
 		},
 		Logger: nil,
 		Now:    nil,
@@ -699,6 +702,7 @@ func seedRouteAccess(t *testing.T, st *sqlite.Store) *access.Service {
 		Reach: access.ReachConfig{
 			Settings: access.FixedSettings(true),
 			Grants:   st, Roles: st, Callers: st, Principals: st, Collections: stubCollections{}, Units: st,
+			Now: nil,
 		},
 		Now: nil, NewID: nil,
 		BootstrapAdmins: nil, Settings: nil, LimitGroups: nil,
@@ -2171,6 +2175,7 @@ func newRouteLocalUsers(t *testing.T, st *sqlite.Store) *localusersvc.Service {
 		Reach: access.ReachConfig{
 			Settings: access.FixedSettings(true),
 			Grants:   st, Roles: st, Callers: st, Principals: st, Collections: nil, Units: st,
+			Now: nil,
 		},
 		Subjects: st,
 		Kind:     installation.KindProduction,

@@ -195,10 +195,10 @@ func TestGrantExpirySweepPurposeAndPeriod(t *testing.T) {
 	}
 }
 
-// TestGrantExpirySweepEndsAndWritesOneEntry proves that one run ends each
-// grant past its expiry with one entry, and that a run with nothing to end
-// writes no entry.
-func TestGrantExpirySweepEndsAndWritesOneEntry(t *testing.T) {
+// TestGrantExpirySweepEndsAndWritesAnEntryForEach proves that one run ends
+// each grant past its expiry with one entry for each grant, and that a run
+// with nothing to end writes no entry.
+func TestGrantExpirySweepEndsAndWritesAnEntryForEach(t *testing.T) {
 	t.Parallel()
 
 	w := newGrantSweepWorld(t, 3)
@@ -210,14 +210,97 @@ func TestGrantExpirySweepEndsAndWritesOneEntry(t *testing.T) {
 		t.Fatalf("ended grants = %d, want 3", got)
 	}
 
-	if got := w.entries(t); got != 1 {
-		t.Fatalf("entries after the first run = %d, want 1", got)
+	if got := w.entries(t); got != 3 {
+		t.Fatalf("entries after the first run = %d, want 3: one for each ended grant", got)
 	}
+
+	w.checkEntriesNameGrants(t)
 
 	s.sweepOnce(t.Context())
 
-	if got := w.entries(t); got != 1 {
-		t.Fatalf("entries after a run with nothing to end = %d, want 1: an empty run writes no entry", got)
+	if got := w.entries(t); got != 3 {
+		t.Fatalf("entries after a run with nothing to end = %d, want 3: an empty run writes no entry", got)
+	}
+}
+
+// checkEntriesNameGrants proves that each grant of the world has one entry of
+// the sweep that names it.
+func (w *grantSweepWorld) checkEntriesNameGrants(t *testing.T) {
+	t.Helper()
+
+	purpose := namedPurpose(t, grantExpiryPurpose)
+
+	page, err := w.store.List(t.Context(), w.ns.Name, audit.Page{Size: audit.MaxPageSize, Before: 0})
+	if err != nil {
+		t.Fatalf("list entries: %v", err)
+	}
+
+	named := make(map[string]int, len(w.grants))
+
+	for i := range page.Entries {
+		if page.Entries[i].Subject == purpose.Subject() {
+			named[page.Entries[i].ObjectID]++
+		}
+	}
+
+	for _, id := range w.grants {
+		if named[id] != 1 {
+			t.Fatalf("entries of the sweep that name grant %s = %d, want 1", id, named[id])
+		}
+	}
+}
+
+// TestGrantExpirySweepEndsAnInstallationGrant proves that a run also ends a
+// grant on the installation that is past its expiry, and writes its entry in
+// the installation scope.
+func TestGrantExpirySweepEndsAnInstallationGrant(t *testing.T) {
+	t.Parallel()
+
+	w := newGrantSweepWorld(t, 0)
+	expiry := w.now.Add(-time.Hour)
+	g := access.Grant{
+		ExpiresAt: &expiry,
+		CreatedAt: w.now.Add(-24 * time.Hour),
+		Condition: nil,
+		Object:    identity.ServerObject(),
+		ID:        "grt-sweep-server",
+		Role:      access.RoleViewer,
+		CreatedBy: "admin",
+		Subject:   access.Subject{Kind: access.SubjectPrincipal, ID: "prn-sweep-server"},
+	}
+
+	entry := grantSweepEntry(audit.ServerScope, "admin", w.now.Add(-24*time.Hour))
+	fence := namespace.Fence{Namespace: "", FailoverVersion: 0}
+
+	err := w.store.CreateGrant(t.Context(), g, fence, entry, nil)
+	if err != nil {
+		t.Fatalf("create installation grant: %v", err)
+	}
+
+	w.sweeper(t, 500, time.Second).sweepOnce(t.Context())
+
+	_, err = w.store.GetGrant(t.Context(), g.ID)
+	if !errors.Is(err, access.ErrNotFound) {
+		t.Fatalf("installation grant after the run: err = %v, want ErrNotFound", err)
+	}
+
+	purpose := namedPurpose(t, grantExpiryPurpose)
+
+	page, err := w.store.List(t.Context(), audit.ServerScope, audit.Page{Size: audit.MaxPageSize, Before: 0})
+	if err != nil {
+		t.Fatalf("list entries of @server: %v", err)
+	}
+
+	n := 0
+
+	for i := range page.Entries {
+		if page.Entries[i].Subject == purpose.Subject() && page.Entries[i].ObjectID == g.ID {
+			n++
+		}
+	}
+
+	if n != 1 {
+		t.Fatalf("entries of the sweep in @server that name the grant = %d, want 1", n)
 	}
 }
 
@@ -269,7 +352,7 @@ func TestGrantExpirySweepBoundsARun(t *testing.T) {
 }
 
 // TestGrantExpirySweepWorkersEndEachGrantOnce proves that two workers under one
-// lease end each grant once: the store holds one entry for the ended grants,
+// lease end each grant once: the store holds one entry for each ended grant,
 // and the ticks are not in two operations with one key.
 func TestGrantExpirySweepWorkersEndEachGrantOnce(t *testing.T) {
 	t.Parallel()
@@ -306,8 +389,11 @@ func TestGrantExpirySweepWorkersEndEachGrantOnce(t *testing.T) {
 		t.Fatalf("ended grants = %d, want 3", got)
 	}
 
-	if got := w.entries(t); got != 1 {
-		t.Fatalf("entries of the sweep = %d, want 1: each grant ends once and an empty run writes none", got)
+	if got := w.entries(t); got != 3 {
+		t.Fatalf(
+			"entries of the sweep = %d, want 3: each grant ends once, with one entry, and an empty run writes none",
+			got,
+		)
 	}
 
 	checkTickKeysOnce(t, servers[0], kindGrantExpiry)

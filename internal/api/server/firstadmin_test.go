@@ -198,6 +198,7 @@ func newFAFixture(t *testing.T) faFixture {
 	reach := access.ReachConfig{
 		Settings: access.FixedSettings(true),
 		Grants:   st, Roles: st, Callers: st, Principals: st, Collections: stubCollections{}, Units: st,
+		Now: nil,
 	}
 
 	grants, err := access.NewService(access.ServiceConfig{

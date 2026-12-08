@@ -58,3 +58,24 @@ func TestExpiryFromMsNegative(t *testing.T) {
 		t.Fatal("ExpiryFromMs(-1) error = nil, want error")
 	}
 }
+
+func TestExpiryToMsNegative(t *testing.T) {
+	t.Parallel()
+
+	before := time.UnixMilli(-1).UTC()
+	if _, ok, err := codec.ExpiryToMs(&before); err == nil || ok {
+		t.Fatalf("ExpiryToMs(1 ms before the epoch) = (%v, %v), want an error", ok, err)
+	}
+
+	epoch := time.UnixMilli(0).UTC()
+
+	ms, ok, err := codec.ExpiryToMs(&epoch)
+	if err != nil || !ok || ms != 0 {
+		t.Fatalf("ExpiryToMs(epoch) = (%d, %v, %v), want (0, true, nil)", ms, ok, err)
+	}
+
+	negative := int64(-1)
+	if _, ok, err := codec.ExpiryFromMs(&negative); err == nil || ok {
+		t.Fatalf("ExpiryFromMs(-1) = (%v, %v), want an error", ok, err)
+	}
+}

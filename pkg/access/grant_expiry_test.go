@@ -88,6 +88,7 @@ func expiryTestService(t *testing.T, f *fixture, now time.Time) *access.Service 
 		Reach: access.ReachConfig{
 			Grants: f.store, Roles: f.store, Callers: f.store, Principals: f.store,
 			Collections: f.units, Units: f.store, Settings: access.FixedSettings(true),
+			Now: nil,
 		},
 		Now:   func() time.Time { return now },
 		NewID: nil, BootstrapAdmins: []string{"admin"}, Settings: nil, LimitGroups: nil,

@@ -48,6 +48,7 @@ func newMakerHarness(t *testing.T) makerHarness {
 			Principals:  nil,
 			Collections: nil,
 			Units:       nil,
+			Now:         nil,
 		},
 		Logger: nil,
 		Now:    makerAt,

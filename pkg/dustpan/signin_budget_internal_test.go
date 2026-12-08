@@ -46,6 +46,7 @@ func newBudgetFixture(t *testing.T) budgetFixture {
 			Collections: nil,
 			Units:       nil,
 			Settings:    access.FixedSettings(true),
+			Now:         nil,
 		},
 		Logger: nil,
 		Now:    func() time.Time { return now }, NewID: nil,

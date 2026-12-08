@@ -119,6 +119,7 @@ func hostTokenService(st store) (*accesstoken.Service, error) {
 			Collections: nil,
 			Units:       nil,
 			Settings:    settings,
+			Now:         nil,
 		},
 		Store:      st,
 		Principals: st,

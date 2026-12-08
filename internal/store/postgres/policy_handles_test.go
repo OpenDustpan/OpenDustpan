@@ -142,6 +142,7 @@ func tokenService(t *testing.T, s *postgres.Store, now func() time.Time) *access
 			Principals:  nil,
 			Collections: nil,
 			Units:       nil,
+			Now:         nil,
 		},
 		TempAdmins: nil,
 		Store:      s,

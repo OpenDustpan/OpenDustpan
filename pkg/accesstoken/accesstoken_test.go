@@ -126,6 +126,7 @@ func newFixtureAt(t *testing.T, fresh *freshstep.Guard, start time.Time) fixture
 		Store:      st, Principals: st, Audit: st, Guard: guard, Authorizer: nil, Reach: access.ReachConfig{
 			Settings: nil,
 			Grants:   nil, Roles: nil, Callers: nil, Principals: nil, Collections: nil, Units: nil,
+			Now: nil,
 		},
 		Logger: nil, Now: c.Now, NewID: nil,
 	})
@@ -252,6 +253,7 @@ func TestNewServiceNeedsDependencies(t *testing.T) {
 		Reach: access.ReachConfig{
 			Settings: nil,
 			Grants:   nil, Roles: nil, Callers: nil, Principals: nil, Collections: nil, Units: nil,
+			Now: nil,
 		},
 		Logger: nil,
 		Now:    nil,
@@ -1108,6 +1110,7 @@ func newCheckedService(t *testing.T, f *fixture, authz identity.Authorizer) *acc
 		Reach: access.ReachConfig{
 			Settings: access.FixedSettings(true),
 			Grants:   f.store, Roles: f.store, Callers: f.store, Principals: f.store, Collections: nil, Units: nil,
+			Now: nil,
 		},
 		Logger: nil,
 		Now:    f.clock.Now, NewID: nil,
@@ -1656,6 +1659,7 @@ func TestPolicyReadErrorFailsClosed(t *testing.T) {
 		Reach: access.ReachConfig{
 			Settings: nil,
 			Grants:   nil, Roles: nil, Callers: nil, Principals: nil, Collections: nil, Units: nil,
+			Now: nil,
 		},
 		Logger: nil,
 		Now:    f.clock.Now,
@@ -1897,6 +1901,7 @@ func TestNamespacePrincipalTokens(t *testing.T) {
 		Reach: access.ReachConfig{
 			Settings: access.FixedSettings(true),
 			Grants:   f.store, Roles: f.store, Callers: f.store, Principals: f.store, Collections: nil, Units: nil,
+			Now: nil,
 		},
 		Logger: nil,
 		Now:    f.clock.Now, NewID: nil,
@@ -1913,6 +1918,7 @@ func TestNamespacePrincipalTokens(t *testing.T) {
 		Reach: access.ReachConfig{
 			Settings: access.FixedSettings(true),
 			Grants:   f.store, Roles: f.store, Callers: f.store, Principals: f.store, Collections: nil, Units: nil,
+			Now: nil,
 		},
 		Logger: nil,
 		Now:    f.clock.Now, NewID: nil,

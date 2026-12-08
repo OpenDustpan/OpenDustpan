@@ -157,6 +157,7 @@ func TestGroupProtectedFlag(t *testing.T) {
 		Principals:  st,
 		Collections: nil,
 		Units:       st,
+		Now:         nil,
 	})
 
 	var person principalDoc
@@ -415,6 +416,7 @@ func failingGrantReach(st *sqlite.Store) access.ReachConfig {
 		Principals:  st,
 		Collections: nil,
 		Units:       st,
+		Now:         nil,
 	}
 }
 
