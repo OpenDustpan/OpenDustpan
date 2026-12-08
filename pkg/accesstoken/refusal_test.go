@@ -148,7 +148,7 @@ func TestAuthenticateFailsClosedOnStoreError(t *testing.T) {
 	}
 
 	refusal, isRefusal := accesstoken.AsRefusal(err)
-	if isRefusal || refusal != nil || errors.Is(err, identity.ErrUnauthenticated) {
+	if isRefusal || refusal.Reason != "" || errors.Is(err, identity.ErrUnauthenticated) {
 		t.Fatalf("err = %v, want an error that is not a refusal", err)
 	}
 
