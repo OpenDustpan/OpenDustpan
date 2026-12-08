@@ -134,6 +134,15 @@ check. A state version that names the lock, also a forced write, does not meet
 the check again. An `UNLOCK` of the HTTP backend by the holder of the lock ends
 its own lock and does not meet the check.
 
+The TFE-compatible API sends no lock ID, so the server stores the access token
+that took the lock. A job token has no stored token ID, so the server stores
+the ID of its job instead. A state version from another token of the same
+principal, or from another job, does not count as a version under the lock. It
+meets the check, with the access limit of that other token, before its write.
+A lock that the server cannot tie to a token or a job, for example one that a
+session or the bootstrap token took, never counts: each state version under it
+meets the check.
+
 A state version with no lock on the HTTP backend holds no lock that met the
 check, so the server checks it before its write. OpenTofu sends it after the
 apply, so a refusal can leave resources that no stored state records. The

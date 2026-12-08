@@ -1715,6 +1715,8 @@ type Workspace struct {
 	LockID                string
 	LockHolder            string
 	LockReason            string
+	LockTokenID           string
+	LockJobID             string
 	LockedAtMs            int64
 	CurrentStateVersionID string
 	CreatedAtMs           int64

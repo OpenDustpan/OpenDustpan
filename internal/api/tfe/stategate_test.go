@@ -566,7 +566,7 @@ func (h heldWorkspaces) GetByID(ctx context.Context, id workspace.ID) (workspace
 	}
 
 	w, err := h.writeCounter.GetByID(ctx, id)
-	w.Lock = workspace.Lock{LockedAt: time.Now(), ID: "lock-1", Holder: "bob", Reason: ""}
+	w.Lock = workspace.Lock{LockedAt: time.Now(), ID: "lock-1", Holder: "bob", Reason: "", TokenID: "", JobID: ""}
 
 	return w, err
 }
@@ -640,9 +640,9 @@ func (f *flipWorkspaces) GetByID(ctx context.Context, id workspace.ID) (workspac
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	w.Lock = workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""}
+	w.Lock = workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: "", JobID: ""}
 	if f.held(f.lockCalls) {
-		w.Lock = workspace.Lock{LockedAt: time.Now(), ID: "lock-1", Holder: "bob", Reason: ""}
+		w.Lock = workspace.Lock{LockedAt: time.Now(), ID: "lock-1", Holder: "bob", Reason: "", TokenID: "", JobID: ""}
 	}
 
 	return w, err

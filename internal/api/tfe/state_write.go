@@ -226,7 +226,7 @@ func (h *Handler) createStateVersion(
 	// Defense in depth: the domain refuses an unlocked write without the
 	// switch and the permission. This check does not rely on that refusal: a
 	// token with an access limit meets the limit here all the same.
-	if !holdsLock(ws, p.Subject) && !h.guardStateWrite(
+	if !holdsLock(ws, p) && !h.guardStateWrite(
 		w, r, p, obj, newStateCheck(identity.ActionUnitWriteUnlocked, gate.OperationUnlockedWrite),
 	) {
 		return
@@ -255,10 +255,35 @@ func (h *Handler) createStateVersion(
 	h.writeStateVersionCreate(ctx, w, r, pending)
 }
 
-// holdsLock reports whether holder holds the lock of ws. Only a write of the
-// lock holder skips the gates, because its lock met them.
-func holdsLock(ws workspace.Workspace, holder string) bool {
-	return ws.Lock.Locked() && ws.Lock.Holder == holder
+// holdsLock reports whether the caller p took the lock of ws. Only a write of
+// that caller skips the gates, because its lock met them and its access limit.
+// The subject must match, and the caller must also match the binding of the
+// lock: the stored access token that took it, or the job whose job token took
+// it. Another token or another job of the same subject has its own access
+// limit, and the lock met no check of that limit, so it does not pass as the
+// holder.
+//
+// A lock with no binding, a console session, the bootstrap token and a caller
+// with no token ID and no job ID never match. An empty ID names no one
+// caller, so two such callers of one subject would match each other. Such a
+// write runs the full guard.
+//
+// Defense in depth: the lock stores the token and the job, and the gates and
+// the access limit run again here for each other caller. This check does not
+// rely on the subject match of the lock, on the domain refusal of an unlocked
+// write, or on the access limit at the lock.
+func holdsLock(ws workspace.Workspace, p identity.Principal) bool {
+	if !ws.Lock.Locked() || ws.Lock.Holder != p.Subject {
+		return false
+	}
+
+	if ws.Lock.TokenID != "" && p.TokenID == ws.Lock.TokenID {
+		return true
+	}
+
+	jobID := p.JobTokenID()
+
+	return ws.Lock.JobID != "" && jobID == ws.Lock.JobID
 }
 
 // lineageLockedDetail names the force-unlock command in a refused state

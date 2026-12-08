@@ -134,3 +134,35 @@ func requireNoPending(t *testing.T, f fixture) {
 		t.Errorf("pending versions = %d, %v, want 0", n, err)
 	}
 }
+
+// TestLockForJobInCollectionRecordsTheToken proves that the lock keeps the
+// token that the request context names, and that a request with no token
+// leaves it empty. The TFE declare reads this field to tell the token that
+// took the lock from another token of the same subject. It fails when the
+// service stops recording the token.
+func TestLockForJobInCollectionRecordsTheToken(t *testing.T) {
+	t.Parallel()
+
+	for _, tokenID := range []string{"tok-a", ""} {
+		t.Run("token "+tokenID, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFixture(t)
+			putInCollection(f)
+
+			ctx := workspace.WithLockToken(t.Context(), tokenID)
+			if _, err := f.svc.LockForJobInCollection(ctx, f.ws.ID, "alice", "plan", ""); err != nil {
+				t.Fatalf("lock: %v", err)
+			}
+
+			got, err := f.svc.GetByID(t.Context(), f.ws.ID)
+			if err != nil {
+				t.Fatalf("get: %v", err)
+			}
+
+			if got.Lock.TokenID != tokenID {
+				t.Fatalf("lock token = %q, want %q", got.Lock.TokenID, tokenID)
+			}
+		})
+	}
+}

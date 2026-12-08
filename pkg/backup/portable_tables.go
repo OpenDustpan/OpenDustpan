@@ -464,6 +464,8 @@ func portableSpec() []PortableTable {
 				{Name: "lock_id", Kind: KindText},
 				{Name: "lock_holder", Kind: KindText},
 				{Name: "lock_reason", Kind: KindText},
+				{Name: "lock_token_id", Kind: KindText},
+				{Name: "lock_job_id", Kind: KindText},
 				{Name: "locked_at_ms", Kind: KindTime},
 				{Name: "current_state_version_id", Kind: KindText},
 				{Name: portColCreatedAtMs, Kind: KindTime},

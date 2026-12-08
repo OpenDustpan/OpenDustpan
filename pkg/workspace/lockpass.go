@@ -8,8 +8,9 @@ import (
 )
 
 type (
-	lockPassKey struct{}
-	jobKey      struct{}
+	lockPassKey  struct{}
+	jobKey       struct{}
+	lockTokenKey struct{}
 )
 
 // WithJob returns a context that names the job whose job token made the
@@ -23,6 +24,23 @@ func WithJob(ctx context.Context, jobID string) context.Context {
 // JobFrom returns the job that WithJob set, or the empty string.
 func JobFrom(ctx context.Context) string {
 	if id, ok := ctx.Value(jobKey{}).(string); ok {
+		return id
+	}
+
+	return ""
+}
+
+// WithLockToken returns a context that names the stored access token that
+// makes the lock request. LockForJobInCollection records it on the lock, and
+// the TFE declare compares it with the token of the caller. A request with
+// no stored token passes the empty string.
+func WithLockToken(ctx context.Context, tokenID string) context.Context {
+	return context.WithValue(ctx, lockTokenKey{}, tokenID)
+}
+
+// LockTokenFrom returns the token that WithLockToken set, or the empty string.
+func LockTokenFrom(ctx context.Context) string {
+	if id, ok := ctx.Value(lockTokenKey{}).(string); ok {
 		return id
 	}
 

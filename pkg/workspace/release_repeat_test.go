@@ -51,7 +51,14 @@ func TestRepeatsRelease(t *testing.T) {
 
 	normal, forced := workspace.ReleaseNormal, workspace.ReleaseForced
 	locked := freeWith(normalRecord())
-	locked.Lock = workspace.Lock{LockedAt: releaseAt(), ID: "lock-b", Holder: "carol", Reason: ""}
+	locked.Lock = workspace.Lock{
+		LockedAt: releaseAt(),
+		ID:       "lock-b",
+		Holder:   "carol",
+		Reason:   "",
+		TokenID:  "",
+		JobID:    "",
+	}
 
 	invalid := normalRecord()
 	invalid.Kind = "expired"
@@ -162,7 +169,14 @@ func TestRepeatsLock(t *testing.T) {
 	t.Parallel()
 
 	held := freeWith(workspace.NoRelease())
-	held.Lock = workspace.Lock{LockedAt: releaseAt(), ID: "lock-a", Holder: "bob", Reason: "apply"}
+	held.Lock = workspace.Lock{
+		LockedAt: releaseAt(),
+		ID:       "lock-a",
+		Holder:   "bob",
+		Reason:   "apply",
+		TokenID:  "",
+		JobID:    "",
+	}
 
 	cases := []struct {
 		name, holder, lockID string
@@ -215,7 +229,7 @@ func forceAs(by, lockID string) repeatCall {
 	return func(t *testing.T, f fixture) error {
 		t.Helper()
 
-		expect := workspace.Lock{LockedAt: time.Time{}, ID: lockID, Holder: "", Reason: ""}
+		expect := workspace.Lock{LockedAt: time.Time{}, ID: lockID, Holder: "", Reason: "", TokenID: "", JobID: ""}
 		_, _, err := f.svc.ForceUnlockLock(t.Context(), f.ws.ID, expect, by, noOverrides(), nil, forceEntry())
 
 		return err

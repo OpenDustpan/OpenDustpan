@@ -692,19 +692,23 @@ func newPagingWorkspaces(t *testing.T) pagingWorkspaces {
 
 	at := stubWorkspaceTime()
 
-	locked := workspace.Lock{LockedAt: at, ID: "lock-alice", Holder: "alice", Reason: "apply"}
-	unlocked := workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""}
+	locked := workspace.Lock{LockedAt: at, ID: "lock-alice", Holder: "alice", Reason: "apply", TokenID: "", JobID: ""}
+	unlocked := workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: "", JobID: ""}
 
 	items := make([]workspace.Workspace, 0, 3)
 
-	for _, tc := range []struct {
+	cases := []struct {
 		id, name string
 		lock     workspace.Lock
 	}{
 		{id: "ws-acme", name: "acme", lock: unlocked},
 		{id: "ws-beta", name: "beta", lock: locked},
 		{id: "ws-zeta", name: "zeta", lock: unlocked},
-	} {
+	}
+
+	for i := range cases {
+		tc := &cases[i]
+
 		name, err := workspace.ParseName(tc.name)
 		if err != nil {
 			t.Fatalf("parse workspace name %q: %v", tc.name, err)

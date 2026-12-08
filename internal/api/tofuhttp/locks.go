@@ -420,7 +420,14 @@ func (h *Handler) unlockFree(w http.ResponseWriter, r *http.Request, c call, ws 
 	if h.ws.RepeatsRelease(ws, forced) {
 		// The force-unlock names the lock of the record, so the service matches
 		// the repeat on the lock ID and on the holder of the record.
-		expect := workspace.Lock{LockedAt: time.Time{}, ID: lockID, Holder: ws.LastRelease.Holder, Reason: ""}
+		expect := workspace.Lock{
+			TokenID:  "",
+			JobID:    "",
+			LockedAt: time.Time{},
+			ID:       lockID,
+			Holder:   ws.LastRelease.Holder,
+			Reason:   "",
+		}
 		h.forceUnlockWorkspace(w, r, c, ws, expect)
 
 		return

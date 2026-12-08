@@ -99,7 +99,14 @@ func testQueryUnitsLocked(t *testing.T, s Store) {
 				}
 
 				w.Revision++
-				w.Lock = workspace.Lock{LockedAt: now(), ID: "lock-1", Holder: "ci", Reason: "plan"}
+				w.Lock = workspace.Lock{
+					TokenID:  "",
+					JobID:    "",
+					LockedAt: now(),
+					ID:       "lock-1",
+					Holder:   "ci",
+					Reason:   "plan",
+				}
 
 				if err := s.SaveWorkspace(t.Context(), w, f.ns.Fence()); err != nil {
 					t.Fatalf("SaveWorkspace with a tool lock: %v", err)

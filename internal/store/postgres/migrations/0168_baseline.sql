@@ -1971,6 +1971,8 @@ CREATE TABLE workspaces (
     lock_id text DEFAULT ''::text NOT NULL,
     lock_holder text DEFAULT ''::text NOT NULL,
     lock_reason text DEFAULT ''::text NOT NULL,
+    lock_token_id text DEFAULT ''::text NOT NULL,
+    lock_job_id text DEFAULT ''::text NOT NULL,
     locked_at_ms bigint DEFAULT 0 NOT NULL,
     current_state_version_id text DEFAULT ''::text NOT NULL,
     created_at_ms bigint NOT NULL,
