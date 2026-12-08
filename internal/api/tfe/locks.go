@@ -140,15 +140,36 @@ func (h *Handler) requireMember(
 	}
 
 	if !ws.InCollection {
-		h.guard.Record(r.Context(), r, p, refusal.Denial{
-			Action: identity.ActionUnitWrite, Object: obj, Reason: "workspace is in no collection",
-			ReasonWithin: nil, Window: 0,
-		})
+		h.recordNoCollection(r, p, obj)
 
 		return fmt.Errorf("write to %s: %w", ws.Ref, collection.ErrNoCollection)
 	}
 
 	return nil
+}
+
+// recordNoCollection writes the denied entry of a write to a workspace that no
+// collection holds. A failed audit write is logged and counted by the recorder,
+// and the call stays refused: the refusal does not depend on the entry.
+func (h *Handler) recordNoCollection(r *http.Request, p identity.Principal, obj identity.Object) {
+	h.guard.Record(r.Context(), r, p, refusal.Denial{
+		Action: identity.ActionUnitWrite, Object: obj, Reason: "workspace is in no collection",
+		ReasonWithin: nil, Window: 0,
+	})
+}
+
+// recordServiceNoCollection writes the denied entry for a refusal of the
+// service with collection.ErrNoCollection and does nothing for any other
+// error. The handler check of requireMember writes its own entry, so this
+// entry is for the write that a race lets past that check.
+//
+// Defense in depth: requireMember refuses a workspace that its read showed in
+// no collection; this entry does not rely on that read, so a refusal of the
+// service after a race still leaves an entry.
+func (h *Handler) recordServiceNoCollection(r *http.Request, p identity.Principal, obj identity.Object, err error) {
+	if errors.Is(err, collection.ErrNoCollection) {
+		h.recordNoCollection(r, p, obj)
+	}
 }
 
 // lockWorkspace serves POST /api/v2/workspaces/{id}/actions/lock.
@@ -271,6 +292,7 @@ func (h *Handler) lockOnce(ctx context.Context, c lockCall) bool {
 	case errors.Is(err, workspace.ErrConcurrentModification):
 		return true
 	default:
+		h.recordServiceNoCollection(c.r, c.p, c.obj, err)
 		h.writeError(ctx, c.w, err)
 	}
 

@@ -247,6 +247,7 @@ func (h *Handler) createStateVersion(
 	pending, err := h.workspaces.BeginStateInCollection(workspace.WithJob(ctx, p.JobTokenID()), id, p.Subject, in, auth)
 	if err != nil {
 		h.rules().RecordOverrideRefusal(ctx, r, p, obj, err)
+		h.recordServiceNoCollection(r, p, obj, err)
 		h.writeError(ctx, w, h.lineageLockedDetail(ctx, id, p.Subject, err))
 
 		return

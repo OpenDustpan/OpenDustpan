@@ -218,6 +218,58 @@ func TestHandlerRefusesAWorkspaceInNoCollectionWhenTheServiceDoesNot(t *testing.
 	}
 }
 
+// TestServiceRefusalForNoCollectionIsAudited proves the audit entry of the
+// race: the read of the handler reports a collection, the check of the handler
+// passes, and the service then refuses with collection.ErrNoCollection. The
+// answer is 409, and the handler writes exactly one denied entry. The entry
+// does not rely on the check of the handler, which the service refusal
+// bypasses.
+func TestServiceRefusalForNoCollectionIsAudited(t *testing.T) {
+	t.Parallel()
+
+	placer := &tofuunit.Placer{
+		Rules: fixedRules{none: false}, Collections: fixedCollections{missing: false},
+	}
+
+	requests := []struct {
+		name   string
+		target string
+		body   string
+	}{
+		{"lock", "/api/v2/workspaces/ws-test123/actions/lock", `{"data":{}}`},
+		{
+			"state version create", "/api/v2/workspaces/ws-test123/state-versions",
+			stateCreateBody(4, stateCreateOutputs()),
+		},
+	}
+
+	for _, rq := range requests {
+		t.Run(rq.name, func(t *testing.T) {
+			t.Parallel()
+
+			req := httptest.NewRequestWithContext(
+				t.Context(), http.MethodPost, rq.target, strings.NewReader(rq.body),
+			)
+			req.Header.Set("Authorization", "Bearer test-token")
+
+			rec := httptest.NewRecorder()
+			entries := newTestAudit()
+			newPlacedHandlerEntries(
+				t, placer, noCollectionWorkspaces{stubWorkspaces: stubWorkspaces{}}, entries,
+			).ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "unit.no-collection") {
+				t.Fatalf("%s = %d %s, want 409 with unit.no-collection", rq.name, rec.Code, rec.Body.String())
+			}
+
+			denied := deniedEntriesWithReason(entries, "workspace is in no collection")
+			if len(denied) != 1 || denied[0].Action != string(identity.ActionUnitWrite) {
+				t.Fatalf("%s entries = %+v, want one denied unit:write entry with the reason", rq.name, denied)
+			}
+		})
+	}
+}
+
 // TestPlacementOffRefusalIsAudited proves that a write that the Placer cannot
 // check writes one denied entry with the unit and the reason. The call stays
 // refused: the answer is 501.
