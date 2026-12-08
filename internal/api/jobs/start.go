@@ -43,6 +43,9 @@ const (
 var (
 	// errBody reports a request body that is not valid.
 	errBody = errors.New("request body is not valid")
+	// errRefProtectedField reports a start body that names refProtected, a
+	// fact that the server sets at start.
+	errRefProtectedField = errors.New("the request names refProtected, which the server sets")
 	// errOtherNamespace reports a job of another namespace than the request.
 	errOtherNamespace = errors.New("the job is in another namespace than the request")
 )
@@ -224,6 +227,7 @@ const (
 	reasonGate             = "an enforced gate covers the unit"
 	reasonUnsupported      = "the server cannot start this job"
 	reasonUnavailable      = "the approval defaults need more than a job enforces"
+	reasonNoSourceFilter   = "the server cannot read the source filter"
 )
 
 // refusalReason returns the reason for the audit entry of err, and false for
@@ -247,17 +251,30 @@ func refusalReason(err error) (string, bool) {
 		return reasonAgentDenied, true
 	case errors.Is(err, job.ErrFrozen):
 		return reasonFrozen, true
-	case errors.Is(err, job.ErrNoFreezeStore):
-		// The gate fails closed, so the refusal of the start is in the audit
-		// log.
-		return reasonNoFreeze, true
 	case errors.Is(err, job.ErrLimit):
 		return reasonLimit, true
 	case errors.Is(err, job.ErrUnsupported):
 		return reasonUnsupported, true
+	default:
+		return failClosedReason(err)
+	}
+}
+
+// failClosedReason returns the reason for the audit entry of a start that
+// fails closed because the server cannot read or decide a rule, and false for
+// any other error.
+func failClosedReason(err error) (string, bool) {
+	switch {
+	case errors.Is(err, job.ErrNoFreezeStore):
+		// The gate fails closed, so the refusal of the start is in the audit
+		// log.
+		return reasonNoFreeze, true
 	case errors.Is(err, gate.ErrUnavailable):
 		// The start fails closed, so the denial is in the audit log.
 		return reasonUnavailable, true
+	case errors.Is(err, job.ErrSourceFilterUnavailable):
+		// The start fails closed, so the denial is in the audit log.
+		return reasonNoSourceFilter, true
 	default:
 		return "", false
 	}
@@ -326,6 +343,10 @@ func readStartBody(w http.ResponseWriter, r *http.Request) (*startBody, error) {
 
 	var body startBody
 	if err := dec.Decode(&body); err != nil {
+		if namesRefProtected(raw) {
+			return nil, errRefProtectedField
+		}
+
 		return nil, fmt.Errorf("%w: send one JSON object with a known field set", errBody)
 	}
 
@@ -334,6 +355,21 @@ func readStartBody(w http.ResponseWriter, r *http.Request) (*startBody, error) {
 	}
 
 	return &body, nil
+}
+
+// namesRefProtected reports whether the JSON object raw names the field
+// refProtected, which the server sets and a request cannot. It only picks the
+// text of a refused body: startBody has no such field, so the strict decode
+// refuses the body in any case.
+func namesRefProtected(raw []byte) bool {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		return false
+	}
+
+	_, ok := fields["refProtected"]
+
+	return ok
 }
 
 // errLabelsShape is the one text of a requiredLabels member that is not an

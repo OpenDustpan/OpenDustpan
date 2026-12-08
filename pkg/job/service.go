@@ -51,6 +51,46 @@ type Planner interface {
 	Plan(ctx context.Context, unit identity.Object, req *StartRequest) (Spec, error)
 }
 
+// RefProtected tells the service whether the ref of a start is protected by
+// the source filter of the namespace. The adapter reads the filter of the
+// namespace and calls Filter.Protects with the ref of the planned location.
+// The service sets Spec.RefProtected from the answer, after the planner, so
+// the planner cannot set or hide it.
+type RefProtected interface {
+	// RefProtected reports whether ref is protected in ns. It returns the
+	// error of a filter that it cannot read, wrapped.
+	RefProtected(ctx context.Context, ns namespace.Name, ref string) (bool, error)
+}
+
+// ErrSourceFilterUnavailable reports a start whose source filter the service
+// could not read, so it cannot tell whether the ref is protected. The start
+// fails closed and no job is created.
+var ErrSourceFilterUnavailable = errors.New("the source filter of the namespace is not available")
+
+// SourceFilterError is the refusal of a start whose source filter the service
+// could not read. It wraps ErrSourceFilterUnavailable and the error of the
+// port.
+type SourceFilterError struct {
+	Namespace namespace.Name
+	Err       error
+}
+
+// Error implements error.
+func (e *SourceFilterError) Error() string {
+	return fmt.Sprintf("%s: %s: %v", ErrSourceFilterUnavailable, e.Namespace, e.Err)
+}
+
+// Unwrap returns ErrSourceFilterUnavailable and the error of the port.
+func (e *SourceFilterError) Unwrap() []error {
+	return []error{ErrSourceFilterUnavailable, e.Err}
+}
+
+// Text returns the text of the refusal for the caller. It names the namespace
+// and holds no text of the port error, which can hold driver text.
+func (e *SourceFilterError) Text() string {
+	return fmt.Sprintf("Source filter of %s is not available. Retry the start.", e.Namespace)
+}
+
 // FenceSource gives the fence of a namespace for the writes of the service.
 type FenceSource interface {
 	// Fence returns the current fence of ns. It returns namespace.ErrNotFound
@@ -117,14 +157,17 @@ type GroupReader interface {
 	MemberOfAny(ctx context.Context, subject string, groupIDs []string) (bool, error)
 }
 
-// ServiceConfig holds the ports of a service. Every port but Freezes,
-// Switches, Now and NewID is required.
+// ServiceConfig holds the ports of a service. Every port but RefProtected,
+// Freezes, Switches, Now and NewID is required.
 type ServiceConfig struct {
-	Store     Store
-	Units     UnitResolver
-	Planner   Planner
-	Executors []Executor
-	Decider   Decider
+	Store   Store
+	Units   UnitResolver
+	Planner Planner
+	// RefProtected tells whether the ref of a start is protected. Nil keeps
+	// Spec.RefProtected false for every start.
+	RefProtected RefProtected
+	Executors    []Executor
+	Decider      Decider
 	// Authorizer decides the start actions. The server gives it the access
 	// limits of the starter (gate.LimitedAuthorizer).
 	Authorizer identity.Authorizer
@@ -195,25 +238,26 @@ func NewFreshGuard(p freshstep.Policy) (freshstep.Guard, error) {
 // service is the Service of this package. It starts, reads, cancels,
 // approves and confirms a job, and redacts its logs.
 type service struct {
-	store      Store
-	units      UnitResolver
-	planner    Planner
-	executors  map[ExecutorKind]Executor
-	decider    Decider
-	authorizer identity.Authorizer
-	gates      GateGuard
-	fences     FenceSource
-	denials    DenialAuditor
-	freezes    FreezeStore
-	switches   func(ctx context.Context, ns namespace.Name, user string) DirectSwitches
-	now        func() time.Time
-	newID      func() ID
-	log        *slog.Logger
-	approvers  gate.ApproverPolicy
-	groups     GroupReader
-	maxPlanAge time.Duration
-	artifacts  ArtifactStore
-	fresh      freshstep.Guard
+	store        Store
+	units        UnitResolver
+	planner      Planner
+	refProtected RefProtected
+	executors    map[ExecutorKind]Executor
+	decider      Decider
+	authorizer   identity.Authorizer
+	gates        GateGuard
+	fences       FenceSource
+	denials      DenialAuditor
+	freezes      FreezeStore
+	switches     func(ctx context.Context, ns namespace.Name, user string) DirectSwitches
+	now          func() time.Time
+	newID        func() ID
+	log          *slog.Logger
+	approvers    gate.ApproverPolicy
+	groups       GroupReader
+	maxPlanAge   time.Duration
+	artifacts    ArtifactStore
+	fresh        freshstep.Guard
 }
 
 // Starter is a Service that tells a retry from a first start. The REST API
@@ -241,20 +285,21 @@ func NewService(cfg ServiceConfig) (Starter, error) { //nolint:ireturn // The po
 	}
 
 	s := &service{
-		store:      cfg.Store,
-		units:      cfg.Units,
-		planner:    cfg.Planner,
-		executors:  executors,
-		decider:    cfg.Decider,
-		authorizer: cfg.Authorizer,
-		gates:      cfg.Gates,
-		fences:     cfg.Fences,
-		denials:    cfg.Denials,
-		freezes:    cfg.Freezes,
-		switches:   cfg.Switches,
-		now:        cfg.Now,
-		newID:      cfg.NewID,
-		log:        cfg.Log,
+		store:        cfg.Store,
+		units:        cfg.Units,
+		planner:      cfg.Planner,
+		refProtected: cfg.RefProtected,
+		executors:    executors,
+		decider:      cfg.Decider,
+		authorizer:   cfg.Authorizer,
+		gates:        cfg.Gates,
+		fences:       cfg.Fences,
+		denials:      cfg.Denials,
+		freezes:      cfg.Freezes,
+		switches:     cfg.Switches,
+		now:          cfg.Now,
+		newID:        cfg.NewID,
+		log:          cfg.Log,
 		// A nil policy is the closed one: it counts no signature (fail closed).
 		approvers:  gate.ApproverPolicy{Production: true, IsDev: nil},
 		groups:     cfg.Groups,
@@ -339,17 +384,10 @@ func (s *service) StartOnce(ctx context.Context, a Actor, req StartRequest) (Job
 		return Job{}, false, err
 	}
 
-	// The required labels come from the request alone: the service sets them
-	// itself, so a planner can neither drop them nor add a default label.
-	spec, err = spec.WithRequiredLabels(req.RequiredLabels)
+	err = fixServerFacts(ctx, s.refProtected, unit, &req, &spec)
 	if err != nil {
 		return Job{}, false, err
 	}
-
-	// The service sets the list itself, so a planner can neither hide a
-	// default nor invent one.
-	spec.Defaulted = DefaultedValues(&req, &spec)
-	spec.LocationSource = locationSource(&req, &spec)
 
 	err = s.authorize(ctx, a, &spec, &req)
 	if err != nil {
@@ -370,6 +408,71 @@ func (s *service) StartOnce(ctx context.Context, a Actor, req StartRequest) (Job
 	}
 
 	return j, created, nil
+}
+
+// fixServerFacts sets the facts of the spec that the server decides, so a
+// planner can neither hide nor invent them: the required labels, the list of
+// defaulted values, the source of the location and the protected flag. An
+// unreadable source filter refuses the start with a *SourceFilterError.
+func fixServerFacts(
+	ctx context.Context, port RefProtected, unit identity.Object, req *StartRequest, spec *Spec,
+) error {
+	// The required labels come from the request alone: the service sets them
+	// itself, so a planner can neither drop them nor add a default label.
+	planned, err := spec.WithRequiredLabels(req.RequiredLabels)
+	if err != nil {
+		return err
+	}
+
+	*spec = planned
+
+	// The service sets the list itself, so a planner can neither hide a
+	// default nor invent one.
+	spec.Defaulted = DefaultedValues(req, spec)
+	spec.LocationSource = locationSource(req, spec)
+
+	err = fixRefProtected(ctx, port, unit, req, spec)
+	if err != nil {
+		return startRefusal(spec, err)
+	}
+
+	return nil
+}
+
+// fixRefProtected sets Spec.RefProtected from the source-filter port, so a
+// planner can neither set it nor hide it. The ref is the ref of the planned
+// location, which is also the ref of a location that the server took from the
+// settings. A nil port sets it false. A port error refuses the start with a
+// *SourceFilterError: an unreadable filter must not start a job as
+// unprotected. A location with a pinned revision is never protected: the ref
+// names a branch, but the runner checks out the commit, and nobody reviewed
+// that commit as part of the branch.
+func fixRefProtected(
+	ctx context.Context, port RefProtected, unit identity.Object, req *StartRequest, spec *Spec,
+) error {
+	// The planner does not decide the flag: clear any value that it set.
+	spec.RefProtected = false
+
+	// Fail closed. The port is not asked for a pinned revision, so no filter
+	// answer can mark a pinned commit as protected. Defense in depth: the
+	// request and the planned location are both checked, so a planner that
+	// drops the revision of the request cannot make the flag true.
+	if spec.Location.Revision != "" || req.Location.Revision != "" {
+		return nil
+	}
+
+	if port == nil {
+		return nil
+	}
+
+	protected, err := port.RefProtected(ctx, unit.Namespace(), spec.Location.Ref)
+	if err != nil {
+		return &SourceFilterError{Namespace: unit.Namespace(), Err: err}
+	}
+
+	spec.RefProtected = protected
+
+	return nil
 }
 
 // locationSource returns the source of the effective code location of spec.
