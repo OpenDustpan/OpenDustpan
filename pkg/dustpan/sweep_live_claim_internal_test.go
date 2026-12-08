@@ -19,7 +19,8 @@ func TestCheckLiveClaimRefusesTokenZero(t *testing.T) {
 	claim := durable.Claim{
 		Operation: "op-1", Owner: "runner-1", Token: 0, ExpiresAt: now.Add(time.Minute),
 	}
-	op := durable.Operation{Claim: claim}
+	var op durable.Operation
+	op.Claim = claim
 
 	err := checkLiveClaim(op, claim, now)
 	if !errors.Is(err, durable.ErrClaimLost) {
