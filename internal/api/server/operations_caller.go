@@ -9,6 +9,14 @@ import (
 // tagCaller is the tag of the operations that serve the signed-in caller.
 const tagCaller = "me"
 
+// ownTokenStatusParam is the status filter of the own token list.
+func ownTokenStatusParam() apidesc.QueryParam {
+	return apidesc.StringParam(
+		"status", "Keep the tokens with this status: active, expiring or ended. "+
+			"Send no status for every token. Ended holds the expired, revoked and disabled tokens.",
+	)
+}
+
 // callerOperationLabels names the routes of the signed-in caller: its access,
 // its grants and its own access tokens. The key is the pattern of the route.
 // The lists take pageSize and pageToken. The token create, rotate and delete
@@ -57,7 +65,7 @@ func callerOperationLabels() map[string]apidesc.Label {
 			)),
 		apidesc.Pattern(http.MethodGet, ownTokensPath): apidesc.Name("listOwnTokens", tagCaller).
 			On(apidesc.KindCaller).
-			WithQuery(page("tokens")...).
+			WithQuery(append(page("tokens"), ownTokenStatusParam())...).
 			WithBodies(apidesc.NoBody, apidesc.Typed[ownTokenListResponse]("ListOwnTokensResponse", token)),
 		apidesc.Pattern(http.MethodPost, ownTokensPath): apidesc.Name("createOwnToken", tagCaller).
 			WithStatus(http.StatusCreated).

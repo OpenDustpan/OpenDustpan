@@ -14455,6 +14455,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "Keep the tokens with this status: active, expiring or ended. Send no status for every token. Ended holds the expired, revoked and disabled tokens.",
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
