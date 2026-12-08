@@ -75,7 +75,10 @@ func notProved(log *slog.Logger, what string, err error) launcher.ExitCode {
 // fails closed instead of passing on an unproved isolation.
 func serverAddrPort(server string) (string, error) {
 	u, err := url.Parse(server)
-	if err != nil {
+	// Defense in depth: the IP address check below refuses an empty host
+	// too. This check stays so that a change of that check cannot let a URL
+	// with no host reach the dial. It does not rely on the IP address check.
+	if err != nil || u.Hostname() == "" {
 		return "", errServerAddr
 	}
 
