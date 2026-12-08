@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"opendustpan.org/opendustpan/internal/sessionauth"
 	"strconv"
 	"strings"
 	"sync"
@@ -131,6 +132,17 @@ func newAgentTokenHandler(
 ) *tfe.Handler {
 	t.Helper()
 
+	return newAgentTokenHandlerWith(t, authz, pools, entries, nil)
+}
+
+// newAgentTokenHandlerWith is newAgentTokenHandler with the session cookie
+// check sessions. Nil accepts access tokens only.
+func newAgentTokenHandlerWith(
+	t *testing.T, authz identity.Authorizer, pools runner.PoolReader, entries *testAudit,
+	sessions *sessionauth.Checker,
+) *tfe.Handler {
+	t.Helper()
+
 	handler, err := tfe.NewHandler(tfe.Config{
 		Registry:       nil,
 		Authenticator:  tokenAuthenticator{},
@@ -146,7 +158,7 @@ func newAgentTokenHandler(
 		MaxStateBytes:  0,
 		OnAuditFailure: nil,
 		DenialLimiter:  nil,
-		Sessions:       nil,
+		Sessions:       sessions,
 		SessionPolicy:  nil,
 		StateGuard:     stategate.Off("the test keeps no gates"),
 		Placer:         testPlacer(),

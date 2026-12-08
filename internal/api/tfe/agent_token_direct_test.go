@@ -1,15 +1,20 @@
 package tfe_test
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/api/tfe"
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/session"
 )
 
 // TestRefuseAgentTokenGuards gives refuseAgentToken a pool ID, a namespace and
@@ -92,19 +97,62 @@ func unitObjectOf(t *testing.T, ns namespace.Name) identity.Object {
 	return obj
 }
 
+// acceptingSessions takes every session cookie as the session of corp:alice,
+// who signed in just now. A request that the route lets reach the session
+// check would authenticate.
+type acceptingSessions struct{}
+
+func (acceptingSessions) Authenticate(context.Context, session.Secret) (session.Match, error) {
+	return session.Match{
+		Session: session.Session{
+			CreatedAt: time.Time{}, LastSeenAt: time.Time{}, AuthTime: time.Now(), EndedAt: time.Time{},
+			ID: "ses-1", PrincipalID: "prn-1", Provider: "corp", EndReason: "", SourceIP: "", UserAgent: "",
+			Generation: 1,
+		},
+		Owner: session.Owner{
+			ActiveAt: time.Time{}, DisabledAt: time.Time{}, ID: "prn-1", Subject: "corp:alice", DisplayName: "Alice",
+			Kind: principal.KindPerson, BreakGlass: false,
+		},
+		Digest:     session.Digest{},
+		Policy:     session.DefaultPolicy(),
+		Accounts:   session.AccountPolicy{Inactivity: 0, DisableAccounts: false},
+		Generation: 1,
+	}, nil
+}
+
 // TestAgentTokenRouteTakesNoSessionCookie sends the agent token request with a
-// session cookie and no Authorization header. The route is for tokens only: it
-// answers 401, reads no pool and writes no refusal entry. A console session
-// never reaches it, so the route needs no session context.
+// valid session cookie and no Authorization header, to a handler whose session
+// check accepts every cookie. The route is for tokens only: it answers 401,
+// reads no pool and writes no refusal entry. A console session never reaches
+// it, so the route needs no session context.
+//
+// Removal test: change the scope of the route to ScopeConsole and the request
+// authenticates as the person of the session: the answer is no 401, and this
+// test fails.
 func TestAgentTokenRouteTakesNoSessionCookie(t *testing.T) {
 	t.Parallel()
 
+	checker, err := sessionauth.New(acceptingSessions{}, []string{"https://dustpan.example"})
+	if err != nil {
+		t.Fatalf("session check: %v", err)
+	}
+
+	secret, err := session.NewSecret()
+	if err != nil {
+		t.Fatalf("secret: %v", err)
+	}
+
 	pools := newStubPools()
 	entries := newTestAudit()
-	h := newAgentTokenHandler(t, runnerGrants{manage: map[namespace.Name]bool{"acme": true}, read: nil}, pools, entries)
+	h := newAgentTokenHandlerWith(
+		t, runnerGrants{manage: map[namespace.Name]bool{"acme": true}, read: nil}, pools, entries, checker,
+	)
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, agentPoolPath(acmePoolID), http.NoBody)
-	req.Header.Set("Cookie", "dustpan_session=x")
+	req.AddCookie(&http.Cookie{
+		Name: sessionauth.Cookie, Value: secret.Reveal(), Path: "/", Secure: true, HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+	})
 
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
