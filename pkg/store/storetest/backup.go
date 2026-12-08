@@ -759,7 +759,7 @@ func seedBackupDelivery(t *testing.T, s BackupStore, acme namespace.Namespace, c
 	sub := notify.Subscription{
 		ID: seedSubscriptionID, Scope: notify.NewNamespaceScope(acme.ID, acme.Name), Sink: "snk-seedhook",
 		Filter: notify.Filter{Types: []string{"job.*"}, Objects: nil, MinSeverity: 0},
-		State:  notify.SubscriptionStateActive, Reason: "", CreatedBy: "alice", Version: 0,
+		State:  notify.SubscriptionStateActive, Reason: "", CreatedBy: "prn-alice", Version: 0,
 	}
 
 	if err := notifications.PutSubscription(ctx, sub, acme.Fence(), entry("subscription:create", now())); err != nil {
@@ -769,7 +769,7 @@ func seedBackupDelivery(t *testing.T, s BackupStore, acme namespace.Namespace, c
 	d := notify.Delivery{
 		ID: seedDeliveryID, Notification: "ntf-seed1", Scope: notify.NewNamespaceScope(acme.ID, acme.Name),
 		Subscription: seedSubscriptionID,
-		Sink:         "snk-seedhook", Contact: "", Principal: "alice", State: notify.DeliveryPending,
+		Sink:         "snk-seedhook", Contact: "", Principal: "prn-alice", State: notify.DeliveryPending,
 		Attempts: 0, CreatedAt: now(), Redeliveries: 0, NextAt: now(), LastError: "", DeliveredAt: time.Time{},
 		Owner: "", LeaseUntil: time.Time{}, Version: 0,
 	}

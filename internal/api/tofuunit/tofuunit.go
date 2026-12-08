@@ -13,8 +13,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/refusal"
-	"opendustpan.org/opendustpan/internal/clientip"
-	"opendustpan.org/opendustpan/internal/requestid"
+	"opendustpan.org/opendustpan/internal/requestfacts"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -135,6 +134,8 @@ type Detail struct {
 // request ID. The store assigns the sequence, the previous hash and the hash
 // on append.
 func Entry(r *http.Request, p identity.Principal, obj identity.Object, detail Detail) audit.Entry {
+	facts := requestfacts.Read(r, audit.NormalizeChannel(r.Header.Get(ChannelHeader)))
+
 	return audit.Entry{
 		At:            detail.At,
 		Namespace:     obj.Namespace(),
@@ -147,12 +148,12 @@ func Entry(r *http.Request, p identity.Principal, obj identity.Object, detail De
 		ValuePath:     detail.ValuePath,
 		ValueCount:    nil,
 		Changes:       nil,
-		SourceIP:      clientip.String(r),
-		UserAgent:     audit.UserAgentFromHeader(r.UserAgent()),
-		Channel:       audit.NormalizeChannel(r.Header.Get(ChannelHeader)),
+		SourceIP:      facts.SourceIP(),
+		UserAgent:     facts.UserAgent(),
+		Channel:       facts.Channel(),
 		Kind:          detail.Kind,
 		Outcome:       detail.Outcome,
-		RequestID:     requestid.FromContext(r.Context()),
+		RequestID:     facts.RequestID(),
 		ObjectID:      obj.UnitID(),
 		PrevHash:      "",
 		Hash:          "",

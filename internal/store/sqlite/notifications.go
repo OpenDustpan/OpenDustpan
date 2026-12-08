@@ -436,6 +436,37 @@ func (k NotificationStore) After(
 	return out, nil
 }
 
+// Notification implements notify.Fetcher.
+func (k NotificationStore) Notification(
+	ctx context.Context, scope notify.Scope, id string,
+) (notify.Notification, error) {
+	k.s.mu.RLock()
+	defer k.s.mu.RUnlock()
+
+	r, err := k.s.queries.GetNotification(ctx, db.GetNotificationParams{
+		Scope: scope.ID().String(), ID: id,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return notify.Notification{}, fmt.Errorf("notification %s: %w", id, notify.ErrNotFound)
+	}
+
+	if err != nil {
+		return notify.Notification{}, fmt.Errorf("select notification: %w", err)
+	}
+
+	n, convErr := notifystore.Notification(notifystore.NotificationRow{
+		Scope: r.Scope, ScopeName: r.ScopeName, Sequence: r.Sequence, ID: r.ID, Type: r.Type, Object: r.Object,
+		ObjectID: r.ObjectID,
+		Subject:  r.Subject, Agent: r.Agent, Severity: r.Severity, Summary: r.Summary, Links: r.Links,
+		Attributes: r.Attributes, Recipients: r.Recipients, DedupeKey: r.DedupeKey, AtMs: r.AtMs,
+	})
+	if convErr != nil {
+		return notify.Notification{}, fmt.Errorf("notification %s: %w", r.ID, convErr)
+	}
+
+	return n, nil
+}
+
 // Cursor implements notify.Outbox.
 func (k NotificationStore) Cursor(ctx context.Context, name string, scope notify.Scope) (int64, error) {
 	k.s.mu.RLock()
@@ -741,10 +772,6 @@ func (k NotificationStore) RecordSinkTest(ctx context.Context, id string, fence 
 func (k NotificationStore) PutSubscription(
 	ctx context.Context, s notify.Subscription, fence namespace.Fence, e audit.Entry,
 ) error {
-	// The subject of the write is the creator, so each delivery uses the
-	// access of the person who last approved the subscription.
-	s.CreatedBy = e.Subject
-
 	if err := s.Validate(); err != nil {
 		return fmt.Errorf("put subscription: %w", err)
 	}

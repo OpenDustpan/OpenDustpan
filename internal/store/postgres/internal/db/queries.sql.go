@@ -9898,6 +9898,62 @@ func (q *Queries) GetNamespaceSourceFilter(ctx context.Context, name string) (st
 	return source_filter, err
 }
 
+const getNotification = `-- name: GetNotification :one
+SELECT n.scope, COALESCE(ns.name, '') AS scope_name, n.sequence, n.id, n.type, n.object, n.object_id, n.subject,
+       n.agent, n.severity, n.summary, n.links, n.attributes, n.recipients, n.dedupe_key, n.at_ms
+FROM notifications AS n
+LEFT JOIN namespaces AS ns ON ns.id = n.scope
+WHERE n.scope = $1 AND n.id = $2
+`
+
+type GetNotificationParams struct {
+	Scope string
+	ID    string
+}
+
+type GetNotificationRow struct {
+	Scope      string
+	ScopeName  string
+	Sequence   int64
+	ID         string
+	Type       string
+	Object     string
+	ObjectID   string
+	Subject    string
+	Agent      string
+	Severity   int64
+	Summary    string
+	Links      string
+	Attributes string
+	Recipients string
+	DedupeKey  string
+	AtMs       int64
+}
+
+func (q *Queries) GetNotification(ctx context.Context, arg GetNotificationParams) (GetNotificationRow, error) {
+	row := q.db.QueryRow(ctx, getNotification, arg.Scope, arg.ID)
+	var i GetNotificationRow
+	err := row.Scan(
+		&i.Scope,
+		&i.ScopeName,
+		&i.Sequence,
+		&i.ID,
+		&i.Type,
+		&i.Object,
+		&i.ObjectID,
+		&i.Subject,
+		&i.Agent,
+		&i.Severity,
+		&i.Summary,
+		&i.Links,
+		&i.Attributes,
+		&i.Recipients,
+		&i.DedupeKey,
+		&i.AtMs,
+	)
+	return i, err
+}
+
 const getNotificationCursor = `-- name: GetNotificationCursor :one
 SELECT sequence FROM notification_cursors WHERE name = $1 AND scope = $2
 `

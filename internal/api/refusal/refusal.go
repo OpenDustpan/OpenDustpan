@@ -20,10 +20,10 @@ import (
 	"strings"
 	"time"
 
-	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/api/faultlog"
 	"opendustpan.org/opendustpan/internal/clientip"
 	"opendustpan.org/opendustpan/internal/denylimit"
+	"opendustpan.org/opendustpan/internal/requestfacts"
 	"opendustpan.org/opendustpan/internal/requestid"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -733,14 +733,16 @@ func deniedEntry(
 ) audit.Entry {
 	action, obj := d.Action, d.Object
 
-	// A caller of Record may have no request. The entry then has no address (clientip.String accepts nil),
+	// A caller of Record may have no request. The entry then has no address,
 	// no user agent and the default channel. A request that the session
 	// cookie signed in is the console, whatever its channel header says, as
 	// in every other audit entry of a request.
-	userAgent, channel := "", audit.NormalizeChannel("")
+	channel := audit.NormalizeChannel("")
 	if req != nil {
-		userAgent, channel = apidesc.Header(req, "User-Agent"), sessionauth.AuditChannel(req, channelHeader)
+		channel = sessionauth.AuditChannel(req, channelHeader)
 	}
+
+	facts := requestfacts.Read(req, channel)
 
 	return audit.Entry{
 		At:            time.Now().UTC(),
@@ -754,9 +756,9 @@ func deniedEntry(
 		ValuePath:     "",
 		ValueCount:    nil,
 		Changes:       nil,
-		SourceIP:      clientip.String(req),
-		UserAgent:     audit.UserAgentFromHeader(userAgent),
-		Channel:       channel,
+		SourceIP:      facts.SourceIP(),
+		UserAgent:     facts.UserAgent(),
+		Channel:       facts.Channel(),
 		Kind:          kindOf(action),
 		Outcome:       audit.OutcomeDenied,
 		RequestID:     requestid.FromContext(ctx),

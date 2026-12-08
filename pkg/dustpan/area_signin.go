@@ -376,13 +376,11 @@ type signInServiceInputs struct {
 var errSignInStore = errors.New("the store cannot serve the sign-in service")
 
 // newSignInService builds the sign-in service of the console sign-in. It has
-// no group applier on purpose. The stores implement the applier over explicit
-// group mappings (GroupClaimApplier of the store), but the rules for protected
-// groups have no stored data yet: no closed or trusted flag on a group, no
-// full-sync setting and no protection check. An applier without those rules
-// could add a member to a group with wide reach from an identity provider.
-// The applier is not wired until the protection rules exist, so no sign-in
-// joins a group.
+// no group applier on purpose. The membership function of the stores
+// (GroupClaimApplier) applies the closed-group rule and the protected-group
+// rule, but the sign-in does not call it yet. No group claim adds a
+// membership at sign-in until a change wires the applier with the protection
+// check.
 func newSignInService(in signInServiceInputs) (*signinsvc.Service, error) {
 	records, ok := in.store.(principal.RecordStore)
 	if !ok {

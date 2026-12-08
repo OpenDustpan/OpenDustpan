@@ -6,12 +6,10 @@ import (
 	"fmt"
 	"net/http"
 
-	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/route"
-	"opendustpan.org/opendustpan/internal/clientip"
 	"opendustpan.org/opendustpan/internal/errcode"
-	"opendustpan.org/opendustpan/internal/requestid"
+	"opendustpan.org/opendustpan/internal/requestfacts"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -119,14 +117,16 @@ func (h *Handler) put(w http.ResponseWriter, r *http.Request, p identity.Princip
 // changeEntry returns the audit entry of a change of the filter by p, with the
 // one change of the filter. The store sets the old value of the change.
 func (h *Handler) changeEntry(r *http.Request, p identity.Principal, obj identity.Object, text string) audit.Entry {
+	facts := requestfacts.Read(r, sessionauth.AuditChannel(r, channelHeader))
+
 	return audit.Entry{
 		At: h.now().UTC(), Namespace: obj.Namespace(), Subject: p.Subject, IDPSubject: "", TokenID: p.TokenID,
 		Action: string(identity.ActionNamespaceManageRunners), Object: obj.String(), Version: "", ValuePath: "",
 		ValueCount: nil,
 		Changes:    []audit.Change{{Key: changeKey, Old: nil, New: text, Layer: "", TakesEffect: ""}},
-		SourceIP:   clientip.String(r), UserAgent: audit.UserAgentFromHeader(apidesc.Header(r, "User-Agent")),
-		Channel: sessionauth.AuditChannel(r, channelHeader), Kind: audit.KindChange, Outcome: audit.OutcomeSuccess,
-		RequestID: requestid.FromContext(r.Context()), ObjectID: "", PrevHash: "", Hash: "", Sequence: 0,
+		SourceIP:   facts.SourceIP(), UserAgent: facts.UserAgent(),
+		Channel: facts.Channel(), Kind: audit.KindChange, Outcome: audit.OutcomeSuccess,
+		RequestID: facts.RequestID(), ObjectID: "", PrevHash: "", Hash: "", Sequence: 0,
 		FenceVersion: 0, PrincipalKind: string(p.Kind), JobID: "", Reason: "",
 		Origin: nil,
 	}

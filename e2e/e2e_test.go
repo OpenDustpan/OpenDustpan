@@ -9989,7 +9989,7 @@ func runImportReplayLabel(
 	cli, err := fetcher.Install(installCtx, tool, label)
 	if err != nil {
 		for _, db := range databases {
-			writeReport(t, e2e.NotRun(tool.Name, label+"-pair", db, err.Error(), false))
+			writeReport(t, e2e.NotRun(tool.Name, label+"-import", db, err.Error(), false))
 		}
 
 		t.Fatalf("install %s %s: %v", tool.Name, label, err)
@@ -10026,7 +10026,7 @@ func runImportReplayOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 	pair := e2e.NewPair(ctx, t, cli, store)
 
 	t.Cleanup(func() {
-		writeReport(t, pair.NewPairRun())
+		writeReport(t, pair.NewPairRunAs(cli.Label+"-import"))
 	})
 
 	pair.MergeTofuPair(t)

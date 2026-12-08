@@ -77,7 +77,7 @@ func TestVersionIsTheVersionInGoMod(t *testing.T) {
 func TestAccessSchemaNeedsActions(t *testing.T) {
 	t.Parallel()
 
-	schema := gate.Schema{Version: gate.SchemaVersion{Subject: gate.SchemaAccess, Major: 1, Minor: 0}, PathSets: nil}
+	schema := gate.Schema{Version: gate.SchemaVersion{Subject: gate.SchemaAccess, Major: 1, Minor: 1}, PathSets: nil}
 
 	if _, err := cedargo.New().Check(t.Context(), schema, nil); err == nil {
 		t.Fatal("Check with the access schema and no access action returned nil, want an error")

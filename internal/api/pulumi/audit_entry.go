@@ -1,12 +1,10 @@
 package pulumi
 
 import (
-	"context"
 	"net/http"
 	"time"
 
-	"opendustpan.org/opendustpan/internal/clientip"
-	"opendustpan.org/opendustpan/internal/requestid"
+	"opendustpan.org/opendustpan/internal/requestfacts"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -39,8 +37,10 @@ type auditDetail struct {
 // the address, the user agent, the channel and the request ID of ctx. The
 // store assigns the sequence, the previous hash and the hash on append.
 func requestEntry(
-	ctx context.Context, r *http.Request, p identity.Principal, obj identity.Object, detail auditDetail,
+	r *http.Request, p identity.Principal, obj identity.Object, detail auditDetail,
 ) audit.Entry {
+	facts := requestfacts.Read(r, sessionauth.AuditChannel(r, channelHeader))
+
 	return audit.Entry{
 		At:            detail.at,
 		Namespace:     obj.Namespace(),
@@ -53,12 +53,12 @@ func requestEntry(
 		ValuePath:     detail.valuePath,
 		ValueCount:    detail.valueCount,
 		Changes:       nil,
-		SourceIP:      clientip.String(r),
-		UserAgent:     audit.UserAgentFromHeader(r.UserAgent()),
-		Channel:       sessionauth.AuditChannel(r, channelHeader),
+		SourceIP:      facts.SourceIP(),
+		UserAgent:     facts.UserAgent(),
+		Channel:       facts.Channel(),
 		Kind:          detail.kind,
 		Outcome:       detail.outcome,
-		RequestID:     requestid.FromContext(ctx),
+		RequestID:     facts.RequestID(),
 		ObjectID:      obj.UnitID(),
 		PrevHash:      "",
 		Hash:          "",
@@ -75,8 +75,8 @@ func requestEntry(
 // appends it in the transaction of the change, so the change and its entry
 // commit together or not at all (fail closed). The service stamps the time of
 // the change on it.
-func changeEntry(ctx context.Context, a changeAudit) audit.Entry {
-	return requestEntry(ctx, a.request, a.principal, a.object, auditDetail{
+func changeEntry(a changeAudit) audit.Entry {
+	return requestEntry(a.request, a.principal, a.object, auditDetail{
 		at:         time.Time{},
 		action:     string(a.action),
 		version:    "",

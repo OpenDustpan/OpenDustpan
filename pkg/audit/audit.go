@@ -114,50 +114,10 @@ const (
 )
 
 // MaxUserAgentLen caps the user agent that an entry keeps, in bytes. The
-// HTTP adapter makes the stored text with UserAgentFromHeader before it
-// appends.
+// HTTP adapters read the user agent of a request only through the
+// requestfacts package, which escapes it once and cuts
+// it to this length.
 const MaxUserAgentLen = 512
-
-// escapedUserAgentPrefix starts each user agent that UserAgentFromHeader
-// escaped. A user agent that starts with it is escaped too, so a stored text
-// that starts with it always comes from one escaped value.
-const escapedUserAgentPrefix = "escaped-user-agent:"
-
-// UserAgentFromHeader makes the user agent text of an entry from the value of
-// a User-Agent header. It never refuses a value, because the server must
-// still record the action of a request whatever its header holds.
-//
-// Call it once for each header value. A second call escapes the result again.
-//
-// A value that holds no hidden rune (ident.IsHiddenRune), is valid UTF-8 and
-// does not start with the escaped prefix is cut to MaxUserAgentLen bytes on a
-// rune boundary and returned. Any other value is returned as the escaped
-// prefix and the strconv.QuoteToASCII form of the value, cut to
-// MaxUserAgentLen bytes. The result is ASCII, so no hidden rune stays in it
-// and a clean value can never give the same text.
-func UserAgentFromHeader(s string) string {
-	if utf8.ValidString(s) && !ident.HasHidden(s) && !strings.HasPrefix(s, escapedUserAgentPrefix) {
-		return cutUserAgent(s)
-	}
-
-	return cutUserAgent(escapedUserAgentPrefix + strconv.QuoteToASCII(s))
-}
-
-// cutUserAgent cuts s to at most MaxUserAgentLen bytes on a UTF-8 rune
-// boundary, so a multi-byte rune is never split. A shorter s is returned
-// unchanged.
-func cutUserAgent(s string) string {
-	if len(s) <= MaxUserAgentLen {
-		return s
-	}
-
-	cut := MaxUserAgentLen
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-
-	return s[:cut]
-}
 
 // The values of Entry.PrincipalKind. They equal the kinds of a principal
 // record.
@@ -521,11 +481,11 @@ func (e Entry) validateWhat() error {
 	case len(e.UserAgent) > MaxUserAgentLen:
 		return fmt.Errorf("%w: user agent longer than %d bytes", ErrInvalidEntry, MaxUserAgentLen)
 	case !utf8.ValidString(e.UserAgent) || ident.HasHidden(e.UserAgent):
-		// Defense in depth: the adapters make the user agent with
-		// UserAgentFromHeader, which escapes these values. This check stays
-		// so that a caller that skips that function cannot store a user agent
+		// Defense in depth: the adapters make the user agent in the
+		// requestfacts package, which escapes these values. This check stays
+		// so that a caller that skips that package cannot store a user agent
 		// that looks different from its bytes. It does not rely on that
-		// function.
+		// package.
 		return fmt.Errorf("%w: user agent holds a hidden character or invalid UTF-8", ErrInvalidEntry)
 	default:
 		if err := ValidateReason(e.Reason); err != nil {

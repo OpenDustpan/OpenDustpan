@@ -5333,6 +5333,13 @@ SELECT COUNT(*) FROM notifications WHERE id = sqlc.arg(id);
 -- name: GetNotificationScopeByID :one
 SELECT scope FROM notifications WHERE id = sqlc.arg(id);
 
+-- name: GetNotification :one
+SELECT n.scope, COALESCE(ns.name, '') AS scope_name, n.sequence, n.id, n.type, n.object, n.object_id, n.subject,
+       n.agent, n.severity, n.summary, n.links, n.attributes, n.recipients, n.dedupe_key, n.at_ms
+FROM notifications AS n
+LEFT JOIN namespaces AS ns ON ns.id = n.scope
+WHERE n.scope = sqlc.arg(scope) AND n.id = sqlc.arg(id);
+
 -- name: InsertNotification :exec
 INSERT INTO notifications (
     scope, sequence, id, type, object, object_id, subject, agent, severity, summary, links, attributes, recipients,

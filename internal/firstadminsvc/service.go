@@ -104,9 +104,9 @@ type Config struct {
 
 // Request holds the facts of one request that an audit entry records.
 //
-// UserAgent is the text that the HTTP adapter made with
-// audit.UserAgentFromHeader. The service copies it as it is. A second call of
-// that function would escape the text again. audit.Entry.Validate stays the
+// UserAgent is the escaped text that the HTTP adapter read through the
+// requestfacts package. The service copies it as it is. A second escape
+// would change the text again. audit.Entry.Validate stays the
 // second layer for a caller that skips the adapter.
 type Request struct {
 	SourceIP  string

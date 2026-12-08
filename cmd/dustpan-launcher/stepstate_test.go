@@ -31,7 +31,7 @@ func TestRunModeMissingWorkDirStopsLauncher(t *testing.T) {
 	}
 
 	missing := filepath.Join(t.TempDir(), "missing")
-	code := runModeWith(argsOf(missing), slog.New(slog.NewTextHandler(&messages, nil)), runPhase)
+	code := runModeWith(argsOf(missing), slog.New(slog.NewTextHandler(&messages, nil)), runPhase, noProbe)
 
 	if code != launcher.ExitSandbox {
 		t.Fatalf("runMode = %d, want ExitSandbox; messages: %s", code, messages.String())
@@ -103,7 +103,7 @@ func checkRunModeRefusesWorkDir(t *testing.T, workDir, wantError string) {
 		return launcher.ExitOK
 	}
 
-	code := runModeWith(argsOf(workDir), slog.New(slog.NewTextHandler(&messages, nil)), runPhase)
+	code := runModeWith(argsOf(workDir), slog.New(slog.NewTextHandler(&messages, nil)), runPhase, noProbe)
 	if code != launcher.ExitSandbox {
 		t.Fatalf("runMode = %d, want ExitSandbox; messages: %s", code, messages.String())
 	}
@@ -143,7 +143,7 @@ func TestRunModeStepsMkdirFails(t *testing.T) {
 		return launcher.ExitOK
 	}
 
-	code := runModeWith(argsOf(workDir), slog.New(slog.NewTextHandler(&messages, nil)), runPhase)
+	code := runModeWith(argsOf(workDir), slog.New(slog.NewTextHandler(&messages, nil)), runPhase, noProbe)
 	if code != launcher.ExitSandbox {
 		t.Fatalf("runMode = %d, want ExitSandbox; messages: %s", code, messages.String())
 	}
@@ -390,3 +390,7 @@ func (c *testCloser) Close() error {
 
 	return c.err
 }
+
+// noProbe is the isolation probe of a test that does not probe: the claim is
+// not proxied.
+func noProbe(*launcher.Args, *slog.Logger) launcher.ExitCode { return launcher.ExitOK }

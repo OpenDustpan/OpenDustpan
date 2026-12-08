@@ -103,9 +103,12 @@ func (s jobClaimSubjects) claim(ctx context.Context, id string) (*gate.JobClaim,
 	}
 
 	return &gate.JobClaim{
-		Job:         string(j.ID),
-		Phase:       string(j.Phases[j.Current].Kind),
-		PassedApply: passedApply,
-		Units:       []identity.Object{j.Spec.Unit},
+		Job:          string(j.ID),
+		Phase:        string(j.Phases[j.Current].Kind),
+		PassedApply:  passedApply,
+		Units:        []identity.Object{j.Spec.Unit},
+		Ref:          j.Spec.Location.Ref,
+		RefProtected: j.Spec.RefProtected,
+		EventSource:  string(j.Source),
 	}, nil
 }
