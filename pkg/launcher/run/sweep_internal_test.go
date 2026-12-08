@@ -78,6 +78,7 @@ func newWorld(self int) *fakeWorld {
 			self: {ppid: 0, start: 1, zombie: false, comm: "dustpan-launcher", immune: true},
 		},
 		reapDisabled: false,
+		reapNotYet:   0,
 		onReap:       nil,
 		subreaper:    nil,
 		killErr:      nil,
