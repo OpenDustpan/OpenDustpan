@@ -187,6 +187,38 @@ func TestReapChecksStandAlone(t *testing.T) {
 	}
 }
 
+// TestReapReportsAFailedRefusalEntry proves that a refused reap whose audit
+// entry cannot be written returns the refusal and the write error, for the
+// check of the sweep and for the check of the end of runs, and changes only
+// what the other check allows. Layer: the reaper. Remove the returned write error of
+// check and this test fails.
+func TestReapReportsAFailedRefusalEntry(t *testing.T) {
+	t.Parallel()
+
+	sweep, manage := identity.ActionServerSweepAgentReveals, identity.ActionNamespaceManageAgentRuns
+
+	for name, tc := range map[string]struct {
+		authz      denyActions
+		wantSweeps int
+		wantReaped int
+	}{
+		"the sweep is refused":       {authz: denying(sweep), wantSweeps: 0, wantReaped: 1},
+		"the end of runs is refused": {authz: denying(manage), wantSweeps: 1, wantReaped: 0},
+	} {
+		runs := newStubRuns(2, orphanIn("r1", "alpha"))
+
+		res, err := agent.Reap(t.Context(), reapConfigOf(t, tc.authz, runs, failingRefusalLog{}))
+		if !errors.Is(err, identity.ErrDenied) || !errors.Is(err, errRefusalAppend) {
+			t.Errorf("%s: Reap() error = %v, want the denial and the append error", name, err)
+		}
+
+		if runs.sweeps != tc.wantSweeps || len(runs.reaped) != tc.wantReaped || res.Reaped != tc.wantReaped {
+			t.Errorf("%s: sweeps = %d, reaped = %v (%+v), want %d sweeps and %d runs reaped",
+				name, runs.sweeps, runs.reaped, res, tc.wantSweeps, tc.wantReaped)
+		}
+	}
+}
+
 // checkReapEntries checks that entries are denied entries of subject, with the
 // actions in want, in order. The subject is never the server.
 func checkReapEntries(t *testing.T, entries []audit.Entry, subject string, want []string) {

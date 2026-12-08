@@ -74,7 +74,9 @@ func retentionUnit(t *testing.T) identity.Object {
 		t.Fatalf("unit object: %v", err)
 	}
 
-	return unit
+	// The object carries the stable ID of the unit of the item: the expiry
+	// refuses a name-only object.
+	return unit.WithUnitID("stk-web")
 }
 
 // grantPrune gives the principal of the name-lock prune its action.

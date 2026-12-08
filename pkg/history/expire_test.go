@@ -110,7 +110,9 @@ func unitObject(t *testing.T, ns namespace.Name) identity.Object {
 		t.Fatalf("unit object: %v", err)
 	}
 
-	return obj
+	// The object carries the stable ID of the unit of expiry(): the expiry
+	// refuses a name-only object.
+	return obj.WithUnitID("stk-web")
 }
 
 // expiry returns the redaction that a caller gives to Expire. It names a
@@ -296,6 +298,25 @@ func TestRetentionReportsAFailedDenialEntry(t *testing.T) {
 	}
 }
 
+// TestExpireUnitRefusalReportsAFailedDenialEntry checks that a refusal of a
+// unit object that is not the unit of the item, whose denial entry cannot be
+// written, returns the refusal and the write error, and redacts nothing. Layer:
+// the retention. Remove the returned write error of refuseUnit and this test
+// fails.
+func TestExpireUnitRefusalReportsAFailedDenialEntry(t *testing.T) {
+	t.Parallel()
+
+	rec := newRecorder(errAppend)
+	other := unitObject(t, "acme").WithUnitID("stk-other")
+
+	_, err := newExpirer(t, rec, allowRedact("acme")).Expire(
+		t.Context(), other, expiry("acme"), nil, namespace.Fence{Namespace: "acme", FailoverVersion: 1},
+	)
+	if !errors.Is(err, history.ErrInvalidRedaction) || !errors.Is(err, errAppend) || len(rec.redactions) != 0 {
+		t.Fatalf("expire = %v with %d redactions; want the refusal and the append error", err, len(rec.redactions))
+	}
+}
+
 // TestExpireRefusesAUnitThatIsNotTheUnitOfTheItem checks that the object that
 // the authorizer decides on must be the unit of the item: a grant on another
 // unit cannot cover the redaction. The authorizer allows every object here.
@@ -317,13 +338,27 @@ func TestExpireRefusesAUnitThatIsNotTheUnitOfTheItem(t *testing.T) {
 
 	wrongID := unitObject(t, "acme").WithUnitID("stk-other")
 
+	// A name-only object has no stable ID. It can name another unit than the item,
+	// so the expiry refuses it, also for the name of the item's own unit.
+	nameOnlyOther, err := identity.UnitObject("pulumi", "acme", "other")
+	if err != nil {
+		t.Fatalf("unit object: %v", err)
+	}
+
+	nameOnlySame, err := identity.UnitObject("pulumi", "acme", "web")
+	if err != nil {
+		t.Fatalf("unit object: %v", err)
+	}
+
 	for name, obj := range map[string]identity.Object{
-		"a namespace object": identity.NamespaceObject("acme"),
-		"another namespace":  other,
-		"another tool":       wrongTool,
-		"another stable ID":  wrongID,
-		"the installation":   identity.ServerObject(),
-		"the zero object":    {},
+		"a namespace object":                 identity.NamespaceObject("acme"),
+		"another namespace":                  other,
+		"another tool":                       wrongTool,
+		"another stable ID":                  wrongID,
+		"a name-only object of another unit": nameOnlyOther,
+		"a name-only object of the unit":     nameOnlySame,
+		"the installation":                   identity.ServerObject(),
+		"the zero object":                    {},
 	} {
 		rec := newRecorder(nil)
 

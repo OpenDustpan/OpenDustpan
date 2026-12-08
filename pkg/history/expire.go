@@ -113,10 +113,12 @@ func (x *Expirer) Expire(
 
 // checkExpiryUnit refuses a unit object that is not the unit of the item. The
 // authorizer decides on the object that this check returns, so the object must
-// be the unit that the redaction changes.
+// be the unit that the redaction changes. The object must carry the stable ID
+// of the unit: a name is a label, and a name-only object can name another unit
+// than the item (fail closed).
 func checkExpiryUnit(obj identity.Object, u Unit) error {
 	if !obj.IsUnit() || obj.Namespace() != u.Namespace || obj.Tool() != u.Tool ||
-		(obj.UnitID() != "" && obj.UnitID() != u.ID) {
+		obj.UnitID() == "" || obj.UnitID() != u.ID {
 		return fmt.Errorf("%w: the unit object does not name the unit of the item", ErrInvalidRedaction)
 	}
 

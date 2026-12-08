@@ -8,6 +8,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
 
@@ -172,4 +173,33 @@ func TestRevokeStopsOnlyItsSweep(t *testing.T) {
 
 		requireDeniedSweep(t, newSweepRigWith(t, deletingSweepSetup(), sweeper, failingAuthorizer{}), sweeper.Subject)
 	})
+}
+
+// errAuditWrite is the failure of the write of an audit entry.
+var errAuditWrite = errors.New("audit log is gone")
+
+// TestSweepDenialReportsAFailedAuditEntry checks that a denied sweep, whose
+// audit entry cannot be written, returns the denial and the write error, in
+// Sweep and in SweepJob, and deletes nothing. Layer: the housekeeping service.
+// Remove the returned write error of the denial branch of Sweep or of SweepJob
+// and the matching case fails.
+func TestSweepDenialReportsAFailedAuditEntry(t *testing.T) {
+	t.Parallel()
+
+	sweeper := principal.Housekeeping(artifactSweepPurpose())
+
+	for name, run := range map[string]func(r *sweepRig) (job.ArtifactSweepResult, error){
+		"Sweep":    func(r *sweepRig) (job.ArtifactSweepResult, error) { return r.s.Sweep(t.Context()) },
+		"SweepJob": func(r *sweepRig) (job.ArtifactSweepResult, error) { return r.s.SweepJob(t.Context(), &r.jobs.j) },
+	} {
+		r := newSweepRigWith(t, deletingSweepSetup(), sweeper, denyingAuthorizer{})
+		r.audit.err = errAuditWrite
+
+		res, err := run(r)
+		if !errors.Is(err, identity.ErrDenied) || !errors.Is(err, errAuditWrite) || res.Deleted != 0 {
+			t.Errorf("%s = %+v, %v; want the denial and the audit error, nothing deleted", name, res, err)
+		}
+
+		requireStored(t, r.store, chunkKey, planPart)
+	}
 }

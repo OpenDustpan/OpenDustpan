@@ -436,7 +436,7 @@ func newSweepRigWith(t *testing.T, setup sweepSetup, p identity.Principal, authz
 	r := &sweepRig{
 		s: nil, store: store, leases: leases,
 		jobs:  &listedJobs{Store: nil, j: sweepJobOf(t), mu: sync.Mutex{}, filters: nil, full: false},
-		audit: &recordedAudit{mu: sync.Mutex{}, entries: nil},
+		audit: &recordedAudit{mu: sync.Mutex{}, entries: nil, err: nil},
 	}
 
 	var jobStore job.Store = r.jobs
@@ -479,9 +479,15 @@ func (c aheadClock) DatabaseNow(context.Context) (time.Time, error) {
 type recordedAudit struct {
 	mu      sync.Mutex
 	entries []audit.Entry
+	// err fails each write, when it is not nil.
+	err error
 }
 
 func (a *recordedAudit) AppendServer(_ context.Context, e audit.Entry) (audit.Entry, error) {
+	if a.err != nil {
+		return audit.Entry{}, a.err
+	}
+
 	if err := e.Validate(); err != nil {
 		return audit.Entry{}, fmt.Errorf("append: %w", err)
 	}
@@ -756,7 +762,7 @@ func TestNewArtifactSweeperNeedsItsPorts(t *testing.T) {
 		Names: sweepNames{names: job.ArtifactNames{Plans: nil, Parts: nil, ChunkKeys: nil}, err: nil},
 		Blobs: b, Namespaces: sweepNamespaces{}, Guard: blobguardtest.NewLeases(leaseNow), Clock: aheadClock{ahead: 0},
 		Operations: sweepOps{id: "", op: noOperation(), err: nil},
-		Audit:      &recordedAudit{mu: sync.Mutex{}, entries: nil},
+		Audit:      &recordedAudit{mu: sync.Mutex{}, entries: nil, err: nil},
 		Principal:  principal.Housekeeping(artifactSweepPurpose()),
 		Authorizer: allowAll{}, Logger: nil, Now: nil, OnDeleteWait: nil,
 	}

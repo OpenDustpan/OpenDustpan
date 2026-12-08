@@ -71,10 +71,14 @@ func runReconcileIn(t *testing.T, w *housekeepingWorld) {
 func runRetentionIn(t *testing.T, w *housekeepingWorld) {
 	t.Helper()
 
-	unit, err := identity.UnitObject("pulumi", "acme", "web")
+	named, err := identity.UnitObject("pulumi", "acme", "web")
 	if err != nil {
 		t.Fatalf("unit object: %v", err)
 	}
+
+	// The object carries the stable ID of the unit of the item: the expiry
+	// refuses a name-only object.
+	unit := named.WithUnitID("stk-web")
 
 	kept := &keptRedactions{redactions: nil, denied: nil}
 
