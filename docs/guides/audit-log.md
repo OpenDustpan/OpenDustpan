@@ -383,6 +383,7 @@ An entry never holds the value, its digest or a part of it.
 | `maker without path` | A service token whose maker lost access to its principal. |
 
 A value that does not have the form of an access token secret writes no entry here: another sign-in method can accept it. A source that sent too many refused values gets the rate-limit answer and writes no entry for the refusals over the limit.
+A refused job token writes no entry here: only the access tokens write this entry in this version.
 If the server cannot write the entry, the client still gets the `401`. The server logs the failure and counts it in `dustpan_audit_append_failures_total` (see "Alert on failed logging").
 
 To find the refusals of one token, read the entries of `@server` and look for the `tokenID`.

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/clientip"
+	"opendustpan.org/opendustpan/internal/metrics"
 	"opendustpan.org/opendustpan/internal/requestid"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -275,6 +276,20 @@ func checkForgedRefusal(t *testing.T) {
 	if text := fmt.Sprintf("%+v", e); strings.ContainsAny(text, "\r\n") || strings.Contains(text, "forged") {
 		t.Fatalf("entry holds the forged text: %+v", e)
 	}
+
+	// A token ID with the control character DEL (0x7f) never reaches the entry.
+	del := &accesstoken.RefusalError{Reason: accesstoken.ReasonExpired, TokenID: "acc-1\x7fforged-id"}
+	rig = newRefusalRig(answerAuthenticator{err: del}, newRecordingStore(nil))
+
+	if _, err := rig.decorator.AuthenticateToken(refusalCtx(t), guess()); !errors.Is(err, del) {
+		t.Fatalf("err = %v, want the refusal unchanged", err)
+	}
+
+	if entries = rig.store.got(); len(entries) != 1 || entries[0].TokenID != "" ||
+		entries[0].Subject != "token:unknown" ||
+		strings.Contains(fmt.Sprintf("%+v", entries[0]), "\x7f") {
+		t.Fatalf("entry of a token ID with DEL = %+v, want no token ID and no DEL", entries)
+	}
 }
 
 func checkNoEntry(t *testing.T, f *budgetFixture) {
@@ -368,4 +383,100 @@ func checkValidWritesNone(t *testing.T, _ *budgetFixture) {
 	if n := len(rig.store.got()); n != 0 {
 		t.Fatalf("%d entries, want none", n)
 	}
+}
+
+// ctxStrictStore is an audit.ServerStore that refuses a write whose context is
+// done, as a store with a canceled request would.
+type ctxStrictStore struct {
+	audit.ServerStore
+
+	mu      sync.Mutex
+	entries []audit.Entry
+}
+
+func (s *ctxStrictStore) AppendServer(ctx context.Context, e audit.Entry) (audit.Entry, error) {
+	if err := ctx.Err(); err != nil {
+		return audit.Entry{}, fmt.Errorf("append: %w", err)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.entries = append(s.entries, e)
+
+	return e, nil
+}
+
+// TestRefusalEntrySurvivesACanceledRequest proves that the audit write of a
+// refusal does not follow the cancel of the request: a client that closes its
+// connection cannot drop the entry. Layer: the decorator. Write with the
+// context of the request in place of the detached one and this test fails with
+// no entry and one counted failure.
+func TestRefusalEntrySurvivesACanceledRequest(t *testing.T) {
+	t.Parallel()
+
+	store := &ctxStrictStore{ServerStore: nil, mu: sync.Mutex{}, entries: nil}
+	failures := 0
+
+	decorator := tokenRefusalAudit{
+		next:  answerAuthenticator{err: &accesstoken.RefusalError{Reason: accesstoken.ReasonExpired, TokenID: "acc-1"}},
+		store: store, logger: slog.New(slog.DiscardHandler),
+		now:       func() time.Time { return time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC) },
+		onFailure: func() { failures++ },
+	}
+
+	ctx, cancel := context.WithCancel(refusalCtx(t))
+	cancel()
+
+	if _, err := decorator.AuthenticateToken(ctx, guess()); !errors.Is(err, identity.ErrUnauthenticated) {
+		t.Fatalf("err = %v, want ErrUnauthenticated", err)
+	}
+
+	if len(store.entries) != 1 || failures != 0 {
+		t.Fatalf("entries = %d, failures = %d; want one entry and no failure for a canceled request",
+			len(store.entries), failures)
+	}
+}
+
+// TestGateEnvCountsAFailedRefusalWrite proves the wiring of newGateEnv: a failed
+// audit write of a refusal adds one to the audit append failure counter of the
+// server. Remove the onFailure line of newGateEnv and the counter stays 0.
+func TestGateEnvCountsAFailedRefusalWrite(t *testing.T) {
+	t.Parallel()
+
+	cfg := defaultSettings()
+	cfg.logger = slog.New(slog.DiscardHandler)
+	cfg.namespaceStore = failingNamespaceStore{Store: nil, ServerStore: newRecordingStore(errAuditDown)}
+	cfg.observed = metrics.NewServerMetrics("test", time.Unix(1_700_000_000, 0))
+	cfg.now = func() time.Time { return time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC) }
+
+	env := newGateEnv(cfg)
+	if env.refusals == nil {
+		t.Fatal("no refusal decorator: the store keeps no server scope")
+	}
+
+	decorator := *env.refusals
+	decorator.next = answerAuthenticator{
+		err: &accesstoken.RefusalError{Reason: accesstoken.ReasonExpired, TokenID: "acc-1"},
+	}
+
+	if _, err := decorator.AuthenticateToken(refusalCtx(t), guess()); !errors.Is(err, identity.ErrUnauthenticated) {
+		t.Fatalf("err = %v, want ErrUnauthenticated: a failed write keeps the 401", err)
+	}
+
+	var text strings.Builder
+	if err := cfg.observed.Registry().Write(&text); err != nil {
+		t.Fatalf("write the metrics: %v", err)
+	}
+
+	if !strings.Contains(text.String(), "dustpan_audit_append_failures_total 1") {
+		t.Fatalf("metrics = %q, want dustpan_audit_append_failures_total 1", text.String())
+	}
+}
+
+// failingNamespaceStore is a namespace store that keeps a server scope that
+// fails.
+type failingNamespaceStore struct {
+	namespace.Store
+	audit.ServerStore
 }

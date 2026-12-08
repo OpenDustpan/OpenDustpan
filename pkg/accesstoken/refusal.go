@@ -67,13 +67,16 @@ type RefusalError struct {
 	cause   error
 }
 
-// Error answers the fixed text of every reason.
+// Error answers the fixed text of every reason. It answers the same text for a
+// nil receiver, so an error that wraps a typed nil pointer never panics.
 func (r *RefusalError) Error() string { return refusalText }
 
 // Unwrap answers identity.ErrUnauthenticated, and the cause when the refusal
-// has one (for example ErrUnknownKind).
+// has one (for example ErrUnknownKind). A nil receiver answers
+// identity.ErrUnauthenticated only: an errors.Is on a wrapped typed nil pointer
+// must not panic.
 func (r *RefusalError) Unwrap() []error {
-	if r.cause == nil {
+	if r == nil || r.cause == nil {
 		return []error{identity.ErrUnauthenticated}
 	}
 

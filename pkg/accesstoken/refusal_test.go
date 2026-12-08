@@ -3,6 +3,7 @@ package accesstoken_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -306,5 +307,50 @@ func TestEndedAndUnknownTokensShareTheLookupPath(t *testing.T) {
 		if got := l.calls.Load(); got != 1 {
 			t.Errorf("%s: %d digest lookups, want 1", reason, got)
 		}
+	}
+}
+
+// TestAsRefusalNeverReturnsNil proves the contract of AsRefusal: the pointer is
+// never nil, and the boolean tells whether the chain holds a refusal. A wrapped
+// typed nil pointer holds no refusal, and its Error and Unwrap never panic.
+// Remove the check of the nil pointer and the typed nil row returns nil and
+// true.
+func TestAsRefusalNeverReturnsNil(t *testing.T) {
+	t.Parallel()
+
+	var typedNil *accesstoken.RefusalError
+
+	real := &accesstoken.RefusalError{Reason: accesstoken.ReasonExpired, TokenID: "acc-1"}
+
+	for name, tc := range map[string]struct {
+		err    error
+		wantOK bool
+	}{
+		"nil":                      {err: nil, wantOK: false},
+		"a plain error":            {err: errStoreDown, wantOK: false},
+		"a typed nil":              {err: typedNil, wantOK: false},
+		"a wrapped typed nil":      {err: fmt.Errorf("wrap: %w", typedNil), wantOK: false},
+		"a refusal":                {err: real, wantOK: true},
+		"a wrapped refusal":        {err: fmt.Errorf("wrap: %w", real), wantOK: true},
+		"a joined refusal":         {err: errors.Join(errStoreDown, real), wantOK: true},
+		"a wrapped typed nil only": {err: errors.Join(errStoreDown, typedNil), wantOK: false},
+	} {
+		got, ok := accesstoken.AsRefusal(tc.err)
+		if got == nil || ok != tc.wantOK {
+			t.Errorf("%s: AsRefusal = %v, %v; want a non-nil pointer and %v", name, got, ok, tc.wantOK)
+		}
+
+		if ok && got != real {
+			t.Errorf("%s: AsRefusal returned another refusal than the one in the chain", name)
+		}
+	}
+
+	// A typed nil pointer in an error chain must not panic.
+	if !errors.Is(fmt.Errorf("wrap: %w", typedNil), identity.ErrUnauthenticated) {
+		t.Error("errors.Is on a wrapped typed nil refusal = false, want true: it unwraps to ErrUnauthenticated")
+	}
+
+	if typedNil.Error() == "" {
+		t.Error("Error of a nil refusal is empty, want the fixed text")
 	}
 }
