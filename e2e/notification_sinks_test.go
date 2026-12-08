@@ -412,7 +412,19 @@ func deliveryStates(body string) (map[string]string, error) {
 func subscriptionSteps(t *testing.T, env *e2e.Env, hook sinkDoc) {
 	t.Helper()
 
-	sub := subscriptionMakeSteps(t, env, hook)
+	// A subscription keeps the stable ID of the stored principal that writes it,
+	// and the bootstrap administrator token has no principal record, so the
+	// writes go with a stored member that holds the admin role. The server
+	// binary knows only the bootstrap administrator tokens, so it skips them.
+	if e2e.UseBinaryServer() {
+		env.SkipScenario(t, "subscription steps", "a subscription needs a stored principal; the binary server has none")
+
+		return
+	}
+
+	member := env.SeedMember(t.Context(), t, e2e.Namespace, "admin")
+
+	sub := subscriptionMakeSteps(t, env, member, hook)
 	history := subscriptionsBase + "/" + sub.ID + "/deliveries"
 
 	sinkStep(t, env, sinkCase("read the subscription", http.MethodGet, subscriptionsBase+"/"+sub.ID, http.StatusOK))
@@ -438,9 +450,9 @@ func subscriptionSteps(t *testing.T, env *e2e.Env, hook sinkDoc) {
 		delivered = redeliverSteps(t, env, sub, history)
 	}
 
-	sinkStep(t, env, sinkCase("a stale version is refused", http.MethodPut, subscriptionsBase+"/"+sub.ID,
+	sinkStepAs(t, env, member, sinkCase("a stale version is refused", http.MethodPut, subscriptionsBase+"/"+sub.ID,
 		http.StatusConflict).withBody(`{"version":9,"sink":"`+hook.ID+`","state":"active"}`))
-	sinkStep(t, env, sinkCase("suspend the subscription", http.MethodPut, subscriptionsBase+"/"+sub.ID,
+	sinkStepAs(t, env, member, sinkCase("suspend the subscription", http.MethodPut, subscriptionsBase+"/"+sub.ID,
 		http.StatusOK).withBody(`{"version":1,"sink":"`+hook.ID+`","state":"suspended"}`).
 		checking(func(body string) error {
 			if !strings.Contains(body, `"state":"suspended"`) || !strings.Contains(body, `"reason":`) {
@@ -452,7 +464,7 @@ func subscriptionSteps(t *testing.T, env *e2e.Env, hook sinkDoc) {
 
 	subscriptionAuditStep(t, env, sub.ID, delivered)
 
-	sinkStep(t, env, sinkCase("delete the subscription", http.MethodDelete, subscriptionsBase+"/"+sub.ID,
+	sinkStepAs(t, env, member, sinkCase("delete the subscription", http.MethodDelete, subscriptionsBase+"/"+sub.ID,
 		http.StatusNoContent))
 	sinkStep(t, env, sinkCase("the deleted subscription is gone", http.MethodGet, subscriptionsBase+"/"+sub.ID,
 		http.StatusNotFound))
@@ -462,34 +474,44 @@ func subscriptionSteps(t *testing.T, env *e2e.Env, hook sinkDoc) {
 
 // subscriptionMakeSteps makes the subscription of the scenario with a key, and
 // reads the list. It returns the subscription.
-func subscriptionMakeSteps(t *testing.T, env *e2e.Env, hook sinkDoc) subscriptionDoc {
+func subscriptionMakeSteps(t *testing.T, env *e2e.Env, member string, hook sinkDoc) subscriptionDoc {
 	t.Helper()
 
 	var sub subscriptionDoc
 
 	body := `{"sink":"` + hook.ID + `","filter":{"types":["lock.*"],"minSeverity":"warning"}}`
 
-	sinkStep(t, env, sinkCase("a subscription to an unknown sink is refused", http.MethodPost, subscriptionsBase,
-		http.StatusUnprocessableEntity).withBody(`{"sink":"snk-doesnotexist"}`).
-		checking(func(answer string) error {
-			if !strings.Contains(answer, "sink.subscription-sink-not-found") {
-				return fmt.Errorf("%w: %s", errSinkAnswer, answer)
-			}
+	sinkStepAs(
+		t,
+		env,
+		member,
+		sinkCase("a subscription to an unknown sink is refused", http.MethodPost, subscriptionsBase,
+			http.StatusUnprocessableEntity).withBody(`{"sink":"snk-doesnotexist"}`).
+			checking(func(answer string) error {
+				if !strings.Contains(answer, "sink.subscription-sink-not-found") {
+					return fmt.Errorf("%w: %s", errSinkAnswer, answer)
+				}
 
-			return nil
-		}))
-	sinkStep(t, env, sinkCase("make a subscription", http.MethodPost, subscriptionsBase, http.StatusCreated).
+				return nil
+			}),
+	)
+	sinkStepAs(t, env, member, sinkCase("make a subscription", http.MethodPost, subscriptionsBase, http.StatusCreated).
 		withBody(body).withKey("e2e-subscription-key").
 		checking(func(answer string) error { return json.Unmarshal([]byte(answer), &sub) }))
-	sinkStep(t, env, sinkCase("the same create with the same key answers the same subscription", http.MethodPost,
-		subscriptionsBase, http.StatusCreated).withBody(body).withKey("e2e-subscription-key").
-		checking(func(answer string) error {
-			if !strings.Contains(answer, sub.ID) {
-				return fmt.Errorf("%w: the replay does not name %s: %s", errSinkAnswer, sub.ID, answer)
-			}
+	sinkStepAs(
+		t,
+		env,
+		member,
+		sinkCase("the same create with the same key answers the same subscription", http.MethodPost,
+			subscriptionsBase, http.StatusCreated).withBody(body).withKey("e2e-subscription-key").
+			checking(func(answer string) error {
+				if !strings.Contains(answer, sub.ID) {
+					return fmt.Errorf("%w: the replay does not name %s: %s", errSinkAnswer, sub.ID, answer)
+				}
 
-			return nil
-		}))
+				return nil
+			}),
+	)
 
 	if sub.ID == "" || sub.Sink != hook.ID || sub.State != "active" || sub.CreatedBy == "" || sub.Version != 1 {
 		t.Fatalf("subscription = %+v, want an active version 1 subscription to %s", sub, hook.ID)
@@ -517,7 +539,7 @@ func redeliverSteps(t *testing.T, env *e2e.Env, sub subscriptionDoc, history str
 	seed := e2e.DeliverySeed{
 		Subscription:  sub.ID,
 		Sink:          sub.Sink,
-		Principal:     sub.CreatedBy,
+		Principal:     e2e.MemberPrincipalID,
 		State:         notify.DeliveryPending,
 		StoppedBefore: 0,
 	}

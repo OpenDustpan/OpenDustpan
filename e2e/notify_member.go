@@ -27,9 +27,10 @@ type memberStore interface {
 	access.Units
 }
 
-// memberPrincipalID is the stable ID of the stored person of SeedMember. It
+// MemberPrincipalID is the stable ID of the stored person of SeedMember, the creator
+// of the subscriptions that the member writes. It
 // differs from MemberSubject, so a test that confuses the two fails.
-const memberPrincipalID = "prn-e2e-member-id"
+const MemberPrincipalID = "prn-e2e-member-id"
 
 // SeedMember stores the person MemberSubject as a principal record, gives it
 // the role in the namespace ns, and returns its access token. The grant is a
@@ -53,10 +54,10 @@ func (e *Env) SeedMember(ctx context.Context, tb testing.TB, ns namespace.Name, 
 	at := time.Now().UTC().Truncate(time.Millisecond)
 
 	err := st.CreatePrincipal(ctx, principal.Principal{
-		CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{}, ID: memberPrincipalID, Subject: MemberSubject,
+		CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{}, ID: MemberPrincipalID, Subject: MemberSubject,
 		DisplayName: MemberSubject, Kind: principal.KindPerson, Source: principal.SourceLocal, Namespace: "",
 		GroupCount: 0, BreakGlass: false,
-	}, storetest.ServerChange(at, "principal:"+memberPrincipalID))
+	}, storetest.ServerChange(at, "principal:"+MemberPrincipalID))
 	if err != nil {
 		tb.Fatalf("store the member: %v", err)
 	}
@@ -95,7 +96,7 @@ func (e *Env) SeedMember(ctx context.Context, tb testing.TB, ns namespace.Name, 
 
 	_, err = svc.Grant(ctx, entry, granter, access.GrantInput{
 		ExpiresAt: nil, Object: identity.NamespaceObject(ns), Role: role,
-		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: memberPrincipalID},
+		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: MemberPrincipalID},
 	})
 	if err != nil {
 		tb.Fatalf("grant %s on %s to the member: %v", role, ns, err)

@@ -51,6 +51,12 @@ curl -X POST -H "Authorization: token $DUSTPAN_TOKEN" \
 An empty filter selects every type and object. The subscription starts
 `active`.
 
+The subscription keeps the stable ID of the principal that made it, and the
+server sends each message with the access of that principal. A caller with no
+principal record, for example the bootstrap administrator token, cannot make a
+subscription: the server answers 403. Sign in as a user first, or use an access
+token of a stored principal (see `docs/guides/access-tokens.md`).
+
 ## Read the deliveries
 
 `GET /api/dustpan/v1/namespaces/<namespace>/subscriptions/<id>/deliveries`
