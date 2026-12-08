@@ -48,6 +48,7 @@ docs/guides/registry-publish.md
 docs/guides/restore-access-setting.md
 docs/guides/roles-and-grants.md
 docs/guides/runner-pools.md
+docs/guides/runners.md
 docs/guides/s3-blobs.md
 docs/guides/saved-views.md
 docs/guides/settings.md
