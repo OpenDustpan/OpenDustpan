@@ -4,10 +4,12 @@ package e2e_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -347,5 +349,94 @@ func largeRun(tool string, store e2e.Store, version, marker, stderr string) e2e.
 		Steps:          steps,
 		Requests:       requests,
 		Skipped:        nil,
+	}
+}
+
+// TestWriteRunNeverShowsAPartialFile sends runs of different sizes to one
+// report name from many goroutines while a reader decodes the file. Two tests
+// that share a label write the same name, and a write in place left the tail
+// of the longer run behind the shorter one, so the summary could not decode it.
+func TestWriteRunNeverShowsAPartialFile(t *testing.T) {
+	t.Parallel()
+
+	const (
+		writers = 8
+		rounds  = 60
+	)
+
+	dir := t.TempDir()
+	name := filepath.Join(dir, "opentofu-1.10.0-pair-sqlite-v1.10.0.json")
+
+	runOf := func(skipped int) e2e.Run {
+		return e2e.Run{
+			Tool:    "opentofu",
+			Label:   "1.10.0-pair",
+			Store:   e2e.StoreSQLite,
+			Version: "1.10.0",
+			Skipped: make([]e2e.SkippedScenario, skipped),
+		}
+	}
+
+	if err := e2e.WriteRun(dir, runOf(1)); err != nil {
+		t.Fatalf("first write: %v", err)
+	}
+
+	stop := make(chan struct{})
+	readerDone := make(chan error, 1)
+
+	go func() {
+		for {
+			select {
+			case <-stop:
+				readerDone <- nil
+
+				return
+			default:
+			}
+
+			data, err := os.ReadFile(name)
+			if err != nil {
+				readerDone <- fmt.Errorf("read: %w", err)
+
+				return
+			}
+
+			var run e2e.Run
+			if err := json.Unmarshal(data, &run); err != nil {
+				readerDone <- fmt.Errorf("decode %d bytes: %w", len(data), err)
+
+				return
+			}
+		}
+	}()
+
+	var wg sync.WaitGroup
+
+	for w := range writers {
+		wg.Go(func() {
+			for r := range rounds {
+				if err := e2e.WriteRun(dir, runOf(1+(w+r)%2*400)); err != nil {
+					t.Errorf("write: %v", err)
+
+					return
+				}
+			}
+		})
+	}
+
+	wg.Wait()
+	close(stop)
+
+	if err := <-readerDone; err != nil {
+		t.Fatalf("reader saw a partial report: %v", err)
+	}
+
+	if err := e2e.WriteSummary(dir); err != nil {
+		t.Fatalf("summary: %v", err)
+	}
+
+	left, err := filepath.Glob(filepath.Join(dir, ".report-*"))
+	if err != nil || len(left) != 0 {
+		t.Fatalf("temporary files left: %v, %v", left, err)
 	}
 }
