@@ -248,7 +248,7 @@ func checkHostileInput(t *testing.T, f *budgetFixture) {
 	}
 
 	checkForgedRefusal(t)
-	checkDELInTokenID(t)
+	checkControlInTokenID(t)
 }
 
 // checkForgedRefusal sends a refusal with a reason outside the closed list and
@@ -279,22 +279,28 @@ func checkForgedRefusal(t *testing.T) {
 	}
 }
 
-// checkDELInTokenID sends a refusal whose token ID holds the control character
-// DEL (0x7f) to the decorator: the entry names no token.
-func checkDELInTokenID(t *testing.T) {
+// checkControlInTokenID sends a refusal whose token ID holds one control
+// character to the decorator: the entry names no token. The rows cover the
+// start of the range (NUL), the tab, the escape character, CR, LF and DEL, so a
+// rule that tests only some of them fails.
+func checkControlInTokenID(t *testing.T) {
 	t.Helper()
 
-	withDEL := &accesstoken.RefusalError{Reason: accesstoken.ReasonExpired, TokenID: "acc-1\x7fabc"}
-	rig := newRefusalRig(answerAuthenticator{err: withDEL}, newRecordingStore(nil))
+	for name, c := range map[string]string{
+		"NUL": "\x00", "tab": "\t", "LF": "\n", "CR": "\r", "ESC": "\x1b", "unit separator": "\x1f", "DEL": "\x7f",
+	} {
+		withControl := &accesstoken.RefusalError{Reason: accesstoken.ReasonExpired, TokenID: "acc-1" + c + "abc"}
+		rig := newRefusalRig(answerAuthenticator{err: withControl}, newRecordingStore(nil))
 
-	if _, err := rig.decorator.AuthenticateToken(refusalCtx(t), guess()); !errors.Is(err, withDEL) {
-		t.Fatalf("err = %v, want the refusal unchanged", err)
-	}
+		if _, err := rig.decorator.AuthenticateToken(refusalCtx(t), guess()); !errors.Is(err, withControl) {
+			t.Fatalf("%s: err = %v, want the refusal unchanged", name, err)
+		}
 
-	if entries := rig.store.got(); len(entries) != 1 || entries[0].TokenID != "" ||
-		entries[0].Subject != "token:unknown" ||
-		strings.Contains(fmt.Sprintf("%+v", entries[0]), "\x7f") {
-		t.Fatalf("entry of a token ID with DEL = %+v, want no token ID and no DEL", entries)
+		entries := rig.store.got()
+		if len(entries) != 1 || entries[0].TokenID != "" || entries[0].Subject != "token:unknown" ||
+			strings.Contains(fmt.Sprintf("%+v", entries[0]), c) {
+			t.Fatalf("%s: entry = %+v, want no token ID and no control character", name, entries)
+		}
 	}
 }
 
