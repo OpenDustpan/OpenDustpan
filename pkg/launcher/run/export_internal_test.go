@@ -1,6 +1,10 @@
 package run
 
-import "opendustpan.org/opendustpan/pkg/runner/protocol"
+import (
+	"net"
+
+	"opendustpan.org/opendustpan/pkg/runner/protocol"
+)
 
 func protocolMode(mode string) protocol.CleanupMode { return protocol.CleanupMode(mode) }
 
@@ -30,3 +34,6 @@ func CleanupModeLine(mode string) string {
 // SetChildExe makes the run of cfg start the step child from the program at
 // path, so that a step user can run it.
 func SetChildExe(cfg *Config, path string) { cfg.childExe = path }
+
+// SetPeerCheck makes the start self-test of cfg read the peer user with check.
+func SetPeerCheck(cfg *Config, check func(*net.UnixConn) (uint32, error)) { cfg.peerCheck = check }

@@ -8,6 +8,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -103,6 +105,125 @@ func TestHelperSocketPathContained(t *testing.T) {
 
 			checkContainedBind(t, row.setup)
 		})
+	}
+
+	t.Run("the bind of the step child", func(t *testing.T) {
+		t.Parallel()
+
+		runTestChild(t, exec.CommandContext(t.Context(), "/proc/self/exe",
+			"-test.run=^TestHelperSocketChildContained$", "-test.count=1"))
+	})
+}
+
+// runTestChild runs cmd, a test of this binary, in a child process with only
+// helperModeVar in its environment. With no TMPDIR, the temporary directories
+// of the child are in /tmp, where the step user can reach them. The umask of
+// the child is its own.
+func runTestChild(t *testing.T, cmd *exec.Cmd) {
+	t.Helper()
+
+	cmd.Env = []string{helperModeVar + "=1"}
+
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("the child failed: %v\n%s", err, out)
+	}
+}
+
+// TestHelperSocketChildContained runs the bind operation of the step child, as
+// the step user, on each hostile step directory. The directory outside the
+// step root is writable by the step user, so that only the containment of the
+// bind stops it. It runs only as the child of TestHelperSocketPathContained.
+func TestHelperSocketChildContained(t *testing.T) {
+	t.Parallel()
+
+	if os.Getenv(helperModeVar) != "1" {
+		t.Skip("runs only as the child of TestHelperSocketPathContained")
+	}
+
+	rows := []struct {
+		name  string
+		setup func(t *testing.T, e childEnv, sDir, outside string)
+	}{
+		{"a link at helper.sock", childLinkAtSocket},
+		{"a directory at helper.sock", childDirAtSocket},
+		{"a link at the per-step directory to a directory outside the step root", childLinkAtStepDir},
+	}
+
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+
+			checkChildContainedBind(t, row.setup)
+		})
+	}
+}
+
+// checkChildContainedBind makes a child environment and a directory outside
+// the step root that the step user can write, runs setup, and checks that the
+// bind of the step child fails with no listener and no node outside.
+func checkChildContainedBind(t *testing.T, setup func(t *testing.T, e childEnv, sDir, outside string)) {
+	t.Helper()
+
+	e := newChildEnv(t)
+	outside := filepath.Join(e.base, "outside")
+
+	if err := os.Mkdir(outside, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+
+	// The step user may write here: only the containment of the bind keeps
+	// the node out.
+	if err := syscall.Chmod(outside, 0o777); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+
+	sDir := filepath.Join(e.stepRoot, "s-0")
+	setup(t, e, sDir, outside)
+
+	l, err := e.id.bindHelper(sDir)
+	if l != nil {
+		closeListener(t, l)
+	}
+
+	if !errors.Is(err, ErrHelperSocket) || l != nil {
+		t.Fatalf("bindHelper = %v, %v; want ErrHelperSocket and no listener", l, err)
+	}
+
+	checkNoEntry(t, filepath.Join(outside, "victim.sock"))
+	checkNoEntry(t, filepath.Join(outside, stepchild.HelperSocket))
+}
+
+// childLinkAtSocket puts a link into outside at helper.sock of a step
+// directory that the step child made.
+func childLinkAtSocket(t *testing.T, e childEnv, sDir, outside string) {
+	t.Helper()
+
+	childStepDir(t, e)
+
+	link := filepath.Join(sDir, stepchild.HelperSocket)
+	if err := os.Symlink(filepath.Join(outside, "victim.sock"), link); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+}
+
+// childDirAtSocket puts a directory at helper.sock of a step directory that
+// the step child made.
+func childDirAtSocket(t *testing.T, e childEnv, sDir, _ string) {
+	t.Helper()
+
+	childStepDir(t, e)
+
+	if err := os.Mkdir(filepath.Join(sDir, stepchild.HelperSocket), 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+}
+
+// childLinkAtStepDir puts a link to outside at the step directory.
+func childLinkAtStepDir(t *testing.T, _ childEnv, sDir, outside string) {
+	t.Helper()
+
+	if err := os.Symlink(outside, sDir); err != nil {
+		t.Fatalf("symlink: %v", err)
 	}
 }
 
@@ -211,13 +332,8 @@ func TestHelperSocketBindsOnce(t *testing.T) {
 func TestHelperSocketModeAndOwner(t *testing.T) {
 	t.Parallel()
 
-	cmd := exec.CommandContext(t.Context(), "/proc/self/exe",
-		"-test.run=^TestHelperSocketModeChild$", "-test.count=1")
-	cmd.Env = []string{helperModeVar + "=1"}
-
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("the child failed: %v\n%s", err, out)
-	}
+	runTestChild(t, exec.CommandContext(t.Context(), "/proc/self/exe",
+		"-test.run=^TestHelperSocketModeChild$", "-test.count=1"))
 }
 
 // TestHelperSocketModeChild is the child of TestHelperSocketModeAndOwner. It
@@ -319,40 +435,117 @@ func TestHelperListenerChecked(t *testing.T) {
 
 		t.Cleanup(func() { closeFile(t, f) })
 
-		checkRefusedListener(t, int(f.Fd()))
+		// The report names a good node, so only the type of the listener is wrong.
+		dir := pathDir(t)
+		b := bindThrough(t, dir)
+
+		checkRefusedListener(t, dir, msg(b.payload, syscall.UnixRights(int(f.Fd()))), "AF_UNIX")
 	})
 
 	t.Run("a SOCK_SEQPACKET listener is refused: SO_TYPE is not SOCK_STREAM", func(t *testing.T) {
 		t.Parallel()
 
-		want := filepath.Join(pathDir(t), "h.sock")
-		fd := socketFD(t, syscall.AF_UNIX, syscall.SOCK_SEQPACKET)
+		dir := pathDir(t)
+		fd, payload := seqpacketThrough(t, dir)
 
-		if err := syscall.Bind(fd, &syscall.SockaddrUnix{Name: want}); err != nil {
-			t.Fatalf("bind: %v", err)
-		}
-
-		if err := syscall.Listen(fd, 1); err != nil {
-			t.Fatalf("listen: %v", err)
-		}
-
-		checkRefusedListener(t, fd)
+		checkRefusedListener(t, dir, msg(payload, syscall.UnixRights(fd)), "SOCK_STREAM")
 	})
 }
 
-// checkRefusedListener fails the test unless checkSocket refuses fd with
-// ErrHelperSocket and the exit code of the sandbox.
-func checkRefusedListener(t *testing.T, fd int) {
+// seqpacketThrough binds a listening SOCK_SEQPACKET socket at helper.sock in
+// dir, through an O_PATH descriptor of dir as the child binds, with mode 0600.
+// It returns the descriptor and the good report of its node.
+func seqpacketThrough(t *testing.T, dir string) (int, []byte) {
 	t.Helper()
 
-	err := checkSocket(fd, "/unused/path")
-	if !errors.Is(err, ErrHelperSocket) {
-		t.Fatalf("checkSocket = %v, want ErrHelperSocket", err)
+	dfd, err := syscall.Open(dir, oPath|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatalf("open %s: %v", dir, err)
+	}
+
+	own(t, dfd)
+
+	fd := socketFD(t, syscall.AF_UNIX, syscall.SOCK_SEQPACKET)
+	name := "/proc/self/fd/" + strconv.Itoa(dfd) + "/" + stepchild.HelperSocket
+
+	if err = syscall.Bind(fd, &syscall.SockaddrUnix{Name: name}); err != nil {
+		t.Fatalf("bind: %v", err)
+	}
+
+	if err = syscall.Listen(fd, 1); err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+
+	node := filepath.Join(dir, stepchild.HelperSocket)
+	if err = syscall.Chmod(node, 0o600); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+
+	return fd, payloadOf(t, node)
+}
+
+// checkRefusedListener sends m as the one message of a fake child, and fails
+// the test unless receiveListener refuses it with ErrHelperSocket, the reason
+// text check and the exit code of the sandbox, and returns no listener.
+func checkRefusedListener(t *testing.T, dir string, m send, check string) {
+	t.Helper()
+
+	l, err := receiveListener(deliver(t, []send{m}), dir, euid(t))
+	if l != nil {
+		closeListener(t, l)
+		t.Fatal("receiveListener returned a listener, want none")
+	}
+
+	if !errors.Is(err, ErrHelperSocket) || !strings.Contains(err.Error(), check) {
+		t.Fatalf("receiveListener = %v, want ErrHelperSocket from the %s check", err, check)
 	}
 
 	if code := exitFor(err); code != launcher.ExitSandbox {
 		t.Fatalf("exit code = %d, want ExitSandbox", code)
 	}
+}
+
+// TestStartStepHelper binds the socket of a step and serves it: the token for
+// the server host. A refused configuration leaves no listener that answers.
+func TestStartStepHelper(t *testing.T) {
+	t.Parallel()
+
+	t.Run("the helper answers on the socket of the step", func(t *testing.T) {
+		t.Parallel()
+
+		sDir := makeStepDir(t, pathDir(t), "s-0")
+
+		s, err := inProcessIdentity(t).startStepHelper(sDir, testURL(t), testToken)
+		if err != nil {
+			t.Fatalf("startStepHelper: %v", err)
+		}
+
+		c := dialHelper(t, filepath.Join(sDir, stepchild.HelperSocket))
+		sendAll(c, []byte(tofuLine))
+
+		if got := readReply(t, c); string(got) != tokenAnswer {
+			t.Fatalf("the answer = %q, want %q", got, tokenAnswer)
+		}
+
+		checkDenials(t, denialsAfterClose(t, s), nil)
+	})
+
+	t.Run("an empty token starts no helper", func(t *testing.T) {
+		t.Parallel()
+
+		sDir := makeStepDir(t, pathDir(t), "s-0")
+
+		s, err := inProcessIdentity(t).startStepHelper(sDir, testURL(t), "")
+		if err == nil || s != nil {
+			t.Fatalf("startStepHelper = %v, %v, want an error and no helper", s, err)
+		}
+
+		path := filepath.Join(sDir, stepchild.HelperSocket)
+		if c, derr := net.DialUnix("unix", nil, &net.UnixAddr{Name: path, Net: "unix"}); derr == nil {
+			closeTestConn(t, c)
+			t.Fatal("dial after the refusal succeeded, want an error")
+		}
+	})
 }
 
 // closeTCP closes l and logs a failure other than a close that happened.

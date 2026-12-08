@@ -59,6 +59,19 @@ func (r *phaseRun) setupIdentity(ctx context.Context) launcher.ExitCode {
 		return exitFor(err)
 	}
 
+	// Defense in depth: newStepIdentity checks the capability rule at the start
+	// of the launcher. This call stays before the first child, so that a change
+	// of that start check cannot start a child of a launcher that keeps a
+	// capability. It keeps the reason text of the rule.
+	if id.hasStepUser() {
+		step := &runner.StepUser{UID: id.user.UID, GID: id.user.GID}
+		if capErr := runner.CheckLauncherCapabilities(caps, step); capErr != nil {
+			r.log.WarnContext(ctx, "check the capabilities of the launcher", slog.Any("error", capErr))
+
+			return launcher.ExitSandbox
+		}
+	}
+
 	if r.cfg.childExe != "" {
 		id.exe = r.cfg.childExe
 	}
