@@ -1,5 +1,5 @@
 ---
-version: 6
+version: 7
 ---
 
 Roadmap: `docs/roadmap.md:141` (Sign-in methods).
@@ -37,6 +37,7 @@ Evidence for the claims above:
 - CAS takes the subject from a named attribute only, and a CAS provider can be stored, listed and used for a browser sign-in (pull request 2).
 - Trusted header keeps the `jwt` mode only: the `plain` mode goes away. It stays off by default, with a proxy list for each provider. A request from a peer outside the list gives 401 `sign-in.untrusted-proxy` and an audit entry with the TCP peer address. A header provider can be stored, listed and used for a browser sign-in (pull request 3).
 - Add the e2e matrix of the six methods, with MFA off (pull request 4).
+- Each create, change or delete of a sign-in provider (the claim mapping included) writes a WARN line with the injected logger after its audit entry. When the audit write fails, the change is refused with 500 and nothing changes (pull request 1).
 
 Out of scope:
 
@@ -73,6 +74,7 @@ Each fact names its file, line and function on main. The change specifies only t
 - The header adapter checks the TCP peer against the proxy list of the provider and does not read a forwarded header for that check. It has a `jwt` mode and a `plain` mode. (`internal/headerauth/headerauth.go:30-39`, `internal/headerauth/headerauth.go:213-218 (New)`, `internal/headerauth/headerauth.go:341-350`, `internal/headerauth/plain.go`)
 - The CAS adapter uses the CAS user when no subject attribute is set. (`internal/casauth/casauth.go:91-94`, `internal/casauth/assertion.go:18`, `internal/casauth/assertion.go:98-104 (attrOrUser)`)
 - Neither adapter is wired: the provider settings refuse the modes, the store allows `oidc` and `oauth` only, and the build of a stored provider refuses the other modes. (`pkg/session/providerconfig.go:179-183`, `internal/store/sqlite/migrations/0168_baseline.sql:482`, `internal/store/postgres/migrations/0168_baseline.sql:1442`, `pkg/dustpan/storedproviders.go:217`)
+- A create, change or delete of a stored sign-in provider needs server:manage-sign-in and writes its audit entry in the same store write as the change. It writes no log line. (`internal/api/server/providers.go:159-183`, `pkg/session/provideradmin.go:339-399 (Delete, write)`)
 - The callback never fills the CAS ticket. (`internal/api/server/signin.go:544 (parseCallback)`)
 - The one-time IDs of these methods already have stores. The OAuth and OIDC state is a sign-in request that works once, with an expiry and a prune. (`internal/store/sqlite/migrations/0168_baseline.sql:386-394`, `pkg/session/service.go:257 (BeginRequest)`, `pkg/session/service.go:280 (TakeRequest)`, `pkg/session/service.go:291 (PruneRequests)`) A CAS ticket is recorded as used, with a one-hour life. (`internal/store/sqlite/migrations/0168_baseline.sql:1655-1662`, `pkg/session/usedtickets.go:14`, `pkg/session/usedtickets.go:24-33`) A failed take of the request, a store error included, refuses the callback. (`internal/api/server/signin.go:531-535`)
 
@@ -104,6 +106,17 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Effect: Each header provider has its own stored list. The list is a sensitive setting with an alert (ADR 70 decision 22). A refused header gets an audit entry (decision 37).
 - Conflict: decision 29 (PM) says "With no attribute, the subject is the CAS `user`", and decision 36 (PM) keeps a `plain` mode. The owner decision of 13 Nov 2026 (queue P20) refuses both: "CAS needs an attribute, no plain header mode". An owner decision wins over a PM decision, so this change follows the owner decision. The ADR 321 text waits for the owner, as the owner decision says.
 
+**ADR 70: Act-as reach, identity provider groups and break-glass accounts** (not owner-tagged).
+
+- Decisions that apply: 22 (extended).
+- Changed by: ADR 142 changes decision 26; ADR 142 extends decision 13; ADR 210 changes; ADR 216 changes decisions 11, 23, 24 and 28; ADR 222 extends decisions 16, 17 and 23; ADR 227 extends decisions 16, 17 and 23; ADR 245 changes decisions 26 and 27; ADR 306 changes decisions 24, 25 and 26; ADR 306 extends decision 21; ADR 320 extends decision 12; ADR 321 extends decision 19; ADR 332 extends decisions 12, 14, 16 and 22; ADR 354 changes decision 13; ADR 369 changes decision 9. Chain to the end: ADR 142, ADR 210, ADR 216, ADR 222, ADR 227, ADR 245, ADR 306, ADR 320, ADR 321, ADR 332, ADR 354, ADR 369, ADR 149, ADR 297, ADR 247, ADR 286, ADR 273, ADR 335, ADR 351, ADR 301, ADR 339, ADR 295, ADR 370, ADR 333.
+- Current rule: this ADR, with ADR 142, 210, 216, 222, 227, 245, 306, 320, 321, 332, 354, 369.
+- Quote: "A change to a trusted identity provider, a claim mapping, an account
+      matching rule or a SCIM token is a sensitive action on the
+      installation. Each change raises an alert."
+- Effect: A create, change or delete of a sign-in provider, the claim mapping included, writes an audit entry and a WARN line, and is refused with 500 when the audit write fails (lead, 2026-12-08). Main has no route for an account matching rule; the change that adds one applies the same rule. The SCIM token is in the change scim.
+- Conflict: none.
+
 ADR 332 decisions 1 to 5 are about SAML only, and decisions 6 to 8 are about group mapping rules. Both topics are out of scope, so ADR 332 does not apply to this change.
 
 ## Open questions
@@ -116,6 +129,7 @@ Questions considered and answered:
 - Is a plain header or a mutable subject safe? No. Owner decision, 13 Nov 2026 (queue P20): refuse mutable subject sources.
 - Does the matrix run with MFA on? No. With MFA off no fresh step applies (ADR 301 decision 12); the MFA path belongs to another change.
 - Does the browser answer name the missing `sub`? No. The answer stays the generic answer of main; the code `sign-in.subject-missing` goes to the audit entry only.
+- Which change adds the alert for a change of a sign-in provider or a claim mapping? This change, because it owns the sign-in provider routes (lead, 2026-12-08).
 - Does this change need a new one-time ID store? No. Main has the sign-in request store and the used-ticket store. SAML needs a store of assertion IDs, and SAML is out of scope.
 
 Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs. Every quote, path and ADR citation was checked by code.

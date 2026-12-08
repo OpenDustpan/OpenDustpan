@@ -140,3 +140,4 @@ flowchart LR
 | Proxy to server | R | A refused header sign-in leaves no record. | limit | One entry for each refusal | TestHeaderSignInRefusals |
 | Proxy to server | R | A refused header sign-in leaves no record. | authorize at point of use | Only the audit read action reads the entries (exists on main) | TestHeaderSignInRefusals |
 | Proxy to server | R | A refused header sign-in leaves no record. | fail closed | The refusal stays a refusal when the audit write fails | TestRefusalSurvivesAnAuditFailure (exists) |
+| Admin to server | R | A sign-in provider change leaves no record or alert. | fail closed | The audit entry is in the same store write as the change; a failed write refuses the change with 500, and the WARN line follows a write that worked. | TestProviderChangeAuditFailure, TestProviderChangeAlert |
