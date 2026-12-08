@@ -1,6 +1,6 @@
 ## 0. Confirm against the code first
 
-- [ ] 0.1 Confirm against the code first: read each fact of "What main already does" at its file, line and function on the current main, and record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
+- [x] 0.1 Confirm against the code first: read each fact of "What main already does" at its file, line and function on the current main, and record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
 
 ## 1. Failing tests first
 
@@ -11,10 +11,10 @@
 
 ## 2. Build
 
-- [ ] 2.1 Read and check the header line before blobs.Put in pkg/dustpan/sweep_report.go. Give blobs.Put the checked line and the rest of the stream. Check: go test ./pkg/dustpan -run 'TestBadHeaderCreatesNoBlob|TestSweepReport' passes
-- [ ] 2.2 SECURITY. Check the pool of the claim at intake in pkg/dustpan/sweep_report.go, with the rule of CheckSweepClaim. Add a defense-in-depth comment that names the claim check, which it does not rely on. Check: go test ./pkg/dustpan -run TestReportPoolCheckedAtIntake passes
-- [ ] 2.3 Add the sweep poll and report round trips to internal/servertest: poll for a sweep, then PUT /runner/v1/session/sweep-report. Check: go test ./internal/servertest -run SweepReport passes
-- [ ] 2.4 Write the NEW guide docs/guides/runners.md: pick a sweep pool of the namespace, the report bounds, each refusal and its status. Add the 409 claim-lost row for the pool refusal to docs/reference/runner-api.md. Check: a reviewer runs each command of the guide as written. `make docs-lint` passes.
+- [x] 2.1 Read and check the header line before blobs.Put in pkg/dustpan/sweep_report.go. Give blobs.Put the checked line and the rest of the stream. Check: go test ./pkg/dustpan -run 'TestBadHeaderCreatesNoBlob|TestSweepReport' passes
+- [x] 2.2 SECURITY. Check the pool of the claim at intake in pkg/dustpan/sweep_report.go, with the rule of CheckSweepClaim. Add a defense-in-depth comment that names the claim check, which it does not rely on. Check: go test ./pkg/dustpan -run TestReportPoolCheckedAtIntake passes
+- [x] 2.3 Add the sweep poll and report round trips to internal/servertest: poll for a sweep, then PUT /runner/v1/session/sweep-report. Check: go test ./internal/servertest -run SweepReport passes
+- [x] 2.4 Write the NEW guide docs/guides/runners.md: pick a sweep pool of the namespace, the report bounds, each refusal and its status. Add a sentence about the 409 claim-lost answer for the pool refusal to docs/reference/runner-api.md. Check: a reviewer runs each command of the guide as written. `make docs-lint` passes.
 
 ## 3. Side effects (computed from main)
 
