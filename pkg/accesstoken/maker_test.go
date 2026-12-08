@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
@@ -547,21 +548,17 @@ func TestServiceTokenFailsClosedOnAMakerReadError(t *testing.T) {
 
 	before := count()
 
-	if _, _, err := failing.Create(
-		ctx,
-		asPerson,
-		caller(),
-		accesstoken.ScopeService,
-		in,
-	); !errors.Is(
-		err,
-		errReachRead,
-	) {
+	_, _, err = failing.Create(ctx, asPerson, caller(), accesstoken.ScopeService, in)
+	if !errors.Is(err, errReachRead) {
 		t.Fatalf("create with a failed maker read = %v, want %v", err, errReachRead)
 	}
 
-	rin := accesstoken.RotateInput{ID: existing.ID, Scope: accesstoken.ScopeService}
-	if _, _, err := failing.Rotate(ctx, asPerson, caller(), rin); !errors.Is(err, errReachRead) {
+	rin := accesstoken.RotateInput{
+		ID: existing.ID, Scope: accesstoken.ScopeService, OldEndsAt: nil, ExpiresAt: time.Time{},
+	}
+
+	_, _, err = failing.Rotate(ctx, asPerson, caller(), rin)
+	if !errors.Is(err, errReachRead) {
 		t.Fatalf("rotate with a failed maker read = %v, want %v", err, errReachRead)
 	}
 

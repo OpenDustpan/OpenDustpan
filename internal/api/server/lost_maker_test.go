@@ -435,6 +435,48 @@ func TestRevokeOfLostMakersEndsAtItsTimeout(t *testing.T) {
 	}
 }
 
+// sendAsTina sends the three token routes with the bearer token of the subject
+// "tina" and expects a 403 for each.
+func sendAsTina(t *testing.T, f *accessFixture) {
+	t.Helper()
+
+	for _, c := range []apiCall{
+		{http.MethodPost, "/api/server/principals/prn-ci/tokens/" + lostMakerToken + "/rotate", `{}`, http.StatusForbidden},
+		{http.MethodPost, "/api/server/principals/prn-ci/tokens", `{"name":"again"}`, http.StatusForbidden},
+		{http.MethodGet, "/api/server/principals/prn-ci/tokens", "", http.StatusForbidden},
+	} {
+		req := httptest.NewRequestWithContext(t.Context(), c.method, c.path, strings.NewReader(c.body))
+		req.Header.Set("Authorization", "Bearer tina")
+
+		rec := httptest.NewRecorder()
+		f.handler.ServeHTTP(rec, req)
+
+		if rec.Code != c.want {
+			t.Fatalf("%s %s answers %d, want %d (%s)", c.method, c.path, rec.Code, c.want, rec.Body.String())
+		}
+	}
+}
+
+// deniedFor counts the denied server audit entries of one subject.
+func deniedFor(t *testing.T, f *accessFixture, subject string) int {
+	t.Helper()
+
+	listing, err := f.store.List(t.Context(), audit.ServerScope, audit.Page{Size: audit.MaxPageSize, Before: 0})
+	if err != nil {
+		t.Fatalf("list entries: %v", err)
+	}
+
+	denied := 0
+
+	for i := range listing.Entries {
+		if e := &listing.Entries[i]; e.Outcome == audit.OutcomeDenied && e.Subject == subject {
+			denied++
+		}
+	}
+
+	return denied
+}
+
 // TestTokenOfAMakerThatWasMadeAgainIsRefused removes the maker of a service
 // token in the store, with no revoke sweep, and makes a new principal with the
 // same subject and another ID. The token names its maker by the stable ID, so
@@ -463,40 +505,13 @@ func TestTokenOfAMakerThatWasMadeAgainIsRefused(t *testing.T) {
 		t.Fatalf("make the principal again: %v", err)
 	}
 
-	for _, c := range []apiCall{
-		{http.MethodPost, "/api/server/principals/prn-ci/tokens/" + lostMakerToken + "/rotate", `{}`, http.StatusForbidden},
-		{http.MethodPost, "/api/server/principals/prn-ci/tokens", `{"name":"again"}`, http.StatusForbidden},
-		{http.MethodGet, "/api/server/principals/prn-ci/tokens", "", http.StatusForbidden},
-	} {
-		req := httptest.NewRequestWithContext(ctx, c.method, c.path, strings.NewReader(c.body))
-		req.Header.Set("Authorization", "Bearer tina")
-
-		rec := httptest.NewRecorder()
-		f.handler.ServeHTTP(rec, req)
-
-		if rec.Code != c.want {
-			t.Fatalf("%s %s answers %d, want %d (%s)", c.method, c.path, rec.Code, c.want, rec.Body.String())
-		}
-	}
+	sendAsTina(t, &f)
 
 	if tok, err := f.store.GetToken(ctx, lostMakerToken); err != nil || !tok.RevokedAt.IsZero() {
 		t.Fatalf("token after the refused calls = %+v, %v, want it unchanged and active", tok, err)
 	}
 
-	listing, err := f.store.List(ctx, audit.ServerScope, audit.Page{Size: audit.MaxPageSize, Before: 0})
-	if err != nil {
-		t.Fatalf("list entries: %v", err)
-	}
-
-	denied := 0
-
-	for i := range listing.Entries {
-		if e := &listing.Entries[i]; e.Outcome == audit.OutcomeDenied && e.Subject == "tina" {
-			denied++
-		}
-	}
-
-	if denied == 0 {
+	if deniedFor(t, &f, "tina") == 0 {
 		t.Fatal("the refused calls wrote no denied audit entry")
 	}
 
