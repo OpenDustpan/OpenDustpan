@@ -197,6 +197,7 @@ const (
 	ErrorCodeJobPlanStale                          ErrorCode = "job.plan-stale"
 	ErrorCodeJobPolicyDenied                       ErrorCode = "job.policy-denied"
 	ErrorCodeJobSelfApproval                       ErrorCode = "job.self-approval"
+	ErrorCodeJobSourceFilterUnavailable            ErrorCode = "job.source-filter-unavailable"
 	ErrorCodeJobUnsupported                        ErrorCode = "job.unsupported"
 	ErrorCodeJobWrongState                         ErrorCode = "job.wrong-state"
 	ErrorCodeJournalBatchInvalid                   ErrorCode = "journal.batch-invalid"

@@ -201,7 +201,8 @@ func newSweeperOver(
 
 	s, err := job.NewArtifactSweeper(job.ArtifactSweeperConfig{
 		Jobs: h.Jobs, Names: h.Names, Blobs: artifacts, Namespaces: h.Namespaces, Guard: newGuardSwitch(clk),
-		Clock: aheadClock{inner: h.Clock, ahead: ahead}, Operations: ops, Audit: h.Audit, Logger: nil,
+		Clock: aheadClock{inner: h.Clock, ahead: ahead}, Operations: ops, Audit: h.Audit,
+		Principal: HousekeepingPrincipal(t, "artifact-sweep"), Authorizer: AllowAll{}, Logger: nil,
 		Now: func() time.Time { return clk.Now().Add(ahead) }, OnDeleteWait: nil,
 	})
 	if err != nil {

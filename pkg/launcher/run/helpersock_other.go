@@ -10,12 +10,12 @@ import (
 
 // checkSocket refuses each descriptor: the launcher runs steps with a step
 // user on Linux only.
-func checkSocket(int, string) error {
+func checkSocket(int) error {
 	return fmt.Errorf("%w: a helper socket needs Linux", ErrHelperSocket)
 }
 
 // receiveListener refuses each message: see the Linux build.
-func receiveListener(int, string) (*net.UnixListener, error) {
+func receiveListener(int, string, uint32) (*net.UnixListener, error) {
 	return nil, fmt.Errorf("%w: a helper socket needs Linux", ErrHelperSocket)
 }
 

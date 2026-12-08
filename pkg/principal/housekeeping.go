@@ -101,6 +101,18 @@ func housekeepingPurposeList() []HousekeepingPurpose {
 // HousekeepingPurposes returns the closed list of housekeeping purposes.
 func HousekeepingPurposes() []HousekeepingPurpose { return housekeepingPurposeList() }
 
+// HousekeepingPurposeNamed returns the purpose with the given name, or false
+// when the closed list has no such purpose.
+func HousekeepingPurposeNamed(name string) (HousekeepingPurpose, bool) {
+	for _, p := range housekeepingPurposeList() {
+		if p.name == name {
+			return p, true
+		}
+	}
+
+	return HousekeepingPurpose{name: "", subject: "", installationRole: "", namespaceRole: ""}, false
+}
+
 // Housekeeping returns the identity of the principal of purpose.
 func Housekeeping(purpose HousekeepingPurpose) identity.Principal {
 	return identity.Principal{
