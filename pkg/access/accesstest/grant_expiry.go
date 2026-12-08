@@ -45,6 +45,10 @@ func RunGrantExpiry(t *testing.T, newStore Factory) {
 			name: "installation call with an entry of another scope is refused",
 			test: testExpireGrantInstallationEntryRefused,
 		},
+		{
+			name: "installation call with an entry of another scope and no due grant is refused",
+			test: testExpireGrantInstallationEntryRefusedNoDue,
+		},
 		{name: "act-as read drops a grant that has ended", test: testActsAsDropsExpiredGrant},
 	}
 

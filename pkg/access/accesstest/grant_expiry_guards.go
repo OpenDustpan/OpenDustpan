@@ -87,6 +87,30 @@ func testExpireGrantInstallationEntryRefused(t *testing.T, s access.Store) {
 	checkNothingEnded(t, s, g)
 }
 
+// testExpireGrantInstallationEntryRefusedNoDue checks the entry guard of the
+// installation call alone: no grant is due, so no per-grant entry write can
+// repeat the check. The call must still refuse the entry of another scope.
+func testExpireGrantInstallationEntryRefusedNoDue(t *testing.T, s access.Store) {
+	t.Helper()
+
+	// The entry names the namespace acme, not the scope @server.
+	call := expiryOf(namespace.Fence{Namespace: "", FailoverVersion: 0})
+	call.Entry.Subject = "housekeeping:grant-expiry"
+
+	ids, err := expireGrants(t, s, call)
+	if !errors.Is(err, audit.ErrInvalidEntry) {
+		t.Fatalf("ExpireGrants with an entry of another scope and no due grant: err = %v, want ErrInvalidEntry", err)
+	}
+
+	if len(ids) != 0 {
+		t.Fatalf("ended IDs = %v, want none", ids)
+	}
+
+	if n := len(housekeepingEntries(t, s, audit.ServerScope)); n != 0 {
+		t.Fatalf("entries in @server after the refused call = %d, want 0", n)
+	}
+}
+
 // testActsAsDropsExpiredGrant checks that the read of the act-as rights of a
 // group, as a store gives it to a membership write, does not count a grant
 // that has ended, and counts a grant that has not.
