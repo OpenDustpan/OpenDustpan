@@ -30,15 +30,16 @@ type purgePlan struct {
 func TestPurgeEventReceiptsTakeRowLocksInOneOrder(t *testing.T) {
 	t.Parallel()
 
-	const rows = 4000
+	const rows = 5000
 
 	s := openAt(t, membershipURL(t), "")
 	seedReversedReceipts(t, s, rows)
 
-	// The small bound purges the oldest half, the large bound purges all rows.
-	// The sets overlap in the oldest half.
+	// Both purges take every row. The index scan locks the oldest row first
+	// and the heap scan locks the newest row first, so the two meet in the
+	// middle.
 	plans := []purgePlan{
-		{name: "index scan", bound: rows/2 + 1, gucs: []string{
+		{name: "index scan", bound: rows + 1, gucs: []string{
 			"SET LOCAL enable_seqscan = off", "SET LOCAL enable_bitmapscan = off",
 			"SET LOCAL enable_hashjoin = off", "SET LOCAL enable_mergejoin = off", "SET LOCAL enable_tidscan = off",
 		}},
