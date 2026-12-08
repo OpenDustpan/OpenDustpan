@@ -125,6 +125,7 @@ func (f *fixture) reach() access.ReachConfig {
 	return access.ReachConfig{
 		Grants: f.store, Roles: f.store, Callers: f.store, Principals: f.store,
 		Collections: f.units, Units: f.store, Settings: access.FixedSettings(true),
+		Now: nil,
 	}
 }
 
@@ -134,6 +135,7 @@ func (f *fixture) failingReach() access.ReachConfig {
 	return access.ReachConfig{
 		Grants: failingGrants{}, Roles: f.store, Callers: f.store, Principals: f.store,
 		Collections: f.units, Units: f.store, Settings: access.FixedSettings(true),
+		Now: nil,
 	}
 }
 
@@ -142,6 +144,7 @@ func (f *fixture) failingReach() access.ReachConfig {
 func portlessReach() access.ReachConfig {
 	return access.ReachConfig{
 		Grants: nil, Roles: nil, Callers: nil, Principals: nil, Collections: nil, Units: nil, Settings: nil,
+		Now: nil,
 	}
 }
 

@@ -73,6 +73,7 @@ func (e *Env) SeedMember(ctx context.Context, tb testing.TB, ns namespace.Name, 
 		Store: st, Directory: st, Namespaces: st, Authorizer: authz,
 		Reach: access.ReachConfig{
 			Grants: st, Roles: st, Callers: st, Principals: st, Collections: nil, Units: st, Settings: nil,
+			Now: nil,
 		},
 		Now: nil, NewID: nil, BootstrapAdmins: nil, Settings: nil, LimitGroups: nil,
 	})

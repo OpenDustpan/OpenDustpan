@@ -219,6 +219,7 @@ func TestReviewLastAccessReadsOncePerPage(t *testing.T) {
 		Reach: access.ReachConfig{
 			Grants: f.store, Roles: f.store, Callers: f.store, Principals: f.store,
 			Collections: f.units, Units: f.store, Settings: access.FixedSettings(true),
+			Now: nil,
 		},
 		Now: nil, NewID: nil,
 		BootstrapAdmins: []string{"admin"}, Settings: nil, LimitGroups: nil,

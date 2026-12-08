@@ -94,6 +94,7 @@ func TestResetFailsClosedWithNoReach(t *testing.T) {
 	svc := f.serviceWith(t, access.ReachConfig{
 		Settings: nil,
 		Grants:   nil, Roles: nil, Callers: nil, Principals: nil, Collections: nil, Units: nil,
+		Now: nil,
 	})
 
 	_, err := svc.StartReset(t.Context(), admin(), c.Principal.ID, localusersvc.ResetInput{

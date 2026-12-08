@@ -37,6 +37,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	denials "opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/errcode"
@@ -58,6 +59,9 @@ var (
 	)
 	errGrantBody = errors.New(
 		`invalid grant body: provide {"subject":"principal:<id>|group:<id>#member","role":"..."}`,
+	)
+	errGrantExpiry = errors.New(
+		`invalid expiresAt: provide an RFC 3339 time after the server time and at most 366 days after it`,
 	)
 	errUnitQuery = errors.New(`invalid unit: provide the query parameters "tool" and "unit"`)
 )
@@ -93,12 +97,13 @@ type roleListResponse struct {
 //
 // Contract: never remove or rename these fields.
 type grantResponse struct {
-	ID        string `json:"id"`
-	Subject   string `json:"subject"`
-	Role      string `json:"role"`
-	Object    string `json:"object"`
-	CreatedAt string `json:"createdAt"`
-	CreatedBy string `json:"createdBy"`
+	ID        string  `json:"id"`
+	Subject   string  `json:"subject"`
+	Role      string  `json:"role"`
+	Object    string  `json:"object"`
+	CreatedAt string  `json:"createdAt"`
+	CreatedBy string  `json:"createdBy"`
+	ExpiresAt *string `json:"expiresAt,omitempty"`
 }
 
 // listedGrantResponse is one grant of a list on the wire, with its holder:
@@ -134,8 +139,9 @@ type roleRequest struct {
 
 // grantRequest is the body of a grant.
 type grantRequest struct {
-	Subject *string `json:"subject"`
-	Role    *string `json:"role"`
+	Subject   *string `json:"subject"`
+	Role      *string `json:"role"`
+	ExpiresAt *string `json:"expiresAt"`
 }
 
 func roleOf(r access.Role) roleResponse {
@@ -156,6 +162,11 @@ func roleOf(r access.Role) roleResponse {
 }
 
 func grantOf(g access.Grant) grantResponse {
+	var expiresAt *string
+	if g.ExpiresAt != nil {
+		v := wireTime(*g.ExpiresAt)
+		expiresAt = &v
+	}
 	return grantResponse{
 		ID:        g.ID,
 		Subject:   g.Subject.String(),
@@ -163,6 +174,7 @@ func grantOf(g access.Grant) grantResponse {
 		Object:    g.Object.String(),
 		CreatedAt: wireTime(g.CreatedAt),
 		CreatedBy: g.CreatedBy,
+		ExpiresAt: expiresAt,
 	}
 }
 
@@ -642,17 +654,54 @@ func createGrant(
 		return failed(object), err
 	}
 
+	var expiresAt *time.Time
+
+	if req.ExpiresAt != nil {
+		expiry, expiryErr := grantExpiryOf(*req.ExpiresAt, svc.Now())
+		if expiryErr != nil {
+			return failed(object), expiryErr
+		}
+
+		expiresAt = &expiry
+	}
+
 	g, err := svc.Grant(
 		r.Context(),
 		c.e,
 		c.p,
-		access.GrantInput{ExpiresAt: nil, Object: c.obj, Role: *req.Role, Subject: subject},
+		access.GrantInput{ExpiresAt: expiresAt, Object: c.obj, Role: *req.Role, Subject: subject},
 	)
 	if err != nil {
 		return failed(strings.Join([]string{object, subject.String(), roleText(*req.Role)}, " ")), err
 	}
 
 	return ok(http.StatusCreated, grantOf(g), access.GrantRef(g)), nil
+}
+
+// grantMaxExpiry is the longest life of a grant: 366 days.
+const grantMaxExpiry = 366 * 24 * time.Hour
+
+// grantExpiryOf reads the expiresAt text of a grant body (RFC 3339). It
+// answers errGrantBody for text that is not a time, and a 400 error for a
+// time that is not after now or is more than 366 days after now.
+//
+// Defense in depth: the access service checks the same bound before it
+// writes. This check stays so that the route refuses a bad time before the
+// service call, and it does not rely on the check of the service.
+func grantExpiryOf(text string, now time.Time) (time.Time, error) {
+	parsed, err := time.Parse(time.RFC3339, text)
+	if err != nil {
+		return time.Time{}, errGrantExpiry
+	}
+
+	expiry := parsed.UTC().Truncate(time.Millisecond)
+	now = now.UTC().Truncate(time.Millisecond)
+
+	if !expiry.After(now) || expiry.After(now.Add(grantMaxExpiry)) {
+		return time.Time{}, errGrantExpiry
+	}
+
+	return expiry, nil
 }
 
 // roleText returns role when it can be a role ID, and "invalid" otherwise,
@@ -882,12 +931,29 @@ func (h *Handler) serveRevokeGrantByID(
 	h.writePrincipalResult(w, r, ok(http.StatusNoContent, nil, access.GrantRef(revoked)), committedWrite)
 }
 
+// callerPageCode returns the catalog code of a page error of the caller
+// routes, or the empty text for another error.
+func callerPageCode(err error) string {
+	switch {
+	case errors.Is(err, errCallerPageSize):
+		return errcode.RequestPageSizeInvalid
+	case errors.Is(err, errCallerPageToken):
+		return errcode.RequestPageTokenInvalid
+	default:
+		return ""
+	}
+}
+
 // classifyAccess maps the role and grant errors to their status and
 // message: a bad body or role answers 400, an escalation 403, an unknown
 // role or grant 404, a taken name or grant, a built-in role, a role in use,
 // the end of the last site administrator and a unit that moved to another
 // collection during the request 409, and a store with no access or review port 501.
 func classifyAccess(err error) (failure, bool) {
+	if code := callerPageCode(err); code != "" {
+		return failCoded(http.StatusBadRequest, err.Error(), code), true
+	}
+
 	switch {
 	case errors.Is(err, access.ErrLastSiteAdministrator):
 		// The first case, so that an error that also wraps another error of
@@ -905,15 +971,13 @@ func classifyAccess(err error) (failure, bool) {
 		return failCoded(http.StatusConflict, noWorkingBreakGlassMessage, errcode.PrincipalNoWorkingBreakGlass), true
 	case errors.Is(err, errCallerQuery), errors.Is(err, errCallerObjectsQuery):
 		return failCoded(http.StatusBadRequest, err.Error(), errcode.RequestInvalidQuery), true
-	case errors.Is(err, errCallerPageSize):
-		return failCoded(http.StatusBadRequest, err.Error(), errcode.RequestPageSizeInvalid), true
-	case errors.Is(err, errCallerPageToken):
-		return failCoded(http.StatusBadRequest, err.Error(), errcode.RequestPageTokenInvalid), true
 	case errors.Is(err, errRoleBody), errors.Is(err, errRoleChangeBody), errors.Is(err, errGrantBody),
 		errors.Is(err, errUnitQuery), errors.Is(err, errReviewQuery), errors.Is(err, errCallerAccessQuery),
 		errors.Is(err, errExpandQuery),
 		errors.Is(err, access.ErrInvalid):
 		return fail(http.StatusBadRequest, err.Error()), true
+	case errors.Is(err, errGrantExpiry):
+		return failCoded(http.StatusBadRequest, err.Error(), errcode.RequestBodyInvalid), true
 	case errors.Is(err, access.ErrEscalation):
 		return fail(http.StatusForbidden, err.Error()), true
 	case errors.Is(err, access.ErrNotFound):

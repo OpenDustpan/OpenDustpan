@@ -72,6 +72,7 @@ func newMakerFixture(t *testing.T, makers accesstoken.MakerChecker) makerFixture
 		Reach: access.ReachConfig{
 			Settings: nil,
 			Grants:   nil, Roles: nil, Callers: nil, Principals: nil, Collections: nil, Units: nil,
+			Now: nil,
 		},
 		Logger: nil,
 		Now:    f.clock.Now,
@@ -484,6 +485,7 @@ func (f *fixture) checkedBy(t *testing.T, makers accesstoken.MakerChecker) *acce
 		Principals: f.store, Audit: f.store, Guard: noStepGuard(t), Authorizer: nil,
 		Reach: access.ReachConfig{
 			Settings: nil, Grants: nil, Roles: nil, Callers: nil, Principals: nil, Collections: nil, Units: nil,
+			Now: nil,
 		},
 		Logger: nil, Now: f.clock.Now, NewID: nil,
 	})
@@ -528,6 +530,7 @@ func TestServiceTokenFailsClosedOnAMakerReadError(t *testing.T) {
 		Reach: access.ReachConfig{
 			Settings: nil,
 			Grants:   nil, Roles: nil, Callers: nil, Principals: nil, Collections: nil, Units: nil,
+			Now: nil,
 		},
 		Logger: nil, Now: f.clock.Now, NewID: nil,
 	})

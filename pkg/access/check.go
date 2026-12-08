@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -227,7 +228,7 @@ func (s *Service) within(
 
 	authz := &Authorizer{
 		store: st, callers: reads, collections: nil, units: nil, principals: principals, settings: s.authz.settings,
-		chains: map[string][]identity.Object{obj.String(): chain},
+		now: s.authz.now, chains: map[string][]identity.Object{obj.String(): chain},
 	}
 
 	w := *s
@@ -371,12 +372,17 @@ var manageAccessActions = map[ObjectKind]identity.Action{
 // principal:manage-tokens, so every service principal. It covers grants
 // only. A workload trust rule gives no other act-as right to a member: a
 // create of a rule needs principal:manage-tokens on its principal, which a
-// grant gives. A store calls it with the reads of a membership write.
-func ActsAs(ctx context.Context, r GrantReads, subject Subject) ([]string, error) {
+// grant gives. A grant that has ended at now gives nothing. A store calls it
+// with the reads of a membership write.
+func ActsAs(ctx context.Context, r GrantReads, subject Subject, now time.Time) ([]string, error) {
 	grants, err := r.GrantsOf(ctx, subject)
 	if err != nil {
 		return nil, fmt.Errorf("read grants of %s: %w", subject.String(), err)
 	}
+
+	// Defense in depth: the sweep ends an expired grant; this read gives
+	// authority, so it drops one that has ended at now.
+	grants = liveGrants(grants, now)
 
 	roles, err := rolesOfGrants(ctx, r, grants)
 	if err != nil {

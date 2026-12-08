@@ -153,10 +153,11 @@ func TestWithinCopiesSettingsPort(t *testing.T) {
 				store: nil, directory: nil, namespaces: nil,
 				authz: &Authorizer{
 					store: nil, callers: nil, collections: nil, units: nil, principals: nil,
-					settings: tc.settings, chains: nil,
+					settings: tc.settings, now: nil, chains: nil,
 				},
 				reach: ReachConfig{
 					Grants: nil, Roles: nil, Units: nil, Collections: nil, Callers: nil, Principals: nil, Settings: nil,
+					Now: nil,
 				},
 				now: nil, newID: nil, bootstrap: nil, settings: nil, limits: nil,
 				holder: nil,

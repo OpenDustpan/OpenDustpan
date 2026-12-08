@@ -72,6 +72,8 @@ const (
 	RoleHousekeepingBlobSweep = "housekeeping-blob-sweep"
 	// RoleHousekeepingCheckpointSweep sweeps superseded checkpoints.
 	RoleHousekeepingCheckpointSweep = "housekeeping-checkpoint-sweep"
+	// RoleHousekeepingGrantExpiry ends the grants that are past their end time.
+	RoleHousekeepingGrantExpiry = "housekeeping-grant-expiry"
 	// RoleHousekeepingHistoryRetention redacts history by retention.
 	RoleHousekeepingHistoryRetention = "housekeeping-history-retention"
 	// RoleHousekeepingIssuerRotation rotates the issuer of a namespace.
@@ -155,6 +157,10 @@ var builtInDescriptions = []struct {
 	{
 		RoleHousekeepingCheckpointSweep,
 		"Sweeps superseded checkpoints.",
+	},
+	{
+		RoleHousekeepingGrantExpiry,
+		"Expires grants past their end time.",
 	},
 	{
 		RoleHousekeepingHistoryRetention,
@@ -262,6 +268,7 @@ func housekeepingOnlyActions() []identity.Action {
 		identity.ActionServerSweepCheckpoints,
 		identity.ActionServerPruneNameLocks,
 		identity.ActionServerExpireTemporaryAdministrators,
+		identity.ActionServerExpireGrants,
 		identity.ActionServerSweepAgentReveals,
 		identity.ActionJobReconcile,
 		identity.ActionNamespaceManageAgentRuns,
@@ -396,6 +403,7 @@ func housekeepingRoleActions() []housekeepingRole {
 		{id: RoleHousekeepingArtifactSweep, actions: []identity.Action{identity.ActionServerSweepArtifacts}},
 		{id: RoleHousekeepingBlobSweep, actions: []identity.Action{identity.ActionServerSweepBlobs}},
 		{id: RoleHousekeepingCheckpointSweep, actions: []identity.Action{identity.ActionServerSweepCheckpoints}},
+		{id: RoleHousekeepingGrantExpiry, actions: []identity.Action{identity.ActionServerExpireGrants}},
 		{id: RoleHousekeepingHistoryRetention, actions: []identity.Action{identity.ActionUnitRedact}},
 		{id: RoleHousekeepingIssuerRotation, actions: []identity.Action{identity.ActionNamespaceManageIssuer}},
 		{id: RoleHousekeepingJobReconcile, actions: []identity.Action{identity.ActionJobReconcile}},

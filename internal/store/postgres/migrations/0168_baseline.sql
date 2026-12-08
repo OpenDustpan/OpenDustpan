@@ -454,6 +454,7 @@ CREATE TABLE grants (
     created_by text DEFAULT ''::text NOT NULL,
     revoked_at_ms bigint,
     revoked_by text DEFAULT ''::text NOT NULL,
+    expires_at_ms bigint,
     CONSTRAINT grants_id_check CHECK ((id ~ '^grt-[A-Za-z0-9_.-]{1,60}$'::text))
 );
 
@@ -2003,6 +2004,7 @@ INSERT INTO principals (id, subject, display_name, kind, source, created_at_ms, 
     ('prn-housekeeping-artifact-sweep', 'housekeeping:artifact-sweep', 'housekeeping:artifact-sweep', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-blob-sweep', 'housekeeping:blob-sweep', 'housekeeping:blob-sweep', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-checkpoint-sweep', 'housekeeping:checkpoint-sweep', 'housekeeping:checkpoint-sweep', 'service', 'builtin', 0, 0),
+    ('prn-housekeeping-grant-expiry', 'housekeeping:grant-expiry', 'housekeeping:grant-expiry', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-history-retention', 'housekeeping:history-retention', 'housekeeping:history-retention', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-issuer-rotation', 'housekeeping:issuer-rotation', 'housekeeping:issuer-rotation', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-job-reconcile', 'housekeeping:job-reconcile', 'housekeeping:job-reconcile', 'service', 'builtin', 0, 0),

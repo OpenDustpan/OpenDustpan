@@ -75,6 +75,7 @@ func serviceWithLimits(tb testing.TB, f *fixture, limits access.LimitGroups) *ac
 		BootstrapAdmins: []string{"admin"}, Settings: nil, LimitGroups: limits,
 		Reach: access.ReachConfig{
 			Grants: nil, Roles: nil, Callers: nil, Principals: nil, Collections: nil, Units: nil, Settings: nil,
+			Now: nil,
 		},
 	})
 	if err != nil {
@@ -492,6 +493,7 @@ func TestCheckGroupGrantsRefusesAFailedSiteAdministratorDecision(t *testing.T) {
 		BootstrapAdmins: []string{"admin"}, Settings: nil,
 		Reach: access.ReachConfig{
 			Grants: nil, Roles: nil, Callers: nil, Principals: nil, Collections: nil, Units: nil, Settings: nil,
+			Now: nil,
 		},
 		LimitGroups: fakeLimits{
 			lifted: map[limitKey]bool{

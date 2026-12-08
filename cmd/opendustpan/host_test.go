@@ -238,6 +238,7 @@ func checkHostToken(ctx context.Context, t *testing.T, st *sqlite.Store, token, 
 			Collections: nil,
 			Units:       nil,
 			Settings:    access.FixedSettings(true),
+			Now:         nil,
 		},
 		Store:      st,
 		Audit:      st,
@@ -272,12 +273,19 @@ func checkHostAudit(ctx context.Context, t *testing.T, st *sqlite.Store, p princ
 	entries := hostServerEntries(ctx, t, st)
 	counts := countHostActions(entries)
 
-	// A new store holds seven install grants and an entry for each of them, so
-	// the grant action has eight entries: the seven install entries and the
-	// grant of the temporary administrator.
+	// A new store holds one install grant and one entry for each housekeeping
+	// purpose that acts on the installation, so the grant action has those
+	// install entries and the grant of the temporary administrator.
+	installs := 0
+	for _, hp := range principal.HousekeepingPurposes() {
+		if hp.ActsOnInstallation() {
+			installs++
+		}
+	}
+
 	for want, wantCount := range map[string]int{
 		string(identity.ActionServerManagePrincipals): 1,
-		string(identity.ActionServerManageAccess):     8,
+		string(identity.ActionServerManageAccess):     installs + 1,
 		string(identity.ActionServerManageTokens):     1,
 		tempadmin.Action: 1,
 	} {
@@ -373,6 +381,7 @@ func TestHostWorksWhileBreakGlassDisableIsRefused(t *testing.T) {
 			Collections: nil,
 			Units:       nil,
 			Settings:    access.FixedSettings(true),
+			Now:         nil,
 		},
 		Store:      st,
 		Audit:      st,
@@ -425,6 +434,7 @@ func TestHostWorksWhileBreakGlassDisableIsRefused(t *testing.T) {
 			Collections: nil,
 			Units:       nil,
 			Settings:    access.FixedSettings(true),
+			Now:         nil,
 		},
 		Store:      checkSt,
 		Audit:      checkSt,
@@ -541,6 +551,7 @@ func setHostMaxLifetime(ctx context.Context, t *testing.T, db string, capped tim
 			Collections: nil,
 			Units:       nil,
 			Settings:    access.FixedSettings(true),
+			Now:         nil,
 		},
 		Store:      st,
 		Audit:      st,
@@ -839,6 +850,7 @@ func requireHostRetry(ctx context.Context, t *testing.T, st store) {
 			Collections: nil,
 			Units:       nil,
 			Settings:    access.FixedSettings(true),
+			Now:         nil,
 		},
 		Store:      st,
 		Audit:      st,

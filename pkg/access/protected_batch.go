@@ -212,6 +212,7 @@ func (c *reachCache) config() ReachConfig {
 		Settings:    c.cfg.Settings,
 		Collections: nil,
 		Units:       nil,
+		Now:         nil,
 	}
 
 	if c.cfg.Collections != nil {

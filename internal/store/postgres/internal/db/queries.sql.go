@@ -654,7 +654,7 @@ WITH holders (kind, id) AS (
   UNION ALL SELECT 'group'::text, unnest($8::text[])
 )
 SELECT g.id, g.subject, g.subject_kind, g.subject_id, g.role, g.object, g.target, g.condition,
-  g.created_at_ms, g.created_by, g.revoked_at_ms, g.revoked_by,
+  g.created_at_ms, g.created_by, g.revoked_at_ms, g.revoked_by, g.expires_at_ms,
   COALESCE(m.added_at_ms, 0)::bigint AS member_added_at_ms,
   m.removed_at_ms AS member_removed_at_ms,
   COALESCE(m.principal_id, '')::text AS member_id,
@@ -715,6 +715,7 @@ type CallerGrantsRow struct {
 	CreatedBy         string
 	RevokedAtMs       pgtype.Int8
 	RevokedBy         string
+	ExpiresAtMs       pgtype.Int8
 	MemberAddedAtMs   int64
 	MemberRemovedAtMs pgtype.Int8
 	MemberID          string
@@ -762,6 +763,7 @@ func (q *Queries) CallerGrants(ctx context.Context, arg CallerGrantsParams) ([]C
 			&i.CreatedBy,
 			&i.RevokedAtMs,
 			&i.RevokedBy,
+			&i.ExpiresAtMs,
 			&i.MemberAddedAtMs,
 			&i.MemberRemovedAtMs,
 			&i.MemberID,
@@ -3027,8 +3029,8 @@ func (q *Queries) CreateFirstHostToken(ctx context.Context, arg CreateFirstHostT
 }
 
 const createGrant = `-- name: CreateGrant :execrows
-INSERT INTO grants (id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+INSERT INTO grants (id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by, expires_at_ms)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 ON CONFLICT DO NOTHING
 `
 
@@ -3045,6 +3047,7 @@ type CreateGrantParams struct {
 	Condition   pgtype.Text
 	CreatedAtMs int64
 	CreatedBy   string
+	ExpiresAtMs pgtype.Int8
 }
 
 func (q *Queries) CreateGrant(ctx context.Context, arg CreateGrantParams) (int64, error) {
@@ -3061,6 +3064,7 @@ func (q *Queries) CreateGrant(ctx context.Context, arg CreateGrantParams) (int64
 		arg.Condition,
 		arg.CreatedAtMs,
 		arg.CreatedBy,
+		arg.ExpiresAtMs,
 	)
 	if err != nil {
 		return 0, err
@@ -6425,6 +6429,62 @@ func (q *Queries) ExistsOutputSharingUnit(ctx context.Context, arg ExistsOutputS
 	return exists, err
 }
 
+const expireGrants = `-- name: ExpireGrants :many
+UPDATE grants
+SET revoked_at_ms = expires_at_ms, revoked_by = $1
+WHERE id IN (
+    SELECT g.id FROM grants AS g
+    WHERE g.namespace = $2 AND g.revoked_at_ms IS NULL AND g.expires_at_ms IS NOT NULL AND g.expires_at_ms <= $3
+    ORDER BY g.expires_at_ms, g.id
+    LIMIT $4
+)
+RETURNING id, subject, role, object
+`
+
+type ExpireGrantsParams struct {
+	RevokedBy   string
+	Namespace   string
+	ExpiresAtMs pgtype.Int8
+	Limit       int32
+}
+
+type ExpireGrantsRow struct {
+	ID      string
+	Subject string
+	Role    string
+	Object  string
+}
+
+func (q *Queries) ExpireGrants(ctx context.Context, arg ExpireGrantsParams) ([]ExpireGrantsRow, error) {
+	rows, err := q.db.Query(ctx, expireGrants,
+		arg.RevokedBy,
+		arg.Namespace,
+		arg.ExpiresAtMs,
+		arg.Limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ExpireGrantsRow
+	for rows.Next() {
+		var i ExpireGrantsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Subject,
+			&i.Role,
+			&i.Object,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const expireRunnerClaims = `-- name: ExpireRunnerClaims :exec
 UPDATE durable_operations
 SET claim_owner = NULL, claim_expires_at_ms = 0
@@ -8441,7 +8501,7 @@ func (q *Queries) GetGitHostRegistration(ctx context.Context, kind string) (GitH
 }
 
 const getGrant = `-- name: GetGrant :one
-SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by
+SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by, expires_at_ms
 FROM grants WHERE id = $1 AND num_nulls(revoked_at_ms) = 1
 `
 
@@ -8458,6 +8518,7 @@ type GetGrantRow struct {
 	Condition   pgtype.Text
 	CreatedAtMs int64
 	CreatedBy   string
+	ExpiresAtMs pgtype.Int8
 }
 
 // The live check is num_nulls(revoked_at_ms) = 1, not IS NULL, so no
@@ -8479,6 +8540,7 @@ func (q *Queries) GetGrant(ctx context.Context, id string) (GetGrantRow, error) 
 		&i.Condition,
 		&i.CreatedAtMs,
 		&i.CreatedBy,
+		&i.ExpiresAtMs,
 	)
 	return i, err
 }
@@ -12945,7 +13007,7 @@ func (q *Queries) GrantIDsOnTarget(ctx context.Context, target string) ([]string
 }
 
 const grantsOfSubject = `-- name: GrantsOfSubject :many
-SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by
+SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by, expires_at_ms
 FROM grants
 WHERE subject_kind = $1 AND subject_id = $2 AND revoked_at_ms IS NULL
 ORDER BY target, role
@@ -12969,6 +13031,7 @@ type GrantsOfSubjectRow struct {
 	Condition   pgtype.Text
 	CreatedAtMs int64
 	CreatedBy   string
+	ExpiresAtMs pgtype.Int8
 }
 
 func (q *Queries) GrantsOfSubject(ctx context.Context, arg GrantsOfSubjectParams) ([]GrantsOfSubjectRow, error) {
@@ -12993,6 +13056,7 @@ func (q *Queries) GrantsOfSubject(ctx context.Context, arg GrantsOfSubjectParams
 			&i.Condition,
 			&i.CreatedAtMs,
 			&i.CreatedBy,
+			&i.ExpiresAtMs,
 		); err != nil {
 			return nil, err
 		}
@@ -13005,7 +13069,7 @@ func (q *Queries) GrantsOfSubject(ctx context.Context, arg GrantsOfSubjectParams
 }
 
 const grantsOfSubjects = `-- name: GrantsOfSubjects :many
-SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by
+SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by, expires_at_ms
 FROM grants
 WHERE subject = ANY($1::text[]) AND revoked_at_ms IS NULL
 ORDER BY subject, target, role
@@ -13024,6 +13088,7 @@ type GrantsOfSubjectsRow struct {
 	Condition   pgtype.Text
 	CreatedAtMs int64
 	CreatedBy   string
+	ExpiresAtMs pgtype.Int8
 }
 
 // The current grants of each subject of the list, in one query. The unique
@@ -13050,6 +13115,7 @@ func (q *Queries) GrantsOfSubjects(ctx context.Context, subjects []string) ([]Gr
 			&i.Condition,
 			&i.CreatedAtMs,
 			&i.CreatedBy,
+			&i.ExpiresAtMs,
 		); err != nil {
 			return nil, err
 		}
@@ -13062,7 +13128,7 @@ func (q *Queries) GrantsOfSubjects(ctx context.Context, subjects []string) ([]Gr
 }
 
 const grantsOn = `-- name: GrantsOn :many
-SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by
+SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by, expires_at_ms
 FROM grants
 WHERE subject = ANY($1::text[]) AND target = ANY($2::text[]) AND revoked_at_ms IS NULL
 ORDER BY target, subject, role
@@ -13086,6 +13152,7 @@ type GrantsOnRow struct {
 	Condition   pgtype.Text
 	CreatedAtMs int64
 	CreatedBy   string
+	ExpiresAtMs pgtype.Int8
 }
 
 func (q *Queries) GrantsOn(ctx context.Context, arg GrantsOnParams) ([]GrantsOnRow, error) {
@@ -13110,6 +13177,7 @@ func (q *Queries) GrantsOn(ctx context.Context, arg GrantsOnParams) ([]GrantsOnR
 			&i.Condition,
 			&i.CreatedAtMs,
 			&i.CreatedBy,
+			&i.ExpiresAtMs,
 		); err != nil {
 			return nil, err
 		}
@@ -13122,7 +13190,7 @@ func (q *Queries) GrantsOn(ctx context.Context, arg GrantsOnParams) ([]GrantsOnR
 }
 
 const grantsWithRoles = `-- name: GrantsWithRoles :many
-SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by
+SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by, expires_at_ms
 FROM grants
 WHERE subject = ANY($1::text[]) AND role = ANY($2::text[]) AND revoked_at_ms IS NULL
 ORDER BY target, subject, role
@@ -13146,6 +13214,7 @@ type GrantsWithRolesRow struct {
 	Condition   pgtype.Text
 	CreatedAtMs int64
 	CreatedBy   string
+	ExpiresAtMs pgtype.Int8
 }
 
 func (q *Queries) GrantsWithRoles(ctx context.Context, arg GrantsWithRolesParams) ([]GrantsWithRolesRow, error) {
@@ -13170,6 +13239,7 @@ func (q *Queries) GrantsWithRoles(ctx context.Context, arg GrantsWithRolesParams
 			&i.Condition,
 			&i.CreatedAtMs,
 			&i.CreatedBy,
+			&i.ExpiresAtMs,
 		); err != nil {
 			return nil, err
 		}
@@ -18164,7 +18234,7 @@ func (q *Queries) ListGitHostInstallations(ctx context.Context) ([]ListGitHostIn
 
 const listGrantsOn = `-- name: ListGrantsOn :many
 SELECT g.id, g.subject, g.subject_kind, g.subject_id, g.role, g.object, g.target, g.object_kind, g.namespace,
-  g.condition, g.created_at_ms, g.created_by,
+  g.condition, g.created_at_ms, g.created_by, g.expires_at_ms,
   COALESCE(NULLIF(p.display_name, ''), p.subject, pg.name, '')::text AS holder_name,
   COALESCE(p.kind, CASE WHEN pg.id IS NOT NULL THEN 'group' END, '')::text AS holder_kind
 FROM grants g
@@ -18200,6 +18270,7 @@ type ListGrantsOnRow struct {
 	Condition   pgtype.Text
 	CreatedAtMs int64
 	CreatedBy   string
+	ExpiresAtMs pgtype.Int8
 	HolderName  string
 	HolderKind  string
 }
@@ -18237,6 +18308,7 @@ func (q *Queries) ListGrantsOn(ctx context.Context, arg ListGrantsOnParams) ([]L
 			&i.Condition,
 			&i.CreatedAtMs,
 			&i.CreatedBy,
+			&i.ExpiresAtMs,
 			&i.HolderName,
 			&i.HolderKind,
 		); err != nil {
@@ -26529,7 +26601,7 @@ func (q *Queries) RetireSelfServiceBlueprintVersion(ctx context.Context, arg Ret
 
 const reviewGrants = `-- name: ReviewGrants :many
 SELECT g.id, g.subject, g.subject_kind, g.subject_id, g.role, g.object, g.target, g.condition,
-  g.created_at_ms, g.created_by, g.revoked_at_ms, g.revoked_by,
+  g.created_at_ms, g.created_by, g.revoked_at_ms, g.revoked_by, g.expires_at_ms,
   COALESCE(m.added_at_ms, 0)::bigint AS member_added_at_ms,
   m.removed_at_ms AS member_removed_at_ms,
   COALESCE(m.principal_id, '')::text AS member_id,
@@ -26620,6 +26692,7 @@ type ReviewGrantsRow struct {
 	CreatedBy         string
 	RevokedAtMs       pgtype.Int8
 	RevokedBy         string
+	ExpiresAtMs       pgtype.Int8
 	MemberAddedAtMs   int64
 	MemberRemovedAtMs pgtype.Int8
 	MemberID          string
@@ -26681,6 +26754,7 @@ func (q *Queries) ReviewGrants(ctx context.Context, arg ReviewGrantsParams) ([]R
 			&i.CreatedBy,
 			&i.RevokedAtMs,
 			&i.RevokedBy,
+			&i.ExpiresAtMs,
 			&i.MemberAddedAtMs,
 			&i.MemberRemovedAtMs,
 			&i.MemberID,

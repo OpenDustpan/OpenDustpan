@@ -651,6 +651,9 @@ type Server struct {
 	// claimSweeper ends the apply claims whose lease ended on a schedule, or is
 	// nil when the server keeps no claims.
 	claimSweeper *claimSweeper
+	// grantExpiry ends the grants whose expiry passed on a schedule, or is nil
+	// when the store does not end grants.
+	grantExpiry *grantExpirySweeper
 	// signInRequests deletes the expired sign-in requests on a schedule, or
 	// is nil with no console sign-in. signInPruneEvery is the period of
 	// that schedule.
@@ -760,6 +763,9 @@ type services struct {
 	// claimSweeper ends the apply claims whose lease ended, or is nil when the
 	// server keeps no claims. assemble sets it.
 	claimSweeper *claimSweeper
+	// grantExpiry ends the grants whose expiry passed, or is nil when the store
+	// does not end grants. assemble sets it.
+	grantExpiry *grantExpirySweeper
 	// access keeps the roles and grants, or is nil when the store keeps
 	// none. NewServer sets it after newServices. The installation API and
 	// the token service share it.
@@ -1226,7 +1232,7 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		observed: observed,
 		chain:    mount.chain,
 		ready:    mount.ready, drainPeriod: cfg.drainPeriod,
-		tokens: svc.tokens, tempAdmins: svc.tempAdmins,
+		tokens: svc.tokens, tempAdmins: svc.tempAdmins, grantExpiry: svc.grantExpiry,
 		shipper:     shipper,
 		beforeServe: cfg.beforeServe,
 		deleted:     svc.deleted, claimSweeper: svc.claimSweeper,
@@ -1315,6 +1321,11 @@ func prepareBackground(cfg *settings, svc *services) (*metrics.ServerMetrics, *a
 	svc.deleted = deleted
 
 	svc.claimSweeper, err = newClaimSweeper(cfg, *svc)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	svc.grantExpiry, err = newGrantExpirySweeper(cfg, *svc)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -2293,7 +2304,7 @@ func newServices(cfg *settings, tokens *accesstoken.Service, authz identity.Auth
 		secrets:     secrets,
 		workspaces:  workspaces,
 		tokens:      nil, tempAdmins: nil, deleted: nil, claimSweeper: nil, access: nil, collections: nil,
-		placements: nil, gates: nil, stateWrite: stateWriteGates{svc: nil, guard: nil}, issuer: nil,
+		grantExpiry: nil, placements: nil, gates: nil, stateWrite: stateWriteGates{svc: nil, guard: nil}, issuer: nil,
 	}, nil
 }
 

@@ -106,7 +106,8 @@ of the access review.
 ## Give a role with a grant
 
 A grant has a holder, a role, an object, a creator and a time. Each grant
-lasts until it is revoked. A grant has no expiry in this release.
+lasts until it is revoked, or until its expiry if it has one. See
+[Give a grant an expiry](#give-a-grant-an-expiry).
 
 The holder is written as a subject:
 
@@ -160,6 +161,36 @@ Some rules apply to a create:
 A create on the installation, on a namespace, on a collection or on a service
 principal needs a fresh sign-in. A stored access token gets `403` for these creates.
 A create on a unit does not need a fresh sign-in.
+
+## Give a grant an expiry
+
+A grant can end by itself. Add the optional field `expiresAt` to the body of
+the create. The value is a time in RFC 3339 format:
+
+```json
+{"subject":"principal:prn-...","role":"auditor","expiresAt":"2027-01-15T09:00:00Z"}
+```
+
+The time must be later than the server time, and at most 366 days after it.
+Any other value, for example a past time, an empty string or a number, gets
+`400`. A grant with no `expiresAt` has no expiry. The answer of the create and
+the grant list show `expiresAt` for a grant that has one.
+
+- At its expiry time, a grant gives no access. The server checks the time on
+  each request, so the end does not wait for the sweep. A grant that has its
+  exact expiry time gives no access. The call of the holder gets `403` with the
+  code `access.denied`.
+- A sweep of the server runs each minute. It ends each expired grant: it sets
+  the end time of the grant to its expiry time, and writes one audit entry that
+  holds the count and the IDs of the grants. The sweep ends at most 500 grants
+  in each run. The grant stays in the records, and the access review shows it.
+- Until the sweep ends it, an expired grant stays in the grant list. Read its
+  `expiresAt` to see that it gives no access.
+- A revoke before the expiry keeps its own end time. The sweep does not change
+  it.
+
+To see when a grant ended, read the [access review](access-review.md). The
+field `effectiveUntilMs` of the row of an expired grant is its expiry time.
 
 ## List and revoke grants
 

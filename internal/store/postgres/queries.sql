@@ -2355,15 +2355,15 @@ UPDATE roles SET deleted_at_ms = $1 WHERE id = $2 AND deleted_at_ms IS NULL;
 SELECT COUNT(*) FROM grants WHERE role = $1 AND revoked_at_ms IS NULL;
 
 -- name: CreateGrant :execrows
-INSERT INTO grants (id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+INSERT INTO grants (id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by, expires_at_ms)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 ON CONFLICT DO NOTHING;
 
 -- name: GetGrant :one
 -- The live check is num_nulls(revoked_at_ms) = 1, not IS NULL, so no
 -- partial index of the live rows can serve this lookup by ID.
 -- Only NULL reads as live: a stored -1 or 0 does not, as with IS NULL.
-SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by
+SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by, expires_at_ms
 FROM grants WHERE id = $1 AND num_nulls(revoked_at_ms) = 1;
 
 -- name: ListGrantsOn :many
@@ -2372,7 +2372,7 @@ FROM grants WHERE id = $1 AND num_nulls(revoked_at_ms) = 1;
 -- principal, or the name of a group and the kind "group". An empty subject
 -- or role filter keeps every grant.
 SELECT g.id, g.subject, g.subject_kind, g.subject_id, g.role, g.object, g.target, g.object_kind, g.namespace,
-  g.condition, g.created_at_ms, g.created_by,
+  g.condition, g.created_at_ms, g.created_by, g.expires_at_ms,
   COALESCE(NULLIF(p.display_name, ''), p.subject, pg.name, '')::text AS holder_name,
   COALESCE(p.kind, CASE WHEN pg.id IS NOT NULL THEN 'group' END, '')::text AS holder_kind
 FROM grants g
@@ -2398,13 +2398,13 @@ WHERE target = @target AND revoked_at_ms IS NULL
 UPDATE grants SET revoked_at_ms = $1, revoked_by = $2 WHERE id = $3 AND num_nulls(revoked_at_ms) = 1;
 
 -- name: GrantsOn :many
-SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by
+SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by, expires_at_ms
 FROM grants
 WHERE subject = ANY(@subjects::text[]) AND target = ANY(@targets::text[]) AND revoked_at_ms IS NULL
 ORDER BY target, subject, role;
 
 -- name: GrantsWithRoles :many
-SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by
+SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by, expires_at_ms
 FROM grants
 WHERE subject = ANY(@subjects::text[]) AND role = ANY(@roles::text[]) AND revoked_at_ms IS NULL
 ORDER BY target, subject, role;
@@ -2414,7 +2414,7 @@ UPDATE grants SET revoked_at_ms = $1, revoked_by = $2
 WHERE subject_kind = $3 AND subject_id = $4 AND revoked_at_ms IS NULL;
 
 -- name: GrantsOfSubject :many
-SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by
+SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by, expires_at_ms
 FROM grants
 WHERE subject_kind = $1 AND subject_id = $2 AND revoked_at_ms IS NULL
 ORDER BY target, role;
@@ -2422,7 +2422,7 @@ ORDER BY target, role;
 -- name: GrantsOfSubjects :many
 -- The current grants of each subject of the list, in one query. The unique
 -- index grants_current starts with the subject, so each subject is one seek.
-SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by
+SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by, expires_at_ms
 FROM grants
 WHERE subject = ANY(@subjects::text[]) AND revoked_at_ms IS NULL
 ORDER BY subject, target, role;
@@ -2486,7 +2486,7 @@ WHERE p.subject COLLATE "C" = @subject::text AND p.deleted_at_ms IS NULL AND p.d
 -- grant on a container with a custom role is in the export, a deleted role
 -- included. The IDs order with the C collation, as in SQLite.
 SELECT g.id, g.subject, g.subject_kind, g.subject_id, g.role, g.object, g.target, g.condition,
-  g.created_at_ms, g.created_by, g.revoked_at_ms, g.revoked_by,
+  g.created_at_ms, g.created_by, g.revoked_at_ms, g.revoked_by, g.expires_at_ms,
   COALESCE(m.added_at_ms, 0)::bigint AS member_added_at_ms,
   m.removed_at_ms AS member_removed_at_ms,
   COALESCE(m.principal_id, '')::text AS member_id,
@@ -2580,7 +2580,7 @@ WITH holders (kind, id) AS (
   UNION ALL SELECT 'group'::text, unnest(@groups::text[])
 )
 SELECT g.id, g.subject, g.subject_kind, g.subject_id, g.role, g.object, g.target, g.condition,
-  g.created_at_ms, g.created_by, g.revoked_at_ms, g.revoked_by,
+  g.created_at_ms, g.created_by, g.revoked_at_ms, g.revoked_by, g.expires_at_ms,
   COALESCE(m.added_at_ms, 0)::bigint AS member_added_at_ms,
   m.removed_at_ms AS member_removed_at_ms,
   COALESCE(m.principal_id, '')::text AS member_id,
@@ -2958,6 +2958,17 @@ WHERE tool = $1 AND unit_id = $2;
 -- access-review history (ADR 52, decision 10).
 UPDATE grants SET revoked_at_ms = $1, revoked_by = $2
 WHERE target = $3 AND revoked_at_ms IS NULL;
+
+-- name: ExpireGrants :many
+UPDATE grants
+SET revoked_at_ms = expires_at_ms, revoked_by = $1
+WHERE id IN (
+    SELECT g.id FROM grants AS g
+    WHERE g.namespace = $2 AND g.revoked_at_ms IS NULL AND g.expires_at_ms IS NOT NULL AND g.expires_at_ms <= $3
+    ORDER BY g.expires_at_ms, g.id
+    LIMIT $4
+)
+RETURNING id, subject, role, object;
 
 -- name: InsertBlobPurge :exec
 -- Records a purged unit whose blobs may still exist (ADR 47). A second

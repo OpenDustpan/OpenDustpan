@@ -461,6 +461,7 @@ type Grant struct {
 	CreatedBy   string
 	RevokedAtMs pgtype.Int8
 	RevokedBy   string
+	ExpiresAtMs pgtype.Int8
 }
 
 type GroupMapping struct {

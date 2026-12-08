@@ -68,6 +68,10 @@ func housekeepingPurposeList() []HousekeepingPurpose {
 			installationRole: "housekeeping-checkpoint-sweep", namespaceRole: "",
 		},
 		{
+			name: "grant-expiry", subject: "housekeeping:grant-expiry",
+			installationRole: "housekeeping-grant-expiry", namespaceRole: "",
+		},
+		{
 			name: "history-retention", subject: "housekeeping:history-retention",
 			installationRole: "", namespaceRole: "housekeeping-history-retention",
 		},

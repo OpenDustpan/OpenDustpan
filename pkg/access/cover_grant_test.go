@@ -289,6 +289,7 @@ func poolServiceOver(t *testing.T, f *fixture, st access.Store, inWrite *atomic.
 		Reach: access.ReachConfig{
 			Grants: pool, Roles: pool, Callers: pool, Principals: pool, Collections: units,
 			Units: pool, Settings: access.FixedSettings(true),
+			Now: nil,
 		},
 		Now: nil, NewID: nil,
 		BootstrapAdmins: []string{"admin"}, Settings: nil, LimitGroups: nil,

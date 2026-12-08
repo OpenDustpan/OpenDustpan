@@ -17,13 +17,22 @@ import (
 // check that it returns reads only through the reads that the test passes.
 func coverService() *Service {
 	return &Service{
-		store: nil, directory: nil, namespaces: nil, now: nil, newID: nil, bootstrap: nil, settings: nil,
-		limits: nil, holder: nil,
+		store:      nil,
+		directory:  nil,
+		namespaces: nil,
+		now:        func() time.Time { return time.Unix(0, 0) },
+		newID:      nil,
+		bootstrap:  nil,
+		settings:   nil,
+		limits:     nil,
+		holder:     nil,
 		authz: &Authorizer{
-			store: nil, callers: nil, collections: nil, units: nil, principals: nil, settings: nil, chains: nil,
+			store: nil, callers: nil, collections: nil, units: nil, principals: nil, settings: nil, now: nil,
+			chains: nil,
 		},
 		reach: ReachConfig{
 			Grants: nil, Roles: nil, Callers: nil, Settings: nil, Principals: nil, Units: nil, Collections: nil,
+			Now: nil,
 		},
 	}
 }
@@ -155,5 +164,24 @@ func TestGroupReachCheckRefusesHostileReads(t *testing.T) {
 				t.Fatalf("check error = %v, want it to wrap %v", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+// TestGroupReachCheckIgnoresExpiredGrant proves that the check of a member add
+// drops a grant of the group that has ended before it reads the role: the role
+// read of the grant fails, so the check passes only when the grant is dropped.
+func TestGroupReachCheckIgnoresExpiredGrant(t *testing.T) {
+	t.Parallel()
+
+	ended := time.Unix(0, 0)
+	grant := coverGrant(identity.PrincipalObject("prn-svc"), "rol-custom")
+	grant.ExpiresAt = &ended
+
+	reads := failingReach{
+		ReachReads: nil, grants: []Grant{grant}, grantsErr: nil, rolesErr: errReadFailed,
+	}
+
+	if err := coverService().GroupReachCheck(coverCaller(), "grp-1")(t.Context(), reads); err != nil {
+		t.Fatalf("check error = %v, want nil: a grant that has ended gives no reach to cover", err)
 	}
 }

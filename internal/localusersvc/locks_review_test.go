@@ -23,6 +23,7 @@ func (f *fixture) storeReach() access.ReachConfig {
 	return access.ReachConfig{
 		Settings: access.FixedSettings(true),
 		Grants:   f.store, Roles: f.store, Callers: f.store, Principals: f.store, Collections: nil, Units: f.store,
+		Now: nil,
 	}
 }
 

@@ -151,6 +151,7 @@ func newDelegation(t *testing.T, st DelegationStore) *delegation {
 			Collections: nil,
 			Units:       st,
 			Settings:    access.FixedSettings(true),
+			Now:         nil,
 		},
 		Now:             nil,
 		NewID:           nil,
@@ -184,6 +185,7 @@ func newDelegation(t *testing.T, st DelegationStore) *delegation {
 		Reach: access.ReachConfig{
 			Grants: st, Roles: st, Callers: st, Principals: st, Collections: nil, Units: st,
 			Settings: access.FixedSettings(true),
+			Now:      nil,
 		},
 		Logger: nil, Now: nil, NewID: nil,
 	})

@@ -64,6 +64,7 @@ func newHousekeepingWorld(t *testing.T, settings access.Settings, namespaces ...
 		Store: st, Directory: st, Namespaces: st, Authorizer: authz,
 		Reach: access.ReachConfig{
 			Grants: st, Roles: st, Callers: st, Principals: st, Collections: nil, Units: st, Settings: reach,
+			Now: nil,
 		},
 		Now: nil, NewID: nil, BootstrapAdmins: []string{"admin"}, Settings: settings, LimitGroups: nil,
 	})

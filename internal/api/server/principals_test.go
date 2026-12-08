@@ -133,6 +133,7 @@ func newLimitedPrincipalStore(t *testing.T) (*principal.Service, *sqlite.Store) 
 		Reach: access.ReachConfig{
 			Settings: nil,
 			Grants:   nil, Roles: nil, Callers: nil, Principals: nil, Collections: nil, Units: nil,
+			Now: nil,
 		},
 	})
 	if err != nil {
@@ -230,6 +231,7 @@ func reachConfigOf(principals *principal.Service) access.ReachConfig {
 		return access.ReachConfig{
 			Settings: nil,
 			Grants:   nil, Roles: nil, Callers: nil, Principals: nil, Collections: nil, Units: nil,
+			Now: nil,
 		}
 	}
 
@@ -237,6 +239,7 @@ func reachConfigOf(principals *principal.Service) access.ReachConfig {
 		Settings: access.FixedSettings(true),
 		Grants:   stored.st, Roles: stored.st, Callers: stored.st, Principals: stored.st,
 		Collections: nil, Units: stored.st,
+		Now: nil,
 	}
 }
 

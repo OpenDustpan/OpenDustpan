@@ -95,13 +95,15 @@ func TestWithinRefusesEveryReachPortWhenReadsLackReach(t *testing.T) {
 		store: nil, directory: nil, namespaces: nil, now: nil, newID: nil, bootstrap: nil, settings: nil,
 		limits: nil, holder: nil,
 		authz: &Authorizer{
-			store: nil, callers: nil, collections: nil, units: nil, principals: nil, settings: nil, chains: nil,
+			store: nil, callers: nil, collections: nil, units: nil, principals: nil, settings: nil, now: nil,
+			chains: nil,
 		},
 		reach: ReachConfig{
 			Grants: nil, Roles: nil, Callers: nil, Settings: nil,
 			Principals:  tripPrincipals{PrincipalNamespaces: nil, trip: trip},
 			Units:       tripUnits{Units: nil, trip: trip},
 			Collections: tripCollections{UnitCollections: nil, trip: trip},
+			Now:         nil,
 		},
 	}
 

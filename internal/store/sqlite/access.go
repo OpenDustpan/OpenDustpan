@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
@@ -68,7 +69,7 @@ var (
 
 // ActsAs implements principal.GroupReads with the rule of access.ActsAs.
 func (r grantReads) ActsAs(ctx context.Context, groupID string) ([]string, error) {
-	ids, err := access.ActsAs(ctx, r, access.Subject{Kind: access.SubjectGroup, ID: groupID})
+	ids, err := access.ActsAs(ctx, r, access.Subject{Kind: access.SubjectGroup, ID: groupID}, time.Now())
 	if err != nil {
 		return nil, fmt.Errorf("read what group %q acts as: %w", groupID, err)
 	}
@@ -251,6 +252,10 @@ func insertGrant(ctx context.Context, q *db.Queries, g access.Grant) error {
 		return fitErr
 	}
 
+	expiresAtMs, hasExpiry, err := codec.ExpiryToMs(g.ExpiresAt)
+	if err != nil {
+		return err
+	}
 	n, err := createGrantRow(ctx, q, db.CreateGrantParams{
 		ID:          g.ID,
 		Subject:     g.Subject.String(),
@@ -264,6 +269,7 @@ func insertGrant(ctx context.Context, q *db.Queries, g access.Grant) error {
 		Condition:   toNullString(g.Condition),
 		CreatedAtMs: codec.Millis(g.CreatedAt),
 		CreatedBy:   g.CreatedBy,
+		ExpiresAtMs: sql.NullInt64{Int64: expiresAtMs, Valid: hasExpiry},
 	})
 	if err != nil {
 		return err
@@ -1333,6 +1339,7 @@ func listedGrants(rows []db.ListGrantsOnRow) ([]access.ListedGrant, error) {
 			Condition:   r.Condition,
 			CreatedAtMs: r.CreatedAtMs,
 			CreatedBy:   r.CreatedBy,
+			ExpiresAtMs: r.ExpiresAtMs,
 		})
 		if err != nil {
 			return nil, err
@@ -1385,9 +1392,18 @@ func fromGrantRow(row db.GetGrantRow) (access.Grant, error) {
 		c := row.Condition.String
 		condition = &c
 	}
+	expiresAt, hasExpiry, err := codec.ExpiryFromMs(nullInt64Ptr(row.ExpiresAtMs))
+	if err != nil {
+		return access.Grant{}, fmt.Errorf("decode grant expiry: %w", err)
+	}
+
+	var expiresAtPtr *time.Time
+	if hasExpiry {
+		expiresAtPtr = &expiresAt
+	}
 
 	return access.Grant{
-		ExpiresAt: nil,
+		ExpiresAt: expiresAtPtr,
 		CreatedAt: codec.FromMillis(row.CreatedAtMs),
 		Condition: condition,
 		Object:    obj,
@@ -1502,6 +1518,14 @@ func toNullString(s *string) sql.NullString {
 	return sql.NullString{String: *s, Valid: true}
 }
 
+func nullInt64Ptr(v sql.NullInt64) *int64 {
+	if !v.Valid {
+		return nil
+	}
+	n := v.Int64
+	return &n
+}
+
 // inGrantTx runs fn, a grant write on an object in the namespace ns, with
 // its entry e. A write on the installation (ns "") takes the zero fence and
 // appends e in the scope @server. Any other write takes the fence of ns, and
@@ -1541,6 +1565,77 @@ func (s *Store) inRevokingGrantTx(
 	}
 
 	return s.inRevokingFencedTx(ctx, fence, e, rev, fn)
+}
+
+// ExpireGrants implements access.GrantExpirer. It writes one audit entry for
+// each grant that it ends, in the transaction of the end. The zero fence ends
+// the grants on the installation, with the entries in the scope @server.
+func (s *Store) ExpireGrants(
+	ctx context.Context, fence namespace.Fence, now time.Time, limit int, e audit.Entry,
+) ([]string, error) {
+	if limit < 1 {
+		return nil, nil
+	}
+
+	if err := checkExpireFence(fence, e); err != nil {
+		return nil, err
+	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	var ids []string
+
+	fn := func(q *db.Queries) error {
+		rows, err := q.ExpireGrants(ctx, db.ExpireGrantsParams{
+			RevokedBy:   e.Subject,
+			Namespace:   fence.Namespace.String(),
+			ExpiresAtMs: sql.NullInt64{Int64: codec.Millis(now), Valid: true},
+			Limit:       int64(limit),
+		})
+		if err != nil {
+			return fmt.Errorf("expire grants: %w", err)
+		}
+
+		for _, row := range rows {
+			entry := access.ExpiredGrantEntry(e, row.ID, row.Subject, row.Role, row.Object)
+			if _, err := appendAuditEntry(ctx, q, entry); err != nil {
+				return fmt.Errorf("append audit entry: %w", err)
+			}
+
+			ids = append(ids, row.ID)
+		}
+
+		return nil
+	}
+
+	var err error
+	if fence.Namespace == "" {
+		err = s.inTx(ctx, fn)
+	} else {
+		err = s.inFencedTx(ctx, fence, fn)
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	return ids, nil
+}
+
+// checkExpireFence checks the fence and the entry template of ExpireGrants:
+// the zero fence takes an entry in @server, a namespace fence an entry in
+// that namespace.
+func checkExpireFence(fence namespace.Fence, e audit.Entry) error {
+	if fence.Namespace != "" {
+		return checkFencedEntry(fence, e)
+	}
+
+	if err := grantFence("", fence); err != nil {
+		return err
+	}
+
+	return validServerEntry(e)
 }
 
 // grantInNamespace returns access.ErrNotFound when no current grant with

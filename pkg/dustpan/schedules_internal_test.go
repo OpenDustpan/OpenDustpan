@@ -151,6 +151,7 @@ func testServer(durableStore DurableStore, owner string) *Server {
 		ipLock:               ipAllowlistLockStart{settings: nil, audit: nil},
 		tlsPolicy:            tlspolicy.Policy{},
 		claimSweeper:         nil,
+		grantExpiry:          nil,
 		kind:                 kindState{store: nil, principals: nil, kind: ""},
 		instances:            instanceState{store: nil, id: "", version: "", registered: nil},
 		ready:                nil,
@@ -379,6 +380,7 @@ func TestJobSchedulesRunInactivityDisableOncePerTick(t *testing.T) {
 			Collections: nil,
 			Units:       nil,
 			Settings:    access.FixedSettings(true),
+			Now:         nil,
 		},
 		Logger: slog.New(slog.DiscardHandler), Now: time.Now, NewID: nil,
 	})

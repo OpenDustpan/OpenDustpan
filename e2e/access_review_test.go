@@ -390,7 +390,7 @@ type housekeepingInstallState struct {
 
 // checkHousekeepingInstallRestart reads the install grants and their audit
 // entries from a new installation, restarts the real binary on the same data,
-// and proves that the same seven grants and seven entries remain.
+// and proves that the same eight grants and eight entries remain.
 func checkHousekeepingInstallRestart(ctx context.Context, t *testing.T, env *e2e.Env) {
 	t.Helper()
 
@@ -411,7 +411,7 @@ func checkHousekeepingInstallRestart(ctx context.Context, t *testing.T, env *e2e
 	}
 }
 
-// readHousekeepingInstallState reads the seven install grants and the seven
+// readHousekeepingInstallState reads the eight install grants and the eight
 // audit entries of the installation.
 func readHousekeepingInstallState(ctx context.Context, t *testing.T, env *e2e.Env) housekeepingInstallState {
 	t.Helper()

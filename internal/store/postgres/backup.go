@@ -866,6 +866,7 @@ func pgCopyGrantTables() []pgCopyTable {
 			columns: []string{
 				"id", pgColSubject, "subject_kind", "subject_id", "role", pgColObject, "target", "object_kind",
 				pgColNamespace, "condition", pgColCreatedAtMs, pgColCreatedBy, "revoked_at_ms", "revoked_by",
+				pgColExpiresAtMs,
 			},
 			orderBy: []string{"id"},
 		},

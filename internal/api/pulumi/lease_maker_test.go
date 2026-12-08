@@ -198,6 +198,7 @@ func TestLeaseRequestsRefuseATokenWhoseMakerLostThePath(t *testing.T) {
 			Principals:  nil,
 			Collections: nil,
 			Units:       nil,
+			Now:         nil,
 		},
 		Logger: nil,
 		Now:    makerAt,

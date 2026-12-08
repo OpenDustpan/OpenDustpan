@@ -101,6 +101,7 @@ func serviceOver(t *testing.T, f *fixture, st access.Store) *access.Service {
 		BootstrapAdmins: []string{"admin"}, Settings: nil, LimitGroups: nil,
 		Reach: access.ReachConfig{
 			Grants: nil, Roles: nil, Callers: nil, Principals: nil, Collections: nil, Units: nil, Settings: nil,
+			Now: nil,
 		},
 	})
 	if err != nil {

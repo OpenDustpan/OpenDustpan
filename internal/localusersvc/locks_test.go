@@ -296,6 +296,7 @@ func noReach() access.ReachConfig {
 		Principals:  nil,
 		Collections: nil,
 		Units:       nil,
+		Now:         nil,
 	}
 }
 

@@ -106,6 +106,7 @@ func newFixture(t *testing.T) *fixture {
 		Reach: &access.ReachConfig{
 			Grants: st, Roles: st, Callers: st, Principals: st, Collections: nil, Units: nil,
 			Settings: access.FixedSettings(true),
+			Now:      nil,
 		},
 		FreshWindow: testFreshWindow,
 	})

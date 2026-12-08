@@ -184,6 +184,7 @@ func checkMtlsBadPolicy(t *testing.T) {
 		Reach: access.ReachConfig{
 			Settings: nil,
 			Grants:   nil, Roles: nil, Callers: nil, Principals: nil, Collections: nil, Units: nil,
+			Now: nil,
 		},
 		Logger: nil,
 		Now:    f.clock.Now,

@@ -1,0 +1,194 @@
+package server_test
+
+import (
+	"encoding/json"
+	"net/http"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"opendustpan.org/opendustpan/internal/store/sqlite"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/store/storetest"
+)
+
+// expiryTestNow returns the fixed time of the access service in the tests of
+// the expiry of a grant. A test does not read the wall clock.
+func expiryTestNow() time.Time {
+	return time.Date(2031, time.March, 4, 5, 6, 7, 0, time.UTC)
+}
+
+// newExpiryFixture returns an access fixture whose access service runs on
+// the fixed time expiryTestNow().
+func newExpiryFixture(t *testing.T) accessFixture {
+	t.Helper()
+
+	return newAccessFixtureClock(
+		t,
+		func(st *sqlite.Store) auditStore { return st },
+		expiryTestNow,
+		nil,
+	)
+}
+
+// grantTotal returns the number of grants on the installation.
+func grantTotal(t *testing.T, f accessFixture) int64 {
+	t.Helper()
+
+	var list grantListDoc
+	f.as(t, "ann", apiCall{http.MethodGet, "/api/server/grants", "", http.StatusOK}, &list)
+
+	return list.Total
+}
+
+// TestCreateGrantRejectsHostileExpiry sends a bad expiresAt straight to the
+// route of a grant. Each answers 400 and stores no grant. The text of the
+// answer shows that the check of the route refused it, so the test fails when
+// the check of the route is removed.
+func TestCreateGrantRejectsHostileExpiry(t *testing.T) {
+	t.Parallel()
+
+	now := expiryTestNow()
+
+	// byHandler is true when the check of the route, and not the body decoder,
+	// must refuse the case. The service refuses a bad time too, with other
+	// text, so the text of the answer shows which layer refused.
+	tests := []struct {
+		name      string
+		body      string
+		byHandler bool
+	}{
+		{"a time in the past", `"expiresAt":"` + now.Add(-time.Hour).Format(time.RFC3339) + `"`, true},
+		{"the time now", `"expiresAt":"` + now.Format(time.RFC3339) + `"`, true},
+		{"367 days ahead", `"expiresAt":"` + now.Add(367*24*time.Hour).Format(time.RFC3339) + `"`, true},
+		{"an empty string", `"expiresAt":""`, true},
+		{"a number", `"expiresAt":` + strconv.FormatInt(now.Add(time.Hour).Unix(), 10), false},
+		{"year 10000", `"expiresAt":"10000-01-01T00:00:00Z"`, true},
+		{"null text", `"expiresAt":"null"`, true},
+		{"a date with no time", `"expiresAt":"2999-01-01"`, true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newExpiryFixture(t)
+			before := grantTotal(t, f)
+
+			var answer json.RawMessage
+			f.as(t, "ann", apiCall{
+				http.MethodPost, "/api/server/grants",
+				`{"subject":"principal:prn-olga","role":"viewer",` + tc.body + `}`, http.StatusBadRequest,
+			}, &answer)
+
+			if tc.byHandler && !strings.Contains(string(answer), "invalid expiresAt") {
+				t.Fatalf("answer = %s, want the refusal of the route (invalid expiresAt)", answer)
+			}
+
+			if after := grantTotal(t, f); after != before {
+				t.Fatalf("grants = %d after the refusal, want %d", after, before)
+			}
+		})
+	}
+}
+
+// grantExpiryDoc is a grant answer with its expiresAt.
+type grantExpiryDoc struct {
+	ID        string  `json:"id"`
+	ExpiresAt *string `json:"expiresAt"`
+}
+
+// TestCreateGrantExpiresAtRoundTrip creates a grant with a good expiresAt.
+// The answer and the list name the same time, and a grant with no expiresAt
+// answers no field.
+func TestCreateGrantExpiresAtRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	f := newExpiryFixture(t)
+	want := expiryTestNow().Add(48 * time.Hour).Truncate(time.Millisecond)
+
+	var created grantExpiryDoc
+	f.as(t, "ann", apiCall{
+		http.MethodPost, "/api/server/grants",
+		`{"subject":"principal:prn-olga","role":"viewer","expiresAt":"` + want.Format(time.RFC3339Nano) + `"}`,
+		http.StatusCreated,
+	}, &created)
+
+	if created.ExpiresAt == nil {
+		t.Fatal("the answer has no expiresAt")
+	}
+
+	got, err := time.Parse(time.RFC3339, *created.ExpiresAt)
+	if err != nil || !got.Equal(want) {
+		t.Fatalf("expiresAt = %q (%v), want %s", *created.ExpiresAt, err, want.Format(time.RFC3339Nano))
+	}
+
+	var plain grantExpiryDoc
+	f.as(t, "ann", apiCall{
+		http.MethodPost, "/api/server/grants", `{"subject":"principal:prn-olga","role":"admin"}`, http.StatusCreated,
+	}, &plain)
+
+	if plain.ExpiresAt != nil {
+		t.Fatalf("a grant with no expiry answers expiresAt %q", *plain.ExpiresAt)
+	}
+}
+
+// expiryReviewRowDoc is a review row with its end time.
+type expiryReviewRowDoc struct {
+	EffectiveUntilMs *int64 `json:"effectiveUntilMs"`
+	GrantID          string `json:"grantID"`
+}
+
+// expiryReviewDoc is a review answer with the end time of each row.
+type expiryReviewDoc struct {
+	Grants []expiryReviewRowDoc `json:"grants"`
+}
+
+// TestReviewHistoryEndsAnExpiredGrantAtItsExpiry ends a grant by expiry. The
+// history row has effectiveUntilMs equal to the expiry of the grant.
+func TestReviewHistoryEndsAnExpiredGrantAtItsExpiry(t *testing.T) {
+	t.Parallel()
+
+	f := newExpiryFixture(t)
+	expiry := expiryTestNow().Add(time.Hour).Truncate(time.Second)
+
+	var created grantExpiryDoc
+	f.as(t, "ann", apiCall{
+		http.MethodPost, "/api/server/namespaces/acme/grants",
+		`{"subject":"principal:prn-olga","role":"viewer","expiresAt":"` + expiry.Format(time.RFC3339) + `"}`,
+		http.StatusCreated,
+	}, &created)
+
+	at := expiry.Add(time.Minute)
+	fence, e := storetest.GrantWrite(t, f.store, identity.NamespaceObject("acme"), at, "grant:"+created.ID)
+
+	ids, err := f.store.ExpireGrants(t.Context(), fence, at, 10, e)
+	if err != nil {
+		t.Fatalf("expire grants: %v", err)
+	}
+
+	if len(ids) != 1 || ids[0] != created.ID {
+		t.Fatalf("expired = %v, want [%s]", ids, created.ID)
+	}
+
+	var doc expiryReviewDoc
+
+	to := strconv.FormatInt(at.Add(time.Hour).UnixMilli(), 10)
+	path := "/api/server/namespaces/acme/access-review?from=0&to=" + to
+	f.as(t, "alice", apiCall{http.MethodGet, path, "", http.StatusOK}, &doc)
+
+	for _, row := range doc.Grants {
+		if row.GrantID != created.ID {
+			continue
+		}
+
+		if row.EffectiveUntilMs == nil || *row.EffectiveUntilMs != expiry.UnixMilli() {
+			t.Fatalf("effectiveUntilMs = %v, want %d", row.EffectiveUntilMs, expiry.UnixMilli())
+		}
+
+		return
+	}
+
+	t.Fatalf("no history row for grant %s in %d rows", created.ID, len(doc.Grants))
+}
