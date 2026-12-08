@@ -225,7 +225,8 @@ func reconcileDispatchDenial(t *testing.T, unit identity.Object, tt struct {
 	}
 
 	cfg := job.ReconcilerConfig{
-		Store: jobs, Namespaces: acmeNamespaces{}, QueueTimeout: 0, DispatchTimeout: 0, StateTimeout: 0,
+		Store: jobs, Namespaces: acmeNamespaces{}, Principal: reconcilePrincipalOf(t), Authorizer: allowAll{},
+		QueueTimeout: 0, DispatchTimeout: 0, StateTimeout: 0,
 		MaxPlanAge: 0, Approvers: gate.ApproverPolicy{Production: false, IsDev: nil}, Batch: 0, Now: nil,
 		FreshGuard: freshstep.Guard{}, Log: nil,
 	}
@@ -274,6 +275,7 @@ func TestReconcileDispatchNoDedupeTwoPasses(t *testing.T) {
 
 	cfg := job.ReconcilerConfig{
 		Store: freezingStore{queuedStore: store, listedFreezes: freezes}, Namespaces: acmeNamespaces{},
+		Principal: reconcilePrincipalOf(t), Authorizer: allowAll{},
 		QueueTimeout: 0, DispatchTimeout: 0, StateTimeout: 0, MaxPlanAge: 0,
 		Approvers: gate.ApproverPolicy{Production: false, IsDev: nil}, Batch: 0, Now: nil,
 		FreshGuard: freshstep.Guard{}, Log: nil,
@@ -311,6 +313,7 @@ func TestReconcileFrozenDispatchWritesOneDenial(t *testing.T) {
 
 	r, err := job.NewReconciler(job.ReconcilerConfig{
 		Store: freezingStore{queuedStore: store, listedFreezes: freezes}, Namespaces: acmeNamespaces{},
+		Principal: reconcilePrincipalOf(t), Authorizer: allowAll{},
 		QueueTimeout: 0, DispatchTimeout: 0, StateTimeout: 0, MaxPlanAge: 0,
 		Approvers: gate.ApproverPolicy{Production: false, IsDev: nil}, Batch: 0, Now: nil,
 		FreshGuard: freshstep.Guard{}, Log: nil,
@@ -356,6 +359,7 @@ func TestReconcileReadFailureWithALineBreakWritesAValidDenial(t *testing.T) {
 		Store: freezingStore{queuedStore: store, listedFreezes: listedFreezes{
 			FreezeStore: nil, freezes: nil, err: readErr,
 		}}, Namespaces: acmeNamespaces{},
+		Principal: reconcilePrincipalOf(t), Authorizer: allowAll{},
 		QueueTimeout: 0, DispatchTimeout: 0, StateTimeout: 0, MaxPlanAge: 0,
 		Approvers: gate.ApproverPolicy{Production: false, IsDev: nil}, Batch: 0, Now: nil,
 		FreshGuard: freshstep.Guard{}, Log: nil,
@@ -388,10 +392,13 @@ type freezingStoreNoDenier struct {
 	listedFreezes
 }
 
-// TestReconcileFrozenDispatchWhenTheStoreIsNoDenier checks the branch for a
-// store that records no denied start: the dispatch stays refused, the run
-// counts the job as waiting and as failed, and no denial entry is written.
-func TestReconcileFrozenDispatchWhenTheStoreIsNoDenier(t *testing.T) {
+// TestReconcileNeedsAStoreThatRecordsDenials checks that a store that records
+// no denied start cannot run the reconcile: NewReconciler refuses it, so no
+// refusal of a frozen dispatch and no refusal of the authorizer can happen
+// without its denial entry. With a store that records denials, a run that the
+// authorizer refuses (here an authorizer that cannot decide) changes no job and
+// writes one denial entry.
+func TestReconcileNeedsAStoreThatRecordsDenials(t *testing.T) {
 	t.Parallel()
 
 	unit, err := identity.UnitObject("opentofu", "acme", "network")
@@ -400,36 +407,34 @@ func TestReconcileFrozenDispatchWhenTheStoreIsNoDenier(t *testing.T) {
 	}
 
 	store := &queuedStore{Store: nil, queued: *newFreezeJob(unit), applied: atomic.Int32{}, denied: nil, denyErr: nil}
-	freezes := listedFreezes{FreezeStore: nil, freezes: []job.Freeze{{
-		ID: "frz-1", Namespace: "acme", Reason: "release week", StartsAt: freezeTestNow().Add(-time.Hour),
-		EndsAt: time.Time{}, CreatedBy: "bo", EndedBy: "",
-	}}, err: nil}
+	freezes := listedFreezes{FreezeStore: nil, freezes: nil, err: nil}
 
-	r, err := job.NewReconciler(job.ReconcilerConfig{
+	cfg := job.ReconcilerConfig{
 		Store: freezingStoreNoDenier{Store: store, listedFreezes: freezes}, Namespaces: acmeNamespaces{},
+		Principal: reconcilePrincipalOf(t), Authorizer: failingAuthorizer{},
 		QueueTimeout: 0, DispatchTimeout: 0, StateTimeout: 0, MaxPlanAge: 0,
 		Approvers: gate.ApproverPolicy{Production: false, IsDev: nil}, Batch: 0, Now: nil,
 		FreshGuard: freshstep.Guard{}, Log: nil,
-	})
+	}
+
+	if _, refused := job.NewReconciler(cfg); !errors.Is(refused, job.ErrInvalid) {
+		t.Fatalf("NewReconciler with a store that records no denial = %v, want ErrInvalid", refused)
+	}
+
+	cfg.Store = freezingStore{queuedStore: store, listedFreezes: freezes}
+
+	r, err := job.NewReconciler(cfg)
 	if err != nil {
 		t.Fatalf("NewReconciler = %v", err)
 	}
 
-	res, err := r.Reconcile(t.Context())
-	if err != nil {
+	if _, err := r.Reconcile(t.Context()); err != nil {
 		t.Fatalf("Reconcile = %v", err)
 	}
 
-	want := job.ReconcileResult{
-		Ended: 0, Expired: 0, Dispatched: 0, Gated: 0, Replanned: 0, Waiting: 1, Skipped: 0, Failed: 1,
-	}
-
-	if res != want {
-		t.Fatalf("Reconcile = %+v, want %+v", res, want)
-	}
-
-	if store.applied.Load() != 0 || len(store.denied) != 0 {
-		t.Fatalf("Apply calls = %d, denial entries = %d, want none", store.applied.Load(), len(store.denied))
+	if store.applied.Load() != 0 || len(store.denied) != 1 || store.denied[0].Outcome != audit.OutcomeDenied {
+		t.Fatalf("Apply calls = %d, denial entries = %+v, want no change and one denial",
+			store.applied.Load(), store.denied)
 	}
 }
 
@@ -469,6 +474,7 @@ func TestFreezeGateRefusalEntryFailureKeepsRefusal(t *testing.T) {
 
 			r, err := job.NewReconciler(job.ReconcilerConfig{
 				Store: freezingStore{queuedStore: store, listedFreezes: tt.freezes}, Namespaces: acmeNamespaces{},
+				Principal: reconcilePrincipalOf(t), Authorizer: allowAll{},
 				QueueTimeout: 0, DispatchTimeout: 0, StateTimeout: 0, MaxPlanAge: 0,
 				Approvers: gate.ApproverPolicy{Production: false, IsDev: nil}, Batch: 0, Now: nil,
 				FreshGuard: freshstep.Guard{}, Log: nil,
@@ -531,6 +537,7 @@ func TestReconcileFrozenDispatchWhenTheFenceFails(t *testing.T) {
 
 	r, err := job.NewReconciler(job.ReconcilerConfig{
 		Store: freezingStore{queuedStore: store, listedFreezes: freezes}, Namespaces: brokenNamespaces{},
+		Principal: reconcilePrincipalOf(t), Authorizer: allowAll{},
 		QueueTimeout: 0, DispatchTimeout: 0, StateTimeout: 0, MaxPlanAge: 0,
 		Approvers: gate.ApproverPolicy{Production: false, IsDev: nil}, Batch: 0, Now: nil,
 		FreshGuard: freshstep.Guard{}, Log: nil,

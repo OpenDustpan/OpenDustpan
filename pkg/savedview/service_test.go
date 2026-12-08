@@ -12,7 +12,9 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/identity/identitytest"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/savedview"
 )
 
@@ -30,13 +32,17 @@ type memStore struct {
 	views  map[savedview.ID]savedview.View
 	fences []namespace.Fence
 	audits []audit.Entry
+	// denied and deniedFences hold the entries that Append took.
+	denied       []audit.Entry
+	deniedFences []namespace.Fence
 	// failIn names a namespace whose cleanup fails.
 	failIn namespace.Name
 }
 
 func newMemStore() *memStore {
 	return &memStore{
-		mu: sync.Mutex{}, views: map[savedview.ID]savedview.View{}, fences: nil, audits: nil, failIn: "",
+		mu: sync.Mutex{}, views: map[savedview.ID]savedview.View{}, fences: nil, audits: nil, denied: nil,
+		deniedFences: nil, failIn: "",
 	}
 }
 
@@ -160,11 +166,87 @@ func testNamespaces() memNamespaces {
 	return memNamespaces{list: []namespace.Namespace{mk("acme", 3), mk("beta", 7), mk("gamma", 11)}}
 }
 
+// Append makes memStore a savedview.DenialLog: it keeps the entry and its
+// fence apart from the entries of the writes.
+func (m *memStore) Append(_ context.Context, f namespace.Fence, e audit.Entry) (audit.Entry, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.denied = append(m.denied, e)
+	m.deniedFences = append(m.deniedFences, f)
+
+	return e, nil
+}
+
+// cleanupPrincipal returns the principal of the purpose saved-view-cleanup.
+func cleanupPrincipal(t *testing.T) identity.Principal {
+	t.Helper()
+
+	purpose, ok := principal.HousekeepingPurposeNamed("saved-view-cleanup")
+	if !ok {
+		t.Fatal("no housekeeping purpose saved-view-cleanup")
+	}
+
+	return principal.Housekeeping(purpose)
+}
+
+// cleanupAuthorizer allows the cleanup principal the action view:delete on
+// every namespace, as the stored grants of a new installation do.
+func cleanupAuthorizer(t *testing.T) *identitytest.PolicyAuthorizer {
+	t.Helper()
+
+	return identitytest.NewPolicyAuthorizer(cleanupPrincipal(t).Subject, map[identity.Action][]string{
+		identity.ActionViewDelete: {
+			identity.NamespaceObject("acme").String(), identity.NamespaceObject("beta").String(),
+			identity.NamespaceObject("gamma").String(),
+		},
+	})
+}
+
 func newService(t *testing.T, store *memStore) *savedview.Service {
 	t.Helper()
 
+	return newServiceWith(t, store, cleanupAuthorizer(t))
+}
+
+var (
+	errAuthorizer = errors.New("authorizer failed")
+	errAppend     = errors.New("append failed")
+)
+
+// failingAuthorizer is an Authorizer that fails with an error that is not a denial.
+type failingAuthorizer struct{}
+
+func (failingAuthorizer) Authorize(context.Context, identity.Principal, identity.Action, identity.Object) error {
+	return errAuthorizer
+}
+
+func (failingAuthorizer) ListObjects(context.Context, identity.Principal, identity.Action) (identity.Scope, error) {
+	return identity.Scope{}, errAuthorizer
+}
+
+// failingLog is a savedview.DenialLog that cannot write.
+type failingLog struct{}
+
+func (failingLog) Append(context.Context, namespace.Fence, audit.Entry) (audit.Entry, error) {
+	return audit.Entry{}, errAppend
+}
+
+func newServiceWith(t *testing.T, store *memStore, authz identity.Authorizer) *savedview.Service {
+	t.Helper()
+
+	return newServiceWithDenials(t, store, authz, store)
+}
+
+func newServiceWithDenials(
+	t *testing.T, store *memStore, authz identity.Authorizer, denials savedview.DenialLog,
+) *savedview.Service {
+	t.Helper()
+
 	svc, err := savedview.NewService(savedview.Config{
-		Store: store, Namespaces: testNamespaces(), Now: func() time.Time { return time.UnixMilli(1_700_000_000_000) },
+		Store: store, Namespaces: testNamespaces(), Housekeeping: cleanupPrincipal(t), Authorizer: authz,
+		Denials: denials,
+		Now:     func() time.Time { return time.UnixMilli(1_700_000_000_000) },
 	})
 	if err != nil {
 		t.Fatalf("service: %v", err)
@@ -203,14 +285,42 @@ func noQuery() savedview.Query {
 func TestNewServiceNeedsItsPorts(t *testing.T) {
 	t.Parallel()
 
-	_, err := savedview.NewService(savedview.Config{Store: nil, Namespaces: testNamespaces(), Now: nil})
-	if !errors.Is(err, savedview.ErrMissingDependency) {
-		t.Fatalf("no store = %v, want ErrMissingDependency", err)
+	store := newMemStore()
+	good := savedview.Config{
+		Store: store, Namespaces: testNamespaces(), Housekeeping: cleanupPrincipal(t),
+		Authorizer: cleanupAuthorizer(t), Denials: store, Now: nil,
 	}
 
-	_, err = savedview.NewService(savedview.Config{Store: newMemStore(), Namespaces: nil, Now: nil})
-	if !errors.Is(err, savedview.ErrMissingDependency) {
-		t.Fatalf("no namespaces = %v, want ErrMissingDependency", err)
+	if _, err := savedview.NewService(good); err != nil {
+		t.Fatalf("a full config = %v, want no error", err)
+	}
+
+	server := cleanupPrincipal(t)
+	server.Subject = "@server"
+
+	human := cleanupPrincipal(t)
+	human.Kind = identity.KindPerson
+
+	cases := []struct {
+		name   string
+		mutate func(c *savedview.Config)
+	}{
+		{"no store", func(c *savedview.Config) { c.Store = nil }},
+		{"no namespaces", func(c *savedview.Config) { c.Namespaces = nil }},
+		{"no authorizer", func(c *savedview.Config) { c.Authorizer = nil }},
+		{"no denial log", func(c *savedview.Config) { c.Denials = nil }},
+		{"no principal", func(c *savedview.Config) { c.Housekeeping.Subject, c.Housekeeping.Kind = "", "" }},
+		{"the server subject", func(c *savedview.Config) { c.Housekeeping = server }},
+		{"a person", func(c *savedview.Config) { c.Housekeeping = human }},
+	}
+
+	for _, tc := range cases {
+		cfg := good
+		tc.mutate(&cfg)
+
+		if _, err := savedview.NewService(cfg); !errors.Is(err, savedview.ErrMissingDependency) {
+			t.Errorf("%s = %v, want ErrMissingDependency", tc.name, err)
+		}
 	}
 }
 
@@ -509,8 +619,8 @@ func checkCleanupRecords(t *testing.T, store *memStore, want []savedview.ID) {
 
 	for i := range store.audits {
 		e := &store.audits[i]
-		if e.Action != "view:delete" || e.Subject != "@server" || !slices.Contains(want, savedview.ID(e.ObjectID)) ||
-			len(e.Changes) != 0 || e.Validate() != nil {
+		if e.Action != "view:delete" || e.Subject != "housekeeping:saved-view-cleanup" ||
+			!slices.Contains(want, savedview.ID(e.ObjectID)) || len(e.Changes) != 0 || e.Validate() != nil {
 			t.Fatalf("audit entry = %+v", *e)
 		}
 	}

@@ -462,6 +462,7 @@ func newBuildFixtureGuarded(
 	}
 
 	svc, err := stack.NewUpdates(stack.UpdatesConfig{
+		CheckpointSweep:    stacktest.CheckpointSweep(t),
 		Membership:         stacktest.PlacedAll(),
 		Sealer:             secrettest.NewMemorySealer(),
 		BlobGuard:          guard,

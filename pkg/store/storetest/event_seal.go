@@ -111,8 +111,9 @@ func newSealRig(t *testing.T, store EventSealStore) *sealRig {
 	}
 
 	updates, err := stack.NewUpdates(stack.UpdatesConfig{
-		Membership: stacktest.PlacedAll(),
-		Sealer:     realItemSealer(t, store), BlobGuard: blobguardtest.None{}, ManualLocks: nil, Updates: store,
+		CheckpointSweep: stacktest.CheckpointSweep(t),
+		Membership:      stacktest.PlacedAll(),
+		Sealer:          realItemSealer(t, store), BlobGuard: blobguardtest.None{}, ManualLocks: nil, Updates: store,
 		Tokens: nil, Checkpoints: store, Events: store, Namespaces: nsSvc, Stacks: store,
 		Blobs: openCaseBlobsIn(t, t.TempDir()), Refusals: stacktest.NewRefusals(), Now: nil, Logger: nil,
 		MaxCheckpointBytes: 0, Journal: nil, Replayer: nil,

@@ -132,9 +132,10 @@ func benchLeaseCheck(b *testing.B, s leaseStores) {
 	blobs := openBenchBlobs(b)
 
 	updates, err := stack.NewUpdates(stack.UpdatesConfig{
-		Membership:  stacktest.PlacedAll(),
-		Sealer:      secrettest.NewMemorySealer(),
-		ManualLocks: nil, BlobGuard: blobguardtest.None{},
+		CheckpointSweep: stacktest.CheckpointSweep(b),
+		Membership:      stacktest.PlacedAll(),
+		Sealer:          secrettest.NewMemorySealer(),
+		ManualLocks:     nil, BlobGuard: blobguardtest.None{},
 		Updates: s.updates, Checkpoints: s.checkpoints, Events: s.events, Namespaces: nsSvc,
 		Stacks: stacks, Blobs: blobs, Tokens: nil, Now: now, Logger: nil, MaxCheckpointBytes: 0, Journal: nil,
 		Replayer: nil, Refusals: stacktest.NewRefusals(), OnDeleteWait: nil,

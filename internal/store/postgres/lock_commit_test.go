@@ -113,6 +113,7 @@ func lockService(t *testing.T, s *postgres.Store) *workspace.Service {
 	})
 
 	svc, err := workspace.NewService(workspace.Config{
+		BlobSweep: workspacetest.BlobSweep(t),
 		BlobGuard: blobguardtest.None{}, ManualLocks: nil, Workspaces: s, States: s, Blobs: blobs,
 		Namespaces: namespaces, OutOfScope: workspacetest.NewRefusals(), Sealer: plainSealer{},
 		Logger: slog.New(slog.DiscardHandler), Now: clock.Now, MaxStateBytes: 0, MaxPendingVersions: 0,

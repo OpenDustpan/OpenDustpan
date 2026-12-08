@@ -769,6 +769,7 @@ func newMaskedFixture(t *testing.T) maskedFixture {
 	}
 
 	svc, err := workspace.NewService(workspace.Config{
+		BlobSweep:          workspacetest.BlobSweep(t),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
 		Workspaces:         store,
