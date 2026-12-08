@@ -616,8 +616,13 @@ func (tr *openerScripted) Do(_ context.Context, req *session.Request) (*session.
 }
 
 // openerClientWith returns an opener client on the transport tr.
-func openerClientWith(tr session.Transport) *runnerproxysvc.OpenerClient {
-	_, priv, _ := ed25519.GenerateKey(rand.Reader) //nolint:errcheck // A key of the tests always generates.
+func openerClientWith(t *testing.T, tr session.Transport) *runnerproxysvc.OpenerClient {
+	t.Helper()
+
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
 
 	client := &session.Client{
 		Server: "https://dustpan.test", Transport: tr, Release: openerRelease, Now: nil, StepUser: nil,
@@ -825,7 +830,7 @@ func TestOpenerRefusalCodes(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			opened, err := openerClientWith(&openerScripted{
+			opened, err := openerClientWith(t, &openerScripted{
 				t: t, steps: tt.steps, i: 0,
 			}).Open(t.Context(), "op-1")
 

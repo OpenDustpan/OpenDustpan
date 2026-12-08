@@ -17,6 +17,10 @@ func TestProcessRefusesProxyRules(t *testing.T) {
 	t.Parallel()
 
 	err := runnerroute.Refuse(runner.IsolationProcess, "u-network")
+	if err == nil {
+		t.Fatal("Refuse(process, u-network) = nil, want runner.ErrIsolation")
+	}
+
 	if !errors.Is(err, runner.ErrIsolation) {
 		t.Fatalf("Refuse(process, u-network) = %v, want runner.ErrIsolation", err)
 	}

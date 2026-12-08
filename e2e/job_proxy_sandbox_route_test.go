@@ -225,7 +225,6 @@ func jobProxySandboxProbe(t *testing.T, bin string, env *e2e.Env) {
 		"--work-dir", t.TempDir(), "--secrets-dir", "/tmp/dp-route",
 	}
 
-	//nolint:gosec // The binary is built from this repository by the suite itself.
 	cmd := exec.CommandContext(t.Context(), bin, args...)
 	cmd.Env = append(routeEnvWithoutProxies(), "HTTPS_PROXY=http://claim:"+routeProxyCredential+"@10.20.0.1:3128")
 	cmd.Stderr = &stderr
