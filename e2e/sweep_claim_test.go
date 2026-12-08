@@ -22,7 +22,7 @@ const (
 
 // TestSweepClaimReportRefused claims a sweep with a runner key, then sends a
 // header with a scope outside the target to PUT /runner/v1/session/sweep-report.
-// The server answers 400 invalid, the sweep ends failed and no finding closes.
+// The server answers 400 invalid and the sweep ends failed.
 func TestSweepClaimReportRefused(t *testing.T) {
 	t.Parallel()
 
@@ -35,7 +35,7 @@ func TestSweepClaimReportRefused(t *testing.T) {
 		t.Run(string(store), func(t *testing.T) {
 			t.Parallel()
 
-			sweepClaimScenario(t, e2e.NewEnv(t.Context(), t, e2e.NoCLI(), store))
+			sweepClaimScenario(t, e2e.NewEnvWithRealTimeSignIn(t.Context(), t, e2e.NoCLI(), store))
 		})
 	}
 }

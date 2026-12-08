@@ -119,7 +119,7 @@ func newSweepFixture(t *testing.T) sweepFixture {
 
 	return sweepFixture{
 		store: st, dbPath: dbPath, blobs: blobs, clock: clock, svc: svc, sweeper: sweeper, observed: observed,
-		log:   log,
+		log: log,
 	}
 }
 

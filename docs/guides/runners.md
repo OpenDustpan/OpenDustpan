@@ -22,7 +22,9 @@ curl -sS https://dustpan.example.com/api/dustpan/v1/namespaces/acme/runner-pools
 ```
 
 The answer lists each pool with its `name`, `id` and `purpose`. Use a pool
-with `"purpose":"sweeps"`. The purpose of a pool does not change. A sweep
+with `"purpose":"sweeps"`. An update of a pool can change its purpose, so the
+claim and the report check the purpose again: a pool that lost the sweep
+purpose refuses the report with 409 `claim-lost`. A sweep
 target names the pool by name. A runner of the pool polls and claims the
 sweep, then uploads the report. The [runner pools guide](runner-pools.md)
 shows how to make a pool and a join token.

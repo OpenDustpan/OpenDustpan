@@ -416,6 +416,19 @@ func (l *FakeLauncher) PutLog(ctx context.Context, tb testing.TB, path string, c
 	return resp.Status, resp.Body
 }
 
+// PutSweepReport sends PUT /runner/v1/session/sweep-report with the header
+// and body that the test gives.
+func (l *FakeLauncher) PutSweepReport(ctx context.Context, tb testing.TB, report []byte) (int, []byte) {
+	tb.Helper()
+
+	resp, err := l.sess.PutLogChunk(ctx, protocol.PathSessionSweepReport, report)
+	if err != nil {
+		tb.Fatalf("PUT %s: %v", protocol.PathSessionSweepReport, err)
+	}
+
+	return resp.Status, resp.Body
+}
+
 // ServerLogHolds reports which of the secrets the output of the stopped or
 // running server binary holds. It needs E2E_SERVER=binary.
 func (e *Env) ServerLogHolds(tb testing.TB, secrets ...string) []string {

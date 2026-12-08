@@ -4,7 +4,8 @@ package e2e
 
 import (
 	"context"
-	"strings"
+	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -15,127 +16,128 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
+const (
+	// sweepSeedAgent is the user agent of the audit entries of the seed.
+	sweepSeedAgent = "e2e-sweep-seed"
+	// sweepSeedIP is the source address of the audit entries of the seed.
+	sweepSeedIP = "192.0.2.1"
+	// sweepSeedEvery is the interval of the seeded sweep target.
+	sweepSeedEvery = 24 * time.Hour
+)
+
+var errNoSweepRows = errors.New("the store keeps no sweep targets or scans")
+
+// sweepSeedStore is the part of a store that the sweep seed uses.
+type sweepSeedStore struct {
+	getNamespace func(context.Context, namespace.Name) (namespace.Namespace, error)
+	scans        unmanaged.ScanStore
+	now          func(ctx context.Context) (time.Time, error)
+}
+
+// newSweepSeedStore finds the sweep ports of the adapter store st.
+func newSweepSeedStore(st namespace.Store) (sweepSeedStore, bool) {
+	switch s := st.(type) {
+	case *sqlite.Store:
+		return sweepSeedStore{getNamespace: s.GetNamespace, scans: s.UnmanagedScans(), now: s.DatabaseNow}, true
+	case *postgres.Store:
+		return sweepSeedStore{getNamespace: s.GetNamespace, scans: s.UnmanagedScans(), now: s.DatabaseNow}, true
+	default:
+		return sweepSeedStore{getNamespace: nil, scans: nil, now: nil}, false
+	}
+}
+
 // SeedSweepTargetAndScan creates the sweep target targetName on the pool
-// poolName and starts a cloud sweep, through a second handle to the database
-// of the environment. It returns the sweep ID. The pool itself is made
-// through the API, so this helper only seeds the target and the scan.
+// poolName and starts a cloud sweep. It returns the sweep ID. The pool itself
+// is made through the API, so this helper only seeds the target and the scan.
+// No API route makes a sweep target, so this is a direct store write. The
+// binary server owns its database, so the write runs while the binary is
+// stopped.
 func (e *Env) SeedSweepTargetAndScan(
 	ctx context.Context, tb testing.TB, poolName, targetName string,
 ) string {
 	tb.Helper()
 
-	switch e.store {
-	case StoreSQLite:
-		opened, err := sqlite.Open(ctx, strings.TrimPrefix(e.dbURL, "sqlite:"))
-		if err != nil {
-			tb.Fatalf("open the seed database: %v", err)
-		}
+	var sweepID string
 
-		defer func() {
-			if err := opened.Close(); err != nil {
-				tb.Errorf("close the seed database: %v", err)
-			}
-		}()
+	e.withSweepStore(ctx, tb, func(st sweepSeedStore) error {
+		id, err := seedSweepTargetAndScan(ctx, st, poolName, targetName)
+		sweepID = id
 
-		return seedSweepTargetAndScan(
-			ctx, tb, poolName, targetName, opened.GetNamespace, opened.DatabaseNow, opened.UnmanagedScans(),
-		)
-	case StorePostgres:
-		opened, err := postgres.Open(ctx, e.dbURL)
-		if err != nil {
-			tb.Fatalf("open the seed database: %v", err)
-		}
+		return err
+	})
 
-		defer func() {
-			opened.CloseContext(ctx)
-		}()
-
-		return seedSweepTargetAndScan(
-			ctx, tb, poolName, targetName, opened.GetNamespace, opened.DatabaseNow, opened.UnmanagedScans(),
-		)
-	default:
-		tb.Fatalf("unknown store: %s", e.store)
-
-		return ""
-	}
+	return sweepID
 }
 
-// SweepStatus reads the status of the sweep sweepID through a second handle
-// to the database of the environment.
+// SweepStatus reads the status of the sweep sweepID.
 func (e *Env) SweepStatus(ctx context.Context, tb testing.TB, sweepID string) string {
 	tb.Helper()
 
-	switch e.store {
-	case StoreSQLite:
-		opened, err := sqlite.Open(ctx, strings.TrimPrefix(e.dbURL, "sqlite:"))
+	var status string
+
+	e.withSweepStore(ctx, tb, func(st sweepSeedStore) error {
+		scan, err := st.scans.Scan(ctx, Namespace, sweepID)
 		if err != nil {
-			tb.Fatalf("open the seed database: %v", err)
+			return fmt.Errorf("scan %s: %w", sweepID, err)
 		}
 
-		defer func() {
-			if err := opened.Close(); err != nil {
-				tb.Errorf("close the seed database: %v", err)
-			}
-		}()
+		status = string(scan.Status)
 
-		scan, err := opened.UnmanagedScans().Scan(ctx, Namespace, sweepID)
-		if err != nil {
-			tb.Fatalf("scan %s: %v", sweepID, err)
+		return nil
+	})
+
+	return status
+}
+
+// withSweepStore runs fn on the store of the environment. The in-process
+// server uses its own store. The binary server stops while fn runs on a second
+// handle, and starts again after it.
+func (e *Env) withSweepStore(ctx context.Context, tb testing.TB, fn func(st sweepSeedStore) error) {
+	tb.Helper()
+
+	run := func(st namespace.Store) error {
+		rows, ok := newSweepSeedStore(st)
+		if !ok {
+			return errNoSweepRows
 		}
 
-		return string(scan.Status)
-	case StorePostgres:
-		opened, err := postgres.Open(ctx, e.dbURL)
-		if err != nil {
-			tb.Fatalf("open the seed database: %v", err)
-		}
-
-		defer func() {
-			opened.CloseContext(ctx)
-		}()
-
-		scan, err := opened.UnmanagedScans().Scan(ctx, Namespace, sweepID)
-		if err != nil {
-			tb.Fatalf("scan %s: %v", sweepID, err)
-		}
-
-		return string(scan.Status)
-	default:
-		tb.Fatalf("unknown store: %s", e.store)
-
-		return ""
+		return fn(rows)
 	}
+
+	if e.binPath == "" {
+		if err := run(e.inprocess); err != nil {
+			tb.Fatalf("sweep store: %v", err)
+		}
+
+		return
+	}
+
+	e.StopServer(ctx, tb)
+	e.writeStopped(ctx, tb, run)
+	e.StartServer(ctx, tb)
 }
 
 // seedSweepTargetAndScan creates the target targetName on the pool poolName
-// and starts a cloud sweep with the namespace reader, the clock and the sweep
-// store.
+// and starts a cloud sweep.
 func seedSweepTargetAndScan(
-	ctx context.Context,
-	tb testing.TB,
-	poolName, targetName string,
-	getNamespace func(context.Context, namespace.Name) (namespace.Namespace, error),
-	databaseNow func(context.Context) (time.Time, error),
-	scans unmanaged.ScanStore,
-) string {
-	tb.Helper()
-
-	ns, err := getNamespace(ctx, Namespace)
+	ctx context.Context, st sweepSeedStore, poolName, targetName string,
+) (string, error) {
+	ns, err := st.getNamespace(ctx, Namespace)
 	if err != nil {
-		tb.Fatalf("namespace %s: %v", Namespace, err)
+		return "", fmt.Errorf("namespace %s: %w", Namespace, err)
 	}
 
 	fence := ns.Fence()
 
-	at, err := databaseNow(ctx)
+	at, err := st.now(ctx)
 	if err != nil {
-		tb.Fatalf("read the clock of the database: %v", err)
+		return "", fmt.Errorf("read the clock of the database: %w", err)
 	}
 
 	entry := audit.Entry{
 		At: at, Namespace: Namespace, Subject: "admin", IDPSubject: "", TokenID: "",
 		Action: "namespace:manage-sweeps", Object: "namespace:" + Namespace, Version: "", ValuePath: "",
-		ValueCount: nil, Changes: nil, SourceIP: "192.0.2.1", UserAgent: "test",
+		ValueCount: nil, Changes: nil, SourceIP: sweepSeedIP, UserAgent: sweepSeedAgent,
 		Channel: audit.ChannelAPI, Kind: audit.KindChange, Outcome: audit.OutcomeSuccess,
 		RequestID: "", ObjectID: "", PrevHash: "", Hash: "", Sequence: 0,
 		FenceVersion: fence.FailoverVersion, Reason: "", PrincipalKind: "", JobID: "", Origin: nil,
@@ -146,21 +148,26 @@ func seedSweepTargetAndScan(
 		Scopes: []unmanaged.TargetScope{
 			{Provider: "aws", Scope: "111111111111", Regions: nil},
 		},
-		Command: []string{"inventory-sweep"}, Every: 24 * time.Hour, Timeout: 0, Enabled: true,
+		Command: []string{"inventory-sweep"}, Every: sweepSeedEvery, Timeout: 0, Enabled: true,
 	}
 
-	if err := scans.CreateTarget(ctx, target, fence, entry); err != nil {
-		tb.Fatalf("create sweep target: %v", err)
+	scans := st.scans
+
+	if err = scans.CreateTarget(ctx, target, fence, entry); err != nil {
+		return "", fmt.Errorf("create sweep target: %w", err)
 	}
 
 	scan, err := scans.StartScan(ctx, unmanaged.Scan{
 		CreatedAt: at, EndedAt: time.Time{}, ID: "", Namespace: Namespace, Target: target.Name,
 		Kind: unmanaged.ScanCloud, Status: "", StartedBy: "", Reason: "", Scopes: nil,
-		Counts: unmanaged.ScanCounts{},
+		Counts: unmanaged.ScanCounts{
+			Records: 0, Managed: 0, Elsewhere: 0, NotInAnyUnit: 0, LeftBehind: 0,
+			ManagedTwice: 0, Resolved: 0, Rejected: 0, OutOfScope: 0,
+		},
 	}, fence, entry)
 	if err != nil {
-		tb.Fatalf("start sweep: %v", err)
+		return "", fmt.Errorf("start sweep: %w", err)
 	}
 
-	return scan.ID
+	return scan.ID, nil
 }

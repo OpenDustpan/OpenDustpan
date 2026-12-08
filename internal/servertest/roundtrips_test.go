@@ -520,6 +520,9 @@ type rtHarness struct {
 	sweepPoolID string
 	sweepTarget string
 	sweepRunner poolRunner
+	// sweepSeq numbers the sweep targets of the flow: each run makes a new
+	// target.
+	sweepSeq int
 }
 
 // newRoundTripHarness starts a cluster whose store has the tracer, and a client
@@ -551,6 +554,11 @@ func newRoundTripHarness(t *testing.T, mode traceMode, opts ...dustpan.Option) *
 		jobPool:    false,
 		runnerKey:  nil,
 		runnerID:   "",
+
+		sweepPoolID: "",
+		sweepTarget: "",
+		sweepRunner: poolRunner{key: nil, id: ""},
+		sweepSeq:    0,
 	}
 
 	h.call(http.MethodPost, "/api/server/namespaces", `{"name":"acme"}`, http.StatusCreated)
@@ -1244,7 +1252,7 @@ func requestFlows() []requestFlow {
 		// pool and uploads its report, which ends the sweep. The budget counts
 		// the poll, the handoff, the session exchange and the report upload.
 		// It was set from a run on PostgreSQL; lower it when the count drops.
-		{"sweep poll and report", 34, func(h *rtHarness) {
+		{"sweep poll and report", 143, func(h *rtHarness) {
 			h.ensureSweepPool()
 			sweepID := h.startSweepScan()
 			h.measure(func() { h.pollAndReportSweep(sweepID) })

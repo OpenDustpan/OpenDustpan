@@ -44,14 +44,20 @@ type sweepOperationReader interface {
 
 var _ runner.SweepReportStore = (*sweepReportStore)(nil)
 
+// sweepReportPorts are the stores that a sweepReportStore reads and writes.
+type sweepReportPorts struct {
+	blobs      blob.Store
+	secrets    *secret.Service
+	scans      unmanaged.ScanStore
+	operations sweepOperationReader
+	pools      runner.PoolStore
+}
+
 // newSweepReportStore returns the report store of the sweeps.
-func newSweepReportStore(
-	blobs blob.Store, secrets *secret.Service, scans unmanaged.ScanStore, operations sweepOperationReader,
-	pools runner.PoolStore, denials *sweepDenials,
-) *sweepReportStore {
+func newSweepReportStore(ports sweepReportPorts, denials *sweepDenials) *sweepReportStore {
 	return &sweepReportStore{
-		blobs: blobs, secrets: secrets, scans: scans, operations: operations, pools: pools, denials: denials,
-		log: denials.log,
+		blobs: ports.blobs, secrets: ports.secrets, scans: ports.scans, operations: ports.operations,
+		pools: ports.pools, denials: denials, log: denials.log,
 	}
 }
 
@@ -302,12 +308,11 @@ func checkLiveClaim(op durable.Operation, c durable.Claim, now time.Time) error 
 // checkSweepPool returns durable.ErrClaimLost when the pool of the claim is
 // no longer a pool of the namespace of the sweep with the sweep purpose. The
 // pool ID comes from the kind of the stored operation, never from the request.
-// It applies the rule of CheckSweepClaim: the purpose is sweeps and the fence
-// names the namespace of the pool.
+// It applies runner.CheckSweepPool, the pool rule of CheckSweepClaim.
 func (s *sweepReportStore) checkSweepPool(
 	ctx context.Context, op durable.Operation, fence namespace.Fence,
 ) error {
-	poolID, err := sweepPoolID(op.Kind)
+	poolID, err := runner.SweepPoolID(op.Kind)
 	if err != nil {
 		return fmt.Errorf("%w: %w", durable.ErrClaimLost, err)
 	}
@@ -317,31 +322,11 @@ func (s *sweepReportStore) checkSweepPool(
 		return fmt.Errorf("%w: the pool of the claim is not readable: %w", durable.ErrClaimLost, err)
 	}
 
-	if pool.Purpose != runner.PurposeSweeps {
-		return fmt.Errorf(
-			"%w: the pool of the claim runs %s, not sweeps", durable.ErrClaimLost, pool.Purpose,
-		)
-	}
-
-	if pool.Namespace != fence.Namespace {
-		return fmt.Errorf(
-			"%w: the pool of the claim belongs to %s, not %s", durable.ErrClaimLost, pool.Namespace,
-			fence.Namespace,
-		)
+	if err := runner.CheckSweepPool(pool, fence); err != nil {
+		return fmt.Errorf("%w: %w", durable.ErrClaimLost, err)
 	}
 
 	return nil
-}
-
-// sweepPoolID returns the pool ID of a sweep kind, or ErrInvalid for a kind
-// of another form.
-func sweepPoolID(kind durable.Kind) (string, error) {
-	id, ok := strings.CutPrefix(string(kind), string(runner.SweepKindPrefix))
-	if !ok || id == "" {
-		return "", fmt.Errorf("%w: kind %q is not a sweep kind", runner.ErrInvalid, kind)
-	}
-
-	return id, nil
 }
 
 // reportInput is one report write: the staged key, the data key scope, the
