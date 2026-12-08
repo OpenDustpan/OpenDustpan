@@ -182,11 +182,23 @@ func jobProxySandboxProxyServes(t *testing.T, cmd *exec.Cmd, stderr *routeBuffer
 		t.Errorf("CONNECT to the host of the rule = %d, want 502 from the dial", status)
 	}
 
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatalf("stop the launcher proxy mode: %v", err)
+	}
+
+	err := cmd.Wait()
 	out := stderr.String()
 
+	if err != nil {
+		t.Fatalf("the launcher proxy mode did not end with 0: %v\n%s", err, out)
+	}
+
+	// The blocked lines are flushed when the mode stops, so they are read
+	// after the end of the mode.
 	for _, want := range []string{
-		"blocked by the job proxy: CONNECT otherhost.jobproxy.test:80",
-		"blocked by the job proxy: CONNECT allowedhost.jobproxy.test:80",
+		"blocked by the job proxy: CONNECT allowedhost.jobproxy.test: session-refused",
+		"blocked by the job proxy: CONNECT otherhost.jobproxy.test: no-rule-host",
+		"blocked by the job proxy: CONNECT allowedhost.jobproxy.test: resolve-failed",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("the stderr of the proxy mode = %q, want it to hold %q", out, want)
@@ -197,14 +209,6 @@ func jobProxySandboxProxyServes(t *testing.T, cmd *exec.Cmd, stderr *routeBuffer
 		if strings.Contains(out, secret) {
 			t.Errorf("the stderr of the proxy mode holds the secret %q", routeMask(secret))
 		}
-	}
-
-	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
-		t.Fatalf("stop the launcher proxy mode: %v", err)
-	}
-
-	if err := cmd.Wait(); err != nil {
-		t.Fatalf("the launcher proxy mode did not end with 0: %v\n%s", err, out)
 	}
 }
 

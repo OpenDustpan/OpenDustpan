@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/fakecred"
 	"opendustpan.org/opendustpan/internal/runnerroute"
 	"opendustpan.org/opendustpan/pkg/runner"
 )
@@ -70,7 +71,7 @@ func TestAdapterReadsSpecEnv(t *testing.T) {
 		"credential of the first variable in Args": {
 			spec: specWith([]string{"run", "--token=" + proxyEnvValue}, []string{
 				"HTTP_PROXY=http://claim:" + proxyEnvValue + "@10.200.0.1:3128",
-				"HTTPS_PROXY=http://claim:another-credential-0123456789@10.200.0.1:3128",
+				"HTTPS_PROXY=" + fakecred.URL("http", "claim", "another-credential-0123456789", "10.200.0.1:3128", ""),
 			}),
 			want: nil, err: runnerroute.ErrProxyEnv,
 		},
@@ -78,7 +79,7 @@ func TestAdapterReadsSpecEnv(t *testing.T) {
 		// the last variable is in Args, and the first holds another.
 		"credential of the last variable in Args": {
 			spec: specWith([]string{"run", "--token=" + proxyEnvValue}, []string{
-				"HTTP_PROXY=http://claim:another-credential-0123456789@10.200.0.1:3128",
+				"HTTP_PROXY=" + fakecred.URL("http", "claim", "another-credential-0123456789", "10.200.0.1:3128", ""),
 				"HTTPS_PROXY=http://claim:" + proxyEnvValue + "@10.200.0.1:3128",
 			}),
 			want: nil, err: runnerroute.ErrProxyEnv,

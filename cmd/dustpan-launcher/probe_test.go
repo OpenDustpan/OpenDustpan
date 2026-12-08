@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/fakecred"
 	"opendustpan.org/opendustpan/internal/runnerroute"
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/launcher/run"
@@ -39,7 +40,7 @@ func TestProbeIsolation(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(&b, nil))
 
 	code := probeIsolationWith(
-		[]string{"HTTPS_PROXY=http://claim:credential@10.20.0.1:3128"}, srv.URL, log,
+		[]string{"HTTPS_PROXY=" + fakecred.URL("http", "claim", "credential", "10.20.0.1:3128", "")}, srv.URL, log,
 	)
 	if code != launcher.ExitCode(72) {
 		t.Fatalf("probeIsolationWith = %d, want 72", code)
@@ -73,7 +74,10 @@ func TestProbeIsolation(t *testing.T) {
 		var b strings.Builder
 
 		code := probeIsolationWith(
-			[]string{"https_proxy=http://claim:credential@10.20.0.1:3128"}, "https://127.0.0.1:1",
+			[]string{
+				"https_proxy=" + fakecred.URL("http", "claim", "credential", "10.20.0.1:3128", ""),
+			},
+			"https://127.0.0.1:1",
 			slog.New(slog.NewTextHandler(&b, nil)),
 		)
 		if code != launcher.ExitCode(runnerroute.ExitNetworkNotIsolated) {
@@ -108,7 +112,7 @@ func TestProbeIsolationFailsClosed(t *testing.T) {
 			var b strings.Builder
 
 			code := probeIsolationWith(
-				[]string{"HTTPS_PROXY=http://claim:credential@10.20.0.1:3128"}, tc.server,
+				[]string{"HTTPS_PROXY=" + fakecred.URL("http", "claim", "credential", "10.20.0.1:3128", "")}, tc.server,
 				slog.New(slog.NewTextHandler(&b, nil)),
 			)
 			if code != launcher.ExitCode(runnerroute.ExitNetworkNotIsolated) {

@@ -119,20 +119,6 @@ func TestProxyMode(t *testing.T) {
 		t.Errorf("CONNECT to the host of the rule = %d, want 502 from the dial", status)
 	}
 
-	out := errBuf.String()
-	for _, want := range []string{
-		"the job proxy of the claim listens",
-		"blocked by the job proxy: CONNECT other.example.test:443",
-	} {
-		if !strings.Contains(out, want) {
-			t.Errorf("the stderr of the mode = %q, want it to hold %q", out, want)
-		}
-	}
-
-	if strings.Contains(out, proxyCredential) {
-		t.Error("the stderr of the mode holds the session credential")
-	}
-
 	close(stop)
 
 	stopTimer := time.NewTimer(10 * time.Second)
@@ -145,6 +131,24 @@ func TestProxyMode(t *testing.T) {
 		}
 	case <-stopTimer.C:
 		t.Fatal("the proxy mode did not stop")
+	}
+
+	// The blocked lines are written by a queue that the close of the server
+	// flushes, so the lines are read after the mode ended.
+	out := errBuf.String()
+	for _, want := range []string{
+		"the job proxy of the claim listens",
+		"blocked by the job proxy: CONNECT srv.example.test: session-refused",
+		"blocked by the job proxy: CONNECT other.example.test: no-rule-host",
+		"blocked by the job proxy: CONNECT srv.example.test: resolve-failed",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the stderr of the mode = %q, want it to hold %q", out, want)
+		}
+	}
+
+	if strings.Contains(out, proxyCredential) {
+		t.Error("the stderr of the mode holds the session credential")
 	}
 }
 

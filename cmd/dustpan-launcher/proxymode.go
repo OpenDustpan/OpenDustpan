@@ -233,7 +233,9 @@ func stopProxy(served <-chan error, ln net.Listener, log *slog.Logger) launcher.
 		log.Error("close the listener of the job proxy", slog.Any("error", err))
 	}
 
-	if err := <-served; err != nil {
+	// The close above ends the serve with a closed-listener error. That error
+	// is the stop that this function asked for, not a failure of the proxy.
+	if err := <-served; err != nil && !errors.Is(err, net.ErrClosed) {
 		log.Error("serve the job proxy", slog.Any("error", err))
 
 		return launcher.ExitInternal
