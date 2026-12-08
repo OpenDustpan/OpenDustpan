@@ -248,6 +248,7 @@ func checkHostileInput(t *testing.T, f *budgetFixture) {
 	}
 
 	checkForgedRefusal(t)
+	checkDELInTokenID(t)
 }
 
 // checkForgedRefusal sends a refusal with a reason outside the closed list and
@@ -276,16 +277,21 @@ func checkForgedRefusal(t *testing.T) {
 	if text := fmt.Sprintf("%+v", e); strings.ContainsAny(text, "\r\n") || strings.Contains(text, "forged") {
 		t.Fatalf("entry holds the forged text: %+v", e)
 	}
+}
 
-	// A token ID with the control character DEL (0x7f) never reaches the entry.
-	del := &accesstoken.RefusalError{Reason: accesstoken.ReasonExpired, TokenID: "acc-1\x7fforged-id"}
-	rig = newRefusalRig(answerAuthenticator{err: del}, newRecordingStore(nil))
+// checkDELInTokenID sends a refusal whose token ID holds the control character
+// DEL (0x7f) to the decorator: the entry names no token.
+func checkDELInTokenID(t *testing.T) {
+	t.Helper()
 
-	if _, err := rig.decorator.AuthenticateToken(refusalCtx(t), guess()); !errors.Is(err, del) {
+	withDEL := &accesstoken.RefusalError{Reason: accesstoken.ReasonExpired, TokenID: "acc-1\x7fabc"}
+	rig := newRefusalRig(answerAuthenticator{err: withDEL}, newRecordingStore(nil))
+
+	if _, err := rig.decorator.AuthenticateToken(refusalCtx(t), guess()); !errors.Is(err, withDEL) {
 		t.Fatalf("err = %v, want the refusal unchanged", err)
 	}
 
-	if entries = rig.store.got(); len(entries) != 1 || entries[0].TokenID != "" ||
+	if entries := rig.store.got(); len(entries) != 1 || entries[0].TokenID != "" ||
 		entries[0].Subject != "token:unknown" ||
 		strings.Contains(fmt.Sprintf("%+v", entries[0]), "\x7f") {
 		t.Fatalf("entry of a token ID with DEL = %+v, want no token ID and no DEL", entries)

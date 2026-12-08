@@ -320,7 +320,7 @@ func TestAsRefusalNeverReturnsNil(t *testing.T) {
 
 	var typedNil *accesstoken.RefusalError
 
-	real := &accesstoken.RefusalError{Reason: accesstoken.ReasonExpired, TokenID: "acc-1"}
+	refused := &accesstoken.RefusalError{Reason: accesstoken.ReasonExpired, TokenID: "acc-1"}
 
 	for name, tc := range map[string]struct {
 		err    error
@@ -330,9 +330,9 @@ func TestAsRefusalNeverReturnsNil(t *testing.T) {
 		"a plain error":            {err: errStoreDown, wantOK: false},
 		"a typed nil":              {err: typedNil, wantOK: false},
 		"a wrapped typed nil":      {err: fmt.Errorf("wrap: %w", typedNil), wantOK: false},
-		"a refusal":                {err: real, wantOK: true},
-		"a wrapped refusal":        {err: fmt.Errorf("wrap: %w", real), wantOK: true},
-		"a joined refusal":         {err: errors.Join(errStoreDown, real), wantOK: true},
+		"a refusal":                {err: refused, wantOK: true},
+		"a wrapped refusal":        {err: fmt.Errorf("wrap: %w", refused), wantOK: true},
+		"a joined refusal":         {err: errors.Join(errStoreDown, refused), wantOK: true},
 		"a wrapped typed nil only": {err: errors.Join(errStoreDown, typedNil), wantOK: false},
 	} {
 		got, ok := accesstoken.AsRefusal(tc.err)
@@ -340,7 +340,7 @@ func TestAsRefusalNeverReturnsNil(t *testing.T) {
 			t.Errorf("%s: AsRefusal = %v, %v; want a non-nil pointer and %v", name, got, ok, tc.wantOK)
 		}
 
-		if ok && got != real {
+		if ok && got != refused {
 			t.Errorf("%s: AsRefusal returned another refusal than the one in the chain", name)
 		}
 	}
