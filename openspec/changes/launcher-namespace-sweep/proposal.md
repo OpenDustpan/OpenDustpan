@@ -70,6 +70,8 @@ The changes. A bullet that starts with "Part 2" is gated by task 0.3:
 - The launcher writes its mode to its log at the start, to the log of each step, and in the step end (NEW field `cleanupMode` of `protocol.StepEnd`). The server checks the value on an allowlist and stores it in the step record (NEW field `job.StepRecord.CleanupMode`). The jobs API shows it as `cleanupMode` of `JobStepRecord`.
 - A failed sweep or a refused start goes into the step end as the reason (NEW field `sweepFailure` of `protocol.StepEnd`). The server checks it on an allowlist. It writes the audit entry `runner.step.sweep-failed` with outcome failure, and the entry stores the reason (lead, 2026-12-05).
 - An e2e step proves that the end of the launcher as PID 1 ends every process of its namespace. The `pid1` tests run the launcher as PID 1 in a container with no privilege and all capabilities dropped. The unit tests cover mode `subreaper`.
+- The `pid1` e2e steps run from a NEW test image, e2e/testdata/launcher-pid1/Dockerfile: `FROM scratch` with the static launcher and a static step helper (NEW package e2e/launcherpid1/stephelper). The build helper `buildLauncherPID1Image` builds the two binaries and the image. The steps have the build constraint `e2e && launcherpid1` and their own Makefile target, `make launcher-pid1-smoke`, as `make compose-smoke` has. `make e2e` and the gate of the driver do not run them. Inside the target they never skip (lead, 2026-12-07).
+- Not part of this change: a CI job that runs `make launcher-pid1-smoke`. Agents do not edit the CI workflow files, so this is a separate task of the project owner (lead, 2026-12-07). The tasks file has it in its section "Owner task".
 
 Out of scope:
 
@@ -194,6 +196,7 @@ Questions considered and answered:
 - Can the scan miss a process that it cannot see? Yes, under a `hidepid` mount, a `/proc` of another namespace, or `EACCES`. So the launcher checks the visibility before each scan, and a failure gives the reason `proc` (lead, 2026-12-05).
 - Can the launcher hang on a stopped helper (part 2)? No. It waits in a goroutine and stops at the bound. It cannot signal the helper, so in mode `pid1` it exits, and the kernel ends the namespace (lead, 2026-12-05).
 - How do the `pid1` tests get a PID namespace? An e2e step starts the launcher as PID 1 in a container: `docker run` with no privilege and `--cap-drop=ALL`. No test uses `unshare`, and no test skips (lead, 2026-12-05).
+- Where do the `pid1` steps run, and with which image? From the image of `FROM scratch` with the static launcher and the static step helper, in the target `make launcher-pid1-smoke`, not in `make e2e` (lead, 2026-12-07). A `scratch` base pulls no image, so it is not a new test tool in CI and needs no digest. A CI job for the target is an owner task outside this change.
 
 - Does the server keep the reason of a failed sweep? Yes. The step end carries `sweepFailure`, and the audit entry `runner.step.sweep-failed` stores it (lead, 2026-12-05).
 
