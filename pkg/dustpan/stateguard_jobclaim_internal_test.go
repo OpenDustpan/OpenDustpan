@@ -136,7 +136,7 @@ func createClaimGuardWorkspace(t *testing.T, st *sqlite.Store, fence namespace.F
 		NamespaceID:  "",
 		CreatedAt:    time.Date(2026, time.November, 1, 12, 0, 0, 0, time.UTC),
 		UpdatedAt:    time.Date(2026, time.November, 1, 12, 0, 0, 0, time.UTC),
-		Lock:         workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
+		Lock:         workspace.Lock{TokenID: "", LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
 		LastRelease:  workspace.NoRelease(),
 		ID:           workspace.ID("ws-claim-" + string(name)),
 		Ref:          workspace.Ref{Namespace: "acme", Name: name},

@@ -142,7 +142,7 @@ func (s *jobTokenServer) putState(t *testing.T, name, state string) {
 	at := time.UnixMilli(1_700_000_000_000).UTC()
 	w := workspace.Workspace{
 		NamespaceID: "", CreatedAt: at, UpdatedAt: at,
-		Lock:        workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
+		Lock:        workspace.Lock{TokenID: "", LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
 		LastRelease: workspace.NoRelease(), ID: workspace.ID(ident.NewID("ws-")),
 		Ref: workspace.Ref{Namespace: "acme", Name: ref}, Revision: 1,
 		Overrides:    namespace.Overrides{Forced: false, Unlocked: false},

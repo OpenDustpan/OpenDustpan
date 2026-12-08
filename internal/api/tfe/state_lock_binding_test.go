@@ -6,12 +6,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/tfe"
 	"opendustpan.org/opendustpan/internal/baseurl"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 // twoTokenAuthenticator knows two tokens of one subject. Each token is a
@@ -19,11 +22,19 @@ import (
 type twoTokenAuthenticator struct{}
 
 func (twoTokenAuthenticator) AuthenticateToken(_ context.Context, raw string) (identity.Principal, error) {
-	ids := map[string]string{"token-a": "tok-a", "token-b": "tok-b", "token-session": ""}
+	ids := map[string]string{"token-a": "tok-a", "token-b": "tok-b", "token-session": "", "token-job": ""}
 
 	id, ok := ids[raw]
 	if !ok {
 		return identity.Principal{}, identity.ErrUnauthenticated
+	}
+
+	if raw == "token-job" {
+		return identity.Principal{
+			TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{},
+			Subject: "tester", DisplayName: "Tester", Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
+			Kind: "", Credential: identity.CredentialJobToken, JobID: "job-b",
+		}, nil
 	}
 
 	return identity.Principal{
@@ -42,11 +53,19 @@ func (twoTokenAuthenticator) AuthenticateToken(_ context.Context, raw string) (i
 func newTwoTokenHandler(t *testing.T, ws tfe.WorkspaceService, guard *fakeGuard) *tfe.Handler {
 	t.Helper()
 
+	return newTwoTokenHandlerWithAudit(t, ws, guard, newTestAudit())
+}
+
+func newTwoTokenHandlerWithAudit(
+	t *testing.T, ws tfe.WorkspaceService, guard *fakeGuard, entries *testAudit,
+) *tfe.Handler {
+	t.Helper()
+
 	h, err := tfe.NewHandler(tfe.Config{
 		Registry:      nil,
 		Authenticator: twoTokenAuthenticator{}, Authorizer: allowAll(), AddressGate: nil,
 		Logger: slog.New(slog.DiscardHandler), Namespaces: newTestNamespaces(t), Workspaces: ws, OutputChecker: nil,
-		BaseURL: baseurl.Resolver{}, Audit: newTestAudit(), OnAuditFailure: nil, DenialLimiter: nil, Gate: nil,
+		BaseURL: baseurl.Resolver{}, Audit: entries, OnAuditFailure: nil, DenialLimiter: nil, Gate: nil,
 		MaxStateBytes: 0, Sessions: nil, SessionPolicy: nil, StateGuard: guard, Placer: testPlacer(), Pools: nil,
 	})
 	if err != nil {
@@ -99,6 +118,150 @@ func TestDeclareBindsTheLockToTheTokenThatTookIt(t *testing.T) {
 			if tc.wantCode == http.StatusForbidden &&
 				(!strings.Contains(rec.Body.String(), "gate.limited") || ws.count() != 0) {
 				t.Fatalf("body = %s with %d declares, want gate.limited and none", rec.Body, ws.count())
+			}
+		})
+	}
+}
+
+// TestDeclareRefusesALockWithNoTokenID holds the lock with an empty token ID,
+// as a lock that a console session, a job token or the bootstrap token took.
+// A job token of the same subject declares. The lock names no one token, so
+// the job token does not pass as the holder: the full guard runs, refuses, and
+// the route answers 403 with one denied audit entry and no declare. It fails
+// when the holder check accepts an empty token ID.
+func TestDeclareRefusesALockWithNoTokenID(t *testing.T) {
+	t.Parallel()
+
+	limited := guardRefusals()[1]
+	ws := lockedByWorkspaces{writeCounter: newWriteCounter(), holder: "tester", tokenID: ""}
+	guard := newFakeGuard(limited.err)
+	entries := newTestAudit()
+
+	req := createStateRequest(t, "/api/v2/workspaces/ws-test123/state-versions", stateCreateBody(1, "{}"))
+	req.Header.Set("Authorization", "Bearer token-job")
+
+	rec := httptest.NewRecorder()
+	newTwoTokenHandlerWithAudit(t, ws, guard, entries).ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusForbidden || len(guard.seen) != 1 || ws.count() != 0 {
+		t.Fatalf("declare answers %d with %d checks and %d declares, want 403, 1 and 0: %s",
+			rec.Code, len(guard.seen), ws.count(), rec.Body)
+	}
+
+	entries.mu.Lock()
+	defer entries.mu.Unlock()
+
+	var denied int
+
+	for i := range entries.entries {
+		if entries.entries[i].Outcome == audit.OutcomeDenied {
+			denied++
+		}
+	}
+
+	if denied != 1 {
+		t.Fatalf("denied audit entries = %d, want 1: %+v", denied, entries.entries)
+	}
+}
+
+// lockTakingWorkspaces keeps the lock that the lock route takes, with the
+// token that the route passes to the workspace service.
+type lockTakingWorkspaces struct {
+	*writeCounter
+
+	mu   *sync.Mutex
+	lock *workspace.Lock
+}
+
+func (l lockTakingWorkspaces) LockForJobInCollection(
+	ctx context.Context, _ workspace.ID, holder, reason, _ string,
+) (workspace.Workspace, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	*l.lock = workspace.Lock{
+		LockedAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), ID: "lock-1", Holder: holder, Reason: reason,
+		TokenID: workspace.LockTokenFrom(ctx),
+	}
+
+	w, err := l.writeCounter.GetByID(ctx, "ws-test123")
+	w.Lock = *l.lock
+
+	return w, err
+}
+
+func (l lockTakingWorkspaces) GetByID(ctx context.Context, id workspace.ID) (workspace.Workspace, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	w, err := l.writeCounter.GetByID(ctx, id)
+	w.Lock = *l.lock
+
+	return w, err
+}
+
+// TestLockRouteStoresTheCallerToken takes the lock through the lock route with
+// token A, then declares with token A and with token B of the same subject.
+// Token A holds the lock and meets no guard. Token B meets the guard and gets
+// 403. It fails when the lock route stops passing the token of the caller to
+// the workspace service.
+func TestLockRouteStoresTheCallerToken(t *testing.T) {
+	t.Parallel()
+
+	limited := guardRefusals()[1]
+
+	tests := []struct {
+		name      string
+		token     string
+		wantCode  int
+		wantGuard int
+	}{
+		{name: "the token that took the lock", token: "token-a", wantCode: http.StatusCreated, wantGuard: 0},
+		{name: "another token of the same subject", token: "token-b", wantCode: http.StatusForbidden, wantGuard: 1},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			ws := lockTakingWorkspaces{writeCounter: newWriteCounter(), mu: &sync.Mutex{}, lock: &workspace.Lock{
+				LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: "",
+			}}
+			// The guard lets the lock request pass and refuses the declare of
+			// another token, so the declare check is the only refusal.
+			guard := newFakeGuard(nil)
+			h := newTwoTokenHandler(t, ws, guard)
+
+			lockReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost,
+				"/api/v2/workspaces/ws-test123/actions/lock", strings.NewReader(`{"reason":"apply"}`))
+			lockReq.Header.Set("Authorization", "Bearer token-a")
+			lockReq.Header.Set("Content-Type", "application/vnd.api+json")
+
+			lockRec := httptest.NewRecorder()
+			h.ServeHTTP(lockRec, lockReq)
+
+			if lockRec.Code != http.StatusOK {
+				t.Fatalf("lock answers %d, want 200: %s", lockRec.Code, lockRec.Body)
+			}
+
+			guard.mu.Lock()
+			guard.err = limited.err
+			guard.seen = nil
+			guard.mu.Unlock()
+
+			req := createStateRequest(t, "/api/v2/workspaces/ws-test123/state-versions", stateCreateBody(1, "{}"))
+			req.Header.Set("Authorization", "Bearer "+tc.token)
+
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+
+			guard.mu.Lock()
+			seen := len(guard.seen)
+			guard.mu.Unlock()
+
+			if rec.Code != tc.wantCode || seen != tc.wantGuard {
+				t.Fatalf("declare answers %d with %d checks, want %d and %d: %s",
+					rec.Code, seen, tc.wantCode, tc.wantGuard, rec.Body)
 			}
 		})
 	}

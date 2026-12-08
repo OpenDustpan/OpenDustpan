@@ -36,7 +36,7 @@ const (
 
 // unlockedLock returns the lock of a unit that no principal holds.
 func unlockedLock() workspace.Lock {
-	return workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""}
+	return workspace.Lock{TokenID: "", LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""}
 }
 
 // fakeUnits is an in-memory workspace service for the handler tests. It keeps
@@ -161,7 +161,7 @@ func (f *fakeUnits) LockWithIDForJob(
 		return workspace.Workspace{}, workspace.ErrLocked
 	}
 
-	f.ws.Lock = workspace.Lock{LockedAt: time.Now().UTC(), ID: lockID, Holder: holder, Reason: reason}
+	f.ws.Lock = workspace.Lock{TokenID: "", LockedAt: time.Now().UTC(), ID: lockID, Holder: holder, Reason: reason}
 
 	return f.ws, nil
 }
@@ -1071,9 +1071,9 @@ func TestLockedBodyNamesTheRefusingLock(t *testing.T) {
 	t.Parallel()
 
 	units := newFakeUnits(true)
-	units.ws.Lock = workspace.Lock{LockedAt: time.Now().UTC(), ID: "lock-now", Holder: "carol", Reason: ""}
+	units.ws.Lock = workspace.Lock{TokenID: "", LockedAt: time.Now().UTC(), ID: "lock-now", Holder: "carol", Reason: ""}
 	units.lockErr = &workspace.LockRefusedError{
-		Lock: workspace.Lock{LockedAt: time.Now().UTC(), ID: "lock-dana", Holder: "dana", Reason: ""},
+		Lock: workspace.Lock{TokenID: "", LockedAt: time.Now().UTC(), ID: "lock-dana", Holder: "dana", Reason: ""},
 		Err:  workspace.ErrLocked,
 	}
 

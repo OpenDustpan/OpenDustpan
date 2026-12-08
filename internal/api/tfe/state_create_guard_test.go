@@ -86,12 +86,14 @@ func TestUnlockedDeclareMeetsTheAccessLimit(t *testing.T) {
 func TestLockedDeclareAsksNoGuard(t *testing.T) {
 	t.Parallel()
 
-	ws := lockedByWorkspaces{writeCounter: newWriteCounter(), holder: "tester", tokenID: ""}
+	ws := lockedByWorkspaces{writeCounter: newWriteCounter(), holder: "tester", tokenID: "tok-a"}
 	guard := newFakeGuard(guardRefusals()[1].err)
 
 	req := createStateRequest(t, "/api/v2/workspaces/ws-test123/state-versions", stateCreateBody(1, "{}"))
+	req.Header.Set("Authorization", "Bearer token-a")
+
 	rec := httptest.NewRecorder()
-	newGuardedHandler(t, ws, guard).ServeHTTP(rec, req)
+	newTwoTokenHandler(t, ws, guard).ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusCreated || ws.count() != 1 || len(guard.seen) != 0 {
 		t.Fatalf("declare answers %d with %d declares and %d checks, want 201, 1 and 0: %s",

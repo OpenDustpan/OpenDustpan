@@ -180,7 +180,7 @@ func createGateWorkspace(t *testing.T, st *sqlite.Store, id workspace.ID, name w
 		NamespaceID: "",
 		CreatedAt:   now,
 		UpdatedAt:   now,
-		Lock:        workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
+		Lock:        workspace.Lock{TokenID: "", LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
 		LastRelease: workspace.NoRelease(),
 		ID:          id,
 		Ref:         workspace.Ref{Namespace: "acme", Name: name},

@@ -1011,14 +1011,14 @@ func testToolLockIndependent(t *testing.T, s Store) {
 	}
 
 	w.Revision++
-	w.Lock = workspace.Lock{LockedAt: now(), ID: "lock-1", Holder: "ci", Reason: "plan"}
+	w.Lock = workspace.Lock{TokenID: "", LockedAt: now(), ID: "lock-1", Holder: "ci", Reason: "plan"}
 
 	if err := s.SaveWorkspace(t.Context(), w, f.ns.Fence()); err != nil {
 		t.Fatalf("SaveWorkspace with a tool lock: %v", err)
 	}
 
 	w.Revision++
-	w.Lock = workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""}
+	w.Lock = workspace.Lock{TokenID: "", LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""}
 
 	if err := s.SaveWorkspace(t.Context(), w, f.ns.Fence()); err != nil {
 		t.Fatalf("SaveWorkspace with the tool lock released: %v", err)

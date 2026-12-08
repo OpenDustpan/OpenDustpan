@@ -239,7 +239,7 @@ func createClaimWorkspace(t *testing.T, b ClaimBackend, ns *namespace.Namespace,
 		NamespaceID:  ns.ID,
 		CreatedAt:    claimNow(),
 		UpdatedAt:    claimNow(),
-		Lock:         workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
+		Lock:         workspace.Lock{TokenID: "", LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
 		LastRelease:  workspace.NoRelease(),
 		InCollection: false,
 		Overrides:    namespace.Overrides{Forced: false, Unlocked: false},
@@ -1577,7 +1577,7 @@ func claimLockAfterPreCheck(t *testing.T, w *claimWorld) {
 			return
 		}
 
-		ws.Lock = workspace.Lock{LockedAt: claimNow(), ID: "lock-1", Holder: claimBob, Reason: "plan"}
+		ws.Lock = workspace.Lock{TokenID: "", LockedAt: claimNow(), ID: "lock-1", Holder: claimBob, Reason: "plan"}
 		ws.Revision++
 
 		if err = w.backend.SaveWorkspace(t.Context(), ws, w.acme); err != nil {
@@ -1684,7 +1684,7 @@ func claimDeletedWorkspace(t *testing.T, w *claimWorld) {
 	// A workspace with no state version, so that its delete is allowed.
 	gone := workspace.Workspace{
 		NamespaceID: "", CreatedAt: claimNow(), UpdatedAt: claimNow(),
-		Lock:        workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
+		Lock:        workspace.Lock{TokenID: "", LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
 		LastRelease: workspace.NoRelease(), InCollection: false,
 		Overrides: namespace.Overrides{Forced: false, Unlocked: false},
 		Origin:    identity.StateOrigin{Job: "", Commit: ""}, ID: "ws-gone",

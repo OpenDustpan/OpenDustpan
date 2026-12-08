@@ -742,6 +742,7 @@ func seedLockedWorkspace(t *testing.T, f *fixture, name string) {
 		CreatedAt:   time.Now(),
 		UpdatedAt:   time.Now(),
 		Lock: workspace.Lock{
+			TokenID:  "",
 			LockedAt: time.Now(),
 			ID:       "lock-1",
 			Holder:   "admin",

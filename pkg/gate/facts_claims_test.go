@@ -66,7 +66,7 @@ func newClaimEnv(t *testing.T, subjects gate.SubjectSource) swEnv {
 		NamespaceID:  "",
 		CreatedAt:    claimTime(),
 		UpdatedAt:    claimTime(),
-		Lock:         workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
+		Lock:         workspace.Lock{TokenID: "", LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
 		LastRelease:  workspace.NoRelease(),
 		ID:           workspace.ID("ws-test-web"),
 		Ref:          workspace.Ref{Namespace: "acme", Name: "web"},

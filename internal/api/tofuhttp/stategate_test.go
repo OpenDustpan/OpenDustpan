@@ -189,7 +189,7 @@ func lockedBy(id, holder string) func(u *fakeUnits) {
 		u.mu.Lock()
 		defer u.mu.Unlock()
 
-		u.ws.Lock = workspace.Lock{LockedAt: u.ws.CreatedAt, ID: id, Holder: holder, Reason: ""}
+		u.ws.Lock = workspace.Lock{TokenID: "", LockedAt: u.ws.CreatedAt, ID: id, Holder: holder, Reason: ""}
 	}
 }
 

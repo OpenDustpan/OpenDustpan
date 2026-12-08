@@ -265,6 +265,14 @@ func (h *Handler) createStateVersion(
 // subject match of the lock, on the domain refusal of an unlocked write, or on
 // the access limit at the lock.
 func holdsLock(ws workspace.Workspace, p identity.Principal) bool {
+	// A lock with an empty token ID never counts as held by the caller. A
+	// console session, a job token and the bootstrap token have no stored
+	// access token ID, so an empty ID names no one token: two such callers of
+	// one subject would match each other. Such a write runs the full guard.
+	if ws.Lock.TokenID == "" {
+		return false
+	}
+
 	return ws.Lock.Locked() && ws.Lock.Holder == p.Subject && ws.Lock.TokenID == p.TokenID
 }
 
