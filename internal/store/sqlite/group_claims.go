@@ -25,14 +25,17 @@ func (s *Store) GroupMapper() *groupclaims.Mapper {
 
 // GroupClaimApplier returns the principal.GroupClaimApplier over the
 // memberships of the store. It reads the mapping with mapper. A nil mapper
-// is the one of GroupMapper. It applies no rule for protected groups: the
-// store keeps no data for those rules yet.
-func (s *Store) GroupClaimApplier(mapper principal.GroupMapper) *groupclaims.Applier {
+// is the one of GroupMapper. protected reports which groups are protected; a
+// nil function treats every group as protected.
+func (s *Store) GroupClaimApplier(
+	mapper principal.GroupMapper,
+	protected groupclaims.ProtectedGroups,
+) *groupclaims.Applier {
 	if mapper == nil {
 		mapper = s.GroupMapper()
 	}
 
-	return groupclaims.NewApplier(claimRunner{s: s}, mapper)
+	return groupclaims.NewApplier(claimRunner{s: s}, mapper, protected)
 }
 
 // PutGroupMapping implements principal.GroupMappingStore.
@@ -239,18 +242,24 @@ type claimTx struct {
 	claimReads
 }
 
-// GroupSource implements groupclaims.Tx.
-func (t claimTx) GroupSource(ctx context.Context, groupID string) (string, bool, error) {
-	source, err := t.q.GroupSource(ctx, groupID)
+// Group implements groupclaims.Tx.
+func (t claimTx) Group(ctx context.Context, groupID string) (groupclaims.GroupInfo, bool, error) {
+	row, err := t.q.GetGroup(ctx, groupID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", false, nil
+		return groupclaims.GroupInfo{Source: "", ClosedToIdentityProvider: false}, false, nil
 	}
 
 	if err != nil {
-		return "", false, fmt.Errorf("select group source: %w", err)
+		return groupclaims.GroupInfo{
+			Source:                   "",
+			ClosedToIdentityProvider: false,
+		}, false, fmt.Errorf(
+			"select group: %w",
+			err,
+		)
 	}
 
-	return source, true, nil
+	return groupclaims.GroupInfo{Source: row.Source, ClosedToIdentityProvider: row.ClosedToIdentityProvider}, true, nil
 }
 
 // Memberships implements groupclaims.Tx.
