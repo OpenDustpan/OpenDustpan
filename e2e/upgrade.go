@@ -413,6 +413,7 @@ func NewEnvWithBinary(ctx context.Context, tb testing.TB, cli Install, store Sto
 		claimTiming:            false,
 		issuer:                 nil,
 		ldap:                   nil,
+		ldapGroups:             false,
 		disableJournaling:      false,
 		ipAllowlists:           false,
 		signIn:                 false,
