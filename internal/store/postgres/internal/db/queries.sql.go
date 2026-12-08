@@ -25014,14 +25014,14 @@ WHERE ctid IN (
     SELECT r.ctid FROM git_host_event_receipts AS r
     WHERE r.received_at_ms < $1::bigint
     ORDER BY r.ctid
-    FOR UPDATE SKIP LOCKED
+    FOR UPDATE
 )
 `
 
-// Deletes the receipts that are older than before_ms. It locks the rows in the order of ctid and skips a
-// row that another transaction has locked, so two purges with overlapping sets never wait for each other
-// and never deadlock. The transaction that holds the lock deletes the skipped row, and each purge counts
-// only the rows that it deleted, so the counter stays exact.
+// Deletes the receipts that are older than before_ms. It locks the rows in the order of ctid first, so two
+// purges with overlapping sets take the row locks in the same order and never deadlock. A purge waits for
+// the lock of another purge, then finds the row deleted and counts only the rows that it deleted, so the
+// counter stays exact and a writer does not see a full table that another purge is about to empty.
 func (q *Queries) PurgeGitHostEventReceipts(ctx context.Context, beforeMs int64) (int64, error) {
 	result, err := q.db.Exec(ctx, purgeGitHostEventReceipts, beforeMs)
 	if err != nil {
