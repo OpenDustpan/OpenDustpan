@@ -56,3 +56,6 @@ func openParent(dir string) (string, func() error, error) {
 
 	return "/proc/self/fd/" + strconv.Itoa(fd), closeFn, nil
 }
+
+// devIno returns the device and the inode of a node.
+func devIno(st *syscall.Stat_t) [2]uint64 { return [2]uint64{st.Dev, st.Ino} }
