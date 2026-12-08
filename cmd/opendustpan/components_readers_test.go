@@ -157,7 +157,7 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 	// writes to the outbox of the sinks for the sign-in routes only.
 	"sinks": {
 		"allHandlers": "api", "mountAPI": "api", "newSinksHandler": "api",
-		"newNotifyDispatcher": "worker", "newNotifyWorker": "worker",
+		"newNotifyDispatcher": "worker", "newNotifyWorker": "worker", "newSubscriptionService": "api",
 		"removalAlertServiceOf": "api", "sinkSenders": "api",
 	},
 }
