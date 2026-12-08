@@ -337,7 +337,8 @@ CREATE TABLE grants (
     created_at_ms INTEGER NOT NULL,
     created_by    TEXT    NOT NULL DEFAULT '',
     revoked_at_ms INTEGER,
-    revoked_by    TEXT    NOT NULL DEFAULT ''
+    revoked_by    TEXT    NOT NULL DEFAULT '',
+    expires_at_ms INTEGER
 ) STRICT;
 
 CREATE TABLE audit_sink_cursors (

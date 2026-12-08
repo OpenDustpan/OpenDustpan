@@ -37,6 +37,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	denials "opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/errcode"
@@ -93,12 +94,13 @@ type roleListResponse struct {
 //
 // Contract: never remove or rename these fields.
 type grantResponse struct {
-	ID        string `json:"id"`
-	Subject   string `json:"subject"`
-	Role      string `json:"role"`
-	Object    string `json:"object"`
-	CreatedAt string `json:"createdAt"`
-	CreatedBy string `json:"createdBy"`
+	ID        string  `json:"id"`
+	Subject   string  `json:"subject"`
+	Role      string  `json:"role"`
+	Object    string  `json:"object"`
+	CreatedAt string  `json:"createdAt"`
+	CreatedBy string  `json:"createdBy"`
+	ExpiresAt *string `json:"expiresAt,omitempty"`
 }
 
 // listedGrantResponse is one grant of a list on the wire, with its holder:
@@ -134,8 +136,9 @@ type roleRequest struct {
 
 // grantRequest is the body of a grant.
 type grantRequest struct {
-	Subject *string `json:"subject"`
-	Role    *string `json:"role"`
+	Subject   *string `json:"subject"`
+	Role      *string `json:"role"`
+	ExpiresAt *string `json:"expiresAt"`
 }
 
 func roleOf(r access.Role) roleResponse {
@@ -156,6 +159,11 @@ func roleOf(r access.Role) roleResponse {
 }
 
 func grantOf(g access.Grant) grantResponse {
+	var expiresAt *string
+	if g.ExpiresAt != nil {
+		v := wireTime(*g.ExpiresAt)
+		expiresAt = &v
+	}
 	return grantResponse{
 		ID:        g.ID,
 		Subject:   g.Subject.String(),
@@ -163,6 +171,7 @@ func grantOf(g access.Grant) grantResponse {
 		Object:    g.Object.String(),
 		CreatedAt: wireTime(g.CreatedAt),
 		CreatedBy: g.CreatedBy,
+		ExpiresAt: expiresAt,
 	}
 }
 
@@ -642,11 +651,20 @@ func createGrant(
 		return failed(object), err
 	}
 
+	var expiresAt *time.Time
+	if req.ExpiresAt != nil {
+		parsed, parseErr := time.Parse(time.RFC3339, *req.ExpiresAt)
+		if parseErr != nil {
+			return failed(object), errGrantBody
+		}
+		expiresAt = &parsed
+	}
+
 	g, err := svc.Grant(
 		r.Context(),
 		c.e,
 		c.p,
-		access.GrantInput{ExpiresAt: nil, Object: c.obj, Role: *req.Role, Subject: subject},
+		access.GrantInput{ExpiresAt: expiresAt, Object: c.obj, Role: *req.Role, Subject: subject},
 	)
 	if err != nil {
 		return failed(strings.Join([]string{object, subject.String(), roleText(*req.Role)}, " ")), err

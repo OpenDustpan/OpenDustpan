@@ -453,6 +453,7 @@ CREATE TABLE grants (
     created_by text DEFAULT ''::text NOT NULL,
     revoked_at_ms bigint,
     revoked_by text DEFAULT ''::text NOT NULL,
+    expires_at_ms bigint,
     CONSTRAINT grants_id_check CHECK ((id ~ '^grt-[A-Za-z0-9_.-]{1,60}$'::text))
 );
 

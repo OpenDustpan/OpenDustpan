@@ -81,6 +81,7 @@ type Authorizer struct {
 	units       Units
 	principals  PrincipalNamespaces
 	settings    Settings
+	now         func() time.Time
 	// chains holds the chain of an object by its wire form, read before
 	// the transaction of a write: the copy of an Authorizer that checks in
 	// that transaction reads no other port. Nil reads each chain.
@@ -101,9 +102,13 @@ func NewAuthorizer(cfg AuthorizerConfig) (*Authorizer, error) {
 		return nil, fmt.Errorf("%w: principals", ErrMissingDependency)
 	}
 
+	now := cfg.Now
+	if now == nil {
+		now = time.Now
+	}
 	return &Authorizer{
 		store: cfg.Store, callers: cfg.Callers, collections: cfg.Collections, units: cfg.Units,
-		principals: cfg.Principals, settings: nil, chains: nil,
+		principals: cfg.Principals, settings: nil, now: now, chains: nil,
 	}, nil
 }
 
@@ -340,6 +345,16 @@ func (a *Authorizer) ListObjects(ctx context.Context, p identity.Principal, acti
 	return out, nil
 }
 
+// clock returns the current time of the Authorizer. A nil clock reads
+// time.Now, so a zero Authorizer that a test builds still decides.
+func (a *Authorizer) clock() time.Time {
+	if a.now == nil {
+		return time.Now()
+	}
+
+	return a.now()
+}
+
 // scopeFor returns the scope of the grants with a role that holds action.
 func (a *Authorizer) scopeFor(ctx context.Context, subjects []Subject, action identity.Action) (Scope, error) {
 	none := Scope{Namespaces: nil, Collections: nil, Units: nil, Principals: nil}
@@ -371,6 +386,7 @@ func (a *Authorizer) reachGrants(ctx context.Context, subjects []Subject, action
 		return nil, fmt.Errorf("read grants: %w", err)
 	}
 
+	grants = liveGrants(grants, a.clock())
 	grants, err = a.confineGrants(ctx, grants)
 	if err != nil {
 		return nil, err
@@ -644,6 +660,7 @@ func (a *Authorizer) heldActions(ctx context.Context, p identity.Principal, obj 
 		return none, fmt.Errorf("read grants: %w", err)
 	}
 
+	grants = liveGrants(grants, a.clock())
 	grants, err = a.confineGrants(ctx, grants)
 	if err != nil {
 		return none, err

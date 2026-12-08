@@ -402,9 +402,14 @@ func (s *Service) Grant(ctx context.Context, e audit.Entry, granter identity.Pri
 		return Grant{}, err
 	}
 
+	expiresAt := normalizeGrantExpiry(in.ExpiresAt)
+	now := s.Now()
+	if err := validateGrantExpiry(expiresAt, now); err != nil {
+		return Grant{}, err
+	}
 	g := Grant{
-		ExpiresAt: nil,
-		CreatedAt: s.Now(), Condition: nil, Object: in.Object, ID: s.newID(grantIDPrefix),
+		ExpiresAt: expiresAt,
+		CreatedAt: now, Condition: nil, Object: in.Object, ID: s.newID(grantIDPrefix),
 		Role: role.ID, CreatedBy: granter.Subject, Subject: in.Subject,
 	}
 

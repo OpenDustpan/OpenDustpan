@@ -7,6 +7,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -249,6 +250,10 @@ func insertGrant(ctx context.Context, q *db.Queries, g access.Grant) error {
 		return fitErr
 	}
 
+	expiresAtMs, hasExpiry, err := codec.ExpiryToMs(g.ExpiresAt)
+	if err != nil {
+		return err
+	}
 	n, err := createGrantRow(ctx, q, db.CreateGrantParams{
 		ID:          g.ID,
 		Subject:     g.Subject.String(),
@@ -262,6 +267,7 @@ func insertGrant(ctx context.Context, q *db.Queries, g access.Grant) error {
 		Condition:   toNullText(g.Condition),
 		CreatedAtMs: codec.Millis(g.CreatedAt),
 		CreatedBy:   g.CreatedBy,
+		ExpiresAtMs: pgtype.Int8{Int64: expiresAtMs, Valid: hasExpiry},
 	})
 	if err != nil {
 		return err
@@ -1276,6 +1282,7 @@ func listedGrants(rows []db.ListGrantsOnRow) ([]access.ListedGrant, error) {
 			Condition:   r.Condition,
 			CreatedAtMs: r.CreatedAtMs,
 			CreatedBy:   r.CreatedBy,
+			ExpiresAtMs: r.ExpiresAtMs,
 		})
 		if err != nil {
 			return nil, err
@@ -1328,9 +1335,18 @@ func fromGrantRow(row db.GetGrantRow) (access.Grant, error) {
 		c := row.Condition.String
 		condition = &c
 	}
+	expiresAt, hasExpiry, err := codec.ExpiryFromMs(nullInt8Ptr(row.ExpiresAtMs))
+	if err != nil {
+		return access.Grant{}, fmt.Errorf("decode grant expiry: %w", err)
+	}
+
+	var expiresAtPtr *time.Time
+	if hasExpiry {
+		expiresAtPtr = &expiresAt
+	}
 
 	return access.Grant{
-		ExpiresAt: nil,
+		ExpiresAt: expiresAtPtr,
 		CreatedAt: codec.FromMillis(row.CreatedAtMs),
 		Condition: condition,
 		Object:    obj,
@@ -1445,6 +1461,14 @@ func toNullText(s *string) pgtype.Text {
 	return pgtype.Text{String: *s, Valid: true}
 }
 
+func nullInt8Ptr(v pgtype.Int8) *int64 {
+	if !v.Valid {
+		return nil
+	}
+	n := v.Int64
+	return &n
+}
+
 // inGrantTx runs fn, a grant write on an object in the namespace ns, with
 // its entry e. A write on the installation (ns "") takes the zero fence and
 // appends e in the scope @server. Any other write takes the fence of ns, and
@@ -1487,6 +1511,43 @@ func (s *Store) inRevokingGrantTx(
 	}
 
 	return s.inRevokingFencedTx(ctx, fence, e, rev, fn)
+}
+
+// ExpireGrants implements access.GrantExpirer.
+func (s *Store) ExpireGrants(
+	ctx context.Context, fence namespace.Fence, now time.Time, limit int, e audit.Entry,
+) ([]string, error) {
+	if limit < 1 {
+		return nil, nil
+	}
+	if err := checkFencedEntry(fence, e); err != nil {
+		return nil, err
+	}
+
+	var ids []string
+	err := s.inFencedTx(ctx, fence, func(q *db.Queries) error {
+		rows, err := q.ExpireGrants(ctx, db.ExpireGrantsParams{
+			RevokedBy:   e.Subject,
+			Namespace:   fence.Namespace.String(),
+			ExpiresAtMs: pgtype.Int8{Int64: codec.Millis(now), Valid: true},
+			Limit:       clampInt32(limit),
+		})
+		if err != nil {
+			return fmt.Errorf("expire grants: %w", err)
+		}
+		ids = rows
+		if len(ids) == 0 {
+			return nil
+		}
+		if _, err := appendAuditEntry(ctx, q, e); err != nil {
+			return fmt.Errorf("append audit entry: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return ids, nil
 }
 
 // grantInNamespace returns access.ErrNotFound when no current grant with
