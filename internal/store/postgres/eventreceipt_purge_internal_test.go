@@ -117,7 +117,10 @@ func beginPlanTx(t *testing.T, s *Store, p purgePlan) pgx.Tx {
 	t.Cleanup(func() {
 		// The commit ends the transaction, so a closed transaction is not an
 		// error here, and the test checks the commit.
-		if rbErr := tx.Rollback(context.WithoutCancel(t.Context())); rbErr != nil && !errors.Is(rbErr, pgx.ErrTxClosed) {
+		if rbErr := tx.Rollback(
+			context.WithoutCancel(t.Context()),
+		); rbErr != nil &&
+			!errors.Is(rbErr, pgx.ErrTxClosed) {
 			t.Errorf("roll back the transaction of the %s: %v", p.name, rbErr)
 		}
 	})
