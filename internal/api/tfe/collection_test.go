@@ -12,13 +12,24 @@ import (
 	"opendustpan.org/opendustpan/internal/api/tfe"
 	"opendustpan.org/opendustpan/internal/api/tofuunit"
 	"opendustpan.org/opendustpan/internal/baseurl"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/collection"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 // newPlacedHandler returns a production Handler over stubWorkspaces whose
 // Placer is placer and whose workspace service is workspaces.
 func newPlacedHandler(t *testing.T, placer *tofuunit.Placer, workspaces tfe.WorkspaceService) *tfe.Handler {
+	t.Helper()
+
+	return newPlacedHandlerEntries(t, placer, workspaces, newTestAudit())
+}
+
+// newPlacedHandlerEntries is newPlacedHandler with the audit store of the test.
+func newPlacedHandlerEntries(
+	t *testing.T, placer *tofuunit.Placer, workspaces tfe.WorkspaceService, entries *testAudit,
+) *tfe.Handler {
 	t.Helper()
 
 	handler, err := tfe.NewHandler(tfe.Config{
@@ -31,7 +42,7 @@ func newPlacedHandler(t *testing.T, placer *tofuunit.Placer, workspaces tfe.Work
 		Workspaces:     workspaces,
 		OutputChecker:  nil,
 		BaseURL:        baseurl.Resolver{},
-		Audit:          newTestAudit(),
+		Audit:          entries,
 		Gate:           nil,
 		MaxStateBytes:  0,
 		OnAuditFailure: nil,
@@ -190,11 +201,87 @@ func TestHandlerRefusesAWorkspaceInNoCollectionWhenTheServiceDoesNot(t *testing.
 			req.Header.Set("Authorization", "Bearer test-token")
 
 			rec := httptest.NewRecorder()
-			newPlacedHandler(t, placer, acceptingWorkspaces{stubWorkspaces: stubWorkspaces{}}).ServeHTTP(rec, req)
+			entries := newTestAudit()
+			newPlacedHandlerEntries(
+				t, placer, acceptingWorkspaces{stubWorkspaces: stubWorkspaces{}}, entries,
+			).ServeHTTP(rec, req)
 
 			if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "unit.no-collection") {
 				t.Fatalf("%s = %d %s, want 409 with unit.no-collection", rq.name, rec.Code, rec.Body.String())
 			}
+
+			denied := deniedEntriesWithReason(entries, "workspace is in no collection")
+			if len(denied) != 1 || denied[0].Action != string(identity.ActionUnitWrite) {
+				t.Fatalf("%s entries = %+v, want one denied unit:write entry with the reason", rq.name, denied)
+			}
 		})
 	}
+}
+
+// TestPlacementOffRefusalIsAudited proves that a write that the Placer cannot
+// check writes one denied entry with the unit and the reason. The call stays
+// refused: the answer is 501.
+func TestPlacementOffRefusalIsAudited(t *testing.T) {
+	t.Parallel()
+
+	requests := []struct {
+		name   string
+		target string
+		body   string
+	}{
+		{"lock", "/api/v2/workspaces/ws-test123/actions/lock", `{"data":{}}`},
+		{
+			"state version create", "/api/v2/workspaces/ws-test123/state-versions",
+			stateCreateBody(4, stateCreateOutputs()),
+		},
+	}
+
+	for _, rq := range requests {
+		t.Run(rq.name, func(t *testing.T) {
+			t.Parallel()
+
+			entries := newTestAudit()
+			req := httptest.NewRequestWithContext(
+				t.Context(), http.MethodPost, rq.target, strings.NewReader(rq.body),
+			)
+			req.Header.Set("Authorization", "Bearer test-token")
+
+			rec := httptest.NewRecorder()
+			newPlacedHandlerEntries(
+				t, nil, noCollectionWorkspaces{stubWorkspaces: stubWorkspaces{}}, entries,
+			).ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusNotImplemented {
+				t.Fatalf("%s = %d %s, want 501", rq.name, rec.Code, rec.Body.String())
+			}
+
+			denied := placementOffEntries(entries)
+			if len(denied) != 1 || denied[0].Action != string(identity.ActionUnitWrite) {
+				t.Fatalf("entries = %+v, want one denied unit:write entry with the reason", denied)
+			}
+		})
+	}
+}
+
+// placementOffEntries returns the denied entries of a placement that is off.
+func placementOffEntries(entries *testAudit) []audit.Entry {
+	return deniedEntriesWithReason(entries, "workspace placement is not enabled")
+}
+
+// deniedEntriesWithReason returns the denied entries whose reason starts with
+// reason. The recorder appends the route to the reason.
+func deniedEntriesWithReason(entries *testAudit, reason string) []audit.Entry {
+	entries.mu.Lock()
+	defer entries.mu.Unlock()
+
+	var denied []audit.Entry
+
+	for i := range entries.entries {
+		e := &entries.entries[i]
+		if e.Outcome == audit.OutcomeDenied && strings.HasPrefix(e.Reason, reason) {
+			denied = append(denied, *e)
+		}
+	}
+
+	return denied
 }

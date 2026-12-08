@@ -111,6 +111,7 @@ func insertFirstHostToken(ctx context.Context, q *db.Queries, t accesstoken.Toke
 		CreatedAtMs: codec.Millis(t.CreatedAt),
 		ExpiresAtMs: codec.Millis(t.ExpiresAt),
 		CreatedBy:   t.CreatedBy,
+		MakerID:     t.MakerID,
 		PrincipalID: t.PrincipalID,
 		WindowMs:    accesstoken.HostFirstTokenWindow.Milliseconds(),
 	})

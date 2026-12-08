@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
@@ -18,12 +19,12 @@ type fakeMakers struct {
 	err error
 }
 
-func (f fakeMakers) CanActAs(_ context.Context, maker, _ string) (bool, error) {
+func (f fakeMakers) CanActAs(_ context.Context, maker access.Maker, _ string) (bool, error) {
 	if f.err != nil {
 		return false, f.err
 	}
 
-	return f.can[maker], nil
+	return f.can[maker.Subject], nil
 }
 
 // errDecide is the error of a checker that cannot decide.
@@ -369,5 +370,199 @@ func TestMakerWithNoPathRefusesAndRevokesOnBothChecks(t *testing.T) {
 				t.Fatalf("%d revocation entries, want 1", n)
 			}
 		})
+	}
+}
+
+// TestServiceTokenKeepsTheMakerByStableID makes a service token as a person
+// who is a principal and as an administrator who is not one. The first token
+// names the principal by its stable ID, and the check of the maker sends that
+// ID with the subject as a label. The second token has no ID, so only a
+// bootstrap subject can act as its maker.
+func TestServiceTokenKeepsTheMakerByStableID(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t, nil)
+	in := accesstoken.Input{
+		ExpiresAt: f.clock.Now().Add(accesstoken.DefaultLifetime), PrincipalID: f.service.ID, Name: "deploy",
+	}
+
+	asPerson := as(f.person)
+	asPerson.Admin = true
+
+	byPerson, _, err := f.svc.Create(t.Context(), asPerson, caller(), accesstoken.ScopeService, in)
+	if err != nil {
+		t.Fatalf("create as a person: %v", err)
+	}
+
+	if byPerson.MakerID != f.person.ID || byPerson.CreatedBy != f.person.Subject {
+		t.Fatalf("token of a person: MakerID = %q, CreatedBy = %q; want %q, %q",
+			byPerson.MakerID, byPerson.CreatedBy, f.person.ID, f.person.Subject)
+	}
+
+	byAdmin, _, err := f.svc.Create(t.Context(), admin(), caller(), accesstoken.ScopeService, in)
+	if err != nil {
+		t.Fatalf("create as an administrator: %v", err)
+	}
+
+	if byAdmin.MakerID != "" || byAdmin.CreatedBy != "admin" {
+		t.Fatalf("token of an administrator: MakerID = %q, CreatedBy = %q; want empty, admin",
+			byAdmin.MakerID, byAdmin.CreatedBy)
+	}
+
+	got, err := f.svc.Get(t.Context(), byPerson.ID)
+	if err != nil || got.MakerID != f.person.ID {
+		t.Fatalf("stored token: MakerID = %q, err = %v; want %q", got.MakerID, err, f.person.ID)
+	}
+}
+
+// idMakers is a MakerChecker that gives a path to the makers with the listed
+// IDs only. It reads the ID and never the subject, as the real checker does.
+type idMakers struct{ ids map[string]bool }
+
+func (m idMakers) CanActAs(_ context.Context, maker access.Maker, _ string) (bool, error) {
+	return m.ids[maker.ID], nil
+}
+
+// TestCheckActiveReadsTheMakerByID makes a service token as a person and
+// sends the check of its maker to a checker that knows the ID of the person
+// only. A checker that allows another ID for the same subject, as a principal
+// that was made again has, does not keep the token.
+func TestCheckActiveReadsTheMakerByID(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		allowed string
+		want    bool
+	}{
+		{"the ID of the maker", "", true},
+		{"another ID for the same subject", "prn-made-again", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFixture(t, nil)
+			tok := f.serviceTokenOf(t, as(f.person))
+
+			allowed := tc.allowed
+			if allowed == "" {
+				allowed = f.person.ID
+			}
+
+			err := f.checkedBy(t, idMakers{ids: map[string]bool{allowed: true}}).CheckActive(t.Context(), tok.ID)
+			if (err == nil) != tc.want || (!tc.want && !errors.Is(err, identity.ErrUnauthenticated)) {
+				t.Fatalf("CheckActive = %v, want ok = %t", err, tc.want)
+			}
+		})
+	}
+}
+
+// serviceTokenOf makes a service token for the service principal, with the
+// caller who is an administrator and has the subject of p.
+func (f *fixture) serviceTokenOf(t *testing.T, p identity.Principal) accesstoken.Token {
+	t.Helper()
+
+	p.Admin = true
+
+	tok, _, err := f.svc.Create(t.Context(), p, caller(), accesstoken.ScopeService, accesstoken.Input{
+		ExpiresAt: f.clock.Now().Add(accesstoken.DefaultLifetime), PrincipalID: f.service.ID, Name: "deploy",
+	})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	return tok
+}
+
+// checkedBy returns a token service over the store of f that checks the
+// makers with makers.
+func (f *fixture) checkedBy(t *testing.T, makers accesstoken.MakerChecker) *accesstoken.Service {
+	t.Helper()
+
+	svc, err := accesstoken.NewService(accesstoken.Config{
+		Makers: makers, TempAdmins: nil, Store: f.store,
+		Principals: f.store, Audit: f.store, Guard: noStepGuard(t), Authorizer: nil,
+		Reach: access.ReachConfig{
+			Settings: nil, Grants: nil, Roles: nil, Callers: nil, Principals: nil, Collections: nil, Units: nil,
+		},
+		Logger: nil, Now: f.clock.Now, NewID: nil,
+	})
+	if err != nil {
+		t.Fatalf("token service: %v", err)
+	}
+
+	return svc
+}
+
+// TestServiceTokenFailsClosedOnAMakerReadError makes and rotates a service
+// token as a person while the principal reader fails to read the maker. A
+// failed read must not give a token with an empty maker ID, because that
+// token would fall back to the check of the subject. Create and Rotate fail,
+// and the store holds no new token.
+func TestServiceTokenFailsClosedOnAMakerReadError(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t, nil)
+	ctx := t.Context()
+
+	in := accesstoken.Input{
+		ExpiresAt: f.clock.Now().Add(accesstoken.DefaultLifetime), PrincipalID: f.service.ID, Name: "deploy",
+	}
+
+	asPerson := as(f.person)
+	asPerson.Admin = true
+
+	existing, _, err := f.svc.Create(ctx, asPerson, caller(), accesstoken.ScopeService, in)
+	if err != nil {
+		t.Fatalf("create with a healthy reader: %v", err)
+	}
+
+	failing, err := accesstoken.NewService(accesstoken.Config{
+		Makers:     nil,
+		TempAdmins: nil,
+		Store:      f.store,
+		Principals: failingSubject{Store: f.store},
+		Audit:      f.store,
+		Guard:      noStepGuard(t),
+		Authorizer: nil,
+		Reach: access.ReachConfig{
+			Settings: nil,
+			Grants:   nil, Roles: nil, Callers: nil, Principals: nil, Collections: nil, Units: nil,
+		},
+		Logger: nil, Now: f.clock.Now, NewID: nil,
+	})
+	if err != nil {
+		t.Fatalf("token service: %v", err)
+	}
+
+	count := func() int64 {
+		page, listErr := f.svc.List(ctx, accesstoken.PageRequest{
+			PrincipalID: "", Cursor: "", Filter: "", Limit: 100,
+		})
+		if listErr != nil {
+			t.Fatalf("list: %v", listErr)
+		}
+
+		return page.Total
+	}
+
+	before := count()
+
+	_, _, err = failing.Create(ctx, asPerson, caller(), accesstoken.ScopeService, in)
+	if !errors.Is(err, errReachRead) {
+		t.Fatalf("create with a failed maker read = %v, want %v", err, errReachRead)
+	}
+
+	rin := accesstoken.RotateInput{
+		ID: existing.ID, Scope: accesstoken.ScopeService, OldEndsAt: nil, ExpiresAt: time.Time{},
+	}
+
+	_, _, err = failing.Rotate(ctx, asPerson, caller(), rin)
+	if !errors.Is(err, errReachRead) {
+		t.Fatalf("rotate with a failed maker read = %v, want %v", err, errReachRead)
+	}
+
+	if after := count(); after != before {
+		t.Fatalf("tokens after the failed calls = %d, want %d", after, before)
 	}
 }

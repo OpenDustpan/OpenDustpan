@@ -31,3 +31,14 @@ A text above 4 MiB SHALL be replaced by the marker as a whole, with a count of 1
 #### Scenario: A value in a header field
 - **WHEN** a header field of the document holds the exact value of a secret item
 - **THEN** `CheckNoSecretValue` answers an error that names the field
+
+### Requirement: The filter never changes an opaque part
+The filter SHALL NOT read or change an opaque reasoning part.
+
+#### Scenario: A canary in an opaque part
+- **WHEN** an opaque part holds the canary
+- **THEN** the part is unchanged and no readable record holds the canary
+
+#### Scenario: A canary in a readable reasoning part
+- **WHEN** the readable copy of a reasoning part holds the canary
+- **THEN** the transcript holds `[removed: secret-like text]` in place of the canary

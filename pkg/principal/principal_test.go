@@ -568,3 +568,28 @@ func testEntry() audit.Entry {
 		Origin:        nil,
 	}
 }
+
+// TestValidID checks the form of a principal ID: the prefix and 1 to 64 ID
+// characters in total. Anything else is not an ID.
+func TestValidID(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		id string
+		ok bool
+	}{
+		{"prn-abc123", true},
+		{"prn-" + strings.Repeat("a", 60), true},
+		{"", false},
+		{"prn-", false},
+		{"abc123", false},
+		{"alice@example.com", false},
+		{"prn-a b", false},
+		{"prn-../x", false},
+		{"prn-" + strings.Repeat("a", 61), false},
+	} {
+		if got := principal.ValidID(tc.id); got != tc.ok {
+			t.Errorf("ValidID(%q) = %v, want %v", tc.id, got, tc.ok)
+		}
+	}
+}
