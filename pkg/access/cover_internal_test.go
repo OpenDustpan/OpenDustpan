@@ -166,3 +166,22 @@ func TestGroupReachCheckRefusesHostileReads(t *testing.T) {
 		})
 	}
 }
+
+// TestGroupReachCheckIgnoresExpiredGrant proves that the check of a member add
+// drops a grant of the group that has ended before it reads the role: the role
+// read of the grant fails, so the check passes only when the grant is dropped.
+func TestGroupReachCheckIgnoresExpiredGrant(t *testing.T) {
+	t.Parallel()
+
+	ended := time.Unix(0, 0)
+	grant := coverGrant(identity.PrincipalObject("prn-svc"), "rol-custom")
+	grant.ExpiresAt = &ended
+
+	reads := failingReach{
+		ReachReads: nil, grants: []Grant{grant}, grantsErr: nil, rolesErr: errReadFailed,
+	}
+
+	if err := coverService().GroupReachCheck(coverCaller(), "grp-1")(t.Context(), reads); err != nil {
+		t.Fatalf("check error = %v, want nil: a grant that has ended gives no reach to cover", err)
+	}
+}

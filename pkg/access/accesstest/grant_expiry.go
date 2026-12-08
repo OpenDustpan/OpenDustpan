@@ -40,6 +40,12 @@ func RunGrantExpiry(t *testing.T, newStore Factory) {
 		{name: "a call that ends nothing writes no entry", test: testExpireGrantNoopWritesNothing},
 		{name: "a limit under 1 ends nothing and writes nothing", test: testExpireGrantLimitUnderOne},
 		{name: "installation grant ends with an entry in @server", test: testExpireGrantInstallation},
+		{name: "installation call with a fence of version 1 is refused", test: testExpireGrantInstallationFenceRefused},
+		{
+			name: "installation call with an entry of another scope is refused",
+			test: testExpireGrantInstallationEntryRefused,
+		},
+		{name: "act-as read drops a grant that has ended", test: testActsAsDropsExpiredGrant},
 	}
 
 	for _, tc := range cases {
