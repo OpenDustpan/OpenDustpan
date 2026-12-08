@@ -59,7 +59,7 @@ func TestProductionNotifyReaderStartsTheDispatcher(t *testing.T) {
 
 // notifyWiringMetrics returns the metrics of a wiring test.
 func notifyWiringMetrics() *metrics.ServerMetrics {
-	return metrics.NewServerMetrics("test", time.Now())
+	return metrics.NewServerMetrics("test", time.Unix(1_700_000_000, 0))
 }
 
 func checkServerBuildsReader(t *testing.T) {
