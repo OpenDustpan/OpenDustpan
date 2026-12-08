@@ -15,6 +15,20 @@ misconfigurations:
       The default image is ghcr.io/opendustpan/opendustpan, the registry of
       this project. The check trusts a fixed list of registries that does
       not hold it. The operator sets image.repository and image.digest.
+  - id: DS-0002
+    paths:
+      - "e2e/testdata/launcher-pid1/Dockerfile"
+    statement: >-
+      A test image of the e2e suite that no release ships. The launcher as
+      PID 1 needs user 0 to create the namespace and to switch to the step
+      user.
+  - id: DS-0026
+    paths:
+      - "e2e/testdata/launcher-pid1/Dockerfile"
+    statement: >-
+      A test image of the e2e suite that no release ships. Each container
+      runs one phase of the launcher and ends; no service runs that a health
+      check could probe.
 
 vulnerabilities:
   # TODO: Remove this entry when the Trivy database marks the removal of
