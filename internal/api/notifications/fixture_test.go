@@ -263,6 +263,35 @@ func keyMiddleware(t *testing.T, store *sqlite.Store, clock *testClock) *idempot
 // noMiddleware returns no middleware: the handler refuses the header.
 func noMiddleware(*testing.T, *sqlite.Store, *testClock) *idempotent.Middleware { return nil }
 
+// seedPrincipals stores the principals that write subscriptions: each has a
+// stored record, so the subscription keeps its stable ID. The record of the
+// caller "disabled" is disabled after it is made.
+func seedPrincipals(t *testing.T, store *sqlite.Store) {
+	t.Helper()
+
+	for _, subject := range []string{"admin", "manageonly", "disabled"} {
+		id := principalIDOf(subject)
+
+		err := store.CreatePrincipal(t.Context(), principal.Principal{
+			CreatedAt: time.Unix(0, 0), UpdatedAt: time.Unix(0, 0), ID: id, Subject: subject, DisplayName: "",
+			Kind: principal.KindPerson, Source: principal.SourceLocal, Namespace: "", GroupCount: 0, BreakGlass: false,
+			DisabledAt: time.Time{},
+		}, storetest.ServerChange(time.Unix(0, 0), "principal:"+id))
+		if err != nil {
+			t.Fatalf("create principal %s: %v", subject, err)
+		}
+
+		if subject != "disabled" {
+			continue
+		}
+
+		err = store.DisablePrincipal(t.Context(), id, storetest.ServerChange(time.Unix(1, 0), "principal:"+id))
+		if err != nil {
+			t.Fatalf("disable principal %s: %v", subject, err)
+		}
+	}
+}
+
 // openStore returns a SQLite store at path with the namespaces acme and
 // other, and the secret service over it.
 func openStore(t *testing.T, path string) (*sqlite.Store, *secret.Service, *namespace.Service) {
@@ -290,31 +319,7 @@ func openStore(t *testing.T, path string) (*sqlite.Store, *secret.Service, *name
 		}
 	}
 
-	// The callers that write subscriptions have a stored principal record: the
-	// subscription keeps its stable ID.
-	for _, subject := range []string{"admin", "manageonly", "disabled"} {
-		id := principalIDOf(subject)
-
-		err = store.CreatePrincipal(t.Context(), principal.Principal{
-			CreatedAt: time.Unix(0, 0), UpdatedAt: time.Unix(0, 0), ID: id, Subject: subject, DisplayName: "",
-			Kind: principal.KindPerson, Source: principal.SourceLocal, Namespace: "", GroupCount: 0, BreakGlass: false,
-			DisabledAt: time.Time{},
-		}, storetest.ServerChange(time.Unix(0, 0), "principal:"+id))
-		if err != nil {
-			t.Fatalf("create principal %s: %v", subject, err)
-		}
-
-		// The record of the caller "disabled" is disabled after it is made.
-		if subject == "disabled" {
-			if err = store.DisablePrincipal(
-				t.Context(),
-				id,
-				storetest.ServerChange(time.Unix(1, 0), "principal:"+id),
-			); err != nil {
-				t.Fatalf("disable principal %s: %v", subject, err)
-			}
-		}
-	}
+	seedPrincipals(t, store)
 
 	wrapper, err := secret.NewBuiltinWrapper([]byte("0123456789abcdef0123456789abcdef"))
 	if err != nil {
