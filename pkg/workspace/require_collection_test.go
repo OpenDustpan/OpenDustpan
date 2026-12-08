@@ -203,19 +203,62 @@ func TestUnlockByTokenNeedsTheTokenOfTheLock(t *testing.T) {
 	t.Parallel()
 
 	tests := []unlockCase{
-		unlockRow("same token", [2]string{"tok-a", ""}, [2]string{"tok-a", ""}, true),
-		unlockRow("another token of the subject", [2]string{"tok-a", ""}, [2]string{"tok-b", ""}, false),
-		unlockRow("no token against a token lock", [2]string{"tok-a", ""}, [2]string{"", ""}, false),
-		unlockRow("token against a lock with no token", [2]string{"", ""}, [2]string{"tok-b", ""}, false),
-		unlockRow("no token against a lock with no token", [2]string{"", ""}, [2]string{"", ""}, true),
-		unlockRow("same job", [2]string{"", "job-a"}, [2]string{"", "job-a"}, true),
-		unlockRow("another job", [2]string{"", "job-a"}, [2]string{"", "job-b"}, false),
-		unlockRow("job against a lock with no job", [2]string{"", ""}, [2]string{"", "job-b"}, false),
+		unlockRow("same token", [2]string{"tok-a", ""}, [2]string{"tok-a", ""}, "alice", outcomeReleased),
 		unlockRow(
-			"empty call against a lock with a token and job",
-			[2]string{"tok-a", "job-a"},
+			"another token of the subject",
+			[2]string{"tok-a", ""},
+			[2]string{"tok-b", ""},
+			"alice",
+			outcomeMismatch,
+		),
+		unlockRow("no token against a token lock", [2]string{"tok-a", ""}, [2]string{"", ""}, "alice", outcomeMismatch),
+		unlockRow(
+			"token against a lock with no token",
 			[2]string{"", ""},
-			false,
+			[2]string{"tok-b", ""},
+			"alice",
+			outcomeMismatch,
+		),
+		unlockRow(
+			"no token against a lock with no token",
+			[2]string{"", ""},
+			[2]string{"", ""},
+			"alice",
+			outcomeReleased,
+		),
+		unlockRow("same job", [2]string{"", "job-a"}, [2]string{"", "job-a"}, "alice", outcomeReleased),
+		unlockRow("another job", [2]string{"", "job-a"}, [2]string{"", "job-b"}, "alice", outcomeMismatch),
+		unlockRow(
+			"job against a lock with no job",
+			[2]string{"", ""},
+			[2]string{"", "job-b"},
+			"alice",
+			outcomeMismatch,
+		),
+		unlockRow("empty call against a lock with a token and job",
+			[2]string{"tok-a", "job-a"}, [2]string{"", ""}, "alice", outcomeMismatch),
+		// Another subject is refused by the holder rule, whatever its token or
+		// job says. The refusal is ErrLockedByOther and not a token mismatch.
+		unlockRow(
+			"another subject with the same token",
+			[2]string{"tok-a", ""},
+			[2]string{"tok-a", ""},
+			"bob",
+			outcomeOtherSubject,
+		),
+		unlockRow(
+			"another subject with the same job",
+			[2]string{"", "job-a"},
+			[2]string{"", "job-a"},
+			"bob",
+			outcomeOtherSubject,
+		),
+		unlockRow(
+			"another subject with no token and no lock token",
+			[2]string{"", ""},
+			[2]string{"", ""},
+			"bob",
+			outcomeOtherSubject,
 		),
 	}
 
@@ -228,6 +271,12 @@ func TestUnlockByTokenNeedsTheTokenOfTheLock(t *testing.T) {
 	}
 }
 
+const (
+	outcomeReleased     = "released"
+	outcomeMismatch     = "mismatch"
+	outcomeOtherSubject = "other subject"
+)
+
 // unlockCase is one row of TestUnlockByTokenNeedsTheTokenOfTheLock.
 type unlockCase struct {
 	name      string
@@ -235,14 +284,16 @@ type unlockCase struct {
 	lockJob   string
 	token     string
 	job       string
-	released  bool
+	by        string
+	outcome   string
 }
 
 // unlockRow builds a row. The lock names (lockToken, lockJob) come first, then
-// the caller (token, job); released is true when the unlock must succeed.
-func unlockRow(name string, lock, caller [2]string, released bool) unlockCase {
+// the caller (token, job), then the subject that unlocks. The outcome is one of
+// the outcome constants. The lock holder is alice.
+func unlockRow(name string, lock, caller [2]string, by, outcome string) unlockCase {
 	return unlockCase{
-		name: name, lockToken: lock[0], lockJob: lock[1], token: caller[0], job: caller[1], released: released,
+		name: name, lockToken: lock[0], lockJob: lock[1], token: caller[0], job: caller[1], by: by, outcome: outcome,
 	}
 }
 
@@ -258,14 +309,14 @@ func checkUnlockCase(t *testing.T, tc unlockCase) {
 	}
 
 	ctx := workspace.WithLockToken(workspace.WithJob(t.Context(), tc.job), tc.token)
-	_, err := f.svc.Unlock(ctx, f.ws.ID, "alice")
+	_, err := f.svc.Unlock(ctx, f.ws.ID, tc.by)
 
 	got, getErr := f.svc.GetByID(t.Context(), f.ws.ID)
 	if getErr != nil {
 		t.Fatalf("get: %v", getErr)
 	}
 
-	if tc.released {
+	if tc.outcome == outcomeReleased {
 		if err != nil || got.Lock.Locked() {
 			t.Fatalf("unlock = %v, locked = %v, want a release", err, got.Lock.Locked())
 		}
@@ -273,8 +324,12 @@ func checkUnlockCase(t *testing.T, tc unlockCase) {
 		return
 	}
 
-	if !errors.Is(err, workspace.ErrLockTokenMismatch) || !errors.Is(err, workspace.ErrLockedByOther) {
-		t.Fatalf("unlock error = %v, want ErrLockTokenMismatch", err)
+	if !errors.Is(err, workspace.ErrLockedByOther) {
+		t.Fatalf("unlock error = %v, want ErrLockedByOther", err)
+	}
+
+	if mismatch := errors.Is(err, workspace.ErrLockTokenMismatch); mismatch != (tc.outcome == outcomeMismatch) {
+		t.Fatalf("unlock error = %v, token mismatch = %v, want outcome %q", err, mismatch, tc.outcome)
 	}
 
 	if !got.Lock.Locked() {

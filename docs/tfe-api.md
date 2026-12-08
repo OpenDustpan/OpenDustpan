@@ -65,6 +65,8 @@ The server keeps remote state and locks for local execution only.
 - There is no inline state fallback and no presigned object-storage URL.
 - The lock request carries no client lock ID. The server mints the lock ID.
 - The lock records the subject of the caller as the holder.
+- A lock taken with no token that a caller releases through TFE with a token
+  answers 409. Force-unlock still releases it.
 - A lock conflict answers 409. The detail holds `is locked by User` and the
   holder.
 - A stale serial answers 422. Another lineage answers 422.

@@ -63,11 +63,18 @@ func (w *lockTokenWorkspaces) Unlock(ctx context.Context, _ workspace.ID, _ stri
 		return none, nil
 	}
 
+	// "tok-s" stands for a refusal by subject: the service refuses before it
+	// compares the token, so the error is not a token mismatch.
+	refusal := workspace.ErrLockTokenMismatch
+	if token == "tok-s" {
+		refusal = workspace.ErrLockedByOther
+	}
+
 	return none, &workspace.LockRefusedError{
 		Lock: workspace.Lock{
 			LockedAt: stubWorkspaceTime(), ID: "lock-a", Holder: "tester", Reason: "", TokenID: "tok-a", JobID: "",
 		},
-		Err: workspace.ErrLockTokenMismatch,
+		Err: refusal,
 	}
 }
 
@@ -87,6 +94,8 @@ func TestUnlockByAnotherTokenIsRefusedAndAudited(t *testing.T) {
 	}{
 		{name: "the token that locked", token: "tok-a", wantStatus: http.StatusOK, wantDenied: 0},
 		{name: "another token of the subject", token: "tok-b", wantStatus: http.StatusConflict, wantDenied: 1},
+		// A refusal by subject is not a token refusal: no "another token or job" entry.
+		{name: "a refusal by subject", token: "tok-s", wantStatus: http.StatusConflict, wantDenied: 0},
 	}
 
 	for _, tc := range tests {
