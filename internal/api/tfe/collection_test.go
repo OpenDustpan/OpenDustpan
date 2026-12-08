@@ -201,10 +201,18 @@ func TestHandlerRefusesAWorkspaceInNoCollectionWhenTheServiceDoesNot(t *testing.
 			req.Header.Set("Authorization", "Bearer test-token")
 
 			rec := httptest.NewRecorder()
-			newPlacedHandler(t, placer, acceptingWorkspaces{stubWorkspaces: stubWorkspaces{}}).ServeHTTP(rec, req)
+			entries := newTestAudit()
+			newPlacedHandlerEntries(
+				t, placer, acceptingWorkspaces{stubWorkspaces: stubWorkspaces{}}, entries,
+			).ServeHTTP(rec, req)
 
 			if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "unit.no-collection") {
 				t.Fatalf("%s = %d %s, want 409 with unit.no-collection", rq.name, rec.Code, rec.Body.String())
+			}
+
+			denied := deniedEntriesWithReason(entries, "workspace is in no collection")
+			if len(denied) != 1 || denied[0].Action != string(identity.ActionUnitWrite) {
+				t.Fatalf("%s entries = %+v, want one denied unit:write entry with the reason", rq.name, denied)
 			}
 		})
 	}
@@ -257,6 +265,12 @@ func TestPlacementOffRefusalIsAudited(t *testing.T) {
 
 // placementOffEntries returns the denied entries of a placement that is off.
 func placementOffEntries(entries *testAudit) []audit.Entry {
+	return deniedEntriesWithReason(entries, "workspace placement is not enabled")
+}
+
+// deniedEntriesWithReason returns the denied entries whose reason starts with
+// reason. The recorder appends the route to the reason.
+func deniedEntriesWithReason(entries *testAudit, reason string) []audit.Entry {
 	entries.mu.Lock()
 	defer entries.mu.Unlock()
 
@@ -264,7 +278,7 @@ func placementOffEntries(entries *testAudit) []audit.Entry {
 
 	for i := range entries.entries {
 		e := &entries.entries[i]
-		if e.Outcome == audit.OutcomeDenied && strings.HasPrefix(e.Reason, "workspace placement is not enabled") {
+		if e.Outcome == audit.OutcomeDenied && strings.HasPrefix(e.Reason, reason) {
 			denied = append(denied, *e)
 		}
 	}

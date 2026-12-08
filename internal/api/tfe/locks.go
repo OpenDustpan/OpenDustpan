@@ -140,6 +140,11 @@ func (h *Handler) requireMember(
 	}
 
 	if !ws.InCollection {
+		h.guard.Record(r.Context(), r, p, refusal.Denial{
+			Action: identity.ActionUnitWrite, Object: obj, Reason: "workspace is in no collection",
+			ReasonWithin: nil, Window: 0,
+		})
+
 		return fmt.Errorf("write to %s: %w", ws.Ref, collection.ErrNoCollection)
 	}
 
