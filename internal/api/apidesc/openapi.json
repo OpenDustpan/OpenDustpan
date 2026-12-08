@@ -2905,6 +2905,7 @@
           "job.plan-stale",
           "job.policy-denied",
           "job.self-approval",
+          "job.source-filter-unavailable",
           "job.unsupported",
           "job.wrong-state",
           "journal.batch-invalid",
@@ -4077,6 +4078,9 @@
           "reason": {
             "type": "string"
           },
+          "refProtected": {
+            "type": "boolean"
+          },
           "requiredLabels": {
             "additionalProperties": {
               "type": "string"
@@ -4131,6 +4135,7 @@
           "namespace",
           "operation",
           "phases",
+          "refProtected",
           "requiredLabels",
           "state",
           "steps",

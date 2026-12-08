@@ -631,6 +631,48 @@ func TestBodyKeepsThePurpose(t *testing.T) {
 	}
 }
 
+// TestJobBodyRefProtected proves that the body keeps the ref-protected flag of
+// the spec in both values, and that a body with no flag decodes as false.
+func TestJobBodyRefProtected(t *testing.T) {
+	t.Parallel()
+
+	for _, protected := range []bool{true, false} {
+		j := fullJob(t)
+		j.Spec.RefProtected = protected
+
+		body, err := jobstore.EncodeJobBody(&j)
+		if err != nil {
+			t.Fatalf("EncodeBody = %v", err)
+		}
+
+		var got job.Job
+		if err := jobstore.DecodeJobBody(body, &got); err != nil {
+			t.Fatalf("DecodeBody = %v", err)
+		}
+
+		if got.Spec.RefProtected != protected {
+			t.Errorf("RefProtected = %v, want %v", got.Spec.RefProtected, protected)
+		}
+
+		if strings.Contains(body, `"refProtected"`) != protected {
+			t.Errorf("body %q: refProtected member present = %v, want %v", body, !protected, protected)
+		}
+	}
+
+	// A body with no member, as a body written before the flag, is false.
+	j := fullJob(t)
+
+	body, err := jobstore.EncodeJobBody(&j)
+	if err != nil {
+		t.Fatalf("EncodeBody = %v", err)
+	}
+
+	var got job.Job
+	if err := jobstore.DecodeJobBody(body, &got); err != nil || got.Spec.RefProtected {
+		t.Fatalf("DecodeBody with no flag = %v, %v; want false", got.Spec.RefProtected, err)
+	}
+}
+
 // TestBodyRefusesAnUnitIDThatIsNotAStableID proves that a stored row with a
 // unit ID that has a hidden rune, free text or a wrong size is damaged. An
 // empty ID is allowed: the reference has no stable ID then.

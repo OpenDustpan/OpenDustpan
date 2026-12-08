@@ -73,7 +73,8 @@ type specBody struct {
 	Delivery       string       `json:"delivery"`
 	// Defaulted is absent from a body that an older server wrote and from a
 	// job whose request gave every value, and both decode to no list.
-	Defaulted []string `json:"defaulted,omitempty"`
+	Defaulted    []string `json:"defaulted,omitempty"`
+	RefProtected bool     `json:"refProtected,omitempty"`
 	// RequiredLabels is absent from a body of a job that requires no label.
 	RequiredLabels map[string]string `json:"requiredLabels,omitempty"`
 }
@@ -263,6 +264,7 @@ func encodeSpec(s *job.Spec) specBody {
 		Executor: string(s.Executor),
 		Location: locationBody(s.Location), LocationSource: string(s.LocationSource), Steps: nil, Pool: s.Pool,
 		Profile: s.Profile, Edits: nil, Delivery: string(s.Delivery), Defaulted: slices.Clone(s.Defaulted),
+		RefProtected:   s.RefProtected,
 		RequiredLabels: s.RequiredLabels(),
 	}
 
@@ -300,7 +302,7 @@ func decodeSpec(b *specBody) (job.Spec, error) {
 		Location: job.Location(b.Location), LocationSource: job.LocationSource(b.LocationSource), Steps: nil,
 		Pool: b.Pool, Profile: b.Profile, Edits: nil, Delivery: job.Delivery(b.Delivery),
 		Defaulted:    slices.Clone(b.Defaulted),
-		RefProtected: false,
+		RefProtected: b.RefProtected,
 	}
 
 	// A stored row is untrusted, so the labels pass the checks of a new spec.

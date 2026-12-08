@@ -28,6 +28,15 @@ The server SHALL treat a ref as protected only when it equals a protected branch
 - **WHEN** the server cannot read the source filter of the namespace at start
 - **THEN** the server creates no job and answers with an error that names the namespace
 
+### Requirement: Pinned revision is never protected
+
+The server SHALL set the flag false for a job whose code location names a revision, also when the ref equals a protected branch name, and SHALL NOT ask the source filter for it.
+
+#### Scenario: Protected ref with a pinned revision keeps the flag false
+- **WHEN** a job starts from a ref that equals a protected branch name and the location names a revision
+- **THEN** the job record holds the flag false
+- **THEN** the source filter is not asked
+
 ### Requirement: A caller cannot set the flag
 
 The server SHALL set the flag itself, and SHALL refuse a start request that names it.

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -130,6 +131,13 @@ func branchByte(c byte) bool {
 	default:
 		return strings.IndexByte("._-/", c) >= 0
 	}
+}
+
+// Protects reports whether ref is one of the protected branches of the
+// filter. The match is exact: a glob, a prefix or a case change never
+// matches. An empty ref is not protected.
+func (p *Filter) Protects(ref string) bool {
+	return slices.Contains(p.ProtectedBranches, ref)
 }
 
 // Hash returns a text that changes when the filter changes. It is the
