@@ -31,6 +31,7 @@ type sweepReportStore struct {
 	secrets    *secret.Service
 	scans      unmanaged.ScanStore
 	operations sweepOperationReader
+	pools      runner.PoolStore
 	denials    *sweepDenials
 	log        *slog.Logger
 }
@@ -43,13 +44,20 @@ type sweepOperationReader interface {
 
 var _ runner.SweepReportStore = (*sweepReportStore)(nil)
 
+// sweepReportPorts are the stores that a sweepReportStore reads and writes.
+type sweepReportPorts struct {
+	blobs      blob.Store
+	secrets    *secret.Service
+	scans      unmanaged.ScanStore
+	operations sweepOperationReader
+	pools      runner.PoolStore
+}
+
 // newSweepReportStore returns the report store of the sweeps.
-func newSweepReportStore(
-	blobs blob.Store, secrets *secret.Service, scans unmanaged.ScanStore, operations sweepOperationReader,
-	denials *sweepDenials,
-) *sweepReportStore {
+func newSweepReportStore(ports sweepReportPorts, denials *sweepDenials) *sweepReportStore {
 	return &sweepReportStore{
-		blobs: blobs, secrets: secrets, scans: scans, operations: operations, denials: denials, log: denials.log,
+		blobs: ports.blobs, secrets: ports.secrets, scans: ports.scans, operations: ports.operations,
+		pools: ports.pools, denials: denials, log: denials.log,
 	}
 }
 
@@ -87,6 +95,16 @@ func (s *sweepReportStore) StoreSweepReport(
 		s.denials.record(ctx, fence, op.Key, c, "the sweep of the report is not readable")
 
 		return fmt.Errorf("read the sweep of the report: %w", err)
+	}
+
+	// Defense in depth: the claimer checks the purpose and the fence in its
+	// claim transaction; this check stays so that a report under a live claim
+	// whose pool left the sweep purpose or the namespace still fails, with the
+	// rule of CheckSweepClaim. It does not rely on the claim check.
+	if poolErr := s.checkSweepPool(ctx, op, fence); poolErr != nil {
+		s.failSweep(ctx, fence, sweep.ID, c, refusalReason(poolErr))
+
+		return poolErr
 	}
 
 	target, err := s.claimedTarget(ctx, fence, sweep, c)
@@ -287,6 +305,33 @@ func checkLiveClaim(op durable.Operation, c durable.Claim, now time.Time) error 
 	return nil
 }
 
+// checkSweepPool returns durable.ErrClaimLost when the pool of the claim is
+// no longer a pool of the namespace of the sweep with the sweep purpose. The
+// pool ID comes from the kind of the stored operation, never from the request.
+// It applies runner.CheckSweepPool, the pool rule of CheckSweepClaim.
+func (s *sweepReportStore) checkSweepPool(
+	ctx context.Context, op durable.Operation, fence namespace.Fence,
+) error {
+	// Defense in depth: the pool store refuses an unknown or empty pool ID too.
+	// This check stays so that a kind that is not a sweep kind never reaches
+	// the pool store, and it does not rely on that layer.
+	poolID, err := runner.SweepPoolID(op.Kind)
+	if err != nil {
+		return fmt.Errorf("%w: %w", durable.ErrClaimLost, err)
+	}
+
+	pool, err := s.pools.Pool(ctx, poolID)
+	if err != nil {
+		return fmt.Errorf("%w: the pool of the claim is not readable: %w", durable.ErrClaimLost, err)
+	}
+
+	if err := runner.CheckSweepPool(pool, fence); err != nil {
+		return fmt.Errorf("%w: %w", durable.ErrClaimLost, err)
+	}
+
+	return nil
+}
+
 // reportInput is one report write: the staged key, the data key scope, the
 // stream and the target whose scopes bound it.
 type reportInput struct {
@@ -369,6 +414,41 @@ func (c *closingReader) Close() error {
 	return err
 }
 
+// readAndCheckHeader reads the first line of the report, at most
+// MaxLineBytes, and checks it against the target before the blob write
+// starts. It returns the checked line with its newline and the rest of the
+// stream. A bad header creates no blob.
+func readAndCheckHeader(r io.Reader, target unmanaged.Target) ([]byte, io.Reader, error) {
+	br := bufio.NewReaderSize(r, unmanaged.MaxLineBytes)
+
+	raw, err := br.ReadSlice('\n')
+
+	switch {
+	case errors.Is(err, bufio.ErrBufferFull):
+		return nil, nil, fmt.Errorf(
+			"%w: a line is above %d bytes", runner.ErrReportTooLarge, unmanaged.MaxLineBytes,
+		)
+	case err != nil && !errors.Is(err, io.EOF):
+		return nil, nil, fmt.Errorf("read the sweep report: %w", err)
+	}
+
+	line := bytes.TrimSuffix(raw, []byte("\n"))
+	if len(line) == 0 {
+		return nil, nil, errNoReportHeader
+	}
+
+	header, err := unmanaged.ParseHeader(line)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if scopeErr := unmanaged.CheckHeaderScopes(target.Scopes, header.Scopes); scopeErr != nil {
+		return nil, nil, scopeErr
+	}
+
+	return bytes.Clone(raw), br, nil
+}
+
 // write reads the report from the input stream under the bounds and the scope
 // rules, and writes it encrypted under the staged key. It returns the scopes
 // of the header. It drops the staged blob when a step fails.
@@ -381,10 +461,18 @@ func (s *sweepReportStore) write(ctx context.Context, in reportInput) ([]unmanag
 		return nil, fmt.Errorf("%w: %w", runner.ErrInvalid, err)
 	}
 
-	// The checker reads the stream once while the blob store reads the sealed
+	// The header is read and checked before the blob write starts, so a bad
+	// header creates no blob. The checker then reads the checked header line
+	// and the rest of the stream once while the blob store reads the sealed
 	// stream, so the server holds at most one line of the report in memory. A
 	// failed check fails the read, so the write fails and the blob is dropped.
-	checked := newReportReader(in.reader, in.target, unmanaged.MaxReportBytes, unmanaged.MaxReportRecords)
+	headerLine, rest, err := readAndCheckHeader(in.reader, in.target)
+	if err != nil {
+		return nil, err
+	}
+
+	combined := io.MultiReader(bytes.NewReader(headerLine), rest)
+	checked := newReportReader(combined, in.target, unmanaged.MaxReportBytes, unmanaged.MaxReportRecords)
 
 	sealed, err := s.secrets.SealStream(ctx, in.scope, []byte(in.key), checked)
 	if err != nil {
