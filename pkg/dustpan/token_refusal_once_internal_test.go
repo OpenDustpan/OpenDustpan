@@ -29,9 +29,9 @@ func refusalEntries(t *testing.T, f *budgetFixture) []audit.Entry {
 
 	var out []audit.Entry
 
-	for _, e := range listing.Entries {
-		if e.Action == accesstoken.ActionAuthenticate {
-			out = append(out, e)
+	for i := range listing.Entries {
+		if listing.Entries[i].Action == accesstoken.ActionAuthenticate {
+			out = append(out, listing.Entries[i])
 		}
 	}
 

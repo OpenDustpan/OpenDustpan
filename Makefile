@@ -409,8 +409,8 @@ cover: ## Fast coverage pass for the packages of test-ci-other, without -race: w
 # with a Go file that names a path under docs/ must be in DOCS_TEST_PKGS, and
 # each name in DOCS_TEST_RUN must be a test of one of these packages
 # (TestDocsReadersRunInTestDocs in cmd/opendustpan checks both).
-DOCS_TEST_PKGS := ./cmd/opendustpan/ ./deploy/helm/charttest/ ./internal/adrnumbers/ ./internal/api/runnerapi/ ./internal/api/tfe/ ./internal/cli/ ./internal/coderules/ ./internal/releaserecord/
-DOCS_TEST_RUN := ^(TestDocsRoutesAreServed|TestValuesReference|TestCheckRealTree|TestRunnerAPIDocStatesTheCancelBound|TestEndpointListMatchesRoutes|TestConfigurationReference|TestCatalogMatchesCode|TestInstallGuideArchiveSectionPromisesNoDownload|TestInstallGuideReleaseSection)$$
+DOCS_TEST_PKGS := ./cmd/opendustpan/ ./deploy/helm/charttest/ ./internal/adrnumbers/ ./internal/api/runnerapi/ ./internal/api/tfe/ ./internal/cli/ ./internal/coderules/ ./internal/releaserecord/ ./pkg/accesstoken/
+DOCS_TEST_RUN := ^(TestDocsRoutesAreServed|TestValuesReference|TestCheckRealTree|TestRunnerAPIDocStatesTheCancelBound|TestEndpointListMatchesRoutes|TestConfigurationReference|TestCatalogMatchesCode|TestInstallGuideArchiveSectionPromisesNoDownload|TestInstallGuideReleaseSection|TestEveryReasonHasATextInTheGuide)$$
 
 test-docs: ## The Go tests that compare code with the docs; the lint job of CI runs it on each event.
 	go test -run '$(DOCS_TEST_RUN)' $(DOCS_TEST_PKGS)

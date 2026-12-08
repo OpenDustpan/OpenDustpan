@@ -103,10 +103,15 @@ func reasonOfStatus(s Status) Reason {
 }
 
 // AsRefusal returns the RefusalError in the chain of err.
+//
+// It never returns a nil pointer: when the chain holds no RefusalError, it
+// returns an empty one and false.
 func AsRefusal(err error) (*RefusalError, bool) {
 	var r *RefusalError
 
-	ok := errors.As(err, &r)
+	if !errors.As(err, &r) || r == nil {
+		return new(RefusalError), false
+	}
 
-	return r, ok
+	return r, true
 }
