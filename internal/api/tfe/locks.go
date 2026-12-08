@@ -299,15 +299,21 @@ func (h *Handler) writeLockRefusal(ctx context.Context, w http.ResponseWriter, i
 // workspace service applies that rule: the protocol sends no lock ID, so the
 // handler has no check of its own to make before it.
 func (h *Handler) unlockWorkspace(
-	w http.ResponseWriter, r *http.Request, p identity.Principal, _ identity.Object,
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
 	ctx := r.Context()
 	id := workspace.ID(r.PathValue("id"))
 
 	// The job of a job token is the origin of the release: the state version
 	// that the release publishes records it.
-	unlocked, err := h.workspaces.Unlock(workspace.WithJob(ctx, p.JobTokenID()), id, p.Subject)
+	unlocked, err := h.workspaces.Unlock(
+		workspace.WithLockToken(workspace.WithJob(ctx, p.JobTokenID()), p.TokenID), id, p.Subject,
+	)
 	if err != nil {
+		if errors.Is(err, workspace.ErrLockTokenMismatch) {
+			h.recordUnlockDenied(r, p, obj)
+		}
+
 		if errors.Is(err, workspace.ErrLockedByOther) {
 			h.writeClassError(ctx, w, lockConflict(id, h.refusingHolder(ctx, id, err)))
 
@@ -320,6 +326,17 @@ func (h *Handler) unlockWorkspace(
 	}
 
 	h.writeWorkspace(ctx, w, http.StatusOK, p, unlocked)
+}
+
+// recordUnlockDenied writes the denied entry of an unlock by a token that did
+// not take the lock. A failed audit write is logged and counted by the
+// recorder, and the call stays refused. The caller reads the refusal as a
+// lock conflict and can run force-unlock.
+func (h *Handler) recordUnlockDenied(r *http.Request, p identity.Principal, obj identity.Object) {
+	h.guard.Record(r.Context(), r, p, refusal.Denial{
+		Action: identity.ActionUnitWrite, Object: obj, Reason: "the lock was taken with another token or job",
+		ReasonWithin: nil, Window: 0,
+	})
 }
 
 // forceUnlockAttributes holds the attributes of a force-unlock body. Every

@@ -75,3 +75,12 @@ func LockPassFrom(ctx context.Context) time.Time {
 
 	return time.Time{}
 }
+
+// lockCallerFrom returns the token that WithLockToken set and whether the
+// request named its token at all. A request that did not (the HTTP backend)
+// releases a lock by its holder alone, as before.
+func lockCallerFrom(ctx context.Context) (string, bool) {
+	id, ok := ctx.Value(lockTokenKey{}).(string)
+
+	return id, ok
+}

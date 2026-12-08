@@ -145,6 +145,7 @@ func workspaceCases() []workspaceCase {
 		},
 		{name: "lock, unlock and finalize move the inventory entry", test: testInventoryFollowsWrites},
 		{name: "a workspace lock reads as the locked state and an unlock clears it", test: testInventoryLockedState},
+		{name: "a workspace created locked keeps its lock token and job", test: testCreateLockedWorkspace},
 		{name: "a stale fence on lock writes no lock", test: testWorkspaceInventoryLockFenced},
 		{name: "a failed write leaves the inventory unchanged", test: testWorkspaceInventoryFailedWrite},
 		{name: "list returns only finalized versions, newest first", test: testListStateVersionsNewestFirst},
@@ -424,6 +425,33 @@ func createTestWorkspace(
 	}
 
 	return w
+}
+
+// testCreateLockedWorkspace proves that CreateWorkspace stores the whole lock
+// of a workspace, the token and the job included, and that a read returns it.
+func testCreateLockedWorkspace(t *testing.T, s WorkspaceStore) {
+	t.Helper()
+
+	ns := newNamespace(t, s, "acme")
+
+	w := newTestWorkspace(ns, mustWorkspaceName(t, "locked-at-birth"))
+	w.Lock = workspace.Lock{
+		LockedAt: now(), ID: "lock-1", Holder: "alice", Reason: "apply", TokenID: "tok-1", JobID: "job-1",
+	}
+
+	if err := s.CreateWorkspace(t.Context(), w, ns.Fence()); err != nil {
+		t.Fatalf("create locked workspace %s: %v", w.Ref, err)
+	}
+
+	got, err := s.GetWorkspace(t.Context(), w.Ref)
+	if err != nil {
+		t.Fatalf("get workspace %s: %v", w.Ref, err)
+	}
+
+	if got.Lock.ID != w.Lock.ID || got.Lock.Holder != w.Lock.Holder || got.Lock.TokenID != "tok-1" ||
+		got.Lock.JobID != "job-1" || got.Lock.Reason != w.Lock.Reason {
+		t.Fatalf("lock of %s = %+v, want %+v", w.Ref, got.Lock, w.Lock)
+	}
 }
 
 // lockTestWorkspace saves w holding holder's lock and returns it.
