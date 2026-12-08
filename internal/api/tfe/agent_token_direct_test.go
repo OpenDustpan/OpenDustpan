@@ -97,15 +97,20 @@ func unitObjectOf(t *testing.T, ns namespace.Name) identity.Object {
 	return obj
 }
 
+// signedInAt is the fixed sign-in time of the session of acceptingSessions.
+func signedInAt() time.Time {
+	return time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC)
+}
+
 // acceptingSessions takes every session cookie as the session of corp:alice,
-// who signed in just now. A request that the route lets reach the session
-// check would authenticate.
+// who signed in at signedInAt. A request that the route lets reach the
+// session check would authenticate.
 type acceptingSessions struct{}
 
 func (acceptingSessions) Authenticate(context.Context, session.Secret) (session.Match, error) {
 	return session.Match{
 		Session: session.Session{
-			CreatedAt: time.Time{}, LastSeenAt: time.Time{}, AuthTime: time.Now(), EndedAt: time.Time{},
+			CreatedAt: time.Time{}, LastSeenAt: time.Time{}, AuthTime: signedInAt(), EndedAt: time.Time{},
 			ID: "ses-1", PrincipalID: "prn-1", Provider: "corp", EndReason: "", SourceIP: "", UserAgent: "",
 			Generation: 1,
 		},
