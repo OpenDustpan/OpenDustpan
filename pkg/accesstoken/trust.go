@@ -38,7 +38,7 @@ func (s *Service) NewTrustToken(
 		return Issued{}, fmt.Errorf("%w: the exchange lifetime of the token policy is not positive", ErrInvalid)
 	}
 
-	n, err := s.newToken(tokenSpec{
+	n, err := s.newToken(ctx, tokenSpec{
 		at: at, expiresAt: at.Add(lifetime), principalID: principalID, name: name, kind: KindJWTExchange,
 		createdBy: createdBy,
 	})
@@ -94,7 +94,7 @@ func (s *Service) NewMtlsTrustToken(ctx context.Context, in MtlsInput) (Issued, 
 		return Issued{}, fmt.Errorf("%w: the leaf not-after time is not after the issue time", ErrInvalid)
 	}
 
-	n, err := s.newToken(tokenSpec{
+	n, err := s.newToken(ctx, tokenSpec{
 		at: in.At, expiresAt: expiresAt, principalID: in.PrincipalID, name: in.Name, kind: KindMTLSExchange,
 		createdBy: in.CreatedBy,
 	})

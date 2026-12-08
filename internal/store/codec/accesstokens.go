@@ -1,6 +1,7 @@
 package codec
 
 import (
+	"fmt"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/accesstoken"
@@ -17,6 +18,7 @@ type AccessTokenRow struct {
 	Kind         string
 	ReplacedBy   string
 	CreatedBy    string
+	MakerID      string
 	CreatedAtMs  int64
 	ExpiresAtMs  int64
 	LastUsedAtMs int64
@@ -35,6 +37,13 @@ func FromAccessTokenRow(row AccessTokenRow) (accesstoken.Token, error) {
 		}
 	}
 
+	// Defense in depth: the service and the restore check the maker ID too.
+	// This check stays so that a row that a database tool or another version
+	// wrote never gives a maker ID that is not a principal ID.
+	if row.MakerID != "" && !principal.ValidID(row.MakerID) {
+		return accesstoken.Token{}, fmt.Errorf("access token %q: %w", row.ID, accesstoken.ErrInvalidMakerID)
+	}
+
 	return accesstoken.Token{
 		CreatedAt:   FromMillis(row.CreatedAtMs),
 		ExpiresAt:   FromMillis(row.ExpiresAtMs),
@@ -47,6 +56,7 @@ func FromAccessTokenRow(row AccessTokenRow) (accesstoken.Token, error) {
 		Kind:        accesstoken.Kind(row.Kind),
 		ReplacedBy:  row.ReplacedBy,
 		CreatedBy:   row.CreatedBy,
+		MakerID:     row.MakerID,
 	}, nil
 }
 

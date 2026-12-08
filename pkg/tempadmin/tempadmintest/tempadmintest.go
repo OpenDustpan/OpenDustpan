@@ -417,7 +417,7 @@ func mustToken(t *testing.T, s Store, id, name string) {
 		Name:        name,
 		Kind:        accesstoken.KindPersonal,
 		ReplacedBy:  "",
-		CreatedBy:   tempadmin.HostSubject,
+		CreatedBy:   tempadmin.HostSubject, MakerID: "",
 	}
 
 	d := sha256.Sum256([]byte("secret of " + id))

@@ -1014,6 +1014,7 @@ func sqliteIdentityBackupTables() []sqliteBackupTable {
 				backupColRevokedAtMs,
 				"replaced_by",
 				backupColCreatedBy,
+				"maker_id",
 				"disabled_at_ms",
 			},
 		},
