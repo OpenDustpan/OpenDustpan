@@ -16,12 +16,10 @@ import (
 	"opendustpan.org/opendustpan/internal/api/admit"
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/api/refusal"
-	"opendustpan.org/opendustpan/internal/clientip"
 	"opendustpan.org/opendustpan/internal/driftsvc"
 	"opendustpan.org/opendustpan/internal/ident"
-	"opendustpan.org/opendustpan/internal/requestid"
+	"opendustpan.org/opendustpan/internal/requestfacts"
 	"opendustpan.org/opendustpan/internal/sessionauth"
-	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -441,6 +439,8 @@ func startLabels(in map[string]string) (map[string]string, error) {
 // startRequest builds the request to the job service from the body. It checks
 // each field against an allowlist and refuses a value without changing it.
 func (h *Handler) startRequest(r *http.Request, t *target, b *startBody, key string) (job.StartRequest, error) {
+	facts := requestfacts.Read(r, sessionauth.AuditChannel(r, channelHeader))
+
 	if b.Unit == nil || b.Unit.Tool == "" || b.Unit.Name == "" {
 		return job.StartRequest{}, fmt.Errorf("%w: name the unit with its tool and its name", errBody)
 	}
@@ -489,9 +489,9 @@ func (h *Handler) startRequest(r *http.Request, t *target, b *startBody, key str
 		Unit: unit, Operation: op, Purpose: "", Executor: "", Location: loc, Pool: b.Pool, RequiredLabels: labels,
 		Edits: nil, Delivery: "",
 		Source: job.SourceAPI, IdempotencyKey: key, Reason: b.Reason, BreakGlass: nil, Trigger: nil,
-		Channel:  sessionauth.AuditChannel(r, channelHeader),
-		SourceIP: clientip.String(r), UserAgent: audit.UserAgentFromHeader(userAgent(r)),
-		RequestID: requestid.FromContext(r.Context()),
+		Channel:  facts.Channel(),
+		SourceIP: facts.SourceIP(), UserAgent: facts.UserAgent(),
+		RequestID: facts.RequestID(),
 	}, nil
 }
 
