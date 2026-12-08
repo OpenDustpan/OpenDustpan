@@ -460,6 +460,9 @@ func RunGroupClaims(t *testing.T, fixture func(t *testing.T) GroupClaimsFixture)
 		{"AProtectedGroupRefusesTheAddForSCIM", "", testProtectedGroupRefusesAddSCIM},
 		{"AProtectedGroupRefusesTheAddForLDAP", "", testProtectedGroupRefusesAddLDAP},
 		{"AProtectedCheckFailureRefusesTheAdd", "", testProtectedCheckFailureRefusesAdd},
+		{"AProtectedCheckErrorWithAnAnswerRefusesTheAdd", "", testProtectedCheckErrorWithAnswerRefusesAdd},
+		{"AProtectedCheckWithNoAnswerRefusesTheAdd", "", testProtectedCheckMissingAnswerRefusesAdd},
+		{"AMissingProtectedCheckRefusesTheAdd", "", testNoProtectedCheckRefusesAdd},
 		{"AProtectedGroupThatTrustsTheIdentityProviderAcceptsTheAdd", skipTrustedData, nil},
 		{"AGroupClosedToTheIdentityProviderRefusesTheAdd", "", testClosedGroupRefusesAdd},
 		{"AGroupClosedToTheIdentityProviderRefusesTheAddForSCIM", "", testClosedGroupRefusesAddSCIM},
@@ -1382,32 +1385,63 @@ func testProtectedGroupRefusesAddLDAP(t *testing.T, fx GroupClaimsFixture) {
 	requireRefusedAdd(t, fx, principal.MembershipSourceLDAP, "the group is protected")
 }
 
-func testProtectedCheckFailureRefusesAdd(t *testing.T, fx GroupClaimsFixture) {
+// requireCheckFailedRefusal proves that an add is refused with the
+// check-failed reason when the protected check gives the answer of fn.
+func requireCheckFailedRefusal(
+	t *testing.T, fx GroupClaimsFixture, fn func(context.Context, []string) (map[string]bool, error),
+) {
 	t.Helper()
 	claimsWorld(t, fx)
 	n := len(auditEntries(t, fx.Store))
-	res, err := fx.WithProtected(func(context.Context, []string) (map[string]bool, error) {
-		return nil, errProtectCheck
-	}).ApplyGroupClaims(t.Context(), entry(), claims("eng-team"))
+	res, err := fx.WithProtected(fn).ApplyGroupClaims(t.Context(), entry(), claims("eng-team"))
 	if err != nil {
 		t.Fatalf("ApplyGroupClaims: %v", err)
 	}
 	if !slices.Equal(res.Refused, []string{"grp-eng"}) || len(res.Added) != 0 {
 		t.Fatalf("result = %+v, want refused grp-eng", res)
 	}
+	if _, ok := memberOf(t, fx.Store, "grp-eng"); ok {
+		t.Fatal("membership in grp-eng was added")
+	}
 	got := entriesAfter(t, fx.Store, n)
 	if len(got) != 1 || got[0].Outcome != audit.OutcomeDenied {
-		t.Fatalf("entries = %+v, want denied refusal", got)
+		t.Fatalf("entries = %+v, want one denied refusal", got)
 	}
-	found := false
-	for _, c := range got[0].Changes {
-		if c.Key == "reason" && c.New == "the group is protected (the protection check failed)" {
-			found = true
-		}
-	}
-	if !found {
+	if !hasReason(got[0].Changes, "the group is protected (the protection check failed)") {
 		t.Fatalf("changes = %+v, want fail-closed reason", got[0].Changes)
 	}
+}
+
+func testProtectedCheckFailureRefusesAdd(t *testing.T, fx GroupClaimsFixture) {
+	t.Helper()
+	requireCheckFailedRefusal(t, fx, func(context.Context, []string) (map[string]bool, error) {
+		return nil, errProtectCheck
+	})
+}
+
+// testProtectedCheckErrorWithAnswerRefusesAdd covers a check that gives a
+// "not protected" answer and an error: the error wins.
+func testProtectedCheckErrorWithAnswerRefusesAdd(t *testing.T, fx GroupClaimsFixture) {
+	t.Helper()
+	requireCheckFailedRefusal(t, fx, func(context.Context, []string) (map[string]bool, error) {
+		return map[string]bool{"grp-eng": false}, errProtectCheck
+	})
+}
+
+// testProtectedCheckMissingAnswerRefusesAdd covers a check that gives no
+// answer for the group: an unknown group is protected.
+func testProtectedCheckMissingAnswerRefusesAdd(t *testing.T, fx GroupClaimsFixture) {
+	t.Helper()
+	requireCheckFailedRefusal(t, fx, func(context.Context, []string) (map[string]bool, error) {
+		return map[string]bool{}, nil
+	})
+}
+
+// testNoProtectedCheckRefusesAdd covers an applier that has no protected
+// check: it refuses the add.
+func testNoProtectedCheckRefusesAdd(t *testing.T, fx GroupClaimsFixture) {
+	t.Helper()
+	requireCheckFailedRefusal(t, fx, nil)
 }
 
 func closeGroup(t *testing.T, fx GroupClaimsFixture, id string) {

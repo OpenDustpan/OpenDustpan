@@ -237,6 +237,67 @@ func TestApplierRefusesAGroupThatTheMapperReturns(t *testing.T) {
 	}
 }
 
+// errCheckFailed is the error of a failed protected-groups check.
+var errCheckFailed = errors.New("check failed")
+
+// hasRefuseReason reports whether an entry holds the reason.
+func hasRefuseReason(entries []audit.Entry, reason string) bool {
+	for i := range entries {
+		for _, c := range entries[i].Changes {
+			if c.Key == "reason" && c.New == reason {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+// TestApplierProtectedCheckFailsClosed proves that each failure of the
+// protected check refuses the add with the check-failed reason. It covers the
+// default check, an error that comes with a "not protected" answer, and an
+// answer that misses the group.
+func TestApplierProtectedCheckFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name  string
+		check groupclaims.ProtectedGroups
+	}{
+		{"no check", nil},
+		{"error with a not-protected answer", func(context.Context, []string) (map[string]bool, error) {
+			return map[string]bool{"g-local": false}, errCheckFailed
+		}},
+		{"empty answer", func(context.Context, []string) (map[string]bool, error) {
+			return map[string]bool{}, nil
+		}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeStore()
+			f.groupSource["g-local"] = string(principal.SourceLocal)
+			mapper := fakeMapper{out: map[string][]string{"v": {"g-local"}}, err: nil}
+
+			res, err := groupclaims.NewApplier(f, mapper, tc.check).
+				ApplyGroupClaims(t.Context(), testEntry(), testClaims("v"))
+			if err != nil {
+				t.Fatalf("ApplyGroupClaims: %v", err)
+			}
+
+			if !slices.Equal(res.Refused, []string{"g-local"}) || len(res.Added) != 0 || len(f.added) != 0 {
+				t.Fatalf("result = %+v, added = %v, want g-local refused", res, f.added)
+			}
+
+			if !hasRefuseReason(f.appended, "the group is protected (the protection check failed)") {
+				t.Fatalf("entries = %+v, want the check-failed reason", f.appended)
+			}
+		})
+	}
+}
+
 // TestApplierEndsOnlyItsOwnMemberships proves the removal loop checks the
 // source and the source ID of each row, and the pin, when the store returns
 // every membership of the principal.

@@ -97,9 +97,15 @@ func TestTokenIsRefusedAfterAPathWithNoSweep(t *testing.T) {
 			end: func(t *testing.T, rf *reachFixture, _ *access.Service) error {
 				t.Helper()
 
-				// No group is protected here: this test covers the sweep, not the protected rule.
+				// No group is protected here (each ID is false: an empty answer means the check failed): this test
+				// covers the sweep, not the protected rule.
 				noneProtected := func(_ context.Context, ids []string) (map[string]bool, error) {
-					return make(map[string]bool, len(ids)), nil
+					out := make(map[string]bool, len(ids))
+					for _, id := range ids {
+						out[id] = false
+					}
+
+					return out, nil
 				}
 
 				applier := rf.store.GroupClaimApplier(noGroupsMapper{}, noneProtected)
