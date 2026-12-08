@@ -652,7 +652,7 @@ func TestRoutingChangeOfALauncherExportNeedsOpen(t *testing.T) {
 	t.Parallel()
 
 	exports := map[string]string{
-		"files":     "  files:\n    DB_PASSWORD_FILE: \"${ values.dbPassword }\"\n",
+		"files":     "  files:\n    db-password.txt:\n      variable: KUBECONFIG\n      content: \"${ values.dbPassword }\"\n",
 		"variables": "  variables:\n    DB_PASSWORD: \"${ values.dbPassword }\"\n",
 		"pulumi":    "  pulumi:\n    \"app:dbPassword\": \"${ values.dbPassword }\"\n",
 		"opentofu":  "  opentofu:\n    db_password: \"${ values.dbPassword }\"\n",
@@ -839,6 +839,23 @@ func TestCreateRefusesASecretInAList(t *testing.T) {
 	if list.code != http.StatusOK || strings.Contains(list.body, `"a"`) {
 		t.Errorf("list after the refused create: %d %s", list.code, list.body)
 	}
+}
+
+func TestCreateRefusesAHostileFileVariable(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	doc := "schemaVersion: 1\nvalues:\n  key: { $secret: example-key }\nexports:\n  files:\n" +
+		"    key.json:\n      variable: LD_PRELOAD\n      content: \"${ values.key }\"\n"
+	body := jsonString(t, map[string]string{"name": "a", "document": doc})
+
+	got := f.do(t, send("admin", http.MethodPost, base, body))
+	named := strings.Contains(got.body, "key.json") && strings.Contains(got.body, "LD_PRELOAD")
+	if got.code != http.StatusBadRequest || !named {
+		t.Errorf("create with the variable LD_PRELOAD: %d %s", got.code, got.body)
+	}
+
+	wantCode(t, "the refused create left a profile", f.do(t, get("reader", base+"/a")), http.StatusNotFound)
 }
 
 func TestIdempotencyKeyIsRefusedNotIgnored(t *testing.T) {

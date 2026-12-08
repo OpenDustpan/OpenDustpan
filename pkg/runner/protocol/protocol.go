@@ -569,6 +569,37 @@ type StepEnd struct {
 	// {"uid": <n>, "gid": <n>}, or absent. The server reads it with a strict
 	// tokenizer, so the field is raw here.
 	RunAs json.RawMessage `json:"runAs,omitempty"`
+	// HelperDenials counts the requests that the helper socket of the step
+	// refused, one entry for each reason with a count above 0.
+	HelperDenials []HelperDenial `json:"helperDenials,omitempty"`
+}
+
+// HelperDeniedReason is why the helper socket of a step refused a connection.
+type HelperDeniedReason string
+
+// The reasons of a refused helper connection.
+const (
+	// HelperDeniedPeer is a peer whose user ID is not the step user.
+	HelperDeniedPeer HelperDeniedReason = "peer"
+	// HelperDeniedPeerCred is a failed read of the peer credentials.
+	HelperDeniedPeerCred HelperDeniedReason = "peercred"
+	// HelperDeniedRequest is a request that failed a boundary check, or an
+	// answer that could not be written.
+	HelperDeniedRequest HelperDeniedReason = "request"
+	// HelperDeniedLimit is a connection above the limit of open connections.
+	HelperDeniedLimit HelperDeniedReason = "limit"
+	// HelperDeniedDeadline is a connection with no full line before the read
+	// deadline.
+	HelperDeniedDeadline HelperDeniedReason = "deadline"
+)
+
+// MaxHelperDenialCount is the largest count of one reason in a step end.
+const MaxHelperDenialCount = 1<<31 - 1
+
+// HelperDenial is the count of the refused connections of one reason.
+type HelperDenial struct {
+	Reason HelperDeniedReason `json:"reason"`
+	Count  int64              `json:"count"`
 }
 
 // CleanupMode is how the launcher ends the processes that a step leaves.

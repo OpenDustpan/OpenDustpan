@@ -12,9 +12,11 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -84,6 +86,9 @@ type Config struct {
 	// stepRootRandom is the source of the name of the step root. A test
 	// replaces it. Nil takes crypto/rand.Reader.
 	stepRootRandom io.Reader
+	// peerCheck reads the user of the peer of a Unix connection for the start
+	// self-test. A test replaces it. Nil takes peerUID, the check of the helper.
+	peerCheck func(*net.UnixConn) (uint32, error)
 }
 
 // StepAudit records a step that the launcher refuses before it starts, each
@@ -132,6 +137,10 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 		return launcher.ExitSandbox
 	}
 
+	if code := checkStart(ctx, cfg); code != launcher.ExitOK {
+		return code
+	}
+
 	r := &phaseRun{
 		cfg:             cfg,
 		log:             logger(cfg),
@@ -178,6 +187,118 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 	}
 
 	return code
+}
+
+// checkStart refuses a memory volume directory with ":" (launcher.ExitUsage),
+// and a kernel that gives no peer credentials (launcher.ExitSandbox). Both
+// refusals come before the handoff and before a step.
+func checkStart(ctx context.Context, cfg *Config) launcher.ExitCode {
+	// ":" separates the paths of KUBECONFIG, so a path in the volume directory
+	// with ":" would name two files.
+	if strings.Contains(cfg.SecretsDir, ":") {
+		logger(cfg).WarnContext(ctx, `--secrets-dir must not hold ":".`)
+
+		return launcher.ExitUsage
+	}
+
+	check := cfg.peerCheck
+	if check == nil {
+		check = peerUID
+	}
+
+	if err := selfTestPeerCred(check); err != nil {
+		logger(cfg).WarnContext(ctx, "the launcher cannot read the user ID of a socket peer.", slog.Any("error", err))
+
+		return launcher.ExitSandbox
+	}
+
+	return launcher.ExitOK
+}
+
+// selfTestPeerCred reads the peer user of one end of a new connected Unix
+// socket pair with check, and requires the user of the launcher. The helper
+// refuses each connection with no peer credentials, so a kernel that gives none
+// would refuse every call of a step: the launcher stops at the start instead.
+// An error wraps launcher.ErrPeerCred.
+func selfTestPeerCred(check func(*net.UnixConn) (uint32, error)) error {
+	conns, err := unixConnPair()
+	if err != nil {
+		return fmt.Errorf("%w: %w", launcher.ErrPeerCred, err)
+	}
+
+	defer closeConns(conns, nil)
+
+	got, err := check(conns[0])
+	if err != nil {
+		return fmt.Errorf("%w: %w", launcher.ErrPeerCred, err)
+	}
+
+	want, err := effectiveUID()
+	if err != nil {
+		return fmt.Errorf("%w: %w", launcher.ErrPeerCred, err)
+	}
+
+	if got != want {
+		return fmt.Errorf("%w: the peer user is %d, want %d", launcher.ErrPeerCred, got, want)
+	}
+
+	return nil
+}
+
+// unixConnPair returns the two ends of a new connected Unix stream socket.
+// Both descriptors close on exec.
+func unixConnPair() ([2]*net.UnixConn, error) {
+	var conns [2]*net.UnixConn
+
+	syscall.ForkLock.RLock()
+
+	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
+	if err == nil {
+		syscall.CloseOnExec(fds[0])
+		syscall.CloseOnExec(fds[1])
+	}
+
+	syscall.ForkLock.RUnlock()
+
+	if err != nil {
+		return conns, fmt.Errorf("make a socket pair: %w", err)
+	}
+
+	for i, fd := range fds {
+		f := os.NewFile(uintptr(fd), "peer-self-test")
+		c, cerr := net.FileConn(f)
+		// FileConn duplicates the descriptor: close the original.
+		ferr := f.Close()
+
+		unix, ok := c.(*net.UnixConn)
+		if cerr != nil || ferr != nil || !ok {
+			closeConns(conns, c)
+
+			return [2]*net.UnixConn{}, fmt.Errorf("make the connection: %w", errors.Join(cerr, ferr))
+		}
+
+		conns[i] = unix
+	}
+
+	return conns, nil
+}
+
+// closeConns closes each connection in conns and extra. A failed close of a
+// connection of a refused self-test has no effect on the result.
+func closeConns(conns [2]*net.UnixConn, extra net.Conn) {
+	for _, c := range conns {
+		if c != nil {
+			if err := c.Close(); err != nil {
+				continue
+			}
+		}
+	}
+
+	if extra != nil {
+		if err := extra.Close(); err != nil {
+			return
+		}
+	}
 }
 
 // logger returns the logger of cfg, or a logger that writes nothing.

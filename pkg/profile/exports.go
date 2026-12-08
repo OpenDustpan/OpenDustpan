@@ -244,7 +244,11 @@ func (d *Document) checkExports(n *yaml.Node) error {
 
 	for i := 0; i+1 < len(n.Content); i += pairSize {
 		switch n.Content[i].Value {
-		case exportVariables, exportFiles, exportPulumi, exportOpenTofu:
+		case exportVariables, exportPulumi, exportOpenTofu:
+		case exportFiles:
+			if err := parseFiles(d, n.Content[i+1]); err != nil {
+				return err
+			}
 		case exportProxy:
 			if _, err := parseProxy(d, n.Content[i+1]); err != nil {
 				return err

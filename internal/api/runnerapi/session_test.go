@@ -61,6 +61,7 @@ func sessionRoutes() []sessionRoute {
 				return l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 					ExitCode: 0, StartedAt: now, FinishedAt: now, LogChunks: 0, LogSHA256: "",
 					CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
+					HelperDenials: nil,
 				})
 			},
 		},
@@ -634,6 +635,7 @@ func TestStepWriteWithALostClaim(t *testing.T) {
 				l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 					ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
 					CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
+					HelperDenials: nil,
 				}),
 				l.upload(logPath(0), []byte("late output")),
 				l.post(protocol.PathSessionFinish, protocol.Finish{Succeeded: true, Message: ""}),
@@ -668,12 +670,12 @@ func (a *testAudit) endRefusals() []audit.Entry {
 	return out
 }
 
-// endedCode returns the exit code that the recorder stored for the step.
-func (f *sessionJobs) endedCode(step string) (int, bool) {
+// endedCode returns the exit code that the recorder stored for the step init.
+func (f *sessionJobs) endedCode() (int, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	code, ok := f.ended[step]
+	code, ok := f.ended["init"]
 
 	return code, ok
 }
@@ -690,6 +692,7 @@ func TestStepEndRefusalsAreAudited(t *testing.T) {
 		return l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 			ExitCode: code, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
 			CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
+			HelperDenials: nil,
 		})
 	}
 
@@ -704,7 +707,7 @@ func TestStepEndRefusalsAreAudited(t *testing.T) {
 			l.expect(t, "first end", end(l, 0), http.StatusNoContent, "")
 			l.expect(t, "second end", end(l, 1), http.StatusConflict, protocol.ErrorConflict)
 
-			if code, ok := s.jobs.endedCode("init"); !ok || code != 0 {
+			if code, ok := s.jobs.endedCode(); !ok || code != 0 {
 				t.Fatalf("stored exit code = %d, %v, want 0", code, ok)
 			}
 
@@ -859,6 +862,7 @@ func runInvalidEndRefusals(t *testing.T, b backend, end func(l *launcher, code i
 				return l.post(stepPath(protocol.PathSessionStepEnd, "Not_Valid"), protocol.StepEnd{
 					ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
 					CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
+					HelperDenials: nil,
 				})
 			},
 			step: "(invalid)",
@@ -962,6 +966,220 @@ func checkEndRefusalJob(t *testing.T, s *sessionEnv, e *audit.Entry) {
 	}
 }
 
+// helperDenialEnd returns the call of the step end of the step init with the
+// helper denials of the launcher.
+func helperDenialEnd(l *launcher, denials []protocol.HelperDenial) lcall {
+	return l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
+		ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
+		CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
+		HelperDenials: denials,
+	})
+}
+
+// helperDenialEntries returns the audit entries of the helper denials.
+func (a *testAudit) helperDenialEntries() []audit.Entry {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	var out []audit.Entry
+
+	for i := range a.entries {
+		if a.entries[i].Action == "runner.helper.denied" {
+			out = append(out, a.entries[i])
+		}
+	}
+
+	return out
+}
+
+// failingHelperAudit fails the append of the entry of a helper denial, while
+// fail is set. Every other entry goes to the test audit.
+type failingHelperAudit struct {
+	*testAudit
+
+	fail atomic.Bool
+}
+
+func (a *failingHelperAudit) Append(ctx context.Context, fence namespace.Fence, e audit.Entry) (audit.Entry, error) {
+	if e.Action == "runner.helper.denied" && a.fail.Load() {
+		return audit.Entry{}, context.DeadlineExceeded
+	}
+
+	return a.testAudit.Append(ctx, fence, e)
+}
+
+// TestStepEndHelperDenialsAreChecked proves the record of the helper denials in
+// a step end. A hostile list is refused with 400 and one entry of the refused
+// step end, and no denial entry is written. A valid list writes one entry with
+// the outcome denied that names each reason and its count. A failed append
+// answers 503, and the retry of the end writes the entry.
+//
+// Removal test: remove the reason check, and the row "other" stores.
+func TestStepEndHelperDenialsAreChecked(t *testing.T) {
+	t.Parallel()
+
+	six := []protocol.HelperDenial{
+		{Reason: protocol.HelperDeniedPeer, Count: 1},
+		{Reason: protocol.HelperDeniedPeerCred, Count: 1},
+		{Reason: protocol.HelperDeniedRequest, Count: 1},
+		{Reason: protocol.HelperDeniedLimit, Count: 1},
+		{Reason: protocol.HelperDeniedDeadline, Count: 1},
+		{Reason: protocol.HelperDeniedPeer, Count: 1},
+	}
+
+	hostile := []struct {
+		name    string
+		denials []protocol.HelperDenial
+	}{
+		{"unknown reason", []protocol.HelperDenial{{Reason: "other", Count: 1}}},
+		{"empty reason", []protocol.HelperDenial{{Reason: "", Count: 1}}},
+		{"one reason twice", []protocol.HelperDenial{
+			{Reason: protocol.HelperDeniedPeer, Count: 1},
+			{Reason: protocol.HelperDeniedPeer, Count: 2},
+		}},
+		{"six entries", six},
+		{"count of zero", []protocol.HelperDenial{{Reason: protocol.HelperDeniedPeer, Count: 0}}},
+		{"negative count", []protocol.HelperDenial{{Reason: protocol.HelperDeniedPeer, Count: -1}}},
+		{"count above the maximum", []protocol.HelperDenial{
+			{Reason: protocol.HelperDeniedPeer, Count: protocol.MaxHelperDenialCount + 1},
+		}},
+		{"reason with CR", []protocol.HelperDenial{{Reason: "peer\r", Count: 1}}},
+		{"reason with LF", []protocol.HelperDenial{{Reason: "peer\n", Count: 1}}},
+	}
+
+	for _, b := range wiringBackends() {
+		for _, tc := range hostile {
+			t.Run(b.name+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				checkHostileHelperDenials(t, b, tc.denials)
+			})
+		}
+
+		t.Run(b.name+"/no helper denials", func(t *testing.T) {
+			t.Parallel()
+
+			checkNoHelperDenials(t, b)
+		})
+
+		t.Run(b.name+"/peer 2 and limit 1", func(t *testing.T) {
+			t.Parallel()
+
+			checkPeerAndLimitDenials(t, b)
+		})
+
+		t.Run(b.name+"/audit append fails", func(t *testing.T) {
+			t.Parallel()
+
+			checkHelperDenialsWhileAuditFails(t, b)
+		})
+	}
+}
+
+// checkHostileHelperDenials sends a hostile list of helper denials. The step
+// end is refused, and no denial entry is written.
+func checkHostileHelperDenials(t *testing.T, b backend, denials []protocol.HelperDenial) {
+	t.Helper()
+
+	s, log := newAuditedSessionEnv(t, b, nil)
+	l := s.launch()
+
+	l.expect(t, "begin", l.post(stepPath(protocol.PathSessionStepBegin, "init"), nil), 204, "")
+	l.expect(t, "end with helper denials", helperDenialEnd(l, denials),
+		http.StatusBadRequest, protocol.ErrorInvalid)
+
+	if code, ok := s.jobs.endedCode(); ok {
+		t.Fatalf("stored exit code = %d, want the step end refused", code)
+	}
+
+	checkEndRefusal(t, s, log, "invalid")
+
+	if got := log.helperDenialEntries(); len(got) != 0 {
+		t.Fatalf("helper denial entries = %+v, want none", got)
+	}
+}
+
+// checkNoHelperDenials sends a step end without denials. No denial entry is
+// written.
+func checkNoHelperDenials(t *testing.T, b backend) {
+	t.Helper()
+
+	s, log := newAuditedSessionEnv(t, b, nil)
+	l := s.launch()
+
+	l.expect(t, "begin", l.post(stepPath(protocol.PathSessionStepBegin, "init"), nil), 204, "")
+	l.expect(t, "end with no helper denials", helperDenialEnd(l, nil), http.StatusNoContent, "")
+
+	if got := log.helperDenialEntries(); len(got) != 0 {
+		t.Fatalf("helper denial entries = %+v, want none", got)
+	}
+}
+
+// checkPeerAndLimitDenials sends peer 2 and limit 1. One denial entry names
+// both reasons and has the outcome denied.
+func checkPeerAndLimitDenials(t *testing.T, b backend) {
+	t.Helper()
+
+	s, log := newAuditedSessionEnv(t, b, nil)
+	l := s.launch()
+
+	denials := []protocol.HelperDenial{
+		{Reason: protocol.HelperDeniedPeer, Count: 2},
+		{Reason: protocol.HelperDeniedLimit, Count: 1},
+	}
+
+	l.expect(t, "begin", l.post(stepPath(protocol.PathSessionStepBegin, "init"), nil), 204, "")
+	l.expect(t, "end with helper denials", helperDenialEnd(l, denials), http.StatusNoContent, "")
+
+	got := log.helperDenialEntries()
+	if len(got) != 1 {
+		t.Fatalf("helper denial entries = %+v, want 1", got)
+	}
+
+	if got[0].Outcome != audit.OutcomeDenied || !strings.Contains(got[0].Reason, "peer 2") ||
+		!strings.Contains(got[0].Reason, "limit 1") {
+		t.Fatalf("entry = %+v, want a denial that names peer 2 and limit 1", got[0])
+	}
+}
+
+// checkHelperDenialsWhileAuditFails fails the audit append of the denial entry.
+// The step end answers 503 and writes no entry. The retry writes the entry.
+func checkHelperDenialsWhileAuditFails(t *testing.T, b backend) {
+	t.Helper()
+
+	failing := &failingHelperAudit{testAudit: nil, fail: atomic.Bool{}}
+	failing.fail.Store(true)
+
+	s, log := newAuditedSessionEnvWith(t, b, func(cfg *runnerapi.Config) {
+		base, ok := cfg.Audit.(*testAudit)
+		if !ok {
+			t.Error("the handler has no test audit log")
+		}
+
+		failing.testAudit = base
+		cfg.Audit = failing
+	})
+	l := s.launch()
+
+	denials := []protocol.HelperDenial{{Reason: protocol.HelperDeniedPeer, Count: 2}}
+
+	l.expect(t, "begin", l.post(stepPath(protocol.PathSessionStepBegin, "init"), nil), 204, "")
+	l.expect(t, "end with the audit down", helperDenialEnd(l, denials),
+		http.StatusServiceUnavailable, protocol.ErrorUnavailable)
+
+	if got := log.helperDenialEntries(); len(got) != 0 {
+		t.Fatalf("helper denial entries = %+v, want none while the store fails", got)
+	}
+
+	failing.fail.Store(false)
+
+	l.expect(t, "retry", helperDenialEnd(l, denials), http.StatusNoContent, "")
+
+	if got := log.helperDenialEntries(); len(got) != 1 {
+		t.Fatalf("helper denial entries after the retry = %+v, want 1", got)
+	}
+}
+
 // TestRecorderErrorsAnswerTheirCodes proves the code of each error that the
 // recorder returns for the step and log paths.
 func TestRecorderErrorsAnswerTheirCodes(t *testing.T) {
@@ -995,6 +1213,7 @@ func TestRecorderErrorsAnswerTheirCodes(t *testing.T) {
 			return l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 				ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
 				CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
+				HelperDenials: nil,
 			})
 		}},
 		{"log", "log", func(l *launcher) lcall { return l.upload(logPath(0), []byte("x")) }},
@@ -1068,10 +1287,11 @@ func checkStepEnd(t *testing.T, l *launcher, chunks [][]byte) {
 	whole := sha256.Sum256(bytes.Join(chunks, nil))
 	end := protocol.StepEnd{
 		ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: len(chunks),
-		LogSHA256:    hex.EncodeToString(whole[:]),
-		CleanupMode:  protocol.CleanupProcessGroup,
-		SweepFailure: protocol.SweepFailureNone,
-		RunAs:        nil,
+		LogSHA256:     hex.EncodeToString(whole[:]),
+		CleanupMode:   protocol.CleanupProcessGroup,
+		SweepFailure:  protocol.SweepFailureNone,
+		RunAs:         nil,
+		HelperDenials: nil,
 	}
 
 	badHash := end
@@ -1251,6 +1471,7 @@ func requestChecks() []requestCheck {
 			return l.post(stepPath(protocol.PathSessionStepEnd, "init%00"), protocol.StepEnd{
 				ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
 				CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
+				HelperDenials: nil,
 			})
 		}, protocol.ErrorInvalid},
 		{"step name of a chunk with a CR", func(l *launcher) lcall {
@@ -1265,18 +1486,21 @@ func requestChecks() []requestCheck {
 			return l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 				ExitCode: 256, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
 				CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
+				HelperDenials: nil,
 			})
 		}, protocol.ErrorInvalid},
 		{"negative number of chunks", func(l *launcher) lcall {
 			return l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 				ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: -1, LogSHA256: "",
 				CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
+				HelperDenials: nil,
 			})
 		}, protocol.ErrorInvalid},
 		{"log hash that is not a hash", func(l *launcher) lcall {
 			return l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 				ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 1, LogSHA256: "nope",
 				CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
+				HelperDenials: nil,
 			})
 		}, protocol.ErrorInvalid},
 		{"step end with an unknown field", func(l *launcher) lcall {
@@ -1320,6 +1544,7 @@ func requestChecks() []requestCheck {
 			return overBodyCap(l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 				ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
 				CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
+				HelperDenials: nil,
 			}))
 		}, protocol.ErrorInvalid},
 	}
@@ -1626,6 +1851,7 @@ func lostEnd(l *launcher) lcall {
 	return l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 		ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
 		CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
+		HelperDenials: nil,
 	})
 }
 
@@ -2985,6 +3211,7 @@ func sendRunAsEnd(t *testing.T, s *sessionEnv, tc *runAsRow) int {
 	end := protocol.StepEnd{
 		ExitCode: 0, StartedAt: now, FinishedAt: now, LogChunks: 0, LogSHA256: "",
 		CleanupMode: protocol.CleanupPID1, SweepFailure: "", RunAs: nil,
+		HelperDenials: nil,
 	}
 
 	if tc.runAs != "" {
