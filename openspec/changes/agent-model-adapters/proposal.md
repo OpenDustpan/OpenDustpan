@@ -31,7 +31,6 @@ ADR 129 (accepted 2026-10-18, owner) says: "One adapter serves every server of i
 ## Depends on
 
 - `agent-connection-document-and-secrets` (the type `ConnectionSpec`, `SecretItems.Open`, `egress.CheckModelURL`).
-- `agent-secret-filter` (the answer of an adapter is the input of the filter; this change uses no filter code).
 - Main: the model port of ADR 121 (`internal/agent`), `pkg/egress`.
 
 ## Usability
