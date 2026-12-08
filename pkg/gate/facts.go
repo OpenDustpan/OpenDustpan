@@ -491,6 +491,14 @@ type AccessFacts struct {
 	// subject, in whole seconds.
 	AuthAgeSeconds int64           `json:"authAgeSeconds"`
 	Unit           AccessUnitFacts `json:"unit"`
+	// Ref is the ref of the job. Empty when the call has no job.
+	Ref string `json:"ref"`
+	// RefProtected is the protected-branch flag fixed at start. False when the
+	// call has no job.
+	RefProtected bool `json:"refProtected"`
+	// EventSource is where the job start came from. Empty when the call has no
+	// job.
+	EventSource string `json:"eventSource"`
 }
 
 // AccessUnitFacts is the unit of the object of a call, in the access

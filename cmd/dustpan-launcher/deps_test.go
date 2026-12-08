@@ -50,8 +50,16 @@ func TestLinkedDependencies(t *testing.T) {
 
 	// The log guard escapes control characters in each log line of the
 	// launcher. It links only the standard library and internal/ident,
-	// which the contract links already.
-	allowed := []string{module + "internal/logguard"}
+	// which the contract links already. The probe of the isolation of a
+	// proxied claim and the job proxy of a claim are part of the binary by
+	// design: mode run runs the probe, and mode proxy runs the job proxy as
+	// a user of its own. Each links the standard library and the port
+	// packages only.
+	allowed := []string{
+		module + "internal/logguard",
+		module + "internal/runnerroute",
+		module + "internal/runnerproxysvc",
+	}
 
 	for _, dep := range goList(t, module+"cmd/dustpan-launcher") {
 		for _, prefix := range forbidden {
