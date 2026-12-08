@@ -264,11 +264,12 @@ func openerFor(rules ...protocol.ProxyRule) *fakeOpener {
 }
 
 // coordinatorFor builds a coordinator for sb and op. The host address is a
-// valid one for the isolation kinds that need it.
+// loopback address, so that the listener of a host-side plan binds in the
+// test host.
 func coordinatorFor(sb *fakeSandbox, op *fakeOpener) *runnerproxysvc.Coordinator {
 	res := answering([]string{"10.0.0.1"}, testHost, serverName)
 
-	return runnerproxysvc.NewCoordinator(sb, op, netip.MustParseAddr("10.200.0.1"), res)
+	return runnerproxysvc.NewCoordinator(sb, op, netip.MustParseAddr("127.0.0.1"), res)
 }
 
 // claimWith returns a claim with a spec that holds data of its own.
@@ -355,7 +356,9 @@ func connectVia(ctx context.Context, p proxyAt, target string) (int, error) {
 func TestCoordinatorStartsProxy(t *testing.T) {
 	t.Parallel()
 
-	sb := newFakeSandbox(runner.IsolationProcess)
+	// A proxied claim runs on an isolation kind that keeps the drop of the
+	// other packets; the process isolation refuses it.
+	sb := newFakeSandbox(runner.IsolationGVisor)
 
 	var inStart int
 
@@ -434,7 +437,7 @@ func TestCoordinatorClaimsAreSeparate(t *testing.T) {
 	phases := make([]*runnerproxysvc.Phase, 0, 2)
 
 	for range 2 {
-		sb := newFakeSandbox(runner.IsolationProcess)
+		sb := newFakeSandbox(runner.IsolationGVisor)
 
 		ph, err := coordinatorFor(sb, openerFor(inspectRule(testHost, 443))).Start(t.Context(), claimWith(newLogBuf()))
 		if err != nil {
@@ -496,7 +499,7 @@ func TestCoordinatorRefusedOpenFailsClaim(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			sb := newFakeSandbox(runner.IsolationProcess)
+			sb := newFakeSandbox(runner.IsolationGVisor)
 			op := openerFor(inspectRule(testHost, 443))
 			op.err = tt.err
 			log := newLogBuf()
@@ -557,6 +560,38 @@ func TestCoordinatorRefusesBadPlan(t *testing.T) {
 	}
 }
 
+// TestCoordinatorRefusesProcessProxyRules checks the refusal of the process
+// isolation: a unit with proxy rules never starts on it. The claim fails
+// before any step starts, with an error that wraps runner.ErrIsolation and
+// names the unit, and no job proxy and no sandbox start.
+//
+// Guard under test: the refusal after PlanStart in Coordinator.Start. When it
+// is removed, the proxy starts and the sandbox starts on the process
+// isolation.
+func TestCoordinatorRefusesProcessProxyRules(t *testing.T) {
+	t.Parallel()
+
+	sb := newFakeSandbox(runner.IsolationProcess)
+	log := newLogBuf()
+
+	_, err := coordinatorFor(sb, openerFor(inspectRule(testHost, 443))).Start(t.Context(), claimWith(log))
+	if !errors.Is(err, runnerproxysvc.ErrClaimFailed) || !errors.Is(err, runner.ErrIsolation) {
+		t.Fatalf("Start = %v, want ErrClaimFailed and runner.ErrIsolation", err)
+	}
+
+	if !strings.Contains(err.Error(), "acme/payments") {
+		t.Errorf("the error %q does not name the unit", err)
+	}
+
+	if sb.starts.Load() != 0 {
+		t.Error("the sandbox started")
+	}
+
+	if got := log.text(); got != blockedPrefix+"- -: start-failed\n" {
+		t.Errorf("job log %q", got)
+	}
+}
+
 // TestCoordinatorNoProxyWithoutRules checks the requirement "No proxy without
 // rules": a unit with no proxy rules starts no proxy and leaves the sandbox
 // spec as it is.
@@ -607,7 +642,7 @@ func TestProxyStartFailure(t *testing.T) {
 	bad := inspectRule(testHost, 443)
 	bad.Mode = "bogus"
 
-	sb := newFakeSandbox(runner.IsolationProcess)
+	sb := newFakeSandbox(runner.IsolationGVisor)
 	log := newLogBuf()
 
 	_, err := coordinatorFor(sb, openerFor(bad)).Start(t.Context(), claimWith(log))
@@ -633,7 +668,7 @@ func TestProxyStartFailure(t *testing.T) {
 func TestProxyStartFailureSandbox(t *testing.T) {
 	t.Parallel()
 
-	sb := newFakeSandbox(runner.IsolationProcess)
+	sb := newFakeSandbox(runner.IsolationGVisor)
 	sb.startErr = errSandboxDown
 
 	var p proxyAt
@@ -679,7 +714,7 @@ func TestProxyStartFailureNoLog(t *testing.T) {
 func TestProxyLossMidPhase(t *testing.T) {
 	t.Parallel()
 
-	sb := newFakeSandbox(runner.IsolationProcess)
+	sb := newFakeSandbox(runner.IsolationGVisor)
 	log := newLogBuf()
 
 	ph, err := coordinatorFor(sb, openerFor(inspectRule(testHost, 443))).Start(t.Context(), claimWith(log))
@@ -725,7 +760,7 @@ func TestProxyLossMidPhase(t *testing.T) {
 func TestLauncherTunnelLoss(t *testing.T) {
 	t.Parallel()
 
-	sb := newFakeSandbox(runner.IsolationProcess)
+	sb := newFakeSandbox(runner.IsolationGVisor)
 	polled := make(chan struct{})
 	lost := make(chan struct{})
 
