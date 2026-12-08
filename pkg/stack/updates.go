@@ -268,6 +268,12 @@ type UpdatesConfig struct {
 	// an operator can see the blob deletes that wait. A nil hook counts
 	// nothing.
 	OnDeleteWait blobguard.WaitCounter
+	// CheckpointSweep names the principal that the sweep of superseded
+	// checkpoint blobs acts as, the authorizer that checks it, and the audit
+	// log that records its denials. Required: a service with no principal, no
+	// authorizer or no audit log is a construction error, and the sweep has no
+	// default principal.
+	CheckpointSweep SweepAccess
 }
 
 // ManualLocks is the read side of the manual locks of the shared core. The
@@ -309,6 +315,7 @@ type Updates struct {
 	guard          blobguard.Leases
 	onDeleteWait   blobguard.WaitCounter
 	sealer         secret.ItemSealer
+	sweep          SweepAccess
 	skipMu         sync.Mutex
 	skipLogged     string
 	stateAt        StateAtReader
@@ -361,7 +368,7 @@ func checkUpdatesConfig(cfg *UpdatesConfig) error {
 		return fmt.Errorf("%w: item sealer", ErrMissingDependency)
 	}
 
-	return nil
+	return cfg.CheckpointSweep.check("checkpoint sweep")
 }
 
 // buildUpdates builds the service of a checked cfg over the blob access.
@@ -384,6 +391,7 @@ func buildUpdates(cfg *UpdatesConfig, access blobAccess) *Updates {
 		guard:          cfg.BlobGuard,
 		onDeleteWait:   cfg.OnDeleteWait,
 		sealer:         cfg.Sealer,
+		sweep:          cfg.CheckpointSweep,
 		skipMu:         sync.Mutex{},
 		skipLogged:     "",
 		stateAt:        nil,

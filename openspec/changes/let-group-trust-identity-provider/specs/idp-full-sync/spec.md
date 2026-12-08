@@ -8,6 +8,10 @@ When a site administrator with a fresh authentication turns full sync on, the se
 - **WHEN** full sync is turned on
 - **THEN** the identity provider can add members to every group and an audit entry is written
 
+#### Scenario: Closed group with full sync
+- **WHEN** full sync is on and the identity provider adds a member to a group that a person closed with the switch
+- **THEN** the server refuses the add and writes an audit entry that names the closed switch
+
 #### Scenario: Turn off
 - **WHEN** full sync is turned off
 - **THEN** groups that are not trusted refuse the add again, removals that were final stay final, and an audit entry is written

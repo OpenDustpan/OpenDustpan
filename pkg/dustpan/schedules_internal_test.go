@@ -24,6 +24,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
@@ -159,7 +160,7 @@ func testServer(durableStore DurableStore, owner string) *Server {
 		reconciler:           nil,
 		artifactSweeper:      nil,
 		supersededSweeper:    nil,
-		nameLocks:            nameLockPrune{locks: nil},
+		nameLocks:            noNameLocks(),
 		recordPrune:          nil,
 		recordPruneEvery:     0,
 		profileSessions:      nil,
@@ -431,7 +432,8 @@ func TestJobScheduleReconcileRuns(t *testing.T) {
 	})
 
 	reconciler, err := job.NewReconciler(job.ReconcilerConfig{
-		Store: store.Jobs(), Namespaces: store, QueueTimeout: 0, DispatchTimeout: 0, StateTimeout: 0,
+		Store: store.Jobs(), Principal: housekeepingTestPrincipal(t, "job-reconcile"), Authorizer: allowAllAuthorizer{},
+		Namespaces: store, QueueTimeout: 0, DispatchTimeout: 0, StateTimeout: 0,
 		MaxPlanAge: 0, Approvers: gate.ApproverPolicy{Production: true, IsDev: nil}, FreshGuard: freshstep.Guard{},
 		Batch: 0, Now: nil, Log: nil,
 	})
@@ -510,7 +512,9 @@ func newArtifactSweepServer(t *testing.T) *Server {
 
 	sweeper, err := job.NewArtifactSweeper(job.ArtifactSweeperConfig{
 		Jobs: store.Jobs(), Names: store.Jobs(), Blobs: artifacts, Namespaces: store, Guard: store,
-		Clock: store, Operations: store.DurableOperations(), Audit: store, Logger: nil, Now: nil, OnDeleteWait: nil,
+		Clock: store, Operations: store.DurableOperations(), Audit: store,
+		Principal: housekeepingTestPrincipal(t, "artifact-sweep"), Authorizer: allowAllAuthorizer{},
+		Logger: nil, Now: nil, OnDeleteWait: nil,
 	})
 	if err != nil {
 		t.Fatalf("new sweeper: %v", err)
@@ -641,7 +645,19 @@ func TestJobScheduleNameLockPruneRuns(t *testing.T) {
 	})
 
 	srv := testServer(store.DurableOperations(), "a")
-	srv.nameLocks = nameLockPrune{locks: store}
+
+	// The authorizer reads the stored grants of the store, as the server does.
+	authz, err := access.NewAuthorizer(access.AuthorizerConfig{
+		Now:   nil,
+		Store: store, Callers: store, Collections: nil, Units: store, Principals: store,
+	})
+	if err != nil {
+		t.Fatalf("new authorizer: %v", err)
+	}
+
+	srv.nameLocks = nameLockPrune{
+		locks: store, authz: authz, audit: store, principal: principal.Housekeeping(namedPurpose(t, "name-lock-prune")),
+	}
 	srv.now = time.Now
 
 	var found *durable.ScheduleSpec
@@ -662,6 +678,26 @@ func TestJobScheduleNameLockPruneRuns(t *testing.T) {
 	if runs := pruneEntries(t, store); runs != 1 {
 		t.Fatalf("entries of the prune = %d, want 1", runs)
 	}
+}
+
+// noNameLocks returns the prune of the name counts of a server that keeps no
+// counts.
+func noNameLocks() nameLockPrune {
+	var none nameLockPrune
+
+	return none
+}
+
+// namedPurpose returns the housekeeping purpose with the name.
+func namedPurpose(t *testing.T, name string) principal.HousekeepingPurpose {
+	t.Helper()
+
+	p, ok := principal.HousekeepingPurposeNamed(name)
+	if !ok {
+		t.Fatalf("no housekeeping purpose %q", name)
+	}
+
+	return p
 }
 
 // runNameLockPruneStep runs the step of the kind of the prune of srv, and

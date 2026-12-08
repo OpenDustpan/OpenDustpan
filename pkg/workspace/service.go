@@ -334,6 +334,12 @@ type Config struct {
 	// ManualLocks refuses a lock request on a workspace that a manual lock
 	// covers. Nil turns the check off.
 	ManualLocks ManualLocks
+	// BlobSweep names the principal that the sweep of unreferenced state blobs
+	// acts as, the authorizer that checks it, and the audit log that records
+	// its denials. It is required: a service with no principal, no authorizer
+	// or no audit log is a construction error, and the sweep has no default
+	// principal.
+	BlobSweep SweepAccess
 }
 
 // ManualLocks is the read side of the manual locks of the shared core. A lock
@@ -385,6 +391,7 @@ type Service struct {
 	maxPending   int
 	retention    time.Duration
 	manual       ManualLocks
+	blobSweep    SweepAccess
 	claims       ClaimStore
 	registry     *ClaimRegistry
 	stateAt      StateAtReader
@@ -406,22 +413,33 @@ func attachOptionalReaders(s *Service, states StateStore) {
 	}
 }
 
-// NewService returns a Service. Every port, Namespaces and the Sealer are
-// required.
-func NewService(cfg Config) (*Service, error) {
+// checkConfig returns an error for a required dependency that cfg lacks: a
+// port, Namespaces, the Sealer, or the principal, the authorizer or the audit
+// log of the blob sweep.
+func checkConfig(cfg *Config) error {
 	switch {
 	case cfg.Workspaces == nil:
-		return nil, fmt.Errorf("%w: workspace store", ErrMissingDependency)
+		return fmt.Errorf("%w: workspace store", ErrMissingDependency)
 	case cfg.States == nil:
-		return nil, fmt.Errorf("%w: state store", ErrMissingDependency)
+		return fmt.Errorf("%w: state store", ErrMissingDependency)
 	case cfg.Blobs == nil:
-		return nil, fmt.Errorf("%w: blob store", ErrMissingDependency)
+		return fmt.Errorf("%w: blob store", ErrMissingDependency)
 	case cfg.Namespaces == nil:
-		return nil, fmt.Errorf("%w: namespace service", ErrMissingDependency)
+		return fmt.Errorf("%w: namespace service", ErrMissingDependency)
 	case cfg.OutOfScope == nil:
-		return nil, fmt.Errorf("%w: out-of-scope recorder", ErrMissingDependency)
+		return fmt.Errorf("%w: out-of-scope recorder", ErrMissingDependency)
 	case cfg.Sealer == nil:
-		return nil, fmt.Errorf("%w: workspace service", ErrMissingSealer)
+		return fmt.Errorf("%w: workspace service", ErrMissingSealer)
+	}
+
+	return cfg.BlobSweep.check("blob sweep")
+}
+
+// NewService returns a Service. Every port, Namespaces, the Sealer and the
+// access of the blob sweep are required.
+func NewService(cfg Config) (*Service, error) {
+	if err := checkConfig(&cfg); err != nil {
+		return nil, err
 	}
 
 	s := &Service{
@@ -438,6 +456,7 @@ func NewService(cfg Config) (*Service, error) {
 		maxPending:   cfg.MaxPendingVersions,
 		retention:    cfg.Retention,
 		manual:       cfg.ManualLocks,
+		blobSweep:    cfg.BlobSweep,
 		claims:       nil,
 		registry:     nil,
 		stateAt:      nil,
@@ -2556,7 +2575,16 @@ func (s *Service) deleteExpiredBlobs(ctx context.Context, w Workspace, expired [
 // with only fresh blobs pays for one listing and no history read. The keep
 // set is read by the workspace ID that the listing used. A read failure
 // deletes nothing, also when the workspace row is gone.
+//
+// The sweep acts as the principal of Config.BlobSweep. Before it lists a blob,
+// it asks the authorizer for identity.ActionServerSweepBlobs on the
+// installation. A denied sweep changes nothing and writes an audit entry with
+// the outcome denied that names the principal.
 func (s *Service) sweepUnreferenced(ctx context.Context, w Workspace) error {
+	if err := s.authorizeBlobSweep(ctx); err != nil {
+		return err
+	}
+
 	var cleanupErr error
 
 	// The sweep goes page by page: it lists a page, keeps the candidates of the

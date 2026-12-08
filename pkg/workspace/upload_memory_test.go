@@ -421,6 +421,7 @@ func memService(tb testing.TB, base memBase, sealer workspace.Sealer) (*workspac
 	tb.Helper()
 
 	svc, svcErr := workspace.NewService(workspace.Config{
+		BlobSweep:          workspacetest.BlobSweep(tb),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
 		Workspaces:         base.store,

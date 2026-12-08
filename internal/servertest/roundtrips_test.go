@@ -1060,11 +1060,15 @@ type requestFlow struct {
 // reads the stack.
 func requestFlows() []requestFlow {
 	return []requestFlow{
-		{"opentofu upload", 42 + 2*reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
-			h.lock()
-			h.measure(h.upload)
-			h.unlock()
-		}},
+		{
+			"opentofu upload",
+			42 + 2*reachSettingReadTrips + allowlistSwitchReadTrips + blobSweepAuthorizeTrips,
+			func(h *rtHarness) {
+				h.lock()
+				h.measure(h.upload)
+				h.unlock()
+			},
+		},
 		{"lock", 34 + reachSettingReadTrips + 3*allowlistSwitchReadTrips, func(h *rtHarness) {
 			h.measure(h.lock)
 			h.unlock()
@@ -1099,13 +1103,17 @@ func requestFlows() []requestFlow {
 			h.lock()
 			h.measure(h.unlock)
 		}},
-		{"lock, upload and unlock", 94 + 4*reachSettingReadTrips + 7*allowlistSwitchReadTrips, func(h *rtHarness) {
-			h.measure(func() {
-				h.lock()
-				h.upload()
-				h.unlock()
-			})
-		}},
+		{
+			"lock, upload and unlock",
+			94 + 4*reachSettingReadTrips + 7*allowlistSwitchReadTrips + blobSweepAuthorizeTrips,
+			func(h *rtHarness) {
+				h.measure(func() {
+					h.lock()
+					h.upload()
+					h.unlock()
+				})
+			},
+		},
 		{
 			"pulumi checkpoint save",
 			14 + gateExactScopeTrips + reachSettingReadTrips + allowlistSwitchReadTrips,
@@ -1673,6 +1681,14 @@ const claimReadTrips = 4
 // make one such check, and an update cycle makes three. The numbers are
 // measured with PostgreSQL.
 const gateExactScopeTrips = 1
+
+// blobSweepAuthorizeTrips is the number of round trips of the check of the
+// grant of the blob sweep. A declare of an upload sweeps the unreferenced blobs
+// of the workspace, and the sweep asks the authorizer for server:sweep-blobs
+// on the installation before it lists a blob. The check reads the stored
+// grants of the sweep principal. It runs once for each upload. The numbers of
+// the request flows are measured with PostgreSQL.
+const blobSweepAuthorizeTrips = 7
 
 // allowlistSwitchReadTrips is the number of round trips of the read of the
 // switch of the IP allowlists (ipAllowlist.enabled) for one credentialed

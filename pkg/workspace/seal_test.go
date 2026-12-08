@@ -57,6 +57,7 @@ func newSealFixture(t *testing.T) sealFixture {
 	}
 
 	sealed, err := workspace.NewService(workspace.Config{
+		BlobSweep:          workspacetest.BlobSweep(t),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
 		Workspaces:         store,
