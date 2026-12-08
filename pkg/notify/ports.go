@@ -193,9 +193,9 @@ type Subscriptions interface {
 	// Sinks returns the sinks of scope, ordered by ID.
 	Sinks(ctx context.Context, scope Scope) ([]Sink, error)
 	// PutSubscription creates s, or replaces it when s.Version is the
-	// stored version. It sets CreatedBy to e.Subject, the principal of the
-	// write, on each create and each replace, a resume included, and
-	// ignores the CreatedBy of s. It returns ErrInvalid for a subscription that fails
+	// stored version. It stores the CreatedBy of s, the stable ID of the
+	// principal of the write: the caller sets it on each create and each
+	// replace, a resume included. It returns ErrInvalid for a subscription that fails
 	// Validate or for a fence that is not of s.Scope, ErrNotFound for a
 	// sink that is not in the scope of s or when the stored subscription
 	// s.ID is in another scope, ErrConflict, namespace.ErrFenced and

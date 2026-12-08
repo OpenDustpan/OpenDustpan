@@ -13,11 +13,11 @@ import (
 // it with the groups of its Assertion, and a SCIM change of the groups of a
 // user calls it too. The SQL stores implement both ports over the explicit
 // mappings of GroupMappingStore. The conformance suites RunGroupMapper and
-// RunGroupClaims in package principaltest check an implementation. The rules
-// for protected groups, for groups that a person closed to the identity
-// provider, for trusted groups and for full sync are not applied yet, so the
-// cases of those rules stay skipped in RunGroupClaims, and the
-// implementations apply none of them.
+// RunGroupClaims in package principaltest check an implementation. The
+// implementation applies the closed-group rule and the protected-group rule.
+// It refuses an add to a closed group and to a protected group. The cases of
+// trusted groups and full sync stay skipped in RunGroupClaims until that data
+// exists.
 
 // ErrNoGroupMapping reports a source with no group mapping. The claims of
 // that source then map to no group: the server joins no group from them.

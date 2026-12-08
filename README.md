@@ -394,6 +394,8 @@ How-to guides:
   message.
 - [Send messages to a Slack channel](docs/guides/slack-notifications.md):
   connect a Slack incoming webhook to a namespace and send a test message.
+- [Get chat messages for namespace events](docs/guides/chat-notifications.md):
+  connect a chat channel to a namespace and read each delivery.
 - [Architecture and sizing](docs/guides/architecture-and-sizing.md): the
   layout of an installation, and how to measure its size.
 - [Install from the container image](docs/guides/install.md): build the
