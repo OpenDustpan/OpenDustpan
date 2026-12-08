@@ -222,6 +222,7 @@ func revealConfig(
 		DenialLimiter:  nil,
 		StateGuard:     stategate.Off("the test keeps no gates"),
 		Placer:         testPlacer(),
+		Pools:          nil,
 	}
 }
 

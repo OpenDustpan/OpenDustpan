@@ -27,7 +27,10 @@ The key belongs to the caller. The same key from another caller starts another
 job.
 
 A start with the same key and another request within the 24 hours fails with
-422 and the code `request.idempotency-key-reused`. To read the jobs of the
+422 and the code `request.idempotency-key-reused`. The server compares the
+workspace, the operation, the pool, the required labels (`requiredLabels`), the
+location and the reason. A retry with other required labels, also with one
+more label or one label less, is another request. To read the jobs of the
 namespace, send `GET /api/dustpan/v1/namespaces/{namespace}/jobs`. Add
 `?unit={unit_id}` to read only the jobs of the workspace. Each job has
 `createdAt`. Find the job whose `createdAt` is closest to, and after, the time

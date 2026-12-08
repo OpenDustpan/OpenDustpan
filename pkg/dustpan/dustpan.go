@@ -104,6 +104,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/source"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/tempadmin"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 	"opendustpan.org/opendustpan/pkg/trigger"
 	"opendustpan.org/opendustpan/pkg/unitsettings"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -240,6 +241,7 @@ type settings struct {
 	proxies              proxySettings
 	tlsCertFile          string
 	tlsKeyFile           string
+	tlsPolicy            tlspolicy.Policy
 	publicURL            string
 	version              string
 	maxCheckpointBytes   int
@@ -493,10 +495,17 @@ func WithConsoleDir(dir string) Option {
 }
 
 // WithTLS serves HTTPS with the certificate and key in certFile and keyFile,
-// read once at start. The minimum version is TLS 1.2. Both names are
-// required: set both or none.
+// read once at start. The minimum version is TLS 1.3, unless WithTLSPolicy
+// allows TLS 1.2 for the listener. Both names are required: set both or none.
 func WithTLS(certFile, keyFile string) Option {
 	return func(o *settings) { o.tlsCertFile, o.tlsKeyFile = certFile, keyFile }
+}
+
+// WithTLSPolicy sets the TLS version policy of the listener. Without it, the
+// listener takes the zero policy, which gives TLS 1.3. Only a policy that
+// allows TLS 1.2 for all connections lowers the minimum version of the listener.
+func WithTLSPolicy(p tlspolicy.Policy) Option {
+	return func(o *settings) { o.tlsPolicy = p }
 }
 
 // WithPublicURL sets the external base URL of the server, for example
@@ -623,6 +632,7 @@ type Server struct {
 	registry      *metrics.Registry
 	tlsCertFile   string
 	tlsKeyFile    string
+	tlsPolicy     tlspolicy.Policy
 	observed      *metrics.ServerMetrics
 	// chain is the audit chain of the store, or nil when the store keeps
 	// its own chain.
@@ -812,6 +822,7 @@ func defaultSettings() *settings {
 		proxies:                 defaultProxySettings(),
 		tlsCertFile:             "",
 		tlsKeyFile:              "",
+		tlsPolicy:               tlspolicy.Policy{},
 		publicURL:               "",
 		oidcProviders:           nil,
 		ldapProviders:           nil,
@@ -1209,10 +1220,10 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		now:           cfg.now,
 		registry:      observed.Registry(),
 		tlsCertFile:   cfg.tlsCertFile,
-		tlsKeyFile:    cfg.tlsKeyFile,
-		observed:      observed,
-		chain:         mount.chain,
-		ready:         mount.ready, drainPeriod: cfg.drainPeriod,
+		tlsKeyFile:    cfg.tlsKeyFile, tlsPolicy: cfg.tlsPolicy,
+		observed: observed,
+		chain:    mount.chain,
+		ready:    mount.ready, drainPeriod: cfg.drainPeriod,
 		tokens: svc.tokens, tempAdmins: svc.tempAdmins,
 		shipper:     shipper,
 		beforeServe: cfg.beforeServe,
@@ -1875,6 +1886,10 @@ func newTFEHandler(
 		DenialLimiter: cfg.denialLimiter,
 		StateGuard:    svc.stateWrite.guard,
 		Placer:        newWorkspacePlacer(svc),
+		// The same runner pool store that the runner handlers get. Without
+		// runner stores the interface is nil, so the lookup stays nil and the
+		// agent token route answers 500.
+		Pools: cfg.runners,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("tfe api: %w", err)
@@ -2031,7 +2046,20 @@ func newWorkspaceService(
 		return nil, fmt.Errorf("workspace service: %w", err)
 	}
 
+	sweepPrincipal, err := housekeepingPrincipalOf("blob-sweep")
+	if err != nil {
+		return nil, fmt.Errorf("workspace service: %w", err)
+	}
+
+	sweepAudit, err := serverAuditOf(cfg.namespaceStore)
+	if err != nil {
+		return nil, fmt.Errorf("workspace service: %w", err)
+	}
+
 	workspaces, err := workspace.NewService(workspace.Config{
+		BlobSweep: workspace.SweepAccess{
+			Principal: sweepPrincipal, Authorizer: cfg.authorizer, Audit: sweepAudit,
+		},
 		Workspaces:         cfg.workspaceStore,
 		States:             cfg.stateStore,
 		Blobs:              blobs,
@@ -2107,7 +2135,20 @@ func newUpdateService(
 		return nil, fmt.Errorf("update service: %w", err)
 	}
 
+	sweepPrincipal, err := housekeepingPrincipalOf("checkpoint-sweep")
+	if err != nil {
+		return nil, fmt.Errorf("update service: %w", err)
+	}
+
+	sweepAudit, err := serverAuditOf(cfg.namespaceStore)
+	if err != nil {
+		return nil, fmt.Errorf("update service: %w", err)
+	}
+
 	updates, err := stack.NewUpdates(stack.UpdatesConfig{
+		CheckpointSweep: stack.SweepAccess{
+			Principal: sweepPrincipal, Authorizer: cfg.authorizer, Audit: sweepAudit,
+		},
 		Updates:            cfg.updateStore,
 		Membership:         membership,
 		Checkpoints:        cfg.checkpointStore,
@@ -2659,7 +2700,91 @@ func (s *Server) tlsConfig() (*tls.Config, error) {
 		return nil, fmt.Errorf("load TLS certificate: %w", err)
 	}
 
-	return &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}}, nil
+	minVersion := s.tlsPolicy.Listener()
+
+	// The protocols are the ones that ServeTLS offers. The hook answers this
+	// same configuration, not the clone that ServeTLS makes, so the list must
+	// be set here: otherwise a client gets HTTP/1.1 and not HTTP/2.
+	cfg := &tls.Config{
+		MinVersion:   minVersion,
+		Certificates: []tls.Certificate{cert},
+		NextProtos:   []string{"h2", "http/1.1"},
+	}
+
+	// The hook only logs. It answers the same configuration, so crypto/tls
+	// fails a handshake that offers no allowed version. The server never
+	// retries with another version by itself.
+	cfg.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+		s.logRefusedVersion(hello, minVersion)
+
+		return cfg, nil
+	}
+
+	return cfg, nil
+}
+
+// logRefusedVersion writes one warn line when the client offers no version that
+// the listener allows. The line names the listener, the client, the highest
+// version that the client offers and the setting that allows TLS 1.2.
+func (s *Server) logRefusedVersion(hello *tls.ClientHelloInfo, minVersion uint16) {
+	highest := highestVersion(hello.SupportedVersions)
+	if highest >= minVersion {
+		return
+	}
+
+	var listener, client string
+
+	if hello.Conn != nil {
+		listener = hello.Conn.LocalAddr().String()
+		client = hello.Conn.RemoteAddr().String()
+	}
+
+	attrs := []any{
+		slog.String("listener", listener),
+		slog.String("client", client),
+		slog.String("client_max_version", versionName(highest)),
+		slog.String("setting", "--allow-tls12"),
+	}
+
+	if minVersion == tls.VersionTLS12 {
+		s.logger.Warn("TLS handshake refused: the client offers no TLS 1.2 or TLS 1.3", attrs...)
+
+		return
+	}
+
+	s.logger.Warn("TLS handshake refused: the client offers no TLS 1.3", attrs...)
+}
+
+// highestVersion answers the highest TLS version in versions, or 0 when there
+// is none.
+func highestVersion(versions []uint16) uint16 {
+	var highest uint16
+
+	for _, v := range versions {
+		if v > highest {
+			highest = v
+		}
+	}
+
+	return highest
+}
+
+// versionName answers the name of a TLS version for the log, or "none" for 0.
+func versionName(v uint16) string {
+	switch v {
+	case 0:
+		return "none"
+	case tls.VersionTLS10:
+		return "TLS 1.0"
+	case tls.VersionTLS11:
+		return "TLS 1.1"
+	case tls.VersionTLS12:
+		return "TLS 1.2"
+	case tls.VersionTLS13:
+		return "TLS 1.3"
+	default:
+		return "unknown"
+	}
 }
 
 // listen answers the listener Run serves on: the passed listener when
@@ -3262,6 +3387,49 @@ func newForgeLinkService(st namespace.Store, now func() time.Time) *forgelinksvc
 	return forgelinksvc.NewService(store.ForgeLinks(), people, now, nil)
 }
 
+// sweepAuditLog is the audit log of the installation of a housekeeping
+// service. A named type keeps housekeepingSweepOf from returning an interface.
+type sweepAuditLog struct{ audit.ServerStore }
+
+// housekeepingSweepOf returns the principal of the housekeeping purpose name
+// and the audit log of the installation that receives the entry of a denied
+// run of the purpose. The caller adds the authorizer chain of the server. It
+// answers ErrMissingOption when the purpose is not in the closed list or the
+// namespace store keeps no audit log of the installation: no sweep runs
+// without its principal and its audit log.
+func housekeepingSweepOf(cfg *settings, name string) (identity.Principal, sweepAuditLog, error) {
+	var (
+		none      sweepAuditLog
+		noPrincip identity.Principal
+	)
+
+	purposePrincipal, err := housekeepingPrincipalOf(name)
+	if err != nil {
+		return noPrincip, none, err
+	}
+
+	entries, err := serverAuditOf(cfg.namespaceStore)
+	if err != nil {
+		return noPrincip, none, err
+	}
+
+	return purposePrincipal, sweepAuditLog{ServerStore: entries}, nil
+}
+
+// housekeepingPrincipalOf returns the principal of the housekeeping purpose
+// name. It answers ErrMissingOption when the purpose is not in the closed
+// list: no sweep runs without its principal.
+func housekeepingPrincipalOf(name string) (identity.Principal, error) {
+	purpose, ok := principal.HousekeepingPurposeNamed(name)
+	if !ok {
+		var none identity.Principal
+
+		return none, fmt.Errorf("housekeeping purpose %s: %w", name, ErrMissingOption)
+	}
+
+	return principal.Housekeeping(purpose), nil
+}
+
 // auditStoreOf returns the audit store of the namespace store. It answers
 // ErrMissingOption when the store keeps none, so that no adapter and no
 // recorder runs without an audit store. Every refusal and every override
@@ -3436,6 +3604,7 @@ func defaultAuthorizer(cfg *settings) (identity.Authorizer, error) {
 	}
 
 	authz, err := access.NewAuthorizer(access.AuthorizerConfig{
+		Now:   nil,
 		Store: stores, Callers: stores, Collections: collections, Units: stores, Principals: stores,
 	})
 	if err != nil {
@@ -3557,6 +3726,7 @@ func newAccessService(cfg *settings) (*access.Service, error) {
 		var err error
 
 		authz, err = access.NewAuthorizer(access.AuthorizerConfig{
+			Now:   nil,
 			Store: stores, Callers: stores, Collections: collections, Units: stores, Principals: stores,
 		})
 		if err != nil {

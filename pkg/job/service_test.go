@@ -474,15 +474,16 @@ func (f svcFreezes) ListFreezes(
 
 // rig holds a service and the fakes behind it.
 type rig struct {
-	svc     job.Starter
-	store   *svcStore
-	planner *svcPlanner
-	decider *svcDecider
-	authz   *svcAuthorizer
-	gates   *svcGates
-	denials *svcDenials
-	unit    identity.Object
-	now     time.Time
+	svc          job.Starter
+	store        *svcStore
+	planner      *svcPlanner
+	decider      *svcDecider
+	authz        *svcAuthorizer
+	gates        *svcGates
+	denials      *svcDenials
+	refProtected job.RefProtected
+	unit         identity.Object
+	now          time.Time
 }
 
 type rigOption func(*job.ServiceConfig, *rig)
@@ -504,8 +505,9 @@ func newRig(t *testing.T, opts ...rigOption) *rig {
 	nsObj := identity.NamespaceObject(ns)
 
 	r := &rig{
-		svc:   nil,
-		store: newSvcStore(),
+		svc:          nil,
+		store:        newSvcStore(),
+		refProtected: nil,
 		planner: &svcPlanner{
 			mu: sync.Mutex{}, calls: 0, err: nil,
 			spec: func(u identity.Object, req *job.StartRequest) job.Spec {
@@ -567,13 +569,14 @@ func newRig(t *testing.T, opts ...rigOption) *rig {
 
 	cfg := job.ServiceConfig{
 		Store: r.store, Units: svcUnits{unit: unit, err: nil, other: nil, byID: nil}, Planner: r.planner,
-		Executors:  []job.Executor{svcExecutor{kind: job.ExecutorRunner, err: nil}},
-		Decider:    r.decider,
-		Authorizer: r.authz,
-		Gates:      r.gates,
-		Fences:     svcFences{err: nil},
-		Denials:    r.denials,
-		Freezes:    svcFreezes{list: nil, err: nil}, Switches: nil,
+		RefProtected: r.refProtected,
+		Executors:    []job.Executor{svcExecutor{kind: job.ExecutorRunner, err: nil}},
+		Decider:      r.decider,
+		Authorizer:   r.authz,
+		Gates:        r.gates,
+		Fences:       svcFences{err: nil},
+		Denials:      r.denials,
+		Freezes:      svcFreezes{list: nil, err: nil}, Switches: nil,
 		Now:       func() time.Time { return r.now },
 		NewID:     func() job.ID { return job.ID("job-fixed") },
 		Log:       slog.New(slog.DiscardHandler),
@@ -607,9 +610,24 @@ func actorOf(subject string) job.Actor {
 
 func (r *rig) plan(key string) job.StartRequest {
 	return job.StartRequest{
-		Unit: r.unit, Operation: job.OperationPlan, Purpose: "", Executor: "", Location: emptyLocation(), Pool: "",
-		Edits: nil, Delivery: "", Source: "", IdempotencyKey: key, Reason: "", BreakGlass: nil, Trigger: nil,
-		Channel: audit.ChannelAPI, SourceIP: "192.0.2.7", UserAgent: "test", RequestID: "req-1",
+		Unit:           r.unit,
+		Operation:      job.OperationPlan,
+		Purpose:        "",
+		Executor:       "",
+		Location:       emptyLocation(),
+		Pool:           "",
+		RequiredLabels: nil,
+		Edits:          nil,
+		Delivery:       "",
+		Source:         "",
+		IdempotencyKey: key,
+		Reason:         "",
+		BreakGlass:     nil,
+		Trigger:        nil,
+		Channel:        audit.ChannelAPI,
+		SourceIP:       "192.0.2.7",
+		UserAgent:      "test",
+		RequestID:      "req-1",
 	}
 }
 
@@ -1141,13 +1159,14 @@ func (r *rig) rebuild(t *testing.T, change func(*job.ServiceConfig)) {
 
 	cfg := job.ServiceConfig{
 		Store: r.store, Units: svcUnits{unit: r.unit, err: nil, other: nil, byID: nil}, Planner: r.planner,
-		Executors:  []job.Executor{svcExecutor{kind: job.ExecutorRunner, err: nil}},
-		Decider:    r.decider,
-		Authorizer: r.authz,
-		Gates:      r.gates,
-		Fences:     svcFences{err: nil},
-		Denials:    r.denials,
-		Freezes:    svcFreezes{list: nil, err: nil}, Switches: nil,
+		RefProtected: r.refProtected,
+		Executors:    []job.Executor{svcExecutor{kind: job.ExecutorRunner, err: nil}},
+		Decider:      r.decider,
+		Authorizer:   r.authz,
+		Gates:        r.gates,
+		Fences:       svcFences{err: nil},
+		Denials:      r.denials,
+		Freezes:      svcFreezes{list: nil, err: nil}, Switches: nil,
 		Now:       func() time.Time { return r.now },
 		NewID:     func() job.ID { return job.ID("job-fixed") },
 		Log:       slog.New(slog.DiscardHandler),
@@ -1859,21 +1878,22 @@ func TestNewServiceRefusesAPartialConfig(t *testing.T) {
 			Executors: []job.Executor{
 				svcExecutor{kind: job.ExecutorRunner, err: nil},
 			},
-			Decider:    r.decider,
-			Authorizer: r.authz,
-			Gates:      r.gates,
-			Fences:     svcFences{err: nil},
-			Denials:    r.denials,
-			Freezes:    nil,
-			Switches:   nil,
-			Now:        nil,
-			NewID:      nil,
-			Log:        slog.New(slog.DiscardHandler),
-			Approvers:  nil,
-			MaxPlanAge: 0,
-			Groups:     nil,
-			Artifacts:  nil,
-			FreshGuard: freshstep.Guard{},
+			Decider:      r.decider,
+			Authorizer:   r.authz,
+			Gates:        r.gates,
+			Fences:       svcFences{err: nil},
+			Denials:      r.denials,
+			Freezes:      nil,
+			Switches:     nil,
+			RefProtected: r.refProtected,
+			Now:          nil,
+			NewID:        nil,
+			Log:          slog.New(slog.DiscardHandler),
+			Approvers:    nil,
+			MaxPlanAge:   0,
+			Groups:       nil,
+			Artifacts:    nil,
+			FreshGuard:   freshstep.Guard{},
 		}
 	}
 

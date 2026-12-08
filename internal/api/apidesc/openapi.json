@@ -2687,6 +2687,7 @@
             "request.idempotency-key-replayed-secret": "#/components/schemas/RequestIdempotencyKeyReplayedSecretError",
             "restore.ended": "#/components/schemas/RestoreEndedError",
             "restore.swapped": "#/components/schemas/RestoreSwappedError",
+            "runner.tfe-agent-token-refused": "#/components/schemas/RunnerTfeAgentTokenRefusedError",
             "schema.binary-below-minimum": "#/components/schemas/SchemaBinaryBelowMinimumError",
             "settings.locked": "#/components/schemas/SettingsLockedError",
             "settings.retention-invalid": "#/components/schemas/SettingsRetentionInvalidError",
@@ -2753,6 +2754,9 @@
           },
           {
             "$ref": "#/components/schemas/RestoreSwappedError"
+          },
+          {
+            "$ref": "#/components/schemas/RunnerTfeAgentTokenRefusedError"
           },
           {
             "$ref": "#/components/schemas/SchemaBinaryBelowMinimumError"
@@ -2828,6 +2832,7 @@
           "collection.move-out-locked",
           "collection.not-empty",
           "collection.not-found",
+          "collection.rule-named",
           "context.field-from-code",
           "context.invalid",
           "context.not-set",
@@ -2900,6 +2905,7 @@
           "job.plan-stale",
           "job.policy-denied",
           "job.self-approval",
+          "job.source-filter-unavailable",
           "job.unsupported",
           "job.wrong-state",
           "journal.batch-invalid",
@@ -3073,6 +3079,7 @@
           "runner.pool-in-use",
           "runner.retired",
           "runner.sweep-no-finish",
+          "runner.tfe-agent-token-refused",
           "runner.token-used",
           "schema.binary-below-minimum",
           "secret.console-session",
@@ -4032,8 +4039,17 @@
           "id": {
             "type": "string"
           },
+          "labelWait": {
+            "$ref": "#/components/schemas/LabelWaitResponse"
+          },
           "location": {
             "$ref": "#/components/schemas/JobLocation"
+          },
+          "missingLabels": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
           },
           "namespace": {
             "type": "string"
@@ -4061,6 +4077,18 @@
           },
           "reason": {
             "type": "string"
+          },
+          "refProtected": {
+            "type": "boolean"
+          },
+          "requiredLabels": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": [
+              "object",
+              "null"
+            ]
           },
           "source": {
             "type": "string"
@@ -4107,6 +4135,8 @@
           "namespace",
           "operation",
           "phases",
+          "refProtected",
+          "requiredLabels",
           "state",
           "steps",
           "unit",
@@ -4640,6 +4670,21 @@
         "required": [
           "rule",
           "scope"
+        ],
+        "type": "object"
+      },
+      "LabelWaitResponse": {
+        "properties": {
+          "reason": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason",
+          "state"
         ],
         "type": "object"
       },
@@ -8272,6 +8317,51 @@
         ],
         "type": "object"
       },
+      "RunnerTfeAgentTokenRefusedError": {
+        "description": "The error answer with the code runner.tfe-agent-token-refused.",
+        "properties": {
+          "code": {
+            "description": "The HTTP status.",
+            "type": "integer"
+          },
+          "errorArgs": {
+            "$ref": "#/components/schemas/RunnerTfeAgentTokenRefusedErrorArgs"
+          },
+          "errorCode": {
+            "enum": [
+              "runner.tfe-agent-token-refused"
+            ],
+            "type": "string"
+          },
+          "message": {
+            "description": "A text for a person.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "errorCode",
+          "errorArgs"
+        ],
+        "type": "object"
+      },
+      "RunnerTfeAgentTokenRefusedErrorArgs": {
+        "description": "The arguments of the text of the error with the code runner.tfe-agent-token-refused.",
+        "properties": {
+          "namespace": {
+            "type": "string"
+          },
+          "pool": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "namespace",
+          "pool"
+        ],
+        "type": "object"
+      },
       "SaveProxyRuleSetRequest": {
         "properties": {
           "rules": {
@@ -9498,6 +9588,12 @@
           },
           "reason": {
             "type": "string"
+          },
+          "requiredLabels": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
           },
           "unit": {
             "oneOf": [

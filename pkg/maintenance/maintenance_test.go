@@ -456,6 +456,12 @@ func (fakeStates) FinalizeStateVersionExpecting(
 	return nil
 }
 
+func (fakeStates) FinalizeStateVersionForClaim(
+	context.Context, workspace.StateVersion, namespace.Fence, workspace.ClaimFinalize,
+) error {
+	return nil
+}
+
 func (fakeStates) FenceAndUnlock(
 	context.Context, workspace.Workspace, workspace.StateVersion, workspace.StateVersionID, namespace.Fence,
 	audit.Entry,
@@ -603,6 +609,7 @@ func newFixtureWith(
 	}
 
 	updates, err := stack.NewUpdates(stack.UpdatesConfig{
+		CheckpointSweep:    stacktest.CheckpointSweep(t),
 		Membership:         stacktest.PlacedAll(),
 		Sealer:             secrettest.NewMemorySealer(),
 		BlobGuard:          blobguardtest.None{},
@@ -627,6 +634,7 @@ func newFixtureWith(
 	}
 
 	workspaces, err := workspace.NewService(workspace.Config{
+		BlobSweep:          workspacetest.BlobSweep(t),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
 		Workspaces:         f.workspaces,
@@ -773,6 +781,7 @@ func TestNewServiceRequiresDependencies(t *testing.T) {
 	}
 
 	updates, err := stack.NewUpdates(stack.UpdatesConfig{
+		CheckpointSweep:    stacktest.CheckpointSweep(t),
 		Membership:         stacktest.PlacedAll(),
 		Sealer:             secrettest.NewMemorySealer(),
 		BlobGuard:          blobguardtest.None{},
@@ -797,6 +806,7 @@ func TestNewServiceRequiresDependencies(t *testing.T) {
 	}
 
 	workspaces, err := workspace.NewService(workspace.Config{
+		BlobSweep:          workspacetest.BlobSweep(t),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
 		Workspaces:         f.workspaces,

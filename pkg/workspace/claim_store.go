@@ -82,6 +82,19 @@ type ClaimRenewal struct {
 	Lease time.Duration
 }
 
+// ClaimFinalize names what the finalize of a merge checks in its transaction:
+// the current version that the merge read and the claim that the merge runs
+// under.
+type ClaimFinalize struct {
+	// Expect is the current state version that the merge read, or the empty
+	// ID when the workspace had no state.
+	Expect StateVersionID
+	// ClaimID is the ID of the claim of the merge.
+	ClaimID string
+	// Now is the time of the check on the clock of the caller.
+	Now time.Time
+}
+
 // ClaimTx is the view of one workspace inside WithClaims.
 type ClaimTx interface {
 	// Workspace reads the workspace as the transaction sees it, under the

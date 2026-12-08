@@ -143,6 +143,9 @@ const (
 	RemovedSessionGenerations DevRemovalClass = "session-generations"
 	// RemovedPasskeys counts the passkeys of a removed principal.
 	RemovedPasskeys DevRemovalClass = "passkeys"
+	// RemovedTOTPFactors counts the TOTP factors of a removed principal, with
+	// the sealed secret.
+	RemovedTOTPFactors DevRemovalClass = "totp-factors"
 	// RemovedAgentRecords counts the agent records and the agent sponsor rows
 	// that go with a removed principal: the record of a removed agent, and a
 	// sponsor row whose agent, sponsor or adder the strip removes. A record
@@ -157,7 +160,7 @@ const (
 	RemovedApprovers DevRemovalClass = "approvers"
 	// RemovedDangling counts grants, group memberships, sessions, tokens,
 	// preferences, trust rules, local user records, session generations,
-	// passkeys and agent records that name a principal
+	// passkeys, TOTP factors and agent records that name a principal
 	// that does not exist, or a subject with the reserved prefix and no
 	// principal row. Data that was already wrong
 	// before the restore is in this class.
@@ -181,8 +184,8 @@ type DevRemoval struct {
 	// owns: RemovedGrants, RemovedGroupMembers, RemovedSessions,
 	// RemovedAccessTokens, RemovedPreferences, RemovedForgeLinks,
 	// RemovedForgeLinkRequests, RemovedTempAdmins, RemovedTrustRules,
-	// RemovedLocalUsers, RemovedSessionGenerations and RemovedPasskeys. The
-	// other classes are not in it.
+	// RemovedLocalUsers, RemovedSessionGenerations, RemovedPasskeys and
+	// RemovedTOTPFactors. The other classes are not in it.
 	Counts map[DevRemovalClass]int64 `json:"counts"`
 }
 

@@ -1,5 +1,5 @@
 ---
-version: 10
+version: 11
 ---
 
 Issue: #614, #621, #632.
@@ -30,7 +30,7 @@ Evidence for the claims above:
 
 ## What Changes
 
-- One domain membership function for sources scim, claim, and ldap with sentinel refusal for protected groups without trust or full sync and for closed groups, with closed winning over trust and full sync.
+- The existing one function `ApplyGroupClaims` (port in `pkg/principal/groupclaims.go`, rules in `internal/store/groupclaims/groupclaims.go`) applies the closed-group rule and the protected-group rule for the sources scim, claim and ldap. A closed group refuses the add. A protected group refuses the add. The server derives "protected" from the reach of the group with `access.ProtectedGroups`, and an error of that check counts as protected. A refused add goes into `GroupClaimResult.Refused` with one audit entry that names the rule. This change adds no second membership function.
 - Source and provider or token ID recorded on each added membership with audit entries in one transaction.
 - server:manage-sign-in plus a fresh check inside the one window on each identity provider, claim mapping, and account matching route with audit plus WARN alerts and a 168-hour SCIM token expiry alert specified for the scim change to apply.
 - A SCIM PATCH is atomic and a SCIM Bulk request gives a status for each operation.
@@ -39,7 +39,7 @@ Evidence for the claims above:
 Out of scope:
 
 - SCIM adapter and sign-in claim adapters themselves, and wiring of the SCIM token route, which the scim change applies from the guard specified here
-- Group trust switch and full sync settings themselves
+- Group trust switch and full sync settings themselves, and the exceptions that they make: the trusted add, the full-sync add, closed-plus-trusted and closed-plus-full-sync. The change let-group-trust-identity-provider adds the stored data and these rules, with their tests. Until then, no group is trusted and full sync is off, so each protected group refuses the add.
 - Suspension, mass-removal alerts, and identifying-attribute changes, which ship in their own changes
 - Other-admin notice and event delivery, which ship with events
 
@@ -64,6 +64,11 @@ Each fact names its file, line and function on main. The change specifies only t
 - Main has a grant race test that covers membership removal races. (`pkg/access/race_test.go:169`)
 - Main has a blocklist input-length test for sign-in names. (`pkg/localuser/blocklist/blocklist_test.go:115`)
 - Main has a check make target that gates this change. (`Makefile:14 (make target check)`)
+- Main has the one function that applies the group values of claims and SCIM. (`pkg/principal/groupclaims.go:112`, `GroupClaimApplier.ApplyGroupClaims`)
+- Main keeps its rules once, for both dialects, and refuses only a group that is not local. (`internal/store/groupclaims/groupclaims.go:192` `ApplyGroupClaims`, `:320` `run.add`)
+- Main stores the closed switch of a group. (`pkg/principal/principal.go:236`, `Group.ClosedToIdentityProvider`)
+- Main derives a protected group from its reach and fails closed. (`pkg/access/reach.go:526` `Protected`, `pkg/access/protected_batch.go:25` `ProtectedGroups`)
+- Main skips the conformance cases of the protected and the closed rule. (`pkg/principal/principaltest/groupclaims.go:459` and `:461`, `RunGroupClaims`)
 
 ## ADR check
 
@@ -145,7 +150,8 @@ Each question below has a provisional answer by the PM decision rule (a benchmar
 
 Questions considered and answered:
 
-- Where does the refusal logic live? One domain function in pkg/principal, per ADR 70 decision 18 and ADR 320 decision 13.
+- Where does the refusal logic live? In the existing `ApplyGroupClaims`, the one function of ADR 320 decision 14, with its port in `pkg/principal` and its rules in `internal/store/groupclaims`. A second function would break that decision.
+- Which change adds the trust and full-sync data? let-group-trust-identity-provider. This change keeps the closed and the protected rule only.
 - How does a SCIM batch with mixed rows answer? A SCIM PATCH is atomic and Bulk request gives per-operation status, as RFC 7644 sections 3.5.2 and 3.7 say. The PM confirmed this.
 - What wins when a group is closed and trusted? Closed wins, per ADR 70 decisions 15 to 17 read together.
 - Does an identity provider add overwrite a local source? No. The local source stays and one audit entry names both sources.

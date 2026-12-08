@@ -51,6 +51,7 @@ func TestLastSiteAdministratorRefusalNamesItsReason(t *testing.T) {
 			}, &admin)
 
 			grant := access.Grant{
+				ExpiresAt: nil,
 				CreatedAt: time.Unix(0, 0), Condition: nil, Object: identity.ServerObject(), ID: "grt-last",
 				Role: access.RoleSiteAdministrator, CreatedBy: "test",
 				Subject: access.Subject{Kind: access.SubjectPrincipal, ID: admin.ID},

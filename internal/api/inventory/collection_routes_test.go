@@ -9,6 +9,7 @@ import (
 
 	apiinventory "opendustpan.org/opendustpan/internal/api/inventory"
 	"opendustpan.org/opendustpan/internal/api/stategate"
+	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/identity"
 	coreinventory "opendustpan.org/opendustpan/pkg/inventory"
@@ -29,6 +30,14 @@ func isCollectionRoute(rt apiinventory.Route) bool {
 func newCollectionRouteHandler(t *testing.T, authz identity.Authorizer) testHandler {
 	t.Helper()
 
+	return newCollectionRouteHandlerWith(t, authz, nil)
+}
+
+// newCollectionRouteHandlerWith is newCollectionRouteHandler where a placement
+// rule names each collection of ruleNamed, so its delete is refused.
+func newCollectionRouteHandlerWith(t *testing.T, authz identity.Authorizer, ruleNamed []string) testHandler {
+	t.Helper()
+
 	nsStore := &memNamespaceStore{namespaces: map[namespace.Name]namespace.Namespace{}}
 	seedNamespace(t, nsStore)
 
@@ -39,6 +48,10 @@ func newCollectionRouteHandler(t *testing.T, authz identity.Authorizer) testHand
 
 	for _, name := range []string{"old", "payments"} {
 		store.collections[collectionKey("acme", collection.Name(name))] = collection.Name(name)
+	}
+
+	for _, name := range ruleNamed {
+		store.ruleNamed[collectionKey("acme", collection.Name(name))] = true
 	}
 
 	svc, err := collection.NewService(collection.Config{Store: store, Namespaces: nsStore, Now: nil})
@@ -184,4 +197,23 @@ func TestCollectionRoutes(t *testing.T) {
 	if seen != len(collectionRouteCases) {
 		t.Fatalf("handler serves %d collection routes, the table names %d", seen, len(collectionRouteCases))
 	}
+}
+
+// TestCollectionDeleteNamedByRule proves that a delete of a collection that a
+// placement rule names answers 409 with the code collection.rule-named, and
+// that a collection that no rule names keeps its own refusal.
+func TestCollectionDeleteNamedByRule(t *testing.T) {
+	t.Parallel()
+
+	const base = "/api/dustpan/v1/namespaces/acme/collections/"
+
+	h := newCollectionRouteHandlerWith(t, selectiveAuthorizer{deny: nil}, []string{"payments"})
+
+	code, body := placementCall(t, h, http.MethodDelete, base+"payments", "")
+	expectError(t, code, body, http.StatusConflict, errcode.CollectionRuleNamed)
+
+	// The collection "old" holds a unit and no rule names it: its refusal is
+	// the not-empty one, not the rule one.
+	code, body = placementCall(t, h, http.MethodDelete, base+"old", "")
+	expectError(t, code, body, http.StatusConflict, errcode.CollectionNotEmpty)
 }

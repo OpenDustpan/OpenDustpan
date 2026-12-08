@@ -282,6 +282,12 @@ func seedBackupStore(t *testing.T, s BackupStore) backupSeed {
 	createPendingVersion(t, s, acme, declared)
 
 	current := finalizedVersion(declared, now().Add(2*time.Hour), "v1")
+	// A non-zero receipt makes the round trip prove that a backup keeps the
+	// MD5 and the size of the uploaded bytes.
+	current.Received = workspace.UploadReceipt{
+		MD5:  [16]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16},
+		Size: 4096,
+	}
 	if _, err := s.RecordUploadAttempt(ctx, current.ID, current.Content, acme.Fence()); err != nil {
 		t.Fatalf("record upload attempt: %v", err)
 	}
@@ -1418,6 +1424,7 @@ func seedBackupAccess(t *testing.T, s BackupStore) {
 
 	grants := []access.Grant{
 		{
+			ExpiresAt: nil,
 			CreatedAt: now(),
 			Condition: nil,
 			Object:    identity.NamespaceObject("acme"),
@@ -1427,10 +1434,12 @@ func seedBackupAccess(t *testing.T, s BackupStore) {
 			Subject:   access.Subject{Kind: access.SubjectGroup, ID: "grp-ops"},
 		},
 		{
+			ExpiresAt: nil,
 			CreatedAt: now().Add(time.Hour), Condition: &condition, Object: identity.ServerObject(), ID: "grt-deploy",
 			Role: role.ID, CreatedBy: "admin", Subject: access.Subject{Kind: access.SubjectPrincipal, ID: "prn-deploy"},
 		},
 		{
+			ExpiresAt: nil,
 			CreatedAt: now(),
 			Condition: nil,
 			Object:    identity.NamespaceObject("acme"),

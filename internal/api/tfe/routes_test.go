@@ -278,6 +278,7 @@ func newObjectHandler(t *testing.T, authz identity.Authorizer) *tfe.Handler {
 		SessionPolicy:  nil,
 		StateGuard:     stategate.Off("the test keeps no gates"),
 		Placer:         testPlacer(),
+		Pools:          nil,
 	})
 	if err != nil {
 		t.Fatalf("handler: %v", err)
@@ -1003,6 +1004,7 @@ func newTestHandler(t *testing.T) *tfe.Handler {
 		SessionPolicy:  nil,
 		StateGuard:     stategate.Off("the test keeps no gates"),
 		Placer:         testPlacer(),
+		Pools:          nil,
 	}, tfe.ExtraRoutes)
 	if err != nil {
 		t.Fatalf("handler: %v", err)
@@ -1033,6 +1035,7 @@ func newEnforcingHandler(t *testing.T, authz identity.Authorizer) *tfe.Handler {
 		SessionPolicy:  nil,
 		StateGuard:     stategate.Off("the test keeps no gates"),
 		Placer:         testPlacer(),
+		Pools:          nil,
 	}, tfe.ExtraRoutes)
 	if err != nil {
 		t.Fatalf("handler: %v", err)
@@ -1065,6 +1068,7 @@ func newProductionHandler(t *testing.T) *tfe.Handler {
 		SessionPolicy:  nil,
 		StateGuard:     stategate.Off("the test keeps no gates"),
 		Placer:         testPlacer(),
+		Pools:          nil,
 	})
 	if err != nil {
 		t.Fatalf("handler: %v", err)
@@ -1276,6 +1280,12 @@ func validateRoute(route tfe.Route, public map[string]bool) error {
 	case tfe.ScopeRegistry, tfe.ScopeSigned:
 		// The registry routes are not in this table. registry_test.go checks them.
 		return fmt.Errorf("%w: %q uses a registry scope", errInvalidRoute, route.Path)
+	case tfe.ScopeRunnerPool:
+		if route.Method+" "+route.Path != runnerPoolPattern {
+			return fmt.Errorf("%w: %q uses the runner pool scope", errInvalidRoute, route.Path)
+		}
+
+		return validateAuthorizedRoute(route, public)
 	case tfe.ScopeUpload:
 		return validateUploadRoute(route, public)
 	default:
@@ -2005,6 +2015,7 @@ func TestErrorHidesInternalDetail(t *testing.T) {
 		SessionPolicy:  nil,
 		StateGuard:     stategate.Off("the test keeps no gates"),
 		Placer:         testPlacer(),
+		Pools:          nil,
 	}, tfe.ExtraRoutes)
 	if err != nil {
 		t.Fatalf("handler: %v", err)
@@ -2109,6 +2120,10 @@ func checkRouteObject(t *testing.T, route tfe.Route) {
 	case tfe.ScopeRegistry, tfe.ScopeSigned:
 		// The production table of this test holds no registry route.
 		t.Fatalf("route %q uses a registry scope", route.Path)
+	case tfe.ScopeRunnerPool:
+		checkRunnerPoolRouteObject(t, route)
+
+		return
 	default:
 		t.Fatalf("route %q has unknown scope %v", route.Path, route.Scope)
 	}
@@ -2151,6 +2166,38 @@ func checkUploadRouteObject(t *testing.T, route tfe.Route) {
 
 	if len(recorder.calls) != 0 {
 		t.Fatalf("upload route calls %v, want no Authorizer call", recorder.calls)
+	}
+}
+
+// runnerPoolPattern is the one route of the runner pool scope: the agent
+// token create.
+const runnerPoolPattern = "POST /api/v2/agent-pools/{id}/authentication-tokens"
+
+// checkRunnerPoolRouteObject proves that a route of the runner pool scope asks
+// for its declared actions on the namespace of the pool. The production
+// handler of this test has no pool lookup, so a signed-in request answers 500
+// before the Authorizer runs; the agent token tests prove the full order with
+// a lookup.
+func checkRunnerPoolRouteObject(t *testing.T, route tfe.Route) {
+	t.Helper()
+
+	recorder := &recordingAuthorizer{calls: nil}
+	handler := newObjectHandler(t, recorder)
+
+	req := httptest.NewRequestWithContext(t.Context(), route.Method,
+		strings.Replace(route.Path, "{id}", acmePoolID, 1), strings.NewReader(`{"data":{}}`))
+	req.Header.Set("Authorization", "Bearer test-token")
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusInternalServerError || len(recorder.calls) != 0 {
+		t.Fatalf("route without a pool lookup answers %d with calls %v, want %d and no call",
+			rec.Code, recorder.calls, http.StatusInternalServerError)
+	}
+
+	if len(route.Actions) != 1 || route.Actions[0] != identity.ActionNamespaceManageRunners {
+		t.Fatalf("route declares %v, want [%s]", route.Actions, identity.ActionNamespaceManageRunners)
 	}
 }
 

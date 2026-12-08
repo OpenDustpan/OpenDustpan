@@ -18,6 +18,7 @@
 package mfatest
 
 import (
+	"context"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -25,6 +26,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/session"
 )
 
 // Store is every persistence port the suite of Run exercises.
@@ -34,6 +36,14 @@ type Store interface {
 	mfa.PendingStore
 	audit.Store
 	principal.RecordStore
+	SessionReader
+}
+
+// SessionReader reads back the session that CompletePending makes. The
+// adapter of the session store gives it.
+type SessionReader interface {
+	// GetSession returns the session with the ID id, or session.ErrNotFound.
+	GetSession(ctx context.Context, id string) (session.Session, error)
 }
 
 // PasskeyStore is every persistence port the suite of RunPasskeys

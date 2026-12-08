@@ -43,9 +43,12 @@ func jobTokenOfAJob(t *testing.T, env *e2e.Env) (*launched, protocol.Credentials
 	ctx := t.Context()
 
 	// The path gives a token only for a job whose starter has a person record
-	// and a grant, so the person of the access token gets both first.
+	// and a grant, so the person of the access token gets both first. The
+	// namespace opts out of the default placement, so the seeded catch-all
+	// rules of the harness place its units. The harness may have made the
+	// namespace already, so a conflict is fine.
 	status, answer, err := env.ServerAPIStatus(ctx, http.MethodPost, "/api/server/namespaces",
-		`{"name":"`+e2e.Namespace+`"}`)
+		`{"name":"`+e2e.Namespace+`","defaultPlacement":false}`)
 	if err != nil || (status != http.StatusCreated && status != http.StatusConflict) {
 		t.Fatalf("make the namespace = %d, %v: %s", status, err, answer)
 	}

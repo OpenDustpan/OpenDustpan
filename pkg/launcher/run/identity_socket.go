@@ -120,7 +120,7 @@ func (s stepIdentity) bindHelper(sDir string) (*net.UnixListener, error) {
 		return nil, fmt.Errorf("%w: %w", ErrHelperSocket, runErr)
 	}
 
-	return receiveListener(int(ownEnd.Fd()), want)
+	return receiveListener(int(ownEnd.Fd()), sDir, s.user.UID)
 }
 
 // closeQuietly closes f. A failed close of a descriptor that the launcher is

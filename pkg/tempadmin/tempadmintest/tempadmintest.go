@@ -385,6 +385,7 @@ func mustGrant(t *testing.T, s Store, id, principalID string) {
 	t.Helper()
 
 	g := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: at(0),
 		Condition: nil,
 		Object:    identity.ServerObject(),
@@ -498,6 +499,7 @@ func mustRoleGrant(t *testing.T, s Store, id, principalID, role string) {
 	t.Helper()
 
 	g := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: at(0), Condition: nil, Object: identity.ServerObject(), ID: id, Role: role,
 		CreatedBy: tempadmin.HostSubject, Subject: access.Subject{Kind: access.SubjectPrincipal, ID: principalID},
 	}

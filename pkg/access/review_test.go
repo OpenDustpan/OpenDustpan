@@ -116,6 +116,7 @@ func TestReviewShowsTheStateOfEachUnit(t *testing.T) {
 	fence, e := storetest.GrantWrite(t, f.store, purged, time.Unix(0, 0), "grant:grt-purged")
 
 	err := f.store.CreateGrant(ctx, access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: time.Unix(0, 0), Condition: nil, Object: purged, ID: "grt-purged", Role: access.RoleViewer,
 		CreatedBy: "admin", Subject: prn("alice"),
 	}, fence, e, nil)

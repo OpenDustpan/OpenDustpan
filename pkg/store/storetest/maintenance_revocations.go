@@ -451,6 +451,7 @@ func revMustGrantFor(t *testing.T, s RevocationStore, spec revGrantSpec, fence n
 
 	id, obj := spec.id, spec.obj
 	g := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: revAt(0), Condition: nil, Object: obj, ID: id, Role: access.RoleWriter, CreatedBy: "admin",
 		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: spec.holder},
 	}
@@ -1154,6 +1155,7 @@ func testGrantsRefused(t *testing.T, s RevocationStore) {
 				t.Helper()
 
 				g := access.Grant{
+					ExpiresAt: nil,
 					CreatedAt: revAt(20), Condition: nil, Object: identity.ServerObject(), ID: "grt-new",
 					Role: access.RoleWriter, CreatedBy: "admin",
 					Subject: access.Subject{Kind: access.SubjectPrincipal, ID: revService},

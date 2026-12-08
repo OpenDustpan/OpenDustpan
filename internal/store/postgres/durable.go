@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -87,9 +88,14 @@ func startOperation(ctx context.Context, q *db.Queries, req durable.StartRequest
 		return durable.Operation{}, false, err
 	}
 
+	labels, err := encodeLabels(req.Labels())
+	if err != nil {
+		return durable.Operation{}, false, err
+	}
+
 	row, err := q.InsertDurableOperation(ctx, db.InsertDurableOperationParams{
 		ID: ident.NewID(durableIDPrefix), StartKey: req.Key, Kind: string(req.Kind), Input: nonNilBytes(req.Input),
-		Version: int64(req.Version),
+		Version: int64(req.Version), RequiredLabels: string(labels),
 	})
 	if err == nil {
 		return operationFromRow(row, nil), true, nil
@@ -231,9 +237,16 @@ func claimNext(ctx context.Context, q *db.Queries, req durable.ClaimRequest) (du
 		}
 	}
 
+	labels, err := encodeLabels(req.Labels())
+	if err != nil {
+		return durable.Operation{}, false, err
+	}
+
+	// The query matches the required labels of the operation as a subset of
+	// labels, in the transaction of the claim.
 	row, err := q.ClaimDurableOperation(ctx, db.ClaimDurableOperationParams{
 		Kinds: kinds, MaxVersions: maxVersions, Owner: req.Owner, LeaseMs: req.Lease.Milliseconds(),
-		TakeCanceled: req.TakeCanceled,
+		TakeCanceled: req.TakeCanceled, Labels: labels,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		var none durable.Operation
@@ -248,6 +261,21 @@ func claimNext(ctx context.Context, q *db.Queries, req durable.ClaimRequest) (du
 	op, err := withSteps(ctx, q, row)
 
 	return op, err == nil, err
+}
+
+// encodeLabels returns labels as one JSON object, "{}" for no labels: the
+// form of the required_labels column and of the labels of a claim.
+func encodeLabels(labels map[string]string) ([]byte, error) {
+	if len(labels) == 0 {
+		return []byte("{}"), nil
+	}
+
+	b, err := json.Marshal(labels)
+	if err != nil {
+		return nil, fmt.Errorf("encode labels: %w", err)
+	}
+
+	return b, nil
 }
 
 // claimLimits returns the kinds of req and the version limit of each kind,

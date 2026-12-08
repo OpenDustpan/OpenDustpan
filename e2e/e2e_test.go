@@ -995,7 +995,9 @@ func checkNamespaceCreateThroughAPI(t *testing.T, env *e2e.Env, org string) {
 
 // createSecondNamespaceThroughAPI creates name through POST
 // /api/server/namespaces and proves it answers 201 with the namespace on
-// the test installation, then that a duplicate answers 409.
+// the test installation, then that a duplicate answers 409. The request opts
+// out of the default placement, because the steps seed the catch-all rules of
+// their own collection below.
 func createSecondNamespaceThroughAPI(t *testing.T, env *e2e.Env, name string) {
 	t.Helper()
 
@@ -1005,7 +1007,7 @@ func createSecondNamespaceThroughAPI(t *testing.T, env *e2e.Env, name string) {
 		ctx,
 		http.MethodPost,
 		"/api/server/namespaces",
-		`{"name":`+strconv.Quote(name)+`}`,
+		`{"name":`+strconv.Quote(name)+`,"defaultPlacement":false}`,
 	)
 	if err != nil {
 		t.Fatalf("POST namespace %q: %v", name, err)

@@ -89,6 +89,7 @@ func grantStarterWriter(h *rtHarness) {
 	fence, entry := storetest.GrantWrite(h.t, st, obj, at, "grant:job-token-wiring")
 
 	grant := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: at, Condition: nil, Object: obj, ID: "grt-admin-writer", Role: access.RoleWriter,
 		CreatedBy: "admin", Subject: access.Subject{Kind: access.SubjectPrincipal, ID: "prn-admin"},
 	}

@@ -48,7 +48,7 @@ func RunPlacement(t *testing.T, newStore PlacementFactory) {
 		{name: "the rules of one namespace are listed alone", test: testRuleListIsolated},
 		{name: "a namespace holds at most the limit of rules", test: testRuleLimit},
 		{name: "a failed audit write leaves the rules as they were", test: testRuleAuditRollsBack},
-		{name: "a deleted collection takes its rules with it", test: testRuleCollectionDelete},
+		{name: "a collection that a rule names cannot be deleted", test: testRuleCollectionDelete},
 		{name: "a create that leaves a hidden rule is refused", test: testRuleCreateHidden},
 		{name: "an update or a move that leaves a hidden rule is refused", test: testRuleUpdateHidden},
 		{name: "two writers never store a hidden rule", test: testRuleConcurrentHidden},
@@ -114,10 +114,15 @@ func testPlacementRuleOfRemovedCollectionPlacesNothing(t *testing.T, s Placement
 	t.Helper()
 
 	ns := newNamespace(t, s, "acme")
-	mustAdd(t, s, ns, ruleSpec{unitName, "*", collA}, 0)
+	rule := mustAdd(t, s, ns, ruleSpec{unitName, "*", collA}, 0)
 	ref := collection.Ref{Namespace: ns.Name, Name: mustName(t, collA)}
 	old, err := s.GetCollection(t.Context(), ref)
 	if err != nil {
+		t.Fatal(err)
+	}
+	// The delete of a collection that a rule names is refused, so the rule
+	// goes first.
+	if err = s.DeletePlacementRule(t.Context(), ns.Name, rule.ID, ns.Fence(), auditFor(ns.Fence())); err != nil {
 		t.Fatal(err)
 	}
 	if err = deleteColl(t, s, ref, ns.Fence()); err != nil {
@@ -696,14 +701,33 @@ func testRuleCollectionDelete(t *testing.T, s PlacementStore) {
 	t.Helper()
 
 	ns := newNamespace(t, s, "acme")
-	mustAdd(t, s, ns, ruleSpec{"a", "*", collA}, 0)
-	mustAdd(t, s, ns, ruleSpec{"b", "*", collB}, 0)
-	mustAdd(t, s, ns, ruleSpec{"c", "*", "COLL-A"}, 0)
-	mustAdd(t, s, ns, ruleSpec{"d", "*", "coll-d"}, 0)
+	rules := []collection.Rule{
+		mustAdd(t, s, ns, ruleSpec{"a", "*", collA}, 0),
+		mustAdd(t, s, ns, ruleSpec{"b", "*", collB}, 0),
+		mustAdd(t, s, ns, ruleSpec{"c", "*", "COLL-A"}, 0),
+		mustAdd(t, s, ns, ruleSpec{"d", "*", "coll-d"}, 0),
+	}
 
 	ref := collection.Ref{Namespace: ns.Name, Name: mustName(t, collA)}
+	if err := deleteColl(t, s, ref, ns.Fence()); !errors.Is(err, collection.ErrRuleNames) {
+		t.Fatalf("DeleteCollection of a named collection = %v, want ErrRuleNames", err)
+	}
+
+	// The refusal leaves the collection and every rule as they were.
+	if _, err := s.GetCollection(t.Context(), ref); err != nil {
+		t.Fatalf("the refused delete removed the collection: %v", err)
+	}
+	wantProjects(t, s, ns.Name, "a", "b", "c", "d")
+
+	// Without the rules that name it, the collection can go.
+	for _, i := range []int{0, 2} {
+		err := s.DeletePlacementRule(t.Context(), ns.Name, rules[i].ID, ns.Fence(), auditFor(ns.Fence()))
+		if err != nil {
+			t.Fatalf("DeletePlacementRule: %v", err)
+		}
+	}
 	if err := deleteColl(t, s, ref, ns.Fence()); err != nil {
-		t.Fatalf("DeleteCollection: %v", err)
+		t.Fatalf("DeleteCollection after its rules went: %v", err)
 	}
 
 	wantProjects(t, s, ns.Name, "b", "d")

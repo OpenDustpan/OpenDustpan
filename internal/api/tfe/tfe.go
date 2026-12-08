@@ -38,6 +38,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/outputshare"
+	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
@@ -328,6 +329,10 @@ type Config struct {
 	// placement rule that matches it. Nil means the server keeps no placement
 	// rules: it then refuses to make a workspace.
 	Placer *tofuunit.Placer
+	// Pools reads one runner pool, so that the agent token route finds the
+	// namespace of the pool in its path. Nil means the server keeps no runner
+	// pools: the route then answers 500 and refuses each request.
+	Pools runner.PoolReader
 }
 
 // Handler serves the TFE-compatible API under /api/v2/, with service
@@ -355,6 +360,8 @@ type Handler struct {
 	// admit asks the state.write guard before each checked write.
 	admit  *stategate.Admitter
 	placer *tofuunit.Placer
+	// pools is nil when the server keeps no runner pools.
+	pools runner.PoolReader
 	// freshGuard asks for a fresh authentication when the policy requires
 	// one. NewHandler sets a guard that always requires the step (fail
 	// closed); SetFreshPolicy replaces it.
@@ -425,6 +432,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		maxState:       cfg.MaxStateBytes,
 		admit:          admit,
 		placer:         cfg.Placer,
+		pools:          cfg.Pools,
 		freshGuard:     freshstep.Guard{},
 		mux:            newPatternMux(),
 		routes:         nil,

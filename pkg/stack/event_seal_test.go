@@ -195,7 +195,7 @@ func TestNewUpdatesNeedsASealer(t *testing.T) {
 
 	f := newUpdates(t)
 
-	cfg := updatesConfigFor(f, f.blobs, f.refusals)
+	cfg := updatesConfigFor(t, f, f.blobs, f.refusals)
 	cfg.Sealer = nil
 
 	if _, err := stack.NewUpdates(cfg); !errors.Is(err, stack.ErrMissingDependency) {

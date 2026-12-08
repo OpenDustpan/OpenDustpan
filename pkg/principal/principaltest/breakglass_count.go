@@ -706,6 +706,7 @@ func countGrant(t *testing.T, s workingBreakGlassStore, g countGrantSpec) {
 	t.Helper()
 
 	grant := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: at(3),
 		Condition: g.Condition,
 		Object:    g.Object,

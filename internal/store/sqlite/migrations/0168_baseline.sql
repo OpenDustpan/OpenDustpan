@@ -123,7 +123,9 @@ CREATE TABLE state_versions (
     lock_id               TEXT    NOT NULL DEFAULT '',
     created_at_ms         INTEGER NOT NULL,
     finalized_at_ms       INTEGER NOT NULL DEFAULT 0
-, restored_from TEXT NOT NULL DEFAULT '', sealed INTEGER NOT NULL DEFAULT 0, sensitive_marks BLOB, fenced_by TEXT NOT NULL DEFAULT '', unlocked_write INTEGER NOT NULL DEFAULT 0, origin_job TEXT NOT NULL DEFAULT '', client_encrypted INTEGER) STRICT;
+, restored_from TEXT NOT NULL DEFAULT '', sealed INTEGER NOT NULL DEFAULT 0, sensitive_marks BLOB, fenced_by TEXT NOT NULL DEFAULT '', unlocked_write INTEGER NOT NULL DEFAULT 0, origin_job TEXT NOT NULL DEFAULT '', client_encrypted INTEGER,
+    received_md5 BLOB NOT NULL DEFAULT X'' CHECK (length(received_md5) IN (0, 16)),
+    received_size INTEGER NOT NULL DEFAULT 0 CHECK (received_size >= 0)) STRICT;
 
 CREATE TABLE backups (
     id            TEXT    NOT NULL PRIMARY KEY,
@@ -565,7 +567,10 @@ CREATE TABLE durable_operations (
     cancel_requested_at_ms INTEGER NOT NULL DEFAULT 0,
     not_before_ms       INTEGER NOT NULL,
     created_at_ms       INTEGER NOT NULL,
-    updated_at_ms       INTEGER NOT NULL
+    updated_at_ms       INTEGER NOT NULL,
+    -- The labels that a claim must hold, as a JSON object of strings.
+    required_labels     TEXT    NOT NULL DEFAULT '{}'
+        CHECK (json_valid(required_labels) AND json_type(required_labels) = 'object')
 ) STRICT;
 
 CREATE TABLE durable_steps (
@@ -1738,6 +1743,62 @@ CREATE TABLE passkeys (
     suspended_at_ms INTEGER NOT NULL DEFAULT 0 CHECK (suspended_at_ms >= 0)
 ) STRICT;
 
+-- A pending sign-in: a person who passed the first method and has not yet
+-- passed the second factor. The key is the SHA-256 of the secret in
+-- lower-case hex, never the secret. A row lives at most five minutes.
+CREATE TABLE mfa_pending_sign_ins (
+    digest        TEXT    NOT NULL PRIMARY KEY CHECK (length(digest) = 64 AND digest NOT GLOB '*[^0-9a-f]*'),
+    id            TEXT    NOT NULL UNIQUE CHECK (substr(id, 1, 4) = 'psi-' AND length(id) <= 128),
+    person_id     TEXT    NOT NULL REFERENCES principals (id),
+    method        TEXT    NOT NULL CHECK (method IN ('password', 'ldap')),
+    source_ip     TEXT    NOT NULL DEFAULT '' CHECK (length(CAST(source_ip AS BLOB)) <= 64),
+    user_agent    TEXT    NOT NULL DEFAULT '' CHECK (length(CAST(user_agent AS BLOB)) <= 512),
+    failures      INTEGER NOT NULL DEFAULT 0 CHECK (failures BETWEEN 0 AND 5),
+    enrolls_only  INTEGER NOT NULL DEFAULT 0 CHECK (enrolls_only IN (0, 1)),
+    created_at_ms INTEGER NOT NULL,
+    first_at_ms   INTEGER NOT NULL,
+    expires_at_ms INTEGER NOT NULL CHECK (expires_at_ms > created_at_ms AND expires_at_ms - created_at_ms <= 300000)
+) STRICT;
+
+-- The recovery codes of a person. A row keeps the SHA-256 of a code in
+-- lower-case hex, never the code. A used code is deleted.
+CREATE TABLE mfa_recovery_codes (
+    person_id TEXT NOT NULL REFERENCES principals (id),
+    digest    TEXT NOT NULL CHECK (length(digest) = 64 AND digest NOT GLOB '*[^0-9a-f]*'),
+    PRIMARY KEY (person_id, digest)
+) STRICT;
+
+-- The TOTP factor of a person: one active factor and at most one pending
+-- factor. The sealed secret is the only secret that the row keeps. The
+-- bounds of the time columns and of last_step are the end of the year 9999,
+-- as a fixed upper limit. The adapters and the restore hold lower limits
+-- that depend on the time of the call.
+CREATE TABLE mfa_totp_factors (
+    id                      TEXT    NOT NULL PRIMARY KEY CHECK (substr(id, 1, 4) = 'tot-' AND length(id) <= 128),
+    person_id               TEXT    NOT NULL REFERENCES principals (id),
+    sealed                  BLOB    NOT NULL CHECK (length(sealed) BETWEEN 1 AND 4096),
+    pending                 INTEGER NOT NULL CHECK (pending IN (0, 1)),
+    pending_until_ms        INTEGER NOT NULL DEFAULT 0 CHECK (pending_until_ms BETWEEN 0 AND 253402300799999),
+    last_step               INTEGER NOT NULL DEFAULT 0 CHECK (last_step BETWEEN 0 AND 8446743359),
+    failures                INTEGER NOT NULL DEFAULT 0 CHECK (failures >= 0),
+    locked_until_ms         INTEGER NOT NULL DEFAULT 0 CHECK (locked_until_ms BETWEEN 0 AND 253402300799999),
+    disabled                INTEGER NOT NULL DEFAULT 0 CHECK (disabled IN (0, 1)),
+    sign_in_failures        INTEGER NOT NULL DEFAULT 0 CHECK (sign_in_failures >= 0),
+    sign_in_locked_until_ms INTEGER NOT NULL DEFAULT 0 CHECK (sign_in_locked_until_ms BETWEEN 0 AND 253402300799999)
+) STRICT;
+
+-- The reservations of TOTP attempts on the step-up. A reservation ends with
+-- its factor.
+CREATE TABLE mfa_totp_attempts (
+    id             TEXT    NOT NULL PRIMARY KEY CHECK (substr(id, 1, 4) = 'tra-' AND length(id) <= 128),
+    person_id      TEXT    NOT NULL REFERENCES principals (id),
+    totp_id        TEXT    NOT NULL REFERENCES mfa_totp_factors (id) ON DELETE CASCADE,
+    count          INTEGER NOT NULL CHECK (count >= 0),
+    at_ms          INTEGER NOT NULL,
+    expires_at_ms  INTEGER NOT NULL CHECK (expires_at_ms > at_ms),
+    consumed_at_ms INTEGER
+) STRICT;
+
 CREATE TABLE principal_session_generations (
     principal_id TEXT    NOT NULL PRIMARY KEY REFERENCES principals (id),
     generation   INTEGER NOT NULL CHECK (generation >= 2)
@@ -2146,6 +2207,10 @@ CREATE INDEX passkey_challenges_source ON passkey_challenges (source, expires_at
 CREATE INDEX passkey_challenges_source_group ON passkey_challenges (source_group, expires_at_ms);
 
 CREATE INDEX passkeys_principal ON passkeys (principal_id, created_at_ms, id);
+CREATE UNIQUE INDEX mfa_totp_factors_active ON mfa_totp_factors (person_id) WHERE pending = 0;
+CREATE UNIQUE INDEX mfa_totp_factors_pending ON mfa_totp_factors (person_id) WHERE pending = 1;
+CREATE INDEX mfa_totp_attempts_totp ON mfa_totp_attempts (totp_id);
+CREATE INDEX mfa_pending_sign_ins_expiry ON mfa_pending_sign_ins (expires_at_ms);
 
 CREATE INDEX gate_objects_kind_id ON gate_objects (kind, id);
 

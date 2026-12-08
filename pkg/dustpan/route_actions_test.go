@@ -976,6 +976,7 @@ func grantDiscoveryAlice(
 	fence, e := storetest.GrantWrite(t, st, obj, at, "grant:test")
 
 	g := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: at,
 		Condition: nil,
 		Object:    obj,

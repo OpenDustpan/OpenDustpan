@@ -240,6 +240,7 @@ func StartRequestFor(req *Request, rev *Revision, v *Version, reason string) (jo
 		Executor:       job.ExecutorRunner,
 		Location:       job.Location{Connection: "", Repository: "", Ref: "", Directory: "", Revision: ""},
 		Pool:           v.Blueprint.Platform.Pool,
+		RequiredLabels: nil,
 		Edits:          nil,
 		Delivery:       "",
 		Source:         job.SourceSelfService,

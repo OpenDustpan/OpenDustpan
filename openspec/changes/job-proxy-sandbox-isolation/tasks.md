@@ -6,7 +6,7 @@
 
 - [ ] 1.1 Add failing route test in NEW internal/runnerroute/route_test.go: the route value has one route to the proxy and a drop rule, and a constructor with no proxy address fails. Check: `go test ./internal/runnerroute/ -run TestRouteHasDrop -count=1` fails on main.
 - [ ] 1.2 Add failing probe test in NEW internal/runnerroute/probe_test.go: a direct connection that opens ends the claim with `network-not-isolated` and exit code 72. Check: `go test ./internal/runnerroute/ -run TestProbeOpenConnection -count=1` fails on main.
-- [ ] 1.3 Add failing refusal test in NEW internal/runnerroute/process_test.go: a unit with proxy rules on `process` isolation fails with `runner.ErrIsolation`. Check: `go test ./internal/runnerroute/ -run TestProcessRefusesProxyRules -count=1` fails on main.
+- [ ] 1.3 Add failing refusal test in NEW internal/runnerroute/process_test.go: a unit with proxy rules on `process` isolation fails with `runner.ErrIsolation`. Add `ErrIsolation` in the NEW file pkg/runner/sandboxroute.go. Check: `go test ./internal/runnerroute/ -run TestProcessRefusesProxyRules -count=1` fails on main.
 
 ## 2. Build
 

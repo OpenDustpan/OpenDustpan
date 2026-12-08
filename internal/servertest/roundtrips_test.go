@@ -514,6 +514,15 @@ type rtHarness struct {
 	// session flows, after it joined.
 	runnerKey ed25519.PrivateKey
 	runnerID  string
+	// sweepPoolID, sweepTarget and sweepRunner hold the sweep pool, the target
+	// and the runner of the sweep poll and report flow, after the first run
+	// creates them. Later runs reuse them and start a new sweep.
+	sweepPoolID string
+	sweepTarget string
+	sweepRunner poolRunner
+	// sweepSeq numbers the sweep targets of the flow: each run makes a new
+	// target.
+	sweepSeq int
 }
 
 // newRoundTripHarness starts a cluster whose store has the tracer, and a client
@@ -545,24 +554,14 @@ func newRoundTripHarness(t *testing.T, mode traceMode, opts ...dustpan.Option) *
 		jobPool:    false,
 		runnerKey:  nil,
 		runnerID:   "",
+
+		sweepPoolID: "",
+		sweepTarget: "",
+		sweepRunner: poolRunner{key: nil, id: ""},
+		sweepSeq:    0,
 	}
 
 	h.call(http.MethodPost, "/api/server/namespaces", `{"name":"acme"}`, http.StatusCreated)
-	body := h.call(
-		http.MethodPost, "/api/dustpan/v1/namespaces/acme/collections", `{"name":"everything"}`, http.StatusCreated,
-	)
-	var target struct {
-		ID string `json:"id"`
-	}
-	h.decode(body, &target)
-	h.call(
-		http.MethodPost, "/api/dustpan/v1/namespaces/acme/placement-rules",
-		`{"tool":"pulumi","project":"*","stack":"*","collectionID":"`+target.ID+`"}`, http.StatusCreated,
-	)
-	h.call(
-		http.MethodPost, "/api/dustpan/v1/namespaces/acme/placement-rules",
-		`{"tool":"opentofu","project":"*","stack":"*","collectionID":"`+target.ID+`"}`, http.StatusCreated,
-	)
 
 	return h
 }
@@ -1075,11 +1074,15 @@ type requestFlow struct {
 // reads the stack.
 func requestFlows() []requestFlow {
 	return []requestFlow{
-		{"opentofu upload", 42 + 2*reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
-			h.lock()
-			h.measure(h.upload)
-			h.unlock()
-		}},
+		{
+			"opentofu upload",
+			42 + 2*reachSettingReadTrips + allowlistSwitchReadTrips + blobSweepAuthorizeTrips,
+			func(h *rtHarness) {
+				h.lock()
+				h.measure(h.upload)
+				h.unlock()
+			},
+		},
 		{"lock", 34 + reachSettingReadTrips + 3*allowlistSwitchReadTrips, func(h *rtHarness) {
 			h.measure(h.lock)
 			h.unlock()
@@ -1114,13 +1117,17 @@ func requestFlows() []requestFlow {
 			h.lock()
 			h.measure(h.unlock)
 		}},
-		{"lock, upload and unlock", 94 + 4*reachSettingReadTrips + 7*allowlistSwitchReadTrips, func(h *rtHarness) {
-			h.measure(func() {
-				h.lock()
-				h.upload()
-				h.unlock()
-			})
-		}},
+		{
+			"lock, upload and unlock",
+			94 + 4*reachSettingReadTrips + 7*allowlistSwitchReadTrips + blobSweepAuthorizeTrips,
+			func(h *rtHarness) {
+				h.measure(func() {
+					h.lock()
+					h.upload()
+					h.unlock()
+				})
+			},
+		},
 		{
 			"pulumi checkpoint save",
 			14 + gateExactScopeTrips + reachSettingReadTrips + allowlistSwitchReadTrips,
@@ -1248,6 +1255,15 @@ func requestFlows() []requestFlow {
 			h.createProfile(name)
 			id := h.openProfile(name)
 			h.measure(func() { h.readSession(id) })
+		}},
+		// The sweep poll and report flow polls a sweep as a runner of a sweep
+		// pool and uploads its report, which ends the sweep. The budget counts
+		// the poll, the handoff, the session exchange and the report upload.
+		// It was set from a run on PostgreSQL; lower it when the count drops.
+		{"sweep poll and report", 143, func(h *rtHarness) {
+			h.ensureSweepPool()
+			sweepID := h.startSweepScan()
+			h.measure(func() { h.pollAndReportSweep(sweepID) })
 		}},
 	}
 }
@@ -1689,6 +1705,14 @@ const claimReadTrips = 4
 // measured with PostgreSQL.
 const gateExactScopeTrips = 1
 
+// blobSweepAuthorizeTrips is the number of round trips of the check of the
+// grant of the blob sweep. A declare of an upload sweeps the unreferenced blobs
+// of the workspace, and the sweep asks the authorizer for server:sweep-blobs
+// on the installation before it lists a blob. The check reads the stored
+// grants of the sweep principal. It runs once for each upload. The numbers of
+// the request flows are measured with PostgreSQL.
+const blobSweepAuthorizeTrips = 7
+
 // allowlistSwitchReadTrips is the number of round trips of the read of the
 // switch of the IP allowlists (ipAllowlist.enabled) for one credentialed
 // request. The gate reads the switch at each request, so a change of the
@@ -1817,6 +1841,10 @@ const attemptClaimTrips = 23
 // the agent records and their sponsors makes 4 count statements, once for each
 // restore.
 //
+// The fixed part also holds totpStripClassTrips and mfaFactorStepTrips, and
+// takes mfaEmptiedTableTrips off for the two emptied tables of the second
+// factors.
+//
 // The fixed part also holds attemptClaimTrips, and perTable holds the
 // claimReadTrips of the claim read for the table file of each table: the
 // backup that the restore holds reads the claim before each put under
@@ -1830,7 +1858,8 @@ func restoreModel() costModel {
 			droppedRunnerCredentialTrips + proxyRuleSetTrips + poolProxySettingsTrips + sharingRuleTrips + trustBundleTrips +
 			updateLeaseExpireTrips + swappedSettingTrips + settingChangeEntryTrips - eventReceiptTrips - profileOpenSessionTrips +
 			firstAdministratorTrips + claimTableTrips + housekeepingSeedTrips + agentConnectionTablesTrips +
-			redactionTablesTrips + stagedAgentRecordCheckTrips + replaySearchPathTrips,
+			redactionTablesTrips + stagedAgentRecordCheckTrips + replaySearchPathTrips +
+			totpStripClassTrips + mfaFactorStepTrips - mfaEmptiedTableTrips,
 		perTable:     7 + claimReadTrips,
 		perOther:     2,
 		perMigration: 2,
@@ -1982,6 +2011,26 @@ const serverAuditLockTrips = 1
 // 30 units both hold these 2 round trips, so the count does not grow with the
 // units.
 const forgeStripClassTrips = 2
+
+// totpStripClassTrips is the number of round trips of the class of the TOTP
+// factors that the dev strip counts: one COUNT, once for each run and once for
+// each attempt of the swap step. The count does not grow with the units.
+const totpStripClassTrips = 1
+
+// mfaFactorStepTrips is the number of round trips of the step of the second
+// factors in a swap that replaces the access tables: the lock of the factor
+// and recovery code tables, the clock, the two reads of the disables, the
+// counts of the ended locks and of the dropped attempts, the carry, the check
+// that no TOTP factor belongs to a principal that is not a person, and the
+// count and the delete of the recovery codes. The step runs once for each
+// attempt of the swap step. The count does not grow with the units.
+const mfaFactorStepTrips = 10
+
+// mfaEmptiedTableTrips is the change in the fixed part for the two emptied
+// tables of the second factors, mfa_pending_sign_ins and mfa_recovery_codes.
+// The restore only reads each of them for its column check, 1 round trip,
+// and perOther gives 2, so the fixed part takes 1 off for each.
+const mfaEmptiedTableTrips = 2
 
 // blobDeleteLeaseTrips is the number of round trips that the waits for the
 // blob deleters add to a restore. The restore takes the exclusive lock of the

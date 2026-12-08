@@ -68,7 +68,12 @@ type Config struct {
 	Workers admit.Source
 	// Pools names the runner pool of a job in the answer. Nil answers the pool
 	// ID only: a server without runner stores has no pool to name.
-	Pools         runner.PoolReader
+	Pools runner.PoolReader
+	// Runners lists the runners of the pool of a job. The read of a queued
+	// job with required labels uses it to list the labels that no runner of
+	// the pool reports. Nil answers no missing labels: a server without
+	// runner stores has no runner to list.
+	Runners       runner.MemberLister
 	Authenticator identity.Authenticator
 	Authorizer    identity.Authorizer
 	// Audit keeps the entries of the requests that the Authorizer refuses. Nil
@@ -117,6 +122,7 @@ type Handler struct {
 	freezes    job.FreezeStore
 	workers    admit.Source
 	pools      runner.PoolReader
+	runners    runner.MemberLister
 	authn      identity.Authenticator
 	sessions   *sessionauth.Checker
 	guard      *refusal.Recorder
@@ -167,6 +173,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		freezes:    cfg.Freezes,
 		workers:    cfg.Workers,
 		pools:      cfg.Pools,
+		runners:    cfg.Runners,
 		authn:      cfg.Authenticator,
 		sessions:   cfg.Sessions,
 		guard:      recorder.WithLimiter(cfg.DenialLimiter).WithSurface("jobs"),
@@ -301,6 +308,9 @@ func classify(err error) (problem.Problem, bool) {
 // classifyStart maps the refusals of a request to start a job.
 func classifyStart(err error) (problem.Problem, bool) {
 	switch {
+	case errors.Is(err, errRefProtectedField):
+		return problem.RefusedText("Unknown field refProtected. The server sets this fact.",
+			http.StatusBadRequest, errcode.JobInvalid), true
 	case errors.Is(err, errBody):
 		return problem.Refused(err, http.StatusBadRequest, errcode.RequestBodyInvalid), true
 	case errors.Is(err, idempotency.ErrInvalidKey):
@@ -335,6 +345,10 @@ func classifyJobRefusal(err error) (problem.Problem, bool) {
 		// start fails closed, and the text names the requirement to change.
 		return problem.RefusedText(problem.Detail(err, gate.ErrUnavailable),
 			http.StatusServiceUnavailable, errcode.GateUnavailable), true
+	case errors.Is(err, job.ErrSourceFilterUnavailable):
+		// The text is fixed: the port error can hold driver text.
+		return problem.RefusedText(sourceFilterText(err),
+			http.StatusServiceUnavailable, errcode.JobSourceFilterUnavailable), true
 	case errors.Is(err, job.ErrPolicyDenied):
 		return problem.Refused(err, http.StatusForbidden, errcode.JobPolicyDenied), true
 	case errors.Is(err, job.ErrGateEnforced):
@@ -346,6 +360,15 @@ func classifyJobRefusal(err error) (problem.Problem, bool) {
 		return problem.Refused(err, http.StatusConflict, errcode.JobWrongState), true
 	case errors.Is(err, job.ErrNotRequester):
 		return problem.Refused(err, http.StatusForbidden, errcode.AccessDenied), true
+	}
+
+	return classifyJobHold(err)
+}
+
+// classifyJobHold maps a freeze and a limit that hold a job back. An error
+// that no case knows goes on to classifyApproval.
+func classifyJobHold(err error) (problem.Problem, bool) {
+	switch {
 	case errors.Is(err, job.ErrFrozen), errors.Is(err, job.ErrFreezeActive):
 		return problem.Refused(err, http.StatusConflict, errcode.JobFrozen), true
 	case errors.Is(err, job.ErrLimit):
@@ -353,6 +376,16 @@ func classifyJobRefusal(err error) (problem.Problem, bool) {
 	}
 
 	return classifyApproval(err)
+}
+
+// sourceFilterText returns the text of a start whose source filter the
+// service could not read. It names the namespace and never the port error.
+func sourceFilterText(err error) string {
+	if e, ok := errors.AsType[*job.SourceFilterError](err); ok {
+		return e.Text()
+	}
+
+	return "Source filter is not available. Retry the start."
 }
 
 func (h *Handler) writeJSON(ctx context.Context, w http.ResponseWriter, status int, body any) {

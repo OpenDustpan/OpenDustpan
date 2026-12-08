@@ -106,12 +106,18 @@ type PhaseClaim struct {
 // Lease is the time from the claim to its expiry. MaxVersions is the limit
 // of the version of the operation for each kind, as in
 // durable.ClaimRequest: a phase above the limit of its kind stays for
-// another claimer. A kind with no entry has no limit.
+// another claimer. A kind with no entry has no limit. Labels are the labels
+// that the executor holds: a claim takes a phase only when Labels hold each
+// required label of its job (Spec.WithRequiredLabels) with the same value. The
+// runner protocol takes them from the stored runner, never from the request of
+// the runner. An executor with no labels claims only phases of jobs that
+// require no label.
 type ClaimRequest struct {
 	Owner       string
 	Kinds       []durable.Kind
 	MaxVersions map[durable.Kind]int
 	Lease       time.Duration
+	Labels      map[string]string
 }
 
 // Assignment is a claimed phase: the phase claim and the job as it was at

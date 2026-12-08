@@ -110,6 +110,7 @@ func grantSecond(t *testing.T, f accessFixture, subject, role string, obj identi
 
 	at := time.Date(2026, time.October, 13, 12, 0, 0, 0, time.UTC)
 	grt := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: at, Condition: nil, Object: obj, ID: "grt-seed-2-" + subject, Role: role, CreatedBy: "admin",
 		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: "prn-" + subject},
 	}

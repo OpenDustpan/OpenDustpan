@@ -202,9 +202,11 @@ func Run(t *testing.T, newHarness Factory) {
 		{"create stores a queued job and get returns it", testCreateGet},
 		{"create keeps the trigger reference of a job, and a job with none reads back with none", testCreateTrigger},
 		{"create keeps the list of defaulted values, and a job with none reads back with none", testCreateDefaulted},
+		{"create keeps the ref protected flag, and an absent flag reads false", testCreateRefProtected},
 		{"get of an unknown ID is ErrNotFound", testGetUnknown},
 		{"two creates with one key and one spec give one job", testCreateKeyOnce},
 		{"a key with another spec conflicts", testCreateKeyConflict},
+		{"a key with other required labels conflicts", testCreateKeyOtherLabels},
 		{"create with a dispatch starts the durable operation", testCreateDispatch},
 		{"create with a dispatch obeys the one-change rule", testCreateUnitBusy},
 		{"a create with an invalid entry stores no job and no entry", testCreateInvalidEntryStoresNothing},
@@ -251,7 +253,7 @@ func Run(t *testing.T, newHarness Factory) {
 		{"parallel creates in one namespace, then paging returns every job", testParallelCreatesOneNamespace},
 	}, concurrentCases(), freezeCases(), denyStartCases(), createRuleCases(), keyRetentionCases(), reconcileCases(), approveCases(), damagedCases(), claimerCases(),
 		missingNamespaceCases(),
-		endClaimCases(), claimBoundCases(), claimGateCases(), claimCases(), blockedCases())
+		endClaimCases(), claimBoundCases(), claimGateCases(), claimCases(), blockedCases(), labelsCases())
 
 	runCases(t, newHarness, cases)
 

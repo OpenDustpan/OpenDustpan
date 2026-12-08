@@ -211,8 +211,11 @@ func teamAccessBlocked(t *testing.T, env *e2e.Env, name, reason string) {
 func teamAccessPlacementPulumi(ctx context.Context, t *testing.T, env *e2e.Env) {
 	t.Helper()
 
+	// The namespace opts out of the default placement, because the rule of
+	// the steps must place the units.
 	principalCall(ctx, t, env, principalStep{
-		http.MethodPost, "/api/server/namespaces", `{"name":"` + teamAccessNamespace + `"}`, http.StatusCreated,
+		http.MethodPost, "/api/server/namespaces",
+		`{"name":"` + teamAccessNamespace + `","defaultPlacement":false}`, http.StatusCreated,
 	}, nil)
 
 	principalCall(ctx, t, env, principalStep{

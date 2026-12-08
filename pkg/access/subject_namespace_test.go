@@ -52,7 +52,8 @@ func TestGrantChecksSubjectNamespace(t *testing.T) {
 
 	for _, obj := range []identity.Object{identity.NamespaceObject("beta"), identity.ServerObject()} {
 		_, grantErr := svc.Grant(t.Context(), testEntry(), admin(), access.GrantInput{
-			Object: obj, Role: access.RoleViewer, Subject: prn("bot"),
+			ExpiresAt: nil,
+			Object:    obj, Role: access.RoleViewer, Subject: prn("bot"),
 		})
 		if !errors.Is(grantErr, access.ErrInvalid) {
 			t.Errorf("grant on %s to a principal of acme = %v, want ErrInvalid", obj.String(), grantErr)
@@ -60,7 +61,8 @@ func TestGrantChecksSubjectNamespace(t *testing.T) {
 	}
 
 	_, err = svc.Grant(t.Context(), testEntry(), admin(), access.GrantInput{
-		Object: identity.NamespaceObject("acme"), Role: access.RoleViewer, Subject: prn("bot"),
+		ExpiresAt: nil,
+		Object:    identity.NamespaceObject("acme"), Role: access.RoleViewer, Subject: prn("bot"),
 	})
 	if err != nil {
 		t.Fatalf("grant on its own namespace = %v, want nil", err)

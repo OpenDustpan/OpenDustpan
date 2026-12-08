@@ -205,6 +205,7 @@ func (f *reachFixture) grant(
 
 	at := f.clock.Now()
 	g := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: at, Condition: nil, Object: obj, ID: id, Role: role, CreatedBy: "admin", Subject: subject,
 	}
 
@@ -245,7 +246,7 @@ func (f *reachFixture) grantTokenRoleAs(
 	}
 
 	_, err = svc.Grant(t.Context(), caller(), granter,
-		access.GrantInput{Object: obj, Role: access.RoleTokenManager, Subject: subject})
+		access.GrantInput{ExpiresAt: nil, Object: obj, Role: access.RoleTokenManager, Subject: subject})
 	if err != nil {
 		t.Fatalf("grant %s on %q to %s: %v", access.RoleTokenManager, obj.String(), subject.String(), err)
 	}
@@ -256,6 +257,7 @@ func (f *reachFixture) authorizerOf(t *testing.T) *access.Authorizer {
 	t.Helper()
 
 	authz, err := access.NewAuthorizer(access.AuthorizerConfig{
+		Now:   nil,
 		Store: f.store, Callers: f.store, Collections: nil, Units: f.store, Principals: f.store,
 	})
 	if err != nil {

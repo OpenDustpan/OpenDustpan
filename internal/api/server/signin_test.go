@@ -1715,6 +1715,7 @@ func (e signInEnv) makeSiteAdministrator(t *testing.T) {
 	at := e.clock.Now()
 	obj := identity.ServerObject()
 	grt := access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: at, Condition: nil, Object: obj, ID: "grt-site-" + person.ID, Role: access.RoleSiteAdministrator,
 		CreatedBy: "admin", Subject: access.Subject{Kind: access.SubjectPrincipal, ID: person.ID},
 	}
@@ -1748,7 +1749,14 @@ func newSignInAccess(
 	t.Helper()
 
 	grantAuthz, err := access.NewAuthorizer(
-		access.AuthorizerConfig{Store: st, Callers: st, Collections: stubCollections{}, Units: st, Principals: st},
+		access.AuthorizerConfig{
+			Now:         nil,
+			Store:       st,
+			Callers:     st,
+			Collections: stubCollections{},
+			Units:       st,
+			Principals:  st,
+		},
 	)
 	if err != nil {
 		t.Fatalf("authorizer: %v", err)

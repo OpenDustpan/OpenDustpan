@@ -120,6 +120,7 @@ func TestCreateGrantRefusesAnIDThatIsNotAGrantID(t *testing.T) {
 		}
 
 		g := access.Grant{
+			ExpiresAt: nil,
 			CreatedAt: time.UnixMilli(1_700_000_000_000).UTC(), Condition: nil,
 			Object: identity.NamespaceObject("acme"), ID: id, Role: access.RoleViewer, CreatedBy: "admin",
 			Subject: access.Subject{Kind: access.SubjectPrincipal, ID: "prn-ci-acme"},

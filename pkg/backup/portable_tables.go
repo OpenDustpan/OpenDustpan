@@ -506,6 +506,8 @@ func portableSpec() []PortableTable {
 				{Name: "unlocked_write", Kind: KindBool},
 				{Name: "origin_job", Kind: KindText},
 				{Name: "client_encrypted", Kind: KindBool},
+				{Name: "received_md5", Kind: KindBytes},
+				{Name: "received_size", Kind: KindInteger},
 			},
 		},
 		{
@@ -830,6 +832,7 @@ func portableSpec() []PortableTable {
 		portableForgeLinkTables(),
 		portableFirstAdministratorTables(),
 		portableLocalUserTables(),
+		portableMFATables(),
 		portableSavedViewTables(),
 		portableDriftTables(),
 		portableUnitSettingsTables(),

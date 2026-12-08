@@ -498,8 +498,10 @@ func (h *Handler) claimPhase(
 
 	lease := pool.EffectiveLease()
 
+	// The labels come from the stored runner, which pollOnce read for this
+	// try. A poll request carries no labels.
 	a, err := h.claimer.Claim(ctx, job.ClaimRequest{
-		Owner: rn.ID, Kinds: kinds, MaxVersions: maxVersions, Lease: lease,
+		Owner: rn.ID, Kinds: kinds, MaxVersions: maxVersions, Lease: lease, Labels: rn.Labels,
 	})
 	if errors.Is(err, durable.ErrNoWork) {
 		return none, false, nil
@@ -509,8 +511,23 @@ func (h *Handler) claimPhase(
 		return none, false, fmt.Errorf("claim phase: %w", err)
 	}
 
-	limits := runner.LimitsFor(a.Job.Spec.Steps)
 	claim := a.Claim
+
+	// Defense in depth: the claim query of the store matches the required
+	// labels in the transaction of the claim. This check stays so that a
+	// claimer that does not match them cannot give the phase to this runner.
+	if missing := a.Job.Spec.MissingLabels([]map[string]string{rn.Labels}); len(missing) > 0 {
+		phase := job.PhaseClaim{Job: claim.Job, Phase: claim.Phase, Claim: claim.Claim, Fence: claim.Fence}
+		relErr := h.claimer.Release(context.WithoutCancel(ctx), phase)
+		h.logger.WarnContext(ctx, "claim of a phase whose job requires labels that the runner does not hold",
+			slog.String("runner", rn.ID), slog.String("job", string(claim.Job)),
+			slog.String("operation", string(claim.Claim.Operation)), slog.Int("missing", len(missing)),
+			slog.Any("release_error", relErr))
+
+		return none, false, nil
+	}
+
+	limits := runner.LimitsFor(a.Job.Spec.Steps)
 
 	if err = h.handoffs.RecordClaim(ctx, claim.Claim, string(claim.Job), claim.Phase); err != nil {
 		// Nothing else knows the claim, so release it now. Its lease would

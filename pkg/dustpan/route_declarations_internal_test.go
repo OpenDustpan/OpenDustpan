@@ -186,7 +186,7 @@ func knownScopes() map[reflect.Type]scopeValues {
 		reflect.TypeFor[tfe.Scope](): {
 			public: ints(int64(tfe.ScopePublic)),
 			signedIn: ints(
-				int64(tfe.ScopeAuthorized), int64(tfe.ScopeDiscovery),
+				int64(tfe.ScopeAuthorized), int64(tfe.ScopeDiscovery), int64(tfe.ScopeRunnerPool),
 			),
 			credential: ints(
 				int64(tfe.ScopeUpload), int64(tfe.ScopeRegistry), int64(tfe.ScopeSigned), int64(tfe.ScopeConsole),

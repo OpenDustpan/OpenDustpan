@@ -63,6 +63,7 @@ func TestUploadCleanupSurvivesTheRequest(t *testing.T) {
 	body := `{"serial":1,"lineage":"l"} junk`
 
 	svc, err := workspace.NewService(workspace.Config{
+		BlobSweep:          workspacetest.BlobSweep(t),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
 		Workspaces:         f.store,

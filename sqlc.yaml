@@ -75,6 +75,12 @@ sql:
             go_type: bool
           - column: unmanaged_targets.enabled
             go_type: bool
+          - column: mfa_pending_sign_ins.enrolls_only
+            go_type: bool
+          - column: mfa_totp_factors.pending
+            go_type: bool
+          - column: mfa_totp_factors.disabled
+            go_type: bool
   - engine: postgresql
     schema: internal/store/postgres/migrations
     queries: internal/store/postgres/queries.sql

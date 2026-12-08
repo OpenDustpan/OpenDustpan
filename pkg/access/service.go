@@ -13,6 +13,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -330,9 +331,12 @@ func validateRole(r Role) error {
 
 // GrantInput names a new grant.
 type GrantInput struct {
-	Object  identity.Object
-	Role    string
-	Subject Subject
+	// ExpiresAt is the end of the new grant. Nil means that the grant has
+	// no end.
+	ExpiresAt *time.Time
+	Object    identity.Object
+	Role      string
+	Subject   Subject
 }
 
 // Grant gives the role in to the subject in on the object in, for granter,
@@ -399,6 +403,7 @@ func (s *Service) Grant(ctx context.Context, e audit.Entry, granter identity.Pri
 	}
 
 	g := Grant{
+		ExpiresAt: nil,
 		CreatedAt: s.Now(), Condition: nil, Object: in.Object, ID: s.newID(grantIDPrefix),
 		Role: role.ID, CreatedBy: granter.Subject, Subject: in.Subject,
 	}
@@ -702,6 +707,7 @@ func housekeepingNamespaceGrants(newID func(prefix string) string, ns namespace.
 		}
 
 		grants = append(grants, Grant{
+			ExpiresAt: nil,
 			CreatedAt: ns.CreatedAt, Condition: nil, Object: identity.NamespaceObject(ns.Name),
 			ID: newID(grantIDPrefix), Role: p.NamespaceRole(), CreatedBy: housekeepingGrantCreator,
 			Subject: Subject{Kind: SubjectPrincipal, ID: p.ID()},
@@ -716,13 +722,26 @@ func housekeepingNamespaceGrants(newID func(prefix string) string, ns namespace.
 // transaction. When creator is a stored principal, it stores the grant of the
 // namespace-admin role on ns to creator too. The bootstrap admin token has no
 // stored principal: it already holds every action, so it gets no creator
-// grant.
+// grant. When opts.DefaultPlacement is true, it stores the default collection
+// and the catch-all placement rules in the same transaction.
 func (s *Service) CreateNamespace(
 	ctx context.Context,
 	e audit.Entry,
 	creator identity.Principal,
 	ns namespace.Namespace,
+	opts CreateOptions,
 ) (*Grant, error) {
+	var def *NamespaceDefault
+
+	if opts.DefaultPlacement {
+		var defErr error
+
+		def, defErr = s.namespaceDefault(e, ns)
+		if defErr != nil {
+			return nil, fmt.Errorf("create namespace %q: %w", ns.Name, defErr)
+		}
+	}
+
 	record, err := s.directory.GetPrincipalBySubject(ctx, creator.Subject)
 
 	grants := housekeepingNamespaceGrants(s.newID, ns)
@@ -730,7 +749,7 @@ func (s *Service) CreateNamespace(
 	switch {
 	case errors.Is(err, principal.ErrNotFound) && creator.Admin:
 		entry := change(e, s.Now(), "namespace:"+ns.Name.String())
-		if createErr := s.store.CreateNamespaceWithGrants(ctx, ns, grants, entry); createErr != nil {
+		if createErr := s.store.CreateNamespaceWithGrants(ctx, ns, grants, def, entry); createErr != nil {
 			return nil, fmt.Errorf("create namespace %q: %w", ns.Name, createErr)
 		}
 
@@ -740,6 +759,7 @@ func (s *Service) CreateNamespace(
 	}
 
 	g := Grant{
+		ExpiresAt: nil,
 		CreatedAt: s.Now(), Condition: nil, Object: identity.NamespaceObject(ns.Name), ID: s.newID(grantIDPrefix),
 		Role: RoleNamespaceAdmin, CreatedBy: creator.Subject,
 		Subject: Subject{Kind: SubjectPrincipal, ID: record.ID},
@@ -748,12 +768,20 @@ func (s *Service) CreateNamespace(
 
 	grants = append([]Grant{g}, grants...)
 
-	if err := s.store.CreateNamespaceWithGrants(ctx, ns, grants, creatorEntry); err != nil {
+	if err := s.store.CreateNamespaceWithGrants(ctx, ns, grants, def, creatorEntry); err != nil {
 		return nil, fmt.Errorf("create namespace %q: %w", ns.Name, err)
 	}
 
 	return &g, nil
 }
+
+// DefaultCollectionName is the name of the collection that a new namespace
+// holds when the create request keeps the default placement.
+const DefaultCollectionName = "default"
+
+// defaultRuleCreator is the creator of the default collection and rules: the
+// server makes them with the namespace, so no principal made them.
+const defaultRuleCreator = "@server"
 
 // RoleRef returns the audit object of the role id: "role:<id>".
 func RoleRef(id string) string {
@@ -1122,6 +1150,36 @@ func (s *Service) CheckMove(
 
 		cursor = page.NextCursor
 	}
+}
+
+// namespaceDefault builds the default collection and one catch-all placement
+// rule for each tool of ns. The rules hold the creator @server, so a user can
+// tell them from the rules of a person.
+func (s *Service) namespaceDefault(e audit.Entry, ns namespace.Namespace) (*NamespaceDefault, error) {
+	name, err := collection.ParseName(DefaultCollectionName)
+	if err != nil {
+		return nil, fmt.Errorf("default collection name: %w", err)
+	}
+
+	now := s.Now()
+	col := collection.Collection{
+		CreatedAt: now, ID: s.newID("col-"), Ref: collection.Ref{Namespace: ns.Name, Name: name},
+	}
+
+	tools := collection.PlacementTools()
+	rules := make([]collection.Rule, 0, len(tools))
+
+	for i, tool := range tools {
+		rules = append(rules, collection.Rule{
+			CreatedAt: now, ID: s.newID("plr-"), Namespace: ns.Name, Tool: tool,
+			Project: "*", Stack: "*", CollectionID: col.ID, CollectionName: name,
+			CreatedBy: defaultRuleCreator, Position: i + 1,
+		})
+	}
+
+	e.Reason = NamespaceDefaultReason
+
+	return &NamespaceDefault{Collection: col, Rules: rules, Entry: e}, nil
 }
 
 // getRoleFromReads reads a single role from the transaction reads.

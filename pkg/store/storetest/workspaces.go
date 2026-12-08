@@ -79,6 +79,11 @@ func workspaceCases() []workspaceCase {
 		{name: "finalize of a workspace that is not locked is ErrNotLocked", test: testFinalizeWithoutLock},
 		{name: "finalize under a lock held by another principal is ErrLockedByOther", test: testFinalizeLockedByOther},
 		{name: "finalize sets the declared serial, lineage, MD5 and outputs", test: testFinalizeSetsDeclaredFields},
+		{name: "a state version reads back the job of its origin", test: testStateVersionOriginJob},
+		{
+			name: "finalize keeps the upload receipt and a zero receipt reads back zero",
+			test: testFinalizeKeepsUploadReceipt,
+		},
 		{
 			name: "finalize stores the client-encryption bit and the current row answers it",
 			test: testFinalizeStoresClientEncryptedBit,
@@ -4045,6 +4050,89 @@ func testFinalizeSetsDeclaredFields(t *testing.T, s WorkspaceStore) {
 	}
 }
 
+// testStateVersionOriginJob proves GetStateVersion returns the job of the
+// version origin as the declare stored it, before and after the finalize.
+func testStateVersionOriginJob(t *testing.T, s WorkspaceStore) {
+	t.Helper()
+
+	ns := newWorkspaceNamespace(t, s, "acme")
+	w := createTestWorkspace(t, s, ns, "network")
+	locked := lockTestWorkspace(t, s, ns, w, "alice")
+
+	in := newPendingVersion(t, locked, locked.Lock.ID, stateInput("lin-1", "v1", 1))
+	in.Origin = identity.StateOrigin{Job: "job-a", Commit: ""}
+	pending := createPendingVersion(t, s, ns, in)
+
+	got, err := s.GetStateVersion(t.Context(), pending.ID)
+	if err != nil || got.Origin.Job != "job-a" {
+		t.Fatalf("pending origin job = %q, %v; want job-a", got.Origin.Job, err)
+	}
+
+	row := finalizedVersion(pending, now().Add(time.Hour), "v1")
+	if err = finalizeRecorded(t, s, ns.Fence(), row); err != nil {
+		t.Fatalf("finalize: %v", err)
+	}
+
+	got, err = s.GetStateVersion(t.Context(), pending.ID)
+	if err != nil || got.Origin.Job != "job-a" {
+		t.Fatalf("finalized origin job = %q, %v; want job-a", got.Origin.Job, err)
+	}
+}
+
+// testFinalizeKeepsUploadReceipt proves a finalize stores the upload receipt
+// of a version whose receipt differs from its MD5 and size, as for a merged
+// upload, and that a version with a zero receipt reads back with a zero one.
+func testFinalizeKeepsUploadReceipt(t *testing.T, s WorkspaceStore) {
+	t.Helper()
+
+	ns := newWorkspaceNamespace(t, s, "acme")
+	w := createTestWorkspace(t, s, ns, "network")
+	locked := lockTestWorkspace(t, s, ns, w, "alice")
+
+	merged := createPendingVersion(t, s, ns, newPendingVersion(
+		t, locked, locked.Lock.ID, stateInput("lin-1", "v1", 1),
+	))
+	mergedRow := finalizedVersion(merged, now().Add(time.Hour), "v1")
+	mergedRow.Received = workspace.UploadReceipt{
+		MD5:  [md5.Size]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16},
+		Size: 13,
+	}
+
+	if err := finalizeRecorded(t, s, ns.Fence(), mergedRow); err != nil {
+		t.Fatalf("finalize with a receipt: %v", err)
+	}
+
+	zero := createPendingVersion(t, s, ns, newPendingVersion(
+		t, locked, locked.Lock.ID, stateInput("lin-1", "v2", 2),
+	))
+	zeroRow := finalizedVersion(zero, now().Add(2*time.Hour), "v2")
+	zeroRow.Received = workspace.UploadReceipt{MD5: [md5.Size]byte{}, Size: 0}
+
+	if err := finalizeRecorded(t, s, ns.Fence(), zeroRow); err != nil {
+		t.Fatalf("finalize with a zero receipt: %v", err)
+	}
+
+	for _, tc := range []struct {
+		id   workspace.StateVersionID
+		want *workspace.StateVersion
+	}{{merged.ID, &mergedRow}, {zero.ID, &zeroRow}} {
+		got, err := s.GetStateVersion(t.Context(), tc.id)
+		if err != nil {
+			t.Fatalf("get state version %s: %v", tc.id, err)
+		}
+
+		if got.Received != tc.want.Received || got.MD5 != tc.want.MD5 || got.Size != tc.want.Size {
+			t.Fatalf("version %s = receipt %v, md5 %x, size %d; want receipt %v, md5 %x, size %d",
+				tc.id, got.Received, got.MD5, got.Size, tc.want.Received, tc.want.MD5, tc.want.Size)
+		}
+	}
+
+	current, err := s.CurrentStateVersion(t.Context(), w.ID)
+	if err != nil || current.ID != zero.ID || current.Received != zeroRow.Received {
+		t.Fatalf("current = %v, %v; want the zero-receipt version with a zero receipt", current, err)
+	}
+}
+
 // testFinalizeStoresClientEncryptedBit proves a finalize stores the
 // client-encryption bit of the document that made the version, for a plaintext
 // and for a client-encrypted state, and that the current row answers the bit
@@ -4392,6 +4480,7 @@ func servicesOver(t *testing.T, s WorkspaceStore, n int) []*workspace.Service {
 
 	for i := range services {
 		svc, err := workspace.NewService(workspace.Config{
+			BlobSweep:          workspacetest.BlobSweep(t),
 			ManualLocks:        nil,
 			BlobGuard:          blobguardtest.None{},
 			Workspaces:         s,

@@ -85,13 +85,16 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 		Authorizer: unitLimits{grants: cfg.authorizer, limited: gate.LimitedAuthorizer(cfg.authorizer, svc.gates)},
 		Gates:      jobGates{snapshots: gates, members: facts},
 		Fences:     jobFences{namespaces: svc.namespaces}, Denials: denials,
-		Freezes: freezes, Switches: nil, Now: cfg.now, NewID: nil,
+		RefProtected: nil,
+		Freezes:      freezes, Switches: nil, Now: cfg.now, NewID: nil,
 		Log: log, Approvers: &approvers, MaxPlanAge: 0, Groups: jobGroups{principals: principalStoreOf(cfg)},
 		// The store of job logs: setJobArtifacts sets it.
 		Artifacts: nil,
 		// The same setting decides in the handler, the service and the store.
 		FreshGuard: freshGuard,
 	}
+
+	setJobRefProtected(&svcCfg, cfg)
 
 	if err := setJobArtifacts(&svcCfg, svc, cfg); err != nil {
 		return nil, err
@@ -103,6 +106,15 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 	}
 
 	return starter, nil
+}
+
+// setJobRefProtected gives the service the source filters of the namespace,
+// which decide whether the ref of a start is protected. Nil keeps
+// RefProtected false for every start.
+func setJobRefProtected(c *job.ServiceConfig, cfg *settings) {
+	if cfg.sourceFilters != nil {
+		c.RefProtected = jobRefProtected{filters: cfg.sourceFilters}
+	}
 }
 
 // setStoreFreshResolver gives the job store the same setting that the service
@@ -195,18 +207,46 @@ func jobApprovers(cfg *settings) gate.ApproverPolicy {
 	}
 }
 
+// errNoJobHousekeepingPurpose reports a housekeeping purpose of the job model
+// that the closed list of purposes lacks.
+var errNoJobHousekeepingPurpose = errors.New("the housekeeping purpose is not in the closed list")
+
+// warnReconcileLacksAuthorizer says that the reconcile does not run because
+// the server has no authorizer. The reconcile has no default principal and no
+// fallback. It says nothing when another port is missing, because the server
+// then has no reconcile for that reason.
+func warnReconcileLacksAuthorizer(svc services, cfg *settings) {
+	if cfg.authorizer != nil || cfg.jobStore == nil || svc.namespaces == nil || cfg.durableStore == nil {
+		return
+	}
+
+	log := cfg.logger
+	if log == nil {
+		log = slog.Default()
+	}
+
+	log.Warn("the server has no authorizer: the reconcile of jobs does not run")
+}
+
 // newJobReconciler builds the reconcile of the job model, or returns nil when
 // the server lacks the job store or the namespace service. A server without a
 // durable store runs no reconcile, because the schedule job.reconcile is a
 // durable schedule.
 func newJobReconciler(svc services, cfg *settings) (*job.Reconciler, error) {
-	if cfg.jobStore == nil || svc.namespaces == nil || cfg.durableStore == nil {
+	if cfg.jobStore == nil || svc.namespaces == nil || cfg.durableStore == nil || cfg.authorizer == nil {
+		warnReconcileLacksAuthorizer(svc, cfg)
+
 		return nil, nil //nolint:nilnil // No reconcile: the server lacks a port that it needs.
 	}
 
 	log := cfg.logger
 	if log == nil {
 		log = slog.Default()
+	}
+
+	purpose, ok := principal.HousekeepingPurposeNamed("job-reconcile")
+	if !ok {
+		return nil, fmt.Errorf("job reconcile: %w", errNoJobHousekeepingPurpose)
 	}
 
 	// The same policy as the service and the handler decides whether a gate
@@ -218,6 +258,8 @@ func newJobReconciler(svc services, cfg *settings) (*job.Reconciler, error) {
 
 	r, err := job.NewReconciler(job.ReconcilerConfig{
 		Store:           cfg.jobStore,
+		Principal:       principal.Housekeeping(purpose),
+		Authorizer:      cfg.authorizer,
 		Namespaces:      jobNamespaces{namespaces: svc.namespaces},
 		QueueTimeout:    0,
 		DispatchTimeout: 0,
@@ -1123,6 +1165,19 @@ func newArtifactSweeper(svc services, cfg *settings) (*job.ArtifactSweeper, bool
 		return nil, false, nil
 	}
 
+	// The sweep has no default principal and no fallback: a server with no
+	// authorizer deletes no artifact blob, and says so.
+	if cfg.authorizer == nil {
+		log.Warn("the server has no authorizer: the server deletes no artifact blob")
+
+		return nil, false, nil
+	}
+
+	purpose, ok := principal.HousekeepingPurposeNamed("artifact-sweep")
+	if !ok {
+		return nil, false, fmt.Errorf("job artifact sweep: %w", errNoJobHousekeepingPurpose)
+	}
+
 	refusals, err := blobRefusals(cfg, job.ArtifactBlobFamily())
 	if err != nil {
 		return nil, false, err
@@ -1135,7 +1190,8 @@ func newArtifactSweeper(svc services, cfg *settings) (*job.ArtifactSweeper, bool
 
 	s, err := job.NewArtifactSweeper(job.ArtifactSweeperConfig{
 		Jobs: cfg.jobStore, Names: ports.names, Blobs: blobs, Namespaces: jobNamespaces{namespaces: svc.namespaces},
-		Guard: ports.guard, Clock: ports.clock, Operations: cfg.durableStore, Audit: ports.entries, Logger: log,
+		Guard: ports.guard, Clock: ports.clock, Operations: cfg.durableStore, Audit: ports.entries,
+		Principal: principal.Housekeeping(purpose), Authorizer: cfg.authorizer, Logger: log,
 		Now:          cfg.now,
 		OnDeleteWait: blobDeleteWait(cfg.observed),
 	})

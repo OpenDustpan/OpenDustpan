@@ -165,7 +165,9 @@ func keepAccessTables(ctx context.Context, tx pgx.Tx, live, staging string) erro
 		}
 	}
 
-	return nil
+	// A backup carries no recovery code. A swap that keeps the access tables
+	// keeps the people and their codes.
+	return keepRecoveryCodes(ctx, tx, live, staging)
 }
 
 // keepCopyTables lists the access tables that a keep copies wholesale, in

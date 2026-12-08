@@ -655,6 +655,15 @@ type TOTP struct {
 	Disabled bool
 }
 
+// TOTPRef names the TOTP factor of a person. An adapter checks both IDs with
+// the rule of BeginTOTPAttempt before it reads the factor.
+type TOTPRef struct {
+	// PersonID is the principal ID of the person who owns the factor.
+	PersonID string
+	// ID is the factor ID, with the prefix "tot-".
+	ID string
+}
+
 // ReservationTTL is how long the reservation of a TOTP attempt lasts. The
 // service checks a code at once after BeginTOTPAttempt, so a reservation that
 // is older than this is not a live attempt.
@@ -698,14 +707,16 @@ type TOTPStore interface {
 	// EnrollTOTP stores f as the pending factor of the person and appends
 	// e, in one transaction. It never changes the active factor. A pending
 	// factor that came before is replaced. It returns ErrInvalid for a
-	// factor that is not pending or has an empty field.
-	EnrollTOTP(ctx context.Context, f TOTP, e audit.Entry) error
-	// ConfirmTOTP makes the pending factor id active at the time at: it
-	// deletes the earlier active factor and appends e, in one transaction.
-	// It returns ErrNotFound for no pending factor with that id, and
-	// ErrExpired after its PendingUntil. The store keeps no step-up
-	// credential yet, so this call revokes nothing.
-	ConfirmTOTP(ctx context.Context, personID, id string, at time.Time, e audit.Entry) error
+	// factor that is not pending or has an empty field. A refusal appends
+	// refusal instead of e.
+	EnrollTOTP(ctx context.Context, f TOTP, e, refusal audit.Entry) error
+	// ConfirmTOTP makes the pending factor r.ID of the person r.PersonID
+	// active at the time at: it deletes the earlier active factor and
+	// appends e, in one transaction. It returns ErrNotFound for no pending
+	// factor with that id, and ErrExpired after its PendingUntil. The store
+	// keeps no step-up credential yet, so this call revokes nothing. A
+	// refusal appends refusal instead of e.
+	ConfirmTOTP(ctx context.Context, r TOTPRef, at time.Time, e, refusal audit.Entry) error
 	// TOTP returns the active factor of the person personID, or
 	// ErrNotFound.
 	TOTP(ctx context.Context, personID string) (TOTP, error)
@@ -740,16 +751,17 @@ type TOTPStore interface {
 	//  3. ErrNotFound for a reservation that the store did not record or
 	//     whose values differ from the record, and when the factor a.TOTPID
 	//     is not the active factor. It changes nothing.
-	//  4. ErrUsed for a reservation that was consumed. It changes nothing,
+	//  4. ErrDisabled for any reservation of a factor that the step-up
+	//     failures disabled: a reservation that was consumed, one that
+	//     expired, one with a step that is not higher, and the reservation of
+	//     the attempt that disabled it. It consumes nothing.
+	//  5. ErrUsed for a reservation that was consumed. It changes nothing,
 	//     also with a higher step.
-	//  5. ErrExpired for a reservation that expired at or before at. It
+	//  6. ErrExpired for a reservation that expired at or before at. It
 	//     changes nothing.
-	//  6. ErrUsed for a step that is not higher than the stored step. It
+	//  7. ErrUsed for a step that is not higher than the stored step. It
 	//     consumes the reservation and keeps the failure count of the
 	//     attempt, so that a retry of the reservation with another step fails.
-	//  7. ErrDisabled for a reservation of a factor that the step-up
-	//     failures disabled, also the reservation of the attempt that
-	//     disabled it. It consumes nothing.
 	//
 	// Each of ErrNotFound, ErrExpired, ErrUsed and ErrDisabled appends one
 	// refusal entry in the same transaction as the refusal. A lock that a
@@ -768,7 +780,7 @@ type TOTPStore interface {
 	//     audit.Entry.Validate or whose Namespace is not
 	//     audit.ServerScope. It changes nothing and appends nothing, also
 	//     when an ID is not valid.
-	//  2. ErrInvalid when personID or totpID is not valid, with the rule of
+	//  2. ErrInvalid when r.PersonID or r.ID is not valid, with the rule of
 	//     BeginTOTPAttempt. It appends the refusal entry, which is valid by
 	//     now, and changes nothing else.
 	//  3. ErrNotFound when the factor is not active.
@@ -780,7 +792,7 @@ type TOTPStore interface {
 	// Each state error appends one refusal entry in the same transaction as
 	// the refusal and changes nothing else. A success stores the higher
 	// step and sets the sign-in failure count to 0.
-	AcceptSignInStep(ctx context.Context, personID, totpID string, step int64, at time.Time, refusal audit.Entry) error
+	AcceptSignInStep(ctx context.Context, r TOTPRef, step int64, at time.Time, refusal audit.Entry) error
 	// FailSignInStep counts one failed TOTP check at the sign-in on the
 	// factor, apart from the step-up count, across all pending sign-ins. It
 	// changes no step-up counter. It ignores the disable of the step-up,
@@ -791,7 +803,7 @@ type TOTPStore interface {
 	//     audit.Entry.Validate or whose Namespace is not
 	//     audit.ServerScope. It changes nothing and appends nothing, also
 	//     when an ID is not valid.
-	//  2. ErrInvalid when personID or totpID is not valid, with the rule of
+	//  2. ErrInvalid when r.PersonID or r.ID is not valid, with the rule of
 	//     BeginTOTPAttempt. It appends the refusal entry, which is valid by
 	//     now, and changes nothing else.
 	//  3. ErrNotFound when the factor is not active.
@@ -799,18 +811,20 @@ type TOTPStore interface {
 	//
 	// ErrNotFound and ErrLocked append one refusal entry in the same
 	// transaction as the refusal and change nothing else. Otherwise the
-	// sign-in count is one higher. At TOTPSignInMaxFailures the sign-in
-	// lock is set until TOTPLockDuration after at and lockout is appended:
-	// the new count, the lock and the lockout entry commit in one
-	// transaction, so a failed append rolls back the count and the lock and
-	// returns the error, and the sign-in is refused. A wrong sign-in code
-	// gets its entry from the calling service, not from the store.
-	FailSignInStep(ctx context.Context, personID, totpID string, at time.Time, refusal, lockout audit.Entry) error
+	// sign-in count is one higher, and the call appends the refusal entry
+	// too, because a wrong code is a denial. At TOTPSignInMaxFailures the
+	// sign-in lock is set until TOTPLockDuration after at and lockout is
+	// appended: the new count, the refusal entry, the lock and the lockout
+	// entry commit in one transaction, so a failed append rolls back all of
+	// them and returns the error, and the sign-in is refused. The
+	// sign-in count stays at or above TOTPSignInMaxFailures after the lock
+	// ends, so the next wrong code locks again at once.
+	FailSignInStep(ctx context.Context, r TOTPRef, at time.Time, refusal, lockout audit.Entry) error
 	// ResetTOTP deletes the active and the pending factor and appends e,
 	// in one transaction. It returns ErrInvalid for a person ID that is not
-	// valid, appends e and changes nothing else. The store keeps no
+	// valid, appends refusal and changes nothing else. The store keeps no
 	// step-up credential yet, so this call revokes nothing.
-	ResetTOTP(ctx context.Context, personID string, e audit.Entry) error
+	ResetTOTP(ctx context.Context, personID string, e, refusal audit.Entry) error
 }
 
 // Verifier checks a signature of a step-up key over a message. Each key

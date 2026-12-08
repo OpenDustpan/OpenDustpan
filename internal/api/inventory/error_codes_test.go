@@ -100,6 +100,15 @@ func TestRequestAndCollectionErrorsHaveCodes(t *testing.T) {
 			code(errcode.CollectionAlreadyExists),
 		},
 		{"collection not empty", collection.ErrNotEmpty, http.StatusConflict, code(errcode.CollectionNotEmpty)},
+		{
+			"placement rule names the collection", collection.ErrRuleNames, http.StatusConflict,
+			code(errcode.CollectionRuleNamed),
+		},
+		{
+			"placement rule names the collection, wrapped",
+			fmt.Errorf("delete collection default: %w", collection.ErrRuleNames), http.StatusConflict,
+			code(errcode.CollectionRuleNamed),
+		},
 		{"collection changed", collection.ErrCollectionChanged, http.StatusConflict, code(errcode.CollectionChanged)},
 		{"no collection", collection.ErrNoCollection, http.StatusConflict, code(errcode.UnitNoCollection)},
 		{

@@ -36,6 +36,73 @@ func (q *Queries) AbandonIdempotencyRecord(ctx context.Context, arg AbandonIdemp
 	return err
 }
 
+const acceptTOTPSignInStep = `-- name: AcceptTOTPSignInStep :execrows
+UPDATE mfa_totp_factors SET last_step = $1, sign_in_failures = 0
+WHERE id = $2 AND pending = FALSE AND disabled = FALSE
+  AND sign_in_locked_until_ms <= $3 AND last_step < $1
+`
+
+type AcceptTOTPSignInStepParams struct {
+	Step int64
+	ID   string
+	AtMs int64
+}
+
+// The sign-in accept of a time step on an active factor that is not disabled
+// and whose sign-in lock does not hold at the given time: the step must be
+// higher than the stored step. It changes no step-up counter. A row count of
+// 0 is a step that is not higher, a disabled factor, a factor that is not
+// active or a held sign-in lock.
+func (q *Queries) AcceptTOTPSignInStep(ctx context.Context, arg AcceptTOTPSignInStepParams) (int64, error) {
+	result, err := q.db.Exec(ctx, acceptTOTPSignInStep, arg.Step, arg.ID, arg.AtMs)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const acceptTOTPStep = `-- name: AcceptTOTPStep :execrows
+UPDATE mfa_totp_factors SET last_step = $1, failures = 0, locked_until_ms = 0
+WHERE id = $2 AND pending = FALSE AND disabled = FALSE AND last_step < $1
+`
+
+type AcceptTOTPStepParams struct {
+	Step int64
+	ID   string
+}
+
+// The step-up accept of a time step on an active factor that the step-up
+// failures did not disable: the step must be higher than the stored step. It
+// sets the step-up failures to 0 and ends the lock. A row count of 0 is a
+// step that is not higher, a disabled factor or a factor that is not active.
+func (q *Queries) AcceptTOTPStep(ctx context.Context, arg AcceptTOTPStepParams) (int64, error) {
+	result, err := q.db.Exec(ctx, acceptTOTPStep, arg.Step, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const activateTOTPFactor = `-- name: ActivateTOTPFactor :execrows
+UPDATE mfa_totp_factors SET pending = FALSE, pending_until_ms = 0
+WHERE id = $1 AND person_id = $2 AND pending = TRUE
+`
+
+type ActivateTOTPFactorParams struct {
+	ID       string
+	PersonID string
+}
+
+// Makes the pending factor active. A row count of 0 is no pending factor with
+// that ID for that person.
+func (q *Queries) ActivateTOTPFactor(ctx context.Context, arg ActivateTOTPFactorParams) (int64, error) {
+	result, err := q.db.Exec(ctx, activateTOTPFactor, arg.ID, arg.PersonID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const activeUpdate = `-- name: ActiveUpdate :one
 SELECT u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
@@ -781,6 +848,7 @@ WITH c AS MATERIALIZED (
     OR (o.state = 'running' AND o.claim_expires_at_ms <= c.now_ms
       AND (NOT o.cancel_requested OR $5::boolean))
   )
+    AND o.required_labels::jsonb <@ $6::jsonb
   ORDER BY o.created_at_ms, o.id
   LIMIT 1
   FOR UPDATE OF o SKIP LOCKED
@@ -793,7 +861,8 @@ SET state = 'running', attempt = o.attempt + 1, claim_token = o.claim_token + 1,
 FROM c, pick
 WHERE o.id = pick.id
 RETURNING o.id, o.start_key, o.kind, o.input, o.version, o.state, o.attempt, o.expiries, o.deadline_releases, o.failures, o.last_error, o.claim_owner, o.claim_token,
-  o.claim_expires_at_ms, o.cancel_requested, o.cancel_requested_at_ms, o.not_before_ms, o.created_at_ms, o.updated_at_ms
+  o.claim_expires_at_ms, o.cancel_requested, o.cancel_requested_at_ms, o.not_before_ms, o.created_at_ms, o.updated_at_ms,
+  o.required_labels
 `
 
 type ClaimDurableOperationParams struct {
@@ -802,6 +871,7 @@ type ClaimDurableOperationParams struct {
 	Kinds        []string
 	MaxVersions  []int64
 	TakeCanceled bool
+	Labels       []byte
 }
 
 // Claims the oldest operation of the kinds, up to the version limit of its
@@ -810,7 +880,9 @@ type ClaimDurableOperationParams struct {
 // cancel request, unless take_canceled is true. A row that another claim holds is skipped, so of several
 // concurrent claims of one operation at most one gets it. The expiry is the
 // database clock plus the lease. A claim that takes over an expired claim
-// counts one more expiry.
+// counts one more expiry. The labels of the claim, one JSON object, must
+// hold each required label of the operation with the same value: jsonb
+// containment of two objects of strings is that subset match.
 func (q *Queries) ClaimDurableOperation(ctx context.Context, arg ClaimDurableOperationParams) (DurableOperation, error) {
 	row := q.db.QueryRow(ctx, claimDurableOperation,
 		arg.Owner,
@@ -818,6 +890,7 @@ func (q *Queries) ClaimDurableOperation(ctx context.Context, arg ClaimDurableOpe
 		arg.Kinds,
 		arg.MaxVersions,
 		arg.TakeCanceled,
+		arg.Labels,
 	)
 	var i DurableOperation
 	err := row.Scan(
@@ -840,6 +913,7 @@ func (q *Queries) ClaimDurableOperation(ctx context.Context, arg ClaimDurableOpe
 		&i.NotBeforeMs,
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
+		&i.RequiredLabels,
 	)
 	return i, err
 }
@@ -1030,7 +1104,8 @@ SET state = 'running', attempt = o.attempt + 1, claim_token = o.claim_token + 1,
 FROM c
 WHERE o.id = $3::text AND o.state = 'pending'
 RETURNING o.id, o.start_key, o.kind, o.input, o.version, o.state, o.attempt, o.expiries, o.deadline_releases, o.failures, o.last_error, o.claim_owner, o.claim_token,
-  o.claim_expires_at_ms, o.cancel_requested, o.cancel_requested_at_ms, o.not_before_ms, o.created_at_ms, o.updated_at_ms
+  o.claim_expires_at_ms, o.cancel_requested, o.cancel_requested_at_ms, o.not_before_ms, o.created_at_ms, o.updated_at_ms,
+  o.required_labels
 `
 
 type ClaimStartedDurableOperationParams struct {
@@ -1065,6 +1140,7 @@ func (q *Queries) ClaimStartedDurableOperation(ctx context.Context, arg ClaimSta
 		&i.NotBeforeMs,
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
+		&i.RequiredLabels,
 	)
 	return i, err
 }
@@ -1255,6 +1331,26 @@ func (q *Queries) ConfirmJobLogChunk(ctx context.Context, arg ConfirmJobLogChunk
 		arg.Seq,
 		arg.Namespace,
 	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const consumeTOTPAttempt = `-- name: ConsumeTOTPAttempt :execrows
+UPDATE mfa_totp_attempts SET consumed_at_ms = $1
+WHERE id = $2 AND consumed_at_ms IS NULL
+`
+
+type ConsumeTOTPAttemptParams struct {
+	AtMs pgtype.Int8
+	ID   string
+}
+
+// Consumes a reservation once. A row count of 0 is a reservation that a
+// concurrent call consumed first.
+func (q *Queries) ConsumeTOTPAttempt(ctx context.Context, arg ConsumeTOTPAttemptParams) (int64, error) {
+	result, err := q.db.Exec(ctx, consumeTOTPAttempt, arg.AtMs, arg.ID)
 	if err != nil {
 		return 0, err
 	}
@@ -1736,6 +1832,18 @@ type CountLocalUserNameParams struct {
 // The other local users that hold the user name.
 func (q *Queries) CountLocalUserName(ctx context.Context, arg CountLocalUserNameParams) (int64, error) {
 	row := q.db.QueryRow(ctx, countLocalUserName, arg.UserName, arg.ID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countMFARecoveryCodes = `-- name: CountMFARecoveryCodes :one
+SELECT COUNT(*) FROM mfa_recovery_codes WHERE person_id = $1
+`
+
+// The recovery codes of a person that are not used.
+func (q *Queries) CountMFARecoveryCodes(ctx context.Context, personID string) (int64, error) {
+	row := q.db.QueryRow(ctx, countMFARecoveryCodes, personID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -3084,6 +3192,67 @@ func (q *Queries) CreateLocalUserReset(ctx context.Context, arg CreateLocalUserR
 	return result.RowsAffected(), nil
 }
 
+const createMFAPendingSignIn = `-- name: CreateMFAPendingSignIn :execrows
+INSERT INTO mfa_pending_sign_ins (digest, id, person_id, method, source_ip, user_agent, failures, enrolls_only,
+                                  created_at_ms, first_at_ms, expires_at_ms)
+VALUES ($1, $2, $3, $4, $5,
+        $6, 0, $7, $8, $9,
+        $10)
+ON CONFLICT DO NOTHING
+`
+
+type CreateMFAPendingSignInParams struct {
+	Digest      string
+	ID          string
+	PersonID    string
+	Method      string
+	SourceIp    string
+	UserAgent   string
+	EnrollsOnly bool
+	CreatedAtMs int64
+	FirstAtMs   int64
+	ExpiresAtMs int64
+}
+
+// A row count of 0 is a digest or an ID that exists.
+func (q *Queries) CreateMFAPendingSignIn(ctx context.Context, arg CreateMFAPendingSignInParams) (int64, error) {
+	result, err := q.db.Exec(ctx, createMFAPendingSignIn,
+		arg.Digest,
+		arg.ID,
+		arg.PersonID,
+		arg.Method,
+		arg.SourceIp,
+		arg.UserAgent,
+		arg.EnrollsOnly,
+		arg.CreatedAtMs,
+		arg.FirstAtMs,
+		arg.ExpiresAtMs,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const createMFARecoveryCode = `-- name: CreateMFARecoveryCode :execrows
+INSERT INTO mfa_recovery_codes (person_id, digest) VALUES ($1, $2)
+ON CONFLICT DO NOTHING
+`
+
+type CreateMFARecoveryCodeParams struct {
+	PersonID string
+	Digest   string
+}
+
+// A row count of 0 is a digest that exists for the person.
+func (q *Queries) CreateMFARecoveryCode(ctx context.Context, arg CreateMFARecoveryCodeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, createMFARecoveryCode, arg.PersonID, arg.Digest)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const createNamespace = `-- name: CreateNamespace :execrows
 INSERT INTO namespaces (name, primary_installation, failover_version, created_at_ms, id)
 VALUES ($1, $2, $3, $4, $5)
@@ -3598,6 +3767,68 @@ func (q *Queries) CreateStoreCheck(ctx context.Context, arg CreateStoreCheckPara
 	return result.RowsAffected(), nil
 }
 
+const createTOTPAttempt = `-- name: CreateTOTPAttempt :exec
+INSERT INTO mfa_totp_attempts (id, person_id, totp_id, count, at_ms, expires_at_ms, consumed_at_ms)
+VALUES ($1, $2, $3, $4, $5, $6, NULL)
+`
+
+type CreateTOTPAttemptParams struct {
+	ID          string
+	PersonID    string
+	TotpID      string
+	Count       int64
+	AtMs        int64
+	ExpiresAtMs int64
+}
+
+// The reservation of a TOTP attempt, made by the count of the failure.
+func (q *Queries) CreateTOTPAttempt(ctx context.Context, arg CreateTOTPAttemptParams) error {
+	_, err := q.db.Exec(ctx, createTOTPAttempt,
+		arg.ID,
+		arg.PersonID,
+		arg.TotpID,
+		arg.Count,
+		arg.AtMs,
+		arg.ExpiresAtMs,
+	)
+	return err
+}
+
+const createTOTPFactor = `-- name: CreateTOTPFactor :exec
+INSERT INTO mfa_totp_factors (id, person_id, sealed, pending, pending_until_ms, last_step, failures,
+                              locked_until_ms, disabled, sign_in_failures, sign_in_locked_until_ms)
+VALUES ($1, $2, $3, $4, $5,
+        $6, $7, $8, $9, 0, 0)
+`
+
+type CreateTOTPFactorParams struct {
+	ID             string
+	PersonID       string
+	Sealed         []byte
+	Pending        bool
+	PendingUntilMs int64
+	LastStep       int64
+	Failures       int64
+	LockedUntilMs  int64
+	Disabled       bool
+}
+
+// The factor of a person, pending or active.
+func (q *Queries) CreateTOTPFactor(ctx context.Context, arg CreateTOTPFactorParams) error {
+	_, err := q.db.Exec(ctx, createTOTPFactor,
+		arg.ID,
+		arg.PersonID,
+		arg.Sealed,
+		arg.Pending,
+		arg.PendingUntilMs,
+		arg.LastStep,
+		arg.Failures,
+		arg.LockedUntilMs,
+		arg.Disabled,
+	)
+	return err
+}
+
 const createTempAdmin = `-- name: CreateTempAdmin :execrows
 INSERT INTO temp_admins (principal_id, subject, expires_at_ms, created_at_ms, created_by, reason)
 VALUES ($1, $2, $3, $4, $5, $6)
@@ -3763,6 +3994,19 @@ func (q *Queries) DatabaseNowMs(ctx context.Context) (int64, error) {
 	var now_ms int64
 	err := row.Scan(&now_ms)
 	return now_ms, err
+}
+
+const deleteActiveTOTPFactor = `-- name: DeleteActiveTOTPFactor :execrows
+DELETE FROM mfa_totp_factors WHERE person_id = $1 AND pending = FALSE
+`
+
+// The reservations of the factor end with it.
+func (q *Queries) DeleteActiveTOTPFactor(ctx context.Context, personID string) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteActiveTOTPFactor, personID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const deleteAgentConnectionCurrent = `-- name: DeleteAgentConnectionCurrent :execrows
@@ -4085,6 +4329,19 @@ type DeleteExpiredLocalUserResetParams struct {
 
 func (q *Queries) DeleteExpiredLocalUserReset(ctx context.Context, arg DeleteExpiredLocalUserResetParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteExpiredLocalUserReset, arg.Digest, arg.AtMs)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteExpiredMFAPendingSignIns = `-- name: DeleteExpiredMFAPendingSignIns :execrows
+DELETE FROM mfa_pending_sign_ins WHERE expires_at_ms <= $1
+`
+
+// Prunes the rows that expired at or before the given time.
+func (q *Queries) DeleteExpiredMFAPendingSignIns(ctx context.Context, expiresAtMs int64) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteExpiredMFAPendingSignIns, expiresAtMs)
 	if err != nil {
 		return 0, err
 	}
@@ -4530,6 +4787,47 @@ func (q *Queries) DeleteLocalUserResets(ctx context.Context, userID string) erro
 	return err
 }
 
+const deleteMFAPendingSignIn = `-- name: DeleteMFAPendingSignIn :execrows
+DELETE FROM mfa_pending_sign_ins WHERE digest = $1
+`
+
+// A row count of 0 is a digest that does not exist.
+func (q *Queries) DeleteMFAPendingSignIn(ctx context.Context, digest string) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteMFAPendingSignIn, digest)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteMFARecoveryCode = `-- name: DeleteMFARecoveryCode :execrows
+DELETE FROM mfa_recovery_codes WHERE person_id = $1 AND digest = $2
+`
+
+type DeleteMFARecoveryCodeParams struct {
+	PersonID string
+	Digest   string
+}
+
+// A used code is deleted. A row count of 0 is a code that does not exist.
+func (q *Queries) DeleteMFARecoveryCode(ctx context.Context, arg DeleteMFARecoveryCodeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteMFARecoveryCode, arg.PersonID, arg.Digest)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteMFARecoveryCodes = `-- name: DeleteMFARecoveryCodes :exec
+DELETE FROM mfa_recovery_codes WHERE person_id = $1
+`
+
+// All the recovery codes of a person.
+func (q *Queries) DeleteMFARecoveryCodes(ctx context.Context, personID string) error {
+	_, err := q.db.Exec(ctx, deleteMFARecoveryCodes, personID)
+	return err
+}
+
 const deleteManualLock = `-- name: DeleteManualLock :execrows
 DELETE FROM manual_locks
 WHERE kind = $1 AND object_id = $2 AND holder = $3 AND since_ms = $4
@@ -4855,6 +5153,19 @@ type DeletePendingNotificationDeliveriesOfSubscriptionParams struct {
 func (q *Queries) DeletePendingNotificationDeliveriesOfSubscription(ctx context.Context, arg DeletePendingNotificationDeliveriesOfSubscriptionParams) error {
 	_, err := q.db.Exec(ctx, deletePendingNotificationDeliveriesOfSubscription, arg.Scope, arg.SubscriptionID)
 	return err
+}
+
+const deletePendingTOTPFactor = `-- name: DeletePendingTOTPFactor :execrows
+DELETE FROM mfa_totp_factors WHERE person_id = $1 AND pending = TRUE
+`
+
+// The pending factor of a person.
+func (q *Queries) DeletePendingTOTPFactor(ctx context.Context, personID string) (int64, error) {
+	result, err := q.db.Exec(ctx, deletePendingTOTPFactor, personID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const deletePersonPreferences = `-- name: DeletePersonPreferences :exec
@@ -5624,6 +5935,19 @@ func (q *Queries) DisableSignInProvider(ctx context.Context, arg DisableSignInPr
 	return result.RowsAffected(), nil
 }
 
+const disableTOTPFactor = `-- name: DisableTOTPFactor :execrows
+UPDATE mfa_totp_factors SET disabled = TRUE WHERE id = $1 AND pending = FALSE
+`
+
+// The disable after the upper limit of step-up failures.
+func (q *Queries) DisableTOTPFactor(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.Exec(ctx, disableTOTPFactor, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const dueBreakGlassReviews = `-- name: DueBreakGlassReviews :many
 SELECT id, use_kind, use_ref, use_scope, use_object, use_subject, use_people, use_reason, use_at_ms, use_until_ms,
   state, created_at_ms, due_at_ms, calendar, calendar_from_namespace, calendar_from_group, step, next_notice_at_ms,
@@ -6213,6 +6537,47 @@ func (q *Queries) FailEndedStoreChecks(ctx context.Context, arg FailEndedStoreCh
 	return result.RowsAffected(), nil
 }
 
+const failMFAPendingSignIn = `-- name: FailMFAPendingSignIn :one
+UPDATE mfa_pending_sign_ins SET failures = failures + 1
+WHERE digest = $1 AND failures < $2
+RETURNING failures
+`
+
+type FailMFAPendingSignInParams struct {
+	Digest      string
+	MaxFailures int64
+}
+
+// Counts one wrong code on a pending sign-in that has less than the maximum
+// failures. No row is a digest that does not exist or a row at the maximum.
+func (q *Queries) FailMFAPendingSignIn(ctx context.Context, arg FailMFAPendingSignInParams) (int64, error) {
+	row := q.db.QueryRow(ctx, failMFAPendingSignIn, arg.Digest, arg.MaxFailures)
+	var failures int64
+	err := row.Scan(&failures)
+	return failures, err
+}
+
+const failTOTPSignIn = `-- name: FailTOTPSignIn :one
+UPDATE mfa_totp_factors SET sign_in_failures = sign_in_failures + 1
+WHERE id = $1 AND pending = FALSE AND sign_in_locked_until_ms <= $2
+RETURNING sign_in_failures
+`
+
+type FailTOTPSignInParams struct {
+	ID   string
+	AtMs int64
+}
+
+// Counts one failed sign-in check on an active factor that the sign-in lock
+// does not hold at the given time. It changes no step-up counter. No row is
+// no active factor or a held lock.
+func (q *Queries) FailTOTPSignIn(ctx context.Context, arg FailTOTPSignInParams) (int64, error) {
+	row := q.db.QueryRow(ctx, failTOTPSignIn, arg.ID, arg.AtMs)
+	var sign_in_failures int64
+	err := row.Scan(&sign_in_failures)
+	return sign_in_failures, err
+}
+
 const finalizeReleasedUnitState = `-- name: FinalizeReleasedUnitState :one
 UPDATE unit_state
 SET final_version_id = version_id, final_commit = $1, final_job = $2,
@@ -6252,8 +6617,8 @@ func (q *Queries) FinalizeReleasedUnitState(ctx context.Context, arg FinalizeRel
 
 const finalizeStateVersion = `-- name: FinalizeStateVersion :execrows
 UPDATE state_versions
-SET serial = $1, lineage = $2, md5 = $3, outputs = $4, status = 'finalized', finalized_at_ms = $5, size = $6, client_encrypted = $7
-WHERE id = $8 AND status = 'pending' AND content_key = $9
+SET serial = $1, lineage = $2, md5 = $3, outputs = $4, status = 'finalized', finalized_at_ms = $5, size = $6, client_encrypted = $7, received_md5 = $8, received_size = $9
+WHERE id = $10 AND status = 'pending' AND content_key = $11
 `
 
 type FinalizeStateVersionParams struct {
@@ -6264,6 +6629,8 @@ type FinalizeStateVersionParams struct {
 	FinalizedAtMs   int64
 	Size            int64
 	ClientEncrypted pgtype.Bool
+	ReceivedMd5     []byte
+	ReceivedSize    int64
 	ID              string
 	ContentKey      string
 }
@@ -6284,6 +6651,8 @@ func (q *Queries) FinalizeStateVersion(ctx context.Context, arg FinalizeStateVer
 		arg.FinalizedAtMs,
 		arg.Size,
 		arg.ClientEncrypted,
+		arg.ReceivedMd5,
+		arg.ReceivedSize,
 		arg.ID,
 		arg.ContentKey,
 	)
@@ -6682,6 +7051,30 @@ func (q *Queries) GetActiveJobFreeze(ctx context.Context, arg GetActiveJobFreeze
 	var id pgtype.Text
 	err := row.Scan(&id)
 	return id, err
+}
+
+const getActiveTOTPFactor = `-- name: GetActiveTOTPFactor :one
+SELECT id, person_id, sealed, pending, pending_until_ms, last_step, failures, locked_until_ms, disabled, sign_in_failures, sign_in_locked_until_ms FROM mfa_totp_factors WHERE person_id = $1 AND pending = FALSE
+`
+
+// The active factor of a person.
+func (q *Queries) GetActiveTOTPFactor(ctx context.Context, personID string) (MfaTotpFactor, error) {
+	row := q.db.QueryRow(ctx, getActiveTOTPFactor, personID)
+	var i MfaTotpFactor
+	err := row.Scan(
+		&i.ID,
+		&i.PersonID,
+		&i.Sealed,
+		&i.Pending,
+		&i.PendingUntilMs,
+		&i.LastStep,
+		&i.Failures,
+		&i.LockedUntilMs,
+		&i.Disabled,
+		&i.SignInFailures,
+		&i.SignInLockedUntilMs,
+	)
+	return i, err
 }
 
 const getAgentConnectionCurrent = `-- name: GetAgentConnectionCurrent :one
@@ -7376,7 +7769,7 @@ const getCurrentStateVersion = `-- name: GetCurrentStateVersion :one
 SELECT sv.id, sv.workspace_id, sv.status, sv.serial, sv.lineage, sv.md5, sv.size,
        sv.content_key, sv.outputs, sv.force, sv.upload_digest, sv.upload_expires_at_ms,
        sv.holder, sv.lock_id, sv.created_at_ms, sv.finalized_at_ms, sv.restored_from, sv.sealed,
-       sv.sensitive_marks, sv.fenced_by, unlocked_write, origin_job, sv.client_encrypted
+       sv.sensitive_marks, sv.fenced_by, unlocked_write, origin_job, sv.client_encrypted, sv.received_md5, sv.received_size
 FROM state_versions AS sv
 JOIN workspaces AS w ON w.current_state_version_id = sv.id
 WHERE w.id = $1
@@ -7411,6 +7804,8 @@ func (q *Queries) GetCurrentStateVersion(ctx context.Context, id string) (StateV
 		&i.UnlockedWrite,
 		&i.OriginJob,
 		&i.ClientEncrypted,
+		&i.ReceivedMd5,
+		&i.ReceivedSize,
 	)
 	return i, err
 }
@@ -7556,7 +7951,7 @@ func (q *Queries) GetDriftResult(ctx context.Context, arg GetDriftResultParams) 
 
 const getDurableOperation = `-- name: GetDurableOperation :one
 SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
-  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms
+  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels
 FROM durable_operations WHERE id = $1
 `
 
@@ -7583,13 +7978,14 @@ func (q *Queries) GetDurableOperation(ctx context.Context, id string) (DurableOp
 		&i.NotBeforeMs,
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
+		&i.RequiredLabels,
 	)
 	return i, err
 }
 
 const getDurableOperationByKey = `-- name: GetDurableOperationByKey :one
 SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
-  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms
+  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels
 FROM durable_operations WHERE start_key = $1
 `
 
@@ -7616,6 +8012,7 @@ func (q *Queries) GetDurableOperationByKey(ctx context.Context, startKey string)
 		&i.NotBeforeMs,
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
+		&i.RequiredLabels,
 	)
 	return i, err
 }
@@ -9014,6 +9411,32 @@ func (q *Queries) GetLatestDurableHeartbeat(ctx context.Context) (DurableHeartbe
 	return i, err
 }
 
+const getLiveClaimOfStateVersion = `-- name: GetLiveClaimOfStateVersion :one
+SELECT c.id
+FROM workspace_claims AS c JOIN state_versions AS v ON v.workspace_id = c.workspace_id AND v.origin_job = c.job_id
+WHERE c.id = $1 AND v.id = $2 AND c.job_id <> '' AND c.state = 'accepted'
+  AND (c.lease_ends_at_ms = 0 OR c.lease_ends_at_ms > $3)
+FOR SHARE OF c
+`
+
+type GetLiveClaimOfStateVersionParams struct {
+	ClaimID   string
+	VersionID string
+	NowMs     int64
+}
+
+// The ID of the claim when it is live for the state version: it is on the
+// workspace of the version, its job is the origin job of the version and is
+// not empty, it is accepted, and it has no lease or a lease that ends after
+// now_ms. Any other claim gives no row. The claim row stays locked FOR SHARE
+// until the end of the transaction, so an end of the claim waits for it.
+func (q *Queries) GetLiveClaimOfStateVersion(ctx context.Context, arg GetLiveClaimOfStateVersionParams) (string, error) {
+	row := q.db.QueryRow(ctx, getLiveClaimOfStateVersion, arg.ClaimID, arg.VersionID, arg.NowMs)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
 const getLiveProfileByID = `-- name: GetLiveProfileByID :one
 SELECT namespace_id, id, name, latest, created_by, created_at_ms, updated_at_ms, deleted_at_ms
 FROM profiles
@@ -9196,6 +9619,30 @@ func (q *Queries) GetLocalUserResetByDigest(ctx context.Context, digest string) 
 		&i.Reason,
 		&i.RevokeAccessTokens,
 		&i.CreatedAtMs,
+		&i.ExpiresAtMs,
+	)
+	return i, err
+}
+
+const getMFAPendingSignIn = `-- name: GetMFAPendingSignIn :one
+SELECT digest, id, person_id, method, source_ip, user_agent, failures, enrolls_only, created_at_ms, first_at_ms, expires_at_ms FROM mfa_pending_sign_ins WHERE digest = $1
+`
+
+// The row of a digest, also after its expiry: the caller checks the expiry.
+func (q *Queries) GetMFAPendingSignIn(ctx context.Context, digest string) (MfaPendingSignIn, error) {
+	row := q.db.QueryRow(ctx, getMFAPendingSignIn, digest)
+	var i MfaPendingSignIn
+	err := row.Scan(
+		&i.Digest,
+		&i.ID,
+		&i.PersonID,
+		&i.Method,
+		&i.SourceIp,
+		&i.UserAgent,
+		&i.Failures,
+		&i.EnrollsOnly,
+		&i.CreatedAtMs,
+		&i.FirstAtMs,
 		&i.ExpiresAtMs,
 	)
 	return i, err
@@ -9759,6 +10206,30 @@ func (q *Queries) GetPasskeyByCredentialID(ctx context.Context, credentialID []b
 		&i.CreatedAtMs,
 		&i.LastUsedAtMs,
 		&i.SuspendedAtMs,
+	)
+	return i, err
+}
+
+const getPendingTOTPFactor = `-- name: GetPendingTOTPFactor :one
+SELECT id, person_id, sealed, pending, pending_until_ms, last_step, failures, locked_until_ms, disabled, sign_in_failures, sign_in_locked_until_ms FROM mfa_totp_factors WHERE person_id = $1 AND pending = TRUE
+`
+
+// The pending factor of a person.
+func (q *Queries) GetPendingTOTPFactor(ctx context.Context, personID string) (MfaTotpFactor, error) {
+	row := q.db.QueryRow(ctx, getPendingTOTPFactor, personID)
+	var i MfaTotpFactor
+	err := row.Scan(
+		&i.ID,
+		&i.PersonID,
+		&i.Sealed,
+		&i.Pending,
+		&i.PendingUntilMs,
+		&i.LastStep,
+		&i.Failures,
+		&i.LockedUntilMs,
+		&i.Disabled,
+		&i.SignInFailures,
+		&i.SignInLockedUntilMs,
 	)
 	return i, err
 }
@@ -11518,7 +11989,7 @@ func (q *Queries) GetStackWithTags(ctx context.Context, arg GetStackWithTagsPara
 const getStateVersion = `-- name: GetStateVersion :one
 SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
        force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
-       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted
+       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size
 FROM state_versions
 WHERE id = $1
 `
@@ -11550,6 +12021,8 @@ func (q *Queries) GetStateVersion(ctx context.Context, id string) (StateVersion,
 		&i.UnlockedWrite,
 		&i.OriginJob,
 		&i.ClientEncrypted,
+		&i.ReceivedMd5,
+		&i.ReceivedSize,
 	)
 	return i, err
 }
@@ -11572,6 +12045,50 @@ func (q *Queries) GetStoreCheck(ctx context.Context, id string) (StoreCheck, err
 		&i.EndedAtMs,
 		&i.Error,
 		&i.Report,
+	)
+	return i, err
+}
+
+const getTOTPAttempt = `-- name: GetTOTPAttempt :one
+SELECT id, person_id, totp_id, count, at_ms, expires_at_ms, consumed_at_ms FROM mfa_totp_attempts WHERE id = $1
+`
+
+// The reservation with the ID id.
+func (q *Queries) GetTOTPAttempt(ctx context.Context, id string) (MfaTotpAttempt, error) {
+	row := q.db.QueryRow(ctx, getTOTPAttempt, id)
+	var i MfaTotpAttempt
+	err := row.Scan(
+		&i.ID,
+		&i.PersonID,
+		&i.TotpID,
+		&i.Count,
+		&i.AtMs,
+		&i.ExpiresAtMs,
+		&i.ConsumedAtMs,
+	)
+	return i, err
+}
+
+const getTOTPFactor = `-- name: GetTOTPFactor :one
+SELECT id, person_id, sealed, pending, pending_until_ms, last_step, failures, locked_until_ms, disabled, sign_in_failures, sign_in_locked_until_ms FROM mfa_totp_factors WHERE id = $1
+`
+
+// The factor with the ID id, pending or active.
+func (q *Queries) GetTOTPFactor(ctx context.Context, id string) (MfaTotpFactor, error) {
+	row := q.db.QueryRow(ctx, getTOTPFactor, id)
+	var i MfaTotpFactor
+	err := row.Scan(
+		&i.ID,
+		&i.PersonID,
+		&i.Sealed,
+		&i.Pending,
+		&i.PendingUntilMs,
+		&i.LastStep,
+		&i.Failures,
+		&i.LockedUntilMs,
+		&i.Disabled,
+		&i.SignInFailures,
+		&i.SignInLockedUntilMs,
 	)
 	return i, err
 }
@@ -12270,7 +12787,7 @@ func (q *Queries) GetWorkspaceByID(ctx context.Context, id string) (Workspace, e
 }
 
 const getWorkspaceStateVersion = `-- name: GetWorkspaceStateVersion :one
-SELECT sv.id, sv.workspace_id, sv.status, sv.serial, sv.lineage, sv.md5, sv.size, sv.content_key, sv.outputs, sv.force, sv.upload_digest, sv.upload_expires_at_ms, sv.holder, sv.lock_id, sv.created_at_ms, sv.finalized_at_ms, sv.restored_from, sv.sealed, sv.sensitive_marks, sv.fenced_by, sv.unlocked_write, sv.origin_job, sv.client_encrypted
+SELECT sv.id, sv.workspace_id, sv.status, sv.serial, sv.lineage, sv.md5, sv.size, sv.content_key, sv.outputs, sv.force, sv.upload_digest, sv.upload_expires_at_ms, sv.holder, sv.lock_id, sv.created_at_ms, sv.finalized_at_ms, sv.restored_from, sv.sealed, sv.sensitive_marks, sv.fenced_by, sv.unlocked_write, sv.origin_job, sv.client_encrypted, sv.received_md5, sv.received_size
 FROM state_versions sv
 JOIN workspaces w ON w.id = sv.workspace_id
 WHERE sv.id = $1 AND sv.workspace_id = $2 AND w.namespace = $3
@@ -12310,6 +12827,8 @@ func (q *Queries) GetWorkspaceStateVersion(ctx context.Context, arg GetWorkspace
 		&i.UnlockedWrite,
 		&i.OriginJob,
 		&i.ClientEncrypted,
+		&i.ReceivedMd5,
+		&i.ReceivedSize,
 	)
 	return i, err
 }
@@ -12892,22 +13411,24 @@ const insertDurableOperation = `-- name: InsertDurableOperation :one
 
 INSERT INTO durable_operations (
   id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
-  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms
+  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels
 )
 SELECT $1::text, $2::text, $3::text, $4::bytea,
-  $5::bigint, 'pending', 0, 0, 0, 0, '', NULL, 0, NULL, FALSE, 0, c.now_ms, c.now_ms, c.now_ms
+  $5::bigint, 'pending', 0, 0, 0, 0, '', NULL, 0, NULL, FALSE, 0, c.now_ms, c.now_ms, c.now_ms,
+  $6::text
 FROM (SELECT FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint AS now_ms) c
 ON CONFLICT (start_key) DO NOTHING
 RETURNING id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
-  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms
+  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels
 `
 
 type InsertDurableOperationParams struct {
-	ID       string
-	StartKey string
-	Kind     string
-	Input    []byte
-	Version  int64
+	ID             string
+	StartKey       string
+	Kind           string
+	Input          []byte
+	Version        int64
+	RequiredLabels string
 }
 
 // Durable operations. Every time comes from the database clock, read with
@@ -12922,6 +13443,7 @@ func (q *Queries) InsertDurableOperation(ctx context.Context, arg InsertDurableO
 		arg.Kind,
 		arg.Input,
 		arg.Version,
+		arg.RequiredLabels,
 	)
 	var i DurableOperation
 	err := row.Scan(
@@ -12944,6 +13466,7 @@ func (q *Queries) InsertDurableOperation(ctx context.Context, arg InsertDurableO
 		&i.NotBeforeMs,
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
+		&i.RequiredLabels,
 	)
 	return i, err
 }
@@ -16757,7 +17280,7 @@ func (q *Queries) ListDueNotificationDeliveryScopes(ctx context.Context, nowMs i
 
 const listDurableOperations = `-- name: ListDurableOperations :many
 SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
-  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms
+  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels
 FROM durable_operations
 WHERE ($1::text = '' OR kind = $1::text)
   AND (cardinality($2::text[]) = 0 OR state = ANY($2::text[]))
@@ -16802,6 +17325,7 @@ func (q *Queries) ListDurableOperations(ctx context.Context, arg ListDurableOper
 			&i.NotBeforeMs,
 			&i.CreatedAtMs,
 			&i.UpdatedAtMs,
+			&i.RequiredLabels,
 		); err != nil {
 			return nil, err
 		}
@@ -17085,7 +17609,7 @@ func (q *Queries) ListExpiredInventoryAfter(ctx context.Context, arg ListExpired
 const listExpiredPendingStateVersions = `-- name: ListExpiredPendingStateVersions :many
 SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
        force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
-       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted
+       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size
 FROM state_versions
 WHERE workspace_id = $1 AND status = 'pending' AND upload_expires_at_ms < $2
 ORDER BY upload_expires_at_ms ASC, id ASC
@@ -17131,6 +17655,8 @@ func (q *Queries) ListExpiredPendingStateVersions(ctx context.Context, arg ListE
 			&i.UnlockedWrite,
 			&i.OriginJob,
 			&i.ClientEncrypted,
+			&i.ReceivedMd5,
+			&i.ReceivedSize,
 		); err != nil {
 			return nil, err
 		}
@@ -21832,7 +22358,7 @@ func (q *Queries) ListStateContentKeys(ctx context.Context, id string) ([]string
 const listStateVersions = `-- name: ListStateVersions :many
 SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
        force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
-       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted
+       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size
 FROM state_versions
 WHERE workspace_id = $1 AND status = 'finalized'
 ORDER BY finalized_at_ms DESC, id ASC
@@ -21880,6 +22406,8 @@ func (q *Queries) ListStateVersions(ctx context.Context, arg ListStateVersionsPa
 			&i.UnlockedWrite,
 			&i.OriginJob,
 			&i.ClientEncrypted,
+			&i.ReceivedMd5,
+			&i.ReceivedSize,
 		); err != nil {
 			return nil, err
 		}
@@ -23057,7 +23585,7 @@ func (q *Queries) LockBlobDeleteLeaseShared(ctx context.Context, class int32) er
 
 const lockDurableOperation = `-- name: LockDurableOperation :one
 SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_releases, failures, last_error, claim_owner, claim_token, claim_expires_at_ms,
-  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms
+  cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels
 FROM durable_operations WHERE id = $1
 FOR UPDATE
 `
@@ -23087,6 +23615,7 @@ func (q *Queries) LockDurableOperation(ctx context.Context, id string) (DurableO
 		&i.NotBeforeMs,
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
+		&i.RequiredLabels,
 	)
 	return i, err
 }
@@ -23274,6 +23803,42 @@ func (q *Queries) LockStackForUpdates(ctx context.Context, arg LockStackForUpdat
 	var i LockStackForUpdatesRow
 	err := row.Scan(&i.ID, &i.Version, &i.Placed)
 	return i, err
+}
+
+const lockTOTPFactor = `-- name: LockTOTPFactor :execrows
+UPDATE mfa_totp_factors SET locked_until_ms = $1 WHERE id = $2 AND pending = FALSE
+`
+
+type LockTOTPFactorParams struct {
+	UntilMs int64
+	ID      string
+}
+
+// Sets the step-up lock of an active factor.
+func (q *Queries) LockTOTPFactor(ctx context.Context, arg LockTOTPFactorParams) (int64, error) {
+	result, err := q.db.Exec(ctx, lockTOTPFactor, arg.UntilMs, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const lockTOTPSignIn = `-- name: LockTOTPSignIn :execrows
+UPDATE mfa_totp_factors SET sign_in_locked_until_ms = $1 WHERE id = $2 AND pending = FALSE
+`
+
+type LockTOTPSignInParams struct {
+	UntilMs int64
+	ID      string
+}
+
+// Sets the sign-in lock of an active factor.
+func (q *Queries) LockTOTPSignIn(ctx context.Context, arg LockTOTPSignInParams) (int64, error) {
+	result, err := q.db.Exec(ctx, lockTOTPSignIn, arg.UntilMs, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const lockUpdateForJournal = `-- name: LockUpdateForJournal :one
@@ -25715,6 +26280,39 @@ func (q *Queries) RequeueRedactionTarget(ctx context.Context, arg RequeueRedacti
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const reserveTOTPAttempt = `-- name: ReserveTOTPAttempt :one
+UPDATE mfa_totp_factors SET failures = failures + 1
+WHERE person_id = $1 AND pending = FALSE AND disabled = FALSE AND locked_until_ms <= $2
+RETURNING id, person_id, sealed, pending, pending_until_ms, last_step, failures, locked_until_ms, disabled, sign_in_failures, sign_in_locked_until_ms
+`
+
+type ReserveTOTPAttemptParams struct {
+	PersonID string
+	AtMs     int64
+}
+
+// Counts one step-up failure on an active factor that is not disabled and
+// not locked at the given time. No row is no active factor, a disable or a
+// held lock: the caller reads the factor to tell which.
+func (q *Queries) ReserveTOTPAttempt(ctx context.Context, arg ReserveTOTPAttemptParams) (MfaTotpFactor, error) {
+	row := q.db.QueryRow(ctx, reserveTOTPAttempt, arg.PersonID, arg.AtMs)
+	var i MfaTotpFactor
+	err := row.Scan(
+		&i.ID,
+		&i.PersonID,
+		&i.Sealed,
+		&i.Pending,
+		&i.PendingUntilMs,
+		&i.LastStep,
+		&i.Failures,
+		&i.LockedUntilMs,
+		&i.Disabled,
+		&i.SignInFailures,
+		&i.SignInLockedUntilMs,
+	)
+	return i, err
 }
 
 const restoreGroupMember = `-- name: RestoreGroupMember :execrows

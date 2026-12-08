@@ -26,3 +26,8 @@ func Real() System {
 func openParent(dir string) (string, func() error, error) {
 	return dir, func() error { return nil }, nil
 }
+
+// devIno returns no device and no inode: the step child runs steps on Linux
+// only, and this path of a build for another system only lets the tests of the
+// argument list run.
+func devIno(*syscall.Stat_t) [2]uint64 { return [2]uint64{} }

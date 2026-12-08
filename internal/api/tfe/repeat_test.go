@@ -141,6 +141,7 @@ func newTFERepeatEnv(t *testing.T) tfeRepeatEnv {
 	}
 
 	workspaces, err := workspace.NewService(workspace.Config{
+		BlobSweep: workspacetest.BlobSweep(t),
 		BlobGuard: blobguardtest.None{}, ManualLocks: nil, Workspaces: store, States: store, Blobs: blobs,
 		Namespaces: namespaces, OutOfScope: workspacetest.NewRefusals(), Sealer: repeatSealer{},
 		Logger: slog.New(slog.DiscardHandler), Now: clock.Now, MaxStateBytes: 0, MaxPendingVersions: 0,
@@ -164,6 +165,7 @@ func newTFERepeatEnv(t *testing.T) tfeRepeatEnv {
 		OutputChecker: newTestOutputChecker(t, allowAll(), workspaces), BaseURL: baseurl.Resolver{},
 		Audit: newTestAudit(), Gate: nil, MaxStateBytes: 0, OnAuditFailure: nil, DenialLimiter: nil,
 		Sessions: nil, SessionPolicy: nil, StateGuard: stategate.Off("the test keeps no gates"), Placer: testPlacer(),
+		Pools: nil,
 	})
 	if err != nil {
 		t.Fatalf("handler: %v", err)

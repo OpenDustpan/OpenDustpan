@@ -85,13 +85,14 @@ func readFailStart(
 
 	svc, err := job.NewService(job.ServiceConfig{
 		Store: fx.Harness.Jobs, Units: readFailUnits{unit: unit}, Planner: readFailPlanner{},
-		Executors:  []job.Executor{readFailExecutor{}},
-		Decider:    readFailDecider{},
-		Authorizer: identity.AdminOnly{},
-		Gates:      readFailGates{},
-		Fences:     readFailFences{fence: fence},
-		Denials:    fx.Denials,
-		Freezes:    fx.Harness.Freezes, Switches: nil, Now: nil, NewID: nil,
+		Executors:    []job.Executor{readFailExecutor{}},
+		Decider:      readFailDecider{},
+		Authorizer:   identity.AdminOnly{},
+		Gates:        readFailGates{},
+		Fences:       readFailFences{fence: fence},
+		Denials:      fx.Denials,
+		RefProtected: nil,
+		Freezes:      fx.Harness.Freezes, Switches: nil, Now: nil, NewID: nil,
 		Log:       slog.New(slog.DiscardHandler),
 		Approvers: nil, MaxPlanAge: 0, Groups: nil, Artifacts: nil, FreshGuard: freshstep.Guard{},
 	})
@@ -109,10 +110,24 @@ func readFailStart(
 	}
 
 	return svc.Start(t.Context(), actor, job.StartRequest{
-		Unit: unit, Operation: job.OperationPlan, Purpose: "", Executor: "",
-		Location: job.Location{Connection: "", Repository: "", Ref: "", Directory: "", Revision: ""},
-		Pool:     "", Edits: nil, Delivery: "", Source: "", IdempotencyKey: "", Reason: "", BreakGlass: nil,
-		Trigger: nil, Channel: audit.ChannelAPI, SourceIP: "192.0.2.7", UserAgent: "test", RequestID: "req-1",
+		Unit:           unit,
+		Operation:      job.OperationPlan,
+		Purpose:        "",
+		Executor:       "",
+		Location:       job.Location{Connection: "", Repository: "", Ref: "", Directory: "", Revision: ""},
+		Pool:           "",
+		RequiredLabels: nil,
+		Edits:          nil,
+		Delivery:       "",
+		Source:         "",
+		IdempotencyKey: "",
+		Reason:         "",
+		BreakGlass:     nil,
+		Trigger:        nil,
+		Channel:        audit.ChannelAPI,
+		SourceIP:       "192.0.2.7",
+		UserAgent:      "test",
+		RequestID:      "req-1",
 	})
 }
 

@@ -32,7 +32,8 @@ func TestGrantRefusesTheNamespaceServiceRecord(t *testing.T) {
 	for _, roleID := range []string{access.RoleAdmin, access.RoleViewer, role.ID} {
 		for _, obj := range []identity.Object{own, identity.NamespaceObject("acme"), identity.ServerObject()} {
 			_, grantErr := f.svc.Grant(t.Context(), testEntry(), admin(), access.GrantInput{
-				Object: obj, Role: roleID, Subject: prn(subject),
+				ExpiresAt: nil,
+				Object:    obj, Role: roleID, Subject: prn(subject),
 			})
 			if !errors.Is(grantErr, access.ErrInvalid) || !errors.Is(grantErr, principal.ErrReservedSubject) {
 				t.Errorf(
@@ -63,7 +64,8 @@ func TestUnitRunPlanRoleForAStoredPerson(t *testing.T) {
 	}
 
 	_, err = f.svc.Grant(t.Context(), testEntry(), admin(), access.GrantInput{
-		Object: f.unit(t, own), Role: role.ID, Subject: prn("ada"),
+		ExpiresAt: nil,
+		Object:    f.unit(t, own), Role: role.ID, Subject: prn("ada"),
 	})
 	if err != nil {
 		t.Fatalf("grant: %v", err)

@@ -495,6 +495,7 @@ func deletedQuery(ns namespace.Name, tool, prefix string, purgeBefore time.Time,
 // the ID id.
 func unitGrant(id string, obj identity.Object) access.Grant {
 	return access.Grant{
+		ExpiresAt: nil,
 		CreatedAt: now(),
 		Condition: nil,
 		Object:    obj,

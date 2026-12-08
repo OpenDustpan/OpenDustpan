@@ -9,4 +9,5 @@ job.not-found
 job.plan-changed
 job.plan-stale
 job.self-approval
+job.source-filter-unavailable
 job.wrong-state

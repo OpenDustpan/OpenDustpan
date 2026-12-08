@@ -84,7 +84,7 @@ func (c *opsClaimer) Claim(ctx context.Context, req job.ClaimRequest) (job.Assig
 			MaxVersions:  req.MaxVersions,
 			Lease:        req.Lease,
 			TakeCanceled: false,
-		},
+		}.WithLabels(req.Labels),
 	)
 	if err != nil {
 		return job.Assignment{}, fmt.Errorf("claim: %w", err)
