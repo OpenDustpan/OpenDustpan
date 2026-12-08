@@ -102,6 +102,25 @@ func (h *Handler) lockHolder(ctx context.Context, id workspace.ID) (workspace.Wo
 	return ws, ws.Lock.Holder, nil
 }
 
+// requireEnabled returns an error that matches tofuunit.ErrPlacementOff when
+// the Placer cannot check collections. It writes a denied entry for the
+// refusal, so a user can ask why the write failed. A failed audit write is
+// logged and counted by the recorder, and the call stays refused: the refusal
+// does not depend on the entry.
+func (h *Handler) requireEnabled(r *http.Request, p identity.Principal, obj identity.Object) error {
+	err := h.placer.RequireEnabled(obj)
+	if err == nil {
+		return nil
+	}
+
+	h.guard.Record(r.Context(), r, p, refusal.Denial{
+		Action: identity.ActionUnitWrite, Object: obj, Reason: "workspace placement is not enabled",
+		ReasonWithin: nil, Window: 0,
+	})
+
+	return err
+}
+
 // requireMember refuses a write to a workspace that no collection holds. It
 // returns an error that matches tofuunit.ErrPlacementOff when the Placer cannot
 // check collections, and an error that matches collection.ErrNoCollection when
@@ -110,12 +129,22 @@ func (h *Handler) lockHolder(ctx context.Context, id workspace.ID) (workspace.Wo
 //
 // Defense in depth: the service checks the membership too; this check stays so
 // that a service that lets the write through still gets the 409 of this layer.
-func (h *Handler) requireMember(obj identity.Object, ws workspace.Workspace) error {
-	if err := h.placer.RequireEnabled(obj); err != nil {
+func (h *Handler) requireMember(
+	r *http.Request,
+	p identity.Principal,
+	obj identity.Object,
+	ws workspace.Workspace,
+) error {
+	if err := h.requireEnabled(r, p, obj); err != nil {
 		return err
 	}
 
 	if !ws.InCollection {
+		h.guard.Record(r.Context(), r, p, refusal.Denial{
+			Action: identity.ActionUnitWrite, Object: obj, Reason: "workspace is in no collection",
+			ReasonWithin: nil, Window: 0,
+		})
+
 		return fmt.Errorf("write to %s: %w", ws.Ref, collection.ErrNoCollection)
 	}
 
@@ -165,7 +194,7 @@ func (h *Handler) lockWorkspace(
 		return
 	}
 
-	if err = h.requireMember(obj, ws); err != nil {
+	if err = h.requireMember(r, p, obj, ws); err != nil {
 		h.writeError(ctx, w, err)
 
 		return
@@ -191,7 +220,7 @@ func (h *Handler) lockWorkspace(
 		return
 	}
 
-	if err = h.requireMember(obj, ws); err != nil {
+	if err = h.requireMember(r, p, obj, ws); err != nil {
 		h.writeError(ctx, w, err)
 
 		return
