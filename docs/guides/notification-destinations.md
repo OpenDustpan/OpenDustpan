@@ -9,12 +9,13 @@ Teams, Mattermost or Matrix) and a signed webhook. The API names a destination
 a `sink`. A new namespace with the name of a deleted namespace gets no sinks,
 subscriptions, notifications or deliveries of the old one.
 
-**This version sends one message to a destination: the test message.** The
-server does not yet send other notifications to a destination by itself. The
+The test message goes to the destination at once. The dispatcher sends each
+matching notification to the destination and records each delivery. The
 signed webhook, the Slack, Mattermost, Teams and Matrix chat destinations have a
 sender. The kind `email` and the other chat platforms have none yet, so you can
-make and read their destinations, but the test route answers `sink.no-sender`
-for them. See `docs/guides/slack-notifications.md` for Slack.
+make and read their destinations, but a delivery to them reads `abandoned` and
+the test route answers `sink.no-sender` for them. See `docs/guides/slack-notifications.md` for Slack.
+See `docs/guides/chat-notifications.md` for the delivery states.
 
 The renderer for Mattermost limits its text to 15000 bytes. It cuts a long
 title, summary or field value and ends it with an ellipsis. It leaves out

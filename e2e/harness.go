@@ -582,7 +582,7 @@ func startInprocessServer(
 	tb := in.tb
 	tb.Helper()
 
-	if len(in.auditSinks) > 0 || in.claimTiming {
+	if len(in.auditSinks) > 0 || in.claimTiming || len(in.sinkSenders) > 0 {
 		return startRunInprocessServer(ctx, in, member)
 	}
 
@@ -903,7 +903,28 @@ func storeOptions(builtin *dustpan.BuiltinStore, args serverArgs) []dustpan.Opti
 		settingStoreOptions(builtin), trustRuleOptions(args.issuer),
 		publicURLOptions(args.publicURL),
 		[]dustpan.Option{dustpan.WithSinkSenders(args.sinkSenders...)},
+		notifyReaderOptions(args),
 	)
+}
+
+// readAll is the notify.Reader of the in-process server of a test that sets
+// sink senders: every principal may read every notification. The test sets
+// no grants, so it needs no grant check; the server binary has no such seam.
+type readAll struct{}
+
+func (readAll) CanRead(_ context.Context, _ string, _ notify.Notification) (bool, error) {
+	return true, nil
+}
+
+// notifyReaderOptions starts the notification dispatcher of the in-process
+// server when the test sets sink senders, so that a test reads the deliveries
+// that the senders got.
+func notifyReaderOptions(args serverArgs) []dustpan.Option {
+	if len(args.sinkSenders) == 0 {
+		return nil
+	}
+
+	return []dustpan.Option{dustpan.WithNotifyReader(readAll{})}
 }
 
 // featureStoreOptions returns the options that give the in-process server the

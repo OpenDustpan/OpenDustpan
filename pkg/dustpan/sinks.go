@@ -25,6 +25,7 @@ type sinkSettings struct {
 	store   notify.SinkStore
 	senders []notify.Sender
 	ports   egress.Ports
+	reader  notify.Reader
 }
 
 // WithSinkStore sets the store of notification sinks. With it, and with a

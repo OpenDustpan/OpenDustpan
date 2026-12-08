@@ -635,10 +635,8 @@ func SinkChangedNotice(sub Subscription, version int64, e audit.Entry) Notificat
 		Severity: SeverityWarning,
 		Summary: fmt.Sprintf("Subscription %s is suspended: the destination of sink %s changed. "+
 			"Resume it to send to the new destination.", sub.ID, sub.Sink),
-		Links: nil,
-		Attributes: map[string]string{
-			"subscription": sub.ID, "sink": sub.Sink, "reason": "sink-changed",
-		},
+		Links:      nil,
+		Attributes: subscriptionNoticeAttributes(sub, "sink-changed"),
 		Recipients: []Recipient{
 			{Principal: "", Group: "", Admins: true},
 			{Principal: sub.CreatedBy, Group: "", Admins: false},

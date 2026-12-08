@@ -33,6 +33,7 @@ docs/guides/manual-locks.md
 docs/guides/migrate-out.md
 docs/guides/moving-units.md
 docs/guides/notification-destinations.md
+docs/guides/chat-notifications.md
 docs/guides/observe.md
 docs/guides/oidc-issuer.md
 docs/guides/output-sharing.md

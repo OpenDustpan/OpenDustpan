@@ -20,6 +20,19 @@ func TestNotificationConformance(t *testing.T) {
 	})
 }
 
+func TestFetcherFound(t *testing.T) {
+	t.Parallel()
+
+	notifytest.RunFetcher(t, func(t *testing.T) notifytest.FetcherHarness {
+		t.Helper()
+
+		s := open(t)
+		st := s.Notifications()
+
+		return notifytest.FetcherHarness{Outbox: st, Fetcher: st, Domain: sinkDomain{s: s}}
+	})
+}
+
 // TestWiredSinkStoreConformance runs the suite with the sink store that the
 // server uses, so there is one implementation of a sink write: the one that
 // suspends the subscriptions of a changed sink.
