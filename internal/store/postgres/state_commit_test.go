@@ -170,7 +170,7 @@ func seedStateCommitWorkspace(t *testing.T, s *postgres.Store) (workspace.Worksp
 		CreatedAt: at, UpdatedAt: at, ID: workspace.ID(ident.NewID("ws-")),
 		NamespaceID: ns.ID,
 		Ref:         workspace.Ref{Namespace: ns.Name, Name: workspace.Name("web")},
-		Lock:        workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
+		Lock:        workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: ""},
 		LastRelease: workspace.NoRelease(), Revision: 1,
 		Overrides:    namespace.Overrides{Forced: false, Unlocked: false},
 		InCollection: false,
@@ -181,7 +181,7 @@ func seedStateCommitWorkspace(t *testing.T, s *postgres.Store) (workspace.Worksp
 	}
 
 	locked := ws
-	locked.Lock = workspace.Lock{LockedAt: at, ID: "lock-1", Holder: "alice", Reason: "reason"}
+	locked.Lock = workspace.Lock{LockedAt: at, ID: "lock-1", Holder: "alice", Reason: "reason", TokenID: ""}
 	locked.Revision++
 	locked.UpdatedAt = at
 	if err := s.SaveWorkspace(t.Context(), locked, ns.Fence()); err != nil {

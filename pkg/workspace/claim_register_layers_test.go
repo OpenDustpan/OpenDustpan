@@ -111,7 +111,7 @@ func TestClaimRegistryGuardsRefuseBeforeTheStore(t *testing.T) {
 			"locked workspace", nil,
 			func(f *claimFixture, _ *workspace.RegisterClaimRequest) {
 				w := f.workspaces.spaces[f.ws]
-				w.Lock = workspace.Lock{LockedAt: time.Time{}, ID: "lock-1", Holder: "bob", Reason: ""}
+				w.Lock = workspace.Lock{LockedAt: time.Time{}, ID: "lock-1", Holder: "bob", Reason: "", TokenID: ""}
 				f.workspaces.spaces[f.ws] = w
 			},
 			workspace.ErrClaimLocked,

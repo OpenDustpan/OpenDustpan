@@ -98,6 +98,7 @@ CREATE TABLE workspaces (
     lock_id                  TEXT    NOT NULL DEFAULT '',
     lock_holder              TEXT    NOT NULL DEFAULT '',
     lock_reason              TEXT    NOT NULL DEFAULT '',
+    lock_token_id            TEXT    NOT NULL DEFAULT '',
     locked_at_ms             INTEGER NOT NULL DEFAULT 0,
     current_state_version_id TEXT    NOT NULL DEFAULT '',
     created_at_ms            INTEGER NOT NULL,

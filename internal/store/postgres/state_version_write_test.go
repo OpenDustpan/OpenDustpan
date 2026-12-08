@@ -172,7 +172,7 @@ func TestFinalWriteRollback(t *testing.T) {
 	lock := w.Lock
 
 	released := w
-	released.Lock = workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""}
+	released.Lock = workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: ""}
 	released.LastRelease = workspace.Release{
 		At: at, LockID: lock.ID, Holder: lock.Holder, By: writeStateHolder, Kind: workspace.ReleaseNormal,
 	}

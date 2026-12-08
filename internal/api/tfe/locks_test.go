@@ -84,6 +84,7 @@ func (conflictWorkspaces) GetByID(_ context.Context, id workspace.ID) (workspace
 			ID:       "lock-alice",
 			Holder:   "alice",
 			Reason:   "apply",
+			TokenID:  "",
 		},
 		LastRelease: workspace.NoRelease(),
 		ID:          id,
@@ -205,7 +206,7 @@ type movedLockWorkspaces struct {
 
 func (movedLockWorkspaces) Unlock(context.Context, workspace.ID, string) (workspace.Workspace, error) {
 	return workspace.Workspace{}, &workspace.LockRefusedError{
-		Lock: workspace.Lock{LockedAt: stubWorkspaceTime(), ID: "lock-dana", Holder: "dana", Reason: ""},
+		Lock: workspace.Lock{LockedAt: stubWorkspaceTime(), ID: "lock-dana", Holder: "dana", Reason: "", TokenID: ""},
 		Err:  workspace.ErrLockedByOther,
 	}
 }
@@ -338,6 +339,7 @@ func (r *raceWorkspaces) lockedWorkspace(holder string) workspace.Workspace {
 			ID:       "lock-test",
 			Holder:   holder,
 			Reason:   "",
+			TokenID:  "",
 		},
 		LastRelease: workspace.NoRelease(),
 		ID:          workspace.ID("ws-test123"),

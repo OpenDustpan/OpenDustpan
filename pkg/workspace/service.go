@@ -591,7 +591,7 @@ func newWorkspaceOf(ref Ref) Workspace {
 	return Workspace{
 		CreatedAt:   time.Time{},
 		UpdatedAt:   time.Time{},
-		Lock:        Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
+		Lock:        Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: ""},
 		LastRelease: NoRelease(),
 		ID:          "",
 		Ref:         ref,
@@ -878,7 +878,7 @@ func (s *Service) LockForJobInCollection(ctx context.Context, id ID, holder, rea
 	}
 
 	return s.change(ctx, id, func(w Workspace, now time.Time) (Workspace, error) {
-		return w.lock(now, holder, reason)
+		return w.lockWithToken(now, holder, reason, LockTokenFrom(ctx))
 	})
 }
 
@@ -1028,7 +1028,9 @@ func (s *Service) UnlockLock(ctx context.Context, id ID, lockID, holder string) 
 			return w, errRepeated
 		}
 
-		if lockErr := checkLockID(w, Lock{LockedAt: time.Time{}, ID: lockID, Holder: "", Reason: ""}); lockErr != nil {
+		given := Lock{LockedAt: time.Time{}, ID: lockID, Holder: "", Reason: "", TokenID: ""}
+
+		if lockErr := checkLockID(w, given); lockErr != nil {
 			return Workspace{}, lockErr
 		}
 
@@ -1074,7 +1076,7 @@ func (s *Service) ForceUnlock(
 	ctx context.Context, id ID, by string, allow namespace.Overrides, record func() error, entry audit.Entry,
 ) (Workspace, bool, error) {
 	return s.ForceUnlockLock(
-		ctx, id, Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""}, by, allow, record, entry,
+		ctx, id, Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: ""}, by, allow, record, entry,
 	)
 }
 

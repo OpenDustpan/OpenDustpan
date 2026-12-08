@@ -692,8 +692,8 @@ func newPagingWorkspaces(t *testing.T) pagingWorkspaces {
 
 	at := stubWorkspaceTime()
 
-	locked := workspace.Lock{LockedAt: at, ID: "lock-alice", Holder: "alice", Reason: "apply"}
-	unlocked := workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""}
+	locked := workspace.Lock{LockedAt: at, ID: "lock-alice", Holder: "alice", Reason: "apply", TokenID: ""}
+	unlocked := workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: ""}
 
 	items := make([]workspace.Workspace, 0, 3)
 

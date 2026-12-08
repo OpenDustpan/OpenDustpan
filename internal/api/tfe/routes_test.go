@@ -353,7 +353,7 @@ func (stubWorkspaces) Create(_ context.Context, ref workspace.Ref, _ workspace.P
 		NamespaceID: "",
 		CreatedAt:   stubWorkspaceTime(),
 		UpdatedAt:   stubWorkspaceTime(),
-		Lock:        workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
+		Lock:        workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: ""},
 		LastRelease: workspace.NoRelease(),
 		ID:          workspace.ID("ws-" + name.String()),
 		Ref:         workspace.Ref{Namespace: ns, Name: name},
@@ -397,7 +397,7 @@ func (stubWorkspaces) LockForJobInCollection(
 		return workspace.Workspace{}, err
 	}
 
-	ws.Lock = workspace.Lock{LockedAt: stubWorkspaceTime(), ID: "lock-test", Holder: holder, Reason: ""}
+	ws.Lock = workspace.Lock{LockedAt: stubWorkspaceTime(), ID: "lock-test", Holder: holder, Reason: "", TokenID: ""}
 
 	return ws, nil
 }
@@ -408,7 +408,7 @@ func (stubWorkspaces) Unlock(_ context.Context, id workspace.ID, _ string) (work
 		return workspace.Workspace{}, err
 	}
 
-	ws.Lock = workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""}
+	ws.Lock = workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: ""}
 
 	return ws, nil
 }
@@ -922,7 +922,7 @@ func (stubWorkspaces) forceUnlockUnfenced(_ context.Context, id workspace.ID, _ 
 		return workspace.Workspace{}, err
 	}
 
-	ws.Lock = workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""}
+	ws.Lock = workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: ""}
 
 	return ws, nil
 }
@@ -968,6 +968,7 @@ func stubWorkspaceByID(id workspace.ID) (workspace.Workspace, error) {
 			ID:       "",
 			Holder:   "",
 			Reason:   "",
+			TokenID:  "",
 		},
 		LastRelease: workspace.NoRelease(),
 		ID:          id,

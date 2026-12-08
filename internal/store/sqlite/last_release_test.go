@@ -22,7 +22,7 @@ func createReleaseWorkspace(t *testing.T, s *sqlite.Store) workspace.Workspace {
 	w := workspace.Workspace{
 		CreatedAt:   at,
 		UpdatedAt:   at,
-		Lock:        workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
+		Lock:        workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: ""},
 		LastRelease: workspace.NoRelease(),
 		ID:          workspace.ID(ident.NewID("ws-")),
 		Ref:         workspace.Ref{Namespace: "acme", Name: "web"},

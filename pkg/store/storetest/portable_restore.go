@@ -720,6 +720,7 @@ func releaseWorkspaceLocks(rows []map[string]any) []map[string]any {
 			cleared["lock_id"] = ""
 			cleared["lock_holder"] = ""
 			cleared["lock_reason"] = ""
+			cleared["lock_token_id"] = ""
 			cleared["locked_at_ms"] = nil
 		} else if cleared["tool"] == workspace.InventoryTool {
 			cleared["lock_holder"] = nil

@@ -457,7 +457,7 @@ func fenceRestored(ctx context.Context, tx pgx.Tx, live string, kept *backup.Kee
 	// releases every workspace lock, and a client from before the restore
 	// takes a new lock.
 	releaseLocks := "UPDATE " + pgIdent(live) + ".workspaces " +
-		"SET lock_id = '', lock_holder = '', lock_reason = '', locked_at_ms = 0 WHERE lock_id <> ''"
+		"SET lock_id = '', lock_holder = '', lock_reason = '', lock_token_id = '', locked_at_ms = 0 WHERE lock_id <> ''"
 
 	if _, err := statementOf(releaseLocks).exec(ctx, tx); err != nil {
 		return fmt.Errorf("release workspace locks after restore: %w", err)

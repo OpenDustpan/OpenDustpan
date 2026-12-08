@@ -40,7 +40,7 @@ func seedStagedJobRow(t *testing.T, s *Store) job.ID {
 		NamespaceID: "",
 		CreatedAt:   now,
 		UpdatedAt:   now,
-		Lock:        workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
+		Lock:        workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: ""},
 		LastRelease: workspace.NoRelease(),
 		ID:          workspace.ID("ws-1"),
 		Ref:         workspace.Ref{Namespace: ns.Name, Name: "network"},

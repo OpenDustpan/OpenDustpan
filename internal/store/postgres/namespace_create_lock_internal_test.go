@@ -278,7 +278,7 @@ func newCreateLockWorkspace(ns namespace.Name, name string) workspace.Workspace 
 		NamespaceID: "",
 		CreatedAt:   now,
 		UpdatedAt:   now,
-		Lock:        workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
+		Lock:        workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: ""},
 		LastRelease: workspace.NoRelease(),
 		ID:          workspace.ID(ident.NewID("ws-")),
 		Ref:         workspace.Ref{Namespace: ns, Name: workspace.Name(name)},

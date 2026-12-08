@@ -226,7 +226,13 @@ func (h *Handler) lockOnce(ctx context.Context, c lockCall) bool {
 		return false
 	}
 
-	locked, err := h.workspaces.LockForJobInCollection(ctx, c.id, c.p.Subject, c.reason, c.p.JobTokenID())
+	locked, err := h.workspaces.LockForJobInCollection(
+		workspace.WithLockToken(ctx, c.p.TokenID),
+		c.id,
+		c.p.Subject,
+		c.reason,
+		c.p.JobTokenID(),
+	)
 
 	switch {
 	case err == nil:
@@ -409,7 +415,7 @@ func (h *Handler) forceUnlockWorkspace(
 		return h.appendOverrideAudit(r, p, obj, identity.ActionUnitWriteForced, "")
 	}
 
-	expect := workspace.Lock{LockedAt: time.Time{}, ID: attrs.LockID, Holder: attrs.LockHolder, Reason: ""}
+	expect := workspace.Lock{LockedAt: time.Time{}, ID: attrs.LockID, Holder: attrs.LockHolder, Reason: "", TokenID: ""}
 
 	unlocked, _, err := h.workspaces.ForceUnlockLock(
 		workspace.WithJob(ctx, p.JobTokenID()), id, expect, p.Subject, allow, record,

@@ -43,7 +43,7 @@ func membershipSetup(t *testing.T) (*Store, namespace.Namespace, workspace.ID) {
 		NamespaceID:  "",
 		CreatedAt:    at,
 		UpdatedAt:    at,
-		Lock:         workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
+		Lock:         workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: ""},
 		LastRelease:  workspace.NoRelease(),
 		ID:           id,
 		Ref:          ref,

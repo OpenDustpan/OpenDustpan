@@ -70,7 +70,7 @@ func (m *memStore) DeletedWorkspace(_ context.Context, id workspace.ID) (workspa
 		return workspace.Workspace{
 			CreatedAt:    time.Time{},
 			UpdatedAt:    time.Time{},
-			Lock:         workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
+			Lock:         workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: ""},
 			LastRelease:  workspace.NoRelease(),
 			ID:           id,
 			Ref:          workspace.Ref{Namespace: gone.Namespace, Name: workspace.Name(gone.Name)},
@@ -1353,7 +1353,7 @@ func checkForcedMergeLock(t *testing.T, baseContent string) {
 	f := fm.fix
 	f.store.mu.Lock()
 	w := f.store.workspaces[f.ws.ID]
-	w.Lock = workspace.Lock{LockedAt: *f.now, ID: "lock-bob", Holder: "bob", Reason: "apply"}
+	w.Lock = workspace.Lock{LockedAt: *f.now, ID: "lock-bob", Holder: "bob", Reason: "apply", TokenID: ""}
 	f.store.workspaces[f.ws.ID] = w
 	f.store.mu.Unlock()
 	_, err := f.svc.MergeStateUpload(t.Context(), fm.pending.Version.ID, fm.pending.Upload,

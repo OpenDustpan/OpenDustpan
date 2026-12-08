@@ -389,7 +389,7 @@ func unitStateTofuRelease(
 	at := time.UnixMilli(unitStateWriteAtMs + 2000).UTC()
 	lock := w.Lock
 
-	w.Lock = workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""}
+	w.Lock = workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: ""}
 	w.LastRelease = workspace.Release{
 		At: at, LockID: lock.ID, Holder: lock.Holder, By: writeStateHolder, Kind: workspace.ReleaseNormal,
 	}
@@ -434,7 +434,7 @@ func unitStateTofuForceUnlock(
 	lock := w.Lock
 
 	released := w
-	released.Lock = workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""}
+	released.Lock = workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: ""}
 	released.LastRelease = workspace.Release{
 		At: at, LockID: lock.ID, Holder: lock.Holder, By: writeStateHolder, Kind: workspace.ReleaseNormal,
 	}
@@ -518,7 +518,13 @@ func unitStateTofuLock(
 
 	at := time.UnixMilli(unitStateWriteAtMs).UTC()
 
-	w.Lock = workspace.Lock{LockedAt: at, ID: ident.NewID("lock-"), Holder: writeStateHolder, Reason: "state write"}
+	w.Lock = workspace.Lock{
+		LockedAt: at,
+		ID:       ident.NewID("lock-"),
+		Holder:   writeStateHolder,
+		Reason:   "state write",
+		TokenID:  "",
+	}
 	w.Revision++
 	w.UpdatedAt = at
 

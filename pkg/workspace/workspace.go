@@ -128,6 +128,13 @@ type Lock struct {
 	// Holder is the subject of the principal holding the lock.
 	Holder string
 	Reason string
+	// TokenID names the stored access token that took the lock, or is empty
+	// when the lock has no token: a console session, a job token or a
+	// bootstrap token, and each lock that the HTTP backend takes. The TFE
+	// protocol sends no lock ID, so the TFE declare compares this field with
+	// the token of the caller. Another token of the same subject then does not
+	// pass as the holder, and the gates and the access limit of that token run.
+	TokenID string
 }
 
 // Locked reports whether the lock is held.
@@ -278,6 +285,18 @@ func (w Workspace) lock(now time.Time, holder, reason string) (Workspace, error)
 	return w.lockAs(now, holder, reason, ident.NewID("lock-"))
 }
 
+// lockWithToken is lock that records tokenID, the token that takes the lock.
+func (w Workspace) lockWithToken(now time.Time, holder, reason, tokenID string) (Workspace, error) {
+	next, err := w.lock(now, holder, reason)
+	if err != nil {
+		return Workspace{}, err
+	}
+
+	next.Lock.TokenID = tokenID
+
+	return next, nil
+}
+
 // lockAs takes the lock for holder under lockID. The HTTP backend names its
 // lock in its LOCK request, and it sends that ID back with each write (ADR 49,
 // decision 6), so the lock keeps the ID the client chose.
@@ -291,7 +310,7 @@ func (w Workspace) lockAs(now time.Time, holder, reason, lockID string) (Workspa
 		))
 	}
 
-	return w.withLock(now, Lock{LockedAt: now, ID: lockID, Holder: holder, Reason: reason}), nil
+	return w.withLock(now, Lock{LockedAt: now, ID: lockID, Holder: holder, Reason: reason, TokenID: ""}), nil
 }
 
 // unlock releases holder's lock, and records a normal release.
@@ -316,7 +335,7 @@ func (w Workspace) forceUnlock(now time.Time, by string) (Workspace, error) {
 // released returns a copy of w without its lock, one revision on, with the
 // record of the release of the lock of w by the principal by.
 func (w Workspace) released(now time.Time, by string, kind ReleaseKind) Workspace {
-	next := w.withLock(now, Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""})
+	next := w.withLock(now, Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: ""})
 	next.LastRelease = Release{At: now, LockID: w.Lock.ID, Holder: w.Lock.Holder, By: by, Kind: kind}
 
 	return next
@@ -386,5 +405,5 @@ func RefusingLock(err error) (Lock, bool) {
 		return refused.Lock, true
 	}
 
-	return Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""}, false
+	return Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: ""}, false
 }
