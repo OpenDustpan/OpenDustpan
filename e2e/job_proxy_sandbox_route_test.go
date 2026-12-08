@@ -220,12 +220,11 @@ func jobProxySandboxProbe(t *testing.T, bin string, env *e2e.Env) {
 
 	// The probe runs before the launcher prepares its directories, so the
 	// names of the directories only have to pass the command line check.
-	args := []string{
-		"run", "--server", env.URL, "--handoff", "stdin",
-		"--work-dir", t.TempDir(), "--secrets-dir", "/tmp/dp-route",
-	}
+	workDir := t.TempDir()
 
-	cmd := exec.CommandContext(t.Context(), bin, args...)
+	cmd := exec.CommandContext(t.Context(), bin, "run")
+	cmd.Args = append(cmd.Args, "--server", env.URL, "--handoff", "stdin",
+		"--work-dir", workDir, "--secrets-dir", "/tmp/dp-route")
 	cmd.Env = append(routeEnvWithoutProxies(), "HTTPS_PROXY=http://claim:"+routeProxyCredential+"@10.20.0.1:3128")
 	cmd.Stderr = &stderr
 
