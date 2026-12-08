@@ -695,6 +695,9 @@ func TestBoundThroughDescriptor(t *testing.T) {
 		{"a dot-dot number", "/proc/self/fd/../../../tmp/x/helper.sock", false},
 		{"another prefix", "/tmp/3/helper.sock", false},
 		{"another name at the end", "/proc/self/fd/3/helper.sockx", false},
+		{"another prefix of the same length", "/tmp/aaaaaaaaa3/helper.sock", false},
+		{"another directory of the same length", "/proc/self/xx/3/helper.sock", false},
+		{"another name of the same length", "/proc/self/fd/3/evil00.sock", false},
 		{"a letter in the number", "/proc/self/fd/3a/helper.sock", false},
 		{"an empty name", "", false},
 	}
