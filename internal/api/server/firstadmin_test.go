@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -90,7 +91,12 @@ func (s *faSpy) State(ctx context.Context) (firstadmin.State, error) { return s.
 func (s *faSpy) Offer(ctx context.Context, in firstadminsvc.OfferInput) (firstadminsvc.OfferResult, error) {
 	s.mu.Lock()
 	s.offers++
+	fail := s.fail
 	s.mu.Unlock()
+
+	if fail != nil {
+		return firstadminsvc.OfferResult{}, fail
+	}
 
 	return s.inner.Offer(ctx, in)
 }
@@ -845,6 +851,49 @@ func faSeamRows() []faSeamRow {
 			name: "redeem with a sign-in that the store refuses", ownerKind: principal.KindPerson, ownerID: faAlice,
 			serviceErr: fmt.Errorf("store %s: %w", faCause, firstadmin.ErrStaleSignIn), rule: faNoRule, calls: 1,
 		},
+	}
+}
+
+// TestUnavailableServiceGivesA500WithNoDetail makes the service fail with an
+// error that no row of the mapping names, and with ErrUnavailable. The answer
+// is a 500 that holds nothing of the cause and no coded text. A mutant that
+// maps the default case to a 4xx or to the text of the cause fails this test.
+func TestUnavailableServiceGivesA500WithNoDetail(t *testing.T) {
+	t.Parallel()
+
+	failures := []struct {
+		name string
+		err  error
+	}{
+		{name: "service unavailable", err: fmt.Errorf("%w: %s", firstadminsvc.ErrUnavailable, faCause)},
+		{name: "error that no row names", err: errors.New(faCause)},
+	}
+
+	for _, tc := range failures {
+		for _, route := range []string{faOfferPath, faRedeemPath} {
+			t.Run(tc.name+" "+route, func(t *testing.T) {
+				t.Parallel()
+
+				f := newFAFixture(t)
+				code := f.offer(t)
+
+				f.spy.fail = tc.err
+
+				body, who := faOfferBody(faAlice), asToken("boot")
+				if route == faRedeemPath {
+					body, who = faCodeBody(code), asSession("alice")
+				}
+
+				rec := f.send(t, http.MethodPost, route, body, who)
+				faWant(t, tc.name, rec, http.StatusInternalServerError, "")
+
+				for _, leak := range []string{faCause, "unavailable", "first-administrator.", code} {
+					if strings.Contains(rec.Body.String(), leak) {
+						t.Fatalf("the answer holds %q: %s", leak, rec.Body.String())
+					}
+				}
+			})
+		}
 	}
 }
 

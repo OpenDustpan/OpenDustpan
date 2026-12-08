@@ -896,6 +896,61 @@ func assertRefused(t *testing.T, r *rig, rule, action string) {
 	}
 }
 
+// TestStoreErrorTextNeverHoldsTheCode makes a store whose error text holds the
+// code and its digest, as a driver error that echoes a statement may. The
+// error that the service returns must hold neither, and must still match the
+// sentinel and the cause. The check is a layer of its own: the handler gives no
+// text of the cause and the log of the handler is checked in its own test.
+func TestStoreErrorTextNeverHoldsTheCode(t *testing.T) {
+	t.Parallel()
+
+	offerCode, err := firstadmin.NewCode(&seq{n: 0})
+	if err != nil {
+		t.Fatalf("NewCode: %v", err)
+	}
+
+	t.Run("offer", func(t *testing.T) {
+		t.Parallel()
+
+		r := newRig(t, func(r *rig) {
+			r.store.offerErr = fmt.Errorf("driver: insert digest %s for code %s: %w", offerCode.Digest(), offerCode, errBoom)
+		})
+
+		_, offerErr := r.svc.Offer(t.Context(), offerIn())
+
+		wantCodeFreeError(t, offerErr, string(offerCode), offerCode.Digest())
+	})
+
+	t.Run("redeem", func(t *testing.T) {
+		t.Parallel()
+
+		in := redeemIn(t)
+
+		r := newRig(t, func(r *rig) {
+			r.store.state = openOffer(personID)
+			r.store.redeemErr = fmt.Errorf("driver: match digest %s for code %s: %w", in.Code.Digest(), in.Code, errBoom)
+		})
+
+		_, redeemErr := r.svc.Redeem(t.Context(), in)
+
+		wantCodeFreeError(t, redeemErr, string(in.Code), in.Code.Digest())
+	})
+}
+
+func wantCodeFreeError(t *testing.T, err error, secrets ...string) {
+	t.Helper()
+
+	if !errors.Is(err, firstadminsvc.ErrUnavailable) || !errors.Is(err, errBoom) {
+		t.Fatalf("error = %v, want ErrUnavailable that wraps the cause", err)
+	}
+
+	for _, secret := range secrets {
+		if strings.Contains(err.Error(), secret) {
+			t.Errorf("error text holds %q: %v", secret[:8]+"...", err)
+		}
+	}
+}
+
 // TestRefusalSurvivesAuditFailure checks that a failed append of the failure
 // entry does not change the answer: the request is refused, and the failure
 // is logged.

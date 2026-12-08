@@ -17,6 +17,7 @@ import (
 	"io"
 	"log/slog"
 	"strconv"
+	"strings"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
@@ -185,6 +186,9 @@ type attempt struct {
 	subject string
 	action  string
 	object  string
+	// secrets are the code and its digest. The text of an error of the store
+	// never keeps them.
+	secrets []string
 }
 
 // Offer makes a one-time code for the person principalID and returns it
@@ -227,6 +231,8 @@ func (s *Service) Offer(ctx context.Context, in OfferInput) (OfferResult, error)
 
 		return OfferResult{}, fmt.Errorf("%w: make the code: %w", ErrUnavailable, err)
 	}
+
+	a.secrets = []string{string(code), code.Digest()}
 
 	entry := s.entry(a)
 	entry.ObjectID = in.PrincipalID
@@ -305,6 +311,8 @@ func (s *Service) Redeem(ctx context.Context, in RedeemInput) (firstadmin.Result
 		return firstadmin.Result{}, cerr
 	}
 
+	a.secrets = []string{string(in.Code), in.Code.Digest()}
+
 	grantID := s.cfg.GrantID()
 	if !validGrantID(grantID) {
 		s.refuse(ctx, a, RuleStoreError)
@@ -372,6 +380,14 @@ func screenRedeem(in RedeemInput, now time.Time, window time.Duration) (string, 
 
 // openOffer reads the state and returns the open offer for the person. An
 // offer for another person gets the one answer of a wrong code.
+//
+// The refusal here comes before the transaction of the store, so it is faster
+// than the refusal of a wrong code. The time shows one fact: an offer is open
+// for the person of the session. The caller is that person, and the offer
+// names its person in the state that the person can ask the offerer for. The
+// refusal for an offer of another person and for no offer is the same, and
+// takes the same time. The time never shows that an offer exists for someone
+// else, and never shows a digit of the code.
 //
 // Defense in depth: the store transaction reads the code row again, and it
 // sets the reason and the creator of the entry from that row. The reason and
@@ -542,7 +558,31 @@ func (s *Service) refuseStore(ctx context.Context, a attempt, err error) error {
 
 	s.refuse(ctx, a, RuleStoreError)
 
-	return fmt.Errorf("%w: %w", ErrUnavailable, err)
+	return fmt.Errorf("%w: %w", ErrUnavailable, scrubbed{cause: err, text: redact(err.Error(), a.secrets)})
+}
+
+// scrubbed is an error with the text of its cause cleaned of secrets. It keeps
+// the cause for errors.Is and errors.As.
+type scrubbed struct {
+	cause error
+	text  string
+}
+
+func (e scrubbed) Error() string { return e.text }
+
+func (e scrubbed) Unwrap() error { return e.cause }
+
+// redact replaces each secret in text. Defense in depth: no layer above puts
+// the text of this error in an answer, and a driver error may echo a statement
+// with its arguments. This layer does not rely on that.
+func redact(text string, secrets []string) string {
+	for _, secret := range secrets {
+		if secret != "" {
+			text = strings.ReplaceAll(text, secret, "[redacted]")
+		}
+	}
+
+	return text
 }
 
 // principalRuleOf returns the sentinel of the rule of CheckPrincipal that err
