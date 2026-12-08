@@ -913,7 +913,12 @@ func TestStoreErrorTextNeverHoldsTheCode(t *testing.T) {
 		t.Parallel()
 
 		r := newRig(t, func(r *rig) {
-			r.store.offerErr = fmt.Errorf("driver: insert digest %s for code %s: %w", offerCode.Digest(), offerCode, errBoom)
+			r.store.offerErr = fmt.Errorf(
+				"driver: insert digest %s for code %s: %w",
+				offerCode.Digest(),
+				offerCode,
+				errBoom,
+			)
 		})
 
 		_, offerErr := r.svc.Offer(t.Context(), offerIn())
@@ -928,7 +933,12 @@ func TestStoreErrorTextNeverHoldsTheCode(t *testing.T) {
 
 		r := newRig(t, func(r *rig) {
 			r.store.state = openOffer(personID)
-			r.store.redeemErr = fmt.Errorf("driver: match digest %s for code %s: %w", in.Code.Digest(), in.Code, errBoom)
+			r.store.redeemErr = fmt.Errorf(
+				"driver: match digest %s for code %s: %w",
+				in.Code.Digest(),
+				in.Code,
+				errBoom,
+			)
 		})
 
 		_, redeemErr := r.svc.Redeem(t.Context(), in)

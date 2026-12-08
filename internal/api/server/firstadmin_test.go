@@ -866,7 +866,7 @@ func TestUnavailableServiceGivesA500WithNoDetail(t *testing.T) {
 		err  error
 	}{
 		{name: "service unavailable", err: fmt.Errorf("%w: %s", firstadminsvc.ErrUnavailable, faCause)},
-		{name: "error that no row names", err: errors.New(faCause)},
+		{name: "error that no row names", err: errFACause},
 	}
 
 	for _, tc := range failures {
@@ -874,25 +874,36 @@ func TestUnavailableServiceGivesA500WithNoDetail(t *testing.T) {
 			t.Run(tc.name+" "+route, func(t *testing.T) {
 				t.Parallel()
 
-				f := newFAFixture(t)
-				code := f.offer(t)
-
-				f.spy.fail = tc.err
-
-				body, who := faOfferBody(faAlice), asToken("boot")
-				if route == faRedeemPath {
-					body, who = faCodeBody(code), asSession("alice")
-				}
-
-				rec := f.send(t, http.MethodPost, route, body, who)
-				faWant(t, tc.name, rec, http.StatusInternalServerError, "")
-
-				for _, leak := range []string{faCause, "unavailable", "first-administrator.", code} {
-					if strings.Contains(rec.Body.String(), leak) {
-						t.Fatalf("the answer holds %q: %s", leak, rec.Body.String())
-					}
-				}
+				checkFAServiceFailure(t, tc.name, tc.err, route)
 			})
+		}
+	}
+}
+
+// errFACause is an error that no row of the mapping names.
+var errFACause = errors.New(faCause)
+
+// checkFAServiceFailure makes the service fail with err on route and checks
+// that the answer is a 500 that holds nothing of the cause.
+func checkFAServiceFailure(t *testing.T, name string, err error, route string) {
+	t.Helper()
+
+	f := newFAFixture(t)
+	code := f.offer(t)
+
+	f.spy.fail = err
+
+	body, who := faOfferBody(faAlice), asToken("boot")
+	if route == faRedeemPath {
+		body, who = faCodeBody(code), asSession("alice")
+	}
+
+	rec := f.send(t, http.MethodPost, route, body, who)
+	faWant(t, name, rec, http.StatusInternalServerError, "")
+
+	for _, leak := range []string{faCause, "unavailable", "first-administrator.", code} {
+		if strings.Contains(rec.Body.String(), leak) {
+			t.Fatalf("the answer holds %q: %s", leak, rec.Body.String())
 		}
 	}
 }

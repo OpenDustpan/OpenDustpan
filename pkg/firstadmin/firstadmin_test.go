@@ -175,7 +175,7 @@ func TestAbsentDigestHasTheLengthOfADigest(t *testing.T) {
 	}
 
 	if !firstadmin.ValidDigest(firstadmin.AbsentDigest) {
-		t.Errorf("ValidDigest(AbsentDigest) = false, want true")
+		t.Error("ValidDigest(AbsentDigest) = false, want true")
 	}
 
 	if firstadmin.DigestsEqual(firstadmin.AbsentDigest, firstadmin.Code("any").Digest()) {

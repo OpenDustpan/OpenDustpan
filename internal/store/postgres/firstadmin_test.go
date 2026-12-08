@@ -203,13 +203,13 @@ func holdFirstAdminRedeem(t *testing.T, s *postgres.Store, m firstadmintest.Mark
 		sql  string
 		args []any
 	}{
-		{sql: `SELECT 1 FROM first_administrator_codes WHERE id = 1 FOR UPDATE`},
+		{sql: `SELECT 1 FROM first_administrator_codes WHERE id = 1 FOR UPDATE`, args: nil},
 		{
 			sql: `INSERT INTO first_administrator (id, principal_id, grant_id, session_id, created_by, made_at_ms)
 VALUES ($1, $2, $3, $4, $5, $6)`,
 			args: []any{m.ID, m.PrincipalID, m.GrantID, m.SessionID, m.CreatedBy, m.MadeAtMs},
 		},
-		{sql: `DELETE FROM first_administrator_codes WHERE id = 1`},
+		{sql: `DELETE FROM first_administrator_codes WHERE id = 1`, args: nil},
 	} {
 		if _, execErr := tx.Exec(ctx, step.sql, step.args...); execErr != nil {
 			t.Fatalf("hold the redeem: %v", execErr)

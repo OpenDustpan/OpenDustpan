@@ -198,6 +198,7 @@ func (s *Service) Offer(ctx context.Context, in OfferInput) (OfferResult, error)
 	a := attempt{
 		now: s.cfg.Now(), request: in.Request, subject: in.Caller.Subject,
 		action: string(identity.ActionServerOfferFirstAdministrator), object: principal.Ref(in.PrincipalID),
+		secrets: nil,
 	}
 
 	if rule, err := screenOffer(in); err != nil {
@@ -293,6 +294,7 @@ func (s *Service) Redeem(ctx context.Context, in RedeemInput) (firstadmin.Result
 	a := attempt{
 		now: s.cfg.Now(), request: in.Request, subject: in.Caller.Subject,
 		action: string(identity.ActionCallerRedeemFirstAdministrator), object: identity.ServerObject().String(),
+		secrets: nil,
 	}
 	window := s.cfg.Window(ctx)
 
