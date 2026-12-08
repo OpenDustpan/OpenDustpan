@@ -1277,14 +1277,14 @@ func assembleWorkers(
 
 	out := assembleWorkersOut{flush: flushDenials, reconciler: reconciler, sweeper: artifactSweeper, notifier: nil}
 
-	// A server with no sink store or no Reader sends no notification: the
-	// dispatcher cannot check who may read one.
-	if cfg.sinks.store != nil && cfg.sinks.reader != nil {
-		dispatcher, err := newNotifyDispatcher(cfg, svc)
-		if err != nil {
-			return assembleWorkersOut{}, err
-		}
+	dispatcher, started, err := newNotifyWorker(cfg, svc, observed)
+	if err != nil {
+		return assembleWorkersOut{}, err
+	}
 
+	// A nil dispatcher in the interface would be a worker that is not nil, so
+	// the interface is set only for a dispatcher that started.
+	if started {
 		out.notifier = dispatcher
 	}
 

@@ -908,8 +908,11 @@ func storeOptions(builtin *dustpan.BuiltinStore, args serverArgs) []dustpan.Opti
 }
 
 // readAll is the notify.Reader of the in-process server of a test that sets
-// sink senders: every principal may read every notification. The test sets
-// no grants, so it needs no grant check; the server binary has no such seam.
+// sink senders: every principal may read every notification. The subscriber
+// of these tests is the bootstrap administrator, who has no stored principal
+// record, so the Reader that the server binary builds (it reads the principal
+// by its stable ID) would refuse each delivery. The Reader of the server
+// binary has its own wiring tests in pkg/dustpan.
 type readAll struct{}
 
 func (readAll) CanRead(_ context.Context, _ string, _ notify.Notification) (bool, error) {
