@@ -3,6 +3,7 @@
 package stepchild_test
 
 import (
+	"encoding/binary"
 	"io"
 	"os"
 	"path/filepath"
@@ -78,17 +79,38 @@ func bindChildAs(sys stepchild.System, ch io.Writer, args ...string) (int, strin
 	return code, errOut.String()
 }
 
-// receive reads the one message of the child: it checks the byte L and returns
-// the descriptors in it.
-func receive(t *testing.T, peer *os.File) []int {
+// receive reads the one message of the child: it checks the data (the byte L,
+// the device and the inode of the node) and returns the descriptors in it.
+func receive(t *testing.T, peer *os.File, node string) []int {
 	t.Helper()
 
-	buf := make([]byte, 8)
+	buf := make([]byte, 2*stepchild.PayloadLen)
 	oob := make([]byte, syscall.CmsgSpace(8))
 
 	n, oobn, flags, _, err := syscall.Recvmsg(int(peer.Fd()), buf, oob, syscall.MSG_CMSG_CLOEXEC)
-	if err != nil || n != 1 || buf[0] != stepchild.SocketPayload || flags&syscall.MSG_CTRUNC != 0 {
-		t.Fatalf("recvmsg = %d bytes, flags %d, %v, want the byte L", n, flags, err)
+	if err != nil || n != stepchild.PayloadLen || buf[0] != stepchild.SocketPayload || flags&syscall.MSG_CTRUNC != 0 {
+		t.Fatalf(
+			"recvmsg = %d bytes, flags %d, %v, want %d bytes that start with L",
+			n,
+			flags,
+			err,
+			stepchild.PayloadLen,
+		)
+	}
+
+	info, err := os.Lstat(node)
+	if err != nil {
+		t.Fatalf("lstat: %v", err)
+	}
+
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		t.Fatal("no stat of the node")
+	}
+
+	dev, ino := binary.LittleEndian.Uint64(buf[1:9]), binary.LittleEndian.Uint64(buf[9:stepchild.PayloadLen])
+	if st.Dev != dev || st.Ino != ino {
+		t.Fatalf("report = device %d inode %d, want device %d inode %d", dev, ino, st.Dev, st.Ino)
 	}
 
 	msgs, err := syscall.ParseSocketControlMessage(oob[:oobn])
@@ -105,8 +127,8 @@ func receive(t *testing.T, peer *os.File) []int {
 }
 
 // TestStepChildBind checks the bind: the node is a socket with mode 0600, and
-// the listener comes to the launcher in one message with the byte L and one
-// descriptor.
+// the listener comes to the launcher in one message with the byte L, the device
+// and the inode of the node, and one descriptor.
 func TestStepChildBind(t *testing.T) {
 	t.Parallel()
 
@@ -122,7 +144,7 @@ func TestStepChildBind(t *testing.T) {
 		t.Fatalf("node = %v, %v, want a socket with mode 0600", info, err)
 	}
 
-	fds := receive(t, ch.peer)
+	fds := receive(t, ch.peer, filepath.Join(sdir, stepchild.HelperSocket))
 	if len(fds) != 1 {
 		t.Fatalf("descriptors = %v, want one", fds)
 	}
@@ -298,6 +320,39 @@ func TestStepChildBindChecksTheNode(t *testing.T) {
 	}
 
 	noMessage(t, ch.peer)
+}
+
+// TestStepChildBindRefusesLinkedDirectory checks that a link at the step
+// directory fails the bind: the child makes no node at the target of the link,
+// and sends nothing.
+//
+// Removal test: open the directory with no O_NOFOLLOW,
+// and the child makes helper.sock at the target.
+func TestStepChildBindRefusesLinkedDirectory(t *testing.T) {
+	t.Parallel()
+
+	base := t.TempDir()
+	outside := shortTree(t, base, "outside")
+	sdir := filepath.Join(base, "link", "s-0")
+
+	if err := os.Mkdir(filepath.Dir(sdir), 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+
+	if err := os.Symlink(outside, sdir); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	ch := channel(t)
+	if code, _ := bindChild(new(fake), ch.child, "bind", sdir, stepchild.HelperSocket); code != 1 {
+		t.Fatalf("exit %d, want 1", code)
+	}
+
+	noMessage(t, ch.peer)
+
+	if _, err := os.Lstat(filepath.Join(outside, stepchild.HelperSocket)); err == nil {
+		t.Fatal("helper.sock exists outside the step directory, want none")
+	}
 }
 
 // TestStepChildBindNeedsAChannel checks that a standard output that is not a

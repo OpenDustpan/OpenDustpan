@@ -26,3 +26,8 @@ func Real() System {
 func openParent(dir string) (string, func() error, error) {
 	return dir, func() error { return nil }, nil
 }
+
+// devIno returns the device and the inode of a node.
+func devIno(st *syscall.Stat_t) [2]uint64 {
+	return [2]uint64{uint64(st.Dev), uint64(st.Ino)} //nolint:gosec // G115: a bit pattern.
+}
