@@ -25,8 +25,8 @@
 ## 3. Side effects (computed from main)
 
 - [x] 3.1 Regenerate the sqlc code for the new query: `make generate`. Never edit internal/db by hand. Check: `sqlc diff` is clean and the generated files in internal/db change in the same pull request. Confirmed by: the driver's gates (`sqlc diff`) and the file list of the pull request.
-- [ ] 3.0 Confirm that no request flow changed, so the round-trip budgets in internal/servertest/roundtrips_conflict_test.go, internal/servertest/roundtrips_model_test.go and internal/servertest/roundtrips_test.go stay as they are. Check: the pull request has no change in those files.
-- [ ] 3.2 Confirm that no route changed: `go test ./pkg/dustpan -run TestAPIDescriptionGolden` passes with no update, and internal/api/apidesc/openapi.json and the clients do not change. Check: the pull request has no change in the API description. Confirmed by: the driver's gates.
+- [x] 3.0 Confirm that no request flow changed, so the round-trip budgets in internal/servertest/roundtrips_conflict_test.go, internal/servertest/roundtrips_model_test.go and internal/servertest/roundtrips_test.go stay as they are. Check: the pull request has no change in those files. Confirmed by: `git diff origin/main --stat -- internal/servertest internal/api/apidesc clients` prints no file.
+- [x] 3.2 Confirm that no route changed: `go test ./pkg/dustpan -run TestAPIDescriptionGolden` passes with no update, and internal/api/apidesc/openapi.json and the clients do not change. Check: the pull request has no change in the API description. Confirmed by: the driver's gates.
 - [x] 3.3 Confirm that no schema changed: the baseline files of both dialects and the table list of the backup stay as they are. Check: the pull request has no change in internal/store/sqlite/migrations, internal/store/postgres/migrations or pkg/backup.
 
 ## 4. Definition of done
