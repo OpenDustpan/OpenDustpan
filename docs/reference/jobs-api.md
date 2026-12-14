@@ -45,14 +45,8 @@ Any method other than `GET` on the path of one job gets 405.
 
 ## Start a job
 
-A job needs a [runner pool](../guides/runner-pools.md) with the purpose `jobs`
-in the namespace. To make one in `acme`, run this command.
-
-```sh
-curl -sS -X POST https://dustpan.example.com/api/dustpan/v1/namespaces/acme/runner-pools \
-  -H "Authorization: Bearer $TOKEN" \
-  -d '{"name":"jobs","purpose":"jobs"}'
-```
+A job needs a runner pool with the purpose `jobs` in the namespace.
+Use the [command to make a pool](../guides/runner-pools.md#make-a-pool).
 
 The body is one JSON object. A field that is not in the table fails the
 request with 400, so a client cannot send the source kind, the executor, the

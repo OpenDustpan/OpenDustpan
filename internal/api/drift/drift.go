@@ -189,6 +189,10 @@ func classify(err error) (problem.Problem, bool) {
 	switch {
 	case errors.Is(err, errNotFound), errors.Is(err, namespace.ErrNotFound), errors.Is(err, job.ErrNotFound):
 		return problem.New(http.StatusNotFound, errcode.UnitNotFound, errNotFound.Error()), true
+	case errors.Is(err, errBody):
+		return problem.Refused(err, http.StatusBadRequest, errcode.RequestBodyInvalid), true
+	case errors.Is(err, namespace.ErrFenced):
+		return problem.Refused(err, http.StatusConflict, errcode.NamespaceFenced), true
 	default:
 		return classifyStart(err)
 	}
@@ -197,10 +201,6 @@ func classify(err error) (problem.Problem, bool) {
 // classifyStart maps the refusals of a request to start a drift check.
 func classifyStart(err error) (problem.Problem, bool) {
 	switch {
-	case errors.Is(err, errBody):
-		return problem.Refused(err, http.StatusBadRequest, errcode.RequestBodyInvalid), true
-	case errors.Is(err, namespace.ErrFenced):
-		return problem.Refused(err, http.StatusConflict, errcode.NamespaceFenced), true
 	case errors.Is(err, job.ErrKeyConflict):
 		// Two starts of one unit in one minute share a key. A second start with
 		// another pool, location or reason is another request with that key.

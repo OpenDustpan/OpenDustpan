@@ -384,6 +384,7 @@ func TestJobPlannerPools(t *testing.T) {
 		{"a pool of another namespace is no default", poolsOf(foreign), nil, nil, runner.ErrPoolRequired, ""},
 		{"a named pool of another namespace", poolsOf(foreign), nil, named("ci"), runner.ErrPoolRequired, ""},
 		{"a named sweep pool", poolsOf(sweeper), nil, named("sweeper"), runner.ErrPoolRequired, ""},
+		{"an invalid pool name", poolsOf(), nil, named("a b"), job.ErrInvalid, ""},
 		{"an unknown pool name", poolsOf(ci), nil, named("nope"), runner.ErrPoolRequired, ""},
 		{
 			"the store of pools fails",

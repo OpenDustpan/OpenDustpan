@@ -836,6 +836,10 @@ func (p jobPlanner) checkLocation(ctx context.Context, ns namespace.Name, loc jo
 // poolID returns the ID of the pool of ns with the name name, or the ID of
 // the only pool of ns that runs jobs when name is empty.
 func (p jobPlanner) poolID(ctx context.Context, ns namespace.Name, name string) (string, error) {
+	if name != "" && !runner.ValidName(name) {
+		return "", fmt.Errorf("%w: the runner pool name is not valid", job.ErrInvalid)
+	}
+
 	pools, err := p.pools.Pools(ctx, ns)
 	if err != nil {
 		return "", fmt.Errorf("pools of %s: %w", ns, err)

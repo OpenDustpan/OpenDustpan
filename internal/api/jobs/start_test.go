@@ -515,6 +515,21 @@ func TestStartNeedsTheNamespace(t *testing.T) {
 	}
 }
 
+func TestStartPoolRequired(t *testing.T) {
+	t.Parallel()
+	starter := newFakeStarter(t)
+	starter.err = fmt.Errorf("plan: %w", runner.ErrPoolRequired)
+	entries := &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil}
+	h := newStartHandler(t, newAuthorizer(readsNamespace()...), newFakeJobs(), starter, entries)
+	rec := post(t, h, testToken, goodBody)
+	checkErrorBody(t, rec.Body.String(), "runner.pool-required", "runner-pools")
+	for _, field := range []string{`"purpose":"jobs"`, `"feature":"job-start"`} {
+		if !strings.Contains(rec.Body.String(), field) {
+			t.Errorf("body = %s, want %s", rec.Body.String(), field)
+		}
+	}
+}
+
 func TestStartMapsTheErrorsOfTheService(t *testing.T) {
 	t.Parallel()
 
@@ -524,7 +539,12 @@ func TestStartMapsTheErrorsOfTheService(t *testing.T) {
 		wantCode string
 		wantText string
 	}{
-		{fmt.Errorf("%w: invalid pool name", job.ErrInvalid), http.StatusBadRequest, "job.invalid", "invalid pool name"},
+		{
+			fmt.Errorf("%w: invalid pool name", job.ErrInvalid),
+			http.StatusBadRequest,
+			"job.invalid",
+			"invalid pool name",
+		},
 		{
 			fmt.Errorf("%w: plans only", job.ErrUnsupported),
 			http.StatusUnprocessableEntity,
@@ -732,15 +752,6 @@ func TestStartDeniedWritesTheAuditEntry(t *testing.T) {
 			rec := post(t, h, testToken, goodBody)
 			if rec.Code != tt.status {
 				t.Fatalf("status = %d %s, want %d", rec.Code, rec.Body.String(), tt.status)
-			}
-
-			if errors.Is(tt.err, runner.ErrPoolRequired) {
-				checkErrorBody(t, rec.Body.String(), "runner.pool-required", "runner-pools")
-				for _, field := range []string{`"purpose":"jobs"`, `"feature":"job-start"`} {
-					if !strings.Contains(rec.Body.String(), field) {
-						t.Errorf("body = %s, want %s", rec.Body.String(), field)
-					}
-				}
 			}
 
 			if len(entries.entries) != 1 {

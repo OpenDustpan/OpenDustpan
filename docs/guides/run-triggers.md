@@ -17,7 +17,7 @@ a destroy. The plan is a job like any other job, so the gates, the approval
 rules, the change freezes and the manual locks of the namespace apply to it.
 
 To fire a trigger, the namespace needs a runner pool with the purpose `jobs`.
-Use the [command to make a pool](../reference/jobs-api.md#start-a-job).
+Use the [command to make a pool](runner-pools.md#make-a-pool).
 
 ## What this version does
 

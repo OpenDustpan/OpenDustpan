@@ -145,6 +145,60 @@ func startBody(pool, operation string) string {
 		jobsUnit, operation, pool)
 }
 
+func createJobsWorkspace(t *testing.T, env *e2e.Env) {
+	t.Helper()
+	ctx := t.Context()
+	env.APIStepA(ctx, t, e2e.APIStepSpec{
+		UserAgent: jobsAgent, Name: "create the workspace", Method: http.MethodPost,
+		Path: "/api/v2/organizations/" + e2e.Namespace + "/workspaces",
+		Body: `{"data":{"type":"workspaces","attributes":{"name":"` + jobsUnit + `"}}}`,
+		Want: http.StatusCreated, Scheme: "", Check: nil,
+	})
+}
+
+func checkJobDenial(t *testing.T, env *e2e.Env, reasonPrefix string) {
+	t.Helper()
+	entries, auditErr := fetchAuditEntries(t.Context(), env, e2e.Namespace)
+	if auditErr != nil {
+		t.Fatalf("audit entries: %v", auditErr)
+	}
+
+	for i := range entries {
+		e := &entries[i]
+		if e.Action == string(identity.ActionUnitRunPlan) && e.Outcome == string(audit.OutcomeDenied) &&
+			strings.HasPrefix(e.Reason, reasonPrefix) {
+			return
+		}
+	}
+
+	t.Fatalf("no denied unit:run-plan entry with the reason %q among %d entries", reasonPrefix, len(entries))
+}
+
+// TestJobsAPIWithoutPool needs its own denial window so that the gate
+// scenario can also check the first refusal of a plan.
+func TestJobsAPIWithoutPool(t *testing.T) {
+	t.Parallel()
+	stores, err := e2e.Databases()
+	if err != nil {
+		t.Fatalf("stores: %v", err)
+	}
+
+	for _, store := range stores {
+		t.Run(string(store), func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			env := e2e.NewEnvWithSignIn(ctx, t, e2e.NoCLI(), store)
+			createJobsWorkspace(t, env)
+			env.APIStepA(ctx, t, e2e.APIStepSpec{
+				UserAgent: jobsAgent, Name: "start before the first pool exists", Method: http.MethodPost,
+				Path: jobsRoute, Body: noPoolBody(), Want: http.StatusConflict, Scheme: "token",
+				Check: codeCheck("runner.pool-required"),
+			})
+			checkJobDenial(t, env, "runner.pool-required")
+		})
+	}
+}
+
 func jobsScenario(t *testing.T, env *e2e.Env) {
 	t.Helper()
 
@@ -152,17 +206,7 @@ func jobsScenario(t *testing.T, env *e2e.Env) {
 	env.CreateNamespace(ctx, t, "elsewhere")
 
 	// The unit and the pool come from the public API of the server.
-	env.APIStepA(ctx, t, e2e.APIStepSpec{
-		UserAgent: jobsAgent, Name: "create the workspace", Method: http.MethodPost,
-		Path: "/api/v2/organizations/" + e2e.Namespace + "/workspaces",
-		Body: `{"data":{"type":"workspaces","attributes":{"name":"` + jobsUnit + `"}}}`,
-		Want: http.StatusCreated, Scheme: "", Check: nil,
-	})
-	env.APIStepA(ctx, t, e2e.APIStepSpec{
-		UserAgent: jobsAgent, Name: "start before the first pool exists", Method: http.MethodPost,
-		Path: jobsRoute, Body: noPoolBody(), Want: http.StatusConflict, Scheme: "token",
-		Check: codeCheck("runner.pool-required"),
-	})
+	createJobsWorkspace(t, env)
 	env.APIStepA(ctx, t, e2e.APIStepSpec{
 		UserAgent: jobsAgent, Name: "create the runner pool", Method: http.MethodPost,
 		Path: "/api/dustpan/v1/namespaces/" + e2e.Namespace + "/runner-pools",
@@ -755,29 +799,12 @@ func gatesAndLimitsRefuseAStart(ctx context.Context, t *testing.T, env *e2e.Env)
 		})
 	}
 
-	audited := func(reasonPrefix string) {
-		entries, auditErr := fetchAuditEntries(ctx, env, string(ns))
-		if auditErr != nil {
-			t.Fatalf("audit entries: %v", auditErr)
-		}
-
-		for i := range entries {
-			e := &entries[i]
-			if e.Action == string(identity.ActionUnitRunPlan) && e.Outcome == string(audit.OutcomeDenied) &&
-				strings.HasPrefix(e.Reason, reasonPrefix) {
-				return
-			}
-		}
-
-		t.Fatalf("no denied unit:run-plan entry with the reason %q among %d entries", reasonPrefix, len(entries))
-	}
-
 	// An enforced gate at state.write on the unit.
 	stateWrite := newGate(unitScope, "no-plans", gate.PointStateWrite, gate.ModeEnforce)
 	must(t, env.PutGate(ctx, t, stateWrite))
 
 	refused("a start with an enforced gate at state.write", http.StatusForbidden, "job.gate-enforced")
-	audited("an enforced gate covers the unit: no-plans")
+	checkJobDenial(t, env, "an enforced gate covers the unit: no-plans")
 	must(t, env.DeleteGate(ctx, t, unitScope, stateWrite.ID))
 
 	// An enforced gate at change.propose in the namespace.
