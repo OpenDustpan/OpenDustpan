@@ -528,6 +528,8 @@ type Phase struct {
 	// Claims counts the claims of the operation, as a record. The first
 	// claim sets 1, and each takeover adds 1.
 	Claims int
+	// Refusals counts the claims that a runner refused for this phase.
+	Refusals int
 	// Executor names the runner or the instance that holds or held the
 	// last claim.
 	Executor string
