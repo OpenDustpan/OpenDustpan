@@ -464,10 +464,10 @@ func TestStepStoreRefusesARunningStateWithoutIdentity(t *testing.T) {
 	t.Parallel()
 
 	for name, mutate := range map[string]func(*StepState){
-		"no boot":        func(st *StepState) { st.BootID = "" },
-		"no start":       func(st *StepState) { st.PidStart = "" },
-		"no sid":         func(st *StepState) { st.Sid = 0 },
-		"sid is not pid": func(st *StepState) { st.Sid = 777 },
+		"no boot":            func(st *StepState) { st.BootID = "" },
+		"no start":           func(st *StepState) { st.PidStart = "" },
+		"no sid":             func(st *StepState) { st.Sid = 0 },
+		"sid other than pid": func(st *StepState) { st.Sid = 1 },
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -483,10 +483,10 @@ func TestStepStoreRefusesARunningStateWithoutIdentity(t *testing.T) {
 				LogChunks:    0,
 				LogSHA256:    "",
 				LogNotStore:  false,
-				Pid:          12345,
+				Pid:          4242,
 				PidStart:     "0123abcd-0000:42",
 				BootID:       "0123abcd-0000",
-				Sid:          12345,
+				Sid:          4242,
 				Reported:     false,
 				CleanupMode:  "",
 				SweepFailure: "",
