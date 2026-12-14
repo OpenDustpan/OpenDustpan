@@ -177,7 +177,7 @@ const tokenLifetime = 5 * time.Minute
 const codeLifetime = time.Minute
 
 // rsaBits is the size of the RSA key.
-const rsaBits = 2048
+const rsaBits = 3072
 
 // grant is one authorization code with what the token endpoint needs.
 type grant struct {
