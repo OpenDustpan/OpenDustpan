@@ -4,10 +4,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/api/refusal"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/runner"
@@ -611,6 +615,57 @@ func fireCases() []fireCase {
 			"server.internal",
 			"",
 		},
+	}
+}
+
+func TestFireStartDenial(t *testing.T) {
+	t.Parallel()
+
+	obj, err := identity.UnitObject("opentofu", "acme", "net")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	denied := &trigger.DeniedError{
+		Action: trigger.StartAction,
+		Object: obj.WithUnitID(netID),
+		Cause:  runner.ErrPoolRequired,
+	}
+
+	for _, tc := range []struct {
+		name   string
+		err    error
+		reason string
+	}{
+		{"missing pool", fmt.Errorf("planner: %w", runner.ErrPoolRequired), "runner.pool-required"},
+		{"unsupported", job.ErrUnsupported, "job.unsupported"},
+		{"server failure", errDatabaseDown, ""},
+		{"denial takes precedence", denied, refusal.ReasonPolicy},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			store := &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil}
+			r := newRigGuarded(t, newAuthorizer(holdsAll()...), slog.New(slog.DiscardHandler), nil,
+				guardOptions{records: store, limiter: writingLimiter()})
+			seed(r)
+			r.disp.err = tc.err
+
+			do(t, r, http.MethodPost, basePath+"/trg-seed/fire", "")
+			got := store.denied()
+
+			if tc.reason == "" {
+				if len(got) != 0 {
+					t.Fatalf("unexpected start denial: %+v", got)
+				}
+				return
+			}
+			if len(got) != 1 || got[0].Outcome != audit.OutcomeDenied || got[0].ObjectID != netID ||
+				!strings.HasPrefix(got[0].Reason, tc.reason+" on POST ") ||
+				got[0].Namespace != "acme" || got[0].Action != string(trigger.StartAction) {
+				t.Fatalf("want one denied plan start with reason %q, got %+v", tc.reason, got)
+			}
+		})
 	}
 }
 

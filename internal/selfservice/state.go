@@ -8,6 +8,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/quota"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/runner"
 )
 
 // RevisionState is where a revision of a request is in its life. After
@@ -276,7 +277,8 @@ func StartFailure(err error) (RevisionState, bool) {
 	switch {
 	case errors.Is(err, job.ErrPolicyDenied), errors.Is(err, job.ErrFrozen), errors.Is(err, job.ErrAgentDenied):
 		return StateRejected, true
-	case errors.Is(err, job.ErrLimit), errors.Is(err, job.ErrInvalid), errors.Is(err, job.ErrUnsupported):
+	case errors.Is(err, job.ErrLimit), errors.Is(err, job.ErrInvalid), errors.Is(err, job.ErrUnsupported),
+		errors.Is(err, runner.ErrPoolRequired):
 		return StateFailed, true
 	default:
 		return "", false
