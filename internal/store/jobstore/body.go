@@ -480,6 +480,7 @@ func decodePhase(b *phaseBody) job.Phase {
 		Kind: job.PhaseKind(b.Kind), Operation: b.Operation, Claims: b.Claims, Executor: b.Executor, Steps: nil,
 		StateVersion: b.StateVersion, Plan: decodePlan(b.Plan), Gates: nil, Approvals: nil, StartedAt: b.StartedAt,
 		FinishedAt: b.FinishedAt,
+		Refusals:   0,
 	}
 
 	for i := range b.Steps {
