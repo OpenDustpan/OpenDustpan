@@ -47,14 +47,18 @@ list of the inventory API gives the ID of each workspace.
 
 ## Start a drift check
 
-Send `POST /namespaces/{namespace}/units/{unit_id}/drift-checks`. The body is
-optional. With no body, the server takes the only runner pool of the namespace
-that runs jobs. It refuses the start when the unit has no code location, because
-the server keeps no code location of a unit yet. So the body names a location:
+A drift check needs a runner pool with the purpose `jobs` in the namespace.
+If the namespace has no such pool, the server returns 409 with the code
+`runner.pool-required`. Use the [command to make a pool](runner-pools.md#make-a-pool)
+to make the pool `jobs` in the namespace `acme`.
+
+Send `POST /namespaces/{namespace}/units/{unit_id}/drift-checks`. If the
+namespace has only one pool for jobs, you can omit `pool`. If it has more
+than one, select a pool by name. Include the code location in the request.
 
 ```json
 {
-  "pool": "ci",
+  "pool": "jobs",
   "location": { "repository": "acme/infra", "ref": "main", "directory": "net" },
   "reason": "after the incident"
 }
