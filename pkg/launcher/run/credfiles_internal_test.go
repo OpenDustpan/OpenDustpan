@@ -904,12 +904,12 @@ func cfOpenNonBlocking(t *testing.T) {
 func TestToolCredentialMasks(t *testing.T) {
 	t.Parallel()
 
-	var out strings.Builder
+	var out []byte
 
 	log := launcher.NewMasker(func(p []byte) error {
-		_, err := out.Write(p)
+		out = append(out, p...)
 
-		return err
+		return nil
 	})
 	creds := protocol.CredentialsResponse{
 		Token: "sample-job-value", ExpiresAt: time.Time{},
@@ -953,7 +953,7 @@ func TestToolCredentialMasks(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if out.String() != strings.Repeat(launcher.MaskText, len(lines)+1) {
+	if string(out) != strings.Repeat(launcher.MaskText, len(lines)+1) {
 		t.Fatal("the step log did not mask each whole file and the job token")
 	}
 }
