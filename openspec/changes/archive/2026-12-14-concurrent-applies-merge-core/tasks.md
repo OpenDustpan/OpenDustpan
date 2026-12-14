@@ -63,4 +63,4 @@ Depends on the struct-field preflight that adds `UploadReceipt` and `StateVersio
 
 ## 3. Definition of done
 
-- [ ] 3.1 Run full check suite Check: `make check` passes with zero findings. Confirmed by: CI (the agent runs the fast checks only)
+- [x] 3.1 Run full check suite Check: `make check` passes with zero findings. Confirmed by: CI (the agent runs the fast checks only)
