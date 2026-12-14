@@ -48,9 +48,17 @@ While a job holds an active claim, the server SHALL move its phase through Advan
 
 When a runners job names a runner pool, the server SHALL accept only a pool of purpose jobs at create and at claim.
 
+#### Scenario: No job pool at create
+- **WHEN** A developer starts a runners job and the namespace has no pool for jobs or the named pool does not exist.
+- **THEN** The server refuses the start with 409 `runner.pool-required` and the purpose `jobs`.
+
+#### Scenario: No selection from several pools
+- **WHEN** A developer starts a job with no pool selection and the namespace has more than one pool for jobs.
+- **THEN** The server refuses the start with 422 `job.unsupported`.
+
 #### Scenario: Sweep pool refused at create
 - **WHEN** Developer names a pool of purpose sweeps at job create.
-- **THEN** The server denies the create with NEW error code job.invalid.
+- **THEN** The server refuses the start with 409 `runner.pool-required` and the purpose `jobs`.
 
 #### Scenario: Sweep pool refused at claim
 - **WHEN** ClaimJob names a pool of purpose sweeps for a queued job.

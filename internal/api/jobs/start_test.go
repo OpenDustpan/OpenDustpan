@@ -19,6 +19,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/runner"
 )
 
 const jobsURL = "/api/dustpan/v1/namespaces/acme/jobs"
@@ -514,6 +515,21 @@ func TestStartNeedsTheNamespace(t *testing.T) {
 	}
 }
 
+func TestStartPoolRequired(t *testing.T) {
+	t.Parallel()
+	starter := newFakeStarter(t)
+	starter.err = fmt.Errorf("plan: %w", runner.ErrPoolRequired)
+	entries := &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil}
+	h := newStartHandler(t, newAuthorizer(readsNamespace()...), newFakeJobs(), starter, entries)
+	rec := post(t, h, testToken, goodBody)
+	checkErrorBody(t, rec.Body.String(), "runner.pool-required", "runner-pools")
+	for _, field := range []string{`"purpose":"jobs"`, `"feature":"job-start"`} {
+		if !strings.Contains(rec.Body.String(), field) {
+			t.Errorf("body = %s, want %s", rec.Body.String(), field)
+		}
+	}
+}
+
 func TestStartMapsTheErrorsOfTheService(t *testing.T) {
 	t.Parallel()
 
@@ -523,7 +539,12 @@ func TestStartMapsTheErrorsOfTheService(t *testing.T) {
 		wantCode string
 		wantText string
 	}{
-		{fmt.Errorf("%w: no pool", job.ErrInvalid), http.StatusBadRequest, "job.invalid", "no pool"},
+		{
+			fmt.Errorf("%w: invalid pool name", job.ErrInvalid),
+			http.StatusBadRequest,
+			"job.invalid",
+			"invalid pool name",
+		},
 		{
 			fmt.Errorf("%w: plans only", job.ErrUnsupported),
 			http.StatusUnprocessableEntity,
@@ -710,7 +731,11 @@ func TestStartDeniedWritesTheAuditEntry(t *testing.T) {
 			http.StatusServiceUnavailable, "the approval defaults need more than a job enforces",
 		},
 		{
-			"zero pools or two pools", fmt.Errorf("%w: no default pool", job.ErrUnsupported),
+			"zero pools", fmt.Errorf("plan: %w", runner.ErrPoolRequired),
+			http.StatusConflict, "runner.pool-required",
+		},
+		{
+			"two pools", fmt.Errorf("%w: no default pool", job.ErrUnsupported),
 			http.StatusUnprocessableEntity, "the server cannot start this job",
 		},
 	}
@@ -755,7 +780,7 @@ func TestStartWritesNoDenialForOtherErrors(t *testing.T) {
 	t.Parallel()
 
 	for _, err := range []error{
-		fmt.Errorf("%w: no pool", job.ErrInvalid), job.ErrKeyConflict, namespace.ErrFenced, errDriver,
+		fmt.Errorf("%w: invalid pool name", job.ErrInvalid), job.ErrKeyConflict, namespace.ErrFenced, errDriver,
 	} {
 		starter := newFakeStarter(t)
 		starter.err = err

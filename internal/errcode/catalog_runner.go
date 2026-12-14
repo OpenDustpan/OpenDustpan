@@ -20,6 +20,8 @@ const (
 	// RunnerPoolInUse means that a job that did not end, or a sweep target,
 	// names the runner pool.
 	RunnerPoolInUse = "runner.pool-in-use"
+	// RunnerPoolRequired means a feature needs a pool of the given purpose.
+	RunnerPoolRequired = "runner.pool-required"
 	// RunnerRetired means that an administrator retired the runner.
 	RunnerRetired = "runner.retired"
 	// RunnerSweepNoFinish means that a runner asked to finish a sweep session. A
@@ -57,6 +59,14 @@ func runnerSpecs() []Spec {
 			Code:    RunnerPoolInUse,
 			Meaning: "a job that did not end, or a sweep target, names the runner pool",
 			Args:    nil,
+		},
+		{
+			Code:    RunnerPoolRequired,
+			Meaning: "the feature needs a runner pool of the given purpose",
+			Args: []Arg{
+				{Name: "feature", Kind: KindIdentifier},
+				{Name: "purpose", Kind: KindIdentifier},
+			},
 		},
 		{Code: RunnerRetired, Meaning: "an administrator retired the runner", Args: nil},
 		{

@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/runner"
 )
 
 // TestDenialWinsOverTheRefusals proves that a denial wins over every refusal
@@ -26,6 +27,7 @@ func TestDenialWinsOverTheRefusals(t *testing.T) {
 	sentinels := []error{
 		drift.ErrNotFound, namespace.ErrNotFound, job.ErrNotFound, drift.ErrBody,
 		namespace.ErrFenced, job.ErrKeyConflict, job.ErrInvalid, coredrift.ErrInvalid,
+		runner.ErrPoolRequired,
 		job.ErrUnsupported, job.ErrPolicyDenied, job.ErrGateEnforced, job.ErrAgentDenied,
 		job.ErrFrozen, job.ErrLimit,
 	}
@@ -55,6 +57,7 @@ func TestDenialIsThePolicyReason(t *testing.T) {
 
 	causes := []error{
 		job.ErrPolicyDenied, job.ErrGateEnforced, job.ErrAgentDenied, job.ErrFrozen, job.ErrLimit,
+		runner.ErrPoolRequired,
 		job.ErrUnsupported, &job.GateError{Gates: nil},
 	}
 

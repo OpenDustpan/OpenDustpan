@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/cron"
 	"opendustpan.org/opendustpan/internal/driftsvc"
+	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/requestfacts"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/graph"
@@ -274,7 +275,7 @@ func (h *Handler) fireTrigger(w http.ResponseWriter, r *http.Request, p identity
 
 	id, err := h.manager.Fire(ctx, p, t.ns.Name, t.trigger.ID, in)
 	if err != nil {
-		h.manageError(r, p, err)
+		h.recordFireRefusal(r, p, t.obj, err)
 		h.writeError(ctx, w, err)
 
 		return
@@ -314,6 +315,24 @@ func idempotencyKey(r *http.Request) (string, error) {
 	default:
 		return "", fmt.Errorf("%w: send one Idempotency-Key header", idempotency.ErrInvalidKey)
 	}
+}
+
+// recordFireRefusal keeps the manager's denial first, as in the HTTP answer.
+// The planner and executor return start refusals without an audit entry.
+func (h *Handler) recordFireRefusal(r *http.Request, p identity.Principal, obj identity.Object, err error) {
+	if errors.Is(err, identity.ErrDenied) {
+		h.manageError(r, p, err)
+		return
+	}
+
+	answer, ok := classify(err)
+	if !ok || (answer.Code != errcode.RunnerPoolRequired && answer.Code != errcode.JobUnsupported) {
+		return
+	}
+
+	h.guard.Record(r.Context(), r, p, refusal.Denial{
+		Action: trigger.StartAction, Object: obj, Reason: answer.Code, ReasonWithin: nil, Window: 0,
+	})
 }
 
 // manageError writes the audit entry of a refusal of an action that the manager

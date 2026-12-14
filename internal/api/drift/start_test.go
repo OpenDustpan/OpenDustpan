@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/runner"
 )
 
 func startRequest(body string) request {
@@ -241,6 +242,7 @@ func TestStartCheckErrors(t *testing.T) {
 			http.StatusUnprocessableEntity,
 			"job.unsupported",
 		},
+		{"no pool", runner.ErrPoolRequired, http.StatusConflict, "runner.pool-required"},
 		{"frozen", job.ErrFrozen, http.StatusConflict, "job.frozen"},
 		{"same minute, other request", job.ErrKeyConflict, http.StatusConflict, "drift.start-conflict"},
 		{"fenced", namespace.ErrFenced, http.StatusConflict, "namespace.fenced"},
@@ -386,6 +388,7 @@ func TestStartWritesADenialForEachRefusal(t *testing.T) {
 		{"freeze", job.ErrFrozen, "a change freeze is active"},
 		{"limit", job.ErrLimit, "too many open jobs"},
 		{"gate", &job.GateError{Gates: []job.EnforcedGate{{Scope: "s", ID: "no-plans", Point: "p"}}}, "no-plans"},
+		{"no pool", runner.ErrPoolRequired, "runner.pool-required"},
 		{"unsupported", fmt.Errorf("%w: hunter2", job.ErrUnsupported), "the server cannot start this job"},
 		{
 			"policy that also wraps denied",
@@ -436,7 +439,7 @@ func TestStartWritesADenialForEachRefusal(t *testing.T) {
 func TestStartWritesNoDenialForOtherErrors(t *testing.T) {
 	t.Parallel()
 
-	for _, err := range []error{fmt.Errorf("%w: no pool", job.ErrInvalid), namespace.ErrFenced, errDriver} {
+	for _, err := range []error{fmt.Errorf("%w: invalid pool name", job.ErrInvalid), namespace.ErrFenced, errDriver} {
 		entries := &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil}
 		r := newRig(t, newAuthorizer(holdsAll()...), func(cfg *driftapi.Config) { cfg.Audit = entries })
 		r.checker.err = err

@@ -2687,6 +2687,7 @@
             "request.idempotency-key-replayed-secret": "#/components/schemas/RequestIdempotencyKeyReplayedSecretError",
             "restore.ended": "#/components/schemas/RestoreEndedError",
             "restore.swapped": "#/components/schemas/RestoreSwappedError",
+            "runner.pool-required": "#/components/schemas/RunnerPoolRequiredError",
             "runner.tfe-agent-token-refused": "#/components/schemas/RunnerTfeAgentTokenRefusedError",
             "schema.binary-below-minimum": "#/components/schemas/SchemaBinaryBelowMinimumError",
             "settings.locked": "#/components/schemas/SettingsLockedError",
@@ -2754,6 +2755,9 @@
           },
           {
             "$ref": "#/components/schemas/RestoreSwappedError"
+          },
+          {
+            "$ref": "#/components/schemas/RunnerPoolRequiredError"
           },
           {
             "$ref": "#/components/schemas/RunnerTfeAgentTokenRefusedError"
@@ -3077,6 +3081,7 @@
           "runner.not-found",
           "runner.pool-exists",
           "runner.pool-in-use",
+          "runner.pool-required",
           "runner.retired",
           "runner.sweep-no-finish",
           "runner.tfe-agent-token-refused",
@@ -8302,6 +8307,51 @@
           "source",
           "upstreamProxy",
           "version"
+        ],
+        "type": "object"
+      },
+      "RunnerPoolRequiredError": {
+        "description": "The error answer with the code runner.pool-required.",
+        "properties": {
+          "code": {
+            "description": "The HTTP status.",
+            "type": "integer"
+          },
+          "errorArgs": {
+            "$ref": "#/components/schemas/RunnerPoolRequiredErrorArgs"
+          },
+          "errorCode": {
+            "enum": [
+              "runner.pool-required"
+            ],
+            "type": "string"
+          },
+          "message": {
+            "description": "A text for a person.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "errorCode",
+          "errorArgs"
+        ],
+        "type": "object"
+      },
+      "RunnerPoolRequiredErrorArgs": {
+        "description": "The arguments of the text of the error with the code runner.pool-required.",
+        "properties": {
+          "feature": {
+            "type": "string"
+          },
+          "purpose": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "feature",
+          "purpose"
         ],
         "type": "object"
       },

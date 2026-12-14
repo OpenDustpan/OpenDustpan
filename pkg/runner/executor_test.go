@@ -115,10 +115,10 @@ func phaseCases() []phaseCase {
 		invalid("a credential in the environment", func(s *job.Spec) {
 			s.Steps[0].Env = map[string]string{"AWS_SESSION_TOKEN": "x"}
 		}),
-		invalid("no pool", func(s *job.Spec) { s.Pool = "" }),
-		invalid("an unknown pool", func(s *job.Spec) { s.Pool = "rpl-9" }),
-		invalid("a pool of another namespace", func(s *job.Spec) { s.Pool = "rpl-2" }),
-		{"a pool for sweeps", func(s *job.Spec) { s.Pool = "rpl-3" }, ok, nil, runner.ErrPurpose},
+		{"no pool", func(s *job.Spec) { s.Pool = "" }, ok, nil, runner.ErrPoolRequired},
+		{"an unknown pool", func(s *job.Spec) { s.Pool = "rpl-9" }, ok, nil, runner.ErrPoolRequired},
+		{"a pool of another namespace", func(s *job.Spec) { s.Pool = "rpl-2" }, ok, nil, runner.ErrPoolRequired},
+		{"a pool for sweeps", func(s *job.Spec) { s.Pool = "rpl-3" }, ok, nil, runner.ErrPoolRequired},
 		{"the pool store fails", func(*job.Spec) {}, poolReader{pools: nil, err: errPoolDriver}, nil, errPoolDriver},
 		invalid("another executor", func(s *job.Spec) { s.Executor = job.ExecutorWriteBack }),
 		invalid("an unknown operation", func(s *job.Spec) { s.Operation = "reboot" }),

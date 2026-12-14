@@ -378,13 +378,14 @@ func TestJobPlannerPools(t *testing.T) {
 		{"the only job pool is the default", poolsOf(ci), nil, nil, nil, "pool-1"},
 		{"a sweep pool is no default", poolsOf(ci, sweeper), nil, nil, nil, "pool-1"},
 		{"a named pool", poolsOf(ci, deploy), nil, named("deploy"), nil, "pool-2"},
-		{"zero pools", poolsOf(), nil, nil, job.ErrUnsupported, ""},
-		{"only a sweep pool", poolsOf(sweeper), nil, nil, job.ErrUnsupported, ""},
+		{"zero pools", poolsOf(), nil, nil, runner.ErrPoolRequired, ""},
+		{"only a sweep pool", poolsOf(sweeper), nil, nil, runner.ErrPoolRequired, ""},
 		{"two job pools", poolsOf(ci, deploy), nil, nil, job.ErrUnsupported, ""},
-		{"a pool of another namespace is no default", poolsOf(foreign), nil, nil, job.ErrUnsupported, ""},
-		{"a named pool of another namespace", poolsOf(foreign), nil, named("ci"), job.ErrInvalid, ""},
-		{"a named sweep pool", poolsOf(sweeper), nil, named("sweeper"), job.ErrInvalid, ""},
-		{"an unknown pool name", poolsOf(ci), nil, named("nope"), job.ErrInvalid, ""},
+		{"a pool of another namespace is no default", poolsOf(foreign), nil, nil, runner.ErrPoolRequired, ""},
+		{"a named pool of another namespace", poolsOf(foreign), nil, named("ci"), runner.ErrPoolRequired, ""},
+		{"a named sweep pool", poolsOf(sweeper), nil, named("sweeper"), runner.ErrPoolRequired, ""},
+		{"an invalid pool name", poolsOf(), nil, named("a b"), job.ErrInvalid, ""},
+		{"an unknown pool name", poolsOf(ci), nil, named("nope"), runner.ErrPoolRequired, ""},
 		{
 			"the store of pools fails",
 			fakePools{PoolStore: nil, pools: nil, err: errJobStoreDown},
@@ -412,8 +413,8 @@ func TestJobPlannerNoPoolNamesTheNextStep(t *testing.T) {
 		req := plannerRequest(unit)
 
 		_, err := p.Plan(t.Context(), unit, &req)
-		if !errors.Is(err, job.ErrUnsupported) {
-			t.Fatalf("Plan = %v, want ErrUnsupported", err)
+		if !errors.Is(err, runner.ErrPoolRequired) {
+			t.Fatalf("Plan = %v, want ErrPoolRequired", err)
 		}
 
 		for _, want := range []string{"POST /api/dustpan/v1/namespaces/{namespace}/runner-pools", "purpose jobs", "DUSTPAN_PUBLIC_URL"} {
@@ -1538,7 +1539,7 @@ func TestSettingsPlannerLocation(t *testing.T) {
 		{
 			"a unit pool that is no job pool",
 			unitRecord("pool-9", plannerLocation("", "acme/unit-repo", "dev", "")), cleared, zero, "", "",
-			job.ErrInvalid,
+			runner.ErrPoolRequired,
 		},
 	}
 

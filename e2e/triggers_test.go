@@ -173,13 +173,6 @@ func runTriggersOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 		Body: `{"data":{"type":"workspaces","attributes":{"name":"db"}}}`,
 		Want: http.StatusCreated, Scheme: "", Check: nil,
 	})
-	env.APIStepA(ctx, t, e2e.APIStepSpec{
-		UserAgent: triggersAgent, Name: "create the runner pool", Method: http.MethodPost,
-		Path: "/api/dustpan/v1/namespaces/" + refusalNamespace + "/runner-pools",
-		Body: `{"name":"ci","purpose":"jobs"}`,
-		Want: http.StatusCreated, Scheme: "token", Check: nil,
-	})
-
 	fx.webID = unitIDOf(ctx, t, env, fx.admin.token.Secret, "web")
 	fx.dbID = unitIDOf(ctx, t, env, fx.admin.token.Secret, "db")
 
@@ -406,6 +399,20 @@ func (fx *triggersFixture) refusesALoop(ctx context.Context, t *testing.T) {
 	})
 }
 
+func (fx *triggersFixture) checkPoolDenial(ctx context.Context, t *testing.T) {
+	t.Helper()
+	entries := readAuditEntries(ctx, t, fx.env, refusalNamespace)
+
+	for i := range entries {
+		entry := &entries[i]
+		if entry.Outcome == "denied" && entry.Action == "unit:run-plan" &&
+			strings.HasPrefix(entry.Reason, "runner.pool-required on POST ") {
+			return
+		}
+	}
+	t.Fatal("missing audit denial for a trigger fired without a jobs pool")
+}
+
 // firesATrigger fires the trigger by hand and reads the job.
 func (fx *triggersFixture) firesATrigger(ctx context.Context, t *testing.T, first triggerDoc) {
 	t.Helper()
@@ -418,6 +425,21 @@ func (fx *triggersFixture) firesATrigger(ctx context.Context, t *testing.T, firs
 		UserAgent: triggersAgent, Scheme: "token",
 		Name: "a fire with no code location", Method: http.MethodPost, Path: fire, Body: "",
 		Want: http.StatusUnprocessableEntity, Check: inDoc(`"errorCode":"job.unsupported"`),
+	})
+
+	// The bootstrap administrator can name the location. A missing pool
+	// must refuse the start before the same request succeeds with a pool.
+	fx.env.APIStepA(ctx, t, e2e.APIStepSpec{
+		UserAgent: triggersAgent, Scheme: "token", Name: "fire without a jobs pool",
+		Method: http.MethodPost, Path: fire, Body: body, Want: http.StatusConflict,
+		Check: inDoc(`"errorCode":"runner.pool-required"`, `"feature":"run-trigger"`, `"purpose":"jobs"`),
+	})
+	fx.checkPoolDenial(ctx, t)
+	fx.env.APIStepA(ctx, t, e2e.APIStepSpec{
+		UserAgent: triggersAgent, Name: "create the runner pool", Method: http.MethodPost,
+		Path: "/api/dustpan/v1/namespaces/" + refusalNamespace + "/runner-pools",
+		Body: `{"name":"ci","purpose":"jobs"}`,
+		Want: http.StatusCreated, Scheme: "token", Check: nil,
 	})
 
 	// The extra action of a location is outside the actions of a role today, so

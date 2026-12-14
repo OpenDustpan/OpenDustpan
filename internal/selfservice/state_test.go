@@ -11,6 +11,7 @@ import (
 	"opendustpan.org/opendustpan/internal/selfservice"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/runner"
 )
 
 // delivered returns a delivery of d, merged after mergedAfter, or with no
@@ -302,6 +303,7 @@ func TestStartFailure(t *testing.T) {
 		{err: job.ErrLimit, want: selfservice.StateFailed, final: true},
 		{err: job.ErrInvalid, want: selfservice.StateFailed, final: true},
 		{err: job.ErrUnsupported, want: selfservice.StateFailed, final: true},
+		{err: fmt.Errorf("start: %w", runner.ErrPoolRequired), want: selfservice.StateFailed, final: true},
 		{err: errDatabase, want: "", final: false},
 	}
 
