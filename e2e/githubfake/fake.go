@@ -85,7 +85,7 @@ const (
 	DefaultAppSlug        = "dustpan-sync"
 	DefaultInstallationID = "9001"
 	DefaultUserToken      = ""
-	rsaBits               = 2048
+	rsaBits               = 3072
 	defaultOwnerID        = 99
 	defaultUserID         = 777
 	defaultContentsLimit  = 100 << 20
@@ -129,7 +129,7 @@ type Config struct {
 	// larger file, GitHub answers 403 with the error code too_large
 	// (100 MiB).
 	ContentsLimit int
-	// Key is the private key of the app. Nil makes a new key of 2048 bits.
+	// Key is the private key of the app. Nil makes a new key of 3072 bits.
 	Key *rsa.PrivateKey
 	// Now returns the time. Nil means a clock that starts at Epoch() and moves
 	// one second at each call.
