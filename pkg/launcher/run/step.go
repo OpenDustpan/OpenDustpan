@@ -802,6 +802,29 @@ func orphanUnknownReason(step, stateFile string) string {
 // launcher cannot end the process group of that step.
 const startUnknownReason = "the launcher restarted while the step started and cannot end its process group"
 
+// prepareToolFiles returns only paths. Register every secret before returning
+// the variables so a step cannot use the files if the log masker is full.
+func prepareToolFiles(
+	creds *protocol.CredentialsResponse, id stepIdentity, stepDir string, log launcher.Masker,
+) ([]string, error) {
+	lines, err := writeProfileFiles(creds.Files, id, stepDir)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := log.Add([]byte(creds.Token)); err != nil {
+		return nil, fmt.Errorf("mask the job token: %w", err)
+	}
+
+	for _, file := range creds.Files {
+		if err := log.Add(file.Content); err != nil {
+			return nil, fmt.Errorf("mask credential file %q: %w", file.Name, err)
+		}
+	}
+
+	return lines, nil
+}
+
 // refuseStep returns the fail-closed result of a step that this release must
 // not start, and whether the step is refused. It starts no process.
 func (r *phaseRun) refuseStep(step *protocol.Step, log launcher.Masker) (stepResult, bool) {

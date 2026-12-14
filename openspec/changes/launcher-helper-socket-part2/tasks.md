@@ -1,6 +1,6 @@
 ## 0. Confirm against the code first
 
-- [ ] 0.1 Gate. `launcher-helper-socket` (part 1) is on main. Check: `git grep -n 'func startHelper\|func receiveListener' origin/main -- pkg/launcher/run` gives at least one line, and the tasks of part 1 that this change names are ticked on main.
+- [x] 0.1 Gate. `launcher-helper-socket` (part 1) is on main. Check: `git grep -n 'func startHelper\|func receiveListener' origin/main -- pkg/launcher/run` gives at least one line, and the tasks of part 1 that this change names are ticked on main.
 
 - [ ] 0.2 Gate for task 2.2. `launcher-namespace-sweep` part 1 and part 2 are on main. The reap rule of the sweep names the `dustpan-step-child` processes, and the group kill goes only through `dustpan-step-child`. Check: its tasks of part 1 and part 2 are ticked on main. `git grep -n 'dustpan-step-child' origin/main -- pkg/launcher` gives at least one line.
 
@@ -26,5 +26,5 @@
 
 - [ ] 3.1 Add the e2e step `TestLauncherHelperSocket` in the file e2e/launcher_helper_socket_test.go. A tool step runs `terraform-credentials-dustpan get <server host>` and gets the token. It runs the same command for another host and gets `{}`. A hook step finds no socket. The test asserts that the step log holds no token. Check: `make e2e` with `-run TestLauncherHelperSocket` passes in CI.
 
-- [ ] 3.2 Add the e2e step `TestProfileExportsFiles` in the NEW file e2e/profile_exports_files_test.go. It saves a profile with the `exports.files` entry of `design.md` through the API and reads it back. A save with the variable `LD_PRELOAD` answers 400, and the message names the file and the variable. Check: `make e2e` with `-run TestProfileExportsFiles` passes in CI. Moved from `launcher-helper-socket` (the e2e step needs the step wiring for a full run; the save check has unit tests 1.2a).
+- [x] 3.2 Add the e2e step `TestProfileExportsFiles` in the NEW file e2e/profile_exports_files_test.go. It saves a profile with the `exports.files` entry of `design.md` through the API and reads it back. A save with the variable `LD_PRELOAD` answers 400, and the message names the file and the variable. Check: `make e2e` with `-run TestProfileExportsFiles` passes in CI. Moved from `launcher-helper-socket` (the e2e step needs the step wiring for a full run; the save check has unit tests 1.2a).
 - [ ] 3.3 Run `make check` one time. Paste the output into the PR body. Check: zero findings.
