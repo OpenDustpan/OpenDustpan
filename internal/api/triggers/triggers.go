@@ -30,6 +30,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/trigger"
 )
 
@@ -291,6 +292,9 @@ func classifyJob(err error) (problem.Problem, bool) {
 			http.StatusBadRequest, errcode.JobInvalid), true
 	case errors.Is(err, job.ErrInvalid):
 		return problem.Refused(err, http.StatusBadRequest, errcode.JobInvalid), true
+	case errors.Is(err, runner.ErrPoolRequired):
+		return problem.New(http.StatusConflict, errcode.RunnerPoolRequired, problem.JobPoolRequired,
+			errcode.Identifier("purpose", "jobs"), errcode.Identifier("feature", "run-trigger")), true
 	case errors.Is(err, job.ErrUnsupported):
 		return problem.RefusedText(problem.Detail(err, job.ErrUnsupported),
 			http.StatusUnprocessableEntity, errcode.JobUnsupported), true

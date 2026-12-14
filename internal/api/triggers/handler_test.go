@@ -10,6 +10,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/trigger"
 )
 
@@ -585,6 +586,10 @@ func fireCases() []fireCase {
 			http.StatusForbidden,
 			"job.gate-enforced",
 			"",
+		},
+		{
+			"no job pool", ``, func(r *rig) { r.disp.err = runner.ErrPoolRequired }, http.StatusConflict,
+			"runner.pool-required", "",
 		},
 		{
 			"an unsupported operation",

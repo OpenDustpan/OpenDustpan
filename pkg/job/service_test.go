@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/runner"
 )
 
 var (
@@ -2246,11 +2247,11 @@ func TestStartRefusesWhenThePlannerRefuses(t *testing.T) {
 		err  error
 		want error
 	}{
-		{"zero pools", fmt.Errorf("%w: no pool", job.ErrUnsupported), job.ErrUnsupported},
+		{"zero pools", fmt.Errorf("%w: no pool", runner.ErrPoolRequired), runner.ErrPoolRequired},
 		{"two pools", fmt.Errorf("%w: two pools", job.ErrUnsupported), job.ErrUnsupported},
 		{"no code location", fmt.Errorf("%w: no location", job.ErrUnsupported), job.ErrUnsupported},
 		{"a connection of another namespace", fmt.Errorf("%w: connection", identity.ErrDenied), identity.ErrDenied},
-		{"a pool of another namespace", fmt.Errorf("%w: no pool", job.ErrInvalid), job.ErrInvalid},
+		{"a pool of another namespace", fmt.Errorf("%w: no pool", runner.ErrPoolRequired), runner.ErrPoolRequired},
 	}
 
 	for _, tt := range tests {

@@ -141,6 +141,11 @@ func RefusedText(text string, status int, code string) Problem {
 	return answer(status, code, refusal.Clean(text, MaxMessageBytes))
 }
 
+// JobPoolRequired gives the same next step for each feature that starts a job.
+// Keep pool names and store errors out of the answer.
+const JobPoolRequired = "Select a runner pool for jobs or make one with POST " +
+	"/api/dustpan/v1/namespaces/{namespace}/runner-pools and the purpose jobs (this route needs DUSTPAN_PUBLIC_URL)."
+
 // Detail returns the text that err holds after sentinel: a service puts the
 // sentinel before the detail, so the wrap prefix of the error never returns.
 // It returns the text of sentinel when err holds no detail after it, so the

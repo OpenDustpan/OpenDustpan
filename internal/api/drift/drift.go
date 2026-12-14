@@ -26,6 +26,7 @@ import (
 	coreinventory "opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/runner"
 )
 
 // ErrMissingDependency reports a Config without a required dependency.
@@ -212,6 +213,9 @@ func classifyStart(err error) (problem.Problem, bool) {
 			http.StatusBadRequest, errcode.JobInvalid), true
 	case errors.Is(err, job.ErrInvalid), errors.Is(err, drift.ErrInvalid):
 		return problem.Refused(err, http.StatusBadRequest, errcode.JobInvalid), true
+	case errors.Is(err, runner.ErrPoolRequired):
+		return problem.New(http.StatusConflict, errcode.RunnerPoolRequired, problem.JobPoolRequired,
+			errcode.Identifier("purpose", "jobs"), errcode.Identifier("feature", "drift-check")), true
 	case errors.Is(err, job.ErrUnsupported):
 		return problem.RefusedText(problem.Detail(err, job.ErrUnsupported),
 			http.StatusUnprocessableEntity, errcode.JobUnsupported), true

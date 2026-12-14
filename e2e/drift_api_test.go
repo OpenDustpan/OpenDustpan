@@ -504,8 +504,8 @@ func refusesBadChecks(ctx context.Context, t *testing.T, env *e2e.Env, r *driftR
 		"start with a pool that does not exist",
 		`{"pool":"nope","location":{"repository":"acme/infra","ref":"main"}}`,
 		nil,
-		http.StatusBadRequest,
-		"job.invalid",
+		http.StatusConflict,
+		"runner.pool-required",
 	)
 	refuse("start with no code location", `{"pool":"`+driftPool+`"}`, nil, http.StatusUnprocessableEntity,
 		"job.unsupported")

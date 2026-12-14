@@ -369,6 +369,7 @@ const (
 	ErrorCodeRunnerNotFound                        ErrorCode = "runner.not-found"
 	ErrorCodeRunnerPoolExists                      ErrorCode = "runner.pool-exists"
 	ErrorCodeRunnerPoolInUse                       ErrorCode = "runner.pool-in-use"
+	ErrorCodeRunnerPoolRequired                    ErrorCode = "runner.pool-required"
 	ErrorCodeRunnerRetired                         ErrorCode = "runner.retired"
 	ErrorCodeRunnerSweepNoFinish                   ErrorCode = "runner.sweep-no-finish"
 	ErrorCodeRunnerTfeAgentTokenRefused            ErrorCode = "runner.tfe-agent-token-refused"

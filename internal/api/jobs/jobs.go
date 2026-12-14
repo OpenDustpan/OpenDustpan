@@ -337,6 +337,9 @@ func classifyJobRefusal(err error) (problem.Problem, bool) {
 			http.StatusBadRequest, errcode.JobInvalid), true
 	case errors.Is(err, job.ErrInvalid):
 		return problem.Refused(err, http.StatusBadRequest, errcode.JobInvalid), true
+	case errors.Is(err, runner.ErrPoolRequired):
+		return problem.New(http.StatusConflict, errcode.RunnerPoolRequired, problem.JobPoolRequired,
+			errcode.Identifier("purpose", "jobs"), errcode.Identifier("feature", "job-start")), true
 	case errors.Is(err, job.ErrUnsupported):
 		return problem.RefusedText(problem.Detail(err, job.ErrUnsupported),
 			http.StatusUnprocessableEntity, errcode.JobUnsupported), true

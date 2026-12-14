@@ -4,6 +4,7 @@ runner.limit
 runner.not-found
 runner.pool-exists
 runner.pool-in-use
+runner.pool-required feature:identifier purpose:identifier
 runner.retired
 runner.sweep-no-finish
 runner.tfe-agent-token-refused namespace:identifier pool:identifier

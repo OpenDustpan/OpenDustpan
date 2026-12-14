@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/trigger"
 )
 
@@ -30,7 +31,8 @@ func TestDenialWinsOverTheRefusals(t *testing.T) {
 	sentinels := []error{
 		triggersapi.ErrNotFound, trigger.ErrNotFound, namespace.ErrNotFound, triggersapi.ErrBody,
 		triggersapi.ErrKeyUnsupported, idempotency.ErrInvalidKey, trigger.ErrInvalid, trigger.ErrDisabled,
-		job.ErrNotFound, job.ErrInvalid, job.ErrUnsupported, job.ErrPolicyDenied, job.ErrGateEnforced,
+		job.ErrNotFound, job.ErrInvalid, runner.ErrPoolRequired,
+		job.ErrUnsupported, job.ErrPolicyDenied, job.ErrGateEnforced,
 		job.ErrAgentDenied, job.ErrKeyConflict, job.ErrFrozen, job.ErrLimit,
 		&manuallock.LockedError{
 			Lock: manuallock.Lock{

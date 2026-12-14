@@ -14,11 +14,13 @@ import (
 	"opendustpan.org/opendustpan/internal/api/admit"
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/api/refusal"
+	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/requestfacts"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/drift"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/runner"
 )
 
 const (
@@ -199,6 +201,8 @@ func refusalReason(err error) (string, bool) {
 		return reasonFrozen, true
 	case errors.Is(err, job.ErrLimit):
 		return reasonLimit, true
+	case errors.Is(err, runner.ErrPoolRequired):
+		return errcode.RunnerPoolRequired, true
 	case errors.Is(err, job.ErrUnsupported):
 		return reasonUnsupported, true
 	default:

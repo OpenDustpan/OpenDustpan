@@ -46,6 +46,8 @@ var (
 	// ErrImmutable reports a change to a field that cannot change after the
 	// creation of a pool: its purpose and its namespace.
 	ErrImmutable = errors.New("this field of the runner pool cannot change")
+	// ErrPoolRequired reports a start without a usable runner pool.
+	ErrPoolRequired = errors.New("a runner pool is required")
 	// ErrPoolInUse reports a delete of a pool that a job that did not end,
 	// or a sweep target, still names.
 	ErrPoolInUse = errors.New("runner pool is in use")

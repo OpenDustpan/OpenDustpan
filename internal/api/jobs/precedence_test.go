@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/runner"
 )
 
 // TestDenialWinsOverTheRefusals proves that a denial wins over every refusal
@@ -25,6 +26,7 @@ func TestDenialWinsOverTheRefusals(t *testing.T) {
 	sentinels := []error{
 		jobsapi.ErrNotFound, job.ErrNotFound, namespace.ErrNotFound, jobsapi.ErrBody,
 		idempotency.ErrInvalidKey, job.ErrKeyConflict, namespace.ErrFenced, job.ErrInvalid,
+		runner.ErrPoolRequired,
 		job.ErrUnsupported, job.ErrPolicyDenied, job.ErrGateEnforced, job.ErrAgentDenied,
 		job.ErrFrozen, job.ErrLimit,
 	}

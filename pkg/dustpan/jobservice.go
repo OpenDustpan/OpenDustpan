@@ -675,7 +675,7 @@ func (p settingsPlanner) defaultConnection(ctx context.Context, ns namespace.Nam
 }
 
 // poolName returns the name of the job pool of ns with the ID id. A setting
-// that names a pool which does not exist gives job.ErrInvalid.
+// that names a pool which does not exist gives runner.ErrPoolRequired.
 func (p settingsPlanner) poolName(ctx context.Context, ns namespace.Name, id string) (string, error) {
 	pools, err := p.base.pools.Pools(ctx, ns)
 	if err != nil {
@@ -687,7 +687,7 @@ func (p settingsPlanner) poolName(ctx context.Context, ns namespace.Name, id str
 	})
 	if i < 0 {
 		return "", fmt.Errorf("%w: the pool in the settings of the unit is not a runner pool for jobs in namespace %s",
-			job.ErrInvalid, ns)
+			runner.ErrPoolRequired, ns)
 	}
 
 	return pools[i].Name, nil
@@ -859,7 +859,7 @@ func (p jobPlanner) poolID(ctx context.Context, ns namespace.Name, name string) 
 			// always holds the whole step.
 			return "", fmt.Errorf("%w: the namespace has no runner pool for jobs: make one with POST "+
 				"/api/dustpan/v1/namespaces/{namespace}/runner-pools and the purpose jobs (this route needs DUSTPAN_PUBLIC_URL)",
-				job.ErrUnsupported)
+				runner.ErrPoolRequired)
 		default:
 			return "", fmt.Errorf("%w: the namespace has more than one runner pool for jobs, so there is no "+
 				"default pool", job.ErrUnsupported)
@@ -868,7 +868,7 @@ func (p jobPlanner) poolID(ctx context.Context, ns namespace.Name, name string) 
 
 	i := slices.IndexFunc(pools, func(pl runner.Pool) bool { return pl.Name == name })
 	if i < 0 {
-		return "", fmt.Errorf("%w: namespace %s has no runner pool %q for jobs", job.ErrInvalid, ns, name)
+		return "", fmt.Errorf("%w: namespace %s has no runner pool %q for jobs", runner.ErrPoolRequired, ns, name)
 	}
 
 	return pools[i].ID, nil

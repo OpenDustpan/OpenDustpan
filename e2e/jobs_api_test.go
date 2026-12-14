@@ -159,6 +159,11 @@ func jobsScenario(t *testing.T, env *e2e.Env) {
 		Want: http.StatusCreated, Scheme: "", Check: nil,
 	})
 	env.APIStepA(ctx, t, e2e.APIStepSpec{
+		UserAgent: jobsAgent, Name: "start before the first pool exists", Method: http.MethodPost,
+		Path: jobsRoute, Body: noPoolBody(), Want: http.StatusConflict, Scheme: "token",
+		Check: codeCheck("runner.pool-required"),
+	})
+	env.APIStepA(ctx, t, e2e.APIStepSpec{
 		UserAgent: jobsAgent, Name: "create the runner pool", Method: http.MethodPost,
 		Path: "/api/dustpan/v1/namespaces/" + e2e.Namespace + "/runner-pools",
 		Body: `{"name":"` + jobsPool + `","purpose":"jobs"}`,
@@ -515,7 +520,7 @@ func refusesBadStarts(ctx context.Context, t *testing.T, env *e2e.Env) {
 		code       string
 	}{
 		{"a start with an invalid pool name", startBody("a b", "plan"), http.StatusBadRequest, "job.invalid"},
-		{"a start in a pool that does not exist", startBody("nowhere", "plan"), http.StatusBadRequest, "job.invalid"},
+		{"a start in a pool that does not exist", startBody("nowhere", "plan"), http.StatusConflict, "runner.pool-required"},
 		{"a start of an apply", startBody(jobsPool, "apply"), http.StatusUnprocessableEntity, "job.unsupported"},
 		{
 			"a start with an operation that does not exist", startBody(jobsPool, "reboot"), http.StatusBadRequest,

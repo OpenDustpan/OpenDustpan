@@ -50,8 +50,8 @@ func (*Executor) Kind() job.ExecutorKind { return job.ExecutorRunner }
 // operation of spec, job.ErrUnsupported when a runner cannot do the
 // operation, and job.ErrInvalid, wrapped with the reason, for a spec with
 // steps that fail job.ValidateSteps, with a step in a phase that the job does
-// not have, with no pool, or with a pool of another namespace than the unit
-// or one that runs no jobs. A pool that does not exist is job.ErrInvalid too.
+// not have. It returns ErrPoolRequired when the pool is missing or cannot
+// run jobs for the namespace of the unit.
 func (e *Executor) Phases(ctx context.Context, spec job.Spec) ([]job.PhaseKind, error) {
 	if spec.Executor != job.ExecutorRunner {
 		return nil, fmt.Errorf("%w: the runner executor does not run %q jobs", job.ErrInvalid, spec.Executor)
@@ -85,21 +85,21 @@ func (e *Executor) Phases(ctx context.Context, spec job.Spec) ([]job.PhaseKind, 
 	}
 
 	if spec.Pool == "" {
-		return nil, fmt.Errorf("%w: a runner job needs a pool", job.ErrInvalid)
+		return nil, fmt.Errorf("%w: a runner job needs a pool", ErrPoolRequired)
 	}
 
 	pool, err := e.pools.Pool(ctx, spec.Pool)
 
 	switch {
 	case errors.Is(err, ErrNotFound):
-		return nil, fmt.Errorf("%w: pool %q does not exist", job.ErrInvalid, spec.Pool)
+		return nil, fmt.Errorf("%w: pool %q does not exist", ErrPoolRequired, spec.Pool)
 	case err != nil:
 		return nil, fmt.Errorf("pool %s: %w", spec.Pool, err)
 	}
 
 	err = CheckJobPool(&pool, spec.Unit.Namespace())
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", job.ErrInvalid, err)
+		return nil, fmt.Errorf("%w: %w", ErrPoolRequired, err)
 	}
 
 	return kinds, nil
