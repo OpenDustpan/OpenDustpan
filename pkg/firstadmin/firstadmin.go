@@ -99,6 +99,10 @@ const (
 	LifetimeMs = int64(Lifetime / time.Millisecond)
 	// DigestLength is the length of the hex form of a digest.
 	DigestLength = 64
+	// AbsentDigest is the digest that the compare of an absent code row uses. It
+	// has the length of a digest, so that the compare of an absent code takes the
+	// same time as the compare of a wrong code. It is not the digest of any code.
+	AbsentDigest = "0000000000000000000000000000000000000000000000000000000000000000"
 	// Role is the one role the code gives.
 	Role = "site-administrator"
 )
@@ -396,11 +400,13 @@ func CheckRedeem(f Facts) error {
 // checkCode applies the rules of the code row to the facts: it exists, it has
 // not expired, the digest matches and it names the person of the session.
 func checkCode(f Facts) error {
-	// The compare runs even when no code row exists, so that the time of an
-	// absent code and a wrong code is the same.
+	// The compare runs even when no code row exists, and on a text of the
+	// length of a digest: the compare of two texts of different lengths ends at
+	// once, so an empty text would make the absent code faster than a wrong
+	// code.
 	digest := f.CodeDigest
 	if !f.HaveCode {
-		digest = ""
+		digest = AbsentDigest
 	}
 
 	match := DigestsEqual(digest, f.InDigest)

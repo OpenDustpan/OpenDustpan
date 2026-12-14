@@ -33,7 +33,7 @@ func trustToken(principalID string) (accesstoken.Token, accesstoken.Digest) {
 	t := accesstoken.Token{
 		CreatedAt: at, ExpiresAt: at.Add(time.Hour), LastUsedAt: time.Time{}, RevokedAt: time.Time{},
 		DisabledAt: time.Time{}, ID: ident.NewID("tok-"), PrincipalID: principalID, Name: "trust rule",
-		Kind: accesstoken.KindJWTExchange, ReplacedBy: "", CreatedBy: "trust-rule",
+		Kind: accesstoken.KindJWTExchange, ReplacedBy: "", CreatedBy: "trust-rule", MakerID: "",
 	}
 
 	var d accesstoken.Digest

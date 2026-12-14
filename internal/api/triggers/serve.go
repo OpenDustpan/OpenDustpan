@@ -14,12 +14,10 @@ import (
 	"opendustpan.org/opendustpan/internal/api/faultlog"
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/refusal"
-	"opendustpan.org/opendustpan/internal/clientip"
 	"opendustpan.org/opendustpan/internal/cron"
 	"opendustpan.org/opendustpan/internal/driftsvc"
-	"opendustpan.org/opendustpan/internal/requestid"
+	"opendustpan.org/opendustpan/internal/requestfacts"
 	"opendustpan.org/opendustpan/internal/sessionauth"
-	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -334,11 +332,13 @@ func (h *Handler) manageError(r *http.Request, p identity.Principal, err error) 
 
 // requestInfo describes the request for the audit entry of a change.
 func requestInfo(r *http.Request) trigger.RequestInfo {
+	facts := requestfacts.Read(r, sessionauth.AuditChannel(r, channelHeader))
+
 	return trigger.RequestInfo{
-		Channel:   sessionauth.AuditChannel(r, channelHeader),
-		SourceIP:  clientip.String(r),
-		UserAgent: audit.UserAgentFromHeader(apidesc.Header(r, "User-Agent")),
-		RequestID: requestid.FromContext(r.Context()),
+		Channel:   facts.Channel(),
+		SourceIP:  facts.SourceIP(),
+		UserAgent: facts.UserAgent(),
+		RequestID: facts.RequestID(),
 	}
 }
 

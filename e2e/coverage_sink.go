@@ -51,6 +51,7 @@ func coverageSinkRoutes(tb testing.TB) []RouteRef {
 	handler, err := notificationsapi.NewHandler(notificationsapi.Config{
 		Sinks:          svc,
 		Subscriptions:  subscriptions,
+		Principals:     coveragePrincipals{},
 		Authenticator:  coverageAuthenticator{},
 		Authorizer:     coverageAuthorizer{},
 		Sessions:       nil,

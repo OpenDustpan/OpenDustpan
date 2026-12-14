@@ -1001,7 +1001,7 @@ func (h *Handler) readStepEnd(
 ) (protocol.StepEnd, *job.RunAs, bool) {
 	req := protocol.StepEnd{
 		ExitCode: 0, StartedAt: time.Time{}, FinishedAt: time.Time{}, LogChunks: 0, LogSHA256: "",
-		CleanupMode: "", SweepFailure: "", RunAs: nil,
+		CleanupMode: "", SweepFailure: "", RunAs: nil, HelperDenials: nil,
 	}
 
 	err := decodeBody(c.body, &req)
@@ -1095,6 +1095,15 @@ func (h *Handler) stepEnd(w http.ResponseWriter, r *http.Request, c *call) {
 
 			return
 		}
+	}
+
+	// The helper denials need their entry before the answer too, for the same
+	// reason: when the write fails, the answer is 503, and the retry of the end
+	// writes the entry.
+	if err = h.recordHelperDenials(r, c, &sp, name, req.HelperDenials); err != nil {
+		h.writeError(ctx, w, err)
+
+		return
 	}
 
 	w.WriteHeader(http.StatusNoContent)
@@ -1346,8 +1355,105 @@ func checkStepEnd(req *protocol.StepEnd) error {
 	case req.LogChunks > 0 && !job.ValidHash(req.LogSHA256):
 		return fmt.Errorf("%w: the hash of the log is not a SHA-256 in hex", runner.ErrInvalid)
 	default:
+		return checkHelperDenials(req.HelperDenials)
+	}
+}
+
+// maxHelperDenialEntries bounds the entries of the helper denials of a step
+// end: one entry for each reason.
+const maxHelperDenialEntries = 5
+
+// checkHelperDenials checks the helper denials of a step end. Each entry has a
+// known reason, at most once, and a count from 1 to protocol.MaxHelperDenialCount.
+//
+// Defense in depth: the launcher builds these entries from its own reasons; this
+// check stays so that a launcher of another release, or another client, cannot
+// store an unknown reason or an unbounded count. It does not rely on the audit
+// store or on the decoder.
+func checkHelperDenials(ds []protocol.HelperDenial) error {
+	if len(ds) > maxHelperDenialEntries {
+		return fmt.Errorf("%w: a step end has at most %d helper denial entries", runner.ErrInvalid,
+			maxHelperDenialEntries)
+	}
+
+	seen := make(map[protocol.HelperDeniedReason]bool, len(ds))
+
+	for _, d := range ds {
+		// Defense in depth: the reason enum below refuses a line break too; this
+		// check stays so that the text of the audit entry never holds one.
+		if strings.ContainsAny(string(d.Reason), "\r\n") {
+			return fmt.Errorf("%w: the helper denial reason has a line break", runner.ErrInvalid)
+		}
+
+		if !knownHelperReason(d.Reason) {
+			return fmt.Errorf("%w: the helper denial reason is not valid", runner.ErrInvalid)
+		}
+
+		if seen[d.Reason] {
+			return fmt.Errorf("%w: a helper denial reason is listed twice", runner.ErrInvalid)
+		}
+
+		seen[d.Reason] = true
+
+		if d.Count < 1 || d.Count > protocol.MaxHelperDenialCount {
+			return fmt.Errorf("%w: a helper denial count is 1 to %d", runner.ErrInvalid,
+				protocol.MaxHelperDenialCount)
+		}
+	}
+
+	return nil
+}
+
+// knownHelperReason reports whether r is one of the reasons of the helper socket.
+func knownHelperReason(r protocol.HelperDeniedReason) bool {
+	switch r {
+	case protocol.HelperDeniedPeer, protocol.HelperDeniedPeerCred, protocol.HelperDeniedRequest,
+		protocol.HelperDeniedLimit, protocol.HelperDeniedDeadline:
+		return true
+	default:
+		return false
+	}
+}
+
+// actionHelperDenied is the action of the audit entry of the connections that
+// the helper socket of a step refused.
+const actionHelperDenied identity.Action = "runner.helper.denied"
+
+// recordHelperDenials writes the audit entry of the helper denials of a step
+// end, with the outcome denied. The entry names each reason and its count. A
+// step end with no denial writes no entry.
+func (h *Handler) recordHelperDenials(
+	r *http.Request, c *call, sp *sessionPhase, step string, denials []protocol.HelperDenial,
+) error {
+	if len(denials) == 0 {
 		return nil
 	}
+
+	ctx := r.Context()
+	ns := sp.pool.Namespace
+
+	fence, err := h.fenceOf(r, ns)
+	if err != nil {
+		return fmt.Errorf("%w: %w", namespace.ErrUnavailable, err)
+	}
+
+	parts := make([]string, 0, len(denials))
+	for _, d := range denials {
+		parts = append(parts, fmt.Sprintf("%s %d", d.Reason, d.Count))
+	}
+
+	rule := runner.AuditRule{Action: actionHelperDenied, Kind: audit.KindChange}
+	e := h.entry(r, ns, c.session.Runner, rule, h.now())
+	e.Outcome = audit.OutcomeDenied
+	e.JobID = string(sp.claim.Job)
+	e.Reason = fmt.Sprintf("helper connections refused: %s; claim %s token %d; job %s; step %s",
+		strings.Join(parts, ", "), c.session.Operation, c.session.Token, e.JobID, step)
+
+	if _, err = h.audit.Append(ctx, fence, e); err != nil {
+		return fmt.Errorf("%w: append the entry of the helper denials: %w", namespace.ErrUnavailable, err)
+	}
+
+	return nil
 }
 
 // putLog stores one chunk of the log of a step. The proof signed the hash of

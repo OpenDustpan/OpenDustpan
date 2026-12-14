@@ -130,6 +130,7 @@ func (d devDeps) accessFor(t *testing.T, parts devParts) *access.Service {
 			Reach: access.ReachConfig{
 				Settings: access.FixedSettings(true),
 				Grants:   d.st, Roles: d.st, Callers: d.st, Principals: d.st, Collections: nil, Units: d.st,
+				Now: nil,
 			},
 			Now: nil, NewID: nil, BootstrapAdmins: nil, Settings: nil, LimitGroups: nil,
 		})

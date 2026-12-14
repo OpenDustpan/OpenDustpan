@@ -76,6 +76,7 @@ func serviceOver(t *testing.T, f *fixture, st accesstoken.Store) *accesstoken.Se
 			Principals:  f.store,
 			Collections: nil,
 			Units:       nil,
+			Now:         nil,
 		},
 		Logger: nil, Now: f.clock.Now, NewID: nil,
 	})

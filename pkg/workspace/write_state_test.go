@@ -630,7 +630,7 @@ func TestForceUnlockRefusesAnotherHolderOfTheSameLockID(t *testing.T) {
 	_, _, err := f.svc.ForceUnlockLock(
 		ctx,
 		f.ws.ID,
-		workspace.Lock{LockedAt: time.Time{}, ID: "lock-x", Holder: "bob", Reason: ""},
+		workspace.Lock{LockedAt: time.Time{}, ID: "lock-x", Holder: "bob", Reason: "", TokenID: "", JobID: ""},
 		"admin",
 		admin,
 		nil,
@@ -647,7 +647,7 @@ func TestForceUnlockRefusesAnotherHolderOfTheSameLockID(t *testing.T) {
 	_, _, err = f.svc.ForceUnlockLock(
 		ctx,
 		f.ws.ID,
-		workspace.Lock{LockedAt: time.Time{}, ID: "lock-x", Holder: "bob", Reason: ""},
+		workspace.Lock{LockedAt: time.Time{}, ID: "lock-x", Holder: "bob", Reason: "", TokenID: "", JobID: ""},
 		"admin",
 		admin,
 		nil,

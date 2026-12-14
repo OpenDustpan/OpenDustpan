@@ -429,11 +429,13 @@ func checkPersonalTokens(ctx context.Context, t *testing.T, env *e2e.Env) {
 		want                      int
 	}{
 		{http.MethodGet, own, "", `"nextPageToken":""`, http.StatusOK},
-		{http.MethodGet, own + "?status=active", "", "", http.StatusBadRequest},
+		{http.MethodGet, own + "?status=active", "", personal.ID, http.StatusOK},
+		{http.MethodGet, own + "?status=gone", "", "request.invalid-query", http.StatusBadRequest},
+		{http.MethodGet, own + "?status=active&status=ended", "", "request.invalid-query", http.StatusBadRequest},
 		{http.MethodPost, own, `{"name":"mine"}`, "", http.StatusForbidden},
 		{http.MethodPost, own + "/" + personal.ID + "/rotate", `{}`, "", http.StatusForbidden},
 		{http.MethodDelete, own + "/" + spare.ID, "", "", http.StatusNoContent},
-		{http.MethodGet, own + "?status=ended", "", "", http.StatusBadRequest},
+		{http.MethodGet, own + "?status=ended", "", spare.ID, http.StatusOK},
 	} {
 		status, body, err := env.ServerAPIStatusAs(ctx, personal.Secret, step.method, step.path, step.body)
 		if err != nil || status != step.want {

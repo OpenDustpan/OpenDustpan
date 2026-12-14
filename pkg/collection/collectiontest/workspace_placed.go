@@ -20,7 +20,7 @@ func newOpenTofuWorkspace(t *testing.T, ns namespace.Name, name string) workspac
 		NamespaceID: "",
 		CreatedAt:   now(),
 		UpdatedAt:   now(),
-		Lock:        workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
+		Lock:        workspace.Lock{TokenID: "", JobID: "", LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
 		LastRelease: workspace.NoRelease(),
 		ID:          workspace.ID(ident.NewID("ws-")),
 		Ref:         workspace.Ref{Namespace: ns, Name: mustWorkspaceName(t, name)},

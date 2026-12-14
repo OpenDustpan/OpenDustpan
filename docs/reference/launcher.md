@@ -167,6 +167,9 @@ A helper mode stops with 0 when it answered, and with 1 when it failed.
   profile "<name>"`. A tool step with no profile runs with no credential,
   and its log starts with the line `dustpan-launcher: this launcher release
   gives no credentials to a tool step`.
+  The guide [Credential files for tool
+  steps](../guides/launcher-credentials.md) says what a profile can hold and
+  what the launcher does today.
 - **Plans.** The launcher does not upload the outputs of a step. A step
   with an output that a later phase of the job needs fails before its
   program starts, with the reason `this launcher release cannot upload

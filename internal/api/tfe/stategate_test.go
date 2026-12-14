@@ -566,7 +566,7 @@ func (h heldWorkspaces) GetByID(ctx context.Context, id workspace.ID) (workspace
 	}
 
 	w, err := h.writeCounter.GetByID(ctx, id)
-	w.Lock = workspace.Lock{LockedAt: time.Now(), ID: "lock-1", Holder: "bob", Reason: ""}
+	w.Lock = workspace.Lock{LockedAt: time.Now(), ID: "lock-1", Holder: "bob", Reason: "", TokenID: "", JobID: ""}
 
 	return w, err
 }
@@ -640,9 +640,9 @@ func (f *flipWorkspaces) GetByID(ctx context.Context, id workspace.ID) (workspac
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	w.Lock = workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""}
+	w.Lock = workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: "", JobID: ""}
 	if f.held(f.lockCalls) {
-		w.Lock = workspace.Lock{LockedAt: time.Now(), ID: "lock-1", Holder: "bob", Reason: ""}
+		w.Lock = workspace.Lock{LockedAt: time.Now(), ID: "lock-1", Holder: "bob", Reason: "", TokenID: "", JobID: ""}
 	}
 
 	return w, err
@@ -812,8 +812,8 @@ func TestEveryWriteRouteMeetsTheGates(t *testing.T) {
 	noStateWrite := map[string]string{
 		"POST /api/v2/organizations/{organization}/workspaces": "the create of a workspace writes no state",
 		"POST /api/v2/workspaces/{id}/actions/unlock":          "the holder ends its own lock, which met the gates",
-		"POST /api/v2/workspaces/{id}/state-versions": "a state version needs the lock, which met the gates; " +
-			"a state version with no lock is the unchecked path opentofu.tfe.state-version-without-lock",
+		"POST /api/v2/workspaces/{id}/state-versions": "a declare under the lock met the gates; a declare " +
+			"without the lock meets them in the route, and TestUnlockedDeclareMeetsTheAccessLimit proves it",
 		"PUT /api/v2/state-uploads/{id}/{token}":      "the upload of a state version that the lock holder made",
 		"PUT /api/v2/json-state-uploads/{id}/{token}": "the upload of a state version that the lock holder made",
 	}

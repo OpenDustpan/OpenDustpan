@@ -67,6 +67,7 @@ func TestBearerOfOldKindTokenAnswers401(t *testing.T) {
 		Reach: access.ReachConfig{
 			Settings: access.FixedSettings(true),
 			Grants:   st, Roles: st, Callers: st, Principals: st, Collections: stubCollections{}, Units: st,
+			Now: nil,
 		},
 		Logger: nil, Now: func() time.Time { return at }, NewID: nil,
 	})

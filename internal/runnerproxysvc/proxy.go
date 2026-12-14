@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/jobproxy"
 	"opendustpan.org/opendustpan/pkg/launcher/proxy"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
@@ -267,6 +268,84 @@ const statusProxyAuthRequired = 407
 // It is a fixed text.
 const refusalAnswer = "HTTP/1.1 407 Proxy Authentication Required\r\n" +
 	"Proxy-Authenticate: Basic realm=\"job proxy\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+
+// RenderedConfig is the configuration of a job proxy from the parts that a
+// coordinator rendered and checked: the rendered rules, the ranges of the
+// pool and the credential of its upstream proxy. The proxy mode of the
+// launcher binary builds its server with it.
+type RenderedConfig struct {
+	// Rendered holds the rendered proxy rules of the claim, with the built-in
+	// tunnel rule to the server. It must hold at least one rule.
+	Rendered jobproxy.Rendered
+	// Operation is the operation of the job. It must be valid.
+	Operation jobproxy.Operation
+	// Unit names the unit of the claim in each record. It may be empty.
+	Unit string
+	// AllowedRanges are the private ranges of the pool that the proxy may
+	// open, for example "10.20.0.0/16".
+	AllowedRanges []string
+	// UpstreamURL is the upstream proxy of the pool, or empty for none.
+	UpstreamURL string
+	// UpstreamCredential is the credential of the upstream proxy of the
+	// pool. It is nil when the pool has no upstream proxy, or when that
+	// proxy needs none.
+	UpstreamCredential *protocol.UpstreamCredentialResponse
+	// Log is the job log. It is required.
+	Log io.Writer
+	// Resolver resolves host names. Nil means the resolver of the system.
+	Resolver proxy.Resolver
+
+	// loopbackForTests lets the loopback addresses pass the outbound guard.
+	// Only the tests set it.
+	loopbackForTests bool
+}
+
+// NewRendered builds the job proxy of one claim from the parts that a
+// coordinator rendered and checked. It returns ErrNoRules when the rendered
+// rules hold no rule, an error that wraps ErrAssignment for parts that it
+// cannot apply, and ErrNoLog when Log is nil.
+func NewRendered(cfg *RenderedConfig) (*Server, error) {
+	if len(cfg.Rendered.Rules()) == 0 {
+		return nil, ErrNoRules
+	}
+
+	guard, err := NewGuard(cfg.AllowedRanges)
+	if err != nil {
+		return nil, err
+	}
+
+	if cfg.loopbackForTests {
+		guard.rules.LoopbackForTests = true
+	}
+
+	blocked, err := NewBlockedLog(cfg.Log)
+	if err != nil {
+		return nil, err
+	}
+
+	pc := proxy.Config{
+		Rendered: cfg.Rendered, Operation: cfg.Operation, Job: "", Phase: "", Unit: cfg.Unit,
+		Egress: guard.rules, Credentials: nil, Trust: nil, SystemRoots: nil,
+		Records: blocked, RecordBuffer: 0, RecordRetry: 0, Resolver: cfg.Resolver,
+		CALifetime: claimCALifetime, Now: nil,
+		Limits: proxy.Limits{
+			HeaderTimeout: 0, HandshakeTimeout: 0, DialTimeout: 0, ResponseHeaderTimeout: 0,
+			IdleTimeout: 0, MaxHeaderBytes: 0, MaxRequestBody: 0, MaxConnections: 0,
+		},
+	}
+
+	up, set, err := upstreamOf(cfg.UpstreamURL, cfg.UpstreamCredential)
+	if err != nil {
+		return nil, err
+	}
+
+	var upstream *proxy.UpstreamProxy
+	if set {
+		upstream = &up
+	}
+
+	return newProxyServer(guard, &pc, blocked, upstream)
+}
 
 // New builds the job proxy of one claim from its assignment. It returns
 // ErrNoRules when the assignment has no proxy rules: a unit with no proxy

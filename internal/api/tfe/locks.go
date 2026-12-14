@@ -102,6 +102,25 @@ func (h *Handler) lockHolder(ctx context.Context, id workspace.ID) (workspace.Wo
 	return ws, ws.Lock.Holder, nil
 }
 
+// requireEnabled returns an error that matches tofuunit.ErrPlacementOff when
+// the Placer cannot check collections. It writes a denied entry for the
+// refusal, so a user can ask why the write failed. A failed audit write is
+// logged and counted by the recorder, and the call stays refused: the refusal
+// does not depend on the entry.
+func (h *Handler) requireEnabled(r *http.Request, p identity.Principal, obj identity.Object) error {
+	err := h.placer.RequireEnabled(obj)
+	if err == nil {
+		return nil
+	}
+
+	h.guard.Record(r.Context(), r, p, refusal.Denial{
+		Action: identity.ActionUnitWrite, Object: obj, Reason: "workspace placement is not enabled",
+		ReasonWithin: nil, Window: 0,
+	})
+
+	return err
+}
+
 // requireMember refuses a write to a workspace that no collection holds. It
 // returns an error that matches tofuunit.ErrPlacementOff when the Placer cannot
 // check collections, and an error that matches collection.ErrNoCollection when
@@ -110,16 +129,47 @@ func (h *Handler) lockHolder(ctx context.Context, id workspace.ID) (workspace.Wo
 //
 // Defense in depth: the service checks the membership too; this check stays so
 // that a service that lets the write through still gets the 409 of this layer.
-func (h *Handler) requireMember(obj identity.Object, ws workspace.Workspace) error {
-	if err := h.placer.RequireEnabled(obj); err != nil {
+func (h *Handler) requireMember(
+	r *http.Request,
+	p identity.Principal,
+	obj identity.Object,
+	ws workspace.Workspace,
+) error {
+	if err := h.requireEnabled(r, p, obj); err != nil {
 		return err
 	}
 
 	if !ws.InCollection {
+		h.recordNoCollection(r, p, obj)
+
 		return fmt.Errorf("write to %s: %w", ws.Ref, collection.ErrNoCollection)
 	}
 
 	return nil
+}
+
+// recordNoCollection writes the denied entry of a write to a workspace that no
+// collection holds. A failed audit write is logged and counted by the recorder,
+// and the call stays refused: the refusal does not depend on the entry.
+func (h *Handler) recordNoCollection(r *http.Request, p identity.Principal, obj identity.Object) {
+	h.guard.Record(r.Context(), r, p, refusal.Denial{
+		Action: identity.ActionUnitWrite, Object: obj, Reason: "workspace is in no collection",
+		ReasonWithin: nil, Window: 0,
+	})
+}
+
+// recordServiceNoCollection writes the denied entry for a refusal of the
+// service with collection.ErrNoCollection and does nothing for any other
+// error. The handler check of requireMember writes its own entry, so this
+// entry is for the write that a race lets past that check.
+//
+// Defense in depth: requireMember refuses a workspace that its read showed in
+// no collection; this entry does not rely on that read, so a refusal of the
+// service after a race still leaves an entry.
+func (h *Handler) recordServiceNoCollection(r *http.Request, p identity.Principal, obj identity.Object, err error) {
+	if errors.Is(err, collection.ErrNoCollection) {
+		h.recordNoCollection(r, p, obj)
+	}
 }
 
 // lockWorkspace serves POST /api/v2/workspaces/{id}/actions/lock.
@@ -165,7 +215,7 @@ func (h *Handler) lockWorkspace(
 		return
 	}
 
-	if err = h.requireMember(obj, ws); err != nil {
+	if err = h.requireMember(r, p, obj, ws); err != nil {
 		h.writeError(ctx, w, err)
 
 		return
@@ -191,7 +241,7 @@ func (h *Handler) lockWorkspace(
 		return
 	}
 
-	if err = h.requireMember(obj, ws); err != nil {
+	if err = h.requireMember(r, p, obj, ws); err != nil {
 		h.writeError(ctx, w, err)
 
 		return
@@ -226,7 +276,13 @@ func (h *Handler) lockOnce(ctx context.Context, c lockCall) bool {
 		return false
 	}
 
-	locked, err := h.workspaces.LockForJobInCollection(ctx, c.id, c.p.Subject, c.reason, c.p.JobTokenID())
+	locked, err := h.workspaces.LockForJobInCollection(
+		workspace.WithLockToken(ctx, c.p.TokenID),
+		c.id,
+		c.p.Subject,
+		c.reason,
+		c.p.JobTokenID(),
+	)
 
 	switch {
 	case err == nil:
@@ -236,6 +292,7 @@ func (h *Handler) lockOnce(ctx context.Context, c lockCall) bool {
 	case errors.Is(err, workspace.ErrConcurrentModification):
 		return true
 	default:
+		h.recordServiceNoCollection(c.r, c.p, c.obj, err)
 		h.writeError(ctx, c.w, err)
 	}
 
@@ -264,15 +321,21 @@ func (h *Handler) writeLockRefusal(ctx context.Context, w http.ResponseWriter, i
 // workspace service applies that rule: the protocol sends no lock ID, so the
 // handler has no check of its own to make before it.
 func (h *Handler) unlockWorkspace(
-	w http.ResponseWriter, r *http.Request, p identity.Principal, _ identity.Object,
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object,
 ) {
 	ctx := r.Context()
 	id := workspace.ID(r.PathValue("id"))
 
 	// The job of a job token is the origin of the release: the state version
 	// that the release publishes records it.
-	unlocked, err := h.workspaces.Unlock(workspace.WithJob(ctx, p.JobTokenID()), id, p.Subject)
+	unlocked, err := h.workspaces.Unlock(
+		workspace.WithLockToken(workspace.WithJob(ctx, p.JobTokenID()), p.TokenID), id, p.Subject,
+	)
 	if err != nil {
+		if errors.Is(err, workspace.ErrLockTokenMismatch) {
+			h.recordUnlockDenied(r, p, obj)
+		}
+
 		if errors.Is(err, workspace.ErrLockedByOther) {
 			h.writeClassError(ctx, w, lockConflict(id, h.refusingHolder(ctx, id, err)))
 
@@ -285,6 +348,17 @@ func (h *Handler) unlockWorkspace(
 	}
 
 	h.writeWorkspace(ctx, w, http.StatusOK, p, unlocked)
+}
+
+// recordUnlockDenied writes the denied entry of an unlock by a token that did
+// not take the lock. A failed audit write is logged and counted by the
+// recorder, and the call stays refused. The caller reads the refusal as a
+// lock conflict and can run force-unlock.
+func (h *Handler) recordUnlockDenied(r *http.Request, p identity.Principal, obj identity.Object) {
+	h.guard.Record(r.Context(), r, p, refusal.Denial{
+		Action: identity.ActionUnitWrite, Object: obj, Reason: "the lock was taken with another token or job",
+		ReasonWithin: nil, Window: 0,
+	})
 }
 
 // forceUnlockAttributes holds the attributes of a force-unlock body. Every
@@ -409,7 +483,14 @@ func (h *Handler) forceUnlockWorkspace(
 		return h.appendOverrideAudit(r, p, obj, identity.ActionUnitWriteForced, "")
 	}
 
-	expect := workspace.Lock{LockedAt: time.Time{}, ID: attrs.LockID, Holder: attrs.LockHolder, Reason: ""}
+	expect := workspace.Lock{
+		LockedAt: time.Time{},
+		ID:       attrs.LockID,
+		Holder:   attrs.LockHolder,
+		Reason:   "",
+		TokenID:  "",
+		JobID:    "",
+	}
 
 	unlocked, _, err := h.workspaces.ForceUnlockLock(
 		workspace.WithJob(ctx, p.JobTokenID()), id, expect, p.Subject, allow, record,

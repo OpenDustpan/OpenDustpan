@@ -14,7 +14,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/errcode"
-	"opendustpan.org/opendustpan/internal/requestid"
+	"opendustpan.org/opendustpan/internal/requestfacts"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -422,23 +422,40 @@ func allowlistDenialEntry(now func() time.Time, r *http.Request, denial allowDen
 		at = now()
 	}
 
-	userAgent, channel := "", audit.NormalizeChannel("")
-
-	var requestID string
-
+	channel := audit.NormalizeChannel("")
 	if r != nil {
-		userAgent = audit.UserAgentFromHeader(apidesc.Header(r, "User-Agent"))
 		channel = sessionauth.AuditChannel(r, "Dustpan-Channel")
-		requestID = requestid.FromContext(r.Context())
 	}
 
+	facts := requestfacts.Read(r, channel)
+
 	return audit.Entry{
-		At: at.UTC(), Namespace: audit.ServerScope, Subject: "anonymous", IDPSubject: "", TokenID: "",
-		Action: allowlistDenyAction, Object: string(denial.Scope), Version: "", ValuePath: "",
-		ValueCount: nil, Changes: nil, SourceIP: denial.Address.String(), UserAgent: userAgent, Channel: channel,
-		Kind: audit.KindSecurity, Outcome: audit.OutcomeDenied, RequestID: requestID, ObjectID: "", PrevHash: "",
-		Hash: "", Sequence: 0, FenceVersion: 0, Reason: "the client address is outside an IP allowlist",
-		PrincipalKind: "", JobID: "", Origin: nil,
+		At:            at.UTC(),
+		Namespace:     audit.ServerScope,
+		Subject:       "anonymous",
+		IDPSubject:    "",
+		TokenID:       "",
+		Action:        allowlistDenyAction,
+		Object:        string(denial.Scope),
+		Version:       "",
+		ValuePath:     "",
+		ValueCount:    nil,
+		Changes:       nil,
+		SourceIP:      denial.Address.String(),
+		UserAgent:     facts.UserAgent(),
+		Channel:       facts.Channel(),
+		Kind:          audit.KindSecurity,
+		Outcome:       audit.OutcomeDenied,
+		RequestID:     facts.RequestID(),
+		ObjectID:      "",
+		PrevHash:      "",
+		Hash:          "",
+		Sequence:      0,
+		FenceVersion:  0,
+		Reason:        "the client address is outside an IP allowlist",
+		PrincipalKind: "",
+		JobID:         "",
+		Origin:        nil,
 	}
 }
 

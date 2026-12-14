@@ -55,6 +55,7 @@ func newStoredFixture(t *testing.T, reaches bool) *storedFixture {
 		Reach: access.ReachConfig{
 			Grants: st, Roles: st, Callers: st, Principals: st, Collections: nil, Units: st,
 			Settings: access.FixedSettings(reaches),
+			Now:      nil,
 		},
 		Now: nil, NewID: nil, BootstrapAdmins: []string{"admin"}, Settings: access.FixedSettings(reaches),
 		LimitGroups: nil,

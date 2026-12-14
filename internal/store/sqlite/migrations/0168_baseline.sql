@@ -98,6 +98,8 @@ CREATE TABLE workspaces (
     lock_id                  TEXT    NOT NULL DEFAULT '',
     lock_holder              TEXT    NOT NULL DEFAULT '',
     lock_reason              TEXT    NOT NULL DEFAULT '',
+    lock_token_id            TEXT    NOT NULL DEFAULT '',
+    lock_job_id              TEXT    NOT NULL DEFAULT '',
     locked_at_ms             INTEGER NOT NULL DEFAULT 0,
     current_state_version_id TEXT    NOT NULL DEFAULT '',
     created_at_ms            INTEGER NOT NULL,
@@ -305,7 +307,8 @@ CREATE TABLE access_tokens (
     last_used_at_ms INTEGER,
     revoked_at_ms   INTEGER,
     replaced_by     TEXT,
-    created_by      TEXT    NOT NULL DEFAULT ''
+    created_by      TEXT    NOT NULL DEFAULT '',
+    maker_id        TEXT    NOT NULL DEFAULT ''
 , disabled_at_ms INTEGER) STRICT;
 
 CREATE TABLE roles (
@@ -337,7 +340,8 @@ CREATE TABLE grants (
     created_at_ms INTEGER NOT NULL,
     created_by    TEXT    NOT NULL DEFAULT '',
     revoked_at_ms INTEGER,
-    revoked_by    TEXT    NOT NULL DEFAULT ''
+    revoked_by    TEXT    NOT NULL DEFAULT '',
+    expires_at_ms INTEGER
 ) STRICT;
 
 CREATE TABLE audit_sink_cursors (
@@ -2254,6 +2258,7 @@ INSERT INTO principals (id, subject, display_name, kind, source, created_at_ms, 
     ('prn-housekeeping-artifact-sweep', 'housekeeping:artifact-sweep', 'housekeeping:artifact-sweep', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-blob-sweep', 'housekeeping:blob-sweep', 'housekeeping:blob-sweep', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-checkpoint-sweep', 'housekeeping:checkpoint-sweep', 'housekeeping:checkpoint-sweep', 'service', 'builtin', 0, 0),
+    ('prn-housekeeping-grant-expiry', 'housekeeping:grant-expiry', 'housekeeping:grant-expiry', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-history-retention', 'housekeeping:history-retention', 'housekeeping:history-retention', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-issuer-rotation', 'housekeeping:issuer-rotation', 'housekeeping:issuer-rotation', 'service', 'builtin', 0, 0),
     ('prn-housekeeping-job-reconcile', 'housekeeping:job-reconcile', 'housekeeping:job-reconcile', 'service', 'builtin', 0, 0),

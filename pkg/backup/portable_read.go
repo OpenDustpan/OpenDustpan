@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/outputshare"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/source"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -246,11 +247,37 @@ func checkOtherValue(table, column string, value any) error {
 		return checkOutputSharingRuleValue(column, value)
 	}
 
+	if table == TableAccessTokens && column == "maker_id" {
+		return checkAccessTokenMakerID(value)
+	}
+
 	if (table == portTableWorkspaces || table == portTableInventory) && column == portColLastReleaseKind {
 		return checkLastReleaseKind(value)
 	}
 
 	return checkUnitSettingsValue(table, column, value)
+}
+
+// checkAccessTokenMakerID refuses an access token row whose maker ID is not
+// empty and is not the form of a principal ID. An empty value stays valid: a
+// token that is not a service token has no maker, and a service token that the
+// bootstrap administrator or the host operator made has a maker that is no
+// principal. It returns ErrCorrupt.
+//
+// Defense in depth: the service sets the maker ID from a principal it read,
+// and the codec refuses the value at each read. This check stays so that a
+// restored backup fails before it reaches the database.
+func checkAccessTokenMakerID(value any) error {
+	id, isText := value.(string)
+	if !isText {
+		return fmt.Errorf("access token row has a maker ID that is not text: %w", ErrCorrupt)
+	}
+
+	if id != "" && !principal.ValidID(id) {
+		return fmt.Errorf("access token row has an invalid maker ID: %w", ErrCorrupt)
+	}
+
+	return nil
 }
 
 // checkNamespaceID refuses a namespace row whose id value is not a valid

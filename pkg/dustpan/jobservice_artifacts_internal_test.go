@@ -252,6 +252,7 @@ func artifactWiring(t *testing.T) artifactEnv {
 			stateWrite:   gates,
 			deleted:      nil,
 			claimSweeper: nil,
+			grantExpiry:  nil,
 			access:       nil,
 			tempAdmins:   nil,
 			issuer:       nil,

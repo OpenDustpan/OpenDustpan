@@ -92,13 +92,13 @@ func TestCheckStagedNotificationsRefusesBadRows(t *testing.T) {
 		{
 			"a subscription whose sink is missing", false,
 			[]string{`INSERT INTO notification_subscriptions ` + subscriptionColumns + `
-					VALUES ('sub-1', '@server', 'snk-none', '[]', '[]', 0, 'active', '', 'alice', 1)`},
+					VALUES ('sub-1', '@server', 'snk-none', '[]', '[]', 0, 'active', '', 'prn-alice', 1)`},
 			"sink is missing",
 		},
 		{
 			"a subscription whose sink is in another scope", true,
 			[]string{`INSERT INTO notification_subscriptions ` + subscriptionColumns + `
-					VALUES ('sub-1', '@server', 'snk-aaaaaaaa', '[]', '[]', 0, 'active', '', 'alice', 1)`},
+					VALUES ('sub-1', '@server', 'snk-aaaaaaaa', '[]', '[]', 0, 'active', '', 'prn-alice', 1)`},
 			"sink is missing or in another scope",
 		},
 		{
@@ -119,7 +119,7 @@ func TestCheckStagedNotificationsRefusesBadRows(t *testing.T) {
 			"a delivery that names a subscription of another scope", true,
 			[]string{
 				`INSERT INTO notification_subscriptions ` + subscriptionColumns + `
-					VALUES ('sub-1', 'ns-acme', 'snk-aaaaaaaa', '[]', '[]', 0, 'active', '', 'alice', 1)`,
+					VALUES ('sub-1', 'ns-acme', 'snk-aaaaaaaa', '[]', '[]', 0, 'active', '', 'prn-alice', 1)`,
 				`INSERT INTO notification_deliveries ` + deliveryColumns + `
 					VALUES ('dlv-1', '@server', 'ntf-1', 'sub-1', '', '', 'alice', 'pending', 0, 1, 0, 1, '', 0, '', 0, 1)`,
 			},
@@ -251,7 +251,7 @@ func TestCheckStagedNotificationsAcceptsGoodRows(t *testing.T) {
 			VALUES ('ns-acme', 1, 'ntf-1', 'job.failed', 'o', '', '', '', 2, 'x', '[]', '{}', '[]', 'k', 1)`,
 		`INSERT INTO notification_cursors (name, scope, sequence) VALUES ('dispatch', 'ns-acme', 1)`,
 		`INSERT INTO notification_subscriptions ` + subscriptionColumns + `
-			VALUES ('sub-1', 'ns-acme', 'snk-aaaaaaaa', '[]', '[]', 0, 'active', '', 'alice', 1)`,
+			VALUES ('sub-1', 'ns-acme', 'snk-aaaaaaaa', '[]', '[]', 0, 'active', '', 'prn-alice', 1)`,
 		`INSERT INTO notification_deliveries ` + deliveryColumns + `
 			VALUES ('dlv-1', 'ns-acme', 'ntf-1', 'sub-1', 'snk-aaaaaaaa', '', 'alice', 'pending', 0, 1, 0, 1, '', 0, '', 0, 1)`,
 		`INSERT INTO notification_deliveries ` + deliveryColumns + `

@@ -898,15 +898,15 @@ ORDER BY label_key;
 
 -- name: CreateWorkspace :execrows
 INSERT INTO workspaces (
-    id, namespace, name, revision, lock_id, lock_holder, lock_reason,
+    id, namespace, name, revision, lock_id, lock_holder, lock_reason, lock_token_id, lock_job_id,
     locked_at_ms, current_state_version_id, created_at_ms, updated_at_ms,
     allow_forced_writes, allow_unlocked_writes, last_release_lock_id, last_release_holder,
     last_release_by, last_release_kind, last_release_at_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT DO NOTHING;
 
 -- name: GetWorkspace :one
-SELECT id, namespace, name, revision, lock_id, lock_holder, lock_reason,
+SELECT id, namespace, name, revision, lock_id, lock_holder, lock_reason, lock_token_id, lock_job_id,
        locked_at_ms, current_state_version_id, created_at_ms, updated_at_ms, allow_forced_writes, allow_unlocked_writes,
        deleted_at_ms, deleted_name,
        last_release_lock_id, last_release_holder, last_release_by, last_release_kind, last_release_at_ms
@@ -914,7 +914,7 @@ FROM workspaces
 WHERE namespace = ? AND name = ? AND deleted_at_ms IS NULL;
 
 -- name: GetWorkspaceByID :one
-SELECT id, namespace, name, revision, lock_id, lock_holder, lock_reason,
+SELECT id, namespace, name, revision, lock_id, lock_holder, lock_reason, lock_token_id, lock_job_id,
        locked_at_ms, current_state_version_id, created_at_ms, updated_at_ms, allow_forced_writes, allow_unlocked_writes,
        deleted_at_ms, deleted_name,
        last_release_lock_id, last_release_holder, last_release_by, last_release_kind, last_release_at_ms
@@ -922,7 +922,7 @@ FROM workspaces
 WHERE id = ? AND deleted_at_ms IS NULL;
 
 -- name: ListWorkspaces :many
-SELECT id, namespace, name, revision, lock_id, lock_holder, lock_reason,
+SELECT id, namespace, name, revision, lock_id, lock_holder, lock_reason, lock_token_id, lock_job_id,
        locked_at_ms, current_state_version_id, created_at_ms, updated_at_ms, allow_forced_writes, allow_unlocked_writes,
        deleted_at_ms, deleted_name,
        last_release_lock_id, last_release_holder, last_release_by, last_release_kind, last_release_at_ms
@@ -984,7 +984,8 @@ ORDER BY page.name;
 -- one the caller read. The current state pointer stays: only FinalizeStateVersion moves it.
 UPDATE workspaces
 SET revision = @revision, lock_id = @lock_id, lock_holder = @lock_holder,
-    lock_reason = @lock_reason, locked_at_ms = @locked_at_ms, updated_at_ms = @updated_at_ms,
+    lock_reason = @lock_reason, lock_token_id = @lock_token_id, lock_job_id = @lock_job_id, locked_at_ms = @locked_at_ms,
+    updated_at_ms = @updated_at_ms,
     allow_forced_writes = @allow_forced_writes, allow_unlocked_writes = @allow_unlocked_writes,
     last_release_lock_id = @last_release_lock_id, last_release_holder = @last_release_holder,
     last_release_by = @last_release_by, last_release_kind = @last_release_kind,
@@ -2027,8 +2028,8 @@ UPDATE roles SET deleted_at_ms = ? WHERE id = ? AND deleted_at_ms IS NULL;
 SELECT COUNT(*) FROM grants WHERE role = ? AND revoked_at_ms IS NULL;
 
 -- name: CreateGrant :execrows
-INSERT INTO grants (id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO grants (id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by, expires_at_ms)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT DO NOTHING;
 
 -- name: CountWorkingBreakGlassPrincipals :one
@@ -2077,7 +2078,7 @@ WHERE p.break_glass = 1
   );
 
 -- name: GetGrant :one
-SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by
+SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by, expires_at_ms
 FROM grants WHERE id = ? AND revoked_at_ms IS NULL;
 
 -- name: ListGrantsOn :many
@@ -2086,7 +2087,7 @@ FROM grants WHERE id = ? AND revoked_at_ms IS NULL;
 -- principal, or the name of a group and the kind "group". An empty subject
 -- or role filter keeps every grant.
 SELECT g.id, g.subject, g.subject_kind, g.subject_id, g.role, g.object, g.target, g.object_kind, g.namespace,
-  g.condition, g.created_at_ms, g.created_by,
+  g.condition, g.created_at_ms, g.created_by, g.expires_at_ms,
   CAST(COALESCE(NULLIF(p.display_name, ''), p.subject, pg.name, '') AS TEXT) AS holder_name,
   CAST(COALESCE(p.kind, CASE WHEN pg.id IS NOT NULL THEN 'group' END, '') AS TEXT) AS holder_kind
 FROM grants g
@@ -2109,13 +2110,13 @@ WHERE target = sqlc.arg('target') AND revoked_at_ms IS NULL
 UPDATE grants SET revoked_at_ms = ?, revoked_by = ? WHERE id = ? AND revoked_at_ms IS NULL;
 
 -- name: GrantsOn :many
-SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by
+SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by, expires_at_ms
 FROM grants
 WHERE subject IN (sqlc.slice('subjects')) AND target IN (sqlc.slice('targets')) AND revoked_at_ms IS NULL
 ORDER BY target, subject, role;
 
 -- name: GrantsWithRoles :many
-SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by
+SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by, expires_at_ms
 FROM grants
 WHERE subject IN (sqlc.slice('subjects')) AND role IN (sqlc.slice('roles')) AND revoked_at_ms IS NULL
 ORDER BY target, subject, role;
@@ -2125,7 +2126,7 @@ UPDATE grants SET revoked_at_ms = ?, revoked_by = ?
 WHERE subject_kind = ? AND subject_id = ? AND revoked_at_ms IS NULL;
 
 -- name: GrantsOfSubject :many
-SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by
+SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by, expires_at_ms
 FROM grants
 WHERE subject_kind = ? AND subject_id = ? AND revoked_at_ms IS NULL
 ORDER BY target, role;
@@ -2133,7 +2134,7 @@ ORDER BY target, role;
 -- name: GrantsOfSubjects :many
 -- The current grants of each subject of the list, in one query. The unique
 -- index grants_current starts with the subject, so each subject is one seek.
-SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by
+SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by, expires_at_ms
 FROM grants
 WHERE subject IN (sqlc.slice('subjects')) AND revoked_at_ms IS NULL
 ORDER BY subject, target, role;
@@ -2197,7 +2198,7 @@ WHERE p.subject = ? AND p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL;
 -- grant on a container with a custom role is in the export, a deleted role
 -- included. A JSON array carries each list, so the query stays fixed.
 SELECT g.id, g.subject, g.subject_kind, g.subject_id, g.role, g.object, g.target, g.condition,
-  g.created_at_ms, g.created_by, g.revoked_at_ms, g.revoked_by,
+  g.created_at_ms, g.created_by, g.revoked_at_ms, g.revoked_by, g.expires_at_ms,
   CAST(COALESCE(m.added_at_ms, 0) AS INTEGER) AS member_added_at_ms,
   m.removed_at_ms AS member_removed_at_ms,
   CAST(COALESCE(m.principal_id, '') AS TEXT) AS member_id,
@@ -2296,7 +2297,7 @@ WITH holders (kind, id) AS (
   UNION ALL SELECT 'group', value FROM json_each(CAST(sqlc.arg('groups') AS TEXT))
 )
 SELECT g.id, g.subject, g.subject_kind, g.subject_id, g.role, g.object, g.target, g.condition,
-  g.created_at_ms, g.created_by, g.revoked_at_ms, g.revoked_by,
+  g.created_at_ms, g.created_by, g.revoked_at_ms, g.revoked_by, g.expires_at_ms,
   CAST(COALESCE(m.added_at_ms, 0) AS INTEGER) AS member_added_at_ms,
   m.removed_at_ms AS member_removed_at_ms,
   CAST(COALESCE(m.principal_id, '') AS TEXT) AS member_id,
@@ -2382,9 +2383,9 @@ SELECT id, namespace, name FROM workspaces WHERE id IN (sqlc.slice('ids')) AND d
 -- Access tokens (ADR 53).
 
 -- name: CreateAccessToken :execrows
-INSERT INTO access_tokens (id, principal_id, name, kind, digest, created_at_ms, expires_at_ms, created_by)
+INSERT INTO access_tokens (id, principal_id, name, kind, digest, created_at_ms, expires_at_ms, created_by, maker_id)
 SELECT sqlc.arg('id'), p.id, sqlc.arg('name'), sqlc.arg('kind'), sqlc.arg('digest'),
-  sqlc.arg('created_at_ms'), sqlc.arg('expires_at_ms'), sqlc.arg('created_by')
+  sqlc.arg('created_at_ms'), sqlc.arg('expires_at_ms'), sqlc.arg('created_by'), sqlc.arg('maker_id')
 FROM principals p
 WHERE p.id = sqlc.arg('principal_id') AND p.deleted_at_ms IS NULL
 ON CONFLICT DO NOTHING;
@@ -2396,14 +2397,14 @@ SELECT COUNT(*) FROM principals WHERE id = ? AND deleted_at_ms IS NULL;
 SELECT COUNT(*) FROM access_tokens WHERE id = ?;
 
 -- name: GetAccessToken :one
-SELECT id, principal_id, name, kind, created_at_ms, expires_at_ms, last_used_at_ms, revoked_at_ms, replaced_by, created_by, disabled_at_ms
+SELECT id, principal_id, name, kind, created_at_ms, expires_at_ms, last_used_at_ms, revoked_at_ms, replaced_by, created_by, maker_id, disabled_at_ms
 FROM access_tokens WHERE id = ?;
 
 -- name: GetAccessTokenByDigest :one
 -- The token, its owner and the token policy of the installation in one read,
 -- so a policy change applies to the next lookup on every instance.
 SELECT t.id, t.principal_id, t.name, t.kind, t.digest, t.created_at_ms, t.expires_at_ms, t.last_used_at_ms,
-  t.revoked_at_ms, t.replaced_by, t.created_by, t.disabled_at_ms, p.subject, p.display_name, p.kind AS principal_kind,
+  t.revoked_at_ms, t.replaced_by, t.created_by, t.maker_id, t.disabled_at_ms, p.subject, p.display_name, p.kind AS principal_kind,
   p.disabled_at_ms AS principal_disabled_at_ms, p.break_glass AS principal_break_glass,
   CAST(MAX(p.created_at_ms, p.last_active_at_ms, COALESCE(p.last_sign_in_at_ms, 0), COALESCE((
     SELECT MAX(MAX(o.created_at_ms, COALESCE(o.last_used_at_ms, 0))) FROM access_tokens o WHERE o.principal_id = p.id
@@ -2420,7 +2421,7 @@ CROSS JOIN access_token_policy ap
 WHERE t.digest = ? AND p.deleted_at_ms IS NULL AND ap.id = 1;
 
 -- name: ListAccessTokens :many
-SELECT id, principal_id, name, kind, created_at_ms, expires_at_ms, last_used_at_ms, revoked_at_ms, replaced_by, created_by, disabled_at_ms
+SELECT id, principal_id, name, kind, created_at_ms, expires_at_ms, last_used_at_ms, revoked_at_ms, replaced_by, created_by, maker_id, disabled_at_ms
 FROM access_tokens
 WHERE (CAST(sqlc.arg('principal_id') AS TEXT) = '' OR principal_id = sqlc.arg('principal_id'))
   AND (CAST(sqlc.arg('status') AS INTEGER) = 0
@@ -2678,6 +2679,17 @@ WHERE tool = ? AND unit_id = ?;
 -- access-review history (ADR 52, decision 10).
 UPDATE grants SET revoked_at_ms = ?, revoked_by = ?
 WHERE target = ? AND revoked_at_ms IS NULL;
+
+-- name: ExpireGrants :many
+UPDATE grants
+SET revoked_at_ms = expires_at_ms, revoked_by = ?
+WHERE id IN (
+    SELECT g.id FROM grants AS g
+    WHERE g.namespace = ? AND g.revoked_at_ms IS NULL AND g.expires_at_ms IS NOT NULL AND g.expires_at_ms <= ?
+    ORDER BY g.expires_at_ms, g.id
+    LIMIT ?
+)
+RETURNING id, subject, role, object;
 
 -- name: InsertBlobPurge :exec
 -- Records a purged unit whose blobs may still exist (ADR 47). A second
@@ -2996,9 +3008,9 @@ WHERE principal_id = sqlc.arg('principal_id') AND ended_at_ms IS NOT NULL AND re
 -- enabled person of the installation with no token of any status, made in
 -- the window before the time of the token and not after it, and a record
 -- names the principal that works past the time and the expiry of the token.
-INSERT INTO access_tokens (id, principal_id, name, kind, digest, created_at_ms, expires_at_ms, created_by)
+INSERT INTO access_tokens (id, principal_id, name, kind, digest, created_at_ms, expires_at_ms, created_by, maker_id)
 SELECT sqlc.arg('id'), p.id, sqlc.arg('name'), sqlc.arg('kind'), sqlc.arg('digest'),
-  CAST(sqlc.arg('created_at_ms') AS INTEGER), CAST(sqlc.arg('expires_at_ms') AS INTEGER), sqlc.arg('created_by')
+  CAST(sqlc.arg('created_at_ms') AS INTEGER), CAST(sqlc.arg('expires_at_ms') AS INTEGER), sqlc.arg('created_by'), sqlc.arg('maker_id')
 FROM principals p
 JOIN temp_admins t ON t.principal_id = p.id
 WHERE p.id = sqlc.arg('principal_id') AND p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL
@@ -5332,6 +5344,13 @@ SELECT COUNT(*) FROM notifications WHERE id = sqlc.arg(id);
 
 -- name: GetNotificationScopeByID :one
 SELECT scope FROM notifications WHERE id = sqlc.arg(id);
+
+-- name: GetNotification :one
+SELECT n.scope, COALESCE(ns.name, '') AS scope_name, n.sequence, n.id, n.type, n.object, n.object_id, n.subject,
+       n.agent, n.severity, n.summary, n.links, n.attributes, n.recipients, n.dedupe_key, n.at_ms
+FROM notifications AS n
+LEFT JOIN namespaces AS ns ON ns.id = n.scope
+WHERE n.scope = sqlc.arg(scope) AND n.id = sqlc.arg(id);
 
 -- name: InsertNotification :exec
 INSERT INTO notifications (

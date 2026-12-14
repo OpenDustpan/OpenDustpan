@@ -145,6 +145,7 @@ func workspaceCases() []workspaceCase {
 		},
 		{name: "lock, unlock and finalize move the inventory entry", test: testInventoryFollowsWrites},
 		{name: "a workspace lock reads as the locked state and an unlock clears it", test: testInventoryLockedState},
+		{name: "a workspace created locked keeps its lock token and job", test: testCreateLockedWorkspace},
 		{name: "a stale fence on lock writes no lock", test: testWorkspaceInventoryLockFenced},
 		{name: "a failed write leaves the inventory unchanged", test: testWorkspaceInventoryFailedWrite},
 		{name: "list returns only finalized versions, newest first", test: testListStateVersionsNewestFirst},
@@ -426,6 +427,33 @@ func createTestWorkspace(
 	return w
 }
 
+// testCreateLockedWorkspace proves that CreateWorkspace stores the whole lock
+// of a workspace, the token and the job included, and that a read returns it.
+func testCreateLockedWorkspace(t *testing.T, s WorkspaceStore) {
+	t.Helper()
+
+	ns := newNamespace(t, s, "acme")
+
+	w := newTestWorkspace(ns, mustWorkspaceName(t, "locked-at-birth"))
+	w.Lock = workspace.Lock{
+		LockedAt: now(), ID: "lock-1", Holder: "alice", Reason: "apply", TokenID: "tok-1", JobID: "job-1",
+	}
+
+	if err := s.CreateWorkspace(t.Context(), w, ns.Fence()); err != nil {
+		t.Fatalf("create locked workspace %s: %v", w.Ref, err)
+	}
+
+	got, err := s.GetWorkspace(t.Context(), w.Ref)
+	if err != nil {
+		t.Fatalf("get workspace %s: %v", w.Ref, err)
+	}
+
+	if got.Lock.ID != w.Lock.ID || got.Lock.Holder != w.Lock.Holder || got.Lock.TokenID != "tok-1" ||
+		got.Lock.JobID != "job-1" || got.Lock.Reason != w.Lock.Reason {
+		t.Fatalf("lock of %s = %+v, want %+v", w.Ref, got.Lock, w.Lock)
+	}
+}
+
 // lockTestWorkspace saves w holding holder's lock and returns it.
 func lockTestWorkspace(
 	t *testing.T, s WorkspaceStore, ns namespace.Namespace, w workspace.Workspace, holder string,
@@ -438,6 +466,8 @@ func lockTestWorkspace(
 		ID:       "lock-" + holder,
 		Holder:   holder,
 		Reason:   "apply",
+		TokenID:  "tok-" + holder,
+		JobID:    "job-" + holder,
 	}
 	locked.UpdatedAt = now().Add(time.Hour)
 	locked.Revision++
@@ -469,7 +499,7 @@ func forcedInput(lineage, content string, serial int64) pendingInput {
 
 // clearedLock is the zero Lock: an unlocked workspace.
 func clearedLock() workspace.Lock {
-	return workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""}
+	return workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: "", JobID: ""}
 }
 
 func newPendingVersion(
@@ -574,7 +604,8 @@ func assertWorkspace(t *testing.T, got, want workspace.Workspace) {
 
 // sameLock reports whether two locks are the same.
 func sameLock(got, want workspace.Lock) bool {
-	return got.ID == want.ID && got.Holder == want.Holder && got.Reason == want.Reason &&
+	return got.ID == want.ID && got.Holder == want.Holder && got.Reason == want.Reason && got.TokenID == want.TokenID &&
+		got.JobID == want.JobID &&
 		got.LockedAt.Equal(want.LockedAt)
 }
 
@@ -1022,7 +1053,14 @@ func testFinalizeLockedByOther(t *testing.T, s WorkspaceStore) {
 	))
 
 	taken := locked
-	taken.Lock = workspace.Lock{LockedAt: now().Add(time.Hour), ID: "lock-bob", Holder: "bob", Reason: "apply"}
+	taken.Lock = workspace.Lock{
+		LockedAt: now().Add(time.Hour),
+		ID:       "lock-bob",
+		Holder:   "bob",
+		Reason:   "apply",
+		TokenID:  "",
+		JobID:    "",
+	}
 	taken.UpdatedAt = now().Add(2 * time.Hour)
 	taken.Revision++
 
@@ -1674,6 +1712,8 @@ func testWorkspaceInventoryLockFenced(t *testing.T, s WorkspaceStore) {
 		ID:       "lock-alice",
 		Holder:   "alice",
 		Reason:   "apply",
+		TokenID:  "",
+		JobID:    "",
 	}
 	locked.UpdatedAt = now().Add(time.Hour)
 	locked.Revision++
@@ -3465,7 +3505,7 @@ func unlockTestWorkspace(t *testing.T, s WorkspaceStore, ns namespace.Namespace,
 		t.Fatalf("get workspace %s: %v", ref, err)
 	}
 
-	current.Lock = workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""}
+	current.Lock = workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: "", JobID: ""}
 	current.Revision++
 
 	if err := s.SaveWorkspace(t.Context(), current, ns.Fence()); err != nil {
@@ -4347,7 +4387,14 @@ func testFinalizeSameLockIDOtherHolder(t *testing.T, s WorkspaceStore) {
 	))
 
 	taken := locked
-	taken.Lock = workspace.Lock{LockedAt: now().Add(time.Hour), ID: locked.Lock.ID, Holder: "bob", Reason: "apply"}
+	taken.Lock = workspace.Lock{
+		LockedAt: now().Add(time.Hour),
+		ID:       locked.Lock.ID,
+		Holder:   "bob",
+		Reason:   "apply",
+		TokenID:  "",
+		JobID:    "",
+	}
 	taken.UpdatedAt = now().Add(2 * time.Hour)
 	taken.Revision++
 
@@ -4697,7 +4744,7 @@ func testConditionalUnlock(t *testing.T, s WorkspaceStore) {
 	_, _, err := svc.ForceUnlockLock(
 		ctx,
 		w.ID,
-		workspace.Lock{LockedAt: time.Time{}, ID: "lock-x", Holder: "alice", Reason: ""},
+		workspace.Lock{LockedAt: time.Time{}, ID: "lock-x", Holder: "alice", Reason: "", TokenID: "", JobID: ""},
 		"admin",
 		namespace.Overrides{Forced: true, Unlocked: false},
 		nil,
@@ -4715,7 +4762,7 @@ func testConditionalUnlock(t *testing.T, s WorkspaceStore) {
 	_, _, err = svc.ForceUnlockLock(
 		ctx,
 		w.ID,
-		workspace.Lock{LockedAt: time.Time{}, ID: "lock-x", Holder: "bob", Reason: ""},
+		workspace.Lock{LockedAt: time.Time{}, ID: "lock-x", Holder: "bob", Reason: "", TokenID: "", JobID: ""},
 		"admin",
 		namespace.Overrides{Forced: true, Unlocked: false},
 		nil,
@@ -4734,7 +4781,7 @@ func testConditionalUnlock(t *testing.T, s WorkspaceStore) {
 	_, _, err = svc.ForceUnlockLock(
 		ctx,
 		w.ID,
-		workspace.Lock{LockedAt: time.Time{}, ID: "lock-x", Holder: "bob", Reason: ""},
+		workspace.Lock{LockedAt: time.Time{}, ID: "lock-x", Holder: "bob", Reason: "", TokenID: "", JobID: ""},
 		"admin",
 		namespace.Overrides{Forced: true, Unlocked: false},
 		nil,

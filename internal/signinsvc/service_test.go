@@ -609,6 +609,30 @@ func TestCompleteGroupsWithApplier(t *testing.T) {
 	}
 }
 
+// TestCompleteGroupsEntryIsValid checks that the entry given to the applier is
+// a valid server-scope change entry: a store refuses an entry with no scope,
+// no time, no object or no outcome.
+func TestCompleteGroupsEntryIsValid(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld()
+	w.withGroupsPort = true
+
+	if _, err := w.service(t).Complete(t.Context(), requestOf(oidcProvider(), groupsAssertion(), nil)); err != nil {
+		t.Fatalf("Complete() = %v", err)
+	}
+
+	if len(w.claimEntries) != 1 {
+		t.Fatalf("applier calls = %d, want 1", len(w.claimEntries))
+	}
+
+	e := w.claimEntries[0]
+	if e.Namespace != audit.ServerScope || e.At.IsZero() || e.Kind != audit.KindChange ||
+		e.Object != "principal:prn-1" || e.Outcome != audit.OutcomeSuccess {
+		t.Fatalf("entry = %+v, want the server scope, a time, kind change, object principal:prn-1, outcome success", e)
+	}
+}
+
 // TestCompleteGroupsError checks that an error of the applier starts no
 // session.
 func TestCompleteGroupsError(t *testing.T) {

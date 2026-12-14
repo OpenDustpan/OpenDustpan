@@ -204,16 +204,21 @@ func (s *Service) send(
 	return testResult(err)
 }
 
-// checkAddress returns an error that matches egress.ErrRefused when the
+// CheckAddress returns an error that matches egress.ErrRefused when the
 // outbound rules refuse the address that the sink sends to: the scheme, the
 // address ranges and the port of the URL, for each kind, and for a chat sink
 // or a webhook sink also a host that is not the target of the sink.
-func (s *Service) checkAddress(sink notify.Sink, to string) error {
+//
+// Defense in depth: the sender checks the address again with its dial guard,
+// and the handler checks it when a person saves the sink. This check stays so
+// that a sink that a restore, a changed rule or a changed port setting left
+// behind never reaches the sender with an address that the rules refuse now.
+func CheckAddress(sink notify.Sink, to string, ports egress.Ports) error {
 	if err := egress.CheckURL(to, egress.HTTPSOnly); err != nil {
 		return fmt.Errorf("check the address: %w", err)
 	}
 
-	if err := egress.CheckPort(to, s.ports); err != nil {
+	if err := egress.CheckPort(to, ports); err != nil {
 		return fmt.Errorf("check the address: %w", err)
 	}
 
@@ -244,4 +249,10 @@ func (s *Service) checkAddress(sink notify.Sink, to string) error {
 	}
 
 	return nil
+}
+
+// checkAddress returns an error that matches egress.ErrRefused when the
+// outbound rules refuse the address that the sink sends to.
+func (s *Service) checkAddress(sink notify.Sink, to string) error {
+	return CheckAddress(sink, to, s.ports)
 }

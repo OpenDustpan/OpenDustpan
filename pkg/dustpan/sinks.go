@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/notify/chat/teams"
 	"opendustpan.org/opendustpan/pkg/notify/sinks"
 	"opendustpan.org/opendustpan/pkg/notify/webhook"
+	"opendustpan.org/opendustpan/pkg/principal"
 )
 
 // sinkSettings holds the options of the notification sinks.
@@ -25,6 +26,7 @@ type sinkSettings struct {
 	store   notify.SinkStore
 	senders []notify.Sender
 	ports   egress.Ports
+	reader  notify.Reader
 }
 
 // WithSinkStore sets the store of notification sinks. With it, and with a
@@ -111,25 +113,9 @@ func newSinksHandler(svc services, cfg *settings, onFailure func()) (http.Handle
 		return nil, fmt.Errorf("sink service: %w", err)
 	}
 
-	// The store of sinks is the store of notifications, which also keeps the
-	// subscriptions and the deliveries. A store that keeps only sinks cannot
-	// serve the subscription routes, so the server refuses to build them.
-	subscriptions, ok := cfg.sinks.store.(notify.Subscriptions)
-	if !ok {
-		return nil, fmt.Errorf("sink store keeps no subscriptions: %w", ErrMissingOption)
-	}
-
-	deliveries, ok := cfg.sinks.store.(notify.Deliveries)
-	if !ok {
-		return nil, fmt.Errorf("sink store keeps no deliveries: %w", ErrMissingOption)
-	}
-
-	subscriptionService, err := subscriptionsvc.NewService(subscriptionsvc.Config{
-		Subscriptions: subscriptions, Deliveries: deliveries, Namespaces: svc.namespaces,
-		Now: cfg.now,
-	})
+	subscriptionService, err := newSubscriptionService(svc, cfg)
 	if err != nil {
-		return nil, fmt.Errorf("subscription service: %w", err)
+		return nil, err
 	}
 
 	idem, err := idempotencyMiddleware(cfg)
@@ -137,9 +123,18 @@ func newSinksHandler(svc services, cfg *settings, onFailure func()) (http.Handle
 		return nil, err
 	}
 
+	// A subscription keeps the stable ID of the principal who made it, and the
+	// dispatcher reads that principal by the ID, so the routes need the store
+	// of principals.
+	principals, ok := cfg.namespaceStore.(principal.Store)
+	if !ok {
+		return nil, fmt.Errorf("sink routes need a store that keeps principals: %w", ErrMissingOption)
+	}
+
 	handler, err := notificationsapi.NewHandler(notificationsapi.Config{
 		Sinks:          service,
 		Subscriptions:  subscriptionService,
+		Principals:     principals,
 		Authenticator:  cfg.authenticator,
 		Authorizer:     cfg.authorizer,
 		Audit:          entries,
@@ -156,4 +151,29 @@ func newSinksHandler(svc services, cfg *settings, onFailure func()) (http.Handle
 	}
 
 	return handler, nil
+}
+
+// newSubscriptionService builds the subscription service from the store of
+// notifications. A store that keeps only sinks cannot serve the subscription
+// routes, so the server refuses to build them.
+func newSubscriptionService(svc services, cfg *settings) (*subscriptionsvc.Service, error) {
+	subscriptions, ok := cfg.sinks.store.(notify.Subscriptions)
+	if !ok {
+		return nil, fmt.Errorf("sink store keeps no subscriptions: %w", ErrMissingOption)
+	}
+
+	deliveries, ok := cfg.sinks.store.(notify.Deliveries)
+	if !ok {
+		return nil, fmt.Errorf("sink store keeps no deliveries: %w", ErrMissingOption)
+	}
+
+	service, err := subscriptionsvc.NewService(subscriptionsvc.Config{
+		Subscriptions: subscriptions, Deliveries: deliveries, Namespaces: svc.namespaces,
+		Now: cfg.now,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("subscription service: %w", err)
+	}
+
+	return service, nil
 }

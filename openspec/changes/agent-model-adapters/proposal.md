@@ -31,7 +31,6 @@ ADR 129 (accepted 2026-10-18, owner) says: "One adapter serves every server of i
 ## Depends on
 
 - `agent-connection-document-and-secrets` (the type `ConnectionSpec`, `SecretItems.Open`, `egress.CheckModelURL`).
-- `agent-secret-filter` (the answer of an adapter is the input of the filter; this change uses no filter code).
 - Main: the model port of ADR 121 (`internal/agent`), `pkg/egress`.
 
 ## Usability
@@ -56,7 +55,7 @@ The persona is the administrator who uses a model server that the project does n
 - ADR 120 decisions 16, 20 and 23: the output token budget, the token ledger and the stable system prompt.
 - ADR 124 decision 9: a revealed value stays masked in the transcript.
 - ADR 23: the HMAC key is sealed in the scope `@server`.
-- ADR 129 decision 24 (owner, 2026-10-18): the filter runs "on each answer of the model, before the model step records it: the text, the arguments of each tool call, and the readable copy of each reasoning part". "An opaque reasoning part (decision 37) must go back unchanged, so the filter does not change it." "The record of an opaque part in readable form is its size and its format only." This change adds the part kinds, so it holds the filter cases of those parts (task 2.1a, moved from `agent-secret-filter` by the lead, 2026-12-06). It changes none of their words. Changed by: ADR 210, for the route paths and action names only.
+- ADR 129 decision 24 (owner, 2026-10-18): the filter runs "on each answer of the model, before the model step records it: the text, the arguments of each tool call, and the readable copy of each reasoning part". "An opaque reasoning part (decision 37) must go back unchanged, so the filter does not change it." "The record of an opaque part in readable form is its size and its format only." The filter cases of those parts are in `agent-secret-filter` (moved back by the lead, 2026-12-08). It changes none of their words. Changed by: ADR 210, for the route paths and action names only.
 - ADR 250 and ADR 364: the layers table of the design, no new lint rule.
 
 ## Open questions

@@ -21,10 +21,10 @@ type authorizerMakers struct {
 	principals accesstoken.PrincipalReader
 }
 
-func (m authorizerMakers) CanActAs(ctx context.Context, maker, principalID string) (bool, error) {
-	p, err := m.principals.GetPrincipalBySubject(ctx, maker)
+func (m authorizerMakers) CanActAs(ctx context.Context, maker access.Maker, principalID string) (bool, error) {
+	p, err := m.principals.GetPrincipalBySubject(ctx, maker.Subject)
 	if err != nil {
-		return false, fmt.Errorf("read the maker %q: %w", maker, err)
+		return false, fmt.Errorf("read the maker %q: %w", maker.Subject, err)
 	}
 
 	err = m.authz.Authorize(ctx, as(p), identity.ActionPrincipalManageTokens, identity.PrincipalObject(principalID))

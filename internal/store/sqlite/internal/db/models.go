@@ -20,6 +20,7 @@ type AccessToken struct {
 	RevokedAtMs  sql.NullInt64
 	ReplacedBy   sql.NullString
 	CreatedBy    string
+	MakerID      string
 	DisabledAtMs sql.NullInt64
 }
 
@@ -460,6 +461,7 @@ type Grant struct {
 	CreatedBy   string
 	RevokedAtMs sql.NullInt64
 	RevokedBy   string
+	ExpiresAtMs sql.NullInt64
 }
 
 type GroupMapping struct {
@@ -1714,6 +1716,8 @@ type Workspace struct {
 	LockID                string
 	LockHolder            string
 	LockReason            string
+	LockTokenID           string
+	LockJobID             string
 	LockedAtMs            int64
 	CurrentStateVersionID string
 	CreatedAtMs           int64

@@ -1322,7 +1322,7 @@ func mustToken(t *testing.T, s Store, id, principalID string, n int) {
 	tok := accesstoken.Token{
 		CreatedAt: at(1), ExpiresAt: at(1).Add(24 * time.Hour), LastUsedAt: time.Time{},
 		RevokedAt: time.Time{}, DisabledAt: time.Time{}, ID: id, PrincipalID: principalID, Name: "laptop " + id,
-		Kind: accesstoken.KindPersonal, ReplacedBy: "", CreatedBy: principalID,
+		Kind: accesstoken.KindPersonal, ReplacedBy: "", CreatedBy: principalID, MakerID: "",
 	}
 
 	d := accesstoken.Digest(localuser.DigestOf("token " + strconv.Itoa(n)))

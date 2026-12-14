@@ -62,6 +62,7 @@ func (swSubjects) Subject(_ context.Context, p identity.Principal) (gate.Subject
 		if p.Subject != "runner" && err == nil {
 			s.Job = &gate.JobClaim{
 				Job: "42", Phase: "apply", PassedApply: p.Subject != "runner-plan", Units: []identity.Object{held},
+				Ref: "", RefProtected: false, EventSource: "",
 			}
 		}
 	case "glass":
@@ -189,7 +190,7 @@ func newBreakGlassSWEnv(t *testing.T, setup swSetup) swEnv {
 			NamespaceID: "",
 			CreatedAt:   time.Now(),
 			UpdatedAt:   time.Now(),
-			Lock:        workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
+			Lock:        workspace.Lock{TokenID: "", JobID: "", LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
 			LastRelease: workspace.NoRelease(),
 			ID:          workspace.ID("ws-test-" + string(name)),
 			Ref:         workspace.Ref{Namespace: "acme", Name: name},
@@ -1197,7 +1198,7 @@ func TestStateWriteGateStaysWithTheUnit(t *testing.T) {
 		NamespaceID: "",
 		CreatedAt:   time.Now(),
 		UpdatedAt:   time.Now(),
-		Lock:        workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
+		Lock:        workspace.Lock{TokenID: "", JobID: "", LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
 		LastRelease: workspace.NoRelease(),
 		ID:          "ws-test-web-again",
 		Ref:         ref,
@@ -1239,7 +1240,7 @@ func (e swEnv) reuseSWWeb(t *testing.T) {
 		NamespaceID: "",
 		CreatedAt:   time.Now(),
 		UpdatedAt:   time.Now(),
-		Lock:        workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
+		Lock:        workspace.Lock{TokenID: "", JobID: "", LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
 		LastRelease: workspace.NoRelease(),
 		ID:          "ws-test-web-new",
 		Ref:         workspace.Ref{Namespace: "acme", Name: "web"},

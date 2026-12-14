@@ -7,6 +7,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -66,7 +67,7 @@ var (
 
 // ActsAs implements principal.GroupReads with the rule of access.ActsAs.
 func (r grantReads) ActsAs(ctx context.Context, groupID string) ([]string, error) {
-	ids, err := access.ActsAs(ctx, r, access.Subject{Kind: access.SubjectGroup, ID: groupID})
+	ids, err := access.ActsAs(ctx, r, access.Subject{Kind: access.SubjectGroup, ID: groupID}, time.Now())
 	if err != nil {
 		return nil, fmt.Errorf("read what group %q acts as: %w", groupID, err)
 	}
@@ -249,6 +250,10 @@ func insertGrant(ctx context.Context, q *db.Queries, g access.Grant) error {
 		return fitErr
 	}
 
+	expiresAtMs, hasExpiry, err := codec.ExpiryToMs(g.ExpiresAt)
+	if err != nil {
+		return err
+	}
 	n, err := createGrantRow(ctx, q, db.CreateGrantParams{
 		ID:          g.ID,
 		Subject:     g.Subject.String(),
@@ -262,6 +267,7 @@ func insertGrant(ctx context.Context, q *db.Queries, g access.Grant) error {
 		Condition:   toNullText(g.Condition),
 		CreatedAtMs: codec.Millis(g.CreatedAt),
 		CreatedBy:   g.CreatedBy,
+		ExpiresAtMs: pgtype.Int8{Int64: expiresAtMs, Valid: hasExpiry},
 	})
 	if err != nil {
 		return err
@@ -1276,6 +1282,7 @@ func listedGrants(rows []db.ListGrantsOnRow) ([]access.ListedGrant, error) {
 			Condition:   r.Condition,
 			CreatedAtMs: r.CreatedAtMs,
 			CreatedBy:   r.CreatedBy,
+			ExpiresAtMs: r.ExpiresAtMs,
 		})
 		if err != nil {
 			return nil, err
@@ -1328,9 +1335,18 @@ func fromGrantRow(row db.GetGrantRow) (access.Grant, error) {
 		c := row.Condition.String
 		condition = &c
 	}
+	expiresAt, hasExpiry, err := codec.ExpiryFromMs(nullInt8Ptr(row.ExpiresAtMs))
+	if err != nil {
+		return access.Grant{}, fmt.Errorf("decode grant expiry: %w", err)
+	}
+
+	var expiresAtPtr *time.Time
+	if hasExpiry {
+		expiresAtPtr = &expiresAt
+	}
 
 	return access.Grant{
-		ExpiresAt: nil,
+		ExpiresAt: expiresAtPtr,
 		CreatedAt: codec.FromMillis(row.CreatedAtMs),
 		Condition: condition,
 		Object:    obj,
@@ -1445,6 +1461,14 @@ func toNullText(s *string) pgtype.Text {
 	return pgtype.Text{String: *s, Valid: true}
 }
 
+func nullInt8Ptr(v pgtype.Int8) *int64 {
+	if !v.Valid {
+		return nil
+	}
+	n := v.Int64
+	return &n
+}
+
 // inGrantTx runs fn, a grant write on an object in the namespace ns, with
 // its entry e. A write on the installation (ns "") takes the zero fence and
 // appends e in the scope @server. Any other write takes the fence of ns, and
@@ -1487,6 +1511,119 @@ func (s *Store) inRevokingGrantTx(
 	}
 
 	return s.inRevokingFencedTx(ctx, fence, e, rev, fn)
+}
+
+// ExpireGrants implements access.GrantExpirer. It writes one audit entry for
+// each grant that it ends, in the transaction of the end. The zero fence ends
+// the grants on the installation, with the entries in the scope @server.
+func (s *Store) ExpireGrants(
+	ctx context.Context, fence namespace.Fence, now time.Time, limit int, e audit.Entry,
+) ([]string, error) {
+	if limit < 1 {
+		return nil, nil
+	}
+
+	if fence.Namespace == "" {
+		return s.expireInstallationGrants(ctx, fence, now, limit, e)
+	}
+
+	if err := checkFencedEntry(fence, e); err != nil {
+		return nil, err
+	}
+
+	var ids []string
+
+	call := expireCall{fence: fence, now: now, limit: limit, entry: e}
+
+	err := s.inFencedTx(ctx, fence, func(q *db.Queries) error {
+		var err error
+
+		ids, err = endExpiredGrants(ctx, q, call, func(entry audit.Entry) error {
+			_, appendErr := appendAuditEntry(ctx, q, entry)
+
+			return appendErr
+		})
+
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return ids, nil
+}
+
+// expireInstallationGrants is ExpireGrants for the zero fence: the grants on
+// the installation, with the entries in @server.
+func (s *Store) expireInstallationGrants(
+	ctx context.Context, fence namespace.Fence, now time.Time, limit int, e audit.Entry,
+) ([]string, error) {
+	if err := grantFence("", fence); err != nil {
+		return nil, err
+	}
+
+	if err := validServerEntry(e); err != nil {
+		return nil, err
+	}
+
+	var ids []string
+
+	call := expireCall{fence: fence, now: now, limit: limit, entry: e}
+
+	err := s.inServerAuditTx(ctx, func(tx serverAuditTx) error {
+		var err error
+
+		ids, err = endExpiredGrants(ctx, tx.q, call, func(entry audit.Entry) error {
+			_, appendErr := appendServerEntry(ctx, tx, entry)
+
+			return appendErr
+		})
+
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return ids, nil
+}
+
+// expireCall holds the arguments of one ExpireGrants call.
+type expireCall struct {
+	fence namespace.Fence
+	now   time.Time
+	entry audit.Entry
+	limit int
+}
+
+// endExpiredGrants ends the expired grants in the transaction of q and calls
+// appendEntry with the entry of each ended grant. A call that ends no grant
+// writes no entry.
+func endExpiredGrants(
+	ctx context.Context, q *db.Queries, call expireCall, appendEntry func(audit.Entry) error,
+) ([]string, error) {
+	rows, err := q.ExpireGrants(ctx, db.ExpireGrantsParams{
+		RevokedBy:   call.entry.Subject,
+		Namespace:   call.fence.Namespace.String(),
+		ExpiresAtMs: pgtype.Int8{Int64: codec.Millis(call.now), Valid: true},
+		Limit:       clampInt32(call.limit),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("expire grants: %w", err)
+	}
+
+	ids := make([]string, 0, len(rows))
+
+	for _, row := range rows {
+		entry := access.ExpiredGrantEntry(call.entry, row.ID, row.Subject, row.Role, row.Object)
+		if err := appendEntry(entry); err != nil {
+			return nil, fmt.Errorf("append audit entry: %w", err)
+		}
+
+		ids = append(ids, row.ID)
+	}
+
+	return ids, nil
 }
 
 // grantInNamespace returns access.ErrNotFound when no current grant with

@@ -3,6 +3,7 @@ package server_test
 import (
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -45,7 +46,7 @@ func TestHostileUserAgentIsEscapedInTheAuditEntry(t *testing.T) {
 				t.Fatalf("failure entries on principals = %d, want 1", len(got))
 			}
 
-			if want := audit.UserAgentFromHeader(agent); got[0] != want || got[0] == agent {
+			if want := "escaped-user-agent:" + strconv.QuoteToASCII(agent); got[0] != want || got[0] == agent {
 				t.Errorf("user agent of the entry = %q, want the escaped %q", got[0], want)
 			}
 		})

@@ -457,7 +457,7 @@ func (d gateDomain) CreateUnit(
 			NamespaceID: "",
 			CreatedAt:   gateTime(),
 			UpdatedAt:   gateTime(),
-			Lock:        workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
+			Lock:        workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: "", JobID: ""},
 			LastRelease: workspace.NoRelease(),
 			ID:          workspace.ID(ident.NewID("ws-")),
 			Ref:         workspace.Ref{Namespace: ns, Name: wname},

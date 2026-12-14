@@ -248,6 +248,7 @@ func tofuStateWriteGateScenario(t *testing.T, env *e2e.Env) {
 	g.evaluateGate()
 	g.approvalGate()
 	g.accessLimit()
+	g.limitUnlockedWrite()
 	g.noGate()
 }
 
@@ -381,6 +382,61 @@ func (g *gateRun) accessLimit() {
 		checkRefusedWithoutALock("gate.limited", "no-writes-e2e"),
 	)
 	must(g.t, g.env.DeleteAccessLimit(g.t.Context(), g.t, limit.Scope, limit.ID))
+}
+
+// limitUnlockedWrite proves that an access limit stops a state version that
+// the caller declares without the lock, when both unlocked-write switches are
+// on: the CLI gets the refusal with the code and the limit ID, and the state
+// does not change. The switches go off again at the end.
+func (g *gateRun) limitUnlockedWrite() {
+	g.t.Helper()
+
+	pulled := g.env.Step(g.t.Context(), g.t, step("gate: state pull for the limited unlocked push", nil,
+		"state", "pull")).Stdout
+	lineage, serial := overrideCurrent(g.t, g.env, "gate: current state for the limited unlocked push", g.current)
+	push := overridePushDocument(g.t, pulled, lineage, serial+1)
+
+	nsSwitches := "/api/dustpan/v1/namespaces/" + e2e.Namespace + "/override-switches"
+	unitSwitches := g.workspace + "/override-switches"
+
+	overrideSwitches(g.t, g.env, "gate: turn on the namespace switches for the limit", nsSwitches,
+		`{"allowForcedWrites":false,"allowUnlockedWrites":true}`)
+	overrideSwitches(g.t, g.env, "gate: turn on the unit switches for the limit", unitSwitches,
+		`{"allow-forced-writes":false,"allow-unlocked-writes":true}`)
+
+	limit := gate.AccessLimit{
+		Scope: gateScope(g.t), ID: "no-unlocked-writes-e2e", Version: 0,
+		Policy: `forbid (principal, action == OpenDustpan::Action::"unit:write-unlocked", resource);`,
+	}
+
+	must(g.t, g.env.PutAccessLimit(g.t.Context(), g.t, limit))
+
+	g.env.Step(g.t.Context(), g.t, e2e.StepSpec{
+		Check: func(r e2e.Result) error {
+			words := strings.Join(strings.Fields(strings.ReplaceAll(r.Stdout+r.Stderr, "│", " ")), " ")
+
+			for _, want := range []string{"gate.limited", "no-unlocked-writes-e2e"} {
+				if !strings.Contains(words, want) {
+					return fmt.Errorf("%w: the CLI output lacks %q: %s", errUnexpected, want, words)
+				}
+			}
+
+			return nil
+		},
+		Name: "gate: a state push with no lock stops at the access limit",
+		Args: []string{"state", "push", "-lock=false", "-"}, Env: nil, Stdin: push, Fail: true, Redact: false,
+	})
+
+	_, after := overrideCurrent(g.t, g.env, "gate: current state after the limited unlocked push", g.current)
+	if after != serial {
+		g.t.Fatalf("serial %d after a push that the access limit stopped, want %d", after, serial)
+	}
+
+	must(g.t, g.env.DeleteAccessLimit(g.t.Context(), g.t, limit.Scope, limit.ID))
+	overrideSwitches(g.t, g.env, "gate: turn off the unit switches after the limit", unitSwitches,
+		`{"allow-forced-writes":false,"allow-unlocked-writes":false}`)
+	overrideSwitches(g.t, g.env, "gate: turn off the namespace switches after the limit", nsSwitches,
+		`{"allowForcedWrites":false,"allowUnlockedWrites":false}`)
 }
 
 // noGate proves that, with no gate and no limit, a write goes on as before:

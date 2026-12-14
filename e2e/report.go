@@ -180,8 +180,47 @@ func WriteRun(dir string, run Run) error {
 	}
 
 	name := filepath.Join(dir, base+"-v"+run.Version+reportExt)
-	if err := os.WriteFile(name, append(data, '\n'), fileMode); err != nil {
+	if err := writeFileAtomic(name, append(data, '\n')); err != nil {
 		return fmt.Errorf("write report: %w", err)
+	}
+
+	return nil
+}
+
+// writeFileAtomic writes data to a temporary file in the directory of name and
+// renames it to name. A reader, or a second writer of the same name, sees a
+// whole file and never a part of one. The temporary name does not end in
+// reportExt, so WriteSummary never reads it.
+func writeFileAtomic(name string, data []byte) (err error) {
+	tmp, err := os.CreateTemp(filepath.Dir(name), ".report-*.tmp")
+	if err != nil {
+		return fmt.Errorf("create temporary file: %w", err)
+	}
+
+	defer func() {
+		if err != nil {
+			ignoreErr(func() error { return os.Remove(tmp.Name()) })
+		}
+	}()
+
+	if _, err = tmp.Write(data); err != nil {
+		ignoreErr(tmp.Close)
+
+		return fmt.Errorf("write temporary file: %w", err)
+	}
+
+	if err = tmp.Chmod(fileMode); err != nil {
+		ignoreErr(tmp.Close)
+
+		return fmt.Errorf("set mode: %w", err)
+	}
+
+	if err = tmp.Close(); err != nil {
+		return fmt.Errorf("close temporary file: %w", err)
+	}
+
+	if err = os.Rename(tmp.Name(), name); err != nil {
+		return fmt.Errorf("rename report: %w", err)
 	}
 
 	return nil

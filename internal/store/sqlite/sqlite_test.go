@@ -123,6 +123,15 @@ func TestAccessConformance(t *testing.T) {
 
 		return openPath(t, path)
 	})
+	accesstest.RunGrantExpiry(t, func(t *testing.T) access.Store {
+		t.Helper()
+
+		path := filepath.Join(t.TempDir(), "dustpan.db")
+
+		copyTemplateFrom(t, template, path)
+
+		return openPath(t, path)
+	})
 }
 
 // TestAccessConcurrency runs the cases of a grant or role check that races

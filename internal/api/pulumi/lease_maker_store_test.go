@@ -114,6 +114,7 @@ func makerChecker(t *testing.T, st *sqlite.Store) *access.Service {
 		Reach: access.ReachConfig{
 			Settings: access.FixedSettings(true),
 			Grants:   st, Roles: st, Callers: st, Principals: st, Collections: nil, Units: st,
+			Now: nil,
 		},
 		Now: nil, NewID: nil, BootstrapAdmins: nil, Settings: nil, LimitGroups: nil,
 	})
@@ -192,6 +193,7 @@ func TestLeaseRequestsRefuseATokenWhoseMakerRowIsGone(t *testing.T) {
 				Reach: access.ReachConfig{
 					Settings: nil,
 					Grants:   nil, Roles: nil, Callers: nil, Principals: nil, Collections: nil, Units: nil,
+					Now: nil,
 				},
 			})
 			if err != nil {

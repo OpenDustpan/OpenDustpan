@@ -26,6 +26,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/notify/sinks"
+	"opendustpan.org/opendustpan/pkg/principal"
 )
 
 // ErrMissingDependency reports a Config without a required dependency.
@@ -38,6 +39,14 @@ const (
 	channelHeader = "Dustpan-Channel"
 )
 
+// PrincipalReader reads the stored principal record of a caller by its subject,
+// and the subject of a stored principal by its stable ID. *principal.Service
+// implements it.
+type PrincipalReader interface {
+	GetPrincipalBySubject(ctx context.Context, subject string) (principal.Principal, error)
+	GetPrincipal(ctx context.Context, id string) (principal.Principal, error)
+}
+
 // Config holds the dependencies of a Handler. Every field except Audit,
 // Namespaces, OnAuditFailure, DenialLimiter, Sessions, Idempotency and Now
 // is required.
@@ -45,6 +54,10 @@ type Config struct {
 	Sinks *sinks.Service
 	// Subscriptions serves the subscription and delivery routes.
 	Subscriptions *subscriptionsvc.Service
+	// Principals reads the stored principal record of the caller of a
+	// subscription write, so that the subscription keeps its stable ID. It is
+	// required.
+	Principals    PrincipalReader
 	Authenticator identity.Authenticator
 	Authorizer    identity.Authorizer
 	// Audit keeps the entries of the requests that the Authorizer refuses. Nil
@@ -76,6 +89,7 @@ type Config struct {
 type Handler struct {
 	sinks         *sinks.Service
 	subscriptions *subscriptionsvc.Service
+	principals    PrincipalReader
 	authn         identity.Authenticator
 	authz         identity.Authorizer
 	guard         *refusal.Recorder
@@ -96,6 +110,8 @@ func NewHandler(cfg Config) (*Handler, error) {
 		return nil, fmt.Errorf("%w: sink service", ErrMissingDependency)
 	case cfg.Subscriptions == nil:
 		return nil, fmt.Errorf("%w: subscription service", ErrMissingDependency)
+	case cfg.Principals == nil:
+		return nil, fmt.Errorf("%w: principal reader", ErrMissingDependency)
 	case cfg.Authenticator == nil:
 		return nil, fmt.Errorf("%w: authenticator", ErrMissingDependency)
 	case cfg.Authorizer == nil:
@@ -112,6 +128,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 	h := &Handler{
 		sinks:         cfg.Sinks,
 		subscriptions: cfg.Subscriptions,
+		principals:    cfg.Principals,
 		authn:         cfg.Authenticator,
 		authz:         cfg.Authorizer,
 		guard:         recorder.WithLimiter(cfg.DenialLimiter).WithSurface("sinks"),

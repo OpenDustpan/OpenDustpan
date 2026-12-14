@@ -188,6 +188,7 @@ func TestNewHandlerNeedsItsDependencies(t *testing.T) {
 	}{
 		{"no service", func(cfg *apinotifications.Config) { cfg.Sinks = nil }},
 		{"no subscription service", func(cfg *apinotifications.Config) { cfg.Subscriptions = nil }},
+		{"no principal reader", func(cfg *apinotifications.Config) { cfg.Principals = nil }},
 		{"no authenticator", func(cfg *apinotifications.Config) { cfg.Authenticator = nil }},
 		{"no authorizer", func(cfg *apinotifications.Config) { cfg.Authorizer = nil }},
 		{"no logger", func(cfg *apinotifications.Config) { cfg.Logger = nil }},

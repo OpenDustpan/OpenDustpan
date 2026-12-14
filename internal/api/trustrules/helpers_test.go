@@ -183,6 +183,7 @@ func (e *env) serve(authz identity.Authorizer, wrap func(trustrulesvc.Reach) tru
 			Settings: access.FixedSettings(true),
 			Grants:   e.store, Roles: e.store, Callers: e.store, Principals: e.store,
 			Collections: nil, Units: e.store,
+			Now: nil,
 		},
 		Store:      e.store,
 		Audit:      e.store,

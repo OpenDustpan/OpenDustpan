@@ -210,6 +210,7 @@ func newCheckerStarter(t *testing.T, b checkerBackend, now func() time.Time) che
 		stateWrite:   gates,
 		deleted:      nil,
 		claimSweeper: nil,
+		grantExpiry:  nil,
 		access:       nil,
 		tempAdmins:   nil,
 		issuer:       nil,
@@ -273,7 +274,7 @@ func seedUnit(t *testing.T, st checkerStore, ns namespace.Namespace, tool, name 
 	w := workspace.Workspace{
 		CreatedAt:    ns.CreatedAt,
 		UpdatedAt:    ns.CreatedAt,
-		Lock:         workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
+		Lock:         workspace.Lock{TokenID: "", JobID: "", LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
 		LastRelease:  workspace.NoRelease(),
 		ID:           workspace.ID(ident.NewID("ws-")),
 		Ref:          workspace.Ref{Namespace: ns.Name, Name: wsName},

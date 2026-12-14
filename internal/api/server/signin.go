@@ -10,11 +10,10 @@ import (
 	"time"
 
 	denials "opendustpan.org/opendustpan/internal/api/refusal"
-	"opendustpan.org/opendustpan/internal/clientip"
 	"opendustpan.org/opendustpan/internal/devcode"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/oauth"
-	"opendustpan.org/opendustpan/internal/requestid"
+	"opendustpan.org/opendustpan/internal/requestfacts"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/signinsvc"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -572,11 +571,13 @@ func (signInRefusalError) Unwrap() error { return errSignInRefused }
 // signInEntry is the audit entry of a sign-in or a sign-out from the
 // console.
 func signInEntry(r *http.Request, subject, action string) audit.Entry {
+	facts := requestfacts.Read(r, audit.ChannelConsole)
+
 	return audit.Entry{
 		At: time.Time{}, Namespace: "", Subject: subject, IDPSubject: "", TokenID: "", Action: action,
-		Object: "", Version: "", ValuePath: "", ValueCount: nil, Changes: nil, SourceIP: clientip.String(r),
-		UserAgent: audit.UserAgentFromHeader(userAgent(r)), Channel: audit.ChannelConsole, Kind: "", Outcome: "",
-		RequestID: requestid.FromContext(r.Context()), ObjectID: "", PrevHash: "", Hash: "", Sequence: 0,
+		Object: "", Version: "", ValuePath: "", ValueCount: nil, Changes: nil, SourceIP: facts.SourceIP(),
+		UserAgent: facts.UserAgent(), Channel: facts.Channel(), Kind: "", Outcome: "",
+		RequestID: facts.RequestID(), ObjectID: "", PrevHash: "", Hash: "", Sequence: 0,
 		FenceVersion:  0,
 		Reason:        "",
 		PrincipalKind: "",

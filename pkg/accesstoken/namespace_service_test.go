@@ -47,7 +47,7 @@ func plantServiceToken(t *testing.T, f *fixture, p principal.Principal) accessto
 	tok := accesstoken.Token{
 		CreatedAt: at, ExpiresAt: at.Add(24 * time.Hour), LastUsedAt: time.Time{}, RevokedAt: time.Time{},
 		DisabledAt: time.Time{}, ID: "tok-planted", PrincipalID: p.ID, Name: "planted", Kind: accesstoken.KindService,
-		ReplacedBy: "", CreatedBy: "restore",
+		ReplacedBy: "", CreatedBy: "restore", MakerID: "",
 	}
 
 	e := caller()

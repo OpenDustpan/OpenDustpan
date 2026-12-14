@@ -854,6 +854,7 @@ func seedUsedToken(t *testing.T, f accessFixture, principalID string, used time.
 		Kind:        accesstoken.KindService,
 		ReplacedBy:  "",
 		CreatedBy:   "admin",
+		MakerID:     "",
 	}
 	e := storetest.ServerChange(tok.CreatedAt, "token:"+tok.ID)
 

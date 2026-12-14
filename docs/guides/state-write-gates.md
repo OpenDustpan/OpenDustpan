@@ -134,6 +134,15 @@ check. A state version that names the lock, also a forced write, does not meet
 the check again. An `UNLOCK` of the HTTP backend by the holder of the lock ends
 its own lock and does not meet the check.
 
+The TFE-compatible API sends no lock ID, so the server stores the access token
+that took the lock. A job token has no stored token ID, so the server stores
+the ID of its job instead. A state version from another token of the same
+principal, or from another job, does not count as a version under the lock. It
+meets the check, with the access limit of that other token, before its write.
+A lock that the server cannot tie to a token or a job, for example one that a
+session or the bootstrap token took, never counts: each state version under it
+meets the check.
+
 A state version with no lock on the HTTP backend holds no lock that met the
 check, so the server checks it before its write. OpenTofu sends it after the
 apply, so a refusal can leave resources that no stored state records. The
@@ -291,6 +300,19 @@ the unit. The server checks it with the action of the route, for example
 groups. The server knows the time of the last authentication only for a
 session. A session of a break-glass account is outside the access limits, and
 an access token of that account is not.
+
+The access-limit context also carries the token claims of the run when the
+request uses a job token: `context.ref`, `context.refProtected` and
+`context.eventSource`. For a call that does not use a job token, or for a job
+token with no job claims, these fields are `""`, `false` and `""`.
+
+For example, this limit allows a state write from a job token only when the run
+came from a protected ref:
+
+```text
+forbid(principal, action == OpenDustpan::Action::"unit:write", resource)
+when { context.principal.credential == "job-token" && not context.refProtected };
+```
 
 A limit can test the group of the principal: `principal in
 OpenDustpan::Group::"sre"`. The right side of that test must name a group: one
@@ -515,6 +537,7 @@ curl -H "Authorization: Bearer $TOKEN" https://dustpan.example.com/api/dustpan/v
       "opentofu.tfe.force-unlock",
       "opentofu.tfe.rollback",
       "opentofu.tfe.delete",
+      "opentofu.tfe.state-version-without-lock",
       "opentofu.http.lock",
       "opentofu.http.force-unlock",
       "opentofu.http.unlocked-write",
@@ -527,7 +550,6 @@ curl -H "Authorization: Bearer $TOKEN" https://dustpan.example.com/api/dustpan/v
       "pulumi.cancel"
     ],
     "unchecked": [
-      "opentofu.tfe.state-version-without-lock",
       "pulumi.update"
     ]
   }

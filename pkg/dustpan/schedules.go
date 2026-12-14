@@ -161,6 +161,7 @@ func (s *Server) jobSchedules() []durable.ScheduleSpec {
 	}
 
 	specs = append(specs, s.claimSweepSchedule()...)
+	specs = append(specs, s.grantExpirySchedule()...)
 
 	return append(specs, s.issuerRotateSchedule()...)
 }
@@ -178,9 +179,7 @@ func (s *Server) jobKinds() []durable.KindSpec {
 		kinds = append(kinds, jobKind(kindDeleted, s.sweepDeletedOnce))
 	}
 
-	if s.claimSweeper != nil {
-		kinds = append(kinds, jobKind(kindClaimSweep, s.claimSweeper.sweepOnce))
-	}
+	kinds = append(kinds, s.expirySweepKinds()...)
 
 	if s.signInRequests != nil {
 		kinds = append(kinds, jobKind(kindSignInPrune, s.pruneSignInRequestsOnce))
@@ -215,6 +214,22 @@ func (s *Server) jobKinds() []durable.KindSpec {
 	}
 
 	return append(kinds, s.issuerRotateKindSpec()...)
+}
+
+// expirySweepKinds returns the runner kinds of the sweeps that end the claims
+// and the grants whose time passed.
+func (s *Server) expirySweepKinds() []durable.KindSpec {
+	var kinds []durable.KindSpec
+
+	if s.claimSweeper != nil {
+		kinds = append(kinds, jobKind(kindClaimSweep, s.claimSweeper.sweepOnce))
+	}
+
+	if s.grantExpiry != nil {
+		kinds = append(kinds, jobKind(kindGrantExpiry, s.grantExpiry.sweepOnce))
+	}
+
+	return kinds
 }
 
 // reconcileKind returns the runner kind of the reconcile schedule. Its step

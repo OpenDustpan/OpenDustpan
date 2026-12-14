@@ -45,6 +45,10 @@ var (
 	ErrNoRecorder = errors.New("override needs a record callback")
 	// ErrLockedByOther reports a lock held by someone other than the caller.
 	ErrLockedByOther = errors.New("workspace is locked by someone else")
+	// ErrLockTokenMismatch reports a lock that the caller's subject holds but
+	// another token or job took. It wraps ErrLockedByOther, so a caller that
+	// tests for that error sees it too. A force-unlock releases such a lock.
+	ErrLockTokenMismatch = fmt.Errorf("%w: the lock was taken with another token or job", ErrLockedByOther)
 	// ErrLockMismatch reports a write that names a lock ID other than the current lock.
 	ErrLockMismatch = errors.New("lock ID does not match the current lock")
 	// ErrConcurrentModification reports that the workspace changed between read and write.
@@ -128,6 +132,32 @@ type Lock struct {
 	// Holder is the subject of the principal holding the lock.
 	Holder string
 	Reason string
+	// TokenID names the stored access token that took the lock, or is empty
+	// when the lock has no token: a console session, a job token or a
+	// bootstrap token, and each lock that the HTTP backend takes. The TFE
+	// protocol sends no lock ID, so the TFE declare compares this field with
+	// the token of the caller. Another token of the same subject then does not
+	// pass as the holder, and the gates and the access limit of that token run.
+	TokenID string
+	// JobID names the job whose job token took the lock, or is empty when no
+	// job token took it. The TFE declare compares it with the job of the
+	// caller, so another job of the same subject does not pass as the holder.
+	JobID string
+}
+
+// TakenBy reports whether a caller with tokenID and jobID took the lock. The
+// caller matches by the stored token of the lock, or by its job. A lock with
+// neither is taken only by a caller with neither. An empty ID never matches
+// an ID that the lock holds, and fails closed.
+func (l Lock) TakenBy(tokenID, jobID string) bool {
+	switch {
+	case l.TokenID != "" && tokenID == l.TokenID:
+		return true
+	case l.JobID != "" && jobID == l.JobID:
+		return true
+	default:
+		return l.TokenID == "" && l.JobID == "" && tokenID == "" && jobID == ""
+	}
 }
 
 // Locked reports whether the lock is held.
@@ -278,6 +308,20 @@ func (w Workspace) lock(now time.Time, holder, reason string) (Workspace, error)
 	return w.lockAs(now, holder, reason, ident.NewID("lock-"))
 }
 
+// lockBound is lock that records tokenID and jobID, the stored access token
+// and the job that take the lock. Each is empty when the caller has none.
+func (w Workspace) lockBound(now time.Time, holder, reason, tokenID, jobID string) (Workspace, error) {
+	next, err := w.lock(now, holder, reason)
+	if err != nil {
+		return Workspace{}, err
+	}
+
+	next.Lock.TokenID = tokenID
+	next.Lock.JobID = jobID
+
+	return next, nil
+}
+
 // lockAs takes the lock for holder under lockID. The HTTP backend names its
 // lock in its LOCK request, and it sends that ID back with each write (ADR 49,
 // decision 6), so the lock keeps the ID the client chose.
@@ -291,13 +335,31 @@ func (w Workspace) lockAs(now time.Time, holder, reason, lockID string) (Workspa
 		))
 	}
 
-	return w.withLock(now, Lock{LockedAt: now, ID: lockID, Holder: holder, Reason: reason}), nil
+	return w.withLock(now, Lock{LockedAt: now, ID: lockID, Holder: holder, Reason: reason, TokenID: "", JobID: ""}), nil
 }
 
 // unlock releases holder's lock, and records a normal release.
 func (w Workspace) unlock(now time.Time, holder string) (Workspace, error) {
 	if err := w.heldBy(holder); err != nil {
 		return Workspace{}, err
+	}
+
+	return w.released(now, holder, ReleaseNormal), nil
+}
+
+// unlockBound is unlock for a caller that names its token and its job. The
+// lock is released only when the caller took it: the same stored token, or the
+// same job. A lock with no token and no job is released only by a caller with
+// no token and no job. An empty ID names no one caller, so it never matches a
+// lock that holds an ID. Any other caller of the same subject gets
+// ErrLockTokenMismatch and the lock stays (see Lock.TakenBy).
+func (w Workspace) unlockBound(now time.Time, holder, tokenID, jobID string) (Workspace, error) {
+	if err := w.heldBy(holder); err != nil {
+		return Workspace{}, err
+	}
+
+	if !w.Lock.TakenBy(tokenID, jobID) {
+		return Workspace{}, lockRefused(w.Lock, fmt.Errorf("%w: held by %s", ErrLockTokenMismatch, w.Lock.Holder))
 	}
 
 	return w.released(now, holder, ReleaseNormal), nil
@@ -316,7 +378,7 @@ func (w Workspace) forceUnlock(now time.Time, by string) (Workspace, error) {
 // released returns a copy of w without its lock, one revision on, with the
 // record of the release of the lock of w by the principal by.
 func (w Workspace) released(now time.Time, by string, kind ReleaseKind) Workspace {
-	next := w.withLock(now, Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""})
+	next := w.withLock(now, Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: "", JobID: ""})
 	next.LastRelease = Release{At: now, LockID: w.Lock.ID, Holder: w.Lock.Holder, By: by, Kind: kind}
 
 	return next
@@ -386,5 +448,5 @@ func RefusingLock(err error) (Lock, bool) {
 		return refused.Lock, true
 	}
 
-	return Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""}, false
+	return Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: "", JobID: ""}, false
 }

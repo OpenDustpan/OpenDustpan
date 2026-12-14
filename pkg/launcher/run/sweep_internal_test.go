@@ -53,6 +53,11 @@ type fakeWorld struct {
 	nextStart uint64
 	// reapDisabled makes reap leave the zombie in place.
 	reapDisabled bool
+	// reapNotYet is the count of reap calls that collect nothing and give
+	// errNotReaped, like wait4 with WNOHANG for a process that is not ready.
+	reapNotYet int
+	// reapErr is the error of each reap call. A nil value means no error.
+	reapErr error
 	// onReap runs at each reap, before it removes the process.
 	onReap func()
 	// killed lists the process IDs that got a signal through a pidfd.
@@ -75,6 +80,8 @@ func newWorld(self int) *fakeWorld {
 			self: {ppid: 0, start: 1, zombie: false, comm: "dustpan-launcher", immune: true},
 		},
 		reapDisabled: false,
+		reapNotYet:   0,
+		reapErr:      nil,
 		onReap:       nil,
 		subreaper:    nil,
 		killErr:      nil,
@@ -152,6 +159,16 @@ func (w *fakeWorld) reap(pid int) error {
 
 	if w.onReap != nil {
 		w.onReap()
+	}
+
+	if w.reapNotYet > 0 {
+		w.reapNotYet--
+
+		return errNotReaped
+	}
+
+	if w.reapErr != nil {
+		return w.reapErr
 	}
 
 	if !w.reapDisabled {
@@ -539,6 +556,51 @@ func TestSweepRecordsTheZombieBeforeTheReap(t *testing.T) {
 
 	if comm < 0 || reap < 0 || comm > reap {
 		t.Fatalf("calls = %v, want the read of comm before the reap", w.calls)
+	}
+}
+
+// TestSweepRecordsAZombieOnceWhenTheFirstReapCollectsNothing checks that the
+// record of a process follows its collection: a reap that collects nothing
+// leaves no record, and the next round records the process one time.
+func TestSweepRecordsAZombieOnceWhenTheFirstReapCollectsNothing(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld(1)
+	w.add(10, 1, "daemon")
+	w.reapNotYet = 1
+
+	res, err := w.pid1(t, newClock(time.Millisecond)).sweep(t.Context())
+	if err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+
+	if len(res.Kills) != 1 || res.Kills[0].PID != 10 {
+		t.Fatalf("kills = %+v, want one record of process 10", res.Kills)
+	}
+}
+
+// errReapFault is a reap failure that is not errNotReaped.
+var errReapFault = errors.New("the reap failed")
+
+// TestSweepFailsOnAReapErrorAndRecordsNoKill checks that a reap error that is
+// not errNotReaped ends the sweep with that error and leaves no record of the
+// process.
+func TestSweepFailsOnAReapErrorAndRecordsNoKill(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld(1)
+	w.add(10, 1, "daemon")
+	w.reapErr = errReapFault
+
+	res, err := w.pid1(t, newClock(time.Millisecond)).sweep(t.Context())
+	if !errors.Is(err, errReapFault) {
+		t.Fatalf("sweep error = %v, want errReapFault", err)
+	}
+
+	for _, k := range res.Kills {
+		if k.PID == 10 {
+			t.Fatalf("kills = %+v, want no record of process 10", res.Kills)
+		}
 	}
 }
 

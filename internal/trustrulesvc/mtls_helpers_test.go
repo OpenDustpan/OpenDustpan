@@ -261,6 +261,7 @@ func newMtlsEnv(t *testing.T) *mtlsEnv {
 		Reach: access.ReachConfig{
 			Settings: access.FixedSettings(true),
 			Grants:   s, Roles: s, Callers: s, Principals: s, Collections: nil, Units: s,
+			Now: nil,
 		},
 		Store: s, Principals: s, Audit: s, Guard: noFreshStepGuard(t), Authorizer: nil, TempAdmins: nil, Logger: nil,
 		Now: e.now, NewID: nil,

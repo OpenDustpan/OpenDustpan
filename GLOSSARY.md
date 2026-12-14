@@ -687,6 +687,10 @@ _Copy says_: "kind of action". Never use "scope" for it.
 A record that gives one role to a principal or a group on one object. The object is the installation, a namespace, a collection, a unit or a service principal. A grant on a unit follows the stable ID of the unit, not its name. A revoke ends a grant and keeps its record for the access-review history.
 _Avoid_: Binding, assignment, permission
 
+**Grant expiry**:
+The optional time at which a grant stops to give access. A grant at its expiry time gives no access, and the server checks this on each request. A sweep later ends the grant: its end time is the expiry time, and the record stays for the access-review history.
+_Avoid_: Grant TTL, temporary grant, time-boxed grant
+
 **Token manager**:
 A holder of `principal:manage-tokens` on a service principal. It can make, rotate and revoke the tokens of that principal. So it can act as the principal, with every grant that the principal has now or gets later. The built-in role `token-manager` gives this action on one service principal.
 _Avoid_: Token owner, delegate

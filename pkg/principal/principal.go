@@ -248,13 +248,15 @@ const (
 	MembershipSourceSCIM MembershipSource = "scim"
 	// MembershipSourceClaim is a membership from a group claim at sign-in.
 	MembershipSourceClaim MembershipSource = "claim"
+	// MembershipSourceLDAP is a membership that the LDAP sign-in keeps.
+	MembershipSourceLDAP MembershipSource = "ldap"
 )
 
 // ParseMembershipSource returns the MembershipSource that s names, or
 // ErrInvalid.
 func ParseMembershipSource(s string) (MembershipSource, error) {
 	switch src := MembershipSource(s); src {
-	case MembershipSourceLocal, MembershipSourceSCIM, MembershipSourceClaim:
+	case MembershipSourceLocal, MembershipSourceSCIM, MembershipSourceClaim, MembershipSourceLDAP:
 		return src, nil
 	default:
 		return "", fmt.Errorf("%w: unknown membership source %q", ErrInvalid, s)
@@ -784,6 +786,12 @@ func GroupRef(id string) string {
 // principalID in the group groupID: "group:<id>#member:<id>".
 func MemberRef(groupID, principalID string) string {
 	return GroupRef(groupID) + "#member:" + safeID(principalIDPrefix, principalID)
+}
+
+// ValidID reports whether id has the form of a principal ID: the prefix
+// IDPrefix and then 1 to 64 ID characters in total.
+func ValidID(id string) bool {
+	return len(id) > len(IDPrefix) && safeID(IDPrefix, id) == id
 }
 
 // safeID returns id when it has prefix and is 1 to 64 ID characters, and

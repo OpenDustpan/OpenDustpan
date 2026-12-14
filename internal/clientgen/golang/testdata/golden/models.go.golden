@@ -798,6 +798,7 @@ const (
 	StateWritePathOpentofuTfeForceUnlock             StateWritePath = "opentofu.tfe.force-unlock"
 	StateWritePathOpentofuTfeRollback                StateWritePath = "opentofu.tfe.rollback"
 	StateWritePathOpentofuTfeDelete                  StateWritePath = "opentofu.tfe.delete"
+	StateWritePathOpentofuTfeStateVersionWithoutLock StateWritePath = "opentofu.tfe.state-version-without-lock"
 	StateWritePathOpentofuHttpLock                   StateWritePath = "opentofu.http.lock"
 	StateWritePathOpentofuHttpForceUnlock            StateWritePath = "opentofu.http.force-unlock"
 	StateWritePathOpentofuHttpUnlockedWrite          StateWritePath = "opentofu.http.unlocked-write"
@@ -808,7 +809,6 @@ const (
 	StateWritePathPulumiRename                       StateWritePath = "pulumi.rename"
 	StateWritePathPulumiDelete                       StateWritePath = "pulumi.delete"
 	StateWritePathPulumiCancel                       StateWritePath = "pulumi.cancel"
-	StateWritePathOpentofuTfeStateVersionWithoutLock StateWritePath = "opentofu.tfe.state-version-without-lock"
 	StateWritePathPulumiUpdate                       StateWritePath = "pulumi.update"
 )
 

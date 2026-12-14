@@ -14,10 +14,8 @@ import (
 	"opendustpan.org/opendustpan/internal/api/admit"
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/api/refusal"
-	"opendustpan.org/opendustpan/internal/clientip"
-	"opendustpan.org/opendustpan/internal/requestid"
+	"opendustpan.org/opendustpan/internal/requestfacts"
 	"opendustpan.org/opendustpan/internal/sessionauth"
-	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/drift"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -132,10 +130,12 @@ func (h *Handler) startCheck(w http.ResponseWriter, r *http.Request, p identity.
 
 // checkRequest builds the request to the checker from the body and the request.
 func checkRequest(r *http.Request, t *target, b *startBody) drift.CheckRequest {
+	facts := requestfacts.Read(r, sessionauth.AuditChannel(r, channelHeader))
+
 	req := drift.CheckRequest{
 		Unit: t.obj, Location: job.Location{Connection: "", Repository: "", Ref: "", Directory: "", Revision: ""},
-		Pool: "", Reason: "", Channel: sessionauth.AuditChannel(r, channelHeader), SourceIP: clientip.String(r),
-		UserAgent: audit.UserAgentFromHeader(userAgent(r)), RequestID: requestid.FromContext(r.Context()),
+		Pool: "", Reason: "", Channel: facts.Channel(), SourceIP: facts.SourceIP(),
+		UserAgent: facts.UserAgent(), RequestID: facts.RequestID(),
 	}
 
 	// The pool and the code location decide which hosts run which code. The

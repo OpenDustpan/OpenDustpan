@@ -37,6 +37,7 @@ func TestCreateGrantRowTranslatesACheckViolation(t *testing.T) {
 			Condition:   pgtype.Text{String: "", Valid: false},
 			CreatedAtMs: 1_700_000_000_000,
 			CreatedBy:   "admin",
+			ExpiresAtMs: pgtype.Int8{Int64: 0, Valid: false},
 		})
 		if !errors.Is(err, access.ErrInvalid) {
 			t.Fatalf("createGrantRow with the ID %q = %v, want ErrInvalid", id, err)

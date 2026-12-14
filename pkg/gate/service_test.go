@@ -111,6 +111,7 @@ func jobWrite(t *testing.T, unit string, passedApply, planLock bool) gate.Change
 			AuthAt: time.Time{}, BreakGlassAccount: false,
 			Job: &gate.JobClaim{
 				Job: "42", Phase: "apply", PassedApply: passedApply, Units: []identity.Object{unitObject(t, "net")},
+				Ref: "", RefProtected: false, EventSource: "",
 			},
 		},
 		Author: "alice", Operation: gate.OperationLock, Units: []identity.Object{unitObject(t, unit)},

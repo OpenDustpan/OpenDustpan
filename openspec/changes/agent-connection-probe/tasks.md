@@ -17,6 +17,7 @@
 
 - [ ] 2.1 `internal/agent`: the types, the port `Probes`, the sentinels.
 - [ ] 2.2 `internal/store/sqlite` and `internal/store/postgres`: probe rows, the start counter and the ledger origin `probe`, in the one schema file of each dialect (internal/store/sqlite/migrations/0168_baseline.sql and internal/store/postgres/migrations/0168_baseline.sql).
+- [ ] 2.2a (lead, 2026-12-08) The ledger column `providerRequestID` (ADR 129 decisions 22): the ledger row of a call keeps the request ID of the server that `ModelResponse.RequestID` carries. The adapter already checks the value.
 - [ ] 2.3 `internal/agentsvc`: the kind `agent.probe`, one step for each check, the promote step and the cancel rules. The service writes the audit entry of a probe with no store. The check `reach` calls the existing function CheckModelURL of (read only) `pkg/egress/egress.go` on the base URL of the document, resolves the host with its own context, calls the existing function CheckModelAddrs of (read only) `pkg/egress/egress.go` on the resolved addresses, checks again at connect time, and writes an audit entry for a refusal.
 - [ ] 2.4 `internal/api/server`: the two routes, with the action and the object. Error codes in the NEW catalog file internal/errcode/testdata/catalog/agent-probe.txt.
 - [ ] 2.5 The domain rule for the new files in `.golangci.yml`.

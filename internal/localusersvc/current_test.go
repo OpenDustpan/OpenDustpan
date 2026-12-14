@@ -94,6 +94,7 @@ func TestCurrentPasswordHasherErrors(t *testing.T) {
 				Principals:  f.store,
 				Collections: nil,
 				Units:       f.store,
+				Now:         nil,
 			})
 
 			me := localusersvc.Actor{Entry: base(c.Principal.Subject), PrincipalID: c.Principal.ID, Admin: false}

@@ -1,0 +1,134 @@
+//go:build e2e
+
+package e2e_test
+
+import (
+	"context"
+	"net/http"
+	"testing"
+
+	"opendustpan.org/opendustpan/e2e"
+	"opendustpan.org/opendustpan/internal/ldaptest"
+)
+
+// Groups of the directory in the group claim steps. Each name is also the
+// name of a stored group with a mapping at the TLS provider.
+const (
+	claimOpen      = "open-team"
+	claimClosed    = "closed-team"
+	claimProtected = "operators"
+)
+
+// TestLDAPGroupClaims signs a person in through an LDAP provider that reads
+// memberOf, on each store. The directory puts the person in three groups and
+// each has a mapping. The sign-in adds the membership of the open group. It
+// refuses the group that a person closed to the identity provider and the
+// group that holds a sensitive action on the installation, and writes one
+// audit entry for each refusal.
+func TestLDAPGroupClaims(t *testing.T) {
+	t.Parallel()
+
+	if e2e.UseBinaryServer() {
+		t.Skip("the LDAP steps run against the in-process server: the binary refuses a directory on the loopback")
+	}
+
+	fetcher := sharedFetcher(t)
+
+	databases, err := e2e.Databases()
+	if err != nil {
+		t.Fatalf("stores: %v", err)
+	}
+
+	versions := e2e.Pulumi().Versions()
+	if len(versions) == 0 {
+		t.Fatal("the Pulumi tool needs at least one version in its matrix")
+	}
+
+	installCtx, cancel := context.WithTimeout(t.Context(), installLimit)
+	t.Cleanup(cancel)
+
+	cli, err := fetcher.Install(installCtx, e2e.Pulumi(), versions[0])
+	if err != nil {
+		t.Fatalf("install %s %s: %v", e2e.Pulumi().Name, versions[0], err)
+	}
+
+	for _, db := range databases {
+		t.Run(string(db), func(t *testing.T) {
+			t.Parallel()
+			runLDAPGroupClaimsOnStore(t, cli, db)
+		})
+	}
+}
+
+// runLDAPGroupClaimsOnStore runs the group claim steps on store.
+func runLDAPGroupClaimsOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
+	t.Helper()
+
+	if store == e2e.StorePostgres && e2e.PostgresURL() == "" {
+		t.Skip("set DUSTPAN_TEST_POSTGRES_URL to run the PostgreSQL suite")
+	}
+
+	ctx := t.Context()
+
+	dir := ldaptest.Start(t)
+	dir.AddUser(ldaptest.User{
+		Attributes: map[string][]string{"entryUUID": {ldapE2EUUID}}, UserName: "alice", Password: ldapE2EPassword,
+	})
+
+	for _, name := range []string{claimOpen, claimClosed, claimProtected} {
+		dir.AddGroup(ldaptest.Group{Name: name, Users: []string{"alice"}, Groups: nil, Link: ldaptest.LinkMemberOf})
+	}
+
+	env := e2e.NewEnvWithLDAPGroups(ctx, t, cli, store, dir)
+	checkReady(ctx, t, env)
+
+	ids := env.SeedClaimGroups(ctx, t, e2e.LDAPTLSProvider, []e2e.ClaimGroup{
+		{Name: claimOpen, Closed: false, Protected: false},
+		{Name: claimClosed, Closed: true, Protected: false},
+		{Name: claimProtected, Closed: false, Protected: true},
+	})
+
+	c := ldapClient{env: env, browser: env.BrowserClient(t)}
+	c.signIn(ctx, t, e2e.LDAPTLSProvider, http.StatusNoContent)
+	c.checkSession(ctx, t)
+
+	got := env.GroupNamesOfSubject(ctx, t, e2e.LDAPTLSProvider+":"+ldapE2EUUID)
+	if len(got) != 1 || got[0] != claimOpen {
+		t.Fatalf("groups of alice = %v, want only %q", got, claimOpen)
+	}
+
+	env.PrepareFreshAdmin(ctx, t)
+	checkClaimAudit(ctx, t, env, ids)
+}
+
+// checkClaimAudit fails unless the log of the installation holds one add entry
+// for the open group and one refusal entry for each of the closed group and
+// the protected group, and no other add or refusal entry.
+func checkClaimAudit(ctx context.Context, t *testing.T, env *e2e.Env, ids map[string]string) {
+	t.Helper()
+
+	entries, err := fetchAuditEntries(ctx, env, "@server")
+	if err != nil {
+		t.Fatalf("list the entries of the installation: %v", err)
+	}
+
+	added, refused := map[string]int{}, map[string]int{}
+
+	for i := range entries {
+		switch entries[i].Action {
+		case "group-claim:add-member":
+			added[entries[i].Object]++
+		case "group-claim:refuse-member":
+			refused[entries[i].Object]++
+		default:
+		}
+	}
+
+	if len(added) != 1 || added["group:"+ids[claimOpen]] != 1 {
+		t.Errorf("add entries = %v, want one for group %s", added, claimOpen)
+	}
+
+	if len(refused) != 2 || refused["group:"+ids[claimClosed]] != 1 || refused["group:"+ids[claimProtected]] != 1 {
+		t.Errorf("refusal entries = %v, want one each for %s and %s", refused, claimClosed, claimProtected)
+	}
+}

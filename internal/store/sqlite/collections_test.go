@@ -75,7 +75,7 @@ func TestCollectionWritesAreAudited(t *testing.T) {
 		NamespaceID: "",
 		CreatedAt:   ns.CreatedAt,
 		UpdatedAt:   ns.CreatedAt,
-		Lock:        workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
+		Lock:        workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: "", JobID: ""},
 		LastRelease: workspace.NoRelease(),
 		ID:          workspace.ID(ident.NewID("ws-")),
 		Ref:         workspace.Ref{Namespace: ns.Name, Name: mustWorkspaceName(t, "web")},

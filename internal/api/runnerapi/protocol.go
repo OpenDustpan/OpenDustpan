@@ -13,8 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"opendustpan.org/opendustpan/internal/clientip"
-	"opendustpan.org/opendustpan/internal/requestid"
+	"opendustpan.org/opendustpan/internal/requestfacts"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -158,12 +157,14 @@ func (h *Handler) joinEntry(
 func (h *Handler) entry(
 	r *http.Request, ns namespace.Name, subject string, rule runner.AuditRule, at time.Time,
 ) audit.Entry {
+	facts := requestfacts.Read(r, sessionauth.AuditChannel(r, channelHeader))
+
 	return audit.Entry{
 		At: at, Namespace: ns, Subject: subject, IDPSubject: "", TokenID: "", Action: string(rule.Action),
 		Object: identity.NamespaceObject(ns).String(), Version: "", ValuePath: "", ValueCount: nil,
-		Changes: nil, SourceIP: clientip.String(r), UserAgent: audit.UserAgentFromHeader(r.UserAgent()),
-		Channel: sessionauth.AuditChannel(r, channelHeader), Kind: rule.Kind, Outcome: audit.OutcomeSuccess,
-		RequestID: requestid.FromContext(r.Context()), ObjectID: "", PrevHash: "", Hash: "", Sequence: 0,
+		Changes: nil, SourceIP: facts.SourceIP(), UserAgent: facts.UserAgent(),
+		Channel: facts.Channel(), Kind: rule.Kind, Outcome: audit.OutcomeSuccess,
+		RequestID: facts.RequestID(), ObjectID: "", PrevHash: "", Hash: "", Sequence: 0,
 		FenceVersion: 0, PrincipalKind: "", JobID: "", Reason: "",
 		Origin: nil,
 	}

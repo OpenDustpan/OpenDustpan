@@ -1,5 +1,5 @@
 ---
-version: 10
+version: 12
 ---
 
 Issue: #906.
@@ -33,9 +33,10 @@ Evidence for the claims above:
 ## What Changes
 
 - The grants table gets the nullable column `expires_at_ms` (Unix milliseconds) in both baselines.
-- The grant type and the grant input get the field `ExpiresAt *time.Time` (NEW); a field PR by the PM adds it to every existing literal. The create route reads `expiresAt` and the grant answer writes it.
+- The grant type and the grant input have the field `ExpiresAt *time.Time` on main, with every existing literal. The create route reads `expiresAt` and the grant answer writes it.
 - The authorizer drops a grant past `ExpiresAt` on each check, with its own clock.
 - A leased sweep ends each grant past its expiry with the revoke columns and writes one audit entry for each run.
+- The sweep runs as the housekeeping principal of grant expiry (NEW purpose `grant-expiry`). It holds the role `housekeeping-grant-expiry` (NEW), which holds only the action `server:expire-grants` (NEW, family operator). The existing install step grants that role on `@server`. The sweep checks the action on `@server` before it ends a grant.
 - The access review gives an expired grant `effectiveUntilMs` equal to its expiry.
 - The docs page `docs/guides/roles-and-grants.md` gets a section on expiry, in the same pull request.
 
@@ -83,6 +84,9 @@ Each fact names its file, line and function on main. The change specifies only t
 - The claim sweep has a durable schedule (`pkg/dustpan/claim_sweep.go:94 (func claimSweepSchedule)`)
 - Each job schedule is registered in one list (`pkg/dustpan/schedules.go:116 (func jobSchedules)`)
 - A housekeeping principal is recognized (`pkg/access/housekeeping_revoke.go:10 (func HousekeepingSubject)`)
+- The grant and the grant input have `ExpiresAt` (`pkg/access/access.go:461 (type Grant)`, `pkg/access/service.go:336 (type GrantInput)`)
+- The housekeeping purposes are one list in name order (`pkg/principal/housekeeping.go:102 (func HousekeepingPurposes)`)
+- The install step writes the grant on `@server` of each purpose with an installation role, one time (`internal/store/sqlite/housekeeping_install.go:19 (func installHousekeepingGrants)`)
 
 ## ADR check
 
@@ -106,6 +110,17 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Quote: "Grant conditions: expiry first"
 - Quote: "other conditions go through Cedar access limits"
 - Effect: The change adds expiry as the first grant condition, as a stored field. It adds no other condition.
+- Conflict: none.
+
+**ADR 394: Housekeeping grants follow each namespace, and each sweep has its own action** (owner-tagged (all decisions)).
+
+- Decisions that apply: 1 (current), 2 (current), 4 (current).
+- Changed by: -. Chain to the end: none.
+- Current rule: this ADR.
+- Quote: "Each sweep has its own narrow action (owner, 2026-11-22)."
+- Quote: "No role granted on `@server` holds a namespace action (owner,"
+- Quote: "The install step still writes the grants on `@server`."
+- Effect: The grant expiry sweep gets its own narrow action `server:expire-grants` (NEW) in the `server` family, and its own role `housekeeping-grant-expiry` (NEW) that holds only that action. The install step grants the role on `@server`. The role holds no namespace action and does not reuse `namespace:manage-access`. Decision 2 lists six actions; this change adds a seventh by the same rule and changes none of the six. The purpose has no namespace role, so decision 1 writes no new namespace grant.
 - Conflict: none.
 
 **ADR 52: Groups, roles, grants and the access-review export** (not owner-tagged).

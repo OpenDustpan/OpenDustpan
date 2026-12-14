@@ -47,6 +47,7 @@ func TestSessionHostileRunnerKeyOnLogAndStep(t *testing.T) {
 				{"step end", l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 					ExitCode: 0, StartedAt: now, FinishedAt: now, LogChunks: 0, LogSHA256: "",
 					CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
+					HelperDenials: nil,
 				})},
 				{"log chunk", l.upload(logPath(0), []byte("x"))},
 				{"plan part", l.upload(planUploadPath("plan-display"), []byte("x"))},
@@ -832,6 +833,7 @@ func requireSweepStepRefused(t *testing.T, s *sessionEnv, l *launcher) {
 		{"step end", l.post(stepPath(protocol.PathSessionStepEnd, "init"), protocol.StepEnd{
 			ExitCode: 0, StartedAt: now, FinishedAt: now, LogChunks: 0, LogSHA256: "",
 			CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
+			HelperDenials: nil,
 		})},
 	}
 

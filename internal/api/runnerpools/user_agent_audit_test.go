@@ -3,6 +3,7 @@ package runnerpools_test
 import (
 	"bytes"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -38,7 +39,7 @@ func TestHostileUserAgentIsEscapedInTheAuditEntry(t *testing.T) {
 				t.Fatalf("entries = %d, want 1", len(listing.Entries))
 			}
 
-			got, want := listing.Entries[0].UserAgent, audit.UserAgentFromHeader(agent)
+			got, want := listing.Entries[0].UserAgent, "escaped-user-agent:"+strconv.QuoteToASCII(agent)
 			if got != want || got == agent || !strings.HasPrefix(got, "escaped-user-agent:") {
 				t.Fatalf("user agent of the entry = %q, want the escaped %q", got, want)
 			}

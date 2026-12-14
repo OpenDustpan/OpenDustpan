@@ -37,7 +37,7 @@ func cachedTina(t *testing.T, f *fixture, ci identity.Object) context.Context {
 func wantNoPathWithCache(ctx context.Context, t *testing.T, f *fixture) {
 	t.Helper()
 
-	got, err := f.svc.CanActAs(ctx, "tina", "prn-ci")
+	got, err := f.svc.CanActAs(ctx, access.Maker{ID: "prn-tina", Subject: "tina"}, "prn-ci")
 	if err != nil {
 		t.Fatalf("CanActAs after the change: %v", err)
 	}

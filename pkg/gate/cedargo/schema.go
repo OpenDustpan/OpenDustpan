@@ -25,11 +25,23 @@ const (
 )
 
 // The schema versions that this engine knows. A new field is a new minor
-// version, so a later version of this package knows more than one.
-const (
-	knownMajor = 1
-	knownMinor = 0
-)
+// version. Each subject has its own minor, so a new field of one subject does
+// not change the version of another.
+const knownMajor = 1
+
+// knownMinorOf returns the minor version that this engine knows for subject.
+// It returns -1 for a subject that is not known.
+func knownMinorOf(subject string) int {
+	if subject == gate.SchemaAccess {
+		return 1
+	}
+
+	if _, err := gate.ParseDecisionPoint(subject); err == nil {
+		return 0
+	}
+
+	return -1
+}
 
 // maxSchemas bounds the schemas that the engine keeps. A schema is one for
 // each decision point, and one for each set of path sets.
@@ -66,7 +78,8 @@ var groupFields = map[gate.Group]string{ //nolint:gochecknoglobals // A constant
 // accessContext is the Cedar type of the context of an access limit
 // request, in the access schema.
 const accessContext = `{"principal": {"kind": String, "credential": String}, "authAgeSeconds": Long, ` +
-	`"unit": {"collection": String, "labels": Set<String>}}`
+	`"unit": {"collection": String, "labels": Set<String>}, ` +
+	`"ref": String, "refProtected": Bool, "eventSource": String}`
 
 // typedSchema is a schema of the port, resolved for the validator.
 type typedSchema struct {
@@ -90,7 +103,8 @@ func newSchemaCache() *schemaCache {
 // get returns the resolved form of s, and builds it when the cache has not.
 // It returns gate.ErrInvalid for a schema that the engine cannot use.
 func (c *schemaCache) get(s gate.Schema, accessActions []string) (*typedSchema, error) {
-	if s.Version.Major != knownMajor || s.Version.Minor != knownMinor {
+	minor := knownMinorOf(s.Version.Subject)
+	if s.Version.Major != knownMajor || minor < 0 || s.Version.Minor != minor {
 		return nil, fmt.Errorf("%w: the engine does not know the schema version %s", gate.ErrInvalid, s.Version)
 	}
 

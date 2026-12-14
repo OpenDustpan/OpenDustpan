@@ -113,11 +113,24 @@ func TestNewUnitRuleEntryNamesTheCauseOfThePlacement(t *testing.T) {
 	}
 
 	w := workspace.Workspace{
-		NamespaceID: "", InCollection: false, CreatedAt: at, UpdatedAt: at,
-		Lock: workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""}, LastRelease: workspace.NoRelease(),
-		ID: workspace.ID(ident.NewID("ws-")), Ref: workspace.Ref{Namespace: "acme", Name: name}, Revision: 1,
-		Overrides: namespace.Overrides{Forced: false, Unlocked: false},
-		Origin:    identity.StateOrigin{Job: "", Commit: ""},
+		NamespaceID:  "",
+		InCollection: false,
+		CreatedAt:    at,
+		UpdatedAt:    at,
+		Lock: workspace.Lock{
+			LockedAt: time.Time{},
+			ID:       "",
+			Holder:   "",
+			Reason:   "",
+			TokenID:  "",
+			JobID:    "",
+		},
+		LastRelease: workspace.NoRelease(),
+		ID:          workspace.ID(ident.NewID("ws-")),
+		Ref:         workspace.Ref{Namespace: "acme", Name: name},
+		Revision:    1,
+		Overrides:   namespace.Overrides{Forced: false, Unlocked: false},
+		Origin:      identity.StateOrigin{Job: "", Commit: ""},
 	}
 
 	err = s.CreateWorkspacePlaced(t.Context(), w, workspace.Placement{

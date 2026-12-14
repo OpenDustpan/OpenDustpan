@@ -126,6 +126,7 @@ func newFixtureAt(t *testing.T, fresh *freshstep.Guard, start time.Time) fixture
 		Store:      st, Principals: st, Audit: st, Guard: guard, Authorizer: nil, Reach: access.ReachConfig{
 			Settings: nil,
 			Grants:   nil, Roles: nil, Callers: nil, Principals: nil, Collections: nil, Units: nil,
+			Now: nil,
 		},
 		Logger: nil, Now: c.Now, NewID: nil,
 	})
@@ -252,6 +253,7 @@ func TestNewServiceNeedsDependencies(t *testing.T) {
 		Reach: access.ReachConfig{
 			Settings: nil,
 			Grants:   nil, Roles: nil, Callers: nil, Principals: nil, Collections: nil, Units: nil,
+			Now: nil,
 		},
 		Logger: nil,
 		Now:    nil,
@@ -594,6 +596,14 @@ func TestCheckActive(t *testing.T) {
 		if err := f.svc.CheckActive(ctx, id); !errors.Is(err, identity.ErrUnauthenticated) {
 			t.Errorf("%s token: err = %v, want ErrUnauthenticated", name, err)
 		}
+	}
+
+	// The ID of a missing token comes from the caller, so the refusal of an
+	// unknown token holds no token ID.
+	refusal, ok := accesstoken.AsRefusal(f.svc.CheckActive(ctx, "acc-unknown"))
+	if !ok || refusal.Reason != accesstoken.ReasonUnknown || refusal.TokenID != "" {
+		t.Errorf("unknown token: refusal = %+v (%v), want the reason %q and no token ID",
+			refusal, ok, accesstoken.ReasonUnknown)
 	}
 }
 
@@ -1108,6 +1118,7 @@ func newCheckedService(t *testing.T, f *fixture, authz identity.Authorizer) *acc
 		Reach: access.ReachConfig{
 			Settings: access.FixedSettings(true),
 			Grants:   f.store, Roles: f.store, Callers: f.store, Principals: f.store, Collections: nil, Units: nil,
+			Now: nil,
 		},
 		Logger: nil,
 		Now:    f.clock.Now, NewID: nil,
@@ -1656,6 +1667,7 @@ func TestPolicyReadErrorFailsClosed(t *testing.T) {
 		Reach: access.ReachConfig{
 			Settings: nil,
 			Grants:   nil, Roles: nil, Callers: nil, Principals: nil, Collections: nil, Units: nil,
+			Now: nil,
 		},
 		Logger: nil,
 		Now:    f.clock.Now,
@@ -1897,6 +1909,7 @@ func TestNamespacePrincipalTokens(t *testing.T) {
 		Reach: access.ReachConfig{
 			Settings: access.FixedSettings(true),
 			Grants:   f.store, Roles: f.store, Callers: f.store, Principals: f.store, Collections: nil, Units: nil,
+			Now: nil,
 		},
 		Logger: nil,
 		Now:    f.clock.Now, NewID: nil,
@@ -1913,6 +1926,7 @@ func TestNamespacePrincipalTokens(t *testing.T) {
 		Reach: access.ReachConfig{
 			Settings: access.FixedSettings(true),
 			Grants:   f.store, Roles: f.store, Callers: f.store, Principals: f.store, Collections: nil, Units: nil,
+			Now: nil,
 		},
 		Logger: nil,
 		Now:    f.clock.Now, NewID: nil,

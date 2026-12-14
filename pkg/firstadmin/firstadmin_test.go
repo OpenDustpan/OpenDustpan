@@ -163,6 +163,26 @@ func TestCodeValidForm(t *testing.T) {
 	}
 }
 
+// TestAbsentDigestHasTheLengthOfADigest pins the length of the digest that the
+// compare of an absent code row uses. The compare of two texts of different
+// lengths ends at once, so a shorter text would make the absent code faster
+// than a wrong code.
+func TestAbsentDigestHasTheLengthOfADigest(t *testing.T) {
+	t.Parallel()
+
+	if len(firstadmin.AbsentDigest) != firstadmin.DigestLength {
+		t.Errorf("len(AbsentDigest) = %d, want %d", len(firstadmin.AbsentDigest), firstadmin.DigestLength)
+	}
+
+	if !firstadmin.ValidDigest(firstadmin.AbsentDigest) {
+		t.Error("ValidDigest(AbsentDigest) = false, want true")
+	}
+
+	if firstadmin.DigestsEqual(firstadmin.AbsentDigest, firstadmin.Code("any").Digest()) {
+		t.Error("AbsentDigest equals the digest of a code")
+	}
+}
+
 // TestDigestConstantTime checks the digest: lowercase hex of SHA-256, the
 // compare of two digests, and the form check of a stored digest. The compare
 // has no early exit on the first byte: it gives the same answer for a digest
@@ -371,6 +391,26 @@ func TestCheckRedeemTable(t *testing.T) {
 				f.HaveCode = false
 				f.CodeDigest = ""
 				f.InDigest = ""
+			},
+			want: firstadmin.ErrCodeInvalid,
+		},
+		{
+			// The compare of an absent row runs on AbsentDigest. An input digest
+			// with the same text must not match it.
+			name: "no code row and an input digest that is the absent digest",
+			change: func(f *firstadmin.Facts) {
+				f.HaveCode = false
+				f.CodeDigest = ""
+				f.InDigest = firstadmin.AbsentDigest
+			},
+			want: firstadmin.ErrCodeInvalid,
+		},
+		{
+			// A code digest that the caller set with no code row is not read.
+			name: "no code row and a code digest that matches the input",
+			change: func(f *firstadmin.Facts) {
+				f.HaveCode = false
+				f.CodeDigest = f.InDigest
 			},
 			want: firstadmin.ErrCodeInvalid,
 		},

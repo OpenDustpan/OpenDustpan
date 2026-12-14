@@ -24,9 +24,11 @@ func sweepChainServer(
 	t.Helper()
 
 	return &Server{
+		notifyDispatcher:     nil,
 		ipLock:               ipAllowlistLockStart{settings: nil, audit: nil},
 		tlsPolicy:            tlspolicy.Policy{},
 		claimSweeper:         nil,
+		grantExpiry:          nil,
 		kind:                 kindState{store: nil, principals: nil, kind: ""},
 		instances:            instanceState{store: nil, id: "", version: "", registered: nil},
 		ready:                nil,
@@ -240,6 +242,7 @@ func TestSweepOnceSkipsWhileChainChangeWaits(t *testing.T) {
 			Collections: nil,
 			Units:       nil,
 			Settings:    access.FixedSettings(true),
+			Now:         nil,
 		},
 		Logger: nil, Now: nil,
 		NewID: nil,

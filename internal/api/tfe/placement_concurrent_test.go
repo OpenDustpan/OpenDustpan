@@ -188,7 +188,7 @@ func newWorkspaceRow(name workspace.Name) workspace.Workspace {
 
 	return workspace.Workspace{
 		CreatedAt: now, UpdatedAt: now,
-		Lock: workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
+		Lock: workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: "", TokenID: "", JobID: ""},
 		LastRelease: workspace.Release{
 			At: time.Time{}, LockID: "", Holder: "", By: "", Kind: "",
 		},

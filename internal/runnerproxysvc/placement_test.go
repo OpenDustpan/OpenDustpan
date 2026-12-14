@@ -56,7 +56,9 @@ func TestProxyStartedPerClaimEnvironment(t *testing.T) {
 func startOneClaim(t *testing.T) string {
 	t.Helper()
 
-	sb := newFakeSandbox(runner.IsolationProcess)
+	// A proxied claim runs on an isolation kind that keeps the drop of the
+	// other packets; the process isolation refuses it.
+	sb := newFakeSandbox(runner.IsolationGVisor)
 
 	var live int
 
@@ -143,24 +145,27 @@ func TestProxyStartedPerClaim(t *testing.T) {
 // TestProcessCoordinatorSetsNoStepUser checks that a coordinator of the
 // process and the Kubernetes isolation kinds starts the launcher with no step
 // user: the command line of the started sandbox has no --step-uid and no
-// --step-gid, also for a claim with proxy rules, where the coordinator changes
-// the spec.
+// --step-gid. The Kubernetes claim carries proxy rules, so the check holds
+// for a claim where the coordinator changes the spec; a claim with proxy
+// rules on the process isolation never starts (TestCoordinatorRefusesProcessProxyRules),
+// so its claim carries none.
 func TestProcessCoordinatorSetsNoStepUser(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
 		iso     runner.Isolation
 		handoff runner.Handoff
+		op      *fakeOpener
 	}{
-		{runner.IsolationProcess, runner.HandoffPipe},
-		{runner.IsolationKubernetes, runner.HandoffKubernetes},
+		{runner.IsolationProcess, runner.HandoffPipe, openerFor()},
+		{runner.IsolationKubernetes, runner.HandoffKubernetes, openerFor(inspectRule(testHost, 443))},
 	}
 
 	for _, tt := range tests {
 		t.Run(string(tt.iso), func(t *testing.T) {
 			t.Parallel()
 
-			args := startedLauncherArgs(t, tt.iso, tt.handoff)
+			args := startedLauncherArgs(t, tt.iso, tt.handoff, tt.op)
 			if len(args) == 0 {
 				t.Fatal("the launcher has no command line")
 			}
@@ -174,10 +179,11 @@ func TestProcessCoordinatorSetsNoStepUser(t *testing.T) {
 	}
 }
 
-// startedLauncherArgs starts one proxied claim on a sandbox of iso, with the
-// launcher command line that a coordinator gives for handoff, ends the claim,
-// and returns the command line of the started sandbox.
-func startedLauncherArgs(t *testing.T, iso runner.Isolation, handoff runner.Handoff) []string {
+// startedLauncherArgs starts one claim on a sandbox of iso, with the proxy
+// rules of op, with the launcher command line that a coordinator gives for
+// handoff, ends the claim, and returns the command line of the started
+// sandbox.
+func startedLauncherArgs(t *testing.T, iso runner.Isolation, handoff runner.Handoff, op *fakeOpener) []string {
 	t.Helper()
 
 	sb := newFakeSandbox(iso)
@@ -188,7 +194,7 @@ func startedLauncherArgs(t *testing.T, iso runner.Isolation, handoff runner.Hand
 		HelperArgs: nil, StepUser: nil,
 	})
 
-	ph, err := coordinatorFor(sb, openerFor(inspectRule(testHost, 443))).Start(t.Context(), claim)
+	ph, err := coordinatorFor(sb, op).Start(t.Context(), claim)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}

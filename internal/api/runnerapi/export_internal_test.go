@@ -191,3 +191,9 @@ func JobPhaseWithoutReader(ctx context.Context, h *Handler, sess runner.Session)
 func OutputStepsOf(steps []job.Step, kind job.PhaseKind, phases []job.Phase, current int) []protocol.Step {
 	return stepsOf(steps, kind, phases, current)
 }
+
+// RunHelperDenialsCheck calls the check of the helper denials of a step end and
+// returns its error.
+func RunHelperDenialsCheck(ds []protocol.HelperDenial) error {
+	return checkHelperDenials(ds)
+}

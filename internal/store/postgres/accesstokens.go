@@ -49,6 +49,7 @@ func insertToken(ctx context.Context, q *db.Queries, t accesstoken.Token, d acce
 		CreatedAtMs: codec.Millis(t.CreatedAt),
 		ExpiresAtMs: codec.Millis(t.ExpiresAt),
 		CreatedBy:   t.CreatedBy,
+		MakerID:     t.MakerID,
 		PrincipalID: t.PrincipalID,
 	})
 	if err != nil {
@@ -109,7 +110,7 @@ func (s *Store) GetTokenByDigest(ctx context.Context, d accesstoken.Digest) (acc
 	tok, err := codec.FromAccessTokenRow(tokenRow(db.ListAccessTokensRow{
 		ID: row.ID, PrincipalID: row.PrincipalID, Name: row.Name, Kind: row.Kind,
 		CreatedAtMs: row.CreatedAtMs, ExpiresAtMs: row.ExpiresAtMs, LastUsedAtMs: row.LastUsedAtMs,
-		RevokedAtMs: row.RevokedAtMs, ReplacedBy: row.ReplacedBy, CreatedBy: row.CreatedBy,
+		RevokedAtMs: row.RevokedAtMs, ReplacedBy: row.ReplacedBy, CreatedBy: row.CreatedBy, MakerID: row.MakerID,
 		DisabledAtMs: row.DisabledAtMs,
 	}))
 	if err != nil {
@@ -576,6 +577,7 @@ func tokenRow(r db.ListAccessTokensRow) codec.AccessTokenRow {
 		Kind:         r.Kind,
 		ReplacedBy:   r.ReplacedBy.String,
 		CreatedBy:    r.CreatedBy,
+		MakerID:      r.MakerID,
 		CreatedAtMs:  r.CreatedAtMs,
 		ExpiresAtMs:  r.ExpiresAtMs,
 		LastUsedAtMs: r.LastUsedAtMs.Int64,

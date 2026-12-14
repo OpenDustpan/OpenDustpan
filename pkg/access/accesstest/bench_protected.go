@@ -42,6 +42,7 @@ func BenchProtectedGroups(b *testing.B, s BenchStore) {
 	cfg := countingReach(access.ReachConfig{
 		Grants: s, Roles: s, Callers: s, Principals: s, Collections: collections, Units: s,
 		Settings: access.FixedSettings(true),
+		Now:      nil,
 	}, reads)
 
 	perGroup := func(ctx context.Context) map[string]bool {
@@ -175,6 +176,7 @@ func countingReach(cfg access.ReachConfig, reads *readCount) access.ReachConfig 
 		Collections: countingCollections{UnitCollections: cfg.Collections, reads: reads},
 		Units:       countingUnits{Units: cfg.Units, reads: reads},
 		Settings:    cfg.Settings,
+		Now:         nil,
 	}
 }
 

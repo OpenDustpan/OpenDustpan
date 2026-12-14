@@ -250,7 +250,7 @@ func subscriptionIn(scope namespace.Name, sinkID string) notify.Subscription {
 	return notify.Subscription{
 		ID: "sub-1", Scope: scopeFor(scope), Sink: sinkID,
 		Filter: notify.Filter{Types: []string{"job.*"}, Objects: nil, MinSeverity: 0},
-		State:  notify.SubscriptionStateActive, Reason: "", CreatedBy: "alice", Version: 0,
+		State:  notify.SubscriptionStateActive, Reason: "", CreatedBy: creatorID("alice"), Version: 0,
 	}
 }
 
@@ -266,7 +266,7 @@ func deliveryIn(scope namespace.Name, id, ntf string, next time.Time) notify.Del
 		Subscription: "sub-1",
 		Sink:         "snk-1",
 		Contact:      "",
-		Principal:    "alice",
+		Principal:    creatorID("alice"),
 		State:        notify.DeliveryPending,
 		Attempts:     0,
 		CreatedAt:    next,
@@ -1486,7 +1486,7 @@ func testRecordClaim(t *testing.T, h Harness) {
 
 	got := history(t, h, shop)
 	if len(got) != 1 || got[0].Notification != "ntf-1" || got[0].Subscription != "sub-1" ||
-		got[0].Sink != "snk-1" || got[0].Principal != "alice" || got[0].State != notify.DeliveryDone ||
+		got[0].Sink != "snk-1" || got[0].Principal != creatorID("alice") || got[0].State != notify.DeliveryDone ||
 		got[0].LastError != "" {
 		t.Fatalf("History = %+v, want dlv-1 delivered with its notification, subscription and principal", got)
 	}
@@ -1894,6 +1894,10 @@ func subscriptionOf(t *testing.T, h Harness, id string) notify.Subscription {
 	return subs[i]
 }
 
+// creatorID returns the stable principal ID that the tests use for the person
+// with subject. A subscription keeps this ID as its creator, never the subject.
+func creatorID(subject string) string { return "prn-" + subject }
+
 func testSubscriptionCreator(t *testing.T, h Harness) {
 	t.Helper()
 
@@ -1901,32 +1905,54 @@ func testSubscriptionCreator(t *testing.T, h Harness) {
 	putSink(t, h, fence)
 
 	s := subscription("snk-1")
-	s.CreatedBy = "mallory"
 
 	if err := h.Subscriptions.PutSubscription(t.Context(), s, fence, manage()); err != nil {
 		t.Fatalf("PutSubscription: %v", err)
 	}
 
-	if got := subscriptionOf(t, h, "sub-1"); got.CreatedBy != "alice" {
-		t.Fatalf("CreatedBy after the create = %q, want alice, the subject of the audit entry", got.CreatedBy)
+	if got := subscriptionOf(t, h, "sub-1"); got.CreatedBy != creatorID("alice") {
+		t.Fatalf("CreatedBy after the create = %q, want the ID of alice", got.CreatedBy)
 	}
 
-	s.Version, s.CreatedBy, s.State = 1, "alice", notify.SubscriptionStateSuspended
+	s.Version, s.CreatedBy, s.State = 1, creatorID("bob"), notify.SubscriptionStateSuspended
 	if err := h.Subscriptions.PutSubscription(t.Context(), s, fence, manageBy("bob")); err != nil {
 		t.Fatalf("PutSubscription of bob: %v", err)
 	}
 
-	if got := subscriptionOf(t, h, "sub-1"); got.CreatedBy != "bob" {
-		t.Fatalf("CreatedBy after the change of bob = %q, want bob", got.CreatedBy)
+	if got := subscriptionOf(t, h, "sub-1"); got.CreatedBy != creatorID("bob") {
+		t.Fatalf("CreatedBy after the change of bob = %q, want the ID of bob", got.CreatedBy)
 	}
 
-	s.Version, s.State = 2, notify.SubscriptionStateActive
+	s.Version, s.CreatedBy, s.State = 2, creatorID("carol"), notify.SubscriptionStateActive
 	if err := h.Subscriptions.PutSubscription(t.Context(), s, fence, manageBy("carol")); err != nil {
 		t.Fatalf("PutSubscription of carol: %v", err)
 	}
 
-	if got := subscriptionOf(t, h, "sub-1"); got.CreatedBy != "carol" || got.State != notify.SubscriptionStateActive {
+	got := subscriptionOf(t, h, "sub-1")
+	if got.CreatedBy != creatorID("carol") || got.State != notify.SubscriptionStateActive {
 		t.Fatalf("after the resume of carol = %+v, want an active subscription of carol", got)
+	}
+
+	// The store keeps the CreatedBy of s whatever the subject of the entry is:
+	// a write by bob that carries the ID of carol keeps carol.
+	s.Version, s.CreatedBy = 3, creatorID("carol")
+
+	if err := h.Subscriptions.PutSubscription(t.Context(), s, fence, manageBy("bob")); err != nil {
+		t.Fatalf("PutSubscription of carol by bob: %v", err)
+	}
+
+	if got := subscriptionOf(t, h, "sub-1"); got.CreatedBy != creatorID("carol") {
+		t.Fatalf("CreatedBy after a write by bob = %q, want the ID of carol: the store takes no creator from the entry",
+			got.CreatedBy)
+	}
+
+	// A creator that is a subject and no principal ID is refused: the Reader
+	// looks a principal up by its stable ID.
+	s.Version, s.CreatedBy = 4, "carol"
+
+	err := h.Subscriptions.PutSubscription(t.Context(), s, fence, manageBy("carol"))
+	if !errors.Is(err, notify.ErrInvalid) {
+		t.Fatalf("PutSubscription with a subject as creator = %v, want ErrInvalid", err)
 	}
 }
 

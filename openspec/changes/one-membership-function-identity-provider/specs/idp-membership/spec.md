@@ -29,37 +29,17 @@ When the identity provider adds a member to a group, the server SHALL apply the 
 When the one function checks and writes memberships, the server SHALL do the check and the membership plus audit writes in one transaction.
 
 #### Scenario: Audit failure on refused add
-- **WHEN** The audit write for a refused SCIM add fails.
-- **THEN** The server answers 500 and adds no membership.
+- **WHEN** The audit write for a refused add fails.
+- **THEN** The function returns an error and adds no membership.
 
 #### Scenario: Audit failure on refused claim
-- **WHEN** The audit write for a refused claim fails.
-- **THEN** The server blocks the sign-in with 500 and adds no membership.
+- **WHEN** The audit write for a refused group claim at sign-in fails.
+- **THEN** The sign-in fails with an error and the server adds no membership.
 
-### Requirement: SCIM and claim mapping
+### Requirement: Claim refusal at sign-in
 
-If the one function refuses an add, then the server SHALL map a SCIM call to a SCIM error and a group claim to a sign-in without that membership.
-
-#### Scenario: SCIM error
-- **WHEN** The function refuses a SCIM add.
-- **THEN** The server answers a SCIM error with code access.denied that names the group and the rule.
+If the one function refuses an add from a group claim at sign-in, then the server SHALL sign the person in without that membership.
 
 #### Scenario: Claim skipped
 - **WHEN** A group claim names a protected group that refuses the add.
 - **THEN** The person signs in with no new membership and one audit entry names the group and the rule.
-
-### Requirement: Atomic SCIM patch
-
-If one operation of a SCIM PATCH request is refused, then the server SHALL refuse the whole request and commit no operation.
-
-#### Scenario: Atomic SCIM patch
-- **WHEN** One operation of a SCIM PATCH is refused and another is accepted.
-- **THEN** The server refuses the whole request and commits no row.
-
-### Requirement: Bulk status per operation
-
-When a SCIM Bulk request holds several operations, the server SHALL answer a status for each operation.
-
-#### Scenario: Mixed bulk
-- **WHEN** One operation of a SCIM Bulk request is refused and another is accepted.
-- **THEN** The server commits the accepted operation, and the answer gives the refusal status for the refused operation and the success status for the other.

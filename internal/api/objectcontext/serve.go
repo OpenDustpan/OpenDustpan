@@ -9,8 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"opendustpan.org/opendustpan/internal/clientip"
-	"opendustpan.org/opendustpan/internal/requestid"
+	"opendustpan.org/opendustpan/internal/requestfacts"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/textbody"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -209,6 +208,8 @@ func readPatch(w http.ResponseWriter, r *http.Request) (objectcontext.Patch, err
 // auditEntry returns the audit entry of a context write on t. The service
 // sets its time, and the store sets its changes.
 func auditEntry(r *http.Request, p identity.Principal, t target) audit.Entry {
+	facts := requestfacts.Read(r, sessionauth.AuditChannel(r, channelHeader))
+
 	return audit.Entry{
 		At:            time.Time{},
 		Namespace:     t.ns.Name,
@@ -220,12 +221,12 @@ func auditEntry(r *http.Request, p identity.Principal, t target) audit.Entry {
 		Version:       "",
 		ValuePath:     "",
 		ValueCount:    nil,
-		SourceIP:      clientip.String(r),
-		UserAgent:     audit.UserAgentFromHeader(userAgent(r)),
-		Channel:       sessionauth.AuditChannel(r, channelHeader),
+		SourceIP:      facts.SourceIP(),
+		UserAgent:     facts.UserAgent(),
+		Channel:       facts.Channel(),
 		Kind:          audit.KindChange,
 		Outcome:       audit.OutcomeSuccess,
-		RequestID:     requestid.FromContext(r.Context()),
+		RequestID:     facts.RequestID(),
 		PrevHash:      "",
 		Hash:          "",
 		Sequence:      0,

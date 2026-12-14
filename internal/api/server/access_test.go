@@ -305,6 +305,7 @@ func newAccessFixtureAll(t *testing.T, parts accessFixtureParts) accessFixture {
 		Reach: access.ReachConfig{
 			Settings: access.FixedSettings(true),
 			Grants:   st, Roles: st, Callers: st, Principals: st, Collections: stubCollections{}, Units: st,
+			Now: nil,
 		},
 		Now: parts.now, NewID: nil,
 		BootstrapAdmins: []string{"admin"}, Settings: parts.ports.settings, LimitGroups: nil,
@@ -336,6 +337,7 @@ func newAccessFixtureAll(t *testing.T, parts accessFixtureParts) accessFixture {
 		passkeys = newRoutePasskeysGuarded(t, st, authz, &access.ReachConfig{
 			Grants: st, Roles: st, Callers: st, Principals: st, Collections: stubCollections{}, Units: st,
 			Settings: access.FixedSettings(true),
+			Now:      nil,
 		})
 	}
 
@@ -355,6 +357,7 @@ func newAccessFixtureAll(t *testing.T, parts accessFixtureParts) accessFixture {
 		Reach: access.ReachConfig{
 			Settings: access.FixedSettings(true),
 			Grants:   st, Roles: st, Callers: st, Principals: st, Collections: stubCollections{}, Units: st,
+			Now: nil,
 		},
 		Logger: nil,
 		Now:    nil,

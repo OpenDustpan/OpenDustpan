@@ -145,6 +145,8 @@ type envInput struct {
 	// LDAPPlainProvider of it. The server binary cannot reach a loopback
 	// directory, so NewEnvWithLDAP refuses the binary.
 	ldap *ldaptest.Server
+	// ldapGroups turns the group source memberOf on for the LDAP providers.
+	ldapGroups bool
 }
 
 // backendConfig groups the settings of one backend process.

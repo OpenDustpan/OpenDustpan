@@ -97,7 +97,7 @@ func createKeepTempAdmin(t *testing.T, ports keepAccessPorts) {
 	token := accesstoken.Token{
 		CreatedAt: now(), ExpiresAt: now().Add(24 * 365 * time.Hour), LastUsedAt: time.Time{},
 		RevokedAt: time.Time{}, DisabledAt: time.Time{}, ID: keepTempAdminToken, PrincipalID: keepTempAdminID,
-		Name: "administrator token", Kind: accesstoken.KindPersonal, ReplacedBy: "", CreatedBy: "admin",
+		Name: "administrator token", Kind: accesstoken.KindPersonal, ReplacedBy: "", CreatedBy: "admin", MakerID: "",
 	}
 	digest := accesstoken.Digest(sha256.Sum256([]byte(keepTempAdminToken)))
 

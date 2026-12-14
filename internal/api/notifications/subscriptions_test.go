@@ -101,10 +101,23 @@ func (f fixture) seedDeliveryAt(
 	scope := notify.NewNamespaceScope(n.ID, n.Name)
 
 	d := notify.Delivery{
-		ID: ident.NewID(notify.DeliveryIDPrefix), Notification: ident.NewID(notify.IDPrefix), Scope: scope,
-		Subscription: sub.ID, Sink: sub.Sink, Contact: "", Principal: sub.CreatedBy, State: notify.DeliveryPending,
-		Attempts: 0, CreatedAt: nextAt, Redeliveries: 0, NextAt: nextAt, LastError: "",
-		DeliveredAt: time.Time{}, Owner: "", LeaseUntil: time.Time{}, Version: 0,
+		ID:           ident.NewID(notify.DeliveryIDPrefix),
+		Notification: ident.NewID(notify.IDPrefix),
+		Scope:        scope,
+		Subscription: sub.ID,
+		Sink:         sub.Sink,
+		Contact:      "",
+		Principal:    principalIDOf(sub.CreatedBy),
+		State:        notify.DeliveryPending,
+		Attempts:     0,
+		CreatedAt:    nextAt,
+		Redeliveries: 0,
+		NextAt:       nextAt,
+		LastError:    "",
+		DeliveredAt:  time.Time{},
+		Owner:        "",
+		LeaseUntil:   time.Time{},
+		Version:      0,
 	}
 
 	store := f.store.Notifications()
@@ -180,10 +193,23 @@ func (f fixture) seedDeliveries(
 	ds := make([]notify.Delivery, 0, count)
 	for range count {
 		ds = append(ds, notify.Delivery{
-			ID: ident.NewID(notify.DeliveryIDPrefix), Notification: ident.NewID(notify.IDPrefix), Scope: scope,
-			Subscription: sub.ID, Sink: sub.Sink, Contact: "", Principal: sub.CreatedBy, State: notify.DeliveryPending,
-			Attempts: 0, CreatedAt: nextAt, Redeliveries: 0, NextAt: nextAt, LastError: "",
-			DeliveredAt: time.Time{}, Owner: "", LeaseUntil: time.Time{}, Version: 0,
+			ID:           ident.NewID(notify.DeliveryIDPrefix),
+			Notification: ident.NewID(notify.IDPrefix),
+			Scope:        scope,
+			Subscription: sub.ID,
+			Sink:         sub.Sink,
+			Contact:      "",
+			Principal:    principalIDOf(sub.CreatedBy),
+			State:        notify.DeliveryPending,
+			Attempts:     0,
+			CreatedAt:    nextAt,
+			Redeliveries: 0,
+			NextAt:       nextAt,
+			LastError:    "",
+			DeliveredAt:  time.Time{},
+			Owner:        "",
+			LeaseUntil:   time.Time{},
+			Version:      0,
 		})
 	}
 

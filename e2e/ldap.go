@@ -33,8 +33,46 @@ func NewEnvWithLDAP(ctx context.Context, tb testing.TB, cli Install, store Store
 		tb.Fatal("the server binary cannot reach a test LDAP directory on the loopback: run the step in process")
 	}
 
-	return startSignInEnvWith(ctx, tb, cli, store,
-		signInEnvOptions{issuer: nil, ldap: dir, realTime: true, ipAllowlists: false, secretInVariable: false})
+	return startSignInEnvWith(
+		ctx,
+		tb,
+		cli,
+		store,
+		signInEnvOptions{
+			issuer:           nil,
+			ldap:             dir,
+			ldapGroups:       false,
+			realTime:         true,
+			ipAllowlists:     false,
+			secretInVariable: false,
+		},
+	)
+}
+
+// NewEnvWithLDAPGroups starts a server as NewEnvWithLDAP does, with the group
+// source memberOf on at both LDAP providers: the group base DN is
+// ldaptest.GroupsDN and the group name attribute is cn.
+func NewEnvWithLDAPGroups(ctx context.Context, tb testing.TB, cli Install, store Store, dir *ldaptest.Server) *Env {
+	tb.Helper()
+
+	if UseBinaryServer() {
+		tb.Fatal("the server binary cannot reach a test LDAP directory on the loopback: run the step in process")
+	}
+
+	return startSignInEnvWith(
+		ctx,
+		tb,
+		cli,
+		store,
+		signInEnvOptions{
+			issuer:           nil,
+			ldap:             dir,
+			ldapGroups:       true,
+			realTime:         true,
+			ipAllowlists:     false,
+			secretInVariable: false,
+		},
+	)
 }
 
 // ldapOptions returns the options of the LDAP providers of the sign-in, or
@@ -42,6 +80,11 @@ func NewEnvWithLDAP(ctx context.Context, tb testing.TB, cli Install, store Store
 func (s *signInSetup) ldapOptions() []dustpan.Option {
 	if s.ldap == nil {
 		return nil
+	}
+
+	groups, groupBase, memberOf, groupName := "off", "", "", ""
+	if s.ldapGroups {
+		groups, groupBase, memberOf, groupName = "memberOf", ldaptest.GroupsDN, "memberOf", "cn"
 	}
 
 	provider := func(id, url string) dustpan.LDAPProvider {
@@ -61,12 +104,12 @@ func (s *signInSetup) ldapOptions() []dustpan.Option {
 			NameAttribute:             "",
 			Subject:                   "entryUUID",
 			DisabledAttribute:         "",
-			Groups:                    "off",
-			GroupBaseDN:               "",
+			Groups:                    groups,
+			GroupBaseDN:               groupBase,
 			GroupFilter:               "",
 			GroupMemberAttribute:      "",
-			GroupMemberOfAttribute:    "",
-			GroupNameAttribute:        "",
+			GroupMemberOfAttribute:    memberOf,
+			GroupNameAttribute:        groupName,
 			DisabledValues:            nil,
 			DisabledMask:              0,
 			StartTLS:                  false,

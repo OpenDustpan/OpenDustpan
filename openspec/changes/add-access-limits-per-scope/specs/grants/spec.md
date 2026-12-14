@@ -32,6 +32,14 @@ While the grant-expiry sweep runs, the server SHALL hold one job lease and write
 - **WHEN** two sweep workers start at the same time
 - **THEN** only one worker marks rows and the audit log holds one entry
 
+### Requirement: sweep-needs-own-grant
+
+Before the grant-expiry sweep ends a grant, the server SHALL check that the housekeeping principal of grant expiry holds the action `server:expire-grants` on `@server`, through a stored grant of the role `housekeeping-grant-expiry`.
+
+#### Scenario: sweep grant revoked
+- **WHEN** an administrator revokes the `@server` grant of the role `housekeeping-grant-expiry` and the sweep runs after a grant passes expiresAt
+- **THEN** the sweep ends no grant, the access check still denies the expired grant, and the server records the denied decision
+
 ### Requirement: history-end
 
 When a caller exports the grant history, the server SHALL show the expiry time as the end time of an expired grant.

@@ -90,8 +90,10 @@ type signInSetup struct {
 	hub       *oauthtest.Provider
 	clock     *TestClock
 	// ldap is the test LDAP directory of the LDAP providers, or nil.
-	ldap   *ldaptest.Server
-	shared bool
+	ldap *ldaptest.Server
+	// ldapGroups turns the group source memberOf on for the LDAP providers.
+	ldapGroups bool
+	shared     bool
 	// mu makes the sign-ins of PersonalToken take turns: the test
 	// provider signs in one person at a time.
 	mu sync.Mutex
@@ -169,9 +171,17 @@ func newSignInSetup(tb testing.TB, publicURL string, shared *TestClock) *signInS
 	})
 
 	return &signInSetup{
-		publicURL: publicURL, idp: idp, beta: beta, hub: hub, clock: clock, ldap: nil, shared: shared != nil,
-		mu:      sync.Mutex{},
-		adminMu: sync.Mutex{}, adminID: "",
+		publicURL:  publicURL,
+		idp:        idp,
+		beta:       beta,
+		hub:        hub,
+		clock:      clock,
+		ldap:       nil,
+		ldapGroups: false,
+		shared:     shared != nil,
+		mu:         sync.Mutex{},
+		adminMu:    sync.Mutex{},
+		adminID:    "",
 	}
 }
 
@@ -251,7 +261,7 @@ func NewEnvWithSignInSecretInVariable(ctx context.Context, tb testing.TB, cli In
 	tb.Helper()
 
 	return startSignInEnvWith(ctx, tb, cli, store, signInEnvOptions{
-		issuer: nil, ldap: nil, realTime: false, ipAllowlists: false, secretInVariable: true,
+		issuer: nil, ldap: nil, ldapGroups: false, realTime: false, ipAllowlists: false, secretInVariable: true,
 	})
 }
 
@@ -277,7 +287,14 @@ func NewEnvWithIssuer(ctx context.Context, tb testing.TB, cli Install, store Sto
 		tb,
 		cli,
 		store,
-		signInEnvOptions{issuer: issuer, ldap: nil, realTime: true, ipAllowlists: false, secretInVariable: false},
+		signInEnvOptions{
+			issuer:           issuer,
+			ldap:             nil,
+			ldapGroups:       false,
+			realTime:         true,
+			ipAllowlists:     false,
+			secretInVariable: false,
+		},
 	)
 }
 
@@ -293,7 +310,7 @@ func NewEnvWithIPAllowlistsAndSignIn(ctx context.Context, tb testing.TB, cli Ins
 		cli,
 		store,
 		signInEnvOptions{
-			issuer: nil, ldap: nil, realTime: true, ipAllowlists: true, secretInVariable: false,
+			issuer: nil, ldap: nil, ldapGroups: false, realTime: true, ipAllowlists: true, secretInVariable: false,
 		},
 	)
 }
@@ -302,6 +319,7 @@ func NewEnvWithIPAllowlistsAndSignIn(ctx context.Context, tb testing.TB, cli Ins
 type signInEnvOptions struct {
 	issuer           *OIDCIssuerFake
 	ldap             *ldaptest.Server
+	ldapGroups       bool
 	realTime         bool
 	ipAllowlists     bool
 	secretInVariable bool
@@ -317,7 +335,14 @@ func startSignInEnv(ctx context.Context, tb testing.TB, cli Install, store Store
 		tb,
 		cli,
 		store,
-		signInEnvOptions{issuer: nil, ldap: nil, realTime: realTime, ipAllowlists: false, secretInVariable: false},
+		signInEnvOptions{
+			issuer:           nil,
+			ldap:             nil,
+			ldapGroups:       false,
+			realTime:         realTime,
+			ipAllowlists:     false,
+			secretInVariable: false,
+		},
 	)
 }
 
@@ -336,6 +361,7 @@ func startSignInEnvWith(ctx context.Context, tb testing.TB, cli Install, store S
 		ipAllowlists:           opts.ipAllowlists,
 		issuer:                 opts.issuer,
 		ldap:                   opts.ldap,
+		ldapGroups:             opts.ldapGroups,
 		signIn:                 true,
 		signInSecretInVariable: opts.secretInVariable,
 		signInRealTime:         realTime,

@@ -70,6 +70,14 @@ Not in this change:
 - `130-138-launcher-steps-execution` (the step start and the step end).
 - This change does not repeat their scope.
 
+## Split (lead, 2026-12-08)
+
+The step wiring of this change waits for `launcher-namespace-sweep` part 2 (its gate 0.3 waits for `launcher-step-user`). To merge the built and tested parts now, the change is split:
+
+- This change keeps the profile schema and the allowlist, the writer of the credential files, the helper server with its checks and limits, the denial record of the step end, the start checks and the guide.
+- The change `launcher-helper-socket-part2` holds the step wiring: the call of the credentials route before each tool step, the start of the helper, the masks of the contents, the removal at the step end, the capability call, and their tests and e2e steps. It holds the gate on `launcher-namespace-sweep`.
+- The requirements of the step wiring moved with them to the delta spec of `launcher-helper-socket-part2`.
+
 ## Usability
 
 - A tool step finds its files and the socket with no setup. The variables name the paths.

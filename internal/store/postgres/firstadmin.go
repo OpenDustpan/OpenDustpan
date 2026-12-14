@@ -74,6 +74,26 @@ func (s *Store) Offer(ctx context.Context, in firstadmin.OfferInput, e audit.Ent
 	var result firstadmin.OfferResult
 
 	err := s.inAuditedTx(ctx, e, func(q *db.Queries) error {
+		// The code row is locked before the marker is read. A redeem in progress
+		// owns the lock of the code row until it commits the marker and removes
+		// the code. The offer waits for it, and the read of the marker that
+		// follows sees the committed marker. The marker row does not exist before
+		// the redeem, so a lock on it would lock nothing. With the reverse order
+		// the offer could read "no marker", wait for the redeem, and then store a
+		// code row next to the marker.
+		_, codeErr := q.GetFirstAdministratorCode(ctx)
+
+		replaced := false
+
+		switch {
+		case codeErr == nil:
+			replaced = true
+		case errors.Is(codeErr, pgx.ErrNoRows):
+			// No open code: the offer replaces nothing.
+		default:
+			return fmt.Errorf("select first administrator code: %w", codeErr)
+		}
+
 		if err := requireNoMarker(ctx, q); err != nil {
 			return err
 		}
@@ -91,16 +111,7 @@ func (s *Store) Offer(ctx context.Context, in firstadmin.OfferInput, e audit.Ent
 			return checkErr
 		}
 
-		_, codeErr := q.GetFirstAdministratorCode(ctx)
-
-		switch {
-		case codeErr == nil:
-			result.Replaced = true
-		case errors.Is(codeErr, pgx.ErrNoRows):
-			// No open code: the offer replaces nothing.
-		default:
-			return fmt.Errorf("select first administrator code: %w", codeErr)
-		}
+		result.Replaced = replaced
 
 		created := codec.Millis(in.Now)
 		expires := created + firstadmin.LifetimeMs

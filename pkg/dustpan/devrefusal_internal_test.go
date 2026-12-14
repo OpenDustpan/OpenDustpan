@@ -337,7 +337,7 @@ func TestDevRefusalHostileSubject(t *testing.T) {
 				t.Fatalf("list installation entries: %v", err)
 			}
 
-			// The list holds the seven install entries and the refusal. The
+			// The list holds the eight install entries and the refusal. The
 			// list is newest first, so entry 0 is the refusal.
 			if len(list.Entries) != installGrantCount+1 {
 				t.Fatalf(
@@ -358,7 +358,7 @@ func TestDevRefusalHostileSubject(t *testing.T) {
 
 // installGrantCount is the number of entries in the installation scope that
 // the install of a new store writes.
-const installGrantCount = 7
+const installGrantCount = 8
 
 // TestDevRefusalFloodBounds proves the flood limits: 1000 refusals of one
 // person in one hour write one entry with the count after the hour, and

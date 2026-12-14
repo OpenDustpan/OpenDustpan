@@ -985,15 +985,15 @@ ORDER BY label_key;
 
 -- name: CreateWorkspace :execrows
 INSERT INTO workspaces (
-    id, namespace, name, revision, lock_id, lock_holder, lock_reason,
+    id, namespace, name, revision, lock_id, lock_holder, lock_reason, lock_token_id, lock_job_id,
     locked_at_ms, current_state_version_id, created_at_ms, updated_at_ms,
     allow_forced_writes, allow_unlocked_writes, last_release_lock_id, last_release_holder,
     last_release_by, last_release_kind, last_release_at_ms
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
 ON CONFLICT DO NOTHING;
 
 -- name: GetWorkspace :one
-SELECT id, namespace, name, revision, lock_id, lock_holder, lock_reason,
+SELECT id, namespace, name, revision, lock_id, lock_holder, lock_reason, lock_token_id, lock_job_id,
        locked_at_ms, current_state_version_id, created_at_ms, updated_at_ms, allow_forced_writes, allow_unlocked_writes,
        deleted_at_ms, deleted_name,
        last_release_lock_id, last_release_holder, last_release_by, last_release_kind, last_release_at_ms
@@ -1004,7 +1004,7 @@ WHERE namespace = $1 AND name = $2 AND deleted_at_ms IS NULL;
 -- The live check is num_nulls(deleted_at_ms) = 1, not IS NULL, so the
 -- partial index workspaces_live_name cannot serve this lookup by ID.
 -- Only NULL reads as live: a stored -1 or 0 does not, as with IS NULL.
-SELECT id, namespace, name, revision, lock_id, lock_holder, lock_reason,
+SELECT id, namespace, name, revision, lock_id, lock_holder, lock_reason, lock_token_id, lock_job_id,
        locked_at_ms, current_state_version_id, created_at_ms, updated_at_ms, allow_forced_writes, allow_unlocked_writes,
        deleted_at_ms, deleted_name,
        last_release_lock_id, last_release_holder, last_release_by, last_release_kind, last_release_at_ms
@@ -1071,7 +1071,7 @@ ORDER BY w.name;
 -- The live check is num_nulls(deleted_at_ms) = 1, not IS NULL, so the
 -- partial index workspaces_live_name cannot serve this lookup by ID.
 -- Only NULL reads as live: a stored -1 or 0 does not, as with IS NULL.
-SELECT id, namespace, name, revision, lock_id, lock_holder, lock_reason,
+SELECT id, namespace, name, revision, lock_id, lock_holder, lock_reason, lock_token_id, lock_job_id,
        locked_at_ms, current_state_version_id, created_at_ms, updated_at_ms, allow_forced_writes, allow_unlocked_writes,
        deleted_at_ms, deleted_name,
        last_release_lock_id, last_release_holder, last_release_by, last_release_kind, last_release_at_ms
@@ -1080,7 +1080,7 @@ WHERE id = $1 AND num_nulls(deleted_at_ms) = 1
 FOR UPDATE;
 
 -- name: ListWorkspaces :many
-SELECT id, namespace, name, revision, lock_id, lock_holder, lock_reason,
+SELECT id, namespace, name, revision, lock_id, lock_holder, lock_reason, lock_token_id, lock_job_id,
        locked_at_ms, current_state_version_id, created_at_ms, updated_at_ms, allow_forced_writes, allow_unlocked_writes,
        deleted_at_ms, deleted_name,
        last_release_lock_id, last_release_holder, last_release_by, last_release_kind, last_release_at_ms
@@ -1093,7 +1093,8 @@ ORDER BY name;
 -- one the caller read. The current state pointer stays: only FinalizeStateVersion moves it.
 UPDATE workspaces
 SET revision = @revision, lock_id = @lock_id, lock_holder = @lock_holder,
-    lock_reason = @lock_reason, locked_at_ms = @locked_at_ms, updated_at_ms = @updated_at_ms,
+    lock_reason = @lock_reason, lock_token_id = @lock_token_id, lock_job_id = @lock_job_id, locked_at_ms = @locked_at_ms,
+    updated_at_ms = @updated_at_ms,
     allow_forced_writes = @allow_forced_writes, allow_unlocked_writes = @allow_unlocked_writes,
     last_release_lock_id = @last_release_lock_id, last_release_holder = @last_release_holder,
     last_release_by = @last_release_by, last_release_kind = @last_release_kind,
@@ -1208,7 +1209,7 @@ WHERE workspace_id = $1 AND status = 'pending';
 -- The live check is num_nulls(deleted_at_ms) = 1, not IS NULL, so the
 -- partial index workspaces_live_name cannot serve this lookup by ID.
 -- Only NULL reads as live: a stored -1 or 0 does not, as with IS NULL.
-SELECT id, namespace, name, revision, lock_id, lock_holder, lock_reason,
+SELECT id, namespace, name, revision, lock_id, lock_holder, lock_reason, lock_token_id, lock_job_id,
        locked_at_ms, current_state_version_id, created_at_ms, updated_at_ms, allow_forced_writes, allow_unlocked_writes,
        deleted_at_ms, deleted_name,
        last_release_lock_id, last_release_holder, last_release_by, last_release_kind, last_release_at_ms
@@ -2354,15 +2355,15 @@ UPDATE roles SET deleted_at_ms = $1 WHERE id = $2 AND deleted_at_ms IS NULL;
 SELECT COUNT(*) FROM grants WHERE role = $1 AND revoked_at_ms IS NULL;
 
 -- name: CreateGrant :execrows
-INSERT INTO grants (id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+INSERT INTO grants (id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by, expires_at_ms)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 ON CONFLICT DO NOTHING;
 
 -- name: GetGrant :one
 -- The live check is num_nulls(revoked_at_ms) = 1, not IS NULL, so no
 -- partial index of the live rows can serve this lookup by ID.
 -- Only NULL reads as live: a stored -1 or 0 does not, as with IS NULL.
-SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by
+SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by, expires_at_ms
 FROM grants WHERE id = $1 AND num_nulls(revoked_at_ms) = 1;
 
 -- name: ListGrantsOn :many
@@ -2371,7 +2372,7 @@ FROM grants WHERE id = $1 AND num_nulls(revoked_at_ms) = 1;
 -- principal, or the name of a group and the kind "group". An empty subject
 -- or role filter keeps every grant.
 SELECT g.id, g.subject, g.subject_kind, g.subject_id, g.role, g.object, g.target, g.object_kind, g.namespace,
-  g.condition, g.created_at_ms, g.created_by,
+  g.condition, g.created_at_ms, g.created_by, g.expires_at_ms,
   COALESCE(NULLIF(p.display_name, ''), p.subject, pg.name, '')::text AS holder_name,
   COALESCE(p.kind, CASE WHEN pg.id IS NOT NULL THEN 'group' END, '')::text AS holder_kind
 FROM grants g
@@ -2397,13 +2398,13 @@ WHERE target = @target AND revoked_at_ms IS NULL
 UPDATE grants SET revoked_at_ms = $1, revoked_by = $2 WHERE id = $3 AND num_nulls(revoked_at_ms) = 1;
 
 -- name: GrantsOn :many
-SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by
+SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by, expires_at_ms
 FROM grants
 WHERE subject = ANY(@subjects::text[]) AND target = ANY(@targets::text[]) AND revoked_at_ms IS NULL
 ORDER BY target, subject, role;
 
 -- name: GrantsWithRoles :many
-SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by
+SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by, expires_at_ms
 FROM grants
 WHERE subject = ANY(@subjects::text[]) AND role = ANY(@roles::text[]) AND revoked_at_ms IS NULL
 ORDER BY target, subject, role;
@@ -2413,7 +2414,7 @@ UPDATE grants SET revoked_at_ms = $1, revoked_by = $2
 WHERE subject_kind = $3 AND subject_id = $4 AND revoked_at_ms IS NULL;
 
 -- name: GrantsOfSubject :many
-SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by
+SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by, expires_at_ms
 FROM grants
 WHERE subject_kind = $1 AND subject_id = $2 AND revoked_at_ms IS NULL
 ORDER BY target, role;
@@ -2421,7 +2422,7 @@ ORDER BY target, role;
 -- name: GrantsOfSubjects :many
 -- The current grants of each subject of the list, in one query. The unique
 -- index grants_current starts with the subject, so each subject is one seek.
-SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by
+SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by, expires_at_ms
 FROM grants
 WHERE subject = ANY(@subjects::text[]) AND revoked_at_ms IS NULL
 ORDER BY subject, target, role;
@@ -2485,7 +2486,7 @@ WHERE p.subject COLLATE "C" = @subject::text AND p.deleted_at_ms IS NULL AND p.d
 -- grant on a container with a custom role is in the export, a deleted role
 -- included. The IDs order with the C collation, as in SQLite.
 SELECT g.id, g.subject, g.subject_kind, g.subject_id, g.role, g.object, g.target, g.condition,
-  g.created_at_ms, g.created_by, g.revoked_at_ms, g.revoked_by,
+  g.created_at_ms, g.created_by, g.revoked_at_ms, g.revoked_by, g.expires_at_ms,
   COALESCE(m.added_at_ms, 0)::bigint AS member_added_at_ms,
   m.removed_at_ms AS member_removed_at_ms,
   COALESCE(m.principal_id, '')::text AS member_id,
@@ -2579,7 +2580,7 @@ WITH holders (kind, id) AS (
   UNION ALL SELECT 'group'::text, unnest(@groups::text[])
 )
 SELECT g.id, g.subject, g.subject_kind, g.subject_id, g.role, g.object, g.target, g.condition,
-  g.created_at_ms, g.created_by, g.revoked_at_ms, g.revoked_by,
+  g.created_at_ms, g.created_by, g.revoked_at_ms, g.revoked_by, g.expires_at_ms,
   COALESCE(m.added_at_ms, 0)::bigint AS member_added_at_ms,
   m.removed_at_ms AS member_removed_at_ms,
   COALESCE(m.principal_id, '')::text AS member_id,
@@ -2663,9 +2664,9 @@ SELECT id, namespace, name FROM workspaces WHERE id = ANY(@ids::text[]) AND dele
 -- Access tokens (ADR 53).
 
 -- name: CreateAccessToken :execrows
-INSERT INTO access_tokens (id, principal_id, name, kind, digest, created_at_ms, expires_at_ms, created_by)
+INSERT INTO access_tokens (id, principal_id, name, kind, digest, created_at_ms, expires_at_ms, created_by, maker_id)
 SELECT sqlc.arg('id'), p.id, sqlc.arg('name'), sqlc.arg('kind'), sqlc.arg('digest'),
-  sqlc.arg('created_at_ms'), sqlc.arg('expires_at_ms'), sqlc.arg('created_by')
+  sqlc.arg('created_at_ms'), sqlc.arg('expires_at_ms'), sqlc.arg('created_by'), sqlc.arg('maker_id')
 FROM principals p
 WHERE p.id = sqlc.arg('principal_id') AND p.deleted_at_ms IS NULL
 ON CONFLICT DO NOTHING;
@@ -2677,7 +2678,7 @@ SELECT COUNT(*) FROM principals WHERE id = $1 AND deleted_at_ms IS NULL;
 SELECT COUNT(*) FROM access_tokens WHERE id = $1;
 
 -- name: GetAccessToken :one
-SELECT id, principal_id, name, kind, created_at_ms, expires_at_ms, last_used_at_ms, revoked_at_ms, replaced_by, created_by, disabled_at_ms
+SELECT id, principal_id, name, kind, created_at_ms, expires_at_ms, last_used_at_ms, revoked_at_ms, replaced_by, created_by, maker_id, disabled_at_ms
 FROM access_tokens WHERE id = $1;
 
 -- name: GetAccessTokenByDigest :one
@@ -2687,7 +2688,7 @@ FROM access_tokens WHERE id = $1;
 -- partial index of the live rows can serve this lookup by ID.
 -- Only NULL reads as live: a stored -1 or 0 does not, as with IS NULL.
 SELECT t.id, t.principal_id, t.name, t.kind, t.digest, t.created_at_ms, t.expires_at_ms, t.last_used_at_ms,
-  t.revoked_at_ms, t.replaced_by, t.created_by, t.disabled_at_ms, p.subject, p.display_name, p.kind AS principal_kind,
+  t.revoked_at_ms, t.replaced_by, t.created_by, t.maker_id, t.disabled_at_ms, p.subject, p.display_name, p.kind AS principal_kind,
   p.disabled_at_ms AS principal_disabled_at_ms, p.break_glass AS principal_break_glass,
   GREATEST(p.created_at_ms, p.last_active_at_ms, COALESCE(p.last_sign_in_at_ms, 0), COALESCE((
     SELECT MAX(GREATEST(o.created_at_ms, COALESCE(o.last_used_at_ms, 0))) FROM access_tokens o WHERE o.principal_id = p.id
@@ -2704,7 +2705,7 @@ CROSS JOIN access_token_policy ap
 WHERE t.digest = $1 AND num_nulls(p.deleted_at_ms) = 1 AND ap.id = 1;
 
 -- name: ListAccessTokens :many
-SELECT id, principal_id, name, kind, created_at_ms, expires_at_ms, last_used_at_ms, revoked_at_ms, replaced_by, created_by, disabled_at_ms
+SELECT id, principal_id, name, kind, created_at_ms, expires_at_ms, last_used_at_ms, revoked_at_ms, replaced_by, created_by, maker_id, disabled_at_ms
 FROM access_tokens
 WHERE (sqlc.arg('principal_id')::text = '' OR principal_id = sqlc.arg('principal_id')::text)
   AND (sqlc.arg('status')::bigint = 0
@@ -2957,6 +2958,17 @@ WHERE tool = $1 AND unit_id = $2;
 -- access-review history (ADR 52, decision 10).
 UPDATE grants SET revoked_at_ms = $1, revoked_by = $2
 WHERE target = $3 AND revoked_at_ms IS NULL;
+
+-- name: ExpireGrants :many
+UPDATE grants
+SET revoked_at_ms = expires_at_ms, revoked_by = $1
+WHERE id IN (
+    SELECT g.id FROM grants AS g
+    WHERE g.namespace = $2 AND g.revoked_at_ms IS NULL AND g.expires_at_ms IS NOT NULL AND g.expires_at_ms <= $3
+    ORDER BY g.expires_at_ms, g.id
+    LIMIT $4
+)
+RETURNING id, subject, role, object;
 
 -- name: InsertBlobPurge :exec
 -- Records a purged unit whose blobs may still exist (ADR 47). A second
@@ -3302,9 +3314,9 @@ WHERE principal_id = sqlc.arg('principal_id') AND ended_at_ms IS NOT NULL AND re
 -- The live check is num_nulls(p.deleted_at_ms) = 1, not IS NULL, so no
 -- partial index of the live rows can serve this lookup by ID.
 -- Only NULL reads as live: a stored -1 or 0 does not, as with IS NULL.
-INSERT INTO access_tokens (id, principal_id, name, kind, digest, created_at_ms, expires_at_ms, created_by)
+INSERT INTO access_tokens (id, principal_id, name, kind, digest, created_at_ms, expires_at_ms, created_by, maker_id)
 SELECT sqlc.arg('id'), p.id, sqlc.arg('name'), sqlc.arg('kind'), sqlc.arg('digest'),
-  sqlc.arg('created_at_ms')::bigint, sqlc.arg('expires_at_ms')::bigint, sqlc.arg('created_by')
+  sqlc.arg('created_at_ms')::bigint, sqlc.arg('expires_at_ms')::bigint, sqlc.arg('created_by'), sqlc.arg('maker_id')
 FROM principals p
 JOIN temp_admins t ON t.principal_id = p.id
 WHERE p.id = sqlc.arg('principal_id') AND num_nulls(p.deleted_at_ms) = 1 AND p.disabled_at_ms IS NULL
@@ -5649,7 +5661,17 @@ VALUES (TRUE, 0, sqlc.arg(max_receipts)::bigint)
 ON CONFLICT (id) DO NOTHING;
 
 -- name: PurgeGitHostEventReceipts :execrows
-DELETE FROM git_host_event_receipts WHERE received_at_ms < sqlc.arg(before_ms)::bigint;
+-- Deletes the receipts that are older than before_ms. It locks the rows in the order of ctid first, so two
+-- purges with overlapping sets take the row locks in the same order and never deadlock. A purge waits for
+-- the lock of another purge, then finds the row deleted and counts only the rows that it deleted, so the
+-- counter stays exact and a writer does not see a full table that another purge is about to empty.
+DELETE FROM git_host_event_receipts
+WHERE ctid IN (
+    SELECT r.ctid FROM git_host_event_receipts AS r
+    WHERE r.received_at_ms < sqlc.arg(before_ms)::bigint
+    ORDER BY r.ctid
+    FOR UPDATE
+);
 
 -- name: InsertGitHostEventReceipt :execrows
 -- A receipt that hits the key of the delivery ID or the key of the body digest writes nothing.
@@ -5840,6 +5862,13 @@ SELECT COUNT(*) FROM notifications WHERE id = sqlc.arg(id);
 
 -- name: GetNotificationScopeByID :one
 SELECT scope FROM notifications WHERE id = sqlc.arg(id);
+
+-- name: GetNotification :one
+SELECT n.scope, COALESCE(ns.name, '') AS scope_name, n.sequence, n.id, n.type, n.object, n.object_id, n.subject,
+       n.agent, n.severity, n.summary, n.links, n.attributes, n.recipients, n.dedupe_key, n.at_ms
+FROM notifications AS n
+LEFT JOIN namespaces AS ns ON ns.id = n.scope
+WHERE n.scope = sqlc.arg(scope) AND n.id = sqlc.arg(id);
 
 -- name: InsertNotification :exec
 INSERT INTO notifications (

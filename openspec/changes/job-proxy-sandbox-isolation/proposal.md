@@ -26,8 +26,8 @@ Evidence for the claims above:
 
 - ADR 330 decision 2 sets the route, the drop of other packets, the isolation probe and the refusal of `process`. Proof: docs/adr/0330-the-job-proxy-core-decisions.md lines 35-62 as quoted in the ADR check.
 - `runner.Sandbox` is a port only: `Isolation()`, `Check(ctx)` and `Start(ctx, spec, handoffToken)`. No adapter sets a route or drops packets. Proof: pkg/runner/coordinator.go:401-445.
-- `cmd/dustpan-launcher/main.go:59-69` has the modes copy, helper and run only. It has no proxy mode.
-- The e2e harness has the fake runner and the fake proxy only. Proof: e2e/job_proxy_session.go.
+- `launch` selects proxy mode in `cmd/dustpan-launcher/main.go:59-64`.
+- `TestJobProxySandboxRoute` uses the fake runner and the real launcher in `e2e/job_proxy_sandbox_route_test.go`.
 
 ## What Changes
 
@@ -49,7 +49,7 @@ Version 1 named no sandbox adapter, no call site of `NewCoordinator` and no drop
 | --- | --- | --- |
 | Route value, `ProxyEnv`, probe, refusal of `process` (`internal/runnerroute`) | this repository | shipped in the first pull request of this change |
 | Proxy mode of `dustpan-launcher`, the `Opener` client, the docs page | this repository | shipped in the first pull request of this change |
-| The probe rule: isolated only on a positive drop signal (task 2.7) | this repository | open |
+| The probe rule: isolated only on a positive drop signal (task 2.7) | this repository | #4985 implements the rule. The comment on the IP address check remains open. |
 | The export of the route package and the coordinator to `pkg/` (task 5.1) | this repository | open, waits for Q2 |
 | The `gvisor` adapter of `runner.Sandbox` | `dustpan-runner` | follow-up (task 5.2), waits for Q1 and Q2 |
 | The `firecracker` adapter of `runner.Sandbox` | `dustpan-runner` | follow-up (task 5.2), waits for Q1, Q2 and the kernel question of ADR 137 |
@@ -99,7 +99,8 @@ Limits of the mechanism:
 
 Each fact names its file, line and function on main. The change specifies only the difference.
 
-- The launcher has the modes copy, helper and run. (`cmd/dustpan-launcher/main.go:59`)
+- `launch` selects proxy mode in `cmd/dustpan-launcher/main.go:62`.
+- `droppedBy` in `internal/runnerroute/probe.go:116` checks the dial result. The launcher stops on an open connection or a probe error in `cmd/dustpan-launcher/probe.go:40-67`.
 
 ## ADR check
 

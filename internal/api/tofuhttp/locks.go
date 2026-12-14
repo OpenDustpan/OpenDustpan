@@ -13,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/tofuunit"
 	"opendustpan.org/opendustpan/internal/bodygate"
+	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/manuallock"
@@ -297,10 +298,26 @@ func (h *Handler) requireCollection(
 	}
 
 	if reqErr := h.placer.Require(ctx, obj); reqErr != nil {
+		h.recordPlacementRefusal(ctx, c, obj, reqErr)
+
 		return workspace.Workspace{}, reqErr
 	}
 
 	return ws, nil
+}
+
+// recordPlacementRefusal writes the audit entry of a write that the check of
+// the collection refused: the workspace is in no collection, or the check could
+// not run. The entry names the unit, so a user can ask why the write failed.
+func (h *Handler) recordPlacementRefusal(ctx context.Context, c call, obj identity.Object, cause error) {
+	reason := "workspace placement could not be checked"
+	if errors.Is(cause, collection.ErrNoCollection) {
+		reason = "workspace is in no collection"
+	}
+
+	h.guard.Record(ctx, c.request, c.principal, refusal.Denial{
+		Action: identity.ActionUnitWrite, Object: obj, Reason: reason, ReasonWithin: nil, Window: 0,
+	})
 }
 
 // createWorkspace creates the workspace of the path for a first LOCK or POST, after the caller
@@ -403,7 +420,14 @@ func (h *Handler) unlockFree(w http.ResponseWriter, r *http.Request, c call, ws 
 	if h.ws.RepeatsRelease(ws, forced) {
 		// The force-unlock names the lock of the record, so the service matches
 		// the repeat on the lock ID and on the holder of the record.
-		expect := workspace.Lock{LockedAt: time.Time{}, ID: lockID, Holder: ws.LastRelease.Holder, Reason: ""}
+		expect := workspace.Lock{
+			TokenID:  "",
+			JobID:    "",
+			LockedAt: time.Time{},
+			ID:       lockID,
+			Holder:   ws.LastRelease.Holder,
+			Reason:   "",
+		}
 		h.forceUnlockWorkspace(w, r, c, ws, expect)
 
 		return

@@ -5,7 +5,7 @@ Token authentication is security code. Main already has one authenticator, `Serv
 ## Decisions
 
 1. **One refusal type.** `pkg/accesstoken` gets an exported type `Refusal` with the NEW fields `Reason` and `TokenID` (of the type; the audit `Entry` already has a field of the second name at pkg/audit/audit.go:417). It wraps `identity.ErrUnauthenticated` through `Unwrap`, and its `Error()` is the fixed text "unauthenticated" for every reason. One unexported function `refuse(reason, tokenID)` builds it. `AuthenticateToken`, `checkPolicyActive` and `CheckActive` return nothing else for a refusal. The reason is a value of a closed type (not a free string), so a caller cannot put text in it.
-2. **The audit write is a decorator outside the service.** The service stays free of the audit and the request. A decorator in `pkg/dustpan` wraps the failure gate of the access tokens. It calls the gate, and when the error is a `*Refusal` it writes one entry. It never changes the answer. The decorator reads the source address and the request ID from the context, as `requestOf` does for the temporary administrators.
+2. **The audit write is a decorator outside the service, inside the failure gate.** (lead, 2026-12-08) The service stays free of the audit and the request. A decorator in `pkg/dustpan` is the `Next` of the failure gate of the access tokens: the gate calls the decorator, and the decorator calls the service. The server asks the chain for the principal more than once for one request, and the gate answers the later asks from its memo of the request. So the decorator sees the first ask only and writes one entry for one refused request. A source over its budget gets the rate-limit answer from the gate and reaches no decorator, so it writes no expiry entry. When the error is a `*Refusal` the decorator writes one entry. It never changes the answer. The decorator reads the source address and the request ID from the context, as `requestOf` does for the temporary administrators.
 3. **Only access token values.** The chain asks the bootstrap authenticator first, and other authenticators handle values of other forms. The service refuses a value that is not a secret with the reason "not a secret", and that refusal writes no entry: the value may be a valid credential of another authenticator, and an entry would only add load. Every other reason writes an entry.
 4. **Fixed content of the entry.** The entry has the action `token:authenticate`, the outcome `denied`, the server scope, the reason in `Reason`, the token ID in `TokenID` (empty for an unknown token), the subject `token:<id>` or `token:unknown`, the source address, the request ID and the channel `api`. It never holds the raw value, the digest or a prefix of the secret.
 5. **A failed write never lets the request through.** The entry write is best effort for the answer, as in the sign-in service: the 401 stays, and the failure goes to the log and to a counter.
@@ -101,17 +101,17 @@ After this change:
 ```mermaid
 sequenceDiagram
 participant C as CLI
-participant D as Audit decorator
 participant G as Access token gate
+participant D as Audit decorator
 participant S as AuthenticateToken
 participant A as Audit log
-C->>D: bearer token
-D->>G: lookup
-G->>S: lookup
-S-->>G: Refusal(reason, token ID)
-G-->>D: Refusal
+C->>G: bearer token
+G->>D: lookup (first ask of the request)
+D->>S: lookup
+S-->>D: Refusal(reason, token ID)
 D->>A: AppendServer(token:authenticate, denied)
-D-->>C: 401 unauthenticated
+D-->>G: Refusal
+G-->>C: 401 unauthenticated
 ```
 
 Modules that the change touches:
@@ -150,7 +150,7 @@ S[Token store]
 L[Audit log]
 end
 CLI -->|bearer token| H
-H --> D --> G --> A --> S
+H --> G --> D --> A --> S
 D --> L
 ```
 

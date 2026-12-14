@@ -97,6 +97,7 @@ func TestStartBackgroundByComponent(t *testing.T) {
 					Collections: nil,
 					Units:       nil,
 					Settings:    access.FixedSettings(true),
+					Now:         nil,
 				},
 				Logger: srv.logger, Now: time.Now, NewID: nil,
 			})

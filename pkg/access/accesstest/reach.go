@@ -96,6 +96,7 @@ func reachConfig(s reachStore) access.ReachConfig {
 	return access.ReachConfig{
 		Grants: s, Roles: s, Callers: s, Principals: s,
 		Collections: testCollections(), Units: s, Settings: access.FixedSettings(true),
+		Now: nil,
 	}
 }
 
@@ -692,7 +693,7 @@ func mustCreateWorkspace(t *testing.T, s access.Store, ws interface {
 		NamespaceID: "",
 		CreatedAt:   at(0),
 		UpdatedAt:   at(0),
-		Lock:        workspace.Lock{LockedAt: at(0), ID: "", Holder: "", Reason: ""},
+		Lock:        workspace.Lock{TokenID: "", JobID: "", LockedAt: at(0), ID: "", Holder: "", Reason: ""},
 		LastRelease: workspace.NoRelease(),
 		ID:          workspace.ID(id),
 		Ref:         workspace.Ref{Namespace: "acme", Name: parsed},
@@ -1858,6 +1859,7 @@ func testReachConfigPorts(t *testing.T, s access.Store) {
 			cfg: access.ReachConfig{
 				Grants: full.Grants, Roles: full.Roles, Callers: full.Callers, Principals: full.Principals,
 				Collections: full.Collections, Units: full.Units, Settings: nil,
+				Now: nil,
 			},
 		},
 		{
@@ -1865,6 +1867,7 @@ func testReachConfigPorts(t *testing.T, s access.Store) {
 			cfg: access.ReachConfig{
 				Grants: nil, Roles: full.Roles, Callers: full.Callers, Principals: full.Principals,
 				Collections: full.Collections, Units: full.Units, Settings: full.Settings,
+				Now: nil,
 			},
 		},
 		{
@@ -1872,6 +1875,7 @@ func testReachConfigPorts(t *testing.T, s access.Store) {
 			cfg: access.ReachConfig{
 				Grants: full.Grants, Roles: nil, Callers: full.Callers, Principals: full.Principals,
 				Collections: full.Collections, Units: full.Units, Settings: full.Settings,
+				Now: nil,
 			},
 		},
 		{
@@ -1879,6 +1883,7 @@ func testReachConfigPorts(t *testing.T, s access.Store) {
 			cfg: access.ReachConfig{
 				Grants: full.Grants, Roles: full.Roles, Callers: nil, Principals: full.Principals,
 				Collections: full.Collections, Units: full.Units, Settings: full.Settings,
+				Now: nil,
 			},
 		},
 		{
@@ -1886,6 +1891,7 @@ func testReachConfigPorts(t *testing.T, s access.Store) {
 			cfg: access.ReachConfig{
 				Grants: full.Grants, Roles: full.Roles, Callers: full.Callers, Principals: nil,
 				Collections: full.Collections, Units: full.Units, Settings: full.Settings,
+				Now: nil,
 			},
 		},
 	}

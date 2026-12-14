@@ -73,6 +73,7 @@ const (
 	PathTFEForceUnlock   WritePath = "opentofu.tfe.force-unlock"
 	PathTFERollback      WritePath = "opentofu.tfe.rollback"
 	PathTFEDelete        WritePath = "opentofu.tfe.delete"
+	PathTFEUnlockedWrite WritePath = "opentofu.tfe.state-version-without-lock"
 	PathHTTPLock         WritePath = "opentofu.http.lock"
 	PathHTTPForceUnlock  WritePath = "opentofu.http.force-unlock"
 	PathHTTPUnlocked     WritePath = "opentofu.http.unlocked-write"
@@ -88,8 +89,7 @@ const (
 // The write paths that write state and that no adapter checks at state.write
 // yet.
 const (
-	PathTFEStateVersionNoLock WritePath = "opentofu.tfe.state-version-without-lock"
-	PathPulumiUpdate          WritePath = "pulumi.update"
+	PathPulumiUpdate WritePath = "pulumi.update"
 )
 
 // CheckedPaths returns the write paths that the adapters check at
@@ -97,7 +97,7 @@ const (
 // that each of its paths meets the gates.
 func CheckedPaths() []WritePath {
 	return []WritePath{
-		PathTFELock, PathTFEForceUnlock, PathTFERollback, PathTFEDelete,
+		PathTFELock, PathTFEForceUnlock, PathTFERollback, PathTFEDelete, PathTFEUnlockedWrite,
 		PathHTTPLock, PathHTTPForceUnlock, PathHTTPUnlocked,
 		PathInventoryRestore, PathInventoryPurge,
 		PathPulumiImport, PathPulumiRestore, PathPulumiRename, PathPulumiDelete, PathPulumiCancel,
@@ -109,7 +109,6 @@ func CheckedPaths() []WritePath {
 // CheckedPaths, and the effective value shows the move.
 func UncheckedPaths() []WritePath {
 	return []WritePath{
-		PathTFEStateVersionNoLock,
 		PathPulumiUpdate,
 	}
 }

@@ -130,6 +130,7 @@ func newReachFixture(t *testing.T) reachFixture {
 	rf.reach = access.ReachConfig{
 		Settings: access.FixedSettings(true),
 		Grants:   rf.store, Roles: rf.store, Callers: rf.store, Principals: rf.store, Collections: nil, Units: rf.store,
+		Now: nil,
 	}
 
 	rf.account = rf.personOf(t, "account@example.com")
@@ -547,6 +548,7 @@ func TestDirectTokenHolderIsNotCompared(t *testing.T) {
 		Settings: access.FixedSettings(true),
 		Grants:   f.store, Roles: f.store, Callers: f.store,
 		Principals: failingPrincipals{Store: f.store}, Collections: nil, Units: f.store,
+		Now: nil,
 	})
 
 	_, _, err := svc.Create(ctx, as(f.holder), caller(), accesstoken.ScopeService,
@@ -592,6 +594,7 @@ func TestInstallationAndPrincipalHolderIsNotCompared(t *testing.T) {
 		Settings: access.FixedSettings(true),
 		Grants:   f.store, Roles: f.store, Callers: f.store,
 		Principals: failingPrincipals{Store: f.store}, Collections: nil, Units: f.store,
+		Now: nil,
 	})
 
 	for _, tc := range []struct {
@@ -665,6 +668,7 @@ func TestServiceTokenReachFailsClosed(t *testing.T) {
 				Principals:  nil,
 				Collections: nil,
 				Units:       nil,
+				Now:         nil,
 			},
 			principals: nil,
 			target:     f.plain,
@@ -674,6 +678,7 @@ func TestServiceTokenReachFailsClosed(t *testing.T) {
 			reach: access.ReachConfig{
 				Settings: access.FixedSettings(true),
 				Grants:   f.store, Roles: f.store, Callers: f.store, Principals: nil, Collections: nil, Units: f.store,
+				Now: nil,
 			},
 			principals: nil,
 			target:     f.plain,
@@ -684,6 +689,7 @@ func TestServiceTokenReachFailsClosed(t *testing.T) {
 				Settings: access.FixedSettings(true),
 				Grants:   failingGrants{Store: f.store}, Roles: f.store, Callers: f.store, Principals: f.store,
 				Collections: nil, Units: f.store,
+				Now: nil,
 			},
 			principals: nil,
 			target:     f.plain,
@@ -694,6 +700,7 @@ func TestServiceTokenReachFailsClosed(t *testing.T) {
 				Settings: access.FixedSettings(true),
 				Grants:   failingTargetGrants{Store: f.store, id: f.plain.ID}, Roles: f.store, Callers: f.store,
 				Principals: f.store, Collections: nil, Units: f.store,
+				Now: nil,
 			},
 			principals: nil,
 			target:     f.plain,
@@ -704,6 +711,7 @@ func TestServiceTokenReachFailsClosed(t *testing.T) {
 				Settings: access.FixedSettings(true),
 				Grants:   f.store, Roles: f.store, Callers: f.store, Principals: failingPrincipals{Store: f.store},
 				Collections: nil, Units: f.store,
+				Now: nil,
 			},
 			principals: nil,
 			target:     f.plain,
@@ -718,6 +726,7 @@ func TestServiceTokenReachFailsClosed(t *testing.T) {
 				Principals:  f.store,
 				Collections: nil,
 				Units:       f.store,
+				Now:         nil,
 			},
 			principals: failingSubject{Store: f.store},
 			target:     f.plain,
@@ -728,6 +737,7 @@ func TestServiceTokenReachFailsClosed(t *testing.T) {
 				Settings: access.FixedSettings(true),
 				Grants:   f.store, Roles: f.store, Callers: f.store, Principals: f.store,
 				Collections: failingCollections{}, Units: liveUnits{id: unitObj.UnitID(), obj: unitObj},
+				Now: nil,
 			},
 			principals: nil,
 			target:     unit,
@@ -895,6 +905,7 @@ func TestBootstrapAdministratorPassesTheReachCheck(t *testing.T) {
 	svc := f.newService(t, access.ReachConfig{
 		Settings: nil,
 		Grants:   nil, Roles: nil, Callers: nil, Principals: nil, Collections: nil, Units: nil,
+		Now: nil,
 	})
 
 	p := admin()

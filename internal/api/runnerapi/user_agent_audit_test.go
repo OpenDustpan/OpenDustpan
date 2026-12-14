@@ -4,9 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"testing"
-
-	"opendustpan.org/opendustpan/pkg/audit"
 )
 
 // TestClaimRegisterStoresTheEscapedUserAgent sends a hostile user agent with
@@ -34,7 +33,7 @@ func TestClaimRegisterStoresTheEscapedUserAgent(t *testing.T) {
 				t.Fatal("the store holds no entry, want the register entry")
 			}
 
-			want := audit.UserAgentFromHeader(agent)
+			want := "escaped-user-agent:" + strconv.QuoteToASCII(agent)
 
 			for _, e := range entries {
 				if e.UserAgent != want || e.UserAgent == agent {

@@ -651,6 +651,9 @@ type Server struct {
 	// claimSweeper ends the apply claims whose lease ended on a schedule, or is
 	// nil when the server keeps no claims.
 	claimSweeper *claimSweeper
+	// grantExpiry ends the grants whose expiry passed on a schedule, or is nil
+	// when the store does not end grants.
+	grantExpiry *grantExpirySweeper
 	// signInRequests deletes the expired sign-in requests on a schedule, or
 	// is nil with no console sign-in. signInPruneEvery is the period of
 	// that schedule.
@@ -721,6 +724,8 @@ type Server struct {
 	stateWrite stateWriteStart
 	// ipLock is what the start needs to record a lock of the IP allowlists to off.
 	ipLock ipAllowlistLockStart
+	// notifyDispatcher routes the notification outbox to deliveries.
+	notifyDispatcher notifyRunner
 }
 
 // services holds the domain services that NewServer wires together.
@@ -758,6 +763,9 @@ type services struct {
 	// claimSweeper ends the apply claims whose lease ended, or is nil when the
 	// server keeps no claims. assemble sets it.
 	claimSweeper *claimSweeper
+	// grantExpiry ends the grants whose expiry passed, or is nil when the store
+	// does not end grants. assemble sets it.
+	grantExpiry *grantExpirySweeper
 	// access keeps the roles and grants, or is nil when the store keeps
 	// none. NewServer sets it after newServices. The installation API and
 	// the token service share it.
@@ -799,7 +807,7 @@ func defaultSettings() *settings {
 		issuerStore:             nil,
 		issuerBaseURL:           "",
 		issuerOutbox:            nil,
-		sinks:                   sinkSettings{store: nil, senders: nil, ports: egress.Ports{}},
+		sinks:                   sinkSettings{store: nil, senders: nil, ports: egress.Ports{}, reader: nil},
 		jobStore:                nil,
 		jobTokenStore:           nil,
 		triggerStore:            nil,
@@ -1224,7 +1232,7 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		observed: observed,
 		chain:    mount.chain,
 		ready:    mount.ready, drainPeriod: cfg.drainPeriod,
-		tokens: svc.tokens, tempAdmins: svc.tempAdmins,
+		tokens: svc.tokens, tempAdmins: svc.tempAdmins, grantExpiry: svc.grantExpiry,
 		shipper:     shipper,
 		beforeServe: cfg.beforeServe,
 		deleted:     svc.deleted, claimSweeper: svc.claimSweeper,
@@ -1241,19 +1249,21 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		components: cfg.components, nameLocks: nameLocksOf(cfg), closeBuiltin: nil,
 		recordPrune: recordPrunerOf(cfg), recordPruneEvery: decisionRecordPruneEvery,
 		watch: cfg.watch, auditChainEvery: cfg.auditChainInterval, stateWrite: newStateWriteStart(cfg, svc),
+		notifyDispatcher: workers.notifier,
 	}
-
 	cfg.watch.attach(srv, observed.Registry())
 
 	return srv, nil
 }
 
 // assembleWorkersOut holds the background workers of assemble: the denial
-// flusher and the job reconciler with its artifact sweeper.
+// flusher, the job reconciler with its artifact sweeper, and the notification
+// dispatcher.
 type assembleWorkersOut struct {
 	flush      func(context.Context)
 	reconciler *job.Reconciler
 	sweeper    *job.ArtifactSweeper
+	notifier   notifyRunner
 }
 
 // assembleWorkers starts the background flushers and sweepers of assemble:
@@ -1271,7 +1281,20 @@ func assembleWorkers(
 		return assembleWorkersOut{}, err
 	}
 
-	return assembleWorkersOut{flush: flushDenials, reconciler: reconciler, sweeper: artifactSweeper}, nil
+	out := assembleWorkersOut{flush: flushDenials, reconciler: reconciler, sweeper: artifactSweeper, notifier: nil}
+
+	dispatcher, started, err := newNotifyWorker(cfg, svc, observed)
+	if err != nil {
+		return assembleWorkersOut{}, err
+	}
+
+	// A nil dispatcher in the interface would be a worker that is not nil, so
+	// the interface is set only for a dispatcher that started.
+	if started {
+		out.notifier = dispatcher
+	}
+
+	return out, nil
 }
 
 // prepareBackground binds the recorder of the refused dev sign-ins and builds
@@ -1298,6 +1321,11 @@ func prepareBackground(cfg *settings, svc *services) (*metrics.ServerMetrics, *a
 	svc.deleted = deleted
 
 	svc.claimSweeper, err = newClaimSweeper(cfg, *svc)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	svc.grantExpiry, err = newGrantExpirySweeper(cfg, *svc)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -2276,7 +2304,7 @@ func newServices(cfg *settings, tokens *accesstoken.Service, authz identity.Auth
 		secrets:     secrets,
 		workspaces:  workspaces,
 		tokens:      nil, tempAdmins: nil, deleted: nil, claimSweeper: nil, access: nil, collections: nil,
-		placements: nil, gates: nil, stateWrite: stateWriteGates{svc: nil, guard: nil}, issuer: nil,
+		grantExpiry: nil, placements: nil, gates: nil, stateWrite: stateWriteGates{svc: nil, guard: nil}, issuer: nil,
 	}, nil
 }
 
@@ -2542,6 +2570,10 @@ func (s *Server) startBackground(ctx context.Context, sweeps *sync.WaitGroup) er
 	}
 
 	if s.components.Has(ComponentWorker) {
+		// The notification dispatcher stops with the sweeps, in the worker
+		// component only.
+		s.startNotifyDispatcher(ctx, sweeps)
+
 		return s.startSweeps(ctx, sweeps)
 	}
 

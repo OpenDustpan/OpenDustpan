@@ -1204,6 +1204,16 @@ func TestReadSessionReadAfterRevokeIsDeniedAndDeletesTheSession(t *testing.T) {
 	if !errors.Is(err, identity.ErrDenied) {
 		t.Errorf("second read error = %v, want the denial again, not a leak", err)
 	}
+
+	// Give the grants back. The denied read deleted the session, so the same
+	// owner and session ID now read as not found. A denied read that kept the
+	// session would answer with the values here.
+	fx.grants["admin"] = []identity.Action{read, write, open, manage}
+
+	_, err = fx.svc.ReadSession(t.Context(), openActor("admin"), fx.ns, opened.SessionID, nil)
+	if !errors.Is(err, profile.ErrNotFound) {
+		t.Errorf("read after the grant is back = %v, want ErrNotFound: a denied read deletes the session", err)
+	}
 }
 
 func TestReadSessionDeleteFaultAfterADenialKeepsTheDenialAndNamesNoValue(t *testing.T) {

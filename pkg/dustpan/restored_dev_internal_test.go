@@ -198,6 +198,7 @@ func TestRestoredDevPeopleAreRefusedOnProduction(t *testing.T) {
 			Collections: nil,
 			Units:       nil,
 			Settings:    access.FixedSettings(true),
+			Now:         nil,
 		},
 		TempAdmins: nil, Logger: nil,
 		Now: nil, NewID: nil,

@@ -162,6 +162,7 @@ func coverServices(t *testing.T, st CoverConcurrentStore) (*access.Service, *pri
 			Collections: nil,
 			Units:       st,
 			Settings:    access.FixedSettings(true),
+			Now:         nil,
 		},
 		Now:             nil,
 		NewID:           nil,

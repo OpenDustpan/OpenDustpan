@@ -116,6 +116,11 @@ func TestAccessConformance(t *testing.T) {
 
 		return openURLAt(t, emptySchemaURL(t, base), conformanceInstallTime())
 	})
+	accesstest.RunGrantExpiry(t, func(t *testing.T) access.Store {
+		t.Helper()
+
+		return openURLAt(t, emptySchemaURL(t, base), conformanceInstallTime())
+	})
 }
 
 // TestAccessConcurrency runs the cases of a grant or role check that races

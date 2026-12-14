@@ -25,7 +25,7 @@ const unknownAuthAgeSeconds = 100 * 365 * 24 * 3600
 // accessSchema returns the version of the access schema that this package
 // evaluates.
 func accessSchema() SchemaVersion {
-	return SchemaVersion{Subject: SchemaAccess, Major: 1, Minor: 0}
+	return SchemaVersion{Subject: SchemaAccess, Major: 1, Minor: 1}
 }
 
 // limitCheck is one evaluation of the access limits of one call.
@@ -87,7 +87,15 @@ func (s *Service) checkLimits(ctx context.Context, subject Subject, call AccessC
 			Principal:      PrincipalFacts{Kind: subject.Kind, Credential: subject.Credential},
 			AuthAgeSeconds: s.authAge(subject),
 			Unit:           AccessUnitFacts{Collection: coll.String(), Labels: labels},
+			Ref:            "",
+			RefProtected:   false,
+			EventSource:    "",
 		},
+	}
+	if subject.Credential == CredentialJobToken && subject.Job != nil {
+		lc.facts.Ref = subject.Job.Ref
+		lc.facts.RefProtected = subject.Job.RefProtected
+		lc.facts.EventSource = subject.Job.EventSource
 	}
 
 	if askErr := s.askLimits(ctx, &lc); askErr != nil {

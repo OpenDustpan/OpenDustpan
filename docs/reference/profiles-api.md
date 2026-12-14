@@ -145,6 +145,30 @@ exports:
 A change of a value that an export reads, directly or through other
 expressions, is a routing change (see "Routing changes").
 
+### Files
+
+`files` is a map from a file name to an entry. The launcher writes each entry
+as a file for the tool steps (see [Credential files for tool
+steps](../guides/launcher-credentials.md)).
+
+```yaml
+exports:
+  files:
+    gcp-key.json:
+      variable: GOOGLE_APPLICATION_CREDENTIALS
+      content: ${ values.gcp.key }
+```
+
+- A file name has 1 to 63 characters of `a-z`, `0-9`, `.`, `_` and `-`, starts
+  with a letter or a digit, and has no `..`.
+- `files` holds at most 64 entries.
+- An entry has exactly the keys `variable` and `content`. Any other key
+  answers 400.
+- `variable` is one of the names in the guide. Two entries cannot name the
+  same variable.
+- `content` is exactly one reference, with the rules of a secret field of
+  `proxy`. Literal text answers 400.
+
 ## Secrets
 
 The server seals each secret with a data key of the profile before it

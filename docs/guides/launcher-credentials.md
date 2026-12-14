@@ -1,0 +1,108 @@
+# Credential files for tool steps
+
+This guide shows what a tool step gets from a profile, how to save a profile
+with credential files, and what the launcher does today.
+
+## What works today
+
+A profile can hold `exports.files`. The server checks it when you save the
+profile. The launcher has the code that writes the files and serves the
+helper socket, but no step calls it yet. So today:
+
+- A tool step whose assignment names a profile still fails before its program
+  starts, with the reason `this launcher release cannot deliver the
+  credentials of profile "<name>"`.
+- The real OpenTofu CLI does not call the helper until a later change writes
+  its configuration file.
+
+## What a tool step gets
+
+When the step wiring lands, a step of the role `tool` gets two things in its
+own step directory. The directory is on the memory volume, has mode 0700 and
+belongs to the step user:
+
+| Path | What it is |
+| --- | --- |
+| `<step directory>/helper.sock` | The helper socket, mode 0600. The environment variable `DUSTPAN_HELPER_SOCKET` names it. |
+| `<step directory>/profile/<file name>` | One credential file for each entry of `exports.files`, mode 0600. |
+
+For each file, the launcher sets one variable to the path of the file. For
+`KUBECONFIG`, the value is a list of one path. A step of another role, for
+example a hook step, gets no socket, no `profile/` directory and no
+`DUSTPAN_HELPER_SOCKET`.
+
+The helper socket answers one request on each connection, only for the step
+user. Another user, a request that is not valid, a request that is too slow
+and a connection above the limit get no answer. The launcher counts each
+refusal and sends the counts in the step end (see
+[Runner API](../reference/runner-api.md)).
+
+## Save a profile with credential files
+
+```yaml
+values:
+  gcp:
+    key: { $secret: example-key-json }
+exports:
+  files:
+    gcp-key.json:
+      variable: GOOGLE_APPLICATION_CREDENTIALS
+      content: ${ values.gcp.key }
+```
+
+The schema is in [Profiles API](../reference/profiles-api.md#exports). A
+save that breaks a rule answers 400. The message names the file, the key and
+the value.
+
+### Variables that you can use
+
+`variable` must be one of these names. Each name holds only the path of a
+credential file. The match is exact, in case and spelling.
+
+| Name | What the tool reads from the path |
+| --- | --- |
+| `AWS_SHARED_CREDENTIALS_FILE` | the AWS shared credentials file |
+| `AWS_WEB_IDENTITY_TOKEN_FILE` | an OAuth 2.0 access token or an OpenID Connect ID token |
+| `GOOGLE_APPLICATION_CREDENTIALS` | a credential JSON file |
+| `KUBECONFIG` | a kubeconfig file |
+| `ARM_CLIENT_CERTIFICATE_PATH` | the client certificate of a service principal |
+| `ARM_CLIENT_ID_FILE_PATH` | a file with the client ID |
+| `ARM_CLIENT_SECRET_FILE_PATH` | a file with the client secret |
+| `ARM_OIDC_TOKEN_FILE_PATH` | a file with an OpenID Connect ID token |
+
+`LD_PRELOAD`, `AWS_CONFIG_FILE` and each variable that holds a credential
+value are not on the list. The launcher checks the name again before it
+writes a file.
+
+### Limits
+
+| Limit | Value |
+| --- | --- |
+| Files in a profile | 64 |
+| Bytes of one file | 65,536 |
+| Bytes of all files | 1,048,576 |
+| File name | 1 to 63 characters of `a-z`, `0-9`, `.`, `_` and `-`. It starts with a letter or a digit. It has no `..` |
+
+Two entries cannot name the same variable. `--secrets-dir` cannot hold a `:`,
+because `:` separates the paths of `KUBECONFIG`. The launcher refuses a file
+that breaks a limit before the step starts.
+
+## What to know before you use it
+
+- The mask is the whole content of a file. A part of the file, for example
+  a field that `jq` prints alone, is not masked in the step log.
+- `profile:write` gives the right to run code in the tool steps of the
+  attached units. A credential file can name a program: an AWS profile can
+  set `credential_process`, a kubeconfig can set an `exec` plugin, and a
+  Google credential configuration can name an executable source.
+- A step that ends with no step end, for example at exit code 70 or after a
+  crash, loses its denial counts.
+
+## Errors
+
+| Error | What it means | What to do |
+| --- | --- | --- |
+| 400 on a profile save, message names `exports.files` | A file name, a variable or a content is not valid. | Fix the named key. Save again. |
+| `credential file is not valid` | The launcher refused a file name, a limit or a path. | Read the launcher log of the step. Fix the profile. |
+| `credential variable is not valid` | The variable is not on the list. | Use a name from the table. |
+| `helper peer is not the step user` | A user other than the step user connected to the socket. | Read the entry `runner.helper.denied` in the audit log. |

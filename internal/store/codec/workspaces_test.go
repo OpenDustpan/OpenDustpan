@@ -56,11 +56,27 @@ func TestFromWorkspaceRowReleaseKind(t *testing.T) {
 			t.Parallel()
 
 			row := codec.WorkspaceRow{
-				Namespace: "acme", NamespaceID: "", Name: "web", ID: "ws-1", LockID: "", LockHolder: "",
-				LockReason: "", CurrentStateVersion: "", Revision: 2, LockedAtMs: 0, CreatedAtMs: 1, UpdatedAtMs: 2,
-				AllowForcedWrites: false, AllowUnlockedWrites: false, LastReleaseLockID: "lock-a",
-				LastReleaseHolder: "bob", LastReleaseBy: "alice", LastReleaseKind: tc.kind,
-				LastReleaseAtMs: at.UnixMilli(),
+				Namespace:           "acme",
+				NamespaceID:         "",
+				Name:                "web",
+				ID:                  "ws-1",
+				LockID:              "",
+				LockHolder:          "",
+				LockReason:          "",
+				LockTokenID:         "",
+				LockJobID:           "",
+				CurrentStateVersion: "",
+				Revision:            2,
+				LockedAtMs:          0,
+				CreatedAtMs:         1,
+				UpdatedAtMs:         2,
+				AllowForcedWrites:   false,
+				AllowUnlockedWrites: false,
+				LastReleaseLockID:   "lock-a",
+				LastReleaseHolder:   "bob",
+				LastReleaseBy:       "alice",
+				LastReleaseKind:     tc.kind,
+				LastReleaseAtMs:     at.UnixMilli(),
 			}
 
 			got := codec.FromWorkspaceRow(row).LastRelease

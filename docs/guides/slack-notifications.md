@@ -8,9 +8,9 @@ platform `slack`. The API names it a `sink`. See
 `docs/guides/notification-destinations.md` for the other kinds, and
 `docs/reference/notification-destinations-api.md` for every field and error.
 
-**This version sends one message to a Slack destination: the test message.**
-The server does not yet send notifications of events to a destination by
-itself.
+The test message goes to the Slack destination at once. The dispatcher sends
+each matching notification to the destination and records each delivery. See
+`docs/guides/chat-notifications.md` for the delivery states.
 
 ## Before you start
 

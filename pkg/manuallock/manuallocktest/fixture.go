@@ -172,7 +172,7 @@ func createWorkspace(t *testing.T, s Store, ns namespace.Namespace, name string)
 		NamespaceID: "",
 		CreatedAt:   now(),
 		UpdatedAt:   now(),
-		Lock:        workspace.Lock{LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
+		Lock:        workspace.Lock{TokenID: "", JobID: "", LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""},
 		LastRelease: workspace.NoRelease(),
 		ID:          workspace.ID(ident.NewID("ws-")),
 		Ref:         workspace.Ref{Namespace: ns.Name, Name: mustWorkspaceName(t, name)},

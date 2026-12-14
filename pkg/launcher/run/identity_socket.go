@@ -91,15 +91,34 @@ func (s stepIdentity) writeProfile(sDir, name string, content io.Reader) error {
 	return nil
 }
 
+// listenFunc binds a listening Unix socket at a path.
+type listenFunc func(path string) (*net.UnixListener, error)
+
+// listenUnix is the listenFunc of the launcher: one bind call, with no unlink.
+func listenUnix(path string) (*net.UnixListener, error) {
+	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		return nil, fmt.Errorf("listen on the unix socket: %w", err)
+	}
+
+	return l, nil
+}
+
 // bindHelper makes the socket helper.sock in the directory of a step, with
 // mode 0600, and returns its listener. With a step user, the child binds it
 // and sends the descriptor over a SOCK_SEQPACKET socketpair on its standard
 // output. The launcher checks the descriptor before its first use.
 func (s stepIdentity) bindHelper(sDir string) (*net.UnixListener, error) {
+	return s.bindHelperWith(sDir, listenUnix)
+}
+
+// bindHelperWith is bindHelper with the call that binds the socket in process.
+// The tests pass a call that counts the binds.
+func (s stepIdentity) bindHelperWith(sDir string, listen listenFunc) (*net.UnixListener, error) {
 	want := filepath.Join(sDir, stepchild.HelperSocket)
 
 	if s.user == nil {
-		return bindInProcess(sDir, want)
+		return bindInProcess(sDir, want, listen)
 	}
 
 	ends, err := newChannel()
@@ -133,18 +152,29 @@ func closeQuietly(f *os.File) {
 
 // bindInProcess binds the socket as the launcher user: umask 0077, mode 0600
 // set again, and the same check of the node as the child makes.
-func bindInProcess(sDir, want string) (*net.UnixListener, error) {
+func bindInProcess(sDir, want string, listen listenFunc) (*net.UnixListener, error) {
 	old := syscall.Umask(ownerUmask)
 	defer syscall.Umask(old)
 
-	root, err := os.OpenRoot(sDir)
+	// Defense in depth: os.OpenRoot on sDir itself follows a link that leads
+	// out of the step root. The directory of the step is opened through the
+	// root of its parent, which refuses such a link, so the node stays in the
+	// step root.
+	stepRoot, err := os.OpenRoot(filepath.Dir(sDir))
+	if err != nil {
+		return nil, fmt.Errorf("%w: open the step root: %w", ErrHelperSocket, err)
+	}
+
+	defer closeRoot(stepRoot)
+
+	root, err := stepRoot.OpenRoot(filepath.Base(sDir))
 	if err != nil {
 		return nil, fmt.Errorf("%w: open the directory of the step: %w", ErrHelperSocket, err)
 	}
 
 	defer closeRoot(root)
 
-	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: want, Net: "unix"})
+	l, err := listen(want)
 	if err != nil {
 		return nil, fmt.Errorf("%w: bind: %w", ErrHelperSocket, err)
 	}

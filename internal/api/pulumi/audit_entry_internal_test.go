@@ -3,6 +3,7 @@ package pulumi
 import (
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -42,7 +43,7 @@ func TestRequestEntryFillsRequestFacts(t *testing.T) {
 	at := time.Unix(1700000000, 0).UTC()
 	count := int64(3)
 
-	e := requestEntry(ctx, r, p, obj, auditDetail{
+	e := requestEntry(r, p, obj, auditDetail{
 		at: at, action: "unit:decrypt", version: "7", valuePath: "a.b", valueCount: &count,
 		kind: audit.KindToolOperation, outcome: audit.OutcomeSuccess,
 	})
@@ -117,13 +118,14 @@ func TestRequestEntryEscapesAHostileUserAgent(t *testing.T) {
 
 			p.Subject, p.Kind = "ana", identity.KindPerson
 
-			e := requestEntry(t.Context(), r, p, obj, auditDetail{
+			e := requestEntry(r, p, obj, auditDetail{
 				at: time.Unix(1700000000, 0).UTC(), action: "unit:decrypt",
 				kind: audit.KindToolOperation, outcome: audit.OutcomeSuccess,
 				version: "", valuePath: "", valueCount: nil,
 			})
 
-			if want := audit.UserAgentFromHeader(agent); e.UserAgent != want || e.UserAgent == agent {
+			want := "escaped-user-agent:" + strconv.QuoteToASCII(agent)
+			if e.UserAgent != want || e.UserAgent == agent {
 				t.Fatalf("user agent = %q, want the escaped %q", e.UserAgent, want)
 			}
 

@@ -172,7 +172,7 @@ func stackPlacement(r *http.Request, p identity.Principal, ref stack.Ref, at pla
 		return stack.Placement{}, err
 	}
 
-	entry := changeEntry(r.Context(), changeAudit{
+	entry := changeEntry(changeAudit{
 		request: r, principal: p, object: obj, action: identity.ActionCollectionCreateUnit,
 	})
 	entry.Version = "from=none;to=" + at.rule.CollectionID + ";rule=" + at.rule.ID

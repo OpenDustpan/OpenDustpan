@@ -246,6 +246,7 @@ func benchTokenID(b *testing.B, s leaseStores, now func() time.Time) string {
 			Collections: nil,
 			Units:       nil,
 			Settings:    access.FixedSettings(true),
+			Now:         nil,
 		},
 		Logger: nil,
 		Now:    now,

@@ -26,6 +26,24 @@ func TestNotificationConformance(t *testing.T) {
 	})
 }
 
+func TestFetcherFound(t *testing.T) {
+	t.Parallel()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL conformance suite", envURL)
+	}
+
+	notifytest.RunFetcher(t, func(t *testing.T) notifytest.FetcherHarness {
+		t.Helper()
+
+		s := open(t, base)
+		st := s.Notifications()
+
+		return notifytest.FetcherHarness{Outbox: st, Fetcher: st, Domain: sinkDomain{s: s}}
+	})
+}
+
 // TestWiredSinkStoreConformance runs the suite with the sink store that the
 // server uses, so there is one implementation of a sink write: the one that
 // suspends the subscriptions of a changed sink.

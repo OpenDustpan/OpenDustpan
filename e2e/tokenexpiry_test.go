@@ -4,12 +4,14 @@ package e2e_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/e2e"
+	"opendustpan.org/opendustpan/pkg/audit"
 )
 
 // TestTokenExpiryWarnings proves the expiry warnings of ADR 53, decision 11,
@@ -117,6 +119,192 @@ func runTokenExpiryOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 	}
 
 	checkCLIExpiryWarning(ctx, t, env, soon.Secret, far.Secret)
+}
+
+// TestTokenExpiryEnforcement proves, through the server and the Pulumi CLI on
+// each store, that an expired access token of a person stops working with the
+// plain 401, that the refusal writes an audit entry with the reason and the
+// token ID, and that the own list finds the token with status=ended. The
+// in-process server shares a test clock that the step moves; with
+// E2E_SERVER=binary the step waits for a short real expiry.
+func TestTokenExpiryEnforcement(t *testing.T) {
+	t.Parallel()
+
+	fetcher := sharedFetcher(t)
+
+	databases, err := e2e.Databases()
+	if err != nil {
+		t.Fatalf("stores: %v", err)
+	}
+
+	version := e2e.Pulumi().Single()
+	if version == "" {
+		t.Fatal("the Pulumi tool needs at least one version in its matrix")
+	}
+
+	installCtx, cancel := context.WithTimeout(t.Context(), installLimit)
+	t.Cleanup(cancel)
+
+	cli, err := fetcher.Install(installCtx, e2e.Pulumi(), version)
+	if err != nil {
+		t.Fatalf("install %s %s: %v", e2e.Pulumi().Name, version, err)
+	}
+
+	for _, db := range databases {
+		t.Run(string(db), func(t *testing.T) {
+			t.Parallel()
+			runTokenExpiryEnforcementOnStore(t, cli, db)
+		})
+	}
+}
+
+// runTokenExpiryEnforcementOnStore runs the enforcement steps on one store.
+func runTokenExpiryEnforcementOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
+	t.Helper()
+
+	if store == e2e.StorePostgres && e2e.PostgresURL() == "" {
+		t.Skip("set DUSTPAN_TEST_POSTGRES_URL to run the PostgreSQL suite")
+	}
+
+	ctx := t.Context()
+	env := e2e.NewEnvWithSignIn(ctx, t, cli, store)
+
+	checkReady(ctx, t, env)
+
+	var person e2ePrincipal
+	principalCall(ctx, t, env, principalStep{
+		http.MethodPost, "/api/server/principals",
+		`{"subject":"` + e2e.SignInSubject("expiry-enforcement") + `","kind":"person"}`, http.StatusCreated,
+	}, &person)
+
+	expiry := newTokenExpiry(t, env)
+	session := env.FreshSession(ctx, t, person.ID)
+
+	status, body := session(e2e.SessionRequest{
+		Method: http.MethodPost, Path: "/api/dustpan/v1/me/tokens",
+		Body: `{"name":"short","expiresAt":"` + expiry.at.Format(time.RFC3339) + `"}`,
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("make the short token = %d: %s", status, body)
+	}
+
+	var tok e2e.PersonalToken
+	if err := json.Unmarshal([]byte(body), &tok); err != nil || tok.Secret == "" {
+		t.Fatalf("decode the short token: %v: %s", err, body)
+	}
+
+	// The CLI keeps the answer of whoami for a while, so the steps list the
+	// stacks: that call reaches the server each time.
+	withToken := []string{"PULUMI_ACCESS_TOKEN=" + tok.Secret}
+
+	res, err := env.Run(ctx, withToken, "stack", "ls", "--non-interactive")
+	if err != nil || res.ExitCode != 0 {
+		t.Fatalf("pulumi stack ls before the expiry = %+v, %v, want success", res, err)
+	}
+
+	expiry.pass(t)
+
+	res, err = env.Run(ctx, withToken, "stack", "ls", "--non-interactive")
+	if err != nil || res.ExitCode == 0 {
+		t.Fatalf("pulumi stack ls after the expiry = %+v, %v, want a failure", res, err)
+	}
+
+	checkExpiredTokenEntry(ctx, t, env, tok)
+	checkEndedList(t, env.FreshSession(ctx, t, person.ID), tok.ID)
+}
+
+// binaryTokenLifetime is the lifetime of the short token on the server binary.
+// The binary keeps the real time, so the step waits for the expiry. The
+// lifetime leaves time for one run of the Pulumi CLI before the expiry.
+const binaryTokenLifetime = 30 * time.Second
+
+// tokenExpiry is the expiry of the short token and the way to pass it: the
+// in-process server shares a test clock that the step moves, and the server
+// binary keeps the real time, so the step waits.
+type tokenExpiry struct {
+	at    time.Time
+	clock *e2e.TestClock
+}
+
+// newTokenExpiry returns the expiry of the short token on the server of env.
+func newTokenExpiry(t *testing.T, env *e2e.Env) tokenExpiry {
+	t.Helper()
+
+	if env.SharesClock() {
+		clock := env.Clock(t)
+
+		return tokenExpiry{at: clock.Now().Add(time.Hour).UTC().Truncate(time.Second), clock: clock}
+	}
+
+	// The expiry is a whole second, so the wait starts after the rounding.
+	return tokenExpiry{at: time.Now().Add(binaryTokenLifetime).UTC().Truncate(time.Second), clock: nil}
+}
+
+// pass moves the time of the server past the expiry.
+func (e tokenExpiry) pass(t *testing.T) {
+	t.Helper()
+
+	if e.clock != nil {
+		e.clock.Advance(2 * time.Hour)
+
+		return
+	}
+
+	wait := time.Until(e.at) + time.Second
+	if wait <= 0 {
+		return
+	}
+
+	select {
+	case <-time.After(wait):
+	case <-t.Context().Done():
+		t.Fatalf("wait for the expiry of the short token: %v", t.Context().Err())
+	}
+}
+
+// checkExpiredTokenEntry proves that the audit log holds the entry of the
+// refusal of the expired token: the action, the reason expired and the token
+// ID, and nothing of the secret.
+func checkExpiredTokenEntry(ctx context.Context, t *testing.T, env *e2e.Env, tok e2e.PersonalToken) {
+	t.Helper()
+
+	entries, _ := env.ServerRecords(ctx, t)
+
+	for i := range entries {
+		e := &entries[i]
+		if e.Action != "token:authenticate" || e.Reason != "expired" || e.TokenID != tok.ID {
+			continue
+		}
+
+		if e.Outcome != audit.OutcomeDenied || strings.Contains(e.Subject+e.Reason+e.Object, tok.Secret) {
+			t.Fatalf("entry of the expired token = %+v, want outcome denied and no secret", *e)
+		}
+
+		return
+	}
+
+	t.Fatalf("no entry of token:authenticate with the reason expired for %s in %d entries", tok.ID, len(entries))
+}
+
+// checkEndedList proves that the own list with status=ended holds the token.
+func checkEndedList(t *testing.T, session func(e2e.SessionRequest) (int, string), id string) {
+	t.Helper()
+
+	status, body := session(e2e.SessionRequest{
+		Method: http.MethodGet, Path: "/api/dustpan/v1/me/tokens?status=ended", Body: "",
+	})
+	if status != http.StatusOK {
+		t.Fatalf("list the ended own tokens = %d: %s", status, body)
+	}
+
+	var list ownTokenList
+	if err := json.Unmarshal([]byte(body), &list); err != nil {
+		t.Fatalf("decode the ended own tokens %q: %v", body, err)
+	}
+
+	if len(list.Tokens) != 1 || list.Tokens[0].ID != id {
+		t.Fatalf("ended own tokens = %s, want the one token %s", body, id)
+	}
 }
 
 // createExpiringToken makes a token of service that expires after lifetime.

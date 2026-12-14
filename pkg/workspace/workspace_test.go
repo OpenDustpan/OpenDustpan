@@ -4699,7 +4699,14 @@ func (r *raceWorkspaces) SaveWorkspace(
 
 		r.mu.Lock()
 		stored := r.workspaces[w.ID]
-		stored.Lock = workspace.Lock{LockedAt: w.UpdatedAt, ID: "lock-bob", Holder: "bob", Reason: "apply"}
+		stored.Lock = workspace.Lock{
+			LockedAt: w.UpdatedAt,
+			ID:       "lock-bob",
+			Holder:   "bob",
+			Reason:   "apply",
+			TokenID:  "",
+			JobID:    "",
+		}
 		stored.Revision++
 		r.workspaces[w.ID] = stored
 		r.mu.Unlock()

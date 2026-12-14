@@ -40,6 +40,28 @@ func TestMemConformance(t *testing.T) {
 	})
 }
 
+// TestFetcherFound runs the Fetcher suite against the reference adapter in
+// memory.
+func TestFetcherFound(t *testing.T) {
+	t.Parallel()
+
+	notifytest.RunFetcher(t, func(*testing.T) notifytest.FetcherHarness {
+		db := &memStore{
+			Domain:        opsmem.New(),
+			notifications: nil,
+			sequences:     map[namespace.ID]int64{},
+			cursors:       map[cursorKey]int64{},
+			sinks:         map[string]notify.Sink{},
+			subs:          map[string]notify.Subscription{},
+			deliveries:    map[string]notify.Delivery{},
+			secrets:       map[secretKey]storedSecret{},
+			usedRefs:      map[secretKey]bool{},
+		}
+
+		return notifytest.FetcherHarness{Outbox: db, Fetcher: db, Domain: db}
+	})
+}
+
 // TestMemSinkConformance runs the suite of the sink store against the
 // reference adapter in memory.
 func TestMemSinkConformance(t *testing.T) {
@@ -197,6 +219,29 @@ func (m *memStore) Cursor(_ context.Context, name string, scope notify.Scope) (i
 	return c, nil
 }
 
+func (m *memStore) Notification(_ context.Context, scope notify.Scope, id string) (notify.Notification, error) {
+	var (
+		out   notify.Notification
+		found bool
+	)
+
+	m.Read(func() {
+		for i := range m.notifications {
+			if n := m.notifications[i]; n.Scope.SameID(scope) && n.ID == id {
+				out, found = n, true
+
+				return
+			}
+		}
+	})
+
+	if !found {
+		return notify.Notification{}, fmt.Errorf("notification %s: %w", id, notify.ErrNotFound)
+	}
+
+	return out, nil
+}
+
 func (m *memStore) MoveCursor(_ context.Context, fence namespace.Fence, mv notify.CursorMove) error {
 	return scoped(m.Write(fence, scopeOf(mv.Scope), nil, func() error {
 		k := cursorKey{mv.Name, mv.Scope.ID()}
@@ -339,9 +384,6 @@ func (m *memStore) PutSubscription(
 	fence namespace.Fence,
 	e audit.Entry,
 ) error {
-	// The subject of the write is the creator, so each delivery uses the
-	// access of the person who last approved the subscription.
-	s.CreatedBy = e.Subject
 	if err := s.Validate(); err != nil {
 		return err
 	}

@@ -654,7 +654,7 @@ WITH holders (kind, id) AS (
   UNION ALL SELECT 'group'::text, unnest($8::text[])
 )
 SELECT g.id, g.subject, g.subject_kind, g.subject_id, g.role, g.object, g.target, g.condition,
-  g.created_at_ms, g.created_by, g.revoked_at_ms, g.revoked_by,
+  g.created_at_ms, g.created_by, g.revoked_at_ms, g.revoked_by, g.expires_at_ms,
   COALESCE(m.added_at_ms, 0)::bigint AS member_added_at_ms,
   m.removed_at_ms AS member_removed_at_ms,
   COALESCE(m.principal_id, '')::text AS member_id,
@@ -715,6 +715,7 @@ type CallerGrantsRow struct {
 	CreatedBy         string
 	RevokedAtMs       pgtype.Int8
 	RevokedBy         string
+	ExpiresAtMs       pgtype.Int8
 	MemberAddedAtMs   int64
 	MemberRemovedAtMs pgtype.Int8
 	MemberID          string
@@ -762,6 +763,7 @@ func (q *Queries) CallerGrants(ctx context.Context, arg CallerGrantsParams) ([]C
 			&i.CreatedBy,
 			&i.RevokedAtMs,
 			&i.RevokedBy,
+			&i.ExpiresAtMs,
 			&i.MemberAddedAtMs,
 			&i.MemberRemovedAtMs,
 			&i.MemberID,
@@ -2764,11 +2766,11 @@ func (q *Queries) CountWorkspacePage(ctx context.Context, arg CountWorkspacePage
 
 const createAccessToken = `-- name: CreateAccessToken :execrows
 
-INSERT INTO access_tokens (id, principal_id, name, kind, digest, created_at_ms, expires_at_ms, created_by)
+INSERT INTO access_tokens (id, principal_id, name, kind, digest, created_at_ms, expires_at_ms, created_by, maker_id)
 SELECT $1, p.id, $2, $3, $4,
-  $5, $6, $7
+  $5, $6, $7, $8
 FROM principals p
-WHERE p.id = $8 AND p.deleted_at_ms IS NULL
+WHERE p.id = $9 AND p.deleted_at_ms IS NULL
 ON CONFLICT DO NOTHING
 `
 
@@ -2780,6 +2782,7 @@ type CreateAccessTokenParams struct {
 	CreatedAtMs int64
 	ExpiresAtMs int64
 	CreatedBy   string
+	MakerID     string
 	PrincipalID string
 }
 
@@ -2793,6 +2796,7 @@ func (q *Queries) CreateAccessToken(ctx context.Context, arg CreateAccessTokenPa
 		arg.CreatedAtMs,
 		arg.ExpiresAtMs,
 		arg.CreatedBy,
+		arg.MakerID,
 		arg.PrincipalID,
 	)
 	if err != nil {
@@ -2969,15 +2973,15 @@ func (q *Queries) CreateDemoLocalUser(ctx context.Context, arg CreateDemoLocalUs
 }
 
 const createFirstHostToken = `-- name: CreateFirstHostToken :execrows
-INSERT INTO access_tokens (id, principal_id, name, kind, digest, created_at_ms, expires_at_ms, created_by)
+INSERT INTO access_tokens (id, principal_id, name, kind, digest, created_at_ms, expires_at_ms, created_by, maker_id)
 SELECT $1, p.id, $2, $3, $4,
-  $5::bigint, $6::bigint, $7
+  $5::bigint, $6::bigint, $7, $8
 FROM principals p
 JOIN temp_admins t ON t.principal_id = p.id
-WHERE p.id = $8 AND num_nulls(p.deleted_at_ms) = 1 AND p.disabled_at_ms IS NULL
+WHERE p.id = $9 AND num_nulls(p.deleted_at_ms) = 1 AND p.disabled_at_ms IS NULL
   AND p.kind = 'person' AND p.namespace = ''
   AND p.created_at_ms <= $5::bigint
-  AND p.created_at_ms >= $5::bigint - $9::bigint
+  AND p.created_at_ms >= $5::bigint - $10::bigint
   AND t.expires_at_ms > $5::bigint
   AND t.expires_at_ms >= $6::bigint
   AND NOT EXISTS (SELECT 1 FROM access_tokens a WHERE a.principal_id = p.id)
@@ -2992,6 +2996,7 @@ type CreateFirstHostTokenParams struct {
 	CreatedAtMs int64
 	ExpiresAtMs int64
 	CreatedBy   string
+	MakerID     string
 	PrincipalID string
 	WindowMs    int64
 }
@@ -3013,6 +3018,7 @@ func (q *Queries) CreateFirstHostToken(ctx context.Context, arg CreateFirstHostT
 		arg.CreatedAtMs,
 		arg.ExpiresAtMs,
 		arg.CreatedBy,
+		arg.MakerID,
 		arg.PrincipalID,
 		arg.WindowMs,
 	)
@@ -3023,8 +3029,8 @@ func (q *Queries) CreateFirstHostToken(ctx context.Context, arg CreateFirstHostT
 }
 
 const createGrant = `-- name: CreateGrant :execrows
-INSERT INTO grants (id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+INSERT INTO grants (id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by, expires_at_ms)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 ON CONFLICT DO NOTHING
 `
 
@@ -3041,6 +3047,7 @@ type CreateGrantParams struct {
 	Condition   pgtype.Text
 	CreatedAtMs int64
 	CreatedBy   string
+	ExpiresAtMs pgtype.Int8
 }
 
 func (q *Queries) CreateGrant(ctx context.Context, arg CreateGrantParams) (int64, error) {
@@ -3057,6 +3064,7 @@ func (q *Queries) CreateGrant(ctx context.Context, arg CreateGrantParams) (int64
 		arg.Condition,
 		arg.CreatedAtMs,
 		arg.CreatedBy,
+		arg.ExpiresAtMs,
 	)
 	if err != nil {
 		return 0, err
@@ -3914,11 +3922,11 @@ func (q *Queries) CreateUpdate(ctx context.Context, arg CreateUpdateParams) erro
 
 const createWorkspace = `-- name: CreateWorkspace :execrows
 INSERT INTO workspaces (
-    id, namespace, name, revision, lock_id, lock_holder, lock_reason,
+    id, namespace, name, revision, lock_id, lock_holder, lock_reason, lock_token_id, lock_job_id,
     locked_at_ms, current_state_version_id, created_at_ms, updated_at_ms,
     allow_forced_writes, allow_unlocked_writes, last_release_lock_id, last_release_holder,
     last_release_by, last_release_kind, last_release_at_ms
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
 ON CONFLICT DO NOTHING
 `
 
@@ -3930,6 +3938,8 @@ type CreateWorkspaceParams struct {
 	LockID                string
 	LockHolder            string
 	LockReason            string
+	LockTokenID           string
+	LockJobID             string
 	LockedAtMs            int64
 	CurrentStateVersionID string
 	CreatedAtMs           int64
@@ -3952,6 +3962,8 @@ func (q *Queries) CreateWorkspace(ctx context.Context, arg CreateWorkspaceParams
 		arg.LockID,
 		arg.LockHolder,
 		arg.LockReason,
+		arg.LockTokenID,
+		arg.LockJobID,
 		arg.LockedAtMs,
 		arg.CurrentStateVersionID,
 		arg.CreatedAtMs,
@@ -6417,6 +6429,62 @@ func (q *Queries) ExistsOutputSharingUnit(ctx context.Context, arg ExistsOutputS
 	return exists, err
 }
 
+const expireGrants = `-- name: ExpireGrants :many
+UPDATE grants
+SET revoked_at_ms = expires_at_ms, revoked_by = $1
+WHERE id IN (
+    SELECT g.id FROM grants AS g
+    WHERE g.namespace = $2 AND g.revoked_at_ms IS NULL AND g.expires_at_ms IS NOT NULL AND g.expires_at_ms <= $3
+    ORDER BY g.expires_at_ms, g.id
+    LIMIT $4
+)
+RETURNING id, subject, role, object
+`
+
+type ExpireGrantsParams struct {
+	RevokedBy   string
+	Namespace   string
+	ExpiresAtMs pgtype.Int8
+	Limit       int32
+}
+
+type ExpireGrantsRow struct {
+	ID      string
+	Subject string
+	Role    string
+	Object  string
+}
+
+func (q *Queries) ExpireGrants(ctx context.Context, arg ExpireGrantsParams) ([]ExpireGrantsRow, error) {
+	rows, err := q.db.Query(ctx, expireGrants,
+		arg.RevokedBy,
+		arg.Namespace,
+		arg.ExpiresAtMs,
+		arg.Limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ExpireGrantsRow
+	for rows.Next() {
+		var i ExpireGrantsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Subject,
+			&i.Role,
+			&i.Object,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const expireRunnerClaims = `-- name: ExpireRunnerClaims :exec
 UPDATE durable_operations
 SET claim_owner = NULL, claim_expires_at_ms = 0
@@ -6866,7 +6934,7 @@ func (q *Queries) GateUnitCollection(ctx context.Context, arg GateUnitCollection
 }
 
 const getAccessToken = `-- name: GetAccessToken :one
-SELECT id, principal_id, name, kind, created_at_ms, expires_at_ms, last_used_at_ms, revoked_at_ms, replaced_by, created_by, disabled_at_ms
+SELECT id, principal_id, name, kind, created_at_ms, expires_at_ms, last_used_at_ms, revoked_at_ms, replaced_by, created_by, maker_id, disabled_at_ms
 FROM access_tokens WHERE id = $1
 `
 
@@ -6881,6 +6949,7 @@ type GetAccessTokenRow struct {
 	RevokedAtMs  pgtype.Int8
 	ReplacedBy   pgtype.Text
 	CreatedBy    string
+	MakerID      string
 	DisabledAtMs pgtype.Int8
 }
 
@@ -6898,6 +6967,7 @@ func (q *Queries) GetAccessToken(ctx context.Context, id string) (GetAccessToken
 		&i.RevokedAtMs,
 		&i.ReplacedBy,
 		&i.CreatedBy,
+		&i.MakerID,
 		&i.DisabledAtMs,
 	)
 	return i, err
@@ -6905,7 +6975,7 @@ func (q *Queries) GetAccessToken(ctx context.Context, id string) (GetAccessToken
 
 const getAccessTokenByDigest = `-- name: GetAccessTokenByDigest :one
 SELECT t.id, t.principal_id, t.name, t.kind, t.digest, t.created_at_ms, t.expires_at_ms, t.last_used_at_ms,
-  t.revoked_at_ms, t.replaced_by, t.created_by, t.disabled_at_ms, p.subject, p.display_name, p.kind AS principal_kind,
+  t.revoked_at_ms, t.replaced_by, t.created_by, t.maker_id, t.disabled_at_ms, p.subject, p.display_name, p.kind AS principal_kind,
   p.disabled_at_ms AS principal_disabled_at_ms, p.break_glass AS principal_break_glass,
   GREATEST(p.created_at_ms, p.last_active_at_ms, COALESCE(p.last_sign_in_at_ms, 0), COALESCE((
     SELECT MAX(GREATEST(o.created_at_ms, COALESCE(o.last_used_at_ms, 0))) FROM access_tokens o WHERE o.principal_id = p.id
@@ -6934,6 +7004,7 @@ type GetAccessTokenByDigestRow struct {
 	RevokedAtMs              pgtype.Int8
 	ReplacedBy               pgtype.Text
 	CreatedBy                string
+	MakerID                  string
 	DisabledAtMs             pgtype.Int8
 	Subject                  string
 	DisplayName              string
@@ -6970,6 +7041,7 @@ func (q *Queries) GetAccessTokenByDigest(ctx context.Context, digest string) (Ge
 		&i.RevokedAtMs,
 		&i.ReplacedBy,
 		&i.CreatedBy,
+		&i.MakerID,
 		&i.DisabledAtMs,
 		&i.Subject,
 		&i.DisplayName,
@@ -8429,7 +8501,7 @@ func (q *Queries) GetGitHostRegistration(ctx context.Context, kind string) (GitH
 }
 
 const getGrant = `-- name: GetGrant :one
-SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by
+SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by, expires_at_ms
 FROM grants WHERE id = $1 AND num_nulls(revoked_at_ms) = 1
 `
 
@@ -8446,6 +8518,7 @@ type GetGrantRow struct {
 	Condition   pgtype.Text
 	CreatedAtMs int64
 	CreatedBy   string
+	ExpiresAtMs pgtype.Int8
 }
 
 // The live check is num_nulls(revoked_at_ms) = 1, not IS NULL, so no
@@ -8467,6 +8540,7 @@ func (q *Queries) GetGrant(ctx context.Context, id string) (GetGrantRow, error) 
 		&i.Condition,
 		&i.CreatedAtMs,
 		&i.CreatedBy,
+		&i.ExpiresAtMs,
 	)
 	return i, err
 }
@@ -9896,6 +9970,62 @@ func (q *Queries) GetNamespaceSourceFilter(ctx context.Context, name string) (st
 	var source_filter string
 	err := row.Scan(&source_filter)
 	return source_filter, err
+}
+
+const getNotification = `-- name: GetNotification :one
+SELECT n.scope, COALESCE(ns.name, '') AS scope_name, n.sequence, n.id, n.type, n.object, n.object_id, n.subject,
+       n.agent, n.severity, n.summary, n.links, n.attributes, n.recipients, n.dedupe_key, n.at_ms
+FROM notifications AS n
+LEFT JOIN namespaces AS ns ON ns.id = n.scope
+WHERE n.scope = $1 AND n.id = $2
+`
+
+type GetNotificationParams struct {
+	Scope string
+	ID    string
+}
+
+type GetNotificationRow struct {
+	Scope      string
+	ScopeName  string
+	Sequence   int64
+	ID         string
+	Type       string
+	Object     string
+	ObjectID   string
+	Subject    string
+	Agent      string
+	Severity   int64
+	Summary    string
+	Links      string
+	Attributes string
+	Recipients string
+	DedupeKey  string
+	AtMs       int64
+}
+
+func (q *Queries) GetNotification(ctx context.Context, arg GetNotificationParams) (GetNotificationRow, error) {
+	row := q.db.QueryRow(ctx, getNotification, arg.Scope, arg.ID)
+	var i GetNotificationRow
+	err := row.Scan(
+		&i.Scope,
+		&i.ScopeName,
+		&i.Sequence,
+		&i.ID,
+		&i.Type,
+		&i.Object,
+		&i.ObjectID,
+		&i.Subject,
+		&i.Agent,
+		&i.Severity,
+		&i.Summary,
+		&i.Links,
+		&i.Attributes,
+		&i.Recipients,
+		&i.DedupeKey,
+		&i.AtMs,
+	)
+	return i, err
 }
 
 const getNotificationCursor = `-- name: GetNotificationCursor :one
@@ -12664,7 +12794,7 @@ func (q *Queries) GetUpdateLeaseForShare(ctx context.Context, arg GetUpdateLease
 }
 
 const getWorkspace = `-- name: GetWorkspace :one
-SELECT id, namespace, name, revision, lock_id, lock_holder, lock_reason,
+SELECT id, namespace, name, revision, lock_id, lock_holder, lock_reason, lock_token_id, lock_job_id,
        locked_at_ms, current_state_version_id, created_at_ms, updated_at_ms, allow_forced_writes, allow_unlocked_writes,
        deleted_at_ms, deleted_name,
        last_release_lock_id, last_release_holder, last_release_by, last_release_kind, last_release_at_ms
@@ -12688,6 +12818,8 @@ func (q *Queries) GetWorkspace(ctx context.Context, arg GetWorkspaceParams) (Wor
 		&i.LockID,
 		&i.LockHolder,
 		&i.LockReason,
+		&i.LockTokenID,
+		&i.LockJobID,
 		&i.LockedAtMs,
 		&i.CurrentStateVersionID,
 		&i.CreatedAtMs,
@@ -12747,7 +12879,7 @@ func (q *Queries) GetWorkspaceBlameItem(ctx context.Context, arg GetWorkspaceBla
 }
 
 const getWorkspaceByID = `-- name: GetWorkspaceByID :one
-SELECT id, namespace, name, revision, lock_id, lock_holder, lock_reason,
+SELECT id, namespace, name, revision, lock_id, lock_holder, lock_reason, lock_token_id, lock_job_id,
        locked_at_ms, current_state_version_id, created_at_ms, updated_at_ms, allow_forced_writes, allow_unlocked_writes,
        deleted_at_ms, deleted_name,
        last_release_lock_id, last_release_holder, last_release_by, last_release_kind, last_release_at_ms
@@ -12769,6 +12901,8 @@ func (q *Queries) GetWorkspaceByID(ctx context.Context, id string) (Workspace, e
 		&i.LockID,
 		&i.LockHolder,
 		&i.LockReason,
+		&i.LockTokenID,
+		&i.LockJobID,
 		&i.LockedAtMs,
 		&i.CurrentStateVersionID,
 		&i.CreatedAtMs,
@@ -12873,7 +13007,7 @@ func (q *Queries) GrantIDsOnTarget(ctx context.Context, target string) ([]string
 }
 
 const grantsOfSubject = `-- name: GrantsOfSubject :many
-SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by
+SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by, expires_at_ms
 FROM grants
 WHERE subject_kind = $1 AND subject_id = $2 AND revoked_at_ms IS NULL
 ORDER BY target, role
@@ -12897,6 +13031,7 @@ type GrantsOfSubjectRow struct {
 	Condition   pgtype.Text
 	CreatedAtMs int64
 	CreatedBy   string
+	ExpiresAtMs pgtype.Int8
 }
 
 func (q *Queries) GrantsOfSubject(ctx context.Context, arg GrantsOfSubjectParams) ([]GrantsOfSubjectRow, error) {
@@ -12921,6 +13056,7 @@ func (q *Queries) GrantsOfSubject(ctx context.Context, arg GrantsOfSubjectParams
 			&i.Condition,
 			&i.CreatedAtMs,
 			&i.CreatedBy,
+			&i.ExpiresAtMs,
 		); err != nil {
 			return nil, err
 		}
@@ -12933,7 +13069,7 @@ func (q *Queries) GrantsOfSubject(ctx context.Context, arg GrantsOfSubjectParams
 }
 
 const grantsOfSubjects = `-- name: GrantsOfSubjects :many
-SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by
+SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by, expires_at_ms
 FROM grants
 WHERE subject = ANY($1::text[]) AND revoked_at_ms IS NULL
 ORDER BY subject, target, role
@@ -12952,6 +13088,7 @@ type GrantsOfSubjectsRow struct {
 	Condition   pgtype.Text
 	CreatedAtMs int64
 	CreatedBy   string
+	ExpiresAtMs pgtype.Int8
 }
 
 // The current grants of each subject of the list, in one query. The unique
@@ -12978,6 +13115,7 @@ func (q *Queries) GrantsOfSubjects(ctx context.Context, subjects []string) ([]Gr
 			&i.Condition,
 			&i.CreatedAtMs,
 			&i.CreatedBy,
+			&i.ExpiresAtMs,
 		); err != nil {
 			return nil, err
 		}
@@ -12990,7 +13128,7 @@ func (q *Queries) GrantsOfSubjects(ctx context.Context, subjects []string) ([]Gr
 }
 
 const grantsOn = `-- name: GrantsOn :many
-SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by
+SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by, expires_at_ms
 FROM grants
 WHERE subject = ANY($1::text[]) AND target = ANY($2::text[]) AND revoked_at_ms IS NULL
 ORDER BY target, subject, role
@@ -13014,6 +13152,7 @@ type GrantsOnRow struct {
 	Condition   pgtype.Text
 	CreatedAtMs int64
 	CreatedBy   string
+	ExpiresAtMs pgtype.Int8
 }
 
 func (q *Queries) GrantsOn(ctx context.Context, arg GrantsOnParams) ([]GrantsOnRow, error) {
@@ -13038,6 +13177,7 @@ func (q *Queries) GrantsOn(ctx context.Context, arg GrantsOnParams) ([]GrantsOnR
 			&i.Condition,
 			&i.CreatedAtMs,
 			&i.CreatedBy,
+			&i.ExpiresAtMs,
 		); err != nil {
 			return nil, err
 		}
@@ -13050,7 +13190,7 @@ func (q *Queries) GrantsOn(ctx context.Context, arg GrantsOnParams) ([]GrantsOnR
 }
 
 const grantsWithRoles = `-- name: GrantsWithRoles :many
-SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by
+SELECT id, subject, subject_kind, subject_id, role, object, target, object_kind, namespace, condition, created_at_ms, created_by, expires_at_ms
 FROM grants
 WHERE subject = ANY($1::text[]) AND role = ANY($2::text[]) AND revoked_at_ms IS NULL
 ORDER BY target, subject, role
@@ -13074,6 +13214,7 @@ type GrantsWithRolesRow struct {
 	Condition   pgtype.Text
 	CreatedAtMs int64
 	CreatedBy   string
+	ExpiresAtMs pgtype.Int8
 }
 
 func (q *Queries) GrantsWithRoles(ctx context.Context, arg GrantsWithRolesParams) ([]GrantsWithRolesRow, error) {
@@ -13098,6 +13239,7 @@ func (q *Queries) GrantsWithRoles(ctx context.Context, arg GrantsWithRolesParams
 			&i.Condition,
 			&i.CreatedAtMs,
 			&i.CreatedBy,
+			&i.ExpiresAtMs,
 		); err != nil {
 			return nil, err
 		}
@@ -16406,7 +16548,7 @@ func (q *Queries) LatestWorkspaceStateFinalize(ctx context.Context, workspaceID 
 }
 
 const listAccessTokens = `-- name: ListAccessTokens :many
-SELECT id, principal_id, name, kind, created_at_ms, expires_at_ms, last_used_at_ms, revoked_at_ms, replaced_by, created_by, disabled_at_ms
+SELECT id, principal_id, name, kind, created_at_ms, expires_at_ms, last_used_at_ms, revoked_at_ms, replaced_by, created_by, maker_id, disabled_at_ms
 FROM access_tokens
 WHERE ($1::text = '' OR principal_id = $1::text)
   AND ($2::bigint = 0
@@ -16442,6 +16584,7 @@ type ListAccessTokensRow struct {
 	RevokedAtMs  pgtype.Int8
 	ReplacedBy   pgtype.Text
 	CreatedBy    string
+	MakerID      string
 	DisabledAtMs pgtype.Int8
 }
 
@@ -16474,6 +16617,7 @@ func (q *Queries) ListAccessTokens(ctx context.Context, arg ListAccessTokensPara
 			&i.RevokedAtMs,
 			&i.ReplacedBy,
 			&i.CreatedBy,
+			&i.MakerID,
 			&i.DisabledAtMs,
 		); err != nil {
 			return nil, err
@@ -18090,7 +18234,7 @@ func (q *Queries) ListGitHostInstallations(ctx context.Context) ([]ListGitHostIn
 
 const listGrantsOn = `-- name: ListGrantsOn :many
 SELECT g.id, g.subject, g.subject_kind, g.subject_id, g.role, g.object, g.target, g.object_kind, g.namespace,
-  g.condition, g.created_at_ms, g.created_by,
+  g.condition, g.created_at_ms, g.created_by, g.expires_at_ms,
   COALESCE(NULLIF(p.display_name, ''), p.subject, pg.name, '')::text AS holder_name,
   COALESCE(p.kind, CASE WHEN pg.id IS NOT NULL THEN 'group' END, '')::text AS holder_kind
 FROM grants g
@@ -18126,6 +18270,7 @@ type ListGrantsOnRow struct {
 	Condition   pgtype.Text
 	CreatedAtMs int64
 	CreatedBy   string
+	ExpiresAtMs pgtype.Int8
 	HolderName  string
 	HolderKind  string
 }
@@ -18163,6 +18308,7 @@ func (q *Queries) ListGrantsOn(ctx context.Context, arg ListGrantsOnParams) ([]L
 			&i.Condition,
 			&i.CreatedAtMs,
 			&i.CreatedBy,
+			&i.ExpiresAtMs,
 			&i.HolderName,
 			&i.HolderKind,
 		); err != nil {
@@ -23507,7 +23653,7 @@ func (q *Queries) ListWorkspaceResourceHistory(ctx context.Context, arg ListWork
 }
 
 const listWorkspaces = `-- name: ListWorkspaces :many
-SELECT id, namespace, name, revision, lock_id, lock_holder, lock_reason,
+SELECT id, namespace, name, revision, lock_id, lock_holder, lock_reason, lock_token_id, lock_job_id,
        locked_at_ms, current_state_version_id, created_at_ms, updated_at_ms, allow_forced_writes, allow_unlocked_writes,
        deleted_at_ms, deleted_name,
        last_release_lock_id, last_release_holder, last_release_by, last_release_kind, last_release_at_ms
@@ -23533,6 +23679,8 @@ func (q *Queries) ListWorkspaces(ctx context.Context, namespace string) ([]Works
 			&i.LockID,
 			&i.LockHolder,
 			&i.LockReason,
+			&i.LockTokenID,
+			&i.LockJobID,
 			&i.LockedAtMs,
 			&i.CurrentStateVersionID,
 			&i.CreatedAtMs,
@@ -23882,7 +24030,7 @@ func (q *Queries) LockWorkspaceForClaims(ctx context.Context, arg LockWorkspaceF
 }
 
 const lockWorkspaceForDeclare = `-- name: LockWorkspaceForDeclare :one
-SELECT id, namespace, name, revision, lock_id, lock_holder, lock_reason,
+SELECT id, namespace, name, revision, lock_id, lock_holder, lock_reason, lock_token_id, lock_job_id,
        locked_at_ms, current_state_version_id, created_at_ms, updated_at_ms, allow_forced_writes, allow_unlocked_writes,
        deleted_at_ms, deleted_name,
        last_release_lock_id, last_release_holder, last_release_by, last_release_kind, last_release_at_ms
@@ -23907,6 +24055,8 @@ func (q *Queries) LockWorkspaceForDeclare(ctx context.Context, id string) (Works
 		&i.LockID,
 		&i.LockHolder,
 		&i.LockReason,
+		&i.LockTokenID,
+		&i.LockJobID,
 		&i.LockedAtMs,
 		&i.CurrentStateVersionID,
 		&i.CreatedAtMs,
@@ -23925,7 +24075,7 @@ func (q *Queries) LockWorkspaceForDeclare(ctx context.Context, id string) (Works
 }
 
 const lockWorkspaceForFinalize = `-- name: LockWorkspaceForFinalize :one
-SELECT id, namespace, name, revision, lock_id, lock_holder, lock_reason,
+SELECT id, namespace, name, revision, lock_id, lock_holder, lock_reason, lock_token_id, lock_job_id,
        locked_at_ms, current_state_version_id, created_at_ms, updated_at_ms, allow_forced_writes, allow_unlocked_writes,
        deleted_at_ms, deleted_name,
        last_release_lock_id, last_release_holder, last_release_by, last_release_kind, last_release_at_ms
@@ -23950,6 +24100,8 @@ func (q *Queries) LockWorkspaceForFinalize(ctx context.Context, id string) (Work
 		&i.LockID,
 		&i.LockHolder,
 		&i.LockReason,
+		&i.LockTokenID,
+		&i.LockJobID,
 		&i.LockedAtMs,
 		&i.CurrentStateVersionID,
 		&i.CreatedAtMs,
@@ -24943,9 +25095,19 @@ func (q *Queries) PublishUnitState(ctx context.Context, arg PublishUnitStatePara
 }
 
 const purgeGitHostEventReceipts = `-- name: PurgeGitHostEventReceipts :execrows
-DELETE FROM git_host_event_receipts WHERE received_at_ms < $1::bigint
+DELETE FROM git_host_event_receipts
+WHERE ctid IN (
+    SELECT r.ctid FROM git_host_event_receipts AS r
+    WHERE r.received_at_ms < $1::bigint
+    ORDER BY r.ctid
+    FOR UPDATE
+)
 `
 
+// Deletes the receipts that are older than before_ms. It locks the rows in the order of ctid first, so two
+// purges with overlapping sets take the row locks in the same order and never deadlock. A purge waits for
+// the lock of another purge, then finds the row deleted and counts only the rows that it deleted, so the
+// counter stays exact and a writer does not see a full table that another purge is about to empty.
 func (q *Queries) PurgeGitHostEventReceipts(ctx context.Context, beforeMs int64) (int64, error) {
 	result, err := q.db.Exec(ctx, purgeGitHostEventReceipts, beforeMs)
 	if err != nil {
@@ -25224,7 +25386,7 @@ func (q *Queries) ReadMaintenanceRevocations(ctx context.Context) ([]Maintenance
 }
 
 const readWorkspace = `-- name: ReadWorkspace :one
-SELECT w.id, w.namespace, w.name, w.revision, w.lock_id, w.lock_holder, w.lock_reason, w.locked_at_ms, w.current_state_version_id, w.created_at_ms, w.updated_at_ms, w.allow_forced_writes, w.allow_unlocked_writes, w.deleted_at_ms, w.deleted_name, w.last_release_lock_id, w.last_release_holder, w.last_release_by, w.last_release_kind, w.last_release_at_ms, n.id AS namespace_id,
+SELECT w.id, w.namespace, w.name, w.revision, w.lock_id, w.lock_holder, w.lock_reason, w.lock_token_id, w.lock_job_id, w.locked_at_ms, w.current_state_version_id, w.created_at_ms, w.updated_at_ms, w.allow_forced_writes, w.allow_unlocked_writes, w.deleted_at_ms, w.deleted_name, w.last_release_lock_id, w.last_release_holder, w.last_release_by, w.last_release_kind, w.last_release_at_ms, n.id AS namespace_id,
        EXISTS (SELECT 1 FROM collection_members AS m WHERE m.unit_id = w.id AND m.namespace = w.namespace) AS in_collection
 FROM workspaces AS w
 JOIN namespaces AS n ON n.name = w.namespace
@@ -25255,6 +25417,8 @@ func (q *Queries) ReadWorkspace(ctx context.Context, arg ReadWorkspaceParams) (R
 		&i.Workspace.LockID,
 		&i.Workspace.LockHolder,
 		&i.Workspace.LockReason,
+		&i.Workspace.LockTokenID,
+		&i.Workspace.LockJobID,
 		&i.Workspace.LockedAtMs,
 		&i.Workspace.CurrentStateVersionID,
 		&i.Workspace.CreatedAtMs,
@@ -25275,7 +25439,7 @@ func (q *Queries) ReadWorkspace(ctx context.Context, arg ReadWorkspaceParams) (R
 }
 
 const readWorkspaceByID = `-- name: ReadWorkspaceByID :one
-SELECT w.id, w.namespace, w.name, w.revision, w.lock_id, w.lock_holder, w.lock_reason, w.locked_at_ms, w.current_state_version_id, w.created_at_ms, w.updated_at_ms, w.allow_forced_writes, w.allow_unlocked_writes, w.deleted_at_ms, w.deleted_name, w.last_release_lock_id, w.last_release_holder, w.last_release_by, w.last_release_kind, w.last_release_at_ms, n.id AS namespace_id,
+SELECT w.id, w.namespace, w.name, w.revision, w.lock_id, w.lock_holder, w.lock_reason, w.lock_token_id, w.lock_job_id, w.locked_at_ms, w.current_state_version_id, w.created_at_ms, w.updated_at_ms, w.allow_forced_writes, w.allow_unlocked_writes, w.deleted_at_ms, w.deleted_name, w.last_release_lock_id, w.last_release_holder, w.last_release_by, w.last_release_kind, w.last_release_at_ms, n.id AS namespace_id,
        EXISTS (SELECT 1 FROM collection_members AS m WHERE m.unit_id = w.id AND m.namespace = w.namespace) AS in_collection
 FROM workspaces AS w
 JOIN namespaces AS n ON n.name = w.namespace
@@ -25302,6 +25466,8 @@ func (q *Queries) ReadWorkspaceByID(ctx context.Context, id string) (ReadWorkspa
 		&i.Workspace.LockID,
 		&i.Workspace.LockHolder,
 		&i.Workspace.LockReason,
+		&i.Workspace.LockTokenID,
+		&i.Workspace.LockJobID,
 		&i.Workspace.LockedAtMs,
 		&i.Workspace.CurrentStateVersionID,
 		&i.Workspace.CreatedAtMs,
@@ -25322,7 +25488,7 @@ func (q *Queries) ReadWorkspaceByID(ctx context.Context, id string) (ReadWorkspa
 }
 
 const readWorkspacePage = `-- name: ReadWorkspacePage :many
-SELECT w.id, w.namespace, w.name, w.revision, w.lock_id, w.lock_holder, w.lock_reason, w.locked_at_ms, w.current_state_version_id, w.created_at_ms, w.updated_at_ms, w.allow_forced_writes, w.allow_unlocked_writes, w.deleted_at_ms, w.deleted_name, w.last_release_lock_id, w.last_release_holder, w.last_release_by, w.last_release_kind, w.last_release_at_ms, n.id AS namespace_id
+SELECT w.id, w.namespace, w.name, w.revision, w.lock_id, w.lock_holder, w.lock_reason, w.lock_token_id, w.lock_job_id, w.locked_at_ms, w.current_state_version_id, w.created_at_ms, w.updated_at_ms, w.allow_forced_writes, w.allow_unlocked_writes, w.deleted_at_ms, w.deleted_name, w.last_release_lock_id, w.last_release_holder, w.last_release_by, w.last_release_kind, w.last_release_at_ms, n.id AS namespace_id
 FROM workspaces AS w
 JOIN namespaces AS n ON n.name = w.namespace
 WHERE w.namespace = $1 AND w.deleted_at_ms IS NULL
@@ -25377,6 +25543,8 @@ func (q *Queries) ReadWorkspacePage(ctx context.Context, arg ReadWorkspacePagePa
 			&i.Workspace.LockID,
 			&i.Workspace.LockHolder,
 			&i.Workspace.LockReason,
+			&i.Workspace.LockTokenID,
+			&i.Workspace.LockJobID,
 			&i.Workspace.LockedAtMs,
 			&i.Workspace.CurrentStateVersionID,
 			&i.Workspace.CreatedAtMs,
@@ -25403,7 +25571,7 @@ func (q *Queries) ReadWorkspacePage(ctx context.Context, arg ReadWorkspacePagePa
 }
 
 const readWorkspaces = `-- name: ReadWorkspaces :many
-SELECT w.id, w.namespace, w.name, w.revision, w.lock_id, w.lock_holder, w.lock_reason, w.locked_at_ms, w.current_state_version_id, w.created_at_ms, w.updated_at_ms, w.allow_forced_writes, w.allow_unlocked_writes, w.deleted_at_ms, w.deleted_name, w.last_release_lock_id, w.last_release_holder, w.last_release_by, w.last_release_kind, w.last_release_at_ms, n.id AS namespace_id
+SELECT w.id, w.namespace, w.name, w.revision, w.lock_id, w.lock_holder, w.lock_reason, w.lock_token_id, w.lock_job_id, w.locked_at_ms, w.current_state_version_id, w.created_at_ms, w.updated_at_ms, w.allow_forced_writes, w.allow_unlocked_writes, w.deleted_at_ms, w.deleted_name, w.last_release_lock_id, w.last_release_holder, w.last_release_by, w.last_release_kind, w.last_release_at_ms, n.id AS namespace_id
 FROM workspaces AS w
 JOIN namespaces AS n ON n.name = w.namespace
 WHERE w.namespace = $1 AND w.deleted_at_ms IS NULL
@@ -25432,6 +25600,8 @@ func (q *Queries) ReadWorkspaces(ctx context.Context, namespace string) ([]ReadW
 			&i.Workspace.LockID,
 			&i.Workspace.LockHolder,
 			&i.Workspace.LockReason,
+			&i.Workspace.LockTokenID,
+			&i.Workspace.LockJobID,
 			&i.Workspace.LockedAtMs,
 			&i.Workspace.CurrentStateVersionID,
 			&i.Workspace.CreatedAtMs,
@@ -26431,7 +26601,7 @@ func (q *Queries) RetireSelfServiceBlueprintVersion(ctx context.Context, arg Ret
 
 const reviewGrants = `-- name: ReviewGrants :many
 SELECT g.id, g.subject, g.subject_kind, g.subject_id, g.role, g.object, g.target, g.condition,
-  g.created_at_ms, g.created_by, g.revoked_at_ms, g.revoked_by,
+  g.created_at_ms, g.created_by, g.revoked_at_ms, g.revoked_by, g.expires_at_ms,
   COALESCE(m.added_at_ms, 0)::bigint AS member_added_at_ms,
   m.removed_at_ms AS member_removed_at_ms,
   COALESCE(m.principal_id, '')::text AS member_id,
@@ -26522,6 +26692,7 @@ type ReviewGrantsRow struct {
 	CreatedBy         string
 	RevokedAtMs       pgtype.Int8
 	RevokedBy         string
+	ExpiresAtMs       pgtype.Int8
 	MemberAddedAtMs   int64
 	MemberRemovedAtMs pgtype.Int8
 	MemberID          string
@@ -26583,6 +26754,7 @@ func (q *Queries) ReviewGrants(ctx context.Context, arg ReviewGrantsParams) ([]R
 			&i.CreatedBy,
 			&i.RevokedAtMs,
 			&i.RevokedBy,
+			&i.ExpiresAtMs,
 			&i.MemberAddedAtMs,
 			&i.MemberRemovedAtMs,
 			&i.MemberID,
@@ -27094,12 +27266,13 @@ func (q *Queries) SaveUpdate(ctx context.Context, arg SaveUpdateParams) (int64, 
 const saveWorkspace = `-- name: SaveWorkspace :execrows
 UPDATE workspaces
 SET revision = $1, lock_id = $2, lock_holder = $3,
-    lock_reason = $4, locked_at_ms = $5, updated_at_ms = $6,
-    allow_forced_writes = $7, allow_unlocked_writes = $8,
-    last_release_lock_id = $9, last_release_holder = $10,
-    last_release_by = $11, last_release_kind = $12,
-    last_release_at_ms = $13
-WHERE id = $14 AND revision = $15
+    lock_reason = $4, lock_token_id = $5, lock_job_id = $6, locked_at_ms = $7,
+    updated_at_ms = $8,
+    allow_forced_writes = $9, allow_unlocked_writes = $10,
+    last_release_lock_id = $11, last_release_holder = $12,
+    last_release_by = $13, last_release_kind = $14,
+    last_release_at_ms = $15
+WHERE id = $16 AND revision = $17
 `
 
 type SaveWorkspaceParams struct {
@@ -27107,6 +27280,8 @@ type SaveWorkspaceParams struct {
 	LockID              string
 	LockHolder          string
 	LockReason          string
+	LockTokenID         string
+	LockJobID           string
 	LockedAtMs          int64
 	UpdatedAtMs         int64
 	AllowForcedWrites   bool
@@ -27128,6 +27303,8 @@ func (q *Queries) SaveWorkspace(ctx context.Context, arg SaveWorkspaceParams) (i
 		arg.LockID,
 		arg.LockHolder,
 		arg.LockReason,
+		arg.LockTokenID,
+		arg.LockJobID,
 		arg.LockedAtMs,
 		arg.UpdatedAtMs,
 		arg.AllowForcedWrites,

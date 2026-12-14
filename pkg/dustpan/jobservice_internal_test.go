@@ -1136,6 +1136,7 @@ func TestNewJobServiceNeedsTheDenialAuditor(t *testing.T) {
 		stateWrite:   gates,
 		deleted:      nil,
 		claimSweeper: nil,
+		grantExpiry:  nil,
 		access:       nil,
 		tempAdmins:   nil,
 		issuer:       nil,

@@ -97,6 +97,7 @@ func RunRestore(t *testing.T, newStore RestoreFactory) {
 		{name: "apply without staged data is corrupt", test: testRestoreApplyWithoutStaging},
 		{name: "bump increments every namespace and fences stale writes", test: testRestoreBumpFences},
 		{name: "apply releases the workspace locks of the backup", test: testRestoreApplyReleasesWorkspaceLocks},
+		{name: "apply releases a workspace lock with an empty lock ID", test: testRestoreApplyReleasesEmptyIDLock},
 		{
 			name: "apply expires the leases of the running updates of the backup",
 			test: testRestoreApplyExpiresUpdateLeases,
@@ -1845,6 +1846,59 @@ func testRestoreApplyReleasesWorkspaceLocks(t *testing.T, newStore RestoreFactor
 
 	if other.Lock != clearedLock() {
 		t.Fatalf("lock of %s after restore = %+v, want no lock", free.Ref, other.Lock)
+	}
+}
+
+// testRestoreApplyReleasesEmptyIDLock proves that a restore releases a
+// workspace lock that has a holder and an empty lock ID. A row of an older
+// version can hold such a lock, and the clear of the restore must not depend on
+// the lock ID alone: the lock would stay held after the restore.
+func testRestoreApplyReleasesEmptyIDLock(t *testing.T, newStore RestoreFactory) {
+	t.Helper()
+
+	ctx := t.Context()
+	src := newStore(t)
+	ns := newNamespace(t, src, "acme")
+
+	stuck := createTestWorkspace(t, src, ns, "stuck")
+	stuck.Lock = workspace.Lock{LockedAt: now(), ID: "", Holder: "bob", Reason: "apply", TokenID: "", JobID: ""}
+	stuck.UpdatedAt = now().Add(time.Hour)
+	stuck.Revision++
+
+	if err := src.SaveWorkspace(ctx, stuck, ns.Fence()); err != nil {
+		t.Fatalf("save workspace %s with an empty lock ID: %v", stuck.Ref, err)
+	}
+
+	ps := portableRestoreStores(t, src, newStore(t))
+
+	// The source must hold the lock before the restore. Without this, the check
+	// after the restore could pass on its own.
+	before, err := ps.src.GetWorkspace(ctx, stuck.Ref)
+	if err != nil {
+		t.Fatalf("get workspace %s before the restore: %v", stuck.Ref, err)
+	}
+
+	if before.Lock.Holder != "bob" || before.Lock.ID != "" {
+		t.Fatalf("lock of %s before the restore = %+v, want holder bob and no lock ID", stuck.Ref, before.Lock)
+	}
+
+	sink, sum, files := exportPortable(t, ps.src)
+
+	if _, err = ps.dst.StagePortable(ctx, sink.read, sum, files, StageAs(t, ps.dst)); err != nil {
+		t.Fatalf("stage restore: %v", err)
+	}
+
+	if err = ps.dst.ApplyStaging(ctx); err != nil {
+		t.Fatalf("apply staging area: %v", err)
+	}
+
+	got, err := ps.dst.GetWorkspace(ctx, stuck.Ref)
+	if err != nil {
+		t.Fatalf("get restored workspace %s: %v", stuck.Ref, err)
+	}
+
+	if got.Lock != clearedLock() {
+		t.Fatalf("lock of %s after restore = %+v, want no lock", stuck.Ref, got.Lock)
 	}
 }
 

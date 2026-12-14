@@ -36,6 +36,7 @@ func TestCreateGrantRowTranslatesACheckViolation(t *testing.T) {
 			Condition:   sql.NullString{String: "", Valid: false},
 			CreatedAtMs: 1_700_000_000_000,
 			CreatedBy:   "admin",
+			ExpiresAtMs: sql.NullInt64{Int64: 0, Valid: false},
 		})
 		if !errors.Is(err, access.ErrInvalid) {
 			t.Fatalf("createGrantRow with the ID %q = %v, want ErrInvalid", id, err)

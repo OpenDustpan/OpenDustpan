@@ -10,9 +10,8 @@ import (
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/api/faultlog"
 	denials "opendustpan.org/opendustpan/internal/api/refusal"
-	"opendustpan.org/opendustpan/internal/clientip"
 	"opendustpan.org/opendustpan/internal/errcode"
-	"opendustpan.org/opendustpan/internal/requestid"
+	"opendustpan.org/opendustpan/internal/requestfacts"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -76,6 +75,8 @@ func refusalReason(err error) string {
 // back to its session. The Service of a change sets the time, the scope,
 // the kind, the outcome and the record.
 func callerEntry(r *http.Request, p identity.Principal, action identity.Action) audit.Entry {
+	facts := requestfacts.Read(r, callerChannel(r))
+
 	return audit.Entry{
 		At:            time.Time{},
 		Namespace:     "",
@@ -88,12 +89,12 @@ func callerEntry(r *http.Request, p identity.Principal, action identity.Action) 
 		ValuePath:     "",
 		ValueCount:    nil,
 		Changes:       sessionChanges(r),
-		SourceIP:      clientip.String(r),
-		UserAgent:     audit.UserAgentFromHeader(userAgent(r)),
-		Channel:       callerChannel(r),
+		SourceIP:      facts.SourceIP(),
+		UserAgent:     facts.UserAgent(),
+		Channel:       facts.Channel(),
 		Kind:          "",
 		Outcome:       "",
-		RequestID:     requestid.FromContext(r.Context()),
+		RequestID:     facts.RequestID(),
 		ObjectID:      "",
 		PrevHash:      "",
 		Hash:          "",

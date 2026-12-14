@@ -19,6 +19,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
+	"opendustpan.org/opendustpan/pkg/principal"
 )
 
 const (
@@ -100,7 +101,67 @@ type historyResponse struct {
 func subscriptionCaller(r *http.Request, p identity.Principal) *subscriptionsvc.Caller {
 	c := caller(r, p)
 
-	return &subscriptionsvc.Caller{Principal: c.Principal, By: c.By}
+	return &subscriptionsvc.Caller{Principal: c.Principal, PrincipalID: "", By: c.By}
+}
+
+// subscriptionWriter returns the caller of a create or a replace: the caller
+// with the stable ID of its stored principal record, which the subscription
+// keeps as its creator. A caller with no active record, such as the bootstrap
+// administrator, is refused and the refusal writes a denial entry: the
+// dispatcher reads the principal by this ID, so a subscription of a caller
+// with no record could never send.
+func (h *Handler) subscriptionWriter(
+	r *http.Request, p identity.Principal, obj identity.Object,
+) (*subscriptionsvc.Caller, error) {
+	ctx := r.Context()
+
+	refuse := func(reason string) (*subscriptionsvc.Caller, error) {
+		h.guard.Record(ctx, r, p, refusal.Denial{
+			Action: identity.ActionNamespaceManageNotifications, Object: obj, Reason: reason,
+			ReasonWithin: nil, Window: 0,
+		})
+
+		return nil, fmt.Errorf("%w: %s", identity.ErrDenied, reason)
+	}
+
+	rec, err := h.principals.GetPrincipalBySubject(ctx, p.Subject)
+	if errors.Is(err, principal.ErrNotFound) {
+		return refuse("the caller has no principal record")
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("find principal: %w", err)
+	}
+
+	if !rec.DisabledAt.IsZero() {
+		return refuse("the principal record of the caller is disabled")
+	}
+
+	c := subscriptionCaller(r, p)
+	c.PrincipalID = rec.ID
+
+	st := stateOf(ctx)
+	st.creatorID, st.creatorSubject = rec.ID, rec.Subject
+
+	return c, nil
+}
+
+// showWriter sets the creator of s to the subject of the writer, the label
+// that the API answers, when the creator of s is the stored principal of the
+// writer. Create and replace make the writer the creator.
+func (st *requestState) showWriter(s *notify.Subscription) {
+	if st.creatorID != "" && s.CreatedBy == st.creatorID {
+		s.CreatedBy = st.creatorSubject
+	}
+}
+
+// showCreator sets the creator of s to the subject of its principal, the label
+// that the API answers, and keeps the stable ID when the record is gone.
+func (h *Handler) showCreator(ctx context.Context, s *notify.Subscription) {
+	rec, err := h.principals.GetPrincipal(ctx, s.CreatedBy)
+	if err == nil && rec.Subject != "" {
+		s.CreatedBy = rec.Subject
+	}
 }
 
 func toSubscriptionDocument(s *notify.Subscription) subscriptionDocument {
@@ -187,13 +248,14 @@ func subscriptionLocation(ns namespace.Name, id string) string {
 
 // subscriptionCreatedAnswer answers a create: 201 with the subscription and
 // its Location.
-func subscriptionCreatedAnswer(*requestState) answerFunc {
+func subscriptionCreatedAnswer(st *requestState) answerFunc {
 	return func(result any) (idempotency.Answer, error) {
 		s, err := subscriptionOf(result)
 		if err != nil {
 			return idempotency.Answer{}, err
 		}
 
+		st.showWriter(&s)
 		doc := toSubscriptionDocument(&s)
 
 		return jsonAnswer(
@@ -203,12 +265,14 @@ func subscriptionCreatedAnswer(*requestState) answerFunc {
 }
 
 // subscriptionReplacedAnswer answers a replace: 200 with the subscription.
-func subscriptionReplacedAnswer(*requestState) answerFunc {
+func subscriptionReplacedAnswer(st *requestState) answerFunc {
 	return func(result any) (idempotency.Answer, error) {
 		s, err := subscriptionOf(result)
 		if err != nil {
 			return idempotency.Answer{}, err
 		}
+
+		st.showWriter(&s)
 
 		return jsonAnswer(http.StatusOK, toSubscriptionDocument(&s), nil)
 	}
@@ -320,6 +384,7 @@ func (h *Handler) listSubscriptions(
 
 	resp := subscriptionListResponse{Subscriptions: make([]subscriptionDocument, 0, len(all))}
 	for i := range all {
+		h.showCreator(ctx, &all[i])
 		resp.Subscriptions = append(resp.Subscriptions, toSubscriptionDocument(&all[i]))
 	}
 
@@ -341,6 +406,7 @@ func (h *Handler) getSubscription(
 	}
 
 	w.Header().Set("Cache-Control", "no-store")
+	h.showCreator(ctx, &s)
 	h.writeJSON(ctx, w, toSubscriptionDocument(&s))
 }
 
@@ -370,7 +436,14 @@ func (h *Handler) createSubscription(
 		return
 	}
 
-	made, err := h.subscriptions.Create(ctx, subscriptionCaller(r, p), obj.Namespace(), subscriptionsvc.New{
+	writer, err := h.subscriptionWriter(r, p, obj)
+	if err != nil {
+		h.writeSubscriptionError(ctx, w, err)
+
+		return
+	}
+
+	made, err := h.subscriptions.Create(ctx, writer, obj.Namespace(), subscriptionsvc.New{
 		Sink: *body.Sink, Filter: filter,
 	})
 	if err != nil {
@@ -409,7 +482,14 @@ func (h *Handler) replaceSubscription(
 		return
 	}
 
-	next, err := h.subscriptions.Replace(ctx, subscriptionCaller(r, p), obj.Namespace(), r.PathValue("subscription_id"),
+	writer, err := h.subscriptionWriter(r, p, obj)
+	if err != nil {
+		h.writeSubscriptionError(ctx, w, err)
+
+		return
+	}
+
+	next, err := h.subscriptions.Replace(ctx, writer, obj.Namespace(), r.PathValue("subscription_id"),
 		subscriptionsvc.Change{
 			Version: *body.Version, Sink: *body.Sink, Filter: filter, State: notify.SubscriptionState(*body.State),
 		})

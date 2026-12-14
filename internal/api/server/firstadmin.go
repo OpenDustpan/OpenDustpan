@@ -24,10 +24,9 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
-	"opendustpan.org/opendustpan/internal/clientip"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/firstadminsvc"
-	"opendustpan.org/opendustpan/internal/requestid"
+	"opendustpan.org/opendustpan/internal/requestfacts"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/textbody"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -238,11 +237,13 @@ func (h *Handler) firstAdministratorRoutes() []Route {
 // firstAdminRequest returns the facts of the request that an audit entry of
 // the service records.
 func firstAdminRequest(r *http.Request) firstadminsvc.Request {
+	facts := requestfacts.Read(r, callerChannel(r))
+
 	return firstadminsvc.Request{
-		SourceIP:  clientip.String(r),
-		UserAgent: audit.UserAgentFromHeader(userAgent(r)),
-		RequestID: requestid.FromContext(r.Context()),
-		Channel:   callerChannel(r),
+		SourceIP:  facts.SourceIP(),
+		UserAgent: facts.UserAgent(),
+		RequestID: facts.RequestID(),
+		Channel:   facts.Channel(),
 	}
 }
 

@@ -928,7 +928,7 @@ func (h *Handler) updateStackTags(
 		return
 	}
 
-	entry := changeEntry(ctx, changeAudit{
+	entry := changeEntry(changeAudit{
 		request:   r,
 		principal: p,
 		object:    obj,
@@ -1018,7 +1018,7 @@ func (h *Handler) deleteStack(
 		return
 	}
 
-	entry := changeEntry(ctx, changeAudit{
+	entry := changeEntry(changeAudit{
 		request:   r,
 		principal: principal,
 		object:    obj,
@@ -1134,7 +1134,7 @@ func (h *Handler) renameStack(w http.ResponseWriter, r *http.Request, p identity
 		return
 	}
 
-	entry := changeEntry(ctx, changeAudit{
+	entry := changeEntry(changeAudit{
 		request:   r,
 		principal: p,
 		object:    obj,

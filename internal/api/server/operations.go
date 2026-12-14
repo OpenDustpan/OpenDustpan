@@ -197,11 +197,6 @@ func actionNames(actions []identity.Action) []string {
 	return out
 }
 
-// userAgent returns the User-Agent header of a request, for the audit record.
-func userAgent(r *http.Request) string {
-	return apidesc.Header(r, "User-Agent")
-}
-
 // writePaths returns the names of every write path of the state.write gates,
 // the values of the enum StateWritePath.
 func writePaths() []string {

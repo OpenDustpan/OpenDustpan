@@ -12,13 +12,24 @@ import (
 	"opendustpan.org/opendustpan/internal/api/tfe"
 	"opendustpan.org/opendustpan/internal/api/tofuunit"
 	"opendustpan.org/opendustpan/internal/baseurl"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/collection"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 // newPlacedHandler returns a production Handler over stubWorkspaces whose
 // Placer is placer and whose workspace service is workspaces.
 func newPlacedHandler(t *testing.T, placer *tofuunit.Placer, workspaces tfe.WorkspaceService) *tfe.Handler {
+	t.Helper()
+
+	return newPlacedHandlerEntries(t, placer, workspaces, newTestAudit())
+}
+
+// newPlacedHandlerEntries is newPlacedHandler with the audit store of the test.
+func newPlacedHandlerEntries(
+	t *testing.T, placer *tofuunit.Placer, workspaces tfe.WorkspaceService, entries *testAudit,
+) *tfe.Handler {
 	t.Helper()
 
 	handler, err := tfe.NewHandler(tfe.Config{
@@ -31,7 +42,7 @@ func newPlacedHandler(t *testing.T, placer *tofuunit.Placer, workspaces tfe.Work
 		Workspaces:     workspaces,
 		OutputChecker:  nil,
 		BaseURL:        baseurl.Resolver{},
-		Audit:          newTestAudit(),
+		Audit:          entries,
 		Gate:           nil,
 		MaxStateBytes:  0,
 		OnAuditFailure: nil,
@@ -190,11 +201,265 @@ func TestHandlerRefusesAWorkspaceInNoCollectionWhenTheServiceDoesNot(t *testing.
 			req.Header.Set("Authorization", "Bearer test-token")
 
 			rec := httptest.NewRecorder()
-			newPlacedHandler(t, placer, acceptingWorkspaces{stubWorkspaces: stubWorkspaces{}}).ServeHTTP(rec, req)
+			entries := newTestAudit()
+			newPlacedHandlerEntries(
+				t, placer, acceptingWorkspaces{stubWorkspaces: stubWorkspaces{}}, entries,
+			).ServeHTTP(rec, req)
 
 			if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "unit.no-collection") {
 				t.Fatalf("%s = %d %s, want 409 with unit.no-collection", rq.name, rec.Code, rec.Body.String())
 			}
+
+			denied := deniedEntriesWithReason(entries, "workspace is in no collection")
+			if len(denied) != 1 || denied[0].Action != string(identity.ActionUnitWrite) {
+				t.Fatalf("%s entries = %+v, want one denied unit:write entry with the reason", rq.name, denied)
+			}
 		})
+	}
+}
+
+// TestServiceRefusalForNoCollectionIsAudited proves the audit entry of the
+// race: the read of the handler reports a collection, the check of the handler
+// passes, and the service then refuses with collection.ErrNoCollection. The
+// answer is 409, and the handler writes exactly one denied entry. The entry
+// does not rely on the check of the handler, which the service refusal
+// bypasses.
+func TestServiceRefusalForNoCollectionIsAudited(t *testing.T) {
+	t.Parallel()
+
+	placer := &tofuunit.Placer{
+		Rules: fixedRules{none: false}, Collections: fixedCollections{missing: false},
+	}
+
+	requests := []struct {
+		name   string
+		target string
+		body   string
+	}{
+		{"lock", "/api/v2/workspaces/ws-test123/actions/lock", `{"data":{}}`},
+		{
+			"state version create", "/api/v2/workspaces/ws-test123/state-versions",
+			stateCreateBody(4, stateCreateOutputs()),
+		},
+	}
+
+	for _, rq := range requests {
+		t.Run(rq.name, func(t *testing.T) {
+			t.Parallel()
+
+			req := httptest.NewRequestWithContext(
+				t.Context(), http.MethodPost, rq.target, strings.NewReader(rq.body),
+			)
+			req.Header.Set("Authorization", "Bearer test-token")
+
+			rec := httptest.NewRecorder()
+			entries := newTestAudit()
+			newPlacedHandlerEntries(
+				t, placer, noCollectionWorkspaces{stubWorkspaces: stubWorkspaces{}}, entries,
+			).ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "unit.no-collection") {
+				t.Fatalf("%s = %d %s, want 409 with unit.no-collection", rq.name, rec.Code, rec.Body.String())
+			}
+
+			denied := deniedEntriesWithReason(entries, "workspace is in no collection")
+			if len(denied) != 1 || denied[0].Action != string(identity.ActionUnitWrite) {
+				t.Fatalf("%s entries = %+v, want one denied unit:write entry with the reason", rq.name, denied)
+			}
+		})
+	}
+}
+
+// TestPlacementOffRefusalIsAudited proves that a write that the Placer cannot
+// check writes one denied entry with the unit and the reason. The call stays
+// refused: the answer is 501.
+func TestPlacementOffRefusalIsAudited(t *testing.T) {
+	t.Parallel()
+
+	requests := []struct {
+		name   string
+		target string
+		body   string
+	}{
+		{"lock", "/api/v2/workspaces/ws-test123/actions/lock", `{"data":{}}`},
+		{
+			"state version create", "/api/v2/workspaces/ws-test123/state-versions",
+			stateCreateBody(4, stateCreateOutputs()),
+		},
+	}
+
+	for _, rq := range requests {
+		t.Run(rq.name, func(t *testing.T) {
+			t.Parallel()
+
+			entries := newTestAudit()
+			req := httptest.NewRequestWithContext(
+				t.Context(), http.MethodPost, rq.target, strings.NewReader(rq.body),
+			)
+			req.Header.Set("Authorization", "Bearer test-token")
+
+			rec := httptest.NewRecorder()
+			newPlacedHandlerEntries(
+				t, nil, noCollectionWorkspaces{stubWorkspaces: stubWorkspaces{}}, entries,
+			).ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusNotImplemented {
+				t.Fatalf("%s = %d %s, want 501", rq.name, rec.Code, rec.Body.String())
+			}
+
+			denied := placementOffEntries(entries)
+			if len(denied) != 1 || denied[0].Action != string(identity.ActionUnitWrite) {
+				t.Fatalf("entries = %+v, want one denied unit:write entry with the reason", denied)
+			}
+		})
+	}
+}
+
+// placementOffEntries returns the denied entries of a placement that is off.
+func placementOffEntries(entries *testAudit) []audit.Entry {
+	return deniedEntriesWithReason(entries, "workspace placement is not enabled")
+}
+
+// deniedEntriesWithReason returns the denied entries whose reason starts with
+// reason. The recorder appends the route to the reason.
+func deniedEntriesWithReason(entries *testAudit, reason string) []audit.Entry {
+	entries.mu.Lock()
+	defer entries.mu.Unlock()
+
+	var denied []audit.Entry
+
+	for i := range entries.entries {
+		e := &entries.entries[i]
+		if e.Outcome == audit.OutcomeDenied && strings.HasPrefix(e.Reason, reason) {
+			denied = append(denied, *e)
+		}
+	}
+
+	return denied
+}
+
+// createRefusingWorkspaces is stubWorkspaces whose create returns
+// collection.ErrNoCollection, as the service does when a defect of the Placer
+// lets a create through with no complete placement.
+type createRefusingWorkspaces struct{ stubWorkspaces }
+
+func (createRefusingWorkspaces) Create(
+	_ context.Context, _ workspace.Ref, _ workspace.Placement,
+) (workspace.Workspace, error) {
+	return workspace.Workspace{}, collection.ErrNoCollection
+}
+
+// internalErrorWorkspaces is stubWorkspaces whose create returns a plain
+// internal error, not a refusal for no collection.
+type internalErrorWorkspaces struct{ stubWorkspaces }
+
+func (internalErrorWorkspaces) Create(
+	_ context.Context, _ workspace.Ref, _ workspace.Placement,
+) (workspace.Workspace, error) {
+	return workspace.Workspace{}, errStoreDown
+}
+
+// createFreshWorkspace sends the create of the workspace "fresh" in the
+// namespace acme to a handler with placer and workspaces, and returns the
+// answer and the audit entries.
+func createFreshWorkspace(
+	t *testing.T, placer *tofuunit.Placer, workspaces tfe.WorkspaceService,
+) (*httptest.ResponseRecorder, *testAudit) {
+	t.Helper()
+
+	rec := httptest.NewRecorder()
+	entries := newTestAudit()
+	newPlacedHandlerEntries(t, placer, workspaces, entries).ServeHTTP(rec, workspaceRequest(
+		t, http.MethodPost, "/api/v2/organizations/acme/workspaces", createBody("fresh"),
+	))
+
+	return rec, entries
+}
+
+// entriesWithAction returns the denied entries with the action.
+func entriesWithAction(entries *testAudit, action identity.Action) []audit.Entry {
+	entries.mu.Lock()
+	defer entries.mu.Unlock()
+
+	var found []audit.Entry
+
+	for i := range entries.entries {
+		e := &entries.entries[i]
+		if e.Outcome == audit.OutcomeDenied && e.Action == string(action) {
+			found = append(found, *e)
+		}
+	}
+
+	return found
+}
+
+// TestCreateRefusalForNoCollectionIsAudited proves that a refusal of the
+// service for a create with collection.ErrNoCollection answers 409 and writes
+// exactly one denied unit:write entry for the new unit. The entry does not
+// rely on the Placer: the test passes a Placer that places the workspace, so
+// only the handler can write the entry.
+func TestCreateRefusalForNoCollectionIsAudited(t *testing.T) {
+	t.Parallel()
+
+	rec, entries := createFreshWorkspace(
+		t, testPlacer(), createRefusingWorkspaces{stubWorkspaces: stubWorkspaces{}},
+	)
+
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "unit.no-collection") {
+		t.Fatalf("create = %d %s, want 409 with unit.no-collection", rec.Code, rec.Body.String())
+	}
+
+	obj, err := tofuunit.Object(workspace.Ref{Namespace: "acme", Name: "fresh"})
+	if err != nil {
+		t.Fatalf("unit object: %v", err)
+	}
+
+	denied := deniedEntriesWithReason(entries, "workspace is in no collection")
+	if len(denied) != 1 || denied[0].Action != string(identity.ActionUnitWrite) ||
+		denied[0].Object != obj.String() {
+		t.Fatalf("entries = %+v, want one denied unit:write entry for %s", denied, obj)
+	}
+}
+
+// TestCreateInternalErrorWritesNoNoCollectionEntry proves that the entry of a
+// refusal for no collection depends on the error: a create that fails with
+// any other error writes no such entry.
+func TestCreateInternalErrorWritesNoNoCollectionEntry(t *testing.T) {
+	t.Parallel()
+
+	rec, entries := createFreshWorkspace(
+		t, testPlacer(), internalErrorWorkspaces{stubWorkspaces: stubWorkspaces{}},
+	)
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("create = %d %s, want 500", rec.Code, rec.Body.String())
+	}
+
+	if denied := deniedEntriesWithReason(entries, "workspace is in no collection"); len(denied) != 0 {
+		t.Fatalf("entries = %+v, want none for an internal error", denied)
+	}
+}
+
+// TestCreatePlacerRefusalWritesOnlyThePlacerEntry proves that a refusal of the
+// Placer on create writes exactly one denied collection:create-unit entry and
+// no unit:write entry: the handler does not add an entry of its own for a
+// refusal that the Placer recorded.
+func TestCreatePlacerRefusalWritesOnlyThePlacerEntry(t *testing.T) {
+	t.Parallel()
+
+	placer := &tofuunit.Placer{Rules: fixedRules{none: true}, Collections: fixedCollections{missing: false}}
+
+	rec, entries := createFreshWorkspace(t, placer, stubWorkspaces{})
+
+	if rec.Code == http.StatusCreated {
+		t.Fatalf("create = %d %s, want a refusal", rec.Code, rec.Body.String())
+	}
+
+	if got := entriesWithAction(entries, identity.ActionCollectionCreateUnit); len(got) != 1 {
+		t.Fatalf("collection:create-unit entries = %+v, want exactly one", got)
+	}
+
+	if got := entriesWithAction(entries, identity.ActionUnitWrite); len(got) != 0 {
+		t.Fatalf("unit:write entries = %+v, want none", got)
 	}
 }

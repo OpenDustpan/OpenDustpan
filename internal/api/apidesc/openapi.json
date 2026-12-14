@@ -6269,6 +6269,9 @@
           "createdBy": {
             "type": "string"
           },
+          "expiresAt": {
+            "type": "string"
+          },
           "id": {
             "type": "string"
           },
@@ -9790,6 +9793,7 @@
           "opentofu.tfe.force-unlock",
           "opentofu.tfe.rollback",
           "opentofu.tfe.delete",
+          "opentofu.tfe.state-version-without-lock",
           "opentofu.http.lock",
           "opentofu.http.force-unlock",
           "opentofu.http.unlocked-write",
@@ -9800,7 +9804,6 @@
           "pulumi.rename",
           "pulumi.delete",
           "pulumi.cancel",
-          "opentofu.tfe.state-version-without-lock",
           "pulumi.update"
         ],
         "type": "string"
@@ -14451,6 +14454,15 @@
             "description": "The nextPageToken of the page before.",
             "in": "query",
             "name": "pageToken",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Keep the tokens with this status: active, expiring or ended. Send no status for every token. Ended holds the expired, revoked and disabled tokens.",
+            "in": "query",
+            "name": "status",
             "required": false,
             "schema": {
               "type": "string"

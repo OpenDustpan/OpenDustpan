@@ -13,6 +13,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/principal"
 )
 
 // harnessUserAgent is the User-Agent of requests the harness itself sends
@@ -158,6 +159,22 @@ func (coverageAuthenticator) AuthenticateToken(
 	var none identity.Principal
 
 	return none, identity.ErrUnauthenticated
+}
+
+// coveragePrincipals finds no principal. Route tables never read a principal,
+// so it never runs.
+type coveragePrincipals struct{}
+
+func (coveragePrincipals) GetPrincipalBySubject(_ context.Context, _ string) (principal.Principal, error) {
+	var none principal.Principal
+
+	return none, principal.ErrNotFound
+}
+
+func (coveragePrincipals) GetPrincipal(_ context.Context, _ string) (principal.Principal, error) {
+	var none principal.Principal
+
+	return none, principal.ErrNotFound
 }
 
 // coverageAuthorizer denies every action. Route tables never authorize,

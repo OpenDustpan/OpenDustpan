@@ -140,6 +140,7 @@ func seedBenchCaller(b *testing.B, s BenchStore) *access.Service {
 		Reach: access.ReachConfig{
 			Grants: s, Roles: s, Callers: s, Principals: s, Collections: nil, Units: s,
 			Settings: access.FixedSettings(true),
+			Now:      nil,
 		},
 		Now: nil, NewID: nil, BootstrapAdmins: nil,
 		Settings:    nil,

@@ -316,6 +316,21 @@ The server stores no step end and writes one `runner.step.end-refused` entry
 with outcome `denied`. The job API shows `runAs` on each step, or `null` when
 the step record has none.
 
+A step end can carry `helperDenials`: a list of the connections that the
+helper socket refused during the step. Each entry has a `reason` and a
+`count`. The `reason` is `peer` (the peer is not the step user), `peercred`
+(the launcher could not read the peer credentials), `request` (the request or
+the answer write failed a check), `limit` (more than 16 open connections) or
+`deadline` (no full line in 5 seconds). The list has at most 5 entries, one
+for each reason, and each `count` is from 1 to 2147483647. The server answers
+400 with the code `invalid` for an unknown reason, a reason twice, a list that
+is too long or a count outside the range, and writes one
+`runner.step.end-refused` entry. For each step end with at least one entry,
+the server writes one audit entry with the action `runner.helper.denied` and
+the outcome `denied`, before it answers 204. The entry names each reason and
+its count. When the server cannot write the entry, it answers 503 with the
+code `unavailable`, and the launcher sends the end again.
+
 For each step end with a `sweepFailure`, the server writes an audit entry with
 the action `runner.step.sweep-failed` and the outcome `failure`, in the
 namespace of the pool, before it answers 204. The reason is

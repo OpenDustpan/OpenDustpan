@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -39,6 +40,9 @@ type ReachConfig struct {
 	Collections UnitCollections
 	Units       Units
 	Settings    Settings
+	// Now is the clock of the walk: a grant that has ended at Now gives no
+	// reach. Nil means time.Now.
+	Now func() time.Time
 }
 
 // Reach is the set of actions on objects that one principal can do: the
@@ -655,6 +659,11 @@ func (w *reachWalker) visit(ctx context.Context, id string) error {
 			return fmt.Errorf("confine grants of %s: %w", subject.String(), err)
 		}
 
+		// Defense in depth: the grant expiry sweep ends an expired grant, and
+		// the service bounds its expiry. A read that gives authority drops it
+		// here because the sweep runs on a timer and can fail.
+		grants = liveGrants(grants, w.now())
+
 		fresh = append(fresh, w.remember(grants)...)
 	}
 
@@ -688,7 +697,20 @@ func (w *reachWalker) seedGroup(ctx context.Context, groupID string) error {
 		return fmt.Errorf("confine grants of %s: %w", subject.String(), err)
 	}
 
+	// Defense in depth: same expiry check as in visit; it does not rely on the
+	// sweep.
+	grants = liveGrants(grants, w.now())
+
 	return w.follow(ctx, w.remember(grants))
+}
+
+// now returns the time of the walk clock. A nil clock reads time.Now.
+func (w *reachWalker) now() time.Time {
+	if w.cfg.Now == nil {
+		return time.Now()
+	}
+
+	return w.cfg.Now()
 }
 
 // requireGrantSubject returns ErrInvalid when a grant is not a grant of

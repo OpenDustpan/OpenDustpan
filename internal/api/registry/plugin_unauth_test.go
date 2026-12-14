@@ -9,6 +9,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/principal"
 )
 
 // unauthCase is one plugin handler that a principal with no subject reaches.
@@ -71,6 +72,19 @@ func unauthCases() []unauthCase {
 	}
 }
 
+// installEntryCount returns the number of install entries of a new store: one
+// for each housekeeping purpose that acts on the installation.
+func installEntryCount() int {
+	n := 0
+	for _, p := range principal.HousekeepingPurposes() {
+		if p.ActsOnInstallation() {
+			n++
+		}
+	}
+
+	return n
+}
+
 // TestPluginRoutes_RejectUnauthenticatedBeforeService calls the plugin publish
 // handler and the plugin download handler direct with a principal that has no
 // subject, as a route that lost its authentication step would. Each answers 401,
@@ -105,11 +119,11 @@ func TestPluginRoutes_RejectUnauthenticatedBeforeService(t *testing.T) {
 				t.Fatalf("list audit: %v", err)
 			}
 
-			// A new store holds seven install entries. Apart from them, the only
-			// entry is the refusal of the handler, in the installation scope. It is
-			// the newest entry. The registry service writes none: the handler did
-			// not call it.
-			if len(page.Entries) != 8 || len(unauthenticatedEntriesFor(t, f, tt.wantReason)) != 1 ||
+			// A new store holds one install entry for each housekeeping purpose
+			// that acts on the installation. Apart from them, the only entry is the
+			// refusal of the handler, in the installation scope. It is the newest
+			// entry. The registry service writes none: the handler did not call it.
+			if len(page.Entries) != installEntryCount()+1 || len(unauthenticatedEntriesFor(t, f, tt.wantReason)) != 1 ||
 				page.Entries[0].Subject != "anonymous" {
 				t.Errorf("audit entries = %+v, want one denied entry of anonymous with the reason %q",
 					page.Entries, tt.wantReason)

@@ -140,6 +140,7 @@ func newFixtureWithSettings(tb testing.TB, units access.UnitCollections, setting
 		Reach: access.ReachConfig{
 			Grants: st, Roles: st, Callers: st, Principals: st,
 			Collections: units, Units: st, Settings: reachSettings,
+			Now: nil,
 		},
 		Now: nil, NewID: nil,
 		BootstrapAdmins: []string{"admin"}, Settings: settings, LimitGroups: nil,
@@ -290,6 +291,7 @@ func (f *fixture) serviceOverGrantStore(tb testing.TB, store access.Store) *acce
 		Reach: access.ReachConfig{
 			Grants: st, Roles: st, Callers: st, Principals: st, Collections: nil, Units: st,
 			Settings: access.FixedSettings(true),
+			Now:      nil,
 		},
 		Now: nil, NewID: nil,
 		BootstrapAdmins: []string{"admin"}, Settings: nil, LimitGroups: nil,
@@ -783,6 +785,7 @@ func checkSiteAdministratorActions(t *testing.T) {
 		identity.ActionServerSweepCheckpoints,
 		identity.ActionServerPruneNameLocks,
 		identity.ActionServerExpireTemporaryAdministrators,
+		identity.ActionServerExpireGrants,
 		identity.ActionServerSweepAgentReveals,
 		identity.ActionJobReconcile,
 		identity.ActionNamespaceManageAgentRuns,

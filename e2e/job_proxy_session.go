@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/runnerproxysvc"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
@@ -39,6 +40,13 @@ func (r *FakeRunner) ProxyHandoff(ctx context.Context, tb testing.TB, operation 
 	}
 
 	return resp.HandoffToken
+}
+
+// Opener returns the client of the proxy session open of the runner: with the
+// key of the runner it asks for the proxy handoff token of a claim and opens
+// the proxy session of the claim, as the coordinator of the runner does.
+func (r *FakeRunner) Opener() *runnerproxysvc.OpenerClient {
+	return runnerproxysvc.NewOpenerClient(r.env.protocolClient(), r.id, r.priv)
 }
 
 // FakeProxy is the job proxy of a claim: it holds the proxy session that it

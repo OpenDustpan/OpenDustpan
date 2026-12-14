@@ -3,6 +3,7 @@ package storetest
 import (
 	"context"
 	"crypto/sha256"
+	"io"
 	"slices"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/inventory"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/stack"
 )
 
@@ -45,6 +47,15 @@ func RunSupersededSweep(t *testing.T, newStore BlobDeleteFactory) {
 		{name: "a mark newer than the grace period stays", test: testSupersededSweepYoung},
 		{name: "a mark of a soft-deleted stack is not read", test: testSupersededSweepDeletedStack},
 		{name: "more marks than the limit are all swept in order", test: testSupersededSweepPaging},
+		{
+			name: "a superseded blob stays readable in the grace period and goes after it",
+			test: testSupersededSweepGrace,
+		},
+		{
+			name: "a restart between the mark and the sweep leaves the mark for the next sweep",
+			test: testSupersededSweepRestart,
+		},
+		{name: "a purge deletes a marked blob at once and the sweep finds nothing", test: testSupersededSweepPurge},
 	}
 
 	for _, tc := range cases {
@@ -452,4 +463,100 @@ func (r *blobDeleteRig) supersededMarks(t *testing.T, c *stackCase, limit int) [
 	}
 
 	return out
+}
+
+// testSupersededSweepGrace reads a superseded blob inside the grace period,
+// where a sweep keeps it, and checks that the sweep deletes it after the grace
+// period.
+func testSupersededSweepGrace(t *testing.T, r *blobDeleteRig) {
+	t.Helper()
+
+	c := r.newStackCase(t)
+	r.save(t, c, 1)
+	r.save(t, c, 2)
+
+	mark := r.onlyMark(t, c)
+
+	res, err := r.updates.SweepSuperseded(t.Context())
+	requireSwept(t, res, err, stack.SupersededSweepResult{Deleted: 0, DeletedBytes: 0, Kept: 0, Failed: 0},
+		"inside the grace period")
+
+	rc, err := r.live.Get(t.Context(), mark.Key)
+	if err != nil {
+		t.Fatalf("read the superseded blob inside the grace period: %v", err)
+	}
+
+	body, err := io.ReadAll(rc)
+	if closeErr := rc.Close(); err == nil {
+		err = closeErr
+	}
+
+	if err != nil || len(body) == 0 {
+		t.Fatalf("superseded blob inside the grace period = %d bytes, %v; want its content", len(body), err)
+	}
+
+	r.requireMark(t, c, mark.Key, "after the read inside the grace period")
+	r.ageMarks(t, c)
+
+	res, err = r.updates.SweepSuperseded(t.Context())
+	requireSwept(t, res, err,
+		stack.SupersededSweepResult{Deleted: 1, DeletedBytes: mark.Size, Kept: 0, Failed: 0}, "after the grace period")
+	r.requireDeleted(t, []blob.Key{mark.Key}, "after the grace period")
+	r.requireNoMark(t, c, mark.Key, "after the grace period")
+}
+
+// testSupersededSweepRestart builds new services over the same store after the
+// save that marked a blob and before any sweep, as a restart of the server
+// does. The mark is in the database, so the sweep of the new services deletes
+// the blob.
+func testSupersededSweepRestart(t *testing.T, r *blobDeleteRig) {
+	t.Helper()
+
+	c := r.newStackCase(t)
+	r.save(t, c, 1)
+	r.save(t, c, 2)
+
+	mark := r.onlyMark(t, c)
+
+	nsSvc, err := namespace.NewService(namespace.Config{Store: r.store, Now: nil, Installation: blobDeleteInstallation})
+	if err != nil {
+		t.Fatalf("namespace service after the restart: %v", err)
+	}
+
+	r.buildServices(t, nsSvc)
+	r.requireStored(t, []blob.Key{mark.Key}, "after the restart")
+	r.requireMark(t, c, mark.Key, "after the restart")
+	r.ageMarks(t, c)
+
+	res, err := r.updates.SweepSuperseded(t.Context())
+	requireSwept(t, res, err,
+		stack.SupersededSweepResult{Deleted: 1, DeletedBytes: mark.Size, Kept: 0, Failed: 0}, "after the restart")
+	r.requireDeleted(t, []blob.Key{mark.Key}, "after the restart")
+	r.requireNoMark(t, c, mark.Key, "after the restart")
+}
+
+// testSupersededSweepPurge purges a stack that has a marked blob inside the
+// grace period. The delete of the blobs of the purged stack runs at once and
+// does not wait for the grace period of the mark or for the sweep.
+func testSupersededSweepPurge(t *testing.T, r *blobDeleteRig) {
+	t.Helper()
+
+	c := r.newStackCase(t)
+	r.save(t, c, 1)
+	r.save(t, c, 2)
+	r.complete(t, c)
+
+	mark := r.onlyMark(t, c)
+	keys := []blob.Key{mark.Key, r.checkpointKey(t, c)}
+	p := r.purge(t, c, keys)
+
+	if err := r.updates.DeleteStackBlobs(t.Context(), p.nsID, p.id); err != nil {
+		t.Fatalf("delete the blobs of the purged stack: %v", err)
+	}
+
+	r.requireDeleted(t, keys, "after the purge, inside the grace period")
+
+	res, err := r.updates.SweepSuperseded(t.Context())
+	requireSwept(t, res, err, stack.SupersededSweepResult{Deleted: 0, DeletedBytes: 0, Kept: 0, Failed: 0},
+		"after the purge")
 }

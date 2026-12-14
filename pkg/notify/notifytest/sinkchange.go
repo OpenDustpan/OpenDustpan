@@ -159,7 +159,7 @@ func testRedeliverAfterSinkChange(t *testing.T, h Harness) {
 		t.Helper()
 
 		s := subscriptionOf(t, h, "sub-1")
-		s.State, s.Reason, s.Sink = notify.SubscriptionStateActive, "", sinkID
+		s.State, s.Reason, s.Sink, s.CreatedBy = notify.SubscriptionStateActive, "", sinkID, creatorID(subject)
 
 		if err := h.Subscriptions.PutSubscription(t.Context(), s, fence, manageBy(subject)); err != nil {
 			t.Fatalf("PutSubscription of %s: %v", subject, err)
@@ -204,6 +204,8 @@ func testSinkChangeNotices(t *testing.T, h Harness) {
 	}{{three, "carol"}, {paused, "alice"}}
 
 	for i := range puts {
+		puts[i].s.CreatedBy = creatorID(puts[i].subject)
+
 		err := h.Subscriptions.PutSubscription(t.Context(), puts[i].s, fence, manageBy(puts[i].subject))
 		if err != nil {
 			t.Fatalf("PutSubscription %s: %v", puts[i].s.ID, err)
@@ -233,7 +235,7 @@ func testSinkChangeNotices(t *testing.T, h Harness) {
 		t.Fatalf("notifications after a new target = %d (%v), want one for sub-1 and one for sub-3", len(got), err)
 	}
 
-	creators := map[string]string{"sub-1": "alice", "sub-3": "carol"}
+	creators := map[string]string{"sub-1": creatorID("alice"), "sub-3": creatorID("carol")}
 
 	for i := range got {
 		checkNotice(t, got[i], creators)

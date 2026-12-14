@@ -77,7 +77,7 @@ func redeliverWith(t *testing.T, in error) error {
 
 	var by audit.Entry
 
-	caller := &subscriptionsvc.Caller{Principal: principal, By: by}
+	caller := &subscriptionsvc.Caller{Principal: principal, PrincipalID: "", By: by}
 
 	return svc.Redeliver(t.Context(), caller, "acme", "dlv-1")
 }

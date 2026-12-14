@@ -304,6 +304,7 @@ func writeServerAccessToken(ctx context.Context, s *postgres.Store, i int) error
 		Kind:        accesstoken.KindPersonal,
 		ReplacedBy:  "",
 		CreatedBy:   "admin",
+		MakerID:     "",
 	}
 
 	d := accesstoken.Digest(sha256.Sum256([]byte(id)))

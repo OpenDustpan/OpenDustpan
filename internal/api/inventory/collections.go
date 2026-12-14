@@ -12,8 +12,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/route"
-	"opendustpan.org/opendustpan/internal/clientip"
-	"opendustpan.org/opendustpan/internal/requestid"
+	"opendustpan.org/opendustpan/internal/requestfacts"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/collection"
@@ -543,6 +542,8 @@ func (h *Handler) authorize(
 func auditEntry(
 	r *http.Request, p identity.Principal, obj identity.Object, action identity.Action, version string,
 ) audit.Entry {
+	facts := requestfacts.Read(r, sessionauth.AuditChannel(r, channelHeader))
+
 	return audit.Entry{
 		At:            time.Time{},
 		Namespace:     obj.Namespace(),
@@ -554,12 +555,12 @@ func auditEntry(
 		Version:       version,
 		ValuePath:     "",
 		ValueCount:    nil,
-		SourceIP:      clientip.String(r),
-		UserAgent:     audit.UserAgentFromHeader(userAgent(r)),
-		Channel:       sessionauth.AuditChannel(r, channelHeader),
+		SourceIP:      facts.SourceIP(),
+		UserAgent:     facts.UserAgent(),
+		Channel:       facts.Channel(),
 		Kind:          audit.KindChange,
 		Outcome:       audit.OutcomeSuccess,
-		RequestID:     requestid.FromContext(r.Context()),
+		RequestID:     facts.RequestID(),
 		PrevHash:      "",
 		Hash:          "",
 		Sequence:      0,

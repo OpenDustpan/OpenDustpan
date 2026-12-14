@@ -27,6 +27,12 @@ type JobClaim struct {
 	PassedApply bool
 	// Units holds the units of the job.
 	Units []identity.Object
+	// Ref is the ref of the job.
+	Ref string
+	// RefProtected is the protected-branch flag fixed at start.
+	RefProtected bool
+	// EventSource is where the job start came from.
+	EventSource string
 }
 
 // Subject is the principal of a change or a call, with the facts that the

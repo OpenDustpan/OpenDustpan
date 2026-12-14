@@ -166,14 +166,15 @@ func (r *launched) refusedBeforeTheStepBegan(t *testing.T, step string, chunk []
 	ctx := t.Context()
 	now := time.Now().UTC()
 	badEnd := protocol.StepEnd{
-		ExitCode:     0,
-		StartedAt:    now,
-		FinishedAt:   now,
-		LogChunks:    0,
-		LogSHA256:    "",
-		CleanupMode:  protocol.CleanupProcessGroup,
-		SweepFailure: protocol.SweepFailureNone,
-		RunAs:        nil,
+		ExitCode:      0,
+		StartedAt:     now,
+		FinishedAt:    now,
+		LogChunks:     0,
+		LogSHA256:     "",
+		CleanupMode:   protocol.CleanupProcessGroup,
+		SweepFailure:  protocol.SweepFailureNone,
+		RunAs:         nil,
+		HelperDenials: nil,
 	}
 
 	wantInvalid(t, "end a step that never began", func() (int, []byte) {
@@ -208,6 +209,7 @@ func (r *launched) writesTheStep(ctx context.Context, t *testing.T, step string,
 	wrongEnd := protocol.StepEnd{
 		ExitCode: 0, StartedAt: now, FinishedAt: now, LogChunks: 1, LogSHA256: strings.Repeat("0", len(sum)),
 		CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
+		HelperDenials: nil,
 	}
 	endPath := pathOf(protocol.PathSessionStepEnd, step, 0)
 	if status, body := r.launcher.Post(ctx, t, endPath, wrongEnd); status != http.StatusConflict {
@@ -218,6 +220,7 @@ func (r *launched) writesTheStep(ctx context.Context, t *testing.T, step string,
 		return r.launcher.Post(ctx, t, pathOf(protocol.PathSessionStepEnd, step, 0), protocol.StepEnd{
 			ExitCode: 0, StartedAt: now, FinishedAt: now.Add(time.Second), LogChunks: 1, LogSHA256: sum,
 			CleanupMode: protocol.CleanupProcessGroup, SweepFailure: protocol.SweepFailureNone, RunAs: nil,
+			HelperDenials: nil,
 		})
 	})
 }

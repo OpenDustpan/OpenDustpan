@@ -413,7 +413,7 @@ func (h *Handler) drainAuditBody(w http.ResponseWriter, r *http.Request) bool {
 func (h *Handler) appendRevealAudit(r *http.Request, p identity.Principal, obj identity.Object) {
 	ctx := r.Context()
 
-	entry := requestEntry(ctx, r, p, obj, auditDetail{
+	entry := requestEntry(r, p, obj, auditDetail{
 		at:         time.Now().UTC(),
 		action:     string(identity.ActionUnitDecrypt),
 		version:    "",
@@ -440,7 +440,7 @@ func (h *Handler) appendToolOperationAudit(
 ) error {
 	valueCount := int64(count)
 
-	entry := requestEntry(r.Context(), r, p, obj, auditDetail{
+	entry := requestEntry(r, p, obj, auditDetail{
 		at:         time.Now().UTC(),
 		action:     string(identity.ActionUnitDecrypt),
 		version:    "",

@@ -2,6 +2,8 @@ package run_test
 
 import (
 	"bytes"
+	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -275,6 +277,80 @@ func TestRunRefusesAConfigWithNoStepStateOrAudit(t *testing.T) {
 				t.Fatalf("begun = %v, want no step", f.begun)
 			}
 		})
+	}
+}
+
+// TestStartRefusesNoPeerCred proves that a kernel that gives no peer
+// credentials stops the launcher with ExitSandbox before a step, with the text
+// of launcher.ErrPeerCred.
+func TestStartRefusesNoPeerCred(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(step("ok", "true"))
+	cfg := config(t, f)
+	run.SetPeerCheck(cfg.Config, func(*net.UnixConn) (uint32, error) {
+		return 0, fmt.Errorf("%w: no SO_PEERCRED in the test", launcher.ErrPeerCred)
+	})
+
+	wantExit(t, cfg, launcher.ExitSandbox)
+
+	if len(f.begun) != 0 {
+		t.Fatalf("begun = %v, want no step", f.begun)
+	}
+
+	if text := cfg.messages.String(); !strings.Contains(text, launcher.ErrPeerCred.Error()) {
+		t.Fatalf("messages = %q, want the text of ErrPeerCred", text)
+	}
+}
+
+// TestStartRefusesAnotherPeerUser proves that a peer check that reads another
+// user than the launcher stops the launcher with ExitSandbox: the self-test
+// does not trust a value that it cannot prove.
+func TestStartRefusesAnotherPeerUser(t *testing.T) {
+	t.Parallel()
+
+	// A user ID that is not the user of the test process.
+	other := uint32(4000)
+	if os.Geteuid() == 4000 {
+		other = 4001
+	}
+
+	f := newFake(step("ok", "true"))
+	cfg := config(t, f)
+	run.SetPeerCheck(cfg.Config, func(*net.UnixConn) (uint32, error) {
+		return other, nil
+	})
+
+	wantExit(t, cfg, launcher.ExitSandbox)
+
+	if len(f.begun) != 0 {
+		t.Fatalf("begun = %v, want no step", f.begun)
+	}
+}
+
+// TestStartRefusesColonInSecretsDir proves that a memory volume directory
+// with ":" stops the launcher with ExitUsage before a step: ":" separates the
+// paths of KUBECONFIG.
+func TestStartRefusesColonInSecretsDir(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(step("ok", "true"))
+	cfg := config(t, f)
+	cfg.SecretsDir = filepath.Join(t.TempDir(), "a:b")
+
+	if err := os.Mkdir(cfg.SecretsDir, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+
+	wantExit(t, cfg, launcher.ExitUsage)
+
+	if len(f.begun) != 0 {
+		t.Fatalf("begun = %v, want no step", f.begun)
+	}
+
+	// The text handler escapes the quotes of the message.
+	if text := cfg.messages.String(); !strings.Contains(text, `--secrets-dir must not hold \":\".`) {
+		t.Fatalf("messages = %q, want the refusal of the flag", text)
 	}
 }
 

@@ -12,9 +12,8 @@ import (
 	"opendustpan.org/opendustpan/internal/api/faultlog"
 	"opendustpan.org/opendustpan/internal/api/idempotent"
 	"opendustpan.org/opendustpan/internal/api/route"
-	"opendustpan.org/opendustpan/internal/clientip"
 	"opendustpan.org/opendustpan/internal/errcode"
-	"opendustpan.org/opendustpan/internal/requestid"
+	"opendustpan.org/opendustpan/internal/requestfacts"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/textbody"
 	"opendustpan.org/opendustpan/internal/unitsettingssvc"
@@ -582,12 +581,14 @@ func decodeBody(w http.ResponseWriter, r *http.Request, v any) error {
 // change. The service and the store add the namespace, the time, the object and
 // the action.
 func entryOf(r *http.Request, p identity.Principal) audit.Entry {
+	facts := requestfacts.Read(r, sessionauth.AuditChannel(r, channelHeader))
+
 	return audit.Entry{
 		At: time.Time{}, Namespace: "", Subject: p.Subject, IDPSubject: "", TokenID: p.TokenID, Action: "",
-		Object: "", Version: "", ValuePath: "", ValueCount: nil, Changes: nil, SourceIP: clientip.String(r),
-		UserAgent: audit.UserAgentFromHeader(apidesc.Header(r, "User-Agent")),
-		Channel:   sessionauth.AuditChannel(r, channelHeader), Kind: audit.KindChange,
-		Outcome: audit.OutcomeSuccess, RequestID: requestid.FromContext(r.Context()), ObjectID: "", PrevHash: "",
+		Object: "", Version: "", ValuePath: "", ValueCount: nil, Changes: nil, SourceIP: facts.SourceIP(),
+		UserAgent: facts.UserAgent(),
+		Channel:   facts.Channel(), Kind: audit.KindChange,
+		Outcome: audit.OutcomeSuccess, RequestID: facts.RequestID(), ObjectID: "", PrevHash: "",
 		Hash: "", Sequence: 0, FenceVersion: 0, PrincipalKind: string(p.Kind), JobID: p.JobID, Reason: "",
 		Origin: nil,
 	}
