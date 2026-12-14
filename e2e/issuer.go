@@ -35,7 +35,7 @@ type OIDCIssuerFake struct {
 }
 
 // issuerKeyBits is the size of the signing key of the fake issuer.
-const issuerKeyBits = 2048
+const issuerKeyBits = 3072
 
 // NewOIDCIssuerFake starts the fake. It stops when the test ends.
 func NewOIDCIssuerFake(tb testing.TB) *OIDCIssuerFake {
