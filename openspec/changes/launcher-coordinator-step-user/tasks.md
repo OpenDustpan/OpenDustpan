@@ -6,7 +6,7 @@
   - cmd/dustpan-launcher/binary_test.go: `runArgs` (:78 at f51f8c472) and the rows at :96-98 and :108-113.
   - pkg/launcher/run/helpers_test.go:400 (`wantExit`).
   - docs/reference/launcher.md:19-20, the rows of the modes `run` and `copy`: the rule is for `run` only, and `copy` and the helpers are out of scope.
-  - The process and the Kubernetes coordinators of `OpenDustpan/dustpan-runner`: they start the launcher in the mode `run`. This is a follow-up issue in that repository (task 5.1).
+  - The process and the Kubernetes coordinators of `OpenDustpan/dustpan-runner`: they start the launcher in the mode `run`. This is a follow-up issue in that repository (see `person-steps`, `launcher-coordinator-step-user` 5.1).
   Check: each `git grep` of the proposal gives the same output, or the PR body gives the new output, and the PR body lists each place with its state.
 - [ ] 0.4 Struct-field preflight for `job.Phase.Refusals`: 32 files have a `job.Phase{` literal at f51f8c472. A field PR adds the field and runs the fillfield rewrite of the spec compiler, also with `-tags e2e`. Then this change drops those files from its touches. Check: `git grep -n 'Refusals int' origin/main -- pkg/job/job.go` gives one line.
 
@@ -60,15 +60,4 @@ BLOCKED by launcher-step-user (task 3.8).
 - [ ] 4.1 Add the e2e step `TestCoordinatorStepUser` in the NEW file e2e/coordinator_step_user_test.go. It joins a fake runner of the isolation `gvisor` (like `e2e/launcher.go` `JoinFakeRunner`), and starts the real launcher binary through `runnerproxysvc.Coordinator` with a sandbox of the harness. A claim with `3000:3000` asserts the launcher log line `steps run as the step user 3000:3000.` and `runAs` in the job API. A claim with a mismatch asserts no launcher start, the blocked line `start-failed` and one audit entry with reason `step-user-refused` through the audit API. CI job: none. The e2e jobs `e2e-shard`, `e2e`, `e2e-journal`, `upgrade-test` and `e2e-binary` have no gVisor and no host with `CAP_SETUID` and `CAP_SETGID`. So the first claim skips with the reason, as a known limit. Task 1.8 covers the same check. The mismatch claim needs no capability and runs in `e2e-shard`. Check: `make e2e` with `-run TestCoordinatorStepUser` passes, and the PR body states the skip.
 - [ ] 4.2 SECURITY. Verify the lines `CapBnd`, `CapPrm`, `CapEff`, `CapAmb` and `NoNewPrivs` of `/proc/self/status` under gVisor (`runsc`). Record the version of `runsc` and the lines in the PR body. `CapBnd` is recorded only, not checked. If a line is absent, the reader of `launcher-step-user` fails closed with `ExitSandbox`. Confirm that it has a row for each absent line, and report to the PM if it has not. Check: the PR body holds the lines, or the absent line and the exit code.
 - [ ] 4.3 Add the section "The step user of a machine runner" to the NEW guide docs/guides/runner-step-user.md of the change launcher-step-user. It says that only `firecracker` and `gvisor` take a step user, from 1 to 4294967294. It gives the refusals of the coordinator with their one command, and a link to the capability rule of the launcher. It gives the bound of 3 refusals and the `curl` command that reads `runAs`. In docs/reference/runner-api.md, give the reasons `step-user-refused` and `launcher-exit`, the field `exitCode`, the answer 400 `invalid` and the audit entry `claim-refused` of `POST /claims/{operation}/release`. Check: `make docs-lint` reports nothing, and each command on the page runs in a test.
-- [ ] 4.4 Usability check: a runner operator follows the section alone. Check: the PR body records where the path costs time.
 - [ ] 4.5 `make check` with zero findings. Check: the output in the PR body.
-
-## 5. Follow-up
-
-- [ ] 5.1 A person with access to `OpenDustpan/dustpan-runner` files the follow-up there (Q1, lead, 2026-12-06). It holds:
-  - The flag `--step-user <uid>:<gid>`, `runner.CheckStepUser` at the start, a log line with the effective value (also "none"), and the fill of `SandboxSpec`.
-  - A sandbox adapter that gives exactly the capability rule of `launcher-step-user`.
-  - The release with `step-user-refused`, or `launcher-exit` and the exit code of the launcher.
-  - The process and the Kubernetes coordinators: the no-step-user drop of the mode `run` (task 0.3).
-  - Test rows for a failed release (Q4): (a) after a failed release, the coordinator sends no renewal of the claim; (b) the claim ends at the expiry of its lease, and the next poll takes it over; (c) the record is `durable.Operation.Expiries` plus one coordinator log line with the reason.
-  Check: the PR body links the follow-up, or names the person who files it.
