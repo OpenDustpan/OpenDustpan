@@ -105,6 +105,11 @@ curl -sS -X POST https://dustpan.example.com/api/dustpan/v1/namespaces/acme/runn
 
 ## Start a job with required labels
 
+The example uses the OpenTofu workspace `network` in `acme`. To start and read
+the job, the token also needs `namespace:read` on `acme` and `unit:run-plan`,
+`unit:define-steps` and `job:read` on `network`. The start needs
+`unit:define-steps` because it specifies a code location.
+
 A job can require runner labels. Only a runner of the pool that holds each
 required label, with the same value, claims the job. A runner with more labels
 also claims it. The server adds no label of its own: a job without the field
@@ -135,7 +140,7 @@ does not repeat the value.
 ## Find why a job stays queued
 
 A job stays queued when no runner of its pool holds each required label. Read
-the job:
+the job. Replace `{job}` with the `id` from the start response.
 
 ```sh
 curl -sS https://dustpan.example.com/api/dustpan/v1/namespaces/acme/jobs/{job} \
@@ -158,11 +163,13 @@ reports. The job read shows `missingLabels` and `labelWait` only for a job in
 the state `queued` or `dispatched`, and only when a label is missing. A job in
 the state `dispatched` waits for the claim of a runner of its pool.
 
-To compare, list the runners of the pool and read the field `labels` of each
-runner (see [List the runners of a pool](#list-the-runners-of-a-pool)).
+[List the runners of the pool](#list-the-runners-of-a-pool). Compare
+`requiredLabels` with the `labels` of each runner. For example, if the job
+requires `gpu=a100` and `zone=eu-1`, one runner must report both. If one
+runner reports only `gpu=a100` and another reports only `zone=eu-1`, the job
+still waits. In this case the response omits `missingLabels` and `labelWait`.
 
-To let the job start, join a runner that reports each label of
-`missingLabels`:
+If no runner has all the labels, join a runner with all of `requiredLabels`.
 
 1. Make a join token for the pool (see [Make a join token](#make-a-join-token)).
 2. Join the runner with the token. The join request of the runner holds the
