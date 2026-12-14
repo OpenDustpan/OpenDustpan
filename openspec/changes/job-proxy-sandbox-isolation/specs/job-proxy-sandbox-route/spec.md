@@ -16,6 +16,14 @@ Before the first step of such a claim, the launcher SHALL try to open a direct T
 - **WHEN** the direct connection opens
 - **THEN** the launcher runs no step, reports the phase failed with the reason `network-not-isolated` and ends with exit code 72.
 
+#### Scenario: Probe result is not a positive drop signal
+- **WHEN** the direct connection is refused, the host is unreachable, the address is not an IP literal, a DNS lookup fails, the context of the claim ends, or the dial fails with an error the probe does not know
+- **THEN** the probe does not report isolated, and the launcher runs no step, reports the phase failed with the reason `network-not-isolated` and ends with exit code 72.
+
+#### Scenario: Probe result is a positive drop signal
+- **WHEN** the dial reaches the 2-second limit while the context of the claim is live, or fails with "network is unreachable"
+- **THEN** the probe reports isolated and the launcher runs the phase.
+
 ### Requirement: No proxy rules on process isolation
 
 A unit with proxy rules SHALL NOT run on `process` isolation.
