@@ -1,9 +1,11 @@
 package run
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -747,5 +749,85 @@ func cfOpenNonBlocking(t *testing.T) {
 
 	if flags&syscall.O_NONBLOCK == 0 {
 		t.Fatalf("the file status flags = %#x, want O_NONBLOCK set", flags)
+	}
+}
+
+// TestToolCredentialMasks passes the output of cat through the step log pump.
+func TestToolCredentialMasks(t *testing.T) {
+	t.Parallel()
+
+	var out []byte
+
+	log := launcher.NewMasker(func(p []byte) error {
+		out = append(out, p...)
+
+		return nil
+	})
+	creds := protocol.CredentialsResponse{
+		Token: "sample-job-value", ExpiresAt: time.Time{},
+		Files: []protocol.CredentialFile{
+			cfFile("key.json", "GOOGLE_APPLICATION_CREDENTIALS", []byte("first\nsecond\n")),
+			cfFile("config", "KUBECONFIG", []byte("another file")),
+		},
+	}
+
+	lines, err := prepareToolFiles(&creds, cfIdentity(t), cfStepDir(t), log)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(lines) != len(creds.Files) {
+		t.Fatalf("got %d variables for %d files", len(lines), len(creds.Files))
+	}
+
+	for i, line := range lines {
+		path, ok := strings.CutPrefix(line, creds.Files[i].PathVariable+"=")
+		if !ok {
+			t.Fatalf("missing variable for file %d", i)
+		}
+
+		// #nosec G204 -- cat reads a file in the test's own temporary directory.
+		data, err := exec.CommandContext(t.Context(), "/bin/cat", path).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if err := pump(bytes.NewReader(data), log); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := log.Mask([]byte(creds.Token)); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := log.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if string(out) != strings.Repeat(launcher.MaskText, len(lines)+1) {
+		t.Fatal("the step log did not mask each whole file and the job token")
+	}
+}
+
+// A full masker must stop preparation even when the file write succeeded.
+func TestToolCredentialMasksFull(t *testing.T) {
+	t.Parallel()
+
+	log := launcher.NewMasker(func([]byte) error { return nil })
+	for i := range launcher.MaxMaskValues - 1 {
+		if err := log.Add([]byte(fmt.Sprintf("value-%d", i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	creds := protocol.CredentialsResponse{
+		Token: "last-slot", ExpiresAt: time.Time{},
+		Files: []protocol.CredentialFile{cfFile("config", "KUBECONFIG", []byte("one too many"))},
+	}
+
+	lines, err := prepareToolFiles(&creds, cfIdentity(t), cfStepDir(t), log)
+	if !errors.Is(err, launcher.ErrMaskerFull) || lines != nil {
+		t.Fatalf("got %d variables and error %v, want no variables and ErrMaskerFull", len(lines), err)
 	}
 }
