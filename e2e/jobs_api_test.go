@@ -156,9 +156,9 @@ func createJobsWorkspace(t *testing.T, env *e2e.Env) {
 	})
 }
 
-func checkJobDenial(t *testing.T, env *e2e.Env, reasonPrefix string) {
+func checkJobDenial(ctx context.Context, t *testing.T, env *e2e.Env, reasonPrefix string) {
 	t.Helper()
-	entries, auditErr := fetchAuditEntries(t.Context(), env, e2e.Namespace)
+	entries, auditErr := fetchAuditEntries(ctx, env, e2e.Namespace)
 	if auditErr != nil {
 		t.Fatalf("audit entries: %v", auditErr)
 	}
@@ -194,7 +194,7 @@ func TestJobsAPIWithoutPool(t *testing.T) {
 				Path: jobsRoute, Body: noPoolBody(), Want: http.StatusConflict, Scheme: "token",
 				Check: codeCheck("runner.pool-required"),
 			})
-			checkJobDenial(t, env, "runner.pool-required")
+			checkJobDenial(ctx, t, env, "runner.pool-required")
 		})
 	}
 }
@@ -804,7 +804,7 @@ func gatesAndLimitsRefuseAStart(ctx context.Context, t *testing.T, env *e2e.Env)
 	must(t, env.PutGate(ctx, t, stateWrite))
 
 	refused("a start with an enforced gate at state.write", http.StatusForbidden, "job.gate-enforced")
-	checkJobDenial(t, env, "an enforced gate covers the unit: no-plans")
+	checkJobDenial(ctx, t, env, "an enforced gate covers the unit: no-plans")
 	must(t, env.DeleteGate(ctx, t, unitScope, stateWrite.ID))
 
 	// An enforced gate at change.propose in the namespace.
