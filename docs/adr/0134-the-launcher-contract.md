@@ -12,6 +12,7 @@ Changed by:
 - ADR 414 extends decision 9: the sweep after the `SIGKILL` to the group.
 - ADR 414 extends decision 11: every process of the step ends before the next step.
 - ADR 414 extends: answers the open question on limits of the CPU and the memory.
+- ADR 416 changes decision 11: the Kubernetes workload has its own supervisor and process space.
 
 ## Context
 

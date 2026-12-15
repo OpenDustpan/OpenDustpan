@@ -2,6 +2,10 @@
 
 Status: accepted · 2026-12-05. Records decisions of the project owner of 5 December 2026, relayed by the lead, and decisions of the lead
 
+Changed by:
+
+- ADR 418 extends decision 2: a choice of execution settings grants no credential access.
+
 Changes:
 
 - Extends ADR 203 decision 6: the server exports a static secret only to an open with the access of the secret. A plan never gets a write-only secret.

@@ -1,6 +1,8 @@
 Issue: #4100.
 
-Roadmap: `docs/roadmap.md:725` (The record names the cause).
+**Do not schedule this draft.** ADR 416 decision 4 ends the discovery job and the shim that this draft builds. The exit test step of ADR 304 that it names stays in force until the owner decides the goal of milestone 9 (open owner question 1 of [RFC 145](../../../docs/rfc/0145-one-environment-per-operation.md)). See [native Terragrunt](../operation-terragrunt/proposal.md). The text below records the earlier design.
+
+Exit test: `docs/adr/0304-native-run-all-fan-out-applies-in-milestone-9.md:164` (The record names the cause).
 
 ## Why
 
@@ -144,7 +146,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 ## Open questions
 
-none
+The owner decides the goal and the exit test of milestone 9 (open owner question 1 of RFC 145). ADR 416 decision 4 ends the discovery job that this draft builds. Decides: the owner.
 
 Questions considered and answered:
 
