@@ -63,9 +63,10 @@ and scheduling work. A shared checkout still lets one command affect another.
    planned shim, discovery job and automatic change order. Keep explicit
    change orders, local use, workspace locks and per-workspace access checks.
    Never combine grants. A team that needs distinct identities splits the
-   work itself. ADR 310 still governs state operations.
+   work itself. ADR 310 still governs state operations. Decision 5 limits
+   each operation to the workspace of its unit.
 5. **The limits of a multi-workspace operation stay (owner, 15 December
-   2026).** ADR 401 decisions 3, 6 and 7 stay in force, and so do ADR 100
+   2026).** ADR 401 decisions 3 and 6 stay in force, and so do ADR 100
    decisions 2 and 20 (one job, one unit, and a job token limited to the
    unit of the job). They stay until a later owner decision replaces them.
    Until then:
@@ -75,10 +76,11 @@ and scheduling work. A shared checkout still lets one command affect another.
      entry. A `cloud` block in the repository that names another workspace
      does not extend the set.
    - A multi-workspace Terragrunt operation stays disabled.
-   - The gates of ADR 401 decision 7 stay in force: a unit applies only
-     after its own plan passed the gates of its own workspace. The backend
-     refuses a state write or a lock for a workspace whose own gates did not
-     pass, and writes a denied audit entry.
+   - The gates of each workspace stay in force (ADR 224 and ADR 395
+     decision 1): a unit applies only after its own plan passed the gates
+     of its own workspace. The backend refuses a state write or a lock for
+     a workspace whose own gates did not pass, and writes a denied audit
+     entry.
    - ADR 401 decision 3 stays an open owner question in RFC 145. The
      security review of RFC 145 asks that the later decision fix the
      workspace set from trusted input before dispatch, limit the token to

@@ -33,7 +33,7 @@ secret values out of the result.
 
 ## ADR check
 
-- ADR 416 decision 4 (owner): "Pass the invocation to Terragrunt." and "Never combine grants." Decision 5 (owner, 15 December 2026): "ADR 401 decisions 3, 6 and 7 stay in force, and so do ADR 100 decisions 2 and 20" and "A multi-workspace Terragrunt operation stays disabled." Changed by: none. Current rule: this ADR.
+- ADR 416 decision 4 (owner): "Pass the invocation to Terragrunt." and "Never combine grants." Decision 5 (owner, 15 December 2026): "ADR 401 decisions 3 and 6 stay in force, and so do ADR 100 decisions 2 and 20" and "A multi-workspace Terragrunt operation stays disabled." Changed by: none. Current rule: this ADR.
 - ADR 401 decision 3 (owner, 2026-12-05): "A unit job token has the same shape with a limit to the unit of the job. A call outside the limit fails closed, and the server writes the denial to the audit log." Decision 6 (owner, 2026-12-05): "The shim refuses a run with more than 100 units before the attach." Decision 7 (owner, 2026-12-05): "The operation `changeorder.apply` starts the apply of a unit only after the apply of each unit that it depends on succeeded." Changed by: ADR 416 supersedes decisions 1, 2, 4, 5 and 8. Current rule: this ADR, with ADR 416.
 - ADR 100 decisions 2 and 20: one job, one unit, and a job token limited to the unit of the job. Changed by: ADR 304 changes decisions 2 and 20 for a discovery job; ADR 416 changes ADR 304 decision 6 so that no discovery job starts. Current rule: this ADR, with ADR 110, 125, 128, 130, 135, 139, 144, 145, 148, 190, 213, 258, 263, 286, 299, 304, 314, 353, 386.
 - ADR 304 (owner), the exit test of milestone 9 stays in force. Changed by: ADR 310, ADR 401, ADR 416. Current rule: this ADR, with ADR 310, 401, 416.

@@ -197,9 +197,10 @@ RFC as written. Each one is in the ADR that it belongs to.
    a change that the server can compare keeps consent (ADR 418 decision 8).
 6. ADR 401 decisions 3 and 6, and ADR 100 decisions 2 and 20 (one job, one
    unit, and the unit token), stay in force until a later decision replaces
-   them. A multi-workspace Terragrunt operation stays disabled until then.
-   The gates of ADR 401 decision 7 stay in force too
+   them. A multi-workspace Terragrunt operation stays disabled until then
    ([ADR 416](../adr/0416-one-environment-per-operation.md) decision 5).
+   The gates of each workspace (ADR 224 and ADR 395 decision 1) do not
+   change. ADR 416 does not change ADR 401 decision 7.
 
 ## Open owner questions
 
