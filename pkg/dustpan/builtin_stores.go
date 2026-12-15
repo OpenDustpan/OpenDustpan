@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/registry"
 	"opendustpan.org/opendustpan/pkg/savedview"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 	"opendustpan.org/opendustpan/pkg/trigger"
 )
 
@@ -25,6 +26,7 @@ type StoreOption func(*storeConfig)
 
 // storeConfig collects the options of a built-in store before it opens.
 type storeConfig struct {
+	tlsPolicy           tlspolicy.Policy
 	logger              *slog.Logger
 	loggerSet           bool
 	binaryVersion       string
@@ -38,7 +40,8 @@ type storeConfig struct {
 // defaultStoreConfig returns the store options before any StoreOption.
 func defaultStoreConfig() storeConfig {
 	return storeConfig{
-		logger: nil, loggerSet: false,
+		tlsPolicy: tlspolicy.Policy{},
+		logger:    nil, loggerSet: false,
 		binaryVersion: "", binaryVersionSet: false,
 		installationKind: "", installationKindSet: false,
 		withoutMigrate:    false,
@@ -55,6 +58,12 @@ func newStoreConfig(opts []StoreOption) storeConfig {
 	}
 
 	return config
+}
+
+// WithStoreTLSPolicy sets the PostgreSQL TLS version policy for OpenStore.
+// A server that opens its own store uses WithTLSPolicy.
+func WithStoreTLSPolicy(policy tlspolicy.Policy) StoreOption {
+	return func(c *storeConfig) { c.tlsPolicy = policy }
 }
 
 // WithStoreLogger sets the logger of the store. Without it, WithSQLite and
@@ -104,6 +113,7 @@ func WithStoreAllowWideFileMode() StoreOption {
 // withServerDefaults answers config with the server values for each store
 // option that the caller did not set.
 func (c storeConfig) withServerDefaults(cfg *settings) storeConfig {
+	c.tlsPolicy = cfg.tlsPolicy
 	if !c.loggerSet {
 		c.logger = cfg.logger
 		c.loggerSet = true
@@ -332,6 +342,7 @@ func (c storeConfig) sqliteOptions() []sqlite.Option {
 // postgresOptions returns the options of the open of a PostgreSQL store.
 func (c storeConfig) postgresOptions() []postgres.Option {
 	opts := []postgres.Option{
+		postgres.WithTLSPolicy(c.tlsPolicy),
 		postgres.WithLogger(c.loggerValue()),
 		postgres.WithBinaryVersion(c.binaryVersion),
 		postgres.WithInstallationKind(c.installationKind),

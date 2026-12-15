@@ -1,8 +1,8 @@
 # TLS versions
 
-The listener of OpenDustpan uses TLS 1.3 by default. Outgoing connections of the server
-accept TLS 1.2 or later until the release that applies the policy to them. An
-operator can allow TLS 1.2 on the listener with `--allow-tls12`. TLS 1.2 is the
+The listener of OpenDustpan uses TLS 1.3 by default. PostgreSQL and S3 connections
+also require TLS 1.3 when they use TLS. Set `--allow-tls12` to allow TLS 1.2
+on all three. TLS 1.2 is the
 lowest version. No setting allows TLS 1.1 or TLS 1.0.
 
 The server never retries a connection with TLS 1.2 by itself. A handshake that
@@ -20,7 +20,7 @@ them. A change takes effect at the next start of the server.
 
 | Setting | Flag | Variable | File key | Default |
 | --- | --- | --- | --- | --- |
-| Allow TLS 1.2 on the listener | `--allow-tls12` | `DUSTPAN_ALLOW_TLS12` | `tls.allowTLS12` | `false` |
+| Allow TLS 1.2 on all covered connections | `--allow-tls12` | `DUSTPAN_ALLOW_TLS12` | `tls.allowTLS12` | `false` |
 | Keys of destinations for TLS 1.2 | `--tls12-destinations` | `DUSTPAN_TLS12_DESTINATIONS` | `tls.tls12Destinations` | empty |
 
 The settings resource of the installation shows the effective value and the
@@ -30,13 +30,13 @@ source of each setting. Read it with `GET /api/dustpan/v1/settings`.
 
 | Setting | Connections |
 | --- | --- |
-| `--allow-tls12` | The listener of the server. |
-| `--tls12-destinations` | No connection yet. The server checks each key at start. A key does not change the listener. |
+| `--allow-tls12` | The listener, PostgreSQL, the S3 blob store and the S3 backup target. |
+| `--tls12-destinations` | The listed PostgreSQL hosts and S3 endpoints. A key does not change the listener. |
 
-On the server, only the listener reads the TLS version policy. The
-destination key is checked at start, and no outgoing connection reads it yet.
-Each outgoing connection of the server accepts TLS 1.2 or later until the release that
-applies the policy to it.
+Each PostgreSQL host has its own key, including a fallback host.
+Use `sslmode=verify-full` because `sslmode=prefer` and `sslmode=allow`
+can connect without TLS. The version policy applies only to TLS connections.
+Other outgoing connections of the server still accept TLS 1.2 or later.
 
 ## CLI connections
 
