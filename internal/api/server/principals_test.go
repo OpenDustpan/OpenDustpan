@@ -1882,7 +1882,7 @@ type allowAllReach struct{}
 
 func (allowAllReach) CheckGroupReach(context.Context, identity.Principal, string) error { return nil }
 
-func (allowAllReach) GroupReachCheck(_ identity.Principal, _ string) principal.MemberCheck {
+func (allowAllReach) GroupReachCheck(_ context.Context, _ identity.Principal, _ string) principal.MemberCheck {
 	return func(_ context.Context, _ principal.GroupReads) error { return nil }
 }
 
@@ -1895,7 +1895,7 @@ func (refuseInWriteReach) CheckGroupReach(context.Context, identity.Principal, s
 	return nil
 }
 
-func (refuseInWriteReach) GroupReachCheck(_ identity.Principal, _ string) principal.MemberCheck {
+func (refuseInWriteReach) GroupReachCheck(_ context.Context, _ identity.Principal, _ string) principal.MemberCheck {
 	return func(_ context.Context, _ principal.GroupReads) error {
 		return fmt.Errorf("%w: the reach of the group changed", identity.ErrDenied)
 	}

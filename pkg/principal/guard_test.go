@@ -59,7 +59,7 @@ type fakeReach struct{}
 
 func (fakeReach) CheckGroupReach(context.Context, identity.Principal, string) error { return nil }
 
-func (fakeReach) GroupReachCheck(_ identity.Principal, _ string) principal.MemberCheck {
+func (fakeReach) GroupReachCheck(_ context.Context, _ identity.Principal, _ string) principal.MemberCheck {
 	return func(_ context.Context, _ principal.GroupReads) error { return nil }
 }
 

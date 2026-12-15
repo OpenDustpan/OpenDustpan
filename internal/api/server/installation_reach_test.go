@@ -685,3 +685,39 @@ func TestInstallationReachSettingPatchNeedsFreshStep(t *testing.T) {
 		t.Fatalf("body = %s, want the value true", got.body)
 	}
 }
+
+func TestGrantSettingsFailureAudit(t *testing.T) {
+	t.Parallel()
+	reader := &reachSettingFirstOKThenFail{reads: 0}
+	f := newAccessFixturePorts(
+		t,
+		accessPorts{collections: nil, settings: nil, authzSettings: reader},
+	).withRequestCache()
+	f.as(
+		t,
+		"alice",
+		apiCall{
+			http.MethodPost,
+			"/api/server/namespaces/acme/grants",
+			`{"subject":"principal:prn-bob","role":"viewer"}`,
+			http.StatusInternalServerError,
+		},
+		nil,
+	)
+	listing, err := f.store.List(t.Context(), "acme", audit.Page{Size: audit.MaxPageSize, Before: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, e := range listing.Entries {
+		if e.Subject == "alice" && e.Action == string(identity.ActionNamespaceManageAccess) {
+			if e.Outcome != audit.OutcomeFailure || e.Object != "grants acme principal:prn-bob viewer" {
+				t.Fatalf("unexpected grant audit entry: %+v", e)
+			}
+			count++
+		}
+	}
+	if count != 1 || reader.reads != 2 {
+		t.Fatalf("got %d failure entries and %d reads, want one entry and two reads", count, reader.reads)
+	}
+}

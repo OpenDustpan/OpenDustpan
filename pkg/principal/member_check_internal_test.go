@@ -115,7 +115,7 @@ func TestAddMemberWithoutGroupReachRefusesNonAdministrator(t *testing.T) {
 		writes, ran := 0, 0
 		svc := memberCheckService(t, txMemberStore{Store: nil, writes: &writes, ranRun: &ran})
 
-		check := svc.groupReachCheckForMemberAdd(nonAdminCaller(), "grp-1")
+		check := svc.groupReachCheckForMemberAdd(t.Context(), nonAdminCaller(), "grp-1")
 		if check == nil {
 			t.Fatal("groupReachCheckForMemberAdd = nil, want a check")
 		}
@@ -141,7 +141,7 @@ func TestAddMemberWithoutGroupReachRefusesNonAdministrator(t *testing.T) {
 		admin := nonAdminCaller()
 		admin.Admin = true
 
-		if err := svc.groupReachCheckForMemberAdd(admin, "grp-1")(t.Context(), noActs{}); err != nil {
+		if err := svc.groupReachCheckForMemberAdd(t.Context(), admin, "grp-1")(t.Context(), noActs{}); err != nil {
 			t.Fatalf("check of an administrator = %v, want nil", err)
 		}
 	})

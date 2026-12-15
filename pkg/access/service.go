@@ -393,7 +393,7 @@ func (s *Service) Grant(ctx context.Context, e audit.Entry, granter identity.Pri
 		return Grant{}, agentErr
 	}
 
-	chain, err := s.authz.chain(ctx, in.Object)
+	s, chain, err := s.prepareGrantWrite(ctx, in.Object)
 	if err != nil {
 		return Grant{}, err
 	}
@@ -437,7 +437,7 @@ func (s *Service) Grant(ctx context.Context, e audit.Entry, granter identity.Pri
 // of the object of g before the write. It meets the grant checks port of the
 // agent service.
 func (s *Service) ConnectGrantCheck(ctx context.Context, granter identity.Principal, g Grant) (GrantCheck, error) {
-	chain, err := s.authz.chain(ctx, g.Object)
+	s, chain, err := s.prepareGrantWrite(ctx, g.Object)
 	if err != nil {
 		return nil, err
 	}
@@ -1061,7 +1061,17 @@ func (s *Service) CheckGroupReach(ctx context.Context, caller identity.Principal
 // the existing grant check does, and builds the cover proof. When r does not
 // give the grant reads of the access package, it refuses with an error that
 // wraps the denied error of the identity package.
-func (s *Service) GroupReachCheck(caller identity.Principal, groupID string) principal.MemberCheck {
+func (s *Service) GroupReachCheck(
+	ctx context.Context,
+	caller identity.Principal,
+	groupID string,
+) principal.MemberCheck {
+	if !caller.Admin {
+		w := *s
+		w.snapshotReach(ctx)
+		s = &w
+	}
+
 	return func(ctx context.Context, r principal.GroupReads) error {
 		if caller.Admin {
 			return nil
@@ -1333,7 +1343,7 @@ func (s *Service) revokeStored(
 		return Grant{}, revokeReadError(err)
 	}
 
-	chain, err := s.authz.chain(ctx, g.Object)
+	s, chain, err := s.prepareGrantWrite(ctx, g.Object)
 	if err != nil {
 		return Grant{}, err
 	}
