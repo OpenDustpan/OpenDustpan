@@ -63,7 +63,7 @@ func requireZip(name string, data []byte) error {
 // of the manifest is a file like the others, and only the manifest file of the
 // request gives the protocols. It returns registry.ErrBadArchive for an unsafe
 // entry or a limit past the bound.
-func unpackProviderArchive(data []byte) (unpackFacts, error) {
+func unpackProviderArchive(data []byte, limits registry.Limits) (unpackFacts, error) {
 	var none unpackFacts
 
 	// Defense in depth: the measure step refuses an archive that is not a zip
@@ -74,7 +74,7 @@ func unpackProviderArchive(data []byte) (unpackFacts, error) {
 		return none, fmt.Errorf("%w: the archive is not a zip file", registry.ErrBadArchive)
 	}
 
-	entries, err := collectEntries(r)
+	entries, err := collectEntries(r, limits)
 	if err != nil {
 		return none, err
 	}
@@ -84,8 +84,9 @@ func unpackProviderArchive(data []byte) (unpackFacts, error) {
 
 // collectEntries checks every entry of the archive with the unpack bounds
 // and returns the sorted file names and their hashes.
-func collectEntries(r *zip.Reader) (unpacked, error) {
+func collectEntries(r *zip.Reader, limits registry.Limits) (unpacked, error) {
 	collector := collector{
+		limits:        limits,
 		names:         nil,
 		hashes:        map[string][]byte{},
 		seen:          map[string]bool{},
@@ -105,6 +106,7 @@ func collectEntries(r *zip.Reader) (unpacked, error) {
 // collector gathers the checked entries of one archive with the running
 // totals of the ratio bound.
 type collector struct {
+	limits        registry.Limits
 	names         []string
 	hashes        map[string][]byte
 	seen          map[string]bool
@@ -123,7 +125,7 @@ func (c *collector) add(f *zip.File) error {
 		return nil
 	}
 
-	read, err := readFileEntry(f)
+	read, err := readFileEntry(f, c.limits.FileBytes())
 	if err != nil {
 		return err
 	}
@@ -132,8 +134,8 @@ func (c *collector) add(f *zip.File) error {
 	c.names = append(c.names, entry.name)
 	c.hashes[entry.name] = read.sum
 
-	if len(c.names) > maxUnpackedFiles {
-		return fmt.Errorf("%w: more than %d files", registry.ErrBadArchive, maxUnpackedFiles)
+	if int64(len(c.names)) > c.limits.Files() {
+		return fmt.Errorf("%w: more than %d files", registry.ErrBadArchive, c.limits.Files())
 	}
 
 	return c.observe(read)
@@ -144,17 +146,17 @@ func (c *collector) observe(read readEntry) error {
 	c.totalReal += read.size
 	c.totalCompress += read.compressed
 
-	if c.totalReal > maxUnpackedBytes {
-		return fmt.Errorf("%w: more than %d unpacked bytes", registry.ErrBadArchive, maxUnpackedBytes)
+	if c.totalReal > c.limits.UnpackedBytes() {
+		return fmt.Errorf("%w: more than %d unpacked bytes", registry.ErrBadArchive, c.limits.UnpackedBytes())
 	}
 
 	// Defense in depth: a zero compressed count with real bytes is refused
 	// here too, so the ratio fails closed.
-	if c.totalReal > maxUnpackRatio*c.totalCompress {
+	if c.totalReal > c.limits.Expansion()*c.totalCompress {
 		return fmt.Errorf(
 			"%w: expansion of more than %d times the compressed size",
 			registry.ErrBadArchive,
-			maxUnpackRatio,
+			c.limits.Expansion(),
 		)
 	}
 
@@ -251,7 +253,7 @@ type readEntry struct {
 // readFileEntry reads the real bytes of one file entry with the per-file
 // bound. It counts real bytes, never the header sizes, so a lying header
 // cannot pass a limit.
-func readFileEntry(f *zip.File) (readEntry, error) {
+func readFileEntry(f *zip.File, limit int64) (readEntry, error) {
 	var none readEntry
 
 	if f.CompressedSize64 > math.MaxInt64 {
@@ -264,7 +266,7 @@ func readFileEntry(f *zip.File) (readEntry, error) {
 	}
 
 	hash := sha256.New()
-	limited := io.LimitReader(r, maxUnpackedFileBytes+1)
+	limited := io.LimitReader(r, limit+1)
 
 	size, err := io.Copy(hash, limited)
 	closeErr := r.Close()
@@ -277,11 +279,11 @@ func readFileEntry(f *zip.File) (readEntry, error) {
 		return none, fmt.Errorf("%w: entry %q cannot be read", registry.ErrBadArchive, f.Name)
 	}
 
-	if size > maxUnpackedFileBytes {
-		return none, fmt.Errorf("%w: entry %q is over %d bytes", registry.ErrBadArchive, f.Name, maxUnpackedFileBytes)
+	if size > limit {
+		return none, fmt.Errorf("%w: entry %q is over %d bytes", registry.ErrBadArchive, f.Name, limit)
 	}
 
-	compressed, err := rawCompressedBytes(f, size)
+	compressed, err := rawCompressedBytes(f, size, limit)
 	if err != nil {
 		return none, fmt.Errorf("%w: entry %q cannot be read", registry.ErrBadArchive, f.Name)
 	}
@@ -307,7 +309,7 @@ func (c *byteCounter) Write(p []byte) (int, error) {
 // next entries. The count is the bytes that the decoder takes from the raw
 // reader, so a lying header cannot change the ratio. A stored entry has as
 // many compressed bytes as real bytes.
-func rawCompressedBytes(f *zip.File, realSize int64) (int64, error) {
+func rawCompressedBytes(f *zip.File, realSize, limit int64) (int64, error) {
 	switch f.Method {
 	case zip.Store:
 		return realSize, nil
@@ -317,7 +319,7 @@ func rawCompressedBytes(f *zip.File, realSize int64) (int64, error) {
 			return 0, fmt.Errorf("open raw entry: %w", err)
 		}
 
-		return deflateConsumed(raw)
+		return deflateConsumed(raw, limit)
 	default:
 		return 0, fmt.Errorf("%w: compression method %d is not supported", registry.ErrBadArchive, f.Method)
 	}
@@ -327,13 +329,13 @@ func rawCompressedBytes(f *zip.File, realSize int64) (int64, error) {
 // the decoder consumed. A bufio.Reader gives the decoder a byte reader, so the
 // decoder does not read ahead on its own. The bytes that bufio holds but the
 // decoder did not take are subtracted. The output is bounded.
-func deflateConsumed(raw io.Reader) (int64, error) {
+func deflateConsumed(raw io.Reader, limit int64) (int64, error) {
 	counted := &byteCounter{n: 0}
 	buffered := bufio.NewReader(io.TeeReader(raw, counted))
 
 	dec := flate.NewReader(buffered)
 
-	_, err := io.Copy(io.Discard, io.LimitReader(dec, maxUnpackedFileBytes+1))
+	_, err := io.Copy(io.Discard, io.LimitReader(dec, limit+1))
 	closeErr := dec.Close()
 
 	if err == nil {

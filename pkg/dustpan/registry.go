@@ -136,7 +136,7 @@ func newRegistryHandler(svc services, cfg *settings, onFailure func()) (http.Han
 
 	handler, err := registryapi.NewHandler(registryapi.Config{
 		Service: regSvc, Authenticator: cfg.authenticator, Authorizer: cfg.authorizer,
-		MaxUploadBytes: service.DefaultMaxArchiveBytes, Audit: entries, Namespaces: svc.namespaces,
+		Audit: entries, Namespaces: svc.namespaces,
 		OnAuditFailure: onFailure, DenialLimiter: cfg.denialLimiter, Sessions: cfg.sessionCookies,
 		Idempotency: idem, Logger: cfg.logger,
 	})

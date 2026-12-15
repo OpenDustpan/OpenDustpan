@@ -44,9 +44,6 @@ type Config struct {
 	Service       *service.Service
 	Authenticator identity.Authenticator
 	Authorizer    identity.Authorizer
-	// MaxUploadBytes bounds the body of one staged file. It must equal the limit
-	// of the service, so the adapter refuses early what the service refuses.
-	MaxUploadBytes int64
 	// Audit keeps the entries of the requests that the Authorizer refuses. Nil
 	// writes none.
 	Audit audit.Store
@@ -76,7 +73,6 @@ type Handler struct {
 	sessions *sessionauth.Checker
 	idem     *idempotent.Middleware
 	logger   *slog.Logger
-	maxFile  int64
 	mux      *route.Mux
 	routes   []Route
 }
@@ -100,7 +96,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		return nil, fmt.Errorf("%w: authorizer", ErrMissingDependency)
 	case cfg.Logger == nil:
 		return nil, fmt.Errorf("%w: logger", ErrMissingDependency)
-	case cfg.MaxUploadBytes <= 0:
+	case cfg.Service.RequestBytes() <= 0:
 		return nil, fmt.Errorf("%w: upload limit", ErrMissingDependency)
 	}
 
@@ -117,7 +113,6 @@ func NewHandler(cfg Config) (*Handler, error) {
 		sessions: cfg.Sessions,
 		idem:     cfg.Idempotency,
 		logger:   cfg.Logger,
-		maxFile:  cfg.MaxUploadBytes,
 		mux:      route.NewMux(),
 		routes:   nil,
 	}
