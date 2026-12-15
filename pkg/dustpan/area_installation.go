@@ -24,6 +24,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/installation"
+	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/preferences"
@@ -39,6 +40,7 @@ type serverHandlerInputs struct {
 	authorizer    identity.Authorizer
 	// store is the namespace store. The schema, journal, temporary
 	// administrator and preferences ports come from it when it keeps them.
+	lockStatic ipAllowlistLockStatic
 	store      namespace.Store
 	namespaces *namespace.Service
 	access     *access.Service
@@ -107,6 +109,15 @@ func newServerHandler(in *serverHandlerInputs) (http.Handler, error) {
 		firstAdmin = firstAdminSvc
 	}
 
+	var lockRecorder serverapi.LockRecorder
+	if _, ok := in.store.(audit.ConditionalAppender); ok && in.extras.settings != nil {
+		lockRecorder = in.lockStatic
+	}
+	namespaceRecorder, ok := in.store.(audit.NamespaceRecorder)
+	if !ok {
+		namespaceRecorder = nil
+	}
+
 	handler, err := serverapi.NewHandler(&serverapi.Config{
 		GitHost:            in.forgeService,
 		Idempotency:        in.idempotency,
@@ -147,8 +158,8 @@ func newServerHandler(in *serverHandlerInputs) (http.Handler, error) {
 		InstallationKind:   in.installationKind, StateWriteGates: in.stateWrite,
 		Instances: in.instances, StoreChecks: in.checks, Cursors: in.cursors,
 		ProxyRules: in.proxyRules, Agent: in.agent,
-		LockRecorder:      nil,
-		NamespaceRecorder: nil,
+		LockRecorder:      lockRecorder,
+		NamespaceRecorder: namespaceRecorder,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("server api: %w", err)
@@ -234,4 +245,16 @@ func journalReporterOf(store namespace.Store) serverapi.JournalReporter {
 	}
 
 	return reporter
+}
+
+// LockEntry uses the same static layer as the installation settings.
+func (l ipAllowlistLockStatic) LockEntry(name namespace.Name) (audit.Conditional, bool) {
+	value, locked := l.Lookup(ipallow.SettingEnabled)
+	if !locked {
+		var none audit.Conditional
+		return none, false
+	}
+	rec := ipallow.LockEntry(value.Value == envTrue, name)
+	rec.Entry.Channel = audit.ChannelAPI
+	return rec, true
 }
