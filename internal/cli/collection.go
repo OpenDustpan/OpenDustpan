@@ -275,6 +275,12 @@ func inventoryHTTPClient(caFile, rerun string, allowTLS12 bool) (*http.Client, e
 	return &http.Client{Timeout: inventoryRequestTimeout, Transport: transport}, nil
 }
 
+// ClientTransport selects a connection pool for each CLI request.
+type ClientTransport struct {
+	policy          tlspolicy.Policy
+	strict, allowed *http.Transport
+}
+
 // NewClientTransport builds the transport of a CLI command. The caller supplies
 // its errors for a bundle with no certificate and for an unknown transport.
 func NewClientTransport(caFile, rerun string, allowTLS12 bool, noCA, badTransport error) (*ClientTransport, error) {
@@ -320,12 +326,6 @@ func NewClientTransport(caFile, rerun string, allowTLS12 bool, noCA, badTranspor
 	allowed.TLSClientConfig.MinVersion = policy.Listener()
 
 	return &ClientTransport{policy: policy, strict: strict, allowed: allowed}, nil
-}
-
-// ClientTransport selects a connection pool for each CLI request.
-type ClientTransport struct {
-	policy          tlspolicy.Policy
-	strict, allowed *http.Transport
 }
 
 // RoundTrip checks each destination, including the target of a redirect.
