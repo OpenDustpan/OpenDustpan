@@ -156,10 +156,20 @@ const listeners = 2
 // and stops it when the test ends.
 func Start(tb testing.TB) *Server {
 	tb.Helper()
+	return StartWithTLSVersion(tb, 0)
+}
+
+// StartWithTLSVersion restricts both listeners to version. Zero keeps
+// the normal range of the test directory.
+func StartWithTLSVersion(tb testing.TB, version uint16) *Server {
+	tb.Helper()
 
 	cert, pool := newCertificate(tb)
 	tlsCfg := &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
 
+	if version != 0 {
+		tlsCfg.MinVersion, tlsCfg.MaxVersion = version, version
+	}
 	var lc net.ListenConfig
 
 	tlsLn, err := lc.Listen(tb.Context(), "tcp", "127.0.0.1:0")

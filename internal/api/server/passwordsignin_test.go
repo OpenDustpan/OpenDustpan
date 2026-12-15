@@ -19,6 +19,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/session"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // Values of the LDAP sign-in tests of the handler.
@@ -64,6 +65,7 @@ func newLDAPRouteEnvAt(t *testing.T, url string) ldapRouteEnv {
 	logs := &bytes.Buffer{}
 
 	m, err := ldapauth.NewMethod(ldapauth.Config{
+		TLS:        tlspolicy.Policy{},
 		Enabled:    func(context.Context) (bool, error) { return true, nil },
 		AllowPlain: func(context.Context) (bool, error) { return false, nil },
 		Now:        nil, Logger: slog.New(slog.NewTextHandler(logs, nil)), RootCAs: dir.CertPool(),

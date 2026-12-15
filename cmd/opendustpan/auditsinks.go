@@ -292,7 +292,7 @@ func openSyslogSink(spec string, cfg sinkConfig) (*syslog.Sink, error) {
 	}
 
 	if network == syslog.TLS {
-		conf.TLSConfig, err = syslogTLSConfig(u)
+		conf.TLSConfig, err = syslogTLSConfig(u, cfg.options.TLS)
 		if err != nil {
 			return nil, fmt.Errorf("%w %s: %w", cfg.setting, spec, err)
 		}
@@ -309,13 +309,13 @@ func openSyslogSink(spec string, cfg sinkConfig) (*syslog.Sink, error) {
 // syslogTLSConfig answers the TLS client configuration of a syslog+tls://
 // sink: the host of u as the server name, and the CA bundle of ca-file when
 // set, else the system store.
-func syslogTLSConfig(u *url.URL) (*tls.Config, error) {
+func syslogTLSConfig(u *url.URL, p tlspolicy.Policy) (*tls.Config, error) {
 	host, _, err := net.SplitHostPort(u.Host)
 	if err != nil {
 		return nil, fmt.Errorf("address: %w", err)
 	}
 
-	cfg := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: host}
+	cfg := &tls.Config{MinVersion: p.MinVersionFor(u.Host), ServerName: host}
 
 	caFile := u.Query().Get("ca-file")
 	if caFile == "" {

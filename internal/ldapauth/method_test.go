@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/session/sessiontest"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // providerID names the provider of each test method.
@@ -65,6 +66,7 @@ func (s setup) baseConfig(ds sessiontest.DirectorySettings) ldapauth.Config {
 	off := s.off
 
 	return ldapauth.Config{
+		TLS:        tlspolicy.Policy{},
 		Enabled:    func(context.Context) (bool, error) { return !off.Load(), nil },
 		AllowPlain: func(context.Context) (bool, error) { return allowPlain, nil },
 		Now:        time.Now, Logger: nil, RootCAs: s.dir.CertPool(), ProviderID: providerID, URL: url,
