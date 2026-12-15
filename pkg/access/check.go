@@ -246,8 +246,7 @@ func (s *Service) within(
 	// not implement ReachReads. The check of the service before the write
 	// (checkPrincipalReach) reads the pool ports and is another layer: this
 	// copy does not rely on it.
-	// Settings is the one reach port that stays a pool port: it reads the
-	// installation settings, not the rows that a grant write changes.
+	// The settings readers hold the values read before the write.
 	w.reach = s.reach
 	if rr, ok := reads.(ReachReads); ok {
 		tx := writeReach{reads: rr}

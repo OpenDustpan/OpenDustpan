@@ -11,7 +11,7 @@ import (
 )
 
 // This file is in package access, not access_test, only because it builds a
-// Service with no store: GroupReachCheck reads nothing until the check runs.
+// Service with no store: the check reads grants through the supplied reads.
 
 // coverService returns a Service that has no store and no reach port. The
 // check that it returns reads only through the reads that the test passes.
@@ -109,14 +109,14 @@ func TestGroupReachCheckNeverNil(t *testing.T) {
 
 			s := coverService()
 			for _, caller := range []identity.Principal{coverCaller(), admin} {
-				if s.GroupReachCheck(caller, "grp-1") == nil {
+				if s.GroupReachCheck(t.Context(), caller, "grp-1") == nil {
 					t.Fatalf("GroupReachCheck(admin %v) = nil, want a check", caller.Admin)
 				}
 			}
 
 			// An administrator reads nothing, whatever the grants are.
 			reads := failingReach{ReachReads: nil, grants: grants, grantsErr: nil, rolesErr: nil}
-			if err := s.GroupReachCheck(admin, "grp-1")(t.Context(), reads); err != nil {
+			if err := s.GroupReachCheck(t.Context(), admin, "grp-1")(t.Context(), reads); err != nil {
 				t.Fatalf("check of an administrator = %v, want nil", err)
 			}
 		})
@@ -153,7 +153,7 @@ func TestGroupReachCheckRefusesHostileReads(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			check := coverService().GroupReachCheck(coverCaller(), "grp-1")
+			check := coverService().GroupReachCheck(t.Context(), coverCaller(), "grp-1")
 
 			err := check(t.Context(), tc.reads)
 			if !errors.Is(err, identity.ErrDenied) {
@@ -181,7 +181,7 @@ func TestGroupReachCheckIgnoresExpiredGrant(t *testing.T) {
 		ReachReads: nil, grants: []Grant{grant}, grantsErr: nil, rolesErr: errReadFailed,
 	}
 
-	if err := coverService().GroupReachCheck(coverCaller(), "grp-1")(t.Context(), reads); err != nil {
+	if err := coverService().GroupReachCheck(t.Context(), coverCaller(), "grp-1")(t.Context(), reads); err != nil {
 		t.Fatalf("check error = %v, want nil: a grant that has ended gives no reach to cover", err)
 	}
 }

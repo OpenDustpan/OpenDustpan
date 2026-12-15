@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/setting"
 )
 
@@ -153,6 +154,52 @@ func readInstallationGrantsReachNamespaces(ctx context.Context, settings Setting
 		return false, fmt.Errorf("%w: setting %s is neither true nor false", ErrInvalid,
 			SettingInstallationGrantsReachNamespaces)
 	}
+}
+
+// prepareGrantWrite reads the setting and the object chain before the
+// transaction. A check on another object, such as the installation, uses
+// the same setting without a second connection.
+func (s *Service) prepareGrantWrite(ctx context.Context, obj identity.Object) (*Service, []identity.Object, error) {
+	ctx = WithoutRequestCache(ctx)
+	reaches, err := s.authz.GrantsReachNamespaces(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	w := *s
+	w.authz = s.authz.WithSettingsPort(FixedSettings(reaches))
+	chain, err := w.authz.chain(ctx, obj)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if kind, _ := KindOf(obj); kind == ObjectPrincipal {
+		w.snapshotReach(ctx)
+	}
+	return &w, chain, nil
+}
+
+// snapshotReach sets the reach reader of a private service copy. The role
+// or the grants of a group can change before the transaction. Keep a read
+// error for the cover check only if the write turns out to need it.
+func (s *Service) snapshotReach(ctx context.Context) {
+	if s.reach.Settings == nil {
+		return
+	}
+	item, err := s.reach.Settings.Effective(ctx, setting.InstallationScope(), SettingInstallationGrantsReachNamespaces)
+	s.reach.Settings = reachSnapshot{item: item, err: err}
+}
+
+type reachSnapshot struct {
+	item setting.Item
+	err  error
+}
+
+func (s reachSnapshot) Effective(_ context.Context, _ setting.Scope, key string) (setting.Item, error) {
+	if key != SettingInstallationGrantsReachNamespaces {
+		return setting.Item{}, fmt.Errorf("%w: setting %s", ErrNotFound, key)
+	}
+	return s.item, s.err
 }
 
 // FixedSettings returns a settings port that answers the value of

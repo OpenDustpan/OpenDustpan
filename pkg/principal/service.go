@@ -37,7 +37,7 @@ type GroupReach interface {
 	// GroupReachCheck returns the MemberCheck that a member add to the group
 	// groupID, by caller, runs in its write: the check of CheckGroupReach,
 	// with the reads of the transaction.
-	GroupReachCheck(caller identity.Principal, groupID string) MemberCheck
+	GroupReachCheck(ctx context.Context, caller identity.Principal, groupID string) MemberCheck
 }
 
 // Config holds the dependencies of a Service.
@@ -703,7 +703,7 @@ func (s *Service) AddMember(
 		})
 	}
 
-	check := s.groupReachCheckForMemberAdd(caller, groupID)
+	check := s.groupReachCheckForMemberAdd(ctx, caller, groupID)
 	err := s.store.AddMember(ctx, m, entry, check, actsAsChange(groupID))
 	if errors.Is(err, ErrAlreadyExists) {
 		return Membership{}, fmt.Errorf("add principal %q to group %q: %w: the principal is a member of the group, "+
@@ -1051,7 +1051,11 @@ func (s *Service) checkGroupReach(ctx context.Context, caller identity.Principal
 // groupReachCheckForMemberAdd returns the MemberCheck that a member add to
 // the group groupID, by caller, runs in its write. When the Service has no
 // GroupReach port, it returns a check that allows an administrator only.
-func (s *Service) groupReachCheckForMemberAdd(caller identity.Principal, groupID string) MemberCheck {
+func (s *Service) groupReachCheckForMemberAdd(
+	ctx context.Context,
+	caller identity.Principal,
+	groupID string,
+) MemberCheck {
 	if s.groupReach == nil {
 		return func(_ context.Context, _ GroupReads) error {
 			if caller.Admin {
@@ -1060,7 +1064,7 @@ func (s *Service) groupReachCheckForMemberAdd(caller identity.Principal, groupID
 			return errMemberAddAdminOnly()
 		}
 	}
-	return s.groupReach.GroupReachCheck(caller, groupID)
+	return s.groupReach.GroupReachCheck(ctx, caller, groupID)
 }
 
 // errMemberAddAdminOnly is the refusal of a member add by a caller that is not
