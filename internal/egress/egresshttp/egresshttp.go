@@ -15,6 +15,7 @@ import (
 	"syscall"
 
 	"opendustpan.org/opendustpan/pkg/egress"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // ErrDialRefused marks a refusal of the dial guard: the name of the URL
@@ -64,11 +65,18 @@ const maxIdleConns = 16
 // proxy from the environment, the redirect policy r, and egress.Timeout
 // for each request. Read a body with ReadBody.
 func Client(r egress.Redirects, s egress.Scheme) *http.Client {
-	return ClientWith(egress.Rules{Allow: nil, LoopbackForTests: false}, r, s, Options{RootCAs: nil, Resolver: nil})
+	return ClientWith(
+		egress.Rules{Allow: nil, LoopbackForTests: false},
+		r,
+		s,
+		Options{TLS: tlspolicy.Policy{}, RootCAs: nil, Resolver: nil},
+	)
 }
 
 // Options are the settings of ClientWith that are not egress rules.
 type Options struct {
+	// TLS sets the TLS version policy for outgoing connections.
+	TLS tlspolicy.Policy
 	// RootCAs holds the certificate authorities that the client trusts.
 	// Nil means the system roots. A test sets it for a local TLS server.
 	RootCAs *x509.CertPool

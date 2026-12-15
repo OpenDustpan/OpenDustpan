@@ -31,6 +31,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/logsink/otlp"
 	"opendustpan.org/opendustpan/pkg/logsink/syslog"
 	"opendustpan.org/opendustpan/pkg/logsink/webhook"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // Environment variables of the webhook sink secret. No flag takes the
@@ -114,7 +115,7 @@ func auditSinkConfig(blobs blob.Store, lookup func(string) (string, bool), range
 		headersFileEnv: otlpHeadersFileEnvVar,
 		facility:       syslog.FacilityLogAudit,
 		rules:          sinkRules(ranges),
-		options:        egresshttp.Options{RootCAs: nil, Resolver: nil},
+		options:        egresshttp.Options{TLS: tlspolicy.Policy{}, RootCAs: nil, Resolver: nil},
 	}
 }
 

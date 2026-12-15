@@ -29,6 +29,7 @@ import (
 	"opendustpan.org/opendustpan/internal/egress/egresshttp"
 	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/forge"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // schemeHTTPS is the one scheme that the adapter accepts for an address.
@@ -85,7 +86,7 @@ func NewOpener(cfg Config) (*Opener, error) {
 		cfg.Rules,
 		egress.NoRedirect,
 		egress.HTTPSOnly,
-		egresshttp.Options{RootCAs: cfg.RootCAs, Resolver: nil},
+		egresshttp.Options{TLS: tlspolicy.Policy{}, RootCAs: cfg.RootCAs, Resolver: nil},
 	)
 
 	keepRedirectStatus(client)
