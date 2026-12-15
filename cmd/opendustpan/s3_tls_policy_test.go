@@ -14,8 +14,18 @@ import (
 
 func TestS3ClientUsesPolicy(t *testing.T) {
 	t.Parallel()
+	for _, version := range []uint16{tls.VersionTLS12, tls.VersionTLS13} {
+		t.Run(tls.VersionName(version), func(t *testing.T) {
+			t.Parallel()
+			checkS3ClientUsesPolicy(t, version)
+		})
+	}
+}
+
+func checkS3ClientUsesPolicy(t *testing.T, version uint16) {
+	t.Helper()
 	srv := httptest.NewUnstartedServer(http.NotFoundHandler())
-	srv.TLS = &tls.Config{MinVersion: tls.VersionTLS12, MaxVersion: tls.VersionTLS12}
+	srv.TLS = &tls.Config{MinVersion: version, MaxVersion: version}
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
 	dest := srv.Listener.Addr().String()
@@ -24,7 +34,9 @@ func TestS3ClientUsesPolicy(t *testing.T) {
 		keys  []string
 		allow bool
 	}{
-		{"default", nil, false}, {"other", []string{"other.example:443"}, false}, {"exception", []string{dest}, true},
+		{"default", nil, version == tls.VersionTLS13},
+		{"other", []string{"other.example:443"}, version == tls.VersionTLS13},
+		{"exception", []string{dest}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -39,27 +51,33 @@ func TestS3ClientUsesPolicy(t *testing.T) {
 				client = s3ClientWithRoots(policy, roots)
 			}
 			t.Cleanup(client.CloseIdleConnections)
-			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, http.NoBody)
-			if err != nil {
-				t.Fatal(err)
-			}
-			resp, err := client.Do(req)
-			if err == nil {
-				if closeErr := resp.Body.Close(); closeErr != nil {
-					t.Error(closeErr)
-				}
-				if !tc.allow || resp.TLS == nil || resp.TLS.Version != tls.VersionTLS12 {
-					t.Fatal("unexpected negotiation")
-				}
-				return
-			}
-			if tc.allow {
-				t.Fatal(err)
-			}
-			if !errors.Is(err, tlspolicy.ErrVersionRefused) || !strings.Contains(err.Error(), dest) ||
-				!strings.Contains(err.Error(), "--tls12-destinations") {
-				t.Fatalf("missing TLS refusal: %v", err)
-			}
+			checkS3Handshake(t, client, srv, version, tc.allow)
 		})
+	}
+}
+
+func checkS3Handshake(t *testing.T, client *http.Client, srv *httptest.Server, version uint16, allow bool) {
+	t.Helper()
+	dest := srv.Listener.Addr().String()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := client.Do(req)
+	if err == nil {
+		if closeErr := resp.Body.Close(); closeErr != nil {
+			t.Error(closeErr)
+		}
+		if !allow || resp.TLS == nil || resp.TLS.Version != version {
+			t.Fatal("unexpected negotiation")
+		}
+		return
+	}
+	if allow {
+		t.Fatal(err)
+	}
+	if !errors.Is(err, tlspolicy.ErrVersionRefused) || !strings.Contains(err.Error(), dest) ||
+		!strings.Contains(err.Error(), "--tls12-destinations") {
+		t.Fatalf("missing TLS refusal: %v", err)
 	}
 }

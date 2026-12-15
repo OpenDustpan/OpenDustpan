@@ -31,7 +31,7 @@ func TestOpenRefusesTLS12ByDefault(t *testing.T) {
 	if port == "" {
 		port = "5432"
 	}
-	proxyDatabase(t, u, net.JoinHostPort(u.Hostname(), port))
+	proxyDatabase(t, u, net.JoinHostPort(u.Hostname(), port), tls.VersionTLS12)
 
 	st, err := postgres.Open(t.Context(), u.String())
 	if err == nil {
@@ -56,17 +56,18 @@ func TestOpenRefusesTLS12ByDefault(t *testing.T) {
 
 // proxyDatabase terminates direct TLS on loopback and forwards PostgreSQL
 // traffic to the local test database after the handshake succeeds.
-func proxyDatabase(t *testing.T, u *url.URL, upstream string) {
+func proxyDatabase(t *testing.T, u *url.URL, upstream string, version uint16) {
 	t.Helper()
 	cert := httptest.NewTLSServer(nil)
 	defer cert.Close()
 	path := filepath.Join(t.TempDir(), "ca.pem")
-	if err := os.WriteFile(
+	writeErr := os.WriteFile(
 		path,
 		pem.EncodeToMemory(&pem.Block{Headers: nil, Type: "CERTIFICATE", Bytes: cert.Certificate().Raw}),
 		0o600,
-	); err != nil {
-		t.Fatal(err)
+	)
+	if writeErr != nil {
+		t.Fatal(writeErr)
 	}
 	var lc net.ListenConfig
 	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
@@ -75,8 +76,8 @@ func proxyDatabase(t *testing.T, u *url.URL, upstream string) {
 	}
 	cfg := &tls.Config{
 		Certificates: cert.TLS.Certificates,
-		MinVersion:   tls.VersionTLS12,
-		MaxVersion:   tls.VersionTLS12,
+		MinVersion:   version,
+		MaxVersion:   version,
 		NextProtos:   []string{"postgresql"},
 	}
 	u.Host = ln.Addr().String()
@@ -93,25 +94,7 @@ func proxyDatabase(t *testing.T, u *url.URL, upstream string) {
 				return
 			}
 			wg.Go(func() {
-				conn := tls.Server(raw, cfg)
-				defer closeProxyConn(t, conn)
-				if handshakeErr := conn.HandshakeContext(t.Context()); handshakeErr != nil {
-					return
-				}
-				db, err := new(net.Dialer).DialContext(t.Context(), "tcp", upstream)
-				if err != nil {
-					t.Error(err)
-					return
-				}
-				defer closeProxyConn(t, db)
-				wg.Go(func() {
-					if _, err := io.Copy(conn, db); err != nil && !errors.Is(err, net.ErrClosed) {
-						t.Error(err)
-					}
-				})
-				if _, err := io.Copy(db, conn); err != nil && !errors.Is(err, net.ErrClosed) {
-					t.Error(err)
-				}
+				forwardDatabase(t, &wg, tls.Server(raw, cfg), upstream)
 			})
 		}
 	})
@@ -126,6 +109,28 @@ func proxyDatabase(t *testing.T, u *url.URL, upstream string) {
 func closeProxyConn(t *testing.T, conn net.Conn) {
 	t.Helper()
 	if err := conn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+		t.Error(err)
+	}
+}
+
+func forwardDatabase(t *testing.T, wg *sync.WaitGroup, conn *tls.Conn, upstream string) {
+	t.Helper()
+	defer closeProxyConn(t, conn)
+	if handshakeErr := conn.HandshakeContext(t.Context()); handshakeErr != nil {
+		return
+	}
+	db, err := new(net.Dialer).DialContext(t.Context(), "tcp", upstream)
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	defer closeProxyConn(t, db)
+	wg.Go(func() {
+		if _, err := io.Copy(conn, db); err != nil && !errors.Is(err, net.ErrClosed) {
+			t.Error(err)
+		}
+	})
+	if _, err := io.Copy(db, conn); err != nil && !errors.Is(err, net.ErrClosed) {
 		t.Error(err)
 	}
 }

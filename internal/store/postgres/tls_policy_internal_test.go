@@ -4,6 +4,8 @@ import (
 	"crypto/tls"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
@@ -37,13 +39,18 @@ func TestPoolTLSUsesPolicy(t *testing.T) {
 			if conn.TLSConfig == nil || conn.TLSConfig.MinVersion != tc.first {
 				t.Fatalf("want minimum %s on first host", tls.VersionName(tc.first))
 			}
-			if tc.second != 0 &&
-				(len(conn.Fallbacks) != 1 || conn.Fallbacks[0].TLSConfig == nil || conn.Fallbacks[0].TLSConfig.MinVersion != tc.second) {
-				t.Fatalf("want minimum %s on second host", tls.VersionName(tc.second))
-			}
-			if tc.mode == "prefer" && (len(conn.Fallbacks) != 1 || conn.Fallbacks[0].TLSConfig != nil) {
-				t.Fatal("missing plain fallback")
-			}
+			checkFallback(t, conn.Fallbacks, tc.second, tc.mode)
 		})
+	}
+}
+
+func checkFallback(t *testing.T, hosts []*pgconn.FallbackConfig, version uint16, mode string) {
+	t.Helper()
+	if version != 0 &&
+		(len(hosts) != 1 || hosts[0].TLSConfig == nil || hosts[0].TLSConfig.MinVersion != version) {
+		t.Fatalf("want minimum %s on second host", tls.VersionName(version))
+	}
+	if mode == "prefer" && (len(hosts) != 1 || hosts[0].TLSConfig != nil) {
+		t.Fatal("missing plain fallback")
 	}
 }

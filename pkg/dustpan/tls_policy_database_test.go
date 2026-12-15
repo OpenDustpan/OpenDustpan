@@ -13,10 +13,20 @@ import (
 
 func TestServerDatabaseUsesPolicy(t *testing.T) {
 	t.Parallel()
+	for _, version := range []uint16{tls.VersionTLS12, tls.VersionTLS13} {
+		t.Run(tls.VersionName(version), func(t *testing.T) {
+			t.Parallel()
+			checkServerDatabaseUsesPolicy(t, version)
+		})
+	}
+}
+
+func checkServerDatabaseUsesPolicy(t *testing.T, version uint16) {
+	t.Helper()
 	srv := httptest.NewUnstartedServer(http.NotFoundHandler())
 	srv.TLS = &tls.Config{
-		MinVersion: tls.VersionTLS12,
-		MaxVersion: tls.VersionTLS12,
+		MinVersion: version,
+		MaxVersion: version,
 		NextProtos: []string{"postgresql"},
 	}
 	srv.StartTLS()
@@ -28,7 +38,7 @@ func TestServerDatabaseUsesPolicy(t *testing.T) {
 		policy  tlspolicy.Policy
 		refused bool
 	}{
-		{"default", tlspolicy.Policy{}, true}, {"exception", policyOf(t, false, dest), false},
+		{"default", tlspolicy.Policy{}, version == tls.VersionTLS12}, {"exception", policyOf(t, false, dest), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
