@@ -23,6 +23,7 @@ import (
 	"opendustpan.org/opendustpan/internal/egress/egresshttp"
 	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/session"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // Limits and fixed values of the method.
@@ -163,7 +164,7 @@ func New(cfg Config) (*Method, error) {
 	}
 
 	client := egresshttp.ClientWith(cfg.Rules, egress.NoRedirect, egress.HTTPSOnly,
-		egresshttp.Options{RootCAs: cfg.RootCAs, Resolver: cfg.Resolver})
+		egresshttp.Options{TLS: tlspolicy.Policy{}, RootCAs: cfg.RootCAs, Resolver: cfg.Resolver})
 	client.Timeout = timeout
 
 	return &Method{

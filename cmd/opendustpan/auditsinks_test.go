@@ -23,6 +23,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/logsink"
 	"opendustpan.org/opendustpan/pkg/logsink/webhook"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // noEnv is a lookup that finds no variable.
@@ -418,7 +419,11 @@ func TestOTLPSinkRefusesBlockedAddress(t *testing.T) {
 
 	cfg := auditSinkConfig(nil, noEnv, nil)
 	cfg.rules = egress.Rules{Allow: nil, LoopbackForTests: false}
-	cfg.options = egresshttp.Options{RootCAs: serverPool(t, requests.srv), Resolver: loopbackResolver(t)}
+	cfg.options = egresshttp.Options{
+		TLS:      tlspolicy.Policy{},
+		RootCAs:  serverPool(t, requests.srv),
+		Resolver: loopbackResolver(t),
+	}
 
 	sink, err := openOTLPSink("https://example.com:"+serverPort(t, requests.srv), cfg)
 	if err != nil {
@@ -480,7 +485,7 @@ func TestWebhookSinkStopsASlowReceiver(t *testing.T) {
 
 	cfg := auditSinkConfig(nil, envOf(map[string]string{webhookSecretEnvVar: "s3cret"}), nil)
 	cfg.rules = egress.Rules{Allow: nil, LoopbackForTests: true}
-	cfg.options = egresshttp.Options{RootCAs: serverPool(t, srv), Resolver: nil}
+	cfg.options = egresshttp.Options{TLS: tlspolicy.Policy{}, RootCAs: serverPool(t, srv), Resolver: nil}
 
 	client := sinkClient(cfg)
 	if client.Timeout != egress.Timeout {
@@ -540,7 +545,11 @@ func blockedWebhookSink(t *testing.T) (*webhook.Sink, *atomic.Int32) {
 
 	cfg := auditSinkConfig(nil, envOf(map[string]string{webhookSecretEnvVar: "s3cret"}), nil)
 	cfg.rules = egress.Rules{Allow: nil, LoopbackForTests: false}
-	cfg.options = egresshttp.Options{RootCAs: serverPool(t, requests.srv), Resolver: loopbackResolver(t)}
+	cfg.options = egresshttp.Options{
+		TLS:      tlspolicy.Policy{},
+		RootCAs:  serverPool(t, requests.srv),
+		Resolver: loopbackResolver(t),
+	}
 
 	sink, err := openWebhookSink("https://example.com:"+serverPort(t, requests.srv)+"/hook", cfg)
 	if err != nil {

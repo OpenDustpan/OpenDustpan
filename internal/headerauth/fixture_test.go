@@ -30,6 +30,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/session/sessiontest"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // Values of the test proxy.
@@ -323,7 +324,7 @@ func (ks *keyServer) client(t *testing.T, rules egress.Rules) *http.Client {
 		rules,
 		egress.NoRedirect,
 		egress.HTTPSOnly,
-		egresshttp.Options{RootCAs: pool, Resolver: nil},
+		egresshttp.Options{TLS: tlspolicy.Policy{}, RootCAs: pool, Resolver: nil},
 	)
 	t.Cleanup(c.CloseIdleConnections)
 

@@ -14,6 +14,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/egress/egresshttp"
 	"opendustpan.org/opendustpan/pkg/egress"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 const (
@@ -283,8 +284,13 @@ func TestResolvedAddressAllowedConnects(t *testing.T) {
 
 	c := egresshttp.ClientWith(
 		egress.Rules{Allow: nil, LoopbackForTests: true},
-		egress.NoRedirect, egress.HTTPOrHTTPS,
-		egresshttp.Options{RootCAs: nil, Resolver: fakeResolver(t, []netip.Addr{netip.MustParseAddr("127.0.0.1")})},
+		egress.NoRedirect,
+		egress.HTTPOrHTTPS,
+		egresshttp.Options{
+			TLS:      tlspolicy.Policy{},
+			RootCAs:  nil,
+			Resolver: fakeResolver(t, []netip.Addr{netip.MustParseAddr("127.0.0.1")}),
+		},
 	)
 	t.Cleanup(c.CloseIdleConnections)
 
@@ -324,7 +330,7 @@ func dialHost(t *testing.T, answers []netip.Addr, timeout time.Duration) error {
 	c := egresshttp.ClientWith(
 		egress.Rules{Allow: nil, LoopbackForTests: false},
 		egress.NoRedirect, egress.HTTPOrHTTPS,
-		egresshttp.Options{RootCAs: nil, Resolver: fakeResolver(t, answers)},
+		egresshttp.Options{TLS: tlspolicy.Policy{}, RootCAs: nil, Resolver: fakeResolver(t, answers)},
 	)
 	t.Cleanup(c.CloseIdleConnections)
 
