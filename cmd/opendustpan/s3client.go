@@ -32,7 +32,10 @@ func s3ClientWithRoots(p tlspolicy.Policy, roots *x509.CertPool) *http.Client {
 	strict.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		cfg := strict.TLSClientConfig.Clone()
 		cfg.MinVersion = p.MinVersionFor(addr)
-		dialer := tls.Dialer{NetDialer: &net.Dialer{Timeout: 30 * time.Second}, Config: cfg}
+		const dialTimeout = 30 * time.Second
+		var networkDialer net.Dialer
+		networkDialer.Timeout = dialTimeout
+		dialer := tls.Dialer{NetDialer: &networkDialer, Config: cfg}
 		conn, err := dialer.DialContext(ctx, network, addr)
 		if err != nil {
 			return nil, tlspolicy.WrapHandshake(err, addr, "--tls12-destinations")

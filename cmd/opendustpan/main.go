@@ -1181,7 +1181,17 @@ func (f *serveFlags) openBlobStores(
 		closeLiveStore(ctx, logger, blobs)
 		return nil, nil, policyErr
 	}
-	target, err := openBackupTarget(ctx, f.backupTarget, f.s3Endpoint, f.s3Region, policy, logger)
+	target, err := openBackupTarget(
+		ctx,
+		s3StoreConfig{
+			raw:      f.backupTarget,
+			endpoint: f.s3Endpoint,
+			region:   f.s3Region,
+			tls:      policy,
+			formErr:  errBackupTarget,
+		},
+		logger,
+	)
 	if err != nil {
 		closeLiveStore(ctx, logger, blobs)
 
@@ -1467,7 +1477,8 @@ func openBlobs(ctx context.Context, cfg blobOpenConfig, logger *slog.Logger) (bl
 			raw:      trimmed,
 			endpoint: cfg.endpoint,
 			region:   cfg.region,
-			tls:      cfg.tls, formErr: errBlobStore,
+			tls:      cfg.tls,
+			formErr:  errBlobStore,
 		}, logger)
 	}
 
@@ -1655,22 +1666,17 @@ func openS3Store(ctx context.Context, cfg s3StoreConfig, logger *slog.Logger) (b
 //nolint:nilnil,ireturn // No target without an error means backups stay off; the adapter is chosen at runtime.
 func openBackupTarget(
 	ctx context.Context,
-	raw, endpoint, region string,
-	policy tlspolicy.Policy,
+	cfg s3StoreConfig,
 	logger *slog.Logger,
 ) (blob.Store, error) {
-	trimmed := strings.TrimSpace(raw)
+	trimmed := strings.TrimSpace(cfg.raw)
 	if trimmed == "" {
 		return nil, nil
 	}
 
 	if strings.HasPrefix(trimmed, "s3://") {
-		return openS3Store(ctx, s3StoreConfig{
-			raw:      trimmed,
-			endpoint: endpoint,
-			region:   region,
-			tls:      policy, formErr: errBackupTarget,
-		}, logger)
+		cfg.raw = trimmed
+		return openS3Store(ctx, cfg, logger)
 	}
 
 	dir, ok := strings.CutPrefix(trimmed, "dir:")
