@@ -144,7 +144,6 @@ func TestOnePollAtATime(t *testing.T) {
 		waiting *protocol.Work
 	)
 
-	started := time.Now()
 	wg.Go(func() { waiting = r.poll(3 * time.Second) })
 
 	pause(t, 300*time.Millisecond)
@@ -163,11 +162,13 @@ func TestOnePollAtATime(t *testing.T) {
 	}
 
 	e.startOperation(pool)
+	pause(t, 100*time.Millisecond)
+	status, body = r.call(protocol.PathPoll, protocol.PollRequest{Wait: 0, AssignmentVersion: runner.AssignmentVersion})
+	if status != http.StatusTooManyRequests {
+		t.Errorf("poll during drain = %d %s, want the first poll still open", status, body)
+	}
 	wg.Wait()
 
-	if time.Since(started) < 3*time.Second {
-		t.Fatal("drain ended the wait early")
-	}
 	if waiting != nil {
 		t.Fatalf("poll of a runner that drained during the poll = %+v, want 204", waiting)
 	}

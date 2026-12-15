@@ -87,25 +87,29 @@ func runnerLoopScenario(t *testing.T, env *e2e.Env) {
 	rn := joinLoopRunner(t, env, rec, poolID)
 	rec.runnerID = rn.id
 
+	pollCtx, stopPoll := context.WithTimeout(t.Context(), loopLimit)
+	defer stopPoll()
 	done := make(chan error, 1)
 	go func() { done <- runClaimLoop(t, env, rn, rec) }()
 	select {
 	case <-rec.polling:
 	case err := <-done:
 		t.Fatalf("runner ended before poll: %v", err)
-	case <-time.After(loopLimit):
+	case <-pollCtx.Done():
 		t.Fatal("no poll")
 	}
 	// Allow the request to reach the server before dispatch.
-	<-time.After(200 * time.Millisecond)
+	<-time.NewTimer(200 * time.Millisecond).C
 	jobID := startLoopJob(t, env)
 	maxWait := time.Second
 	if env.HAEnabled() {
 		maxWait = loopPollWait
 	}
+	claimCtx, stopClaim := context.WithTimeout(t.Context(), maxWait)
+	defer stopClaim()
 	select {
 	case <-rec.claimed:
-	case <-time.After(maxWait):
+	case <-claimCtx.Done():
 		t.Errorf("no claim within %s of dispatch", maxWait)
 	}
 	if err := <-done; err != nil {

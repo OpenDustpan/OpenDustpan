@@ -40,7 +40,7 @@ func TestEleventhPollGets429(t *testing.T) {
 func checkPollLimit(t *testing.T, b backend) {
 	t.Helper()
 
-	now := time.Now().Truncate(time.Second)
+	now := fresh(t).at.Truncate(time.Second)
 	e := newEnvServing(t, b.open, func(_ stores, o *serveOptions) { o.now = func() time.Time { return now } })
 	pool := e.createPool()
 	r := joinedBuilder(t, e, pool, "builder-1")
@@ -83,7 +83,7 @@ func TestFiftyFirstSessionRequestGets429(t *testing.T) {
 	for _, b := range backends() {
 		t.Run(b.name, func(t *testing.T) {
 			t.Parallel()
-			now := time.Now()
+			now := fresh(t).at
 			s := newSessionEnvWith(t, b, func(cfg *runnerapi.Config) { cfg.Now = func() time.Time { return now } })
 			l := s.launch()
 			bad := l.post(protocol.PathSessionRenew, nil)

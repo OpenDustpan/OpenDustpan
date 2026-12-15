@@ -53,7 +53,7 @@ func checkWaitingPolls(t *testing.T, b backend) {
 		go func() { done <- r.poll(4 * time.Second) }()
 		select {
 		case <-attempt:
-		case <-time.After(3 * time.Second):
+		case <-pollTimeout(t, 3*time.Second):
 			t.Fatal("no immediate claim")
 		}
 	}
@@ -61,7 +61,7 @@ func checkWaitingPolls(t *testing.T, b backend) {
 	select {
 	case <-attempt:
 		t.Error("unrelated kind woke poll")
-	case <-time.After(50 * time.Millisecond):
+	case <-pollTimeout(t, 50*time.Millisecond):
 	}
 	e.startOperation(pool)
 	select {
@@ -69,7 +69,7 @@ func checkWaitingPolls(t *testing.T, b backend) {
 		if w == nil {
 			t.Error("empty poll")
 		}
-	case <-time.After(time.Second):
+	case <-pollTimeout(t, time.Second):
 		t.Error("no work within one second")
 		<-done
 	}
@@ -86,7 +86,7 @@ func requireBroadcast(t *testing.T, attempt <-chan struct{}) {
 	for range 2 {
 		select {
 		case <-attempt:
-		case <-time.After(time.Second):
+		case <-pollTimeout(t, time.Second):
 			t.Fatal("missing claim after broadcast")
 		}
 	}
@@ -167,11 +167,19 @@ func TestPollRetriesAfterLostSignal(t *testing.T) {
 	go func() { done <- r.poll(2 * time.Second) }()
 	select {
 	case <-attempt:
-	case <-time.After(time.Second):
+	case <-pollTimeout(t, time.Second):
 		t.Fatal("first claim did not run")
 	}
 	e.startOperation(pool)
 	if <-done == nil {
 		t.Fatal("timer missed work")
 	}
+}
+
+// Bound waits on the real HTTP server and stop the timer when the test ends.
+func pollTimeout(t *testing.T, wait time.Duration) <-chan struct{} {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), wait)
+	t.Cleanup(cancel)
+	return ctx.Done()
 }
