@@ -63,13 +63,14 @@ The `Location` header names the job.
 | Status | Code | Meaning |
 | --- | --- | --- |
 | 400 | `request.body-invalid` | The body or the header is not valid. |
-| 400 | `job.invalid` | The pool or the location is not valid, or the reason is not valid. |
+| 400 | `job.invalid` | The pool name, the location or the reason is not valid. |
 | 403 | | The caller lacks an action. |
 | 403 | `access.ip-not-allowed` | The client address is outside the IP allowlist of the namespace. The read of the drift status answers this code too. |
 | 403 | `job.policy-denied`, `job.gate-enforced`, `job.agent-denied` | A rule of the server refuses the start. |
+| 409 | `runner.pool-required` | The namespace has no runner pool with the purpose `jobs` or the selected pool cannot run jobs there. See the [command to make a pool](../guides/runner-pools.md#make-a-pool). |
 | 409 | `job.frozen`, `namespace.fenced` | A freeze or a failover refuses the start. |
 | 409 | `drift.start-conflict` | The same caller started a drift check of this workspace in the same minute with another pool, location or reason. Wait one minute, or send the same request again. |
-| 422 | `job.unsupported` | The server cannot start this job: no pool, more than one pool, no code location, or a tool with no refresh-only plan. |
+| 422 | `job.unsupported` | The start selects no pool from multiple pools for jobs, the request has no code location, or the tool has no refresh-only plan. |
 | 429 | `job.limit` | The namespace has too many open jobs. |
 
 A start writes one audit entry in the same transaction as the job. Each refusal of
