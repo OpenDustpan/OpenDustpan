@@ -30,6 +30,7 @@ Changed by:
 - ADR 299 changes decisions 12 and 15: the `job.review-watch` poll ends.
 - ADR 314 extends: what a job is for.
 - ADR 353 extends decision 4: a fifth phase kind, check.
+- ADR 416 changes decisions 2 and 20: remove the Terragrunt discovery job and token exceptions.
 .
 ## Context
 

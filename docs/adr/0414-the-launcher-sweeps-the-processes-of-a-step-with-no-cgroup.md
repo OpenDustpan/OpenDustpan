@@ -2,6 +2,10 @@
 
 Status: accepted · 2026-12-05. Records a decision of the project owner of 5 December 2026, relayed by the lead
 
+Changed by:
+
+- ADR 416 changes decision 2: the workload supervisor runs as PID 1 on Kubernetes.
+
 Changes:
 
 - Extends ADR 134 decision 2: the launcher binary also runs as the sweep helper of a separate step user.

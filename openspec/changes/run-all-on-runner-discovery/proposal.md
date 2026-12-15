@@ -3,6 +3,8 @@ version: 4
 ---
 Issue: #4100.
 
+**Superseded by ADR 416. Do not schedule this draft.** See [native Terragrunt](../operation-terragrunt/proposal.md). The text below records the earlier design.
+
 Roadmap: `docs/roadmap.md:720` (Run-all on a runner).
 
 ## Why
@@ -221,7 +223,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 ## Open questions
 
-Open questions: none.
+Retired. ADR 416 replaces this discovery workflow.
 
 Questions considered and answered:
 

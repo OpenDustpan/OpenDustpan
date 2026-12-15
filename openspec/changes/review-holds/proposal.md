@@ -3,6 +3,8 @@ version: 4
 ---
 Issue: #4100.
 
+**Superseded by ADR 416. Do not schedule this draft.** See [native Terragrunt](../operation-terragrunt/proposal.md). The text below records the earlier design.
+
 Roadmap: `docs/roadmap.md:729` (The review holds).
 
 ## Why
@@ -146,7 +148,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Effect: the change uses the existing apply route and its status codes. ADR 210 gives the path under `/api/dustpan/v1/namespaces/{namespace}/change-orders/{id}`.
 - Conflict: none.
 
-Open questions: none.
+Open questions: Retired under ADR 416.
 
 Questions considered and answered:
 

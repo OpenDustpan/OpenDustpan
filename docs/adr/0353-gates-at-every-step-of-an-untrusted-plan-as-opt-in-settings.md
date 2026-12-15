@@ -2,6 +2,10 @@
 
 Status: accepted · 2026-11-07. Decided by the project owner on 7 November 2026
 
+Changed by:
+
+- ADR 418 extends decision 4: select the execution settings before a preview.
+
 Changes:
 
 - Changes ADR 213 decision 2: a trusted source needs more than a branch name in `protectedBranches`. A team can use `proxy-only` credentials for jobs of an untrusted source.

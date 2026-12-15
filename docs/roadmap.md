@@ -679,60 +679,24 @@ fact that it names.
    in the same step. The inventory (C1) may name more features. Each one
    that the owner did not exempt gets its own check here.
 
-## Milestone 9. Native run-all: fan-out applies
+## Milestone 9. Native Terragrunt execution
 
-**Goal.** A team that uses Terragrunt can run `terragrunt run-all` and keep
-one reviewed change for many units. Locally and in the CI of the team, the
-command keeps working unchanged. On OpenDustpan runners, a discovery job finds
-the Terragrunt units, and a shim turns the command into one job for each unit,
-under a change order. No runner applies all the units in one process
-([ADR 304](adr/0304-native-run-all-fan-out-applies-in-milestone-9.md)).
+A team runs the same Terragrunt command locally, in CI and on a runner.
+[ADR 416](adr/0416-one-environment-per-operation.md) supersedes the earlier
+discovery and fan-out design. Keep the existing profiles and blueprints guide
+and document when a team needs separate operations for distinct identities.
 
-Milestone 9 comes after milestone 8. Profiles and blueprints stay the
-recommended path. OpenDustpan supports Terragrunt for teams that already use
-it.
+**Exit test.** On Linux with PostgreSQL, run real Terragrunt and OpenTofu
+against the binary over TLS. Use a test provider that records each call.
 
-**Design first.** [RFC 115](rfc/0115-terragrunt-run-all-fan-out-on-runners.md)
-comes before any code. Its scope is: unit discovery, dependency order (ordered
-apply jobs, or a change order that does not order its apply jobs), and a
-failure in one unit. The project owner accepted it on 2026-12-05 as [ADR 401](adr/0401-run-all-on-runners-discovers-units-orders-applies-and-skips-dependents.md).
-
-**Scope.**
-
-- Locally and in the CI of a team: `terragrunt run-all` works with no change.
-  Each Terragrunt unit talks to its own workspace.
-- On runners: a discovery job and a shim in the runner and the launcher. The
-  shim uses only the change order API. It turns `terragrunt run-all` into one
-  job for each Terragrunt unit, under a change order. The TFE-compatible API
-  adapter has no run-all logic.
-- The documentation: a guide for Terragrunt with OpenDustpan, and a page that
-  says why profiles and blueprints stay the recommended path.
-
-**Exit test.** On Linux, on PostgreSQL, through the real binary over TLS,
-with real OpenTofu, real Terragrunt and a test provider that records each
-call with a time, the e2e suite does these steps. Each step passes or fails on
-the fact that it names.
-
-1. **Local run-all.** `terragrunt run-all apply` on a laptop over 3 units.
-   Pass: 3 workspaces, each with 1 new state version and 1 history entry, and
-   no change order.
-2. **Run-all in the CI of a team.** The same command in a CI job. Pass: the
-   result of step 1.
-3. **Run-all on a runner.** `terragrunt run-all apply` over 3 units on an
-   OpenDustpan runner. Pass: 1 discovery job, 1 change order, 3 plan jobs and
-   3 apply jobs, each on its own unit. Each unit has 1 new state version and
-   1 history entry. The call record of the test provider shows no unit applied
-   by the job of another unit.
-4. **The record names the cause.** Pass: the history entry and the audit
-   entry of each plan job and each apply job name the discovery job, the
-   principal that requested the wrapper job, and the reason "terragrunt
-   run-all fan-out".
-5. **The review holds.** Pass: the apply jobs start only after the apply
-   request of a person, and the call record of the test provider has no apply
-   call before it.
-6. **A failure in one unit.** One of the 3 units fails at the apply. Pass: the
-   failed unit has a failed apply job and no new state version, its dependents
-   end `skipped` with a reason that names it, and the other units apply ([ADR 401](adr/0401-run-all-on-runners-discovers-units-orders-applies-and-skips-dependents.md)).
+1. Run three units locally and in CI. Verify separate locks, state versions
+   and history for each workspace. No change order starts automatically.
+2. Run the same command in one runner environment. Check one invocation,
+   no discovery job and no provider change before the required approval.
+   Trace each workspace write to the original operation and principal.
+3. Refuse an unauthorised workspace. Exercise a partial failure and compare
+   the order and result with native Terragrunt. Report the failure and
+   preserve committed state. Never replay a changing invocation on takeover.
 
 ## Milestone 10. Agents: Dusty, MCP and agent principals
 

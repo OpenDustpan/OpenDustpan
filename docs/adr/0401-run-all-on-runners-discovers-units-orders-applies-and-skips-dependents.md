@@ -1,6 +1,10 @@
 # 401. Run-all on runners discovers units, orders applies and skips dependents
 
-Status: accepted · 2026-12-05. Records the decision of the project owner of 5 December 2026 on RFC 115
+Status: superseded by ADR 416 · accepted 2026-12-05. Records the decision of the project owner of 5 December 2026 on RFC 115
+
+Changed by:
+
+- ADR 416 supersedes: Terragrunt owns discovery, order and failure handling.
 
 Changes:
 

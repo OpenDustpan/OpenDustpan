@@ -2,6 +2,11 @@
 
 Status: accepted · 2026-12-05. Records a decision of the project owner of 5 December 2026, from RFC 143
 
+Changed by:
+
+- ADR 417 extends decision 4: select the source of execution settings independently of the rules.
+- ADR 418 extends decision 2: only execution settings can come from the proposed revision.
+
 Changes:
 
 - Changes ADR 230 decision 1: a gate or an approval rule can also live in a profile. It can also live in a repository file on the protected branch.

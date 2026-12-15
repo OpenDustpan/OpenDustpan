@@ -7,6 +7,8 @@ Changed by:
 - ADR 310 changes decision 8: `state rm` and `state mv` as jobs.
 - ADR 401 changes decision 6: the discovery job kind, and the token of a discovery job gets no grant on the namespace.
 - ADR 401 changes decision 10: RFC 115 answers the open points of the shim.
+- ADR 416 supersedes decisions 3, 5, 6, 7 and 10: Terragrunt runs the whole invocation.
+- ADR 416 changes decision 8: remove only the fan-out job rule.
 
 Changes:
 
