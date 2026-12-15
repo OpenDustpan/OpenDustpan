@@ -1098,7 +1098,11 @@ func (f *serveFlags) serveWithStores(
 		defer closeTargetStore(ctx, logger, backupTarget)
 	}
 
-	sinks, err := openAuditSinks(f.auditSinks, blobs, os.LookupEnv, f.auditSinkRanges)
+	policy, policyErr := f.buildTLSPolicy()
+	if policyErr != nil {
+		return policyErr
+	}
+	sinks, err := openAuditSinks(policy, f.auditSinks, blobs, os.LookupEnv, f.auditSinkRanges)
 	if err != nil {
 		return err
 	}
@@ -1809,7 +1813,12 @@ func (f *serveFlags) appLogFor(stderr io.Writer) (appLog, error) {
 		return appLog{}, err
 	}
 
+	policy, policyErr := f.buildTLSPolicy()
+	if policyErr != nil {
+		return appLog{}, policyErr
+	}
 	return newAppLog(f.logSinks, logLevelOf(f.logLevel), f.logFormat, stderr, sinkEnv{
+		tls:    policy,
 		lookup: os.LookupEnv, ranges: f.auditSinkRanges,
 	})
 }

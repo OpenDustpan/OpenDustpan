@@ -54,7 +54,7 @@ func openTestSinks(t *testing.T, items []string, lookup func(string) (string, bo
 		}
 	})
 
-	sinks, err := openAuditSinks(items, blobs, lookup, nil)
+	sinks, err := openAuditSinks(tlspolicy.Policy{}, items, blobs, lookup, nil)
 	if err == nil {
 		t.Cleanup(func() {
 			if closeErr := sinks.close(); closeErr != nil {
@@ -417,7 +417,7 @@ func TestOTLPSinkRefusesBlockedAddress(t *testing.T) {
 
 	requests := startCountingReceiver(t)
 
-	cfg := auditSinkConfig(nil, noEnv, nil)
+	cfg := auditSinkConfig(tlspolicy.Policy{}, nil, noEnv, nil)
 	cfg.rules = egress.Rules{Allow: nil, LoopbackForTests: false}
 	cfg.options = egresshttp.Options{
 		TLS:      tlspolicy.Policy{},
@@ -483,7 +483,7 @@ func TestWebhookSinkStopsASlowReceiver(t *testing.T) {
 	t.Cleanup(srv.Close)
 	t.Cleanup(func() { close(release) })
 
-	cfg := auditSinkConfig(nil, envOf(map[string]string{webhookSecretEnvVar: "s3cret"}), nil)
+	cfg := auditSinkConfig(tlspolicy.Policy{}, nil, envOf(map[string]string{webhookSecretEnvVar: "s3cret"}), nil)
 	cfg.rules = egress.Rules{Allow: nil, LoopbackForTests: true}
 	cfg.options = egresshttp.Options{TLS: tlspolicy.Policy{}, RootCAs: serverPool(t, srv), Resolver: nil}
 
@@ -543,7 +543,7 @@ func blockedWebhookSink(t *testing.T) (*webhook.Sink, *atomic.Int32) {
 
 	requests := startCountingReceiver(t)
 
-	cfg := auditSinkConfig(nil, envOf(map[string]string{webhookSecretEnvVar: "s3cret"}), nil)
+	cfg := auditSinkConfig(tlspolicy.Policy{}, nil, envOf(map[string]string{webhookSecretEnvVar: "s3cret"}), nil)
 	cfg.rules = egress.Rules{Allow: nil, LoopbackForTests: false}
 	cfg.options = egresshttp.Options{
 		TLS:      tlspolicy.Policy{},

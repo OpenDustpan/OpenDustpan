@@ -21,7 +21,7 @@ type Client struct {
 var _ issuersvc.Fetcher = (*Client)(nil)
 
 // New returns a Client over c. c must apply the egress rules
-// (egresshttp.Client).
+// (egresshttp.Client with the TLS policy of the server).
 func New(c *http.Client) *Client {
 	return &Client{http: c}
 }

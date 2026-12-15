@@ -30,6 +30,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/installation"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // devNamespace is the namespace that dev makes, so the first stack or
@@ -266,7 +267,7 @@ func (r *devRun) run(ctx context.Context) error {
 	r.logGate = &gateWriter{w: r.stderr, buf: bytes.Buffer{}, mu: sync.Mutex{}, pass: false}
 
 	app, err := newAppLog( //nolint:contextcheck // The log writers outlive this call; close bounds them.
-		nil, level, r.flags.logFormat, r.logGate, sinkEnv{lookup: r.proc.lookup, ranges: nil},
+		nil, level, r.flags.logFormat, r.logGate, sinkEnv{tls: tlspolicy.Policy{}, lookup: r.proc.lookup, ranges: nil},
 	)
 	if err != nil {
 		return err

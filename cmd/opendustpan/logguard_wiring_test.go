@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // guardEscape is the forged message as the guard writes it: a backslash
@@ -38,7 +40,7 @@ func TestAppLogEscapesHiddenRunesBeforeEachHandler(t *testing.T) {
 				slog.LevelInfo,
 				format,
 				&stderr,
-				sinkEnv{lookup: noEnv, ranges: nil},
+				sinkEnv{tls: tlspolicy.Policy{}, lookup: noEnv, ranges: nil},
 			)
 			if err != nil {
 				t.Fatalf("new app log: %v", err)

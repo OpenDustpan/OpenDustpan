@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/dustpan"
 	"opendustpan.org/opendustpan/pkg/installation"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // devResetCommand is the subcommand of dev that starts a data directory again
@@ -130,7 +131,7 @@ func devReset(ctx context.Context, args []string, stderr io.Writer, proc devProc
 	}
 
 	app, err := newAppLog( //nolint:contextcheck // The log writers outlive this call; close bounds them.
-		nil, slog.LevelInfo, "text", stderr, sinkEnv{lookup: proc.lookup, ranges: nil},
+		nil, slog.LevelInfo, "text", stderr, sinkEnv{tls: tlspolicy.Policy{}, lookup: proc.lookup, ranges: nil},
 	)
 	if err != nil {
 		return err

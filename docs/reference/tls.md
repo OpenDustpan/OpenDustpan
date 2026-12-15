@@ -1,8 +1,8 @@
 # TLS versions
 
-The listener of OpenDustpan uses TLS 1.3 by default. PostgreSQL and S3 connections
+The listener of OpenDustpan uses TLS 1.3 by default. PostgreSQL, S3 and outgoing HTTP connections
 also require TLS 1.3 when they use TLS. Set `--allow-tls12` to allow TLS 1.2
-on all three. TLS 1.2 is the
+on these connections. TLS 1.2 is the
 lowest version. No setting allows TLS 1.1 or TLS 1.0.
 
 The server never retries a connection with TLS 1.2 by itself. A handshake that
@@ -30,13 +30,15 @@ source of each setting. Read it with `GET /api/dustpan/v1/settings`.
 
 | Setting | Connections |
 | --- | --- |
-| `--allow-tls12` | The listener, PostgreSQL, the S3 blob store and the S3 backup target. |
-| `--tls12-destinations` | The listed PostgreSQL hosts and S3 endpoints. A key does not change the listener. |
+| `--allow-tls12` | The listener, PostgreSQL, the S3 blob store and the S3 backup target and outgoing HTTPS requests. |
+| `--tls12-destinations` | The listed PostgreSQL hosts, S3 endpoints and HTTPS destinations. A key does not change the listener. |
 
 Each PostgreSQL host has its own key, including a fallback host.
 Use `sslmode=verify-full` because `sslmode=prefer` and `sslmode=allow`
 can connect without TLS. The version policy applies only to TLS connections.
-Other outgoing connections of the server still accept TLS 1.2 or later.
+The HTTP policy covers webhooks, chat, audit and application log sinks,
+issuer requests, trust keys, CAS and GitHub. Each redirect needs its own
+match. A TLS exception gives no permission to reach a blocked address.
 
 ## CLI connections
 

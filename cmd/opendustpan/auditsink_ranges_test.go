@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/egress"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // TestServeRefusesHostileAuditSinkRanges sends a range that opens the
@@ -97,7 +98,7 @@ func TestAuditSinkRangesOpenTheWebhook(t *testing.T) {
 	ranges := []netip.Prefix{netip.MustParsePrefix("10.20.0.0/16")}
 	const item = "webhook:https://10.20.0.5/hook"
 
-	sinks, err := openAuditSinks([]string{item}, nil, lookup, ranges)
+	sinks, err := openAuditSinks(tlspolicy.Policy{}, []string{item}, nil, lookup, ranges)
 	if err != nil {
 		t.Fatalf("open a webhook sink on an allowed range: %v", err)
 	}
@@ -108,7 +109,7 @@ func TestAuditSinkRangesOpenTheWebhook(t *testing.T) {
 		}
 	})
 
-	_, err = openAuditSinks([]string{item}, nil, lookup, nil)
+	_, err = openAuditSinks(tlspolicy.Policy{}, []string{item}, nil, lookup, nil)
 	if !errors.Is(err, errAuditSink) || !errors.Is(err, egress.ErrRefused) {
 		t.Fatalf("open a webhook sink without a range: got %v, want a refusal", err)
 	}
@@ -124,7 +125,13 @@ func TestAuditSinkRangesOpenTheLogSink(t *testing.T) {
 	ranges := []netip.Prefix{netip.MustParsePrefix("10.20.0.0/16")}
 	const item = "webhook:https://10.20.0.5/hook"
 
-	app, err := newAppLog([]string{item}, slog.LevelInfo, "json", io.Discard, sinkEnv{lookup: lookup, ranges: ranges})
+	app, err := newAppLog(
+		[]string{item},
+		slog.LevelInfo,
+		"json",
+		io.Discard,
+		sinkEnv{tls: tlspolicy.Policy{}, lookup: lookup, ranges: ranges},
+	)
 	if err != nil {
 		t.Fatalf("open a webhook log sink on an allowed range: %v", err)
 	}
@@ -135,7 +142,13 @@ func TestAuditSinkRangesOpenTheLogSink(t *testing.T) {
 		}
 	})
 
-	_, err = newAppLog([]string{item}, slog.LevelInfo, "json", io.Discard, sinkEnv{lookup: lookup, ranges: nil})
+	_, err = newAppLog(
+		[]string{item},
+		slog.LevelInfo,
+		"json",
+		io.Discard,
+		sinkEnv{tls: tlspolicy.Policy{}, lookup: lookup, ranges: nil},
+	)
 	if !errors.Is(err, errLogSink) || !errors.Is(err, egress.ErrRefused) {
 		t.Fatalf("open a webhook log sink without a range: got %v, want a refusal", err)
 	}

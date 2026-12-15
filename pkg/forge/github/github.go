@@ -37,6 +37,7 @@ const schemeHTTPS = "https"
 
 // Config holds the settings of an Opener.
 type Config struct {
+	TLS tlspolicy.Policy
 	// Rules are the outbound rules, with the ranges that the operator
 	// allows. The zero value allows no range.
 	Rules egress.Rules
@@ -86,7 +87,7 @@ func NewOpener(cfg Config) (*Opener, error) {
 		cfg.Rules,
 		egress.NoRedirect,
 		egress.HTTPSOnly,
-		egresshttp.Options{TLS: tlspolicy.Policy{}, RootCAs: cfg.RootCAs, Resolver: nil},
+		egresshttp.Options{TLS: cfg.TLS, RootCAs: cfg.RootCAs, Resolver: nil},
 	)
 
 	keepRedirectStatus(client)

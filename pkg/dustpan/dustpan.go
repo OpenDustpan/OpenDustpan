@@ -83,7 +83,6 @@ import (
 	blobcache "opendustpan.org/opendustpan/pkg/blob/cache"
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/drift"
-	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/forgelink"
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -807,7 +806,7 @@ func defaultSettings() *settings {
 		issuerStore:             nil,
 		issuerBaseURL:           "",
 		issuerOutbox:            nil,
-		sinks:                   sinkSettings{store: nil, senders: nil, ports: egress.Ports{}, reader: nil},
+		sinks:                   defaultSinkSettings(),
 		jobStore:                nil,
 		jobTokenStore:           nil,
 		triggerStore:            nil,

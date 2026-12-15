@@ -189,7 +189,9 @@ func newExchanger(svc services, cfg *settings, exchanges trustrule.ExchangeStore
 		own = svc.issuer
 	}
 
-	keys := trustkeys.New(trustkeys.Config{Rules: trustRuleEgress(cfg), RootCAs: cfg.trustRules.cas, Now: cfg.now})
+	keys := trustkeys.New(
+		trustkeys.Config{TLS: cfg.tlsPolicy, Rules: trustRuleEgress(cfg), RootCAs: cfg.trustRules.cas, Now: cfg.now},
+	)
 
 	x, err := trustrulesvc.NewExchanger(trustrulesvc.ExchangeConfig{
 		Rules: cfg.trustRules.store, Exchanges: exchanges, Namespaces: svc.namespaces, Principals: principals,

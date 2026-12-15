@@ -46,6 +46,7 @@ const (
 
 // Config holds the settings of a Fetcher.
 type Config struct {
+	TLS tlspolicy.Policy
 	// Rules are the egress rules. The zero value allows public addresses
 	// only.
 	Rules egress.Rules
@@ -93,7 +94,7 @@ func New(cfg Config) *Fetcher {
 	}
 
 	client := egresshttp.ClientWith(cfg.Rules, egress.NoRedirect, egress.HTTPSOnly,
-		egresshttp.Options{TLS: tlspolicy.Policy{}, RootCAs: cfg.RootCAs, Resolver: nil})
+		egresshttp.Options{TLS: cfg.TLS, RootCAs: cfg.RootCAs, Resolver: nil})
 
 	return &Fetcher{
 		client: client, rules: cfg.Rules, now: now, mu: sync.Mutex{}, cache: map[string]entry{},
