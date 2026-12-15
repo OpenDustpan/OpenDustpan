@@ -77,6 +77,11 @@ func WithStepTransactionBound(bound time.Duration) Option {
 	}
 }
 
+// SubscribeStarts reports starts committed through this store handle.
+func (o *DurableOperations) SubscribeStarts(kinds []durable.Kind) (<-chan struct{}, func()) {
+	return o.store.starts.Subscribe(kinds)
+}
+
 // Start implements durable.Store.
 func (o *DurableOperations) Start(ctx context.Context, req durable.StartRequest) (durable.Operation, bool, error) {
 	s := o.store
@@ -102,6 +107,10 @@ func (o *DurableOperations) Start(ctx context.Context, req durable.StartRequest)
 	})
 	if err != nil {
 		return durable.Operation{}, false, err
+	}
+
+	if created {
+		s.starts.Publish(req.Kind)
 	}
 
 	return op, created, nil

@@ -67,7 +67,11 @@ func (t envTransport) Do(ctx context.Context, req *session.Request) (*session.Re
 		return nil, fmt.Errorf("read %s %s: %w", req.Method, req.Path, err)
 	}
 
-	return &session.Response{Status: resp.StatusCode, Body: body, RetryAfter: 0}, nil
+	retry, parseErr := strconv.Atoi(resp.Header.Get("Retry-After"))
+	if parseErr != nil {
+		retry = 0
+	}
+	return &session.Response{Status: resp.StatusCode, Body: body, RetryAfter: time.Duration(retry) * time.Second}, nil
 }
 
 // protocolClient returns the client of the runner protocol of the harness:
@@ -256,11 +260,28 @@ func (r *FakeRunner) HandoffStatus(ctx context.Context, tb testing.TB, operation
 	return r.call(ctx, tb, path, nil)
 }
 
+// PollResponse returns the full answer to an immediate poll, including a refusal.
+func (r *FakeRunner) PollResponse(ctx context.Context, tb testing.TB) *session.Response {
+	tb.Helper()
+	return r.response(
+		ctx,
+		tb,
+		protocol.PathPoll,
+		protocol.PollRequest{Wait: 0, AssignmentVersion: runner.AssignmentVersion},
+	)
+}
+
 // call sends a POST of the runner with a JSON body (nil sends none), signed
 // with the key of the runner, and returns the status and the body.
 func (r *FakeRunner) call(ctx context.Context, tb testing.TB, path string, body any) (int, []byte) {
 	tb.Helper()
 
+	resp := r.response(ctx, tb, path, body)
+	return resp.Status, resp.Body
+}
+
+func (r *FakeRunner) response(ctx context.Context, tb testing.TB, path string, body any) *session.Response {
+	tb.Helper()
 	var raw []byte
 
 	if body != nil {
@@ -278,7 +299,7 @@ func (r *FakeRunner) call(ctx context.Context, tb testing.TB, path string, body 
 		tb.Fatalf("POST %s: %v", path, err)
 	}
 
-	return resp.Status, resp.Body
+	return resp
 }
 
 // FakeLauncher is the launcher of a claim: it holds the job session that the

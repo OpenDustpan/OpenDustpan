@@ -77,18 +77,42 @@ func TestRunnerLoopPollsRenewsAndHeartbeats(t *testing.T) {
 	}
 }
 
-// runnerLoopScenario makes the unit and the pool, starts a plan job, joins a
-// runner and runs the loop until the work ends.
+// runnerLoopScenario makes the unit and the pool, joins a runner and
+// starts a plan job while the loop waits for work.
 func runnerLoopScenario(t *testing.T, env *e2e.Env) {
 	t.Helper()
 
 	poolID := makeLoopPool(t, env)
-	jobID := startLoopJob(t, env)
 	rec := newLoopRecorder(t, env)
 	rn := joinLoopRunner(t, env, rec, poolID)
 	rec.runnerID = rn.id
 
-	if err := runClaimLoop(t, env, rn, rec); err != nil {
+	pollCtx, stopPoll := context.WithTimeout(t.Context(), loopLimit)
+	defer stopPoll()
+	done := make(chan error, 1)
+	go func() { done <- runClaimLoop(t, env, rn, rec) }()
+	select {
+	case <-rec.polling:
+	case err := <-done:
+		t.Fatalf("runner ended before poll: %v", err)
+	case <-pollCtx.Done():
+		t.Fatal("no poll")
+	}
+	// Allow the request to reach the server before dispatch.
+	<-time.NewTimer(200 * time.Millisecond).C
+	jobID := startLoopJob(t, env)
+	maxWait := time.Second
+	if env.HAEnabled() {
+		maxWait = loopPollWait
+	}
+	claimCtx, stopClaim := context.WithTimeout(t.Context(), maxWait)
+	defer stopClaim()
+	select {
+	case <-rec.claimed:
+	case <-claimCtx.Done():
+		t.Errorf("no claim within %s of dispatch", maxWait)
+	}
+	if err := <-done; err != nil {
 		t.Fatalf("Run = %v, want nil after the context ends", err)
 	}
 
@@ -258,10 +282,11 @@ func (h httpTransport) Do(ctx context.Context, req *session.Request) (*session.R
 // each renewal and each heartbeat, and closes seen when the server answered
 // 200 to a renewal and to a heartbeat.
 type loopRecorder struct {
-	t        *testing.T
-	inner    httpTransport
-	runnerID string
-	seen     chan struct{}
+	t                *testing.T
+	inner            httpTransport
+	runnerID         string
+	seen             chan struct{}
+	polling, claimed chan struct{}
 
 	mu         sync.Mutex
 	works      []protocol.Work
@@ -277,13 +302,16 @@ func newLoopRecorder(t *testing.T, env *e2e.Env) *loopRecorder {
 
 	return &loopRecorder{
 		t: t, inner: httpTransport{base: env.URL, client: env.BrowserClient(t)}, runnerID: "",
-		seen: make(chan struct{}),
-		mu:   sync.Mutex{}, works: nil, renewals: 0, heartbeats: 0, unsigned: nil, refused: nil, closed: false,
+		seen: make(chan struct{}), polling: make(chan struct{}, 1), claimed: make(chan struct{}, 1),
+		mu: sync.Mutex{}, works: nil, renewals: 0, heartbeats: 0, unsigned: nil, refused: nil, closed: false,
 	}
 }
 
 // Do implements session.Transport.
 func (r *loopRecorder) Do(ctx context.Context, req *session.Request) (*client.Answer, error) {
+	if req.Path == protocol.PathPoll {
+		signalLoop(r.polling)
+	}
 	resp, err := r.inner.Do(ctx, req)
 	if err != nil {
 		return nil, err
@@ -309,11 +337,19 @@ func (r *loopRecorder) Do(ctx context.Context, req *session.Request) (*client.An
 	}, nil
 }
 
+func signalLoop(ch chan<- struct{}) {
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
 // record logs and counts one answer with a status below 400. The caller holds
 // mu.
 func (r *loopRecorder) record(req *session.Request, resp *session.Response) {
 	switch {
 	case req.Path == protocol.PathPoll && resp.Status == http.StatusOK:
+		signalLoop(r.claimed)
 		var w protocol.Work
 		if json.Unmarshal(resp.Body, &w) == nil {
 			r.works = append(r.works, w)
@@ -421,4 +457,64 @@ func decodeLoopID(body string, id *string) error {
 	*id = doc.ID
 
 	return nil
+}
+
+// TestRunnerRequestLimits uses one server clock second for each burst.
+func TestRunnerRequestLimits(t *testing.T) {
+	t.Parallel()
+	stores, err := e2e.Databases()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, store := range stores {
+		t.Run(string(store), func(t *testing.T) {
+			t.Parallel()
+			env := e2e.NewEnvWithSignIn(t.Context(), t, e2e.NoCLI(), store)
+			if !env.SharesClock() || env.HAEnabled() {
+				t.Skip("requires one instance with a shared clock")
+			}
+			checkRequestLimits(t, env)
+		})
+	}
+}
+
+func checkRequestLimits(t *testing.T, env *e2e.Env) {
+	t.Helper()
+	ctx := t.Context()
+	r := env.JoinFakeRunner(ctx, t, e2e.Namespace, makeLoopPool(t, env), "builder")
+	for range 10 {
+		r.Poll(ctx, t, 0)
+	}
+	resp := r.PollResponse(ctx, t)
+	if resp.RetryAfter != time.Second {
+		t.Fatalf("Retry-After = %s", resp.RetryAfter)
+	}
+	checkRateAnswer(t, resp.Status, resp.Body)
+	env.Clock(t).Advance(resp.RetryAfter)
+	startLoopJob(t, env)
+	work := r.Poll(ctx, t, 0)
+	if work == nil {
+		t.Fatal("no work after retry")
+	}
+	l := env.OpenSession(ctx, t, r.Handoff(ctx, t, work.Operation))
+	for range 50 {
+		if status, body := l.Post(ctx, t, protocol.PathSessionRenew, nil); status != http.StatusOK {
+			t.Fatalf("renew = %d %s", status, body)
+		}
+	}
+	status, body := l.Post(ctx, t, protocol.PathSessionRenew, nil)
+	checkRateAnswer(t, status, body)
+	env.Clock(t).Advance(time.Second)
+	if status, body = l.Post(ctx, t, protocol.PathSessionRenew, nil); status != http.StatusOK {
+		t.Fatalf("retry = %d %s", status, body)
+	}
+}
+
+func checkRateAnswer(t *testing.T, status int, body []byte) {
+	t.Helper()
+	var answer protocol.Error
+	if status != http.StatusTooManyRequests || json.Unmarshal(body, &answer) != nil ||
+		answer.Code != protocol.ErrorRateLimited {
+		t.Fatalf("got %d %s, want 429 rate-limited", status, body)
+	}
 }

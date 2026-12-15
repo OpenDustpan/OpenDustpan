@@ -247,9 +247,10 @@ func (u *UnmanagedScans) StartScan(
 	defer u.s.mu.RUnlock()
 
 	var out unmanaged.Scan
+	var kind durable.Kind
 
 	err := u.s.inFencedEntryTx(ctx, fence, &e, func(q *db.Queries) error {
-		started, err := startScan(ctx, q, fence, s)
+		started, err := startScan(ctx, q, fence, s, &kind)
 		out = started
 
 		return err
@@ -258,13 +259,16 @@ func (u *UnmanagedScans) StartScan(
 		return unmanaged.Scan{}, err
 	}
 
+	if kind != "" {
+		u.s.starts.Publish(kind)
+	}
 	return out, nil
 }
 
 // startScan stores s as queued in the transaction of q and starts the durable
 // operation that runs a cloud sweep. It returns the stored sweep.
 func startScan(
-	ctx context.Context, q *db.Queries, fence namespace.Fence, s unmanaged.Scan,
+	ctx context.Context, q *db.Queries, fence namespace.Fence, s unmanaged.Scan, kind *durable.Kind,
 ) (unmanaged.Scan, error) {
 	nsID, err := unmanagedNamespaceID(ctx, q, fence)
 	if err != nil {
@@ -299,7 +303,11 @@ func startScan(
 		return s, nil
 	}
 
-	return s, startSweepOperation(ctx, q, s, pool)
+	if err := startSweepOperation(ctx, q, s, pool); err != nil {
+		return unmanaged.Scan{}, err
+	}
+	*kind = runner.SweepKind(pool)
+	return s, nil
 }
 
 // sweepPoolOf returns the ID of the runner pool of the target of s, or "" for a

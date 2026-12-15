@@ -248,6 +248,14 @@ type SessionStore interface {
 	UseNonce(ctx context.Context, subject, nonce string, expires, now time.Time) error
 }
 
+// ConditionalNonceStore extends SessionStore for poll admission. UseNonceIf
+// checks replay before calling allow once. A replay returns ErrReplay without
+// calling allow. A false result returns ErrLimit and stores no nonce.
+// With nil allow it has the same behavior as UseNonce.
+type ConditionalNonceStore interface {
+	UseNonceIf(ctx context.Context, p Proof, expires, now time.Time, allow func() bool) error
+}
+
 // SweepClaimStore is the persistence port of the claim of a sweep. The SQL
 // store adapters implement it on the database of the pools and the durable
 // operations, so one transaction reads the pool and claims the operation.

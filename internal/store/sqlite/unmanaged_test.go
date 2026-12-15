@@ -859,12 +859,6 @@ func TestUnmanagedStartScanStartsTheSweepOperation(t *testing.T) {
 		t.Fatalf("create the target: %v", err)
 	}
 
-	scan, err := s.UnmanagedScans().
-		StartScan(t.Context(), unmanagedScanOf(unmanaged.ScanCloud, "aws"), fence, e)
-	if err != nil {
-		t.Fatalf("start: %v", err)
-	}
-
 	pools, err := s.Runners().Pools(t.Context(), "acme")
 	if err != nil {
 		t.Fatalf("pools: %v", err)
@@ -878,6 +872,17 @@ func TestUnmanagedStartScanStartsTheSweepOperation(t *testing.T) {
 		}
 	}
 
+	wake, stop := s.DurableOperations().SubscribeStarts([]durable.Kind{runner.SweepKind(poolID)})
+	defer stop()
+
+	scan, err := s.UnmanagedScans().
+		StartScan(t.Context(), unmanagedScanOf(unmanaged.ScanCloud, "aws"), fence, e)
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+
+	checkSweepSignals(t, s, fence, e, wake)
+
 	ops, err := s.DurableOperationsPort().List(t.Context(), durable.Filter{
 		Kind: runner.SweepKind(poolID), States: nil, Limit: 0,
 	})
@@ -888,6 +893,24 @@ func TestUnmanagedStartScanStartsTheSweepOperation(t *testing.T) {
 	if len(ops) != 1 || ops[0].Key != scan.ID || ops[0].State != durable.StatePending ||
 		ops[0].Version != runner.AssignmentVersion {
 		t.Fatalf("operations = %+v, want one pending operation for sweep %s", ops, scan.ID)
+	}
+}
+
+func checkSweepSignals(t *testing.T, s *sqlite.Store, fence namespace.Fence, e audit.Entry, wake <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-wake:
+	default:
+		t.Fatal("committed sweep did not wake its pool")
+	}
+	_, err := s.UnmanagedScans().StartScan(t.Context(), unmanagedScanOf(unmanaged.ScanCloud, "aws"), fence, e)
+	if !errors.Is(err, unmanaged.ErrScanBusy) {
+		t.Fatalf("second sweep = %v, want busy", err)
+	}
+	select {
+	case <-wake:
+		t.Fatal("refused sweep woke its pool")
+	default:
 	}
 }
 

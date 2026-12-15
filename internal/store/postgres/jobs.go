@@ -62,6 +62,8 @@ func (r jobRunner) Logger() *slog.Logger { return r.s.logger }
 func (r jobRunner) Write(ctx context.Context, fence namespace.Fence, fn func(jobstore.Tx) error) error {
 	attempt := r.s.newAttempt(ctx)
 
+	var write jobTx
+
 	err := pgx.BeginTxFunc(ctx, r.s.txs, writeTxOptions(), func(tx pgx.Tx) error {
 		if _, err := readWritable(ctx, tx, readStateSQL, nil, r.s.binaryVersion); err != nil {
 			return err
@@ -72,7 +74,8 @@ func (r jobRunner) Write(ctx context.Context, fence namespace.Fence, fn func(job
 			return err
 		}
 
-		if err := fn(&jobTx{tx: tx, q: q, attempt: attempt}); err != nil {
+		write = jobTx{tx: tx, q: q, attempt: attempt, starts: nil}
+		if err := fn(&write); err != nil {
 			return err
 		}
 
@@ -84,13 +87,15 @@ func (r jobRunner) Write(ctx context.Context, fence namespace.Fence, fn func(job
 		return fmt.Errorf("transaction: %w", attempt.attemptError(err))
 	}
 
+	r.s.starts.Publish(write.starts...)
+
 	return nil
 }
 
 // Read implements jobstore.Runner.
 func (r jobRunner) Read(ctx context.Context, fn func(jobstore.Tx) error) error {
 	err := pgx.BeginTxFunc(ctx, r.s.txs, r.s.snapshotOptions(), func(tx pgx.Tx) error {
-		return fn(&jobTx{tx: tx, q: r.s.queries.WithTx(tx), attempt: nil})
+		return fn(&jobTx{tx: tx, q: r.s.queries.WithTx(tx), attempt: nil, starts: nil})
 	})
 	if err != nil {
 		return fmt.Errorf("snapshot transaction: %w", readConflict(err))
@@ -101,8 +106,9 @@ func (r jobRunner) Read(ctx context.Context, fn func(jobstore.Tx) error) error {
 
 // jobTx is the jobstore.Tx over one PostgreSQL transaction.
 type jobTx struct {
-	tx pgx.Tx
-	q  *db.Queries
+	starts []durable.Kind
+	tx     pgx.Tx
+	q      *db.Queries
 	// attempt is the attempt deadline of a write transaction, and nil in a
 	// read transaction, which writes no item key record.
 	attempt *itemKeyAttempt
@@ -587,7 +593,14 @@ func freezeRow(r db.ListJobFreezesRow) jobstore.FreezeRow {
 
 // StartOperation implements jobstore.Tx.
 func (t *jobTx) StartOperation(ctx context.Context, req *durable.StartRequest) (string, error) {
-	return startDurableOperation(ctx, t.q, req)
+	op, created, err := startOperation(ctx, t.q, *req)
+	if err != nil {
+		return "", err
+	}
+	if created {
+		t.starts = append(t.starts, req.Kind)
+	}
+	return string(op.ID), nil
 }
 
 // CancelOperation implements jobstore.Tx.

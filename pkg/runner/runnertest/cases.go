@@ -1992,3 +1992,24 @@ func testSessionOfDeletedRunner(t *testing.T, h Harness) {
 	_, err = h.Sessions.Session(t.Context(), s.ID)
 	wantErr(t, "Session of a runner that the delete of its pool removed", err, runner.ErrRetired)
 }
+
+func testConditionalNonce(t *testing.T, h Harness) {
+	t.Helper()
+	s, ok := h.Sessions.(runner.ConditionalNonceStore)
+	if !ok {
+		t.Skip("store has no conditional nonce admission")
+	}
+	proof := runner.Proof{Subject: "rn-1", Nonce: randomHex(t), At: now, Signature: nil}
+	calls := 0
+	use := func(accept bool) error {
+		return s.UseNonceIf(t.Context(), proof, runner.NonceExpiry(proof), now, func() bool { calls++; return accept })
+	}
+	wantErr(t, "refused poll", use(false), runner.ErrLimit)
+	if err := use(true); err != nil {
+		t.Fatalf("refusal kept nonce: %v", err)
+	}
+	wantErr(t, "replayed poll", use(false), runner.ErrReplay)
+	if calls != 2 {
+		t.Fatalf("admission ran %d times, want twice", calls)
+	}
+}

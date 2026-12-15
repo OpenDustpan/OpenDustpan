@@ -33,6 +33,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/migrate"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/internal/store/schema"
+	"opendustpan.org/opendustpan/internal/store/startsignal"
 	"opendustpan.org/opendustpan/internal/store/storeerr"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/collection"
@@ -53,7 +54,8 @@ const migrationLockID int64 = 0x6f64706e
 // Store implements namespace.Store, stack.Store and the update-cycle ports
 // (stack.UpdateStore, stack.CheckpointStore, stack.EventStore) on PostgreSQL.
 type Store struct {
-	pool *pgxpool.Pool
+	starts startsignal.Hub
+	pool   *pgxpool.Pool
 	// txs starts the transactions of the API paths and translates their errors.
 	txs     guardedPool
 	queries *db.Queries
@@ -247,9 +249,8 @@ func Open(ctx context.Context, url string, opts ...Option) (*Store, error) {
 		return nil, err
 	}
 
-	live := liveSchemaName(cfg.ConnConfig.RuntimeParams["search_path"])
-
 	s := &Store{
+		starts:              startsignal.Hub{},
 		pool:                nil,
 		txs:                 guardedPool{pool: nil, rt: roundTrip{deadline: 0, watch: nil, readOnlyTx: false}},
 		queries:             nil,
@@ -259,7 +260,7 @@ func Open(ctx context.Context, url string, opts ...Option) (*Store, error) {
 		swapHook:            nil,
 		swapAfterKeepHook:   nil,
 		betweenProfileReads: atomic.Pointer[func()]{},
-		snapshotBegin:       snapshotBeginQuery(live),
+		snapshotBegin:       snapshotBeginQuery(liveSchemaName(cfg.ConnConfig.RuntimeParams["search_path"])),
 		beforeLockDelete:    nil,
 		afterSequenceCheck:  nil,
 		stateLockWait:       0,

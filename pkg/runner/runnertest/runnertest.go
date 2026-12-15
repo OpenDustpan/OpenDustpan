@@ -143,6 +143,7 @@ func Run(t *testing.T, newHarness Factory) {
 		{"a new handoff token replaces the old one until a session opens", testHandoffTokenReplace},
 		{"a handoff token of one kind opens only a session of that kind", testSessionKindOwn},
 		{"a session of one kind per claim, and a second one is a conflict", testSessionKindOnePerKind},
+		{"conditional nonce admission checks replay and rolls back refusal", testConditionalNonce},
 		{"a nonce is good for one proof up to and at its expiry", testNonce},
 		{"a runner renews a claim until the session wait limit", testRunnerRenew},
 		{"a renewal with a stale fence changes nothing", testRunnerRenewStaleFence},

@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -126,27 +125,19 @@ func TestPollHonorsTheAssignmentVersion(t *testing.T) {
 }
 
 // TestOnePollAtATime proves that a second poll of a runner, while the first
-// is in flight, is refused with 429, and that a drain ends a long poll with
-// no work.
+// is in flight, is refused with 429, and that a draining runner waits
+// to the deadline without work.
 func TestOnePollAtATime(t *testing.T) {
 	t.Parallel()
 
-	e := newEnv(t)
+	e, attempt := observedPollEnv(t, nil)
 	pool := e.createPool()
-	r := e.newRunner("builder-1")
-
-	if status, body := r.join(pool, e.joinToken(pool)); status != http.StatusOK {
-		t.Fatalf("join = %d %s, want 200", status, body)
-	}
-
-	var (
-		wg      sync.WaitGroup
-		waiting *protocol.Work
-	)
-
-	wg.Go(func() { waiting = r.poll(3 * time.Second) })
-
-	pause(t, 300*time.Millisecond)
+	r := joinedBuilder(t, e, pool, "builder-1")
+	const wait = 3 * time.Second
+	// The client timer starts first. A 204 before it fires ends the poll early.
+	earliest := time.NewTimer(wait)
+	defer earliest.Stop()
+	done := openWaitingPoll(t, r, attempt, wait)
 
 	status, body := r.call(
 		protocol.PathPoll,
@@ -162,7 +153,12 @@ func TestOnePollAtATime(t *testing.T) {
 	}
 
 	e.startOperation(pool)
-	wg.Wait()
+	waiting := <-done
+	select {
+	case <-earliest.C:
+	default:
+		t.Fatal("drain ended an open poll before its deadline")
+	}
 
 	if waiting != nil {
 		t.Fatalf("poll of a runner that drained during the poll = %+v, want 204", waiting)
