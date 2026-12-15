@@ -17,7 +17,9 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -43,6 +45,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/stack"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 //go:embed migrations/*.sql
@@ -54,8 +57,9 @@ const migrationLockID int64 = 0x6f64706e
 // Store implements namespace.Store, stack.Store and the update-cycle ports
 // (stack.UpdateStore, stack.CheckpointStore, stack.EventStore) on PostgreSQL.
 type Store struct {
-	starts startsignal.Hub
-	pool   *pgxpool.Pool
+	tlsPolicy tlspolicy.Policy
+	starts    startsignal.Hub
+	pool      *pgxpool.Pool
 	// txs starts the transactions of the API paths and translates their errors.
 	txs     guardedPool
 	queries *db.Queries
@@ -137,6 +141,15 @@ type Store struct {
 
 // Option tunes Open. Callers that pass none get the defaults.
 type Option func(*Store)
+
+// WithTLSPolicy sets the version policy for each host that uses TLS.
+func WithTLSPolicy(p tlspolicy.Policy) Option {
+	return func(s *Store) { s.tlsPolicy = p }
+}
+
+func databaseAddress(host string, port uint16) string {
+	return net.JoinHostPort(strings.ToLower(host), strconv.Itoa(int(port)))
+}
 
 // WithLogger sets the logger that records the warning for a stored preference
 // that fails its check. The default is a discard logger, so the store stays
@@ -250,6 +263,7 @@ func Open(ctx context.Context, url string, opts ...Option) (*Store, error) {
 	}
 
 	s := &Store{
+		tlsPolicy:           tlspolicy.Policy{},
 		starts:              startsignal.Hub{},
 		pool:                nil,
 		txs:                 guardedPool{pool: nil, rt: roundTrip{deadline: 0, watch: nil, readOnlyTx: false}},
@@ -287,8 +301,8 @@ func Open(ctx context.Context, url string, opts ...Option) (*Store, error) {
 
 	if err := checkConnection(ctx, pool); err != nil {
 		pool.Close()
-
-		return nil, err
+		dest := databaseAddress(cfg.ConnConfig.Host, cfg.ConnConfig.Port)
+		return nil, tlspolicy.WrapHandshake(err, dest, "--tls12-destinations")
 	}
 
 	s.pool = pool
@@ -1919,6 +1933,19 @@ func recordMigration(ctx context.Context, tx pgx.Tx, m migrate.Migration) error 
 func (s *Store) applyOptions(cfg *pgxpool.Config, opts []Option) {
 	for _, opt := range opts {
 		opt(s)
+	}
+
+	// Each fallback has its own destination. A plain fallback has no TLS configuration.
+	conn := cfg.ConnConfig
+	if conn.TLSConfig != nil {
+		conn.TLSConfig = conn.TLSConfig.Clone()
+		conn.TLSConfig.MinVersion = s.tlsPolicy.MinVersionFor(databaseAddress(conn.Host, conn.Port))
+	}
+	for _, fallback := range conn.Fallbacks {
+		if fallback.TLSConfig != nil {
+			fallback.TLSConfig = fallback.TLSConfig.Clone()
+			fallback.TLSConfig.MinVersion = s.tlsPolicy.MinVersionFor(databaseAddress(fallback.Host, fallback.Port))
+		}
 	}
 
 	if s.tracer != nil {
