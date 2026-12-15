@@ -20,6 +20,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -30,6 +31,7 @@ import (
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/collection"
 	namespacedomain "opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // Shared request code of the collection and placement commands. Each command
@@ -91,13 +93,15 @@ func argumentError(command, need, usage string) error {
 // serverFlags holds the --server and --ca-file settings of the inventory
 // commands.
 type serverFlags struct {
-	server string
-	caFile string
+	server     string
+	caFile     string
+	allowTLS12 bool
 }
 
 func (f *serverFlags) register(fs *flag.FlagSet) {
 	ByFlag("server").String(fs, &f.server)
 	ByFlag("ca-file").String(fs, &f.caFile)
+	ByFlag("allow-tls12").Bool(fs, &f.allowTLS12)
 }
 
 // checkServer returns the trimmed server URL of the command. An empty value
@@ -236,9 +240,10 @@ func inventoryToken(command string) (string, error) {
 
 // inventoryConn is the server and the credentials of one command run.
 type inventoryConn struct {
-	server string
-	caFile string
-	token  string
+	server     string
+	caFile     string
+	allowTLS12 bool
+	token      string
 }
 
 // inventoryCall is one request of an inventory command.
@@ -261,51 +266,94 @@ type inventoryCall struct {
 // inventoryHTTPClient answers a client for one command run: with the trust
 // pool from caFile when it is set, the system pool otherwise. rerun names the
 // step that helps after a refusal.
-func inventoryHTTPClient(caFile, rerun string) (*http.Client, error) {
-	if strings.TrimSpace(caFile) == "" {
-		return &http.Client{Timeout: inventoryRequestTimeout}, nil
-	}
-
-	pemData, err := os.ReadFile(strings.TrimSpace(caFile))
+func inventoryHTTPClient(caFile, rerun string, allowTLS12 bool) (*http.Client, error) {
+	transport, err := NewClientTransport(caFile, rerun, allowTLS12, errInventoryNoCA, errInventoryTransport)
 	if err != nil {
-		return nil, fmt.Errorf(
-			"read CA file %q: %w: check --ca-file and %s",
-			caFile,
-			err,
-			rerun,
-		)
+		return nil, err
 	}
-
-	pool, err := x509.SystemCertPool()
-	if err != nil || pool == nil {
-		pool = x509.NewCertPool()
-	}
-
-	if !pool.AppendCertsFromPEM(pemData) {
-		return nil, fmt.Errorf(
-			"read CA file %q: %w: check --ca-file and %s",
-			caFile,
-			errInventoryNoCA,
-			rerun,
-		)
-	}
-
-	transport, ok := http.DefaultTransport.(*http.Transport)
-	if !ok {
-		return nil, fmt.Errorf("%w: check --ca-file and %s", errInventoryTransport, rerun)
-	}
-
-	transport = transport.Clone()
-	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool}
 
 	return &http.Client{Timeout: inventoryRequestTimeout, Transport: transport}, nil
+}
+
+// NewClientTransport builds the transport of a CLI command. The caller supplies
+// its errors for a bundle with no certificate and for an unknown transport.
+func NewClientTransport(caFile, rerun string, allowTLS12 bool, noCA, badTransport error) (*ClientTransport, error) {
+	var pool *x509.CertPool
+	if strings.TrimSpace(caFile) != "" {
+		pemData, err := os.ReadFile(strings.TrimSpace(caFile))
+		if err != nil {
+			return nil, fmt.Errorf(
+				"read CA file %q: %w: check --ca-file and %s",
+				caFile,
+				err,
+				rerun,
+			)
+		}
+
+		pool, err = x509.SystemCertPool()
+		if err != nil || pool == nil {
+			pool = x509.NewCertPool()
+		}
+
+		if !pool.AppendCertsFromPEM(pemData) {
+			return nil, fmt.Errorf(
+				"read CA file %q: %w: check --ca-file and %s",
+				caFile,
+				noCA,
+				rerun,
+			)
+		}
+	}
+
+	base, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		return nil, fmt.Errorf("%w: check --ca-file and %s", badTransport, rerun)
+	}
+	policy, err := tlspolicy.New(allowTLS12, nil)
+	if err != nil {
+		return nil, fmt.Errorf("CLI TLS policy: %w", err)
+	}
+
+	strict := base.Clone()
+	strict.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: pool}
+	allowed := strict.Clone()
+	allowed.TLSClientConfig.MinVersion = policy.Listener()
+
+	return &ClientTransport{policy: policy, strict: strict, allowed: allowed}, nil
+}
+
+// ClientTransport selects a connection pool for each CLI request.
+type ClientTransport struct {
+	policy          tlspolicy.Policy
+	strict, allowed *http.Transport
+}
+
+// RoundTrip checks each destination, including the target of a redirect.
+// Both connection pools keep their own immutable TLS configuration.
+func (c *ClientTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	port := req.URL.Port()
+	if port == "" {
+		port = "443"
+	}
+	dest := net.JoinHostPort(req.URL.Hostname(), port)
+	transport := c.strict
+	if c.policy.MinVersionFor(dest) < tls.VersionTLS13 {
+		transport = c.allowed
+	}
+
+	resp, err := transport.RoundTrip(req)
+	if err != nil {
+		return nil, tlspolicy.WrapHandshake(err, dest, "--allow-tls12")
+	}
+
+	return resp, nil
 }
 
 // inventoryDo sends call over conn and checks the status of the answer. A
 // status other than want answers the server error, with the status and the
 // message of the server.
 func inventoryDo(ctx context.Context, conn inventoryConn, call inventoryCall) error {
-	client, err := inventoryHTTPClient(conn.caFile, "run opendustpan "+call.command+" again")
+	client, err := inventoryHTTPClient(conn.caFile, "run opendustpan "+call.command+" again", conn.allowTLS12)
 	if err != nil {
 		return err
 	}
@@ -562,7 +610,7 @@ func CollectionCreateCommand(run RunFunc) Command {
 	return Command{
 		Path:     []string{commandCollection, commandCreate},
 		Synopsis: "Create a collection in a namespace on the server.",
-		Settings: SettingsFor("server", "ca-file"),
+		Settings: SettingsFor("server", "ca-file", "allow-tls12"),
 		Run:      run,
 	}
 }
@@ -573,7 +621,7 @@ func CollectionListCommand(run RunFunc) Command {
 	return Command{
 		Path:     []string{commandCollection, commandList},
 		Synopsis: "List the collections of a namespace on the server.",
-		Settings: SettingsFor("server", "ca-file"),
+		Settings: SettingsFor("server", "ca-file", "allow-tls12"),
 		Run:      run,
 	}
 }
@@ -617,14 +665,18 @@ func CollectionCreate(ctx context.Context, args []string, stdout, stderr io.Writ
 
 	var created collectionEntry
 
-	err = inventoryDo(ctx, inventoryConn{server: server, caFile: f.caFile, token: token}, inventoryCall{
-		command: command,
-		method:  http.MethodPost,
-		path:    inventoryPath("namespaces", operand.namespace, "collections"),
-		body:    collectionCreateBody{Name: operand.name},
-		want:    http.StatusCreated,
-		out:     &created,
-	})
+	err = inventoryDo(
+		ctx,
+		inventoryConn{server: server, caFile: f.caFile, allowTLS12: f.allowTLS12, token: token},
+		inventoryCall{
+			command: command,
+			method:  http.MethodPost,
+			path:    inventoryPath("namespaces", operand.namespace, "collections"),
+			body:    collectionCreateBody{Name: operand.name},
+			want:    http.StatusCreated,
+			out:     &created,
+		},
+	)
 	if err != nil {
 		return err
 	}
@@ -671,14 +723,18 @@ func CollectionList(ctx context.Context, args []string, stdout, stderr io.Writer
 
 	var doc collectionListAnswer
 
-	err = inventoryDo(ctx, inventoryConn{server: server, caFile: f.caFile, token: token}, inventoryCall{
-		command: command,
-		method:  http.MethodGet,
-		path:    inventoryPath("namespaces", ns, "collections"),
-		body:    nil,
-		want:    http.StatusOK,
-		out:     &doc,
-	})
+	err = inventoryDo(
+		ctx,
+		inventoryConn{server: server, caFile: f.caFile, allowTLS12: f.allowTLS12, token: token},
+		inventoryCall{
+			command: command,
+			method:  http.MethodGet,
+			path:    inventoryPath("namespaces", ns, "collections"),
+			body:    nil,
+			want:    http.StatusOK,
+			out:     &doc,
+		},
+	)
 	if err != nil {
 		return err
 	}

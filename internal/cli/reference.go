@@ -304,6 +304,8 @@ func writeClients(out *strings.Builder) {
 	out.WriteString("`DUSTPAN_SERVER`, and the token from `DUSTPAN_ADMIN_TOKEN` or\n")
 	out.WriteString("`DUSTPAN_ADMIN_TOKEN_FILE`. `--ca-file` adds a PEM bundle of CA certificates\n")
 	out.WriteString("to the system store.\n")
+	out.WriteString("Client commands use TLS 1.3. To allow TLS 1.2, set `--allow-tls12` or\n")
+	out.WriteString("`DUSTPAN_ALLOW_TLS12=true`. See [TLS versions](tls.md).\n")
 	out.WriteString("\n")
 	out.WriteString("Each client command takes only the flags in its row:\n")
 	out.WriteString("\n")

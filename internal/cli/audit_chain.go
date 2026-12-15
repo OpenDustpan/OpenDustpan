@@ -6,7 +6,7 @@ func AuditChainStatusCommand(run RunFunc) Command {
 	return Command{
 		Path:     []string{commandAuditChain, commandStatus},
 		Synopsis: "Show the state of the audit chain and whether a change waits.",
-		Settings: SettingsFor("server", "ca-file"),
+		Settings: SettingsFor("server", "ca-file", "allow-tls12"),
 		Run:      run,
 	}
 }

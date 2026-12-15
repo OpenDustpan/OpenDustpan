@@ -72,17 +72,18 @@ func RunnerPoolsListCommand(run RunFunc) Command {
 	return Command{
 		Path:     []string{commandRunner, commandPools, commandList},
 		Synopsis: "List the runner pools of a namespace on the server.",
-		Settings: SettingsFor("server", "ca-file", "namespace", "output"),
+		Settings: SettingsFor("server", "ca-file", "allow-tls12", "namespace", "output"),
 		Run:      run,
 	}
 }
 
 // runnerPoolsFlags holds the parsed flags of the runner pools list command.
 type runnerPoolsFlags struct {
-	server string
-	caFile string
-	ns     string
-	output string
+	server     string
+	caFile     string
+	allowTLS12 bool
+	ns         string
+	output     string
 }
 
 // parseRunnerPoolsFlags parses args and validates the flags. It answers the
@@ -95,6 +96,7 @@ func parseRunnerPoolsFlags(args []string, stderr io.Writer) (runnerPoolsFlags, s
 
 	ByFlag("server").String(fs, &f.server)
 	ByFlag("ca-file").String(fs, &f.caFile)
+	ByFlag("allow-tls12").Bool(fs, &f.allowTLS12)
 	ByFlag("namespace").String(fs, &f.ns)
 	ByFlag("output").String(fs, &f.output)
 
@@ -154,14 +156,18 @@ func RunnerPoolsList(ctx context.Context, args []string, stdout, stderr io.Write
 	// prints exactly what the server sent. The read cap still bounds it.
 	var raw json.RawMessage
 
-	err = inventoryDo(ctx, inventoryConn{server: server, caFile: f.caFile, token: token}, inventoryCall{
-		command: runnerPoolsCommand,
-		method:  http.MethodGet,
-		path:    inventoryPath("namespaces", namespace, "runner-pools"),
-		body:    nil,
-		want:    http.StatusOK,
-		out:     &raw,
-	})
+	err = inventoryDo(
+		ctx,
+		inventoryConn{server: server, caFile: f.caFile, allowTLS12: f.allowTLS12, token: token},
+		inventoryCall{
+			command: runnerPoolsCommand,
+			method:  http.MethodGet,
+			path:    inventoryPath("namespaces", namespace, "runner-pools"),
+			body:    nil,
+			want:    http.StatusOK,
+			out:     &raw,
+		},
+	)
 	if err != nil {
 		return err
 	}
