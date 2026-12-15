@@ -136,10 +136,31 @@ lists it. The route `GET /api/server/principals/{principal}/grants` lists the
 grants on the principal as an object, not the grants that it holds. A later
 change refuses a token and a trust rule for a housekeeping principal.
 
-At the start of a new installation, the server writes the installation grant of
-each housekeeping principal on `@server`, each with the install time. The audit
-log shows one entry for each of the eight grants. The server does not write
-these grants again. A revoked grant stays revoked after a restart.
+The server creates 12 housekeeping principals at install time. It gives each
+of the following eight principals one grant on `@server`:
+
+- `housekeeping:agent-reaper`
+- `housekeeping:artifact-sweep`
+- `housekeeping:blob-sweep`
+- `housekeeping:checkpoint-sweep`
+- `housekeeping:grant-expiry`
+- `housekeeping:name-lock-prune`
+- `housekeeping:temp-admin-expiry`
+- `housekeeping:token-sweep`
+
+The access review shows the install time and the creator of each grant.
+`@server` means the server itself. It appears as the creator in the access
+review and as the subject of each of the eight audit entries. The server
+does not write these grants again. A revoked grant stays revoked after a restart.
+
+To read the installation audit log, send `GET /api/audit/entries` with
+`organization=@server`. You need `server:read-audit` on the installation.
+Look for entries with the reason `housekeeping grants of the install`.
+
+```sh
+curl -s -H "Authorization: Bearer $TOKEN" \
+  "https://dustpan.example.com/api/audit/entries?organization=@server"
+```
 
 ## Change a principal
 
