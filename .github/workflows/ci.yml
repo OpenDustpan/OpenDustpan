@@ -899,6 +899,16 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Check that an AI-authored pull request links a spec-ready change
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
+          git log --format='%ae' "$BASE_SHA..$HEAD_SHA" > "$RUNNER_TEMP/pr-commits.txt"
+          make ai-pr-spec-check PR_BODY_FILE="$RUNNER_TEMP/pr-body.md" PR_COMMITS_FILE="$RUNNER_TEMP/pr-commits.txt"
       # The Trivy license scan reads the Go module cache (make trivy).
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
