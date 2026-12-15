@@ -18,7 +18,7 @@ import (
 const (
 	// grantExpiryAhead is how far after the grant of the namespace admin the
 	// expiring grant ends. The server gives the base time, so the step reads
-	// no clock of its own. The time covers the sign-in of the two people.
+	// no clock of its own.
 	grantExpiryAhead = 15 * time.Second
 	// grantExpirySweepLimit is how long the step waits for the sweep to end
 	// the grant. The sweep runs each minute.
@@ -48,7 +48,7 @@ type expiryReview struct {
 }
 
 // TestGrantExpiry proves the expiry of a grant on a server of each store over
-// TLS. The namespace admin makes a grant with an expiry two seconds ahead. The
+// TLS. The namespace admin makes a grant with an expiry 15 seconds ahead. The
 // holder reads the access review of the namespace while the grant lives, and
 // gets 403 access.denied after the expiry, before the sweep runs. After the
 // sweep, the access review of the admin shows the end of the grant at its
@@ -91,6 +91,11 @@ func runGrantExpiryOnStore(t *testing.T, store e2e.Store) {
 	dana := expiryPerson(ctx, t, env, "dana")
 	erin := expiryPerson(ctx, t, env, "erin")
 
+	// Finish sign-in before the admin grant sets the base time for expiry.
+	adminToken := env.PersonalToken(ctx, t, dana.ID, "expiry-admin").Secret
+	holderToken := env.PersonalToken(ctx, t, erin.ID, "expiry-holder").Secret
+	adminSession := env.FreshSession(ctx, t, dana.ID)
+
 	// The namespace admin holds the admin role on the namespace only.
 	var adminGrant expiryGrant
 
@@ -105,12 +110,6 @@ func runGrantExpiryOnStore(t *testing.T, store e2e.Store) {
 	if err != nil {
 		t.Fatalf("grant createdAt = %q: %v", adminGrant.CreatedAt, err)
 	}
-
-	// Access tokens and the console session exist before the grant, so that
-	// the first read of the holder comes before the expiry.
-	adminToken := env.PersonalToken(ctx, t, dana.ID, "expiry-admin").Secret
-	holderToken := env.PersonalToken(ctx, t, erin.ID, "expiry-holder").Secret
-	adminSession := env.FreshSession(ctx, t, dana.ID)
 
 	beforeMs := serverNow.UnixMilli() - 1
 
