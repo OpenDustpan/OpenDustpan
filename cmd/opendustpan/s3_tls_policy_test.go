@@ -51,12 +51,16 @@ func checkS3ClientUsesPolicy(t *testing.T, version uint16) {
 				client = s3ClientWithRoots(policy, roots)
 			}
 			t.Cleanup(client.CloseIdleConnections)
-			checkS3Handshake(t, client, srv, version, tc.allow)
+			var want uint16
+			if tc.allow {
+				want = version
+			}
+			checkS3Handshake(t, client, srv, want)
 		})
 	}
 }
 
-func checkS3Handshake(t *testing.T, client *http.Client, srv *httptest.Server, version uint16, allow bool) {
+func checkS3Handshake(t *testing.T, client *http.Client, srv *httptest.Server, want uint16) {
 	t.Helper()
 	dest := srv.Listener.Addr().String()
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, http.NoBody)
@@ -68,12 +72,12 @@ func checkS3Handshake(t *testing.T, client *http.Client, srv *httptest.Server, v
 		if closeErr := resp.Body.Close(); closeErr != nil {
 			t.Error(closeErr)
 		}
-		if !allow || resp.TLS == nil || resp.TLS.Version != version {
+		if want == 0 || resp.TLS == nil || resp.TLS.Version != want {
 			t.Fatal("unexpected negotiation")
 		}
 		return
 	}
-	if allow {
+	if want != 0 {
 		t.Fatal(err)
 	}
 	if !errors.Is(err, tlspolicy.ErrVersionRefused) || !strings.Contains(err.Error(), dest) ||
