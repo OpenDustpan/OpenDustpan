@@ -171,11 +171,26 @@ runner that is online fails with 409. A key older than 30 days gets
 A poll takes the work from the pool of the runner. A runner never names the
 kinds. The poll has the highest assignment version that the launcher of the
 runner reads, and the server never claims a phase or sweep above that version.
-A runner has one poll at a time. A second poll while the first runs gets 429.
-This holds for each server instance: two polls of one runner on two instances
-can both run. A
-draining or retired runner gets 204 at once, also when the drain starts during
-a long poll. When the lease of a claim lapses,
+
+A poll checks for work at once. When a job phase or a cloud sweep for the
+pool starts on the same server instance, the poll checks again after the
+transaction commits. It also checks every 5 seconds for work from other
+instances or a missed signal. With no work, the poll returns 204 at the end
+of the requested wait (at most 50 seconds). A draining runner waits without
+a claim. If an administrator retires the runner, the wait ends at the
+next check.
+
+Each server instance counts requests separately. In each second on its
+clock, it accepts up to 10 polls per runner ID and 50 requests per job
+session ID across the paths that use the session key. It deletes each
+counter after 5 minutes without a request. Each runner can have only one
+open poll per instance.
+
+Above either limit, or for a second concurrent poll, the server returns
+429 `rate-limited` with `Retry-After: 1`. The open poll stays open.
+Wait 1 second and retry with a new proof.
+
+When the lease of a claim lapses,
 the next poll of any runner of the pool can take the work with a new claim
 token. The runner that held the lapsed claim gets `claim-lost` on its next
 renewal, and the claim is in `lost` in its next heartbeat. The runner renews a

@@ -39,8 +39,12 @@ func (h *Handler) writeError(ctx context.Context, w http.ResponseWriter, err err
 	h.logFenced(ctx, err)
 	h.logRefused(ctx, err, status, body.Code, body.Message)
 
-	if status == http.StatusServiceUnavailable || status == http.StatusTooManyRequests {
+	switch status {
+	case http.StatusTooManyRequests:
+		w.Header().Set("Retry-After", "1")
+	case http.StatusServiceUnavailable:
 		w.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds))
+	default:
 	}
 
 	h.writeJSON(ctx, w, status, body)

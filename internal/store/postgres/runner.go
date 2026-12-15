@@ -1585,13 +1585,24 @@ func (r *Runners) Session(ctx context.Context, id string) (runner.Session, error
 
 // UseNonce implements runner.SessionStore.
 func (r *Runners) UseNonce(ctx context.Context, subject, nonce string, expires, now time.Time) error {
+	return r.UseNonceIf(
+		ctx,
+		runner.Proof{Subject: subject, Nonce: nonce, At: time.Time{}, Signature: nil},
+		expires,
+		now,
+		nil,
+	)
+}
+
+// UseNonceIf checks for replay first. A refusal rolls back the nonce insert.
+func (r *Runners) UseNonceIf(ctx context.Context, p runner.Proof, expires, now time.Time, allow func() bool) error {
 	return r.store.inTx(ctx, func(q *db.Queries) error {
 		if err := q.DeleteExpiredRunnerNonces(ctx, now.UnixMilli()); err != nil {
 			return fmt.Errorf("delete expired nonces: %w", err)
 		}
 
 		n, err := q.UseRunnerNonce(ctx, db.UseRunnerNonceParams{
-			Subject: subject, Nonce: nonce, ExpiresAtMs: expires.UnixMilli(),
+			Subject: p.Subject, Nonce: p.Nonce, ExpiresAtMs: expires.UnixMilli(),
 		})
 		if err != nil {
 			return fmt.Errorf("keep nonce: %w", err)
@@ -1599,6 +1610,9 @@ func (r *Runners) UseNonce(ctx context.Context, subject, nonce string, expires, 
 
 		if n == 0 {
 			return runner.ErrReplay
+		}
+		if allow != nil && !allow() {
+			return runner.ErrLimit
 		}
 
 		return nil

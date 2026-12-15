@@ -67,6 +67,8 @@ func (r jobRunner) Write(ctx context.Context, fence namespace.Fence, fn func(job
 	attempt, txCtx, cancel := r.s.newAttempt(ctx)
 	defer cancel()
 
+	var write jobTx
+
 	err := r.s.jobTx(txCtx, false, func(tx *sql.Tx, q *db.Queries) error {
 		if err := r.s.checkWritable(txCtx, q); err != nil {
 			return err
@@ -85,7 +87,8 @@ func (r jobRunner) Write(ctx context.Context, fence namespace.Fence, fn func(job
 			return namespace.ErrFenced
 		}
 
-		if err := fn(&jobTx{tx: tx, q: q, attempt: attempt}); err != nil {
+		write = jobTx{tx: tx, q: q, attempt: attempt, starts: nil}
+		if err := fn(&write); err != nil {
 			return err
 		}
 
@@ -93,8 +96,14 @@ func (r jobRunner) Write(ctx context.Context, fence namespace.Fence, fn func(job
 		// the reaper may delete after the deadline, so a late commit fails.
 		return attempt.beforeCommit()
 	})
+	if err != nil {
+		return attempt.attemptError(ctx, err)
+	}
+	for _, kind := range write.starts {
+		r.s.starts.Publish(kind)
+	}
 
-	return attempt.attemptError(ctx, err)
+	return nil
 }
 
 // Read implements jobstore.Runner.
@@ -103,7 +112,7 @@ func (r jobRunner) Read(ctx context.Context, fn func(jobstore.Tx) error) error {
 	defer r.s.mu.RUnlock()
 
 	return r.s.jobTx(ctx, true, func(tx *sql.Tx, q *db.Queries) error {
-		return fn(&jobTx{tx: tx, q: q, attempt: nil})
+		return fn(&jobTx{tx: tx, q: q, attempt: nil, starts: nil})
 	})
 }
 
@@ -131,8 +140,9 @@ func (s *Store) jobTx(ctx context.Context, readOnly bool, fn func(tx *sql.Tx, q 
 
 // jobTx is the jobstore.Tx over one SQLite transaction.
 type jobTx struct {
-	tx *sql.Tx
-	q  *db.Queries
+	starts []durable.Kind
+	tx     *sql.Tx
+	q      *db.Queries
 	// attempt is the attempt deadline of a write transaction, and nil in a
 	// read transaction, which writes no item key record.
 	attempt *itemKeyAttempt
@@ -585,7 +595,14 @@ func freezeRow(r db.ListJobFreezesRow) jobstore.FreezeRow {
 
 // StartOperation implements jobstore.Tx.
 func (t *jobTx) StartOperation(ctx context.Context, req *durable.StartRequest) (string, error) {
-	return startDurableOperation(ctx, t.q, req)
+	op, created, err := startDurable(ctx, t.q, *req)
+	if err != nil {
+		return "", err
+	}
+	if created {
+		t.starts = append(t.starts, req.Kind)
+	}
+	return string(op.ID), nil
 }
 
 // CancelOperation implements jobstore.Tx.

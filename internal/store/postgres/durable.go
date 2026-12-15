@@ -54,6 +54,11 @@ func (s *Store) DurableOperationsPort() durable.Store {
 	return s.DurableOperations()
 }
 
+// SubscribeStarts reports starts committed through this store handle.
+func (d *DurableOperations) SubscribeStarts(kinds []durable.Kind) (<-chan struct{}, func()) {
+	return d.store.starts.Subscribe(kinds)
+}
+
 // Start implements durable.Store.
 func (d *DurableOperations) Start(ctx context.Context, req durable.StartRequest) (durable.Operation, bool, error) {
 	if err := req.Validate(); err != nil {
@@ -74,6 +79,10 @@ func (d *DurableOperations) Start(ctx context.Context, req durable.StartRequest)
 	})
 	if err != nil {
 		return durable.Operation{}, false, fmt.Errorf("start durable operation: %w", err)
+	}
+
+	if created {
+		d.store.starts.Publish(req.Kind)
 	}
 
 	return op, created, nil

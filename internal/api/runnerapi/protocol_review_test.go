@@ -126,8 +126,8 @@ func TestPollHonorsTheAssignmentVersion(t *testing.T) {
 }
 
 // TestOnePollAtATime proves that a second poll of a runner, while the first
-// is in flight, is refused with 429, and that a drain ends a long poll with
-// no work.
+// is in flight, is refused with 429, and that a draining runner waits
+// to the deadline without work.
 func TestOnePollAtATime(t *testing.T) {
 	t.Parallel()
 
@@ -144,6 +144,7 @@ func TestOnePollAtATime(t *testing.T) {
 		waiting *protocol.Work
 	)
 
+	started := time.Now()
 	wg.Go(func() { waiting = r.poll(3 * time.Second) })
 
 	pause(t, 300*time.Millisecond)
@@ -164,6 +165,9 @@ func TestOnePollAtATime(t *testing.T) {
 	e.startOperation(pool)
 	wg.Wait()
 
+	if time.Since(started) < 3*time.Second {
+		t.Fatal("drain ended the wait early")
+	}
 	if waiting != nil {
 		t.Fatalf("poll of a runner that drained during the poll = %+v, want 204", waiting)
 	}

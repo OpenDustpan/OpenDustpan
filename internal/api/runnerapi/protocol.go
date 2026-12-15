@@ -362,13 +362,35 @@ func (h *Handler) poll(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 
+	h.waitForWork(w, r, &c.runner, &pool, req)
+}
+
+func (h *Handler) waitForWork(
+	w http.ResponseWriter,
+	r *http.Request,
+	rn *runner.Runner,
+	pool *runner.Pool,
+	req protocol.PollRequest,
+) {
+	ctx := r.Context()
+	kinds, err := runner.ClaimKinds(pool)
+	if err != nil {
+		h.writeError(ctx, w, err)
+		return
+	}
+	// Subscribe before the first claim so a commit during the claim cannot be lost.
+	wake, unsubscribe := h.subscribe(kinds)
+	defer unsubscribe()
+	tick := time.NewTicker(h.interval)
+	defer tick.Stop()
+
 	wait := min(max(req.Wait.Std(), 0), protocol.MaxPollWait)
 	deadline := time.NewTimer(wait)
 
 	defer deadline.Stop()
 
 	for {
-		work, result, claimErr := h.pollOnce(r, &c.runner, &pool, req.AssignmentVersion)
+		work, result, claimErr := h.pollOnce(r, rn, pool, req.AssignmentVersion)
 
 		switch {
 		case claimErr != nil:
@@ -385,19 +407,15 @@ func (h *Handler) poll(w http.ResponseWriter, r *http.Request, c *call) {
 			return
 		}
 
-		pause := time.NewTimer(h.interval)
-
 		select {
 		case <-ctx.Done():
-			pause.Stop()
-
 			return
 		case <-deadline.C:
-			pause.Stop()
 			w.WriteHeader(http.StatusNoContent)
 
 			return
-		case <-pause.C:
+		case <-tick.C:
+		case <-wake:
 		}
 	}
 }
@@ -410,7 +428,7 @@ const (
 	pollIdle pollResult = iota
 	// pollWork means the poll claimed work.
 	pollWork
-	// pollStop means the runner is draining or retired: the poll ends.
+	// pollStop means the runner is retired: the poll ends.
 	pollStop
 )
 
@@ -427,8 +445,12 @@ func (h *Handler) pollOnce(
 		return none, pollIdle, fmt.Errorf("select runner: %w", err)
 	}
 
-	if rn.Draining || !rn.RetiredAt.IsZero() {
+	if !rn.RetiredAt.IsZero() {
 		return none, pollStop, nil
+	}
+
+	if rn.Draining {
+		return none, pollIdle, nil
 	}
 
 	work, found, err := h.tryClaim(r, &rn, pool, assignmentVersion)
@@ -455,6 +477,9 @@ func (h *Handler) pollOnce(
 		return none, pollIdle, fmt.Errorf("select runner: %w", err)
 	}
 
+	if after.RetiredAt.IsZero() {
+		return none, pollIdle, nil
+	}
 	return none, pollStop, nil
 }
 

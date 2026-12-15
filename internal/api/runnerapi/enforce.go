@@ -167,7 +167,11 @@ func (h *Handler) checkRunner(r *http.Request, rt Route, c *call) error {
 		return runner.ErrKeyExpired
 	}
 
-	if protocol.NeedsNonce(rt.Path) {
+	if rt.Path == protocol.PathPoll {
+		if err = h.pollNonce(ctx, proof, now); err != nil {
+			return fmt.Errorf("poll nonce: %w", err)
+		}
+	} else if protocol.NeedsNonce(rt.Path) {
 		err = h.handoffs.UseNonce(ctx, proof.Subject, proof.Nonce, runner.NonceExpiry(proof), now)
 		if err != nil {
 			return fmt.Errorf("keep nonce: %w", err)

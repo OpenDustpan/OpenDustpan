@@ -182,6 +182,8 @@ type Handler struct {
 	serverURL     string
 	now           func() time.Time
 	interval      time.Duration
+	pollRate      *limiter
+	sessionRate   *limiter
 	polls         sync.Map
 	mux           *patternMux
 	routes        []Route
@@ -324,6 +326,8 @@ func NewHandler(cfg Config) (*Handler, error) {
 		serverURL:           cfg.ServerURL,
 		now:                 now,
 		interval:            interval,
+		pollRate:            newLimiter(pollLimit),
+		sessionRate:         newLimiter(sessionLimit),
 		polls:               sync.Map{},
 		mux:                 newPatternMux(),
 		routes:              nil,
