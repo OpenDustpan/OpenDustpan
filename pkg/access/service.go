@@ -739,13 +739,8 @@ func (s *Service) CreateNamespace(
 	ns namespace.Namespace,
 	opts CreateOptions,
 ) (*Grant, error) {
-	return s.persistNamespace(
-		ctx,
-		e,
-		creator,
-		ns,
-		namespacePlan{options: opts, write: s.store.CreateNamespaceWithGrants},
-	)
+	plan := namespacePlan{options: opts, write: s.store.CreateNamespaceWithGrants}
+	return plan.persist(ctx, s, e, creator, ns)
 }
 
 // RecordingOptions adds a conditional entry to the namespace create transaction.
@@ -771,12 +766,63 @@ func (s *Service) CreateNamespaceRecording(
 		initial := NamespaceGrants{Grants: grants, Default: d}
 		return store.CreateNamespaceWithGrantsRecording(ctx, ns, initial, e, opts.Record)
 	}
-	return s.persistNamespace(ctx, e, creator, ns, namespacePlan{options: opts.Options, write: write})
+	plan := namespacePlan{options: opts.Options, write: write}
+	return plan.persist(ctx, s, e, creator, ns)
 }
 
 type namespacePlan struct {
 	options CreateOptions
 	write   func(context.Context, namespace.Namespace, []Grant, *NamespaceDefault, audit.Entry) error
+}
+
+func (plan namespacePlan) persist(
+	ctx context.Context, s *Service,
+	e audit.Entry,
+	creator identity.Principal,
+	ns namespace.Namespace,
+) (*Grant, error) {
+	var def *NamespaceDefault
+
+	if plan.options.DefaultPlacement {
+		var defErr error
+
+		def, defErr = s.namespaceDefault(e, ns)
+		if defErr != nil {
+			return nil, fmt.Errorf("create namespace %q: %w", ns.Name, defErr)
+		}
+	}
+
+	record, err := s.directory.GetPrincipalBySubject(ctx, creator.Subject)
+
+	grants := housekeepingNamespaceGrants(s.newID, ns)
+
+	switch {
+	case errors.Is(err, principal.ErrNotFound) && creator.Admin:
+		entry := change(e, s.Now(), "namespace:"+ns.Name.String())
+		if createErr := plan.write(ctx, ns, grants, def, entry); createErr != nil {
+			return nil, fmt.Errorf("create namespace %q: %w", ns.Name, createErr)
+		}
+
+		return nil, nil //nolint:nilnil // The bootstrap admin gets no grant, and nothing failed.
+	case err != nil:
+		return nil, fmt.Errorf("create namespace %q: %w", ns.Name, err)
+	}
+
+	g := Grant{
+		ExpiresAt: nil,
+		CreatedAt: s.Now(), Condition: nil, Object: identity.NamespaceObject(ns.Name), ID: s.newID(grantIDPrefix),
+		Role: RoleNamespaceAdmin, CreatedBy: creator.Subject,
+		Subject: Subject{Kind: SubjectPrincipal, ID: record.ID},
+	}
+	creatorEntry := change(e, g.CreatedAt, GrantRef(g))
+
+	grants = append([]Grant{g}, grants...)
+
+	if err := plan.write(ctx, ns, grants, def, creatorEntry); err != nil {
+		return nil, fmt.Errorf("create namespace %q: %w", ns.Name, err)
+	}
+
+	return &g, nil
 }
 
 // DefaultCollectionName is the name of the collection that a new namespace
@@ -1171,57 +1217,6 @@ func (s *Service) CheckMove(
 
 		cursor = page.NextCursor
 	}
-}
-
-func (s *Service) persistNamespace(
-	ctx context.Context,
-	e audit.Entry,
-	creator identity.Principal,
-	ns namespace.Namespace,
-	plan namespacePlan,
-) (*Grant, error) {
-	var def *NamespaceDefault
-
-	if plan.options.DefaultPlacement {
-		var defErr error
-
-		def, defErr = s.namespaceDefault(e, ns)
-		if defErr != nil {
-			return nil, fmt.Errorf("create namespace %q: %w", ns.Name, defErr)
-		}
-	}
-
-	record, err := s.directory.GetPrincipalBySubject(ctx, creator.Subject)
-
-	grants := housekeepingNamespaceGrants(s.newID, ns)
-
-	switch {
-	case errors.Is(err, principal.ErrNotFound) && creator.Admin:
-		entry := change(e, s.Now(), "namespace:"+ns.Name.String())
-		if createErr := plan.write(ctx, ns, grants, def, entry); createErr != nil {
-			return nil, fmt.Errorf("create namespace %q: %w", ns.Name, createErr)
-		}
-
-		return nil, nil //nolint:nilnil // The bootstrap admin gets no grant, and nothing failed.
-	case err != nil:
-		return nil, fmt.Errorf("create namespace %q: %w", ns.Name, err)
-	}
-
-	g := Grant{
-		ExpiresAt: nil,
-		CreatedAt: s.Now(), Condition: nil, Object: identity.NamespaceObject(ns.Name), ID: s.newID(grantIDPrefix),
-		Role: RoleNamespaceAdmin, CreatedBy: creator.Subject,
-		Subject: Subject{Kind: SubjectPrincipal, ID: record.ID},
-	}
-	creatorEntry := change(e, g.CreatedAt, GrantRef(g))
-
-	grants = append([]Grant{g}, grants...)
-
-	if err := plan.write(ctx, ns, grants, def, creatorEntry); err != nil {
-		return nil, fmt.Errorf("create namespace %q: %w", ns.Name, err)
-	}
-
-	return &g, nil
 }
 
 // namespaceDefault builds the default collection and one catch-all placement
