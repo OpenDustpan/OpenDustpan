@@ -8,7 +8,7 @@ func StoreCheckCommand(run RunFunc) Command {
 	return Command{
 		Path:     []string{commandStore, commandCheck},
 		Synopsis: "Ask the server to check its blob store or its backup target.",
-		Settings: SettingsFor("server", "ca-file", "target"),
+		Settings: SettingsFor("server", "ca-file", "allow-tls12", "target"),
 		Run:      run,
 	}
 }

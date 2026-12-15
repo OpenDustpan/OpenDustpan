@@ -113,16 +113,18 @@ const restoreBreakGlassPasswordHelp = "restore a backup that holds no break-glas
 
 // restoreFlags holds the settings of the restore subcommand.
 type restoreFlags struct {
-	server    string
-	caFile    string
-	backup    string
-	checkOnly bool
-	force     bool
+	server     string
+	caFile     string
+	allowTLS12 bool
+	backup     string
+	checkOnly  bool
+	force      bool
 }
 
 func (f *restoreFlags) register(fs *flag.FlagSet) {
 	cli.ByFlag("server").String(fs, &f.server)
 	cli.ByFlag("ca-file").String(fs, &f.caFile)
+	cli.ByFlag("allow-tls12").Bool(fs, &f.allowTLS12)
 	cli.ByFlag("backup").String(fs, &f.backup)
 	cli.ByFlag("check-only").Bool(fs, &f.checkOnly)
 	cli.ByFlag("force").Bool(fs, &f.force)
@@ -212,7 +214,7 @@ func RestoreCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 		return err
 	}
 
-	client, err := newBackupHTTPClient(f.caFile, fmt.Sprintf(restoreRerunHelp, server, id), stderr)
+	client, err := newBackupHTTPClient(f.caFile, fmt.Sprintf(restoreRerunHelp, server, id), f.allowTLS12, stderr)
 	if err != nil {
 		return err
 	}

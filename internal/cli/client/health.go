@@ -151,7 +151,7 @@ func newHealthClient(tlsCert string) *http.Client {
 
 	if strings.TrimSpace(tlsCert) != "" {
 		//nolint:gosec // The probe dials the local server on loopback and sends no credential.
-		transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: true}
+		transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS13, InsecureSkipVerify: true}
 	}
 
 	return &http.Client{Timeout: healthRequestTimeout, Transport: transport}
