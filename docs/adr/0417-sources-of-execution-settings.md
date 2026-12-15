@@ -1,6 +1,6 @@
 # 417. Sources of execution settings
 
-Status: accepted · 2026-12-15. Records decisions of the project owner on [RFC 145](../rfc/0145-one-environment-per-operation.md).
+Status: accepted · 2026-12-15. Records decisions of the project owner of 15 December 2026 on [RFC 145](../rfc/0145-one-environment-per-operation.md).
 
 Changes:
 
@@ -26,6 +26,11 @@ its execution settings in Git. A standard project needs no extra file.
    Pin profile revisions. Resolve settings without opening credentials.
    A proposed execution file can run only under ADR 418. Rules always come
    from the trusted source.
+4. **The fields of a proposed revision (owner, 15 December 2026).** A
+   proposed revision can change only the image, the commands of the
+   operation kind and the timeouts. The pool, the identity, the network
+   access and the credential references come only from the trusted source,
+   in every mode.
 
 ## Consequences
 

@@ -2,7 +2,7 @@
 rfc: 145
 title: One disposable environment per operation
 status: accepted
-adr: 416
+adr: 416, 417, 418
 created: 2026-12-15
 ---
 
@@ -32,8 +32,10 @@ much work one invocation does.
 
 These examples describe the desired experience. They add no tool support.
 If units require different identities or approvals, the user can request
-separate operations. Refuse an invocation that exceeds the authorised scope.
+separate operations. Refuse an invocation that exceeds the authorized scope.
 Never combine grants to make a multi-unit invocation succeed.
+A multi-workspace Terragrunt operation stays disabled until the owner
+decides open owner question 2 below.
 
 ## Options
 
@@ -50,9 +52,9 @@ Supply standard tool images and dependency preparation without a repository
 file. Allow an approved custom image and hooks when the defaults do not fit.
 Show the effective settings and their source before execution.
 
-A pool of long-lived coordinators pulls work. For each authorised invocation,
+A pool of long-lived coordinators pulls work. For each authorized invocation,
 a coordinator creates one short-lived Kubernetes Job. Try a helper container
-for checkout, signalling, logs and results, and a workload container for all
+for checkout, signaling, logs and results, and a workload container for all
 user code. Share only the disposable checkout through an emptyDir. Keep the
 helper's credentials and control files private. Give the workload no rights
 to manage the pool. Require Restricted admission and no extra capabilities.
@@ -62,7 +64,7 @@ Keep step logs, timeouts and cleanup. Treat the whole writable workspace as
 user controlled. A hook can influence a later command through a file even
 after all its processes end. Assess the authority available over the entire
 invocation, including network access and workload identity. A change of
-authority requires a new authorisation and a fresh environment. Never carry
+authority requires a new authorization and a fresh environment. Never carry
 a live checkout through an approval that grants more access.
 
 ### Where settings come from
@@ -98,11 +100,11 @@ straight away. A team can instead exempt a trusted actor from its own extra
 prompt. A wider policy still holds. An approval to use the protected image
 never counts for the proposed image. A change to a profile on a branch
 cannot replace the selected profile. Test proposed profile revisions only
-through an authorised profile workflow.
+through an authorized profile workflow.
 
 Keep separate the questions “may this code preview?” and “which settings
 may that preview use?”. A sensitive change may still need a reviewer in
-any mode. Show both reasons together. An approval never authorises apply.
+any mode. Show both reasons together. An approval never authorizes apply.
 Recheck at dispatch under ADR 418. A new commit or a new identity voids a
 previous approval. A description edit alone does not.
 
@@ -113,7 +115,7 @@ Two ordinary containers ran as 2000 and 3000 with all capabilities dropped,
 privilege escalation off, RuntimeDefault and no service account token.
 The helper had a private mount. Both mounted a disposable checkout. A test
 supervisor exchanged start, result and acknowledgement over loopback. This
-modelled lifecycle only. It did not authenticate the result. A local script
+modeled lifecycle only. It did not authenticate the result. A local script
 created Jobs in place of the production coordinator.
 
 | Trial | Observed |
@@ -171,10 +173,59 @@ review unit can use sandbox reads without automatic apply.
 - [x] Each namespace records decisions and starts under its own fence.
   No write waits for a peer installation (ADR 248 decisions 3, 6 and 9).
 
+## Owner decisions of 15 December 2026
+
+The owner accepted the six recommendations of the security review of this
+RFC as written. Each one is in the ADR that it belongs to.
+
+1. A proposed revision can change only the image, the commands of the
+   operation kind and the timeouts. The pool, the identity, the network
+   access and the credential references come only from the trusted source,
+   in every mode ([ADR 417](../adr/0417-sources-of-execution-settings.md)
+   decision 4).
+2. Automatic mode never applies to a fork, or to an author without a stored
+   grant on the unit. Such a source waits for approval mode, with a record
+   ([ADR 418](../adr/0418-preview-execution-settings.md) decision 6).
+3. A named action on the unit sets automatic mode, as a stored value with who
+   and when, with an audit entry on each change. The API shows the effective
+   mode and its origin (ADR 418 decision 5).
+4. A preview of an untrusted ref runs only with an identity that carries the
+   equivalent of "allowed for untrusted previews", or with none. The default
+   service account of the pool is never a fallback for such a preview (ADR
+   418 decision 7).
+5. Each change of a static secret value is material and voids consent. Only
+   a change that the server can compare keeps consent (ADR 418 decision 8).
+6. ADR 401 decisions 3 and 6, and ADR 100 decisions 2 and 20 (one job, one
+   unit, and the unit token), stay in force until a later decision replaces
+   them. A multi-workspace Terragrunt operation stays disabled until then.
+   The gates of ADR 401 decision 7 stay in force too
+   ([ADR 416](../adr/0416-one-environment-per-operation.md) decision 5).
+
+## Open owner questions
+
+The owner has not decided these questions. The rules of the earlier ADRs
+stay in force until the owner decides.
+
+1. **The goal and the exit test of milestone 9.** ADR 416 ends the fan-out
+   method of ADR 304 decision 3. It does not supersede the goal of milestone
+   9 or the exit test of ADR 304. That exit test stays in force. Decides:
+   the owner.
+2. **ADR 401 decision 3.** Which workspaces a token of a multi-workspace
+   Terragrunt operation reaches, and how the server fixes that set before
+   dispatch. ADR 401 decision 3 stays in force until then. Decides: the
+   owner.
+3. **The plan, the approval and the apply of a multi-workspace invocation.**
+   What a person approves for `terragrunt run --all`, and how the apply of
+   each workspace binds to its approved plan. This waits for question 2.
+   Decides: the owner.
+4. **The end of a preview exemption.** Whether an exemption of ADR 418
+   decision 4 has an expiry. Decides: the owner.
+
 ## Outcome
 
 The owner selected one environment per invocation, separate settings and
-rule sources, and three preview modes. See [ADR 416](../adr/0416-one-environment-per-operation.md),
+rule sources, and three preview modes. On 15 December 2026 the owner also
+accepted the six decisions above. See [ADR 416](../adr/0416-one-environment-per-operation.md),
 [ADR 417](../adr/0417-sources-of-execution-settings.md) and
 [ADR 418](../adr/0418-preview-execution-settings.md). These decisions do
 not accept the rest of RFC 143 or introduce a general emergency bypass.

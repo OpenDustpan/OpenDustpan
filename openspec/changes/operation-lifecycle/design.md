@@ -13,9 +13,28 @@ API disappearance alone cannot establish that provider writes ended.
 Keep unknown execution visible. Never auto-replay after a changing start,
 including when takeover follows a successful step.
 
+## Design rules
+
+Each rule fails closed. Each refusal writes an audit entry with the outcome
+denied, the claim, the pod UID and the reason.
+
+1. **The completion record.** Only the constructor of the unexported type
+   `completionRecord` makes one. It takes the bound claim, the bound pod UID,
+   the authenticated result, the log closure and the termination evidence,
+   and refuses when one is missing or when they disagree.
+2. **The result message.** The server accepts a result only when it is
+   authenticated for the bound claim and the bound pod UID, and only once. A
+   forged message, a replayed message, or a result for another claim or
+   another pod UID is refused. Defense in depth: the constructor of
+   `completionRecord` compares the claim and the pod UID again, so a caller
+   that skips the message check still cannot make a record for another pod.
+3. **No replay.** After a recorded changing start, a takeover never starts
+   the command again. The server refuses a replay and writes a denied audit
+   entry.
+
 ## Contract
 
-This change defines behaviour. Before implementation, pin affected port
+This change defines behavior. Before implementation, pin affected port
 signatures, status codes, action names, audit fields and storage changes in
 this section. Keep new state under the namespace fence. Never wait for a
 peer installation. Refuse missing evidence before any side effect.
@@ -24,5 +43,4 @@ Test operation-job and both adapters together with real cancellation and coordin
 
 ## ADR check
 
-- ADR 416 (owner), “One invocation” and “One trust domain for user code”, changes ADR 136 with 139 and 305, ADR 134 with 199, 330 and 414, and ADR 414 decision 2. Retain “One Job for each claim” (ADR 136 decision 1, owner).
-- ADR 100 decision 9 (untagged), “A takeover never repeats a change”, stays in force under ADR 416.
+See the proposal.

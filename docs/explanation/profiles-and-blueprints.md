@@ -40,6 +40,6 @@ OpenDustpan is pre-alpha. Do not keep production state on it.
 
 ## Limits of this page
 
-- The runner fan-out for Terragrunt is planned work. It adds a discovery job
-  and one job per unit under a change order. This page covers the local path
-  only.
+- On a runner, a Terragrunt operation reaches only the workspace of its unit.
+  A Terragrunt run over many workspaces on a runner is not available. This
+  page covers the local path only.

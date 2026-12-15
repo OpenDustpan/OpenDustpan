@@ -682,21 +682,18 @@ fact that it names.
 ## Milestone 9. Native Terragrunt execution
 
 A team runs the same Terragrunt command locally, in CI and on a runner.
-[ADR 416](adr/0416-one-environment-per-operation.md) supersedes the earlier
-discovery and fan-out design. Keep the existing profiles and blueprints guide
-and document when a team needs separate operations for distinct identities.
+[ADR 416](adr/0416-one-environment-per-operation.md) ends the discovery job
+and the shim of the earlier design. Keep the existing profiles and blueprints
+guide and document when a team needs separate operations for distinct
+identities.
 
-**Exit test.** On Linux with PostgreSQL, run real Terragrunt and OpenTofu
-against the binary over TLS. Use a test provider that records each call.
-
-1. Run three units locally and in CI. Verify separate locks, state versions
-   and history for each workspace. No change order starts automatically.
-2. Run the same command in one runner environment. Check one invocation,
-   no discovery job and no provider change before the required approval.
-   Trace each workspace write to the original operation and principal.
-3. Refuse an unauthorised workspace. Exercise a partial failure and compare
-   the order and result with native Terragrunt. Report the failure and
-   preserve committed state. Never replay a changing invocation on takeover.
+**Goal and exit test.** The owner has not decided the new goal of milestone 9.
+It is an open owner question in [RFC 145](rfc/0145-one-environment-per-operation.md).
+Until the owner decides, the exit test of
+[ADR 304](adr/0304-native-run-all-fan-out-applies-in-milestone-9.md) stays in
+force. A multi-workspace Terragrunt operation on a runner stays disabled
+until the owner decides ADR 401 decision 3 again
+([ADR 416](adr/0416-one-environment-per-operation.md) decision 5).
 
 ## Milestone 10. Agents: Dusty, MCP and agent principals
 

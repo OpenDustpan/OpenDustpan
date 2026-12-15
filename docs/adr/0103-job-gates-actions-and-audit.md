@@ -35,7 +35,6 @@ Changed by:
 - ADR 299 supersedes decision 3: the four review modes.
 - ADR 384 changes decision 8: a rejection by a person other than the
   requester needs `job:cancel` in addition to `job:approve`.
-- ADR 416 changes decision 8: remove the discovery action exception.
 
 ## Context
 

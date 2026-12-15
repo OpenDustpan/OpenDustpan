@@ -7,7 +7,10 @@ Changed by:
 - ADR 310 changes decision 8: `state rm` and `state mv` as jobs.
 - ADR 401 changes decision 6: the discovery job kind, and the token of a discovery job gets no grant on the namespace.
 - ADR 401 changes decision 10: RFC 115 answers the open points of the shim.
-- ADR 416 supersedes decisions 3, 5, 6, 7 and 10: Terragrunt runs the whole invocation.
+- ADR 416 supersedes decisions 5 and 10: no shim turns a Terragrunt invocation into a fan-out.
+- ADR 416 changes decision 3: the fan-out method ends. The goal of milestone 9 and its exit test stay in force until the owner decides.
+- ADR 416 changes decision 6: no discovery job starts until a later owner decision.
+- ADR 416 changes decision 7: no shim. The TFE-compatible API adapter still has no run-all logic.
 - ADR 416 changes decision 8: remove only the fan-out job rule.
 
 Changes:

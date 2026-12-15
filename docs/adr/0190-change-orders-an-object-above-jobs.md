@@ -16,7 +16,6 @@ Changed by:
   discovery makes.
 - ADR 401 changes decision 10: dependency order and `skipped` dependents for
   change orders that discovery makes.
-- ADR 416 changes decisions 3 and 10: only the rules for orders from discovery end.
 
 ## Context
 

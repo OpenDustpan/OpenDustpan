@@ -3,9 +3,9 @@ version: 4
 ---
 Issue: #4100.
 
-**Superseded by ADR 416. Do not schedule this draft.** See [native Terragrunt](../operation-terragrunt/proposal.md). The text below records the earlier design.
+**Do not schedule this draft.** ADR 416 decision 4 ends the discovery job and the shim that this draft builds. The exit test step of ADR 304 that it names stays in force until the owner decides the goal of milestone 9 (open owner question 1 of [RFC 145](../../../docs/rfc/0145-one-environment-per-operation.md)). See [native Terragrunt](../operation-terragrunt/proposal.md). The text below records the earlier design.
 
-Roadmap: `docs/roadmap.md:729` (The review holds).
+Exit test: `docs/adr/0304-native-run-all-fan-out-applies-in-milestone-9.md:170` (The review holds).
 
 ## Why
 
@@ -148,7 +148,7 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Effect: the change uses the existing apply route and its status codes. ADR 210 gives the path under `/api/dustpan/v1/namespaces/{namespace}/change-orders/{id}`.
 - Conflict: none.
 
-Open questions: Retired under ADR 416.
+Open questions: The owner decides the goal and the exit test of milestone 9 (open owner question 1 of RFC 145). ADR 416 decision 4 ends the discovery job that this draft builds. Decides: the owner.
 
 Questions considered and answered:
 

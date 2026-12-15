@@ -15,9 +15,39 @@ image digest, pool and identity references. The display also includes the
 file path or profile ID and revision. Never interpret a proposed profile
 reference as permission to read that profile.
 
+## Design rules
+
+Each rule fails closed. Each refusal writes an audit entry with the outcome
+denied, the unit, the source, the revision and the reason.
+
+1. **The fields of a proposed revision.** Decode a proposed file into the
+   unexported type `proposedSettings`. It has only the image, the commands of
+   the operation kind and the timeouts. It has no field for the pool, the
+   identity, the network access or a credential reference, so a proposed
+   file cannot carry them. The decode refuses an unknown field. So a file
+   that sets the pool, the identity, the network access or a credential
+   reference is refused. The resolver never replaces a refused field with
+   the trusted value in silence: the whole file is refused.
+2. **A file from the branch is untrusted input.** The resolver checks the
+   file at the boundary:
+   - The size is at or below the limit. The read stops at the limit plus one
+     byte.
+   - The decode is strict: one document, no unknown field, no duplicate key.
+   - The path is clean and relative. A path with `..`, an absolute path, or
+     a tree entry that is a symbolic link or a submodule is refused before
+     the read.
+3. **A proposed profile reference.** A profile reference in a proposed file
+   is refused before any read, because decision 4 of ADR 417 keeps credential
+   references in the trusted source. Defense in depth: the profile read also
+   checks the access of the caller on the profile, so a later caller that
+   skips the decode check still cannot read a profile that it cannot read.
+4. **The trusted source.** The pool, the identity, the network access and
+   the credential references come from the trusted source only. The resolver
+   reads them from the trusted value, never from the candidate.
+
 ## Contract
 
-This change defines behaviour. Before implementation, pin affected port
+This change defines behavior. Before implementation, pin affected port
 signatures, status codes, action names, audit fields and storage changes in
 this section. Keep new state under the namespace fence. Never wait for a
 peer installation. Refuse missing evidence before any side effect.
@@ -26,4 +56,4 @@ Publish the resolution contract before operation-preview and operation-job.
 
 ## ADR check
 
-- ADR 417 decisions 1–3 (owner), “Separate sources” and “Provenance”, extends ADR 411 decision 4 (owner), “One source for each unit”. ADR 418 extends decision 2 for execution settings only.
+See the proposal.

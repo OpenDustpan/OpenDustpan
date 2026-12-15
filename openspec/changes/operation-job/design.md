@@ -14,9 +14,44 @@ Test ordinary containers with a bounded start and completion exchange.
 The spike's loopback exchange supplied no authentication and cannot serve
 as the production protocol.
 
+## Design rules
+
+Each rule fails closed. Each refusal writes an audit entry with the outcome
+denied, the claim, the pod and the reason.
+
+1. **The pod template.** The coordinator builds the pod from the unexported
+   type `operationPod`. Its constructor takes the team template and refuses
+   it before the create when it sets `shareProcessNamespace`, `hostNetwork`,
+   `hostPID`, `hostIPC`, a `hostPath` volume, a privileged container, an
+   added capability, or a volume or a mount that the design does not name.
+   The design names these volumes only: the checkout `emptyDir` (helper and
+   workload), the secrets `emptyDir` with `medium: Memory` and a size limit
+   (workload only), the private volume of the helper (helper only) and the
+   temporary home of the workload (workload only).
+2. **The secrets volume.** Delivered credentials live only on the secrets
+   volume. The checkout volume never holds a credential. Before the handoff,
+   the helper checks that the secrets volume is in memory. If not, no
+   handoff occurs, the process ends with exit code 67 and the server writes a
+   denied audit entry. The credentials of a step are deleted when the step
+   ends, so a later step never reads a credential of an earlier step.
+3. **The shared volume.** The helper reads each result and log file through
+   `os.Root` on the checkout volume, opened with no symbolic link followed.
+   It refuses a symbolic link, a file with more than one hard link, a FIFO,
+   a device, a socket and a file above the size limit. It reads with its own
+   rights only files that pass these checks. Defense in depth: the private
+   volume of the helper is not mounted in the workload, so a link to it
+   cannot resolve there; the helper check stays so that a later template
+   change cannot skip it.
+4. **The service account.** For a preview of an untrusted ref, the
+   coordinator never calls `runner.ServiceAccountFor` with an empty service
+   account, so the default service account of the pool is never the
+   fallback. It uses the identity of the decision of operation-preview, or
+   none. Defense in depth: the coordinator checks the decision again before
+   the create; it does not rely on the decision alone.
+
 ## Contract
 
-This change defines behaviour. Before implementation, pin affected port
+This change defines behavior. Before implementation, pin affected port
 signatures, status codes, action names, audit fields and storage changes in
 this section. Keep new state under the namespace fence. Never wait for a
 peer installation. Refuse missing evidence before any side effect.
@@ -25,4 +60,4 @@ Use operation-settings and the separate dustpan-runner adapter. Keep dispatch of
 
 ## ADR check
 
-- ADR 416 (owner), “One invocation” and “One trust domain for user code”, changes ADR 136 with 139 and 305, ADR 134 with 199, 330 and 414, and ADR 414 decision 2. Retain “One Job for each claim” (ADR 136 decision 1, owner).
+See the proposal.
