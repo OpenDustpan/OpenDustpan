@@ -99,7 +99,7 @@ func TestHealthProbeTLS13(t *testing.T) {
 		io.Discard,
 		io.Discard,
 	)
-	if !errors.Is(err, client.ErrHealthFailed) || !strings.Contains(err.Error(), "protocol version") {
+	if err == nil || !errors.Is(err, client.ErrHealthFailed) || !strings.Contains(err.Error(), "protocol version") {
 		t.Fatalf("want probe version failure, got %v", err)
 	}
 }
