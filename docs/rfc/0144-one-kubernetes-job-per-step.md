@@ -10,6 +10,9 @@ created: 2026-12-15
 Status: discussing. Related issues are #4843 and #4867. This proposal needs
 an owner decision before implementation. It leaves the accepted rules in force.
 
+The next experiment follows [RFC 145](0145-one-environment-per-operation.md).
+This alternative and its four OpenSpec drafts remain on hold.
+
 ## Problem
 
 A runner operator wants the processes of a step to end before the next step

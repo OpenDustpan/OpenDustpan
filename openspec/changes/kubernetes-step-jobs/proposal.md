@@ -1,6 +1,6 @@
 # Schedule one Kubernetes Job per step
 
-Related to #4843 and #4867. RFC 144 is under discussion.
+Related to #4843 and #4867. On hold with RFC 144. RFC 145 proposes one environment per operation.
 
 ## Why
 
