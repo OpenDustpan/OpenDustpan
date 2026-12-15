@@ -20,30 +20,32 @@ type withoutRowCount struct {
 	CountNameLockRows bool
 }
 
+type nameLockScrapeCase struct {
+	name            string
+	hide, anonymous bool
+}
+
 func TestNameLockGaugeScrape(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name            string
-		hide, anonymous bool
-	}{
+	for _, tc := range []nameLockScrapeCase{
 		{name: "three counts", hide: false, anonymous: false},
 		{name: "store without the port", hide: true, anonymous: false},
 		{name: "no token", hide: false, anonymous: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			checkNameLockScrape(t, tc.hide, tc.anonymous)
+			checkNameLockScrape(t, tc)
 		})
 	}
 }
 
-func checkNameLockScrape(t *testing.T, hide, anonymous bool) {
+func checkNameLockScrape(t *testing.T, tc nameLockScrapeCase) {
 	t.Helper()
 
 	st, blobs, authn := requireServerPorts(t)
 	authgatetest.AddNameRows(t, st)
 	opts := fullServerOptions(t, st, blobs, authn)
-	if hide {
+	if tc.hide {
 		opts = append(
 			opts,
 			dustpan.WithNamespaceStore(&withoutRowCount{Store: st, CountNameLockRows: false}),
@@ -54,7 +56,7 @@ func checkNameLockScrape(t *testing.T, hide, anonymous bool) {
 		t.Fatal(err)
 	}
 	h := startedHandler(t, srv)
-	if anonymous {
+	if tc.anonymous {
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/server/metrics", http.NoBody)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
@@ -64,7 +66,7 @@ func checkNameLockScrape(t *testing.T, hide, anonymous bool) {
 		return
 	}
 	body := blobPurgeMetricsBody(t, h)
-	if hide {
+	if tc.hide {
 		if strings.Contains(body, "dustpan_name_locks") {
 			t.Error("name lock families without the port")
 		}
