@@ -158,7 +158,10 @@ func readInstallationGrantsReachNamespaces(ctx context.Context, settings Setting
 
 // prepareGrantWrite reads the setting and the object chain before the
 // transaction. A check on another object, such as the installation, uses
-// the same setting without a second connection.
+// the same setting without a second connection. A change to the setting
+// during the wait for the scope lock is not visible to the check. The
+// authorizer and the cover check can have different readers, so each
+// keeps its own answer. Grants and memberships still use the locked reads.
 func (s *Service) prepareGrantWrite(ctx context.Context, obj identity.Object) (*Service, []identity.Object, error) {
 	ctx = WithoutRequestCache(ctx)
 	reaches, err := s.authz.GrantsReachNamespaces(ctx)

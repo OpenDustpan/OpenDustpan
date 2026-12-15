@@ -246,7 +246,10 @@ func (s *Service) within(
 	// not implement ReachReads. The check of the service before the write
 	// (checkPrincipalReach) reads the pool ports and is another layer: this
 	// copy does not rely on it.
-	// The settings readers hold the values read before the write.
+	// Grant, revoke and connect checks use the prepared authorizer setting.
+	// Only a principal grant or a member add needs the reach setting. Those
+	// checks take its snapshot before the write. Other readers can still
+	// point to the pool and must not be used here.
 	w.reach = s.reach
 	if rr, ok := reads.(ReachReads); ok {
 		tx := writeReach{reads: rr}
