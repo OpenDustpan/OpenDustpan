@@ -28,7 +28,7 @@ import (
 // unknown runner, and a namespace that the caller cannot read.
 var errNotFound = errors.New("not found")
 
-// retryAfterSeconds is the Retry-After value of a 503.
+// retryAfterSeconds is the default delay for a 429 or 503.
 const retryAfterSeconds = 5
 
 // writeError answers err in the error shape of the protocol.
@@ -39,10 +39,10 @@ func (h *Handler) writeError(ctx context.Context, w http.ResponseWriter, err err
 	h.logFenced(ctx, err)
 	h.logRefused(ctx, err, status, body.Code, body.Message)
 
-	switch status {
-	case http.StatusTooManyRequests:
+	switch {
+	case errors.Is(err, errRequestRate):
 		w.Header().Set("Retry-After", "1")
-	case http.StatusServiceUnavailable:
+	case status == http.StatusServiceUnavailable || status == http.StatusTooManyRequests:
 		w.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds))
 	default:
 	}

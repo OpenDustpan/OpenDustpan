@@ -5,6 +5,14 @@ import (
 	"time"
 )
 
+// StartSource is an optional extension to Store for local start signals.
+// SubscribeStarts signals committed new operations of the requested kinds
+// on this handle. Calls can coalesce. The caller must unsubscribe on exit
+// and check the store after subscription and after each signal.
+type StartSource interface {
+	SubscribeStarts(kinds []Kind) (<-chan struct{}, func())
+}
+
 // Store is the persistence port for durable operations. Each SQL store
 // adapter implements it in its own SQL, and runs the conformance suite in
 // package durabletest.

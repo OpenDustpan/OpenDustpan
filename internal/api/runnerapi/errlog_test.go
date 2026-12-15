@@ -31,7 +31,7 @@ func TestProtocolErrorsUnchanged(t *testing.T) {
 		},
 		{
 			name: "rate limited", err: runner.ErrLimit,
-			status: http.StatusTooManyRequests, code: protocol.ErrorRateLimited, retryAfter: "1",
+			status: http.StatusTooManyRequests, code: protocol.ErrorRateLimited, retryAfter: "5",
 		},
 	}
 

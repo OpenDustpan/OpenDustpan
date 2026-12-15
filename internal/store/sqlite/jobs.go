@@ -99,9 +99,7 @@ func (r jobRunner) Write(ctx context.Context, fence namespace.Fence, fn func(job
 	if err != nil {
 		return attempt.attemptError(ctx, err)
 	}
-	for _, kind := range write.starts {
-		r.s.starts.Publish(kind)
-	}
+	r.s.starts.Publish(write.starts...)
 
 	return nil
 }

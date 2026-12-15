@@ -132,6 +132,7 @@ func Run(t *testing.T, newHarness Factory) {
 		name string
 		run  func(t *testing.T, h Harness)
 	}{
+		{"local start signals only for new operations", testLocalStarts},
 		{"start validates its request", testStartValidates},
 		{"two starts with one key give one operation", testStartKeyOnce},
 		{"concurrent starts with one key give one operation", testStartKeyRace},
@@ -1895,4 +1896,32 @@ func opIDs(ops []durable.Operation) []durable.ID {
 	}
 
 	return ids
+}
+
+func testLocalStarts(t *testing.T, h Harness) {
+	t.Helper()
+	local := h.Open(t, 0)
+	source, ok := local.(durable.StartSource)
+	if !ok {
+		t.Skip("store has no local start signals")
+	}
+	wake, stop := source.SubscribeStarts([]durable.Kind{kindA})
+	defer stop()
+	req := durable.StartRequest{Key: "local", Kind: kindA, Version: 0, Input: nil}
+	if _, created, err := local.Start(t.Context(), req); err != nil || !created {
+		t.Fatalf("first start: created %v, error %v", created, err)
+	}
+	select {
+	case <-wake:
+	default:
+		t.Fatal("missing local signal")
+	}
+	if _, created, err := local.Start(t.Context(), req); err != nil || created {
+		t.Fatalf("repeat start: created %v, error %v", created, err)
+	}
+	select {
+	case <-wake:
+		t.Fatal("duplicate start signaled a waiter")
+	default:
+	}
 }

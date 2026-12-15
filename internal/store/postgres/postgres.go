@@ -33,10 +33,10 @@ import (
 	"opendustpan.org/opendustpan/internal/store/migrate"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/internal/store/schema"
+	"opendustpan.org/opendustpan/internal/store/startsignal"
 	"opendustpan.org/opendustpan/internal/store/storeerr"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/collection"
-	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/installation"
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/maintenance"
@@ -54,7 +54,7 @@ const migrationLockID int64 = 0x6f64706e
 // Store implements namespace.Store, stack.Store and the update-cycle ports
 // (stack.UpdateStore, stack.CheckpointStore, stack.EventStore) on PostgreSQL.
 type Store struct {
-	starts durable.Starts
+	starts startsignal.Hub
 	pool   *pgxpool.Pool
 	// txs starts the transactions of the API paths and translates their errors.
 	txs     guardedPool
@@ -250,7 +250,7 @@ func Open(ctx context.Context, url string, opts ...Option) (*Store, error) {
 	}
 
 	s := &Store{
-		starts:              durable.Starts{},
+		starts:              startsignal.Hub{},
 		pool:                nil,
 		txs:                 guardedPool{pool: nil, rt: roundTrip{deadline: 0, watch: nil, readOnlyTx: false}},
 		queries:             nil,

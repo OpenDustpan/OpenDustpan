@@ -289,8 +289,11 @@ func startScan(
 		return s, nil
 	}
 
+	if err := startSweepOperation(ctx, q, s, pool); err != nil {
+		return unmanaged.Scan{}, err
+	}
 	*kind = runner.SweepKind(pool)
-	return s, startSweepOperation(ctx, q, s, pool)
+	return s, nil
 }
 
 // sweepPoolOf returns the ID of the runner pool of the target of s, or "" for a

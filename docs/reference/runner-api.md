@@ -186,9 +186,14 @@ session ID across the paths that use the session key. It deletes each
 counter after 5 minutes without a request. Each runner can have only one
 open poll per instance.
 
-Above either limit, or for a second concurrent poll, the server returns
-429 `rate-limited` with `Retry-After: 1`. The open poll stays open.
-Wait 1 second and retry with a new proof.
+Above either request rate, the server returns 429 `rate-limited` with
+`Retry-After: 1`. It records the refusal in the installation audit log as
+`runner.poll.refused` or `runner.session.refused` with reason `rate-limited`.
+The denial limiter bounds repeated entries. Wait 1 second and retry with
+a new proof.
+
+A second concurrent poll below the rate limit gets 429 `rate-limited` with
+`Retry-After: 5`. In both cases the first poll stays open.
 
 When the lease of a claim lapses,
 the next poll of any runner of the pool can take the work with a new claim

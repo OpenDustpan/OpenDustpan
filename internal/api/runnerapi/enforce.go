@@ -168,7 +168,7 @@ func (h *Handler) checkRunner(r *http.Request, rt Route, c *call) error {
 	}
 
 	if rt.Path == protocol.PathPoll {
-		if err = h.pollNonce(ctx, proof, now); err != nil {
+		if err = h.pollNonce(r, proof, now); err != nil {
 			return fmt.Errorf("poll nonce: %w", err)
 		}
 	} else if protocol.NeedsNonce(rt.Path) {

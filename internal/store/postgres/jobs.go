@@ -87,9 +87,7 @@ func (r jobRunner) Write(ctx context.Context, fence namespace.Fence, fn func(job
 		return fmt.Errorf("transaction: %w", attempt.attemptError(err))
 	}
 
-	for _, kind := range write.starts {
-		r.s.starts.Publish(kind)
-	}
+	r.s.starts.Publish(write.starts...)
 
 	return nil
 }

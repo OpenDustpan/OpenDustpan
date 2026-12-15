@@ -2,12 +2,14 @@ package runnerapi_test
 
 import (
 	"context"
+	"net/http"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/runnerapi"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
@@ -109,9 +111,7 @@ func checkRollback(t *testing.T, b backend) {
 	e := newEnvOn(t, b.open)
 	pool := e.createPool()
 	kind := job.RunnerKind(pool)
-	source, ok := e.store.operations.(interface {
-		SubscribeStarts(kinds []durable.Kind) (<-chan struct{}, func())
-	})
+	source, ok := e.store.operations.(durable.StartSource)
 	if !ok {
 		t.Fatal("missing start signals")
 	}
@@ -182,4 +182,74 @@ func pollTimeout(t *testing.T, wait time.Duration) <-chan struct{} {
 	ctx, cancel := context.WithTimeout(t.Context(), wait)
 	t.Cleanup(cancel)
 	return ctx.Done()
+}
+
+// observedPollEnv reports completion of the initial claim so a test can
+// change the runner while the poll is open.
+func observedPollEnv(t *testing.T, configure func(*runnerapi.Config)) (*env, <-chan struct{}) {
+	t.Helper()
+	attempt := make(chan struct{}, 1)
+	e := newEnvServing(t, openSQLite, func(_ stores, o *serveOptions) {
+		o.mutate = func(cfg *runnerapi.Config) {
+			cfg.Claimer = observedClaims{Claimer: cfg.Claimer, attempt: attempt}
+			if configure != nil {
+				configure(cfg)
+			}
+		}
+	})
+	return e, attempt
+}
+
+func openWaitingPoll(t *testing.T, r *fakeRunner, attempt <-chan struct{}, wait time.Duration) <-chan *protocol.Work {
+	t.Helper()
+	done := make(chan *protocol.Work, 1)
+	go func() { defer close(done); done <- r.poll(wait) }()
+	select {
+	case <-attempt:
+	case <-pollTimeout(t, 3*time.Second):
+		t.Fatal("no initial claim")
+	}
+	return done
+}
+
+func TestRetireDuringWait(t *testing.T) {
+	t.Parallel()
+	e, attempt := observedPollEnv(t, func(cfg *runnerapi.Config) { cfg.PollInterval = time.Minute })
+	pool := e.createPool()
+	r := joinedBuilder(t, e, pool, "builder")
+	done := openWaitingPoll(t, r, attempt, 5*time.Second)
+	status, body := e.admin(
+		"/api/dustpan/v1/namespaces/acme/runners/"+r.id+"/retire",
+		nil,
+	)
+	if status != http.StatusNoContent {
+		t.Fatalf("retire = %d %s", status, body)
+	}
+	e.startOperation(pool)
+	select {
+	case w := <-done:
+		if w != nil {
+			t.Fatal("retired runner claimed work")
+		}
+	case <-pollTimeout(t, time.Second):
+		t.Fatal("retired runner did not end its poll on wake")
+	}
+	status, body = r.call(
+		protocol.PathPoll,
+		protocol.PollRequest{Wait: 0, AssignmentVersion: runner.AssignmentVersion},
+	)
+	if status != http.StatusForbidden || errorCode(t, body) != protocol.ErrorRetired {
+		t.Fatalf("next poll = %d %s, want 403 retired", status, body)
+	}
+}
+
+func TestCommitBeforeSubscribe(t *testing.T) {
+	t.Parallel()
+	e, _ := observedPollEnv(t, func(cfg *runnerapi.Config) { cfg.PollInterval = time.Minute })
+	pool := e.createPool()
+	r := joinedBuilder(t, e, pool, "builder")
+	e.startOperation(pool)
+	if w := r.poll(time.Second); w == nil || w.Job != phaseKey {
+		t.Fatal("initial claim missed queued work")
+	}
 }

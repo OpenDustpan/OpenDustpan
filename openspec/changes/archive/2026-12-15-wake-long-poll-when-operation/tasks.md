@@ -4,22 +4,22 @@
 
 ## 1. Failing tests
 
-- [x] 1.1 Add failing poll-wake tests in internal/api/runnerapi/wake_test.go (NEW) for same-kind start, other-kind ignore, rollback no wake, Claim on subscribe, thundering herd, and lost-signal bound. Check: Failing test PollWakesOnSameInstanceStart with poll interval far above 1 s gets work within 1 s; PollIgnoresOtherKind and PollIgnoresRollback keep waiting.
-- [x] 1.2 Add failing poll limiter tests in internal/api/runnerapi/limiter_test.go (NEW) for runner key, isolation between runners, one-poll code, nonce release, Retry-After: 1, fixed-window edge with fake clock, and 5 minute eviction. Check: Failing tests EleventhPollGets429, SecondConcurrentPollGets429 with one-poll code, LimitedPollKeepsNonce, and IdleLimiterEntryEvicted.
-- [x] 1.3 Add failing session limiter test in internal/api/runnerapi/limiter_test.go (NEW) for the 51st request keyed by session ID with launcher backoff. Check: Failing test FiftyFirstSessionRequestGets429 after session-paths change merges; if that change is not merged, this test waits for it.
+- [x] 1.1 Test waiting polls in `internal/api/runnerapi/wake_test.go`. Check: `TestPollWakesOnSameInstanceStart` covers the one-second bound, other kinds and competing polls. `TestDispatchRollbackDoesNotWake` covers rollback and duplicate starts. `TestCommitBeforeSubscribe`, `TestRetireDuringWait` and `TestPollRetriesAfterLostSignal` cover the initial claim, retire and fallback.
+- [x] 1.2 Test the poll limits. Check: `TestEleventhPollGets429` covers runner isolation, the window edge, Retry-After and nonce reuse. `TestLimiterRefusalCreatesNoPoll` and `TestOnePollAtATime` cover the open poll, drain deadline and independent refusals. `TestIdleLimiterEntryEvicted` advances the clock five minutes.
+- [x] 1.3 Test the job session limit. Check: `TestFiftyFirstSessionRequestGets429` covers the 51st request, another session, the denial entry and a retry in the next second.
 
 ## 2. Build
 
-- [x] 2.1 Build the wake hub in internal/api/runnerapi/wake.go (NEW), publish after commit on both start paths in the Start method of pkg/durable, and change the poll wait at internal/api/runnerapi/protocol.go:396 to wait on signal, 5 s timer, deadline, and request end with unsubscribe. The hub is in memory and every existing port stays as it is. Check: `go test -race ./internal/api/runnerapi/... ./pkg/durable/...` passes on SQLite and PostgreSQL with no goleak failure.
-- [x] 2.2 Build the per-runner limiter in internal/api/runnerapi/limiter.go (NEW) and, after the session paths exist, the per-session limiter with 429 rate-limited and Retry-After: 1. Check: `go test -race ./internal/api/runnerapi/...` passes for poll limiter with standard library only and 5 minute eviction; session limiter lands with the session-paths change.
+- [x] 2.1 Subscribe before the initial claim in `internal/api/runnerapi`. Share a hub in `internal/store/startsignal` across the adapters of one handle. Publish after direct starts, dispatches and cloud sweeps commit. Check: `go test -race ./internal/api/runnerapi/... ./pkg/durable/...` passes with SQLite and PostgreSQL. `TestDurableConformance/local_start` checks the optional subscription port.
+- [x] 2.2 Count authenticated polls and job session requests in separate fixed windows. Check: the rate refusals return 429 with Retry-After 1. `TestRunnersConformance/conditional_nonce` covers replay and rollback. `TestPollLimitWithUseNonceOnly` covers the fallback.
 - [x] 2.3 Update docs/reference/runner-api.md with the wake and limit behavior. Check: Runner API reference states per-instance count, 10 polls, 50 session requests, Retry-After: 1, 5 minute eviction, and the 5 s fallback.
 
 ## 3. Side effects (computed from main)
 
-- [x] 3.1 Regenerate `internal/api/apidesc/openapi.json` (`go test ./pkg/dustpan -run TestAPIDescriptionGolden -update-api-description`) and then the clients (`make clients-generate`). Never edit a generated file by hand. Check: the named files change in the same pull request. Confirmed by: the driver's gates.
+- [x] 3.1 Regenerate `internal/api/apidesc/openapi.json` with `go test ./pkg/dustpan -run TestAPIDescriptionGolden -update-api-description` and run `make clients-generate`. Check: the description has no `/runner/v1` routes. Its SHA-256 stays the same. The generator writes the TypeScript package outside Git. No tracked generated file changes.
 
 ## 4. Definition of done
 
-- [x] 4.1 Wire the hub and limiter into the server on ANY /runner/v1 with runner-key and job-session credentials and run an e2e step with the real runner against one instance. Check: Real runner poll on ANY /runner/v1 with runner-key credential that waits gets claimed work within 1 s of a same-instance start; 11th poll in one second gets 429 rate-limited with Retry-After: 1; session-limit e2e runs after the session-paths change merges.
+- [x] 4.1 Run both single-instance e2e scenarios with SQLite and PostgreSQL. Check: `TestRunnerLoopPollsRenewsAndHeartbeats` runs the real runner client loop and receives work within 1 second of job dispatch. `TestRunnerRequestLimits` uses `JoinFakeRunner` and a signed launcher session with a shared clock. Poll 11 returns 429 with Retry-After 1. Session request 51 returns 429. Both retries succeed after the test advances the clock by 1 second.
 - [x] 4.2 Publish the docs page update and complete the usability check. Check: Docs page states per-instance count, limits, Retry-After, and the 5 s fallback; usability run from the docs page passes.
 - [x] 4.3 Run the full check with race, SQLite, and PostgreSQL. Check: `make check` reports zero findings. Confirmed by: CI (the agent runs the fast checks only)

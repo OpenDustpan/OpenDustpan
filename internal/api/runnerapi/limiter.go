@@ -1,11 +1,16 @@
 package runnerapi
 
 import (
-	"context"
+	"errors"
+	"fmt"
+	"net/http"
 	"sync"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/refusal"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/runner"
+	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
 const (
@@ -64,17 +69,36 @@ func (l *limiter) expire(key string, w *window) {
 
 // The SQL adapters can roll back a new nonce on refusal. A store with
 // only UseNonce must check the limit before it writes the nonce.
-type conditionalNonce interface {
-	UseNonceIf(ctx context.Context, p runner.Proof, expires, now time.Time, allow func() bool) error
+// At capacity, that store cannot distinguish a replay from a fresh proof.
+func (h *Handler) pollNonce(r *http.Request, p runner.Proof, now time.Time) error {
+	ctx := r.Context()
+	allow := func() bool { return h.pollRate.allow(p.Subject, h.now()) }
+	if store, ok := h.handoffs.(runner.ConditionalNonceStore); ok {
+		err := store.UseNonceIf(ctx, p, runner.NonceExpiry(p), now, allow)
+		if !errors.Is(err, runner.ErrLimit) {
+			return err
+		}
+	} else if allow() {
+		return h.handoffs.UseNonce(ctx, p.Subject, p.Nonce, runner.NonceExpiry(p), now)
+	}
+	return h.refuseRate(r, p.Subject, "runner.poll.refused")
 }
 
-func (h *Handler) pollNonce(ctx context.Context, p runner.Proof, now time.Time) error {
-	allow := func() bool { return h.pollRate.allow(p.Subject, h.now()) }
-	if store, ok := h.handoffs.(conditionalNonce); ok {
-		return store.UseNonceIf(ctx, p, runner.NonceExpiry(p), now, allow)
+var errRequestRate = fmt.Errorf("request rate: %w", runner.ErrLimit)
+
+// The proof identifies the runner. Keep session IDs and request bodies
+// out of the audit log and bound repeated entries with the denial limiter.
+func (h *Handler) refuseRate(r *http.Request, runnerID string, action identity.Action) error {
+	p := identity.Principal{
+		Subject: runnerID, DisplayName: "", Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
+		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: "", Credential: "", JobID: "",
 	}
-	if !allow() {
-		return runner.ErrLimit
-	}
-	return h.handoffs.UseNonce(ctx, p.Subject, p.Nonce, runner.NonceExpiry(p), now)
+	h.refusals.Record(r.Context(), r, p, refusal.Denial{
+		Action:       action,
+		Object:       identity.ServerObject(),
+		Reason:       protocol.ErrorRateLimited,
+		ReasonWithin: nil,
+		Window:       0,
+	})
+	return errRequestRate
 }

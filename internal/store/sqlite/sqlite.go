@@ -34,10 +34,10 @@ import (
 	"opendustpan.org/opendustpan/internal/store/migrate"
 	"opendustpan.org/opendustpan/internal/store/schema"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
+	"opendustpan.org/opendustpan/internal/store/startsignal"
 	"opendustpan.org/opendustpan/internal/store/storeerr"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/collection"
-	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/installation"
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/maintenance"
@@ -144,7 +144,7 @@ var migrations embed.FS
 // Store implements namespace.Store, stack.Store and the update-cycle ports
 // (stack.UpdateStore, stack.CheckpointStore, stack.EventStore) on SQLite.
 type Store struct {
-	starts  durable.Starts
+	starts  startsignal.Hub
 	conn    *sql.DB
 	queries *db.Queries
 	// gate serves the ports of gate.Store over this store.
@@ -425,7 +425,7 @@ func openDatabaseForStore(ctx context.Context, resolved string, probe *Store) (*
 // newStore returns the store on conn, before the options and the migration.
 func newStore(conn *sql.DB, path string, guard *processGuard) *Store {
 	s := &Store{
-		starts:                   durable.Starts{},
+		starts:                   startsignal.Hub{},
 		conn:                     conn,
 		queries:                  db.New(conn),
 		path:                     path,

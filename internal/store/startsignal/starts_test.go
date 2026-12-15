@@ -1,14 +1,15 @@
-package durable_test
+package startsignal_test
 
 import (
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/store/startsignal"
 	"opendustpan.org/opendustpan/pkg/durable"
 )
 
 func TestStartSubscription(t *testing.T) {
 	t.Parallel()
-	var local, remote durable.Starts
+	var local, remote startsignal.Hub
 	signals, stop := local.Subscribe([]durable.Kind{"a", "b"})
 	remote.Publish("a")
 	local.Publish("c")
