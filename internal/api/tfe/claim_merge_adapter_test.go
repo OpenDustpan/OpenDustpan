@@ -161,7 +161,7 @@ func newDenialAuditEnv(t *testing.T) denialAuditEnv {
 	entries := newTestAudit()
 	handler := newTwoTokenHandlerWithAudit(t, svc, newFakeGuard(nil), entries)
 	path := "/api/v2/workspaces/" + ws.ID.String() + "/state-versions"
-	create := func(body string, serial string) createTestResource {
+	create := func(body, serial string) createTestResource {
 		req := createStateRequest(t, path, strings.Replace(sealedCreateBody(body), `"serial":4`, `"serial":`+serial, 1))
 		req.Header.Set("Authorization", "Bearer token-a")
 		rec := httptest.NewRecorder()
@@ -175,7 +175,16 @@ func newDenialAuditEnv(t *testing.T) denialAuditEnv {
 	bodyB := strings.Replace(stateWithOutputs(`{"x":{"value":"b","type":"string"}}`), `"serial":4`, `"serial":5`, 1)
 	b := create(bodyB, "5")
 
-	return denialAuditEnv{handler: handler, svc: svc, entries: entries, ws: ws.ID, a: a, b: b, bodyA: bodyA, bodyB: bodyB}
+	return denialAuditEnv{
+		handler: handler,
+		svc:     svc,
+		entries: entries,
+		ws:      ws.ID,
+		a:       a,
+		b:       b,
+		bodyA:   bodyA,
+		bodyB:   bodyB,
+	}
 }
 
 // uploadPathOf returns the path of an absolute upload URL.
@@ -293,12 +302,12 @@ func (e claimMergeEnv) body(name string) string {
 }
 
 // createAs sends the create of a state version with content and the bearer
-// token, and returns the answer.
-func (e claimMergeEnv) createAs(t *testing.T, token, content string) *httptest.ResponseRecorder {
+// token bearer, and returns the answer.
+func (e claimMergeEnv) createAs(t *testing.T, bearer, content string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := createStateRequest(t, "/api/v2/workspaces/"+e.ws.String()+"/state-versions",
 		strings.Replace(sealedCreateBody(content), `"serial":4`, `"serial":5`, 1))
-	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Authorization", "Bearer "+bearer)
 	rec := httptest.NewRecorder()
 	e.handler.ServeHTTP(rec, req)
 
@@ -306,10 +315,10 @@ func (e claimMergeEnv) createAs(t *testing.T, token, content string) *httptest.R
 }
 
 // create creates a state version with content and the bearer token.
-func (e claimMergeEnv) create(t *testing.T, token, content string) createTestResource {
+func (e claimMergeEnv) create(t *testing.T, bearer, content string) createTestResource {
 	t.Helper()
 
-	return decodeCreateDoc(t, e.createAs(t, token, content)).Data
+	return decodeCreateDoc(t, e.createAs(t, bearer, content)).Data
 }
 
 // put sends content to the upload path target with no Authorization header,
@@ -343,19 +352,11 @@ func (e claimMergeEnv) current(t *testing.T) workspace.StateVersionID {
 func TestClaimMergeAdapter_HostileInput(t *testing.T) {
 	t.Parallel()
 
-	for _, tc := range []struct {
-		name string
-		// run sends the hostile requests and returns the last answer.
-		run    func(t *testing.T, e claimMergeEnv) *httptest.ResponseRecorder
-		status int
-		code   string
-		// denied is the subject of the one denial entry that the case
-		// writes. Empty means that the case writes no denial entry.
-		denied string
-	}{
+	for _, tc := range []hostileUploadCase{
 		{
 			name: "upload for version A with the capability of version B",
 			run: func(t *testing.T, e claimMergeEnv) *httptest.ResponseRecorder {
+				t.Helper()
 				a, b := e.create(t, "token-job-a", e.body("a")), e.create(t, "token-job", e.body("b"))
 				return e.put(t, strings.Replace(a.Attributes.UploadURL, a.ID, b.ID, 1), e.body("a"))
 			},
@@ -364,6 +365,7 @@ func TestClaimMergeAdapter_HostileInput(t *testing.T) {
 		{
 			name: "malformed JSON",
 			run: func(t *testing.T, e claimMergeEnv) *httptest.ResponseRecorder {
+				t.Helper()
 				bad := `{"version":4,"serial":5,`
 				a := e.create(t, "token-job-a", bad)
 				return e.put(t, a.Attributes.UploadURL, bad)
@@ -373,6 +375,7 @@ func TestClaimMergeAdapter_HostileInput(t *testing.T) {
 		{
 			name: "bad lineage",
 			run: func(t *testing.T, e claimMergeEnv) *httptest.ResponseRecorder {
+				t.Helper()
 				bad := strings.Replace(e.body("a"), "seed-lineage", "other-lineage", 1)
 				a := e.create(t, "token-job-a", bad)
 				return e.put(t, a.Attributes.UploadURL, bad)
@@ -382,6 +385,7 @@ func TestClaimMergeAdapter_HostileInput(t *testing.T) {
 		{
 			name: "capability of a claim-bound version used after the claim ended",
 			run: func(t *testing.T, e claimMergeEnv) *httptest.ResponseRecorder {
+				t.Helper()
 				a := e.create(t, "token-job-a", e.body("a"))
 				if _, err := e.registry.ReleaseByJob(t.Context(), e.fence, "job-a", time.Now()); err != nil {
 					t.Fatalf("end the claim: %v", err)
@@ -393,6 +397,7 @@ func TestClaimMergeAdapter_HostileInput(t *testing.T) {
 		{
 			name: "write with no job while runner claims are live",
 			run: func(t *testing.T, e claimMergeEnv) *httptest.ResponseRecorder {
+				t.Helper()
 				a := e.create(t, "token-a", e.body("a"))
 				return e.put(t, a.Attributes.UploadURL, e.body("a"))
 			},
@@ -401,6 +406,7 @@ func TestClaimMergeAdapter_HostileInput(t *testing.T) {
 		{
 			name: "upload outside the claim of its job",
 			run: func(t *testing.T, e claimMergeEnv) *httptest.ResponseRecorder {
+				t.Helper()
 				// The job token of job-b creates a version that changes the
 				// address of the claim of job-a. The header and the query
 				// value name another claim; neither selects one.
@@ -412,25 +418,53 @@ func TestClaimMergeAdapter_HostileInput(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			e := newClaimMergeEnv(t)
-			before := e.current(t)
-			deniedBefore := len(deniedEntriesWithReason(e.entries, ""))
-			rec := tc.run(t, e)
-			if rec.Code != tc.status || !strings.Contains(rec.Body.String(), tc.code) {
-				t.Fatalf("answer = %d %s, want %d %s", rec.Code, rec.Body, tc.status, tc.code)
-			}
-			denied := deniedEntriesWithReason(e.entries, "")[deniedBefore:]
-			switch {
-			case tc.denied == "" && len(denied) != 0:
-				t.Fatalf("denials = %+v, want none", denied)
-			case tc.denied != "" && (len(denied) != 1 || denied[0].Subject != tc.denied ||
-				denied[0].Action != string(identity.ActionUnitWrite) || denied[0].Reason == ""):
-				t.Fatalf("denials = %+v, want one unit:write denial of %s", denied, tc.denied)
-			}
-			if got := e.current(t); got != before {
-				t.Fatalf("current = %s, want the unchanged version %s", got, before)
-			}
+			checkHostileUpload(t, tc)
 		})
+	}
+}
+
+// hostileUploadCase is one case of TestClaimMergeAdapter_HostileInput.
+type hostileUploadCase struct {
+	name string
+	// run sends the hostile requests and returns the last answer.
+	run    func(t *testing.T, e claimMergeEnv) *httptest.ResponseRecorder
+	status int
+	code   string
+	// denied is the subject of the one denial entry that the case writes.
+	// Empty means that the case writes no denial entry.
+	denied string
+}
+
+// checkHostileUpload runs tc on a new environment and checks the answer, the
+// denial entries and that the current version did not change.
+func checkHostileUpload(t *testing.T, tc hostileUploadCase) {
+	t.Helper()
+	e := newClaimMergeEnv(t)
+	before := e.current(t)
+	deniedBefore := len(deniedEntriesWithReason(e.entries, ""))
+	rec := tc.run(t, e)
+	if rec.Code != tc.status || !strings.Contains(rec.Body.String(), tc.code) {
+		t.Fatalf("answer = %d %s, want %d %s", rec.Code, rec.Body, tc.status, tc.code)
+	}
+	checkCaseDenials(t, deniedEntriesWithReason(e.entries, "")[deniedBefore:], tc.denied)
+	if got := e.current(t); got != before {
+		t.Fatalf("current = %s, want the unchanged version %s", got, before)
+	}
+}
+
+// checkCaseDenials checks that denied holds one unit:write denial of subject
+// with a reason, or no entry for an empty subject.
+func checkCaseDenials(t *testing.T, denied []audit.Entry, subject string) {
+	t.Helper()
+	if subject == "" {
+		if len(denied) != 0 {
+			t.Fatalf("denials = %+v, want none", denied)
+		}
+		return
+	}
+	if len(denied) != 1 || denied[0].Subject != subject ||
+		denied[0].Action != string(identity.ActionUnitWrite) || denied[0].Reason == "" {
+		t.Fatalf("denials = %+v, want one unit:write denial of %s", denied, subject)
 	}
 }
 
@@ -511,7 +545,7 @@ func TestUploadRoute_CapabilityDenialAuditFailsClosed(t *testing.T) {
 	} {
 		t.Run(target, func(t *testing.T) {
 			t.Parallel()
-			store := &serverAudit{memAuditStore: memAuditStore{entries: nil, err: errAuditBoom, mu: sync.Mutex{}}}
+			store := &serverAudit{memAuditStore{entries: nil, err: errAuditBoom, mu: sync.Mutex{}}}
 			rec := httptest.NewRecorder()
 			newCheckDeniedHandler(t, store).ServeHTTP(rec, uploadRequest(t, target, "state"))
 			if rec.Code != http.StatusInternalServerError {
@@ -535,7 +569,7 @@ func (checkDeniedWorkspaces) CheckUpload(
 // capability, with the audit store store.
 func newCheckDeniedHandler(t *testing.T, store audit.Store) *tfe.Handler {
 	t.Helper()
-	service := checkDeniedWorkspaces{stubWorkspaces: stubWorkspaces{}}
+	service := checkDeniedWorkspaces{stubWorkspaces{}}
 	handler, err := tfe.NewHandler(tfe.Config{
 		Registry:       nil,
 		Authenticator:  tokenAuthenticator{},

@@ -2950,14 +2950,7 @@ func TestNewClaimMerge_RefusesHostileRow(t *testing.T) {
 func TestReadStateForClaim_HostileBase(t *testing.T) {
 	t.Parallel()
 
-	for _, tc := range []struct {
-		name string
-		// claimRow changes the claim row of job-a that the claim store lists.
-		// foreign is a finalized version of a second workspace.
-		claimRow func(c *workspace.Claim, foreign workspace.StateVersionID)
-		// baseRow changes the stored base version.
-		baseRow func(sv *workspace.StateVersion)
-	}{
+	for _, tc := range []hostileBaseCase{
 		{
 			name:     "base of another workspace",
 			claimRow: func(c *workspace.Claim, foreign workspace.StateVersionID) { c.Base = foreign },
@@ -2976,37 +2969,61 @@ func TestReadStateForClaim_HostileBase(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-
-			foreign := new(workspace.StateVersionID)
-			f := newFixtureClaims(t, mergeFixtureDeps(t),
-				func(inner *workspace.MemoryClaimStore) workspace.ClaimStore {
-					return &hostileClaimStore{MemoryClaimStore: inner, list: func(claims []workspace.Claim) []workspace.Claim {
-						for i := range claims {
-							if claims[i].JobID == "job-a" && tc.claimRow != nil {
-								tc.claimRow(&claims[i], *foreign)
-							}
-						}
-						return claims
-					}, touchErr: nil}
-				})
-			*foreign = foreignBase(t, f)
-			base := claimedFixture(t, f)
-			if tc.baseRow != nil {
-				f.store.mu.Lock()
-				row := f.store.versions[base.ID]
-				tc.baseRow(&row)
-				f.store.versions[base.ID] = row
-				f.store.mu.Unlock()
-			}
-
-			got, err := f.svc.ReadStateForClaim(t.Context(), f.ws.ID, "job-a")
-			if !errors.Is(err, workspace.ErrBaseSuperseded) {
-				t.Fatalf("ReadStateForClaim = %s, %v; want ErrBaseSuperseded", got.ID, err)
-			}
-			if got.ID != "" {
-				t.Fatalf("ReadStateForClaim served version %s", got.ID)
-			}
+			checkHostileBase(t, tc)
 		})
+	}
+}
+
+// hostileBaseCase is one case of TestReadStateForClaim_HostileBase.
+type hostileBaseCase struct {
+	name string
+	// claimRow changes the claim row of job-a that the claim store lists.
+	// foreign is a finalized version of a second workspace.
+	claimRow func(c *workspace.Claim, foreign workspace.StateVersionID)
+	// baseRow changes the stored base version.
+	baseRow func(sv *workspace.StateVersion)
+}
+
+// hostileClaimRows returns a claim store wrap that changes the claim row of
+// job-a with change, when change is set.
+func hostileClaimRows(
+	change func(*workspace.Claim, workspace.StateVersionID), foreign *workspace.StateVersionID,
+) func(*workspace.MemoryClaimStore) workspace.ClaimStore {
+	return func(inner *workspace.MemoryClaimStore) workspace.ClaimStore {
+		return &hostileClaimStore{MemoryClaimStore: inner, list: func(claims []workspace.Claim) []workspace.Claim {
+			for i := range claims {
+				if claims[i].JobID == "job-a" && change != nil {
+					change(&claims[i], *foreign)
+				}
+			}
+			return claims
+		}, touchErr: nil}
+	}
+}
+
+// checkHostileBase plants the hostile rows of tc and checks that the claim
+// read serves no version and returns ErrBaseSuperseded.
+func checkHostileBase(t *testing.T, tc hostileBaseCase) {
+	t.Helper()
+
+	foreign := new(workspace.StateVersionID)
+	f := newFixtureClaims(t, mergeFixtureDeps(t), hostileClaimRows(tc.claimRow, foreign))
+	*foreign = foreignBase(t, f)
+	base := claimedFixture(t, f)
+	if tc.baseRow != nil {
+		f.store.mu.Lock()
+		row := f.store.versions[base.ID]
+		tc.baseRow(&row)
+		f.store.versions[base.ID] = row
+		f.store.mu.Unlock()
+	}
+
+	got, err := f.svc.ReadStateForClaim(t.Context(), f.ws.ID, "job-a")
+	if !errors.Is(err, workspace.ErrBaseSuperseded) {
+		t.Fatalf("ReadStateForClaim = %s, %v; want ErrBaseSuperseded", got.ID, err)
+	}
+	if got.ID != "" {
+		t.Fatalf("ReadStateForClaim served version %s", got.ID)
 	}
 }
 

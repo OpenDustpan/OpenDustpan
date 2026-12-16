@@ -438,7 +438,9 @@ func (h *Handler) writeUploadError(w http.ResponseWriter, r *http.Request, id wo
 		// The job wrote an instance that its claim does not hold: a denial
 		// of the verified holder, not only a bad document.
 		code, reason = errcode.StateVersionInvalid, cause.Error()
-	case !errors.Is(cause, workspace.ErrUploadDenied):
+	case errors.Is(cause, workspace.ErrUploadDenied):
+		// A verified capability refusal: code and reason keep their values.
+	default:
 		h.writeError(ctx, w, cause)
 		return
 	}
