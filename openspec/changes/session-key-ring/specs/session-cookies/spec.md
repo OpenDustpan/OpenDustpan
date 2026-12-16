@@ -2,39 +2,152 @@
 
 ### Requirement: The server keeps a ring of session keys
 
-The server SHALL keep each session key version random, wrapped by the key-encryption key, in SQL, and SHALL refuse to start when a stored version does not unwrap. A new version SHALL open at once and seal after its `SealsFrom`. The ring SHALL rotate each `session.keyRotationDays` days, at the seal count of a replica, and on `retireAll`. Each change SHALL write an audit entry.
+The server SHALL keep each session key version random, wrapped by the key-encryption key, in SQL, and SHALL refuse to start when a stored version does not unwrap. A new version SHALL open at once and seal after its `SealsFrom`. The ring SHALL rotate each `session.keyRotationDays` days, at the seal count of a replica, and on `retireAll`. Each change SHALL write an audit entry: `session:key-added`, `session:key-retired` or `session:keys-rotated`.
 
 #### Scenario: Start with no ring
 - **WHEN** the server starts and no version exists
-- **THEN** it makes the first version and writes an audit entry
+- **THEN** it makes the first version, which seals at once, and writes `session:key-added` with the cause `first-start`
 
 #### Scenario: Version that does not unwrap
 - **WHEN** a stored version does not unwrap
-- **THEN** the server stops at the start and the error names the key ID and the wrapper
+- **THEN** the server stops at the start and the error names the key ID and the wrapper ID, and holds no key material
+
+#### Scenario: Wrapped version moved to another ID
+- **WHEN** the ciphertext of one version is stored under the ID of another version
+- **THEN** the version does not unwrap and the server stops at the start
+
+#### Scenario: Rotation after the period
+- **WHEN** the version that seals is older than `session.keyRotationDays` days at a reload
+- **THEN** the replica adds a version that seals 5 minutes later and writes `session:key-added` with the cause `period`
+
+#### Scenario: Rotation at the seal count
+- **WHEN** one replica makes more than 2^27 seals with one version
+- **THEN** the replica adds a version at once and writes `session:key-added` with the cause `seal-count`
+
+#### Scenario: Two replicas over one store
+- **WHEN** two replicas share one store and one of them adds a version
+- **THEN** each replica opens the cookies of the other, and neither seals with the new version before its `SealsFrom`
 
 #### Scenario: Retire all
-- **WHEN** an administrator with the action, a reason and a fresh step rotates with `retireAll`
-- **THEN** each earlier version retires and each cookie that names one fails to open within one reload interval
+- **WHEN** an administrator with `server:manage-sign-in`, a reason and the fresh step that the policy requires rotates with `retireAll`
+- **THEN** each earlier version retires, the server writes `session:keys-rotated` and `session:key-retired` with the cause `retire-all`, and each cookie and each purpose key that names an earlier version fails within one reload interval
 
 ### Requirement: A sealed value opens only as its kind
 
-The sealer SHALL seal with AES-256-GCM and a random 96-bit nonce, and the associated data SHALL name the format version, the kind and the key ID. A value of one kind SHALL NOT open as another. A value over 4096 bytes SHALL be refused before the open.
+The sealer SHALL seal with AES-256-GCM and a random 96-bit nonce, and the associated data SHALL name the format version, the cookie name (or `dpop-nonce`) and the key ID, and the connection ID for a Git host token cookie. A value of one kind SHALL NOT open as another. A value over 4096 bytes, or with a key ID outside the form `sk-` and 20 lowercase letters and digits, SHALL be refused before the open.
 
 #### Scenario: Value of another kind
 - **WHEN** a refresh cookie value is given as an access cookie
 - **THEN** the open fails with `ErrCookieOpen`
 
+#### Scenario: Key ID outside the form
+- **WHEN** a value names the key ID `sk-AAAA`
+- **THEN** the open fails with `ErrCookieMalformed` and the ring does not reload
+
+#### Scenario: Value over the limit
+- **WHEN** a value of 4097 bytes is given to an open
+- **THEN** the open fails with `ErrCookieMalformed` before any decrypt
+
+### Requirement: The ring gives a purpose key for each declared purpose
+
+The ring SHALL give, for a declared purpose, a signing key from the version that seals now and a verifying key from each version that is not retired. Each purpose key SHALL be HKDF-SHA256 of its version with an info that names the purpose label and the key ID. A purpose key SHALL give a MAC only over the purpose label, the key ID and the payload.
+
+#### Scenario: Sign and verify with one version
+- **WHEN** a caller signs a payload with the signing key of `registry-plugin-url` and verifies it with the verifying key of the same purpose and key ID
+- **THEN** the verify succeeds
+
+#### Scenario: Verify after a rotation
+- **WHEN** the ring adds a version after a signature and the earlier version is not retired
+- **THEN** the verifying key of the earlier key ID still verifies the signature, and the signing key names the new version after its `SealsFrom`
+
+#### Scenario: MAC of another purpose
+- **WHEN** a MAC made with the key of `registry-plugin-url` is verified with the key of `registry-file-url` and the same key ID
+- **THEN** the verify fails with `ErrPurposeMAC`
+
+#### Scenario: Retired or unknown key ID
+- **WHEN** a caller asks for the verifying key of a retired version or of an unknown key ID of the right form
+- **THEN** the ring answers `ErrPurposeKeyUnknown`
+
+#### Scenario: Zero purpose
+- **WHEN** a caller asks for a key with the zero `Purpose`
+- **THEN** the ring answers `ErrInvalid`
+
+#### Scenario: No version seals yet
+- **WHEN** a caller asks for a signing key and no version seals at that time
+- **THEN** the ring answers `ErrNoSealingKey`
+
+#### Scenario: Key in a formatted output
+- **WHEN** a purpose key is formatted with `%v`, `%#v`, `%+v` or `slog`
+- **THEN** the output holds the purpose label and the key ID only
+
+### Requirement: The purposes are a closed set and keys stay in the package
+
+Only `pkg/session` SHALL declare a purpose, and no purpose label SHALL be a cookie name or `dpop-nonce`. No method SHALL return the bytes of a version or of a purpose key.
+
+#### Scenario: Labels of the declared purposes
+- **WHEN** the test reads `session.Purposes()`
+- **THEN** it gets `registry-file-url` and `registry-plugin-url`, each label matches `^[a-z][a-z0-9-]{2,40}$`, and none is a cookie name or `dpop-nonce`
+
+### Requirement: A session value and a URL token never stand for each other
+
+A sealed session value SHALL NOT verify as a MAC of a purpose key, and a payload and MAC of a purpose key SHALL NOT open as a sealed session value, also when the caller puts them in the form `v1.<key ID>.<base64url>`. A purpose key SHALL differ from its version and from the key of each other purpose.
+
+#### Scenario: Cookie as a token
+- **WHEN** the parts of a sealed access cookie are given as the payload and the MAC of a verifying key of the same key ID
+- **THEN** the verify fails with `ErrPurposeMAC`
+
+#### Scenario: Token as a cookie
+- **WHEN** a payload and its MAC of a purpose key are put in the form `v1.<key ID>.<base64url>` and given to each Open method of the sealers
+- **THEN** each open fails with `ErrCookieOpen` or `ErrCookieMalformed`
+
+#### Scenario: Keys differ
+- **WHEN** the test derives the keys of each purpose from one version
+- **THEN** no two keys are equal, and none is equal to the version
+
 ### Requirement: A superseded version retires
 
-A version that the next version superseded SHALL retire after the longest maximum length that the session policy allows plus one reload interval, and the server SHALL stop opening it at that time in memory, whatever the result of the write that records the retirement, and SHALL retry a failed write. The server SHALL write `session:key-retired` when the write succeeds.
+A version that the next version superseded SHALL retire after the longest maximum length of a session that the setting allows plus one reload interval, and the server SHALL stop opening it and giving its purpose keys at that time in memory, whatever the result of the write that records the retirement, and SHALL retry a failed write. The server SHALL write `session:key-retired` with the cause `superseded` when the write succeeds.
 
 #### Scenario: Superseded version retires
 - **WHEN** a version was superseded for longer than the longest maximum length plus one reload interval
-- **THEN** the server retires it, writes `session:key-retired`, and a cookie that names it fails to open
+- **THEN** the server retires it, writes `session:key-retired`, and a cookie or a purpose key that names it fails
+
+#### Scenario: Retire write fails
+- **WHEN** the retire write fails with a store error
+- **THEN** the version does not open, the server logs the error with no key material, and the next reload writes the retirement again
+
+### Requirement: The API shows the ring and its effective rotation values
+
+`GET /api/server/session-keys` SHALL show, to a holder of `server:manage-sign-in`, each version that is not retired with its key ID, state and times, the effective rotation values of the API contract in `design.md`, and the declared purpose labels. No answer SHALL hold a key, a wrapped key or a wrapper ID.
+
+#### Scenario: Read the ring
+- **WHEN** a holder of `server:manage-sign-in` reads `GET /api/server/session-keys`
+- **THEN** the answer is 200 with the versions, `rotation.periodDays` 30 with `periodLayer` `default` on a new installation, and the purposes `registry-file-url` and `registry-plugin-url`
+
+#### Scenario: Read without the action
+- **WHEN** a token without `server:manage-sign-in` reads the ring
+- **THEN** the answer is 403 `access.denied`, and the server writes the denial entry
+
+
+#### Scenario: Rotate with no reason
+- **WHEN** an administrator rotates with an empty reason
+- **THEN** the answer is 400 `session.reason-required`, and the ring does not change
+
+### Requirement: The rotation period is a setting with a visible value
+
+`session.keyRotationDays` SHALL accept a whole number from 1 to 30, with the default 30, and SHALL show its effective value and layer in `GET /api/dustpan/v1/settings`.
+
+#### Scenario: Period outside the range
+- **WHEN** an administrator sets `session.keyRotationDays` to 31
+- **THEN** the answer is 400 `settings.value-invalid`, and the setting does not change
+
+#### Scenario: Effective default
+- **WHEN** an administrator reads `GET /api/dustpan/v1/settings` on a new installation
+- **THEN** `session.keyRotationDays` shows 30 with the layer of a default
 
 ### Requirement: Key material stays out of backups and output
 
-A backup SHALL hold no session key version. No log record, error, audit entry or route body SHALL hold a key, a wrapped key or a part of either.
+A backup SHALL hold no session key version. No log record, error, audit entry or route body SHALL hold a key, a wrapped key, a purpose key or a part of any of them.
 
 #### Scenario: Export of a ring
 - **WHEN** the server exports a backup of a database with a ring
@@ -42,8 +155,12 @@ A backup SHALL hold no session key version. No log record, error, audit entry or
 
 ### Requirement: Retire all follows the fresh-step policy
 
-The fresh step of `retireAll` SHALL follow the fresh-step policy of the installation.
+The fresh step of `retireAll` SHALL follow the fresh-step policy of the installation through `freshstep.Guard`.
 
 #### Scenario: Retire all with the fresh-step setting off
 - **WHEN** the installation does not require a fresh step and an administrator with the action and a reason rotates with `retireAll`
 - **THEN** the rotation succeeds with no fresh step
+
+#### Scenario: Retire all with the fresh-step setting on
+- **WHEN** the installation requires a fresh step and the caller has none
+- **THEN** the answer is 403 `mfa.fresh-step-required`, the ring does not change, and the server writes the denial entry
