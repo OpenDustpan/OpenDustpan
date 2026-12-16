@@ -112,6 +112,12 @@ the lock is set, the setting does not change until the next start. A lock to off
 writes a warning to the log and an audit entry at each start. The server needs a
 settings store to run the feature. Without a store, a lock to on does not start.
 
+When the lock is off, each namespace gets an audit entry with the action
+`ip-allowlist.lock-applied` and the state `off`. A new namespace gets the entry
+when you create it. A restart with the same lock adds no namespace entry.
+After a lock to off, a lock to on adds an entry with the state `on`.
+A first lock to on or a start without a lock adds no namespace entry.
+
 The server refuses two changes that would lock every credential out:
 
 - A start with `--ip-allowlists=true` refuses to run when the installation

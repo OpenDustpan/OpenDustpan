@@ -10,7 +10,7 @@
 ## 2. Test step
 
 - [x] 2.1 Evidence only: three serve binaries run behind a round-robin TLS proxy with the loops of `tofu apply` and `pulumi up` and no failed command (func `haRollingDeploy` in `e2e/ha_rolling_test.go`). No route: the test drives the real CLIs through the proxy only. Check: `make e2e-ha` passes the step "5 rolling deploy".
-- [ ] 2.2 Evidence only: each binary is replaced one at a time with a test-only minimum-version row, and the loops stay green (func `haRoll` and func `haMixedVersionMatrix` in `e2e/ha_rolling_test.go`). No route: the test drives the real CLIs through the proxy only. Check: `make mixed-version-test` passes.
+- [x] 2.2 Evidence only: each binary is replaced one at a time with a test-only minimum-version row, and the loops stay green (func `haRoll` and func `haMixedVersionMatrix` in `e2e/ha_rolling_test.go`). No route: the test drives the real CLIs through the proxy only. Check: `make mixed-version-test` passes.
 
 ## 3. Side effects (computed from main)
 
@@ -20,5 +20,5 @@
 
 - [x] 4.1 Evidence only: the step is wired into the high availability suite (`e2e/ha_test.go:118`). No route: the test drives the real CLIs through the proxy only. Check: `make e2e-ha` passes the step "5 rolling deploy" against real CLI binaries.
 - [x] 4.2 Add a read of `GET /api/server/instances` with the bootstrap administrator token (Bearer scheme of the installation API) to `e2e/ha_rolling_test.go` that lists three instances during the step. Check: `make e2e-ha` passes with the NEW function `haCheckInstancesRoute` in `e2e/ha_rolling_test.go`.
-- [ ] 4.3 Agent pre-run (human run-through in person-steps (rolling-deploy-test 4.3)): Run usability check of rolling replace path. Check: Operator completes replace from existing high availability guide alone with clear version error. Record the transcript in the pull request body.
-- [ ] 4.4 Run full checks. Check: `make check` with zero findings. Confirmed by: CI (the agent runs the fast checks only).
+- [x] 4.3 Agent pre-run (human run-through in person-steps (rolling-deploy-test 4.3)): Run usability check of rolling replace path. Check: Operator completes replace from existing high availability guide alone with clear version error. Record the transcript in the pull request body.
+- [x] 4.4 Run full checks. Check: `make check` with zero findings. Confirmed by: CI (the agent runs the fast checks only).
