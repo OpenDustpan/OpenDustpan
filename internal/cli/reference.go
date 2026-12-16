@@ -431,7 +431,10 @@ func writeHost(out *strings.Builder) {
 	for _, s := range HostCreateTempAdminCommand(nil).Settings {
 		flag, env := referenceNone, referenceNone
 
-		if s.Kind != KindBool {
+		// The off switch of the host command is read from the environment
+		// only (HostRecoveryOff), so it has no flag. Every other setting of
+		// the command has its flag.
+		if s.Flag != ByFlag("disable-host-recovery").Flag {
 			flag = "`--" + s.Flag + "`"
 		}
 

@@ -89,9 +89,18 @@ Each TLS connection of the PostgreSQL store SHALL use TLS 1.3. It SHALL allow TL
 - **WHEN** the database URL names two hosts and the key names only the second host
 - **THEN** the first host needs TLS 1.3 and the second host allows TLS 1.2
 
+#### Scenario: Version refusal with two hosts
+- **WHEN** the database URL names two hosts with TLS, no key names them, and a host speaks only TLS 1.2
+- **THEN** the start fails, and the error names each `host:port` that requires TLS 1.3 and the setting `--tls12-destinations`, and does not name one host as the cause
+
 #### Scenario: Plain fallback
-- **WHEN** the database URL has `sslmode=prefer`
-- **THEN** the store keeps the plain fallback of the URL, and the reference page says to use `sslmode=verify-full`
+- **WHEN** `serve` or `host create-temp-admin` starts with a database URL with `sslmode=prefer`, `sslmode=allow` or no `sslmode`, which pgx reads as `prefer`
+- **THEN** the command stops before it opens the store, with this error: "the database URL uses sslmode <mode> for host <host:port>, which can fall back to plain text. Set sslmode=verify-full in the database URL, with sslrootcert=<file> for a private CA. To accept a connection without verified TLS, set sslmode=disable, require or verify-ca"
+- **AND** `dustpan.OpenStore` and `postgres.Open` refuse the same URL with `postgres.ErrTransportFallback` and open no connection
+
+#### Scenario: Host command
+- **WHEN** `host create-temp-admin` runs with `--tls12-destinations pg.corp.example:5432` and the database URL names `pg.corp.example:5432`
+- **THEN** the command opens the database with TLS 1.2, with the same policy as `serve`
 
 ### Requirement: Blob store connections use the TLS version policy
 

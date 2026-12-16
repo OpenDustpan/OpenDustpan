@@ -195,6 +195,13 @@ type hostFlags struct {
 	mode   string
 	// resetLimit asks for a reset of the stored session limit, with no person.
 	resetLimit bool
+	// allowTLS12 and tls12Destinations build the TLS version policy of the
+	// database connection, with the same rule as serve.
+	allowTLS12        bool
+	tls12Destinations string
+	// storeOptions are the options of the open of the store, built from the
+	// flags after the parse.
+	storeOptions []dustpan.StoreOption
 }
 
 // errHostResetWithPerson reports a reset of the session limit together with a
@@ -238,6 +245,8 @@ func hostCreateTempAdminWithIO(
 
 	mode := cli.ByFlag("recovery-mode")
 	fs.StringVar(&f.mode, mode.Flag, cli.EnvWith(in.lookup, mode.Env, mode.Default), mode.Help)
+	cli.ByFlag("allow-tls12").Bool(fs, &f.allowTLS12)
+	cli.ByFlag("tls12-destinations").String(fs, &f.tls12Destinations)
 
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("parse flags: %w", err)
@@ -247,8 +256,8 @@ func hostCreateTempAdminWithIO(
 		return err
 	}
 
-	if strings.TrimSpace(f.database) == "" {
-		return errNoDatabase
+	if err := f.setUpStore(); err != nil {
+		return err
 	}
 
 	rest := fs.Args()
@@ -272,7 +281,7 @@ func hostCreateTempAdminWithIO(
 		return err
 	}
 
-	made, err := runHostCreate(ctx, f.database, hostInput{person: person, reason: reason}, stderr)
+	made, err := runHostCreate(ctx, &f, hostInput{person: person, reason: reason}, stderr)
 	if err != nil {
 		return err
 	}
@@ -286,6 +295,29 @@ func hostCreateTempAdminWithIO(
 	if _, err := fmt.Fprintln(stderr, hostReviewNote); err != nil {
 		return fmt.Errorf("write host note: %w", err)
 	}
+
+	return nil
+}
+
+// setUpStore checks that the database URL is set and cannot fall back to
+// plain text, and builds the options of the open of
+// the store from the TLS flags, with the same rules as serve. It opens no
+// store.
+func (f *hostFlags) setUpStore() error {
+	if strings.TrimSpace(f.database) == "" {
+		return errNoDatabase
+	}
+
+	if err := checkDatabaseTransport(f.database); err != nil {
+		return fmt.Errorf("host create-temp-admin: %w", err)
+	}
+
+	policy, err := buildTLSPolicy(f.allowTLS12, f.tls12Destinations)
+	if err != nil {
+		return fmt.Errorf("host create-temp-admin: %w", err)
+	}
+
+	f.storeOptions = []dustpan.StoreOption{dustpan.WithStoreTLSPolicy(policy)}
 
 	return nil
 }
@@ -365,7 +397,7 @@ func hostResetSessionLimit(ctx context.Context, r hostReset, stdout, stderr io.W
 		return err
 	}
 
-	st, err := openStore(ctx, f.database, slog.New(slog.DiscardHandler), openNoMigrate, "")
+	st, err := openStore(ctx, f.database, slog.New(slog.DiscardHandler), openNoMigrate, "", f.storeOptions...)
 	if err != nil {
 		return hostOpenError(err, f.database)
 	}
@@ -412,10 +444,10 @@ func hostOpenError(err error, database string) error {
 
 // runHostCreate opens the database with no migration and makes the
 // temporary administrator of in.
-func runHostCreate(ctx context.Context, database string, in hostInput, stderr io.Writer) (hostMade, error) {
-	st, err := openStore(ctx, database, slog.New(slog.DiscardHandler), openNoMigrate, "")
+func runHostCreate(ctx context.Context, f *hostFlags, in hostInput, stderr io.Writer) (hostMade, error) {
+	st, err := openStore(ctx, f.database, slog.New(slog.DiscardHandler), openNoMigrate, "", f.storeOptions...)
 	if err != nil {
-		return hostMade{}, hostOpenError(err, database)
+		return hostMade{}, hostOpenError(err, f.database)
 	}
 
 	defer st.close()
