@@ -164,7 +164,7 @@ func PlacementAddCommand(run RunFunc) Command {
 	return Command{
 		Path:     []string{commandPlacement, commandAdd},
 		Synopsis: "Add a placement rule to a namespace on the server.",
-		Settings: SettingsFor("server", "ca-file", "tool", "project", "stack", "collection", "position"),
+		Settings: SettingsFor("server", "ca-file", "allow-tls12", "tool", "project", "stack", "collection", "position"),
 		Run:      run,
 	}
 }
@@ -175,7 +175,7 @@ func PlacementListCommand(run RunFunc) Command {
 	return Command{
 		Path:     []string{commandPlacement, commandList},
 		Synopsis: "List the placement rules of a namespace on the server.",
-		Settings: SettingsFor("server", "ca-file"),
+		Settings: SettingsFor("server", "ca-file", "allow-tls12"),
 		Run:      run,
 	}
 }
@@ -186,7 +186,7 @@ func PlacementDeleteCommand(run RunFunc) Command {
 	return Command{
 		Path:     []string{commandPlacement, commandDelete},
 		Synopsis: "Delete a placement rule of a namespace on the server.",
-		Settings: SettingsFor("server", "ca-file"),
+		Settings: SettingsFor("server", "ca-file", "allow-tls12"),
 		Run:      run,
 	}
 }
@@ -235,7 +235,7 @@ func PlacementAdd(ctx context.Context, args []string, stdout, stderr io.Writer) 
 
 	var rule placementRuleEntry
 
-	conn := inventoryConn{server: server, caFile: f.caFile, token: token}
+	conn := inventoryConn{server: server, caFile: f.caFile, allowTLS12: f.allowTLS12, token: token}
 	body.CollectionID, err = resolvePlacementCollection(ctx, conn, namespace, body.CollectionID)
 	if err != nil {
 		return err
@@ -362,14 +362,18 @@ func PlacementList(ctx context.Context, args []string, stdout, stderr io.Writer)
 
 	var doc placementListAnswer
 
-	err = inventoryDo(ctx, inventoryConn{server: server, caFile: f.caFile, token: token}, inventoryCall{
-		command: command,
-		method:  http.MethodGet,
-		path:    inventoryPath("namespaces", namespace, "placement-rules"),
-		body:    nil,
-		want:    http.StatusOK,
-		out:     &doc,
-	})
+	err = inventoryDo(
+		ctx,
+		inventoryConn{server: server, caFile: f.caFile, allowTLS12: f.allowTLS12, token: token},
+		inventoryCall{
+			command: command,
+			method:  http.MethodGet,
+			path:    inventoryPath("namespaces", namespace, "placement-rules"),
+			body:    nil,
+			want:    http.StatusOK,
+			out:     &doc,
+		},
+	)
 	if err != nil {
 		return err
 	}
@@ -429,14 +433,18 @@ func PlacementDelete(ctx context.Context, args []string, stdout, stderr io.Write
 		return err
 	}
 
-	err = inventoryDo(ctx, inventoryConn{server: server, caFile: f.caFile, token: token}, inventoryCall{
-		command: command,
-		method:  http.MethodDelete,
-		path:    inventoryPath("namespaces", namespace, "placement-rules", ruleID),
-		body:    nil,
-		want:    http.StatusNoContent,
-		out:     nil,
-	})
+	err = inventoryDo(
+		ctx,
+		inventoryConn{server: server, caFile: f.caFile, allowTLS12: f.allowTLS12, token: token},
+		inventoryCall{
+			command: command,
+			method:  http.MethodDelete,
+			path:    inventoryPath("namespaces", namespace, "placement-rules", ruleID),
+			body:    nil,
+			want:    http.StatusNoContent,
+			out:     nil,
+		},
+	)
 	if err != nil {
 		return err
 	}

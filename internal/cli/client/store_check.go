@@ -61,14 +61,16 @@ var (
 
 // storeCheckFlags holds the settings of the store check subcommand.
 type storeCheckFlags struct {
-	server string
-	caFile string
-	target string
+	server     string
+	caFile     string
+	allowTLS12 bool
+	target     string
 }
 
 func (f *storeCheckFlags) register(fs *flag.FlagSet) {
 	cli.ByFlag("server").String(fs, &f.server)
 	cli.ByFlag("ca-file").String(fs, &f.caFile)
+	cli.ByFlag("allow-tls12").Bool(fs, &f.allowTLS12)
 	cli.ByFlag("target").String(fs, &f.target)
 }
 
@@ -167,7 +169,7 @@ func runStoreCheck(
 		return err
 	}
 
-	client, err := newBackupHTTPClient(f.caFile, rerun, stderr)
+	client, err := newBackupHTTPClient(f.caFile, rerun, f.allowTLS12, stderr)
 	if err != nil {
 		return err
 	}

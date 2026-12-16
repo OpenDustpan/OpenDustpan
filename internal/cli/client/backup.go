@@ -16,8 +16,6 @@ package client
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"flag"
 	"fmt"
@@ -98,13 +96,15 @@ const backupResumeHelp = "the server continues backup %s on its own and it needs
 
 // backupFlags holds the settings of the backup subcommand.
 type backupFlags struct {
-	server string
-	caFile string
+	server     string
+	caFile     string
+	allowTLS12 bool
 }
 
 func (f *backupFlags) register(fs *flag.FlagSet) {
 	cli.ByFlag("server").String(fs, &f.server)
 	cli.ByFlag("ca-file").String(fs, &f.caFile)
+	cli.ByFlag("allow-tls12").Bool(fs, &f.allowTLS12)
 }
 
 // backupStartResponse answers a started backup: its ID.
@@ -167,7 +167,7 @@ func BackupCommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 		return err
 	}
 
-	client, err := newBackupHTTPClient(f.caFile, "run opendustpan backup again", stderr)
+	client, err := newBackupHTTPClient(f.caFile, "run opendustpan backup again", f.allowTLS12, stderr)
 	if err != nil {
 		return err
 	}
@@ -236,46 +236,11 @@ func backupTokenFor(rerun string) (string, error) {
 // that helps, for example "run opendustpan backup again". The client prints
 // one warning on stderr when the server says that the access token expires
 // soon (ADR 53, decision 11).
-func newBackupHTTPClient(caFile, rerun string, stderr io.Writer) (*http.Client, error) {
-	if strings.TrimSpace(caFile) == "" {
-		return warnOnExpiry(&http.Client{Timeout: backupRequestTimeout}, stderr), nil
-	}
-
-	pemData, err := os.ReadFile(strings.TrimSpace(caFile))
+func newBackupHTTPClient(caFile, rerun string, allowTLS12 bool, stderr io.Writer) (*http.Client, error) {
+	transport, err := cli.NewClientTransport(caFile, rerun, allowTLS12, ErrBackupNoCA, ErrBackupTransport)
 	if err != nil {
-		return nil, fmt.Errorf(
-			"read CA file %q: %w: check --ca-file and %s",
-			caFile,
-			err,
-			rerun,
-		)
+		return nil, fmt.Errorf("backup client: %w", err)
 	}
-
-	pool, err := x509.SystemCertPool()
-	if err != nil || pool == nil {
-		pool = x509.NewCertPool()
-	}
-
-	if !pool.AppendCertsFromPEM(pemData) {
-		return nil, fmt.Errorf(
-			"read CA file %q: %w: check --ca-file and %s",
-			caFile,
-			ErrBackupNoCA,
-			rerun,
-		)
-	}
-
-	transport, ok := http.DefaultTransport.(*http.Transport)
-	if !ok {
-		return nil, fmt.Errorf(
-			"%w: check --ca-file and %s",
-			ErrBackupTransport,
-			rerun,
-		)
-	}
-
-	transport = transport.Clone()
-	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool}
 
 	return warnOnExpiry(&http.Client{Timeout: backupRequestTimeout, Transport: transport}, stderr), nil
 }
