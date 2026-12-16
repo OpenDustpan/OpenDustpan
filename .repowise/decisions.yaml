@@ -2846,6 +2846,7 @@ decisions:
   - ".golangci.yml"
   - "CLAUDE.md"
   - "Makefile"
+  - "internal/tools/sdksurface/api.txt"
   - "pkg/blob/fs"
   - "pkg/blob/s3"
   - "pkg/dustpan"
