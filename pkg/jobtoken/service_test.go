@@ -805,3 +805,39 @@ func issueRequest(t *testing.T, expiry time.Time) *jobtoken.IssueRequest {
 
 	return &req
 }
+
+// TestAuthenticateTakeoverBeforeStepDeadline proves that a takeover ends the
+// token of the old claim, also while the stored step deadline and the lease of
+// the new claim are both live. The record keeps the step deadline, not the
+// lease end, so only the check of the claim token stops this token. The fake
+// store returns the match of the takeover, as a store that lost its own claim
+// token match would.
+func TestAuthenticateTakeoverBeforeStepDeadline(t *testing.T) {
+	t.Parallel()
+
+	secret, err := jobtoken.NewSecret()
+	if err != nil {
+		t.Fatalf("new secret: %v", err)
+	}
+
+	m := liveMatch(t, jobtoken.DigestOf(secret), testNow())
+	// The token was issued on a short lease: the step deadline is after the
+	// end of that lease.
+	m.Token.ExpiresAt = testNow().Add(130 * time.Second)
+	// Another runner took the claim over and holds a new, live lease.
+	m.Claim.OperationClaimToken = m.Token.ClaimToken + 1
+	m.Claim.LeaseEndsAt = testNow().Add(10 * time.Minute)
+
+	var store fakeStore
+
+	store.match = m
+
+	p, obj, err := jobtoken.NewService(&store, testNow).Authenticate(t.Context(), secret.Reveal())
+	if !errors.Is(err, identity.ErrJobTokenEnded) {
+		t.Fatalf("Authenticate of the old token after a takeover = %v, want ErrJobTokenEnded", err)
+	}
+
+	if p != (identity.Principal{}) || obj != (identity.Object{}) {
+		t.Fatalf("Authenticate after a takeover returned principal %+v and object %+v, want zero", p, obj)
+	}
+}

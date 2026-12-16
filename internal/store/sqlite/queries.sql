@@ -5945,7 +5945,11 @@ LEFT JOIN stacks AS st
     ON st.id = t.unit_id AND t.unit_tool = 'pulumi' AND st.deleted_at_ms IS NULL
 LEFT JOIN workspaces AS ws
     ON ws.id = t.unit_id AND t.unit_tool = 'opentofu' AND ws.deleted_at_ms IS NULL
-JOIN durable_operations AS o ON o.id = t.claim_operation
+-- Defense in depth: the service checks the claim token of the operation too,
+-- and the issue checks it at the issue. Match the claim token of the token row
+-- here as well, so that the store alone gives no row for a token whose claim
+-- another runner took over, also before the stored step deadline.
+JOIN durable_operations AS o ON o.id = t.claim_operation AND o.claim_token = t.claim_token
 JOIN jobs AS j ON j.id = t.job_id
 JOIN namespaces AS jn ON jn.id = j.namespace_id
 JOIN principals AS js ON js.subject = json_extract(j.body, '$.startedBy') AND js.deleted_at_ms IS NULL

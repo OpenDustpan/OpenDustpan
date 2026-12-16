@@ -151,7 +151,7 @@ func (m *memWorld) GetByDigest(_ context.Context, d jobtoken.Digest) (jobtoken.M
 	}
 
 	claim, ok := m.claims[tok.ClaimOperation]
-	if !ok {
+	if !ok || claim.token != tok.ClaimToken {
 		return mch, jobtoken.ErrNotFound
 	}
 

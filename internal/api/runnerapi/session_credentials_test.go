@@ -467,6 +467,20 @@ func TestSessionCredentialsRenewal(t *testing.T) {
 				t.Fatalf("token after step plus grace = %v, want token ended", err)
 			}
 		})
+
+		// Another runner takes the claim over while the step deadline of the
+		// old token is still ahead. The lease of the new claim is live too, so
+		// the claim token alone tells the two claims apart.
+		t.Run(b.name+"/taken over", func(t *testing.T) {
+			t.Parallel()
+
+			s, token := tokenOnShortLease(t, b)
+			s.takeOver()
+
+			if _, err := s.tokens.AuthenticateToken(t.Context(), token); !errors.Is(err, identity.ErrJobTokenEnded) {
+				t.Fatalf("token of the old claim after a takeover = %v, want token ended", err)
+			}
+		})
 	}
 }
 
@@ -598,6 +612,15 @@ func TestSessionCredentialsIssueEntry(t *testing.T) {
 		t.Errorf("the issue entry names no expiry: %+v", e.Changes)
 	} else if _, err := time.Parse(time.RFC3339, at); err != nil {
 		t.Errorf("issue expiry %q is not an RFC 3339 time: %v", at, err)
+	}
+
+	deadline, ok := changeValue(e, "stepDeadline")
+	if !ok {
+		t.Errorf("the issue entry names no step deadline: %+v", e.Changes)
+	} else if d, err := time.Parse(time.RFC3339, deadline); err != nil {
+		t.Errorf("issue step deadline %q is not an RFC 3339 time: %v", deadline, err)
+	} else if expiry, expErr := time.Parse(time.RFC3339, at); expErr == nil && d.Before(expiry) {
+		t.Errorf("issue step deadline %s is before the expiry %s", d, expiry)
 	}
 
 	for _, c := range e.Changes {

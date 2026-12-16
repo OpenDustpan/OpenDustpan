@@ -279,11 +279,14 @@ func (h *Handler) issue(r *http.Request, in *issueInput) (issuedToken, *credenti
 		timeout = job.DefaultStepTimeout
 	}
 
-	// The response and audit name the expiry at issue. Store only the fixed
-	// step deadline. Authentication checks the current lease of this same
-	// claim on every use, so a renewal can never move the step deadline.
-	grace := runner.GraceFor(in.step)
-	expires := jobtoken.Expiry(in.phase.claim.Claim.ExpiresAt, now, timeout, grace)
+	// The record keeps the step deadline of this request as its hard expiry.
+	// A renewal of the lease does not move it. A new credentials request for
+	// the same step computes a new deadline from its own time. The response
+	// names the expiry at issue: the earlier of the current lease end and the
+	// step deadline. Authentication checks the current lease and the claim
+	// token of this claim on every use.
+	stepDeadline := jobtoken.StepDeadline(now, timeout, runner.GraceFor(in.step))
+	expires := jobtoken.Expiry(in.phase.claim.Claim.ExpiresAt, stepDeadline)
 	if !expires.After(now) {
 		err := fmt.Errorf("%w: the claim ended", runner.ErrClaimLost)
 
@@ -298,11 +301,12 @@ func (h *Handler) issue(r *http.Request, in *issueInput) (issuedToken, *credenti
 		{Key: changeEvent, Old: nil, New: string(runner.EventCredentialsIssued), Layer: "", TakesEffect: ""},
 		{Key: "step", Old: nil, New: in.step.Name, Layer: "", TakesEffect: ""},
 		{Key: "expiresAt", Old: nil, New: expires.UTC().Format(time.RFC3339), Layer: "", TakesEffect: ""},
+		{Key: "stepDeadline", Old: nil, New: stepDeadline.UTC().Format(time.RFC3339), Layer: "", TakesEffect: ""},
 	}
 
 	secret, err := h.tokens.Issue(r.Context(), &jobtoken.IssueRequest{
 		StarterID: in.starter.ID, StarterSubject: in.starter.Subject, Job: *in.job, Claim: in.phase.claim.Claim,
-		ExpiresAt: now.Add(timeout).Add(grace), Fence: in.phase.claim.Fence, Entry: e,
+		ExpiresAt: stepDeadline, Fence: in.phase.claim.Fence, Entry: e,
 	})
 	if err == nil {
 		return issuedToken{secret: secret, expires: expires}, nil

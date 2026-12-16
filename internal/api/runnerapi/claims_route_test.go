@@ -758,6 +758,46 @@ func TestClaimTokenBoundToJobAndClaim(t *testing.T) {
 			t.Errorf("code = %q, want token-expired", refused.Code)
 		}
 	})
+
+	// The record keeps the step deadline, not the lease end. After a takeover
+	// the new claim holds a live lease and the step deadline is still ahead,
+	// so only the check of the claim token ends the old token. The fake store
+	// returns the match of the takeover, as a store that lost its own claim
+	// token match would.
+	t.Run("token of a claim taken over before the step deadline", func(t *testing.T) {
+		t.Parallel()
+
+		w := newClaimWorld(t, allowAllAuthorizer{})
+
+		secret, secretErr := jobtoken.NewSecret()
+		if secretErr != nil {
+			t.Fatalf("new secret: %v", secretErr)
+		}
+
+		now := time.UnixMilli(1_700_000_000_000).UTC()
+		takenOver := liveTokenMatch(now, secret, "job-4", w.unit)
+		takenOver.Token.ExpiresAt = now.Add(130 * time.Second)
+		takenOver.Claim.OperationClaimToken = takenOver.Token.ClaimToken + 1
+		takenOver.Claim.LeaseEndsAt = now.Add(10 * time.Minute)
+		w.tokens.matches[jobtoken.DigestOf(secret)] = takenOver
+
+		for _, call := range []struct {
+			method string
+			body   any
+		}{
+			{http.MethodGet, nil},
+			{http.MethodPost, registerBody(w, "job-4", "aws_instance.a")},
+		} {
+			status, raw := w.call(t, call.method, claimPath(w.wsID), "Bearer "+secret.Reveal(), call.body)
+			if status != http.StatusUnauthorized {
+				t.Fatalf("%s with the token of a claim taken over = %d %s, want 401", call.method, status, raw)
+			}
+
+			if refused := decodeClaimError(t, raw); refused.Code != "token-expired" {
+				t.Errorf("%s: code = %q, want token-expired", call.method, refused.Code)
+			}
+		}
+	})
 }
 
 // TestClaimRegisterConflictRefusals proves the refusal of each conflicting

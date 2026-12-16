@@ -9254,7 +9254,7 @@ JOIN LATERAL (
     FROM workspaces AS w
     WHERE w.id = t.unit_id AND t.unit_tool = 'opentofu' AND w.deleted_at_ms IS NULL
 ) AS u ON true
-JOIN durable_operations AS o ON o.id = t.claim_operation
+JOIN durable_operations AS o ON o.id = t.claim_operation AND o.claim_token = t.claim_token
 JOIN jobs AS j ON j.id = t.job_id
 JOIN namespaces AS jn ON jn.id = j.namespace_id
 JOIN principals AS js ON js.subject COLLATE "C" = (j.body::jsonb ->> 'startedBy') AND js.deleted_at_ms IS NULL
@@ -9295,6 +9295,10 @@ type GetJobTokenRow struct {
 // unit row so that a restored token cannot reach a removed unit by name.
 // The lateral join gives each branch the unit ID and the tool of the token, so
 // each branch reads one row by its unit ID index and no branch scans a table.
+// Defense in depth: the service checks the claim token of the operation too,
+// and the issue checks it at the issue. Match the claim token of the token row
+// here as well, so that the store alone gives no row for a token whose claim
+// another runner took over, also before the stored step deadline.
 func (q *Queries) GetJobToken(ctx context.Context, digest string) (GetJobTokenRow, error) {
 	row := q.db.QueryRow(ctx, getJobToken, digest)
 	var i GetJobTokenRow
