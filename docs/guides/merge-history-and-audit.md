@@ -18,15 +18,18 @@ current just before the commit. The first version has no parent.
 
 For a merge, `base` is the version the plan used. The `claim` and `job`
 fields identify the apply claim and the runner job. For an ordinary write,
-`claim` is empty and `claimLabel` says `no claim`.
+`claim` is empty.
 
 For example, two jobs plan from version A. The first commits B and the
 second commits C. Both have base A. The parent of B is A and the parent
 of C is B. Each commit has its own claim.
 
-A page holds up to 100 versions. To read earlier versions, subtract one
-millisecond from the last `finalizedAtMs` value, convert that Unix time in
-milliseconds to RFC 3339 and use it as `at`.
+A page holds up to 100 versions. To read earlier versions, convert the last
+`finalizedAtMs` value from Unix time in milliseconds to RFC 3339 and use it
+as `at`. Do not subtract one millisecond: two versions can have the same
+`finalizedAtMs`, and the earlier one can be on the next page. The next page
+starts again with the versions of that millisecond, so drop each version
+whose `id` you already have.
 
 ## Check the audit log
 
@@ -38,5 +41,7 @@ claim ID from history.
 Each merge has one entry for `unit:write` with reason `merged`. Compare
 the version and job with history. The `changes` list names `claimID`,
 `baseVersionID` and `parentVersionID`. Use the base to find related commits.
-The filter applies to each page. If the response includes `nextPageToken`,
-send it as `pageToken` with the same filter, even if the page was empty.
+The filter applies to each page of the audit log. A page can have no entry
+and a `nextPageToken`: this is normal when the entries of that page are for
+other claims. If the response includes `nextPageToken`, send it as
+`pageToken` with the same filter, even if the page was empty.

@@ -299,7 +299,6 @@ type VersionRecord struct {
 	BaseVersionID   string `json:"base"`
 	ClaimID         string `json:"claim"`
 	JobID           string `json:"job"`
-	ClaimLabel      string `json:"claimLabel"`
 	FinalizedAtMs   int64  `json:"finalizedAtMs"`
 }
 

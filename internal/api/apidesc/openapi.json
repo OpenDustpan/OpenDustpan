@@ -11560,9 +11560,6 @@
           "claim": {
             "type": "string"
           },
-          "claimLabel": {
-            "type": "string"
-          },
           "finalizedAtMs": {
             "format": "int64",
             "type": "integer"
@@ -11580,7 +11577,6 @@
         "required": [
           "base",
           "claim",
-          "claimLabel",
           "finalizedAtMs",
           "id",
           "job",

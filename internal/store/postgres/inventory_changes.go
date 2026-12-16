@@ -270,10 +270,6 @@ func (s *Store) VersionHistory(
 	}
 	versions := make([]inventory.VersionRecord, 0, len(rows))
 	for _, r := range rows {
-		label := r.ClaimID
-		if label == "" {
-			label = "no claim"
-		}
 		versions = append(
 			versions,
 			inventory.VersionRecord{
@@ -282,7 +278,6 @@ func (s *Store) VersionHistory(
 				BaseVersionID:   r.BaseVersionID,
 				JobID:           r.OriginJob,
 				ClaimID:         r.ClaimID,
-				ClaimLabel:      label,
 				FinalizedAtMs:   r.FinalizedAtMs,
 			},
 		)
