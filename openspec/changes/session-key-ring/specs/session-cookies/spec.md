@@ -68,6 +68,10 @@ The ring SHALL give, for a declared purpose, a signing key from the version that
 - **WHEN** a caller asks for the verifying key of a retired version or of an unknown key ID of the right form
 - **THEN** the ring answers `ErrPurposeKeyUnknown`
 
+#### Scenario: Seal-to-retire gap
+- **WHEN** a consumer reads `SealToRetire` of the port
+- **THEN** it gets 7 days and 60 seconds, the same value as `rotation.retireAfterSeconds` of `GET /api/server/session-keys`
+
 #### Scenario: Zero purpose
 - **WHEN** a caller asks for a key with the zero `Purpose`
 - **THEN** the ring answers `ErrInvalid`

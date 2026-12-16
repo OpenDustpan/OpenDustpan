@@ -150,7 +150,9 @@ Considered and answered:
 - Does `retireAll` end the signed URLs? Yes. It retires each earlier version, so each token that names one fails at once. The docs page says so.
 - Does a derived key use up the seal budget of decision 9? No. A purpose key is an HMAC key, with no nonce. Only a seal adds to the count.
 - Can a new use pick its own label? No. The labels are a closed set in `pkg/session`, and each label is a row of the catalog of ADR 420 decision 4. A new use needs a new ADR first.
-- Does `signed-file-urls-registry-need` get a label here? No. The catalog of ADR 420 has no row for it.
+- Does `signed-file-urls-registry-need` get a label here? No. The catalog of ADR 420 has no row for it. Follow-up: a new ADR row for its label, then its own change.
+- Can a consumer check that a rotation never ends its values early? Yes. `PurposeKeys.SealToRetire` gives the gap (design decision 5a), and the signer of `pulumi-plugin-signed-url` refuses to start when its 360 seconds are not shorter (lead, 2026-12-16).
+- Does `retireAll` end each signed URL on purpose? Yes (ADR 420 decision 5; lead, 2026-12-16).
 - Which action guards the routes? `server:manage-sign-in`, the code name of the action of ADR 297 decision 11 (evidence above).
 - What is the range of `session.keyRotationDays`? 1 to 30. The budget of ADR 297 decision 9 is computed for 30 days, and the ADR says that a larger installation sets a shorter period, never a longer one.
 
