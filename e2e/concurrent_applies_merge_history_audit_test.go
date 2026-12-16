@@ -69,20 +69,13 @@ func declareMerge(t *testing.T, env *e2e.Env, ws, credential string, state merge
 	if err != nil || status != http.StatusCreated {
 		t.Fatalf("create serial %d returned %d", serial, status)
 	}
-	type attributes struct {
-		Upload string `json:"hosted-state-upload-url"`
-	}
-	type version struct {
-		ID         string     `json:"id"`
-		Attributes attributes `json:"attributes"`
-	}
 	var doc struct {
-		Data version `json:"data"`
+		Data crashUploadCreate `json:"data"`
 	}
 	if err = json.Unmarshal([]byte(answer), &doc); err != nil {
 		t.Fatal("decode version")
 	}
-	raw := doc.Data.Attributes.Upload
+	raw := doc.Data.Attributes.UploadURL
 	u, err := url.Parse(raw)
 	if err != nil || !strings.HasPrefix(u.Path, "/api/v2/state-uploads/") {
 		t.Fatal("missing upload URL")

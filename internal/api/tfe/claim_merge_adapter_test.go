@@ -198,14 +198,13 @@ func TestClaimMergeAdapter_HostileInput(t *testing.T) {
 	send(a.Attributes.UploadURL, body("a"), 200)
 	send(a.Attributes.UploadURL, body("b"), 403)
 	checkDeniedUpload(t, records, "tester", "job-a", a.ID)
-	checkEndedClaim(
-		t,
-		registry,
-		ns.Fence(),
-		svc,
-		ws.ID,
-		func() { send(expired.Attributes.UploadURL, body("a"), 409) },
-	)
+	checkEndedClaim(t, svc, ws.ID, func(at time.Time) {
+		n, releaseErr := registry.ReleaseByJob(ctx, ns.Fence(), "job-a", at)
+		if releaseErr != nil || n != 1 {
+			t.Fatalf("release = %d, %v", n, releaseErr)
+		}
+		send(expired.Attributes.UploadURL, body("a"), 409)
+	})
 	currentReq := authenticatedGet(t, path+"/current-state-version")
 	currentReq.Header.Set("Authorization", "Bearer token-job")
 	current := httptest.NewRecorder()
@@ -350,7 +349,7 @@ func checkMergedSealing(t *testing.T, env sealedTestEnv, id string) {
 
 func checkDeniedUpload(t *testing.T, records *testAudit, subject, job, version string) {
 	t.Helper()
-	listing, err := records.List(t.Context(), "acme", audit.Page{})
+	listing, err := records.List(t.Context(), "acme", audit.Page{Size: 0, Before: 0})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -367,29 +366,13 @@ func checkDeniedUpload(t *testing.T, records *testAudit, subject, job, version s
 	}
 }
 
-func checkEndedClaim(
-	t *testing.T,
-	registry *workspace.ClaimRegistry,
-	fence namespace.Fence,
-	svc *workspace.Service,
-	id workspace.ID,
-	send func(),
-) {
+func checkEndedClaim(t *testing.T, svc *workspace.Service, id workspace.ID, releaseAndSend func(time.Time)) {
 	t.Helper()
 	before, err := svc.Current(t.Context(), id)
 	if err != nil || before.Serial != 5 {
 		t.Fatal("missing first merge")
 	}
-	if n, err := registry.ReleaseByJob(
-		t.Context(),
-		fence,
-		"job-a",
-		before.CreatedAt.Add(time.Second),
-	); err != nil ||
-		n != 1 {
-		t.Fatalf("release = %d, %v", n, err)
-	}
-	send()
+	releaseAndSend(before.CreatedAt.Add(time.Second))
 	after, err := svc.Current(t.Context(), id)
 	if err != nil || after.ID != before.ID {
 		t.Fatal("ended claim changed state")
