@@ -162,7 +162,7 @@ type Service struct {
 	logger     *slog.Logger
 	onAudit    func()
 	now        func() time.Time
-	limits     registry.Limits
+	limits     Limits
 	maxRelease int64
 	maxModule  int64
 	// spoolBlob copies and checks the blob of a plugin download. New sets it to
@@ -299,9 +299,9 @@ func (s *Service) UploadTooLarge() error {
 }
 
 // Limits returns the provider limits for an existing namespace.
-func (s *Service) Limits(ctx context.Context, ns namespace.Name) (registry.Limits, error) {
+func (s *Service) Limits(ctx context.Context, ns namespace.Name) (Limits, error) {
 	if _, err := s.namespaces.GetNamespace(ctx, ns); err != nil {
-		return registry.Limits{}, notFound(err)
+		return Limits{}, notFound(err)
 	}
 	return s.limits, nil
 }
@@ -374,11 +374,11 @@ func (m *measure) sum() string {
 	return hex.EncodeToString(m.h.Sum(nil))
 }
 
-func uploadLimits(request int64) (registry.Limits, error) {
+func uploadLimits(request int64) (Limits, error) {
 	if request <= 0 {
 		request = DefaultMaxArchiveBytes
 	}
-	return registry.NewLimits(registry.LimitValues{
+	return NewLimits(LimitValues{
 		Request: request, Unpacked: maxUnpackedBytes, Files: maxUnpackedFiles,
 		File: maxUnpackedFileBytes, Expansion: maxUnpackRatio, Manifest: maxManifestBytes,
 	})

@@ -1,6 +1,10 @@
-package registry
+package service
 
-import "fmt"
+import (
+	"fmt"
+
+	"opendustpan.org/opendustpan/pkg/registry"
+)
 
 // Limits bounds a staged upload and the unpack of a provider release.
 type Limits struct {
@@ -16,7 +20,7 @@ type LimitValues struct {
 func NewLimits(v LimitValues) (Limits, error) {
 	// Defense in depth: a caller cannot disable a check with a non-positive bound.
 	if v.Request <= 0 || v.Unpacked <= 0 || v.Files <= 0 || v.File <= 0 || v.Expansion <= 0 || v.Manifest <= 0 {
-		return Limits{}, fmt.Errorf("%w: each registry limit must be positive", ErrInvalid)
+		return Limits{}, fmt.Errorf("%w: each registry limit must be positive", registry.ErrInvalid)
 	}
 	return Limits{v.Request, v.Unpacked, v.Files, v.File, v.Expansion, v.Manifest}, nil
 }

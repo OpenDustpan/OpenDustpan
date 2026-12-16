@@ -10,7 +10,7 @@
 
 ## 2. Build
 
-- [x] 2.1 Add `Limits` and its constructor in NEW file pkg/registry/limits.go, and make the handler (internal/api/registry/registry.go:49), the service (internal/registry/service/service.go:40) and the unpack of the parent change read the one value. Check: `go test -race -count=1 ./pkg/registry/... ./internal/registry/... ./internal/api/registry/...` passes.
+- [x] 2.1 Add `Limits` and its constructor in NEW file internal/registry/service/limits.go, and make the handler (internal/api/registry/registry.go:49), the service (internal/registry/service/service.go:40) and the unpack of the parent change read the one value. Check: `go test -race -count=1 ./pkg/registry/... ./internal/registry/... ./internal/api/registry/...` passes.
 - [x] 2.2 Add GET /api/dustpan/v1/namespaces/{namespace}/registry/limits to buildRoutes in internal/api/registry/routes.go with the action registry:read and the handler in NEW file internal/api/registry/limits.go, and declare its answer in internal/api/registry/operations.go. SECURITY: the hostile tables of the three layers are the tasks 1.1 to 1.3, and each guard has a comment that it is a defense-in-depth layer. Check: `go test -count=1 -run 'TestRoutes' ./internal/api/registry` passes (a route without an action fails the route test).
 
 ## 3. Side effects (computed from main)

@@ -92,10 +92,9 @@ func coverageRegistryRoutes(tb testing.TB) []RouteRef {
 	}
 
 	handler, err := registryapi.NewHandler(registryapi.Config{
-		Service:       svc,
-		Authenticator: coverageAuthenticator{},
-		Authorizer:    coverageAuthorizer{},
-
+		Service:        svc,
+		Authenticator:  coverageAuthenticator{},
+		Authorizer:     coverageAuthorizer{},
 		Audit:          coverageAuditStore{},
 		Namespaces:     coverageRegistryNamespaces{},
 		OnAuditFailure: nil,

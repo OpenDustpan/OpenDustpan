@@ -63,7 +63,7 @@ func requireZip(name string, data []byte) error {
 // of the manifest is a file like the others, and only the manifest file of the
 // request gives the protocols. It returns registry.ErrBadArchive for an unsafe
 // entry or a limit past the bound.
-func unpackProviderArchive(data []byte, limits registry.Limits) (unpackFacts, error) {
+func unpackProviderArchive(data []byte, limits Limits) (unpackFacts, error) {
 	var none unpackFacts
 
 	// Defense in depth: the measure step refuses an archive that is not a zip
@@ -84,7 +84,7 @@ func unpackProviderArchive(data []byte, limits registry.Limits) (unpackFacts, er
 
 // collectEntries checks every entry of the archive with the unpack bounds
 // and returns the sorted file names and their hashes.
-func collectEntries(r *zip.Reader, limits registry.Limits) (unpacked, error) {
+func collectEntries(r *zip.Reader, limits Limits) (unpacked, error) {
 	collector := collector{
 		limits:        limits,
 		names:         nil,
@@ -106,7 +106,7 @@ func collectEntries(r *zip.Reader, limits registry.Limits) (unpacked, error) {
 // collector gathers the checked entries of one archive with the running
 // totals of the ratio bound.
 type collector struct {
-	limits        registry.Limits
+	limits        Limits
 	names         []string
 	hashes        map[string][]byte
 	seen          map[string]bool
