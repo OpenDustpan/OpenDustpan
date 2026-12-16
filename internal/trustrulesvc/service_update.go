@@ -33,7 +33,11 @@ type UpdateInput struct {
 // is one past the stored revision, with the audit entry template e. It needs
 // the same checks as a create: the fresh authentication, the issuer check, the
 // action on the principal, and the reach of the principal. It returns
-// trustrule.ErrStale for a stale revision and keeps the stored rule.
+// trustrule.ErrStale for a stale revision and keeps the stored rule. It
+// returns identity.ErrDenied when the caller does not hold
+// namespace:manage-trust-rules on ns. Any other error of the authorizer
+// refuses the write too. Both refusals come before the service reads the
+// rule, so a refused caller cannot learn whether a rule ID exists.
 func (s *Service) Update(
 	ctx context.Context, caller identity.Principal, e audit.Entry, ns namespace.Name, in UpdateInput,
 ) (trustrule.Rule, error) {

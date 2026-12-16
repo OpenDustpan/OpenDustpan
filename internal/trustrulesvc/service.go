@@ -305,6 +305,9 @@ type Input struct {
 // gives ErrStaleToken. It returns:
 //   - ErrSignInRequired for a caller that authenticated with a stored access
 //     token or with a token of a trust rule.
+//   - identity.ErrDenied when the caller does not hold
+//     namespace:manage-trust-rules on ns, before any read. Any other error of
+//     the authorizer refuses the create too, and is returned.
 //   - trustrule.ErrInvalid for a rule that fails validation, or for a
 //     discovery rule whose issuer the egress rules refuse.
 //   - trustrule.ErrIssuerRefused for an issuer of this installation.
@@ -447,7 +450,10 @@ func (s *Service) List(ctx context.Context, ns namespace.Name) ([]trustrule.Rule
 // Delete removes the rule id of ns, with the audit entry template e. A
 // delete only takes access away, so it needs no check on the principal of
 // the rule. Like every rule change, it needs a fresh authentication: an
-// access token only is refused before the store is reached.
+// access token only is refused before the store is reached. It returns
+// identity.ErrDenied when the caller does not hold
+// namespace:manage-trust-rules on ns. Any other error of the authorizer
+// refuses the delete too. Both refusals come before any read.
 func (s *Service) Delete(
 	ctx context.Context, caller identity.Principal, e audit.Entry, ns namespace.Name, id trustrule.ID,
 ) error {

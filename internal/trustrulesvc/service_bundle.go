@@ -13,7 +13,10 @@ import (
 
 // SaveBundle checks the fresh authentication of the caller and stores the
 // PEM text of f as a new version of the trust bundle of ns. The first save
-// makes the bundle; a later save keeps the active pointer.
+// makes the bundle; a later save keeps the active pointer. It returns
+// identity.ErrDenied when the caller does not hold
+// namespace:manage-trust-rules on ns. Any other error of the authorizer
+// refuses the write too. Both refusals come before any read.
 func (s *Service) SaveBundle(
 	ctx context.Context, caller identity.Principal, e audit.Entry, ns namespace.Name, f trustrule.BundleFields,
 ) (trustrule.Bundle, error) {
@@ -26,7 +29,9 @@ func (s *Service) SaveBundle(
 // RotateBundle checks the fresh authentication of the caller, the revision
 // and the overlap, stores the PEM text of f as a new version, and moves the
 // active pointer to it with overlapEndsAt = now + overlap. The revision that
-// the rotate expects is f.Revision.
+// the rotate expects is f.Revision. It returns identity.ErrDenied when the
+// caller does not hold namespace:manage-trust-rules on ns. Any other error of
+// the authorizer refuses the write too. Both refusals come before any read.
 func (s *Service) RotateBundle(
 	ctx context.Context, caller identity.Principal, e audit.Entry, ns namespace.Name, f trustrule.BundleFields,
 ) (trustrule.Bundle, error) {
@@ -83,7 +88,10 @@ func (s *Service) GetBundle(ctx context.Context, ns namespace.Name) (trustrule.B
 }
 
 // DeleteBundleVersion removes a retired version of the bundle of ns. The
-// active version is refused with trustrule.ErrBundleActive.
+// active version is refused with trustrule.ErrBundleActive. It returns
+// identity.ErrDenied when the caller does not hold
+// namespace:manage-trust-rules on ns. Any other error of the authorizer
+// refuses the write too. Both refusals come before any read.
 func (s *Service) DeleteBundleVersion(
 	ctx context.Context, caller identity.Principal, e audit.Entry, ns namespace.Name, version int64,
 ) error {
@@ -163,8 +171,10 @@ func (s *Service) requireWriter(ctx context.Context, caller identity.Principal, 
 	if err := requireFresh(ctx, s.freshGuard); err != nil {
 		return err
 	}
-	// Defense in depth: a caller can reach the service without the route
-	// guard. Check the target namespace before reading any rule or bundle.
+	// Defense in depth: the route guard checks the same action; this check
+	// stays so that a caller that does not use the route cannot skip it.
+	// Check the target namespace before reading any rule or bundle. Every
+	// error of the authorizer refuses, not only identity.ErrDenied.
 	obj := identity.NamespaceObject(ns)
 	if err := s.authz.Authorize(ctx, caller, identity.ActionNamespaceManageTrustRules, obj); err != nil {
 		return fmt.Errorf("authorize trust rule write: %w", err)
