@@ -1115,12 +1115,17 @@
           "error": {
             "type": "string"
           },
+          "expiryCount": {
+            "format": "int64",
+            "type": "integer"
+          },
           "id": {
             "type": "string"
           }
         },
         "required": [
           "complete",
+          "expiryCount",
           "id"
         ],
         "type": "object"
@@ -3503,6 +3508,10 @@
           "error": {
             "type": "string"
           },
+          "expiryCount": {
+            "format": "int64",
+            "type": "integer"
+          },
           "id": {
             "type": "string"
           },
@@ -3528,6 +3537,7 @@
           }
         },
         "required": [
+          "expiryCount",
           "id",
           "startedAt",
           "state",

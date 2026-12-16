@@ -6903,6 +6903,41 @@ func (q *Queries) GetBackup(ctx context.Context, id string) (Backup, error) {
 	return i, err
 }
 
+const getBackupStatus = `-- name: GetBackupStatus :one
+SELECT b.id, b.state, b.started_at_ms, b.ended_at_ms, b.target, b.error, b.attempt, CAST(COALESCE(o.expiries, 0) AS INTEGER) AS expiry_count
+FROM backups b
+LEFT JOIN durable_operations o
+  ON o.start_key = ?1 || b.id AND o.kind = ?2
+WHERE b.id = ?3
+`
+
+type GetBackupStatusParams struct {
+	Prefix string
+	Kind   string
+	ID     string
+}
+
+type GetBackupStatusRow struct {
+	Backup      Backup
+	ExpiryCount int64
+}
+
+func (q *Queries) GetBackupStatus(ctx context.Context, arg GetBackupStatusParams) (GetBackupStatusRow, error) {
+	row := q.db.QueryRowContext(ctx, getBackupStatus, arg.Prefix, arg.Kind, arg.ID)
+	var i GetBackupStatusRow
+	err := row.Scan(
+		&i.Backup.ID,
+		&i.Backup.State,
+		&i.Backup.StartedAtMs,
+		&i.Backup.EndedAtMs,
+		&i.Backup.Target,
+		&i.Backup.Error,
+		&i.Backup.Attempt,
+		&i.ExpiryCount,
+	)
+	return i, err
+}
+
 const getBreakGlassReview = `-- name: GetBreakGlassReview :one
 SELECT id, use_kind, use_ref, use_scope, use_object, use_subject, use_people, use_reason, use_at_ms, use_until_ms,
   state, created_at_ms, due_at_ms, calendar, calendar_from_namespace, calendar_from_group, step, next_notice_at_ms,
