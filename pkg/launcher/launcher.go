@@ -37,6 +37,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/runner"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 var (
@@ -122,6 +123,10 @@ type Args struct {
 	// StepUser is the user of the steps, from --step-uid and --step-gid, or
 	// nil when the steps run as the launcher user.
 	StepUser *StepUser
+	// AllowTLS12 permits TLS 1.2 for all connections of this launcher.
+	AllowTLS12 bool
+	// TLS12Destinations permits TLS 1.2 for these exact outgoing host:port keys.
+	TLS12Destinations []string
 }
 
 // Command returns the command line that a coordinator gives to the
@@ -131,6 +136,9 @@ type Args struct {
 func Command(bin string, a *Args) []string {
 	args := []string{path.Join(bin, Binary), string(ModeRun), "--server", a.Server, "--handoff", string(a.Handoff)}
 
+	if a.AllowTLS12 {
+		args = append(args, "--allow-tls12", "true")
+	}
 	if a.StepUser != nil {
 		args = append(args,
 			"--step-uid", strconv.FormatUint(uint64(a.StepUser.UID), decimal),
@@ -138,6 +146,7 @@ func Command(bin string, a *Args) []string {
 	}
 
 	for _, f := range []struct{ name, value, def string }{
+		{"--tls12-destinations", strings.Join(a.TLS12Destinations, ","), ""},
 		{"--coordinator", a.Coordinator, ""},
 		{"--ca-file", a.CAFile, ""},
 		{"--token-file", a.TokenFile, ""},
@@ -176,7 +185,7 @@ func Parse(argv []string) (Args, error) {
 		return Args{}, fmt.Errorf("%w: give a mode: %s or %s", ErrUsage, ModeRun, ModeCopy)
 	}
 
-	flags, err := parseFlags(argv[2:])
+	flags, err := parseFlags(argv[2:], knownFlags)
 	if err != nil {
 		return Args{}, err
 	}
@@ -198,6 +207,7 @@ func helperArgs(m Mode, rest []string) Args {
 	return Args{
 		Mode: m, Server: "", Handoff: "", Coordinator: "", CAFile: "", TokenFile: "",
 		WorkDir: "", SecretsDir: "", Dest: "", HelperArgs: slices.Clone(rest), StepUser: nil,
+		AllowTLS12: false, TLS12Destinations: nil,
 	}
 }
 
@@ -209,16 +219,16 @@ const minArgs = 2
 //nolint:gochecknoglobals // A fixed list, read only.
 var knownFlags = []string{
 	"--server", "--handoff", "--coordinator", "--ca-file", "--token-file", "--work-dir", "--secrets-dir", "--dest",
-	"--step-uid", "--step-gid",
+	"--step-uid", "--step-gid", "--allow-tls12", "--tls12-destinations",
 }
 
 // parseFlags parses "--name value" pairs.
-func parseFlags(rest []string) (map[string]string, error) {
+func parseFlags(rest, allowed []string) (map[string]string, error) {
 	flags := make(map[string]string, len(rest))
 
 	for i := 0; i < len(rest); i += 2 {
 		name := rest[i]
-		if !slices.Contains(knownFlags, name) {
+		if !slices.Contains(allowed, name) {
 			return nil, fmt.Errorf("%w: unknown flag %q", ErrUsage, name)
 		}
 
@@ -242,8 +252,12 @@ func runArgs(flags map[string]string) (Args, error) {
 		Mode: ModeRun, Server: flags["--server"], Handoff: runner.Handoff(flags["--handoff"]),
 		Coordinator: flags["--coordinator"], CAFile: flags["--ca-file"], TokenFile: flags["--token-file"],
 		WorkDir: flags["--work-dir"], SecretsDir: flags["--secrets-dir"], Dest: "", HelperArgs: nil, StepUser: nil,
+		AllowTLS12: false, TLS12Destinations: nil,
 	}
 
+	if _, err := parseTLS(&a, flags); err != nil {
+		return Args{}, err
+	}
 	if a.WorkDir == "" {
 		a.WorkDir = DefaultWorkDir
 	}
@@ -278,6 +292,36 @@ func runArgs(flags map[string]string) (Args, error) {
 	}
 
 	return a, nil
+}
+
+// ParseProxyFlags accepts the listener address and the two TLS flags of
+// the proxy mode. The caller checks the listener address.
+func ParseProxyFlags(rest []string) (string, tlspolicy.Policy, error) {
+	flags, err := parseFlags(rest, []string{"--listen", "--allow-tls12", "--tls12-destinations"})
+	if err != nil {
+		return "", tlspolicy.Policy{}, err
+	}
+	var a Args
+	policy, err := parseTLS(&a, flags)
+	return flags["--listen"], policy, err
+}
+
+func parseTLS(a *Args, flags map[string]string) (tlspolicy.Policy, error) {
+	switch flags["--allow-tls12"] {
+	case "true":
+		a.AllowTLS12 = true
+	case "", "false":
+	default:
+		return tlspolicy.Policy{}, fmt.Errorf("%w: --allow-tls12 needs true or false", ErrUsage)
+	}
+	if raw := flags["--tls12-destinations"]; raw != "" {
+		a.TLS12Destinations = strings.Split(raw, ",")
+	}
+	policy, err := tlspolicy.New(a.AllowTLS12, a.TLS12Destinations)
+	if err != nil {
+		return tlspolicy.Policy{}, fmt.Errorf("%w: --tls12-destinations: %w", ErrUsage, err)
+	}
+	return policy, nil
 }
 
 // checkHandoff checks the flags of the handoff of a.
@@ -318,6 +362,7 @@ func copyArgs(flags map[string]string) (Args, error) {
 	return Args{
 		Mode: ModeCopy, Server: "", Handoff: "", Coordinator: "", CAFile: "", TokenFile: "",
 		WorkDir: "", SecretsDir: "", Dest: path.Clean(flags["--dest"]), HelperArgs: nil, StepUser: nil,
+		AllowTLS12: false, TLS12Destinations: nil,
 	}, nil
 }
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // proxyCredential is the session credential of the claim in the tests of the
@@ -95,7 +97,7 @@ func TestProxyMode(t *testing.T) {
 	code := make(chan launcher.ExitCode, 1)
 
 	go func() {
-		code <- proxyModeWith("127.0.0.1:0", strings.NewReader(proxyHandoffDoc(t)), errBuf, log, stop)
+		code <- proxyModeWith(proxyOptions{listen: "127.0.0.1:0", policy: tlspolicy.Policy{}}, strings.NewReader(proxyHandoffDoc(t)), errBuf, log, stop)
 	}()
 
 	addr := waitForProxyLine(t, errBuf, "127.0.0.1:")
@@ -196,7 +198,7 @@ func TestProxyModeUsage(t *testing.T) {
 			},
 		},
 		{name: "another mode", argv: []string{launcher.Binary, "run"}},
-		// Guard under test: the check that the one flag is --listen. A flag
+		// Guard under test: the check that the address flag is --listen. A flag
 		// of another name with a valid address is not the proxy mode.
 		{
 			name: "another flag with an address",
@@ -218,8 +220,8 @@ func TestProxyModeUsage(t *testing.T) {
 		t.Parallel()
 
 		listen, err := parseProxyArgv([]string{launcher.Binary, proxyModeName, proxyListenFlag, "10.20.0.1:3128"})
-		if err != nil || listen != "10.20.0.1:3128" {
-			t.Fatalf("parseProxyArgv = %q, %v; want 10.20.0.1:3128", listen, err)
+		if err != nil || listen.listen != "10.20.0.1:3128" || listen.policy.Listener() != tls.VersionTLS13 {
+			t.Fatalf("parseProxyArgv = %q, %v; want 10.20.0.1:3128", listen.listen, err)
 		}
 	})
 

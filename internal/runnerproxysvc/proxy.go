@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/jobproxy"
 	"opendustpan.org/opendustpan/pkg/launcher/proxy"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // claimCALifetime is the lifetime of the CA that the job proxy of a claim
@@ -25,6 +26,8 @@ const claimCALifetime = 12 * time.Hour
 
 // Config is the configuration of the job proxy of one claim.
 type Config struct {
+	// TLS controls the minimum versions of the job proxy.
+	TLS tlspolicy.Policy
 	// Assignment is the proxy assignment of the claim. It is required, and it
 	// must have at least one proxy rule.
 	Assignment protocol.ProxyAssignment
@@ -274,6 +277,8 @@ const refusalAnswer = "HTTP/1.1 407 Proxy Authentication Required\r\n" +
 // pool and the credential of its upstream proxy. The proxy mode of the
 // launcher binary builds its server with it.
 type RenderedConfig struct {
+	// TLS controls the minimum versions of the job proxy.
+	TLS tlspolicy.Policy
 	// Rendered holds the rendered proxy rules of the claim, with the built-in
 	// tunnel rule to the server. It must hold at least one rule.
 	Rendered jobproxy.Rendered
@@ -324,6 +329,7 @@ func NewRendered(cfg *RenderedConfig) (*Server, error) {
 	}
 
 	pc := proxy.Config{
+		TLS:      cfg.TLS,
 		Rendered: cfg.Rendered, Operation: cfg.Operation, Job: "", Phase: "", Unit: cfg.Unit,
 		Egress: guard.rules, Credentials: nil, Trust: nil, SystemRoots: nil,
 		Records: blocked, RecordBuffer: 0, RecordRetry: 0, Resolver: cfg.Resolver,
@@ -399,6 +405,7 @@ func coreConfig(cfg *Config, guard Guard) (proxy.Config, *BlockedLog, error) {
 	}
 
 	pc := proxy.Config{
+		TLS:      cfg.TLS,
 		Rendered: rendered, Operation: op, Job: "", Phase: "", Unit: cfg.Assignment.Unit,
 		Egress: guard.rules, Credentials: nil, Trust: nil, SystemRoots: nil,
 		Records: blocked, RecordBuffer: 0, RecordRetry: 0,

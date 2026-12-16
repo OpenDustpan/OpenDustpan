@@ -4,8 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/netip"
 	"slices"
+	"strconv"
 	"sync"
 
 	"opendustpan.org/opendustpan/pkg/jobproxy"
@@ -119,7 +121,7 @@ func BlockedLine(rec proxy.Record) (string, bool) {
 		return "", false
 	}
 
-	return blockedPrefix + safeMethod(rec.Method) + " " + safeHost(rec.Host) + safePath(rec.Path) +
+	return blockedPrefix + safeMethod(rec.Method) + " " + recordHost(rec) + safePath(rec.Path) +
 		reasonSeparator + safeReason(rec.Reason) + "\n", true
 }
 
@@ -136,6 +138,22 @@ func safeMethod(method string) string {
 	}
 
 	return method
+}
+
+// recordHost checks the rule port separately on a TLS version refusal.
+func recordHost(rec proxy.Record) string {
+	if rec.Reason != proxy.ReasonTLSVersion {
+		return safeHost(rec.Host)
+	}
+	host, port, err := net.SplitHostPort(rec.Host)
+	if err != nil || safeHost(host) == unknownPart {
+		return unknownPart
+	}
+	n, err := strconv.ParseUint(port, 10, 16)
+	if err != nil || n == 0 || strconv.FormatUint(n, 10) != port {
+		return unknownPart
+	}
+	return net.JoinHostPort(host, port)
 }
 
 // safeHost returns host when it is a lowercase DNS name.
@@ -213,7 +231,7 @@ func knownReasons() []proxy.Reason {
 		proxy.ReasonBadTarget, proxy.ReasonBadRequest, proxy.ReasonNoRuleHost, proxy.ReasonNoRuleMatched,
 		proxy.ReasonPathNotCanonical, proxy.ReasonAuthOverHTTP, proxy.ReasonHostMismatch,
 		proxy.ReasonModeNotAllowed, proxy.ReasonGuardRefused, proxy.ReasonResolveFailed,
-		proxy.ReasonDialFailed, proxy.ReasonUpstreamFailed, proxy.ReasonAuthUnavailable,
+		proxy.ReasonDialFailed, proxy.ReasonTLSVersion, proxy.ReasonUpstreamFailed, proxy.ReasonAuthUnavailable,
 		proxy.ReasonAuthInResponse, proxy.ReasonEncodedResponse, proxy.ReasonBodyTooLarge,
 		proxy.ReasonTooBusy, proxy.ReasonTimeout, ReasonSessionRefused,
 		ReasonStartFailed, ReasonProxyLost, ReasonUnavailable, proxy.Reason(protocol.ErrorRulesNotRenderable),

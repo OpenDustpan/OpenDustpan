@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/internal/runnerproxysvc"
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // maxProxyHandoff is the largest document that the proxy mode reads from its
@@ -66,48 +67,47 @@ func proxyUIDRefused(euid int) bool {
 }
 
 // launchProxy parses the command line of the proxy mode and runs it. The
-// mode takes --listen only, and reads the handoff of the coordinator from
+// mode takes --listen and optional TLS flags, and reads the handoff of the coordinator from
 // its standard input.
 func launchProxy(argv []string, stderr io.Writer, log *slog.Logger) launcher.ExitCode {
-	listen, err := parseProxyArgv(argv)
+	opts, err := parseProxyArgv(argv)
 	if err != nil {
 		log.Error("read the command line", slog.Any("error", err))
 
 		return launcher.ExitUsage
 	}
 
-	return proxyModeWith(listen, os.Stdin, stderr, log, nil)
+	return proxyModeWith(opts, os.Stdin, stderr, log, nil)
 }
 
-// parseProxyArgv parses the command line of the proxy mode: the program, the
-// mode name, and --listen with the address and the port of the proxy. The
-// mode takes that flag only: each other flag is a command line of another
-// mode.
-func parseProxyArgv(argv []string) (string, error) {
+type proxyOptions struct {
+	listen string
+	policy tlspolicy.Policy
+}
+
+// parseProxyArgv checks the listener and policy of the proxy process.
+func parseProxyArgv(argv []string) (proxyOptions, error) {
 	if len(argv) < 2 || argv[1] != proxyModeName {
-		return "", fmt.Errorf("%w: the mode is not %s", launcher.ErrUsage, proxyModeName)
+		return proxyOptions{}, fmt.Errorf("%w: the mode is not %s", launcher.ErrUsage, proxyModeName)
 	}
-
-	rest := argv[2:]
-	if len(rest) != 2 || rest[0] != proxyListenFlag || rest[1] == "" {
-		return "", fmt.Errorf("%w: mode %s takes only %s with an address and a port",
-			launcher.ErrUsage, proxyModeName, proxyListenFlag)
-	}
-
-	ap, err := netip.ParseAddrPort(rest[1])
+	addr, policy, err := launcher.ParseProxyFlags(argv[2:])
 	if err != nil {
-		return "", fmt.Errorf("%w: %s is not an address and a port", launcher.ErrUsage, proxyListenFlag)
+		return proxyOptions{}, err
+	}
+	ap, err := netip.ParseAddrPort(addr)
+	if err != nil {
+		return proxyOptions{}, fmt.Errorf("%w: %s is not an address and a port", launcher.ErrUsage, proxyListenFlag)
 	}
 
 	// The plan of the claim names the address of the proxy; a proxy that
 	// listens on each interface of the host serves the claims of other
 	// runners too, so the address is never unspecified.
 	if !ap.IsValid() || ap.Addr().IsUnspecified() {
-		return "", fmt.Errorf("%w: %s needs the address of the host on the network of the sandbox",
+		return proxyOptions{}, fmt.Errorf("%w: %s needs the address of the host on the network of the sandbox",
 			launcher.ErrUsage, proxyListenFlag)
 	}
 
-	return ap.String(), nil
+	return proxyOptions{listen: ap.String(), policy: policy}, nil
 }
 
 // proxyModeWith runs the job proxy of one claim on the address listen. The
@@ -117,7 +117,7 @@ func parseProxyArgv(argv []string) (string, error) {
 // sandbox, and serves until it gets SIGTERM or SIGINT. A test gives a stop
 // channel; a nil stop channel ends the mode on the signals only.
 func proxyModeWith(
-	listen string, stdin io.Reader, stderr io.Writer, log *slog.Logger, stop <-chan struct{},
+	opts proxyOptions, stdin io.Reader, stderr io.Writer, log *slog.Logger, stop <-chan struct{},
 ) launcher.ExitCode {
 	if proxyUIDRefused(os.Geteuid()) {
 		log.Error(refusalRoot)
@@ -125,7 +125,7 @@ func proxyModeWith(
 		return launcher.ExitSandbox
 	}
 
-	srv, credential, code := buildClaimProxy(stdin, stderr, log)
+	srv, credential, code := buildClaimProxy(stdin, stderr, log, opts.policy)
 	if code != launcher.ExitOK {
 		return code
 	}
@@ -136,7 +136,7 @@ func proxyModeWith(
 		}
 	}()
 
-	ln, err := listenProxy(listen)
+	ln, err := listenProxy(opts.listen)
 	if err != nil {
 		log.Error("listen for the job proxy", slog.Any("error", err))
 
@@ -162,7 +162,12 @@ func proxyModeWith(
 // buildClaimProxy reads the handoff of the coordinator and builds the job
 // proxy of the claim. It returns the exit code of a refusal, and the server
 // and the session credential of an accepted document.
-func buildClaimProxy(stdin io.Reader, stderr io.Writer, log *slog.Logger) (*runnerproxysvc.Server,
+func buildClaimProxy(
+	stdin io.Reader,
+	stderr io.Writer,
+	log *slog.Logger,
+	policy tlspolicy.Policy,
+) (*runnerproxysvc.Server,
 	string, launcher.ExitCode,
 ) {
 	handoff, err := readProxyHandoff(stdin)
@@ -180,7 +185,7 @@ func buildClaimProxy(stdin io.Reader, stderr io.Writer, log *slog.Logger) (*runn
 	}
 
 	srv, err := runnerproxysvc.New(&runnerproxysvc.Config{
-		Assignment: handoff.Assignment, Upstream: upstream, Log: stderr, Resolver: nil,
+		TLS: policy, Assignment: handoff.Assignment, Upstream: upstream, Log: stderr, Resolver: nil,
 	})
 	if err != nil {
 		log.Error("build the job proxy of the claim", slog.Any("error", err))

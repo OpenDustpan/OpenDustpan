@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -16,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/launcher/session"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // Errors of the transport.
@@ -42,7 +44,7 @@ type httpTransport struct {
 }
 
 // newTransport returns the transport to the server at base, an https URL.
-func newTransport(base string) (*httpTransport, error) {
+func newTransport(base string, policy tlspolicy.Policy) (*httpTransport, error) {
 	u, err := url.Parse(base)
 	if err != nil || u.Scheme != "https" || u.Host == "" {
 		return nil, fmt.Errorf("%w: the server URL %q is not an https URL", errTransport, base)
@@ -54,12 +56,20 @@ func newTransport(base string) (*httpTransport, error) {
 	}
 
 	tr = tr.Clone()
-	tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+	tr.TLSClientConfig = &tls.Config{MinVersion: policy.MinVersionFor(serverAddress(u))}
 
 	return &httpTransport{base: u, client: &http.Client{
 		Transport: tr, Timeout: callTimeout, Jar: nil,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return errRedirect },
 	}}, nil
+}
+
+func serverAddress(u *url.URL) string {
+	port := u.Port()
+	if port == "" {
+		port = "443"
+	}
+	return net.JoinHostPort(strings.ToLower(u.Hostname()), port)
 }
 
 // Do implements session.Transport.
@@ -89,7 +99,10 @@ func (t *httpTransport) Do(ctx context.Context, req *session.Request) (*session.
 
 	resp, err := t.client.Do(hr)
 	if err != nil {
-		return nil, fmt.Errorf("send the request: %w", err)
+		return nil, fmt.Errorf(
+			"send the request: %w",
+			tlspolicy.WrapHandshake(err, serverAddress(t.base), "--tls12-destinations"),
+		)
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer+1))

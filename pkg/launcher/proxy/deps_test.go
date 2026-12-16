@@ -10,7 +10,7 @@ import (
 // TestLinkedDependencies checks the packages that pkg/launcher/proxy links.
 // The runner module links this package, so it must never pull in a SQL
 // driver, the forge or internal code. Of this module it links only itself,
-// the job proxy rules and the outbound guard. Defense in depth: the depguard
+// the job proxy rules, the TLS policy and the outbound guard. Defense in depth: the depguard
 // rule for this package also denies these imports; this test stays so that a
 // transitive import is caught even when the rule is changed.
 func TestLinkedDependencies(t *testing.T) {
@@ -31,6 +31,7 @@ func TestLinkedDependencies(t *testing.T) {
 		"opendustpan.org/opendustpan/pkg/launcher/proxy",
 		"opendustpan.org/opendustpan/pkg/jobproxy",
 		"opendustpan.org/opendustpan/pkg/egress",
+		"opendustpan.org/opendustpan/pkg/tlspolicy",
 	}
 
 	cmd := exec.CommandContext(

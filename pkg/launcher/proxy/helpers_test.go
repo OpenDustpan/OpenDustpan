@@ -28,6 +28,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/jobproxy"
 	"opendustpan.org/opendustpan/pkg/launcher/proxy"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 const (
@@ -372,7 +373,7 @@ func (u *upstream) requests() []seen {
 }
 
 // newUpstream starts a TLS host that answers with h.
-func newUpstream(t *testing.T, h http.HandlerFunc) *upstream {
+func newUpstream(t *testing.T, h http.HandlerFunc, maxTLS uint16) *upstream {
 	t.Helper()
 
 	cert, pool := certFor(t, testHost)
@@ -400,7 +401,7 @@ func newUpstream(t *testing.T, h http.HandlerFunc) *upstream {
 		}
 	}))
 	u.srv.EnableHTTP2 = true
-	u.srv.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
+	u.srv.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12, MaxVersion: maxTLS}
 	u.srv.StartTLS()
 	t.Cleanup(u.srv.Close)
 
@@ -427,6 +428,7 @@ type env struct {
 
 // options changes the default configuration of newEnv.
 type options struct {
+	maxTLS  uint16
 	rules   func(port int) string
 	creds   creds
 	egress  egress.Rules
@@ -505,6 +507,7 @@ func render(t *testing.T, doc string) jobproxy.Rendered {
 // baseConfig is a complete Config for the tests, with sink as the record sink.
 func baseConfig(s proxy.Records) proxy.Config {
 	return proxy.Config{
+		TLS:      tlspolicy.Policy{},
 		Rendered: jobproxy.Rendered{}, Operation: jobproxy.OperationPlan,
 		Job: "job-1", Phase: "plan", Unit: "acme/payments",
 		Egress: egress.Rules{Allow: nil, LoopbackForTests: false}, Credentials: nil, Trust: nil,
@@ -518,7 +521,8 @@ func newEnv(t *testing.T, opts ...option) *env {
 	t.Helper()
 
 	o := options{
-		rules: defaultRules, creds: nil, egress: egress.Rules{Allow: nil, LoopbackForTests: true},
+		maxTLS: 0,
+		rules:  defaultRules, creds: nil, egress: egress.Rules{Allow: nil, LoopbackForTests: true},
 		res: loopbackResolver(), limits: noLimits(), buffer: 0, handler: nil, upstream: nil, edit: nil,
 	}
 	for _, f := range opts {
@@ -529,7 +533,7 @@ func newEnv(t *testing.T, opts ...option) *env {
 		o.creds = creds{"tok": hdr("X-Api-Key", probeValue)}
 	}
 
-	up := newUpstream(t, o.handler)
+	up := newUpstream(t, o.handler, o.maxTLS)
 	e := &env{p: nil, addr: "", up: up, sink: newSink()}
 
 	cfg := baseConfig(e.sink)

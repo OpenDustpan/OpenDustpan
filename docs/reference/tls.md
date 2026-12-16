@@ -40,6 +40,17 @@ The HTTP policy covers webhooks, chat, audit and application log sinks,
 issuer requests, trust keys, CAS and GitHub. Each redirect needs its own
 match. A TLS exception gives no permission to reach a blocked address.
 
+## Launcher and job proxy
+
+The [launcher](launcher.md) requires TLS 1.3 for calls to the server by
+default. Its own `--tls12-destinations` flag allows TLS 1.2 for an exact
+server address. Its `--allow-tls12` flag takes `true` or `false`.
+
+The job proxy requires TLS 1.3 by default. It checks the host and port
+of each upstream rule against the keys in its policy. A destination key
+never changes the connection from a step to the proxy. Only the setting
+for all connections allows TLS 1.2 on that listener.
+
 ## CLI connections
 
 The CLI uses TLS 1.3 to connect to the server, with or without a CA file.
