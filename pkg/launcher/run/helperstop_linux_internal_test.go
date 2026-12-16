@@ -5,8 +5,10 @@ package run
 import (
 	"errors"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/launcher/stepchild"
@@ -162,12 +164,13 @@ func TestStartStepHelperChecksBeforeBind(t *testing.T) {
 	t.Parallel()
 
 	rows := []struct {
-		name  string
-		token string
-		noURL bool
+		name   string
+		token  string
+		server func(t *testing.T) *url.URL
 	}{
-		{"an empty token", "", false},
-		{"no server URL", testToken, true},
+		{"an empty token", "", testURL},
+		{"no server URL", testToken, func(*testing.T) *url.URL { return nil }},
+		{"a server URL with an empty host", testToken, func(*testing.T) *url.URL { return &url.URL{Scheme: "https"} }},
 	}
 
 	for _, tc := range rows {
@@ -176,12 +179,7 @@ func TestStartStepHelperChecksBeforeBind(t *testing.T) {
 
 			sDir := makeStepDir(t, pathDir(t), "s-0")
 
-			server := testURL(t)
-			if tc.noURL {
-				server = nil
-			}
-
-			s, err := inProcessIdentity(t).startStepHelper(sDir, server, tc.token)
+			s, err := inProcessIdentity(t).startStepHelper(sDir, tc.server(t), tc.token)
 			if s != nil || !errors.Is(err, errHelperConfig) {
 				t.Fatalf("startStepHelper = %v, %v; want no helper and errHelperConfig", s, err)
 			}
@@ -193,4 +191,126 @@ func TestStartStepHelperChecksBeforeBind(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestCloseAllStopsEachCopy refuses a received listener through closeAll while
+// the test holds a second descriptor: no connection is served after the
+// refusal.
+func TestCloseAllStopsEachCopy(t *testing.T) {
+	t.Parallel()
+
+	l, path := listenSocket(t)
+	t.Cleanup(func() { closeListener(t, l) })
+
+	f, err := l.File()
+	if err != nil {
+		t.Fatalf("copy the descriptor: %v", err)
+	}
+
+	// closeAll consumes the descriptor of f: os.File must not close it again.
+	fd, err := syscall.Dup(int(f.Fd()))
+	closeFile(t, f)
+
+	if err != nil {
+		t.Fatalf("dup: %v", err)
+	}
+
+	refusal := errors.New("refused")
+	if got := realSock().closeAll([]int{fd}, refusal); !errors.Is(got, refusal) {
+		t.Fatalf("closeAll = %v, want the refusal", got)
+	}
+
+	checkDialRefused(t, path)
+}
+
+// TestCloseAllIgnoresNoConnection closes descriptors that accept no
+// connection: a file and a socket that does not listen. The shutdown errors
+// ENOTSOCK and ENOTCONN are not added to the refusal.
+func TestCloseAllIgnoresNoConnection(t *testing.T) {
+	t.Parallel()
+
+	file, err := syscall.Open(os.DevNull, syscall.O_RDONLY|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatalf("open %s: %v", os.DevNull, err)
+	}
+
+	sock, err := syscall.Socket(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatalf("socket: %v", err)
+	}
+
+	refusal := errors.New("refused")
+	if got := realSock().closeAll([]int{file, sock}, refusal); got.Error() != refusal.Error() {
+		t.Fatalf("closeAll = %v, want the refusal alone", got)
+	}
+}
+
+// TestReceiveRefusalStopsEachCopy sends a listener with a report of another
+// node, while the test holds its own descriptor of the listener: the refusal
+// stops the socket, and no connection is served.
+func TestReceiveRefusalStopsEachCopy(t *testing.T) {
+	t.Parallel()
+
+	dir := pathDir(t)
+	b := bindThrough(t, dir)
+
+	other := filepath.Join(dir, "other")
+	if err := os.WriteFile(other, nil, 0o600); err != nil {
+		t.Fatalf("write %s: %v", other, err)
+	}
+
+	l, err := receiveListener(deliver(t, []send{msg(payloadOf(t, other), syscall.UnixRights(b.fd))}), dir, euid(t))
+	if l != nil {
+		closeListener(t, l)
+	}
+
+	if l != nil || !errors.Is(err, ErrHelperSocket) {
+		t.Fatalf("receiveListener = %v, %v; want ErrHelperSocket and no listener", l, err)
+	}
+
+	checkDialRefused(t, filepath.Join(dir, stepchild.HelperSocket))
+}
+
+// TestAdoptCloseFailureStopsEachCopy makes the close of the received
+// descriptor fail after the listener is made, while the test holds its own
+// descriptor of the socket: adopt returns no listener, and no connection is
+// served.
+func TestAdoptCloseFailureStopsEachCopy(t *testing.T) {
+	t.Parallel()
+
+	l, path := listenSocket(t)
+	t.Cleanup(func() { closeListener(t, l) })
+
+	f, err := l.File()
+	if err != nil {
+		t.Fatalf("copy the descriptor: %v", err)
+	}
+
+	fd, err := syscall.Dup(int(f.Fd()))
+	closeFile(t, f)
+
+	if err != nil {
+		t.Fatalf("dup: %v", err)
+	}
+
+	failed := errors.New("the close failed")
+	failClose := func(f *os.File) error {
+		// The descriptor closes, as a close that fails can close it too.
+		if cerr := f.Close(); cerr != nil {
+			t.Logf("close: %v", cerr)
+		}
+
+		return failed
+	}
+
+	got, err := adopt(fd, failClose)
+	if got != nil {
+		closeListener(t, got)
+	}
+
+	if got != nil || !errors.Is(err, ErrHelperSocket) || !errors.Is(err, failed) {
+		t.Fatalf("adopt = %v, %v; want no listener and the close error", got, err)
+	}
+
+	checkDialRefused(t, path)
 }
