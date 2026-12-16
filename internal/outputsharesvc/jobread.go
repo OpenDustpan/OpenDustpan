@@ -148,11 +148,18 @@ func (c *Checker) probeJob(ctx context.Context, req *outputshare.ReadRequest, un
 	}
 }
 
+type readPhase uint8
+
+const (
+	finalRead readPhase = iota
+	beforeLoad
+)
+
 func (c *Checker) checkJob(
 	ctx context.Context,
 	req *outputshare.ReadRequest,
 	latest *string,
-	preflight bool,
+	phase readPhase,
 ) (outputshare.Decision, error) {
 	unit, err := c.jobUnit(ctx, req.Caller)
 	if err != nil || unit.Namespace() != req.Producer.Unit.Namespace() {
@@ -172,7 +179,7 @@ func (c *Checker) checkJob(
 	check, cause := p.failure(req)
 	// A pinned read checks the live rule again after loading the checkpoint.
 	// Record a refusal immediately and a success only at the final check.
-	if check != "" || !preflight {
+	if check != "" || phase == finalRead {
 		if auditErr := c.recordJob(ctx, req, &p, check); auditErr != nil {
 			return outputshare.Decision{}, auditErr
 		}

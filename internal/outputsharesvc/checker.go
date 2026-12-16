@@ -117,7 +117,7 @@ func (c *Checker) CheckRead(ctx context.Context, req outputshare.ReadRequest) (o
 	}
 
 	if c.jobs != nil && (req.Caller.Credential == identity.CredentialJobToken || req.Caller.JobID != "") {
-		return c.checkJob(ctx, &req, nil, false)
+		return c.checkJob(ctx, &req, nil, finalRead)
 	}
 
 	p := c.probe(ctx, req.Caller, req.Producer.Unit)
