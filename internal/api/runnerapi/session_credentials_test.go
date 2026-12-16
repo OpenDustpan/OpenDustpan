@@ -614,19 +614,36 @@ func TestSessionCredentialsIssueEntry(t *testing.T) {
 		t.Errorf("issue expiry %q is not an RFC 3339 time: %v", at, err)
 	}
 
-	deadline, ok := changeValue(e, "stepDeadline")
-	if !ok {
-		t.Errorf("the issue entry names no step deadline: %+v", e.Changes)
-	} else if d, err := time.Parse(time.RFC3339, deadline); err != nil {
-		t.Errorf("issue step deadline %q is not an RFC 3339 time: %v", deadline, err)
-	} else if expiry, expErr := time.Parse(time.RFC3339, at); expErr == nil && d.Before(expiry) {
-		t.Errorf("issue step deadline %s is before the expiry %s", d, expiry)
-	}
+	checkStepDeadline(t, &e, at)
 
 	for _, c := range e.Changes {
 		if strings.Contains(c.New, jobtoken.SecretPrefix) {
 			t.Errorf("the issue entry holds token text in %q", c.Key)
 		}
+	}
+}
+
+// checkStepDeadline checks that the issue entry e names the stored step
+// deadline as an RFC 3339 time that is not before the expiry at.
+func checkStepDeadline(t *testing.T, e *audit.Entry, at string) {
+	t.Helper()
+
+	deadline, ok := changeValue(*e, "stepDeadline")
+	if !ok {
+		t.Errorf("the issue entry names no step deadline: %+v", e.Changes)
+
+		return
+	}
+
+	d, err := time.Parse(time.RFC3339, deadline)
+	if err != nil {
+		t.Errorf("issue step deadline %q is not an RFC 3339 time: %v", deadline, err)
+
+		return
+	}
+
+	if expiry, expErr := time.Parse(time.RFC3339, at); expErr == nil && d.Before(expiry) {
+		t.Errorf("issue step deadline %s is before the expiry %s", d, expiry)
 	}
 }
 

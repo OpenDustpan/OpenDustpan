@@ -837,7 +837,12 @@ func TestAuthenticateTakeoverBeforeStepDeadline(t *testing.T) {
 		t.Fatalf("Authenticate of the old token after a takeover = %v, want ErrJobTokenEnded", err)
 	}
 
-	if p != (identity.Principal{}) || obj != (identity.Object{}) {
+	var (
+		zeroPrincipal identity.Principal
+		zeroObject    identity.Object
+	)
+
+	if p != zeroPrincipal || obj != zeroObject {
 		t.Fatalf("Authenticate after a takeover returned principal %+v and object %+v, want zero", p, obj)
 	}
 }
