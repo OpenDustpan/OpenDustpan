@@ -1154,7 +1154,7 @@ WHERE id = @id AND status = 'pending' AND content_key = @content_key;
 
 -- name: SetVersionClaim :execrows
 UPDATE state_versions SET base_version_id = @base_version_id, claim_id = @claim_id
-WHERE id = @id AND status = 'finalized' AND claim_id = '' AND parent_version_id <> '';
+WHERE id = @id AND status = 'finalized' AND claim_id = '' AND parent_version_id = @parent_version_id;
 
 -- name: SetWorkspaceCurrent :exec
 UPDATE workspaces

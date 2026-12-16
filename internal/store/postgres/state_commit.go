@@ -92,7 +92,10 @@ func recordMerge(ctx context.Context, q *db.Queries, m codec.MergeRecord) error 
 	if err != nil {
 		return err
 	}
-	n, err := q.SetVersionClaim(ctx, db.SetVersionClaimParams{ID: m.Version, BaseVersionID: m.Base, ClaimID: m.Claim})
+	n, err := q.SetVersionClaim(
+		ctx,
+		db.SetVersionClaimParams{ID: m.Version, ParentVersionID: m.Parent, BaseVersionID: m.Base, ClaimID: m.Claim},
+	)
 	if err != nil {
 		return fmt.Errorf("record version claim: %w", err)
 	}

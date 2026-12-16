@@ -28289,17 +28289,23 @@ func (q *Queries) SetTransactionTimeout(ctx context.Context, timeoutMs string) e
 
 const setVersionClaim = `-- name: SetVersionClaim :execrows
 UPDATE state_versions SET base_version_id = $1, claim_id = $2
-WHERE id = $3 AND status = 'finalized' AND claim_id = '' AND parent_version_id <> ''
+WHERE id = $3 AND status = 'finalized' AND claim_id = '' AND parent_version_id = $4
 `
 
 type SetVersionClaimParams struct {
-	BaseVersionID string
-	ClaimID       string
-	ID            string
+	BaseVersionID   string
+	ClaimID         string
+	ID              string
+	ParentVersionID string
 }
 
 func (q *Queries) SetVersionClaim(ctx context.Context, arg SetVersionClaimParams) (int64, error) {
-	result, err := q.db.Exec(ctx, setVersionClaim, arg.BaseVersionID, arg.ClaimID, arg.ID)
+	result, err := q.db.Exec(ctx, setVersionClaim,
+		arg.BaseVersionID,
+		arg.ClaimID,
+		arg.ID,
+		arg.ParentVersionID,
+	)
 	if err != nil {
 		return 0, err
 	}

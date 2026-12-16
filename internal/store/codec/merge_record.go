@@ -18,8 +18,9 @@ type MergeRecord struct {
 }
 
 // Entry refuses an incomplete trace before the transaction can commit.
+// The locked workspace has no parent on the first commit.
 func (m MergeRecord) Entry() (audit.Entry, error) {
-	if m.Parent == "" || m.Base == "" || m.Claim == "" || m.Job == "" || m.Version == "" || m.WorkspaceID == "" ||
+	if m.Base == "" || m.Claim == "" || m.Job == "" || m.Version == "" || m.WorkspaceID == "" ||
 		m.Holder == "" {
 		return audit.Entry{}, fmt.Errorf("%w: incomplete state merge", audit.ErrInvalidEntry)
 	}
