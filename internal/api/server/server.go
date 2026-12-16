@@ -221,6 +221,7 @@ type Config struct {
 
 // LockRecorder builds the conditional entry for the namespace create transaction.
 type LockRecorder interface {
+	IPAllowlistLock() (bool, bool)
 	LockEntry(name namespace.Name) (audit.Conditional, bool)
 }
 

@@ -1,6 +1,8 @@
 package dustpan_test
 
 import (
+	"crypto/rand"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -98,4 +100,58 @@ func createLockNamespace(t *testing.T, h http.Handler) {
 	if w.Code != http.StatusCreated {
 		t.Fatalf("create = %d %s", w.Code, w.Body.String())
 	}
+}
+
+// TestNamespaceLockSettings reads the lock through the production handler.
+// The namespace learns only the switch, never the installation list.
+func TestNamespaceLockSettings(t *testing.T) {
+	t.Parallel()
+	p := newPorts(t)
+	seedNamespace(t, p.st, "alpha")
+	dustpan.SeedInstallationList(t, p.st, "0.0.0.0/0,::/0")
+	plain := namespaceLockSettings(t, startLockServer(t, p), http.MethodGet)
+	for _, item := range plain.Settings {
+		if item.Key == "ipAllowlist.enabled" {
+			t.Fatal("unlocked switch in namespace settings")
+		}
+	}
+	for _, on := range []bool{false, true} {
+		h := startLockServer(t, p, dustpan.WithIPAllowlists(on))
+		for _, method := range []string{http.MethodGet, http.MethodPatch} {
+			doc := namespaceLockSettings(t, h, method)
+			item := itemOf(t, doc, "ipAllowlist.enabled")
+			if !item.Locked || item.Source != "static" || item.Value != on || item.DatabaseLayer {
+				t.Fatalf("%s lock = %+v, want static %t", method, item, on)
+			}
+		}
+	}
+}
+
+func namespaceLockSettings(t *testing.T, h http.Handler, method string) settingsDocument {
+	t.Helper()
+	const path = "/api/dustpan/v1/namespaces/alpha/settings"
+	body := ""
+	if method == http.MethodPatch {
+		body = "{}"
+	}
+	r := httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader(body))
+	r.Header.Set("Authorization", "Bearer "+adminToken)
+	if method == http.MethodPatch {
+		r.Header.Set("Content-Type", "application/merge-patch+json")
+		r.Header.Set("Idempotency-Key", "lock-"+rand.Text())
+		r.Header.Set("If-Match", `"0"`)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("%s settings = %d %s", method, w.Code, w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), "ipAllowlist.installation") || strings.Contains(w.Body.String(), "0.0.0.0/0") {
+		t.Fatal("namespace settings exposed the installation list")
+	}
+	var doc settingsDocument
+	if err := json.Unmarshal(w.Body.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	return doc
 }

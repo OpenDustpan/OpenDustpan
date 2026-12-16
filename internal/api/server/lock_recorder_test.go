@@ -20,6 +20,8 @@ import (
 
 type lockTestRecorder struct{ fail bool }
 
+func (lockTestRecorder) IPAllowlistLock() (bool, bool) { return false, true }
+
 func (l lockTestRecorder) LockEntry(name namespace.Name) (audit.Conditional, bool) {
 	rec := ipallow.LockEntry(false, name)
 	if l.fail {

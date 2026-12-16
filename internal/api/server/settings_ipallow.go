@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
+	"strings"
 
 	"opendustpan.org/opendustpan/internal/clientip"
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/setting"
 )
@@ -124,4 +127,36 @@ func valueAfter(items []setting.Item, patch setting.Patch, key string) string {
 // isIPAllowlistLockout reports whether err is the refusal of a lock-out.
 func isIPAllowlistLockout(err error) bool {
 	return errors.Is(err, errIPAllowlistEmptyList) || errors.Is(err, errIPAllowlistCallerNotListed)
+}
+
+// scopeSettings includes the installation lock in the namespace answer (ADR 219).
+// It stays outside the namespace registry, so a namespace write can never
+// override the switch. Build the row from the static boolean alone. The
+// installation list, stored value and operator configuration stay private.
+func (h *Handler) scopeSettings(obj identity.Object, res setting.Resource) settingsBody {
+	out := settingsOf(res)
+	if obj.Namespace() == "" || h.lockRecorder == nil {
+		return out
+	}
+	on, locked := h.lockRecorder.IPAllowlistLock()
+	if !locked {
+		return out
+	}
+	decl, ok := h.settings.Registry().Lookup(setting.LevelInstallation, ipallow.SettingEnabled)
+	if !ok {
+		return out
+	}
+	item := setting.Effective(decl, nil, &setting.StaticValue{
+		Source: "static", By: "static", Value: strconv.FormatBool(on),
+	})
+	item.Database = false
+	idx, found := slices.BinarySearchFunc(
+		out.Settings,
+		item.Key,
+		func(row settingBody, key string) int { return strings.Compare(row.Key, key) },
+	)
+	if !found {
+		out.Settings = slices.Insert(out.Settings, idx, settingOf(&item))
+	}
+	return out
 }
