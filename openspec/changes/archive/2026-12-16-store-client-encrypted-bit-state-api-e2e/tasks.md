@@ -5,7 +5,7 @@
 ## 1. Failing tests first
 
 - [x] 1.1 Write a test for the API field of a state version in the NEW file internal/api/tfe/state_version_client_encrypted_test.go. Check: go test ./internal/api/tfe/... -run StateVersionClientEncrypted fails on main
-- [ ] 1.2 Write the e2e step with the real OpenTofu CLI in the NEW file e2e/state_client_encrypted_test.go. It uses the helper OpenTofu (e2e/tool.go:110). It reads the current version and GET /api/v2/state-versions with the access token of a principal that holds the read action. Check: make e2e runs the step in CI (the agent does not run it).
+- [x] 1.2 Write the e2e step with the real OpenTofu CLI in the NEW file e2e/state_client_encrypted_test.go. It uses the helper OpenTofu (e2e/tool.go:110). It reads the current version and GET /api/v2/state-versions with the access token of a principal that holds the read action. Check: make e2e runs the step in CI (the agent does not run it).
 
 ## 2. Implementation
 
@@ -18,4 +18,4 @@
 ## 4. Definition of done
 
 - [x] 4.1 Wire the field in the route, with the existing read action. Update the docs page of the API. Check that the page runs as written. Check: the route tests pass and make docs-lint passes.
-- [ ] 4.2 Run all checks. Check: make check reports zero findings. Confirmed by: CI (the agent runs the fast checks only).
+- [x] 4.2 Run all checks. Check: make check reports zero findings. Confirmed by: CI (the agent runs the fast checks only).
