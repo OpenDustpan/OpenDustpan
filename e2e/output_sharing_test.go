@@ -14,7 +14,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/e2e"
 )
@@ -30,10 +32,6 @@ const (
 	// shareSecret is the secret output of the producer. It is a test value
 	// only. A step that prints it is redacted.
 	shareSecret = "s3cr3t-share"
-	// terraformPackageVersion pins the Pulumi terraform package of the step
-	// across tools. A pinned version needs no lookup of the latest release
-	// through the GitHub API, which limits the rate of calls.
-	terraformPackageVersion = "6.0.2"
 	// tfeProviderVersion pins the tfe provider of the tfe_outputs steps.
 	tfeProviderVersion = e2e.TFEProviderVersion
 	// sharingRulesSkip applies only to reads with a job token.
@@ -97,6 +95,8 @@ func TestOutputReadPaths(t *testing.T) {
 		})
 	}
 
+	plugin := sharePlugin(t.Context(), fetcher.CacheDir)
+
 	for _, label := range e2e.OpenTofu().Versions() {
 		t.Run("opentofu/"+label, func(t *testing.T) {
 			t.Parallel()
@@ -113,10 +113,39 @@ func TestOutputReadPaths(t *testing.T) {
 
 					env := e2e.NewEnvWithSignIn(t.Context(), t, cli, db)
 					tofuReadPath(t, env)
-					crossToolReadPath(t, env, pulumiCLI)
+					crossToolReadPath(t, env, pulumiCLI, plugin(t))
 				})
 			}
 		})
+	}
+}
+
+// sharePlugin fetches the provider once, only on the shard with a cross-tool
+// case. Each CLI runs in its own project, so --file needs an absolute path.
+func sharePlugin(parent context.Context, cache string) func(*testing.T) string {
+	fetch := sync.OnceValues(func() (string, error) {
+		dir, err := filepath.Abs(filepath.Join(cache, "pulumi-plugins"))
+		if err != nil {
+			return "", fmt.Errorf("resolve plugin cache: %w", err)
+		}
+
+		ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
+		defer cancel()
+
+		f := &e2e.Fetcher{Client: http.DefaultClient, CacheDir: dir}
+
+		return f.TerraformPlugin(ctx)
+	})
+
+	return func(t *testing.T) string {
+		t.Helper()
+
+		archive, err := fetch()
+		if err != nil {
+			t.Fatalf("prepare Pulumi terraform plugin %s before cross-tool read: %v", e2e.TerraformPluginVersion, err)
+		}
+
+		return archive
 	}
 }
 
@@ -488,7 +517,7 @@ func crossToolProgram(host, token string) string {
 		"        workspaces:\n" +
 		"          name: " + e2e.Workspace + "\n" +
 		"      options:\n" +
-		"        version: " + terraformPackageVersion + "\n" +
+		"        version: " + e2e.TerraformPluginVersion + "\n" +
 		"outputs:\n" +
 		"  vpc: ${net.outputs[\"vpc_id\"]}\n"
 }
@@ -496,7 +525,7 @@ func crossToolProgram(host, token string) string {
 // crossToolReadPath reads the outputs of the producer workspace from a Pulumi
 // stack and checks that the terraform package used the routes of
 // terraform_remote_state. It runs after tofuReadPath on the same server.
-func crossToolReadPath(t *testing.T, env *e2e.Env, pulumiCLI e2e.Install) {
+func crossToolReadPath(t *testing.T, env *e2e.Env, pulumiCLI e2e.Install, archive string) {
 	t.Helper()
 
 	ctx := t.Context()
@@ -504,11 +533,19 @@ func crossToolReadPath(t *testing.T, env *e2e.Env, pulumiCLI e2e.Install) {
 	reader := shareStack("cross-tool-reader")
 
 	env.SetCLI(pulumiCLI)
+	result, err := env.Run(ctx, nil, "plugin", "install", "resource", "terraform",
+		e2e.TerraformPluginVersion, "--exact", "--file", archive)
+	if err != nil || result.ExitCode != 0 {
+		t.Fatalf("install Pulumi terraform plugin %s from verified archive: exit %d, error %v",
+			e2e.TerraformPluginVersion, result.ExitCode, err)
+	}
+
 	env.WritePulumiProject(t, crossToolProgram(env.Host(), env.TokenA()))
 	env.Step(ctx, t, step("share init cross-tool reader", nil, "stack", "init", reader, "--no-select"))
-	env.Step(ctx, t, redacted(step("share up cross-tool reader",
+	up := step("share up cross-tool reader",
 		checkTofuReadPath(env, "share up cross-tool reader", producerID),
-		"up", "--yes", "--non-interactive", "--stack", reader)))
+		"up", "--yes", "--non-interactive", "--stack", reader)
+	env.Step(ctx, t, redacted(withEnv(up, "PULUMI_DISABLE_AUTOMATIC_PLUGIN_ACQUISITION=true")))
 	env.Step(ctx, t, step("share output cross-tool reader", contains(shareVPC),
 		"stack", "output", "--json", "--stack", reader))
 }

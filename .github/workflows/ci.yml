@@ -1097,6 +1097,13 @@ jobs:
           path: |
             ~/.cache/opendustpan-e2e
           key: e2e-clis-pinned-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('e2e/tool.go') }}
+      # Only the shard running TestOutputReadPaths populates this cache.
+      # Never cache PULUMI_HOME. The fetcher verifies the archive on reuse.
+      - name: Cache the pinned Pulumi terraform plugin
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/opendustpan-e2e/pulumi-plugins
+          key: e2e-pulumi-terraform-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('e2e/terraform_plugin.go') }}
       - name: Use the test times of main
         env:
           TIMES: ${{ needs.test-times.outputs.e2e }}
