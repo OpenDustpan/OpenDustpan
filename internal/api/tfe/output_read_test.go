@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/tfe"
 	"opendustpan.org/opendustpan/internal/baseurl"
 	"opendustpan.org/opendustpan/internal/outputsharesvc"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/inventory"
@@ -60,6 +62,20 @@ func outputHandlerWithAuth(
 	auth identity.Authenticator,
 ) *tfe.Handler {
 	t.Helper()
+	return outputHandlerOver(
+		t, authz, checker, auth, olderStateWorkspaces{sensitiveOutputsWorkspaces{stubWorkspaces: stubWorkspaces{}}},
+	)
+}
+
+// outputHandlerOver returns the output handler over the workspaces port ws.
+func outputHandlerOver(
+	t *testing.T,
+	authz identity.Authorizer,
+	checker outputshare.Checker,
+	auth identity.Authenticator,
+	ws tfe.WorkspaceService,
+) *tfe.Handler {
+	t.Helper()
 	handler, err := tfe.NewHandler(tfe.Config{
 		Registry:       nil,
 		Authenticator:  auth,
@@ -67,7 +83,7 @@ func outputHandlerWithAuth(
 		AddressGate:    nil,
 		Logger:         slog.New(slog.DiscardHandler),
 		Namespaces:     newTestNamespaces(t),
-		Workspaces:     olderStateWorkspaces{sensitiveOutputsWorkspaces{stubWorkspaces: stubWorkspaces{}}},
+		Workspaces:     ws,
 		OutputChecker:  checker,
 		BaseURL:        baseurl.Resolver{},
 		Audit:          newTestAudit(),
@@ -552,19 +568,46 @@ func sharedJobChecker(
 	failure error,
 ) *outputsharesvc.Checker {
 	t.Helper()
-	consumer, err := identity.UnitObject("pulumi", ns, "project/dev")
-	if err != nil {
-		t.Fatal(err)
-	}
+	checker, _ := sharedJobCheckerWithAudit(t, auth, ns, failure)
+	return checker
+}
+
+// sharedJobCheckerWithAudit returns a checker for a job of namespace ns and
+// the audit store of the checker.
+func sharedJobCheckerWithAudit(
+	t *testing.T,
+	auth identity.Authorizer,
+	ns namespace.Name,
+	failure error,
+) (*outputsharesvc.Checker, *memAuditStore) {
+	t.Helper()
 	rules := outputRules{
 		Store:   nil,
 		missing: errors.Is(failure, identity.ErrDenied) || errors.Is(failure, outputsharesvc.ErrJobReadLimited),
+	}
+	return sharedJobCheckerOver(t, auth, ns, failure, rules)
+}
+
+// sharedJobCheckerOver returns a checker for a job of namespace ns over the
+// rule store rules, and the audit store of the checker.
+func sharedJobCheckerOver(
+	t *testing.T,
+	auth identity.Authorizer,
+	ns namespace.Name,
+	failure error,
+	rules outputshare.Store,
+) (*outputsharesvc.Checker, *memAuditStore) {
+	t.Helper()
+	consumer, err := identity.UnitObject("pulumi", ns, "project/dev")
+	if err != nil {
+		t.Fatal(err)
 	}
 	reads, err := outputsharesvc.NewJobReads(
 		outputJobs{Store: nil, consumer: consumer.WithUnitID("stk-1")},
 		outputUnits{Reader: nil},
 		new(collection.Service),
 		rules,
+		nil,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -585,7 +628,7 @@ func sharedJobChecker(
 	if err != nil {
 		t.Fatal(err)
 	}
-	return checker
+	return checker, entries
 }
 
 func TestSharedJobOutputRoutes(t *testing.T) {
@@ -636,17 +679,94 @@ func TestSharedJobOutputRoutes(t *testing.T) {
 func TestSharedJobHidesAnotherNamespaceBeforeCheckingGrants(t *testing.T) {
 	t.Parallel()
 	auth := selectiveAuthorizer{deny: map[identity.Action]bool{identity.ActionUnitReadOutputs: true}}
-	handler := outputHandlerWithAuth(
-		t,
-		auth,
-		sharedJobChecker(t, auth, "other", nil),
-		jobTokenAuthenticator{},
-	)
+	checker, entries := sharedJobCheckerWithAudit(t, auth, "other", nil)
+	handler := outputHandlerWithAuth(t, auth, checker, jobTokenAuthenticator{})
 	for _, target := range []string{outputsList, outputsCurrent + "greeting"} {
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, stateRequest(t, target))
 		if rec.Code != http.StatusNotFound {
 			t.Fatalf("status = %d, want 404: %s", rec.Code, rec.Body.String())
+		}
+	}
+
+	// The first refusal writes a denied entry; the budget of the job holds
+	// the second back and keeps its count. The job sees none of it.
+	entries.mu.Lock()
+	defer entries.mu.Unlock()
+	if len(entries.entries) != 1 {
+		t.Fatalf("entries = %+v, want one", entries.entries)
+	}
+	e := entries.entries[0]
+	if e.Outcome != audit.OutcomeDenied || e.JobID == "" ||
+		!strings.Contains(e.Reason, "check "+outputshare.CheckCaller+" for job "+e.JobID) {
+		t.Fatalf("refusal entry: %+v", e)
+	}
+}
+
+// removableRules is the rule of outputRules until the load of the state
+// removes it.
+type removableRules struct {
+	outputRules
+
+	removed *atomic.Bool
+}
+
+func (s removableRules) Find(ctx context.Context, p, c outputshare.Placement) (outputshare.Rule, error) {
+	if s.removed.Load() {
+		return outputshare.Rule{}, outputshare.ErrNoRule
+	}
+	return s.outputRules.Find(ctx, p, c)
+}
+
+// removingWorkspaces removes the sharing rule each time the handler loads a
+// state version, as an administrator who removes the rule during the load.
+type removingWorkspaces struct {
+	olderStateWorkspaces
+
+	removed *atomic.Bool
+}
+
+func (w removingWorkspaces) Current(ctx context.Context, id workspace.ID) (workspace.StateVersion, error) {
+	sv, err := w.olderStateWorkspaces.Current(ctx, id)
+	w.removed.Store(true)
+	return sv, err
+}
+
+func (w removingWorkspaces) ReadState(
+	ctx context.Context, id workspace.StateVersionID,
+) (workspace.StateVersion, error) {
+	sv, err := w.olderStateWorkspaces.ReadState(ctx, id)
+	w.removed.Store(true)
+	return sv, err
+}
+
+// TestSharedJobReadChecksTheRuleAfterTheLoad removes the sharing rule while
+// the handler loads the state version. The sharing check runs after the load,
+// so the read is refused and no value leaves the server. With the rule in
+// place, the same read is allowed.
+func TestSharedJobReadChecksTheRuleAfterTheLoad(t *testing.T) {
+	t.Parallel()
+	for _, target := range []string{outputsList, outputsCurrent + "greeting"} {
+		for _, remove := range []bool{false, true} {
+			auth := selectiveAuthorizer{deny: map[identity.Action]bool{identity.ActionUnitRead: true}}
+			removed := new(atomic.Bool)
+			rules := removableRules{Store: nil, missing: false, removed: removed}
+			checker, _ := sharedJobCheckerOver(t, auth, "acme", nil, rules)
+			ws := olderStateWorkspaces{sensitiveOutputsWorkspaces{stubWorkspaces: stubWorkspaces{}}}
+			var port tfe.WorkspaceService = ws
+			if remove {
+				port = removingWorkspaces{olderStateWorkspaces: ws, removed: removed}
+			}
+			handler := outputHandlerOver(t, auth, checker, jobTokenAuthenticator{}, port)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, stateRequest(t, target))
+			want := http.StatusOK
+			if remove {
+				want = http.StatusForbidden
+			}
+			if rec.Code != want || (remove && strings.Contains(rec.Body.String(), "hello")) {
+				t.Fatalf("%s, rule removed %t: status = %d, want %d: %s", target, remove, rec.Code, want, rec.Body)
+			}
 		}
 	}
 }

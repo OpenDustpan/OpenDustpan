@@ -127,6 +127,7 @@ func (s *services) addJobReads(cfg *settings) error {
 		cfg.inventoryReader,
 		s.collections,
 		rules,
+		nil,
 	)
 	if err != nil {
 		return fmt.Errorf("job output checks: %w", err)

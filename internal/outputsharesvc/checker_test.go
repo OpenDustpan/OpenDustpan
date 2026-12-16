@@ -88,6 +88,25 @@ func (a *recordedAudit) Append(_ context.Context, fence namespace.Fence, e audit
 	return e, nil
 }
 
+// AppendServer records an entry of the installation scope.
+func (a *recordedAudit) AppendServer(_ context.Context, e audit.Entry) (audit.Entry, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	if a.err != nil {
+		return audit.Entry{}, a.err
+	}
+
+	if e.Namespace != audit.ServerScope {
+		return audit.Entry{}, audit.ErrInvalidEntry
+	}
+
+	a.entries = append(a.entries, e)
+	a.fences = append(a.fences, namespace.Fence{Namespace: "", FailoverVersion: 0})
+
+	return e, nil
+}
+
 // scriptedNamespaces knows the namespace acme and no other.
 type scriptedNamespaces struct {
 	err error
@@ -616,5 +635,25 @@ func TestCheckerReadsStoredRules(t *testing.T) {
 	wantDenial(t, err, outputshare.CheckRule, identity.ErrDenied)
 	if len(f.audit.entries) != 2 || f.audit.entries[1].Outcome != audit.OutcomeDenied {
 		t.Fatalf("entries after rule removal = %v", f.audit.entries)
+	}
+}
+
+// checkerPorts supplies every port except the state reader. Construction
+// must refuse the missing reader before it calls any other port.
+type checkerPorts struct {
+	outputsharesvc.Authorizer
+	outputsharesvc.NamespaceReader
+	audit.Store
+}
+
+func TestNewChecker_NilPort(t *testing.T) {
+	t.Parallel()
+	ports := new(checkerPorts)
+	checker, err := outputsharesvc.NewChecker(outputsharesvc.CheckerConfig{
+		JobReads: nil, Authorizer: ports, States: nil, Namespaces: ports, Audit: ports,
+		Logger: slog.New(slog.DiscardHandler), Now: nil,
+	})
+	if checker != nil || !errors.Is(err, outputsharesvc.ErrMissingDependency) {
+		t.Fatalf("NewChecker without states returned %v, %v", checker, err)
 	}
 }
