@@ -2,7 +2,9 @@ package tfe_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -90,7 +92,8 @@ func TestClaimMergeAdapter_HostileInput(t *testing.T) {
 	ctx := t.Context()
 	store := sealedTestStore(t)
 	namespaces := sealedTestNamespaces(t, store)
-	svc := sealedTestWorkspaces(t, store, namespaces, sealedTestSecrets(t, store, namespaces), sealedTestBlobs(t))
+	blobs := sealedTestBlobs(t)
+	svc := sealedTestWorkspaces(t, store, namespaces, sealedTestSecrets(t, store, namespaces), blobs)
 	ws := sealedTestWorkspace(t, store, namespaces, svc)
 	handler := newTwoTokenHandler(t, svc, newFakeGuard(nil))
 	path := "/api/v2/workspaces/" + ws.ID.String()
@@ -168,7 +171,7 @@ func TestClaimMergeAdapter_HostileInput(t *testing.T) {
 		return strings.Replace(
 			strings.Replace(baseBody, `"serial":4`, `"serial":5`, 1),
 			`"resources":[]`,
-			`"resources":[{"mode":"managed","type":"aws_instance","name":"`+name+`","provider":"aws","instances":[{"attributes":{"id":"`+name+`"}}]}]`,
+			`"resources":[{"mode":"managed","type":"aws_instance","name":"`+name+`","provider":"aws","instances":[{"attributes":{"id":"`+name+`","input":"sensitive-test-`+name+`"},"sensitive_attributes":[[{"type":"get_attr","value":"input"}]]}]}]`,
 			1,
 		)
 	}
@@ -195,13 +198,14 @@ func TestClaimMergeAdapter_HostileInput(t *testing.T) {
 	}
 	send(b.Attributes.UploadURL, body("b"), 200)
 	checkMergedInstances(t, svc, ws.ID)
+	checkMergedSealing(t, sealedTestEnv{handler: handler, store: store, blobs: blobs, ws: ws}, b.ID)
 	checkMergeHistory(t, store, ws.ID.String(), a.ID, base.ID)
 }
 
 func checkMergeHistory(t *testing.T, store *sqlite.Store, id, first, base string) {
 	t.Helper()
 	ctx := t.Context()
-	versions, err := store.VersionHistory(ctx, "acme", id, time.Now().Add(time.Minute))
+	versions, err := store.VersionHistory(ctx, "acme", id, time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC))
 	if err != nil || len(versions) != 3 {
 		t.Fatalf("history = %+v, error %v", versions, err)
 	}
@@ -259,7 +263,8 @@ func checkMergedInstances(t *testing.T, svc *workspace.Service, id workspace.ID)
 		t.Fatalf("read: %v, close: %v", readErr, closeErr)
 	}
 	for _, name := range []string{"a", "b"} {
-		if !strings.Contains(string(data), `"name":"`+name+`"`) {
+		if !strings.Contains(string(data), `"name":"`+name+`"`) ||
+			!strings.Contains(string(data), "sensitive-test-"+name) {
 			t.Fatalf("missing instance %s", name)
 		}
 	}
@@ -279,25 +284,49 @@ func checkRefusedMerge(t *testing.T, store *sqlite.Store, fence namespace.Fence,
 		t.Fatal(err)
 	}
 	var claimID string
-	for _, c := range claims {
-		if c.JobID == sv.Origin.Job {
-			claimID = c.ID
+	for i := range claims {
+		if claims[i].JobID == sv.Origin.Job {
+			claimID = claims[i].ID
 		}
 	}
 	sv.ClientEncrypted = workspace.NewClientEncrypted(false)
-	sv.FinalizedAt = time.Now()
+	sv.FinalizedAt = sv.CreatedAt.Add(time.Second)
 	sv.Status = workspace.StatusFinalized
 	commit := workspace.ClaimFinalize{Expect: workspace.StateVersionID(base), ClaimID: claimID, Now: time.Time{}}
 	if err = store.FinalizeStateVersionForClaim(ctx, sv, fence, commit); !errors.Is(err, audit.ErrInvalidEntry) {
 		t.Fatalf("invalid audit = %v", err)
 	}
 	sv.Sealed = false
-	commit.Now = time.Now()
+	commit.Now = sv.FinalizedAt
 	if err = store.FinalizeStateVersionForClaim(ctx, sv, fence, commit); !errors.Is(err, workspace.ErrSealedContent) {
 		t.Fatalf("unsealed = %v", err)
 	}
 	stored, err := store.GetStateVersion(ctx, sv.ID)
 	if err != nil || stored.Status != workspace.StatusPending {
 		t.Fatalf("version status = %s, error %v", stored.Status, err)
+	}
+}
+
+func checkMergedSealing(t *testing.T, env sealedTestEnv, id string) {
+	t.Helper()
+	assertUploadedBlobSealed(t, env, id, "sensitive-test-")
+	for i, name := range []string{"a", "b"} {
+		req := authenticatedGet(t, "/api/v2/state-versions/"+id+"/resources/aws_instance."+name)
+		req.Header.Set("Authorization", "Bearer token-a")
+		rec := httptest.NewRecorder()
+		env.handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "sensitive-test-") {
+			t.Fatalf("unsafe or unavailable resource %s, status %d", name, rec.Code)
+		}
+		var doc detailTestDoc
+		if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil || len(doc.Data.Attributes.Instances) != 1 {
+			t.Fatalf("invalid detail for %s", name)
+		}
+		checkDetailMarkerPath(
+			t,
+			doc.Data.Attributes.Instances[0].Attributes,
+			"input",
+			fmt.Sprintf("/resources/%d/instances/0/attributes/input", i),
+		)
 	}
 }

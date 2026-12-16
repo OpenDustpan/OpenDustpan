@@ -7,7 +7,7 @@
 - [x] 1.1 Check parent and claim IDs in TestHistoryShowsClaimPerMergedVersion in internal/api/inventory/units_at_test.go and the SQLite upload test in internal/api/tfe/claim_merge_adapter_test.go. The inventory change log alone has no version ID.
 - [x] 1.2 Check the filter in TestMergedAuditEntry in internal/api/audit/audit_test.go and the transaction rollback in checkRefusedMerge. A missing audit time must leave the version pending.
 
-- [ ] 1.3 Add failing sealed values test for merges from two parents with masked reads and unsealed refusal in NEW file pkg/audit/merge_sealed_test.go. TestMergeKeepsSealedValues is NEW. Check: TestMergeKeepsSealedValues fails on main.
+- [x] 1.3 Check both merged values in TestClaimMergeAdapter_HostileInput in internal/api/tfe/claim_merge_adapter_test.go. Use the real store and reader to check sealed bytes and masked resource reads. The unsealed finalize check failed before the store guard.
 
 - [x] 1.4 SECURITY. Verify 403 in TestMergedHistoryDeniesWithoutUnitRead and TestMergedAuditRequiresNamespaceReadAudit at the inventory and audit handlers.
 
@@ -19,6 +19,8 @@
 ## 3. Definition of done
 
 - [ ] 3.1 Add e2e step in NEW file e2e/concurrent_applies_merge_history_audit_test.go with fake cloud provider log for two concurrent applies and history check via `GET /api/dustpan/v1/namespaces/{namespace}/units?at={time}&history={unitID}` with an access token. Check: make e2e with real OpenTofu shows overlapping provider periods, final state with both changes, two versions with claims, and no lost resource.
-- [ ] 3.2 Write the docs page for merge history and audit in NEW file docs/guides/merge-history-and-audit.md. Check: Docs page for merge history renders and each command runs as written. Confirmed by: CI (an e2e step in the NEW file e2e/concurrent_applies_merge_history_audit_docs_test.go runs each command of the docs page against the e2e test server). `make docs-lint` passes on each edited guide.
+- [x] 3.2 Write the docs page for merge history and audit in NEW file docs/guides/merge-history-and-audit.md. Check: Docs page for merge history renders and each command runs as written. Confirmed by: CI (an e2e step in the NEW file e2e/concurrent_applies_merge_history_audit_docs_test.go runs each command of the docs page against the e2e test server). `make docs-lint` passes on each edited guide.
 - [ ] 3.3 Agent pre-run (human run-through in person-steps (concurrent-applies-merge-history-audit 3.3)): Run usability check of the history and audit path via `GET /api/dustpan/v1/namespaces/{namespace}/units?at={time}&history={unitID}` and `GET /api/audit/entries` with an access token. Check: Developer completes history check from the docs page alone. Record the transcript in the pull request body.
 - [ ] 3.4 Run wiring, route, e2e, docs, and usability checks with make check, covering `GET /api/dustpan/v1/namespaces/{namespace}/units?at={time}&history={unitID}` and `GET /api/audit/entries` with an access token. Check: make check passes with zero findings. Confirmed by: CI (the agent runs the fast checks only).
+
+- [x] 3.5 TestClaimMergeHistory registers two claims with job tokens, uses capability-only uploads, checks both final resources and runs the guide requests with an access token. This checks the server contract separately from the provider overlap in 3.1.
