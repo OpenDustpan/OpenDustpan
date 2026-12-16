@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"testing"
@@ -119,6 +120,7 @@ func checkJournalRead(t *testing.T, body, id string, want journalOutput) string 
 	t.Helper()
 	var reply struct {
 		neutralOutputs
+
 		UpdateRunning *bool `json:"updateRunning"`
 	}
 	err := json.Unmarshal([]byte(body), &reply)
@@ -157,19 +159,34 @@ func checkJournalGuide(t *testing.T, env *e2e.Env, id string) {
 		t.Fatal("missing journal read commands")
 	}
 	block, _, _ = strings.Cut(block, "```")
-	commands := strings.Split(strings.TrimSpace(strings.ReplaceAll(block, "\\\n", " ")), "\n")
-	const commandCount = 2
-	if len(commands) != commandCount {
-		t.Fatalf("want two read commands, got %d", len(commands))
+	commands := strings.Split(strings.TrimSpace(strings.ReplaceAll(block, "\\\n  ", "")), "\n")
+	const base = "https://dustpan.example.com/api/dustpan/v1/namespaces/acme/units"
+	const prefix = `curl -sS -H "Authorization: Bearer $TOKEN" `
+	if len(commands) != 2 || commands[0] != prefix+base || commands[1] != prefix+`"`+base+`/$UNIT_ID/outputs"` {
+		t.Fatal("expected the list units and read outputs commands in the guide")
 	}
-	for i, command := range commands {
-		cmd := strings.NewReplacer("https://dustpan.example.com", env.URL, "$UNIT_ID", id).Replace(command)
-		body, status := runGuideCurlCommand(t, env, env.TokenA(), cmd)
-		if status != http.StatusOK || !strings.Contains(body, id) {
-			t.Fatalf("journal read command %d: status %d, want the stack ID", i, status)
-		}
-		if i == 1 {
-			checkJournalRead(t, body, id, journalOutput{value: "second", running: false})
-		}
+	units := env.URL + sharingAPI + e2e.Namespace + "/units"
+	if !strings.Contains(journalGuideGET(t, env, units), id) {
+		t.Fatal("the guide list command did not return the stack ID")
 	}
+	body := journalGuideGET(t, env, units+"/"+id+"/outputs")
+	checkJournalRead(t, body, id, journalOutput{value: "second", running: false})
+}
+
+// journalGuideGET passes only the fixed command to the shell. The URL and
+// personal token are data even if the server returns a special character.
+func journalGuideGET(t *testing.T, env *e2e.Env, url string) string {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "bash", "-c",
+		`curl -sS -H "Authorization: Bearer $TOKEN" "$URL" -w '\n%{http_code}'`)
+	cmd.Env = append(os.Environ(), "CURL_CA_BUNDLE="+env.CABundle(), "TOKEN="+env.TokenA(), "URL="+url)
+	raw, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("read journal guide URL: %v", err)
+	}
+	body, ok := strings.CutSuffix(string(raw), "\n200")
+	if !ok {
+		t.Fatal("expected HTTP 200 from the journal guide command")
+	}
+	return body
 }
