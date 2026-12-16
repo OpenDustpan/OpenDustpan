@@ -186,7 +186,7 @@ func TestClaimMergeAdapter_HostileInput(t *testing.T) {
 	currentReq.Header.Set("Authorization", "Bearer token-job")
 	current := httptest.NewRecorder()
 	handler.ServeHTTP(current, currentReq)
-	if got := decodeStateDoc(t, current, http.StatusOK).Data.ID; got != base.ID {
+	if got := decodeStateDoc(t, current).Data.ID; got != base.ID {
 		t.Fatalf("job base = %s, want %s", got, base.ID)
 	}
 	send(b.Attributes.UploadURL, body("b"), 200)

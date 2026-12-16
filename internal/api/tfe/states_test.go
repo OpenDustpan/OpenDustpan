@@ -92,7 +92,8 @@ type stateOutputTestDoc struct {
 
 // decodeStateDoc decodes a state version document and fails the test when
 // the status or shape is wrong.
-func decodeStateDoc(t *testing.T, rec *httptest.ResponseRecorder, want int) stateTestDoc {
+func decodeStateDoc(t *testing.T, rec *httptest.ResponseRecorder) stateTestDoc {
+	const want = http.StatusOK
 	t.Helper()
 
 	if rec.Code != want {
@@ -385,7 +386,7 @@ func TestReadCurrentStateVersion(t *testing.T) {
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, stateRequest(t, "/api/v2/workspaces/ws-test123/current-state-version"))
 
-	checkStateDoc(t, decodeStateDoc(t, rec, http.StatusOK), "example.com")
+	checkStateDoc(t, decodeStateDoc(t, rec), "example.com")
 }
 
 // TestReadCurrentStateVersionUnknown proves a workspace without state and an
@@ -420,7 +421,7 @@ func TestReadStateVersion(t *testing.T) {
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, stateRequest(t, "/api/v2/state-versions/sv-test123"))
 
-	checkStateDoc(t, decodeStateDoc(t, rec, http.StatusOK), "example.com")
+	checkStateDoc(t, decodeStateDoc(t, rec), "example.com")
 }
 
 // TestReadStateVersionUnknown proves an unknown state version answers 404.
@@ -625,7 +626,7 @@ func TestStateDownloadUsesPublicURL(t *testing.T) {
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, stateRequest(t, "/api/v2/workspaces/ws-test123/current-state-version"))
 
-	doc := decodeStateDoc(t, rec, http.StatusOK)
+	doc := decodeStateDoc(t, rec)
 
 	want := "https://dustpan.example/api/v2/state-versions/sv-test123/download"
 	if doc.Data.Attributes.DownloadURL != want {
