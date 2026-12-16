@@ -70,6 +70,7 @@ const (
 	checkMinimum      = "binary-minimum"
 	checkReadOnly     = "store-read-only"
 	checkDraining     = "draining"
+	checkChainGate    = "chain-gate"
 	infoAuditChain    = "audit-chain"
 	chainAdmits       = "admits"
 	chainWaits        = "waiting"
@@ -77,21 +78,13 @@ const (
 	statusUnavailable = "unavailable"
 )
 
-// componentChecks are the checks of one component. The pings run with the
-// timeout of the probe. The tests are cheap checks of the process state. The
-// infos only report state: they never make the probe answer 503.
+// componentChecks are the checks of one component. The pings and chain
+// read share a time budget. The tests read process state.
 type componentChecks struct {
 	name  Component
 	pings []readinessCheck
 	tests []stateCheck
-	infos []stateInfo
-}
-
-// stateInfo is a named state of the process that the readiness body reports
-// and that never fails the probe.
-type stateInfo struct {
-	name  string
-	value func(ctx context.Context) string
+	chain *auditChain
 }
 
 // stateCheck is a named check that reads state in the process.
@@ -107,7 +100,7 @@ type readinessSettings struct {
 	store       pinger
 	blobs       pinger
 	watch       *workerWatch
-	chainAdmits func(context.Context) bool
+	chainSource *auditChain
 	// minimum checks the binary version against the minimum of the schema, or
 	// is nil for a store without the check.
 	minimum minimumChecker
@@ -145,11 +138,8 @@ func newReadinessHandler(
 // the process. GET /health/ready answers for all of them and lists each.
 // GET /health/ready/{component} answers for one. Every component pings the
 // store; the api component also pings the blob store; the worker component also checks that its
-// claim loop ran in the last 2 claim intervals. The state of the audit chain
-// gate is information in the body of the api component and never makes the
-// probe answer 503: while a change of the chain waits for approval, the
-// installation stays in maintenance mode and the approval needs the api
-// processes to stay in the pool of the Service.
+// claim loop ran in the last 2 claim intervals. The API needs a valid audit chain
+// record. A pending change keeps it ready so the operator can approve it.
 func newComponentReadiness(cfg readinessSettings) *readiness {
 	rd := &readiness{
 		checks:      nil,
@@ -170,16 +160,7 @@ func newComponentReadiness(cfg readinessSettings) *readiness {
 				minimumChecks(cfg.minimum),
 			),
 			tests: nil,
-			infos: nil,
-		}
-		if cfg.chainAdmits != nil {
-			part.infos = append(part.infos, stateInfo{name: infoAuditChain, value: func(ctx context.Context) string {
-				if cfg.chainAdmits(ctx) {
-					return chainAdmits
-				}
-
-				return chainWaits
-			}})
+			chain: cfg.chainSource,
 		}
 
 		rd.parts = append(rd.parts, part)
@@ -193,7 +174,7 @@ func newComponentReadiness(cfg readinessSettings) *readiness {
 			tests: []stateCheck{
 				{name: checkClaimLoop, ok: func(context.Context) bool { return cfg.watch.claimLoopRan() }},
 			},
-			infos: nil,
+			chain: nil,
 		})
 	}
 
@@ -433,7 +414,16 @@ func (rd *readiness) serveComponents(w http.ResponseWriter, r *http.Request, par
 
 // run runs the checks of one component and answers its state.
 func (rd *readiness) run(ctx context.Context, part componentChecks) componentDoc {
-	failed := pingAll(ctx, part.pings, rd.timeout)
+	probeCtx, cancel := context.WithTimeout(ctx, rd.timeout)
+	defer cancel()
+
+	var state string
+	var wg sync.WaitGroup
+	if part.chain != nil {
+		wg.Go(func() { state = part.chain.readinessState(probeCtx) })
+	}
+	failed := pingAll(probeCtx, part.pings, rd.timeout)
+	wg.Wait()
 
 	for _, test := range part.tests {
 		if !test.ok(ctx) {
@@ -443,10 +433,12 @@ func (rd *readiness) run(ctx context.Context, part componentChecks) componentDoc
 
 	var info map[string]string
 
-	if len(part.infos) > 0 {
-		info = make(map[string]string, len(part.infos))
-		for _, item := range part.infos {
-			info[item.name] = item.value(ctx)
+	if part.chain != nil {
+		switch state {
+		case chainAdmits, chainWaits:
+			info = map[string]string{infoAuditChain: state}
+		default:
+			failed = append(failed, checkChainGate)
 		}
 	}
 

@@ -45,7 +45,7 @@ func TestReadinessUnavailableIsNotCached(t *testing.T) {
 					store:       stubPinger{err: errProbeStoreCanary, block: false},
 					blobs:       stubPinger{err: nil, block: false},
 					watch:       nil,
-					chainAdmits: nil,
+					chainSource: nil,
 					minimum:     nil,
 					writable:    nil,
 					timeout:     time.Minute,

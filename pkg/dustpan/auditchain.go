@@ -1813,10 +1813,19 @@ func (s *Server) startChainChecks(ctx context.Context) func() {
 	return wg.Wait
 }
 
-// admits reports whether the audit chain gate lets requests through: the
-// stored chain state matches the setting of the process and no change waits.
-func (c *auditChain) admits(ctx context.Context) bool {
-	rec := c.current(ctx)
-
-	return c.setting.State() == rec.State && !rec.Pending
+// readinessState reads the shared record on each probe. The request gate
+// can use its last good record after a read failure, but a probe must report
+// that failure. A pending change needs the API to stay available for approval.
+func (c *auditChain) readinessState(ctx context.Context) string {
+	rec, err := c.store.ChainRecord(ctx)
+	if err != nil || ctx.Err() != nil || (rec.State != audit.ChainStateOn && rec.State != audit.ChainStateOff) {
+		return ""
+	}
+	if rec.Pending {
+		return chainWaits
+	}
+	if rec.State != c.setting.State() {
+		return ""
+	}
+	return chainAdmits
 }

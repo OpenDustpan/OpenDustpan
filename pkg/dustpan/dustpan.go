@@ -1749,11 +1749,6 @@ func newJobAndDriftHandlers(svc services, cfg *settings, onFailure func()) (jobA
 // newReadiness builds the readiness probe: it pings the store and the blob
 // store, and counts its failures on observed.
 func newReadiness(cfg *settings, observed *metrics.ServerMetrics, chain *auditChain) *readiness {
-	var admits func(context.Context) bool
-	if chain != nil {
-		admits = chain.admits
-	}
-
 	// A store without the check leaves minimum nil: the probe skips the check.
 	var minimum minimumChecker
 	if checker, ok := cfg.namespaceStore.(minimumChecker); ok {
@@ -1772,7 +1767,7 @@ func newReadiness(cfg *settings, observed *metrics.ServerMetrics, chain *auditCh
 		store:       cfg.namespaceStore,
 		blobs:       cfg.blobStore,
 		watch:       cfg.watch,
-		chainAdmits: admits,
+		chainSource: chain,
 		minimum:     minimum,
 		writable:    writable,
 		timeout:     readinessTimeout,

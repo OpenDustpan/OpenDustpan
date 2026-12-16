@@ -36,6 +36,7 @@ The names are:
 | `store-read-only` | The database refuses writes, for example an old primary after a failover. |
 | `blob` | The blob store does not answer. The `api` component runs this check. |
 | `binary-minimum` | The binary is older than the minimum version of the schema. |
+| `chain-gate` | The API cannot read the audit chain, sees an invalid state or disagrees with the stored state without a pending change. |
 | `claim-loop` | The claim loop of the `worker` component did not run in the last 2 claim intervals. |
 | `draining` | The process stops. The body then holds `status` and `failed` only, and the header `Retry-After` names the drain time. |
 

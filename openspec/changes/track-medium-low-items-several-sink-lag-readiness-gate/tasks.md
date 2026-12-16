@@ -1,17 +1,22 @@
 ## 0. Confirm against the code first
 
-- [ ] 0.1 Confirm against the code first: read each fact of "What main already does" at its file, line and function on the current main, and record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
+- [x] 0.1 Confirm against the code first: read each fact of "What main already does" at its file, line and function on the current main, and record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
 
 ## 1. Failing tests first
 
 - [ ] 1.1 Add failing restore step tests for held lock retry and idempotent rerun in the NEW file pkg/backup/restore_drop_test.go. Check: The NEW test `TestDropOldLiveSchemaRetriesOnHeldLock` fails on main, passes after
 - [ ] 1.2 Add failing readiness tests for shared cursor lag and chain gate in pkg/dustpan/audit_required_test.go. Check: The NEW test `TestReadinessReflectsSinkLagAndChainGate` fails on main, passes after
 
+- [x] 1.3 TestReadinessReflectsChainGate checks a fresh bounded read on the aggregate and API probes. A failed read or invalid state must override the last healthy value. Keep the combined lag test in 1.2 open.
+
 ## 2. Implement
 
 - [ ] 2.1 Implement own drop step with staging name from restores row and SET LOCAL lock_timeout in the NEW file pkg/backup/restore_drop.go, and add it to the step list in pkg/backup/restore_operation.go:272 (func RestoreSteps). The task adds the NEW top-level test `TestDropOldLive` in a `_test.go` file of `pkg/backup`, so that the Check runs it. Check: `go test ./pkg/backup/ -run TestDropOldLive -count=1`
 - [ ] 2.2 Wire shared sink cursor lag and chain gate into readiness with 300 s bound and 30 s debounce in pkg/dustpan/health.go:36 (func readinessCheck). The task adds the NEW top-level test `TestReadinessReflectsSinkLag` in a `_test.go` file of `pkg/dustpan`, so that the Check runs it. Check: `go test ./pkg/dustpan/ -run TestReadinessReflectsSinkLag -count=1`
 - [ ] 2.3 Keep OpenTofu retry in finalize step with no other retry path in the NEW file pkg/workspace/finalize_retry.go. The task adds the NEW top-level test `TestFinalizeRetryOnly` in a `_test.go` file of `pkg/workspace`, so that the Check runs it. Check: `go test ./pkg/workspace/ -run TestFinalizeRetryOnly -count=1`
+
+- [x] 2.4 Fail API readiness with chain-gate for an unknown state, a failed read or a mismatch without pending approval. Preserve API access for approval. See docs/guides/several-instances.md.
+- [ ] 2.5 Supply a bounded shared lag read with database time and recovery debounce for 2.2. The current lag helper accepts caller time. The chain check alone cannot measure sink lag.
 
 ## 3. Side effects (computed from main)
 
