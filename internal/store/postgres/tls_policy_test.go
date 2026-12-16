@@ -54,6 +54,42 @@ func TestOpenRefusesTLS12ByDefault(t *testing.T) {
 	st.Close()
 }
 
+// TestOpenRefusesAFallbackTransport gives postgres.Open each sslmode that can
+// fall back to plain text, with a database that accepts both TLS and plain
+// text. Remove the check of Open and the open passes.
+func TestOpenRefusesAFallbackTransport(t *testing.T) {
+	t.Parallel()
+
+	u, err := url.Parse(isolatedURL(t, baseURL(t)))
+	if err != nil {
+		t.Fatal("invalid test database URL")
+	}
+
+	for _, mode := range []string{"", "prefer", "allow"} {
+		t.Run("sslmode "+mode, func(t *testing.T) {
+			t.Parallel()
+
+			v := *u
+			q := v.Query()
+			q.Del("sslmode")
+			if mode != "" {
+				q.Set("sslmode", mode)
+			}
+			v.RawQuery = q.Encode()
+
+			st, err := postgres.Open(t.Context(), v.String())
+			if err == nil {
+				st.Close()
+				t.Fatal("the store opened a URL that can fall back to plain text")
+			}
+
+			if !errors.Is(err, postgres.ErrTransportFallback) || !strings.Contains(err.Error(), "sslmode=verify-full") {
+				t.Fatalf("err = %v, want ErrTransportFallback with the fix", err)
+			}
+		})
+	}
+}
+
 // proxyDatabase terminates direct TLS on loopback and forwards PostgreSQL
 // traffic to the local test database after the handshake succeeds.
 func proxyDatabase(t *testing.T, u *url.URL, upstream string, version uint16) {

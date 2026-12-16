@@ -27,6 +27,7 @@ type StoreOption func(*storeConfig)
 // storeConfig collects the options of a built-in store before it opens.
 type storeConfig struct {
 	tlsPolicy           tlspolicy.Policy
+	tlsPolicySet        bool
 	logger              *slog.Logger
 	loggerSet           bool
 	binaryVersion       string
@@ -40,8 +41,8 @@ type storeConfig struct {
 // defaultStoreConfig returns the store options before any StoreOption.
 func defaultStoreConfig() storeConfig {
 	return storeConfig{
-		tlsPolicy: tlspolicy.Policy{},
-		logger:    nil, loggerSet: false,
+		tlsPolicy: tlspolicy.Policy{}, tlsPolicySet: false,
+		logger: nil, loggerSet: false,
 		binaryVersion: "", binaryVersionSet: false,
 		installationKind: "", installationKindSet: false,
 		withoutMigrate:    false,
@@ -61,9 +62,13 @@ func newStoreConfig(opts []StoreOption) storeConfig {
 }
 
 // WithStoreTLSPolicy sets the PostgreSQL TLS version policy for OpenStore.
-// A server that opens its own store uses WithTLSPolicy.
+// With WithPostgreSQL, this option takes precedence over the policy of
+// WithTLSPolicy; without it, WithPostgreSQL uses the policy of the server.
 func WithStoreTLSPolicy(policy tlspolicy.Policy) StoreOption {
-	return func(c *storeConfig) { c.tlsPolicy = policy }
+	return func(c *storeConfig) {
+		c.tlsPolicy = policy
+		c.tlsPolicySet = true
+	}
 }
 
 // WithStoreLogger sets the logger of the store. Without it, WithSQLite and
@@ -113,7 +118,11 @@ func WithStoreAllowWideFileMode() StoreOption {
 // withServerDefaults answers config with the server values for each store
 // option that the caller did not set.
 func (c storeConfig) withServerDefaults(cfg *settings) storeConfig {
-	c.tlsPolicy = cfg.tlsPolicy
+	if !c.tlsPolicySet {
+		c.tlsPolicy = cfg.tlsPolicy
+		c.tlsPolicySet = true
+	}
+
 	if !c.loggerSet {
 		c.logger = cfg.logger
 		c.loggerSet = true

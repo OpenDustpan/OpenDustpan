@@ -36,7 +36,7 @@ go run ./load -namespace load-nightly
 Run it against PostgreSQL with the test URL:
 
 ```sh
-DUSTPAN_TEST_POSTGRES_URL=postgres://user:pass@localhost:5432/dustpan go run ./load -out pg-report.json
+DUSTPAN_TEST_POSTGRES_URL=postgres://user:pass@localhost:5432/dustpan?sslmode=disable go run ./load -out pg-report.json
 ```
 
 Point the URL at an empty database.
@@ -284,7 +284,7 @@ It answers 503 with `Retry-After: 1` when no instance is healthy.
 
 ```sh
 go build -o /tmp/opendustpan ./cmd/opendustpan
-DUSTPAN_TEST_POSTGRES_URL='postgres://<user>:<password>@localhost:5432/<empty database>' \
+DUSTPAN_TEST_POSTGRES_URL='postgres://<user>:<password>@localhost:5432/<empty database>?sslmode=disable' \
 DUSTPAN_TEST_S3_ENDPOINT=http://127.0.0.1:9000 DUSTPAN_TEST_S3_BUCKET=<bucket> \
 DUSTPAN_TEST_S3_ACCESS_KEY=<key> DUSTPAN_TEST_S3_SECRET_KEY=<secret> \
 go run ./load -flows scale -binary /tmp/opendustpan -instances 3 -clients 32 -units 500 -out scale-report.json

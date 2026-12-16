@@ -292,17 +292,9 @@ func Open(ctx context.Context, url string, opts ...Option) (*Store, error) {
 		now:                 time.Now,
 	}
 
-	s.applyOptions(cfg, opts)
-
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	pool, err := s.openPool(ctx, cfg, opts)
 	if err != nil {
-		return nil, fmt.Errorf("open postgres pool: %w", err)
-	}
-
-	if err := checkConnection(ctx, pool); err != nil {
-		pool.Close()
-		dest := databaseAddress(cfg.ConnConfig.Host, cfg.ConnConfig.Port)
-		return nil, tlspolicy.WrapHandshake(err, dest, "--tls12-destinations")
+		return nil, err
 	}
 
 	s.pool = pool
@@ -1930,6 +1922,45 @@ func recordMigration(ctx context.Context, tx pgx.Tx, m migrate.Migration) error 
 
 // applyOptions applies opts to s, and sets the tracer and the long-mark
 // callbacks of s on the pool configuration cfg.
+// openPool applies opts, opens the pool of cfg and checks its first
+// connection. A failure of the first connection on the TLS version names the
+// host that needs a key.
+func (s *Store) openPool(ctx context.Context, cfg *pgxpool.Config, opts []Option) (*pgxpool.Pool, error) {
+	if err := s.prepare(cfg, opts); err != nil {
+		return nil, err
+	}
+
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("open postgres pool: %w", err)
+	}
+
+	if err := checkConnection(ctx, pool); err != nil {
+		pool.Close()
+
+		return nil, handshakeError(err, s.tlsPolicy, &cfg.ConnConfig.Config)
+	}
+
+	return pool, nil
+}
+
+// prepare applies opts to s and cfg, then refuses a configuration that can
+// fall back to plain text. A host that pgx can reach with TLS and also
+// without TLS gets a plain connection when the TLS handshake fails, also on
+// the TLS version, with no error.
+// Defense in depth: serve, host create-temp-admin and dustpan.OpenStore
+// refuse such a URL too; this check stays so that a direct caller of Open
+// cannot skip it.
+func (s *Store) prepare(cfg *pgxpool.Config, opts []Option) error {
+	s.applyOptions(cfg, opts)
+
+	if err := refuseFallback(&cfg.ConnConfig.Config); err != nil {
+		return fmt.Errorf("open postgres store: %w", err)
+	}
+
+	return nil
+}
+
 func (s *Store) applyOptions(cfg *pgxpool.Config, opts []Option) {
 	for _, opt := range opts {
 		opt(s)
