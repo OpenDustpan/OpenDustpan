@@ -255,6 +255,7 @@ var families = map[identity.Action]Family{
 	identity.ActionViewDelete:                        FamilyData,
 	identity.ActionRegistryRead:                      FamilyData,
 	identity.ActionRegistryPublish:                   FamilyData,
+	identity.ActionRegistryManage:                    FamilyData,
 	identity.ActionRegistryManageKeys:                FamilyData,
 	identity.ActionNamespaceManageIssuer:             FamilyData,
 	identity.ActionNamespaceManageFreezes:            FamilyData,
