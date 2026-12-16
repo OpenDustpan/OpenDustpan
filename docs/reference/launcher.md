@@ -50,7 +50,9 @@ A flag on the `run` process does not change a separate process.
 No flag and no environment variable carries a credential. The launcher
 reads the proxy variables `HTTPS_PROXY` and `NO_PROXY` of its own
 environment for its calls to the server. A step never gets them from the
-launcher. An unknown flag, a
+launcher. A key of `--tls12-destinations` for the server does not change the
+TLS connection to an `https://` proxy: that connection uses TLS 1.3, unless
+`--allow-tls12` is set or a key names the `host:port` of the proxy. An unknown flag, a
 flag twice or a flag with no value stops the launcher with the exit code 64.
 
 The handoff `pipe` reads the token from file descriptor 3. The handoff `stdin`

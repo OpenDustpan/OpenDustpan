@@ -56,12 +56,43 @@ func newTransport(base string, policy tlspolicy.Policy) (*httpTransport, error) 
 	}
 
 	tr = tr.Clone()
+	// After a CONNECT through a proxy, net/http uses this configuration for
+	// the TLS connection to the server, so it has the minimum of the server.
 	tr.TLSClientConfig = &tls.Config{MinVersion: policy.MinVersionFor(serverAddress(u))}
+	tr.DialTLSContext = policyDialTLS(tr, policy)
 
 	return &httpTransport{base: u, client: &http.Client{
 		Transport: tr, Timeout: callTimeout, Jar: nil,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return errRedirect },
 	}}, nil
+}
+
+// dialTimeout limits the TCP connect and the TLS handshake of one dial.
+const dialTimeout = 30 * time.Second
+
+// policyDialTLS returns the TLS dial of tr. It takes the minimum version from
+// the policy for the dial address. With an HTTPS proxy, net/http dials the
+// proxy with it, so a key for the server never lowers the minimum of the
+// connection to the proxy. A version failure names the dial address.
+func policyDialTLS(
+	tr *http.Transport, policy tlspolicy.Policy,
+) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		cfg := tr.TLSClientConfig.Clone()
+		cfg.MinVersion = policy.MinVersionFor(addr)
+
+		var netDialer net.Dialer
+
+		netDialer.Timeout = dialTimeout
+		dialer := tls.Dialer{NetDialer: &netDialer, Config: cfg}
+
+		conn, err := dialer.DialContext(ctx, network, addr)
+		if err != nil {
+			return nil, tlspolicy.WrapHandshake(err, addr, "--tls12-destinations")
+		}
+
+		return conn, nil
+	}
 }
 
 func serverAddress(u *url.URL) string {

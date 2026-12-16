@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -95,6 +96,57 @@ func TestProxyModeTLSFlags(t *testing.T) {
 	} {
 		if _, err := parseProxyArgv(append(slices.Clone(base), pair...)); !errors.Is(err, launcher.ErrUsage) {
 			t.Errorf("want usage for %q, got %v", pair, err)
+		}
+	}
+}
+
+// TestServerKeyDoesNotLowerTheProxy is a regression test: a key for the
+// server lowered the minimum of the TLS connection to an HTTPS proxy too. The
+// proxy speaks only TLS 1.2 and has no key, so the launcher refuses it with
+// the key of the server and without it, and the error names the proxy.
+func TestServerKeyDoesNotLowerTheProxy(t *testing.T) {
+	t.Parallel()
+
+	proxy := httptest.NewUnstartedServer(http.NotFoundHandler())
+	// The proxy speaks only TLS 1.2: the same version as the minimum.
+	proxyVersion := uint16(tls.VersionTLS12)
+	proxy.TLS = &tls.Config{MinVersion: proxyVersion, MaxVersion: proxyVersion}
+	proxy.StartTLS()
+	t.Cleanup(proxy.Close)
+
+	proxyURL, err := url.Parse(proxy.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, keys := range [][]string{nil, {"server.example:443"}} {
+		policy, err := tlspolicy.New(false, keys)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		tr, err := newTransport("https://server.example", policy)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		transport, ok := tr.client.Transport.(*http.Transport)
+		if !ok {
+			t.Fatal("expected HTTP transport")
+		}
+
+		transport.Proxy = http.ProxyURL(proxyURL)
+		transport.TLSClientConfig.RootCAs = x509.NewCertPool()
+		transport.TLSClientConfig.RootCAs.AddCert(proxy.Certificate())
+		t.Cleanup(transport.CloseIdleConnections)
+
+		_, err = tr.Do(
+			t.Context(),
+			&session.Request{Method: http.MethodPost, Path: "/runner/v1/session/renew", Header: nil, Body: nil},
+		)
+		if !errors.Is(err, tlspolicy.ErrVersionRefused) ||
+			!strings.Contains(err.Error(), "--tls12-destinations "+proxyURL.Host) {
+			t.Fatalf("keys %v: err = %v, want a version refusal that names the proxy", keys, err)
 		}
 	}
 }
