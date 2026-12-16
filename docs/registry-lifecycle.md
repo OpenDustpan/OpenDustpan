@@ -26,7 +26,8 @@ opendustpan registry release list --namespace acme --include
 
 Use `--kind plugin` for a Pulumi plugin. For a module, use `--kind module`
 and add the target system, for example `--system aws`. The detail shows
-file checksums and the signature result at publication. Modules have no
+file checksums and the signature result at publication
+(`signatureVerifiedAtPublish`). Modules have no
 signature. Adding or removing a trusted key requires `registry:manage-keys`.
 
 ## Change the state
@@ -52,10 +53,15 @@ opendustpan registry release revoke --namespace acme --kind provider --name paym
 | Revoke | revoked | No | HTTP 409 |
 
 A retracted version can only move to revoked. A revoked version is final.
-Repeating the action for the current state writes no new audit entry.
+Repeating the action for the current state writes no new audit entry. A move
+to an earlier state or out of revoked fails and writes one denied audit entry.
+A download of a revoked version writes one denied audit entry too.
+
+The command prints the result, for example `Yanked provider payments 1.0.0.`
 
 A client that resolves a version through the index cannot find a retracted
-version. A client with the archive URL can still download it until revocation.
+version. OpenTofu resolves every version through the index, so `tofu init`
+cannot install a retracted or revoked version, also for an exact pin. A client with the archive URL can still download it until revocation.
 If a pin fails with `registry.version-revoked`, list releases and select a
 different version. For a private plugin, use the
 [authenticated download](registry/pulumi-plugins.md#the-pulumi-cli).

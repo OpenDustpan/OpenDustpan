@@ -19,3 +19,12 @@ func TestRegistryHelp(t *testing.T) {
 		}
 	}
 }
+
+func TestRegistryKeysListHelp(t *testing.T) {
+	t.Parallel()
+	var stdout, stderr bytes.Buffer
+	err := run(t.Context(), []string{"registry", "keys", "list", "--help"}, &stdout, &stderr)
+	if err != nil || !strings.Contains(stderr.String(), "-namespace") {
+		t.Fatalf("help for keys list: %s %v", stderr.String(), err)
+	}
+}
