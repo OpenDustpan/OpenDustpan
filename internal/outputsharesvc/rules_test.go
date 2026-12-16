@@ -257,7 +257,14 @@ func TestRuleServiceRefusesABadRuleID(t *testing.T) {
 	for _, id := range []outputshare.ID{
 		"", "../rule", "Rule", "rule id", "rule%2F1", "rule\n1", outputshare.ID(strings.Repeat("a", outputshare.MaxIDBytes+1)),
 	} {
-		store := &ruleStore{rule: outputshare.Rule{Producer: obj, ID: id}}
+		rule := outputshare.Rule{
+			CreatedAt: time.Time{},
+			ID:        id,
+			CreatedBy: "",
+			Producer:  obj,
+			Consumer:  namespaceConsumer(),
+		}
+		store := &ruleStore{Store: nil, rule: rule, entries: nil, fence: namespace.Fence{}, writeErr: nil, readErr: nil}
 		svc := ruleService(t, store, new(denyAuthorizer))
 		err := svc.Remove(t.Context(), alice(), obj, id, hostileEntry())
 		if !errors.Is(err, outputshare.ErrInvalid) {

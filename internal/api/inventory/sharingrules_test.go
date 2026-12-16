@@ -206,7 +206,10 @@ func TestSharingRulesNeedTheirActions(t *testing.T) {
 	for method, path := range map[string]string{http.MethodPost: "", http.MethodDelete: "/rule-1"} {
 		// A new fixture for each call: the denial limiter keeps one entry for
 		// each person, action and object in a window.
-		f := newRulesFixture(t, selectiveAuthorizer{deny: map[identity.Action]bool{identity.ActionUnitManageSharing: true}})
+		f := newRulesFixture(
+			t,
+			selectiveAuthorizer{deny: map[identity.Action]bool{identity.ActionUnitManageSharing: true}},
+		)
 		if w := f.do(t, "alice", method, rulesBase+"/sharing-rules"+path, `{"consumer":"acme"}`); w.Code != 403 {
 			t.Fatalf("%s: %d %s", method, w.Code, w.Body)
 		}
@@ -225,7 +228,8 @@ func checkDeniedEntries(t *testing.T, store *memAudit, want int, action identity
 	}
 	for i := range store.entries {
 		e := &store.entries[i]
-		if e.Outcome != audit.OutcomeDenied || e.Action != string(action) || e.Subject != "alice" || e.Namespace != "acme" {
+		if e.Outcome != audit.OutcomeDenied || e.Action != string(action) || e.Subject != "alice" ||
+			e.Namespace != "acme" {
 			t.Fatalf("audit entry %d: %+v", i, e)
 		}
 	}

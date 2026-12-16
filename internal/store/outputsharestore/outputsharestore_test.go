@@ -144,7 +144,17 @@ func TestPutRefusesAConsumerOfAnotherNamespace(t *testing.T) {
 		rule := outputshare.Rule{
 			CreatedAt: time.Time{}, ID: "rule-001", CreatedBy: "tester", Producer: unit.WithUnitID("ws-a"), Consumer: c,
 		}
-		row := outputsharestore.Insert{Namespace: "acme", ID: "rule-001", ProducerKind: "unit", ProducerID: "ws-a"}
+		row := outputsharestore.Insert{
+			Namespace:         "acme",
+			ID:                "rule-001",
+			ProducerKind:      "unit",
+			ProducerID:        "ws-a",
+			ConsumerKind:      string(c.Kind),
+			ConsumerNamespace: c.Namespace.String(),
+			ConsumerID:        c.ID,
+			CreatedBy:         "tester",
+			CreatedAtMs:       1_700_000_000_000,
+		}
 		spy := new(lookupSpy)
 		if err := outputsharestore.Put(t.Context(), spy, rule, row); !errors.Is(err, outputshare.ErrInvalid) {
 			t.Fatalf("Put with the consumer %s = %v, want ErrInvalid", c, err)
