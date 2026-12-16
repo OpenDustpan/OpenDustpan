@@ -264,7 +264,14 @@ func TestRuleServiceRefusesABadRuleID(t *testing.T) {
 			Producer:  obj,
 			Consumer:  namespaceConsumer(),
 		}
-		store := &ruleStore{Store: nil, rule: rule, entries: nil, fence: namespace.Fence{}, writeErr: nil, readErr: nil}
+		store := &ruleStore{
+			Store:    nil,
+			rule:     rule,
+			entries:  nil,
+			fence:    namespace.Fence{Namespace: "", FailoverVersion: 0},
+			writeErr: nil,
+			readErr:  nil,
+		}
 		svc := ruleService(t, store, new(denyAuthorizer))
 		err := svc.Remove(t.Context(), alice(), obj, id, hostileEntry())
 		if !errors.Is(err, outputshare.ErrInvalid) {
