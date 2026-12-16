@@ -6,11 +6,11 @@ Where the runner operator guide is published, the server docs SHALL describe cre
 
 #### Scenario: expired-token-renew
 - **WHEN** the operator joins with an expired or revoked token
-- **THEN** the page shows the runner.invalid text and the one revoke and reissue call
+- **THEN** the page shows the token-expired for expiry and token-used for revocation, how to revoke an unused token and how to issue another
 
 #### Scenario: wrong-scope-no-claims
 - **WHEN** the pool is scoped to the wrong namespace and gets no claims
-- **THEN** the page shows how to list pools and fix the scope ids before more work
+- **THEN** the page shows how to list pools and select the pool in the job namespace before more work
 
 #### Scenario: drain-lets-claim-finish
 - **WHEN** the operator drains a runner with a running claim
@@ -26,7 +26,7 @@ Where a runner step fails, the server docs SHALL name the error code and the one
 
 #### Scenario: token-used-help
 - **WHEN** join fails because the token was already used
-- **THEN** the page names runner.token-used and the one join-token call that helps
+- **THEN** the page names token-used and the one join-token call that helps
 
 #### Scenario: not-found-help
 - **WHEN** pool or runner lookup fails
@@ -34,4 +34,4 @@ Where a runner step fails, the server docs SHALL name the error code and the one
 
 #### Scenario: retired-help
 - **WHEN** a claim reaches a retired runner
-- **THEN** the page names runner.retired and states that retire is final
+- **THEN** the page names retired and states that retire is final
