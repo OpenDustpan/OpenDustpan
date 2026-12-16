@@ -80,6 +80,6 @@ func limitsDenial(err error) (problem.Problem, bool) {
 	}
 
 	p := problem.Writer{Logger: nil, KeepDenied: nil, Classify: nil}.Problem(err)
-	p.Message = `Ask for registry:read on this namespace, then run curl -H "Authorization: token $DUSTPAN_TOKEN" "$URL/api/dustpan/v1/namespaces/$NS/registry/limits"`
+	p.Message = `Ask for registry:read on this namespace, then run curl -H "Authorization: token $TOKEN" "$URL/api/dustpan/v1/namespaces/$NS/registry/limits"`
 	return p, true
 }
