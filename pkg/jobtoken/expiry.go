@@ -9,8 +9,10 @@ import "time"
 // caller refuses an issue whose expiry is not after its clock, so a past time
 // here ends in a refusal and no token.
 func Expiry(claimEnd, stepStart time.Time, stepTimeout, grace time.Duration) time.Time {
-	stepEnd := stepStart.Add(stepTimeout).Add(grace)
+	return earlier(claimEnd, stepStart.Add(stepTimeout).Add(grace))
+}
 
+func earlier(claimEnd, stepEnd time.Time) time.Time {
 	if claimEnd.Before(stepEnd) {
 		return claimEnd
 	}

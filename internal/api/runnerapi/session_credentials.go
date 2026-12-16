@@ -279,7 +279,11 @@ func (h *Handler) issue(r *http.Request, in *issueInput) (issuedToken, *credenti
 		timeout = job.DefaultStepTimeout
 	}
 
-	expires := jobtoken.Expiry(in.phase.claim.Claim.ExpiresAt, now, timeout, runner.GraceFor(in.step))
+	// The response and audit name the expiry at issue. Store only the fixed
+	// step deadline. Authentication checks the current lease of this same
+	// claim on every use, so a renewal can never move the step deadline.
+	grace := runner.GraceFor(in.step)
+	expires := jobtoken.Expiry(in.phase.claim.Claim.ExpiresAt, now, timeout, grace)
 	if !expires.After(now) {
 		err := fmt.Errorf("%w: the claim ended", runner.ErrClaimLost)
 
@@ -298,7 +302,7 @@ func (h *Handler) issue(r *http.Request, in *issueInput) (issuedToken, *credenti
 
 	secret, err := h.tokens.Issue(r.Context(), &jobtoken.IssueRequest{
 		StarterID: in.starter.ID, StarterSubject: in.starter.Subject, Job: *in.job, Claim: in.phase.claim.Claim,
-		ExpiresAt: expires, Fence: in.phase.claim.Fence, Entry: e,
+		ExpiresAt: now.Add(timeout).Add(grace), Fence: in.phase.claim.Fence, Entry: e,
 	})
 	if err == nil {
 		return issuedToken{secret: secret, expires: expires}, nil

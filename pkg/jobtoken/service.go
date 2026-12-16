@@ -42,8 +42,8 @@ type IssueRequest struct {
 	Job job.Job
 	// Claim is the live claim of the current operation of the job.
 	Claim durable.Claim
-	// ExpiresAt is the hard expiry of the token: the deadline that
-	// runner.LimitsFor gives for the steps of the job.
+	// ExpiresAt is the hard expiry of the token: the step timeout plus
+	// grace. The current lease can end the token sooner.
 	ExpiresAt time.Time
 	// Fence is the fence of the namespace of the unit.
 	Fence namespace.Fence
@@ -204,7 +204,7 @@ func (s *Service) Authenticate(
 	p := m.Claim.Starter
 	p.JobID = string(m.Token.JobID)
 	p.Credential = identity.CredentialJobToken
-	p.TokenExpiresAt = m.Token.ExpiresAt
+	p.TokenExpiresAt = earlier(m.Claim.LeaseEndsAt, m.Token.ExpiresAt)
 
 	// A job token never carries the token ID of another credential, an
 	// administrator flag or a temporary elevation.

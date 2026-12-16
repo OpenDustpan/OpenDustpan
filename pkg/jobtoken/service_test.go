@@ -472,6 +472,10 @@ func checkPrincipal(
 	want.JobID = string(m.Token.JobID)
 	want.Credential = identity.CredentialJobToken
 	want.TokenExpiresAt = m.Token.ExpiresAt
+	if m.Claim.LeaseEndsAt.Before(want.TokenExpiresAt) {
+		want.TokenExpiresAt = m.Claim.LeaseEndsAt
+	}
+
 	want.TokenID = ""
 	want.Admin = false
 	want.TemporaryAdministrator = false
