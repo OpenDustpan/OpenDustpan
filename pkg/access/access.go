@@ -757,22 +757,21 @@ type Units interface {
 	UnitObjects(ctx context.Context, ids []string) (map[string]identity.Object, error)
 }
 
-// RecordingCreator creates a namespace, its creator grant and a conditional
-// audit entry in one transaction. The conditional append runs after the create
-// in the same transaction, in the audit scope of the new namespace. A failed
-// append rolls back the namespace, the grant and the entries.
+// ErrRecordingUnsupported means the store cannot record a lock in the create transaction.
+var ErrRecordingUnsupported = errors.New("the store cannot record a namespace lock")
+
+// NamespaceGrants holds the grants and optional placement of a new namespace.
+type NamespaceGrants struct {
+	Grants  []Grant
+	Default *NamespaceDefault
+}
+
+// RecordingCreator creates a namespace with its grants, default placement and a conditional audit entry.
 type RecordingCreator interface {
-	// CreateNamespaceWithGrantRecording persists ns, g and e as
-	// CreateNamespaceWithGrants does with one grant, and appends rec in the audit scope of the
-	// new namespace in the same transaction. It returns ErrAlreadyExists when
-	// the name is taken. A failed conditional append rolls the whole
-	// transaction back.
-	CreateNamespaceWithGrantRecording(
-		ctx context.Context,
-		ns namespace.Namespace,
-		g Grant,
-		e audit.Entry,
-		rec audit.Conditional,
+	// CreateNamespaceWithGrantsRecording has the same errors as CreateNamespaceWithGrants.
+	// A failed conditional append rolls back the entire transaction.
+	CreateNamespaceWithGrantsRecording(
+		ctx context.Context, ns namespace.Namespace, initial NamespaceGrants, e audit.Entry, rec audit.Conditional,
 	) error
 }
 
