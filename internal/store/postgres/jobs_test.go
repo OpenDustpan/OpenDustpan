@@ -815,3 +815,32 @@ func TestRecorderAppliesTheConfiguredLogRetention(t *testing.T) {
 		t.Fatalf("log expiry - creation = %s, want %s", got, period)
 	}
 }
+
+func TestJobCancelRollback(t *testing.T) {
+	t.Parallel()
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL conformance suite", envURL)
+	}
+	jobtest.RunCancelRollback(t, func(t *testing.T) jobtest.CancelFault {
+		t.Helper()
+		r := newRecorderHarness(t, base)
+		exec := func(q string) {
+			t.Helper()
+			if err := r.store.ExecForTest(t.Context(), q); err != nil {
+				t.Fatalf("change the operation fault: %v", err)
+			}
+		}
+
+		return jobtest.CancelFault{
+			Harness: r.h.Harness,
+			Fail: func() {
+				exec(`CREATE FUNCTION fail_operation() RETURNS trigger LANGUAGE plpgsql AS
+$$ BEGIN RAISE EXCEPTION 'forced operation failure'; END $$`)
+				exec(`CREATE TRIGGER fail_operation AFTER UPDATE ON durable_operations
+FOR EACH ROW EXECUTE FUNCTION fail_operation()`)
+			},
+			Restore: func() { exec("DROP TRIGGER fail_operation ON durable_operations") },
+		}
+	})
+}
