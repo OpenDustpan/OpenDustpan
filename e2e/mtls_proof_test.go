@@ -42,8 +42,11 @@ func mtlsRefusals(t *testing.T, store e2e.Store) {
 	t.Helper()
 	bundle, ca, key := proofCA(t, "workload CA")
 	_, other, foreign := proofCA(t, "untrusted CA")
-	now := time.Now()
-	good := proofLeaf(t, ca, key, now.Add(time.Hour), 1)
+	// Fixed dates: the valid leaf covers 2020 to 2100, and the expired leaf
+	// ended in 2021. The server checks them against its own clock.
+	valid := time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
+	ended := time.Date(2021, 1, 1, 0, 0, 0, 0, time.UTC)
+	good := proofLeaf(t, ca, key, valid, 1)
 	forwarded := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Headers: nil, Bytes: good.Certificate[0]})
 	cases := []struct {
 		code   string
@@ -51,8 +54,8 @@ func mtlsRefusals(t *testing.T, store e2e.Store) {
 		header string
 	}{
 		{"mtls.no-client-certificate", nil, `Cert="` + url.QueryEscape(string(forwarded)) + `"`},
-		{"mtls.unknown-issuer", proofLeaf(t, other, foreign, now.Add(time.Hour), 2), ""},
-		{"mtls.expired", proofLeaf(t, ca, key, now.Add(-time.Hour), 3), ""},
+		{"mtls.unknown-issuer", proofLeaf(t, other, foreign, valid, 2), ""},
+		{"mtls.expired", proofLeaf(t, ca, key, ended, 3), ""},
 		// Production has no revocation source. A valid chain must still fail closed.
 		{"mtls.revocation-unknown", good, ""},
 	}
@@ -92,7 +95,7 @@ func proofLeaf(
 	}
 	leaf := new(x509.Certificate)
 	leaf.SerialNumber = big.NewInt(serial)
-	leaf.NotBefore = end.Add(-2 * time.Hour)
+	leaf.NotBefore = time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 	leaf.NotAfter = end
 	leaf.KeyUsage = x509.KeyUsageDigitalSignature
 	leaf.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
