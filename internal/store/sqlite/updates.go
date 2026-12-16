@@ -594,6 +594,23 @@ func lostCheckpointRace(ctx context.Context, q *db.Queries, cp stack.Checkpoint,
 	return false, stack.ErrCheckpointConflict
 }
 
+// LatestOutputCheckpoint implements stack.CheckpointStore.
+func (s *Store) LatestOutputCheckpoint(ctx context.Context, ref stack.Ref) (stack.OutputRow, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	row, err := s.queries.GetLatestOutputCheckpoint(ctx, db.GetLatestOutputCheckpointParams{
+		Namespace: ref.Namespace.String(), Project: ref.Project.String(), Name: ref.Stack.String(),
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return stack.OutputRow{}, stack.ErrNoState
+	}
+	if err != nil {
+		return stack.OutputRow{}, fmt.Errorf("select output checkpoint: %w", err)
+	}
+
+	return stack.OutputRow{StackID: stack.ID(row.StackID), Version: row.Version, Running: row.Running}, nil
+}
+
 // LatestCheckpoint implements stack.CheckpointStore. It returns the
 // checkpoint of the stack's highest version that has one.
 func (s *Store) LatestCheckpoint(ctx context.Context, ref stack.Ref) (stack.Checkpoint, error) {

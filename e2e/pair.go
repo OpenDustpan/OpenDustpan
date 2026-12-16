@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sync"
 	"testing"
 )
 
@@ -35,7 +34,7 @@ func NewPair(ctx context.Context, tb testing.TB, cli Install, store Store) *Pair
 	tb.Helper()
 
 	parent := tb.TempDir()
-	rec := &Recorder{step: "", entries: nil, arrived: 0, mu: sync.Mutex{}}
+	rec := newRecorder()
 
 	srcDir := filepath.Join(parent, "src")
 	dstDir := filepath.Join(parent, "dst")

@@ -31,6 +31,8 @@ const errOutputsStateMoved = "the state of the unit changed during the read: sen
 //
 // Contract: never remove or rename these fields.
 type unitOutputsDocument struct {
+	// UpdateRunning reports whether a producer update was running at selection.
+	UpdateRunning bool `json:"updateRunning"`
 	// Tool is the tool of the unit, for example "pulumi" or "opentofu".
 	Tool string `json:"tool"`
 	// UnitID is the stable ID of the unit.
@@ -138,7 +140,8 @@ func (h *Handler) getOutputs(w http.ResponseWriter, r *http.Request, p identity.
 	}
 
 	doc := unitOutputsDocument{
-		Tool: entry.Tool, UnitID: entry.UnitID, StateID: result.StateID,
+		UpdateRunning: result.UpdateRunning,
+		Tool:          entry.Tool, UnitID: entry.UnitID, StateID: result.StateID,
 		Outputs: make([]unitOutputEntry, 0, len(result.Outputs)),
 	}
 

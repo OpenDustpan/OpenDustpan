@@ -152,6 +152,7 @@ func (c *Checker) checkJob(
 	ctx context.Context,
 	req *outputshare.ReadRequest,
 	latest *string,
+	preflight bool,
 ) (outputshare.Decision, error) {
 	unit, err := c.jobUnit(ctx, req.Caller)
 	if err != nil || unit.Namespace() != req.Producer.Unit.Namespace() {
@@ -169,8 +170,12 @@ func (c *Checker) checkJob(
 		req.Latest = p.grants.state.ID
 	}
 	check, cause := p.failure(req)
-	if err := c.recordJob(ctx, req, &p, check); err != nil {
-		return outputshare.Decision{}, err
+	// A pinned read checks the live rule again after loading the checkpoint.
+	// Record a refusal immediately and a success only at the final check.
+	if check != "" || !preflight {
+		if auditErr := c.recordJob(ctx, req, &p, check); auditErr != nil {
+			return outputshare.Decision{}, auditErr
+		}
 	}
 	if check != "" {
 		return outputshare.Decision{}, &outputshare.DeniedError{
