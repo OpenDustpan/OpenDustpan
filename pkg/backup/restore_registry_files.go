@@ -234,7 +234,14 @@ func RestoreRegistryFiles(
 	store RegistryFileStore,
 ) (RestoreWarning, error) {
 	if section == nil {
-		return RestoreWarning{Code: "", Text: ""}, fmt.Errorf("missing registry file section: %w, run %s again", ErrCorrupt, backupCreateHint)
+		return RestoreWarning{
+			Code: "",
+			Text: "",
+		}, fmt.Errorf(
+			"missing registry file section: %w, run %s again",
+			ErrCorrupt,
+			backupCreateHint,
+		)
 	}
 
 	if err := checkRegistrySection(section); err != nil {
