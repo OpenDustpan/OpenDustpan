@@ -10,7 +10,7 @@
 
 ## 2. Implementation
 
-- [ ] 2.1 Hand off the console work: open one issue in the console repository with the facts of the proposal (the route, the query names, no `total`, the banner text, the tests of the banner and of the runtime check). No route: this task writes the hand-off note in the pull request body only. Check: the pull request body links the console issue. The console change merges after the server change that adds the `status` filter, and before the next server tag.
+- [x] 2.1 Hand off the console work. [Console pull request 288](https://github.com/OpenDustpan/Console/pull/288) took the handoff from #5075 directly and merged. It records the route, page fields, banner, runtime checks and tests. It replaces the planned handoff issue. No separate issue was opened.
 
 ## 3. Side effects (computed from main)
 
@@ -18,7 +18,7 @@
 
 ## 4. Definition of done
 
-- [ ] 4.1 Write the docs in the same pull request as the server tests: docs/guides/access-tokens.md (:233) says that the console shows a banner for the tokens that expire within 14 days, and names `status=expiring`. Check: `make docs-lint` passes. No route: the test runs each new command of the page as written only.
+- [x] 4.1 Complete the guide after the server tests in #5075 and the console change: docs/guides/access-tokens.md (:233) says that the console shows a banner for the tokens that expire within 14 days, and names `status=expiring`. Check: `make docs-lint` passes. No route: the test runs each new command of the page as written only.
 - [x] 4.2 Add an e2e step in e2e/tokenexpiry_test.go: the route is `GET /api/dustpan/v1/me/tokens?status=expiring` and the credential is a personal access token; create a token with a 10 day expiry and a token with a 60 day expiry, list, and check that only the first is in the list with `expiryWarning` soon. Check: the e2e step runs on SQLite and PostgreSQL.
-- [ ] 4.3 Agent pre-run (human run-through in person-steps (token-life-cycle-expiry-email-expiry-warning-display 4.3)): Run the usability check. Check: a Developer finds the banner and the token that ends from the page alone. Record the transcript in the pull request body.
-- [ ] 4.4 Run the full check. Check: `make check` reports zero findings in this repository, and `npm run check` in the console. Confirmed by: CI (the agent runs the fast checks only).
+- [x] 4.3 Agent pre-run (human run-through in person-steps (token-life-cycle-expiry-email-expiry-warning-display 4.3)): Run the usability check. Check: a Developer finds the banner and the token that ends from the page alone. Record the transcript in the pull request body.
+- [x] 4.4 Run the full check. Check: `make check` reports zero findings in this repository, and `npm run check` in the console. Confirmed by: CI (the agent runs the fast checks only).

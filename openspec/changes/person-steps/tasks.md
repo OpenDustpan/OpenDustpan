@@ -136,3 +136,9 @@ The staging directory `.github-workflows-staging/` is removed. Only a Claude clo
 - [x] Move `ci.yml` into place. The changes of ci-service-container-s3-suite that were not live (the timeouts of the bucket step and the skip check of the S3 suite step) are in `.github/workflows/ci.yml`. ai-pr-links-spec-ready-change 2.3 was not in the staged copy and stays open in that change.
 - [x] Move `release.yml` into place. Done in the change that replaces the release scripts with `cmd/release` (release-tag-archives 2.4).
 - [x] auto-regen.yml, auto-regen-resolve.yml, nightly-perf.yml and upgrade-test.yml: the repository held no staged copy of them. Their tasks (fix-auto-regen-push-and-resolve-starvation 1.2 and 1.3, nightly-load-soak-fault-job 2.4, upgrade-test-with-real-data 2.3) now write `.github/workflows/` directly and stay open there.
+
+## Guide checks after the implementation
+
+- [ ] one-membership-function-identity-provider 4.3 (#4988). Follow only docs/guides/principals-and-groups.md. Check that sign-in continues without membership when the identity provider tries to add a person to a closed or protected group. Find the group and the rule in the audit entry.
+- [ ] break-glass-floor-other-writes 4.1 (#4875). Follow docs/guides/break-glass-accounts.md. Check the refusal and the audit entry when a grant revoke would leave one working account. Check how to replace the last passkey.
+- [ ] 130-138-source-filter-sweeps 4.3 (#4966). Follow only docs/guides/runners.md. Pick a sweep pool, find the report bounds and check that each refusal names the command that helps.
