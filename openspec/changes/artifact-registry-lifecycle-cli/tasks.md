@@ -8,7 +8,8 @@
 - [x] 1.2 Add failing test for revoke: download answers 409 with code registry.version-revoked, in NEW file internal/registry/service/revoke_test.go. Check: TestRegistryRevokeBlocksDownload fails on main.
 - [x] 1.3 Add failing tests for release list, release show, and keys list, in NEW file internal/registry/service/lifecycle_read_test.go. Check: TestRegistryReleaseListShow and TestRegistryKeysList fail on main.
 
-- [x] 1.4 Test every transition of ADR 419, including repeats and refusals, for each release kind.
+- [ ] 1.4 Test every transition of ADR 419, including repeats and refusals, for each release kind.
+- [x] 1.5 Test that a reverse move and a move out of `revoked` write one refused audit entry and that a repeat writes none, for each release kind. Check: go test ./internal/registry/service -run TestRegistryRefusedMoveAudit -count=1
 
 ## 2. Build
 
