@@ -20,4 +20,4 @@
 ## 4. Definition of done
 
 - [x] 4.1 In `docs/guides/principals-and-groups.md`, replace the sentences "SCIM and the group claims of a sign-in do not refuse that add yet. The server does not enforce the rule yet." with the rule as this change applies it: an add from the identity provider to a closed group or to a protected group is refused, the sign-in goes on without that membership, and the audit entry names the group and the rule. Check: `make docs-lint` passes.
-- [ ] 4.3 Run the full checks, and do the usability check from the edited guide alone. Check: `make check` reports zero findings. Confirmed by: CI (the agent runs the fast checks only).
+- [x] 4.3 Run the full checks. The guide walk is in person-steps (one-membership-function-identity-provider 4.3). Check: `make check` reports zero findings. Confirmed by: CI (the agent runs the fast checks only).

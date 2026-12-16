@@ -11,15 +11,15 @@
 ## 2. Build
 
 - [x] 2.1 Call the set of the change keep-two-working-break-glass in RevokeGrant in internal/store/sqlite/access.go and internal/store/postgres/access.go, only for the grants that make a break-glass account work. Check: `go test ./internal/store/... -run BreakGlassOtherWrites -count=1` passes on sqlite and postgres.
-- [ ] 2.2 Not applicable (lead, 2026-12-06): RemovePasskey gets no count, because ErrLastCredential of main refuses first (design decision 5). Leave internal/store/passkeystore/passkeystore.go unchanged. Check: `git diff --stat origin/main -- internal/store/passkeystore/` is empty.
+- [x] 2.2 Not applicable (lead, 2026-12-06): RemovePasskey gets no count, because ErrLastCredential of main refuses first (design decision 5). Leave internal/store/passkeystore/passkeystore.go unchanged. Check: `git diff --stat origin/main -- internal/store/passkeystore/` is empty.
 - [x] 2.3 In the doc comment of WorkingBreakGlassCounter in pkg/principal/breakglass_count.go, remove the text that says an installation-level IP allowlist must join the count. Say instead that the count does not read the IP allowlists. Check: `rg -n 'allowlist must join' pkg/principal` finds nothing.
 - [x] 2.4 Map ErrNoWorkingBreakGlass to 409 with the code principal.no-working-break-glass in internal/api/server/access.go. internal/api/server/passkeys.go keeps its mapping of main. Check: `go test ./internal/api/server/ -run '^TestBreakGlassFloorOtherWrites$' -count=1` passes.
 - [x] 2.5 Add the list of the guarded writes to docs/guides/break-glass-accounts.md. Say that the last live passkey of a break-glass account cannot be removed, so a passkey removal keeps the floor; add a passkey first, then remove the old one. Say that the guard does not count network reach: an IP allowlist can leave every break-glass person outside, and the way out is host recovery. Check: `make docs-lint` passes.
 
 ## 3. Side effects (computed from main)
 
-- [ ] 3.1 Confirm that the API description and the clients do not change. The route table declares 2xx answers only (`internal/api/apidesc/collect.go`, `Label.WithStatus`), and each route has one `default` error answer. Do not change the route table and do not regenerate a file. Check: `make clients-check` shows no change, and `rg -n 'principal.no-working-break-glass' internal/api/apidesc/openapi.json` finds the code in the error code list. Confirmed by: the driver's gates.
+- [x] 3.1 Confirm that the API description and the clients do not change. The route table declares 2xx answers only (`internal/api/apidesc/collect.go`, `Label.WithStatus`), and each route has one `default` error answer. Do not change the route table and do not regenerate a file. Check: `make clients-check` shows no change, and `rg -n 'principal.no-working-break-glass' internal/api/apidesc/openapi.json` finds the code in the error code list. Confirmed by: the driver's gates.
 
 ## 4. Definition of done
 
-- [ ] 4.1 Check the wiring, the audit entries and the usability walk-through. Check: `make check` passes with zero findings. Confirmed by: CI (the agent runs the fast checks only)
+- [x] 4.1 Check the wiring and the audit entries. The guide walk is in person-steps (break-glass-floor-other-writes 4.1). Check: `make check` passes with zero findings. Confirmed by: CI (the agent runs the fast checks only)
