@@ -542,7 +542,7 @@ func (h *Handler) registryDownload(w http.ResponseWriter, r *http.Request, p ide
 		// when the client fetches it (OpenFile, OpenModuleFile). This check stays
 		// so that no signed URL of a revoked version is issued, and the client
 		// gets the 409 of the spec here. It does not rely on the file route.
-		h.refuseRevoked(ctx, w, r, p, obj, rel.Version)
+		h.refuseRevoked(w, r, p, obj, rel.Version)
 
 		return
 	}
@@ -590,8 +590,9 @@ const registryRevokedCode = "version-revoked"
 // the namespace and the version, so an operator can see who still requests a
 // revoked version.
 func (h *Handler) refuseRevoked(
-	ctx context.Context, w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, version string,
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, version string,
 ) {
+	ctx := r.Context()
 	text := "version " + version + " is revoked"
 
 	h.guard.RecordKeyed(ctx, r, p, refusal.Denial{

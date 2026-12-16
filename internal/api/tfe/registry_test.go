@@ -43,46 +43,6 @@ type fakeRegistry struct {
 	state registry.State
 }
 
-// setState sets the state of every release that f returns.
-func (f *fakeRegistry) setState(s registry.State) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	f.state = s
-}
-
-// withState returns rel in the state that f holds.
-func (f *fakeRegistry) withState(rel registry.Release) registry.Release {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	rel.State = f.state
-
-	return rel
-}
-
-// fixtureRelease is the one release of acme/payments.
-func fixtureRelease() registry.Release {
-	return registry.Release{
-		State:       registry.Published,
-		PublishedAt: time.Unix(1_800_000_000, 0).UTC(),
-		Address:     registry.Address{Namespace: "acme", Kind: registry.KindProvider, Name: "payments", System: ""},
-		Version:     "1.0.0", SumsFile: "terraform-provider-payments_1.0.0_SHA256SUMS", SumsSHA256: sumsHash,
-		SignatureFile: "terraform-provider-payments_1.0.0_SHA256SUMS.sig", SignatureSHA256: sigHash,
-		KeyFingerprint: fingerprint, Protocols: []string{"5.0", "6.0"}, PublishedBy: "ada",
-		Archives: []registry.Archive{
-			{
-				Platform: "linux_amd64",
-				FileName: "terraform-provider-payments_1.0.0_linux_amd64.zip",
-				SHA256:   zipHash,
-				Size:     3,
-				H1:       "", // Fixture that no install reads.
-			},
-		},
-		Files: nil,
-	}
-}
-
 func (f *fakeRegistry) ServableReleases(_ context.Context, ns namespace.Name, name string) ([]registry.Release, error) {
 	if ns != "acme" || name != "payments" {
 		return nil, registry.ErrNotFound
@@ -194,6 +154,46 @@ func (f *fakeRegistry) OpenFile(
 	}
 
 	return int64(len(data)), io.NopCloser(bytes.NewReader(data)), nil
+}
+
+// setState sets the state of every release that f returns.
+func (f *fakeRegistry) setState(s registry.State) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.state = s
+}
+
+// withState returns rel in the state that f holds.
+func (f *fakeRegistry) withState(rel registry.Release) registry.Release {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	rel.State = f.state
+
+	return rel
+}
+
+// fixtureRelease is the one release of acme/payments.
+func fixtureRelease() registry.Release {
+	return registry.Release{
+		State:       registry.Published,
+		PublishedAt: time.Unix(1_800_000_000, 0).UTC(),
+		Address:     registry.Address{Namespace: "acme", Kind: registry.KindProvider, Name: "payments", System: ""},
+		Version:     "1.0.0", SumsFile: "terraform-provider-payments_1.0.0_SHA256SUMS", SumsSHA256: sumsHash,
+		SignatureFile: "terraform-provider-payments_1.0.0_SHA256SUMS.sig", SignatureSHA256: sigHash,
+		KeyFingerprint: fingerprint, Protocols: []string{"5.0", "6.0"}, PublishedBy: "ada",
+		Archives: []registry.Archive{
+			{
+				Platform: "linux_amd64",
+				FileName: "terraform-provider-payments_1.0.0_linux_amd64.zip",
+				SHA256:   zipHash,
+				Size:     3,
+				H1:       "", // Fixture that no install reads.
+			},
+		},
+		Files: nil,
+	}
 }
 
 type registryFixture struct {
@@ -834,6 +834,7 @@ func TestNewHandlerRefusesAShortRegistryKey(t *testing.T) {
 				keyGone:      false,
 				releaseReads: 0,
 				files:        nil,
+				state:        registry.Published,
 			},
 			Host:        registryHost,
 			DefaultPort: "443",

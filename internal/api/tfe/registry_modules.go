@@ -142,7 +142,7 @@ func (h *Handler) moduleDownload(w http.ResponseWriter, r *http.Request, p ident
 		// when the client fetches it (OpenFile, OpenModuleFile). This check stays
 		// so that no signed URL of a revoked version is issued, and the client
 		// gets the 409 of the spec here. It does not rely on the file route.
-		h.refuseRevoked(ctx, w, r, p, obj, rel.Version)
+		h.refuseRevoked(w, r, p, obj, rel.Version)
 
 		return
 	}
