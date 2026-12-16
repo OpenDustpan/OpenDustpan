@@ -10,6 +10,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/route"
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/outputsharesvc"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/outputshare"
 )
@@ -136,6 +137,9 @@ func (h *Handler) ruleProducer(r *http.Request, obj identity.Object) (identity.O
 
 func (h *Handler) applyRule(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) error {
 	svc, ctx := h.outputSharing.Rules(), r.Context()
+	if svc == nil {
+		return outputsharesvc.ErrMissingDependency
+	}
 	if r.Method == http.MethodGet {
 		rules, err := svc.List(ctx, p, obj)
 		if err != nil {

@@ -87,7 +87,11 @@ func ruleService(t *testing.T, store *ruleStore, auth outputsharesvc.Authorizer)
 		t.Fatal(err)
 	}
 
-	return svc.Rules()
+	rules := svc.Rules()
+	if rules == nil {
+		t.Fatal("the test store does not provide sharing rules")
+	}
+	return rules
 }
 
 func namespaceConsumer() outputshare.Consumer {
