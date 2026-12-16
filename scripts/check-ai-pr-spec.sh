@@ -92,24 +92,42 @@ agent_emails=(
   "noreply@anthropic.com"
   "codex@openai.com"
 )
-# One extended regular expression for the whole list: each email with each
-# "." escaped, joined with "|". The anchors keep the match exact, so an email
-# inside a longer address does not count.
-agent_pattern=""
-for email in "${agent_emails[@]}"; do
-  agent_pattern="${agent_pattern:+$agent_pattern|}${email//./\\.}"
-done
 
-commits_status=0
-grep -Eq "^[[:space:]]*(${agent_pattern})[[:space:]]*\$" "$commits_file" || commits_status=$?
-if [[ "$commits_status" -ge 2 ]]; then
+# The commit signal compares each commit email to each list entry by exact
+# string equality. No pattern is built from the list, so no character of an
+# email (such as ".") can match more than itself, and an email inside a
+# longer address does not count. Both sides are lowercase, because the
+# domain of an email is case-insensitive. The read stops the check when it
+# fails: a commit list that the check cannot read must not pass as a
+# person's pull request.
+# Defense in depth: the file checks above refuse a missing file; this check
+# stays so that a file that the check cannot read, which those checks do not
+# see, cannot pass as a person's pull request.
+commits_lower=""
+if ! commits_lower="$(LC_ALL=C tr '[:upper:]' '[:lower:]' <"$commits_file")"; then
   echo "check-ai-pr-spec: cannot read commits file $commits_file" >&2
   exit 2
 fi
+
 ai_by_commit=0
-if [[ "$commits_status" -eq 0 ]]; then
-  ai_by_commit=1
-fi
+while IFS= read -r commit_email; do
+  # Remove the blank space around the email, also a CR of a CRLF line end.
+  commit_email="${commit_email#"${commit_email%%[![:space:]]*}"}"
+  commit_email="${commit_email%"${commit_email##*[![:space:]]}"}"
+  for agent_email in "${agent_emails[@]}"; do
+    # An empty list entry matches nothing, so a blank line in the commit
+    # list is never an agent email. Defense in depth: the list above holds
+    # no empty entry; this check stays so that a new entry cannot make a
+    # blank commit line count as an agent commit.
+    if [[ -z "$agent_email" ]]; then
+      continue
+    fi
+    agent_lower="$(printf '%s' "$agent_email" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+    if [[ "$commit_email" == "$agent_lower" ]]; then
+      ai_by_commit=1
+    fi
+  done
+done <<<"$commits_lower"
 
 if [[ "$ai_by_body" -eq 0 && "$ai_by_commit" -eq 0 ]]; then
   echo "check-ai-pr-spec: no AI signal; the pull request is a person's pull request and needs no change link"
