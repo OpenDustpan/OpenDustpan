@@ -63,10 +63,14 @@ signature in a path segment. The owner chose this on 2026-12-16 (RFC 137 option
    more than one grant, so the audit entries name the grants (decision 10). The URL key is
    HKDF-SHA-256 of the session key version, with the whole HKDF info equal
    to the label `opendustpan plugin-download-url v1` and no salt (ADR 420
-   decision 3.2). The MAC is HMAC-SHA-256 with that key over, in fixed order
-   with a length prefix for each field: the label
-   `opendustpan plugin-download-url v1`, the prefix `pu1`, the key ID and
-   the payload. So a MAC made for another purpose or another version never
+   decision 3.2). The ring derives it; the signer never sees it. The signer
+   builds the message m: in fixed order, with a length prefix for each
+   field, `pu1`, the namespace ID, the plugin name, the version, the expiry,
+   the issuer principal ID and the issuance ID. It calls
+   `PurposeKey.MAC(m)` to sign and `PurposeKey.Verify(m, mac)` to verify.
+   The ring adds the label and the key ID to the MAC input, and `Verify`
+   checks the 32-byte length and compares in constant time (the #5099
+   Contract). So a MAC made for another purpose or another version never
    matches. The
    payload holds no secret: it is integrity-protected, not encrypted, and the
    docs say so. The payload has no platform, so one URL serves each platform of
@@ -97,8 +101,9 @@ signature in a path segment. The owner chose this on 2026-12-16 (RFC 137 option
    the branch work/dec16-session-key-ring implements it, and this change depends on it.
    - **Sign.** The signer takes the version that seals now (the newest
      version after its `SealsFrom`) and writes its ID into the token.
-   - **Verify.** The verifier accepts a key ID of any version that the ring
-     holds and that is not retired. A key ID that the replica does not hold
+   - **Verify.** The verifier checks the key ID with
+     `session.ValidKeyID` (form `^sk-[a-z0-9]{20}$`) and accepts a key ID of
+     any version that the ring holds and that is not retired. A key ID that the replica does not hold
      makes the ring reload once, with the on-demand bound of the ring
      (`session.KeyOnDemandReloadEvery`, 10 seconds).
    - **What a ring change does to issued URLs.** Adding a version does not
@@ -106,23 +111,37 @@ signature in a path segment. The owner chose this on 2026-12-16 (RFC 137 option
      retires or until they expire. Retiring a version ends each URL that it
      signed, on each replica within `session.KeyReloadInterval`. The docs
      page says both.
-   - **Purpose separation.** The ring hands out no raw key bytes. The ring
-     change exposes the NEW port `session.PurposeKeys` (Contract), which
-     derives a key for one purpose from a fixed set of purpose labels. The
-     session cookies use the raw version key with AES-GCM and the cookie name
-     as associated data. The URL uses a derived key with HMAC-SHA256 and a
-     purpose field. So a URL token never opens as a cookie, and a cookie
-     value never verifies as a URL. A hostile test covers each direction.
-   - **No key-encryption key.** The ring cannot start without one. Discovery
-     then answers 503 with code `secret.key-not-configured`, and the download
-     route refuses each request: the server issues no URL that it could not
-     check.
-   - **Validity against the ring.** ADR 420 decision 5 asks that a value of
-     a purpose is valid for a shorter time than the time between the last
-     seal of a version and its retirement. A URL is valid for at most 360
-     seconds. The ring change sets that gap; a start check of the signer
-     refuses a ring whose gap is 360 seconds or less, so a normal rotation
-     never ends a valid URL.
+   - **Purpose separation.** The ring hands out no raw key bytes. The signer
+     uses the port `session.PurposeKeys` of the ring change (#5099, branch
+     work/dec16-session-key-ring), cited in the Contract below as is.
+     `session.Purpose` is a closed struct with an unexported label; the
+     signer passes `session.PurposePluginDownloadURL` and takes no label
+     from any caller. The session cookies use the raw version key with
+     AES-GCM and the cookie name as associated data. The URL uses a purpose
+     key with HMAC-SHA256. So a URL token never opens as a cookie, and a
+     cookie value never verifies as a URL. A hostile test covers each
+     direction.
+   - **No ring.** #5099 `NewRing` returns `ErrInvalid` for a nil field,
+     `Wrapper` included, so a server with no key-encryption key has no ring.
+     #5099 does not say whether such a server starts. If it starts, it builds
+     no signer. Discovery then answers 503 with code
+     `secret.key-not-configured` and a denied audit entry, and the download
+     route answers 503 with the same code and a denied audit entry. The
+     server issues no URL that it could not check.
+   - **Errors of the ring.** `SigningKey` returning `ErrNoSealingKey` (no
+     version seals now) gives 503 with code `secret.key-not-configured` and
+     a denied entry at discovery. Each error of `VerifyingKey`
+     (`ErrInvalid`, `ErrPurposeKeyUnknown`) and `ErrPurposeMAC` of
+     `PurposeKey.Verify` gives 403 `registry.signature-invalid` and a
+     denied entry at download.
+   - **Validity against the ring (start check).** ADR 420 decision 5 asks
+     that a value of a purpose is valid for a shorter time than the time
+     between the last seal of a version and its retirement.
+     `NewPluginURLSigner` calls `keys.SealToRetire()` and returns
+     `ErrInvalid` when it is not greater than `PluginURLValidity +
+     PluginURLClockSkew` (the constants, 300 s + 60 s). The server start
+     then fails with that error. #5099 sets the gap to `MaxLengthBound` plus
+     the reload interval (7 days and 60 seconds).
    - **Restore.** A backup holds no session key version, and a restore makes
      a new ring. So a restore ends each issued URL, as it ends each session.
      The docs page says so.
@@ -154,8 +173,8 @@ signature in a path segment. The owner chose this on 2026-12-16 (RFC 137 option
     denied entry: the issuer principal from the payload, the grant IDs that
     `Explain` names at the time of the download, the issuance ID, the platform and the outcome. Each refused verify writes a denied
     entry through the shared denial limiter, with the reason (malformed,
-    unknown or retired key ID, wrong purpose, bad MAC, expired, file name
-    mismatch) and the key ID when the token parses. An entry for a token
+    unknown or retired key ID, bad MAC, expired, file name mismatch: the
+    reason sentinels of the Contract) and the key ID when the token parses. An entry for a token
     that fails the signature check names no field of the payload, because a field of an
     unchecked payload is not a fact. No entry, log line, metric label or error
     text holds the token or the MAC.
@@ -197,19 +216,20 @@ signature in a path segment. The owner chose this on 2026-12-16 (RFC 137 option
   checks each field with the allowlists of decision 2 and a non-zero
   expiry. The NEW type `PluginURLSigner` holds an unexported
   `session.PurposeKeys`; only `NewPluginURLSigner` makes one, and it refuses a
-  nil ring. The purpose label is an unexported constant of the signer, so no
-  caller can ask the ring for the key of another purpose through it. `Sign` takes `pluginURLClaims` only, so no caller can sign a
+  nil ring and a ring whose `SealToRetire` is too short (decision 7). The
+  signer passes `session.PurposePluginDownloadURL` itself, and no exported
+  function of `pkg/registry` takes a `session.Purpose` or a label string, so
+  no caller can ask the ring for the key of another purpose through it. `Sign` takes `pluginURLClaims` only, so no caller can sign a
   free-form value.
 - `Verify` returns the NEW type `VerifiedPluginURL`, which has unexported
   fields and no exported constructor. `service.StreamSignedPluginArchive`
   takes a `VerifiedPluginURL`, so no code path can stream a signed download
   with a token that was not verified. This makes the bug class "the handler
   forgets to verify" impossible by type, not by a check.
-- The derived key bytes live only in the NEW unexported type `purposeKey`
-  of `pkg/session`, which has no exported field and no `String`, `GoString`
-  or `LogValue` method that prints them (`LogValue` returns the key ID only).
-  The signer gets them only as an `hmac` hash from `purposeKey.MAC`, so the
-  signer never holds the bytes.
+- The derived key bytes stay in the ring: `session.PurposeKey` (#5099) has
+  unexported fields and gives only `KeyID`, `MAC(payload)` and
+  `Verify(payload, mac)`. Its `String`, `GoString` and `LogValue` give the
+  label and the key ID only. The signer never holds the bytes.
 - The check of the archive name against the claims stays a check: no type can
   make the CLI send a name that matches. A mutation test removes it.
 - No call site needs a rewrite: the change adds routes and types.
@@ -251,7 +271,8 @@ signature in a path segment. The owner chose this on 2026-12-16 (RFC 137 option
   namespace, no `registry:read`, an unknown plugin or version, a revoked
   version. Error code in the audit entry: `registry.not-found`.
 - 503, `{"code": 503, "message": "..."}` with code `secret.key-not-configured`
-  in the audit entry: no key-encryption key.
+  in the audit entry: the server has no signer (no session key ring), or
+  `SigningKey` returns `session.ErrNoSealingKey`.
 - No paging, no ETag. `Cache-Control: no-store`.
 
 `GET /api/registry/packages?name=<name>&limit=<n>&continuationToken=<namespace>`
@@ -297,9 +318,17 @@ values `registry.pluginURLValiditySeconds` (300) and
 ```go
 // pkg/registry/pluginurl.go (NEW file)
 type PluginURLSigner struct{ /* unexported */ }
-func NewPluginURLSigner(keys session.PurposeKeys, now func() time.Time) (*PluginURLSigner, error) // ErrInvalid
-func (s *PluginURLSigner) Sign(c pluginURLClaims) (PluginURL, error)          // ErrInvalid
-func (s *PluginURLSigner) Verify(token, file string) (VerifiedPluginURL, error) // ErrSignatureInvalid
+const PluginURLValidity = 300 * time.Second
+const PluginURLClockSkew = 60 * time.Second
+// NewPluginURLSigner returns ErrInvalid for a nil keys or now, and when
+// keys.SealToRetire() is not greater than PluginURLValidity+PluginURLClockSkew.
+func NewPluginURLSigner(keys session.PurposeKeys, now func() time.Time) (*PluginURLSigner, error)
+// Sign returns ErrInvalid for claims outside their allowlists, and wraps
+// session.ErrNoSealingKey.
+func (s *PluginURLSigner) Sign(ctx context.Context, c pluginURLClaims) (PluginURL, error)
+// Verify returns an error that wraps ErrSignatureInvalid and one reason
+// sentinel below.
+func (s *PluginURLSigner) Verify(ctx context.Context, token, file string) (VerifiedPluginURL, error)
 type PluginURL struct{ Token string; ExpiresAt time.Time }
 type VerifiedPluginURL struct{ /* unexported */ }
 func (v VerifiedPluginURL) Namespace() namespace.ID
@@ -310,37 +339,35 @@ func (v VerifiedPluginURL) Issuer() (principalID, issuanceID string)
 
 var ErrSignatureInvalid = errors.New("registry: plugin URL signature is not valid")
 
-// pkg/session (NEW port; the branch work/dec16-session-key-ring implements it)
-type Purpose string // unexported set of labels; the first is "opendustpan plugin-download-url v1"
-const PurposePluginDownloadURL Purpose = "opendustpan plugin-download-url v1"
-type PurposeKeys interface {
-	// SealingKey returns the key of purpose p from the version that seals now,
-	// with the ID of that version. It returns ErrInvalid for an unknown purpose
-	// and secret.ErrKeyNotConfigured when the ring has no key-encryption key.
-	SealingKey(ctx context.Context, p Purpose) (PurposeKey, error)
-	// Key returns the key of purpose p from the version keyID. It returns
-	// ErrCookieKeyUnknown for a version that the ring does not hold or that it
-	// retired, after at most one on-demand reload, and ErrInvalid for an
-	// unknown purpose.
-	Key(ctx context.Context, p Purpose, keyID string) (PurposeKey, error)
-}
-type PurposeKey struct{ /* unexported: key ID and the derived bytes */ }
-func (k PurposeKey) ID() string
-func (k PurposeKey) MAC() hash.Hash // HMAC-SHA256 with the derived key
+// Reason sentinels; each wraps ErrSignatureInvalid. The audit entry of a
+// refused verify names the reason.
+var (
+	ErrURLMalformed    = fmt.Errorf("%w: malformed", ErrSignatureInvalid)              // form, length, prefix, ValidKeyID
+	ErrURLKeyUnknown   = fmt.Errorf("%w: key unknown or retired", ErrSignatureInvalid) // a VerifyingKey error
+	ErrURLMAC          = fmt.Errorf("%w: MAC does not verify", ErrSignatureInvalid)    // session.ErrPurposeMAC
+	ErrURLExpired      = fmt.Errorf("%w: expired", ErrSignatureInvalid)
+	ErrURLFileMismatch = fmt.Errorf("%w: file name does not match", ErrSignatureInvalid)
+)
+
+// pkg/session: the Contract of #5099 (branch work/dec16-session-key-ring,
+// openspec/changes/session-key-ring/design.md, head 4986328), cited as is and
+// not redefined here: the closed struct Purpose with
+// PurposePluginDownloadURL; PurposeKey with unexported fields, KeyID(),
+// MAC(payload) []byte and Verify(payload, mac) error; the port PurposeKeys
+// with SigningKey, VerifyingKey and SealToRetire; ValidKeyID; and the errors
+// ErrPurposeKeyUnknown, ErrPurposeMAC and ErrNoSealingKey.
 
 // internal/registry/service
+var ErrNoSigner = errors.New("registry: no plugin URL signer") // NEW; the server has no session key ring
 func (s *Service) ResolvePluginPackage(ctx context.Context, c *Caller, req PluginPackageRequest) (PluginPackage, error)
-	// ErrNotFound, ErrInvalid, ErrAuthorizeFailed, secret.ErrKeyNotConfigured
+	// ErrNotFound, ErrInvalid, ErrAuthorizeFailed, ErrNoSigner, session.ErrNoSealingKey
 func (s *Service) ListPluginPackages(ctx context.Context, c *Caller, req PluginPackageList) (PluginPackagePage, error)
-	// ErrInvalid, ErrAuthorizeFailed, secret.ErrKeyNotConfigured
+	// ErrInvalid, ErrAuthorizeFailed, ErrNoSigner, session.ErrNoSealingKey
 func (s *Service) StreamSignedPluginArchive(ctx context.Context, v registry.VerifiedPluginURL, w PluginWriter) error
 	// ErrNotFound, ErrVersionRevoked, ErrIntegrity, ErrSpoolsBusy
 ```
 
-The conformance suite `pkg/session/sessiontest` gets the cases of
-`PurposeKeys` in the ring change: the same version and purpose give the same
-key on two rings over one store; two purposes give different keys; a retired
-version gives `ErrCookieKeyUnknown`; an unknown purpose gives `ErrInvalid`.
+The conformance suite of `PurposeKeys` belongs to #5099.
 
 ### Stored schema
 
@@ -386,17 +413,17 @@ which sends the input straight to that layer as if each other layer failed.
 | Encode | The claims hold the namespace ID from the store, never the name of the request. | Rename a namespace after an issue; the URL still names the same namespace ID and downloads the same release. |
 | Limit | Expiry fixed to 300 seconds; scope is one namespace, plugin and version. | Sign, then verify with a file name of another version; expect `ErrSignatureInvalid`. |
 | Authorize | `registry:read` on `namespace/<ID>` at issue, and again at download for the issuer. | Revoke the grant between issue and download; expect 404 and a denied audit entry that names the issuer and the grant. |
-| Fail closed and record | Revoked, unknown state, missing key-encryption key, authorizer error: refuse and audit through the denial limiter. | An authorizer that returns an error; expect `ErrAuthorizeFailed`, no URL, one denied entry. An unknown state value in the store row; expect refusal. |
+| Fail closed and record | Revoked, unknown state, no signer (no ring), `ErrNoSealingKey`, authorizer error: refuse and audit through the denial limiter. | An authorizer that returns an error; expect `ErrAuthorizeFailed`, no URL, one denied entry. An unknown state value in the store row; expect refusal. |
 
 ### Signer (NEW file `pkg/registry/pluginurl.go`)
 
 | Step | Guard | Hostile test |
 | --- | --- | --- |
-| Boundary check | Token: `^pu1\.sk-[A-Za-z0-9]{1,40}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$`, at most 512 bytes; file name allowlist. | Table: 513 bytes, padding `=`, `v1.` (a sealed session value), `pu2.`, three dots, empty MAC, `%00`, a file name with `/`. Expect `ErrSignatureInvalid` before any MAC work. |
-| Encode | Length-prefixed fields in fixed order; HMAC-SHA256; `hmac.Equal`. | Move one byte from the plugin field to the version field with equal total length; expect refusal. Flip each byte of the MAC; expect refusal. |
+| Boundary check | Token: `^pu1\.sk-[a-z0-9]{20}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$`, at most 512 bytes, then `session.ValidKeyID` on the key ID; file name allowlist. | Table: 513 bytes, padding `=`, `v1.` (a sealed session value), `pu2.`, key ID `sk-AAAA`, three dots, an empty MAC, `%00`, a file name with `/`. Expect `ErrURLMalformed` before any ring call. |
+| Encode | The message m is length-prefixed in fixed order (`pu1`, namespace ID, plugin, version, expiry, issuer, issuance ID); `PurposeKey.MAC(m)` and `PurposeKey.Verify(m, mac)`; the ring adds the label and the key ID, checks the length and compares in constant time. | Move one byte from the plugin field to the version field with equal total length; flip each byte of the MAC; a 31-byte MAC. Expect `ErrURLMAC`. |
 | Limit | Expiry after now and at most now plus 360 seconds. | Expiry at now, now minus 1, now plus 361; expect refusal. A URL whose key version is retired in a fake ring; expect refusal. |
-| Authorize | The key ID must name a version that the ring holds and has not retired; the purpose label must be the plugin download URL label. | A token with an unknown key ID; a token whose MAC uses the key of another purpose; a session cookie value sent as the token; a URL token sent as the session cookie to `sessionauth` and to `Sealer.OpenAccess`. Expect refusal in each direction. |
-| Fail closed | A signer with no ring, a ring error, an unknown format label: error. | `NewPluginURLSigner(nil, …)`; a fake ring that returns an error; a token that starts with `v1.`. Expect `ErrInvalid` or `ErrSignatureInvalid`. |
+| Authorize | `VerifyingKey` must return a key for the key ID: a version that the ring holds and has not retired. | An unknown key ID and a retired version in a fake ring (`ErrURLKeyUnknown`); a sealed session value sent as the token (`ErrURLMalformed`); a URL token sent as the session cookie to `sessionauth` (no session). |
+| Fail closed | A signer with no ring or a short `SealToRetire` does not start; a ring error refuses. | `NewPluginURLSigner(nil, …)`; a fake ring with `SealToRetire` 360 s (`ErrInvalid`) and 361 s (accepted); a fake ring that returns an error. |
 
 ### Download handler (`internal/api/registry`)
 
@@ -468,7 +495,7 @@ S-->>C: archive bytes
 | Step | Failure | Retry | State after |
 | --- | --- | --- | --- |
 | Discovery | Database outage. | The CLI fails; run the command again. | No URL issued, no audit entry (the audit write fails too); the error log names the cause. |
-| Discovery | No key-encryption key. | Operator configures the key. | 503; no URL issued. |
+| Discovery | No session key ring (no signer), or no version seals now. | Operator configures the key-encryption key; the ring adds a version. | 503; denied entry; no URL issued. |
 | Download | The URL expired during a slow CI step between discovery and download. | Run the command again. | 403; denied entry. |
 | Download | The session key version of the URL was retired. | Run the command again (the new URL uses the version that seals now). | 403; denied entry with the key ID. |
 | Fallback B | The Pulumi CLI fails after the download. | Run the command again. | Temporary directory deleted; exit code of the Pulumi CLI. |

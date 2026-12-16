@@ -50,7 +50,7 @@ When a caller asks `GET /api/registry/packages?name={name}`, the server SHALL an
 
 ### Requirement: Signed plugin URL
 
-The server SHALL sign each plugin download URL with HMAC-SHA256 over the namespace ID, the plugin, the version, the expiry, the issuer principal ID, the issuance ID and the key ID, SHALL put the signature in a path segment, and SHALL accept it for at most 360 seconds.
+The server SHALL sign each plugin download URL with the purpose key of the session key ring, over a length-prefixed message of the prefix `pu1`, the namespace ID, the plugin, the version, the expiry, the issuer principal ID and the issuance ID, to which the ring adds the purpose label and the key ID. The server SHALL put the signature in a path segment, and SHALL accept it for at most 360 seconds.
 
 #### Scenario: URL covers each platform of the version
 - **WHEN** the Pulumi CLI appends `pulumi-resource-payments-v1.0.0-darwin-arm64.tar.gz` to a URL issued for `acme/payments` version `1.0.0`
