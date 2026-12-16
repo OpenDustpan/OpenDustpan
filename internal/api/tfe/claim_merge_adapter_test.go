@@ -95,7 +95,8 @@ func TestClaimMergeAdapter_HostileInput(t *testing.T) {
 	blobs := sealedTestBlobs(t)
 	svc := sealedTestWorkspaces(t, store, namespaces, sealedTestSecrets(t, store, namespaces), blobs)
 	ws := sealedTestWorkspace(t, store, namespaces, svc)
-	handler := newTwoTokenHandler(t, svc, newFakeGuard(nil))
+	records := newTestAudit()
+	handler := newTwoTokenHandlerWithAudit(t, svc, newFakeGuard(nil), records)
 	path := "/api/v2/workspaces/" + ws.ID.String()
 	create := func(token, body string) createTestResource {
 		req := createStateRequest(
@@ -185,10 +186,26 @@ func TestClaimMergeAdapter_HostileInput(t *testing.T) {
 			t.Fatalf("upload = %d, want %d: %s", result.Code, status, result.Body)
 		}
 	}
+	badJSON := create("token-job-a", "{")
+	send(badJSON.Attributes.UploadURL, "{", 422)
+	badLineage := strings.Replace(body("a"), "seed-lineage", "wrong", 1)
+	wrong := create("token-job-a", badLineage)
+	send(wrong.Attributes.UploadURL, badLineage, 423)
+	expired := create("token-job-a", body("a"))
 	send(strings.Replace(a.Attributes.UploadURL, a.ID, b.ID, 1), body("a"), 403)
+	checkDeniedUpload(t, records, "state-upload-capability", "", "")
 	checkRefusedMerge(t, store, ns.Fence(), a.ID, base.ID)
 	send(a.Attributes.UploadURL, body("a"), 200)
 	send(a.Attributes.UploadURL, body("b"), 403)
+	checkDeniedUpload(t, records, "tester", "job-a", a.ID)
+	checkEndedClaim(
+		t,
+		registry,
+		ns.Fence(),
+		svc,
+		ws.ID,
+		func() { send(expired.Attributes.UploadURL, body("a"), 409) },
+	)
 	currentReq := authenticatedGet(t, path+"/current-state-version")
 	currentReq.Header.Set("Authorization", "Bearer token-job")
 	current := httptest.NewRecorder()
@@ -328,5 +345,53 @@ func checkMergedSealing(t *testing.T, env sealedTestEnv, id string) {
 			"input",
 			fmt.Sprintf("/resources/%d/instances/0/attributes/input", i),
 		)
+	}
+}
+
+func checkDeniedUpload(t *testing.T, records *testAudit, subject, job, version string) {
+	t.Helper()
+	listing, err := records.List(t.Context(), "acme", audit.Page{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for i := range listing.Entries {
+		e := &listing.Entries[i]
+		if e.Subject == subject && e.JobID == job && e.Version == version && e.Reason != "" &&
+			e.Action == string(identity.ActionUnitWrite) && e.Outcome == audit.OutcomeDenied {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("got %d refusal records for %s", count, subject)
+	}
+}
+
+func checkEndedClaim(
+	t *testing.T,
+	registry *workspace.ClaimRegistry,
+	fence namespace.Fence,
+	svc *workspace.Service,
+	id workspace.ID,
+	send func(),
+) {
+	t.Helper()
+	before, err := svc.Current(t.Context(), id)
+	if err != nil || before.Serial != 5 {
+		t.Fatal("missing first merge")
+	}
+	if n, err := registry.ReleaseByJob(
+		t.Context(),
+		fence,
+		"job-a",
+		before.CreatedAt.Add(time.Second),
+	); err != nil ||
+		n != 1 {
+		t.Fatalf("release = %d, %v", n, err)
+	}
+	send()
+	after, err := svc.Current(t.Context(), id)
+	if err != nil || after.ID != before.ID {
+		t.Fatal("ended claim changed state")
 	}
 }
