@@ -154,7 +154,15 @@ func (h *Handler) applyRule(w http.ResponseWriter, r *http.Request, p identity.P
 	}
 	entry := auditEntry(r, p, obj, identity.ActionUnitManageSharing, "")
 	if r.Method == http.MethodDelete {
-		if err := svc.Remove(ctx, p, obj, outputshare.ID(r.PathValue("rule_id")), entry); err != nil {
+		id := outputshare.ID(r.PathValue("rule_id"))
+		// Check the rule ID against its allowlist at the boundary.
+		// Defense in depth: RuleService.Remove and the store adapter check the
+		// ID too; this check stays so that a service or an adapter that skips
+		// its check cannot receive a hostile ID from this route.
+		if err := id.Validate(); err != nil {
+			return err
+		}
+		if err := svc.Remove(ctx, p, obj, id, entry); err != nil {
 			return err
 		}
 		w.WriteHeader(http.StatusNoContent)

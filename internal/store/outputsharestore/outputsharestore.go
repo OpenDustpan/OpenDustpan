@@ -173,6 +173,9 @@ func Put(ctx context.Context, tx Lookup, r outputshare.Rule, row Insert) error {
 	}
 
 	// Defense in depth: refuse a foreign ID before looking up any consumer.
+	// CheckPut (through Rule.Validate), the rule service, the handler and the
+	// SQL CHECK constraint refuse such a rule too; this check stays so that a
+	// caller that skips CheckPut cannot make Put look up another namespace.
 	if r.CrossNamespace() {
 		return fmt.Errorf("%w: consumer outside the producer namespace", outputshare.ErrInvalid)
 	}

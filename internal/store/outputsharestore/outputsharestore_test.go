@@ -1,6 +1,7 @@
 package outputsharestore_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -86,5 +87,105 @@ func TestCheckPutRefusesHostileConsumers(t *testing.T) {
 		if _, err = outputsharestore.CheckPut(rule(id), fence, entry); !errors.Is(err, outputshare.ErrInvalid) {
 			t.Fatalf("CheckPut with the consumer ID %q = %v, want ErrInvalid", id, err)
 		}
+	}
+}
+
+// lookupSpy is a Lookup that finds each object and records each call.
+type lookupSpy struct {
+	calls []string
+}
+
+func (l *lookupSpy) UnitExists(_ context.Context, ns namespace.Name, id string) (bool, error) {
+	l.calls = append(l.calls, "unit-exists "+ns.String()+"/"+id)
+	return true, nil
+}
+
+func (l *lookupSpy) CollectionExists(_ context.Context, ns namespace.Name, id string) (bool, error) {
+	l.calls = append(l.calls, "collection-exists "+ns.String()+"/"+id)
+	return true, nil
+}
+
+func (l *lookupSpy) UnitID(_ context.Context, ns namespace.Name, tool, name string) (string, bool, error) {
+	l.calls = append(l.calls, "unit-id "+ns.String()+"/"+tool+"/"+name)
+	return "ws-a", true, nil
+}
+
+func (l *lookupSpy) CollectionID(_ context.Context, ns namespace.Name, key string) (string, bool, error) {
+	l.calls = append(l.calls, "collection-id "+ns.String()+"/"+key)
+	return "col-a", true, nil
+}
+
+func (l *lookupSpy) Count(_ context.Context, _ outputsharestore.Key) (int64, error) {
+	l.calls = append(l.calls, "count")
+	return 0, nil
+}
+
+func (l *lookupSpy) Insert(_ context.Context, _ outputsharestore.Insert) (int64, error) {
+	l.calls = append(l.calls, "insert")
+	return 1, nil
+}
+
+// TestPutRefusesAConsumerOfAnotherNamespace sends a rule with a consumer of
+// another namespace straight to Put, as if CheckPut, the service and the
+// handler had passed it. Put must refuse it before it looks up the consumer.
+func TestPutRefusesAConsumerOfAnotherNamespace(t *testing.T) {
+	t.Parallel()
+
+	unit, err := identity.UnitObject("opentofu", "acme", "a")
+	if err != nil {
+		t.Fatalf("unit object: %v", err)
+	}
+
+	for _, c := range []outputshare.Consumer{
+		{Kind: outputshare.ConsumerNamespace, Namespace: "beta", ID: ""},
+		{Kind: outputshare.ConsumerUnit, Namespace: "beta", ID: "ws-b"},
+		{Kind: outputshare.ConsumerCollection, Namespace: "beta", ID: "col-b"},
+	} {
+		rule := outputshare.Rule{
+			CreatedAt: time.Time{}, ID: "rule-001", CreatedBy: "tester", Producer: unit.WithUnitID("ws-a"), Consumer: c,
+		}
+		row := outputsharestore.Insert{Namespace: "acme", ID: "rule-001", ProducerKind: "unit", ProducerID: "ws-a"}
+		spy := new(lookupSpy)
+		if err := outputsharestore.Put(t.Context(), spy, rule, row); !errors.Is(err, outputshare.ErrInvalid) {
+			t.Fatalf("Put with the consumer %s = %v, want ErrInvalid", c, err)
+		}
+
+		for _, call := range spy.calls {
+			if strings.Contains(call, "beta") || call == "insert" || call == "count" {
+				t.Fatalf("Put with the consumer %s called %q", c, call)
+			}
+		}
+	}
+}
+
+// TestFindArgsDropsTheNamespaceForAnotherNamespace sends a consumer of
+// another namespace straight to FindArgs, as if the SQL filter and the
+// callers did not exist. The namespace argument must be empty, so that the
+// cover query matches no rule.
+func TestFindArgsDropsTheNamespaceForAnotherNamespace(t *testing.T) {
+	t.Parallel()
+
+	producerUnit, err := identity.UnitObject("opentofu", "acme", "a")
+	if err != nil {
+		t.Fatalf("unit object: %v", err)
+	}
+
+	consumerUnit, err := identity.UnitObject("opentofu", "beta", "b")
+	if err != nil {
+		t.Fatalf("unit object: %v", err)
+	}
+
+	producer := outputshare.Placement{Unit: producerUnit.WithUnitID("ws-a"), Collection: identity.Object{}}
+	same := outputshare.Placement{Unit: producerUnit.WithUnitID("ws-c"), Collection: identity.Object{}}
+	other := outputshare.Placement{Unit: consumerUnit.WithUnitID("ws-b"), Collection: identity.Object{}}
+
+	args, ns, err := outputsharestore.FindArgs(producer, same)
+	if err != nil || args.Namespace != "acme" || ns != "acme" {
+		t.Fatalf("FindArgs in one namespace = %+v %q %v, want the namespace acme", args, ns, err)
+	}
+
+	args, _, err = outputsharestore.FindArgs(producer, other)
+	if err != nil || args.Namespace != "" {
+		t.Fatalf("FindArgs for another namespace = %+v %v, want an empty namespace argument", args, err)
 	}
 }
