@@ -762,3 +762,26 @@ func TestRecorderAppliesTheConfiguredLogRetention(t *testing.T) {
 		t.Fatalf("log expiry - creation = %s, want %s", got, period)
 	}
 }
+
+func TestJobCancelRollback(t *testing.T) {
+	t.Parallel()
+	jobtest.RunCancelRollback(t, func(t *testing.T) jobtest.CancelFault {
+		t.Helper()
+		r := newRecorderHarness(t)
+		exec := func(q string) {
+			t.Helper()
+			if err := r.store.ExecForTest(t.Context(), q); err != nil {
+				t.Fatalf("change the job fault: %v", err)
+			}
+		}
+
+		return jobtest.CancelFault{
+			Harness: r.h.Harness,
+			Fail: func() {
+				exec(`CREATE TRIGGER fail_job AFTER UPDATE ON jobs
+BEGIN SELECT RAISE(ABORT, 'forced job failure'); END`)
+			},
+			Restore: func() { exec("DROP TRIGGER fail_job") },
+		}
+	})
+}
