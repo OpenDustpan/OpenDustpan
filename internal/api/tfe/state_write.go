@@ -388,20 +388,7 @@ func (h *Handler) uploadState(
 	ctx = workspace.WithBudget(ctx, release)
 
 	if _, err := h.workspaces.MergeStateUpload(ctx, id, tok, r.Body); err != nil {
-		// The server audits each call that reaches it, a refusal included. A
-		// refusal whose entry is lost answers 500, never the refusal alone.
-		if reason := uploadDenialReason(err); reason != "" {
-			if auditErr := h.appendUploadDenial(r, id, reason, err); auditErr != nil {
-				if !errors.Is(auditErr, errUploadAudit) {
-					h.failAudit(ctx)
-				}
-				h.writeInternal(ctx, w)
-
-				return
-			}
-		}
-
-		h.writeError(ctx, w, err)
+		h.writeUploadError(w, r, id, err)
 
 		return
 	}
@@ -429,19 +416,29 @@ func (h *Handler) recordCapabilityDenial(r *http.Request, reason string) {
 	)
 }
 
-func uploadDenialReason(err error) string {
-	if c, ok := classifyMerge(err); ok {
-		return c.code
+// A verified refusal whose audit entry is lost answers 500.
+func (h *Handler) writeUploadError(w http.ResponseWriter, r *http.Request, id workspace.StateVersionID, cause error) {
+	ctx := r.Context()
+	code, reason := errcode.StateVersionUploadDenied, cause.Error()
+	if c, ok := classifyMerge(cause); ok {
+		code, reason = c.code, c.code
+	} else if !errors.Is(cause, workspace.ErrUploadDenied) {
+		h.writeError(ctx, w, cause)
+		return
 	}
-	if errors.Is(err, workspace.ErrUploadDenied) {
-		return err.Error()
+	if err := h.appendUploadDenial(r, id, reason, code); err != nil {
+		if !errors.Is(err, errUploadAudit) {
+			h.failAudit(ctx)
+		}
+		h.writeInternal(ctx, w)
+		return
 	}
-	return ""
+	h.writeError(ctx, w, cause)
 }
 
 // appendUploadDenial attributes a verified capability to its stored holder.
 // The version can still be pending when the merge fails.
-func (h *Handler) appendUploadDenial(r *http.Request, id workspace.StateVersionID, reason string, cause error) error {
+func (h *Handler) appendUploadDenial(r *http.Request, id workspace.StateVersionID, reason, code string) error {
 	ctx := r.Context()
 
 	actor, err := h.workspaces.UploadActor(ctx, id)
@@ -468,10 +465,6 @@ func (h *Handler) appendUploadDenial(r *http.Request, id workspace.StateVersionI
 		JobID: actor.Job,
 	}
 
-	code := errcode.StateVersionUploadDenied
-	if class, ok := classifyMerge(cause); ok {
-		code = class.code
-	}
 	if !h.guard.RecordVersion(
 		ctx,
 		r,

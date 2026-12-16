@@ -190,7 +190,13 @@ func TestClaimMergeAdapter_HostileInput(t *testing.T) {
 		t.Fatalf("job base = %s, want %s", got, base.ID)
 	}
 	send(b.Attributes.UploadURL, body("b"), 200)
-	latest, err := svc.Current(ctx, ws.ID)
+	checkMergedInstances(t, svc, ws.ID)
+}
+
+func checkMergedInstances(t *testing.T, svc *workspace.Service, id workspace.ID) {
+	t.Helper()
+	ctx := t.Context()
+	latest, err := svc.Current(ctx, id)
 	if err != nil || latest.Serial != 6 {
 		t.Fatalf("serial = %d, error = %v", latest.Serial, err)
 	}
