@@ -177,6 +177,7 @@ func TestProbeFailsClosed(t *testing.T) {
 		{"canceled parent with an unreachable network", true, false, syscall.ENETUNREACH},
 		{"expired parent with an unreachable network", false, true, syscall.ENETUNREACH},
 		{"unknown error", false, false, errTestBoom},
+		{"timeout before the probe limit", false, false, context.DeadlineExceeded},
 		{"dns error", false, false, &net.DNSError{
 			UnwrapErr: nil, Err: "no such host", Name: "server.invalid", Server: "", IsTimeout: false,
 			IsTemporary: false, IsNotFound: true,
@@ -218,6 +219,37 @@ func TestProbeFailsClosed(t *testing.T) {
 
 			if res.Isolated {
 				t.Error("Probe reports isolated with no sign of a drop")
+			}
+		})
+	}
+}
+
+// TestProbeLateFailure models a dial result that the probe inspects after
+// its timer fires. A timer alone does not say why the connection failed.
+func TestProbeLateFailure(t *testing.T) {
+	t.Parallel()
+
+	dns := new(net.DNSError)
+	dns.Err = "lookup failed"
+	dns.UnwrapErr = context.DeadlineExceeded
+
+	for name, cause := range map[string]error{
+		"refused":          syscall.ECONNREFUSED,
+		"host unreachable": syscall.EHOSTUNREACH,
+		"canceled dial":    context.Canceled,
+		"unknown failure":  errTestBoom,
+		"DNS timeout":      dns,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
+				<-ctx.Done()
+				return nil, fmt.Errorf("dial: %w", cause)
+			}
+			res, err := runnerroute.ProbeWith(t.Context(), "10.20.0.2:443", time.Millisecond, dial)
+			if res.Isolated || !errors.Is(err, runnerroute.ErrNotProved) {
+				t.Fatalf("Probe = %+v, %v; want no isolation and ErrNotProved", res, err)
 			}
 		})
 	}

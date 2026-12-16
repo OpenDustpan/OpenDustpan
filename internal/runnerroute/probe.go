@@ -83,6 +83,8 @@ func Probe(ctx context.Context, addr string, limit time.Duration) (Result, error
 }
 
 func probeVia(ctx context.Context, addr string, limit time.Duration, dial dialFunc) (Result, error) {
+	// Defense in depth: require an IP literal even though the coordinator
+	// resolves the server address. A DNS failure cannot prove isolation.
 	ap, err := netip.ParseAddrPort(addr)
 	if err != nil || ap.Port() == 0 {
 		return Result{}, fmt.Errorf("%w: %q", errProbeAddress, addr)
@@ -118,8 +120,14 @@ func droppedBy(parent, dialCtx context.Context, err error) bool {
 		return false
 	}
 
-	if errors.Is(dialCtx.Err(), context.DeadlineExceeded) {
-		return true
+	if _, dns := errors.AsType[*net.DNSError](err); dns {
+		return false
+	}
+
+	// The timer can fire after the dial fails but before we inspect its
+	// result. Only a deadline error from the dial can prove a timeout.
+	if errors.Is(err, context.DeadlineExceeded) {
+		return errors.Is(dialCtx.Err(), context.DeadlineExceeded)
 	}
 
 	// A refused connection and an unreachable host are no proof: a host
