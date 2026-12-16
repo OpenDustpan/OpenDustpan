@@ -43,7 +43,15 @@ For a state change, send a JSON body such as `{"reason":"Bad defaults"}`.
 A deprecated version stays in the index. A yank retracts a version and
 removes it from the index. The archive stays available by URL. A revoke
 removes the version from the index and blocks the download with HTTP 409.
-A repeat in the same state succeeds and writes no second audit entry.
+A repeat in the same state succeeds and writes no second audit entry. A
+move to an earlier state answers 400 and a move out of `revoked` answers 409.
+Each of these refusals writes one denied audit entry. A download of a revoked
+version writes one denied audit entry too.
+
+The field `signatureVerifiedAtPublish` of a release says that the publish
+checked the signature with a key that the namespace trusted then. When the
+namespace removes that key, the field stays `true`, but the protocol serves no
+download of the release.
 
 ### Upload
 
@@ -204,8 +212,8 @@ example `server.internal` for a 500.
 | 404 | `registry.not-staged` | A token names a file that does not exist: upload the file again |
 | 409 | `registry.version-exists` | The version exists with other files |
 | 409 | `registry.key-exists` | A key with this fingerprint exists with other bytes |
-| 413 | `registry.too-large` | A file or a release is above the limit |
 | 409 | `registry.version-revoked` | The version is revoked |
+| 413 | `registry.too-large` | A file or a release is above the limit |
 | 422 | `registry.no-keys` | The namespace trusts no signing key |
 | 422 | `registry.signature-invalid` | The signature is not valid for the checksums file |
 | 422 | `registry.signature-untrusted-key` | No key of the namespace made the signature |

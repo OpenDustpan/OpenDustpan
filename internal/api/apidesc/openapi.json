@@ -7645,7 +7645,7 @@
           "name": {
             "type": "string"
           },
-          "signatureVerified": {
+          "signatureVerifiedAtPublish": {
             "type": "boolean"
           },
           "state": {
@@ -7663,7 +7663,7 @@
           "keyFingerprint",
           "kind",
           "name",
-          "signatureVerified",
+          "signatureVerifiedAtPublish",
           "state",
           "system",
           "version"

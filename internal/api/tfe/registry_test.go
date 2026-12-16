@@ -39,6 +39,26 @@ type fakeRegistry struct {
 	// releaseReads counts the calls of Release: a test of a refused request
 	// checks that the store was not read.
 	releaseReads int
+	// state is the state of every release that the fake returns.
+	state registry.State
+}
+
+// setState sets the state of every release that f returns.
+func (f *fakeRegistry) setState(s registry.State) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.state = s
+}
+
+// withState returns rel in the state that f holds.
+func (f *fakeRegistry) withState(rel registry.Release) registry.Release {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	rel.State = f.state
+
+	return rel
 }
 
 // fixtureRelease is the one release of acme/payments.
@@ -76,7 +96,10 @@ func (f *fakeRegistry) ServableReleases(_ context.Context, ns namespace.Name, na
 		return nil, registry.ErrNotFound
 	}
 
-	return []registry.Release{fixtureRelease()}, nil
+	rel := fixtureRelease()
+	rel.State = f.state
+
+	return []registry.Release{rel}, nil
 }
 
 func (f *fakeRegistry) Release(_ context.Context, ns namespace.Name, name, version string) (registry.Release, error) {
@@ -88,7 +111,7 @@ func (f *fakeRegistry) Release(_ context.Context, ns namespace.Name, name, versi
 		return registry.Release{}, registry.ErrNotFound
 	}
 
-	return fixtureRelease(), nil
+	return f.withState(fixtureRelease()), nil
 }
 
 // moduleHash is the SHA-256 of the archive of the module acme/vpc/aws 1.0.0.
@@ -127,7 +150,7 @@ func (f *fakeRegistry) ModuleRelease(
 		return registry.Release{}, registry.ErrNotFound
 	}
 
-	return fixtureModule(), nil
+	return f.withState(fixtureModule()), nil
 }
 
 func (f *fakeRegistry) OpenModuleFile(
@@ -191,7 +214,7 @@ func (f *fakeRegistry) reads() int {
 // newFakeRegistry returns the fake registry of acme/payments with its files.
 func newFakeRegistry() *fakeRegistry {
 	return &fakeRegistry{
-		mu: sync.Mutex{}, keyGone: false, releaseReads: 0,
+		mu: sync.Mutex{}, keyGone: false, releaseReads: 0, state: registry.Published,
 		files: map[string][]byte{
 			zipHash: []byte("zip"), sumsHash: []byte("sums"), sigHash: []byte("sig"), moduleHash: []byte("tgz!"),
 		},
@@ -301,6 +324,7 @@ const (
 // versionsWire, downloadWire and their parts decode the answers of the
 // registry protocol.
 type versionsWire struct {
+	Warnings []string      `json:"warnings"`
 	Versions []versionWire `json:"versions"`
 }
 

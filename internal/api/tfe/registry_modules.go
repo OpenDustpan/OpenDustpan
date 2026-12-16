@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/registry"
@@ -128,7 +127,7 @@ func (h *Handler) moduleVersions(w http.ResponseWriter, r *http.Request, _ ident
 // moduleDownload serves GET /v1/modules/{namespace}/{name}/{system}/{version}/download.
 // It answers 204 with the signed URL of the archive in X-Terraform-Get, as the
 // protocol asks.
-func (h *Handler) moduleDownload(w http.ResponseWriter, r *http.Request, _ identity.Principal, obj identity.Object) {
+func (h *Handler) moduleDownload(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
 	ctx := r.Context()
 	addr := moduleOf(r, obj.Namespace())
 
@@ -139,13 +138,12 @@ func (h *Handler) moduleDownload(w http.ResponseWriter, r *http.Request, _ ident
 		return
 	}
 	if rel.State == registry.Revoked {
-		h.writeRegistryError(
-			ctx,
-			w,
-			http.StatusConflict,
-			"version "+rel.Version+" is revoked",
-			errcode.RegistryVersionRevoked,
-		)
+		// Defense in depth: the service refuses every file of a revoked version
+		// when the client fetches it (OpenFile, OpenModuleFile). This check stays
+		// so that no signed URL of a revoked version is issued, and the client
+		// gets the 409 of the spec here. It does not rely on the file route.
+		h.refuseRevoked(ctx, w, r, p, obj, rel.Version)
+
 		return
 	}
 

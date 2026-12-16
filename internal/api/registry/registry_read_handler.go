@@ -9,14 +9,18 @@ import (
 )
 
 type versionDocument struct {
-	Kind              string        `json:"kind"`
-	Name              string        `json:"name"`
-	System            string        `json:"system"`
-	Version           string        `json:"version"`
-	State             string        `json:"state"`
-	KeyFingerprint    string        `json:"keyFingerprint"`
-	SignatureVerified bool          `json:"signatureVerified"`
-	Files             []releaseFile `json:"files"`
+	Kind           string `json:"kind"`
+	Name           string `json:"name"`
+	System         string `json:"system"`
+	Version        string `json:"version"`
+	State          string `json:"state"`
+	KeyFingerprint string `json:"keyFingerprint"`
+	// SignatureVerifiedAtPublish reports that the publish checked the
+	// signature with a key that the namespace trusted then. It does not say
+	// that the namespace still trusts the key: the protocol serves no download
+	// of a release whose key the namespace removed.
+	SignatureVerifiedAtPublish bool          `json:"signatureVerifiedAtPublish"`
+	Files                      []releaseFile `json:"files"`
 }
 type versionList struct {
 	Releases []versionDocument `json:"releases"`
@@ -28,14 +32,14 @@ func versionOf(rel registry.Release) versionDocument {
 		files = files[fixedFiles:]
 	}
 	return versionDocument{
-		Kind:              string(rel.Address.Kind),
-		Name:              rel.Address.Name,
-		System:            rel.Address.System,
-		Version:           rel.Version,
-		State:             rel.State.String(),
-		KeyFingerprint:    rel.KeyFingerprint,
-		SignatureVerified: rel.KeyFingerprint != "",
-		Files:             files,
+		Kind:                       string(rel.Address.Kind),
+		Name:                       rel.Address.Name,
+		System:                     rel.Address.System,
+		Version:                    rel.Version,
+		State:                      rel.State.String(),
+		KeyFingerprint:             rel.KeyFingerprint,
+		SignatureVerifiedAtPublish: rel.KeyFingerprint != "",
+		Files:                      files,
 	}
 }
 
