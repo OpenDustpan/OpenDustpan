@@ -319,13 +319,7 @@ type Input struct {
 func (s *Service) Create(
 	ctx context.Context, caller identity.Principal, e audit.Entry, ns namespace.Name, in Input,
 ) (trustrule.Rule, error) {
-	// A token of a trust rule always has a token ID. The second test stays so
-	// that a caller with a trust token and no ID never makes a rule.
-	if caller.TokenID != "" || caller.Credential == identity.CredentialTrustToken {
-		return trustrule.Rule{}, ErrSignInRequired
-	}
-
-	if err := requireFresh(ctx, s.freshGuard); err != nil {
+	if err := s.requireWriter(ctx, caller, ns); err != nil {
 		return trustrule.Rule{}, err
 	}
 
@@ -457,11 +451,7 @@ func (s *Service) List(ctx context.Context, ns namespace.Name) ([]trustrule.Rule
 func (s *Service) Delete(
 	ctx context.Context, caller identity.Principal, e audit.Entry, ns namespace.Name, id trustrule.ID,
 ) error {
-	if caller.TokenID != "" || caller.Credential == identity.CredentialTrustToken {
-		return ErrSignInRequired
-	}
-
-	if err := requireFresh(ctx, s.freshGuard); err != nil {
+	if err := s.requireWriter(ctx, caller, ns); err != nil {
 		return err
 	}
 

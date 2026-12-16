@@ -105,7 +105,7 @@ func (s *Service) changeBundle(
 	ctx context.Context, caller identity.Principal, ns namespace.Name,
 	do func(st trustrule.BundleStore, fence namespace.Fence) error,
 ) error {
-	if err := s.requireWriter(ctx, caller); err != nil {
+	if err := s.requireWriter(ctx, caller, ns); err != nil {
 		return err
 	}
 
@@ -150,10 +150,9 @@ func (s *Service) bundleRotateEntry(e audit.Entry, ns namespace.Name, f *trustru
 	return out
 }
 
-// requireWriter returns ErrSignInRequired for a caller that authenticated with
-// a stored access token or with a token of a trust rule, and the error of
-// requireFresh for a request with no fresh authentication.
-func (s *Service) requireWriter(ctx context.Context, caller identity.Principal) error {
+// requireWriter checks the credential, fresh sign-in and permission to
+// change trust rules in the target namespace.
+func (s *Service) requireWriter(ctx context.Context, caller identity.Principal, ns namespace.Name) error {
 	// A token of a trust rule always has a token ID. The second test stays so
 	// that a caller with a trust token and no ID never changes a rule or a
 	// bundle.
@@ -161,5 +160,15 @@ func (s *Service) requireWriter(ctx context.Context, caller identity.Principal) 
 		return ErrSignInRequired
 	}
 
-	return requireFresh(ctx, s.freshGuard)
+	if err := requireFresh(ctx, s.freshGuard); err != nil {
+		return err
+	}
+	// Defense in depth: a caller can reach the service without the route
+	// guard. Check the target namespace before reading any rule or bundle.
+	obj := identity.NamespaceObject(ns)
+	if err := s.authz.Authorize(ctx, caller, identity.ActionNamespaceManageTrustRules, obj); err != nil {
+		return fmt.Errorf("authorize trust rule write: %w", err)
+	}
+
+	return nil
 }
