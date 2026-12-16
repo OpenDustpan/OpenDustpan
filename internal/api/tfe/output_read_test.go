@@ -3,18 +3,24 @@ package tfe_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/api/tfe"
 	"opendustpan.org/opendustpan/internal/baseurl"
 	"opendustpan.org/opendustpan/internal/outputsharesvc"
+	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/inventory"
+	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/outputshare"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -313,6 +319,7 @@ func (jobTokenAuthenticator) AuthenticateToken(ctx context.Context, raw string) 
 
 	p.Credential = identity.CredentialJobToken
 	p.JobID = "job-1"
+	p.TokenExpiresAt = time.UnixMilli(1_790_000_000_000).Add(time.Hour)
 
 	return p, nil
 }
@@ -481,26 +488,104 @@ func TestOutputRoutesAnswerAHiddenProducerAsAnUnknownWorkspace(t *testing.T) {
 	}
 }
 
-type sharedJobChecker struct {
-	fail     error
-	scopeErr error
-	shared   bool
+type outputJobs struct {
+	job.Store
+
+	consumer identity.Object
 }
 
-func (c sharedJobChecker) SharedJobRead(_ context.Context, _ identity.Principal, _ identity.Object) (bool, error) {
-	return c.shared, c.scopeErr
+func (s outputJobs) Get(_ context.Context, id job.ID) (job.Job, error) {
+	if id != "job-1" {
+		return job.Job{}, job.ErrNotFound
+	}
+	var j job.Job
+	j.ID = id
+	j.Spec.Unit = s.consumer
+	j.State = job.StateRunning
+	j.StartedBy = "tester"
+	return j, nil
 }
 
-//nolint:gocritic // The port passes the request by value.
-func (c sharedJobChecker) CheckRead(_ context.Context, req outputshare.ReadRequest) (outputshare.Decision, error) {
-	if c.fail != nil {
-		return outputshare.Decision{}, c.fail
+type outputUnits struct{ inventory.Reader }
+
+func (outputUnits) GetUnit(_ context.Context, id string) (inventory.Entry, error) {
+	var e inventory.Entry
+	e.UnitID, e.Namespace = id, "acme"
+	switch id {
+	case "ws-test123":
+		e.Tool, e.Name = "opentofu", "web"
+	case "stk-1":
+		e.Tool, e.Name = "pulumi", "project/dev"
+	default:
+		return inventory.Entry{}, inventory.ErrUnitNotFound
 	}
-	if req.Secrets || req.Latest != "sv-test123" || req.Caller.JobTokenID() != "job-1" ||
-		req.Producer.Unit.UnitID() != "ws-test123" {
-		return outputshare.Decision{}, identity.ErrDenied
+	return e, nil
+}
+
+type outputRules struct {
+	outputshare.Store
+
+	missing bool
+}
+
+func (s outputRules) Find(_ context.Context, p, c outputshare.Placement) (outputshare.Rule, error) {
+	if s.missing || p.Unit.UnitID() != "ws-test123" || c.Unit.UnitID() != "stk-1" {
+		return outputshare.Rule{}, outputshare.ErrNoRule
 	}
-	return outputshare.Decision{Kind: outputshare.ReadByJob, Rule: "rule-1", Secrets: false}, nil
+	return outputshare.Rule{
+		CreatedAt: time.Time{},
+		ID:        "rule-1",
+		CreatedBy: "admin",
+		Producer:  p.Unit,
+		Consumer: outputshare.Consumer{
+			Kind:      outputshare.ConsumerUnit,
+			Namespace: c.Unit.Namespace(),
+			ID:        c.Unit.UnitID(),
+		},
+	}, nil
+}
+
+func sharedJobChecker(
+	t *testing.T,
+	auth identity.Authorizer,
+	ns namespace.Name,
+	failure error,
+) *outputsharesvc.Checker {
+	t.Helper()
+	consumer, err := identity.UnitObject("pulumi", ns, "project/dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules := outputRules{
+		Store:   nil,
+		missing: errors.Is(failure, identity.ErrDenied) || errors.Is(failure, outputsharesvc.ErrJobReadLimited),
+	}
+	reads, err := outputsharesvc.NewJobReads(
+		outputJobs{Store: nil, consumer: consumer.WithUnitID("stk-1")},
+		outputUnits{Reader: nil},
+		new(collection.Service),
+		rules,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries := new(memAuditStore)
+	if errors.Is(failure, outputsharesvc.ErrJobReadAudit) {
+		entries.err = failure
+	}
+	checker, err := outputsharesvc.NewChecker(outputsharesvc.CheckerConfig{
+		JobReads:   reads,
+		Authorizer: auth,
+		Namespaces: newTestNamespaces(t),
+		Audit:      entries,
+		Logger:     slog.New(slog.DiscardHandler),
+		Now:        func() time.Time { return time.UnixMilli(1_790_000_000_000) },
+		States:     stubStates{workspaces: sensitiveOutputsWorkspaces{stubWorkspaces: stubWorkspaces{}}, encrypted: ""},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return checker
 }
 
 func TestSharedJobOutputRoutes(t *testing.T) {
@@ -526,9 +611,16 @@ func TestSharedJobOutputRoutes(t *testing.T) {
 			handler := outputHandlerWithAuth(
 				t,
 				auth,
-				sharedJobChecker{fail: tc.failure, scopeErr: nil, shared: true},
+				sharedJobChecker(t, auth, "acme", tc.failure),
 				jobTokenAuthenticator{},
 			)
+			if tc.want == http.StatusTooManyRequests {
+				first := httptest.NewRecorder()
+				handler.ServeHTTP(first, stateRequest(t, tc.target))
+				if first.Code != http.StatusForbidden {
+					t.Fatalf("first denial = %d", first.Code)
+				}
+			}
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, stateRequest(t, tc.target))
 			if strings.Contains(rec.Body.String(), "s3cr3t") {
@@ -547,7 +639,7 @@ func TestSharedJobHidesAnotherNamespaceBeforeCheckingGrants(t *testing.T) {
 	handler := outputHandlerWithAuth(
 		t,
 		auth,
-		sharedJobChecker{fail: nil, scopeErr: outputshare.ErrUnknownProducer, shared: false},
+		sharedJobChecker(t, auth, "other", nil),
 		jobTokenAuthenticator{},
 	)
 	for _, target := range []string{outputsList, outputsCurrent + "greeting"} {

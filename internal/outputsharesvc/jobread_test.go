@@ -95,7 +95,8 @@ func newJobReadFixture(t *testing.T) *jobReadFixture {
 	req.Caller.Credential = identity.CredentialJobToken
 	req.Caller.TokenID = ""
 	req.Caller.JobID = "job-1"
-	req.Caller.TokenExpiresAt = time.Now().Add(time.Hour)
+	now := time.UnixMilli(1_790_000_000_000)
+	req.Caller.TokenExpiresAt = now.Add(time.Hour)
 	consumer, err := identity.UnitObject("pulumi", "acme", "project/test")
 	if err != nil {
 		t.Fatal(err)
@@ -130,7 +131,7 @@ func newJobReadFixture(t *testing.T) *jobReadFixture {
 		Namespaces: rig.ns,
 		Audit:      rig.audit,
 		Logger:     slog.New(slog.DiscardHandler),
-		Now:        nil,
+		Now:        func() time.Time { return now },
 		JobReads:   reads,
 	})
 	if err != nil {
