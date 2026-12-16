@@ -44,6 +44,7 @@ A deprecated version stays in the index. A yank retracts a version and
 removes it from the index. The archive stays available by URL. A revoke
 removes the version from the index and blocks the download with HTTP 409.
 A repeat in the same state succeeds and writes no second audit entry.
+See [Manage registry versions](../registry-lifecycle.md).
 
 ### Upload
 
