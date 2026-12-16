@@ -21,6 +21,14 @@ func moveVersion(t *testing.T, api registryAPI, release, action string) {
 	}
 }
 
+func checkReleaseRead(t *testing.T, api registryAPI, path, state string) {
+	t.Helper()
+	got := api.call(t.Context(), t, http.MethodGet, "/releases"+path, "")
+	if got.Status != http.StatusOK || !strings.Contains(got.Body, `"state":"`+state+`"`) {
+		t.Fatalf("read %q, want %s, got %d %s", path, state, got.Status, got.Body)
+	}
+}
+
 func checkPluginLifecycle(t *testing.T, api registryAPI, p pluginSet) {
 	t.Helper()
 	release := "plugin/" + pluginName + "/" + p.version
@@ -50,7 +58,10 @@ func checkProviderLifecycle(t *testing.T, api registryAPI, base string, p regist
 		t.Fatal("missing archive URL")
 	}
 	release := "provider/" + p.name + "/" + p.version
+	moveVersion(t, api, release, "deprecate")
+	checkReleaseRead(t, api, "", "deprecated")
 	moveVersion(t, api, release, "yank")
+	checkReleaseRead(t, api, "/"+release, "retracted")
 	ctx := t.Context()
 	if index := mirrorGet(ctx, t, api.env, base+"/index.json"); index.Status != http.StatusNotFound {
 		t.Fatalf("index after yank = %d", index.Status)
@@ -61,6 +72,7 @@ func checkProviderLifecycle(t *testing.T, api registryAPI, base string, p regist
 		t.Fatalf("yanked provider = %d", got.Status)
 	}
 	moveVersion(t, api, release, "revoke")
+	checkReleaseRead(t, api, "?include=true", "revoked")
 	got = mirrorGet(ctx, t, api.env, archive.RequestURI())
 	if got.Status != http.StatusConflict ||
 		!strings.Contains(got.Body, "registry.version-revoked") {
@@ -91,4 +103,5 @@ func TestRegistryProviderLifecycle(t *testing.T) {
 		t.Fatalf("mirror version = %d %s", doc.Status, doc.Body)
 	}
 	checkProviderLifecycle(t, api, base, good, doc.Body)
+	e2e.CheckRegistryLifecycleCoverage(t, env.Recorder.Entries())
 }
