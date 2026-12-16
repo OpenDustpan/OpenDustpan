@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/cli/client"
+	"opendustpan.org/opendustpan/pkg/backup"
 )
 
 // serveBackupRow answers a backup start with an ID and every read of the
@@ -202,4 +203,42 @@ func serveStartThenRead(t *testing.T, read http.HandlerFunc) *httptest.Server {
 	t.Cleanup(srv.Close)
 
 	return srv
+}
+
+// The commands read the admin token from the environment, so this test runs in order.
+func TestBackupExpiryCount(t *testing.T) {
+	t.Setenv("DUSTPAN_ADMIN_TOKEN", "test-token")
+	srv := serveBackupRow(t, `{"id":"bkp-test00000000000001","state":"succeeded","complete":true,"expiryCount":2}`)
+	var out, stderr bytes.Buffer
+	args := []string{"--server", srv.URL}
+	if err := client.BackupCommand(t.Context(), args, &out, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "expiryCount: 2\n") {
+		t.Errorf("backup report lacks expiryCount: %s", out.String())
+	}
+	out.Reset()
+	checkArgs := []string{"--server", srv.URL, "--backup", "bkp-test00000000000001"}
+	if err := client.BackupCheck(t.Context(), checkArgs, &out, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "expiryCount: 2\n") {
+		t.Errorf("backup check lacks expiryCount: %s", out.String())
+	}
+}
+
+// A failed check keeps the verdict and the reason when the count is zero.
+func TestBackupExpiryCountOnFailure(t *testing.T) {
+	t.Setenv("DUSTPAN_ADMIN_TOKEN", "test-token")
+	srv := serveBackupRow(t, `{"complete":false,"error":"missing object","expiryCount":0}`)
+	var out, stderr bytes.Buffer
+	args := []string{"--server", srv.URL, "--backup", "bkp-test00000000000001"}
+	err := client.BackupCheck(t.Context(), args, &out, &stderr)
+	if err == nil {
+		t.Fatal("incomplete backup passed the check")
+	}
+	if !errors.Is(err, backup.ErrCorrupt) || !strings.Contains(err.Error(), "missing object") ||
+		!strings.Contains(err.Error(), "expiryCount: 0") {
+		t.Fatalf("backup check error = %v, want the missing object and zero expiries", err)
+	}
 }
