@@ -76,21 +76,29 @@ The server SHALL sign each plugin download URL with HMAC-SHA256 over the namespa
 - **WHEN** one instance of an installation issues a URL and another instance of the same installation serves the download
 - **THEN** the download succeeds.
 
-### Requirement: Rotate the plugin URL signing key
+### Requirement: Plugin URL key from the session key ring
 
-A site administrator SHALL be able to rotate the signing key through `POST /api/dustpan/v1/registry/plugin-url-keys/rotate`, and the server SHALL keep the previous key for 360 seconds unless the request ends issued URLs.
+The server SHALL sign each plugin download URL with a key that HKDF-SHA256 derives from the version of the session key ring that seals now, with the label `opendustpan plugin-download-url v1`. The token SHALL name that version. The verifier SHALL accept a version that the ring holds and has not retired.
 
-#### Scenario: Rotation keeps URLs in flight
-- **WHEN** a site administrator rotates the key with no body field
-- **THEN** a URL issued before the rotation still downloads for 360 seconds, and the list of keys shows the time the previous key stops.
+#### Scenario: New version keeps issued URLs
+- **WHEN** the session key ring adds a version after a URL is issued
+- **THEN** the URL still downloads until it expires.
 
-#### Scenario: Rotation ends issued URLs
-- **WHEN** a site administrator rotates the key with `"endIssuedURLs": true`
-- **THEN** each URL issued before the rotation answers 403 at once, and the audit log names the old and the new key ID.
+#### Scenario: Retired version ends issued URLs
+- **WHEN** the version that signed a URL is retired
+- **THEN** the URL answers 403 with code `registry.signature-invalid` on each instance within 1 minute.
 
-#### Scenario: Key bytes never returned
-- **WHEN** a site administrator lists the keys
-- **THEN** the answer holds key IDs and times and no key bytes.
+#### Scenario: A URL token is not a session cookie
+- **WHEN** a client sends a URL token as the session cookie
+- **THEN** the server authenticates no session.
+
+#### Scenario: A session cookie is not a URL token
+- **WHEN** a client sends a session cookie value as the token of a download
+- **THEN** the download route answers 403 with code `registry.signature-invalid`.
+
+#### Scenario: Another purpose refused
+- **WHEN** a token carries a MAC made with the key of another purpose of the same version
+- **THEN** the download route answers 403 with code `registry.signature-invalid`.
 
 ### Requirement: Download with a signed plugin URL
 

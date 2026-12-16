@@ -42,7 +42,7 @@ Errors the person may hit, and the one command that helps:
 | The CLI is not logged in to OpenDustpan, or to another backend. | The CLI asks the public registry and says "package acme/payments@1.0.0 not found". | `pulumi login https://dustpan.example.com` |
 | The token has no `registry:read` in `acme`, or the namespace, plugin or version does not exist. | 404 with code `registry.not-found`: "plugin acme/payments version 1.0.0 not found". The answer is the same for each cause, so it tells nothing about what exists. | `opendustpan registry release list --namespace acme` |
 | The version is revoked. | Discovery: 404 with the same text. Download with a URL issued before the revoke: 409 with code `registry.version-revoked`. | `opendustpan registry release list --namespace acme` |
-| The signed URL expired (more than 360 seconds old), was altered, or was signed by a key that a rotation removed. | 403 with code `registry.signature-invalid`. The Pulumi CLI prints "403 HTTP error fetching plugin from ...". | `pulumi plugin install resource acme/payments 1.0.0` (asks for a new URL) |
+| The signed URL expired (more than 360 seconds old), was altered, or names a session key version that the server retired. | 403 with code `registry.signature-invalid`. The Pulumi CLI prints "403 HTTP error fetching plugin from ...". | `pulumi plugin install resource acme/payments 1.0.0` (asks for a new URL) |
 | The server sends the largest number of plugin downloads now. | 503 with code `registry.spools-busy` and `Retry-After`. | `pulumi plugin install resource acme/payments 1.0.0` after the `Retry-After` time |
 | The bare name of the plugin is in the list of names that the Pulumi CLI resolves without a registry (for example `random`). | The CLI installs the public plugin of that name and asks no registry. | `pulumi plugin install resource acme/random 1.0.0` (the `<namespace>/<name>` form) |
 
@@ -101,8 +101,10 @@ against a local listener that logs each request):
   and `GET /api/registry/packages?name=...`. `source` is `private`,
   `publisher` is the namespace name, `name` is the plugin name. Each answer
   that names a version holds a signed `pluginDownloadURL`.
-- **Signed plugin URL.** A NEW signer in `pkg/registry` and a NEW
-  installation-scope signing key with rotation. Scope: namespace ID, plugin,
+- **Signed plugin URL.** A NEW signer in `pkg/registry`. Its key is a
+  purpose key, HKDF from the version of the session key ring that seals now
+  (owner decision of 2026-12-16). No key, key table or rotation route of its
+  own. Scope: namespace ID, plugin,
   version, any platform. Validity: 300 seconds plus 60 seconds of clock skew.
   The effective value is in the discovery answer and in the settings API
   (`GET /api/dustpan/v1/settings`).
@@ -133,6 +135,11 @@ Out of scope:
   (`signed-file-urls-registry-need`).
 
 Depends on:
+
+- the branch work/dec16-session-key-ring: the session key ring of ADR 297 and its NEW
+  port `session.PurposeKeys`. On main the ring has its ports only
+  ((read only) `pkg/session/cookie.go`), and its conformance suite skips every case. This
+  change cannot sign a URL until that change lands.
 
 - `artifact-registry-lifecycle-cli`: the version states and the
   `opendustpan registry` command group. Until it lands, every stored version is
@@ -185,15 +192,22 @@ Each quote is copied from the file in `docs/adr/`. The "Current rule" comes from
 **ADR 217: Customer-managed keys for each namespace: the key hierarchy and rotation (owner).** Owner-tagged (title).
 
 - Changed by: ADR 220 changes decision 18. Current rule: this ADR, with ADR 220.
-- Quote (GLOSSARY.md, "Key-encryption key", which this ADR defines): "It wraps each namespace key version, the data keys of the installation scope and the sign-in secrets of each namespace (ADR 217). It is a key file or a KMS key of the operator."
-- Effect: the URL signing key is a random key, sealed under an installation-scope data key ((read only) `pkg/secret/installation.go` `InstallationSecrets`). It is not derived from the key-encryption key, because a KMS key gives no raw bytes to derive from.
-- Conflict: none.
+- Quote (decision on the key hierarchy): "A namespace key version is a random 256-bit key. The server never derives one key from another key."
+- Effect: the URL key is HKDF from a session key version.
+- Conflict: **yes, with the words.** The sentence stands under the namespace key, but ADR 297 decision 10 applies it to the session key ring. Main already derives a stream key from a data key with HKDF ((read only) `pkg/secret/stream.go` `deriveStreamKey`), so the rule has been read as a rule on key versions. The owner decided the derivation on 2026-12-16. See Open questions, 1.
+
+**ADR 297: Console sessions are sealed cookies, not stored sessions.** Owner set the direction; the PM details are accepted by the owner with the merge.
+
+- Changed by: ADR 301 extends decision 1; ADR 333 extends decision 4. Current rule: this ADR, with ADR 301, 333.
+- Quote (decision 10): "A session key version is a random 256-bit key, with an ID with the prefix `sk-`. The key-encryption key wraps each version (ADR 217), and SQL keeps the wrapped version (`session.KeyStore`). So each replica opens each cookie. No key comes from another key, as ADR 217 says. Only the sealer opens a version, and its keys never leave the memory of the process."
+- Effect: the URL key comes from the ring through the NEW port `session.PurposeKeys`. The raw version bytes stay in the ring. Only a derived key, as an HMAC, leaves it. A new version does not end issued URLs; a retirement does, within the reload interval of decision 11.
+- Conflict: **yes, with "No key comes from another key"**, decided by the owner on 2026-12-16. See Open questions, 1.
 
 **ADR 280: Milestone 7: high availability on one database.** Owner-tagged (all decisions).
 
 - Changed by: ADR 281, 286, 298, 302. Current rule: this ADR, with ADR 281, 286, 298, 302.
 - Quote: "Milestone 7 makes one installation run active-active: two or more `opendustpan serve` instances behind one load balancer, on one PostgreSQL database and one S3-compatible object store."
-- Effect: every instance reads the same sealed key from the database. A URL that one instance issues verifies on each instance.
+- Effect: every instance reads the same session key ring from the database. A URL that one instance issues verifies on each instance.
 - Conflict: none.
 
 **ADR 322: No migrations or compatibility code before the first tag.** Owner-tagged: decisions 1, 2.
@@ -238,7 +252,13 @@ request body asks for it.
 
 ## Open questions
 
-none
+1. **The ADR text for the derived key.** The owner decided on 2026-12-16 that
+   the URL key is HKDF from the session key version. ADR 297 decision 10 says
+   "No key comes from another key, as ADR 217 says", and ADR 217 says "The
+   server never derives one key from another key". The owner writes the ADR
+   that changes ADR 297 decision 10 (and, if the owner reads it so, the ADR
+   217 sentence). Who decides: the project owner. Until that ADR exists, an
+   agent does not implement this change.
 
 Questions considered and answered:
 
@@ -255,12 +275,12 @@ Questions considered and answered:
    provider file URLs of the OpenTofu registry protocol. Fixed, with the
    effective value in the API. Expiry is checked when the request arrives, not
    during the stream, so a slow download of 512 MiB completes.
-5. Where is the signing key, and what does a rotation do? A random 32-byte key,
-   sealed under an installation-scope data key, in a NEW table of the baseline
-   schema. A site administrator rotates it through the API. By default, the
-   previous key verifies for 360 more seconds and is then deleted, so URLs in
-   flight finish. With `"endIssuedURLs": true`, the previous key is deleted at
-   once and each issued URL stops working. Each rotation writes an audit entry.
+5. Where is the signing key, and what does a rotation do? The owner decided
+   on 2026-12-16: HKDF from the version of the session key ring that seals
+   now, label `opendustpan plugin-download-url v1`, key ID in the token. The
+   verifier accepts any version that is not retired. A new version does not
+   end issued URLs. A retirement ends the URLs of that version within 1
+   minute, and it also ends the console sessions of that version.
 6. What does a `deprecated` version do? ADR 345 names the state but gives it no
    behavior, and `artifact-registry-lifecycle-cli` ships three marks
    (`published`, `yanked`, `revoked`) with no `deprecated`. This change resolves
