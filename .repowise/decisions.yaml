@@ -4747,3 +4747,15 @@ decisions:
   accepted_artifact: "docs/adr/0420-purpose-keys-derived-from-a-key-version.md"
   evidence:
   - "docs/adr/0420-purpose-keys-derived-from-a-key-version.md"
+- id: "adr-0421"
+  title: "ADR 421: The Codex commit email marks an AI-authored pull request"
+  decision: "1. **The commit signal is a list of agent emails (owner, 2026-12-16).** A pull request is AI-authored when a commit has an author email from the list in `scripts/check-ai-pr-spec.sh`. The list holds `noreply@anthropic.com` and `codex@openai.com`, the agent identities in use on 16 December 2026."
+  reason: "ADR 375 decision 1 says that a pull request is AI-authored when a commit has the author email of an agent commit (ADR 317 decision 2) or when its body discloses an AI tool. ADR 317 decision 2 names one identity: `Claude <noreply@anthropic.com>`. The check `scripts/check-ai-pr-spec.sh` looks for that email only."
+  scope:
+  - "scripts/check-ai-pr-spec.sh"
+  currency: "active"
+  source: "adr"
+  accepted_at: "2026-12-16"
+  accepted_artifact: "docs/adr/0421-the-codex-commit-email-marks-an-ai-authored-pull-request.md"
+  evidence:
+  - "docs/adr/0421-the-codex-commit-email-marks-an-ai-authored-pull-request.md"
