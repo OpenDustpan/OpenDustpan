@@ -587,8 +587,16 @@ A value that the session keys seal: the time of the server and random bits. A re
 _Avoid_: DPoP nonce (in code, `DPoP-Nonce` is the header name only)
 
 **Session key**:
-A random 256-bit key version, with the prefix `sk-`, that seals the cookies of sessions. The key-encryption key wraps each version. A backup holds none, so a restore makes new session keys and ends every session (ADR 297).
+A random 256-bit key version, with the prefix `sk-`, that seals the cookies of sessions. The key-encryption key wraps each version. A backup holds none, so a restore makes new session keys and ends every session (ADR 297). The ring also gives purpose keys of each version, for example the key of signed plugin download URLs. A retire of a version ends them too (ADR 420).
 _Avoid_: Cookie secret, signing key
+
+**Purpose key**:
+A key that the server computes in memory, with HKDF-SHA-256 and a fixed label, from one key version, for one purpose only. The server never stores it, and it ends when its parent version ends. A stream key comes from a data key or an item key. The key of a signed plugin download URL comes from a session key version (ADR 420).
+_Avoid_: Subkey, derived key (an item key is never derived), session key (the session key is its parent)
+
+**Key version**:
+A key that the server stores, wraps, rotates, retires or shreds. Examples are the key-encryption key, a customer key, a namespace key version, a data key, an item key and a session key version. It is always random or comes from its own source (a key file, a KMS). The server never derives it from another key (ADR 420).
+_Avoid_: Root key, master key
 
 **Session policy**:
 The administrator settings of the console sessions for the installation. They are the period with no refresh after which a session ends, the maximum length and the rotation period of the session keys. Only a site administrator can change them.
