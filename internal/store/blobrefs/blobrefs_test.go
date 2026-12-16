@@ -329,6 +329,7 @@ func TestCollectorPlanKeysStayInTheDirectory(t *testing.T) {
 // release returns a module release with one archive and the given digests.
 func release(files []registry.StoredFile) registry.Release {
 	return registry.Release{
+		State:       registry.Published,
 		PublishedAt: time.Unix(1, 0).UTC(),
 		Address:     registry.Address{Namespace: "acme", Kind: registry.KindModule, Name: "net", System: "aws"},
 		Version:     "1.0.0", SumsFile: "", SumsSHA256: "", SignatureFile: "", SignatureSHA256: "",

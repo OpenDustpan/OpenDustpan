@@ -373,3 +373,30 @@ func TestMemKeyStore(t *testing.T) {
 		}
 	})
 }
+
+func (m *mem) Move(
+	_ context.Context,
+	move registry.Move,
+	fence namespace.Fence,
+	e audit.Entry,
+) error {
+	addr, version := move.Address, move.Version
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if addr.Namespace != fence.Namespace || m.fences[fence.Namespace] != fence.FailoverVersion {
+		return namespace.ErrFenced
+	}
+	k := key{addr, version}
+	rel, ok := m.releases[k]
+	if !ok {
+		return registry.ErrNotFound
+	}
+	updated, changed, err := rel.State.Transition(move.Target, e)
+	if err != nil || !changed {
+		return err
+	}
+	rel.State = move.Target
+	m.releases[k] = rel
+	m.entries[addr.Namespace] = append(m.entries[addr.Namespace], updated)
+	return nil
+}

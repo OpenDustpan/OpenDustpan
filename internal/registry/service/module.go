@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 
 	"opendustpan.org/opendustpan/internal/registry/modulecheck"
 	"opendustpan.org/opendustpan/pkg/blob"
@@ -167,6 +168,7 @@ func checkModuleRequest(req ModulePublishRequest) (registry.Address, error) {
 // hash of a provider, and OpenTofu does not read it for a module.
 func (s *Service) stagedModuleRelease(c *Caller, addr registry.Address, version string, f measured) registry.Release {
 	return registry.Release{
+		State:       registry.Published,
 		PublishedAt: s.now().UTC(), Address: addr, Version: version, SumsFile: "", SumsSHA256: "",
 		SignatureFile: "", SignatureSHA256: "", KeyFingerprint: "", PublishedBy: c.Principal.Subject, Protocols: nil,
 		Archives: []registry.Archive{{Platform: "", FileName: f.Name, SHA256: f.sum, Size: f.size, H1: ""}},
@@ -229,6 +231,7 @@ func (s *Service) ModuleReleases(ctx context.Context, addr registry.Address) ([]
 		return nil, fmt.Errorf("list releases: %w", err)
 	}
 
+	out = slices.DeleteFunc(out, func(rel registry.Release) bool { return !rel.State.Indexed() })
 	if len(out) == 0 {
 		return nil, registry.ErrNotFound
 	}

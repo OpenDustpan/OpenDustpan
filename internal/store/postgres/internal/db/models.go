@@ -1227,6 +1227,7 @@ type RegistryRelease struct {
 	ArchivesJson    string
 	PublishedAtMs   int64
 	StoredFilesJson string
+	ReleaseState    string
 }
 
 type Restore struct {

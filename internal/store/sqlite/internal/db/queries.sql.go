@@ -10224,7 +10224,7 @@ func (q *Queries) GetRegistryKey(ctx context.Context, arg GetRegistryKeyParams) 
 const getRegistryRelease = `-- name: GetRegistryRelease :one
 SELECT n.name AS namespace, r.kind, r.name, r.system, r.version, r.sums_file, r.sums_sha256, r.signature_file,
     r.signature_sha256, r.key_fingerprint, r.protocols, r.published_by, r.archives_json, r.published_at_ms,
-    r.stored_files_json
+    r.stored_files_json, r.release_state
 FROM registry_releases AS r
 JOIN namespaces AS n ON n.id = r.namespace_id
 WHERE n.name = ?1 AND r.kind = ?2 AND r.name = ?3
@@ -10255,6 +10255,7 @@ type GetRegistryReleaseRow struct {
 	ArchivesJson    string
 	PublishedAtMs   int64
 	StoredFilesJson string
+	ReleaseState    string
 }
 
 func (q *Queries) GetRegistryRelease(ctx context.Context, arg GetRegistryReleaseParams) (GetRegistryReleaseRow, error) {
@@ -10282,6 +10283,7 @@ func (q *Queries) GetRegistryRelease(ctx context.Context, arg GetRegistryRelease
 		&i.ArchivesJson,
 		&i.PublishedAtMs,
 		&i.StoredFilesJson,
+		&i.ReleaseState,
 	)
 	return i, err
 }
@@ -20975,7 +20977,7 @@ func (q *Queries) ListRegistryKeys(ctx context.Context, namespace string) ([]Lis
 const listRegistryReleases = `-- name: ListRegistryReleases :many
 SELECT n.name AS namespace, r.kind, r.name, r.system, r.version, r.sums_file, r.sums_sha256, r.signature_file,
     r.signature_sha256, r.key_fingerprint, r.protocols, r.published_by, r.archives_json, r.published_at_ms,
-    r.stored_files_json
+    r.stored_files_json, r.release_state
 FROM registry_releases AS r
 JOIN namespaces AS n ON n.id = r.namespace_id
 WHERE n.name = ?1 AND r.kind = ?2 AND r.name = ?3
@@ -21006,6 +21008,7 @@ type ListRegistryReleasesRow struct {
 	ArchivesJson    string
 	PublishedAtMs   int64
 	StoredFilesJson string
+	ReleaseState    string
 }
 
 // The caller orders the rows by version precedence.
@@ -21039,6 +21042,7 @@ func (q *Queries) ListRegistryReleases(ctx context.Context, arg ListRegistryRele
 			&i.ArchivesJson,
 			&i.PublishedAtMs,
 			&i.StoredFilesJson,
+			&i.ReleaseState,
 		); err != nil {
 			return nil, err
 		}
@@ -23641,6 +23645,39 @@ func (q *Queries) MoveProfileLatest(ctx context.Context, arg MoveProfileLatestPa
 		arg.NamespaceID,
 		arg.ID,
 		arg.Base,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const moveRegistryRelease = `-- name: MoveRegistryRelease :execrows
+UPDATE registry_releases SET release_state = ?1
+WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = ?2)
+  AND kind = ?3 AND registry_releases.name = ?4 AND system = ?5
+  AND version = ?6 AND release_state = ?7
+`
+
+type MoveRegistryReleaseParams struct {
+	TargetState   string
+	Namespace     string
+	Kind          string
+	Name          string
+	System        string
+	Version       string
+	PreviousState string
+}
+
+func (q *Queries) MoveRegistryRelease(ctx context.Context, arg MoveRegistryReleaseParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, moveRegistryRelease,
+		arg.TargetState,
+		arg.Namespace,
+		arg.Kind,
+		arg.Name,
+		arg.System,
+		arg.Version,
+		arg.PreviousState,
 	)
 	if err != nil {
 		return 0, err

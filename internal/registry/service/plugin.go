@@ -208,6 +208,17 @@ func (s *Service) ResolvePluginArchive(ctx context.Context, c *Caller, req Plugi
 		return none, authErr
 	}
 
+	return s.resolvePlugin(ctx, c, rec, req, addr)
+}
+
+func (s *Service) resolvePlugin(
+	ctx context.Context,
+	c *Caller,
+	rec namespace.Namespace,
+	req PluginRequest,
+	addr registry.Address,
+) (PluginRef, error) {
+	var none PluginRef
 	rel, err := s.store.Get(ctx, addr, req.Version)
 	if errors.Is(err, registry.ErrNotFound) {
 		s.recordPlugin(ctx, c, pluginEvent{rec: rec, req: &req, arch: nil}, audit.OutcomeDenied, reasonNotFound)
@@ -225,6 +236,10 @@ func (s *Service) ResolvePluginArchive(ctx context.Context, c *Caller, req Plugi
 		return none, errReleaseRead
 	}
 
+	if rel.State == registry.Revoked {
+		s.recordPlugin(ctx, c, pluginEvent{rec: rec, req: &req, arch: nil}, audit.OutcomeDenied, "version revoked")
+		return none, fmt.Errorf("%w: %s", registry.ErrRevoked, req.Version)
+	}
 	dl, err := newPluginDownload(rec, rel, req)
 	if err != nil {
 		s.recordPlugin(ctx, c, pluginEvent{rec: rec, req: &req, arch: nil}, audit.OutcomeDenied, reasonNotFound)
@@ -384,6 +399,9 @@ func (s *Service) StreamPluginArchive(ctx context.Context, c *Caller, ref Plugin
 		return nil, err
 	}
 
+	if err := s.checkPluginState(ctx, c, ref.req, dl); err != nil {
+		return nil, err
+	}
 	spool, digest, err := s.spoolBlob(ctx, c, ref.req, dl)
 	if err != nil {
 		return nil, err
@@ -839,4 +857,19 @@ func (a *PluginArchive) Finish(ctx context.Context, sendErr error) {
 		// already, so nothing is left to refuse.
 		a.svc.recordPlugin(ctx, a.caller, a.dl.event(&a.req), audit.OutcomeFailure, reasonSendFailed)
 	})
+}
+
+// checkPluginState closes the gap between resolving a reference and opening it.
+func (s *Service) checkPluginState(ctx context.Context, c *Caller, req PluginRequest, dl *pluginDownload) error {
+	addr := registry.Address{Namespace: req.Namespace, Kind: registry.KindPlugin, Name: req.Name, System: ""}
+	rel, err := s.store.Get(ctx, addr, req.Version)
+	if err != nil {
+		s.recordPlugin(ctx, c, dl.event(&req), audit.OutcomeFailure, reasonStoreRead)
+		return errReleaseRead
+	}
+	if rel.State == registry.Revoked {
+		s.recordPlugin(ctx, c, dl.event(&req), audit.OutcomeDenied, "version revoked")
+		return fmt.Errorf("%w: %s", registry.ErrRevoked, req.Version)
+	}
+	return nil
 }
