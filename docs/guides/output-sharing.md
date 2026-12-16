@@ -181,7 +181,10 @@ A job that asks for a unit of another namespace, or for a unit that does not
 exist, gets 404. The server writes a denied entry with the check `caller` or
 `producer`. The entry names the job, the token ID, and the namespace and unit
 ID of the request path. It is in the namespace of the path when that namespace
-exists, else in the namespace of the job.
+exists, else in the namespace of the job. An OpenTofu outputs route names a
+workspace or a state version by its ID alone: when the ID does not exist, the
+entry has the check `producer`, is in the namespace of the job, and shows the
+namespace of the path as `(unknown)`.
 
 The server writes at most one denied entry for each job token in each minute.
 The next entry of the token gives the count of the refusals that it did not

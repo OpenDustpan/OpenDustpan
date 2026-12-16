@@ -110,7 +110,7 @@ func (r *Reader) JobScope(ctx context.Context, p identity.Principal, pathNamespa
 	}
 	u, err := c.jobUnit(ctx, p)
 	if err != nil || u.Namespace().String() != pathNamespace {
-		c.recordJobRefusal(ctx, p, pathNamespace, unitID, outputshare.CheckCaller)
+		c.writeJobRefusal(ctx, p, pathNamespace, unitID, outputshare.CheckCaller)
 		return outputshare.ErrUnknownProducer
 	}
 	return nil
@@ -163,7 +163,7 @@ func (c *Checker) checkJob(
 		// Defense in depth: the routes refuse a job of another namespace
 		// before they resolve the unit; this check stays so that a caller
 		// that skips the route check reads no rule of another namespace.
-		c.recordJobRefusal(
+		c.writeJobRefusal(
 			ctx, req.Caller, req.Producer.Unit.Namespace().String(), req.Producer.Unit.UnitID(),
 			outputshare.CheckCaller,
 		)
@@ -285,7 +285,7 @@ func (c *Checker) SharedJobRead(ctx context.Context, p identity.Principal, u ide
 	}
 	current, err := c.jobUnit(ctx, p)
 	if err != nil || current.Namespace() != u.Namespace() {
-		c.recordJobRefusal(ctx, p, u.Namespace().String(), u.UnitID(), outputshare.CheckCaller)
+		c.writeJobRefusal(ctx, p, u.Namespace().String(), u.UnitID(), outputshare.CheckCaller)
 		return false, outputshare.ErrUnknownProducer
 	}
 	return current.UnitID() != u.UnitID(), nil
