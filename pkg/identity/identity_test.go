@@ -117,6 +117,7 @@ func TestActionsAreToolNeutral(t *testing.T) {
 		identity.ActionProfileManage,
 		identity.ActionRegistryRead,
 		identity.ActionRegistryPublish,
+		identity.ActionRegistryManage,
 		identity.ActionRegistryManageKeys,
 	} {
 		lowered := strings.ToLower(string(a))
