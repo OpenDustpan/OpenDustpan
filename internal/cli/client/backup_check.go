@@ -122,11 +122,11 @@ func BackupCheck(ctx context.Context, args []string, stdout, stderr io.Writer) e
 
 func writeCheckVerdict(stdout io.Writer, id string, answer CheckBackupAnswer) error {
 	if !answer.Complete {
-		failure := checkFailure(id, answer.Error)
-		if answer.ExpiryCount != nil {
-			return fmt.Errorf("%w\nexpiryCount: %d", failure, *answer.ExpiryCount)
+		// The count goes to stdout before the verdict, so the error stays one line.
+		if _, err := io.WriteString(stdout, backupExpiryLine(answer.ExpiryCount)); err != nil {
+			return fmt.Errorf("write output: %w", err)
 		}
-		return failure
+		return checkFailure(id, answer.Error)
 	}
 
 	line := backupExpiryLine(answer.ExpiryCount)

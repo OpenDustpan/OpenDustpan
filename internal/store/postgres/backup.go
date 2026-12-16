@@ -2301,9 +2301,14 @@ func (s *Store) GetBackup(ctx context.Context, id backup.ID) (backup.Record, err
 	return backupRecord(row)
 }
 
-// GetBackupStatus reads the backup and its recorded claim expiries in one snapshot.
+// GetBackupStatus implements backup.Registry: the backup row and the claim
+// expiries of its operation, read in one statement.
 func (s *Store) GetBackupStatus(ctx context.Context, id backup.ID) (backup.Record, int64, error) {
-	row, err := s.queries.GetBackupStatus(ctx, id.String())
+	row, err := s.queries.GetBackupStatus(ctx, db.GetBackupStatusParams{
+		Prefix: backup.OperationKeyPrefix,
+		Kind:   string(backup.OperationKind),
+		ID:     id.String(),
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return backup.Record{}, 0, backup.ErrNotFound
 	}

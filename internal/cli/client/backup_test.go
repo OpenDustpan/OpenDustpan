@@ -214,16 +214,16 @@ func TestBackupExpiryCount(t *testing.T) {
 	if err := client.BackupCommand(t.Context(), args, &out, &stderr); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), "expiryCount: 2\n") {
-		t.Errorf("backup report lacks expiryCount: %s", out.String())
+	if !strings.Contains(out.String(), "claim expiries: 2\n") {
+		t.Errorf("backup report lacks the claim expiries: %s", out.String())
 	}
 	out.Reset()
 	checkArgs := []string{"--server", srv.URL, "--backup", "bkp-test00000000000001"}
 	if err := client.BackupCheck(t.Context(), checkArgs, &out, &stderr); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), "expiryCount: 2\n") {
-		t.Errorf("backup check lacks expiryCount: %s", out.String())
+	if !strings.Contains(out.String(), "claim expiries: 2\n") {
+		t.Errorf("backup check lacks the claim expiries: %s", out.String())
 	}
 }
 
@@ -238,7 +238,10 @@ func TestBackupExpiryCountOnFailure(t *testing.T) {
 		t.Fatal("incomplete backup passed the check")
 	}
 	if !errors.Is(err, backup.ErrCorrupt) || !strings.Contains(err.Error(), "missing object") ||
-		!strings.Contains(err.Error(), "expiryCount: 0") {
-		t.Fatalf("backup check error = %v, want the missing object and zero expiries", err)
+		strings.Contains(err.Error(), "\n") {
+		t.Fatalf("backup check error = %q, want one line with the missing object", err)
+	}
+	if out.String() != "claim expiries: 0\n" {
+		t.Fatalf("backup check stdout = %q, want the claim expiries before the verdict", out.String())
 	}
 }

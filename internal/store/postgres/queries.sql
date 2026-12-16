@@ -1299,8 +1299,9 @@ WHERE id = $1;
 -- name: GetBackupStatus :one
 SELECT sqlc.embed(b), CAST(COALESCE(o.expiries, 0) AS bigint) AS expiry_count
 FROM backups b
-LEFT JOIN durable_operations o ON o.start_key = 'backup:' || b.id AND o.kind = 'backup'
-WHERE b.id = $1;
+LEFT JOIN durable_operations o
+  ON o.start_key = sqlc.arg('prefix')::text || b.id AND o.kind = sqlc.arg('kind')
+WHERE b.id = sqlc.arg('id');
 
 -- name: RunningWork :one
 -- Reads one backup in the running state, or else one restore in the checking

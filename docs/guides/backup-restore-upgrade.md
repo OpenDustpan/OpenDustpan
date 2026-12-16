@@ -30,7 +30,7 @@ The command takes only `--server` and `--ca-file`. The command prints the backup
 
 ```text
 backup bkp-opx3krqgb4d7iqglf5gq succeeded (SQL 163840 bytes)
-expiryCount: 0
+claim expiries: 0
 registry files: 3 files, 1024 bytes
 A backup cannot decrypt secrets without DUSTPAN_KEY_ENCRYPTION_KEY.
 A backup holds OpenTofu state that the server encrypted: protect the target.
@@ -96,8 +96,9 @@ opendustpan backup check --server https://dustpan.example --ca-file ca.pem --bac
 
 The command takes only `--server`, `--ca-file` and `--backup`. A complete backup prints `backup bkp-aaa is complete` and exits with status 0. A broken backup exits with status 1 and names the first missing object by key, or the total that does not match.
 
-The backup report and `backup check` show `expiryCount`.
-The status and check APIs return the same field.
+The backup report and `backup check` print the count as `claim expiries: N`.
+A failed check prints the line before the error.
+The status and check APIs return the count in the field `expiryCount`.
 It counts how many times a worker took over the backup after a claim expired.
 A clean stop releases the claim and does not increase the count.
 A backup without an operation has zero recorded expiries.

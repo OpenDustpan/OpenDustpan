@@ -605,7 +605,7 @@ func haCheckBackupCLI(t *testing.T, env *e2e.Env, id string) {
 	t.Helper()
 	check := env.RunBinary(t.Context(), t, "backup", "check",
 		"--server", env.URL, "--ca-file", env.CABundle(), "--backup", id)
-	if !strings.Contains(check.Stdout, "expiryCount: 1\n") {
+	if !strings.Contains(check.Stdout, "claim expiries: 1\n") {
 		t.Errorf("backup check lacks one expiry: %s", check.Stdout)
 	}
 	if check.ExitCode != 0 || !strings.Contains(check.Stdout, "backup "+id+" is complete") {

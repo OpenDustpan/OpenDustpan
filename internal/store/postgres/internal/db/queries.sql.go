@@ -7410,17 +7410,24 @@ func (q *Queries) GetBackup(ctx context.Context, id string) (Backup, error) {
 const getBackupStatus = `-- name: GetBackupStatus :one
 SELECT b.id, b.state, b.started_at_ms, b.ended_at_ms, b.target, b.error, b.attempt, CAST(COALESCE(o.expiries, 0) AS bigint) AS expiry_count
 FROM backups b
-LEFT JOIN durable_operations o ON o.start_key = 'backup:' || b.id AND o.kind = 'backup'
-WHERE b.id = $1
+LEFT JOIN durable_operations o
+  ON o.start_key = $1::text || b.id AND o.kind = $2
+WHERE b.id = $3
 `
+
+type GetBackupStatusParams struct {
+	Prefix string
+	Kind   string
+	ID     string
+}
 
 type GetBackupStatusRow struct {
 	Backup      Backup
 	ExpiryCount int64
 }
 
-func (q *Queries) GetBackupStatus(ctx context.Context, id string) (GetBackupStatusRow, error) {
-	row := q.db.QueryRow(ctx, getBackupStatus, id)
+func (q *Queries) GetBackupStatus(ctx context.Context, arg GetBackupStatusParams) (GetBackupStatusRow, error) {
+	row := q.db.QueryRow(ctx, getBackupStatus, arg.Prefix, arg.Kind, arg.ID)
 	var i GetBackupStatusRow
 	err := row.Scan(
 		&i.Backup.ID,

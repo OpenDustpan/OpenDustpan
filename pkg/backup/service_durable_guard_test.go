@@ -178,8 +178,10 @@ func checkSurvivorCrash(t *testing.T) {
 	const lease = 30 * time.Second
 	setup := newDurableSetup()
 	id := backup.ID("bkp-reclaim")
+	stale := make([]*gateExporter, 0, 2)
 	for i, owner := range []string{"holder", "survivor"} {
 		gate := newGateExporter(t)
+		stale = append(stale, gate)
 		store := &frozenStore{Store: setup.reg.ops, frozen: atomic.Bool{}}
 		svc := setup.service(t, gate, store, lease, owner)
 		startWorker(t, svc)
@@ -190,7 +192,6 @@ func checkSurvivorCrash(t *testing.T) {
 		}
 		waitForExport(t, gate, owner, lease)
 		store.frozen.Store(true)
-		t.Cleanup(func() { close(gate.gate) })
 	}
 	gate := newGateExporter(t)
 	gate.idle = true
@@ -199,6 +200,9 @@ func checkSurvivorCrash(t *testing.T) {
 	waitForExport(t, gate, "third", lease)
 	close(gate.gate)
 	waitRow(t, setup.reg, id, backup.StateSucceeded)
+	for _, g := range stale {
+		releaseStaleHolder(t, g)
+	}
 	op := waitOperation(
 		t,
 		setup.reg.ops,
@@ -214,6 +218,20 @@ func checkSurvivorCrash(t *testing.T) {
 		t.Fatalf("expiry count %d, error %v", count, err)
 	}
 	assertCompleteBackup(t, setup.target, id)
+}
+
+// releaseStaleHolder opens the gate of a held export and waits until the
+// holder made its late write and every worker of the bubble is blocked, so
+// the checks after it see the result of that write.
+func releaseStaleHolder(t *testing.T, gate *gateExporter) {
+	t.Helper()
+	close(gate.gate)
+	select {
+	case <-gate.resumed:
+	case <-t.Context().Done():
+		t.Fatal("test ended before the stale holder resumed")
+	}
+	synctest.Wait()
 }
 
 // A renewal stalls until the connection returns or the renewal deadline passes.
@@ -281,7 +299,7 @@ func checkRenewalGap(t *testing.T, gap time.Duration) {
 	startWorker(t, second)
 	<-window.Done()
 	op, ok := findOperation(t, setup.reg.ops, id)
-	close(gate.gate)
+	releaseStaleHolder(t, gate)
 	if !ok {
 		t.Fatal("missing operation")
 	}

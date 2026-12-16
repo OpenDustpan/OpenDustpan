@@ -479,7 +479,7 @@ func backupExpiryLine(count *int64) string {
 	if count == nil {
 		return ""
 	}
-	return fmt.Sprintf("expiryCount: %d\n", *count)
+	return fmt.Sprintf("claim expiries: %d\n", *count)
 }
 
 // writeBackupReport prints the ID, the state, the SQL size and the registry

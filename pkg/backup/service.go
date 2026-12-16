@@ -500,26 +500,15 @@ func (s *Service) Get(ctx context.Context, id ID) (Record, error) {
 	return record, nil
 }
 
-// statusReader lets a registry read both rows in one snapshot.
-type statusReader interface {
-	GetBackupStatus(ctx context.Context, id ID) (Record, int64, error)
-}
-
 // Status returns the backup and the number of recorded claim expiries.
 // A release adds none. A backup created without an operation has zero.
 func (s *Service) Status(ctx context.Context, id ID) (Record, int64, error) {
-	if reader, ok := s.registry.(statusReader); ok {
-		return reader.GetBackupStatus(ctx, id)
-	}
-	record, err := s.Get(ctx, id)
+	record, count, err := s.registry.GetBackupStatus(ctx, id)
 	if err != nil {
-		return Record{}, 0, err
+		return Record{}, 0, fmt.Errorf("get the status of backup %s: %w", id, err)
 	}
-	op, err := s.operationForBackup(ctx, id)
-	if err != nil {
-		return Record{}, 0, err
-	}
-	return record, int64(op.Expiries), nil
+
+	return record, count, nil
 }
 
 // RequireSucceeded returns ErrStillRunning for a backup that runs and
@@ -650,31 +639,20 @@ func (s *Service) PreserveAfterRestore(ctx context.Context, rec Record) error {
 // names no restore, or when the input does not decode or names an ID that is
 // not valid: the caller then treats the backup as one that it did not start.
 func (s *Service) StartedForRestore(ctx context.Context, id ID) (RestoreID, error) {
-	op, err := s.operationForBackup(ctx, id)
-	if err != nil {
-		return "", err
-	}
-	return restoreOfInput(op.Input, id), nil
-}
-
-// operationForBackup returns the zero operation for a row created without one.
-func (s *Service) operationForBackup(ctx context.Context, id ID) (durable.Operation, error) {
 	ops, err := s.operations.List(ctx, durable.Filter{Kind: OperationKind, States: nil, Limit: 0})
 	if err != nil {
-		return durable.Operation{}, fmt.Errorf("list the operations of backup %s: %w", id, err)
+		return "", fmt.Errorf("list the operations of backup %s: %w", id, err)
 	}
 
 	key := OperationKey(id)
 
 	for i := range ops {
 		if ops[i].Key == key {
-			return ops[i], nil
+			return restoreOfInput(ops[i].Input, id), nil
 		}
 	}
 
-	var none durable.Operation
-
-	return none, nil
+	return "", nil
 }
 
 // readEnd reads the row of backup id for Await. ended is true, with the
