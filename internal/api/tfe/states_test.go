@@ -93,8 +93,9 @@ type stateOutputTestDoc struct {
 // decodeStateDoc decodes a state version document and fails the test when
 // the status or shape is wrong.
 func decodeStateDoc(t *testing.T, rec *httptest.ResponseRecorder) stateTestDoc {
-	const want = http.StatusOK
 	t.Helper()
+
+	const want = http.StatusOK
 
 	if rec.Code != want {
 		t.Fatalf("request answers %d, want %d: %s", rec.Code, want, rec.Body.String())
