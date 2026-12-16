@@ -9,7 +9,9 @@ import (
 	"opendustpan.org/opendustpan/pkg/job"
 )
 
-// CancelFault can fail a durable operation update inside its transaction.
+// CancelFault can fail the update of the job row inside its transaction. The
+// store writes the job row after the operation, so a failed cancel leaves the
+// operation unchanged only when the store rolls back the whole transaction.
 type CancelFault struct {
 	Harness
 
@@ -69,7 +71,7 @@ func checkCancelRollback(t *testing.T, fault CancelFault, f fixture, before *job
 	entries := len(allEntries(t, h, f))
 	fault.Fail()
 	if err := attempt(); err == nil {
-		t.Fatal("cancel succeeded with a failed operation update")
+		t.Fatal("cancel succeeded with a failed job update")
 	}
 	if got := jobOf(t, h, before.ID); !reflect.DeepEqual(*before, got) {
 		t.Fatalf("failed cancel changed the job from %s version %d to %s version %d", before.State, before.Version,

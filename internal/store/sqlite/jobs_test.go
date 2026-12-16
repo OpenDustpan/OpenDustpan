@@ -771,17 +771,17 @@ func TestJobCancelRollback(t *testing.T) {
 		exec := func(q string) {
 			t.Helper()
 			if err := r.store.ExecForTest(t.Context(), q); err != nil {
-				t.Fatalf("change the operation fault: %v", err)
+				t.Fatalf("change the job fault: %v", err)
 			}
 		}
 
 		return jobtest.CancelFault{
 			Harness: r.h.Harness,
 			Fail: func() {
-				exec(`CREATE TRIGGER fail_operation AFTER UPDATE ON durable_operations
-BEGIN SELECT RAISE(ABORT, 'forced operation failure'); END`)
+				exec(`CREATE TRIGGER fail_job AFTER UPDATE ON jobs
+BEGIN SELECT RAISE(ABORT, 'forced job failure'); END`)
 			},
-			Restore: func() { exec("DROP TRIGGER fail_operation") },
+			Restore: func() { exec("DROP TRIGGER fail_job") },
 		}
 	})
 }

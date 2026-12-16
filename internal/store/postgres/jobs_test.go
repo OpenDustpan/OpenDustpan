@@ -828,19 +828,19 @@ func TestJobCancelRollback(t *testing.T) {
 		exec := func(q string) {
 			t.Helper()
 			if err := r.store.ExecForTest(t.Context(), q); err != nil {
-				t.Fatalf("change the operation fault: %v", err)
+				t.Fatalf("change the job fault: %v", err)
 			}
 		}
 
 		return jobtest.CancelFault{
 			Harness: r.h.Harness,
 			Fail: func() {
-				exec(`CREATE FUNCTION fail_operation() RETURNS trigger LANGUAGE plpgsql AS
-$$ BEGIN RAISE EXCEPTION 'forced operation failure'; END $$`)
-				exec(`CREATE TRIGGER fail_operation AFTER UPDATE ON durable_operations
-FOR EACH ROW EXECUTE FUNCTION fail_operation()`)
+				exec(`CREATE FUNCTION fail_job() RETURNS trigger LANGUAGE plpgsql AS
+$$ BEGIN RAISE EXCEPTION 'forced job failure'; END $$`)
+				exec(`CREATE TRIGGER fail_job AFTER UPDATE ON jobs
+FOR EACH ROW EXECUTE FUNCTION fail_job()`)
 			},
-			Restore: func() { exec("DROP TRIGGER fail_operation ON durable_operations") },
+			Restore: func() { exec("DROP TRIGGER fail_job ON jobs") },
 		}
 	})
 }
