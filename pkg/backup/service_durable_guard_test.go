@@ -3,16 +3,20 @@ package backup_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/store/jobcheck"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/blob"
+	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/installation"
+	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // serviceOver builds one instance of the setup over target, which wraps
@@ -150,4 +154,134 @@ func TestFinishFailsABackupThatLostAFile(t *testing.T) {
 	if getErr != nil || row.State != backup.StateFailed {
 		t.Fatalf("row = %+v, %v, want failed", row, getErr)
 	}
+}
+
+// Each frozen worker leaves a partial table write and cannot renew its claim.
+func TestHaKillBackupSurvivorCrash(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, checkSurvivorCrash)
+}
+
+func checkSurvivorCrash(t *testing.T) {
+	t.Helper()
+	const lease = 30 * time.Second
+	setup := newDurableSetup()
+	id := backup.ID("bkp-reclaim")
+	for i, owner := range []string{"holder", "survivor"} {
+		gate := newGateExporter(t)
+		store := &frozenStore{Store: setup.reg.ops, frozen: atomic.Bool{}}
+		svc := setup.service(t, gate, store, lease, owner)
+		startWorker(t, svc)
+		if i == 0 {
+			if err := svc.Start(t.Context(), id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		select {
+		case <-gate.entered:
+		case <-time.After(lease + durableWait):
+			t.Fatalf("%s never reached partial write", owner)
+		}
+		store.frozen.Store(true)
+		t.Cleanup(func() { close(gate.gate) })
+	}
+	svc := setup.service(
+		t,
+		&stubExporter{sum: testSummary(), data: tableData, err: nil},
+		setup.reg.ops,
+		lease,
+		"third",
+	)
+	startWorker(t, svc)
+	<-time.After(lease)
+	waitRow(t, setup.reg, id, backup.StateSucceeded)
+	op := waitOperation(
+		t,
+		setup.reg.ops,
+		id,
+		"third worker succeeded",
+		func(o durable.Operation) bool { return o.State == durable.StateSucceeded },
+	)
+	if op.Attempt != 3 || op.Expiries != 2 {
+		t.Fatalf("attempt %d expiries %d", op.Attempt, op.Expiries)
+	}
+	_, count, err := svc.Status(t.Context(), id)
+	if err != nil || count != 2 {
+		t.Fatalf("expiry count %d, error %v", count, err)
+	}
+	assertCompleteBackup(t, setup.target, id)
+}
+
+// A renewal stalls until the connection returns or the renewal deadline passes.
+type renewalGap struct {
+	durable.Store
+
+	online chan struct{}
+}
+
+func (s *renewalGap) Extend(ctx context.Context, c durable.Claim, lease time.Duration) (durable.Claim, error) {
+	select {
+	case <-ctx.Done():
+		return durable.Claim{}, namespace.ErrUnreachable
+	case <-s.online:
+		claim, err := s.Store.Extend(ctx, c, lease)
+		if err != nil {
+			return durable.Claim{}, fmt.Errorf("extend backup claim: %w", err)
+		}
+		return claim, nil
+	}
+}
+
+func TestBackupRenewalGap(t *testing.T) {
+	t.Parallel()
+	for _, gap := range []time.Duration{15 * time.Second, 31 * time.Second} {
+		t.Run(gap.String(), func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				checkRenewalGap(t, gap)
+			})
+		})
+	}
+}
+
+func checkRenewalGap(t *testing.T, gap time.Duration) {
+	t.Helper()
+	const lease = 30 * time.Second
+	setup := newDurableSetup()
+	id := backup.ID("bkp-gap")
+	gate := newGateExporter(t)
+	gate.idle = true
+	store := &renewalGap{Store: setup.reg.ops, online: make(chan struct{})}
+	first := setup.service(t, gate, store, lease, "first")
+	startWorker(t, first)
+	if err := first.Start(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	<-gate.entered
+	<-time.After(gap)
+	close(store.online)
+	synctest.Wait()
+	second := setup.service(
+		t,
+		&stubExporter{sum: testSummary(), data: tableData, err: nil},
+		setup.reg.ops,
+		lease,
+		"second",
+	)
+	startWorker(t, second)
+	<-time.After(lease)
+	op, ok := findOperation(t, setup.reg.ops, id)
+	close(gate.gate)
+	if !ok {
+		t.Fatal("missing operation")
+	}
+	if gap < lease {
+		if op.State != durable.StateRunning || op.Attempt != 1 || op.Claim.Owner != "first" {
+			t.Fatalf("short gap lost claim: %+v", op)
+		}
+	} else if op.Attempt != 2 || op.State != durable.StateSucceeded {
+		t.Fatalf("long gap did not transfer claim: %+v", op)
+	}
+	waitRow(t, setup.reg, id, backup.StateSucceeded)
+	assertCompleteBackup(t, setup.target, id)
 }

@@ -78,6 +78,25 @@ func (s *Store) fetchBackup(ctx context.Context, id backup.ID) (backup.Record, e
 	return backupFromRow(row)
 }
 
+// GetBackupStatus reads the backup and its recorded claim expiries in one snapshot.
+func (s *Store) GetBackupStatus(ctx context.Context, id backup.ID) (backup.Record, int64, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	row, err := s.queries.GetBackupStatus(ctx, id.String())
+	if errors.Is(err, sql.ErrNoRows) {
+		return backup.Record{}, 0, backup.ErrNotFound
+	}
+	if err != nil {
+		return backup.Record{}, 0, fmt.Errorf("select backup status: %w", err)
+	}
+	record, err := backupFromRow(row.Backup)
+	if err != nil {
+		return backup.Record{}, 0, err
+	}
+	return record, row.ExpiryCount, nil
+}
+
 // ListBackups implements backup.Registry: every backup row, newest first.
 func (s *Store) ListBackups(ctx context.Context) ([]backup.Record, error) {
 	s.mu.RLock()

@@ -8,11 +8,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -385,16 +390,20 @@ type haBackupOperation struct {
 	expiries int64
 }
 
-// haReadBackupOperation reads the newest backup operation that the database
-// holds.
-func haReadBackupOperation(ctx context.Context, t *testing.T, conn *pgx.Conn) (haBackupOperation, bool) {
+// haReadBackupOperation reads only the operation of the backup under test.
+func haReadBackupOperation(
+	ctx context.Context,
+	t *testing.T,
+	conn *pgx.Conn,
+	backupID string,
+) (haBackupOperation, bool) {
 	t.Helper()
 
 	var op haBackupOperation
 
 	rows, err := conn.Query(ctx,
 		`SELECT id, state, COALESCE(claim_owner, ''), expiries FROM durable_operations `+
-			`WHERE kind = 'backup' ORDER BY created_at_ms DESC LIMIT 1`)
+			`WHERE kind = 'backup' AND start_key = $1`, "backup:"+backupID)
 	if err != nil {
 		t.Fatalf("read the backup operation: %v", err)
 	}
@@ -414,14 +423,14 @@ func haReadBackupOperation(ctx context.Context, t *testing.T, conn *pgx.Conn) (h
 
 // haWaitBackupClaim waits until a worker holds the claim of the backup that
 // started after the call, and returns the operation.
-func haWaitBackupClaim(ctx context.Context, t *testing.T, conn *pgx.Conn) haBackupOperation {
+func haWaitBackupClaim(ctx context.Context, t *testing.T, conn *pgx.Conn, backupID string) haBackupOperation {
 	t.Helper()
 
 	ctx, cancel := context.WithTimeout(ctx, haLease+haBackupGrace)
 	defer cancel()
 
 	for {
-		if op, ok := haReadBackupOperation(ctx, t, conn); ok && op.state == "running" && op.owner != "" {
+		if op, ok := haReadBackupOperation(ctx, t, conn, backupID); ok && op.state == "running" && op.owner != "" {
 			return op
 		}
 
@@ -454,26 +463,101 @@ func haStartBackup(ctx context.Context, t *testing.T, env *e2e.Env) string {
 	return started.ID
 }
 
-// haKillDuringBackup starts a backup, finds the instance that holds its claim
-// and sends it SIGKILL. The backup must end succeeded within the lease period
-// plus 60 s. `backup check` must report it complete, and the operation must
-// show one expiry.
-func haKillDuringBackup(t *testing.T, env *e2e.Env) {
+// TestHaKillBackupTakeover holds the second backup blob at the S3 proxy.
+// It sets the test endpoint in the environment, so it runs in order.
+func TestHaKillBackupTakeover(t *testing.T) {
+	n, err := e2e.Instances()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "linux" || n != 3 || e2e.PostgresURL() == "" || !e2e.UseS3Blobs(t) {
+		t.Skip("needs Linux, three instances, PostgreSQL and S3")
+	}
+	cfg := e2e.RequireS3Config(t)
+	gate, endpoint := pauseBackupUpload(t, cfg.Endpoint())
+	t.Setenv("DUSTPAN_TEST_S3_ENDPOINT", endpoint)
+	ctx, cancel := context.WithTimeout(t.Context(), installLimit)
+	t.Cleanup(cancel)
+	cli, err := sharedFetcher(t).Install(ctx, e2e.OpenTofu(), e2e.OpenTofu().Single())
+	if err != nil {
+		t.Fatalf("install OpenTofu: %v", err)
+	}
+	env := e2e.NewEnvWithRealTimeSignIn(t.Context(), t, cli, e2e.StorePostgres)
+	haKillDuringBackup(t, env, gate)
+}
+
+type haUploadGate struct {
+	paused chan struct{}
+	killed chan struct{}
+}
+
+// pauseBackupUpload keeps the signed Host header and forwards the original
+// path. The first upload finishes. Only the next one waits for the kill.
+func pauseBackupUpload(t *testing.T, endpoint string) (*haUploadGate, string) {
 	t.Helper()
+	target, err := url.Parse(endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	gate := &haUploadGate{paused: make(chan struct{}), killed: make(chan struct{})}
+	var uploads atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/backup/blobs/") && uploads.Add(1) == 2 {
+			close(gate.paused)
+			select {
+			case <-gate.killed:
+			case <-t.Context().Done():
+			case <-time.After(haLease):
+				t.Error("the holder did not stop during the paused backup upload")
+			}
+			return
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	return gate, server.URL
+}
 
+// seedThrottledBlobs starts the backup after the checkpoint writes. The
+// dedicated S3 run waits for the blocked upload before it looks up the claim.
+func seedThrottledBlobs(t *testing.T, env *e2e.Env, gate *haUploadGate) string {
+	t.Helper()
 	ctx := t.Context()
-	cluster := env.HA(t)
-
 	mb := haBackupMB(t)
+	if gate != nil {
+		mb = max(mb, haBackupMBDefault)
+	}
 	seeded := time.Now()
 	stacks := haSeedBlobs(ctx, t, env, mb)
 	t.Logf("wrote %d checkpoints of %d MiB in %s", stacks, haPadBytes>>20, time.Since(seeded).Round(time.Millisecond))
-
 	env.Recorder.SetStep("3 kill during backup")
-
 	id := haStartBackup(ctx, t, env)
+	if gate != nil {
+		select {
+		case <-gate.paused:
+		case <-time.After(haLease + haBackupGrace):
+			t.Fatal("the backup did not reach the second blob upload")
+		}
+		status, body, err := env.ServerAPIStatus(ctx, http.MethodGet, "/api/dustpan/v1/backups/"+id, "")
+		var doc backupDoc
+		if err != nil || status != http.StatusOK || json.Unmarshal([]byte(body), &doc) != nil ||
+			doc.State != "running" {
+			t.Fatalf("backup at the paused upload: HTTP %d, state %q, error %v", status, doc.State, err)
+		}
+		t.Log("second backup blob upload paused, status running")
+	}
+	return id
+}
+
+// haKillDuringBackup kills the claim holder and checks the takeover and its expiry count.
+func haKillDuringBackup(t *testing.T, env *e2e.Env, gate *haUploadGate) {
+	t.Helper()
+	ctx := t.Context()
+	cluster := env.HA(t)
+	id := seedThrottledBlobs(t, env, gate)
 	conn := haConnect(ctx, t, env)
-	op := haWaitBackupClaim(ctx, t, conn)
+	op := haWaitBackupClaim(ctx, t, conn, id)
 
 	victim := cluster.IndexOfID(op.owner)
 	if victim < 0 {
@@ -488,20 +572,21 @@ func haKillDuringBackup(t *testing.T, env *e2e.Env) {
 		t.Fatalf("kill instance %d: %v", victim, err)
 	}
 
+	if gate != nil {
+		close(gate.killed)
+	}
+
 	haWaitBackupSucceeded(ctx, t, env, id, killed.Add(haLease+haBackupGrace))
 	t.Logf("backup %s ended succeeded %s after the kill", id, time.Since(killed).Round(time.Millisecond))
 
-	after := haWaitBackupOperationEnd(ctx, t, conn, op.id)
+	after := haWaitBackupOperationEnd(ctx, t, conn, id, op.id)
 	if after.state != "succeeded" || after.expiries != 1 {
 		t.Fatalf("the backup operation reads state %q with %d expiries, want succeeded with 1; "+
 			"if the backup ended before the kill, raise %s", after.state, after.expiries, haBackupMBEnv)
 	}
 
-	check := env.RunBinary(ctx, t, "backup", "check",
-		"--server", env.URL, "--ca-file", env.CABundle(), "--backup", id)
-	if check.ExitCode != 0 || !strings.Contains(check.Stdout, "backup "+id+" is complete") {
-		t.Fatalf("backup check exits with status %d:\n%s%s", check.ExitCode, check.Stdout, check.Stderr)
-	}
+	haCheckExpiryCount(t, env, id)
+	haCheckBackupCLI(t, env, id)
 
 	if err := cluster.Start(ctx, victim); err != nil {
 		t.Fatalf("start instance %d again: %v", victim, err)
@@ -513,26 +598,38 @@ func haKillDuringBackup(t *testing.T, env *e2e.Env) {
 
 	// The instance that held the claim runs again. Whatever it does with the
 	// directory of its own attempt, the finished backup stays complete.
-	again := env.RunBinary(ctx, t, "backup", "check",
+	haCheckBackupCLI(t, env, id)
+}
+
+func haCheckBackupCLI(t *testing.T, env *e2e.Env, id string) {
+	t.Helper()
+	check := env.RunBinary(t.Context(), t, "backup", "check",
 		"--server", env.URL, "--ca-file", env.CABundle(), "--backup", id)
-	if again.ExitCode != 0 || !strings.Contains(again.Stdout, "backup "+id+" is complete") {
-		t.Fatalf("backup check after the restart exits with status %d:\n%s%s",
-			again.ExitCode, again.Stdout, again.Stderr)
+	if !strings.Contains(check.Stdout, "expiryCount: 1\n") {
+		t.Errorf("backup check lacks one expiry: %s", check.Stdout)
+	}
+	if check.ExitCode != 0 || !strings.Contains(check.Stdout, "backup "+id+" is complete") {
+		t.Fatalf("backup check exits with status %d:\n%s%s", check.ExitCode, check.Stdout, check.Stderr)
 	}
 }
 
 // haWaitBackupOperationEnd waits until the durable operation id has ended: the
 // backup row turns succeeded just before the operation does.
-func haWaitBackupOperationEnd(ctx context.Context, t *testing.T, conn *pgx.Conn, id string) haBackupOperation {
+func haWaitBackupOperationEnd(
+	ctx context.Context,
+	t *testing.T,
+	conn *pgx.Conn,
+	backupID, id string,
+) haBackupOperation {
 	t.Helper()
 
 	ctx, cancel := context.WithTimeout(ctx, haOperationEnd)
 	defer cancel()
 
 	for {
-		op, ok := haReadBackupOperation(ctx, t, conn)
+		op, ok := haReadBackupOperation(ctx, t, conn, backupID)
 		if !ok || op.id != id {
-			t.Fatalf("the newest backup operation is %+v, want operation %s", op, id)
+			t.Fatalf("backup %s: got operation %s, want %s", backupID, op.id, id)
 		}
 
 		if op.state != "running" && op.state != "pending" {
@@ -579,4 +676,18 @@ func haWaitBackupSucceeded(ctx context.Context, t *testing.T, env *e2e.Env, id s
 
 	t.Fatalf("backup %s did not end succeeded within the lease period (%s) and %s of the kill",
 		id, haLease, haBackupGrace)
+}
+
+func haCheckExpiryCount(t *testing.T, env *e2e.Env, id string) {
+	t.Helper()
+	for _, suffix := range []string{"", "/check"} {
+		path := "/api/dustpan/v1/backups/" + id + suffix
+		status, body, err := env.ServerAPIStatus(t.Context(), http.MethodGet, path, "")
+		var doc struct {
+			ExpiryCount int `json:"expiryCount"`
+		}
+		if err != nil || status != http.StatusOK || json.Unmarshal([]byte(body), &doc) != nil || doc.ExpiryCount != 1 {
+			t.Errorf("GET %s: HTTP %d, expiryCount %d, error %v, want one expiry", path, status, doc.ExpiryCount, err)
+		}
+	}
 }

@@ -1296,6 +1296,12 @@ SELECT id, state, started_at_ms, ended_at_ms, target, error, attempt
 FROM backups
 WHERE id = $1;
 
+-- name: GetBackupStatus :one
+SELECT sqlc.embed(b), CAST(COALESCE(o.expiries, 0) AS bigint) AS expiry_count
+FROM backups b
+LEFT JOIN durable_operations o ON o.start_key = 'backup:' || b.id AND o.kind = 'backup'
+WHERE b.id = $1;
+
 -- name: RunningWork :one
 -- Reads one backup in the running state, or else one restore in the checking
 -- or applying state, in one statement. The guard of the blob deletes uses it.

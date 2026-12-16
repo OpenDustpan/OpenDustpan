@@ -26,10 +26,11 @@ Start a backup with the backup command. It calls the server and waits until the 
 opendustpan backup --server https://dustpan.example --ca-file ca.pem
 ```
 
-The command takes only `--server` and `--ca-file`. The command prints the backup ID, the state, the SQL size, and the count of copied registry release files with their total bytes. It then prints two warnings. Against a local server the output reads, for example:
+The command takes only `--server` and `--ca-file`. The command prints the backup ID, the state, the SQL size and the claim expiry count. It also prints the number and total size of copied registry release files. It then prints two warnings. Against a local server the output reads, for example:
 
 ```text
 backup bkp-opx3krqgb4d7iqglf5gq succeeded (SQL 163840 bytes)
+expiryCount: 0
 registry files: 3 files, 1024 bytes
 A backup cannot decrypt secrets without DUSTPAN_KEY_ENCRYPTION_KEY.
 A backup holds OpenTofu state that the server encrypted: protect the target.
@@ -41,7 +42,10 @@ The two warnings name two risks. Without the key-encryption key, the backup keep
 
 If the command cannot read the state of a backup that started, it names the backup ID. The server continues the backup on its own. Do not run the command again. To read the state of the backup, send `GET /api/dustpan/v1/backups/{id}`.
 
-A backup keeps running when you start or restart a server process, or when you update the server processes one at a time. If the server process that runs the backup stops, another server process continues the backup after the lease ends. The lease is 30 seconds by default. The backup writes each object to the same key again, so the second run replaces the objects of the first run. Any server process answers the state of the backup. A backup that fails ends as `failed` with the error text.
+A backup keeps running when you start or restart a server process, or when you update the server processes one at a time. After a clean stop, another worker can take the released claim at once.
+After a kill, another worker can take the claim when its 30-second lease ends.
+The new worker can reuse blob copies that match the manifest.
+It writes table files under a separate prefix when it repeats the copy. Any server process answers the state of the backup. A backup that fails ends as `failed` with the error text.
 
 Keep `DUSTPAN_KEY_ENCRYPTION_KEY` apart from the backup target. A backup never holds the key. A lost key still means lost secrets and lost OpenTofu state. Without the key the server cannot open secret values or OpenTofu state after a restore.
 
@@ -91,6 +95,12 @@ opendustpan backup check --server https://dustpan.example --ca-file ca.pem --bac
 ```
 
 The command takes only `--server`, `--ca-file` and `--backup`. A complete backup prints `backup bkp-aaa is complete` and exits with status 0. A broken backup exits with status 1 and names the first missing object by key, or the total that does not match.
+
+The backup report and `backup check` show `expiryCount`.
+The status and check APIs return the same field.
+It counts how many times a worker took over the backup after a claim expired.
+A clean stop releases the claim and does not increase the count.
+A backup without an operation has zero recorded expiries.
 
 The check also reads each row of the `jobs` table of the backup, with the same rules that a restore applies. A row is damaged when its body does not decode or when a value of its body is not valid. A row is also damaged when its body names another namespace or another unit than the row. A row is also damaged when its namespace is not in the backup. The check stops at the first damaged row and names it with the job ID, the unit ID of the row and the reason:
 

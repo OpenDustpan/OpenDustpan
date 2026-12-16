@@ -220,3 +220,24 @@ func TestBackupCheckRunning(t *testing.T) {
 
 	close(gate.release)
 }
+
+// A row created without a durable operation has no recorded expiries.
+func TestBackupExpiryCountWithoutOperation(t *testing.T) {
+	t.Parallel()
+	held := openCheckFixture(t)
+	row := failedSeed()
+	if err := held.stores.registry.CreateBackup(t.Context(), row); err != nil {
+		t.Fatal(err)
+	}
+	for _, suffix := range []string{"", "/check"} {
+		path := "/api/dustpan/v1/backups/" + row.ID.String() + suffix
+		status, body := serveBackup(t, held.fixture.handler, http.MethodGet, path)
+		var got struct {
+			ExpiryCount *int `json:"expiryCount"`
+		}
+		if status != http.StatusOK || json.Unmarshal([]byte(body), &got) != nil || got.ExpiryCount == nil ||
+			*got.ExpiryCount != 0 {
+			t.Errorf("GET %s = %d %s, want 200 with expiryCount 0", path, status, body)
+		}
+	}
+}
