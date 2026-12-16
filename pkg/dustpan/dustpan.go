@@ -1312,6 +1312,7 @@ func prepareBackground(cfg *settings, svc *services) (*metrics.ServerMetrics, *a
 	cfg.watch = newWorkerWatch(cfg)
 
 	registerBlobPurgeMetrics(observed.Registry(), cfg)
+	registerNameLockMetrics(observed.Registry(), cfg)
 
 	deleted, err := newDeletedSweeper(*svc, cfg, observed)
 	if err != nil {

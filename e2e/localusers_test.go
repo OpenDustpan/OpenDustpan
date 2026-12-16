@@ -279,6 +279,8 @@ func runLocalPasswordOnStore(t *testing.T, env *e2e.Env) {
 		`{"userName":"alice","password":"`+e2eNewPassword+`"}`, asBrowser("")).
 		want(t, "sign in with a wrong password", http.StatusUnauthorized, "local-user.sign-in-failed")
 
+	checkNameLockMetrics(t, env)
+
 	c.send(t, http.MethodPost, "/api/dustpan/v1/sign-in/password",
 		`{"userName":"ALICE","password":"`+e2ePassword+`"}`, asBrowser("")).
 		want(t, "sign in", http.StatusNoContent, "")

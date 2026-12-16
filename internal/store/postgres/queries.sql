@@ -7434,6 +7434,9 @@ UPDATE mfa_totp_factors SET failures = failures + 1
 WHERE person_id = sqlc.arg('person_id') AND pending = FALSE AND disabled = FALSE AND locked_until_ms <= sqlc.arg('at_ms')
 RETURNING *;
 
+-- name: CountNameLocks :one
+SELECT COUNT(*) FROM name_locks;
+
 -- name: EnsureNameLock :exec
 -- Makes the count of a name and a sub-key in a scope when it does not exist,
 -- so the locked read that follows finds a row.
