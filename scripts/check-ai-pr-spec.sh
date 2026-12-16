@@ -8,10 +8,10 @@
 # top level of the checkout and holds the change folders under
 # openspec/changes.
 #
-# A pull request is AI-authored when a commit has the author email
-# noreply@anthropic.com, or when the body has a disclosure line that starts
-# with "Tool:" or "AI tool:". Any other pull request is a person's pull
-# request and passes with no link.
+# A pull request is AI-authored when a commit has an author email from the
+# list agent_emails below (noreply@anthropic.com, codex@openai.com), or when
+# the body has a disclosure line that starts with "Tool:" or "AI tool:". Any
+# other pull request is a person's pull request and passes with no link.
 #
 # A link is a line of the body, outside a fenced code block and outside an
 # HTML comment (<!-- ... -->), that names openspec/changes/<id>, where <id>
@@ -85,8 +85,23 @@ if [[ "$body_status" -eq 0 ]]; then
   ai_by_body=1
 fi
 
+# The author emails of agent commits. A commits file line that is one of
+# these emails, with optional blank space around it, is the commit signal.
+# Add a new agent identity here, with a test case.
+agent_emails=(
+  "noreply@anthropic.com"
+  "codex@openai.com"
+)
+# One extended regular expression for the whole list: each email with each
+# "." escaped, joined with "|". The anchors keep the match exact, so an email
+# inside a longer address does not count.
+agent_pattern=""
+for email in "${agent_emails[@]}"; do
+  agent_pattern="${agent_pattern:+$agent_pattern|}${email//./\\.}"
+done
+
 commits_status=0
-grep -Eq '^[[:space:]]*noreply@anthropic\.com[[:space:]]*$' "$commits_file" || commits_status=$?
+grep -Eq "^[[:space:]]*(${agent_pattern})[[:space:]]*\$" "$commits_file" || commits_status=$?
 if [[ "$commits_status" -ge 2 ]]; then
   echo "check-ai-pr-spec: cannot read commits file $commits_file" >&2
   exit 2

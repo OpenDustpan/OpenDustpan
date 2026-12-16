@@ -431,6 +431,53 @@ func TestCheckAIPRSpec(t *testing.T) {
 	}
 }
 
+// TestCheckAIPRSpecAgentEmails checks the list of agent emails of the commit
+// signal: each email alone makes the pull request AI-authored, and an email
+// inside a longer address does not.
+func TestCheckAIPRSpecAgentEmails(t *testing.T) {
+	t.Parallel()
+
+	ready := map[string]string{"demo-ready": readyProposal()}
+
+	tests := []aiCase{
+		{
+			name:      "codex commit signal alone makes the pull request AI-authored",
+			proposals: ready,
+			archived:  nil,
+			body:      "A plain change with no AI text.\n",
+			commits:   "someone@example.com\ncodex@openai.com\n",
+			wantPass:  false,
+			want:      "add a line",
+		},
+		{
+			name:      "codex commit signal alone with a spec-ready link passes",
+			proposals: ready,
+			archived:  nil,
+			body:      "Change: openspec/changes/demo-ready\n",
+			commits:   "codex@openai.com\n",
+			wantPass:  true,
+			want:      "demo-ready is spec-ready",
+		},
+		{
+			name:      "an agent email inside a longer address is not a signal",
+			proposals: ready,
+			archived:  nil,
+			body:      "A plain change with no AI text.\n",
+			commits:   "xcodex@openai.com\ncodex@openai.com.example\nnoreply@anthropic.community\n",
+			wantPass:  true,
+			want:      "person's pull request",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			runCase(t, tt)
+		})
+	}
+}
+
 // TestCheckAIPRSpecUnreadableFileFailsClosed proves that the check fails
 // closed when it cannot read the body or the commit list. grep reports 2 on a
 // read error, and the check must not treat that as "no AI signal" and pass the
