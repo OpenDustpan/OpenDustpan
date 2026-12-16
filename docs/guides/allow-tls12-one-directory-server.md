@@ -24,7 +24,13 @@ when the URL has none.
 | `ldaps://ldap.corp.example` | `ldap.corp.example:636` |
 | `ldap://ldap.corp.example` with StartTLS | `ldap.corp.example:389` |
 
-For the first row, use `--tls12-destinations ldap.corp.example:636`.
+This example uses the first row. The configuration file or environment
+supplies the other settings.
+
+```sh
+opendustpan serve --tls12-destinations ldap.corp.example:636
+```
+
 If the flag already has keys, add the key after a comma. Try sign-in again.
 The server still checks the certificate and the address rules. The key
 does not allow a connection without TLS.
