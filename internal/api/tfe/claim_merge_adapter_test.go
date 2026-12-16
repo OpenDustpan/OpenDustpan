@@ -387,7 +387,13 @@ func TestClaimMergeAdapter_HostileInput(t *testing.T) {
 			run: func(t *testing.T, e claimMergeEnv) *httptest.ResponseRecorder {
 				t.Helper()
 				a := e.create(t, "token-job-a", e.body("a"))
-				if _, err := e.registry.ReleaseByJob(t.Context(), e.fence, "job-a", time.Now()); err != nil {
+				// The claim ends one second after the version was created, on
+				// the clock of the stored version, not on the wall clock.
+				stored, err := e.store.GetStateVersion(t.Context(), workspace.StateVersionID(a.ID))
+				if err != nil {
+					t.Fatalf("read the version: %v", err)
+				}
+				if _, err = e.registry.ReleaseByJob(t.Context(), e.fence, "job-a", stored.CreatedAt.Add(time.Second)); err != nil {
 					t.Fatalf("end the claim: %v", err)
 				}
 				return e.put(t, a.Attributes.UploadURL, e.body("a"))
