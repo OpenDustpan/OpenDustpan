@@ -322,8 +322,12 @@ func NewClientTransport(caFile, rerun string, allowTLS12 bool, noCA, badTranspor
 
 	strict := base.Clone()
 	strict.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: pool}
+	// The allowed pool is the TLS 1.2 floor. RoundTrip selects it only
+	// when the policy gives a minimum below TLS 1.3 for the destination.
+	// The CLI policy has no destination keys, so only --allow-tls12 can
+	// select this pool.
 	allowed := strict.Clone()
-	allowed.TLSClientConfig.MinVersion = policy.Listener()
+	allowed.TLSClientConfig.MinVersion = tls.VersionTLS12
 
 	return &ClientTransport{policy: policy, strict: strict, allowed: allowed}, nil
 }
