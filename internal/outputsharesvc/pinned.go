@@ -51,7 +51,7 @@ func (r *Reader) readCheckpoint(
 	scoped.states = &selected
 	reader := *r
 	reader.checker, reader.states = &scoped, &selected
-	id, err := reader.latest(ctx, p, u, true)
+	id, err := reader.latest(ctx, p, u, beforeLoad)
 	if err != nil {
 		var denied *outputshare.DeniedError
 		if selected.absent() && errors.As(err, &denied) && !denied.IsHidden() &&
@@ -65,7 +65,7 @@ func (r *Reader) readCheckpoint(
 		return Result{}, fmt.Errorf("read saved outputs: %w", err)
 	}
 	if p.JobTokenID() != "" {
-		if _, checkErr := reader.latest(ctx, p, u, false); checkErr != nil {
+		if _, checkErr := reader.latest(ctx, p, u, finalRead); checkErr != nil {
 			return Result{}, checkErr
 		}
 	}

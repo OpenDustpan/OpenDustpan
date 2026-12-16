@@ -80,7 +80,7 @@ func (r *Reader) Read(ctx context.Context, p identity.Principal, unit identity.O
 			return r.readCheckpoint(ctx, p, unit, checkpoints, checker)
 		}
 	}
-	latest, err := r.latest(ctx, p, unit, false)
+	latest, err := r.latest(ctx, p, unit, finalRead)
 	if err != nil {
 		return Result{}, err
 	}
@@ -109,7 +109,7 @@ func (r *Reader) latest(
 	ctx context.Context,
 	p identity.Principal,
 	unit identity.Object,
-	preflight bool,
+	phase readPhase,
 ) (string, error) {
 	req := outputshare.ReadRequest{
 		Caller:     p,
@@ -119,7 +119,7 @@ func (r *Reader) latest(
 		Secrets:    false,
 	}
 	if p.JobID != "" || p.Credential == identity.CredentialJobToken {
-		return r.jobLatest(ctx, &req, preflight)
+		return r.jobLatest(ctx, &req, phase)
 	}
 	// A states port that fails gives an empty ID. The checker reads the state
 	// again and denies, with its own audit entry.
@@ -161,7 +161,7 @@ func (r *Reader) latest(
 	return latest, nil
 }
 
-func (r *Reader) jobLatest(ctx context.Context, req *outputshare.ReadRequest, preflight bool) (string, error) {
+func (r *Reader) jobLatest(ctx context.Context, req *outputshare.ReadRequest, phase readPhase) (string, error) {
 	c, ok := r.checker.(*Checker)
 	if !ok || c.jobs == nil {
 		return "", outputshare.ErrUnknownProducer
@@ -170,7 +170,7 @@ func (r *Reader) jobLatest(ctx context.Context, req *outputshare.ReadRequest, pr
 		return "", err
 	}
 	var latest string
-	if _, err := c.checkJob(ctx, req, &latest, preflight); err != nil {
+	if _, err := c.checkJob(ctx, req, &latest, phase); err != nil {
 		return "", fmt.Errorf("check the job read of outputs: %w", err)
 	}
 	return latest, nil
