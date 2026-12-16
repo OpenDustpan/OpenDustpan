@@ -739,9 +739,51 @@ func (s *Service) CreateNamespace(
 	ns namespace.Namespace,
 	opts CreateOptions,
 ) (*Grant, error) {
+	plan := namespacePlan{options: opts, write: s.store.CreateNamespaceWithGrants}
+	return plan.persist(ctx, s, e, creator, ns)
+}
+
+// RecordingOptions adds a conditional entry to the namespace create transaction.
+type RecordingOptions struct {
+	Options CreateOptions
+	Record  audit.Conditional
+}
+
+// CreateNamespaceRecording also appends the conditional entry in the create transaction.
+// A store without this operation returns ErrRecordingUnsupported.
+func (s *Service) CreateNamespaceRecording(
+	ctx context.Context,
+	e audit.Entry,
+	creator identity.Principal,
+	ns namespace.Namespace,
+	opts RecordingOptions,
+) (*Grant, error) {
+	store, ok := s.store.(RecordingCreator)
+	if !ok {
+		return nil, fmt.Errorf("create namespace %q: %w", ns.Name, ErrRecordingUnsupported)
+	}
+	write := func(ctx context.Context, ns namespace.Namespace, grants []Grant, d *NamespaceDefault, e audit.Entry) error {
+		initial := NamespaceGrants{Grants: grants, Default: d}
+		return store.CreateNamespaceWithGrantsRecording(ctx, ns, initial, e, opts.Record)
+	}
+	plan := namespacePlan{options: opts.Options, write: write}
+	return plan.persist(ctx, s, e, creator, ns)
+}
+
+type namespacePlan struct {
+	options CreateOptions
+	write   func(context.Context, namespace.Namespace, []Grant, *NamespaceDefault, audit.Entry) error
+}
+
+func (plan namespacePlan) persist(
+	ctx context.Context, s *Service,
+	e audit.Entry,
+	creator identity.Principal,
+	ns namespace.Namespace,
+) (*Grant, error) {
 	var def *NamespaceDefault
 
-	if opts.DefaultPlacement {
+	if plan.options.DefaultPlacement {
 		var defErr error
 
 		def, defErr = s.namespaceDefault(e, ns)
@@ -757,7 +799,7 @@ func (s *Service) CreateNamespace(
 	switch {
 	case errors.Is(err, principal.ErrNotFound) && creator.Admin:
 		entry := change(e, s.Now(), "namespace:"+ns.Name.String())
-		if createErr := s.store.CreateNamespaceWithGrants(ctx, ns, grants, def, entry); createErr != nil {
+		if createErr := plan.write(ctx, ns, grants, def, entry); createErr != nil {
 			return nil, fmt.Errorf("create namespace %q: %w", ns.Name, createErr)
 		}
 
@@ -776,7 +818,7 @@ func (s *Service) CreateNamespace(
 
 	grants = append([]Grant{g}, grants...)
 
-	if err := s.store.CreateNamespaceWithGrants(ctx, ns, grants, def, creatorEntry); err != nil {
+	if err := plan.write(ctx, ns, grants, def, creatorEntry); err != nil {
 		return nil, fmt.Errorf("create namespace %q: %w", ns.Name, err)
 	}
 

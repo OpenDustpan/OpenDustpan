@@ -568,6 +568,31 @@ func (s *Store) GrantsWithRoles(
 func (s *Store) CreateNamespaceWithGrants(
 	ctx context.Context, ns namespace.Namespace, grants []access.Grant, d *access.NamespaceDefault, e audit.Entry,
 ) error {
+	return s.insertNamespaceWithGrants(ctx, ns, access.NamespaceGrants{Grants: grants, Default: d}, e, nil)
+}
+
+// CreateNamespaceWithGrantsRecording appends rec in the same transaction.
+func (s *Store) CreateNamespaceWithGrantsRecording(
+	ctx context.Context,
+	ns namespace.Namespace,
+	initial access.NamespaceGrants,
+	e audit.Entry,
+	rec audit.Conditional,
+) error {
+	if err := checkFencedEntry(ns.Fence(), rec.Entry); err != nil {
+		return err
+	}
+	return s.insertNamespaceWithGrants(ctx, ns, initial, e, &rec)
+}
+
+func (s *Store) insertNamespaceWithGrants(
+	ctx context.Context,
+	ns namespace.Namespace,
+	initial access.NamespaceGrants,
+	e audit.Entry,
+	rec *audit.Conditional,
+) error {
+	grants, d := initial.Grants, initial.Default
 	row := codec.ToNamespaceRow(ns)
 
 	entries, err := namespaceGrantEntries(ns, grants, e)
@@ -589,7 +614,15 @@ func (s *Store) CreateNamespaceWithGrants(
 			return err
 		}
 
-		return insertNamespaceDefault(ctx, tx.q, ns.Name, d, defaultEntries)
+		if err := insertNamespaceDefault(ctx, tx.q, ns.Name, d, defaultEntries); err != nil {
+			return err
+		}
+		if rec != nil {
+			if _, _, err := appendConditionalAuditEntry(ctx, tx.q, *rec); err != nil {
+				return fmt.Errorf("append audit entry: %w", err)
+			}
+		}
+		return nil
 	})
 }
 
@@ -747,40 +780,6 @@ func insertDefaultRules(ctx context.Context, q *db.Queries, d *access.NamespaceD
 	}
 
 	return nil
-}
-
-// CreateNamespaceWithGrantRecording implements access.RecordingCreator. It
-// persists ns, g and e as CreateNamespaceWithGrants does with one grant, and appends rec in
-// the audit scope of the new namespace in the same transaction. A failed
-// conditional append rolls the whole transaction back.
-func (s *Store) CreateNamespaceWithGrantRecording(
-	ctx context.Context, ns namespace.Namespace, g access.Grant, e audit.Entry, rec audit.Conditional,
-) error {
-	fence := namespace.Fence{Namespace: ns.Name, FailoverVersion: ns.FailoverVersion}
-	if err := checkFencedEntry(fence, rec.Entry); err != nil {
-		return err
-	}
-
-	row := codec.ToNamespaceRow(ns)
-	grants := []access.Grant{g}
-
-	entries, err := namespaceGrantEntries(ns, grants, e)
-	if err != nil {
-		return err
-	}
-
-	return runServerAuditTx(ctx, s.inTx, func(tx serverAuditTx) error {
-		if err := insertNamespaceRow(ctx, tx.q, row); err != nil {
-			return err
-		}
-		if err := appendNamespaceGrantEntries(ctx, tx, grants, e, entries); err != nil {
-			return err
-		}
-		if _, _, err := appendConditionalAuditEntry(ctx, tx.q, rec); err != nil {
-			return fmt.Errorf("append audit entry: %w", err)
-		}
-		return nil
-	})
 }
 
 // namespaceGrantEntries builds the entries of CreateNamespaceWithGrants: e
