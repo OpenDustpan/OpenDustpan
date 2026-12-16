@@ -1,5 +1,5 @@
 ---
-version: 4
+version: 5
 ---
 
 Issue: #4660.
@@ -31,6 +31,7 @@ Errors the person may hit, and the one command that helps:
 - `chat.NewSender` and the `New` function of `pkg/notify/webhook` have the NEW first parameter `p tlspolicy.Policy`. `pkg/dustpan` passes the policy that the start builds.
 - The production callers of `ClientWith` set the NEW field `egresshttp.Options.TLS` from the same policy. They are the trust keys fetch, the CAS auth fetch, the GitHub forge client and the two sink families.
 - The e2e helper `pkg/notify/chat/loopback_e2e.go` sets TLS 1.3.
+- The sign-in clients of OpenID Connect and OAuth 2.0 (`internal/oauth`) use the policy. `oauth.Config` and `oauth.PlainConfig` have the NEW field `TLS tlspolicy.Policy`. A client with no transport, which the server uses, gets a transport that takes the minimum version from the policy: for the dial address in the TLS dial, and for the `host:port` of each request after a proxy CONNECT. A key for a provider never lowers the minimum of the connection to an HTTPS proxy. The client never falls back to `http.DefaultTransport`, which accepts TLS 1.2 for each host. `pkg/dustpan` passes the server policy to the providers of `--oidc-issuer` and `WithOIDCProvider` and to the providers that the API keeps. This covers the discovery, the token exchange with the client secret, the key set and the user information requests. ADR 399 decision 1 covers each outgoing connection, and no other part of the policy covers these clients. The sign-in clients do not use the egress rules today, and this change does not add them.
 
 Out of scope: LDAP and syslog (`tls-version-policy-ldap-syslog`), the database and the blob store (`tls-version-policy-database-blob`), the launcher and the job proxy (`tls-version-policy-launcher`), and the CLI (`tls-version-policy-cli`).
 
@@ -47,6 +48,7 @@ Before this change starts, a mechanical preflight pull request adds the field `T
 
 - The egress client sets TLS 1.2 as the minimum for each host. Proof: `rg -n 'MinVersion' internal/egress/egresshttp/egresshttp.go` prints `98:			MinVersion: tls.VersionTLS12,`.
 - The chat loopback helper sets TLS 1.2. Proof: `rg -n 'VersionTLS12' pkg/notify/chat/loopback_e2e.go` prints line 33.
+- The sign-in clients use `http.DefaultTransport` when the caller gives no client, and the server gives none. Proof: `rg -n 'DefaultTransport' internal/oauth/client.go` prints the line in `safeClient`, and `rg -n 'HTTPClient: +nil' cmd/opendustpan/signin.go` prints the provider of the serve flags.
 - No egress code reads a TLS policy. Proof: `rg -n 'tlspolicy' internal/egress pkg/notify pkg/forge internal/trustkeys internal/casauth --glob '*.go'` prints nothing.
 
 ## ADR check

@@ -23,6 +23,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/session"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 const (
@@ -112,6 +113,7 @@ func (s testStored) Provider(ctx context.Context, id string) (apiserver.SignInPr
 // for the oauth mode.
 func (s testStored) plainClient(p *session.ProviderConfig, clientSecret string) (*oauth.PlainClient, error) {
 	return oauth.NewPlain(oauth.PlainConfig{
+		TLS:        tlspolicy.Policy{},
 		HTTPClient: s.client, Now: s.now, AuthorizationURL: p.OAuth.AuthorizationURL, TokenURL: p.OAuth.TokenURL,
 		UserinfoURL: p.OAuth.UserinfoURL, ClientID: p.ClientID, ClientSecret: clientSecret,
 		RedirectURL: signInBase + "/api/server/sign-in/" + p.ID + "/callback", Scopes: p.Scopes,
@@ -126,6 +128,7 @@ func (s testStored) plainClient(p *session.ProviderConfig, clientSecret string) 
 // oidc mode.
 func (s testStored) openIDClient(p *session.ProviderConfig, clientSecret string) (*oauth.Lazy, error) {
 	return oauth.NewLazy(oauth.Config{
+		TLS:        tlspolicy.Policy{},
 		HTTPClient: s.client, Now: s.now, Issuer: p.Issuer, ClientID: p.ClientID, ClientSecret: clientSecret,
 		RedirectURL: signInBase + "/api/server/sign-in/" + p.ID + "/callback", Scopes: p.Scopes,
 	})

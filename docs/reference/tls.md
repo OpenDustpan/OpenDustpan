@@ -30,14 +30,22 @@ source of each setting. Read it with `GET /api/dustpan/v1/settings`.
 
 | Setting | Connections |
 | --- | --- |
-| `--allow-tls12` | The listener, PostgreSQL, the S3 blob store and the S3 backup target and outgoing HTTPS requests. |
-| `--tls12-destinations` | The listed PostgreSQL hosts, S3 endpoints and HTTPS destinations. A key does not change the listener. |
+| `--allow-tls12` | The listener, PostgreSQL, the S3 blob store, the S3 backup target, outgoing HTTPS requests and the sign-in clients. |
+| `--tls12-destinations` | The listed PostgreSQL hosts, S3 endpoints, HTTPS destinations and sign-in providers. A key does not change the listener. |
 
 Each PostgreSQL host has its own key, including a fallback host.
 The version policy applies only to TLS connections.
 The HTTP policy covers webhooks, chat, audit and application log sinks,
 issuer requests, trust keys, CAS and GitHub. Each redirect needs its own
 match. A TLS exception gives no permission to reach a blocked address.
+
+The OpenID Connect and OAuth sign-in clients use the same policy for each
+request to a provider: the discovery, the key set, the token exchange and
+the user information. This covers the provider of `--oidc-issuer` and the
+providers that the API keeps. Add the `host:port` of a provider that speaks
+only TLS 1.2, for example `--tls12-destinations idp.corp.example:443`. With an
+HTTPS proxy, the key of a provider does not change the connection to the
+proxy, which needs TLS 1.3 or its own key.
 
 `opendustpan host create-temp-admin` opens the database with the same rule.
 It takes `--allow-tls12` and `--tls12-destinations`, with the same variables
