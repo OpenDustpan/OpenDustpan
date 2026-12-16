@@ -118,8 +118,8 @@ type journalOutput struct {
 func checkJournalRead(t *testing.T, body, id string, want journalOutput) string {
 	t.Helper()
 	var reply struct {
-		StateID       string `json:"stateId"` //nolint:tagliatelle // The API uses lower camel case.
-		UpdateRunning *bool  `json:"updateRunning"`
+		neutralOutputs
+		UpdateRunning *bool `json:"updateRunning"`
 	}
 	err := json.Unmarshal([]byte(body), &reply)
 	if err != nil || reply.UpdateRunning == nil {
