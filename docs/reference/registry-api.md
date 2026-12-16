@@ -24,14 +24,26 @@ the namespace as its object.
 | `GET /modules/{name}/{system}/versions` | `registry:read` | not applicable | The releases of the module, from the lowest version to the highest |
 | `GET /modules/{name}/{system}/versions/{version}` | `registry:read` | not applicable | The module release |
 | `POST /keys` | `registry:manage-keys` | taken | 201 and the key |
+| `GET /releases` | `registry:read` | not applicable | Releases, with hidden versions when `include=true` |
+| `GET /releases/{kind}/{name}/{version}` | `registry:read` | not applicable | State, files and signature result |
+| `POST /releases/{kind}/{name}/{version}/deprecate` | `registry:manage` | refused | 204 and no body |
+| `POST /releases/{kind}/{name}/{version}/yank` | `registry:manage` | refused | 204 and no body |
+| `POST /releases/{kind}/{name}/{version}/revoke` | `registry:manage` | refused | 204 and no body |
 | `GET /keys` | `registry:read` | not applicable | The keys of the namespace, ordered by fingerprint |
 | `DELETE /keys/{fingerprint}` | `registry:manage-keys` | taken | 204 and no body |
 
 A route that does not take the `Idempotency-Key` header answers 400 when the
 request has the header. The server does not ignore the header.
 
-The role `admin` holds all three actions. No other built-in role holds
-`registry:publish` or `registry:manage-keys`.
+The role `admin` holds all four actions. No other built-in role holds
+`registry:publish`, `registry:manage` or `registry:manage-keys`.
+
+For a module, add `?system=aws` with its target system to the version path.
+For a state change, send a JSON body such as `{"reason":"Bad defaults"}`.
+A deprecated version stays in the index. A yank retracts a version and
+removes it from the index. The archive stays available by URL. A revoke
+removes the version from the index and blocks the download with HTTP 409.
+A repeat in the same state succeeds and writes no second audit entry.
 
 ### Upload
 
@@ -193,6 +205,7 @@ example `server.internal` for a 500.
 | 409 | `registry.version-exists` | The version exists with other files |
 | 409 | `registry.key-exists` | A key with this fingerprint exists with other bytes |
 | 413 | `registry.too-large` | A file or a release is above the limit |
+| 409 | `registry.version-revoked` | The version is revoked |
 | 422 | `registry.no-keys` | The namespace trusts no signing key |
 | 422 | `registry.signature-invalid` | The signature is not valid for the checksums file |
 | 422 | `registry.signature-untrusted-key` | No key of the namespace made the signature |

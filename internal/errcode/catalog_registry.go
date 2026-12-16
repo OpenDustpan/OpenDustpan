@@ -33,6 +33,8 @@ const (
 	RegistrySpoolsBusy = "registry.spools-busy"
 	// RegistryTooLarge means that the upload is over the size limit.
 	RegistryTooLarge = "registry.too-large"
+	// RegistryVersionRevoked means the requested version is blocked.
+	RegistryVersionRevoked = "registry.version-revoked"
 	// RegistryVersionExists means that the version of the release exists.
 	RegistryVersionExists = "registry.version-exists"
 )
@@ -67,6 +69,7 @@ func registrySpecs() []Spec {
 			Args:    []Arg{{Name: "retryAfterSeconds", Kind: KindQuantity}},
 		},
 		{Code: RegistryTooLarge, Meaning: "the upload is over the size limit", Args: nil},
+		{Code: RegistryVersionRevoked, Meaning: "the version is revoked", Args: nil},
 		{Code: RegistryVersionExists, Meaning: "the version of the release exists", Args: nil},
 	}
 }

@@ -426,6 +426,7 @@ type registryVersion struct {
 }
 
 type registryVersions struct {
+	Warnings []string          `json:"warnings,omitempty"`
 	Versions []registryVersion `json:"versions"`
 }
 
@@ -448,7 +449,7 @@ func (h *Handler) registryVersions(w http.ResponseWriter, r *http.Request, _ ide
 		return
 	}
 
-	out := registryVersions{Versions: make([]registryVersion, 0, len(releases))}
+	out := registryVersions{Warnings: nil, Versions: make([]registryVersion, 0, len(releases))}
 
 	for i := range releases {
 		rel := &releases[i]
@@ -462,6 +463,9 @@ func (h *Handler) registryVersions(w http.ResponseWriter, r *http.Request, _ ide
 			v.Platforms = append(v.Platforms, registryPlatform{OS: platform[0], Arch: platform[1]})
 		}
 
+		if rel.State == registry.Deprecated {
+			out.Warnings = append(out.Warnings, "Version "+rel.Version+" is deprecated.")
+		}
 		out.Versions = append(out.Versions, v)
 	}
 
@@ -473,6 +477,8 @@ func (h *Handler) registryVersions(w http.ResponseWriter, r *http.Request, _ ide
 // causes apart.
 func (h *Handler) registryServiceError(ctx context.Context, w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, registry.ErrRevoked):
+		h.writeRegistryError(ctx, w, http.StatusConflict, err.Error(), errcode.RegistryVersionRevoked)
 	case errors.Is(err, registry.ErrNotFound), errors.Is(err, registry.ErrKeyNotFound),
 		errors.Is(err, registry.ErrInvalid), errors.Is(err, namespace.ErrNotFound):
 		h.registryNotFound(ctx, w)
@@ -528,6 +534,16 @@ func (h *Handler) registryDownload(w http.ResponseWriter, r *http.Request, _ ide
 	if err != nil {
 		h.registryServiceError(ctx, w, err)
 
+		return
+	}
+	if rel.State == registry.Revoked {
+		h.writeRegistryError(
+			ctx,
+			w,
+			http.StatusConflict,
+			"version "+rel.Version+" is revoked",
+			errcode.RegistryVersionRevoked,
+		)
 		return
 	}
 

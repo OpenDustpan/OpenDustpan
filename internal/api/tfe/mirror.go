@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 
+	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/registry"
 )
@@ -126,6 +127,16 @@ func (h *Handler) mirrorVersion(w http.ResponseWriter, r *http.Request, _ identi
 	if err != nil {
 		h.registryServiceError(ctx, w, err)
 
+		return
+	}
+	if rel.State == registry.Revoked {
+		h.writeRegistryError(
+			ctx,
+			w,
+			http.StatusConflict,
+			"version "+rel.Version+" is revoked",
+			errcode.RegistryVersionRevoked,
+		)
 		return
 	}
 

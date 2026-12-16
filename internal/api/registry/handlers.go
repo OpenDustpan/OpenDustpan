@@ -490,10 +490,10 @@ func (h *Handler) addKey(w http.ResponseWriter, r *http.Request, p identity.Prin
 }
 
 // listKeys serves GET .../registry/keys.
-func (h *Handler) listKeys(w http.ResponseWriter, r *http.Request, _ identity.Principal, obj identity.Object) {
+func (h *Handler) listKeys(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
 	ctx := r.Context()
 
-	found, err := h.service.Keys(ctx, obj.Namespace())
+	found, err := h.service.ListKeys(ctx, callerOf(r, p), obj.Namespace())
 	if err != nil {
 		h.writeError(ctx, w, err)
 
