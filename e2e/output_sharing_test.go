@@ -678,9 +678,11 @@ func checkSharedJob(t *testing.T, env *e2e.Env, producer string) {
 	}
 
 	unit := sharingAPI + e2e.Namespace + "/units/" + want.unitID
-	denied := shareAPI(ctx, t, env, shareCall{
-		"job with no rule", token, http.MethodGet, unit + "/outputs", "", http.StatusForbidden,
-	})
+	refusal, err := env.ServerAPIHeadersAs(ctx, token, unit+"/outputs")
+	if err != nil || refusal.Status != http.StatusForbidden {
+		t.Fatalf("job with no rule: status %d, want 403: %v", refusal.Status, err)
+	}
+	denied := refusal.Body
 
 	var problem struct {
 		Code    string `json:"errorCode"`
@@ -703,6 +705,56 @@ func checkSharedJob(t *testing.T, env *e2e.Env, producer string) {
 	checkHiddenProducer(ctx, t, env, token, []hiddenPair{
 		{prefix + hidden + "/outputs", prefix + "stk-nosuchstack0000/outputs"},
 	})
+	checkOutputDenialAudit(t, env, refusal.Header.Get("X-Request-ID"))
+}
+
+// checkOutputDenialAudit reads the audit API through a console session.
+// Match the server request ID so an unrelated refusal cannot pass the test.
+func checkOutputDenialAudit(t *testing.T, env *e2e.Env, requestID string) {
+	t.Helper()
+
+	if requestID == "" {
+		t.Fatal("the output refusal has no request ID")
+	}
+
+	ctx := t.Context()
+	var admin e2ePrincipal
+	principalCall(ctx, t, env, principalStep{
+		http.MethodPost, "/api/server/principals",
+		`{"subject":"` + e2e.SignInSubject("output-auditor") + `","kind":"person"}`, http.StatusCreated,
+	}, &admin)
+	principalCall(ctx, t, env, principalStep{
+		http.MethodPost, "/api/server/namespaces/" + e2e.Namespace + "/grants",
+		`{"subject":"principal:` + admin.ID + `","role":"admin"}`, http.StatusCreated,
+	}, nil)
+
+	console := env.FreshSession(ctx, t, admin.ID)
+	status, body := console(e2e.SessionRequest{
+		Method: http.MethodGet, Path: "/api/audit/entries?organization=" + e2e.Namespace, Body: "",
+	})
+	if status != http.StatusOK {
+		t.Fatalf("console audit list: status %d, want 200", status)
+	}
+
+	var doc struct {
+		Entries []exportLine `json:"entries"`
+	}
+	if err := json.Unmarshal([]byte(body), &doc); err != nil {
+		t.Fatalf("read console audit list: %v", err)
+	}
+
+	for i := range doc.Entries {
+		e := &doc.Entries[i]
+		if e.Action == "unit:read-outputs" && e.Outcome == "denied" && e.RequestID == requestID {
+			if e.SourceIP != "127.0.0.1" || !strings.HasPrefix(e.UserAgent, "Go-http-client/") {
+				t.Fatalf("output refusal has sourceIP %q and userAgent %q", e.SourceIP, e.UserAgent)
+			}
+
+			return
+		}
+	}
+
+	t.Fatal("the console audit list has no output refusal with the server request ID")
 }
 
 func seedSharedStack(t *testing.T, env *e2e.Env) neutralWant {

@@ -262,6 +262,12 @@ func (c *Checker) recordJob(ctx context.Context, req *outputshare.ReadRequest, p
 		}
 	}
 	entry := c.readEntry(req.Caller, req.Producer.Unit)
+	if a, ok := ctx.Value(readAuditKey{}).(readAudit); ok {
+		entry.SourceIP = a.facts.SourceIP()
+		entry.UserAgent = a.facts.UserAgent()
+		entry.RequestID = a.facts.RequestID()
+		entry.Channel = a.facts.Channel()
+	}
 	if check == "" {
 		entry.Outcome = audit.OutcomeSuccess
 		entry.Version = req.Latest

@@ -306,6 +306,9 @@ func (r *Recorder) RecordKeyed(
 	}
 
 	entry := deniedEntry(ctx, req, p, d, scope)
+	if hint.Code == sharingCheck && d.Action == identity.ActionUnitReadOutputs {
+		entry.Kind = audit.KindToolOperation
+	}
 	entry.Reason = reasonOf(req, d, decision.Suppressed, decision.Network)
 
 	if !r.writeTarget(ctx, target, entry) {

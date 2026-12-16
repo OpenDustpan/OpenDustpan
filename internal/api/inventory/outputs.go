@@ -132,7 +132,7 @@ func (h *Handler) getOutputs(w http.ResponseWriter, r *http.Request, p identity.
 		return
 	}
 
-	result, err := h.outputs.Read(ctx, p, obj.WithUnitID(entry.UnitID))
+	result, err := h.outputs.Read(h.guard.WithOutputRead(ctx, r), p, obj.WithUnitID(entry.UnitID))
 	if err != nil {
 		h.writeOutputsError(w, r, p, obj, err)
 

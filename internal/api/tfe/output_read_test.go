@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/tfe"
 	"opendustpan.org/opendustpan/internal/baseurl"
 	"opendustpan.org/opendustpan/internal/outputsharesvc"
+	"opendustpan.org/opendustpan/internal/requestid"
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/inventory"
@@ -60,6 +61,17 @@ func outputHandlerWithAuth(
 	auth identity.Authenticator,
 ) *tfe.Handler {
 	t.Helper()
+	return outputHandlerWithAudit(t, authz, checker, auth, newTestAudit())
+}
+
+func outputHandlerWithAudit(
+	t *testing.T,
+	authz identity.Authorizer,
+	checker outputshare.Checker,
+	auth identity.Authenticator,
+	entries *testAudit,
+) *tfe.Handler {
+	t.Helper()
 	handler, err := tfe.NewHandler(tfe.Config{
 		Registry:       nil,
 		Authenticator:  auth,
@@ -70,7 +82,7 @@ func outputHandlerWithAuth(
 		Workspaces:     olderStateWorkspaces{sensitiveOutputsWorkspaces{stubWorkspaces: stubWorkspaces{}}},
 		OutputChecker:  checker,
 		BaseURL:        baseurl.Resolver{},
-		Audit:          newTestAudit(),
+		Audit:          entries,
 		Gate:           nil,
 		MaxStateBytes:  0,
 		OnAuditFailure: nil,
@@ -648,5 +660,32 @@ func TestSharedJobHidesAnotherNamespaceBeforeCheckingGrants(t *testing.T) {
 		if rec.Code != http.StatusNotFound {
 			t.Fatalf("status = %d, want 404: %s", rec.Code, rec.Body.String())
 		}
+	}
+}
+
+func TestOutputReadRecordsRequest(t *testing.T) {
+	t.Parallel()
+	auth := selectiveAuthorizer{deny: map[identity.Action]bool{identity.ActionUnitRead: true}}
+	states := stubStates{
+		workspaces: sensitiveOutputsWorkspaces{stubWorkspaces: stubWorkspaces{}},
+		encrypted:  "sv-test123",
+	}
+	entries := newTestAudit()
+	handler := outputHandlerWithAudit(t, auth, newTestOutputCheckerWith(t, auth, states), tokenAuthenticator{}, entries)
+	for range 3 {
+		req := stateRequest(t, outputsList)
+		req = req.WithContext(requestid.WithContext(req.Context(), "tfe-request"))
+		req.Header.Set("User-Agent", "tfe-reader")
+		req.RemoteAddr = "192.0.2.88:8080"
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+		}
+	}
+	if len(entries.entries) != 1 || entries.entries[0].RequestID != "tfe-request" ||
+		entries.entries[0].SourceIP != "192.0.2.88" ||
+		entries.entries[0].UserAgent != "tfe-reader" {
+		t.Fatalf("audit = %+v", entries.entries)
 	}
 }

@@ -2,6 +2,10 @@
 
 Denied output reads write one audit entry for each request with no request fields and no limiter. A caller with read permission can flood the audit log with refused reads.
 
+## Scope
+
+The recorder flow below applies to personal HTTP reads. The job path from #4123 uses the same observed fields with its existing per-job budget. It returns 429 when the budget runs out and 500 when the audit append fails. Neither failure releases outputs. A direct checker call without an HTTP request has no observed fields and uses the existing denial limiter.
+
 ## Decisions
 
 1. **Reuse the refusal recorder.** Route each denied output-read audit write through refusal.Recorder so the entry carries the request fields that the issue names and passes the shared limiter with its existing budget.
@@ -87,7 +91,7 @@ R --> A
 
 - Invariant: A denied output read returns no output values.
 - Invariant: A denial audit entry never holds a secret value.
-- `Denial entry carries request fields`: pre: Caller holds unit:read-outputs on the consumer.. Post: Allowed reads return outputs with no denial entry.; Refused reads return 403 or 409 and write at most one denial entry through the limiter..
+- `Denial entry carries request fields`: pre: Caller holds unit:read-outputs on the producer. Post: Allowed reads return outputs with no denial entry.; Refused reads return 403 or 409 and write at most one denial entry through the limiter..
 
 ## Failure modes
 
