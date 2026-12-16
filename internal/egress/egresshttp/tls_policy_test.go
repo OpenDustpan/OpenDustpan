@@ -83,7 +83,11 @@ func checkTLSRequest(t *testing.T, version uint16, keys []string, all, refused b
 		egresshttp.Options{RootCAs: roots, Resolver: nil, TLS: policy},
 	)
 	t.Cleanup(client.CloseIdleConnections)
-	checkVersionResponse(t, client, srv, dest, refused)
+	want := version
+	if refused {
+		want = 0
+	}
+	checkVersionResponse(t, client, srv, dest, want)
 	if hellos.Load() != 1 {
 		t.Fatalf("got %d handshakes, want one", hellos.Load())
 	}
@@ -121,7 +125,7 @@ func TestEgressTLSKeyDoesNotOpenRefusedHost(t *testing.T) {
 	}
 }
 
-func checkVersionResponse(t *testing.T, client *http.Client, srv *httptest.Server, dest string, refused bool) {
+func checkVersionResponse(t *testing.T, client *http.Client, srv *httptest.Server, dest string, want uint16) {
 	t.Helper()
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, http.NoBody)
 	if err != nil {
@@ -132,10 +136,10 @@ func checkVersionResponse(t *testing.T, client *http.Client, srv *httptest.Serve
 		if closeErr := resp.Body.Close(); closeErr != nil {
 			t.Error(closeErr)
 		}
-		if refused || resp.TLS == nil || resp.TLS.Version != srv.TLS.MaxVersion {
+		if want == 0 || resp.TLS == nil || resp.TLS.Version != want {
 			t.Fatal("unexpected TLS negotiation")
 		}
-	} else if !refused || !errors.Is(err, tlspolicy.ErrVersionRefused) || !strings.Contains(err.Error(), dest) || !strings.Contains(err.Error(), "--tls12-destinations") {
+	} else if want != 0 || !errors.Is(err, tlspolicy.ErrVersionRefused) || !strings.Contains(err.Error(), dest) || !strings.Contains(err.Error(), "--tls12-destinations") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }

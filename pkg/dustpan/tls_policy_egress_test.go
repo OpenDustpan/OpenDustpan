@@ -46,16 +46,16 @@ func (w *localWebhook) Send(ctx context.Context, _ notify.Message) error {
 
 func TestServerEgressUsesPolicy(t *testing.T) {
 	t.Parallel()
-	checkServerEgress(t, true, tls.VersionTLS12)
+	checkServerEgress(t, "flag", tls.VersionTLS12)
 }
 
 func TestEgressTLSPolicyShowsInSettings(t *testing.T) {
 	t.Parallel()
-	checkServerEgress(t, false, tls.VersionTLS12)
-	checkServerEgress(t, true, tls.VersionTLS12)
+	checkServerEgress(t, "default", tls.VersionTLS12)
+	checkServerEgress(t, "flag", tls.VersionTLS12)
 }
 
-func checkServerEgress(t *testing.T, allow bool, version uint16) {
+func checkServerEgress(t *testing.T, source string, version uint16) {
 	t.Helper()
 	receiver := httptest.NewUnstartedServer(
 		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }),
@@ -79,10 +79,8 @@ func checkServerEgress(t *testing.T, allow bool, version uint16) {
 	static := settingtest.StaticMap{}
 	var keys []string
 	var key string
-	source := "default"
-	if allow {
+	if source == "flag" {
 		key = receiver.Listener.Addr().String()
-		source = "flag"
 		static["tls.tls12Destinations"] = setting.StaticValue{
 			Source: setting.SourceFlag,
 			Value:  key,
@@ -106,11 +104,12 @@ func checkServerEgress(t *testing.T, allow bool, version uint16) {
 	if !ok || enabled || all.Source != "default" || dest.Value != key || dest.Source != source {
 		t.Fatalf("unexpected settings %+v and %+v", all, dest)
 	}
-	checkWebhookResult(t, f, result, allow)
+	checkWebhookResult(t, f, result, source)
 }
 
-func checkWebhookResult(t *testing.T, f fixture, result <-chan error, allow bool) {
+func checkWebhookResult(t *testing.T, f fixture, result <-chan error, source string) {
 	t.Helper()
+	allow := source == "flag"
 	var made, res sinkWire
 	created := f.doInto(
 		t,

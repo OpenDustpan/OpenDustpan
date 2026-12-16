@@ -1078,6 +1078,15 @@ func builtinWrapper(key []byte) (secret.Wrapper, error) {
 	return wrapper, nil
 }
 
+func (f *serveFlags) openAuditSinks(blobs blob.Store) (openedSinks, error) {
+	policy, err := f.buildTLSPolicy()
+	if err != nil {
+		return openedSinks{}, err
+	}
+
+	return openAuditSinks(policy, f.auditSinks, blobs, os.LookupEnv, f.auditSinkRanges)
+}
+
 // serveWithStores opens the blob stores, wires the server and serves until
 // ctx is done.
 func (f *serveFlags) serveWithStores(
@@ -1098,11 +1107,7 @@ func (f *serveFlags) serveWithStores(
 		defer closeTargetStore(ctx, logger, backupTarget)
 	}
 
-	policy, policyErr := f.buildTLSPolicy()
-	if policyErr != nil {
-		return policyErr
-	}
-	sinks, err := openAuditSinks(policy, f.auditSinks, blobs, os.LookupEnv, f.auditSinkRanges)
+	sinks, err := f.openAuditSinks(blobs)
 	if err != nil {
 		return err
 	}
