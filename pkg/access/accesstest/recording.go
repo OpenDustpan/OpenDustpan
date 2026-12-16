@@ -85,8 +85,9 @@ func testCreateNamespaceWithGrantRecordingCommits(t *testing.T, s access.Store) 
 	g := newGrant("grt-acme", principalSubject("admin"), access.RoleNamespaceAdmin, identity.NamespaceObject(ns.Name))
 	rec := audit.Conditional{Entry: lockEntry(ns.Name, at(10)), Differs: differAlways}
 
-	if err := rc.CreateNamespaceWithGrantRecording(context.Background(), ns, g, entry(), rec); err != nil {
-		t.Fatalf("CreateNamespaceWithGrantRecording: %v", err)
+	initial := access.NamespaceGrants{Grants: []access.Grant{g}, Default: nil}
+	if err := rc.CreateNamespaceWithGrantsRecording(t.Context(), ns, initial, entry(), rec); err != nil {
+		t.Fatalf("CreateNamespaceWithGrantsRecording: %v", err)
 	}
 	if _, err := nsStore.GetNamespace(context.Background(), ns.Name); err != nil {
 		t.Fatalf("GetNamespace: %v", err)
@@ -102,6 +103,57 @@ func testCreateNamespaceWithGrantRecordingCommits(t *testing.T, s access.Store) 
 	// The chain of the new namespace holds the entry of the creator grant too.
 	if !hasEntryOfObject(listing.Entries, access.GrantRef(g)) {
 		t.Fatalf("entry of the creator grant %q not found in %+v", access.GrantRef(g), listing.Entries)
+	}
+}
+
+func testCreateNamespaceWithGrantRecordingHousekeeping(t *testing.T, s access.Store) {
+	t.Helper()
+
+	rc, ok := s.(access.RecordingCreator)
+	if !ok {
+		t.Skip("store does not implement access.RecordingCreator")
+	}
+	nsStore, ok := s.(namespace.Store)
+	if !ok {
+		t.Skip("store does not implement namespace.Store")
+	}
+	aud, ok := s.(audit.Store)
+	if !ok {
+		t.Skip("store does not implement audit.Store")
+	}
+
+	ns := newNamespace(namespace.Name("acme"))
+	g := newGrant("grt-acme", principalSubject("admin"), access.RoleNamespaceAdmin, identity.NamespaceObject(ns.Name))
+	rec := audit.Conditional{Entry: lockEntry(ns.Name, at(10)), Differs: differAlways}
+
+	d := newNamespaceDefault(ns.Name)
+	grants := append([]access.Grant{g}, housekeepingNamespaceGrants(ns)...)
+	initial := access.NamespaceGrants{Grants: grants, Default: d}
+	if err := rc.CreateNamespaceWithGrantsRecording(t.Context(), ns, initial, d.Entry, rec); err != nil {
+		t.Fatalf("CreateNamespaceWithGrantsRecording: %v", err)
+	}
+	if _, err := nsStore.GetNamespace(t.Context(), ns.Name); err != nil {
+		t.Fatalf("GetNamespace: %v", err)
+	}
+
+	wantDefaultCollection(t, s, d)
+	wantDefaultRules(t, s, ns.Name, d)
+	listing, err := aud.List(t.Context(), ns.Name, audit.Page{Size: audit.DefaultPageSize, Before: 0})
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if !hasLockEntry(listing.Entries) {
+		t.Fatalf("conditional entry not found in %+v", listing.Entries)
+	}
+	for i := range grants {
+		got, getErr := s.GetGrant(t.Context(), grants[i].ID)
+		if getErr != nil {
+			t.Fatal(getErr)
+		}
+		assertGrant(t, got, grants[i])
+		if !hasEntryOfObject(listing.Entries, access.GrantRef(got)) {
+			t.Fatalf("missing audit entry for %s", got.ID)
+		}
 	}
 }
 
@@ -127,14 +179,23 @@ func testCreateNamespaceWithGrantRecordingRollbackOnAppendFailure(t *testing.T, 
 	// creation transaction rolls back on append error.
 	rec := audit.Conditional{Entry: lockEntry(ns.Name, at(10)), Differs: nil}
 
-	err := rc.CreateNamespaceWithGrantRecording(context.Background(), ns, g, entry(), rec)
+	d := newNamespaceDefault(ns.Name)
+	grants := append([]access.Grant{g}, housekeepingNamespaceGrants(ns)...)
+	initial := access.NamespaceGrants{Grants: grants, Default: d}
+	err := rc.CreateNamespaceWithGrantsRecording(t.Context(), ns, initial, d.Entry, rec)
 	if !errors.Is(err, audit.ErrInvalidEntry) {
 		t.Fatalf("err = %v, want audit.ErrInvalidEntry", err)
 	}
-	if _, getErr := nsStore.GetNamespace(context.Background(), ns.Name); !errors.Is(getErr, namespace.ErrNotFound) {
+	if _, getErr := nsStore.GetNamespace(t.Context(), ns.Name); !errors.Is(getErr, namespace.ErrNotFound) {
 		t.Fatalf("GetNamespace err = %v, want namespace.ErrNotFound", getErr)
 	}
-	listing, listErr := aud.List(context.Background(), ns.Name, audit.Page{Size: audit.DefaultPageSize, Before: 0})
+	for i := range grants {
+		if _, grantErr := s.GetGrant(t.Context(), grants[i].ID); !errors.Is(grantErr, access.ErrNotFound) {
+			t.Fatalf("grant %s after rollback: %v", grants[i].ID, grantErr)
+		}
+	}
+	wantNoNamespaceDefault(t, s, ns.Name)
+	listing, listErr := aud.List(t.Context(), ns.Name, audit.Page{Size: audit.DefaultPageSize, Before: 0})
 	if listErr != nil {
 		t.Fatalf("List: %v", listErr)
 	}
@@ -163,8 +224,9 @@ func testCreateNamespaceWithGrantRecordingDiffersFalse(t *testing.T, s access.St
 	g := newGrant("grt-acme", principalSubject("admin"), access.RoleNamespaceAdmin, identity.NamespaceObject(ns.Name))
 	rec := audit.Conditional{Entry: lockEntry(ns.Name, at(10)), Differs: differNever}
 
-	if err := rc.CreateNamespaceWithGrantRecording(context.Background(), ns, g, entry(), rec); err != nil {
-		t.Fatalf("CreateNamespaceWithGrantRecording: %v", err)
+	initial := access.NamespaceGrants{Grants: []access.Grant{g}, Default: nil}
+	if err := rc.CreateNamespaceWithGrantsRecording(t.Context(), ns, initial, entry(), rec); err != nil {
+		t.Fatalf("CreateNamespaceWithGrantsRecording: %v", err)
 	}
 	if _, err := nsStore.GetNamespace(context.Background(), ns.Name); err != nil {
 		t.Fatalf("GetNamespace: %v", err)
@@ -203,7 +265,13 @@ func testCreateNamespaceWithGrantRecordingNameTaken(t *testing.T, s access.Store
 	g := newGrant("grt-acme2", principalSubject("admin"), access.RoleNamespaceAdmin, identity.NamespaceObject(ns2.Name))
 	rec := audit.Conditional{Entry: lockEntry(ns2.Name, at(10)), Differs: differAlways}
 
-	err := rc.CreateNamespaceWithGrantRecording(context.Background(), ns2, g, entry(), rec)
+	err := rc.CreateNamespaceWithGrantsRecording(
+		context.Background(),
+		ns2,
+		access.NamespaceGrants{Grants: []access.Grant{g}, Default: nil},
+		entry(),
+		rec,
+	)
 	if !errors.Is(err, namespace.ErrAlreadyExists) {
 		t.Fatalf("err = %v, want namespace.ErrAlreadyExists", err)
 	}
@@ -281,7 +349,7 @@ func runConcurrentRecordingCreates(t *testing.T, rc access.RecordingCreator) rec
 			rec := audit.Conditional{Entry: lockEntry(ns.Name, at(10)), Differs: differAlways}
 			e := entry()
 			e.RequestID = "req-" + suffix
-			results <- result{err: rc.CreateNamespaceWithGrantRecording(context.Background(), ns, g, e, rec)}
+			results <- result{err: rc.CreateNamespaceWithGrantsRecording(context.Background(), ns, access.NamespaceGrants{Grants: []access.Grant{g}, Default: nil}, e, rec)}
 		}()
 	}
 	ready.Wait()
@@ -335,7 +403,13 @@ func testCreateNamespaceWithGrantRecordingEntryOfAnotherNamespace(t *testing.T, 
 	g := newGrant("grt-acme", principalSubject("admin"), access.RoleNamespaceAdmin, identity.NamespaceObject(ns.Name))
 	rec := audit.Conditional{Entry: lockEntry(beta.Name, at(10)), Differs: differAlways}
 
-	err := rc.CreateNamespaceWithGrantRecording(context.Background(), ns, g, entry(), rec)
+	err := rc.CreateNamespaceWithGrantsRecording(
+		context.Background(),
+		ns,
+		access.NamespaceGrants{Grants: []access.Grant{g}, Default: nil},
+		entry(),
+		rec,
+	)
 	if !errors.Is(err, audit.ErrInvalidEntry) {
 		t.Fatalf("err = %v, want audit.ErrInvalidEntry", err)
 	}

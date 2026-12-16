@@ -210,20 +210,18 @@ type Config struct {
 	// adapters keep them.
 	Agent *agentsvc.Service
 	// LockRecorder writes the entry of an IP allowlist lock when a namespace
-	// is created. No code reads it yet. A nil value makes a create with a
+	// is created. A nil value makes a create with a
 	// lock fail at use.
 	LockRecorder LockRecorder
 	// NamespaceRecorder creates a namespace and its lock entry in one
-	// transaction. No code reads it yet. A nil value makes a create with a
+	// transaction. A nil value makes a create with a
 	// lock and no access service fail at use.
 	NamespaceRecorder audit.NamespaceRecorder
 }
 
-// LockRecorder writes the audit entry of an IP allowlist lock.
+// LockRecorder builds the conditional entry for the namespace create transaction.
 type LockRecorder interface {
-	// RecordLock writes the entry of the lock of the namespace, if the
-	// namespace has none.
-	RecordLock(ctx context.Context, ns namespace.Name) error
+	LockEntry(name namespace.Name) (audit.Conditional, bool)
 }
 
 // SchemaReporter reports the applied migrations of the database. Both store
@@ -262,6 +260,10 @@ type Handler struct {
 	access      *access.Service
 	reach       access.ReachConfig
 	tokens      *accesstoken.Service
+
+	lockRecorder      LockRecorder
+	namespaceRecorder audit.NamespaceRecorder
+
 	// lostMakerTimeout bounds the revoke of the service tokens whose maker
 	// lost the act-as path (lostMakerRevokeTimeout). A test in the package
 	// sets it shorter.
@@ -379,6 +381,10 @@ func newHandlerFields(cfg *Config, signIn *signInState, guard *denials.Recorder)
 		localUsers:       cfg.LocalUsers,
 		firstAdmin:       cfg.FirstAdministrator,
 		passkeys:         nil, passkeyBegins: newBeginLimiter(),
+
+		lockRecorder:      cfg.LockRecorder,
+		namespaceRecorder: cfg.NamespaceRecorder,
+
 		settings:  cfg.Settings,
 		gitHost:   cfg.GitHost,
 		idem:      cfg.Idempotency,

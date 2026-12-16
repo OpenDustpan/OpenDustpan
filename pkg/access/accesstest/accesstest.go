@@ -67,6 +67,10 @@ func Run(t *testing.T, newStore Factory) {
 			test: testCreateNamespaceWithGrantRecordingCommits,
 		},
 		{
+			name: "recording create commits all housekeeping grants",
+			test: testCreateNamespaceWithGrantRecordingHousekeeping,
+		},
+		{
 			name: "recording create with grant rolls back on append failure",
 			test: testCreateNamespaceWithGrantRecordingRollbackOnAppendFailure,
 		},
