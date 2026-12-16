@@ -63,9 +63,10 @@ type RegistryService interface {
 	// OpenFile opens a file of a published release by its SHA-256, or returns
 	// registry.ErrNotFound. The caller closes the reader.
 	OpenFile(ctx context.Context, ns namespace.Name, name, version, sum string) (size int64, r io.ReadCloser, err error)
-	// ModuleReleases returns the releases of a module, from the lowest version
-	// to the highest, or registry.ErrNotFound when it has none.
-	ModuleReleases(ctx context.Context, addr registry.Address) ([]registry.Release, error)
+	// IndexedModuleReleases returns the published and deprecated releases of a
+	// module, from the lowest version to the highest, or registry.ErrNotFound
+	// when it has none.
+	IndexedModuleReleases(ctx context.Context, addr registry.Address) ([]registry.Release, error)
 	// ModuleRelease returns one release of a module, or registry.ErrNotFound.
 	ModuleRelease(ctx context.Context, ns namespace.Name, name, system, version string) (registry.Release, error)
 	// OpenModuleFile opens the archive of a published module release by its

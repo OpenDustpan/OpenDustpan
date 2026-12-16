@@ -73,7 +73,9 @@ func moveRegistryRelease(ctx context.Context, q *db.Queries, move registry.Move,
 		return fmt.Errorf("move release: %w", err)
 	}
 	if count != 1 {
-		return fmt.Errorf("%w: release changed", registry.ErrInvalid)
+		// The fence serializes moves, so this should not happen. If it does,
+		// another write changed the row: the caller retries the move.
+		return fmt.Errorf("%w: the release changed during the move", namespace.ErrFenced)
 	}
 	if _, err = appendAuditEntry(ctx, q, moved); err != nil {
 		return fmt.Errorf("append release audit: %w", err)
