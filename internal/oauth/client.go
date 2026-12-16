@@ -34,6 +34,7 @@ import (
 	"golang.org/x/oauth2"
 
 	"opendustpan.org/opendustpan/pkg/session"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // Errors of the client. Each one wraps the reason. No error holds a code,
@@ -98,10 +99,13 @@ const scopeOpenID = "openid"
 // server, which the provider knows. Scopes are added to "openid".
 // HTTPClient makes the requests to the provider; nil, or a client with no
 // timeout, uses a timeout of 10 seconds. The client always limits an
-// answer to 1 MiB and refuses a redirect from HTTPS to HTTP. Now is the
-// clock; nil uses time.Now.
+// answer to 1 MiB and refuses a redirect from HTTPS to HTTP. TLS is the
+// TLS version policy of the requests when HTTPClient is nil or has no
+// transport: the zero policy requires TLS 1.3. Now is the clock; nil uses
+// time.Now.
 type Config struct {
 	HTTPClient   *http.Client
+	TLS          tlspolicy.Policy
 	Now          func() time.Time
 	Issuer       string
 	ClientID     string
@@ -128,7 +132,7 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 		return nil, err
 	}
 
-	client := safeClient(cfg.HTTPClient)
+	client := safeClient(cfg.HTTPClient, cfg.TLS)
 
 	now := cfg.Now
 	if now == nil {
@@ -260,8 +264,10 @@ func checkEndpoints(p *oidc.Provider) error {
 
 // safeClient returns a copy of base, or a new client when base is nil,
 // that limits each answer to maxResponseBytes, refuses a redirect from
-// HTTPS to HTTP, and has a timeout.
-func safeClient(base *http.Client) *http.Client {
+// HTTPS to HTTP, and has a timeout. When base has no transport, the client
+// uses the transport of policy, never the default transport, which accepts
+// TLS 1.2 for each host.
+func safeClient(base *http.Client, policy tlspolicy.Policy) *http.Client {
 	var c http.Client
 	if base != nil {
 		c = *base
@@ -273,7 +279,7 @@ func safeClient(base *http.Client) *http.Client {
 
 	next := c.Transport
 	if next == nil {
-		next = http.DefaultTransport
+		next = newPolicyTransport(policy)
 	}
 
 	c.Transport = limitTransport{next: next}

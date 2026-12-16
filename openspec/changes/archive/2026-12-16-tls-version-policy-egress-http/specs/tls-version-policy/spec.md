@@ -35,3 +35,23 @@ The egress HTTP client SHALL use only the TLS policy that the settings resource 
 #### Scenario: Destination key shows in the API
 - **WHEN** the server starts with `--tls12-destinations hooks.example.com:443` and an operator reads `GET /api/dustpan/v1/settings`
 - **THEN** the answer shows `hooks.example.com:443` in `tls.tls12Destinations` with the source `flag`, and a webhook to `hooks.example.com:443` passes with TLS 1.2
+
+### Requirement: TLS version of the sign-in clients
+
+The OpenID Connect and OAuth 2.0 sign-in clients of the server SHALL use TLS 1.3 for each request to a provider. They SHALL allow TLS 1.2 only when the TLS policy allows it for the `host:port` of the request or for all connections. A key for a provider SHALL NOT lower the minimum of the connection to a proxy.
+
+#### Scenario: Default
+- **WHEN** the server starts with `--oidc-issuer https://idp.corp.example` and no TLS setting, and the provider speaks only TLS 1.2
+- **THEN** the discovery fails, and the error names `idp.corp.example:443` and the setting `--tls12-destinations`
+
+#### Scenario: Key for the provider
+- **WHEN** the server starts with `--tls12-destinations idp.corp.example:443`
+- **THEN** the discovery, the token exchange and the key set requests use TLS 1.2
+
+#### Scenario: Stored provider
+- **WHEN** a provider that the API keeps, in the mode `oidc` or `oauth`, speaks only TLS 1.2 and no key names it
+- **THEN** the sign-in fails with the version error
+
+#### Scenario: Proxy
+- **WHEN** the key names the provider and the requests go through an HTTPS proxy that speaks only TLS 1.2
+- **THEN** the connection to the proxy fails with the version error that names the proxy

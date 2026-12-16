@@ -30,15 +30,48 @@ source of each setting. Read it with `GET /api/dustpan/v1/settings`.
 
 | Setting | Connections |
 | --- | --- |
-| `--allow-tls12` | The listener, PostgreSQL, the S3 blob store and the S3 backup target, LDAP, syslog and outgoing HTTPS requests. |
-| `--tls12-destinations` | The listed PostgreSQL hosts, S3 endpoints, LDAP directories, syslog collectors and HTTPS destinations. A key does not change the listener. |
+| `--allow-tls12` | The listener, PostgreSQL, the S3 blob store, the S3 backup target, LDAP, syslog, outgoing HTTPS requests and the sign-in clients. |
+| `--tls12-destinations` | The listed PostgreSQL hosts, S3 endpoints, LDAP directories, syslog collectors, HTTPS destinations and sign-in providers. A key does not change the listener. |
 
 Each PostgreSQL host has its own key, including a fallback host.
-Use `sslmode=verify-full` because `sslmode=prefer` and `sslmode=allow`
-can connect without TLS. The version policy applies only to TLS connections.
+The version policy applies only to TLS connections.
 The HTTP policy covers webhooks, chat, audit and application log sinks,
 issuer requests, trust keys, CAS and GitHub. Each redirect needs its own
 match. A TLS exception gives no permission to reach a blocked address.
+
+The OpenID Connect and OAuth sign-in clients use the same policy for each
+request to a provider: the discovery, the key set, the token exchange and
+the user information. This covers the provider of `--oidc-issuer` and the
+providers that the API keeps. Add the `host:port` of a provider that speaks
+only TLS 1.2, for example `--tls12-destinations idp.corp.example:443`. With an
+HTTPS proxy, the key of a provider does not change the connection to the
+proxy, which needs TLS 1.3 or its own key.
+
+`opendustpan host create-temp-admin` opens the database with the same rule.
+It takes `--allow-tls12` and `--tls12-destinations`, with the same variables
+and file keys as `serve`. Give it the same values as the server.
+
+### PostgreSQL URLs that can fall back to plain text
+
+With `sslmode=prefer` and `sslmode=allow`, the database client also tries a
+connection without TLS. A URL with no `sslmode` gets `prefer`. With these
+modes, a TLS handshake that fails on the version can give a plain-text
+connection with no error. So `serve`, `host create-temp-admin` and the SDK
+refuse these URLs and stop before they open the database:
+
+```
+the database URL uses sslmode prefer for host db.example:5432, which can fall back to plain text.
+Set sslmode=verify-full in the database URL, with sslrootcert=<file> for a private CA.
+To accept a connection without verified TLS, set sslmode=disable, require or verify-ca
+```
+
+Set `sslmode=verify-full` in the database URL. For a private CA, add
+`sslrootcert=<file>`. The modes `verify-ca`, `require` and `disable` do not
+fall back, so the server accepts them, but they do not verify the server.
+
+When the URL names two or more hosts that require TLS 1.3, the database
+client does not say which host refused the version. The error then names
+each of these hosts. Add the key of the host that speaks only TLS 1.2.
 
 ## CLI connections
 
