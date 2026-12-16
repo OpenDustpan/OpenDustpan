@@ -323,7 +323,11 @@ func adopt(fd int) (*net.UnixListener, error) {
 	}
 
 	if cerr != nil {
-		return nil, joinClose(fmt.Errorf("%w: close: %w", ErrHelperSocket, cerr), ln)
+		if serr := stopListener(unix); serr != nil {
+			return nil, fmt.Errorf("%w: close: %w (stop: %w)", ErrHelperSocket, cerr, serr)
+		}
+
+		return nil, fmt.Errorf("%w: close: %w", ErrHelperSocket, cerr)
 	}
 
 	// The node stays after the launcher closes the listener: the directory of
@@ -365,3 +369,28 @@ func errOrNil(err error) error {
 
 // errNoValue is the cause of a wrong option value when the call had no error.
 var errNoValue = errors.New("the option has another value")
+
+// shutdownListener shuts down the socket of l for reads and writes. Linux then
+// refuses each new connection to the socket, also while another process holds
+// a copy of its descriptor.
+func shutdownListener(l *net.UnixListener) error {
+	raw, err := l.SyscallConn()
+	if err != nil {
+		return fmt.Errorf("shut down the listener: %w", err)
+	}
+
+	var serr error
+
+	err = raw.Control(func(fd uintptr) {
+		serr = syscall.Shutdown(int(fd), syscall.SHUT_RDWR)
+	})
+	if err != nil {
+		return fmt.Errorf("shut down the listener: %w", err)
+	}
+
+	if serr != nil {
+		return fmt.Errorf("shut down the listener: %w", serr)
+	}
+
+	return nil
+}
