@@ -1,5 +1,26 @@
 ## ADDED Requirements
 
+### Requirement: Version transitions
+
+The server SHALL apply the same four states to providers, modules and Pulumi plugins. Each action requires `registry:manage` and a reason of at most 500 characters. Each move writes one audit entry.
+
+#### Scenario: Deprecate
+- **WHEN** An administrator deprecates a published version.
+- **THEN** The state is `deprecated`, the index and default list include it, download succeeds and clients receive a warning where supported.
+
+#### Scenario: Yank after deprecation
+- **WHEN** An administrator yanks a published or deprecated version.
+- **THEN** The state is `retracted` and only the management list with the include flag shows it.
+
+#### Scenario: Revoke from any earlier state
+- **WHEN** An administrator revokes a published, deprecated or retracted version.
+- **THEN** The state is `revoked` and no further state change is possible.
+
+#### Scenario: Repeat or reverse a move
+- **WHEN** An administrator requests the current state or an earlier state.
+- **THEN** A repeat succeeds and a reverse move fails. Neither writes another audit entry.
+
+
 ### Requirement: Yank release
 
 When a caller with the manage grant yanks a published registry release, the server SHALL remove the version from the index and keep the download.
@@ -70,7 +91,7 @@ When a caller with the read grant lists or shows registry releases, the server S
 
 #### Scenario: List releases
 - **WHEN** A caller with the read grant lists releases.
-- **THEN** The server returns each release with name, version, and state in the same namespace.
+- **THEN** The server returns each published or deprecated release with name, version, and state in the same namespace.
 
 #### Scenario: Include flag
 - **WHEN** A caller lists releases after a yank and a revoke.

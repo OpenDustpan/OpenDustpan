@@ -2,6 +2,10 @@
 
 Status: accepted · 2026-11-07. Decided by the project owner on 7 November 2026
 
+Changed by:
+
+- ADR 419 extends decision 1: defines the actions, grants and protocol behavior of each state.
+
 Changes:
 
 - Changes ADR 269 decision 11: the life cycle of a version has four states.
