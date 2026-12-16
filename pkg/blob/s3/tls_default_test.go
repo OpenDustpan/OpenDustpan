@@ -34,8 +34,7 @@ func checkNilClientUsesTLS13(t *testing.T, version uint16) {
 	}
 	err = store.Put(t.Context(), mustKey(t, "check"), strings.NewReader("test"))
 	if version == tls.VersionTLS13 {
-		var verification *tls.CertificateVerificationError
-		if !errors.As(err, &verification) {
+		if _, ok := errors.AsType[*tls.CertificateVerificationError](err); !ok {
 			t.Fatalf("expected certificate verification after TLS 1.3, got %v", err)
 		}
 		return
