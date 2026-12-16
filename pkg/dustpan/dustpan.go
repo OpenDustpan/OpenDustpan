@@ -2302,14 +2302,24 @@ func newServices(cfg *settings, tokens *accesstoken.Service, authz identity.Auth
 	}
 
 	return services{
-		manualLocks: manual,
-		namespaces:  namespaces,
-		stacks:      stacks,
-		updates:     updates,
-		secrets:     secrets,
-		workspaces:  workspaces,
-		tokens:      nil, tempAdmins: nil, deleted: nil, claimSweeper: nil, access: nil, collections: nil, jobReads: nil,
-		grantExpiry: nil, placements: nil, gates: nil, stateWrite: stateWriteGates{svc: nil, guard: nil}, issuer: nil,
+		manualLocks:  manual,
+		namespaces:   namespaces,
+		stacks:       stacks,
+		updates:      updates,
+		secrets:      secrets,
+		workspaces:   workspaces,
+		tokens:       nil,
+		tempAdmins:   nil,
+		deleted:      nil,
+		claimSweeper: nil,
+		access:       nil,
+		collections:  nil,
+		jobReads:     nil,
+		grantExpiry:  nil,
+		placements:   nil,
+		gates:        nil,
+		stateWrite:   stateWriteGates{svc: nil, guard: nil},
+		issuer:       nil,
 	}, nil
 }
 
