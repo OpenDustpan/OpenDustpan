@@ -2542,6 +2542,8 @@ func TestFirstAdministratorActions(t *testing.T) {
 func TestRegistryManageGrant(t *testing.T) {
 	t.Parallel()
 
+	// The string pins the wire value of the action, not only the Go
+	// constant: a rename of identity.ActionRegistryManage must fail here.
 	const action identity.Action = "registry:manage"
 	if !slices.Contains(identity.Actions(), action) {
 		t.Fatal("missing registry management action")
