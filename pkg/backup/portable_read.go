@@ -160,11 +160,11 @@ func portableRowValues(table PortableTable, obj map[string]json.RawMessage) ([]a
 			return nil, checkErr
 		}
 
-		switch column.Name {
-		case portColNamespace:
-			producerNS, _ = value.(string)
-		case portColConsumerNamespace:
-			consumerNS, _ = value.(string)
+		if column.Name == portColNamespace {
+			producerNS = portableNamespace(value)
+		}
+		if column.Name == portColConsumerNamespace {
+			consumerNS = portableNamespace(value)
 		}
 		values[i] = clearImportedValue(table.Table, column.Name, value)
 	}
@@ -648,4 +648,11 @@ func checkRuleText(column string, value any) error {
 	}
 
 	return nil
+}
+
+func portableNamespace(value any) string {
+	if name, ok := value.(string); ok {
+		return name
+	}
+	return ""
 }

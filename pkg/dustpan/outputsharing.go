@@ -27,12 +27,8 @@ func newOutputSharingService(cfg *settings) (*outputsharesvc.Service, error) {
 		return nil, nil //nolint:nilnil // No setting service: the store keeps no setting.
 	}
 
-	settingsPort := source.OutputSharingSettings()
-	if provider, ok := source.(interface{ OutputSharingRules() outputshare.Store }); ok {
-		settingsPort = provider.OutputSharingRules()
-	}
 	svc, err := outputsharesvc.New(outputsharesvc.Config{
-		Settings:   settingsPort,
+		Settings:   source.OutputSharingSettings(),
 		Namespaces: cfg.namespaceStore,
 		Authorizer: cfg.authorizer,
 		Now:        cfg.now,

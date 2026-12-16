@@ -50,16 +50,6 @@ func coverageInventoryRoutes(tb testing.TB, namespaces *namespace.Service) []Rou
 		tb.Fatalf("manual lock service: %v", err)
 	}
 
-	sharing, err := outputsharesvc.New(outputsharesvc.Config{
-		Settings:   coverageOutputSharing{Store: nil},
-		Namespaces: coverageNamespaceStore{},
-		Authorizer: identity.AdminOnly{},
-		Now:        nil,
-	})
-	if err != nil {
-		tb.Fatalf("output sharing service: %v", err)
-	}
-
 	outputs, err := outputsharesvc.NewReader(outputsharesvc.ReaderConfig{
 		States:  coverageStates{},
 		Checker: coverageOutputChecker{},
@@ -71,7 +61,7 @@ func coverageInventoryRoutes(tb testing.TB, namespaces *namespace.Service) []Rou
 
 	handler, err := inventoryapi.NewHandler(inventoryapi.Config{
 		Placements:    placements,
-		OutputSharing: sharing,
+		OutputSharing: coverageSharing(tb),
 		Outputs:       outputs,
 		Views:         coverageViews(tb),
 		Locks:         locks,
@@ -556,4 +546,19 @@ func coverageViews(tb testing.TB) *inventoryapi.ViewsConfig {
 	return &inventoryapi.ViewsConfig{
 		Service: service, Principals: struct{ inventoryapi.ViewPrincipals }{nil}, Idempotency: nil,
 	}
+}
+
+func coverageSharing(tb testing.TB) *outputsharesvc.Service {
+	tb.Helper()
+	sharing, err := outputsharesvc.New(outputsharesvc.Config{
+		Settings:   coverageOutputSharing{Store: nil},
+		Namespaces: coverageNamespaceStore{},
+		Authorizer: identity.AdminOnly{},
+		Now:        nil,
+	})
+	if err != nil {
+		tb.Fatalf("output sharing service: %v", err)
+	}
+
+	return sharing
 }

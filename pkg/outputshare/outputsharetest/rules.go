@@ -562,7 +562,9 @@ func testRuleRefusesCrossNamespace(t *testing.T, h Harness) {
 	a := r.unit("a", "")
 
 	web := r.other("web", "shared")
-	for _, consumer := range []identity.Object{web.Unit, collectionOf(web)} {
+	consumers := []identity.Object{web.Unit, collectionOf(web)}
+	for i := range consumers {
+		consumer := consumers[i]
 		r.wantPutErr(r.rule(a.Unit, consumer), outputshare.ErrInvalid)
 	}
 	r.wantIDs(a.Unit)
@@ -1202,7 +1204,9 @@ func testFindCrossByID(t *testing.T, h Harness) {
 	r := newRuleRig(t, h)
 	a := r.unit("a", "")
 	web := r.other("web", "shared")
-	for _, consumer := range []identity.Object{web.Unit, collectionOf(web)} {
+	consumers := []identity.Object{web.Unit, collectionOf(web)}
+	for i := range consumers {
+		consumer := consumers[i]
 		bad := r.rule(a.Unit, consumer)
 		h.StoreRaw(t, bad)
 		r.wantNoRule(a, web)

@@ -22,7 +22,7 @@ import (
 //
 //nolint:ireturn // Store-agnostic wiring takes the port.
 func (s *Store) OutputSharingSettings() outputshare.Settings {
-	return outputSharingSettings{s: s}
+	return s.OutputSharingStore()
 }
 
 // invalidOldPrefix marks the Old value of an audit change when the replaced
