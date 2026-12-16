@@ -34,7 +34,7 @@ When a job token of a consumer named by a sharing rule of the producer requests 
 
 #### Scenario: Cross-namespace consumer unit
 - **WHEN** a job of another namespace requests direct access to a producer
-- **THEN** the server returns the same 404 as for an unknown unit without matching a local rule or returning outputs.
+- **THEN** the server returns the same 404 as for an unknown unit without matching a local rule or returning outputs. It writes a denied audit entry with the check `caller` in the namespace of the request path when that namespace exists, else in the namespace of the job. The entry names the job, the token ID, the path namespace and the unit ID. Nothing of the entry reaches the job.
 
 #### Scenario: Producer collection rule
 - **WHEN** a rule names a producer collection or namespace and a named consumer job requests outputs of a member
@@ -82,11 +82,15 @@ A same-namespace rule SHALL share only non-secret root values. It SHALL grant no
 
 ### Requirement: Recheck at each read
 
-When a job reads outputs of another unit, the server SHALL recheck the naming rule and the current starter grants at each read in the same store read that serves the response.
+When a job reads outputs of another unit, the server SHALL recheck the naming rule and the current starter grants at each read, after the load of the values and before any value leaves the server.
 
 #### Scenario: Rule removed mid-job
 - **WHEN** the producer rule is deleted after the job starts and before the job reads
 - **THEN** the server denies the next read with 403, error code access.denied, and a denial audit entry.
+
+#### Scenario: Rule removed during the load
+- **WHEN** the producer rule is deleted while the server loads the outputs of a read
+- **THEN** the server denies that read with 403, error code access.denied, and a denial audit entry, and no output value leaves the server.
 
 #### Scenario: Starter grant revoked mid-job
 - **WHEN** the starter loses unit:read-outputs after the job starts and before the job reads

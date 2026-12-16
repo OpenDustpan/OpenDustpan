@@ -21,6 +21,13 @@ import (
 
 func newRulesFixture(t *testing.T, routeAuthz identity.Authorizer) lockFixture {
 	t.Helper()
+	return newRulesFixtureWith(t, routeAuthz, selectiveAuthorizer{deny: nil})
+}
+
+// newRulesFixtureWith returns a handler whose routes ask routeAuthz, and whose
+// rule service asks serviceAuthz.
+func newRulesFixtureWith(t *testing.T, routeAuthz, serviceAuthz identity.Authorizer) lockFixture {
+	t.Helper()
 
 	nsStore := &memNamespaceStore{namespaces: map[namespace.Name]namespace.Namespace{}}
 	seedNamespace(t, nsStore)
@@ -50,7 +57,7 @@ func newRulesFixture(t *testing.T, routeAuthz identity.Authorizer) lockFixture {
 
 	handler, err := newCheckedHandler(t, apiinventory.Config{
 		Placements:    nil,
-		OutputSharing: testOutputSharing(t, settings, nsStore, selectiveAuthorizer{deny: nil}),
+		OutputSharing: testOutputSharing(t, settings, nsStore, serviceAuthz),
 		Outputs:       nil,
 		Views:         nil,
 		Namespaces:    nsSvc,
@@ -196,10 +203,51 @@ func TestSharingRulesRefuseABadBody(t *testing.T) {
 
 func TestSharingRulesNeedTheirActions(t *testing.T) {
 	t.Parallel()
-	f := newRulesFixture(t, selectiveAuthorizer{deny: map[identity.Action]bool{identity.ActionUnitManageSharing: true}})
 	for method, path := range map[string]string{http.MethodPost: "", http.MethodDelete: "/rule-1"} {
+		// A new fixture for each call: the denial limiter keeps one entry for
+		// each person, action and object in a window.
+		f := newRulesFixture(
+			t,
+			selectiveAuthorizer{deny: map[identity.Action]bool{identity.ActionUnitManageSharing: true}},
+		)
 		if w := f.do(t, "alice", method, rulesBase+"/sharing-rules"+path, `{"consumer":"acme"}`); w.Code != 403 {
 			t.Fatalf("%s: %d %s", method, w.Code, w.Body)
+		}
+		checkDeniedEntries(t, f.audit, 1, identity.ActionUnitManageSharing)
+	}
+}
+
+// checkDeniedEntries requires want audit entries, each with the outcome
+// denied for action.
+func checkDeniedEntries(t *testing.T, store *memAudit, want int, action identity.Action) {
+	t.Helper()
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if len(store.entries) != want {
+		t.Fatalf("audit entries: got %d, want %d: %+v", len(store.entries), want, store.entries)
+	}
+	for i := range store.entries {
+		e := &store.entries[i]
+		if e.Outcome != audit.OutcomeDenied || e.Action != string(action) || e.Subject != "alice" ||
+			e.Namespace != "acme" {
+			t.Fatalf("audit entry %d: %+v", i, e)
+		}
+	}
+}
+
+// TestSharingRulesRefuseABadRuleID lets the route allow the removal and the
+// rule service deny it. Only the check of the handler answers 400 for a bad
+// rule ID; without it, the service answers 403.
+func TestSharingRulesRefuseABadRuleID(t *testing.T) {
+	t.Parallel()
+	f := newRulesFixtureWith(
+		t,
+		selectiveAuthorizer{deny: nil},
+		selectiveAuthorizer{deny: map[identity.Action]bool{identity.ActionUnitManageSharing: true}},
+	)
+	for _, id := range []string{"UPPER", "rule.1", "rule%20one", "rule%0A1", "rule%2F..", strings.Repeat("a", outputshare.MaxIDBytes+1)} {
+		if w := f.do(t, "alice", http.MethodDelete, rulesBase+"/sharing-rules/"+id, ""); w.Code != 400 {
+			t.Fatalf("%q: %d %s", id, w.Code, w.Body)
 		}
 	}
 }
@@ -211,5 +259,6 @@ func TestSharingRulesHostile(t *testing.T) {
 		if w := f.do(t, "alice", http.MethodGet, rulesBase+path+"/sharing-rules", ""); w.Code != 403 {
 			t.Fatalf("%s: %d %s", path, w.Code, w.Body)
 		}
+		checkDeniedEntries(t, f.audit, 1, action)
 	}
 }

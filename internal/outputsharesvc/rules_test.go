@@ -246,3 +246,40 @@ func TestRuleServiceRefusesInvalidConsumers(t *testing.T) {
 		t.Fatal("invalid consumer reached the store")
 	}
 }
+
+// TestRuleServiceRefusesABadRuleID gives the fake store a rule with each
+// hostile ID, so that the store accepts the ID. Only the check of the service
+// can refuse the removal.
+func TestRuleServiceRefusesABadRuleID(t *testing.T) {
+	t.Parallel()
+
+	obj := producerAcme().Unit
+	for _, id := range []outputshare.ID{
+		"", "../rule", "Rule", "rule id", "rule%2F1", "rule\n1", outputshare.ID(strings.Repeat("a", outputshare.MaxIDBytes+1)),
+	} {
+		rule := outputshare.Rule{
+			CreatedAt: time.Time{},
+			ID:        id,
+			CreatedBy: "",
+			Producer:  obj,
+			Consumer:  namespaceConsumer(),
+		}
+		store := &ruleStore{
+			Store:    nil,
+			rule:     rule,
+			entries:  nil,
+			fence:    namespace.Fence{Namespace: "", FailoverVersion: 0},
+			writeErr: nil,
+			readErr:  nil,
+		}
+		svc := ruleService(t, store, new(denyAuthorizer))
+		err := svc.Remove(t.Context(), alice(), obj, id, hostileEntry())
+		if !errors.Is(err, outputshare.ErrInvalid) {
+			t.Fatalf("remove %q: %v", id, err)
+		}
+
+		if len(store.entries) != 0 || store.rule.ID != id {
+			t.Fatalf("remove %q reached the store", id)
+		}
+	}
+}

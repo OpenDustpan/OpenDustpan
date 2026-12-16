@@ -542,7 +542,9 @@ func (h *Handler) readCurrentOutputs(
 	}
 
 	// The list leaves out the value of a secret output, so it needs no
-	// unit:read-secrets.
+	// unit:read-secrets. The check runs after the load of the state version
+	// and its outputs, so a sharing rule removed during the load refuses the
+	// read before any value leaves the server. Keep this order.
 	read := outputRead{obj: obj, workspace: sv.Workspace, version: sv.ID, secrets: false}
 	if err := h.authorizeOutputRead(ctx, r, p, read); err != nil {
 		h.writeError(ctx, w, err)
@@ -601,6 +603,9 @@ func (h *Handler) readStateOutput(
 			continue
 		}
 
+		// The check runs after the load of the state version, so a sharing
+		// rule removed during the load refuses the read before any value
+		// leaves the server. Keep this order.
 		read := outputRead{obj: obj, workspace: sv.Workspace, version: sv.ID, secrets: output.Attributes.Sensitive}
 		if err := h.authorizeOutputRead(ctx, r, p, read); err != nil {
 			h.writeError(ctx, w, err)

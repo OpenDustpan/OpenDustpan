@@ -13,7 +13,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/jobtoken"
-	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/outputshare"
 )
 
@@ -32,12 +31,14 @@ type JobReads struct {
 	limiter     *denylimit.Limiter
 }
 
-// NewJobReads returns the ports of the job checks. A partial set cannot decide a read.
+// NewJobReads returns the ports of the job checks. A partial set cannot decide
+// a read. now is the clock of the denial budget; nil means time.Now.
 func NewJobReads(
 	jobs job.Store,
 	units inventory.Reader,
 	collections *collection.Service,
 	rules outputshare.Store,
+	now func() time.Time,
 ) (*JobReads, error) {
 	if jobs == nil || units == nil || collections == nil || rules == nil {
 		return nil, fmt.Errorf("%w: jobs, units, collections and sharing rules", ErrMissingDependency)
@@ -48,7 +49,7 @@ func NewJobReads(
 		collections: collections,
 		rules:       rules,
 		limiter: denylimit.New(
-			denylimit.Config{Window: 0, MaxKeys: 0, MaxFlush: 0, MaxKeysPerPrincipal: 0, Now: nil},
+			denylimit.Config{Window: 0, MaxKeys: 0, MaxFlush: 0, MaxKeysPerPrincipal: 0, Now: now},
 		),
 	}, nil
 }
@@ -97,18 +98,22 @@ type jobProbe struct {
 	ruleErr     error
 }
 
-// JobNamespace lets a route refuse a job of another namespace before resolving
-// the producer. The checker repeats this check before it reads any rule.
-func (r *Reader) JobNamespace(ctx context.Context, p identity.Principal) (namespace.Name, error) {
+// JobScope lets a route refuse a job of another namespace than the request
+// path before it resolves the producer. It returns ErrUnknownProducer for a
+// job that is not live or that belongs to another namespace, and writes the
+// denied entry of the refusal through the denial budget of the job. The
+// checker repeats this check before it reads any rule.
+func (r *Reader) JobScope(ctx context.Context, p identity.Principal, pathNamespace, unitID string) error {
 	c, ok := r.checker.(*Checker)
 	if !ok || c.jobs == nil {
-		return "", outputshare.ErrUnknownProducer
+		return outputshare.ErrUnknownProducer
 	}
 	u, err := c.jobUnit(ctx, p)
-	if err != nil {
-		return "", outputshare.ErrUnknownProducer
+	if err != nil || u.Namespace().String() != pathNamespace {
+		c.recordJobRefusal(ctx, p, pathNamespace, unitID, outputshare.CheckCaller)
+		return outputshare.ErrUnknownProducer
 	}
-	return u.Namespace(), nil
+	return nil
 }
 
 // Authentication has read the enabled starter of the token. Check its binding
@@ -163,6 +168,13 @@ func (c *Checker) checkJob(
 ) (outputshare.Decision, error) {
 	unit, err := c.jobUnit(ctx, req.Caller)
 	if err != nil || unit.Namespace() != req.Producer.Unit.Namespace() {
+		// Defense in depth: the routes refuse a job of another namespace
+		// before they resolve the unit; this check stays so that a caller
+		// that skips the route check reads no rule of another namespace.
+		c.recordJobRefusal(
+			ctx, req.Caller, req.Producer.Unit.Namespace().String(), req.Producer.Unit.UnitID(),
+			outputshare.CheckCaller,
+		)
 		return outputshare.Decision{}, &outputshare.DeniedError{
 			Err:      identity.ErrDenied,
 			Check:    outputshare.CheckCaller,
@@ -248,19 +260,6 @@ func (p *jobProbe) matches() bool {
 func (c *Checker) recordJob(ctx context.Context, req *outputshare.ReadRequest, p *jobProbe, check string) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), denialWriteTimeout)
 	defer cancel()
-	key := denylimit.Key{
-		Principal: req.Caller.JobTokenID(),
-		Action:    string(identity.ActionUnitReadOutputs),
-		Kind:      "job",
-		Scope:     "",
-	}
-	var decision denylimit.Decision
-	if check != "" {
-		decision = c.jobs.limiter.Allow(key)
-		if !decision.Write {
-			return ErrJobReadLimited
-		}
-	}
 	entry := c.readEntry(req.Caller, req.Producer.Unit)
 	if a, ok := ctx.Value(readAuditKey{}).(readAudit); ok {
 		entry.SourceIP = a.facts.SourceIP()
@@ -268,27 +267,17 @@ func (c *Checker) recordJob(ctx context.Context, req *outputshare.ReadRequest, p
 		entry.RequestID = a.facts.RequestID()
 		entry.Channel = a.facts.Channel()
 	}
-	if check == "" {
-		entry.Outcome = audit.OutcomeSuccess
-		entry.Version = req.Latest
-		entry.Reason = "output read by " + p.consumer.Unit.UnitID()
-		if p.rule.ID != "" {
-			entry.Reason += " with rule " + string(p.rule.ID)
-		}
-	} else {
+	if check != "" {
 		entry.Reason = denialReasonPrefix + check + " for " + p.consumer.Unit.UnitID()
+		return c.writeLimited(ctx, c.jobs.limiter, jobKey(req.Caller, p.consumer.Unit.Namespace()), entry)
 	}
-	ns, err := c.namespaces.Get(ctx, req.Producer.Unit.Namespace())
-	if check != "" && errors.Is(err, namespace.ErrNotFound) {
-		return nil
+	entry.Outcome = audit.OutcomeSuccess
+	entry.Version = req.Latest
+	entry.Reason = "output read by " + p.consumer.Unit.UnitID()
+	if p.rule.ID != "" {
+		entry.Reason += " with rule " + string(p.rule.ID)
 	}
-	if err == nil {
-		_, err = c.audit.Append(ctx, ns.Fence(), entry)
-	}
-	if err != nil {
-		if decision.Write {
-			c.jobs.limiter.Release(key, decision)
-		}
+	if err := c.appendEntry(ctx, entry); err != nil {
 		return ErrJobReadAudit
 	}
 	return nil
@@ -314,6 +303,7 @@ func (c *Checker) SharedJobRead(ctx context.Context, p identity.Principal, u ide
 	}
 	current, err := c.jobUnit(ctx, p)
 	if err != nil || current.Namespace() != u.Namespace() {
+		c.recordJobRefusal(ctx, p, u.Namespace().String(), u.UnitID(), outputshare.CheckCaller)
 		return false, outputshare.ErrUnknownProducer
 	}
 	return current.UnitID() != u.UnitID(), nil
