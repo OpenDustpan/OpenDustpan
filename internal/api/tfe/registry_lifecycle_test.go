@@ -39,19 +39,27 @@ func TestRegistryRevokedDownloadDocuments(t *testing.T) {
 				t.Fatalf("revoked %s issued a file URL: %s %v", path, body, rec.Header())
 			}
 
-			f.audits.mu.Lock()
-			defer f.audits.mu.Unlock()
-
-			if len(f.audits.entries) != 1 {
-				t.Fatalf("%d audit entries, want 1: %+v", len(f.audits.entries), f.audits.entries)
-			}
-
-			e := f.audits.entries[0]
-			if e.Outcome != audit.OutcomeDenied || e.Action != "registry:read" || e.Namespace != "acme" ||
-				e.Subject != "tester" || !strings.Contains(e.Reason, "version 1.0.0 is revoked") {
-				t.Fatalf("audit entry = %+v", e)
-			}
+			checkRevokedEntry(t, f)
 		})
+	}
+}
+
+// checkRevokedEntry checks that f wrote one denied read entry of the revoked
+// version 1.0.0 for the principal of the test token.
+func checkRevokedEntry(t *testing.T, f registryFixture) {
+	t.Helper()
+
+	f.audits.mu.Lock()
+	defer f.audits.mu.Unlock()
+
+	if len(f.audits.entries) != 1 {
+		t.Fatalf("%d audit entries, want 1: %+v", len(f.audits.entries), f.audits.entries)
+	}
+
+	e := f.audits.entries[0]
+	if e.Outcome != audit.OutcomeDenied || e.Action != "registry:read" || e.Namespace != "acme" ||
+		e.Subject != "tester" || !strings.Contains(e.Reason, "version 1.0.0 is revoked") {
+		t.Fatalf("audit entry = %+v", e)
 	}
 }
 

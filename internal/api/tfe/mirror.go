@@ -133,7 +133,7 @@ func (h *Handler) mirrorVersion(w http.ResponseWriter, r *http.Request, p identi
 		// when the client fetches it (OpenFile). This check stays so that no
 		// signed URL of a revoked version is issued, and the client gets the 409
 		// of the spec here. It does not rely on the file route.
-		h.refuseRevoked(ctx, w, r, p, obj, rel.Version)
+		h.refuseRevoked(w, r, p, obj, rel.Version)
 
 		return
 	}

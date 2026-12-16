@@ -24,8 +24,10 @@ limits.
 - A namespace, for example `acme`.
 - A token with the actions `registry:manage-keys` and `registry:publish` for
   the publisher, and a token with `registry:read` for each person or job that
-  runs `tofu init`. The role `admin` holds all three actions. No other
-  built-in role holds `registry:publish` or `registry:manage-keys`.
+  runs `tofu init`. A token with `registry:manage` deprecates, yanks or
+  revokes a version. The role `admin` holds all four registry actions. No
+  other built-in role holds `registry:publish`, `registry:manage` or
+  `registry:manage-keys`.
 - A provider that your build tool packed as an archive set: one zip archive for
   each platform, the checksums file and the detached signature of the
   checksums file. The names are:
