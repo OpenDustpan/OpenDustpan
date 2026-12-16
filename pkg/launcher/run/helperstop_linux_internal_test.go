@@ -14,6 +14,13 @@ import (
 	"opendustpan.org/opendustpan/pkg/launcher/stepchild"
 )
 
+var (
+	// errTestRefusal is the refusal that the tests of closeAll pass.
+	errTestRefusal = errors.New("refused")
+	// errTestClose is the error of a close that a test makes fail.
+	errTestClose = errors.New("the close failed")
+)
+
 // descriptorCopy makes a second descriptor of the socket of l, as a child
 // process holds one between its fork and its exec. The copy is closed at the
 // end of the test.
@@ -215,7 +222,7 @@ func TestCloseAllStopsEachCopy(t *testing.T) {
 		t.Fatalf("dup: %v", err)
 	}
 
-	refusal := errors.New("refused")
+	refusal := errTestRefusal
 	if got := realSock().closeAll([]int{fd}, refusal); !errors.Is(got, refusal) {
 		t.Fatalf("closeAll = %v, want the refusal", got)
 	}
@@ -239,7 +246,7 @@ func TestCloseAllIgnoresNoConnection(t *testing.T) {
 		t.Fatalf("socket: %v", err)
 	}
 
-	refusal := errors.New("refused")
+	refusal := errTestRefusal
 	if got := realSock().closeAll([]int{file, sock}, refusal); got.Error() != refusal.Error() {
 		t.Fatalf("closeAll = %v, want the refusal alone", got)
 	}
@@ -293,7 +300,7 @@ func TestAdoptCloseFailureStopsEachCopy(t *testing.T) {
 		t.Fatalf("dup: %v", err)
 	}
 
-	failed := errors.New("the close failed")
+	failed := errTestClose
 	failClose := func(f *os.File) error {
 		// The descriptor closes, as a close that fails can close it too.
 		if cerr := f.Close(); cerr != nil {
