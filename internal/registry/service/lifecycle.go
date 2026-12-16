@@ -204,7 +204,10 @@ func (s *Service) refuseRevokedFile(ctx context.Context, addr registry.Address, 
 	rec, err := s.namespaces.GetNamespace(ctx, addr.Namespace)
 	if err != nil {
 		s.denyServerLimitedWith(ctx, nil, serverDenial{
-			action: identity.ActionRegistryRead, outcome: audit.OutcomeDenied, reason: reasonVersionRevoked, changes: nil,
+			action:  identity.ActionRegistryRead,
+			outcome: audit.OutcomeDenied,
+			reason:  reasonVersionRevoked,
+			changes: nil,
 		})
 
 		return
@@ -237,7 +240,11 @@ func (s *Service) refuseRevokedFile(ctx context.Context, addr registry.Address, 
 	}
 
 	if decision.Suppressed > 0 {
-		e.Reason = fmt.Sprintf("%s; %d further refusals since the last entry", reasonVersionRevoked, decision.Suppressed)
+		e.Reason = fmt.Sprintf(
+			"%s; %d further refusals since the last entry",
+			reasonVersionRevoked,
+			decision.Suppressed,
+		)
 	}
 
 	if _, appendErr := s.auditor.Append(context.WithoutCancel(ctx), rec.Fence(), e); appendErr != nil {

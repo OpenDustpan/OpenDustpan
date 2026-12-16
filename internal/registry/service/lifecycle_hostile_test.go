@@ -19,6 +19,10 @@ const (
 	failingSubject = "user:broken"
 )
 
+// errAuthorizerDown is the error of the authorizer for failingSubject. Its
+// text names a host, which no answer and no entry may carry.
+var errAuthorizerDown = errors.New("authorizer store at db.internal is down")
+
 // hostileAuthz denies deniedSubject, fails for failingSubject and allows every
 // other principal.
 type hostileAuthz struct{}
@@ -30,7 +34,7 @@ func (hostileAuthz) Authorize(
 	case deniedSubject:
 		return testAuthz{deny: map[string]bool{deniedSubject: true}}.Authorize(ctx, p, action, obj)
 	case failingSubject:
-		return errors.New("authorizer store at db.internal is down")
+		return errAuthorizerDown
 	}
 
 	return nil
@@ -87,18 +91,30 @@ func TestRegistryChangeStateHostile(t *testing.T) {
 		class   string
 	}{
 		{"no caller", nil, revokeOf, "unsafe", identity.ErrUnauthenticated, audit.OutcomeDenied, "unauthenticated"},
-		{"caller with no subject", callerOf(""), revokeOf, "unsafe", identity.ErrUnauthenticated,
-			audit.OutcomeDenied, "unauthenticated"},
-		{"no manage grant", callerOf(deniedSubject), revokeOf, "unsafe", identity.ErrDenied,
-			audit.OutcomeDenied, "manage-denied"},
-		{"authorizer fails", callerOf(failingSubject), revokeOf, "unsafe", nil,
-			audit.OutcomeFailure, "authorize-failed"},
-		{"empty reason", callerOf(subject), revokeOf, "", registry.ErrInvalid,
-			audit.OutcomeDenied, "invalid-request"},
-		{"blank reason", callerOf(subject), revokeOf, " \t ", registry.ErrInvalid,
-			audit.OutcomeDenied, "invalid-request"},
-		{"reason over the limit", callerOf(subject), revokeOf, long, registry.ErrInvalid,
-			audit.OutcomeDenied, "invalid-request"},
+		{
+			"caller with no subject", callerOf(""), revokeOf, "unsafe", identity.ErrUnauthenticated,
+			audit.OutcomeDenied, "unauthenticated",
+		},
+		{
+			"no manage grant", callerOf(deniedSubject), revokeOf, "unsafe", identity.ErrDenied,
+			audit.OutcomeDenied, "manage-denied",
+		},
+		{
+			"authorizer fails", callerOf(failingSubject), revokeOf, "unsafe", nil,
+			audit.OutcomeFailure, "authorize-failed",
+		},
+		{
+			"empty reason", callerOf(subject), revokeOf, "", registry.ErrInvalid,
+			audit.OutcomeDenied, "invalid-request",
+		},
+		{
+			"blank reason", callerOf(subject), revokeOf, " \t ", registry.ErrInvalid,
+			audit.OutcomeDenied, "invalid-request",
+		},
+		{
+			"reason over the limit", callerOf(subject), revokeOf, long, registry.ErrInvalid,
+			audit.OutcomeDenied, "invalid-request",
+		},
 		{"unknown kind", callerOf(subject), func(r registry.Release) registry.Move {
 			m := revokeOf(r)
 			m.Address.Kind = "chart"
@@ -191,21 +207,14 @@ func TestRegistryRefusedMoveAudit(t *testing.T) {
 			t.Parallel()
 
 			e, rel := refusedMoveRelease(t, kind)
-			ctx := t.Context()
 			move := func(to registry.State) error {
-				return e.svc.ChangeState(ctx, e.caller, registry.Move{Address: rel.Address, Version: rel.Version, Target: to},
-					"bad release")
+				m := registry.Move{Address: rel.Address, Version: rel.Version, Target: to}
+
+				return e.svc.ChangeState(t.Context(), e.caller, m, "bad release")
 			}
 
-			for _, step := range []registry.State{registry.Retracted, registry.Retracted} {
-				if err := move(step); err != nil {
-					t.Fatalf("move to %s: %v", step, err)
-				}
-			}
-
-			if n := len(namespaceEntries(e.aud)); n != 0 {
-				t.Fatalf("entries after a move and its repeat = %d, want 0", n)
-			}
+			mustMoveTwice(t, move, registry.Retracted)
+			checkEntryCount(t, e.aud, 0)
 
 			if err := move(registry.Deprecated); !errors.Is(err, registry.ErrReverseMove) {
 				t.Fatalf("reverse move: %v", err)
@@ -213,15 +222,8 @@ func TestRegistryRefusedMoveAudit(t *testing.T) {
 
 			checkRefusedMove(t, e.aud, 1, registry.Deprecated, "reverse move")
 
-			for _, step := range []registry.State{registry.Revoked, registry.Revoked} {
-				if err := move(step); err != nil {
-					t.Fatalf("move to %s: %v", step, err)
-				}
-			}
-
-			if n := len(namespaceEntries(e.aud)); n != 1 {
-				t.Fatalf("entries after a revoke and its repeat = %d, want 1", n)
-			}
+			mustMoveTwice(t, move, registry.Revoked)
+			checkEntryCount(t, e.aud, 1)
 
 			if err := move(registry.Retracted); !errors.Is(err, registry.ErrRevoked) {
 				t.Fatalf("move out of revoked: %v", err)
@@ -233,6 +235,26 @@ func TestRegistryRefusedMoveAudit(t *testing.T) {
 				t.Fatalf("installation entries = %d, want 0", n)
 			}
 		})
+	}
+}
+
+// mustMoveTwice moves to the state to and repeats the move. Both succeed.
+func mustMoveTwice(t *testing.T, move func(registry.State) error, to registry.State) {
+	t.Helper()
+
+	for range 2 {
+		if err := move(to); err != nil {
+			t.Fatalf("move to %s: %v", to, err)
+		}
+	}
+}
+
+// checkEntryCount checks that the namespace audit log holds n entries.
+func checkEntryCount(t *testing.T, aud *memAudit, n int) {
+	t.Helper()
+
+	if got := len(namespaceEntries(aud)); got != n {
+		t.Fatalf("namespace entries = %d, want %d", got, n)
 	}
 }
 
@@ -283,69 +305,75 @@ func checkRefusedMove(t *testing.T, aud *memAudit, n int, to registry.State, cla
 func TestRegistryReadHostile(t *testing.T) {
 	t.Parallel()
 
-	type read func(*dlEnv, registry.Release, *service.Caller) error
-
-	show := func(mutate func(*registry.Address, *string)) read {
-		return func(e *dlEnv, rel registry.Release, c *service.Caller) error {
-			addr, version := rel.Address, rel.Version
-			if mutate != nil {
-				mutate(&addr, &version)
-			}
-
-			got, err := e.svc.ShowRelease(t.Context(), c, addr, version)
-			if err == nil || got.Version != "" {
-				t.Fatalf("show = %+v, %v", got, err)
-			}
-
-			return err
-		}
-	}
-
-	list := func(ns namespace.Name) read {
-		return func(e *dlEnv, _ registry.Release, c *service.Caller) error {
-			got, err := e.svc.ListReleases(t.Context(), c, ns, service.ListOptions{Include: true})
-			if len(got) != 0 {
-				t.Fatalf("list = %d releases", len(got))
-			}
-
-			return err
-		}
-	}
-
-	keys := func(e *dlEnv, _ registry.Release, c *service.Caller) error {
-		got, err := e.svc.ListKeys(t.Context(), c, acme)
-		if len(got) != 0 {
-			t.Fatalf("keys = %d", len(got))
-		}
-
-		return err
-	}
-
 	cases := []struct {
 		name    string
-		read    read
+		read    hostileRead
 		caller  *service.Caller
 		want    error
 		outcome audit.Outcome
 		class   string
 	}{
-		{"show with no caller", show(nil), nil, identity.ErrUnauthenticated, audit.OutcomeDenied, "unauthenticated"},
-		{"show with no grant", show(nil), callerOf(deniedSubject), identity.ErrDenied, audit.OutcomeDenied, "read-denied"},
-		{"show with a failing authorizer", show(nil), callerOf(failingSubject), nil,
-			audit.OutcomeFailure, "authorize-failed"},
-		{"show of an unknown kind", show(func(a *registry.Address, _ *string) { a.Kind = "chart" }), callerOf(subject),
-			registry.ErrInvalid, audit.OutcomeDenied, "invalid-request"},
-		{"show of a bad version", show(func(_ *registry.Address, v *string) { *v = "1.0.0/../../x" }), callerOf(subject),
-			registry.ErrInvalid, audit.OutcomeDenied, "invalid-request"},
-		{"list with no caller", list(acme), nil, identity.ErrUnauthenticated, audit.OutcomeDenied, "unauthenticated"},
-		{"list with no grant", list(acme), callerOf(deniedSubject), identity.ErrDenied, audit.OutcomeDenied, "read-denied"},
-		{"list with a failing authorizer", list(acme), callerOf(failingSubject), nil,
-			audit.OutcomeFailure, "authorize-failed"},
-		{"list of an unknown namespace", list("gamma"), callerOf(subject), registry.ErrNotFound,
-			audit.OutcomeDenied, "not-found"},
-		{"keys with no caller", keys, nil, identity.ErrUnauthenticated, audit.OutcomeDenied, "unauthenticated"},
-		{"keys with no grant", keys, callerOf(deniedSubject), identity.ErrDenied, audit.OutcomeDenied, "read-denied"},
-		{"keys with a failing authorizer", keys, callerOf(failingSubject), nil, audit.OutcomeFailure, "authorize-failed"},
+		{
+			"show with no caller",
+			showRead(nil),
+			nil,
+			identity.ErrUnauthenticated,
+			audit.OutcomeDenied,
+			"unauthenticated",
+		},
+		{
+			"show with no grant",
+			showRead(nil),
+			callerOf(deniedSubject),
+			identity.ErrDenied,
+			audit.OutcomeDenied,
+			"read-denied",
+		},
+		{
+			"show with a failing authorizer", showRead(nil), callerOf(failingSubject), nil,
+			audit.OutcomeFailure, "authorize-failed",
+		},
+		{
+			"show of an unknown kind", showRead(func(a *registry.Address, _ *string) { a.Kind = "chart" }),
+			callerOf(subject), registry.ErrInvalid, audit.OutcomeDenied, "invalid-request",
+		},
+		{
+			"show of a bad version", showRead(func(_ *registry.Address, v *string) { *v = "1.0.0/../../x" }),
+			callerOf(subject), registry.ErrInvalid, audit.OutcomeDenied, "invalid-request",
+		},
+		{
+			"list with no caller",
+			listRead(acme),
+			nil,
+			identity.ErrUnauthenticated,
+			audit.OutcomeDenied,
+			"unauthenticated",
+		},
+		{
+			"list with no grant", listRead(acme), callerOf(deniedSubject), identity.ErrDenied,
+			audit.OutcomeDenied, "read-denied",
+		},
+		{
+			"list with a failing authorizer", listRead(acme), callerOf(failingSubject), nil,
+			audit.OutcomeFailure, "authorize-failed",
+		},
+		{
+			"list of an unknown namespace", listRead("gamma"), callerOf(subject), registry.ErrNotFound,
+			audit.OutcomeDenied, "not-found",
+		},
+		{"keys with no caller", keysRead, nil, identity.ErrUnauthenticated, audit.OutcomeDenied, "unauthenticated"},
+		{
+			"keys with no grant",
+			keysRead,
+			callerOf(deniedSubject),
+			identity.ErrDenied,
+			audit.OutcomeDenied,
+			"read-denied",
+		},
+		{
+			"keys with a failing authorizer", keysRead, callerOf(failingSubject), nil,
+			audit.OutcomeFailure, "authorize-failed",
+		},
 	}
 
 	for _, tc := range cases {
@@ -354,7 +382,7 @@ func TestRegistryReadHostile(t *testing.T) {
 
 			e, rel := hostileProvider(t)
 
-			err := tc.read(e, rel, tc.caller)
+			err := tc.read(t, e, rel, tc.caller)
 			if err == nil || (tc.want != nil && !errors.Is(err, tc.want)) {
 				t.Fatalf("read = %v, want %v", err, tc.want)
 			}
@@ -366,6 +394,55 @@ func TestRegistryReadHostile(t *testing.T) {
 			}
 		})
 	}
+}
+
+// hostileRead sends one read of the release rel for c, checks that the
+// answer holds no record, and returns the error.
+type hostileRead func(t *testing.T, e *dlEnv, rel registry.Release, c *service.Caller) error
+
+// showRead shows rel, after mutate changes its address or version.
+func showRead(mutate func(*registry.Address, *string)) hostileRead {
+	return func(t *testing.T, e *dlEnv, rel registry.Release, c *service.Caller) error {
+		t.Helper()
+
+		addr, version := rel.Address, rel.Version
+		if mutate != nil {
+			mutate(&addr, &version)
+		}
+
+		got, err := e.svc.ShowRelease(t.Context(), c, addr, version)
+		if got.Version != "" {
+			t.Fatalf("show = %+v", got)
+		}
+
+		return err
+	}
+}
+
+// listRead lists every release of ns.
+func listRead(ns namespace.Name) hostileRead {
+	return func(t *testing.T, e *dlEnv, _ registry.Release, c *service.Caller) error {
+		t.Helper()
+
+		got, err := e.svc.ListReleases(t.Context(), c, ns, service.ListOptions{Include: true})
+		if len(got) != 0 {
+			t.Fatalf("list = %d releases", len(got))
+		}
+
+		return err
+	}
+}
+
+// keysRead lists the keys of acme.
+func keysRead(t *testing.T, e *dlEnv, _ registry.Release, c *service.Caller) error {
+	t.Helper()
+
+	got, err := e.svc.ListKeys(t.Context(), c, acme)
+	if len(got) != 0 {
+		t.Fatalf("keys = %d", len(got))
+	}
+
+	return err
 }
 
 // TestRegistryRevokedFileAudit checks that a refused download of a file of a
@@ -380,37 +457,61 @@ func TestRegistryRevokedFileAudit(t *testing.T) {
 			t.Parallel()
 
 			e, rel := refusedMoveRelease(t, kind)
-			ctx := t.Context()
 
 			move := registry.Move{Address: rel.Address, Version: rel.Version, Target: registry.Revoked}
-			if err := e.svc.ChangeState(ctx, e.caller, move, "unsafe"); err != nil {
+			if err := e.svc.ChangeState(t.Context(), e.caller, move, "unsafe"); err != nil {
 				t.Fatal(err)
 			}
 
 			for range 2 {
-				var err error
-				if kind == registry.KindModule {
-					_, _, err = e.svc.OpenModuleFile(ctx, rel.Address, rel.Version, rel.Archives[0].SHA256)
-				} else {
-					_, _, err = e.svc.OpenFile(ctx, acme, rel.Address.Name, rel.Version, rel.Archives[0].SHA256)
-				}
-
-				if !errors.Is(err, registry.ErrRevoked) {
+				if err := openArchive(t, e, rel); !errors.Is(err, registry.ErrRevoked) {
 					t.Fatalf("open revoked file: %v", err)
 				}
 			}
 
-			got := namespaceEntries(e.aud)
-			if len(got) != 1 {
-				t.Fatalf("namespace entries = %d (%+v), want 1", len(got), got)
-			}
-
-			checkEntry(t, got[0], identity.ActionRegistryRead, audit.OutcomeDenied, "version revoked")
-
-			if got[0].Subject != "registry-file-url" || got[0].Namespace != acme ||
-				got[0].Object != rel.Address.Label()+"@"+rel.Version || got[0].Version != rel.Version {
-				t.Fatalf("revoked file entry = %+v", got[0])
-			}
+			checkRevokedFileEntry(t, e.aud, rel)
 		})
 	}
+}
+
+// checkRevokedFileEntry checks that the namespace audit log holds one denied
+// read of rel by the fixed subject of a signed file URL.
+func checkRevokedFileEntry(t *testing.T, aud *memAudit, rel registry.Release) {
+	t.Helper()
+
+	got := namespaceEntries(aud)
+	if len(got) != 1 {
+		t.Fatalf("namespace entries = %d (%+v), want 1", len(got), got)
+	}
+
+	checkEntry(t, got[0], identity.ActionRegistryRead, audit.OutcomeDenied, "version revoked")
+
+	if got[0].Subject != "registry-file-url" || got[0].Namespace != acme ||
+		got[0].Object != rel.Address.Label()+"@"+rel.Version || got[0].Version != rel.Version {
+		t.Fatalf("revoked file entry = %+v", got[0])
+	}
+}
+
+// openArchive opens the archive of rel through the file path of its kind,
+// closes it when it opens, and returns the error.
+func openArchive(t *testing.T, e *env, rel registry.Release) error {
+	t.Helper()
+
+	ctx, sum := t.Context(), rel.Archives[0].SHA256
+
+	if rel.Address.Kind == registry.KindModule {
+		_, body, err := e.svc.OpenModuleFile(ctx, rel.Address, rel.Version, sum)
+		if body != nil {
+			closeQuietly(body)
+		}
+
+		return err
+	}
+
+	_, body, err := e.svc.OpenFile(ctx, rel.Address.Namespace, rel.Address.Name, rel.Version, sum)
+	if body != nil {
+		closeQuietly(body)
+	}
+
+	return err
 }
