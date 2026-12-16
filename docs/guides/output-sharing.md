@@ -38,10 +38,6 @@ The route answers the root outputs of the latest state of one stack or
 workspace. It needs `unit:read-outputs` on the unit, and no other action. A
 person who holds only that action reads the outputs through this route.
 
-The latest state of a stack is the last checkpoint that an update saved. While
-an update runs, the route does not answer the changes that the update has not
-saved as a checkpoint yet.
-
 ```sh
 curl -sS -H "Authorization: Bearer $TOKEN" \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/units/$UNIT_ID/outputs
@@ -65,6 +61,31 @@ curl -sS -H "Authorization: Bearer $TOKEN" \
   of a plain output stays a marker with the path of the secret.
 - `stateId` names the state that the outputs come from. A new state has a new
   ID.
+
+### Read during a Pulumi update
+
+For a stack, `stateId` names the checkpoint that supplied the outputs.
+During a journaled Pulumi update, the latest state for this read is the last
+completed checkpoint. The server does not replay the running journal for
+an output read. An owner who exports the stack can see newer changes from
+that journal.
+
+With a personal access token, list the units in the producer namespace.
+Set `UNIT_ID` to the `unitID` of the stack and read its outputs.
+
+```sh
+curl -sS -H "Authorization: Bearer $TOKEN" \
+  https://dustpan.example.com/api/dustpan/v1/namespaces/acme/units
+curl -sS -H "Authorization: Bearer $TOKEN" \
+  "https://dustpan.example.com/api/dustpan/v1/namespaces/acme/units/$UNIT_ID/outputs"
+```
+
+If `updateRunning` is `true`, the outputs can be older than the work in
+progress. After the update finishes, repeat the read. Check that
+`updateRunning` is `false` and compare the two `stateId` values. If an
+update fails or stops before it finishes, the previous completed
+checkpoint still supplies the outputs. Before the first completed
+checkpoint, a caller with access gets 404 and `unit.no-state`.
 
 ### Errors
 

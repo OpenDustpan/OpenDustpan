@@ -282,6 +282,10 @@ func (fakeCheckpoints) PutCheckpoint(context.Context, stack.Checkpoint, namespac
 	return false, nil
 }
 
+func (fakeCheckpoints) LatestOutputCheckpoint(context.Context, stack.Ref) (stack.OutputRow, error) {
+	return stack.OutputRow{}, stack.ErrNoState
+}
+
 func (fakeCheckpoints) LatestCheckpoint(context.Context, stack.Ref) (stack.Checkpoint, error) {
 	return stack.Checkpoint{}, stack.ErrNoState
 }
