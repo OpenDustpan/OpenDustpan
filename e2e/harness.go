@@ -323,7 +323,7 @@ func defaultEnvInput(tb testing.TB, cli Install, store Store) envInput {
 		dir:                    tb.TempDir(),
 		token:                  newToken(tb),
 		tokenB:                 newToken(tb),
-		rec:                    &Recorder{step: "", entries: nil, arrived: 0, mu: sync.Mutex{}},
+		rec:                    newRecorder(),
 	}
 }
 
@@ -503,7 +503,7 @@ func NewEnvWithDeltaCutoff(ctx context.Context, tb testing.TB, cli Install, stor
 	dir := tb.TempDir()
 	token := newToken(tb)
 	tokenB := newToken(tb)
-	rec := &Recorder{step: "", entries: nil, arrived: 0, mu: sync.Mutex{}}
+	rec := newRecorder()
 	in := envInput{
 		deltaCutoff:            cutoff,
 		sinkSenders:            nil,

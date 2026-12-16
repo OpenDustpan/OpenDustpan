@@ -10834,13 +10834,17 @@
           },
           "unitId": {
             "type": "string"
+          },
+          "updateRunning": {
+            "type": "boolean"
           }
         },
         "required": [
           "outputs",
           "stateId",
           "tool",
-          "unitId"
+          "unitId",
+          "updateRunning"
         ],
         "type": "object"
       },

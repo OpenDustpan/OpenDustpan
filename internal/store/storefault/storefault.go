@@ -386,6 +386,14 @@ func (s *Store) LatestCheckpoint(ctx context.Context, ref stack.Ref) (stack.Chec
 	return s.inner.LatestCheckpoint(ctx, ref)
 }
 
+// LatestOutputCheckpoint reads the selected version unless a fault fires.
+func (s *Store) LatestOutputCheckpoint(ctx context.Context, ref stack.Ref) (stack.OutputRow, error) {
+	if err := s.before(ctx, "LatestOutputCheckpoint"); err != nil {
+		return stack.OutputRow{}, err
+	}
+	return s.inner.LatestOutputCheckpoint(ctx, ref)
+}
+
 // CheckpointByVersion returns the checkpoint of the given version, unless a
 // fault fires first.
 func (s *Store) CheckpointByVersion(
