@@ -62,7 +62,7 @@ func checkJournalOutputs(t *testing.T, env *e2e.Env) {
 		step("change the output", nil, "up", "--yes", "--skip-preview", "--non-interactive", "--stack", target),
 	)
 
-	verifyJournalRead(t, env, id, prior, get, during)
+	verifyJournalRead(t, id, prior, shareAPI(ctx, t, env, get), during)
 	checkJournalGuide(t, env, id)
 }
 
@@ -84,7 +84,7 @@ func observeJournalRead(env *e2e.Env, path string) <-chan journalRead {
 	return during
 }
 
-func verifyJournalRead(t *testing.T, env *e2e.Env, id, prior string, get shareCall, during <-chan journalRead) {
+func verifyJournalRead(t *testing.T, id, prior, body string, during <-chan journalRead) {
 	t.Helper()
 
 	select {
@@ -101,7 +101,6 @@ func verifyJournalRead(t *testing.T, env *e2e.Env, id, prior string, get shareCa
 		if old := checkJournalRead(t, prior, id, journalOutput{value: "first", running: false}); old != pinned {
 			t.Fatalf("read %s, want prior state %s", pinned, old)
 		}
-		body := shareAPI(t.Context(), t, env, get)
 		next := checkJournalRead(t, body, id, journalOutput{value: "second", running: false})
 		if next == pinned {
 			t.Fatalf("completed update still reports %s", pinned)
