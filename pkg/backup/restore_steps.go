@@ -511,11 +511,6 @@ func (s *RestoreService) stepStage(ctx context.Context, sc durable.StepContext, 
 	dev.report.Warnings = dev.warnings()
 	dev.report.NotHeld = dev.notHeld
 
-	// Check the pinned manifest again after staging and before recording success.
-	if _, err := s.readPinnedManifest(ctx, in.BackupID, pinned); err != nil {
-		return nil, err
-	}
-
 	return encodeStageResult(in, area, pinned, dev)
 }
 

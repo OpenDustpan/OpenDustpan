@@ -465,6 +465,17 @@ func registryFileNamespaces(manifest Manifest) ([]string, error) {
 func (s *RestoreService) restoreRegistryFiles(
 	ctx context.Context, fence durable.StepFence, in restoreInput, manifest Manifest,
 ) error {
+	// Defense in depth: parseManifest refuses a manifest without the registry
+	// file object, and RestoreRegistryFiles refuses a nil section. This check
+	// does not rely on either: a range over a nil map runs zero times, so
+	// without it a new caller could restore no registry file and succeed.
+	if manifest.RegistryFiles == nil {
+		return fmt.Errorf(
+			"restore %s of backup %s: the manifest does not have the registry file object: %w, run %s again",
+			in.ID, in.BackupID, ErrCorrupt, backupCreateHint,
+		)
+	}
+
 	namespaces, err := registryFileNamespaces(manifest)
 	if err != nil {
 		return fmt.Errorf("restore %s of backup %s: %w", in.ID, in.BackupID, err)

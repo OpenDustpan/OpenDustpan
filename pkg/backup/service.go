@@ -2226,7 +2226,7 @@ func parseManifest(id ID, data []byte) (Manifest, error) {
 	case manifest.ID != id:
 		return Manifest{}, fmt.Errorf("backup %s holds a manifest of %s: %w", id, manifest.ID, ErrCorrupt)
 	case manifest.RegistryFiles == nil:
-		return Manifest{}, fmt.Errorf("backup %s lacks the registryFiles object: %w, run %s again",
+		return Manifest{}, fmt.Errorf("backup %s does not have the registryFiles object: %w, run %s again",
 			id, ErrCorrupt, backupCreateHint)
 	}
 
