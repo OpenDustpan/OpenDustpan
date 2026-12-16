@@ -246,7 +246,8 @@ var Settings = []*Setting{
 			"to the log at each start with it. `dev` does not read it",
 	).WithFile(AllowPlainHTTPFlag),
 	boolSetting(
-		"allow-tls12", "DUSTPAN_ALLOW_TLS12",
+		"allow-tls12",
+		"DUSTPAN_ALLOW_TLS12",
 		"allow TLS 1.2 on the listener and outgoing connections (DUSTPAN_ALLOW_TLS12)",
 		"(none: off, so the listener uses TLS 1.3 only). Set `true` to allow TLS 1.2 on the listener and outgoing connections. "+
 			"The server never retries a connection with TLS 1.2 by itself. "+
