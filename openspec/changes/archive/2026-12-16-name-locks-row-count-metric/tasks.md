@@ -29,5 +29,5 @@ Each test fails on main because the symbol or the family is missing.
 
 ## 4. Definition of done
 
-- [ ] 4.1 `make test-changed` passes. Check: the command exits 0.
-- [ ] 4.2 `make check` reports zero findings. Check: the command exits 0.
+- [x] 4.1 `make test-changed` passes. Check: the command exits 0.
+- [x] 4.2 `make check` reports zero findings. Confirmed by: CI (the lint, test and store jobs are green).
