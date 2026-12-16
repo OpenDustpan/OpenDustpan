@@ -128,6 +128,11 @@ func checkLockResult(t *testing.T, st *sqlite.Store, setup lockSetup, want int) 
 	if !errors.Is(err, namespace.ErrNotFound) {
 		t.Fatalf("namespace after rollback: %v", err)
 	}
+	checkLockDenial(t, st, page)
+}
+
+func checkLockDenial(t *testing.T, st *sqlite.Store, page audit.Page) {
+	t.Helper()
 	entries, listErr := st.List(t.Context(), audit.ServerScope, page)
 	if listErr != nil {
 		t.Fatal(listErr)
