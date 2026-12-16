@@ -258,15 +258,22 @@ func (r *Recorder) Record(ctx context.Context, req *http.Request, p identity.Pri
 func (r *Recorder) RecordKeyed(
 	ctx context.Context, req *http.Request, p identity.Principal, d Denial, hint KeyHint,
 ) {
-	r.RecordVersion(ctx, req, p, d, hint, "")
+	r.RecordVersion(ctx, req, p, d, VersionKey{Hint: hint, Version: ""})
+}
+
+// VersionKey binds the limiter hint to the version named in the denial.
+type VersionKey struct {
+	Hint    KeyHint
+	Version string
 }
 
 // RecordVersion records a refusal for a server-issued version ID. It returns
 // true if the recorder wrote the entry or counted it in the current window.
 // A caller that requires a durable denial can fail closed on a write error.
 func (r *Recorder) RecordVersion(
-	ctx context.Context, req *http.Request, p identity.Principal, d Denial, hint KeyHint, version string,
+	ctx context.Context, req *http.Request, p identity.Principal, d Denial, keyInfo VersionKey,
 ) bool {
+	hint := keyInfo.Hint
 	obj := d.Object
 
 	// A guest has no subject. The adapters authenticate a caller before they
@@ -316,7 +323,7 @@ func (r *Recorder) RecordVersion(
 	}
 
 	entry := deniedEntry(ctx, req, p, d, scope)
-	entry.Version = version
+	entry.Version = keyInfo.Version
 	entry.Reason = reasonOf(req, d, decision.Suppressed, decision.Network)
 
 	if !r.writeTarget(ctx, target, entry) {

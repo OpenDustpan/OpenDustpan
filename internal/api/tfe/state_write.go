@@ -470,8 +470,7 @@ func (h *Handler) appendUploadDenial(r *http.Request, id workspace.StateVersionI
 		r,
 		holder,
 		refusal.Denial{Action: identity.ActionUnitWrite, Object: obj, Reason: reason, ReasonWithin: nil, Window: 0},
-		refusal.KeyHint{Code: code, ByClient: false},
-		id.String(),
+		refusal.VersionKey{Hint: refusal.KeyHint{Code: code, ByClient: false}, Version: id.String()},
 	) {
 		return errUploadAudit
 	}
