@@ -75,8 +75,8 @@ signature in a path segment. The owner chose this on 2026-12-16 (RFC 137 option
    `registry.pluginURLValiditySeconds: 300` and
    `registry.pluginURLClockSkewSeconds: 60` as effective values that the
    operator cannot change.
-7. **The signing key: a purpose key from the session key ring (owner
-   decision of 2026-12-16).** The server makes no key of its own. The URL key
+7. **The signing key: a purpose key from the session key ring (ADR 420,
+   owner decision of 2026-12-16).** The server makes no key of its own. The URL key
    is HKDF-SHA256 (`crypto/hkdf`) from the raw bytes of one version of the
    session key ring of ADR 297, with no salt and the info
    `opendustpan plugin-download-url v1` (a fixed label). The ring is the
@@ -110,6 +110,18 @@ signature in a path segment. The owner chose this on 2026-12-16 (RFC 137 option
      then answers 503 with code `secret.key-not-configured`, and the download
      route refuses each request: the server issues no URL that it could not
      check.
+   - **Validity against the ring.** ADR 420 decision 5 asks that a value of
+     a purpose is valid for a shorter time than the time between the last
+     seal of a version and its retirement. A URL is valid for at most 360
+     seconds. The ring change sets that gap; a start check of the signer
+     refuses a ring whose gap is 360 seconds or less, so a normal rotation
+     never ends a valid URL.
+   - **Restore.** A backup holds no session key version, and a restore makes
+     a new ring. So a restore ends each issued URL, as it ends each session.
+     The docs page says so.
+   - **Never stored.** The purpose key is not written to SQL, a blob, a
+     backup, a file, a log, an audit entry, an error, a metric or an API
+     answer. The ring computes it again for each sign and each verify.
 8. **No key management of its own.** No new table, no new key storage and no
    rotation route. The rotation and the retirement of the session key ring
    are the only key events, and the ring change audits them. The audit entry

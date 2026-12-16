@@ -136,6 +136,7 @@ Out of scope:
 
 Depends on:
 
+- ADR 420 (pull request #5100): the rule that allows the purpose key.
 - the branch work/dec16-session-key-ring: the session key ring of ADR 297 and its NEW
   port `session.PurposeKeys`. On main the ring has its ports only
   ((read only) `pkg/session/cookie.go`), and its conformance suite skips every case. This
@@ -193,15 +194,24 @@ Each quote is copied from the file in `docs/adr/`. The "Current rule" comes from
 
 - Changed by: ADR 220 changes decision 18. Current rule: this ADR, with ADR 220.
 - Quote (decision on the key hierarchy): "A namespace key version is a random 256-bit key. The server never derives one key from another key."
-- Effect: the URL key is HKDF from a session key version.
-- Conflict: **yes, with the words.** The sentence stands under the namespace key, but ADR 297 decision 10 applies it to the session key ring. Main already derives a stream key from a data key with HKDF ((read only) `pkg/secret/stream.go` `deriveStreamKey`), so the rule has been read as a rule on key versions. The owner decided the derivation on 2026-12-16. See Open questions, 1.
+- Effect: the URL key is a purpose key, HKDF from a session key version.
+- Conflict: none after ADR 420, which changes decision 1: "The server never derives one key from another key" now applies to key versions. A purpose key under ADR 420 can come from a key version.
 
 **ADR 297: Console sessions are sealed cookies, not stored sessions.** Owner set the direction; the PM details are accepted by the owner with the merge.
 
 - Changed by: ADR 301 extends decision 1; ADR 333 extends decision 4. Current rule: this ADR, with ADR 301, 333.
 - Quote (decision 10): "A session key version is a random 256-bit key, with an ID with the prefix `sk-`. The key-encryption key wraps each version (ADR 217), and SQL keeps the wrapped version (`session.KeyStore`). So each replica opens each cookie. No key comes from another key, as ADR 217 says. Only the sealer opens a version, and its keys never leave the memory of the process."
 - Effect: the URL key comes from the ring through the NEW port `session.PurposeKeys`. The raw version bytes stay in the ring. Only a derived key, as an HMAC, leaves it. A new version does not end issued URLs; a retirement does, within the reload interval of decision 11.
-- Conflict: **yes, with "No key comes from another key"**, decided by the owner on 2026-12-16. See Open questions, 1.
+- Conflict: none after ADR 420, which changes decision 10: the session key ring can give a purpose key of a session key version, and the raw bytes of a version still never leave the ring.
+
+**ADR 420: Purpose keys: a key for one purpose can come from a key version.** Owner-tagged (each decision carries "(owner)"). Accepted 2026-12-16, in pull request #5100 (not on main yet).
+
+- Changes ADR 217 decision 1 and ADR 297 decision 10; extends ADR 151 decision 1. Changed by: none. Current rule: this ADR.
+- Quote (decision 4, catalog row): "`opendustpan plugin-download-url v1` | the session key version that seals now (verify: any version that is not retired) | none | HMAC-SHA-256 of a signed plugin download URL".
+- Quote (decision 5): "A value of a purpose of the ring is valid for a shorter time than the time between the last seal of a version and its retirement. So a normal rotation never ends a valid value early."
+- Quote (decision 3.6): "A token of a purpose has a prefix that differs from the prefix of each other token of the same parent."
+- Effect: the design follows each limit of decision 3: one parent, HKDF-SHA-256, the fixed label, no salt, never stored, derived in the ring code, the key ID and the purpose label in the MAC input, the prefix `pu1.`. The tasks hold each hostile test of decision 6.
+- Conflict: none.
 
 **ADR 280: Milestone 7: high availability on one database.** Owner-tagged (all decisions).
 
@@ -252,15 +262,14 @@ request body asks for it.
 
 ## Open questions
 
-1. **The ADR text for the derived key.** The owner decided on 2026-12-16 that
-   the URL key is HKDF from the session key version. ADR 297 decision 10 says
-   "No key comes from another key, as ADR 217 says", and ADR 217 says "The
-   server never derives one key from another key". The owner writes the ADR
-   that changes ADR 297 decision 10 (and, if the owner reads it so, the ADR
-   217 sentence). Who decides: the project owner. Until that ADR exists, an
-   agent does not implement this change.
+none
 
 Questions considered and answered:
+
+0. May the URL key come from the session key? Yes. The owner decided it on
+   2026-12-16, and ADR 420 records it and changes the words of ADR 217
+   decision 1 and ADR 297 decision 10. The change waits for ADR 420 (pull
+   request #5100) and the session key ring to land.
 
 1. Does `--server` skip the registry lookup? Yes. Source and real CLI (see
    Evidence). The docs say not to use `--server` for a private plugin.
