@@ -17,19 +17,19 @@ Errors the person may hit, and the one command that helps:
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
 | Claim of a merged state version is missing in history. | History for the workspace shows no claim. Call `GET /api/dustpan/v1/namespaces/{namespace}/units?at={time}&history={unitID}` and check the claim field of each version. | `GET /api/dustpan/v1/namespaces/{namespace}/units?at={time}&history={unitID}` |
-| Merged audit entry is missing or incomplete. | Audit entry for the merge is missing a parent. Call `GET /api/audit/entries` with the unit filter and check the merged entry. | `GET /api/audit/entries` |
+| Merged audit entry is missing or incomplete. | Audit entry for the merge is missing a parent. Call `GET /api/audit/entries` with the claimID filter and check the merged entry. | `GET /api/audit/entries` |
 | Merge refused for unsealed secret bytes. | Merge output holds a secret in plain text. Fix the state bytes so each secret stays sealed, then retry. Call `GET /api/dustpan/v1/namespaces/{namespace}/units?at={time}&history={unitID}` to confirm no version was written. | `GET /api/dustpan/v1/namespaces/{namespace}/units?at={time}&history={unitID}` |
 
 Evidence for the claims above:
 
 - Exit test requires history with two new state versions and the claim of each state version. Proof: part: Pass: the provider log shows that the two apply periods overlap in time, the final state has the change of A and the change of B, and the history shows two new state versions, and the history shows the claim of each state version.
 - This part records parent pointer and claim ID and shows the claim in history, and it does not change base serving or merge commit logic. Proof: This change is part 2 of 2 of a split of `concurrent-applies`. Its scope: This part records parent pointer and claim ID on each new version and shows the claim in history. It adds the merged audit entry and keeps sealed values correct. It does not change base serving or merge commit logic. That logic stays in the first part.
-- Workspace state version list route exists. Proof: GET /api/dustpan/v1/namespaces/{namespace}/units?at={time}&history={unitID}
+- The existing inventory view uses GET /api/dustpan/v1/namespaces/{namespace}/units?at={time}. This change adds the history selector.
 - Audit entries read route exists. Proof: GET /api/audit/entries
 
 ## What Changes
 
-Group immutable entries by shared base. Each version has one parent, one claim and one job. Leave the TFE documents unchanged.
+Group immutable entries by shared base. Each merged version has one parent, one claim and one job. Leave the TFE documents unchanged.
 
 - Store parent version ID, base version ID and claim ID on each merged state version in the baseline
 - Show the claim of each state version in the tool-neutral inventory history

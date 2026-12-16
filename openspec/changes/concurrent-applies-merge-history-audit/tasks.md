@@ -4,16 +4,17 @@
 
 ## 1. Failing tests
 
-- [ ] 1.1 Add failing history test for parent pointer and claim ID on merged versions in pkg/inventory/inventorytest/mem_test.go (func TestHistoryConformance is there). TestHistoryShowsClaimPerMergedVersion is NEW. Check: TestHistoryShowsClaimPerMergedVersion fails on main.
-- [ ] 1.2 Add failing audit test for one entry per version with its claim, parent, base and job IDs in the same transaction in NEW file pkg/audit/merge_record_test.go. TestMergedAuditEntry is NEW. Check: TestMergedAuditEntry fails on main.
+- [x] 1.1 Check parent and claim IDs in TestHistoryShowsClaimPerMergedVersion in internal/api/inventory/units_at_test.go and the SQLite upload test in internal/api/tfe/claim_merge_adapter_test.go. The inventory change log alone has no version ID.
+- [x] 1.2 Check the filter in TestMergedAuditEntry in internal/api/audit/audit_test.go and the transaction rollback in checkRefusedMerge. A missing audit time must leave the version pending.
+
 - [ ] 1.3 Add failing sealed values test for merges from two parents with masked reads and unsealed refusal in NEW file pkg/audit/merge_sealed_test.go. TestMergeKeepsSealedValues is NEW. Check: TestMergeKeepsSealedValues fails on main.
 
-- [ ] 1.4 SECURITY. Add a hostile handler test for the HTTP handler authorization layer in NEW file pkg/audit/merge_handler_authz_test.go. The test reads the state version list and the merged audit entry without the read actions and expects 403 for each. TestMergedHistoryAndAuditDenyWithoutReadAction is NEW. Check: TestMergedHistoryAndAuditDenyWithoutReadAction fails on main.
+- [x] 1.4 SECURITY. Verify 403 in TestMergedHistoryDeniesWithoutUnitRead and TestMergedAuditRequiresNamespaceReadAudit at the inventory and audit handlers.
 
 ## 2. Build
 
-- [ ] 2.1 Store parent pointer, base ID (the state version that the plan of the apply claim used) and claim ID in the baseline in name order and expose them in the tool-neutral inventory history. Edit the baseline, queries, backups and workspace commits in internal/store/sqlite and internal/store/postgres. Add inventory version reads to pkg/inventory and internal/api/inventory. Edit the route declaration and the adapter for `GET /api/dustpan/v1/namespaces/{namespace}/units?at={time}&history={unitID}` in the files that main declares for it. Check: `GET /api/dustpan/v1/namespaces/{namespace}/units?at={time}&history={unitID}` shows parent and claim per version with declared read action.
-- [ ] 2.2 Build mergeRecord through newMergeRecord (NEW) in the shared store codec and write the merged audit entry in the same fenced transaction. Edit the route declaration and the adapter in internal/api/audit for `GET /api/audit/entries` in the files that main declares for it. Check: `GET /api/audit/entries` shows the merged entry with declared read action and no plain secrets.
+- [x] 2.1 Store parent pointer, base ID (the state version that the plan of the apply claim used) and claim ID in the baseline in name order and expose them in the tool-neutral inventory history. Edit the baseline, queries, backups and workspace commits in internal/store/sqlite and internal/store/postgres. Add inventory version reads to pkg/inventory and internal/api/inventory. Edit the route declaration and the adapter for `GET /api/dustpan/v1/namespaces/{namespace}/units?at={time}&history={unitID}` in the files that main declares for it. Check: `GET /api/dustpan/v1/namespaces/{namespace}/units?at={time}&history={unitID}` shows parent and claim per version with declared read action.
+- [x] 2.2 Build the entry through MergeRecord.Entry in the shared store codec and write the merged audit entry in the same fenced transaction. Edit the route declaration and the adapter in internal/api/audit for `GET /api/audit/entries` in the files that main declares for it. Check: `GET /api/audit/entries` shows the merged entry with declared read action and no plain secrets.
 
 ## 3. Definition of done
 

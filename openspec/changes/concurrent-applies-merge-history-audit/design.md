@@ -9,7 +9,7 @@ Merge commit logic, parent assignment, serial assignment, fence check, and seale
 
 ## Structure
 
-Unexported mergeRecord built only by newMergeRecord, which requires parent IDs, claim IDs, and sealed values before it returns a value.
+The SQL adapters read the live claim and stored actor inside the transaction. The internal store codec accepts only identifiers and time in MergeRecord. Its Entry method refuses an incomplete trace.
 
 ## Risks
 
@@ -22,7 +22,7 @@ Unexported mergeRecord built only by newMergeRecord, which requires parent IDs, 
 | Layer | Guard | Hostile test |
 | --- | --- | --- |
 | port adapter | Port adapter rejects a merge record with missing parent IDs, missing claim IDs, or non-opaque secret bytes before the service call. | Send a merge record with a plain secret directly to the adapter and prove the adapter refuses it even if the service were bypassed. |
-| service | Service builds mergeRecord only through newMergeRecord, commits version rows with the merged audit entry in one fenced transaction, and fails closed on unsealed output. | Fail the audit write after the version write and prove the store holds no new version. Restart before commit and prove no partial record. |
+| service | The adapter builds the audit entry from the locked rows, commits version rows with the merged audit entry in one fenced transaction, and fails closed on unsealed output. | Fail the audit write after the version write and prove the store holds no new version. Restart before commit and prove no partial record. |
 | HTTP handler | HTTP handler checks unit read action for history and audit read action for the merged entry, on the namespace object, and returns 403 on denial. | Request history and the merged entry without the action at each handler and prove 403 even if the service would allow it. |
 
 ## Contract

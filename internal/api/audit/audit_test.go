@@ -667,3 +667,16 @@ func TestMergedAuditEntry(t *testing.T) {
 		}
 	}
 }
+
+func TestMergedAuditRequiresNamespaceReadAudit(t *testing.T) {
+	t.Parallel()
+	h, _ := newEnforcingHandler(
+		t,
+		selectiveAuthorizer{deny: map[identity.Action]bool{identity.ActionNamespaceReadAudit: true}},
+	)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, authedRequest(t, "/api/audit/entries?organization=acme&claimID=clm-a"))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403", rec.Code)
+	}
+}

@@ -10567,6 +10567,12 @@
           },
           "unitID": {
             "type": "string"
+          },
+          "versions": {
+            "items": {
+              "$ref": "#/components/schemas/VersionRecord"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -11543,6 +11549,42 @@
           "runningJournaledUpdates",
           "schemaVersion",
           "version"
+        ],
+        "type": "object"
+      },
+      "VersionRecord": {
+        "properties": {
+          "base": {
+            "type": "string"
+          },
+          "claim": {
+            "type": "string"
+          },
+          "claimLabel": {
+            "type": "string"
+          },
+          "finalizedAtMs": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "job": {
+            "type": "string"
+          },
+          "parent": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "base",
+          "claim",
+          "claimLabel",
+          "finalizedAtMs",
+          "id",
+          "job",
+          "parent"
         ],
         "type": "object"
       },
@@ -23482,6 +23524,15 @@
             "description": "Lists the units as they were at this time, an RFC 3339 time with Z or an offset, for example 2026-10-18T09:30:00Z. It takes no filter and no page token.",
             "in": "query",
             "name": "at",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "With at, list up to 100 versions of this workspace ID, newest first.",
+            "in": "query",
+            "name": "history",
             "required": false,
             "schema": {
               "type": "string"

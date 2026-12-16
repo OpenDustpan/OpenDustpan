@@ -759,3 +759,41 @@ func TestMergedHistoryDeniesWithoutUnitRead(t *testing.T) {
 		t.Fatalf("status = %d, want 403", rec.Code)
 	}
 }
+
+type versionHistory struct{ *memHistory }
+
+func (v versionHistory) VersionHistory(
+	_ context.Context,
+	ns namespace.Name,
+	id string,
+	at time.Time,
+) ([]coreinventory.VersionRecord, error) {
+	if ns != "acme" || id != "ws-b" || !at.Equal(atTime(5)) {
+		return nil, coreinventory.ErrUnitNotFound
+	}
+	return []coreinventory.VersionRecord{
+		{
+			VersionID:       "sv-b",
+			ParentVersionID: "sv-a",
+			BaseVersionID:   "sv-base",
+			ClaimID:         "clm-b",
+			JobID:           "job-b",
+			ClaimLabel:      "clm-b",
+			FinalizedAtMs:   atTime(4).UnixMilli(),
+		},
+	}, nil
+}
+
+func TestHistoryShowsClaimPerMergedVersion(t *testing.T) {
+	t.Parallel()
+	h := newHistoryHandler(t, versionHistory{memHistory: seededHistory()}, selectiveAuthorizer{deny: nil})
+	rec, got := getUnitsAt(t, h, atTime(5).Format(time.RFC3339Nano)+"&history=ws-b")
+	if rec.Code != http.StatusOK || len(got.Units) != 1 || got.Units[0].UnitID != "ws-b" {
+		t.Fatalf("view = %d %s", rec.Code, rec.Body)
+	}
+	for _, field := range []string{`"parent":"sv-a"`, `"base":"sv-base"`, `"claim":"clm-b"`, `"job":"job-b"`} {
+		if !strings.Contains(rec.Body.String(), field) {
+			t.Errorf("missing %s", field)
+		}
+	}
+}
