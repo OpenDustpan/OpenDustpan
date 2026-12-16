@@ -13,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/api/tfe"
 	"opendustpan.org/opendustpan/internal/baseurl"
+	"opendustpan.org/opendustpan/internal/outputsharesvc"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/outputshare"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -43,9 +44,19 @@ func (o olderStateWorkspaces) ReadState(
 func newOutputHandler(t *testing.T, authz identity.Authorizer, checker outputshare.Checker) *tfe.Handler {
 	t.Helper()
 
+	return outputHandlerWithAuth(t, authz, checker, tokenAuthenticator{})
+}
+
+func outputHandlerWithAuth(
+	t *testing.T,
+	authz identity.Authorizer,
+	checker outputshare.Checker,
+	auth identity.Authenticator,
+) *tfe.Handler {
+	t.Helper()
 	handler, err := tfe.NewHandler(tfe.Config{
 		Registry:       nil,
-		Authenticator:  tokenAuthenticator{},
+		Authenticator:  auth,
 		Authorizer:     authz,
 		AddressGate:    nil,
 		Logger:         slog.New(slog.DiscardHandler),
@@ -307,9 +318,8 @@ func (jobTokenAuthenticator) AuthenticateToken(ctx context.Context, raw string) 
 }
 
 // TestOutputRoutesKeepWholeStateChecksForAJobToken proves that a job token
-// still needs unit:read, and unit:read-secrets for a sensitive output, until
-// the checker serves the job path: the move to unit:read-outputs adds a
-// requirement for it and removes none.
+// needs unit:read and unit:read-secrets for a sensitive output when the
+// checker has no job path.
 func TestOutputRoutesKeepWholeStateChecksForAJobToken(t *testing.T) {
 	t.Parallel()
 
@@ -468,5 +478,83 @@ func TestOutputRoutesAnswerAHiddenProducerAsAnUnknownWorkspace(t *testing.T) {
 	if hiddenRec.Body.String() != missingRec.Body.String() {
 		t.Errorf("hidden body = %q, want the body of an unknown workspace %q",
 			hiddenRec.Body.String(), missingRec.Body.String())
+	}
+}
+
+type sharedJobChecker struct {
+	fail     error
+	scopeErr error
+	shared   bool
+}
+
+func (c sharedJobChecker) SharedJobRead(_ context.Context, _ identity.Principal, _ identity.Object) (bool, error) {
+	return c.shared, c.scopeErr
+}
+
+//nolint:gocritic // The port passes the request by value.
+func (c sharedJobChecker) CheckRead(_ context.Context, req outputshare.ReadRequest) (outputshare.Decision, error) {
+	if c.fail != nil {
+		return outputshare.Decision{}, c.fail
+	}
+	if req.Secrets || req.Latest != "sv-test123" || req.Caller.JobTokenID() != "job-1" ||
+		req.Producer.Unit.UnitID() != "ws-test123" {
+		return outputshare.Decision{}, identity.ErrDenied
+	}
+	return outputshare.Decision{Kind: outputshare.ReadByJob, Rule: "rule-1", Secrets: false}, nil
+}
+
+func TestSharedJobOutputRoutes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		target  string
+		failure error
+		want    int
+	}{
+		{"current list", outputsList, nil, http.StatusOK},
+		{"current plain", outputsCurrent + "greeting", nil, http.StatusOK},
+		{"current sensitive", outputsCurrent + "secret", nil, http.StatusForbidden},
+		{"missing rule", outputsCurrent + "greeting", identity.ErrDenied, http.StatusForbidden},
+		{"hidden name", outputsCurrent + "missing", identity.ErrDenied, http.StatusForbidden},
+		{"older version", outputsOlder + "greeting", nil, http.StatusForbidden},
+		{"limited", outputsList, outputsharesvc.ErrJobReadLimited, http.StatusTooManyRequests},
+		{"audit outage", outputsList, outputsharesvc.ErrJobReadAudit, http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			auth := selectiveAuthorizer{deny: map[identity.Action]bool{identity.ActionUnitRead: true}}
+			handler := outputHandlerWithAuth(
+				t,
+				auth,
+				sharedJobChecker{fail: tc.failure, scopeErr: nil, shared: true},
+				jobTokenAuthenticator{},
+			)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, stateRequest(t, tc.target))
+			if strings.Contains(rec.Body.String(), "s3cr3t") {
+				t.Fatal("shared a secret value")
+			}
+			if rec.Code != tc.want {
+				t.Fatalf("status = %d, want %d: %s", rec.Code, tc.want, rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestSharedJobHidesAnotherNamespaceBeforeCheckingGrants(t *testing.T) {
+	t.Parallel()
+	auth := selectiveAuthorizer{deny: map[identity.Action]bool{identity.ActionUnitReadOutputs: true}}
+	handler := outputHandlerWithAuth(
+		t,
+		auth,
+		sharedJobChecker{fail: nil, scopeErr: outputshare.ErrUnknownProducer, shared: false},
+		jobTokenAuthenticator{},
+	)
+	for _, target := range []string{outputsList, outputsCurrent + "greeting"} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, stateRequest(t, target))
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("status = %d, want 404: %s", rec.Code, rec.Body.String())
+		}
 	}
 }

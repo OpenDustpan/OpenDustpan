@@ -10,7 +10,7 @@ import (
 )
 
 // ErrNoState reports that the unit exists and has no state yet, for example a
-// stack or a workspace that no update or upload has written to. The read
+// stack or a workspace that no update or upload has written to. A personal read
 // answers this before the checker runs, so it writes no denial entry.
 var ErrNoState = errors.New("unit has no state yet")
 
@@ -73,48 +73,9 @@ func (r *Reader) Read(ctx context.Context, p identity.Principal, unit identity.O
 		return Result{}, fmt.Errorf("%w: no output source for %q", outputshare.ErrInvalid, unit)
 	}
 
-	// A states port that fails gives an empty ID. The checker reads the state
-	// again and denies, with its own audit entry.
-	latest := ""
-	encrypted := false
-
-	if state, err := r.states.Latest(ctx, unit); err == nil {
-		// The unit exists and the port answered, so the caller learns nothing
-		// new from the answer. Normal condition, not a denial.
-		if state.ID == "" {
-			return Result{}, fmt.Errorf("read the outputs of %s: %w", unit, ErrNoState)
-		}
-
-		latest = state.ID
-		encrypted = state.ClientEncrypted
-	}
-
-	req := outputshare.ReadRequest{
-		Caller:     p,
-		Producer:   outputshare.Placement{Unit: unit, Collection: identity.Object{}},
-		Attachment: outputshare.AttachmentRef{Attachment: "", Profile: "", Block: "", Revision: 0},
-		Latest:     latest,
-		Secrets:    false,
-	}
-
-	if _, err := r.checker.CheckRead(ctx, req); err != nil {
-		// A denial of the latest-state check, when this read saw a state,
-		// means that a new state came in between the two reads of it. It
-		// answers as a moved state and not as a denial.
-		var denied *outputshare.DeniedError
-		if latest != "" && errors.As(err, &denied) && denied.Check == outputshare.CheckLatest {
-			return Result{}, fmt.Errorf("check the read of outputs: %w", outputshare.ErrStateMoved)
-		}
-
-		return Result{}, fmt.Errorf("check the read of outputs: %w", err)
-	}
-
-	// The checker allows a principal with unit:read to read a state that the
-	// client encrypted, because a route that answers the whole state needs
-	// that. The outputs route has no output to answer for such a state, so it
-	// refuses after the checker: a denied principal gets the denial first.
-	if encrypted {
-		return Result{}, fmt.Errorf("read the outputs of %s: %w", unit, outputshare.ErrClientEncrypted)
+	latest, err := r.latest(ctx, p, unit)
+	if err != nil {
+		return Result{}, err
 	}
 
 	outputs, err := source.Outputs(ctx, unit, latest)
@@ -131,4 +92,70 @@ func (r *Reader) Read(ctx context.Context, p identity.Principal, unit identity.O
 	}
 
 	return Result{StateID: latest, Outputs: outputs}, nil
+}
+
+func (r *Reader) latest(ctx context.Context, p identity.Principal, unit identity.Object) (string, error) {
+	req := outputshare.ReadRequest{
+		Caller:     p,
+		Producer:   outputshare.Placement{Unit: unit, Collection: identity.Object{}},
+		Attachment: outputshare.AttachmentRef{Attachment: "", Profile: "", Block: "", Revision: 0},
+		Latest:     "",
+		Secrets:    false,
+	}
+	if p.JobID != "" || p.Credential == identity.CredentialJobToken {
+		return r.jobLatest(ctx, &req)
+	}
+	// A states port that fails gives an empty ID. The checker reads the state
+	// again and denies, with its own audit entry.
+	latest := ""
+	encrypted := false
+
+	if state, err := r.states.Latest(ctx, unit); err == nil {
+		// The unit exists and the port answered, so the caller learns nothing
+		// new from the answer. Normal condition, not a denial.
+		if state.ID == "" {
+			return "", fmt.Errorf("read the outputs of %s: %w", unit, ErrNoState)
+		}
+
+		latest = state.ID
+		encrypted = state.ClientEncrypted
+	}
+
+	req.Latest = latest
+	if _, err := r.checker.CheckRead(ctx, req); err != nil {
+		// A denial of the latest-state check, when this read saw a state,
+		// means that a new state came in between the two reads of it. It
+		// answers as a moved state and not as a denial.
+		var denied *outputshare.DeniedError
+		if latest != "" && errors.As(err, &denied) && !denied.IsHidden() && denied.Check == outputshare.CheckLatest {
+			return "", fmt.Errorf("check the read of outputs: %w", outputshare.ErrStateMoved)
+		}
+
+		return "", fmt.Errorf("check the read of outputs: %w", err)
+	}
+
+	// The checker allows a principal with unit:read to read a state that the
+	// client encrypted, because a route that answers the whole state needs
+	// that. The outputs route has no output to answer for such a state, so it
+	// refuses after the checker: a denied principal gets the denial first.
+	if encrypted {
+		return "", fmt.Errorf("read the outputs of %s: %w", unit, outputshare.ErrClientEncrypted)
+	}
+
+	return latest, nil
+}
+
+func (r *Reader) jobLatest(ctx context.Context, req *outputshare.ReadRequest) (string, error) {
+	c, ok := r.checker.(*Checker)
+	if !ok || c.jobs == nil {
+		return "", outputshare.ErrUnknownProducer
+	}
+	if err := validateRead(req); err != nil {
+		return "", err
+	}
+	var latest string
+	if _, err := c.checkJob(ctx, req, &latest); err != nil {
+		return "", fmt.Errorf("check the job read of outputs: %w", err)
+	}
+	return latest, nil
 }

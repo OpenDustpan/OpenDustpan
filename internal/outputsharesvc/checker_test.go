@@ -124,7 +124,7 @@ func newCheckerRig(t *testing.T) *checkerRig {
 	}
 
 	checker, err := outputsharesvc.NewChecker(outputsharesvc.CheckerConfig{
-		Authorizer: rig.authz, States: rig.states, Namespaces: rig.ns, Audit: rig.audit,
+		JobReads: nil, Authorizer: rig.authz, States: rig.states, Namespaces: rig.ns, Audit: rig.audit,
 		Logger: slog.New(slog.DiscardHandler),
 		Now:    func() time.Time { return time.UnixMilli(1_790_000_000_000) },
 	})
@@ -291,7 +291,7 @@ func decisionCases() []decisionCase {
 			c.request.Caller.Subject = ""
 			c.denies(outputshare.CheckCaller, identity.ErrDenied)
 		}),
-		row("a job token waits for the job path", func(c *decisionCase) {
+		row("a job token requires a job reader", func(c *decisionCase) {
 			c.request.Caller.Credential = identity.CredentialJobToken
 			c.request.Caller.JobID = "job-1"
 			c.denies(outputshare.CheckCaller, identity.ErrDenied)
@@ -544,7 +544,7 @@ func TestNewCheckerNeedsItsPorts(t *testing.T) {
 
 	rig := newCheckerRig(t)
 	full := outputsharesvc.CheckerConfig{
-		Authorizer: rig.authz, States: rig.states, Namespaces: rig.ns, Audit: rig.audit,
+		JobReads: nil, Authorizer: rig.authz, States: rig.states, Namespaces: rig.ns, Audit: rig.audit,
 		Logger: slog.New(slog.DiscardHandler), Now: nil,
 	}
 
@@ -600,5 +600,21 @@ func TestToolStatesRoutesByTool(t *testing.T) {
 
 	if _, err := states.Latest(t.Context(), identity.NamespaceObject("acme")); !errors.Is(err, outputshare.ErrInvalid) {
 		t.Errorf("Latest(namespace) = %v, want ErrInvalid", err)
+	}
+}
+
+func TestCheckerReadsStoredRules(t *testing.T) {
+	t.Parallel()
+	f := newJobReadFixture(t)
+	dec, err := f.checker.CheckRead(t.Context(), f.request)
+	if err != nil || dec.Kind != outputshare.ReadByJob || dec.Rule != "rule-1" || len(f.audit.entries) != 1 ||
+		f.audit.entries[0].Outcome != audit.OutcomeSuccess {
+		t.Fatalf("job read = %+v, %v, entries = %v", dec, err, f.audit.entries)
+	}
+	f.rules.missing = true
+	_, err = f.checker.CheckRead(t.Context(), f.request)
+	wantDenial(t, err, outputshare.CheckRule, identity.ErrDenied)
+	if len(f.audit.entries) != 2 || f.audit.entries[1].Outcome != audit.OutcomeDenied {
+		t.Fatalf("entries after rule removal = %v", f.audit.entries)
 	}
 }

@@ -57,6 +57,7 @@ func newOutputChecker(cfg *settings, svc services) (*outputsharesvc.Checker, err
 	}
 
 	checker, err := outputsharesvc.NewChecker(outputsharesvc.CheckerConfig{
+		JobReads:   svc.jobReads,
 		Authorizer: cfg.authorizer,
 		States:     newOutputStates(svc),
 		Namespaces: svc.namespaces,
@@ -108,4 +109,28 @@ func newOutputSharingParts(cfg *settings, svc services) (*outputsharesvc.Service
 	}
 
 	return sharing, outputs, nil
+}
+
+// addJobReads gives all output adapters one denial budget per job. A custom
+// store without the rule or job ports can serve personal reads only.
+func (s *services) addJobReads(cfg *settings) error {
+	provider, ok := cfg.namespaceStore.(OutputSharingSettingsStore)
+	if !ok || cfg.jobStore == nil || cfg.inventoryReader == nil || s.collections == nil {
+		return nil
+	}
+	rules, ok := provider.OutputSharingSettings().(outputshare.Store)
+	if !ok {
+		return nil
+	}
+	reads, err := outputsharesvc.NewJobReads(
+		cfg.jobStore,
+		cfg.inventoryReader,
+		s.collections,
+		rules,
+	)
+	if err != nil {
+		return fmt.Errorf("job output checks: %w", err)
+	}
+	s.jobReads = reads
+	return nil
 }

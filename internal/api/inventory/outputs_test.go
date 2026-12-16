@@ -113,6 +113,7 @@ func newOutputsFixture(t *testing.T, authz identity.Authorizer) outputsFixture {
 	auditStore := &memAudit{mu: sync.Mutex{}, entries: nil}
 
 	checker, err := outputsharesvc.NewChecker(outputsharesvc.CheckerConfig{
+		JobReads:   nil,
 		Authorizer: authz, States: states, Namespaces: nsSvc, Audit: auditStore,
 		Logger: slog.New(slog.DiscardHandler), Now: nil,
 	})
