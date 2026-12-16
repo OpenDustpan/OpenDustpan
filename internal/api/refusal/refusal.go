@@ -261,7 +261,10 @@ func (r *Recorder) RecordKeyed(
 	r.RecordVersion(ctx, req, p, d, VersionKey{Hint: hint, Version: ""})
 }
 
-// VersionKey binds the limiter hint to the version named in the denial.
+// VersionKey carries the limiter hint and the version that the denial entry
+// names. The limiter key does not hold the version: the repeated refusals of
+// one key in one window give one entry, which names the version of the first
+// refusal, and the limiter counts the others.
 type VersionKey struct {
 	Hint    KeyHint
 	Version string
