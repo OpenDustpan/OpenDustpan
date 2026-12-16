@@ -162,6 +162,17 @@ func TestHaKillBackupSurvivorCrash(t *testing.T) {
 	synctest.Test(t, checkSurvivorCrash)
 }
 
+func waitForExport(t *testing.T, gate *gateExporter, owner string, lease time.Duration) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), lease+durableWait)
+	defer cancel()
+	select {
+	case <-gate.entered:
+	case <-ctx.Done():
+		t.Fatalf("%s never reached export", owner)
+	}
+}
+
 func checkSurvivorCrash(t *testing.T) {
 	t.Helper()
 	const lease = 30 * time.Second
@@ -177,23 +188,16 @@ func checkSurvivorCrash(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		select {
-		case <-gate.entered:
-		case <-time.After(lease + durableWait):
-			t.Fatalf("%s never reached partial write", owner)
-		}
+		waitForExport(t, gate, owner, lease)
 		store.frozen.Store(true)
 		t.Cleanup(func() { close(gate.gate) })
 	}
-	svc := setup.service(
-		t,
-		&stubExporter{sum: testSummary(), data: tableData, err: nil},
-		setup.reg.ops,
-		lease,
-		"third",
-	)
+	gate := newGateExporter(t)
+	gate.idle = true
+	svc := setup.service(t, gate, setup.reg.ops, lease, "third")
 	startWorker(t, svc)
-	<-time.After(lease)
+	waitForExport(t, gate, "third", lease)
+	close(gate.gate)
 	waitRow(t, setup.reg, id, backup.StateSucceeded)
 	op := waitOperation(
 		t,
@@ -257,8 +261,11 @@ func checkRenewalGap(t *testing.T, gap time.Duration) {
 	if err := first.Start(t.Context(), id); err != nil {
 		t.Fatal(err)
 	}
-	<-gate.entered
-	<-time.After(gap)
+	waitForExport(t, gate, "first", lease)
+	// synctest advances the outage deadline only when every worker blocks.
+	outage, endOutage := context.WithTimeout(t.Context(), gap)
+	defer endOutage()
+	<-outage.Done()
 	close(store.online)
 	synctest.Wait()
 	second := setup.service(
@@ -268,8 +275,11 @@ func checkRenewalGap(t *testing.T, gap time.Duration) {
 		lease,
 		"second",
 	)
+	// Give the contender a full lease to take over under the virtual clock.
+	window, endWindow := context.WithTimeout(t.Context(), lease)
+	defer endWindow()
 	startWorker(t, second)
-	<-time.After(lease)
+	<-window.Done()
 	op, ok := findOperation(t, setup.reg.ops, id)
 	close(gate.gate)
 	if !ok {
