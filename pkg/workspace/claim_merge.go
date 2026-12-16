@@ -34,11 +34,13 @@ var ErrWholeUnitLocked = errors.New("workspace holds the whole-unit lock")
 // errBadState reports malformed state. It matches ErrInvalidState.
 var errBadState = fmt.Errorf("%w: invalid state JSON", ErrInvalidState)
 
-// errOutsideClaim reports that an upload touches an instance outside its claim.
-var errOutsideClaim = errors.New("upload touches an instance outside its claim")
+// ErrOutsideClaim reports that an upload under a claim touches an instance
+// outside its claim. It matches ErrInvalidState.
+var ErrOutsideClaim = fmt.Errorf("%w: upload touches an instance outside its claim", ErrInvalidState)
 
-// errEmptyUpload reports an upload with no resource instance change.
-var errEmptyUpload = errors.New("upload holds no resource instance change")
+// errEmptyUpload reports an upload with no resource instance change. It
+// matches ErrInvalidState.
+var errEmptyUpload = fmt.Errorf("%w: upload holds no resource instance change", ErrInvalidState)
 
 // providerFieldName is the wire name of the provider of a state resource.
 const providerFieldName = "provider"
@@ -134,6 +136,16 @@ func (s *Service) ReadStateForClaim(ctx context.Context, id ID, jobID string) (S
 			return StateVersion{}, fmt.Errorf("%w: %s", ErrBaseSuperseded, c.Base)
 		}
 		return StateVersion{}, err
+	}
+	// Defense in depth: claim registration checks that the base is a
+	// finalized version of the workspace, and the claim store lists the claims
+	// of one workspace. This check does not rely on either: a claim row with a
+	// base of another workspace (a restored backup, a row from another
+	// version, a later bug in a claim write) never serves the state of
+	// another workspace. The merge checks the base again before its commit.
+	if c.WorkspaceID != id || sv.Workspace != id || sv.Status != StatusFinalized {
+		return StateVersion{}, fmt.Errorf("%w: base %s is not a finalized version of workspace %s",
+			ErrBaseSuperseded, c.Base, id)
 	}
 	return sv, nil
 }
@@ -509,7 +521,7 @@ func (v mergeViews) uploadChanges(r baseResource) (map[string]struct{}, error) {
 	}
 	for addr := range instChanges {
 		if _, ok := v.allowed[addr]; !ok {
-			return nil, fmt.Errorf("%w: %s", errOutsideClaim, addr)
+			return nil, fmt.Errorf("%w: %s", ErrOutsideClaim, addr)
 		}
 	}
 	for addr := range instChanges {

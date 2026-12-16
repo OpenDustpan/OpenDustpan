@@ -2107,6 +2107,9 @@ func newWorkspaceService(
 	if claims, ok := cfg.workspaceStore.(workspace.ClaimStore); ok {
 		workspaces, err = workspace.NewServiceWithClaims(config, claims)
 	} else {
+		// No silent fallback: the start log names the effective value.
+		cfg.logger.Warn("workspace store holds no apply claims: claim-base reads and merged uploads are off",
+			slog.Bool("apply_claims", false))
 		workspaces, err = workspace.NewService(config)
 	}
 	if err != nil {

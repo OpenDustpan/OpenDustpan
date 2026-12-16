@@ -25,7 +25,12 @@ content and upload URL does not add another version.
   encrypted state file and changes to top-level fields such as outputs.
 - For 403 `state-version.upload-denied`, check that the upload URL belongs
   to this version. Do not reuse a URL for different content.
+- For 422 `state-version.invalid`, the upload is not valid state, or it
+  changes an instance outside the claim of the job. The message names the
+  instance. Run `tofu plan` again and apply only the planned instances.
 
 The audit log records the holder of a verified upload that the server
-refuses. If the capability check fails, the installation audit log records
-`state-upload-capability`. It does not record the URL.
+refuses, also for an instance outside the claim. If the capability check
+fails, the installation audit log records `state-upload-capability`. It does
+not record the URL. If the server cannot write the audit entry of a refusal,
+the upload answers 500 and the server stores no state version.

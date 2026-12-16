@@ -352,8 +352,7 @@ func (h *Handler) uploadState(
 
 	tok, err := parseUploadToken(r)
 	if err != nil {
-		h.recordCapabilityDenial(r, "invalid upload capability format")
-		h.writeError(ctx, w, err)
+		h.writeCapabilityDenial(w, r, "invalid upload capability format", err)
 
 		return
 	}
@@ -363,7 +362,9 @@ func (h *Handler) uploadState(
 	ns, checkErr := h.workspaces.CheckUpload(ctx, id, tok)
 	if checkErr != nil {
 		if errors.Is(checkErr, workspace.ErrUploadDenied) {
-			h.recordCapabilityDenial(r, "upload capability check failed")
+			h.writeCapabilityDenial(w, r, "upload capability check failed", checkErr)
+
+			return
 		}
 		h.writeError(ctx, w, checkErr)
 
@@ -398,10 +399,13 @@ func (h *Handler) uploadState(
 
 const stateUploadCapabilitySubject = "state-upload-capability"
 
-func (h *Handler) recordCapabilityDenial(r *http.Request, reason string) {
+// writeCapabilityDenial records a refused capability at installation scope
+// and answers the refusal cause. A refusal whose audit entry is lost answers
+// 500, as a verified refusal does: no capability refusal goes unrecorded.
+func (h *Handler) writeCapabilityDenial(w http.ResponseWriter, r *http.Request, reason string, cause error) {
 	var p identity.Principal
 	p.Subject = stateUploadCapabilitySubject
-	h.guard.RecordKeyed(
+	recorded := h.guard.RecordVersion(
 		r.Context(),
 		r,
 		p,
@@ -412,17 +416,31 @@ func (h *Handler) recordCapabilityDenial(r *http.Request, reason string) {
 			ReasonWithin: nil,
 			Window:       0,
 		},
-		refusal.KeyHint{Code: "", ByClient: true},
+		refusal.VersionKey{Hint: refusal.KeyHint{Code: "", ByClient: true}, Version: ""},
 	)
+	if !recorded {
+		// The recorder reports its own failed write.
+		h.writeInternal(r.Context(), w)
+
+		return
+	}
+	h.writeError(r.Context(), w, cause)
 }
 
 // A verified refusal whose audit entry is lost answers 500.
 func (h *Handler) writeUploadError(w http.ResponseWriter, r *http.Request, id workspace.StateVersionID, cause error) {
 	ctx := r.Context()
 	code, reason := errcode.StateVersionUploadDenied, cause.Error()
-	if c, ok := classifyMerge(cause); ok {
+	switch c, ok := classifyMerge(cause); {
+	case ok:
 		code, reason = c.code, c.code
-	} else if !errors.Is(cause, workspace.ErrUploadDenied) {
+	case errors.Is(cause, workspace.ErrOutsideClaim):
+		// The job wrote an instance that its claim does not hold: a denial
+		// of the verified holder, not only a bad document.
+		code, reason = errcode.StateVersionInvalid, cause.Error()
+	case errors.Is(cause, workspace.ErrUploadDenied):
+		// A verified capability refusal: code and reason keep their values.
+	default:
 		h.writeError(ctx, w, cause)
 		return
 	}
