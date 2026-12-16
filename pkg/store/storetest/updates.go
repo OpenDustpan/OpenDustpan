@@ -3979,4 +3979,19 @@ func testOutputCheckpoint(t *testing.T, f fixture) {
 			want(first.Version, false)
 		}
 	}
+
+	// An ordinary update that starts after a failed journal publishes each
+	// save at once: the failed journal does not hold it back.
+	failed := f.runJournaled(t, f.ref, "failed-before-plain")
+	if _, err := f.s.PutBuiltCheckpoint(ctx, f.checkpoint(t, failed, 0, `{"v":3}`), f.fence); err != nil {
+		t.Fatal(err)
+	}
+	f.end(t, failed, stack.StatusFailed)
+	plain := f.run(t, f.ref, "plain-after-failed", mutating())
+	if _, err := f.s.PutCheckpoint(ctx, f.checkpoint(t, plain, 0, `{"v":4}`), f.fence); err != nil {
+		t.Fatal(err)
+	}
+	want(plain.Version, true)
+	f.end(t, plain, stack.StatusSucceeded)
+	want(plain.Version, false)
 }
