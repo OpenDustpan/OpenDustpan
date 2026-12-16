@@ -153,6 +153,9 @@ Considered and answered:
 - Does `signed-file-urls-registry-need` get a label here? No. The catalog of ADR 420 has no row for it. Follow-up: a new ADR row for its label, then its own change.
 - Can a consumer check that a rotation never ends its values early? Yes. `PurposeKeys.SealToRetire` gives the gap (design decision 5a), and the signer of `pulumi-plugin-signed-url` refuses to start when its 360 seconds are not shorter (lead, 2026-12-16).
 - Does `retireAll` end each signed URL on purpose? Yes (ADR 420 decision 5; lead, 2026-12-16).
+- What does a running server do after an online restore empties `session_keys`? It drops each version that the store does not list at the next reload, and adds a version that seals at once with the cause `restore` (design decision 8a; ADR 420 decisions 3.3 and 5: a restore ends each value of each purpose).
+- What does a replica do when it cannot read the store? After 5 minutes with no successful reload it refuses each seal, open and purpose key with `ErrRingStale` (design decision 8b), so it never keeps a retired or restored-away version alive.
+- What happens with no key-encryption key? The server does not start: `opendustpan serve` refuses (`cmd/opendustpan/main.go:930`), `dustpan.NewServer` refuses (`pkg/dustpan/dustpan.go:1967`), and `NewRing` refuses a nil wrapper (design, "No key-encryption key"). No state with no ring exists.
 - Which action guards the routes? `server:manage-sign-in`, the code name of the action of ADR 297 decision 11 (evidence above).
 - What is the range of `session.keyRotationDays`? 1 to 30. The budget of ADR 297 decision 9 is computed for 30 days, and the ADR says that a larger installation sets a shorter period, never a longer one.
 

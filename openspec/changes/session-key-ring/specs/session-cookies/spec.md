@@ -70,7 +70,7 @@ The ring SHALL give, for a declared purpose, a signing key from the version that
 
 #### Scenario: Seal-to-retire gap
 - **WHEN** a consumer reads `SealToRetire` of the port
-- **THEN** it gets 7 days and 60 seconds, the same value as `rotation.retireAfterSeconds` of `GET /api/server/session-keys`
+- **THEN** it gets 7 days (`session.MaxLengthBound`), the same value as `rotation.sealToRetireSeconds` of `GET /api/server/session-keys`
 
 #### Scenario: Zero purpose
 - **WHEN** a caller asks for a key with the zero `Purpose`
@@ -148,6 +148,30 @@ A version that the next version superseded SHALL retire after the longest maximu
 #### Scenario: Effective default
 - **WHEN** an administrator reads `GET /api/dustpan/v1/settings` on a new installation
 - **THEN** `session.keyRotationDays` shows 30 with the layer of a default
+
+### Requirement: A restore ends the ring
+
+At each reload, the ring SHALL drop from memory each version that the store does not list. When the store lists no version, the ring SHALL add a version that seals at once and SHALL write `session:key-added` with the cause `restore`.
+
+#### Scenario: Restore ends the ring
+- **WHEN** a restore empties the store of a running ring
+- **THEN** within one reload interval, a cookie of an earlier version fails with `ErrCookieKeyUnknown`, a MAC of an earlier version fails with `ErrPurposeKeyUnknown`, and `SigningKey` names a new key ID
+
+### Requirement: A stale ring fails closed
+
+When the last successful reload of a replica is more than 5 minutes old, the ring SHALL refuse each seal, open, signing key and verifying key with `ErrRingStale`.
+
+#### Scenario: Store unreadable for more than 5 minutes
+- **WHEN** each reload fails for 5 minutes and 1 second
+- **THEN** a seal, an open, `SigningKey` and `VerifyingKey` fail with `ErrRingStale`, and the first successful reload ends the refusal
+
+### Requirement: The server does not start without a key-encryption key
+
+`session.NewRing` SHALL refuse a nil wrapper with `ErrInvalid`, so the server never runs without a ring.
+
+#### Scenario: No wrapper
+- **WHEN** `NewRing` gets a nil wrapper
+- **THEN** it answers `ErrInvalid` and makes no version
 
 ### Requirement: Key material stays out of backups and output
 
