@@ -25,9 +25,10 @@ limits.
 - A token with the actions `registry:manage-keys` and `registry:publish` for
   the publisher, and a token with `registry:read` for each person or job that
   runs `tofu init`. A token with `registry:manage` deprecates, yanks or
-  revokes a version (see [Manage registry versions](../registry-lifecycle.md)). The role `admin` holds all four registry actions. No
-  other built-in role holds `registry:publish`, `registry:manage` or
-  `registry:manage-keys`.
+  revokes a version (see
+  [Manage registry versions](../registry-lifecycle.md)). The role `admin`
+  holds all four registry actions. No other built-in role holds
+  `registry:publish`, `registry:manage` or `registry:manage-keys`.
 - A provider that your build tool packed as an archive set: one zip archive for
   each platform, the checksums file and the detached signature of the
   checksums file. The names are:

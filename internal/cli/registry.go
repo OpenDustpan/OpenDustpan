@@ -187,28 +187,29 @@ func writeReleaseList(out io.Writer, command string, answer json.RawMessage) err
 	return nil
 }
 
-// stateChangeVerbs names the result of each state change operation.
-//
-//nolint:gochecknoglobals // A fixed table; Go has no constant maps.
-var stateChangeVerbs = map[string]string{
-	"deprecateRegistryRelease": "Deprecated",
-	"yankRegistryRelease":      "Yanked",
-	"revokeRegistryRelease":    "Revoked",
+// stateChangeVerb names the result of the state change operation opID. An
+// operation that is not a state change gives "Changed".
+func stateChangeVerb(opID string) string {
+	switch opID {
+	case "deprecateRegistryRelease":
+		return "Deprecated"
+	case "yankRegistryRelease":
+		return "Yanked"
+	case "revokeRegistryRelease":
+		return "Revoked"
+	default:
+		return "Changed"
+	}
 }
 
 // changeLine returns the line that a state change prints, for example
-// "Revoked provider payments 1.0.0." A module names its target system after
-// its name, as in "Yanked module vpc/aws 1.0.0."
+// "Revoked provider payments 1.0.0.". A module names its target system after
+// its name, for example "Yanked module vpc/aws 1.0.0.".
 func (f *registryFlags) changeLine(opID string) string {
-	verb, ok := stateChangeVerbs[opID]
-	if !ok {
-		verb = "Changed"
-	}
-
 	name := f.name
 	if f.system != "" {
 		name += "/" + f.system
 	}
 
-	return fmt.Sprintf("%s %s %s %s.", verb, f.kind, name, f.version)
+	return fmt.Sprintf("%s %s %s %s.", stateChangeVerb(opID), f.kind, name, f.version)
 }
