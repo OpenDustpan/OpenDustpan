@@ -135,7 +135,7 @@ When a job token of a consumer named by a sharing rule of the producer requests 
 
 #### Scenario: Cross-namespace consumer unit
 - **WHEN** a job of another namespace requests direct access to a producer
-- **THEN** the server returns the same 404 as for an unknown unit without matching a local rule or returning outputs.
+- **THEN** the server returns the same 404 as for an unknown unit without matching a local rule or returning outputs. It writes a denied audit entry with the check `caller` in the namespace of the request path when that namespace exists, else in the namespace of the job. The entry names the job, the token ID, the path namespace and the unit ID. Nothing of the entry reaches the job.
 
 #### Scenario: Producer collection rule
 - **WHEN** a rule names a producer collection or namespace and a named consumer job requests outputs of a member
