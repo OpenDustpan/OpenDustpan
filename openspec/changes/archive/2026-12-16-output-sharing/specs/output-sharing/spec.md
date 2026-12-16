@@ -82,11 +82,15 @@ A same-namespace rule SHALL share only non-secret root values. It SHALL grant no
 
 ### Requirement: Recheck at each read
 
-When a job reads outputs of another unit, the server SHALL recheck the naming rule and the current starter grants at each read in the same store read that serves the response.
+When a job reads outputs of another unit, the server SHALL recheck the naming rule and the current starter grants at each read, after the load of the values and before any value leaves the server.
 
 #### Scenario: Rule removed mid-job
 - **WHEN** the producer rule is deleted after the job starts and before the job reads
 - **THEN** the server denies the next read with 403, error code access.denied, and a denial audit entry.
+
+#### Scenario: Rule removed during the load
+- **WHEN** the producer rule is deleted while the server loads the outputs of a read
+- **THEN** the server denies that read with 403, error code access.denied, and a denial audit entry, and no output value leaves the server.
 
 #### Scenario: Starter grant revoked mid-job
 - **WHEN** the starter loses unit:read-outputs after the job starts and before the job reads
