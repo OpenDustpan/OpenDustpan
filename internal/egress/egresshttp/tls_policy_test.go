@@ -18,21 +18,22 @@ import (
 
 func TestEgressTLSRefusesTLS12ByDefault(t *testing.T) {
 	t.Parallel()
-	checkTLSRequest(t, tls.VersionTLS12, nil, false, true)
+	checkTLSRequest(t, tls.VersionTLS12, nil, false, 0)
 }
 
 func TestEgressTLSNoRetry(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name              string
-		version           uint16
-		key, all, refused bool
+		name     string
+		version  uint16
+		key, all bool
+		want     uint16
 	}{
-		{"default", tls.VersionTLS12, false, false, true},
-		{"modern", tls.VersionTLS13, false, false, false},
-		{"exact key", tls.VersionTLS12, true, false, false},
-		{"all", tls.VersionTLS12, false, true, false},
-		{"floor", tls.VersionTLS11, false, true, true},
+		{"default", tls.VersionTLS12, false, false, 0},
+		{"modern", tls.VersionTLS13, false, false, tls.VersionTLS13},
+		{"exact key", tls.VersionTLS12, true, false, tls.VersionTLS12},
+		{"all", tls.VersionTLS12, false, true, tls.VersionTLS12},
+		{"floor", tls.VersionTLS11, false, true, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -40,19 +41,19 @@ func TestEgressTLSNoRetry(t *testing.T) {
 			if tc.key {
 				keys = []string{receiverKey}
 			}
-			checkTLSRequest(t, tc.version, keys, tc.all, tc.refused)
+			checkTLSRequest(t, tc.version, keys, tc.all, tc.want)
 		})
 	}
 }
 
 func TestEgressTLSKeyIsExact(t *testing.T) {
 	t.Parallel()
-	checkTLSRequest(t, tls.VersionTLS12, []string{"other.example:443", "127.0.0.1:1"}, false, true)
+	checkTLSRequest(t, tls.VersionTLS12, []string{"other.example:443", "127.0.0.1:1"}, false, 0)
 }
 
 const receiverKey = "use the local receiver"
 
-func checkTLSRequest(t *testing.T, version uint16, keys []string, all, refused bool) {
+func checkTLSRequest(t *testing.T, version uint16, keys []string, all bool, want uint16) {
 	t.Helper()
 	var hellos atomic.Int32
 	srv := httptest.NewUnstartedServer(http.NotFoundHandler())
@@ -83,10 +84,6 @@ func checkTLSRequest(t *testing.T, version uint16, keys []string, all, refused b
 		egresshttp.Options{RootCAs: roots, Resolver: nil, TLS: policy},
 	)
 	t.Cleanup(client.CloseIdleConnections)
-	want := version
-	if refused {
-		want = 0
-	}
 	checkVersionResponse(t, client, srv, dest, want)
 	if hellos.Load() != 1 {
 		t.Fatalf("got %d handshakes, want one", hellos.Load())
