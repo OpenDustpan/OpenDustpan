@@ -35,10 +35,14 @@ import (
 	"slices"
 	"time"
 
+	denials "opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/pagetoken"
 	"opendustpan.org/opendustpan/pkg/access"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/setting"
 )
 
 // errInvalidNamespaceBody reports a namespace create body that is not valid JSON
@@ -164,20 +168,77 @@ func (h *Handler) storeNamespace(
 	name namespace.Name,
 	defaultPlacement bool,
 ) (namespace.Namespace, error) {
-	if h.access == nil {
-		return h.namespaces.Create(r.Context(), name)
+	ctx := r.Context()
+	rec, locked, err := h.namespaceLock(ctx, name)
+	if !locked && h.access == nil {
+		return h.namespaces.Create(ctx, name)
 	}
-
 	ns := h.namespaces.New(name)
-
-	e := callerEntry(r, p, identity.ActionServerCreateNamespace)
 	opts := access.CreateOptions{DefaultPlacement: defaultPlacement}
-
-	if _, err := h.access.CreateNamespace(r.Context(), e, p, ns, opts); err != nil {
+	if err == nil {
+		switch {
+		case h.access != nil:
+			e := callerEntry(r, p, identity.ActionServerCreateNamespace)
+			if locked {
+				_, err = h.access.CreateNamespaceRecording(
+					ctx,
+					e,
+					p,
+					ns,
+					access.RecordingOptions{Options: opts, Record: rec},
+				)
+			} else {
+				_, err = h.access.CreateNamespace(ctx, e, p, ns, opts)
+			}
+		case h.namespaceRecorder == nil:
+			// Defense in depth: a handler built without the production store must not skip the record.
+			err = access.ErrRecordingUnsupported
+		default:
+			err = h.namespaceRecorder.CreateNamespaceRecording(ctx, ns, rec)
+		}
+	}
+	if err != nil {
+		if locked && !errors.Is(err, namespace.ErrAlreadyExists) {
+			h.guard.Record(
+				ctx,
+				r,
+				p,
+				denials.Denial{
+					Action:       identity.ActionServerCreateNamespace,
+					Object:       identity.ServerObject(),
+					Reason:       "cannot record the IP allowlist lock",
+					ReasonWithin: nil,
+					Window:       0,
+				},
+			)
+		}
 		return namespace.Namespace{}, err
 	}
-
 	return ns, nil
+}
+
+// namespaceLock checks the installation switch independently when the
+// recorder is missing. A handler with no settings has no static lock.
+func (h *Handler) namespaceLock(ctx context.Context, name namespace.Name) (audit.Conditional, bool, error) {
+	var none audit.Conditional
+	if h.lockRecorder != nil {
+		rec, locked := h.lockRecorder.LockEntry(name)
+		return rec, locked, nil
+	}
+	if h.settings == nil {
+		return none, false, nil
+	}
+	if _, ok := h.settings.Registry().Lookup(setting.LevelInstallation, ipallow.SettingEnabled); !ok {
+		return none, false, nil
+	}
+	item, err := h.settings.Effective(ctx, setting.InstallationScope(), ipallow.SettingEnabled)
+	if err != nil {
+		return none, true, fmt.Errorf("read the IP allowlist lock: %w", err)
+	}
+	if item.Locked {
+		return none, true, access.ErrRecordingUnsupported
+	}
+	return none, false, nil
 }
 
 // errNamespaceCursor reports a cursor that does not decode to a namespace

@@ -1,6 +1,6 @@
 ## 0. Confirm against the code first
 
-- [ ] 0.1 Confirm against the code first: read each fact of "What main already does" at its file, line and function on the current main, and record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
+- [x] 0.1 Confirm against the code first: read each fact of "What main already does" at its file, line and function on the current main, and record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
 
 ## 1. Failing tests
 
@@ -11,7 +11,7 @@
 
 - [ ] 2.1 Add a throttled blob seed helper for the 500 MB backup in e2e/ha_kill_test.go (NEW func seedThrottledBlobs). The helper seeds blobs through the proxy and starts the backup on ANY /api/dustpan/v1/backups/{} with an access token. Check: The fixture seeds 500 MB and the copy still runs at kill time.
 - [ ] 2.2 Expose the NEW field expiryCount on the durable operation with the same name on backup status and backup check output, in internal/cli/client/backup.go and internal/cli/client/backup_check.go. Check: Operation shape and ANY /api/dustpan/v1/backups/{} and ANY /api/dustpan/v1/backups/{}/check return the same NEW field expiryCount with an access token.
-- [ ] 2.3 Document the measured takeover time with its date and no service level wording. Check: docs/guides/high-availability.md lists the figure with date. `make docs-lint` passes on each edited guide.
+- [x] 2.3 Document the measured takeover time with its date and no service level wording. Check: docs/guides/high-availability.md lists the figure with date. `make docs-lint` passes on each edited guide.
 
 ## 3. Definition of done
 

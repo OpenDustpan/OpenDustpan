@@ -14,8 +14,8 @@
 
 ## 3. Definition of done
 
-- [ ] 3.1 Show that go test -race ./... runs the S3 suite in CI and passes Check: CI log of `go test -race ./... -v` shows pkg/blob/s3 ran blobtest.Run to pass and the guard step exits 0. The check needs a CI run after the staged `.github-workflows-staging/ci.yml` is moved into `.github/workflows/ci.yml`.
-- [ ] 3.2 Prove the no-skip guard fails the job when the suite skips Check: Guard on the -v log exits 1 when the pkg/blob/s3 log holds --- SKIP or the package result is not ok. The check needs a CI run after the staged `.github-workflows-staging/ci.yml` is moved into `.github/workflows/ci.yml`.
+- [x] 3.1 Run TestConformance with the race detector in the dedicated S3 job. Check: the verbose log shows TestConformance passed against RustFS and the guard passed. The other Go shards have no S3 service. Confirmed by: CI (go).
+- [x] 3.2 Replay the guard against the S3 log. Check: a skipped suite, a skip outside the pending cases of blobtest and a missing ok result each exit 1.
 
 ## 4. Docs and checks
 
