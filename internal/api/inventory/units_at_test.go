@@ -778,7 +778,6 @@ func (v versionHistory) VersionHistory(
 			BaseVersionID:   "sv-base",
 			ClaimID:         "clm-b",
 			JobID:           "job-b",
-			ClaimLabel:      "clm-b",
 			FinalizedAtMs:   atTime(4).UnixMilli(),
 		},
 	}, nil
@@ -796,4 +795,62 @@ func TestHistoryShowsClaimPerMergedVersion(t *testing.T) {
 			t.Errorf("missing %s", field)
 		}
 	}
+}
+
+// TestHistoryQueryHostile sends each hostile history value straight to the
+// units route. Each answers 400 request.invalid-query, and the store reads
+// no history. The cases fail when the check of the history value is removed.
+func TestHistoryQueryHostile(t *testing.T) {
+	t.Parallel()
+
+	at := url.QueryEscape(atTime(5).Format(time.RFC3339Nano))
+	for _, tc := range []struct {
+		name  string
+		query string
+	}{
+		{name: "repeated history", query: "at=" + at + "&history=ws-b&history=ws-b"},
+		{name: "129 characters", query: "at=" + at + "&history=" + strings.Repeat("a", 129)},
+		{name: "NUL byte", query: "at=" + at + "&history=ws-b%00"},
+		{name: "path traversal", query: "at=" + at + "&history=../x"},
+		{name: "empty value", query: "at=" + at + "&history="},
+		{name: "history without at", query: "history=ws-b"},
+		{name: "history with an empty at", query: "at=&history=ws-b"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			store := &countingVersions{memHistory: seededHistory(), reads: 0}
+			h := newHistoryHandler(t, store, selectiveAuthorizer{deny: nil})
+			rec := authorizedGet(t, h, "/api/dustpan/v1/namespaces/acme/units?"+tc.query, "test-token")
+			if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "request.invalid-query") {
+				t.Fatalf("answer = %d %s, want 400 request.invalid-query", rec.Code, rec.Body)
+			}
+			if store.reads != 0 {
+				t.Fatalf("the store read %d histories, want none", store.reads)
+			}
+		})
+	}
+}
+
+// countingVersions is a version reader that counts its reads and answers
+// one version for the unit ws-b.
+type countingVersions struct {
+	*memHistory
+
+	reads int
+}
+
+// VersionHistory implements coreinventory.VersionReader.
+func (c *countingVersions) VersionHistory(
+	_ context.Context, _ namespace.Name, id string, at time.Time,
+) ([]coreinventory.VersionRecord, error) {
+	c.reads++
+	if id != "ws-b" {
+		return nil, coreinventory.ErrUnitNotFound
+	}
+
+	return []coreinventory.VersionRecord{{
+		VersionID: "sv-" + id, ParentVersionID: "", BaseVersionID: "", ClaimID: "", JobID: "",
+		FinalizedAtMs: at.UnixMilli(),
+	}}, nil
 }

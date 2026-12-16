@@ -680,3 +680,33 @@ func TestMergedAuditRequiresNamespaceReadAudit(t *testing.T) {
 		t.Fatalf("status = %d, want 403", rec.Code)
 	}
 }
+
+// TestClaimIDQueryHostile sends each hostile claimID value straight to the
+// entries route. Each answers 400 request.invalid-query. The cases fail when
+// the check of the claimID value is removed.
+func TestClaimIDQueryHostile(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name  string
+		query string
+	}{
+		{name: "repeated claimID", query: "claimID=clm-a&claimID=clm-a"},
+		{name: "129 characters", query: "claimID=" + strings.Repeat("a", 129)},
+		{name: "NUL byte", query: "claimID=clm-a%00"},
+		{name: "path traversal", query: "claimID=../x"},
+		{name: "empty value", query: "claimID="},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			h, store := newEnforcingHandler(t, selectiveAuthorizer{deny: map[identity.Action]bool{}})
+			seedEntry(t, store, "acme", "other")
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, authedRequest(t, "/api/audit/entries?organization=acme&"+tc.query))
+			if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "request.invalid-query") {
+				t.Fatalf("answer = %d %s, want 400 request.invalid-query", rec.Code, rec.Body)
+			}
+		})
+	}
+}

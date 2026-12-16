@@ -7,9 +7,11 @@
 - [x] 1.1 Check parent and claim IDs in TestHistoryShowsClaimPerMergedVersion in internal/api/inventory/units_at_test.go and the SQLite upload test in internal/api/tfe/claim_merge_adapter_test.go. The inventory change log alone has no version ID.
 - [x] 1.2 Check the filter in TestMergedAuditEntry in internal/api/audit/audit_test.go and the transaction rollback in checkRefusedMerge. A missing audit time must leave the version pending.
 
-- [x] 1.3 Check both merged values in TestClaimMergeAdapter_HostileInput in internal/api/tfe/claim_merge_adapter_test.go. Use the real store and reader to check sealed bytes and masked resource reads. The unsealed finalize check failed before the store guard.
+- [x] 1.3 Check both merged values in TestClaimMergeAdapter_MergesAndRefusesReplay in internal/api/tfe/claim_merge_adapter_test.go. Use the real store and reader to check sealed bytes and masked resource reads. The unsealed finalize check failed before the store guard.
 
 - [x] 1.4 SECURITY. Verify 403 in TestMergedHistoryDeniesWithoutUnitRead and TestMergedAuditRequiresNamespaceReadAudit at the inventory and audit handlers.
+- [x] 1.5 SECURITY. Add the conformance suite of inventory.VersionReader in NEW file pkg/store/storetest/version_history.go (`RunVersionHistory`) and run it from both SQL adapters: the fields of each record, no pending version, the namespace containment, the at bound, the order and the limit of 100. Add the cases of the sealed guard, of a merge record with no time and of a version row that already holds a claim to `RunClaimFinalize`, so that both adapters run them. Check: `go test -run 'TestVersionHistoryConformance|TestClaimFinalizeConformance' ./internal/store/sqlite/ ./internal/store/postgres/` passes, and fails when the namespace condition of the history query, the sealed guard or the row count check is removed.
+- [x] 1.6 SECURITY. Add the hostile tables TestClaimIDQueryHostile in internal/api/audit/audit_test.go and TestHistoryQueryHostile in internal/api/inventory/units_at_test.go: a repeated value, 129 characters, `%00`, `../x`, an empty value and `history` without `at`. Each expects 400 `request.invalid-query`. Check: each table fails when its boundary check is removed.
 
 ## 2. Build
 
