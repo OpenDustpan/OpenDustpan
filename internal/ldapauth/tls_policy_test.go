@@ -46,7 +46,8 @@ func TestLDAPTLSKeyIsExact(t *testing.T) {
 
 func checkDirectoryTLS(t *testing.T, tc directoryTLSCase) {
 	t.Helper()
-	s := setup{dir: ldaptest.StartWithTLSVersion(t, tc.version), off: new(atomic.Bool)}
+	peer := &tls.Config{MinVersion: tc.version, MaxVersion: tc.version}
+	s := setup{dir: ldaptest.StartWithTLS(t, peer), off: new(atomic.Bool)}
 	s.addUser(t, testPerson("alice"), goodPassword, nil)
 	var logs syncBuffer
 	cfg := s.configWith(func(c *ldapauth.Config) {

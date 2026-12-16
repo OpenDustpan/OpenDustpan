@@ -156,20 +156,17 @@ const listeners = 2
 // and stops it when the test ends.
 func Start(tb testing.TB) *Server {
 	tb.Helper()
-	return StartWithTLSVersion(tb, 0)
+	return StartWithTLS(tb, &tls.Config{MinVersion: tls.VersionTLS12})
 }
 
-// StartWithTLSVersion restricts both listeners to version. Zero keeps
-// the normal range of the test directory.
-func StartWithTLSVersion(tb testing.TB, version uint16) *Server {
+// StartWithTLS starts a loopback directory with a copy of the test peer's
+// TLS configuration and a fresh certificate for LDAPS and StartTLS.
+func StartWithTLS(tb testing.TB, peer *tls.Config) *Server {
 	tb.Helper()
-
 	cert, pool := newCertificate(tb)
-	tlsCfg := &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
+	tlsCfg := peer.Clone()
+	tlsCfg.Certificates = []tls.Certificate{cert}
 
-	if version != 0 {
-		tlsCfg.MinVersion, tlsCfg.MaxVersion = version, version
-	}
 	var lc net.ListenConfig
 
 	tlsLn, err := lc.Listen(tb.Context(), "tcp", "127.0.0.1:0")
