@@ -198,6 +198,19 @@ that refused it. The entry is in the namespace of the unit. The server records e
 read. For a person, only the read of a sensitive output of a workspace
 writes an entry of the kind `tool-operation`.
 
+A job that asks for a unit of another namespace, or for a unit that does not
+exist, gets 404. The server writes a denied entry with the check `caller` or
+`producer`. The entry names the job, the token ID, and the namespace and unit
+ID of the request path. It is in the namespace of the path when that namespace
+exists, else in the namespace of the job.
+
+The server writes at most one denied entry for each job token in each minute.
+The next entry of the token gives the count of the refusals that it did not
+record one by one, for example `; 12 further refusals since the last entry`.
+When the token makes no further request, an entry with the subject
+`denial-limiter` gives that count after the minute ends, at the next refusal
+of any job.
+
 ## The output sharing setting
 
 The setting `outputSharing.newUnitDefault` of a namespace decides the sharing

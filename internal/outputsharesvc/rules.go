@@ -110,6 +110,13 @@ func (s *RuleService) Remove(
 		return err
 	}
 
+	// Defense in depth: the HTTP handler and the store adapter check the ID
+	// too; this check stays so that a new caller or an adapter that skips its
+	// check cannot send a hostile ID to the store.
+	if idErr := id.Validate(); idErr != nil {
+		return fmt.Errorf("remove sharing rule of %s: %w", producer, idErr)
+	}
+
 	rule, err := s.store.Get(ctx, producer, id)
 	if err != nil {
 		return fmt.Errorf("read sharing rule of %s: %w", producer, err)

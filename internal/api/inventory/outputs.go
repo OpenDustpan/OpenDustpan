@@ -1,6 +1,7 @@
 package inventory
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -79,20 +80,23 @@ func (h *Handler) outputRoutes() []Route {
 
 // resolveOutputsUnit returns the unit reference of the live unit whose stable
 // ID is in the path. A unit of another namespace than the path gives the
-// error of an unknown unit.
+// error of an unknown unit. A job that is refused here gets the same 404, and
+// the refusal gets a denied audit entry.
 func (h *Handler) resolveOutputsUnit(_ http.ResponseWriter, r *http.Request) (identity.Object, error) {
-	if p, job := route.JobCaller(r.Context()); job {
+	ctx, path, id := r.Context(), r.PathValue("namespace"), r.PathValue("unit_id")
+	p, job := route.JobCaller(ctx)
+	if job {
 		if h.outputs == nil {
 			return identity.Object{}, coreinventory.ErrUnitNotFound
 		}
-		ns, err := h.outputs.JobNamespace(r.Context(), p)
-		if err != nil || ns.String() != r.PathValue("namespace") {
+		if err := h.outputs.JobScope(ctx, p, path, id); err != nil {
 			return identity.Object{}, coreinventory.ErrUnitNotFound
 		}
 	}
-	entry, err := h.units.GetUnit(r.Context(), r.PathValue("unit_id"))
+	entry, err := h.units.GetUnit(ctx, id)
 	if err != nil {
 		if errors.Is(err, coreinventory.ErrUnitNotFound) {
+			h.jobRefusal(ctx, path, id)
 			return identity.Object{}, coreinventory.ErrUnitNotFound
 		}
 
@@ -104,11 +108,20 @@ func (h *Handler) resolveOutputsUnit(_ http.ResponseWriter, r *http.Request) (id
 		return identity.Object{}, err
 	}
 
-	if obj.Namespace().String() != r.PathValue("namespace") {
+	if obj.Namespace().String() != path {
+		h.jobRefusal(ctx, path, id)
 		return identity.Object{}, coreinventory.ErrUnitNotFound
 	}
 
 	return obj, nil
+}
+
+// jobRefusal records the denied entry of a job read of a unit that does not
+// exist in the namespace of the path. A person gets the entry of the route.
+func (h *Handler) jobRefusal(ctx context.Context, path, id string) {
+	if p, job := route.JobCaller(ctx); job && h.outputs != nil {
+		h.outputs.JobRefusal(ctx, p, path, id, outputshare.CheckProducer)
+	}
 }
 
 // getOutputs answers GET on the outputs route with the root outputs of the

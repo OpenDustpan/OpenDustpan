@@ -93,6 +93,18 @@ type outputsFixture struct {
 
 func newOutputsFixture(t *testing.T, authz identity.Authorizer) outputsFixture {
 	t.Helper()
+	return newOutputsFixtureWith(t, authz, subjectAuthenticator{}, nil)
+}
+
+// newOutputsFixtureWith returns the fixture with an authenticator, and with
+// the job checks of jobReads when it is not nil.
+func newOutputsFixtureWith(
+	t *testing.T,
+	authz identity.Authorizer,
+	authn identity.Authenticator,
+	jobReads func(coreinventory.Reader) *outputsharesvc.JobReads,
+) outputsFixture {
+	t.Helper()
 
 	nsStore := &memNamespaceStore{namespaces: map[namespace.Name]namespace.Namespace{}}
 	seedNamespace(t, nsStore)
@@ -112,8 +124,21 @@ func newOutputsFixture(t *testing.T, authz identity.Authorizer) outputsFixture {
 	}}
 	auditStore := &memAudit{mu: sync.Mutex{}, entries: nil}
 
+	reads := &memReader{entries: map[namespace.Name][]coreinventory.Entry{
+		"acme": {
+			outputsEntry("acme", "opentofu", "prod", "ws-1"),
+			outputsEntry("acme", "pulumi", "web/prod", "stk-1"),
+		},
+		"globex": {outputsEntry("globex", "opentofu", "prod", "ws-2")},
+	}, err: nil}
+
+	var jobs *outputsharesvc.JobReads
+	if jobReads != nil {
+		jobs = jobReads(reads)
+	}
+
 	checker, err := outputsharesvc.NewChecker(outputsharesvc.CheckerConfig{
-		JobReads:   nil,
+		JobReads:   jobs,
 		Authorizer: authz, States: states, Namespaces: nsSvc, Audit: auditStore,
 		Logger: slog.New(slog.DiscardHandler), Now: nil,
 	})
@@ -129,21 +154,13 @@ func newOutputsFixture(t *testing.T, authz identity.Authorizer) outputsFixture {
 		t.Fatalf("reader: %v", err)
 	}
 
-	reads := &memReader{entries: map[namespace.Name][]coreinventory.Entry{
-		"acme": {
-			outputsEntry("acme", "opentofu", "prod", "ws-1"),
-			outputsEntry("acme", "pulumi", "web/prod", "stk-1"),
-		},
-		"globex": {outputsEntry("globex", "opentofu", "prod", "ws-2")},
-	}, err: nil}
-
 	handler, err := apiinventory.NewHandler(apiinventory.Config{
 		Records:    nil,
 		Placements: nil,
 		Outputs:    reader, OutputSharing: nil, Views: nil, Namespaces: nsSvc, Units: reads,
 		Deleted: &memDeleted{entries: nil}, History: nil, Lifecycles: testLifecycles(),
 		ReadScope: fixedScope{err: nil, ids: nil, all: true}, Collections: nil, Locks: nil, Moves: nil,
-		Authenticator: subjectAuthenticator{}, Authorizer: authz, Audit: orTestAudit(auditStore),
+		Authenticator: authn, Authorizer: authz, Audit: orTestAudit(auditStore),
 		OnAuditFailure: nil, DenialLimiter: nil, Sessions: nil, PublicURL: "", Logger: slog.New(slog.DiscardHandler),
 		Now: nil, StateGuard: stategate.Off("the test keeps no gates"),
 	})

@@ -63,7 +63,7 @@ Is depended on by:
 
 Where the path still costs the person time or surprises them:
 
-- An administrator may expect a rule to follow a collection name. The docs say that a rule follows the stable ID of a collection, in its own namespace and in another one, and that a collection that someone deletes and makes again with the same name does not get the rule.
+- An administrator may expect a rule to follow a collection name. The docs say that a rule follows the stable ID of a collection in its own namespace, and that a collection that someone deletes and makes again with the same name does not get the rule.
 - The setting changes only the units that the namespace makes later. The docs say so next to the setting.
 
 ## What main already does

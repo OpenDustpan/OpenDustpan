@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -13,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/outputshare"
 )
 
@@ -87,6 +90,25 @@ type jobReadFixture struct {
 	rules   *storedRules
 	jobs    *liveJob
 	units   currentUnits
+	clock   *moveClock
+}
+
+// moveClock is a clock that a test moves forward.
+type moveClock struct {
+	mu sync.Mutex
+	at time.Time
+}
+
+func (c *moveClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.at
+}
+
+func (c *moveClock) Add(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.at = c.at.Add(d)
 }
 
 func newJobReadFixture(t *testing.T) *jobReadFixture {
@@ -96,6 +118,7 @@ func newJobReadFixture(t *testing.T) *jobReadFixture {
 	req.Caller.TokenID = ""
 	req.Caller.JobID = "job-1"
 	now := time.UnixMilli(1_790_000_000_000)
+	clock := &moveClock{mu: sync.Mutex{}, at: now}
 	req.Caller.TokenExpiresAt = now.Add(time.Hour)
 	consumer, err := identity.UnitObject("pulumi", "acme", "project/test")
 	if err != nil {
@@ -120,7 +143,7 @@ func newJobReadFixture(t *testing.T) *jobReadFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reads, err := outputsharesvc.NewJobReads(jobs, units, collections, rules)
+	reads, err := outputsharesvc.NewJobReads(jobs, units, collections, rules, clock.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,13 +154,13 @@ func newJobReadFixture(t *testing.T) *jobReadFixture {
 		Namespaces: rig.ns,
 		Audit:      rig.audit,
 		Logger:     slog.New(slog.DiscardHandler),
-		Now:        func() time.Time { return now },
+		Now:        clock.Now,
 		JobReads:   reads,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &jobReadFixture{checkerRig: rig, request: req, rules: rules, jobs: jobs, units: units}
+	return &jobReadFixture{checkerRig: rig, request: req, rules: rules, jobs: jobs, units: units, clock: clock}
 }
 
 func TestJobReadRejectsAnotherNamespaceBeforeLookup(t *testing.T) {
@@ -159,24 +182,30 @@ func TestJobReadRejectsAnotherNamespaceBeforeLookup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ns, err := reader.JobNamespace(t.Context(), f.request.Caller)
-	if err != nil || ns != "other" {
-		t.Fatalf("job namespace = %q, %v", ns, err)
+	err = reader.JobScope(t.Context(), f.request.Caller, "acme", "ws-1")
+	if !errors.Is(err, outputshare.ErrUnknownProducer) {
+		t.Fatalf("job scope = %v, want ErrUnknownProducer", err)
+	}
+	wantJobRefusal(t, f, jobRefusalWant{scope: "acme", path: "acme", unitID: "ws-1", check: outputshare.CheckCaller})
+	if err = reader.JobScope(t.Context(), f.request.Caller, "other", "stk-9"); err != nil {
+		t.Fatalf("job scope of the job namespace = %v", err)
 	}
 	_, err = reader.Read(t.Context(), f.request.Caller, f.request.Producer.Unit)
 	if !errors.Is(err, outputshare.ErrUnknownProducer) || source.reads != 0 || f.states.calls != 0 ||
 		f.rules.calls != 0 ||
-		len(f.authz.calls) != 0 ||
-		len(f.audit.entries) != 0 {
+		len(f.authz.calls) != 0 {
 		t.Fatalf(
-			"other namespace: %v, reads %d, states %d, rules %d, grants %v, entries %v",
+			"other namespace: %v, reads %d, states %d, rules %d, grants %v",
 			err,
 			source.reads,
 			f.states.calls,
 			f.rules.calls,
 			f.authz.calls,
-			f.audit.entries,
 		)
+	}
+	// The budget of the job holds the second entry back and keeps its count.
+	if len(f.audit.entries) != 1 {
+		t.Fatalf("entries after the second refusal: %+v", f.audit.entries)
 	}
 }
 
@@ -189,15 +218,101 @@ func TestDirectJobReadRejectsAnotherNamespace(t *testing.T) {
 	}
 	f.jobs.current.Spec.Unit = unit.WithUnitID("stk-2")
 	_, err = f.checker.CheckRead(t.Context(), f.request)
-	if !errors.Is(err, outputshare.ErrUnknownProducer) || f.rules.calls != 0 || f.states.calls != 0 ||
-		len(f.audit.entries) != 0 {
+	if !errors.Is(err, outputshare.ErrUnknownProducer) || f.rules.calls != 0 || f.states.calls != 0 {
 		t.Fatalf(
-			"other namespace direct check: %v, rules %d, states %d, entries %v",
+			"other namespace direct check: %v, rules %d, states %d",
 			err,
 			f.rules.calls,
 			f.states.calls,
-			f.audit.entries,
 		)
+	}
+	wantJobRefusal(t, f, jobRefusalWant{scope: "acme", path: "acme", unitID: "ws-1", check: outputshare.CheckCaller})
+}
+
+// TestJobRefusalScope checks where the entry of a job refusal goes: the path
+// namespace when it exists, else the namespace of the job, else the
+// installation. A path value that fails its check never reaches the entry.
+func TestJobRefusalScope(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, jobNamespace, path, unitID, wantScope, wantPath, wantID string
+	}{
+		{"path namespace", "other", "acme", "ws-1", "acme", "acme", "ws-1"},
+		{"job namespace", "acme", "missing", "ws-1", "acme", "missing", "ws-1"},
+		{"installation", "other", "missing", "ws-1", "@server", "missing", "ws-1"},
+		{"hostile path", "acme", "Acme\nforged", "ws-1\r\nx", "acme", "(invalid)", "(invalid)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newJobReadFixture(t)
+			unit, err := identity.UnitObject("pulumi", namespace.Name(tc.jobNamespace), "project/test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.jobs.current.Spec.Unit = unit.WithUnitID("stk-2")
+			reader, err := outputsharesvc.NewReader(outputsharesvc.ReaderConfig{
+				States: f.states, Checker: f.checker,
+				Sources: map[string]outputshare.Outputs{"opentofu": new(recordingSource)},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			path, id := tc.path, tc.unitID
+			want := jobRefusalWant{
+				scope:  tc.wantScope,
+				path:   tc.wantPath,
+				unitID: tc.wantID,
+				check:  outputshare.CheckCaller,
+			}
+			if tc.jobNamespace == "acme" {
+				reader.JobRefusal(t.Context(), f.request.Caller, path, id, outputshare.CheckProducer)
+				want.check = outputshare.CheckProducer
+				wantJobRefusal(t, f, want)
+				return
+			}
+			err = reader.JobScope(t.Context(), f.request.Caller, path, id)
+			if !errors.Is(err, outputshare.ErrUnknownProducer) {
+				t.Fatalf("job scope = %v", err)
+			}
+			wantJobRefusal(t, f, want)
+		})
+	}
+}
+
+// jobRefusalWant is the entry that wantJobRefusal requires.
+type jobRefusalWant struct {
+	scope, path, unitID, check string
+}
+
+// wantJobRefusal requires one denied entry in want.scope that names the job,
+// the path namespace, the unit ID and the check, and no detail of the
+// producer.
+func wantJobRefusal(t *testing.T, f *jobReadFixture, want jobRefusalWant) {
+	t.Helper()
+	f.audit.mu.Lock()
+	defer f.audit.mu.Unlock()
+	if len(f.audit.entries) != 1 {
+		t.Fatalf("entries = %+v, want one", f.audit.entries)
+	}
+	e := f.audit.entries[0]
+	if err := e.Validate(); err != nil {
+		t.Fatalf("entry %+v: %v", e, err)
+	}
+	if e.Namespace.String() != want.scope || e.Outcome != audit.OutcomeDenied || e.JobID != "job-1" ||
+		e.Object != "unit:"+want.path+"/"+want.unitID {
+		t.Fatalf("job refusal entry: %+v", e)
+	}
+	for _, part := range []string{
+		"check " + want.check + " ", "job job-1", "unit " + want.unitID, "namespace " + want.path,
+	} {
+		if !strings.Contains(e.Reason, part) {
+			t.Fatalf("reason %q has no %q", e.Reason, part)
+		}
+	}
+	for _, producer := range []string{"opentofu", "project"} {
+		if strings.Contains(e.Reason, producer) {
+			t.Fatalf("reason %q names the producer", e.Reason)
+		}
 	}
 }
 
