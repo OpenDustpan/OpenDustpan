@@ -376,6 +376,7 @@ How-to guides:
   `server:restore` replace the access tables in a restore.
 - [IP allowlists](docs/guides/ip-allowlists.md): limit the client addresses of a
   namespace, read the effective state, and recover from a lock-out.
+- [Operate a runner](docs/guides/runner-operator-guide.md) from join to retirement.
 - [Runner pools](docs/guides/runner-pools.md): make a pool and a join token, list
   the runners of a pool, and drain or retire a runner.
 - [Output sharing](docs/guides/output-sharing.md): the actions that read
