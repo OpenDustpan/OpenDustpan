@@ -472,7 +472,7 @@ jobs:
       - name: The S3 suite ran and passed
         shell: bash
         run: |
-          go test -count=1 -run '^TestConformance$' -v ./pkg/blob/s3/ | tee "$RUNNER_TEMP/s3-suite.log"
+          go test -race -count=1 -run '^TestConformance$' -v ./pkg/blob/s3/ | tee "$RUNNER_TEMP/s3-suite.log"
           if ! grep -q -E -x -- '--- PASS: TestConformance \([0-9.]+s\)' "$RUNNER_TEMP/s3-suite.log"; then
             echo "pkg/blob/s3 TestConformance did not pass" >&2
             exit 1
