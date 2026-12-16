@@ -194,7 +194,8 @@ state, so it cannot reduce it to its outputs.
 
 When the sharing check refuses a read, the audit entry in the producer
 namespace has the action `unit:read-outputs`, the outcome `denied` and the
-name of the check. The entry includes three fields from the request.
+name of the check. For a read through the API, the entry includes three
+fields from the request.
 
 | Field | What it shows |
 | --- | --- |

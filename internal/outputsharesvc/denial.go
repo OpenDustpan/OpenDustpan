@@ -7,8 +7,8 @@ import (
 
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/requestfacts"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
-	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/outputshare"
 )
 
@@ -44,16 +44,14 @@ func (c *Checker) recordDenial(ctx context.Context, caller identity.Principal, d
 	}
 
 	// A caller outside the HTTP adapters has no request or recorder. Bound
-	// its audit writes with the same limiter and the checker's clock.
+	// its audit writes with the same limiter and the checker's clock. The
+	// limiter keeps the count of the entries that it holds back, and the
+	// next entry of the key, or a flush entry, reports it.
 	key := denylimit.Key{
 		Principal: caller.Subject,
 		Action:    string(identity.ActionUnitReadOutputs),
 		Kind:      denied.Producer.Tool(),
 		Scope:     denied.Producer.Namespace().String(),
-	}
-	decision := c.directLimit.Allow(key)
-	if !decision.Write {
-		return
 	}
 
 	// The write outlives the request: a canceled request must not lose the
@@ -61,26 +59,21 @@ func (c *Checker) recordDenial(ctx context.Context, caller identity.Principal, d
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), denialWriteTimeout)
 	defer cancel()
 
-	ns, err := c.namespaces.Get(ctx, denied.Producer.Namespace())
-	if err != nil {
-		c.directLimit.Release(key, decision)
-	}
-	if errors.Is(err, namespace.ErrNotFound) {
-		return
-	}
-
-	if err != nil {
-		c.logger.WarnContext(ctx, "read namespace for the denial of an output read failed",
-			slog.String("check", denied.Check))
-
-		return
-	}
-
 	entry := c.readEntry(caller, denied.Producer)
 	entry.Reason = denialReasonPrefix + denied.Check
-	if _, err := c.audit.Append(ctx, ns.Fence(), entry); err != nil {
-		c.directLimit.Release(key, decision)
+	if err := c.writeLimited(ctx, c.directLimit, key, entry); errors.Is(err, ErrJobReadAudit) {
 		c.logger.WarnContext(ctx, "audit entry of the denial of an output read failed",
 			slog.String("check", denied.Check))
+	}
+}
+
+// withRequestFacts copies the observed request fields of a read through an
+// HTTP adapter into e. A direct call has none, and e keeps no request field.
+func withRequestFacts(ctx context.Context, e *audit.Entry) {
+	if a, ok := ctx.Value(readAuditKey{}).(readAudit); ok {
+		e.SourceIP = a.facts.SourceIP()
+		e.UserAgent = a.facts.UserAgent()
+		e.RequestID = a.facts.RequestID()
+		e.Channel = a.facts.Channel()
 	}
 }
