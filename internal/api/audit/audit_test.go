@@ -639,3 +639,31 @@ func (*memNamespaceStore) SetOverrides(context.Context, namespace.Name, namespac
 func (homedNamespaceStore) SetOverrides(context.Context, namespace.Name, namespace.Overrides, namespace.Fence) error {
 	return nil
 }
+
+func TestMergedAuditEntry(t *testing.T) {
+	t.Parallel()
+	h, store := newEnforcingHandler(t, selectiveAuthorizer{deny: map[identity.Action]bool{}})
+	seedEntry(t, store, "acme", "other")
+	var e audit.Entry
+	e.Subject = "tester"
+	e.At = changeTime()
+	e.Namespace = "acme"
+	e.Kind = audit.KindChange
+	e.Channel = audit.ChannelAPI
+	e.Outcome = audit.OutcomeSuccess
+	e.Action = string(identity.ActionUnitWrite)
+	e.Object = "opentofu:acme/web"
+	e.Reason = "merged"
+	e.Changes = []audit.Change{{Key: "claimID", New: "claim-a", Old: nil, Layer: "", TakesEffect: ""}}
+	if _, err := store.Append(t.Context(), namespace.Fence{Namespace: "acme", FailoverVersion: 1}, e); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]int{"claim-a": 1, "claim-b": 0} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, authedRequest(t, "/api/audit/entries?organization=acme&claimID="+id))
+		var got listEntriesDoc
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || rec.Code != 200 || len(got.Entries) != want {
+			t.Fatalf("claim %s: %d entries, status %d, error %v", id, len(got.Entries), rec.Code, err)
+		}
+	}
+}

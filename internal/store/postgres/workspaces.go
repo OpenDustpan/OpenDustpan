@@ -800,7 +800,7 @@ func fenceAndUnlockInTx(
 		return err
 	}
 
-	if finalizeErr := finalizeFenceRow(ctx, tx.q, row); finalizeErr != nil {
+	if finalizeErr := finalizeVersionRow(ctx, tx.q, row, wrow.CurrentStateVersionID); finalizeErr != nil {
 		return finalizeErr
 	}
 
@@ -874,35 +874,6 @@ func publishFencedState(
 		w.Ref,
 		unitWrite{unitID: id, atMs: row.FinalizedAtMs, kind: inventory.ChangeChanged},
 	)
-}
-
-// finalizeFenceRow finalizes the pending fence version row in the caller's
-// transaction. The write matches only a pending row that names the fence
-// content, else ErrUploadDenied: the caller stored the row before it wrote the
-// content.
-func finalizeFenceRow(ctx context.Context, q *db.Queries, row codec.StateVersionRow) error {
-	n, err := q.FinalizeStateVersion(ctx, db.FinalizeStateVersionParams{
-		Serial:          row.Serial,
-		Lineage:         row.Lineage,
-		Md5:             row.MD5,
-		Outputs:         row.Outputs,
-		FinalizedAtMs:   row.FinalizedAtMs,
-		ContentKey:      row.ContentKey,
-		Size:            row.Size,
-		ClientEncrypted: clientEncryptedColumn(row.ClientEncrypted),
-		ReceivedMd5:     row.ReceivedMD5,
-		ReceivedSize:    row.ReceivedSize,
-		ID:              row.ID,
-	})
-	if err != nil {
-		return fmt.Errorf("finalize fence version: %w", err)
-	}
-
-	if n == 0 {
-		return workspace.ErrUploadDenied
-	}
-
-	return nil
 }
 
 // finalizeInTx runs the finalize checks and writes in one transaction, holding
@@ -1018,7 +989,7 @@ func stampAfterLatest(
 
 // finalizeVersionRow writes the finalized columns of the version. It reports
 // ErrUploadDenied when no pending row matches the attempt key.
-func finalizeVersionRow(ctx context.Context, q *db.Queries, row codec.StateVersionRow) error {
+func finalizeVersionRow(ctx context.Context, q *db.Queries, row codec.StateVersionRow, parent string) error {
 	n, err := q.FinalizeStateVersion(ctx, db.FinalizeStateVersionParams{
 		Serial:          row.Serial,
 		Lineage:         row.Lineage,
@@ -1030,6 +1001,7 @@ func finalizeVersionRow(ctx context.Context, q *db.Queries, row codec.StateVersi
 		ClientEncrypted: clientEncryptedColumn(row.ClientEncrypted),
 		ReceivedMd5:     row.ReceivedMD5,
 		ReceivedSize:    row.ReceivedSize,
+		ParentVersionID: parent,
 		ID:              row.ID,
 	})
 	if err != nil {
@@ -1055,7 +1027,7 @@ func writeFinalize(
 		return err
 	}
 
-	if finErr := finalizeVersionRow(ctx, tx.q, row); finErr != nil {
+	if finErr := finalizeVersionRow(ctx, tx.q, row, wrow.CurrentStateVersionID); finErr != nil {
 		return finErr
 	}
 

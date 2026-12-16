@@ -750,3 +750,12 @@ type consoleURLUnit struct {
 	Deleted    bool   `json:"deleted"`
 	ConsoleURL string `json:"consoleUrl"` //nolint:tagliatelle // The tool-neutral API names this field consoleUrl.
 }
+
+func TestMergedHistoryDeniesWithoutUnitRead(t *testing.T) {
+	t.Parallel()
+	handler := newHistoryHandler(t, seededHistory(), denyUnits{deny: map[string]bool{"opentofu:acme/network": true}})
+	rec, _ := getUnitsAt(t, handler, atTime(5).Format(time.RFC3339Nano)+"&history=ws-b")
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403", rec.Code)
+	}
+}

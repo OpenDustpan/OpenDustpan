@@ -8,10 +8,13 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/api/tfe"
+	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -180,6 +183,7 @@ func TestClaimMergeAdapter_HostileInput(t *testing.T) {
 		}
 	}
 	send(strings.Replace(a.Attributes.UploadURL, a.ID, b.ID, 1), body("a"), 403)
+	checkRefusedMerge(t, store, ns.Fence(), a.ID, base.ID)
 	send(a.Attributes.UploadURL, body("a"), 200)
 	send(a.Attributes.UploadURL, body("b"), 403)
 	currentReq := authenticatedGet(t, path+"/current-state-version")
@@ -191,6 +195,51 @@ func TestClaimMergeAdapter_HostileInput(t *testing.T) {
 	}
 	send(b.Attributes.UploadURL, body("b"), 200)
 	checkMergedInstances(t, svc, ws.ID)
+	checkMergeHistory(t, store, ws.ID.String(), a.ID, base.ID)
+}
+
+func checkMergeHistory(t *testing.T, store *sqlite.Store, id, first, base string) {
+	t.Helper()
+	ctx := t.Context()
+	versions, err := store.VersionHistory(ctx, "acme", id, time.Now().Add(time.Minute))
+	if err != nil || len(versions) != 3 {
+		t.Fatalf("history = %+v, error %v", versions, err)
+	}
+	if versions[0].ParentVersionID != first || versions[1].ParentVersionID != base || versions[2].ClaimID != "" {
+		t.Fatalf("parents = %+v", versions)
+	}
+	listing, err := store.List(ctx, "acme", audit.Page{Size: 100, Before: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, v := range versions[:2] {
+		if v.BaseVersionID != base || v.ClaimID == "" || v.JobID == "" || v.ClaimID == versions[1-i].ClaimID {
+			t.Fatalf("claim = %+v", v)
+		}
+		checkMergeEntry(t, listing, v)
+	}
+}
+
+func checkMergeEntry(t *testing.T, listing audit.Listing, v inventory.VersionRecord) {
+	t.Helper()
+	count := 0
+	for i := range listing.Entries {
+		e := &listing.Entries[i]
+		if e.Version == v.VersionID && e.JobID == v.JobID && e.Reason == "merged" && e.Outcome == audit.OutcomeSuccess {
+			count++
+			fields := map[string]string{}
+			for _, c := range e.Changes {
+				fields[c.Key] = c.New
+			}
+			if fields["claimID"] != v.ClaimID || fields["baseVersionID"] != v.BaseVersionID ||
+				fields["parentVersionID"] != v.ParentVersionID {
+				t.Fatalf("audit changes = %v", fields)
+			}
+		}
+	}
+	if count != 1 {
+		t.Fatalf("version %s has %d audit entries", v.VersionID, count)
+	}
 }
 
 func checkMergedInstances(t *testing.T, svc *workspace.Service, id workspace.ID) {
@@ -213,5 +262,42 @@ func checkMergedInstances(t *testing.T, svc *workspace.Service, id workspace.ID)
 		if !strings.Contains(string(data), `"name":"`+name+`"`) {
 			t.Fatalf("missing instance %s", name)
 		}
+	}
+}
+
+// A missing audit time invalidates the entry after the version write. The
+// pending version and its capability must still work for the real upload.
+func checkRefusedMerge(t *testing.T, store *sqlite.Store, fence namespace.Fence, id, base string) {
+	t.Helper()
+	ctx := t.Context()
+	sv, err := store.GetStateVersion(ctx, workspace.StateVersionID(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, err := store.ListClaims(ctx, sv.Workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var claimID string
+	for _, c := range claims {
+		if c.JobID == sv.Origin.Job {
+			claimID = c.ID
+		}
+	}
+	sv.ClientEncrypted = workspace.NewClientEncrypted(false)
+	sv.FinalizedAt = time.Now()
+	sv.Status = workspace.StatusFinalized
+	commit := workspace.ClaimFinalize{Expect: workspace.StateVersionID(base), ClaimID: claimID, Now: time.Time{}}
+	if err = store.FinalizeStateVersionForClaim(ctx, sv, fence, commit); !errors.Is(err, audit.ErrInvalidEntry) {
+		t.Fatalf("invalid audit = %v", err)
+	}
+	sv.Sealed = false
+	commit.Now = time.Now()
+	if err = store.FinalizeStateVersionForClaim(ctx, sv, fence, commit); !errors.Is(err, workspace.ErrSealedContent) {
+		t.Fatalf("unsealed = %v", err)
+	}
+	stored, err := store.GetStateVersion(ctx, sv.ID)
+	if err != nil || stored.Status != workspace.StatusPending {
+		t.Fatalf("version status = %s, error %v", stored.Status, err)
 	}
 }

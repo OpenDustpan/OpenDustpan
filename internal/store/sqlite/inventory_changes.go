@@ -248,3 +248,41 @@ func namespaceID(ctx context.Context, q *db.Queries, ns namespace.Name) (string,
 
 	return id, true, nil
 }
+
+// VersionHistory returns the identifiers of the finalized versions through at.
+func (s *Store) VersionHistory(
+	ctx context.Context,
+	ns namespace.Name,
+	unitID string,
+	at time.Time,
+) ([]inventory.VersionRecord, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.queries.ListStateVersionHistory(
+		ctx,
+		db.ListStateVersionHistoryParams{Namespace: ns.String(), WorkspaceID: unitID, AtMs: codec.Millis(at)},
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list version history: %w", err)
+	}
+	versions := make([]inventory.VersionRecord, 0, len(rows))
+	for _, r := range rows {
+		label := r.ClaimID
+		if label == "" {
+			label = "no claim"
+		}
+		versions = append(
+			versions,
+			inventory.VersionRecord{
+				VersionID:       r.ID,
+				ParentVersionID: r.ParentVersionID,
+				BaseVersionID:   r.BaseVersionID,
+				JobID:           r.OriginJob,
+				ClaimID:         r.ClaimID,
+				ClaimLabel:      label,
+				FinalizedAtMs:   r.FinalizedAtMs,
+			},
+		)
+	}
+	return versions, nil
+}
