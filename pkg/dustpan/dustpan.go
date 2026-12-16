@@ -2084,7 +2084,7 @@ func newWorkspaceService(
 		return nil, fmt.Errorf("workspace service: %w", err)
 	}
 
-	workspaces, err := workspace.NewService(workspace.Config{
+	config := workspace.Config{
 		BlobSweep: workspace.SweepAccess{
 			Principal: sweepPrincipal, Authorizer: cfg.authorizer, Audit: sweepAudit,
 		},
@@ -2102,7 +2102,13 @@ func newWorkspaceService(
 		ManualLocks:        locks,
 		BlobGuard:          cfg.blobGuard,
 		OnDeleteWait:       blobDeleteWait(cfg.observed),
-	})
+	}
+	var workspaces *workspace.Service
+	if claims, ok := cfg.workspaceStore.(workspace.ClaimStore); ok {
+		workspaces, err = workspace.NewServiceWithClaims(config, claims)
+	} else {
+		workspaces, err = workspace.NewService(config)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("workspace service: %w", err)
 	}

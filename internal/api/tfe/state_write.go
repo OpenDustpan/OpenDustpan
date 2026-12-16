@@ -11,10 +11,11 @@ import (
 	"strconv"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/tofuunit"
 	"opendustpan.org/opendustpan/internal/bodygate"
+	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/token"
-	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -351,6 +352,7 @@ func (h *Handler) uploadState(
 
 	tok, err := parseUploadToken(r)
 	if err != nil {
+		h.recordCapabilityDenial(r, "invalid upload capability format")
 		h.writeError(ctx, w, err)
 
 		return
@@ -360,6 +362,9 @@ func (h *Handler) uploadState(
 
 	ns, checkErr := h.workspaces.CheckUpload(ctx, id, tok)
 	if checkErr != nil {
+		if errors.Is(checkErr, workspace.ErrUploadDenied) {
+			h.recordCapabilityDenial(r, "upload capability check failed")
+		}
 		h.writeError(ctx, w, checkErr)
 
 		return
@@ -382,12 +387,14 @@ func (h *Handler) uploadState(
 
 	ctx = workspace.WithBudget(ctx, release)
 
-	if _, err := h.workspaces.Upload(ctx, id, tok, r.Body); err != nil {
+	if _, err := h.workspaces.MergeStateUpload(ctx, id, tok, r.Body); err != nil {
 		// The server audits each call that reaches it, a refusal included. A
 		// refusal whose entry is lost answers 500, never the refusal alone.
-		if errors.Is(err, workspace.ErrUploadDenied) {
-			if auditErr := h.appendUploadDenial(r, id, err); auditErr != nil {
-				h.failAudit(ctx)
+		if reason := uploadDenialReason(err); reason != "" {
+			if auditErr := h.appendUploadDenial(r, id, reason, err); auditErr != nil {
+				if !errors.Is(auditErr, errUploadAudit) {
+					h.failAudit(ctx)
+				}
 				h.writeInternal(ctx, w)
 
 				return
@@ -402,22 +409,47 @@ func (h *Handler) uploadState(
 	w.WriteHeader(http.StatusOK)
 }
 
-// appendUploadDenial writes the audit entry of an upload that the service
-// refused with ErrUploadDenied after the capability check of the route
-// passed, such as a retry of a version with no upload receipt or a retry with
-// other content. The upload carries no sign-in, so the subject is the holder
-// that declared the version and got its capability. The reason is the text of
-// the refusal. It returns an error when it cannot read the version or write
-// the entry, so the caller fails closed.
-func (h *Handler) appendUploadDenial(r *http.Request, id workspace.StateVersionID, refusal error) error {
+const stateUploadCapabilitySubject = "state-upload-capability"
+
+func (h *Handler) recordCapabilityDenial(r *http.Request, reason string) {
+	var p identity.Principal
+	p.Subject = stateUploadCapabilitySubject
+	h.guard.RecordKeyed(
+		r.Context(),
+		r,
+		p,
+		refusal.Denial{
+			Action:       identity.ActionUnitWrite,
+			Object:       identity.ServerObject(),
+			Reason:       reason,
+			ReasonWithin: nil,
+			Window:       0,
+		},
+		refusal.KeyHint{Code: "", ByClient: true},
+	)
+}
+
+func uploadDenialReason(err error) string {
+	if c, ok := classifyMerge(err); ok {
+		return c.code
+	}
+	if errors.Is(err, workspace.ErrUploadDenied) {
+		return err.Error()
+	}
+	return ""
+}
+
+// appendUploadDenial attributes a verified capability to its stored holder.
+// The version can still be pending when the merge fails.
+func (h *Handler) appendUploadDenial(r *http.Request, id workspace.StateVersionID, reason string, cause error) error {
 	ctx := r.Context()
 
-	sv, err := h.workspaces.ReadState(ctx, id)
+	actor, err := h.workspaces.UploadActor(ctx, id)
 	if err != nil {
 		return fmt.Errorf("read state version %s for the denial entry: %w", id, err)
 	}
 
-	ws, err := h.workspaces.GetByID(ctx, sv.Workspace)
+	ws, err := h.workspaces.GetByID(ctx, actor.Workspace)
 	if err != nil {
 		return fmt.Errorf("read workspace of state version %s for the denial entry: %w", id, err)
 	}
@@ -431,16 +463,29 @@ func (h *Handler) appendUploadDenial(r *http.Request, id workspace.StateVersionI
 	// that the version recorded at create. The other facts of a principal
 	// stay empty: no credential signed this request in.
 	holder := identity.Principal{
-		Subject: sv.Holder, DisplayName: "", Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
+		Subject: actor.Holder, DisplayName: "", Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
 		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: "", Credential: "",
-		JobID: sv.Origin.Job,
+		JobID: actor.Job,
 	}
 
-	return h.rules().Append(ctx, tofuunit.Entry(r, holder, obj, tofuunit.Detail{
-		At: time.Now().UTC(), Action: identity.ActionUnitWrite, Version: sv.ID.String(), ValuePath: "",
-		Kind: audit.KindChange, Outcome: audit.OutcomeDenied, Reason: refusal.Error(),
-	}))
+	code := errcode.StateVersionUploadDenied
+	if class, ok := classifyMerge(cause); ok {
+		code = class.code
+	}
+	if !h.guard.RecordVersion(
+		ctx,
+		r,
+		holder,
+		refusal.Denial{Action: identity.ActionUnitWrite, Object: obj, Reason: reason, ReasonWithin: nil, Window: 0},
+		refusal.KeyHint{Code: code, ByClient: false},
+		id.String(),
+	) {
+		return errUploadAudit
+	}
+	return nil
 }
+
+var errUploadAudit = errors.New("record the upload refusal")
 
 // uploadJSONState serves PUT /api/v2/json-state-uploads/{id}/{token}. It
 // carries no Authorization header: the token in the path is the credential.

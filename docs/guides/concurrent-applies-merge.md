@@ -1,0 +1,31 @@
+# Merge OpenTofu state uploads
+
+Each runner job registers an apply claim for the resource instances in its
+plan. The claim names the base state version that the plan used. When the
+job reads the current state, it gets that base, even after another job
+commits. A caller without a claim reads the latest state.
+
+Use the job credential when you create a state version. Upload the state
+to the URL in the response. Keep that URL private. The server uses the job
+from creation to find the claim. An upload cannot select another claim.
+
+For example, two jobs plan from serial 4. One changes instance A and the
+other changes instance B. The first upload commits serial 5. The second
+upload keeps A and adds the change to B at serial 6. A retry with the same
+content and upload URL does not add another version.
+
+## If the upload fails
+
+- For 409 `claim.ended`, `state-version.base-superseded` or
+  `state-version.instance-conflict`, run `tofu plan` again from the latest
+  state. Review the plan before you apply it.
+- For 423 `state-version.whole-unit-locked`, wait for the other apply to
+  finish. Use the workspace lock for a change that the server cannot merge.
+  Examples include a provider or lineage change, a data resource, an
+  encrypted state file and changes to top-level fields such as outputs.
+- For 403 `state-version.upload-denied`, check that the upload URL belongs
+  to this version. Do not reuse a URL for different content.
+
+The audit log records the holder of a verified upload that the server
+refuses. If the capability check fails, the installation audit log records
+`state-upload-capability`. It does not record the URL.

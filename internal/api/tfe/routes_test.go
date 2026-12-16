@@ -294,6 +294,22 @@ func newObjectHandler(t *testing.T, authz identity.Authorizer) *tfe.Handler {
 // workspace.ErrAlreadyExists for the existing web name.
 type stubWorkspaces struct{}
 
+func (rstubWorkspaces stubWorkspaces) ReadStateForClaim(
+	ctx context.Context,
+	id workspace.ID,
+	_ string,
+) (workspace.StateVersion, error) {
+	return rstubWorkspaces.Current(ctx, id)
+}
+
+func (rstubWorkspaces stubWorkspaces) UploadActor(
+	ctx context.Context,
+	id workspace.StateVersionID,
+) (workspace.UploadActor, error) {
+	sv, err := rstubWorkspaces.ReadState(ctx, id)
+	return workspace.UploadActor{Workspace: sv.Workspace, Holder: sv.Holder, Job: sv.Origin.Job}, err
+}
+
 func (stubWorkspaces) GetWorkspaceByID(_ context.Context, id workspace.ID) (workspace.Workspace, error) {
 	return stubWorkspaceByID(id)
 }
@@ -490,7 +506,7 @@ func (stubWorkspaces) BeginStateInCollection(
 
 // Upload denies every content upload: route tests never reach it with a
 // valid capability.
-func (stubWorkspaces) Upload(
+func (stubWorkspaces) MergeStateUpload(
 	_ context.Context, _ workspace.StateVersionID, _ token.Token, _ io.Reader,
 ) (workspace.StateVersion, error) {
 	return workspace.StateVersion{}, workspace.ErrUploadDenied
@@ -1843,6 +1859,22 @@ func TestErrorDocuments(t *testing.T) {
 // the 500 path stays covered now that the workspace service is required.
 type errorWorkspaces struct{}
 
+func (rerrorWorkspaces errorWorkspaces) ReadStateForClaim(
+	ctx context.Context,
+	id workspace.ID,
+	_ string,
+) (workspace.StateVersion, error) {
+	return rerrorWorkspaces.Current(ctx, id)
+}
+
+func (rerrorWorkspaces errorWorkspaces) UploadActor(
+	ctx context.Context,
+	id workspace.StateVersionID,
+) (workspace.UploadActor, error) {
+	sv, err := rerrorWorkspaces.ReadState(ctx, id)
+	return workspace.UploadActor{Workspace: sv.Workspace, Holder: sv.Holder, Job: sv.Origin.Job}, err
+}
+
 func (errorWorkspaces) Create(_ context.Context, _ workspace.Ref, _ workspace.Placement) (workspace.Workspace, error) {
 	return workspace.Workspace{}, errTestInternal
 }
@@ -1907,7 +1939,7 @@ func (errorWorkspaces) BeginStateInCollection(
 	return workspace.PendingState{}, errTestInternal
 }
 
-func (errorWorkspaces) Upload(
+func (errorWorkspaces) MergeStateUpload(
 	_ context.Context, _ workspace.StateVersionID, _ token.Token, _ io.Reader,
 ) (workspace.StateVersion, error) {
 	return workspace.StateVersion{}, errTestInternal

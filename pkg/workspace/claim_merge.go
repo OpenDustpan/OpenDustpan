@@ -28,7 +28,7 @@ var ErrBaseSuperseded = errors.New("base state version is superseded")
 var ErrInstanceConflict = errors.New("upload changes an instance changed after the base")
 
 // ErrWholeUnitLocked reports that a strict whole-unit case holds the whole
-// workspace lock.
+// workspace lock. Code rule: docs/reference/code-rules.md lists it.
 var ErrWholeUnitLocked = errors.New("workspace holds the whole-unit lock")
 
 // errBadState reports malformed state. It matches ErrInvalidState.
@@ -1233,4 +1233,22 @@ func (s *Service) computeMerge(
 		return nil, nil, docsErr
 	}
 	return mergeClaimState(resolution.merge, docs.base, docs.cur, uploadDoc, mergeStrictOptions{forced: sv.Force})
+}
+
+// UploadActor identifies the holder of a state upload for the audit log.
+type UploadActor struct {
+	Workspace ID
+	Holder    string
+	Job       string
+}
+
+// UploadActor reads the workspace, holder and job for the audit of a verified
+// upload. A pending version has no readable state. Missing versions return
+// ErrStateVersionNotFound.
+func (s *Service) UploadActor(ctx context.Context, id StateVersionID) (UploadActor, error) {
+	sv, err := s.states.GetStateVersion(ctx, id)
+	if err != nil {
+		return UploadActor{}, fmt.Errorf("read upload holder: %w", err)
+	}
+	return UploadActor{Workspace: sv.Workspace, Holder: sv.Holder, Job: sv.Origin.Job}, nil
 }

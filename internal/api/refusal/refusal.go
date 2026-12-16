@@ -258,13 +258,22 @@ func (r *Recorder) Record(ctx context.Context, req *http.Request, p identity.Pri
 func (r *Recorder) RecordKeyed(
 	ctx context.Context, req *http.Request, p identity.Principal, d Denial, hint KeyHint,
 ) {
+	r.RecordVersion(ctx, req, p, d, hint, "")
+}
+
+// RecordVersion records a refusal for a server-issued version ID. It returns
+// true if the recorder wrote the entry or counted it in the current window.
+// A caller that requires a durable denial can fail closed on a write error.
+func (r *Recorder) RecordVersion(
+	ctx context.Context, req *http.Request, p identity.Principal, d Denial, hint KeyHint, version string,
+) bool {
 	obj := d.Object
 
 	// A guest has no subject. The adapters authenticate a caller before they
 	// check its routes, so a guest reaches here only through a bug, and it
 	// writes nothing.
 	if p.Subject == "" {
-		return
+		return false
 	}
 
 	// The writes outlive the request: a canceled request context must not lose
@@ -294,25 +303,29 @@ func (r *Recorder) RecordKeyed(
 	defer r.flushAfter(ctx, decision.Flush)
 
 	if !decision.Write {
-		return
+		return true
 	}
 
 	if decision.Overflow {
 		if !r.write(ctx, overflowEntry(decision.Suppressed)) {
 			r.limiter.Release(key, decision)
+			return false
 		}
 
-		return
+		return true
 	}
 
 	entry := deniedEntry(ctx, req, p, d, scope)
+	entry.Version = version
 	entry.Reason = reasonOf(req, d, decision.Suppressed, decision.Network)
 
 	if !r.writeTarget(ctx, target, entry) {
 		// Give the write back, so the next refusal of this key writes an entry
 		// and a failed append never hides the refusals of its window.
 		r.limiter.Release(key, decision)
+		return false
 	}
+	return true
 }
 
 // ipv6KeyBits is the length of the prefix that the key of an IPv6 client holds.
