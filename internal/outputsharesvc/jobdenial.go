@@ -25,6 +25,10 @@ const maxEntryIDBytes = 128
 // valid name or ID. The entry never holds request text that failed its check.
 const invalidPathValue = "(invalid)"
 
+// unknownPathValue stands in an audit entry for the namespace of a request
+// path that names no namespace.
+const unknownPathValue = "(unknown)"
+
 // jobKey returns the key of the denial budget of the job token of p. The scope
 // is the namespace of the job, where the count of an ended window goes. It is
 // empty when the job is not known; that count then goes to the installation.
@@ -190,7 +194,7 @@ func (c *Checker) appendEntry(ctx context.Context, e audit.Entry) error {
 	return nil
 }
 
-// recordJobRefusal writes the denied entry of a job read that a check refuses
+// writeJobRefusal writes the denied entry of a job read that a check refuses
 // before the checker can name a producer: a job that is not live, a unit of
 // another namespace than the job, or a unit that does not exist. The caller
 // answers the same 404 in each case, and nothing of the entry reaches the job.
@@ -199,7 +203,7 @@ func (c *Checker) appendEntry(ctx context.Context, e audit.Entry) error {
 // administrators own the outputs that the job tried to read. Else it goes to
 // the namespace of the job, and else to the installation. It names the job,
 // the token ID, the path namespace and unit ID, and the check.
-func (c *Checker) recordJobRefusal(
+func (c *Checker) writeJobRefusal(
 	ctx context.Context,
 	p identity.Principal,
 	pathNamespace, unitID, check string,
@@ -220,11 +224,7 @@ func (c *Checker) recordJobRefusal(
 
 	// The path values are request text: check each one against its
 	// allowlist before it goes into an entry.
-	path, pathErr := namespace.ParseName(pathNamespace)
-	pathText := invalidPathValue
-	if pathErr == nil {
-		pathText = path.String()
-	}
+	path, pathOK, pathText := pathNamespaceText(pathNamespace)
 
 	idText := invalidPathValue
 	if ident.Valid(unitID, maxEntryIDBytes) {
@@ -248,7 +248,7 @@ func (c *Checker) recordJobRefusal(
 	e.Reason = fmt.Sprintf("%s%s for job %s on unit %s of namespace %s",
 		denialReasonPrefix, check, jobText, idText, pathText)
 	candidates := []namespace.Name{jobNamespace}
-	if pathErr == nil {
+	if pathOK {
 		candidates = []namespace.Name{path, jobNamespace}
 	}
 	e.Namespace = c.refusalScope(ctx, candidates)
@@ -256,6 +256,25 @@ func (c *Checker) recordJobRefusal(
 	err := c.writeLimited(ctx, c.jobs.limiter, jobKey(p, jobNamespace), e)
 	if err != nil && !errors.Is(err, ErrJobReadLimited) {
 		c.logger.WarnContext(ctx, "audit entry of a refused job output read failed", slog.String("check", check))
+	}
+}
+
+// pathNamespaceText checks the namespace of a request path against its
+// allowlist. It returns the name and true when it passes, and the text that an
+// audit entry shows for it: the name, unknownPathValue for a path with no
+// namespace, or invalidPathValue. The entry never holds request text that
+// failed its check.
+func pathNamespaceText(raw string) (namespace.Name, bool, string) {
+	path, err := namespace.ParseName(raw)
+	switch {
+	case err == nil:
+		return path, true, path.String()
+	case raw == "":
+		// A TFE route names a workspace or a state version by its ID
+		// alone, so the request path holds no namespace.
+		return "", false, unknownPathValue
+	default:
+		return "", false, invalidPathValue
 	}
 }
 
@@ -276,6 +295,19 @@ func (c *Checker) refusalScope(ctx context.Context, candidates []namespace.Name)
 	return audit.ServerScope
 }
 
+// RecordJobRefusal records the denied entry of a job read that a route
+// refuses before the checker, as Reader.JobRefusal does. A route that names
+// the unit by its ID alone passes an empty pathNamespace: the entry then goes
+// to the namespace of the job. A principal that is not a job gets no entry
+// here; the route records its refusal.
+func (c *Checker) RecordJobRefusal(ctx context.Context, p identity.Principal, pathNamespace, id, check string) {
+	if p.JobTokenID() == "" {
+		return
+	}
+
+	c.writeJobRefusal(ctx, p, pathNamespace, id, check)
+}
+
 // JobRefusal records the denied entry of a job read that a route refuses
 // before the checker, with the check that refused it: outputshare.CheckCaller
 // for a job that is not live or a unit of another namespace,
@@ -288,5 +320,5 @@ func (r *Reader) JobRefusal(ctx context.Context, p identity.Principal, pathNames
 		return
 	}
 
-	c.recordJobRefusal(ctx, p, pathNamespace, unitID, check)
+	c.writeJobRefusal(ctx, p, pathNamespace, unitID, check)
 }
