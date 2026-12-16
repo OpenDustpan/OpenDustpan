@@ -129,7 +129,7 @@ func (e *Env) JoinFakeRunner(ctx context.Context, tb testing.TB, ns, poolID, nam
 func (e *Env) JoinFakeRunnerAs(ctx context.Context, tb testing.TB, j RunnerJoin) *FakeRunner {
 	tb.Helper()
 
-	ns, poolID, name := j.Namespace, j.Pool, j.Name
+	ns, poolID := j.Namespace, j.Pool
 
 	var created struct {
 		Token string `json:"token"`
@@ -143,15 +143,23 @@ func (e *Env) JoinFakeRunnerAs(ctx context.Context, tb testing.TB, j RunnerJoin)
 		&created,
 	)
 
+	return e.JoinWithToken(ctx, tb, j, created.Token)
+}
+
+// JoinWithToken signs a join with a token from a guide command.
+func (e *Env) JoinWithToken(ctx context.Context, tb testing.TB, j RunnerJoin, token string) *FakeRunner {
+	tb.Helper()
+	poolID, name := j.Pool, j.Name
+
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		tb.Fatalf("generate the key of the runner: %v", err)
 	}
 
 	req := protocol.JoinRequest{
-		Token: created.Token, Pool: poolID, Name: name, Kind: string(runner.KindMachine),
+		Token: token, Pool: poolID, Name: name, Kind: string(runner.KindMachine),
 		Isolation: string(runner.IsolationGVisor), Labels: j.Labels, PublicKey: pub,
-		Proof: ed25519.Sign(priv, runner.JoinChallenge(e.URL, poolID, name, created.Token)),
+		Proof: ed25519.Sign(priv, runner.JoinChallenge(e.URL, poolID, name, token)),
 	}
 
 	raw, err := json.Marshal(req)

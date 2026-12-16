@@ -45,13 +45,15 @@ const namespaceRequestTimeout = 30 * time.Second
 
 // namespaceFlags holds the settings of the namespace create subcommand.
 type namespaceFlags struct {
-	server string
-	caFile string
+	server     string
+	caFile     string
+	allowTLS12 bool
 }
 
 func (f *namespaceFlags) register(fs *flag.FlagSet) {
 	cli.ByFlag("server").String(fs, &f.server)
 	cli.ByFlag("ca-file").String(fs, &f.caFile)
+	cli.ByFlag("allow-tls12").Bool(fs, &f.allowTLS12)
 }
 
 // namespaceCreateRequest is the create body: the name of the namespace.
@@ -128,7 +130,7 @@ func CreateNamespace(ctx context.Context, args []string, stdout, stderr io.Write
 		return err
 	}
 
-	client, err := newBackupHTTPClient(f.caFile, "run opendustpan namespace create again", stderr)
+	client, err := newBackupHTTPClient(f.caFile, "run opendustpan namespace create again", f.allowTLS12, stderr)
 	if err != nil {
 		return err
 	}

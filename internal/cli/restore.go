@@ -8,7 +8,7 @@ func RestoreCommand(run RunFunc) Command {
 	return Command{
 		Path:     []string{commandRestore},
 		Synopsis: "Restore a backup from the server target into the installation.",
-		Settings: SettingsFor("server", "ca-file", "backup", "check-only", "force"),
+		Settings: SettingsFor("server", "ca-file", "allow-tls12", "backup", "check-only", "force"),
 		Run:      run,
 	}
 }

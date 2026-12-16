@@ -14,8 +14,8 @@ import (
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
-// ownStatusEnv makes five own tokens of the signed-in person and returns the
-// IDs by name: a disabled, a revoked, an expired, an expiring and an active
+// ownStatusEnv makes six own tokens of the signed-in person and returns the
+// IDs by name: a disabled, a revoked, an expired, two expiring and a far
 // token.
 func ownStatusEnv(t *testing.T) (signInEnv, *http.Cookie, map[string]string) {
 	t.Helper()
@@ -88,7 +88,8 @@ func ownStatusEnv(t *testing.T) (signInEnv, *http.Cookie, map[string]string) {
 
 	mk("revoked", 30*24*time.Hour)
 	mk("expired", time.Hour)
-	mk("expiring", 7*24*time.Hour+3*time.Hour)
+	mk("imminent", 2*24*time.Hour+3*time.Hour)
+	mk("expiring", 13*24*time.Hour+3*time.Hour)
 	mk("active", 100*24*time.Hour)
 
 	ids["other-expired"] = otherPersonEndedToken(t, e, svc)
@@ -193,10 +194,10 @@ func TestOwnTokenListStatusFilter(t *testing.T) {
 		query string
 		want  []string
 	}{
-		{"", []string{"active", "disabled", "expired", "expiring", "revoked"}},
-		{"?status=", []string{"active", "disabled", "expired", "expiring", "revoked"}},
-		{"?status=active", []string{"active", "expiring"}},
-		{"?status=expiring", []string{"expiring"}},
+		{"", []string{"active", "disabled", "expired", "expiring", "imminent", "revoked"}},
+		{"?status=", []string{"active", "disabled", "expired", "expiring", "imminent", "revoked"}},
+		{"?status=active", []string{"active", "expiring", "imminent"}},
+		{"?status=expiring", []string{"expiring", "imminent"}},
 		{"?status=ended", []string{"disabled", "expired", "revoked"}},
 	} {
 		code, got := list(tc.query)
@@ -212,6 +213,54 @@ func TestOwnTokenListStatusFilter(t *testing.T) {
 	} {
 		if code, got := list(query); code != http.StatusBadRequest || len(got) != 0 {
 			t.Errorf("GET me/tokens%s = %d %v, want 400 and no token", query, code, got)
+		}
+	}
+}
+
+// TestOwnTokenListWarningFields checks the count and warning together.
+// A missing field differs from an explicit null for an ended token.
+func TestOwnTokenListWarningFields(t *testing.T) {
+	t.Parallel()
+
+	e, sess, ids := ownStatusEnv(t)
+	rec := e.sendWithSession(t, http.MethodGet, sess, "/api/dustpan/v1/me/tokens", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list own tokens = %d, want 200", rec.Code)
+	}
+
+	type warningToken struct {
+		ID      string          `json:"id"`
+		Days    json.RawMessage `json:"expiresInDays"`
+		Warning string          `json:"expiryWarning"`
+	}
+	var page struct {
+		Tokens []warningToken `json:"tokens"`
+	}
+	decodeInto(t, rec.Body.String(), &page)
+
+	byID := make(map[string]warningToken, len(page.Tokens))
+	for _, tok := range page.Tokens {
+		byID[tok.ID] = tok
+	}
+
+	for _, tc := range []struct{ name, days, warning string }{
+		{"active", "100", "none"},
+		{"expiring", "13", "soon"},
+		{"imminent", "2", "imminent"},
+		{"expired", "null", "none"},
+		{"revoked", "null", "none"},
+		{"disabled", "null", "none"},
+	} {
+		tok := byID[ids[tc.name]]
+		if string(tok.Days) != tc.days || tok.Warning != tc.warning {
+			t.Errorf(
+				"%s: expiresInDays = %s, expiryWarning = %q, want %s and %q",
+				tc.name,
+				tok.Days,
+				tok.Warning,
+				tc.days,
+				tc.warning,
+			)
 		}
 	}
 }

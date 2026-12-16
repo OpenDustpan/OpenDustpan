@@ -39,14 +39,16 @@ var ErrBackupID = errors.New("backup id is missing: set --backup <id>")
 // DUSTPAN_ADMIN_TOKEN, never from a flag. The target is a server setting,
 // so the command sends no target.
 type backupCheckFlags struct {
-	server string
-	caFile string
-	id     string
+	server     string
+	caFile     string
+	allowTLS12 bool
+	id         string
 }
 
 func (f *backupCheckFlags) register(fs *flag.FlagSet) {
 	cli.ByFlag("server").String(fs, &f.server)
 	cli.ByFlag("ca-file").String(fs, &f.caFile)
+	cli.ByFlag("allow-tls12").Bool(fs, &f.allowTLS12)
 	cli.ByFlag("backup").String(fs, &f.id)
 }
 
@@ -106,7 +108,7 @@ func BackupCheck(ctx context.Context, args []string, stdout, stderr io.Writer) e
 		return err
 	}
 
-	client, err := newBackupHTTPClient(f.caFile, "run opendustpan backup check again", stderr)
+	client, err := newBackupHTTPClient(f.caFile, "run opendustpan backup check again", f.allowTLS12, stderr)
 	if err != nil {
 		return err
 	}

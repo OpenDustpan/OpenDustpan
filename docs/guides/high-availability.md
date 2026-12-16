@@ -165,6 +165,13 @@ Any instance answers the state, because the state is in the database.
 Use an S3-compatible backup target.
 A `dir:` target is on the disk of one host, and a restore on another instance does not find the backups.
 
+On 16 December 2026, we tested a backup of 512 MiB of checkpoint data.
+Three instances shared PostgreSQL 18 and MinIO on one host.
+We paused the second blob upload to the backup target and sent SIGKILL to the worker that held the claim.
+Another worker took over after one lease expiry.
+The backup reached `succeeded` 37.269 seconds after the kill.
+`opendustpan backup check` reported a complete backup before and after we restarted the stopped instance.
+
 While a backup or a restore runs, the server does not delete a blob that it can need.
 The delete waits.
 So a long backup keeps unused blobs in the store for longer.

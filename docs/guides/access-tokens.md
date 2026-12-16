@@ -300,8 +300,15 @@ Before a token expires, the server gives a warning in three places:
 - The CLI prints one warning for each command when the header is present. The
   warning does not name the token.
 
-This release does not send an email or a console banner about an expiring token.
-To find the tokens that expire soon, list them with `status=expiring`.
+To find your active tokens that expire within 14 days, use
+`GET /api/dustpan/v1/me/tokens?status=expiring`. Check `expiresInDays` and
+`expiryWarning` for each token. If the answer has a nonempty `nextPageToken`,
+pass it as `pageToken` with the same filter to see the next page.
+
+This release does not send an email. If the access tokens page in the console
+cannot load the warning banner, use the same request to check your tokens.
+
+An administrator can list expiring tokens across the server:
 
 ```sh
 curl -s -H "Authorization: Bearer $TOKEN" \

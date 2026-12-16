@@ -6,7 +6,7 @@ func BackupCommand(run RunFunc) Command {
 	return Command{
 		Path:     []string{commandBackup},
 		Synopsis: "Back up the installation through the server.",
-		Settings: SettingsFor("server", "ca-file"),
+		Settings: SettingsFor("server", "ca-file", "allow-tls12"),
 		Run:      run,
 	}
 }
