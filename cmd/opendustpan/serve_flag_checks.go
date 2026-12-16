@@ -193,7 +193,14 @@ func (f *serveFlags) checkTLS12Flags() error {
 // buildTLSPolicy builds the TLS version policy from --allow-tls12 and
 // --tls12-destinations. An error names the flag and the variable of the list.
 func (f *serveFlags) buildTLSPolicy() (tlspolicy.Policy, error) {
-	policy, err := tlspolicy.New(f.allowTLS12, splitList(f.tls12Destinations))
+	return buildTLSPolicy(f.allowTLS12, f.tls12Destinations)
+}
+
+// buildTLSPolicy builds the TLS version policy of a command that opens the
+// store from the values of --allow-tls12 and --tls12-destinations. serve and
+// host create-temp-admin use it, so both apply the same rule to the database.
+func buildTLSPolicy(allowTLS12 bool, tls12Destinations string) (tlspolicy.Policy, error) {
+	policy, err := tlspolicy.New(allowTLS12, splitList(tls12Destinations))
 	if err != nil {
 		return tlspolicy.Policy{}, fmt.Errorf("%w: %w (DUSTPAN_TLS12_DESTINATIONS)", errTLS12Destinations, err)
 	}

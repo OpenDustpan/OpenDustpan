@@ -225,6 +225,13 @@ func openPostgresStore(ctx context.Context, dsn string, config storeConfig) (*Bu
 		return nil, errStoreDatabaseForm
 	}
 
+	// Defense in depth: serve and host create-temp-admin check the URL
+	// before the open, and postgres.Open refuses a fallback mode too; this
+	// check stays so that an SDK caller of OpenStore cannot skip it.
+	if err := CheckPostgreSQLTransport(dsn); err != nil {
+		return nil, err
+	}
+
 	st, err := postgres.Open(ctx, dsn, config.postgresOptions()...)
 	if err != nil {
 		return nil, fmt.Errorf("open postgres store: %w", err)

@@ -847,10 +847,28 @@ func checkDatabaseFlag(database string) error {
 
 		return nil
 	case strings.HasPrefix(database, "postgres://"), strings.HasPrefix(database, "postgresql://"):
-		return nil
+		return checkDatabaseTransport(database)
 	default:
 		return errUnknownBackend
 	}
+}
+
+// checkDatabaseTransport refuses a PostgreSQL URL whose sslmode can fall back
+// to plain text, before the store opens. A value of another form passes: the
+// form checks of the caller and of the store refuse it.
+// Defense in depth: dustpan.OpenStore and the PostgreSQL store refuse such a
+// URL too; this check stays so that serve and host create-temp-admin stop
+// before they open the store, and do not rely on those checks.
+func checkDatabaseTransport(database string) error {
+	if !strings.HasPrefix(database, "postgres://") && !strings.HasPrefix(database, "postgresql://") {
+		return nil
+	}
+
+	if err := dustpan.CheckPostgreSQLTransport(database); err != nil {
+		return fmt.Errorf("check --database: %w", err)
+	}
+
+	return nil
 }
 
 // isTerminal reports whether stdin and stderr are both character devices, so

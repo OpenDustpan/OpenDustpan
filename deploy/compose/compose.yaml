@@ -86,7 +86,10 @@ services:
       bucket:
         condition: service_completed_successfully
     environment:
-      DUSTPAN_DATABASE: postgres://dustpan:${OPENDUSTPAN_POSTGRES_PASSWORD:?run ./init.sh to make .env}@postgres:5432/dustpan
+      # The postgres service has no TLS and is on the private Compose network.
+      # The server refuses a URL with no sslmode, which can fall back to plain
+      # text, so the URL names sslmode=disable.
+      DUSTPAN_DATABASE: postgres://dustpan:${OPENDUSTPAN_POSTGRES_PASSWORD:?run ./init.sh to make .env}@postgres:5432/dustpan?sslmode=disable
       DUSTPAN_ADMIN_TOKEN: ${OPENDUSTPAN_ADMIN_TOKEN:?run ./init.sh to make .env}
       DUSTPAN_KEY_ENCRYPTION_KEY: ${OPENDUSTPAN_KEY_ENCRYPTION_KEY:?run ./init.sh to make .env}
       DUSTPAN_BLOB_STORE: s3://dustpan
