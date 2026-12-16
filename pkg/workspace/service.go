@@ -1444,7 +1444,7 @@ func (s *Service) Upload(
 // uploadVersionReader lets SQL stores fetch the namespace with the version.
 // The namespace is used only after the capability passes.
 type uploadVersionReader interface {
-	GetUploadVersion(context.Context, StateVersionID) (StateVersion, namespace.Name, error)
+	GetUploadVersion(ctx context.Context, id StateVersionID) (StateVersion, namespace.Name, error)
 }
 
 // CheckUpload reports whether the capability tok may upload state version id
