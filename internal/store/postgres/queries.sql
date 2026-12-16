@@ -5434,12 +5434,6 @@ WHERE n.name = sqlc.arg(namespace) AND r.kind = sqlc.arg(kind) AND r.name = sqlc
   AND r.system = sqlc.arg(system)
 ORDER BY r.version COLLATE "C";
 
--- name: MoveRegistryRelease :execrows
-UPDATE registry_releases SET release_state = sqlc.arg(target_state)
-WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace))
-  AND kind = sqlc.arg(kind) AND registry_releases.name = sqlc.arg(name) AND system = sqlc.arg(system)
-  AND version = sqlc.arg(version) AND release_state = sqlc.arg(previous_state);
-
 -- name: ListRegistryAddresses :many
 -- One page of the distinct addresses of a kind in a namespace, after the
 -- cursor (name, system). The caller reads one row more than the page size, so
@@ -5454,6 +5448,12 @@ GROUP BY r.name, r.system
 -- The order is by code point, whatever the collation of the database.
 ORDER BY r.name COLLATE "C", r.system COLLATE "C"
 LIMIT sqlc.arg(lim);
+
+-- name: MoveRegistryRelease :execrows
+UPDATE registry_releases SET release_state = sqlc.arg(target_state)
+WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace))
+  AND kind = sqlc.arg(kind) AND registry_releases.name = sqlc.arg(name) AND system = sqlc.arg(system)
+  AND version = sqlc.arg(version) AND release_state = sqlc.arg(previous_state);
 
 -- name: InsertRegistryKey :execrows
 -- The caller checks the fence in the same transaction. A key with the same

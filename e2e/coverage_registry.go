@@ -38,7 +38,7 @@ func (coverageRegistryService) OpenFile(
 	return 0, nil, registry.ErrNotFound
 }
 
-func (coverageRegistryService) ModuleReleases(
+func (coverageRegistryService) IndexedModuleReleases(
 	context.Context, registry.Address,
 ) ([]registry.Release, error) {
 	return nil, registry.ErrNotFound

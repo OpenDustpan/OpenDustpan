@@ -10,14 +10,27 @@ import (
 	"opendustpan.org/opendustpan/pkg/registry"
 )
 
+// checkRead checks that c may read the registry of ns. Each refusal writes
+// one entry in the installation scope through the denial limiter: a caller
+// without the read action must not write into the audit log of the namespace.
 func (s *Service) checkRead(ctx context.Context, c *Caller, ns namespace.Name) error {
 	if err := c.check(); err != nil {
+		s.denyServerLimited(ctx, c, identity.ActionRegistryRead, reasonUnauthenticated)
+
 		return err
 	}
+
+	// Defense in depth: the route authorizes registry:read before it calls the
+	// service. This check stays so that a new caller of the service, or a route
+	// that lost its check, cannot read releases or keys without the action. It
+	// does not rely on the route.
 	obj := identity.NamespaceObject(ns)
 	if err := s.authorizer.Authorize(ctx, c.Principal, identity.ActionRegistryRead, obj); err != nil {
+		s.refuseAuthorize(ctx, c, identity.ActionRegistryRead, reasonReadDenied, err)
+
 		return fmt.Errorf("authorize registry read: %w", err)
 	}
+
 	return nil
 }
 
@@ -39,6 +52,17 @@ func (s *Service) ShowRelease(
 	if err := s.checkRead(ctx, c, addr.Namespace); err != nil {
 		return registry.Release{}, err
 	}
+
+	// Defense in depth: the HTTP adapter parses the address and the version,
+	// and releaseAt checks the address again. This check stays so that a
+	// request that is not valid writes its refusal before any store read. It
+	// does not rely on the adapter or on releaseAt.
+	if addr.Validate() != nil || registry.ValidateVersion(version) != nil {
+		s.denyServerLimited(ctx, c, identity.ActionRegistryRead, reasonInvalidRequest)
+
+		return registry.Release{}, fmt.Errorf("%w: release address or version", registry.ErrInvalid)
+	}
+
 	return s.releaseAt(ctx, addr, version)
 }
 
@@ -57,6 +81,8 @@ func (s *Service) ListReleases(
 		return nil, err
 	}
 	if _, err := s.namespaces.GetNamespace(ctx, ns); err != nil {
+		s.refuseNamespace(ctx, c, identity.ActionRegistryRead, err)
+
 		return nil, notFound(err)
 	}
 	var out []registry.Release

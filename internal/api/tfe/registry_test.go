@@ -112,7 +112,7 @@ func fixtureModule() registry.Release {
 	}
 }
 
-func (f *fakeRegistry) ModuleReleases(_ context.Context, addr registry.Address) ([]registry.Release, error) {
+func (f *fakeRegistry) IndexedModuleReleases(_ context.Context, addr registry.Address) ([]registry.Release, error) {
 	if addr != fixtureModule().Address {
 		return nil, registry.ErrNotFound
 	}

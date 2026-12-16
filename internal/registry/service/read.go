@@ -175,6 +175,8 @@ func (s *Service) openAt(
 	}
 
 	if rel.State == registry.Revoked {
+		s.refuseRevokedFile(ctx, addr, version)
+
 		return File{}, nil, fmt.Errorf("%w: %s", registry.ErrRevoked, version)
 	}
 	file, ok := FileOf(rel, sum)
