@@ -50,10 +50,10 @@ The sealer SHALL seal with AES-256-GCM and a random 96-bit nonce, and the associ
 
 ### Requirement: The ring gives a purpose key for each declared purpose
 
-The ring SHALL give, for a declared purpose, a signing key from the version that seals now and a verifying key from each version that is not retired. Each purpose key SHALL be HKDF-SHA256 of its version with an info that names the purpose label and the key ID. A purpose key SHALL give a MAC only over the purpose label, the key ID and the payload.
+The ring SHALL give, for a declared purpose, a signing key from the version that seals now and a verifying key from each version that is not retired. Each purpose key SHALL be HKDF-SHA-256 of its version with the purpose label as the info and no salt, and the server SHALL NOT store it. A purpose key SHALL give a MAC only over the purpose label, the key ID and the payload.
 
 #### Scenario: Sign and verify with one version
-- **WHEN** a caller signs a payload with the signing key of `registry-plugin-url` and verifies it with the verifying key of the same purpose and key ID
+- **WHEN** a caller signs a payload with the signing key of `opendustpan plugin-download-url v1` and verifies it with the verifying key of the same purpose and key ID
 - **THEN** the verify succeeds
 
 #### Scenario: Verify after a rotation
@@ -61,7 +61,7 @@ The ring SHALL give, for a declared purpose, a signing key from the version that
 - **THEN** the verifying key of the earlier key ID still verifies the signature, and the signing key names the new version after its `SealsFrom`
 
 #### Scenario: MAC of another purpose
-- **WHEN** a MAC made with the key of `registry-plugin-url` is verified with the key of `registry-file-url` and the same key ID
+- **WHEN** a MAC made with the key of `opendustpan plugin-download-url v1` is verified with the key of the purpose of the tests only and the same key ID
 - **THEN** the verify fails with `ErrPurposeMAC`
 
 #### Scenario: Retired or unknown key ID
@@ -86,7 +86,7 @@ Only `pkg/session` SHALL declare a purpose, and no purpose label SHALL be a cook
 
 #### Scenario: Labels of the declared purposes
 - **WHEN** the test reads `session.Purposes()`
-- **THEN** it gets `registry-file-url` and `registry-plugin-url`, each label matches `^[a-z][a-z0-9-]{2,40}$`, and none is a cookie name or `dpop-nonce`
+- **THEN** it gets `opendustpan plugin-download-url v1` only, each label matches `^opendustpan [a-z][a-z0-9-]{2,40} v[1-9][0-9]*$`, and none is a cookie name or `dpop-nonce`
 
 ### Requirement: A session value and a URL token never stand for each other
 
@@ -122,7 +122,7 @@ A version that the next version superseded SHALL retire after the longest maximu
 
 #### Scenario: Read the ring
 - **WHEN** a holder of `server:manage-sign-in` reads `GET /api/server/session-keys`
-- **THEN** the answer is 200 with the versions, `rotation.periodDays` 30 with `periodLayer` `default` on a new installation, and the purposes `registry-file-url` and `registry-plugin-url`
+- **THEN** the answer is 200 with the versions, `rotation.periodDays` 30 with `periodLayer` `default` on a new installation, and the purpose `opendustpan plugin-download-url v1`
 
 #### Scenario: Read without the action
 - **WHEN** a token without `server:manage-sign-in` reads the ring

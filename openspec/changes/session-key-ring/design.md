@@ -6,9 +6,9 @@
 Numbered decisions:
 
 1. **The ring goes in `apiserver.Config`.** internal/api/server/server.go `Config` gets the NEW field `SessionKeys *session.Ring`. The routes `GET /api/server/session-keys` and `POST /api/server/session-keys/rotate` read it. A nil ring mounts neither route, as other optional fields of `Config` do. The ring is not a field of `apiserver.SignIn`, because many handlers run with `SignIn` nil, and the session-key routes are installation routes, not sign-in routes. `pkg/dustpan/area_installation.go` sets the field from the ring that `pkg/dustpan` makes at the start (task 2.8). (lead-approved 2026-12-07)
-2. **A purpose key comes from the version, never from a cookie path.** (owner, 2026-12-16) The signing key of a purpose is `HKDF-SHA256(secret = the version that seals now, salt = empty, info = "opendustpan/purpose-key/v1/" + label + "/" + key ID, length = 32)`. The verifying key of a key ID is the same derivation from that version, for each version that is not retired. The info string starts with a constant that no cookie seal uses, and a seal uses the version itself, never a derived key. So a cookie key and a purpose key are never the same key.
-3. **The purpose is in the MAC input too.** A purpose key gives a MAC only over `"opendustpan/purpose-mac/v1" 0x00 label 0x00 key ID 0x00 payload`. The caller gives only the payload. So a MAC of one purpose fails for another purpose even if one key were shared, and a payload of a token never collides with a seal, whose AEAD tag is over a different associated data.
-4. **The purposes are a closed set.** `session.Purpose` has one unexported field. Only `pkg/session` declares a value: `PurposeRegistryPluginURL` (`registry-plugin-url`) and `PurposeRegistryFileURL` (`registry-file-url`). The zero `Purpose` is refused with `ErrInvalid`. A test checks that each label matches `^[a-z][a-z0-9-]{2,40}$` and is not a cookie name, not `dpop-nonce`, and not the label of another purpose. A new use adds its label to `pkg/session` in its own change.
+2. **A purpose key comes from one version, with the label as the info.** (ADR 420 decisions 3 and 4) The signing key of a purpose is `hkdf.Key(sha256.New, secret = the version that seals now, salt = nil, info = the purpose label, length = 32)`. The verifying key of a key ID is the same derivation from that version, for each version that is not retired. A seal uses the version itself, never a derived key, so a cookie key and a purpose key are never the same key. The key is never stored: the ring computes it at each call (ADR 420 decision 3.4).
+3. **The purpose is in the MAC input too.** (ADR 420 decision 3.6) A purpose key gives an HMAC-SHA-256 only over `label 0x00 key ID 0x00 payload`. The caller gives only the payload. So a MAC of one purpose fails for another purpose even if one key were shared, and a payload of a token never collides with a seal, whose AEAD tag is over a different associated data.
+4. **The purposes are a closed set.** `session.Purpose` has one unexported field. Only `pkg/session` declares a value, one for each row of the catalog of ADR 420 decision 4 whose parent is a session key version: `PurposePluginDownloadURL` (`opendustpan plugin-download-url v1`). No function makes a `Purpose` from a string, so no label comes from input. The zero `Purpose` is refused with `ErrInvalid`. A test checks that each label matches `^opendustpan [a-z][a-z0-9-]{2,40} v[1-9][0-9]*$` and is not a cookie name, not `dpop-nonce`, and not the label of another purpose. The NEW file `pkg/session/export_test.go` declares a second purpose for the tests only (`opendustpan test-only v1`), so the tests of another purpose of the same parent run with one real purpose. A new use needs a new ADR row first (ADR 420 decision 4).
 5. **The key never leaves `pkg/session`.** `session.PurposeKey` has unexported fields, and no method returns the key bytes. Its `String`, `GoString` and `LogValue` give the purpose label and the key ID only. `Ring` keeps each unwrapped version in an unexported field and gives no method that returns a version. So the only code that reads a version or a purpose key is in `pkg/session`.
 6. **The sealer and the purpose keys refuse before the open.** Each key ID must match `^sk-[a-z0-9]{20}$` (the form of `ident.NewID`), checked by the NEW `session.ValidKeyID`. A key ID outside the form is `ErrCookieMalformed` for a cookie and `ErrInvalid` for a purpose key, and never starts a reload.
 7. **Rotation.** The reload loop of each replica adds a version when the version that seals is older than `session.keyRotationDays` days, or when this replica's seal count of it passes `KeySealCountRotate`. Two replicas that add at the same time both succeed: the newest version is the one with the latest `SealsFrom`, then the greater ID, and the earlier one never seals (its `SealsUntil` is the `SealsFrom` of the next). The first version at an empty start seals at once. A rotation without `retireAll` makes a version that seals after `KeySealDelay`.
@@ -33,8 +33,7 @@ func ValidKeyID(id string) error // NEW; ErrInvalid
 type Purpose struct{ /* unexported label */ }
 
 var (
-	PurposeRegistryPluginURL = Purpose{ /* "registry-plugin-url" */ }
-	PurposeRegistryFileURL   = Purpose{ /* "registry-file-url" */ }
+	PurposePluginDownloadURL = Purpose{ /* "opendustpan plugin-download-url v1" */ }
 )
 
 func (p Purpose) String() string // the label
@@ -131,7 +130,7 @@ type Rotation struct {
     "sealDelaySeconds": 300, "reloadIntervalSeconds": 60,
     "onDemandReloadMinSeconds": 10, "retireAfterSeconds": 604860
   },
-  "purposes": ["registry-file-url", "registry-plugin-url"]
+  "purposes": ["opendustpan plugin-download-url v1"]
 }
 ```
 
@@ -197,7 +196,7 @@ One table for each layer. Each row is a hostile test that sends the input straig
 | Step | Check | Hostile case |
 |---|---|---|
 | Boundary | `ValidKeyID`, a declared purpose | zero `Purpose`, key ID with the right prefix and the wrong length |
-| Encode or contain | HKDF info and MAC input carry the label | a MAC of `registry-plugin-url` given to `registry-file-url`; a sealed cookie value as a payload and a MAC; the derived key differs from the version and from each other purpose |
+| Encode or contain | HKDF info and MAC input carry the label | a MAC of `opendustpan plugin-download-url v1` given to the purpose of the tests only; a sealed cookie value as a payload and a MAC; the derived key differs from the version and from each other purpose |
 | Limit | MAC length exactly 32 | a 31-byte and a 33-byte MAC |
 | Authorize at use | a retired or unknown version gives no key | key ID of a retired version, of an unknown version |
 | Fail closed | `ErrPurposeMAC` on each mismatch; no key in a format | `%v`, `%#v`, `%+v` and `slog` of a key |
@@ -234,5 +233,6 @@ One table for each layer. Each row is a hostile test that sends the input straig
 ## Risks
 
 - A nonce collision after 2^32 seals of one version. The seal count of ADR 297 decision 9 adds a version at 2^27 on a replica.
-- `retireAll` ends each signed URL at once, not only the sessions. The docs page and the answer of the rotate route say so.
+- `retireAll` ends each signed URL at once, not only the sessions (ADR 420 decision 5). The docs page and the answer of the rotate route say so.
+- The token prefix of a purpose must differ from the prefix `v1.` of a sealed session value (ADR 420 decision 3.6). The consumer change owns its token format; the ring cannot check it. The draft design of `pulumi-plugin-signed-url` uses `v1.<payload>.<mac>`, so that change must take another prefix.
 - A consumer that puts the token in the cookie form could confuse a reader. The tests of decision 3 show that it cannot confuse the server.
