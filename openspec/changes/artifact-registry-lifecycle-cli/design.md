@@ -1,15 +1,15 @@
 ## Context
 
-Release life cycle and reads sit on the stored registry release. Earlier parts added publish, signature checks, and grants. This part adds state moves and reads. Provisional decision: three marks stand in for the four states of ADR 345 until the owner names them.
+Release life cycle and reads sit on the stored registry release. Earlier parts added publish, signature checks, and grants. This part adds state moves and reads. ADR 419 extends ADR 345 decision 1. Its four decisions apply to all three kinds of release.
 
 ## Decisions
 
-1. **Life cycle as one state type.** The stored release holds one state field. Only the yank and revoke constructors move it. A move out of revoked is refused. The owner names replace the provisional marks in one place.
-2. **API moves, CLI reads.** Yank and revoke run through the management API with the manage grant and a reason field. List, show, and keys list use the read grant. The CLI wraps the same API operations.
+1. **Life cycle as one state type.** The stored release holds one state field. Deprecate, yank and revoke move it. A move out of revoked is refused.
+2. **API moves, CLI reads.** Deprecate, yank and revoke run through the management API with the manage grant and a reason field. List, show, and keys list use the read grant. The CLI wraps the same API operations.
 
 ## Structure
 
-Unexported registry release state type. Only the yank and revoke constructors can make a moved value, and each rejects an unknown state and a move out of revoked.
+Validate each move in the same transaction as the audit entry. A repeat in the target state succeeds without a write. Yank means retracted.
 
 ## Risks
 
@@ -25,7 +25,7 @@ sequenceDiagram
 participant A as Namespace administrator
 participant M as management API
 participant S as store
-A->>M: yank or revoke with reason
+A->>M: deprecate, yank or revoke with reason
 M->>S: move state and write audit entry
 ```
 
@@ -33,9 +33,12 @@ States and transitions after this change:
 
 ```mermaid
 stateDiagram-v2
-published --> yanked
+published --> deprecated
+published --> retracted
+deprecated --> retracted
+deprecated --> revoked
 published --> revoked
-yanked --> revoked
+retracted --> revoked
 ```
 
 ## Quality attributes
@@ -74,6 +77,6 @@ Namespace administrator -> management API -> registry store and audit log; Tool 
 
 | Step | Failure | Retry | State after |
 | --- | --- | --- | --- |
-| Yank or revoke a release | Store write fails. | Retry the same call. | Release stays in the prior state with no audit entry. |
+| Deprecate, yank or revoke a release | Store write fails. | Retry the same call. | Release stays in the prior state with no audit entry. |
 | List after a move | Index read races the move. | Read the index again. | Index omits the version once the move commits. |
 | Download a revoked version | Download races the revoke. | Later downloads refuse with 409. | Release stays revoked and the audit entry records the move. |

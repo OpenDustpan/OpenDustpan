@@ -10,6 +10,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/ipallow"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/setting"
 )
 
@@ -44,7 +45,8 @@ type ipAllowlistLockStart struct {
 	// server keeps no settings: the switch is off and nothing locks it.
 	settings *setting.Service
 	// audit is the audit store of the installation scope, or nil.
-	audit audit.ServerStore
+	audit      audit.ServerStore
+	namespaces namespace.Store
 }
 
 // newIPAllowlistLockStart returns the start record of the lock of the IP
@@ -55,14 +57,18 @@ func newIPAllowlistLockStart(cfg *settings) ipAllowlistLockStart {
 		server = nil
 	}
 
-	return ipAllowlistLockStart{settings: newSettingService(cfg, cfg.namespaceStore), audit: server}
+	return ipAllowlistLockStart{
+		settings:   newSettingService(cfg, cfg.namespaceStore),
+		audit:      server,
+		namespaces: cfg.namespaceStore,
+	}
 }
 
 // recordIPAllowlistLock writes one WARN line and one audit entry in the
 // installation scope at each start when the static layer locks the switch of
 // the IP allowlists to off, so that an administrator can see why the setting
 // does not turn the lists on. A lock to on with a usable installation list
-// needs no record: the lists are on. A lock to on with no usable list stops the
+// can change the last lock record of a namespace. A lock to on with no usable list stops the
 // start. A lock to off with no audit store, or an append that fails, stops the
 // start: the lists are never locked off with no record.
 func (s *Server) recordIPAllowlistLock(ctx context.Context) error {
@@ -76,7 +82,10 @@ func (s *Server) recordIPAllowlistLock(ctx context.Context) error {
 	}
 
 	if item.Locked && item.Value == "true" {
-		return s.refuseIPAllowlistLockout(ctx, item)
+		if lockErr := s.refuseIPAllowlistLockout(ctx, item); lockErr != nil {
+			return lockErr
+		}
+		return s.ipLock.recordNamespaces(ctx, true)
 	}
 
 	if !item.Locked || item.Value != "false" {
@@ -96,6 +105,23 @@ func (s *Server) recordIPAllowlistLock(ctx context.Context) error {
 		return fmt.Errorf("record the IP allowlists locked off: %w", err)
 	}
 
+	return s.ipLock.recordNamespaces(ctx, false)
+}
+
+func (l ipAllowlistLockStart) recordNamespaces(ctx context.Context, on bool) error {
+	namespaces, err := l.namespaces.ListNamespaces(ctx)
+	if err != nil {
+		return fmt.Errorf("list namespaces for the IP allowlist lock: %w", err)
+	}
+	store, ok := l.namespaces.(audit.ConditionalAppender)
+	if !ok {
+		store = nil
+	}
+	for i := range namespaces {
+		if err := ipallow.RecordLock(ctx, store, namespaces[i].Fence(), on); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

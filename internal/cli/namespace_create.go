@@ -6,7 +6,7 @@ func NamespaceCreateCommand(run RunFunc) Command {
 	return Command{
 		Path:     []string{commandNamespace, commandCreate},
 		Synopsis: "Create a namespace on the server.",
-		Settings: SettingsFor("server", "ca-file"),
+		Settings: SettingsFor("server", "ca-file", "allow-tls12"),
 		Run:      run,
 	}
 }

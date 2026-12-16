@@ -1,6 +1,6 @@
 # TLS versions
 
-The listener of OpenDustpan uses TLS 1.3 by default. Outgoing connections
+The listener of OpenDustpan uses TLS 1.3 by default. Outgoing connections of the server
 accept TLS 1.2 or later until the release that applies the policy to them. An
 operator can allow TLS 1.2 on the listener with `--allow-tls12`. TLS 1.2 is the
 lowest version. No setting allows TLS 1.1 or TLS 1.0.
@@ -33,10 +33,17 @@ source of each setting. Read it with `GET /api/dustpan/v1/settings`.
 | `--allow-tls12` | The listener of the server. |
 | `--tls12-destinations` | No connection yet. The server checks each key at start. A key does not change the listener. |
 
-In this release, only the listener reads the TLS version policy. The
+On the server, only the listener reads the TLS version policy. The
 destination key is checked at start, and no outgoing connection reads it yet.
-Each outgoing connection accepts TLS 1.2 or later until the release that
+Each outgoing connection of the server accepts TLS 1.2 or later until the release that
 applies the policy to it.
+
+## CLI connections
+
+The CLI uses TLS 1.3 to connect to the server, with or without a CA file.
+For a command that takes `--ca-file`, set `--allow-tls12` or
+`DUSTPAN_ALLOW_TLS12=true` to allow TLS 1.2. The default is off.
+The local readiness probe always requires TLS 1.3 over HTTPS.
 
 ## Destination keys
 

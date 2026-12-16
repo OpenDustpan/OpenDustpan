@@ -56,7 +56,8 @@ open questions, reaches review, and the maintainer finds out by hand.
 - The NEW script `scripts/check-ai-pr-spec.sh` takes the body file and the
   commit file (the author email of each commit, from `git log --format`), and reads the change folders from the checkout. The NEW Makefile
   target `ai-pr-spec-check` runs it with `PR_BODY_FILE` and `PR_COMMITS_FILE`.
-  The NEW CI step in `.github/workflows/ci.yml` runs on `pull_request` only. It
+  The NEW step in `.github/workflows/pr-body-check.yml` runs on `pull_request`
+  only, also on an edit of the body, so an edit needs no new push. It
   passes the body through an environment variable, never through the shell
   text.
 - It is not part of `make check`, because it needs a pull request.

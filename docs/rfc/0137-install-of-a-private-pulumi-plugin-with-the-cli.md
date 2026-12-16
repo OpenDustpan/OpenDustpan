@@ -9,6 +9,13 @@ created: 2026-11-30
 
 Status: draft. This RFC holds an open question and gives a recommendation only. It decides no security semantics. It edits no ADR.
 
+Owner decision of 2026-12-16: option 3 (a signed URL in the answer of the
+backend registry route), with two fallbacks: a download with `curl` and a
+token, then `pulumi plugin install --file`, and a command of the OpenDustpan
+CLI that does the same steps. The guard does not get the basic scheme. The
+OpenSpec change `openspec/changes/pulumi-plugin-signed-url/` holds the design.
+The owner writes the ADR after acceptance.
+
 ## Problem
 
 The change `artifact-registry-private-pulumi-plugins` lets a team publish a private Pulumi plugin and download it with a personal access token over HTTP. The command `pulumi plugin install resource <name> <version> --server <host>` does not work with a private route. The Pulumi CLI 3.262.0 sends HTTP basic credentials only when the server URL has user info (a user name and a token before the host name). It does not send `PULUMI_ACCESS_TOKEN` to a custom plugin server. The route guard accepts only the `token ` and `Bearer ` schemes (`internal/api/route/route.go`, `Guard.Authenticate`). So the CLI reaches the route with no credential and gets 401.
@@ -40,6 +47,6 @@ Option 2. A token that can only read plugin downloads limits what a URL leak giv
 
 ## Open questions
 
-1. Does the owner accept a new scoped token kind (option 2)?
-2. Is a change to the guard acceptable, or does the plugin handler parse basic auth by itself?
-3. Which grant holds the scoped read right, and who lists and revokes it?
+1. Does the owner accept a new scoped token kind (option 2)? Answered 2026-12-16: no, option 3.
+2. Is a change to the guard acceptable, or does the plugin handler parse basic auth by itself? Answered 2026-12-16: no change to the guard, and no basic scheme.
+3. Which grant holds the scoped read right, and who lists and revokes it? Answered 2026-12-16: no new grant. The issuer needs `registry:read`, and the download checks it again.

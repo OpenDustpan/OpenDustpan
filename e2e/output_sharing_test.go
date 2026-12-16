@@ -36,10 +36,8 @@ const (
 	terraformPackageVersion = "6.0.2"
 	// tfeProviderVersion pins the tfe provider of the tfe_outputs steps.
 	tfeProviderVersion = e2e.TFEProviderVersion
-	// sharingRulesSkip is the reason of each step that needs the sharing
-	// rules. Remove it in the slice that serves the routes of the step.
-	sharingRulesSkip = "the server has no outputs route and no sharing rules yet; " +
-		"these steps fail until the output sharing slices land"
+	// sharingRulesSkip applies only to reads with a job token.
+	sharingRulesSkip = "the job token check does not read stored sharing rules yet"
 	// shareFileMode is the mode of the files that the scenarios write.
 	shareFileMode = 0o600
 	// sharingAPI is the prefix of the tool-neutral routes of output sharing.
@@ -544,13 +542,22 @@ func containsBoth(a, b string) func(e2e.Result) error {
 
 // TestOutputSharingRules drives the sharing rules, the action
 // unit:read-outputs and the job token through the real CLIs. Each part names
-// the behavior that it proves. It is skipped until the slices that serve the
-// routes land. Each slice removes the skip of its own part.
+// the behavior that it proves. The job steps wait for the job token check.
 func TestOutputSharingRules(t *testing.T) {
 	t.Parallel()
 
+	t.Run("rules", func(t *testing.T) {
+		t.Parallel()
+		eachShareStore(t, func(t *testing.T, db e2e.Store) {
+			t.Helper()
+			checkRuleRoutes(t, e2e.NewEnvWithSignIn(t.Context(), t, e2e.NoCLI(), db))
+		})
+	})
+
 	if runtime.GOOS != "linux" {
-		t.Skipf("the sharing rules need Linux, not %s", runtime.GOOS)
+		t.Logf("the CLI steps need Linux, not %s", runtime.GOOS)
+
+		return
 	}
 
 	fetcher := sharedFetcher(t)
@@ -626,6 +633,105 @@ func TestOutputSharingRules(t *testing.T) {
 			tofuSharingRules(t, env)
 		})
 	})
+}
+
+// checkRuleRoutes saves, lists and removes a rule at each level, then checks
+// the first rule of a stack made after the setting changed.
+func checkRuleRoutes(t *testing.T, env *e2e.Env) {
+	t.Helper()
+
+	ctx := t.Context()
+	const base = sharingAPI + e2e.Namespace
+
+	setting := base + "/output-sharing"
+	wantNewUnitDefault(t, shareAPI(ctx, t, env, shareCall{
+		"read the setting", "", http.MethodGet, setting, "", http.StatusOK,
+	}), "nobody")
+
+	producer := makeSharingStack(t, env, shareProducer)
+	for _, scope := range []string{"/units/" + producer, "/collections/" + e2e.CatchAllCollection, ""} {
+		path := base + scope + "/sharing-rules"
+		body := shareAPI(ctx, t, env, shareCall{
+			"save a rule", "", http.MethodPost, path, `{"consumer":"` + e2e.Namespace + `"}`, http.StatusCreated,
+		})
+
+		var saved struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal([]byte(body), &saved); err != nil || saved.ID == "" {
+			t.Fatalf("save on %s has no rule ID: %v", path, err)
+		}
+
+		if scope == "/units/"+producer {
+			checkSharingRuleRefusals(ctx, t, env, producer, e2e.Namespace)
+		}
+
+		if id := listedNamespaceRule(t, env, path); id != saved.ID {
+			t.Fatalf("%s lists %q, want %q", path, id, saved.ID)
+		}
+
+		shareAPI(ctx, t, env, shareCall{
+			"remove a rule", "", http.MethodDelete, path + "/" + saved.ID, "", http.StatusNoContent,
+		})
+	}
+
+	wantNewUnitDefault(t, shareAPI(ctx, t, env, shareCall{
+		"set the first rule", "", http.MethodPut, setting, `{"newUnitDefault":"namespace"}`, http.StatusOK,
+	}), "namespace")
+
+	id := makeSharingStack(t, env, "new-producer")
+	listedNamespaceRule(t, env, base+"/units/"+id+"/sharing-rules")
+}
+
+func makeSharingStack(t *testing.T, env *e2e.Env, name string) string {
+	t.Helper()
+
+	ctx := t.Context()
+	shareAPI(ctx, t, env, shareCall{
+		"make a stack", "", http.MethodPost, "/api/stacks/" + e2e.Namespace + "/" + e2e.Project,
+		`{"stackName":` + strconv.Quote(name) + `}`, http.StatusOK,
+	})
+
+	id, _, err := env.StackID(ctx, e2e.Namespace, e2e.Project, name)
+	if err != nil || id == "" {
+		t.Fatalf("stack ID of %s: %v", name, err)
+	}
+
+	return id
+}
+
+// listedNamespaceRule requires exactly one rule that names the namespace.
+func listedNamespaceRule(t *testing.T, env *e2e.Env, path string) string {
+	t.Helper()
+
+	body := shareAPI(t.Context(), t, env, shareCall{
+		"list the rules", "", http.MethodGet, path, "", http.StatusOK,
+	})
+
+	type consumerEntry struct {
+		Kind      string `json:"kind"`
+		Namespace string `json:"namespace"`
+	}
+
+	type ruleEntry struct {
+		ID       string        `json:"id"`
+		Consumer consumerEntry `json:"consumer"`
+	}
+
+	var list struct {
+		Rules []ruleEntry `json:"rules"`
+	}
+
+	if err := json.Unmarshal([]byte(body), &list); err != nil || len(list.Rules) != 1 {
+		t.Fatalf("want one rule at %s, got %s: %v", path, body, err)
+	}
+
+	rule := list.Rules[0]
+	if rule.ID == "" || rule.Consumer.Kind != "namespace" || rule.Consumer.Namespace != e2e.Namespace {
+		t.Fatalf("want one rule for %s, got %s", e2e.Namespace, body)
+	}
+
+	return rule.ID
 }
 
 // eachShareStore runs fn once for each store under test, as a parallel subtest
@@ -815,6 +921,14 @@ func checkSharingRuleRefusals(ctx context.Context, t *testing.T, env *e2e.Env, p
 		{
 			"a rule names a whole other namespace", "", http.MethodPost, rules,
 			`{"consumer":"` + e2e.Namespace2 + `"}`, http.StatusBadRequest,
+		},
+		{
+			"a rule names a unit of another namespace", "", http.MethodPost, rules,
+			`{"consumer":"unit:other/ws-123"}`, http.StatusBadRequest,
+		},
+		{
+			"a rule names a collection of another namespace", "", http.MethodPost, rules,
+			`{"consumer":"other/col-123"}`, http.StatusBadRequest,
 		},
 		{
 			"a second rule for the same consumer", "", http.MethodPost, rules,

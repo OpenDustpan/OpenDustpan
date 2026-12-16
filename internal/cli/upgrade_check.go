@@ -6,7 +6,7 @@ func UpgradeCheckCommand(run RunFunc) Command {
 	return Command{
 		Path:     []string{commandUpgrade, commandCheck},
 		Synopsis: "Ask the server for its version and print the upgrade verdict.",
-		Settings: SettingsFor("server", "ca-file"),
+		Settings: SettingsFor("server", "ca-file", "allow-tls12"),
 		Run:      run,
 	}
 }
