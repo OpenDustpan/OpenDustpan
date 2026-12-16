@@ -124,7 +124,7 @@ func TestUploadRoute_DenialAudit(t *testing.T) {
 				t.Fatalf("body = %s, want state-version.upload-denied", rec.Body)
 			}
 
-			denied := deniedEntriesWithReason(env.entries, "")[len(before):]
+			denied := deniedSince(env.entries, len(before))
 			if len(denied) != 1 || denied[0].Subject != tc.subject ||
 				denied[0].Action != string(identity.ActionUnitWrite) || denied[0].Reason == "" {
 				t.Fatalf("denials = %+v, want one unit:write denial of %s with a reason", denied, tc.subject)
@@ -446,7 +446,7 @@ func checkHostileUpload(t *testing.T, tc hostileUploadCase) {
 	if rec.Code != tc.status || !strings.Contains(rec.Body.String(), tc.code) {
 		t.Fatalf("answer = %d %s, want %d %s", rec.Code, rec.Body, tc.status, tc.code)
 	}
-	checkCaseDenials(t, deniedEntriesWithReason(e.entries, "")[deniedBefore:], tc.denied)
+	checkCaseDenials(t, deniedSince(e.entries, deniedBefore), tc.denied)
 	if got := e.current(t); got != before {
 		t.Fatalf("current = %s, want the unchanged version %s", got, before)
 	}
@@ -596,4 +596,15 @@ func newCheckDeniedHandler(t *testing.T, store audit.Store) *tfe.Handler {
 	}
 
 	return handler
+}
+
+// deniedSince returns the denial entries of entries after the first n.
+func deniedSince(entries *testAudit, n int) []audit.Entry {
+	all := deniedEntriesWithReason(entries, "")
+	out := make([]audit.Entry, 0, len(all))
+	for i := n; i < len(all); i++ {
+		out = append(out, all[i])
+	}
+
+	return out
 }
