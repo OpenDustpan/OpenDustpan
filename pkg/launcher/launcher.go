@@ -137,7 +137,7 @@ func Command(bin string, a *Args) []string {
 	args := []string{path.Join(bin, Binary), string(ModeRun), "--server", a.Server, "--handoff", string(a.Handoff)}
 
 	if a.AllowTLS12 {
-		args = append(args, "--allow-tls12", "true")
+		args = append(args, allowTLS12Flag, "true")
 	}
 	if a.StepUser != nil {
 		args = append(args,
@@ -146,7 +146,7 @@ func Command(bin string, a *Args) []string {
 	}
 
 	for _, f := range []struct{ name, value, def string }{
-		{"--tls12-destinations", strings.Join(a.TLS12Destinations, ","), ""},
+		{tls12DestinationsFlag, strings.Join(a.TLS12Destinations, ","), ""},
 		{"--coordinator", a.Coordinator, ""},
 		{"--ca-file", a.CAFile, ""},
 		{"--token-file", a.TokenFile, ""},
@@ -214,12 +214,17 @@ func helperArgs(m Mode, rest []string) Args {
 // minArgs is the program name and the mode.
 const minArgs = 2
 
+const (
+	allowTLS12Flag        = "--allow-tls12"
+	tls12DestinationsFlag = "--tls12-destinations"
+)
+
 // knownFlags are the flags of ModeRun and ModeCopy.
 //
 //nolint:gochecknoglobals // A fixed list, read only.
 var knownFlags = []string{
 	"--server", "--handoff", "--coordinator", "--ca-file", "--token-file", "--work-dir", "--secrets-dir", "--dest",
-	"--step-uid", "--step-gid", "--allow-tls12", "--tls12-destinations",
+	"--step-uid", "--step-gid", allowTLS12Flag, tls12DestinationsFlag,
 }
 
 // parseFlags parses "--name value" pairs.
@@ -297,7 +302,7 @@ func runArgs(flags map[string]string) (Args, error) {
 // ParseProxyFlags accepts the listener address and the two TLS flags of
 // the proxy mode. The caller checks the listener address.
 func ParseProxyFlags(rest []string) (string, tlspolicy.Policy, error) {
-	flags, err := parseFlags(rest, []string{"--listen", "--allow-tls12", "--tls12-destinations"})
+	flags, err := parseFlags(rest, []string{"--listen", allowTLS12Flag, tls12DestinationsFlag})
 	if err != nil {
 		return "", tlspolicy.Policy{}, err
 	}
@@ -307,14 +312,14 @@ func ParseProxyFlags(rest []string) (string, tlspolicy.Policy, error) {
 }
 
 func parseTLS(a *Args, flags map[string]string) (tlspolicy.Policy, error) {
-	switch flags["--allow-tls12"] {
+	switch flags[allowTLS12Flag] {
 	case "true":
 		a.AllowTLS12 = true
 	case "", "false":
 	default:
 		return tlspolicy.Policy{}, fmt.Errorf("%w: --allow-tls12 needs true or false", ErrUsage)
 	}
-	if raw := flags["--tls12-destinations"]; raw != "" {
+	if raw := flags[tls12DestinationsFlag]; raw != "" {
 		a.TLS12Destinations = strings.Split(raw, ",")
 	}
 	policy, err := tlspolicy.New(a.AllowTLS12, a.TLS12Destinations)
