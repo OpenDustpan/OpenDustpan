@@ -125,7 +125,7 @@ jobs:
       postgres:
         # The Go test cache does not see the image. The digest makes sure that
         # the image changes only in a commit, not under cached test results.
-        image: postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336
+        image: public.ecr.aws/docker/library/postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336
         env:
           POSTGRES_PASSWORD: postgres
         # A fixed port keeps DUSTPAN_TEST_POSTGRES_URL the same from job to job,
