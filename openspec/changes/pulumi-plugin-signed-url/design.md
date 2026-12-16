@@ -121,27 +121,38 @@ signature in a path segment. The owner chose this on 2026-12-16 (RFC 137 option
      key with HMAC-SHA256. So a URL token never opens as a cookie, and a
      cookie value never verifies as a URL. A hostile test covers each
      direction.
-   - **No ring.** #5099 `NewRing` returns `ErrInvalid` for a nil field,
-     `Wrapper` included, so a server with no key-encryption key has no ring.
-     #5099 does not say whether such a server starts. If it starts, it builds
-     no signer. Discovery then answers 503 with code
-     `secret.key-not-configured` and a denied audit entry, and the download
-     route answers 503 with the same code and a denied audit entry. The
-     server issues no URL that it could not check.
-   - **Errors of the ring.** `SigningKey` returning `ErrNoSealingKey` (no
-     version seals now) gives 503 with code `secret.key-not-configured` and
-     a denied entry at discovery. Each error of `VerifyingKey`
-     (`ErrInvalid`, `ErrPurposeKeyUnknown`) and `ErrPurposeMAC` of
-     `PurposeKey.Verify` gives 403 `registry.signature-invalid` and a
-     denied entry at download.
+   - **No ring (defense in depth only).** A server with no key-encryption
+     key does not start: `opendustpan serve` refuses before it opens the
+     database ((read only) `cmd/opendustpan/main.go` `requireDecisions`),
+     `dustpan.NewServer` returns `ErrMissingOption`, and #5099 `NewRing`
+     returns `ErrInvalid` for a nil wrapper. The registry service still
+     refuses when it holds no signer: discovery answers 503
+     `secret.key-not-configured` with a denied entry, and the download route
+     answers 503 with a denied entry. The code comment says that this check
+     is a defense-in-depth layer and that it does not rely on the start
+     check of the binary, the option check of `dustpan.NewServer` or the
+     nil check of `NewRing`, so that an embedder that wires the service
+     without a ring gets a refusal and not a URL that no one can check.
+   - **Errors of the ring.**
+     - `ErrRingStale` (#5099: no successful reload for `KeySealDelay`, 5
+       minutes) from `SigningKey` or `VerifyingKey`: 503 with code
+       `secret.key-not-configured`, `Retry-After: 60` and a denied entry, at
+       discovery and at download. Never 200 and never 403: the URL may be
+       valid, and the replica cannot tell.
+     - `ErrNoSealingKey` from `SigningKey`: 503 with the same code and a
+       denied entry at discovery.
+     - Each other error of `VerifyingKey` (`ErrInvalid`,
+       `ErrPurposeKeyUnknown`) and `ErrPurposeMAC` of `PurposeKey.Verify`:
+       403 `registry.signature-invalid` and a denied entry at download.
    - **Validity against the ring (start check).** ADR 420 decision 5 asks
      that a value of a purpose is valid for a shorter time than the time
      between the last seal of a version and its retirement.
      `NewPluginURLSigner` calls `keys.SealToRetire()` and returns
      `ErrInvalid` when it is not greater than `PluginURLValidity +
      PluginURLClockSkew` (the constants, 300 s + 60 s). The server start
-     then fails with that error. #5099 sets the gap to `MaxLengthBound` plus
-     the reload interval (7 days and 60 seconds).
+     then fails with that error. #5099 returns `MaxLengthBound` (7 days) as
+     the guaranteed gap; a replica signs only while its ring is fresh
+     (#5099 decision 8b), which makes the gap hold.
    - **Restore.** A backup holds no session key version, and a restore makes
      a new ring. So a restore ends each issued URL, as it ends each session.
      The docs page says so.
@@ -308,6 +319,7 @@ signature in a path segment. The owner chose this on 2026-12-16 (RFC 137 option
   namespace is disabled or deleted, the platform has no archive.
 - 409, code `registry.version-revoked`: the version is revoked.
 - 503, code `registry.spools-busy`, `Retry-After` (existing answer).
+- 503, code `secret.key-not-configured`, `Retry-After: 60`: the ring is stale (`session.ErrRingStale`), or the service has no signer.
 
 `GET /api/dustpan/v1/settings` gains the read-only effective
 values `registry.pluginURLValiditySeconds` (300) and
@@ -324,10 +336,11 @@ const PluginURLClockSkew = 60 * time.Second
 // keys.SealToRetire() is not greater than PluginURLValidity+PluginURLClockSkew.
 func NewPluginURLSigner(keys session.PurposeKeys, now func() time.Time) (*PluginURLSigner, error)
 // Sign returns ErrInvalid for claims outside their allowlists, and wraps
-// session.ErrNoSealingKey.
+// session.ErrNoSealingKey or session.ErrRingStale.
 func (s *PluginURLSigner) Sign(ctx context.Context, c pluginURLClaims) (PluginURL, error)
 // Verify returns an error that wraps ErrSignatureInvalid and one reason
-// sentinel below.
+// sentinel below, or one that wraps session.ErrRingStale (never mapped to
+// ErrSignatureInvalid).
 func (s *PluginURLSigner) Verify(ctx context.Context, token, file string) (VerifiedPluginURL, error)
 type PluginURL struct{ Token string; ExpiresAt time.Time }
 type VerifiedPluginURL struct{ /* unexported */ }
@@ -350,19 +363,19 @@ var (
 )
 
 // pkg/session: the Contract of #5099 (branch work/dec16-session-key-ring,
-// openspec/changes/session-key-ring/design.md, head 4986328), cited as is and
+// openspec/changes/session-key-ring/design.md, head 3f6c476), cited as is and
 // not redefined here: the closed struct Purpose with
 // PurposePluginDownloadURL; PurposeKey with unexported fields, KeyID(),
 // MAC(payload) []byte and Verify(payload, mac) error; the port PurposeKeys
 // with SigningKey, VerifyingKey and SealToRetire; ValidKeyID; and the errors
-// ErrPurposeKeyUnknown, ErrPurposeMAC and ErrNoSealingKey.
+// ErrPurposeKeyUnknown, ErrPurposeMAC, ErrNoSealingKey and ErrRingStale.
 
 // internal/registry/service
 var ErrNoSigner = errors.New("registry: no plugin URL signer") // NEW; the server has no session key ring
 func (s *Service) ResolvePluginPackage(ctx context.Context, c *Caller, req PluginPackageRequest) (PluginPackage, error)
-	// ErrNotFound, ErrInvalid, ErrAuthorizeFailed, ErrNoSigner, session.ErrNoSealingKey
+	// ErrNotFound, ErrInvalid, ErrAuthorizeFailed, ErrNoSigner, session.ErrNoSealingKey, session.ErrRingStale
 func (s *Service) ListPluginPackages(ctx context.Context, c *Caller, req PluginPackageList) (PluginPackagePage, error)
-	// ErrInvalid, ErrAuthorizeFailed, ErrNoSigner, session.ErrNoSealingKey
+	// ErrInvalid, ErrAuthorizeFailed, ErrNoSigner, session.ErrNoSealingKey, session.ErrRingStale, session.ErrRingStale
 func (s *Service) StreamSignedPluginArchive(ctx context.Context, v registry.VerifiedPluginURL, w PluginWriter) error
 	// ErrNotFound, ErrVersionRevoked, ErrIntegrity, ErrSpoolsBusy
 ```
