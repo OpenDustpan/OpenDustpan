@@ -63,9 +63,10 @@ type RegistryService interface {
 	// OpenFile opens a file of a published release by its SHA-256, or returns
 	// registry.ErrNotFound. The caller closes the reader.
 	OpenFile(ctx context.Context, ns namespace.Name, name, version, sum string) (size int64, r io.ReadCloser, err error)
-	// ModuleReleases returns the releases of a module, from the lowest version
-	// to the highest, or registry.ErrNotFound when it has none.
-	ModuleReleases(ctx context.Context, addr registry.Address) ([]registry.Release, error)
+	// IndexedModuleReleases returns the published and deprecated releases of a
+	// module, from the lowest version to the highest, or registry.ErrNotFound
+	// when it has none.
+	IndexedModuleReleases(ctx context.Context, addr registry.Address) ([]registry.Release, error)
 	// ModuleRelease returns one release of a module, or registry.ErrNotFound.
 	ModuleRelease(ctx context.Context, ns namespace.Name, name, system, version string) (registry.Release, error)
 	// OpenModuleFile opens the archive of a published module release by its
@@ -526,7 +527,7 @@ type gpgPublicKey struct {
 
 // registryDownload serves
 // GET /v1/providers/{namespace}/{type}/{version}/download/{os}/{arch}.
-func (h *Handler) registryDownload(w http.ResponseWriter, r *http.Request, _ identity.Principal, obj identity.Object) {
+func (h *Handler) registryDownload(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
 	ctx := r.Context()
 	ns, name, version := obj.Namespace(), r.PathValue("type"), r.PathValue("version")
 
@@ -537,13 +538,12 @@ func (h *Handler) registryDownload(w http.ResponseWriter, r *http.Request, _ ide
 		return
 	}
 	if rel.State == registry.Revoked {
-		h.writeRegistryError(
-			ctx,
-			w,
-			http.StatusConflict,
-			"version "+rel.Version+" is revoked",
-			errcode.RegistryVersionRevoked,
-		)
+		// Defense in depth: the service refuses every file of a revoked version
+		// when the client fetches it (OpenFile, OpenModuleFile). This check stays
+		// so that no signed URL of a revoked version is issued, and the client
+		// gets the 409 of the spec here. It does not rely on the file route.
+		h.refuseRevoked(ctx, w, r, p, obj, rel.Version)
+
 		return
 	}
 
@@ -577,6 +577,28 @@ func (h *Handler) registryDownload(w http.ResponseWriter, r *http.Request, _ ide
 			{KeyID: keyID(key.Fingerprint), ASCIIArmor: string(key.Armored)},
 		}},
 	})
+}
+
+// registryRevokedCode is the code of the limiter key of a refused download of
+// a revoked version, so that a flood of these refusals cannot hide another
+// cause in the same window.
+const registryRevokedCode = "version-revoked"
+
+// refuseRevoked answers 409 with the code registry.version-revoked for a
+// download document of the revoked version of obj, and writes a denied audit
+// entry for p through the limiter of the guard. The entry names the principal,
+// the namespace and the version, so an operator can see who still requests a
+// revoked version.
+func (h *Handler) refuseRevoked(
+	ctx context.Context, w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, version string,
+) {
+	text := "version " + version + " is revoked"
+
+	h.guard.RecordKeyed(ctx, r, p, refusal.Denial{
+		Action: identity.ActionRegistryRead, Object: obj, Reason: text, ReasonWithin: nil, Window: 0,
+	}, refusal.KeyHint{Code: registryRevokedCode, ByClient: false})
+
+	h.writeRegistryError(ctx, w, http.StatusConflict, text, errcode.RegistryVersionRevoked)
 }
 
 // archiveOf finds the archive of a platform.

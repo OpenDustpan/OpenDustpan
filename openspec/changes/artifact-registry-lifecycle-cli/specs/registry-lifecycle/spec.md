@@ -18,12 +18,16 @@ The server SHALL apply the same four states to providers, modules and Pulumi plu
 
 #### Scenario: Repeat or reverse a move
 - **WHEN** An administrator requests the current state or an earlier state.
-- **THEN** A repeat succeeds and a reverse move fails. Neither writes another audit entry.
+- **THEN** A repeat succeeds and writes no audit entry. A reverse move fails and writes one refused audit entry.
+
+#### Scenario: Move out of revoked
+- **WHEN** An administrator requests any state change of a revoked version.
+- **THEN** The move fails with code registry.version-revoked and writes one refused audit entry.
 
 
 ### Requirement: Yank release
 
-When a caller with the manage grant yanks a published registry release, the server SHALL remove the version from the index and keep the download.
+When a caller with the manage grant yanks a published or deprecated registry release, the server SHALL remove the version from the index and keep the download.
 
 #### Scenario: Yank keeps download
 - **WHEN** A caller with the manage grant yanks a published version with a reason.
@@ -47,7 +51,7 @@ When a caller with the manage grant yanks a published registry release, the serv
 
 #### Scenario: Yank of revoked refused
 - **WHEN** A caller yanks a version that is already revoked.
-- **THEN** The server answers 409 with code registry.version-revoked.
+- **THEN** The server answers 409 with code registry.version-revoked and writes one refused audit entry.
 
 ### Requirement: Revoke release
 

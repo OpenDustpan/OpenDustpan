@@ -22,6 +22,10 @@ const (
 // ErrRevoked reports a blocked download or a move out of the terminal state.
 var ErrRevoked = errors.New("the version is revoked")
 
+// ErrReverseMove reports a move to an earlier state. It wraps ErrInvalid, so a
+// caller that checks for ErrInvalid also refuses it.
+var ErrReverseMove = fmt.Errorf("%w: release state cannot move backwards", ErrInvalid)
+
 // String returns the API and storage name.
 func (s State) String() string {
 	switch s {
@@ -67,7 +71,7 @@ func (s State) Transition(to State, e audit.Entry) (audit.Entry, bool, error) {
 		return e, false, ErrRevoked
 	}
 	if to < s {
-		return e, false, fmt.Errorf("%w: release state cannot move backwards", ErrInvalid)
+		return e, false, ErrReverseMove
 	}
 	old := s.String()
 	e.Changes = []audit.Change{{Key: "registry.state", Old: &old, New: to.String(), Layer: "", TakesEffect: ""}}

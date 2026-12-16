@@ -56,8 +56,13 @@ func TestRegistryModuleLifecycle(t *testing.T) {
 		if err = e.svc.ChangeState(ctx, e.caller, move, "unsafe"); err != nil {
 			t.Fatal(err)
 		}
-		if _, err = e.svc.ModuleReleases(ctx, rel.Address); !errors.Is(err, registry.ErrNotFound) {
+		if _, err = e.svc.IndexedModuleReleases(ctx, rel.Address); !errors.Is(err, registry.ErrNotFound) {
 			t.Fatalf("module index: %v", err)
+		}
+		// The management list keeps every state, as the provider list does.
+		all, listErr := e.svc.ModuleReleases(ctx, rel.Address)
+		if listErr != nil || len(all) != 1 || all[0].State != state {
+			t.Fatalf("management module list = %v, %v", all, listErr)
 		}
 		_, body, openErr := e.svc.OpenModuleFile(ctx, rel.Address, rel.Version, rel.Archives[0].SHA256)
 		if state == registry.Retracted {

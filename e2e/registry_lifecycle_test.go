@@ -3,9 +3,12 @@
 package e2e_test
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -104,4 +107,50 @@ func TestRegistryProviderLifecycle(t *testing.T) {
 	}
 	checkProviderLifecycle(t, api, base, good, doc.Body)
 	e2e.CheckRegistryLifecycleCoverage(t, env.Recorder.Entries())
+}
+
+// TestRegistryDeprecationWarningTofu proves with the real OpenTofu CLI that a
+// deprecated provider version still installs, and that tofu init shows the
+// warning of the version list to the person who runs it.
+func TestRegistryDeprecationWarningTofu(t *testing.T) {
+	t.Parallel()
+
+	if runtime.GOOS != "linux" {
+		t.Skipf("the OpenTofu suite needs Linux, not %s", runtime.GOOS)
+	}
+
+	tool := e2e.OpenTofu()
+	fetcher := sharedFetcher(t)
+
+	for _, label := range tool.Versions() {
+		t.Run(label, func(t *testing.T) {
+			t.Parallel()
+
+			installCtx, cancel := context.WithTimeout(t.Context(), installLimit)
+			defer cancel()
+
+			cli, err := fetcher.Install(installCtx, tool, label)
+			if err != nil {
+				t.Fatalf("install %s %s: %v", tool.Name, label, err)
+			}
+
+			ctx := t.Context()
+			env := e2e.NewEnv(ctx, t, cli, e2e.StoreSQLite)
+			api := pluginAPI(env)
+			signer := pgpfixture.NewSigner(t)
+			api.addKey(ctx, t, signer)
+
+			good := buildProvider(t, signer, "1.0.0")
+			if resp := api.publish(ctx, t, good, good.asBuilt()); resp.Status != http.StatusOK {
+				t.Fatalf("publish = %d %s", resp.Status, resp.Body)
+			}
+
+			moveVersion(t, api, "provider/"+good.name+"/"+good.version, "deprecate")
+
+			dir := env.WriteRegistryProject(t, "project-deprecated",
+				fmt.Sprintf(registryConfig, env.RegistryAddress(providerName), good.version))
+			env.StepIn(ctx, t, dir, step("registry init of a deprecated version",
+				outputContains("Version 1.0.0 is deprecated."), "init", "-input=false", "-no-color"))
+		})
+	}
 }

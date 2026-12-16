@@ -209,10 +209,29 @@ func (s *Service) measureModule(ctx context.Context, view *blob.Scoped, f *measu
 	return nil
 }
 
-// ModuleReleases returns the releases of the module at addr, from the lowest
-// version to the highest. It returns registry.ErrNotFound for a namespace that
-// does not exist and for a module with no release, and registry.ErrInvalid for
-// an address that is not a valid module address.
+// IndexedModuleReleases returns the releases of the module at addr that the
+// module protocol lists: published and deprecated versions, from the lowest
+// version to the highest. It returns registry.ErrNotFound when no such release
+// is left, and the errors of ModuleReleases.
+func (s *Service) IndexedModuleReleases(ctx context.Context, addr registry.Address) ([]registry.Release, error) {
+	out, err := s.ModuleReleases(ctx, addr)
+	if err != nil {
+		return nil, err
+	}
+
+	out = slices.DeleteFunc(out, func(rel registry.Release) bool { return !rel.State.Indexed() })
+	if len(out) == 0 {
+		return nil, registry.ErrNotFound
+	}
+
+	return out, nil
+}
+
+// ModuleReleases returns the releases of the module at addr in every state,
+// from the lowest version to the highest. The management route lists them
+// with their state. It returns registry.ErrNotFound for a namespace that does
+// not exist and for a module with no release, and registry.ErrInvalid for an
+// address that is not a valid module address.
 func (s *Service) ModuleReleases(ctx context.Context, addr registry.Address) ([]registry.Release, error) {
 	if addr.Kind != registry.KindModule {
 		return nil, fmt.Errorf("%w: the address is not a module", registry.ErrInvalid)
@@ -231,7 +250,6 @@ func (s *Service) ModuleReleases(ctx context.Context, addr registry.Address) ([]
 		return nil, fmt.Errorf("list releases: %w", err)
 	}
 
-	out = slices.DeleteFunc(out, func(rel registry.Release) bool { return !rel.State.Indexed() })
 	if len(out) == 0 {
 		return nil, registry.ErrNotFound
 	}
