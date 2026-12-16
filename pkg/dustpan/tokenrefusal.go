@@ -3,9 +3,10 @@ package dustpan
 import (
 	"context"
 	"log/slog"
-	"strings"
 	"time"
+	"unicode/utf8"
 
+	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -78,11 +79,10 @@ func (a tokenRefusalAudit) entry(ctx context.Context, refusal *accesstoken.Refus
 		reason = unlistedReason
 	}
 
-	// Defense in depth: the token ID comes from the store. A value with a
-	// control character never reaches the entry, so a store that returns one
-	// cannot forge a line in a log that reads the entry.
+	// Bound the store value before scanning it. Both audit fields must use
+	// the same safe ID, even when the store returns malformed text.
 	tokenID := refusal.TokenID
-	if strings.ContainsFunc(tokenID, isControl) {
+	if len(tokenID) > ident.MaxAccessTokenIDBytes || !utf8.ValidString(tokenID) || ident.HasHidden(tokenID) {
 		tokenID = ""
 	}
 
@@ -116,9 +116,4 @@ func (a tokenRefusalAudit) entry(ctx context.Context, refusal *accesstoken.Refus
 		JobID:         "",
 		Origin:        nil,
 	}
-}
-
-// isControl reports whether r is a control character.
-func isControl(r rune) bool {
-	return r < 0x20 || r == 0x7f
 }

@@ -12,6 +12,9 @@ import (
 
 const idLength = 20
 
+// MaxAccessTokenIDBytes bounds an access token ID in references and audit entries.
+const MaxAccessTokenIDBytes = 64
+
 // MaxEcho is the most characters of a refused value that Echo repeats.
 const MaxEcho = 40
 

@@ -265,7 +265,7 @@ type Owner struct {
 // Limits of the text fields, in bytes, and of the IDs.
 const (
 	maxNameLength = 100
-	maxIDLength   = 64
+	maxIDLength   = ident.MaxAccessTokenIDBytes
 )
 
 // idPrefix starts each token ID. An ID is opaque: never parse it.
