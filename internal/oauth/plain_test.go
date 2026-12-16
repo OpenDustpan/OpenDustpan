@@ -12,6 +12,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/oauth"
 	"opendustpan.org/opendustpan/internal/oauth/oauthtest"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // plainSetup is a provider in the OAuth mode and a plain client of it.
@@ -41,6 +42,7 @@ func newPlainSetupTLS(t *testing.T, f oauthtest.Faults, c oauth.Claims, tls bool
 	})
 
 	client, err := oauth.NewPlain(oauth.PlainConfig{
+		TLS:        tlspolicy.Policy{},
 		HTTPClient: p.Client(), Now: clk.Now, AuthorizationURL: p.AuthorizationEndpoint(),
 		TokenURL: p.TokenEndpoint(), UserinfoURL: p.UserinfoEndpoint(), ClientID: clientID,
 		ClientSecret: clientSecret, RedirectURL: redirectURI, Scopes: []string{"read:user"}, Claims: c,
@@ -249,7 +251,7 @@ func TestNewPlainRefusesConfig(t *testing.T) {
 	t.Parallel()
 
 	valid := func() oauth.PlainConfig {
-		return oauth.PlainConfig{ //nolint:gosec // Test fixture: fake URLs and the fake client secret of the tests.
+		return oauth.PlainConfig{TLS: tlspolicy.Policy{}, //nolint:gosec // Test fixture: fake URLs and the fake client secret of the tests.
 			HTTPClient: nil, Now: time.Now, AuthorizationURL: "https://idp.example/authorize",
 			TokenURL: "https://idp.example/token", UserinfoURL: "https://idp.example/userinfo", ClientID: clientID,
 			ClientSecret: clientSecret, RedirectURL: redirectURI, Scopes: nil,

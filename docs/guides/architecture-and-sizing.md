@@ -129,7 +129,7 @@ make load
 Run it with PostgreSQL:
 
 ```sh
-DUSTPAN_TEST_POSTGRES_URL='postgres://<user>:<password>@localhost:5432/dustpan_load' make load
+DUSTPAN_TEST_POSTGRES_URL='postgres://<user>:<password>@localhost:5432/dustpan_load?sslmode=disable' make load
 ```
 
 The placeholders `<user>` and `<password>` stand for your database user and password. Never use a real password in a shared command.

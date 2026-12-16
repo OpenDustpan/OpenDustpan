@@ -89,9 +89,18 @@ Each TLS connection of the PostgreSQL store SHALL use TLS 1.3. It SHALL allow TL
 - **WHEN** the database URL names two hosts and the key names only the second host
 - **THEN** the first host needs TLS 1.3 and the second host allows TLS 1.2
 
+#### Scenario: Version refusal with two hosts
+- **WHEN** the database URL names two hosts with TLS, no key names them, and a host speaks only TLS 1.2
+- **THEN** the start fails, and the error names each `host:port` that requires TLS 1.3 and the setting `--tls12-destinations`, and does not name one host as the cause
+
 #### Scenario: Plain fallback
-- **WHEN** the database URL has `sslmode=prefer`
-- **THEN** the store keeps the plain fallback of the URL, and the reference page says to use `sslmode=verify-full`
+- **WHEN** `serve` or `host create-temp-admin` starts with a database URL with `sslmode=prefer`, `sslmode=allow` or no `sslmode`, which pgx reads as `prefer`
+- **THEN** the command stops before it opens the store, with this error: "the database URL uses sslmode <mode> for host <host:port>, which can fall back to plain text. Set sslmode=verify-full in the database URL, with sslrootcert=<file> for a private CA. To accept a connection without verified TLS, set sslmode=disable, require or verify-ca"
+- **AND** `dustpan.OpenStore` and `postgres.Open` refuse the same URL with `postgres.ErrTransportFallback` and open no connection
+
+#### Scenario: Host command
+- **WHEN** `host create-temp-admin` runs with `--tls12-destinations pg.corp.example:5432` and the database URL names `pg.corp.example:5432`
+- **THEN** the command opens the database with TLS 1.2, with the same policy as `serve`
 
 ### Requirement: Blob store connections use the TLS version policy
 
@@ -144,6 +153,26 @@ The egress HTTP client SHALL use only the TLS policy that the settings resource 
 #### Scenario: Destination key shows in the API
 - **WHEN** the server starts with `--tls12-destinations hooks.example.com:443` and an operator reads `GET /api/dustpan/v1/settings`
 - **THEN** the answer shows `hooks.example.com:443` in `tls.tls12Destinations` with the source `flag`, and a webhook to `hooks.example.com:443` passes with TLS 1.2
+
+### Requirement: TLS version of the sign-in clients
+
+The OpenID Connect and OAuth 2.0 sign-in clients of the server SHALL use TLS 1.3 for each request to a provider. They SHALL allow TLS 1.2 only when the TLS policy allows it for the `host:port` of the request or for all connections. A key for a provider SHALL NOT lower the minimum of the connection to a proxy.
+
+#### Scenario: Default
+- **WHEN** the server starts with `--oidc-issuer https://idp.corp.example` and no TLS setting, and the provider speaks only TLS 1.2
+- **THEN** the discovery fails, and the error names `idp.corp.example:443` and the setting `--tls12-destinations`
+
+#### Scenario: Key for the provider
+- **WHEN** the server starts with `--tls12-destinations idp.corp.example:443`
+- **THEN** the discovery, the token exchange and the key set requests use TLS 1.2
+
+#### Scenario: Stored provider
+- **WHEN** a provider that the API keeps, in the mode `oidc` or `oauth`, speaks only TLS 1.2 and no key names it
+- **THEN** the sign-in fails with the version error
+
+#### Scenario: Proxy
+- **WHEN** the key names the provider and the requests go through an HTTPS proxy that speaks only TLS 1.2
+- **THEN** the connection to the proxy fails with the version error that names the proxy
 
 ### Requirement: LDAP connections use the TLS version policy
 
