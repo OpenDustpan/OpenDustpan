@@ -81,18 +81,6 @@ When a backup reads a release row with a file hash outside 64 lowercase hex char
 - **WHEN** a release row holds a file hash with path separators or characters outside lowercase hex
 - **THEN** the backup stops with an error that names the release and version.
 
-### Requirement: registry-file-entry-shape
-
-When a namespace backup holds registry files, the server SHALL write one entry per unique file with its SHA-256 key, size, release, version, and a section version field.
-
-#### Scenario: Entry shape fixed
-- **WHEN** a namespace backup holds registry files
-- **THEN** each entry holds the 64 lowercase hex SHA-256 key, the size in bytes, and the release name and version.
-
-#### Scenario: Old reader reads new backup
-- **WHEN** a reader before this change reads a backup with the registry file section
-- **THEN** the old reader ignores the registry file section by its version field and warns that files are absent.
-
 ### Requirement: backup-report-size
 
 When a namespace backup copies registry release files, the server SHALL report the count of files and the total bytes in the backup result.
@@ -160,14 +148,6 @@ When a registry file restore stops midway, the server SHALL remove only partial 
 #### Scenario: Retry over existing keys completes
 - **WHEN** a restore runs twice onto a target that already holds part of the SHA-256 keys
 - **THEN** the restore keeps the matching keys and writes the missing keys.
-
-### Requirement: restore-warn-channel
-
-When a restore completes from a backup without registry file entries, the server SHALL return the file warning in the restore result and the CLI output.
-
-#### Scenario: Warning visible in result
-- **WHEN** a restore completes from a backup without registry file entries
-- **THEN** the restore result holds a warning field that names the absent registry files and the backup command that makes a complete backup.
 
 ### Requirement: restore-authorized-audited
 
@@ -308,3 +288,27 @@ When a restore reads a backup, the server SHALL read only the attempt prefix nam
 #### Scenario: Old unscoped layout refused
 - **WHEN** the target holds only the old unscoped layout with no attempt prefix
 - **THEN** the restore fails without reading files outside an attempt prefix
+
+### Requirement: Registry file manifest object
+
+A backup SHALL include a `registryFiles` object and write one entry per unique file with its SHA-256 key, size, release, version, and a section version field.
+
+#### Scenario: Entry shape fixed
+- **WHEN** a namespace backup holds registry files
+- **THEN** each entry holds the 64 lowercase hex SHA-256 key, the size in bytes, and the release name and version.
+
+#### Scenario: No release files
+- **WHEN** the backup has no registry files
+- **THEN** the writer emits an empty object and the restore accepts it without a warning.
+
+### Requirement: Require the registry file object
+
+The server SHALL refuse a missing or null `registryFiles` field before staging a restore. The SDK SHALL refuse a nil registry file section before writing any file.
+
+#### Scenario: Incomplete manifest
+- **WHEN** an operator checks a backup whose manifest omits the field or sets it to null
+- **THEN** the check returns ErrCorrupt and stages no data.
+
+#### Scenario: Direct restore
+- **WHEN** an embedder supplies a nil section
+- **THEN** the restore returns ErrCorrupt and writes no files.

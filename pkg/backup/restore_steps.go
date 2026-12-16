@@ -511,8 +511,9 @@ func (s *RestoreService) stepStage(ctx context.Context, sc durable.StepContext, 
 	dev.report.Warnings = dev.warnings()
 	dev.report.NotHeld = dev.notHeld
 
-	if warnErr := s.warnLegacyRegistryFiles(ctx, in.BackupID, pinned, dev); warnErr != nil {
-		return nil, warnErr
+	// Check the pinned manifest again after staging and before recording success.
+	if _, err := s.readPinnedManifest(ctx, in.BackupID, pinned); err != nil {
+		return nil, err
 	}
 
 	return encodeStageResult(in, area, pinned, dev)
@@ -533,26 +534,6 @@ func encodeStageResult(
 	}
 
 	return out, nil
-}
-
-// warnLegacyRegistryFiles appends the registry file warning to the report of
-// the stage when the backup holds registry rows and no registry file section:
-// a backup from before file copy restores rows without files, so the answer
-// warns, because installs from the restored registry would fail without a
-// clear cause.
-func (s *RestoreService) warnLegacyRegistryFiles(
-	ctx context.Context, id ID, pinned pinnedManifest, dev *devRun,
-) error {
-	legacyManifest, err := s.readPinnedManifest(ctx, id, pinned)
-	if err != nil {
-		return err
-	}
-
-	if registryFilesLegacy(legacyManifest) {
-		dev.report.Warnings = append(slices.Clone(dev.report.Warnings), WarnRegistryFilesAbsent)
-	}
-
-	return nil
 }
 
 // dropIssuerKeys removes the issuer keys of the staged namespaces that belong
