@@ -53,14 +53,21 @@ signature in a path segment. The owner chose this on 2026-12-16 (RFC 137 option
    `/pulumi-resource-<name>-v<version>-<os>-<arch>.tar.gz`. The token is
    `pu1.<key ID>.<payload>.<mac>`, the last two parts base64url with no
    padding, at most 512 bytes in all. `pu1` names the purpose (plugin
-   download URL) and the format version. A session cookie starts with `v1.`,
-   so the two forms never parse as each other. The payload holds, in fixed
-   order with a length prefix for each field: the purpose label, the namespace ID, the plugin name, the version, the expiry in
+   download URL) and the format version. No sealed value of the session key
+   ring and no other purpose uses this prefix: a sealed session value starts
+   with `v1.` (`session.ErrCookieMalformed` names the form
+   `v1.<key ID>.<base64url>`), so the two forms never parse as each other. The payload holds, in fixed
+   order with a length prefix for each field: the namespace ID, the plugin name, the version, the expiry in
    Unix seconds, the issuer principal ID and the issuance ID (16 random bytes). The key ID
    names the session key version that the URL key comes from (decision 7). The payload holds no grant ID: a principal can hold the action through
-   more than one grant, so the audit entries name the grants (decision 10). The MAC is HMAC-SHA256 over
-   `pu1`, the key ID and the payload, with the URL key of that version. The
-   verifier refuses a purpose label other than the plugin download URL label. The
+   more than one grant, so the audit entries name the grants (decision 10). The URL key is
+   HKDF-SHA-256 of the session key version, with the whole HKDF info equal
+   to the label `opendustpan plugin-download-url v1` and no salt (ADR 420
+   decision 3.2). The MAC is HMAC-SHA-256 with that key over, in fixed order
+   with a length prefix for each field: the label
+   `opendustpan plugin-download-url v1`, the prefix `pu1`, the key ID and
+   the payload. So a MAC made for another purpose or another version never
+   matches. The
    payload holds no secret: it is integrity-protected, not encrypted, and the
    docs say so. The payload has no platform, so one URL serves each platform of
    the version.
@@ -145,8 +152,11 @@ signature in a path segment. The owner chose this on 2026-12-16 (RFC 137 option
     namespace goes to the installation scope, as on main. The download writes
     one entry for each answer with the event `registry.plugin-downloaded` or a
     denied entry: the issuer principal from the payload, the grant IDs that
-    `Explain` names at the time of the download, the issuance ID, the platform and the outcome. An entry for a token that fails
-    the signature check names no field of the payload, because a field of an
+    `Explain` names at the time of the download, the issuance ID, the platform and the outcome. Each refused verify writes a denied
+    entry through the shared denial limiter, with the reason (malformed,
+    unknown or retired key ID, wrong purpose, bad MAC, expired, file name
+    mismatch) and the key ID when the token parses. An entry for a token
+    that fails the signature check names no field of the payload, because a field of an
     unchecked payload is not a fact. No entry, log line, metric label or error
     text holds the token or the MAC.
 11. **Headers of the download answer.** `Cache-Control: no-store`,
@@ -225,7 +235,7 @@ signature in a path segment. The owner chose this on 2026-12-16 (RFC 137 option
     "packageStatus": "ga",
     "readmeURL": "",
     "schemaURL": "",
-    "pluginDownloadURL": "https://dustpan.example.com/api/dustpan/v1/plugin-downloads/v1.<payload>.<mac>",
+    "pluginDownloadURL": "https://dustpan.example.com/api/dustpan/v1/plugin-downloads/pu1.<key ID>.<payload>.<mac>",
     "pluginDownloadURLExpiresAt": "2026-12-16T10:05:00Z",
     "createdAt": "2026-12-16T09:00:00Z",
     "visibility": "private"
@@ -382,7 +392,7 @@ which sends the input straight to that layer as if each other layer failed.
 
 | Step | Guard | Hostile test |
 | --- | --- | --- |
-| Boundary check | Token: `^v1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$`, at most 512 bytes; file name allowlist. | Table: 513 bytes, padding `=`, `v2.`, three dots, empty MAC, `%00`, a file name with `/`. Expect `ErrSignatureInvalid` before any MAC work. |
+| Boundary check | Token: `^pu1\.sk-[A-Za-z0-9]{1,40}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$`, at most 512 bytes; file name allowlist. | Table: 513 bytes, padding `=`, `v1.` (a sealed session value), `pu2.`, three dots, empty MAC, `%00`, a file name with `/`. Expect `ErrSignatureInvalid` before any MAC work. |
 | Encode | Length-prefixed fields in fixed order; HMAC-SHA256; `hmac.Equal`. | Move one byte from the plugin field to the version field with equal total length; expect refusal. Flip each byte of the MAC; expect refusal. |
 | Limit | Expiry after now and at most now plus 360 seconds. | Expiry at now, now minus 1, now plus 361; expect refusal. A URL whose key version is retired in a fake ring; expect refusal. |
 | Authorize | The key ID must name a version that the ring holds and has not retired; the purpose label must be the plugin download URL label. | A token with an unknown key ID; a token whose MAC uses the key of another purpose; a session cookie value sent as the token; a URL token sent as the session cookie to `sessionauth` and to `Sealer.OpenAccess`. Expect refusal in each direction. |
