@@ -11969,6 +11969,55 @@ func (q *Queries) GetUpdateLease(ctx context.Context, arg GetUpdateLeaseParams) 
 	return i, err
 }
 
+const getUploadVersion = `-- name: GetUploadVersion :one
+SELECT v.id, v.workspace_id, v.status, v.serial, v.lineage, v.md5, v.size, v.content_key, v.outputs, v.force, v.upload_digest, v.upload_expires_at_ms, v.holder, v.lock_id, v.created_at_ms, v.finalized_at_ms, v.restored_from, v.sealed, v.sensitive_marks, v.fenced_by, v.unlocked_write, v.origin_job, v.client_encrypted, v.received_md5, v.received_size, v.parent_version_id, v.base_version_id, v.claim_id, w.namespace
+FROM state_versions v JOIN workspaces w ON w.id = v.workspace_id
+WHERE v.id = ?
+`
+
+type GetUploadVersionRow struct {
+	StateVersion StateVersion
+	Namespace    string
+}
+
+// Check the capability before returning the namespace to the caller.
+func (q *Queries) GetUploadVersion(ctx context.Context, id string) (GetUploadVersionRow, error) {
+	row := q.db.QueryRowContext(ctx, getUploadVersion, id)
+	var i GetUploadVersionRow
+	err := row.Scan(
+		&i.StateVersion.ID,
+		&i.StateVersion.WorkspaceID,
+		&i.StateVersion.Status,
+		&i.StateVersion.Serial,
+		&i.StateVersion.Lineage,
+		&i.StateVersion.Md5,
+		&i.StateVersion.Size,
+		&i.StateVersion.ContentKey,
+		&i.StateVersion.Outputs,
+		&i.StateVersion.Force,
+		&i.StateVersion.UploadDigest,
+		&i.StateVersion.UploadExpiresAtMs,
+		&i.StateVersion.Holder,
+		&i.StateVersion.LockID,
+		&i.StateVersion.CreatedAtMs,
+		&i.StateVersion.FinalizedAtMs,
+		&i.StateVersion.RestoredFrom,
+		&i.StateVersion.Sealed,
+		&i.StateVersion.SensitiveMarks,
+		&i.StateVersion.FencedBy,
+		&i.StateVersion.UnlockedWrite,
+		&i.StateVersion.OriginJob,
+		&i.StateVersion.ClientEncrypted,
+		&i.StateVersion.ReceivedMd5,
+		&i.StateVersion.ReceivedSize,
+		&i.StateVersion.ParentVersionID,
+		&i.StateVersion.BaseVersionID,
+		&i.StateVersion.ClaimID,
+		&i.Namespace,
+	)
+	return i, err
+}
+
 const getWorkspace = `-- name: GetWorkspace :one
 SELECT id, namespace, name, revision, lock_id, lock_holder, lock_reason, lock_token_id, lock_job_id,
        locked_at_ms, current_state_version_id, created_at_ms, updated_at_ms, allow_forced_writes, allow_unlocked_writes,

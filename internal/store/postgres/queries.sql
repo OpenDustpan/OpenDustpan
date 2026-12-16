@@ -1142,6 +1142,12 @@ SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, output
 FROM state_versions
 WHERE id = $1;
 
+-- name: GetUploadVersion :one
+-- Check the capability before returning the namespace to the caller.
+SELECT sqlc.embed(v), w.namespace
+FROM state_versions v JOIN workspaces w ON w.id = v.workspace_id
+WHERE v.id = $1;
+
 -- name: GetWorkspaceStateVersion :one
 -- One state version, only when it belongs to the workspace in the namespace.
 SELECT sv.*

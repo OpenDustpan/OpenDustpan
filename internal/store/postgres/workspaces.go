@@ -405,6 +405,25 @@ func (s *Store) GetStateVersion(
 	return stateFromRow(row)
 }
 
+// GetUploadVersion reads the version and its namespace in one statement.
+func (s *Store) GetUploadVersion(
+	ctx context.Context,
+	id workspace.StateVersionID,
+) (workspace.StateVersion, namespace.Name, error) {
+	row, err := s.queries.GetUploadVersion(ctx, id.String())
+	if errors.Is(err, pgx.ErrNoRows) {
+		return workspace.StateVersion{}, "", workspace.ErrStateVersionNotFound
+	}
+	if err != nil {
+		return workspace.StateVersion{}, "", fmt.Errorf("select upload version: %w", err)
+	}
+	sv, err := stateFromRow(row.StateVersion)
+	if err != nil {
+		return workspace.StateVersion{}, "", err
+	}
+	return sv, namespace.Name(row.Namespace), nil
+}
+
 // GetWorkspaceStateVersion implements workspace.StateStore. The query joins the
 // workspace, so a version of another workspace or of another namespace reads
 // as not found.

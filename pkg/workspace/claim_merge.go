@@ -1167,9 +1167,9 @@ func (s *Service) MergeStateUpload(
 		return StateVersion{}, resolveErr
 	}
 	if !resolution.found {
-		// The body of Upload, under the stripe lock that this method holds. It
-		// reads the version and checks the capability again.
-		return s.uploadHeld(ctx, id, tok, content)
+		// Reuse the version read under this stripe lock. Recheck expiry after
+		// the claim lookup. The store still checks pending status at finalize.
+		return s.uploadHeld(ctx, sv, tok, content)
 	}
 	return s.mergeClaimUpload(ctx, sv, &resolution, content)
 }
