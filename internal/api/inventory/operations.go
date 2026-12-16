@@ -131,6 +131,33 @@ var operationLabels = map[string]apidesc.Label{
 		tagLocks,
 	).On(apidesc.KindNamespace).WithBodies(apidesc.NoBody, apidesc.NoBody),
 
+	apidesc.Pattern(http.MethodGet, unitRulesPath): apidesc.Name("listUnitSharingRules", tagSharing).
+		On(apidesc.KindUnit).WithBodies(apidesc.NoBody, apidesc.Typed[sharingRuleList]("SharingRuleList")),
+	apidesc.Pattern(http.MethodPost, unitRulesPath): apidesc.Name("saveUnitSharingRule", tagSharing).
+		On(apidesc.KindUnit).
+		WithStatus(http.StatusCreated).
+		WithBodies(apidesc.Typed[sharingRuleRequest]("SharingRuleRequest"), apidesc.Typed[sharingRuleDocument]("SharingRule")),
+	apidesc.Pattern(http.MethodDelete, unitRulesPath+removeRuleSuffix): apidesc.Name("removeUnitSharingRule", tagSharing).
+		On(apidesc.KindUnit).
+		WithBodies(apidesc.NoBody, apidesc.NoBody),
+	apidesc.Pattern(http.MethodGet, collectionRulesPath): apidesc.Name("listCollectionSharingRules", tagSharing).
+		On(apidesc.KindCollection).WithBodies(apidesc.NoBody, apidesc.Typed[sharingRuleList]("SharingRuleList")),
+	apidesc.Pattern(http.MethodPost, collectionRulesPath): apidesc.Name("saveCollectionSharingRule", tagSharing).
+		On(apidesc.KindCollection).
+		WithStatus(http.StatusCreated).
+		WithBodies(apidesc.Typed[sharingRuleRequest]("SharingRuleRequest"), apidesc.Typed[sharingRuleDocument]("SharingRule")),
+	apidesc.Pattern(http.MethodDelete, collectionRulesPath+removeRuleSuffix): apidesc.Name("removeCollectionSharingRule", tagSharing).
+		On(apidesc.KindCollection).
+		WithBodies(apidesc.NoBody, apidesc.NoBody),
+	apidesc.Pattern(http.MethodGet, namespaceRulesPath): apidesc.Name("listNamespaceSharingRules", tagSharing).
+		On(apidesc.KindNamespace).WithBodies(apidesc.NoBody, apidesc.Typed[sharingRuleList]("SharingRuleList")),
+	apidesc.Pattern(http.MethodPost, namespaceRulesPath): apidesc.Name("saveNamespaceSharingRule", tagSharing).
+		On(apidesc.KindNamespace).
+		WithStatus(http.StatusCreated).
+		WithBodies(apidesc.Typed[sharingRuleRequest]("SharingRuleRequest"), apidesc.Typed[sharingRuleDocument]("SharingRule")),
+	apidesc.Pattern(http.MethodDelete, namespaceRulesPath+removeRuleSuffix): apidesc.Name("removeNamespaceSharingRule", tagSharing).
+		On(apidesc.KindNamespace).
+		WithBodies(apidesc.NoBody, apidesc.NoBody),
 	apidesc.Pattern(http.MethodGet, outputSharingPath): apidesc.Name("getOutputSharing", tagSharing).
 		On(apidesc.KindNamespace).
 		WithBodies(apidesc.NoBody, outputSharingBody),
