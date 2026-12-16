@@ -79,6 +79,15 @@ func (h *Handler) outputRoutes() []Route {
 // ID is in the path. A unit of another namespace than the path gives the
 // error of an unknown unit.
 func (h *Handler) resolveOutputsUnit(_ http.ResponseWriter, r *http.Request) (identity.Object, error) {
+	if p, job := route.JobCaller(r.Context()); job {
+		if h.outputs == nil {
+			return identity.Object{}, coreinventory.ErrUnitNotFound
+		}
+		ns, err := h.outputs.JobNamespace(r.Context(), p)
+		if err != nil || ns.String() != r.PathValue("namespace") {
+			return identity.Object{}, coreinventory.ErrUnitNotFound
+		}
+	}
 	entry, err := h.units.GetUnit(r.Context(), r.PathValue("unit_id"))
 	if err != nil {
 		if errors.Is(err, coreinventory.ErrUnitNotFound) {
@@ -154,9 +163,26 @@ func (h *Handler) writeOutputsError(
 ) {
 	ctx := r.Context()
 
+	var denied *outputshare.DeniedError
 	switch {
+	case errors.Is(err, outputsharesvc.ErrJobReadLimited):
+		h.writeFailure(
+			ctx,
+			w,
+			problem.New(
+				http.StatusTooManyRequests,
+				errcode.OutputSharingRateLimited,
+				"Too many denied output reads. Check the producer sharing rules before you retry.",
+			),
+		)
 	case errors.Is(err, outputshare.ErrUnknownProducer):
 		h.writeError(ctx, w, coreinventory.ErrUnitNotFound)
+	case errors.As(err, &denied) && denied.Check == outputshare.CheckRule:
+		h.writeFailure(ctx, w, problem.New(
+			http.StatusForbidden,
+			errcode.AccessDenied,
+			"No sharing rule allows this job to read outputs. Run GET /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/sharing-rules on the producer.",
+		))
 	case errors.Is(err, outputshare.ErrClientEncrypted):
 		h.writeFailure(ctx, w, problem.New(http.StatusConflict, errcode.UnitClientEncrypted, clientEncryptedMessage))
 	case errors.Is(err, outputsharesvc.ErrNoState):

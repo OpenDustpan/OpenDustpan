@@ -5,12 +5,12 @@ Cross-tool output reads run on runners through the existing tool APIs. The job t
 ## Decisions
 
 1. **Two checks at each read.** Checker evaluates both ADR 273 decision 5 checks at each read: rule names consumer unit, collection, or namespace, and starter holds unit:read-outputs plus unit:read-secrets for secret outputs with current grants. No cached grant passes the read.
-2. **Separate read and decrypt checks.** The outputs read and its audit write share one store read that serves the response. The Pulumi decrypt call is a separate request with its own recheck of rule and starter grants under read-committed isolation; no single transaction spans read and decrypt.
+2. **No secret exchange.** A direct sharing rule never authorizes decrypt or disclosure of a secret value. A remote reader uses the network API and linked units in a separate change.
 3. **Rate-limited denials.** Denied outputs reads carry a per-job-token rate limit. Repeated denials return 429 after the limit with no extra audit flood, and an audit-store outage fails reads closed with 500.
 
 ## Structure
 
-Unexported outputshare.checker built only by NewChecker with Store, Access, Attachments, and States ports; constructor rejects nil ports so no read path skips a required check.
+The checker uses JobReads for job credentials. Its constructor needs jobs, inventory, collections and rules. Without these ports the checker refuses shared job reads.
 
 ## Risks
 
@@ -105,7 +105,7 @@ CHK --> AUDIT
 - Invariant: Rule match uses stable IDs only, never names.
 - Invariant: Each allowed read has a matching audit entry.
 - `Check`: pre: caller presents job token with consumer unit attachment; producer unit stable ID is known. Post: returns allow only when a producer rule names the consumer and the starter holds unit:read-outputs plus unit:read-secrets for secret outputs.
-- `Decrypt`: pre: Check passed for the same job token and producer state. Post: decrypts only ciphertext held by root outputs of latest checkpoint; denies other ciphertext with 403.
+- A rule for another unit cannot grant a job the right to decrypt producer data.
 
 ## Failure modes
 

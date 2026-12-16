@@ -663,21 +663,46 @@ func (h *Handler) enforceAuthorized(route Route) http.HandlerFunc {
 			return
 		}
 
-		for _, action := range route.Actions {
-			if err := h.guard.Authorize(ctx, r, p, action, obj); err != nil {
-				h.writeDenied(
-					ctx,
-					w,
-					refused{principal: p, object: obj, action: action},
-					fmt.Errorf("authorize %s: %w", action, err),
-				)
-
-				return
-			}
+		if !h.authorizeActions(w, r, p, obj, route.Actions) {
+			return
 		}
 
 		route.Serve(w, r, p, obj)
 	}
+}
+
+// authorizeActions checks each declared action and answers the first refusal.
+func (h *Handler) authorizeActions(
+	w http.ResponseWriter,
+	r *http.Request,
+	p identity.Principal,
+	obj identity.Object,
+	actions []identity.Action,
+) bool {
+	ctx := r.Context()
+	for _, action := range actions {
+		// A workspace ID tells no namespace until the resolver reads it.
+		// Hide a job of another namespace before checking the starter grants.
+		if action == identity.ActionUnitReadOutputs {
+			if _, scopeErr := h.sharedJobRead(ctx, p, obj); scopeErr != nil {
+				h.writeClassError(ctx, w, hiddenNotFound())
+				return false
+			}
+		}
+
+		if err := h.guard.Authorize(ctx, r, p, action, obj); err != nil {
+			h.writeDenied(
+				ctx,
+				w,
+				refused{principal: p, object: obj, action: action},
+				fmt.Errorf("authorize %s: %w", action, err),
+			)
+
+			return false
+		}
+	}
+
+	return true
 }
 
 // notFoundDetail is the one detail of an object that does not exist or

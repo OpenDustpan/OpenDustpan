@@ -47,6 +47,8 @@ This change adds these parts:
 
 Out of scope:
 
+- Remote sharing, linked units, sharing individual secret values and decrypting another unit’s ciphertext. ADR 393 decisions 5, 6, 7 and 13 govern these features.
+
 - Sharing-rule storage, validation, list, update, delete, and the output-sharing setting for new units and one-step setup
 - Uploaded plans from team CI
 - Gate simulation and gate configuration routes
@@ -86,12 +88,12 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 - Current rule: this ADR, with ADR 286.
 - Quote: "A separate action reads outputs (15.1, option a). The new tool-neutral action `unit:read-outputs` allows a read of the root outputs of the latest state of a unit, and nothing else. Its object is a unit, a collection or a namespace. A collection and a namespace widen the object (ADR 51 decision 8). A secret output also needs `unit:read-secrets`, as in ADR 213 decision 1. `unit:read` does not imply `unit:read-outpu"
 - Quote: "The producer holds the sharing rule. The producer is the unit that makes the outputs. A rule is an object of the producer namespace. Its producer is a unit, a collection or a namespace. Its consumer is a unit, a collection or the namespace of the producer. The unit that makes the outputs decides who reads them. A rule gives a job of a consumer unit the right to read. A rule gives a person nothing. A person reads"
-- Quote: "A rule across namespaces names units or a collection (15.4, option b). A rule can name a unit or a collection of another namespace as its consumer. It never names a whole other namespace. It never names a principal of any namespace. The producer decides alone: the rule needs no acceptance by the other namespace. The other namespace only gains a read, and the namespace that gives its outputs is the one that agrees"
+- ADR 393 supersedes ADR 273 decision 3. The owner confirmed that sharing across namespaces uses the network API. A direct job read stays inside one namespace.
 - Quote: "**A job token reads only what a rule names and the starter can read (15.5, option c).** A job token reads the outputs of another unit only when both checks pass at each read: - Check 1: a sharing rule of the producer names the unit of the job, its collection or its namespace. - Check 2: the principal that started the job holds `unit:read-outputs` on the producer with its own current grants, and `unit:read-secrets"
 - Quote: "**A decrypt for a caller that only reads outputs decrypts only outputs (15.2, option a).** For the Pulumi CLI, a secret output reaches the consumer as ciphertext of the producer, and the CLI asks the producer to decrypt it. A job token of another unit that passes both checks of decision 5 can decrypt only ciphertext that the root outputs of the latest checkpoint of the producer hold. - A principal decrypts only w"
 - Quote: "The action covers only the paths that read outputs (15.3, option a). `unit:read-outputs` covers only a route that answers outputs and nothing else: - the tool-neutral route `GET /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/outputs`, - the TFE-compatible routes `current-state-version-outputs` and `state-version-outputs/{id}`, - the read of a workspace that `tfe_outputs` makes, when a slice serves it, - t"
 - Quote: "Defense in depth (ADR 250). Each layer stops a bad read alone: - The HTTP adapter checks the request with an allowlist of object kinds. - The store runs `Rule.Validate` at each write. It checks that each unit and each collection of the producer namespace that a rule names exists with its stable ID. It binds `Get` and `Delete` to the producer of the route, so that `unit:manage-sharing` on one unit does not reach a"
-- Effect: This change enforces only the cross-tool read check: a naming rule plus unit:read-outputs of the starter plus unit:read-secrets for a secret output at each read. Rule storage, validation, and the new-unit default live in add-output-sharing-setting-new.
+- Effect: Inside a namespace the starter needs unit:read-outputs and the producer must name the consumer. A shared read returns no secret values.
 - Conflict: none.
 
 ## Open questions
@@ -102,7 +104,7 @@ Questions considered and answered:
 
 - Who decides that a job of another unit reads outputs? ADR 273 decision 2 answers it: the producer decides alone, a rule gives a job of a consumer unit the right to read and gives a person nothing.
 - What checks govern a cross-tool read of outputs? ADR 273 decisions 1 and 5 answer it: a naming rule plus unit:read-outputs of the starter at each read, plus unit:read-secrets for a secret output.
-- Which routes serve cross-tool output reads? ADR 273 decisions 7 and 8 answer it: the tool-neutral outputs route, the named TFE-compatible output routes, and the Pulumi read of OpenTofu outputs through terraform_remote_state for e2e-driven versions.
+- Which routes serve these reads? The tool-neutral outputs API and current TFE-compatible output routes. No rule grants whole-state access.
 - Where does sharing-rule management live? Rule storage lives in add-output-sharing-setting-new, and validation, list and delete live in add-output-sharing-rules-api; this change only reads stored rules by stable ID at check time.
 - What happens when the audit write fails during a read or denial? Fail closed per project security rule. If the audit write fails the read fails with 500 and no outputs leave the server.
 

@@ -68,6 +68,7 @@ import (
 	"opendustpan.org/opendustpan/internal/issuersvc"
 	"opendustpan.org/opendustpan/internal/jobunits"
 	"opendustpan.org/opendustpan/internal/metrics"
+	"opendustpan.org/opendustpan/internal/outputsharesvc"
 	"opendustpan.org/opendustpan/internal/pulumijournal"
 	"opendustpan.org/opendustpan/internal/requestid"
 	"opendustpan.org/opendustpan/internal/scopeaudit"
@@ -730,6 +731,7 @@ type Server struct {
 
 // services holds the domain services that NewServer wires together.
 type services struct {
+	jobReads   *outputsharesvc.JobReads
 	namespaces *namespace.Service
 	stacks     *stack.Service
 	updates    *stack.Updates
@@ -977,6 +979,9 @@ func buildServer(cfg *settings) (*Server, error) {
 		return nil, err
 	}
 
+	if readErr := svc.addJobReads(cfg); readErr != nil {
+		return nil, readErr
+	}
 	// The worker watch does not exist yet: prepareBackground makes it in
 	// assemble. So the claims of the backup service do not go through the
 	// claim recorder of the watch. The restore service and the store checks
@@ -2303,7 +2308,7 @@ func newServices(cfg *settings, tokens *accesstoken.Service, authz identity.Auth
 		updates:     updates,
 		secrets:     secrets,
 		workspaces:  workspaces,
-		tokens:      nil, tempAdmins: nil, deleted: nil, claimSweeper: nil, access: nil, collections: nil,
+		tokens:      nil, tempAdmins: nil, deleted: nil, claimSweeper: nil, access: nil, collections: nil, jobReads: nil,
 		grantExpiry: nil, placements: nil, gates: nil, stateWrite: stateWriteGates{svc: nil, guard: nil}, issuer: nil,
 	}, nil
 }
