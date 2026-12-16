@@ -124,11 +124,11 @@ Not in this change:
 - **ADR 362**: a stored reference uses the stable ID. A token names the key ID, which never changes and is never reused.
 - **ADR 15**: the owner made the decision, so no RFC is needed. The decision is not yet in an ADR: see "Open questions".
 
-The owner decision of 2026-12-16 resolves the two conflicts above. This change writes no ADR (the lead's instruction). The record of the decision in an ADR is an item for the owner in the pull request body, and task 0.2 makes the derivation tasks wait for it.
+The owner decision of 2026-12-16 resolves the two conflicts above in direction. This change writes no ADR (the lead's instruction). The change of the two ADRs is the one open question below, and task 0.2 makes the derivation tasks wait for it.
 
 ## Open questions
 
-Open questions: none.
+1. Who decides: the owner. Does an ADR change ADR 297 decision 10 ("No key comes from another key, as ADR 217 says") and ADR 217 decision 1 ("The server never derives one key from another key") so that a purpose key comes from a session key version? The owner chose this derivation on 2026-12-16, and the lead asked the owner to change those ADRs. Until the owner answers, this change is not spec-ready, and task 0.2 holds the purpose-key tasks.
 
 Considered and answered:
 
