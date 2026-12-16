@@ -142,6 +142,7 @@ func portableRowValues(table PortableTable, obj map[string]json.RawMessage) ([]a
 			table.Table, len(obj), len(table.Columns), ErrCorrupt)
 	}
 
+	var producerNS, consumerNS string
 	values := make([]any, len(table.Columns))
 
 	for i, column := range table.Columns {
@@ -159,9 +160,22 @@ func portableRowValues(table PortableTable, obj map[string]json.RawMessage) ([]a
 			return nil, checkErr
 		}
 
+		switch column.Name {
+		case portColNamespace:
+			producerNS, _ = value.(string)
+		case portColConsumerNamespace:
+			consumerNS, _ = value.(string)
+		}
 		values[i] = clearImportedValue(table.Table, column.Name, value)
 	}
 
+	if table.Table == TableOutputSharingRules && producerNS != consumerNS {
+		return nil, fmt.Errorf(
+			"sharing rule consumer outside the producer namespace: %w: %w",
+			outputshare.ErrInvalid,
+			ErrCorrupt,
+		)
+	}
 	return values, nil
 }
 

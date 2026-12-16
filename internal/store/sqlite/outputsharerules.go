@@ -17,6 +17,11 @@ import (
 	"opendustpan.org/opendustpan/pkg/outputshare"
 )
 
+// OutputSharingRules exposes the rule store through the shared port.
+func (s *Store) OutputSharingRules() outputshare.Store {
+	return s.OutputSharingStore()
+}
+
 // OutputSharingStore returns the store of the sharing rules and of the output
 // sharing setting. Each write checks the fence of the namespace of the
 // producer and appends its audit entry in one transaction.

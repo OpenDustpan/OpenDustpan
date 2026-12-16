@@ -18,15 +18,15 @@ When a caller with `unit:manage-sharing` on a unit, a collection or a namespace 
 
 #### Scenario: Consumer in another namespace
 - **WHEN** a rule names a unit or a collection of another namespace
-- **THEN** the store keeps the namespace and the stable ID that the caller gives, checks the format of the ID only, and the answer is the same whether or not that object exists.
+- **THEN** the server returns 400 before looking up the consumer and stores no rule, even when both namespaces use the same database.
 
 #### Scenario: Consumer ID with a bad format
-- **WHEN** a rule names a unit or a collection with an ID that is empty, too long, or has a byte outside a-z, 0-9, "-" and "_"
+- **WHEN** a caller supplies a consumer ID with an invalid format
 - **THEN** the save answers 400 and stores no rule.
 
-#### Scenario: Rename and make again in another namespace
-- **WHEN** the unit or the collection of another namespace that a rule names is renamed, or removed and made again with the same name
-- **THEN** a rename keeps the rule, and the object made again has a new ID and does not match.
+#### Scenario: A remote reader needs the network API
+- **WHEN** a job of another namespace requests direct access
+- **THEN** no rule in the producer database can match that consumer.
 
 #### Scenario: Duplicate and limit
 - **WHEN** a rule with the same producer and consumer exists, or the producer has 100 rules
@@ -67,3 +67,14 @@ When a rule is saved or removed, the server SHALL append one audit entry with th
 #### Scenario: Audit append fails
 - **WHEN** the append of the entry fails
 - **THEN** the rule is not stored or not removed.
+
+
+## MODIFIED Requirements
+
+### Requirement: Rules of a purged object
+
+When a unit is purged or a collection is deleted, the server SHALL remove each local rule that names its stable ID and list the removed rules in the audit entry in the same transaction. The server SHALL leave every other namespace unchanged.
+
+#### Scenario: Purge
+- **WHEN** a unit is purged or a collection is deleted
+- **THEN** rules that name that producer or consumer in the same namespace are removed and audited. A rule in another namespace with the same ID stays.

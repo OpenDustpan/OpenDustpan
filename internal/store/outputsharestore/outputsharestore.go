@@ -172,12 +172,12 @@ func Put(ctx context.Context, tx Lookup, r outputshare.Rule, row Insert) error {
 		return err
 	}
 
-	// A consumer of another namespace is not resolved: the answer must not
-	// tell whether an object of another namespace exists.
-	if !r.CrossNamespace() {
-		if err := checkConsumer(ctx, tx, r.Consumer); err != nil {
-			return err
-		}
+	// Defense in depth: refuse a foreign ID before looking up any consumer.
+	if r.CrossNamespace() {
+		return fmt.Errorf("%w: consumer outside the producer namespace", outputshare.ErrInvalid)
+	}
+	if err := checkConsumer(ctx, tx, r.Consumer); err != nil {
+		return err
 	}
 
 	key := Key{Namespace: namespace.Name(row.Namespace), Kind: row.ProducerKind, ID: row.ProducerID}
@@ -378,7 +378,7 @@ func FindArgs(producer, consumer outputshare.Placement) (CoverArgs, namespace.Na
 		ConsumerCollectionID: consumer.Collection.CollectionID(),
 	}
 
-	if unresolved {
+	if unresolved || ns != consumer.Unit.Namespace() {
 		args.Namespace = ""
 	}
 

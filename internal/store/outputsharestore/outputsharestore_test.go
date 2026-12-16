@@ -72,7 +72,7 @@ func TestCheckPutRefusesHostileConsumers(t *testing.T) {
 	rule := func(id string) outputshare.Rule {
 		return outputshare.Rule{
 			CreatedAt: time.Time{}, ID: "rule-001", CreatedBy: "tester", Producer: unit.WithUnitID("ws-a"),
-			Consumer: outputshare.Consumer{Kind: outputshare.ConsumerUnit, Namespace: "globex", ID: id},
+			Consumer: outputshare.Consumer{Kind: outputshare.ConsumerUnit, Namespace: "acme", ID: id},
 		}
 	}
 
