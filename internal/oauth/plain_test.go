@@ -251,8 +251,8 @@ func TestNewPlainRefusesConfig(t *testing.T) {
 	t.Parallel()
 
 	valid := func() oauth.PlainConfig {
-		return oauth.PlainConfig{TLS: tlspolicy.Policy{}, //nolint:gosec // Test fixture: fake URLs and the fake client secret of the tests.
-			HTTPClient: nil, Now: time.Now, AuthorizationURL: "https://idp.example/authorize",
+		return oauth.PlainConfig{ //nolint:gosec // Test fixture: fake URLs and the fake client secret of the tests.
+			HTTPClient: nil, TLS: tlspolicy.Policy{}, Now: time.Now, AuthorizationURL: "https://idp.example/authorize",
 			TokenURL: "https://idp.example/token", UserinfoURL: "https://idp.example/userinfo", ClientID: clientID,
 			ClientSecret: clientSecret, RedirectURL: redirectURI, Scopes: nil,
 			Claims: oauth.Claims{Subject: "", Name: "", Username: "", Email: ""},
