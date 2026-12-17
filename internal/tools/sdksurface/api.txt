@@ -348,7 +348,6 @@ const pkg/backup.WarnDevBackupIntoProduction pkg/backup.RestoreWarningCode = "de
 const pkg/backup.WarnDevBackupWouldRemove pkg/backup.RestoreWarningCode = "dev-backup-would-remove"
 const pkg/backup.WarnMissingLiveBlobs pkg/backup.RestoreWarningCode = "missing-live-blobs"
 const pkg/backup.WarnProductionBackupIntoDev pkg/backup.RestoreWarningCode = "production-backup-into-dev"
-const pkg/backup.WarnRegistryFilesAbsent pkg/backup.RestoreWarningCode = "registry-files-absent"
 const pkg/backup/blobguard.Backup pkg/backup/blobguard.Kind = "backup"
 const pkg/backup/blobguard.LeaseTTL time.Duration = 60000000000
 const pkg/backup/blobguard.Restore pkg/backup/blobguard.Kind = "restore"
