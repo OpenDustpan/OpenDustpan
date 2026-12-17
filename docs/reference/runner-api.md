@@ -109,6 +109,13 @@ installation audit log. The reason is `invalid-body`. The entry names the
 verified runner, or `unverified-runner` for join. It contains no request body.
 The server limits repeated entries.
 
+For join, rotate, heartbeat, poll and claim release, the server reads the body
+before it checks the proof. A body that has more than 4 MiB, or that cannot be
+read, produces a denial with the action `runner.body.refused`, the subject
+`unverified-runner` and the reason `body-too-large` or `body-unreadable`. For
+plan commit, finish and credentials, the session check records the same
+refusal with the reason `body`.
+
 | Method and path | Body | Answer |
 | --- | --- | --- |
 | `POST /join` | join request | the runner ID, the pool, the lease |
@@ -150,7 +157,8 @@ key), `proof-header` (the proof header is missing or does not parse), `proof-key
 (the server saw the nonce before), `session-store` (the store cannot keep the
 nonce) and one reason of a step user. The reasons of a step user are
 `step-user-null`, `step-user-empty`, `step-user-type`, `step-user-key-unknown`,
-`step-user-key-missing`, `step-user-nested`,
+`step-user-key-duplicate` (a backup check: the body rules refuse a repeated
+key first, with `body-decode`), `step-user-key-missing`, `step-user-nested`,
 `step-user-sign`, `step-user-fraction`, `step-user-exponent`,
 `step-user-leading-zero`, `step-user-not-number`, `step-user-range` (above
 4294967294), `step-user-invalid` (user 0 or group 0) and `step-user-proxy` (a

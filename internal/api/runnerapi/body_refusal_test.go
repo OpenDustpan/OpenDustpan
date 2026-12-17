@@ -72,3 +72,43 @@ func (a *testAudit) checkBodyDenial(t *testing.T, action, subject string, status
 		t.Errorf("%s exposed request data", action)
 	}
 }
+
+// The route wrapper reads the body before any handler or proof check. A body
+// above the limit is refused there, and that refusal writes its own entry.
+// Each route gets its own server: the limiter folds a repeat refusal of the
+// same client into one entry.
+func TestRunnerOversizedBodyDenials(t *testing.T) {
+	t.Parallel()
+	big := []byte(`{"private-body-field":"` + strings.Repeat("x", protocol.MaxBody) + `"}`)
+	for _, b := range wiringBackends() {
+		for _, path := range []string{protocol.PathJoin, protocol.PathHeartbeat} {
+			t.Run(b.name+path, func(t *testing.T) {
+				t.Parallel()
+				s, log := newAuditedSessionEnv(t, b, nil)
+				r := s.runner
+				status, body := r.send(path, big, "", r.release)
+				if status != http.StatusBadRequest || errorCode(t, body) != protocol.ErrorInvalid {
+					t.Errorf("%s returned %d, want 400 invalid", path, status)
+				}
+				log.checkOversizedDenial(t)
+			})
+		}
+	}
+}
+
+func (a *testAudit) checkOversizedDenial(t *testing.T) {
+	t.Helper()
+	entries := a.entriesOf("runner.body.refused")
+	if len(entries) != 1 {
+		t.Fatalf("runner.body.refused entries = %d, want 1", len(entries))
+	}
+	entry := entries[0]
+	if entry.Outcome != audit.OutcomeDenied || entry.Subject != "unverified-runner" ||
+		!strings.HasPrefix(entry.Reason, "body-too-large") || entry.Namespace != audit.ServerScope {
+		t.Errorf("entry = %s %s %s %s, want a denied body-too-large entry on the server",
+			entry.Outcome, entry.Subject, entry.Reason, entry.Namespace)
+	}
+	if strings.Contains(fmt.Sprint(entry), "private-body-") {
+		t.Error("the entry exposed request data")
+	}
+}
