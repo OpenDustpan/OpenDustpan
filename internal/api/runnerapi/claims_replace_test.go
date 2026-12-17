@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"strings"
 	"testing"
 
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
@@ -56,4 +59,45 @@ func listReplacementClaims(t *testing.T, w *claimWorld) claimListDoc {
 	}
 
 	return decodeClaimList(t, raw)
+}
+
+// TestRegisterClaimBadBodyAudited proves that a register body that the handler
+// refuses writes one denied audit entry: the authenticated principal, the
+// action unit:claim-register, the server scope and the reason code, with no
+// text of the body and no workspace.
+func TestRegisterClaimBadBodyAudited(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, fields, reason string
+		status               int
+	}{
+		{"case alias", `"addresses":["aws_instance.b"],"replace":true,"Replace":false`, "invalid-body", http.StatusBadRequest},
+		{"control address", `"addresses":["aws_instance.b\u0007"]`, "invalid-claim", http.StatusUnprocessableEntity},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			log := newTestAudit()
+			w := newClaimWorldAudited(t, allowAllAuthorizer{}, log)
+			body := fmt.Sprintf(`{"base":%q,"jobID":"job-2",%s}`, w.base, tc.fields)
+
+			status, raw := w.call(t, http.MethodPost, claimPath(w.wsID), w.bearer("job-2"), json.RawMessage(body))
+			if status != tc.status {
+				t.Fatalf("register = %d %s, want %d", status, raw, tc.status)
+			}
+
+			entries := deniedEntries(t, log, string(identity.ActionUnitClaimRegister))
+			if len(entries) != 1 {
+				t.Fatalf("denied entries = %d, want 1", len(entries))
+			}
+
+			e := entries[0]
+			if e.Subject != "ada" || !strings.HasPrefix(e.Reason, tc.reason+" ") ||
+				e.Object != identity.ServerObject().String() || e.Namespace != audit.ServerScope || e.ObjectID != "" ||
+				strings.Contains(e.Reason, "aws_instance") || strings.Contains(e.Reason, w.wsID) {
+				t.Fatalf("entry = %+v, want ada, %s, the server object and no workspace", e, tc.reason)
+			}
+		})
+	}
 }

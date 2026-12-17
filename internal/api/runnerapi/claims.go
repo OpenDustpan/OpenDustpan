@@ -162,6 +162,7 @@ func (h *Handler) registerClaim(w http.ResponseWriter, r *http.Request, c *call)
 	var req claimRegisterRequest
 
 	if decodeErr := decodeRegisterBody(c.body, &req); decodeErr != nil {
+		h.refuseRegisterBody(r, &caller, decodeErr)
 		h.writeError(ctx, w, decodeErr)
 
 		return
@@ -214,6 +215,31 @@ func (h *Handler) registerClaim(w http.ResponseWriter, r *http.Request, c *call)
 	}
 
 	h.writeJSON(ctx, w, http.StatusCreated, newClaimResponse(claim))
+}
+
+// Reasons of the denied entry of a register body that the handler refuses.
+// The entry never holds text of the body.
+const (
+	reasonInvalidBody  = "invalid-body"
+	reasonInvalidClaim = "invalid-claim"
+)
+
+// refuseRegisterBody writes the denied audit entry of a register body that
+// decodeRegisterBody refuses: the authenticated principal, the action
+// unit:claim-register, the server scope and the reason code. The workspace
+// is not resolved yet, and the entry does not name it, so the entry tells
+// nothing about the workspace. A body that is not the strict JSON object
+// gets reasonInvalidBody; a body over the bounds gets reasonInvalidClaim.
+func (h *Handler) refuseRegisterBody(r *http.Request, caller *claimCaller, err error) {
+	reason := reasonInvalidClaim
+	if errors.Is(err, errBadBody) {
+		reason = reasonInvalidBody
+	}
+
+	h.refusals.RecordKeyed(r.Context(), r, caller.principal, refusal.Denial{
+		Action: identity.ActionUnitClaimRegister, Object: identity.ServerObject(),
+		Reason: reason, ReasonWithin: nil, Window: 0,
+	}, refusal.KeyHint{Code: reason, ByClient: false})
 }
 
 // renewClaim serves POST on the renew path: the local wrapper extends the
