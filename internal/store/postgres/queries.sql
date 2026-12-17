@@ -5440,7 +5440,7 @@ ON CONFLICT (namespace_id, kind, name, system, version) DO NOTHING;
 -- name: GetRegistryRelease :one
 SELECT n.name AS namespace, r.kind, r.name, r.system, r.version, r.sums_file, r.sums_sha256, r.signature_file,
     r.signature_sha256, r.key_fingerprint, r.protocols, r.published_by, r.archives_json, r.published_at_ms,
-    r.stored_files_json
+    r.stored_files_json, r.release_state
 FROM registry_releases AS r
 JOIN namespaces AS n ON n.id = r.namespace_id
 WHERE n.name = sqlc.arg(namespace) AND r.kind = sqlc.arg(kind) AND r.name = sqlc.arg(name)
@@ -5450,7 +5450,7 @@ WHERE n.name = sqlc.arg(namespace) AND r.kind = sqlc.arg(kind) AND r.name = sqlc
 -- The caller orders the rows by version precedence.
 SELECT n.name AS namespace, r.kind, r.name, r.system, r.version, r.sums_file, r.sums_sha256, r.signature_file,
     r.signature_sha256, r.key_fingerprint, r.protocols, r.published_by, r.archives_json, r.published_at_ms,
-    r.stored_files_json
+    r.stored_files_json, r.release_state
 FROM registry_releases AS r
 JOIN namespaces AS n ON n.id = r.namespace_id
 WHERE n.name = sqlc.arg(namespace) AND r.kind = sqlc.arg(kind) AND r.name = sqlc.arg(name)
@@ -5471,6 +5471,12 @@ GROUP BY r.name, r.system
 -- The order is by code point, whatever the collation of the database.
 ORDER BY r.name COLLATE "C", r.system COLLATE "C"
 LIMIT sqlc.arg(lim);
+
+-- name: MoveRegistryRelease :execrows
+UPDATE registry_releases SET release_state = sqlc.arg(target_state)
+WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace))
+  AND kind = sqlc.arg(kind) AND registry_releases.name = sqlc.arg(name) AND system = sqlc.arg(system)
+  AND version = sqlc.arg(version) AND release_state = sqlc.arg(previous_state);
 
 -- name: InsertRegistryKey :execrows
 -- The caller checks the fence in the same transaction. A key with the same

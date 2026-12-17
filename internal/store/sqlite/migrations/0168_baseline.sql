@@ -1169,6 +1169,7 @@ CREATE TABLE registry_releases (
     archives_json    TEXT    NOT NULL,
     published_at_ms  INTEGER NOT NULL, stored_files_json TEXT NOT NULL DEFAULT ''
     CHECK (length(CAST(stored_files_json AS BLOB)) <= 1048576 AND (stored_files_json = '' OR json_valid(stored_files_json))),
+    release_state TEXT NOT NULL DEFAULT 'published' CHECK (release_state IN ('published', 'deprecated', 'retracted', 'revoked')),
     PRIMARY KEY (namespace_id, kind, name, system, version)
 ) STRICT;
 

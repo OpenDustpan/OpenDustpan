@@ -638,6 +638,7 @@ func storedRelease(t *testing.T, sg pgpfixture.Signer, name, version string) reg
 	sum := hashOf([]byte("other content"))
 
 	return registry.Release{
+		State:           registry.Published,
 		PublishedAt:     fixtureNow(),
 		Address:         releaseAddress(name),
 		Version:         version,
@@ -667,6 +668,7 @@ func storedModuleRelease(t *testing.T, name, system, version string) registry.Re
 	sum := hashOf([]byte("other module archive"))
 
 	return registry.Release{
+		State:           registry.Published,
 		PublishedAt:     fixtureNow(),
 		Address:         registry.Address{Namespace: acme, Kind: registry.KindModule, Name: name, System: system},
 		Version:         version,

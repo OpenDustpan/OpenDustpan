@@ -44,6 +44,7 @@ type fakeRegistry struct {
 // fixtureRelease is the one release of acme/payments.
 func fixtureRelease() registry.Release {
 	return registry.Release{
+		State:       registry.Published,
 		PublishedAt: time.Unix(1_800_000_000, 0).UTC(),
 		Address:     registry.Address{Namespace: "acme", Kind: registry.KindProvider, Name: "payments", System: ""},
 		Version:     "1.0.0", SumsFile: "terraform-provider-payments_1.0.0_SHA256SUMS", SumsSHA256: sumsHash,
@@ -96,6 +97,7 @@ const moduleHash = "888888888888888888888888888888888888888888888888888888888888
 // fixtureModule is the one release of the module acme/vpc/aws.
 func fixtureModule() registry.Release {
 	return registry.Release{
+		State:       registry.Published,
 		PublishedAt: time.Unix(1_800_000_000, 0).UTC(),
 		Address:     registry.Address{Namespace: "acme", Kind: registry.KindModule, Name: "vpc", System: "aws"},
 		Version:     "1.0.0", SumsFile: "", SumsSHA256: "", SignatureFile: "", SignatureSHA256: "",
@@ -110,7 +112,7 @@ func fixtureModule() registry.Release {
 	}
 }
 
-func (f *fakeRegistry) ModuleReleases(_ context.Context, addr registry.Address) ([]registry.Release, error) {
+func (f *fakeRegistry) IndexedModuleReleases(_ context.Context, addr registry.Address) ([]registry.Release, error) {
 	if addr != fixtureModule().Address {
 		return nil, registry.ErrNotFound
 	}
