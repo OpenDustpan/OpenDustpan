@@ -436,6 +436,12 @@ func (s principalSubjects) Subject(ctx context.Context, p identity.Principal) (g
 		return gate.Subject{}, fmt.Errorf("principal %q: %w", p.Subject, err)
 	}
 
+	// A request label cannot make a disabled or unsupported stored principal
+	// eligible. Only the bootstrap path without a record may omit the stored kind.
+	if refused := eligibleRecord(p.Subject, record); refused != nil {
+		return gate.Subject{}, refused
+	}
+
 	groups, err := groupsOf(ctx, s.principals, record.ID)
 	if err != nil {
 		return gate.Subject{}, err
@@ -452,6 +458,33 @@ func (s principalSubjects) Subject(ctx context.Context, p identity.Principal) (g
 	}, nil
 }
 
+// eligibleRecord refuses a stored principal that the gates must not treat
+// as a subject: an unknown or empty stored kind, an agent, or a disabled
+// principal. Each refusal names its condition, so that the audit entry of
+// the denial says which rule refused.
+func eligibleRecord(subject string, record principal.Principal) error {
+	stored, err := principal.ParseKind(string(record.Kind))
+	if err != nil {
+		return fmt.Errorf(
+			"%w: the principal %q has the unknown stored kind %q", identity.ErrDenied, subject, record.Kind,
+		)
+	}
+
+	if stored == principal.KindAgent {
+		return fmt.Errorf("%w: the principal %q is an agent", identity.ErrDenied, subject)
+	}
+
+	// Defense in depth: the access token service and the session
+	// authentication refuse a disabled principal too; this check stays so
+	// that a credential that one of them let through, or a new caller of the
+	// gates, cannot give a disabled principal gate facts.
+	if !record.DisabledAt.IsZero() {
+		return fmt.Errorf("%w: the principal %q is disabled", identity.ErrDenied, subject)
+	}
+
+	return nil
+}
+
 // subjectKind returns the kind of the gate subject of a request principal. It
 // refuses any kind that the gates do not know, so that no such principal
 // reaches a gate as a person. The empty kind stays a person: the server cannot
@@ -463,8 +496,7 @@ func subjectKind(k identity.Kind) (gate.PrincipalKind, error) {
 	case identity.KindService, identity.KindWorkload:
 		return gate.PrincipalService, nil
 	case identity.KindAgent:
-		// The gates have no kind of subject for an agent yet. Until a gate
-		// names it, the gates deny it: fail closed.
+		// An agent label alone does not establish a delegated action.
 		return "", fmt.Errorf("%w: the gates do not know an agent principal", identity.ErrDenied)
 	default:
 		return "", fmt.Errorf("%w: the gates do not know the principal kind %q", identity.ErrDenied, k)

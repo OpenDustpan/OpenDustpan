@@ -307,13 +307,14 @@ type stateEntry struct {
 // API, and it ships on its own schedule, so a released console keeps working
 // only while every field stays.
 type unitEntry struct {
-	Tool       string `json:"tool"`
-	Reference  string `json:"reference"`
-	UnitID     string `json:"unitID"`
-	Namespace  string `json:"namespace"`
-	Name       string `json:"name"`
-	LastChange string `json:"lastChange"`
-	Status     string `json:"status,omitempty"`
+	Versions   []coreinventory.VersionRecord `json:"versions,omitempty"`
+	Tool       string                        `json:"tool"`
+	Reference  string                        `json:"reference"`
+	UnitID     string                        `json:"unitID"`
+	Namespace  string                        `json:"namespace"`
+	Name       string                        `json:"name"`
+	LastChange string                        `json:"lastChange"`
+	Status     string                        `json:"status,omitempty"`
 	// States are the states of the unit in the order of the badges. The array
 	// is empty when nothing needs attention.
 	States        []stateEntry `json:"states"`
@@ -362,6 +363,7 @@ func toolLabel(code string) string {
 // toUnitEntry maps one projection entry to its wire shape.
 func (h *Handler) toUnitEntry(e coreinventory.Entry) unitEntry {
 	return unitEntry{
+		Versions:      nil,
 		Tool:          toolLabel(e.Tool),
 		Reference:     e.Reference(),
 		UnitID:        e.UnitID,

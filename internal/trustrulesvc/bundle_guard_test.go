@@ -73,7 +73,7 @@ func (g guardSessionPolicy) Policy(_ context.Context) (session.Policy, error) {
 func guardFixture(t *testing.T, bundles *guardBundleStore) *trustrulesvc.Service {
 	t.Helper()
 
-	authz := &grants{allow: nil, checked: nil, err: nil}
+	authz := writerGrants()
 	reach := &fakeReach{checked: nil, err: nil}
 	people := fakePrincipals{"prn-worker": principalOf("prn-worker", principal.KindService, "acme")}
 

@@ -13,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/gate"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -34,6 +35,7 @@ func reconcileCases() []suiteCase {
 		{"the reconcile dispatches a queued job when the unit is free again", testReconcileUnitBusy},
 		{"the reconcile moves a queued job with a closed gate to awaiting-approval", testReconcileGate},
 		{"the reconcile dispatches a queued job whose gate has its approval", testReconcileApprovedGate},
+		{"the reconcile dispatches after the approver left the group", testReconcileApproverLeftGroup},
 		{"the reconcile dispatches a job with a none confirmation, with the setting off", testReconcileConfirmationOff},
 		{"the reconcile keeps a job whose confirmation records none, with the setting on", testReconcileConfirmationOn},
 		{
@@ -451,6 +453,47 @@ func testReconcileSeveralGates(t *testing.T, h Harness, people ...string) {
 	}
 
 	assertState(t, h, queued.ID, job.StateAwaitingApproval)
+}
+
+// Membership decides which gates the approval fills at approval time.
+func testReconcileApproverLeftGroup(t *testing.T, h Harness) {
+	t.Helper()
+
+	const subject, group = "cy", "platform"
+
+	ctx := t.Context()
+	f := setUp(t, h)
+
+	if err := h.Domain.CreatePrincipal(ctx, subject, identity.KindPerson); err != nil {
+		t.Fatalf("create approver: %v", err)
+	}
+
+	id, err := h.Domain.CreateGroupWithMember(ctx, group, subject)
+	if err != nil {
+		t.Fatalf("create approver group: %v", err)
+	}
+
+	gates := standardApprovalGates()
+	gates[0].Name = "default/namespace/acme/platform"
+	gates[0].Approvals = 1
+	gates[0].Groups = []string{group}
+	gates[0].GroupIDs = []string{id}
+
+	j := awaitingApprovalWith(t, h, f, approvalSpec{op: job.OperationApply, key: "", gates: gates})
+	approved := apply(t, h, f, verdictFor(&j, subject, job.EventApproved, gates[0].Name))
+	checkApprovals(t, "group member", &approved, approvalsWant{
+		state: job.StateQueued, count: onePerson, status: job.GateOpen,
+	})
+
+	if err := h.Domain.RemoveGroupMember(ctx, id, subject); err != nil {
+		t.Fatalf("remove approver: %v", err)
+	}
+
+	if res := runReconcile(t, h, 0); res.Dispatched != 1 || res.Gated != 0 {
+		t.Fatalf("reconcile after the approver left = %+v, want one dispatch", res)
+	}
+
+	assertState(t, h, j.ID, job.StateDispatched)
 }
 
 func testReconcileStalePlan(t *testing.T, h Harness) {

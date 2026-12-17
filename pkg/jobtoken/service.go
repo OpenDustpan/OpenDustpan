@@ -42,8 +42,8 @@ type IssueRequest struct {
 	Job job.Job
 	// Claim is the live claim of the current operation of the job.
 	Claim durable.Claim
-	// ExpiresAt is the hard expiry of the token: the deadline that
-	// runner.LimitsFor gives for the steps of the job.
+	// ExpiresAt is the hard expiry of the token: the step timeout plus
+	// grace. The current lease can end the token sooner.
 	ExpiresAt time.Time
 	// Fence is the fence of the namespace of the unit.
 	Fence namespace.Fence
@@ -204,7 +204,7 @@ func (s *Service) Authenticate(
 	p := m.Claim.Starter
 	p.JobID = string(m.Token.JobID)
 	p.Credential = identity.CredentialJobToken
-	p.TokenExpiresAt = m.Token.ExpiresAt
+	p.TokenExpiresAt = earlier(m.Claim.LeaseEndsAt, m.Token.ExpiresAt)
 
 	// A job token never carries the token ID of another credential, an
 	// administrator flag or a temporary elevation.
@@ -230,8 +230,12 @@ func live(m *Match, now time.Time) error {
 
 	// Check 2: the claim token of the operation is the claim token of the
 	// record. Another claim replaced the runner, so the token is a takeover.
-	// Defense in depth: Store.Issue checks it at the issue; this check stays
-	// so that a takeover after the issue cannot authenticate.
+	// The record keeps the step deadline, not the lease end, so after a
+	// takeover the lease of the new claim and the step deadline can both be
+	// live: this check alone in this function ends the old token. Defense in
+	// depth: Store.Issue checks it at the issue, and Store.GetByDigest gives
+	// no record for a claim that was taken over. This check stays so that a
+	// store that returns such a record cannot authenticate the old token.
 	if m.Claim.OperationClaimToken != m.Token.ClaimToken {
 		return fmt.Errorf("%w: the claim was taken over", identity.ErrJobTokenEnded)
 	}

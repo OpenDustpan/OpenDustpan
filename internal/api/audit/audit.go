@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"strconv"
 	"time"
 
@@ -355,7 +356,9 @@ func (h *Handler) listEntries(
 
 	entries := make([]auditEntry, 0, len(listing.Entries))
 	for i := range listing.Entries {
-		entries = append(entries, toAuditEntry(listing.Entries[i]))
+		if matchesClaim(listing.Entries[i], queryOf(r).Get("claimID")) {
+			entries = append(entries, toAuditEntry(listing.Entries[i]))
+		}
 	}
 
 	next := ""
@@ -516,6 +519,9 @@ func parsePageSize(raw string) (int, error) {
 func parsePage(r *http.Request, scope namespace.Name) (audit.Page, error) {
 	query := queryOf(r)
 
+	if query.Has("claimID") && (len(query.All("claimID")) != 1 || !claimPattern.MatchString(query.Get("claimID"))) {
+		return audit.Page{}, problem.BadRequest(errcode.RequestInvalidQuery, "send one valid claimID")
+	}
 	if query.Has("page[number]") || query.Has("page[size]") {
 		return audit.Page{Size: 0, Before: 0}, errRemovedPaging
 	}
@@ -585,4 +591,22 @@ func requestErrors(err error) (problem.Problem, bool) {
 
 func (h *Handler) writeJSON(ctx context.Context, w http.ResponseWriter, status int, body any) {
 	problem.WriteJSON(ctx, h.logger, w, status, body)
+}
+
+var claimPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
+
+// Keep the cursor of the source page, even if none of its entries match.
+func matchesClaim(e audit.Entry, id string) bool {
+	if id == "" {
+		return true
+	}
+	if e.Reason != "merged" || e.Action != string(identity.ActionUnitWrite) || e.Outcome != audit.OutcomeSuccess {
+		return false
+	}
+	for _, change := range e.Changes {
+		if change.Key == "claimID" && change.New == id {
+			return true
+		}
+	}
+	return false
 }

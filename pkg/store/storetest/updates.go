@@ -155,6 +155,7 @@ func RunUpdates(t *testing.T, newStore UpdatesFactory) {
 		{name: "concurrent checkpoints of one sequence: one winner", test: testCheckpointConcurrentWinner},
 		{name: "latest checkpoint spans updates", test: testCheckpointAcrossUpdates},
 		{name: "latest checkpoint is the highest version", test: testCheckpointLatestIsHighest},
+		{name: "output checkpoint skips an unfinished journal", test: testOutputCheckpoint},
 		{name: "checkpoint by version returns only that version", test: testCheckpointByVersion},
 		{name: "checkpoint of a preview is rejected", test: testCheckpointPreviewRejected},
 		{name: "checkpoint without a blob key is refused", test: testCheckpointWithoutKeyRefused},
@@ -3936,4 +3937,61 @@ func wantOneCheckpointWinner(t *testing.T, cps []stack.Checkpoint, known []bool,
 	}
 
 	return winner
+}
+
+// testOutputCheckpoint reads the state ID and running flag together.
+func testOutputCheckpoint(t *testing.T, f fixture) {
+	t.Helper()
+	ctx := t.Context()
+	if _, err := f.s.LatestOutputCheckpoint(ctx, f.ref); !errors.Is(err, stack.ErrNoState) {
+		t.Fatalf("no checkpoint: %v", err)
+	}
+	first := f.run(t, f.ref, "u1", mutating())
+	if _, err := f.s.PutCheckpoint(ctx, f.checkpoint(t, first, 0, `{"v":1}`), f.fence); err != nil {
+		t.Fatal(err)
+	}
+	want := func(version int64, running bool) {
+		t.Helper()
+		row, err := f.s.LatestOutputCheckpoint(ctx, f.ref)
+		if err != nil || row.Version != version || row.Running != running || row.StackID == "" {
+			t.Fatalf("output checkpoint = %+v, %v, want version %d, running %t", row, err, version, running)
+		}
+	}
+
+	want(first.Version, true)
+	f.end(t, first, stack.StatusSucceeded)
+	want(first.Version, false)
+
+	// A built checkpoint exists before the final update write. Only a
+	// successful end makes it visible, even when older attempts left rows.
+	for _, status := range []stack.UpdateStatus{stack.StatusCanceled, stack.StatusFailed, stack.StatusSucceeded} {
+		journal := f.runJournaled(t, f.ref, string(status))
+		want(first.Version, true)
+		cp := f.checkpoint(t, journal, 0, `{"v":2}`)
+		if _, err := f.s.PutBuiltCheckpoint(ctx, cp, f.fence); err != nil {
+			t.Fatal(err)
+		}
+		want(first.Version, true)
+		f.end(t, journal, status)
+		if status == stack.StatusSucceeded {
+			want(journal.Version, false)
+		} else {
+			want(first.Version, false)
+		}
+	}
+
+	// An ordinary update that starts after a failed journal publishes each
+	// save at once: the failed journal does not hold it back.
+	failed := f.runJournaled(t, f.ref, "failed-before-plain")
+	if _, err := f.s.PutBuiltCheckpoint(ctx, f.checkpoint(t, failed, 0, `{"v":3}`), f.fence); err != nil {
+		t.Fatal(err)
+	}
+	f.end(t, failed, stack.StatusFailed)
+	plain := f.run(t, f.ref, "plain-after-failed", mutating())
+	if _, err := f.s.PutCheckpoint(ctx, f.checkpoint(t, plain, 0, `{"v":4}`), f.fence); err != nil {
+		t.Fatal(err)
+	}
+	want(plain.Version, true)
+	f.end(t, plain, stack.StatusSucceeded)
+	want(plain.Version, false)
 }

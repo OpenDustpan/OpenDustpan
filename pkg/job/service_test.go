@@ -721,6 +721,10 @@ func checkPlanAuditChanges(t *testing.T, changes []audit.Change) {
 		got[ch.Key] = ch.New
 	}
 
+	if got["policy-version"] != "v1" {
+		t.Fatalf("audit changes = %v, want the decision policy version v1", got)
+	}
+
 	if got["job"] != "job-fixed" || got["source"] != "api" || got["operation"] != "plan" {
 		t.Fatalf("audit changes = %v, want the job, the source and the operation", got)
 	}

@@ -182,6 +182,7 @@ func newOutputShareRig(t *testing.T, dialect string) *outputShareRig {
 	}
 
 	checker, err := outputsharesvc.NewChecker(outputsharesvc.CheckerConfig{
+		JobReads:   nil,
 		Authorizer: authz, States: states, Namespaces: svc.Namespaces, Audit: st,
 		Logger: slog.New(slog.NewTextHandler(t.Output(), nil)), Now: nil,
 	})
@@ -639,6 +640,18 @@ type raceCheckpoints struct {
 	stack.CheckpointStore
 
 	race *readRace
+}
+
+// LatestOutputCheckpoint implements stack.CheckpointStore.
+func (c raceCheckpoints) LatestOutputCheckpoint(ctx context.Context, ref stack.Ref) (stack.OutputRow, error) {
+	c.race.read()
+
+	v, err := c.CheckpointStore.LatestOutputCheckpoint(ctx, ref)
+	if err != nil {
+		return stack.OutputRow{}, fmt.Errorf("read output version: %w", err)
+	}
+
+	return v, nil
 }
 
 // LatestCheckpoint implements stack.CheckpointStore.

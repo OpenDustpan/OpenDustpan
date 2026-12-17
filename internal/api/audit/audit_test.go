@@ -639,3 +639,74 @@ func (*memNamespaceStore) SetOverrides(context.Context, namespace.Name, namespac
 func (homedNamespaceStore) SetOverrides(context.Context, namespace.Name, namespace.Overrides, namespace.Fence) error {
 	return nil
 }
+
+func TestMergedAuditEntry(t *testing.T) {
+	t.Parallel()
+	h, store := newEnforcingHandler(t, selectiveAuthorizer{deny: map[identity.Action]bool{}})
+	seedEntry(t, store, "acme", "other")
+	var e audit.Entry
+	e.Subject = "tester"
+	e.At = changeTime()
+	e.Namespace = "acme"
+	e.Kind = audit.KindChange
+	e.Channel = audit.ChannelAPI
+	e.Outcome = audit.OutcomeSuccess
+	e.Action = string(identity.ActionUnitWrite)
+	e.Object = "opentofu:acme/web"
+	e.Reason = "merged"
+	e.Changes = []audit.Change{{Key: "claimID", New: "claim-a", Old: nil, Layer: "", TakesEffect: ""}}
+	if _, err := store.Append(t.Context(), namespace.Fence{Namespace: "acme", FailoverVersion: 1}, e); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]int{"claim-a": 1, "claim-b": 0} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, authedRequest(t, "/api/audit/entries?organization=acme&claimID="+id))
+		var got listEntriesDoc
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || rec.Code != 200 || len(got.Entries) != want {
+			t.Fatalf("claim %s: %d entries, status %d, error %v", id, len(got.Entries), rec.Code, err)
+		}
+	}
+}
+
+func TestMergedAuditRequiresNamespaceReadAudit(t *testing.T) {
+	t.Parallel()
+	h, _ := newEnforcingHandler(
+		t,
+		selectiveAuthorizer{deny: map[identity.Action]bool{identity.ActionNamespaceReadAudit: true}},
+	)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, authedRequest(t, "/api/audit/entries?organization=acme&claimID=clm-a"))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403", rec.Code)
+	}
+}
+
+// TestClaimIDQueryHostile sends each hostile claimID value straight to the
+// entries route. Each answers 400 request.invalid-query. The cases fail when
+// the check of the claimID value is removed.
+func TestClaimIDQueryHostile(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name  string
+		query string
+	}{
+		{name: "repeated claimID", query: "claimID=clm-a&claimID=clm-a"},
+		{name: "129 characters", query: "claimID=" + strings.Repeat("a", 129)},
+		{name: "NUL byte", query: "claimID=clm-a%00"},
+		{name: "path traversal", query: "claimID=../x"},
+		{name: "empty value", query: "claimID="},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			h, store := newEnforcingHandler(t, selectiveAuthorizer{deny: map[identity.Action]bool{}})
+			seedEntry(t, store, "acme", "other")
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, authedRequest(t, "/api/audit/entries?organization=acme&"+tc.query))
+			if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "request.invalid-query") {
+				t.Fatalf("answer = %d %s, want 400 request.invalid-query", rec.Code, rec.Body)
+			}
+		})
+	}
+}

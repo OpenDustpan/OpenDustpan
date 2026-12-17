@@ -13,6 +13,8 @@ on the unit gets the same 404 as for an unknown job.
 
 ## Cancel a job
 
+See [Cancel a job](job-cancel.md) for the full procedure.
+
 Send a body with an optional `reason`. The server writes the reason to the
 audit log with the name of the caller.
 
