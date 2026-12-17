@@ -18,7 +18,7 @@ func TestRuleInsertMapsATableRefusalToErrInvalid(t *testing.T) {
 	seed := newPlacementSeed(t)
 	good := outputsharestore.Insert{
 		Namespace: seed.alpha.Name.String(), ID: "rule-001", ProducerKind: "namespace", ProducerID: "",
-		ConsumerKind: "unit", ConsumerNamespace: "globex", ConsumerID: "ws-web",
+		ConsumerKind: "unit", ConsumerNamespace: seed.alpha.Name.String(), ConsumerID: "ws-web",
 		CreatedBy: "tester", CreatedAtMs: 1,
 	}
 
@@ -26,7 +26,7 @@ func TestRuleInsertMapsATableRefusalToErrInvalid(t *testing.T) {
 	noCreator.ID, noCreator.CreatedBy = "rule-002", ""
 
 	noNamespace := good
-	noNamespace.ID, noNamespace.Namespace = "rule-003", "ghost"
+	noNamespace.ID, noNamespace.Namespace, noNamespace.ConsumerNamespace = "rule-003", "ghost", "ghost"
 
 	tx := ruleTx{q: seed.s.queries}
 

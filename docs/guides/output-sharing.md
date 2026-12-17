@@ -11,16 +11,12 @@ them is the consumer.
 
 ## What this version does
 
-This version adds the two actions of output sharing, the namespace setting, and
-the read of outputs by a person.
-
-- The server stores the setting and its audit entry.
 - A person who holds `unit:read-outputs` reads the root outputs of the latest
   state of a stack or a workspace, and not the rest of the state.
-- The server does not keep sharing rules yet. The value `namespace` of the
-  setting has no effect until a later version adds sharing rules: no stack or
-  workspace gets a rule now. A job token still reads the outputs of another
-  stack or workspace with the grants of the person who started the job.
+- The server stores sharing rules. With the setting `namespace`, each new
+  stack or workspace gets one rule that names its namespace.
+- A saved rule gives no job a read yet. A job token still reads the outputs of
+  another stack or workspace with the grants of the person who started the job.
 
 ## The actions
 
@@ -98,8 +94,8 @@ An OpenTofu `terraform_remote_state` data source and a Pulumi stack reference
 read the whole state of the other unit. They need `unit:read` on it for a
 person. A person who holds only `unit:read-outputs` cannot use them: a stack
 reference fails with 403, and `terraform_remote_state` fails because that
-person cannot read the organization. A later version adds the sharing rules
-that let a job read the outputs of another unit.
+person cannot read the organization. The server does not yet use stored rules
+to check a read by a job.
 
 A principal that holds `unit:read-outputs` and `unit:read` on a unit reads the
 state as before.
@@ -131,7 +127,7 @@ rule of each new stack and workspace of the namespace.
 
 | Value | What a new stack or workspace gets |
 | --- | --- |
-| `nobody` | No sharing rule. No job of another stack or workspace reads its outputs until a person saves a rule. This is the default. |
+| `nobody` | No sharing rule. This is the default. |
 | `namespace` | One sharing rule that names its namespace. |
 
 A namespace that never changed the setting reads `nobody`. A change of the
@@ -178,7 +174,99 @@ The answer is 200 with the setting as stored:
 | 404 | The namespace does not exist. |
 | 409 | The namespace moved to another installation during the change. Send the request again. |
 
+## Manage sharing rules
+
+A producer can be a unit, a collection or a namespace. To save or remove a
+rule, you need `unit:manage-sharing` on that producer. To list its rules, you
+need `unit:read-access`, `collection:read-access` or `namespace:read-access`
+on the unit, collection or namespace, respectively.
+
+Set `TOKEN` to your personal access token. Use the address of your server
+and the name of your namespace in place of the examples.
+
+```sh
+BASE=https://dustpan.example.com/api/dustpan/v1/namespaces/acme
+curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/units"
+curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/collections"
+```
+
+Set `UNIT_ID` to the `unitID` of the producer stack or workspace. Set
+`COLLECTION` to the name of the producer collection. To check the first rule,
+change the setting to `namespace` as shown above. Make a stack in a project
+that has a [placement rule](collections-and-placement.md).
+
+```sh
+curl -sS -X POST -H "Authorization: token $TOKEN" \
+  -H "Content-Type: application/json" -d '{"stackName":"new-producer"}' \
+  https://dustpan.example.com/api/stacks/acme/web
+```
+
+Read the list of units again and use the ID of `new-producer` for `UNIT_ID`.
+The first list below shows one rule for `acme`. The example saves a second
+rule for the collection. Run the list again to see both rules in ID order.
+Each save answers 201. For each removal, set `RULE_ID` to the `id` of the
+rule you want to remove. A removal answers 204.
+
+### Choose a consumer
+
+| Consumer | Example value of `consumer` |
+| --- | --- |
+| The producer namespace | `acme` |
+| A collection in that namespace | `acme/payments` |
+| A stack in that namespace | `pulumi:acme/web/prod` |
+| A workspace in that namespace | `opentofu:acme/prod` |
+
+A rule can name a consumer only in the producer namespace. The server
+looks up the consumer when you save the rule. For units and collections,
+the rule keeps the stable ID. A rename keeps the rule. If you remove
+a unit or collection and make another with the same name, the new one does
+not get the old rule.
+
+### Rules on a unit
+
+```sh
+curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/units/$UNIT_ID/sharing-rules"
+curl -sS -X POST -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" -d "{\"consumer\":\"acme/$COLLECTION\"}" \
+  "$BASE/units/$UNIT_ID/sharing-rules"
+curl -sS -X DELETE -H "Authorization: Bearer $TOKEN" \
+  "$BASE/units/$UNIT_ID/sharing-rules/$RULE_ID"
+```
+
+### Rules on a collection
+
+```sh
+curl -sS -X POST -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" -d '{"consumer":"acme"}' \
+  "$BASE/collections/$COLLECTION/sharing-rules"
+curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/collections/$COLLECTION/sharing-rules"
+curl -sS -X DELETE -H "Authorization: Bearer $TOKEN" \
+  "$BASE/collections/$COLLECTION/sharing-rules/$RULE_ID"
+```
+
+### Rules on a namespace
+
+```sh
+curl -sS -X POST -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" -d '{"consumer":"acme"}' "$BASE/sharing-rules"
+curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/sharing-rules"
+curl -sS -X DELETE -H "Authorization: Bearer $TOKEN" "$BASE/sharing-rules/$RULE_ID"
+```
+
+### Refused rule changes
+
+| Status | What to do |
+| --- | --- |
+| 400 | A rule cannot name a person or a consumer in another namespace. Use `curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/units"` to find a unit instead. |
+| 403 | Ask an administrator to check your action on the producer. |
+| 404 | Check the producer, local consumer and rule ID. A rule belongs to one producer. |
+| 409 | The rule exists or the producer has 100 rules. Run the list command for that producer and check the consumer IDs before you remove a rule. If the namespace moved, send the request again. |
+
 ## Audit
+
+Each save or removal of a rule writes an audit entry in the same transaction
+in the producer namespace. It names the actor, the producer, the consumer,
+the action `unit:manage-sharing` and the rule ID.
 
 Each change of the setting writes one audit entry in the namespace, in the
 transaction of the change. The entry has the action `unit:manage-sharing`, the

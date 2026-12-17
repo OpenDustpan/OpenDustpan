@@ -11,11 +11,17 @@ import (
 // output; receiveListener checks the listener before this function uses it.
 // This function adds no check of its own on the listener.
 //
-// A refused configuration of the server closes the listener: no connection is
-// served.
+// An empty token or a server URL with no host is refused before the bind: no
+// socket is made. A configuration that startHelper refuses stops and closes
+// the listener before this function returns: no connection is served.
 //
 // Nothing outside the tests calls startStepHelper yet.
 func (s stepIdentity) startStepHelper(sDir string, server *url.URL, token string) (*helperServer, error) {
+	// Fail closed: check the configuration before the socket exists.
+	if err := checkHelperTarget(server, token); err != nil {
+		return nil, fmt.Errorf("start the helper: %w", err)
+	}
+
 	listener, err := s.bindHelper(sDir)
 	if err != nil {
 		return nil, err

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -58,6 +59,10 @@ func newGatedTarget(t *testing.T) *gatedTarget {
 		t.Fatalf("open backup target: %v", err)
 	}
 
+	return gateTarget(store)
+}
+
+func gateTarget(store blob.Store) *gatedTarget {
 	return &gatedTarget{
 		Store:   store,
 		mu:      sync.Mutex{},
@@ -361,6 +366,8 @@ func TestBackupTakeoverAfterKill(t *testing.T) {
 		t.Fatalf("operation = %+v, want succeeded after a takeover", op)
 	}
 
+	checkBackupExpiryCount(t, c, survivor, id, op.Expiries)
+
 	if err := backup.Check(t.Context(), target.Store, backup.ID(id)); err != nil {
 		t.Fatalf("check backup after the takeover: %v", err)
 	}
@@ -417,6 +424,8 @@ func TestBackupTakeoverAfterGracefulStop(t *testing.T) {
 		t.Fatalf("operation = %+v, want succeeded after a release with no expiry", op)
 	}
 
+	checkBackupExpiryCount(t, c, survivor, id, op.Expiries)
+
 	if err := backup.Check(t.Context(), target.Store, backup.ID(id)); err != nil {
 		t.Fatalf("check backup after the takeover: %v", err)
 	}
@@ -454,4 +463,49 @@ func checkClaimedAfterExpiry(t *testing.T, dead durable.Operation, victim string
 		t.Fatalf("the survivor claimed the operation at %v, before the claim of the victim expired at %v",
 			claimedAt, dead.Claim.ExpiresAt)
 	}
+}
+
+func checkBackupExpiryCount(t *testing.T, c *servertest.Cluster, i int, id string, want int) {
+	t.Helper()
+	for _, suffix := range []string{"", "/check"} {
+		path := "/api/dustpan/v1/backups/" + id + suffix
+		status, body := c.Do(t, i, http.MethodGet, path, "")
+		var got struct {
+			ExpiryCount *int `json:"expiryCount"`
+		}
+		if status != http.StatusOK || json.Unmarshal([]byte(body), &got) != nil || got.ExpiryCount == nil ||
+			*got.ExpiryCount != want {
+			t.Errorf("GET %s: status %d, want 200 with expiryCount %d", path, status, want)
+		}
+	}
+}
+
+// Hold the first two attempts in separate writes. The third worker must see
+// both expiries on the same backup, including after the operation has ended.
+func TestBackupSecondTakeover(t *testing.T) {
+	t.Parallel()
+	second := newGatedTarget(t)
+	first := gateTarget(second)
+	c := servertest.Start(t, 3, dustpan.WithBackupTarget(first, "test"), dustpan.WithOperationLease(backupLease))
+	id := startBackup(t, c, 0)
+	live := []int{0, 1, 2}
+	for i, gate := range []*gatedTarget{first, second} {
+		select {
+		case <-gate.entered:
+		case <-time.After(takeoverDeadline):
+			t.Fatalf("attempt %d never reached target", i+1)
+		}
+		op := backupOperation(t, c, live[0])
+		checkBackupExpiryCount(t, c, live[0], id, i)
+		victim := slices.IndexFunc(live, func(index int) bool { return servertest.InstanceID(index) == op.Claim.Owner })
+		if victim < 0 {
+			t.Fatal("the claim has no live holder")
+		}
+		c.Kill(t, live[victim])
+		live = slices.Delete(live, victim, victim+1)
+	}
+	if got := waitBackup(t, c, live[0], id, takeoverDeadline); got.State != string(backup.StateSucceeded) {
+		t.Fatalf("after two takeovers: %s (%s)", got.State, got.Error)
+	}
+	checkBackupExpiryCount(t, c, live[0], id, 2)
 }

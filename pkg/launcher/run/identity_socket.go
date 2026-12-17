@@ -190,7 +190,11 @@ func bindInProcess(sDir, want string, listen listenFunc) (*net.UnixListener, err
 	}
 
 	if err != nil {
-		return nil, joinClose(fmt.Errorf("%w: %w", ErrHelperSocket, err), l)
+		if serr := stopListener(l); serr != nil {
+			return nil, fmt.Errorf("%w: %w (close: %w)", ErrHelperSocket, err, serr)
+		}
+
+		return nil, fmt.Errorf("%w: %w", ErrHelperSocket, err)
 	}
 
 	return l, nil

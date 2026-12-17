@@ -371,11 +371,18 @@ func (h *Handler) clientEncrypted(ctx context.Context, sv workspace.StateVersion
 // readCurrentState serves GET /api/v2/workspaces/{id}/current-state-version.
 // A workspace without state answers 404 as a JSON:API error.
 func (h *Handler) readCurrentState(
-	w http.ResponseWriter, r *http.Request, _ identity.Principal, _ identity.Object,
+	w http.ResponseWriter, r *http.Request, p identity.Principal, _ identity.Object,
 ) {
 	ctx := r.Context()
 
-	sv, err := h.workspaces.Current(ctx, workspace.ID(r.PathValue("id")))
+	id := workspace.ID(r.PathValue("id"))
+	var sv workspace.StateVersion
+	var err error
+	if job := p.JobTokenID(); job != "" {
+		sv, err = h.workspaces.ReadStateForClaim(ctx, id, job)
+	} else {
+		sv, err = h.workspaces.Current(ctx, id)
+	}
 	if err != nil {
 		h.writeError(ctx, w, err)
 
