@@ -26,4 +26,8 @@ No ADR changes. The page uses the routes and the rules of the first administrato
 
 ## Open questions
 
-none. Considered: the port (the page uses 8443 and says so), the key file next to the data (the page tells the reader to keep a copy elsewhere), and whether to change `opendustpan dev` (no: it is the trial server and has its own guide).
+none
+
+## Questions considered
+
+The port: the page uses 8443 and says so. The key file next to the data: the page tells the reader to keep a copy elsewhere. A change to `opendustpan dev`: no, it is the trial server and has its own guide.
