@@ -458,10 +458,6 @@ func (s principalSubjects) Subject(ctx context.Context, p identity.Principal) (g
 	}, nil
 }
 
-// subjectKind returns the kind of the gate subject of a request principal. It
-// refuses any kind that the gates do not know, so that no such principal
-// reaches a gate as a person. The empty kind stays a person: the server cannot
-// name the kind of the bootstrap token, and an unnamed kind is no kind.
 // eligibleRecord refuses a stored principal that the gates must not treat
 // as a subject: an unknown or empty stored kind, an agent, or a disabled
 // principal. Each refusal names its condition, so that the audit entry of
@@ -489,6 +485,10 @@ func eligibleRecord(subject string, record principal.Principal) error {
 	return nil
 }
 
+// subjectKind returns the kind of the gate subject of a request principal. It
+// refuses any kind that the gates do not know, so that no such principal
+// reaches a gate as a person. The empty kind stays a person: the server cannot
+// name the kind of the bootstrap token, and an unnamed kind is no kind.
 func subjectKind(k identity.Kind) (gate.PrincipalKind, error) {
 	switch k {
 	case "", identity.KindPerson:
