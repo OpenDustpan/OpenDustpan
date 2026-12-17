@@ -339,6 +339,7 @@ const (
 	ErrorCodeRegistryTooLarge                      ErrorCode = "registry.too-large"
 	ErrorCodeRegistryVersionExists                 ErrorCode = "registry.version-exists"
 	ErrorCodeRegistryVersionRevoked                ErrorCode = "registry.version-revoked"
+	ErrorCodeRegistryYankUnsupported               ErrorCode = "registry.yank-unsupported"
 	ErrorCodeRequestBodyInvalid                    ErrorCode = "request.body-invalid"
 	ErrorCodeRequestBodyTooLarge                   ErrorCode = "request.body-too-large"
 	ErrorCodeRequestContentTypeUnsupported         ErrorCode = "request.content-type-unsupported"
