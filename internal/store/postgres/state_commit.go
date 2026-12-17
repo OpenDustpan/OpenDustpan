@@ -43,12 +43,17 @@ func (c stateCommit) FinalizeStateVersionExpecting(
 func (c stateCommit) FinalizeStateVersionForClaim(
 	ctx context.Context, sv workspace.StateVersion, claim workspace.ClaimFinalize,
 ) error {
+	// Defense in depth: the service seals the blob. Refuse an unsealed
+	// version even when the caller bypasses the service.
+	if !sv.Sealed {
+		return workspace.ErrSealedContent
+	}
 	row, err := codec.FinalizeStateVersionRow(sv)
 	if err != nil {
 		return err
 	}
 
-	return c.store.inFencedTx(ctx, c.fence, func(q *db.Queries) error {
+	return c.store.inFencedUpdateTx(ctx, c.fence, func(q *db.Queries) error {
 		tx := unitStateTx{q: q, logger: c.store.logger}
 
 		wrow, guardErr := checkFinalizeGuards(ctx, q, sv, row, &claim.Expect)
@@ -56,30 +61,72 @@ func (c stateCommit) FinalizeStateVersionForClaim(
 			return guardErr
 		}
 
-		if liveErr := checkClaimLive(ctx, q, row.ID, claim); liveErr != nil {
+		live, liveErr := checkClaimLive(ctx, q, row.ID, claim)
+		if liveErr != nil {
 			return liveErr
 		}
-
-		return writeFinalize(ctx, tx, wrow, row)
+		if writeErr := writeFinalize(ctx, tx, wrow, row); writeErr != nil {
+			return writeErr
+		}
+		return recordMerge(
+			ctx,
+			q,
+			codec.MergeRecord{
+				Namespace:   c.fence.Namespace,
+				WorkspaceID: wrow.ID,
+				Name:        wrow.Name,
+				Version:     row.ID,
+				Parent:      wrow.CurrentStateVersionID,
+				Base:        live.Base,
+				Claim:       live.ID,
+				Job:         live.JobID,
+				Holder:      live.Holder,
+				At:          claim.Now,
+			},
+		)
 	})
 }
 
-// checkClaimLive returns ErrClaimEnded unless the claim of c is live for the
-// stored version versionID. The query locks the claim row FOR SHARE, so an end
-// of the claim waits for this transaction.
-func checkClaimLive(ctx context.Context, q *db.Queries, versionID string, c workspace.ClaimFinalize) error {
-	_, err := q.GetLiveClaimOfStateVersion(ctx, db.GetLiveClaimOfStateVersionParams{
+func recordMerge(ctx context.Context, q *db.Queries, m codec.MergeRecord) error {
+	entry, err := m.Entry()
+	if err != nil {
+		return err
+	}
+	n, err := q.SetVersionClaim(
+		ctx,
+		db.SetVersionClaimParams{ID: m.Version, ParentVersionID: m.Parent, BaseVersionID: m.Base, ClaimID: m.Claim},
+	)
+	if err != nil {
+		return fmt.Errorf("record version claim: %w", err)
+	}
+	if n != 1 {
+		return workspace.ErrConcurrentModification
+	}
+	if _, err = appendAuditEntry(ctx, q, entry); err != nil {
+		return fmt.Errorf("record merge: %w", err)
+	}
+	return nil
+}
+
+// checkClaimLive reads only the claim bound to the stored job and workspace.
+func checkClaimLive(
+	ctx context.Context,
+	q *db.Queries,
+	versionID string,
+	c workspace.ClaimFinalize,
+) (db.GetLiveClaimOfStateVersionRow, error) {
+	live, err := q.GetLiveClaimOfStateVersion(ctx, db.GetLiveClaimOfStateVersionParams{
 		ClaimID: c.ClaimID, VersionID: versionID, NowMs: codec.Millis(c.Now),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return fmt.Errorf("%w: claim %s", workspace.ErrClaimEnded, c.ClaimID)
+		return db.GetLiveClaimOfStateVersionRow{}, fmt.Errorf("%w: claim %s", workspace.ErrClaimEnded, c.ClaimID)
 	}
 
 	if err != nil {
-		return fmt.Errorf("read claim of the finalize: %w", err)
+		return db.GetLiveClaimOfStateVersionRow{}, fmt.Errorf("read claim of the finalize: %w", err)
 	}
 
-	return nil
+	return live, nil
 }
 
 // commitFinalize finalizes sv in one fenced transaction, with the expected

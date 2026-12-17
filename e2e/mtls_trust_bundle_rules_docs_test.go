@@ -51,6 +51,14 @@ func TestTrustBundleAndRuleUpdateDocs(t *testing.T) {
 func caPEM(t *testing.T, cn string) string {
 	t.Helper()
 
+	bundle, _, _ := proofCA(t, cn)
+
+	return bundle
+}
+
+func proofCA(t *testing.T, cn string) (string, *x509.Certificate, *ecdsa.PrivateKey) {
+	t.Helper()
+
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatalf("generate key: %v", err)
@@ -72,7 +80,7 @@ func caPEM(t *testing.T, cn string) string {
 		t.Fatalf("create certificate: %v", err)
 	}
 
-	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Headers: nil, Bytes: der}))
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Headers: nil, Bytes: der})), tmpl, key
 }
 
 // jsonText returns s as a JSON string literal.

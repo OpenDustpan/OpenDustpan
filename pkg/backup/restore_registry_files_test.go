@@ -2,6 +2,7 @@ package backup_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -162,22 +163,14 @@ func TestRestoreCorruptBytes(t *testing.T) {
 	}
 }
 
-func TestRestoreLegacyWithoutEntries(t *testing.T) {
+func TestRestoreRegistryFilesRequiresSection(t *testing.T) {
 	t.Parallel()
 
 	store := newMemRegistryStore()
 
 	warn, err := backup.RestoreRegistryFiles(t.Context(), nil, map[string][]byte{}, "ns-target", store)
-	if err != nil {
-		t.Fatalf("RestoreRegistryFiles legacy = %v", err)
-	}
-
-	if warn.Code != backup.WarnRegistryFilesAbsent {
-		t.Fatalf("RestoreRegistryFiles legacy warn = %+v, want code %q", warn, backup.WarnRegistryFilesAbsent)
-	}
-
-	if !strings.Contains(warn.Text, "opendustpan backup") {
-		t.Fatalf("warning %q does not name the backup command", warn.Text)
+	if !errors.Is(err, backup.ErrCorrupt) || warn.Code != "" || len(store.files) != 0 {
+		t.Fatalf("nil section = (%+v, %v), want ErrCorrupt without a warning or writes", warn, err)
 	}
 
 	empty := &backup.RegistryFileSection{Version: backup.RegistryFileSectionVersion, Files: nil}

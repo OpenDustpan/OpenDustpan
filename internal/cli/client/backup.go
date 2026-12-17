@@ -116,8 +116,7 @@ type backupStartResponse struct {
 // of the backup, and the registry release files of each namespace.
 type BackupManifest struct {
 	SQLSize int64 `json:"sqlSize"`
-	// RegistryFiles holds the registry file section of each namespace. A
-	// missing section (null) is a backup from before registry file copy.
+	// RegistryFiles holds one section per namespace with release files.
 	RegistryFiles map[string]backup.RegistryFileSection `json:"registryFiles"`
 }
 
@@ -426,9 +425,7 @@ func backupSizeText(doc BackupStatusResponse) string {
 }
 
 // backupRegistryFilesText answers the registry file report of a backup row:
-// the count of copied registry release files and their total bytes. A
-// manifest with no registry file section answers the same report of zero,
-// because the backup copied no release file.
+// the count of copied registry release files and their total bytes.
 func backupRegistryFilesText(doc BackupStatusResponse) string {
 	if doc.Manifest == nil {
 		return ""

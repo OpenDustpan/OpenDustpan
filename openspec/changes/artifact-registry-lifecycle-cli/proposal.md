@@ -11,8 +11,8 @@ Issue: #4108.
 The user path this change must make work:
 
 1. **CLI.** Run release list, release show, and keys list to inspect the namespace registry.
-2. **API.** Deprecate, yank or revoke a bad version through the management API with a reason.
-3. **E2e.** Run tofu init and the Pulumi plugin download over TLS with a personal token that holds the manage grant. Confirm a yanked pin still downloads and a revoked pin is refused.
+2. **API.** Deprecate or revoke a bad version through the management API with a reason. Yank a Pulumi plugin version. A provider or a module version has no yank (ADR 422).
+3. **E2e.** Run tofu init over TLS with a personal token that holds the manage grant. Confirm that a deprecated pin installs and prints the warning, that a yank of the provider is refused and the pin still installs, and that a revoked pin is refused. The Pulumi plugin steps use direct HTTP requests: `pulumi plugin install --server` sends no token to a custom plugin server (RFC 137).
 4. **Docs page.** Read the registry life cycle docs page.
 
 Errors the person may hit, and the one command that helps:
@@ -20,6 +20,7 @@ Errors the person may hit, and the one command that helps:
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
 | Show, yank, or revoke of an unknown version fails. | The server answers 404 with code registry.not-found. Run the new list command to see present versions. | `opendustpan registry release list --namespace ns-01` |
+| Yank of a provider or a module version fails. | The server answers 422 with code registry.yank-unsupported. Deprecate or revoke the version. | `opendustpan registry release revoke --help` |
 | Download of a revoked version fails. | The server answers 409 with code registry.version-revoked and names the version. Run the new list command to see present versions. | `opendustpan registry release list --namespace ns-01` |
 | List without the read grant fails. | The server answers 403 with code forbidden. Ask a namespace administrator for the registry read grant. | `opendustpan registry release list --namespace ns-01` |
 
@@ -32,7 +33,7 @@ Evidence for the claims above:
 
 ## What Changes
 
-- Add yank with continued download and revoke with blocked download for provider, module, and plugin releases.
+- Add revoke with blocked download for provider, module, and plugin releases, and yank with continued download for plugin releases. Refuse a yank of a provider or a module release (ADR 422).
 - Add registry release list, release show, and keys list operations with namespace scope.
 - Add new CLI command group `opendustpan registry` with commands `opendustpan registry release list --namespace ns-01`, `opendustpan registry release show`, and `opendustpan registry keys list`, generated from the API description.
 - Use the four states of ADR 345 and the transitions of ADR 419. Add deprecate, yank and revoke commands. Show published and deprecated versions by default and all four states with `--include`.
@@ -100,7 +101,14 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 
 - Decisions that apply: 1 to 4. Changed by: -. Current rule: this ADR.
 - Quote: "A yank sets the state to `retracted`."
-- Effect: Apply the same transitions, grants and listing rules to providers, modules and Pulumi plugins.
+- Effect: Apply the same transitions, grants and listing rules to providers, modules and Pulumi plugins, with the change of ADR 422.
+- Conflict: none.
+
+**ADR 422: OpenTofu providers and modules have no yank** (owner-tagged, all decisions).
+
+- Decisions that apply: 1 to 3. Changes: ADR 419 decision 1. Current rule: this ADR, with ADR 419.
+- Quote: "The server refuses a yank (a move to `retracted`) of a provider or a module version."
+- Effect: The yank route answers 422 with code registry.yank-unsupported for a provider or a module and writes one refused audit entry. Plugins keep the yank.
 - Conflict: none.
 
 ## Open questions

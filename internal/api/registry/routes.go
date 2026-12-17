@@ -10,6 +10,7 @@ import (
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/registry"
 )
 
 // RouteHandler serves a route after the registration wrapper has
@@ -63,12 +64,18 @@ const (
 func (h *Handler) buildRoutes() []Route {
 	read := []identity.Action{identity.ActionRegistryRead}
 	publish := []identity.Action{identity.ActionRegistryPublish}
+	manage := []identity.Action{identity.ActionRegistryManage}
 	keys := []identity.Action{identity.ActionRegistryManageKeys}
 
 	return []Route{
+		h.readRoute(releasesPath, read, h.listVersions),
+		h.readRoute(releasePath, read, h.showVersion),
+		h.plainRoute(deprecatePath, manage, h.moveVersion(registry.Deprecated)),
+		h.plainRoute(yankPath, manage, h.moveVersion(registry.Retracted)),
+		h.plainRoute(revokePath, manage, h.moveVersion(registry.Revoked)),
 		// A staged file is a large body that the middleware of the key cannot
 		// hold in memory, so this route declares that it takes no key.
-		h.plainRoute(http.MethodPost, uploadsPath, publish, h.stage),
+		h.plainRoute(uploadsPath, publish, h.stage),
 		h.keyedRoute(http.MethodPut, versionPath, publish, h.publish, releaseAnswer),
 		h.limitsRoute(read),
 		h.readRoute(providersPath, read, h.listProviders),
@@ -81,7 +88,7 @@ func (h *Handler) buildRoutes() []Route {
 		h.keyedRoute(http.MethodPut, pluginVersionPath, publish, h.publishPlugin, pluginReleaseAnswer),
 		h.pluginDownloadRoute(read, h.downloadPlugin),
 		h.keyedRoute(http.MethodPost, keysPath, keys, h.addKey, keyAnswer),
-		h.readRoute(keysPath, keys, h.listKeys),
+		h.readRoute(keysPath, read, h.listKeys),
 		h.keyedRoute(http.MethodDelete, keyPath, keys, h.removeKey, removedKeyAnswer),
 	}
 }
@@ -106,9 +113,9 @@ func (*Handler) pluginDownloadRoute(actions []identity.Action, serve RouteHandle
 
 // plainRoute makes one authorized row that changes data and does not take the
 // Idempotency-Key header.
-func (*Handler) plainRoute(method, path string, actions []identity.Action, serve RouteHandler) Route {
+func (*Handler) plainRoute(path string, actions []identity.Action, serve RouteHandler) Route {
 	return Route{
-		Method: method, Path: path, Scope: route.ScopeAuthorized, Actions: actions, Resolve: resolveNamespace,
+		Method: http.MethodPost, Path: path, Scope: route.ScopeAuthorized, Actions: actions, Resolve: resolveNamespace,
 		IdempotencyKey: false, NotFoundOnDeniedRead: false, Answer: nil, Serve: serve,
 	}
 }

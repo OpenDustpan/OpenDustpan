@@ -51,7 +51,10 @@ func newRefEnv(t *testing.T, data []byte, auditErr error) *refEnv {
 	gets := &atomic.Int32{}
 	at := fixtureNow()
 
-	cfg := configAudit(newMemStore(), refBlobs{Store: nil, data: data, gets: gets},
+	store := newMemStore()
+	rel := refRelease(refRequest(acme), data)
+	store.releases[relKey(rel.Address, rel.Version)] = rel
+	cfg := configAudit(store, refBlobs{Store: nil, data: data, gets: gets},
 		nsStub{acme: namespaceOf(acme, namespace.NewID(), at)}, at,
 		auditSinks{aud: aud, logger: slog.New(slog.DiscardHandler), onFail: func() {}})
 
@@ -75,6 +78,7 @@ func refRelease(req service.PluginRequest, data []byte) registry.Release {
 	platform := req.OS + "_" + req.Arch
 
 	return registry.Release{
+		State:       registry.Published,
 		PublishedAt: fixtureNow(),
 		Address:     registry.Address{Namespace: req.Namespace, Kind: registry.KindPlugin, Name: req.Name, System: ""},
 		Version:     req.Version, SumsFile: "", SumsSHA256: "", SignatureFile: "", SignatureSHA256: "",

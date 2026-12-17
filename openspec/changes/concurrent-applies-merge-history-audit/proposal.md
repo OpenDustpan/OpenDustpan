@@ -1,35 +1,39 @@
+Issue: #4130
+
 Roadmap: `docs/roadmap.md:638` (Record history, audit, and sealed values for merges.).
 
 ## Why
 
-**Persona: developer.** A developer runs OpenTofu against one shared workspace with another team and then reads history. Without the claim on each state version and one merged audit entry, the developer cannot tell which apply made which change or prove that no resource was lost.
+**Persona: developer.** A developer runs OpenTofu against one shared workspace with another team and then reads history. Without the claim on each state version and one immutable audit entry per merged version, the developer cannot tell which apply made which change or prove that no resource was lost.
 
 The user path this change must make work:
 
 1. **API.** Run two disjoint applies through runner jobs and check the state version list for two new state versions with claim of each state version.
-2. **API.** Read the merged audit entry for the workspace and confirm each claim.
+2. **API.** Read the audit entries for the workspace and group them by base.
 3. **Docs page.** Read the merge history guide for the meaning of parent pointer and claim ID.
 
 Errors the person may hit, and the one command that helps:
 
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
-| Claim of a merged state version is missing in history. | History for the workspace shows no claim. Call `ANY /api/v2/workspaces/{}/state-versions` and check the claim field of each version. | `ANY /api/v2/workspaces/{}/state-versions` |
-| Merged audit entry is missing or incomplete. | Audit entry for the merge is missing a parent. Call `ANY /api/audit/entries` with the unit filter and check the merged entry. | `ANY /api/audit/entries` |
-| Merge refused for unsealed secret bytes. | Merge output holds a secret in plain text. Fix the state bytes so each secret stays sealed, then retry. Call `ANY /api/v2/workspaces/{}/state-versions` to confirm no version was written. | `ANY /api/v2/workspaces/{}/state-versions` |
+| Claim of a merged state version is missing in history. | History for the workspace shows no claim. Call `GET /api/dustpan/v1/namespaces/{namespace}/units?at={time}&history={unitID}` and check the claim field of each version. | `GET /api/dustpan/v1/namespaces/{namespace}/units?at={time}&history={unitID}` |
+| Merged audit entry is missing or incomplete. | Audit entry for the merge is missing a parent. Call `GET /api/audit/entries` with the claimID filter and check the merged entry. | `GET /api/audit/entries` |
+| Merge refused for unsealed secret bytes. | Merge output holds a secret in plain text. Fix the state bytes so each secret stays sealed, then retry. Call `GET /api/dustpan/v1/namespaces/{namespace}/units?at={time}&history={unitID}` to confirm no version was written. | `GET /api/dustpan/v1/namespaces/{namespace}/units?at={time}&history={unitID}` |
 
 Evidence for the claims above:
 
 - Exit test requires history with two new state versions and the claim of each state version. Proof: part: Pass: the provider log shows that the two apply periods overlap in time, the final state has the change of A and the change of B, and the history shows two new state versions, and the history shows the claim of each state version.
 - This part records parent pointer and claim ID and shows the claim in history, and it does not change base serving or merge commit logic. Proof: This change is part 2 of 2 of a split of `concurrent-applies`. Its scope: This part records parent pointer and claim ID on each new version and shows the claim in history. It adds the merged audit entry and keeps sealed values correct. It does not change base serving or merge commit logic. That logic stays in the first part.
-- Workspace state version list route exists. Proof: ANY /api/v2/workspaces/{}/state-versions
-- Audit entries read route exists. Proof: ANY /api/audit/entries
+- The existing inventory view uses GET /api/dustpan/v1/namespaces/{namespace}/units?at={time}. This change adds the history selector.
+- Audit entries read route exists. Proof: GET /api/audit/entries
 
 ## What Changes
 
+Group immutable entries by shared base. Each merged version has one parent, one claim and one job. Leave the TFE documents unchanged.
+
 - Store parent version ID, base version ID and claim ID on each merged state version in the baseline
-- Show the claim of each state version in the existing state version list
-- Write one merged audit entry per merge with each claim in the same transaction
+- Show the claim of each state version in the tool-neutral inventory history
+- Write one immutable audit entry per merged version with its claim in the same transaction
 - Keep sealed values sealed across merges with no plain secrets in audit
 
 Out of scope:
@@ -54,7 +58,7 @@ Builds on (not a change):
 Where the path still costs the person time or surprises them:
 
 - History with two new versions and two claim IDs can surprise a person who expects one linear entry per apply.
-- Audit with one merged entry can confuse a person who searches per claim without a claim filter.
+- Audit with one entry per version can confuse a person who searches per claim without a claim filter.
 
 ## What main already does
 
@@ -113,7 +117,7 @@ none
 
 Questions considered and answered:
 
-- Does this change alter base serving or merge commit logic? No. Base serving and one-resource-at-a-time commit stay in concurrent-applies-merge-core. This part only stores parent version ID and claim ID, shows them in history, writes one merged audit entry, and keeps sealed bytes opaque. Cited in ADR 302 decisions 2 and 6.
+- Does this change alter base serving or merge commit logic? No. Base serving and one-resource-at-a-time commit stay in concurrent-applies-merge-core. This part only stores parent version ID and claim ID, shows them in history, writes one immutable audit entry per merged version, and keeps sealed bytes opaque. Cited in ADR 302 decisions 2 and 6.
 - Does this change decide serial assignment, fence per claim, or disjointness? No. Serial assignment, fence per claim, claim registration, overlap refusal, and closure test are decided in ADR 368 and built in merge-core. This part depends on merge-core and records its result.
 - Are version, claim link, and audit entry atomic? Version rows and the merged audit entry commit in one fenced transaction per ADR 298 decisions 2 and 8. A restart, a fence loss, a 503, or an audit write failure leaves no new version and no merged entry. Cited in ADR 26 decision 1 and ADR 298 decision 8.
 
