@@ -368,8 +368,15 @@ Encryption of a whole backup is not decided.
 
 ## Transport
 
-- **TLS.** `--tls-cert` and `--tls-key` turn on HTTPS, with TLS 1.2 or later.
-  OpenTofu needs HTTPS.
+- **TLS.** `--tls-cert` and `--tls-key` turn on HTTPS. The default minimum
+  is TLS 1.3. Use `--allow-tls12` to also accept TLS 1.2. OpenTofu needs HTTPS.
+- **Client certificates.** The server requests an optional client certificate
+  before it knows the HTTP route. A browser can ask you to select one.
+  Ordinary clients can decline. A certificate alone grants no access.
+  The token exchange checks the chain against the trust bundle of the
+  namespace. Connect directly to the server for this check. A forwarded
+  certificate header does not count. The exchange refuses a certificate
+  when it cannot check revocation.
 - **Plain HTTP.** `serve` refuses to start with plain HTTP on an address that
   is not loopback. It starts there in three cases. The server has its own
   TLS. Or `--public-url` is an `https` URL, which says that a proxy in front

@@ -13,6 +13,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/url"
+	"os"
 	"testing"
 	"time"
 
@@ -22,9 +23,6 @@ import (
 
 func TestMtlsProofRefusals(t *testing.T) {
 	t.Parallel()
-	if e2e.UseBinaryServer() {
-		t.Skip("the binary listener does not request client certificates")
-	}
 	stores, err := e2e.Databases()
 	if err != nil {
 		t.Fatal(err)
@@ -128,7 +126,11 @@ func checkProofResponse(t *testing.T, env *e2e.Env, leaf *tls.Certificate, heade
 		tr.TLSClientConfig.Certificates = []tls.Certificate{*leaf}
 	}
 	client.Transport = tr
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, env.URL+exchangePath, http.NoBody)
+	target := env.URL
+	if e2e.UseBinaryServer() {
+		target = proofBackend(t, env, tr.TLSClientConfig)
+	}
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, target+exchangePath, http.NoBody)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,12 +158,31 @@ func checkProofResponse(t *testing.T, env *e2e.Env, leaf *tls.Certificate, heade
 	}
 }
 
-func checkProofAudit(t *testing.T, env *e2e.Env, want int) {
+// Connect to the listener directly. The recording proxy ends the client's
+// TLS session, so only the backend can test the actual certificate request.
+func proofBackend(t *testing.T, env *e2e.Env, cfg *tls.Config) string {
 	t.Helper()
-	entries, err := env.AuditEntries(t.Context(), e2e.Namespace)
+	pemBytes, err := os.ReadFile(env.BackendCertFile(t))
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.RootCAs = x509.NewCertPool()
+	if !cfg.RootCAs.AppendCertsFromPEM(pemBytes) {
+		t.Fatal("invalid backend certificate")
+	}
+	n, err := e2e.Instances()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n > 1 {
+		return env.HA(t).URL(0)
+	}
+	return env.BackendURL(t)
+}
+
+func checkProofAudit(t *testing.T, env *e2e.Env, want int) {
+	t.Helper()
+	entries := readAuditEntries(t.Context(), t, env, e2e.Namespace)
 	count := 0
 	for i := range entries {
 		entry := &entries[i]
@@ -169,7 +190,7 @@ func checkProofAudit(t *testing.T, env *e2e.Env, want int) {
 			continue
 		}
 		count++
-		if entry.Outcome != audit.OutcomeDenied || entry.TokenID != "" {
+		if entry.Outcome != string(audit.OutcomeDenied) || entry.TokenID != "" {
 			t.Error("expected denial without a token ID")
 		}
 	}

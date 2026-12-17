@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -269,9 +270,15 @@ func TestRunTLSVersions(t *testing.T) {
 func checkTLSVersion(t *testing.T, pool *x509.CertPool, addr string, tc tlsVersionCase) {
 	t.Helper()
 
+	var requested atomic.Bool
 	client := &http.Client{
 		Transport: &http.Transport{
 			TLSClientConfig: &tls.Config{
+				// Decline the request as an ordinary client without a certificate.
+				GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+					requested.Store(true)
+					return new(tls.Certificate), nil
+				},
 				RootCAs:    pool,
 				MinVersion: tc.minVersion,
 				MaxVersion: tc.maxVersion,
@@ -303,6 +310,10 @@ func checkTLSVersion(t *testing.T, pool *x509.CertPool, addr string, tc tlsVersi
 
 	if resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("GET /health/live status %d, want %d", resp.StatusCode, http.StatusNoContent)
+	}
+
+	if !requested.Load() {
+		t.Error("TLS listener did not request a client certificate")
 	}
 
 	if resp.TLS == nil || resp.TLS.Version != tc.maxVersion {

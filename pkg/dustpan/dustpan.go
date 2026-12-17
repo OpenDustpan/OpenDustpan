@@ -2748,6 +2748,10 @@ func (s *Server) tlsConfig() (*tls.Config, error) {
 	// same configuration, not the clone that ServeTLS makes, so the list must
 	// be set here: otherwise a client gets HTTP/1.1 and not HTTP/2.
 	cfg := &tls.Config{
+		// The handshake precedes routing. Request a certificate without
+		// requiring one. Only the exchange handler verifies a presented
+		// chain against the trust bundle of the requested namespace.
+		ClientAuth:   tls.RequestClientCert,
 		MinVersion:   minVersion,
 		Certificates: []tls.Certificate{cert},
 		NextProtos:   []string{"h2", "http/1.1"},

@@ -708,6 +708,9 @@ func NewEnvWithClientCert(ctx context.Context, tb testing.TB, store Store) *Env 
 	in := defaultEnvInput(tb, NoCLI(), store)
 	in.signIn = true
 	in.signInRealTime = true
+	if UseBinaryServer() {
+		return newBinaryEnv(ctx, in)
+	}
 	return newInprocessEnvWithAuth(ctx, in, tls.RequestClientCert)
 }
 
