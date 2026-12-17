@@ -101,6 +101,9 @@ func (h *Handler) checkProtocol(r *http.Request, c *call) error {
 	var err error
 
 	c.body, err = readBody(r, maxProtocolBody)
+	if err != nil {
+		h.refuseUnreadBody(r, err)
+	}
 
 	return err
 }

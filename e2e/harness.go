@@ -701,13 +701,18 @@ func newInprocessEnv(ctx context.Context, in envInput) *Env {
 	return newInprocessEnvWithAuth(ctx, in, tls.NoClientCert)
 }
 
-// NewEnvWithClientCert requests a client certificate at the TLS handshake.
-// The exchange handler verifies the chain against the namespace bundle.
+// NewEnvWithClientCert requests a client certificate at the TLS handshake of
+// the in-process server. The exchange handler verifies the chain against the
+// namespace bundle. With E2E_SERVER=binary it starts the binary, whose main
+// listener requests no client certificate.
 func NewEnvWithClientCert(ctx context.Context, tb testing.TB, store Store) *Env {
 	tb.Helper()
 	in := defaultEnvInput(tb, NoCLI(), store)
 	in.signIn = true
 	in.signInRealTime = true
+	if UseBinaryServer() {
+		return newBinaryEnv(ctx, in)
+	}
 	return newInprocessEnvWithAuth(ctx, in, tls.RequestClientCert)
 }
 
