@@ -125,10 +125,14 @@ type restoreServiceLive struct {
 	// ops is the store of durable operations of the restores, maint the
 	// installation state that the fenced writes change, entered the
 	// maintenance flag of each restore, and areas the staging areas.
-	ops     durable.Store
-	maint   *restoreServiceMaintenance
-	entered map[backup.RestoreID]bool
-	areas   []backup.StagingArea
+	ops durable.Store
+	// opsClock, when it is not nil, is the clock of ops. A test moves it past
+	// the retry delay of a failed attempt. Nil means that ops reads the wall
+	// clock.
+	opsClock *leaseClock
+	maint    *restoreServiceMaintenance
+	entered  map[backup.RestoreID]bool
+	areas    []backup.StagingArea
 	// events holds the stored audit events of each restore.
 	events map[backup.RestoreID]string
 	// minErr is the answer of CheckBinaryMinimum.
@@ -705,6 +709,25 @@ func newRestoreServiceSetup(t *testing.T) *restoreServiceSetup {
 func newRestoreServiceSetupWith(t *testing.T, change func(*backup.RestoreConfig)) *restoreServiceSetup {
 	t.Helper()
 
+	return newRestoreServiceSetupOn(t, nil, change)
+}
+
+// newRestoreServiceSetupAt is newRestoreServiceSetup with a store of durable
+// operations whose clock is opsClock, so that a test moves the clock past the
+// retry delay of a failed attempt.
+func newRestoreServiceSetupAt(t *testing.T, opsClock *leaseClock) *restoreServiceSetup {
+	t.Helper()
+
+	return newRestoreServiceSetupOn(t, opsClock, func(*backup.RestoreConfig) {})
+}
+
+// newRestoreServiceSetupOn builds the setup. A nil opsClock keeps the wall
+// clock for the store of durable operations.
+func newRestoreServiceSetupOn(
+	t *testing.T, opsClock *leaseClock, change func(*backup.RestoreConfig),
+) *restoreServiceSetup {
+	t.Helper()
+
 	setup := newCheckSetup(t)
 	regs := newRestoreServiceRegistry()
 	order := &orderLog{mu: sync.Mutex{}, events: nil}
@@ -716,6 +739,11 @@ func newRestoreServiceSetupWith(t *testing.T, change func(*backup.RestoreConfig)
 	live := newRestoreServiceLive(setup.live, regs)
 	live.dev.order = order
 	live.maint = maint
+
+	if opsClock != nil {
+		live.ops = durabletest.NewMemAt(opsClock.Now).Store()
+		live.opsClock = opsClock
+	}
 
 	backupRegs := newFakeRegistry()
 	exporter := &stubBackupExporter{
@@ -2093,6 +2121,7 @@ func newRestoreServiceLive(checks *checkLiveStore, regs *restoreServiceRegistry)
 			stageOpts: nil, strips: nil, records: nil, appends: nil, discards: 0,
 		},
 		ops:        durabletest.NewMem().Store(),
+		opsClock:   nil,
 		maint:      nil,
 		entered:    map[backup.RestoreID]bool{},
 		areas:      nil,

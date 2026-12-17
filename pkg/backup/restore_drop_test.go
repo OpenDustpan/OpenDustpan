@@ -3,34 +3,31 @@ package backup_test
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/durable"
 )
 
-// runRestoreTick runs one claim of the restore worker. It tries again while
-// the backoff of a counted failure keeps the operation from a claim.
-func runRestoreTick(ctx context.Context, t *testing.T, service *backup.RestoreService) error {
+// runRestoreTick runs one claim of the restore worker. When the backoff of a
+// counted failure keeps the operation from a claim, it moves the clock of the
+// operation store past the largest retry delay and claims one more time.
+func runRestoreTick(ctx context.Context, t *testing.T, setup *restoreServiceSetup) error {
 	t.Helper()
 
-	deadline := time.Now().Add(10 * time.Second)
-
-	for {
-		err := service.RunOnce(ctx)
-		if !errors.Is(err, durable.ErrNoWork) || time.Now().After(deadline) {
-			return err
-		}
-
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("wait for the backoff of the restore: %w", ctx.Err())
-		case <-time.After(5 * time.Millisecond):
-		}
+	if setup.live.opsClock == nil {
+		t.Fatal("runRestoreTick needs a setup from newRestoreServiceSetupAt")
 	}
+
+	err := setup.service.RunOnce(ctx)
+	if !errors.Is(err, durable.ErrNoWork) {
+		return err
+	}
+
+	setup.live.opsClock.advance(durable.DefaultBackoffMax)
+
+	return setup.service.RunOnce(ctx)
 }
 
 // errCleanupReset is a cleanup failure that a retry can fix.
@@ -71,7 +68,7 @@ func waitCleanupTicks(t *testing.T, setup *restoreServiceSetup, id backup.Restor
 	ctx := t.Context()
 
 	for attempt := 1; attempt <= waits; attempt++ {
-		if err := runRestoreTick(ctx, t, setup.service); !errors.Is(err, durable.ErrDeferred) {
+		if err := runRestoreTick(ctx, t, setup); !errors.Is(err, durable.ErrDeferred) {
 			t.Fatalf("attempt %d with old schema locked: got %v, want deferred", attempt, err)
 		}
 
@@ -87,7 +84,7 @@ func waitCleanupTicks(t *testing.T, setup *restoreServiceSetup, id backup.Restor
 func TestDropOldLiveSchemaRetriesOnHeldLock(t *testing.T) {
 	t.Parallel()
 
-	setup := newRestoreServiceSetup(t)
+	setup := newRestoreServiceSetupAt(t, newLeaseClock())
 	id := backup.MintRestoreID()
 	ctx := t.Context()
 	setup.live.cleanupErr = backup.ErrRestoreBusy
@@ -106,7 +103,7 @@ func TestDropOldLiveSchemaRetriesOnHeldLock(t *testing.T) {
 	}
 
 	setup.live.cleanupErr = nil
-	if err := runRestoreTick(ctx, t, setup.service); err != nil {
+	if err := runRestoreTick(ctx, t, setup); err != nil {
 		t.Fatalf("retry after unlock: %v", err)
 	}
 
@@ -130,7 +127,7 @@ func TestDropOldLiveSchemaRetriesOnHeldLock(t *testing.T) {
 func TestDropOldLiveSchemaStopsAtDeferralLimit(t *testing.T) {
 	t.Parallel()
 
-	setup := newRestoreServiceSetup(t)
+	setup := newRestoreServiceSetupAt(t, newLeaseClock())
 	id := backup.MintRestoreID()
 	ctx := t.Context()
 	setup.live.cleanupErr = backup.ErrRestoreBusy
@@ -143,7 +140,7 @@ func TestDropOldLiveSchemaStopsAtDeferralLimit(t *testing.T) {
 	waitCleanupTicks(t, setup, id, backup.MaxCleanupDeferrals-1)
 
 	// Tick 10 reaches the limit and ends the restore.
-	if err := runRestoreTick(ctx, t, setup.service); err != nil {
+	if err := runRestoreTick(ctx, t, setup); err != nil {
 		t.Fatalf("tick %d: %v, want the end of the restore", backup.MaxCleanupDeferrals, err)
 	}
 
@@ -176,7 +173,7 @@ func TestDropOldLiveSchemaStopsAtDeferralLimit(t *testing.T) {
 func TestDropOldLiveSchemaDefersOnLastAttempt(t *testing.T) {
 	t.Parallel()
 
-	setup := newRestoreServiceSetup(t)
+	setup := newRestoreServiceSetupAt(t, newLeaseClock())
 	id := backup.MintRestoreID()
 	ctx := t.Context()
 	setup.live.cleanupErr = errCleanupReset
@@ -186,7 +183,7 @@ func TestDropOldLiveSchemaDefersOnLastAttempt(t *testing.T) {
 	}
 
 	for attempt := 1; attempt < durable.DefaultMaxAttempts; attempt++ {
-		if err := runRestoreTick(ctx, t, setup.service); err != nil {
+		if err := runRestoreTick(ctx, t, setup); err != nil {
 			t.Fatalf("failed attempt %d: %v", attempt, err)
 		}
 	}
@@ -198,7 +195,7 @@ func TestDropOldLiveSchemaDefersOnLastAttempt(t *testing.T) {
 	}
 
 	setup.live.cleanupErr = backup.ErrRestoreBusy
-	if tickErr := runRestoreTick(ctx, t, setup.service); !errors.Is(tickErr, durable.ErrDeferred) {
+	if tickErr := runRestoreTick(ctx, t, setup); !errors.Is(tickErr, durable.ErrDeferred) {
 		t.Fatalf("wait on the last attempt: got %v, want deferred", tickErr)
 	}
 

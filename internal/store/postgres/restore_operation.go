@@ -488,8 +488,16 @@ func deferRestoreCleanup(
 		return int(row.CleanupDeferrals), nil
 	}
 
+	// Defense in depth: ValidateCleanupDeferral bounds the limit too; this
+	// conversion stays checked so that a new caller cannot write a limit
+	// that the column cannot hold.
+	limit, err := int32Of(d.Limit)
+	if err != nil {
+		return 0, fmt.Errorf("%w: %w", backup.ErrRestoreDeferralInvalid, err)
+	}
+
 	next, err := tx.q.DeferRestoreCleanup(ctx, db.DeferRestoreCleanupParams{
-		MaxDeferrals: int32(d.Limit), //nolint:gosec // ValidateCleanupDeferral bounds the limit to 1 to 10.
+		MaxDeferrals: limit,
 		Wait:         d.Wait,
 		ID:           d.ID.String(),
 	})
