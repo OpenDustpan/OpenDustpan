@@ -13,6 +13,11 @@ cancels jobs yet. The [drift API](drift-api.md) starts a drift
 check, which is a job with the operation `refresh` and the purpose `drift-check`.
 The job document has the field `purpose` for such a job.
 
+The audit entry for a new job includes a change with the key `policy-version`
+when the policy supplies a version. The built-in policy writes
+`approval-defaults` even for a plan. The value identifies the policy that
+made the decision. It does not mean that the job needs an approval.
+
 ## Paths
 
 The paths of the API start with `/api/dustpan/v1`. Each path in this page is
