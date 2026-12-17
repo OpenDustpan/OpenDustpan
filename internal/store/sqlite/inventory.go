@@ -441,7 +441,11 @@ func (s *Store) ListUnits(ctx context.Context, ns namespace.Name) ([]inventory.E
 	out := make([]inventory.Entry, 0, len(rows))
 
 	for i := range rows {
-		entry := inventoryEntry(rows[i])
+		entry, err := inventoryEntry(&rows[i])
+		if err != nil {
+			return nil, err
+		}
+
 		entry.Labels = labels[entry.UnitID]
 
 		if entry.Labels == nil {
@@ -474,7 +478,13 @@ func (s *Store) GetUnit(ctx context.Context, unitID string) (inventory.Entry, er
 		return inventory.Entry{}, fmt.Errorf("select inventory unit labels: %w", err)
 	}
 
-	entry := inventoryEntry(db.ListInventoryRow(row))
+	listRow := db.ListInventoryRow(row)
+
+	entry, err := inventoryEntry(&listRow)
+	if err != nil {
+		return inventory.Entry{}, err
+	}
+
 	entry.Labels = make(map[string]string, len(labelRows))
 
 	for _, l := range labelRows {
@@ -513,7 +523,18 @@ func (s *Store) inventoryLabels(ctx context.Context, ns namespace.Name) (map[str
 // cancels the update, so only the terminal transition clears it. Since
 // carries the take time, so the console can show the age of a lock held too
 // long.
-func inventoryEntry(row db.ListInventoryRow) inventory.Entry {
+//
+// It returns inventory.ErrForeignJob, and no entry, for a job group of another
+// namespace than the unit.
+func inventoryEntry(row *db.ListInventoryRow) (inventory.Entry, error) {
+	// Defense in depth: the statement binds each job group to the namespace of
+	// its unit, and a namespace read keeps the jobs of that namespace only.
+	// This check stays so that a change of the statement cannot show the jobs
+	// of another namespace on a unit.
+	if err := checkJobNamespace(row.UnitNamespaceID, row.WaitNamespaceID); err != nil {
+		return inventory.Entry{}, err
+	}
+
 	var count *int64
 
 	if row.ResourceCount.Valid {
@@ -543,7 +564,19 @@ func inventoryEntry(row db.ListInventoryRow) inventory.Entry {
 		ManualLock:    inventoryManualFlag(row),
 		Collection:    row.Collection,
 		Labels:        nil,
-	}.WithJobWaits(queued, approval)
+	}.WithJobWaits(queued, approval), nil
+}
+
+// checkJobNamespace refuses a job group whose namespace ID is not the
+// namespace ID of its unit. An empty job namespace means that the unit has no
+// job group. An empty unit namespace with a job group fails closed too.
+func checkJobNamespace(unitNamespaceID, jobNamespaceID string) error {
+	if jobNamespaceID == "" || jobNamespaceID == unitNamespaceID {
+		return nil
+	}
+
+	return fmt.Errorf("unit namespace %q, job namespace %q: %w",
+		unitNamespaceID, jobNamespaceID, inventory.ErrForeignJob)
 }
 
 // inventoryLock converts the lock columns of an inventory row into a domain
@@ -552,7 +585,7 @@ func inventoryEntry(row db.ListInventoryRow) inventory.Entry {
 // a lock. The holder may be empty: an update created without a subject still
 // locks its stack, and the entry reports the lock with no holder rather than
 // hiding it.
-func inventoryLock(row db.ListInventoryRow) *inventory.Lock {
+func inventoryLock(row *db.ListInventoryRow) *inventory.Lock {
 	holder := ""
 	if row.LockHolder.Valid {
 		holder = row.LockHolder.String
@@ -634,7 +667,7 @@ func (s *Store) GetDeletedUnitFacts(
 // Defense in depth: the CHECK of the column refuses such a kind at each write,
 // and a restore refuses it before the copy. This check stays so that a row
 // that skips both still reads as no record.
-func inventoryLastRelease(row db.ListInventoryRow) *inventory.LastRelease {
+func inventoryLastRelease(row *db.ListInventoryRow) *inventory.LastRelease {
 	if !workspace.ReleaseKind(row.LastReleaseKind).Valid() {
 		return nil
 	}

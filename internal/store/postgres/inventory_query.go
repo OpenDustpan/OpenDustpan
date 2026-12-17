@@ -24,7 +24,9 @@ const unitPageColumns = `SELECT i.namespace, i.tool, i.name, i.unit_id, i.displa
        CAST(COALESCE(w.queued_since_ms, 0) AS bigint) AS queued_since_ms,
        CAST(COALESCE(w.approval_since_ms, 0) AS bigint) AS approval_since_ms,
        CAST(w.queued_since_ms IS NOT NULL AS INTEGER) AS has_queued,
-       CAST(w.approval_since_ms IS NOT NULL AS INTEGER) AS has_approval`
+       CAST(w.approval_since_ms IS NOT NULL AS INTEGER) AS has_approval,
+       COALESCE(ns.id, '') AS unit_namespace_id,
+       COALESCE(w.namespace_id, '') AS wait_namespace_id`
 
 // unitPageJoins are the joins of ListInventory after the table of the units.
 // The namespace manual lock is the same for each unit of the page, so the
@@ -46,10 +48,17 @@ LEFT JOIN (
            CAST(MIN(CASE WHEN j.state = 'queued' THEN j.state_changed_at_ms END) AS bigint) AS queued_since_ms,
            CAST(MIN(CASE WHEN j.state = 'awaiting-approval' THEN j.state_changed_at_ms END) AS bigint) AS approval_since_ms
     FROM jobs AS j
+    -- Defense in depth: the join below binds each job group to the namespace
+    -- of its unit, and the adapter refuses a job group of another namespace.
+    -- This filter stays so that a change of the join cannot skip it.
     WHERE j.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $1)
       AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired')
       AND j.state IN ('queued', 'awaiting-approval')
     GROUP BY j.namespace_id, j.unit_id
+    -- Defense in depth: the join binds the job group to the namespace of its
+    -- unit. The subquery keeps the jobs of one namespace, and the adapter
+    -- refuses a job group of another namespace. The binding stays so that a
+    -- change of the subquery cannot skip it.
 ) AS w ON w.namespace_id = ns.id AND w.unit_id = i.unit_id
 WHERE `
 
@@ -248,12 +257,13 @@ func scanUnitPageRow(row pgx.CollectableRow) (inventory.Entry, error) {
 		&r.CollectionManualHolder, &r.CollectionManualReason, &r.CollectionManualSinceMs,
 		&r.NamespaceManualHolder, &r.NamespaceManualReason, &r.NamespaceManualSinceMs,
 		&r.QueuedSinceMs, &r.ApprovalSinceMs, &r.HasQueued, &r.HasApproval,
+		&r.UnitNamespaceID, &r.WaitNamespaceID,
 	)
 	if err != nil {
 		return inventory.Entry{}, fmt.Errorf("scan inventory page row: %w", err)
 	}
 
-	return inventoryEntry(r), nil
+	return inventoryEntry(&r)
 }
 
 // unitStateFilter joins the supported states with OR before the page limit.

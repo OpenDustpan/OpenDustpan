@@ -341,6 +341,12 @@ func (d *jobDomain) DamageJobBody(ctx context.Context, id job.ID) error {
 	return d.s.ExecForTest(ctx, `UPDATE jobs SET body = '{' WHERE id = ?`, string(id))
 }
 
+// SetJobUnitID implements jobtest.Domain. It writes the unit ID with no
+// check, as a restore or another version of the server leaves a row.
+func (d *jobDomain) SetJobUnitID(ctx context.Context, id job.ID, unitID string) error {
+	return d.s.ExecForTest(ctx, `UPDATE jobs SET unit_id = ? WHERE id = ?`, unitID, string(id))
+}
+
 // createPlacedStack makes st and puts it in a collection: the stores refuse
 // the state writes of a stack in no collection.
 func (d *jobDomain) createPlacedStack(ctx context.Context, st stack.Stack, fence namespace.Fence) error {

@@ -16,6 +16,7 @@ func inventoryCases() []suiteCase {
 		{"QueryUnits tracks queued siblings through cancellation and dispatch", withInventory(testInventoryQueue)},
 		{"QueryUnits tracks approval and queued jobs independently", withInventory(testInventoryApproval)},
 		{"QueryUnits filters jobs and locks before paging", withInventory(testInventoryPages)},
+		{"a job row of another namespace that names the unit shows no state", withInventory(testInventoryForeignJob)},
 	}
 }
 
@@ -171,4 +172,99 @@ func testInventoryPages(t *testing.T, h Harness, s inventory.Reader) {
 	page("", queued, inventory.StateQueued, inventory.StateLocked)
 	page(queued.unit.UnitID(), locked, inventory.StateQueued, inventory.StateLocked)
 	page("", waiting, inventory.StateAwaitingApproval)
+}
+
+// foreignPageLimit is the page limit of the reads of the case of a foreign
+// job: larger than the count of the units of the namespace.
+const foreignPageLimit = 10
+
+// testInventoryForeignJob puts job rows of the namespace beta on a unit of the
+// namespace acme, as a restore can leave them: a job row names its unit by the
+// unit ID only. Each read of acme must show no wait of beta on the unit, and a
+// state filter must not match the unit.
+func testInventoryForeignJob(t *testing.T, h Harness, s inventory.Reader) {
+	t.Helper()
+
+	f := setUp(t, h)
+
+	beta, err := h.Domain.CreateNamespace(t.Context(), "beta")
+	if err != nil {
+		t.Fatalf("CreateNamespace = %v", err)
+	}
+
+	unit, err := h.Domain.CreateUnit(t.Context(), beta, f.unit.Tool(), "beta-network")
+	if err != nil {
+		t.Fatalf("CreateUnit = %v", err)
+	}
+
+	other := fixture{fence: beta, unit: unit}
+	queued := create(t, h, other, newJob(unit, job.OperationRefresh, ""), nil)
+	waiting := awaitingApproval(t, h, other)
+
+	for _, id := range []job.ID{queued.ID, waiting.ID} {
+		if setErr := h.Domain.SetJobUnitID(t.Context(), id, f.unit.UnitID()); setErr != nil {
+			t.Fatalf("SetJobUnitID = %v", setErr)
+		}
+	}
+
+	// Each read reports its own failure, so that one run shows each read
+	// that a missing guard breaks.
+	checkForeignReads(t, s, f)
+	checkForeignFilters(t, s, f)
+}
+
+// checkForeignReads checks that ListUnits, GetUnit and QueryUnits of the
+// namespace of f return the unit of f with no job wait.
+func checkForeignReads(t *testing.T, s inventory.Reader, f fixture) {
+	t.Helper()
+
+	all, err := s.ListUnits(t.Context(), f.fence.Namespace)
+	if err != nil || len(all) != 1 {
+		t.Errorf("ListUnits = %v, %v, want unit %s", all, err, f.unit.UnitID())
+	} else {
+		checkNoWait(t, "ListUnits", all[0])
+	}
+
+	if e, getErr := s.GetUnit(t.Context(), f.unit.UnitID()); getErr != nil {
+		t.Errorf("GetUnit = %v", getErr)
+	} else {
+		checkNoWait(t, "GetUnit", e)
+	}
+
+	rows, err := s.QueryUnits(t.Context(), inventory.UnitQuery{
+		Namespace: f.fence.Namespace, After: "", Limit: foreignPageLimit, Labels: nil,
+		Units: nil, RestrictUnits: false, States: nil, RestrictStates: false,
+	})
+	if err != nil || len(rows) != 1 {
+		t.Errorf("QueryUnits = %v, %v, want unit %s", rows, err, f.unit.UnitID())
+	} else {
+		checkNoWait(t, "QueryUnits", rows[0])
+	}
+}
+
+// checkForeignFilters checks that a filter by queued or by awaiting-approval
+// matches no unit of the namespace of f.
+func checkForeignFilters(t *testing.T, s inventory.Reader, f fixture) {
+	t.Helper()
+
+	for _, st := range []inventory.State{inventory.StateQueued, inventory.StateAwaitingApproval} {
+		rows, err := s.QueryUnits(t.Context(), inventory.UnitQuery{
+			Namespace: f.fence.Namespace, After: "", Limit: foreignPageLimit, Labels: nil,
+			Units: nil, RestrictUnits: false, States: []inventory.State{st}, RestrictStates: true,
+		})
+		if err != nil || len(rows) != 0 {
+			t.Errorf("QueryUnits(state %s) = %v, %v, want no unit", st, rows, err)
+		}
+	}
+}
+
+// checkNoWait fails the test when e shows a job wait.
+func checkNoWait(t *testing.T, read string, e inventory.Entry) {
+	t.Helper()
+
+	for _, st := range e.StatesOf() {
+		if st.State == inventory.StateQueued || st.State == inventory.StateAwaitingApproval {
+			t.Errorf("%s shows the state %s of a job of beta on the unit of acme", read, st.State)
+		}
+	}
 }

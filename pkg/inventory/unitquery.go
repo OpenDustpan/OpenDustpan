@@ -50,8 +50,9 @@ type UnitQuerier interface {
 	// QueryUnits returns at most q.PageLimit() live units of q.Namespace that
 	// match q and whose ID is above q.After, in the byte order of the unit ID.
 	// PageUnits defines the result for a list of entries. A namespace that
-	// does not exist reads as an empty list. Implementations report storage
-	// failures without a dedicated value.
+	// does not exist reads as an empty list. It returns ErrForeignJob when a
+	// job row that it reads belongs to another namespace than its unit.
+	// Implementations report storage failures without a dedicated value.
 	QueryUnits(ctx context.Context, q UnitQuery) ([]Entry, error)
 }
 

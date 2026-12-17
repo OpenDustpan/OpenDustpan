@@ -408,7 +408,7 @@ func endedLockChanges(l manuallock.Lock) []audit.Change {
 // inventoryManualFlag converts the manual lock columns of an inventory row into
 // the flag of the entry. The lock of the unit wins over the lock of its
 // collection, and that wins over the lock of its namespace. It returns nil when no lock covers the unit.
-func inventoryManualFlag(row db.ListInventoryRow) *inventory.ManualLock {
+func inventoryManualFlag(row *db.ListInventoryRow) *inventory.ManualLock {
 	switch {
 	case row.UnitManualHolder.Valid:
 		return &inventory.ManualLock{
