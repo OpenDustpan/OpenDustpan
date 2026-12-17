@@ -16,7 +16,8 @@ import (
 // Each sink needs a unique name: it keys the cursor of the sink in the
 // database and labels its metrics. No sink is the default: without this
 // option the server ships nothing. The namespace store must implement
-// audit.Feed and audit.SinkLeaser, as both SQL adapters do. The server never
+// audit.Feed and audit.SinkLeaser. API readiness with sinks also needs
+// blob.DatabaseClock. Both SQL adapters provide all three. The server never
 // closes the sinks: the caller closes them after Run returns.
 func WithAuditSinks(sinks ...audit.ShipSink) Option {
 	return func(o *settings) { o.auditSinks = append(o.auditSinks, sinks...) }
