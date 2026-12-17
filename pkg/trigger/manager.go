@@ -324,7 +324,14 @@ func (m *Manager) Fire(
 		return "", fmt.Errorf("trigger %s: %w", quote(string(id)), err)
 	}
 
-	_, err = m.readable(ctx, caller, t.Unit)
+	obj, err := m.readable(ctx, caller, t.Unit)
+	if err != nil {
+		return "", err
+	}
+
+	// Check before dispatch can reveal the pool or the state of the saver.
+	// The job service still checks the action when it starts the plan.
+	err = m.authorize(ctx, caller, obj, StartAction)
 	if err != nil {
 		return "", err
 	}

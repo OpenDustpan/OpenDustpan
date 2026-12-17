@@ -11,6 +11,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/runner"
 )
 
 // Versions tells the dispatcher which state version of a unit is the last
@@ -100,7 +101,7 @@ func (d *dispatcher) Scheduled(ctx context.Context, ns namespace.Name, id ID, sl
 	}
 
 	return d.start(ctx, &t, startPlan{
-		actor: nil, key: ScheduleKey(id, slot), cause: "schedule slot " + slot.UTC().Format(time.RFC3339),
+		version: "", actor: nil, key: ScheduleKey(id, slot), cause: "schedule slot " + slot.UTC().Format(time.RFC3339),
 		source: job.SourceSchedule, location: noLocation(),
 		request: RequestInfo{Channel: "", SourceIP: "", UserAgent: "", RequestID: ""},
 	})
@@ -140,9 +141,13 @@ func (d *dispatcher) Upstream(ctx context.Context, applied Applied) ([]Outcome, 
 		t := followers[i]
 
 		id, err := d.start(ctx, &t, startPlan{
-			actor: nil, key: UpstreamKey(t.ID, applied.Version), cause: "unit " + applied.Unit.ID + " applied",
-			source: job.SourceTrigger, location: noLocation(),
-			request: RequestInfo{Channel: "", SourceIP: "", UserAgent: "", RequestID: ""},
+			version:  applied.Version,
+			actor:    nil,
+			key:      UpstreamKey(t.ID, applied.Version),
+			cause:    "unit " + applied.Unit.ID + " applied",
+			source:   job.SourceTrigger,
+			location: noLocation(),
+			request:  RequestInfo{Channel: "", SourceIP: "", UserAgent: "", RequestID: ""},
 		})
 		out = append(out, Outcome{Trigger: t.ID, Job: id, Err: err})
 	}
@@ -165,7 +170,7 @@ func (d *dispatcher) Manual(ctx context.Context, actor job.Actor, req ManualRequ
 	}
 
 	return d.start(ctx, &t, startPlan{
-		actor: &actor, key: key, cause: "manual: " + req.Reason, source: "", location: req.Location,
+		version: "", actor: &actor, key: key, cause: "manual: " + req.Reason, source: "", location: req.Location,
 		request: req.Request,
 	})
 }
@@ -193,6 +198,7 @@ func (d *dispatcher) load(ctx context.Context, ns namespace.Name, id ID) (Trigge
 // startPlan is what one start needs besides the trigger. A nil actor means
 // the namespace service principal.
 type startPlan struct {
+	version  string
 	actor    *job.Actor
 	key      string
 	cause    string
@@ -224,7 +230,10 @@ func (d *dispatcher) start(ctx context.Context, t *Trigger, p startPlan) (job.ID
 
 	err = d.savers.CheckStart(ctx, *t)
 	if err != nil {
-		return "", d.refuse(ctx, t, &actor, &p.request, err)
+		if !errors.Is(err, ErrSaverDenied) {
+			return "", fmt.Errorf("trigger %s: %w", t.ID, err)
+		}
+		return "", d.refuse(ctx, t, &actor, &p, err)
 	}
 
 	id, err := d.starter.StartPlan(ctx, actor, t.Unit, PlanRequest{
@@ -233,6 +242,9 @@ func (d *dispatcher) start(ctx context.Context, t *Trigger, p startPlan) (job.ID
 		Location: p.location, Request: p.request,
 	})
 	if err != nil {
+		if p.version != "" && errors.Is(err, runner.ErrPoolRequired) && !errors.Is(err, identity.ErrDenied) {
+			return "", d.refuse(ctx, t, &actor, &p, err)
+		}
 		return "", fmt.Errorf("start the plan of trigger %s: %w", t.ID, err)
 	}
 
@@ -257,14 +269,12 @@ func (d *dispatcher) actorOf(t *Trigger, given *job.Actor) (job.Actor, error) {
 // refuse writes the audit entry of a refused start and returns the error of
 // the refusal. A failure to write the entry does not let the start through: the
 // returned error holds both causes.
-func (d *dispatcher) refuse(ctx context.Context, t *Trigger, actor *job.Actor, req *RequestInfo, cause error) error {
-	if !errors.Is(cause, ErrSaverDenied) {
-		// A failure of a port: the start fails closed with no entry, because
-		// the check decided nothing about the saver.
-		return fmt.Errorf("trigger %s: %w", t.ID, cause)
+func (d *dispatcher) refuse(ctx context.Context, t *Trigger, actor *job.Actor, plan *startPlan, cause error) error {
+	reason := "runner.pool-required"
+	if errors.Is(cause, ErrSaverDenied) {
+		reason = "the last saver of the trigger no longer holds the actions of a start"
 	}
-
-	err := d.recordDenial(ctx, t, actor, req)
+	err := d.recordDenial(ctx, t, actor, plan, reason)
 	if err != nil {
 		return errors.Join(cause, fmt.Errorf("audit the refusal of trigger %s: %w", t.ID, err))
 	}
@@ -272,9 +282,16 @@ func (d *dispatcher) refuse(ctx context.Context, t *Trigger, actor *job.Actor, r
 	return cause
 }
 
-// recordDenial appends the entry of a start that the saver check refused. It
+// recordDenial appends the entry of a refused start. It
 // names the trigger and its saver, and holds no text of the cause.
-func (d *dispatcher) recordDenial(ctx context.Context, t *Trigger, actor *job.Actor, req *RequestInfo) error {
+func (d *dispatcher) recordDenial(
+	ctx context.Context,
+	t *Trigger,
+	actor *job.Actor,
+	plan *startPlan,
+	reason string,
+) error {
+	req := &plan.request
 	fence, err := d.fences.Fence(ctx, t.Unit.Namespace)
 	if err != nil {
 		return fmt.Errorf("fence of %s: %w", t.Unit.Namespace, err)
@@ -295,7 +312,7 @@ func (d *dispatcher) recordDenial(ctx context.Context, t *Trigger, actor *job.Ac
 		TokenID:    actor.Principal.TokenID,
 		Action:     string(StartAction),
 		Object:     object,
-		Version:    "",
+		Version:    plan.version,
 		ValuePath:  "",
 		ValueCount: nil,
 		Changes: []audit.Change{
@@ -315,7 +332,7 @@ func (d *dispatcher) recordDenial(ctx context.Context, t *Trigger, actor *job.Ac
 		FenceVersion:  0,
 		PrincipalKind: string(actor.Principal.Kind),
 		JobID:         "",
-		Reason:        "the last saver of the trigger no longer holds the actions of a start",
+		Reason:        reason,
 		Origin:        nil,
 	})
 	if err != nil {
