@@ -231,8 +231,9 @@ func TestCloseAllStopsEachCopy(t *testing.T) {
 }
 
 // TestCloseAllIgnoresNoConnection closes descriptors that accept no
-// connection: a file and a socket that does not listen. The shutdown errors
-// ENOTSOCK and ENOTCONN are not added to the refusal.
+// connection: a file, a unix socket that does not listen, and an unconnected
+// UDP socket. The shutdown errors ENOTSOCK and ENOTCONN are not added to the
+// refusal.
 func TestCloseAllIgnoresNoConnection(t *testing.T) {
 	t.Parallel()
 
@@ -246,8 +247,14 @@ func TestCloseAllIgnoresNoConnection(t *testing.T) {
 		t.Fatalf("socket: %v", err)
 	}
 
+	// A shutdown of an unconnected UDP socket fails with ENOTCONN.
+	udp, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_DGRAM|syscall.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatalf("udp socket: %v", err)
+	}
+
 	refusal := errTestRefusal
-	if got := realSock().closeAll([]int{file, sock}, refusal); got.Error() != refusal.Error() {
+	if got := realSock().closeAll([]int{file, sock, udp}, refusal); got.Error() != refusal.Error() {
 		t.Fatalf("closeAll = %v, want the refusal alone", got)
 	}
 }
