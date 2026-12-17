@@ -14,19 +14,14 @@ import (
 // namespace. A SQL adapter serves it from the database of the namespace of
 // the producer. Every write carries the fence of that namespace, and the
 // store checks it in the transaction of the write. A write appends its audit
-// entry in that transaction (fail closed). A rule whose consumer is in another
-// namespace is a write of the producer namespace only: it carries the fence
-// of the producer, it changes nothing in the other namespace, and it writes
-// no audit entry there.
+// entry in that transaction (fail closed). A consumer outside the producer
+// namespace is invalid.
 //
 // The store keeps every unit and every collection that a rule names by its
 // stable ID, never by name. A rename keeps the rule, and a unit or a
-// collection that someone deletes and makes again does not get it. A consumer
-// of another namespace is that namespace plus the stable ID that the caller
-// gives. The store checks the format of that ID only: an answer must not tell
-// whether such an object exists. The purge of a unit or a collection removes
-// each rule that names it by its namespace and stable ID, in the transaction of
-// the purge.
+// collection that someone deletes and makes again does not get it. The purge
+// of a unit or collection removes only rules of the same namespace that
+// name its stable ID.
 //
 // The rule of a new unit is not a call of this port. When the setting of a
 // namespace is DefaultNamespace, the SQL adapter that makes a unit of any
@@ -43,8 +38,8 @@ type Store interface {
 	// r.Validate, checks that the producer, and a consumer of the producer
 	// namespace, exist with their stable IDs, counts the rules of
 	// r.Producer, writes the rule and appends the audit entry e. The caller
-	// stamps the time and the actor on e. A consumer of another namespace is
-	// not resolved: its ID is kept as it is.
+	// stamps the time and the actor on e. A consumer of another namespace
+	// returns ErrInvalid without a lookup.
 	//
 	// It returns:
 	//   - ErrInvalid when r.Validate fails, for example for a producer with no
@@ -81,8 +76,9 @@ type Store interface {
 	// A rule covers the producer when its producer is the unit, the
 	// collection of the unit or the namespace of the unit. A rule names the
 	// consumer when its consumer is the unit or the collection of the unit,
-	// by stable ID in any namespace, or the namespace of the producer for a
-	// unit of that namespace. A name never matches. Of several matches it returns the one with the lowest ID.
+	// by stable ID in the producer namespace, or that namespace itself. A
+	// name never matches. Of several matches it returns the one with the
+	// lowest ID.
 	//
 	// A producer whose unit has no stable ID is a producer that the adapter
 	// could not resolve. Find runs the same query for it and returns

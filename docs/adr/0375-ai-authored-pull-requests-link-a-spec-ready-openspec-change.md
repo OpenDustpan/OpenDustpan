@@ -2,6 +2,11 @@
 
 Status: accepted · 2026-11-08. Decided by the project owner
 
+Changed by:
+
+- ADR 421 extends decision 1: the author email `codex@openai.com` also marks
+  a pull request as AI-authored.
+
 Changes:
 
 - Extends ADR 76 decision 2: an AI-authored pull request also names its

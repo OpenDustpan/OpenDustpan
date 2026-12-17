@@ -66,14 +66,13 @@ func checkWaitingPolls(t *testing.T, b backend) {
 	case <-pollTimeout(t, 50*time.Millisecond):
 	}
 	e.startOperation(pool)
-	select {
-	case w := <-done:
-		if w == nil {
-			t.Error("empty poll")
-		}
-	case <-pollTimeout(t, time.Second):
-		t.Error("no work within one second")
-		<-done
+	// The fallback timer of the handler is a minute and each poll waits 4
+	// seconds, so only the start signal can give a waiting poll the work.
+	// The test waits for the answer of the poll and not for a time: the claim
+	// after the wake takes many database round trips, and their time follows
+	// the load of the host.
+	if w := <-done; w == nil {
+		t.Error("the waiting poll ended with no work: the start did not wake it")
 	}
 	requireBroadcast(t, attempt)
 	dispatchPlan(t, e, pool, unitOf(t, e.store, e.fence, "second"))

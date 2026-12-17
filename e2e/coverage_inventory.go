@@ -50,14 +50,6 @@ func coverageInventoryRoutes(tb testing.TB, namespaces *namespace.Service) []Rou
 		tb.Fatalf("manual lock service: %v", err)
 	}
 
-	sharing, err := outputsharesvc.New(outputsharesvc.Config{
-		Settings: coverageOutputSharing{}, Namespaces: coverageNamespaceStore{}, Authorizer: identity.AdminOnly{},
-		Now: nil,
-	})
-	if err != nil {
-		tb.Fatalf("output sharing service: %v", err)
-	}
-
 	outputs, err := outputsharesvc.NewReader(outputsharesvc.ReaderConfig{
 		States:  coverageStates{},
 		Checker: coverageOutputChecker{},
@@ -69,7 +61,7 @@ func coverageInventoryRoutes(tb testing.TB, namespaces *namespace.Service) []Rou
 
 	handler, err := inventoryapi.NewHandler(inventoryapi.Config{
 		Placements:    placements,
-		OutputSharing: sharing,
+		OutputSharing: coverageSharing(tb),
 		Outputs:       outputs,
 		Views:         coverageViews(tb),
 		Locks:         locks,
@@ -100,7 +92,7 @@ func coverageInventoryRoutes(tb testing.TB, namespaces *namespace.Service) []Rou
 
 // coverageOutputSharing is an outputshare.Settings that reads nobody and
 // stores nothing. The coverage check only lists the routes.
-type coverageOutputSharing struct{}
+type coverageOutputSharing struct{ outputshare.Store }
 
 func (coverageOutputSharing) Setting(_ context.Context, _ namespace.Name) (outputshare.Default, error) {
 	return outputshare.DefaultNobody, nil
@@ -483,7 +475,14 @@ func outputSharingAllowEntries() []AllowEntry {
 			" reads and changes the setting through the API."
 	)
 
-	return []AllowEntry{
+	const (
+		baseCount = 3 // Two setting routes and one output read.
+		perScope  = 3 // Save, list and remove.
+	)
+
+	scopes := []string{"", "/units/{unit_id}", "/collections/{collection}"}
+	entries := make([]AllowEntry, 0, baseCount+perScope*len(scopes))
+	entries = append(entries, []AllowEntry{
 		{Method: http.MethodGet, Path: path, CoveringTest: test, Reason: why},
 		{Method: http.MethodPut, Path: path, CoveringTest: test, Reason: why},
 		{
@@ -491,7 +490,19 @@ func outputSharingAllowEntries() []AllowEntry {
 			CoveringTest: test, Reason: "Console and client route: no CLI calls it. The reader steps of " + test +
 				" read the outputs of a stack and of a workspace through the API.",
 		},
+	}...)
+	for _, scope := range scopes {
+		rules := "/api/dustpan/v1/namespaces/{namespace}" + scope + "/sharing-rules"
+		entries = append(entries, allowRoutes(test,
+			"Console and client route: no CLI manages sharing rules. The rules step of "+test+
+				" saves, lists and removes rules with a personal token.",
+			RouteRef{Method: http.MethodGet, Path: rules},
+			RouteRef{Method: http.MethodPost, Path: rules},
+			RouteRef{Method: http.MethodDelete, Path: rules + "/{rule_id}"},
+		)...)
 	}
+
+	return entries
 }
 
 // savedViewAllowEntries covers the routes of the saved views. No CLI calls
@@ -535,4 +546,19 @@ func coverageViews(tb testing.TB) *inventoryapi.ViewsConfig {
 	return &inventoryapi.ViewsConfig{
 		Service: service, Principals: struct{ inventoryapi.ViewPrincipals }{nil}, Idempotency: nil,
 	}
+}
+
+func coverageSharing(tb testing.TB) *outputsharesvc.Service {
+	tb.Helper()
+	sharing, err := outputsharesvc.New(outputsharesvc.Config{
+		Settings:   coverageOutputSharing{Store: nil},
+		Namespaces: coverageNamespaceStore{},
+		Authorizer: identity.AdminOnly{},
+		Now:        nil,
+	})
+	if err != nil {
+		tb.Fatalf("output sharing service: %v", err)
+	}
+
+	return sharing
 }

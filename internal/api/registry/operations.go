@@ -28,6 +28,9 @@ var operationLabels = map[string]apidesc.Label{
 		On(apidesc.KindNamespace).
 		WithBodies(apidesc.Typed[publishBody]("PublishProviderReleaseRequest", apidesc.Named[publishFile]("PublishFile")),
 			releaseBody),
+	apidesc.Pattern(http.MethodGet, limitsPath): apidesc.Name("getRegistryLimits", tagRegistry).
+		On(apidesc.KindNamespace).
+		WithBodies(apidesc.NoBody, apidesc.Typed[limitsDocument]("RegistryLimits", apidesc.Named[limitDocument]("RegistryLimit"))),
 	apidesc.Pattern(http.MethodGet, providersPath): apidesc.Name("listRegistryProviders", tagRegistry).
 		On(apidesc.KindNamespace).
 		WithQuery(

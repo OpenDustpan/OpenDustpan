@@ -3,6 +3,12 @@ package errcode
 // The codes of the area. A code is never removed and never changes its
 // meaning.
 const (
+	// StateVersionWholeUnitLocked reports a refused upload.
+	StateVersionWholeUnitLocked = "state-version.whole-unit-locked"
+	// StateVersionInstanceConflict reports a refused upload.
+	StateVersionInstanceConflict = "state-version.instance-conflict"
+	// StateVersionBaseSuperseded reports a refused upload.
+	StateVersionBaseSuperseded = "state-version.base-superseded"
 	// StateVersionBusy means that the server has no room for the body of a state version now. The caller tries again
 	// after the Retry-After time.
 	StateVersionBusy = "state-version.busy"
@@ -36,6 +42,9 @@ const (
 // stateVersionSpecs are the codes of the state versions of the TFE-compatible API.
 func stateVersionSpecs() []Spec {
 	return []Spec{
+		{Code: StateVersionWholeUnitLocked, Meaning: "the workspace needs the whole-unit lock", Args: nil},
+		{Code: StateVersionInstanceConflict, Meaning: "an instance changed after the base", Args: nil},
+		{Code: StateVersionBaseSuperseded, Meaning: "the base state version is superseded", Args: nil},
 		{
 			Code:    StateVersionBusy,
 			Meaning: "the server has no room for the body of a state version now; try again after the Retry-After time",

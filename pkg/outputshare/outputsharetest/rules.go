@@ -23,9 +23,6 @@ const (
 	kindUnit       = "unit"
 	kindCollection = "collection"
 	kindNamespace  = "namespace"
-	// crossRules is the number of rules of the case of the consumers of another
-	// namespace.
-	crossRules = 4
 )
 
 // ruleRig is the state of one case of the rules: a harness, the namespace of
@@ -109,14 +106,14 @@ func (r *ruleRig) linkTo(producer identity.Object, c outputshare.Consumer) outpu
 	return r.mustPut(r.ruleFor(producer, c))
 }
 
-// foreignUnit returns the consumer that is the unit with the stable ID id in
-// the namespace ns. The store does not resolve it.
-func foreignUnit(ns namespace.Name, id string) outputshare.Consumer {
+// unitByID returns the consumer that is the unit with the stable ID id in
+// the namespace ns.
+func unitByID(ns namespace.Name, id string) outputshare.Consumer {
 	return outputshare.Consumer{Kind: outputshare.ConsumerUnit, Namespace: ns, ID: id}
 }
 
 // foreignCollection returns the consumer that is the collection with the
-// stable ID id in the namespace globex. The store does not resolve it.
+// stable ID id in the namespace globex.
 func foreignCollection(id string) outputshare.Consumer {
 	return outputshare.Consumer{Kind: outputshare.ConsumerCollection, Namespace: globex, ID: id}
 }
@@ -396,7 +393,10 @@ func rulePutCases() []suiteCase {
 		{testRuleRefusesInvalid, "store: put refuses a rule that fails Validate and changes nothing"},
 		{testRuleRefusesPrincipal, "store: put refuses a rule that names a principal"},
 		{testRuleRefusesWholeNamespace, "store: put refuses a rule that names a whole other namespace"},
-		{testRuleKeepsCrossNamespace, "store: put keeps a rule that names a unit or a collection of another namespace"},
+		{
+			testRuleRefusesCrossNamespace,
+			"store: put refuses a rule that names a unit or a collection of another namespace",
+		},
 		{testRuleRefusesNoStableID, "store: put refuses a producer or a consumer of the namespace with no stable ID"},
 		{testRuleUnknownProducer, "store: put refuses a producer unit that does not exist with ErrUnknownObject"},
 		{
@@ -404,7 +404,7 @@ func rulePutCases() []suiteCase {
 			"store: put refuses a consumer unit or collection of the namespace that does not exist",
 		},
 		{testRuleMismatchedID, "store: put refuses a stable ID that names another object than the name"},
-		{testRuleCrossIDFormat, "store: put refuses a consumer ID of another namespace with a bad format"},
+		{testRuleCrossIDFormat, "store: put refuses a consumer ID of its namespace with a bad format"},
 		{
 			testRuleCrossSameAnswer,
 			"store: put of a consumer of another namespace answers the same whether it exists or not",
@@ -412,7 +412,7 @@ func rulePutCases() []suiteCase {
 		{testRuleDuplicate, "store: put refuses a second rule with the same producer and consumer"},
 		{testRuleLimit, "store: put refuses the rule past the limit of the producer"},
 		{testRuleStaleFence, "store: put refuses a stale fence and a fence of another namespace"},
-		{testRuleCrossFence, "store: a rule across namespaces carries the fence of the producer only"},
+		{testRuleCrossFence, "store: a rule changes only its own namespace"},
 		{testRuleUnknownID, "store: get and delete of an unknown rule"},
 		{testRuleOtherUnit, "store: get and delete of a rule of another unit answer ErrNotFound and change nothing"},
 		{
@@ -436,32 +436,26 @@ func rulePutCases() []suiteCase {
 func ruleLifeCases() []suiteCase {
 	return []suiteCase{
 		{testRuleRename, "store: a rename of the producer or of a consumer in the namespace keeps the rule"},
-		{testRuleCrossUnitRename, "store: a rename of a consumer unit in another namespace keeps the rule"},
+		{testRuleCrossUnitRename, "store: a rename in another namespace does not create access"},
 		{
 			testRuleCollectionMadeAgain,
 			"store: a collection of the namespace made again with the old name does not get the rules",
 		},
 		{
 			testRuleCrossCollectionMadeAgain,
-			"store: a collection of another namespace made again with the old name does not get the rule",
+			"store: a collection made again in another namespace cannot read",
 		},
 		{testRulePurge, "store: the purge of a unit removes the rules that name it in its namespace"},
 		{
 			testRulePurgeCrossNamespace,
-			"store: the purge of a unit removes the rules of any namespace that name its stable ID",
+			"store: the purge of a unit never changes a rule of another namespace",
 		},
-		{
-			testRulePurgeSameIDOtherNamespace,
-			"store: the purge of a unit keeps a rule that names the same ID in another namespace",
-		},
+
 		{testRuleCollectionDelete, "store: the delete of a collection removes the rules that name it in its namespace"},
-		{
-			testRuleCollectionDeleteSameIDOtherNamespace,
-			"store: the delete of a collection keeps a rule that names the same ID in another namespace",
-		},
+
 		{
 			testRuleCollectionDeleteCrossNamespace,
-			"store: the delete of a collection removes the rules of any namespace that name its stable ID",
+			"store: the delete of a collection never changes a rule of another namespace",
 		},
 		{testFindProducerLevels, "store: find matches a rule on the unit, its collection and its namespace"},
 		{
@@ -469,7 +463,7 @@ func ruleLifeCases() []suiteCase {
 			"store: find matches a consumer unit, its collection and the namespace of the producer",
 		},
 		{testFindNoNamespaceAcross, "store: find never matches a namespace rule for a consumer of another namespace"},
-		{testFindCrossByID, "store: find matches a consumer of another namespace by its stable ID, never by name"},
+		{testFindCrossByID, "store: find refuses even a stored rule for another namespace"},
 		{testFindAfterMove, "store: find after a move of the consumer to another collection"},
 		{testFindNoRule, "store: find returns ErrNoRule when no rule matches"},
 		{
@@ -561,26 +555,19 @@ func testRuleRefusesWholeNamespace(t *testing.T, h Harness) {
 	r.wantPutErr(r.rule(nsObject(r.ns), nsObject(globex)), outputshare.ErrInvalid)
 }
 
-func testRuleKeepsCrossNamespace(t *testing.T, h Harness) {
+func testRuleRefusesCrossNamespace(t *testing.T, h Harness) {
 	t.Helper()
 
 	r := newRuleRig(t, h)
 	a := r.unit("a", "")
 
-	// The IDs name no object: the store keeps the ID that the caller gives.
-	byUnit := r.linkTo(a.Unit, foreignUnit(globex, "ws-other"))
-	byCollection := r.linkTo(a.Unit, foreignCollection("col-other"))
-
-	for _, want := range []*outputshare.Rule{&byUnit, &byCollection} {
-		got, getErr := h.Store.Get(t.Context(), a.Unit, want.ID)
-		if getErr != nil {
-			t.Fatalf("Get(%s): %v", want.ID, getErr)
-		}
-
-		if got.Consumer != want.Consumer {
-			t.Fatalf("Get(%s).Consumer = %+v, want the stable reference %+v", want.ID, got.Consumer, want.Consumer)
-		}
+	web := r.other("web", "shared")
+	consumers := []identity.Object{web.Unit, collectionOf(web)}
+	for i := range consumers {
+		consumer := consumers[i]
+		r.wantPutErr(r.rule(a.Unit, consumer), outputshare.ErrInvalid)
 	}
+	r.wantIDs(a.Unit)
 }
 
 func testRuleRefusesNoStableID(t *testing.T, h Harness) {
@@ -657,18 +644,20 @@ func testRuleCrossIDFormat(t *testing.T, h Harness) {
 	r := newRuleRig(t, h)
 	a := r.unit("a", "")
 
-	// Only the format of the ID of a consumer of another namespace is checked.
 	// Each value below is refused alone, as if the handler had passed it.
 	for _, id := range []string{
 		"", "Upper", "a/b", "a b", "a\nb", "../x", "a.b", "a:b", "caf\u00e9", "a\x00b",
 		strings.Repeat("a", outputshare.MaxIDBytes+1),
 	} {
-		r.wantPutErr(r.ruleFor(a.Unit, foreignUnit(globex, id)), outputshare.ErrInvalid)
-		r.wantPutErr(r.ruleFor(a.Unit, foreignCollection(id)), outputshare.ErrInvalid)
+		r.wantPutErr(r.ruleFor(a.Unit, unitByID(r.ns, id)), outputshare.ErrInvalid)
+		r.wantPutErr(
+			r.ruleFor(a.Unit, outputshare.Consumer{Kind: outputshare.ConsumerCollection, Namespace: r.ns, ID: id}),
+			outputshare.ErrInvalid,
+		)
 	}
 
 	for _, ns := range []namespace.Name{"", "Bad Name", "a/b"} {
-		r.wantPutErr(r.ruleFor(a.Unit, foreignUnit(ns, "ws-ok")), outputshare.ErrInvalid)
+		r.wantPutErr(r.ruleFor(a.Unit, unitByID(ns, "ws-ok")), outputshare.ErrInvalid)
 	}
 
 	r.wantPutErr(r.ruleFor(a.Unit, outputshare.Consumer{Kind: "principal", Namespace: globex, ID: "ws-ok"}),
@@ -678,8 +667,11 @@ func testRuleCrossIDFormat(t *testing.T, h Harness) {
 
 	r.wantIDs(a.Unit)
 
-	r.linkTo(a.Unit, foreignUnit(globex, strings.Repeat("a", outputshare.MaxIDBytes)))
-	r.linkTo(a.Unit, foreignUnit(globex, "ws_ok-1"))
+	r.wantPutErr(
+		r.ruleFor(a.Unit, unitByID(r.ns, strings.Repeat("a", outputshare.MaxIDBytes))),
+		outputshare.ErrUnknownObject,
+	)
+	r.wantPutErr(r.ruleFor(a.Unit, unitByID(r.ns, "ws_ok-1")), outputshare.ErrUnknownObject)
 }
 
 func testRuleCrossSameAnswer(t *testing.T, h Harness) {
@@ -693,23 +685,16 @@ func testRuleCrossSameAnswer(t *testing.T, h Harness) {
 	// same answer: the save never tells whether an object of another namespace
 	// exists.
 	consumers := []outputshare.Consumer{
-		foreignUnit(globex, web.Unit.UnitID()),
-		foreignUnit(globex, "ws-ghost"),
+		unitByID(globex, web.Unit.UnitID()),
+		unitByID(globex, "ws-ghost"),
 		foreignCollection(web.Collection.CollectionID()),
 		foreignCollection("col-ghost"),
 	}
 
 	for i := range consumers {
-		r.linkTo(a.Unit, consumers[i])
+		r.wantPutErr(r.ruleFor(a.Unit, consumers[i]), outputshare.ErrInvalid)
 	}
-
-	if got := len(r.list(a.Unit)); got != crossRules {
-		t.Fatalf(
-			"List = %d rules, want %d: an object of another namespace is saved whether it exists or not",
-			got,
-			crossRules,
-		)
-	}
+	r.wantIDs(a.Unit)
 }
 
 func testRuleDuplicate(t *testing.T, h Harness) {
@@ -735,10 +720,10 @@ func testRuleLimit(t *testing.T, h Harness) {
 	a := r.unit("a", "")
 
 	for i := range outputshare.MaxRulesPerProducer {
-		r.linkTo(a.Unit, foreignUnit(globex, fmt.Sprintf("ws-other-%03d", i)))
+		r.linkTo(a.Unit, consumerOf(r.unit(fmt.Sprintf("reader-%03d", i), "").Unit))
 	}
 
-	over := foreignUnit(globex, "ws-over")
+	over := consumerOf(r.unit("reader-over", "").Unit)
 
 	r.wantPutErr(r.ruleFor(a.Unit, over), outputshare.ErrLimit)
 
@@ -778,11 +763,11 @@ func testRuleCrossFence(t *testing.T, h Harness) {
 	a := r.unit("a", "")
 	other := h.Namespace(t, globex.String())
 
-	rule := r.ruleFor(a.Unit, foreignUnit(globex, "ws-other"))
+	rule := r.ruleFor(a.Unit, consumerOf(r.unit("reader", "").Unit))
 
-	// The fence of the consumer namespace does not write the rule.
+	// The fence of another namespace does not write the rule.
 	if err := h.Store.Put(t.Context(), rule, other, ruleEntry(other, rule)); !errors.Is(err, namespace.ErrFenced) {
-		t.Fatalf("Put with the fence of the consumer namespace = %v, want namespace.ErrFenced", err)
+		t.Fatalf("Put with the fence of another namespace = %v, want namespace.ErrFenced", err)
 	}
 
 	needHook(t, h, "Audited")
@@ -792,7 +777,7 @@ func testRuleCrossFence(t *testing.T, h Harness) {
 	r.mustPut(rule)
 
 	if got := len(h.Audited(t, globex.String())); got != before {
-		t.Fatalf("a rule across namespaces wrote %d entries in the consumer namespace, want none", got-before)
+		t.Fatalf("a rule wrote %d entries in another namespace, want none", got-before)
 	}
 }
 
@@ -1039,8 +1024,8 @@ func testRuleCrossCollectionMadeAgain(t *testing.T, h Harness) {
 	a := r.unit("a", "")
 	web := r.other("web", "shared")
 
-	rule := r.linkTo(a.Unit, consumerOf(collectionOf(web)))
-	r.wantFind(a, web, rule.ID)
+	r.wantPutErr(r.rule(a.Unit, collectionOf(web)), outputshare.ErrInvalid)
+	r.wantNoRule(a, web)
 
 	h.MoveUnit(t, web, "elsewhere")
 	h.RemakeCollection(t, globex, "shared")
@@ -1060,12 +1045,12 @@ func testRuleCrossUnitRename(t *testing.T, h Harness) {
 	r.h.Namespace(t, globex.String())
 	web := r.h.Unit(t, ToolPulumi, globex, "proj/web", "")
 
-	rule := r.linkTo(a.Unit, consumerOf(web.Unit))
-	r.wantFind(a, web, rule.ID)
+	r.wantPutErr(r.rule(a.Unit, web.Unit), outputshare.ErrInvalid)
+	r.wantNoRule(a, web)
 
-	// A rename in the other namespace changes no rule.
+	// A rename in the other namespace gives no access.
 	renamed := h.RenameUnit(t, web, "web2")
-	r.wantFind(a, renamed, rule.ID)
+	r.wantNoRule(a, renamed)
 }
 
 func testRulePurge(t *testing.T, h Harness) {
@@ -1078,7 +1063,7 @@ func testRulePurge(t *testing.T, h Harness) {
 	r.link(a.Unit, b.Unit)
 	r.link(c.Unit, a.Unit)
 	keep := r.link(c.Unit, b.Unit)
-	byID := r.linkTo(b.Unit, foreignUnit(globex, "ws-other"))
+	byID := r.linkTo(b.Unit, consumerOf(r.unit("reader", "").Unit))
 
 	h.PurgeUnit(t, a)
 
@@ -1093,96 +1078,31 @@ func testRulePurge(t *testing.T, h Harness) {
 	const others = outputshare.MaxRulesPerProducer - 2
 
 	for i := range others {
-		r.linkTo(c.Unit, foreignUnit(globex, fmt.Sprintf("ws-other-%03d", i)))
+		r.linkTo(c.Unit, consumerOf(r.unit(fmt.Sprintf("reader-%03d", i), "").Unit))
 	}
 
-	r.linkTo(c.Unit, foreignUnit(globex, "ws-other-last"))
+	r.linkTo(c.Unit, consumerOf(r.unit("reader-last", "").Unit))
 }
 
 func testRulePurgeCrossNamespace(t *testing.T, h Harness) {
 	t.Helper()
-	needHook(t, h, "PurgeUnit")
-
+	needHook(t, h, "PurgeUnit", "StoreRaw")
 	r := newRuleRig(t, h)
-	a := r.unit("a", "")
-	g := r.other("g", "")
-	other := r.other("h", "")
+	a, g := r.unit("a", ""), r.other("g", "")
+	r.checkForeignPurge(a, g.Unit, func() { h.PurgeUnit(t, g) })
+}
 
-	named := r.linkTo(a.Unit, consumerOf(g.Unit))
-	kept := r.linkTo(a.Unit, consumerOf(other.Unit))
-
-	// The purge of a unit of globex removes each rule of acme that names its
-	// ID, in the transaction of the purge.
-	h.PurgeUnit(t, g)
-
-	r.wantIDs(a.Unit, string(kept.ID))
-
-	if _, err := h.Store.Get(t.Context(), a.Unit, named.ID); !errors.Is(err, outputshare.ErrNotFound) {
-		t.Fatalf("Get of the rule that named the purged unit = %v, want ErrNotFound", err)
-	}
-
-	// The rule row is gone, not only hidden: the limit counts rows.
+// A damaged row cannot grant access. It still counts toward the producer
+// limit, even after an unrelated namespace purges the unit or collection.
+func (r *ruleRig) checkForeignPurge(a outputshare.Placement, foreign identity.Object, purge func()) {
+	r.t.Helper()
+	r.h.StoreRaw(r.t, r.rule(a.Unit, foreign))
+	purge()
+	r.wantIDs(a.Unit)
 	for i := range outputshare.MaxRulesPerProducer - 1 {
-		r.linkTo(a.Unit, foreignUnit(globex, fmt.Sprintf("ws-other-%03d", i)))
+		r.link(a.Unit, r.unit(fmt.Sprintf("reader-%03d", i), "").Unit)
 	}
-
-	if err := r.put(r.ruleFor(a.Unit, foreignUnit(globex, "ws-last"))); !errors.Is(err, outputshare.ErrLimit) {
-		t.Fatalf("Put after 100 rules = %v, want ErrLimit", err)
-	}
-}
-
-// thirdNamespace is a consumer namespace that no case makes: the store keeps a
-// consumer of another namespace with no look-up.
-const thirdNamespace = namespace.Name("initech")
-
-func testRulePurgeSameIDOtherNamespace(t *testing.T, h Harness) {
-	t.Helper()
-	needHook(t, h, "PurgeUnit")
-
-	r := newRuleRig(t, h)
-	a := r.unit("a", "")
-	g := r.other("g", "")
-
-	named := r.linkTo(a.Unit, consumerOf(g.Unit))
-	// The same ID in a third namespace is another reference: the purge of the
-	// unit of globex must not remove it, and must not list it in its audit entry.
-	survivor := r.linkTo(a.Unit, foreignUnit(thirdNamespace, g.Unit.UnitID()))
-
-	h.PurgeUnit(t, g)
-
-	r.wantIDs(a.Unit, string(survivor.ID))
-
-	if _, err := h.Store.Get(t.Context(), a.Unit, named.ID); !errors.Is(err, outputshare.ErrNotFound) {
-		t.Fatalf("Get of the rule that named the purged unit = %v, want ErrNotFound", err)
-	}
-}
-
-func testRuleCollectionDeleteSameIDOtherNamespace(t *testing.T, h Harness) {
-	t.Helper()
-	needHook(t, h, "RemakeCollection", "MoveUnit")
-
-	r := newRuleRig(t, h)
-	a := r.unit("a", "")
-	web := r.other("web", "shared")
-
-	named := r.linkTo(a.Unit, consumerOf(collectionOf(web)))
-	survivor := r.linkTo(
-		a.Unit,
-		outputshare.Consumer{
-			Kind:      outputshare.ConsumerCollection,
-			Namespace: thirdNamespace,
-			ID:        collectionOf(web).CollectionID(),
-		},
-	)
-
-	h.MoveUnit(t, web, "elsewhere")
-	h.RemakeCollection(t, globex, "shared")
-
-	r.wantIDs(a.Unit, string(survivor.ID))
-
-	if _, err := h.Store.Get(t.Context(), a.Unit, named.ID); !errors.Is(err, outputshare.ErrNotFound) {
-		t.Fatalf("Get of the rule that named the deleted collection = %v, want ErrNotFound", err)
-	}
+	r.wantPutErr(r.rule(a.Unit, r.unit("reader-last", "").Unit), outputshare.ErrLimit)
 }
 
 func testRuleCollectionDelete(t *testing.T, h Harness) {
@@ -1207,30 +1127,21 @@ func testRuleCollectionDelete(t *testing.T, h Harness) {
 	// rules after the loop only when the rule that named the old collection is
 	// gone, and so has room for the last one.
 	for i := range outputshare.MaxRulesPerProducer - 1 {
-		r.linkTo(c.Unit, foreignUnit(globex, fmt.Sprintf("ws-other-%03d", i)))
+		r.linkTo(c.Unit, consumerOf(r.unit(fmt.Sprintf("reader-%03d", i), "").Unit))
 	}
 
-	r.linkTo(c.Unit, foreignUnit(globex, "ws-other-last"))
+	r.linkTo(c.Unit, consumerOf(r.unit("reader-last", "").Unit))
 }
 
 func testRuleCollectionDeleteCrossNamespace(t *testing.T, h Harness) {
 	t.Helper()
-	needHook(t, h, "RemakeCollection", "MoveUnit")
-
+	needHook(t, h, "MoveUnit", "RemakeCollection", "StoreRaw")
 	r := newRuleRig(t, h)
-	a := r.unit("a", "")
-	web := r.other("web", "shared")
-
-	named := r.linkTo(a.Unit, consumerOf(collectionOf(web)))
-
-	h.MoveUnit(t, web, "elsewhere")
-	h.RemakeCollection(t, globex, "shared")
-
-	if _, err := h.Store.Get(t.Context(), a.Unit, named.ID); !errors.Is(err, outputshare.ErrNotFound) {
-		t.Fatalf("Get of the rule that named the deleted collection = %v, want ErrNotFound", err)
-	}
-
-	r.wantIDs(a.Unit)
+	a, web := r.unit("a", ""), r.other("web", "shared")
+	r.checkForeignPurge(a, collectionOf(web), func() {
+		h.MoveUnit(t, web, "elsewhere")
+		h.RemakeCollection(t, globex, "shared")
+	})
 }
 
 func testFindProducerLevels(t *testing.T, h Harness) {
@@ -1289,31 +1200,25 @@ func testFindNoNamespaceAcross(t *testing.T, h Harness) {
 
 func testFindCrossByID(t *testing.T, h Harness) {
 	t.Helper()
-
+	needHook(t, h, "StoreRaw")
 	r := newRuleRig(t, h)
-	a1, a2 := r.unit("a1", ""), r.unit("a2", "")
-	web, other, inShared, outside := r.other(
-		"web",
-		"",
-	), r.other(
-		"other",
-		"",
-	), r.other(
-		"in",
-		"shared",
-	), r.other(
-		"out",
-		"",
-	)
-
-	byUnit := r.link(a1.Unit, web.Unit)
-	byCollection := r.link(a2.Unit, collectionOf(inShared))
-
-	r.wantFind(a1, web, byUnit.ID)
-	r.wantNoRule(a1, other)
-	r.wantFind(a2, inShared, byCollection.ID)
-	r.wantNoRule(a2, outside)
-	r.wantNoRule(a2, web)
+	a := r.unit("a", "")
+	web := r.other("web", "shared")
+	consumers := []identity.Object{web.Unit, collectionOf(web)}
+	for i := range consumers {
+		consumer := consumers[i]
+		bad := r.rule(a.Unit, consumer)
+		h.StoreRaw(t, bad)
+		r.wantNoRule(a, web)
+		r.wantIDs(a.Unit)
+		if _, err := h.Store.Get(t.Context(), a.Unit, bad.ID); !errors.Is(err, outputshare.ErrNotFound) {
+			t.Fatalf("Get of foreign rule: %v", err)
+		}
+	}
+	local := r.unit("web", "shared")
+	r.link(a.Unit, local.Unit)
+	r.link(a.Unit, collectionOf(local))
+	r.wantNoRule(a, web)
 }
 
 func testFindAfterMove(t *testing.T, h Harness) {
@@ -1500,9 +1405,9 @@ func HostileRuleRows() []HostileRuleRow {
 	return []HostileRuleRow{
 		row("a unit that names a unit of its namespace", true,
 			acmeName, "r1", kindUnit, "u1", kindUnit, acmeName, "u2", tester),
-		row("a unit that names a unit of another namespace by its ID", true,
+		row("a unit that names a unit of another namespace by its ID", false,
 			acmeName, "r2", kindUnit, "u1", kindUnit, globexName, "u9", tester),
-		row("a unit that names a collection of another namespace by its ID", true,
+		row("a unit that names a collection of another namespace by its ID", false,
 			acmeName, "r2b", kindUnit, "u1", kindCollection, globexName, "c9", tester),
 		row("a unit that names the namespace of the producer", true,
 			acmeName, "r2c", kindUnit, "u1", kindNamespace, acmeName, "", tester),
