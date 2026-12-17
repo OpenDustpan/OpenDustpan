@@ -103,7 +103,7 @@ func (a *testAudit) checkOversizedDenial(t *testing.T) {
 		t.Fatalf("runner.body.refused entries = %d, want 1", len(entries))
 	}
 	entry := entries[0]
-	if entry.Outcome != audit.OutcomeDenied || entry.Subject != "unverified-runner" ||
+	if entry.Outcome != audit.OutcomeDenied || entry.Subject != "unverified-caller" ||
 		!strings.HasPrefix(entry.Reason, "body-too-large") || entry.Namespace != audit.ServerScope {
 		t.Errorf("entry = %s %s %s %s, want a denied body-too-large entry on the server",
 			entry.Outcome, entry.Subject, entry.Reason, entry.Namespace)

@@ -109,10 +109,11 @@ installation audit log. The reason is `invalid-body`. The entry names the
 verified runner, or `unverified-runner` for join. It contains no request body.
 The server limits repeated entries.
 
-For join, rotate, heartbeat, poll and claim release, the server reads the body
-before it checks the proof. A body that has more than 4 MiB, or that cannot be
-read, produces a denial with the action `runner.body.refused`, the subject
-`unverified-runner` and the reason `body-too-large` or `body-unreadable`. For
+For join, rotate, heartbeat, poll, claim release and the workspace claim
+routes (register, list and renew), the server reads the body before it
+checks the proof or the token. A body that has more than 4 MiB, or that cannot
+be read, produces a denial with the action `runner.body.refused`, the subject
+`unverified-caller` and the reason `body-too-large` or `body-unreadable`. For
 plan commit, finish and credentials, the session check records the same
 refusal with the reason `body`.
 
