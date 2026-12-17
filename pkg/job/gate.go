@@ -137,7 +137,7 @@ func checkApproverIDs(g *Gate) error {
 	switch {
 	case len(g.UserIDs) != len(g.Users) || slices.Contains(g.UserIDs, ""):
 		return fmt.Errorf("%w: the gate has incomplete user IDs", identity.ErrDenied)
-	case len(g.GroupIDs) != len(g.Groups):
+	case len(g.GroupIDs) != len(g.Groups) || slices.Contains(g.GroupIDs, ""):
 		return fmt.Errorf("%w: the gate names groups with no group IDs", identity.ErrDenied)
 	}
 

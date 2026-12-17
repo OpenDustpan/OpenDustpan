@@ -54,6 +54,9 @@ func (g jobGroups) IDOf(ctx context.Context, subject string) (string, error) {
 		return "", fmt.Errorf("get the principal of the approver: %w", err)
 	}
 
+	// Defense in depth: the principal store keys records by subject and
+	// always sets an ID. This check stays so that a damaged or restored
+	// record cannot give an empty or foreign ID to the job service.
 	if p.ID == "" || p.Subject != subject {
 		return "", fmt.Errorf("%w: inconsistent principal for approval", principal.ErrInvalid)
 	}
