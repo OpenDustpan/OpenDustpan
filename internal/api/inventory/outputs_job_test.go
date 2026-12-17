@@ -29,9 +29,15 @@ func (jobAuthenticator) AuthenticateToken(_ context.Context, token string) (iden
 
 	return identity.Principal{
 		Subject: "alice", DisplayName: "alice", Admin: false, TokenID: "jt-1",
-		TokenExpiresAt: time.Now().Add(time.Hour), TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{},
+		TokenExpiresAt: jobOutputsNow().Add(time.Hour), TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{},
 		Kind: identity.KindPerson, Credential: identity.CredentialJobToken, JobID: "job-1",
 	}, nil
+}
+
+// jobOutputsNow is the fixed clock of the job fixture: the checker reads the
+// expiry of the job token against it.
+func jobOutputsNow() time.Time {
+	return time.UnixMilli(1_790_000_000_000)
 }
 
 // runningJob is the live job job-1 of alice for one unit.
@@ -86,6 +92,7 @@ func newJobOutputsFixture(t *testing.T, jobNamespace namespace.Name) outputsFixt
 
 			return reads
 		},
+		jobOutputsNow,
 	)
 }
 
