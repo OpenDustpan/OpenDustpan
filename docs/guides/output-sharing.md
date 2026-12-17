@@ -190,12 +190,31 @@ state, so it cannot reduce it to its outputs.
   holds `unit:read-outputs` and not `unit:read`. A person who holds
   `unit:read` reads the state as before.
 
-### Audit
+### Audit of output reads
 
-A read of outputs that the server refuses writes one audit entry with the
-action `unit:read-outputs`, the outcome `denied` and the name of the check
-that refused it. The entry is in the namespace of the unit. The server records each allowed job
-read. For a person, only the read of a sensitive output of a workspace
+When the sharing check refuses a read, the audit entry in the producer
+namespace has the action `unit:read-outputs`, the outcome `denied` and the
+name of the check. For a read through the API, the entry includes three
+fields from the request.
+
+| Field | What it shows |
+| --- | --- |
+| `sourceIP` | The client address that the server observed. |
+| `userAgent` | The user agent of the client, within the audit log size limit. |
+| `requestID` | The ID in the `X-Request-ID` response header. |
+
+An administrator can [read the audit log](audit-log.md) and match the
+request ID to the refusal. The response includes no output value.
+
+For a personal token, the server writes the first refusal in a window of
+1 minute for the same person, action, API, tool and namespace. Repeated
+requests still get the refusal. A failure to write the entry does not
+change that response.
+
+For a job token, the limit is one refusal per minute across producers.
+Further denied reads get 429 until the window ends. The server records
+each allowed job read. If the audit write fails, the job gets 500 and no
+outputs. For a person, only the read of a sensitive output of a workspace
 writes an entry of the kind `tool-operation`.
 
 A job that asks for a unit of another namespace, or for a unit that does not
