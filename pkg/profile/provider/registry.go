@@ -41,7 +41,7 @@ func NewRegistry(now func() time.Time, ps ...Provider) (*Registry, error) {
 			return nil, fmt.Errorf("%w: provider %s has an unknown kind", profile.ErrInvalid, name)
 		}
 
-		spec := p.Spec()
+		spec := cloneSpec(p.Spec())
 		if err := CheckSpec(kind, &spec); err != nil {
 			return nil, fmt.Errorf("provider %s/%s: %w", kind, name, err)
 		}
@@ -57,6 +57,16 @@ func NewRegistry(now func() time.Time, ps ...Provider) (*Registry, error) {
 	return r, nil
 }
 
+// cloneSpec keeps the fields checked at registration private to the registry.
+// Neither an adapter nor a reader may change the secret marks used by Run.
+// Field holds only strings and booleans.
+func cloneSpec(s Spec) Spec {
+	s.Inputs = slices.Clone(s.Inputs)
+	s.Outputs = slices.Clone(s.Outputs)
+
+	return s
+}
+
 // entry is one adapter of the registry, with the spec that NewRegistry
 // checked.
 type entry struct {
@@ -64,7 +74,7 @@ type entry struct {
 	spec Spec
 }
 
-// Spec returns the kind and the spec of the adapter of use, which is
+// Spec returns the kind and a copy of the spec of the adapter of use, which is
 // "<kind>/<name>", for example "login/oidc". The save check and the console
 // read it. It returns ErrUnknownProvider, which wraps profile.ErrInvalid, for
 // a use that names no adapter.
@@ -74,7 +84,7 @@ func (r *Registry) Spec(use string) (Kind, Spec, error) {
 		return "", Spec{Inputs: nil, Outputs: nil, MintsTokens: false}, err
 	}
 
-	return e.p.Kind(), e.spec, nil
+	return e.p.Kind(), cloneSpec(e.spec), nil
 }
 
 // Uses returns the use of each adapter, sorted.
