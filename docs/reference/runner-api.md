@@ -96,6 +96,13 @@ sender. Every answer has it with the release of the server. A runner may be up
 to two minor releases older than the server. A newer release gets 426 with the
 code `version-ahead`, and an older one gets 426 with `version-unsupported`.
 
+The rules of a request body apply to each JSON body of `/runner/v1`. The body
+is one JSON object and nothing after it, apart from whitespace. Each member
+name is exactly the name in this page, in the same letter case, and occurs one
+time. The server does not accept a member that the request does not have, or
+text that is not valid UTF-8. A body that breaks a rule gets 400 with the code
+`invalid`, and the server changes nothing.
+
 | Method and path | Body | Answer |
 | --- | --- | --- |
 | `POST /join` | join request | the runner ID, the pool, the lease |
@@ -127,7 +134,7 @@ the unverified subject, the client address and one reason code, and never the
 token, its hash, the key, the proof or the text of an error. The reason code is
 one of `release` (no release header, a release that does not parse, or a release
 outside the skew), `body` (the body cannot be read, or has more than 4 MiB),
-`body-decode` (the body is not a valid request), `token-form` (the token has no
+`body-decode` (the body is not a valid request: see the rules of a request body), `token-form` (the token has no
 handoff prefix, or is too long), `key` (the key is not an Ed25519 key),
 `launcher-release` (the release in the body does not parse, or is outside the
 skew), `challenge` (the signature of the session challenge does not match the
@@ -553,7 +560,7 @@ Each answer with a status of 400 or more has the body
 
 | Code | Status | Meaning |
 | --- | --- | --- |
-| `invalid` | 400 | The request has a bad or unknown field. |
+| `invalid` | 400 | The request has a bad or unknown field, or its body breaks the rules of a request body. |
 | `bad-proof` | 401 | The proof does not match, is too old, or repeats a nonce. |
 | `key-expired` | 401 | The runner must join again. |
 | `token-used`, `token-expired` | 401 | The join token or the handoff token cannot be used. |
