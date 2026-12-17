@@ -3,6 +3,8 @@
 This guide shows how to create a change freeze, list the freezes, start a job
 through a freeze with a break-glass reason, and end a freeze.
 
+To try the commands on your machine, see [Start a local server for these guides](local-server.md).
+
 A change freeze stops the jobs that change a unit on a namespace. While a freeze
 is active, the server refuses a start and a dispatch of a phase that applies,
 refreshes or destroys a unit. A plan still runs. A cancel of a job still

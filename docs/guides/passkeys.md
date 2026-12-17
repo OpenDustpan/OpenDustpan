@@ -5,6 +5,8 @@ public key and never the private key. A person adds a passkey to the own
 account, and removes it again. This guide shows how to do both in the console
 and with the API.
 
+To try the commands on your machine, see [Start a local server for these guides](local-server.md).
+
 A local user or a break-glass account can also sign in with a passkey. See
 [Sign in with a passkey](#sign-in-with-a-passkey). The server does not ask for
 a passkey as a second factor yet. The page

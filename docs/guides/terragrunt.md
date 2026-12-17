@@ -5,6 +5,8 @@ Terragrunt unit talks to its own workspace through the TFE-compatible API,
 with its own lock, its own state versions and its own history. There is no
 wrapper and no change order on this path.
 
+To try the commands on your machine, see [Start a local server for these guides](local-server.md).
+
 Profiles and blueprints stay the recommended path for new setups. See
 [Why profiles and blueprints stay the recommended path](../explanation/profiles-and-blueprints.md).
 

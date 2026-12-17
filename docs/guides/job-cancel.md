@@ -4,6 +4,8 @@ Use this procedure if you started a job on the wrong branch. A cancel request
 can reach the runner after it changed resources. Check the final job state
 before you start another job.
 
+To try the commands on your machine, see [Start a local server for these guides](local-server.md).
+
 ## Check the job
 
 You need `curl` and a [personal access token](access-tokens.md) with

@@ -4,6 +4,8 @@ This guide shows how a namespace administrator turns on approval before apply
 for a namespace, and how to store named approval rules. It shows the requests,
 the roles that they need, and what the server does with the result today.
 
+To try the commands on your machine, see [Start a local server for these guides](local-server.md).
+
 Approval is off by default. A namespace with no approval default needs no
 approval for any change.
 

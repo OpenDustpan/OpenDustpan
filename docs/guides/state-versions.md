@@ -4,6 +4,8 @@ This guide shows how the server records the state of a stack and of a
 workspace, how it marks the current version and the final version, and how to
 read and to restore a version.
 
+To try the commands on your machine, see [Start a local server for these guides](local-server.md).
+
 The server keeps one state version for each state write of a unit. A unit is a
 Pulumi stack or an OpenTofu workspace. Each state write sets the version in the
 same fenced transaction as the state itself: the server writes the state and
