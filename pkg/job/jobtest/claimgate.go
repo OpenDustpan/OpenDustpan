@@ -32,6 +32,7 @@ func (NoGates) Enforced(context.Context, identity.Object) ([]job.EnforcedGate, e
 func claimGateCases() []suiteCase {
 	return []suiteCase{
 		{"claim gates: the answer of the guard decides each claim", testClaimGates},
+		{"claim gates: a guard that cannot read the gates gives the phase back", testClaimGatesUnreadable},
 		{"claim gates: a gate saved after a claim stops the takeover", testClaimGateTakeover},
 	}
 }
@@ -105,13 +106,6 @@ func claimGateTable() []claimGateCase {
 			[]job.EnforcedGate{gateAt("odd", "state.read")},
 			nil, false, true, "odd at state.read",
 		},
-		{
-			"a list with a gate and an error",
-			[]job.EnforcedGate{gateAt("no-plans", "state.write")},
-			errGateStore, false, true,
-			"the gates of the unit cannot be read",
-		},
-		{"a guard that cannot read the gates", nil, errGateStore, false, true, "the gates of the unit cannot be read"},
 		{"a claimer with no guard", nil, nil, true, true, "the server has no gate guard"},
 	}
 }
@@ -156,6 +150,46 @@ func testClaimGates(t *testing.T, h Harness) {
 		}
 
 		checkGateRefusal(t, h, f, &j, &tc)
+	}
+}
+
+// testClaimGatesUnreadable proves that a guard that cannot read the gates,
+// with or without a gate in its answer, does not fail the job and does not let
+// the claim run: the claim gives the phase back, the error shows no detail of
+// the cause, and the claim after the guard recovers takes the phase.
+func testClaimGatesUnreadable(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+
+	for i, enforced := range [][]job.EnforcedGate{nil, {gateAt("no-plans", "state.write")}} {
+		guard := &switchGates{mu: sync.Mutex{}, enforced: nil, err: nil, asked: nil}
+		c := job.NewClaimer(h.Jobs, h.Durable, h.Namespaces, guard)
+
+		j := dispatched(t, h, f, plannedJob{unit: unitName(i), op: job.OperationRefresh, steps: changeSteps()})
+		guard.set(enforced, errGateStore)
+
+		a, err := c.Claim(t.Context(), request(runnerOne, longRenew, runnerKind(&j)))
+		if err == nil || errors.Is(err, durable.ErrNoWork) || a.Job.ID != "" {
+			t.Fatalf("case %d: Claim = %s, %v; want an error and no phase", i, a.Job.ID, err)
+		}
+
+		if strings.Contains(err.Error(), "hunter2") {
+			t.Fatalf("case %d: the error %q shows the detail of the guard error", i, err)
+		}
+
+		got := jobOf(t, h, j.ID)
+		if got.State == job.StateFailed || got.Phases[0].Claims != 0 {
+			t.Fatalf("case %d: job = %s, %d claims; want not failed and no claim", i, got.State, got.Phases[0].Claims)
+		}
+
+		guard.set(nil, nil)
+
+		a, err = c.Claim(t.Context(), request(runnerOne, longRenew, runnerKind(&j)))
+		if err != nil || a.Job.ID != j.ID {
+			t.Fatalf("case %d: Claim after the guard recovers = %s, %v; want job %s",
+				i, a.Job.ID, err, j.ID)
+		}
 	}
 }
 
