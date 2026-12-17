@@ -103,6 +103,7 @@ func (h *Handler) parseJoin(r *http.Request, body []byte) (parsedJoin, error) {
 	}
 
 	if err := decodeBody(body, &req); err != nil {
+		h.refuseBody(r, "runner.join.refused", "")
 		return none, err
 	}
 
@@ -188,6 +189,7 @@ func (h *Handler) rotate(w http.ResponseWriter, r *http.Request, c *call) {
 
 	var req protocol.RotateRequest
 	if err := decodeBody(c.body, &req); err != nil {
+		h.refuseBody(r, "runner.rotate.refused", c.runner.ID)
 		h.writeError(ctx, w, err)
 
 		return
@@ -243,6 +245,7 @@ func (h *Handler) heartbeat(w http.ResponseWriter, r *http.Request, c *call) {
 
 	var req protocol.Heartbeat
 	if err := decodeBody(c.body, &req); err != nil {
+		h.refuseBody(r, "runner.heartbeat.refused", c.runner.ID)
 		h.writeError(ctx, w, err)
 
 		return
@@ -342,6 +345,7 @@ func (h *Handler) poll(w http.ResponseWriter, r *http.Request, c *call) {
 
 	var req protocol.PollRequest
 	if err := decodeBody(c.body, &req); err != nil {
+		h.refuseBody(r, "runner.poll.refused", c.runner.ID)
 		h.writeError(ctx, w, err)
 
 		return
@@ -766,6 +770,7 @@ func (h *Handler) releaseClaim(w http.ResponseWriter, r *http.Request, c *call) 
 	var req protocol.ReleaseRequest
 	if len(c.body) > 0 {
 		if err := decodeBody(c.body, &req); err != nil {
+			h.refuseBody(r, "runner.claim.release.refused", c.runner.ID)
 			h.writeError(ctx, w, err)
 
 			return
