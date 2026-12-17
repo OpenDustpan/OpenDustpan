@@ -6,7 +6,7 @@
 
 The bundle and exchange changes are archived. The missing revocation source still blocks a successful exchange.
 
-- [ ] 1.0a Request a client certificate for the exchange route only, never on the main listener. Ignore forwarded certificates. The main listener stays at `tls.NoClientCert`, with a test that fails when it requests a certificate. Go cannot request a certificate after routing, so this needs a separate exchange listener. Blocked: the server has no second listener now, and this change adds no port, configuration or API field. The project owner must decide the listener first.
+- [ ] 1.0a Request a client certificate for the exchange route only, never on the main listener. Ignore forwarded certificates. The main listener stays at `tls.NoClientCert`, with a test that fails when it requests a certificate. Go cannot request a certificate after routing, so this needs a separate exchange listener. Deferred: the server has no second listener now, and this change adds no port, configuration or API field. The project owner decided to defer the exchange listener until 1.0b supplies the revocation source (owner, 2026-12-17). Until 1.0b lands, even a valid chain stops before rule matching, so a listener alone gives no successful exchange. Decide the listener shape again when 1.0b starts.
 - [ ] 1.0b Supply an operator revocation source to newMtlsExchange in pkg/dustpan/trustrules.go. Keep refusing unknown status. Until this exists even a valid chain stops before rule matching. This blocks 1.1, 1.3 and the successful CLI and guide checks in section 3.
 
 
