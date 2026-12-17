@@ -129,7 +129,7 @@ func newObjectService(t *testing.T, engine gate.Engine) (*gate.ConfigService, *o
 	st := &objectStore{Store: nil, writes: nil, stored: nil, gates: recordedGates{Objects: nil, store: nil}}
 
 	svc, err := gate.NewConfigService(gate.ConfigServiceConfig{
-		Store: st, Namespaces: fakeNamespaces{}, Approvers: fakeGroups{}, Engine: engine, Now: configNow,
+		Store: st, Namespaces: fakeNamespaces{}, Approvers: fakeGroups{}, Users: nil, Engine: engine, Now: configNow,
 	})
 	if err != nil {
 		t.Fatalf("NewConfigService() = %v", err)
@@ -595,8 +595,14 @@ func newInstallationFixture(t *testing.T) installationFixture {
 	engine := &fakeEngine{Engine: nil, diags: nil, err: nil, membershipErr: nil, checks: nil, schema: nil}
 
 	svc, err := gate.NewConfigService(gate.ConfigServiceConfig{
-		Store:      installationStore{Store: nil, objects: f.objects, rules: f.rules},
-		Namespaces: countingNamespaces{reads: f.reads}, Approvers: fakeGroups{}, Engine: engine, Now: configNow,
+		Store: installationStore{Store: nil, objects: f.objects, rules: f.rules},
+		Namespaces: countingNamespaces{
+			reads: f.reads,
+		},
+		Approvers: fakeGroups{},
+		Users:     nil,
+		Engine:    engine,
+		Now:       configNow,
 	})
 	if err != nil {
 		t.Fatalf("NewConfigService() = %v", err)
@@ -997,7 +1003,7 @@ func TestConfigInstallationLimitPassesThrough(t *testing.T) {
 
 	svc, err := gate.NewConfigService(gate.ConfigServiceConfig{
 		Store:      limitedStore{Store: nil, rules: limitedRules{Objects: nil, fences: &fences}},
-		Namespaces: fakeNamespaces{}, Approvers: fakeGroups{}, Engine: nil, Now: configNow,
+		Namespaces: fakeNamespaces{}, Approvers: fakeGroups{}, Users: nil, Engine: nil, Now: configNow,
 	})
 	if err != nil {
 		t.Fatalf("NewConfigService() = %v", err)

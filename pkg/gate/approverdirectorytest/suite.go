@@ -22,11 +22,15 @@ import (
 type Fixture struct {
 	// Directory is the adapter under test.
 	Directory gate.ApproverDirectory
+	// Users resolves the subjects created by Member.
+	Users gate.UserResolver
 	// Group makes a group called name, with no member, and returns its ID.
 	Group func(t *testing.T, name string) string
 	// Member makes a principal of kind with the subject, and adds it to the
-	// group. A disabled principal is disabled after it joins. It returns the
-	// ID of the principal.
+	// group. A disabled principal is disabled after it joins. An agent takes
+	// the subject principal.AgentSubject, and an adapter that refuses a
+	// membership of an agent may skip the add. It returns the ID of the
+	// principal.
 	Member func(t *testing.T, group, subject string, kind principal.Kind, disabled bool) string
 	// Remove ends the membership of the principal id in the group.
 	Remove func(t *testing.T, group, id string)

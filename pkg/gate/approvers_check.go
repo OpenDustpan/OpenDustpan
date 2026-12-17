@@ -11,17 +11,17 @@ import (
 	"opendustpan.org/opendustpan/internal/ident"
 )
 
-// checkApprovers returns a with each group name resolved to the ID of the
-// group, or an error that wraps ErrApprovers when no one could meet an
+// checkApprovers returns a with each group and user name resolved to its ID,
+// or an error that wraps ErrApprovers when no one could meet an
 // approval that asks for count approvals from a. It checks that each group
-// name is valid and names a group that exists, that each user name is a name,
+// name is valid and names a group that exists, that each user names an enabled principal,
 // and, when the unit owners are not an approver, that the people who can
 // approve are at least count. An approver list that names no one means any
 // holder of the approve action, so it has no upper bound to check.
 //
 // The result holds the current name of each group in Groups and its ID in
-// GroupIDs, each group once. It drops the GroupIDs that the caller gave: only
-// the directory says which group a name is.
+// GroupIDs, each group once. It drops caller-supplied GroupIDs and UserIDs.
+// Only the directory determines the identity behind a name.
 //
 // The people who can approve are the users that a names, each once, and the
 // enabled members of the groups that a names. A disabled principal cannot
@@ -39,9 +39,11 @@ import (
 func (s *ConfigService) checkApprovers(
 	ctx context.Context, a Approvers, count int, fresh FreshAuth,
 ) (Approvers, error) {
-	users, err := countUsers(a.Users)
-	if err != nil {
-		return a, err
+	// A malformed name must not reveal whether an earlier user exists.
+	for _, name := range a.Users {
+		if err := checkUserName(name); err != nil {
+			return a, err
+		}
 	}
 
 	groups, members, err := s.resolveGroups(ctx, a.Groups, fresh)
@@ -49,6 +51,12 @@ func (s *ConfigService) checkApprovers(
 		return a, err
 	}
 
+	ids, users, err := s.resolveUsers(ctx, a.Users, fresh)
+	if err != nil {
+		return a, err
+	}
+
+	a.UserIDs = ids
 	a.Groups, a.GroupIDs = make([]string, len(groups)), make([]string, len(groups))
 
 	for i, g := range groups {
@@ -100,20 +108,61 @@ func (s *ConfigService) currentNames(ctx context.Context, a Approvers) (Approver
 	return a, nil
 }
 
-// countUsers checks the user names and returns how many different users they
-// name.
-func countUsers(users []string) (int64, error) {
-	seen := make(map[string]struct{}, len(users))
-
-	for _, user := range users {
-		if err := checkUserName(user); err != nil {
-			return 0, err
-		}
-
-		seen[user] = struct{}{}
+// resolveUsers preserves subject order, ignores caller IDs and counts each
+// eligible principal once. Resolve a repeated subject only once so it cannot
+// acquire two IDs during a concurrent change.
+func (s *ConfigService) resolveUsers(ctx context.Context, names []string, fresh FreshAuth) ([]string, int64, error) {
+	if len(names) == 0 {
+		return nil, 0, nil
 	}
 
-	return int64(len(seen)), nil
+	ids := make([]string, len(names))
+	resolved := make(map[string]UserRef, len(names))
+	counted := make(map[string]struct{}, len(names))
+
+	for i, name := range names {
+		ref, ok := resolved[name]
+		if !ok {
+			var err error
+			ref, err = s.resolveUser(ctx, name)
+			if err != nil {
+				return nil, 0, err
+			}
+
+			resolved[name] = ref
+		}
+
+		ids[i] = ref.ID
+		if !fresh.Set || ref.Person {
+			counted[ref.ID] = struct{}{}
+		}
+	}
+
+	return ids, int64(len(counted)), nil
+}
+
+// resolveUser refuses incomplete or mismatched directory answers before the
+// rule or default reaches the store.
+func (s *ConfigService) resolveUser(ctx context.Context, name string) (UserRef, error) {
+	if s.users == nil {
+		return UserRef{}, fmt.Errorf("%w: no user directory", ErrUnavailable)
+	}
+
+	ref, err := s.users.ResolveUser(ctx, name)
+
+	switch {
+	case errors.Is(err, ErrNotFound):
+		return UserRef{}, newApproversError(ApproversUserMissing, "no enabled principal can approve as the named user")
+	case err != nil:
+		return UserRef{}, fmt.Errorf("%w: resolve the approver: %w", ErrUnavailable, err)
+	case ref.Name != name || ref.ID == "":
+		// Defense in depth: the directory adapter refuses a principal with no ID
+		// or another subject too. This check stays so that it does not rely on
+		// userDirectory or on any other UserResolver.
+		return UserRef{}, fmt.Errorf("%w: inconsistent approver identity", ErrUnavailable)
+	default:
+		return ref, nil
+	}
 }
 
 // ResolveGroups resolves each group name to the group with that name now, and
