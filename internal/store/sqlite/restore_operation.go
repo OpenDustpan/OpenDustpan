@@ -458,6 +458,10 @@ func (s *Store) DeferRestoreCleanup(
 	// Defense in depth: the service builds a valid deferral; these checks
 	// stay so that no caller stores a reason or a limit outside the bounds,
 	// or an audit entry that is not valid. They do not rely on the service.
+	if d == nil {
+		return 0, fmt.Errorf("%w: no deferral", backup.ErrRestoreDeferralInvalid)
+	}
+
 	if err := backup.ValidateCleanupDeferral(d); err != nil {
 		return 0, err
 	}
