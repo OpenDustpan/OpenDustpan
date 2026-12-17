@@ -48,7 +48,7 @@ func (f *gitHub) RepoToken(ctx context.Context, repo string) (forge.Token, error
 		}, nil
 	}
 
-	now := f.o.now()
+	started := f.o.now()
 
 	// Defense in depth: the token request names the repository, and GitHub
 	// refuses a repository that the installation cannot see. This check stays
@@ -72,16 +72,17 @@ func (f *gitHub) RepoToken(ctx context.Context, repo string) (forge.Token, error
 		return forge.Token{}, err
 	}
 
-	// A token that has expired is of no use, and a token with a wrong clock
-	// would hide a fault of GitHub or of the server clock.
-	if !t.expires.After(now) {
-		return forge.Token{}, forge.Unavailable(0, "GitHub gave a token that has expired")
+	// The one-hour limit starts at the call. Check the earlier expiry again
+	// after the requests because either deadline can pass while we wait.
+	expires := earlier(t.expires, started.Add(repoTokenLife))
+	if !expires.After(f.o.now()) {
+		return forge.Token{}, forge.Unavailable(0, "the repository token has expired")
 	}
 
 	return forge.Token{
 		Username:  repoTokenUser,
 		Value:     []byte(t.value),
-		ExpiresAt: earlier(t.expires, now.Add(repoTokenLife)),
+		ExpiresAt: expires,
 		Scoped:    true,
 	}, nil
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -175,6 +176,67 @@ func TestRepoTokenExpiryIsCut(t *testing.T) {
 
 			if want := tokenClock().Add(tc.want); !got.ExpiresAt.Equal(want) || !got.Scoped {
 				t.Fatalf("RepoToken = %+v, want the expiry %v and Scoped", got, want)
+			}
+		})
+	}
+}
+
+func delayedTokenReply(t *testing.T, start time.Time, expires, elapsed time.Duration) rawHost {
+	t.Helper()
+	var replied atomic.Bool
+	return rawAppWithReply(t, func() string {
+		replied.Store(true)
+
+		return narrowAnswer(start.Add(expires).Format(time.RFC3339))
+	}, func() time.Time {
+		if replied.Load() {
+			return start.Add(elapsed)
+		}
+
+		return start
+	})
+}
+
+// TestRepoTokenExpiryAtReply checks both expiry bounds when the call takes time.
+func TestRepoTokenExpiryAtReply(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		expires time.Duration
+		elapsed time.Duration
+		want    time.Duration
+	}{
+		{"at the GitHub expiry", time.Second, time.Second, 0},
+		{"after the GitHub expiry", time.Second, 2 * time.Second, 0},
+		{"at the cap", 2 * time.Hour, time.Hour, 0},
+		{"after the cap", 2 * time.Hour, time.Hour + time.Second, 0},
+		{"before the cap", 2 * time.Hour, time.Hour - time.Second, time.Hour},
+		{"before the GitHub expiry", 2 * time.Second, time.Second, 2 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			start := tokenClock()
+			raw := delayedTokenReply(t, start, tc.expires, tc.elapsed)
+
+			got, err := raw.fg.RepoToken(t.Context(), conformanceRepo)
+			if tc.want == 0 {
+				if !errors.Is(err, forge.ErrUnavailable) {
+					t.Fatalf("RepoToken error = %v, want ErrUnavailable", err)
+				}
+
+				requireRefused(t, got, err)
+
+				return
+			}
+
+			if err != nil {
+				t.Fatalf("RepoToken: %v", err)
+			}
+
+			if want := start.Add(tc.want); !got.ExpiresAt.Equal(want) || !got.Scoped {
+				t.Fatalf("expiry = %v, scoped = %t, want %v and true", got.ExpiresAt, got.Scoped, want)
 			}
 		})
 	}
