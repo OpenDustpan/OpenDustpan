@@ -151,8 +151,9 @@ func receiveListener(fd int, dir string, uid uint32) (*net.UnixListener, error) 
 // sockCalls holds the calls on a received descriptor that a test replaces. It
 // is a struct of functions.
 type sockCalls struct {
-	recvmsg func(fd int, p, oob []byte, flags int) (n, oobn, recvflags int, err error)
-	closeFD func(fd int) error
+	recvmsg    func(fd int, p, oob []byte, flags int) (n, oobn, recvflags int, err error)
+	shutdownFD func(fd int) error
+	closeFD    func(fd int) error
 }
 
 // realSock returns the system calls.
@@ -165,6 +166,13 @@ func realSock() sockCalls {
 			}
 
 			return n, oobn, recvflags, nil
+		},
+		shutdownFD: func(fd int) error {
+			if err := syscall.Shutdown(fd, syscall.SHUT_RDWR); err != nil {
+				return fmt.Errorf("shutdown: %w", err)
+			}
+
+			return nil
 		},
 		closeFD: func(fd int) error {
 			if err := syscall.Close(fd); err != nil {
@@ -212,7 +220,7 @@ func (c sockCalls) receive(fd int, dir string, uid uint32) (*net.UnixListener, e
 	}
 
 	// adopt consumes the descriptor, also on a failure: no second close.
-	return adopt(received.fds[0])
+	return adopt(received.fds[0], closeOSFile)
 }
 
 // message is what the control buffer of one received message holds.
@@ -292,10 +300,22 @@ func (c sockCalls) checkNoSecondMessage(fd int) error {
 	return nil
 }
 
-// closeAll closes each descriptor in fds and returns err, with the error of a
-// failed close added.
+// closeAll shuts down and closes each descriptor in fds, and returns err, with
+// the error of a failed shutdown or close added. The child keeps no copy of a
+// descriptor after it ends, but another child of the launcher can hold one
+// between its fork and its exec: the shutdown refuses a new connection to a
+// received listener for each copy, and the close alone does not.
+//
+// A descriptor that is not a socket (ENOTSOCK) or a socket with no connection
+// and no listen (ENOTCONN) accepts no connection: such a shutdown error is not
+// added.
 func (c sockCalls) closeAll(fds []int, err error) error {
 	for _, fd := range fds {
+		serr := c.shutdownFD(fd)
+		if serr != nil && !errors.Is(serr, syscall.ENOTSOCK) && !errors.Is(serr, syscall.ENOTCONN) && err != nil {
+			err = fmt.Errorf("%w (%w)", err, serr)
+		}
+
 		if cerr := c.closeFD(fd); cerr != nil && err != nil {
 			err = fmt.Errorf("%w (%w)", err, cerr)
 		}
@@ -304,14 +324,24 @@ func (c sockCalls) closeAll(fds []int, err error) error {
 	return err
 }
 
-// adopt makes a listener of the checked descriptor and closes the descriptor.
-// It consumes the descriptor, also when it fails.
-func adopt(fd int) (*net.UnixListener, error) {
+// closeOSFile closes f. adopt takes it as a parameter, so that a test can make
+// the close fail.
+func closeOSFile(f *os.File) error {
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("close: %w", err)
+	}
+
+	return nil
+}
+
+// adopt makes a listener of the checked descriptor and closes the descriptor
+// with closeFile. It consumes the descriptor, also when it fails.
+func adopt(fd int, closeFile func(*os.File) error) (*net.UnixListener, error) {
 	f := os.NewFile(uintptr(fd), "helper.sock")
 
 	ln, err := net.FileListener(f)
 	// FileListener duplicates the descriptor: close the original.
-	cerr := f.Close()
+	cerr := closeFile(f)
 
 	if err != nil {
 		return nil, fmt.Errorf("%w: listener: %w", ErrHelperSocket, err)
