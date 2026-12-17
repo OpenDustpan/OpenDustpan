@@ -747,8 +747,8 @@ func TestMainListenerIgnoresClientCertificate(t *testing.T) {
 	t.Cleanup(func() {
 		cancel()
 
-		if err := <-done; err != nil {
-			t.Errorf("run: %v", err)
+		if runErr := <-done; runErr != nil {
+			t.Errorf("run: %v", runErr)
 		}
 	})
 
@@ -759,9 +759,7 @@ func TestMainListenerIgnoresClientCertificate(t *testing.T) {
 
 	var requested atomic.Bool
 
-	//nolint:exhaustruct_v5 // The test client sets only the TLS configuration.
 	transport := &http.Transport{
-		//nolint:exhaustruct_v5 // The test client trusts one root and offers one certificate.
 		TLSClientConfig: &tls.Config{
 			RootCAs:    pool,
 			MinVersion: tls.VersionTLS13,
@@ -776,7 +774,6 @@ func TestMainListenerIgnoresClientCertificate(t *testing.T) {
 	}
 	t.Cleanup(transport.CloseIdleConnections)
 
-	//nolint:exhaustruct_v5 // The test client sets only the transport.
 	client := &http.Client{Transport: transport}
 
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+addr+"/api/user", http.NoBody)

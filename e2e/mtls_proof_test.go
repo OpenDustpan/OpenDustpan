@@ -46,11 +46,7 @@ func mtlsRefusals(t *testing.T, store e2e.Store) {
 	ended := time.Date(2021, 1, 1, 0, 0, 0, 0, time.UTC)
 	good := proofLeaf(t, ca, key, valid, 1)
 	forwarded := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Headers: nil, Bytes: good.Certificate[0]})
-	cases := []struct {
-		code   string
-		leaf   *tls.Certificate
-		header string
-	}{
+	cases := []proofCase{
 		{"mtls.no-client-certificate", nil, `Cert="` + url.QueryEscape(string(forwarded)) + `"`},
 		{"mtls.unknown-issuer", proofLeaf(t, other, foreign, valid, 2), ""},
 		{"mtls.expired", proofLeaf(t, ca, key, ended, 3), ""},
@@ -81,13 +77,21 @@ func mtlsRefusals(t *testing.T, store e2e.Store) {
 			})
 			targets := proofTargets(t, env)
 			for _, target := range targets {
-				checkProofResponse(t, env, target, c.leaf, c.header, want)
+				checkProofResponse(t, env, target, &c, want)
 			}
 			// Each instance limits its own denial entries, so each instance
 			// writes one entry.
 			checkProofAudit(t, env, len(targets))
 		})
 	}
+}
+
+// proofCase is one refusal: the error code that the in-process server
+// answers, the client certificate and the forwarded certificate header.
+type proofCase struct {
+	code   string
+	leaf   *tls.Certificate
+	header string
 }
 
 func proofLeaf(
@@ -123,7 +127,7 @@ func proofLeaf(
 	return cert
 }
 
-func checkProofResponse(t *testing.T, env *e2e.Env, target proofTarget, leaf *tls.Certificate, header, code string) {
+func checkProofResponse(t *testing.T, env *e2e.Env, target proofTarget, c *proofCase, code string) {
 	t.Helper()
 	client := env.BrowserClient(t)
 	base, ok := client.Transport.(*http.Transport)
@@ -133,8 +137,8 @@ func checkProofResponse(t *testing.T, env *e2e.Env, target proofTarget, leaf *tl
 	// A new connection per case ensures each handshake presents its own identity.
 	tr := base.Clone()
 	defer tr.CloseIdleConnections()
-	if leaf != nil {
-		tr.TLSClientConfig.Certificates = []tls.Certificate{*leaf}
+	if c.leaf != nil {
+		tr.TLSClientConfig.Certificates = []tls.Certificate{*c.leaf}
 	}
 	if target.roots != nil {
 		tr.TLSClientConfig.RootCAs = target.roots
@@ -144,8 +148,8 @@ func checkProofResponse(t *testing.T, env *e2e.Env, target proofTarget, leaf *tl
 	if err != nil {
 		t.Fatal(err)
 	}
-	if header != "" {
-		req.Header.Set("X-Forwarded-Client-Cert", header)
+	if c.header != "" {
+		req.Header.Set("X-Forwarded-Client-Cert", c.header)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
