@@ -27,10 +27,12 @@ func newGateConfigService(
 		return nil, nil //nolint:nilnil // A store without gate configuration is a valid setup: the routes stay unmounted.
 	}
 
+	dirs := NewApprovalDirectories(groupDirectory{groups: principals}, principalStoreOf(cfg))
 	svc, err := gate.NewConfigService(gate.ConfigServiceConfig{
 		Store:      store,
 		Namespaces: namespaces,
-		Approvers:  groupDirectory{groups: principals},
+		Approvers:  dirs.Groups,
+		Users:      dirs.Users,
 		Engine:     newGateEngine(),
 		Now:        cfg.now,
 	})
@@ -51,6 +53,51 @@ func gatesPort(svc *gate.ConfigService) serverapi.GateConfig {
 	}
 
 	return svc
+}
+
+// ApprovalDirectories holds the approver lookups for gate.ConfigServiceConfig.
+type ApprovalDirectories struct {
+	Groups gate.ApproverDirectory
+	Users  gate.UserResolver
+}
+
+// NewApprovalDirectories pairs a group directory with user lookups against the
+// principal store. A nil store refuses user lookups.
+func NewApprovalDirectories(groups gate.ApproverDirectory, store principal.Store) ApprovalDirectories {
+	return ApprovalDirectories{Groups: groups, Users: userDirectory{principals: store}}
+}
+
+// userDirectory resolves a subject to its principal without creating a user.
+type userDirectory struct {
+	principals principal.Store
+}
+
+// ResolveUser implements gate.UserResolver. Disabled principals and agents
+// cannot approve. Only a person can satisfy a fresh sign-in requirement.
+func (d userDirectory) ResolveUser(ctx context.Context, name string) (gate.UserRef, error) {
+	if d.principals == nil {
+		return gate.UserRef{}, fmt.Errorf("%w: %w", gate.ErrUnavailable, errNoPrincipalStore)
+	}
+
+	p, err := d.principals.GetPrincipalBySubject(ctx, name)
+
+	switch {
+	case errors.Is(err, principal.ErrNotFound):
+		return gate.UserRef{}, fmt.Errorf("%w: approver", gate.ErrNotFound)
+	case err != nil:
+		return gate.UserRef{}, fmt.Errorf("read the approver: %w", err)
+	case p.ID == "" || p.Subject != name:
+		// Defense in depth: the gate refuses an answer with no ID or another
+		// name too. This check stays so that it does not rely on
+		// ConfigService.resolveUser.
+		return gate.UserRef{}, fmt.Errorf("%w: inconsistent approver identity", gate.ErrUnavailable)
+	case !p.DisabledAt.IsZero() || p.Kind == principal.KindAgent:
+		return gate.UserRef{}, fmt.Errorf("%w: ineligible approver", gate.ErrNotFound)
+	case p.Kind == principal.KindPerson || p.Kind == principal.KindService || p.Kind == principal.KindWorkload:
+		return gate.UserRef{ID: p.ID, Name: p.Subject, Person: p.Kind == principal.KindPerson}, nil
+	default:
+		return gate.UserRef{}, fmt.Errorf("%w: unknown approver kind", gate.ErrUnavailable)
+	}
 }
 
 // groupDirectory answers the group questions of the gate configuration from

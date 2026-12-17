@@ -58,6 +58,22 @@ type ApproverDirectory interface {
 	GroupByID(ctx context.Context, id string) (GroupRef, MemberCounts, error)
 }
 
+// UserRef identifies an enabled approver by stable principal ID and exact subject.
+// Person reports whether the principal can give a fresh sign-in.
+type UserRef struct {
+	ID     string
+	Name   string
+	Person bool
+}
+
+// UserResolver resolves named approvers at save. The conformance suite is
+// approverdirectorytest.RunUsers.
+type UserResolver interface {
+	// ResolveUser returns the principal with this exact subject, or ErrNotFound
+	// for an absent, disabled or ineligible principal. A read failure is an error.
+	ResolveUser(ctx context.Context, name string) (UserRef, error)
+}
+
 // ConfigService reads and writes the gates, the access limits, the approval
 // defaults and the approval rules of the scopes that hold a namespace. It reads the fence of the
 // namespace, completes the audit entry of the caller, and calls the Store,
@@ -70,6 +86,7 @@ type ConfigService struct {
 	store  Store
 	ns     NamespaceSource
 	groups ApproverDirectory
+	users  UserResolver
 	engine Engine
 	now    func() time.Time
 }
@@ -80,6 +97,8 @@ type ConfigServiceConfig struct {
 	Namespaces NamespaceSource
 	// Approvers reads the groups that approvers name.
 	Approvers ApproverDirectory
+	// Users resolves user subjects. Without it a save that names a user fails with ErrUnavailable.
+	Users UserResolver
 	// Engine type-checks the gates and the access limits at save. With a
 	// nil Engine, a save of a gate or of an access limit fails with
 	// ErrUnavailable: the service never stores a policy that no engine
@@ -104,7 +123,7 @@ func NewConfigService(cfg ConfigServiceConfig) (*ConfigService, error) {
 	}
 
 	return &ConfigService{
-		store: cfg.Store, ns: cfg.Namespaces, groups: cfg.Approvers, engine: cfg.Engine, now: now,
+		store: cfg.Store, ns: cfg.Namespaces, groups: cfg.Approvers, users: cfg.Users, engine: cfg.Engine, now: now,
 	}, nil
 }
 

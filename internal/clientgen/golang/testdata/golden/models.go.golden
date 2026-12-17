@@ -144,6 +144,7 @@ const (
 	ErrorCodeGateApproversGroupMissing             ErrorCode = "gate.approvers-group-missing"
 	ErrorCodeGateApproversUnmet                    ErrorCode = "gate.approvers-unmet"
 	ErrorCodeGateApproversUserInvalid              ErrorCode = "gate.approvers-user-invalid"
+	ErrorCodeGateApproversUserMissing              ErrorCode = "gate.approvers-user-missing"
 	ErrorCodeGateDenied                            ErrorCode = "gate.denied"
 	ErrorCodeGateFinal                             ErrorCode = "gate.final"
 	ErrorCodeGateInvalid                           ErrorCode = "gate.invalid"
