@@ -69,7 +69,7 @@ func (s *Service) ServableReleases(ctx context.Context, ns namespace.Name, name 
 	out := make([]registry.Release, 0, len(all))
 
 	for i := range all {
-		if trusted[all[i].KeyFingerprint] {
+		if all[i].State.Indexed() && trusted[all[i].KeyFingerprint] {
 			out = append(out, all[i])
 		}
 	}
@@ -174,6 +174,11 @@ func (s *Service) openAt(
 		return File{}, nil, err
 	}
 
+	if rel.State == registry.Revoked {
+		s.refuseRevokedFile(ctx, addr, version)
+
+		return File{}, nil, fmt.Errorf("%w: %s", registry.ErrRevoked, version)
+	}
 	file, ok := FileOf(rel, sum)
 	if !ok {
 		return File{}, nil, registry.ErrNotFound

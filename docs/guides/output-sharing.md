@@ -15,8 +15,9 @@ them is the consumer.
   state of a stack or a workspace, and not the rest of the state.
 - The server stores sharing rules. With the setting `namespace`, each new
   stack or workspace gets one rule that names its namespace.
-- A saved rule gives no job a read yet. A job token still reads the outputs of
-  another stack or workspace with the grants of the person who started the job.
+- A job reads the outputs of another unit in its namespace through the
+  outputs API. It needs both a rule on the producer and the current grants
+  of the person who started the job.
 
 ## The actions
 
@@ -36,10 +37,6 @@ only.
 The route answers the root outputs of the latest state of one stack or
 workspace. It needs `unit:read-outputs` on the unit, and no other action. A
 person who holds only that action reads the outputs through this route.
-
-The latest state of a stack is the last checkpoint that an update saved. While
-an update runs, the route does not answer the changes that the update has not
-saved as a checkpoint yet.
 
 ```sh
 curl -sS -H "Authorization: Bearer $TOKEN" \
@@ -65,6 +62,31 @@ curl -sS -H "Authorization: Bearer $TOKEN" \
 - `stateId` names the state that the outputs come from. A new state has a new
   ID.
 
+### Read during a Pulumi update
+
+For a stack, `stateId` names the checkpoint that supplied the outputs.
+During a journaled Pulumi update, the latest state for this read is the last
+completed checkpoint. The server does not replay the running journal for
+an output read. An owner who exports the stack can see newer changes from
+that journal.
+
+With a personal access token, list the units in the producer namespace.
+Set `UNIT_ID` to the `unitID` of the stack and read its outputs.
+
+```sh
+curl -sS -H "Authorization: Bearer $TOKEN" \
+  https://dustpan.example.com/api/dustpan/v1/namespaces/acme/units
+curl -sS -H "Authorization: Bearer $TOKEN" \
+  "https://dustpan.example.com/api/dustpan/v1/namespaces/acme/units/$UNIT_ID/outputs"
+```
+
+If `updateRunning` is `true`, the outputs can be older than the work in
+progress. After the update finishes, repeat the read. Check that
+`updateRunning` is `false` and compare the two `stateId` values. If an
+update fails or stops before it finishes, the previous completed
+checkpoint still supplies the outputs. Before the first completed
+checkpoint, a caller with access gets 404 and `unit.no-state`.
+
 ### Errors
 
 | Status | Cause |
@@ -74,6 +96,62 @@ curl -sS -H "Authorization: Bearer $TOKEN" \
 | 409 | The client encrypted the state of the workspace. The server cannot read the outputs of such a state. It answers 409 with the code `unit.client-encrypted` to every caller, also to a caller that holds `unit:read`. It never answers an empty list for such a state. |
 | 409 | A new state came in while the server checked or read the outputs. Send the request again. |
 | 413 | The state is too deep or too large for a masked read. The error code is `stack.state-too-complex`. The state nests more than 100 levels, or the work of the read is more than 128 MiB. The server answers no output. |
+
+## Read outputs from a job
+
+A job can read the root outputs of another unit in the same namespace. The
+server checks the sharing rule and the grants of the job starter at each
+read. The rule must name the consumer unit, its current collection or its
+namespace. A rule on a producer collection or namespace covers the units in
+that collection or namespace.
+
+In these examples both units belong to `acme`. Use the administrator's
+personal token to [save a rule](#manage-sharing-rules) on the producer.
+Use the unit ID of the producer for `UNIT_ID`.
+
+| Producer | Job that reads the outputs | Body to save on the producer |
+| --- | --- | --- |
+| OpenTofu workspace | Pulumi stack `web/prod` | `{"consumer":"pulumi:acme/web/prod"}` |
+| Pulumi stack | OpenTofu workspace `prod` | `{"consumer":"opentofu:acme/prod"}` |
+
+For either tool, the job sends the following request with the job token of
+the current step. The launcher gets the token. Do not copy it into a
+script or a log.
+
+```http
+GET /api/dustpan/v1/namespaces/acme/units/{unit_id}/outputs
+```
+
+The starter needs `unit:read-outputs` on the producer. A rule shares no
+secret value. The response marks each secret and omits its value, even if
+the starter holds `unit:read-secrets`.
+
+If no rule allows the read, the job gets 403. The response includes these
+fields:
+
+```json
+{
+  "code": 403,
+  "errorCode": "access.denied",
+  "message": "No sharing rule allows this job to read outputs. Run GET /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/sharing-rules on the producer."
+}
+```
+
+To check the rule, run this command with the personal token of an
+administrator of the producer. Check the rules of the collection and
+namespace too if the producer uses those rules.
+
+```sh
+curl -sS -H "Authorization: Bearer $TOKEN" \
+  "https://dustpan.example.com/api/dustpan/v1/namespaces/acme/units/$UNIT_ID/sharing-rules"
+```
+
+| Status | What to check |
+| --- | --- |
+| 403 | Check the rule and the starter's `unit:read-outputs` grant on the producer. Repeat the outputs request after the change. |
+| 404 | Check the producer ID with `GET /api/dustpan/v1/namespaces/acme/units`. A job cannot distinguish a hidden producer from a missing one. |
+| 429 | The job token reached its limit on repeated refusals. Wait for the window to end before you retry. |
+| 500 | If the server cannot write the audit entry, the job gets no outputs. Check the audit store before you retry. |
 
 ## What a person with only `unit:read-outputs` can read
 
@@ -94,8 +172,8 @@ An OpenTofu `terraform_remote_state` data source and a Pulumi stack reference
 read the whole state of the other unit. They need `unit:read` on it for a
 person. A person who holds only `unit:read-outputs` cannot use them: a stack
 reference fails with 403, and `terraform_remote_state` fails because that
-person cannot read the organization. The server does not yet use stored rules
-to check a read by a job.
+person cannot read the organization. The rules for the outputs API do not give
+access to a stack export or a state download.
 
 A principal that holds `unit:read-outputs` and `unit:read` on a unit reads the
 state as before.
@@ -112,13 +190,48 @@ state, so it cannot reduce it to its outputs.
   holds `unit:read-outputs` and not `unit:read`. A person who holds
   `unit:read` reads the state as before.
 
-### Audit
+### Audit of output reads
 
-A read of outputs that the server refuses writes one audit entry with the
-action `unit:read-outputs`, the outcome `denied` and the name of the check
-that refused it. The entry is in the namespace of the unit. A read that the
-server allows writes no entry, except the read of a sensitive output of a
-workspace, which writes an entry of the kind `tool-operation`.
+When the sharing check refuses a read, the audit entry in the producer
+namespace has the action `unit:read-outputs`, the outcome `denied` and the
+name of the check. For a read through the API, the entry includes three
+fields from the request.
+
+| Field | What it shows |
+| --- | --- |
+| `sourceIP` | The client address that the server observed. |
+| `userAgent` | The user agent of the client, within the audit log size limit. |
+| `requestID` | The ID in the `X-Request-ID` response header. |
+
+An administrator can [read the audit log](audit-log.md) and match the
+request ID to the refusal. The response includes no output value.
+
+For a personal token, the server writes the first refusal in a window of
+1 minute for the same person, action, API, tool and namespace. Repeated
+requests still get the refusal. A failure to write the entry does not
+change that response.
+
+For a job token, the limit is one refusal per minute across producers.
+Further denied reads get 429 until the window ends. The server records
+each allowed job read. If the audit write fails, the job gets 500 and no
+outputs. For a person, only the read of a sensitive output of a workspace
+writes an entry of the kind `tool-operation`.
+
+A job that asks for a unit of another namespace, or for a unit that does not
+exist, gets 404. The server writes a denied entry with the check `caller` or
+`producer`. The entry names the job, the token ID, and the namespace and unit
+ID of the request path. It is in the namespace of the path when that namespace
+exists, else in the namespace of the job. An OpenTofu outputs route names a
+workspace or a state version by its ID alone: when the ID does not exist, the
+entry has the check `producer`, is in the namespace of the job, and shows the
+namespace of the path as `(unknown)`.
+
+The server writes at most one denied entry for each job token in each minute.
+The next entry of the token gives the count of the refusals that it did not
+record one by one, for example `; 12 further refusals since the last entry`.
+When the token makes no further request, an entry with the subject
+`denial-limiter` gives that count after the minute ends, at the next refusal
+of any job.
 
 ## The output sharing setting
 

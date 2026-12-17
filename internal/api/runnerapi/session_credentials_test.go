@@ -98,6 +98,17 @@ func newTokenEnv(
 ) *tokenEnv {
 	t.Helper()
 
+	return newTokenEnvOn(t, openSQLite, poolLease, timeout, changes...)
+}
+
+func newTokenEnvOn(
+	t *testing.T,
+	open func(*testing.T) stores,
+	poolLease, timeout time.Duration,
+	changes ...func(cfg *runnerapi.Config),
+) *tokenEnv {
+	t.Helper()
+
 	written := newTestAudit()
 	logs := &syncBuffer{mu: sync.Mutex{}, buf: bytes.Buffer{}}
 
@@ -105,7 +116,7 @@ func newTokenEnv(
 
 	lost := &atomic.Bool{}
 
-	e := newEnvServing(t, openSQLite, func(s stores, o *serveOptions) {
+	e := newEnvServing(t, open, func(s stores, o *serveOptions) {
 		o.claimer = job.NewClaimer(s.jobs, s.operations, s.namespaces, jobtest.NoGates{})
 		o.jobs = s.jobs
 		o.logger = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
@@ -424,6 +435,82 @@ func TestSessionCredentials(t *testing.T) {
 	}
 }
 
+// TestSessionCredentialsRenewal exercises the original token across a lease
+// boundary. The first lease ends at 90s, the renewed lease at 10m and the
+// step plus grace at 130s.
+func TestSessionCredentialsRenewal(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range backends() {
+		t.Run(b.name+"/lapsed", func(t *testing.T) {
+			t.Parallel()
+
+			s, token := tokenOnShortLease(t, b)
+			s.clock.advance(100 * time.Second)
+			if _, err := s.tokens.AuthenticateToken(t.Context(), token); !errors.Is(err, identity.ErrJobTokenEnded) {
+				t.Fatalf("token after lease lapse = %v, want token ended", err)
+			}
+		})
+
+		t.Run(b.name+"/renewed", func(t *testing.T) {
+			t.Parallel()
+
+			s, token := tokenOnShortLease(t, b)
+			renewOf(t, s.l)
+			s.clock.advance(100 * time.Second)
+			if _, err := s.tokens.AuthenticateToken(t.Context(), token); err != nil {
+				t.Fatalf("token of the renewed claim failed before the step ended: %v", err)
+			}
+
+			s.clock.advance(40 * time.Second)
+			if _, err := s.tokens.AuthenticateToken(t.Context(), token); !errors.Is(err, identity.ErrJobTokenEnded) {
+				t.Fatalf("token after step plus grace = %v, want token ended", err)
+			}
+		})
+
+		// Another runner takes the claim over while the step deadline of the
+		// old token is still ahead. The lease of the new claim is live too, so
+		// the claim token alone tells the two claims apart.
+		t.Run(b.name+"/taken over", func(t *testing.T) {
+			t.Parallel()
+
+			s, token := tokenOnShortLease(t, b)
+			s.takeOver()
+
+			if _, err := s.tokens.AuthenticateToken(t.Context(), token); !errors.Is(err, identity.ErrJobTokenEnded) {
+				t.Fatalf("token of the old claim after a takeover = %v, want token ended", err)
+			}
+		})
+	}
+}
+
+func tokenOnShortLease(t *testing.T, b backend) (*tokenEnv, string) {
+	t.Helper()
+
+	s := newTokenEnvOn(t, b.open, 10*time.Minute, 2*time.Minute)
+	s.launch()
+
+	// Give the current lease less time than a renewal grants.
+	short, err := s.store.operations.Extend(t.Context(), s.opState().Claim, 90*time.Second)
+	if err != nil {
+		t.Fatalf("shorten the lease: %v", err)
+	}
+
+	status, body := s.ask("plan")
+	if status != http.StatusOK {
+		t.Fatalf("credentials = %d, want 200", status)
+	}
+
+	var resp protocol.CredentialsResponse
+	decode(t, body, &resp)
+
+	if !resp.ExpiresAt.Equal(short.ExpiresAt) {
+		t.Fatalf("expiry = %v, want the current lease end %v", resp.ExpiresAt, short.ExpiresAt)
+	}
+
+	return s, resp.Token
+}
+
 // TestSessionCredentialsStepEnd proves that the step bound ends the token
 // before the claim does.
 func TestSessionCredentialsStepEnd(t *testing.T) {
@@ -527,10 +614,36 @@ func TestSessionCredentialsIssueEntry(t *testing.T) {
 		t.Errorf("issue expiry %q is not an RFC 3339 time: %v", at, err)
 	}
 
+	checkStepDeadline(t, &e, at)
+
 	for _, c := range e.Changes {
 		if strings.Contains(c.New, jobtoken.SecretPrefix) {
 			t.Errorf("the issue entry holds token text in %q", c.Key)
 		}
+	}
+}
+
+// checkStepDeadline checks that the issue entry e names the stored step
+// deadline as an RFC 3339 time that is not before the expiry at.
+func checkStepDeadline(t *testing.T, e *audit.Entry, at string) {
+	t.Helper()
+
+	deadline, ok := changeValue(*e, "stepDeadline")
+	if !ok {
+		t.Errorf("the issue entry names no step deadline: %+v", e.Changes)
+
+		return
+	}
+
+	d, err := time.Parse(time.RFC3339, deadline)
+	if err != nil {
+		t.Errorf("issue step deadline %q is not an RFC 3339 time: %v", deadline, err)
+
+		return
+	}
+
+	if expiry, expErr := time.Parse(time.RFC3339, at); expErr == nil && d.Before(expiry) {
+		t.Errorf("issue step deadline %s is before the expiry %s", d, expiry)
 	}
 }
 

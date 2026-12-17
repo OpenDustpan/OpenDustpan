@@ -1705,6 +1705,10 @@ type exportPanicsStore struct {
 	stack.EventStore
 }
 
+func (exportPanicsStore) LatestOutputCheckpoint(context.Context, stack.Ref) (stack.OutputRow, error) {
+	panic("unexpected output checkpoint read")
+}
+
 // LatestCheckpoint panics: the delete route must not read state.
 func (exportPanicsStore) LatestCheckpoint(_ context.Context, _ stack.Ref) (stack.Checkpoint, error) {
 	panic("delete must not export the checkpoint")
@@ -2235,6 +2239,10 @@ func (emptyCheckpointStore) PutCheckpoint(
 	_ context.Context, _ stack.Checkpoint, _ namespace.Fence,
 ) (bool, error) {
 	panic("PutCheckpoint is not used by the delete route")
+}
+
+func (emptyCheckpointStore) LatestOutputCheckpoint(context.Context, stack.Ref) (stack.OutputRow, error) {
+	return stack.OutputRow{}, stack.ErrNoState
 }
 
 func (emptyCheckpointStore) LatestCheckpoint(

@@ -23,7 +23,7 @@ Errors the person may hit, and the one command that helps:
 | --- | --- | --- |
 | The database speaks only TLS 1.2. | The start fails. The error names the `host:port` and the setting. | `opendustpan serve --tls12-destinations pg.corp.example:5432` |
 | The S3 endpoint speaks only TLS 1.2. | The start fails at the conditional write probe. The error names the `host:port` and the setting. | `opendustpan serve --tls12-destinations s3.corp.example:443` |
-| The URL has `sslmode=prefer` or `sslmode=allow`. | No new error. These modes may connect without TLS, as today. The reference page says to use `sslmode=verify-full`. | None. |
+| The URL has `sslmode=prefer`, `sslmode=allow` or no `sslmode`. | The database URL uses sslmode `<mode>` for host `<host:port>`, which can fall back to plain text. The command stops before it opens the store. | Set `sslmode=verify-full` in the database URL. |
 
 ## What Changes
 
@@ -31,9 +31,11 @@ Errors the person may hit, and the one command that helps:
 - `pkg/dustpan` passes the option with the policy that the start builds.
 - The S3 blob store of the server and of the backup target gets an HTTP client from the server. Its TLS dial takes the minimum version from the policy for the dial `host:port`.
 - `pkg/blob/s3` uses a client with TLS 1.3 when the caller gives no client.
-- The reference page of the change `tls-version-policy-core` lists the database and the blob store. It says that `sslmode=prefer` and `sslmode=allow` may connect without TLS.
+- `serve`, `host create-temp-admin`, `dustpan.OpenStore` and `postgres.Open` refuse a URL with `sslmode=prefer`, `sslmode=allow` or no `sslmode`, which pgx reads as `prefer`. With these modes, a TLS handshake that fails on the version can give a plain connection with no error. This part implements the requirement `postgres-tls-no-silent-fallback` of the change `postgres-tls-by-default`, without its setting `--allow-insecure-database`.
+- `host create-temp-admin` takes `--allow-tls12` and `--tls12-destinations`, so it reaches a database that `serve` reaches.
+- The reference page of the change `tls-version-policy-core` lists the database and the blob store, and the refused modes.
 
-Out of scope: the egress HTTP client, LDAP, syslog, the launcher and the CLI (the other parts). The `sslmode` rules of PostgreSQL URLs do not change.
+Out of scope: the egress HTTP client, LDAP, syslog, the launcher and the CLI (the other parts). The modes `verify-ca`, `require` and `disable` stay accepted. The change `postgres-tls-by-default` decides them.
 
 Depends on: tls-version-policy-core
 
@@ -78,7 +80,7 @@ Open questions: none
 
 The questions that this part considered:
 
-- Does the policy change `sslmode`? No. ADR 399 is about the TLS version. Decision 5 says: "The server never retries a handshake with TLS 1.2 by itself." With `sslmode=prefer`, the plain connection is a rule of the URL. The operator writes that URL. It is not a retry with TLS 1.2. The reference page states it.
+- Does the policy change `sslmode`? Yes, for the modes that can fall back to plain text. ADR 399 decision 5 says: "A handshake that fails on the version gives an error." With `sslmode=prefer`, `sslmode=allow` or no `sslmode`, pgx can make a plain connection after a version refusal. It gives no error. ADR 400 decisions 3 and 4 refuse these modes. So the server refuses them before the store opens. The other modes do not change.
 - Which host is the key with several hosts in the URL? Each host of the URL is its own key. ADR 399 decision 3: "The key of a destination exception is an exact `host:port`."
 - Does the blob store use the egress rules? No. The blob store is the storage of the server, not an egress destination. Only the TLS policy applies.
 

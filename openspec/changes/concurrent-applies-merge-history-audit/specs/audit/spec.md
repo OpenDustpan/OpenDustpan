@@ -2,15 +2,15 @@
 
 ### Requirement: Merged audit trace
 
-When the server commits a merge, the server SHALL write one merged audit entry with each claim ID.
+When the server commits a merge, the server SHALL write one immutable audit entry per merged version with its claim, parent, base and job IDs.
 
 #### Scenario: Merged audit entry
 - **WHEN** a merge commits
-- **THEN** the audit log holds one merged entry with each claim ID and each parent version ID committed by merge-core
+- **THEN** the audit log holds one entry for that version with its claim, parent, base and job IDs
 
 #### Scenario: Three claim audit
 - **WHEN** three disjoint claims merge
-- **THEN** the merged entry holds three claim IDs
+- **THEN** three entries each name one claim and the same base
 
 #### Scenario: Filter by claim
 - **WHEN** a caller filters audit by claim ID

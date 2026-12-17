@@ -833,12 +833,17 @@ func (m *ServerMetrics) ObserveGitHostEventRejected(reason string) {
 // newClaimPollSkippedCounter creates dustpan_job_claim_poll_skipped_total in
 // reg.
 func newClaimPollSkippedCounter(reg *Registry) *Counter {
-	return reg.NewCounter(
+	counter := reg.NewCounter(
 		"dustpan_job_claim_poll_skipped_total",
 		"Operations that one claim poll skipped past its bound.",
 		nil,
 		1,
 	)
+
+	// Create the unlabeled series before the first poll reaches the bound.
+	counter.Add(0)
+
+	return counter
 }
 
 // AddClaimPollSkipped adds n to the count of operations that the claim poll

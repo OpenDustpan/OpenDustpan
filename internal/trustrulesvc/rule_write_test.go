@@ -8,7 +8,6 @@ import (
 
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/trustrulesvc"
-	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/trustrule"
@@ -24,7 +23,7 @@ func updateRefusalFixture(
 
 	underlying := &fakeStore{created: nil, entries: nil, deleted: nil}
 	store := &seededStore{fakeStore: underlying, stored: stored}
-	authz := &grants{allow: []identity.Action{identity.ActionPrincipalManageTokens}, checked: nil, err: nil}
+	authz := writerGrants()
 	reach := &fakeReach{checked: nil, err: nil}
 
 	disabled := principalOf("prn-disabled", principal.KindService, "acme")

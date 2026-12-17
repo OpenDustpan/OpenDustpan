@@ -317,8 +317,9 @@ func StagingKey(id namespace.ID, upload string) (blob.Key, error) {
 	return key, nil
 }
 
-// Release is one published version. It never changes after Publish.
+// Release is one published version. Its content never changes after Publish.
 type Release struct {
+	State       State
 	PublishedAt time.Time
 	Address     Address
 	Version     string

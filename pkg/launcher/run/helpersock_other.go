@@ -3,6 +3,7 @@
 package run
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -30,8 +31,9 @@ type channelEnds struct {
 	own   *os.File
 }
 
-// shutdownListener does nothing: the launcher serves a helper socket on Linux
-// only, and the close of the listener is the stop on other systems.
+// shutdownListener refuses: the launcher serves a helper socket on Linux only.
+// The error is reported, so that a stop of a listener on another system is not
+// a silent close alone.
 func shutdownListener(*net.UnixListener) error {
-	return nil
+	return fmt.Errorf("%w: shut down the listener: %w", ErrHelperSocket, errors.ErrUnsupported)
 }

@@ -25,6 +25,7 @@ docs/guides/host-recovery.md
 docs/guides/import.md
 docs/guides/install.md
 docs/guides/ip-allowlists.md
+docs/guides/job-cancel.md
 docs/guides/kubernetes.md
 docs/guides/launcher-steps.md
 docs/guides/ldap-sign-in.md

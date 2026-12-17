@@ -79,6 +79,30 @@ var operationLabels = map[string]apidesc.Label{
 		WithStatus(http.StatusOK).
 		On(apidesc.KindNamespace).
 		WithBodies(apidesc.NoBody, apidesc.NoBody),
+
+	apidesc.Pattern(http.MethodGet, releasesPath): apidesc.Name("listRegistryReleases", tagRegistry).
+		On(apidesc.KindNamespace).
+		WithQuery(apidesc.BooleanParam("include", "Include retracted and revoked versions.")).
+		WithBodies(apidesc.NoBody, apidesc.Typed[versionList]("RegistryVersionList", apidesc.Named[versionDocument]("RegistryVersion"), apidesc.Named[releaseFile]("ProviderReleaseFile"))),
+	apidesc.Pattern(http.MethodGet, releasePath): apidesc.Name("showRegistryRelease", tagRegistry).
+		On(apidesc.KindNamespace).
+		WithQuery(apidesc.StringParam("system", "The target system of a module.")).
+		WithBodies(apidesc.NoBody, apidesc.Typed[versionDocument]("RegistryVersion", apidesc.Named[releaseFile]("ProviderReleaseFile"))),
+	apidesc.Pattern(http.MethodPost, deprecatePath): apidesc.Name("deprecateRegistryRelease", tagRegistry).
+		On(apidesc.KindNamespace).
+		WithStatus(http.StatusNoContent).
+		WithQuery(apidesc.StringParam("system", "The target system of a module.")).
+		WithBodies(apidesc.Typed[moveBody]("RegistryMoveRequest"), apidesc.NoBody),
+	apidesc.Pattern(http.MethodPost, yankPath): apidesc.Name("yankRegistryRelease", tagRegistry).
+		On(apidesc.KindNamespace).
+		WithStatus(http.StatusNoContent).
+		WithQuery(apidesc.StringParam("system", "The target system of a module.")).
+		WithBodies(apidesc.Typed[moveBody]("RegistryMoveRequest"), apidesc.NoBody),
+	apidesc.Pattern(http.MethodPost, revokePath): apidesc.Name("revokeRegistryRelease", tagRegistry).
+		On(apidesc.KindNamespace).
+		WithStatus(http.StatusNoContent).
+		WithQuery(apidesc.StringParam("system", "The target system of a module.")).
+		WithBodies(apidesc.Typed[moveBody]("RegistryMoveRequest"), apidesc.NoBody),
 	apidesc.Pattern(http.MethodPost, keysPath): apidesc.Name("addRegistryKey", tagRegistry).
 		WithStatus(http.StatusCreated).
 		On(apidesc.KindNamespace).

@@ -1405,6 +1405,7 @@ CREATE TABLE registry_releases (
     archives_json text NOT NULL,
     published_at_ms bigint NOT NULL,
     stored_files_json text DEFAULT ''::text NOT NULL,
+    release_state TEXT NOT NULL DEFAULT 'published' CHECK (release_state IN ('published', 'deprecated', 'retracted', 'revoked')),
     CONSTRAINT registry_releases_stored_files_check CHECK (((octet_length(stored_files_json) <= 1048576) AND ((stored_files_json = ''::text) OR pg_input_is_valid(stored_files_json, 'jsonb'::text))))
 );
 
@@ -1688,6 +1689,9 @@ CREATE TABLE state_versions (
     received_md5 bytea DEFAULT '\x'::bytea NOT NULL,
     received_size bigint DEFAULT 0 NOT NULL,
     CONSTRAINT state_versions_received_md5_check CHECK ((octet_length(received_md5) = ANY (ARRAY[0, 16]))),
+    parent_version_id TEXT NOT NULL DEFAULT '',
+    base_version_id TEXT NOT NULL DEFAULT '',
+    claim_id TEXT NOT NULL DEFAULT '',
     CONSTRAINT state_versions_received_size_check CHECK ((received_size >= 0))
 );
 

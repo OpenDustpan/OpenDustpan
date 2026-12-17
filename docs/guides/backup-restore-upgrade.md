@@ -183,7 +183,7 @@ Each registry release file of the backup goes through the same write-once rule, 
 
 A restore that went on after the backup before restore found missing blobs succeeds with the warning `missing-live-blobs`. The answer of `GET /api/dustpan/v1/restores/{id}` has `preBackupFound`. It holds the count of blobs that the live data names (`named`), the counts `missing` and `damaged`, and the first 10 keys (`keys`). A restore that stopped at the live blobs has `preBackupFound` too.
 
-A backup whose manifest holds no `registryFiles` part restores the registry rows without the release files. The restore then ends with the warning `registry-files-absent`: the registry serves no file of the restored releases. Run `opendustpan backup` again on the source installation, then restore the new backup.
+The manifest must include a `registryFiles` object, even if it is empty. If the object is missing or `null`, the restore stops before staging any data. Run `opendustpan backup` again on the source installation, then restore the new backup.
 
 A backup before restore that has a `damaged` list stays restorable, so that it can undo the restore. Only a backup that a restore of this installation started can have this list. `opendustpan backup check` and a restore refuse any other backup with a `damaged` list as corrupt. `opendustpan backup check` checks the objects that it holds. The backup holds no copy of the blobs of the `damaged` list. So a restore of it writes nothing to those keys and leaves them as they are. That restore succeeds with the warning `blobs-not-held`, and its answer has `notHeld` with the counts and the first keys.
 

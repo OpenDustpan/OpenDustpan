@@ -2909,10 +2909,11 @@ func TestStepEndUnverifiedFloodWritesCountEntry(t *testing.T) {
 }
 
 // stepUserRefusalRows is one row for each class of the table of reasons of the
-// step user in the session exchange that the JSON decoder lets pass. A leading
-// zero is not JSON, so the decoder refuses the whole body first, with the reason
-// body-decode, and the tokenizer never sees it: the table test of the tokenizer
-// in pkg/runner holds that row.
+// step user in the session exchange. A leading zero is not JSON, and a key that
+// comes twice in the step user makes the body ambiguous, so the strict decoder
+// refuses the whole body first, with the reason body-decode. The tokenizer never
+// sees the leading zero: the table test of the tokenizer in pkg/runner holds
+// that row.
 func stepUserRefusalRows() []struct{ name, raw, reason string } {
 	return []struct{ name, raw, reason string }{
 		{"null", `null`, "step-user-null"},
@@ -2920,7 +2921,7 @@ func stepUserRefusalRows() []struct{ name, raw, reason string } {
 		{"an array", `[3000, 3000]`, "step-user-type"},
 		{"a string", `"3000"`, "step-user-type"},
 		{"a key groups", `{"uid": 1, "gid": 1, "groups": [0]}`, "step-user-key-unknown"},
-		{"a key twice", `{"uid": 1, "uid": 2, "gid": 1}`, "step-user-key-duplicate"},
+		{"a key twice", `{"uid": 1, "uid": 2, "gid": 1}`, "body-decode"},
 		{"a key missing", `{"uid": 3000}`, "step-user-key-missing"},
 		{"a nested object", `{"uid": {"n": 1}, "gid": 1}`, "step-user-nested"},
 		{"a minus sign", `{"uid": -1, "gid": 1}`, "step-user-sign"},
@@ -3066,10 +3067,9 @@ func TestSessionWithNoStepUserWritesNoEntry(t *testing.T) {
 }
 
 // TestSessionRefusesAHostileStepUserKey proves that a duplicate stepUser key
-// and a key that differs from stepUser in letter case only are refused: the
-// decoder of the body would take the last of two keys and a key in any case.
-//
-// Removal test: remove the key check, and both rows give a session.
+// and a key that differs from stepUser in letter case only are refused at the
+// strict decode of the body, with the reason body-decode. The key check behind
+// it has its own direct test, TestTopLevelKeyReasonHostile.
 func TestSessionRefusesAHostileStepUserKey(t *testing.T) {
 	t.Parallel()
 
@@ -3080,10 +3080,10 @@ func TestSessionRefusesAHostileStepUserKey(t *testing.T) {
 	}{
 		{"a key twice", func(raw []byte) []byte {
 			return bytes.Replace(raw, []byte(`"stepUser":`), []byte(`"stepUser":{"uid":1,"gid":1},"stepUser":`), 1)
-		}, "step-user-key-duplicate"},
+		}, "body-decode"},
 		{"a key in another case", func(raw []byte) []byte {
 			return bytes.Replace(raw, []byte(`"stepUser":`), []byte(`"StepUser":`), 1)
-		}, "step-user-key-unknown"},
+		}, "body-decode"},
 	}
 
 	for _, b := range wiringBackends() {
@@ -3103,10 +3103,9 @@ func TestSessionRefusesAHostileStepUserKey(t *testing.T) {
 }
 
 // TestSessionRefusesTrailingDataAfterTheBody proves that data after the first
-// JSON value of the body is refused for a request that has a stepUser.
-//
-// Removal test: remove the check after the loop of topLevelKeyReason, and the
-// row gives a session.
+// JSON value of the body is refused for a request that has a stepUser, at the
+// strict decode of the body. The check after the loop of topLevelKeyReason has
+// its own direct test, TestTopLevelKeyReasonHostile.
 func TestSessionRefusesTrailingDataAfterTheBody(t *testing.T) {
 	t.Parallel()
 
@@ -3119,7 +3118,7 @@ func TestSessionRefusesTrailingDataAfterTheBody(t *testing.T) {
 			x.stepUser = json.RawMessage(`{"uid": 3000, "gid": 3000}`)
 			x.mutate = func(raw []byte) []byte { return append(raw, []byte(` {"stepUser": null}`)...) }
 
-			requireStepUserRefusal(t, s, log, &x, "step-user-type")
+			requireStepUserRefusal(t, s, log, &x, "body-decode")
 		})
 	}
 }
