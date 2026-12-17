@@ -18,12 +18,16 @@ func TestTopLevelKeyReasonHostile(t *testing.T) {
 	}{
 		{"one key", `{"stepUser":{"uid":1,"gid":1}}`, "stepUser", runner.StepUserOK},
 		{"no key", `{"release":"v1"}`, "stepUser", runner.StepUserOK},
-		{"a key twice", `{"stepUser":{"uid":1,"gid":1},"stepUser":{"uid":2,"gid":2}}`, "stepUser",
-			runner.ReasonStepUserKeyDuplicate},
+		{
+			"a key twice", `{"stepUser":{"uid":1,"gid":1},"stepUser":{"uid":2,"gid":2}}`, "stepUser",
+			runner.ReasonStepUserKeyDuplicate,
+		},
 		{"a key in another case", `{"StepUser":{"uid":1,"gid":1}}`, "stepUser", runner.ReasonStepUserKeyUnknown},
 		{"trailing data", `{"stepUser":{"uid":1,"gid":1}} {"stepUser":null}`, "stepUser", runner.ReasonStepUserType},
-		{"runAs twice", `{"runAs":{"uid":1,"gid":1},"runAs":{"uid":2,"gid":2}}`, "runAs",
-			runner.ReasonStepUserKeyDuplicate},
+		{
+			"runAs twice", `{"runAs":{"uid":1,"gid":1},"runAs":{"uid":2,"gid":2}}`, "runAs",
+			runner.ReasonStepUserKeyDuplicate,
+		},
 		{"runAs in another case", `{"RUNAS":{"uid":1,"gid":1}}`, "runAs", runner.ReasonStepUserKeyUnknown},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
