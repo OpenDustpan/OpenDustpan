@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // newTestAppLog builds the application log for raw and closes it when the
@@ -17,7 +19,13 @@ import (
 func newTestAppLog(t *testing.T, raw string, stderr *bytes.Buffer, lookup func(string) (string, bool)) (appLog, error) {
 	t.Helper()
 
-	app, err := newAppLog(strings.Fields(raw), slog.LevelInfo, "json", stderr, sinkEnv{lookup: lookup, ranges: nil})
+	app, err := newAppLog(
+		strings.Fields(raw),
+		slog.LevelInfo,
+		"json",
+		stderr,
+		sinkEnv{tls: tlspolicy.Policy{}, lookup: lookup, ranges: nil},
+	)
 	if err == nil {
 		t.Cleanup(func() {
 			// A cleanup runs after the test context ends.
@@ -59,7 +67,7 @@ func TestAppLogWritesToStderrAndAFile(t *testing.T) {
 		slog.LevelInfo,
 		"json",
 		&stderr,
-		sinkEnv{lookup: noEnv, ranges: nil},
+		sinkEnv{tls: tlspolicy.Policy{}, lookup: noEnv, ranges: nil},
 	)
 	if err != nil {
 		t.Fatalf("new app log: %v", err)

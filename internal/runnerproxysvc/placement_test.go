@@ -191,7 +191,7 @@ func startedLauncherArgs(t *testing.T, iso runner.Isolation, handoff runner.Hand
 	claim.Spec.Args = launcher.Command(launcher.DefaultBinDir, &launcher.Args{
 		Mode: launcher.ModeRun, Server: "https://dustpan.example.com", Handoff: handoff,
 		Coordinator: "", CAFile: "", TokenFile: "", WorkDir: "", SecretsDir: "", Dest: "",
-		HelperArgs: nil, StepUser: nil,
+		HelperArgs: nil, StepUser: nil, AllowTLS12: false, TLS12Destinations: nil,
 	})
 
 	ph, err := coordinatorFor(sb, op).Start(t.Context(), claim)

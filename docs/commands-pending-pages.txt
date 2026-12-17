@@ -1,6 +1,7 @@
 README.md
 docs/guides/access-review.md
 docs/guides/access-tokens.md
+docs/guides/allow-tls12-one-directory-server.md
 docs/guides/approval-rules.md
 docs/guides/architecture-and-sizing.md
 docs/guides/audit-log.md

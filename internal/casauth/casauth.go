@@ -65,6 +65,7 @@ var attributePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]{0,63}$`)
 
 // Config configures a Method.
 type Config struct {
+	TLS tlspolicy.Policy
 	// Enabled reports whether the provider is on. The method calls it at
 	// each Begin and Finish. It returns an error when the state of the
 	// provider cannot be read. Required.
@@ -164,7 +165,7 @@ func New(cfg Config) (*Method, error) {
 	}
 
 	client := egresshttp.ClientWith(cfg.Rules, egress.NoRedirect, egress.HTTPSOnly,
-		egresshttp.Options{TLS: tlspolicy.Policy{}, RootCAs: cfg.RootCAs, Resolver: cfg.Resolver})
+		egresshttp.Options{TLS: cfg.TLS, RootCAs: cfg.RootCAs, Resolver: cfg.Resolver})
 	client.Timeout = timeout
 
 	return &Method{

@@ -8,6 +8,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/notify/chat"
 	"opendustpan.org/opendustpan/pkg/notify/chat/slack"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // authRenderer is a renderer for a platform that needs an access token. It
@@ -150,7 +151,7 @@ func TestSenderWithNoSecretRefusesAPlatformThatNeedsAToken(t *testing.T) {
 func TestTakesAuthSecret(t *testing.T) {
 	t.Parallel()
 
-	s := chat.NewSender([]chat.Renderer{
+	s := chat.NewSender(tlspolicy.Policy{}, []chat.Renderer{
 		authRenderer{Renderer: slack.New()}, noAuthRenderer{Renderer: slack.New()},
 	})
 	t.Cleanup(s.Close)
@@ -160,7 +161,7 @@ func TestTakesAuthSecret(t *testing.T) {
 		t.Error("TakesAuthSecret is true for a platform that needs no token or has no renderer")
 	}
 
-	s2 := chat.NewSender([]chat.Renderer{authRenderer{Renderer: slack.New()}})
+	s2 := chat.NewSender(tlspolicy.Policy{}, []chat.Renderer{authRenderer{Renderer: slack.New()}})
 	t.Cleanup(s2.Close)
 
 	if !s2.TakesAuthSecret("slack") {

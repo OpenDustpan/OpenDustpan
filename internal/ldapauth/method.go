@@ -17,6 +17,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/session"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // userSizeLimit is the size limit of the user search: a second entry
@@ -31,6 +32,7 @@ var errRefused = fmt.Errorf("%w: the directory refused the user name or the pass
 // session.PasswordMethod. It is safe for concurrent use: each Verify opens
 // its own connection.
 type Method struct {
+	tlsPolicy        tlspolicy.Policy
 	enabled          func(ctx context.Context) (bool, error)
 	allowPlainFn     func(ctx context.Context) (bool, error)
 	now              func() time.Time
@@ -103,7 +105,8 @@ func NewMethod(cfg Config) (*Method, error) {
 
 	return &Method{
 		enabled: cfg.Enabled, allowPlainFn: cfg.AllowPlain, now: orNow(cfg.Now), logger: orDiscard(cfg.Logger),
-		rootCAs: cfg.RootCAs, baseDN: base, groupBaseDN: groupBase, providerID: cfg.ProviderID, bindDN: bindDN,
+		tlsPolicy: cfg.TLS,
+		rootCAs:   cfg.RootCAs, baseDN: base, groupBaseDN: groupBase, providerID: cfg.ProviderID, bindDN: bindDN,
 		baseDNText: baseText, groupBaseText: groupBaseText, userFilter: cfg.UserFilter,
 		userNameAttr: cfg.UserNameAttribute, emailAttr: cfg.EmailAttribute, nameAttr: cfg.NameAttribute,
 		bindPassword: cfg.BindPassword, endpoint: ep, subject: cfg.Subject, disabled: cfg.Disabled,

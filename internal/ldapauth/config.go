@@ -23,6 +23,7 @@ import (
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/session"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // ErrConfig reports a Config that is not valid. NewMethod returns it.
@@ -130,6 +131,8 @@ type Disabled struct {
 // password of the service account from their sources. NewMethod checks
 // each field.
 type Config struct {
+	// TLS sets the version policy for LDAPS and StartTLS.
+	TLS tlspolicy.Policy
 	// Enabled reports whether the provider is on. The method calls it at
 	// each Verify. It returns an error when the state of the provider
 	// cannot be read. Required.

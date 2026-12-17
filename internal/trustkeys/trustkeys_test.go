@@ -20,6 +20,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/trustkeys"
 	"opendustpan.org/opendustpan/pkg/egress"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 	"opendustpan.org/opendustpan/pkg/trustrule"
 )
 
@@ -129,6 +130,7 @@ func (c *clock) Add(d time.Duration) {
 // fetcher returns a fetcher that may reach the loopback and trusts iss.
 func fetcher(iss *issuer, c *clock) *trustkeys.Fetcher {
 	return trustkeys.New(trustkeys.Config{
+		TLS:     tlspolicy.Policy{},
 		Rules:   egress.Rules{Allow: nil, LoopbackForTests: true},
 		RootCAs: iss.pool(),
 		Now:     c.Now,
@@ -168,7 +170,12 @@ func TestKeysNeverReachesARefusedAddress(t *testing.T) {
 
 	iss := newIssuer(t)
 	f := trustkeys.New(
-		trustkeys.Config{Rules: egress.Rules{Allow: nil, LoopbackForTests: false}, RootCAs: iss.pool(), Now: nil},
+		trustkeys.Config{
+			TLS:     tlspolicy.Policy{},
+			Rules:   egress.Rules{Allow: nil, LoopbackForTests: false},
+			RootCAs: iss.pool(),
+			Now:     nil,
+		},
 	)
 
 	for _, u := range []string{iss.server.URL, "https://169.254.169.254", "https://10.0.0.1", "http://example.com"} {

@@ -470,6 +470,25 @@ func (m *memDB) SetJobUnitID(_ context.Context, id job.ID, unitID string) error 
 	return nil
 }
 
+// SetJobOperation implements jobtest.Domain. The store in memory keeps no
+// operation column and no inventory, so no case that calls it runs on it.
+func (m *memDB) SetJobOperation(_ context.Context, id job.ID, _ durable.ID) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if _, ok := m.lookup(id); !ok {
+		return job.ErrNotFound
+	}
+
+	return nil
+}
+
+// SetOperationClaim implements jobtest.Domain. The store in memory has no
+// inventory, so no case that calls it runs on it.
+func (m *memDB) SetOperationClaim(context.Context, durable.ID, string, string, time.Time) error {
+	return nil
+}
+
 // Get implements job.Store.
 func (m *memDB) Get(_ context.Context, id job.ID) (job.Job, error) {
 	m.mu.Lock()

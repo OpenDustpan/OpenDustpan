@@ -18,7 +18,7 @@ var ErrUnknownState = errors.New("unknown unit state")
 // all of them and picks no winner. The values are the stable wire strings.
 // They are tool-neutral. A page of one tool shows the tool's own words.
 //
-// Job waits come from stored transitions. Locks are derived at read time. The
+// Job states come from stored transitions. Locks are derived at read time. The
 // values are fixed. A change to a value, or to the word set, needs a new
 // decision.
 type State string
@@ -106,16 +106,26 @@ func (e Entry) WithJobWaits(queued, awaitingApproval time.Time) Entry {
 	return e
 }
 
-// since reports when a stored job wait or a lock began.
+// WithRunningSince returns a copy with the start of the oldest running phase
+// that still has a live claim. A zero time clears the state.
+func (e Entry) WithRunningSince(start time.Time) Entry {
+	e.runningSince = start
+
+	return e
+}
+
+// since reports when a stored job state or a lock began.
 func (e Entry) since(s State) (time.Time, bool) {
 	switch s {
+	case StateRunning:
+		return e.runningSince, !e.runningSince.IsZero()
 	case StateQueued:
 		return e.queuedSince, !e.queuedSince.IsZero()
 	case StateAwaitingApproval:
 		return e.approvalSince, !e.approvalSince.IsZero()
 	case StateLocked:
 		return e.lockSince()
-	case StateInSync, StateRunning, StateApplyNeeded, StateDrifted, StateFailed, StateUnknown:
+	case StateInSync, StateApplyNeeded, StateDrifted, StateFailed, StateUnknown:
 		return time.Time{}, false
 	}
 
@@ -137,7 +147,7 @@ func (e Entry) lockSince() (time.Time, bool) {
 
 // supportedState reports which states the inventory can return.
 func supportedState(s State) bool {
-	return s == StateLocked || s == StateQueued || s == StateAwaitingApproval
+	return s == StateLocked || s == StateRunning || s == StateQueued || s == StateAwaitingApproval
 }
 
 // earlier returns the earlier of two times.

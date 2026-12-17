@@ -9,6 +9,7 @@ import (
 	"opendustpan.org/opendustpan/internal/fakecred"
 	"opendustpan.org/opendustpan/internal/oauth"
 	"opendustpan.org/opendustpan/pkg/session"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // TestProviderAdminStoredRowWithARefusedIssuer starts from a stored row, in
@@ -74,6 +75,7 @@ func requireSignInRefused(t *testing.T, issuer string) {
 	t.Helper()
 
 	cfg := oauth.Config{
+		TLS:        tlspolicy.Policy{},
 		HTTPClient: nil, Now: nil, Issuer: issuer, ClientID: "dustpan", ClientSecret: "x",
 		RedirectURL: "https://dustpan.example/cb", Scopes: nil,
 	}

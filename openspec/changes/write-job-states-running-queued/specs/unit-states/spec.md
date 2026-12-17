@@ -12,6 +12,22 @@ When a job for a unit enters the live set, the server SHALL show running for tha
 - **WHEN** A plan-only job for the unit runs
 - **THEN** Inventory shows running while the plan-only job runs and never shows failed for it.
 
+### Requirement: derive-running-from-live-claim
+
+The server SHALL show running for a unit only while a job of the unit is running and the current operation of that job is a running durable operation with a claim owner, an unexpired claim by the database clock, and the start key of that job and its current phase.
+
+#### Scenario: claim lapses then a runner takes over
+- **WHEN** The claim of a running phase expires and a second runner takes the phase over
+- **THEN** Inventory shows no running while no claim is live, and running with the start time of the phase after the takeover.
+
+#### Scenario: restored rows without a live claim
+- **WHEN** A restored row leaves a running job whose operation has no claim owner, or an operation that is not running, or a queued job that names a live operation
+- **THEN** Inventory shows no running for the unit, and a filter by running does not match it.
+
+#### Scenario: job names the operation of another job
+- **WHEN** A running job whose claim lapsed names the live operation of another job
+- **THEN** Inventory shows no running for the unit of that job.
+
 ### Requirement: show-queued-while-job-waits
 
 While a job for a unit waits for dispatch, the server SHALL show queued for that unit.
@@ -130,10 +146,10 @@ When a job for a unit ends as cancelled, timed out, lost-claim or superseded, th
 
 ### Requirement: reconcile-live-states
 
-While the server starts or takes over a namespace, the server SHALL reconcile stored live states against live jobs.
+While the server starts or takes over a namespace, the server SHALL show live states only for live jobs. The server reads running, queued and awaiting-approval from the job rows and the live claims at each read, so no stored live state needs a reconcile.
 
 #### Scenario: restart clears orphan live states
-- **WHEN** The server restarts or the namespace fails over while live-state rows exist
+- **WHEN** The server restarts or the namespace fails over while job rows still say running
 - **THEN** Inventory shows no running, queued or awaiting-approval for jobs that are terminal or unknown.
 
 #### Scenario: live job keeps running

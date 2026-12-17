@@ -21,6 +21,8 @@ const unitPageColumns = `SELECT i.namespace, i.tool, i.name, i.unit_id, i.displa
        ul.holder, ul.reason, ul.since_ms,
        cl.holder, cl.reason, cl.since_ms,
        nl.holder, nl.reason, nl.since_ms,
+       CAST(COALESCE(w.running_since_ms, 0) AS INTEGER) AS running_since_ms,
+       CAST(w.running_since_ms IS NOT NULL AS INTEGER) AS has_running,
        CAST(COALESCE(w.queued_since_ms, 0) AS INTEGER) AS queued_since_ms,
        CAST(COALESCE(w.approval_since_ms, 0) AS INTEGER) AS approval_since_ms,
        CAST(w.queued_since_ms IS NOT NULL AS INTEGER) AS has_queued,
@@ -46,15 +48,31 @@ LEFT JOIN (
 ) AS nl ON 1
 LEFT JOIN (
     SELECT j.namespace_id, j.unit_id,
+           CAST(MIN(CASE WHEN op.id IS NOT NULL THEN j.state_changed_at_ms END) AS INTEGER) AS running_since_ms,
            CAST(MIN(CASE WHEN j.state = 'queued' THEN j.state_changed_at_ms END) AS INTEGER) AS queued_since_ms,
            CAST(MIN(CASE WHEN j.state = 'awaiting-approval' THEN j.state_changed_at_ms END) AS INTEGER) AS approval_since_ms
     FROM jobs AS j
+    -- Running needs a live claim of the current phase: the job runs, its
+    -- operation runs, a runner owns the claim and the claim has not expired.
+    -- Defense in depth: each of these checks stops a stale running state
+    -- alone, so that a change of one check cannot skip the others.
+    -- Defense in depth: the start key binds the operation to this job and its
+    -- current phase, in the format of job.PhaseKey, and not only the
+    -- operation ID that the job row names. The namespace binding is
+    -- transitive: the start key binds the operation to this job row, and the
+    -- namespace guards of the job read bind the job row to the namespace of
+    -- the unit.
+    LEFT JOIN durable_operations AS op ON j.state = 'running' AND op.id = j.current_operation
+      AND op.start_key = j.id || '/' || CAST(j.current_phase AS TEXT)
+      AND op.state = 'running' AND op.claim_owner <> ''
+      AND op.claim_expires_at_ms > CAST(strftime('%s', 'now') AS INTEGER) * 1000
+          + CAST(substr(strftime('%f', 'now'), 4, 3) AS INTEGER)
     -- Defense in depth: the join below binds each job group to the namespace
     -- of its unit, and the adapter refuses a job group of another namespace.
     -- This filter stays so that a change of the join cannot skip it.
     WHERE j.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = ?1)
       AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired')
-      AND j.state IN ('queued', 'awaiting-approval')
+      AND j.state IN ('queued', 'awaiting-approval', 'running')
     GROUP BY j.namespace_id, j.unit_id
     -- Defense in depth: the join binds the job group to the namespace of its
     -- unit. The subquery keeps the jobs of one namespace, and the adapter
@@ -297,6 +315,7 @@ func readUnitPage(rows *sql.Rows) ([]inventory.Entry, error) {
 			&r.UnitManualHolder, &r.UnitManualReason, &r.UnitManualSinceMs,
 			&r.CollectionManualHolder, &r.CollectionManualReason, &r.CollectionManualSinceMs,
 			&r.NamespaceManualHolder, &r.NamespaceManualReason, &r.NamespaceManualSinceMs,
+			&r.RunningSinceMs, &r.HasRunning,
 			&r.QueuedSinceMs, &r.ApprovalSinceMs, &r.HasQueued, &r.HasApproval,
 			&r.UnitNamespaceID, &r.WaitNamespaceID,
 		)
@@ -325,6 +344,9 @@ func unitStateFilter(states []inventory.State) string {
 	var terms []string
 	if slices.Contains(states, inventory.StateLocked) {
 		terms = append(terms, unitLockedFilter)
+	}
+	if slices.Contains(states, inventory.StateRunning) {
+		terms = append(terms, "w.running_since_ms IS NOT NULL")
 	}
 	if slices.Contains(states, inventory.StateQueued) {
 		terms = append(terms, "w.queued_since_ms IS NOT NULL")

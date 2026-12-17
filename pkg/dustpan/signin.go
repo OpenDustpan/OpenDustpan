@@ -20,6 +20,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/installation"
 	"opendustpan.org/opendustpan/pkg/session"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // OIDCProvider configures one OpenID Connect provider of the console
@@ -32,7 +33,9 @@ import (
 // addition to "openid". AutoCreate makes a principal at the first sign-in
 // of a person, with no grant and no group; with false, an administrator
 // makes each principal first. HTTPClient makes the requests to the
-// provider: nil uses a client with a timeout of 10 seconds.
+// provider: nil uses a client with a timeout of 10 seconds and the TLS
+// version policy of WithTLSPolicy. A client with its own transport uses
+// that transport, and the policy does not apply to it.
 type OIDCProvider struct {
 	HTTPClient   *http.Client
 	ID           string
@@ -143,7 +146,7 @@ func newSignIn(
 		}
 
 		in.Admin = admin
-		in.Stored = newStoredProviders(admin, base, cfg.signInHTTPClient, cfg.now)
+		in.Stored = newStoredProviders(admin, base, cfg.signInHTTPClient, cfg.tlsPolicy, cfg.now)
 	}
 
 	return in, nil
@@ -186,7 +189,7 @@ func staticSignInProviders(cfg *settings, base string) ([]serverapi.SignInProvid
 	providers := make([]serverapi.SignInProvider, 0, len(cfg.oidcProviders))
 
 	for _, p := range cfg.oidcProviders {
-		provider, err := signInProvider(p, base, cfg.now, providers)
+		provider, err := signInProvider(p, base, cfg.now, cfg.tlsPolicy, providers)
 		if err != nil {
 			return nil, err
 		}
@@ -405,9 +408,10 @@ func signInOrigin(base string) (string, error) {
 }
 
 // signInProvider returns the provider of p for the public URL base. It
-// refuses an ID of the wrong form or one that an earlier provider has.
+// refuses an ID of the wrong form or one that an earlier provider has. When
+// p has no HTTP client, the requests to the provider use tlsPolicy.
 func signInProvider(
-	p OIDCProvider, base string, now func() time.Time, earlier []serverapi.SignInProvider,
+	p OIDCProvider, base string, now func() time.Time, tlsPolicy tlspolicy.Policy, earlier []serverapi.SignInProvider,
 ) (serverapi.SignInProvider, error) {
 	var none serverapi.SignInProvider
 
@@ -437,7 +441,8 @@ func signInProvider(
 	}
 
 	client, err := oauth.NewLazy(oauth.Config{
-		HTTPClient: p.HTTPClient, Now: now, Issuer: p.Issuer, ClientID: p.ClientID, ClientSecret: p.ClientSecret,
+		HTTPClient: p.HTTPClient, TLS: tlsPolicy, Now: now,
+		Issuer: p.Issuer, ClientID: p.ClientID, ClientSecret: p.ClientSecret,
 		RedirectURL: base + "/api/server/sign-in/" + p.ID + "/callback", Scopes: p.Scopes,
 	})
 	if err != nil {

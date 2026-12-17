@@ -1,8 +1,8 @@
 # TLS versions
 
-The listener of OpenDustpan uses TLS 1.3 by default. PostgreSQL and S3 connections
+The listener of OpenDustpan uses TLS 1.3 by default. PostgreSQL, S3, LDAP, syslog and outgoing HTTP connections
 also require TLS 1.3 when they use TLS. Set `--allow-tls12` to allow TLS 1.2
-on all three. TLS 1.2 is the
+on these connections. TLS 1.2 is the
 lowest version. No setting allows TLS 1.1 or TLS 1.0.
 
 The server never retries a connection with TLS 1.2 by itself. A handshake that
@@ -30,12 +30,22 @@ source of each setting. Read it with `GET /api/dustpan/v1/settings`.
 
 | Setting | Connections |
 | --- | --- |
-| `--allow-tls12` | The listener, PostgreSQL, the S3 blob store and the S3 backup target. |
-| `--tls12-destinations` | The listed PostgreSQL hosts and S3 endpoints. A key does not change the listener. |
+| `--allow-tls12` | The listener, PostgreSQL, the S3 blob store, the S3 backup target, LDAP, syslog, outgoing HTTPS requests and the sign-in clients. |
+| `--tls12-destinations` | The listed PostgreSQL hosts, S3 endpoints, LDAP directories, syslog collectors, HTTPS destinations and sign-in providers. A key does not change the listener. |
 
 Each PostgreSQL host has its own key, including a fallback host.
 The version policy applies only to TLS connections.
-Other outgoing connections of the server still accept TLS 1.2 or later.
+The HTTP policy covers webhooks, chat, audit and application log sinks,
+issuer requests, trust keys, CAS and GitHub. Each redirect needs its own
+match. A TLS exception gives no permission to reach a blocked address.
+
+The OpenID Connect and OAuth sign-in clients use the same policy for each
+request to a provider: the discovery, the key set, the token exchange and
+the user information. This covers the provider of `--oidc-issuer` and the
+providers that the API keeps. Add the `host:port` of a provider that speaks
+only TLS 1.2, for example `--tls12-destinations idp.corp.example:443`. With an
+HTTPS proxy, the key of a provider does not change the connection to the
+proxy, which needs TLS 1.3 or its own key.
 
 `opendustpan host create-temp-admin` opens the database with the same rule.
 It takes `--allow-tls12` and `--tls12-destinations`, with the same variables
@@ -62,6 +72,17 @@ fall back, so the server accepts them, but they do not verify the server.
 When the URL names two or more hosts that require TLS 1.3, the database
 client does not say which host refused the version. The error then names
 each of these hosts. Add the key of the host that speaks only TLS 1.2.
+
+## Launcher and job proxy
+
+The [launcher](launcher.md) requires TLS 1.3 for calls to the server by
+default. Its own `--tls12-destinations` flag allows TLS 1.2 for an exact
+server address. Its `--allow-tls12` flag takes `true` or `false`.
+
+The job proxy requires TLS 1.3 by default. It matches the host and port
+of each upstream rule against the keys in its policy. A destination key
+never changes the connection from a step to the proxy. Only the setting
+for all connections allows TLS 1.2 on that listener.
 
 ## CLI connections
 

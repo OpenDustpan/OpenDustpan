@@ -4,7 +4,7 @@
 
 ## 1. Failing tests first
 
-- [ ] 1.1 Add Upstream conformance cases for applied, duplicate, older and concurrent older version Check: pkg/trigger/triggertest Upstream cases fail on main
+- [x] 1.1 Verify final and duplicate events, an older final version and a newer commit during the first or second saver check. Both interleavings started stale plans before the fix.
 - [ ] 1.2 Add saver read-check cases for missing, deleted, disabled and grant-lost saver Check: pkg/outputshare/outputsharetest cases fail on main
 - [x] 1.3 Add the failing tests `TestFollowsFireRefusedWithoutRunnerPool` and `dispatcher: upstream without a runner pool starts no job, and the refusal is audited` in internal/api/triggers/handler_test.go and pkg/trigger/triggertest/upstream_pool.go for the requirements of a missing runner pool: the 409 answer with `runner.pool-required` and its errorArgs, and no write. The due test reads the audit entry with the code. The suite cases run through `TestConformance` in pkg/trigger/triggertest/mem_test.go and `TestTriggerConformance` in internal/store/sqlite/triggers_test.go and internal/store/postgres/triggers_test.go. Check: `go test ./pkg/trigger/triggertest/ ./internal/store/sqlite/ -run 'TestConformance|TestTriggerConformance' -timeout 60m` fails on main.
 - [x] 1.4 Add the failing test `TestManagerFireWithoutRunnerPoolKeepsTheDenial` in pkg/trigger/manager_test.go, next to `TestManagerFire`. The authorization check of the fire request runs in the service (`Manager.Fire` in pkg/trigger/manager.go), not in the store, so this row is a service row. One row: a caller without the action, in a namespace with no runner pool, gets the existing denial (403 or 404), never 409, and no job starts. A mutant that moves the pool check before the authorization check fails that row. Check: `go test ./pkg/trigger/ -run TestManagerFireWithoutRunnerPoolKeepsTheDenial` fails on main.
@@ -15,6 +15,7 @@
 - [ ] 2.2 Send the upstream event when OpenTofu writes a final state version in pkg/dustpan/triggers_versions.go (NEW). Check: go test -timeout 60m ./pkg/store/... ./pkg/dustpan/... passes
 - [ ] 2.3 Publish the declared follower edge to the graph in pkg/trigger/edges.go (NEW). Check: go test ./internal/graph/... passes
 - [ ] 2.4 Carry the trigger ID on the job and check source output reads against the last saver in pkg/outputshare/saver_check.go (NEW). Check: go test ./pkg/outputshare/... passes
+- [ ] 2.5 Close the remaining interval between the final version check and job creation. The current Starter port cannot compare the expected source version in the same transaction that creates the job. Verify a concurrent final write at that boundary on both stores. Until then, the remaining window runs from the return of the last LastFinal read to the StartPlan commit, and only ctx limits it. The worst result is one extra plan whose idempotency key carries the old version. The event of the newer version still starts its own plans.
 
 ## 3. Side effects (computed from main)
 

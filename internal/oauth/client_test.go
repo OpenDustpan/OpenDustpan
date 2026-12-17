@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/internal/fakecred"
 	"opendustpan.org/opendustpan/internal/oauth"
 	"opendustpan.org/opendustpan/internal/oauth/oauthtest"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 const (
@@ -90,6 +91,7 @@ func newSetup(t *testing.T, alg string, f oauthtest.Faults) setup {
 	})
 
 	client, err := oauth.New(t.Context(), oauth.Config{
+		TLS:        tlspolicy.Policy{},
 		HTTPClient: p.Client(), Now: c.Now, Issuer: p.Issuer(), ClientID: clientID, ClientSecret: clientSecret,
 		RedirectURL: redirectURI, Scopes: []string{"profile", "email", "openid"},
 	})
@@ -518,6 +520,7 @@ func TestNewRefusesConfig(t *testing.T) {
 	t.Parallel()
 
 	valid := oauth.Config{
+		TLS:        tlspolicy.Policy{},
 		HTTPClient: nil, Now: nil, Issuer: "https://idp.example", ClientID: clientID, ClientSecret: clientSecret,
 		RedirectURL: redirectURI, Scopes: nil,
 	}
@@ -563,6 +566,7 @@ func TestNewRefusesIssuerSecrets(t *testing.T) {
 		"http://127.0.0.1:9000/?token=s3cr3t",
 	} {
 		cfg := oauth.Config{
+			TLS:        tlspolicy.Policy{},
 			HTTPClient: nil, Now: nil, Issuer: issuer, ClientID: clientID, ClientSecret: clientSecret,
 			RedirectURL: redirectURI, Scopes: nil,
 		}
@@ -596,6 +600,7 @@ func TestNewAllowsHTTPOnLoopback(t *testing.T) {
 	})
 
 	_, err := oauth.New(t.Context(), oauth.Config{
+		TLS:        tlspolicy.Policy{},
 		HTTPClient: p.Client(), Now: nil, Issuer: p.Issuer(), ClientID: clientID, ClientSecret: clientSecret,
 		RedirectURL: redirectURI, Scopes: nil,
 	})
@@ -613,6 +618,7 @@ func TestNewRefusesProviderWithoutDiscovery(t *testing.T) {
 	})
 
 	_, err := oauth.New(t.Context(), oauth.Config{
+		TLS:        tlspolicy.Policy{},
 		HTTPClient: p.Client(), Now: nil, Issuer: p.Issuer(), ClientID: clientID, ClientSecret: clientSecret,
 		RedirectURL: redirectURI, Scopes: nil,
 	})
@@ -650,6 +656,7 @@ func TestNewRefusesUnsupportedAlgorithms(t *testing.T) {
 			t.Cleanup(srv.Close)
 
 			_, err := oauth.New(t.Context(), oauth.Config{
+				TLS:        tlspolicy.Policy{},
 				HTTPClient: srv.Client(), Now: nil, Issuer: srv.URL, ClientID: clientID, ClientSecret: clientSecret,
 				RedirectURL: redirectURI, Scopes: nil,
 			})
@@ -666,6 +673,7 @@ func TestNewAcceptsHTTPOnIPv6Loopback(t *testing.T) {
 	// Nothing listens on port 1: the configuration passes, and the
 	// discovery fails.
 	_, err := oauth.New(t.Context(), oauth.Config{
+		TLS:        tlspolicy.Policy{},
 		HTTPClient: nil, Now: nil, Issuer: "http://[::1]:1", ClientID: clientID, ClientSecret: clientSecret,
 		RedirectURL: redirectURI, Scopes: nil,
 	})
@@ -715,6 +723,7 @@ func newFrom(t *testing.T, srv *httptest.Server) error {
 	t.Helper()
 
 	_, err := oauth.New(t.Context(), oauth.Config{
+		TLS:        tlspolicy.Policy{},
 		HTTPClient: srv.Client(), Now: nil, Issuer: srv.URL, ClientID: clientID, ClientSecret: clientSecret,
 		RedirectURL: redirectURI, Scopes: nil,
 	})
@@ -957,6 +966,7 @@ func TestLazyReadsDiscoveryAtFirstUse(t *testing.T) {
 	inner.URL = srv.URL
 
 	lazy, err := oauth.NewLazy(oauth.Config{
+		TLS:        tlspolicy.Policy{},
 		HTTPClient: srv.Client(), Now: nil, Issuer: srv.URL, ClientID: clientID, ClientSecret: clientSecret,
 		RedirectURL: redirectURI, Scopes: nil,
 	})
@@ -1003,6 +1013,7 @@ func slowLazy(t *testing.T) slowProvider {
 	inner.URL = srv.URL
 
 	l, err := oauth.NewLazy(oauth.Config{
+		TLS:        tlspolicy.Policy{},
 		HTTPClient: srv.Client(), Now: nil, Issuer: srv.URL, ClientID: clientID, ClientSecret: clientSecret,
 		RedirectURL: redirectURI, Scopes: nil,
 	})
@@ -1062,6 +1073,7 @@ func TestNewLazyRefusesConfig(t *testing.T) {
 	t.Parallel()
 
 	_, err := oauth.NewLazy(oauth.Config{
+		TLS:        tlspolicy.Policy{},
 		HTTPClient: nil, Now: nil, Issuer: "http://idp.example", ClientID: clientID, ClientSecret: clientSecret,
 		RedirectURL: redirectURI, Scopes: nil,
 	})
@@ -1102,6 +1114,7 @@ func TestNewRefusesAHostileIssuerForm(t *testing.T) {
 			t.Parallel()
 
 			_, err := oauth.New(t.Context(), oauth.Config{
+				TLS:        tlspolicy.Policy{},
 				HTTPClient: nil, Now: nil, Issuer: issuer, ClientID: clientID, ClientSecret: clientSecret,
 				RedirectURL: redirectURI, Scopes: nil,
 			})
@@ -1135,6 +1148,7 @@ func TestNewNeverEchoesTheIssuerInAnError(t *testing.T) {
 			t.Parallel()
 
 			cfg := oauth.Config{
+				TLS:        tlspolicy.Policy{},
 				HTTPClient: nil, Now: nil, Issuer: issuer, ClientID: clientID, ClientSecret: clientSecret,
 				RedirectURL: redirectURI, Scopes: nil,
 			}

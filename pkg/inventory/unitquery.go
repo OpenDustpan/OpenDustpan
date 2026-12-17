@@ -73,9 +73,10 @@ func (q UnitQuery) MatchesNothing() bool {
 }
 
 // LockedOnly reports whether every matching unit must be locked.
-// A job wait can independently satisfy a mixed filter.
+// A job state can independently satisfy a mixed filter.
 func (q UnitQuery) LockedOnly() bool {
 	return q.RestrictStates && slices.Contains(q.States, StateLocked) &&
+		!slices.Contains(q.States, StateRunning) &&
 		!slices.Contains(q.States, StateQueued) && !slices.Contains(q.States, StateAwaitingApproval)
 }
 

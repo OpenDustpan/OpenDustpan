@@ -47,7 +47,7 @@ func secretStarts() []secretStart {
 			func(t *testing.T, lookup func(string) (string, bool)) (string, error) {
 				t.Helper()
 
-				return startWebhookSecret(t, auditSinkConfig(nil, lookup, nil))
+				return startWebhookSecret(t, auditSinkConfig(tlspolicy.Policy{}, nil, lookup, nil))
 			},
 		},
 		{
@@ -55,7 +55,7 @@ func secretStarts() []secretStart {
 			func(t *testing.T, lookup func(string) (string, bool)) (string, error) {
 				t.Helper()
 
-				cfg := auditSinkConfig(nil, lookup, nil)
+				cfg := auditSinkConfig(tlspolicy.Policy{}, nil, lookup, nil)
 				cfg.setting = errLogSink
 				cfg.secretEnv, cfg.secretFileEnv = logWebhookSecretEnvVar, logWebhookSecretFileEnvVar
 

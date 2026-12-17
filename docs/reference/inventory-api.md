@@ -112,12 +112,17 @@ namespace and the same filters. A `pageToken` from another query answers 400.
 ## Unit states
 
 A unit can have several states at the same time. The `states` field lists all
-of them. No state is the winner. The list can show `awaiting-approval`, `queued` and
-`locked`. You can filter by the other values in the table, but no unit
+of them. No state is the winner. The list can show `awaiting-approval`,
+`running`, `queued` and `locked`. You can filter by the other values in the table, but no unit
 has those states yet.
 
-For each job state, `since` is the time when the oldest current wait of
-that kind started. A job leaves `queued` at dispatch. A job leaves
+A job shows `running` when its current phase has a live claim. Dispatch
+alone does not count. The state disappears when the claim expires, even if
+the job record still says `running`. If another runner takes over the same
+phase, `since` keeps the start time of that phase.
+
+For each wait, `since` is the time when the oldest current wait of that
+kind started. A job leaves `queued` at dispatch. A job leaves
 `awaiting-approval` when the required approvals arrive. If you cancel a job,
 the unit keeps the state only if another job has it. A caller with
 `unit:read` sees these times and states without job IDs or approval details.

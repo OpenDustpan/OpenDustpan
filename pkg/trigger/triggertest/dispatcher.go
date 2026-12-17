@@ -21,6 +21,14 @@ func dispatcherCases() []suiteCase {
 		{"dispatcher: a second upstream event for one apply starts nothing new", caseUpstreamRepeat},
 		{"dispatcher: upstream starts nothing for a unit that nothing follows", caseUpstreamNoFollowers},
 		{"dispatcher: upstream refuses a state version that is not a final version of the unit", caseUpstreamMismatch},
+		{"dispatcher: a newer final version during the first saver check stops all starts", caseNewFinalBeforeStart},
+		{"dispatcher: a newer final version between followers stops later starts", caseNewFinalDuringFanout},
+		{
+			"dispatcher: upstream refuses a version that is not final for a unit that nothing follows",
+			caseUpstreamMismatchNoFollowers,
+		},
+		{"dispatcher: a failed first read of the final version starts nothing", caseUpstreamReadFails},
+		{"dispatcher: a failed read of the final version before a start stops the starts", caseRecheckReadFails},
 		{"dispatcher: upstream refuses an invalid event", caseUpstreamInvalid},
 		{"dispatcher: an error of one follower does not stop the others", caseUpstreamPartial},
 		{"dispatcher: upstream without a runner pool starts no job, and the refusal is audited", caseUpstreamPool},
@@ -33,7 +41,7 @@ func dispatcherCases() []suiteCase {
 			caseScheduledPool,
 		},
 		{"dispatcher: scheduled starts the plan of one slot once", caseScheduled},
-		{"dispatcher: scheduled refuses a trigger that is off, unknown or not a schedule", caseScheduledRefusals},
+		{"dispatcher: scheduled refuses an invalid trigger or foreign slot", caseScheduledRefusals},
 		{"dispatcher: manual starts the plan of any kind for the caller", caseManual},
 		{"dispatcher: manual refuses a trigger that is off or unknown", caseManualRefusals},
 		{"dispatcher: a stored row that no longer validates starts no plan", caseInvalidRow},
@@ -158,10 +166,13 @@ func caseUpstreamMismatch(t *testing.T, h Harness, rec *Recorder) {
 
 	follower(t, h, "f1", b, a)
 
+	older := h.Doubles.Final(t, a)
+	h.Doubles.Final(t, a)
 	events := []struct {
 		name  string
 		event trigger.Applied
 	}{
+		{"a superseded final version", trigger.Applied{Unit: a, Version: older}},
 		{"a version inside a run", trigger.Applied{Unit: a, Version: h.Doubles.Intermediate(t, a)}},
 		{"a final version of another unit", trigger.Applied{Unit: a, Version: h.Doubles.Final(t, b)}},
 		{"an unknown version", trigger.Applied{Unit: a, Version: "version-unknown"}},
@@ -234,7 +245,7 @@ func caseScheduled(t *testing.T, h Harness, rec *Recorder) {
 
 	must(t, "put", h.Store.Put(t.Context(), scheduleTrigger("s1", a), fence, auditOf("trigger:put")))
 
-	slot := at(0)
+	slot := nextSlot(t, h, "s1")
 
 	first, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", slot)
 	must(t, "scheduled", err)
@@ -285,6 +296,20 @@ func caseScheduledRefusals(t *testing.T, h Harness, rec *Recorder) {
 
 	_, err = h.Dispatcher.Scheduled(t.Context(), acme, "s2", time.Time{})
 	wantErr(t, "zero slot", err, trigger.ErrInvalid)
+
+	// The zero slot is refused before the trigger is read, so an unknown
+	// trigger gives ErrInvalid, not ErrNotFound.
+	_, err = h.Dispatcher.Scheduled(t.Context(), acme, "unknown-id", time.Time{})
+	wantErr(t, "zero slot of an unknown trigger", err, trigger.ErrInvalid)
+
+	slot := nextSlot(t, h, "s2")
+	for _, foreign := range []time.Time{slot.Add(time.Minute), slot.Add(time.Nanosecond)} {
+		id, slotErr := h.Dispatcher.Scheduled(t.Context(), acme, "s2", foreign)
+		wantErr(t, "foreign slot", slotErr, trigger.ErrInvalid)
+		if id != "" {
+			t.Errorf("foreign slot %v started job %q", foreign, id)
+		}
+	}
 
 	_, err = h.Dispatcher.Scheduled(t.Context(), other, "s2", at(0))
 	wantErr(t, "trigger of another namespace", err, trigger.ErrNotFound)
@@ -381,7 +406,7 @@ func caseStartRefused(t *testing.T, h Harness, rec *Recorder) {
 	for _, refusal := range []error{job.ErrFrozen, job.ErrPolicyDenied, job.ErrUnsupported} {
 		rec.FailFor(a, refusal)
 
-		_, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", at(0))
+		_, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", nextSlot(t, h, "s1"))
 		if !errors.Is(err, refusal) {
 			t.Errorf("Scheduled = %v, want %v", err, refusal)
 		}
@@ -400,7 +425,7 @@ func caseStartActor(t *testing.T, h Harness, rec *Recorder) {
 
 	putAll(t, h, fence, scheduleTrigger("s1", a), followsTrigger("f1", b, a), reviewTrigger("r1", a))
 
-	_, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", at(0))
+	_, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", nextSlot(t, h, "s1"))
 	must(t, "scheduled", err)
 
 	_, err = h.Dispatcher.Upstream(t.Context(), trigger.Applied{Unit: a, Version: h.Doubles.Final(t, a)})
@@ -451,7 +476,7 @@ func caseStartLocation(t *testing.T, h Harness, rec *Recorder) {
 
 	putAll(t, h, fence, scheduleTrigger("s1", a), followsTrigger("f1", b, a))
 
-	_, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", at(0))
+	_, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", nextSlot(t, h, "s1"))
 	must(t, "scheduled", err)
 
 	_, err = h.Dispatcher.Upstream(t.Context(), trigger.Applied{Unit: a, Version: h.Doubles.Final(t, a)})
@@ -491,7 +516,7 @@ func caseSaverRevoked(t *testing.T, h Harness, rec *Recorder) {
 
 	h.Doubles.RevokeSaver(ada)
 
-	_, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", at(0))
+	_, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", nextSlot(t, h, "s1"))
 	wantErr(t, "scheduled", err, trigger.ErrSaverDenied)
 	wantErr(t, "scheduled is a denial", err, identity.ErrDenied)
 
@@ -543,7 +568,7 @@ func caseSaverRevoked(t *testing.T, h Harness, rec *Recorder) {
 	// The check reads the access of the saver at each start.
 	h.Doubles.RestoreSaver(ada)
 
-	_, err = h.Dispatcher.Scheduled(t.Context(), acme, "s1", at(1))
+	_, err = h.Dispatcher.Scheduled(t.Context(), acme, "s1", nextSlot(t, h, "s1").Add(oneDay))
 	must(t, "scheduled after the access came back", err)
 }
 
@@ -561,12 +586,12 @@ func caseSaverReplaced(t *testing.T, h Harness, rec *Recorder) {
 
 	h.Doubles.RevokeSaver(ada)
 
-	_, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", at(0))
+	_, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", nextSlot(t, h, "s1"))
 	must(t, "scheduled with the first saver revoked", err)
 
 	h.Doubles.RevokeSaver(grace)
 
-	_, err = h.Dispatcher.Scheduled(t.Context(), acme, "s1", at(1))
+	_, err = h.Dispatcher.Scheduled(t.Context(), acme, "s1", nextSlot(t, h, "s1").Add(oneDay))
 	wantErr(t, "scheduled with the last saver revoked", err, trigger.ErrSaverDenied)
 
 	if got := rec.Jobs(); len(got) != 1 {
@@ -700,7 +725,7 @@ func caseManualRequest(t *testing.T, h Harness, rec *Recorder) {
 	}
 
 	// A start that no person makes carries no request.
-	_, err = h.Dispatcher.Scheduled(t.Context(), acme, "s1", at(0))
+	_, err = h.Dispatcher.Scheduled(t.Context(), acme, "s1", nextSlot(t, h, "s1"))
 	must(t, "scheduled", err)
 
 	starts = rec.Starts()
@@ -720,7 +745,7 @@ func caseSaverReused(t *testing.T, h Harness, rec *Recorder) {
 	// The principal ada is deleted, and a new principal takes the subject.
 	h.Doubles.ReuseSubject(ada)
 
-	_, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", at(0))
+	_, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", nextSlot(t, h, "s1"))
 	wantErr(t, "scheduled with a reused subject", err, trigger.ErrSaverDenied)
 
 	_, err = h.Dispatcher.Manual(t.Context(), ActorOf(ada), manual("s1", at(manualMinute)))
@@ -728,5 +753,131 @@ func caseSaverReused(t *testing.T, h Harness, rec *Recorder) {
 
 	if got := rec.Jobs(); len(got) != 0 {
 		t.Errorf("started %d jobs, want none", len(got))
+	}
+}
+
+func caseNewFinalBeforeStart(t *testing.T, h Harness, rec *Recorder) {
+	t.Helper()
+	checkNewFinal(t, h, rec, "f1", 0)
+}
+
+func caseNewFinalDuringFanout(t *testing.T, h Harness, rec *Recorder) {
+	t.Helper()
+	checkNewFinal(t, h, rec, "f2", 1)
+}
+
+func checkNewFinal(t *testing.T, h Harness, rec *Recorder, advanceAt trigger.ID, want int) {
+	t.Helper()
+	a := unit(acme, "a")
+	follower(t, h, "f1", unit(acme, "b"), a)
+	follower(t, h, "f2", unit(acme, "c"), a)
+	event := trigger.Applied{Unit: a, Version: h.Doubles.Final(t, a)}
+	// Commit the newer version while this event is in progress. This puts
+	// the write after follower lookup and before StartPlan without a sleep.
+	h.Doubles.duringCheck = func(id trigger.ID) {
+		if id == advanceAt {
+			h.Doubles.Final(t, a)
+		}
+	}
+	out, err := h.Dispatcher.Upstream(t.Context(), event)
+	wantErr(t, "superseded event", err, trigger.ErrVersionMismatch)
+	if len(rec.Starts()) != want {
+		t.Fatalf("starts %+v, want %d before the newer version", rec.Starts(), want)
+	}
+	// The result names every follower: the ones that started, and the ones
+	// that the stop refused.
+	if !slices.Equal(idsOf(out), []trigger.ID{"f1", "f2"}) {
+		t.Fatalf("outcomes = %+v, want f1 and f2 in order", out)
+	}
+	if want != 0 && (len(out) == 0 || out[0].Job == "" || out[0].Err != nil) {
+		t.Fatalf("lost the earlier start: %+v", out)
+	}
+	for i := want; i < len(out); i++ {
+		if out[i].Job != "" || !errors.Is(out[i].Err, trigger.ErrVersionMismatch) {
+			t.Errorf("outcome %d = %+v, want no job and %v", i, out[i], trigger.ErrVersionMismatch)
+		}
+	}
+}
+
+// errVersionsDown is the error of a store of state versions that is down.
+var errVersionsDown = errors.New("the store of state versions is down")
+
+func caseUpstreamMismatchNoFollowers(t *testing.T, h Harness, rec *Recorder) {
+	t.Helper()
+
+	a := unit(acme, "a")
+	h.Namespace(t, string(acme))
+
+	older := h.Doubles.Final(t, a)
+	h.Doubles.Final(t, a)
+
+	// No follower runs the check of start, so only the check before the
+	// follower lookup refuses these events.
+	for _, version := range []string{older, h.Doubles.Intermediate(t, a), "version-unknown"} {
+		out, err := h.Dispatcher.Upstream(t.Context(), trigger.Applied{Unit: a, Version: version})
+		wantErr(t, "upstream of "+version, err, trigger.ErrVersionMismatch)
+
+		if len(out) != 0 {
+			t.Errorf("outcomes of %s = %+v, want none", version, out)
+		}
+	}
+
+	if len(rec.Starts()) != 0 {
+		t.Errorf("starts = %+v, want none", rec.Starts())
+	}
+}
+
+func caseUpstreamReadFails(t *testing.T, h Harness, rec *Recorder) {
+	t.Helper()
+
+	a := unit(acme, "a")
+	follower(t, h, "f1", unit(acme, "b"), a)
+	event := trigger.Applied{Unit: a, Version: h.Doubles.Final(t, a)}
+
+	h.Doubles.versionsErr = func(_ graph.Unit, _ int) error { return errVersionsDown }
+
+	out, err := h.Dispatcher.Upstream(t.Context(), event)
+	wantErr(t, "upstream with no state versions", err, errVersionsDown)
+
+	if len(out) != 0 || len(rec.Starts()) != 0 {
+		t.Errorf("outcomes %+v and starts %+v, want none", out, rec.Starts())
+	}
+}
+
+func caseRecheckReadFails(t *testing.T, h Harness, rec *Recorder) {
+	t.Helper()
+
+	a := unit(acme, "a")
+	follower(t, h, "f1", unit(acme, "b"), a)
+	follower(t, h, "f2", unit(acme, "c"), a)
+	event := trigger.Applied{Unit: a, Version: h.Doubles.Final(t, a)}
+
+	// The first read, before the follower lookup, succeeds. The read before
+	// the first start fails.
+	const firstRecheck = 2
+
+	h.Doubles.versionsErr = func(_ graph.Unit, n int) error {
+		if n >= firstRecheck {
+			return errVersionsDown
+		}
+
+		return nil
+	}
+
+	out, err := h.Dispatcher.Upstream(t.Context(), event)
+	wantErr(t, "upstream with a failed read before the start", err, errVersionsDown)
+
+	if len(rec.Starts()) != 0 {
+		t.Errorf("starts = %+v, want none", rec.Starts())
+	}
+
+	if !slices.Equal(idsOf(out), []trigger.ID{"f1", "f2"}) {
+		t.Fatalf("outcomes = %+v, want f1 and f2 in order", out)
+	}
+
+	for i := range out {
+		if out[i].Job != "" || !errors.Is(out[i].Err, errVersionsDown) {
+			t.Errorf("outcome %d = %+v, want no job and %v", i, out[i], errVersionsDown)
+		}
 	}
 }

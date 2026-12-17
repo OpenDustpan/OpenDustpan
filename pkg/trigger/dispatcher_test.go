@@ -132,7 +132,11 @@ func TestDispatcherRefusalIsAuditedAndFailsClosed(t *testing.T) {
 			r := newDispatcherRig(t, nil)
 			r.savers.err = tt.saverErr
 
-			_, err := r.d.Scheduled(t.Context(), acme, "s1", time.UnixMilli(1_800_000_000_000))
+			slot, err := trigger.NextSlot(r.store.triggers["s1"], time.UnixMilli(1_800_000_000_000))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = r.d.Scheduled(t.Context(), acme, "s1", slot)
 			if err == nil {
 				t.Fatal("Scheduled = nil, want a refusal")
 			}
@@ -169,5 +173,29 @@ func TestDispatcherUpstreamUsesTheLastFinalVersion(t *testing.T) {
 	out, err := r.d.Upstream(t.Context(), trigger.Applied{Unit: unit("a"), Version: "v-2"})
 	if err != nil || len(out) != 1 || out[0].Err != nil || out[0].Job == "" {
 		t.Errorf("Upstream = %+v, %v; want one started plan", out, err)
+	}
+}
+
+func TestDispatcherUpstreamRefusesAFollowerOfAnotherSource(t *testing.T) {
+	t.Parallel()
+
+	r := newDispatcherRig(t, onlyVersion{id: "v-2"})
+	r.store.triggers["f1"] = follows("f1", "b", "a")
+	// A faulty store returns a row that follows another unit. It gets its own
+	// refusal, and the follower after it still starts.
+	r.store.stray = []trigger.Trigger{follows("f0", "c", "x")}
+
+	out, err := r.d.Upstream(t.Context(), trigger.Applied{Unit: unit("a"), Version: "v-2"})
+	if err != nil {
+		t.Fatalf("Upstream = %v", err)
+	}
+
+	if len(out) != 2 || out[0].Trigger != "f0" || out[0].Job != "" || !errors.Is(out[0].Err, trigger.ErrInvalid) ||
+		out[1].Trigger != "f1" || out[1].Job == "" || out[1].Err != nil {
+		t.Errorf("outcomes = %+v, want a refusal of f0 and a start of f1", out)
+	}
+
+	if r.starter.started != 1 {
+		t.Errorf("started %d plans, want 1", r.starter.started)
 	}
 }

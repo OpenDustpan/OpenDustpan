@@ -20,6 +20,7 @@ import (
 	"opendustpan.org/opendustpan/e2e/githubfake"
 	"opendustpan.org/opendustpan/pkg/forge"
 	"opendustpan.org/opendustpan/pkg/forge/github"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 const (
@@ -91,7 +92,14 @@ func rawForgeWith(t *testing.T, basePath string, opts rawOptions, h http.Handler
 	pool.AddCert(srv.Certificate())
 
 	o, err := github.NewOpener(
-		github.Config{Rules: loopbackRules(t), RootCAs: pool, Now: nil, Prover: opts.prover, AppBudget: nil},
+		github.Config{
+			TLS:       tlspolicy.Policy{},
+			Rules:     loopbackRules(t),
+			RootCAs:   pool,
+			Now:       nil,
+			Prover:    opts.prover,
+			AppBudget: nil,
+		},
 	)
 	if err != nil {
 		t.Fatal(err)
