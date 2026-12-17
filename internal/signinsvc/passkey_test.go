@@ -358,6 +358,9 @@ func TestCompletePasskeyBreakGlassNeedsAReason(t *testing.T) {
 		{"pop directional isolate", reasonWith(0x2069), signinsvc.ReasonPasskeyReasonText},
 		{"line separator", reasonWith(0x2028), signinsvc.ReasonPasskeyReasonText},
 		{"paragraph separator", reasonWith(0x2029), signinsvc.ReasonPasskeyReasonText},
+		{"next line (C1)", reasonWith(0x85), signinsvc.ReasonPasskeyReasonText},
+		{"control sequence introducer (C1)", reasonWith(0x9b), signinsvc.ReasonPasskeyReasonText},
+		{"invalid UTF-8", "down\xffnow", signinsvc.ReasonPasskeyReasonText},
 	}
 
 	for _, tc := range cases {

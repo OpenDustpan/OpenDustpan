@@ -898,6 +898,33 @@ func TestPasskeySignInBreakGlassInvalidReason(t *testing.T) {
 	}
 }
 
+// TestPasskeySignInRouteRefusesInvalidReason sends a reason that is not
+// valid text for an account that is not a break-glass account. The sign-in
+// service ignores the reason of such an account, so only the check of the
+// route refuses it.
+func TestPasskeySignInRouteRefusesInvalidReason(t *testing.T) {
+	t.Parallel()
+
+	for _, reason := range []string{
+		"\tdown", "down\r\n", "down\u202e", "down\u0085", "\u200b", strings.Repeat("界", 501),
+	} {
+		t.Run(fmt.Sprintf("%q", reason), func(t *testing.T) {
+			t.Parallel()
+
+			e := newPasskeySignInEnv(t)
+			mark := lastSequence(serverEntries(t, e.f.store))
+
+			rec := e.signIn(t, e.lena, reason, nil, nil)
+			want(t, "invalid reason", rec, http.StatusBadRequest, errcode.MFABreakGlassReasonRequired)
+			noSession(t, "invalid reason", rec)
+
+			if fresh := entriesAfter(serverEntries(t, e.f.store), mark); !hasRefusal(fresh) {
+				t.Errorf("entries after the refusal = %+v, want a refusal entry", fresh)
+			}
+		})
+	}
+}
+
 // TestPasskeySignInBreakGlassDuringDisable checks that a break-glass sign-in
 // that runs while a disable of another break-glass account runs takes no guard
 // step: the sign-in ends with a session, the alert and the entry of the use,

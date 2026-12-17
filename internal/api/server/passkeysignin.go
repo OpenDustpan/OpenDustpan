@@ -91,7 +91,7 @@ var (
 		status:  http.StatusBadRequest,
 		code:    errcode.MFABreakGlassReasonRequired,
 		args:    nil,
-		message: "start the sign-in again and type a reason of 1 to 500 characters without control or hidden characters",
+		message: "the sign-in needs a valid reason: type 1 to 500 characters without control or hidden characters, and start the sign-in again",
 	}
 	errPasskeySignInSourceLimit = &codedError{
 		status: http.StatusTooManyRequests, code: errcode.MFASignInSourceLimit, args: nil,
@@ -255,6 +255,18 @@ func (h *Handler) finishPasskeySignIn(w http.ResponseWriter, r *http.Request, _ 
 	if err := textbody.Decode(w, r, maxPasskeyBody, &req); err != nil {
 		h.signIn.passkeyFailures.Fail(ctx)
 		h.refusePasskeySignIn(w, r, "request body not valid", passkeyBodyError(err))
+
+		return
+	}
+
+	// Defense in depth: the sign-in service checks the reason of a
+	// break-glass sign-in too. This check stays so that the route refuses a
+	// reason with control or hidden characters, or with more than 500
+	// characters, before the ceremony ends, and it does not rely on the
+	// check of the service. An empty reason passes here: only the service
+	// knows whether the account is a break-glass account that needs one.
+	if req.Reason != "" && audit.ValidateReason(req.Reason) != nil {
+		h.refusePasskeySignIn(w, r, "reason not valid", errBreakGlassReason)
 
 		return
 	}
