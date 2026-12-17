@@ -2333,6 +2333,7 @@ func (*pkg/access.Service).CheckMove(ctx context.Context, caller pkg/identity.Pr
 func (*pkg/access.Service).CheckPrincipalGrants(ctx context.Context, caller pkg/identity.Principal, principalID string) error
 func (*pkg/access.Service).ConnectGrantCheck(ctx context.Context, granter pkg/identity.Principal, g pkg/access.Grant) (pkg/access.GrantCheck, error)
 func (*pkg/access.Service).CreateNamespace(ctx context.Context, e pkg/audit.Entry, creator pkg/identity.Principal, ns pkg/namespace.Namespace, opts pkg/access.CreateOptions) (*pkg/access.Grant, error)
+func (*pkg/access.Service).CreateNamespaceRecording(ctx context.Context, e pkg/audit.Entry, creator pkg/identity.Principal, ns pkg/namespace.Namespace, opts pkg/access.RecordingOptions) (*pkg/access.Grant, error)
 func (*pkg/access.Service).CreateRole(ctx context.Context, e pkg/audit.Entry, caller pkg/identity.Principal, in pkg/access.RoleInput) (pkg/access.Role, error)
 func (*pkg/access.Service).DeleteRole(ctx context.Context, e pkg/audit.Entry, id string) error
 func (*pkg/access.Service).GetGrant(ctx context.Context, id string) (pkg/access.Grant, error)
@@ -2448,6 +2449,7 @@ func (*pkg/backup.Service).RunBeforeRestore(ctx context.Context, id pkg/backup.I
 func (*pkg/backup.Service).Start(ctx context.Context, id pkg/backup.ID) error
 func (*pkg/backup.Service).StartBeforeRestore(ctx context.Context, id pkg/backup.ID, restore pkg/backup.RestoreID) error
 func (*pkg/backup.Service).StartedForRestore(ctx context.Context, id pkg/backup.ID) (pkg/backup.RestoreID, error)
+func (*pkg/backup.Service).Status(ctx context.Context, id pkg/backup.ID) (pkg/backup.Record, int64, error)
 func (*pkg/backup.Service).UnverifiedKeyLimit() int
 func (*pkg/backup.Service).Work(ctx context.Context)
 func (*pkg/backup.TableWriter).Close() (pkg/backup.PortableFile, error)
@@ -3210,6 +3212,7 @@ func (*pkg/workspace.Service).StateVersionWorkspace(ctx context.Context, id pkg/
 func (*pkg/workspace.Service).Unlock(ctx context.Context, id pkg/workspace.ID, holder string) (pkg/workspace.Workspace, error)
 func (*pkg/workspace.Service).UnlockLock(ctx context.Context, id pkg/workspace.ID, lockID string, holder string) (pkg/workspace.Workspace, error)
 func (*pkg/workspace.Service).Upload(ctx context.Context, id pkg/workspace.StateVersionID, tok internal/token.Token, content io.Reader) (pkg/workspace.StateVersion, error)
+func (*pkg/workspace.Service).UploadActor(ctx context.Context, id pkg/workspace.StateVersionID) (pkg/workspace.UploadActor, error)
 func (*pkg/workspace.Service).WriteState(ctx context.Context, id pkg/workspace.ID, in pkg/workspace.StreamInput, auth pkg/workspace.StreamAuthority, body io.Reader) (pkg/workspace.StateVersion, error)
 func (*pkg/workspace.TouchedBaseError).Error() string
 func (*pkg/workspace.TouchedBaseError).Is(target error) bool
@@ -4377,9 +4380,11 @@ func pkg/inventory.ValidLabelValue(s string) bool
 func pkg/inventory.ValidStateList() string
 func pkg/inventory/inventorytest.RunHistory(t *testing.T, newFixture func(t *testing.T) pkg/inventory/inventorytest.Fixture)
 func pkg/ipallow.DecodeList(s string) (pkg/ipallow.List, error)
+func pkg/ipallow.LockEntry(on bool, name pkg/namespace.Name) pkg/audit.Conditional
 func pkg/ipallow.NewGate(next pkg/identity.Authorizer, rules pkg/ipallow.Rules, enabled func(context.Context) (bool, error), includeBootstrap bool, onSwitchError func(context.Context, error)) (pkg/ipallow.Gate, error)
 func pkg/ipallow.NewService(cfg pkg/ipallow.Config) (*pkg/ipallow.Service, error)
 func pkg/ipallow.ParseList(items []string) (pkg/ipallow.List, error)
+func pkg/ipallow.RecordLock(ctx context.Context, store pkg/audit.ConditionalAppender, fence pkg/namespace.Fence, on bool) error
 func pkg/ipallow.SettingDeclarations() []pkg/setting.Declaration
 func pkg/job.AfterLostClaim(steps []pkg/job.Step, records []pkg/job.StepRecord, ev pkg/job.Event) (pkg/job.Event, string)
 func pkg/job.AfterOperationEnded(o *pkg/job.Orphan) (pkg/job.Event, string, error)
@@ -4467,6 +4472,7 @@ func pkg/job/jobtest.NewRecorderHarness(t *testing.T, parts pkg/job/jobtest.Reco
 func pkg/job/jobtest.NewRecorderHarnessWithRetention(t *testing.T, parts pkg/job/jobtest.RecorderParts, retention pkg/history.RetentionSettings) pkg/job/jobtest.RecorderHarness
 func pkg/job/jobtest.Run(t *testing.T, newHarness pkg/job/jobtest.Factory)
 func pkg/job/jobtest.RunArtifactSweep(t *testing.T, newHarness pkg/job/jobtest.ArtifactSweepFactory)
+func pkg/job/jobtest.RunCancelRollback(t *testing.T, setup func(*testing.T) pkg/job/jobtest.CancelFault)
 func pkg/job/jobtest.RunRecorder(t *testing.T, newHarness pkg/job/jobtest.RecorderFactory)
 func pkg/job/jobtest.RunRedactionStore(t *testing.T, newFixture pkg/job/jobtest.RedactionStoreFactory)
 func pkg/job/jobtest.RunUnitReadFailure(t *testing.T, newFixture func(t *testing.T) pkg/job/jobtest.UnitReadFailure)
@@ -5285,6 +5291,7 @@ type pkg/access.ListedGrant struct{Holder pkg/access.Holder; Grant pkg/access.Gr
 type pkg/access.Maker struct{ID string; Subject string}
 type pkg/access.Membership struct{AddedAt time.Time; RemovedAt *time.Time; PrincipalID string; PrincipalSubject string; Source string; SourceID string; Suspended bool}
 type pkg/access.NamespaceDefault struct{Collection pkg/collection.Collection; Rules []pkg/collection.Rule; Entry pkg/audit.Entry}
+type pkg/access.NamespaceGrants struct{Grants []pkg/access.Grant; Default *pkg/access.NamespaceDefault}
 type pkg/access.Namespaces interface{GetNamespace(ctx context.Context, name pkg/namespace.Name) (pkg/namespace.Namespace, error)}
 type pkg/access.ObjectKind string
 type pkg/access.ObjectsPage struct{Action pkg/identity.Action; NextCursor string; Objects []pkg/identity.Object; Excluded []pkg/namespace.Name; Total int64; All bool}
@@ -5296,7 +5303,8 @@ type pkg/access.Reach struct{}
 type pkg/access.ReachConfig struct{Grants pkg/access.GrantLookups; Roles pkg/access.RoleStore; Callers pkg/access.Callers; Principals pkg/access.PrincipalNamespaces; Collections pkg/access.UnitCollections; Units pkg/access.Units; Settings pkg/access.Settings; Now func() time.Time}
 type pkg/access.ReachReads interface{CollectionID(ctx context.Context, collection pkg/identity.Object) (string, bool, error); CollectionOf(ctx context.Context, unit pkg/identity.Object) (string, bool, error); GetPrincipal(ctx context.Context, id string) (pkg/principal.Principal, error); GetPrincipalBySubject(ctx context.Context, subject string) (pkg/principal.Principal, error); ListNamespacePrincipals(ctx context.Context, ns pkg/namespace.Name, q pkg/principal.Query) ([]pkg/principal.Principal, int64, error); UnitID(ctx context.Context, obj pkg/identity.Object) (string, bool, error); UnitObjects(ctx context.Context, ids []string) (map[string]pkg/identity.Object, error); pkg/access.GrantReads}
 type pkg/access.ReachRefusal interface{MissingActions() []pkg/access.HeldAction; error}
-type pkg/access.RecordingCreator interface{CreateNamespaceWithGrantRecording(ctx context.Context, ns pkg/namespace.Namespace, g pkg/access.Grant, e pkg/audit.Entry, rec pkg/audit.Conditional) error}
+type pkg/access.RecordingCreator interface{CreateNamespaceWithGrantsRecording(ctx context.Context, ns pkg/namespace.Namespace, initial pkg/access.NamespaceGrants, e pkg/audit.Entry, rec pkg/audit.Conditional) error}
+type pkg/access.RecordingOptions struct{Options pkg/access.CreateOptions; Record pkg/audit.Conditional}
 type pkg/access.ReviewEntry struct{InheritedFrom *pkg/identity.Object; EffectiveUntil *time.Time; EffectiveFrom time.Time; ObjectState string; Holder string; Source string; Rule string; Row pkg/access.ReviewRow; CanGrantAccess bool}
 type pkg/access.ReviewKey struct{ID string; MemberID string; AtMs int64; MemberAtMs int64}
 type pkg/access.ReviewPage struct{AsOf *time.Time; Total *int64; NextCursor string; Entries []pkg/access.ReviewEntry}
@@ -5478,7 +5486,7 @@ type pkg/backup.PortableSink func(path string) (io.WriteCloser, error)
 type pkg/backup.PortableStager interface{StagePortable(ctx context.Context, open pkg/backup.PortableOpener, want pkg/backup.Summary, files []pkg/backup.PortableFile, opts pkg/backup.StageOptions) (pkg/backup.Summary, error)}
 type pkg/backup.PortableTable struct{Table string; OrderBy []string; Columns []pkg/backup.Column}
 type pkg/backup.Record struct{StartedAt time.Time; EndedAt time.Time; ID pkg/backup.ID; Target string; Error string; State pkg/backup.State; Attempt string}
-type pkg/backup.Registry interface{CreateBackup(ctx context.Context, r pkg/backup.Record) error; FailEndedBackups(ctx context.Context, endedAt time.Time) (int, error); FinishBackup(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.ID, state pkg/backup.State, errText string, endedAt time.Time, attempt string) (pkg/backup.Record, error); GetBackup(ctx context.Context, id pkg/backup.ID) (pkg/backup.Record, error); ListBackups(ctx context.Context) ([]pkg/backup.Record, error); RecordBackupAttempt(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.ID, attempt string) error; StartBackup(ctx context.Context, r pkg/backup.Record, start pkg/durable.StartRequest) error; StartBackupClaimed(ctx context.Context, r pkg/backup.Record, start pkg/durable.StartRequest, claim pkg/durable.StartClaim) (pkg/durable.Operation, error)}
+type pkg/backup.Registry interface{CreateBackup(ctx context.Context, r pkg/backup.Record) error; FailEndedBackups(ctx context.Context, endedAt time.Time) (int, error); FinishBackup(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.ID, state pkg/backup.State, errText string, endedAt time.Time, attempt string) (pkg/backup.Record, error); RecordBackupAttempt(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.ID, attempt string) error; StartBackup(ctx context.Context, r pkg/backup.Record, start pkg/durable.StartRequest) error; StartBackupClaimed(ctx context.Context, r pkg/backup.Record, start pkg/durable.StartRequest, claim pkg/durable.StartClaim) (pkg/durable.Operation, error); pkg/backup.RegistryReader}
 type pkg/backup.RegistryFileCollector struct{}
 type pkg/backup.RegistryFileEntry struct{SHA256 string "json:\"sha256\""; Size int64 "json:\"size\""; Release string "json:\"release\""; Version string "json:\"version\""}
 type pkg/backup.RegistryFileLimit string
@@ -5486,6 +5494,7 @@ type pkg/backup.RegistryFileReport struct{Count int "json:\"count\""; TotalBytes
 type pkg/backup.RegistryFileSection struct{Version int "json:\"version\""; Files []pkg/backup.RegistryFileEntry "json:\"files\""}
 type pkg/backup.RegistryFileStore interface{Has(ctx context.Context, key string) (bool, error); Read(ctx context.Context, key string) ([]byte, error); Remove(ctx context.Context, key string) error; Write(ctx context.Context, key string, content []byte) error}
 type pkg/backup.RegistryFilesTooLargeError struct{Release string; Version string; Limit pkg/backup.RegistryFileLimit; Size int64; Total int64; Max int64}
+type pkg/backup.RegistryReader interface{GetBackup(ctx context.Context, id pkg/backup.ID) (pkg/backup.Record, error); GetBackupStatus(ctx context.Context, id pkg/backup.ID) (pkg/backup.Record, int64, error); ListBackups(ctx context.Context) ([]pkg/backup.Record, error)}
 type pkg/backup.RestoreConfig struct{Live pkg/backup.RestoreLive; Operations pkg/durable.Store; Backups *pkg/backup.Service; Maintenance pkg/backup.RestoreMaintenance; Blobs pkg/blob.Store; Leases pkg/backup/blobguard.Leases; Target pkg/blob.Store; Key pkg/secret.Wrapper; Installation string; AfterApply func(ctx context.Context) error; Admit func(ctx context.Context) error; AllowDevBackups bool; AllowDevHint string; Owner string; Lease time.Duration; CleanupLockWait time.Duration; RetryBase time.Duration; Now func() time.Time; Logger *log/slog.Logger; AccessSetting func(ctx context.Context) (string, error); AccessSettingStatic func(ctx context.Context) (bool, error)}
 type pkg/backup.RestoreEnd struct{ID pkg/backup.RestoreID; State pkg/backup.RestoreState; Error string; EndedAt time.Time; DevReport *pkg/backup.DevStripReport; LeaveMaintenance bool}
 type pkg/backup.RestoreErrorCode string
@@ -6201,6 +6210,7 @@ type pkg/job/jobtest.AllowAll struct{}
 type pkg/job/jobtest.ArtifactSeed struct{Namespace pkg/namespace.Name; Plan pkg/job.PlanRef; Chunks int}
 type pkg/job/jobtest.ArtifactSweepFactory func(t *testing.T) pkg/job/jobtest.ArtifactSweepHarness
 type pkg/job/jobtest.ArtifactSweepHarness struct{pkg/job/jobtest.RecorderHarness; Names pkg/job.ArtifactKeyStore; Clock pkg/blob.DatabaseClock; Audit pkg/audit.ServerStore}
+type pkg/job/jobtest.CancelFault struct{pkg/job/jobtest.Harness; Fail func(); Restore func()}
 type pkg/job/jobtest.Domain interface{AuditEntries(ctx context.Context, ns pkg/namespace.Name) ([]pkg/audit.Entry, error); BumpFence(ctx context.Context, fence pkg/namespace.Fence) (pkg/namespace.Fence, error); CreateNamespace(ctx context.Context, name pkg/namespace.Name) (pkg/namespace.Fence, error); CreatePrincipal(ctx context.Context, subject string, kind pkg/identity.Kind) error; CreateUnit(ctx context.Context, fence pkg/namespace.Fence, tool string, name string) (pkg/identity.Object, error); DamageJobBody(ctx context.Context, id pkg/job.ID) error; PutManualLock(ctx context.Context, fence pkg/namespace.Fence, target pkg/manuallock.Target, holder string, reason string) error; RecordStepBegin(ctx context.Context, pc pkg/job.PhaseClaim, r pkg/job.StepRecord) error; RemoveManualLock(ctx context.Context, fence pkg/namespace.Fence, target pkg/manuallock.Target) error; RemoveUnit(ctx context.Context, fence pkg/namespace.Fence, unit pkg/identity.Object) error; RenameUnit(ctx context.Context, fence pkg/namespace.Fence, unit pkg/identity.Object, newName string) (pkg/identity.Object, error)}
 type pkg/job/jobtest.Factory func(t *testing.T) pkg/job/jobtest.Harness
 type pkg/job/jobtest.Harness struct{Jobs pkg/job.Store; Durable pkg/durable.Store; Freezes pkg/job.FreezeStore; Claimer pkg/job.Claimer; Namespaces pkg/job.NamespaceReader; Domain pkg/job/jobtest.Domain; WriteState pkg/job/jobtest.StateWriter; FailAudit func(t *testing.T); AgeJob func(t *testing.T, id pkg/job.ID, by time.Duration); Claims pkg/workspace.ClaimStore}
@@ -7478,6 +7488,7 @@ type pkg/workspace.StreamAuthority struct{Allow pkg/namespace.Overrides; Record 
 type pkg/workspace.StreamInput struct{Holder string; LockID string; MD5 string}
 type pkg/workspace.SweepAccess struct{Principal pkg/identity.Principal; Authorizer pkg/identity.Authorizer; Audit pkg/audit.ServerStore}
 type pkg/workspace.TouchedBaseError struct{Version pkg/workspace.StateVersionID}
+type pkg/workspace.UploadActor struct{Workspace pkg/workspace.ID; Holder string; Job string}
 type pkg/workspace.UploadReceipt struct{MD5 [16]byte; Size int64}
 type pkg/workspace.VersionReader interface{Open(ctx context.Context, sv pkg/workspace.StateVersion) (io.ReadCloser, error); ReadState(ctx context.Context, id pkg/workspace.StateVersionID) (pkg/workspace.StateVersion, error)}
 type pkg/workspace.VersionSelector struct{Latest bool; ID pkg/workspace.StateVersionID}
@@ -7503,6 +7514,7 @@ var pkg/access.ErrLastSiteAdministrator error
 var pkg/access.ErrMissingDependency error
 var pkg/access.ErrNoReview error
 var pkg/access.ErrNotFound error
+var pkg/access.ErrRecordingUnsupported error
 var pkg/access.ErrReviewSource error
 var pkg/access.ErrStoredSource error
 var pkg/access.ErrUnitMissing error
@@ -8352,6 +8364,7 @@ var pkg/workspace.ErrNoState error
 var pkg/workspace.ErrNoStateAt error
 var pkg/workspace.ErrNotFound error
 var pkg/workspace.ErrNotLocked error
+var pkg/workspace.ErrOutsideClaim error
 var pkg/workspace.ErrOverrideRefused error
 var pkg/workspace.ErrPendingState error
 var pkg/workspace.ErrPlacementUnsupported error

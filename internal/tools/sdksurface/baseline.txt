@@ -20,6 +20,7 @@ pkg/access: LimitKind is not reachable
 pkg/access: LimitRef is not reachable
 pkg/access: Maker is not reachable
 pkg/access: Membership is not reachable
+pkg/access: NamespaceGrants is not reachable
 pkg/access: Namespaces is not reachable
 pkg/access: ObjectKind is not reachable
 pkg/access: ObjectsPage is not reachable
@@ -31,6 +32,7 @@ pkg/access: Reach is not reachable
 pkg/access: ReachConfig is not reachable
 pkg/access: ReachReads is not reachable
 pkg/access: RecordingCreator is not reachable
+pkg/access: RecordingOptions is not reachable
 pkg/access: ReviewEntry is not reachable
 pkg/access: ReviewKey is not reachable
 pkg/access: ReviewPage is not reachable
@@ -163,6 +165,7 @@ pkg/backup: RegistryFileCollector is not reachable
 pkg/backup: RegistryFileLimit is not reachable
 pkg/backup: RegistryFileReport is not reachable
 pkg/backup: RegistryFileStore is not reachable
+pkg/backup: RegistryReader is not reachable
 pkg/backup: RestoreConfig is not reachable
 pkg/backup: RestoreEnd is not reachable
 pkg/backup: RestoreLive is not reachable
@@ -475,6 +478,7 @@ pkg/job/jobtest: AllowAll is not reachable
 pkg/job/jobtest: ArtifactSeed is not reachable
 pkg/job/jobtest: ArtifactSweepFactory is not reachable
 pkg/job/jobtest: ArtifactSweepHarness is not reachable
+pkg/job/jobtest: CancelFault is not reachable
 pkg/job/jobtest: Domain is not reachable
 pkg/job/jobtest: Factory is not reachable
 pkg/job/jobtest: Harness is not reachable
