@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/triggerlimit"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -84,8 +85,8 @@ func (m *mem) Put(_ context.Context, t trigger.Trigger, fence namespace.Fence, e
 
 	k := key{ns: t.Unit.Namespace, id: t.ID}
 
-	if old, ok := m.triggers[k]; ok && (old.Unit != t.Unit || old.Kind != t.Kind) {
-		return fmt.Errorf("%w: a trigger keeps its unit and its kind", trigger.ErrInvalid)
+	if err := m.checkCaps(k, t); err != nil {
+		return err
 	}
 
 	// A stored row that fails Validate starts no plan, so it is no edge.
@@ -420,4 +421,34 @@ func TestConformance(t *testing.T) {
 			},
 		}
 	})
+}
+
+func (m *mem) checkCaps(k key, tr trigger.Trigger) error {
+	old, found := m.triggers[k]
+	if found && (old.Unit != tr.Unit || old.Kind != tr.Kind) {
+		return fmt.Errorf("%w: a trigger keeps its unit and its kind", trigger.ErrInvalid)
+	}
+
+	units, followers := m.countAssignments(tr)
+	if !found && units >= triggerlimit.UnitDefault {
+		return &trigger.LimitError{Limit: triggerlimit.UnitDefault, Followers: false}
+	}
+	if tr.Kind == trigger.KindFollows && old.Source != tr.Source && followers >= triggerlimit.SourceDefault {
+		return &trigger.LimitError{Limit: triggerlimit.SourceDefault, Followers: true}
+	}
+	return nil
+}
+
+func (m *mem) countAssignments(tr trigger.Trigger) (int, int) {
+	var units, followers int
+	for id := range m.triggers {
+		row := m.triggers[id]
+		if row.Unit == tr.Unit {
+			units++
+		}
+		if row.Kind == trigger.KindFollows && row.Source == tr.Source {
+			followers++
+		}
+	}
+	return units, followers
 }

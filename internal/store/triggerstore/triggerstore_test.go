@@ -9,6 +9,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/cron"
 	"opendustpan.org/opendustpan/internal/store/triggerstore"
+	"opendustpan.org/opendustpan/internal/triggerlimit"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -447,10 +448,11 @@ func TestCheckDeleteAndGet(t *testing.T) {
 // memTx is a triggerstore.Tx over a map. It counts the calls, so a test can
 // see which step ran.
 type memTx struct {
-	rows    map[string]triggerstore.Row
-	upserts int
-	removes int
-	moves   int
+	settings map[string]string
+	rows     map[string]triggerstore.Row
+	upserts  int
+	removes  int
+	moves    int
 	// clock is the clock of the store. newMemTx sets a fixed time, and a test
 	// that cares about the clock replaces it.
 	clock time.Time
@@ -460,7 +462,8 @@ type memTx struct {
 
 func newMemTx(triggers ...trigger.Trigger) *memTx {
 	m := &memTx{
-		rows: map[string]triggerstore.Row{}, upserts: 0, removes: 0, moves: 0,
+		settings: map[string]string{},
+		rows:     map[string]triggerstore.Row{}, upserts: 0, removes: 0, moves: 0,
 		clock: time.UnixMilli(1_700_000_000_000).UTC(), stale: false,
 	}
 	for i := range triggers {
@@ -916,5 +919,66 @@ func TestApplyClaimRefusesASlotLaterThanTheClockOfTheStore(t *testing.T) {
 	_, err := triggerstore.ApplyClaim(t.Context(), tx, claimAt(far))
 	if !errors.Is(err, trigger.ErrInvalid) || tx.moves != 0 || tx.rows["s1"].NextSlotMs != before {
 		t.Fatalf("claim of a slot in 2100 = %v, moves %d, want ErrInvalid and no move", err, tx.moves)
+	}
+}
+
+func (m *memTx) Limits(context.Context) (map[string]string, error) {
+	return m.settings, nil
+}
+
+func (m *memTx) CountUnit(_ context.Context, u graph.Unit) (int64, error) {
+	var n int64
+	for id := range m.rows {
+		if triggerstore.Stored(m.rows[id]).Unit == u {
+			n++
+		}
+	}
+	return n, nil
+}
+
+func (m *memTx) CountFollowers(_ context.Context, u graph.Unit) (int64, error) {
+	var n int64
+	for id := range m.rows {
+		if triggerstore.Stored(m.rows[id]).Source == u {
+			n++
+		}
+	}
+	return n, nil
+}
+
+func TestApplyPutReadsChangedCaps(t *testing.T) {
+	t.Parallel()
+	a, b, c := unitA(), unitB(), unitC()
+	original := follows("f1", a, b)
+	tx := newMemTx(original, review("r1", a), follows("f2", c, b))
+	put := func(tr trigger.Trigger) error {
+		return triggerstore.ApplyPut(t.Context(), tx, tr, time.UnixMilli(5000), nil)
+	}
+	tx.settings[triggerlimit.UnitKey] = "1"
+	tx.settings[triggerlimit.SourceKey] = "1"
+	if err := put(original); err != nil {
+		t.Fatalf("unchanged above lowered limits: %v", err)
+	}
+	if err := put(review("r2", a)); !errors.Is(err, trigger.ErrInvalid) {
+		t.Fatalf("add above unit limit: %v", err)
+	}
+	tx.settings[triggerlimit.UnitKey] = "3"
+	if err := put(review("r2", a)); err != nil {
+		t.Fatalf("raise unit limit: %v", err)
+	}
+	if err := put(follows("f3", a, c)); !errors.Is(err, trigger.ErrInvalid) {
+		t.Fatalf("full unit: %v", err)
+	}
+	tx.settings[triggerlimit.UnitKey] = "4"
+	if err := put(follows("f3", a, b)); !errors.Is(err, trigger.ErrInvalid) {
+		t.Fatalf("add above source limit: %v", err)
+	}
+	tx.settings[triggerlimit.SourceKey] = "3"
+	if err := put(follows("f3", a, b)); err != nil {
+		t.Fatalf("raise source limit: %v", err)
+	}
+	tx.settings[triggerlimit.SourceKey] = "broken"
+	if err := put(original); err == nil || tx.upserts != 3 {
+		t.Fatalf("bad stored limit: %v, writes %d", err, tx.upserts)
 	}
 }

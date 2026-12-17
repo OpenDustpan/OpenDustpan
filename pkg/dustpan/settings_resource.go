@@ -3,8 +3,10 @@ package dustpan
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/triggerlimit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/ipallow"
@@ -66,6 +68,19 @@ func decisionRecordRetentionDeclaration() setting.Declaration {
 	}
 }
 
+// triggerLimitDeclaration uses the same bounds as the trigger write.
+func triggerLimitDeclaration(key string, fallback int, doc string) setting.Declaration {
+	return setting.Declaration{
+		Key: key, Level: setting.LevelInstallation, Kind: setting.KindInt, Default: strconv.Itoa(fallback),
+		Secret: false, Database: true, StaticCredentialHost: false, Apply: setting.ApplyLive,
+		Check: func(value string) error {
+			_, err := triggerlimit.Parse(value)
+			return err
+		},
+		ReducesSecurity: nil, Doc: doc, Limit: 0,
+	}
+}
+
 // settingDeclarations returns the declarations of the settings resource: the
 // declarations of WithSettings and the settings that the server declares
 // itself.
@@ -90,7 +105,11 @@ func settingDeclarations(cfg *settings) []setting.Declaration {
 	}
 
 	out = append(out, decisionRecordRetentionDeclaration(), drainPeriodDeclaration(cfg.drainPeriod),
-		setting.FreshAuthEnabledDeclaration())
+		setting.FreshAuthEnabledDeclaration(),
+		triggerLimitDeclaration(triggerlimit.UnitKey, triggerlimit.UnitDefault,
+			"The maximum number of triggers on one unit. A lower limit keeps existing triggers."),
+		triggerLimitDeclaration(triggerlimit.SourceKey, triggerlimit.SourceDefault,
+			"The maximum number of followers of one source unit. A lower limit keeps existing followers."))
 
 	return out
 }
@@ -110,8 +129,9 @@ type settingsConfig struct {
 //
 // The static layer holds the values that a flag, an environment variable or
 // the configuration file give. It wins over the database layer and locks the
-// setting. Nil means no static value. A declaration that is not valid, or a key
-// that two declarations share, makes NewServer fail.
+// setting. Trigger limits accept only database values. NewServer refuses
+// a static value for either limit. Nil means no static value. A declaration
+// that is not valid, or a key that two declarations share, makes NewServer fail.
 func WithSettings(store setting.Store, declarations []setting.Declaration, static setting.Static) Option {
 	return func(o *settings) {
 		o.settingsConfig = settingsConfig{store: store, declarations: declarations, static: static}
@@ -122,6 +142,16 @@ func WithSettings(store setting.Store, declarations []setting.Declaration, stati
 func checkSettingDeclarations(cfg *settings) error {
 	if cfg.settingsConfig.store == nil {
 		return nil
+	}
+
+	// A trigger save reads its limits in the write transaction. A static
+	// override would let the API advertise a limit that the store cannot see.
+	if static := cfg.settingsConfig.static; static != nil {
+		for _, key := range []string{triggerlimit.UnitKey, triggerlimit.SourceKey} {
+			if _, ok := static.Lookup(key); ok {
+				return fmt.Errorf("%w: set %s through the installation settings API only", ErrInvalidOption, key)
+			}
+		}
 	}
 
 	if _, err := setting.NewRegistry(settingDeclarations(cfg)); err != nil {
