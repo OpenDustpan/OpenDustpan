@@ -90,7 +90,7 @@ func (h *Handler) storeSweepReport(r *http.Request, c *call, sp *sessionPhase) e
 	// store reads without a bound.
 	bounded := &sweepBoundReader{source: r.Body, limit: unmanaged.MaxReportBytes, seen: 0}
 	body := &signedHashReader{
-		source: bounded, digest: sha256.New(), signed: c.contentSHA256, checked: false, matched: false,
+		source: bounded, digest: sha256.New(), signed: c.contentSHA256, failed: nil, checked: false, matched: false,
 	}
 	if err := h.sweeps.Report(r.Context(), sp.claim.Claim, sp.claim.Fence, body); err != nil {
 		return fmt.Errorf("sweep report: %w", err)
@@ -304,6 +304,7 @@ type signedHashReader struct {
 	source io.Reader
 	digest hash.Hash
 	signed []byte
+	failed error
 	// checked is true after the reader compared the digest once.
 	checked bool
 	// matched is true when that comparison found the signed hash.
@@ -313,6 +314,12 @@ type signedHashReader struct {
 // Read implements io.Reader. The end of the stream returns ErrBadProof when the
 // body does not have the signed hash.
 func (s *signedHashReader) Read(p []byte) (int, error) {
+	// A retry after a broken stream must never reach a clean EOF and
+	// validate the digest of a prefix that happened to match.
+	if s.failed != nil {
+		return 0, s.failed
+	}
+
 	n, err := s.source.Read(p)
 	if n > 0 {
 		_, _ = s.digest.Write(p[:n])
@@ -322,7 +329,9 @@ func (s *signedHashReader) Read(p []byte) (int, error) {
 	case err == nil:
 		return n, nil
 	case err != io.EOF:
-		return n, fmt.Errorf("read the sweep report: %w", err)
+		s.failed = fmt.Errorf("read the sweep report: %w", err)
+
+		return n, s.failed
 	case s.checked:
 		return n, io.EOF
 	default:
