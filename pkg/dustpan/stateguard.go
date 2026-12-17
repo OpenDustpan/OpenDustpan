@@ -436,6 +436,13 @@ func (s principalSubjects) Subject(ctx context.Context, p identity.Principal) (g
 		return gate.Subject{}, fmt.Errorf("principal %q: %w", p.Subject, err)
 	}
 
+	// A request label cannot make a disabled or unsupported stored principal
+	// eligible. Only the bootstrap path without a record may omit the stored kind.
+	stored, err := principal.ParseKind(string(record.Kind))
+	if err != nil || stored == principal.KindAgent || !record.DisabledAt.IsZero() {
+		return gate.Subject{}, identity.ErrDenied
+	}
+
 	groups, err := groupsOf(ctx, s.principals, record.ID)
 	if err != nil {
 		return gate.Subject{}, err
@@ -463,8 +470,7 @@ func subjectKind(k identity.Kind) (gate.PrincipalKind, error) {
 	case identity.KindService, identity.KindWorkload:
 		return gate.PrincipalService, nil
 	case identity.KindAgent:
-		// The gates have no kind of subject for an agent yet. Until a gate
-		// names it, the gates deny it: fail closed.
+		// An agent label alone does not establish a delegated action.
 		return "", fmt.Errorf("%w: the gates do not know an agent principal", identity.ErrDenied)
 	default:
 		return "", fmt.Errorf("%w: the gates do not know the principal kind %q", identity.ErrDenied, k)

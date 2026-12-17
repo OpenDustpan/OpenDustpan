@@ -51,6 +51,9 @@ func (swSubjects) Subject(_ context.Context, p identity.Principal) (gate.Subject
 	}
 
 	switch p.Subject {
+	case "dusty":
+		// Supply a resolved gate fact, independent of credential issuance.
+		s.Kind = gate.PrincipalAgent
 	case "ci":
 		s.Kind, s.Credential = gate.PrincipalService, gate.CredentialTrustToken
 	case "runner", "runner-apply", "runner-plan", "runner-other":
@@ -445,6 +448,7 @@ func (tc swCase) bySubject(subject string) swCase {
 }
 
 func swCases() []swCase {
+	noAgent := newSWGate(atUnit, "no-agent", `context.principal.kind == "agent"`, gate.OutcomeDeny, "no agents")
 	lock := `context.operation.kind == "lock"`
 	broken := `context.unit.nothing == "x"`
 
@@ -465,6 +469,15 @@ func swCases() []swCase {
 
 	return []swCase{
 		allowCase("no gate allows", gate.ResultAllow),
+		refuseCase(
+			"agent gate denies an agent",
+			gate.ErrDenied,
+			gate.ResultDeny,
+			"no agents",
+			noAgent,
+		).bySubject("dusty"),
+		allowCase("agent gate skips a person", gate.ResultAllow, noAgent),
+		allowCase("agent gate skips a service", gate.ResultAllow, noAgent).bySubject("ci"),
 		refuseCase("an enforced deny that matches refuses and names the facts", gate.ErrDenied, gate.ResultDeny,
 			"Locks of prod stop: team=core",
 			newSWGate(atUnit, "no-lock", lock, gate.OutcomeDeny, "Locks of {{unit.collection}} stop: {{unit.labels}}")),
