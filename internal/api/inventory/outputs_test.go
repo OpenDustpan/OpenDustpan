@@ -93,16 +93,18 @@ type outputsFixture struct {
 
 func newOutputsFixture(t *testing.T, authz identity.Authorizer) outputsFixture {
 	t.Helper()
-	return newOutputsFixtureWith(t, authz, subjectAuthenticator{}, nil)
+	return newOutputsFixtureWith(t, authz, subjectAuthenticator{}, nil, nil)
 }
 
-// newOutputsFixtureWith returns the fixture with an authenticator, and with
-// the job checks of jobReads when it is not nil.
+// newOutputsFixtureWith returns the fixture with an authenticator, with the
+// job checks of jobReads when it is not nil, and with now as the clock of the
+// checker (nil means time.Now).
 func newOutputsFixtureWith(
 	t *testing.T,
 	authz identity.Authorizer,
 	authn identity.Authenticator,
 	jobReads func(coreinventory.Reader) *outputsharesvc.JobReads,
+	now func() time.Time,
 ) outputsFixture {
 	t.Helper()
 
@@ -140,7 +142,7 @@ func newOutputsFixtureWith(
 	checker, err := outputsharesvc.NewChecker(outputsharesvc.CheckerConfig{
 		JobReads:   jobs,
 		Authorizer: authz, States: states, Namespaces: nsSvc, Audit: auditStore,
-		Logger: slog.New(slog.DiscardHandler), Now: nil,
+		Logger: slog.New(slog.DiscardHandler), Now: now,
 	})
 	if err != nil {
 		t.Fatalf("checker: %v", err)
