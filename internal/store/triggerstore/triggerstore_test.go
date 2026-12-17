@@ -458,6 +458,9 @@ type memTx struct {
 	clock time.Time
 	// stale makes MoveNextSlot see a stored slot other than the one it is given.
 	stale bool
+	// limitsErr, unitErr and followErr, when set, are the errors of Limits,
+	// CountUnit and CountFollowers.
+	limitsErr, unitErr, followErr error
 }
 
 func newMemTx(triggers ...trigger.Trigger) *memTx {
@@ -465,6 +468,7 @@ func newMemTx(triggers ...trigger.Trigger) *memTx {
 		settings: map[string]string{},
 		rows:     map[string]triggerstore.Row{}, upserts: 0, removes: 0, moves: 0,
 		clock: time.UnixMilli(1_700_000_000_000).UTC(), stale: false,
+		limitsErr: nil, unitErr: nil, followErr: nil,
 	}
 	for i := range triggers {
 		m.rows[string(triggers[i].ID)] = triggerstore.RowOf(triggers[i], 1)
@@ -923,10 +927,16 @@ func TestApplyClaimRefusesASlotLaterThanTheClockOfTheStore(t *testing.T) {
 }
 
 func (m *memTx) Limits(context.Context) (map[string]string, error) {
+	if m.limitsErr != nil {
+		return nil, m.limitsErr
+	}
 	return m.settings, nil
 }
 
 func (m *memTx) CountUnit(_ context.Context, u graph.Unit) (int64, error) {
+	if m.unitErr != nil {
+		return 0, m.unitErr
+	}
 	var n int64
 	for id := range m.rows {
 		if triggerstore.Stored(m.rows[id]).Unit == u {
@@ -937,6 +947,9 @@ func (m *memTx) CountUnit(_ context.Context, u graph.Unit) (int64, error) {
 }
 
 func (m *memTx) CountFollowers(_ context.Context, u graph.Unit) (int64, error) {
+	if m.followErr != nil {
+		return 0, m.followErr
+	}
 	var n int64
 	for id := range m.rows {
 		if triggerstore.Stored(m.rows[id]).Source == u {
@@ -980,5 +993,36 @@ func TestApplyPutReadsChangedCaps(t *testing.T) {
 	tx.settings[triggerlimit.SourceKey] = "broken"
 	if err := put(original); err == nil || tx.upserts != 3 {
 		t.Fatalf("bad stored limit: %v, writes %d", err, tx.upserts)
+	}
+}
+
+// errTxRead is a read failure of the transaction.
+var errTxRead = errors.New("read failed")
+
+// TestApplyPutFailsClosedOnLimitReadErrors checks that a save that cannot read
+// a limit or a count writes nothing and returns the read error.
+func TestApplyPutFailsClosedOnLimitReadErrors(t *testing.T) {
+	t.Parallel()
+
+	a, b, c := unitA(), unitB(), unitC()
+	for _, tc := range []struct {
+		name string
+		set  func(*memTx)
+		put  trigger.Trigger
+	}{
+		{"limits", func(m *memTx) { m.limitsErr = errTxRead }, review("r2", a)},
+		{"unit count", func(m *memTx) { m.unitErr = errTxRead }, review("r2", a)},
+		{"follower count", func(m *memTx) { m.followErr = errTxRead }, follows("f1", a, c)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			tx := newMemTx(follows("f1", a, b))
+			tc.set(tx)
+			err := triggerstore.ApplyPut(t.Context(), tx, tc.put, time.UnixMilli(5000), nil)
+			if !errors.Is(err, errTxRead) || tx.upserts != 0 {
+				t.Fatalf("ApplyPut = %v, writes %d, want the read error and no write", err, tx.upserts)
+			}
+		})
 	}
 }
