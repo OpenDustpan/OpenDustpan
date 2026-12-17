@@ -20,8 +20,8 @@ import (
 //
 // It returns an error that wraps ErrInvalid for a default whose count or
 // window is not valid (a row from another version, or from a restore), and an
-// error that wraps ErrUnavailable for a default that holds an Unless body,
-// because only the gate engine can decide an exemption. A caller that gets an
+// error that wraps ErrUnavailable for user IDs with no names or for an
+// Unless body. Only the gate engine can decide an exemption. A caller that gets an
 // error refuses the change: no default is skipped.
 //
 // Defense in depth: the service and the store validate a default at save.
@@ -37,18 +37,8 @@ func DefaultRequirements(defaults []ApprovalDefault) ([]Requirement, error) {
 	for i := range defaults {
 		d := defaults[i]
 
-		if err := d.Validate(); err != nil {
-			return nil, fmt.Errorf("the approval default of %s: %w", d.Scope.Key(), err)
-		}
-
-		if d.Unless != "" {
-			name := DefaultRequirement()
-			if !d.Approvers.Empty() {
-				name = ScopedDefaultRequirement(d.Scope)
-			}
-
-			return nil, fmt.Errorf("%w: the approval default of %s sets an unless body for requirement %s. "+
-				"Jobs do not support exemptions. To start the job, remove the unless body", ErrUnavailable, d.Scope.Key(), name)
+		if err := checkRequirementDefault(d); err != nil {
+			return nil, err
 		}
 
 		if !d.Approvers.Empty() {
@@ -71,6 +61,32 @@ func DefaultRequirements(defaults []ApprovalDefault) ([]Requirement, error) {
 	}
 
 	return append([]Requirement{merged}, named...), nil
+}
+
+func checkRequirementDefault(d ApprovalDefault) error {
+	if err := d.Validate(); err != nil {
+		return fmt.Errorf("the approval default of %s: %w", d.Scope.Key(), err)
+	}
+
+	// Defense in depth: a restored default can bypass the save checks.
+	// Empty checks names only. A merge could discard IDs before the
+	// job decider can check them.
+	if len(d.Approvers.Users) == 0 && len(d.Approvers.UserIDs) != 0 {
+		return fmt.Errorf("%w: the approval default of %s has user IDs without names. Save the default again",
+			ErrUnavailable, d.Scope.Key())
+	}
+
+	if d.Unless != "" {
+		name := DefaultRequirement()
+		if !d.Approvers.Empty() {
+			name = ScopedDefaultRequirement(d.Scope)
+		}
+
+		return fmt.Errorf("%w: the approval default of %s sets an unless body for requirement %s. "+
+			"Jobs do not support exemptions. To start the job, remove the unless body", ErrUnavailable, d.Scope.Key(), name)
+	}
+
+	return nil
 }
 
 func requirementOf(name RequirementName, d ApprovalDefault) Requirement {

@@ -1197,7 +1197,7 @@ func (m *memDB) change(ctx context.Context, next *job.Job, c *job.Change, now ti
 	}
 
 	if c.Approval != nil && next.Current < len(next.Phases) {
-		next.Phases[next.Current].Approvals = append(next.Phases[next.Current].Approvals, *c.Approval)
+		next.Phases[next.Current].Approvals = append(next.Phases[next.Current].Approvals, c.Approval.Clone())
 	}
 
 	if c.Event == job.EventDispatch {
@@ -1419,8 +1419,11 @@ func copyJob(j *job.Job) job.Job {
 			out.Phases[i].Plan = &c
 		}
 
-		out.Phases[i].Gates = slices.Clone(out.Phases[i].Gates)
+		out.Phases[i].Gates = job.CloneGates(out.Phases[i].Gates)
 		out.Phases[i].Approvals = slices.Clone(out.Phases[i].Approvals)
+		for k := range out.Phases[i].Approvals {
+			out.Phases[i].Approvals[k] = out.Phases[i].Approvals[k].Clone()
+		}
 	}
 
 	return out

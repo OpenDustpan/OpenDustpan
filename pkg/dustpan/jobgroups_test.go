@@ -359,3 +359,35 @@ func TestJobGroupsRefusesADisabledPersonOnTheSQLiteStore(t *testing.T) {
 		t.Fatalf("MemberOfAny after the disable = %v, %v; want false", got, err)
 	}
 }
+
+func TestJobGroupsPrincipalIDs(t *testing.T) {
+	t.Parallel()
+
+	down := newGroupsStore()
+	down.err = errPrincipalsDown
+	wrong := newGroupsStore()
+	wrong.people["carol"] = person("bo")
+
+	for _, tc := range []struct {
+		name          string
+		store         principal.Store
+		subject, want string
+		wantErr       error
+	}{
+		{"enabled", newGroupsStore(), "carol", "prn-carol", nil},
+		{"wrong subject", wrong, "carol", "", principal.ErrInvalid},
+		{"disabled", newGroupsStore(), "dave", "", nil},
+		{"missing", newGroupsStore(), "erin", "", nil},
+		{"no store", nil, "carol", "", dustpan.ErrNoPrincipalStore},
+		{"read failure", down, "carol", "", errPrincipalsDown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := dustpan.NewJobApprovalReaders(tc.store).Principals.IDOf(t.Context(), tc.subject)
+			if got != tc.want || !errors.Is(err, tc.wantErr) {
+				t.Fatalf("IDOf = %q, %v, want %q, %v", got, err, tc.want, tc.wantErr)
+			}
+		})
+	}
+}

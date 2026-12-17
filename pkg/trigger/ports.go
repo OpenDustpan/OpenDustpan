@@ -22,13 +22,18 @@ import (
 type Store interface {
 	// Put creates the trigger t, or replaces the trigger of the same ID. A
 	// replace cannot change the unit or the kind. In one transaction it checks
-	// the fence, reads the follows triggers of the namespace, applies
+	// the fence, reads both live installation limits in one snapshot,
+	// checks any new trigger or follower against all saved rows (including
+	// disabled ones), reads the follows triggers of the namespace, applies
 	// CheckCycle, writes the trigger, and appends the audit entry e. The
 	// caller stamps the time and the actor on e.
 	//
 	// It returns:
 	//   - ErrInvalid when t.Validate fails (except for a self-follow, below),
 	//     and when a replace changes the unit or the kind.
+	//   - A *LimitError wrapping ErrInvalid if a new row exceeds the unit
+	//     limit (default 20) or a new or moved follower exceeds the source
+	//     limit (default 50). An unchanged assignment consumes no new slot.
 	//   - ErrCycle (a *CycleError) when t closes a loop of follows triggers. A
 	//     trigger that is off closes none. So switching a trigger on is
 	//     checked as a new write.

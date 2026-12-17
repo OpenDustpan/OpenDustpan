@@ -3,10 +3,9 @@
 //
 // The adapter reads the approval default of the namespace, of the collection
 // and of the unit of a job, and gives the phases that change a gate. With no
-// default set, a job needs no approval. This version expresses one
-// requirement with a count and groups. A set of defaults that needs more, or
-// that asks for something a job gate cannot enforce, makes the start fail:
-// the adapter never weakens a requirement.
+// default set, a job needs no approval. Each requirement gives one gate
+// with a count and optional groups and users. If a job gate cannot enforce
+// a requirement, the start fails.
 package jobgate
 
 import (
@@ -63,8 +62,8 @@ const PolicyVersion = "approval-defaults"
 // collection and the unit of the job. A plan phase gets none.
 //
 // It returns an error, and so the start fails, when a requirement needs more
-// than this version enforces: approvers that are users or unit owners, a fresh
-// authentication window, groups with no IDs, or an unless body. The number of
+// than this version enforces: unit owners, a fresh authentication window,
+// groups or users with no IDs, or an unless body. The number of
 // requirements has no check here: a unit has one default for each of the
 // namespace, the collection and the unit, so the defaults give at most three
 // requirements, and the job service refuses a phase with more gates than
@@ -104,7 +103,7 @@ func (d *Decider) Decide(ctx context.Context, in job.DecisionInput) (job.Decisio
 			continue
 		}
 
-		phaseGates := slices.Clone(unitGates)
+		phaseGates := job.CloneGates(unitGates)
 		for j := range phaseGates {
 			// A gate binds its approvals to the plan of the phase before.
 			phaseGates[j].BindPlan = i > 0 && kinds[i-1] == job.PhasePlan
@@ -163,11 +162,8 @@ func inChain(defaults []gate.ApprovalDefault, chain []gate.Scope) []gate.Approva
 	return out
 }
 
-// gatesOf returns the job gates for reqs, one for each requirement, with the
-// name of the requirement. A job gate holds a count and groups, and the
-// approvers of all gates of a phase are distinct people. So a gate expresses
-// one requirement of groups, and nothing else. For any other requirement it
-// returns an error that wraps gate.ErrUnavailable and says what to change.
+// gatesOf returns one gate per requirement. Decide copies the approver
+// lists for each phase before it returns the gates.
 func gatesOf(reqs []gate.Requirement) ([]job.Gate, error) {
 	out := make([]job.Gate, 0, len(reqs))
 
@@ -175,9 +171,15 @@ func gatesOf(reqs []gate.Requirement) ([]job.Gate, error) {
 		r := &reqs[i]
 
 		switch {
-		case len(r.Approvers.Users) > 0 || r.Approvers.UnitOwners:
-			return nil, fmt.Errorf("%w: the requirement %s names users or unit owners, and a job enforces "+
-				"groups only; name groups instead", gate.ErrUnavailable, r.Name)
+		case r.Approvers.UnitOwners:
+			return nil, fmt.Errorf("%w: the requirement %s names unit owners. Jobs do not support unit owners. "+
+				"Name groups or users instead", gate.ErrUnavailable, r.Name)
+		// Defense in depth: the approval default check and the job service
+		// refuse incomplete user IDs too. This check stays so that a stored
+		// default from another build cannot make a gate without IDs.
+		case len(r.Approvers.UserIDs) != len(r.Approvers.Users) || slices.Contains(r.Approvers.UserIDs, ""):
+			return nil, fmt.Errorf("%w: the requirement %s has incomplete user IDs. Save the approval default again",
+				gate.ErrUnavailable, r.Name)
 		case r.FreshAuth.Set:
 			return nil, fmt.Errorf("%w: the requirement %s asks for a fresh authentication, and a job "+
 				"approval does not enforce it; remove freshAuthSeconds", gate.ErrUnavailable, r.Name)
@@ -192,13 +194,13 @@ func gatesOf(reqs []gate.Requirement) ([]job.Gate, error) {
 			Type:       job.GateApproval,
 			Name:       string(r.Name),
 			Approvals:  r.Count,
-			Groups:     slices.Clone(r.Approvers.Groups),
-			GroupIDs:   slices.Clone(r.Approvers.GroupIDs),
+			Groups:     r.Approvers.Groups,
+			GroupIDs:   r.Approvers.GroupIDs,
 			AllowSelf:  r.AuthorMayApprove,
 			Timeout:    time.Duration(r.TimeoutSeconds) * time.Second,
 			BindPlan:   false,
-			Users:      nil,
-			UserIDs:    nil,
+			Users:      r.Approvers.Users,
+			UserIDs:    r.Approvers.UserIDs,
 			UnitOwners: false,
 			Scope:      gate.Scope{},
 		})

@@ -47,7 +47,19 @@ func approveRig(t *testing.T, policy *gate.ApproverPolicy) *rig {
 func approveRigWithGroups(t *testing.T, policy *gate.ApproverPolicy, groups job.GroupReader) *rig {
 	t.Helper()
 
+	return approveRigWithReaders(t, policy, groups, nil)
+}
+
+func approveRigWithReaders(
+	t *testing.T,
+	policy *gate.ApproverPolicy,
+	groups job.GroupReader,
+	ids job.PrincipalIDs,
+) *rig {
+	t.Helper()
+
 	return newRig(t, func(cfg *job.ServiceConfig, r *rig) {
+		cfg.Principals = ids
 		cfg.Approvers = policy
 		cfg.Groups = groups
 
@@ -190,6 +202,12 @@ func TestApproveRecordsTheVerdict(t *testing.T) {
 			}, actorOf("carol"), job.VerdictReject, job.EventRejected,
 		},
 		{"a rejection ends the job", nil, actorOf("carol"), job.VerdictReject, job.EventRejected},
+		{
+			"a rejection needs no principal reader", func(j *job.Job) {
+				g := &j.Phases[1].Gates[0]
+				g.Users, g.UserIDs = []string{"dave"}, []string{"prn-dave"}
+			}, actorOf("carol"), job.VerdictReject, job.EventRejected,
+		},
 		{"the starter may reject", nil, actorOf("alice"), job.VerdictReject, job.EventRejected},
 		{
 			"the starter counts when the gate allows it", func(j *job.Job) {
