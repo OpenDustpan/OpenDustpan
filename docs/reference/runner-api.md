@@ -101,7 +101,21 @@ is one JSON object and nothing after it, apart from whitespace. Each member
 name is exactly the name in this page, in the same letter case, and occurs one
 time. The server does not accept a member that the request does not have, or
 text that is not valid UTF-8. A body that breaks a rule gets 400 with the code
-`invalid`, and the server changes nothing.
+`invalid`. The server does not run the requested operation.
+
+For join, rotate, heartbeat, poll, claim release, plan commit, finish and
+credentials, a body that fails to decode also produces a denial in the
+installation audit log. The reason is `invalid-body`. The entry names the
+verified runner, or `unverified-runner` for join. It contains no request body.
+The server limits repeated entries.
+
+For join, rotate, heartbeat, poll, claim release and the workspace claim
+routes (register, list and renew), the server reads the body before it
+checks the proof or the token. A body that has more than 4 MiB, or that cannot
+be read, produces a denial with the action `runner.body.refused`, the subject
+`unverified-caller` and the reason `body-too-large` or `body-unreadable`. For
+plan commit, finish and credentials, the session check records the same
+refusal with the reason `body`.
 
 | Method and path | Body | Answer |
 | --- | --- | --- |
@@ -134,7 +148,8 @@ the unverified subject, the client address and one reason code, and never the
 token, its hash, the key, the proof or the text of an error. The reason code is
 one of `release` (no release header, a release that does not parse, or a release
 outside the skew), `body` (the body cannot be read, or has more than 4 MiB),
-`body-decode` (the body is not a valid request: see the rules of a request body), `token-form` (the token has no
+`body-decode` (the body breaks a request rule, including a repeated
+`stepUser` key), `token-form` (the token has no
 handoff prefix, or is too long), `key` (the key is not an Ed25519 key),
 `launcher-release` (the release in the body does not parse, or is outside the
 skew), `challenge` (the signature of the session challenge does not match the
@@ -143,7 +158,8 @@ key), `proof-header` (the proof header is missing or does not parse), `proof-key
 (the server saw the nonce before), `session-store` (the store cannot keep the
 nonce) and one reason of a step user. The reasons of a step user are
 `step-user-null`, `step-user-empty`, `step-user-type`, `step-user-key-unknown`,
-`step-user-key-duplicate`, `step-user-key-missing`, `step-user-nested`,
+`step-user-key-duplicate` (a backup check: the body rules refuse a repeated
+key first, with `body-decode`), `step-user-key-missing`, `step-user-nested`,
 `step-user-sign`, `step-user-fraction`, `step-user-exponent`,
 `step-user-leading-zero`, `step-user-not-number`, `step-user-range` (above
 4294967294), `step-user-invalid` (user 0 or group 0) and `step-user-proxy` (a

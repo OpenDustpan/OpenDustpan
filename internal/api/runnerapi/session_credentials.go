@@ -98,6 +98,7 @@ func (h *Handler) credentials(w http.ResponseWriter, r *http.Request, c *call) {
 
 	req := protocol.CredentialsRequest{Step: ""}
 	if err := decodeBody(c.body, &req); err != nil {
+		h.refuseBody(r, "runner.credentials.refused", c.session.Runner)
 		h.writeError(ctx, w, err)
 
 		return
