@@ -15,6 +15,8 @@ const (
 	ApproversUserInvalid
 	// ApproversCountAbove is a count above the people who can approve.
 	ApproversCountAbove
+	// ApproversUserMissing names a subject with no eligible principal.
+	ApproversUserMissing
 )
 
 // ApproversError is the error of an approver list that no one can meet. It

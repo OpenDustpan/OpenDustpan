@@ -561,6 +561,7 @@ const pkg/gate.ApproversCountAbove pkg/gate.ApproversReason = 4
 const pkg/gate.ApproversGroupInvalid pkg/gate.ApproversReason = 1
 const pkg/gate.ApproversGroupMissing pkg/gate.ApproversReason = 2
 const pkg/gate.ApproversUserInvalid pkg/gate.ApproversReason = 3
+const pkg/gate.ApproversUserMissing pkg/gate.ApproversReason = 5
 const pkg/gate.AuditDeleteAccessLimit untyped string = "namespace:delete-access-limit"
 const pkg/gate.AuditDeleteApprovalDefault untyped string = "namespace:delete-approval-default"
 const pkg/gate.AuditDeleteApprovalRule untyped string = "namespace:delete-approval-rule"
@@ -4083,6 +4084,7 @@ func pkg/dustpan.FreshGuard(b *pkg/dustpan.BuiltinStore) (pkg/freshstep.Guard, e
 func pkg/dustpan.HighestMinimumBinaryVersion(values []string) (string, error)
 func pkg/dustpan.IsDevBuildVersion(version string) bool
 func pkg/dustpan.JobRetentionOf(opts ...pkg/dustpan.Option) pkg/history.RetentionSettings
+func pkg/dustpan.NewApprovalDirectories(groups pkg/gate.ApproverDirectory, store pkg/principal.Store) pkg/dustpan.ApprovalDirectories
 func pkg/dustpan.NewServer(opts ...pkg/dustpan.Option) (*pkg/dustpan.Server, error)
 func pkg/dustpan.OpenStore(ctx context.Context, database string, opts ...pkg/dustpan.StoreOption) (*pkg/dustpan.BuiltinStore, error)
 func pkg/dustpan.ParseComponents(raw string) (#rv1 pkg/dustpan.Components, #rv2 error)
@@ -4305,6 +4307,7 @@ func pkg/gate.UnitChain(unit pkg/identity.Object, c pkg/collection.Name) ([]pkg/
 func pkg/gate.UnitScope(ns pkg/namespace.Name, tool string, name string) (pkg/gate.Scope, error)
 func pkg/gate/approverdirectorytest.NewMemory(_ *testing.T) pkg/gate/approverdirectorytest.Fixture
 func pkg/gate/approverdirectorytest.Run(t *testing.T, newFixture pkg/gate/approverdirectorytest.Factory)
+func pkg/gate/approverdirectorytest.RunUsers(t *testing.T, newFixture pkg/gate/approverdirectorytest.Factory)
 func pkg/gate/cedargo.GateGroupDirections(condition string, unless string) (map[string]pkg/gate/cedargo.GroupDirections, error)
 func pkg/gate/cedargo.LimitGroupDirections(text string) (map[string]pkg/gate/cedargo.GroupDirections, error)
 func pkg/gate/cedargo.New(opts ...pkg/gate/cedargo.Option) *pkg/gate/cedargo.Engine
@@ -5671,6 +5674,7 @@ type pkg/durable/durabletest.ScheduleFactory func(t *testing.T) pkg/durable/dura
 type pkg/durable/durabletest.ScheduleHarness struct{Open func(t *testing.T, skew time.Duration) pkg/durable/durabletest.ScheduledStore}
 type pkg/durable/durabletest.ScheduledStore interface{pkg/durable.Store; pkg/durable.ScheduleStore}
 type pkg/dustpan.AccessStorePorts interface{pkg/inventory.Reader; pkg/ipallow.Store; pkg/audit.ServerStore; pkg/principal.Store; pkg/accesstoken.Store; pkg/accesstoken.HostStore; pkg/tempadmin.Store}
+type pkg/dustpan.ApprovalDirectories struct{Groups pkg/gate.ApproverDirectory; Users pkg/gate.UserResolver}
 type pkg/dustpan.BuiltinSettingStore struct{pkg/setting.Store}
 type pkg/dustpan.BuiltinStore struct{pkg/dustpan.storePorts}
 type pkg/dustpan.Component string
@@ -5841,7 +5845,7 @@ type pkg/gate.CheckError struct{Diagnostics []pkg/gate.Diagnostic}
 type pkg/gate.CheckedWith struct{Engine string; Schema pkg/gate.SchemaVersion}
 type pkg/gate.Config struct{Gates []pkg/gate.Gate; AccessLimits []pkg/gate.AccessLimit; ApprovalRules []pkg/gate.ApprovalRule; OwnershipRules []pkg/gate.OwnershipRule; PathSets []pkg/gate.PathSet; ApprovalDefaults []pkg/gate.ApprovalDefault; CarryOver []pkg/gate.CarryOverSetting}
 type pkg/gate.ConfigService struct{}
-type pkg/gate.ConfigServiceConfig struct{Store pkg/gate.Store; Namespaces pkg/gate.NamespaceSource; Approvers pkg/gate.ApproverDirectory; Engine pkg/gate.Engine; Now func() time.Time}
+type pkg/gate.ConfigServiceConfig struct{Store pkg/gate.Store; Namespaces pkg/gate.NamespaceSource; Approvers pkg/gate.ApproverDirectory; Users pkg/gate.UserResolver; Engine pkg/gate.Engine; Now func() time.Time}
 type pkg/gate.CostFacts struct{Available bool "json:\"available\""; DeltaMonthly int64 "json:\"deltaMonthly\""; TotalMonthly int64 "json:\"totalMonthly\""; Currency string "json:\"currency\""}
 type pkg/gate.CredentialKind string
 type pkg/gate.Decision struct{Record pkg/gate.RecordID; Result pkg/gate.Result; Requirements []pkg/gate.Requirement; Warnings []string; AutoApply bool}
@@ -5925,8 +5929,10 @@ type pkg/gate.UnitInfo struct{Collection pkg/collection.Name; Labels []string}
 type pkg/gate.UnitRef struct{pkg/identity.Object}
 type pkg/gate.UnitResult struct{Unit pkg/gate.UnitRef "json:\"unit\""; Facts pkg/gate.Facts "json:\"facts\""; Digest string "json:\"digest\""; Gates []pkg/gate.PolicyResult "json:\"gates\""; Result pkg/gate.Result "json:\"result\""}
 type pkg/gate.UnitSource interface{Unit(ctx context.Context, unit pkg/identity.Object) (pkg/gate.UnitInfo, error)}
+type pkg/gate.UserRef struct{ID string; Name string; Person bool}
+type pkg/gate.UserResolver interface{ResolveUser(ctx context.Context, name string) (pkg/gate.UserRef, error)}
 type pkg/gate/approverdirectorytest.Factory func(t *testing.T) pkg/gate/approverdirectorytest.Fixture
-type pkg/gate/approverdirectorytest.Fixture struct{Directory pkg/gate.ApproverDirectory; Group func(t *testing.T, name string) string; Member func(t *testing.T, group string, subject string, kind pkg/principal.Kind, disabled bool) string; Remove func(t *testing.T, group string, id string); Delete func(t *testing.T, id string); Rename func(t *testing.T, id string, name string)}
+type pkg/gate/approverdirectorytest.Fixture struct{Directory pkg/gate.ApproverDirectory; Users pkg/gate.UserResolver; Group func(t *testing.T, name string) string; Member func(t *testing.T, group string, subject string, kind pkg/principal.Kind, disabled bool) string; Remove func(t *testing.T, group string, id string); Delete func(t *testing.T, id string); Rename func(t *testing.T, id string, name string)}
 type pkg/gate/cedargo.Engine struct{}
 type pkg/gate/cedargo.GroupDirections struct{Add bool; Remove bool}
 type pkg/gate/cedargo.Option func(*pkg/gate/cedargo.Engine)

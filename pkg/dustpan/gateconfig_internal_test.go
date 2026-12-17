@@ -29,7 +29,7 @@ import (
 func TestGroupDirectoryConformanceSQLite(t *testing.T) {
 	t.Parallel()
 
-	approverdirectorytest.Run(t, func(t *testing.T) approverdirectorytest.Fixture {
+	factory := func(t *testing.T) approverdirectorytest.Fixture {
 		t.Helper()
 
 		st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
@@ -44,7 +44,9 @@ func TestGroupDirectoryConformanceSQLite(t *testing.T) {
 		})
 
 		return groupFixture(t, st)
-	})
+	}
+	approverdirectorytest.Run(t, factory)
+	approverdirectorytest.RunUsers(t, factory)
 }
 
 // TestGroupDirectoryConformancePostgres runs the same suite over the
@@ -57,7 +59,7 @@ func TestGroupDirectoryConformancePostgres(t *testing.T) {
 		t.Skipf("set %s to run the PostgreSQL case", groupPostgresEnv)
 	}
 
-	approverdirectorytest.Run(t, func(t *testing.T) approverdirectorytest.Fixture {
+	factory := func(t *testing.T) approverdirectorytest.Fixture {
 		t.Helper()
 
 		schemaURL := newGroupSchema(t, base)
@@ -70,7 +72,9 @@ func TestGroupDirectoryConformancePostgres(t *testing.T) {
 		t.Cleanup(st.Close)
 
 		return groupFixture(t, st)
-	})
+	}
+	approverdirectorytest.Run(t, factory)
+	approverdirectorytest.RunUsers(t, factory)
 }
 
 // TestGroupDirectoryWithNoGroups proves a server that keeps no principals
@@ -180,8 +184,10 @@ func groupFixture(t *testing.T, st principal.Store) approverdirectorytest.Fixtur
 	groups := map[string]string{}
 	del, rename := groupEditors(svc, entry, admin)
 
+	dirs := NewApprovalDirectories(groupDirectory{groups: svc}, st)
 	return approverdirectorytest.Fixture{
-		Directory: groupDirectory{groups: svc},
+		Directory: dirs.Groups,
+		Users:     dirs.Users,
 		Group: func(t *testing.T, name string) string {
 			t.Helper()
 
@@ -330,5 +336,50 @@ func execGroupSQL(t *testing.T, base, statement string) {
 
 	if _, execErr := conn.Exec(context.Background(), statement); execErr != nil {
 		t.Fatalf("%s: %v", statement, execErr)
+	}
+}
+
+// approverRead supplies an inconsistent record or a store error for the
+// adapter checks that valid SQL records cannot exercise.
+type approverRead struct {
+	principal.Store
+
+	subject string
+	id      string
+	kind    principal.Kind
+	err     error
+}
+
+func (r approverRead) GetPrincipalBySubject(context.Context, string) (principal.Principal, error) {
+	var p principal.Principal
+	p.Subject, p.ID, p.Kind = r.subject, r.id, r.kind
+
+	return p, r.err
+}
+
+func TestUserDirectoryRefusals(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name  string
+		store principal.Store
+		want  error
+	}{
+		{"no store", nil, gate.ErrUnavailable},
+		{"failed read", approverRead{nil, "alice", "id", principal.KindPerson, context.Canceled}, context.Canceled},
+		{"empty ID", approverRead{nil, "alice", "", principal.KindPerson, nil}, gate.ErrUnavailable},
+		{"wrong subject", approverRead{nil, "bob", "id", principal.KindPerson, nil}, gate.ErrUnavailable},
+		{"agent", approverRead{nil, "alice", "id", principal.KindAgent, nil}, gate.ErrNotFound},
+		{"unknown kind", approverRead{nil, "alice", "id", "", nil}, gate.ErrUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := NewApprovalDirectories(nil, tc.store).Users
+			ref, err := dir.ResolveUser(t.Context(), "alice")
+			if !errors.Is(err, tc.want) || ref.ID != "" {
+				t.Fatalf("ResolveUser = %+v, %v, want no ID and %v", ref, err, tc.want)
+			}
+		})
 	}
 }

@@ -22,6 +22,8 @@ import (
 type Fixture struct {
 	// Directory is the adapter under test.
 	Directory gate.ApproverDirectory
+	// Users resolves the subjects created by Member.
+	Users gate.UserResolver
 	// Group makes a group called name, with no member, and returns its ID.
 	Group func(t *testing.T, name string) string
 	// Member makes a principal of kind with the subject, and adds it to the

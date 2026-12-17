@@ -16,6 +16,7 @@ import (
 // no adapter can meet shows up here first.
 type memory struct {
 	mu      sync.Mutex
+	users   map[string]gate.UserRef
 	groups  map[string]*memoryGroup
 	nextRow int
 }
@@ -33,10 +34,11 @@ type memberRow struct {
 // NewMemory returns a fixture over a directory that keeps its groups in
 // memory.
 func NewMemory(_ *testing.T) Fixture {
-	m := &memory{mu: sync.Mutex{}, groups: map[string]*memoryGroup{}, nextRow: 0}
+	m := &memory{users: map[string]gate.UserRef{}, mu: sync.Mutex{}, groups: map[string]*memoryGroup{}, nextRow: 0}
 
 	return Fixture{
 		Directory: m,
+		Users:     m,
 		Group: func(_ *testing.T, name string) string {
 			m.mu.Lock()
 			defer m.mu.Unlock()
@@ -53,6 +55,9 @@ func NewMemory(_ *testing.T) Fixture {
 
 			m.nextRow++
 			id := fmt.Sprintf("%s#%d", subject, m.nextRow)
+			if !disabled && kind != principal.KindAgent {
+				m.users[subject] = gate.UserRef{ID: id, Name: subject, Person: kind == principal.KindPerson}
+			}
 			m.byName(group).members[id] = memberRow{kind: kind, disabled: disabled}
 
 			return id
@@ -124,6 +129,17 @@ func (m *memory) GroupByID(_ context.Context, id string) (gate.GroupRef, gate.Me
 	}
 
 	return gate.GroupRef{ID: id, Name: group.name}, counts, nil
+}
+
+// ResolveUser implements gate.UserResolver.
+func (m *memory) ResolveUser(_ context.Context, name string) (gate.UserRef, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ref, ok := m.users[name]
+	if !ok {
+		return gate.UserRef{}, fmt.Errorf("%w: user", gate.ErrNotFound)
+	}
+	return ref, nil
 }
 
 // byName returns the group called name without regard to case. The caller

@@ -2864,6 +2864,7 @@
           "gate.approvers-group-missing",
           "gate.approvers-unmet",
           "gate.approvers-user-invalid",
+          "gate.approvers-user-missing",
           "gate.denied",
           "gate.final",
           "gate.invalid",

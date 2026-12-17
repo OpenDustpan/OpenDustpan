@@ -164,7 +164,12 @@ func newConfigService(t *testing.T) (*gate.ConfigService, *recordingStore) {
 	st := &recordingStore{Store: nil, writes: nil, rule: nil, def: nil}
 
 	svc, err := gate.NewConfigService(gate.ConfigServiceConfig{
-		Store: st, Namespaces: fakeNamespaces{}, Approvers: fakeGroups{}, Engine: nil, Now: configNow,
+		Store:      st,
+		Namespaces: fakeNamespaces{},
+		Approvers:  fakeGroups{},
+		Users:      fakeUsers{},
+		Engine:     nil,
+		Now:        configNow,
 	})
 	if err != nil {
 		t.Fatalf("NewConfigService() = %v", err)
@@ -457,6 +462,7 @@ func TestNewConfigServiceNeedsPorts(t *testing.T) {
 			Store:      nil,
 			Namespaces: fakeNamespaces{},
 			Approvers:  fakeGroups{},
+			Users:      nil,
 			Engine:     nil,
 			Now:        nil,
 		},
@@ -468,14 +474,28 @@ func TestNewConfigServiceNeedsPorts(t *testing.T) {
 	st := &recordingStore{Store: nil, writes: nil, rule: nil, def: nil}
 
 	_, err = gate.NewConfigService(
-		gate.ConfigServiceConfig{Store: st, Namespaces: nil, Approvers: fakeGroups{}, Engine: nil, Now: nil},
+		gate.ConfigServiceConfig{
+			Store:      st,
+			Namespaces: nil,
+			Approvers:  fakeGroups{},
+			Users:      nil,
+			Engine:     nil,
+			Now:        nil,
+		},
 	)
 	if !errors.Is(err, gate.ErrInvalid) {
 		t.Fatalf("no namespaces = %v, want ErrInvalid", err)
 	}
 
 	_, err = gate.NewConfigService(
-		gate.ConfigServiceConfig{Store: st, Namespaces: fakeNamespaces{}, Approvers: nil, Engine: nil, Now: nil},
+		gate.ConfigServiceConfig{
+			Store:      st,
+			Namespaces: fakeNamespaces{},
+			Approvers:  nil,
+			Users:      nil,
+			Engine:     nil,
+			Now:        nil,
+		},
 	)
 	if !errors.Is(err, gate.ErrInvalid) {
 		t.Fatalf("no approver directory = %v, want ErrInvalid", err)

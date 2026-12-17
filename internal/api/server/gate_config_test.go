@@ -1104,7 +1104,12 @@ func TestGateConfigDeniedWriteKeepsDefault(t *testing.T) {
 	}
 
 	svc, err := gate.NewConfigService(gate.ConfigServiceConfig{
-		Store: handler.env.store, Namespaces: nss, Approvers: testApprovers{}, Engine: nil, Now: nil,
+		Store:      handler.env.store,
+		Namespaces: nss,
+		Approvers:  testApprovers{},
+		Users:      testApprovers{},
+		Engine:     nil,
+		Now:        nil,
 	})
 	if err != nil {
 		t.Fatalf("gate config service: %v", err)
@@ -1334,6 +1339,14 @@ type testApprovers struct{}
 // testApproverGroups returns the number of enabled members of each group.
 func testApproverGroups() map[string]int64 {
 	return map[string]int64{"ops": 10, "platform": 5, "finance": 5, "sre": 5, "x": 10}
+}
+
+// ResolveUser implements gate.UserResolver for the users of the gate tests.
+func (testApprovers) ResolveUser(_ context.Context, name string) (gate.UserRef, error) {
+	if name == "nouser" {
+		return gate.UserRef{ID: "", Name: "", Person: false}, fmt.Errorf("%w: user %q", gate.ErrNotFound, name)
+	}
+	return gate.UserRef{ID: "prn-" + name, Name: name, Person: true}, nil
 }
 
 // ResolveGroup implements gate.ApproverDirectory. The ID of a group is "id-"
