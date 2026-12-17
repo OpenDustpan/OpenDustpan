@@ -129,6 +129,12 @@ type Domain interface {
 	// wrote it. The SQL adapters run a direct update of the body column; the
 	// suite uses it to put a damaged row in the store.
 	DamageJobBody(ctx context.Context, id job.ID) error
+	// SetJobUnitID replaces the unit ID of the stored row of the job id with
+	// unitID and checks nothing, as a restore or another version of the
+	// server can leave a row: a job row names its unit by the unit ID only.
+	// The SQL adapters run a direct update of the unit_id column; the suite
+	// uses it to put a job row of one namespace on a unit of another.
+	SetJobUnitID(ctx context.Context, id job.ID, unitID string) error
 	// AuditEntries returns the audit entries of the namespace ns, in the
 	// order of their append.
 	AuditEntries(ctx context.Context, ns namespace.Name) ([]audit.Entry, error)

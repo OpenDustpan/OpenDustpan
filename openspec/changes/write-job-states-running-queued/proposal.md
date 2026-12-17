@@ -1,5 +1,5 @@
 ---
-version: 7
+version: 8
 ---
 
 Issue: #1198, #1199.
@@ -35,13 +35,16 @@ Evidence for the claims above:
 - Job model writes running, queued and awaiting-approval in the transaction of each job change with the fence
 - Job model and stack package write failed for apply or destroy jobs and Pulumi updates of kind update, destroy or import; latest ended change wins by server end time with tie break, fail-closed same-change disagreement, single-end sets failed, and no acknowledge
 - Job model writes apply-needed for a ready stored plan with unapplied changes and clears it on apply, supersede, expiry or invalid plan
-- Stored state facts feed the states slice under unit:read; this change adds no states field, filter or badge order
+- Stored state facts feed the states slice under unit:read; this change adds no states field and no badge order
+- Inventory reads queued and awaiting-approval from the stored job rows of the namespace of the unit: the job state and its stored transition time. These two waits need no new table, and the jobs are already in the backup. ListUnits, GetUnit and QueryUnits show the oldest open wait of each kind.
+- The existing state filter of the units route accepts queued and awaiting-approval next to locked. The store applies the filter before the page limit.
+- A job row names its unit by the unit ID only. A job row of another namespace that names the unit never shows on the unit: the statement keeps the jobs of the namespace of the unit, and the store adapter refuses a row whose job namespace differs, with no entry
 
 Out of scope:
 
 - Code-ahead-of-applied source for apply-needed stays with RFC 12
 - Drift states in-sync, drifted and unknown
-- States field, state filter, badge order rendering and removal of Entry.Status stay with the states slice
+- States field, badge order rendering and removal of Entry.Status stay with the states slice. The state filter is from the states slice; this change adds only the values queued and awaiting-approval to it
 - Console run page timeline
 
 Depends on:
@@ -94,6 +97,9 @@ Questions considered and answered:
 - Who writes running, queued, awaiting-approval, failed and apply-needed? ADR 265 decision 7 names the job model as writer of running, queued and awaiting-approval, the job model and the stack package as writers of failed, and the job model as writer of apply-needed; each writer writes only in the transaction of its own write with the fence.
 - Which job and update kinds set failed? ADR 265 decision 10 defines a change as an apply or destroy job or a Pulumi update of kind update, destroy or import; preview, refresh, plan-only job and drift check do not set failed. A bare OpenTofu state upload sets no failed.
 - What wins when ends arrive out of order, disagree, or tie? ADR 265 decision 10 says the latest change to end wins with no acknowledge action. Order is by server end time; ties break by greater change identity.
+- Where do queued and awaiting-approval come from? From the job rows: a job row holds its state and the time of its last transition (`state_changed_at_ms`), and the job store writes both in the transaction of the job change with the fence. A second row for each wait would copy the job row, so the change reads the job rows and adds no table.
+- Does the state filter take the new states? Yes. The states slice shipped the filter with locked only; a filter for a state that the server shows must match it, so queued and awaiting-approval match the units with that wait, before the page limit. Several states join with OR.
+- What if a restore leaves a job row of another namespace that names the unit? `jobs.unit_id` has no foreign key. The statement keeps the jobs of the namespace of the unit only, and the store adapter compares the namespace ID of the job group with the namespace ID of the unit and returns `inventory.ErrForeignJob` with no entry. The read fails closed; it is not an authorization denial, so the handler answers a server error.
 - Does this change own the states field or the removal of Entry.Status? ADR 265 decision 14 assigns them to the first locked slice; this change only writes stored facts.
 
 Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs. Every quote, path and ADR citation was checked by code.

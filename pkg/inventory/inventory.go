@@ -107,7 +107,9 @@ func (e Entry) Reference() string {
 // the entries of one namespace, ordered by tool, then name. A namespace with
 // no units reads as an empty list, as does a namespace that does not exist.
 // GetUnit returns one live unit by its stable ID. QueryUnits returns one page
-// of the units of a namespace, as UnitQuerier defines it. Implementations
+// of the units of a namespace, as UnitQuerier defines it. Each of the three
+// reads returns ErrForeignJob when a stored job row that it reads for a unit
+// belongs to another namespace, and then returns no entry. Implementations
 // report storage failures without a dedicated value.
 type Reader interface {
 	UnitQuerier
@@ -122,6 +124,12 @@ type Reader interface {
 // ErrUnitNotFound reports that the inventory holds no live unit with the ID
 // that a call names.
 var ErrUnitNotFound = errors.New("unit not found")
+
+// ErrForeignJob reports that a read of the inventory found a stored job row
+// for a unit whose namespace is not the namespace of the unit. A restore or
+// another version of the server can leave such a row, because a job row names
+// its unit by the unit ID only. The read returns no entry.
+var ErrForeignJob = errors.New("a job row of another namespace names the unit")
 
 // DeletedRetention is the default time that the server keeps a deleted unit
 // before the final delete (ADR 47, decision 2). The setting

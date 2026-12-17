@@ -939,7 +939,9 @@ SELECT i.namespace, i.tool, i.name, i.unit_id, i.display_name, i.last_changed_ms
        CAST(COALESCE(w.queued_since_ms, 0) AS bigint) AS queued_since_ms,
        CAST(COALESCE(w.approval_since_ms, 0) AS bigint) AS approval_since_ms,
        CAST(w.queued_since_ms IS NOT NULL AS INTEGER) AS has_queued,
-       CAST(w.approval_since_ms IS NOT NULL AS INTEGER) AS has_approval
+       CAST(w.approval_since_ms IS NOT NULL AS INTEGER) AS has_approval,
+       COALESCE(ns.id, '') AS unit_namespace_id,
+       COALESCE(w.namespace_id, '') AS wait_namespace_id
 FROM inventory AS i
 LEFT JOIN collection_members AS m ON m.unit_id = i.unit_id
 LEFT JOIN collections AS c ON c.namespace = m.namespace AND c.name_key = m.collection_key
@@ -956,10 +958,17 @@ LEFT JOIN (
     LEFT JOIN durable_operations AS op ON j.state = 'running' AND op.id = j.current_operation
       AND op.state = 'running' AND op.claim_owner <> ''
       AND op.claim_expires_at_ms > FLOOR(EXTRACT(EPOCH FROM statement_timestamp()) * 1000)::bigint
+    -- Defense in depth: the join below binds each job group to the namespace
+    -- of its unit, and the adapter refuses a job group of another namespace.
+    -- This filter stays so that a change of the join cannot skip it.
     WHERE j.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $1)
       AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired')
       AND j.state IN ('queued', 'awaiting-approval', 'running')
     GROUP BY j.namespace_id, j.unit_id
+    -- Defense in depth: the join binds the job group to the namespace of its
+    -- unit. The subquery keeps the jobs of one namespace, and the adapter
+    -- refuses a job group of another namespace. The binding stays so that a
+    -- change of the subquery cannot skip it.
 ) AS w ON w.namespace_id = ns.id AND w.unit_id = i.unit_id
 WHERE i.namespace = $1
 ORDER BY i.tool, i.name;
@@ -981,7 +990,9 @@ SELECT i.namespace, i.tool, i.name, i.unit_id, i.display_name, i.last_changed_ms
        CAST(COALESCE(w.queued_since_ms, 0) AS bigint) AS queued_since_ms,
        CAST(COALESCE(w.approval_since_ms, 0) AS bigint) AS approval_since_ms,
        CAST(w.queued_since_ms IS NOT NULL AS INTEGER) AS has_queued,
-       CAST(w.approval_since_ms IS NOT NULL AS INTEGER) AS has_approval
+       CAST(w.approval_since_ms IS NOT NULL AS INTEGER) AS has_approval,
+       COALESCE(ns.id, '') AS unit_namespace_id,
+       COALESCE(w.namespace_id, '') AS wait_namespace_id
 FROM inventory AS i
 LEFT JOIN collection_members AS m ON m.unit_id = i.unit_id
 LEFT JOIN collections AS c ON c.namespace = m.namespace AND c.name_key = m.collection_key
@@ -1002,6 +1013,9 @@ LEFT JOIN (
       AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired')
       AND j.state IN ('queued', 'awaiting-approval', 'running')
     GROUP BY j.namespace_id, j.unit_id
+    -- Defense in depth: the join binds the job group to the namespace of its
+    -- unit. The adapter refuses a job group of another namespace too. The
+    -- binding stays so that a change of the adapter cannot skip it.
 ) AS w ON w.namespace_id = ns.id AND w.unit_id = i.unit_id
 WHERE i.unit_id = $1;
 
