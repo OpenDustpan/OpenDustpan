@@ -21,6 +21,14 @@ func dispatcherCases() []suiteCase {
 		{"dispatcher: a second upstream event for one apply starts nothing new", caseUpstreamRepeat},
 		{"dispatcher: upstream starts nothing for a unit that nothing follows", caseUpstreamNoFollowers},
 		{"dispatcher: upstream refuses a state version that is not a final version of the unit", caseUpstreamMismatch},
+		{"dispatcher: a newer final version during the first saver check stops all starts", caseNewFinalBeforeStart},
+		{"dispatcher: a newer final version between followers stops later starts", caseNewFinalDuringFanout},
+		{
+			"dispatcher: upstream refuses a version that is not final for a unit that nothing follows",
+			caseUpstreamMismatchNoFollowers,
+		},
+		{"dispatcher: a failed first read of the final version starts nothing", caseUpstreamReadFails},
+		{"dispatcher: a failed read of the final version before a start stops the starts", caseRecheckReadFails},
 		{"dispatcher: upstream refuses an invalid event", caseUpstreamInvalid},
 		{"dispatcher: an error of one follower does not stop the others", caseUpstreamPartial},
 		{"dispatcher: upstream without a runner pool starts no job, and the refusal is audited", caseUpstreamPool},
@@ -158,10 +166,13 @@ func caseUpstreamMismatch(t *testing.T, h Harness, rec *Recorder) {
 
 	follower(t, h, "f1", b, a)
 
+	older := h.Doubles.Final(t, a)
+	h.Doubles.Final(t, a)
 	events := []struct {
 		name  string
 		event trigger.Applied
 	}{
+		{"a superseded final version", trigger.Applied{Unit: a, Version: older}},
 		{"a version inside a run", trigger.Applied{Unit: a, Version: h.Doubles.Intermediate(t, a)}},
 		{"a final version of another unit", trigger.Applied{Unit: a, Version: h.Doubles.Final(t, b)}},
 		{"an unknown version", trigger.Applied{Unit: a, Version: "version-unknown"}},
@@ -728,5 +739,131 @@ func caseSaverReused(t *testing.T, h Harness, rec *Recorder) {
 
 	if got := rec.Jobs(); len(got) != 0 {
 		t.Errorf("started %d jobs, want none", len(got))
+	}
+}
+
+func caseNewFinalBeforeStart(t *testing.T, h Harness, rec *Recorder) {
+	t.Helper()
+	checkNewFinal(t, h, rec, "f1", 0)
+}
+
+func caseNewFinalDuringFanout(t *testing.T, h Harness, rec *Recorder) {
+	t.Helper()
+	checkNewFinal(t, h, rec, "f2", 1)
+}
+
+func checkNewFinal(t *testing.T, h Harness, rec *Recorder, advanceAt trigger.ID, want int) {
+	t.Helper()
+	a := unit(acme, "a")
+	follower(t, h, "f1", unit(acme, "b"), a)
+	follower(t, h, "f2", unit(acme, "c"), a)
+	event := trigger.Applied{Unit: a, Version: h.Doubles.Final(t, a)}
+	// Commit the newer version while this event is in progress. This puts
+	// the write after follower lookup and before StartPlan without a sleep.
+	h.Doubles.duringCheck = func(id trigger.ID) {
+		if id == advanceAt {
+			h.Doubles.Final(t, a)
+		}
+	}
+	out, err := h.Dispatcher.Upstream(t.Context(), event)
+	wantErr(t, "superseded event", err, trigger.ErrVersionMismatch)
+	if len(rec.Starts()) != want {
+		t.Fatalf("starts %+v, want %d before the newer version", rec.Starts(), want)
+	}
+	// The result names every follower: the ones that started, and the ones
+	// that the stop refused.
+	if !slices.Equal(idsOf(out), []trigger.ID{"f1", "f2"}) {
+		t.Fatalf("outcomes = %+v, want f1 and f2 in order", out)
+	}
+	if want != 0 && (len(out) == 0 || out[0].Job == "" || out[0].Err != nil) {
+		t.Fatalf("lost the earlier start: %+v", out)
+	}
+	for i := want; i < len(out); i++ {
+		if out[i].Job != "" || !errors.Is(out[i].Err, trigger.ErrVersionMismatch) {
+			t.Errorf("outcome %d = %+v, want no job and %v", i, out[i], trigger.ErrVersionMismatch)
+		}
+	}
+}
+
+// errVersionsDown is the error of a store of state versions that is down.
+var errVersionsDown = errors.New("the store of state versions is down")
+
+func caseUpstreamMismatchNoFollowers(t *testing.T, h Harness, rec *Recorder) {
+	t.Helper()
+
+	a := unit(acme, "a")
+	h.Namespace(t, string(acme))
+
+	older := h.Doubles.Final(t, a)
+	h.Doubles.Final(t, a)
+
+	// No follower runs the check of start, so only the check before the
+	// follower lookup refuses these events.
+	for _, version := range []string{older, h.Doubles.Intermediate(t, a), "version-unknown"} {
+		out, err := h.Dispatcher.Upstream(t.Context(), trigger.Applied{Unit: a, Version: version})
+		wantErr(t, "upstream of "+version, err, trigger.ErrVersionMismatch)
+
+		if len(out) != 0 {
+			t.Errorf("outcomes of %s = %+v, want none", version, out)
+		}
+	}
+
+	if len(rec.Starts()) != 0 {
+		t.Errorf("starts = %+v, want none", rec.Starts())
+	}
+}
+
+func caseUpstreamReadFails(t *testing.T, h Harness, rec *Recorder) {
+	t.Helper()
+
+	a := unit(acme, "a")
+	follower(t, h, "f1", unit(acme, "b"), a)
+	event := trigger.Applied{Unit: a, Version: h.Doubles.Final(t, a)}
+
+	h.Doubles.versionsErr = func(_ graph.Unit, _ int) error { return errVersionsDown }
+
+	out, err := h.Dispatcher.Upstream(t.Context(), event)
+	wantErr(t, "upstream with no state versions", err, errVersionsDown)
+
+	if len(out) != 0 || len(rec.Starts()) != 0 {
+		t.Errorf("outcomes %+v and starts %+v, want none", out, rec.Starts())
+	}
+}
+
+func caseRecheckReadFails(t *testing.T, h Harness, rec *Recorder) {
+	t.Helper()
+
+	a := unit(acme, "a")
+	follower(t, h, "f1", unit(acme, "b"), a)
+	follower(t, h, "f2", unit(acme, "c"), a)
+	event := trigger.Applied{Unit: a, Version: h.Doubles.Final(t, a)}
+
+	// The first read, before the follower lookup, succeeds. The read before
+	// the first start fails.
+	const firstRecheck = 2
+
+	h.Doubles.versionsErr = func(_ graph.Unit, n int) error {
+		if n >= firstRecheck {
+			return errVersionsDown
+		}
+
+		return nil
+	}
+
+	out, err := h.Dispatcher.Upstream(t.Context(), event)
+	wantErr(t, "upstream with a failed read before the start", err, errVersionsDown)
+
+	if len(rec.Starts()) != 0 {
+		t.Errorf("starts = %+v, want none", rec.Starts())
+	}
+
+	if !slices.Equal(idsOf(out), []trigger.ID{"f1", "f2"}) {
+		t.Fatalf("outcomes = %+v, want f1 and f2 in order", out)
+	}
+
+	for i := range out {
+		if out[i].Job != "" || !errors.Is(out[i].Err, errVersionsDown) {
+			t.Errorf("outcome %d = %+v, want no job and %v", i, out[i], errVersionsDown)
+		}
 	}
 }

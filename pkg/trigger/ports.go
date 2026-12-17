@@ -184,8 +184,10 @@ type Outcome struct {
 	Trigger ID
 	// Job is the job that started, or empty when Err is set.
 	Job job.ID
-	// Err is the error of the start of this trigger. An error here never
-	// stops the other triggers of the call.
+	// Err is the error of the start of this trigger. An error of one start
+	// never stops the other triggers of the call. Only a failed check of the
+	// final version stops them, and then each trigger that did not start gets
+	// that error.
 	Err error
 }
 
@@ -233,7 +235,10 @@ type Dispatcher interface {
 	// one apply starts nothing new. It
 	// returns one Outcome for each trigger, ordered by trigger ID. A unit that
 	// nothing follows gives no outcome and no error. It returns ErrInvalid for
-	// a value that fails validation.
+	// a value that fails validation. Before each start it reads the last final
+	// version again. When that read fails or names another version, it starts
+	// no more plans: it returns the outcomes of the earlier starts, an outcome
+	// with that error for this trigger and each later trigger, and the error.
 	Upstream(ctx context.Context, applied Applied) ([]Outcome, error)
 	// Manual starts the plan of a trigger now, for the principal of actor. A
 	// person uses it to test a trigger. The idempotency key is

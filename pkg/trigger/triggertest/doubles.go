@@ -19,6 +19,14 @@ import (
 // builds its Dispatcher with Doubles.Dispatcher over its own Store, and the
 // suite drives the doubles through the methods below.
 type Doubles struct {
+	// duringCheck runs in each CheckStart, and versionsErr gives the error of
+	// the LastFinal read with the number n, counted from 1. A case sets them
+	// without the lock. This is safe only because each case gets its own
+	// Harness, and so its own Doubles.
+	duringCheck func(trigger.ID)
+	versionsErr func(unit graph.Unit, n int) error
+	reads       int
+
 	revoked map[string]bool
 	reused  map[string]string
 	audited map[namespace.Name][]audit.Entry
@@ -30,6 +38,10 @@ type Doubles struct {
 // NewDoubles returns doubles that allow every saver and know no state version.
 func NewDoubles() *Doubles {
 	return &Doubles{
+		duringCheck: nil,
+		versionsErr: nil,
+		reads:       0,
+
 		revoked: map[string]bool{},
 		reused:  map[string]string{},
 		audited: map[namespace.Name][]audit.Entry{},
@@ -133,7 +145,12 @@ func (d *Doubles) Refusals(ns namespace.Name) []audit.Entry {
 func (d *Doubles) CheckSave(_ context.Context, t trigger.Trigger) error { return d.check(t) }
 
 // CheckStart implements trigger.SaverCheck.
-func (d *Doubles) CheckStart(_ context.Context, t trigger.Trigger) error { return d.check(t) }
+func (d *Doubles) CheckStart(_ context.Context, t trigger.Trigger) error {
+	if d.duringCheck != nil {
+		d.duringCheck(t.ID)
+	}
+	return d.check(t)
+}
 
 // Object implements trigger.Units. The name of a unit is its ID.
 func (*Doubles) Object(_ context.Context, u graph.Unit) (identity.Object, error) {
@@ -171,9 +188,16 @@ func (d *Doubles) Append(_ context.Context, fence namespace.Fence, e audit.Entry
 // LastFinal implements trigger.Versions.
 func (d *Doubles) LastFinal(_ context.Context, unit graph.Unit) (string, bool, error) {
 	d.mu.Lock()
-	defer d.mu.Unlock()
-
+	d.reads++
+	n := d.reads
 	id, ok := d.last[unit]
+	d.mu.Unlock()
+
+	if d.versionsErr != nil {
+		if err := d.versionsErr(unit, n); err != nil {
+			return "", false, err
+		}
+	}
 
 	return id, ok, nil
 }
