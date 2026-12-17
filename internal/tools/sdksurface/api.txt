@@ -3030,6 +3030,9 @@ func (*pkg/source.Filter).AllowsSubmodule(u string) bool
 func (*pkg/source.Filter).Hash() string
 func (*pkg/source.Filter).Protects(ref string) bool
 func (*pkg/source.Filter).Validate() error
+func (*pkg/stack.CompletedCheckpoint).Outputs(ctx context.Context) ([]pkg/outputshare.Output, error)
+func (*pkg/stack.CompletedCheckpoint).StateID() string
+func (*pkg/stack.CompletedCheckpoint).UpdateRunning() bool
 func (*pkg/stack.JournalEntries).Append(ctx context.Context, batch pkg/stack.JournalBatch, fence pkg/namespace.Fence) error
 func (*pkg/stack.JournalEntries).Batches(ctx context.Context, ns pkg/namespace.ID, stackID pkg/stack.ID, update pkg/stack.UpdateID) ([][]byte, error)
 func (*pkg/stack.JournalEntries).Incomplete(ctx context.Context, stackID pkg/stack.ID, update pkg/stack.UpdateID) (bool, error)
@@ -3037,7 +3040,9 @@ func (*pkg/stack.JournalEntries).RemoveBlobs(ctx context.Context, ns pkg/namespa
 func (*pkg/stack.NoStateAtError).Error() string
 func (*pkg/stack.NoStateAtError).Is(target error) bool
 func (*pkg/stack.OutputStates).Latest(ctx context.Context, u pkg/identity.Object) (pkg/outputshare.State, error)
+func (*pkg/stack.OutputStates).LatestOutput(ctx context.Context, u pkg/identity.Object) (pkg/outputshare.State, bool, error)
 func (*pkg/stack.OutputStates).Outputs(ctx context.Context, u pkg/identity.Object, stateID string) ([]pkg/outputshare.Output, error)
+func (*pkg/stack.OutputStates).PinnedOutputs(ctx context.Context, u pkg/identity.Object, stateID string) ([]pkg/outputshare.Output, error)
 func (*pkg/stack.Service).CreatePlaced(ctx context.Context, ref pkg/stack.Ref, tags map[string]string, p pkg/stack.Placement) (pkg/stack.Stack, error)
 func (*pkg/stack.Service).Delete(ctx context.Context, ref pkg/stack.Ref, e pkg/audit.Entry) error
 func (*pkg/stack.Service).ForceDelete(ctx context.Context, ref pkg/stack.Ref, e pkg/audit.Entry) error
@@ -3071,6 +3076,7 @@ func (*pkg/stack.Updates).Import(ctx context.Context, ref pkg/stack.Ref, subject
 func (*pkg/stack.Updates).LatestStateVersion(ctx context.Context, ref pkg/stack.Ref) (int64, error)
 func (*pkg/stack.Updates).MaxCheckpointBytes() int
 func (*pkg/stack.Updates).MaxJournalBatchBytes() int
+func (*pkg/stack.Updates).OutputCheckpoint(ctx context.Context, ref pkg/stack.Ref) (pkg/stack.CompletedCheckpoint, error)
 func (*pkg/stack.Updates).PreviousDeployment(ctx context.Context, ref pkg/stack.Ref, st pkg/stack.SelectedState) ([]byte, error)
 func (*pkg/stack.Updates).ReadMasked(ctx context.Context, args pkg/stack.ReadMaskedArgs) (pkg/stack.MaskedPage, error)
 func (*pkg/stack.Updates).Renew(ctx context.Context, ref pkg/stack.Ref, id pkg/stack.UpdateID, tok internal/token.Token, d time.Duration) (pkg/stack.Update, error)
@@ -5035,6 +5041,7 @@ func pkg/stack.KnownOperationIDs(stored []string) ([]int64, error)
 func pkg/stack.ListPage(ctx context.Context, list func(context.Context, pkg/stack.Filter) ([]pkg/stack.Stack, error), q pkg/stack.PageQuery) ([]pkg/stack.Stack, error)
 func pkg/stack.ListStateResources(current []byte, previous []byte, cursor string, limit int, filter string) (pkg/stack.StatePage, error)
 func pkg/stack.NewCollectionMembership(units pkg/stack.UnitCollections) pkg/stack.CollectionMembership
+func pkg/stack.NewCompletedCheckpoint(cp *pkg/stack.Checkpoint, u *pkg/stack.Update, running bool) (pkg/stack.CompletedCheckpoint, error)
 func pkg/stack.NewJournalBatchRef(key string, sum []byte, size int64) (pkg/stack.JournalBatchRef, error)
 func pkg/stack.NewJournalEntries(blobs pkg/blob.Store, rows pkg/stack.JournalStore, reader pkg/stack.BatchReader, maxCheckpointBytes int, refusals internal/scopeaudit.Recorder) (*pkg/stack.JournalEntries, error)
 func pkg/stack.NewOutputStates(stacks *pkg/stack.Service, updates *pkg/stack.Updates) *pkg/stack.OutputStates
@@ -7126,9 +7133,11 @@ type pkg/stack.BlameStore interface{BlameCursor(ctx context.Context, id pkg/stac
 type pkg/stack.BuiltCheckpointStore interface{PutBuiltCheckpoint(ctx context.Context, cp pkg/stack.Checkpoint, fence pkg/namespace.Fence) ([]pkg/blob.Key, error)}
 type pkg/stack.Checkpoint struct{SavedAt time.Time; Features []string; Deployment []byte; Update pkg/stack.UpdateID; Ref pkg/stack.Ref; NamespaceID pkg/namespace.ID; StackID pkg/stack.ID; Lease internal/token.Digest; SchemaVersion int; Sequence int64; Digest [32]byte; Invalid bool; BlobKey pkg/blob.Key; BlobSize int64; BlobMD5 [16]byte; AttemptStartedAt time.Time; Origin pkg/identity.StateOrigin}
 type pkg/stack.CheckpointInput struct{Features []string; Deployment []byte; SchemaVersion int; Sequence int64; Invalid bool}
+type pkg/stack.CheckpointReader interface{CheckpointByVersion(ctx context.Context, ref pkg/stack.Ref, version int64) (pkg/stack.Checkpoint, error); LatestCheckpoint(ctx context.Context, ref pkg/stack.Ref) (pkg/stack.Checkpoint, error); LatestOutputCheckpoint(ctx context.Context, ref pkg/stack.Ref) (pkg/stack.OutputRow, error)}
 type pkg/stack.CheckpointStacks interface{GetStack(ctx context.Context, ref pkg/stack.Ref) (pkg/stack.Stack, error)}
-type pkg/stack.CheckpointStore interface{CheckpointByUpdate(ctx context.Context, ref pkg/stack.Ref, id pkg/stack.UpdateID) (pkg/stack.Checkpoint, error); CheckpointByVersion(ctx context.Context, ref pkg/stack.Ref, version int64) (pkg/stack.Checkpoint, error); DropSupersededMark(ctx context.Context, stackID pkg/stack.ID, key pkg/blob.Key) (keep bool, err error); LatestCheckpoint(ctx context.Context, ref pkg/stack.Ref) (pkg/stack.Checkpoint, error); PutCheckpoint(ctx context.Context, cp pkg/stack.Checkpoint, fence pkg/namespace.Fence) (known bool, err error); ReferencedBlobKeys(ctx context.Context, stackID pkg/stack.ID) ([]pkg/blob.Key, error); SupersededBlobs(ctx context.Context, stackID pkg/stack.ID) ([]pkg/stack.SupersededBlob, error); SupersededMarks(ctx context.Context, after pkg/stack.SupersededCursor, olderThan time.Time, limit int) ([]pkg/stack.SupersededMark, error)}
+type pkg/stack.CheckpointStore interface{CheckpointByUpdate(ctx context.Context, ref pkg/stack.Ref, id pkg/stack.UpdateID) (pkg/stack.Checkpoint, error); DropSupersededMark(ctx context.Context, stackID pkg/stack.ID, key pkg/blob.Key) (keep bool, err error); PutCheckpoint(ctx context.Context, cp pkg/stack.Checkpoint, fence pkg/namespace.Fence) (known bool, err error); ReferencedBlobKeys(ctx context.Context, stackID pkg/stack.ID) ([]pkg/blob.Key, error); SupersededBlobs(ctx context.Context, stackID pkg/stack.ID) ([]pkg/stack.SupersededBlob, error); SupersededMarks(ctx context.Context, after pkg/stack.SupersededCursor, olderThan time.Time, limit int) ([]pkg/stack.SupersededMark, error); pkg/stack.CheckpointReader}
 type pkg/stack.CollectionMembership struct{}
+type pkg/stack.CompletedCheckpoint struct{}
 type pkg/stack.Config struct{Store pkg/stack.Store; Namespaces *pkg/namespace.Service; Now func() time.Time; State pkg/stack.LatestState; Retention time.Duration; ManualLocks pkg/stack.ManualLocks}
 type pkg/stack.DeleteGuard struct{UpdateID pkg/stack.UpdateID; Digest [32]byte; HasCheckpoint bool; HasResources bool}
 type pkg/stack.DeletedStore interface{PurgeStack(ctx context.Context, id pkg/stack.ID, fence pkg/namespace.Fence, dueBy time.Time, e pkg/audit.Entry) error; RestoreStack(ctx context.Context, id pkg/stack.ID, newName pkg/stack.Name, fence pkg/namespace.Fence, e pkg/audit.Entry) (pkg/stack.Ref, error)}
@@ -7156,6 +7165,7 @@ type pkg/stack.NamespaceRange struct{Namespace pkg/namespace.Name; AfterProject 
 type pkg/stack.NewItemKeyFunc func(ctx context.Context, tx pkg/secret.ItemKeyTx, ref pkg/secret.ItemRef, fence pkg/namespace.Fence) (pkg/secret.ItemKey, error)
 type pkg/stack.NoStateAtError struct{First time.Time}
 type pkg/stack.OutputCiphertexts interface{OutputCiphertexts(ctx context.Context, ref pkg/stack.Ref) ([]string, error)}
+type pkg/stack.OutputRow struct{StackID pkg/stack.ID; Version int64; Running bool}
 type pkg/stack.OutputStates struct{}
 type pkg/stack.Page struct{Limit int; Offset int}
 type pkg/stack.PageCursor struct{Namespace pkg/namespace.Name; Project pkg/stack.ProjectName; Name pkg/stack.Name}

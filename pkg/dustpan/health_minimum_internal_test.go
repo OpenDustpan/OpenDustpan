@@ -74,7 +74,7 @@ func TestReadinessReportsABinaryBelowTheMinimum(t *testing.T) {
 				store:       stubPinger{err: nil, block: false},
 				blobs:       stubPinger{err: nil, block: false},
 				watch:       nil,
-				chainAdmits: nil,
+				chainSource: nil,
 				minimum:     tt.minimum,
 				writable:    nil,
 				timeout:     50 * time.Millisecond,
@@ -198,7 +198,7 @@ func TestStoreDownListsOnlyTheStore(t *testing.T) {
 			rd := newComponentReadiness(readinessSettings{
 				streamStop: nil,
 				components: Components{api: true, worker: false}, store: tt.store,
-				blobs: stubPinger{err: nil, block: false}, watch: nil, chainAdmits: nil, minimum: tt.minimum,
+				blobs: stubPinger{err: nil, block: false}, watch: nil, chainSource: nil, minimum: tt.minimum,
 				writable: nil, timeout: 50 * time.Millisecond,
 				failures: metrics.NewRegistry().NewCounter(readinessFailuresName, "Failed readiness probes.", nil, 0),
 				logger:   slog.New(slog.DiscardHandler),

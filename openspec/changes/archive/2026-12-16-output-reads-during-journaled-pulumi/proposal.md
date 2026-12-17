@@ -17,8 +17,8 @@ Errors the person may hit, and the one command that helps:
 
 | Error | What the answer says | The command that helps |
 | --- | --- | --- |
-| Consumer unit has no sharing rule from the producer | 403 with error code output-sharing.denied names the missing sharing rule and the command that lists the sharing rules of the namespace. | `GET /api/dustpan/v1/namespaces/{namespace}/output-sharing` |
-| Caller holds no unit:read-outputs grant on the consumer | 403 with error code access.denied names the missing unit:read-outputs grant and the command that lists the units of the namespace. | `GET /api/dustpan/v1/namespaces/{namespace}/units` |
+| Consumer unit has no sharing rule from the producer | 403 access.denied for a visible producer. | `GET /api/dustpan/v1/namespaces/{namespace}/output-sharing` |
+| Caller holds no unit:read-outputs grant on the producer | 404 unit.not-found conceals the producer. | `GET /api/dustpan/v1/namespaces/{namespace}/units` |
 | Producer stack has no completed checkpoint yet | 404 with error code unit.no-state names the missing completed checkpoint and the command that lists the units of the namespace. | `GET /api/dustpan/v1/namespaces/{namespace}/units` |
 
 Evidence for the claims above:
@@ -72,7 +72,7 @@ Questions considered and answered:
 
 - Must an output read replay the journal batches of a running update? No. Reads serve one stored completed checkpoint by stable state version id and never replay journal batches, so cost stays bounded at one checkpoint load.
 - Can the owner export and a consumer read see different latest states during an update? Yes. The owner export keeps its rebuild of a running update from stored batches. Consumer output reads serve the last completed checkpoint only, and the guide states the difference.
-- Which check wins when the grant, the sharing rule, and the checkpoint are all missing? Authorization first. A read without unit:read-outputs or without a sharing rule returns 403 denied even when the checkpoint is missing.
+- Which check wins when the grant, the sharing rule, and the checkpoint are all missing? Authorization first. A missing producer grant hides the producer with 404. A missing rule on a visible producer returns 403 even without a checkpoint.
 - Which ADR decision lines apply to this change? The pack proves the negative: the adrs list is empty and the issue text cites no ADR, so no quoted decision line exists to list.
 
 Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs. Every quote, path and ADR citation was checked by code.

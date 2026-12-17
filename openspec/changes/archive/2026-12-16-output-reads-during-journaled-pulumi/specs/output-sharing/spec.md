@@ -22,7 +22,7 @@ When an output read serves the last completed checkpoint, the server SHALL retur
 
 ### Requirement: RefuseReadWithNoCheckpoint
 
-When a consumer reads the outputs of a stack with no completed checkpoint, the server SHALL refuse the read with a 404 unit.no-state error.
+When an authorized consumer reads the outputs of a stack with no completed checkpoint, the server SHALL refuse the read with a 404 unit.no-state error.
 
 #### Scenario: Read before first checkpoint
 - **WHEN** a consumer reads the outputs of a stack with no completed checkpoint
@@ -30,39 +30,39 @@ When a consumer reads the outputs of a stack with no completed checkpoint, the s
 
 #### Scenario: Read after producer delete
 - **WHEN** a consumer reads the outputs of a deleted producer stack
-- **THEN** the server refuses the read with a 404 unit.no-state error against the stable producer id
+- **THEN** the server refuses the read with a 404 unit.not-found error against the stable producer id
 
 #### Scenario: Producer removed and remade by name
 - **WHEN** a producer is removed and remade with the same name after a consumer read
-- **THEN** the server refuses the read against the old stable producer id with a 404 unit.no-state error
+- **THEN** the server refuses the read against the old stable producer id with a 404 unit.not-found error
 
 ### Requirement: RefuseReadWithoutSharingRule
 
-When a consumer without a sharing rule reads the outputs of a producer stack, the server SHALL refuse the read with a 403 output-sharing.denied error.
+When a consumer without a sharing rule reads the outputs of a producer stack, the server SHALL refuse the read with a 403 access.denied error.
 
 #### Scenario: Read without rule
 - **WHEN** a consumer without a sharing rule reads the outputs of a producer stack
-- **THEN** the server refuses the read with a 403 output-sharing.denied error
+- **THEN** the server refuses the read with a 403 access.denied error
 
 #### Scenario: Rule removed in flight
 - **WHEN** the sharing rule is removed before a running output read completes
-- **THEN** the server refuses the read with a 403 output-sharing.denied error
+- **THEN** the server refuses the read with a 403 access.denied error
 
 ### Requirement: RefuseReadWithoutGrant
 
-When a caller without unit:read-outputs reads the outputs of a producer stack, the server SHALL refuse the read with a 403 access.denied error.
+When a caller without unit:read-outputs reads the outputs of a producer stack, the server SHALL refuse the read with a 404 unit.not-found error.
 
 #### Scenario: Read without unit read-outputs grant
 - **WHEN** a caller without unit:read-outputs reads the outputs of a producer stack
-- **THEN** the server refuses the read with a 403 access.denied error
+- **THEN** the server refuses the read with a 404 unit.not-found error
 
 ### Requirement: DenyBeforeNotFound
 
-When a read lacks the grant or the sharing rule and the checkpoint is also missing, the server SHALL return 403 denied before any 404 check.
+When a read lacks the grant or the sharing rule and the checkpoint is also missing, the server SHALL authorize before checking for state, concealing a missing producer grant with 404 and refusing a visible producer without a rule with 403.
 
 #### Scenario: Missing grant and missing checkpoint
 - **WHEN** a read lacks the grant and the checkpoint is also missing
-- **THEN** the server returns 403 denied and never reveals checkpoint existence
+- **THEN** the server returns 404 unit.not-found and never reveals checkpoint existence
 
 ### Requirement: StableReadDuringCompletionRace
 

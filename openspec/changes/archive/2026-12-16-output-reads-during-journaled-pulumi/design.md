@@ -5,7 +5,7 @@ Output reads must answer from one stable latest state with bounded cost. The own
 ## Decisions
 
 1. **Latest state for output reads excludes the running journal.** Latest state for consumer output reads is the last completed checkpoint. Batches of a running journaled update are not part of latest state until the update completes and writes a new checkpoint. The owner export behavior does not change.
-2. **Authorization before existence check.** Check order is grant, then sharing rule, then checkpoint existence. A missing grant or a missing rule returns 403 denied before any 404 check.
+2. **Authorization before existence check.** Check order is grant, then sharing rule, then checkpoint existence. A missing grant hides the producer with 404. A missing rule on a visible producer returns 403 before checking for state.
 
 ## Structure
 

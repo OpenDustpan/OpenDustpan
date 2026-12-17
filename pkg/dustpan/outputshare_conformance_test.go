@@ -642,6 +642,18 @@ type raceCheckpoints struct {
 	race *readRace
 }
 
+// LatestOutputCheckpoint implements stack.CheckpointStore.
+func (c raceCheckpoints) LatestOutputCheckpoint(ctx context.Context, ref stack.Ref) (stack.OutputRow, error) {
+	c.race.read()
+
+	v, err := c.CheckpointStore.LatestOutputCheckpoint(ctx, ref)
+	if err != nil {
+		return stack.OutputRow{}, fmt.Errorf("read output version: %w", err)
+	}
+
+	return v, nil
+}
+
 // LatestCheckpoint implements stack.CheckpointStore.
 func (c raceCheckpoints) LatestCheckpoint(ctx context.Context, ref stack.Ref) (stack.Checkpoint, error) {
 	c.race.read()

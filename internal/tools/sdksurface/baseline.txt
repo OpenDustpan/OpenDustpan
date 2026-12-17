@@ -1024,6 +1024,7 @@ pkg/stack: Checkpoint.Lease names internal/token.Digest
 pkg/stack: CheckpointInput is not reachable
 pkg/stack: CheckpointStacks is not reachable
 pkg/stack: CollectionMembership is not reachable
+pkg/stack: CompletedCheckpoint is not reachable
 pkg/stack: Config is not reachable
 pkg/stack: DeltaInput is not reachable
 pkg/stack: EventBatch.Lease names internal/token.Digest
