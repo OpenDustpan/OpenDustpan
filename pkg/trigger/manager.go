@@ -329,8 +329,8 @@ func (m *Manager) Fire(
 		return "", err
 	}
 
-	// Check before dispatch can reveal the pool or the state of the saver.
-	// The job service still checks the action when it starts the plan.
+	// Defense in depth: the route wrapper and the job service check StartAction too; this check stays so that a caller
+	// of the manager cannot skip it.
 	err = m.authorize(ctx, caller, obj, StartAction)
 	if err != nil {
 		return "", err

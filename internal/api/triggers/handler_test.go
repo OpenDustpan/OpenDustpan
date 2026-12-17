@@ -752,9 +752,15 @@ func TestFollowsFireRefusedWithoutRunnerPool(t *testing.T) {
 	}
 	id := decode[answer](t, body).ID
 	r.disp.err = runner.ErrPoolRequired
-	code, body, _ = do(t, r, http.MethodPost, path+"/"+id+"/fire", "")
+	code, body, header := do(t, r, http.MethodPost, path+"/"+id+"/fire", "")
 	if code != http.StatusConflict {
 		t.Fatalf("fire: %d %s", code, body)
+	}
+	if len(r.disp.reqs) != 1 || r.disp.reqs[0].Trigger != trigger.ID(id) {
+		t.Errorf("dispatcher calls = %+v, want one call for %s", r.disp.reqs, id)
+	}
+	if got := header.Get("Location"); got != "" {
+		t.Errorf("Location = %q, want none", got)
 	}
 	checkFireRefused(t, body, "runner.pool-required")
 	got := decode[struct {
