@@ -682,11 +682,19 @@ func createGrant(
 // grantMaxExpiry is the longest life of a grant: 366 days.
 const grantMaxExpiry = 366 * 24 * time.Hour
 
-// time.Parse accepts a single-digit hour, a comma before a fraction and
-// offsets with hour 24 or minute 60. Require the RFC 3339 spelling before
-// parsing so that none of those inputs becomes a valid grant expiry.
+// time.Parse accepts a single-digit hour, a comma before a fraction, a
+// fraction of any length and offsets with hour 24 or minute 60. Require the
+// RFC 3339 spelling before parsing, with each field in its range: month 01 to
+// 12, day 01 to 31, hour 00 to 23, minute and second 00 to 59, a fraction of
+// 1 to 9 digits and an offset of at most 23:59. None of the other inputs
+// becomes a valid grant expiry.
+//
+// Defense in depth: time.Parse checks the calendar date too, for example
+// February 30. The pattern stays so that it refuses the field ranges alone,
+// and it does not rely on time.Parse.
 var grantExpiryPattern = regexp.MustCompile(
-	`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$`,
+	`^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d{1,9})?` +
+		`(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$`,
 )
 
 // grantExpiryOf reads the expiresAt text of a grant body (RFC 3339). It

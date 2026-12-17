@@ -71,6 +71,16 @@ func TestCreateGrantRejectsHostileExpiry(t *testing.T) {
 		{"offset minute 60", `"expiresAt":"2031-03-06T12:00:00-00:60"`, true},
 		{"comma fraction", `"expiresAt":"2031-03-06T12:00:00,123Z"`, true},
 		{"one digit hour", `"expiresAt":"2031-03-06T9:00:00Z"`, true},
+		{"hour 24", `"expiresAt":"2031-03-06T24:00:00Z"`, true},
+		{"minute 60", `"expiresAt":"2031-03-06T12:60:00Z"`, true},
+		{"leap second", `"expiresAt":"2031-03-06T23:59:60Z"`, true},
+		{"month 13", `"expiresAt":"2031-13-06T12:00:00Z"`, true},
+		{"day 32", `"expiresAt":"2031-03-32T12:00:00Z"`, true},
+		{"no offset", `"expiresAt":"2031-03-06T12:00:00"`, true},
+		{"lowercase t and z", `"expiresAt":"2031-03-06t12:00:00z"`, true},
+		{"trailing line break", `"expiresAt":"2031-03-06T12:00:00Z\n"`, true},
+		{"10-digit fraction", `"expiresAt":"2031-03-06T12:00:00.0000000001Z"`, true},
+		{"1000-digit fraction", `"expiresAt":"2031-03-06T12:00:00.` + strings.Repeat("0", 999) + `1Z"`, true},
 	}
 
 	for _, tc := range tests {
@@ -149,6 +159,7 @@ func TestCreateGrantNormalizesExpiry(t *testing.T) {
 		"2031-03-06T17:30:00.123456789+05:30",
 		"2031-03-06T08:30:00.123-03:30",
 		"2031-03-07T11:59:00.123+23:59",
+		"2031-03-06T12:00:00.123-00:00",
 	} {
 		t.Run(input, func(t *testing.T) {
 			t.Parallel()
