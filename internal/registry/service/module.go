@@ -187,13 +187,13 @@ func (s *Service) measureModule(ctx context.Context, view *blob.Scoped, f *measu
 	}
 
 	digest := blob.NewDigestReader(r)
-	m := newMeasure(digest, min(s.maxFile, s.maxModule))
+	m := newMeasure(digest, min(s.RequestBytes(), s.maxModule))
 
 	f.bytes, err = io.ReadAll(m)
 	closeErr := r.Close()
 
 	if errors.Is(err, ErrTooLarge) {
-		return fmt.Errorf("%w: a module archive is at most %d bytes", ErrTooLarge, min(s.maxFile, s.maxModule))
+		return fmt.Errorf("%w: a module archive is at most %d bytes", ErrTooLarge, min(s.RequestBytes(), s.maxModule))
 	}
 
 	if err != nil || closeErr != nil {

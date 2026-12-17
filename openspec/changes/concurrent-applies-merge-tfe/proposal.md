@@ -30,6 +30,8 @@ This change wires the service core of concurrent-applies-merge-core to the TFE-c
 
 ## What Changes
 
+- Wire the workspace service to the claim store when available. Resolve the current state from the authenticated job and preserve holder attribution on verified upload denials.
+
 - **SECURITY.** `uploadState` in internal/api/tfe/state_write.go calls `MergeStateUpload` of the workspace service in place of `Upload`. The method has the parameters of `Upload` and gives each version that is not claim-bound to `Upload`, so the existing path keeps its behavior. The upload routes `PUT /api/v2/state-uploads/{id}/{token}` and `PUT /api/v2/json-state-uploads/{id}/{token}` keep the upload scope, with the capability as the credential. A header, a query value or a body of the upload request never selects the merge path.
 - Map the NEW sentinels of the workspace service to HTTP answers in `classifyInvalidState` (read, then changed) of internal/api/tfe/errors.go: `ErrBaseSuperseded` to 409 `state-version.base-superseded`, `ErrInstanceConflict` to 409 `state-version.instance-conflict`, `ErrWholeUnitLocked` to 423 `state-version.whole-unit-locked`, and `ErrClaimEnded` to 409 `claim.ended`. Each NEW code gets its catalog entry.
 - The JSON rendering upload takes no merge.

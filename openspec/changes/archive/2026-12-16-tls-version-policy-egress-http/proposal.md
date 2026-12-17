@@ -82,7 +82,9 @@ Each quote is copied from the file in `docs/adr/`. The "Changed by" chains and t
 
 ## Open questions
 
-Open questions: none. The questions that this part considered:
+Open questions: none
+
+The questions that this part considered:
 
 - Which address is the key, the URL host or the dialed IP address? The key is the `host:port` of the request URL, as the person wrote it. ADR 399 decision 3: "The host is a lowercase DNS name or an IP literal." The dial guard still checks the resolved IP address.
 - Does a TLS 1.2 key open a host that the egress rules refuse? No. ADR 399 decision 3: "A destination needs a match in both lists to use TLS 1.2."

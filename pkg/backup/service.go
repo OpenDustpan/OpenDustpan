@@ -500,6 +500,17 @@ func (s *Service) Get(ctx context.Context, id ID) (Record, error) {
 	return record, nil
 }
 
+// Status returns the backup and the number of recorded claim expiries.
+// A release adds none. A backup created without an operation has zero.
+func (s *Service) Status(ctx context.Context, id ID) (Record, int64, error) {
+	record, count, err := s.registry.GetBackupStatus(ctx, id)
+	if err != nil {
+		return Record{}, 0, fmt.Errorf("get the status of backup %s: %w", id, err)
+	}
+
+	return record, count, nil
+}
+
 // RequireSucceeded returns ErrStillRunning for a backup that runs and
 // ErrEndedFailed for a backup that failed. It returns ErrNotFound for an ID
 // that has no row, and nil for a backup that succeeded. A restore and a check
