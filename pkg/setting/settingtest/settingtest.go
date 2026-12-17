@@ -651,6 +651,7 @@ func testNamespaceFresh(t *testing.T, h Harness) {
 
 func syncCases() []suiteCase {
 	return []suiteCase{
+		{"namespace revisions include inherited changes", testInheritedRevision},
 		{"the first sync stores the digest and keeps revision 0", testFirstSync},
 		{"a sync with the same digest changes nothing", testSameSync},
 		{"a sync with another digest changes the revision", testChangedSync},
@@ -708,5 +709,49 @@ func testChangedSync(t *testing.T, h Harness) {
 
 	if got := loaded(t, h, installation()); got.Digest != "d2" || got.Revision != 2 {
 		t.Fatalf("stored = %+v, want the digest kept and revision 2", got)
+	}
+}
+
+func testInheritedRevision(t *testing.T, h Harness) {
+	t.Helper()
+	fence := h.Namespace(t, "acme")
+	h.Namespace(t, "other")
+	scope := setting.NamespaceScope("acme")
+	checkInheritedChanges(t, h, scope)
+	stale := input(nil, scope, 0, false, set(KeyNSLimit, "8"))
+	if _, err := nsUpdate(t, h, "acme", fence, stale); !errors.Is(err, setting.ErrPreconditionFailed) {
+		t.Fatalf("stale update = %v", err)
+	}
+	before := loaded(t, h, scope)
+	if len(before.Values) != 0 || len(h.Audit(t, "acme")) != 0 {
+		t.Fatal("stale update wrote a value or an entry")
+	}
+	stale.IfMatch = before.Revision
+	res, err := nsUpdate(t, h, "acme", fence, stale)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := loaded(t, h, scope)
+	if got.Revision != before.Revision+1 || got.Revision != res.Resource.Revision || got.Values[KeyNSLimit] != "8" {
+		t.Fatalf("after update = %+v", got)
+	}
+}
+
+func checkInheritedChanges(t *testing.T, h Harness, scope setting.Scope) {
+	t.Helper()
+	for i, state := range []string{"unlocked", "false", "true", "unlocked", "false"} {
+		for range 2 {
+			if err := h.Store.SyncInherited(t.Context(), state); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, ns := range []setting.Scope{scope, setting.NamespaceScope("other")} {
+			if got := loaded(t, h, ns); got.Revision != int64(i) {
+				t.Fatalf("%v revision = %d, want %d", ns, got.Revision, i)
+			}
+		}
+	}
+	if got := loaded(t, h, installation()); got.Revision != 0 || got.Digest != "" {
+		t.Fatalf("installation changed: %+v", got)
 	}
 }

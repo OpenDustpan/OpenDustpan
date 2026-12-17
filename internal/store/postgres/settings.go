@@ -35,12 +35,18 @@ type settingTx struct {
 	q          *db.Queries
 	srv        *serverAuditTx
 	entryScope namespace.Name
+	digestID   string
+	inherited  int64
 }
 
-var _ setting.Tx = settingTx{q: nil, srv: nil, entryScope: ""}
+var _ setting.Tx = settingTx{q: nil, srv: nil, entryScope: "", digestID: "", inherited: 0}
 
 // serverScopeID is the scope_id of the settings of the installation.
 const serverScopeID = string(audit.ServerScope)
+
+// This installation-wide counter is separate from the revision of the
+// installation settings. A namespace ID cannot start with @.
+const inheritedScopeID = "@inherited"
 
 // scopeID returns the scope_id of scope: the fixed ID of the installation, or
 // the stable ID of the namespace. It returns namespace.ErrNotFound for a
@@ -79,6 +85,10 @@ func loadSettings(ctx context.Context, q *db.Queries, scope setting.Scope) (sett
 		values[row.Key] = row.Value
 	}
 
+	return settingsState(ctx, q, id, values)
+}
+
+func settingsState(ctx context.Context, q *db.Queries, id string, values map[string]string) (setting.Stored, error) {
 	state, err := q.GetSettingsState(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return setting.Stored{Values: values, Revision: 0, Digest: ""}, nil
@@ -91,10 +101,25 @@ func loadSettings(ctx context.Context, q *db.Queries, scope setting.Scope) (sett
 	return setting.Stored{Values: values, Revision: state.Revision, Digest: state.StaticDigest}, nil
 }
 
+// A namespace revision counts local writes and inherited changes. Read
+// the counter once so a write stores only the local part of the revision.
+func inheritedRevision(ctx context.Context, q *db.Queries, scope setting.Scope) (int64, error) {
+	if scope.IsInstallation() {
+		return 0, nil
+	}
+	state, err := settingsState(ctx, q, inheritedScopeID, nil)
+	return state.Revision, err
+}
+
 // Load implements setting.Tx. The lock of the server audit scope, or the row of the
 // namespace, orders two changes of one scope.
 func (t settingTx) Load(ctx context.Context, scope setting.Scope) (setting.Stored, error) {
-	return loadSettings(ctx, t.q, scope)
+	if t.digestID != "" {
+		return settingsState(ctx, t.q, t.digestID, nil)
+	}
+	stored, err := loadSettings(ctx, t.q, scope)
+	stored.Revision += t.inherited
+	return stored, err
 }
 
 // Put implements setting.Tx.
@@ -133,7 +158,7 @@ func (t settingTx) SetRevision(ctx context.Context, scope setting.Scope, revisio
 		return err
 	}
 
-	params := db.UpsertSettingsRevisionParams{ScopeID: id, Revision: revision}
+	params := db.UpsertSettingsRevisionParams{ScopeID: id, Revision: revision - t.inherited}
 	if err := t.q.UpsertSettingsRevision(ctx, params); err != nil {
 		return fmt.Errorf("upsert settings revision: %w", err)
 	}
@@ -144,7 +169,7 @@ func (t settingTx) SetRevision(ctx context.Context, scope setting.Scope, revisio
 // SetDigest implements setting.Tx.
 func (t settingTx) SetDigest(ctx context.Context, digest string, revision int64) error {
 	err := t.q.UpsertSettingsDigest(ctx, db.UpsertSettingsDigestParams{
-		ScopeID: serverScopeID, Revision: revision, StaticDigest: digest,
+		ScopeID: t.digestID, Revision: revision, StaticDigest: digest,
 	})
 	if err != nil {
 		return fmt.Errorf("upsert settings digest: %w", err)
@@ -176,7 +201,12 @@ func (t settingTx) Append(ctx context.Context, e audit.Entry) error {
 
 // Load implements setting.Store.
 func (st SettingStore) Load(ctx context.Context, scope setting.Scope) (setting.Stored, error) {
-	return loadSettings(ctx, st.s.queries, scope)
+	offset, err := inheritedRevision(ctx, st.s.queries, scope)
+	if err != nil {
+		return setting.Stored{Values: nil, Revision: 0, Digest: ""}, err
+	}
+	tx := settingTx{q: st.s.queries, entryScope: "", digestID: "", inherited: offset, srv: nil}
+	return tx.Load(ctx, scope)
 }
 
 // Update implements setting.Store. It runs setting.Change in one transaction
@@ -200,7 +230,12 @@ func (st SettingStore) Update(
 			}
 		}
 
-		res, changeErr := setting.Change(ctx, settingTx{q: q, srv: srv, entryScope: entryScope}, scope, in)
+		offset, offsetErr := inheritedRevision(ctx, q, scope)
+		if offsetErr != nil {
+			return offsetErr
+		}
+		tx := settingTx{q: q, digestID: "", inherited: offset, srv: srv, entryScope: entryScope}
+		res, changeErr := setting.Change(ctx, tx, scope, in)
 		if changeErr != nil {
 			return changeErr
 		}
@@ -267,6 +302,16 @@ func settingEntryScope(scope setting.Scope, fence namespace.Fence, e audit.Entry
 
 // Sync implements setting.Store.
 func (st SettingStore) Sync(ctx context.Context, digest string) (int64, bool, error) {
+	return st.syncDigest(ctx, serverScopeID, digest)
+}
+
+// SyncInherited implements setting.Store.
+func (st SettingStore) SyncInherited(ctx context.Context, state string) error {
+	_, _, err := st.syncDigest(ctx, inheritedScopeID, state)
+	return err
+}
+
+func (st SettingStore) syncDigest(ctx context.Context, id, digest string) (int64, bool, error) {
 	var (
 		revision int64
 		changed  bool
@@ -276,7 +321,7 @@ func (st SettingStore) Sync(ctx context.Context, digest string) (int64, bool, er
 		var syncErr error
 
 		revision, changed, syncErr = setting.Sync(
-			ctx, settingTx{q: tx.q, srv: &tx, entryScope: audit.ServerScope}, digest,
+			ctx, settingTx{q: tx.q, srv: &tx, entryScope: audit.ServerScope, digestID: id, inherited: 0}, digest,
 		)
 
 		return syncErr

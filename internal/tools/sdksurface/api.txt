@@ -3026,6 +3026,7 @@ func (*pkg/setting.Service).Effective(ctx context.Context, scope pkg/setting.Sco
 func (*pkg/setting.Service).Get(ctx context.Context, scope pkg/setting.Scope) (pkg/setting.Resource, error)
 func (*pkg/setting.Service).Patch(ctx context.Context, scope pkg/setting.Scope, patch pkg/setting.Patch, req pkg/setting.PatchRequest) (pkg/setting.Result, error)
 func (*pkg/setting.Service).Registry() *pkg/setting.Registry
+func (*pkg/setting.Service).SyncInherited(ctx context.Context, item pkg/setting.Item) error
 func (*pkg/setting.Service).SyncStatic(ctx context.Context) (int64, bool, error)
 func (*pkg/source.Filter).AllowsLargeFiles(u string) bool
 func (*pkg/source.Filter).AllowsSubmodule(u string) bool
@@ -7129,7 +7130,7 @@ type pkg/setting.Service struct{}
 type pkg/setting.Source string
 type pkg/setting.Static interface{Lookup(key string) (value pkg/setting.StaticValue, ok bool)}
 type pkg/setting.StaticValue struct{Source pkg/setting.Source; Value string; By string}
-type pkg/setting.Store interface{Load(ctx context.Context, scope pkg/setting.Scope) (pkg/setting.Stored, error); Sync(ctx context.Context, digest string) (revision int64, changed bool, err error); Update(ctx context.Context, scope pkg/setting.Scope, fence pkg/namespace.Fence, in pkg/setting.ChangeInput) (pkg/setting.Result, error)}
+type pkg/setting.Store interface{Load(ctx context.Context, scope pkg/setting.Scope) (pkg/setting.Stored, error); Sync(ctx context.Context, digest string) (revision int64, changed bool, err error); SyncInherited(ctx context.Context, state string) error; Update(ctx context.Context, scope pkg/setting.Scope, fence pkg/namespace.Fence, in pkg/setting.ChangeInput) (pkg/setting.Result, error)}
 type pkg/setting.Stored struct{Values map[string]string; Revision int64; Digest string}
 type pkg/setting.Tx interface{Append(ctx context.Context, e pkg/audit.Entry) error; Load(ctx context.Context, scope pkg/setting.Scope) (pkg/setting.Stored, error); Put(ctx context.Context, scope pkg/setting.Scope, key string, value string, atMs int64) error; Remove(ctx context.Context, scope pkg/setting.Scope, key string) error; SetDigest(ctx context.Context, digest string, revision int64) error; SetRevision(ctx context.Context, scope pkg/setting.Scope, revision int64) error}
 type pkg/setting/settingtest.Factory func(t *testing.T) pkg/setting/settingtest.Harness
