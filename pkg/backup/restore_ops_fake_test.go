@@ -483,6 +483,10 @@ func (l *restoreServiceLive) ApplyRestoreArea(
 func (l *restoreServiceLive) CleanRestoreAreas(
 	ctx context.Context, f durable.StepFence, id backup.RestoreID, _ time.Duration,
 ) ([]backup.StagingArea, error) {
+	if l.cleanupErr != nil {
+		return nil, l.cleanupErr
+	}
+
 	if err := l.recordFence(ctx, f, id, nil); err != nil {
 		return nil, err
 	}

@@ -171,7 +171,7 @@ func (s *RestoreService) steps() []durable.Step {
 // guarded runs body with the decoded input and maps its error. A stop of
 // the claim or of the context returns as it is, so the runner stops the
 // attempt. A domain write that finds its step recorded is done. An error that
-// no retry can fix, and any error of the last attempt, ends the restore failed.
+// no retry can fix, and a failure on the last attempt, ends the restore failed.
 func (s *RestoreService) guarded(body restoreStepFunc) durable.StepFunc {
 	return func(ctx context.Context, sc durable.StepContext) ([]byte, error) {
 		in, err := readRestoreInput(sc.Operation)
@@ -190,9 +190,8 @@ func (s *RestoreService) guarded(body restoreStepFunc) durable.StepFunc {
 			// A takeover or a retry found the domain write of this step
 			// committed. The runner reads the stored result.
 			return nil, nil
-		case errors.Is(err, ErrLiveBlobDeletes):
-			// The step waits for the blob deletes. The runner releases the
-			// claim and runs the step again, and the wait counts no attempt.
+		case deferredRestoreError(err):
+			// The runner releases the claim without counting a failure.
 			return nil, err
 		case permanentRestoreError(err) || sc.Operation.Failures+1 >= durable.DefaultMaxAttempts:
 			return nil, s.failRestore(ctx, sc, in, err)
@@ -200,6 +199,13 @@ func (s *RestoreService) guarded(body restoreStepFunc) durable.StepFunc {
 			return nil, err
 		}
 	}
+}
+
+// deferredRestoreError keeps the step guard and the runner in agreement.
+// Waiting for blob deletes or a lock on the old data can outlast the retry
+// budget. The runner backs off and resumes the same step after either wait.
+func deferredRestoreError(err error) bool {
+	return errors.Is(err, ErrLiveBlobDeletes) || errors.Is(err, ErrRestoreBusy)
 }
 
 // permanentRestoreError reports whether err is a failure that no retry of

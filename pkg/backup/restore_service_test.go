@@ -105,7 +105,8 @@ type restoreServiceLive struct {
 	applyErr error
 	// swapHook runs at the start of each ApplyRestoreArea call with the number
 	// of the attempt, from 1, and its error fails the call before any change.
-	swapHook func(attempt int) error
+	swapHook   func(attempt int) error
+	cleanupErr error
 	// backupSetting is the text of the restore access setting in the backup:
 	// the value that a swap that keeps no setting row records as the value
 	// after the swap.
@@ -2049,6 +2050,7 @@ func newRestoreServiceLive(checks *checkLiveStore, regs *restoreServiceRegistry)
 		keepingErr:    nil,
 		applyErr:      nil,
 		swapHook:      nil,
+		cleanupErr:    nil,
 		backupSetting: "",
 		swapAttempts:  0,
 		decisions:     nil,

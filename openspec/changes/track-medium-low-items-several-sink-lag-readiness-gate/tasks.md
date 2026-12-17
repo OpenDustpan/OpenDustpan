@@ -4,12 +4,12 @@
 
 ## 1. Failing tests first
 
-- [ ] 1.1 Add failing restore step tests for held lock retry and idempotent rerun in the NEW file pkg/backup/restore_drop_test.go. Check: The NEW test `TestDropOldLiveSchemaRetriesOnHeldLock` fails on main, passes after
+- [x] 1.1 TestDropOldLiveSchemaRetriesOnHeldLock in pkg/backup/restore_drop_test.go failed on main. Check that the worker defers past the failure limit and finishes after unlock with one swap. TestDropCleanSchemasRollsBackOnPreviousSchemaLock in internal/store/postgres checks rollback, retry and an idempotent rerun on PostgreSQL.
 - [ ] 1.2 Add failing readiness tests for shared cursor lag and chain gate in pkg/dustpan/audit_required_test.go. Check: The NEW test `TestReadinessReflectsSinkLagAndChainGate` fails on main, passes after
 
 ## 2. Implement
 
-- [ ] 2.1 Implement own drop step with staging name from restores row and SET LOCAL lock_timeout in the NEW file pkg/backup/restore_drop.go, and add it to the step list in pkg/backup/restore_operation.go:272 (func RestoreSteps). The task adds the NEW top-level test `TestDropOldLive` in a `_test.go` file of `pkg/backup`, so that the Check runs it. Check: `go test ./pkg/backup/ -run TestDropOldLive -count=1`
+- [ ] 2.1 The existing fenced cleanup step derives the old schema from the restore ID and defers lock timeouts in applying. The separate dropping state, stored staging_schema and audit on missing names remain open. Implement own drop step with staging name from restores row and SET LOCAL lock_timeout in the NEW file pkg/backup/restore_drop.go, and add it to the step list in pkg/backup/restore_operation.go:272 (func RestoreSteps). The task adds the NEW top-level test `TestDropOldLive` in a `_test.go` file of `pkg/backup`, so that the Check runs it. Check: `go test ./pkg/backup/ -run TestDropOldLive -count=1`
 - [ ] 2.2 Wire shared sink cursor lag and chain gate into readiness with 300 s bound and 30 s debounce in pkg/dustpan/health.go:36 (func readinessCheck). The task adds the NEW top-level test `TestReadinessReflectsSinkLag` in a `_test.go` file of `pkg/dustpan`, so that the Check runs it. Check: `go test ./pkg/dustpan/ -run TestReadinessReflectsSinkLag -count=1`
 - [ ] 2.3 Keep OpenTofu retry in finalize step with no other retry path in the NEW file pkg/workspace/finalize_retry.go. The task adds the NEW top-level test `TestFinalizeRetryOnly` in a `_test.go` file of `pkg/workspace`, so that the Check runs it. Check: `go test ./pkg/workspace/ -run TestFinalizeRetryOnly -count=1`
 

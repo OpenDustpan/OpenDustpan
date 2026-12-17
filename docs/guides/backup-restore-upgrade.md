@@ -342,6 +342,12 @@ On SQLite the staging area is a file next to the database file, named
 `<database>.stage-rst-<id>-<n>`. A blob that the restore copies goes first to
 a temporary key under `restore-tmp/` in the live blob store.
 
+On PostgreSQL each lock request to drop an old schema waits up to five
+seconds. If a lock blocks the drop for longer, the worker releases its claim
+and waits before it tries cleanup again. The restore stays in `applying`
+after the swap. Each lock timeout leaves the retry count unchanged. The
+worker does not repeat the swap.
+
 The last steps of a restore drop its staging areas and delete its temporary
 keys. A restore that fails drops them too. A restore that stopped with no end
 can leave them: the next restore drops them. A restore that you cancel counts

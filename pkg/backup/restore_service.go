@@ -464,11 +464,9 @@ func (s *RestoreService) newRunner(cfg RestoreConfig) (*durable.Runner, error) {
 			Base: cmp.Or(cfg.RetryBase, durable.DefaultBackoffBase),
 			Max:  durable.DefaultBackoffMax,
 		},
-		ClaimBackoff: durable.Backoff{Base: 0, Max: 0},
-		WriteTimeout: 0,
-		// The after-apply step waits for zero live leases of the blob
-		// deleters. The operation then waits, and the wait counts no attempt.
-		Deferred:           func(err error) bool { return errors.Is(err, ErrLiveBlobDeletes) },
+		ClaimBackoff:       durable.Backoff{Base: 0, Max: 0},
+		WriteTimeout:       0,
+		Deferred:           deferredRestoreError,
 		StopOnRenewalError: true,
 		Logger:             cfg.Logger,
 		Rand:               nil,
