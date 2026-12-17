@@ -291,16 +291,19 @@ func settingEntryScope(scope setting.Scope, fence namespace.Fence, e audit.Entry
 
 // Sync implements setting.Store.
 func (st SettingStore) Sync(ctx context.Context, digest string) (int64, bool, error) {
-	return st.syncDigest(ctx, serverScopeID, digest)
+	return st.syncDigest(ctx, st.s.inTx, serverScopeID, digest)
 }
 
 // SyncInherited implements setting.Store.
 func (st SettingStore) SyncInherited(ctx context.Context, state string) error {
-	_, _, err := st.syncDigest(ctx, inheritedScopeID, state)
+	// The audit chain can enter maintenance before startup records the
+	// inherited revision. Only this startup record uses the control path.
+	// Keep the minimum binary version check and the write guard on Sync.
+	_, _, err := st.syncDigest(ctx, st.s.inMinimumTx, inheritedScopeID, state)
 	return err
 }
 
-func (st SettingStore) syncDigest(ctx context.Context, id, digest string) (int64, bool, error) {
+func (st SettingStore) syncDigest(ctx context.Context, run txRunner, id, digest string) (int64, bool, error) {
 	st.s.mu.RLock()
 	defer st.s.mu.RUnlock()
 
@@ -309,7 +312,7 @@ func (st SettingStore) syncDigest(ctx context.Context, id, digest string) (int64
 		changed  bool
 	)
 
-	err := st.s.inTx(ctx, func(q *db.Queries) error {
+	err := run(ctx, func(q *db.Queries) error {
 		var syncErr error
 
 		tx := settingTx{q: q, entryScope: audit.ServerScope, digestID: id, inherited: 0}

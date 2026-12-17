@@ -63,6 +63,11 @@ func cases() []suiteCase {
 	return slices.Concat(readCases(), writeCases(), lockCases(), namespaceCases(), syncCases())
 }
 
+const (
+	switchOn  = "true"
+	switchOff = "false"
+)
+
 // The counts that the cases name.
 const (
 	revision2 int64 = 2
@@ -349,13 +354,13 @@ func testFresh(t *testing.T, h Harness) {
 		t.Fatalf("update = %v, want ErrFreshStepRequired", err)
 	}
 
-	unchanged(t, h, 1, map[string]string{KeyEnabled: "true"}, 1)
+	unchanged(t, h, 1, map[string]string{KeyEnabled: switchOn}, 1)
 
 	// A change that does not reduce security needs no fresh step.
 	mustUpdate(t, h, input(nil, installation(), 1, false, set(KeyLimit, "7")))
 
 	res := mustUpdate(t, h, input(nil, installation(), revision2, true, set(KeyEnabled, "false")))
-	if item(t, res.Resource, KeyEnabled).Value != "false" || res.Resource.Revision != 3 {
+	if item(t, res.Resource, KeyEnabled).Value != switchOff || res.Resource.Revision != 3 {
 		t.Fatalf("resource = %+v", res.Resource)
 	}
 }
@@ -739,7 +744,7 @@ func testInheritedRevision(t *testing.T, h Harness) {
 
 func checkInheritedChanges(t *testing.T, h Harness, scope setting.Scope) {
 	t.Helper()
-	for i, state := range []string{"unlocked", "false", "true", "unlocked", "false"} {
+	for i, state := range []string{"unlocked", switchOff, switchOn, "unlocked", switchOff} {
 		for range 2 {
 			if err := h.Store.SyncInherited(t.Context(), state); err != nil {
 				t.Fatal(err)

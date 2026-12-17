@@ -81,17 +81,28 @@ func (s *Server) recordIPAllowlistLock(ctx context.Context) error {
 		return fmt.Errorf("read the IP allowlist switch at the start: %w", err)
 	}
 
-	if item.Locked && item.Value == "true" {
-		if lockErr := s.refuseIPAllowlistLockout(ctx, item); lockErr != nil {
-			return lockErr
-		}
-		return s.ipLock.syncNamespaces(ctx, item)
-	}
-
 	if !item.Locked {
+		// Keep the first unlocked state. Otherwise a later lock would look
+		// like the first start and leave the old namespace ETag valid.
 		return s.ipLock.settings.SyncInherited(ctx, item)
 	}
 
+	on := item.Value == "true"
+	if on {
+		if lockErr := s.refuseIPAllowlistLockout(ctx, item); lockErr != nil {
+			return lockErr
+		}
+	} else if auditErr := s.recordIPAllowlistOff(ctx, item); auditErr != nil {
+		return auditErr
+	}
+
+	if recordErr := s.ipLock.recordNamespaces(ctx, on); recordErr != nil {
+		return recordErr
+	}
+	return s.ipLock.settings.SyncInherited(ctx, item)
+}
+
+func (s *Server) recordIPAllowlistOff(ctx context.Context, item setting.Item) error {
 	s.logger.WarnContext(ctx, "IP allowlists: locked off", slog.String("locked_by", item.LockedBy))
 
 	// Defense in depth: the options may leave the server with no audit store of
@@ -101,14 +112,14 @@ func (s *Server) recordIPAllowlistLock(ctx context.Context) error {
 		return errIPAllowlistLockNoAudit
 	}
 
-	if _, err = s.ipLock.audit.AppendServer(ctx, ipAllowlistLockEntry(item, s.now())); err != nil {
+	if _, err := s.ipLock.audit.AppendServer(ctx, ipAllowlistLockEntry(item, s.now())); err != nil {
 		return fmt.Errorf("record the IP allowlists locked off: %w", err)
 	}
 
-	return s.ipLock.syncNamespaces(ctx, item)
+	return nil
 }
 
-func (l ipAllowlistLockStart) syncNamespaces(ctx context.Context, item setting.Item) error {
+func (l ipAllowlistLockStart) recordNamespaces(ctx context.Context, on bool) error {
 	namespaces, err := l.namespaces.ListNamespaces(ctx)
 	if err != nil {
 		return fmt.Errorf("list namespaces for the IP allowlist lock: %w", err)
@@ -118,11 +129,11 @@ func (l ipAllowlistLockStart) syncNamespaces(ctx context.Context, item setting.I
 		store = nil
 	}
 	for i := range namespaces {
-		if err := ipallow.RecordLock(ctx, store, namespaces[i].Fence(), item.Value == "true"); err != nil {
+		if err := ipallow.RecordLock(ctx, store, namespaces[i].Fence(), on); err != nil {
 			return err
 		}
 	}
-	return l.settings.SyncInherited(ctx, item)
+	return nil
 }
 
 // refuseIPAllowlistLockout refuses the start when the static layer locks the

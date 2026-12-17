@@ -186,6 +186,16 @@ func (m *memStore) Sync(ctx context.Context, digest string) (int64, bool, error)
 	return revision, changed, err
 }
 
+func (m *memStore) SyncInherited(_ context.Context, state string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.inherited.digest != "" && m.inherited.digest != state {
+		m.inherited.revision++
+	}
+	m.inherited.digest = state
+	return nil
+}
+
 // run runs fn in a transaction and commits it when fn succeeds.
 func (m *memStore) run(fn func(tx *memTx) error) error {
 	m.mu.Lock()
@@ -244,14 +254,4 @@ func (tx *memTx) offset(scope setting.Scope) int64 {
 		return 0
 	}
 	return tx.s.inherited.revision
-}
-
-func (m *memStore) SyncInherited(_ context.Context, state string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.inherited.digest != "" && m.inherited.digest != state {
-		m.inherited.revision++
-	}
-	m.inherited.digest = state
-	return nil
 }
