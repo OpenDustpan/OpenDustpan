@@ -1914,11 +1914,19 @@ func (c *auditChain) noteProbe(ctx context.Context, probe chainProbe) {
 		errText = logLine(probe.err.Error())
 	}
 
+	// A corrupt record can be arbitrarily large. Bound the value before
+	// stripping line breaks and avoid logging a misleading partial state.
+	const maxStateBytes = 64
+	stored := string(probe.stored)
+	if len(stored) > maxStateBytes {
+		stored = "(oversized)"
+	}
+
 	c.logger.WarnContext(ctx, "audit chain readiness check failed",
 		slog.String("check", checkChainGate),
 		slog.String("reason", probe.reason),
 		slog.String("setting", string(c.setting.State())),
-		slog.String("stored_state", logLine(string(probe.stored))),
+		slog.String("stored_state", logLine(stored)),
 		slog.String("error", errText),
 		slog.String("help", "opendustpan audit-chain status"))
 }

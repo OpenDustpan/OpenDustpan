@@ -1780,6 +1780,7 @@ func newReadiness(cfg *settings, observed *metrics.ServerMetrics, chain *auditCh
 		failures:    observed.ReadinessFailures(),
 		logger:      cfg.logger,
 	})
+	probe.addSinkProbe(cfg)
 	probe.drainPeriod = cfg.drainPeriod
 
 	return probe

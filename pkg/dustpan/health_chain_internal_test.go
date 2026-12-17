@@ -203,3 +203,26 @@ func checkProbeEntry(t *testing.T, line, level, reason string) {
 		}
 	}
 }
+
+// TestChainProbeBoundsStoredState exercises the log boundary with a
+// corrupt state from an adapter that does not enforce the SQL constraint.
+func TestChainProbeBoundsStoredState(t *testing.T) {
+	t.Parallel()
+
+	var buf bytes.Buffer
+	store := new(fixedChainStore)
+	chain := newProbeChain(t, store, slog.New(slog.NewJSONHandler(&buf, nil)))
+	store.set(audit.ChainState(strings.Repeat("x", 65)+"private-suffix"), false, nil)
+	if got := chain.readinessState(t.Context()); got.reason != chainReasonUnknownState {
+		t.Fatalf("reason = %q", got.reason)
+	}
+
+	var entry map[string]any
+	if err := json.Unmarshal(buf.Bytes(), &entry); err != nil {
+		t.Fatal(err)
+	}
+	stored, ok := entry["stored_state"].(string)
+	if !ok || stored == "" || len(stored) > 64 || strings.Contains(stored, "private-suffix") {
+		t.Fatalf("unexpected stored state of %d bytes in log", len(stored))
+	}
+}

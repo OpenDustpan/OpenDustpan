@@ -113,11 +113,11 @@ func (s *probeChainStore) ChainRecord(ctx context.Context) (audit.ChainRecord, e
 // must never hold its text.
 var errChainReadCanary = errors.New("chain-read-canary-must-not-leak")
 
-// TestReadinessReflectsSinkLagAndChainGate keeps a healthy record in the cache
+// TestReadinessReflectsSharedChainGate keeps a healthy record in the cache
 // of the chain gate while the shared store changes. Only a fresh read of the
 // store decides the probe. The body names the check only, never the reason or
 // the stored state.
-func TestReadinessReflectsSinkLagAndChainGate(t *testing.T) {
+func TestReadinessReflectsSharedChainGate(t *testing.T) {
 	t.Parallel()
 
 	const chainGate = `"failed":["chain-gate"]`
