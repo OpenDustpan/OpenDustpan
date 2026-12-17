@@ -38,9 +38,10 @@ func requireFields(data []byte, required, notNull []string) error {
 
 // Capabilities is a schema of the API description.
 type Capabilities struct {
-	ApiVersion       string           `json:"apiVersion"`
-	InstallationKind *string          `json:"installationKind,omitempty"`
-	StateWriteGates  *StateWriteGates `json:"stateWriteGates,omitempty"`
+	ApiVersion             string           `json:"apiVersion"`
+	AuditSinkMaxLagSeconds *int64           `json:"auditSinkMaxLagSeconds,omitempty"`
+	InstallationKind       *string          `json:"installationKind,omitempty"`
+	StateWriteGates        *StateWriteGates `json:"stateWriteGates,omitempty"`
 }
 
 // UnmarshalJSON checks that the required members are there.

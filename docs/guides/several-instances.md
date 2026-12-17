@@ -93,6 +93,8 @@ Some flags matter to the `api` component only. For example, `--console-dir`, `--
 - `worker` is ready when the store answers, the PostgreSQL database accepts writes, and its claim loop ran in the last 2 claim intervals. A claim interval is the longer of the poll period and the lease period.
 
 When you configure audit sinks, the API checks the shared cursors on the database clock.
+With a sink configured, the installation settings show the read-only limit in `audit-sink-max-lag-seconds`.
+Callers with `caller:read` can also read `auditSinkMaxLagSeconds` from `GET /api/dustpan/v1/capabilities` during an outage.
 If the oldest entry waiting for any sink is more than 300 seconds old, the probe answers 503 with `sink-lag` in `failed`.
 A failed cursor or clock read also fails the check. The worker keeps shipping entries.
 Check the sink destination and the worker logs. Once all sinks are within the limit, the API waits for 30 seconds of successful probes before it returns to service.

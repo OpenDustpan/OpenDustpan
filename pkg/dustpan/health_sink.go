@@ -5,14 +5,12 @@ import (
 	"errors"
 	"time"
 
+	serverapi "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
 )
 
-const (
-	maxSinkLag   = 5 * time.Minute
-	sinkRecovery = 30 * time.Second
-)
+const sinkRecovery = 30 * time.Second
 
 var errSinkLag = errors.New("audit sink delivery is not ready")
 
@@ -105,7 +103,7 @@ func (p *sinkLagProbe) sample(ctx context.Context) (time.Time, bool) {
 
 	for _, sink := range p.targets {
 		lag, err := p.shipper.Lag(ctx, sink.Name, now)
-		if err != nil || ctx.Err() != nil || lag > maxSinkLag.Seconds() {
+		if err != nil || ctx.Err() != nil || lag > serverapi.AuditSinkMaxLagSeconds {
 			return time.Time{}, false
 		}
 	}

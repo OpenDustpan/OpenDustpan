@@ -1080,6 +1080,10 @@
           "apiVersion": {
             "type": "string"
           },
+          "auditSinkMaxLagSeconds": {
+            "format": "int64",
+            "type": "integer"
+          },
           "installationKind": {
             "type": "string"
           },

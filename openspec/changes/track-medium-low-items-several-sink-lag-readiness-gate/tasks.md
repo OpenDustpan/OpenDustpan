@@ -33,5 +33,5 @@
 
 - [x] 6.1 TestReadinessReflectsSinkLag exercises the API probe on SQLite with a second lease holder advancing the shared cursor. Cover the 300 second boundary, recovery after 30 seconds, clock failure and a disconnected caller. TestReadinessReflectsSharedChainGate covers the chain independently.
 - [x] 6.2 Read configured sink lag through the shipper on database time. Keep workers running during lag. Bound the stored chain state in the failure log.
-- [ ] 6.3 Add the installation setting audit-sink-max-lag-seconds and expose its effective value through capabilities. The check currently uses 300 seconds.
+- [x] 6.3 With sinks configured, expose the fixed 300 second readiness limit as the read-only installation setting audit-sink-max-lag-seconds and as auditSinkMaxLagSeconds in capabilities for caller:read. TestReadinessReflectsSinkLag checks both while readiness answers 503.
 - [ ] 6.4 Measure the shared cursor reads on large PostgreSQL installations. The current shipper reads each scope per sink under the probe deadline. Verify the multi-instance path with a real worker and tune the query budget.
