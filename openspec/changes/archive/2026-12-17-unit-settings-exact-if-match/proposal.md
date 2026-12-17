@@ -2,7 +2,7 @@
 version: 1
 ---
 
-## Problem
+## Why
 
 A developer updating unit settings sends the ETag returned by a read. The unit settings API requires one quoted version, as documented in `docs/reference/unit-settings-api.md` under the write rules.
 
@@ -10,7 +10,7 @@ A developer updating unit settings sends the ETag returned by a read. The unit s
 
 On eb40e27f9 the handler read only the first If-Match header and parsed a signed integer. Seven cases in TestIfMatchMustBeOneStoredVersion changed the store. A present empty header also received the missing header response.
 
-## Fix boundary
+## What Changes
 
 Require one exact tag for a unit settings PUT or DELETE and a namespace defaults PUT. Preserve the existing status codes for missing and stale versions. Bulk updates use a different input format.
 
