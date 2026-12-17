@@ -192,15 +192,18 @@ func NewServerMetrics(version string, startedAt time.Time) *ServerMetrics {
 	m.reloadOK.Set(1, []string{}...)
 
 	reg.NewGauge("dustpan_build_info", "Server build info.", []string{labelVersion}, maxBuildCount).Set(1, version)
+	registerProcessMetrics(reg, startedAt)
 
+	return m
+}
+
+func registerProcessMetrics(reg *Registry, startedAt time.Time) {
 	start := reg.NewGauge("dustpan_process_start_time_seconds", "Process start time in seconds.", nil, 1)
 	start.Set(float64(startedAt.Unix()), []string{}...)
 
 	reg.RegisterFunc("dustpan_go_goroutines", "Goroutine count.", Goroutines)
 	reg.RegisterFunc("dustpan_go_heap_bytes", "Live heap size in bytes.", HeapBytes)
 	reg.RegisterFunc("dustpan_go_gc_cycles_total", "Completed garbage collection cycles.", GCCycles)
-
-	return m
 }
 
 // Registry returns the registry that holds every family.

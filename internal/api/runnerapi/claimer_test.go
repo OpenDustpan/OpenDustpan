@@ -508,7 +508,7 @@ func TestPollSkipCounterCountsJobsAfterTheBound(t *testing.T) {
 func checkPollSkipCounter(t *testing.T, open func(t *testing.T) stores) {
 	t.Helper()
 
-	observed := metrics.NewServerMetrics("test", time.Now())
+	observed := metrics.NewServerMetrics("test", time.UnixMilli(1_700_000_000_000).UTC())
 	e := newEnvWith(t, open, func(s stores) job.Claimer {
 		return job.NewClaimer(s.jobs, s.operations, s.namespaces, jobtest.NoGates{},
 			job.WithPollSkipCounter(observed.AddRunnerPollSkippedJobs))
