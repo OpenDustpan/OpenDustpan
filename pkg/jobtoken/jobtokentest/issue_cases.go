@@ -22,7 +22,7 @@ func issueCases() []suiteCase {
 			name: "issue on a claim lease that ends one millisecond after the issue time succeeds",
 			test: testLeaseAfterNow,
 		},
-		{name: "issue after a takeover returns not live", test: testTakeover},
+		{name: "issue and read after a takeover return not live and not found", test: testTakeover},
 		{name: "issue after the claim ended returns not live", test: testEndedClaim},
 		{name: "issue after the claim was released returns not live", test: testReleasedClaim},
 		{name: "issue on an ended job returns not live", test: testEndedJob},
@@ -174,15 +174,14 @@ func testTakeover(t *testing.T, h Harness) {
 		t.Fatalf("Issue after a takeover = %v, want ErrNotLive", err)
 	}
 
-	m := mustRead(t, h, tok.Digest)
-
-	want := jobtoken.Claim{
-		OperationState: durable.StateRunning, LeaseEndsAt: leaseEnd, JobID: j.ID, JobState: job.StateRunning,
-		JobOperation: op.ID, JobUnitID: unit.UnitID(), JobStarterID: starter.ID, Starter: starter.Principal,
-		StarterRecordID: starter.ID, OperationClaimToken: op.Token + 1, StarterEnabled: true,
+	// The new claim holds a live lease that ends after the stored step
+	// deadline of the token. Only the claim token tells the two claims apart.
+	if !leaseEnd.After(tok.ExpiresAt) {
+		t.Fatalf("lease of the new claim ends at %v, want after the step deadline %v", leaseEnd, tok.ExpiresAt)
 	}
-	if m.Claim != want {
-		t.Fatalf("read claim = %+v, want %+v", m.Claim, want)
+
+	if _, err := h.Store.GetByDigest(t.Context(), tok.Digest); !errors.Is(err, jobtoken.ErrNotFound) {
+		t.Fatalf("GetByDigest of the token of a claim taken over = %v, want ErrNotFound", err)
 	}
 }
 

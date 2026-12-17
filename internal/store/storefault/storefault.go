@@ -36,6 +36,7 @@ import (
 	"sync"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/authgate"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/inventory"
@@ -91,6 +92,7 @@ type Fault struct {
 //
 //nolint:interfacebloat // One wrapper for the whole store: every SQL port shares one fault table.
 type Inner interface {
+	authgate.NameLockRowCounter
 	namespace.Store
 	stack.Store
 	stack.UpdateStore
@@ -1024,6 +1026,14 @@ func (s *Store) FinishBlobPurge(ctx context.Context, tool, unitID string) error 
 	}
 
 	return s.inner.FinishBlobPurge(ctx, tool, unitID)
+}
+
+// CountNameLockRows counts name lock rows unless a fault fires.
+func (s *Store) CountNameLockRows(ctx context.Context) (int64, error) {
+	if err := s.before(ctx, "CountNameLockRows"); err != nil {
+		return 0, err
+	}
+	return s.inner.CountNameLockRows(ctx)
 }
 
 // CountBlobPurges returns the size of the blob purge backlog, unless a fault

@@ -18,6 +18,7 @@ const (
 // each of two platforms, a checksums file, a signature file and a fingerprint.
 func pluginRelease() registry.Release {
 	return registry.Release{
+		State:           registry.Published,
 		Address:         addr(registry.KindPlugin, pluginName, ""),
 		Version:         pluginVersion,
 		SumsFile:        "pulumi-resource-aws-extra-v1.2.3_SHA256SUMS",

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -138,6 +139,8 @@ type auditChain struct {
 	// readWarnAt is the time in Unix nanoseconds of the last warning about a
 	// failed read of the stored result, or 0 when none was logged.
 	readWarnAt atomic.Int64
+	// probe keeps the reason of the last readiness result of the chain gate.
+	probe chainProbeLog
 	// runsMigrations is true when this process runs the worker component,
 	// so its own loop must run for an approval. A process without the worker
 	// leaves the migration to the loop of a worker process.
@@ -211,7 +214,6 @@ func newAuditChain(cfg *settings, observed *metrics.ServerMetrics) (*auditChain,
 	}
 
 	var principals principalReader
-
 	if p, ok := cfg.namespaceStore.(principalReader); ok {
 		principals = p
 	}
@@ -242,6 +244,7 @@ func newAuditChain(cfg *settings, observed *metrics.ServerMetrics) (*auditChain,
 		migrationsRunning: atomic.Bool{},
 		approveMu:         sync.Mutex{},
 		readWarnAt:        atomic.Int64{},
+		probe:             chainProbeLog{mu: sync.Mutex{}, reason: ""},
 		runsMigrations:    cfg.components.Has(ComponentWorker),
 		limit:             maintenance.DefaultCacheLimit,
 		setting:           cfg.auditChain,
@@ -1813,10 +1816,118 @@ func (s *Server) startChainChecks(ctx context.Context) func() {
 	return wg.Wait
 }
 
-// admits reports whether the audit chain gate lets requests through: the
-// stored chain state matches the setting of the process and no change waits.
-func (c *auditChain) admits(ctx context.Context) bool {
-	rec := c.current(ctx)
+// Reasons of a failed chain gate readiness check. The probe body never holds
+// them; only the log entry of the server names them.
+const (
+	chainReasonReadFailed   = "read-failed"
+	chainReasonDeadline     = "deadline-exceeded"
+	chainReasonUnknownState = "unknown-state"
+	chainReasonMismatch     = "setting-mismatch"
+)
 
-	return c.setting.State() == rec.State && !rec.Pending
+// chainProbeLog keeps the reason of the last readiness result of the chain
+// gate, or "" when the last probe passed. A log entry is written only when the
+// reason changes, so a probe every few seconds does not flood the log.
+type chainProbeLog struct {
+	mu     sync.Mutex
+	reason string
+}
+
+// chainProbe is the result of one readiness read of the chain gate. state is
+// chainAdmits or chainWaits, or "" when the probe fails. reason names the
+// failure, or is "" when the probe passes. stored is the stored state and err
+// the read error, for the log entry only.
+type chainProbe struct {
+	state  string
+	reason string
+	stored audit.ChainState
+	err    error
+}
+
+// readinessState reads the shared record on each probe. The request gate
+// can use its last good record after a read failure, but a probe must report
+// that failure. A pending change needs the API to stay available for approval.
+// It logs the reason of the result when the reason changes.
+func (c *auditChain) readinessState(ctx context.Context) chainProbe {
+	probe := c.probeChain(ctx)
+	c.noteProbe(ctx, probe)
+
+	return probe
+}
+
+// probeChain reads the shared record. It fails closed: each path that does
+// not reach a known good state returns an empty state.
+func (c *auditChain) probeChain(ctx context.Context) chainProbe {
+	rec, err := c.store.ChainRecord(ctx)
+	if err != nil {
+		return chainProbe{state: "", reason: chainReasonReadFailed, stored: "", err: err}
+	}
+	// Defense in depth: the store adapter can return a record after the
+	// probe deadline without an error. This check does not rely on the
+	// adapter to honor the context, or on the state allowlist below.
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return chainProbe{
+			state: "", reason: chainReasonDeadline, stored: rec.State,
+			err: fmt.Errorf("read the audit chain record: %w", ctxErr),
+		}
+	}
+	// Defense in depth: the schema of each store has a CHECK that keeps the
+	// state "on" or "off", and the store adapter reads only that column.
+	// This allowlist does not rely on the schema, on the adapter, or on the
+	// error and context checks above: a record from a restored backup or from
+	// another version can hold any text.
+	if rec.State != audit.ChainStateOn && rec.State != audit.ChainStateOff {
+		return chainProbe{state: "", reason: chainReasonUnknownState, stored: rec.State, err: nil}
+	}
+	if rec.Pending {
+		return chainProbe{state: chainWaits, reason: "", stored: rec.State, err: nil}
+	}
+	if rec.State != c.setting.State() {
+		return chainProbe{state: "", reason: chainReasonMismatch, stored: rec.State, err: nil}
+	}
+
+	return chainProbe{state: chainAdmits, reason: "", stored: rec.State, err: nil}
+}
+
+// noteProbe logs the reason of a chain gate readiness result when it differs
+// from the reason of the last result. Each value is logged on one line: CR and
+// LF are removed from the stored state and from the error text.
+func (c *auditChain) noteProbe(ctx context.Context, probe chainProbe) {
+	c.probe.mu.Lock()
+	changed := c.probe.reason != probe.reason
+	c.probe.reason = probe.reason
+	c.probe.mu.Unlock()
+
+	if !changed {
+		return
+	}
+
+	if probe.reason == "" {
+		c.logger.InfoContext(ctx, "audit chain readiness check passed",
+			slog.String("check", checkChainGate))
+
+		return
+	}
+
+	errText := ""
+	if probe.err != nil {
+		errText = logLine(probe.err.Error())
+	}
+
+	c.logger.WarnContext(ctx, "audit chain readiness check failed",
+		slog.String("check", checkChainGate),
+		slog.String("reason", probe.reason),
+		slog.String("setting", string(c.setting.State())),
+		slog.String("stored_state", logLine(string(probe.stored))),
+		slog.String("error", errText),
+		slog.String("help", "opendustpan audit-chain status"))
+}
+
+// logLine returns s with each CR and LF removed, so a stored value or an error
+// text cannot start a second log line.
+//
+// Defense in depth: the logger may encode its values, and the schema keeps the
+// stored state "on" or "off". This helper does not rely on either layer.
+func logLine(s string) string {
+	return strings.NewReplacer("\r", "", "\n", "").Replace(s)
 }

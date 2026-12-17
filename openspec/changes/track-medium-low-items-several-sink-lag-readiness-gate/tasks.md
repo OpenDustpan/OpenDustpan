@@ -1,6 +1,6 @@
 ## 0. Confirm against the code first
 
-- [ ] 0.1 Confirm against the code first: read each fact of "What main already does" at its file, line and function on the current main, and record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
+- [x] 0.1 Confirm against the code first: read each fact of "What main already does" at its file, line and function on the current main, and record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
 
 ## 1. Failing tests first
 
@@ -22,3 +22,9 @@
 
 - [ ] 4.1 Add the NEW guide page docs/guides/restore-swap-and-readiness.md and the NEW e2e step file e2e/restore_drop_readiness_test.go on ANY /api/dustpan/v1/restores/{} with access token for swap wait and readiness reason Check: e2e step on ANY /api/dustpan/v1/restores/{} with access token checks drop retry then done, plus `curl -s http://127.0.0.1:8080/health/ready` shows reason. `make docs-lint` passes on each edited guide.
 - [ ] 4.2 Run PostgreSQL restore path on ANY /api/dustpan/v1/restores/{} with access token, hostile input tests for constructor and schema guard, usability check, and full check Check: `DUSTPAN_TEST_POSTGRES_URL=$DB go test -timeout 60m ./internal/store/postgres/ -run Restore -count=1` plus `make check` with zero findings. Confirmed by: CI (the agent runs the fast checks only).
+
+## 5. OpenTofu retry checks for task 2.3
+
+- [x] 5.1 Check that an unavailable store before finalize returns the error after one attempt. A client retry with the same upload capability and content succeeds. A replay does not finalize again. Check: `TestFinalizeRetryOnly`.
+- [x] 5.2 Check the restore race between two services on the same SQLite database. Both pass the local retry check. Only one restore becomes current. The other discards its pending row and blob. Check: `TestRestoreAcrossInstancesWritesOnce`.
+- [ ] 5.3 Identify a store result that proves the finalize transaction rolled back and permits a retry under ADR 298 decision 2 before adding backoff in 2.3. An unavailable database alone gives no such proof. Preserve the blob on an unknown commit outcome.

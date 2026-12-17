@@ -24,7 +24,7 @@ the namespace as its object.
 | `GET /modules/{name}/{system}/versions` | `registry:read` | not applicable | The releases of the module, from the lowest version to the highest |
 | `GET /modules/{name}/{system}/versions/{version}` | `registry:read` | not applicable | The module release |
 | `POST /keys` | `registry:manage-keys` | taken | 201 and the key |
-| `GET /keys` | `registry:manage-keys` | not applicable | The keys of the namespace, ordered by fingerprint |
+| `GET /keys` | `registry:read` | not applicable | The keys of the namespace, ordered by fingerprint |
 | `DELETE /keys/{fingerprint}` | `registry:manage-keys` | taken | 204 and no body |
 
 A route that does not take the `Idempotency-Key` header answers 400 when the

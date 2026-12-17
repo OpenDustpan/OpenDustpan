@@ -36,6 +36,7 @@ The names are:
 | `store-read-only` | The database refuses writes, for example an old primary after a failover. |
 | `blob` | The blob store does not answer. The `api` component runs this check. |
 | `binary-minimum` | The binary is older than the minimum version of the schema. |
+| `chain-gate` | The API cannot read the stored audit chain state in time, or reads a state other than `on` or `off`. Or the `--audit-chain` setting differs from the stored state, and no change waits for approval. The log entry `audit chain readiness check failed` names the reason, the setting and the stored state. `opendustpan audit-chain status --server https://dustpan.example` shows the stored state. |
 | `claim-loop` | The claim loop of the `worker` component did not run in the last 2 claim intervals. |
 | `draining` | The process stops. The body then holds `status` and `failed` only, and the header `Retry-After` names the drain time. |
 
@@ -121,6 +122,8 @@ Serve metrics on a private port through a proxy rule for now.
 | `dustpan_inactivity_sweeps_total` | `result` |
 | `dustpan_deleted_unit_sweep_total` | `result` |
 | `dustpan_signin_failure_counter_errors_total` | `operation` |
+| `dustpan_name_locks` | (none) |
+| `dustpan_name_locks_read_errors_total` | (none) |
 | `dustpan_blob_purge_pending` | (none) |
 | `dustpan_blob_purge_oldest_age_seconds` | (none) |
 | `dustpan_blob_purge_read_errors_total` | (none) |
@@ -243,6 +246,31 @@ oldest unclaimed durable operation or due schedule waits, or 0 when none
 waits. Alert when either gauge keeps growing: no worker takes the work.
 `dustpan_job_claim_poll_skipped_total` counts the operations that one claim
 poll skipped past its bound. Alert when it keeps growing.
+
+## Monitor name lock rows
+
+A failed sign-in can add rows to `name_locks` faster than the hourly prune
+deletes them. The gauge `dustpan_name_locks` counts rows across all scopes.
+It includes names that have no active lock. A store that cannot count rows
+omits both metrics.
+
+The server keeps each result for 2 seconds. If the read fails or takes more
+than 5 seconds, the gauge shows 0 and `dustpan_name_locks_read_errors_total`
+increases by 1. In this case the count is unknown. Check `GET /health/ready`.
+
+Read the gauge for a week. In the Prometheus rule below, replace `1000000`
+with a threshold above the highest normal count for your installation.
+
+```yaml
+groups:
+  - name: dustpan-name-locks
+    rules:
+      - alert: DustpanNameLocksGrowing
+        expr: dustpan_name_locks > 1000000
+        for: 30m
+      - alert: DustpanNameLocksReadFailing
+        expr: increase(dustpan_name_locks_read_errors_total[1h]) > 0
+```
 
 ## Request log
 

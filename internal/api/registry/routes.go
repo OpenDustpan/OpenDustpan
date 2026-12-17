@@ -41,6 +41,7 @@ type Route struct {
 
 const (
 	registryPath       = v1Prefix + "/namespaces/{namespace}/registry"
+	limitsPath         = registryPath + "/limits"
 	uploadsPath        = registryPath + "/uploads"
 	providersPath      = registryPath + "/providers"
 	versionsPath       = registryPath + "/providers/{name}/versions"
@@ -69,6 +70,7 @@ func (h *Handler) buildRoutes() []Route {
 		// hold in memory, so this route declares that it takes no key.
 		h.plainRoute(http.MethodPost, uploadsPath, publish, h.stage),
 		h.keyedRoute(http.MethodPut, versionPath, publish, h.publish, releaseAnswer),
+		h.limitsRoute(read),
 		h.readRoute(providersPath, read, h.listProviders),
 		h.readRoute(versionsPath, read, h.listReleases),
 		h.readRoute(versionPath, read, h.getRelease),
@@ -79,7 +81,7 @@ func (h *Handler) buildRoutes() []Route {
 		h.keyedRoute(http.MethodPut, pluginVersionPath, publish, h.publishPlugin, pluginReleaseAnswer),
 		h.pluginDownloadRoute(read, h.downloadPlugin),
 		h.keyedRoute(http.MethodPost, keysPath, keys, h.addKey, keyAnswer),
-		h.readRoute(keysPath, keys, h.listKeys),
+		h.readRoute(keysPath, read, h.listKeys),
 		h.keyedRoute(http.MethodDelete, keyPath, keys, h.removeKey, removedKeyAnswer),
 	}
 }
@@ -184,6 +186,10 @@ func (h *Handler) enforce(rt Route) http.HandlerFunc {
 	// route, with its limiter, records the 401.
 	if rt.Path == pluginVersionPath {
 		return h.enforcePluginRoute(steps, identity.ActionRegistryPublish)
+	}
+
+	if rt.Path == limitsPath {
+		return route.Enforce(h.kit(), h.writeLimitsError, steps)
 	}
 
 	return route.Enforce(h.kit(), h.writeError, steps)

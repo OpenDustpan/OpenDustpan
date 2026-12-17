@@ -1,9 +1,15 @@
 package dustpan_test
 
 import (
+	"context"
 	"errors"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -77,4 +83,105 @@ func TestNewServerNeedsAuditStores(t *testing.T) {
 			}
 		})
 	}
+}
+
+// probeChainStore answers ChainRecord with record and err. With wait set, it
+// waits until the probe deadline passed and then answers record without an
+// error, as a store adapter that ignores the context can do.
+type probeChainStore struct {
+	audit.ChainStore
+
+	record  audit.ChainRecord
+	err     error
+	wait    bool
+	reads   atomic.Int32
+	bounded atomic.Bool
+}
+
+func (s *probeChainStore) ChainRecord(ctx context.Context) (audit.ChainRecord, error) {
+	s.reads.Add(1)
+	_, bounded := ctx.Deadline()
+	s.bounded.Store(bounded)
+	if s.wait {
+		<-ctx.Done()
+	}
+
+	return s.record, s.err
+}
+
+// errChainReadCanary is the read failure of the chain store. A probe body
+// must never hold its text.
+var errChainReadCanary = errors.New("chain-read-canary-must-not-leak")
+
+// TestReadinessReflectsSinkLagAndChainGate keeps a healthy record in the cache
+// of the chain gate while the shared store changes. Only a fresh read of the
+// store decides the probe. The body names the check only, never the reason or
+// the stored state.
+func TestReadinessReflectsSinkLagAndChainGate(t *testing.T) {
+	t.Parallel()
+
+	const chainGate = `"failed":["chain-gate"]`
+
+	for _, row := range []struct {
+		name     string
+		state    audit.ChainState
+		pending  bool
+		err      error
+		wait     bool
+		want     int
+		fragment string
+	}{
+		{"read failure", audit.ChainStateOn, false, errChainReadCanary, false, http.StatusServiceUnavailable, chainGate},
+		{"valid record after the deadline", audit.ChainStateOn, false, nil, true, http.StatusServiceUnavailable, chainGate},
+		{"invalid state", "invalid-private-state", true, nil, false, http.StatusServiceUnavailable, chainGate},
+		{"missing state", "", false, nil, false, http.StatusServiceUnavailable, chainGate},
+		{"mismatch", audit.ChainStateOff, false, nil, false, http.StatusServiceUnavailable, chainGate},
+		{"approval", audit.ChainStateOff, true, nil, false, http.StatusOK, `"audit-chain":"waiting"`},
+		{"recovery", audit.ChainStateOn, false, nil, false, http.StatusOK, `"audit-chain":"admits"`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+
+			for _, path := range []string{"/health/ready", "/health/ready/api"} {
+				store := new(probeChainStore)
+				store.record.State, store.record.Pending = row.state, row.pending
+				store.err, store.wait = row.err, row.wait
+
+				code, body := serveChainProbe(t, store, path)
+				if code != row.want || !strings.Contains(body, row.fragment) {
+					t.Errorf("%s: got %d %s, want %d with %s", path, code, body, row.want, row.fragment)
+				}
+				if store.reads.Load() != 1 || !store.bounded.Load() {
+					t.Errorf("%s: reads = %d, bounded = %t", path, store.reads.Load(), store.bounded.Load())
+				}
+			}
+		})
+	}
+}
+
+// serveChainProbe serves one probe at path for an api component whose chain
+// reads store, and returns the status and the body. It fails the test when
+// the body holds the read error, the stored state or a reason.
+func serveChainProbe(t *testing.T, store *probeChainStore, path string) (int, string) {
+	t.Helper()
+
+	probes := dustpan.NewChainReadiness(t, store, 50*time.Millisecond, slog.New(slog.DiscardHandler))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, http.NoBody)
+	rec := httptest.NewRecorder()
+
+	if path == "/health/ready" {
+		probes.ServeAll(rec, req)
+	} else {
+		req.SetPathValue("component", "api")
+		probes.ServeOne(rec, req)
+	}
+
+	body := rec.Body.String()
+	for _, secret := range []string{errChainReadCanary.Error(), "invalid-private-state", "reason"} {
+		if strings.Contains(body, secret) {
+			t.Errorf("%s: body %s holds %q", path, body, secret)
+		}
+	}
+
+	return rec.Code, body
 }

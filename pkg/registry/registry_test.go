@@ -23,6 +23,7 @@ const sum = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 func provider() registry.Release {
 	return registry.Release{
+		State:           registry.Published,
 		Address:         addr(registry.KindProvider, "payments", ""),
 		Version:         "1.2.3",
 		SumsFile:        "terraform-provider-payments_1.2.3_SHA256SUMS",
@@ -251,6 +252,7 @@ func TestReleaseValidate(t *testing.T) {
 
 	mod := func() registry.Release {
 		return registry.Release{
+			State:           registry.Published,
 			Address:         addr(registry.KindModule, "vpc", "aws"),
 			Version:         "1.0.0",
 			SumsFile:        "",

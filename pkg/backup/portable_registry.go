@@ -44,6 +44,7 @@ func portableRegistryTables() []PortableTable {
 				{Name: "archives_json", Kind: KindText},
 				{Name: "published_at_ms", Kind: KindTime},
 				{Name: "stored_files_json", Kind: KindText},
+				{Name: "release_state", Kind: KindText},
 			},
 		},
 		{

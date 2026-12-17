@@ -31,6 +31,16 @@ type ClaimLeaseForcer interface {
 	ForceClaimLease(ctx context.Context, claimID string, endsAt time.Time) error
 }
 
+// VersionClaimForcer is an optional capability of the claim finalize store.
+// ForceVersionClaim writes a claim ID on a version row, as a damaged row from
+// another version would have it, so that the check of the row count of the
+// claim write has its own test. An adapter implements it with SQL, on the
+// throwaway store of the test only.
+type VersionClaimForcer interface {
+	// ForceVersionClaim sets the claim ID of the version id to claimID.
+	ForceVersionClaim(ctx context.Context, id workspace.StateVersionID, claimID string) error
+}
+
 // ClaimFinalizeFactory returns a fresh, empty store for one subtest.
 type ClaimFinalizeFactory func(t *testing.T) ClaimFinalizeStore
 
@@ -67,6 +77,18 @@ func RunClaimFinalize(t *testing.T, newStore ClaimFinalizeFactory) {
 		{
 			name: "a finalize under a live claim keeps the fence and the expected current version checks",
 			test: testClaimFinalizeKeepsChecks,
+		},
+		{
+			name: "a finalize of an unsealed version is ErrSealedContent and writes nothing",
+			test: testClaimFinalizeUnsealed,
+		},
+		{
+			name: "a finalize whose merge record has no time writes nothing",
+			test: testClaimFinalizeIncompleteRecord,
+		},
+		{
+			name: "a finalize whose version row already holds a claim is ErrConcurrentModification",
+			test: testClaimFinalizeClaimRowTaken,
 		},
 	}
 
@@ -321,4 +343,69 @@ func testClaimFinalizeWrapperClaim(t *testing.T, s ClaimFinalizeStore) {
 	}
 
 	assertPendingAndNoCurrent(t, s, w.ws.ID, noJob.ID)
+}
+
+// testClaimFinalizeUnsealed proves the sealed guard of the store: a version
+// that is not sealed is ErrSealedContent under a live claim, and the store
+// writes nothing. The service seals each blob; the store refuses an unsealed
+// version for a caller that skips the service.
+func testClaimFinalizeUnsealed(t *testing.T, s ClaimFinalizeStore) {
+	t.Helper()
+
+	w := newClaimFinalizeWorld(t, s)
+	unsealed := w.version
+	unsealed.Sealed = false
+
+	err := finalizeForClaim(t, s, w.ns.Fence(), unsealed, claimAt(w.claimID))
+	if !errors.Is(err, workspace.ErrSealedContent) {
+		t.Fatalf("finalize of an unsealed version: err = %v, want ErrSealedContent", err)
+	}
+
+	assertPendingAndNoCurrent(t, s, w.ws.ID, w.version.ID)
+}
+
+// testClaimFinalizeIncompleteRecord proves that the merge record and the
+// finalize are one transaction: a record with no time cannot form its audit
+// entry, so the finalize fails and the version stays pending. A finalize with
+// the time then commits.
+func testClaimFinalizeIncompleteRecord(t *testing.T, s ClaimFinalizeStore) {
+	t.Helper()
+
+	w := newClaimFinalizeWorld(t, s)
+	noTime := claimAt(w.claimID)
+	noTime.Now = time.Time{}
+
+	if err := finalizeForClaim(t, s, w.ns.Fence(), w.version, noTime); err == nil {
+		t.Fatal("finalize with a merge record with no time: err = nil, want an error")
+	}
+
+	assertPendingAndNoCurrent(t, s, w.ws.ID, w.version.ID)
+
+	if err := finalizeForClaim(t, s, w.ns.Fence(), w.version, claimAt(w.claimID)); err != nil {
+		t.Fatalf("finalize with the time: %v", err)
+	}
+}
+
+// testClaimFinalizeClaimRowTaken proves the row count check of the claim
+// write: a version row that already holds a claim ID is not written again,
+// the finalize is ErrConcurrentModification, and the store writes nothing.
+func testClaimFinalizeClaimRowTaken(t *testing.T, s ClaimFinalizeStore) {
+	t.Helper()
+
+	forcer, ok := s.(VersionClaimForcer)
+	if !ok {
+		t.Skip("the store cannot plant a claim on a version row")
+	}
+
+	w := newClaimFinalizeWorld(t, s)
+	if err := forcer.ForceVersionClaim(t.Context(), w.version.ID, "clm-planted"); err != nil {
+		t.Fatalf("plant a claim on the version row: %v", err)
+	}
+
+	err := finalizeForClaim(t, s, w.ns.Fence(), w.version, claimAt(w.claimID))
+	if !errors.Is(err, workspace.ErrConcurrentModification) {
+		t.Fatalf("finalize of a version row with a claim: err = %v, want ErrConcurrentModification", err)
+	}
+
+	assertPendingAndNoCurrent(t, s, w.ws.ID, w.version.ID)
 }

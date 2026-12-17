@@ -118,7 +118,7 @@ func decodeCursor(cursor string) (time.Time, string, error) {
 	}
 
 	msText, id, ok := strings.Cut(string(raw), ".")
-	if !ok || !strings.HasPrefix(id, idPrefix) || !ident.Valid(id, maxIDLength) {
+	if !ok || !ValidID(id) {
 		return time.Time{}, "", bad
 	}
 

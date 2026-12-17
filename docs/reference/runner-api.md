@@ -438,7 +438,13 @@ a character that a step name does not allow gets `invalid`.
 
 The token ends at the earlier of two times: the end of the claim, and the start
 of the step plus its timeout plus a grace period. It also ends when the job
-ends. A new request for the same step gives a new token. The server shows the
+ends. The answer and the audit entry give the expiry at the time of issue.
+The audit entry also gives the step deadline (`stepDeadline`): the start of
+the step plus its timeout plus the grace period.
+Renewing the same claim before the lease ends keeps the token valid up to the
+new lease end or the step deadline, whichever comes first. A takeover ends
+the old token, also before the step deadline. A new request for the same step
+gives a new token with a new step deadline. The server shows the
 secret in this answer only. It writes one audit entry for each token. The entry
 names the job, the step and the expiry, and holds no secret. A refusal after
 the proof check writes an audit entry too, also for a step name that is not

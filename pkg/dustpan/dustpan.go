@@ -1317,6 +1317,7 @@ func prepareBackground(cfg *settings, svc *services) (*metrics.ServerMetrics, *a
 	cfg.watch = newWorkerWatch(cfg)
 
 	registerBlobPurgeMetrics(observed.Registry(), cfg)
+	registerNameLockMetrics(observed.Registry(), cfg)
 
 	deleted, err := newDeletedSweeper(*svc, cfg, observed)
 	if err != nil {
@@ -1754,11 +1755,6 @@ func newJobAndDriftHandlers(svc services, cfg *settings, onFailure func()) (jobA
 // newReadiness builds the readiness probe: it pings the store and the blob
 // store, and counts its failures on observed.
 func newReadiness(cfg *settings, observed *metrics.ServerMetrics, chain *auditChain) *readiness {
-	var admits func(context.Context) bool
-	if chain != nil {
-		admits = chain.admits
-	}
-
 	// A store without the check leaves minimum nil: the probe skips the check.
 	var minimum minimumChecker
 	if checker, ok := cfg.namespaceStore.(minimumChecker); ok {
@@ -1777,7 +1773,7 @@ func newReadiness(cfg *settings, observed *metrics.ServerMetrics, chain *auditCh
 		store:       cfg.namespaceStore,
 		blobs:       cfg.blobStore,
 		watch:       cfg.watch,
-		chainAdmits: admits,
+		chainSource: chain,
 		minimum:     minimum,
 		writable:    writable,
 		timeout:     readinessTimeout,
@@ -2089,7 +2085,7 @@ func newWorkspaceService(
 		return nil, fmt.Errorf("workspace service: %w", err)
 	}
 
-	workspaces, err := workspace.NewService(workspace.Config{
+	config := workspace.Config{
 		BlobSweep: workspace.SweepAccess{
 			Principal: sweepPrincipal, Authorizer: cfg.authorizer, Audit: sweepAudit,
 		},
@@ -2107,7 +2103,16 @@ func newWorkspaceService(
 		ManualLocks:        locks,
 		BlobGuard:          cfg.blobGuard,
 		OnDeleteWait:       blobDeleteWait(cfg.observed),
-	})
+	}
+	var workspaces *workspace.Service
+	if claims, ok := cfg.workspaceStore.(workspace.ClaimStore); ok {
+		workspaces, err = workspace.NewServiceWithClaims(config, claims)
+	} else {
+		// No silent fallback: the start log names the effective value.
+		cfg.logger.Warn("workspace store holds no apply claims: claim-base reads and merged uploads are off",
+			slog.Bool("apply_claims", false))
+		workspaces, err = workspace.NewService(config)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("workspace service: %w", err)
 	}

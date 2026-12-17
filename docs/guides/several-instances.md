@@ -92,7 +92,15 @@ Some flags matter to the `api` component only. For example, `--console-dir`, `--
 - `api` is ready when the store and the blob store answer, and the PostgreSQL database accepts writes.
 - `worker` is ready when the store answers, the PostgreSQL database accepts writes, and its claim loop ran in the last 2 claim intervals. A claim interval is the longer of the poll period and the lease period.
 
-The state of the audit chain is information only. While a change of the audit chain waits for approval, the body of the `api` component shows `"audit-chain": "waiting"` in the field `info`. The probe still answers 200. The approval needs the `api` processes in the pool of the Service. The Helm chart probes `/health/ready`.
+The API reads the stored audit chain state on each probe. The probe answers 503 with `chain-gate` in `failed` when one of these occurs:
+
+- The read fails or takes longer than the probe timeout.
+- The stored state is not `on` or `off`.
+- The `--audit-chain` setting of the process differs from the stored state, and no change waits for approval.
+
+The body names the check only. The server writes the log entry `audit chain readiness check failed` with the reason (`read-failed`, `deadline-exceeded`, `unknown-state` or `setting-mismatch`), the setting and the stored state. It writes one entry each time the reason changes. To see the stored state, run `opendustpan audit-chain status --server https://dustpan.example`. Then restart the process with `--audit-chain` set to the stored state, or approve the change in the console.
+
+While a change of the audit chain waits for approval, the body of the `api` component shows `"audit-chain": "waiting"` in the field `info`. The probe still answers 200. The approval needs the `api` processes in the pool of the Service. The Helm chart probes `/health/ready`.
 
 `/health/live` is the same for each component: it answers when the process runs, and it does not check the claim loop.
 
