@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -537,9 +538,94 @@ func aManualLockQueuesAJob(ctx context.Context, t *testing.T, env *e2e.Env) {
 		},
 	})
 
+	theUnitShowsTheQueuedJob(ctx, t, env)
+
 	env.APIStepA(ctx, t, e2e.APIStepSpec{
 		UserAgent: jobsAgent, Name: "unlock the workspace", Method: http.MethodDelete, Path: lock, Body: "",
 		Want: http.StatusNoContent, Scheme: "", Check: nil,
+	})
+}
+
+// unitsRoute is the unit list of the scenario namespace.
+const unitsRoute = "/api/dustpan/v1/namespaces/" + e2e.Namespace + "/units"
+
+// unitState is one state of a unit in the unit list.
+type unitState struct {
+	State string `json:"state"`
+	Since string `json:"since"`
+}
+
+// unitWithStates is the part of a unit that the state steps read.
+type unitWithStates struct {
+	Name   string      `json:"name"`
+	States []unitState `json:"states"`
+}
+
+// unitStates is the part of the unit list that the state steps read.
+type unitStates struct {
+	Units []unitWithStates `json:"units"`
+}
+
+// checkQueuedAndLocked checks that the unit list in body holds the workspace
+// of the scenario with queued, with a since time, and locked.
+func checkQueuedAndLocked(body string) error {
+	var page unitStates
+	if err := json.Unmarshal([]byte(body), &page); err != nil {
+		return fmt.Errorf("decode units: %w", err)
+	}
+
+	i := slices.IndexFunc(page.Units, func(u unitWithStates) bool { return u.Name == jobsUnit })
+	if i < 0 {
+		return fmt.Errorf("%w: body %s has no unit %s", errJobDoc, body, jobsUnit)
+	}
+
+	states := page.Units[i].States
+	queued := slices.ContainsFunc(states, func(s unitState) bool { return s.State == "queued" && s.Since != "" })
+	locked := slices.ContainsFunc(states, func(s unitState) bool { return s.State == "locked" })
+
+	if !queued || !locked {
+		return fmt.Errorf("%w: states %+v, want queued with a since time and locked", errJobDoc, states)
+	}
+
+	return nil
+}
+
+// checkNoUnits checks that the unit list in body is empty.
+func checkNoUnits(body string) error {
+	var page unitStates
+	if err := json.Unmarshal([]byte(body), &page); err != nil {
+		return fmt.Errorf("decode units: %w", err)
+	}
+
+	if len(page.Units) != 0 {
+		return fmt.Errorf("%w: %d units wait for an approval, want none", errJobDoc, len(page.Units))
+	}
+
+	return nil
+}
+
+// theUnitShowsTheQueuedJob reads the unit list while the job of the locked
+// workspace waits. The workspace shows queued next to locked, with a since
+// time, and the state filter finds it by queued. No job of the namespace waits
+// for an approval: the jobs API starts plan jobs only, and a plan phase has no
+// approval gate. So the filter by awaiting-approval answers no unit.
+func theUnitShowsTheQueuedJob(ctx context.Context, t *testing.T, env *e2e.Env) {
+	t.Helper()
+
+	env.APIStepA(ctx, t, e2e.APIStepSpec{
+		UserAgent: jobsAgent, Name: "list the units while a job waits", Method: http.MethodGet, Path: unitsRoute,
+		Body: "", Want: http.StatusOK, Scheme: "token", Check: checkQueuedAndLocked,
+	})
+
+	env.APIStepA(ctx, t, e2e.APIStepSpec{
+		UserAgent: jobsAgent, Name: "filter the units by queued", Method: http.MethodGet,
+		Path: unitsRoute + "?state=queued", Body: "", Want: http.StatusOK, Scheme: "token", Check: checkQueuedAndLocked,
+	})
+
+	env.APIStepA(ctx, t, e2e.APIStepSpec{
+		UserAgent: jobsAgent, Name: "filter the units by awaiting-approval", Method: http.MethodGet,
+		Path: unitsRoute + "?state=awaiting-approval", Body: "", Want: http.StatusOK, Scheme: "token",
+		Check: checkNoUnits,
 	})
 }
 
