@@ -19,7 +19,13 @@ import (
 // builds its Dispatcher with Doubles.Dispatcher over its own Store, and the
 // suite drives the doubles through the methods below.
 type Doubles struct {
+	// duringCheck runs in each CheckStart, and versionsErr gives the error of
+	// the LastFinal read with the number n, counted from 1. A case sets them
+	// without the lock. This is safe only because each case gets its own
+	// Harness, and so its own Doubles.
 	duringCheck func(trigger.ID)
+	versionsErr func(unit graph.Unit, n int) error
+	reads       int
 
 	revoked map[string]bool
 	reused  map[string]string
@@ -33,6 +39,8 @@ type Doubles struct {
 func NewDoubles() *Doubles {
 	return &Doubles{
 		duringCheck: nil,
+		versionsErr: nil,
+		reads:       0,
 
 		revoked: map[string]bool{},
 		reused:  map[string]string{},
@@ -180,9 +188,16 @@ func (d *Doubles) Append(_ context.Context, fence namespace.Fence, e audit.Entry
 // LastFinal implements trigger.Versions.
 func (d *Doubles) LastFinal(_ context.Context, unit graph.Unit) (string, bool, error) {
 	d.mu.Lock()
-	defer d.mu.Unlock()
-
+	d.reads++
+	n := d.reads
 	id, ok := d.last[unit]
+	d.mu.Unlock()
+
+	if d.versionsErr != nil {
+		if err := d.versionsErr(unit, n); err != nil {
+			return "", false, err
+		}
+	}
 
 	return id, ok, nil
 }

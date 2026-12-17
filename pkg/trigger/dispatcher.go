@@ -117,6 +117,10 @@ func (d *dispatcher) Upstream(ctx context.Context, applied Applied) ([]Outcome, 
 		return nil, err
 	}
 
+	// Defense in depth: start checks the version again before each follower,
+	// but that check runs only for a follower. This check does not rely on it:
+	// it refuses a stale or false event before the follower lookup, also for a
+	// unit that nothing follows.
 	if err := d.checkFinal(ctx, applied.Unit, applied.Version); err != nil {
 		return nil, err
 	}
@@ -131,6 +135,19 @@ func (d *dispatcher) Upstream(ctx context.Context, applied Applied) ([]Outcome, 
 	for i := range followers {
 		t := followers[i]
 
+		// Defense in depth: the store returns only the followers of
+		// applied.Unit. A row with another source gets its own refusal. Else
+		// the version check of start reads the other unit, sees a mismatch and
+		// stops the later followers.
+		if t.Source != applied.Unit {
+			out = append(out, Outcome{
+				Trigger: t.ID, Job: "",
+				Err: fmt.Errorf("%w: trigger %s follows %s, not %s", ErrInvalid, t.ID, t.Source, applied.Unit),
+			})
+
+			continue
+		}
+
 		id, err := d.start(ctx, &t, startPlan{
 			version:  applied.Version,
 			actor:    nil,
@@ -144,7 +161,13 @@ func (d *dispatcher) Upstream(ctx context.Context, applied Applied) ([]Outcome, 
 			auditPoolRefusal: true,
 		})
 		if errors.Is(err, errRecheckFinal) {
-			// Earlier starts have already committed. Keep their outcomes.
+			// Earlier starts have already committed. Keep their outcomes, and
+			// give this follower and each later follower the error of the stop,
+			// so that the result names every follower.
+			for j := i; j < len(followers); j++ {
+				out = append(out, Outcome{Trigger: followers[j].ID, Job: "", Err: err})
+			}
+
 			return out, err
 		}
 		out = append(out, Outcome{Trigger: t.ID, Job: id, Err: err})
