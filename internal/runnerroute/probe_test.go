@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"syscall"
 	"testing"
 	"time"
@@ -233,19 +234,24 @@ func TestProbeLateFailure(t *testing.T) {
 	dns.Err = "lookup failed"
 	dns.UnwrapErr = context.DeadlineExceeded
 
-	for name, cause := range map[string]error{
-		"refused":          syscall.ECONNREFUSED,
-		"host unreachable": syscall.EHOSTUNREACH,
-		"canceled dial":    context.Canceled,
-		"unknown failure":  errTestBoom,
-		"DNS timeout":      dns,
-	} {
-		t.Run(name, func(t *testing.T) {
+	cases := []struct {
+		name  string
+		cause error
+	}{
+		{"refused", syscall.ECONNREFUSED},
+		{"host unreachable", syscall.EHOSTUNREACH},
+		{"canceled dial", context.Canceled},
+		{"unknown failure", errTestBoom},
+		{"DNS timeout", dns},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
 			dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
 				<-ctx.Done()
-				return nil, fmt.Errorf("dial: %w", cause)
+				return nil, fmt.Errorf("dial: %w", tc.cause)
 			}
 			res, err := runnerroute.ProbeWith(t.Context(), "10.20.0.2:443", time.Millisecond, dial)
 			if res.Isolated || !errors.Is(err, runnerroute.ErrNotProved) {
@@ -279,6 +285,28 @@ func TestProbeDropSigns(t *testing.T) {
 			}
 		})
 	}
+
+	// Guard under test: the acceptance of os.ErrDeadlineExceeded. A real
+	// dialer sets the socket deadline to the dial deadline. When the socket
+	// deadline fires first, the dial returns this error while the context
+	// timer has not fired yet. The clock of the probe stands at the deadline.
+	t.Run("socket deadline before the context timer", func(t *testing.T) {
+		t.Parallel()
+
+		var deadline time.Time
+
+		dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
+			deadline, _ = ctx.Deadline()
+
+			return nil, socketDeadline()
+		}
+
+		res, err := runnerroute.ProbeWithClock(t.Context(), "10.20.0.2:443", 20*time.Millisecond, dial,
+			func() time.Time { return deadline })
+		if err != nil || !res.Isolated {
+			t.Fatalf("Probe = %+v, %v; want isolated at the limit", res, err)
+		}
+	})
 
 	t.Run("limit ends the wait", func(t *testing.T) {
 		t.Parallel()
@@ -332,5 +360,73 @@ func TestProbeSetsTheLimit(t *testing.T) {
 
 	if !deadline.Before(parentDeadline.Add(-time.Minute)) {
 		t.Errorf("the deadline of the dial = %s, want the limit of the probe, not that of the caller", deadline)
+	}
+}
+
+// socketDeadline is the error of a real dial whose socket deadline fired:
+// an *net.OpError that wraps os.ErrDeadlineExceeded.
+func socketDeadline() error {
+	return &net.OpError{Op: "dial", Net: "tcp", Source: nil, Addr: nil, Err: os.ErrDeadlineExceeded}
+}
+
+// TestProbeDeadlineNotConfirmed is the table of deadline errors that the
+// clock or the cause of the dial context does not confirm. Each gets an
+// error that wraps ErrNotProved and never isolated.
+func TestProbeDeadlineNotConfirmed(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name  string
+		err   error
+		limit time.Duration
+		// early sets the clock before the dial deadline; otherwise the
+		// clock stands at the deadline.
+		early bool
+		// cancelParent ends the parent when the probe reads the clock, so
+		// that the parent ends while the probe waits for the dial context.
+		cancelParent bool
+	}{
+		// Guard under test: the clock check of limitEnded. Without it the
+		// probe waits for the timer and reports isolated.
+		{"socket deadline before the probe limit", socketDeadline(), 20 * time.Millisecond, true, false},
+		{"context deadline before the probe limit", context.DeadlineExceeded, 20 * time.Millisecond, true, false},
+		// Guard under test: the cause check of limitEnded. Without it a
+		// parent that ends after the parent check counts as the limit.
+		{"parent ends during the wait", socketDeadline(), runnerroute.ProbeLimit, false, true},
+		{"parent ends with a context deadline", context.DeadlineExceeded, runnerroute.ProbeLimit, false, true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			var deadline time.Time
+
+			dial := func(dctx context.Context, _, _ string) (net.Conn, error) {
+				deadline, _ = dctx.Deadline()
+
+				return nil, tc.err
+			}
+
+			clock := func() time.Time {
+				if tc.cancelParent {
+					cancel()
+				}
+
+				if tc.early {
+					return deadline.Add(-time.Nanosecond)
+				}
+
+				return deadline
+			}
+
+			res, err := runnerroute.ProbeWithClock(ctx, "10.20.0.2:443", tc.limit, dial, clock)
+			if !errors.Is(err, runnerroute.ErrNotProved) || res.Isolated {
+				t.Fatalf("Probe = %+v, %v; want no isolation and ErrNotProved", res, err)
+			}
+		})
 	}
 }

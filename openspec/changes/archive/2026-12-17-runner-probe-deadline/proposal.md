@@ -4,7 +4,9 @@ A runner operator needs the launcher to stop when a direct connection fails with
 
 ## What changes
 
-Apply decision 6 of `job-proxy-sandbox-isolation` to a dial result that races the timer. Require a deadline error from the dial and an expired probe timer with a live parent. Reject DNS errors even when they wrap deadline errors. Keep the kernel network-unreachable case. Check the probe and launcher refusal tests under the race detector.
+Apply decision 6 of `job-proxy-sandbox-isolation` to a dial result that races the timer. Require a deadline error from the dial and an expired probe timer with a live parent. Reject DNS errors even when they wrap deadline errors. Keep the kernel network-unreachable case. Accept the socket deadline error of a real dialer (`os.ErrDeadlineExceeded`) as well as `context.DeadlineExceeded`, and confirm the deadline with the clock of the probe and the cause of the dial context. Check the probe and launcher refusal tests under the race detector.
+
+Design decision 6 of the parent change gives the two positive results. The launcher calls the probe directly in `cmd/dustpan-launcher/probe.go`, so the fix does not depend on the adapter, the SDK export or the guest kernel. The parent proposal excludes task 2.7 from its questions Q1 to Q3, and those questions stay open there.
 
 ## ADR check
 
@@ -13,5 +15,3 @@ ADR 330, decisions 1 and 2 (owner, extended by ADR 353), says “The coordinator
 ## Open questions
 
 none
-
-Which failures count as isolation? Design decision 6 of the parent change specifies the two positive results. Does this depend on the adapter, SDK export or guest kernel? The existing launcher calls the probe directly in `cmd/dustpan-launcher/probe.go`. The parent proposal explicitly excludes task 2.7 from Q1 through Q3. Those questions stay open there.
