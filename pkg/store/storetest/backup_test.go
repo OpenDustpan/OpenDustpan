@@ -835,6 +835,10 @@ func checkCheckpointSequence(
 	}
 }
 
+func (*fakeBackupStore) LatestOutputCheckpoint(context.Context, stack.Ref) (stack.OutputRow, error) {
+	panic("unexpected output checkpoint read")
+}
+
 // LatestCheckpoint implements stack.CheckpointStore: the checkpoint of the
 // highest version that has one.
 func (s *fakeBackupStore) LatestCheckpoint(

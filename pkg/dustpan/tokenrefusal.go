@@ -3,7 +3,6 @@ package dustpan
 import (
 	"context"
 	"log/slog"
-	"strings"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/accesstoken"
@@ -78,11 +77,14 @@ func (a tokenRefusalAudit) entry(ctx context.Context, refusal *accesstoken.Refus
 		reason = unlistedReason
 	}
 
-	// Defense in depth: the token ID comes from the store. A value with a
-	// control character never reaches the entry, so a store that returns one
-	// cannot forge a line in a log that reads the entry.
+	// Defense in depth: the token service makes each ID with its own prefix
+	// and random letters and digits, and the store keeps only the ID that the
+	// service made. This check does not rely on either of them: an ID that is
+	// not of the token ID form never reaches the entry, so a store that
+	// returns other text cannot forge a field or a line in a log that reads
+	// the entry. Both audit fields use the same checked ID.
 	tokenID := refusal.TokenID
-	if strings.ContainsFunc(tokenID, isControl) {
+	if !accesstoken.ValidID(tokenID) {
 		tokenID = ""
 	}
 
@@ -116,9 +118,4 @@ func (a tokenRefusalAudit) entry(ctx context.Context, refusal *accesstoken.Refus
 		JobID:         "",
 		Origin:        nil,
 	}
-}
-
-// isControl reports whether r is a control character.
-func isControl(r rune) bool {
-	return r < 0x20 || r == 0x7f
 }

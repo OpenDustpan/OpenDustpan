@@ -24,14 +24,39 @@ the namespace as its object.
 | `GET /modules/{name}/{system}/versions` | `registry:read` | not applicable | The releases of the module, from the lowest version to the highest |
 | `GET /modules/{name}/{system}/versions/{version}` | `registry:read` | not applicable | The module release |
 | `POST /keys` | `registry:manage-keys` | taken | 201 and the key |
-| `GET /keys` | `registry:manage-keys` | not applicable | The keys of the namespace, ordered by fingerprint |
+| `GET /releases` | `registry:read` | not applicable | Releases, with hidden versions when `include=true` |
+| `GET /releases/{kind}/{name}/{version}` | `registry:read` | not applicable | State, files and signature result |
+| `POST /releases/{kind}/{name}/{version}/deprecate` | `registry:manage` | refused | 204 and no body |
+| `POST /releases/{kind}/{name}/{version}/yank` | `registry:manage` | refused | 204 and no body |
+| `POST /releases/{kind}/{name}/{version}/revoke` | `registry:manage` | refused | 204 and no body |
+| `GET /keys` | `registry:read` | not applicable | The keys of the namespace, ordered by fingerprint |
 | `DELETE /keys/{fingerprint}` | `registry:manage-keys` | taken | 204 and no body |
 
 A route that does not take the `Idempotency-Key` header answers 400 when the
 request has the header. The server does not ignore the header.
 
-The role `admin` holds all three actions. No other built-in role holds
-`registry:publish` or `registry:manage-keys`.
+The role `admin` holds all four actions. No other built-in role holds
+`registry:publish`, `registry:manage` or `registry:manage-keys`.
+
+For a module, add `?system=aws` with its target system to the version path.
+For a state change, send a JSON body such as `{"reason":"Bad defaults"}`.
+A deprecated version stays in the index. A yank retracts a Pulumi plugin
+version and removes it from the index. The archive stays available by URL. A
+provider or a module version has no yank: the route answers 422 with the code
+`registry.yank-unsupported`. OpenTofu reads the version list before each
+download, so a pin of a version that left the list stops working. Deprecate or
+revoke a provider or a module version instead. A revoke
+removes the version from the index and blocks the download with HTTP 409.
+A repeat in the same state succeeds and writes no second audit entry. A
+move to an earlier state answers 400 and a move out of `revoked` answers 409.
+Each of these refusals writes one denied audit entry. A download of a revoked
+version writes one denied audit entry too.
+See [Manage registry versions](../registry-lifecycle.md).
+
+The field `signatureVerifiedAtPublish` of a release says that the publish
+checked the signature with a key that the namespace trusted then. When the
+namespace removes that key, the field stays `true`, but the protocol serves no
+download of the release.
 
 ### Upload
 
@@ -192,6 +217,7 @@ example `server.internal` for a 500.
 | 404 | `registry.not-staged` | A token names a file that does not exist: upload the file again |
 | 409 | `registry.version-exists` | The version exists with other files |
 | 409 | `registry.key-exists` | A key with this fingerprint exists with other bytes |
+| 409 | `registry.version-revoked` | The version is revoked |
 | 413 | `registry.too-large` | A file or a release is above the limit |
 | 422 | `registry.no-keys` | The namespace trusts no signing key |
 | 422 | `registry.signature-invalid` | The signature is not valid for the checksums file |
@@ -199,6 +225,7 @@ example `server.internal` for a 500.
 | 422 | `registry.archive-set-refused` | The checksums file, a hash or a file name fails a check |
 | 422 | `registry.module-archive-refused` | The module archive has an unsafe path or link, passes a limit, or is not a zip file or a tar.gz file |
 | 422 | `registry.key-limit` | The namespace holds 16 keys |
+| 422 | `registry.yank-unsupported` | A provider or a module version has no yank. Deprecate or revoke it |
 
 ## Provider registry protocol
 

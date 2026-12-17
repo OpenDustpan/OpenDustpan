@@ -88,7 +88,7 @@ func testManifest(t *testing.T, blobs []ManifestBlob, damaged []DamagedBlob) Man
 		SQLSHA256: hex.EncodeToString(sha[:]),
 		Format:    FormatVersion, SchemaVersion: BaselineSchemaVersion, SQLSize: size, RowCounts: counts,
 		SQLFormat: PortableFormat, SQLFiles: files, InstallationKind: installation.KindProduction, Unverified: nil,
-		Damaged: damaged, RegistryFiles: nil,
+		Damaged: damaged, RegistryFiles: map[string]RegistryFileSection{},
 	}
 }
 

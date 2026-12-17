@@ -54,10 +54,25 @@ type Entry struct {
 
 // Recorder logs every request that passes through its middleware.
 type Recorder struct {
+	before  func(*http.Request)
 	step    string
 	entries []Entry
 	arrived int
 	mu      sync.Mutex
+}
+
+func newRecorder() *Recorder {
+	return &Recorder{before: nil, step: "", entries: nil, arrived: 0, mu: sync.Mutex{}}
+}
+
+// BeforeRequest sets a hook that runs before the server sees each request.
+// It runs outside the recorder lock, so it can observe the server through
+// another request. A nil hook clears it.
+func (r *Recorder) BeforeRequest(hook func(*http.Request)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.before = hook
 }
 
 // SetStep labels the requests recorded from now on.
@@ -109,7 +124,11 @@ func backendOf(req *http.Request) string {
 // Middleware records each request handled by next.
 func (r *Recorder) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		seq, step := r.arrive()
+		seq, step, before := r.arrive()
+		if before != nil {
+			before(req)
+		}
+
 		note := &backendNote{name: ""}
 		req = req.WithContext(context.WithValue(req.Context(), backendKey{}, note))
 		in := &capture{inner: req.Body, kept: nil, n: 0}
@@ -174,13 +193,13 @@ func (r *Recorder) record(seq int, step string, req *http.Request, in *capture, 
 }
 
 // arrive numbers a request and labels it with the current step.
-func (r *Recorder) arrive() (int, string) {
+func (r *Recorder) arrive() (int, string, func(*http.Request)) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	r.arrived++
 
-	return r.arrived, r.step
+	return r.arrived, r.step, r.before
 }
 
 // capture wraps a request body and remembers its first bytes.

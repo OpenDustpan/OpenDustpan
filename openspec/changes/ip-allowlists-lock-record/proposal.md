@@ -87,6 +87,10 @@ Each quote is copied from the file in `docs/adr/`. The "Changed by" chains and t
 
 ## Open questions
 
-Open questions: none. The question that this part considered, whether the entry is in the transaction of the create, is answered: it is. ADR 364 (owner, "Agreed"): "Each event is written in the same transaction as its write." ADR 338 consequence 1 (owner, 2026-11-07): the namespace grant is made in the same transaction that makes the namespace. The start-time record has no write to join, so it stays separate and runs at each start.
+none
+
+## Create transaction
+
+The question that this part considered, whether the entry is in the transaction of the create, is answered: it is. ADR 364 (owner, "Agreed"): "Each event is written in the same transaction as its write." ADR 338 consequence 1 (owner, 2026-11-07): the namespace grant is made in the same transaction that makes the namespace. The start-time record has no write to join, so it stays separate and runs at each start.
 
 Drafted by the spec factory of the spec compiler, revised against main by the PM, and split by the PM on 2026-12-01.

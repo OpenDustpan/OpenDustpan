@@ -19,8 +19,9 @@ The paths of the API are under `/api/dustpan/v1`.
 - A namespace, for example `acme`.
 - A personal access token with the actions `registry:manage-keys` and
   `registry:publish` for the publisher, and a token with `registry:read` for
-  each person or job that installs the plugin. The role `admin` holds all three
-  actions.
+  each person or job that installs the plugin. A token with `registry:manage`
+  deprecates, yanks or revokes a version. The role `admin` holds all four
+  registry actions.
 - A plugin that your build tool packed as an archive set: one `.tar.gz` archive
   for each platform, the checksums file and the detached signature of the
   checksums file. The names are:

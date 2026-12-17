@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/tofuunit"
 	"opendustpan.org/opendustpan/internal/bodygate"
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/outputsharesvc"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/store/schema"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -266,6 +267,14 @@ func classifyTooLarge(err error) (errorClass, bool) {
 		return errorClass{
 			status: http.StatusRequestEntityTooLarge, title: titleTooLarge, detail: err.Error(),
 			code: errcode.StateVersionBudgetTooSmall, args: nil,
+		}, true
+	case errors.Is(err, outputsharesvc.ErrJobReadLimited):
+		return errorClass{
+			status: http.StatusTooManyRequests,
+			title:  "too many requests",
+			detail: outputsharesvc.ErrJobReadLimited.Error(),
+			code:   errcode.OutputSharingRateLimited,
+			args:   nil,
 		}, true
 	case errors.Is(err, identity.ErrRateLimited):
 		// A source over its failure budget.

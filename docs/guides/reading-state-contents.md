@@ -71,11 +71,13 @@ that does not exist answers 404 with the code `state-version.not-found`.
 ## Read the next page
 
 A page holds at most 200 markers. When the state has more markers,
-`nextCursor` is not empty. Send it as `cursor` to read the next page.
+`nextCursor` is not empty. Send it as `cursor` and copy `version` from the first
+page. That keeps the read on the same version even if another apply finishes
+between requests.
 
 ```sh
 curl -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" \
-  "https://dustpan.example/api/dustpan/v1/units/opentofu:acme%2Fnetwork/state?cursor=<nextCursor>"
+  "https://dustpan.example/api/dustpan/v1/units/opentofu:acme%2Fnetwork/state?cursor=<nextCursor>&version=<version>"
 ```
 
 A cursor is opaque. Do not change it. A cursor is valid:

@@ -42,3 +42,26 @@ func TestCheckUnitNameRefusesHiddenRunes(t *testing.T) {
 		})
 	}
 }
+
+// TestStartEntryNamesThePolicyVersionFailsOnMain checks the decider's exact
+// version. A decider that supplies no version must leave the key absent.
+func TestStartEntryNamesThePolicyVersionFailsOnMain(t *testing.T) {
+	t.Parallel()
+
+	var j Job
+	for _, version := range []string{"approval-defaults", "custom-v3", ""} {
+		found := false
+		for _, change := range startChanges(&j, version) {
+			if change.Key != "policy-version" {
+				continue
+			}
+			if found || change.Old != nil || change.New != version {
+				t.Fatalf("version %q: unexpected policy change %+v", version, change)
+			}
+			found = true
+		}
+		if found != (version != "") {
+			t.Fatalf("version %q: policy-version present = %t", version, found)
+		}
+	}
+}

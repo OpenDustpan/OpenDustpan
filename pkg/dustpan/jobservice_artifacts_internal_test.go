@@ -239,6 +239,7 @@ func artifactWiring(t *testing.T) artifactEnv {
 	return artifactEnv{
 		cfg: cfg,
 		svc: services{
+			jobReads:     nil,
 			namespaces:   namespaces,
 			stacks:       nil,
 			updates:      nil,
