@@ -166,7 +166,9 @@ func (h *Handler) gateObjectRoutes() []Route {
 			}
 		}
 
-		fresh := func(serve RouteHandler) RouteHandler { return h.fresh(sc.manage, serve) }
+		fresh := func(serve RouteHandler) RouteHandler {
+			return h.fresh(sc.manage, h.auditGateRefusal(sc.manage, serve))
+		}
 
 		for j := range resources {
 			res := &resources[j]
@@ -509,7 +511,7 @@ func (h *Handler) writeGate(w http.ResponseWriter, r *http.Request, p identity.P
 		return
 	}
 
-	stored, err := h.gates.PutGate(ctx, g, prev, in.Reason, gateEntry(r, p))
+	stored, err := h.gates.PutGate(ctx, g, prev, in.Reason, gateEntry(r, p, obj))
 	if err != nil {
 		h.writeError(ctx, w, err)
 
@@ -566,7 +568,7 @@ func (h *Handler) removeGate(w http.ResponseWriter, r *http.Request, p identity.
 	}
 
 	ref := gate.ObjectRef{Scope: scope, ID: id, Version: version}
-	if err = h.gates.DeleteGate(ctx, ref, queryOf(r).Get("reason"), gateEntry(r, p)); err != nil {
+	if err = h.gates.DeleteGate(ctx, ref, queryOf(r).Get("reason"), gateEntry(r, p, obj)); err != nil {
 		h.writeError(ctx, w, err)
 
 		return
@@ -682,7 +684,7 @@ func (h *Handler) writeAccessLimit(
 
 	l := gate.AccessLimit{Scope: scope, ID: id, Version: 0, Policy: in.Policy}
 
-	stored, err := h.gates.PutAccessLimit(ctx, l, prev, gateEntry(r, p))
+	stored, err := h.gates.PutAccessLimit(ctx, l, prev, gateEntry(r, p, obj))
 	if err != nil {
 		h.writeError(ctx, w, err)
 
@@ -746,7 +748,7 @@ func (h *Handler) removeObject(
 	}
 
 	ref := gate.ObjectRef{Scope: scope, ID: id, Version: version}
-	if err = spec.remove(ctx, ref, gateEntry(r, p)); err != nil {
+	if err = spec.remove(ctx, ref, gateEntry(r, p, obj)); err != nil {
 		h.writeError(ctx, w, err)
 
 		return
