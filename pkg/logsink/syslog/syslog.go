@@ -103,7 +103,8 @@ const (
 // Config configures a Sink.
 type Config struct {
 	// TLSConfig configures the TLS client for Network TLS. Nil means the
-	// system roots, with the host of Address as the server name.
+	// system roots, TLS 1.3 and the host of Address as the server name.
+	// A supplied configuration must use at least TLS 1.2.
 	TLSConfig *tls.Config
 	// Network is UDP, TCP or TLS.
 	Network Network
@@ -434,7 +435,7 @@ func (s *Sink) tlsConfig() *tls.Config {
 	if s.cfg.TLSConfig != nil {
 		cfg = s.cfg.TLSConfig.Clone()
 	} else {
-		cfg = &tls.Config{MinVersion: tls.VersionTLS12}
+		cfg = &tls.Config{MinVersion: tls.VersionTLS13}
 	}
 
 	if cfg.MinVersion < tls.VersionTLS12 {
