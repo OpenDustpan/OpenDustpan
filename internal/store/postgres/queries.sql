@@ -950,6 +950,8 @@ SELECT i.namespace, i.tool, i.name, i.unit_id, i.display_name, i.last_changed_ms
        cl.since_ms AS collection_manual_since_ms,
        nl.holder AS namespace_manual_holder, nl.reason AS namespace_manual_reason,
        nl.since_ms AS namespace_manual_since_ms,
+       CAST(COALESCE(w.running_since_ms, 0) AS bigint) AS running_since_ms,
+       CAST(w.running_since_ms IS NOT NULL AS INTEGER) AS has_running,
        CAST(COALESCE(w.queued_since_ms, 0) AS bigint) AS queued_since_ms,
        CAST(COALESCE(w.approval_since_ms, 0) AS bigint) AS approval_since_ms,
        CAST(w.queued_since_ms IS NOT NULL AS INTEGER) AS has_queued,
@@ -965,15 +967,30 @@ LEFT JOIN namespaces AS ns ON ns.name = i.namespace
 LEFT JOIN manual_locks AS nl ON nl.kind = 'namespace' AND nl.object_id = ns.id
 LEFT JOIN (
     SELECT j.namespace_id, j.unit_id,
+           CAST(MIN(CASE WHEN op.id IS NOT NULL THEN j.state_changed_at_ms END) AS bigint) AS running_since_ms,
            CAST(MIN(CASE WHEN j.state = 'queued' THEN j.state_changed_at_ms END) AS bigint) AS queued_since_ms,
            CAST(MIN(CASE WHEN j.state = 'awaiting-approval' THEN j.state_changed_at_ms END) AS bigint) AS approval_since_ms
     FROM jobs AS j
+    -- Running needs a live claim of the current phase: the job runs, its
+    -- operation runs, a runner owns the claim and the claim has not expired.
+    -- Defense in depth: each of these checks stops a stale running state
+    -- alone, so that a change of one check cannot skip the others.
+    -- Defense in depth: the start key binds the operation to this job and its
+    -- current phase, in the format of job.PhaseKey, and not only the
+    -- operation ID that the job row names. The namespace binding is
+    -- transitive: the start key binds the operation to this job row, and the
+    -- namespace guards of the job read bind the job row to the namespace of
+    -- the unit.
+    LEFT JOIN durable_operations AS op ON j.state = 'running' AND op.id = j.current_operation
+      AND op.start_key = j.id || '/' || CAST(j.current_phase AS text)
+      AND op.state = 'running' AND op.claim_owner <> ''
+      AND op.claim_expires_at_ms > FLOOR(EXTRACT(EPOCH FROM statement_timestamp()) * 1000)::bigint
     -- Defense in depth: the join below binds each job group to the namespace
     -- of its unit, and the adapter refuses a job group of another namespace.
     -- This filter stays so that a change of the join cannot skip it.
     WHERE j.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $1)
       AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired')
-      AND j.state IN ('queued', 'awaiting-approval')
+      AND j.state IN ('queued', 'awaiting-approval', 'running')
     GROUP BY j.namespace_id, j.unit_id
     -- Defense in depth: the join binds the job group to the namespace of its
     -- unit. The subquery keeps the jobs of one namespace, and the adapter
@@ -995,6 +1012,8 @@ SELECT i.namespace, i.tool, i.name, i.unit_id, i.display_name, i.last_changed_ms
        cl.since_ms AS collection_manual_since_ms,
        nl.holder AS namespace_manual_holder, nl.reason AS namespace_manual_reason,
        nl.since_ms AS namespace_manual_since_ms,
+       CAST(COALESCE(w.running_since_ms, 0) AS bigint) AS running_since_ms,
+       CAST(w.running_since_ms IS NOT NULL AS INTEGER) AS has_running,
        CAST(COALESCE(w.queued_since_ms, 0) AS bigint) AS queued_since_ms,
        CAST(COALESCE(w.approval_since_ms, 0) AS bigint) AS approval_since_ms,
        CAST(w.queued_since_ms IS NOT NULL AS INTEGER) AS has_queued,
@@ -1010,12 +1029,27 @@ LEFT JOIN namespaces AS ns ON ns.name = i.namespace
 LEFT JOIN manual_locks AS nl ON nl.kind = 'namespace' AND nl.object_id = ns.id
 LEFT JOIN (
     SELECT j.namespace_id, j.unit_id,
+           CAST(MIN(CASE WHEN op.id IS NOT NULL THEN j.state_changed_at_ms END) AS bigint) AS running_since_ms,
            CAST(MIN(CASE WHEN j.state = 'queued' THEN j.state_changed_at_ms END) AS bigint) AS queued_since_ms,
            CAST(MIN(CASE WHEN j.state = 'awaiting-approval' THEN j.state_changed_at_ms END) AS bigint) AS approval_since_ms
     FROM jobs AS j
+    -- Running needs a live claim of the current phase: the job runs, its
+    -- operation runs, a runner owns the claim and the claim has not expired.
+    -- Defense in depth: each of these checks stops a stale running state
+    -- alone, so that a change of one check cannot skip the others.
+    -- Defense in depth: the start key binds the operation to this job and its
+    -- current phase, in the format of job.PhaseKey, and not only the
+    -- operation ID that the job row names. The namespace binding is
+    -- transitive: the start key binds the operation to this job row, and the
+    -- namespace guards of the job read bind the job row to the namespace of
+    -- the unit.
+    LEFT JOIN durable_operations AS op ON j.state = 'running' AND op.id = j.current_operation
+      AND op.start_key = j.id || '/' || CAST(j.current_phase AS text)
+      AND op.state = 'running' AND op.claim_owner <> ''
+      AND op.claim_expires_at_ms > FLOOR(EXTRACT(EPOCH FROM statement_timestamp()) * 1000)::bigint
     WHERE j.unit_id = $1
       AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired')
-      AND j.state IN ('queued', 'awaiting-approval')
+      AND j.state IN ('queued', 'awaiting-approval', 'running')
     GROUP BY j.namespace_id, j.unit_id
     -- Defense in depth: the join binds the job group to the namespace of its
     -- unit. The adapter refuses a job group of another namespace too. The

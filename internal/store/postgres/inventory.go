@@ -597,7 +597,10 @@ func inventoryEntry(row *db.ListInventoryRow) (inventory.Entry, error) {
 		count = &v
 	}
 
-	var queued, approval time.Time
+	var running, queued, approval time.Time
+	if row.HasRunning != 0 {
+		running = time.UnixMilli(row.RunningSinceMs).UTC()
+	}
 	if row.HasQueued != 0 {
 		queued = time.UnixMilli(row.QueuedSinceMs).UTC()
 	}
@@ -619,7 +622,7 @@ func inventoryEntry(row *db.ListInventoryRow) (inventory.Entry, error) {
 		ManualLock:    inventoryManualFlag(row),
 		Collection:    row.Collection,
 		Labels:        nil,
-	}.WithJobWaits(queued, approval), nil
+	}.WithJobWaits(queued, approval).WithRunningSince(running), nil
 }
 
 // checkJobNamespace refuses a job group whose namespace ID is not the

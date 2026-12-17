@@ -15,10 +15,12 @@ func TestStoredUnitStates(t *testing.T) {
 
 	var entry inventory.Entry
 
-	entry = entry.WithJobWaits(queued, approval)
+	entry = entry.WithJobWaits(queued, approval).WithRunningSince(queued)
 	checkDerivedStates(t, entry, []inventory.StateSince{
 		{State: inventory.StateAwaitingApproval, Since: approval},
+		{State: inventory.StateRunning, Since: queued},
 		{State: inventory.StateQueued, Since: queued},
 	})
-	checkDerivedStates(t, entry.WithJobWaits(time.Time{}, time.Time{}), []inventory.StateSince{})
+	cleared := entry.WithJobWaits(time.Time{}, time.Time{}).WithRunningSince(time.Time{})
+	checkDerivedStates(t, cleared, []inventory.StateSince{})
 }

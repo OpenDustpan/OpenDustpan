@@ -281,19 +281,20 @@ func TestUnitListStateFilterPageToken(t *testing.T) {
 	}
 }
 
-func TestUnitJobWaits(t *testing.T) {
+func TestUnitJobStates(t *testing.T) {
 	t.Parallel()
 
 	entries := lockCombinationEntries()
 	early, late := stateTimes()[0], stateTimes()[1]
-	entries[0] = entries[0].WithJobWaits(early, late)
+	entries[0] = entries[0].WithJobWaits(early, late).WithRunningSince(late)
 	handler := newStateHandler(t, entries)
 	want := []stateBody{
 		{State: "awaiting-approval", Since: late.Format(time.RFC3339)},
+		{State: "running", Since: late.Format(time.RFC3339)},
 		{State: "queued", Since: early.Format(time.RFC3339)},
 	}
 
-	for _, state := range []string{"queued", "awaiting-approval"} {
+	for _, state := range []string{"queued", "awaiting-approval", "running"} {
 		code, page := getPageFrom(t, handler, "acme", "state="+state)
 		if code != http.StatusOK || len(page.Units) != 1 || !slices.Equal(page.Units[0].States, want) {
 			t.Fatalf("state=%s: %d, units %v, want one unit with %v", state, code, page.Units, want)
