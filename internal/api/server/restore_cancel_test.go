@@ -8,7 +8,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/errcode/errcodetest"
@@ -53,7 +52,7 @@ func TestCancelRestoreBeforeTheSwap(t *testing.T) {
 	fix := newRestoreFixtureOver(
 		t,
 		stores,
-		&gatedRestoreTarget{inner: stores.target, gate: gate, reads: atomic.Int32{}},
+		&gatedRestoreTarget{inner: stores.target, gate: gate, reached: nil, reads: atomic.Int32{}},
 	)
 	doc := startRestore(t, fix.handler, `{"backupID":"`+backupID.String()+`"}`)
 
@@ -222,7 +221,9 @@ func TestRestoreCancelRefusedAfterRightRevoked(t *testing.T) {
 	backupID := startBackup(t, source.handler)
 	pollBackupSucceeded(t, source.handler, backupID)
 
-	target := &gatedRestoreTarget{inner: stores.target, gate: make(chan struct{}), reads: atomic.Int32{}}
+	target := &gatedRestoreTarget{
+		inner: stores.target, gate: make(chan struct{}), reached: make(chan struct{}), reads: atomic.Int32{},
+	}
 	deny := map[identity.Action]bool{}
 	fix := newRestoreFixtureWorkers(t, stores, target, nil, restoreFixtureOptions{
 		workers: nil, authz: selectiveAuthorizer{deny: deny},
@@ -273,11 +274,9 @@ func waitForRestoreRead(t *testing.T, target *gatedRestoreTarget) {
 	ctx, cancel := pollContext(t)
 	defer cancel()
 
-	for target.reads.Load() <= 2 {
-		select {
-		case <-ctx.Done():
-			t.Fatal("restore worker did not reach the gated read")
-		case <-time.After(pollInterval):
-		}
+	select {
+	case <-ctx.Done():
+		t.Fatal("restore worker did not reach the gated read")
+	case <-target.reached:
 	}
 }
