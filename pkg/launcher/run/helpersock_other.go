@@ -29,3 +29,9 @@ type channelEnds struct {
 	child *os.File
 	own   *os.File
 }
+
+// shutdownListener does nothing: the launcher serves a helper socket on Linux
+// only, and the close of the listener is the stop on other systems.
+func shutdownListener(*net.UnixListener) error {
+	return nil
+}
