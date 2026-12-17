@@ -86,7 +86,9 @@ Each quote is copied from the file in `docs/adr/`. The "Changed by" chains and t
 
 ## Open questions
 
-Open questions: none. The questions that this part considered:
+Open questions: none
+
+The questions that this part considered:
 
 - What is the key of a proxy rule? The `host` and the `port` of the rendered rule, as they are. ADR 330 decision 4 gives the same form as ADR 399 decision 3.
 - Does the TLS that the job proxy ends for a step follow a destination key? No. It is a listener. ADR 399 decision 2: "There is no exception for one listener."
