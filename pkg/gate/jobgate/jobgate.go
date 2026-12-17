@@ -174,6 +174,9 @@ func gatesOf(reqs []gate.Requirement) ([]job.Gate, error) {
 		case r.Approvers.UnitOwners:
 			return nil, fmt.Errorf("%w: the requirement %s names unit owners. Jobs do not support unit owners. "+
 				"Name groups or users instead", gate.ErrUnavailable, r.Name)
+		// Defense in depth: the approval default check and the job service
+		// refuse incomplete user IDs too. This check stays so that a stored
+		// default from another build cannot make a gate without IDs.
 		case len(r.Approvers.UserIDs) != len(r.Approvers.Users) || slices.Contains(r.Approvers.UserIDs, ""):
 			return nil, fmt.Errorf("%w: the requirement %s has incomplete user IDs. Save the approval default again",
 				gate.ErrUnavailable, r.Name)

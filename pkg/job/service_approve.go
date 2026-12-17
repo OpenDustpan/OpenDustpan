@@ -390,7 +390,7 @@ func (s *service) holdsApprover(ctx context.Context, g *Gate, subject, id string
 	switch {
 	case len(g.UserIDs) != len(g.Users) || slices.Contains(g.UserIDs, ""):
 		return false, fmt.Errorf("%w: the gate has incomplete user IDs", identity.ErrDenied)
-	case len(g.GroupIDs) != len(g.Groups):
+	case len(g.GroupIDs) != len(g.Groups) || slices.Contains(g.GroupIDs, ""):
 		return false, fmt.Errorf("%w: the gate names groups with no group IDs", identity.ErrDenied)
 	}
 

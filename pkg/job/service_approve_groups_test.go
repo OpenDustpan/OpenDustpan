@@ -117,6 +117,11 @@ func groupCases() []groupCase {
 		{"no reader", platform, oneID, nil, nil, true, job.VerdictApprove, identity.ErrDenied, 0},
 		{"names with no IDs", platform, nil, member, nil, false, job.VerdictApprove, identity.ErrDenied, 0},
 		{
+			"an empty group ID", platform, []string{""},
+			map[string][]string{"carol": {""}},
+			nil, false, job.VerdictApprove, identity.ErrDenied, 0,
+		},
+		{
 			"fewer IDs than names",
 			[]string{"platform", "sre"},
 			oneID, member, nil, false, job.VerdictApprove,
