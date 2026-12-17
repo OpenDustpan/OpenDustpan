@@ -180,9 +180,8 @@ type unitEffect struct {
 	approvals []string
 	warns     []string
 	// blocked is true when a gate in error matched with an outcome that is
-	// not a warning, or an approval gate has no rule. No break-glass pass
-	// passes such a gate: the pass is for a gate in error, never for a deny
-	// or an approval.
+	// not a warning, an approval gate has no rule, or required state facts are missing.
+	// A break-glass pass cannot bypass these checks.
 	blocked bool
 }
 
@@ -602,6 +601,16 @@ func (r *stateWriteRun) unitResult(i int) (UnitResult, *unitEffect) {
 		}
 
 		pr := newPolicyResult(g)
+		// Defense in depth: adapters refuse read failures too. A missing
+		// input is not an engine error that a skip or a pass can ignore.
+		if reason := r.missingState(u, answer, g); reason != "" {
+			pr.Error = true
+			pr.Diagnostic = "state facts are not available: " + cleanText(reason)
+			eff.blocked = true
+			eff.errs = append(eff.errs, "the gate "+pr.Policy.String()+" failed: "+pr.Diagnostic)
+			res.Gates = append(res.Gates, pr)
+			continue
+		}
 		matched := r.gateResult(&pr, g, u, answer)
 
 		if g.Mode == ModeEnforce {
@@ -617,6 +626,22 @@ func (r *stateWriteRun) unitResult(i int) (UnitResult, *unitEffect) {
 	}
 
 	return res, eff
+}
+
+// missingState applies only to a failed read. A write with no state
+// comparison has no read failure. A reason alone cannot prove encryption.
+func (r *stateWriteRun) missingState(u *unitEval, answer *Answer, g *Gate) string {
+	sc := r.change.State
+	if sc == nil || sc.Unavailable == "" || answer == nil || g.Mode != ModeEnforce || g.State != StateValid {
+		return ""
+	}
+	if sc.Unavailable == encryptedReason && sc.encryptedVersion == sc.Current && u.unit.Tool() == "opentofu" {
+		return ""
+	}
+	if slices.Contains(answer.StateIndependent, g.PolicyID()) {
+		return ""
+	}
+	return sc.Unavailable
 }
 
 // gateResult sets the match, the error and the message of one gate for one

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -214,8 +215,8 @@ func TestRestoreOfAnEncryptedStateGoesOnWithTheReason(t *testing.T) {
 	}
 
 	got := guard.seen[0].State
-	if got == nil || got.Unavailable != "state is client-encrypted" || got.Current != "sv-test123" ||
-		got.Resources != 0 || len(got.Removed) != 0 {
+	// The reason alone must not grant the exception at the guard.
+	if !reflect.DeepEqual(got, gate.ClientEncryptedChange("sv-test123")) {
 		t.Fatalf("guard saw state change %+v, want the reason, the current version and no resource data", got)
 	}
 }
