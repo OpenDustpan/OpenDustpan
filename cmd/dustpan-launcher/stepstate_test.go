@@ -293,6 +293,7 @@ func argsOf(workDir string) *launcher.Args {
 	return &launcher.Args{
 		Mode: launcher.ModeRun, Server: "https://dustpan.example.com", Handoff: "", Coordinator: "", CAFile: "",
 		TokenFile: "", WorkDir: workDir, SecretsDir: "", Dest: "", HelperArgs: nil, StepUser: nil,
+		AllowTLS12: false, TLS12Destinations: nil,
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/runnerproxysvc"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // identityStart starts a job proxy with one inspect rule for testHost. The
@@ -171,6 +172,7 @@ func claimB(t *testing.T) (*running, *target, *resolver) {
 	tg := newTarget(t, "")
 	res := answering([]string{"127.0.0.1"}, testHost)
 	cfg := &runnerproxysvc.Config{
+		TLS:        tlspolicy.Policy{},
 		Assignment: assignment(tunnelRule(testHost, tg.port)), Upstream: nil, Log: nil, Resolver: res,
 	}
 
@@ -328,6 +330,7 @@ func TestServeNeedsCredential(t *testing.T) {
 	t.Parallel()
 
 	srv, err := runnerproxysvc.New(&runnerproxysvc.Config{
+		TLS:        tlspolicy.Policy{},
 		Assignment: assignment(inspectRule(testHost, 443)), Upstream: nil, Log: newLogBuf(), Resolver: nil,
 	})
 	if err != nil {

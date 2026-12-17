@@ -9,6 +9,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/runnerproxysvc"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // TestServerTunnelIsBuiltIn checks the built-in tunnel rule to the server:
@@ -120,6 +121,7 @@ func wantRefused(t *testing.T, a *protocol.ProxyAssignment) {
 	t.Helper()
 
 	srv, err := runnerproxysvc.New(&runnerproxysvc.Config{
+		TLS:        tlspolicy.Policy{},
 		Assignment: *a, Upstream: nil, Log: newLogBuf(), Resolver: nil,
 	})
 	if err == nil {
@@ -146,6 +148,7 @@ func TestUpstreamCredentialNeedsUpstream(t *testing.T) {
 
 	cred := &protocol.UpstreamCredentialResponse{Username: "pool", Password: probeText}
 	cfg := &runnerproxysvc.Config{
+		TLS:        tlspolicy.Policy{},
 		Assignment: assignment(inspectRule(testHost, 443)), Upstream: cred, Log: newLogBuf(), Resolver: nil,
 	}
 
@@ -189,7 +192,10 @@ func TestPoolUpstreamGuardComesFirst(t *testing.T) {
 
 		up, a := upstreamFor(t)
 		res := answering([]string{"127.0.0.1"}, testHost)
-		r := startLoopbackWith(t, &runnerproxysvc.Config{Assignment: a, Upstream: cred, Log: nil, Resolver: res})
+		r := startLoopbackWith(
+			t,
+			&runnerproxysvc.Config{TLS: tlspolicy.Policy{}, Assignment: a, Upstream: cred, Log: nil, Resolver: res},
+		)
 
 		c, _, status := r.connect(t, testHost+":443")
 		closeQuiet(c)
@@ -209,7 +215,10 @@ func TestPoolUpstreamGuardComesFirst(t *testing.T) {
 		up, a := upstreamFor(t)
 		before := up.conns.Load()
 		res := answering([]string{"127.0.0.1", "10.0.0.1"}, testHost)
-		r := startLoopbackWith(t, &runnerproxysvc.Config{Assignment: a, Upstream: cred, Log: nil, Resolver: res})
+		r := startLoopbackWith(
+			t,
+			&runnerproxysvc.Config{TLS: tlspolicy.Policy{}, Assignment: a, Upstream: cred, Log: nil, Resolver: res},
+		)
 
 		_, _, status := r.connect(t, testHost+":443")
 		if status != http.StatusForbidden {

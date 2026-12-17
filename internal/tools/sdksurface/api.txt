@@ -1253,6 +1253,7 @@ const pkg/launcher/proxy.ReasonNoRuleMatched pkg/launcher/proxy.Reason = "no-rul
 const pkg/launcher/proxy.ReasonNone pkg/launcher/proxy.Reason = ""
 const pkg/launcher/proxy.ReasonPathNotCanonical pkg/launcher/proxy.Reason = "path-not-canonical"
 const pkg/launcher/proxy.ReasonResolveFailed pkg/launcher/proxy.Reason = "resolve-failed"
+const pkg/launcher/proxy.ReasonTLSVersion pkg/launcher/proxy.Reason = "tls-version-refused --tls12-destinations"
 const pkg/launcher/proxy.ReasonTimeout pkg/launcher/proxy.Reason = "timeout"
 const pkg/launcher/proxy.ReasonTooBusy pkg/launcher/proxy.Reason = "too-busy"
 const pkg/launcher/proxy.ReasonUpstreamFailed pkg/launcher/proxy.Reason = "upstream-failed"
@@ -4527,6 +4528,7 @@ func pkg/launcher.NewMasker(out pkg/launcher.Emit) *pkg/launcher.StreamMasker
 func pkg/launcher.OpenTofuAnswer(host string, serverURL string, token string) ([]byte, error)
 func pkg/launcher.OpenTofuConfig() []byte
 func pkg/launcher.Parse(argv []string) (pkg/launcher.Args, error)
+func pkg/launcher.ParseProxyFlags(rest []string) (string, pkg/tlspolicy.Policy, error)
 func pkg/launcher.PulumiCredentials(serverURL string, token string) ([]byte, error)
 func pkg/launcher.ReadHandoff(f *os.File) (string, error)
 func pkg/launcher.ValidHandoffToken(s string) bool
@@ -6280,7 +6282,7 @@ type pkg/jobtoken/jobtokentest.Factory func(t *testing.T) pkg/jobtoken/jobtokent
 type pkg/jobtoken/jobtokentest.Harness struct{Store pkg/jobtoken.Store; Namespace func(t *testing.T, name string) pkg/namespace.Fence; DeleteNamespace func(t *testing.T, ns pkg/namespace.Name); RenameNamespace func(t *testing.T, ns pkg/namespace.Name, newName string); Unit func(t *testing.T, ns string, tool string, name string) pkg/identity.Object; DeleteUnit func(t *testing.T, unit pkg/identity.Object); PurgeUnit func(t *testing.T, unit pkg/identity.Object); Principal func(t *testing.T, subject string) pkg/jobtoken/jobtokentest.Starter; Disable func(t *testing.T, s pkg/jobtoken/jobtokentest.Starter); Delete func(t *testing.T, s pkg/jobtoken/jobtokentest.Starter); Rename func(t *testing.T, unit pkg/identity.Object, newName string) pkg/identity.Object; Job func(t *testing.T, unit pkg/identity.Object, starter pkg/jobtoken/jobtokentest.Starter, op pkg/jobtoken/jobtokentest.Operation) pkg/job.Job; Takeover func(t *testing.T, j pkg/job.ID) time.Time; SetJobState func(t *testing.T, j pkg/job.ID, state pkg/job.State); EndClaim func(t *testing.T, j pkg/job.ID); ReleaseClaim func(t *testing.T, j pkg/job.ID); EndJob func(t *testing.T, j pkg/job.ID); MoveJob func(t *testing.T, j pkg/job.ID, op pkg/durable.ID); SetJobUnitID func(t *testing.T, j pkg/job.ID, unitID string); WriteRaw func(t *testing.T, tok pkg/jobtoken.Token); WriteRawInNamespace func(t *testing.T, tok pkg/jobtoken.Token, ns pkg/namespace.Name); Audit func(t *testing.T, ns pkg/namespace.Name) []pkg/audit.Entry}
 type pkg/jobtoken/jobtokentest.Operation struct{ID pkg/durable.ID; State pkg/durable.State; Token int64; LeaseEnd time.Time}
 type pkg/jobtoken/jobtokentest.Starter struct{ID string; Principal pkg/identity.Principal}
-type pkg/launcher.Args struct{Mode pkg/launcher.Mode; Server string; Handoff pkg/runner.Handoff; Coordinator string; CAFile string; TokenFile string; WorkDir string; SecretsDir string; Dest string; HelperArgs []string; StepUser *pkg/launcher.StepUser}
+type pkg/launcher.Args struct{Mode pkg/launcher.Mode; Server string; Handoff pkg/runner.Handoff; Coordinator string; CAFile string; TokenFile string; WorkDir string; SecretsDir string; Dest string; HelperArgs []string; StepUser *pkg/launcher.StepUser; AllowTLS12 bool; TLS12Destinations []string}
 type pkg/launcher.Delivery string
 type pkg/launcher.Disposition string
 type pkg/launcher.Emit func(masked []byte) error
@@ -6302,7 +6304,7 @@ type pkg/launcher/helper.Request struct{Kind string "json:\"kind\""; Host string
 type pkg/launcher/procwalk.Pidfd struct{Signal func(sig syscall.Signal) error; Close func() error}
 type pkg/launcher/procwalk.Sys interface{Open(pid int) (pkg/launcher/procwalk.Pidfd, error); StartTime(pid int) (uint64, error)}
 type pkg/launcher/procwalk.Walker struct{}
-type pkg/launcher/proxy.Config struct{Rendered pkg/jobproxy.Rendered; Operation pkg/jobproxy.Operation; Job string; Phase string; Unit string; Egress pkg/egress.Rules; Credentials pkg/launcher/proxy.Credentials; Trust pkg/launcher/proxy.Trust; SystemRoots *crypto/x509.CertPool; Records pkg/launcher/proxy.Records; RecordBuffer int; RecordRetry time.Duration; Resolver pkg/launcher/proxy.Resolver; CALifetime time.Duration; Now func() time.Time; Limits pkg/launcher/proxy.Limits}
+type pkg/launcher/proxy.Config struct{TLS pkg/tlspolicy.Policy; Rendered pkg/jobproxy.Rendered; Operation pkg/jobproxy.Operation; Job string; Phase string; Unit string; Egress pkg/egress.Rules; Credentials pkg/launcher/proxy.Credentials; Trust pkg/launcher/proxy.Trust; SystemRoots *crypto/x509.CertPool; Records pkg/launcher/proxy.Records; RecordBuffer int; RecordRetry time.Duration; Resolver pkg/launcher/proxy.Resolver; CALifetime time.Duration; Now func() time.Time; Limits pkg/launcher/proxy.Limits}
 type pkg/launcher/proxy.Credential struct{Kind pkg/launcher/proxy.CredentialKind; Name string; Value string; User string; Password string; Certificate *crypto/tls.Certificate}
 type pkg/launcher/proxy.CredentialKind int
 type pkg/launcher/proxy.Credentials interface{Credential(name string) (pkg/launcher/proxy.Credential, error)}

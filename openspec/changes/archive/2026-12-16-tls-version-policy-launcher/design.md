@@ -43,6 +43,7 @@ Changes in this part:
 | server transport | `MinVersion` from the policy for the server `host:port`. | `TestTransportUsesPolicy`: a TLS 1.2-only server, zero policy, the call fails with `tlspolicy.ErrVersionRefused`. With a key, it passes. |
 | proxy upstream | `MinVersion` from the policy for the rule `host:port`. | `TestUpstreamTLSUsesPolicy`: zero policy and a TLS 1.2-only upstream, the dial fails, and the record names the key. A key for another port does not help. |
 | proxy listener | `MinVersion` from `Listener()`. | `TestEndTLSUsesListener`: a step client with the maximum version TLS 1.2 and a destination key for the host. The handshake fails. With the setting for all connections, it passes. |
+| launcher TLS dial | The TLS dial takes the minimum from the dial address, so the key of the server does not apply to an HTTPS proxy. | `TestServerKeyDoesNotLowerTheProxy`: an HTTPS proxy that speaks only TLS 1.2, with and without the key of the server, refused with the proxy address. |
 
 ## Failure modes
 

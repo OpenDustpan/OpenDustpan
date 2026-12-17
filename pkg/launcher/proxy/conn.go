@@ -367,7 +367,7 @@ func (p *Proxy) endTLS(ctx context.Context, nc net.Conn, key hostKey) (*tls.Conn
 	mismatch := false
 
 	tc := tls.Server(nc, &tls.Config{
-		MinVersion: tls.VersionTLS12,
+		MinVersion: p.cfg.TLS.Listener(),
 		NextProtos: []string{"h2", "http/1.1"},
 		GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 			if hello.ServerName != key.host {
