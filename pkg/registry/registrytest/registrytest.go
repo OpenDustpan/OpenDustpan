@@ -191,6 +191,7 @@ func storeCases() []storeCase {
 	return []storeCase{
 		{"publish then get", testPublishGet},
 		{"lifecycle", testLifecycle},
+		{"provider file flags", testProviderFlags},
 		{"get of a missing version", testGetMissing},
 		{"get with a bad version", testGetBadVersion},
 		{"publish of an invalid release", testPublishInvalid},
@@ -222,6 +223,85 @@ func storeCases() []storeCase {
 		{"addresses with a bad kind", testAddressesBadKind},
 		{"publish with a key that the namespace removed", testPublishRemovedKey},
 		{"publish with a key that the namespace never trusted", testPublishUnknownKey},
+	}
+}
+
+// RunProviderFlagPersistence checks two registry adapters on one database, then
+// opens the database again after the subtest closes both handles.
+func RunProviderFlagPersistence(t *testing.T, open func(*testing.T) (Harness, registry.Store)) {
+	t.Helper()
+	rel := provider("payments", v100)
+	twin := rel
+	twin.Address.Namespace = beta
+	if !t.Run("two adapters", func(t *testing.T) {
+		writer, reader := open(t)
+		f := homed(t, writer, acme)
+		mustPublish(t, writer, rel, f)
+		mustPublish(t, writer, twin, homed(t, writer, beta))
+		checkProviderIndex(t, reader, rel.Address, v100)
+		if err := writer.Store.FlagProviderFile(t.Context(), rel.Address, v100, sumB, f); err != nil {
+			t.Fatal(err)
+		}
+		checkProviderIndex(t, reader, rel.Address)
+		checkProviderIndex(t, reader, twin.Address, v100)
+	}) {
+		return
+	}
+	reopened, _ := open(t)
+	checkProviderIndex(t, reopened.Store, rel.Address)
+	checkProviderIndex(t, reopened.Store, twin.Address, v100)
+}
+
+func testProviderFlags(t *testing.T, h Harness) {
+	t.Helper()
+	ctx := t.Context()
+	f, other := homed(t, h, acme), homed(t, h, beta)
+	rel := provider("payments", v100)
+	mustPublish(t, h, rel, f)
+	twin := rel
+	twin.Address.Namespace = beta
+	mustPublish(t, h, twin, other)
+	mustPublish(t, h, provider("payments", "2.0.0"), f)
+	for _, tc := range []struct {
+		fence        namespace.Fence
+		version, sum string
+		want         error
+	}{
+		{other, v100, sumA, namespace.ErrFenced},
+		{stale(f), v100, sumA, namespace.ErrFenced},
+		{f, v100, sumC, registry.ErrNotFound},
+		{f, "3.0.0", sumA, registry.ErrNotFound},
+		{f, "bad", sumA, registry.ErrInvalid},
+	} {
+		if err := h.Store.FlagProviderFile(ctx, rel.Address, tc.version, tc.sum, tc.fence); !errors.Is(err, tc.want) {
+			t.Fatalf("flag file: got %v, want %v", err, tc.want)
+		}
+	}
+	checkProviderIndex(t, h.Store, rel.Address, v100, "2.0.0")
+	for _, sum := range []string{sumA, sumB, sumA} {
+		if err := h.Store.FlagProviderFile(ctx, rel.Address, v100, sum, f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkProviderIndex(t, h.Store, rel.Address, "2.0.0")
+	checkProviderIndex(t, h.Store, twin.Address, v100)
+	if all, err := h.Store.List(ctx, rel.Address); err != nil || len(all) != 2 || all[0].State != registry.Published {
+		t.Fatalf("release history changed: %v, %v", all, err)
+	}
+}
+
+func checkProviderIndex(t *testing.T, store registry.Store, addr registry.Address, want ...string) {
+	t.Helper()
+	rows, err := store.ListUnflagged(t.Context(), addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make([]string, 0, len(rows))
+	for i := range rows {
+		got = append(got, rows[i].Version)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("versions for %v: got %v, want %v", addr, got, want)
 	}
 }
 

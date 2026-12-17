@@ -26,6 +26,12 @@ const MaxAddressPage = 1000
 // under a BlobKey is readable only through a published release. The server
 // removes staging blobs that no publish moved.
 type Store interface {
+	// FlagProviderFile records a failed integrity check once per release and digest.
+	// It returns ErrInvalid for a bad provider address or version, ErrNotFound
+	// for a missing release or file, and namespace.ErrFenced for a wrong fence.
+	FlagProviderFile(ctx context.Context, addr Address, version, sum string, fence namespace.Fence) error
+	// ListUnflagged is like List but omits releases with a corrupt file.
+	ListUnflagged(ctx context.Context, addr Address) ([]Release, error)
 	// Move changes the state and appends the audit entry in one transaction.
 	// A repeat in the target state changes nothing and writes no entry.
 	Move(ctx context.Context, move Move, fence namespace.Fence, e audit.Entry) error

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -26,6 +27,12 @@ type File struct {
 // does not exist and for a provider with no release, so a caller cannot tell
 // the two apart.
 func (s *Service) Releases(ctx context.Context, ns namespace.Name, name string) ([]registry.Release, error) {
+	return s.providerReleases(ctx, ns, name, s.store.List)
+}
+
+func (s *Service) providerReleases(ctx context.Context, ns namespace.Name, name string,
+	list func(context.Context, registry.Address) ([]registry.Release, error),
+) ([]registry.Release, error) {
 	addr := registry.Address{Namespace: ns, Kind: registry.KindProvider, Name: name, System: ""}
 	if err := addr.Validate(); err != nil {
 		return nil, fmt.Errorf("check the address: %w", err)
@@ -35,7 +42,7 @@ func (s *Service) Releases(ctx context.Context, ns namespace.Name, name string) 
 		return nil, notFound(err)
 	}
 
-	out, err := s.store.List(ctx, addr)
+	out, err := list(ctx, addr)
 	if err != nil {
 		return nil, fmt.Errorf("list releases: %w", err)
 	}
@@ -48,13 +55,15 @@ func (s *Service) Releases(ctx context.Context, ns namespace.Name, name string) 
 }
 
 // ServableReleases returns the releases of the provider name in ns whose
-// signing key the namespace still trusts, from the lowest version to the
-// highest. A release of a removed key is left out, because the registry serves
+// files have no corruption flags and whose signing key the namespace still
+// trusts. It sorts them from the lowest version to the highest.
+// A release of a removed key is left out, because the registry serves
 // no download of it and a client that picks it fails. It returns
 // registry.ErrNotFound as Releases does, also when the namespace trusts the
 // key of no release.
 func (s *Service) ServableReleases(ctx context.Context, ns namespace.Name, name string) ([]registry.Release, error) {
-	all, err := s.Releases(ctx, ns, name)
+	// Both indexes read the committed file flags on each request.
+	all, err := s.providerReleases(ctx, ns, name, s.store.ListUnflagged)
 	if err != nil {
 		return nil, err
 	}
@@ -203,7 +212,11 @@ func (s *Service) openAt(
 	}
 
 	if addr.Kind == registry.KindProvider {
-		return s.checkedProviderFile(ctx, rel, file, view, key)
+		verified, body, openErr := s.checkedProviderFile(ctx, rel, file, view, key)
+		if errors.Is(openErr, ErrIntegrity) {
+			s.flagProviderFile(ctx, rel, file, rec.Fence())
+		}
+		return verified, body, openErr
 	}
 
 	r, err := view.Get(ctx, key)
@@ -216,6 +229,13 @@ func (s *Service) openAt(
 	}
 
 	return file, r, nil
+}
+
+func (s *Service) flagProviderFile(ctx context.Context, rel registry.Release, file File, fence namespace.Fence) {
+	// The download still fails if the store cannot record the flag.
+	if err := s.store.FlagProviderFile(ctx, rel.Address, rel.Version, file.SHA256, fence); err != nil {
+		s.logger.ErrorContext(ctx, "cannot flag the corrupt provider file", slog.Any("cause", err))
+	}
 }
 
 // notFound maps a missing namespace to registry.ErrNotFound, and keeps every

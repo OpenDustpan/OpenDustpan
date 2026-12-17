@@ -215,14 +215,74 @@ func registryRow(row db.GetRegistryReleaseRow) registrystore.Row {
 	}
 }
 
+// FlagProviderFile implements registry.Store.
+func (r registryStore) FlagProviderFile(
+	ctx context.Context,
+	addr registry.Address,
+	version, sum string,
+	fence namespace.Fence,
+) error {
+	if addr.Kind != registry.KindProvider || addr.Validate() != nil || registry.ValidateVersion(version) != nil {
+		return registry.ErrInvalid
+	}
+	if addr.Namespace != fence.Namespace {
+		return namespace.ErrFenced
+	}
+	return r.s.inFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
+		row, err := q.GetRegistryRelease(ctx, db.GetRegistryReleaseParams{
+			Namespace: addr.Namespace.String(),
+			Kind:      string(addr.Kind),
+			Name:      addr.Name,
+			System:    addr.System,
+			Version:   version,
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return registry.ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("read the provider release: %w", err)
+		}
+		rel, err := registrystore.Release(registryRow(row))
+		if err != nil {
+			return fmt.Errorf("decode the provider release: %w", err)
+		}
+		// Defense in depth: check membership again under the fence, independently of the download check.
+		if rel.Address != addr || rel.Version != version || !slices.Contains(rel.FileHashes(), sum) {
+			return registry.ErrNotFound
+		}
+		err = q.FlagRegistryFile(ctx, db.FlagRegistryFileParams{
+			Namespace: addr.Namespace.String(), Name: addr.Name, Version: version, Digest: sum,
+		})
+		if err != nil {
+			return fmt.Errorf("flag the provider file: %w", err)
+		}
+		return nil
+	})
+}
+
+// ListUnflagged implements registry.Store.
+func (r registryStore) ListUnflagged(ctx context.Context, addr registry.Address) ([]registry.Release, error) {
+	return listRegistryReleases(ctx, r, addr, 0)
+}
+
 // List implements registry.Store. A row that fails its checks is left out.
 func (r registryStore) List(ctx context.Context, addr registry.Address) ([]registry.Release, error) {
+	return listRegistryReleases(ctx, r, addr, 1)
+}
+
+func listRegistryReleases(
+	ctx context.Context,
+	r registryStore,
+	addr registry.Address,
+	includeFlagged int32,
+) ([]registry.Release, error) {
 	if err := addr.Validate(); err != nil {
 		return nil, fmt.Errorf("list registry releases: %w", err)
 	}
 
 	rows, err := r.s.queries.ListRegistryReleases(ctx, db.ListRegistryReleasesParams{
-		Namespace: addr.Namespace.String(), Kind: string(addr.Kind), Name: addr.Name, System: addr.System,
+		IncludeFlagged: includeFlagged,
+		Namespace:      addr.Namespace.String(), Kind: string(addr.Kind), Name: addr.Name, System: addr.System,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("select registry releases: %w", err)

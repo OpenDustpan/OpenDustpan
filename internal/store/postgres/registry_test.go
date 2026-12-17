@@ -7,6 +7,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/postgres"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/registry"
 	"opendustpan.org/opendustpan/pkg/registry/registrytest"
 )
 
@@ -37,6 +38,19 @@ func newRegistryHarness(t *testing.T, s *postgres.Store) registrytest.Harness {
 			return allAuditEntries(t, s, name)
 		},
 	}
+}
+
+func TestRegistryProviderFlagPersistence(t *testing.T) {
+	t.Parallel()
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL conformance suite", envURL)
+	}
+	path := isolatedURL(t, base)
+	registrytest.RunProviderFlagPersistence(t, func(t *testing.T) (registrytest.Harness, registry.Store) {
+		t.Helper()
+		return newRegistryHarness(t, openURL(t, path)), openURL(t, path).Registry()
+	})
 }
 
 func TestRegistryConformance(t *testing.T) {

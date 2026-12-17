@@ -6918,6 +6918,30 @@ func (q *Queries) FirstWorkspaceStateFinalize(ctx context.Context, workspaceID s
 	return finalized_at_ms, err
 }
 
+const flagRegistryFile = `-- name: FlagRegistryFile :exec
+UPDATE registry_releases SET corrupt_files = (corrupt_files::jsonb || jsonb_build_object($1::text, 1))::text
+WHERE namespace_id = (SELECT id FROM namespaces WHERE namespaces.name = $2)
+  AND kind = 'provider' AND registry_releases.name = $3 AND system = ''
+  AND version = $4
+`
+
+type FlagRegistryFileParams struct {
+	Digest    string
+	Namespace string
+	Name      string
+	Version   string
+}
+
+func (q *Queries) FlagRegistryFile(ctx context.Context, arg FlagRegistryFileParams) error {
+	_, err := q.db.Exec(ctx, flagRegistryFile,
+		arg.Digest,
+		arg.Namespace,
+		arg.Name,
+		arg.Version,
+	)
+	return err
+}
+
 const gateUnitCollection = `-- name: GateUnitCollection :one
 SELECT m.collection_key
 FROM namespaces AS n
@@ -21798,14 +21822,16 @@ FROM registry_releases AS r
 JOIN namespaces AS n ON n.id = r.namespace_id
 WHERE n.name = $1 AND r.kind = $2 AND r.name = $3
   AND r.system = $4
+  AND (CAST($5 AS INTEGER) = 1 OR r.corrupt_files = '{}')
 ORDER BY r.version COLLATE "C"
 `
 
 type ListRegistryReleasesParams struct {
-	Namespace string
-	Kind      string
-	Name      string
-	System    string
+	Namespace      string
+	Kind           string
+	Name           string
+	System         string
+	IncludeFlagged int32
 }
 
 type ListRegistryReleasesRow struct {
@@ -21834,6 +21860,7 @@ func (q *Queries) ListRegistryReleases(ctx context.Context, arg ListRegistryRele
 		arg.Kind,
 		arg.Name,
 		arg.System,
+		arg.IncludeFlagged,
 	)
 	if err != nil {
 		return nil, err

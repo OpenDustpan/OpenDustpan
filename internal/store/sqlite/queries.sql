@@ -5029,6 +5029,12 @@ VALUES (
 )
 ON CONFLICT (namespace_id, kind, name, system, version) DO NOTHING;
 
+-- name: FlagRegistryFile :exec
+UPDATE registry_releases SET corrupt_files = json_set(corrupt_files, '$.' || sqlc.arg(digest), 1)
+WHERE namespace_id = (SELECT id FROM namespaces WHERE namespaces.name = sqlc.arg(namespace))
+  AND kind = 'provider' AND registry_releases.name = sqlc.arg(name) AND system = ''
+  AND version = sqlc.arg(version);
+
 -- name: GetRegistryRelease :one
 SELECT n.name AS namespace, r.kind, r.name, r.system, r.version, r.sums_file, r.sums_sha256, r.signature_file,
     r.signature_sha256, r.key_fingerprint, r.protocols, r.published_by, r.archives_json, r.published_at_ms,
@@ -5047,6 +5053,7 @@ FROM registry_releases AS r
 JOIN namespaces AS n ON n.id = r.namespace_id
 WHERE n.name = sqlc.arg(namespace) AND r.kind = sqlc.arg(kind) AND r.name = sqlc.arg(name)
   AND r.system = sqlc.arg(system)
+  AND (CAST(sqlc.arg(include_flagged) AS INTEGER) = 1 OR r.corrupt_files = '{}')
 ORDER BY r.version;
 
 -- name: ListRegistryAddresses :many

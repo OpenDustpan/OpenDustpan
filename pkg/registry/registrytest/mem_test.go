@@ -23,6 +23,7 @@ type key struct {
 // mem is the reference adapter of Store. It runs the suite before any SQL
 // adapter exists.
 type mem struct {
+	flagged  map[key]bool
 	trust    *memKeys
 	fences   map[namespace.Name]int64
 	releases map[key]registry.Release
@@ -183,6 +184,7 @@ func TestMemStore(t *testing.T) {
 			mu:      sync.Mutex{},
 		}
 		m := &mem{
+			flagged:  map[key]bool{},
 			trust:    trust,
 			fences:   map[namespace.Name]int64{},
 			releases: map[key]registry.Release{},
@@ -402,4 +404,40 @@ func (m *mem) Move(
 	m.releases[k] = rel
 	m.entries[addr.Namespace] = append(m.entries[addr.Namespace], updated)
 	return nil
+}
+
+func (m *mem) FlagProviderFile(
+	_ context.Context,
+	addr registry.Address,
+	version, sum string,
+	fence namespace.Fence,
+) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if addr.Kind != registry.KindProvider || addr.Validate() != nil || registry.ValidateVersion(version) != nil {
+		return registry.ErrInvalid
+	}
+	if fence.Namespace != addr.Namespace || m.fences[addr.Namespace] != fence.FailoverVersion {
+		return namespace.ErrFenced
+	}
+	k := key{addr, version}
+	rel, ok := m.releases[k]
+	if !ok || !slices.Contains(rel.FileHashes(), sum) {
+		return registry.ErrNotFound
+	}
+	m.flagged[k] = true
+	return nil
+}
+
+func (m *mem) ListUnflagged(ctx context.Context, addr registry.Address) ([]registry.Release, error) {
+	rows, err := m.List(ctx, addr)
+	if err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.DeleteFunc(rows, func(rel registry.Release) bool {
+		version := rel.Version
+		return m.flagged[key{addr, version}]
+	}), nil
 }

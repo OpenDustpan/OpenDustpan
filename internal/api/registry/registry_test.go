@@ -716,6 +716,63 @@ func sameServed(a, b map[string]bool) bool {
 	return true
 }
 
+// TestCorruptProviderIndex follows a published release from the download
+// check to the protocol index and the management list.
+func TestCorruptProviderIndex(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newFixture(t)
+	sg := pgpfixture.NewSigner(t)
+	f.trust(t, "acme", sg)
+	const version = "1.0.0"
+	f.publishVersion(t, sg, version)
+	f.publishVersion(t, sg, "2.0.0")
+	if !f.listServed(t)[version] {
+		t.Fatal("the new release is absent from the index")
+	}
+	f.damageProviderSums(t, version)
+	if got := f.listServed(t); !maps.Equal(got, map[string]bool{version: false, "2.0.0": true}) {
+		t.Fatalf("served versions: %v", got)
+	}
+	rows, err := f.service.MirrorIndex(ctx, "acme", providerName)
+	if err != nil || len(rows) != 1 || rows[0].Version != "2.0.0" {
+		t.Fatalf("mirror index: %v, %v", rows, err)
+	}
+}
+
+func (f fixture) damageProviderSums(t *testing.T, version string) {
+	t.Helper()
+	ctx := t.Context()
+	rel, err := f.service.Release(ctx, "acme", providerName, version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns, err := f.store.GetNamespace(ctx, "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := registry.BlobKey(ns.ID, rel.SumsSHA256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = f.blobs.Delete(ctx, key); err != nil {
+		t.Fatal(err)
+	}
+	if err = f.blobs.Put(ctx, key, strings.NewReader("damaged")); err != nil {
+		t.Fatal(err)
+	}
+	_, body, err := f.service.OpenFile(ctx, "acme", providerName, version, rel.SumsSHA256)
+	if body != nil {
+		if closeErr := body.Close(); closeErr != nil {
+			t.Error(closeErr)
+		}
+		t.Fatal("opened the damaged checksums file")
+	}
+	if !errors.Is(err, service.ErrIntegrity) {
+		t.Fatalf("download: %v", err)
+	}
+}
+
 // TestListReleasesServed proves that the management versions list keeps a
 // release whose signing key was removed, marks it not served, and marks the
 // releases that the registry protocol serves. Each flag agrees with the list

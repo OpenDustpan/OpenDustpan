@@ -120,6 +120,9 @@ func requireReadFailure(t *testing.T, e *dlEnv, rel registry.Release, err error)
 		t.Fatalf("read failure: %v, want a read error", err)
 	}
 
+	if rows, listErr := e.store.ListUnflagged(t.Context(), rel.Address); listErr != nil || len(rows) != 1 {
+		t.Fatalf("after a read failure: %v, %v", rows, listErr)
+	}
 	entries := namespaceEntries(e.aud)
 	if len(entries) != 1 {
 		t.Fatalf("got %d entries, want one failure entry: %+v", len(entries), entries)

@@ -1,11 +1,13 @@
 package sqlite_test
 
 import (
+	"path/filepath"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/registry"
 	"opendustpan.org/opendustpan/pkg/registry/registrytest"
 )
 
@@ -34,6 +36,18 @@ func newRegistryHarness(t *testing.T, s *sqlite.Store) registrytest.Harness {
 			return allAuditEntries(t, s, name)
 		},
 	}
+}
+
+func TestRegistryProviderFlagPersistence(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "registry.db")
+	copyTemplate(t, path)
+	registrytest.RunProviderFlagPersistence(t, func(t *testing.T) (registrytest.Harness, registry.Store) {
+		t.Helper()
+		// SQLite permits only one open store on a database file.
+		s := openPath(t, path)
+		return newRegistryHarness(t, s), s.Registry()
+	})
 }
 
 func TestRegistryConformance(t *testing.T) {

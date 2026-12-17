@@ -44,6 +44,7 @@ type addressCall struct {
 
 // memStore is registry.Store and registry.KeyStore in memory.
 type memStore struct {
+	flagged  map[string]bool
 	mu       sync.Mutex
 	releases map[string]registry.Release
 	keys     map[namespace.Name][]registry.KeyRecord
@@ -61,7 +62,8 @@ type memStore struct {
 
 func newMemStore() *memStore {
 	return &memStore{
-		mu: sync.Mutex{}, releases: map[string]registry.Release{}, keys: map[namespace.Name][]registry.KeyRecord{},
+		flagged: map[string]bool{},
+		mu:      sync.Mutex{}, releases: map[string]registry.Release{}, keys: map[namespace.Name][]registry.KeyRecord{},
 		audits: nil, addressCalls: nil, beforeCommit: nil, publishErr: nil,
 	}
 }
@@ -655,4 +657,37 @@ func (m *memStore) Move(
 	m.releases[k] = rel
 	m.audits = append(m.audits, updated)
 	return nil
+}
+
+func (m *memStore) FlagProviderFile(
+	_ context.Context,
+	addr registry.Address,
+	version, sum string,
+	fence namespace.Fence,
+) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if fence.Namespace != addr.Namespace {
+		return namespace.ErrFenced
+	}
+	k := relKey(addr, version)
+	rel, ok := m.releases[k]
+	if !ok || !slices.Contains(rel.FileHashes(), sum) {
+		return registry.ErrNotFound
+	}
+	m.flagged[k] = true
+	return nil
+}
+
+func (m *memStore) ListUnflagged(ctx context.Context, addr registry.Address) ([]registry.Release, error) {
+	rows, err := m.List(ctx, addr)
+	if err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.DeleteFunc(rows, func(rel registry.Release) bool {
+		version := rel.Version
+		return m.flagged[relKey(addr, version)]
+	}), nil
 }

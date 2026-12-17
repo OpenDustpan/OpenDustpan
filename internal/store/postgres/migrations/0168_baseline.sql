@@ -1405,6 +1405,7 @@ CREATE TABLE registry_releases (
     archives_json text NOT NULL,
     published_at_ms bigint NOT NULL,
     stored_files_json text DEFAULT ''::text NOT NULL,
+    corrupt_files TEXT NOT NULL DEFAULT '{}',
     release_state TEXT NOT NULL DEFAULT 'published' CHECK (release_state IN ('published', 'deprecated', 'retracted', 'revoked')),
     CONSTRAINT registry_releases_stored_files_check CHECK (((octet_length(stored_files_json) <= 1048576) AND ((stored_files_json = ''::text) OR pg_input_is_valid(stored_files_json, 'jsonb'::text))))
 );

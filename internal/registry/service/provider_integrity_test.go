@@ -22,12 +22,14 @@ func TestProviderFileIntegrity(t *testing.T) {
 			if content != "archive" {
 				dlPutBlob(t, e, acme, sum, []byte(content))
 			}
+			requireListedProvider(t, e, rel)
 			readProviderFile(t, e, rel, content)
 			dlDropBlob(t, e, acme, sum)
 			dlPutBlob(t, e, acme, sum, []byte("X"+content[1:]))
 			for range 2 {
 				requireDamagedFile(t, e, rel, sum)
 			}
+			requireExcludedProvider(t, e, rel)
 			entries := namespaceEntries(e.aud)
 			if len(entries) != 1 {
 				t.Fatalf("got %d entries, want one rate-limited denial", len(entries))
@@ -39,6 +41,28 @@ func TestProviderFileIntegrity(t *testing.T) {
 				t.Fatalf("wrong audit identity or scope: %+v", entries[0])
 			}
 		})
+	}
+}
+
+func requireListedProvider(t *testing.T, e *dlEnv, rel registry.Release) {
+	t.Helper()
+	var key registry.KeyRecord
+	key.Key.Fingerprint = rel.KeyFingerprint
+	e.store.keys[acme] = []registry.KeyRecord{key}
+	if rows, err := e.svc.MirrorIndex(t.Context(), acme, rel.Address.Name); err != nil || len(rows) != 1 {
+		t.Fatalf("before damage: %v, %v", rows, err)
+	}
+}
+
+func requireExcludedProvider(t *testing.T, e *dlEnv, rel registry.Release) {
+	t.Helper()
+	rows, err := e.svc.ServableReleases(t.Context(), acme, rel.Address.Name)
+	if !errors.Is(err, registry.ErrNotFound) || len(rows) != 0 {
+		t.Fatalf("provider index: %v, %v", rows, err)
+	}
+	rows, err = e.svc.MirrorIndex(t.Context(), acme, rel.Address.Name)
+	if !errors.Is(err, registry.ErrNotFound) || len(rows) != 0 {
+		t.Fatalf("mirror index: %v, %v", rows, err)
 	}
 }
 
