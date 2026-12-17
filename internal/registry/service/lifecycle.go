@@ -21,6 +21,7 @@ const (
 	reasonManageDenied    = "manage-denied"
 	reasonVersionRevoked  = "version revoked"
 	reasonReverseMove     = "reverse move"
+	reasonYankUnsupported = "yank unsupported for this kind"
 )
 
 // ChangeState changes one version in the namespace of the checked address.
@@ -77,6 +78,17 @@ func (s *Service) ChangeState(
 		s.refuseNamespace(ctx, c, identity.ActionRegistryManage, err)
 
 		return notFound(err)
+	}
+
+	// Defense in depth: the HTTP handler refuses a target that the kind does
+	// not allow, for example a yank of a provider, and the store checks it
+	// again. This check stays so that a new caller of the service gets the
+	// refusal and its audit entry. It does not rely on the handler or on the
+	// store.
+	if err = move.CheckTarget(); err != nil {
+		s.refuseMove(ctx, c, rec, move, err)
+
+		return fmt.Errorf("check move target: %w", err)
 	}
 
 	e := s.entry(c, rec.Name, identity.ActionRegistryManage, addr.Label()+"@"+version)
@@ -147,6 +159,8 @@ func moveRefusal(err error) (audit.Outcome, string) {
 		return audit.OutcomeDenied, reasonVersionRevoked
 	case errors.Is(err, registry.ErrReverseMove):
 		return audit.OutcomeDenied, reasonReverseMove
+	case errors.Is(err, registry.ErrYankUnsupported):
+		return audit.OutcomeDenied, reasonYankUnsupported
 	case errors.Is(err, registry.ErrNotFound):
 		return audit.OutcomeDenied, reasonNotFound
 	case errors.Is(err, registry.ErrInvalid):

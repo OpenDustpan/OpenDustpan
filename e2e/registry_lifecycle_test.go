@@ -32,6 +32,16 @@ func checkReleaseRead(t *testing.T, api registryAPI, path, state string) {
 	}
 }
 
+// refuseProviderYank requires that a yank of the provider release answers
+// 422 with the code registry.yank-unsupported.
+func refuseProviderYank(t *testing.T, api registryAPI, release string) {
+	t.Helper()
+	got := api.call(t.Context(), t, http.MethodPost, "/releases/"+release+"/yank", `{"reason":"bad release"}`)
+	if got.Status != http.StatusUnprocessableEntity || !strings.Contains(got.Body, "registry.yank-unsupported") {
+		t.Fatalf("yank of a provider = %d %s, want 422 registry.yank-unsupported", got.Status, got.Body)
+	}
+}
+
 func checkPluginLifecycle(t *testing.T, api registryAPI, p pluginSet) {
 	t.Helper()
 	release := "plugin/" + pluginName + "/" + p.version
@@ -44,8 +54,9 @@ func checkPluginLifecycle(t *testing.T, api registryAPI, p pluginSet) {
 	}
 }
 
-// Exercise the signed URL issued before the yank. An old index or a cached
-// version document must never let a client bypass a later revocation.
+// Exercise the signed URL issued before the revoke. An old index or a cached
+// version document must never let a client bypass a later revocation. A
+// provider has no yank: the route refuses it and the version keeps its state.
 func checkProviderLifecycle(t *testing.T, api registryAPI, base string, p registryProvider, document string) {
 	t.Helper()
 	var doc struct {
@@ -63,16 +74,16 @@ func checkProviderLifecycle(t *testing.T, api registryAPI, base string, p regist
 	release := "provider/" + p.name + "/" + p.version
 	moveVersion(t, api, release, "deprecate")
 	checkReleaseRead(t, api, "", "deprecated")
-	moveVersion(t, api, release, "yank")
-	checkReleaseRead(t, api, "/"+release, "retracted")
+	refuseProviderYank(t, api, release)
+	checkReleaseRead(t, api, "/"+release, "deprecated")
 	ctx := t.Context()
-	if index := mirrorGet(ctx, t, api.env, base+"/index.json"); index.Status != http.StatusNotFound {
-		t.Fatalf("index after yank = %d", index.Status)
+	if index := mirrorGet(ctx, t, api.env, base+"/index.json"); index.Status != http.StatusOK {
+		t.Fatalf("index after the refused yank = %d", index.Status)
 	}
 	got := mirrorGet(ctx, t, api.env, archive.RequestURI())
 	if got.Status != http.StatusOK ||
 		got.Body != string(p.archive) {
-		t.Fatalf("yanked provider = %d", got.Status)
+		t.Fatalf("deprecated provider = %d", got.Status)
 	}
 	moveVersion(t, api, release, "revoke")
 	checkReleaseRead(t, api, "?include=true", "revoked")
@@ -106,13 +117,20 @@ func TestRegistryProviderLifecycle(t *testing.T) {
 		t.Fatalf("mirror version = %d %s", doc.Status, doc.Body)
 	}
 	checkProviderLifecycle(t, api, base, good, doc.Body)
+	// A plugin keeps the yank, so the yank route has a successful request.
+	plugin := buildPlugin(t, signer, "1.0.0", "linux_amd64")
+	if resp := api.publishPlugin(ctx, t, plugin, plugin.files()); resp.Status != http.StatusOK {
+		t.Fatalf("publish plugin = %d %s", resp.Status, resp.Body)
+	}
+	checkPluginLifecycle(t, api, plugin)
 	e2e.CheckRegistryLifecycleCoverage(t, env.Recorder.Entries())
 }
 
-// TestRegistryDeprecationWarningTofu proves with the real OpenTofu CLI that a
-// deprecated provider version still installs, and that tofu init shows the
-// warning of the version list to the person who runs it.
-func TestRegistryDeprecationWarningTofu(t *testing.T) {
+// TestRegistryLifecycleTofu proves the life cycle of a provider with the real
+// OpenTofu CLI: tofu init of a deprecated version installs it and prints the
+// warning of the version list; a yank of the provider is refused, so the pin
+// still installs; after a revoke, tofu init of the pin fails.
+func TestRegistryLifecycleTofu(t *testing.T) {
 	t.Parallel()
 
 	if runtime.GOOS != "linux" {
@@ -134,23 +152,44 @@ func TestRegistryDeprecationWarningTofu(t *testing.T) {
 				t.Fatalf("install %s %s: %v", tool.Name, label, err)
 			}
 
-			ctx := t.Context()
-			env := e2e.NewEnv(ctx, t, cli, e2e.StoreSQLite)
-			api := pluginAPI(env)
-			signer := pgpfixture.NewSigner(t)
-			api.addKey(ctx, t, signer)
-
-			good := buildProvider(t, signer, "1.0.0")
-			if resp := api.publish(ctx, t, good, good.asBuilt()); resp.Status != http.StatusOK {
-				t.Fatalf("publish = %d %s", resp.Status, resp.Body)
-			}
-
-			moveVersion(t, api, "provider/"+good.name+"/"+good.version, "deprecate")
-
-			dir := env.WriteRegistryProject(t, "project-deprecated",
-				fmt.Sprintf(registryConfig, env.RegistryAddress(providerName), good.version))
-			env.StepIn(ctx, t, dir, step("registry init of a deprecated version",
-				outputContains("Version 1.0.0 is deprecated."), "init", "-input=false", "-no-color"))
+			runTofuLifecycle(t, cli)
 		})
 	}
+}
+
+// runTofuLifecycle runs the steps of TestRegistryLifecycleTofu with cli.
+func runTofuLifecycle(t *testing.T, cli e2e.Install) {
+	t.Helper()
+
+	ctx := t.Context()
+	env := e2e.NewEnv(ctx, t, cli, e2e.StoreSQLite)
+	api := pluginAPI(env)
+	signer := pgpfixture.NewSigner(t)
+	api.addKey(ctx, t, signer)
+
+	good := buildProvider(t, signer, "1.0.0")
+	if resp := api.publish(ctx, t, good, good.asBuilt()); resp.Status != http.StatusOK {
+		t.Fatalf("publish = %d %s", resp.Status, resp.Body)
+	}
+
+	release := "provider/" + good.name + "/" + good.version
+	project := func(name string) string {
+		return env.WriteRegistryProject(
+			t,
+			name,
+			fmt.Sprintf(registryConfig, env.RegistryAddress(providerName), good.version),
+		)
+	}
+
+	moveVersion(t, api, release, "deprecate")
+	env.StepIn(ctx, t, project("project-deprecated"), step("registry init of a deprecated version",
+		outputContains("Version 1.0.0 is deprecated."), "init", "-input=false", "-no-color"))
+
+	refuseProviderYank(t, api, release)
+	env.StepIn(ctx, t, project("project-after-yank"), step("registry init after a refused yank",
+		outputContains("Installed"), "init", "-input=false", "-no-color"))
+
+	moveVersion(t, api, release, "revoke")
+	env.StepIn(ctx, t, project("project-revoked"), failStep("registry init of a revoked version",
+		outputContains("Failed to query available provider packages"), "init", "-input=false", "-no-color"))
 }

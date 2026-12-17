@@ -3,3 +3,4 @@ registry.module-archive-refused
 registry.archive-corrupt
 registry.spools-busy retryAfterSeconds:quantity
 registry.version-revoked
+registry.yank-unsupported

@@ -3051,6 +3051,7 @@
           "registry.too-large",
           "registry.version-exists",
           "registry.version-revoked",
+          "registry.yank-unsupported",
           "request.body-invalid",
           "request.body-too-large",
           "request.content-type-unsupported",

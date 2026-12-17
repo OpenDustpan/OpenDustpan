@@ -37,6 +37,8 @@ const (
 	RegistryVersionRevoked = "registry.version-revoked"
 	// RegistryVersionExists means that the version of the release exists.
 	RegistryVersionExists = "registry.version-exists"
+	// RegistryYankUnsupported means that the kind of the release has no yank.
+	RegistryYankUnsupported = "registry.yank-unsupported"
 )
 
 // registrySpecs are the codes of the private registry.
@@ -71,5 +73,6 @@ func registrySpecs() []Spec {
 		{Code: RegistryTooLarge, Meaning: "the upload is over the size limit", Args: nil},
 		{Code: RegistryVersionRevoked, Meaning: "the version is revoked", Args: nil},
 		{Code: RegistryVersionExists, Meaning: "the version of the release exists", Args: nil},
+		{Code: RegistryYankUnsupported, Meaning: "a provider or a module version has no yank", Args: nil},
 	}
 }

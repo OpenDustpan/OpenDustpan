@@ -384,4 +384,5 @@ that the named part applies, and the later ADR adds to it.
 | [416](0416-one-environment-per-operation.md) | One disposable environment per operation | accepted | changes ADR 134 decision 11; changes ADR 136 decisions 2 and 5; changes ADR 304 decision 3; changes ADR 304 decision 6; changes ADR 304 decision 7; changes ADR 304 decision 8; supersedes ADR 304 decisions 5 and 10; supersedes ADR 401 decisions 1, 2, 4, 5 and 8; changes ADR 414 decision 2 | - | this ADR |
 | [417](0417-sources-of-execution-settings.md) | Sources of execution settings | accepted | extends ADR 411 decision 4 | - | this ADR |
 | [418](0418-preview-execution-settings.md) | Execution settings for a preview | accepted | extends ADR 353 decision 4; extends ADR 411 decision 2; extends ADR 413 decision 2 | - | this ADR |
-| [419](0419-registry-version-transitions.md) | Registry version transitions and grants | accepted | extends ADR 345 decision 1 | - | this ADR |
+| [419](0419-registry-version-transitions.md) | Registry version transitions and grants | accepted | extends ADR 345 decision 1 | ADR 422 changes decision 1 | this ADR, with ADR 422 |
+| [422](0422-opentofu-providers-and-modules-have-no-yank.md) | OpenTofu providers and modules have no yank | accepted | changes ADR 419 decision 1 | - | this ADR |
