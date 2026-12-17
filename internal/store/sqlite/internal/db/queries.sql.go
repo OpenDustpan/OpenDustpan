@@ -1150,6 +1150,33 @@ func (q *Queries) CountCallerGrants(ctx context.Context, arg CountCallerGrantsPa
 	return count, err
 }
 
+const countDeclaredFollowers = `-- name: CountDeclaredFollowers :one
+SELECT count(*) FROM (
+    SELECT DISTINCT t.unit_tool, t.unit_id FROM triggers AS t
+    JOIN namespaces AS n ON n.id = t.namespace_id
+    WHERE n.name = ?1 AND t.kind = 'follows' AND t.source_namespace = n.name
+      AND t.source_tool = ?2 AND t.source_unit_id = ?3
+      AND (EXISTS (SELECT 1 FROM inventory AS i
+                   WHERE i.namespace = n.name AND i.tool = t.unit_tool AND i.unit_id = t.unit_id)
+        OR EXISTS (SELECT 1 FROM inventory_deleted AS d
+                   WHERE d.namespace = n.name AND d.tool = t.unit_tool AND d.unit_id = t.unit_id))
+) AS followers
+`
+
+type CountDeclaredFollowersParams struct {
+	Namespace    string
+	SourceTool   string
+	SourceUnitID string
+}
+
+// Count distinct dependents for a delete, without the graph page limit.
+func (q *Queries) CountDeclaredFollowers(ctx context.Context, arg CountDeclaredFollowersParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countDeclaredFollowers, arg.Namespace, arg.SourceTool, arg.SourceUnitID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countDurableStep = `-- name: CountDurableStep :one
 SELECT COUNT(*) FROM durable_steps WHERE operation_id = ? AND name = ?
 `
@@ -16876,6 +16903,100 @@ func (q *Queries) ListCurrentMembershipsOfPrincipal(ctx context.Context, princip
 			&i.SourceID,
 			&i.State,
 			&i.Pinned,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listDeclaredFollowers = `-- name: ListDeclaredFollowers :many
+WITH ranked AS (
+    SELECT n.name AS namespace, t.namespace_id, t.id, t.unit_tool, t.unit_id, t.kind, t.preset, t.cron, t.source_namespace, t.source_tool, t.source_unit_id, t.enabled, t.last_saver_subject, t.last_saver_id, t.created_at_ms, t.updated_at_ms, t.next_slot_ms,
+        row_number() OVER (PARTITION BY t.namespace_id, t.source_tool, t.source_unit_id, t.unit_tool, t.unit_id
+                           ORDER BY t.updated_at_ms DESC, t.id) AS position_in_pair
+    FROM triggers AS t
+    JOIN namespaces AS n ON n.id = t.namespace_id
+    WHERE t.kind = 'follows' AND t.source_namespace = n.name
+      AND ((t.source_tool || ':' || n.name || '/' || t.source_unit_id) IN (SELECT value FROM json_each(CAST(?2 AS TEXT)))
+        OR (t.unit_tool || ':' || n.name || '/' || t.unit_id) IN (SELECT value FROM json_each(CAST(?3 AS TEXT))))
+      AND (EXISTS (SELECT 1 FROM inventory AS i
+                   WHERE i.namespace = n.name AND i.tool = t.source_tool AND i.unit_id = t.source_unit_id)
+        OR EXISTS (SELECT 1 FROM inventory_deleted AS d
+                   WHERE d.namespace = n.name AND d.tool = t.source_tool AND d.unit_id = t.source_unit_id))
+      AND (EXISTS (SELECT 1 FROM inventory AS i
+                   WHERE i.namespace = n.name AND i.tool = t.unit_tool AND i.unit_id = t.unit_id)
+        OR EXISTS (SELECT 1 FROM inventory_deleted AS d
+                   WHERE d.namespace = n.name AND d.tool = t.unit_tool AND d.unit_id = t.unit_id))
+)
+SELECT namespace, id, unit_tool, unit_id, kind, preset, cron, source_namespace, source_tool,
+    source_unit_id, enabled, last_saver_subject, last_saver_id, created_at_ms, updated_at_ms, next_slot_ms
+FROM ranked
+WHERE position_in_pair = 1
+ORDER BY (source_tool || ':' || namespace || '/' || source_unit_id),
+         (unit_tool || ':' || namespace || '/' || unit_id)
+LIMIT ?1
+`
+
+type ListDeclaredFollowersParams struct {
+	MaxRows    int64
+	Sources    string
+	Dependents string
+}
+
+type ListDeclaredFollowersRow struct {
+	Namespace        string
+	ID               string
+	UnitTool         string
+	UnitID           string
+	Kind             string
+	Preset           string
+	Cron             string
+	SourceNamespace  string
+	SourceTool       string
+	SourceUnitID     string
+	Enabled          int64
+	LastSaverSubject string
+	LastSaverID      string
+	CreatedAtMs      int64
+	UpdatedAtMs      int64
+	NextSlotMs       int64
+}
+
+// A disabled trigger keeps its declaration. Keep both ends through recovery.
+func (q *Queries) ListDeclaredFollowers(ctx context.Context, arg ListDeclaredFollowersParams) ([]ListDeclaredFollowersRow, error) {
+	rows, err := q.db.QueryContext(ctx, listDeclaredFollowers, arg.MaxRows, arg.Sources, arg.Dependents)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListDeclaredFollowersRow
+	for rows.Next() {
+		var i ListDeclaredFollowersRow
+		if err := rows.Scan(
+			&i.Namespace,
+			&i.ID,
+			&i.UnitTool,
+			&i.UnitID,
+			&i.Kind,
+			&i.Preset,
+			&i.Cron,
+			&i.SourceNamespace,
+			&i.SourceTool,
+			&i.SourceUnitID,
+			&i.Enabled,
+			&i.LastSaverSubject,
+			&i.LastSaverID,
+			&i.CreatedAtMs,
+			&i.UpdatedAtMs,
+			&i.NextSlotMs,
 		); err != nil {
 			return nil, err
 		}

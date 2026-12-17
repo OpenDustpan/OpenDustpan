@@ -41,6 +41,7 @@ import (
 	"opendustpan.org/opendustpan/internal/baseurl"
 	"opendustpan.org/opendustpan/internal/bodygate"
 	"opendustpan.org/opendustpan/internal/denylimit"
+	"opendustpan.org/opendustpan/internal/dependency"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/sessionauth"
@@ -1440,6 +1441,17 @@ func classifyStack(err error) (failure, bool) {
 		return coded(http.StatusNotFound, err.Error(), errcode.StackResourceNotFound), true
 	case errors.Is(err, stack.ErrStateBound):
 		return coded(http.StatusRequestEntityTooLarge, err.Error(), errcode.StackStateTooComplex), true
+	case errors.Is(err, dependency.ErrHasDependents):
+		message := "Other stacks or workspaces depend on this stack."
+		blocked, ok := errors.AsType[*dependency.DependentsError](err)
+		if ok {
+			message = fmt.Sprintf("Dependent stacks and workspaces: %d.", blocked.Count)
+		}
+		return coded(
+			http.StatusConflict,
+			message+" To delete this stack, use pulumi stack rm --force.",
+			errcode.TriggerDependents,
+		), true
 	case errors.Is(err, stack.ErrHasResources):
 		return coded(http.StatusBadRequest, hasResourcesMessage, errcode.StackHasResources), true
 	case errors.Is(err, stack.ErrAlreadyExists):

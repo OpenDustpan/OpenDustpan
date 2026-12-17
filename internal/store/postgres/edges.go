@@ -1,0 +1,72 @@
+package postgres
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"time"
+
+	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
+	"opendustpan.org/opendustpan/internal/store/triggerstore"
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/graph"
+)
+
+// Edges reads the current declarations for graph queries. A declaration
+// lasts until removal, regardless of the observation window.
+func (s *Store) Edges(
+	ctx context.Context,
+	units []graph.Unit,
+	dir graph.Direction,
+	_ time.Time,
+	limit int,
+) ([]graph.Edge, error) {
+	keys, err := triggerstore.EdgeKeys(units, dir, limit)
+	if err != nil {
+		return nil, err
+	}
+	params := db.ListDeclaredFollowersParams{
+		Sources:    keys,
+		Dependents: nil,
+		MaxRows:    int32(min(max(limit, 0), math.MaxInt32-1)) + 1,
+	}
+	if dir == graph.Upstream {
+		params.Sources, params.Dependents = nil, keys
+	}
+	rows, err := s.queries.ListDeclaredFollowers(ctx, params)
+	if err != nil {
+		return nil, fmt.Errorf("read follower edges: %w", err)
+	}
+	edges := make([]graph.Edge, 0, len(rows))
+	for i := range rows {
+		edge, edgeErr := triggerstore.Edge(triggerstore.Row(rows[i]))
+		if edgeErr != nil {
+			return nil, edgeErr
+		}
+		edges = append(edges, edge)
+	}
+	return edges, nil
+}
+
+// checkFollowers runs under the same namespace fence as the delete and trigger saves.
+func checkFollowers(
+	ctx context.Context,
+	q *db.Queries,
+	e *audit.Entry,
+	source graph.Unit,
+	mode triggerstore.DeleteMode,
+) error {
+	count, err := q.CountDeclaredFollowers(
+		ctx,
+		db.CountDeclaredFollowersParams{
+			Namespace:    source.Namespace.String(),
+			SourceTool:   source.Tool,
+			SourceUnitID: source.ID,
+		},
+	)
+	if err != nil {
+		return fmt.Errorf("count declared followers: %w", err)
+	}
+
+	return triggerstore.CheckDeleteFollowers(e, count, mode)
+}

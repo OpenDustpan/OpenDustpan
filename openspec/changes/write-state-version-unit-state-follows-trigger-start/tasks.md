@@ -13,7 +13,9 @@
 
 - [ ] 2.1 Implement Dispatcher.Upstream with per-trigger error capture in pkg/trigger/dispatcher.go:110 (func (d *dispatcher) Upstream). Check: go test ./pkg/trigger/... passes; the acceptance path is the route POST /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/triggers/{trigger_id}/fire called with a personal access token
 - [ ] 2.2 Send the upstream event when OpenTofu writes a final state version in pkg/dustpan/triggers_versions.go (NEW). Check: go test -timeout 60m ./pkg/store/... ./pkg/dustpan/... passes
-- [ ] 2.3 Publish the declared follower edge to the graph in pkg/trigger/edges.go (NEW). Check: go test ./internal/graph/... passes
+- [x] 2.3 Publish declared follower dependencies through pkg/trigger/edges.go and the built-in graph readers. Refuse normal stack deletes and count dependents on forced deletes. Check: go test ./internal/graph/... ./pkg/graph ./pkg/trigger and TestConformance/declared_followers on SQLite and PostgreSQL.
+- [ ] 2.3.1 Connect the inventory dependents route to the graph with caller access and unit facts. Check that the route counts hidden followers without returning their names and that the stack conflict names only readable followers.
+- [ ] 2.3.2 Implement workspace safe-delete on the TFE-compatible API. Check that both safe-delete routes refuse a declared follower with 409 and no names, and that DELETE stays forced. Cover the CLI paths in the end-to-end suite.
 - [ ] 2.4 Carry the trigger ID on the job and check source output reads against the last saver in pkg/outputshare/saver_check.go (NEW). Check: go test ./pkg/outputshare/... passes
 - [ ] 2.5 Close the remaining interval between the final version check and job creation. The current Starter port cannot compare the expected source version in the same transaction that creates the job. Verify a concurrent final write at that boundary on both stores. Until then, the remaining window runs from the return of the last LastFinal read to the StartPlan commit, and only ctx limits it. The worst result is one extra plan whose idempotency key carries the old version. The event of the newer version still starts its own plans.
 

@@ -1245,7 +1245,8 @@ func requestFlows() []requestFlow {
 		// state of a unit, so the item key transaction of each arms its attempt
 		// deadline with one set_config: one more round trip in each of their
 		// budgets.
-		{"pulumi stack rm", 41 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
+		// A stack delete counts declared followers inside the delete transaction.
+		{"pulumi stack rm", 42 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			h.newStack()
 			h.measureStackCall(http.MethodDelete, "", "", http.StatusNoContent)
 		}},

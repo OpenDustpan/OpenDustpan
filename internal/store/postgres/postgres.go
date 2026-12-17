@@ -37,8 +37,10 @@ import (
 	"opendustpan.org/opendustpan/internal/store/schema"
 	"opendustpan.org/opendustpan/internal/store/startsignal"
 	"opendustpan.org/opendustpan/internal/store/storeerr"
+	"opendustpan.org/opendustpan/internal/store/triggerstore"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/collection"
+	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/installation"
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/maintenance"
@@ -942,6 +944,11 @@ func (s *Store) DeleteStack(
 			return err
 		}
 
+		source := graph.Unit{Namespace: ref.Namespace, Tool: stack.InventoryTool, ID: locked.ID}
+		if err := checkFollowers(ctx, q, &e, source, triggerstore.NormalDelete); err != nil {
+			return err
+		}
+
 		e.ObjectID = locked.ID
 
 		return softDeleteStack(ctx, q, ref, locked.ID, d)
@@ -973,6 +980,11 @@ func (s *Store) ForceDeleteStack(
 		}
 
 		if err := refuseRunningStack(ctx, q, locked.ID); err != nil {
+			return err
+		}
+
+		source := graph.Unit{Namespace: ref.Namespace, Tool: stack.InventoryTool, ID: locked.ID}
+		if err := checkFollowers(ctx, q, &e, source, triggerstore.ForcedDelete); err != nil {
 			return err
 		}
 

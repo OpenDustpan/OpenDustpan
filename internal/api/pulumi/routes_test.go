@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/pulumi"
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/baseurl"
+	"opendustpan.org/opendustpan/internal/dependency"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard/blobguardtest"
 	"opendustpan.org/opendustpan/pkg/blob"
@@ -1892,6 +1893,14 @@ func TestDeleteStack(t *testing.T) {
 		wantForced bool
 	}{
 		{
+			name:       "declared follower",
+			target:     "/api/stacks/acme/web/prod",
+			deleteErr:  dependency.ErrHasDependents,
+			want:       http.StatusConflict,
+			wantDelete: true,
+			wantForced: false,
+		},
+		{
 			name:       "without force",
 			target:     "/api/stacks/acme/web/prod",
 			deleteErr:  nil,
@@ -1995,6 +2004,19 @@ func TestDeleteStack(t *testing.T) {
 				t.Fatalf("force delete = %t, want %t", len(stores.forced) == 1, tc.wantForced)
 			}
 		})
+	}
+}
+
+func TestDeleteStackWithHiddenFollowers(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := newDeleteHandler(t, fmt.Errorf("private-name: %w", &dependency.DependentsError{Count: 2}))
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, deleteRequest(t, "/api/stacks/acme/web/prod"))
+	body := rec.Body.String()
+	if rec.Code != http.StatusConflict || strings.Contains(body, "private-name") ||
+		!strings.Contains(body, "workspaces: 2") ||
+		!strings.Contains(body, "pulumi stack rm --force") {
+		t.Fatal("expected a count and a force command without names")
 	}
 }
 

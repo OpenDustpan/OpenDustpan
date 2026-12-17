@@ -46,7 +46,7 @@ func (m MemoryEdges) Edges(
 			end = m[i].Dependent
 		}
 
-		if in[end] && !m[i].LastSeen.Before(since) {
+		if in[end] && (m[i].Evidence == "declared" || !m[i].LastSeen.Before(since)) {
 			out = append(out, m[i])
 		}
 	}
