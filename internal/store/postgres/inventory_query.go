@@ -51,7 +51,18 @@ LEFT JOIN (
            CAST(MIN(CASE WHEN j.state = 'queued' THEN j.state_changed_at_ms END) AS bigint) AS queued_since_ms,
            CAST(MIN(CASE WHEN j.state = 'awaiting-approval' THEN j.state_changed_at_ms END) AS bigint) AS approval_since_ms
     FROM jobs AS j
+    -- Running needs a live claim of the current phase: the job runs, its
+    -- operation runs, a runner owns the claim and the claim has not expired.
+    -- Defense in depth: each of these checks stops a stale running state
+    -- alone, so that a change of one check cannot skip the others.
+    -- Defense in depth: the start key binds the operation to this job and its
+    -- current phase, in the format of job.PhaseKey, and not only the
+    -- operation ID that the job row names. The namespace binding is
+    -- transitive: the start key binds the operation to this job row, and the
+    -- namespace guards of the job read bind the job row to the namespace of
+    -- the unit.
     LEFT JOIN durable_operations AS op ON j.state = 'running' AND op.id = j.current_operation
+      AND op.start_key = j.id || '/' || CAST(j.current_phase AS text)
       AND op.state = 'running' AND op.claim_owner <> ''
       AND op.claim_expires_at_ms > FLOOR(EXTRACT(EPOCH FROM statement_timestamp()) * 1000)::bigint
     -- Defense in depth: the join below binds each job group to the namespace

@@ -135,6 +135,16 @@ type Domain interface {
 	// The SQL adapters run a direct update of the unit_id column; the suite
 	// uses it to put a job row of one namespace on a unit of another.
 	SetJobUnitID(ctx context.Context, id job.ID, unitID string) error
+	// SetJobOperation replaces the current operation of the stored row of
+	// the job id with op and checks nothing, as a restore or another version
+	// of the server can leave a row. The SQL adapters run a direct update of
+	// the current_operation column.
+	SetJobOperation(ctx context.Context, id job.ID, op durable.ID) error
+	// SetOperationClaim writes the state, the claim owner and the claim
+	// expiry of the stored durable operation op and checks nothing, as a
+	// restore or another version of the server can leave a row. The SQL
+	// adapters run a direct update of the operation row.
+	SetOperationClaim(ctx context.Context, op durable.ID, state, owner string, expires time.Time) error
 	// AuditEntries returns the audit entries of the namespace ns, in the
 	// order of their append.
 	AuditEntries(ctx context.Context, ns namespace.Name) ([]audit.Entry, error)
