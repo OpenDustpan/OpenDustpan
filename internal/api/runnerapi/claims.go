@@ -2,6 +2,7 @@ package runnerapi
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -274,8 +275,10 @@ func (h *Handler) renewClaim(w http.ResponseWriter, r *http.Request, _ *call) {
 // message before it builds a request, and they do not rely on the other
 // layers.
 func decodeRegisterBody(raw []byte, req *claimRegisterRequest) error {
-	if err := decodeBody(raw, req); err != nil {
-		return err
+	// A second field must never clear a replacement flag, even with a
+	// different spelling. Match the wire names exactly and reject duplicates.
+	if err := json.Unmarshal(raw, req, json.RejectUnknownMembers(true)); err != nil {
+		return errBadBody
 	}
 
 	if len(req.Addresses) > maxClaimAddresses {
