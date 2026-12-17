@@ -57,7 +57,7 @@ When the server refuses a value of the form of an access token secret on the req
 - **THEN** one entry holds the reason unknown token and no token ID
 
 #### Scenario: the store returns an unsafe ID
-- **WHEN** the stored token ID exceeds 64 bytes, is invalid UTF-8 or contains a control character, a format character or a line or paragraph separator
+- **WHEN** the stored token ID does not have the form of a token ID: the prefix `tok-`, then ASCII letters, digits, `-`, `_` and `.`, in 64 bytes or fewer
 - **THEN** the entry has an empty token ID and subject `token:unknown` and keeps the refusal reason
 
 #### Scenario: the entry never holds the secret

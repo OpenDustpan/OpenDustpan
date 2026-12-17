@@ -265,7 +265,7 @@ type Owner struct {
 // Limits of the text fields, in bytes, and of the IDs.
 const (
 	maxNameLength = 100
-	maxIDLength   = ident.MaxAccessTokenIDBytes
+	maxIDLength   = 64
 )
 
 // idPrefix starts each token ID. An ID is opaque: never parse it.
@@ -409,11 +409,18 @@ func TokenRef(principalID, tokenID string) string {
 	return principal.Ref(principalID) + "#" + Ref(tokenID)
 }
 
+// ValidID reports whether id has the form of a token ID: the prefix "tok-",
+// then letters, digits, '-', '_' and '.', in 64 bytes or fewer. It is an
+// allowlist: each other byte, a non-ASCII rune included, makes it false.
+func ValidID(id string) bool {
+	return strings.HasPrefix(id, idPrefix) && ident.Valid(id, maxIDLength)
+}
+
 // Ref returns the audit object of the token id: "token:<id>". An id that is
 // not a token ID gives "token:invalid", so request text never reaches the
 // audit log.
 func Ref(id string) string {
-	if strings.HasPrefix(id, idPrefix) && ident.Valid(id, maxIDLength) {
+	if ValidID(id) {
 		return "token:" + id
 	}
 

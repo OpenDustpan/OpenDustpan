@@ -4,9 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"time"
-	"unicode/utf8"
 
-	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -79,10 +77,14 @@ func (a tokenRefusalAudit) entry(ctx context.Context, refusal *accesstoken.Refus
 		reason = unlistedReason
 	}
 
-	// Bound the store value before scanning it. Both audit fields must use
-	// the same safe ID, even when the store returns malformed text.
+	// Defense in depth: the token service makes each ID with its own prefix
+	// and random letters and digits, and the store keeps only the ID that the
+	// service made. This check does not rely on either of them: an ID that is
+	// not of the token ID form never reaches the entry, so a store that
+	// returns other text cannot forge a field or a line in a log that reads
+	// the entry. Both audit fields use the same checked ID.
 	tokenID := refusal.TokenID
-	if len(tokenID) > ident.MaxAccessTokenIDBytes || !utf8.ValidString(tokenID) || ident.HasHidden(tokenID) {
+	if !accesstoken.ValidID(tokenID) {
 		tokenID = ""
 	}
 

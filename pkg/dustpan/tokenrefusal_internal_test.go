@@ -292,7 +292,11 @@ func TestRefusalAuditTokenID(t *testing.T) {
 		"first C1": "tok-1\u0080abc", "next line": "tok-1\u0085abc", "last C1": "tok-1\u009fabc",
 		"line separator": "tok-1\u2028abc", "paragraph separator": "tok-1\u2029abc",
 		"direction override": "tok-1\u202eabc", "invalid UTF-8": "tok-1\xffabc",
-		"65 bytes": limit + "b", "65 bytes in 64 runes": limit[:63] + "é",
+		"65 bytes": limit + "b", "65 bytes in 64 runes": limit[:63] + "\u00e9",
+		"space": "tok-1 abc", "quote": `tok-1"abc`, "markup": "tok-<b>1</b>",
+		"reference": "tok-1#token:other", "Cyrillic homoglyph": "t\u043ek-1abc",
+		"no-break space": "tok-1\u00a0abc", "replacement": "tok-1\ufffdabc", "no prefix": "1abc",
+		"other prefix": "acc-1",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -306,6 +310,10 @@ func TestRefusalAuditTokenID(t *testing.T) {
 	})
 }
 
+// checkRefusalID sends a refusal with the token ID id to the decorator, as if
+// the token service and the store both failed to keep the ID safe. It checks
+// that the entry holds wantID and wantSubject and keeps the reason, and that a
+// refused id reaches no other field of the entry.
 func checkRefusalID(t *testing.T, id, wantID, wantSubject string) {
 	t.Helper()
 	refusal := &accesstoken.RefusalError{Reason: accesstoken.ReasonExpired, TokenID: id}
