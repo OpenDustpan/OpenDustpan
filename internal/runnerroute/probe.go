@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"os"
 	"syscall"
 	"time"
 )
@@ -25,6 +26,11 @@ const (
 	// whose probe opened a direct connection to the server.
 	ExitNetworkNotIsolated = 72
 )
+
+// errProbeLimit is the cause of the dial context when the limit of the probe
+// ends it. Only this cause proves that the limit, and not the caller, ended
+// the wait.
+var errProbeLimit = errors.New("the limit of the probe ended the wait")
 
 // errProbeAddress is the error for an address that the probe cannot dial.
 var errProbeAddress = errors.New("the address of the server is not an IP address and a port")
@@ -79,10 +85,16 @@ type dialFunc func(ctx context.Context, network, address string) (net.Conn, erro
 func Probe(ctx context.Context, addr string, limit time.Duration) (Result, error) {
 	var d net.Dialer
 
-	return probeVia(ctx, addr, limit, d.DialContext)
+	return probeVia(ctx, addr, limit, d.DialContext, time.Now)
 }
 
-func probeVia(ctx context.Context, addr string, limit time.Duration, dial dialFunc) (Result, error) {
+func probeVia(
+	ctx context.Context, addr string, limit time.Duration, dial dialFunc, now func() time.Time,
+) (Result, error) {
+	// Defense in depth: the probe never resolves a name, because a name that
+	// does not resolve in the sandbox would look like a drop. The coordinator
+	// resolves the server address and the launcher refuses a server URL whose
+	// host is a name; this check stays so that a new caller cannot skip them.
 	ap, err := netip.ParseAddrPort(addr)
 	if err != nil || ap.Port() == 0 {
 		return Result{}, fmt.Errorf("%w: %q", errProbeAddress, addr)
@@ -90,7 +102,7 @@ func probeVia(ctx context.Context, addr string, limit time.Duration, dial dialFu
 
 	// The limit is a deadline of the dial itself, so that a drop that eats
 	// the packets costs the limit and not a hung job.
-	dialCtx, cancel := context.WithTimeout(ctx, limit)
+	dialCtx, cancel := context.WithTimeoutCause(ctx, limit, errProbeLimit)
 	defer cancel()
 
 	c, err := dial(dialCtx, "tcp", ap.String())
@@ -102,7 +114,7 @@ func probeVia(ctx context.Context, addr string, limit time.Duration, dial dialFu
 		return Result{Isolated: false, Reason: ReasonNetworkNotIsolated, ExitCode: ExitNetworkNotIsolated}, nil
 	}
 
-	if droppedBy(ctx, dialCtx, err) {
+	if droppedBy(ctx, dialCtx, err, now) {
 		// A positive sign: the drop of the route holds.
 		return Result{Isolated: true, Reason: "", ExitCode: 0}, nil
 	}
@@ -113,18 +125,45 @@ func probeVia(ctx context.Context, addr string, limit time.Duration, dial dialFu
 // droppedBy reports whether the dial error err is a positive sign of a drop:
 // the limit of the probe ended the wait while the caller context was still
 // open, or the kernel named the network unreachable.
-func droppedBy(parent, dialCtx context.Context, err error) bool {
+//
+// A deadline error has two shapes. The context timer gives
+// context.DeadlineExceeded. The socket deadline of a real dialer is set to the
+// same instant, and when it fires first the dial gives os.ErrDeadlineExceeded
+// while the context can still be open. Both shapes count only when the clock
+// of the probe confirms that the dial deadline has passed and the cause of
+// the dial context is the limit of the probe.
+func droppedBy(parent, dialCtx context.Context, err error, now func() time.Time) bool {
 	if parent.Err() != nil {
 		return false
 	}
 
-	if errors.Is(dialCtx.Err(), context.DeadlineExceeded) {
-		return true
+	if _, dns := errors.AsType[*net.DNSError](err); dns {
+		return false
+	}
+
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) {
+		return limitEnded(dialCtx, now)
 	}
 
 	// A refused connection and an unreachable host are no proof: a host
 	// answered, so the packet did not drop.
 	return errors.Is(err, syscall.ENETUNREACH)
+}
+
+// limitEnded reports whether the limit of the probe ended the dial context.
+// A deadline error that arrives before the dial deadline is no proof. When
+// the deadline has passed, the context timer fires at once, so the wait for
+// it is short; a parent that ends during the wait gives another cause, and
+// the probe fails closed.
+func limitEnded(dialCtx context.Context, now func() time.Time) bool {
+	deadline, ok := dialCtx.Deadline()
+	if !ok || now().Before(deadline) {
+		return false
+	}
+
+	<-dialCtx.Done()
+
+	return errors.Is(context.Cause(dialCtx), errProbeLimit)
 }
 
 // closeQuiet closes c. A close that fails after the answer of the probe is

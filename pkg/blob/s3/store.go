@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/xml"
 	"errors"
@@ -128,7 +129,7 @@ type Store struct {
 var _ blob.Store = (*Store)(nil)
 
 // New returns a Store that signs with signer, prepends prefix to every
-// object name and sends through client. A nil client uses http.DefaultClient.
+// object name and sends through client. A nil client requires TLS 1.3 for HTTPS.
 // Prefix may be empty. The store makes no request until first use.
 func New(signer *Signer, prefix string, client *http.Client, opts ...Option) (*Store, error) {
 	if signer == nil {
@@ -144,7 +145,12 @@ func New(signer *Signer, prefix string, client *http.Client, opts ...Option) (*S
 	}
 
 	if client == nil {
-		client = http.DefaultClient
+		transport := &http.Transport{Proxy: http.ProxyFromEnvironment, ForceAttemptHTTP2: true}
+		if base, ok := http.DefaultTransport.(*http.Transport); ok {
+			transport = base.Clone()
+		}
+		transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS13}
+		client = &http.Client{Transport: transport}
 	}
 
 	s := &Store{
@@ -173,6 +179,7 @@ func New(signer *Signer, prefix string, client *http.Client, opts ...Option) (*S
 // A second write that succeeds means the store ignores If-None-Match. Open
 // then deletes the probe and fails, so the server does not start. The error
 // names the endpoint and the bucket. It never holds a credential.
+// A nil client requires TLS 1.3 for HTTPS.
 func Open(
 	ctx context.Context,
 	signer *Signer,

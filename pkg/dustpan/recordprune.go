@@ -230,7 +230,7 @@ func (p *recordPruner) pruneNamespaces(
 	res := failedRun(recordPruneStopShortBatch)
 
 	for _, ns := range namespaces {
-		delta, stop, err := p.pruneListed(ctx, ns, plan)
+		delta, stop, err := p.pruneListed(ctx, ns, plan, maxPruneBatchesPerRun-res.Batches)
 		res.Namespaces++
 
 		if delta.skipped {
@@ -253,6 +253,11 @@ func (p *recordPruner) pruneNamespaces(
 			res.StopReason = stop
 
 			return res, nil
+		case res.Batches >= maxPruneBatchesPerRun:
+			// A short batch or stale fence also spends the last slot.
+			res.StopReason = recordPruneStopMaxBatches
+
+			return res, nil
 		}
 	}
 
@@ -263,7 +268,7 @@ func (p *recordPruner) pruneNamespaces(
 // starts no batch for a namespace with no expired record, and names in stop
 // the reason that stops the run after the namespace.
 func (p *recordPruner) pruneListed(
-	ctx context.Context, ns namespace.Namespace, plan prunePlan,
+	ctx context.Context, ns namespace.Namespace, plan prunePlan, remaining int,
 ) (pruneDelta, string, error) {
 	if ns.Name == audit.ServerScope {
 		// Defense in depth: Records.PruneExpired refuses audit.ServerScope
@@ -286,13 +291,13 @@ func (p *recordPruner) pruneListed(
 		return noDelta(), "", nil
 	}
 
-	return p.pruneBatches(ctx, ns, plan)
+	return p.pruneBatches(ctx, ns, plan, remaining)
 }
 
 // pruneBatches deletes the expired records of one namespace in batches, and
 // names in stop the reason that stops the run after the namespace.
 func (p *recordPruner) pruneBatches(
-	ctx context.Context, ns namespace.Namespace, plan prunePlan,
+	ctx context.Context, ns namespace.Namespace, plan prunePlan, remaining int,
 ) (pruneDelta, string, error) {
 	out := noDelta()
 
@@ -302,7 +307,7 @@ func (p *recordPruner) pruneBatches(
 				fmt.Errorf("the run of the decision record prune ended: %w", err)
 		}
 
-		if out.batches >= maxPruneBatchesPerRun {
+		if out.batches >= remaining {
 			return out, recordPruneStopMaxBatches, nil
 		}
 
@@ -310,6 +315,7 @@ func (p *recordPruner) pruneBatches(
 			return out, recordPruneStopTimeBound, nil
 		}
 
+		out.batches++
 		deleted, skipped, err := p.pruneBatch(ctx, ns, plan)
 		if skipped {
 			return markSkipped(out), "", nil
@@ -319,7 +325,6 @@ func (p *recordPruner) pruneBatches(
 			return out, "", fmt.Errorf("prune the decision records of %s: %w", ns.Name, err)
 		}
 
-		out.batches++
 		out.deleted += deleted
 
 		if deleted < int64(plan.req.Batch()) {

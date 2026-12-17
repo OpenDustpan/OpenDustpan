@@ -156,6 +156,7 @@ func dlSeed(t *testing.T, e *dlEnv, kind registry.Kind, data []byte) registry.Re
 
 	sum := hashOf(data)
 	rel := registry.Release{
+		State:           registry.Published,
 		PublishedAt:     e.now,
 		Address:         registry.Address{Namespace: ns, Kind: kind, Name: name, System: ""},
 		Version:         dlVersion,

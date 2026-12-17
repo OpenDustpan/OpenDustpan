@@ -2,7 +2,7 @@
 
 ### Requirement: Record parent and claim
 
-When the server commits a merged state version, the server SHALL store its parent version ID and its claim ID.
+The server SHALL store the previous current version as parent for every write. For a merged version the server SHALL show the base, claim and job in the tool-neutral inventory history and keep tool-compatible documents unchanged.
 
 #### Scenario: Merged version history
 - **WHEN** two disjoint applies merge

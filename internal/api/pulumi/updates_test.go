@@ -330,6 +330,10 @@ func higherVersion(a, b stack.Update) stack.Update {
 	return a
 }
 
+func (*memUpdateStore) LatestOutputCheckpoint(context.Context, stack.Ref) (stack.OutputRow, error) {
+	panic("unexpected output checkpoint read")
+}
+
 func (m *memUpdateStore) LatestCheckpoint(_ context.Context, ref stack.Ref) (stack.Checkpoint, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

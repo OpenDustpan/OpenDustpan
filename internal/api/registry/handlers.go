@@ -202,18 +202,18 @@ func (h *Handler) stage(w http.ResponseWriter, r *http.Request, p identity.Princ
 
 	// Defense in depth: the service stops the write at the same limit. The early
 	// answer saves the read of a body that the service would refuse.
-	if r.ContentLength > h.maxFile {
-		h.writeError(ctx, w, service.ErrTooLarge)
+	if r.ContentLength > h.service.RequestBytes() {
+		h.writeError(ctx, w, h.service.UploadTooLarge())
 
 		return
 	}
 
-	body := http.MaxBytesReader(w, r.Body, h.maxFile+1)
+	body := http.MaxBytesReader(w, r.Body, h.service.RequestBytes()+1)
 
 	staged, err := h.service.Stage(ctx, callerOf(r, p), obj.Namespace(), body)
 	if err != nil {
 		if limit, isLimit := errors.AsType[*http.MaxBytesError](err); isLimit && limit != nil {
-			err = service.ErrTooLarge
+			err = h.service.UploadTooLarge()
 		}
 
 		h.writeError(ctx, w, err)
@@ -490,10 +490,10 @@ func (h *Handler) addKey(w http.ResponseWriter, r *http.Request, p identity.Prin
 }
 
 // listKeys serves GET .../registry/keys.
-func (h *Handler) listKeys(w http.ResponseWriter, r *http.Request, _ identity.Principal, obj identity.Object) {
+func (h *Handler) listKeys(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
 	ctx := r.Context()
 
-	found, err := h.service.Keys(ctx, obj.Namespace())
+	found, err := h.service.ListKeys(ctx, callerOf(r, p), obj.Namespace())
 	if err != nil {
 		h.writeError(ctx, w, err)
 

@@ -113,12 +113,12 @@ func (p ciStateProbe) BeginStateInCollection(
 	return p.WorkspaceService.BeginStateInCollection(ctx, id, holder, in, auth)
 }
 
-func (p ciStateProbe) Upload(
+func (p ciStateProbe) MergeStateUpload(
 	ctx context.Context, id workspace.StateVersionID, tok token.Token, content io.Reader,
 ) (workspace.StateVersion, error) {
 	p.record(p.writes, "upload "+id.String())
 
-	return p.WorkspaceService.Upload(ctx, id, tok, content)
+	return p.WorkspaceService.MergeStateUpload(ctx, id, tok, content)
 }
 
 func (p ciStateProbe) Restore(

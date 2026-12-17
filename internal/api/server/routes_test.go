@@ -1876,6 +1876,10 @@ func (stubBackupRegistry) GetBackup(_ context.Context, _ backup.ID) (backup.Reco
 	return backup.Record{}, backup.ErrNotFound
 }
 
+func (stubBackupRegistry) GetBackupStatus(_ context.Context, _ backup.ID) (backup.Record, int64, error) {
+	return backup.Record{}, 0, backup.ErrNotFound
+}
+
 func (stubBackupRegistry) ListBackups(_ context.Context) ([]backup.Record, error) { return nil, nil }
 
 func (stubBackupRegistry) StartBackup(_ context.Context, _ backup.Record, _ durable.StartRequest) error {

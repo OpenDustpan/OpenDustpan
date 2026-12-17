@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 
 	"opendustpan.org/opendustpan/internal/registry/modulecheck"
 	"opendustpan.org/opendustpan/pkg/blob"
@@ -167,6 +168,7 @@ func checkModuleRequest(req ModulePublishRequest) (registry.Address, error) {
 // hash of a provider, and OpenTofu does not read it for a module.
 func (s *Service) stagedModuleRelease(c *Caller, addr registry.Address, version string, f measured) registry.Release {
 	return registry.Release{
+		State:       registry.Published,
 		PublishedAt: s.now().UTC(), Address: addr, Version: version, SumsFile: "", SumsSHA256: "",
 		SignatureFile: "", SignatureSHA256: "", KeyFingerprint: "", PublishedBy: c.Principal.Subject, Protocols: nil,
 		Archives: []registry.Archive{{Platform: "", FileName: f.Name, SHA256: f.sum, Size: f.size, H1: ""}},
@@ -187,13 +189,13 @@ func (s *Service) measureModule(ctx context.Context, view *blob.Scoped, f *measu
 	}
 
 	digest := blob.NewDigestReader(r)
-	m := newMeasure(digest, min(s.maxFile, s.maxModule))
+	m := newMeasure(digest, min(s.RequestBytes(), s.maxModule))
 
 	f.bytes, err = io.ReadAll(m)
 	closeErr := r.Close()
 
 	if errors.Is(err, ErrTooLarge) {
-		return fmt.Errorf("%w: a module archive is at most %d bytes", ErrTooLarge, min(s.maxFile, s.maxModule))
+		return fmt.Errorf("%w: a module archive is at most %d bytes", ErrTooLarge, min(s.RequestBytes(), s.maxModule))
 	}
 
 	if err != nil || closeErr != nil {
@@ -207,10 +209,29 @@ func (s *Service) measureModule(ctx context.Context, view *blob.Scoped, f *measu
 	return nil
 }
 
-// ModuleReleases returns the releases of the module at addr, from the lowest
-// version to the highest. It returns registry.ErrNotFound for a namespace that
-// does not exist and for a module with no release, and registry.ErrInvalid for
-// an address that is not a valid module address.
+// IndexedModuleReleases returns the releases of the module at addr that the
+// module protocol lists: published and deprecated versions, from the lowest
+// version to the highest. It returns registry.ErrNotFound when no such release
+// is left, and the errors of ModuleReleases.
+func (s *Service) IndexedModuleReleases(ctx context.Context, addr registry.Address) ([]registry.Release, error) {
+	out, err := s.ModuleReleases(ctx, addr)
+	if err != nil {
+		return nil, err
+	}
+
+	out = slices.DeleteFunc(out, func(rel registry.Release) bool { return !rel.State.Indexed() })
+	if len(out) == 0 {
+		return nil, registry.ErrNotFound
+	}
+
+	return out, nil
+}
+
+// ModuleReleases returns the releases of the module at addr in every state,
+// from the lowest version to the highest. The management route lists them
+// with their state. It returns registry.ErrNotFound for a namespace that does
+// not exist and for a module with no release, and registry.ErrInvalid for an
+// address that is not a valid module address.
 func (s *Service) ModuleReleases(ctx context.Context, addr registry.Address) ([]registry.Release, error) {
 	if addr.Kind != registry.KindModule {
 		return nil, fmt.Errorf("%w: the address is not a module", registry.ErrInvalid)

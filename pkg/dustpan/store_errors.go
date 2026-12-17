@@ -2,6 +2,7 @@ package dustpan
 
 import (
 	"context"
+	"fmt"
 
 	"opendustpan.org/opendustpan/internal/store/postgres"
 	"opendustpan.org/opendustpan/internal/store/schema"
@@ -31,7 +32,27 @@ var (
 	// ErrStoreMigrationsPending reports a database that has migrations to
 	// apply, when the open does not migrate.
 	ErrStoreMigrationsPending = schema.ErrMigrationsPending
+	// ErrStoreTransportFallback reports a PostgreSQL URL whose sslmode can
+	// fall back to plain text: allow, prefer, or no sslmode.
+	ErrStoreTransportFallback = postgres.ErrTransportFallback
 )
+
+// CheckPostgreSQLTransport parses the PostgreSQL URL dsn and refuses it with
+// ErrStoreTransportFallback when its sslmode lets a host fall back to plain
+// text: allow, prefer, or no sslmode, which the driver reads as prefer. It
+// opens no connection. The driver reads the files that the URL names during
+// the parse. OpenStore runs the same check.
+func CheckPostgreSQLTransport(dsn string) error {
+	if !postgresDSNForm(dsn) {
+		return errStoreDatabaseForm
+	}
+
+	if err := postgres.CheckNoFallback(dsn); err != nil {
+		return fmt.Errorf("check postgres transport: %w", err)
+	}
+
+	return nil
+}
 
 // StoredInstallationKind reads the installation kind that the SQLite file at
 // path records, without a migration. It fails with ErrStoreInUse when another

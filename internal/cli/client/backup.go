@@ -116,18 +116,18 @@ type backupStartResponse struct {
 // of the backup, and the registry release files of each namespace.
 type BackupManifest struct {
 	SQLSize int64 `json:"sqlSize"`
-	// RegistryFiles holds the registry file section of each namespace. A
-	// missing section (null) is a backup from before registry file copy.
+	// RegistryFiles holds one section per namespace with release files.
 	RegistryFiles map[string]backup.RegistryFileSection `json:"registryFiles"`
 }
 
 // BackupStatusResponse answers one backup: its state and, when the backup
 // succeeded, the manifest.
 type BackupStatusResponse struct {
-	ID       string          `json:"id"`
-	State    string          `json:"state"`
-	Error    string          `json:"error"`
-	Manifest *BackupManifest `json:"manifest"`
+	ExpiryCount *int64          `json:"expiryCount"`
+	ID          string          `json:"id"`
+	State       string          `json:"state"`
+	Error       string          `json:"error"`
+	Manifest    *BackupManifest `json:"manifest"`
 }
 
 // BackupCommand runs `opendustpan backup`: it starts a backup, waits until
@@ -425,9 +425,7 @@ func backupSizeText(doc BackupStatusResponse) string {
 }
 
 // backupRegistryFilesText answers the registry file report of a backup row:
-// the count of copied registry release files and their total bytes. A
-// manifest with no registry file section answers the same report of zero,
-// because the backup copied no release file.
+// the count of copied registry release files and their total bytes.
 func backupRegistryFilesText(doc BackupStatusResponse) string {
 	if doc.Manifest == nil {
 		return ""
@@ -438,13 +436,22 @@ func backupRegistryFilesText(doc BackupStatusResponse) string {
 	return fmt.Sprintf("registry files: %d files, %d bytes", report.Count, report.TotalBytes)
 }
 
+// backupExpiryLine leaves output unchanged for a server that omits the count.
+func backupExpiryLine(count *int64) string {
+	if count == nil {
+		return ""
+	}
+	return fmt.Sprintf("claim expiries: %d\n", *count)
+}
+
 // writeBackupReport prints the ID, the state, the SQL size and the registry
 // file report of the backup. It then prints that a backup cannot
 // decrypt secrets without the key-encryption key and that a backup holds
 // sealed OpenTofu state, so the operator protects the target and keeps the
 // key apart from it (ADR 41 decision 10).
 func writeBackupReport(stdout io.Writer, doc BackupStatusResponse) error {
-	if _, err := fmt.Fprintf(stdout, "backup %s %s%s\n", doc.ID, doc.State, backupSizeText(doc)); err != nil {
+	line := backupExpiryLine(doc.ExpiryCount)
+	if _, err := fmt.Fprintf(stdout, "backup %s %s%s\n%s", doc.ID, doc.State, backupSizeText(doc), line); err != nil {
 		return fmt.Errorf("write output: %w", err)
 	}
 

@@ -74,8 +74,6 @@ func freshCallSites() []freshSite {
 		{"pkg/accesstoken/service.go", "Service.Create", "requireFresh"},
 		{"pkg/accesstoken/service.go", "Service.Rotate", "requireFresh"},
 		{"pkg/profile/service.go", "Service.authorizeReveal", "requireFresh"},
-		{"internal/trustrulesvc/service.go", "Service.Create", "requireFresh"},
-		{"internal/trustrulesvc/service.go", "Service.Delete", "requireFresh"},
 		{"internal/trustrulesvc/service_bundle.go", "Service.requireWriter", "requireFresh"},
 		{"internal/api/server/freshness.go", "Handler.fresh", "requireFresh"},
 		{"internal/api/server/settings.go", "Handler.requireFreshStep", "requireFresh"},

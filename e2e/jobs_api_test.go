@@ -216,6 +216,7 @@ func jobsScenario(t *testing.T, env *e2e.Env) {
 	})
 
 	started := startsAJob(ctx, t, env)
+	checkStartPolicy(t, env, started.ID)
 	readsTheJob(ctx, t, env, started)
 	// The gate steps come before any other refusal: the limiter of denials
 	// writes the first entry of a principal, an action and a namespace in a
@@ -915,4 +916,35 @@ func gatesAndLimitsRefuseAStart(ctx context.Context, t *testing.T, env *e2e.Env)
 	must(t, env.DeleteAccessLimit(ctx, t, limit.Scope, limit.ID))
 
 	refused("a start after the gates and the limit are gone", http.StatusCreated, "")
+}
+
+// checkStartPolicy finds the start by job ID, also after a repeat of the
+// request with the same key. The policy returns a version even for a plan.
+func checkStartPolicy(t *testing.T, env *e2e.Env, id string) {
+	t.Helper()
+
+	entries, err := fetchAuditEntries(t.Context(), env, e2e.Namespace)
+	if err != nil {
+		t.Fatalf("read job start audit entries: %v", err)
+	}
+
+	var versions []string
+	for i := range entries {
+		entry := &entries[i]
+		if entry.Action != string(identity.ActionUnitRunPlan) || entry.Outcome != string(audit.OutcomeSuccess) {
+			continue
+		}
+
+		changes := map[string]string{}
+		for _, change := range entry.Changes {
+			changes[change.Key] = change.New
+		}
+		if changes["job"] == id {
+			versions = append(versions, changes["policy-version"])
+		}
+	}
+
+	if len(versions) != 1 || versions[0] != "approval-defaults" {
+		t.Fatalf("job %s start policy versions = %q, want one approval-defaults", id, versions)
+	}
 }

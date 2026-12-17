@@ -31,13 +31,13 @@ type manifestDocument struct {
 // outside the process. It returns registry.ErrInvalid for a body over the
 // manifest bound, a body that is not one JSON object, a version other than 1,
 // and a missing, empty or unknown protocol list.
-func manifestProtocols(name string, data []byte) ([]string, error) {
+func manifestProtocols(name string, data []byte, limit int64) ([]string, error) {
 	// Defense in depth: the measure step reads at most maxManifestBytes of a
 	// manifest file. This check stays so that a new caller cannot send a
 	// larger body to the decoder. It does not rely on the measure step.
-	if len(data) > maxManifestBytes {
+	if int64(len(data)) > limit {
 		return nil, fmt.Errorf(
-			"%w: the manifest file %s is larger than %d bytes", registry.ErrInvalid, name, maxManifestBytes,
+			"%w: the manifest file %s is larger than %d bytes", registry.ErrInvalid, name, limit,
 		)
 	}
 

@@ -148,7 +148,12 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 	// PurgeAfter. The worker component purges at that end.
 	"softDeleteRetention": {"checkSettings": "all", "newServices": "all", "newWorkspaceService": "all"},
 	// The api component lists the sinks. The worker component ships to them.
-	"auditSinks": {"newAuditShipper": "all"},
+	"auditSinks": {
+		"newAuditShipper":          "all",
+		"addSinkProbe":             "api",
+		"settingDeclarations":      "all",
+		"checkSettingDeclarations": "all",
+	},
 	// The sink routes and the built-in webhook sender take the ports. The
 	// routes serve the api component only. The notification dispatcher of the
 	// worker component sends with the same senders and ports, so the ports

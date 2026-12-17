@@ -194,7 +194,7 @@ func sealedTestWorkspaces(
 ) *workspace.Service {
 	t.Helper()
 
-	workspaces, err := workspace.NewService(workspace.Config{
+	workspaces, err := workspace.NewServiceWithClaims(workspace.Config{
 		BlobSweep:          workspacetest.BlobSweep(t),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
@@ -210,7 +210,7 @@ func sealedTestWorkspaces(
 		MaxPendingVersions: 0,
 		Retention:          0,
 		OnDeleteWait:       nil,
-	})
+	}, store)
 	if err != nil {
 		t.Fatalf("workspaces: %v", err)
 	}
