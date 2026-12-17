@@ -66,7 +66,7 @@ The change lands in four pull requests (items 1 to 4), in this order:
 ## 4. E2e and docs
 
 - [ ] 4.1 Add the e2e step `TestLauncherStepUser` in the NEW file e2e/launcher_step_user_test.go. It runs the real launcher binary as UID 0 with exactly `runner.StepUserCapabilities()` (`unshare` or a container), with the step user `3000:3000`. Rows: Partly done: `TestLauncherStepUser` has the rows `identity` (the step reads user `3000`, groups `3000` and `CapEff` 0, the launcher logs the step user and the job API holds `runAs` `3000:3000`) and `root_step_user` (UID 0 as the step user gives `ExitUsage`). It passed on SQLite with `E2E_SERVER=binary`, as user 0 under `setpriv` with only `CAP_SETUID` and `CAP_SETGID`. Open: the other rows of the list below, and the PostgreSQL run, which this host cannot do.
-  - A step runs `id -u`, `id -G` and reads `CapEff`. The test asserts the log line `steps run as the step user 3000:3000.`, the step log `3000`, `CapEff` 0 and `runAs` in the job API. This row covers the capability drop.
+  - A step runs `id -u`, `id -G` and reads `CapEff`. The test asserts the launcher log line `msg="steps run as a step user"` with `uid=3000 gid=3000`, the step log `3000`, `CapEff` 0 and `runAs` in the job API. This row covers the capability drop.
   - A step with a timeout of 2 seconds runs `sleep 60`. The test asserts that the group ends and the step end gives the timeout.
   - A cancel of a running `sleep 60` step. The test asserts that the group ends and the step end gives the cancel.
   - A step writes a file into its step directory. The test asserts that the next step cannot see it.
