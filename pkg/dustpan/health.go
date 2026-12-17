@@ -420,7 +420,7 @@ func (rd *readiness) run(ctx context.Context, part componentChecks) componentDoc
 	var state string
 	var wg sync.WaitGroup
 	if part.chain != nil {
-		wg.Go(func() { state = part.chain.readinessState(probeCtx) })
+		wg.Go(func() { state = part.chain.readinessState(probeCtx).state })
 	}
 	failed := pingAll(probeCtx, part.pings, rd.timeout)
 	wg.Wait()
@@ -434,10 +434,8 @@ func (rd *readiness) run(ctx context.Context, part componentChecks) componentDoc
 	var info map[string]string
 
 	if part.chain != nil {
-		switch state {
-		case chainAdmits, chainWaits:
-			info = map[string]string{infoAuditChain: state}
-		default:
+		var ok bool
+		if info, ok = chainInfo(state); !ok {
 			failed = append(failed, checkChainGate)
 		}
 	}
@@ -447,6 +445,23 @@ func (rd *readiness) run(ctx context.Context, part componentChecks) componentDoc
 	}
 
 	return componentDoc{Name: part.name, Status: statusUnavailable, Failed: failed, Info: info}
+}
+
+// chainInfo returns the info of the api component for a chain gate state, and
+// false when the state fails the probe. The body holds only the state or the
+// check name, never the reason of a failure: the reason is in the log entry
+// of the server.
+func chainInfo(state string) (map[string]string, bool) {
+	switch state {
+	case chainAdmits, chainWaits:
+		return map[string]string{infoAuditChain: state}, true
+	default:
+		// Defense in depth: readinessState returns only chainAdmits,
+		// chainWaits or "". This branch fails closed for any other value and
+		// does not rely on readinessState or its state allowlist to keep that
+		// rule.
+		return nil, false
+	}
 }
 
 // pingAll pings every check with its own timeout and returns the names of the
