@@ -2,6 +2,7 @@ package dustpan_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/dustpan"
 	"opendustpan.org/opendustpan/pkg/logsink/file"
+	"opendustpan.org/opendustpan/pkg/setting"
 )
 
 // sinkClockStore keeps real SQL cursors and controls only database time.
@@ -108,6 +110,7 @@ func TestReadinessReflectsSinkLag(t *testing.T) {
 
 	check(300*time.Second, http.StatusOK)
 	check(301*time.Second, http.StatusServiceUnavailable)
+	checkSinkLimit(t, handler)
 
 	// Another worker advances the shared cursor without notifying this API.
 	claim, err := st.AcquireSinkLease(t.Context(), name, "other-worker", time.Minute)
@@ -132,4 +135,90 @@ func TestReadinessReflectsSinkLag(t *testing.T) {
 	check(333*time.Second, http.StatusServiceUnavailable)
 	check(362*time.Second, http.StatusServiceUnavailable)
 	check(363*time.Second, http.StatusOK)
+}
+
+func checkSinkCapabilities(t *testing.T, handler http.Handler, want string) {
+	t.Helper()
+	for _, signedIn := range []bool{false, true} {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/dustpan/v1/capabilities", http.NoBody)
+		if signedIn {
+			req.Header.Set("Authorization", "Bearer "+adminToken)
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		var doc map[string]json.RawMessage
+		if err := json.Unmarshal(w.Body.Bytes(), &doc); err != nil || w.Code != http.StatusOK {
+			t.Fatalf("capabilities = %d %s: %v", w.Code, w.Body, err)
+		}
+		limit := string(doc["auditSinkMaxLagSeconds"])
+		if (signedIn && limit != want) || (!signedIn && limit != "") {
+			t.Fatalf("signed in %t, capabilities = %s", signedIn, w.Body)
+		}
+	}
+}
+
+func checkSinkLimit(t *testing.T, handler http.Handler) {
+	t.Helper()
+	checkSinkCapabilities(t, handler, "300")
+	ts := httptest.NewServer(handler)
+	defer ts.Close()
+	doc, _ := readSettings(t, ts.URL)
+	item := itemOf(t, doc, "audit-sink-max-lag-seconds")
+	if item.Value != float64(300) || item.DatabaseLayer {
+		t.Fatalf("want fixed 300 second limit, got %+v", item)
+	}
+}
+
+func TestSinkLimitAbsentWithoutSinks(t *testing.T) {
+	t.Parallel()
+	srv := newAuditSinkServer(t, openAuditStore(t))
+	defer func() {
+		if err := srv.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	handler := startedHandler(t, srv)
+	checkSinkCapabilities(t, handler, "")
+	ts := httptest.NewServer(handler)
+	defer ts.Close()
+	doc, _ := readSettings(t, ts.URL)
+	for _, item := range doc.Settings {
+		if item.Key == "audit-sink-max-lag-seconds" {
+			t.Fatal("limit advertised without a sink")
+		}
+	}
+}
+
+type staticSinkLimit struct{}
+
+func (staticSinkLimit) Lookup(key string) (setting.StaticValue, bool) {
+	return setting.StaticValue{Source: setting.SourceFile, Value: "1", By: key}, key == "audit-sink-max-lag-seconds"
+}
+
+func TestSinkLimitRefusesStaticOverride(t *testing.T) {
+	t.Parallel()
+	st := openAuditStore(t)
+	sink, err := file.Open(filepath.Join(t.TempDir(), "audit.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if closeErr := sink.Close(); closeErr != nil {
+			t.Error(closeErr)
+		}
+	}()
+	opts := append(auditSinkServerOptions(t, st),
+		dustpan.WithSettings(st.SettingStore(), nil, staticSinkLimit{}),
+		dustpan.WithAuditSinks(audit.ShipSink{Sink: sink, Name: "test", Kind: "file", Interval: 0}))
+	srv, err := dustpan.NewServer(opts...)
+	if err == nil {
+		t.Error("accepted a static override")
+		if closeErr := srv.Close(); closeErr != nil {
+			t.Error(closeErr)
+		}
+		return
+	}
+	if !errors.Is(err, dustpan.ErrInvalidOption) || !strings.Contains(err.Error(), "audit-sink-max-lag-seconds") {
+		t.Fatalf("unexpected error: %v", err)
+	}
 }
