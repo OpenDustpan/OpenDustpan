@@ -1,6 +1,6 @@
 ## 0. Confirm against the code first
 
-- [ ] 0.1 Confirm against the code first: read each fact of "What main already does" at its file, line and function on the current main, and record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
+- [x] 0.1 Confirm against the code first: read each fact of "What main already does" at its file, line and function on the current main, and record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
 
 ## 1. failing tests
 
@@ -19,13 +19,13 @@
 
 ## 2a. hostile tests
 
-- [ ] 2.6 SECURITY. Add the hostile table `TestCreateGrantRejectsHostileExpiry` in NEW file internal/api/server/access_grant_expiry_test.go: send past, now, 367 days ahead, an empty string, a number and year 10000 straight to the route. Check: each case gets 400 and no grant is stored; with the handler bound removed, the test fails.
+- [x] 2.6 SECURITY. Extend the hostile table `TestCreateGrantRejectsHostileExpiry` in internal/api/server/access_grant_expiry_test.go with malformed offsets, comma fractions and one-digit hours alongside the past, now, 367 days ahead, empty string, number and year 10000 cases. Check: each case gets 400 and no grant is stored; with the handler bound removed, the test fails.
 - [ ] 2.7 SECURITY. For each layer, remove its guard once and record the test that fails: the service bound in pkg/access/service.go (`TestGrantRefusesExpiryOutOfBounds`), `liveGrants` in pkg/access/grant_expiry.go (`TestAuthorizerDropsExpiredGrant`), the handler bound in internal/api/server/access.go (`TestCreateGrantRejectsHostileExpiry`), and the `revoked_at_ms IS NULL` and fence conditions of the `ExpireGrants` (NEW) query in internal/store/sqlite/queries.sql and internal/store/postgres/queries.sql (the 1.1 cases), and the authorizer check of the sweep in pkg/dustpan/grant_expiry_sweep.go (the denied case of `TestGrantExpirySweep`). Check: the pull request body names the removed guard and the failing test for each layer.
 
 ## 3. Side effects (computed from main)
 
 - [x] 3.1 Not applicable: this change adds no ADR, so `docs/adr/INDEX.md` does not change.
-- [ ] 3.2 Add the term "grant expiry" to GLOSSARY.md. Check: `make docs-lint` passes.
+- [x] 3.2 Add the term "grant expiry" to GLOSSARY.md. Check: `make docs-lint` passes.
 
 ## 4. definition of done
 

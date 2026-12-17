@@ -171,6 +171,11 @@ the create. The value is a time in RFC 3339 format:
 {"subject":"principal:prn-...","role":"auditor","expiresAt":"2027-01-15T09:00:00Z"}
 ```
 
+Use two digits for the hour and a period before fractional seconds, with 1 to
+9 digits. A numeric
+offset has hours from 00 to 23 and minutes from 00 to 59. For example,
+`2027-01-15T10:00:00.500+01:00` is `2027-01-15T09:00:00.500Z`.
+
 The time must be later than the server time, and at most 366 days after it.
 Any other value, for example a past time, an empty string or a number, gets
 `400`. A grant with no `expiresAt` has no expiry. The answer of the create and
