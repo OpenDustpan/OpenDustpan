@@ -185,10 +185,10 @@ the grant list show `expiresAt` for a grant that has one.
   each request, so the end does not wait for the sweep. A grant that has its
   exact expiry time gives no access. The call of the holder gets `403` with the
   code `access.denied`.
-- A sweep of the server runs each minute. It ends each expired grant: it sets
-  the end time of the grant to its expiry time, and writes one audit entry that
-  holds the count and the IDs of the grants. The sweep ends at most 500 grants
-  in each run. The grant stays in the records, and the access review shows it.
+- The server checks for expired grants each minute and ends up to 500 per run.
+  For each grant it ends, the server sets the end time to the expiry time and
+  writes a separate audit entry with the grant ID, subject, role and object.
+  The grant stays in the records, and the access review shows it.
 - Until the sweep ends it, an expired grant stays in the grant list. Read its
   `expiresAt` to see that it gives no access.
 - A revoke before the expiry keeps its own end time. The sweep does not change

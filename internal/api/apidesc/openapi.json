@@ -6357,6 +6357,9 @@
               "null"
             ]
           },
+          "expiresAt": {
+            "type": "string"
+          },
           "grantID": {
             "type": "string"
           },
