@@ -9,11 +9,13 @@ import (
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/collection"
+	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/jobtoken"
 	"opendustpan.org/opendustpan/pkg/outputshare"
+	"opendustpan.org/opendustpan/pkg/trigger"
 )
 
 // ErrJobReadLimited reports a repeated denial within the window of a job token.
@@ -24,6 +26,8 @@ var ErrJobReadAudit = errors.New("could not record the output read of the job")
 
 // JobReads shares one denial budget across the routes that serve jobs.
 type JobReads struct {
+	// Triggers checks the current saver. Nil refuses trigger jobs.
+	Triggers    *trigger.OutputReadCheck
 	jobs        job.Store
 	units       inventory.Reader
 	collections *collection.Service
@@ -44,6 +48,7 @@ func NewJobReads(
 		return nil, fmt.Errorf("%w: jobs, units, collections and sharing rules", ErrMissingDependency)
 	}
 	return &JobReads{
+		Triggers:    nil,
 		jobs:        jobs,
 		units:       units,
 		collections: collections,
@@ -119,20 +124,29 @@ func (r *Reader) JobScope(ctx context.Context, p identity.Principal, pathNamespa
 // Authentication has read the enabled starter of the token. Check its binding
 // to the live job again before using that starter's current grants.
 func (c *Checker) jobUnit(ctx context.Context, p identity.Principal) (identity.Object, error) {
+	j, err := c.liveJob(ctx, p)
+	if err != nil {
+		return identity.Object{}, err
+	}
+	return j.Spec.Unit, nil
+}
+
+func (c *Checker) liveJob(ctx context.Context, p identity.Principal) (*job.Job, error) {
 	id := p.JobTokenID()
 	if id == "" || p.Subject == "" || !c.now().Before(p.TokenExpiresAt) {
-		return identity.Object{}, identity.ErrDenied
+		return nil, identity.ErrDenied
 	}
 	j, err := c.jobs.jobs.Get(ctx, job.ID(id))
 	if err != nil || string(j.ID) != id || !jobtoken.JobStateLive(j.State) || j.StartedBy != p.Subject ||
 		!j.Spec.Unit.IsUnit() ||
 		j.Spec.Unit.UnitID() == "" {
-		return identity.Object{}, identity.ErrDenied
+		return nil, identity.ErrDenied
 	}
-	return j.Spec.Unit, nil
+	return &j, nil
 }
 
-func (c *Checker) probeJob(ctx context.Context, req *outputshare.ReadRequest, unit identity.Object) jobProbe {
+func (c *Checker) probeJob(ctx context.Context, req *outputshare.ReadRequest, j *job.Job) jobProbe {
+	unit := j.Spec.Unit
 	consumer, unitErr := c.jobs.placement(ctx, unit)
 	producer, producerErr := c.jobs.placement(ctx, req.Producer.Unit)
 	if producer.Unit.String() != req.Producer.Unit.String() {
@@ -148,9 +162,54 @@ func (c *Checker) probeJob(ctx context.Context, req *outputshare.ReadRequest, un
 	caller.TemporaryAdministrator = false
 	caller.TemporaryExpiresAt = time.Time{}
 	return jobProbe{
-		consumer: consumer, producer: producer, rule: rule, grants: c.probe(ctx, caller, req.Producer.Unit),
+		consumer: consumer, producer: producer, rule: rule, grants: c.jobGrants(ctx, j, caller, req),
 		callerOK: unitErr == nil, producerErr: producerErr, ruleErr: ruleErr,
 	}
+}
+
+func triggerJob(j *job.Job) bool {
+	return j.Trigger != nil || j.Source == job.SourceTrigger || identity.IsNamespaceServiceSubject(j.StartedBy)
+}
+
+// jobGrants uses the live job for both the token binding and the trigger
+// reference. The saver at start is an audit label only.
+func (c *Checker) jobGrants(
+	ctx context.Context, j *job.Job, caller identity.Principal, req *outputshare.ReadRequest,
+) probe {
+	if !triggerJob(j) {
+		return c.probe(ctx, caller, req.Producer.Unit)
+	}
+	var g probe
+	g.state, g.stateErr = c.states.Latest(ctx, req.Producer.Unit)
+	g.outputsErr = identity.ErrDenied
+	// Defense in depth: the job store also validates the reference. A
+	// missing or damaged reference must never select the starter's grants.
+	if j.Trigger == nil || j.Trigger.Validate() != nil || c.jobs.Triggers == nil {
+		return g
+	}
+	u := j.Spec.Unit
+	in := trigger.OutputRead{
+		Namespace: u.Namespace(), Trigger: trigger.ID(j.Trigger.ID),
+		Unit:   graph.Unit{Namespace: u.Namespace(), Tool: u.Tool(), ID: u.UnitID()},
+		Source: req.Producer.Unit, Secret: req.Secrets, Caller: nil,
+	}
+	switch j.Source {
+	case job.SourceAPI:
+		if identity.IsNamespaceServiceSubject(j.StartedBy) {
+			return g
+		}
+		in.Caller = &caller
+	case job.SourceSchedule, job.SourceForge, job.SourceTrigger:
+		if j.StartedBy != identity.NamespaceServiceSubject(u.Namespace()) {
+			return g
+		}
+	default:
+		return g
+	}
+	if c.jobs.Triggers.Allow(ctx, in) == nil {
+		g.outputsErr = nil
+	}
+	return g
 }
 
 type readPhase uint8
@@ -166,7 +225,11 @@ func (c *Checker) checkJob(
 	latest *string,
 	phase readPhase,
 ) (outputshare.Decision, error) {
-	unit, err := c.jobUnit(ctx, req.Caller)
+	j, err := c.liveJob(ctx, req.Caller)
+	var unit identity.Object
+	if err == nil {
+		unit = j.Spec.Unit
+	}
 	if err != nil || unit.Namespace() != req.Producer.Unit.Namespace() {
 		// Defense in depth: the routes refuse a job of another namespace
 		// before they resolve the unit; this check stays so that a caller
@@ -183,7 +246,7 @@ func (c *Checker) checkJob(
 			Hidden:   true,
 		}
 	}
-	p := c.probeJob(ctx, req, unit)
+	p := c.probeJob(ctx, req, j)
 	if latest != nil {
 		*latest = p.grants.state.ID
 		req.Latest = p.grants.state.ID
@@ -202,7 +265,7 @@ func (c *Checker) checkJob(
 			Check:    check,
 			Producer: req.Producer.Unit,
 			Consumer: p.consumer.Unit,
-			Hidden:   false,
+			Hidden:   check == outputshare.CheckGrant && triggerJob(j),
 		}
 	}
 	return outputshare.Decision{Kind: outputshare.ReadByJob, Rule: p.rule.ID, Secrets: false}, nil

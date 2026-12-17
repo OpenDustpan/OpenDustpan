@@ -68,7 +68,7 @@ func (c *OutputReadCheck) Allow(ctx context.Context, in OutputRead) error {
 		return denyRead(in, err)
 	}
 
-	if !in.Source.IsUnit() {
+	if !in.Source.IsUnit() || in.Source.UnitID() == "" {
 		return denyRead(in, errSourceNotUnit)
 	}
 
@@ -80,8 +80,15 @@ func (c *OutputReadCheck) Allow(ctx context.Context, in OutputRead) error {
 	// Defense in depth: the job records the trigger ID, and the ID alone must
 	// not let a job borrow the grants of another trigger. The trigger must
 	// start the unit of the job, in the namespace of the job.
-	if t.Unit != in.Unit || t.Unit.Namespace != in.Namespace || in.Source.Namespace() != in.Namespace {
+	if t.ID != in.Trigger || t.Unit != in.Unit ||
+		t.Unit.Namespace != in.Namespace || in.Source.Namespace() != in.Namespace {
 		return denyRead(in, errOtherUnit)
+	}
+
+	// Defense in depth: reject a missing saver identity even if the store
+	// and the resolver both return the same empty field.
+	if err := t.Validate(); err != nil {
+		return denyRead(in, err)
 	}
 
 	rec, err := c.resolver.Saver(ctx, t.LastSaver)
@@ -120,7 +127,7 @@ func (c *OutputReadCheck) Allow(ctx context.Context, in OutputRead) error {
 
 // authorize checks the read actions of in for p.
 func (c *OutputReadCheck) authorize(ctx context.Context, p identity.Principal, in OutputRead) error {
-	actions := []identity.Action{identity.ActionUnitRead}
+	actions := []identity.Action{identity.ActionUnitReadOutputs}
 	if in.Secret {
 		actions = append(actions, identity.ActionUnitReadSecrets)
 	}

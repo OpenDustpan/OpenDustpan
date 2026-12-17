@@ -41,7 +41,7 @@ func TestOutputReadCheck(t *testing.T) {
 		return obj.WithUnitID("a")
 	}
 
-	read := identity.ActionUnitRead
+	read := identity.ActionUnitReadOutputs
 	secrets := identity.ActionUnitReadSecrets
 
 	base := func() trigger.OutputRead {
@@ -69,7 +69,7 @@ func TestOutputReadCheck(t *testing.T) {
 			func() trigger.OutputRead { in := base(); in.Secret = true; return in }, false,
 		},
 		{
-			"the saver lost unit:read",
+			"the saver lost unit:read-outputs",
 			func(_ *fakeResolver, a *fakeAuthz, _ *fakeStore) { delete(a.allow, ada+" "+string(read)+" a") },
 			base, false,
 		},
@@ -133,6 +133,14 @@ func TestOutputReadCheck(t *testing.T) {
 			func() trigger.OutputRead { in := base(); in.Source = identity.NamespaceObject(acme); return in }, false,
 		},
 		{
+			"the source has no stable ID", nil,
+			func() trigger.OutputRead {
+				in := base()
+				in.Source = in.Source.WithUnitID("")
+				return in
+			}, false,
+		},
+		{
 			"the source is in another namespace",
 			func(_ *fakeResolver, a *fakeAuthz, _ *fakeStore) { a.grant(ada, "a", read) },
 			func() trigger.OutputRead {
@@ -143,7 +151,7 @@ func TestOutputReadCheck(t *testing.T) {
 					t.Fatalf("UnitObject = %v", err)
 				}
 
-				in.Source = obj
+				in.Source = obj.WithUnitID("a")
 
 				return in
 			}, false,
@@ -154,7 +162,7 @@ func TestOutputReadCheck(t *testing.T) {
 			func() trigger.OutputRead { in := base(); in.Caller = callerOf(person(grace)); return in }, true,
 		},
 		{
-			"a manual fire: a caller without unit:read gains nothing through the trigger", nil,
+			"a manual fire: a caller without unit:read-outputs gains nothing through the trigger", nil,
 			func() trigger.OutputRead { in := base(); in.Caller = callerOf(person(grace)); return in }, false,
 		},
 		{

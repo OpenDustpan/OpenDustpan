@@ -523,6 +523,7 @@ func TestOutputRoutesAnswerAHiddenProducerAsAnUnknownWorkspace(t *testing.T) {
 type outputJobs struct {
 	job.Store
 
+	ref      *job.TriggerRef
 	consumer identity.Object
 }
 
@@ -535,6 +536,8 @@ func (s outputJobs) Get(_ context.Context, id job.ID) (job.Job, error) {
 	j.Spec.Unit = s.consumer
 	j.State = job.StateRunning
 	j.StartedBy = "tester"
+	j.Source = job.SourceAPI
+	j.Trigger = s.ref
 	return j, nil
 }
 
@@ -601,7 +604,7 @@ func sharedJobCheckerWithAudit(
 		Store:   nil,
 		missing: errors.Is(failure, identity.ErrDenied) || errors.Is(failure, outputsharesvc.ErrJobReadLimited),
 	}
-	return sharedJobCheckerOver(t, auth, ns, failure, rules)
+	return sharedJobCheckerOver(t, auth, ns, failure, rules, nil)
 }
 
 // sharedJobCheckerOver returns a checker for a job of namespace ns over the
@@ -612,6 +615,7 @@ func sharedJobCheckerOver(
 	ns namespace.Name,
 	failure error,
 	rules outputshare.Store,
+	ref *job.TriggerRef,
 ) (*outputsharesvc.Checker, *memAuditStore) {
 	t.Helper()
 	consumer, err := identity.UnitObject("pulumi", ns, "project/dev")
@@ -619,7 +623,7 @@ func sharedJobCheckerOver(
 		t.Fatal(err)
 	}
 	reads, err := outputsharesvc.NewJobReads(
-		outputJobs{Store: nil, consumer: consumer.WithUnitID("stk-1")},
+		outputJobs{Store: nil, ref: ref, consumer: consumer.WithUnitID("stk-1")},
 		outputUnits{Reader: nil},
 		new(collection.Service),
 		rules,
@@ -767,7 +771,7 @@ func TestSharedJobReadChecksTheRuleAfterTheLoad(t *testing.T) {
 			auth := selectiveAuthorizer{deny: map[identity.Action]bool{identity.ActionUnitRead: true}}
 			removed := new(atomic.Bool)
 			rules := removableRules{Store: nil, missing: false, removed: removed}
-			checker, _ := sharedJobCheckerOver(t, auth, "acme", nil, rules)
+			checker, _ := sharedJobCheckerOver(t, auth, "acme", nil, rules, nil)
 			ws := olderStateWorkspaces{sensitiveOutputsWorkspaces{stubWorkspaces: stubWorkspaces{}}}
 			var port tfe.WorkspaceService = ws
 			if remove {
@@ -910,6 +914,34 @@ func TestJobAbsenceRecordNeedsAJobOnAnOutputsRoute(t *testing.T) {
 			}
 			if got := spy.recorded(); len(got) != tc.want {
 				t.Fatalf("recorder calls = %v, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+// A live manual job with an allowed starter and a sharing rule cannot
+// read when the server cannot check the current trigger saver.
+func TestSharedJobHidesUnavailableSaver(t *testing.T) {
+	t.Parallel()
+	for _, target := range []string{outputsList, outputsCurrent + "greeting", outputsCurrent + "missing"} {
+		t.Run(target, func(t *testing.T) {
+			t.Parallel()
+			auth := selectiveAuthorizer{deny: map[identity.Action]bool{identity.ActionUnitRead: true}}
+			checker, entries := sharedJobCheckerOver(t, auth, "acme", nil, outputRules{Store: nil, missing: false},
+				&job.TriggerRef{ID: "trg-1", Saver: "old-saver"})
+			handler := outputHandlerWithAuth(t, auth, checker, jobTokenAuthenticator{})
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, stateRequest(t, target))
+			if rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), "old-saver") ||
+				strings.Contains(rec.Body.String(), "trg-1") {
+				t.Fatalf("want hidden refusal, status %d", rec.Code)
+			}
+			entries.mu.Lock()
+			defer entries.mu.Unlock()
+			if len(entries.entries) != 1 || entries.entries[0].Outcome != audit.OutcomeDenied ||
+				entries.entries[0].JobID != "job-1" ||
+				!strings.Contains(entries.entries[0].Reason, outputshare.CheckGrant) {
+				t.Fatal("want one grant denial for the job")
 			}
 		})
 	}

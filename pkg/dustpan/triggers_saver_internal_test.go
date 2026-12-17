@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/store/sqlite"
+	"opendustpan.org/opendustpan/internal/triggersvc"
 	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -69,7 +70,8 @@ func TestSaverRecordsNameThePrincipalRecord(t *testing.T) {
 	})
 
 	check, err := trigger.NewSaverCheck(trigger.SaverCheckConfig{
-		Resolver: saverRecords{records: st}, Authorizer: &recordAuthorizer{calls: nil, err: nil}, Units: liveUnits{},
+		Resolver:   triggersvc.SaverRecords{Records: st},
+		Authorizer: &recordAuthorizer{calls: nil, err: nil}, Units: liveUnits{},
 	})
 	if err != nil {
 		t.Fatalf("NewSaverCheck: %v", err)

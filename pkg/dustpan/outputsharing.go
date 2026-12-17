@@ -4,8 +4,11 @@ import (
 	"fmt"
 
 	"opendustpan.org/opendustpan/internal/outputsharesvc"
+	"opendustpan.org/opendustpan/internal/triggersvc"
 	"opendustpan.org/opendustpan/pkg/outputshare"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/stack"
+	"opendustpan.org/opendustpan/pkg/trigger"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
@@ -131,6 +134,14 @@ func (s *services) addJobReads(cfg *settings) error {
 	)
 	if err != nil {
 		return fmt.Errorf("job output checks: %w", err)
+	}
+	if records, ok := cfg.namespaceStore.(principal.RecordStore); ok && cfg.triggerStore != nil && cfg.authorizer != nil {
+		reads.Triggers, err = trigger.NewOutputReadCheck(
+			cfg.triggerStore, triggersvc.SaverRecords{Records: records}, cfg.authorizer,
+		)
+		if err != nil {
+			return fmt.Errorf("trigger output checks: %w", err)
+		}
 	}
 	s.jobReads = reads
 	return nil
