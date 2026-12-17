@@ -36,6 +36,34 @@ While an apply job for a unit waits for approvals, the server SHALL show awaitin
 - **WHEN** An apply job for the unit is rejected, denied, or times out in the approval wait
 - **THEN** Inventory shows no awaiting-approval for that job.
 
+### Requirement: read-job-waits-from-job-rows
+
+The server SHALL read queued and awaiting-approval from the stored job rows of the namespace of the unit, and SHALL show for each wait the oldest stored transition time of an open job in that state.
+
+#### Scenario: two jobs wait
+- **WHEN** Two jobs of the unit are queued and the older one is canceled
+- **THEN** ListUnits, GetUnit and QueryUnits show queued with the transition time of the job that still waits.
+
+### Requirement: filter-units-by-job-wait
+
+Where a caller filters the units of a namespace by state, the server SHALL match queued and awaiting-approval from the job rows before the page limit, and SHALL join several states with OR.
+
+#### Scenario: filter before the page limit
+- **WHEN** A caller filters by queued and locked with a page limit of one
+- **THEN** Each page holds the next unit that is queued or locked, and no page skips a match.
+
+### Requirement: refuse-job-of-another-namespace
+
+If a stored job row of another namespace names the unit ID of a unit, then the server SHALL NOT show its wait on the unit, and SHALL fail the read with no entry when a job group of another namespace reaches the store adapter.
+
+#### Scenario: restored job row of another namespace
+- **WHEN** A queued and an awaiting-approval job row of the namespace beta name the unit ID of a unit of the namespace acme
+- **THEN** ListUnits, GetUnit and QueryUnits of acme show no queued and no awaiting-approval on the unit, and a filter by either state matches no unit.
+
+#### Scenario: job group of another namespace reaches the adapter
+- **WHEN** The statement returns a job group whose namespace ID differs from the namespace ID of the unit
+- **THEN** The read returns ErrForeignJob and no entry.
+
 ### Requirement: set-failed-on-failed-change
 
 When the latest ended change of a unit failed, the server SHALL show failed for that unit.
