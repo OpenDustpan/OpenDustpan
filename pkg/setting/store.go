@@ -45,4 +45,10 @@ type Store interface {
 	// changed. It writes no audit entry: the entry of the start or of the
 	// reload of the configuration file records the change.
 	Sync(ctx context.Context, digest string) (revision int64, changed bool, err error)
+
+	// SyncInherited records the static state visible in every namespace.
+	// The first call sets a baseline. Each subsequent change advances all
+	// namespace revisions once, independently of the installation revision.
+	// Load and Update include this count in the revision they use.
+	SyncInherited(ctx context.Context, state string) error
 }

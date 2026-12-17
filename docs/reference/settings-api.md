@@ -101,8 +101,9 @@ when the operator sets it. This row has installation scope, `source: static`
 and `databaseLayer: false`. It has no namespace value to edit or delete:
 a namespace `PATCH` that names it answers 400 `settings.key-unknown`, not
 409, and writes one failure entry in the namespace audit log.
-The installation answer keeps the exact source. A namespace revision does
-not track changes to the installation lock.
+The installation answer keeps the exact source. When a restart adds, changes or
+clears the lock, each namespace revision increases by one. A restart
+with the same lock leaves the revision unchanged.
 
 ## Revision and ETag
 
