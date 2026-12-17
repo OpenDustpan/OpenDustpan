@@ -21,6 +21,10 @@ import (
 func restoreOperationCases() []restoreCase {
 	cases := make([]restoreCase, 0, 24+6*len(backup.RestoreSteps()))
 	cases = append(cases, []restoreCase{
+		{
+			name: "staging refuses invalid restore names before loading data",
+			test: testRestoreStagingNameHostileInputRefused,
+		},
 		{name: "a restore start stores the row and the operation together", test: testRestoreOpStart},
 		{name: "a restore start refuses a second running restore", test: testRestoreOpStartRunning},
 		{name: "the running work read counts a checking or applying restore", test: testRunningRestore},
@@ -1119,5 +1123,28 @@ func recordEnterStep(t *testing.T, s durable.Store, held durable.Operation) {
 
 	if err := s.RecordStep(t.Context(), held.Claim.Step(backup.RestoreStepEnterMaintenance), nil); err != nil {
 		t.Fatalf("record the enter step: %v", err)
+	}
+}
+
+// Bypass the constructor to check each adapter before it uses the area as
+// a file or schema name. Even an empty input must fail at the name check.
+func testRestoreStagingNameHostileInputRefused(t *testing.T, newStore RestoreFactory) {
+	t.Helper()
+
+	staging := restorePortsOf(t, newStore(t)).staging
+	var input backup.RestoreStageInput
+	id := backup.MintRestoreID()
+
+	for _, area := range []backup.StagingArea{
+		{Restore: "rst-abcdefghijklmnopq/27", Token: 1},
+		{Restore: `rst-abcdefghijklmnopq\27`, Token: 1},
+		{Restore: "rst-abcdefghijklmn/../27", Token: 1},
+		{Restore: `rst-abc"; SELECT 1; --xy`, Token: 1},
+		{Restore: id, Token: 0},
+		{Restore: id, Token: -1},
+	} {
+		if _, _, err := staging.StageRestore(t.Context(), area, input); !errors.Is(err, backup.ErrInvalidRestoreID) {
+			t.Errorf("StageRestore(%q) = %v, want ErrInvalidRestoreID", area.String(), err)
+		}
 	}
 }

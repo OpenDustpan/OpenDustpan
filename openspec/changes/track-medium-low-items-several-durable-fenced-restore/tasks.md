@@ -1,6 +1,6 @@
 ## 0. Confirm against the code first
 
-- [ ] 0.1 Confirm against the code first: read each fact of "What main already does" at its file, line and function on the current main, and record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
+- [x] 0.1 Confirm against the code first: read each fact of "What main already does" at its file, line and function on the current main, and record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
 
 ## 1. failing tests
 
@@ -11,6 +11,9 @@
 
 - [ ] 1.5 SECURITY. Add hostile test TestRestoreStagingNameHostileInputRefused in pkg/backup/restore_fenced_steps_test.go. The test sends a staging name with path separators, dot segments and SQL text straight to the staging name layer. Check: the name is refused, it is never used as path or SQL, and the stored name keeps the form restore-staging-<restore-id>. The test fails on main and passes after.
 - [ ] 1.6 SECURITY. Add hostile test TestRestoreCancelRefusedAfterRightRevoked in pkg/backup/restore_fenced_steps_test.go. The test starts a restore, revokes the restore right, then calls cancel. Check: cancel is refused with restore.forbidden and the restore row does not change. The test fails on main and passes after.
+
+- [x] 1.7 Exercise the staging port on SQLite and PostgreSQL with invalid names and claim tokens. Check: `TestRestoreConformance/staging_refuses_invalid_restore_names_before_loading_data`. The current stores derive their own names from the restore ID and claim token. Task 1.5 still names a different storage format.
+- [x] 1.8 Check the live cancel route after the authorizer revokes the restore right. Check: `TestRestoreCancelRefusedAfterRightRevoked` gets 403, verifies the unchanged restore and no successful cancel audit entry, then sees the restore succeed. The API returns `access.denied`. The distinct codes in 1.4 and 1.6 are absent from the catalog.
 
 ## 2. work
 
