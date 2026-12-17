@@ -2930,6 +2930,8 @@ type auditListItem struct {
 	// PrincipalKind is the kind of the principal record that acted.
 	PrincipalKind string `json:"principalKind"`
 	JobID         string `json:"jobID"`
+
+	Changes []e2eAuditChange `json:"changes"`
 }
 
 // checkUnitObjectIDs fails the test unless each successful entry on a unit

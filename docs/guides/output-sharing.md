@@ -11,16 +11,13 @@ them is the consumer.
 
 ## What this version does
 
-This version adds the two actions of output sharing, the namespace setting, and
-the read of outputs by a person.
-
-- The server stores the setting and its audit entry.
 - A person who holds `unit:read-outputs` reads the root outputs of the latest
   state of a stack or a workspace, and not the rest of the state.
-- The server does not keep sharing rules yet. The value `namespace` of the
-  setting has no effect until a later version adds sharing rules: no stack or
-  workspace gets a rule now. A job token still reads the outputs of another
-  stack or workspace with the grants of the person who started the job.
+- The server stores sharing rules. With the setting `namespace`, each new
+  stack or workspace gets one rule that names its namespace.
+- A job reads the outputs of another unit in its namespace through the
+  outputs API. It needs both a rule on the producer and the current grants
+  of the person who started the job.
 
 ## The actions
 
@@ -79,6 +76,62 @@ curl -sS -H "Authorization: Bearer $TOKEN" \
 | 409 | A new state came in while the server checked or read the outputs. Send the request again. |
 | 413 | The state is too deep or too large for a masked read. The error code is `stack.state-too-complex`. The state nests more than 100 levels, or the work of the read is more than 128 MiB. The server answers no output. |
 
+## Read outputs from a job
+
+A job can read the root outputs of another unit in the same namespace. The
+server checks the sharing rule and the grants of the job starter at each
+read. The rule must name the consumer unit, its current collection or its
+namespace. A rule on a producer collection or namespace covers the units in
+that collection or namespace.
+
+In these examples both units belong to `acme`. Use the administrator's
+personal token to [save a rule](#manage-sharing-rules) on the producer.
+Use the unit ID of the producer for `UNIT_ID`.
+
+| Producer | Job that reads the outputs | Body to save on the producer |
+| --- | --- | --- |
+| OpenTofu workspace | Pulumi stack `web/prod` | `{"consumer":"pulumi:acme/web/prod"}` |
+| Pulumi stack | OpenTofu workspace `prod` | `{"consumer":"opentofu:acme/prod"}` |
+
+For either tool, the job sends the following request with the job token of
+the current step. The launcher gets the token. Do not copy it into a
+script or a log.
+
+```http
+GET /api/dustpan/v1/namespaces/acme/units/{unit_id}/outputs
+```
+
+The starter needs `unit:read-outputs` on the producer. A rule shares no
+secret value. The response marks each secret and omits its value, even if
+the starter holds `unit:read-secrets`.
+
+If no rule allows the read, the job gets 403. The response includes these
+fields:
+
+```json
+{
+  "code": 403,
+  "errorCode": "access.denied",
+  "message": "No sharing rule allows this job to read outputs. Run GET /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/sharing-rules on the producer."
+}
+```
+
+To check the rule, run this command with the personal token of an
+administrator of the producer. Check the rules of the collection and
+namespace too if the producer uses those rules.
+
+```sh
+curl -sS -H "Authorization: Bearer $TOKEN" \
+  "https://dustpan.example.com/api/dustpan/v1/namespaces/acme/units/$UNIT_ID/sharing-rules"
+```
+
+| Status | What to check |
+| --- | --- |
+| 403 | Check the rule and the starter's `unit:read-outputs` grant on the producer. Repeat the outputs request after the change. |
+| 404 | Check the producer ID with `GET /api/dustpan/v1/namespaces/acme/units`. A job cannot distinguish a hidden producer from a missing one. |
+| 429 | The job token reached its limit on repeated refusals. Wait for the window to end before you retry. |
+| 500 | If the server cannot write the audit entry, the job gets no outputs. Check the audit store before you retry. |
+
 ## What a person with only `unit:read-outputs` can read
 
 | Route | Answer |
@@ -98,8 +151,8 @@ An OpenTofu `terraform_remote_state` data source and a Pulumi stack reference
 read the whole state of the other unit. They need `unit:read` on it for a
 person. A person who holds only `unit:read-outputs` cannot use them: a stack
 reference fails with 403, and `terraform_remote_state` fails because that
-person cannot read the organization. A later version adds the sharing rules
-that let a job read the outputs of another unit.
+person cannot read the organization. The rules for the outputs API do not give
+access to a stack export or a state download.
 
 A principal that holds `unit:read-outputs` and `unit:read` on a unit reads the
 state as before.
@@ -120,9 +173,25 @@ state, so it cannot reduce it to its outputs.
 
 A read of outputs that the server refuses writes one audit entry with the
 action `unit:read-outputs`, the outcome `denied` and the name of the check
-that refused it. The entry is in the namespace of the unit. A read that the
-server allows writes no entry, except the read of a sensitive output of a
-workspace, which writes an entry of the kind `tool-operation`.
+that refused it. The entry is in the namespace of the unit. The server records each allowed job
+read. For a person, only the read of a sensitive output of a workspace
+writes an entry of the kind `tool-operation`.
+
+A job that asks for a unit of another namespace, or for a unit that does not
+exist, gets 404. The server writes a denied entry with the check `caller` or
+`producer`. The entry names the job, the token ID, and the namespace and unit
+ID of the request path. It is in the namespace of the path when that namespace
+exists, else in the namespace of the job. An OpenTofu outputs route names a
+workspace or a state version by its ID alone: when the ID does not exist, the
+entry has the check `producer`, is in the namespace of the job, and shows the
+namespace of the path as `(unknown)`.
+
+The server writes at most one denied entry for each job token in each minute.
+The next entry of the token gives the count of the refusals that it did not
+record one by one, for example `; 12 further refusals since the last entry`.
+When the token makes no further request, an entry with the subject
+`denial-limiter` gives that count after the minute ends, at the next refusal
+of any job.
 
 ## The output sharing setting
 
@@ -131,7 +200,7 @@ rule of each new stack and workspace of the namespace.
 
 | Value | What a new stack or workspace gets |
 | --- | --- |
-| `nobody` | No sharing rule. No job of another stack or workspace reads its outputs until a person saves a rule. This is the default. |
+| `nobody` | No sharing rule. This is the default. |
 | `namespace` | One sharing rule that names its namespace. |
 
 A namespace that never changed the setting reads `nobody`. A change of the
@@ -178,7 +247,99 @@ The answer is 200 with the setting as stored:
 | 404 | The namespace does not exist. |
 | 409 | The namespace moved to another installation during the change. Send the request again. |
 
+## Manage sharing rules
+
+A producer can be a unit, a collection or a namespace. To save or remove a
+rule, you need `unit:manage-sharing` on that producer. To list its rules, you
+need `unit:read-access`, `collection:read-access` or `namespace:read-access`
+on the unit, collection or namespace, respectively.
+
+Set `TOKEN` to your personal access token. Use the address of your server
+and the name of your namespace in place of the examples.
+
+```sh
+BASE=https://dustpan.example.com/api/dustpan/v1/namespaces/acme
+curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/units"
+curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/collections"
+```
+
+Set `UNIT_ID` to the `unitID` of the producer stack or workspace. Set
+`COLLECTION` to the name of the producer collection. To check the first rule,
+change the setting to `namespace` as shown above. Make a stack in a project
+that has a [placement rule](collections-and-placement.md).
+
+```sh
+curl -sS -X POST -H "Authorization: token $TOKEN" \
+  -H "Content-Type: application/json" -d '{"stackName":"new-producer"}' \
+  https://dustpan.example.com/api/stacks/acme/web
+```
+
+Read the list of units again and use the ID of `new-producer` for `UNIT_ID`.
+The first list below shows one rule for `acme`. The example saves a second
+rule for the collection. Run the list again to see both rules in ID order.
+Each save answers 201. For each removal, set `RULE_ID` to the `id` of the
+rule you want to remove. A removal answers 204.
+
+### Choose a consumer
+
+| Consumer | Example value of `consumer` |
+| --- | --- |
+| The producer namespace | `acme` |
+| A collection in that namespace | `acme/payments` |
+| A stack in that namespace | `pulumi:acme/web/prod` |
+| A workspace in that namespace | `opentofu:acme/prod` |
+
+A rule can name a consumer only in the producer namespace. The server
+looks up the consumer when you save the rule. For units and collections,
+the rule keeps the stable ID. A rename keeps the rule. If you remove
+a unit or collection and make another with the same name, the new one does
+not get the old rule.
+
+### Rules on a unit
+
+```sh
+curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/units/$UNIT_ID/sharing-rules"
+curl -sS -X POST -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" -d "{\"consumer\":\"acme/$COLLECTION\"}" \
+  "$BASE/units/$UNIT_ID/sharing-rules"
+curl -sS -X DELETE -H "Authorization: Bearer $TOKEN" \
+  "$BASE/units/$UNIT_ID/sharing-rules/$RULE_ID"
+```
+
+### Rules on a collection
+
+```sh
+curl -sS -X POST -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" -d '{"consumer":"acme"}' \
+  "$BASE/collections/$COLLECTION/sharing-rules"
+curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/collections/$COLLECTION/sharing-rules"
+curl -sS -X DELETE -H "Authorization: Bearer $TOKEN" \
+  "$BASE/collections/$COLLECTION/sharing-rules/$RULE_ID"
+```
+
+### Rules on a namespace
+
+```sh
+curl -sS -X POST -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" -d '{"consumer":"acme"}' "$BASE/sharing-rules"
+curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/sharing-rules"
+curl -sS -X DELETE -H "Authorization: Bearer $TOKEN" "$BASE/sharing-rules/$RULE_ID"
+```
+
+### Refused rule changes
+
+| Status | What to do |
+| --- | --- |
+| 400 | A rule cannot name a person or a consumer in another namespace. Use `curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/units"` to find a unit instead. |
+| 403 | Ask an administrator to check your action on the producer. |
+| 404 | Check the producer, local consumer and rule ID. A rule belongs to one producer. |
+| 409 | The rule exists or the producer has 100 rules. Run the list command for that producer and check the consumer IDs before you remove a rule. If the namespace moved, send the request again. |
+
 ## Audit
+
+Each save or removal of a rule writes an audit entry in the same transaction
+in the producer namespace. It names the actor, the producer, the consumer,
+the action `unit:manage-sharing` and the rule ID.
 
 Each change of the setting writes one audit entry in the namespace, in the
 transaction of the change. The entry has the action `unit:manage-sharing`, the

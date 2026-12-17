@@ -90,27 +90,19 @@ WHERE namespace = sqlc.arg(namespace) AND id = sqlc.arg(id)
     AND producer_kind = sqlc.arg(producer_kind) AND producer_id = sqlc.arg(producer_id);
 
 -- name: DeleteOutputSharingRulesOfCollection :many
--- Removes the rules that name the collection by its stable ID, as producer in
--- its own namespace or as consumer by its namespace and ID, in any producer
--- namespace. A rule that names the same ID in another namespace stays. It
--- returns the namespace and the ID of each rule that it removed, so that the
--- caller records them.
+-- Remove rules of this namespace that name the collection by stable ID.
 DELETE FROM output_sharing_rules
-WHERE (namespace = sqlc.arg(namespace) AND producer_kind = 'collection' AND producer_id = sqlc.arg(collection_id))
-    OR (consumer_kind = 'collection' AND consumer_namespace = sqlc.arg(namespace)
-        AND consumer_id = sqlc.arg(collection_id))
+WHERE namespace = sqlc.arg(namespace)
+    AND ((producer_kind = 'collection' AND producer_id = sqlc.arg(collection_id))
+        OR (consumer_kind = 'collection' AND consumer_namespace = namespace AND consumer_id = sqlc.arg(collection_id)))
 RETURNING namespace, id;
 
 -- name: DeleteOutputSharingRulesOfUnit :many
--- Removes the rules that name the unit by its stable ID, as producer in its
--- own namespace or as consumer by its namespace and ID, in any producer
--- namespace. A rule that names the same ID in another namespace stays. It
--- returns the namespace and the ID of each rule that it removed, so that the
--- caller records them.
+-- Remove rules of this namespace that name the unit by stable ID.
 DELETE FROM output_sharing_rules
-WHERE (namespace = sqlc.arg(namespace) AND producer_kind = 'unit' AND producer_id = sqlc.arg(unit_id))
-    OR (consumer_kind = 'unit' AND consumer_namespace = sqlc.arg(namespace)
-        AND consumer_id = sqlc.arg(unit_id))
+WHERE namespace = sqlc.arg(namespace)
+    AND ((producer_kind = 'unit' AND producer_id = sqlc.arg(unit_id))
+        OR (consumer_kind = 'unit' AND consumer_namespace = namespace AND consumer_id = sqlc.arg(unit_id)))
 RETURNING namespace, id;
 
 -- name: ExistsOutputSharingCollection :one
@@ -168,7 +160,7 @@ ORDER BY r.id;
 -- name: ListOutputSharingRulesThatCover :many
 -- The rules of the producer namespace that cover the producer unit, the
 -- collection of the unit or the namespace, and name the consumer. A consumer
--- matches by stable ID, in any namespace. A name never matches.
+-- matches by stable ID in the producer namespace. A name never matches.
 SELECT r.id, r.producer_kind, r.producer_id, r.consumer_kind, r.consumer_namespace, r.consumer_id,
     r.created_by, r.created_at_ms,
     COALESCE(pu.tool, ''::text)::text AS producer_unit_tool,
@@ -184,6 +176,7 @@ WHERE r.namespace = sqlc.arg(namespace)
         OR (r.producer_kind = 'collection' AND sqlc.arg(producer_collection_id)::text <> ''
             AND r.producer_id = sqlc.arg(producer_collection_id))
         OR r.producer_kind = 'namespace')
+    AND r.consumer_namespace = r.namespace
     AND r.consumer_namespace = sqlc.arg(consumer_namespace)
     AND (r.consumer_kind = 'namespace'
         OR (r.consumer_kind = 'unit' AND r.consumer_id = sqlc.arg(consumer_unit_id))
@@ -1137,9 +1130,16 @@ INSERT INTO state_versions (
 -- name: GetStateVersion :one
 SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
        force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
-       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size
+       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size,
+       parent_version_id, base_version_id, claim_id
 FROM state_versions
 WHERE id = $1;
+
+-- name: GetUploadVersion :one
+-- Check the capability before returning the namespace to the caller.
+SELECT sqlc.embed(v), w.namespace
+FROM state_versions v JOIN workspaces w ON w.id = v.workspace_id
+WHERE v.id = $1;
 
 -- name: GetWorkspaceStateVersion :one
 -- One state version, only when it belongs to the workspace in the namespace.
@@ -1148,12 +1148,21 @@ FROM state_versions sv
 JOIN workspaces w ON w.id = sv.workspace_id
 WHERE sv.id = $1 AND sv.workspace_id = $2 AND w.namespace = $3;
 
+-- name: ListStateVersionHistory :many
+-- A page of stable identifiers, with no state bytes or output values.
+SELECT v.id, v.parent_version_id, v.base_version_id, v.claim_id, v.origin_job, v.finalized_at_ms
+FROM state_versions AS v JOIN workspaces AS w ON w.id = v.workspace_id
+WHERE w.namespace = @namespace AND v.workspace_id = @workspace_id
+  AND v.status = 'finalized' AND v.finalized_at_ms <= @at_ms
+ORDER BY v.finalized_at_ms DESC, v.id DESC LIMIT 100;
+
 -- name: ListStateVersions :many
 -- Finalized versions of one workspace, newest first. Ties on finalize time
 -- break by ID, as the port comment promises. The caller normalizes the page.
 SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
        force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
-       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size
+       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size,
+       parent_version_id, base_version_id, claim_id
 FROM state_versions
 WHERE workspace_id = $1 AND status = 'finalized'
 ORDER BY finalized_at_ms DESC, id ASC
@@ -1232,7 +1241,8 @@ WHERE w.id = $1;
 -- expiry break by ID, as the port comment promises.
 SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
        force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
-       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size
+       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size,
+       parent_version_id, base_version_id, claim_id
 FROM state_versions
 WHERE workspace_id = $1 AND status = 'pending' AND upload_expires_at_ms < $2
 ORDER BY upload_expires_at_ms ASC, id ASC;
@@ -1264,7 +1274,8 @@ WHERE id = $2;
 SELECT sv.id, sv.workspace_id, sv.status, sv.serial, sv.lineage, sv.md5, sv.size,
        sv.content_key, sv.outputs, sv.force, sv.upload_digest, sv.upload_expires_at_ms,
        sv.holder, sv.lock_id, sv.created_at_ms, sv.finalized_at_ms, sv.restored_from, sv.sealed,
-       sv.sensitive_marks, sv.fenced_by, unlocked_write, origin_job, sv.client_encrypted, sv.received_md5, sv.received_size
+       sv.sensitive_marks, sv.fenced_by, unlocked_write, origin_job, sv.client_encrypted, sv.received_md5, sv.received_size,
+       sv.parent_version_id, sv.base_version_id, sv.claim_id
 FROM state_versions AS sv
 JOIN workspaces AS w ON w.current_state_version_id = sv.id
 WHERE w.id = $1;
@@ -1278,8 +1289,13 @@ WHERE w.id = $1;
 -- document: a streamed write declares them only after its content is read
 -- and its row holds placeholders until then.
 UPDATE state_versions
-SET serial = @serial, lineage = @lineage, md5 = @md5, outputs = @outputs, status = 'finalized', finalized_at_ms = @finalized_at_ms, size = @size, client_encrypted = @client_encrypted, received_md5 = @received_md5, received_size = @received_size
+SET serial = @serial, lineage = @lineage, md5 = @md5, outputs = @outputs, status = 'finalized', finalized_at_ms = @finalized_at_ms, size = @size, client_encrypted = @client_encrypted, received_md5 = @received_md5, received_size = @received_size,
+    parent_version_id = @parent_version_id
 WHERE id = @id AND status = 'pending' AND content_key = @content_key;
+
+-- name: SetVersionClaim :execrows
+UPDATE state_versions SET base_version_id = @base_version_id, claim_id = @claim_id
+WHERE id = @id AND status = 'finalized' AND claim_id = '' AND parent_version_id = @parent_version_id;
 
 -- name: SetWorkspaceCurrent :exec
 UPDATE workspaces
@@ -1295,6 +1311,13 @@ ON CONFLICT DO NOTHING;
 SELECT id, state, started_at_ms, ended_at_ms, target, error, attempt
 FROM backups
 WHERE id = $1;
+
+-- name: GetBackupStatus :one
+SELECT sqlc.embed(b), CAST(COALESCE(o.expiries, 0) AS bigint) AS expiry_count
+FROM backups b
+LEFT JOIN durable_operations o
+  ON o.start_key = sqlc.arg('prefix')::text || b.id AND o.kind = sqlc.arg('kind')
+WHERE b.id = sqlc.arg('id');
 
 -- name: RunningWork :one
 -- Reads one backup in the running state, or else one restore in the checking
@@ -4389,7 +4412,7 @@ UPDATE workspace_claims SET state = 'ended', ended_at_ms = $1 WHERE id = $2 AND 
 -- not empty, it is accepted, and it has no lease or a lease that ends after
 -- now_ms. Any other claim gives no row. The claim row stays locked FOR SHARE
 -- until the end of the transaction, so an end of the claim waits for it.
-SELECT c.id
+SELECT c.id, c.base, c.job_id, v.holder
 FROM workspace_claims AS c JOIN state_versions AS v ON v.workspace_id = c.workspace_id AND v.origin_job = c.job_id
 WHERE c.id = sqlc.arg(claim_id) AND v.id = sqlc.arg(version_id) AND c.job_id <> '' AND c.state = 'accepted'
   AND (c.lease_ends_at_ms = 0 OR c.lease_ends_at_ms > sqlc.arg(now_ms))
@@ -6482,7 +6505,11 @@ JOIN LATERAL (
     FROM workspaces AS w
     WHERE w.id = t.unit_id AND t.unit_tool = 'opentofu' AND w.deleted_at_ms IS NULL
 ) AS u ON true
-JOIN durable_operations AS o ON o.id = t.claim_operation
+-- Defense in depth: the service checks the claim token of the operation too,
+-- and the issue checks it at the issue. Match the claim token of the token row
+-- here as well, so that the store alone gives no row for a token whose claim
+-- another runner took over, also before the stored step deadline.
+JOIN durable_operations AS o ON o.id = t.claim_operation AND o.claim_token = t.claim_token
 JOIN jobs AS j ON j.id = t.job_id
 JOIN namespaces AS jn ON jn.id = j.namespace_id
 JOIN principals AS js ON js.subject COLLATE "C" = (j.body::jsonb ->> 'startedBy') AND js.deleted_at_ms IS NULL
@@ -7446,6 +7473,9 @@ UPDATE mfa_totp_factors SET sign_in_locked_until_ms = sqlc.arg('until_ms') WHERE
 UPDATE mfa_totp_factors SET failures = failures + 1
 WHERE person_id = sqlc.arg('person_id') AND pending = FALSE AND disabled = FALSE AND locked_until_ms <= sqlc.arg('at_ms')
 RETURNING *;
+
+-- name: CountNameLocks :one
+SELECT COUNT(*) FROM name_locks;
 
 -- name: EnsureNameLock :exec
 -- Makes the count of a name and a sub-key in a scope when it does not exist,

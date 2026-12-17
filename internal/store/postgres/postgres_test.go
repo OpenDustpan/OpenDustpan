@@ -50,6 +50,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 	"opendustpan.org/opendustpan/pkg/tempadmin/tempadmintest"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 // envURL names the variable holding a PostgreSQL URL for integration tests.
@@ -890,6 +891,21 @@ func TestClaimFinalizeConformance(t *testing.T) {
 	}
 
 	storetest.RunClaimFinalize(t, func(t *testing.T) storetest.ClaimFinalizeStore {
+		t.Helper()
+
+		return openAuditedWorkspaces(t, base)
+	})
+}
+
+func TestVersionHistoryConformance(t *testing.T) {
+	t.Parallel()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL conformance suite", envURL)
+	}
+
+	storetest.RunVersionHistory(t, func(t *testing.T) storetest.VersionHistoryStore {
 		t.Helper()
 
 		return openAuditedWorkspaces(t, base)
@@ -1755,6 +1771,33 @@ func (s *auditedWorkspaces) ForceClaimLease(ctx context.Context, claimID string,
 	)
 	if err != nil {
 		return fmt.Errorf("plant the lease: %w", err)
+	}
+
+	return nil
+}
+
+var _ storetest.VersionClaimForcer = (*auditedWorkspaces)(nil)
+
+// ForceVersionClaim implements storetest.VersionClaimForcer. It writes the
+// claim ID on the version row with raw SQL, in the throwaway schema of the
+// test only.
+func (s *auditedWorkspaces) ForceVersionClaim(
+	ctx context.Context, id workspace.StateVersionID, claimID string,
+) (err error) {
+	conn, err := pgx.Connect(ctx, s.url)
+	if err != nil {
+		return fmt.Errorf("connect: %w", err)
+	}
+
+	defer func() {
+		if closeErr := conn.Close(ctx); closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("close: %w", closeErr))
+		}
+	}()
+
+	_, err = conn.Exec(ctx, `UPDATE state_versions SET claim_id = $1 WHERE id = $2`, claimID, id.String())
+	if err != nil {
+		return fmt.Errorf("plant the claim: %w", err)
 	}
 
 	return nil

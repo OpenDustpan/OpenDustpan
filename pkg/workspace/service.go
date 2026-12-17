@@ -1434,7 +1434,17 @@ func (s *Service) Upload(
 	unlock := s.lockKey("upload/" + id.String())
 	defer unlock()
 
-	return s.uploadHeld(ctx, id, tok, content)
+	sv, err := s.states.GetStateVersion(ctx, id)
+	if err != nil {
+		return StateVersion{}, fmt.Errorf("upload state %s: %w", id, err)
+	}
+	return s.uploadHeld(ctx, sv, tok, content)
+}
+
+// uploadVersionReader lets SQL stores fetch the namespace with the version.
+// The namespace is used only after the capability passes.
+type uploadVersionReader interface {
+	GetUploadVersion(ctx context.Context, id StateVersionID) (StateVersion, namespace.Name, error)
 }
 
 // CheckUpload reports whether the capability tok may upload state version id
@@ -1448,6 +1458,16 @@ func (s *Service) Upload(
 func (s *Service) CheckUpload(
 	ctx context.Context, id StateVersionID, tok token.Token,
 ) (namespace.Name, error) {
+	if reader, ok := s.states.(uploadVersionReader); ok {
+		sv, ns, err := reader.GetUploadVersion(ctx, id)
+		if err != nil {
+			return "", fmt.Errorf("upload state %s: %w", id, err)
+		}
+		if capErr := sv.checkUploadCapability(tok, s.clock()); capErr != nil {
+			return "", capErr
+		}
+		return ns, nil
+	}
 	sv, err := s.states.GetStateVersion(ctx, id)
 	if err != nil {
 		return "", fmt.Errorf("upload state %s: %w", id, err)
@@ -1873,11 +1893,10 @@ func (s *Service) restoreChecked(
 		return StateVersion{}, fmt.Errorf("restore %s: %w", id, err)
 	}
 
-	// Restores of one workspace share a stripe from the retry check to the
-	// finalize. A holder that already holds the lock takes no lock below,
-	// so without the stripe two concurrent restores of the same version
-	// would both pass the check and both write a restored version. With
-	// it, the second waits and then answers the first one's version.
+	// The stripe saves a second copy on this instance. Two instances can
+	// both pass the retry check for the same holder and source. The store
+	// checks again in the finalize transaction. On ErrAlreadyRestored we
+	// discard the duplicate and look up the winning version below.
 	unlock := s.lockKey("restore/" + id.String())
 	defer unlock()
 
@@ -1946,7 +1965,7 @@ func (s *Service) releaseWithoutState(
 
 // answerDuplicateRestore answers the version that a concurrent restore of from
 // made current, after the store refused this restore as a duplicate with
-// dupErr. The duplicate wrote nothing. When the current state no longer
+// dupErr. The duplicate did not become current. When the current state no longer
 // restores from, dupErr stays the answer.
 func (s *Service) answerDuplicateRestore(
 	ctx context.Context, id ID, from StateVersionID, holder string, dupErr error,
@@ -3377,20 +3396,15 @@ func (s *Service) declareState(ctx context.Context, req declareRequest) (Pending
 	})
 }
 
-// uploadHeld is the body of Upload. The caller holds the stripe lock
-// upload/<id>. MergeStateUpload calls it for each version that it does not
-// merge, so both methods share one body.
+// uploadHeld checks the capability under the upload stripe lock, including
+// after claim resolution. Only a pending version can reach the write.
 func (s *Service) uploadHeld(
 	ctx context.Context,
-	id StateVersionID,
+	sv StateVersion,
 	tok token.Token,
 	content io.Reader,
 ) (StateVersion, error) {
-	sv, err := s.states.GetStateVersion(ctx, id)
-	if err != nil {
-		return StateVersion{}, fmt.Errorf("upload state %s: %w", id, err)
-	}
-
+	id := sv.ID
 	if checkErr := sv.checkUploadCapability(tok, s.clock()); checkErr != nil {
 		return StateVersion{}, checkErr
 	}

@@ -68,6 +68,7 @@ import (
 	"opendustpan.org/opendustpan/internal/issuersvc"
 	"opendustpan.org/opendustpan/internal/jobunits"
 	"opendustpan.org/opendustpan/internal/metrics"
+	"opendustpan.org/opendustpan/internal/outputsharesvc"
 	"opendustpan.org/opendustpan/internal/pulumijournal"
 	"opendustpan.org/opendustpan/internal/requestid"
 	"opendustpan.org/opendustpan/internal/scopeaudit"
@@ -730,6 +731,7 @@ type Server struct {
 
 // services holds the domain services that NewServer wires together.
 type services struct {
+	jobReads   *outputsharesvc.JobReads
 	namespaces *namespace.Service
 	stacks     *stack.Service
 	updates    *stack.Updates
@@ -977,6 +979,9 @@ func buildServer(cfg *settings) (*Server, error) {
 		return nil, err
 	}
 
+	if readErr := svc.addJobReads(cfg); readErr != nil {
+		return nil, readErr
+	}
 	// The worker watch does not exist yet: prepareBackground makes it in
 	// assemble. So the claims of the backup service do not go through the
 	// claim recorder of the watch. The restore service and the store checks
@@ -1312,6 +1317,7 @@ func prepareBackground(cfg *settings, svc *services) (*metrics.ServerMetrics, *a
 	cfg.watch = newWorkerWatch(cfg)
 
 	registerBlobPurgeMetrics(observed.Registry(), cfg)
+	registerNameLockMetrics(observed.Registry(), cfg)
 
 	deleted, err := newDeletedSweeper(*svc, cfg, observed)
 	if err != nil {
@@ -2084,7 +2090,7 @@ func newWorkspaceService(
 		return nil, fmt.Errorf("workspace service: %w", err)
 	}
 
-	workspaces, err := workspace.NewService(workspace.Config{
+	config := workspace.Config{
 		BlobSweep: workspace.SweepAccess{
 			Principal: sweepPrincipal, Authorizer: cfg.authorizer, Audit: sweepAudit,
 		},
@@ -2102,7 +2108,16 @@ func newWorkspaceService(
 		ManualLocks:        locks,
 		BlobGuard:          cfg.blobGuard,
 		OnDeleteWait:       blobDeleteWait(cfg.observed),
-	})
+	}
+	var workspaces *workspace.Service
+	if claims, ok := cfg.workspaceStore.(workspace.ClaimStore); ok {
+		workspaces, err = workspace.NewServiceWithClaims(config, claims)
+	} else {
+		// No silent fallback: the start log names the effective value.
+		cfg.logger.Warn("workspace store holds no apply claims: claim-base reads and merged uploads are off",
+			slog.Bool("apply_claims", false))
+		workspaces, err = workspace.NewService(config)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("workspace service: %w", err)
 	}
@@ -2303,6 +2318,7 @@ func newServices(cfg *settings, tokens *accesstoken.Service, authz identity.Auth
 		updates:     updates,
 		secrets:     secrets,
 		workspaces:  workspaces,
+		jobReads:    nil,
 		tokens:      nil, tempAdmins: nil, deleted: nil, claimSweeper: nil, access: nil, collections: nil,
 		grantExpiry: nil, placements: nil, gates: nil, stateWrite: stateWriteGates{svc: nil, guard: nil}, issuer: nil,
 	}, nil

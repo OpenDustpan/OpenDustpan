@@ -61,6 +61,18 @@ func coverageTFERoutes(tb testing.TB, namespaces *namespace.Service) []RouteRef 
 // build a Handler for its route table; no request is ever served.
 type coverageWorkspaces struct{}
 
+func (coverageWorkspaces) UploadActor(context.Context, workspace.StateVersionID) (workspace.UploadActor, error) {
+	return workspace.UploadActor{}, workspace.ErrStateVersionNotFound
+}
+
+func (rcoverageWorkspaces coverageWorkspaces) ReadStateForClaim(
+	ctx context.Context,
+	id workspace.ID,
+	_ string,
+) (workspace.StateVersion, error) {
+	return rcoverageWorkspaces.Current(ctx, id)
+}
+
 func (coverageWorkspaces) Delete(_ context.Context, _ workspace.Ref, _ audit.Entry) error {
 	return workspace.ErrNotFound
 }
@@ -219,7 +231,7 @@ func (coverageWorkspaces) BeginStateInCollection(
 	return none, workspace.ErrNotFound
 }
 
-func (coverageWorkspaces) Upload(
+func (coverageWorkspaces) MergeStateUpload(
 	_ context.Context, _ workspace.StateVersionID, _ token.Token, _ io.Reader,
 ) (workspace.StateVersion, error) {
 	var none workspace.StateVersion

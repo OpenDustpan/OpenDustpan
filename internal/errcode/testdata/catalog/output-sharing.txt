@@ -1,0 +1,3 @@
+output-sharing.conflict
+output-sharing.not-found
+output-sharing.rate-limited

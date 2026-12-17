@@ -109,6 +109,11 @@ func TestHeaderFlagsMatchTheHandler(t *testing.T) {
 
 			return probe(t, f, http.MethodPut, versionTarget, body)
 		},
+		"getRegistryLimits": func(t *testing.T) headertest.Probe {
+			t.Helper()
+
+			return probe(t, newFixture(t), http.MethodGet, base+"/limits", nil)
+		},
 		"listRegistryProviders": func(t *testing.T) headertest.Probe {
 			t.Helper()
 

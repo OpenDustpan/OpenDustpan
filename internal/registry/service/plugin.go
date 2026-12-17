@@ -565,7 +565,7 @@ func (s *Service) openPluginBlob(ctx context.Context, dl *pluginDownload) (io.Re
 	// release store refuses an archive with a size that is not positive. This
 	// check stays so that a stored row with another size opens no blob. It does
 	// not rely on the publish or on the store.
-	if dl.archive.Size <= 0 || dl.archive.Size > s.maxFile {
+	if dl.archive.Size <= 0 || dl.archive.Size > s.RequestBytes() {
 		return nil, corrupt()
 	}
 

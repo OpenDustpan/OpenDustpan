@@ -182,6 +182,7 @@ func newOutputShareRig(t *testing.T, dialect string) *outputShareRig {
 	}
 
 	checker, err := outputsharesvc.NewChecker(outputsharesvc.CheckerConfig{
+		JobReads:   nil,
 		Authorizer: authz, States: states, Namespaces: svc.Namespaces, Audit: st,
 		Logger: slog.New(slog.NewTextHandler(t.Output(), nil)), Now: nil,
 	})

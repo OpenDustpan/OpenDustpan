@@ -97,7 +97,7 @@ func UpgradeCheck(
 		return err
 	}
 
-	client, err := newBackupHTTPClient(f.caFile, "run opendustpan upgrade check again", stderr)
+	client, err := newBackupHTTPClient(f.caFile, "run opendustpan upgrade check again", f.allowTLS12, stderr)
 	if err != nil {
 		return err
 	}
@@ -149,13 +149,15 @@ func startRefusal(inspection schema.Inspection, binaryVersion string) error {
 // server to ask and the CA bundle to trust it. The token comes from
 // DUSTPAN_ADMIN_TOKEN, never from a flag.
 type upgradeCheckFlags struct {
-	server string
-	caFile string
+	server     string
+	caFile     string
+	allowTLS12 bool
 }
 
 func (f *upgradeCheckFlags) register(fs *flag.FlagSet) {
 	cli.ByFlag("server").String(fs, &f.server)
 	cli.ByFlag("ca-file").String(fs, &f.caFile)
+	cli.ByFlag("allow-tls12").Bool(fs, &f.allowTLS12)
 }
 
 // UpgradeCheckAnswer is the server answer the upgrade check compares: the
