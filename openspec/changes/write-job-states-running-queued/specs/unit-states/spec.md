@@ -12,6 +12,22 @@ When a job for a unit enters the live set, the server SHALL show running for tha
 - **WHEN** A plan-only job for the unit runs
 - **THEN** Inventory shows running while the plan-only job runs and never shows failed for it.
 
+### Requirement: derive-running-from-live-claim
+
+The server SHALL show running for a unit only while a job of the unit is running and the current operation of that job is a running durable operation with a claim owner, an unexpired claim by the database clock, and the start key of that job and its current phase.
+
+#### Scenario: claim lapses then a runner takes over
+- **WHEN** The claim of a running phase expires and a second runner takes the phase over
+- **THEN** Inventory shows no running while no claim is live, and running with the start time of the phase after the takeover.
+
+#### Scenario: restored rows without a live claim
+- **WHEN** A restored row leaves a running job whose operation has no claim owner, or an operation that is not running, or a queued job that names a live operation
+- **THEN** Inventory shows no running for the unit, and a filter by running does not match it.
+
+#### Scenario: job names the operation of another job
+- **WHEN** A running job whose claim lapsed names the live operation of another job
+- **THEN** Inventory shows no running for the unit of that job.
+
 ### Requirement: show-queued-while-job-waits
 
 While a job for a unit waits for dispatch, the server SHALL show queued for that unit.
@@ -35,6 +51,34 @@ While an apply job for a unit waits for approvals, the server SHALL show awaitin
 #### Scenario: approval rejected or denied
 - **WHEN** An apply job for the unit is rejected, denied, or times out in the approval wait
 - **THEN** Inventory shows no awaiting-approval for that job.
+
+### Requirement: read-job-waits-from-job-rows
+
+The server SHALL read queued and awaiting-approval from the stored job rows of the namespace of the unit, and SHALL show for each wait the oldest stored transition time of an open job in that state.
+
+#### Scenario: two jobs wait
+- **WHEN** Two jobs of the unit are queued and the older one is canceled
+- **THEN** ListUnits, GetUnit and QueryUnits show queued with the transition time of the job that still waits.
+
+### Requirement: filter-units-by-job-wait
+
+Where a caller filters the units of a namespace by state, the server SHALL match queued and awaiting-approval from the job rows before the page limit, and SHALL join several states with OR.
+
+#### Scenario: filter before the page limit
+- **WHEN** A caller filters by queued and locked with a page limit of one
+- **THEN** Each page holds the next unit that is queued or locked, and no page skips a match.
+
+### Requirement: refuse-job-of-another-namespace
+
+If a stored job row of another namespace names the unit ID of a unit, then the server SHALL NOT show its wait on the unit, and SHALL fail the read with no entry when a job group of another namespace reaches the store adapter.
+
+#### Scenario: restored job row of another namespace
+- **WHEN** A queued and an awaiting-approval job row of the namespace beta name the unit ID of a unit of the namespace acme
+- **THEN** ListUnits, GetUnit and QueryUnits of acme show no queued and no awaiting-approval on the unit, and a filter by either state matches no unit.
+
+#### Scenario: job group of another namespace reaches the adapter
+- **WHEN** The statement returns a job group whose namespace ID differs from the namespace ID of the unit
+- **THEN** The read returns ErrForeignJob and no entry.
 
 ### Requirement: set-failed-on-failed-change
 
@@ -102,10 +146,10 @@ When a job for a unit ends as cancelled, timed out, lost-claim or superseded, th
 
 ### Requirement: reconcile-live-states
 
-While the server starts or takes over a namespace, the server SHALL reconcile stored live states against live jobs.
+While the server starts or takes over a namespace, the server SHALL show live states only for live jobs. The server reads running, queued and awaiting-approval from the job rows and the live claims at each read, so no stored live state needs a reconcile.
 
 #### Scenario: restart clears orphan live states
-- **WHEN** The server restarts or the namespace fails over while live-state rows exist
+- **WHEN** The server restarts or the namespace fails over while job rows still say running
 - **THEN** Inventory shows no running, queued or awaiting-approval for jobs that are terminal or unknown.
 
 #### Scenario: live job keeps running

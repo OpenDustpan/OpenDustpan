@@ -478,6 +478,14 @@ func (h *Handler) registryVersions(w http.ResponseWriter, r *http.Request, _ ide
 // causes apart.
 func (h *Handler) registryServiceError(ctx context.Context, w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, registry.ErrSpoolsBusy):
+		answer, cause := errcode.New(errcode.RegistrySpoolsBusy, errcode.Quantity("retryAfterSeconds", 1))
+		if cause != nil {
+			h.writeRegistryAnswer(ctx, w, http.StatusInternalServerError, titleInternal, errcode.Internal())
+			return
+		}
+		w.Header().Set("Retry-After", "1")
+		h.writeRegistryAnswer(ctx, w, http.StatusServiceUnavailable, titleServiceUnavailable, answer)
 	case errors.Is(err, registry.ErrRevoked):
 		h.writeRegistryError(ctx, w, http.StatusConflict, err.Error(), errcode.RegistryVersionRevoked)
 	case errors.Is(err, registry.ErrNotFound), errors.Is(err, registry.ErrKeyNotFound),

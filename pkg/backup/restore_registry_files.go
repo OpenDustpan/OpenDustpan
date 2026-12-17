@@ -233,11 +233,29 @@ func RestoreRegistryFiles(
 	targetNamespaceID string,
 	store RegistryFileStore,
 ) (RestoreWarning, error) {
+	r := registryRestore{store: store, visible: nil}
+	err := r.restoreSection(ctx, section, files, targetNamespaceID)
+	if err != nil {
+		err = r.rollback(ctx, err)
+	}
+	return RestoreWarning{Code: "", Text: ""}, err
+}
+
+// registryRestore tracks successful writes across all namespace sections of
+// one attempt. Matching keys that were already present never enter visible.
+type registryRestore struct {
+	store   RegistryFileStore
+	visible []string
+}
+
+func (r *registryRestore) restoreSection(
+	ctx context.Context,
+	section *RegistryFileSection,
+	files map[string][]byte,
+	targetNamespaceID string,
+) error {
 	if section == nil {
-		return RestoreWarning{
-			Code: "",
-			Text: "",
-		}, fmt.Errorf(
+		return fmt.Errorf(
 			"missing registry file section: %w, run %s again",
 			ErrCorrupt,
 			backupCreateHint,
@@ -245,27 +263,23 @@ func RestoreRegistryFiles(
 	}
 
 	if err := checkRegistrySection(section); err != nil {
-		return RestoreWarning{Code: "", Text: ""}, err
+		return err
 	}
 
 	// Defense in depth: the restore step checks the section keys too. This
 	// check stays so that an SDK caller cannot write outside a namespace root.
 	if _, err := namespace.ParseID(targetNamespaceID); err != nil {
-		return RestoreWarning{Code: "", Text: ""}, fmt.Errorf(
+		return fmt.Errorf(
 			"restore registry files: namespace ID %q is not valid: %w",
 			targetNamespaceID, ErrCorrupt,
 		)
 	}
 
 	if err := checkRegistryFilesPresent(section, files); err != nil {
-		return RestoreWarning{Code: "", Text: ""}, err
+		return err
 	}
 
-	if err := stageRegistryFiles(ctx, section, files, targetNamespaceID, store); err != nil {
-		return RestoreWarning{Code: "", Text: ""}, err
-	}
-
-	return RestoreWarning{Code: "", Text: ""}, nil
+	return r.stageRegistryFiles(ctx, section, files, targetNamespaceID)
 }
 
 // checkRegistrySection rejects a manifest entry outside 64 lowercase hex
@@ -305,36 +319,28 @@ func checkRegistryFilesPresent(section *RegistryFileSection, files map[string][]
 
 // stageRegistryFiles hash-checks each staged file and makes it visible under
 // the target namespace ID. It keeps a pre-existing key only when the stored
-// bytes match the SHA-256 key, and it removes only the keys this restore made
-// visible when it fails.
-func stageRegistryFiles(
+// bytes match the SHA-256 key, and records each new key for rollback.
+func (r *registryRestore) stageRegistryFiles(
 	ctx context.Context,
 	section *RegistryFileSection,
 	files map[string][]byte,
 	targetNamespaceID string,
-	store RegistryFileStore,
 ) error {
-	pending, err := planRegistryWrites(ctx, section, files, targetNamespaceID, store)
+	pending, err := planRegistryWrites(ctx, section, files, targetNamespaceID, r.store)
 	if err != nil {
 		return err
 	}
 
-	var visible []string
-
 	for _, w := range pending {
 		if err := VerifyRegistryFileContent(w.hash, w.content); err != nil {
-			removeRegistryKeys(ctx, store, visible)
-
 			return fmt.Errorf("restore registry files: %w, run %s again", err, backupCreateHint)
 		}
 
-		if err := store.Write(ctx, w.key, w.content); err != nil {
-			removeRegistryKeys(ctx, store, visible)
-
+		if err := r.store.Write(ctx, w.key, w.content); err != nil {
 			return fmt.Errorf("restore registry files: write %q: %w", w.key, err)
 		}
 
-		visible = append(visible, w.key)
+		r.visible = append(r.visible, w.key)
 	}
 
 	return nil
@@ -404,12 +410,19 @@ func keepExistingRegistryKey(ctx context.Context, store RegistryFileStore, key, 
 	return true, nil
 }
 
-func removeRegistryKeys(ctx context.Context, store RegistryFileStore, keys []string) {
-	for _, key := range keys {
-		if err := store.Remove(ctx, key); err != nil {
-			continue
+// rollback tries every new key, retaining the original failure and the
+// first cleanup failure without accumulating an error per file.
+func (r *registryRestore) rollback(ctx context.Context, cause error) error {
+	var first error
+	for _, key := range r.visible {
+		if err := r.store.Remove(ctx, key); err != nil && first == nil {
+			first = fmt.Errorf("remove staged registry file %q: %w", key, err)
 		}
 	}
+	if first != nil {
+		return errors.Join(cause, first)
+	}
+	return cause
 }
 
 // RegistryFilesOf groups the registry file entries of each namespace into
@@ -483,16 +496,17 @@ func (s *RestoreService) restoreRegistryFiles(
 
 	store := liveRegistryFileStore{blobs: s.blobs, live: s.live, fence: fence, id: in.ID}
 
+	r := registryRestore{store: store, visible: nil}
 	for _, nsID := range namespaces {
 		section := manifest.RegistryFiles[nsID]
 
 		files, readErr := s.readRegistryFiles(ctx, in, nsID, section)
 		if readErr != nil {
-			return readErr
+			return r.rollback(ctx, readErr)
 		}
 
-		if _, err := RestoreRegistryFiles(ctx, &section, files, nsID, store); err != nil {
-			return fmt.Errorf("restore %s: registry files of namespace %s: %w", in.ID, nsID, err)
+		if err := r.restoreSection(ctx, &section, files, nsID); err != nil {
+			return r.rollback(ctx, fmt.Errorf("restore %s: registry files of namespace %s: %w", in.ID, nsID, err))
 		}
 	}
 
@@ -659,6 +673,10 @@ func (s liveRegistryFileStore) Remove(ctx context.Context, key string) error {
 	parsed, err := parseRegistryFileStoreKey(key)
 	if err != nil {
 		return err
+	}
+
+	if fenceErr := s.live.CheckRestoreFence(ctx, s.fence, s.id); fenceErr != nil {
+		return fmt.Errorf("check the claim before deleting registry file %q: %w", key, fenceErr)
 	}
 
 	if err := s.blobs.Delete(ctx, parsed); err != nil && !errors.Is(err, blob.ErrNotFound) {

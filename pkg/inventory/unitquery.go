@@ -50,8 +50,9 @@ type UnitQuerier interface {
 	// QueryUnits returns at most q.PageLimit() live units of q.Namespace that
 	// match q and whose ID is above q.After, in the byte order of the unit ID.
 	// PageUnits defines the result for a list of entries. A namespace that
-	// does not exist reads as an empty list. Implementations report storage
-	// failures without a dedicated value.
+	// does not exist reads as an empty list. It returns ErrForeignJob when a
+	// job row that it reads belongs to another namespace than its unit.
+	// Implementations report storage failures without a dedicated value.
 	QueryUnits(ctx context.Context, q UnitQuery) ([]Entry, error)
 }
 
@@ -68,15 +69,15 @@ func (q UnitQuery) MatchesNothing() bool {
 		return true
 	}
 
-	return q.RestrictStates && !slices.ContainsFunc(q.States, derived)
+	return q.RestrictStates && !slices.ContainsFunc(q.States, supportedState)
 }
 
-// LockedOnly reports whether q keeps only the units that have the locked
-// state. A store reads the lock columns for it. The locked state is the only
-// state that the server derives so far, so a state filter keeps the locked
-// units or none.
+// LockedOnly reports whether every matching unit must be locked.
+// A job state can independently satisfy a mixed filter.
 func (q UnitQuery) LockedOnly() bool {
-	return q.RestrictStates && slices.Contains(q.States, StateLocked)
+	return q.RestrictStates && slices.Contains(q.States, StateLocked) &&
+		!slices.Contains(q.States, StateRunning) &&
+		!slices.Contains(q.States, StateQueued) && !slices.Contains(q.States, StateAwaitingApproval)
 }
 
 // Matches reports whether e passes the filters of q. It ignores After and

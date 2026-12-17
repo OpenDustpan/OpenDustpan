@@ -45,6 +45,9 @@ const keyExpiresAt = "expires_at"
 type readToken struct {
 	value   string
 	expires time.Time
+	// given is true when the expiry came from the answer of GitHub, and false
+	// when the adapter used readTokenFallback.
+	given bool
 }
 
 // readTokenRequest asks for a token that reads the contents of one
@@ -563,13 +566,15 @@ func (f *gitHub) mintToken(ctx context.Context, name, level string) (readToken, 
 	}
 
 	expires := f.o.now().Add(readTokenFallback)
+	given := false
 
 	var at time.Time
 	if unmarshalErr := json.Unmarshal(fields[keyExpiresAt], &at); unmarshalErr == nil && !at.IsZero() {
 		expires = at
+		given = true
 	}
 
-	return readToken{value: value, expires: expires}, nil
+	return readToken{value: value, expires: expires, given: given}, nil
 }
 
 // tokenPermissions returns the permissions that a token of the level asks for.

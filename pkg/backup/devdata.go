@@ -190,7 +190,8 @@ type DevRemoval struct {
 }
 
 // DevApproverRemoval names one object of the policy model that lost a dev
-// subject from Approvers.Users.
+// subject from Approvers.Users. The strip also removes the corresponding
+// entry of Approvers.UserIDs when present. The report counts the pair once.
 type DevApproverRemoval struct {
 	// Kind is the kind of the object: approval-rule, approval-default or
 	// ownership-rule.

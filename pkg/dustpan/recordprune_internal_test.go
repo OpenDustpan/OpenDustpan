@@ -540,8 +540,8 @@ func hostileStaleFence(t *testing.T) {
 		t.Fatalf("run: %v", err)
 	}
 
-	if res.Skipped != 1 || res.Deleted != 1 {
-		t.Fatalf("result = %+v, want 1 skipped and 1 deleted", res)
+	if res.Skipped != 1 || res.Deleted != 1 || res.Batches != 2 {
+		t.Fatalf("result = %+v, want 2 batches with 1 skipped and 1 deleted", res)
 	}
 
 	if _, err := st.Records().Get(t.Context(), acme.Name, acmeID); err != nil {
@@ -758,4 +758,69 @@ func (r *failingPruneRecords) PruneExpired(
 	context.Context, namespace.Name, gate.PruneRequest, namespace.Fence, audit.Entry,
 ) ([]gate.RecordID, error) {
 	return nil, r.err
+}
+
+// A short batch still spends one of the run's batches. The next run probes
+// the now empty namespaces without spending its budget on them.
+func TestRecordPruneSharesBudgetAcrossNamespaces(t *testing.T) {
+	t.Parallel()
+	st := openRecordPruneStore(t)
+	expired := pruneNow().Add(-25 * time.Hour)
+	for i := 0; i <= maxPruneBatchesPerRun; i++ {
+		ns := createPruneNamespace(t, st, namespace.Name(fmt.Sprintf("team-%03d", i)))
+		putPruneRecord(t, st, ns, gate.PointStateWrite, expired)
+	}
+	settings := &fakeRecordRetention{item: retentionItem("24"), err: nil, calls: 0}
+	p := newTestRecordPruner(st.Records(), st, settings, pruneNow, nil)
+	first, err := p.run(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Batches != maxPruneBatchesPerRun || first.Deleted != maxPruneBatchesPerRun ||
+		first.StopReason != recordPruneStopMaxBatches {
+		t.Fatalf("first run = %+v, want the shared batch cap", first)
+	}
+	second, err := p.run(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Batches != 1 || second.Deleted != 1 || second.StopReason != recordPruneStopShortBatch {
+		t.Fatalf("second run = %+v, want the last record", second)
+	}
+}
+
+// shortThenFullRecords finishes the first namespace in one batch, then
+// keeps the second namespace busy until the run stops.
+type shortThenFullRecords struct {
+	loopRecords
+}
+
+func (r *shortThenFullRecords) PruneExpired(
+	ctx context.Context, name namespace.Name, req gate.PruneRequest, fence namespace.Fence, entry audit.Entry,
+) ([]gate.RecordID, error) {
+	ids, err := r.loopRecords.PruneExpired(ctx, name, req, fence, entry)
+	r.batch = gate.MaxPruneBatch
+	return ids, err
+}
+
+func TestRecordPruneLimitsFullBatchesAfterShortBatch(t *testing.T) {
+	t.Parallel()
+	st := openRecordPruneStore(t)
+	createPruneNamespace(t, st, "acme")
+	createPruneNamespace(t, st, "globex")
+	records := new(shortThenFullRecords)
+	records.batch = 1
+	settings := &fakeRecordRetention{item: retentionItem("24"), err: nil, calls: 0}
+	res, err := newTestRecordPruner(records, st, settings, pruneNow, nil).run(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if records.calls != maxPruneBatchesPerRun || res.Deleted != 1+(maxPruneBatchesPerRun-1)*gate.MaxPruneBatch ||
+		res.StopReason != recordPruneStopMaxBatches {
+		t.Fatalf(
+			"calls = %d, result = %+v, want one short batch and the remaining budget in full batches",
+			records.calls,
+			res,
+		)
+	}
 }

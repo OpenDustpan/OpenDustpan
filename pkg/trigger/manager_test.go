@@ -13,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/trigger"
 )
 
@@ -703,4 +704,23 @@ func TestManagerFire(t *testing.T) {
 	if len(r.disp.actors) != 2 {
 		t.Errorf("dispatcher calls = %d, want 2 (the refused callers never reach it)", len(r.disp.actors))
 	}
+}
+
+func TestManagerFireWithoutRunnerPoolKeepsTheDenial(t *testing.T) {
+	t.Parallel()
+	r := newManagerRig(t)
+	created, err := r.m.Create(t.Context(), person(ada), reqInfo(), followsInput("b", "a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.disp.err = runner.ErrPoolRequired
+	r.authz.grant(grace, "b", identity.ActionUnitRead)
+	in := trigger.FireInput{Reason: "", Location: noLocation(), IdempotencyKey: "", Request: reqInfo()}
+	id, err := r.m.Fire(t.Context(), person(grace), acme, created.ID, in)
+	wantErr(t, "fire without plan", err, identity.ErrDenied)
+	if id != "" || len(r.disp.reqs) != 0 {
+		t.Fatal("a read-only caller reached dispatch")
+	}
+	_, err = r.m.Fire(t.Context(), person(ada), acme, created.ID, in)
+	wantErr(t, "authorized fire", err, runner.ErrPoolRequired)
 }

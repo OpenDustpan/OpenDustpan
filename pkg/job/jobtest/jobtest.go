@@ -133,6 +133,22 @@ type Domain interface {
 	// wrote it. The SQL adapters run a direct update of the body column; the
 	// suite uses it to put a damaged row in the store.
 	DamageJobBody(ctx context.Context, id job.ID) error
+	// SetJobUnitID replaces the unit ID of the stored row of the job id with
+	// unitID and checks nothing, as a restore or another version of the
+	// server can leave a row: a job row names its unit by the unit ID only.
+	// The SQL adapters run a direct update of the unit_id column; the suite
+	// uses it to put a job row of one namespace on a unit of another.
+	SetJobUnitID(ctx context.Context, id job.ID, unitID string) error
+	// SetJobOperation replaces the current operation of the stored row of
+	// the job id with op and checks nothing, as a restore or another version
+	// of the server can leave a row. The SQL adapters run a direct update of
+	// the current_operation column.
+	SetJobOperation(ctx context.Context, id job.ID, op durable.ID) error
+	// SetOperationClaim writes the state, the claim owner and the claim
+	// expiry of the stored durable operation op and checks nothing, as a
+	// restore or another version of the server can leave a row. The SQL
+	// adapters run a direct update of the operation row.
+	SetOperationClaim(ctx context.Context, op durable.ID, state, owner string, expires time.Time) error
 	// AuditEntries returns the audit entries of the namespace ns, in the
 	// order of their append.
 	AuditEntries(ctx context.Context, ns namespace.Name) ([]audit.Entry, error)
@@ -256,7 +272,7 @@ func Run(t *testing.T, newHarness Factory) {
 		{"parallel creates in several namespaces, then paging returns every job", testParallelNamespaces},
 		{"parallel creates in one namespace, then paging returns every job", testParallelCreatesOneNamespace},
 	}, concurrentCases(), freezeCases(), denyStartCases(), createRuleCases(), keyRetentionCases(), reconcileCases(), approveCases(), damagedCases(), claimerCases(),
-		missingNamespaceCases(),
+		missingNamespaceCases(), inventoryCases(),
 		endClaimCases(), claimBoundCases(), claimGateCases(), claimCases(), blockedCases(), labelsCases())
 
 	runCases(t, newHarness, cases)

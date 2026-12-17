@@ -350,6 +350,28 @@ func (d *jobDomain) DamageJobBody(ctx context.Context, id job.ID) error {
 	return d.s.ExecForTest(ctx, `UPDATE jobs SET body = '{' WHERE id = ?`, string(id))
 }
 
+// SetJobUnitID implements jobtest.Domain. It writes the unit ID with no
+// check, as a restore or another version of the server leaves a row.
+func (d *jobDomain) SetJobUnitID(ctx context.Context, id job.ID, unitID string) error {
+	return d.s.ExecForTest(ctx, `UPDATE jobs SET unit_id = ? WHERE id = ?`, unitID, string(id))
+}
+
+// SetJobOperation implements jobtest.Domain. It writes the operation with no
+// check, as a restore or another version of the server leaves a row.
+func (d *jobDomain) SetJobOperation(ctx context.Context, id job.ID, op durable.ID) error {
+	return d.s.ExecForTest(ctx, `UPDATE jobs SET current_operation = ? WHERE id = ?`, string(op), string(id))
+}
+
+// SetOperationClaim implements jobtest.Domain. It writes the claim with no
+// check, as a restore or another version of the server leaves a row.
+func (d *jobDomain) SetOperationClaim(
+	ctx context.Context, op durable.ID, state, owner string, expires time.Time,
+) error {
+	return d.s.ExecForTest(ctx,
+		`UPDATE durable_operations SET state = ?, claim_owner = ?, claim_expires_at_ms = ? WHERE id = ?`,
+		state, owner, expires.UnixMilli(), string(op))
+}
+
 // createPlacedStack makes st and puts it in a collection: the stores refuse
 // the state writes of a stack in no collection.
 func (d *jobDomain) createPlacedStack(ctx context.Context, st stack.Stack, fence namespace.Fence) error {

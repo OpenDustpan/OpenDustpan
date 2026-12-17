@@ -271,7 +271,7 @@ func TestDevStripCoversEveryPrincipalColumn(t *testing.T) {
 
 // devFieldDecisions lists the fields of the objects of the policy model that
 // name a principal or hold the Cedar text that can name one. The strip edits
-// Approvers.Users in the kinds approval-rule, approval-default and
+// Approvers.Users and Approvers.UserIDs in approval-rule, approval-default and
 // ownership-rule. It does not edit Cedar text: after the strip no principal
 // matches a dev subject, and the sign-in refusal stops a dev person from
 // coming back, so the text grants no authority to a dev person.
@@ -280,13 +280,13 @@ func TestDevStripCoversEveryPrincipalColumn(t *testing.T) {
 var devFieldDecisions = map[string]devDecision{
 	"ApprovalRule.Approvers": {
 		strip:  true,
-		reason: "Users loses the dev subjects; Groups and UnitOwners are not subjects",
+		reason: "remove each dev subject and its ID from Users and UserIDs",
 	},
 	"ApprovalDefault.Approvers": {
 		strip:  true,
-		reason: "Users loses the dev subjects; Groups and UnitOwners are not subjects",
+		reason: "remove each dev subject and its ID from Users and UserIDs",
 	},
-	"OwnershipRule.Approvers": {strip: true, reason: "Users loses the dev subjects; Groups are not subjects"},
+	"OwnershipRule.Approvers": {strip: true, reason: "remove each dev subject and its ID from Users and UserIDs"},
 	"ApprovalDefault.Unless": {
 		strip:  false,
 		reason: "Cedar text; no principal matches a dev subject after the strip",
@@ -361,21 +361,15 @@ func checkFieldDecisions(t *testing.T) {
 	}
 }
 
-// checkApproverSubjectFields proves that Approvers.Users is the only field of
-// Approvers that holds subjects.
+// checkApproverSubjectFields checks both lists that the strip must edit.
 func checkApproverSubjectFields(t *testing.T) {
 	t.Helper()
 
-	subjects := []string{}
-
-	for field := range reflect.TypeFor[gate.Approvers]().Fields() {
-		if field.Type == reflect.TypeFor[[]string]() && field.Name == "Users" {
-			subjects = append(subjects, field.Name)
+	for _, name := range []string{"Users", "UserIDs"} {
+		field, ok := reflect.TypeFor[gate.Approvers]().FieldByName(name)
+		if !ok || field.Type != reflect.TypeFor[[]string]() {
+			t.Errorf("the strip needs Approvers.%s of type []string", name)
 		}
-	}
-
-	if !slices.Equal(subjects, []string{"Users"}) {
-		t.Errorf("Approvers fields of subjects = %v, want [Users]; decide the new field in the strip", subjects)
 	}
 }
 
@@ -385,10 +379,9 @@ func checkApproverFieldNames(t *testing.T) {
 	t.Helper()
 
 	for field := range reflect.TypeFor[gate.Approvers]().Fields() {
-		// UserIDs is always nil until the config service sets it; the lockstep
-		// strip lands with the task that sets it.
 		switch name := field.Name; name {
-		case "Groups", "GroupIDs", "Users", "UnitOwners", "UserIDs":
+		case "Users", "UserIDs", "Groups", "GroupIDs", "UnitOwners":
+			// Strip Users and UserIDs together. Keep the groups and owner flag.
 		default:
 			t.Errorf("Approvers has the new field %s: decide it in the strip and in this test", name)
 		}
