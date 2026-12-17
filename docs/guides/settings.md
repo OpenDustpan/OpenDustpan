@@ -127,7 +127,9 @@ applies at once (`apply` is `live`). The key has `mayReduceSecurity` set, so a
 change needs a fresh sign-in.
 
 A record that exists keeps its end time. A new record ends after the limit, or
-at the maximum of the token policy when that is shorter.
+at the maximum of the token policy when that is shorter. The creation audit
+entry records the session setting in seconds under `session-limit-seconds`.
+For example, a setting of `1500ms` appears as `1.5`.
 
 A stored value that the server cannot read as a duration in this range stops
 the creation of a new record. To delete such a value, stop the server and run

@@ -40,7 +40,7 @@ func (w writeWorkspaces) BeginStateInCollection(
 	return w.begin(ctx, id, holder, in)
 }
 
-func (w writeWorkspaces) Upload(
+func (w writeWorkspaces) MergeStateUpload(
 	ctx context.Context, id workspace.StateVersionID, tok token.Token, content io.Reader,
 ) (workspace.StateVersion, error) {
 	return w.upload(ctx, id, tok, content)

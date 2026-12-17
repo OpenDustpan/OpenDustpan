@@ -1,0 +1,3 @@
+package orphantest
+
+func Run() {}

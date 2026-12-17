@@ -537,7 +537,7 @@ func (s *service) create(
 
 	j := s.newJob(a, &decided{source: source, req: req, spec: spec, kinds: kinds, gates: gates, bg: bg})
 
-	e, err := s.entry(a, req, &j)
+	e, err := s.entry(a, req, &j, decision.PolicyVersion)
 	if err != nil {
 		return Job{}, false, err
 	}
@@ -776,9 +776,9 @@ func requestHash(source SourceKind, req *StartRequest) string {
 }
 
 // entry returns the audit entry of the start of j: the principal, the start
-// action, the unit, and the job ID, the source and the operation in its
-// changes.
-func (s *service) entry(a Actor, req *StartRequest, j *Job) (audit.Entry, error) {
+// action, the unit, and the job ID, source, operation and any policy version
+// in its changes.
+func (s *service) entry(a Actor, req *StartRequest, j *Job, policyVersion string) (audit.Entry, error) {
 	actions, err := StartRequirements(j.Spec, j.BreakGlass)
 	if err != nil {
 		return audit.Entry{}, err
@@ -810,7 +810,7 @@ func (s *service) entry(a Actor, req *StartRequest, j *Job) (audit.Entry, error)
 	return audit.Entry{
 		At: s.now().UTC(), Namespace: j.Spec.Unit.Namespace(), Subject: a.Principal.Subject, IDPSubject: "",
 		TokenID: a.Principal.TokenID, Action: string(actions[0].Action), Object: j.Spec.Unit.String(), Version: "",
-		ValuePath: "", ValueCount: nil, Changes: startChanges(j), SourceIP: req.SourceIP,
+		ValuePath: "", ValueCount: nil, Changes: startChanges(j, policyVersion), SourceIP: req.SourceIP,
 		UserAgent: req.UserAgent, Channel: channel, Kind: kind, Outcome: audit.OutcomeSuccess,
 		RequestID: req.RequestID, ObjectID: j.Spec.Unit.UnitID(), PrevHash: "", Hash: "", Sequence: 0,
 		FenceVersion: 0, PrincipalKind: string(a.Principal.Kind), JobID: "", Reason: reason,
@@ -843,11 +843,17 @@ func agentSessionOf(ref AgentRef, _ audit.Channel) string {
 
 // startChanges returns the changes of the audit entry of a start. The agent
 // of the start lives in the agent block of the entry, never in a change key.
-func startChanges(j *Job) []audit.Change {
+func startChanges(j *Job, policyVersion string) []audit.Change {
 	changes := []audit.Change{
 		{Key: "job", Old: nil, New: string(j.ID), Layer: "", TakesEffect: ""},
 		{Key: "source", Old: nil, New: string(j.Source), Layer: "", TakesEffect: ""},
 		{Key: "operation", Old: nil, New: string(j.Spec.Operation), Layer: "", TakesEffect: ""},
+	}
+
+	if policyVersion != "" {
+		changes = append(changes, audit.Change{
+			Key: "policy-version", Old: nil, New: policyVersion, Layer: "", TakesEffect: "",
+		})
 	}
 
 	if j.Spec.Purpose != PurposeNone {

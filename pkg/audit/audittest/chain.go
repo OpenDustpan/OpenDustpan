@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -79,6 +80,7 @@ func RunChain(t *testing.T, newStore ChainFactory) {
 		name string
 	}{
 		{name: "a new store keeps the chain on from the first entry", test: testChainDefaultOn},
+		{name: "an oversized user agent leaves the chain head unchanged", test: testChainUserAgentLimit},
 		{name: "a missing chain state row is ErrChainStateMissing", test: testChainStateMissing},
 		{name: "an end entry closes the chain and later entries hold no hash", test: testChainEnd},
 		{name: "a start entry holds the digest of the earlier entries", test: testChainStartDigest},
@@ -248,6 +250,37 @@ func listScope(t *testing.T, s ChainStore, ns namespace.Name) []audit.Entry {
 	}
 
 	return out
+}
+
+func testChainUserAgentLimit(t *testing.T, ts ChainTestStore) {
+	t.Helper()
+
+	tl := newTimeline(t, ts.Store)
+	fence := tl.ns.Fence()
+	first := newEntry(tl.ns.Name, "admin", "at-limit", tl.tick())
+	first.UserAgent = strings.Repeat("a", audit.MaxUserAgentLen-len("é")) + "é"
+	head := appendEntry(t, ts.Store, fence, first)
+	checkFirstEntry(t, head)
+
+	over := newEntry(tl.ns.Name, "admin", "over-limit", tl.tick())
+	over.UserAgent = first.UserAgent + "x"
+
+	if _, err := ts.Store.Append(t.Context(), fence, over); !errors.Is(err, audit.ErrInvalidEntry) {
+		t.Fatalf("append user agent one byte over limit: got %v, want ErrInvalidEntry", err)
+	}
+
+	got := listScope(t, ts.Store, tl.ns.Name)
+	if len(got) != 1 || got[0].Hash != head.Hash || got[0].Sequence != head.Sequence {
+		t.Fatal("refusal changed the chain head")
+	}
+
+	if got[0].UserAgent != first.UserAgent {
+		t.Fatal("stored user agent differs at the byte limit")
+	}
+
+	next := tl.append(1)[0]
+	checkValidChain(t, []audit.Entry{head, next})
+	wantValid(t, check(t, ts.Store, tl.ns.Name))
 }
 
 func testChainDefaultOn(t *testing.T, ts ChainTestStore) {

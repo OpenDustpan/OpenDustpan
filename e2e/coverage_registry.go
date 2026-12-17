@@ -38,7 +38,7 @@ func (coverageRegistryService) OpenFile(
 	return 0, nil, registry.ErrNotFound
 }
 
-func (coverageRegistryService) ModuleReleases(
+func (coverageRegistryService) IndexedModuleReleases(
 	context.Context, registry.Address,
 ) ([]registry.Release, error) {
 	return nil, registry.ErrNotFound
@@ -95,7 +95,6 @@ func coverageRegistryRoutes(tb testing.TB) []RouteRef {
 		Service:        svc,
 		Authenticator:  coverageAuthenticator{},
 		Authorizer:     coverageAuthorizer{},
-		MaxUploadBytes: registryservice.DefaultMaxArchiveBytes,
 		Audit:          coverageAuditStore{},
 		Namespaces:     coverageRegistryNamespaces{},
 		OnAuditFailure: nil,
@@ -134,6 +133,8 @@ func (coverageRegistryNamespaces) Get(context.Context, namespace.Name) (namespac
 // them: a CI job or a client of the API does. The steps of TestRegistryTofuInit
 // call each of them, and OpenTofu then installs what they published.
 func registryAllowEntries() []AllowEntry {
+	const limitsTest = "TestRegistryEffectiveLimits"
+	const limitsWhy = "Client route: no CLI calls it. TestRegistryEffectiveLimits checks the bounds against refused publishes."
 	const (
 		base = "/api/dustpan/v1/namespaces/{namespace}/registry"
 		test = "TestRegistryTofuInit"
@@ -142,9 +143,6 @@ func registryAllowEntries() []AllowEntry {
 		moduleTest = "TestRegistryModuleTofuInit"
 		moduleWhy  = "Client route: no CLI calls it. The steps of TestRegistryModuleTofuInit call it, and OpenTofu downloads what it published."
 
-		moduleProtocol    = "/v1/modules/{namespace}/{name}/{system}"
-		moduleProtocolWhy = "OpenTofu calls it on init, but only on the registry host. The steps of TestRegistryModuleTofuInit run the real CLI against it."
-
 		protocol    = "/v1/providers/{namespace}/{type}"
 		protocolWhy = "OpenTofu calls it on init, but only on the registry host. The steps of TestRegistryTofuInit run the real CLI against it."
 	)
@@ -152,6 +150,7 @@ func registryAllowEntries() []AllowEntry {
 	return []AllowEntry{
 		{Method: http.MethodPost, Path: base + "/uploads", CoveringTest: test, Reason: why},
 		{Method: http.MethodPut, Path: base + "/providers/{name}/versions/{version}", CoveringTest: test, Reason: why},
+		{Method: http.MethodGet, Path: base + "/limits", CoveringTest: limitsTest, Reason: limitsWhy},
 		{Method: http.MethodGet, Path: base + "/providers", CoveringTest: test, Reason: why},
 		{Method: http.MethodGet, Path: base + "/providers/{name}/versions", CoveringTest: test, Reason: why},
 		{Method: http.MethodGet, Path: base + "/providers/{name}/versions/{version}", CoveringTest: test, Reason: why},
@@ -185,6 +184,16 @@ func registryAllowEntries() []AllowEntry {
 			Reason:       protocolWhy,
 		},
 		{Method: http.MethodGet, Path: protocol + "/{version}/files/{sha256}", CoveringTest: test, Reason: protocolWhy},
+	}
+}
+
+func registryModuleProtocolEntries() []AllowEntry {
+	const (
+		moduleTest        = "TestRegistryModuleTofuInit"
+		moduleProtocol    = "/v1/modules/{namespace}/{name}/{system}"
+		moduleProtocolWhy = "OpenTofu calls it on init, but only on the registry host. The steps of TestRegistryModuleTofuInit run the real CLI against it."
+	)
+	return []AllowEntry{
 		{
 			Method:       http.MethodGet,
 			Path:         moduleProtocol + "/versions",
@@ -233,5 +242,45 @@ func registryMirrorAllowEntries() []AllowEntry {
 	return []AllowEntry{
 		{Method: http.MethodGet, Path: base + "/index.json", CoveringTest: test, Reason: why},
 		{Method: http.MethodGet, Path: base + "/{file}", CoveringTest: test, Reason: why},
+	}
+}
+
+// OpenTofu and Pulumi never administer releases. TestRegistryProviderLifecycle
+// checks the operator calls over TLS and verifies each against the recorder.
+func registryLifecycleAllowEntries() []AllowEntry {
+	const (
+		list = "/api/dustpan/v1/namespaces/{namespace}/registry/releases"
+		item = list + "/{kind}/{name}/{version}"
+		test = "TestRegistryProviderLifecycle"
+		why  = "Operator route outside the OpenTofu and Pulumi protocols. The TLS test checks the state and download."
+	)
+
+	return []AllowEntry{
+		{Method: http.MethodGet, Path: list, CoveringTest: test, Reason: why},
+		{Method: http.MethodGet, Path: item, CoveringTest: test, Reason: why},
+		{Method: http.MethodPost, Path: item + "/deprecate", CoveringTest: test, Reason: why},
+		{Method: http.MethodPost, Path: item + "/yank", CoveringTest: test, Reason: why},
+		{Method: http.MethodPost, Path: item + "/revoke", CoveringTest: test, Reason: why},
+	}
+}
+
+// CheckRegistryLifecycleCoverage requires a successful request for every
+// release route covered outside the CLI matrix.
+func CheckRegistryLifecycleCoverage(tb testing.TB, entries []Entry) {
+	tb.Helper()
+
+	for _, route := range registryLifecycleAllowEntries() {
+		reached := false
+		for i := range entries {
+			e := &entries[i]
+			if e.Status >= http.StatusOK && e.Status < http.StatusMultipleChoices &&
+				e.Method == route.Method && matchPattern(route.Path, e.Path) {
+				reached = true
+				break
+			}
+		}
+		if !reached {
+			tb.Errorf("no successful request for %s %s", route.Method, route.Path)
+		}
 	}
 }

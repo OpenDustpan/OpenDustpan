@@ -21,6 +21,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/job/jobtest"
 	"opendustpan.org/opendustpan/pkg/manuallock"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/principal"
 )
 
 // TestMemConformance runs the suite against the reference adapter in
@@ -127,6 +128,8 @@ type memDB struct {
 	failAudit bool
 	// units maps a unit ID to the unit in the inventory, under its current name.
 	units map[string]collection.UnitRef
+	// members maps a group ID to its only member.
+	members map[string]string
 	// principals maps the subject of a principal to its kind. The check of a
 	// destroy approval reads the kind of the approver here.
 	principals map[string]identity.Kind
@@ -148,6 +151,7 @@ func newMemDB() *memDB {
 		audit:      map[namespace.Name][]audit.Entry{},
 		locks:      map[string]manuallock.Lock{},
 		units:      map[string]collection.UnitRef{},
+		members:    map[string]string{},
 		principals: map[string]identity.Kind{},
 		failAudit:  false,
 	}
@@ -163,6 +167,35 @@ func (m *memDB) CreatePrincipal(_ context.Context, subject string, kind identity
 	}
 
 	m.principals[subject] = kind
+
+	return nil
+}
+
+// CreateGroupWithMember implements jobtest.Domain. Each fixture group has one member.
+func (m *memDB) CreateGroupWithMember(_ context.Context, _, subject string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if _, ok := m.principals[subject]; !ok {
+		return "", principal.ErrNotFound
+	}
+
+	id := ident.NewID("grp-")
+	m.members[id] = subject
+
+	return id, nil
+}
+
+// RemoveGroupMember implements jobtest.Domain.
+func (m *memDB) RemoveGroupMember(_ context.Context, groupID, subject string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if member, ok := m.members[groupID]; !ok || member != subject {
+		return principal.ErrNotFound
+	}
+
+	delete(m.members, groupID)
 
 	return nil
 }

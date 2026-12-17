@@ -1,6 +1,7 @@
 package inventory
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,6 +32,8 @@ const errOutputsStateMoved = "the state of the unit changed during the read: sen
 //
 // Contract: never remove or rename these fields.
 type unitOutputsDocument struct {
+	// UpdateRunning reports whether a producer update was running at selection.
+	UpdateRunning bool `json:"updateRunning"`
 	// Tool is the tool of the unit, for example "pulumi" or "opentofu".
 	Tool string `json:"tool"`
 	// UnitID is the stable ID of the unit.
@@ -77,11 +80,23 @@ func (h *Handler) outputRoutes() []Route {
 
 // resolveOutputsUnit returns the unit reference of the live unit whose stable
 // ID is in the path. A unit of another namespace than the path gives the
-// error of an unknown unit.
+// error of an unknown unit. A job that is refused here gets the same 404, and
+// the refusal gets a denied audit entry.
 func (h *Handler) resolveOutputsUnit(_ http.ResponseWriter, r *http.Request) (identity.Object, error) {
-	entry, err := h.units.GetUnit(r.Context(), r.PathValue("unit_id"))
+	ctx, path, id := r.Context(), r.PathValue("namespace"), r.PathValue("unit_id")
+	p, job := route.JobCaller(ctx)
+	if job {
+		if h.outputs == nil {
+			return identity.Object{}, coreinventory.ErrUnitNotFound
+		}
+		if err := h.outputs.JobScope(ctx, p, path, id); err != nil {
+			return identity.Object{}, coreinventory.ErrUnitNotFound
+		}
+	}
+	entry, err := h.units.GetUnit(ctx, id)
 	if err != nil {
 		if errors.Is(err, coreinventory.ErrUnitNotFound) {
+			h.jobRefusal(ctx, path, id)
 			return identity.Object{}, coreinventory.ErrUnitNotFound
 		}
 
@@ -93,11 +108,20 @@ func (h *Handler) resolveOutputsUnit(_ http.ResponseWriter, r *http.Request) (id
 		return identity.Object{}, err
 	}
 
-	if obj.Namespace().String() != r.PathValue("namespace") {
+	if obj.Namespace().String() != path {
+		h.jobRefusal(ctx, path, id)
 		return identity.Object{}, coreinventory.ErrUnitNotFound
 	}
 
 	return obj, nil
+}
+
+// jobRefusal records the denied entry of a job read of a unit that does not
+// exist in the namespace of the path. A person gets the entry of the route.
+func (h *Handler) jobRefusal(ctx context.Context, path, id string) {
+	if p, job := route.JobCaller(ctx); job && h.outputs != nil {
+		h.outputs.JobRefusal(ctx, p, path, id, outputshare.CheckProducer)
+	}
 }
 
 // getOutputs answers GET on the outputs route with the root outputs of the
@@ -121,7 +145,7 @@ func (h *Handler) getOutputs(w http.ResponseWriter, r *http.Request, p identity.
 		return
 	}
 
-	result, err := h.outputs.Read(ctx, p, obj.WithUnitID(entry.UnitID))
+	result, err := h.outputs.Read(h.guard.WithOutputRead(ctx, r), p, obj.WithUnitID(entry.UnitID))
 	if err != nil {
 		h.writeOutputsError(w, r, p, obj, err)
 
@@ -129,7 +153,8 @@ func (h *Handler) getOutputs(w http.ResponseWriter, r *http.Request, p identity.
 	}
 
 	doc := unitOutputsDocument{
-		Tool: entry.Tool, UnitID: entry.UnitID, StateID: result.StateID,
+		UpdateRunning: result.UpdateRunning,
+		Tool:          entry.Tool, UnitID: entry.UnitID, StateID: result.StateID,
 		Outputs: make([]unitOutputEntry, 0, len(result.Outputs)),
 	}
 
@@ -154,9 +179,26 @@ func (h *Handler) writeOutputsError(
 ) {
 	ctx := r.Context()
 
+	var denied *outputshare.DeniedError
 	switch {
+	case errors.Is(err, outputsharesvc.ErrJobReadLimited):
+		h.writeFailure(
+			ctx,
+			w,
+			problem.New(
+				http.StatusTooManyRequests,
+				errcode.OutputSharingRateLimited,
+				"Too many denied output reads. Check the producer sharing rules before you retry.",
+			),
+		)
 	case errors.Is(err, outputshare.ErrUnknownProducer):
 		h.writeError(ctx, w, coreinventory.ErrUnitNotFound)
+	case errors.As(err, &denied) && denied.Check == outputshare.CheckRule:
+		h.writeFailure(ctx, w, problem.New(
+			http.StatusForbidden,
+			errcode.AccessDenied,
+			"No sharing rule allows this job to read outputs. Run GET /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/sharing-rules on the producer.",
+		))
 	case errors.Is(err, outputshare.ErrClientEncrypted):
 		h.writeFailure(ctx, w, problem.New(http.StatusConflict, errcode.UnitClientEncrypted, clientEncryptedMessage))
 	case errors.Is(err, outputsharesvc.ErrNoState):

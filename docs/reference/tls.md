@@ -1,8 +1,8 @@
 # TLS versions
 
-The listener of OpenDustpan uses TLS 1.3 by default. Outgoing connections of the server
-accept TLS 1.2 or later until the release that applies the policy to them. An
-operator can allow TLS 1.2 on the listener with `--allow-tls12`. TLS 1.2 is the
+The listener of OpenDustpan uses TLS 1.3 by default. PostgreSQL and S3 connections
+also require TLS 1.3 when they use TLS. Set `--allow-tls12` to allow TLS 1.2
+on all three. TLS 1.2 is the
 lowest version. No setting allows TLS 1.1 or TLS 1.0.
 
 The server never retries a connection with TLS 1.2 by itself. A handshake that
@@ -20,7 +20,7 @@ them. A change takes effect at the next start of the server.
 
 | Setting | Flag | Variable | File key | Default |
 | --- | --- | --- | --- | --- |
-| Allow TLS 1.2 on the listener | `--allow-tls12` | `DUSTPAN_ALLOW_TLS12` | `tls.allowTLS12` | `false` |
+| Allow TLS 1.2 on all covered connections | `--allow-tls12` | `DUSTPAN_ALLOW_TLS12` | `tls.allowTLS12` | `false` |
 | Keys of destinations for TLS 1.2 | `--tls12-destinations` | `DUSTPAN_TLS12_DESTINATIONS` | `tls.tls12Destinations` | empty |
 
 The settings resource of the installation shows the effective value and the
@@ -30,13 +30,38 @@ source of each setting. Read it with `GET /api/dustpan/v1/settings`.
 
 | Setting | Connections |
 | --- | --- |
-| `--allow-tls12` | The listener of the server. |
-| `--tls12-destinations` | No connection yet. The server checks each key at start. A key does not change the listener. |
+| `--allow-tls12` | The listener, PostgreSQL, the S3 blob store and the S3 backup target. |
+| `--tls12-destinations` | The listed PostgreSQL hosts and S3 endpoints. A key does not change the listener. |
 
-On the server, only the listener reads the TLS version policy. The
-destination key is checked at start, and no outgoing connection reads it yet.
-Each outgoing connection of the server accepts TLS 1.2 or later until the release that
-applies the policy to it.
+Each PostgreSQL host has its own key, including a fallback host.
+The version policy applies only to TLS connections.
+Other outgoing connections of the server still accept TLS 1.2 or later.
+
+`opendustpan host create-temp-admin` opens the database with the same rule.
+It takes `--allow-tls12` and `--tls12-destinations`, with the same variables
+and file keys as `serve`. Give it the same values as the server.
+
+### PostgreSQL URLs that can fall back to plain text
+
+With `sslmode=prefer` and `sslmode=allow`, the database client also tries a
+connection without TLS. A URL with no `sslmode` gets `prefer`. With these
+modes, a TLS handshake that fails on the version can give a plain-text
+connection with no error. So `serve`, `host create-temp-admin` and the SDK
+refuse these URLs and stop before they open the database:
+
+```
+the database URL uses sslmode prefer for host db.example:5432, which can fall back to plain text.
+Set sslmode=verify-full in the database URL, with sslrootcert=<file> for a private CA.
+To accept a connection without verified TLS, set sslmode=disable, require or verify-ca
+```
+
+Set `sslmode=verify-full` in the database URL. For a private CA, add
+`sslrootcert=<file>`. The modes `verify-ca`, `require` and `disable` do not
+fall back, so the server accepts them, but they do not verify the server.
+
+When the URL names two or more hosts that require TLS 1.3, the database
+client does not say which host refused the version. The error then names
+each of these hosts. Add the key of the host that speaks only TLS 1.2.
 
 ## CLI connections
 

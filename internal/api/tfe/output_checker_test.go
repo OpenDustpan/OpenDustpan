@@ -65,6 +65,7 @@ func newTestOutputCheckerWith(
 	t.Helper()
 
 	checker, err := outputsharesvc.NewChecker(outputsharesvc.CheckerConfig{
+		JobReads:   nil,
 		Authorizer: authz, States: states, Namespaces: newTestNamespaces(t), Audit: newTestAudit(),
 		Logger: slog.New(slog.DiscardHandler), Now: nil,
 	})

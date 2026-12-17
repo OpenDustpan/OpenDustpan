@@ -25,6 +25,14 @@ const OpenInstallationList = "0.0.0.0/0,::/0"
 func SeedInstallationList(tb testing.TB, st *sqlite.Store, value string) {
 	tb.Helper()
 
+	SeedInstallationSetting(tb, st, ipallow.SettingInstallation, value)
+}
+
+// SeedInstallationSetting writes one installation setting of the IP allowlist
+// straight into the settings store of st, below the PATCH check.
+func SeedInstallationSetting(tb testing.TB, st *sqlite.Store, key, value string) {
+	tb.Helper()
+
 	reg, err := setting.NewRegistry(ipallow.SettingDeclarations())
 	if err != nil {
 		tb.Fatalf("registry: %v", err)
@@ -39,7 +47,7 @@ func SeedInstallationList(tb testing.TB, st *sqlite.Store, value string) {
 		tb.Context(), setting.InstallationScope(), namespace.Fence{Namespace: "", FailoverVersion: 0},
 		setting.ChangeInput{
 			Registry: reg, Static: nil,
-			Patch: setting.Patch{{Key: ipallow.SettingInstallation, Value: value, Delete: false}},
+			Patch: setting.Patch{{Key: key, Value: value, Delete: false}},
 			Entry: audit.Entry{
 				At: time.UnixMilli(1), Namespace: audit.ServerScope, Subject: "admin", IDPSubject: "", TokenID: "",
 				Action: string(identity.ActionServerManageSettings), Object: audit.ServerScope.String(),
@@ -52,6 +60,6 @@ func SeedInstallationList(tb testing.TB, st *sqlite.Store, value string) {
 		},
 	)
 	if err != nil {
-		tb.Fatalf("store the installation list: %v", err)
+		tb.Fatalf("store the installation setting %s: %v", key, err)
 	}
 }

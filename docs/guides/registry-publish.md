@@ -16,6 +16,28 @@ rules, see [Publish a provider or a module to the private registry](private-regi
   `terraform-provider-payments_1.0.0_manifest.json`. List the manifest file in
   the checksums file.
 
+## Check the limits before you upload
+
+Use a token with `registry:read` on the namespace. Replace the host and
+`acme` with your server and namespace.
+
+```sh
+curl -H "Authorization: token $DUSTPAN_TOKEN" https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/limits
+```
+
+The server returns a number (`value`) and a unit (`unit`) for each limit.
+If you get 403, ask the namespace administrator for `registry:read` and
+run the command again.
+
+| Field | What the server checks | Limit |
+| --- | --- | --- |
+| `request` | One file per upload | 536870912 bytes (512 MiB) |
+| `unpacked` | All files in one unpacked archive | 67108864 bytes (64 MiB) |
+| `files` | Files in one archive | 1024 files |
+| `file` | One unpacked file | 16777216 bytes (16 MiB) |
+| `expansion` | Unpacked bytes divided by compressed bytes as the server reads the archive | 100 to 1 |
+| `manifest` | The separate manifest file | 65536 bytes (64 KiB) |
+
 ## Step 1: upload the four files
 
 Upload each file. Each answer holds an upload token:

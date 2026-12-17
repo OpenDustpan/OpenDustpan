@@ -36,6 +36,7 @@ The names are:
 | `store-read-only` | The database refuses writes, for example an old primary after a failover. |
 | `blob` | The blob store does not answer. The `api` component runs this check. |
 | `binary-minimum` | The binary is older than the minimum version of the schema. |
+| `chain-gate` | The API cannot read the stored audit chain state in time, or reads a state other than `on` or `off`. Or the `--audit-chain` setting differs from the stored state, and no change waits for approval. The log entry `audit chain readiness check failed` names the reason, the setting and the stored state. `opendustpan audit-chain status --server https://dustpan.example` shows the stored state. |
 | `claim-loop` | The claim loop of the `worker` component did not run in the last 2 claim intervals. |
 | `draining` | The process stops. The body then holds `status` and `failed` only, and the header `Retry-After` names the drain time. |
 
@@ -65,7 +66,7 @@ Kubernetes ignores `HEALTHCHECK` and uses its own probes.
 It needs `Authorization: Bearer <token>`.
 It declares the action `server:observe` on the object `@server`.
 An administrator holds the action.
-A request without a token answers 401.
+A request without a token answers 401. A valid token without `server:observe` gets 403.
 The media type is `text/plain; version=0.0.4`.
 
 ```sh
@@ -243,8 +244,11 @@ or renewed a claim, on the clock of the store.
 `dustpan_oldest_unclaimed_operation_age_seconds` holds the seconds that the
 oldest unclaimed durable operation or due schedule waits, or 0 when none
 waits. Alert when either gauge keeps growing: no worker takes the work.
-`dustpan_job_claim_poll_skipped_total` counts the operations that one claim
-poll skipped past its bound. Alert when it keeps growing.
+`dustpan_job_claim_poll_skipped_total` starts at zero on each server.
+When a job poll skips 64 operations and returns no work, the counter rises
+by 64. It counts the operations the poll examined and skipped. It does
+not measure queue length. If the count keeps growing, look for
+`the claim skipped an operation` in the server log and check the job IDs.
 
 ## Monitor name lock rows
 

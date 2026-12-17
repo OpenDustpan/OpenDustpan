@@ -246,6 +246,12 @@ func (r *run) deliver(ctx context.Context, sender notify.Sender, m notify.Messag
 		return ""
 	}
 
+	// If shutdown interrupted the send, leave the delivery for the next
+	// holder of the lease. A timeout of the sender alone counts as an attempt.
+	if err := ctx.Err(); err != nil && errors.Is(sendErr, err) {
+		return ""
+	}
+
 	class := notify.Class(sendErr)
 	if next, ok := notify.RetryAt(r.dlv.Attempts+1, r.now, sendErr); ok {
 		r.pending(ctx, next, sendErr)

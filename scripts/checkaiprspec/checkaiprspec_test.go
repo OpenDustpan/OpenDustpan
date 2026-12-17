@@ -100,8 +100,18 @@ func runCheck(
 func runCheckInRoot(t *testing.T, dir string) (string, error) {
 	t.Helper()
 
+	return runScriptInRoot(t, dir, readScript(t))
+}
+
+// runScriptInRoot runs the given script text with dir as the repo root. The
+// caller writes body.md and commits.txt in dir first. This variant lets a
+// test run a changed copy of the script, such as one with an added list
+// entry.
+func runScriptInRoot(t *testing.T, dir, script string) (string, error) {
+	t.Helper()
+
 	cmd := exec.CommandContext(t.Context(), "bash", "-s")
-	cmd.Stdin = strings.NewReader(readScript(t))
+	cmd.Stdin = strings.NewReader(script)
 	cmd.Env = []string{
 		"PATH=" + os.Getenv("PATH"),
 		"AI_PR_BODY_FILE=" + filepath.Join(dir, "body.md"),
@@ -431,6 +441,127 @@ func TestCheckAIPRSpec(t *testing.T) {
 	}
 }
 
+// TestCheckAIPRSpecAgentEmails checks the list of agent emails of the commit
+// signal: each email alone makes the pull request AI-authored, and an email
+// inside a longer address does not.
+func TestCheckAIPRSpecAgentEmails(t *testing.T) {
+	t.Parallel()
+
+	ready := map[string]string{"demo-ready": readyProposal()}
+
+	tests := []aiCase{
+		{
+			name:      "codex commit signal alone makes the pull request AI-authored",
+			proposals: ready,
+			archived:  nil,
+			body:      "A plain change with no AI text.\n",
+			commits:   "someone@example.com\ncodex@openai.com\n",
+			wantPass:  false,
+			want:      "add a line",
+		},
+		{
+			name:      "codex commit signal alone with a spec-ready link passes",
+			proposals: ready,
+			archived:  nil,
+			body:      "Change: openspec/changes/demo-ready\n",
+			commits:   "codex@openai.com\n",
+			wantPass:  true,
+			want:      "demo-ready is spec-ready",
+		},
+		{
+			name:      "an agent email inside a longer address is not a signal",
+			proposals: ready,
+			archived:  nil,
+			body:      "A plain change with no AI text.\n",
+			commits:   "xcodex@openai.com\ncodex@openai.com.example\nnoreply@anthropic.community\n",
+			wantPass:  true,
+			want:      "person's pull request",
+		},
+		{
+			name:      "a dot of an agent email matches only a dot",
+			proposals: ready,
+			archived:  nil,
+			body:      "A plain change with no AI text.\n",
+			commits:   "codex@openaixcom\nnoreply@anthropic-com\n",
+			wantPass:  true,
+			want:      "person's pull request",
+		},
+		{
+			name:      "a look-alike prefix of an agent email is not a signal",
+			proposals: ready,
+			archived:  nil,
+			body:      "A plain change with no AI text.\n",
+			commits:   "evil-codex@openai.com\n",
+			wantPass:  true,
+			want:      "person's pull request",
+		},
+		{
+			name:      "a look-alike suffix of an agent email is not a signal",
+			proposals: ready,
+			archived:  nil,
+			body:      "A plain change with no AI text.\n",
+			commits:   "codex@openai.com.evil.example\n",
+			wantPass:  true,
+			want:      "person's pull request",
+		},
+		{
+			name:      "an agent email in mixed case is a signal",
+			proposals: ready,
+			archived:  nil,
+			body:      "A plain change with no AI text.\n",
+			commits:   "someone@example.com\nCodex@OpenAI.com\n",
+			wantPass:  false,
+			want:      "add a line",
+		},
+		{
+			name:      "an agent email with blank space and a CRLF line end is a signal",
+			proposals: ready,
+			archived:  nil,
+			body:      "A plain change with no AI text.\n",
+			commits:   "  codex@openai.com \r\n",
+			wantPass:  false,
+			want:      "add a line",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			runCase(t, tt)
+		})
+	}
+}
+
+// TestCheckAIPRSpecEmptyAgentEmailMatchesNothing proves that an empty entry
+// in the list of agent emails matches nothing. The test adds an empty entry
+// to a copy of the script and gives a commit list with a blank line. If the
+// script did not skip the empty entry, the blank line would count as an
+// agent commit, and the pull request, with no link, would fail.
+func TestCheckAIPRSpecEmptyAgentEmailMatchesNothing(t *testing.T) {
+	t.Parallel()
+
+	const listStart = "agent_emails=(\n"
+	script := readScript(t)
+	if !strings.Contains(script, listStart) {
+		t.Fatalf("the script holds no line %q", strings.TrimSpace(listStart))
+	}
+	script = strings.Replace(script, listStart, listStart+"  \"\"\n", 1)
+
+	dir := t.TempDir()
+	writeFile(t, dir, filepath.Join("openspec", "changes", "demo-ready", "proposal.md"), readyProposal())
+	writeFile(t, dir, "body.md", "A plain change with no AI text.\n")
+	writeFile(t, dir, "commits.txt", "\n   \nsomeone@example.com\n\n")
+
+	out, err := runScriptInRoot(t, dir, script)
+	if err != nil {
+		t.Fatalf("the check failed, want a pass:\n%s", out)
+	}
+	if !strings.Contains(out, "person's pull request") {
+		t.Errorf("the check said:\n%s\nwant %q", out, "person's pull request")
+	}
+}
+
 // TestCheckAIPRSpecUnreadableFileFailsClosed proves that the check fails
 // closed when it cannot read the body or the commit list. grep reports 2 on a
 // read error, and the check must not treat that as "no AI signal" and pass the
@@ -746,5 +877,40 @@ func TestMakeAIPRSpecCheckUsageWithoutVariables(t *testing.T) {
 	}
 	if !strings.Contains(string(out), "usage: make ai-pr-spec-check PR_BODY_FILE=") {
 		t.Errorf("the target said:\n%s\nwant the usage line", out)
+	}
+}
+
+func TestDeclarationPeriod(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		declaration string
+		ready       bool
+	}{
+		{"none. The owner answered Q1.", true},
+		{"none.", true},
+		{"none.yet", false},
+		{"none except Q1", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.declaration, func(t *testing.T) {
+			t.Parallel()
+
+			want := "demo-period is not spec-ready"
+			if tt.ready {
+				want = "demo-period is spec-ready"
+			}
+
+			proposal := "## Open questions\n\nOpen questions: " + tt.declaration + "\n"
+			runCase(t, aiCase{
+				name:      tt.declaration,
+				proposals: nil,
+				archived:  map[string]string{"demo-period": proposal},
+				body:      "Tool: test harness\n\nChange: openspec/changes/demo-period\n",
+				commits:   "someone@example.com\n",
+				wantPass:  tt.ready,
+				want:      want,
+			})
+		})
 	}
 }

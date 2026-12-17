@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/tofuunit"
 	"opendustpan.org/opendustpan/internal/bodygate"
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/outputsharesvc"
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/store/schema"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -266,6 +267,14 @@ func classifyTooLarge(err error) (errorClass, bool) {
 		return errorClass{
 			status: http.StatusRequestEntityTooLarge, title: titleTooLarge, detail: err.Error(),
 			code: errcode.StateVersionBudgetTooSmall, args: nil,
+		}, true
+	case errors.Is(err, outputsharesvc.ErrJobReadLimited):
+		return errorClass{
+			status: http.StatusTooManyRequests,
+			title:  "too many requests",
+			detail: outputsharesvc.ErrJobReadLimited.Error(),
+			code:   errcode.OutputSharingRateLimited,
+			args:   nil,
 		}, true
 	case errors.Is(err, identity.ErrRateLimited):
 		// A source over its failure budget.
@@ -602,6 +611,10 @@ func classifyPlacement(err error) (errorClass, bool) {
 // show callers. Unknown errors map to 500 with a generic detail and the code
 // server.internal.
 func classify(err error) errorClass {
+	// A lost merge can also match a concurrent write or a stale serial.
+	if class, ok := classifyMerge(err); ok {
+		return class
+	}
 	if class, ok := classifyTooLarge(err); ok {
 		return class
 	}
@@ -649,4 +662,42 @@ func (h *Handler) writeJSON(ctx context.Context, w http.ResponseWriter, status i
 	if err := json.NewEncoder(w).Encode(body); err != nil {
 		h.logger.WarnContext(ctx, "write response failed", slog.String("error", err.Error()))
 	}
+}
+
+func classifyMerge(err error) (errorClass, bool) {
+	switch {
+	case errors.Is(err, workspace.ErrClaimEnded):
+		return errorClass{
+			status: http.StatusConflict,
+			title:  titleConflict,
+			detail: "The claim already ended. Run tofu plan.",
+			code:   errcode.ClaimEnded,
+			args:   nil,
+		}, true
+	case errors.Is(err, workspace.ErrBaseSuperseded):
+		return errorClass{
+			status: http.StatusConflict,
+			title:  titleConflict,
+			detail: "The base state version is superseded. Run tofu plan.",
+			code:   errcode.StateVersionBaseSuperseded,
+			args:   nil,
+		}, true
+	case errors.Is(err, workspace.ErrInstanceConflict):
+		return errorClass{
+			status: http.StatusConflict,
+			title:  titleConflict,
+			detail: "An instance changed after the base. Run tofu plan.",
+			code:   errcode.StateVersionInstanceConflict,
+			args:   nil,
+		}, true
+	case errors.Is(err, workspace.ErrWholeUnitLocked):
+		return errorClass{
+			status: http.StatusLocked,
+			title:  "locked",
+			detail: "The workspace needs the whole-unit lock. Wait for the other apply to finish.",
+			code:   errcode.StateVersionWholeUnitLocked,
+			args:   nil,
+		}, true
+	}
+	return unclassified(), false
 }

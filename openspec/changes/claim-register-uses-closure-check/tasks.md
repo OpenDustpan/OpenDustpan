@@ -2,7 +2,7 @@ SECURITY: this change is security code (ADR 250). A wrong "disjoint" loses state
 
 ## 0. Confirm against the code first
 
-- [ ] 0.1 Read each fact of "What main already does" at its file, line and function on the current main, and record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
+- [x] 0.1 Read each fact of "What main already does" at its file, line and function on the current main, and record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
 
 ## 1. Failing tests first
 
@@ -23,3 +23,8 @@ SECURITY: this change is security code (ADR 250). A wrong "disjoint" loses state
 - [ ] 3.2 Docs, in `docs/guides/claims.md`: change the refusal row of a replacement and add the reason rows of the table in the proposal. Check: `make docs-lint` passes, and a test runs each command of the page.
 - [ ] 3.3 Agent pre-run (human run-through in person-steps (claim-register-uses-closure-check 3.3)): Usability check: the developer finds the reason of a refusal from the page alone. Check: each refusal row names `GET /runner/v1/workspaces/{id}/claims`. Record the transcript in the pull request body.
 - [ ] 3.4 Full check. Check: `make check` reports zero findings. Confirmed by: CI (the agent runs the fast checks only).
+
+## 4. Registration before the plan reader is available
+
+- [x] 4.1 Reject duplicate or case-aliased replacement fields before a claim can be stored. TestRegisterClaimReplaceHostile checks the HTTP refusal, rejects a supplied graph and compares the live claims before and after each request.
+- [ ] 4.2 Connect registration to trusted plan graphs for both jobs under the claim fence. The request addresses alone do not prove independence. Until 2.1 to 2.4 are complete, even apparently disjoint replacements still get 409 claim.closure-unproven.

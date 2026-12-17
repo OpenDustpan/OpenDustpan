@@ -33,6 +33,9 @@ var _ registry.Store = registryStore{s: nil}
 
 // Publish implements registry.Store.
 func (r registryStore) Publish(ctx context.Context, rel registry.Release, fence namespace.Fence, e audit.Entry) error {
+	if rel.State != registry.Published {
+		return fmt.Errorf("%w: initial release state", registry.ErrInvalid)
+	}
 	if err := rel.Validate(); err != nil {
 		return fmt.Errorf("publish registry release: %w", err)
 	}
@@ -130,7 +133,7 @@ func publishRegistryRelease(
 			SumsFile: row.SumsFile, SumsSHA256: row.SumsSha256, SignatureFile: row.SignatureFile,
 			SignatureSHA256: row.SignatureSha256, KeyFingerprint: row.KeyFingerprint, Protocols: row.Protocols,
 			PublishedBy: row.PublishedBy, ArchivesJSON: row.ArchivesJson, PublishedAtMs: row.PublishedAtMs,
-			StoredFilesJSON: row.StoredFilesJson,
+			StoredFilesJSON: row.StoredFilesJson, State: row.ReleaseState,
 		})
 		// A stored row that fails its checks is never the same content: the
 		// publish does not claim it.
@@ -214,7 +217,7 @@ func registryRow(row db.GetRegistryReleaseRow) registrystore.Row {
 		SumsFile: row.SumsFile, SumsSHA256: row.SumsSha256, SignatureFile: row.SignatureFile,
 		SignatureSHA256: row.SignatureSha256, KeyFingerprint: row.KeyFingerprint, Protocols: row.Protocols,
 		PublishedBy: row.PublishedBy, ArchivesJSON: row.ArchivesJson, PublishedAtMs: row.PublishedAtMs,
-		StoredFilesJSON: row.StoredFilesJson,
+		StoredFilesJSON: row.StoredFilesJson, State: row.ReleaseState,
 	}
 }
 

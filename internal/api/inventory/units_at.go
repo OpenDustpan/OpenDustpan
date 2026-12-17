@@ -89,6 +89,10 @@ func atQuery(r *http.Request) (time.Time, bool, error) {
 		return time.Time{}, false, fmt.Errorf("%w: the query string is not valid", errInvalidQuery)
 	}
 
+	if query.Has("history") &&
+		(len(query.All("history")) != 1 || !historyID.MatchString(query.Get("history")) || query.Get("at") == "") {
+		return time.Time{}, false, fmt.Errorf("%w: send one workspace ID with at", errInvalidQuery)
+	}
 	values := query.All("at")
 
 	// A repeated name is refused, so that a check of one value never lets
@@ -208,6 +212,10 @@ func (h *Handler) listUnitsAt(
 		return
 	}
 
+	if id := queryOf(r).Get("history"); id != "" {
+		h.listVersionsAt(w, r, p, versionView{at: at, id: id, view: view})
+		return
+	}
 	units := make([]unitAtEntry, 0, len(view.Units))
 	omitted := 0
 
@@ -237,4 +245,52 @@ func (h *Handler) listUnitsAt(
 	h.writeJSON(ctx, w, http.StatusOK, listUnitsAtResponse{
 		Units: units, At: formatTime(at), Purged: view.Purged, Omitted: omitted,
 	})
+}
+
+var historyID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
+
+type versionView struct {
+	at   time.Time
+	id   string
+	view coreinventory.UnitsView
+}
+
+func (h *Handler) listVersionsAt(w http.ResponseWriter, r *http.Request, p identity.Principal, v versionView) {
+	ctx := r.Context()
+	for i := range v.view.Units {
+		u := &v.view.Units[i]
+		if u.Entry.UnitID != v.id || u.Entry.Tool != "opentofu" {
+			continue
+		}
+		obj, err := unitAtObject(*u)
+		if err != nil {
+			h.writeError(ctx, w, err)
+			return
+		}
+		// Defense in depth: namespace access does not grant access to this workspace.
+		if authErr := h.guard.Authorize(ctx, r, p, identity.ActionUnitRead, obj); authErr != nil {
+			h.writeError(ctx, w, authErr)
+			return
+		}
+		reader, ok := h.history.(coreinventory.VersionReader)
+		if !ok {
+			h.writeError(ctx, w, errNoHistory)
+			return
+		}
+		versions, readErr := reader.VersionHistory(ctx, obj.Namespace(), v.id, v.at)
+		if readErr != nil {
+			h.writeError(ctx, w, readErr)
+			return
+		}
+		entry := h.toUnitAtEntry(*u)
+		entry.Versions = versions
+		h.writeJSON(
+			ctx,
+			w,
+			http.StatusOK,
+			listUnitsAtResponse{Units: []unitAtEntry{entry}, At: formatTime(v.at), Purged: 0, Omitted: 0},
+		)
+		return
+	}
+	h.writeError(ctx, w, coreinventory.ErrUnitNotFound)
 }

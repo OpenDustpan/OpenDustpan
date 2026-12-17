@@ -19,7 +19,7 @@ import (
 // because host shell access already controls the key and the database.
 // Every other command is a client of the REST API.
 func commandTable() cli.Table {
-	return cli.Table{
+	return append(registryCommands(), cli.Table{
 		cli.NamespaceCreateCommand(client.CreateNamespace),
 		cli.CollectionCreateCommand(cli.CollectionCreate),
 		cli.CollectionListCommand(cli.CollectionList),
@@ -51,7 +51,7 @@ func commandTable() cli.Table {
 		cli.HostCreateTempAdminCommand(hostCreateTempAdmin),
 		cli.AuditChainStatusCommand(client.AuditChainStatus),
 		cli.AuditChainApproveCommand(client.AuditChainApprove),
-	}
+	}...)
 }
 
 // run dispatches args through the command table and keeps --version. A nil
