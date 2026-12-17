@@ -814,3 +814,47 @@ func TestOutputReadRecordsRequest(t *testing.T) {
 		t.Fatalf("audit = %+v", entries.entries)
 	}
 }
+
+// TestJobAbsenceIsRecorded sends a job read of a workspace and of a state
+// version that do not exist. Each answers the 404 of an unknown object and
+// writes one denied entry with the check producer in the namespace of the
+// job. A person who asks the same gets the 404 and no entry from this path.
+func TestJobAbsenceIsRecorded(t *testing.T) {
+	t.Parallel()
+	for _, target := range []string{
+		"/api/v2/workspaces/ws-nosuch00000/current-state-version-outputs",
+		"/api/v2/state-version-outputs/sv-nosuch0000.greeting",
+	} {
+		if got := absenceEntries(t, target, tokenAuthenticator{}); len(got) != 0 {
+			t.Fatalf("%s, person: entries = %+v", target, got)
+		}
+		got := absenceEntries(t, target, jobTokenAuthenticator{})
+		if len(got) != 1 {
+			t.Fatalf("%s, job: entries = %+v, want one", target, got)
+		}
+		e := got[0]
+		if e.Namespace != "acme" || e.Outcome != audit.OutcomeDenied || e.JobID != "job-1" ||
+			!strings.Contains(e.Reason, "check "+outputshare.CheckProducer+" for job job-1") ||
+			!strings.Contains(e.Reason, "nosuch") || !strings.Contains(e.Reason, "namespace (unknown)") {
+			t.Fatalf("%s, job: entry %+v", target, e)
+		}
+	}
+}
+
+// absenceEntries sends target with the credential of authn to a handler whose
+// job belongs to acme. It requires the 404 of an unknown object and returns
+// the audit entries of the checker.
+func absenceEntries(t *testing.T, target string, authn identity.Authenticator) []audit.Entry {
+	t.Helper()
+	auth := selectiveAuthorizer{deny: nil}
+	checker, entries := sharedJobCheckerWithAudit(t, auth, "acme", nil)
+	handler := outputHandlerWithAuth(t, auth, checker, authn)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, stateRequest(t, target))
+	if rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), "job-1") {
+		t.Fatalf("%s: status = %d: %s", target, rec.Code, rec.Body)
+	}
+	entries.mu.Lock()
+	defer entries.mu.Unlock()
+	return append([]audit.Entry(nil), entries.entries...)
+}

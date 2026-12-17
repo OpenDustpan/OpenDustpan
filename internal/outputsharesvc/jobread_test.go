@@ -395,3 +395,25 @@ func TestJobReadChecksLiveStarter(t *testing.T) {
 		}
 	}
 }
+
+// TestRecordJobRefusalWithoutAPathNamespace records a refusal of a route that
+// names the unit by its ID alone. The entry goes to the namespace of the job.
+// A principal that is not a job gets no entry.
+func TestRecordJobRefusalWithoutAPathNamespace(t *testing.T) {
+	t.Parallel()
+	f := newJobReadFixture(t)
+	f.checker.RecordJobRefusal(
+		t.Context(),
+		personRequest(latestID, false).Caller,
+		"",
+		"ws-nosuch",
+		outputshare.CheckProducer,
+	)
+	if len(f.audit.entries) != 0 {
+		t.Fatalf("a person got a job refusal entry: %+v", f.audit.entries)
+	}
+	f.checker.RecordJobRefusal(t.Context(), f.request.Caller, "", "ws-nosuch", outputshare.CheckProducer)
+	wantJobRefusal(t, f, jobRefusalWant{
+		scope: "acme", path: "(unknown)", unitID: "ws-nosuch", check: outputshare.CheckProducer,
+	})
+}

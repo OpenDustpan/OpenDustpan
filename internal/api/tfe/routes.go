@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/outputshare"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
@@ -655,6 +656,7 @@ func (h *Handler) enforceAuthorized(route Route) http.HandlerFunc {
 		obj, err := route.Resolve(w, r)
 		if err != nil {
 			if isAbsence(err) {
+				h.recordJobAbsence(r, p, route.Actions)
 				h.writeClassError(ctx, w, hiddenNotFound())
 			} else {
 				h.writeError(ctx, w, err)
@@ -669,6 +671,37 @@ func (h *Handler) enforceAuthorized(route Route) http.HandlerFunc {
 
 		route.Serve(w, r, p, obj)
 	}
+}
+
+// jobRefusalRecorder records the denied entry of a job read that a route
+// refuses before the output sharing checker.
+type jobRefusalRecorder interface {
+	RecordJobRefusal(ctx context.Context, p identity.Principal, pathNamespace, id, check string)
+}
+
+// recordJobAbsence records the refusal of a job that asks an outputs route
+// for a workspace or a state version that does not exist. The job still gets
+// the 404 of an unknown object. The entry goes to the namespace of the job,
+// because the path names no namespace. A person gets no entry here.
+func (h *Handler) recordJobAbsence(r *http.Request, p identity.Principal, actions []identity.Action) {
+	// Defense in depth: RecordJobRefusal skips a principal that is not a job
+	// too; this check stays so that a recorder without that check cannot
+	// write a job entry for a person.
+	if p.JobTokenID() == "" || !slices.Contains(actions, identity.ActionUnitReadOutputs) {
+		return
+	}
+
+	recorder, ok := h.outputs.(jobRefusalRecorder)
+	if !ok {
+		return
+	}
+
+	id := r.PathValue("id")
+	if id == "" {
+		id = r.PathValue("output_id")
+	}
+
+	recorder.RecordJobRefusal(r.Context(), p, "", id, outputshare.CheckProducer)
 }
 
 // authorizeActions checks each declared action and answers the first refusal.
