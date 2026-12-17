@@ -33,8 +33,8 @@ import (
 // authentication: it only stops the change.
 //
 // The store records the verdict, and the event that follows from it, in one
-// transaction with the audit entry. A second approval by one subject is
-// recorded and counts once (Gate.Status). Group membership is checked by ID.
+// transaction with the audit entry. A subject can approve only once.
+// The service checks named users and group membership by stable ID.
 //
 //nolint:revive // argument-limit: the signature is the one of job.Service.
 func (s *service) Approve(
@@ -246,8 +246,8 @@ func waitingGates(j *Job, policy gate.ApproverPolicy, freshRequired bool) ([]Gat
 
 // checkApprover refuses an approval by an agent, by a subject that the policy
 // does not count, by the starter when no approval gate allows it, by a subject
-// that approved the phase already, and by a subject outside the groups of
-// every gate. It sets ap.For to the names of the gates that the approval can
+// that approved the phase already, and by a subject that no gate accepts.
+// It sets ap.For to the names of the gates that the approval can
 // fill.
 func (s *service) checkApprover(ctx context.Context, j *Job, a Actor, gates []Gate, ap *Approval) error {
 	if a.Agent != "" {
@@ -277,7 +277,7 @@ func (s *service) checkApprover(ctx context.Context, j *Job, a Actor, gates []Ga
 		return fmt.Errorf("%w: wait for the other approvers", ErrAlreadyApproved)
 	}
 
-	holding, err := s.checkGroups(ctx, j, a.Principal.Subject, gates)
+	holding, err := s.approvalRequirements(ctx, j, a.Principal.Subject, gates)
 	if err != nil {
 		return err
 	}
@@ -341,66 +341,74 @@ func (s *service) checkRejector(ctx context.Context, j *Job, a Actor) error {
 	}
 }
 
-// checkGroups returns the names of the gates that hold subject: the gates
-// with no groups, and the gates whose groups have subject as an enabled
-// member. The gate names its groups by ID, so a group that someone renamed
-// still matches, and a group that someone made again with the old name does
-// not. It is a *DeniedError on job:approve for a subject that no gate holds,
-// for a failure of the reader, for no reader, and for a gate whose names have
-// no IDs (fail closed). The text of a refusal that holds no gate names the
-// requirements of the phase. A gate with no groups needs no reader.
-//
-// A rejection does not come here. Any holder of job:approve can start a
-// rejection; Approve checks job:cancel for a rejection by a person that is
-// not the starter.
-func (s *service) checkGroups(ctx context.Context, j *Job, subject string, gates []Gate) ([]string, error) {
-	denied := func(reason string, cause error) error {
-		err := fmt.Errorf("%w: %s", identity.ErrDenied, reason)
-		if cause != nil {
-			err = fmt.Errorf("%w: %s: %w", identity.ErrDenied, reason, cause)
+// approvalRequirements records eligibility at approval time. Only an
+// approval needs these checks. A rejection follows checkRejector.
+func (s *service) approvalRequirements(ctx context.Context, j *Job, subject string, gates []Gate) ([]string, error) {
+	denied := func(err error) error {
+		return &DeniedError{Action: ActionJobApprove, Object: j.Spec.Unit, Err: err}
+	}
+
+	var id string
+	if slices.ContainsFunc(gates, func(g Gate) bool { return len(g.Users) > 0 }) {
+		if s.principals == nil {
+			return nil, denied(fmt.Errorf("%w: this server cannot read principal IDs", identity.ErrDenied))
 		}
 
-		return &DeniedError{Action: ActionJobApprove, Object: j.Spec.Unit, Err: err}
+		var err error
+		id, err = s.principals.IDOf(ctx, subject)
+		if err != nil {
+			return nil, denied(fmt.Errorf("%w: read the ID of the approver: %w", identity.ErrDenied, err))
+		}
 	}
 
 	var holding []string
 
 	for i := range gates {
-		g := &gates[i]
-		if len(g.Groups) == 0 && len(g.GroupIDs) == 0 {
-			holding = append(holding, g.Name)
-
-			continue
+		eligible, err := s.holdsApprover(ctx, &gates[i], subject, id)
+		if err != nil {
+			return nil, denied(err)
 		}
 
-		switch {
-		case len(g.GroupIDs) != len(g.Groups) || len(g.GroupIDs) == 0:
-			return nil, denied("the gate names groups with no group IDs", nil)
-		case s.groups == nil:
-			return nil, denied("this server cannot read group membership", nil)
-		}
-
-		member, err := s.groups.MemberOfAny(ctx, subject, g.GroupIDs)
-
-		switch {
-		case err != nil:
-			return nil, denied("the group membership cannot be read", err)
-		case member:
-			holding = append(holding, g.Name)
-		default:
-			// Not a member: the gate does not hold the subject.
+		if eligible {
+			holding = append(holding, gates[i].Name)
 		}
 	}
 
 	if len(holding) == 0 {
-		return nil, &DeniedError{
-			Action: ActionJobApprove, Object: j.Spec.Unit,
-			Err: fmt.Errorf("%w: %w: the subject is not a member of a group of any requirement: %s",
-				identity.ErrDenied, ErrNoRequirement, requirementNames(gates)),
-		}
+		return nil, denied(fmt.Errorf("%w: %w: the subject cannot approve any requirement: %s",
+			identity.ErrDenied, ErrNoRequirement, requirementNames(gates)))
 	}
 
 	return holding, nil
+}
+
+// holdsApprover checks the union of named users and group members. A gate
+// without either restriction accepts any otherwise eligible approver.
+func (s *service) holdsApprover(ctx context.Context, g *Gate, subject, id string) (bool, error) {
+	// Defense in depth: a restored job can bypass the checks of the decider.
+	// Never treat an incomplete list of IDs as an unrestricted gate.
+	switch {
+	case len(g.UserIDs) != len(g.Users) || slices.Contains(g.UserIDs, ""):
+		return false, fmt.Errorf("%w: the gate has incomplete user IDs", identity.ErrDenied)
+	case len(g.GroupIDs) != len(g.Groups):
+		return false, fmt.Errorf("%w: the gate names groups with no group IDs", identity.ErrDenied)
+	}
+
+	named := id != "" && slices.Contains(g.UserIDs, id)
+	if len(g.Groups) == 0 {
+		return len(g.Users) == 0 || named, nil
+	}
+
+	if s.groups == nil {
+		return false, fmt.Errorf("%w: this server cannot read group membership", identity.ErrDenied)
+	}
+
+	member, err := s.groups.MemberOfAny(ctx, subject, g.GroupIDs)
+	if err != nil {
+		return false, fmt.Errorf("%w: the group membership cannot be read: %w", identity.ErrDenied, err)
+	}
+
+	return named || member, nil
 }
 
 // requirementNames returns the names of gates for an error text, clipped.

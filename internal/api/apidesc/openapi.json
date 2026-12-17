@@ -4299,6 +4299,12 @@
           },
           "type": {
             "type": "string"
+          },
+          "users": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [

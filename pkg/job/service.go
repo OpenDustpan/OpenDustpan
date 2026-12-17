@@ -157,8 +157,15 @@ type GroupReader interface {
 	MemberOfAny(ctx context.Context, subject string, groupIDs []string) (bool, error)
 }
 
-// ServiceConfig holds the ports of a service. Every port but RefProtected,
-// Freezes, Switches, Now and NewID is required.
+// PrincipalIDs reads the stable IDs of approvers.
+type PrincipalIDs interface {
+	// IDOf returns the ID of the enabled principal with this subject.
+	// A missing or disabled principal gives an empty ID and no error.
+	// A read error denies the approval.
+	IDOf(ctx context.Context, subject string) (string, error)
+}
+
+// ServiceConfig holds the ports of a service.
 type ServiceConfig struct {
 	Store   Store
 	Units   UnitResolver
@@ -200,6 +207,9 @@ type ServiceConfig struct {
 	// means that no one belongs to any group, so a gate with groups never
 	// takes an approval (fail closed). A gate with no groups needs no reader.
 	Groups GroupReader
+	// Principals resolves the approver at approval time. Without this reader
+	// the service refuses approvals for a phase that names users.
+	Principals PrincipalIDs
 	// MaxPlanAge is the oldest plan that Approve accepts. Zero takes
 	// DefaultMaxPlanAge. The state version of the plan is checked against the
 	// plan itself at approval: a state change after the plan is caught by the
@@ -255,6 +265,7 @@ type service struct {
 	log          *slog.Logger
 	approvers    gate.ApproverPolicy
 	groups       GroupReader
+	principals   PrincipalIDs
 	maxPlanAge   time.Duration
 	artifacts    ArtifactStore
 	fresh        freshstep.Guard
@@ -303,6 +314,7 @@ func NewService(cfg ServiceConfig) (Starter, error) { //nolint:ireturn // The po
 		// A nil policy is the closed one: it counts no signature (fail closed).
 		approvers:  gate.ApproverPolicy{Production: true, IsDev: nil},
 		groups:     cfg.Groups,
+		principals: cfg.Principals,
 		maxPlanAge: DefaultMaxPlanAge,
 		artifacts:  cfg.Artifacts,
 		fresh:      cfg.FreshGuard,
