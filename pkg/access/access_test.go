@@ -1052,6 +1052,7 @@ func newRedactService(t *testing.T, f *fixture, unit identity.Object) *redactSer
 		Log:          slog.New(slog.DiscardHandler),
 		Approvers:    nil,
 		Groups:       nil,
+		Principals:   nil,
 		MaxPlanAge:   0,
 		Artifacts:    arts,
 		FreshGuard:   freshstep.Guard{},

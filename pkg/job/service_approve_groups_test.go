@@ -117,6 +117,12 @@ func groupCases() []groupCase {
 		{"no reader", platform, oneID, nil, nil, true, job.VerdictApprove, identity.ErrDenied, 0},
 		{"names with no IDs", platform, nil, member, nil, false, job.VerdictApprove, identity.ErrDenied, 0},
 		{
+			"an empty group ID", platform,
+			[]string{""},
+			map[string][]string{"carol": {""}},
+			nil, false, job.VerdictApprove, identity.ErrDenied, 0,
+		},
+		{
 			"fewer IDs than names",
 			[]string{"platform", "sre"},
 			oneID, member, nil, false, job.VerdictApprove,
@@ -552,5 +558,112 @@ func TestApproveSeveralGatesStarterFillsOnlyGatesThatAllowIt(t *testing.T) {
 				t.Fatalf("For = %v, want %v", got, tc.wantFor)
 			}
 		})
+	}
+}
+
+type fakePrincipalIDs struct {
+	id    string
+	err   error
+	asked []string
+}
+
+func (f *fakePrincipalIDs) IDOf(_ context.Context, subject string) (string, error) {
+	f.asked = append(f.asked, subject)
+
+	return f.id, f.err
+}
+
+func TestApproveNamedUsers(t *testing.T) {
+	t.Parallel()
+
+	saved := []string{"prn-1"}
+	carol := []string{"carol"}
+
+	for _, tc := range []struct {
+		name       string
+		users, ids []string
+		current    string
+		readErr    error
+		nilPort    bool
+		want       error
+	}{
+		{"removed and made again", carol, saved, "prn-2", nil, false, job.ErrNoRequirement},
+		{"renamed", []string{"old-name"}, saved, "prn-1", nil, false, nil},
+		{"missing or disabled", carol, saved, "", nil, false, job.ErrNoRequirement},
+		{"read error", carol, saved, "prn-1", errGroupsDown, false, errGroupsDown},
+		{"nil port", carol, saved, "", nil, true, identity.ErrDenied},
+		{"missing IDs", carol, nil, "prn-1", nil, false, identity.ErrDenied},
+		{"IDs only", nil, saved, "prn-1", nil, false, identity.ErrDenied},
+		{"empty ID", []string{"carol", "bo"}, []string{"prn-1", ""}, "prn-1", nil, false, identity.ErrDenied},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var reader job.PrincipalIDs
+			if !tc.nilPort {
+				reader = &fakePrincipalIDs{id: tc.current, err: tc.readErr, asked: nil}
+			}
+
+			r := approveRigWithReaders(t, openPolicy(), nil, reader)
+			r.seed(func(j *job.Job) {
+				g := &j.Phases[1].Gates[0]
+				g.Users, g.UserIDs = tc.users, tc.ids
+			})
+
+			_, err := r.svc.Approve(t.Context(), actorOf("carol"), approveID, job.VerdictApprove, r.binding(), "")
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("Approve = %v, want %v", err, tc.want)
+			}
+
+			checkNamedUserResult(t, r, err, tc.want)
+		})
+	}
+}
+
+func checkNamedUserResult(t *testing.T, r *rig, err, want error) {
+	t.Helper()
+
+	if want == nil {
+		if len(r.store.applies) != 1 {
+			t.Fatalf("changes = %d, want 1", len(r.store.applies))
+		}
+
+		return
+	}
+
+	_, denied := errors.AsType[*job.DeniedError](err)
+	if !denied || !errors.Is(err, identity.ErrDenied) || len(r.store.applies) != 0 {
+		t.Fatalf("Approve = %v, changes = %d, want an audited denial and no write", err, len(r.store.applies))
+	}
+}
+
+func TestApproveNamedUsersAndGroups(t *testing.T) {
+	t.Parallel()
+
+	ids := &fakePrincipalIDs{id: "prn-1", err: nil, asked: nil}
+	groups := &fakeGroups{
+		members:   map[string][]string{"carol": {"grp-b"}},
+		suspended: nil, removed: nil, err: nil, asked: nil,
+	}
+	r := approveRigWithReaders(t, openPolicy(), groups, ids)
+	r.seed(func(j *job.Job) {
+		users, members, other := platformGate(), dbaGate(), platformGate()
+		users.Users, users.UserIDs = []string{"carol"}, []string{"prn-1"}
+		members.Users, members.UserIDs = []string{"bo"}, []string{"prn-2"}
+		other.Name, other.Users, other.UserIDs = "other", []string{"bo"}, []string{"prn-2"}
+		j.Phases[1].Gates = []job.Gate{users, members, other}
+	})
+
+	_, err := r.svc.Approve(t.Context(), actorOf("carol"), approveID, job.VerdictApprove, r.binding(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !slices.Equal(ids.asked, []string{"carol"}) {
+		t.Fatalf("ID reads = %v, want only carol once", ids.asked)
+	}
+
+	if got := r.store.applies[0].Approval.For; !slices.Equal(got, []string{"platform", "dba"}) {
+		t.Fatalf("For = %v, want platform and dba", got)
 	}
 }

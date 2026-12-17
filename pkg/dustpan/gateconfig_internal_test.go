@@ -29,7 +29,7 @@ import (
 func TestGroupDirectoryConformanceSQLite(t *testing.T) {
 	t.Parallel()
 
-	approverdirectorytest.Run(t, func(t *testing.T) approverdirectorytest.Fixture {
+	factory := func(t *testing.T) approverdirectorytest.Fixture {
 		t.Helper()
 
 		st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
@@ -44,7 +44,9 @@ func TestGroupDirectoryConformanceSQLite(t *testing.T) {
 		})
 
 		return groupFixture(t, st)
-	})
+	}
+	approverdirectorytest.Run(t, factory)
+	approverdirectorytest.RunUsers(t, factory)
 }
 
 // TestGroupDirectoryConformancePostgres runs the same suite over the
@@ -57,7 +59,7 @@ func TestGroupDirectoryConformancePostgres(t *testing.T) {
 		t.Skipf("set %s to run the PostgreSQL case", groupPostgresEnv)
 	}
 
-	approverdirectorytest.Run(t, func(t *testing.T) approverdirectorytest.Fixture {
+	factory := func(t *testing.T) approverdirectorytest.Fixture {
 		t.Helper()
 
 		schemaURL := newGroupSchema(t, base)
@@ -70,7 +72,9 @@ func TestGroupDirectoryConformancePostgres(t *testing.T) {
 		t.Cleanup(st.Close)
 
 		return groupFixture(t, st)
-	})
+	}
+	approverdirectorytest.Run(t, factory)
+	approverdirectorytest.RunUsers(t, factory)
 }
 
 // TestGroupDirectoryWithNoGroups proves a server that keeps no principals
@@ -180,8 +184,10 @@ func groupFixture(t *testing.T, st principal.Store) approverdirectorytest.Fixtur
 	groups := map[string]string{}
 	del, rename := groupEditors(svc, entry, admin)
 
+	dirs := NewApprovalDirectories(groupDirectory{groups: svc}, st)
 	return approverdirectorytest.Fixture{
-		Directory: groupDirectory{groups: svc},
+		Directory: dirs.Groups,
+		Users:     dirs.Users,
 		Group: func(t *testing.T, name string) string {
 			t.Helper()
 
@@ -195,29 +201,7 @@ func groupFixture(t *testing.T, st principal.Store) approverdirectorytest.Fixtur
 
 			return g.ID
 		},
-		Member: func(t *testing.T, group, subject string, kind principal.Kind, disabled bool) string {
-			t.Helper()
-
-			p, err := svc.CreatePrincipal(t.Context(), entry(identity.ActionServerManagePrincipals),
-				principal.Input{Subject: subject, DisplayName: "", Kind: kind})
-			if err != nil {
-				t.Fatalf("create %s %q: %v", kind, subject, err)
-			}
-
-			_, err = svc.AddMember(t.Context(), entry(identity.ActionServerManageGroups), admin, groups[group], p.ID)
-			if err != nil {
-				t.Fatalf("add %q to %q: %v", subject, group, err)
-			}
-
-			if disabled {
-				err = svc.DisablePrincipal(t.Context(), entry(identity.ActionServerManagePrincipals), admin, p.ID)
-				if err != nil {
-					t.Fatalf("disable %q: %v", subject, err)
-				}
-			}
-
-			return p.ID
-		},
+		Member: memberMaker(svc, entry, admin, groups),
 		Remove: func(t *testing.T, group, id string) {
 			t.Helper()
 
@@ -229,6 +213,69 @@ func groupFixture(t *testing.T, st principal.Store) approverdirectorytest.Fixtur
 		Delete: del,
 		Rename: rename,
 	}
+}
+
+// memberMaker returns the Member function of the fixture: it makes a
+// principal through the service and adds it to the group, and makes an agent
+// with no membership.
+func memberMaker(
+	svc *principal.Service, entry func(identity.Action) audit.Entry, admin identity.Principal,
+	groups map[string]string,
+) func(t *testing.T, group, subject string, kind principal.Kind, disabled bool) string {
+	return func(t *testing.T, group, subject string, kind principal.Kind, disabled bool) string {
+		t.Helper()
+
+		if kind == principal.KindAgent {
+			if disabled {
+				t.Fatalf("the fixture makes no disabled agent %q", subject)
+			}
+
+			return newAgent(t, svc, entry, subject)
+		}
+
+		p, err := svc.CreatePrincipal(t.Context(), entry(identity.ActionServerManagePrincipals),
+			principal.Input{Subject: subject, DisplayName: "", Kind: kind})
+		if err != nil {
+			t.Fatalf("create %s %q: %v", kind, subject, err)
+		}
+
+		_, err = svc.AddMember(t.Context(), entry(identity.ActionServerManageGroups), admin, groups[group], p.ID)
+		if err != nil {
+			t.Fatalf("add %q to %q: %v", subject, group, err)
+		}
+
+		if disabled {
+			err = svc.DisablePrincipal(t.Context(), entry(identity.ActionServerManagePrincipals), admin, p.ID)
+			if err != nil {
+				t.Fatalf("disable %q: %v", subject, err)
+			}
+		}
+
+		return p.ID
+	}
+}
+
+// newAgent makes an agent with one sponsor, as the model connect request does.
+// An agent holds no membership of a group, so it joins no group.
+func newAgent(
+	t *testing.T, svc *principal.Service, entry func(identity.Action) audit.Entry, subject string,
+) string {
+	t.Helper()
+
+	sponsor, err := svc.CreatePrincipal(t.Context(), entry(identity.ActionServerManagePrincipals),
+		principal.Input{Subject: subject + "-sponsor", DisplayName: "", Kind: principal.KindPerson})
+	if err != nil {
+		t.Fatalf("create the sponsor of %q: %v", subject, err)
+	}
+
+	p, err := svc.CreateAgent(t.Context(), entry(identity.ActionServerManagePrincipals), principal.AgentInput{
+		Subject: subject, Sponsors: []string{sponsor.ID}, FallbackGroup: "", Creator: sponsor.ID,
+	})
+	if err != nil {
+		t.Fatalf("create agent %q: %v", subject, err)
+	}
+
+	return p.ID
 }
 
 // groupEditors returns the functions of the fixture that delete and rename a
@@ -330,5 +377,50 @@ func execGroupSQL(t *testing.T, base, statement string) {
 
 	if _, execErr := conn.Exec(context.Background(), statement); execErr != nil {
 		t.Fatalf("%s: %v", statement, execErr)
+	}
+}
+
+// approverRead supplies an inconsistent record or a store error for the
+// adapter checks that valid SQL records cannot exercise.
+type approverRead struct {
+	principal.Store
+
+	subject string
+	id      string
+	kind    principal.Kind
+	err     error
+}
+
+func (r approverRead) GetPrincipalBySubject(context.Context, string) (principal.Principal, error) {
+	var p principal.Principal
+	p.Subject, p.ID, p.Kind = r.subject, r.id, r.kind
+
+	return p, r.err
+}
+
+func TestUserDirectoryRefusals(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name  string
+		store principal.Store
+		want  error
+	}{
+		{"no store", nil, gate.ErrUnavailable},
+		{"failed read", approverRead{nil, "alice", "id", principal.KindPerson, context.Canceled}, context.Canceled},
+		{"empty ID", approverRead{nil, "alice", "", principal.KindPerson, nil}, gate.ErrUnavailable},
+		{"wrong subject", approverRead{nil, "bob", "id", principal.KindPerson, nil}, gate.ErrUnavailable},
+		{"agent", approverRead{nil, "alice", "id", principal.KindAgent, nil}, gate.ErrNotFound},
+		{"unknown kind", approverRead{nil, "alice", "id", "", nil}, gate.ErrUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := NewApprovalDirectories(nil, tc.store).Users
+			ref, err := dir.ResolveUser(t.Context(), "alice")
+			if !errors.Is(err, tc.want) || ref.ID != "" {
+				t.Fatalf("ResolveUser = %+v, %v, want no ID and %v", ref, err, tc.want)
+			}
+		})
 	}
 }

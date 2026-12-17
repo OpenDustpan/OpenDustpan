@@ -30,6 +30,11 @@ func TestJobStepsValidateMatchesServerRules(t *testing.T) {
 		{"a capital letter", []stepFile{{Name: "Plan", Args: []string{"tofu"}}}},
 		{"a duplicate name", []stepFile{valid[0], valid[0]}},
 		{
+			"a duplicate before an invalid name",
+			[]stepFile{valid[0], valid[0], {Name: "Bad", Args: []string{"tofu"}}},
+		},
+		{"too many steps with invalid names", make([]stepFile, job.MaxSteps+1)},
+		{
 			"a duplicate name and bad arguments",
 			[]stepFile{valid[0], {Name: "plan", Args: []string{"bin/tofu"}}},
 		},

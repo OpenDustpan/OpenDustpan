@@ -22,6 +22,7 @@ func approveCases() []suiteCase {
 			"approval: several named gates keep their names and the approvals keep For, and the job opens after the third person",
 			testApprovalSeveralGates,
 		},
+		{"approval: named users and approval evidence survive a reload", testApprovalUserIDs},
 		{"approval: a rejection ends the job rejected", testApprovalRejected},
 		{
 			"approval: the event that records one approval is refused outside awaiting-approval",
@@ -401,6 +402,55 @@ func testApprovalSeveralGates(t *testing.T, h Harness) {
 			t.Errorf("approval %d For = %v, want %v", i, got.Phases[1].Approvals[i].For, want)
 		}
 	}
+}
+
+func testApprovalUserIDs(t *testing.T, h Harness) {
+	t.Helper()
+
+	const mutated = "changed"
+
+	f := setUp(t, h)
+	gates := severalGates()
+	gates[1].Users = []string{"cy", "ed"}
+	gates[1].UserIDs = []string{"prn-cy", "prn-ed"}
+	j := awaitingApprovalWith(t, h, f, approvalSpec{op: job.OperationApply, key: "", gates: gates})
+	gates[1].UserIDs[0] = mutated
+
+	c := verdictFor(&j, "cy", job.EventApprovalRecorded, gates[1].Name)
+	stored := apply(t, h, f, c)
+	if c.Approval == nil || c.Approval.Plan == nil {
+		t.Fatal("missing verdict or plan")
+	}
+	wantPlan := *c.Approval.Plan
+	c.Approval.For[0] = mutated
+	c.Approval.Plan.Plan = mutated
+
+	check := func(j *job.Job) {
+		t.Helper()
+
+		phase := &j.Phases[1]
+		g := &phase.Gates[1]
+		if !slices.Equal(g.Users, []string{"cy", "ed"}) || !slices.Equal(g.UserIDs, []string{"prn-cy", "prn-ed"}) {
+			t.Fatalf("stored gate = %+v, want the two users with their original IDs", g)
+		}
+		if len(phase.Approvals) != 1 || !slices.Equal(phase.Approvals[0].For, []string{gates[1].Name}) {
+			t.Fatalf("stored approvals = %+v, want one for default", phase.Approvals)
+		}
+		if plan := phase.Approvals[0].Plan; plan == nil || *plan != wantPlan {
+			t.Fatalf("approval plan = %+v, want the original binding %+v", plan, wantPlan)
+		}
+	}
+	check(&stored)
+
+	stored.Phases[1].Gates[1].Users[0] = mutated
+	stored.Phases[1].Gates[1].UserIDs[1] = mutated
+	stored.Phases[1].Approvals[0].For[0] = mutated
+
+	got, err := h.Jobs.Get(t.Context(), j.ID)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	check(&got)
 }
 
 func testApprovalRejected(t *testing.T, h Harness) {

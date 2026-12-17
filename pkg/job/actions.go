@@ -43,9 +43,8 @@ const (
 	// ActionJobCancel allows canceling a job. Its object is a unit.
 	ActionJobCancel = identity.ActionJobCancel
 	// ActionJobApprove allows approving or rejecting a job that waits for
-	// approval. Its object is a unit. A gate can also name groups in
-	// Gate.Groups. This version does not check them when an approval is
-	// recorded.
+	// approval. Its object is a unit. Approval also requires eligibility for a
+	// gate. A rejection does not.
 	ActionJobApprove = identity.ActionJobApprove
 	// ActionUnitRedact allows the redaction of a job log version. Its object is
 	// a unit. The job model has no redact action of its own.

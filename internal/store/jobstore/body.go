@@ -149,6 +149,8 @@ type gateBody struct {
 	Approvals    int      `json:"approvals"`
 	Groups       []string `json:"groups"`
 	GroupIDs     []string `json:"groupIds"`
+	Users        []string `json:"users"`
+	UserIDs      []string `json:"userIds"`
 	AllowSelf    bool     `json:"allowSelf"`
 	TimeoutNanos int64    `json:"timeoutNanos"`
 	BindPlan     bool     `json:"bindPlan"`
@@ -460,6 +462,7 @@ func encodePhase(p *job.Phase) phaseBody {
 		g := &p.Gates[i]
 		out.Gates = append(out.Gates, gateBody{
 			Type: string(g.Type), Name: g.Name, Approvals: g.Approvals, Groups: g.Groups, GroupIDs: g.GroupIDs,
+			Users: g.Users, UserIDs: g.UserIDs,
 			AllowSelf: g.AllowSelf, TimeoutNanos: int64(g.Timeout), BindPlan: g.BindPlan,
 		})
 	}
@@ -503,12 +506,13 @@ func decodePhase(b *phaseBody) job.Phase {
 		})
 	}
 
-	for _, g := range b.Gates {
+	for i := range b.Gates {
+		g := &b.Gates[i]
 		out.Gates = append(out.Gates, job.Gate{
 			Type: job.GateType(g.Type), Name: g.Name, Approvals: g.Approvals, Groups: g.Groups, GroupIDs: g.GroupIDs,
 			AllowSelf: g.AllowSelf, Timeout: time.Duration(g.TimeoutNanos), BindPlan: g.BindPlan,
-			Users:      nil,
-			UserIDs:    nil,
+			Users:      g.Users,
+			UserIDs:    g.UserIDs,
 			UnitOwners: false,
 			Scope:      gate.Scope{},
 		})

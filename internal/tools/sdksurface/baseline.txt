@@ -347,7 +347,6 @@ pkg/gate: AccessCall is not reachable
 pkg/gate: AccessFacts is not reachable
 pkg/gate: AccessUnitFacts is not reachable
 pkg/gate: Answer is not reachable
-pkg/gate: ApproverDirectory is not reachable
 pkg/gate: ApproversReason is not reachable
 pkg/gate: BreakGlassKey is not reachable
 pkg/gate: BreakGlassPass is not reachable
@@ -360,11 +359,8 @@ pkg/gate: Diagnostic is not reachable
 pkg/gate: Engine is not reachable
 pkg/gate: FenceSource is not reachable
 pkg/gate: Group is not reachable
-pkg/gate: GroupRef is not reachable
-pkg/gate: GroupResolver is not reachable
 pkg/gate: JobClaim is not reachable
 pkg/gate: KindReader is not reachable
-pkg/gate: MemberCounts is not reachable
 pkg/gate: Membership is not reachable
 pkg/gate: NamespaceSource is not reachable
 pkg/gate: Policy is not reachable
@@ -532,7 +528,6 @@ pkg/job: Freeze is not reachable
 pkg/job: FreezeCursor is not reachable
 pkg/job: FreezePage is not reachable
 pkg/job: FreezeStore is not reachable
-pkg/job: GroupReader is not reachable
 pkg/job: LogCap is not reachable
 pkg/job: LogChunkRef is not reachable
 pkg/job: LogClose is not reachable

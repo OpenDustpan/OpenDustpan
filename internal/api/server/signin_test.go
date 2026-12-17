@@ -280,7 +280,12 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 	}
 
 	gates, err := gate.NewConfigService(gate.ConfigServiceConfig{
-		Store: st, Namespaces: namespaces, Approvers: testApprovers{}, Engine: engine, Now: clock.Now,
+		Store:      st,
+		Namespaces: namespaces,
+		Approvers:  testApprovers{},
+		Users:      testApprovers{},
+		Engine:     engine,
+		Now:        clock.Now,
 	})
 	if err != nil {
 		t.Fatalf("gate config service: %v", err)

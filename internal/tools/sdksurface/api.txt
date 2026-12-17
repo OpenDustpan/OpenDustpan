@@ -561,6 +561,7 @@ const pkg/gate.ApproversCountAbove pkg/gate.ApproversReason = 4
 const pkg/gate.ApproversGroupInvalid pkg/gate.ApproversReason = 1
 const pkg/gate.ApproversGroupMissing pkg/gate.ApproversReason = 2
 const pkg/gate.ApproversUserInvalid pkg/gate.ApproversReason = 3
+const pkg/gate.ApproversUserMissing pkg/gate.ApproversReason = 5
 const pkg/gate.AuditDeleteAccessLimit untyped string = "namespace:delete-access-limit"
 const pkg/gate.AuditDeleteApprovalDefault untyped string = "namespace:delete-approval-default"
 const pkg/gate.AuditDeleteApprovalRule untyped string = "namespace:delete-approval-rule"
@@ -3112,6 +3113,8 @@ func (*pkg/trigger.CycleError).Error() string
 func (*pkg/trigger.CycleError).Unwrap() error
 func (*pkg/trigger.DeniedError).Error() string
 func (*pkg/trigger.DeniedError).Unwrap() []error
+func (*pkg/trigger.LimitError).Error() string
+func (*pkg/trigger.LimitError).Unwrap() error
 func (*pkg/trigger.Manager).CanRead(ctx context.Context, caller pkg/identity.Principal, unit pkg/graph.Unit) bool
 func (*pkg/trigger.Manager).Create(ctx context.Context, caller pkg/identity.Principal, info pkg/trigger.RequestInfo, in pkg/trigger.SaveInput) (pkg/trigger.Trigger, error)
 func (*pkg/trigger.Manager).Delete(ctx context.Context, caller pkg/identity.Principal, info pkg/trigger.RequestInfo, ns pkg/namespace.Name, id pkg/trigger.ID) error
@@ -3529,6 +3532,7 @@ func (pkg/ipallow.List).IsEmpty() bool
 func (pkg/ipallow.List).Strings() []string
 func (pkg/job.AgentMode).Valid() bool
 func (pkg/job.AgentRef).IsZero() bool
+func (pkg/job.Approval).Clone() pkg/job.Approval
 func (pkg/job.ConfirmAuth).Valid() bool
 func (pkg/job.ExecutorKind).Valid() bool
 func (pkg/job.Freeze).ActiveAt(t time.Time) bool
@@ -4085,6 +4089,8 @@ func pkg/dustpan.FreshGuard(b *pkg/dustpan.BuiltinStore) (pkg/freshstep.Guard, e
 func pkg/dustpan.HighestMinimumBinaryVersion(values []string) (string, error)
 func pkg/dustpan.IsDevBuildVersion(version string) bool
 func pkg/dustpan.JobRetentionOf(opts ...pkg/dustpan.Option) pkg/history.RetentionSettings
+func pkg/dustpan.NewApprovalDirectories(groups pkg/gate.ApproverDirectory, store pkg/principal.Store) pkg/dustpan.ApprovalDirectories
+func pkg/dustpan.NewJobApprovalReaders(store pkg/principal.Store) pkg/dustpan.JobApprovalReaders
 func pkg/dustpan.NewServer(opts ...pkg/dustpan.Option) (*pkg/dustpan.Server, error)
 func pkg/dustpan.OpenStore(ctx context.Context, database string, opts ...pkg/dustpan.StoreOption) (*pkg/dustpan.BuiltinStore, error)
 func pkg/dustpan.ParseComponents(raw string) (#rv1 pkg/dustpan.Components, #rv2 error)
@@ -4307,6 +4313,7 @@ func pkg/gate.UnitChain(unit pkg/identity.Object, c pkg/collection.Name) ([]pkg/
 func pkg/gate.UnitScope(ns pkg/namespace.Name, tool string, name string) (pkg/gate.Scope, error)
 func pkg/gate/approverdirectorytest.NewMemory(_ *testing.T) pkg/gate/approverdirectorytest.Fixture
 func pkg/gate/approverdirectorytest.Run(t *testing.T, newFixture pkg/gate/approverdirectorytest.Factory)
+func pkg/gate/approverdirectorytest.RunUsers(t *testing.T, newFixture pkg/gate/approverdirectorytest.Factory)
 func pkg/gate/cedargo.GateGroupDirections(condition string, unless string) (map[string]pkg/gate/cedargo.GroupDirections, error)
 func pkg/gate/cedargo.LimitGroupDirections(text string) (map[string]pkg/gate/cedargo.GroupDirections, error)
 func pkg/gate/cedargo.New(opts ...pkg/gate/cedargo.Option) *pkg/gate/cedargo.Engine
@@ -4425,6 +4432,7 @@ func pkg/job.CheckPutPlan(j *pkg/job.Job, phase int, current string) error
 func pkg/job.CheckReason(reason string) error
 func pkg/job.CheckRepository(r string) error
 func pkg/job.ChunkBlobKey(id pkg/job.ID, version string, seq int, stored string) (pkg/blob.Key, error)
+func pkg/job.CloneGates(gates []pkg/job.Gate) []pkg/job.Gate
 func pkg/job.ConfirmAction(j *pkg/job.Job) (pkg/identity.Action, error)
 func pkg/job.ConfirmChunkRecord(j *pkg/job.Job, k pkg/job.StepKey, version string, seq int, row pkg/job.ChunkRow) (bool, error)
 func pkg/job.ConfirmationGate(bindPlan bool) pkg/job.Gate
@@ -5675,6 +5683,7 @@ type pkg/durable/durabletest.ScheduleFactory func(t *testing.T) pkg/durable/dura
 type pkg/durable/durabletest.ScheduleHarness struct{Open func(t *testing.T, skew time.Duration) pkg/durable/durabletest.ScheduledStore}
 type pkg/durable/durabletest.ScheduledStore interface{pkg/durable.Store; pkg/durable.ScheduleStore}
 type pkg/dustpan.AccessStorePorts interface{pkg/inventory.Reader; pkg/ipallow.Store; pkg/audit.ServerStore; pkg/principal.Store; pkg/accesstoken.Store; pkg/accesstoken.HostStore; pkg/tempadmin.Store}
+type pkg/dustpan.ApprovalDirectories struct{Groups pkg/gate.ApproverDirectory; Users pkg/gate.UserResolver}
 type pkg/dustpan.BuiltinSettingStore struct{pkg/setting.Store}
 type pkg/dustpan.BuiltinStore struct{pkg/dustpan.storePorts}
 type pkg/dustpan.Component string
@@ -5682,6 +5691,7 @@ type pkg/dustpan.Components struct{}
 type pkg/dustpan.ConsoleHeaders struct{ContentTypeOptions string; FrameOptions string; ContentSecurityPolicy string; StrictTransportSecurity string}
 type pkg/dustpan.DurableStore interface{pkg/durable.Store; pkg/durable.ScheduleStore; pkg/durable.HeartbeatStore}
 type pkg/dustpan.InstallationStorePorts interface{pkg/installation.KindStore; pkg/installation.InstanceStore; pkg/gate.Store}
+type pkg/dustpan.JobApprovalReaders struct{Groups pkg/job.GroupReader; Principals pkg/job.PrincipalIDs}
 type pkg/dustpan.JobClaimerFunc func(gates pkg/job.GateGuard) pkg/job.Claimer
 type pkg/dustpan.LDAPProvider struct{RootCAs *crypto/x509.CertPool; AllowedRanges []net/netip.Prefix; ID string; DisplayName string; URL string; BindDN string; BindPassword pkg/session.Password; BaseDN string; UserFilter string; UserNameAttribute string; EmailAttribute string; NameAttribute string; Subject string; DisabledAttribute string; Groups string; GroupBaseDN string; GroupFilter string; GroupMemberAttribute string; GroupMemberOfAttribute string; GroupNameAttribute string; DisabledValues []string; DisabledMask uint64; CAFile string; StartTLS bool; AutoCreate bool; SubjectFailureLimit int; SubjectFailureLimitSource string}
 type pkg/dustpan.LocalUserStorePorts interface{pkg/localuser.Store; pkg/localuser.PasswordStore; pkg/access.GrantStore; pkg/access.GrantLookups}
@@ -5845,7 +5855,7 @@ type pkg/gate.CheckError struct{Diagnostics []pkg/gate.Diagnostic}
 type pkg/gate.CheckedWith struct{Engine string; Schema pkg/gate.SchemaVersion}
 type pkg/gate.Config struct{Gates []pkg/gate.Gate; AccessLimits []pkg/gate.AccessLimit; ApprovalRules []pkg/gate.ApprovalRule; OwnershipRules []pkg/gate.OwnershipRule; PathSets []pkg/gate.PathSet; ApprovalDefaults []pkg/gate.ApprovalDefault; CarryOver []pkg/gate.CarryOverSetting}
 type pkg/gate.ConfigService struct{}
-type pkg/gate.ConfigServiceConfig struct{Store pkg/gate.Store; Namespaces pkg/gate.NamespaceSource; Approvers pkg/gate.ApproverDirectory; Engine pkg/gate.Engine; Now func() time.Time}
+type pkg/gate.ConfigServiceConfig struct{Store pkg/gate.Store; Namespaces pkg/gate.NamespaceSource; Approvers pkg/gate.ApproverDirectory; Users pkg/gate.UserResolver; Engine pkg/gate.Engine; Now func() time.Time}
 type pkg/gate.CostFacts struct{Available bool "json:\"available\""; DeltaMonthly int64 "json:\"deltaMonthly\""; TotalMonthly int64 "json:\"totalMonthly\""; Currency string "json:\"currency\""}
 type pkg/gate.CredentialKind string
 type pkg/gate.Decision struct{Record pkg/gate.RecordID; Result pkg/gate.Result; Requirements []pkg/gate.Requirement; Warnings []string; AutoApply bool}
@@ -5929,8 +5939,10 @@ type pkg/gate.UnitInfo struct{Collection pkg/collection.Name; Labels []string}
 type pkg/gate.UnitRef struct{pkg/identity.Object}
 type pkg/gate.UnitResult struct{Unit pkg/gate.UnitRef "json:\"unit\""; Facts pkg/gate.Facts "json:\"facts\""; Digest string "json:\"digest\""; Gates []pkg/gate.PolicyResult "json:\"gates\""; Result pkg/gate.Result "json:\"result\""}
 type pkg/gate.UnitSource interface{Unit(ctx context.Context, unit pkg/identity.Object) (pkg/gate.UnitInfo, error)}
+type pkg/gate.UserRef struct{ID string; Name string; Person bool}
+type pkg/gate.UserResolver interface{ResolveUser(ctx context.Context, name string) (pkg/gate.UserRef, error)}
 type pkg/gate/approverdirectorytest.Factory func(t *testing.T) pkg/gate/approverdirectorytest.Fixture
-type pkg/gate/approverdirectorytest.Fixture struct{Directory pkg/gate.ApproverDirectory; Group func(t *testing.T, name string) string; Member func(t *testing.T, group string, subject string, kind pkg/principal.Kind, disabled bool) string; Remove func(t *testing.T, group string, id string); Delete func(t *testing.T, id string); Rename func(t *testing.T, id string, name string)}
+type pkg/gate/approverdirectorytest.Fixture struct{Directory pkg/gate.ApproverDirectory; Users pkg/gate.UserResolver; Group func(t *testing.T, name string) string; Member func(t *testing.T, group string, subject string, kind pkg/principal.Kind, disabled bool) string; Remove func(t *testing.T, group string, id string); Delete func(t *testing.T, id string); Rename func(t *testing.T, id string, name string)}
 type pkg/gate/cedargo.Engine struct{}
 type pkg/gate/cedargo.GroupDirections struct{Add bool; Remove bool}
 type pkg/gate/cedargo.Option func(*pkg/gate/cedargo.Engine)
@@ -6199,6 +6211,7 @@ type pkg/job.PlanRecorder interface{BeginPlan(ctx context.Context, c pkg/job.Pha
 type pkg/job.PlanRef struct{ID string; ItemKey pkg/secret.ItemKeyID; StateVersion string; Parts []pkg/job.PlanPart; CreatedAt time.Time; ExpiresAt time.Time; RedactedAt time.Time}
 type pkg/job.PlanUpload struct{Kind pkg/job.OutputKind; Body io.Reader}
 type pkg/job.Planner interface{Plan(ctx context.Context, unit pkg/identity.Object, req *pkg/job.StartRequest) (pkg/job.Spec, error)}
+type pkg/job.PrincipalIDs interface{IDOf(ctx context.Context, subject string) (string, error)}
 type pkg/job.Purpose string
 type pkg/job.ReconcileResult struct{Ended int; Expired int; Dispatched int; Gated int; Replanned int; Waiting int; Skipped int; Failed int}
 type pkg/job.Reconciler struct{}
@@ -6212,7 +6225,7 @@ type pkg/job.RefProtected interface{RefProtected(ctx context.Context, ns pkg/nam
 type pkg/job.Requirement struct{Action pkg/identity.Action; Object pkg/identity.Object}
 type pkg/job.RunAs struct{UID uint32; GID uint32}
 type pkg/job.Service interface{Approve(ctx context.Context, a pkg/job.Actor, id pkg/job.ID, v pkg/job.Verdict, plan pkg/job.PlanBinding, comment string) (pkg/job.Job, error); Cancel(ctx context.Context, a pkg/job.Actor, id pkg/job.ID, reason string) (pkg/job.Job, error); Confirm(ctx context.Context, a pkg/job.Actor, id pkg/job.ID, v pkg/job.Verdict, plan pkg/job.PlanBinding) (pkg/job.Job, error); Get(ctx context.Context, a pkg/job.Actor, id pkg/job.ID) (pkg/job.Job, error); RedactLog(ctx context.Context, a pkg/job.Actor, id pkg/job.ID, req pkg/job.RedactRequest) (pkg/job.LogRef, error); Start(ctx context.Context, a pkg/job.Actor, req pkg/job.StartRequest) (pkg/job.Job, error)}
-type pkg/job.ServiceConfig struct{Store pkg/job.Store; Units pkg/job.UnitResolver; Planner pkg/job.Planner; RefProtected pkg/job.RefProtected; Executors []pkg/job.Executor; Decider pkg/job.Decider; Authorizer pkg/identity.Authorizer; Gates pkg/job.GateGuard; Fences pkg/job.FenceSource; Denials pkg/job.DenialAuditor; Freezes pkg/job.FreezeStore; Switches func(ctx context.Context, ns pkg/namespace.Name, user string) pkg/job.DirectSwitches; Now func() time.Time; NewID func() pkg/job.ID; Log *log/slog.Logger; Approvers *pkg/gate.ApproverPolicy; Groups pkg/job.GroupReader; MaxPlanAge time.Duration; Artifacts pkg/job.ArtifactStore; FreshGuard pkg/freshstep.Guard}
+type pkg/job.ServiceConfig struct{Store pkg/job.Store; Units pkg/job.UnitResolver; Planner pkg/job.Planner; RefProtected pkg/job.RefProtected; Executors []pkg/job.Executor; Decider pkg/job.Decider; Authorizer pkg/identity.Authorizer; Gates pkg/job.GateGuard; Fences pkg/job.FenceSource; Denials pkg/job.DenialAuditor; Freezes pkg/job.FreezeStore; Switches func(ctx context.Context, ns pkg/namespace.Name, user string) pkg/job.DirectSwitches; Now func() time.Time; NewID func() pkg/job.ID; Log *log/slog.Logger; Approvers *pkg/gate.ApproverPolicy; Groups pkg/job.GroupReader; Principals pkg/job.PrincipalIDs; MaxPlanAge time.Duration; Artifacts pkg/job.ArtifactStore; FreshGuard pkg/freshstep.Guard}
 type pkg/job.SourceFilterError struct{Namespace pkg/namespace.Name; Err error}
 type pkg/job.SourceKind string
 type pkg/job.Spec struct{Unit pkg/identity.Object; Operation pkg/job.Operation; Purpose pkg/job.Purpose; Executor pkg/job.ExecutorKind; Location pkg/job.Location; LocationSource pkg/job.LocationSource; Steps []pkg/job.Step; Pool string; Profile string; Edits []pkg/job.FileEdit; Delivery pkg/job.Delivery; Defaulted []string; RefProtected bool}
@@ -7392,6 +7405,7 @@ type pkg/trigger.FireInput struct{Reason string; Location pkg/job.Location; Idem
 type pkg/trigger.Frequency struct{Preset internal/cron.Preset; Cron string}
 type pkg/trigger.ID string
 type pkg/trigger.Kind string
+type pkg/trigger.LimitError struct{Followers bool; Limit int}
 type pkg/trigger.Manager struct{}
 type pkg/trigger.ManagerConfig struct{Store pkg/trigger.Store; Dispatcher pkg/trigger.Dispatcher; Authorizer pkg/identity.Authorizer; Savers pkg/trigger.SaverCheck; Units pkg/trigger.Units; Fences pkg/trigger.Fences; Now func() time.Time; NewID func() pkg/trigger.ID}
 type pkg/trigger.ManualRequest struct{Namespace pkg/namespace.Name; Trigger pkg/trigger.ID; Now time.Time; Reason string; Location pkg/job.Location; IdempotencyKey string; Request pkg/trigger.RequestInfo}

@@ -27,25 +27,35 @@ first version of that gate:
   the count of the namespace. It cannot lower it.
 - A default that names no approvers lets any holder of the approve action, who is
   not the author, approve.
-- A default that names groups lets only members of those groups approve.
+- A default that names users or groups accepts a named user or an active
+  member of a named group. The server checks the principal ID at approval.
+  Reusing a name for a new account gives that account no right to approve
+  an existing job. Save the default again to select the new account for
+  future jobs.
 - Each default is one requirement. If two defaults apply to one unit (for
   example, a default with 2 approvers of group `platform` in the namespace and a
   default with no approvers in a collection), the job gets one gate for each
   requirement. A unit has at most 3 requirements: one for the namespace, one for
   the collection and one for the unit. The gates have the names `default` (the
   defaults with no approvers, merged) and `default/<scope>` (a default that names
-  groups).
+  users or groups).
 - The approvers of all the gates of a job are distinct people. One person fills
   one place of one gate, also when that person is a member of the groups of two
   gates. In the example above, the job needs 3 people: 2 members of `platform`
   and 1 other person. The order of the approvals does not change the result.
 - A job has no `unless` exemption. If any applicable default has an `unless`
   body, the job cannot start. Remove the body from that default.
-- Job approvals do not yet support users, unit owners or `freshAuthSeconds`.
-  A default that uses any of these also prevents the job from starting.
+- Job approvals do not yet support unit owners or `freshAuthSeconds`.
+  Either setting prevents the job from starting. If an older default names
+  users without their IDs, check the names and save it again before starting.
 
 In both cases, the start answers 503 with the code `gate.unavailable`. The
 message names the requirement to change, even if it is the second requirement.
+
+Before you use named users, upgrade all servers that share the database.
+An older development build can ignore the user IDs on a stored job and
+let any holder of the approve action sign a gate that names only users.
+Do not start that build against the database while these jobs can run.
 
 ## A plan whose state changed
 
@@ -97,14 +107,18 @@ rule:
 - A group name must be a valid group name, and the group must exist. Make the
   group first. A group with no member counts no one.
 - A user name must not hold a control character or start or end with white
-  space. The user does not need to exist yet: a person can sign in later.
+  space. Use the subject of an existing, enabled person, service principal or
+  workload. An agent cannot approve. The server looks up the subject when you
+  save and stores its principal ID alongside the name. A person who has no
+  principal yet must sign in before you can name them. Job approvals still
+  require the group-based setup described above.
 - When `unitOwners` is false, `count` must not be more than the number of
   people who can approve. The server counts each named user once and the
   enabled members of each named group. A disabled principal does not count,
   and a member who left the group does not count. A person in two groups counts
   twice. When `freshAuthSeconds` is set, also to 0, an approval needs a new
   sign-in, which only a person gives, so the server counts only the persons
-  among the members. With `freshAuthSeconds` null, a service principal or a
+  among the named users and group members. With `freshAuthSeconds` null, a service principal or a
   workload with the approve action can approve too, so it counts. With
   `unitOwners` true, or with no approver named, the server checks no count,
   because the owners or the holders of the approve action are not known when
@@ -116,11 +130,13 @@ with the name. The ID is the identity of the group: the name is a label. When so
 keeps the group as an approver. When someone removes a group, the rule keeps
 the old name and the group counts no one. A new group with the same name has
 another ID, so it does not become an approver of the rule. To make the new
-group an approver, save the rule again with the name of the group. When you do not
-hold `server:read-principals`, a group that does not exist and a count above
-the members of the named groups give one answer: 422 with the code
-`gate.approvers-unmet`. The answer does not name the group or the number of
-people. Lower the count, or ask an administrator to check the groups.
+group an approver, save the rule again with the name of the group.
+
+With `server:read-principals`, an unknown or ineligible user returns 422 with
+`gate.approvers-user-missing`. Without that permission, a missing user, a
+missing group and a count above the number of eligible approvers all return
+422 with `gate.approvers-unmet`. The answer omits names and membership counts.
+Lower the count or ask an administrator to check the approvers.
 
 `GET` on the same path reads the default. It answers 404 when the namespace sets
 none. The answer has an `ETag` header with the version.

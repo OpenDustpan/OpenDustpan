@@ -368,6 +368,19 @@ func (h *Handler) clientEncrypted(ctx context.Context, sv workspace.StateVersion
 	return bit, nil
 }
 
+// currentStateForCaller keeps workspace discovery and the state endpoint
+// on the same version while another job advances the workspace.
+func (h *Handler) currentStateForCaller(
+	ctx context.Context,
+	p identity.Principal,
+	id workspace.ID,
+) (workspace.StateVersion, error) {
+	if job := p.JobTokenID(); job != "" {
+		return h.workspaces.ReadStateForClaim(ctx, id, job)
+	}
+	return h.workspaces.Current(ctx, id)
+}
+
 // readCurrentState serves GET /api/v2/workspaces/{id}/current-state-version.
 // A workspace without state answers 404 as a JSON:API error.
 func (h *Handler) readCurrentState(
@@ -376,13 +389,7 @@ func (h *Handler) readCurrentState(
 	ctx := r.Context()
 
 	id := workspace.ID(r.PathValue("id"))
-	var sv workspace.StateVersion
-	var err error
-	if job := p.JobTokenID(); job != "" {
-		sv, err = h.workspaces.ReadStateForClaim(ctx, id, job)
-	} else {
-		sv, err = h.workspaces.Current(ctx, id)
-	}
+	sv, err := h.currentStateForCaller(ctx, p, id)
 	if err != nil {
 		h.writeError(ctx, w, err)
 

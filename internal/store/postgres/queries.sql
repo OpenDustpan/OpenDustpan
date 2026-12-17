@@ -6253,6 +6253,25 @@ FROM triggers AS t
 JOIN namespaces AS n ON n.id = t.namespace_id
 WHERE n.name = sqlc.arg(namespace) AND t.id = sqlc.arg(id);
 
+-- name: TriggerLimits :many
+-- One statement reads a consistent pair even during an installation PATCH.
+SELECT key, value FROM settings
+WHERE scope_id = sqlc.arg(scope_id) AND (key = sqlc.arg(unit_key) OR key = sqlc.arg(source_key));
+
+-- name: CountTriggersOfUnit :one
+-- Disabled rows still occupy a slot. Count before adding a new ID.
+SELECT count(*) FROM triggers AS t
+JOIN namespaces AS n ON n.id = t.namespace_id
+WHERE n.name = sqlc.arg(namespace) AND t.unit_tool = sqlc.arg(unit_tool) AND t.unit_id = sqlc.arg(unit_id);
+
+-- name: CountTriggerFollowers :one
+-- Count saved followers, including disabled ones, before adding an edge.
+SELECT count(*) FROM triggers AS t
+JOIN namespaces AS n ON n.id = t.namespace_id
+WHERE n.name = sqlc.arg(namespace) AND t.kind = 'follows'
+  AND t.source_namespace = sqlc.arg(source_namespace) AND t.source_tool = sqlc.arg(source_tool)
+  AND t.source_unit_id = sqlc.arg(source_unit_id);
+
 -- name: ListTriggersOfUnit :many
 SELECT n.name AS namespace, t.id, t.unit_tool, t.unit_id, t.kind, t.preset, t.cron, t.source_namespace,
     t.source_tool, t.source_unit_id, t.enabled, t.last_saver_subject, t.last_saver_id, t.created_at_ms, t.updated_at_ms,

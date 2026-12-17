@@ -238,6 +238,9 @@ func classify(err error) (problem.Problem, bool) {
 		return problem.New(http.StatusNotFound, errcode.TriggerNotFound, errNotFound.Error()), true
 	}
 
+	if capErr, ok := errors.AsType[*trigger.LimitError](err); ok {
+		return problem.New(http.StatusUnprocessableEntity, errcode.TriggerInvalid, capErr.Error()), true
+	}
 	return classifyRule(err)
 }
 

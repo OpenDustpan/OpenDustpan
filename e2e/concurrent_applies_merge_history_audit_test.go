@@ -135,6 +135,8 @@ func checkClaimMergeHistory(t *testing.T, env *e2e.Env) {
 	first := declareMerge(t, env, ws, credA.Token, mergeState{serial: 2, resources: resource("a")})
 	first.put(t, env)
 	lock("unlock", credA.Token)
+	checkClaimView(t, env, ws, credB.Token, base.id)
+	checkClaimView(t, env, ws, env.TokenA(), first.id)
 	lock("lock", credB.Token)
 	second := declareMerge(t, env, ws, credB.Token, mergeState{serial: 3, resources: resource("b")})
 	second.put(t, env)
@@ -143,23 +145,19 @@ func checkClaimMergeHistory(t *testing.T, env *e2e.Env) {
 	if !strings.Contains(state, `"name":"a"`) || !strings.Contains(state, `"name":"b"`) {
 		t.Fatal("merged state lost an instance")
 	}
-	readMergeHistory(t, env, ws, base.id, first.id)
+	readMergeHistory(t, env, ws, [3]string{second.id, first.id, base.id}, [2]string{b.job, a.job})
 }
 
-func readMergeHistory(t *testing.T, env *e2e.Env, ws, base, first string) {
+func readMergeHistory(t *testing.T, env *e2e.Env, ws string, ids [3]string, jobs [2]string) {
 	t.Helper()
 	path := mergeGuidePath(t, "/api/dustpan/v1/namespaces/", "ws-example", ws)
 	status, body, err := env.TFEStatusA(t.Context(), http.MethodGet, path, "")
 	if err != nil || status != http.StatusOK {
 		t.Fatalf("history = %d, %v", status, err)
 	}
-	type version struct {
-		Claim  string `json:"claim"`
-		Parent string `json:"parent"`
-		Base   string `json:"base"`
-	}
+
 	type unit struct {
-		Versions []version `json:"versions"`
+		Versions []mergedVersion `json:"versions"`
 	}
 	var doc struct {
 		Units []unit `json:"units"`
@@ -168,27 +166,114 @@ func readMergeHistory(t *testing.T, env *e2e.Env, ws, base, first string) {
 		t.Fatalf("history = %s", body)
 	}
 	versions := doc.Units[0].Versions
-	if versions[0].Parent != first || versions[1].Parent != base || versions[0].Claim == versions[1].Claim {
-		t.Fatal("incorrect parent or claim")
+	if versions[2].ID != ids[2] || versions[2].Claim != "" || versions[0].Claim == versions[1].Claim {
+		t.Fatal("incorrect base or duplicate claim")
 	}
-	for _, v := range versions[:2] {
-		checkMergeAudit(t, env, v.Claim, v.Base, base)
+	for i, v := range versions[:2] {
+		want := mergedVersion{ID: ids[i], Parent: ids[i+1], Job: jobs[i], Base: ids[2], Claim: v.Claim}
+		if v.Claim == "" || v != want {
+			t.Fatalf("incorrect merge metadata at version %d", i)
+		}
+		checkMergeAudit(t, env, v)
 	}
 }
 
-func checkMergeAudit(t *testing.T, env *e2e.Env, claim, gotBase, base string) {
+type mergedVersion struct {
+	ID     string `json:"id"`
+	Job    string `json:"job"`
+	Claim  string `json:"claim"`
+	Parent string `json:"parent"`
+	Base   string `json:"base"`
+}
+
+func checkMergeAudit(t *testing.T, env *e2e.Env, v mergedVersion) {
 	t.Helper()
-	if claim == "" || gotBase != base {
-		t.Fatal("missing claim or incorrect base")
+	path := mergeGuidePath(t, "/api/audit/entries", "clm-example", url.QueryEscape(v.Claim))
+	code, data, err := env.TFEStatusA(t.Context(), http.MethodGet, path, "")
+	if err != nil || code != http.StatusOK {
+		t.Fatalf("merge audit = %d, %v", code, err)
 	}
-	code, data, readErr := env.TFEStatusA(
-		t.Context(),
-		http.MethodGet,
-		mergeGuidePath(t, "/api/audit/entries", "clm-example", url.QueryEscape(claim)),
-		"",
-	)
-	if readErr != nil || code != http.StatusOK || !strings.Contains(data, claim) ||
-		!strings.Contains(data, base) {
-		t.Fatalf("merge audit = %d, %v", code, readErr)
+	type change struct {
+		Key string `json:"key"`
+		New string `json:"new"`
+	}
+	type mergeEntry struct {
+		Action  string   `json:"action"`
+		Reason  string   `json:"reason"`
+		Version string   `json:"version"`
+		JobID   string   `json:"jobID"`
+		Changes []change `json:"changes"`
+	}
+	var doc struct {
+		Entries []mergeEntry `json:"entries"`
+	}
+	if err = json.Unmarshal([]byte(data), &doc); err != nil {
+		t.Fatal(err)
+	}
+	found := 0
+	for _, entry := range doc.Entries {
+		if entry.Action != "unit:write" || entry.Reason != "merged" {
+			continue
+		}
+		found++
+		changes := map[string]string{}
+		for _, c := range entry.Changes {
+			changes[c.Key] = c.New
+		}
+		got := mergedVersion{
+			ID:     entry.Version,
+			Job:    entry.JobID,
+			Base:   changes["baseVersionID"],
+			Parent: changes["parentVersionID"],
+			Claim:  changes["claimID"],
+		}
+		if got != v {
+			t.Fatal("merge audit disagrees with version history")
+		}
+	}
+	if found != 1 {
+		t.Fatalf("merged entries for claim = %d, want one", found)
+	}
+}
+
+// Both discovery and the state read must agree while another job has
+// committed since the reader registered its claim.
+func checkClaimView(t *testing.T, env *e2e.Env, ws, token, want string) {
+	t.Helper()
+	for _, tc := range []struct {
+		path         string
+		relationship bool
+	}{
+		{"/api/v2/workspaces/" + ws + "/current-state-version", false},
+		{"/api/v2/workspaces/" + ws, true},
+		{"/api/v2/organizations/" + e2e.Namespace + "/workspaces/" + jobsUnit, true},
+	} {
+		status, raw, err := env.TFEStatus(t.Context(), token, http.MethodGet, tc.path, "")
+		if err != nil || status != http.StatusOK {
+			t.Fatalf("GET %s returned %d, want 200", tc.path, status)
+		}
+		type resource struct {
+			ID            string                     `json:"id"`
+			Relationships map[string]json.RawMessage `json:"relationships"`
+		}
+		var doc struct {
+			Data resource `json:"data"`
+		}
+		if err = json.Unmarshal([]byte(raw), &doc); err != nil {
+			t.Fatal(err)
+		}
+		got := doc.Data.ID
+		if tc.relationship {
+			var current struct {
+				Data resource `json:"data"`
+			}
+			if err = json.Unmarshal(doc.Data.Relationships["current-state-version"], &current); err != nil {
+				t.Fatal(err)
+			}
+			got = current.Data.ID
+		}
+		if got != want {
+			t.Errorf("GET %s showed state %s, want %s", tc.path, got, want)
+		}
 	}
 }

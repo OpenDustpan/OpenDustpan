@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,9 +23,10 @@ type gatesPhase struct {
 }
 
 type gatesGate struct {
-	Name      string `json:"name"`
-	Approvals int    `json:"approvals"`
-	Filled    int    `json:"filled"`
+	Users     []string `json:"users"`
+	Name      string   `json:"name"`
+	Approvals int      `json:"approvals"`
+	Filled    int      `json:"filled"`
 }
 
 type gatesApproval struct {
@@ -49,8 +51,8 @@ func TestGetJobListsTheGatesWithTheirFilledSlots(t *testing.T) {
 		{
 			Type: job.GateApproval, Name: "default/namespace/acme", Approvals: 2, Groups: []string{"platform"},
 			GroupIDs: []string{"grp-a"}, AllowSelf: false, Timeout: 0, BindPlan: false,
-			Users:      nil,
-			UserIDs:    nil,
+			Users:      []string{"bo"},
+			UserIDs:    []string{"prn-secret-bo"},
 			UnitOwners: false,
 			Scope:      gate.Scope{},
 		},
@@ -85,6 +87,10 @@ func TestGetJobListsTheGatesWithTheirFilledSlots(t *testing.T) {
 	gates := doc.Phases[0].Gates
 	if len(gates) != 2 || gates[0].Name != "default/namespace/acme" || gates[1].Name != "default" {
 		t.Fatalf("gates = %+v, want the two named gates in order", gates)
+	}
+
+	if !slices.Equal(gates[0].Users, []string{"bo"}) || strings.Contains(rec.Body.String(), "prn-secret-bo") {
+		t.Fatalf("want only the display name of the approver, got %s", rec.Body.String())
 	}
 
 	// Two people fill two of the three slots: bo and cy take the two slots of

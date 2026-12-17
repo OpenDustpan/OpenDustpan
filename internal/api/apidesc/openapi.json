@@ -2864,6 +2864,7 @@
           "gate.approvers-group-missing",
           "gate.approvers-unmet",
           "gate.approvers-user-invalid",
+          "gate.approvers-user-missing",
           "gate.denied",
           "gate.final",
           "gate.invalid",
@@ -4298,6 +4299,12 @@
           },
           "type": {
             "type": "string"
+          },
+          "users": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [

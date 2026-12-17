@@ -11,4 +11,5 @@ func TestMemoryConformance(t *testing.T) {
 	t.Parallel()
 
 	approverdirectorytest.Run(t, approverdirectorytest.NewMemory)
+	approverdirectorytest.RunUsers(t, approverdirectorytest.NewMemory)
 }
