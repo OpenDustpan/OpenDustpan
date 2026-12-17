@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 
 	"opendustpan.org/opendustpan/e2e"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -154,7 +153,7 @@ func holdCancelClaim(
 	}()
 	select {
 	case w := <-claimed:
-		if w.Operation == "" || w.Token <= 0 {
+		if w.Operation == "" || w.Token <= 0 || w.ExpiresAt.IsZero() {
 			t.Fatal("the poll returned an incomplete claim")
 		}
 		return w, stopped
@@ -173,8 +172,12 @@ func liveCancelRequested(t *testing.T, env *e2e.Env, owner string, w protocol.Wo
 
 	op := env.JobOperation(t.Context(), t, w.Operation)
 	if op.State != durable.StateRunning || op.Claim.Owner != owner ||
-		op.Claim.Token != w.Token || !op.Claim.ExpiresAt.After(time.Now()) {
+		op.Claim.Token != w.Token || !op.Claim.ExpiresAt.After(op.UpdatedAt) {
 		t.Fatal("the runner does not hold the live claim")
+	}
+	// A renewal can extend the lease that the poll returned.
+	if op.Claim.ExpiresAt.Before(w.ExpiresAt) {
+		t.Fatal("the stored claim expires before the lease from the poll")
 	}
 	return op.CancelRequested
 }
