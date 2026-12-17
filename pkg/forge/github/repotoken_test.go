@@ -148,9 +148,11 @@ func TestRepoTokenExpiryIsCut(t *testing.T) {
 		{"one hour and one second is cut to one hour", format(time.Hour + time.Second), time.Hour, false},
 		{"exactly one hour stays", format(time.Hour), time.Hour, false},
 		{"30 minutes stay", format(30 * time.Minute), 30 * time.Minute, false},
-		{"one second stays", format(time.Second), time.Second, false},
-		{"no expiry gets a short fallback", "", 5 * time.Minute, false},
-		{"an expiry that is not a time gets the fallback", "tomorrow", 5 * time.Minute, false},
+		{"just above the margin stays", format(time.Minute + time.Second), time.Minute + time.Second, false},
+		{"exactly the margin is refused", format(time.Minute), 0, true},
+		{"one second is refused", format(time.Second), 0, true},
+		{"no expiry is refused", "", 0, true},
+		{"an expiry that is not a time is refused", "tomorrow", 0, true},
 		{"the time of the call is refused", format(0), 0, true},
 		{"a past expiry is refused", format(-time.Minute), 0, true},
 		{"a past expiry of a day is refused", format(-24 * time.Hour), 0, true},
@@ -211,8 +213,10 @@ func TestRepoTokenExpiryAtReply(t *testing.T) {
 		{"after the GitHub expiry", time.Second, 2 * time.Second, 0},
 		{"at the cap", 2 * time.Hour, time.Hour, 0},
 		{"after the cap", 2 * time.Hour, time.Hour + time.Second, 0},
-		{"before the cap", 2 * time.Hour, time.Hour - time.Second, time.Hour},
-		{"before the GitHub expiry", 2 * time.Second, time.Second, 2 * time.Second},
+		{"within the margin of the cap", 2 * time.Hour, time.Hour - time.Minute, 0},
+		{"before the cap", 2 * time.Hour, time.Hour - time.Minute - time.Second, time.Hour},
+		{"within the margin of the GitHub expiry", 2 * time.Minute, time.Minute, 0},
+		{"before the GitHub expiry", 2 * time.Minute, time.Minute - time.Second, 2 * time.Minute},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

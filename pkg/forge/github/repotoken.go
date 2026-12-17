@@ -16,6 +16,10 @@ const repoTokenUser = "x-access-token"
 // repoTokenLife is the longest life of a token that RepoToken answers.
 const repoTokenLife = time.Hour
 
+// repoTokenMargin is the shortest remaining life of a token that RepoToken
+// answers. A token with this life or less is refused.
+const repoTokenMargin = time.Minute
+
 // RepoToken returns a token for the git protocol over HTTPS for repo.
 //
 // An app connection answers a new installation token for that repository
@@ -72,11 +76,19 @@ func (f *gitHub) RepoToken(ctx context.Context, repo string) (forge.Token, error
 		return forge.Token{}, err
 	}
 
+	// A repository token goes to a runner, so its expiry must be known. Do
+	// not use the assumed life of a read token here: refuse the token.
+	if !t.given {
+		return forge.Token{}, forge.Unavailable(0, "GitHub gave a repository token with no valid expiry")
+	}
+
 	// The one-hour limit starts at the call. Check the earlier expiry again
-	// after the requests because either deadline can pass while we wait.
+	// after the requests because either deadline can pass while we wait. The
+	// token must stay valid for more than repoTokenMargin, so that it does
+	// not expire before the runner uses it.
 	expires := earlier(t.expires, started.Add(repoTokenLife))
-	if !expires.After(f.o.now()) {
-		return forge.Token{}, forge.Unavailable(0, "the repository token has expired")
+	if expires.Sub(f.o.now()) <= repoTokenMargin {
+		return forge.Token{}, forge.Unavailable(0, "the repository token expires in one minute or less")
 	}
 
 	return forge.Token{
