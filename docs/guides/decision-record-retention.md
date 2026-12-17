@@ -120,8 +120,10 @@ Each run reads `decisionRecords.retentionHours`:
   namespace, in batches of up to 1000 records. A change to a shorter period
   takes effect at the next run, within the hour.
 
-A run stops after 100000 records or 10 minutes and logs the reason. The next
-run continues with the records that stay. A namespace whose fence is stale is
+A run starts at most 100 batches across all namespaces, with up to 1000 records
+per batch. Even a short batch counts. Probing an empty namespace costs no batch.
+The run stops at the batch limit or after 10 minutes and logs the reason. The
+next run continues with the records that stay. A namespace whose fence is stale is
 skipped and named in the log. The next run tries it again.
 
 ## The audit entries of the prune
