@@ -21,6 +21,8 @@ const unitPageColumns = `SELECT i.namespace, i.tool, i.name, i.unit_id, i.displa
        ul.holder, ul.reason, ul.since_ms,
        cl.holder, cl.reason, cl.since_ms,
        nl.holder, nl.reason, nl.since_ms,
+       CAST(COALESCE(w.running_since_ms, 0) AS bigint) AS running_since_ms,
+       CAST(w.running_since_ms IS NOT NULL AS INTEGER) AS has_running,
        CAST(COALESCE(w.queued_since_ms, 0) AS bigint) AS queued_since_ms,
        CAST(COALESCE(w.approval_since_ms, 0) AS bigint) AS approval_since_ms,
        CAST(w.queued_since_ms IS NOT NULL AS INTEGER) AS has_queued,
@@ -43,12 +45,16 @@ LEFT JOIN (
 ) AS nl ON TRUE
 LEFT JOIN (
     SELECT j.namespace_id, j.unit_id,
+           CAST(MIN(CASE WHEN op.id IS NOT NULL THEN j.state_changed_at_ms END) AS bigint) AS running_since_ms,
            CAST(MIN(CASE WHEN j.state = 'queued' THEN j.state_changed_at_ms END) AS bigint) AS queued_since_ms,
            CAST(MIN(CASE WHEN j.state = 'awaiting-approval' THEN j.state_changed_at_ms END) AS bigint) AS approval_since_ms
     FROM jobs AS j
+    LEFT JOIN durable_operations AS op ON j.state = 'running' AND op.id = j.current_operation
+      AND op.state = 'running' AND op.claim_owner <> ''
+      AND op.claim_expires_at_ms > FLOOR(EXTRACT(EPOCH FROM statement_timestamp()) * 1000)::bigint
     WHERE j.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $1)
       AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired')
-      AND j.state IN ('queued', 'awaiting-approval')
+      AND j.state IN ('queued', 'awaiting-approval', 'running')
     GROUP BY j.namespace_id, j.unit_id
 ) AS w ON w.namespace_id = ns.id AND w.unit_id = i.unit_id
 WHERE `
@@ -247,6 +253,7 @@ func scanUnitPageRow(row pgx.CollectableRow) (inventory.Entry, error) {
 		&r.UnitManualHolder, &r.UnitManualReason, &r.UnitManualSinceMs,
 		&r.CollectionManualHolder, &r.CollectionManualReason, &r.CollectionManualSinceMs,
 		&r.NamespaceManualHolder, &r.NamespaceManualReason, &r.NamespaceManualSinceMs,
+		&r.RunningSinceMs, &r.HasRunning,
 		&r.QueuedSinceMs, &r.ApprovalSinceMs, &r.HasQueued, &r.HasApproval,
 	)
 	if err != nil {
@@ -262,6 +269,9 @@ func unitStateFilter(states []inventory.State) string {
 	var terms []string
 	if slices.Contains(states, inventory.StateLocked) {
 		terms = append(terms, unitLockedFilter)
+	}
+	if slices.Contains(states, inventory.StateRunning) {
+		terms = append(terms, "w.running_since_ms IS NOT NULL")
 	}
 	if slices.Contains(states, inventory.StateQueued) {
 		terms = append(terms, "w.queued_since_ms IS NOT NULL")

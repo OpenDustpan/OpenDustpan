@@ -934,6 +934,8 @@ SELECT i.namespace, i.tool, i.name, i.unit_id, i.display_name, i.last_changed_ms
        cl.since_ms AS collection_manual_since_ms,
        nl.holder AS namespace_manual_holder, nl.reason AS namespace_manual_reason,
        nl.since_ms AS namespace_manual_since_ms,
+       CAST(COALESCE(w.running_since_ms, 0) AS bigint) AS running_since_ms,
+       CAST(w.running_since_ms IS NOT NULL AS INTEGER) AS has_running,
        CAST(COALESCE(w.queued_since_ms, 0) AS bigint) AS queued_since_ms,
        CAST(COALESCE(w.approval_since_ms, 0) AS bigint) AS approval_since_ms,
        CAST(w.queued_since_ms IS NOT NULL AS INTEGER) AS has_queued,
@@ -947,12 +949,16 @@ LEFT JOIN namespaces AS ns ON ns.name = i.namespace
 LEFT JOIN manual_locks AS nl ON nl.kind = 'namespace' AND nl.object_id = ns.id
 LEFT JOIN (
     SELECT j.namespace_id, j.unit_id,
+           CAST(MIN(CASE WHEN op.id IS NOT NULL THEN j.state_changed_at_ms END) AS bigint) AS running_since_ms,
            CAST(MIN(CASE WHEN j.state = 'queued' THEN j.state_changed_at_ms END) AS bigint) AS queued_since_ms,
            CAST(MIN(CASE WHEN j.state = 'awaiting-approval' THEN j.state_changed_at_ms END) AS bigint) AS approval_since_ms
     FROM jobs AS j
+    LEFT JOIN durable_operations AS op ON j.state = 'running' AND op.id = j.current_operation
+      AND op.state = 'running' AND op.claim_owner <> ''
+      AND op.claim_expires_at_ms > FLOOR(EXTRACT(EPOCH FROM statement_timestamp()) * 1000)::bigint
     WHERE j.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $1)
       AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired')
-      AND j.state IN ('queued', 'awaiting-approval')
+      AND j.state IN ('queued', 'awaiting-approval', 'running')
     GROUP BY j.namespace_id, j.unit_id
 ) AS w ON w.namespace_id = ns.id AND w.unit_id = i.unit_id
 WHERE i.namespace = $1
@@ -970,6 +976,8 @@ SELECT i.namespace, i.tool, i.name, i.unit_id, i.display_name, i.last_changed_ms
        cl.since_ms AS collection_manual_since_ms,
        nl.holder AS namespace_manual_holder, nl.reason AS namespace_manual_reason,
        nl.since_ms AS namespace_manual_since_ms,
+       CAST(COALESCE(w.running_since_ms, 0) AS bigint) AS running_since_ms,
+       CAST(w.running_since_ms IS NOT NULL AS INTEGER) AS has_running,
        CAST(COALESCE(w.queued_since_ms, 0) AS bigint) AS queued_since_ms,
        CAST(COALESCE(w.approval_since_ms, 0) AS bigint) AS approval_since_ms,
        CAST(w.queued_since_ms IS NOT NULL AS INTEGER) AS has_queued,
@@ -983,12 +991,16 @@ LEFT JOIN namespaces AS ns ON ns.name = i.namespace
 LEFT JOIN manual_locks AS nl ON nl.kind = 'namespace' AND nl.object_id = ns.id
 LEFT JOIN (
     SELECT j.namespace_id, j.unit_id,
+           CAST(MIN(CASE WHEN op.id IS NOT NULL THEN j.state_changed_at_ms END) AS bigint) AS running_since_ms,
            CAST(MIN(CASE WHEN j.state = 'queued' THEN j.state_changed_at_ms END) AS bigint) AS queued_since_ms,
            CAST(MIN(CASE WHEN j.state = 'awaiting-approval' THEN j.state_changed_at_ms END) AS bigint) AS approval_since_ms
     FROM jobs AS j
+    LEFT JOIN durable_operations AS op ON j.state = 'running' AND op.id = j.current_operation
+      AND op.state = 'running' AND op.claim_owner <> ''
+      AND op.claim_expires_at_ms > FLOOR(EXTRACT(EPOCH FROM statement_timestamp()) * 1000)::bigint
     WHERE j.unit_id = $1
       AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired')
-      AND j.state IN ('queued', 'awaiting-approval')
+      AND j.state IN ('queued', 'awaiting-approval', 'running')
     GROUP BY j.namespace_id, j.unit_id
 ) AS w ON w.namespace_id = ns.id AND w.unit_id = i.unit_id
 WHERE i.unit_id = $1;

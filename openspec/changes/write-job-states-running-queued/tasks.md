@@ -15,7 +15,8 @@
 - [ ] 2.2 Expose stored state facts in pkg/inventory/unit_states.go (NEW) through the internal states provider that the states slice reads, with unit:read on each unit, and include the new table in the backup table list. The task adds the NEW top-level test `TestStoredUnitStates` in a `_test.go` file of `pkg/inventory`, so that the Check runs it. Check: go test ./pkg/inventory/... -run TestStoredUnitStates -count=1 passes
 
 - [x] 2.3 Read queued and awaiting-approval from the fenced job rows and their stored transition times on both stores. TestStoredUnitStates and TestJobConformance/QueryUnits cover the two waits. Jobs already belong to the backup. No additional table for these waits.
-- [ ] 2.4 Connect running to live claims and verify takeover, deletion and restore. The inventory has no live claim reconciliation yet. Failed and apply-needed remain in 2.1 and 2.2.
+- [x] 2.4 Read running from the stored job state only while its current operation has a live claim. TestJobConformance/QueryUnits_requires covers dispatch, claim, expiry, takeover and finish on both stores. The read checks the database clock.
+- [ ] 2.5 Verify unit deletion and restore with active jobs, and prove startup and namespace failover with a live runner. Failed and apply-needed remain in 2.1 and 2.2.
 
 ## 3. Side effects (computed from main)
 

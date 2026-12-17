@@ -576,7 +576,10 @@ func inventoryEntry(row db.ListInventoryRow) inventory.Entry {
 		count = &v
 	}
 
-	var queued, approval time.Time
+	var running, queued, approval time.Time
+	if row.HasRunning != 0 {
+		running = time.UnixMilli(row.RunningSinceMs).UTC()
+	}
 	if row.HasQueued != 0 {
 		queued = time.UnixMilli(row.QueuedSinceMs).UTC()
 	}
@@ -598,7 +601,7 @@ func inventoryEntry(row db.ListInventoryRow) inventory.Entry {
 		ManualLock:    inventoryManualFlag(row),
 		Collection:    row.Collection,
 		Labels:        nil,
-	}.WithJobWaits(queued, approval)
+	}.WithJobWaits(queued, approval).WithRunningSince(running)
 }
 
 // inventoryLock converts the lock columns of an inventory row into a domain

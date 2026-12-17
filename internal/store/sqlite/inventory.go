@@ -441,7 +441,7 @@ func (s *Store) ListUnits(ctx context.Context, ns namespace.Name) ([]inventory.E
 	out := make([]inventory.Entry, 0, len(rows))
 
 	for i := range rows {
-		entry := inventoryEntry(rows[i])
+		entry := inventoryEntry(&rows[i])
 		entry.Labels = labels[entry.UnitID]
 
 		if entry.Labels == nil {
@@ -474,7 +474,7 @@ func (s *Store) GetUnit(ctx context.Context, unitID string) (inventory.Entry, er
 		return inventory.Entry{}, fmt.Errorf("select inventory unit labels: %w", err)
 	}
 
-	entry := inventoryEntry(db.ListInventoryRow(row))
+	entry := inventoryEntry((*db.ListInventoryRow)(&row))
 	entry.Labels = make(map[string]string, len(labelRows))
 
 	for _, l := range labelRows {
@@ -513,7 +513,7 @@ func (s *Store) inventoryLabels(ctx context.Context, ns namespace.Name) (map[str
 // cancels the update, so only the terminal transition clears it. Since
 // carries the take time, so the console can show the age of a lock held too
 // long.
-func inventoryEntry(row db.ListInventoryRow) inventory.Entry {
+func inventoryEntry(row *db.ListInventoryRow) inventory.Entry {
 	var count *int64
 
 	if row.ResourceCount.Valid {
@@ -521,7 +521,10 @@ func inventoryEntry(row db.ListInventoryRow) inventory.Entry {
 		count = &v
 	}
 
-	var queued, approval time.Time
+	var running, queued, approval time.Time
+	if row.HasRunning != 0 {
+		running = time.UnixMilli(row.RunningSinceMs).UTC()
+	}
 	if row.HasQueued != 0 {
 		queued = time.UnixMilli(row.QueuedSinceMs).UTC()
 	}
@@ -543,7 +546,7 @@ func inventoryEntry(row db.ListInventoryRow) inventory.Entry {
 		ManualLock:    inventoryManualFlag(row),
 		Collection:    row.Collection,
 		Labels:        nil,
-	}.WithJobWaits(queued, approval)
+	}.WithJobWaits(queued, approval).WithRunningSince(running)
 }
 
 // inventoryLock converts the lock columns of an inventory row into a domain
@@ -552,7 +555,7 @@ func inventoryEntry(row db.ListInventoryRow) inventory.Entry {
 // a lock. The holder may be empty: an update created without a subject still
 // locks its stack, and the entry reports the lock with no holder rather than
 // hiding it.
-func inventoryLock(row db.ListInventoryRow) *inventory.Lock {
+func inventoryLock(row *db.ListInventoryRow) *inventory.Lock {
 	holder := ""
 	if row.LockHolder.Valid {
 		holder = row.LockHolder.String
@@ -634,7 +637,7 @@ func (s *Store) GetDeletedUnitFacts(
 // Defense in depth: the CHECK of the column refuses such a kind at each write,
 // and a restore refuses it before the copy. This check stays so that a row
 // that skips both still reads as no record.
-func inventoryLastRelease(row db.ListInventoryRow) *inventory.LastRelease {
+func inventoryLastRelease(row *db.ListInventoryRow) *inventory.LastRelease {
 	if !workspace.ReleaseKind(row.LastReleaseKind).Valid() {
 		return nil
 	}

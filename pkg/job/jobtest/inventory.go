@@ -13,6 +13,7 @@ import (
 
 func inventoryCases() []suiteCase {
 	return []suiteCase{
+		{"QueryUnits requires a live phase claim for running", withInventory(testInventoryRunning)},
 		{"QueryUnits tracks queued siblings through cancellation and dispatch", withInventory(testInventoryQueue)},
 		{"QueryUnits tracks approval and queued jobs independently", withInventory(testInventoryApproval)},
 		{"QueryUnits filters jobs and locks before paging", withInventory(testInventoryPages)},
@@ -55,7 +56,7 @@ func checkJobStates(t *testing.T, s inventory.Reader, f fixture, want ...invento
 	}
 
 	got := slices.DeleteFunc(rows[0].StatesOf(), func(s inventory.StateSince) bool {
-		return s.State != inventory.StateQueued && s.State != inventory.StateAwaitingApproval
+		return s.State == inventory.StateLocked
 	})
 	if !slices.EqualFunc(got, want, func(a, b inventory.StateSince) bool {
 		return a.State == b.State && a.Since.Equal(b.Since)
@@ -171,4 +172,48 @@ func testInventoryPages(t *testing.T, h Harness, s inventory.Reader) {
 	page("", queued, inventory.StateQueued, inventory.StateLocked)
 	page(queued.unit.UnitID(), locked, inventory.StateQueued, inventory.StateLocked)
 	page("", waiting, inventory.StateAwaitingApproval)
+}
+
+func testInventoryRunning(t *testing.T, h Harness, s inventory.Reader) {
+	t.Helper()
+
+	f := setUp(t, h)
+	j := dispatched(t, h, f, plannedJob{unit: "", op: job.OperationPlan, steps: nil})
+	checkJobStates(t, s, f)
+	checkRunningFilter(t, s, f, 0)
+
+	first := claim(t, h, runnerOne, longRenew, runnerKind(&j))
+	running := inventory.StateSince{State: inventory.StateRunning, Since: jobOf(t, h, j.ID).StateChangedAt}
+	checkJobStates(t, s, f, running)
+	checkRunningFilter(t, s, f, 1)
+
+	lapse(t, h, &first)
+	assertState(t, h, j.ID, job.StateRunning)
+	checkJobStates(t, s, f)
+	checkRunningFilter(t, s, f, 0)
+
+	second, err := claimAgain(t, h, runnerTwo, runnerKind(&j))
+	if err != nil {
+		t.Fatalf("takeover: %v", err)
+	}
+	checkJobStates(t, s, f, running)
+	checkRunningFilter(t, s, f, 1)
+
+	if err := h.Claimer.Finish(t.Context(), second.Claim, job.Outcome{Succeeded: true, Message: ""}); err != nil {
+		t.Fatalf("finish after takeover: %v", err)
+	}
+	checkJobStates(t, s, f)
+	checkRunningFilter(t, s, f, 0)
+}
+
+func checkRunningFilter(t *testing.T, s inventory.Reader, f fixture, want int) {
+	t.Helper()
+
+	rows, err := s.QueryUnits(t.Context(), inventory.UnitQuery{
+		Namespace: f.fence.Namespace, After: "", Limit: 1, Labels: nil,
+		Units: nil, RestrictUnits: false, States: []inventory.State{inventory.StateRunning}, RestrictStates: true,
+	})
+	if err != nil || len(rows) != want {
+		t.Fatalf("running filter returned %v, %v, want %d units", rows, err, want)
+	}
 }
