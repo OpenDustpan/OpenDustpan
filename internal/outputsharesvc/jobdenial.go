@@ -92,7 +92,6 @@ func (c *Checker) writeLimited(
 		// Give the write back, so the next denial of this key writes an entry
 		// and a failed append never hides the denials of its window.
 		limiter.Release(key, decision)
-		c.logger.WarnContext(ctx, "audit entry of a denied output read failed")
 
 		return ErrJobReadAudit
 	}
@@ -237,6 +236,7 @@ func (c *Checker) writeJobRefusal(
 	}
 
 	e := c.readEntry(p, identity.Object{})
+	withRequestFacts(ctx, &e)
 	e.Object = "unit:" + pathText + "/" + idText
 	e.ObjectID = ""
 	if idText != invalidPathValue {

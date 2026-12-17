@@ -16,6 +16,8 @@ var ErrNoState = errors.New("unit has no state yet")
 
 // Result is the outputs of the latest state of one unit.
 type Result struct {
+	// UpdateRunning reports a running producer update at checkpoint selection.
+	UpdateRunning bool
 	// StateID names the state that the outputs come from, as
 	// outputshare.State.ID does.
 	StateID string
@@ -73,7 +75,12 @@ func (r *Reader) Read(ctx context.Context, p identity.Principal, unit identity.O
 		return Result{}, fmt.Errorf("%w: no output source for %q", outputshare.ErrInvalid, unit)
 	}
 
-	latest, err := r.latest(ctx, p, unit)
+	if checkpoints, ok := source.(checkpointSource); ok {
+		if checker, ok := r.checker.(*Checker); ok {
+			return r.readCheckpoint(ctx, p, unit, checkpoints, checker)
+		}
+	}
+	latest, err := r.latest(ctx, p, unit, finalRead)
 	if err != nil {
 		return Result{}, err
 	}
@@ -83,6 +90,10 @@ func (r *Reader) Read(ctx context.Context, p identity.Principal, unit identity.O
 		return Result{}, fmt.Errorf("read the outputs of %s: %w", unit, err)
 	}
 
+	return maskedResult(latest, outputs, false), nil
+}
+
+func maskedResult(latest string, outputs []outputshare.Output, running bool) Result {
 	// Defense in depth: the source leaves out the value of a secret output.
 	// This loop stays so that a new source cannot answer one.
 	for i := range outputs {
@@ -91,10 +102,15 @@ func (r *Reader) Read(ctx context.Context, p identity.Principal, unit identity.O
 		}
 	}
 
-	return Result{StateID: latest, Outputs: outputs}, nil
+	return Result{StateID: latest, Outputs: outputs, UpdateRunning: running}
 }
 
-func (r *Reader) latest(ctx context.Context, p identity.Principal, unit identity.Object) (string, error) {
+func (r *Reader) latest(
+	ctx context.Context,
+	p identity.Principal,
+	unit identity.Object,
+	phase readPhase,
+) (string, error) {
 	req := outputshare.ReadRequest{
 		Caller:     p,
 		Producer:   outputshare.Placement{Unit: unit, Collection: identity.Object{}},
@@ -103,7 +119,7 @@ func (r *Reader) latest(ctx context.Context, p identity.Principal, unit identity
 		Secrets:    false,
 	}
 	if p.JobID != "" || p.Credential == identity.CredentialJobToken {
-		return r.jobLatest(ctx, &req)
+		return r.jobLatest(ctx, &req, phase)
 	}
 	// A states port that fails gives an empty ID. The checker reads the state
 	// again and denies, with its own audit entry.
@@ -145,7 +161,7 @@ func (r *Reader) latest(ctx context.Context, p identity.Principal, unit identity
 	return latest, nil
 }
 
-func (r *Reader) jobLatest(ctx context.Context, req *outputshare.ReadRequest) (string, error) {
+func (r *Reader) jobLatest(ctx context.Context, req *outputshare.ReadRequest, phase readPhase) (string, error) {
 	c, ok := r.checker.(*Checker)
 	if !ok || c.jobs == nil {
 		return "", outputshare.ErrUnknownProducer
@@ -154,7 +170,7 @@ func (r *Reader) jobLatest(ctx context.Context, req *outputshare.ReadRequest) (s
 		return "", err
 	}
 	var latest string
-	if _, err := c.checkJob(ctx, req, &latest); err != nil {
+	if _, err := c.checkJob(ctx, req, &latest, phase); err != nil {
 		return "", fmt.Errorf("check the job read of outputs: %w", err)
 	}
 	return latest, nil

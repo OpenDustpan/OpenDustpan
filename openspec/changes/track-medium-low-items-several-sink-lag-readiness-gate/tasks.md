@@ -1,6 +1,6 @@
 ## 0. Confirm against the code first
 
-- [ ] 0.1 Confirm against the code first: read each fact of "What main already does" at its file, line and function on the current main, and record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
+- [x] 0.1 Confirm against the code first: read each fact of "What main already does" at its file, line and function on the current main, and record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
 
 ## 1. Failing tests first
 
@@ -28,3 +28,10 @@
 - [x] 5.1 Check that an unavailable store before finalize returns the error after one attempt. A client retry with the same upload capability and content succeeds. A replay does not finalize again. Check: `TestFinalizeRetryOnly`.
 - [x] 5.2 Check the restore race between two services on the same SQLite database. Both pass the local retry check. Only one restore becomes current. The other discards its pending row and blob. Check: `TestRestoreAcrossInstancesWritesOnce`.
 - [ ] 5.3 Identify a store result that proves the finalize transaction rolled back and permits a retry under ADR 298 decision 2 before adding backoff in 2.3. An unavailable database alone gives no such proof. Preserve the blob on an unknown commit outcome.
+
+## 6. API readiness with shared audit cursors
+
+- [x] 6.1 TestReadinessReflectsSinkLag exercises the API probe on SQLite with a second lease holder advancing the shared cursor. Cover the 300 second boundary, recovery after 30 seconds, clock failure and a disconnected caller. TestReadinessReflectsSharedChainGate covers the chain independently.
+- [x] 6.2 Read configured sink lag through the shipper on database time. Keep workers running during lag. Bound the stored chain state in the failure log.
+- [ ] 6.3 Add the installation setting audit-sink-max-lag-seconds and expose its effective value through capabilities. The check currently uses 300 seconds.
+- [ ] 6.4 Measure the shared cursor reads on large PostgreSQL installations. The current shipper reads each scope per sink under the probe deadline. Verify the multi-instance path with a real worker and tune the query budget.

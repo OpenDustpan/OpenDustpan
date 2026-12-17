@@ -81,7 +81,7 @@ func (h *Handler) authorizeOutputRead(
 		Secrets:    read.secrets,
 	}
 
-	if _, err := h.outputs.CheckRead(ctx, req); err != nil {
+	if _, err := h.outputs.CheckRead(h.guard.WithOutputRead(ctx, r), req); err != nil {
 		return fmt.Errorf("check the read of outputs: %w", err)
 	}
 

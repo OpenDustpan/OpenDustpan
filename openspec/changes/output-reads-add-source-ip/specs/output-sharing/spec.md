@@ -45,8 +45,12 @@ If the limiter drops the denial audit entry, then the server SHALL still refuse 
 If the denial audit append fails, then the server SHALL still refuse the output read.
 
 #### Scenario: Audit append failure stays refused
-- **WHEN** the denial audit append fails for a reason other than the limiter
+- **WHEN** a personal read denial audit append fails for a reason other than the limiter
 - **THEN** the read answers 403 or 409 with no output values
+
+#### Scenario: Job denial audit cannot be saved
+- **WHEN** a job exhausts its denial budget or the denial append fails
+- **THEN** the server returns 429 for the exhausted budget or 500 for the failed append and releases no outputs
 
 ### Requirement: Allowed read after rule writes no denial
 
