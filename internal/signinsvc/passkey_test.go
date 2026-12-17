@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -341,6 +342,13 @@ func TestCompletePasskeyBreakGlassNeedsAReason(t *testing.T) {
 	}{
 		{"empty", "", signinsvc.ReasonPasskeyNoReason},
 		{"spaces", "   ", signinsvc.ReasonPasskeyNoReason},
+		{"leading tab", "\tdown", signinsvc.ReasonPasskeyReasonText},
+		{"trailing line break", "down\r\n", signinsvc.ReasonPasskeyReasonText},
+		{"leading line separator", string(rune(0x2028)) + "down", signinsvc.ReasonPasskeyReasonText},
+		{"trailing paragraph separator", "down" + string(rune(0x2029)), signinsvc.ReasonPasskeyReasonText},
+		{"DEL", "down\x7f", signinsvc.ReasonPasskeyReasonText},
+		{"over the limit before trimming", " " + strings.Repeat("a", 500), signinsvc.ReasonPasskeyReasonText},
+		{"too many Unicode characters", strings.Repeat("界", 501), signinsvc.ReasonPasskeyReasonText},
 		{"control character", "down\x00now", signinsvc.ReasonPasskeyReasonText},
 		{"newline", "down\nnow", signinsvc.ReasonPasskeyReasonText},
 		{"too long", string(long), signinsvc.ReasonPasskeyReasonText},

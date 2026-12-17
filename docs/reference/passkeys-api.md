@@ -171,7 +171,10 @@ password does not stop it.
 A break-glass account signs in with a passkey and the `reason` field. Without a
 valid reason the finish answers 400 with the error code
 `mfa.break-glass-reason-required` and starts no session. The challenge is used
-by then, so the person starts the sign-in again.
+by then, so the person starts the sign-in again. The server counts Unicode
+code points in the original text. Even a leading tab or trailing newline
+makes the reason invalid. The server trims spaces before it records the
+reason and refuses a reason made entirely of spaces.
 
 A good break-glass sign-in does these things in one database transaction:
 

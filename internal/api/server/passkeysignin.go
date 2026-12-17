@@ -88,8 +88,10 @@ var (
 		message: "the passkey sign-in failed: start the sign-in again",
 	}
 	errBreakGlassReason = &codedError{
-		status: http.StatusBadRequest, code: errcode.MFABreakGlassReasonRequired, args: nil,
-		message: "a break-glass sign-in needs a reason: start the sign-in again and type the reason",
+		status:  http.StatusBadRequest,
+		code:    errcode.MFABreakGlassReasonRequired,
+		args:    nil,
+		message: "start the sign-in again and type a reason of 1 to 500 characters without control or hidden characters",
 	}
 	errPasskeySignInSourceLimit = &codedError{
 		status: http.StatusTooManyRequests, code: errcode.MFASignInSourceLimit, args: nil,
