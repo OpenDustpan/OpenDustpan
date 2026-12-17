@@ -665,6 +665,7 @@ func (h *Handler) writeAccessLimit(
 				ReasonWithin: nil,
 				Window:       0,
 			})
+			noteGateRefusalAudited(ctx)
 			h.writeError(ctx, w, reachErr)
 
 			return

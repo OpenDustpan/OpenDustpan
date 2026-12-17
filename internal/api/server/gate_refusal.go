@@ -16,8 +16,9 @@ type gateRefusalKey struct{}
 // writeError sets it, and auditGateRefusal reads it after the handler
 // returns.
 type gateRefusal struct {
-	mu  sync.Mutex
-	err error
+	mu      sync.Mutex
+	err     error
+	audited bool
 }
 
 // noteGateRefusal keeps err in the gateRefusal of ctx, when ctx has one.
@@ -33,12 +34,26 @@ func noteGateRefusal(ctx context.Context, err error) {
 	ref.err = err
 }
 
-// take returns the kept error, or nil.
-func (g *gateRefusal) take() error {
+// noteGateRefusalAudited records that the handler wrote the entry of its
+// refusal itself, so that auditGateRefusal writes no second entry.
+func noteGateRefusalAudited(ctx context.Context) {
+	ref, ok := ctx.Value(gateRefusalKey{}).(*gateRefusal)
+	if !ok {
+		return
+	}
+
+	ref.mu.Lock()
+	defer ref.mu.Unlock()
+
+	ref.audited = true
+}
+
+// take returns the kept error, or nil, after a flag that says whether the handler audited it.
+func (g *gateRefusal) take() (bool, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	return g.err
+	return g.audited, g.err
 }
 
 // auditGateRefusal wraps a gate configuration write. Each refusal that the
@@ -52,13 +67,13 @@ func (g *gateRefusal) take() error {
 // refusal path in a handler cannot answer without a record.
 func (h *Handler) auditGateRefusal(action identity.Action, serve RouteHandler) RouteHandler {
 	return func(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
-		ref := &gateRefusal{mu: sync.Mutex{}, err: nil}
+		ref := &gateRefusal{mu: sync.Mutex{}, err: nil, audited: false}
 		r = r.WithContext(context.WithValue(r.Context(), gateRefusalKey{}, ref))
 
 		serve(w, r, p, obj)
 
-		err := ref.take()
-		if err == nil {
+		audited, err := ref.take()
+		if err == nil || audited {
 			return
 		}
 
