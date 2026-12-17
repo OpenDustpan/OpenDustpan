@@ -96,6 +96,8 @@ that starts with `trg-`. A schedule answer has `frequency.expression`: the
 cron expression, in UTC, that the schedule runs at. Read it to see the minute
 and the hour of a preset.
 
+See [Trigger limits](trigger-limits.md) for the number of triggers and followers you can save.
+
 ### A loop of units
 
 A `follows` trigger that closes a loop is refused with 409 and the code

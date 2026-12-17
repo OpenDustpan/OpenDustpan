@@ -3113,6 +3113,8 @@ func (*pkg/trigger.CycleError).Error() string
 func (*pkg/trigger.CycleError).Unwrap() error
 func (*pkg/trigger.DeniedError).Error() string
 func (*pkg/trigger.DeniedError).Unwrap() []error
+func (*pkg/trigger.LimitError).Error() string
+func (*pkg/trigger.LimitError).Unwrap() error
 func (*pkg/trigger.Manager).CanRead(ctx context.Context, caller pkg/identity.Principal, unit pkg/graph.Unit) bool
 func (*pkg/trigger.Manager).Create(ctx context.Context, caller pkg/identity.Principal, info pkg/trigger.RequestInfo, in pkg/trigger.SaveInput) (pkg/trigger.Trigger, error)
 func (*pkg/trigger.Manager).Delete(ctx context.Context, caller pkg/identity.Principal, info pkg/trigger.RequestInfo, ns pkg/namespace.Name, id pkg/trigger.ID) error
@@ -7402,6 +7404,7 @@ type pkg/trigger.FireInput struct{Reason string; Location pkg/job.Location; Idem
 type pkg/trigger.Frequency struct{Preset internal/cron.Preset; Cron string}
 type pkg/trigger.ID string
 type pkg/trigger.Kind string
+type pkg/trigger.LimitError struct{Followers bool; Limit int}
 type pkg/trigger.Manager struct{}
 type pkg/trigger.ManagerConfig struct{Store pkg/trigger.Store; Dispatcher pkg/trigger.Dispatcher; Authorizer pkg/identity.Authorizer; Savers pkg/trigger.SaverCheck; Units pkg/trigger.Units; Fences pkg/trigger.Fences; Now func() time.Time; NewID func() pkg/trigger.ID}
 type pkg/trigger.ManualRequest struct{Namespace pkg/namespace.Name; Trigger pkg/trigger.ID; Now time.Time; Reason string; Location pkg/job.Location; IdempotencyKey string; Request pkg/trigger.RequestInfo}

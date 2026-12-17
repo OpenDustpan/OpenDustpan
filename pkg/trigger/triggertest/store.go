@@ -17,6 +17,9 @@ import (
 
 func storeCases() []suiteCase {
 	return []suiteCase{
+		{"store: unit cap counts new rows only", caseUnitCap},
+		{"store: concurrent saves share the last trigger slot", caseConcurrentCap},
+		{"store: source cap counts moved followers", caseSourceCap},
 		{"store: put and get round trip each kind", caseRoundTrip},
 		{"store: put refuses an invalid trigger", casePutInvalid},
 		{"store: put replaces a trigger of the same ID", casePutReplace},
@@ -467,22 +470,7 @@ func casePutConcurrentCycle(t *testing.T, h Harness, _ *Recorder) {
 			followsTrigger(trigger.ID(fmt.Sprintf("p%d", round)), x, y),
 			followsTrigger(trigger.ID(fmt.Sprintf("q%d", round)), y, x),
 		}
-		errs := make([]error, len(triggers))
-
-		var wg sync.WaitGroup
-
-		start := make(chan struct{})
-
-		for i := range triggers {
-			wg.Go(func() {
-				<-start
-
-				errs[i] = h.Store.Put(t.Context(), triggers[i], fence, auditOf("trigger:put"))
-			})
-		}
-
-		close(start)
-		wg.Wait()
+		errs := concurrentPuts(t, h, fence, triggers)
 
 		refused := 0
 
@@ -777,4 +765,26 @@ func caseCorruptRow(t *testing.T, h Harness, _ *Recorder) {
 
 	_, err = h.Store.Stored(t.Context(), acme, "")
 	wantErr(t, "stored of an invalid ID", err, trigger.ErrInvalid)
+}
+
+func concurrentPuts(t *testing.T, h Harness, fence namespace.Fence, triggers []trigger.Trigger) []error {
+	t.Helper()
+	errs := make([]error, len(triggers))
+
+	var wg sync.WaitGroup
+
+	start := make(chan struct{})
+
+	for i := range triggers {
+		wg.Go(func() {
+			<-start
+
+			errs[i] = h.Store.Put(t.Context(), triggers[i], fence, auditOf("trigger:put"))
+		})
+	}
+
+	close(start)
+	wg.Wait()
+
+	return errs
 }
