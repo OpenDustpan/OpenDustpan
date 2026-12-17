@@ -36,6 +36,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -681,14 +682,25 @@ func createGrant(
 // grantMaxExpiry is the longest life of a grant: 366 days.
 const grantMaxExpiry = 366 * 24 * time.Hour
 
+// time.Parse accepts a single-digit hour, a comma before a fraction and
+// offsets with hour 24 or minute 60. Require the RFC 3339 spelling before
+// parsing so that none of those inputs becomes a valid grant expiry.
+var grantExpiryPattern = regexp.MustCompile(
+	`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$`,
+)
+
 // grantExpiryOf reads the expiresAt text of a grant body (RFC 3339). It
-// answers errGrantBody for text that is not a time, and a 400 error for a
+// answers errGrantExpiry for text that is not a time, and a 400 error for a
 // time that is not after now or is more than 366 days after now.
 //
 // Defense in depth: the access service checks the same bound before it
 // writes. This check stays so that the route refuses a bad time before the
 // service call, and it does not rely on the check of the service.
 func grantExpiryOf(text string, now time.Time) (time.Time, error) {
+	if !grantExpiryPattern.MatchString(text) {
+		return time.Time{}, errGrantExpiry
+	}
+
 	parsed, err := time.Parse(time.RFC3339, text)
 	if err != nil {
 		return time.Time{}, errGrantExpiry

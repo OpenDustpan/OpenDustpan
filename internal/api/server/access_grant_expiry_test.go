@@ -67,6 +67,10 @@ func TestCreateGrantRejectsHostileExpiry(t *testing.T) {
 		{"year 10000", `"expiresAt":"10000-01-01T00:00:00Z"`, true},
 		{"null text", `"expiresAt":"null"`, true},
 		{"a date with no time", `"expiresAt":"2999-01-01"`, true},
+		{"offset hour 24", `"expiresAt":"2031-03-06T12:00:00+24:00"`, true},
+		{"offset minute 60", `"expiresAt":"2031-03-06T12:00:00-00:60"`, true},
+		{"comma fraction", `"expiresAt":"2031-03-06T12:00:00,123Z"`, true},
+		{"one digit hour", `"expiresAt":"2031-03-06T9:00:00Z"`, true},
 	}
 
 	for _, tc := range tests {
@@ -131,6 +135,39 @@ func TestCreateGrantExpiresAtRoundTrip(t *testing.T) {
 
 	if plain.ExpiresAt != nil {
 		t.Fatalf("a grant with no expiry answers expiresAt %q", *plain.ExpiresAt)
+	}
+}
+
+// TestCreateGrantNormalizesExpiry checks offsets and sub-millisecond fractions
+// against the UTC time returned by the grant route.
+func TestCreateGrantNormalizesExpiry(t *testing.T) {
+	t.Parallel()
+
+	const want = "2031-03-06T12:00:00.123Z"
+
+	for _, input := range []string{
+		"2031-03-06T17:30:00.123456789+05:30",
+		"2031-03-06T08:30:00.123-03:30",
+		"2031-03-07T11:59:00.123+23:59",
+	} {
+		t.Run(input, func(t *testing.T) {
+			t.Parallel()
+
+			f := newExpiryFixture(t)
+			var created grantExpiryDoc
+			f.as(t, "ann", apiCall{
+				http.MethodPost, "/api/server/grants",
+				`{"subject":"principal:prn-olga","role":"viewer","expiresAt":"` + input + `"}`,
+				http.StatusCreated,
+			}, &created)
+
+			if created.ExpiresAt == nil {
+				t.Fatal("the answer has no expiresAt")
+			}
+			if *created.ExpiresAt != want {
+				t.Fatalf("expiresAt = %q, want %q", *created.ExpiresAt, want)
+			}
+		})
 	}
 }
 
