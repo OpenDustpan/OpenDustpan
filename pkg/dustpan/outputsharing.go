@@ -135,10 +135,10 @@ func (s *services) addJobReads(cfg *settings) error {
 	if err != nil {
 		return fmt.Errorf("job output checks: %w", err)
 	}
-	if records, ok := cfg.namespaceStore.(principal.RecordStore); ok && cfg.triggerStore != nil && cfg.authorizer != nil {
-		reads.Triggers, err = trigger.NewOutputReadCheck(
-			cfg.triggerStore, triggersvc.SaverRecords{Records: records}, cfg.authorizer,
-		)
+	records, hasRecords := cfg.namespaceStore.(principal.RecordStore)
+	if hasRecords && cfg.triggerStore != nil && cfg.authorizer != nil {
+		resolver := triggersvc.SaverRecords{Records: records}
+		reads.Triggers, err = trigger.NewOutputReadCheck(cfg.triggerStore, resolver, cfg.authorizer)
 		if err != nil {
 			return fmt.Errorf("trigger output checks: %w", err)
 		}

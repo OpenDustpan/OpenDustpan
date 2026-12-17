@@ -604,7 +604,11 @@ func sharedJobCheckerWithAudit(
 		Store:   nil,
 		missing: errors.Is(failure, identity.ErrDenied) || errors.Is(failure, outputsharesvc.ErrJobReadLimited),
 	}
-	return sharedJobCheckerOver(t, auth, ns, failure, rules, nil)
+	checker, entries := sharedJobCheckerOver(t, auth, ns, rules, nil)
+	if errors.Is(failure, outputsharesvc.ErrJobReadAudit) {
+		entries.err = failure
+	}
+	return checker, entries
 }
 
 // sharedJobCheckerOver returns a checker for a job of namespace ns over the
@@ -613,7 +617,6 @@ func sharedJobCheckerOver(
 	t *testing.T,
 	auth identity.Authorizer,
 	ns namespace.Name,
-	failure error,
 	rules outputshare.Store,
 	ref *job.TriggerRef,
 ) (*outputsharesvc.Checker, *memAuditStore) {
@@ -633,9 +636,6 @@ func sharedJobCheckerOver(
 		t.Fatal(err)
 	}
 	entries := new(memAuditStore)
-	if errors.Is(failure, outputsharesvc.ErrJobReadAudit) {
-		entries.err = failure
-	}
 	checker, err := outputsharesvc.NewChecker(outputsharesvc.CheckerConfig{
 		JobReads:   reads,
 		Authorizer: auth,
@@ -771,7 +771,7 @@ func TestSharedJobReadChecksTheRuleAfterTheLoad(t *testing.T) {
 			auth := selectiveAuthorizer{deny: map[identity.Action]bool{identity.ActionUnitRead: true}}
 			removed := new(atomic.Bool)
 			rules := removableRules{Store: nil, missing: false, removed: removed}
-			checker, _ := sharedJobCheckerOver(t, auth, "acme", nil, rules, nil)
+			checker, _ := sharedJobCheckerOver(t, auth, "acme", rules, nil)
 			ws := olderStateWorkspaces{sensitiveOutputsWorkspaces{stubWorkspaces: stubWorkspaces{}}}
 			var port tfe.WorkspaceService = ws
 			if remove {
@@ -927,7 +927,7 @@ func TestSharedJobHidesUnavailableSaver(t *testing.T) {
 		t.Run(target, func(t *testing.T) {
 			t.Parallel()
 			auth := selectiveAuthorizer{deny: map[identity.Action]bool{identity.ActionUnitRead: true}}
-			checker, entries := sharedJobCheckerOver(t, auth, "acme", nil, outputRules{Store: nil, missing: false},
+			checker, entries := sharedJobCheckerOver(t, auth, "acme", outputRules{Store: nil, missing: false},
 				&job.TriggerRef{ID: "trg-1", Saver: "old-saver"})
 			handler := outputHandlerWithAuth(t, auth, checker, jobTokenAuthenticator{})
 			rec := httptest.NewRecorder()

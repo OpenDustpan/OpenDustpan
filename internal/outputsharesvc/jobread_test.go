@@ -85,8 +85,8 @@ func (s *storedRules) Find(_ context.Context, p, c outputshare.Placement) (outpu
 
 type jobReadFixture struct {
 	*checkerRig
-	reads *outputsharesvc.JobReads
 
+	reads   *outputsharesvc.JobReads
 	request outputshare.ReadRequest
 	rules   *storedRules
 	jobs    *liveJob

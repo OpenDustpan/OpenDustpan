@@ -77,17 +77,7 @@ func (c *OutputReadCheck) Allow(ctx context.Context, in OutputRead) error {
 		return denyRead(in, err)
 	}
 
-	// Defense in depth: the job records the trigger ID, and the ID alone must
-	// not let a job borrow the grants of another trigger. The trigger must
-	// start the unit of the job, in the namespace of the job.
-	if t.ID != in.Trigger || t.Unit != in.Unit ||
-		t.Unit.Namespace != in.Namespace || in.Source.Namespace() != in.Namespace {
-		return denyRead(in, errOtherUnit)
-	}
-
-	// Defense in depth: reject a missing saver identity even if the store
-	// and the resolver both return the same empty field.
-	if err := t.Validate(); err != nil {
+	if err = in.validateTrigger(&t); err != nil {
 		return denyRead(in, err)
 	}
 
@@ -123,6 +113,20 @@ func (c *OutputReadCheck) Allow(ctx context.Context, in OutputRead) error {
 	}
 
 	return c.authorize(ctx, *in.Caller, in)
+}
+
+func (in *OutputRead) validateTrigger(t *Trigger) error {
+	// Defense in depth: the job records the trigger ID, and the ID alone must
+	// not let a job borrow the grants of another trigger. The trigger must
+	// start the unit of the job, in the namespace of the job.
+	if t.ID != in.Trigger || t.Unit != in.Unit ||
+		t.Unit.Namespace != in.Namespace || in.Source.Namespace() != in.Namespace {
+		return errOtherUnit
+	}
+
+	// Defense in depth: reject a missing saver identity even if the store
+	// and the resolver both return the same empty field.
+	return t.Validate()
 }
 
 // authorize checks the read actions of in for p.

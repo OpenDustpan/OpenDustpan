@@ -18,6 +18,7 @@ type saverPorts struct {
 	trigger.Store
 	principal.RecordStore
 	identity.Authorizer
+
 	saved   trigger.Trigger
 	person  principal.Principal
 	revoked bool
@@ -51,7 +52,7 @@ func TestCurrentOutputSaver(t *testing.T) {
 		change func(*saverPorts)
 	}{
 		{"missing", func(s *saverPorts) { s.saved.LastSaver = "" }},
-		{"deleted", func(s *saverPorts) { s.person = principal.Principal{} }},
+		{"deleted", func(s *saverPorts) { s.person.Subject = "" }},
 		{"disabled", func(s *saverPorts) { s.person.DisabledAt = time.Unix(1, 0) }},
 		{"recreated", func(s *saverPorts) { s.person.ID = "prn-new" }},
 		{"revoked", func(s *saverPorts) { s.revoked = true }},

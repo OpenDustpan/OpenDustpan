@@ -19,6 +19,7 @@ import (
 type triggerReads struct {
 	trigger.Store
 	identity.Authorizer
+
 	current trigger.Trigger
 	record  trigger.SaverRecord
 	gone    bool
@@ -146,6 +147,8 @@ func TestTriggerReadRefusesInvalidJob(t *testing.T) {
 			j.Source = job.SourceSchedule
 			j.StartedBy = identity.NamespaceServiceSubject("other")
 		}},
+		{"agent", func(j *job.Job) { j.Source = job.SourceAgent }},
+		{"self-service", func(j *job.Job) { j.Source = job.SourceSelfService }},
 		{"unknown start", func(j *job.Job) { j.Source = "" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
