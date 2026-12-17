@@ -356,7 +356,7 @@ func Open(ctx context.Context, path string, opts ...Option) (*Store, error) {
 
 	if probe.noMigrate {
 		if _, statErr := os.Stat(resolved); statErr != nil {
-			return nil, fmt.Errorf("open database file %s: %w", resolved, statErr)
+			return nil, quotedPathError("open database file", resolved, statErr)
 		}
 	}
 
@@ -515,7 +515,7 @@ func followLinkChain(abs string) (string, error) {
 		info, err := os.Lstat(current)
 		if err != nil {
 			if !errors.Is(err, os.ErrNotExist) {
-				return "", fmt.Errorf("stat database path %s: %w", current, err)
+				return "", quotedPathError("stat database path", current, err)
 			}
 
 			return current, nil
@@ -526,12 +526,12 @@ func followLinkChain(abs string) (string, error) {
 		}
 
 		if followed >= maxSymlinkChain {
-			return "", fmt.Errorf("%w at %s", errTooManyLinks, abs)
+			return "", fmt.Errorf("%w at %q", errTooManyLinks, abs)
 		}
 
 		target, err := os.Readlink(current)
 		if err != nil {
-			return "", fmt.Errorf("read database link %s: %w", current, err)
+			return "", quotedPathError("read database link", current, err)
 		}
 
 		if !filepath.IsAbs(target) {

@@ -102,6 +102,10 @@ server does not detect a missing last batch: if the last journal batch of an
 update is never sent, complete does not refuse it. Cancel the update when its
 batches stop arriving.
 
+## Bool variables
+
+A bool variable takes `true`, `false`, `1`, `0`, `t` or `f`, in any letter case. An empty value is the same as an unset variable. Any other value, for example `yes` or `on`, stops the start. The error names the variable and the accepted values.
+
 ## Configuration file
 
 `--config` (`DUSTPAN_CONFIG`) names one YAML file. Each key in the file is
