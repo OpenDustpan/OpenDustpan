@@ -13,7 +13,7 @@ const (
 	GateApproversUnmet = "gate.approvers-unmet"
 	// GateApproversUserInvalid means that an approver user name is not a valid name.
 	GateApproversUserInvalid = "gate.approvers-user-invalid"
-	// GateApproversUserMissing means that the named user is unavailable as an approver.
+	// GateApproversUserMissing means that the named user does not exist, is disabled or cannot approve.
 	GateApproversUserMissing = "gate.approvers-user-missing"
 	// GateDenied means that a gate refused the request.
 	GateDenied = "gate.denied"
@@ -55,7 +55,11 @@ func gateSpecs() []Spec {
 			Args:    nil,
 		},
 		{Code: GateApproversUserInvalid, Meaning: "an approver user name is not a valid name", Args: nil},
-		{Code: GateApproversUserMissing, Meaning: "the named user is unavailable as an approver", Args: nil},
+		{
+			Code:    GateApproversUserMissing,
+			Meaning: "the named user does not exist, is disabled or cannot approve",
+			Args:    nil,
+		},
 		{Code: GateDenied, Meaning: "a gate refused the request", Args: nil},
 		{
 			Code:    GateFinal,

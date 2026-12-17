@@ -156,6 +156,9 @@ func (s *ConfigService) resolveUser(ctx context.Context, name string) (UserRef, 
 	case err != nil:
 		return UserRef{}, fmt.Errorf("%w: resolve the approver: %w", ErrUnavailable, err)
 	case ref.Name != name || ref.ID == "":
+		// Defense in depth: the directory adapter refuses a principal with no ID
+		// or another subject too. This check stays so that it does not rely on
+		// userDirectory or on any other UserResolver.
 		return UserRef{}, fmt.Errorf("%w: inconsistent approver identity", ErrUnavailable)
 	default:
 		return ref, nil

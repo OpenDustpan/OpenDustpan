@@ -87,6 +87,9 @@ func (d userDirectory) ResolveUser(ctx context.Context, name string) (gate.UserR
 	case err != nil:
 		return gate.UserRef{}, fmt.Errorf("read the approver: %w", err)
 	case p.ID == "" || p.Subject != name:
+		// Defense in depth: the gate refuses an answer with no ID or another
+		// name too. This check stays so that it does not rely on
+		// ConfigService.resolveUser.
 		return gate.UserRef{}, fmt.Errorf("%w: inconsistent approver identity", gate.ErrUnavailable)
 	case !p.DisabledAt.IsZero() || p.Kind == principal.KindAgent:
 		return gate.UserRef{}, fmt.Errorf("%w: ineligible approver", gate.ErrNotFound)
