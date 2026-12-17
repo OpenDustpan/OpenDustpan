@@ -185,7 +185,8 @@ for `ada`. The entry shows only the fields that matter here:
   "changes": [
     { "key": "job", "new": "job-7f3a" },
     { "key": "source", "new": "agent" },
-    { "key": "operation", "new": "plan" }
+    { "key": "operation", "new": "plan" },
+    { "key": "policy-version", "new": "approval-defaults" }
   ],
   "agent": {
     "agentRun": "run-41",
