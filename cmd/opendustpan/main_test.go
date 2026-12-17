@@ -24,6 +24,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // testKeyString is a fixed 32-byte key-encryption key for these tests.
@@ -995,7 +996,11 @@ func TestOpenBackupTarget(t *testing.T) {
 func checkBackupTargetCase(t *testing.T, raw, wantErr string) {
 	t.Helper()
 
-	target, err := openBackupTarget(t.Context(), raw, "", "", nil)
+	target, err := openBackupTarget(
+		t.Context(),
+		s3StoreConfig{raw: raw, endpoint: "", region: "", tls: tlspolicy.Policy{}, formErr: errBackupTarget},
+		nil,
+	)
 	if wantErr == "" {
 		if err != nil || target != nil {
 			t.Fatalf("open %q: target %v, err %v, want nil, nil", raw, target, err)
@@ -1034,7 +1039,11 @@ func TestOpenBackupTargetDir(t *testing.T) {
 
 	dir := filepath.Join(t.TempDir(), "backups")
 
-	target, err := openBackupTarget(t.Context(), "dir:"+dir, "", "", nil)
+	target, err := openBackupTarget(
+		t.Context(),
+		s3StoreConfig{raw: "dir:" + dir, endpoint: "", region: "", tls: tlspolicy.Policy{}, formErr: errBackupTarget},
+		nil,
+	)
 	if err != nil {
 		t.Fatalf("open dir target: %v", err)
 	}
@@ -1113,7 +1122,17 @@ func TestBackupOptions(t *testing.T) {
 		t.Fatalf("backup options without a target = %d options, want none", len(opts))
 	}
 
-	target, err := openBackupTarget(t.Context(), "dir:"+filepath.Join(t.TempDir(), "backups"), "", "", nil)
+	target, err := openBackupTarget(
+		t.Context(),
+		s3StoreConfig{
+			raw:      "dir:" + filepath.Join(t.TempDir(), "backups"),
+			endpoint: "",
+			region:   "",
+			tls:      tlspolicy.Policy{},
+			formErr:  errBackupTarget,
+		},
+		nil,
+	)
 	if err != nil {
 		t.Fatalf("open dir target: %v", err)
 	}
@@ -1479,6 +1498,7 @@ func TestOpenS3MissingCredential(t *testing.T) {
 	}
 
 	_, err := openS3Store(t.Context(), s3StoreConfig{
+		tls:      tlspolicy.Policy{},
 		raw:      "s3://mybucket/pfx",
 		endpoint: "",
 		region:   "",
@@ -1503,7 +1523,17 @@ func TestOpenBackupTargetS3(t *testing.T) {
 	server := httptest.NewServer(fake)
 	t.Cleanup(server.Close)
 
-	target, err := openBackupTarget(t.Context(), "s3://cmd-bucket/backups", server.URL, "us-east-1", nil)
+	target, err := openBackupTarget(
+		t.Context(),
+		s3StoreConfig{
+			raw:      "s3://cmd-bucket/backups",
+			endpoint: server.URL,
+			region:   "us-east-1",
+			tls:      tlspolicy.Policy{},
+			formErr:  errBackupTarget,
+		},
+		nil,
+	)
 	if err != nil {
 		t.Fatalf("open s3 backup target: %v", err)
 	}
@@ -1621,7 +1651,11 @@ func TestOpenBackupTargetS3BadValue(t *testing.T) {
 	t.Parallel()
 
 	for _, raw := range []string{"s3://", "s3://mybucket/a//b"} {
-		target, err := openBackupTarget(t.Context(), raw, "", "", nil)
+		target, err := openBackupTarget(
+			t.Context(),
+			s3StoreConfig{raw: raw, endpoint: "", region: "", tls: tlspolicy.Policy{}, formErr: errBackupTarget},
+			nil,
+		)
 		if target != nil {
 			closeBackupTarget(t, target)
 		}
@@ -1666,6 +1700,7 @@ func TestOpenS3StoreBadEndpoint(t *testing.T) {
 
 	for _, endpoint := range []string{"ftp://x", "file:///x", "http://"} {
 		_, err := openS3Store(t.Context(), s3StoreConfig{
+			tls:      tlspolicy.Policy{},
 			raw:      "s3://cmd-bucket/live",
 			endpoint: endpoint,
 			region:   "us-east-1",
@@ -1684,7 +1719,17 @@ func TestOpenS3StoreBadEndpoint(t *testing.T) {
 func TestOpenBackupTargetS3BadEndpoint(t *testing.T) {
 	t.Parallel()
 
-	_, err := openBackupTarget(t.Context(), "s3://cmd-bucket/backups", "ftp://x", "us-east-1", nil)
+	_, err := openBackupTarget(
+		t.Context(),
+		s3StoreConfig{
+			raw:      "s3://cmd-bucket/backups",
+			endpoint: "ftp://x",
+			region:   "us-east-1",
+			tls:      tlspolicy.Policy{},
+			formErr:  errBackupTarget,
+		},
+		nil,
+	)
 	if err == nil || !errors.Is(err, errS3Endpoint) {
 		t.Fatalf("open s3 backup target with a bad endpoint: err = %v, want errS3Endpoint", err)
 	}
@@ -1718,7 +1763,17 @@ func TestOpenS3StoreEmptyRegion(t *testing.T) {
 	server := httptest.NewServer(fake)
 	t.Cleanup(server.Close)
 
-	target, err := openBackupTarget(t.Context(), "s3://cmd-bucket/backups", server.URL, "", nil)
+	target, err := openBackupTarget(
+		t.Context(),
+		s3StoreConfig{
+			raw:      "s3://cmd-bucket/backups",
+			endpoint: server.URL,
+			region:   "",
+			tls:      tlspolicy.Policy{},
+			formErr:  errBackupTarget,
+		},
+		nil,
+	)
 	if err != nil {
 		t.Fatalf("open s3 backup target with an empty region: %v", err)
 	}

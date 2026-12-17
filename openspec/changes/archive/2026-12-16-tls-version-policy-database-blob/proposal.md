@@ -74,7 +74,9 @@ Each quote is copied from the file in `docs/adr/`. The "Changed by" chains and t
 
 ## Open questions
 
-Open questions: none. The questions that this part considered:
+Open questions: none
+
+The questions that this part considered:
 
 - Does the policy change `sslmode`? No. ADR 399 is about the TLS version. Decision 5 says: "The server never retries a handshake with TLS 1.2 by itself." With `sslmode=prefer`, the plain connection is a rule of the URL. The operator writes that URL. It is not a retry with TLS 1.2. The reference page states it.
 - Which host is the key with several hosts in the URL? Each host of the URL is its own key. ADR 399 decision 3: "The key of a destination exception is an exact `host:port`."
