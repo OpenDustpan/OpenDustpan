@@ -1,6 +1,7 @@
 package provider_test
 
 import (
+	"context"
 	"errors"
 	"maps"
 	"strings"
@@ -15,6 +16,77 @@ func named(name string, k provider.Kind) *fake {
 	f.name, f.kind = name, k
 
 	return f
+}
+
+// TestProviderRegistry checks that a kind and name identify one adapter and
+// that neither the adapter nor a reader can change its registered fields.
+func TestProviderRegistry(t *testing.T) {
+	t.Parallel()
+
+	_, err := provider.NewRegistry(clock, newLogin(nil, nil), newLogin(nil, nil))
+	if !errors.Is(err, profile.ErrConflict) || !strings.Contains(err.Error(), "login/test") {
+		t.Errorf("duplicate registration = %v, want a conflict naming login/test", err)
+	}
+
+	reg := registry(t, newLogin(nil, nil))
+	if _, _, err := reg.Spec("secrets/test"); !errors.Is(err, provider.ErrUnknownProvider) ||
+		!errors.Is(err, profile.ErrInvalid) {
+		t.Errorf("lookup of secrets/test = %v, want an unknown pair", err)
+	}
+
+	t.Run("adapter", func(t *testing.T) {
+		t.Parallel()
+		checkRegisteredFields(t, func(_ *provider.Registry, f *fake) provider.Spec { return f.spec })
+	})
+	t.Run("lookup", func(t *testing.T) {
+		t.Parallel()
+		checkRegisteredFields(t, func(r *provider.Registry, _ *fake) provider.Spec { return registeredLogin(t, r) })
+	})
+}
+
+func registeredLogin(t *testing.T, r *provider.Registry) provider.Spec {
+	t.Helper()
+
+	_, spec, err := r.Spec("login/test")
+	if err != nil {
+		t.Fatalf("Spec: %v", err)
+	}
+
+	return spec
+}
+
+func checkRegisteredFields(t *testing.T, read func(*provider.Registry, *fake) provider.Spec) {
+	t.Helper()
+
+	log := new(calls)
+	f := newLogin(log, func(ctx context.Context, req provider.Request) (provider.Result, error) {
+		res, err := okLogin(ctx, req)
+		res.Value["token"] = provider.Leaf{Value: "plain", Secret: false}
+
+		return res, err
+	})
+	reg := registry(t, f)
+	spec := read(reg, f)
+	spec.Inputs[1].Secret = false
+	spec.Outputs[0].Secret = false
+
+	got := registeredLogin(t, reg)
+	if !got.Inputs[1].Secret || !got.Outputs[0].Secret {
+		t.Error("the registered spec lost a secret mark")
+	}
+
+	b := login("a")
+	b.Inputs["key"] = provider.Leaf{Value: "plain", Secret: false}
+	if _, err := reg.Run(t.Context(), []provider.Block{b}, noCall()); !errors.Is(err, profile.ErrInvalid) {
+		t.Errorf("Run with a plain key = %v, want profile.ErrInvalid", err)
+	}
+	if events := log.get(); len(events) != 0 {
+		t.Errorf("plain key reached the adapter: %v", events)
+	}
+
+	if _, err := reg.Run(t.Context(), []provider.Block{login("a")}, noCall()); !errors.Is(err, provider.ErrAdapter) {
+		t.Errorf("Run with a plain token result = %v, want provider.ErrAdapter", err)
+	}
 }
 
 func TestNewRegistry(t *testing.T) {

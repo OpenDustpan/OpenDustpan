@@ -324,7 +324,14 @@ func (m *Manager) Fire(
 		return "", fmt.Errorf("trigger %s: %w", quote(string(id)), err)
 	}
 
-	_, err = m.readable(ctx, caller, t.Unit)
+	obj, err := m.readable(ctx, caller, t.Unit)
+	if err != nil {
+		return "", err
+	}
+
+	// Defense in depth: the route wrapper and the job service check StartAction too; this check stays so that a caller
+	// of the manager cannot skip it.
+	err = m.authorize(ctx, caller, obj, StartAction)
 	if err != nil {
 		return "", err
 	}

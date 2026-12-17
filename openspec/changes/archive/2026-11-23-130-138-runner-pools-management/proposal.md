@@ -51,4 +51,4 @@ Out of scope: any new route, field, error code, store change or API change; crea
 
 ## Open questions
 
-None.
+None

@@ -87,8 +87,12 @@ func RecordEnd(at time.Time, limit, policyMax time.Duration) time.Time {
 // LimitChange returns the audit change that names the session limit in force,
 // in seconds, for the entry of a create.
 func LimitChange(limit time.Duration) audit.Change {
+	// A valid limit has at most three decimal places in seconds. Divide once
+	// to keep the milliseconds and omit trailing zeros in the audit entry.
+	seconds := float64(limit) / float64(time.Second)
+
 	return audit.Change{
-		Key: "session-limit-seconds", Old: nil, New: strconv.FormatInt(int64(limit/time.Second), 10),
+		Key: "session-limit-seconds", Old: nil, New: strconv.FormatFloat(seconds, 'f', -1, 64),
 		Layer: "", TakesEffect: "",
 	}
 }

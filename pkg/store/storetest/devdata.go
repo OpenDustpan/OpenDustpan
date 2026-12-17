@@ -74,6 +74,11 @@ func RunDevData(t *testing.T, newStore DevDataFactory) {
 		{name: "the report is stored in the restore record", test: testDevRecordReport},
 	}
 
+	t.Run("RunDevStripUserIDsLockstep", func(t *testing.T) {
+		t.Parallel()
+		RunDevStripUserIDsLockstep(t, newStore)
+	})
+
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -389,9 +394,10 @@ type devStripCase struct {
 
 // approverWant is the want approvers of a gate object after the strip.
 type approverWant struct {
-	users  []string
-	groups []string
-	owners bool
+	userIDs []string
+	users   []string
+	groups  []string
+	owners  bool
 }
 
 const (
@@ -833,6 +839,72 @@ func testDevStrip(t *testing.T, env *devEnv) {
 	}
 }
 
+// RunDevStripUserIDsLockstep checks that the strip removes each dev user
+// and its ID together. A body with no IDs remains valid.
+func RunDevStripUserIDsLockstep(t *testing.T, newStore DevDataFactory) {
+	t.Helper()
+
+	env := &devEnv{newStore: newStore, once: sync.Once{}, seeded: nil}
+	base := env.export(t)
+
+	t.Run("lengths differ", func(t *testing.T) {
+		t.Parallel()
+
+		for _, body := range []string{
+			`{"approvers":{"users":["dev:admin"],"userIds":[]},"count":1}`,
+			`{"approvers":{"users":["alice"],"userIds":["a","b"]},"count":1}`,
+		} {
+			export := base.with(t, "gate_objects", DevGateObjectRow(kindRule, "rule-a", body))
+			checkHostileApproversBody(t, env, export, body)
+		}
+	})
+
+	for _, tc := range []struct {
+		name, body string
+		users, ids []string
+		replaced   bool
+	}{
+		{
+			name:  "nil IDs",
+			body:  `{"approvers":{"users":["alice","dev:admin"],"userIds":null},"count":1}`,
+			users: []string{"alice"}, ids: nil, replaced: false,
+		},
+		{
+			name:  "dev subject at index 1 removes ID at index 1",
+			body:  `{"approvers":{"users":["alice","dev:admin","bob"],"userIds":["a","d","b"]},"count":1}`,
+			users: []string{"alice", "bob"}, ids: []string{"a", "b"}, replaced: false,
+		},
+		{
+			name:  "no ID for the placeholder",
+			body:  `{"approvers":{"users":["dev:admin"],"userIds":["d"]},"count":1}`,
+			users: []string{"!no-approver"}, ids: nil, replaced: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			checkDevStrip(t, env, base, devStripCase{
+				name:       tc.name,
+				principals: nil,
+				noDev:      false,
+				after:      nil,
+				add: func(t *testing.T, e *devExport) *devExport {
+					t.Helper()
+
+					return e.with(t, "gate_objects", DevGateObjectRow(kindRule, "rule-a", tc.body))
+				},
+				classes: map[backup.DevRemovalClass]int64{backup.RemovedApprovers: 1},
+				approvers: []backup.DevApproverRemoval{
+					{Kind: kindRule, Scope: "installation", ID: "rule-a", Replaced: tc.replaced},
+				},
+				bodies: map[string]approverWant{
+					"rule-a": {users: tc.users, userIDs: tc.ids, groups: nil, owners: false},
+				},
+			})
+		})
+	}
+}
+
 // checkDevStrip stages the export of tc into a fresh production store, strips
 // it in both modes, swaps it in and checks the rows that stay.
 func checkDevStrip(t *testing.T, env *devEnv, base *devExport, tc devStripCase) {
@@ -994,6 +1066,7 @@ func assertAgentRowsGone(t *testing.T, dst DevDataStore, agentID string) {
 
 // approversOf is the approvers member of a stored body.
 type approversOf struct {
+	UserIDs    []string `json:"userIds"`
 	Groups     []string `json:"groups"`
 	Users      []string `json:"users"`
 	UnitOwners bool     `json:"unitOwners"`
@@ -1034,10 +1107,11 @@ func checkAfterBodies(t *testing.T, tc devStripCase, rows []map[string]any) {
 			t.Fatalf("%s: body of %q = %q: %v", tc.name, id, body, err)
 		}
 
-		if !slices.Equal(doc.Approvers.Users, want.users) || !slices.Equal(doc.Approvers.Groups, want.groups) ||
+		if !reflect.DeepEqual(doc.Approvers.UserIDs, want.userIDs) ||
+			!slices.Equal(doc.Approvers.Users, want.users) || !slices.Equal(doc.Approvers.Groups, want.groups) ||
 			doc.Approvers.UnitOwners != want.owners || doc.Count != 1 {
-			t.Fatalf("%s: body of %q = %s, want users %v groups %v owners %v",
-				tc.name, id, body, want.users, want.groups, want.owners)
+			t.Fatalf("%s: body of %q = %s, want users %v IDs %v groups %v owners %v",
+				tc.name, id, body, want.users, want.userIDs, want.groups, want.owners)
 		}
 	}
 }
@@ -1313,6 +1387,9 @@ func hostileApproverBodies() map[string]string {
 		"a key for unit owners in lowercase": `{"approvers":{"unitowners":true,"users":["dev:admin"]},"count":1}`,
 		"the long s in the key for users":    `{"approvers":{"users":["alice"],"u\u017fers":["dev:admin"]},"count":1}`,
 		"the Kelvin sign in a key":           `{"approvers":{"users":["alice"],"\u212aey":1,"unitOwners":false,"unitOwner\u017f":true},"count":1}`,
+		"user IDs twice":                     `{"approvers":{"users":["alice"],"userIds":["a"],"userIds":["b"]}}`,
+		"user IDs in another case":           `{"approvers":{"users":["alice"],"userIDs":["a"]}}`,
+		"invalid user IDs":                   `{"approvers":{"users":["alice"],"userIds":true}}`,
 		"users twice":                        `{"approvers":{"users":["alice"],"users":["dev:admin"]},"count":1}`,
 		"users twice in other cases":         `{"approvers":{"users":["alice"],"USERS":["dev:admin"]},"count":1}`,
 		"approvers twice":                    `{"approvers":{"users":["alice"]},"approvers":{"users":["dev:admin"]},"count":1}`,

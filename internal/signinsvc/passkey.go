@@ -25,9 +25,9 @@ const (
 	ReasonPasskeyNotVerified = "assertion holds no user verification"
 )
 
-// MaxBreakGlassReason is the most bytes of the reason that a person types at
+// MaxBreakGlassReason is the most Unicode code points of the reason that a person types at
 // a break-glass sign-in.
-const MaxBreakGlassReason = 500
+const MaxBreakGlassReason = audit.MaxReasonLen
 
 // ErrReasonRequired is the cause of the refusal of a break-glass sign-in that
 // gives no valid reason. The HTTP adapter shows it as its own answer, so that
@@ -162,12 +162,9 @@ func (s *Service) breakGlassStart(
 		return s.refuse(ctx, ref, &refusal{
 			reason: ReasonPasskeyNoReason, answer: AnswerRefused, idpSubject: "", cause: ErrReasonRequired,
 		})
-	case !validText(reason, 1, MaxBreakGlassReason) || ident.HasHidden(reason):
-		// The reason goes to the audit entry and to the alert that the
-		// administrators read. A control, format, line separator or paragraph
-		// separator character (for example U+202E or U+200B) could show text
-		// that differs from the stored text, so the set of the audit log
-		// refuses them.
+	case audit.ValidateReason(req.Reason) != nil:
+		// Validate the original text. Trimming first would hide a leading
+		// tab or trailing line break from the audit reason check.
 		return s.refuse(ctx, ref, &refusal{
 			reason: ReasonPasskeyReasonText, answer: AnswerRefused, idpSubject: "", cause: ErrReasonRequired,
 		})

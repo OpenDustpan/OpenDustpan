@@ -319,12 +319,17 @@ The `errorCode` of an error result is, for example, one of these:
 | `namespace.unavailable` | 503 | The namespace cannot take writes now. Retry later. |
 | `server.internal` | 500 | The server failed on this entry. Retry later. |
 
-The call accepts the header `Idempotency-Key`. The server stores the result of
-each entry and answers the stored result on a retry with the same key and the
-same body, so it does not lock or unlock that stack or workspace a second time.
-The exception is a result with a 5xx status or with 429: the server does not
-replay it, and a retry runs only those entries again. The answer has the header
-`Idempotent-Replayed: true` only when at least one entry came from the store and no entry ran again. A retry checks `unit:lock` again before it answers a stored entry. If that check refuses an entry, the refusal is a new result. It writes a new denied audit entry. The answer then has no `Idempotent-Replayed` header, also when other entries came from the store. A stored refusal that a retry answers writes no new denied audit entry.
+The call accepts the header `Idempotency-Key`. Retry with the same key and
+the same body. The server checks each ID, `unit:read` and `unit:lock` again
+before it returns a stored result. A failed lookup or access check gives a new
+result. A denied access check writes a new denied audit entry.
+
+The server returns `Idempotent-Replayed: true` only when every result came
+from the store. For example, a stored `lock.not-locked` result counts as a
+replay. A new `lock.target-not-found` result does not. A stored refusal writes
+no new denied audit entry. The server does not lock or unlock a stack or
+workspace a second time for a stored result. It retries entries that returned
+a 5xx status or 429.
 
 The server refuses the whole call, and changes nothing, in these cases:
 

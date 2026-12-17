@@ -629,8 +629,14 @@ func (s *Service) fillSpool(ctx context.Context, dl *pluginDownload) (*os.File, 
 
 	defer s.closeQuietly(ctx, r, "blob")
 
-	archive := dl.archive
+	return s.verifiedSpool(ctx, r, dl.archive.SHA256, dl.archive.Size, dl.archive.Size)
+}
 
+// verifiedSpool returns the exact bytes that passed verification. A zero
+// size means only the role limit and digest are known for this file.
+func (s *Service) verifiedSpool(
+	ctx context.Context, r io.Reader, sum string, size, limit int64,
+) (*os.File, string, *pluginRefusal) {
 	spool, err := os.CreateTemp(s.spoolDir, "dustpan-plugin-*")
 	if err != nil {
 		return nil, "", readFailed(errArchiveRead)
@@ -646,7 +652,7 @@ func (s *Service) fillSpool(ctx context.Context, dl *pluginDownload) (*os.File, 
 
 	h := sha256.New()
 
-	n, err := copyChecked(ctx, io.MultiWriter(spool, h), r, archive.Size+1)
+	n, err := copyChecked(ctx, io.MultiWriter(spool, h), r, limit+1)
 	if err != nil {
 		s.closeQuietly(ctx, spool, "spool")
 
@@ -654,7 +660,7 @@ func (s *Service) fillSpool(ctx context.Context, dl *pluginDownload) (*os.File, 
 	}
 
 	digest := hex.EncodeToString(h.Sum(nil))
-	if n != archive.Size || digest != archive.SHA256 {
+	if n > limit || (size != 0 && n != size) || digest != sum {
 		s.closeQuietly(ctx, spool, "spool")
 
 		return nil, "", corrupt()

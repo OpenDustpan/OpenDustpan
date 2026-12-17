@@ -730,6 +730,11 @@ func TestNamespaceListBadQuery(t *testing.T) {
 			After:       base64.RawURLEncoding.EncodeToString([]byte("bad/name")),
 			Fingerprint: valid.Fingerprint,
 		}),
+		// Keep the seal and fingerprint intact but change the inner base64url text.
+		encodeNamespaceCursorToken(t, namespaceCursorToken{
+			After:       valid.After[:1] + "\r\n" + valid.After[1:],
+			Fingerprint: valid.Fingerprint,
+		}),
 		string(changed),
 		strings.Repeat("A", pagetoken.MaxLen+1),
 		"cursor-echo-canary",

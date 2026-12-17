@@ -127,11 +127,8 @@ type bulkRun struct {
 	unlock bool
 	// call is nil for a call with no Idempotency-Key header.
 	call *bulkCall
-	// ran is true when an item ran again in this request: its store call ran, or
-	// it failed with a 5xx or 429 status. replayed is true when an item answered
-	// its stored result. The two decide the Idempotent-Replayed header.
-	ran      bool
-	replayed bool
+	// replayed counts the items that answered a stored result.
+	replayed int
 }
 
 // bulkCall is the replay record of a whole call. It holds the fingerprint of
@@ -188,7 +185,7 @@ func (h *Handler) bulkLock(w http.ResponseWriter, r *http.Request, p identity.Pr
 	}
 
 	run := &bulkRun{
-		raw: raw, units: body.Units, reason: *body.Reason, unlock: false, call: nil, ran: false, replayed: false,
+		raw: raw, units: body.Units, reason: *body.Reason, unlock: false, call: nil, replayed: 0,
 	}
 
 	h.runBulk(w, r, p, obj, run)
@@ -219,7 +216,7 @@ func (h *Handler) bulkUnlock(w http.ResponseWriter, r *http.Request, p identity.
 		r,
 		p,
 		obj,
-		&bulkRun{raw: raw, units: body.Units, reason: "", unlock: true, call: nil, ran: false, replayed: false},
+		&bulkRun{raw: raw, units: body.Units, reason: "", unlock: true, call: nil, replayed: 0},
 	)
 }
 
@@ -294,9 +291,8 @@ func (h *Handler) runBulk(
 
 	run.call.finish()
 
-	// The answer is a replay only when an item answered its stored result and
-	// no item ran again. A first call runs every item, so it is never a replay.
-	if run.call != nil && !run.ran && run.replayed {
+	// A new refusal, including a failed lookup, rules out a full replay.
+	if run.replayed == len(units) {
 		w.Header().Set(idempotent.ReplayedHeader, "true")
 	}
 
@@ -327,13 +323,7 @@ func (h *Handler) bulkItem(
 
 	obj, err := h.bulkUnit(r, p, ns, id)
 	if err != nil {
-		out := h.bulkFailure(r, id, err)
-		if out.Error != nil && !storableFailure(out) {
-			// A 5xx or 429 result is not kept: the item ran again.
-			run.ran = true
-		}
-
-		return out
+		return h.bulkFailure(r, id, err)
 	}
 
 	unit := bulkTarget{id: id, obj: obj, pos: pos}
@@ -346,14 +336,7 @@ func (h *Handler) bulkItem(
 	// check runs before the replay record of a keyed item, so a replay checks
 	// unit:lock again before the stored result.
 	if err := h.guard.Authorize(r.Context(), r, p, identity.ActionUnitLock, unit.obj); err != nil {
-		out := h.bulkFailure(r, id, err)
-
-		// The refusal is decided now and writes its own denied entry, so the
-		// retry evaluated this item again, whatever the status: the answer is
-		// not a replay of the first call.
-		run.ran = true
-
-		return out
+		return h.bulkFailure(r, id, err)
 	}
 
 	if run.call == nil {
@@ -637,9 +620,7 @@ func (h *Handler) bulkItemKeyed(r *http.Request, p identity.Principal, unit bulk
 
 	switch res.Outcome {
 	case idempotency.Replayed:
-		run.replayed = true
-
-		return h.replayedBulkItem(r, id, &res.Answer)
+		return h.replayedBulkItem(r, id, run, &res.Answer)
 	case idempotency.Reused:
 		// Defense in depth: the record of the whole call refuses a changed
 		// body first, so a changed item does not reach this case today. It
@@ -655,8 +636,6 @@ func (h *Handler) bulkItemKeyed(r *http.Request, p identity.Principal, unit bulk
 			"the first request for this stack or workspace has not ended: retry later",
 		))
 	case idempotency.Started:
-		run.ran = true
-
 		return h.writeBulkItem(r, p, unit, run, &pendingBulkItem{ref: ref, token: res.Token})
 	default:
 		return h.bulkFailure(r, id, fmt.Errorf("%w: unknown outcome %d", idempotency.ErrInvalid, res.Outcome))
@@ -761,7 +740,7 @@ func (h *Handler) keepBulkFailure(ctx context.Context, pending *pendingBulkItem,
 }
 
 // replayedBulkItem answers the stored result of an item.
-func (h *Handler) replayedBulkItem(r *http.Request, id string, a *idempotency.Answer) bulkResult {
+func (h *Handler) replayedBulkItem(r *http.Request, id string, run *bulkRun, a *idempotency.Answer) bulkResult {
 	var out bulkResult
 
 	// Defense in depth: the key of the item holds the ID, so a stored result
@@ -771,6 +750,8 @@ func (h *Handler) replayedBulkItem(r *http.Request, id string, a *idempotency.An
 	if err := json.Unmarshal(a.Body, &out); err != nil || out.ID != id {
 		return h.bulkFailure(r, id, errBulkWritten)
 	}
+
+	run.replayed++
 
 	return out
 }

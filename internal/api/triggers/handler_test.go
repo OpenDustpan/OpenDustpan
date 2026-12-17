@@ -741,3 +741,32 @@ func checkFired(t *testing.T, r *rig, body string, header http.Header, tt *fireC
 		t.Errorf("location = %+v for the body %q", r.disp.reqs[0].Location, tt.body)
 	}
 }
+
+func TestFollowsFireRefusedWithoutRunnerPool(t *testing.T) {
+	t.Parallel()
+	r := fullRig(t)
+	path := strings.Replace(basePath, netID, appID, 1)
+	code, body, _ := do(t, r, http.MethodPost, path, `{"kind":"follows","source":{"id":"`+netID+`"}}`)
+	if code != http.StatusCreated {
+		t.Fatalf("create: %d %s", code, body)
+	}
+	id := decode[answer](t, body).ID
+	r.disp.err = runner.ErrPoolRequired
+	code, body, header := do(t, r, http.MethodPost, path+"/"+id+"/fire", "")
+	if code != http.StatusConflict {
+		t.Fatalf("fire: %d %s", code, body)
+	}
+	if len(r.disp.reqs) != 1 || r.disp.reqs[0].Trigger != trigger.ID(id) {
+		t.Errorf("dispatcher calls = %+v, want one call for %s", r.disp.reqs, id)
+	}
+	if got := header.Get("Location"); got != "" {
+		t.Errorf("Location = %q, want none", got)
+	}
+	checkFireRefused(t, body, "runner.pool-required")
+	got := decode[struct {
+		Args map[string]string `json:"errorArgs"`
+	}](t, body)
+	if got.Args["purpose"] != "jobs" || got.Args["feature"] != "run-triggers" {
+		t.Fatalf("pool arguments: %s", body)
+	}
+}

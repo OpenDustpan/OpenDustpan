@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -341,6 +342,13 @@ func TestCompletePasskeyBreakGlassNeedsAReason(t *testing.T) {
 	}{
 		{"empty", "", signinsvc.ReasonPasskeyNoReason},
 		{"spaces", "   ", signinsvc.ReasonPasskeyNoReason},
+		{"leading tab", "\tdown", signinsvc.ReasonPasskeyReasonText},
+		{"trailing line break", "down\r\n", signinsvc.ReasonPasskeyReasonText},
+		{"leading line separator", string(rune(0x2028)) + "down", signinsvc.ReasonPasskeyReasonText},
+		{"trailing paragraph separator", "down" + string(rune(0x2029)), signinsvc.ReasonPasskeyReasonText},
+		{"DEL", "down\x7f", signinsvc.ReasonPasskeyReasonText},
+		{"over the limit before trimming", " " + strings.Repeat("a", 500), signinsvc.ReasonPasskeyReasonText},
+		{"too many Unicode characters", strings.Repeat("界", 501), signinsvc.ReasonPasskeyReasonText},
 		{"control character", "down\x00now", signinsvc.ReasonPasskeyReasonText},
 		{"newline", "down\nnow", signinsvc.ReasonPasskeyReasonText},
 		{"too long", string(long), signinsvc.ReasonPasskeyReasonText},
@@ -350,6 +358,9 @@ func TestCompletePasskeyBreakGlassNeedsAReason(t *testing.T) {
 		{"pop directional isolate", reasonWith(0x2069), signinsvc.ReasonPasskeyReasonText},
 		{"line separator", reasonWith(0x2028), signinsvc.ReasonPasskeyReasonText},
 		{"paragraph separator", reasonWith(0x2029), signinsvc.ReasonPasskeyReasonText},
+		{"next line (C1)", reasonWith(0x85), signinsvc.ReasonPasskeyReasonText},
+		{"control sequence introducer (C1)", reasonWith(0x9b), signinsvc.ReasonPasskeyReasonText},
+		{"invalid UTF-8", "down\xffnow", signinsvc.ReasonPasskeyReasonText},
 	}
 
 	for _, tc := range cases {

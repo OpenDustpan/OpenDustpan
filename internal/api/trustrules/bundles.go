@@ -353,7 +353,7 @@ func ifMatchRevision(r *http.Request) (int64, error) {
 	}
 
 	revision, err := strconv.ParseInt(raw[1:len(raw)-1], 10, 64)
-	if err != nil || revision < 1 {
+	if err != nil || revision < 1 || raw != trustrule.ETag(revision) {
 		return 0, errIfMatchInvalid
 	}
 
