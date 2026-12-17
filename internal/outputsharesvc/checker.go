@@ -30,6 +30,8 @@ type NamespaceReader interface {
 
 // CheckerConfig holds the dependencies of a Checker.
 type CheckerConfig struct {
+	// JobReads checks the job and rule. Nil refuses all job tokens.
+	JobReads *JobReads
 	// Authorizer decides the actions of a principal on the producer.
 	Authorizer Authorizer
 	// States tells the latest state of the producer.
@@ -47,9 +49,9 @@ type CheckerConfig struct {
 
 // Checker decides the read of the outputs of a unit by a principal. It
 // implements outputshare.Checker for a read with the token or the session of a
-// principal. The read by a job of another unit and the open of the profile
-// block have no path here yet, so the checker denies them: it fails closed.
+// principal. A job reading another unit needs a live job and a sharing rule.
 type Checker struct {
+	jobs       *JobReads
 	authorizer Authorizer
 	states     outputshare.States
 	namespaces NamespaceReader
@@ -73,8 +75,13 @@ func NewChecker(cfg CheckerConfig) (*Checker, error) {
 	}
 
 	return &Checker{
-		authorizer: cfg.Authorizer, states: cfg.States, namespaces: cfg.Namespaces, audit: cfg.Audit,
-		logger: cfg.Logger, now: now,
+		jobs:       cfg.JobReads,
+		authorizer: cfg.Authorizer,
+		states:     cfg.States,
+		namespaces: cfg.Namespaces,
+		audit:      cfg.Audit,
+		logger:     cfg.Logger,
+		now:        now,
 	}, nil
 }
 
@@ -98,14 +105,19 @@ type probe struct {
 // unit:read on the producer reads outputs only, so a state that the client
 // encrypted is refused with ErrClientEncrypted: the server cannot reduce it.
 //
-// Every denial is a *outputshare.DeniedError that unwraps to one sentinel, and
-// it writes one audit entry in the namespace of the producer. A request that
-// is not valid returns an error that wraps outputshare.ErrInvalid.
+// A job can read shared outputs only in its own namespace. A denied job read
+// over the limit returns ErrJobReadLimited. A failed job audit returns
+// ErrJobReadAudit. Other denials return a *outputshare.DeniedError.
+// An invalid request returns an error that wraps outputshare.ErrInvalid.
 //
 //nolint:gocritic // The port passes the request by value.
 func (c *Checker) CheckRead(ctx context.Context, req outputshare.ReadRequest) (outputshare.Decision, error) {
 	if err := validateRead(&req); err != nil {
 		return outputshare.Decision{}, err
+	}
+
+	if c.jobs != nil && (req.Caller.Credential == identity.CredentialJobToken || req.Caller.JobID != "") {
+		return c.checkJob(ctx, &req, nil)
 	}
 
 	p := c.probe(ctx, req.Caller, req.Producer.Unit)
@@ -187,7 +199,7 @@ func failedIdentity(req *outputshare.ReadRequest, p *probe) (string, error) {
 	switch {
 	case req.Caller.Subject == "":
 		return outputshare.CheckCaller, errNoCaller
-	case req.Caller.JobTokenID() != "":
+	case req.Caller.JobID != "" || req.Caller.Credential == identity.CredentialJobToken:
 		return outputshare.CheckCaller, errJobPathMissing
 	case errors.Is(p.stateErr, outputshare.ErrUnknownProducer):
 		return outputshare.CheckProducer, p.stateErr
@@ -223,7 +235,7 @@ func failedState(req *outputshare.ReadRequest, p *probe) (string, error) {
 // never reach a caller.
 var (
 	errNoCaller        = errors.New("caller has no subject")
-	errJobPathMissing  = errors.New("read by a job token is not served yet")
+	errJobPathMissing  = errors.New("job output reads need a job reader")
 	errStaleState      = errors.New("request is not of the latest state")
 	errClientEncrypted = errors.New("latest state is encrypted by the client")
 )
@@ -254,18 +266,41 @@ func (c *Checker) recordDenial(ctx context.Context, caller identity.Principal, d
 		return
 	}
 
-	entry := audit.Entry{
-		At: c.now().UTC(), Namespace: ns.Name, Subject: caller.Subject, IDPSubject: "", TokenID: caller.TokenID,
-		Action: string(identity.ActionUnitReadOutputs), Object: denied.Producer.String(), Version: "",
-		ValuePath: "", ValueCount: nil, Changes: nil, SourceIP: "", UserAgent: "",
-		Channel: audit.NormalizeChannel(""), Kind: audit.KindToolOperation, Outcome: audit.OutcomeDenied,
-		RequestID: "", ObjectID: denied.Producer.UnitID(), PrevHash: "", Hash: "", Sequence: 0, FenceVersion: 0,
-		PrincipalKind: string(caller.Kind), JobID: caller.JobID, Reason: denialReasonPrefix + denied.Check,
-		Origin: nil,
-	}
-
+	entry := c.readEntry(caller, denied.Producer)
+	entry.Reason = denialReasonPrefix + denied.Check
 	if _, err := c.audit.Append(ctx, ns.Fence(), entry); err != nil {
 		c.logger.WarnContext(ctx, "audit entry of the denial of an output read failed",
 			slog.String("check", denied.Check))
+	}
+}
+
+func (c *Checker) readEntry(caller identity.Principal, producer identity.Object) audit.Entry {
+	return audit.Entry{
+		At:            c.now().UTC(),
+		Namespace:     producer.Namespace(),
+		Subject:       caller.Subject,
+		IDPSubject:    "",
+		TokenID:       caller.TokenID,
+		Action:        string(identity.ActionUnitReadOutputs),
+		Object:        producer.String(),
+		Version:       "",
+		ValuePath:     "",
+		ValueCount:    nil,
+		Changes:       nil,
+		SourceIP:      "",
+		UserAgent:     "",
+		Channel:       audit.NormalizeChannel(""),
+		Kind:          audit.KindToolOperation,
+		Outcome:       audit.OutcomeDenied,
+		RequestID:     "",
+		ObjectID:      producer.UnitID(),
+		PrevHash:      "",
+		Hash:          "",
+		Sequence:      0,
+		FenceVersion:  0,
+		PrincipalKind: string(caller.Kind),
+		JobID:         caller.JobID,
+		Reason:        "",
+		Origin:        nil,
 	}
 }

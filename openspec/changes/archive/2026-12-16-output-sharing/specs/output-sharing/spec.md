@@ -33,8 +33,8 @@ When a job token of a consumer named by a sharing rule of the producer requests 
 - **THEN** the server returns the outputs and records an audit entry.
 
 #### Scenario: Cross-namespace consumer unit
-- **WHEN** a rule names a unit of another namespace and a job of that unit requests the outputs
-- **THEN** the server returns the outputs and records an audit entry.
+- **WHEN** a job of another namespace requests direct access to a producer
+- **THEN** the server returns the same 404 as for an unknown unit without matching a local rule or returning outputs. It writes a denied audit entry with the check `caller` in the namespace of the request path when that namespace exists, else in the namespace of the job. The entry names the job, the token ID, the path namespace and the unit ID. Nothing of the entry reaches the job.
 
 #### Scenario: Producer collection rule
 - **WHEN** a rule names a producer collection or namespace and a named consumer job requests outputs of a member
@@ -60,57 +60,37 @@ When the producer does not exist or the starter cannot see it, the server SHALL 
 - **WHEN** a job token requests outputs of a unit that the starter cannot see
 - **THEN** the server returns 404 with error code unit.not-found and no producer details.
 
-### Requirement: Secret output needs starter secrets action
+### Requirement: Shared job outputs exclude secret values
 
-When a named consumer job requests outputs that hold a secret output, the server SHALL require unit:read-secrets of the starter on the producer in addition to unit:read-outputs.
+A same-namespace rule SHALL share only non-secret root values. It SHALL grant no access to producer ciphertext, secret values or the producer decrypt operation.
 
-#### Scenario: Secret output without starter grant
-- **WHEN** a named consumer job requests outputs that hold a secret output and the starter lacks unit:read-secrets on the producer
-- **THEN** the server denies the read with 403, error code access.denied naming unit:read-secrets, and a denial audit entry.
+#### Scenario: Masked list
+- **WHEN** a named job lists outputs that include a secret
+- **THEN** the server returns a marker with no secret value or ciphertext.
 
-#### Scenario: Secret output with starter grant
-- **WHEN** a named consumer job requests outputs that hold a secret output and the starter holds unit:read-secrets on the producer
-- **THEN** the server returns secret outputs as ciphertext of the producer for the Decrypt path.
+#### Scenario: Named secret
+- **WHEN** a job of another unit requests a single secret output
+- **THEN** the server refuses the request even if the starter has a grant to read secrets.
+
+#### Scenario: Client-encrypted latest state
+- **WHEN** a named job requests outputs of client-encrypted state
+- **THEN** the server returns 409 and no state.
 
 #### Scenario: Starter deleted or disabled
 - **WHEN** the starter principal is deleted, disabled, expired, or its token is expired at read time
 - **THEN** the server denies the read with 403, error code access.denied, and a denial audit entry.
 
-### Requirement: Decrypt only outputs
-
-When a job token that passes both read checks asks to decrypt producer ciphertext, the server SHALL decrypt only ciphertext that the root outputs of the latest checkpoint hold.
-
-#### Scenario: Decrypt latest outputs ciphertext
-- **WHEN** a passing job token asks to Decrypt ciphertext that the root outputs of the latest checkpoint of the producer hold
-- **THEN** the server decrypts it for the passing job token.
-
-#### Scenario: Decrypt other ciphertext refused
-- **WHEN** a passing job token asks to Decrypt ciphertext from outside those root outputs
-- **THEN** the server denies the Decrypt with 403, error code access.denied, and a denial audit entry.
-
-#### Scenario: Starter loses secrets grant before Decrypt
-- **WHEN** the starter loses unit:read-secrets between the outputs read and the Decrypt call
-- **THEN** the server denies the Decrypt with 403, error code access.denied, and a denial audit entry.
-
-#### Scenario: Non-named unit Decrypt
-- **WHEN** a job token of a unit that no rule names asks to Decrypt producer ciphertext
-- **THEN** the server denies the Decrypt with 403, error code access.denied, and a denial audit entry.
-
-#### Scenario: Client-encrypted latest state
-- **WHEN** the States port reports the latest state as client-encrypted
-- **THEN** the server returns the outputs sealed and decrypts only through the Decrypt path after both checks pass.
-
-#### Scenario: Unencrypted latest state
-- **WHEN** the States port reports the latest state as not client-encrypted
-- **THEN** the server returns plain outputs after both checks pass with no Decrypt call.
-
 ### Requirement: Recheck at each read
 
-When a job reads outputs of another unit, the server SHALL recheck the naming rule and the current starter grants at each read in the same store read that serves the response.
+When a job reads outputs of another unit, the server SHALL recheck the naming rule and the current starter grants at each read, after the load of the values and before any value leaves the server.
 
 #### Scenario: Rule removed mid-job
 - **WHEN** the producer rule is deleted after the job starts and before the job reads
 - **THEN** the server denies the next read with 403, error code access.denied, and a denial audit entry.
+
+#### Scenario: Rule removed during the load
+- **WHEN** the producer rule is deleted while the server loads the outputs of a read
+- **THEN** the server denies that read with 403, error code access.denied, and a denial audit entry, and no output value leaves the server.
 
 #### Scenario: Starter grant revoked mid-job
 - **WHEN** the starter loses unit:read-outputs after the job starts and before the job reads
