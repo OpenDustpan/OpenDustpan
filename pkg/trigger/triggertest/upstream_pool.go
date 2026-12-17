@@ -68,7 +68,7 @@ func caseScheduledPool(t *testing.T, h Harness, rec *Recorder) {
 		h.Store.Put(t.Context(), scheduleTrigger("s1", a), h.Namespace(t, string(acme)), auditOf("trigger:put")),
 	)
 	rec.FailFor(a, fmt.Errorf("private planner detail: %w", runner.ErrPoolRequired))
-	id, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", at(0))
+	id, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", nextSlot(t, h, "s1"))
 	wantErr(t, "scheduled", err, runner.ErrPoolRequired)
 	if id != "" || len(rec.Starts()) != 0 {
 		t.Fatalf("unexpected start: %q", id)
