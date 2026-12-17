@@ -90,27 +90,19 @@ WHERE namespace = sqlc.arg(namespace) AND id = sqlc.arg(id)
     AND producer_kind = sqlc.arg(producer_kind) AND producer_id = sqlc.arg(producer_id);
 
 -- name: DeleteOutputSharingRulesOfCollection :many
--- Removes the rules that name the collection by its stable ID, as producer in
--- its own namespace or as consumer by its namespace and ID, in any producer
--- namespace. A rule that names the same ID in another namespace stays. It
--- returns the namespace and the ID of each rule that it removed, so that the
--- caller records them.
+-- Remove rules of this namespace that name the collection by stable ID.
 DELETE FROM output_sharing_rules
-WHERE (namespace = sqlc.arg(namespace) AND producer_kind = 'collection' AND producer_id = sqlc.arg(collection_id))
-    OR (consumer_kind = 'collection' AND consumer_namespace = sqlc.arg(namespace)
-        AND consumer_id = sqlc.arg(collection_id))
+WHERE namespace = sqlc.arg(namespace)
+    AND ((producer_kind = 'collection' AND producer_id = sqlc.arg(collection_id))
+        OR (consumer_kind = 'collection' AND consumer_namespace = namespace AND consumer_id = sqlc.arg(collection_id)))
 RETURNING namespace, id;
 
 -- name: DeleteOutputSharingRulesOfUnit :many
--- Removes the rules that name the unit by its stable ID, as producer in its
--- own namespace or as consumer by its namespace and ID, in any producer
--- namespace. A rule that names the same ID in another namespace stays. It
--- returns the namespace and the ID of each rule that it removed, so that the
--- caller records them.
+-- Remove rules of this namespace that name the unit by stable ID.
 DELETE FROM output_sharing_rules
-WHERE (namespace = sqlc.arg(namespace) AND producer_kind = 'unit' AND producer_id = sqlc.arg(unit_id))
-    OR (consumer_kind = 'unit' AND consumer_namespace = sqlc.arg(namespace)
-        AND consumer_id = sqlc.arg(unit_id))
+WHERE namespace = sqlc.arg(namespace)
+    AND ((producer_kind = 'unit' AND producer_id = sqlc.arg(unit_id))
+        OR (consumer_kind = 'unit' AND consumer_namespace = namespace AND consumer_id = sqlc.arg(unit_id)))
 RETURNING namespace, id;
 
 -- name: ExistsOutputSharingCollection :one
@@ -168,7 +160,7 @@ ORDER BY r.id;
 -- name: ListOutputSharingRulesThatCover :many
 -- The rules of the producer namespace that cover the producer unit, the
 -- collection of the unit or the namespace, and name the consumer. A consumer
--- matches by stable ID, in any namespace. A name never matches.
+-- matches by stable ID in the producer namespace. A name never matches.
 SELECT r.id, r.producer_kind, r.producer_id, r.consumer_kind, r.consumer_namespace, r.consumer_id,
     r.created_by, r.created_at_ms,
     CAST(COALESCE(pu.tool, '') AS TEXT) AS producer_unit_tool,
@@ -184,6 +176,7 @@ WHERE r.namespace = sqlc.arg(namespace)
         OR (r.producer_kind = 'collection' AND CAST(sqlc.arg(producer_collection_id) AS TEXT) <> ''
             AND r.producer_id = sqlc.arg(producer_collection_id))
         OR r.producer_kind = 'namespace')
+    AND r.consumer_namespace = r.namespace
     AND r.consumer_namespace = sqlc.arg(consumer_namespace)
     AND (r.consumer_kind = 'namespace'
         OR (r.consumer_kind = 'unit' AND r.consumer_id = sqlc.arg(consumer_unit_id))
@@ -1182,6 +1175,13 @@ ON CONFLICT DO NOTHING;
 SELECT id, state, started_at_ms, ended_at_ms, target, error, attempt
 FROM backups
 WHERE id = ?;
+
+-- name: GetBackupStatus :one
+SELECT sqlc.embed(b), CAST(COALESCE(o.expiries, 0) AS INTEGER) AS expiry_count
+FROM backups b
+LEFT JOIN durable_operations o
+  ON o.start_key = sqlc.arg('prefix') || b.id AND o.kind = sqlc.arg('kind')
+WHERE b.id = sqlc.arg('id');
 
 -- name: RunningWork :one
 -- Reads one backup in the running state, or else one restore in the checking
@@ -6901,6 +6901,9 @@ UPDATE mfa_totp_factors SET sign_in_locked_until_ms = sqlc.arg('until_ms') WHERE
 UPDATE mfa_totp_factors SET failures = failures + 1
 WHERE person_id = sqlc.arg('person_id') AND pending = 0 AND disabled = 0 AND locked_until_ms <= sqlc.arg('at_ms')
 RETURNING *;
+
+-- name: CountNameLocks :one
+SELECT COUNT(*) FROM name_locks;
 
 -- name: EnsureNameLock :exec
 -- Makes the count of a name and a sub-key in a scope when it does not exist,

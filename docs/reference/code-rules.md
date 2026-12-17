@@ -408,6 +408,12 @@ records `unit:write` with outcome `denied` in the audit log.
 
 ## IP allowlists
 
+- At startup and when you create a namespace, the server compares the static
+  lock with the last `ip-allowlist.lock-applied` entry of the namespace.
+  It records the first lock to off and each subsequent change between off
+  and on. A failure to write the entry stops the start or the creation
+  ([The switch and its lock](../guides/ip-allowlists.md#the-switch-and-its-lock)).
+
 - For each list request of a principal whose scope covers every object, the
   server reads the namespaces that have an IP allowlist, to leave out the
   namespaces that refuse the client address. The read returns at most 1000

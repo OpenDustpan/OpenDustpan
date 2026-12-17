@@ -1312,6 +1312,7 @@ func prepareBackground(cfg *settings, svc *services) (*metrics.ServerMetrics, *a
 	cfg.watch = newWorkerWatch(cfg)
 
 	registerBlobPurgeMetrics(observed.Registry(), cfg)
+	registerNameLockMetrics(observed.Registry(), cfg)
 
 	deleted, err := newDeletedSweeper(*svc, cfg, observed)
 	if err != nil {
@@ -3370,6 +3371,7 @@ func newInstallationAPI(cfg *settings, deps installationDeps) (installationParts
 	}
 
 	serverAPI, err := newServerHandler(&serverHandlerInputs{
+		lockStatic:    ipAllowlistStatic(cfg),
 		authenticator: cfg.authenticator, authorizer: cfg.authorizer,
 		store: cfg.namespaceStore, namespaces: deps.services.namespaces, access: deps.services.access,
 		reach:  reach,

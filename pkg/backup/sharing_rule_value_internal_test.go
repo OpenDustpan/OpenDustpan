@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -56,4 +57,35 @@ func TestCheckOutputSharingRuleValueRefusesHostileColumns(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPortableRuleRefusesAnotherNamespace(t *testing.T) {
+	t.Parallel()
+	for _, table := range PortableTables() {
+		if table.Table != TableOutputSharingRules {
+			continue
+		}
+
+		const raw = `{
+ "namespace":"acme","id":"r1","producer_kind":"namespace","producer_id":"",
+ "consumer_kind":"unit","consumer_namespace":"globex","consumer_id":"ws-1",
+ "created_by":"alice","created_at_ms":1
+ }`
+
+		var row map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(raw), &row); err != nil {
+			t.Fatal(err)
+		}
+
+		_, err := portableRowValues(table, row)
+		if !errors.Is(err, ErrCorrupt) || !errors.Is(err, outputshare.ErrInvalid) {
+			t.Fatalf("foreign consumer: %v", err)
+		}
+		row[portColConsumerNamespace] = json.RawMessage(`"acme"`)
+		if _, err = portableRowValues(table, row); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	t.Fatal("missing rule table")
 }

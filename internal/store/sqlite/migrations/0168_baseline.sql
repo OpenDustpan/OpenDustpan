@@ -520,8 +520,9 @@ CREATE TABLE output_sharing_rules (
     created_at_ms      INTEGER NOT NULL CHECK (created_at_ms >= 0),
     PRIMARY KEY (namespace, id),
     CHECK ((producer_kind = 'namespace') = (producer_id = '')),
+    CHECK (consumer_namespace = namespace),
     CHECK (
-        (consumer_kind = 'namespace' AND consumer_namespace = namespace AND consumer_id = '')
+        (consumer_kind = 'namespace' AND consumer_id = '')
         OR (consumer_kind IN ('unit', 'collection') AND consumer_id <> '')
     )
 ) STRICT;

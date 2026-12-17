@@ -336,3 +336,12 @@ func checkedKey(key []byte) ([]byte, error) {
 
 	return key, nil
 }
+
+// CountNameLockRows counts the stored rows across all scopes.
+func (s *Store) CountNameLockRows(ctx context.Context) (int64, error) {
+	n, err := s.queries.CountNameLocks(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("count name lock rows: %w", err)
+	}
+	return n, nil
+}

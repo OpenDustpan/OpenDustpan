@@ -2,7 +2,7 @@
 version: 4
 ---
 
-Roadmap: `docs/roadmap.md:379` (Support yank, revoke, and registry read commands.).
+Issue: #4108.
 
 ## Why
 
@@ -11,7 +11,7 @@ Roadmap: `docs/roadmap.md:379` (Support yank, revoke, and registry read commands
 The user path this change must make work:
 
 1. **CLI.** Run release list, release show, and keys list to inspect the namespace registry.
-2. **API.** Yank or revoke a bad version through the management API with a reason.
+2. **API.** Deprecate, yank or revoke a bad version through the management API with a reason.
 3. **E2e.** Run tofu init and the Pulumi plugin download over TLS with a personal token that holds the manage grant. Confirm a yanked pin still downloads and a revoked pin is refused.
 4. **Docs page.** Read the registry life cycle docs page.
 
@@ -35,7 +35,8 @@ Evidence for the claims above:
 - Add yank with continued download and revoke with blocked download for provider, module, and plugin releases.
 - Add registry release list, release show, and keys list operations with namespace scope.
 - Add new CLI command group `opendustpan registry` with commands `opendustpan registry release list --namespace ns-01`, `opendustpan registry release show`, and `opendustpan registry keys list`, generated from the API description.
-- Provisional decision: until the owner names the four states of ADR 345, the build uses three marks: published, yanked, revoked. Yank and revoke stay behind one state type, so the owner names can replace the marks with no change to routes.
+- Use the four states of ADR 345 and the transitions of ADR 419. Add deprecate, yank and revoke commands. Show published and deprecated versions by default and all four states with `--include`.
+- Require `registry:manage` for state changes and `registry:read` for release and key reads. Keep `registry:manage-keys` for key changes.
 
 Out of scope:
 
@@ -60,9 +61,9 @@ Where the path still costs the person time or surprises them:
 
 Each fact names its file, line and function on main. The change specifies only the difference.
 
-- Registry error codes exist, including registry.not-found. (`internal/errcode/catalog_registry.go:21`)
-- Registry error code registry.key-exists exists on main. (`internal/errcode/catalog_registry.go:11`)
-- Object authorization is checked at point of use. (`pkg/access/access_test.go:1098 (TestRevokeChecksTheObject)`)
+- Registry error codes exist, including registry.not-found. (`internal/errcode/catalog_registry.go:25`)
+- Registry error code registry.key-exists exists on main. (`internal/errcode/catalog_registry.go:15`)
+- Object authorization is checked at point of use. (`pkg/access/access_test.go:1592 (TestRevokeChecksTheObject)`)
 
 ## ADR check
 
@@ -90,29 +91,18 @@ Each quote is copied from the file in `docs/adr/`. Code adds the owner tags, the
 **ADR 345: An artifact version has four states** (owner-tagged (all decisions)).
 
 - Decisions that apply: the ADR as a whole.
-- Changed by: -. Chain to the end: none.
-- Current rule: this ADR.
-- Quote: "An artifact version has four states"
-- Effect: The change follows the four-state life cycle. The pack gives no state names, so the build uses the provisional marks until the owner names the states. The owner is the whole ADR, and the change does not edit its words.
+- Changed by: ADR 419 extends decision 1. Current rule: ADR 345 with ADR 419.
+- Quote: "The state of an artifact version is `published`, `deprecated`, `retracted` or `revoked`."
+- Effect: Yank means retracted.
+- Conflict: none.
+
+**ADR 419: Registry version transitions and grants** (owner-tagged, all decisions).
+
+- Decisions that apply: 1 to 4. Changed by: -. Current rule: this ADR.
+- Quote: "A yank sets the state to `retracted`."
+- Effect: Apply the same transitions, grants and listing rules to providers, modules and Pulumi plugins.
 - Conflict: none.
 
 ## Open questions
 
 none
-
-Each question below has a provisional answer by the PM decision rule (a benchmark, no persona upset or an escape hatch, not wrong after a step back). The owner reviews them on 14 Nov. No provisional answer changes the words of an owner decision.
-
-1. Does the default release list hide yanked and revoked versions?
-   - Options: Hide yanked and revoked versions from the default list; Show all versions with a state column by default.
-   - Provisional decision (owner review 14 Nov): Hide yanked and revoked versions from the default list and show them with a state column when the caller passes the include flag.
-   - Reason: ADR 269 says yank takes a version out of the index but not what the management list shows. Benchmark: Google Artifact Registry shows yanked or deprecated versions in the list with a mark.
-   - Persona impact: A hidden version could surprise a developer who pins it. The include flag removes that cost. Escape hatch: The include flag shows yanked and revoked versions.
-   - Owner-tagged ADRs involved: ADR 269, ADR 345 (their words do not change).
-
-Questions considered and answered:
-
-- What do yank and revoke do to a release? Yank removes the version from the index and keeps it downloadable. Revoke blocks the version. ADR 269 decision 11, within ADR 345.
-- Can one namespace read the releases of another namespace? No. ADR 269 decision 6.
-- Does this change add a new download protocol such as OCI? No. ADR 257 decisions 1 and 2.
-
-Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs. Every quote, path and ADR citation was checked by code.

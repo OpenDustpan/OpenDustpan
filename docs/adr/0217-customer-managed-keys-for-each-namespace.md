@@ -5,6 +5,8 @@ Status: accepted · 2026-10-18 · accepts RFC 33 · supersedes in part ADR 23 (d
 Changed by:
 
 - ADR 220 changes decision 18: the item key blob name gets a namespace prefix.
+- ADR 420 changes decision 1: the rule that no key comes from another key
+  applies to key versions. A purpose key can come from a key version.
 
 ## Context
 

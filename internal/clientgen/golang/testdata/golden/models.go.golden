@@ -272,6 +272,8 @@ const (
 	ErrorCodeNamespaceNotFound                     ErrorCode = "namespace.not-found"
 	ErrorCodeNamespaceNotHome                      ErrorCode = "namespace.not-home"
 	ErrorCodeNamespaceUnavailable                  ErrorCode = "namespace.unavailable"
+	ErrorCodeOutputSharingConflict                 ErrorCode = "output-sharing.conflict"
+	ErrorCodeOutputSharingNotFound                 ErrorCode = "output-sharing.not-found"
 	ErrorCodePasswordBlocked                       ErrorCode = "password.blocked"
 	ErrorCodePasswordForm                          ErrorCode = "password.form"
 	ErrorCodePasswordLettersAndDigits              ErrorCode = "password.letters-and-digits"

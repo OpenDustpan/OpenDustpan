@@ -1479,6 +1479,17 @@ func (q *Queries) CountMFARecoveryCodes(ctx context.Context, personID string) (i
 	return count, err
 }
 
+const countNameLocks = `-- name: CountNameLocks :one
+SELECT COUNT(*) FROM name_locks
+`
+
+func (q *Queries) CountNameLocks(ctx context.Context) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countNameLocks)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countNamespaces = `-- name: CountNamespaces :one
 SELECT COUNT(*)
 FROM namespaces
@@ -4660,9 +4671,9 @@ func (q *Queries) DeleteOutputSharingRule(ctx context.Context, arg DeleteOutputS
 
 const deleteOutputSharingRulesOfCollection = `-- name: DeleteOutputSharingRulesOfCollection :many
 DELETE FROM output_sharing_rules
-WHERE (namespace = ?1 AND producer_kind = 'collection' AND producer_id = ?2)
-    OR (consumer_kind = 'collection' AND consumer_namespace = ?1
-        AND consumer_id = ?2)
+WHERE namespace = ?1
+    AND ((producer_kind = 'collection' AND producer_id = ?2)
+        OR (consumer_kind = 'collection' AND consumer_namespace = namespace AND consumer_id = ?2))
 RETURNING namespace, id
 `
 
@@ -4676,11 +4687,7 @@ type DeleteOutputSharingRulesOfCollectionRow struct {
 	ID        string
 }
 
-// Removes the rules that name the collection by its stable ID, as producer in
-// its own namespace or as consumer by its namespace and ID, in any producer
-// namespace. A rule that names the same ID in another namespace stays. It
-// returns the namespace and the ID of each rule that it removed, so that the
-// caller records them.
+// Remove rules of this namespace that name the collection by stable ID.
 func (q *Queries) DeleteOutputSharingRulesOfCollection(ctx context.Context, arg DeleteOutputSharingRulesOfCollectionParams) ([]DeleteOutputSharingRulesOfCollectionRow, error) {
 	rows, err := q.db.QueryContext(ctx, deleteOutputSharingRulesOfCollection, arg.Namespace, arg.CollectionID)
 	if err != nil {
@@ -4706,9 +4713,9 @@ func (q *Queries) DeleteOutputSharingRulesOfCollection(ctx context.Context, arg 
 
 const deleteOutputSharingRulesOfUnit = `-- name: DeleteOutputSharingRulesOfUnit :many
 DELETE FROM output_sharing_rules
-WHERE (namespace = ?1 AND producer_kind = 'unit' AND producer_id = ?2)
-    OR (consumer_kind = 'unit' AND consumer_namespace = ?1
-        AND consumer_id = ?2)
+WHERE namespace = ?1
+    AND ((producer_kind = 'unit' AND producer_id = ?2)
+        OR (consumer_kind = 'unit' AND consumer_namespace = namespace AND consumer_id = ?2))
 RETURNING namespace, id
 `
 
@@ -4722,11 +4729,7 @@ type DeleteOutputSharingRulesOfUnitRow struct {
 	ID        string
 }
 
-// Removes the rules that name the unit by its stable ID, as producer in its
-// own namespace or as consumer by its namespace and ID, in any producer
-// namespace. A rule that names the same ID in another namespace stays. It
-// returns the namespace and the ID of each rule that it removed, so that the
-// caller records them.
+// Remove rules of this namespace that name the unit by stable ID.
 func (q *Queries) DeleteOutputSharingRulesOfUnit(ctx context.Context, arg DeleteOutputSharingRulesOfUnitParams) ([]DeleteOutputSharingRulesOfUnitRow, error) {
 	rows, err := q.db.QueryContext(ctx, deleteOutputSharingRulesOfUnit, arg.Namespace, arg.UnitID)
 	if err != nil {
@@ -6899,6 +6902,41 @@ func (q *Queries) GetBackup(ctx context.Context, id string) (Backup, error) {
 		&i.Target,
 		&i.Error,
 		&i.Attempt,
+	)
+	return i, err
+}
+
+const getBackupStatus = `-- name: GetBackupStatus :one
+SELECT b.id, b.state, b.started_at_ms, b.ended_at_ms, b.target, b.error, b.attempt, CAST(COALESCE(o.expiries, 0) AS INTEGER) AS expiry_count
+FROM backups b
+LEFT JOIN durable_operations o
+  ON o.start_key = ?1 || b.id AND o.kind = ?2
+WHERE b.id = ?3
+`
+
+type GetBackupStatusParams struct {
+	Prefix string
+	Kind   string
+	ID     string
+}
+
+type GetBackupStatusRow struct {
+	Backup      Backup
+	ExpiryCount int64
+}
+
+func (q *Queries) GetBackupStatus(ctx context.Context, arg GetBackupStatusParams) (GetBackupStatusRow, error) {
+	row := q.db.QueryRowContext(ctx, getBackupStatus, arg.Prefix, arg.Kind, arg.ID)
+	var i GetBackupStatusRow
+	err := row.Scan(
+		&i.Backup.ID,
+		&i.Backup.State,
+		&i.Backup.StartedAtMs,
+		&i.Backup.EndedAtMs,
+		&i.Backup.Target,
+		&i.Backup.Error,
+		&i.Backup.Attempt,
+		&i.ExpiryCount,
 	)
 	return i, err
 }
@@ -20192,6 +20230,7 @@ WHERE r.namespace = ?1
         OR (r.producer_kind = 'collection' AND CAST(?3 AS TEXT) <> ''
             AND r.producer_id = ?3)
         OR r.producer_kind = 'namespace')
+    AND r.consumer_namespace = r.namespace
     AND r.consumer_namespace = ?4
     AND (r.consumer_kind = 'namespace'
         OR (r.consumer_kind = 'unit' AND r.consumer_id = ?5)
@@ -20225,7 +20264,7 @@ type ListOutputSharingRulesThatCoverRow struct {
 
 // The rules of the producer namespace that cover the producer unit, the
 // collection of the unit or the namespace, and name the consumer. A consumer
-// matches by stable ID, in any namespace. A name never matches.
+// matches by stable ID in the producer namespace. A name never matches.
 func (q *Queries) ListOutputSharingRulesThatCover(ctx context.Context, arg ListOutputSharingRulesThatCoverParams) ([]ListOutputSharingRulesThatCoverRow, error) {
 	rows, err := q.db.QueryContext(ctx, listOutputSharingRulesThatCover,
 		arg.Namespace,

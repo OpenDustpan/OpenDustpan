@@ -7,10 +7,45 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"runtime"
 	"testing"
 
 	"opendustpan.org/opendustpan/e2e"
 )
+
+// TestStateClientEncrypted reads both state version routes after real
+// OpenTofu applies in separate plain and encrypted workspaces.
+func TestStateClientEncrypted(t *testing.T) {
+	t.Parallel()
+
+	if runtime.GOOS != "linux" {
+		t.Skipf("the OpenTofu suite needs Linux, not %s", runtime.GOOS)
+	}
+
+	cli := installOneVersion(t, e2e.OpenTofu())
+
+	eachShareStore(t, func(t *testing.T, db e2e.Store) {
+		t.Helper()
+
+		ctx := t.Context()
+		env := e2e.NewEnv(ctx, t, cli, db)
+
+		apply := func(name, dir string) {
+			t.Helper()
+
+			env.StepIn(ctx, t, dir, step("init "+name, nil, "init", "-input=false", "-no-color"))
+			env.StepIn(ctx, t, dir, step("apply "+name, nil, "apply", "-input=false", "-auto-approve", "-no-color"))
+		}
+
+		apply(e2e.Workspace, env.ProjectDir())
+		apply(shareEncrypted, writeShareConfig(t, tofuEncryptedProducerConfig(env.Host())))
+
+		checkStateClientEncrypted(ctx, t, env, []clientEncryptedUnit{
+			{name: e2e.Workspace, id: env.WorkspaceIDByName(ctx, t, e2e.Workspace), want: "false"},
+			{name: shareEncrypted, id: env.WorkspaceIDByName(ctx, t, shareEncrypted), want: "true"},
+		})
+	})
+}
 
 // clientEncryptedUnit is one workspace that the real OpenTofu CLI applied, and
 // the client-encrypted attribute that its state versions must show.

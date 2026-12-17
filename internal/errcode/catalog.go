@@ -106,7 +106,7 @@ func areas() []func() []Spec {
 		namespaceSpecs,
 		overrideSpecs,
 		passwordSpecs,
-		placementSpecs,
+		placementSpecs, sharingRuleSpecs,
 		preferencesSpecs,
 		principalSpecs,
 		profileSpecs,

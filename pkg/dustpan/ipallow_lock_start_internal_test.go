@@ -41,7 +41,11 @@ func lockedOffStart(store setting.Store, auditStore audit.ServerStore) ipAllowli
 	cfg.settingsConfig.store = store
 	cfg.ipAllowlists = &ipAllowlistSettings{store: nil, lock: &off, includeBootstrap: false}
 
-	return ipAllowlistLockStart{settings: newSettingService(cfg, nil), audit: auditStore}
+	return ipAllowlistLockStart{
+		namespaces: &pruneNamespaceList{Store: nil, names: nil},
+		settings:   newSettingService(cfg, nil),
+		audit:      auditStore,
+	}
 }
 
 // testServerWith returns a server that has only what recordIPAllowlistLock uses.
@@ -153,7 +157,11 @@ func lockedOnStartWith(store setting.Store, static setting.Static, auditStore au
 	cfg.settingsConfig.static = static
 	cfg.ipAllowlists = &ipAllowlistSettings{store: nil, lock: &on, includeBootstrap: false}
 
-	return ipAllowlistLockStart{settings: newSettingService(cfg, nil), audit: auditStore}
+	return ipAllowlistLockStart{
+		namespaces: &pruneNamespaceList{Store: nil, names: nil},
+		settings:   newSettingService(cfg, nil),
+		audit:      auditStore,
+	}
 }
 
 // TestRecordIPAllowlistLockRefusesALockOnWithAnUnusableList sends the hostile
