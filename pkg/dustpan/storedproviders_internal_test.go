@@ -10,6 +10,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/session"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // storedFixture is the provider service of a SQLite store with the static
@@ -58,7 +59,9 @@ func newStoredFixtureWith(t *testing.T, wrap func(providerStores) providerStores
 		t.Fatalf("provider admin: %v", err)
 	}
 
-	return storedFixture{admin: admin, lookup: newStoredProviders(admin, "https://dustpan.example", nil, time.Now)}
+	lookup := newStoredProviders(admin, "https://dustpan.example", nil, tlspolicy.Policy{}, time.Now)
+
+	return storedFixture{admin: admin, lookup: lookup}
 }
 
 // adminEntry is the entry of an administrator with an access token.

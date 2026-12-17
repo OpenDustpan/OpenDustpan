@@ -228,6 +228,7 @@ func newGitHostService(cfg *settings, deps installationDeps) (*forge.Service, er
 	}
 
 	opener, err := github.NewOpener(github.Config{
+		TLS:       cfg.tlsPolicy,
 		Rules:     rules,
 		RootCAs:   cfg.gitHost.cas,
 		Now:       cfg.now,

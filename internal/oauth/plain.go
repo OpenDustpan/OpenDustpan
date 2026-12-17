@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"golang.org/x/oauth2"
+
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // ErrUserInfo reports a user-info answer that the client refuses: not a
@@ -55,10 +57,11 @@ func (c Claims) WithDefaults() Claims {
 // provider with no discovery document and no ID token. Each endpoint must
 // be an absolute URL with HTTPS, or with HTTP on a loopback host, and with
 // no fragment. The client finds the person with a GET of UserinfoURL with
-// the access token. Scopes are sent as given. HTTPClient, Now, ClientID,
-// ClientSecret and RedirectURL are as in Config.
+// the access token. Scopes are sent as given. HTTPClient, TLS, Now,
+// ClientID, ClientSecret and RedirectURL are as in Config.
 type PlainConfig struct {
 	HTTPClient       *http.Client
+	TLS              tlspolicy.Policy
 	Now              func() time.Time
 	AuthorizationURL string
 	TokenURL         string
@@ -106,7 +109,7 @@ func NewPlain(cfg PlainConfig) (*PlainClient, error) {
 		},
 		userinfo: cfg.UserinfoURL,
 		claims:   cfg.Claims.WithDefaults(),
-		http:     noRedirect(safeClient(cfg.HTTPClient)),
+		http:     noRedirect(safeClient(cfg.HTTPClient, cfg.TLS)),
 		now:      now,
 	}, nil
 }

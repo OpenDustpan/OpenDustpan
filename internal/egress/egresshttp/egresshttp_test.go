@@ -11,6 +11,7 @@ import (
 	"opendustpan.org/opendustpan/internal/egress/egresshttp"
 	"opendustpan.org/opendustpan/internal/fakecred"
 	"opendustpan.org/opendustpan/pkg/egress"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 func TestControl(t *testing.T) {
@@ -59,7 +60,7 @@ func TestClientRefusesLoopback(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	c := egresshttp.Client(egress.NoRedirect, egress.HTTPOrHTTPS)
+	c := egresshttp.Client(egress.NoRedirect, egress.HTTPOrHTTPS, tlspolicy.Policy{})
 	t.Cleanup(c.CloseIdleConnections)
 
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, http.NoBody)
@@ -100,7 +101,7 @@ func TestClientChecksFirstURL(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			c := egresshttp.Client(egress.NoRedirect, egress.HTTPSOnly)
+			c := egresshttp.Client(egress.NoRedirect, egress.HTTPSOnly, tlspolicy.Policy{})
 			t.Cleanup(c.CloseIdleConnections)
 
 			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, tt.url, http.NoBody)

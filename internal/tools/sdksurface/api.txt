@@ -4658,7 +4658,7 @@ func pkg/notify.ValidAccessToken(token []byte) bool
 func pkg/notify.ValidDeliveryID(id string) bool
 func pkg/notify.Verify(secrets [][]byte, h pkg/notify.Headers, body []byte, now time.Time) error
 func pkg/notify.WebhookHost(raw string) (string, error)
-func pkg/notify/chat.NewSender(renderers []pkg/notify/chat.Renderer, opts ...pkg/notify/chat.Option) *pkg/notify/chat.Sender
+func pkg/notify/chat.NewSender(p pkg/tlspolicy.Policy, renderers []pkg/notify/chat.Renderer, opts ...pkg/notify/chat.Option) *pkg/notify/chat.Sender
 func pkg/notify/chat.Platforms() []pkg/notify/chat.Platform
 func pkg/notify/chat.WithPorts(p pkg/egress.Ports) pkg/notify/chat.Option
 func pkg/notify/chat.WithProduct(name string) pkg/notify/chat.Option
@@ -4684,7 +4684,7 @@ func pkg/notify/sinks.NewService(cfg pkg/notify/sinks.Config) (*pkg/notify/sinks
 func pkg/notify/sinks.NewSigningKey() ([]byte, error)
 func pkg/notify/sinks.PlatformHostRule(err error) string
 func pkg/notify/webhook.Encode(n pkg/notify.Notification) ([]byte, error)
-func pkg/notify/webhook.New(opts ...pkg/notify/webhook.Option) *pkg/notify/webhook.Sender
+func pkg/notify/webhook.New(p pkg/tlspolicy.Policy, opts ...pkg/notify/webhook.Option) *pkg/notify/webhook.Sender
 func pkg/notify/webhook.WithPorts(p pkg/egress.Ports) pkg/notify/webhook.Option
 func pkg/objectcontext.BlueprintRef(ns pkg/namespace.Name, name string) pkg/objectcontext.Ref
 func pkg/objectcontext.ChangesOf(before pkg/objectcontext.Fields, after pkg/objectcontext.Fields, fields []pkg/objectcontext.Field) []pkg/audit.Change
@@ -5793,7 +5793,7 @@ type pkg/forge/forgetest.Fixture interface{AddComment(ctx context.Context, id st
 type pkg/forge/forgetest.Harness struct{Opener pkg/forge.Opener; Connection pkg/forge.Connection; Credential pkg/forge.Credential; EventSecret []byte; Forge pkg/forge.Forge; Account pkg/forge.Account; Repo string; Fixture pkg/forge/forgetest.Fixture; Now func() time.Time}
 type pkg/forge/forgetest.Origin struct{Author pkg/forge/forgetest.Party; Committer pkg/forge/forgetest.Party; Verified bool}
 type pkg/forge/forgetest.Party int
-type pkg/forge/github.Config struct{Rules pkg/egress.Rules; RootCAs *crypto/x509.CertPool; Now func() time.Time; Prover pkg/forge/github.Prover; AppBudget *pkg/forge.AppBudget}
+type pkg/forge/github.Config struct{TLS pkg/tlspolicy.Policy; Rules pkg/egress.Rules; RootCAs *crypto/x509.CertPool; Now func() time.Time; Prover pkg/forge/github.Prover; AppBudget *pkg/forge.AppBudget}
 type pkg/forge/github.Opener struct{}
 type pkg/forge/github.Prover interface{Open(ctx context.Context, binding []byte, proof []byte) (bool, error); Ready() bool; Seal(ctx context.Context, binding []byte) ([]byte, error)}
 type pkg/forgelink.Acceptance struct{TokenSHA256 string; Principal string; Previous string; At time.Time; Lost pkg/audit.Entry}

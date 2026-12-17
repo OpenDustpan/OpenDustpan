@@ -53,6 +53,7 @@ type appLog struct {
 // sinkEnv holds what a log sink reads beyond its item: the variables of its
 // secrets and headers, and the egress ranges that the operator allows.
 type sinkEnv struct {
+	tls    tlspolicy.Policy
 	lookup func(string) (string, bool)
 	ranges []netip.Prefix
 }
@@ -145,7 +146,7 @@ func (a *appLog) openSinkHandler(
 		headersFileEnv: logOTLPHeadersFileEnvVar,
 		facility:       syslog.FacilityLocal0,
 		rules:          sinkRules(env.ranges),
-		options:        egresshttp.Options{TLS: tlspolicy.Policy{}, RootCAs: nil, Resolver: nil},
+		options:        egresshttp.Options{TLS: env.tls, RootCAs: nil, Resolver: nil},
 	})
 	if err != nil {
 		return nil, err

@@ -104,7 +104,12 @@ func sinkRules(ranges []netip.Prefix) egress.Rules {
 }
 
 // auditSinkConfig answers the sink configuration of --audit-sink.
-func auditSinkConfig(blobs blob.Store, lookup func(string) (string, bool), ranges []netip.Prefix) sinkConfig {
+func auditSinkConfig(
+	policy tlspolicy.Policy,
+	blobs blob.Store,
+	lookup func(string) (string, bool),
+	ranges []netip.Prefix,
+) sinkConfig {
 	return sinkConfig{
 		setting:        errAuditSink,
 		blobs:          blobs,
@@ -115,7 +120,7 @@ func auditSinkConfig(blobs blob.Store, lookup func(string) (string, bool), range
 		headersFileEnv: otlpHeadersFileEnvVar,
 		facility:       syslog.FacilityLogAudit,
 		rules:          sinkRules(ranges),
-		options:        egresshttp.Options{TLS: tlspolicy.Policy{}, RootCAs: nil, Resolver: nil},
+		options:        egresshttp.Options{TLS: policy, RootCAs: nil, Resolver: nil},
 	}
 }
 
@@ -125,7 +130,7 @@ func auditSinkConfig(blobs blob.Store, lookup func(string) (string, bool), range
 // one, the kind is the name (file, syslog, webhook or blob), so two sinks
 // of one kind need names. blobs is the live blob store, which blob: sinks
 // write to. On error it closes every sink it opened.
-func openAuditSinks(
+func openAuditSinks(policy tlspolicy.Policy,
 	items []string, blobs blob.Store, lookup func(string) (string, bool), ranges []netip.Prefix,
 ) (openedSinks, error) {
 	var out openedSinks
@@ -139,7 +144,7 @@ func openAuditSinks(
 		named := splitSinkName(item)
 		name, spec := named.name, named.spec
 
-		sink, interval, err := openSink(spec, auditSinkConfig(blobs, lookup, ranges))
+		sink, interval, err := openSink(spec, auditSinkConfig(policy, blobs, lookup, ranges))
 		if err != nil {
 			return openedSinks{}, errors.Join(err, out.close())
 		}

@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/forge"
 	"opendustpan.org/opendustpan/pkg/forge/forgetest"
 	"opendustpan.org/opendustpan/pkg/forge/github"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 func loopbackRules(t *testing.T) egress.Rules {
@@ -30,7 +31,14 @@ func newOpener(t *testing.T, f *fake, rules egress.Rules) *github.Opener {
 	pool.AddCert(f.srv.Certificate())
 
 	o, err := github.NewOpener(
-		github.Config{Rules: rules, RootCAs: pool, Now: nil, Prover: testProver{}, AppBudget: nil},
+		github.Config{
+			TLS:       tlspolicy.Policy{},
+			Rules:     rules,
+			RootCAs:   pool,
+			Now:       nil,
+			Prover:    testProver{},
+			AppBudget: nil,
+		},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -118,6 +126,7 @@ func TestKind(t *testing.T) {
 
 	o, err := github.NewOpener(
 		github.Config{
+			TLS:       tlspolicy.Policy{},
 			Rules:     egress.Rules{Allow: nil, LoopbackForTests: false},
 			RootCAs:   nil,
 			Now:       nil,

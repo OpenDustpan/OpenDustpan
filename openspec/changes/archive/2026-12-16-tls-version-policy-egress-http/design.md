@@ -60,6 +60,10 @@ Changes in this part:
 | TLS dial | A key for one destination does not allow another. | `TestEgressTLSKeyIsExact`: key `a.test:443`, request to `b.test:443`, refused. |
 | dial guard | The egress rules run before the TLS dial. | `TestEgressTLSKeyDoesNotOpenRefusedHost`: key for a host that the rules refuse, the dial is refused with `egress.ErrRefused`. |
 | error | No retry with a lower version. | `TestEgressTLSNoRetry`: the test server counts one handshake for one failed request. |
+| sign-in client, TLS dial | The policy transport takes the minimum for the dial address, so a provider key does not lower the minimum to an HTTPS proxy. | `TestProviderKeyDoesNotLowerTheProxy`: key for the provider, an HTTPS proxy that speaks only TLS 1.2, refused with the proxy address. |
+| sign-in client, request | The policy transport selects the pool for the `host:port` of each request. | `TestSignInClientsUseThePolicy`: a TLS 1.2-only provider, refused with the zero policy and with a key of another host, the version check passes with the key and with all connections allowed. |
+| sign-in client, default | A client with no transport never uses `http.DefaultTransport`. | `TestSafeClientNeverUsesTheDefaultTransport`: a nil client and a client with only a timeout, both refused by a TLS 1.2-only provider. |
+| server wiring | `pkg/dustpan` passes the server policy to the configured provider and to both kinds of stored provider. | `TestSignInProvidersUseTheServerPolicy`: the key case fails when one of the three gets the zero policy. |
 
 ## Failure modes
 
@@ -68,3 +72,4 @@ Changes in this part:
 | TLS dial | The peer speaks only TLS 1.2 and no key matches. | The operator adds the key and restarts. | No request is sent. The sender records the failure as before. |
 | TLS dial | The peer speaks only TLS 1.1. | None. TLS 1.2 is the floor. | No request is sent. |
 | dial guard | The rules refuse the host. | The operator changes the egress allowlist. | No connection opens. |
+| sign-in discovery | The provider speaks only TLS 1.2 and no key matches. | The operator adds the key and restarts. | The sign-in with that provider fails. Other sign-in methods work. |

@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/e2e/githubfake"
 	"opendustpan.org/opendustpan/pkg/forge"
 	"opendustpan.org/opendustpan/pkg/forge/github"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // openAppWith opens an app connection on a host with the installation
@@ -165,7 +166,14 @@ func rawAppWithReply(t *testing.T, reply func() string, now func() time.Time) ra
 	pool.AddCert(srv.Certificate())
 
 	o, err := github.NewOpener(
-		github.Config{Rules: loopbackRules(t), RootCAs: pool, Now: now, Prover: testProver{}, AppBudget: nil},
+		github.Config{
+			TLS:       tlspolicy.Policy{},
+			Rules:     loopbackRules(t),
+			RootCAs:   pool,
+			Now:       now,
+			Prover:    testProver{},
+			AppBudget: nil,
+		},
 	)
 	if err != nil {
 		t.Fatal(err)

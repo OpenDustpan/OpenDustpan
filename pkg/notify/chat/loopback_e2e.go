@@ -12,6 +12,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/egress/egresshttp"
 	"opendustpan.org/opendustpan/pkg/egress"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // NewLoopback returns a Sender that sends every request to the TLS receiver at
@@ -25,12 +26,12 @@ import (
 // it, and no flag, no environment variable and no setting can reach it: only
 // code that is compiled with the tag can call it.
 func NewLoopback(addr string, roots *x509.CertPool, serverName string, renderers []Renderer, opts ...Option) *Sender {
-	c := egresshttp.Client(egress.NoRedirect, egress.HTTPSOnly)
+	c := egresshttp.Client(egress.NoRedirect, egress.HTTPSOnly, tlspolicy.Policy{})
 	dialer := new(net.Dialer)
 
 	tr := &http.Transport{
 		Proxy:               nil,
-		TLSClientConfig:     &tls.Config{RootCAs: roots, ServerName: serverName, MinVersion: tls.VersionTLS12},
+		TLSClientConfig:     &tls.Config{RootCAs: roots, ServerName: serverName, MinVersion: tls.VersionTLS13},
 		TLSHandshakeTimeout: egress.Timeout,
 		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
 			return dialer.DialContext(ctx, network, addr)

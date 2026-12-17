@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/session/sessiontest"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // Values of the methods of the tests.
@@ -85,6 +86,7 @@ func newSetup(t *testing.T, opts options) setup {
 func baseConfig(srv *castest.Server, tickets session.UsedTickets, off *atomic.Bool, now func() time.Time,
 ) casauth.Config {
 	return casauth.Config{
+		TLS:     tlspolicy.Policy{},
 		Enabled: func(context.Context) (bool, error) { return !off.Load(), nil },
 		Tickets: tickets, Now: now, RootCAs: srv.RootCAs(), Resolver: nil, ServerURL: srv.URL(),
 		ExternalURL: externalURL, ProviderID: provider, SubjectAttribute: "", UserNameAttribute: "uid",

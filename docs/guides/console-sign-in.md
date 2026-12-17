@@ -15,6 +15,10 @@ issues its own console session.
 - A client of the server at the provider: a client ID and a client secret.
 - The redirect URI of that client at the provider:
   `<public URL>/api/server/sign-in/<provider ID>/callback`.
+- A provider that speaks TLS 1.3. The server connects to the provider with
+  TLS 1.3 only. For a provider that speaks only TLS 1.2, start the server with
+  `--tls12-destinations <host>:<port>` of the provider, for example
+  `idp.corp.example:443`. See [TLS versions](../reference/tls.md).
 
 The provider ID is a name that you choose: 1 to 32 lower-case letters,
 digits and hyphens, starting with a letter. For example, `corp`.
