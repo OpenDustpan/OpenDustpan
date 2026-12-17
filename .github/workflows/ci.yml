@@ -216,6 +216,23 @@ jobs:
         run: make clients-check
       - name: No check reads a variable that a parallel subtest writes
         run: make subtestcheck
+      - name: Check the SDK surface
+        run: make sdk-surface
+      - name: Refuse additions to the SDK baseline
+        if: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          file=internal/tools/sdksurface/baseline.txt
+          # The first snapshot introduces the baseline.
+          tracked=$(git ls-tree --name-only "$BASE_SHA" -- "$file")
+          if [ -n "$tracked" ]; then
+            git show "$BASE_SHA:$file" > "$RUNNER_TEMP/sdk-base.txt"
+            LC_ALL=C comm -13 "$RUNNER_TEMP/sdk-base.txt" "$file" > "$RUNNER_TEMP/sdk-added.txt"
+            cat "$RUNNER_TEMP/sdk-added.txt"
+            test ! -s "$RUNNER_TEMP/sdk-added.txt"
+          fi
       - name: No release path uses the journal recording build
         run: make journal-guard
       - name: Known vulnerabilities

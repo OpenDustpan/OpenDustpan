@@ -2,6 +2,10 @@
 
 Status: accepted · 2026-12-16. Decided by the project owner on 16 December 2026.
 
+Changed by:
+
+- ADR 422 changes decision 1: a provider or a module version cannot be yanked.
+
 Changes:
 
 - Extends ADR 345 decision 1: defines the actions, grants and protocol behavior of each state.

@@ -90,7 +90,7 @@ func (h *Handler) storeSweepReport(r *http.Request, c *call, sp *sessionPhase) e
 	// store reads without a bound.
 	bounded := &sweepBoundReader{source: r.Body, limit: unmanaged.MaxReportBytes, seen: 0}
 	body := &signedHashReader{
-		source: bounded, digest: sha256.New(), signed: c.contentSHA256, checked: false, matched: false,
+		source: bounded, digest: sha256.New(), signed: c.contentSHA256, failed: nil, checked: false, matched: false,
 	}
 	if err := h.sweeps.Report(r.Context(), sp.claim.Claim, sp.claim.Fence, body); err != nil {
 		return fmt.Errorf("sweep report: %w", err)
@@ -103,7 +103,7 @@ func (h *Handler) storeSweepReport(r *http.Request, c *call, sp *sessionPhase) e
 	// is detected and the runner gets a refusal. It only detects the mismatch:
 	// it runs after the store returns, so it cannot undo an end of the sweep
 	// that the store already wrote.
-	if !body.checked || !body.matched {
+	if !body.checked || !body.matched || body.failed != nil {
 		return fmt.Errorf(
 			"%w: the report store did not compare the whole body with the signed hash", runner.ErrBadProof,
 		)
@@ -304,6 +304,7 @@ type signedHashReader struct {
 	source io.Reader
 	digest hash.Hash
 	signed []byte
+	failed error
 	// checked is true after the reader compared the digest once.
 	checked bool
 	// matched is true when that comparison found the signed hash.
@@ -313,6 +314,17 @@ type signedHashReader struct {
 // Read implements io.Reader. The end of the stream returns ErrBadProof when the
 // body does not have the signed hash.
 func (s *signedHashReader) Read(p []byte) (int, error) {
+	// The first end of the stream is the only result. A retry after a broken
+	// stream or a hash mismatch gets the same error again, and a read after
+	// a compared end gets EOF. The source is never read again, so a retry
+	// can never reach a clean EOF that accepts the digest of a prefix.
+	if s.failed != nil {
+		return 0, s.failed
+	}
+	if s.checked {
+		return 0, io.EOF
+	}
+
 	n, err := s.source.Read(p)
 	if n > 0 {
 		_, _ = s.digest.Write(p[:n])
@@ -322,13 +334,14 @@ func (s *signedHashReader) Read(p []byte) (int, error) {
 	case err == nil:
 		return n, nil
 	case err != io.EOF:
-		return n, fmt.Errorf("read the sweep report: %w", err)
-	case s.checked:
-		return n, io.EOF
+		s.failed = fmt.Errorf("read the sweep report: %w", err)
+
+		return n, s.failed
 	default:
 		s.checked = true
 		hashErr := runner.CheckContentHash(s.signed, s.digest.Sum(nil))
 		s.matched = hashErr == nil
+		s.failed = hashErr
 
 		return n, hashErr
 	}

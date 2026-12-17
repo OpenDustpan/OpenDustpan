@@ -23,6 +23,7 @@ var ErrCorrupt = errors.New("stored registry release is not valid")
 
 // Row is one row of the release table, with the name of its namespace.
 type Row struct {
+	State           string
 	Namespace       string
 	Kind            string
 	Name            string
@@ -189,7 +190,12 @@ func Release(row Row) (registry.Release, error) {
 		return registry.Release{}, err
 	}
 
+	state, err := registry.ParseState(row.State)
+	if err != nil {
+		return registry.Release{}, fmt.Errorf("%w: %w", ErrCorrupt, err)
+	}
 	rel := registry.Release{
+		State:       state,
 		PublishedAt: time.UnixMilli(row.PublishedAtMs).UTC(),
 		Address: registry.Address{
 			Namespace: ns, Kind: registry.Kind(row.Kind), Name: row.Name, System: row.System,

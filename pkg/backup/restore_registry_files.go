@@ -21,23 +21,8 @@ import (
 // failure. Error text names it so the operator knows the next step.
 const backupCreateHint = "opendustpan backup"
 
-// registryFilesAbsentText is the warning of a restore from a backup with
-// registry rows and no registry file section. The restore result carries it
-// under the code WarnRegistryFilesAbsent.
-const registryFilesAbsentText = "The backup holds registry releases without their files. The restore " +
-	"restored the release rows, and the registry serves no file of them. Run `opendustpan backup` again " +
-	"on the source installation, then restore the new backup."
-
-// RegistryFileSectionVersion is the version of the registry file manifest
-// section. A reader before this change ignores the section by its version
-// field and warns that files are absent.
+// RegistryFileSectionVersion identifies the registry file section format.
 const RegistryFileSectionVersion = 1
-
-// WarnRegistryFilesAbsent says that the restored backup holds registry
-// rows and no registry file manifest section: it is a backup from before
-// file copy, so the restore restores rows without files and marks each
-// file-backed release unavailable.
-const WarnRegistryFilesAbsent RestoreWarningCode = "registry-files-absent"
 
 // MaxRegistryFileBytes is the size limit of one registry file, at backup and
 // at restore. A larger file stops the backup or the restore.
@@ -91,9 +76,7 @@ type RegistryFileEntry struct {
 }
 
 // RegistryFileSection is the registry file manifest section of a backup: the
-// section version plus one entry per unique file. A nil section means a backup
-// from before file copy; an empty non-nil section means a new backup with
-// zero release files.
+// section version plus one entry per unique file.
 type RegistryFileSection struct {
 	Version int                 `json:"version"`
 	Files   []RegistryFileEntry `json:"files"`
@@ -242,9 +225,7 @@ type RegistryFileStore interface {
 // under the target namespace ID. It removes only the keys this restore made
 // visible when it fails, so a retry with the same backup completes.
 //
-// A nil section is a backup from before file copy: the restore warns and
-// restores rows without files. A non-nil section, even an empty one, is a new
-// backup and restores without the file warning.
+// A nil section is corrupt. An empty section holds no release files.
 func RestoreRegistryFiles(
 	ctx context.Context,
 	section *RegistryFileSection,
@@ -253,7 +234,14 @@ func RestoreRegistryFiles(
 	store RegistryFileStore,
 ) (RestoreWarning, error) {
 	if section == nil {
-		return legacyRegistryFilesWarning(), nil
+		return RestoreWarning{
+			Code: "",
+			Text: "",
+		}, fmt.Errorf(
+			"missing registry file section: %w, run %s again",
+			ErrCorrupt,
+			backupCreateHint,
+		)
 	}
 
 	if err := checkRegistrySection(section); err != nil {
@@ -278,13 +266,6 @@ func RestoreRegistryFiles(
 	}
 
 	return RestoreWarning{Code: "", Text: ""}, nil
-}
-
-// legacyRegistryFilesWarning is the warning of a restore from a backup with
-// registry rows and no registry file manifest section. It names the backup
-// command that makes a complete backup.
-func legacyRegistryFilesWarning() RestoreWarning {
-	return RestoreWarning{Code: WarnRegistryFilesAbsent, Text: registryFilesAbsentText}
 }
 
 // checkRegistrySection rejects a manifest entry outside 64 lowercase hex
@@ -434,9 +415,7 @@ func removeRegistryKeys(ctx context.Context, store RegistryFileStore, keys []str
 // RegistryFilesOf groups the registry file entries of each namespace into
 // the manifest sections: one section per namespace, with the section version
 // and the entries ordered by SHA-256 key. It returns an empty map when no
-// namespace holds a published registry release, never nil, so the manifest
-// of a backup of this change always differs from a manifest from before
-// file copy.
+// namespace holds a published registry release.
 func RegistryFilesOf(entries map[string][]RegistryFileEntry) map[string]RegistryFileSection {
 	out := make(map[string]RegistryFileSection, len(entries))
 
@@ -464,14 +443,6 @@ func RegistryFileReportOf(sections map[string]RegistryFileSection) RegistryFileR
 	return report
 }
 
-// registryFilesLegacy reports whether the manifest of a backup is from
-// before registry file copy: it holds no registry file section while its
-// data holds registry release rows. The restore then warns, because the
-// registry rows come back without their files.
-func registryFilesLegacy(manifest Manifest) bool {
-	return manifest.RegistryFiles == nil && manifest.RowCounts["registry_releases"] > 0
-}
-
 // registryFileNamespaces returns the namespace IDs of the manifest sections
 // in order, and refuses a section key that is not a stable namespace ID
 // before any registry file is read or written. The section keys are
@@ -490,14 +461,19 @@ func registryFileNamespaces(manifest Manifest) ([]string, error) {
 // backup into the live store, before the copy of the other blobs. Each file
 // is hash-checked against its SHA-256 content key before it becomes visible,
 // and each write checks the claim of the restore first, as the copy of every
-// other blob does. A manifest without the registry file section is a backup
-// from before file copy: the rows come back without the files, and the stage
-// warned.
+// other blob does.
 func (s *RestoreService) restoreRegistryFiles(
 	ctx context.Context, fence durable.StepFence, in restoreInput, manifest Manifest,
 ) error {
+	// Defense in depth: parseManifest refuses a manifest without the registry
+	// file object, and RestoreRegistryFiles refuses a nil section. This check
+	// does not rely on either: a range over a nil map runs zero times, so
+	// without it a new caller could restore no registry file and succeed.
 	if manifest.RegistryFiles == nil {
-		return nil
+		return fmt.Errorf(
+			"restore %s of backup %s: the manifest does not have the registry file object: %w, run %s again",
+			in.ID, in.BackupID, ErrCorrupt, backupCreateHint,
+		)
 	}
 
 	namespaces, err := registryFileNamespaces(manifest)

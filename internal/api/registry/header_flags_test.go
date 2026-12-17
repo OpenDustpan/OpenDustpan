@@ -63,6 +63,39 @@ func TestHeaderFlagsMatchTheHandler(t *testing.T) {
 	}
 
 	scenarios := map[string]headertest.Scenario{
+		"listRegistryReleases": func(t *testing.T) headertest.Probe {
+			t.Helper()
+			return probe(t, newPublishedPlugin(t).f, http.MethodGet, base+"/releases", nil)
+		},
+		"showRegistryRelease": func(t *testing.T) headertest.Probe {
+			t.Helper()
+			return probe(t, newPublishedPlugin(t).f, http.MethodGet, lifecyclePath, nil)
+		},
+		"deprecateRegistryRelease": func(t *testing.T) headertest.Probe {
+			t.Helper()
+			return probe(
+				t,
+				newPublishedPlugin(t).f,
+				http.MethodPost,
+				lifecyclePath+"/deprecate",
+				[]byte(`{"reason":"bad"}`),
+			)
+		},
+		"yankRegistryRelease": func(t *testing.T) headertest.Probe {
+			t.Helper()
+			return probe(t, newPublishedPlugin(t).f, http.MethodPost, lifecyclePath+"/yank", []byte(`{"reason":"bad"}`))
+		},
+		"revokeRegistryRelease": func(t *testing.T) headertest.Probe {
+			t.Helper()
+			return probe(
+				t,
+				newPublishedPlugin(t).f,
+				http.MethodPost,
+				lifecyclePath+"/revoke",
+				[]byte(`{"reason":"bad"}`),
+			)
+		},
+
 		"stageRegistryUpload": func(t *testing.T) headertest.Probe {
 			t.Helper()
 

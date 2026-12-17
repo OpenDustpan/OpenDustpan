@@ -150,6 +150,9 @@ func authorized[T any](g Guard, write ErrorWriter, s Steps[T]) http.HandlerFunc 
 		}
 
 		ctx = WithCaller(ctx, caller)
+		if p.JobTokenID() != "" {
+			ctx = context.WithValue(ctx, jobCallerKey{}, p)
+		}
 		r = r.WithContext(ctx)
 
 		target, err := s.Resolve(w, r)
@@ -177,4 +180,13 @@ func refuse(write ErrorWriter) http.HandlerFunc {
 		// it never shows the error text.
 		write(r.Context(), w, errNoStep)
 	}
+}
+
+type jobCallerKey struct{}
+
+// JobCaller returns the verified job credential before a resolver reads
+// objects. It lets the resolver reject a foreign namespace before lookup.
+func JobCaller(ctx context.Context) (identity.Principal, bool) {
+	p, ok := ctx.Value(jobCallerKey{}).(identity.Principal)
+	return p, ok
 }

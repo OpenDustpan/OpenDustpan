@@ -85,6 +85,10 @@ type Domain interface {
 	// CreatePrincipal creates a principal of kind with the subject. The store
 	// reads the kind of an approver from this row.
 	CreatePrincipal(ctx context.Context, subject string, kind identity.Kind) error
+	// CreateGroupWithMember creates a local group with one active member.
+	CreateGroupWithMember(ctx context.Context, name, subject string) (string, error)
+	// RemoveGroupMember removes the member and verifies that the membership ended.
+	RemoveGroupMember(ctx context.Context, groupID, subject string) error
 	// CreateUnit creates a unit of tool in the namespace of fence and
 	// returns its reference, with its stable unit ID set.
 	CreateUnit(ctx context.Context, fence namespace.Fence, tool, name string) (identity.Object, error)

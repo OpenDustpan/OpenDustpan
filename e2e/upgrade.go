@@ -13,7 +13,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 )
@@ -398,7 +397,7 @@ func NewEnvWithBinary(ctx context.Context, tb testing.TB, cli Install, store Sto
 	dir := tb.TempDir()
 	token := newToken(tb)
 	tokenB := newToken(tb)
-	rec := &Recorder{step: "", entries: nil, arrived: 0, mu: sync.Mutex{}}
+	rec := newRecorder()
 	in := envInput{
 		tb:                     tb,
 		cli:                    cli,
@@ -753,7 +752,7 @@ func (e *Env) StartPeer(ctx context.Context, tb testing.TB, binPath string) *Env
 	cfg.bin = binPath
 
 	handle, backendURL := startBinaryBackend(ctx, tb, cfg)
-	rec := &Recorder{step: "", entries: nil, arrived: 0, mu: sync.Mutex{}}
+	rec := newRecorder()
 	proxy := startRecordingProxy(tb, rec, backendURL, nil)
 
 	client := proxy.Client()

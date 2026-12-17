@@ -1,0 +1,11 @@
+pkg/orphan/orphantest: suite parent is outside the SDK
+pkg/orphan: no type is reachable from pkg/dustpan or a store port
+pkg/port: Alias is not reachable
+pkg/port: Alias names internal/hidden.Value
+pkg/port: Generic names internal/hidden.Alias
+pkg/port: Lookup names internal/hidden.Value
+pkg/port: Record.Arg names internal/hidden.Value
+pkg/port: Record.Method names pkg/port/internal/detail.Nested
+pkg/port: Record.Value names internal/hidden.Value
+pkg/port: Store.Write names internal/hidden.Value
+pkg/port: Unused is not reachable

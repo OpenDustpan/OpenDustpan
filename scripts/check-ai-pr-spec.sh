@@ -256,12 +256,13 @@ if [[ ${#link_ids[@]} -gt 0 ]]; then
   done
 fi
 
-# A proposal is spec-ready when it holds the line "Open questions: none",
-# or when the first non-blank line of its "## Open questions" section reads
-# "none"; text after that line, such as answered questions, does not matter.
+# Accept "Open questions: none" as a line or a complete sentence. Text
+# after the period must start with whitespace so "none.yet" fails.
+# The first non-blank line of "## Open questions" can also read "none"
+# with answered questions on later lines.
 spec_ready() {
   local proposal="$1"
-  if grep -Eq '^[[:space:]]*Open questions:[[:space:]]*none[[:space:]]*$' "$proposal"; then
+  if grep -Eq '^[[:space:]]*Open questions:[[:space:]]*none([.]([[:space:]].*)?|[[:space:]]*)$' "$proposal"; then
     return 0
   fi
   local first

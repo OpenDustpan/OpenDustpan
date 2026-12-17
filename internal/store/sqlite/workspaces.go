@@ -790,6 +790,11 @@ func (s *Store) FinalizeStateVersionForClaim(
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
+	// Defense in depth: the service seals the blob. Refuse an unsealed
+	// version even when the caller bypasses the service.
+	if !sv.Sealed {
+		return workspace.ErrSealedContent
+	}
 	row, err := codec.FinalizeStateVersionRow(sv)
 	if err != nil {
 		return err
@@ -803,29 +808,72 @@ func (s *Store) FinalizeStateVersionForClaim(
 			return guardErr
 		}
 
-		if liveErr := checkClaimLive(ctx, q, row.ID, c); liveErr != nil {
+		live, liveErr := checkClaimLive(ctx, q, row.ID, c)
+		if liveErr != nil {
 			return liveErr
 		}
-
-		return writeFinalize(ctx, tx, wrow, row)
+		if writeErr := writeFinalize(ctx, tx, wrow, row); writeErr != nil {
+			return writeErr
+		}
+		return recordMerge(
+			ctx,
+			q,
+			codec.MergeRecord{
+				Namespace:   fence.Namespace,
+				WorkspaceID: wrow.ID,
+				Name:        wrow.Name,
+				Version:     row.ID,
+				Parent:      wrow.CurrentStateVersionID,
+				Base:        live.Base,
+				Claim:       live.ID,
+				Job:         live.JobID,
+				Holder:      live.Holder,
+				At:          c.Now,
+			},
+		)
 	})
 }
 
-// checkClaimLive returns ErrClaimEnded unless the claim of c is live for the
-// stored version versionID, as the query reads it in the transaction of q.
-func checkClaimLive(ctx context.Context, q *db.Queries, versionID string, c workspace.ClaimFinalize) error {
-	_, err := q.GetLiveClaimOfStateVersion(ctx, db.GetLiveClaimOfStateVersionParams{
+func recordMerge(ctx context.Context, q *db.Queries, m codec.MergeRecord) error {
+	entry, err := m.Entry()
+	if err != nil {
+		return err
+	}
+	n, err := q.SetVersionClaim(
+		ctx,
+		db.SetVersionClaimParams{ID: m.Version, ParentVersionID: m.Parent, BaseVersionID: m.Base, ClaimID: m.Claim},
+	)
+	if err != nil {
+		return fmt.Errorf("record version claim: %w", err)
+	}
+	if n != 1 {
+		return workspace.ErrConcurrentModification
+	}
+	if _, err = appendAuditEntry(ctx, q, entry); err != nil {
+		return fmt.Errorf("record merge: %w", err)
+	}
+	return nil
+}
+
+// checkClaimLive reads only the claim bound to the stored job and workspace.
+func checkClaimLive(
+	ctx context.Context,
+	q *db.Queries,
+	versionID string,
+	c workspace.ClaimFinalize,
+) (db.GetLiveClaimOfStateVersionRow, error) {
+	live, err := q.GetLiveClaimOfStateVersion(ctx, db.GetLiveClaimOfStateVersionParams{
 		ClaimID: c.ClaimID, VersionID: versionID, NowMs: codec.Millis(c.Now),
 	})
 	if errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("%w: claim %s", workspace.ErrClaimEnded, c.ClaimID)
+		return db.GetLiveClaimOfStateVersionRow{}, fmt.Errorf("%w: claim %s", workspace.ErrClaimEnded, c.ClaimID)
 	}
 
 	if err != nil {
-		return fmt.Errorf("read claim of the finalize: %w", err)
+		return db.GetLiveClaimOfStateVersionRow{}, fmt.Errorf("read claim of the finalize: %w", err)
 	}
 
-	return nil
+	return live, nil
 }
 
 // FenceAndUnlock implements workspace.StateStore: it releases the lock of w,
@@ -905,7 +953,7 @@ func fenceAndUnlockInTx(
 		return err
 	}
 
-	if finalizeErr := finalizeFenceRow(ctx, tx.q, row); finalizeErr != nil {
+	if finalizeErr := finalizeVersionRow(ctx, tx.q, row, wrow.CurrentStateVersionID); finalizeErr != nil {
 		return finalizeErr
 	}
 
@@ -980,11 +1028,11 @@ func publishFencedState(
 	)
 }
 
-// finalizeFenceRow finalizes the pending fence version row in the caller's
+// finalizeVersionRow finalizes the pending fence version row in the caller's
 // transaction. The write matches only a pending row that names the fence
 // content, else ErrUploadDenied: the caller stored the row before it wrote the
 // content.
-func finalizeFenceRow(ctx context.Context, q *db.Queries, row codec.StateVersionRow) error {
+func finalizeVersionRow(ctx context.Context, q *db.Queries, row codec.StateVersionRow, parent string) error {
 	n, err := q.FinalizeStateVersion(ctx, db.FinalizeStateVersionParams{
 		Serial:          row.Serial,
 		Lineage:         row.Lineage,
@@ -997,10 +1045,11 @@ func finalizeFenceRow(ctx context.Context, q *db.Queries, row codec.StateVersion
 		ClientEncrypted: clientEncryptedColumn(row.ClientEncrypted),
 		ReceivedMd5:     row.ReceivedMD5,
 		ReceivedSize:    row.ReceivedSize,
+		ParentVersionID: parent,
 		ID:              row.ID,
 	})
 	if err != nil {
-		return fmt.Errorf("finalize fence version: %w", err)
+		return fmt.Errorf("finalize state version: %w", err)
 	}
 
 	if n == 0 {
@@ -1132,28 +1181,9 @@ func writeFinalize(
 		return err
 	}
 
-	n, err := tx.q.FinalizeStateVersion(ctx, db.FinalizeStateVersionParams{
-		Serial:          row.Serial,
-		Lineage:         row.Lineage,
-		Md5:             row.MD5,
-		Outputs:         row.Outputs,
-		Status:          string(workspace.StatusFinalized),
-		FinalizedAtMs:   row.FinalizedAtMs,
-		ContentKey:      row.ContentKey,
-		Size:            row.Size,
-		ClientEncrypted: clientEncryptedColumn(row.ClientEncrypted),
-		ReceivedMd5:     row.ReceivedMD5,
-		ReceivedSize:    row.ReceivedSize,
-		ID:              row.ID,
-	})
-	if err != nil {
-		return fmt.Errorf("finalize state version: %w", err)
+	if finErr := finalizeVersionRow(ctx, tx.q, row, wrow.CurrentStateVersionID); finErr != nil {
+		return finErr
 	}
-
-	if n == 0 {
-		return workspace.ErrUploadDenied
-	}
-
 	setParams := db.SetWorkspaceCurrentParams{
 		CurrentStateVersionID: row.ID,
 		UpdatedAtMs:           row.FinalizedAtMs,

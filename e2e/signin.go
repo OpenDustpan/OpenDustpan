@@ -375,7 +375,7 @@ func startSignInEnvWith(ctx context.Context, tb testing.TB, cli Install, store S
 		dir:                    tb.TempDir(),
 		token:                  newToken(tb),
 		tokenB:                 newToken(tb),
-		rec:                    &Recorder{step: "", entries: nil, arrived: 0, mu: sync.Mutex{}},
+		rec:                    newRecorder(),
 	}
 
 	// The variable reaches only the server binary, so a sign-in with the
