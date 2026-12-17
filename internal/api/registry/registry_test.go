@@ -65,7 +65,7 @@ const (
 func grantsOf(subject string) []identity.Action {
 	switch subject {
 	case "admin":
-		return []identity.Action{read, pub, manage}
+		return []identity.Action{read, pub, manage, identity.ActionRegistryManage}
 	case "reader":
 		return []identity.Action{read}
 	case "publisher":

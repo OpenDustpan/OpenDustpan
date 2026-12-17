@@ -32,3 +32,41 @@ func TestRegistryTransitions(t *testing.T) {
 		t.Fatal("accepted unknown state")
 	}
 }
+
+// TestRegistryCheckTarget checks the allowlist of target states for each
+// kind: a provider and a module have no yank, a plugin has all three moves,
+// and an unknown kind or target is refused.
+func TestRegistryCheckTarget(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		kind registry.Kind
+		to   registry.State
+		want error
+	}{
+		{registry.KindProvider, registry.Deprecated, nil},
+		{registry.KindProvider, registry.Retracted, registry.ErrYankUnsupported},
+		{registry.KindProvider, registry.Revoked, nil},
+		{registry.KindModule, registry.Deprecated, nil},
+		{registry.KindModule, registry.Retracted, registry.ErrYankUnsupported},
+		{registry.KindModule, registry.Revoked, nil},
+		{registry.KindPlugin, registry.Deprecated, nil},
+		{registry.KindPlugin, registry.Retracted, nil},
+		{registry.KindPlugin, registry.Revoked, nil},
+		{registry.KindPlugin, registry.Published, registry.ErrInvalid},
+		{registry.KindProvider, registry.Published, registry.ErrInvalid},
+		{registry.Kind("chart"), registry.Revoked, registry.ErrInvalid},
+		{registry.Kind(""), registry.Deprecated, registry.ErrInvalid},
+	}
+
+	for _, tc := range cases {
+		var m registry.Move
+
+		m.Address.Kind, m.Target = tc.kind, tc.to
+
+		err := m.CheckTarget()
+		if (tc.want == nil) != (err == nil) || (tc.want != nil && !errors.Is(err, tc.want)) {
+			t.Errorf("%s to %s: %v, want %v", tc.kind, tc.to, err, tc.want)
+		}
+	}
+}
