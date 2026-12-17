@@ -1017,15 +1017,23 @@ func TestKeyRoutes(t *testing.T) {
 	wantCode(t, "register", f.call(t, "keyholder", http.MethodPost, base+"/keys",
 		js(t, map[string]string{"armoredPublicKey": string(sg.Key.Armored)})), http.StatusCreated)
 
-	list := f.call(t, "keyholder", http.MethodGet, base+"/keys", nil)
+	list := f.call(t, "reader", http.MethodGet, base+"/keys", nil)
 	if list.code != http.StatusOK || !strings.Contains(list.body, sg.Key.Fingerprint) {
 		t.Fatalf("list = %d %s", list.code, list.body)
 	}
 
 	wantCode(
 		t,
-		"a reader may not list keys",
-		f.call(t, "reader", http.MethodGet, base+"/keys", nil),
+		"managing keys alone does not grant read",
+		f.call(t, "keyholder", http.MethodGet, base+"/keys", nil),
+		http.StatusForbidden,
+	)
+	wantCode(t, "reader cannot add", f.call(t, "reader", http.MethodPost, base+"/keys",
+		js(t, map[string]string{"armoredPublicKey": string(sg.Key.Armored)})), http.StatusForbidden)
+	wantCode(
+		t,
+		"reader cannot remove",
+		f.call(t, "reader", http.MethodDelete, base+"/keys/"+sg.Key.Fingerprint, nil),
 		http.StatusForbidden,
 	)
 	wantCode(t, "remove a bad fingerprint", f.call(t, "keyholder", http.MethodDelete, base+"/keys/..%2F..", nil),

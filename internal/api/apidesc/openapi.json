@@ -20398,7 +20398,7 @@
         ],
         "x-dustpan-actions": [
           {
-            "action": "registry:manage-keys",
+            "action": "registry:read",
             "object": "namespace"
           }
         ]

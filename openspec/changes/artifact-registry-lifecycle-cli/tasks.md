@@ -1,6 +1,6 @@
 ## 0. Confirm against the code first
 
-- [ ] 0.1 Confirm against the code first: read each fact of "What main already does" at its file, line and function on the current main, and record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
+- [x] 0.1 Confirm against the code first: read each fact of "What main already does" at its file, line and function on the current main, and record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
 
 ## 1. Failing tests
 
@@ -20,7 +20,7 @@
 - [ ] 2.5 Add e2e steps with real tofu and the Pulumi CLI against GET /api/dustpan/v1/namespaces/{}/registry/providers/{}/versions/{} over TLS, with a personal token that holds the manage grant, in NEW file e2e/registry_lifecycle_test.go. Check: make e2e passes for a yanked pin and a revoked pin.
 - [ ] 2.6 Add the registry life cycle docs page in NEW file docs/registry-lifecycle.md. Check: The page lists deprecate, yank, revoke, list, show, and keys list commands and make docs-lint passes.
 
-- [ ] 2.7 Require registry:read for key listing and registry:manage for state changes. Keep key writes under registry:manage-keys.
+- [x] 2.7 Register registry:manage and require registry:read for key listing. Keep key writes under registry:manage-keys. Check: TestRegistryManageGrant and TestKeyRoutes pass.
 
 ## 3. Side effects
 
