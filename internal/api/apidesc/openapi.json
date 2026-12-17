@@ -3542,6 +3542,9 @@
           "backupID": {
             "type": "string"
           },
+          "cleanup": {
+            "$ref": "#/components/schemas/RestoreCleanup"
+          },
           "devData": {
             "$ref": "#/components/schemas/DevData"
           },
@@ -3590,6 +3593,7 @@
         },
         "required": [
           "backupID",
+          "cleanup",
           "id",
           "missingBlobLimit",
           "requestedBy",
@@ -7808,6 +7812,26 @@
         "required": [
           "expiresAt",
           "resetCode"
+        ],
+        "type": "object"
+      },
+      "RestoreCleanup": {
+        "properties": {
+          "deferrals": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "lastWait": {
+            "type": "string"
+          },
+          "limit": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "deferrals",
+          "limit"
         ],
         "type": "object"
       },

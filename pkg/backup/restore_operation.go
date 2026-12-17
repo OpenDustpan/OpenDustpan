@@ -471,6 +471,20 @@ type RestoreOperations interface {
 	// ErrRestoreNotFound, ErrRestoreNotRunning and ErrRestoreEventInvalid.
 	RecordRestoreEvent(ctx context.Context, f durable.StepFence, id RestoreID, object string) error
 
+	// DeferRestoreCleanup counts one cleanup try of the applying restore
+	// d.ID that waited for a lock on the old data, stores d.Wait as the
+	// reason of the wait, and returns the new count, in one transaction under
+	// the fence f. It records no step. The count stops at d.Limit: a count
+	// that is at d.Limit stays, changes nothing and appends nothing. In the
+	// same transaction it appends d.First to the audit log when the new count
+	// is 1, and d.Last when the new count is d.Limit. It checks d with
+	// ValidateCleanupDeferral and f with the rules of
+	// durable.Store.RecordStep. It returns ErrRestoreDeferralInvalid, the
+	// errors of the fence, ErrRestoreNotFound, ErrRestoreNotRunning for a
+	// restore that is not applying, and the error of an audit entry that is
+	// not valid, with no change.
+	DeferRestoreCleanup(ctx context.Context, f durable.StepFence, d *RestoreCleanupDeferral) (int, error)
+
 	// CheckRestoreFence checks, with no write, that f is the live claim of
 	// the operation of the checking or applying restore id. It records no
 	// step and changes no row. A restore calls it before it writes a live
@@ -622,8 +636,65 @@ type RestoreStaging interface {
 }
 
 // ErrRestoreBusy reports a drop of the cleanup that waited for its locks
-// longer than the limit. The cleanup step tries again with backoff.
+// longer than the limit. The cleanup step tries again with backoff, at most
+// MaxCleanupDeferrals times.
 var ErrRestoreBusy = errors.New("restore cleanup waits for a lock on the old data")
+
+// ErrCleanupDeferralLimit reports a cleanup that waited MaxCleanupDeferrals
+// times for a lock on the old data. The restore ends failed after its swap:
+// the restored data stays live, and the old data stays until an operator
+// ends the session that holds the lock and a later restore cleans it.
+var ErrCleanupDeferralLimit = errors.New("restore cleanup stopped after 10 waits for a lock on the old data; " +
+	"the restored data is live; end the session that holds the lock, and the next restore drops the old data")
+
+// ErrRestoreDeferralInvalid reports a cleanup deferral that
+// ValidateCleanupDeferral refuses.
+var ErrRestoreDeferralInvalid = errors.New("restore cleanup deferral is not valid")
+
+// MaxCleanupDeferrals is the number of cleanup tries of one restore that can
+// wait for a lock on the old data. The cleanup step that counts this many
+// waits ends the restore failed.
+const MaxCleanupDeferrals = 10
+
+// maxCleanupWaitBytes bounds the stored reason of a cleanup wait.
+const maxCleanupWaitBytes = 256
+
+// RestoreCleanupDeferral is one cleanup try of a restore that waited for a
+// lock on the old data. Wait is the reason that the restore row stores.
+// Limit is the count at which the waits stop. First is the audit entry of
+// the first wait, and Last the audit entry of the wait that reaches Limit.
+type RestoreCleanupDeferral struct {
+	ID    RestoreID
+	Wait  string
+	Limit int
+	First audit.Entry
+	Last  audit.Entry
+}
+
+// ValidateCleanupDeferral returns ErrRestoreDeferralInvalid for a nil
+// deferral, a deferral with an ID that is not valid, a Limit outside 1 to MaxCleanupDeferrals, or
+// a Wait that is empty, longer than 256 bytes, or holds a control
+// character. The store checks the audit entries.
+func ValidateCleanupDeferral(d *RestoreCleanupDeferral) error {
+	if d == nil {
+		return fmt.Errorf("%w: no deferral", ErrRestoreDeferralInvalid)
+	}
+
+	if _, err := ParseRestoreID(d.ID.String()); err != nil {
+		return fmt.Errorf("%w: %w", ErrRestoreDeferralInvalid, err)
+	}
+
+	if d.Limit < 1 || d.Limit > MaxCleanupDeferrals {
+		return fmt.Errorf("%w: limit %d is outside 1 to %d", ErrRestoreDeferralInvalid, d.Limit, MaxCleanupDeferrals)
+	}
+
+	if d.Wait == "" || len(d.Wait) > maxCleanupWaitBytes ||
+		strings.ContainsFunc(d.Wait, func(r rune) bool { return r < ' ' || r == 0x7f }) {
+		return fmt.Errorf("%w: wait reason of %d bytes", ErrRestoreDeferralInvalid, len(d.Wait))
+	}
+
+	return nil
+}
 
 // RestoreMaintenanceResult is the result that ConfirmRestoreMaintenance
 // records with the step: whether this restore entered maintenance mode, the

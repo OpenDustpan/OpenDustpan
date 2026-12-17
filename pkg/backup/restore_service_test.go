@@ -533,6 +533,33 @@ func (r *restoreServiceRegistry) MarkRestoreApplying(
 	return nil
 }
 
+// deferCleanup counts one cleanup wait of the applying restore id, as the
+// stores do: the count stops at limit. changed is false when the count was
+// at limit already.
+func (r *restoreServiceRegistry) deferCleanup(id backup.RestoreID, wait string, limit int) (int, bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	row, ok := r.rows[id]
+	if !ok {
+		return 0, false, backup.ErrRestoreNotFound
+	}
+
+	if row.State != backup.RestoreApplying {
+		return 0, false, backup.ErrRestoreNotRunning
+	}
+
+	if row.CleanupDeferrals >= limit {
+		return row.CleanupDeferrals, false, nil
+	}
+
+	row.CleanupDeferrals++
+	row.CleanupWait = wait
+	r.rows[id] = row
+
+	return row.CleanupDeferrals, true, nil
+}
+
 // setWorker sets the service whose restore operations waitRestoreEnd runs:
 // no worker runs in these tests.
 func (r *restoreServiceRegistry) setWorker(service *backup.RestoreService) {
@@ -809,6 +836,9 @@ func waitRestoreEnd(t *testing.T, regs *restoreServiceRegistry, id backup.Restor
 		Error:       "",
 		State:       "",
 		DevReport:   nil,
+
+		CleanupWait:      "",
+		CleanupDeferrals: 0,
 	}
 }
 
@@ -1210,6 +1240,9 @@ func pollRestoreSucceeded(
 		Error:       "",
 		State:       "",
 		DevReport:   nil,
+
+		CleanupWait:      "",
+		CleanupDeferrals: 0,
 	}
 }
 

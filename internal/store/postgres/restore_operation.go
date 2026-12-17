@@ -422,6 +422,94 @@ func (s *Store) RecordRestoreEvent(
 	})
 }
 
+// DeferRestoreCleanup implements backup.RestoreOperations.
+func (s *Store) DeferRestoreCleanup(
+	ctx context.Context, f durable.StepFence, d *backup.RestoreCleanupDeferral,
+) (int, error) {
+	// Defense in depth: the service builds a valid deferral; these checks
+	// stay so that no caller stores a reason or a limit outside the bounds,
+	// or an audit entry that is not valid. They do not rely on the service.
+	if err := backup.ValidateCleanupDeferral(d); err != nil {
+		return 0, err
+	}
+
+	if err := validServerEntry(d.First); err != nil {
+		return 0, err
+	}
+
+	if err := validServerEntry(d.Last); err != nil {
+		return 0, err
+	}
+
+	var count int
+
+	err := runServerAuditTx(ctx, s.inControlTx, func(tx serverAuditTx) error {
+		var deferErr error
+
+		count, deferErr = deferRestoreCleanup(ctx, tx, f, d)
+
+		return deferErr
+	})
+	if err != nil {
+		return 0, err
+	}
+
+	return count, nil
+}
+
+// deferRestoreCleanup counts one cleanup wait of the restore d.ID and
+// appends the audit entry of the first wait and of the last, in the locked
+// transaction tx. A count at the limit stays as it is.
+func deferRestoreCleanup(
+	ctx context.Context, tx serverAuditTx, f durable.StepFence, d *backup.RestoreCleanupDeferral,
+) (int, error) {
+	if _, _, err := fencedRestore(ctx, tx.q, f, d.ID); err != nil {
+		return 0, err
+	}
+
+	if _, err := runningRestore(ctx, tx.q, d.ID); err != nil {
+		return 0, err
+	}
+
+	row, err := tx.q.GetRestore(ctx, d.ID.String())
+	if err != nil {
+		return 0, fmt.Errorf("select restore: %w", err)
+	}
+
+	if row.State != string(backup.RestoreApplying) {
+		return 0, backup.ErrRestoreNotRunning
+	}
+
+	if int(row.CleanupDeferrals) >= d.Limit {
+		return int(row.CleanupDeferrals), nil
+	}
+
+	next, err := tx.q.DeferRestoreCleanup(ctx, db.DeferRestoreCleanupParams{
+		MaxDeferrals: int32(d.Limit), //nolint:gosec // ValidateCleanupDeferral bounds the limit to 1 to 10.
+		Wait:         d.Wait,
+		ID:           d.ID.String(),
+	})
+	if err != nil {
+		return 0, fmt.Errorf("count the cleanup wait of restore %s: %w", d.ID, err)
+	}
+
+	count := int(next)
+
+	if count == 1 {
+		if _, err := appendServerEntry(ctx, tx, d.First); err != nil {
+			return 0, err
+		}
+	}
+
+	if count == d.Limit {
+		if _, err := appendServerEntry(ctx, tx, d.Last); err != nil {
+			return 0, err
+		}
+	}
+
+	return count, nil
+}
+
 // CheckRestoreFence implements backup.RestoreOperations.
 func (s *Store) CheckRestoreFence(ctx context.Context, f durable.StepFence, id backup.RestoreID) error {
 	return s.inControlTx(ctx, func(q *db.Queries) error {

@@ -465,6 +465,16 @@ func pgCopyMFATables() []pgCopyTable {
 	}
 }
 
+// pgRestoreColumns lists the columns of restores, for the copy of the
+// control tables.
+func pgRestoreColumns() []string {
+	return []string{
+		"id", pgColState, "backup_id", "pre_backup_id", "requested_by",
+		pgColStartedAtMs, pgColEndedAtMs, "error", "dev_report", "maintenance_entered", "audit_events",
+		"cleanup_deferrals", "cleanup_wait",
+	}
+}
+
 // pgControlTables lists the column list of every table of
 // backup.ControlTables: the durable tables live in the live schema, the
 // installation, backups and restores tables in the control schema. CheckCoverage
@@ -513,11 +523,8 @@ func pgControlTables() []pgCopyTable {
 			orderBy: []string{"id"},
 		},
 		{
-			table: backup.TableRestores,
-			columns: []string{
-				"id", pgColState, "backup_id", "pre_backup_id", "requested_by",
-				pgColStartedAtMs, pgColEndedAtMs, "error", "dev_report", "maintenance_entered", "audit_events",
-			},
+			table:   backup.TableRestores,
+			columns: pgRestoreColumns(),
 			orderBy: []string{pgColStartedAtMs, "id"},
 		},
 		{

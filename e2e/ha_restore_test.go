@@ -103,6 +103,14 @@ func haWaitRestoreSucceeded(ctx context.Context, t *testing.T, env *e2e.Env, id 
 				t.Fatalf("decode restore %s %q: %v", id, body, err)
 			}
 
+			// The cleanup waits show with their effective limit, and a wait
+			// shows its reason.
+			cleanup := doc.Cleanup
+			if cleanup.Limit != 10 || cleanup.Deferrals < 0 || cleanup.Deferrals > cleanup.Limit ||
+				(cleanup.Deferrals == 0) != (cleanup.LastWait == "") {
+				t.Fatalf("restore %s cleanup reads %+v, want at most 10 waits, each with its reason", id, cleanup)
+			}
+
 			switch doc.State {
 			case "succeeded":
 				return

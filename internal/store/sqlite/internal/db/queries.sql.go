@@ -3615,6 +3615,30 @@ func (q *Queries) DatabaseNowMs(ctx context.Context) (int64, error) {
 	return now_ms, err
 }
 
+const deferRestoreCleanup = `-- name: DeferRestoreCleanup :one
+UPDATE restores
+SET cleanup_deferrals = MIN(cleanup_deferrals + 1, CAST(?1 AS INTEGER)),
+    cleanup_wait = ?2
+WHERE id = ?3 AND state = 'applying'
+RETURNING cleanup_deferrals
+`
+
+type DeferRestoreCleanupParams struct {
+	MaxDeferrals int64
+	Wait         string
+	ID           string
+}
+
+// Counts one cleanup wait of one applying restore and stores the reason of the
+// wait. The count stops at max_deferrals. A restore that is not applying
+// matches no row.
+func (q *Queries) DeferRestoreCleanup(ctx context.Context, arg DeferRestoreCleanupParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, deferRestoreCleanup, arg.MaxDeferrals, arg.Wait, arg.ID)
+	var cleanup_deferrals int64
+	err := row.Scan(&cleanup_deferrals)
+	return cleanup_deferrals, err
+}
+
 const deleteActiveTOTPFactor = `-- name: DeleteActiveTOTPFactor :execrows
 DELETE FROM mfa_totp_factors WHERE person_id = ? AND pending = 0
 `
@@ -10279,21 +10303,24 @@ func (q *Queries) GetRegistryRelease(ctx context.Context, arg GetRegistryRelease
 }
 
 const getRestore = `-- name: GetRestore :one
-SELECT id, state, backup_id, pre_backup_id, requested_by, started_at_ms, ended_at_ms, error, dev_report
+SELECT id, state, backup_id, pre_backup_id, requested_by, started_at_ms, ended_at_ms, error, dev_report,
+       cleanup_deferrals, cleanup_wait
 FROM restores
 WHERE id = ?
 `
 
 type GetRestoreRow struct {
-	ID          string
-	State       string
-	BackupID    string
-	PreBackupID string
-	RequestedBy string
-	StartedAtMs int64
-	EndedAtMs   sql.NullInt64
-	Error       string
-	DevReport   string
+	ID               string
+	State            string
+	BackupID         string
+	PreBackupID      string
+	RequestedBy      string
+	StartedAtMs      int64
+	EndedAtMs        sql.NullInt64
+	Error            string
+	DevReport        string
+	CleanupDeferrals int64
+	CleanupWait      string
 }
 
 func (q *Queries) GetRestore(ctx context.Context, id string) (GetRestoreRow, error) {
@@ -10309,6 +10336,8 @@ func (q *Queries) GetRestore(ctx context.Context, id string) (GetRestoreRow, err
 		&i.EndedAtMs,
 		&i.Error,
 		&i.DevReport,
+		&i.CleanupDeferrals,
+		&i.CleanupWait,
 	)
 	return i, err
 }
@@ -21047,21 +21076,24 @@ func (q *Queries) ListRegistryReleases(ctx context.Context, arg ListRegistryRele
 }
 
 const listRestores = `-- name: ListRestores :many
-SELECT id, state, backup_id, pre_backup_id, requested_by, started_at_ms, ended_at_ms, error, dev_report
+SELECT id, state, backup_id, pre_backup_id, requested_by, started_at_ms, ended_at_ms, error, dev_report,
+       cleanup_deferrals, cleanup_wait
 FROM restores
 ORDER BY started_at_ms DESC, id ASC
 `
 
 type ListRestoresRow struct {
-	ID          string
-	State       string
-	BackupID    string
-	PreBackupID string
-	RequestedBy string
-	StartedAtMs int64
-	EndedAtMs   sql.NullInt64
-	Error       string
-	DevReport   string
+	ID               string
+	State            string
+	BackupID         string
+	PreBackupID      string
+	RequestedBy      string
+	StartedAtMs      int64
+	EndedAtMs        sql.NullInt64
+	Error            string
+	DevReport        string
+	CleanupDeferrals int64
+	CleanupWait      string
 }
 
 func (q *Queries) ListRestores(ctx context.Context) ([]ListRestoresRow, error) {
@@ -21083,6 +21115,8 @@ func (q *Queries) ListRestores(ctx context.Context) ([]ListRestoresRow, error) {
 			&i.EndedAtMs,
 			&i.Error,
 			&i.DevReport,
+			&i.CleanupDeferrals,
+			&i.CleanupWait,
 		); err != nil {
 			return nil, err
 		}

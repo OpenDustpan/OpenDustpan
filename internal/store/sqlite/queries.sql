@@ -1458,12 +1458,14 @@ VALUES (?, 'checking', ?, '', ?, ?, NULL, '', ?)
 ON CONFLICT DO NOTHING;
 
 -- name: GetRestore :one
-SELECT id, state, backup_id, pre_backup_id, requested_by, started_at_ms, ended_at_ms, error, dev_report
+SELECT id, state, backup_id, pre_backup_id, requested_by, started_at_ms, ended_at_ms, error, dev_report,
+       cleanup_deferrals, cleanup_wait
 FROM restores
 WHERE id = ?;
 
 -- name: ListRestores :many
-SELECT id, state, backup_id, pre_backup_id, requested_by, started_at_ms, ended_at_ms, error, dev_report
+SELECT id, state, backup_id, pre_backup_id, requested_by, started_at_ms, ended_at_ms, error, dev_report,
+       cleanup_deferrals, cleanup_wait
 FROM restores
 ORDER BY started_at_ms DESC, id ASC;
 
@@ -1473,6 +1475,16 @@ ORDER BY started_at_ms DESC, id ASC;
 SELECT state, maintenance_entered
 FROM restores
 WHERE id = ?;
+
+-- name: DeferRestoreCleanup :one
+-- Counts one cleanup wait of one applying restore and stores the reason of the
+-- wait. The count stops at max_deferrals. A restore that is not applying
+-- matches no row.
+UPDATE restores
+SET cleanup_deferrals = MIN(cleanup_deferrals + 1, CAST(sqlc.arg(max_deferrals) AS INTEGER)),
+    cleanup_wait = sqlc.arg(wait)
+WHERE id = sqlc.arg(id) AND state = 'applying'
+RETURNING cleanup_deferrals;
 
 -- name: EndRestore :execrows
 -- Moves one running restore to its end state with its final dev report, and

@@ -43,6 +43,9 @@ func restoreOperationCases() []restoreCase {
 		{name: "audit events are stored under the fence, once each, in order", test: testRestoreOpEvents},
 		{name: "audit events past the limit keep one summary and never fail", test: testRestoreOpEventsPastLimit},
 		{name: "the claim is checked with no write", test: testRestoreOpCheckFence},
+		{name: "cleanup waits are counted under the fence up to the limit", test: testRestoreOpDeferCleanup},
+		{name: "a stale or foreign fence counts no cleanup wait", test: testRestoreOpDeferCleanupFence},
+		{name: "a cleanup deferral that is not valid changes nothing", test: testRestoreOpDeferCleanupRefused},
 		{name: "ended operations fail their running restore rows", test: testRestoreOpFailEnded},
 		{name: "live operations keep their running restore rows", test: testRestoreOpFailEndedLive},
 	}...)
@@ -1119,5 +1122,201 @@ func recordEnterStep(t *testing.T, s durable.Store, held durable.Operation) {
 
 	if err := s.RecordStep(t.Context(), held.Claim.Step(backup.RestoreStepEnterMaintenance), nil); err != nil {
 		t.Fatalf("record the enter step: %v", err)
+	}
+}
+
+// cleanupDeferral returns a valid cleanup deferral of restore id with limit.
+func cleanupDeferral(id backup.RestoreID, limit int) *backup.RestoreCleanupDeferral {
+	return &backup.RestoreCleanupDeferral{
+		ID:    id,
+		Wait:  "a session holds a lock",
+		Limit: limit,
+		First: ServerChange(now(), "restore "+id.String()+" cleanup waits"),
+		Last:  ServerChange(now(), "restore "+id.String()+" cleanup stopped"),
+	}
+}
+
+// applyingRestore is a restore that a test moved to applying, with the
+// claim of its operation.
+type applyingRestore struct {
+	ops  backup.RestoreOperations
+	id   backup.RestoreID
+	held durable.Operation
+}
+
+// mustApplyingRestoreOp starts a restore, claims its operation, and moves
+// it to applying.
+func mustApplyingRestoreOp(t *testing.T, s RestoreStore) applyingRestore {
+	t.Helper()
+
+	ops := restorePortsOf(t, s).ops
+	id := mustStartRestoreOp(t, ops)
+	held := mustClaimRestoreOp(t, s.DurableOperationsPort(), "instance-a")
+	pre := held.Claim.Step(backup.RestoreStepPreBackup)
+
+	if err := ops.MarkRestoreApplying(t.Context(), pre, id, "bkp-pre", nil); err != nil {
+		t.Fatalf("mark applying: %v", err)
+	}
+
+	return applyingRestore{ops: ops, id: id, held: held}
+}
+
+// deferralRun counts the waits of one deferral under one fence, from the
+// last server entry before the first wait.
+type deferralRun struct {
+	s      RestoreStore
+	fence  durable.StepFence
+	d      *backup.RestoreCleanupDeferral
+	before audit.Entry
+}
+
+// mustDefer counts one wait and fails unless the count is want and the last
+// server entry has the sequence of the entry before the first wait plus
+// added.
+func (r deferralRun) mustDefer(t *testing.T, want int, added int64) audit.Entry {
+	t.Helper()
+
+	got, err := restorePortsOf(t, r.s).ops.DeferRestoreCleanup(t.Context(), r.fence, r.d)
+	if err != nil || got != want {
+		t.Fatalf("deferral to %d: count %d, error %v", want, got, err)
+	}
+
+	last := lastServerEntry(t, r.s)
+	if last.Sequence != r.before.Sequence+added {
+		t.Fatalf("entry after the deferral to %d = %+v, want sequence %d", want, last, r.before.Sequence+added)
+	}
+
+	return last
+}
+
+func testRestoreOpDeferCleanup(t *testing.T, newStore RestoreFactory) {
+	t.Helper()
+
+	s := newStore(t)
+	ctx := t.Context()
+	r := mustApplyingRestoreOp(t, s)
+	fence := r.held.Claim.Step(backup.RestoreStepCleanup)
+	d := cleanupDeferral(r.id, 3)
+	run := deferralRun{s: s, fence: fence, d: d, before: lastServerEntry(t, s)}
+
+	if last := run.mustDefer(t, 1, 1); last.Object != d.First.Object {
+		t.Fatalf("entry after the first wait = %+v, want the first entry", last)
+	}
+
+	run.mustDefer(t, 2, 1)
+
+	if last := run.mustDefer(t, 3, 2); last.Object != d.Last.Object {
+		t.Fatalf("entry after the last wait = %+v, want the last entry", last)
+	}
+
+	// At the limit the count stays and no entry is added.
+	run.mustDefer(t, 3, 2)
+
+	// A deferral records no step.
+	mustLackStep(t, s.DurableOperationsPort(), r.held.ID, backup.RestoreStepCleanup)
+
+	row, err := s.GetRestore(ctx, r.id)
+	if err != nil || row.CleanupDeferrals != 3 || row.CleanupWait != d.Wait {
+		t.Fatalf("restore row = %+v, %v; want 3 deferrals with the wait", row, err)
+	}
+
+	listed := mustListRestores(t, s)
+	if len(listed) != 1 || listed[0].CleanupDeferrals != 3 || listed[0].CleanupWait != d.Wait {
+		t.Fatalf("listed restores = %+v, want 3 deferrals with the wait", listed)
+	}
+}
+
+func testRestoreOpDeferCleanupFence(t *testing.T, newStore RestoreFactory) {
+	t.Helper()
+
+	s := newStore(t)
+	ctx := t.Context()
+	r := mustApplyingRestoreOp(t, s)
+	fence := r.held.Claim.Step(backup.RestoreStepCleanup)
+
+	// A replaced holder counts nothing.
+	taken := replaceClaim(t, s.DurableOperationsPort(), r.held)
+
+	_, err := r.ops.DeferRestoreCleanup(ctx, fence, cleanupDeferral(r.id, 10))
+	if !errors.Is(err, durable.ErrClaimLost) {
+		t.Fatalf("deferral by the replaced holder: error = %v, want ErrClaimLost", err)
+	}
+
+	// The fence of restore id cannot count the wait of another restore.
+	live := taken.Claim.Step(backup.RestoreStepCleanup)
+
+	_, err = r.ops.DeferRestoreCleanup(ctx, live, cleanupDeferral(backup.MintRestoreID(), 10))
+	if !errors.Is(err, durable.ErrClaimLost) {
+		t.Fatalf("deferral of another restore: error = %v, want ErrClaimLost", err)
+	}
+
+	if got, err := r.ops.DeferRestoreCleanup(ctx, live, cleanupDeferral(r.id, 10)); err != nil || got != 1 {
+		t.Fatalf("deferral by the live holder: count %d, error %v, want 1", got, err)
+	}
+}
+
+func testRestoreOpDeferCleanupRefused(t *testing.T, newStore RestoreFactory) {
+	t.Helper()
+
+	// A checking restore has no cleanup to wait for.
+	checking := newStore(t)
+	checkingOps := restorePortsOf(t, checking).ops
+	checkingID := mustStartRestoreOp(t, checkingOps)
+	checkingFence := mustClaimRestoreOp(t, checking.DurableOperationsPort(), "instance-a").
+		Claim.Step(backup.RestoreStepCleanup)
+
+	_, checkErr := checkingOps.DeferRestoreCleanup(t.Context(), checkingFence, cleanupDeferral(checkingID, 10))
+	if !errors.Is(checkErr, backup.ErrRestoreNotRunning) {
+		t.Fatalf("deferral of a checking restore: error = %v, want ErrRestoreNotRunning", checkErr)
+	}
+
+	// The bad inputs go to an applying restore under a live fence, so only
+	// the checks of the input can refuse them.
+	s := newStore(t)
+	ctx := t.Context()
+	r := mustApplyingRestoreOp(t, s)
+	ops, id := r.ops, r.id
+	fence := r.held.Claim.Step(backup.RestoreStepCleanup)
+
+	bad := map[string]func(d *backup.RestoreCleanupDeferral){
+		"an empty wait":       func(d *backup.RestoreCleanupDeferral) { d.Wait = "" },
+		"a wait with a break": func(d *backup.RestoreCleanupDeferral) { d.Wait = "a\nb" },
+		"a wait with a NUL":   func(d *backup.RestoreCleanupDeferral) { d.Wait = "a\x00b" },
+		"a long wait":         func(d *backup.RestoreCleanupDeferral) { d.Wait = strings.Repeat("x", 257) },
+		"a zero limit":        func(d *backup.RestoreCleanupDeferral) { d.Limit = 0 },
+		"a limit above 10":    func(d *backup.RestoreCleanupDeferral) { d.Limit = 11 },
+		"a bad ID":            func(d *backup.RestoreCleanupDeferral) { d.ID = "rst-'; DROP SCHEMA public; --" },
+	}
+
+	for name, mutate := range bad {
+		d := cleanupDeferral(id, 10)
+		mutate(d)
+
+		if _, err := ops.DeferRestoreCleanup(ctx, fence, d); !errors.Is(err, backup.ErrRestoreDeferralInvalid) {
+			t.Fatalf("deferral with %s: error = %v, want ErrRestoreDeferralInvalid", name, err)
+		}
+	}
+
+	badEntries := map[string]func(d *backup.RestoreCleanupDeferral){
+		"a first entry with no action": func(d *backup.RestoreCleanupDeferral) { d.First.Action = "" },
+		"a last entry with no action":  func(d *backup.RestoreCleanupDeferral) { d.Last.Action = "" },
+	}
+
+	for name, mutate := range badEntries {
+		d := cleanupDeferral(id, 1)
+		mutate(d)
+
+		if _, err := ops.DeferRestoreCleanup(ctx, fence, d); err == nil {
+			t.Fatalf("deferral with %s: no error, want a refusal", name)
+		}
+	}
+
+	if _, err := ops.DeferRestoreCleanup(ctx, fence, nil); !errors.Is(err, backup.ErrRestoreDeferralInvalid) {
+		t.Fatalf("a nil deferral: error = %v, want ErrRestoreDeferralInvalid", err)
+	}
+
+	row, err := s.GetRestore(ctx, id)
+	if err != nil || row.CleanupDeferrals != 0 || row.CleanupWait != "" {
+		t.Fatalf("restore row after the refusals = %+v, %v; want no deferral", row, err)
 	}
 }

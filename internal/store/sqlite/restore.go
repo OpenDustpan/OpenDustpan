@@ -87,15 +87,17 @@ func restoreFromRow(row db.GetRestoreRow) (backup.RestoreRecord, error) {
 	}
 
 	return codec.FromRestoreRow(codec.RestoreRow{
-		ID:          row.ID,
-		State:       row.State,
-		BackupID:    row.BackupID,
-		PreBackupID: row.PreBackupID,
-		RequestedBy: row.RequestedBy,
-		Error:       row.Error,
-		StartedAtMs: row.StartedAtMs,
-		EndedAtMs:   codec.OptionalMillis(endedAt),
-		DevReport:   row.DevReport,
+		ID:               row.ID,
+		State:            row.State,
+		BackupID:         row.BackupID,
+		PreBackupID:      row.PreBackupID,
+		RequestedBy:      row.RequestedBy,
+		Error:            row.Error,
+		StartedAtMs:      row.StartedAtMs,
+		EndedAtMs:        codec.OptionalMillis(endedAt),
+		DevReport:        row.DevReport,
+		CleanupWait:      row.CleanupWait,
+		CleanupDeferrals: row.CleanupDeferrals,
 	})
 }
 
@@ -734,7 +736,7 @@ const backupColumns = `id, state, started_at_ms, ended_at_ms, target, error, att
 // restoreColumns lists the columns of restores, for the copy of the control
 // tables.
 const restoreColumns = `id, state, backup_id, pre_backup_id, requested_by, started_at_ms, ended_at_ms, error, dev_report, ` +
-	`maintenance_entered, audit_events`
+	`maintenance_entered, audit_events, cleanup_deferrals, cleanup_wait`
 
 // keepControlStatements replace the rows of each table of
 // backup.ControlTables in the staged file (main) with the rows of the live

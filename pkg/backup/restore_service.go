@@ -292,6 +292,7 @@ func (s *RestoreService) Start(ctx context.Context, id RestoreID, req RestoreReq
 	record := RestoreRecord{
 		StartedAt: s.now().UTC(), EndedAt: time.Time{}, ID: id, BackupID: req.BackupID, PreBackupID: "",
 		RequestedBy: req.RequestedBy, Error: "", State: RestoreChecking, DevReport: nil,
+		CleanupWait: "", CleanupDeferrals: 0,
 	}
 
 	if len(warnings) > 0 {
@@ -839,6 +840,7 @@ func (s *RestoreService) auditEnded(ctx context.Context, op durable.Operation) {
 //
 //nolint:gochecknoglobals // A frozen list of sentinels, like the table lists of this package.
 var storedRestoreSentinels = []error{
+	ErrCleanupDeferralLimit,
 	ErrPreBackupForeign,
 	ErrManifestKindInvalid,
 	ErrDevStripIncomplete,

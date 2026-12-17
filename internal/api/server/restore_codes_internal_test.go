@@ -73,3 +73,24 @@ func TestRestoreAnswerRefusesAHostileStoredCode(t *testing.T) {
 		}
 	}
 }
+
+// TestRestoreAnswerCarriesTheCleanupWaits proves that the restore answer
+// shows the count and the reason of the cleanup waits that the row stores,
+// with the effective limit, also for a row with no wait.
+func TestRestoreAnswerCarriesTheCleanupWaits(t *testing.T) {
+	t.Parallel()
+
+	var record backup.RestoreRecord
+
+	if got := cleanupOf(record); got != (restoreCleanupJSON{Deferrals: 0, Limit: 10, LastWait: ""}) {
+		t.Fatalf("cleanupOf of a row with no wait = %+v, want 0 of 10", got)
+	}
+
+	record.CleanupDeferrals = 3
+	record.CleanupWait = "a database session holds a lock on the old data"
+
+	want := restoreCleanupJSON{Deferrals: 3, Limit: 10, LastWait: record.CleanupWait}
+	if got := cleanupOf(record); got != want {
+		t.Fatalf("cleanupOf = %+v, want %+v", got, want)
+	}
+}

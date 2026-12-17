@@ -29,7 +29,7 @@ func TestDropCleanSchemasRollsBackOnPreviousSchemaLock(t *testing.T) {
 		}
 	}
 
-	if _, err := s.pool.Exec(ctx, "CREATE TABLE "+previous+".held (id integer)"); err != nil {
+	if _, err := s.pool.Exec(ctx, "CREATE TABLE "+pgIdent(previous)+".held (id integer)"); err != nil {
 		t.Fatalf("create the previous table: %v", err)
 	}
 
@@ -41,7 +41,7 @@ func TestDropCleanSchemasRollsBackOnPreviousSchemaLock(t *testing.T) {
 
 	// The lock blocks the last drop after the staging and control schemas drop.
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if _, lockErr := tx.Exec(ctx, "LOCK TABLE "+previous+".held IN ACCESS SHARE MODE"); lockErr != nil {
+		if _, lockErr := tx.Exec(ctx, "LOCK TABLE "+pgIdent(previous)+".held IN ACCESS SHARE MODE"); lockErr != nil {
 			return fmt.Errorf("lock previous table: %w", lockErr)
 		}
 
@@ -64,6 +64,33 @@ func TestDropCleanSchemasRollsBackOnPreviousSchemaLock(t *testing.T) {
 
 		assertRestoreSchemaCount(ctx, t, s, names, 0)
 	}
+}
+
+// TestDropCleanSchemasRefusesWrongSchema sends names without a restore prefix
+// direct to the drop, as if every caller check failed. The drop refuses each
+// one with ErrCorrupt, and the schema stays.
+func TestDropCleanSchemasRefusesWrongSchema(t *testing.T) {
+	t.Parallel()
+
+	s := openKeepLockStore(t, testPostgresURL(t))
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	const unprefixed = "keep_me_abcdefghijklmnopqrst"
+	if _, err := s.pool.Exec(ctx, "CREATE SCHEMA "+pgIdent(unprefixed)); err != nil {
+		t.Fatalf("create schema %q: %v", unprefixed, err)
+	}
+
+	for _, name := range []string{"public", unprefixed, `x"; DROP SCHEMA public; --`} {
+		err := s.inLongTx(ctx, backupBound(), readWriteOpts(), func(tx pgx.Tx) error {
+			return dropCleanSchemas(ctx, tx, []string{name}, 100*time.Millisecond)
+		})
+		if !errors.Is(err, backup.ErrCorrupt) {
+			t.Fatalf("drop of schema %q: got %v, want ErrCorrupt", name, err)
+		}
+	}
+
+	assertRestoreSchemaCount(ctx, t, s, []string{"public", unprefixed}, 2)
 }
 
 func assertRestoreSchemaCount(ctx context.Context, t *testing.T, s *Store, names []string, want int) {

@@ -222,6 +222,7 @@ func permanentRestoreError(err error) bool {
 
 	for _, sentinel := range []error{
 		ErrCorrupt, ErrSchemaMismatch, ErrSchemaBeforeBaseline, ErrNotFound, ErrInvalidID, ErrFailed,
+		ErrCleanupDeferralLimit,
 		ErrDevBackupRefused, ErrDevStripIncomplete, ErrRestoreAccessMismatch, ErrManifestKindInvalid,
 		ErrInvalidRestoreID, ErrKeyUnchecked, ErrPreBackupForeign, maintenance.ErrActiveWork,
 		principal.ErrNoWorkingBreakGlass, principal.ErrBreakGlassPassword, secret.ErrKeyNotConfigured,
@@ -1389,11 +1390,61 @@ func (s *RestoreService) stepCleanup(ctx context.Context, sc durable.StepContext
 		return nil, err
 	}
 
-	if _, err := s.live.CleanRestoreAreas(ctx, sc.Fence, in.ID, s.lockWait); err != nil {
+	_, err := s.live.CleanRestoreAreas(ctx, sc.Fence, in.ID, s.lockWait)
+
+	switch {
+	case err == nil:
+		return nil, nil
+	case errors.Is(err, ErrRestoreBusy):
+		return nil, s.deferCleanup(ctx, sc, in, err)
+	default:
 		return nil, fmt.Errorf("clean the areas of restore %s: %w", in.ID, err)
 	}
+}
 
-	return nil, nil
+// cleanupWaitText is the reason that the restore row stores for a cleanup
+// that waits for a lock on the old data.
+const cleanupWaitText = "a database session holds a lock on the old data; the cleanup tries again"
+
+// deferCleanup counts the wait busy of the cleanup of in on the restore row,
+// with an audit entry at the first wait and at the limit, under the fence of
+// the step. Below MaxCleanupDeferrals it returns busy, so the runner releases
+// the claim and tries the step again with no failure. At the limit it
+// returns ErrCleanupDeferralLimit, which ends the restore failed after its
+// swap: the restored data stays live. It returns the error of the count
+// write as it is.
+func (s *RestoreService) deferCleanup(
+	ctx context.Context, sc durable.StepContext, in restoreInput, busy error,
+) error {
+	d := &RestoreCleanupDeferral{
+		ID:    in.ID,
+		Wait:  cleanupWaitText,
+		Limit: MaxCleanupDeferrals,
+		First: s.restoreAuditEntry(in, "restore "+in.ID.String()+
+			" cleanup waits for a lock on the old data; the cleanup tries again, at most "+
+			strconv.Itoa(MaxCleanupDeferrals)+" times"),
+		Last: s.restoreAuditEntry(in, "restore "+in.ID.String()+" cleanup stopped after "+
+			strconv.Itoa(MaxCleanupDeferrals)+
+			" waits for a lock on the old data; the restored data is live and the old data stays"),
+	}
+
+	count, err := s.live.DeferRestoreCleanup(ctx, sc.Fence, d)
+	if err != nil {
+		return fmt.Errorf("count the cleanup wait of restore %s: %w", in.ID, err)
+	}
+
+	s.logger.WarnContext(ctx, "restore cleanup waits for a lock on the old data",
+		slog.String("restore_id", in.ID.String()), slog.Int("waits", count),
+		slog.Int("limit", MaxCleanupDeferrals))
+
+	// Defense in depth: the store stops the count at the limit, and this
+	// check uses >= so that a count above the limit from another writer
+	// also ends the waits. It does not rely on the store.
+	if count >= MaxCleanupDeferrals {
+		return fmt.Errorf("clean the areas of restore %s after %d waits: %w", in.ID, count, ErrCleanupDeferralLimit)
+	}
+
+	return fmt.Errorf("clean the areas of restore %s, wait %d of %d: %w", in.ID, count, MaxCleanupDeferrals, busy)
 }
 
 // stepFinish ends the restore row succeeded with the final dev report.
