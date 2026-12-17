@@ -172,6 +172,51 @@ func TestWriteNeedsTheVersionThatTheCallerRead(t *testing.T) {
 	}
 }
 
+// TestIfMatchMustBeOneStoredVersion checks that a write cannot use another
+// spelling of the current ETag or hide a second version in another header.
+func TestIfMatchMustBeOneStoredVersion(t *testing.T) {
+	t.Parallel()
+
+	const defaultsBody = `{"pool":"` + poolJobs + `"}`
+
+	for _, tc := range []struct {
+		name, method, path, body string
+		values                   []string
+	}{
+		{"plus zero", http.MethodPut, settingsPath, validBody, []string{`"+0"`}},
+		{"minus zero", http.MethodPut, settingsPath, validBody, []string{`"-0"`}},
+		{"leading zero", http.MethodPut, settingsPath, validBody, []string{`"00"`}},
+		{"empty header", http.MethodPut, settingsPath, validBody, []string{""}},
+		{"same version twice", http.MethodPut, settingsPath, validBody, []string{`"0"`, `"0"`}},
+		{"two defaults versions", http.MethodPut, defaultsPath, defaultsBody, []string{`"0"`, `"1"`}},
+		{"two delete versions", http.MethodDelete, settingsPath, "", []string{`"1"`, `"2"`}},
+		{"delete with leading zero", http.MethodDelete, settingsPath, "", []string{`"01"`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newRig(t, fullAccess()...)
+			if tc.method == http.MethodDelete {
+				wantStatus(t, r.call(t, http.MethodPut, settingsPath, validBody, ifMatch(`"0"`)), http.StatusOK, "")
+			}
+
+			before := r.store.written()
+			req := httptest.NewRequestWithContext(t.Context(), tc.method, tc.path, strings.NewReader(tc.body))
+			req.Header.Set("Authorization", "token "+testToken)
+			for _, value := range tc.values {
+				req.Header.Add("If-Match", value)
+			}
+
+			rec := httptest.NewRecorder()
+			r.h.ServeHTTP(rec, req)
+			if after := r.store.written(); after != before {
+				t.Errorf("writes went from %d to %d on a bad If-Match", before, after)
+			}
+			wantStatus(t, rec, http.StatusBadRequest, errcode.RequestIfMatchInvalid)
+		})
+	}
+}
+
 func TestPutNamingAConnectionNeedsTheUseAction(t *testing.T) {
 	t.Parallel()
 
