@@ -1,6 +1,8 @@
+state-version.base-superseded
 state-version.budget-too-small
 state-version.busy
 state-version.checksum-mismatch
+state-version.instance-conflict
 state-version.invalid
 state-version.lineage-mismatch
 state-version.not-found
@@ -10,3 +12,4 @@ state-version.stale-serial
 state-version.too-complex
 state-version.too-large
 state-version.upload-denied
+state-version.whole-unit-locked
