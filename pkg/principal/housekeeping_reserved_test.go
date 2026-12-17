@@ -59,7 +59,7 @@ func TestHousekeepingGrantSurvivesDelete(t *testing.T) {
 		t.Fatalf("grants after delete: %d, %v", len(after), err)
 	}
 	e := testEntry()
-	e.At = time.Now()
+	e.At = time.Date(2026, time.October, 16, 9, 0, 0, 0, time.UTC)
 	e.Namespace, e.Kind, e.Outcome, e.Object = audit.ServerScope, audit.KindChange, audit.OutcomeSuccess, before[0].ID
 	fence := namespace.Fence{Namespace: "", FailoverVersion: 0}
 	err = f.store.RevokeGrant(ctx, before[0].ID, fence, e, nil)
@@ -103,9 +103,10 @@ func TestHousekeepingDeleteBySource(t *testing.T) {
 		t.Fatal(err)
 	}
 	e := testEntry()
-	e.At, e.Namespace, e.Kind = time.Now(), audit.ServerScope, audit.KindChange
-	e.Outcome, e.Object = audit.OutcomeSuccess, principal.Ref("prn-other")
-	if err = st.CreatePrincipal(t.Context(), stored("prn-other", "ordinary"), e); err != nil {
+	person := stored("prn-other", "ordinary")
+	e.At, e.Namespace, e.Kind = person.CreatedAt, audit.ServerScope, audit.KindChange
+	e.Outcome, e.Object = audit.OutcomeSuccess, principal.Ref(person.ID)
+	if err = st.CreatePrincipal(t.Context(), person, e); err != nil {
 		t.Fatal(err)
 	}
 	err = svc.DeletePrincipal(t.Context(), testEntry(), adminCaller(), "prn-other")
