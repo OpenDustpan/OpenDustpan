@@ -129,17 +129,21 @@ func isIPAllowlistLockout(err error) bool {
 	return errors.Is(err, errIPAllowlistEmptyList) || errors.Is(err, errIPAllowlistCallerNotListed)
 }
 
-// scopeSettings includes the installation lock in the namespace answer (ADR 219).
+// scopeSettings includes the installation lock in the namespace answer.
 // It stays outside the namespace registry, so a namespace write can never
 // override the switch. Build the row from the static boolean alone. The
 // installation list, stored value and operator configuration stay private.
 func (h *Handler) scopeSettings(obj identity.Object, res setting.Resource) settingsBody {
 	out := settingsOf(res)
+	// Defense in depth: the namespace-only check. The installation answer
+	// keeps the exact source of the switch, so the generic static row never
+	// replaces it. The !found check below stays too; this check does not rely
+	// on it, nor on the routes that send only a namespace object here.
 	if obj.Namespace() == "" || h.lockRecorder == nil {
 		return out
 	}
-	on, locked := h.lockRecorder.IPAllowlistLock()
-	if !locked {
+	lock := h.lockRecorder.IPAllowlistLock()
+	if !lock.Locked {
 		return out
 	}
 	decl, ok := h.settings.Registry().Lookup(setting.LevelInstallation, ipallow.SettingEnabled)
@@ -147,7 +151,7 @@ func (h *Handler) scopeSettings(obj identity.Object, res setting.Resource) setti
 		return out
 	}
 	item := setting.Effective(decl, nil, &setting.StaticValue{
-		Source: "static", By: "static", Value: strconv.FormatBool(on),
+		Source: "static", By: "static", Value: strconv.FormatBool(lock.On),
 	})
 	item.Database = false
 	idx, found := slices.BinarySearchFunc(
@@ -155,6 +159,10 @@ func (h *Handler) scopeSettings(obj identity.Object, res setting.Resource) setti
 		item.Key,
 		func(row settingBody, key string) int { return strings.Compare(row.Key, key) },
 	)
+	// Defense in depth: one row for each key. A resource that already has the
+	// key keeps its row unchanged, so no second row can contradict it. This
+	// check does not rely on the namespace-only check above, nor on the
+	// namespace registry that has no such key today.
 	if !found {
 		out.Settings = slices.Insert(out.Settings, idx, settingOf(&item))
 	}

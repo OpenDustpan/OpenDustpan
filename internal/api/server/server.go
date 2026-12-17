@@ -219,9 +219,19 @@ type Config struct {
 	NamespaceRecorder audit.NamespaceRecorder
 }
 
+// IPAllowlistLock is the static lock of the IP allowlist switch. The fields
+// have names, so a caller cannot swap the two values.
+type IPAllowlistLock struct {
+	// On is the value of the switch in the static layer.
+	On bool
+	// Locked says that the static layer sets the switch.
+	Locked bool
+}
+
 // LockRecorder builds the conditional entry for the namespace create transaction.
 type LockRecorder interface {
-	IPAllowlistLock() (bool, bool)
+	// IPAllowlistLock reports the static lock of the IP allowlist switch.
+	IPAllowlistLock() IPAllowlistLock
 	LockEntry(name namespace.Name) (audit.Conditional, bool)
 }
 

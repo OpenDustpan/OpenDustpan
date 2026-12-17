@@ -20,7 +20,9 @@ import (
 
 type lockTestRecorder struct{ fail bool }
 
-func (lockTestRecorder) IPAllowlistLock() (bool, bool) { return false, true }
+func (lockTestRecorder) IPAllowlistLock() apiserver.IPAllowlistLock {
+	return apiserver.IPAllowlistLock{On: false, Locked: true}
+}
 
 func (l lockTestRecorder) LockEntry(name namespace.Name) (audit.Conditional, bool) {
 	rec := ipallow.LockEntry(false, name)

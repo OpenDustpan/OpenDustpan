@@ -98,7 +98,9 @@ variables.
 
 A namespace answer also shows the [IP allowlist lock](../guides/ip-allowlists.md#the-switch-and-its-lock)
 when the operator sets it. This row has installation scope, `source: static`
-and `databaseLayer: false`. It has no namespace value to edit or delete.
+and `databaseLayer: false`. It has no namespace value to edit or delete:
+a namespace `PATCH` that names it answers 400 `settings.key-unknown`, not
+409, and writes one failure entry in the namespace audit log.
 The installation answer keeps the exact source. A namespace revision does
 not track changes to the installation lock.
 
