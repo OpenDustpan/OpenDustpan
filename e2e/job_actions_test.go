@@ -4,9 +4,9 @@ package e2e_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
-	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/e2e"
@@ -92,20 +92,33 @@ func jobActionsScenario(ctx context.Context, t *testing.T, env *e2e.Env) {
 		})
 	}
 
+	path := jobPath(e2e.Namespace, started.ID)
+	checkCanceled := func(body string) error {
+		var doc jobDoc
+		if err := json.Unmarshal([]byte(body), &doc); err != nil {
+			return fmt.Errorf("decode canceled job: %w", err)
+		}
+
+		if doc.ID != started.ID || doc.State != "canceled" {
+			return fmt.Errorf("%w: job %s in state %s, want %s canceled", errJobDoc, doc.ID, doc.State, started.ID)
+		}
+
+		return nil
+	}
+
+	// No runner holds the job, so the cancel must end it at once.
 	env.APIStepA(ctx, t, e2e.APIStepSpec{
 		UserAgent: jobActionsAgent, Name: "cancel the job", Method: http.MethodPost,
-		Path: jobPath(e2e.Namespace, started.ID) + "/cancel", Body: `{"reason":"wrong branch"}`,
-		Want: http.StatusOK, Scheme: "token",
-		Check: func(body string) error {
-			if !strings.Contains(body, `"id":"`+started.ID+`"`) {
-				return fmt.Errorf("%w: body %s, want the job %s", errJobDoc, body, started.ID)
-			}
-
-			if strings.Contains(body, `"state":"dispatched"`) {
-				return fmt.Errorf("%w: the job is still dispatched after the cancel: %s", errJobDoc, body)
-			}
-
-			return nil
-		},
+		Path: path + "/cancel", Body: `{"reason":"wrong branch"}`,
+		Want: http.StatusOK, Scheme: "", Check: checkCanceled,
+	})
+	env.APIStepA(ctx, t, e2e.APIStepSpec{
+		UserAgent: jobActionsAgent, Name: "read the canceled job", Method: http.MethodGet,
+		Path: path, Body: "", Want: http.StatusOK, Scheme: "", Check: checkCanceled,
+	})
+	env.APIStepA(ctx, t, e2e.APIStepSpec{
+		UserAgent: jobActionsAgent, Name: "refuse a second cancel after the job ended", Method: http.MethodPost,
+		Path: path + "/cancel", Body: `{"reason":"wrong branch"}`,
+		Want: http.StatusConflict, Scheme: "", Check: codeCheck("job.wrong-state"),
 	})
 }

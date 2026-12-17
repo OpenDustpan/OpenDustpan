@@ -295,8 +295,7 @@ func TestPortableManifestFormat(t *testing.T) {
 		InstallationKind: installation.KindProduction,
 		Unverified:       nil,
 		Damaged:          nil,
-		// A nil section is the manifest of a backup from before file copy.
-		RegistryFiles: nil,
+		RegistryFiles:    map[string]backup.RegistryFileSection{},
 	}
 
 	raw, err := json.Marshal(manifest)

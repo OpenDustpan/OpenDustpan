@@ -40,6 +40,7 @@ func (r *recorder) calls() sockCalls {
 
 			return n, oobn, recvflags, err
 		},
+		shutdownFD: sys.shutdownFD,
 		closeFD: func(fd int) error {
 			r.closed = append(r.closed, fd)
 

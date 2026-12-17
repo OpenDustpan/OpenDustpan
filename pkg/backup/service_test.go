@@ -548,6 +548,30 @@ func (f *fakeRegistry) GetBackup(_ context.Context, id backup.ID) (backup.Record
 	return row, nil
 }
 
+// GetBackupStatus reads the operations first, without the row lock, as
+// FailEndedBackups does.
+func (f *fakeRegistry) GetBackupStatus(ctx context.Context, id backup.ID) (backup.Record, int64, error) {
+	ops, err := f.ops.List(ctx, durable.Filter{Kind: backup.OperationKind, States: nil, Limit: 0})
+	if err != nil {
+		return backup.Record{}, 0, fmt.Errorf("list the backup operations: %w", err)
+	}
+
+	r, err := f.GetBackup(ctx, id)
+	if err != nil {
+		return backup.Record{}, 0, err
+	}
+
+	key := backup.OperationKey(id)
+
+	for i := range ops {
+		if ops[i].Key == key {
+			return r, int64(ops[i].Expiries), nil
+		}
+	}
+
+	return r, 0, nil
+}
+
 func (f *fakeRegistry) ListBackups(_ context.Context) ([]backup.Record, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

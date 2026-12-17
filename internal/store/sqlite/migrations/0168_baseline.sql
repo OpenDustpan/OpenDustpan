@@ -127,7 +127,10 @@ CREATE TABLE state_versions (
     finalized_at_ms       INTEGER NOT NULL DEFAULT 0
 , restored_from TEXT NOT NULL DEFAULT '', sealed INTEGER NOT NULL DEFAULT 0, sensitive_marks BLOB, fenced_by TEXT NOT NULL DEFAULT '', unlocked_write INTEGER NOT NULL DEFAULT 0, origin_job TEXT NOT NULL DEFAULT '', client_encrypted INTEGER,
     received_md5 BLOB NOT NULL DEFAULT X'' CHECK (length(received_md5) IN (0, 16)),
-    received_size INTEGER NOT NULL DEFAULT 0 CHECK (received_size >= 0)) STRICT;
+    received_size INTEGER NOT NULL DEFAULT 0 CHECK (received_size >= 0),
+    parent_version_id TEXT NOT NULL DEFAULT '',
+    base_version_id TEXT NOT NULL DEFAULT '',
+    claim_id TEXT NOT NULL DEFAULT '') STRICT;
 
 CREATE TABLE backups (
     id            TEXT    NOT NULL PRIMARY KEY,
@@ -517,8 +520,9 @@ CREATE TABLE output_sharing_rules (
     created_at_ms      INTEGER NOT NULL CHECK (created_at_ms >= 0),
     PRIMARY KEY (namespace, id),
     CHECK ((producer_kind = 'namespace') = (producer_id = '')),
+    CHECK (consumer_namespace = namespace),
     CHECK (
-        (consumer_kind = 'namespace' AND consumer_namespace = namespace AND consumer_id = '')
+        (consumer_kind = 'namespace' AND consumer_id = '')
         OR (consumer_kind IN ('unit', 'collection') AND consumer_id <> '')
     )
 ) STRICT;

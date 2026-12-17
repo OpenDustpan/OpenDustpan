@@ -103,7 +103,7 @@ func startHelperWith(listener *net.UnixListener, cfg helperConfig) (*helperServe
 	if err := checkHelperConfig(listener, cfg); err != nil {
 		// Fail closed: the listener serves no connection after a refusal.
 		if listener != nil {
-			if cerr := listener.Close(); cerr != nil {
+			if cerr := stopListener(listener); cerr != nil {
 				return nil, errors.Join(err, fmt.Errorf("close the listener: %w", cerr))
 			}
 		}
@@ -133,15 +133,32 @@ func startHelperWith(listener *net.UnixListener, cfg helperConfig) (*helperServe
 	return s, nil
 }
 
+// checkHelperTarget refuses an empty token and a server URL with no host.
+// startStepHelper calls it before the bind, so that a refusal makes no socket.
+func checkHelperTarget(server *url.URL, token string) error {
+	switch {
+	case token == "":
+		return fmt.Errorf("%w: the token is empty", errHelperConfig)
+	case server == nil || server.Host == "":
+		return fmt.Errorf("%w: the server URL has no host", errHelperConfig)
+	default:
+		return nil
+	}
+}
+
 // checkHelperConfig refuses a configuration that the server cannot use.
 func checkHelperConfig(listener *net.UnixListener, cfg helperConfig) error {
-	switch {
-	case listener == nil:
+	if listener == nil {
 		return fmt.Errorf("%w: no listener", errHelperConfig)
-	case cfg.token == "":
-		return fmt.Errorf("%w: the token is empty", errHelperConfig)
-	case cfg.server == nil || cfg.server.Host == "":
-		return fmt.Errorf("%w: the server URL has no host", errHelperConfig)
+	}
+
+	// Defense in depth: startStepHelper checks the token and the server before
+	// the bind too; this check stays so that a new caller cannot skip it.
+	if err := checkHelperTarget(cfg.server, cfg.token); err != nil {
+		return err
+	}
+
+	switch {
 	case cfg.peer == nil:
 		return fmt.Errorf("%w: no peer check", errHelperConfig)
 	case cfg.deadline == nil:
@@ -153,12 +170,26 @@ func checkHelperConfig(listener *net.UnixListener, cfg helperConfig) error {
 	}
 }
 
+// stopListener refuses each new connection to l, then closes l. A close alone
+// is not sufficient: a child process between its fork and its exec holds a
+// copy of each descriptor of the launcher, and the socket accepts connections
+// until the last copy closes. The shutdown acts on the socket, so it refuses a
+// connection at once, for each copy.
+func stopListener(l *net.UnixListener) error {
+	serr := shutdownListener(l)
+	if cerr := l.Close(); cerr != nil {
+		return errors.Join(serr, fmt.Errorf("close the listener: %w", cerr))
+	}
+
+	return serr
+}
+
 // Close stops the listener and waits for each connection. It returns the
 // denials, and the error of the close of the listener. A second call returns
 // the same result.
 func (s *helperServer) Close() ([]protocol.HelperDenial, error) {
 	s.stopOnce.Do(func() {
-		if err := s.listener.Close(); err != nil {
+		if err := stopListener(s.listener); err != nil {
 			s.stopErr = fmt.Errorf("close the helper listener: %w", err)
 		}
 

@@ -1851,6 +1851,17 @@ func (q *Queries) CountMFARecoveryCodes(ctx context.Context, personID string) (i
 	return count, err
 }
 
+const countNameLocks = `-- name: CountNameLocks :one
+SELECT COUNT(*) FROM name_locks
+`
+
+func (q *Queries) CountNameLocks(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, countNameLocks)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countNamespaces = `-- name: CountNamespaces :one
 SELECT COUNT(*)
 FROM namespaces
@@ -5051,9 +5062,9 @@ func (q *Queries) DeleteOutputSharingRule(ctx context.Context, arg DeleteOutputS
 
 const deleteOutputSharingRulesOfCollection = `-- name: DeleteOutputSharingRulesOfCollection :many
 DELETE FROM output_sharing_rules
-WHERE (namespace = $1 AND producer_kind = 'collection' AND producer_id = $2)
-    OR (consumer_kind = 'collection' AND consumer_namespace = $1
-        AND consumer_id = $2)
+WHERE namespace = $1
+    AND ((producer_kind = 'collection' AND producer_id = $2)
+        OR (consumer_kind = 'collection' AND consumer_namespace = namespace AND consumer_id = $2))
 RETURNING namespace, id
 `
 
@@ -5067,11 +5078,7 @@ type DeleteOutputSharingRulesOfCollectionRow struct {
 	ID        string
 }
 
-// Removes the rules that name the collection by its stable ID, as producer in
-// its own namespace or as consumer by its namespace and ID, in any producer
-// namespace. A rule that names the same ID in another namespace stays. It
-// returns the namespace and the ID of each rule that it removed, so that the
-// caller records them.
+// Remove rules of this namespace that name the collection by stable ID.
 func (q *Queries) DeleteOutputSharingRulesOfCollection(ctx context.Context, arg DeleteOutputSharingRulesOfCollectionParams) ([]DeleteOutputSharingRulesOfCollectionRow, error) {
 	rows, err := q.db.Query(ctx, deleteOutputSharingRulesOfCollection, arg.Namespace, arg.CollectionID)
 	if err != nil {
@@ -5094,9 +5101,9 @@ func (q *Queries) DeleteOutputSharingRulesOfCollection(ctx context.Context, arg 
 
 const deleteOutputSharingRulesOfUnit = `-- name: DeleteOutputSharingRulesOfUnit :many
 DELETE FROM output_sharing_rules
-WHERE (namespace = $1 AND producer_kind = 'unit' AND producer_id = $2)
-    OR (consumer_kind = 'unit' AND consumer_namespace = $1
-        AND consumer_id = $2)
+WHERE namespace = $1
+    AND ((producer_kind = 'unit' AND producer_id = $2)
+        OR (consumer_kind = 'unit' AND consumer_namespace = namespace AND consumer_id = $2))
 RETURNING namespace, id
 `
 
@@ -5110,11 +5117,7 @@ type DeleteOutputSharingRulesOfUnitRow struct {
 	ID        string
 }
 
-// Removes the rules that name the unit by its stable ID, as producer in its
-// own namespace or as consumer by its namespace and ID, in any producer
-// namespace. A rule that names the same ID in another namespace stays. It
-// returns the namespace and the ID of each rule that it removed, so that the
-// caller records them.
+// Remove rules of this namespace that name the unit by stable ID.
 func (q *Queries) DeleteOutputSharingRulesOfUnit(ctx context.Context, arg DeleteOutputSharingRulesOfUnitParams) ([]DeleteOutputSharingRulesOfUnitRow, error) {
 	rows, err := q.db.Query(ctx, deleteOutputSharingRulesOfUnit, arg.Namespace, arg.UnitID)
 	if err != nil {
@@ -6685,8 +6688,9 @@ func (q *Queries) FinalizeReleasedUnitState(ctx context.Context, arg FinalizeRel
 
 const finalizeStateVersion = `-- name: FinalizeStateVersion :execrows
 UPDATE state_versions
-SET serial = $1, lineage = $2, md5 = $3, outputs = $4, status = 'finalized', finalized_at_ms = $5, size = $6, client_encrypted = $7, received_md5 = $8, received_size = $9
-WHERE id = $10 AND status = 'pending' AND content_key = $11
+SET serial = $1, lineage = $2, md5 = $3, outputs = $4, status = 'finalized', finalized_at_ms = $5, size = $6, client_encrypted = $7, received_md5 = $8, received_size = $9,
+    parent_version_id = $10
+WHERE id = $11 AND status = 'pending' AND content_key = $12
 `
 
 type FinalizeStateVersionParams struct {
@@ -6699,6 +6703,7 @@ type FinalizeStateVersionParams struct {
 	ClientEncrypted pgtype.Bool
 	ReceivedMd5     []byte
 	ReceivedSize    int64
+	ParentVersionID string
 	ID              string
 	ContentKey      string
 }
@@ -6721,6 +6726,7 @@ func (q *Queries) FinalizeStateVersion(ctx context.Context, arg FinalizeStateVer
 		arg.ClientEncrypted,
 		arg.ReceivedMd5,
 		arg.ReceivedSize,
+		arg.ParentVersionID,
 		arg.ID,
 		arg.ContentKey,
 	)
@@ -7407,6 +7413,41 @@ func (q *Queries) GetBackup(ctx context.Context, id string) (Backup, error) {
 	return i, err
 }
 
+const getBackupStatus = `-- name: GetBackupStatus :one
+SELECT b.id, b.state, b.started_at_ms, b.ended_at_ms, b.target, b.error, b.attempt, CAST(COALESCE(o.expiries, 0) AS bigint) AS expiry_count
+FROM backups b
+LEFT JOIN durable_operations o
+  ON o.start_key = $1::text || b.id AND o.kind = $2
+WHERE b.id = $3
+`
+
+type GetBackupStatusParams struct {
+	Prefix string
+	Kind   string
+	ID     string
+}
+
+type GetBackupStatusRow struct {
+	Backup      Backup
+	ExpiryCount int64
+}
+
+func (q *Queries) GetBackupStatus(ctx context.Context, arg GetBackupStatusParams) (GetBackupStatusRow, error) {
+	row := q.db.QueryRow(ctx, getBackupStatus, arg.Prefix, arg.Kind, arg.ID)
+	var i GetBackupStatusRow
+	err := row.Scan(
+		&i.Backup.ID,
+		&i.Backup.State,
+		&i.Backup.StartedAtMs,
+		&i.Backup.EndedAtMs,
+		&i.Backup.Target,
+		&i.Backup.Error,
+		&i.Backup.Attempt,
+		&i.ExpiryCount,
+	)
+	return i, err
+}
+
 const getBreakGlassReview = `-- name: GetBreakGlassReview :one
 SELECT id, use_kind, use_ref, use_scope, use_object, use_subject, use_people, use_reason, use_at_ms, use_until_ms,
   state, created_at_ms, due_at_ms, calendar, calendar_from_namespace, calendar_from_group, step, next_notice_at_ms,
@@ -7841,7 +7882,8 @@ const getCurrentStateVersion = `-- name: GetCurrentStateVersion :one
 SELECT sv.id, sv.workspace_id, sv.status, sv.serial, sv.lineage, sv.md5, sv.size,
        sv.content_key, sv.outputs, sv.force, sv.upload_digest, sv.upload_expires_at_ms,
        sv.holder, sv.lock_id, sv.created_at_ms, sv.finalized_at_ms, sv.restored_from, sv.sealed,
-       sv.sensitive_marks, sv.fenced_by, unlocked_write, origin_job, sv.client_encrypted, sv.received_md5, sv.received_size
+       sv.sensitive_marks, sv.fenced_by, unlocked_write, origin_job, sv.client_encrypted, sv.received_md5, sv.received_size,
+       sv.parent_version_id, sv.base_version_id, sv.claim_id
 FROM state_versions AS sv
 JOIN workspaces AS w ON w.current_state_version_id = sv.id
 WHERE w.id = $1
@@ -7878,6 +7920,9 @@ func (q *Queries) GetCurrentStateVersion(ctx context.Context, id string) (StateV
 		&i.ClientEncrypted,
 		&i.ReceivedMd5,
 		&i.ReceivedSize,
+		&i.ParentVersionID,
+		&i.BaseVersionID,
+		&i.ClaimID,
 	)
 	return i, err
 }
@@ -9254,7 +9299,7 @@ JOIN LATERAL (
     FROM workspaces AS w
     WHERE w.id = t.unit_id AND t.unit_tool = 'opentofu' AND w.deleted_at_ms IS NULL
 ) AS u ON true
-JOIN durable_operations AS o ON o.id = t.claim_operation
+JOIN durable_operations AS o ON o.id = t.claim_operation AND o.claim_token = t.claim_token
 JOIN jobs AS j ON j.id = t.job_id
 JOIN namespaces AS jn ON jn.id = j.namespace_id
 JOIN principals AS js ON js.subject COLLATE "C" = (j.body::jsonb ->> 'startedBy') AND js.deleted_at_ms IS NULL
@@ -9295,6 +9340,10 @@ type GetJobTokenRow struct {
 // unit row so that a restored token cannot reach a removed unit by name.
 // The lateral join gives each branch the unit ID and the tool of the token, so
 // each branch reads one row by its unit ID index and no branch scans a table.
+// Defense in depth: the service checks the claim token of the operation too,
+// and the issue checks it at the issue. Match the claim token of the token row
+// here as well, so that the store alone gives no row for a token whose claim
+// another runner took over, also before the stored step deadline.
 func (q *Queries) GetJobToken(ctx context.Context, digest string) (GetJobTokenRow, error) {
 	row := q.db.QueryRow(ctx, getJobToken, digest)
 	var i GetJobTokenRow
@@ -9486,7 +9535,7 @@ func (q *Queries) GetLatestDurableHeartbeat(ctx context.Context) (DurableHeartbe
 }
 
 const getLiveClaimOfStateVersion = `-- name: GetLiveClaimOfStateVersion :one
-SELECT c.id
+SELECT c.id, c.base, c.job_id, v.holder
 FROM workspace_claims AS c JOIN state_versions AS v ON v.workspace_id = c.workspace_id AND v.origin_job = c.job_id
 WHERE c.id = $1 AND v.id = $2 AND c.job_id <> '' AND c.state = 'accepted'
   AND (c.lease_ends_at_ms = 0 OR c.lease_ends_at_ms > $3)
@@ -9499,16 +9548,28 @@ type GetLiveClaimOfStateVersionParams struct {
 	NowMs     int64
 }
 
+type GetLiveClaimOfStateVersionRow struct {
+	ID     string
+	Base   string
+	JobID  string
+	Holder string
+}
+
 // The ID of the claim when it is live for the state version: it is on the
 // workspace of the version, its job is the origin job of the version and is
 // not empty, it is accepted, and it has no lease or a lease that ends after
 // now_ms. Any other claim gives no row. The claim row stays locked FOR SHARE
 // until the end of the transaction, so an end of the claim waits for it.
-func (q *Queries) GetLiveClaimOfStateVersion(ctx context.Context, arg GetLiveClaimOfStateVersionParams) (string, error) {
+func (q *Queries) GetLiveClaimOfStateVersion(ctx context.Context, arg GetLiveClaimOfStateVersionParams) (GetLiveClaimOfStateVersionRow, error) {
 	row := q.db.QueryRow(ctx, getLiveClaimOfStateVersion, arg.ClaimID, arg.VersionID, arg.NowMs)
-	var id string
-	err := row.Scan(&id)
-	return id, err
+	var i GetLiveClaimOfStateVersionRow
+	err := row.Scan(
+		&i.ID,
+		&i.Base,
+		&i.JobID,
+		&i.Holder,
+	)
+	return i, err
 }
 
 const getLiveProfileByID = `-- name: GetLiveProfileByID :one
@@ -12121,7 +12182,8 @@ func (q *Queries) GetStackWithTags(ctx context.Context, arg GetStackWithTagsPara
 const getStateVersion = `-- name: GetStateVersion :one
 SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
        force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
-       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size
+       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size,
+       parent_version_id, base_version_id, claim_id
 FROM state_versions
 WHERE id = $1
 `
@@ -12155,6 +12217,9 @@ func (q *Queries) GetStateVersion(ctx context.Context, id string) (StateVersion,
 		&i.ClientEncrypted,
 		&i.ReceivedMd5,
 		&i.ReceivedSize,
+		&i.ParentVersionID,
+		&i.BaseVersionID,
+		&i.ClaimID,
 	)
 	return i, err
 }
@@ -12795,6 +12860,55 @@ func (q *Queries) GetUpdateLeaseForShare(ctx context.Context, arg GetUpdateLease
 	return i, err
 }
 
+const getUploadVersion = `-- name: GetUploadVersion :one
+SELECT v.id, v.workspace_id, v.status, v.serial, v.lineage, v.md5, v.size, v.content_key, v.outputs, v.force, v.upload_digest, v.upload_expires_at_ms, v.holder, v.lock_id, v.created_at_ms, v.finalized_at_ms, v.restored_from, v.sealed, v.sensitive_marks, v.fenced_by, v.unlocked_write, v.origin_job, v.client_encrypted, v.received_md5, v.received_size, v.parent_version_id, v.base_version_id, v.claim_id, w.namespace
+FROM state_versions v JOIN workspaces w ON w.id = v.workspace_id
+WHERE v.id = $1
+`
+
+type GetUploadVersionRow struct {
+	StateVersion StateVersion
+	Namespace    string
+}
+
+// Check the capability before returning the namespace to the caller.
+func (q *Queries) GetUploadVersion(ctx context.Context, id string) (GetUploadVersionRow, error) {
+	row := q.db.QueryRow(ctx, getUploadVersion, id)
+	var i GetUploadVersionRow
+	err := row.Scan(
+		&i.StateVersion.ID,
+		&i.StateVersion.WorkspaceID,
+		&i.StateVersion.Status,
+		&i.StateVersion.Serial,
+		&i.StateVersion.Lineage,
+		&i.StateVersion.Md5,
+		&i.StateVersion.Size,
+		&i.StateVersion.ContentKey,
+		&i.StateVersion.Outputs,
+		&i.StateVersion.Force,
+		&i.StateVersion.UploadDigest,
+		&i.StateVersion.UploadExpiresAtMs,
+		&i.StateVersion.Holder,
+		&i.StateVersion.LockID,
+		&i.StateVersion.CreatedAtMs,
+		&i.StateVersion.FinalizedAtMs,
+		&i.StateVersion.RestoredFrom,
+		&i.StateVersion.Sealed,
+		&i.StateVersion.SensitiveMarks,
+		&i.StateVersion.FencedBy,
+		&i.StateVersion.UnlockedWrite,
+		&i.StateVersion.OriginJob,
+		&i.StateVersion.ClientEncrypted,
+		&i.StateVersion.ReceivedMd5,
+		&i.StateVersion.ReceivedSize,
+		&i.StateVersion.ParentVersionID,
+		&i.StateVersion.BaseVersionID,
+		&i.StateVersion.ClaimID,
+		&i.Namespace,
+	)
+	return i, err
+}
+
 const getWorkspace = `-- name: GetWorkspace :one
 SELECT id, namespace, name, revision, lock_id, lock_holder, lock_reason, lock_token_id, lock_job_id,
        locked_at_ms, current_state_version_id, created_at_ms, updated_at_ms, allow_forced_writes, allow_unlocked_writes,
@@ -12923,7 +13037,7 @@ func (q *Queries) GetWorkspaceByID(ctx context.Context, id string) (Workspace, e
 }
 
 const getWorkspaceStateVersion = `-- name: GetWorkspaceStateVersion :one
-SELECT sv.id, sv.workspace_id, sv.status, sv.serial, sv.lineage, sv.md5, sv.size, sv.content_key, sv.outputs, sv.force, sv.upload_digest, sv.upload_expires_at_ms, sv.holder, sv.lock_id, sv.created_at_ms, sv.finalized_at_ms, sv.restored_from, sv.sealed, sv.sensitive_marks, sv.fenced_by, sv.unlocked_write, sv.origin_job, sv.client_encrypted, sv.received_md5, sv.received_size
+SELECT sv.id, sv.workspace_id, sv.status, sv.serial, sv.lineage, sv.md5, sv.size, sv.content_key, sv.outputs, sv.force, sv.upload_digest, sv.upload_expires_at_ms, sv.holder, sv.lock_id, sv.created_at_ms, sv.finalized_at_ms, sv.restored_from, sv.sealed, sv.sensitive_marks, sv.fenced_by, sv.unlocked_write, sv.origin_job, sv.client_encrypted, sv.received_md5, sv.received_size, sv.parent_version_id, sv.base_version_id, sv.claim_id
 FROM state_versions sv
 JOIN workspaces w ON w.id = sv.workspace_id
 WHERE sv.id = $1 AND sv.workspace_id = $2 AND w.namespace = $3
@@ -12965,6 +13079,9 @@ func (q *Queries) GetWorkspaceStateVersion(ctx context.Context, arg GetWorkspace
 		&i.ClientEncrypted,
 		&i.ReceivedMd5,
 		&i.ReceivedSize,
+		&i.ParentVersionID,
+		&i.BaseVersionID,
+		&i.ClaimID,
 	)
 	return i, err
 }
@@ -17755,7 +17872,8 @@ func (q *Queries) ListExpiredInventoryAfter(ctx context.Context, arg ListExpired
 const listExpiredPendingStateVersions = `-- name: ListExpiredPendingStateVersions :many
 SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
        force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
-       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size
+       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size,
+       parent_version_id, base_version_id, claim_id
 FROM state_versions
 WHERE workspace_id = $1 AND status = 'pending' AND upload_expires_at_ms < $2
 ORDER BY upload_expires_at_ms ASC, id ASC
@@ -17803,6 +17921,9 @@ func (q *Queries) ListExpiredPendingStateVersions(ctx context.Context, arg ListE
 			&i.ClientEncrypted,
 			&i.ReceivedMd5,
 			&i.ReceivedSize,
+			&i.ParentVersionID,
+			&i.BaseVersionID,
+			&i.ClaimID,
 		); err != nil {
 			return nil, err
 		}
@@ -20706,6 +20827,7 @@ WHERE r.namespace = $1
         OR (r.producer_kind = 'collection' AND $3::text <> ''
             AND r.producer_id = $3)
         OR r.producer_kind = 'namespace')
+    AND r.consumer_namespace = r.namespace
     AND r.consumer_namespace = $4
     AND (r.consumer_kind = 'namespace'
         OR (r.consumer_kind = 'unit' AND r.consumer_id = $5)
@@ -20739,7 +20861,7 @@ type ListOutputSharingRulesThatCoverRow struct {
 
 // The rules of the producer namespace that cover the producer unit, the
 // collection of the unit or the namespace, and name the consumer. A consumer
-// matches by stable ID, in any namespace. A name never matches.
+// matches by stable ID in the producer namespace. A name never matches.
 func (q *Queries) ListOutputSharingRulesThatCover(ctx context.Context, arg ListOutputSharingRulesThatCoverParams) ([]ListOutputSharingRulesThatCoverRow, error) {
 	rows, err := q.db.Query(ctx, listOutputSharingRulesThatCover,
 		arg.Namespace,
@@ -22505,10 +22627,62 @@ func (q *Queries) ListStateContentKeys(ctx context.Context, id string) ([]string
 	return items, nil
 }
 
+const listStateVersionHistory = `-- name: ListStateVersionHistory :many
+SELECT v.id, v.parent_version_id, v.base_version_id, v.claim_id, v.origin_job, v.finalized_at_ms
+FROM state_versions AS v JOIN workspaces AS w ON w.id = v.workspace_id
+WHERE w.namespace = $1 AND v.workspace_id = $2
+  AND v.status = 'finalized' AND v.finalized_at_ms <= $3
+ORDER BY v.finalized_at_ms DESC, v.id DESC LIMIT 100
+`
+
+type ListStateVersionHistoryParams struct {
+	Namespace   string
+	WorkspaceID string
+	AtMs        int64
+}
+
+type ListStateVersionHistoryRow struct {
+	ID              string
+	ParentVersionID string
+	BaseVersionID   string
+	ClaimID         string
+	OriginJob       string
+	FinalizedAtMs   int64
+}
+
+// A page of stable identifiers, with no state bytes or output values.
+func (q *Queries) ListStateVersionHistory(ctx context.Context, arg ListStateVersionHistoryParams) ([]ListStateVersionHistoryRow, error) {
+	rows, err := q.db.Query(ctx, listStateVersionHistory, arg.Namespace, arg.WorkspaceID, arg.AtMs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListStateVersionHistoryRow
+	for rows.Next() {
+		var i ListStateVersionHistoryRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ParentVersionID,
+			&i.BaseVersionID,
+			&i.ClaimID,
+			&i.OriginJob,
+			&i.FinalizedAtMs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listStateVersions = `-- name: ListStateVersions :many
 SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
        force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
-       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size
+       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size,
+       parent_version_id, base_version_id, claim_id
 FROM state_versions
 WHERE workspace_id = $1 AND status = 'finalized'
 ORDER BY finalized_at_ms DESC, id ASC
@@ -22558,6 +22732,9 @@ func (q *Queries) ListStateVersions(ctx context.Context, arg ListStateVersionsPa
 			&i.ClientEncrypted,
 			&i.ReceivedMd5,
 			&i.ReceivedSize,
+			&i.ParentVersionID,
+			&i.BaseVersionID,
+			&i.ClaimID,
 		); err != nil {
 			return nil, err
 		}
@@ -28188,6 +28365,31 @@ SELECT set_config('transaction_timeout', $1::text, true)
 func (q *Queries) SetTransactionTimeout(ctx context.Context, timeoutMs string) error {
 	_, err := q.db.Exec(ctx, setTransactionTimeout, timeoutMs)
 	return err
+}
+
+const setVersionClaim = `-- name: SetVersionClaim :execrows
+UPDATE state_versions SET base_version_id = $1, claim_id = $2
+WHERE id = $3 AND status = 'finalized' AND claim_id = '' AND parent_version_id = $4
+`
+
+type SetVersionClaimParams struct {
+	BaseVersionID   string
+	ClaimID         string
+	ID              string
+	ParentVersionID string
+}
+
+func (q *Queries) SetVersionClaim(ctx context.Context, arg SetVersionClaimParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setVersionClaim,
+		arg.BaseVersionID,
+		arg.ClaimID,
+		arg.ID,
+		arg.ParentVersionID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const setWorkspaceCurrent = `-- name: SetWorkspaceCurrent :exec

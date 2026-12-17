@@ -16,8 +16,6 @@ package client
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"flag"
 	"fmt"
@@ -98,13 +96,15 @@ const backupResumeHelp = "the server continues backup %s on its own and it needs
 
 // backupFlags holds the settings of the backup subcommand.
 type backupFlags struct {
-	server string
-	caFile string
+	server     string
+	caFile     string
+	allowTLS12 bool
 }
 
 func (f *backupFlags) register(fs *flag.FlagSet) {
 	cli.ByFlag("server").String(fs, &f.server)
 	cli.ByFlag("ca-file").String(fs, &f.caFile)
+	cli.ByFlag("allow-tls12").Bool(fs, &f.allowTLS12)
 }
 
 // backupStartResponse answers a started backup: its ID.
@@ -116,18 +116,18 @@ type backupStartResponse struct {
 // of the backup, and the registry release files of each namespace.
 type BackupManifest struct {
 	SQLSize int64 `json:"sqlSize"`
-	// RegistryFiles holds the registry file section of each namespace. A
-	// missing section (null) is a backup from before registry file copy.
+	// RegistryFiles holds one section per namespace with release files.
 	RegistryFiles map[string]backup.RegistryFileSection `json:"registryFiles"`
 }
 
 // BackupStatusResponse answers one backup: its state and, when the backup
 // succeeded, the manifest.
 type BackupStatusResponse struct {
-	ID       string          `json:"id"`
-	State    string          `json:"state"`
-	Error    string          `json:"error"`
-	Manifest *BackupManifest `json:"manifest"`
+	ExpiryCount *int64          `json:"expiryCount"`
+	ID          string          `json:"id"`
+	State       string          `json:"state"`
+	Error       string          `json:"error"`
+	Manifest    *BackupManifest `json:"manifest"`
 }
 
 // BackupCommand runs `opendustpan backup`: it starts a backup, waits until
@@ -167,7 +167,7 @@ func BackupCommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 		return err
 	}
 
-	client, err := newBackupHTTPClient(f.caFile, "run opendustpan backup again", stderr)
+	client, err := newBackupHTTPClient(f.caFile, "run opendustpan backup again", f.allowTLS12, stderr)
 	if err != nil {
 		return err
 	}
@@ -236,46 +236,11 @@ func backupTokenFor(rerun string) (string, error) {
 // that helps, for example "run opendustpan backup again". The client prints
 // one warning on stderr when the server says that the access token expires
 // soon (ADR 53, decision 11).
-func newBackupHTTPClient(caFile, rerun string, stderr io.Writer) (*http.Client, error) {
-	if strings.TrimSpace(caFile) == "" {
-		return warnOnExpiry(&http.Client{Timeout: backupRequestTimeout}, stderr), nil
-	}
-
-	pemData, err := os.ReadFile(strings.TrimSpace(caFile))
+func newBackupHTTPClient(caFile, rerun string, allowTLS12 bool, stderr io.Writer) (*http.Client, error) {
+	transport, err := cli.NewClientTransport(caFile, rerun, allowTLS12, ErrBackupNoCA, ErrBackupTransport)
 	if err != nil {
-		return nil, fmt.Errorf(
-			"read CA file %q: %w: check --ca-file and %s",
-			caFile,
-			err,
-			rerun,
-		)
+		return nil, fmt.Errorf("backup client: %w", err)
 	}
-
-	pool, err := x509.SystemCertPool()
-	if err != nil || pool == nil {
-		pool = x509.NewCertPool()
-	}
-
-	if !pool.AppendCertsFromPEM(pemData) {
-		return nil, fmt.Errorf(
-			"read CA file %q: %w: check --ca-file and %s",
-			caFile,
-			ErrBackupNoCA,
-			rerun,
-		)
-	}
-
-	transport, ok := http.DefaultTransport.(*http.Transport)
-	if !ok {
-		return nil, fmt.Errorf(
-			"%w: check --ca-file and %s",
-			ErrBackupTransport,
-			rerun,
-		)
-	}
-
-	transport = transport.Clone()
-	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool}
 
 	return warnOnExpiry(&http.Client{Timeout: backupRequestTimeout, Transport: transport}, stderr), nil
 }
@@ -460,9 +425,7 @@ func backupSizeText(doc BackupStatusResponse) string {
 }
 
 // backupRegistryFilesText answers the registry file report of a backup row:
-// the count of copied registry release files and their total bytes. A
-// manifest with no registry file section answers the same report of zero,
-// because the backup copied no release file.
+// the count of copied registry release files and their total bytes.
 func backupRegistryFilesText(doc BackupStatusResponse) string {
 	if doc.Manifest == nil {
 		return ""
@@ -473,13 +436,22 @@ func backupRegistryFilesText(doc BackupStatusResponse) string {
 	return fmt.Sprintf("registry files: %d files, %d bytes", report.Count, report.TotalBytes)
 }
 
+// backupExpiryLine leaves output unchanged for a server that omits the count.
+func backupExpiryLine(count *int64) string {
+	if count == nil {
+		return ""
+	}
+	return fmt.Sprintf("claim expiries: %d\n", *count)
+}
+
 // writeBackupReport prints the ID, the state, the SQL size and the registry
 // file report of the backup. It then prints that a backup cannot
 // decrypt secrets without the key-encryption key and that a backup holds
 // sealed OpenTofu state, so the operator protects the target and keeps the
 // key apart from it (ADR 41 decision 10).
 func writeBackupReport(stdout io.Writer, doc BackupStatusResponse) error {
-	if _, err := fmt.Fprintf(stdout, "backup %s %s%s\n", doc.ID, doc.State, backupSizeText(doc)); err != nil {
+	line := backupExpiryLine(doc.ExpiryCount)
+	if _, err := fmt.Fprintf(stdout, "backup %s %s%s\n%s", doc.ID, doc.State, backupSizeText(doc), line); err != nil {
 		return fmt.Errorf("write output: %w", err)
 	}
 

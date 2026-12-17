@@ -59,8 +59,9 @@ type AuditChainAnswer struct {
 // auditChainFlags holds the settings of the audit chain subcommands. The
 // token comes from DUSTPAN_ADMIN_TOKEN, never from a flag.
 type auditChainFlags struct {
-	server string
-	caFile string
+	server     string
+	caFile     string
+	allowTLS12 bool
 }
 
 // AuditChainStatus runs `opendustpan audit-chain status --server <url>`: it
@@ -98,6 +99,7 @@ func callAuditChain(ctx context.Context, args []string, stderr io.Writer) (Audit
 	fs.SetOutput(stderr)
 	cli.ByFlag("server").String(fs, &f.server)
 	cli.ByFlag("ca-file").String(fs, &f.caFile)
+	cli.ByFlag("allow-tls12").Bool(fs, &f.allowTLS12)
 
 	if err := fs.Parse(args); err != nil {
 		return none, fmt.Errorf("parse flags: %w", err)
@@ -124,7 +126,7 @@ func callAuditChain(ctx context.Context, args []string, stderr io.Writer) (Audit
 		return none, err
 	}
 
-	client, err := newBackupHTTPClient(f.caFile, rerun, stderr)
+	client, err := newBackupHTTPClient(f.caFile, rerun, f.allowTLS12, stderr)
 	if err != nil {
 		return none, err
 	}

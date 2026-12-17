@@ -56,6 +56,10 @@ When the server refuses a value of the form of an access token secret on the req
 - **WHEN** a client sends a value of the form of a secret that no token has
 - **THEN** one entry holds the reason unknown token and no token ID
 
+#### Scenario: the store returns an unsafe ID
+- **WHEN** the stored token ID does not have the form of a token ID: the prefix `tok-`, then ASCII letters, digits, `-`, `_` and `.`, in 64 bytes or fewer
+- **THEN** the entry has an empty token ID and subject `token:unknown` and keeps the refusal reason
+
 #### Scenario: the entry never holds the secret
 - **WHEN** a client sends a token that the server refuses
 - **THEN** no field of the entry holds the value, its digest or a part of it

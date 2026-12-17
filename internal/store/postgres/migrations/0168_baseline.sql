@@ -1116,7 +1116,8 @@ CREATE TABLE output_sharing_rules (
     consumer_id text DEFAULT ''::text NOT NULL,
     created_by text NOT NULL,
     created_at_ms bigint NOT NULL,
-    CONSTRAINT output_sharing_rules_consumer_check CHECK ((((consumer_kind = 'namespace'::text) AND (consumer_namespace = namespace) AND (consumer_id = ''::text)) OR ((consumer_kind = ANY (ARRAY['unit'::text, 'collection'::text])) AND (consumer_id <> ''::text)))),
+    CONSTRAINT output_sharing_rules_namespace_check CHECK ((consumer_namespace = namespace)),
+    CONSTRAINT output_sharing_rules_consumer_check CHECK ((((consumer_kind = 'namespace'::text) AND (consumer_id = ''::text)) OR ((consumer_kind = ANY (ARRAY['unit'::text, 'collection'::text])) AND (consumer_id <> ''::text)))),
     CONSTRAINT output_sharing_rules_created_at_ms_check CHECK ((created_at_ms >= 0)),
     CONSTRAINT output_sharing_rules_created_by_check CHECK ((created_by <> ''::text)),
     CONSTRAINT output_sharing_rules_id_check CHECK (((length(id) >= 1) AND (length(id) <= 64) AND (id ~ '^[a-z0-9_-]+$'::text))),
@@ -1688,6 +1689,9 @@ CREATE TABLE state_versions (
     received_md5 bytea DEFAULT '\x'::bytea NOT NULL,
     received_size bigint DEFAULT 0 NOT NULL,
     CONSTRAINT state_versions_received_md5_check CHECK ((octet_length(received_md5) = ANY (ARRAY[0, 16]))),
+    parent_version_id TEXT NOT NULL DEFAULT '',
+    base_version_id TEXT NOT NULL DEFAULT '',
+    claim_id TEXT NOT NULL DEFAULT '',
     CONSTRAINT state_versions_received_size_check CHECK ((received_size >= 0))
 );
 

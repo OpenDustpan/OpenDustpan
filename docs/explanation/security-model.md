@@ -302,6 +302,35 @@ apart.
 Planned: a command that rotates the key-encryption key, and keys
 that a key management service holds.
 
+## Keys for one purpose
+
+The server stores some keys and computes others. A stored key, for example
+the key-encryption key, a data key or the key of a history item, is always
+random or comes from its own source. The server never computes a stored key
+from another key, so a delete of one key never leaves a way to make it
+again.
+
+For a few purposes, the server computes a key in memory from one stored key,
+with HKDF-SHA-256 and a fixed label for that purpose. These keys follow
+these rules:
+
+- The server never writes such a key to the database, a blob, a backup, a
+  log or an API answer.
+- The key ends when its stored key ends. A delete of the stored key makes
+  each value of the computed key useless too.
+- Each purpose has its own label. The server refuses a value of one
+  purpose where it expects a value of another purpose.
+
+| Purpose | Computed from | Ends when |
+| --- | --- | --- |
+| Each encrypted stream, with a random salt for each stream: the content of a Pulumi update or an OpenTofu state version, and other encrypted blobs | the key of the history item, or the data key of the stack or workspace | the server deletes that key |
+
+Planned: signed download URLs for private Pulumi plugins. Their key comes
+from the session key that seals console cookies now. A new session key
+does not end URLs already issued. A rotation that ends every session also
+ends every signed download URL within 1 minute, and a restore of a backup
+ends them too.
+
 ## What the server encrypts at rest
 
 The server encrypts only the data in the table below. It does not encrypt

@@ -369,7 +369,7 @@ func (h *Handler) getSettings(w http.ResponseWriter, r *http.Request, _ identity
 
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("ETag", settingsETag(res.Revision))
-	h.writeJSON(ctx, w, http.StatusOK, settingsOf(res))
+	h.writeJSON(ctx, w, http.StatusOK, h.scopeSettings(obj, res))
 }
 
 // patchSettings serves PATCH /api/dustpan/v1/settings and the namespace form.
@@ -396,7 +396,7 @@ func (h *Handler) patchSettings(w http.ResponseWriter, r *http.Request, p identi
 	}
 
 	h.keyed(w, r, p, keyedCall{
-		build:    settingsAnswer,
+		build:    func(result any) (idempotency.Answer, error) { return h.settingsAnswer(obj, result) },
 		serve:    func(w http.ResponseWriter, r *http.Request) { h.writeSettingsPatch(w, r, p, obj) },
 		required: true,
 	})
@@ -408,13 +408,13 @@ var errSettingsResult = errors.New("the settings change passed a result of anoth
 
 // settingsAnswer makes the stored answer of a change from its result. The
 // stored answer and the sent answer are one.
-func settingsAnswer(result any) (idempotency.Answer, error) {
+func (h *Handler) settingsAnswer(obj identity.Object, result any) (idempotency.Answer, error) {
 	res, ok := result.(setting.Result)
 	if !ok {
 		return idempotency.Answer{}, errSettingsResult
 	}
 
-	answer, err := jsonAnswer(http.StatusOK, 0, settingsOf(res.Resource), "")
+	answer, err := jsonAnswer(http.StatusOK, 0, h.scopeSettings(obj, res.Resource), "")
 	if err != nil {
 		return idempotency.Answer{}, err
 	}
@@ -458,7 +458,7 @@ func (h *Handler) writeSettingsPatch(
 		return
 	}
 
-	answer, err := settingsAnswer(res)
+	answer, err := h.settingsAnswer(obj, res)
 	if err != nil {
 		h.writeError(ctx, w, err)
 

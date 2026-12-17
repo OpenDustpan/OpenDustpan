@@ -17,7 +17,7 @@ import (
 func policyService(t *testing.T, bundles *guardBundleStore, opts ...trustrulesvc.Option) *trustrulesvc.Service {
 	t.Helper()
 
-	authz := &grants{allow: []identity.Action{identity.ActionPrincipalManageTokens}, checked: nil, err: nil}
+	authz := writerGrants()
 	people := fakePrincipals{"prn-worker": principalOf("prn-worker", principal.KindService, "acme")}
 
 	svc, err := trustrulesvc.NewService(trustrulesvc.Config{

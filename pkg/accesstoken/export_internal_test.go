@@ -16,3 +16,11 @@ func IssueTokenForTest(s *Service, k Kind) (Token, error) {
 
 	return n.token, err
 }
+
+// DecodeCursorForTest calls the private cursor decoder, so that a test can send
+// a hostile cursor to this layer, and returns the ID of the cursor.
+func DecodeCursorForTest(cursor string) (string, error) {
+	_, id, err := decodeCursor(cursor)
+
+	return id, err
+}

@@ -1,4 +1,5 @@
-# The PR body check, apart from the CI suite, and the one check of the body.
+# The checks of the PR body, apart from the CI suite: the issue link, and the
+# change link of an AI-authored pull request.
 # The default activity types of the pull_request event do not include edited,
 # and a re-run reads the body that the old event holds, so a check in ci.yml
 # needed a new push after an edit of the body. This workflow runs the check
@@ -45,8 +46,11 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
+      # The change link check reads the author email of each commit of the
+      # pull request, so the checkout holds the history.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       # The body goes through an environment variable, so the shell never
       # interpolates it. The step reads the body of the event.
@@ -57,3 +61,15 @@ jobs:
         run: |
           printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
           make pr-body-check PR_BODY_FILE="$RUNNER_TEMP/pr-body.md"
+      # The body and both commit IDs go through environment variables, so the
+      # shell never interpolates them.
+      - name: Check that an AI-authored pull request links a spec-ready change
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
+          git log --format='%ae' "$BASE_SHA..$HEAD_SHA" > "$RUNNER_TEMP/pr-commits.txt"
+          make ai-pr-spec-check PR_BODY_FILE="$RUNNER_TEMP/pr-body.md" PR_COMMITS_FILE="$RUNNER_TEMP/pr-commits.txt"
