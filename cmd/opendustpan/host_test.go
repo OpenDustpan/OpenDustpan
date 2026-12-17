@@ -23,6 +23,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/installation"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/setting"
 	"opendustpan.org/opendustpan/pkg/tempadmin"
 )
 
@@ -1095,26 +1096,62 @@ func TestHostReadsTheModeThroughLookup(t *testing.T) { //nolint:paralleltest // 
 func TestHostCreateRecordsTheSessionLimit(t *testing.T) {
 	t.Parallel()
 
+	checkHostLimitAudit(t, hostTestDB(t), "3600")
+}
+
+func TestHostCreateRecordsFractionalSessionLimit(t *testing.T) {
+	t.Parallel()
+
 	ctx := t.Context()
 	db := hostTestDB(t)
+	st, err := openStore(ctx, db, slog.New(slog.DiscardHandler), openMigrate, "")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
 
+	svc, err := hostSettings(st)
+	if err != nil {
+		st.close()
+		t.Fatal(err)
+	}
+
+	entry := hostEntry("set-setting")
+	entry.Object = "settings"
+	_, err = svc.Patch(ctx, setting.InstallationScope(),
+		setting.Patch{{Key: tempadmin.SettingSessionLimit, Value: "1m0.125s", Delete: false}},
+		setting.PatchRequest{Entry: entry, IfMatch: 0, Fresh: false})
+	st.close()
+	if err != nil {
+		t.Fatalf("set session limit: %v", err)
+	}
+
+	checkHostLimitAudit(t, db, "60.125")
+}
+
+func checkHostLimitAudit(t *testing.T, db, want string) {
+	t.Helper()
+
+	ctx := t.Context()
 	runHost(ctx, t, "host", "create-temp-admin", "--reason", "test recovery", "--database", db, "alice")
 
 	entries := hostServerEntries(ctx, t, openHostStore(ctx, t, db))
-
 	for i := range entries {
 		if entries[i].Action != tempadmin.Action {
 			continue
 		}
 
 		for _, c := range entries[i].Changes {
-			if c.Key == "session-limit-seconds" && c.New == "3600" {
+			if c.Key == "session-limit-seconds" {
+				if c.New != want {
+					t.Fatalf("session-limit-seconds = %q, want %q", c.New, want)
+				}
+
 				return
 			}
 		}
 	}
 
-	t.Fatalf("no %s entry has the change session-limit-seconds 3600 in %+v", tempadmin.Action, entries)
+	t.Fatalf("no %s entry has the change session-limit-seconds", tempadmin.Action)
 }
 
 // TestHostResetRefusesAPersonName proves the reset takes no person name
