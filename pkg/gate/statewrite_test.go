@@ -53,6 +53,7 @@ func (swSubjects) Subject(_ context.Context, p identity.Principal) (gate.Subject
 	switch p.Subject {
 	case "dusty":
 		// Supply a resolved gate fact, independent of credential issuance.
+		// Production does not give this fact yet: the subject source refuses an agent.
 		s.Kind = gate.PrincipalAgent
 	case "ci":
 		s.Kind, s.Credential = gate.PrincipalService, gate.CredentialTrustToken

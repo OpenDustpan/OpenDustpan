@@ -191,7 +191,7 @@ with the `context.` prefix:
 
 | Fact | Meaning |
 | --- | --- |
-| `context.principal.kind` | `person` or `service`. A workload counts as `service`. The server refuses an unknown kind, an agent or a disabled principal before it checks the gates. The bootstrap token without a principal record counts as `person`. |
+| `context.principal.kind` | `person` or `service`. A workload counts as `service`. The server refuses an unknown kind, an agent or a disabled principal before it checks the gates. The same refusal applies to every access-limit check of a unit, not only to `state.write`. The bootstrap token without a principal record counts as `person`. |
 | `context.principal.credential` | `session`, `access-token`, `job-token` or `trust-token`. |
 | `context.source.kind` | `cli` for a write through the API of a tool: the TFE-compatible API, the OpenTofu HTTP backend or the Pulumi Cloud-compatible API. `api` for a call of the tool-neutral API. |
 | `context.unit.tool` | The tool code of the unit, `opentofu` or `pulumi`. |

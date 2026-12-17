@@ -2,6 +2,7 @@ package dustpan
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,12 +18,13 @@ func TestSubjectRefusesIneligibleStoredPrincipal(t *testing.T) {
 		stored   principal.Kind
 		request  identity.Kind
 		disabled time.Time
+		reason   string
 	}{
-		{"agent labeled person", principal.KindAgent, identity.KindPerson, time.Time{}},
-		{"agent without request kind", principal.KindAgent, "", time.Time{}},
-		{"unknown stored kind", "robot", identity.KindPerson, time.Time{}},
-		{"missing stored kind", "", identity.KindPerson, time.Time{}},
-		{"disabled person", principal.KindPerson, identity.KindPerson, time.Unix(1, 0)},
+		{"agent labeled person", principal.KindAgent, identity.KindPerson, time.Time{}, "is an agent"},
+		{"agent without request kind", principal.KindAgent, "", time.Time{}, "is an agent"},
+		{"unknown stored kind", "robot", identity.KindPerson, time.Time{}, `unknown stored kind "robot"`},
+		{"missing stored kind", "", identity.KindPerson, time.Time{}, `unknown stored kind ""`},
+		{"disabled person", principal.KindPerson, identity.KindPerson, time.Unix(1, 0), "is disabled"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -42,6 +44,9 @@ func TestSubjectRefusesIneligibleStoredPrincipal(t *testing.T) {
 			s, err := principalSubjects{principals: reads}.Subject(t.Context(), p)
 			if !errors.Is(err, identity.ErrDenied) || s.Kind != "" || reads.calls != 0 {
 				t.Fatalf("Subject() = %+v, %v, group reads %d, want denial before group lookup", s, err, reads.calls)
+			}
+			if !strings.Contains(err.Error(), tc.reason) {
+				t.Fatalf("Subject() error = %q, want it to name %q", err, tc.reason)
 			}
 		})
 	}

@@ -438,9 +438,8 @@ func (s principalSubjects) Subject(ctx context.Context, p identity.Principal) (g
 
 	// A request label cannot make a disabled or unsupported stored principal
 	// eligible. Only the bootstrap path without a record may omit the stored kind.
-	stored, err := principal.ParseKind(string(record.Kind))
-	if err != nil || stored == principal.KindAgent || !record.DisabledAt.IsZero() {
-		return gate.Subject{}, identity.ErrDenied
+	if refused := eligibleRecord(p.Subject, record); refused != nil {
+		return gate.Subject{}, refused
 	}
 
 	groups, err := groupsOf(ctx, s.principals, record.ID)
@@ -463,6 +462,33 @@ func (s principalSubjects) Subject(ctx context.Context, p identity.Principal) (g
 // refuses any kind that the gates do not know, so that no such principal
 // reaches a gate as a person. The empty kind stays a person: the server cannot
 // name the kind of the bootstrap token, and an unnamed kind is no kind.
+// eligibleRecord refuses a stored principal that the gates must not treat
+// as a subject: an unknown or empty stored kind, an agent, or a disabled
+// principal. Each refusal names its condition, so that the audit entry of
+// the denial says which rule refused.
+func eligibleRecord(subject string, record principal.Principal) error {
+	stored, err := principal.ParseKind(string(record.Kind))
+	if err != nil {
+		return fmt.Errorf(
+			"%w: the principal %q has the unknown stored kind %q", identity.ErrDenied, subject, record.Kind,
+		)
+	}
+
+	if stored == principal.KindAgent {
+		return fmt.Errorf("%w: the principal %q is an agent", identity.ErrDenied, subject)
+	}
+
+	// Defense in depth: the access token service and the session
+	// authentication refuse a disabled principal too; this check stays so
+	// that a credential that one of them let through, or a new caller of the
+	// gates, cannot give a disabled principal gate facts.
+	if !record.DisabledAt.IsZero() {
+		return fmt.Errorf("%w: the principal %q is disabled", identity.ErrDenied, subject)
+	}
+
+	return nil
+}
+
 func subjectKind(k identity.Kind) (gate.PrincipalKind, error) {
 	switch k {
 	case "", identity.KindPerson:
