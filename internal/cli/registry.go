@@ -204,7 +204,7 @@ func stateChangeVerb(opID string) string {
 
 // changeLine returns the line that a state change prints, for example
 // "Revoked provider payments 1.0.0.". A module names its target system after
-// its name, for example "Yanked module vpc/aws 1.0.0.".
+// its name, for example "Deprecated module vpc/aws 1.0.0.".
 func (f *registryFlags) changeLine(opID string) string {
 	name := f.name
 	if f.system != "" {
