@@ -148,7 +148,7 @@ func checkTickKeysOnce(t *testing.T, srv *Server, kind durable.Kind) {
 func testServer(durableStore DurableStore, owner string) *Server {
 	return &Server{
 		notifyDispatcher:     nil,
-		ipLock:               ipAllowlistLockStart{settings: nil, audit: nil},
+		ipLock:               ipAllowlistLockStart{settings: nil, audit: nil, namespaces: nil},
 		tlsPolicy:            tlspolicy.Policy{},
 		claimSweeper:         nil,
 		grantExpiry:          nil,

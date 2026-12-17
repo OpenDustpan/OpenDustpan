@@ -6,7 +6,7 @@ func BackupCheckCommand(run RunFunc) Command {
 	return Command{
 		Path:     []string{commandBackup, commandCheck},
 		Synopsis: "Ask the server to check a backup in its target.",
-		Settings: SettingsFor("server", "ca-file", "backup"),
+		Settings: SettingsFor("server", "ca-file", "allow-tls12", "backup"),
 		Run:      run,
 	}
 }

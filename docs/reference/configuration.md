@@ -264,25 +264,27 @@ server URL from `--server` or
 `DUSTPAN_SERVER`, and the token from `DUSTPAN_ADMIN_TOKEN` or
 `DUSTPAN_ADMIN_TOKEN_FILE`. `--ca-file` adds a PEM bundle of CA certificates
 to the system store.
+Client commands use TLS 1.3. To allow TLS 1.2, set `--allow-tls12` or
+`DUSTPAN_ALLOW_TLS12=true`. See [TLS versions](tls.md).
 
 Each client command takes only the flags in its row:
 
 | Command | Flags |
 | --- | --- |
-| `opendustpan namespace create <name>` | `--server`, `--ca-file` |
-| `opendustpan collection create <namespace>/<name>` | `--server`, `--ca-file` |
-| `opendustpan collection list <namespace>` | `--server`, `--ca-file` |
-| `opendustpan placement add <namespace>` | `--server`, `--ca-file`, `--tool`, `--project`, `--stack`, `--collection`, `--position` |
-| `opendustpan placement list <namespace>` | `--server`, `--ca-file` |
-| `opendustpan placement delete <namespace> <rule-id>` | `--server`, `--ca-file` |
-| `opendustpan runner pools list --namespace <namespace>` | `--server`, `--ca-file`, `--namespace`, `--output` |
-| `opendustpan backup` | `--server`, `--ca-file` |
-| `opendustpan backup check --backup <id>` | `--server`, `--ca-file`, `--backup` |
-| `opendustpan restore --backup <id>` | `--server`, `--ca-file`, `--backup`, `--check-only`, `--force` |
-| `opendustpan store check --target <blobs|backup>` | `--server`, `--ca-file`, `--target` |
+| `opendustpan namespace create <name>` | `--server`, `--ca-file`, `--allow-tls12` |
+| `opendustpan collection create <namespace>/<name>` | `--server`, `--ca-file`, `--allow-tls12` |
+| `opendustpan collection list <namespace>` | `--server`, `--ca-file`, `--allow-tls12` |
+| `opendustpan placement add <namespace>` | `--server`, `--ca-file`, `--allow-tls12`, `--tool`, `--project`, `--stack`, `--collection`, `--position` |
+| `opendustpan placement list <namespace>` | `--server`, `--ca-file`, `--allow-tls12` |
+| `opendustpan placement delete <namespace> <rule-id>` | `--server`, `--ca-file`, `--allow-tls12` |
+| `opendustpan runner pools list --namespace <namespace>` | `--server`, `--ca-file`, `--allow-tls12`, `--namespace`, `--output` |
+| `opendustpan backup` | `--server`, `--ca-file`, `--allow-tls12` |
+| `opendustpan backup check --backup <id>` | `--server`, `--ca-file`, `--allow-tls12`, `--backup` |
+| `opendustpan restore --backup <id>` | `--server`, `--ca-file`, `--allow-tls12`, `--backup`, `--check-only`, `--force` |
+| `opendustpan store check --target <blobs|backup>` | `--server`, `--ca-file`, `--allow-tls12`, `--target` |
 | `opendustpan job steps validate <file>` | (none) |
-| `opendustpan upgrade check` | `--server`, `--ca-file` |
-| `opendustpan audit-chain status` | `--server`, `--ca-file` |
+| `opendustpan upgrade check` | `--server`, `--ca-file`, `--allow-tls12` |
+| `opendustpan audit-chain status` | `--server`, `--ca-file`, `--allow-tls12` |
 | `opendustpan audit-chain approve` | (none) |
 | `opendustpan health` | `--listen`, `--tls-cert` |
 | `opendustpan key generate` | `--out` |

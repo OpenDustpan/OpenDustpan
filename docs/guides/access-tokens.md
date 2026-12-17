@@ -289,7 +289,7 @@ token has. The server writes the reason in the audit log: see
 
 ## Expiry warnings
 
-Before a token expires, the server gives a warning in three places:
+Check for an expiry warning in the API, the CLI or the console:
 
 - The `expiryWarning` field of the token. The value is `soon` when 14 days or
   less are left, and `imminent` when 3 days or less are left. Otherwise it is
@@ -299,9 +299,20 @@ Before a token expires, the server gives a warning in three places:
   not set for the bootstrap administrator token or for a console session.
 - The CLI prints one warning for each command when the header is present. The
   warning does not name the token.
+- In the console, open **Access tokens**. The banner lists active tokens
+  that expire within 14 days. Select **Expiring** to see
+  the matching rows. If the count starts with “At least”, more tokens are
+  on the next page.
 
-This release does not send an email or a console banner about an expiring token.
-To find the tokens that expire soon, list them with `status=expiring`.
+To find your active tokens that expire within 14 days, use
+`GET /api/dustpan/v1/me/tokens?status=expiring`. Check `expiresInDays` and
+`expiryWarning` for each token. If the answer has a nonempty `nextPageToken`,
+pass it as `pageToken` with the same filter to see the next page.
+
+This release does not send an email. If the access tokens page in the console
+cannot load the warning banner, use the same request to check your tokens.
+
+An administrator can list expiring tokens across the server:
 
 ```sh
 curl -s -H "Authorization: Bearer $TOKEN" \

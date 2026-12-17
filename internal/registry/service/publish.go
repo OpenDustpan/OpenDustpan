@@ -68,13 +68,13 @@ func (s *Service) Stage(ctx context.Context, c *Caller, ns namespace.Name, body 
 
 	s.sweepStaging(ctx, view, rec.ID)
 
-	m := newMeasure(body, s.maxFile)
+	m := newMeasure(body, s.RequestBytes())
 
 	if putErr := view.Put(ctx, key, m); putErr != nil {
 		s.dropStaged(ctx, view, key)
 
 		if errors.Is(putErr, ErrTooLarge) {
-			return Staged{}, ErrTooLarge
+			return Staged{}, s.UploadTooLarge()
 		}
 
 		return Staged{}, fmt.Errorf("store the staged file: %w", putErr)
@@ -83,14 +83,14 @@ func (s *Service) Stage(ctx context.Context, c *Caller, ns namespace.Name, body 
 	// Defense in depth: the reader stops the write at the limit. This check stays
 	// so that a store that ignores the error of the reader cannot keep a file above
 	// the limit, and an empty file never becomes a release.
-	if m.n > s.maxFile || m.n == 0 {
+	if m.n > s.RequestBytes() || m.n == 0 {
 		s.dropStaged(ctx, view, key)
 
 		if m.n == 0 {
 			return Staged{}, fmt.Errorf("%w: the file is empty", ErrBadRequest)
 		}
 
-		return Staged{}, ErrTooLarge
+		return Staged{}, s.UploadTooLarge()
 	}
 
 	return Staged{Token: token, SHA256: m.sum(), Size: m.n}, nil
@@ -443,7 +443,7 @@ func stagedKeys(id namespace.ID, files []StagedFile) ([]measured, error) {
 // dropped before the next file is read, so the memory holds at most one
 // archive.
 func (s *Service) measureAll(ctx context.Context, view *blob.Scoped, files []measured) error {
-	return s.measureAllWith(ctx, view, files, (*measured).read)
+	return s.measureAllWith(ctx, view, files, s.readProvider)
 }
 
 // readFunc reads the bytes of one staged file from r, at most limit bytes, and
@@ -478,9 +478,9 @@ func (s *Service) limitOf(role FileRole) int64 {
 	case RoleSignature:
 		return MaxSignatureBytes
 	case RoleArchive:
-		return s.maxFile
+		return s.RequestBytes()
 	case RoleManifest:
-		return maxManifestBytes
+		return s.limits.ManifestBytes()
 	default:
 		return 0
 	}
@@ -516,14 +516,14 @@ func (s *Service) measureOne(ctx context.Context, view *blob.Scoped, f *measured
 	return nil
 }
 
-// read reads the bytes of f from r, at most limit bytes, and hashes them while
+// readProvider reads the bytes of f from r, at most limit bytes, and hashes them while
 // it reads. It keeps the bytes of a checksums file, a signature file and a
 // manifest file. It unpacks a provider archive at once, keeps the facts and
 // the error of the unpack, and drops the bytes of the archive, so the publish
 // holds at most one archive in memory. It returns ErrTooLarge past the limit,
 // registry.ErrInvalid for a manifest file past the limit, and
 // registry.ErrBadArchive for an archive that is not a zip file.
-func (f *measured) read(r io.Reader, limit int64) error {
+func (s *Service) readProvider(f *measured, r io.Reader, limit int64) error {
 	held, m, err := f.readHeld(r, limit)
 	if err != nil {
 		return err
@@ -545,7 +545,7 @@ func (f *measured) read(r io.Reader, limit int64) error {
 
 	// The unpack error waits for the check of the release, which reports it
 	// after the signature check, as for the other checks of the archive set.
-	f.facts, f.unpackErr = unpackProviderArchive(held)
+	f.facts, f.unpackErr = unpackProviderArchive(held, s.limits)
 	f.sum, f.size = m.sum(), m.n
 	return nil
 }
@@ -653,7 +653,7 @@ func (s *Service) check(
 		return registry.Release{}, factsErr
 	}
 
-	protocols, err := releaseProtocols(req.Protocols, sorted.manifest)
+	protocols, err := releaseProtocols(req.Protocols, sorted.manifest, s.limits.ManifestBytes())
 	if err != nil {
 		return registry.Release{}, err
 	}
@@ -727,12 +727,12 @@ func checkManifestSum(manifest *measured, sums map[string]string) (map[string]st
 // same versions as a set with duplicates ignored, or the publish is refused
 // with registry.ErrInvalid. Without a manifest file, they are the stated
 // protocols; the check of the release refuses an empty list.
-func releaseProtocols(stated []string, manifest *measured) ([]string, error) {
+func releaseProtocols(stated []string, manifest *measured, limit int64) ([]string, error) {
 	if manifest == nil {
 		return slices.Clone(stated), nil
 	}
 
-	protocols, err := manifestProtocols(manifest.Name, manifest.bytes)
+	protocols, err := manifestProtocols(manifest.Name, manifest.bytes, limit)
 	if err != nil {
 		return nil, err
 	}

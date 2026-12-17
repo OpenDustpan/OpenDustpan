@@ -547,3 +547,9 @@ func LockAlert(ev *LockEvents, scope, name string, lock NameLock, at time.Time) 
 
 	return n
 }
+
+// NameLockRowCounter counts stored name lock rows across all scopes.
+type NameLockRowCounter interface {
+	// CountNameLockRows returns the row count or a read error. It defines no sentinel error.
+	CountNameLockRows(ctx context.Context) (int64, error)
+}

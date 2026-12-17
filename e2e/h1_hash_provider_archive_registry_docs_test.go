@@ -18,7 +18,7 @@ import (
 const publishGuidePage = "docs/guides/registry-publish.md"
 
 // TestRegistryPublishGuideCommands reads the sh blocks of the publish guide and
-// sends the request of each curl command to the test server: four uploads, a
+// sends the request of each curl command to the test server: a limits read, four uploads, a
 // publish that the server refuses because the stated protocols differ from the
 // manifest file, four uploads again, and the publish that works. Then the real OpenTofu CLI runs
 // the init command of the guide. The test changes only the host, the namespace,
@@ -82,8 +82,13 @@ func publishGuideCommands(t *testing.T) []guideCurl {
 		}
 	}
 
-	if len(commands) != 10 {
-		t.Fatalf("%s holds %d curl commands, want 10", publishGuidePage, len(commands))
+	if len(commands) != 11 {
+		t.Fatalf("%s holds %d curl commands, want 11", publishGuidePage, len(commands))
+	}
+
+	const limitsURL = "https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/limits"
+	if commands[0].method != http.MethodGet || commands[0].url != limitsURL {
+		t.Fatalf("%s must read the publish limits before the first upload", publishGuidePage)
 	}
 
 	return commands

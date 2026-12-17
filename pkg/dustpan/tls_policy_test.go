@@ -7,12 +7,17 @@ import (
 	"crypto/x509"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/cli"
 	"opendustpan.org/opendustpan/pkg/dustpan"
+	"opendustpan.org/opendustpan/pkg/setting"
+	"opendustpan.org/opendustpan/pkg/setting/settingtest"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
@@ -258,4 +263,42 @@ func negotiatedProtocol(t *testing.T, pool *x509.CertPool, addr string, protos [
 	}
 
 	return tlsConn.ConnectionState().NegotiatedProtocol
+}
+
+func TestTLSSettingsAPI(t *testing.T) {
+	t.Parallel()
+	const key = "tls.allowTLS12"
+	const destinations = "tls.tls12Destinations"
+	static := settingtest.StaticMap{
+		key:          {Source: setting.SourceFlag, Value: "true", By: "--allow-tls12"},
+		destinations: {Source: setting.SourceFlag, Value: "ldap.example:636", By: "--tls12-destinations"},
+	}
+	p := newPorts(t)
+	opts := append(fullServerOptions(t, p.st, p.blobs, p.authn),
+		dustpan.WithSettings(p.st.SettingStore(), cli.SettingDeclarations(), static),
+		dustpan.WithIdempotencyStore(p.st.Idempotency(testWrapper(t))),
+	)
+	srv, err := dustpan.NewServer(opts...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(startedHandler(t, srv))
+	t.Cleanup(ts.Close)
+
+	doc, etag := readSettings(t, ts.URL)
+	for name, want := range map[string]any{key: true, destinations: "ldap.example:636"} {
+		item := itemOf(t, doc, name)
+		if item.Value != want || item.Source != "flag" || item.DatabaseLayer {
+			t.Fatalf("%s = %+v, want %v from flag with no database layer", name, item, want)
+		}
+	}
+
+	status, body := patchSettings(t, ts.URL, etag, `{"tls.allowTLS12":false}`)
+	if status != http.StatusConflict || !strings.Contains(body, `"errorCode":"settings.static-only"`) {
+		t.Fatalf("PATCH = %d %s, want 409 settings.static-only", status, body)
+	}
+	after, _ := readSettings(t, ts.URL)
+	if itemOf(t, after, key) != itemOf(t, doc, key) || after.Revision != doc.Revision {
+		t.Fatal("refused patch changed the TLS setting or revision")
+	}
 }

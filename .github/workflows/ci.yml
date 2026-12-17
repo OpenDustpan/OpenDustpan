@@ -391,7 +391,7 @@ jobs:
         # The Go test cache does not see the image. The digest makes sure that
         # the image changes only in a commit, not under cached test results. The
         # scheduled uncached run tests each new digest.
-        image: postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336
+        image: public.ecr.aws/docker/library/postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336
         env:
           POSTGRES_PASSWORD: postgres
         # A fixed port keeps DUSTPAN_TEST_POSTGRES_URL the same from job to job,
@@ -441,7 +441,7 @@ jobs:
       # only for this job and holds only test objects. A pull request from a
       # fork gets no repository secret, so a secret would skip the suite there.
       rustfs:
-        image: rustfs/rustfs:1.0.4@sha256:ed9210d6411d77ffceb70d94b964a3cb7d225983368bc25bebe01e995293dcc2
+        image: ghcr.io/rustfs/rustfs:1.0.4@sha256:ed9210d6411d77ffceb70d94b964a3cb7d225983368bc25bebe01e995293dcc2
         env:
           RUSTFS_ACCESS_KEY: dustpan-test
           RUSTFS_SECRET_KEY: dustpan-test-secret
@@ -489,7 +489,7 @@ jobs:
       - name: The S3 suite ran and passed
         shell: bash
         run: |
-          go test -count=1 -run '^TestConformance$' -v ./pkg/blob/s3/ | tee "$RUNNER_TEMP/s3-suite.log"
+          go test -race -count=1 -run '^TestConformance$' -v ./pkg/blob/s3/ | tee "$RUNNER_TEMP/s3-suite.log"
           if ! grep -q -E -x -- '--- PASS: TestConformance \([0-9.]+s\)' "$RUNNER_TEMP/s3-suite.log"; then
             echo "pkg/blob/s3 TestConformance did not pass" >&2
             exit 1
@@ -779,7 +779,7 @@ jobs:
     services:
       postgres:
         # The same image as the go job.
-        image: postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336
+        image: public.ecr.aws/docker/library/postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336
         env:
           POSTGRES_PASSWORD: postgres
         ports: [ "5432:5432" ]
@@ -1078,7 +1078,7 @@ jobs:
         # The Go test cache does not see the image. The digest makes sure that
         # the image changes only in a commit, not under cached test results. The
         # scheduled uncached run tests each new digest.
-        image: postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336
+        image: public.ecr.aws/docker/library/postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336
         env:
           POSTGRES_PASSWORD: postgres
         # A fixed port keeps DUSTPAN_TEST_POSTGRES_URL the same from job to job,
@@ -1114,6 +1114,13 @@ jobs:
           path: |
             ~/.cache/opendustpan-e2e
           key: e2e-clis-pinned-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('e2e/tool.go') }}
+      # Only the shard running TestOutputReadPaths populates this cache.
+      # Never cache PULUMI_HOME. The fetcher verifies the archive on reuse.
+      - name: Cache the pinned Pulumi terraform plugin
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/opendustpan-e2e/pulumi-plugins
+          key: e2e-pulumi-terraform-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('e2e/terraform_plugin.go') }}
       - name: Use the test times of main
         env:
           TIMES: ${{ needs.test-times.outputs.e2e }}

@@ -118,7 +118,70 @@ func runTokenExpiryOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 		t.Fatalf("answer to the far token has %s %q (%v), want none", expiryHeader, resp.Header.Get(expiryHeader), err)
 	}
 
+	checkExpiringOwnList(ctx, t, env)
 	checkCLIExpiryWarning(ctx, t, env, soon.Secret, far.Secret)
+}
+
+// checkExpiringOwnList reads the warning with a personal token. The token
+// used for the request has 60 days left and must stay out of the list.
+func checkExpiringOwnList(ctx context.Context, t *testing.T, env *e2e.Env) {
+	t.Helper()
+
+	var person e2ePrincipal
+	principalCall(ctx, t, env, principalStep{
+		http.MethodPost, "/api/server/principals",
+		`{"subject":"` + e2e.SignInSubject("expiry-warning") + `","kind":"person"}`, http.StatusCreated,
+	}, &person)
+
+	session := env.FreshSession(ctx, t, person.ID)
+	create := func(name string, lifetime time.Duration) e2e.PersonalToken {
+		expires := time.Now().Add(lifetime).UTC().Format(time.RFC3339)
+		status, body := session(e2e.SessionRequest{
+			Method: http.MethodPost, Path: "/api/dustpan/v1/me/tokens",
+			Body: `{"name":"` + name + `","expiresAt":"` + expires + `"}`,
+		})
+		if status != http.StatusCreated {
+			t.Fatalf("create %s token = %d, want 201", name, status)
+		}
+
+		var tok e2e.PersonalToken
+		if err := json.Unmarshal([]byte(body), &tok); err != nil || tok.ID == "" || tok.Secret == "" {
+			t.Fatalf("decode %s token: %v", name, err)
+		}
+
+		return tok
+	}
+
+	soon := create("soon", 10*24*time.Hour)
+	far := create("far", 60*24*time.Hour)
+
+	status, body, err := env.ServerAPIStatusAs(
+		ctx,
+		far.Secret,
+		http.MethodGet,
+		"/api/dustpan/v1/me/tokens?status=expiring",
+		"",
+	)
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("list expiring own tokens = %d, %v, want 200", status, err)
+	}
+
+	type warningToken struct {
+		ID      string `json:"id"`
+		Warning string `json:"expiryWarning"`
+	}
+	var page struct {
+		Tokens        []warningToken `json:"tokens"`
+		NextPageToken string         `json:"nextPageToken"`
+	}
+	if err := json.Unmarshal([]byte(body), &page); err != nil {
+		t.Fatalf("decode expiring own tokens: %v", err)
+	}
+
+	if len(page.Tokens) != 1 || page.Tokens[0].ID != soon.ID || page.Tokens[0].Warning != "soon" ||
+		page.NextPageToken != "" {
+		t.Fatalf("expiring own tokens = %+v, want only %s with warning soon", page, soon.ID)
+	}
 }
 
 // TestTokenExpiryEnforcement proves, through the server and the Pulumi CLI on

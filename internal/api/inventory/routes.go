@@ -142,6 +142,9 @@ func (h *Handler) optionalRoutes() []Route {
 
 	if h.outputSharing != nil {
 		routes = append(routes, h.outputSharingRoutes()...)
+		if h.outputSharing.Rules() != nil {
+			routes = append(routes, h.sharingRuleRoutes()...)
+		}
 	}
 
 	if h.outputs != nil {
