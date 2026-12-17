@@ -8208,7 +8208,13 @@ SELECT i.namespace, i.tool, i.name, i.unit_id, i.display_name, i.last_changed_ms
        cl.holder AS collection_manual_holder, cl.reason AS collection_manual_reason,
        cl.since_ms AS collection_manual_since_ms,
        nl.holder AS namespace_manual_holder, nl.reason AS namespace_manual_reason,
-       nl.since_ms AS namespace_manual_since_ms
+       nl.since_ms AS namespace_manual_since_ms,
+       CAST(COALESCE(w.queued_since_ms, 0) AS INTEGER) AS queued_since_ms,
+       CAST(COALESCE(w.approval_since_ms, 0) AS INTEGER) AS approval_since_ms,
+       CAST(w.queued_since_ms IS NOT NULL AS INTEGER) AS has_queued,
+       CAST(w.approval_since_ms IS NOT NULL AS INTEGER) AS has_approval,
+       COALESCE(ns.id, '') AS unit_namespace_id,
+       COALESCE(w.namespace_id, '') AS wait_namespace_id
 FROM inventory AS i
 LEFT JOIN collection_members AS m ON m.unit_id = i.unit_id
 LEFT JOIN collections AS c ON c.namespace = m.namespace AND c.name_key = m.collection_key
@@ -8216,7 +8222,20 @@ LEFT JOIN manual_locks AS ul ON ul.kind = 'unit' AND ul.object_id = i.unit_id
 LEFT JOIN manual_locks AS cl ON cl.kind = 'collection' AND cl.object_id = c.id
 LEFT JOIN namespaces AS ns ON ns.name = i.namespace
 LEFT JOIN manual_locks AS nl ON nl.kind = 'namespace' AND nl.object_id = ns.id
-WHERE i.unit_id = ?
+LEFT JOIN (
+    SELECT j.namespace_id, j.unit_id,
+           CAST(MIN(CASE WHEN j.state = 'queued' THEN j.state_changed_at_ms END) AS INTEGER) AS queued_since_ms,
+           CAST(MIN(CASE WHEN j.state = 'awaiting-approval' THEN j.state_changed_at_ms END) AS INTEGER) AS approval_since_ms
+    FROM jobs AS j
+    WHERE j.unit_id = ?1
+      AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired')
+      AND j.state IN ('queued', 'awaiting-approval')
+    GROUP BY j.namespace_id, j.unit_id
+    -- Defense in depth: the join binds the job group to the namespace of its
+    -- unit. The adapter refuses a job group of another namespace too. The
+    -- binding stays so that a change of the adapter cannot skip it.
+) AS w ON w.namespace_id = ns.id AND w.unit_id = i.unit_id
+WHERE i.unit_id = ?1
 `
 
 type GetInventoryEntryByUnitIDRow struct {
@@ -8246,6 +8265,12 @@ type GetInventoryEntryByUnitIDRow struct {
 	NamespaceManualHolder   sql.NullString
 	NamespaceManualReason   sql.NullString
 	NamespaceManualSinceMs  sql.NullInt64
+	QueuedSinceMs           int64
+	ApprovalSinceMs         int64
+	HasQueued               int64
+	HasApproval             int64
+	UnitNamespaceID         string
+	WaitNamespaceID         string
 }
 
 // One live unit by its stable ID, which is unique in the installation.
@@ -8279,6 +8304,12 @@ func (q *Queries) GetInventoryEntryByUnitID(ctx context.Context, unitID string) 
 		&i.NamespaceManualHolder,
 		&i.NamespaceManualReason,
 		&i.NamespaceManualSinceMs,
+		&i.QueuedSinceMs,
+		&i.ApprovalSinceMs,
+		&i.HasQueued,
+		&i.HasApproval,
+		&i.UnitNamespaceID,
+		&i.WaitNamespaceID,
 	)
 	return i, err
 }
@@ -18262,7 +18293,13 @@ SELECT i.namespace, i.tool, i.name, i.unit_id, i.display_name, i.last_changed_ms
        cl.holder AS collection_manual_holder, cl.reason AS collection_manual_reason,
        cl.since_ms AS collection_manual_since_ms,
        nl.holder AS namespace_manual_holder, nl.reason AS namespace_manual_reason,
-       nl.since_ms AS namespace_manual_since_ms
+       nl.since_ms AS namespace_manual_since_ms,
+       CAST(COALESCE(w.queued_since_ms, 0) AS INTEGER) AS queued_since_ms,
+       CAST(COALESCE(w.approval_since_ms, 0) AS INTEGER) AS approval_since_ms,
+       CAST(w.queued_since_ms IS NOT NULL AS INTEGER) AS has_queued,
+       CAST(w.approval_since_ms IS NOT NULL AS INTEGER) AS has_approval,
+       COALESCE(ns.id, '') AS unit_namespace_id,
+       COALESCE(w.namespace_id, '') AS wait_namespace_id
 FROM inventory AS i
 LEFT JOIN collection_members AS m ON m.unit_id = i.unit_id
 LEFT JOIN collections AS c ON c.namespace = m.namespace AND c.name_key = m.collection_key
@@ -18270,7 +18307,24 @@ LEFT JOIN manual_locks AS ul ON ul.kind = 'unit' AND ul.object_id = i.unit_id
 LEFT JOIN manual_locks AS cl ON cl.kind = 'collection' AND cl.object_id = c.id
 LEFT JOIN namespaces AS ns ON ns.name = i.namespace
 LEFT JOIN manual_locks AS nl ON nl.kind = 'namespace' AND nl.object_id = ns.id
-WHERE i.namespace = ?
+LEFT JOIN (
+    SELECT j.namespace_id, j.unit_id,
+           CAST(MIN(CASE WHEN j.state = 'queued' THEN j.state_changed_at_ms END) AS INTEGER) AS queued_since_ms,
+           CAST(MIN(CASE WHEN j.state = 'awaiting-approval' THEN j.state_changed_at_ms END) AS INTEGER) AS approval_since_ms
+    FROM jobs AS j
+    -- Defense in depth: the join below binds each job group to the namespace
+    -- of its unit, and the adapter refuses a job group of another namespace.
+    -- This filter stays so that a change of the join cannot skip it.
+    WHERE j.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = ?1)
+      AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired')
+      AND j.state IN ('queued', 'awaiting-approval')
+    GROUP BY j.namespace_id, j.unit_id
+    -- Defense in depth: the join binds the job group to the namespace of its
+    -- unit. The subquery keeps the jobs of one namespace, and the adapter
+    -- refuses a job group of another namespace. The binding stays so that a
+    -- change of the subquery cannot skip it.
+) AS w ON w.namespace_id = ns.id AND w.unit_id = i.unit_id
+WHERE i.namespace = ?1
 ORDER BY i.tool, i.name
 `
 
@@ -18301,6 +18355,12 @@ type ListInventoryRow struct {
 	NamespaceManualHolder   sql.NullString
 	NamespaceManualReason   sql.NullString
 	NamespaceManualSinceMs  sql.NullInt64
+	QueuedSinceMs           int64
+	ApprovalSinceMs         int64
+	HasQueued               int64
+	HasApproval             int64
+	UnitNamespaceID         string
+	WaitNamespaceID         string
 }
 
 func (q *Queries) ListInventory(ctx context.Context, namespace string) ([]ListInventoryRow, error) {
@@ -18339,6 +18399,12 @@ func (q *Queries) ListInventory(ctx context.Context, namespace string) ([]ListIn
 			&i.NamespaceManualHolder,
 			&i.NamespaceManualReason,
 			&i.NamespaceManualSinceMs,
+			&i.QueuedSinceMs,
+			&i.ApprovalSinceMs,
+			&i.HasQueued,
+			&i.HasApproval,
+			&i.UnitNamespaceID,
+			&i.WaitNamespaceID,
 		); err != nil {
 			return nil, err
 		}

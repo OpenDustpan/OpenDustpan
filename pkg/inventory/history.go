@@ -58,6 +58,8 @@ type Change struct {
 // collection in a row may be out of date, and the entry has none.
 func (c Change) Entry() Entry {
 	return Entry{
+		queuedSince:   time.Time{},
+		approvalSince: time.Time{},
 		LastRelease:   nil,
 		ManualLock:    nil,
 		LastChanged:   c.At,

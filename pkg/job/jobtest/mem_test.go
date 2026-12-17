@@ -453,6 +453,23 @@ func (m *memDB) DamageJobBody(_ context.Context, id job.ID) error {
 	return nil
 }
 
+// SetJobUnitID implements jobtest.Domain. It replaces the unit ID of the
+// stored job with no check. The store in memory has no inventory, so no case
+// that reads the inventory runs on it.
+func (m *memDB) SetJobUnitID(_ context.Context, id job.ID, unitID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	j, ok := m.lookup(id)
+	if !ok {
+		return job.ErrNotFound
+	}
+
+	j.Spec.Unit = j.Spec.Unit.WithUnitID(unitID)
+
+	return nil
+}
+
 // Get implements job.Store.
 func (m *memDB) Get(_ context.Context, id job.ID) (job.Job, error) {
 	m.mu.Lock()
