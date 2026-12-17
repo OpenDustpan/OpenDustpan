@@ -10,9 +10,12 @@ import (
 )
 
 // usagef writes a part of a usage text. flag.FlagSet.Usage returns nothing, so
-// a failed write of the text has no caller to tell.
+// a failed write has no caller to tell. The text goes to stderr, and a write
+// that fails there leaves nothing to report to.
 func usagef(w io.Writer, format string, args ...any) {
-	_, _ = fmt.Fprintf(w, format, args...) //nolint:errcheck // See the comment of usagef.
+	if _, err := fmt.Fprintf(w, format, args...); err != nil {
+		return
+	}
 }
 
 // setServeUsage prints the flags of serve and then the variables that hold a
