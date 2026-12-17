@@ -23,6 +23,15 @@ func dispatcherCases() []suiteCase {
 		{"dispatcher: upstream refuses a state version that is not a final version of the unit", caseUpstreamMismatch},
 		{"dispatcher: upstream refuses an invalid event", caseUpstreamInvalid},
 		{"dispatcher: an error of one follower does not stop the others", caseUpstreamPartial},
+		{"dispatcher: upstream without a runner pool starts no job, and the refusal is audited", caseUpstreamPool},
+		{
+			"dispatcher: upstream passes a denial that wraps a missing pool, and audits no pool refusal",
+			caseUpstreamPoolDenied,
+		},
+		{
+			"dispatcher: a schedule slot without a runner pool starts no job, and the refusal is audited",
+			caseScheduledPool,
+		},
 		{"dispatcher: scheduled starts the plan of one slot once", caseScheduled},
 		{"dispatcher: scheduled refuses a trigger that is off, unknown or not a schedule", caseScheduledRefusals},
 		{"dispatcher: manual starts the plan of any kind for the caller", caseManual},
