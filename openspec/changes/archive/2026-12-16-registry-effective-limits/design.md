@@ -4,7 +4,7 @@ The registry refuses a publish at a request limit and at the unpack limits. The 
 
 ## Decisions
 
-1. **One source for each limit.** Add one NEW value type, `registry.Limits`, in NEW file `pkg/registry/limits.go` with the six limits. The handler, the unpack and the new route read the same value. The route cannot show a value that a check does not use.
+1. **One source for each limit.** Add one NEW value type, `service.Limits`, in NEW file `internal/registry/service/limits.go` with the six limits. It stays out of the SDK because no port names it. The handler, the unpack and the new route read the same value. The route cannot show a value that a check does not use.
 2. **A read route on the namespace.** Add GET .../registry/limits to the route table with the action registry:read, like the other read routes. The answer holds numbers and a unit name for each limit.
 
 ## Structure
@@ -71,14 +71,14 @@ end
 
 ## Contract
 
-NEW in `pkg/registry/limits.go`:
+NEW in `internal/registry/service/limits.go`:
 
 ```go
 // Limits holds the six limits of the registry. Its fields are unexported.
 type Limits struct{ /* six int64 values */ }
 
 // NewLimits returns the limits. It returns an error that wraps ErrInvalid
-// (the sentinel of pkg/registry on main) when a value is zero or less.
+// (the sentinel of pkg/registry) when a value is zero or less.
 func NewLimits(request, unpacked, files, file, expansion, manifest int64) (Limits, error)
 ```
 
