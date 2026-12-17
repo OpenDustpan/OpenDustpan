@@ -775,7 +775,7 @@ func checkNewFinal(t *testing.T, h Harness, rec *Recorder, advanceAt trigger.ID,
 	if !slices.Equal(idsOf(out), []trigger.ID{"f1", "f2"}) {
 		t.Fatalf("outcomes = %+v, want f1 and f2 in order", out)
 	}
-	if want != 0 && (out[0].Job == "" || out[0].Err != nil) {
+	if want != 0 && (len(out) == 0 || out[0].Job == "" || out[0].Err != nil) {
 		t.Fatalf("lost the earlier start: %+v", out)
 	}
 	for i := want; i < len(out); i++ {
