@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/inventory"
 )
@@ -28,12 +29,19 @@ const unitPageColumns = `SELECT i.namespace, i.tool, i.name, i.unit_id, i.displa
        CAST(w.queued_since_ms IS NOT NULL AS INTEGER) AS has_queued,
        CAST(w.approval_since_ms IS NOT NULL AS INTEGER) AS has_approval,
        COALESCE(ns.id, '') AS unit_namespace_id,
-       COALESCE(w.namespace_id, '') AS wait_namespace_id`
+       COALESCE(w.namespace_id, '') AS wait_namespace_id,
+       labels.keys, labels.vals`
 
 // unitPageJoins are the joins of ListInventory after the table of the units.
 // The namespace manual lock is the same for each unit of the page, so the
 // statement reads it once and not once for each row.
 const unitPageJoins = `
+CROSS JOIN LATERAL (
+    SELECT array_agg(l.label_key ORDER BY l.label_key) AS keys,
+           array_agg(l.label_value ORDER BY l.label_key) AS vals
+    FROM inventory_labels AS l
+    WHERE l.unit_id = i.unit_id AND l.namespace = i.namespace
+) AS labels
 LEFT JOIN namespaces AS ns ON ns.name = i.namespace
 LEFT JOIN collection_members AS m ON m.unit_id = i.unit_id
 LEFT JOIN collections AS c ON c.namespace = m.namespace AND c.name_key = m.collection_key
@@ -79,12 +87,6 @@ LEFT JOIN (
 ) AS w ON w.namespace_id = ns.id AND w.unit_id = i.unit_id
 WHERE `
 
-// namespaceLockedQuery reads whether a manual lock covers the namespace, so
-// that each unit of it has the locked state.
-const namespaceLockedQuery = `SELECT EXISTS (
-    SELECT 1 FROM manual_locks AS l JOIN namespaces AS n ON l.kind = 'namespace' AND l.object_id = n.id
-    WHERE n.name = $1)`
-
 // unitLockedFilter keeps the units that have the locked state when no manual
 // lock covers the namespace: a lock, as inventoryLock reads it, or a manual
 // lock on the unit or on its collection. It reads the sources of the lock
@@ -104,90 +106,23 @@ const unitLockedFilter = `i.unit_id IN (
     JOIN collection_members AS cm ON cm.namespace = cc.namespace AND cm.collection_key = cc.name_key
     WHERE cl2.namespace = $1 AND cl2.kind = 'collection')`
 
-// QueryUnits implements inventory.UnitQuerier with one page query and one
-// label query for the units of the page. The filters are in the WHERE clause,
-// so the statement reads only the rows of the page and the rows that the
-// filters skip.
+// QueryUnits reads the page and its labels in one statement, so they share
+// one snapshot without a separate transaction.
 func (s *Store) QueryUnits(ctx context.Context, q inventory.UnitQuery) ([]inventory.Entry, error) {
 	if q.MatchesNothing() {
 		return []inventory.Entry{}, nil
 	}
 
-	var page []inventory.Entry
+	query, args := unitPageQuery(q)
 
-	// One snapshot, so that a restore swap between the two statements cannot
-	// give the units of one state with the labels of another.
-	err := s.inSnapshotConn(ctx, func(tx pgx.Tx) error {
-		var nsLocked bool
-
-		if q.RestrictStates && slices.Contains(q.States, inventory.StateLocked) {
-			err := statementOf(namespaceLockedQuery).queryRow(ctx, tx, q.Namespace.String()).Scan(&nsLocked)
-			if err != nil {
-				return fmt.Errorf("select namespace manual lock: %w", err)
-			}
-		}
-
-		// A manual lock on the namespace locks each unit, so the locked
-		// filter keeps them all and needs no source.
-		if nsLocked {
-			q.RestrictStates = false
-		}
-
-		query, args := unitPageQuery(q)
-
-		var err error
-
-		page, err = queryUnitPage(ctx, s.queries.WithTx(tx), tx, query, args)
-
-		return err
-	})
+	rows, err := statementOf(query).query(ctx, s.reads, args...)
 	if err != nil {
-		return nil, err
-	}
-
-	return page, nil
-}
-
-// queryUnitPage runs the page statement and the label statement of QueryUnits
-// on tx.
-func queryUnitPage(ctx context.Context, q *db.Queries, tx pgx.Tx, query string, args []any) ([]inventory.Entry, error) {
-	rows, err := statementOf(query).query(ctx, tx, args...)
-	if err != nil {
-		return nil, fmt.Errorf("select inventory page: %w", err)
+		return nil, fmt.Errorf("select inventory page: %w", readConflict(err))
 	}
 
 	page, err := pgx.CollectRows(rows, scanUnitPageRow)
 	if err != nil {
-		return nil, fmt.Errorf("read inventory page: %w", err)
-	}
-
-	if len(page) == 0 {
-		return []inventory.Entry{}, nil
-	}
-
-	ids := make([]string, len(page))
-	for i := range page {
-		ids[i] = page[i].UnitID
-	}
-
-	labels, err := q.ListInventoryLabelsOfUnits(ctx, ids)
-	if err != nil {
-		return nil, fmt.Errorf("select inventory page labels: %w", err)
-	}
-
-	byUnit := make(map[string]map[string]string, len(page))
-	for i := range page {
-		byUnit[page[i].UnitID] = map[string]string{}
-	}
-
-	for _, l := range labels {
-		if m, ok := byUnit[l.UnitID]; ok {
-			m[l.LabelKey] = l.LabelValue
-		}
-	}
-
-	for i := range page {
-		page[i].Labels = byUnit[page[i].UnitID]
+		return nil, fmt.Errorf("read inventory page: %w", readConflict(err))
 	}
 
 	return page, nil
@@ -260,10 +195,10 @@ func unitPageQuery(q inventory.UnitQuery) (string, []any) {
 	return b.String(), args
 }
 
-// scanUnitPageRow reads one row of the page statement into an entry with no
-// labels.
+// scanUnitPageRow reads one entry and its labels.
 func scanUnitPageRow(row pgx.CollectableRow) (inventory.Entry, error) {
 	var r db.ListInventoryRow
+	var keys, values []string
 
 	err := row.Scan(
 		&r.Namespace, &r.Tool, &r.Name, &r.UnitID, &r.DisplayName, &r.LastChangedMs, &r.Status,
@@ -275,13 +210,29 @@ func scanUnitPageRow(row pgx.CollectableRow) (inventory.Entry, error) {
 		&r.NamespaceManualHolder, &r.NamespaceManualReason, &r.NamespaceManualSinceMs,
 		&r.RunningSinceMs, &r.HasRunning,
 		&r.QueuedSinceMs, &r.ApprovalSinceMs, &r.HasQueued, &r.HasApproval,
-		&r.UnitNamespaceID, &r.WaitNamespaceID,
+		&r.UnitNamespaceID, &r.WaitNamespaceID, &keys, &values,
 	)
 	if err != nil {
 		return inventory.Entry{}, fmt.Errorf("scan inventory page row: %w", err)
 	}
 
-	return inventoryEntry(&r)
+	entry, err := inventoryEntry(&r)
+	if err != nil {
+		return inventory.Entry{}, err
+	}
+
+	// Both arrays come from the same rows in key order. NULL means no labels.
+	if len(keys) != len(values) {
+		return inventory.Entry{}, fmt.Errorf("%w: unit %q has %d label keys and %d values",
+			codec.ErrCorruptRow, r.UnitID, len(keys), len(values))
+	}
+
+	entry.Labels = make(map[string]string, len(keys))
+	for i, key := range keys {
+		entry.Labels[key] = values[i]
+	}
+
+	return entry, nil
 }
 
 // unitStateFilter joins the supported states with OR before the page limit.
@@ -289,7 +240,8 @@ func scanUnitPageRow(row pgx.CollectableRow) (inventory.Entry, error) {
 func unitStateFilter(states []inventory.State) string {
 	var terms []string
 	if slices.Contains(states, inventory.StateLocked) {
-		terms = append(terms, unitLockedFilter)
+		// A manual lock on the namespace covers every unit on the page.
+		terms = append(terms, "nl.holder IS NOT NULL", unitLockedFilter)
 	}
 	if slices.Contains(states, inventory.StateRunning) {
 		terms = append(terms, "w.running_since_ms IS NOT NULL")
