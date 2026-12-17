@@ -49,7 +49,7 @@ type stripped struct {
 // the removal leaves no approver at all (no group, no user, no unit owners),
 // it writes Users with the value gate.NoApprover, so the list is never empty
 // and the approval never widens. It reads each member of the body as raw JSON
-// and changes only approvers.users, so it keeps every other member as it is.
+// and changes only approvers.users and the corresponding approvers.userIds.
 // A body that it cannot read returns errApproverBody.
 func stripBody(body string) (stripped, error) {
 	parsed, err := readApprovers(body)
@@ -63,12 +63,8 @@ func stripBody(body string) (stripped, error) {
 		return stripped{body: body, removed: 0, replaced: false}, nil
 	}
 
-	kept := make([]string, 0, len(users))
-	for _, user := range users {
-		if !principal.IsDevSubject(user) {
-			kept = append(kept, user)
-		}
-	}
+	parsed.keepUsers()
+	kept, ids := parsed.users, parsed.userIDs
 
 	removed := len(users) - len(kept)
 	if removed == 0 {
@@ -82,6 +78,7 @@ func stripBody(body string) (stripped, error) {
 
 	if replaced {
 		kept = []string{gate.NoApprover}
+		ids = nil // No principal has the ID of this placeholder.
 	}
 
 	usersJSON, err := json.Marshal(kept)
@@ -90,6 +87,13 @@ func stripBody(body string) (stripped, error) {
 	}
 
 	approvers["users"] = usersJSON
+
+	if parsed.userIDs != nil {
+		approvers["userIds"], err = json.Marshal(ids)
+		if err != nil {
+			return stripped{}, fmt.Errorf("%w", errApproverBody)
+		}
+	}
 
 	approversJSON, err := json.Marshal(approvers)
 	if err != nil {
@@ -112,6 +116,27 @@ type parsedBody struct {
 	doc       map[string]json.RawMessage
 	approvers map[string]json.RawMessage
 	users     []string
+	userIDs   []string
+}
+
+// keepUsers keeps each user and its ID at the same index. Older bodies
+// have no IDs.
+func (p *parsedBody) keepUsers() {
+	users := p.users[:0]
+	ids := p.userIDs[:0]
+
+	for i, user := range p.users {
+		if principal.IsDevSubject(user) {
+			continue
+		}
+
+		users = append(users, user)
+		if p.userIDs != nil {
+			ids = append(ids, p.userIDs[i])
+		}
+	}
+
+	p.users, p.userIDs = users, ids
 }
 
 // readApprovers decodes the body, its approvers member and the users of it.
@@ -138,7 +163,7 @@ func readApprovers(body string) (parsedBody, error) {
 		return out, nil
 	}
 
-	approvers, err := strictObject(raw, "groups", "users", "unitOwners")
+	approvers, err := strictObject(raw, "groups", "users", "userIds", "unitOwners")
 	if err != nil {
 		return parsedBody{}, err
 	}
@@ -149,6 +174,18 @@ func readApprovers(body string) (parsedBody, error) {
 		if err := json.Unmarshal(usersRaw, &out.users); err != nil {
 			return parsedBody{}, fmt.Errorf("%w", errApproverBody)
 		}
+	}
+
+	if ids, has := approvers["userIds"]; has {
+		if err := json.Unmarshal(ids, &out.userIDs); err != nil {
+			return parsedBody{}, fmt.Errorf("%w", errApproverBody)
+		}
+	}
+
+	// Defense in depth: a backup can bypass the checks at save. Without
+	// matching lengths the strip cannot identify the ID of each dev user.
+	if out.userIDs != nil && len(out.userIDs) != len(out.users) {
+		return parsedBody{}, fmt.Errorf("%w", errApproverBody)
 	}
 
 	return out, nil

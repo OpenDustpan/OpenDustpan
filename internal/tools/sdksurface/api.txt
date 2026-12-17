@@ -5133,6 +5133,7 @@ func pkg/store/storetest.RunControlMinimumRunner(t *testing.T, h pkg/store/store
 func pkg/store/storetest.RunCoverConcurrent(t *testing.T, newStore pkg/store/storetest.CoverConcurrentFactory)
 func pkg/store/storetest.RunDelegation(t *testing.T, newStore pkg/store/storetest.DelegationFactory)
 func pkg/store/storetest.RunDevData(t *testing.T, newStore pkg/store/storetest.DevDataFactory)
+func pkg/store/storetest.RunDevStripUserIDsLockstep(t *testing.T, newStore pkg/store/storetest.DevDataFactory)
 func pkg/store/storetest.RunDrift(t *testing.T, newBackend func(t *testing.T) pkg/store/storetest.DriftBackend)
 func pkg/store/storetest.RunEnterBusy(t *testing.T, newStore pkg/store/storetest.BusyFactory)
 func pkg/store/storetest.RunEventSealing(t *testing.T, newStore pkg/store/storetest.EventSealFactory)
