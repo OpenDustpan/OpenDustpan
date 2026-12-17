@@ -2202,3 +2202,29 @@ func TestListAgentPrincipalsKeepsOnlyTheCeilingGrants(t *testing.T) {
 		}
 	}
 }
+
+func TestHousekeepingReservedSubject(t *testing.T) {
+	t.Parallel()
+	h := newPrincipalHandler(t, newTestPrincipals(t))
+	for _, c := range []apiCall{
+		{method: http.MethodPost, path: "/api/server/principals", body: `{"subject":"housekeeping:x","kind":"person"}`, want: http.StatusBadRequest},
+		{method: http.MethodPost, path: "/api/server/principals", body: `{"subject":"housekeeping:token-sweep","kind":"service"}`, want: http.StatusBadRequest},
+		{method: http.MethodDelete, path: "/api/server/principals/prn-housekeeping-token-sweep", body: "", want: http.StatusBadRequest},
+	} {
+		status, body := call(t, h, c)
+		if status != c.want || !strings.Contains(body, "principal.reserved-subject") ||
+			!strings.Contains(body, "reserved subject") {
+			t.Errorf("%s %s: status %d, want reserved subject", c.method, c.path, status)
+		}
+	}
+}
+
+func TestNamespaceHousekeepingReservedSubject(t *testing.T) {
+	t.Parallel()
+	f := newAccessFixture(t)
+	const path = "/api/server/namespaces/acme/principals"
+	for _, body := range []string{`{"subject":"housekeeping:x"}`, `{"subject":"HOUSEKEEPING:token-sweep"}`} {
+		f.as(t, "bob", apiCall{http.MethodPost, path, body, http.StatusForbidden}, nil)
+		f.as(t, "alice", apiCall{http.MethodPost, path, body, http.StatusBadRequest}, nil)
+	}
+}

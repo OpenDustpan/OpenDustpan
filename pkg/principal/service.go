@@ -844,6 +844,15 @@ func (s *Service) SignInPrincipal(ctx context.Context, e audit.Entry, in SignInI
 		return Principal{}, false, err
 	}
 
+	// Defense in depth: validation and the store check new records only.
+	// Refuse the reserved subject before a lookup can return an existing row.
+	if err := refuseHousekeepingSubject(in.Subject); err != nil {
+		return Principal{}, false, err
+	}
+	if in.Source == SourceBuiltin {
+		return Principal{}, false, fmt.Errorf("%w: a sign-in cannot use the source builtin", ErrReservedSubject)
+	}
+
 	return s.signIn(ctx, e, in, Principal.Validate)
 }
 
@@ -1249,6 +1258,12 @@ func (s *Service) removeStoredPrincipal(
 	}
 
 	if err = refuseNamespaceServiceSubject(p.Subject); err != nil {
+		return fmt.Errorf("delete principal %q: %w", id, err)
+	}
+
+	// Defense in depth: the namespace route does not call DeletePrincipal.
+	// Refuse a changed row before the store checks its source again.
+	if err = refuseBuiltinPrincipal(p); err != nil {
 		return fmt.Errorf("delete principal %q: %w", id, err)
 	}
 
