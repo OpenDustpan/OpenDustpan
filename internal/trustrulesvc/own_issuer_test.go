@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/trustrulesvc"
-	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/trustrule"
 )
@@ -30,7 +29,7 @@ func ownFixture(t *testing.T, own trustrulesvc.OwnIssuer) fixture {
 	t.Helper()
 
 	store := &fakeStore{created: nil, entries: nil, deleted: nil}
-	authz := &grants{allow: []identity.Action{identity.ActionPrincipalManageTokens}, checked: nil, err: nil}
+	authz := writerGrants()
 	people := fakePrincipals{"prn-worker": principalOf("prn-worker", principal.KindService, "acme")}
 
 	reach := &fakeReach{checked: nil, err: nil}
