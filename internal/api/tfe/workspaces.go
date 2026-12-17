@@ -695,7 +695,7 @@ func (h *Handler) workspaceDocument(
 
 	relation := relationship{Data: nil}
 
-	current, err := h.workspaces.Current(ctx, ws.ID)
+	current, err := h.currentStateForCaller(ctx, p, ws.ID)
 	switch {
 	case err == nil:
 		relation.Data = &relationshipRef{ID: current.ID.String(), Type: stateVersionType}

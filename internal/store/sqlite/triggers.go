@@ -10,6 +10,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/internal/store/triggerstore"
+	"opendustpan.org/opendustpan/internal/triggerlimit"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -315,4 +316,53 @@ func (x triggerTx) MoveNextSlot(
 	}
 
 	return n > 0, nil
+}
+
+// Limits reads both caps in the same statement.
+func (x triggerTx) Limits(ctx context.Context) (map[string]string, error) {
+	rows, err := x.q.TriggerLimits(
+		ctx,
+		db.TriggerLimitsParams{
+			ScopeID:   serverScopeID,
+			UnitKey:   triggerlimit.UnitKey,
+			SourceKey: triggerlimit.SourceKey,
+		},
+	)
+	if err != nil {
+		return nil, fmt.Errorf("read trigger limits: %w", err)
+	}
+	values := make(map[string]string, len(rows))
+	for _, row := range rows {
+		values[row.Key] = row.Value
+	}
+	return values, nil
+}
+
+// CountUnit implements triggerstore.PutTx.
+func (x triggerTx) CountUnit(ctx context.Context, u graph.Unit) (int64, error) {
+	n, err := x.q.CountTriggersOfUnit(
+		ctx,
+		db.CountTriggersOfUnitParams{Namespace: u.Namespace.String(), UnitTool: u.Tool, UnitID: u.ID},
+	)
+	if err != nil {
+		return 0, fmt.Errorf("count unit triggers: %w", err)
+	}
+	return n, nil
+}
+
+// CountFollowers implements triggerstore.PutTx.
+func (x triggerTx) CountFollowers(ctx context.Context, u graph.Unit) (int64, error) {
+	n, err := x.q.CountTriggerFollowers(
+		ctx,
+		db.CountTriggerFollowersParams{
+			Namespace:       u.Namespace.String(),
+			SourceNamespace: u.Namespace.String(),
+			SourceTool:      u.Tool,
+			SourceUnitID:    u.ID,
+		},
+	)
+	if err != nil {
+		return 0, fmt.Errorf("count source followers: %w", err)
+	}
+	return n, nil
 }

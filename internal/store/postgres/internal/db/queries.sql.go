@@ -2637,6 +2637,54 @@ func (q *Queries) CountStoreChecksEndedSince(ctx context.Context, arg CountStore
 	return count, err
 }
 
+const countTriggerFollowers = `-- name: CountTriggerFollowers :one
+SELECT count(*) FROM triggers AS t
+JOIN namespaces AS n ON n.id = t.namespace_id
+WHERE n.name = $1 AND t.kind = 'follows'
+  AND t.source_namespace = $2 AND t.source_tool = $3
+  AND t.source_unit_id = $4
+`
+
+type CountTriggerFollowersParams struct {
+	Namespace       string
+	SourceNamespace string
+	SourceTool      string
+	SourceUnitID    string
+}
+
+// Count saved followers, including disabled ones, before adding an edge.
+func (q *Queries) CountTriggerFollowers(ctx context.Context, arg CountTriggerFollowersParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countTriggerFollowers,
+		arg.Namespace,
+		arg.SourceNamespace,
+		arg.SourceTool,
+		arg.SourceUnitID,
+	)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countTriggersOfUnit = `-- name: CountTriggersOfUnit :one
+SELECT count(*) FROM triggers AS t
+JOIN namespaces AS n ON n.id = t.namespace_id
+WHERE n.name = $1 AND t.unit_tool = $2 AND t.unit_id = $3
+`
+
+type CountTriggersOfUnitParams struct {
+	Namespace string
+	UnitTool  string
+	UnitID    string
+}
+
+// Disabled rows still occupy a slot. Count before adding a new ID.
+func (q *Queries) CountTriggersOfUnit(ctx context.Context, arg CountTriggersOfUnitParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countTriggersOfUnit, arg.Namespace, arg.UnitTool, arg.UnitID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countTrustRulesInNamespace = `-- name: CountTrustRulesInNamespace :one
 SELECT COUNT(*) FROM trust_rules WHERE namespace = $1
 `
@@ -29019,6 +29067,43 @@ type TouchStackParams struct {
 func (q *Queries) TouchStack(ctx context.Context, arg TouchStackParams) error {
 	_, err := q.db.Exec(ctx, touchStack, arg.UpdatedAtMs, arg.ID)
 	return err
+}
+
+const triggerLimits = `-- name: TriggerLimits :many
+SELECT key, value FROM settings
+WHERE scope_id = $1 AND (key = $2 OR key = $3)
+`
+
+type TriggerLimitsParams struct {
+	ScopeID   string
+	UnitKey   string
+	SourceKey string
+}
+
+type TriggerLimitsRow struct {
+	Key   string
+	Value string
+}
+
+// One statement reads a consistent pair even during an installation PATCH.
+func (q *Queries) TriggerLimits(ctx context.Context, arg TriggerLimitsParams) ([]TriggerLimitsRow, error) {
+	rows, err := q.db.Query(ctx, triggerLimits, arg.ScopeID, arg.UnitKey, arg.SourceKey)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TriggerLimitsRow
+	for rows.Next() {
+		var i TriggerLimitsRow
+		if err := rows.Scan(&i.Key, &i.Value); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const tryLockSweep = `-- name: TryLockSweep :one

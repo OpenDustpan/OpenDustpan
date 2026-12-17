@@ -387,7 +387,7 @@ func backupScenarios() map[string]headertest.Scenario {
 			t.Cleanup(func() { close(gate) })
 
 			fix := newRestoreFixtureOver(t, stores, &gatedRestoreTarget{
-				inner: stores.target, gate: gate, reads: atomic.Int32{},
+				inner: stores.target, gate: gate, reached: nil, reads: atomic.Int32{},
 			})
 
 			doc := startRestore(t, fix.handler, `{"backupID":"`+backupID.String()+`"}`)

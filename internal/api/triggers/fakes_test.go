@@ -175,15 +175,21 @@ type fakeStore struct {
 	mu       sync.Mutex
 	triggers map[trigger.ID]trigger.Trigger
 	writes   int
+	// putErr, when set, is the error of each Put, as a store refusal.
+	putErr error
 }
 
 func newStore() *fakeStore {
-	return &fakeStore{mu: sync.Mutex{}, triggers: map[trigger.ID]trigger.Trigger{}, writes: 0}
+	return &fakeStore{mu: sync.Mutex{}, triggers: map[trigger.ID]trigger.Trigger{}, writes: 0, putErr: nil}
 }
 
 func (s *fakeStore) Put(_ context.Context, t trigger.Trigger, _ namespace.Fence, _ audit.Entry) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if s.putErr != nil {
+		return s.putErr
+	}
 
 	if old, ok := s.triggers[t.ID]; ok && (old.Unit != t.Unit || old.Kind != t.Kind) {
 		return fmt.Errorf("%w: a trigger keeps its unit and its kind", trigger.ErrInvalid)

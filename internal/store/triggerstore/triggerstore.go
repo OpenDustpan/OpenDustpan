@@ -389,6 +389,14 @@ type Tx interface {
 	Now(ctx context.Context) (time.Time, error)
 }
 
+// PutTx reads trigger counts and limits under the same namespace fence as the save.
+type PutTx interface {
+	Tx
+	Limits(ctx context.Context) (map[string]string, error)
+	CountUnit(ctx context.Context, unit graph.Unit) (int64, error)
+	CountFollowers(ctx context.Context, source graph.Unit) (int64, error)
+}
+
 // ApplyPut writes t in tx, stamped with at. It refuses a replace that changes
 // the unit or the kind, reads the enabled follows triggers of the namespace in
 // tx, applies trigger.CheckCycle, and writes the row. It returns
@@ -398,7 +406,7 @@ type Tx interface {
 // dispatcher starts a plan for that row, so it is no edge of the graph, and one
 // bad row must not stop each save of the namespace. onSkip, when set, gets each
 // such row, for a log entry. Get and List still fail closed for the row.
-func ApplyPut(ctx context.Context, tx Tx, t trigger.Trigger, at time.Time, onSkip func(Row)) error {
+func ApplyPut(ctx context.Context, tx PutTx, t trigger.Trigger, at time.Time, onSkip func(Row)) error {
 	old, found, err := tx.Find(ctx, t.Unit.Namespace, t.ID)
 	if err != nil {
 		return err
@@ -406,6 +414,17 @@ func ApplyPut(ctx context.Context, tx Tx, t trigger.Trigger, at time.Time, onSki
 
 	if found && (old.UnitTool != t.Unit.Tool || old.UnitID != t.Unit.ID || old.Kind != string(t.Kind)) {
 		return fmt.Errorf("%w: a trigger keeps its unit and its kind", trigger.ErrInvalid)
+	}
+
+	var prev *trigger.Trigger
+
+	if found {
+		stored := Stored(old)
+		prev = &stored
+	}
+
+	if limitErr := checkLimits(ctx, tx, t, prev); limitErr != nil {
+		return limitErr
 	}
 
 	rows, err := tx.EnabledFollows(ctx, t.Unit.Namespace)
@@ -417,13 +436,6 @@ func ApplyPut(ctx context.Context, tx Tx, t trigger.Trigger, at time.Time, onSki
 
 	if cycleErr := trigger.CheckCycle(existing, t); cycleErr != nil {
 		return fmt.Errorf("put trigger: %w", cycleErr)
-	}
-
-	var prev *trigger.Trigger
-
-	if found {
-		stored := Stored(old)
-		prev = &stored
 	}
 
 	// The first slot comes from the clock of the store, and not from the time of

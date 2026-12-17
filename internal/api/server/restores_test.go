@@ -396,14 +396,20 @@ func TestRestoreRoutesDeclareRestoreAction(t *testing.T) {
 // manifest at the start of the restore, which refuse a dev backup at once.
 // It honors ctx, so a test that never opens the gate still ends.
 type gatedRestoreTarget struct {
-	inner blob.Store
-	gate  chan struct{}
-	reads atomic.Int32
+	inner   blob.Store
+	gate    chan struct{}
+	reached chan struct{} // optional signal on the first blocked read
+	reads   atomic.Int32
 }
 
 func (g *gatedRestoreTarget) Get(ctx context.Context, key blob.Key) (io.ReadCloser, error) {
-	if g.reads.Add(1) <= 2 {
+	n := g.reads.Add(1)
+	if n <= 2 {
 		return g.inner.Get(ctx, key)
+	}
+
+	if n == 3 && g.reached != nil {
+		close(g.reached)
 	}
 
 	select {
@@ -464,7 +470,7 @@ func TestStartRestoreAnswersAcceptedAndSecondConflicts(t *testing.T) {
 	fix := newRestoreFixtureOver(
 		t,
 		stores,
-		&gatedRestoreTarget{inner: stores.target, gate: gate, reads: atomic.Int32{}},
+		&gatedRestoreTarget{inner: stores.target, gate: gate, reached: nil, reads: atomic.Int32{}},
 	)
 
 	status, startBody := serveRestore(

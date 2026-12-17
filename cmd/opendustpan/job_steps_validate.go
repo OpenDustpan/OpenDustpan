@@ -220,7 +220,7 @@ func readStepsFile(path string) ([]byte, error) {
 // each bad step.
 func refuseSteps(steps []job.Step) error {
 	setErr := job.ValidateStepSet(steps)
-	if setErr != nil && namesValid(steps) {
+	if setErr != nil && !badNameFirst(steps) {
 		return &stepInvalidError{text: setErr.Error()}
 	}
 
@@ -249,15 +249,25 @@ func refuseSteps(steps []job.Step) error {
 	return errors.Join(refused...)
 }
 
-// namesValid reports whether every step passes the name rule. When they do,
-// a failed set rule is the count, the unique name or the total bytes, and no
-// step owns that error.
-func namesValid(steps []job.Step) bool {
-	for i := range steps {
-		if job.ValidateStepName(steps[i].Name) != nil {
-			return false
-		}
+// badNameFirst reports whether the first failure of ValidateStepSet belongs
+// to one step. The count takes precedence over all names, and a duplicate
+// takes precedence over a later malformed name. Total bytes come last.
+func badNameFirst(steps []job.Step) bool {
+	if len(steps) > job.MaxSteps {
+		return false
 	}
 
-	return true
+	seen := make(map[string]bool, len(steps))
+	for i := range steps {
+		name := steps[i].Name
+		if job.ValidateStepName(name) != nil {
+			return true
+		}
+		if seen[name] {
+			return false
+		}
+		seen[name] = true
+	}
+
+	return false
 }
