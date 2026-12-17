@@ -31,6 +31,14 @@ as `at`. Do not subtract one millisecond: two versions can have the same
 starts again with the versions of that millisecond, so drop each version
 whose `id` you already have.
 
+## Read state during an apply
+
+When a job token has an accepted claim, the workspace response points to the
+version the plan used. The `current-state-version` relationship and the
+current state endpoint return the same version ID. If another job commits
+first, the claim still points to its original base. A reader without a claim
+sees the latest version.
+
 ## Check the audit log
 
 Send a GET request with the same header. Replace `clm-example` with the
