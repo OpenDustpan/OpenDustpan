@@ -549,6 +549,13 @@ linters:
         - pattern: ^http\.Request\.(Header|Form|PostForm|MultipartForm|RequestURI|Trailer|FormValue|PostFormValue|FormFile|ParseForm|ParseMultipartForm|MultipartReader|UserAgent|Referer|Cookie|Cookies|CookiesNamed|BasicAuth)$
           pkg: ^net/http$
           msg: Read the query through apidesc.QueryOf and the headers through apidesc.Header, which allow only the declared names.
+        # The client certificate of the TLS handshake is an identity. Only
+        # the token exchange reads it, and it checks the chain against the
+        # trust bundle of the namespace. The exclusion below allows the
+        # exchange handler alone.
+        - pattern: ^tls\.ConnectionState\.(PeerCertificates|VerifiedChains)$
+          pkg: ^crypto/tls$
+          msg: Only internal/api/trustrules reads the client certificate of the handshake.
         # One definition of the hidden-character check (see internal/ident).
         - pattern: ^unicode\.(IsControl|C|Cc|Cf|Other|Zl|Zp|Categories)$
           pkg: ^unicode$
@@ -805,6 +812,10 @@ linters:
         linters:
           - forbidigo
         text: through apidesc
+      - path: ^internal/api/trustrules/[^/]+\.go$
+        linters:
+          - forbidigo
+        text: reads the client certificate of the handshake
       # The one definition of the hidden-character check, and the tests that
       # build hostile input, may name the unicode categories.
       - path: (^internal/ident/|_test\.go$)

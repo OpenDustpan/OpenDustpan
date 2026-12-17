@@ -12,19 +12,23 @@ import (
 // capabilitiesPath is the route of the capabilities document.
 const capabilitiesPath = "/api/dustpan/v1/capabilities"
 
+// AuditSinkMaxLagSeconds is the oldest pending age allowed by readiness, in seconds.
+const AuditSinkMaxLagSeconds = 300
+
 // apiVersion is the version of the tool-neutral API that this server speaks.
 const apiVersion = "v1"
 
 // capabilitiesResponse is the capabilities document on the wire. A caller
 // with no sign-in gets APIVersion only, so a client can check the version
-// before a person signs in. InstallationKind and StateWriteGates need a
+// before a person signs in. All other fields need a
 // signed-in caller with the action caller:read on the caller.
 //
 // Contract: never remove or rename these fields.
 type capabilitiesResponse struct {
-	APIVersion       string               `json:"apiVersion"`
-	InstallationKind string               `json:"installationKind,omitempty"`
-	StateWriteGates  *stateWriteGatesBody `json:"stateWriteGates,omitempty"`
+	AuditSinkMaxLagSeconds int                  `json:"auditSinkMaxLagSeconds,omitempty"`
+	APIVersion             string               `json:"apiVersion"`
+	InstallationKind       string               `json:"installationKind,omitempty"`
+	StateWriteGates        *stateWriteGatesBody `json:"stateWriteGates,omitempty"`
 }
 
 // stateWriteGatesBody is the effective value of the state.write gates on the
@@ -53,10 +57,17 @@ func (h *Handler) capabilitiesRoutes() []Route {
 // caller gets the document with no installation kind.
 func (h *Handler) capabilities(w http.ResponseWriter, r *http.Request, _ identity.Principal, _ identity.Object) {
 	ctx := r.Context()
-	doc := capabilitiesResponse{APIVersion: apiVersion, InstallationKind: "", StateWriteGates: nil}
+	doc := capabilitiesResponse{
+		APIVersion: apiVersion, InstallationKind: "", StateWriteGates: nil,
+		AuditSinkMaxLagSeconds: 0,
+	}
 
 	if h.mayReadCaller(r) {
 		doc.InstallationKind = h.installationKind().String()
+
+		if h.auditSinks != nil {
+			doc.AuditSinkMaxLagSeconds = AuditSinkMaxLagSeconds
+		}
 
 		if h.stateWrite.Mode != "" {
 			doc.StateWriteGates = &stateWriteGatesBody{

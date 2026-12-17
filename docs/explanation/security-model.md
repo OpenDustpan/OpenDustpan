@@ -368,8 +368,18 @@ Encryption of a whole backup is not decided.
 
 ## Transport
 
-- **TLS.** `--tls-cert` and `--tls-key` turn on HTTPS, with TLS 1.2 or later.
-  OpenTofu needs HTTPS.
+- **TLS.** `--tls-cert` and `--tls-key` turn on HTTPS. The default minimum
+  is TLS 1.3. Use `--allow-tls12` to also accept TLS 1.2. OpenTofu needs HTTPS.
+- **Client certificates.** The mTLS token exchange does not work yet. The
+  server refuses each exchange with 401. The listener of the server does not
+  request a client certificate, so the exchange gets no certificate and
+  answers `mtls.no-client-certificate`. The server also has no revocation
+  source yet. When the exchange gets a certificate that chains to the trust
+  bundle of the namespace, it cannot check the revocation status, so it
+  answers `mtls.revocation-unknown` and issues no token. A forwarded
+  certificate header does not count. The audit log records each refusal. When
+  many refusals come in one window, the first one gets a denied entry and the
+  later ones are recorded as a count. A certificate alone never grants access.
 - **Plain HTTP.** `serve` refuses to start with plain HTTP on an address that
   is not loopback. It starts there in three cases. The server has its own
   TLS. Or `--public-url` is an `https` URL, which says that a proxy in front

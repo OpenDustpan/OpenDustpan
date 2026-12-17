@@ -4077,6 +4077,7 @@ func pkg/durable/durabletest.Run(t *testing.T, newHarness pkg/durable/durabletes
 func pkg/durable/durabletest.RunHeartbeats(t *testing.T, newHarness pkg/durable/durabletest.HeartbeatFactory)
 func pkg/durable/durabletest.RunSchedules(t *testing.T, newHarness pkg/durable/durabletest.ScheduleFactory)
 func pkg/dustpan.AllComponents() pkg/dustpan.Components
+func pkg/dustpan.CheckPostgreSQLTransport(dsn string) error
 func pkg/dustpan.FreshGuard(b *pkg/dustpan.BuiltinStore) (pkg/freshstep.Guard, error)
 func pkg/dustpan.HighestMinimumBinaryVersion(values []string) (string, error)
 func pkg/dustpan.IsDevBuildVersion(version string) bool
@@ -4176,6 +4177,7 @@ func pkg/dustpan.WithStoreAllowWideFileMode() pkg/dustpan.StoreOption
 func pkg/dustpan.WithStoreBinaryVersion(version string) pkg/dustpan.StoreOption
 func pkg/dustpan.WithStoreInstallationKind(kind pkg/installation.Kind) pkg/dustpan.StoreOption
 func pkg/dustpan.WithStoreLogger(logger *log/slog.Logger) pkg/dustpan.StoreOption
+func pkg/dustpan.WithStoreTLSPolicy(policy pkg/tlspolicy.Policy) pkg/dustpan.StoreOption
 func pkg/dustpan.WithTLS(certFile string, keyFile string) pkg/dustpan.Option
 func pkg/dustpan.WithTLSPolicy(p pkg/tlspolicy.Policy) pkg/dustpan.Option
 func pkg/dustpan.WithTriggerStore(st pkg/trigger.Store) pkg/dustpan.Option
@@ -7729,6 +7731,7 @@ var pkg/dustpan.ErrStoreMigrationsPending error
 var pkg/dustpan.ErrStoreSchemaBeforeBaseline error
 var pkg/dustpan.ErrStoreSchemaDiverged error
 var pkg/dustpan.ErrStoreServerVersion error
+var pkg/dustpan.ErrStoreTransportFallback error
 var pkg/dustpan.ErrUnknownComponent error
 var pkg/egress.ErrRange error
 var pkg/egress.ErrRangeTooWide error
