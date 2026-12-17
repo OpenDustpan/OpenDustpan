@@ -331,6 +331,8 @@ ended`, `pause ended early` or `batch error`).
 {"lockPrune": {"intervalSeconds": 3600, "ageSeconds": 172800, "maxRows": 10000, "maxEndedLocks": 1000, "maxRunSeconds": 300, "batchPauseMillis": 150}}
 ```
 
+To get an alert when the table grows, [monitor name lock rows](observe.md#monitor-name-lock-rows).
+
 ## Change the own password
 
 A signed-in person changes the own password in the console session, with the

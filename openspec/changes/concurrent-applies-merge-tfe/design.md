@@ -5,8 +5,11 @@ concurrent-applies-merge-core adds the merge to the workspace service: the NEW m
 ## Decisions
 
 1. **Drop-in call (SECURITY).** `uploadState` calls `MergeStateUpload` with the same arguments it gives `Upload` today. The service decides the path from the job stored at create. The handler reads no claim from the request. The upload routes keep the upload scope and their authentication.
-2. **One mapping place.** The four answers go into `classifyInvalidState` of internal/api/tfe/errors.go, next to the existing state-version answers. Each NEW code gets an entry in internal/errcode/catalog_stateversion.go, and `claim.ended` an entry in the NEW file internal/errcode/catalog_claim.go.
+2. **One mapping place.** The four answers go into `classifyMerge` before general conflict handling of internal/api/tfe/errors.go, next to the existing state-version answers. Each NEW code gets an entry in internal/errcode/catalog_stateversion.go, and `claim.ended` an entry in the NEW file internal/errcode/catalog_claim.go.
 3. **JSON rendering upload.** `PUT /api/v2/json-state-uploads/{id}/{token}` stores the JSON rendering only. It takes no merge and keeps its handler with no change.
+
+4. Configure the workspace service with the claim store used by the runner routes. GET /api/v2/workspaces/{id}/current-state-version passes the authenticated job ID to ReadStateForClaim. Scope, action and document stay the same.
+5. Keep the holder, job, version and workspace in the single denial entry after capability verification. A failure to write it answers 500. The shared denial limiter counts repeats. Before verification use the installation denial recorder with subject state-upload-capability and the client limit. Never record the credential.
 
 ## Contract
 

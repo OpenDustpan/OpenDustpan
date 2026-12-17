@@ -101,17 +101,13 @@ func runnerLoopScenario(t *testing.T, env *e2e.Env) {
 	// Allow the request to reach the server before dispatch.
 	<-time.NewTimer(200 * time.Millisecond).C
 	jobID := startLoopJob(t, env)
-	maxWait := time.Second
-	if env.HAEnabled() {
-		maxWait = loopPollWait
-	}
-	claimCtx, stopClaim := context.WithTimeout(t.Context(), maxWait)
-	defer stopClaim()
-	select {
-	case <-rec.claimed:
-	case <-claimCtx.Done():
-		t.Errorf("no claim within %s of dispatch", maxWait)
-	}
+	// The step waits for the end of the loop and not for a time after the
+	// dispatch. The claim of the poll that the start wakes takes many
+	// database round trips, so its time follows the load of the host and not
+	// the wake. The handler tests of the wake set the fallback timer of the
+	// poll above the wait of the poll, so that only the start signal can give
+	// the work there. Here, rec.check requires the work of jobID, and
+	// loopLimit bounds the loop.
 	if err := <-done; err != nil {
 		t.Fatalf("Run = %v, want nil after the context ends", err)
 	}
@@ -282,11 +278,11 @@ func (h httpTransport) Do(ctx context.Context, req *session.Request) (*session.R
 // each renewal and each heartbeat, and closes seen when the server answered
 // 200 to a renewal and to a heartbeat.
 type loopRecorder struct {
-	t                *testing.T
-	inner            httpTransport
-	runnerID         string
-	seen             chan struct{}
-	polling, claimed chan struct{}
+	t        *testing.T
+	inner    httpTransport
+	runnerID string
+	seen     chan struct{}
+	polling  chan struct{}
 
 	mu         sync.Mutex
 	works      []protocol.Work
@@ -302,7 +298,7 @@ func newLoopRecorder(t *testing.T, env *e2e.Env) *loopRecorder {
 
 	return &loopRecorder{
 		t: t, inner: httpTransport{base: env.URL, client: env.BrowserClient(t)}, runnerID: "",
-		seen: make(chan struct{}), polling: make(chan struct{}, 1), claimed: make(chan struct{}, 1),
+		seen: make(chan struct{}), polling: make(chan struct{}, 1),
 		mu: sync.Mutex{}, works: nil, renewals: 0, heartbeats: 0, unsigned: nil, refused: nil, closed: false,
 	}
 }
@@ -349,7 +345,6 @@ func signalLoop(ch chan<- struct{}) {
 func (r *loopRecorder) record(req *session.Request, resp *session.Response) {
 	switch {
 	case req.Path == protocol.PathPoll && resp.Status == http.StatusOK:
-		signalLoop(r.claimed)
 		var w protocol.Work
 		if json.Unmarshal(resp.Body, &w) == nil {
 			r.works = append(r.works, w)

@@ -11,6 +11,8 @@ Changed by:
 - ADR 220 changes decision 2: the item key blob name gets a namespace prefix.
 - ADR 384 extends decision 29: only the built-in role `admin` holds
   `unit:redact`, in the family `redaction`.
+- ADR 420 extends decision 1: an item key stays random. A stream key is a
+  purpose key of the item key.
 
 ## Context
 

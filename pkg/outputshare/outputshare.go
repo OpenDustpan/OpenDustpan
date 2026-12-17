@@ -5,9 +5,8 @@
 //
 // The unit that makes the outputs decides who reads them. A sharing rule is
 // set on the producer: a unit, a collection or a namespace. It names the
-// consumer: a unit, a collection, or the namespace of the producer. A rule can
-// name a unit or a collection of another namespace. It never names a whole
-// other namespace, and it never names a principal. A person reads outputs with
+// consumer: a unit, a collection, or the namespace of the producer. Both sides
+// belong to the same namespace. A rule never names a principal. A person reads outputs with
 // a grant of the action unit:read-outputs, not with a rule. A job token reads
 // outputs only when a rule names the unit of the job and the principal that
 // started the job holds unit:read-outputs on the producer.
@@ -226,10 +225,8 @@ const (
 )
 
 // Consumer is the object whose units read the outputs. It is always a stable
-// reference: a name never decides a match. A unit or a collection of another
-// namespace is the namespace plus the stable ID that the caller gives. The
-// store checks the format of that ID only, because an answer must not tell
-// whether an object of another namespace exists.
+// reference: a name never decides a match. A rule accepts only consumers in the
+// namespace of its producer.
 type Consumer struct {
 	// Kind is the kind of the consumer.
 	Kind ConsumerKind
@@ -290,15 +287,15 @@ type Rule struct {
 	// that it holds at the time of a check.
 	Producer identity.Object
 	// Consumer is the object whose units read the outputs: a unit or a
-	// collection by stable ID, in any namespace, or the namespace of the
-	// producer. A whole other namespace is not valid.
+	// collection by stable ID, or the namespace itself. All belong to the
+	// producer namespace.
 	Consumer Consumer
 }
 
 // Validate returns an error that wraps ErrInvalid when r is not a valid rule.
 // It checks the ID, the kind of the producer, that the producer has its
 // stable ID, and the consumer: an allowlisted kind, a valid namespace and a
-// valid stable ID, and that a namespace consumer is the namespace of the
+// valid stable ID, and that the consumer belongs to the namespace of the
 // producer. It refuses each other kind, so a new kind of object is refused
 // until a decision adds it.
 //
@@ -328,9 +325,9 @@ func (r Rule) Validate() error {
 		return err
 	}
 
-	if r.Consumer.Kind == ConsumerNamespace && r.Consumer.Namespace != r.Producer.Namespace() {
+	if r.CrossNamespace() {
 		return fmt.Errorf(
-			"%w: the consumer %s is another namespace; name a unit or a collection of it", ErrInvalid, r.Consumer,
+			"%w: the consumer %s must be in the producer namespace", ErrInvalid, r.Consumer,
 		)
 	}
 

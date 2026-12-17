@@ -76,7 +76,9 @@ Each quote is copied from the file in `docs/adr/`. The "Changed by" chains and t
 
 ## Open questions
 
-Open questions: none. The questions that this part considered:
+Open questions: none
+
+The questions that this part considered:
 
 - Does the sign-in answer show the version error? No. The method keeps its 503 and its step text, as for each directory error. The log line carries the wrapped error. ADR 399 decision 5 asks for an error that names the destination and the setting. The log line is that error.
 - What is the key of a directory? The `host:port` of the provider URL, with the default port 636 for ldaps and 389 for StartTLS, in lowercase. ADR 399 decision 3: "The host is a lowercase DNS name or an IP literal."

@@ -2,10 +2,8 @@
 # main: three server binaries of one installation behind a round-robin proxy,
 # on PostgreSQL. The steps are a kill during work, a kill during a backup, and
 # the job schedules, next to the full Pulumi and OpenTofu scenarios through the
-# proxy. The run keeps the live blobs and the backup target in a directory that
-# the instances share, because the CI services do not include an S3-compatible
-# server yet. It is slower than the ci.yml e2e job, so pull requests do not run
-# it.
+# proxy. The full suite uses the shared directory. A separate test pauses
+# an upload to MinIO and kills the backup holder during that upload.
 # GitHub sends the failure notification of a scheduled run to the user who
 # last changed the cron line.
 name: e2e-ha-nightly
@@ -38,6 +36,15 @@ jobs:
           --shm-size=1g
           --health-cmd "pg_isready -U postgres"
           --health-interval 5s --health-timeout 5s --health-retries 10
+      # Same image as scripts/bench-s3.sh. These test credentials live
+      # only for this job on the disposable runner.
+      minio:
+        image: cgr.dev/chainguard/minio@sha256:e70b2b1e74d79457f808710483bd726ff364529ca30736eaa15a6ab547d3a5a7
+        command: server /tmp/data
+        env:
+          MINIO_ROOT_USER: dustpan-test
+          MINIO_ROOT_PASSWORD: dustpan-test-secret
+        ports: [ "9000:9000" ]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -86,6 +93,24 @@ jobs:
           # The size of the exit test: 500 MB of checkpoint data in the backup.
           E2E_HA_BACKUP_MB: "500"
         run: make e2e-ha
+      - name: Verify takeover during a paused S3 backup upload
+        shell: bash
+        env:
+          DUSTPAN_TEST_POSTGRES_URL: postgres://postgres:postgres@localhost:${{ job.services.postgres.ports['5432'] }}/postgres?sslmode=disable
+          E2E_INSTANCES: "3"
+          E2E_HA_BACKUP_MB: "500"
+          E2E_BLOBS: s3
+          DUSTPAN_TEST_S3_ENDPOINT: http://127.0.0.1:9000
+          DUSTPAN_TEST_S3_BUCKET: dustpan-ha
+          DUSTPAN_TEST_S3_ACCESS_KEY: dustpan-test
+          DUSTPAN_TEST_S3_SECRET_KEY: dustpan-test-secret
+        run: |
+          curl -fsS --retry 10 --retry-connrefused --retry-delay 2 "$DUSTPAN_TEST_S3_ENDPOINT/minio/health/ready"
+          AWS_ACCESS_KEY_ID="$DUSTPAN_TEST_S3_ACCESS_KEY" AWS_SECRET_ACCESS_KEY="$DUSTPAN_TEST_S3_SECRET_KEY" \
+            aws s3api create-bucket --endpoint-url "$DUSTPAN_TEST_S3_ENDPOINT" --region us-east-1 --bucket "$DUSTPAN_TEST_S3_BUCKET"
+          go test -tags e2e -race -count=1 -timeout 15m -v -run '^TestHaKillBackupTakeover$' ./e2e/ | tee "$RUNNER_TEMP/takeover.log"
+          # Go exits successfully for skipped and missing tests.
+          grep -q '^--- PASS: TestHaKillBackupTakeover ' "$RUNNER_TEMP/takeover.log"
       - name: Show the report
         if: ${{ !cancelled() }}
         run: |

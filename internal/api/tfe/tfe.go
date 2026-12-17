@@ -198,11 +198,28 @@ type StateReader interface {
 	) (workspace.StateDiff, error)
 }
 
+// ClaimUploads binds state reads and uploads to the authenticated job.
+type ClaimUploads interface {
+	// UploadActor reads the holder and job of a pending or finalized version for the denial log.
+	UploadActor(ctx context.Context, id workspace.StateVersionID) (workspace.UploadActor, error)
+	// ReadStateForClaim returns the base for a job with an accepted claim, else the current state.
+	ReadStateForClaim(ctx context.Context, id workspace.ID, job string) (workspace.StateVersion, error)
+	// MergeStateUpload merges a claim-bound upload and stores other uploads unchanged.
+	MergeStateUpload(
+		ctx context.Context,
+		id workspace.StateVersionID,
+		tok token.Token,
+		content io.Reader,
+	) (workspace.StateVersion, error)
+}
+
 // StateWriter is what the state write routes need: declare a version,
 // upload its content and restore an old version. The CLI uploads the state
 // itself and its JSON rendering through separate single-use capabilities
 // minted at creation.
 type StateWriter interface {
+	ClaimUploads
+
 	// BeginStateInCollection declares a new state version for the workspace.
 	// The caller must hold the lock; holder is the subject of the calling
 	// principal. It returns an error that matches collection.ErrNoCollection
@@ -215,14 +232,6 @@ type StateWriter interface {
 		in workspace.NewState,
 		auth workspace.Authority,
 	) (workspace.PendingState, error)
-	// Upload stores the content of a pending state version and makes it
-	// current.
-	Upload(
-		ctx context.Context,
-		id workspace.StateVersionID,
-		tok token.Token,
-		content io.Reader,
-	) (workspace.StateVersion, error)
 	// CheckUpload reports whether the capability tok may upload state version
 	// id now, without reading any body and without writing anything. On
 	// success it also returns the namespace of the workspace of the version.
