@@ -27,17 +27,19 @@ func (s scopeState) clone() scopeState {
 // memStore is a Store in memory. It exists to run the conformance suite
 // against the rules of Change without a database.
 type memStore struct {
-	mu       sync.Mutex
-	scopes   map[setting.Scope]scopeState
-	failover map[namespace.Name]int64
-	entries  map[namespace.Name][]audit.Entry
+	mu        sync.Mutex
+	inherited scopeState
+	scopes    map[setting.Scope]scopeState
+	failover  map[namespace.Name]int64
+	entries   map[namespace.Name][]audit.Entry
 }
 
 var _ setting.Store = (*memStore)(nil)
 
 func newMemStore() *memStore {
 	return &memStore{
-		mu: sync.Mutex{}, scopes: map[setting.Scope]scopeState{}, failover: map[namespace.Name]int64{},
+		mu: sync.Mutex{}, inherited: scopeState{values: nil, revision: 0, digest: ""},
+		scopes: map[setting.Scope]scopeState{}, failover: map[namespace.Name]int64{},
 		entries: map[namespace.Name][]audit.Entry{},
 	}
 }
@@ -61,7 +63,7 @@ func (tx *memTx) Load(_ context.Context, scope setting.Scope) (setting.Stored, e
 		st.values = map[string]string{}
 	}
 
-	return setting.Stored{Values: st.values, Revision: st.revision, Digest: st.digest}, nil
+	return setting.Stored{Values: st.values, Revision: st.revision + tx.offset(scope), Digest: st.digest}, nil
 }
 
 func (tx *memTx) Put(_ context.Context, scope setting.Scope, key, value string, _ int64) error {
@@ -86,7 +88,7 @@ func (tx *memTx) Remove(_ context.Context, scope setting.Scope, key string) erro
 
 func (tx *memTx) SetRevision(_ context.Context, scope setting.Scope, revision int64) error {
 	st := tx.state(scope).clone()
-	st.revision = revision
+	st.revision = revision - tx.offset(scope)
 	tx.scopes[scope] = st
 
 	return nil
@@ -184,6 +186,16 @@ func (m *memStore) Sync(ctx context.Context, digest string) (int64, bool, error)
 	return revision, changed, err
 }
 
+func (m *memStore) SyncInherited(_ context.Context, state string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.inherited.digest != "" && m.inherited.digest != state {
+		m.inherited.revision++
+	}
+	m.inherited.digest = state
+	return nil
+}
+
 // run runs fn in a transaction and commits it when fn succeeds.
 func (m *memStore) run(fn func(tx *memTx) error) error {
 	m.mu.Lock()
@@ -235,4 +247,11 @@ func TestMemoryStoreConformance(t *testing.T) {
 			},
 		}
 	})
+}
+
+func (tx *memTx) offset(scope setting.Scope) int64 {
+	if scope.IsInstallation() {
+		return 0
+	}
+	return tx.s.inherited.revision
 }

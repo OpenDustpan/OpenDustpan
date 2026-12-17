@@ -121,8 +121,9 @@ When the operator locks the switch, the answer includes `ipAllowlist.enabled`
 with `scope: installation`, `source: static` and `locked: true`. The value
 shows whether the operator locked the switch on or off. Only the operator can
 change it. The namespace answer does not include the installation list.
-Read the settings again after a restart. A change to this lock alone does
-not change the namespace revision.
+When a restart adds, changes or clears the lock, each namespace gets a
+new settings revision. If a `PATCH` returns 412, read the settings again
+and use the current `ETag` for `If-Match`.
 
 When the lock is off, each namespace gets an audit entry with the action
 `ip-allowlist.lock-applied` and the state `off`. A new namespace gets the entry
