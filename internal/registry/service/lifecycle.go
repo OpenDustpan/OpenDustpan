@@ -202,16 +202,18 @@ func (s *Service) refuseMove(ctx context.Context, c *Caller, rec namespace.Names
 // the HTTP adapter writes, names the principal that got the URL.
 const fileURLSubject = "registry-file-url"
 
-// refuseSignedFile writes the denied entry of a signed download of a file of the
-// version at addr. The entry goes to the namespace through the denial
+// refuseSignedFile writes the entry of a refused signed download of a file of
+// the version at addr, with outcome and reason. The entry goes to the namespace through the denial
 // limiter: the holder of a signed URL can repeat the request, and the limiter
 // bounds the entries of one window to one, with the count of the others.
 // When the namespace cannot be read, the entry goes to the installation
 // scope. A failed append is logged with a fixed text and counted; the refusal
 // stays the answer.
-func (s *Service) refuseSignedFile(ctx context.Context, addr registry.Address, version, reason string) {
+func (s *Service) refuseSignedFile(
+	ctx context.Context, addr registry.Address, version string, outcome audit.Outcome, reason string,
+) {
 	e := s.serverEntry(nil, serverDenial{
-		action: identity.ActionRegistryRead, outcome: audit.OutcomeDenied, reason: reason, changes: nil,
+		action: identity.ActionRegistryRead, outcome: outcome, reason: reason, changes: nil,
 	})
 	e.Subject = fileURLSubject
 
@@ -219,7 +221,7 @@ func (s *Service) refuseSignedFile(ctx context.Context, addr registry.Address, v
 	if err != nil {
 		s.denyServerLimitedWith(ctx, nil, serverDenial{
 			action:  identity.ActionRegistryRead,
-			outcome: audit.OutcomeDenied,
+			outcome: outcome,
 			reason:  reason,
 			changes: nil,
 		})
