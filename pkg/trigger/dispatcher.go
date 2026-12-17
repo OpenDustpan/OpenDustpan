@@ -87,6 +87,9 @@ func NewDispatcher(cfg DispatcherConfig) (Dispatcher, error) {
 
 // Scheduled implements Dispatcher.
 func (d *dispatcher) Scheduled(ctx context.Context, ns namespace.Name, id ID, slot time.Time) (job.ID, error) {
+	// Defense in depth: IsSlot also refuses the zero time. This check does not
+	// rely on IsSlot or on load: it refuses a zero slot before the store read,
+	// also for a trigger that does not exist.
 	if slot.IsZero() {
 		return "", fmt.Errorf("%w: a schedule slot is not zero", ErrInvalid)
 	}

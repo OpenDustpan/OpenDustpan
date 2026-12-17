@@ -297,6 +297,11 @@ func caseScheduledRefusals(t *testing.T, h Harness, rec *Recorder) {
 	_, err = h.Dispatcher.Scheduled(t.Context(), acme, "s2", time.Time{})
 	wantErr(t, "zero slot", err, trigger.ErrInvalid)
 
+	// The zero slot is refused before the trigger is read, so an unknown
+	// trigger gives ErrInvalid, not ErrNotFound.
+	_, err = h.Dispatcher.Scheduled(t.Context(), acme, "unknown-id", time.Time{})
+	wantErr(t, "zero slot of an unknown trigger", err, trigger.ErrInvalid)
+
 	slot := nextSlot(t, h, "s2")
 	for _, foreign := range []time.Time{slot.Add(time.Minute), slot.Add(time.Nanosecond)} {
 		id, slotErr := h.Dispatcher.Scheduled(t.Context(), acme, "s2", foreign)
