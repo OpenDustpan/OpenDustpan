@@ -57,7 +57,7 @@ func TestClaimSkipsMoveTheMetric(t *testing.T) {
 		t.Fatalf("claim gates: %v", guardErr)
 	}
 
-	seedClaimSkips(t, cfg.durableStore, claimObserverBound)
+	seedClaimSkips(t, cfg.durableStore, claimObserverBound+6)
 
 	_, claimErr := cfg.jobClaimer(guard).Claim(t.Context(), job.ClaimRequest{
 		Owner: "runner-1", Kinds: []durable.Kind{job.KindWriteBack}, MaxVersions: nil, Lease: time.Minute,
@@ -68,7 +68,12 @@ func TestClaimSkipsMoveTheMetric(t *testing.T) {
 	}
 
 	want := "dustpan_job_claim_poll_skipped_total " + strconv.Itoa(claimObserverBound)
-	if got := scrapeClaimObserverMetrics(t, cfg.observed); !strings.Contains(got, want) {
+	got := scrapeClaimObserverMetrics(t, cfg.observed)
+	if !strings.Contains(got, "\ndustpan_runner_poll_skipped_jobs_total 6\n") {
+		t.Fatal("the poll must count only the six candidates after the bound")
+	}
+
+	if !strings.Contains(got, want) {
 		t.Fatalf("the registry does not hold %q:\n%s", want, got)
 	}
 }

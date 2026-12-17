@@ -415,7 +415,8 @@ func sharedStoreOptions(cfg *settings, st builtinStore, jobs job.Store) []Option
 		WithJobStore(jobs),
 		WithJobClaimer(func(g job.GateGuard) job.Claimer {
 			return job.NewClaimer(jobs, st.DurableOperationsPort(), st, g,
-				job.WithClaimerLogger(cfg.logger), job.WithClaimObserver(claimPollSkips(cfg.observed)))
+				job.WithClaimerLogger(cfg.logger), job.WithClaimObserver(claimPollSkips(cfg.observed)),
+				job.WithPollSkipCounter(cfg.observed.AddRunnerPollSkippedJobs))
 		}),
 		WithTriggerStore(st.Triggers()),
 		WithSavedViewStore(st.SavedViews()),

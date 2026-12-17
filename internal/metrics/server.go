@@ -118,6 +118,7 @@ type ServerMetrics struct {
 	gitHost    *Counter
 	gitEvent   *Counter
 	claimSkip  *Counter
+	pollSkip   *Counter
 	mtlsRefuse *Counter
 }
 
@@ -182,6 +183,7 @@ func NewServerMetrics(version string, startedAt time.Time) *ServerMetrics {
 		gitHost:    newGitHostRefusedCounter(reg),
 		gitEvent:   newGitHostEventRejectedCounter(reg),
 		claimSkip:  newClaimPollSkippedCounter(reg),
+		pollSkip:   newPollSkippedJobsCounter(reg),
 		mtlsRefuse: newMtlsRefusedCounter(reg),
 	}
 
@@ -828,6 +830,20 @@ func (m *ServerMetrics) ObserveGitHostEventRejected(reason string) {
 	}
 
 	m.gitEvent.Inc(reason)
+}
+
+func newPollSkippedJobsCounter(reg *Registry) *Counter {
+	counter := reg.NewCounter("dustpan_runner_poll_skipped_jobs_total",
+		"Matching jobs beyond the candidate bound at each runner poll.", nil, 1)
+	counter.Add(0)
+	return counter
+}
+
+// AddRunnerPollSkippedJobs counts matching jobs beyond the poll bound.
+func (m *ServerMetrics) AddRunnerPollSkippedJobs(n int64) {
+	if m != nil && n > 0 {
+		m.pollSkip.Add(uint64(n))
+	}
 }
 
 // newClaimPollSkippedCounter creates dustpan_job_claim_poll_skipped_total in

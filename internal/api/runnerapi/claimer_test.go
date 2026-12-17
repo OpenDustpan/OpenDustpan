@@ -3,12 +3,14 @@ package runnerapi_test
 import (
 	"context"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/internal/metrics"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
@@ -490,5 +492,58 @@ func wantClaimCounts(t *testing.T, claims claimListDoc, accepted string) {
 
 	if acceptedCount != 1 || refusedCount != 1 {
 		t.Fatalf("claims = %+v, want 1 accepted and 1 refused", claims.Claims)
+	}
+}
+
+func TestPollSkipCounterCountsJobsAfterTheBound(t *testing.T) {
+	t.Parallel()
+	for _, b := range backends() {
+		t.Run(b.name, func(t *testing.T) {
+			t.Parallel()
+			checkPollSkipCounter(t, b.open)
+		})
+	}
+}
+
+func checkPollSkipCounter(t *testing.T, open func(t *testing.T) stores) {
+	t.Helper()
+
+	observed := metrics.NewServerMetrics("test", time.Now())
+	e := newEnvWith(t, open, func(s stores) job.Claimer {
+		return job.NewClaimer(s.jobs, s.operations, s.namespaces, jobtest.NoGates{},
+			job.WithPollSkipCounter(observed.AddRunnerPollSkippedJobs))
+	})
+	pool := e.createPool()
+	r := e.newRunner("builder-1")
+	if status, body := r.join(pool, e.joinToken(pool)); status != http.StatusOK {
+		t.Fatalf("join = %d %s, want 200", status, body)
+	}
+
+	// Spread the queue over workspaces to stay below the limit of
+	// open jobs for one workspace.
+	var units [8]identity.Object
+	for i := range units {
+		units[i] = unitOf(t, e.store, e.fence, "network-"+strconv.Itoa(i))
+	}
+
+	// Each successful poll takes one job from the queue.
+	queued := 0
+	for _, tc := range []struct{ matching, want int }{{10, 0}, {64, 0}, {70, 6}, {69, 11}} {
+		for i := queued; i < tc.matching; i++ {
+			dispatchPlan(t, e, pool, units[i%len(units)])
+		}
+		if r.poll(0) == nil {
+			t.Fatal("poll returned no assignment")
+		}
+		queued = tc.matching - 1
+
+		var out strings.Builder
+		if err := observed.Write(&out); err != nil {
+			t.Fatalf("write metrics: %v", err)
+		}
+		want := "dustpan_runner_poll_skipped_jobs_total " + strconv.Itoa(tc.want)
+		if !strings.Contains(out.String(), "\n"+want+"\n") {
+			t.Fatalf("with %d matching jobs, want %q", tc.matching, want)
+		}
 	}
 }

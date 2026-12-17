@@ -4,13 +4,18 @@
 
 ## 1. Failing tests
 
-- [ ] 1.1 Add TestPollSkipCounterCountsJobsAfterTheBound for the 70 and 10 matching job scenarios in runnerapi. The claimer stops at one assignment or 64 skipped operations. It cannot count matching jobs beyond that bound. The existing counter measures examined skips, so 70 queued jobs do not imply six skips.
+- [x] 1.1 TestPollSkipCounterCountsJobsAfterTheBound polls a runner with 10, 64, 70 and 69 matching jobs on SQLite and PostgreSQL. The cumulative samples are 0, 0, 6 and 11.
 - [x] 1.2 TestProbeMetricsRouteListsTheCounter checks the exact zero sample at startup and the updated sample. TestClaimPollCountsBoundSkips covers the bound. TestClaimSkipsMoveTheMetric covers the built-in store observer.
 
 ## 2. Definition of done
 
-- [ ] 2.1 Count unexamined matching jobs after the candidate bound. This needs a store count with the poll eligibility filters. Keep it separate from the existing skipped operations count.
+- [x] 2.1 Count the matching candidates beyond 64 once per job claim attempt. Both stores use the claim filters. The server publishes the unlabeled dustpan_runner_poll_skipped_jobs_total counter from zero. The count excludes failed claims and stays separate from examined skips.
 - [x] 2.1a Publish the zero sample for the existing dustpan_job_claim_poll_skipped_total counter. GET /api/server/metrics accepts a bearer token with server:observe on @server. TestAccountAdministratorCannotReachOperatorActions checks the 403 refusal.
 - [x] 2.2 Document the counter and how to find skipped jobs in the existing metrics reference in docs/guides/observe.md.
 - [ ] 2.3 Agent pre-run (human run-through in person-steps (runner-poll-skip-metric 2.3)): Usability check: an operator finds the counter from the docs page alone. Check: Manual walk of the docs page. Record the transcript in the pull request body.
 - [ ] 2.4 Run the full check. Check: make check with zero findings. Confirmed by: CI (the agent runs the fast checks only).
+
+## 3. Remaining verification
+
+- [ ] 3.1 Drive the runner poll and the metrics read in one end-to-end test. The runner API tests check the registry. A separate server test checks the metrics route.
+- [ ] 3.2 Measure the cost of the count under load. It needs a store read before each claim. The snapshot can differ from the claim if another runner takes work between the two reads. The PostgreSQL count does not lock rows.

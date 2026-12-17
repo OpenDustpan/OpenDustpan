@@ -142,6 +142,7 @@ func Run(t *testing.T, newHarness Factory) {
 		{"claim validates its request", testClaimValidates},
 		{"claim takes only the requested kinds", testClaimKinds},
 		{"a claim skips a version above its limit", testClaimMaxVersions},
+		{"count claim candidates", testCountClaimable},
 		{"concurrent claims of one operation give one claim", testClaimRace},
 		{"a live claim blocks another claim", testLiveClaimBlocks},
 		{"the expiry comes from the clock of the store", testExpiryFromStoreClock},
@@ -343,6 +344,9 @@ func testClaimValidates(t *testing.T, h Harness) {
 		{Owner: ownerA, Kinds: []durable.Kind{kindA}, MaxVersions: nil, Lease: 0, TakeCanceled: false},
 		{Owner: ownerA, Kinds: []durable.Kind{kindA}, MaxVersions: map[durable.Kind]int{kindA: -1}, Lease: longLease, TakeCanceled: false},
 	} {
+		if _, err := s.CountClaimable(t.Context(), req); !errors.Is(err, durable.ErrInvalid) {
+			t.Errorf("CountClaimable(%+v) error = %v, want ErrInvalid", req, err)
+		}
 		if _, err := s.Claim(t.Context(), req); !errors.Is(err, durable.ErrInvalid) {
 			t.Errorf("Claim(%+v) error = %v, want ErrInvalid", req, err)
 		}
@@ -1923,5 +1927,33 @@ func testLocalStarts(t *testing.T, h Harness) {
 	case <-wake:
 		t.Fatal("duplicate start signaled a waiter")
 	default:
+	}
+}
+
+// testCountClaimable checks that the count uses the claim filters and leaves the operations in place.
+func testCountClaimable(t *testing.T, h Harness) {
+	t.Helper()
+	s := h.Open(t, 0)
+	req := claimReq(ownerA, longLease, kindA)
+	req.MaxVersions = map[durable.Kind]int{kindA: 1}
+	mustStart(t, s, "other-kind", kindB)
+	for _, r := range []durable.StartRequest{
+		{Key: "newer", Kind: kindA, Version: 2, Input: nil},
+		durable.StartRequest{Key: "label", Kind: kindA, Version: 1, Input: nil}.WithLabels(map[string]string{"gpu": "yes"}),
+	} {
+		if _, _, err := s.Start(t.Context(), r); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+	}
+	mustStart(t, s, "eligible", kindA)
+	for _, want := range []int64{1, 0} {
+		if n, err := s.CountClaimable(t.Context(), req); err != nil || n != want {
+			t.Fatalf("CountClaimable = %d, %v, want %d", n, err, want)
+		}
+		if want > 0 {
+			if _, err := s.Claim(t.Context(), req); err != nil {
+				t.Fatalf("Claim: %v", err)
+			}
+		}
 	}
 }

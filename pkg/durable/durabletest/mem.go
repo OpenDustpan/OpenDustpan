@@ -399,6 +399,23 @@ func (m *memDB) sorted() []*durable.Operation {
 	return ops
 }
 
+func (s memStore) CountClaimable(_ context.Context, req durable.ClaimRequest) (int64, error) {
+	if err := req.Validate(); err != nil {
+		return 0, err
+	}
+	s.db.mu.Lock()
+	defer s.db.mu.Unlock()
+	now := s.db.clock(s.skew)
+	var n int64
+	for _, op := range s.db.sorted() {
+		due := s.db.due(op, now)
+		if due != notDue && s.db.allows(req, op) && (due != dueTakeover || !op.CancelRequested || req.TakeCanceled) {
+			n++
+		}
+	}
+	return n, nil
+}
+
 func (s memStore) Claim(_ context.Context, req durable.ClaimRequest) (durable.Operation, error) {
 	if err := req.Validate(); err != nil {
 		return durable.Operation{}, err

@@ -3790,6 +3790,20 @@ SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_r
   cancel_requested, cancel_requested_at_ms, not_before_ms, created_at_ms, updated_at_ms, required_labels
 FROM durable_operations WHERE start_key = $1;
 
+-- name: CountClaimableDurableOperations :one
+-- Use the filters of ClaimDurableOperation without taking row locks.
+WITH c AS MATERIALIZED (
+  SELECT FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint AS now_ms
+)
+SELECT COUNT(*) FROM durable_operations o, c
+  WHERE o.kind = ANY(sqlc.arg('kinds')::text[])
+    AND o.version <= (sqlc.arg('max_versions')::bigint[])[array_position(sqlc.arg('kinds')::text[], o.kind)] AND (
+    (o.state = 'pending' AND o.not_before_ms <= c.now_ms)
+    OR (o.state = 'running' AND o.claim_expires_at_ms <= c.now_ms
+      AND (NOT o.cancel_requested OR sqlc.arg('take_canceled')::boolean))
+  )
+    AND o.required_labels::jsonb <@ sqlc.arg('labels')::jsonb;
+
 -- name: CountRunnableDurableOperations :one
 -- The count of operations of one kind that can run now: pending or running.
 -- An approval of an audit chain change reads it in the transaction of its

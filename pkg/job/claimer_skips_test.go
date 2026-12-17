@@ -168,3 +168,35 @@ func claimerNamespace() namespace.Namespace {
 		FailoverVersion: 1, Overrides: namespace.Overrides{Forced: false, Unlocked: false},
 	}
 }
+
+// failedPoll returns a queue over the bound and then fails the claim.
+type failedPoll struct {
+	durable.Store
+}
+
+func (failedPoll) CountClaimable(context.Context, durable.ClaimRequest) (int64, error) {
+	return maxClaimSkips + 1, nil
+}
+
+func (failedPoll) Claim(context.Context, durable.ClaimRequest) (durable.Operation, error) {
+	return durable.Operation{}, context.Canceled
+}
+
+func TestFailedClaimDoesNotCountPollSkips(t *testing.T) {
+	t.Parallel()
+
+	claimer := job.NewClaimer(
+		newNoJobs(),
+		failedPoll{Store: nil},
+		oneNamespace{ns: claimerNamespace()},
+		jobtest.NoGates{},
+		job.WithPollSkipCounter(func(n int64) { t.Errorf("failed claim counted %d skipped jobs", n) }),
+	)
+
+	_, err := claimer.Claim(t.Context(), job.ClaimRequest{
+		Owner: "runner-1", Kinds: []durable.Kind{job.KindWriteBack}, MaxVersions: nil, Lease: time.Minute, Labels: nil,
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Claim = %v, want context.Canceled", err)
+	}
+}
