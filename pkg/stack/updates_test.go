@@ -395,6 +395,32 @@ func (m *memUpdates) PutCheckpoint(ctx context.Context, cp stack.Checkpoint, fen
 	return false, nil
 }
 
+func (m *memUpdates) LatestOutputCheckpoint(_ context.Context, ref stack.Ref) (stack.OutputRow, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var row stack.OutputRow
+	for id := range m.updates {
+		u := m.updates[id]
+		if u.Ref != ref || !u.Mutates() {
+			continue
+		}
+		if u.Status == stack.StatusRunning {
+			row.Running = true
+		}
+		if u.JournalVersion != 0 && (u.Status != stack.StatusSucceeded || u.EndedAt.IsZero()) {
+			continue
+		}
+		if _, ok := m.checkpoints[id]; ok && u.Version > row.Version {
+			row.Version = u.Version
+		}
+	}
+	if row.Version == 0 {
+		return stack.OutputRow{}, stack.ErrNoState
+	}
+	row.StackID = m.stacks[ref].ID
+	return row, nil
+}
+
 func (m *memUpdates) LatestCheckpoint(_ context.Context, ref stack.Ref) (stack.Checkpoint, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

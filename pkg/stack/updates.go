@@ -114,6 +114,21 @@ type SupersededCursor struct {
 	Key     blob.Key
 }
 
+// CheckpointReader selects a saved version and reads its checkpoint metadata.
+type CheckpointReader interface {
+	// LatestOutputCheckpoint returns the highest saved version visible to
+	// output readers and the running flag from one snapshot. It skips
+	// journals that have not succeeded, and returns ErrNoState for no row.
+	LatestOutputCheckpoint(ctx context.Context, ref Ref) (OutputRow, error)
+	// LatestCheckpoint returns the checkpoint of the stack's highest version
+	// that has one, or ErrNoState.
+	LatestCheckpoint(ctx context.Context, ref Ref) (Checkpoint, error)
+	// CheckpointByVersion returns the checkpoint of the stack's update with
+	// the given version, or ErrNoState when no such update exists or it has
+	// no checkpoint. It never falls back to an older version.
+	CheckpointByVersion(ctx context.Context, ref Ref, version int64) (Checkpoint, error)
+}
+
 // CheckpointStore persists checkpoint metadata, one row for each mutating
 // update. Each write of the running update overwrites the row of that update.
 // The content lives in the blob store under the row's blob key. The store
@@ -140,13 +155,7 @@ type CheckpointStore interface {
 	// row names the blob of cp, and the caller may delete that blob, which
 	// holds the key of its own attempt.
 	PutCheckpoint(ctx context.Context, cp Checkpoint, fence namespace.Fence) (known bool, err error)
-	// LatestCheckpoint returns the checkpoint of the stack's highest version
-	// that has one, or ErrNoState.
-	LatestCheckpoint(ctx context.Context, ref Ref) (Checkpoint, error)
-	// CheckpointByVersion returns the checkpoint of the stack's update with
-	// the given version, or ErrNoState when no such update exists or it has
-	// no checkpoint. It never falls back to an older version.
-	CheckpointByVersion(ctx context.Context, ref Ref, version int64) (Checkpoint, error)
+	CheckpointReader
 	// CheckpointByUpdate returns the checkpoint of the stack's update with
 	// the given ID, or ErrNoState when the update saved none. It returns no
 	// sentinel errors for a missing stack or update: both read as no state.

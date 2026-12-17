@@ -8846,6 +8846,42 @@ func (q *Queries) GetLatestDurableHeartbeat(ctx context.Context) (DurableHeartbe
 	return i, err
 }
 
+const getLatestOutputCheckpoint = `-- name: GetLatestOutputCheckpoint :one
+SELECT st.id AS stack_id, u.version,
+    EXISTS (SELECT 1 FROM updates AS active WHERE active.stack_id = st.id
+        AND active.status = 'running' AND active.dry_run = 0 AND active.kind <> 'preview') AS running
+FROM stacks AS st
+JOIN updates AS u ON u.stack_id = st.id
+JOIN checkpoints AS c ON c.stack_id = u.stack_id AND c.update_id = u.id
+WHERE st.namespace = ?1 AND st.project = ?2
+    AND st.name = ?3 AND st.deleted_at_ms IS NULL
+    AND u.status <> 'not started' AND u.dry_run = 0 AND u.kind <> 'preview'
+    AND (u.journal_version = 0 OR (u.status = 'succeeded' AND u.ended_at_ms <> 0))
+ORDER BY u.version DESC
+LIMIT 1
+`
+
+type GetLatestOutputCheckpointParams struct {
+	Namespace string
+	Project   string
+	Name      string
+}
+
+type GetLatestOutputCheckpointRow struct {
+	StackID string
+	Version int64
+	Running bool
+}
+
+// Select the saved version and the running flag in the same snapshot.
+// Ordinary updates publish every save. A journal must finish successfully.
+func (q *Queries) GetLatestOutputCheckpoint(ctx context.Context, arg GetLatestOutputCheckpointParams) (GetLatestOutputCheckpointRow, error) {
+	row := q.db.QueryRowContext(ctx, getLatestOutputCheckpoint, arg.Namespace, arg.Project, arg.Name)
+	var i GetLatestOutputCheckpointRow
+	err := row.Scan(&i.StackID, &i.Version, &i.Running)
+	return i, err
+}
+
 const getLiveClaimOfStateVersion = `-- name: GetLiveClaimOfStateVersion :one
 SELECT c.id, c.base, c.job_id, v.holder
 FROM workspace_claims AS c JOIN state_versions AS v ON v.workspace_id = c.workspace_id AND v.origin_job = c.job_id

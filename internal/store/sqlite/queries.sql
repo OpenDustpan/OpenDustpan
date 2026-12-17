@@ -416,6 +416,22 @@ WHERE c.stack_id = ?
 ORDER BY u.version DESC
 LIMIT 1;
 
+-- name: GetLatestOutputCheckpoint :one
+-- Select the saved version and the running flag in the same snapshot.
+-- Ordinary updates publish every save. A journal must finish successfully.
+SELECT st.id AS stack_id, u.version,
+    EXISTS (SELECT 1 FROM updates AS active WHERE active.stack_id = st.id
+        AND active.status = 'running' AND active.dry_run = 0 AND active.kind <> 'preview') AS running
+FROM stacks AS st
+JOIN updates AS u ON u.stack_id = st.id
+JOIN checkpoints AS c ON c.stack_id = u.stack_id AND c.update_id = u.id
+WHERE st.namespace = sqlc.arg(namespace) AND st.project = sqlc.arg(project)
+    AND st.name = sqlc.arg(name) AND st.deleted_at_ms IS NULL
+    AND u.status <> 'not started' AND u.dry_run = 0 AND u.kind <> 'preview'
+    AND (u.journal_version = 0 OR (u.status = 'succeeded' AND u.ended_at_ms <> 0))
+ORDER BY u.version DESC
+LIMIT 1;
+
 -- name: StackExistsByID :one
 SELECT id FROM stacks WHERE id = ?;
 
