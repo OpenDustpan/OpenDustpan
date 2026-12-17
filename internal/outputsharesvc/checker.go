@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -51,13 +52,14 @@ type CheckerConfig struct {
 // implements outputshare.Checker for a read with the token or the session of a
 // principal. A job reading another unit needs a live job and a sharing rule.
 type Checker struct {
-	jobs       *JobReads
-	authorizer Authorizer
-	states     outputshare.States
-	namespaces NamespaceReader
-	audit      audit.Store
-	logger     *slog.Logger
-	now        func() time.Time
+	directLimit *denylimit.Limiter
+	jobs        *JobReads
+	authorizer  Authorizer
+	states      outputshare.States
+	namespaces  NamespaceReader
+	audit       audit.Store
+	logger      *slog.Logger
+	now         func() time.Time
 }
 
 var _ outputshare.Checker = (*Checker)(nil)
@@ -75,6 +77,9 @@ func NewChecker(cfg CheckerConfig) (*Checker, error) {
 	}
 
 	return &Checker{
+		directLimit: denylimit.New(
+			denylimit.Config{Window: 0, MaxKeys: 0, MaxFlush: 0, MaxKeysPerPrincipal: 0, Now: now},
+		),
 		jobs:       cfg.JobReads,
 		authorizer: cfg.Authorizer,
 		states:     cfg.States,
@@ -239,40 +244,6 @@ var (
 	errStaleState      = errors.New("request is not of the latest state")
 	errClientEncrypted = errors.New("latest state is encrypted by the client")
 )
-
-// recordDenial writes the audit entry of a denial in the namespace of the
-// producer. It never changes the answer: a failed append is logged and the
-// denial stands. A producer namespace that does not exist, and a caller with
-// no subject, get no entry.
-func (c *Checker) recordDenial(ctx context.Context, caller identity.Principal, denied *outputshare.DeniedError) {
-	if caller.Subject == "" {
-		return
-	}
-
-	// The write outlives the request: a canceled request must not lose the
-	// entry of the denial.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), denialWriteTimeout)
-	defer cancel()
-
-	ns, err := c.namespaces.Get(ctx, denied.Producer.Namespace())
-	if errors.Is(err, namespace.ErrNotFound) {
-		return
-	}
-
-	if err != nil {
-		c.logger.WarnContext(ctx, "read namespace for the denial of an output read failed",
-			slog.String("check", denied.Check))
-
-		return
-	}
-
-	entry := c.readEntry(caller, denied.Producer)
-	entry.Reason = denialReasonPrefix + denied.Check
-	if _, err := c.audit.Append(ctx, ns.Fence(), entry); err != nil {
-		c.logger.WarnContext(ctx, "audit entry of the denial of an output read failed",
-			slog.String("check", denied.Check))
-	}
-}
 
 func (c *Checker) readEntry(caller identity.Principal, producer identity.Object) audit.Entry {
 	return audit.Entry{

@@ -97,7 +97,7 @@ type mirrorIndex struct {
 
 // mirrorVersion serves GET /v1/mirror/{hostname}/{namespace}/{type}/{file}
 // for {file} = "<version>.json".
-func (h *Handler) mirrorVersion(w http.ResponseWriter, r *http.Request, _ identity.Principal, obj identity.Object) {
+func (h *Handler) mirrorVersion(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
 	ctx := r.Context()
 
 	// Defense in depth: enforceRegistry checks the host of the request, and
@@ -125,6 +125,15 @@ func (h *Handler) mirrorVersion(w http.ResponseWriter, r *http.Request, _ identi
 	rel, err := h.registry.service.Release(ctx, obj.Namespace(), r.PathValue("type"), version)
 	if err != nil {
 		h.registryServiceError(ctx, w, err)
+
+		return
+	}
+	if rel.State == registry.Revoked {
+		// Defense in depth: the service refuses every file of a revoked version
+		// when the client fetches it (OpenFile). This check stays so that no
+		// signed URL of a revoked version is issued, and the client gets the 409
+		// of the spec here. It does not rely on the file route.
+		h.refuseRevoked(w, r, p, obj, rel.Version)
 
 		return
 	}

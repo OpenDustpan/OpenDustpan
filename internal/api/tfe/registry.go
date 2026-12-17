@@ -427,6 +427,7 @@ type registryVersion struct {
 }
 
 type registryVersions struct {
+	Warnings []string          `json:"warnings,omitempty"`
 	Versions []registryVersion `json:"versions"`
 }
 
@@ -449,7 +450,7 @@ func (h *Handler) registryVersions(w http.ResponseWriter, r *http.Request, _ ide
 		return
 	}
 
-	out := registryVersions{Versions: make([]registryVersion, 0, len(releases))}
+	out := registryVersions{Warnings: nil, Versions: make([]registryVersion, 0, len(releases))}
 
 	for i := range releases {
 		rel := &releases[i]
@@ -463,6 +464,9 @@ func (h *Handler) registryVersions(w http.ResponseWriter, r *http.Request, _ ide
 			v.Platforms = append(v.Platforms, registryPlatform{OS: platform[0], Arch: platform[1]})
 		}
 
+		if rel.State == registry.Deprecated {
+			out.Warnings = append(out.Warnings, "Version "+rel.Version+" is deprecated.")
+		}
 		out.Versions = append(out.Versions, v)
 	}
 
@@ -474,6 +478,8 @@ func (h *Handler) registryVersions(w http.ResponseWriter, r *http.Request, _ ide
 // causes apart.
 func (h *Handler) registryServiceError(ctx context.Context, w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, registry.ErrRevoked):
+		h.writeRegistryError(ctx, w, http.StatusConflict, err.Error(), errcode.RegistryVersionRevoked)
 	case errors.Is(err, registry.ErrNotFound), errors.Is(err, registry.ErrKeyNotFound),
 		errors.Is(err, registry.ErrInvalid), errors.Is(err, namespace.ErrNotFound):
 		h.registryNotFound(ctx, w)
@@ -521,13 +527,22 @@ type gpgPublicKey struct {
 
 // registryDownload serves
 // GET /v1/providers/{namespace}/{type}/{version}/download/{os}/{arch}.
-func (h *Handler) registryDownload(w http.ResponseWriter, r *http.Request, _ identity.Principal, obj identity.Object) {
+func (h *Handler) registryDownload(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
 	ctx := r.Context()
 	ns, name, version := obj.Namespace(), r.PathValue("type"), r.PathValue("version")
 
 	rel, err := h.registry.service.Release(ctx, ns, name, version)
 	if err != nil {
 		h.registryServiceError(ctx, w, err)
+
+		return
+	}
+	if rel.State == registry.Revoked {
+		// Defense in depth: the service refuses every file of a revoked version
+		// when the client fetches it (OpenFile, OpenModuleFile). This check stays
+		// so that no signed URL of a revoked version is issued, and the client
+		// gets the 409 of the spec here. It does not rely on the file route.
+		h.refuseRevoked(w, r, p, obj, rel.Version)
 
 		return
 	}
@@ -562,6 +577,29 @@ func (h *Handler) registryDownload(w http.ResponseWriter, r *http.Request, _ ide
 			{KeyID: keyID(key.Fingerprint), ASCIIArmor: string(key.Armored)},
 		}},
 	})
+}
+
+// registryRevokedCode is the code of the limiter key of a refused download of
+// a revoked version, so that a flood of these refusals cannot hide another
+// cause in the same window.
+const registryRevokedCode = "version-revoked"
+
+// refuseRevoked answers 409 with the code registry.version-revoked for a
+// download document of the revoked version of obj, and writes a denied audit
+// entry for p through the limiter of the guard. The entry names the principal,
+// the namespace and the version, so an operator can see who still requests a
+// revoked version.
+func (h *Handler) refuseRevoked(
+	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, version string,
+) {
+	ctx := r.Context()
+	text := "version " + version + " is revoked"
+
+	h.guard.RecordKeyed(ctx, r, p, refusal.Denial{
+		Action: identity.ActionRegistryRead, Object: obj, Reason: text, ReasonWithin: nil, Window: 0,
+	}, refusal.KeyHint{Code: registryRevokedCode, ByClient: false})
+
+	h.writeRegistryError(ctx, w, http.StatusConflict, text, errcode.RegistryVersionRevoked)
 }
 
 // archiveOf finds the archive of a platform.

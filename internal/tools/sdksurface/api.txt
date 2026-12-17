@@ -3720,6 +3720,7 @@ func (pkg/profile/provider.Type).Valid() bool
 func (pkg/registry.Address).Label() string
 func (pkg/registry.Address).Validate() error
 func (pkg/registry.KeyRecord).Validate() error
+func (pkg/registry.Move).CheckTarget() error
 func (pkg/registry.Move).Validate() error
 func (pkg/registry.Release).FileHashes() []string
 func (pkg/registry.Release).SameContent(other pkg/registry.Release) bool
@@ -8138,6 +8139,7 @@ var pkg/registry.ErrRevoked error
 var pkg/registry.ErrSpoolsBusy error
 var pkg/registry.ErrUntrustedKey error
 var pkg/registry.ErrVersionExists error
+var pkg/registry.ErrYankUnsupported error
 var pkg/reviewrequest.ErrBypass error
 var pkg/reviewrequest.ErrConflict error
 var pkg/reviewrequest.ErrHeadMoved error

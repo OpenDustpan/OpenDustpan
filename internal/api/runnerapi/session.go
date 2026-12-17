@@ -647,9 +647,12 @@ func (h *Handler) openSession(w http.ResponseWriter, r *http.Request, c *call) {
 // launcher of another release cannot open a session for user 0 or for a value
 // that only some readers of JSON accept.
 func (h *Handler) checkStepUser(r *http.Request, c *call) (runner.StepUser, bool, error) {
-	// The decoder of the body takes a key in any letter case, and the last of
-	// two equal keys. A key that is not exactly stepUser, or that comes twice,
-	// is refused, so that no reader of the body sees another value than this one.
+	// A key that is not exactly stepUser, or that comes twice, is refused, so
+	// that no reader of the body sees another value than this one.
+	//
+	// Defense in depth: decodeBody refuses a duplicate key, a key in another
+	// letter case and trailing data too. This check stays so that a body that
+	// reaches here through another decoder cannot carry a second step user.
 	if why := topLevelKeyReason(c.body, "stepUser"); why != runner.StepUserOK {
 		err := fmt.Errorf("%w: the step user key is not valid: %s", runner.ErrInvalid, why)
 
@@ -674,8 +677,7 @@ func (h *Handler) checkStepUser(r *http.Request, c *call) (runner.StepUser, bool
 // key name: a key that is equal to name in letter case only is unknown, and a
 // key that comes twice is a duplicate. For a body that has the key, data after
 // the first JSON value is refused, so that no other reader of the body sees
-// another object than the decoder did. The decoder of the body, which accepts
-// all of these, has already passed it. It returns StepUserOK for a body with at
+// another object than the decoder did. It returns StepUserOK for a body with at
 // most one exact key and no other value after it.
 func topLevelKeyReason(body []byte, name string) runner.StepUserReason {
 	dec := json.NewDecoder(bytes.NewReader(body))

@@ -155,16 +155,54 @@ func runClaimLoop(t *testing.T, env *e2e.Env, rn loopRunner, rec *loopRecorder) 
 func joinLoopRunner(t *testing.T, env *e2e.Env, rec *loopRecorder, poolID string) loopRunner {
 	t.Helper()
 
-	var token string
+	token := makeLoopToken(t, env, poolID)
+	resp, priv := sendLoopJoin(t, env, rec, poolID, token.Token)
+	if resp.Status != http.StatusOK {
+		t.Fatalf("join = %d, want 200", resp.Status)
+	}
 
+	var joined protocol.JoinResponse
+	if err := json.Unmarshal(resp.Body, &joined); err != nil || joined.Runner == "" {
+		t.Fatalf("decode the join answer: %v", err)
+	}
+
+	return loopRunner{id: joined.Runner, key: priv, lease: joined.Lease.Std()}
+}
+
+type loopToken struct {
+	ID    string `json:"id"`
+	Token string `json:"token"`
+}
+
+func makeLoopToken(t *testing.T, env *e2e.Env, poolID string) loopToken {
+	t.Helper()
+
+	var token loopToken
 	env.APIStepA(t.Context(), t, e2e.APIStepSpec{
 		UserAgent: loopAgent, Name: "runner loop: make a join token", Method: http.MethodPost,
 		Path:   "/api/dustpan/v1/namespaces/" + e2e.Namespace + "/runner-pools/" + poolID + "/join-tokens",
 		Body:   "",
 		Want:   http.StatusCreated,
 		Scheme: "token",
-		Check:  func(body string) error { return decodeJoinToken(body, &token) },
+		Check: func(body string) error {
+			if err := json.Unmarshal([]byte(body), &token); err != nil || token.Token == "" || token.ID == "" {
+				return fmt.Errorf("%w: missing join token or ID", errRunnerLoop)
+			}
+
+			return nil
+		},
 	})
+
+	return token
+}
+
+func sendLoopJoin(
+	t *testing.T,
+	env *e2e.Env,
+	rec *loopRecorder,
+	poolID, token string,
+) (*session.Response, ed25519.PrivateKey) {
+	t.Helper()
 
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -192,32 +230,11 @@ func joinLoopRunner(t *testing.T, env *e2e.Env, rec *loopRecorder, poolID string
 	resp, err := joinClient.Send(t.Context(), &session.Request{
 		Method: http.MethodPost, Path: protocol.PathJoin, Body: raw, Header: nil,
 	})
-	if err != nil || resp.Status != http.StatusOK {
-		t.Fatalf("join = %+v, %v; want 200", resp, err)
+	if err != nil {
+		t.Fatalf("send join: %v", err)
 	}
 
-	var joined protocol.JoinResponse
-	if err := json.Unmarshal(resp.Body, &joined); err != nil || joined.Runner == "" {
-		t.Fatalf("decode the join answer: %v", err)
-	}
-
-	return loopRunner{id: joined.Runner, key: priv, lease: joined.Lease.Std()}
-}
-
-// decodeJoinToken puts the token field of the JSON body in token. The error
-// does not hold the body: the body holds the secret of the token.
-func decodeJoinToken(body string, token *string) error {
-	var doc struct {
-		Token string `json:"token"`
-	}
-
-	if err := json.Unmarshal([]byte(body), &doc); err != nil || doc.Token == "" {
-		return fmt.Errorf("%w: the join token answer has no token", errRunnerLoop)
-	}
-
-	*token = doc.Token
-
-	return nil
+	return resp, priv
 }
 
 // loopTicker is the Ticker of the loop in the step: each ticker has the

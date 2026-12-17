@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/tfe"
 	"opendustpan.org/opendustpan/internal/baseurl"
 	"opendustpan.org/opendustpan/internal/outputsharesvc"
+	"opendustpan.org/opendustpan/internal/requestid"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -63,20 +64,34 @@ func outputHandlerWithAuth(
 	auth identity.Authenticator,
 ) *tfe.Handler {
 	t.Helper()
-	return outputHandlerOver(
-		t, authz, checker, auth, olderStateWorkspaces{sensitiveOutputsWorkspaces{stubWorkspaces: stubWorkspaces{}}},
-	)
+	return outputHandlerWithAudit(t, authz, checker, auth, newTestAudit())
 }
 
-// outputHandlerOver returns the output handler over the workspaces port ws.
-func outputHandlerOver(
+func outputHandlerWithAudit(
 	t *testing.T,
 	authz identity.Authorizer,
 	checker outputshare.Checker,
 	auth identity.Authenticator,
-	ws tfe.WorkspaceService,
+	entries *testAudit,
 ) *tfe.Handler {
 	t.Helper()
+	ws := olderStateWorkspaces{sensitiveOutputsWorkspaces{stubWorkspaces: stubWorkspaces{}}}
+	return outputHandlerOver(t, outputPorts{authz: authz, checker: checker, auth: auth, ws: ws, entries: entries})
+}
+
+// outputPorts are the ports of an output handler of the tests.
+type outputPorts struct {
+	authz   identity.Authorizer
+	checker outputshare.Checker
+	auth    identity.Authenticator
+	ws      tfe.WorkspaceService
+	entries *testAudit
+}
+
+// outputHandlerOver returns the output handler over ports.
+func outputHandlerOver(t *testing.T, ports outputPorts) *tfe.Handler {
+	t.Helper()
+	authz, checker, auth, ws, entries := ports.authz, ports.checker, ports.auth, ports.ws, ports.entries
 	handler, err := tfe.NewHandler(tfe.Config{
 		Registry:       nil,
 		Authenticator:  auth,
@@ -87,7 +102,7 @@ func outputHandlerOver(
 		Workspaces:     ws,
 		OutputChecker:  checker,
 		BaseURL:        baseurl.Resolver{},
-		Audit:          newTestAudit(),
+		Audit:          entries,
 		Gate:           nil,
 		MaxStateBytes:  0,
 		OnAuditFailure: nil,
@@ -758,7 +773,9 @@ func TestSharedJobReadChecksTheRuleAfterTheLoad(t *testing.T) {
 			if remove {
 				port = removingWorkspaces{olderStateWorkspaces: ws, removed: removed}
 			}
-			handler := outputHandlerOver(t, auth, checker, jobTokenAuthenticator{}, port)
+			handler := outputHandlerOver(t, outputPorts{
+				authz: auth, checker: checker, auth: jobTokenAuthenticator{}, ws: port, entries: newTestAudit(),
+			})
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, stateRequest(t, target))
 			want := http.StatusOK
@@ -769,6 +786,33 @@ func TestSharedJobReadChecksTheRuleAfterTheLoad(t *testing.T) {
 				t.Fatalf("%s, rule removed %t: status = %d, want %d: %s", target, remove, rec.Code, want, rec.Body)
 			}
 		}
+	}
+}
+
+func TestOutputReadRecordsRequest(t *testing.T) {
+	t.Parallel()
+	auth := selectiveAuthorizer{deny: map[identity.Action]bool{identity.ActionUnitRead: true}}
+	states := stubStates{
+		workspaces: sensitiveOutputsWorkspaces{stubWorkspaces: stubWorkspaces{}},
+		encrypted:  "sv-test123",
+	}
+	entries := newTestAudit()
+	handler := outputHandlerWithAudit(t, auth, newTestOutputCheckerWith(t, auth, states), tokenAuthenticator{}, entries)
+	for range 3 {
+		req := stateRequest(t, outputsList)
+		req = req.WithContext(requestid.WithContext(req.Context(), "tfe-request"))
+		req.Header.Set("User-Agent", "tfe-reader")
+		req.RemoteAddr = "192.0.2.88:8080"
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+		}
+	}
+	if len(entries.entries) != 1 || entries.entries[0].RequestID != "tfe-request" ||
+		entries.entries[0].SourceIP != "192.0.2.88" ||
+		entries.entries[0].UserAgent != "tfe-reader" {
+		t.Fatalf("audit = %+v", entries.entries)
 	}
 }
 

@@ -261,6 +261,7 @@ func (c *Checker) recordJob(ctx context.Context, req *outputshare.ReadRequest, p
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), denialWriteTimeout)
 	defer cancel()
 	entry := c.readEntry(req.Caller, req.Producer.Unit)
+	withRequestFacts(ctx, &entry)
 	if check != "" {
 		entry.Reason = denialReasonPrefix + check + " for " + p.consumer.Unit.UnitID()
 		return c.writeLimited(ctx, c.jobs.limiter, jobKey(req.Caller, p.consumer.Unit.Namespace()), entry)
