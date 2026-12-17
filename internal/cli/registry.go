@@ -20,7 +20,7 @@ import (
 func RegistryCommand(path, id, synopsis string) Command {
 	command := "registry " + path
 	return Command{
-		Path: strings.Fields(command), Synopsis: synopsis, Settings: SettingsFor("server", "ca-file"),
+		Path: strings.Fields(command), Synopsis: synopsis, Settings: SettingsFor("server", "ca-file", "allow-tls12"),
 		Run: func(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			ops, err := apidesc.Read(apidesc.Document())
 			if err != nil {
@@ -139,7 +139,8 @@ func (f *registryFlags) run(
 		call.body = map[string]string{"reason": f.reason}
 		call.out = nil
 	}
-	if err := inventoryDo(ctx, inventoryConn{server: server, caFile: f.caFile, token: token}, call); err != nil {
+	conn := inventoryConn{server: server, caFile: f.caFile, allowTLS12: f.allowTLS12, token: token}
+	if err := inventoryDo(ctx, conn, call); err != nil {
 		return err
 	}
 	if call.out == nil {
