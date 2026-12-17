@@ -429,26 +429,30 @@ func (m *mem) checkCaps(k key, tr trigger.Trigger) error {
 		return fmt.Errorf("%w: a trigger keeps its unit and its kind", trigger.ErrInvalid)
 	}
 
-	units, followers := m.countAssignments(tr)
-	if !found && units >= triggerlimit.UnitDefault {
+	counts := m.countAssignments(tr)
+	if !found && counts.units >= triggerlimit.UnitDefault {
 		return &trigger.LimitError{Limit: triggerlimit.UnitDefault, Followers: false}
 	}
-	if tr.Kind == trigger.KindFollows && old.Source != tr.Source && followers >= triggerlimit.SourceDefault {
+	if tr.Kind == trigger.KindFollows && old.Source != tr.Source && counts.followers >= triggerlimit.SourceDefault {
 		return &trigger.LimitError{Limit: triggerlimit.SourceDefault, Followers: true}
 	}
 	return nil
 }
 
-func (m *mem) countAssignments(tr trigger.Trigger) (int, int) {
-	var units, followers int
+type assignmentCounts struct {
+	units, followers int
+}
+
+func (m *mem) countAssignments(tr trigger.Trigger) assignmentCounts {
+	var counts assignmentCounts
 	for id := range m.triggers {
 		row := m.triggers[id]
 		if row.Unit == tr.Unit {
-			units++
+			counts.units++
 		}
 		if row.Kind == trigger.KindFollows && row.Source == tr.Source {
-			followers++
+			counts.followers++
 		}
 	}
-	return units, followers
+	return counts
 }
