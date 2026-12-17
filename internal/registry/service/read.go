@@ -175,7 +175,7 @@ func (s *Service) openAt(
 	}
 
 	if rel.State == registry.Revoked {
-		s.refuseRevokedFile(ctx, addr, version)
+		s.refuseSignedFile(ctx, addr, version, reasonVersionRevoked)
 
 		return File{}, nil, fmt.Errorf("%w: %s", registry.ErrRevoked, version)
 	}
@@ -206,6 +206,10 @@ func (s *Service) openAt(
 
 	if err != nil {
 		return File{}, nil, fmt.Errorf("open the file: %w", err)
+	}
+
+	if addr.Kind == registry.KindProvider {
+		return s.checkedProviderFile(ctx, rel, file, r)
 	}
 
 	return file, r, nil
@@ -266,4 +270,45 @@ func (s *Service) Providers(
 	}
 
 	return out, next, nil
+}
+
+// checkedProviderFile verifies the stored bytes before a handler can send
+// headers. Reopening the blob after verification could serve different bytes.
+func (s *Service) checkedProviderFile(
+	ctx context.Context, rel registry.Release, file File, r io.ReadCloser,
+) (File, io.ReadCloser, error) {
+	defer s.closeQuietly(ctx, r, "blob")
+	release, ok := s.spools.acquire()
+	if !ok {
+		return File{}, nil, registry.ErrSpoolsBusy
+	}
+
+	limit := s.providerFileLimit(rel, file)
+	if limit > 0 {
+		spool, _, refused := s.verifiedSpool(ctx, r, file.SHA256, file.Size, limit)
+		if refused == nil {
+			return file, &spoolFile{File: spool, release: release}, nil
+		}
+		if !errors.Is(refused.err, ErrIntegrity) {
+			release()
+			return File{}, nil, refused.err
+		}
+	}
+
+	release()
+	s.refuseSignedFile(ctx, rel.Address, rel.Version, "stored provider file fails its checksum")
+	return File{}, nil, ErrIntegrity
+}
+
+func (s *Service) providerFileLimit(rel registry.Release, file File) int64 {
+	switch {
+	case file.SHA256 == rel.SumsSHA256 && rel.SumsFile != "":
+		return s.limitOf(RoleSums)
+	case file.SHA256 == rel.SignatureSHA256 && rel.SignatureFile != "":
+		return s.limitOf(RoleSignature)
+	case file.Size > 0 && file.Size <= s.RequestBytes():
+		return file.Size
+	default:
+		return 0
+	}
 }

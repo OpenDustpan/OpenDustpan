@@ -189,6 +189,13 @@ OpenTofu downloads the files of a release without the token. The download
 document holds signed addresses for them. An address is valid for 15 minutes
 and for one file of one release.
 
+Before sending a provider file, the server checks its SHA-256 digest
+against the published release. A mismatch returns HTTP 500 and the server
+records the refusal in the audit log. The version can still appear in the
+index. Provider and plugin downloads share the temporary file limit set by
+`--max-plugin-spools`. When all slots are in use, retry the download after
+the time in the `Retry-After` header of the HTTP 503 response.
+
 ## Install through the provider mirror
 
 As an alternative to the version list and the download document above,

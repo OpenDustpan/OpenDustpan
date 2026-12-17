@@ -113,13 +113,13 @@ type Config struct {
 	MaxReleaseBytes int64
 	// MaxModuleArchiveBytes overrides DefaultMaxModuleArchiveBytes when above zero.
 	MaxModuleArchiveBytes int64
-	// MaxPluginSpools bounds the plugin downloads that hold a spool file at the
+	// MaxPluginSpools bounds the plugin and provider downloads that hold a spool file at the
 	// same time, server-wide. Zero means DefaultMaxPluginSpools. New refuses a
 	// negative value.
 	MaxPluginSpools int
 }
 
-// DefaultMaxPluginSpools is the default bound of the plugin downloads that hold
+// DefaultMaxPluginSpools is the default bound of the plugin and provider downloads that hold
 // a spool file at the same time. A spool holds up to DefaultMaxArchiveBytes.
 const DefaultMaxPluginSpools = 8
 
@@ -169,10 +169,10 @@ type Service struct {
 	// checkedSpool; a test of the package replaces it to reach the spool guard
 	// of StreamPluginArchive.
 	spoolBlob func(ctx context.Context, c *Caller, req PluginRequest, dl *pluginDownload) (*spoolFile, string, error)
-	// spools bounds the plugin downloads that hold a spool file at the same
+	// spools bounds the plugin and provider downloads that hold a spool file at the same
 	// time, server-wide.
 	spools *spoolGate
-	// spoolDir is the directory of the plugin spool files. It is empty in
+	// spoolDir is the directory of the download spool files. It is empty in
 	// production, which means the temporary directory of the system. A test of
 	// the package sets it to check that no spool file keeps a name.
 	spoolDir string

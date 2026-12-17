@@ -202,16 +202,16 @@ func (s *Service) refuseMove(ctx context.Context, c *Caller, rec namespace.Names
 // the HTTP adapter writes, names the principal that got the URL.
 const fileURLSubject = "registry-file-url"
 
-// refuseRevokedFile writes the denied entry of a download of a file of the
-// revoked version at addr. The entry goes to the namespace through the denial
+// refuseSignedFile writes the denied entry of a signed download of a file of the
+// version at addr. The entry goes to the namespace through the denial
 // limiter: the holder of a signed URL can repeat the request, and the limiter
 // bounds the entries of one window to one, with the count of the others.
 // When the namespace cannot be read, the entry goes to the installation
 // scope. A failed append is logged with a fixed text and counted; the refusal
 // stays the answer.
-func (s *Service) refuseRevokedFile(ctx context.Context, addr registry.Address, version string) {
+func (s *Service) refuseSignedFile(ctx context.Context, addr registry.Address, version, reason string) {
 	e := s.serverEntry(nil, serverDenial{
-		action: identity.ActionRegistryRead, outcome: audit.OutcomeDenied, reason: reasonVersionRevoked, changes: nil,
+		action: identity.ActionRegistryRead, outcome: audit.OutcomeDenied, reason: reason, changes: nil,
 	})
 	e.Subject = fileURLSubject
 
@@ -220,7 +220,7 @@ func (s *Service) refuseRevokedFile(ctx context.Context, addr registry.Address, 
 		s.denyServerLimitedWith(ctx, nil, serverDenial{
 			action:  identity.ActionRegistryRead,
 			outcome: audit.OutcomeDenied,
-			reason:  reasonVersionRevoked,
+			reason:  reason,
 			changes: nil,
 		})
 
@@ -234,7 +234,7 @@ func (s *Service) refuseRevokedFile(ctx context.Context, addr registry.Address, 
 	key := denylimit.Key{
 		Principal: e.Subject,
 		Action:    e.Action,
-		Kind:      limiterKind + reasonVersionRevoked,
+		Kind:      limiterKind + reason,
 		Scope:     rec.Name.String(),
 	}
 
@@ -256,7 +256,7 @@ func (s *Service) refuseRevokedFile(ctx context.Context, addr registry.Address, 
 	if decision.Suppressed > 0 {
 		e.Reason = fmt.Sprintf(
 			"%s; %d further refusals since the last entry",
-			reasonVersionRevoked,
+			reason,
 			decision.Suppressed,
 		)
 	}
@@ -264,7 +264,7 @@ func (s *Service) refuseRevokedFile(ctx context.Context, addr registry.Address, 
 	if _, appendErr := s.auditor.Append(context.WithoutCancel(ctx), rec.Fence(), e); appendErr != nil {
 		// The cause is a fixed text: the error of the audit store can hold a host,
 		// a user or a statement, and the log must not carry it.
-		s.logger.ErrorContext(ctx, "audit append failed for a refused download of a revoked version",
+		s.logger.ErrorContext(ctx, "audit append failed for a refused signed download",
 			slog.String("namespace", rec.Name.String()), slog.String("cause", "audit store append failed"))
 		s.onAudit()
 		// The count stays in the limiter, so the next refusal of the key writes it.
