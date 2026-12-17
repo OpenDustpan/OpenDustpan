@@ -377,8 +377,9 @@ Encryption of a whole backup is not decided.
   source yet. When the exchange gets a certificate that chains to the trust
   bundle of the namespace, it cannot check the revocation status, so it
   answers `mtls.revocation-unknown` and issues no token. A forwarded
-  certificate header does not count. Each refusal writes a denied audit
-  entry. A certificate alone never grants access.
+  certificate header does not count. The audit log records each refusal. When
+  many refusals come in one window, the first one gets a denied entry and the
+  later ones are recorded as a count. A certificate alone never grants access.
 - **Plain HTTP.** `serve` refuses to start with plain HTTP on an address that
   is not loopback. It starts there in three cases. The server has its own
   TLS. Or `--public-url` is an `https` URL, which says that a proxy in front
