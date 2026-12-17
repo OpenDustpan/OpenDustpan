@@ -2,6 +2,7 @@ package tfe_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -20,7 +21,9 @@ import (
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/internal/token"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/blob/fs"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -207,6 +210,7 @@ type claimMergeEnv struct {
 	handler  *tfe.Handler
 	svc      *workspace.Service
 	store    *sqlite.Store
+	blobs    *fs.Store
 	registry *workspace.ClaimRegistry
 	entries  *testAudit
 	fence    namespace.Fence
@@ -220,7 +224,8 @@ func newClaimMergeEnv(t *testing.T) claimMergeEnv {
 	ctx := t.Context()
 	store := sealedTestStore(t)
 	namespaces := sealedTestNamespaces(t, store)
-	svc := sealedTestWorkspaces(t, store, namespaces, sealedTestSecrets(t, store, namespaces), sealedTestBlobs(t))
+	blobs := sealedTestBlobs(t)
+	svc := sealedTestWorkspaces(t, store, namespaces, sealedTestSecrets(t, store, namespaces), blobs)
 	ws := sealedTestWorkspace(t, store, namespaces, svc)
 	entries := newTestAudit()
 	handler := newTwoTokenHandlerWithAudit(t, svc, newFakeGuard(nil), entries)
@@ -285,18 +290,18 @@ func newClaimMergeEnv(t *testing.T) claimMergeEnv {
 	}
 
 	return claimMergeEnv{
-		handler: handler, svc: svc, store: store, registry: registry, entries: entries, fence: ns.Fence(),
+		handler: handler, svc: svc, store: store, blobs: blobs, registry: registry, entries: entries, fence: ns.Fence(),
 		ws: ws.ID, base: base, baseBody: baseBody,
 	}
 }
 
 // body returns a state of serial 5 on the base that adds the instance
-// aws_instance.<name>.
+// aws_instance.<name>, with a sensitive attribute.
 func (e claimMergeEnv) body(name string) string {
 	return strings.Replace(
 		strings.Replace(e.baseBody, `"serial":4`, `"serial":5`, 1),
 		`"resources":[]`,
-		`"resources":[{"mode":"managed","type":"aws_instance","name":"`+name+`","provider":"aws","instances":[{"attributes":{"id":"`+name+`"}}]}]`,
+		`"resources":[{"mode":"managed","type":"aws_instance","name":"`+name+`","provider":"aws","instances":[{"attributes":{"id":"`+name+`","input":"sensitive-test-`+name+`"},"sensitive_attributes":[[{"type":"get_attr","value":"input"}]]}]}]`,
 		1,
 	)
 }
@@ -483,18 +488,30 @@ func TestClaimMergeAdapter_MergesAndRefusesReplay(t *testing.T) {
 	t.Parallel()
 	e := newClaimMergeEnv(t)
 	a, b := e.create(t, "token-job-a", e.body("a")), e.create(t, "token-job", e.body("b"))
+	expired := e.create(t, "token-job-a", e.body("a"))
 	expect := func(rec *httptest.ResponseRecorder, status int) {
 		t.Helper()
 		if rec.Code != status {
 			t.Fatalf("upload = %d, want %d: %s", rec.Code, status, rec.Body)
 		}
 	}
+	expect(e.put(t, strings.Replace(a.Attributes.UploadURL, a.ID, b.ID, 1), e.body("a")), http.StatusForbidden)
+	checkDeniedUpload(t, e.entries, "state-upload-capability", "", "")
+	checkRefusedMerge(t, e.store, e.fence, a.ID, e.base.ID)
 	expect(e.put(t, a.Attributes.UploadURL, e.body("a")), http.StatusOK)
 	merged := e.current(t)
 	expect(e.put(t, a.Attributes.UploadURL, e.body("b")), http.StatusForbidden)
 	if got := e.current(t); got != merged {
 		t.Fatalf("replay changed the current version to %s", got)
 	}
+	checkDeniedUpload(t, e.entries, "tester", "job-a", a.ID)
+	checkEndedClaim(t, e.svc, e.ws, func(at time.Time) {
+		n, releaseErr := e.registry.ReleaseByJob(t.Context(), e.fence, "job-a", at)
+		if releaseErr != nil || n != 1 {
+			t.Fatalf("release = %d, %v", n, releaseErr)
+		}
+		expect(e.put(t, expired.Attributes.UploadURL, e.body("a")), http.StatusConflict)
+	})
 	currentReq := authenticatedGet(t, "/api/v2/workspaces/"+e.ws.String()+"/current-state-version")
 	currentReq.Header.Set("Authorization", "Bearer token-job")
 	current := httptest.NewRecorder()
@@ -504,6 +521,12 @@ func TestClaimMergeAdapter_MergesAndRefusesReplay(t *testing.T) {
 	}
 	expect(e.put(t, b.Attributes.UploadURL, e.body("b")), http.StatusOK)
 	checkMergedInstances(t, e.svc, e.ws)
+	ws, err := e.svc.GetByID(t.Context(), e.ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkMergedSealing(t, sealedTestEnv{handler: e.handler, store: e.store, blobs: e.blobs, ws: ws}, b.ID)
+	checkMergeHistory(t, e.store, e.ws.String(), a.ID, e.base.ID)
 }
 
 func checkMergedInstances(t *testing.T, svc *workspace.Service, id workspace.ID) {
@@ -523,7 +546,8 @@ func checkMergedInstances(t *testing.T, svc *workspace.Service, id workspace.ID)
 		t.Fatalf("read: %v, close: %v", readErr, closeErr)
 	}
 	for _, name := range []string{"a", "b"} {
-		if !strings.Contains(string(data), `"name":"`+name+`"`) {
+		if !strings.Contains(string(data), `"name":"`+name+`"`) ||
+			!strings.Contains(string(data), "sensitive-test-"+name) {
 			t.Fatalf("missing instance %s", name)
 		}
 	}
@@ -613,4 +637,141 @@ func deniedSince(entries *testAudit, n int) []audit.Entry {
 	}
 
 	return out
+}
+
+func checkMergeHistory(t *testing.T, store *sqlite.Store, id, first, base string) {
+	t.Helper()
+	ctx := t.Context()
+	versions, err := store.VersionHistory(ctx, "acme", id, time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC))
+	if err != nil || len(versions) != 3 {
+		t.Fatalf("history = %+v, error %v", versions, err)
+	}
+	if versions[0].ParentVersionID != first || versions[1].ParentVersionID != base || versions[2].ClaimID != "" {
+		t.Fatalf("parents = %+v", versions)
+	}
+	listing, err := store.List(ctx, "acme", audit.Page{Size: 100, Before: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, v := range versions[:2] {
+		if v.BaseVersionID != base || v.ClaimID == "" || v.JobID == "" || v.ClaimID == versions[1-i].ClaimID {
+			t.Fatalf("claim = %+v", v)
+		}
+		checkMergeEntry(t, listing, v)
+	}
+}
+
+func checkMergeEntry(t *testing.T, listing audit.Listing, v inventory.VersionRecord) {
+	t.Helper()
+	count := 0
+	for i := range listing.Entries {
+		e := &listing.Entries[i]
+		if e.Version == v.VersionID && e.JobID == v.JobID && e.Reason == "merged" && e.Outcome == audit.OutcomeSuccess {
+			count++
+			fields := map[string]string{}
+			for _, c := range e.Changes {
+				fields[c.Key] = c.New
+			}
+			if fields["claimID"] != v.ClaimID || fields["baseVersionID"] != v.BaseVersionID ||
+				fields["parentVersionID"] != v.ParentVersionID {
+				t.Fatalf("audit changes = %v", fields)
+			}
+		}
+	}
+	if count != 1 {
+		t.Fatalf("version %s has %d audit entries", v.VersionID, count)
+	}
+}
+
+// A missing audit time invalidates the entry after the version write. The
+// pending version and its capability must still work for the real upload.
+func checkRefusedMerge(t *testing.T, store *sqlite.Store, fence namespace.Fence, id, base string) {
+	t.Helper()
+	ctx := t.Context()
+	sv, err := store.GetStateVersion(ctx, workspace.StateVersionID(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, err := store.ListClaims(ctx, sv.Workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var claimID string
+	for i := range claims {
+		if claims[i].JobID == sv.Origin.Job {
+			claimID = claims[i].ID
+		}
+	}
+	sv.ClientEncrypted = workspace.NewClientEncrypted(false)
+	sv.FinalizedAt = sv.CreatedAt.Add(time.Second)
+	sv.Status = workspace.StatusFinalized
+	commit := workspace.ClaimFinalize{Expect: workspace.StateVersionID(base), ClaimID: claimID, Now: time.Time{}}
+	if err = store.FinalizeStateVersionForClaim(ctx, sv, fence, commit); !errors.Is(err, audit.ErrInvalidEntry) {
+		t.Fatalf("invalid audit = %v", err)
+	}
+	sv.Sealed = false
+	commit.Now = sv.FinalizedAt
+	if err = store.FinalizeStateVersionForClaim(ctx, sv, fence, commit); !errors.Is(err, workspace.ErrSealedContent) {
+		t.Fatalf("unsealed = %v", err)
+	}
+	stored, err := store.GetStateVersion(ctx, sv.ID)
+	if err != nil || stored.Status != workspace.StatusPending {
+		t.Fatalf("version status = %s, error %v", stored.Status, err)
+	}
+}
+
+func checkMergedSealing(t *testing.T, env sealedTestEnv, id string) {
+	t.Helper()
+	assertUploadedBlobSealed(t, env, id, "sensitive-test-")
+	for i, name := range []string{"a", "b"} {
+		req := authenticatedGet(t, "/api/v2/state-versions/"+id+"/resources/aws_instance."+name)
+		req.Header.Set("Authorization", "Bearer token-a")
+		rec := httptest.NewRecorder()
+		env.handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "sensitive-test-") {
+			t.Fatalf("unsafe or unavailable resource %s, status %d", name, rec.Code)
+		}
+		var doc detailTestDoc
+		if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil || len(doc.Data.Attributes.Instances) != 1 {
+			t.Fatalf("invalid detail for %s", name)
+		}
+		checkDetailMarkerPath(
+			t,
+			doc.Data.Attributes.Instances[0].Attributes,
+			"input",
+			fmt.Sprintf("/resources/%d/instances/0/attributes/input", i),
+		)
+	}
+}
+
+func checkDeniedUpload(t *testing.T, records *testAudit, subject, job, version string) {
+	t.Helper()
+	listing, err := records.List(t.Context(), "acme", audit.Page{Size: 0, Before: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for i := range listing.Entries {
+		e := &listing.Entries[i]
+		if e.Subject == subject && e.JobID == job && e.Version == version && e.Reason != "" &&
+			e.Action == string(identity.ActionUnitWrite) && e.Outcome == audit.OutcomeDenied {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("got %d refusal records for %s", count, subject)
+	}
+}
+
+func checkEndedClaim(t *testing.T, svc *workspace.Service, id workspace.ID, releaseAndSend func(time.Time)) {
+	t.Helper()
+	before, err := svc.Current(t.Context(), id)
+	if err != nil || before.Serial != 5 {
+		t.Fatal("missing first merge")
+	}
+	releaseAndSend(before.CreatedAt.Add(time.Second))
+	after, err := svc.Current(t.Context(), id)
+	if err != nil || after.ID != before.ID {
+		t.Fatal("ended claim changed state")
+	}
 }

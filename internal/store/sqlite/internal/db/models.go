@@ -1513,6 +1513,9 @@ type StateVersion struct {
 	ClientEncrypted   sql.NullInt64
 	ReceivedMd5       []byte
 	ReceivedSize      int64
+	ParentVersionID   string
+	BaseVersionID     string
+	ClaimID           string
 }
 
 type StoreCheck struct {

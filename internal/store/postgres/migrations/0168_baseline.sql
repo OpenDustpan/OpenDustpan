@@ -1688,6 +1688,9 @@ CREATE TABLE state_versions (
     received_md5 bytea DEFAULT '\x'::bytea NOT NULL,
     received_size bigint DEFAULT 0 NOT NULL,
     CONSTRAINT state_versions_received_md5_check CHECK ((octet_length(received_md5) = ANY (ARRAY[0, 16]))),
+    parent_version_id TEXT NOT NULL DEFAULT '',
+    base_version_id TEXT NOT NULL DEFAULT '',
+    claim_id TEXT NOT NULL DEFAULT '',
     CONSTRAINT state_versions_received_size_check CHECK ((received_size >= 0))
 );
 
