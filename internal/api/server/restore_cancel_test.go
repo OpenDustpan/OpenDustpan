@@ -5,13 +5,16 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/errcode/errcodetest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
+	"opendustpan.org/opendustpan/pkg/identity"
 )
 
 // cancelPath returns the cancel route of the restore id.
@@ -207,4 +210,74 @@ func cancelEntries(t *testing.T, fix restoreFixture, id string, want audit.Outco
 	}
 
 	return n
+}
+
+// TestRestoreCancelRefusedAfterRightRevoked keeps the worker before the swap
+// so a refusal cannot be mistaken for a restore that ended before the cancel.
+func TestRestoreCancelRefusedAfterRightRevoked(t *testing.T) {
+	t.Parallel()
+
+	stores := openBackupDeps(t)
+	source := newBackupFixture(t, stores, stores.registry, nil)
+	backupID := startBackup(t, source.handler)
+	pollBackupSucceeded(t, source.handler, backupID)
+
+	target := &gatedRestoreTarget{inner: stores.target, gate: make(chan struct{}), reads: atomic.Int32{}}
+	deny := map[identity.Action]bool{}
+	fix := newRestoreFixtureWorkers(t, stores, target, nil, restoreFixtureOptions{
+		workers: nil, authz: selectiveAuthorizer{deny: deny},
+	})
+	release := sync.OnceFunc(func() { close(target.gate) })
+	t.Cleanup(release)
+
+	doc := startRestore(t, fix.handler, `{"backupID":"`+backupID+`"}`)
+	id, err := backup.ParseRestoreID(doc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	waitForRestoreRead(t, target)
+
+	before, err := fix.restores.Get(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	deny[identity.ActionServerRestore] = true
+	status, body := serveRestore(t, fix.handler, http.MethodPost, cancelPath(doc.ID), "")
+	if status != http.StatusForbidden {
+		t.Fatalf("cancel after revocation = %d, want 403 (%s)", status, body)
+	}
+
+	errcodetest.CheckAnswer(t, errcodetest.ShapeCamelCase, status, []byte(body), errcodetest.Want{
+		Code: errcode.AccessDenied, Args: nil, RequestBody: nil,
+	})
+
+	after, err := fix.restores.Get(t.Context(), id)
+	if err != nil || after != before {
+		t.Fatalf("restore changed on refusal: before %+v, after %+v, error %v", before, after, err)
+	}
+
+	if got := cancelEntries(t, fix, doc.ID, audit.OutcomeSuccess); got != 0 {
+		t.Fatalf("successful cancellations = %d, want none", got)
+	}
+
+	delete(deny, identity.ActionServerRestore)
+	release()
+	waitRestoreState(t, fix.handler, doc.ID, "succeeded")
+}
+
+func waitForRestoreRead(t *testing.T, target *gatedRestoreTarget) {
+	t.Helper()
+
+	ctx, cancel := pollContext(t)
+	defer cancel()
+
+	for target.reads.Load() <= 2 {
+		select {
+		case <-ctx.Done():
+			t.Fatal("restore worker did not reach the gated read")
+		case <-time.After(pollInterval):
+		}
+	}
 }
