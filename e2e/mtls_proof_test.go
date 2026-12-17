@@ -13,6 +13,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/url"
+	"os"
 	"testing"
 	"time"
 
@@ -22,9 +23,6 @@ import (
 
 func TestMtlsProofRefusals(t *testing.T) {
 	t.Parallel()
-	if e2e.UseBinaryServer() {
-		t.Skip("the binary listener does not request client certificates")
-	}
 	stores, err := e2e.Databases()
 	if err != nil {
 		t.Fatal(err)
@@ -48,11 +46,7 @@ func mtlsRefusals(t *testing.T, store e2e.Store) {
 	ended := time.Date(2021, 1, 1, 0, 0, 0, 0, time.UTC)
 	good := proofLeaf(t, ca, key, valid, 1)
 	forwarded := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Headers: nil, Bytes: good.Certificate[0]})
-	cases := []struct {
-		code   string
-		leaf   *tls.Certificate
-		header string
-	}{
+	cases := []proofCase{
 		{"mtls.no-client-certificate", nil, `Cert="` + url.QueryEscape(string(forwarded)) + `"`},
 		{"mtls.unknown-issuer", proofLeaf(t, other, foreign, valid, 2), ""},
 		{"mtls.expired", proofLeaf(t, ca, key, ended, 3), ""},
@@ -61,6 +55,12 @@ func mtlsRefusals(t *testing.T, store e2e.Store) {
 	}
 	for _, c := range cases {
 		t.Run(c.code, func(t *testing.T) {
+			want := c.code
+			if e2e.UseBinaryServer() {
+				// The main listener of the binary requests no client
+				// certificate, so no certificate reaches the exchange.
+				want = "mtls.no-client-certificate"
+			}
 			// Denial audits are rate limited per namespace. Isolate each case.
 			env := e2e.NewEnvWithClientCert(t.Context(), t, store)
 			trustSessionStep(t.Context(), t, env, &trustStep{
@@ -75,10 +75,23 @@ func mtlsRefusals(t *testing.T, store e2e.Store) {
 					UserAgent: trustRuleAgent,
 				},
 			})
-			checkProofResponse(t, env, c.leaf, c.header, c.code)
-			checkProofAudit(t, env, 1)
+			targets := proofTargets(t, env)
+			for _, target := range targets {
+				checkProofResponse(t, env, target, &c, want)
+			}
+			// Each instance limits its own denial entries, so each instance
+			// writes one entry.
+			checkProofAudit(t, env, len(targets))
 		})
 	}
+}
+
+// proofCase is one refusal: the error code that the in-process server
+// answers, the client certificate and the forwarded certificate header.
+type proofCase struct {
+	code   string
+	leaf   *tls.Certificate
+	header string
 }
 
 func proofLeaf(
@@ -114,7 +127,7 @@ func proofLeaf(
 	return cert
 }
 
-func checkProofResponse(t *testing.T, env *e2e.Env, leaf *tls.Certificate, header, code string) {
+func checkProofResponse(t *testing.T, env *e2e.Env, target proofTarget, c *proofCase, code string) {
 	t.Helper()
 	client := env.BrowserClient(t)
 	base, ok := client.Transport.(*http.Transport)
@@ -124,16 +137,19 @@ func checkProofResponse(t *testing.T, env *e2e.Env, leaf *tls.Certificate, heade
 	// A new connection per case ensures each handshake presents its own identity.
 	tr := base.Clone()
 	defer tr.CloseIdleConnections()
-	if leaf != nil {
-		tr.TLSClientConfig.Certificates = []tls.Certificate{*leaf}
+	if c.leaf != nil {
+		tr.TLSClientConfig.Certificates = []tls.Certificate{*c.leaf}
+	}
+	if target.roots != nil {
+		tr.TLSClientConfig.RootCAs = target.roots
 	}
 	client.Transport = tr
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, env.URL+exchangePath, http.NoBody)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, target.url+exchangePath, http.NoBody)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if header != "" {
-		req.Header.Set("X-Forwarded-Client-Cert", header)
+	if c.header != "" {
+		req.Header.Set("X-Forwarded-Client-Cert", c.header)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -156,12 +172,44 @@ func checkProofResponse(t *testing.T, env *e2e.Env, leaf *tls.Certificate, heade
 	}
 }
 
-func checkProofAudit(t *testing.T, env *e2e.Env, want int) {
+// proofTarget is one listener that a proof case calls: its base URL and,
+// for a binary backend, the roots that trust its certificate.
+type proofTarget struct {
+	url   string
+	roots *x509.CertPool
+}
+
+// proofTargets answers the listeners that each proof case calls. In process,
+// that is the test server. With the binary, the recording proxy ends the TLS
+// session of the client, so the cases connect to each backend listener
+// directly: the single backend, or each instance under HA.
+func proofTargets(t *testing.T, env *e2e.Env) []proofTarget {
 	t.Helper()
-	entries, err := env.AuditEntries(t.Context(), e2e.Namespace)
+	if !e2e.UseBinaryServer() {
+		return []proofTarget{{url: env.URL, roots: nil}}
+	}
+	pemBytes, err := os.ReadFile(env.BackendCertFile(t))
 	if err != nil {
 		t.Fatal(err)
 	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(pemBytes) {
+		t.Fatal("invalid backend certificate")
+	}
+	if !env.HAEnabled() {
+		return []proofTarget{{url: env.BackendURL(t), roots: roots}}
+	}
+	cluster := env.HA(t)
+	targets := make([]proofTarget, 0, cluster.Size())
+	for i := range cluster.Size() {
+		targets = append(targets, proofTarget{url: cluster.URL(i), roots: roots})
+	}
+	return targets
+}
+
+func checkProofAudit(t *testing.T, env *e2e.Env, want int) {
+	t.Helper()
+	entries := readAuditEntries(t.Context(), t, env, e2e.Namespace)
 	count := 0
 	for i := range entries {
 		entry := &entries[i]
@@ -169,7 +217,7 @@ func checkProofAudit(t *testing.T, env *e2e.Env, want int) {
 			continue
 		}
 		count++
-		if entry.Outcome != audit.OutcomeDenied || entry.TokenID != "" {
+		if entry.Outcome != string(audit.OutcomeDenied) || entry.TokenID != "" {
 			t.Error("expected denial without a token ID")
 		}
 	}
