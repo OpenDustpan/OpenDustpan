@@ -152,7 +152,8 @@ func (s *storedProviders) Provider(ctx context.Context, id string) (serverapi.Si
 // comes from.
 func (s *storedProviders) plainClient(p *session.ProviderConfig, clientSecret string) (*oauth.PlainClient, error) {
 	client, err := oauth.NewPlain(oauth.PlainConfig{
-		HTTPClient: s.http, TLS: s.tls, Now: s.now, AuthorizationURL: p.OAuth.AuthorizationURL, TokenURL: p.OAuth.TokenURL,
+		HTTPClient: s.http, TLS: s.tls, Now: s.now,
+		AuthorizationURL: p.OAuth.AuthorizationURL, TokenURL: p.OAuth.TokenURL,
 		UserinfoURL: p.OAuth.UserinfoURL, ClientID: p.ClientID, ClientSecret: clientSecret,
 		RedirectURL: s.redirect(p.ID), Scopes: p.Scopes, Claims: oauth.Claims{
 			Subject: p.OAuth.SubjectClaim, Name: p.OAuth.NameClaim, Username: p.OAuth.UsernameClaim,

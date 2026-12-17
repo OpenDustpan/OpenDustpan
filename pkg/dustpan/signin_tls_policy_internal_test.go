@@ -112,11 +112,14 @@ func checkStoredProviders(t *testing.T, issuer string, policy tlspolicy.Policy, 
 }
 
 // storedRecord returns the record of a stored provider with id, mode, issuer
-// and the endpoints of oauth.
-func storedRecord(id string, mode session.ProviderMode, issuer string, oauth session.OAuthSettings) *session.ProviderConfig {
+// and the endpoints of settings.
+func storedRecord(
+	id string, mode session.ProviderMode, issuer string, settings session.OAuthSettings,
+) *session.ProviderConfig {
 	return &session.ProviderConfig{
-		CreatedAt: time.Time{}, UpdatedAt: time.Time{}, ID: id, Mode: mode, Issuer: issuer, DisplayName: id,
-		ClientID: "dustpan", SealedSecret: nil, Scopes: nil, OAuth: oauth, Version: 1, AutoCreate: false, Enabled: true,
+		CreatedAt: time.Time{}, UpdatedAt: time.Time{},
+		ID: id, Mode: mode, Issuer: issuer, DisplayName: id, ClientID: "dustpan", SealedSecret: nil,
+		Scopes: nil, OAuth: settings, Version: 1, AutoCreate: false, Enabled: true,
 	}
 }
 

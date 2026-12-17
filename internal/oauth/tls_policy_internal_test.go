@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -79,14 +80,16 @@ func TestSignInClientsUseThePolicy(t *testing.T) {
 			})
 			checkRefusal(t, "discovery", err, dest, tc.want)
 
-			_, err = get(t, safeClient(nil, tc.policy), srv.URL+"/token")
+			err = get(t, safeClient(nil, tc.policy), srv.URL+"/token")
 			checkRefusal(t, "token request", err, dest, tc.want)
 		})
 	}
 }
 
 // get sends a GET of target with client and closes the body of an answer.
-func get(t *testing.T, client *http.Client, target string) (int, error) {
+// It answers the error of the request as the client returns it, so that the
+// caller checks its chain.
+func get(t *testing.T, client *http.Client, target string) error {
 	t.Helper()
 
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, target, http.NoBody)
@@ -96,12 +99,12 @@ func get(t *testing.T, client *http.Client, target string) (int, error) {
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, err
+		return fmt.Errorf("get %s: %w", target, err)
 	}
 
 	closeBody(t, resp)
 
-	return resp.StatusCode, nil
+	return nil
 }
 
 func checkRefusal(t *testing.T, step string, err error, dest string, want outcome) {
@@ -147,7 +150,7 @@ func TestSafeClientNeverUsesTheDefaultTransport(t *testing.T) {
 		"nil client":            nil,
 		"client with a timeout": {Timeout: defaultTimeout},
 	} {
-		_, err := get(t, safeClient(base, tlspolicy.Policy{}), srv.URL)
+		err := get(t, safeClient(base, tlspolicy.Policy{}), srv.URL)
 		if !errors.Is(err, tlspolicy.ErrVersionRefused) {
 			t.Fatalf("%s: err = %v, want a version refusal", name, err)
 		}
