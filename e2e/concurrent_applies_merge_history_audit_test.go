@@ -3,12 +3,20 @@
 package e2e_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/e2e"
 )
@@ -54,9 +62,21 @@ func declareMerge(t *testing.T, env *e2e.Env, ws, credential string, state merge
 		serial,
 		resources,
 	)
+	return declareMergeContent(t, env, ws, credential, content)
+}
+
+func declareMergeContent(t *testing.T, env *e2e.Env, ws, credential, content string) mergeUpload {
+	t.Helper()
+	var state struct {
+		Serial  int    `json:"serial"`
+		Lineage string `json:"lineage"`
+	}
+	if err := json.Unmarshal([]byte(content), &state); err != nil {
+		t.Fatal("decode state metadata")
+	}
 	body := fmt.Sprintf(
-		`{"data":{"type":"state-versions","attributes":{"serial":%d,"lineage":"merge-test","md5":%q}}}`,
-		serial,
+		`{"data":{"type":"state-versions","attributes":{"serial":%d,"lineage":%q,"md5":%q}}}`,
+		state.Serial, state.Lineage,
 		md5Hex(content),
 	)
 	status, answer, err := env.TFEStatus(
@@ -67,7 +87,7 @@ func declareMerge(t *testing.T, env *e2e.Env, ws, credential string, state merge
 		body,
 	)
 	if err != nil || status != http.StatusCreated {
-		t.Fatalf("create serial %d returned %d", serial, status)
+		t.Fatalf("create serial %d returned %d", state.Serial, status)
 	}
 	var doc struct {
 		Data crashUploadCreate `json:"data"`
@@ -83,48 +103,26 @@ func declareMerge(t *testing.T, env *e2e.Env, ws, credential string, state merge
 	return mergeUpload{id: doc.Data.ID, path: u.Path, content: content}
 }
 
+type mergeRun struct {
+	env  *e2e.Env
+	ws   string
+	base string
+}
+
 func checkClaimMergeHistory(t *testing.T, env *e2e.Env) {
 	t.Helper()
 	ctx := t.Context()
 	a, credA := jobTokenOfAJob(t, env)
 	ws := env.WorkspaceIDByName(ctx, t, jobsUnit)
-	lock := func(action, credential string) {
-		status, _, err := env.TFEStatus(
-			ctx, credential,
-			http.MethodPost,
-			"/api/v2/workspaces/"+ws+"/actions/"+action,
-			`{"data":{}}`,
-		)
-		if err != nil || status != http.StatusOK {
-			t.Fatalf("%s = %d, %v", action, status, err)
-		}
-	}
-	lock("lock", env.TokenA())
+	mergeLock(t, env, ws, "lock", env.TokenA())
 	base := declareMerge(t, env, ws, env.TokenA(), mergeState{serial: 1, resources: ""})
 	base.put(t, env)
-	lock("unlock", env.TokenA())
+	mergeLock(t, env, ws, "unlock", env.TokenA())
 	b, credB := secondJobToken(ctx, t, env)
-	register := func(job, token, name string) {
-		env.APIStepWithHeadersAs(
-			ctx,
-			t,
-			token,
-			e2e.APIStepSpec{
-				UserAgent: claimsAgent,
-				Name:      "register " + name,
-				Method:    http.MethodPost,
-				Path:      "/runner/v1/workspaces/" + ws + "/claims",
-				Body:      fmt.Sprintf(`{"base":%q,"jobID":%q,"addresses":["aws_instance.%s"]}`, base.id, job, name),
-				Want:      http.StatusCreated,
-				Scheme:    "",
-				Check:     nil,
-			},
-			map[string]string{"Dustpan-Release": claimsRelease, "Content-Type": "application/json"},
-		)
-	}
-	register(a.job, credA.Token, "a")
-	register(b.job, credB.Token, "b")
-	lock("lock", credA.Token)
+	run := mergeRun{env: env, ws: ws, base: base.id}
+	claimA := run.register(t, a.job, credA.Token, "aws_instance.a")
+	claimB := run.register(t, b.job, credB.Token, "aws_instance.b")
+	mergeLock(t, env, ws, "lock", credA.Token)
 	resource := func(name string) string {
 		return fmt.Sprintf(
 			`{"mode":"managed","type":"aws_instance","name":%q,"provider":"aws","instances":[{"attributes":{"id":%q}}]}`,
@@ -134,22 +132,24 @@ func checkClaimMergeHistory(t *testing.T, env *e2e.Env) {
 	}
 	first := declareMerge(t, env, ws, credA.Token, mergeState{serial: 2, resources: resource("a")})
 	first.put(t, env)
-	lock("unlock", credA.Token)
+	mergeLock(t, env, ws, "unlock", credA.Token)
 	checkClaimView(t, env, ws, credB.Token, base.id)
 	checkClaimView(t, env, ws, env.TokenA(), first.id)
-	lock("lock", credB.Token)
+	mergeLock(t, env, ws, "lock", credB.Token)
 	second := declareMerge(t, env, ws, credB.Token, mergeState{serial: 3, resources: resource("b")})
 	second.put(t, env)
-	lock("unlock", credB.Token)
+	mergeLock(t, env, ws, "unlock", credB.Token)
 	state := downloadStateVersion(ctx, t, env, second.id)
 	if !strings.Contains(state, `"name":"a"`) || !strings.Contains(state, `"name":"b"`) {
 		t.Fatal("merged state lost an instance")
 	}
-	readMergeHistory(t, env, ws, [3]string{second.id, first.id, base.id}, [2]string{b.job, a.job})
+	run.readHistory(t, [2]string{second.id, first.id}, [2]string{b.job, a.job}, [2]string{claimB, claimA})
 }
 
-func readMergeHistory(t *testing.T, env *e2e.Env, ws string, ids [3]string, jobs [2]string) {
+func (m mergeRun) readHistory(t *testing.T, versionsByJob, jobs, claims [2]string) {
 	t.Helper()
+	env, ws := m.env, m.ws
+	ids := [3]string{versionsByJob[0], versionsByJob[1], m.base}
 	path := mergeGuidePath(t, "/api/dustpan/v1/namespaces/", "ws-example", ws)
 	status, body, err := env.TFEStatusA(t.Context(), http.MethodGet, path, "")
 	if err != nil || status != http.StatusOK {
@@ -163,14 +163,14 @@ func readMergeHistory(t *testing.T, env *e2e.Env, ws string, ids [3]string, jobs
 		Units []unit `json:"units"`
 	}
 	if err = json.Unmarshal([]byte(body), &doc); err != nil || len(doc.Units) != 1 || len(doc.Units[0].Versions) != 3 {
-		t.Fatalf("history = %s", body)
+		t.Fatal("expected three versions in the workspace history")
 	}
 	versions := doc.Units[0].Versions
 	if versions[2].ID != ids[2] || versions[2].Claim != "" || versions[0].Claim == versions[1].Claim {
 		t.Fatal("incorrect base or duplicate claim")
 	}
 	for i, v := range versions[:2] {
-		want := mergedVersion{ID: ids[i], Parent: ids[i+1], Job: jobs[i], Base: ids[2], Claim: v.Claim}
+		want := mergedVersion{ID: ids[i], Parent: ids[i+1], Job: jobs[i], Base: ids[2], Claim: claims[i]}
 		if v.Claim == "" || v != want {
 			t.Fatalf("incorrect merge metadata at version %d", i)
 		}
@@ -276,4 +276,288 @@ func checkClaimView(t *testing.T, env *e2e.Env, ws, token, want string) {
 			t.Errorf("GET %s showed state %s, want %s", tc.path, got, want)
 		}
 	}
+}
+
+func mergeLock(t *testing.T, env *e2e.Env, ws, action, credential string) {
+	t.Helper()
+	status, _, err := env.TFEStatus(
+		t.Context(), credential,
+		http.MethodPost,
+		"/api/v2/workspaces/"+ws+"/actions/"+action,
+		`{"data":{}}`,
+	)
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("%s = %d, %v", action, status, err)
+	}
+}
+
+func (m mergeRun) register(t *testing.T, job, token, address string) string {
+	t.Helper()
+	env, ws, base := m.env, m.ws, m.base
+	var claim disjointClaimDoc
+	env.APIStepWithHeadersAs(
+		t.Context(),
+		t,
+		token,
+		e2e.APIStepSpec{
+			UserAgent: claimsAgent,
+			Name:      "register " + address,
+			Method:    http.MethodPost,
+			Path:      "/runner/v1/workspaces/" + ws + "/claims",
+			Body:      fmt.Sprintf(`{"base":%q,"jobID":%q,"addresses":[%q]}`, base, job, address),
+			Want:      http.StatusCreated,
+			Scheme:    "",
+			Check:     func(body string) error { return json.Unmarshal([]byte(body), &claim) },
+		},
+		map[string]string{"Dustpan-Release": claimsRelease, "Content-Type": "application/json"},
+	)
+	if claim.ID == "" || claim.State != "accepted" || claim.Base != base ||
+		!slices.Equal(claim.Addresses, []string{address}) {
+		t.Fatal("incorrect apply claim")
+	}
+	return claim.ID
+}
+
+// TestClaimMergeHistoryOpenTofu runs two local applies from the state that
+// each job reads through the TFE-compatible API. Each job takes the workspace
+// lock only to publish its result.
+func TestClaimMergeHistoryOpenTofu(t *testing.T) {
+	t.Parallel()
+	cli := installOneVersion(t, e2e.OpenTofu())
+	for _, store := range databasesUnderTest(t) {
+		t.Run(string(store), func(t *testing.T) {
+			t.Parallel()
+			env := e2e.NewEnvWithRealTimeSignIn(t.Context(), t, e2e.NoCLI(), store)
+			checkOverlappingApplies(t, env, cli)
+		})
+	}
+}
+
+const mergeBaseConfig = `resource "terraform_data" "base" { input = "base" }
+`
+
+func checkOverlappingApplies(t *testing.T, env *e2e.Env, cli e2e.Install) {
+	t.Helper()
+	ctx := t.Context()
+	a, credA := jobTokenOfAJob(t, env)
+	ws := env.WorkspaceIDByName(ctx, t, jobsUnit)
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "main.tf"), mergeBaseConfig)
+	if !applyMergeConfig(ctx, env, cli, dir) {
+		t.Fatal("OpenTofu base apply failed")
+	}
+	seed := mergeStateFile(t, dir)
+	baseIDs := checkMergeResources(t, seed, "base")
+	base := publishMerge(t, env, ws, env.TokenA(), seed)
+	b, credB := secondJobToken(ctx, t, env)
+	run := mergeRun{env: env, ws: ws, base: base.id}
+	claimA := run.register(t, a.job, credA.Token, "terraform_data.a")
+	claimB := run.register(t, b.job, credB.Token, "terraform_data.b")
+	dirs := run.overlapMergeApplies(t, cli, [2]string{credA.Token, credB.Token})
+	left, right := mergeStateFile(t, dirs[0]), mergeStateFile(t, dirs[1])
+	leftIDs := checkMergeResources(t, left, "a", "base")
+	rightIDs := checkMergeResources(t, right, "b", "base")
+	first := publishMerge(t, env, ws, credA.Token, left)
+	checkClaimView(t, env, ws, credB.Token, base.id)
+	checkClaimView(t, env, ws, env.TokenA(), first.id)
+	// Both local applies start at the same serial. The declaration must
+	// advance the current serial before the server can merge the second upload.
+	current := readCurrentStateVersion(t, env, env.TokenA(), "/api/v2/workspaces/"+ws+"/current-state-version")
+	if current.Data.ID != first.id {
+		t.Fatal("unexpected current version before the second upload")
+	}
+	second := publishMerge(t, env, ws, credB.Token, nextMergeSerial(t, right, current.Data.Attributes.Serial+1))
+	checkClaimView(t, env, ws, env.TokenA(), second.id)
+	final := checkMergeResources(t, downloadStateVersion(ctx, t, env, second.id), "a", "b", "base")
+	if final["a"] != leftIDs["a"] || final["b"] != rightIDs["b"] || final["base"] != baseIDs["base"] ||
+		leftIDs["base"] != baseIDs["base"] ||
+		rightIDs["base"] != baseIDs["base"] {
+		t.Fatal("merge changed an instance ID")
+	}
+	run.readHistory(t, [2]string{second.id, first.id}, [2]string{b.job, a.job}, [2]string{claimB, claimA})
+}
+
+func applyMergeConfig(ctx context.Context, env *e2e.Env, cli e2e.Install, dir string) bool {
+	result, err := env.RunAs(ctx, cli, dir, nil, "apply", "-auto-approve", "-input=false", "-no-color")
+	return err == nil && result.ExitCode == 0
+}
+
+func mergeStateFile(t *testing.T, dir string) string {
+	t.Helper()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if closeErr := root.Close(); closeErr != nil {
+			t.Error(closeErr)
+		}
+	}()
+	data, err := root.ReadFile("terraform.tfstate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func nextMergeSerial(t *testing.T, body string, serial int64) string {
+	t.Helper()
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(body), &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc["serial"] = json.RawMessage(strconv.FormatInt(serial, 10))
+	data, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func publishMerge(t *testing.T, env *e2e.Env, ws, token, body string) mergeUpload {
+	t.Helper()
+	mergeLock(t, env, ws, "lock", token)
+	defer mergeLock(t, env, ws, "unlock", token)
+	upload := declareMergeContent(t, env, ws, token, body)
+	upload.put(t, env)
+	return upload
+}
+
+// Both create provisioners must enter the fixture before either can finish.
+// The timeout only bounds a failed run. The event order proves overlap.
+func (m mergeRun) overlapMergeApplies(t *testing.T, cli e2e.Install, tokens [2]string) [2]string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	events := make(chan string, 4)
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case events <- r.URL.Path:
+		case <-ctx.Done():
+			http.Error(w, "apply canceled", http.StatusRequestTimeout)
+			return
+		}
+		select {
+		case <-release:
+		case <-ctx.Done():
+			http.Error(w, "apply canceled", http.StatusRequestTimeout)
+		}
+	}))
+	defer server.Close()
+	var workers sync.WaitGroup
+	defer workers.Wait()
+	defer cancel()
+	dirs := m.mergeProjects(t, server.URL, tokens)
+	for _, dir := range dirs {
+		workers.Go(func() {
+			if !applyMergeConfig(ctx, m.env, cli, dir) {
+				cancel()
+			}
+		})
+	}
+	checkMergeEvents(ctx, t, events, release)
+	workers.Wait()
+	if ctx.Err() != nil {
+		t.Fatal("OpenTofu apply failed")
+	}
+	return dirs
+}
+
+func checkMergeEvents(ctx context.Context, t *testing.T, events <-chan string, release chan struct{}) {
+	t.Helper()
+	for _, phase := range []string{"start", "end"} {
+		got := make([]string, 0, 2)
+		for range 2 {
+			select {
+			case event := <-events:
+				got = append(got, event)
+			case <-ctx.Done():
+				t.Fatalf("OpenTofu did not reach %s", phase)
+			}
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, []string{"/" + phase + "/a", "/" + phase + "/b"}) {
+			t.Fatalf("unexpected %s events", phase)
+		}
+		t.Logf("OpenTofu create events %s", got)
+		if phase == "start" {
+			close(release)
+		}
+	}
+}
+
+func (m mergeRun) mergeProjects(t *testing.T, endpoint string, tokens [2]string) [2]string {
+	t.Helper()
+	env, ws, base := m.env, m.ws, m.base
+	var dirs [2]string
+	names := [2]string{"a", "b"}
+	for i, name := range names {
+		checkClaimView(t, env, ws, tokens[i], base)
+		status, body, err := env.TFEStatus(
+			t.Context(),
+			tokens[i],
+			http.MethodGet,
+			"/api/v2/state-versions/"+base+"/download",
+			"",
+		)
+		if err != nil || status != http.StatusOK {
+			t.Fatalf("download claim base returned %d", status)
+		}
+		checkMergeResources(t, body, "base")
+		dirs[i] = t.TempDir()
+		writeFile(t, filepath.Join(dirs[i], "terraform.tfstate"), body)
+		config := fmt.Sprintf(mergeBaseConfig+`
+resource "terraform_data" "%[1]s" {
+  input = "%[1]s"
+  provisioner "local-exec" {
+    command = "curl -qfsS --noproxy '*' %[2]s/start/%[1]s && curl -qfsS --noproxy '*' %[2]s/end/%[1]s"
+  }
+}
+`, name, endpoint)
+		writeFile(t, filepath.Join(dirs[i], "main.tf"), config)
+	}
+	return dirs
+}
+
+func checkMergeResources(t *testing.T, body string, want ...string) map[string]string {
+	t.Helper()
+	type input struct {
+		Value string `json:"value"`
+	}
+	type attributes struct {
+		ID    string `json:"id"`
+		Input input  `json:"input"`
+	}
+	type instance struct {
+		Attributes attributes `json:"attributes"`
+	}
+	type stateResource struct {
+		Type      string     `json:"type"`
+		Name      string     `json:"name"`
+		Instances []instance `json:"instances"`
+	}
+	var state struct {
+		Resources []stateResource `json:"resources"`
+	}
+	if err := json.Unmarshal([]byte(body), &state); err != nil {
+		t.Fatal("decode OpenTofu resources")
+	}
+	ids := map[string]string{}
+	got := make([]string, 0, len(state.Resources))
+	for _, resource := range state.Resources {
+		if resource.Type != "terraform_data" || len(resource.Instances) != 1 {
+			t.Fatal("unexpected OpenTofu resource")
+		}
+		attrs := resource.Instances[0].Attributes
+		if attrs.ID == "" || attrs.Input.Value != resource.Name {
+			t.Fatal("incorrect OpenTofu instance")
+		}
+		ids[resource.Name] = attrs.ID
+		got = append(got, resource.Name)
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Fatalf("expected OpenTofu resources %v", want)
+	}
+	return ids
 }
