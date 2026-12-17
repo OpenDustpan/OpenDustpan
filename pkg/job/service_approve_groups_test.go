@@ -661,3 +661,175 @@ func TestApproveNamedUsersAndGroups(t *testing.T) {
 		t.Fatalf("For = %v, want platform and dba", got)
 	}
 }
+
+type ownerReader struct {
+	list   []string
+	err    error
+	scopes []gate.Scope
+	units  []identity.Object
+}
+
+func (r *ownerReader) UnitOwners(_ context.Context, unit identity.Object, scope gate.Scope) ([]string, error) {
+	r.scopes = append(r.scopes, scope)
+	r.units = append(r.units, unit)
+
+	return r.list, r.err
+}
+
+type ownerGroups struct {
+	err   error
+	asked []string
+}
+
+func (g *ownerGroups) GroupIDOf(_ context.Context, name string) (string, error) {
+	g.asked = append(g.asked, name)
+
+	return "grp-a", g.err
+}
+
+func ownerRig(t *testing.T, owners job.UnitOwnerReader, names job.GroupNames) *rig {
+	t.Helper()
+
+	return newRig(t, func(cfg *job.ServiceConfig, r *rig) {
+		cfg.Approvers = openPolicy()
+		cfg.Owners, cfg.GroupNames = owners, names
+		cfg.Principals = &fakePrincipalIDs{id: "prn-1", err: nil, asked: nil}
+		cfg.Groups = &fakeGroups{
+			members:   map[string][]string{"carol": {"grp-a"}},
+			suspended: nil,
+			removed:   nil,
+			err:       nil,
+			asked:     nil,
+		}
+
+		for _, action := range []identity.Action{job.ActionJobRead, job.ActionJobApprove} {
+			r.authz.allow[string(action)+" "+r.unit.String()] = true
+		}
+	})
+}
+
+func ownerGate(scope gate.Scope) job.Gate {
+	g := twoApprovals()
+	g.Name = string(gate.ScopedDefaultRequirement(scope))
+	g.UnitOwners, g.Scope = true, scope
+
+	return g
+}
+
+func TestApproveUnitOwners(t *testing.T) {
+	t.Parallel()
+
+	ns := gate.NamespaceScope("acme")
+	person := "principal:prn-1"
+	other := "principal:prn-2"
+	group := "group:platform"
+	text := "carol"
+	bad := "principal:"
+	read := func(list ...string) job.UnitOwnerReader {
+		return &ownerReader{list: list, err: nil, scopes: nil, units: nil}
+	}
+
+	for _, tc := range []struct {
+		name   string
+		scope  gate.Scope
+		owners job.UnitOwnerReader
+		names  job.GroupNames
+		want   error
+	}{
+		{"principal owner", ns, read(person), nil, nil},
+		{"another principal owns the unit", ns, read(other), nil, job.ErrNoRequirement},
+		{"group owner", ns, read(group), &ownerGroups{err: nil, asked: nil}, nil},
+		{"text owner", ns, read(text), nil, job.ErrNoRequirement},
+		{"no owners", ns, read(), nil, job.ErrNoRequirement},
+		{"no owner reader", ns, nil, nil, identity.ErrDenied},
+		{"no group resolver", ns, read(group), nil, identity.ErrDenied},
+		{"missing group", ns, read(group), &ownerGroups{err: job.ErrNotFound, asked: nil}, job.ErrNoRequirement},
+		{"group lookup fails", ns, read(person, group), &ownerGroups{err: errGroupsDown, asked: nil}, errGroupsDown},
+		{"context read fails", ns, &ownerReader{list: nil, err: errGroupsDown, scopes: nil, units: nil}, nil, errGroupsDown},
+		{"zero scope", gate.Scope{}, read(person), nil, identity.ErrDenied},
+		{"invalid owner after a match", ns, read(person, bad), nil, identity.ErrDenied},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			r := ownerRig(t, tc.owners, tc.names)
+			r.seed(func(j *job.Job) { j.Phases[1].Gates = []job.Gate{ownerGate(tc.scope)} })
+			_, err := r.svc.Approve(t.Context(), actorOf("carol"), approveID, job.VerdictApprove, r.binding(), "")
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("Approve = %v, want %v", err, tc.want)
+			}
+
+			checkNamedUserResult(t, r, err, tc.want)
+		})
+	}
+}
+
+func TestApproveReadsEachOwnerScope(t *testing.T) {
+	t.Parallel()
+
+	group := "group:platform"
+	owners := &ownerReader{list: []string{group}, err: nil, scopes: nil, units: nil}
+	names := &ownerGroups{err: nil, asked: nil}
+	r := ownerRig(t, owners, names)
+	ns, col := gate.NamespaceScope("acme"), gate.CollectionScope("acme", "prod")
+	r.seed(func(j *job.Job) { j.Phases[1].Gates = []job.Gate{ownerGate(ns), ownerGate(col)} })
+
+	_, err := r.svc.Approve(t.Context(), actorOf("carol"), approveID, job.VerdictApprove, r.binding(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !slices.Equal(owners.scopes, []gate.Scope{ns, col}) ||
+		!slices.Equal(owners.units, []identity.Object{r.unit, r.unit}) {
+		t.Fatalf("read owners of %v at %v, want the job unit at both scopes", owners.units, owners.scopes)
+	}
+
+	if !slices.Equal(names.asked, []string{"platform"}) {
+		t.Fatalf("group lookups = %v, want platform once", names.asked)
+	}
+
+	if got := r.store.applies[0].Approval.For; !slices.Equal(got, []string{ownerGate(ns).Name, ownerGate(col).Name}) {
+		t.Fatalf("For = %v, want both requirements", got)
+	}
+}
+
+func TestApproveOwnersChangeAfterApproval(t *testing.T) {
+	t.Parallel()
+
+	person := "principal:prn-1"
+	owners := &ownerReader{list: []string{person}, err: nil, scopes: nil, units: nil}
+	r := ownerRig(t, owners, &ownerGroups{err: nil, asked: nil})
+	g := ownerGate(gate.NamespaceScope("acme"))
+	r.seed(func(j *job.Job) { j.Phases[1].Gates = []job.Gate{g} })
+
+	_, err := r.svc.Approve(t.Context(), actorOf("dave"), approveID, job.VerdictApprove, r.binding(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	first := r.store.applies[0].Approval
+	if !slices.Equal(first.For, []string{g.Name}) {
+		t.Fatalf("For = %v, want %s", first.For, g.Name)
+	}
+
+	// The fake store records changes separately. Seed the second read
+	// with the recorded approval after the owner changes.
+	owners.list = []string{"group:platform"}
+	r.seed(func(j *job.Job) {
+		j.Phases[1].Gates = []job.Gate{g}
+		j.Phases[1].Approvals = []job.Approval{*first}
+	})
+
+	_, err = r.svc.Approve(t.Context(), actorOf("carol"), approveID, job.VerdictApprove, r.binding(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(owners.scopes) != 2 || r.store.applies[1].Event != job.EventApproved {
+		t.Fatalf(
+			"reads = %d, event = %s, want one read per approval and both approvals counted",
+			len(owners.scopes),
+			r.store.applies[1].Event,
+		)
+	}
+}

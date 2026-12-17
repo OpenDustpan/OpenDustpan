@@ -45,16 +45,21 @@ first version of that gate:
   and 1 other person. The order of the approvals does not change the result.
 - A job has no `unless` exemption. If any applicable default has an `unless`
   body, the job cannot start. Remove the body from that default.
-- Job approvals do not yet support unit owners or `freshAuthSeconds`.
-  Either setting prevents the job from starting. If an older default names
+- With `unitOwners`, each approval reads the nearest list of owners at the
+  scope of the default or above it. A namespace default reads only the
+  namespace. A collection default can inherit from its namespace. A unit
+  default can also read the unit itself. A `principal:<ID>` owner names a
+  principal by ID. A `group:<name>` owner names the current group. Free
+  text grants no rights. Changes leave earlier approvals in place.
+- A `freshAuthSeconds` setting prevents the job from starting. If an older default names
   users without their IDs, check the names and save it again before starting.
 
 In both cases, the start answers 503 with the code `gate.unavailable`. The
 message names the requirement to change, even if it is the second requirement.
 
-Before you use named users, upgrade all servers that share the database.
-An older development build can ignore the user IDs on a stored job and
-let any holder of the approve action sign a gate that names only users.
+Before you use named users or unit owners, upgrade all servers that share the database.
+An older development build can ignore these restrictions on a stored job and
+let any holder of the approve action sign a gate that names only users or owners.
 Do not start that build against the database while these jobs can run.
 
 ## A plan whose state changed

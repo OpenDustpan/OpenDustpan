@@ -199,3 +199,37 @@ func checkNamedVerdict(h *rtHarness, doc *namedJob, filled int) {
 		h.t.Fatalf("want approval of %s by release: %+v", g.Name, doc)
 	}
 }
+
+// TestOwnerJobsAPI changes the owner after the job starts. Both people
+// have the same grant, but only the new owner can approve.
+func TestOwnerJobsAPI(t *testing.T) {
+	t.Parallel()
+
+	h := newRoundTripHarness(t, traceOff, dustpan.WithPublicURL(publicURL))
+	h.createWorkspace("web")
+	old := approvalCaller(h, "former")
+	current := approvalCaller(h, "release")
+	const ns = "/api/dustpan/v1/namespaces/acme"
+	setOwner := func(id string) {
+		h.call(http.MethodPatch, ns+"/context", `{"owners":["principal:`+id+`"]}`, http.StatusOK)
+	}
+	setOwner(old.id)
+	h.call(http.MethodPut, ns+"/approval-default", `{"count":1,"approvers":{"unitOwners":true}}`, http.StatusOK)
+	path := waitingRefresh(h)
+	setOwner(current.id)
+
+	const approve = `{"verdict":"approve"}`
+	h.token = old.secret
+	h.call(http.MethodPost, path+"/approvals", approve, http.StatusForbidden)
+	h.token = current.secret
+	h.call(http.MethodPost, path+"/approvals", approve, http.StatusCreated)
+
+	answer := h.call(http.MethodGet, path, "", http.StatusOK)
+	var doc namedJob
+	h.decode(answer, &doc)
+	if len(doc.Phases) != 1 || len(doc.Phases[0].Gates) != 1 || len(doc.Phases[0].Approvals) != 1 ||
+		!strings.Contains(answer, `"unitOwners":true`) || strings.Contains(answer, current.id) {
+		t.Fatalf("want one owner gate with one approval and no owner ID: %s", answer)
+	}
+	checkNamedVerdict(h, &doc, 1)
+}

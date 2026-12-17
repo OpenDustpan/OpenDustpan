@@ -130,6 +130,20 @@ type Gate struct {
 	BindPlan bool
 }
 
+// checkApproverIDs checks that every stored approver has an ID.
+func checkApproverIDs(g *Gate) error {
+	// Defense in depth: a restored job can bypass the checks of the decider.
+	// Never treat an incomplete list of IDs as an unrestricted gate.
+	switch {
+	case len(g.UserIDs) != len(g.Users) || slices.Contains(g.UserIDs, ""):
+		return fmt.Errorf("%w: the gate has incomplete user IDs", identity.ErrDenied)
+	case len(g.GroupIDs) != len(g.Groups):
+		return fmt.Errorf("%w: the gate names groups with no group IDs", identity.ErrDenied)
+	}
+
+	return nil
+}
+
 // ConfirmationGate returns the gate of type GateConfirmation. bindPlan
 // binds the confirmation to the plan of the phase before, when there is
 // one.

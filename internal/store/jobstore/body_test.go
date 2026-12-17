@@ -87,7 +87,7 @@ func fullJob(t *testing.T) job.Job {
 			},
 			Gates: []job.Gate{
 				{
-					Type: job.GateConfirmation, Name: "",
+					Type: job.GateApproval, Name: "default/namespace/acme",
 					Approvals:  2,
 					Groups:     []string{"ops"},
 					GroupIDs:   []string{"grp-ops"},
@@ -96,8 +96,7 @@ func fullJob(t *testing.T) job.Job {
 					BindPlan:   true,
 					Users:      []string{"bo", "cy"},
 					UserIDs:    []string{"prn-bo", "prn-cy"},
-					UnitOwners: false,
-					Scope:      gate.Scope{},
+					UnitOwners: true, Scope: gate.NamespaceScope("acme"),
 				},
 			},
 			Approvals: []job.Approval{
@@ -359,6 +358,48 @@ func TestBodyRefusesDamagedEnumValues(t *testing.T) {
 				t.Fatalf("DecodeJobBody of a %s %q = %v, want no stored value in the text", tt.field, tt.value, err)
 			}
 		})
+	}
+}
+
+// TestBodyRefusesDamagedGateScope checks that a stored owner requirement
+// cannot silently switch to another scope or lose its scope on restore.
+func TestBodyRefusesDamagedGateScope(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, key, requirement string
+	}{
+		{"absent", "", "default/namespace/acme"},
+		{"unknown level", "invalid-private-key", "default/invalid-private-key"},
+		{"installation", "installation", "default/installation"},
+		{"another namespace", "namespace/other", "default/namespace/other"},
+		{"wrong requirement", "collection/acme/ops", "default/namespace/acme"},
+		{"another unit", "unit/acme/opentofu/other", "default/unit/acme/opentofu/other"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			body := damagedBody(t, `"scope":"namespace/acme"`, `"scope":"`+tc.key+`"`)
+			body = strings.Replace(body, "default/namespace/acme", tc.requirement, 1)
+
+			var got job.Job
+
+			err := jobstore.DecodeJobBody(body, &got)
+			if !errors.Is(err, jobstore.ErrDamaged) || strings.Contains(err.Error(), "invalid-private-key") {
+				t.Fatalf("decode = %v, want ErrDamaged without the stored value", err)
+			}
+		})
+	}
+}
+
+// TestEncodeBodyRefusesDamagedGateScope keeps malformed gates out of new jobs.
+func TestEncodeBodyRefusesDamagedGateScope(t *testing.T) {
+	t.Parallel()
+
+	j := fullJob(t)
+	j.Phases[0].Gates[0].Scope = gate.Scope{}
+	if _, err := jobstore.EncodeJobBody(&j); !errors.Is(err, job.ErrInvalid) {
+		t.Fatalf("encode owner gate without scope = %v, want ErrInvalid", err)
 	}
 }
 

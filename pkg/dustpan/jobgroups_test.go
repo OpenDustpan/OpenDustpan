@@ -12,6 +12,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/dustpan"
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
 
@@ -389,5 +390,20 @@ func TestJobGroupsPrincipalIDs(t *testing.T) {
 				t.Fatalf("IDOf = %q, %v, want %q, %v", got, err, tc.want, tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestJobGroupsResolvesOwnerName(t *testing.T) {
+	t.Parallel()
+
+	st := openSQLite(t)
+	seedMemberships(t, st)
+	reader := dustpan.NewJobGroups(st)
+	if id, err := reader.GroupIDOf(t.Context(), "Platform"); err != nil || id != "grp-platform" {
+		t.Fatalf("group = %q, %v, want grp-platform", id, err)
+	}
+
+	if id, err := reader.GroupIDOf(t.Context(), "plat"); !errors.Is(err, job.ErrNotFound) || id != "" {
+		t.Fatalf("prefix = %q, %v, want no group", id, err)
 	}
 }
