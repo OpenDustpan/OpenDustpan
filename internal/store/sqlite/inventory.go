@@ -521,6 +521,14 @@ func inventoryEntry(row db.ListInventoryRow) inventory.Entry {
 		count = &v
 	}
 
+	var queued, approval time.Time
+	if row.HasQueued != 0 {
+		queued = time.UnixMilli(row.QueuedSinceMs).UTC()
+	}
+	if row.HasApproval != 0 {
+		approval = time.UnixMilli(row.ApprovalSinceMs).UTC()
+	}
+
 	return inventory.Entry{
 		LastChanged:   codec.FromMillis(row.LastChangedMs),
 		Namespace:     namespace.Name(row.Namespace),
@@ -535,7 +543,7 @@ func inventoryEntry(row db.ListInventoryRow) inventory.Entry {
 		ManualLock:    inventoryManualFlag(row),
 		Collection:    row.Collection,
 		Labels:        nil,
-	}
+	}.WithJobWaits(queued, approval)
 }
 
 // inventoryLock converts the lock columns of an inventory row into a domain

@@ -18,7 +18,7 @@ var ErrUnknownState = errors.New("unknown unit state")
 // all of them and picks no winner. The values are the stable wire strings.
 // They are tool-neutral. A page of one tool shows the tool's own words.
 //
-// Only locked is served so far, and the server derives it at read time. The
+// Job waits come from stored transitions. Locks are derived at read time. The
 // values are fixed. A change to a value, or to the word set, needs a new
 // decision.
 type State string
@@ -97,15 +97,32 @@ type StateSince struct {
 	State State
 }
 
-// since returns when the state s began for the unit e, and whether e has the
-// state. This function is the one place that derives a state from an entry.
-// Only locked is derived so far. No other state is stored yet, so an entry
-// has none of them.
+// WithJobWaits returns a copy with the oldest current wait of each kind
+// from the stored job rows. A zero time means that no job has that state.
+func (e Entry) WithJobWaits(queued, awaitingApproval time.Time) Entry {
+	e.queuedSince = queued
+	e.approvalSince = awaitingApproval
+
+	return e
+}
+
+// since reports when a stored job wait or a lock began.
 func (e Entry) since(s State) (time.Time, bool) {
-	if s != StateLocked {
+	switch s {
+	case StateQueued:
+		return e.queuedSince, !e.queuedSince.IsZero()
+	case StateAwaitingApproval:
+		return e.approvalSince, !e.approvalSince.IsZero()
+	case StateLocked:
+		return e.lockSince()
+	case StateInSync, StateRunning, StateApplyNeeded, StateDrifted, StateFailed, StateUnknown:
 		return time.Time{}, false
 	}
 
+	return time.Time{}, false
+}
+
+func (e Entry) lockSince() (time.Time, bool) {
 	switch {
 	case e.Lock != nil && e.ManualLock != nil:
 		return earlier(e.Lock.Since, e.ManualLock.Since), true
@@ -118,11 +135,9 @@ func (e Entry) since(s State) (time.Time, bool) {
 	}
 }
 
-// derived reports whether since can find the state s in an entry. A store
-// that filters on the states in its own query keeps this list and since in
-// step.
-func derived(s State) bool {
-	return s == StateLocked
+// supportedState reports which states the inventory can return.
+func supportedState(s State) bool {
+	return s == StateLocked || s == StateQueued || s == StateAwaitingApproval
 }
 
 // earlier returns the earlier of two times.

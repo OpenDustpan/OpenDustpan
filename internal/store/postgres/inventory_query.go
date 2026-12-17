@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -19,12 +20,17 @@ const unitPageColumns = `SELECT i.namespace, i.tool, i.name, i.unit_id, i.displa
        COALESCE(c.name, '') AS collection,
        ul.holder, ul.reason, ul.since_ms,
        cl.holder, cl.reason, cl.since_ms,
-       nl.holder, nl.reason, nl.since_ms`
+       nl.holder, nl.reason, nl.since_ms,
+       CAST(COALESCE(w.queued_since_ms, 0) AS bigint) AS queued_since_ms,
+       CAST(COALESCE(w.approval_since_ms, 0) AS bigint) AS approval_since_ms,
+       CAST(w.queued_since_ms IS NOT NULL AS INTEGER) AS has_queued,
+       CAST(w.approval_since_ms IS NOT NULL AS INTEGER) AS has_approval`
 
 // unitPageJoins are the joins of ListInventory after the table of the units.
 // The namespace manual lock is the same for each unit of the page, so the
 // statement reads it once and not once for each row.
 const unitPageJoins = `
+LEFT JOIN namespaces AS ns ON ns.name = i.namespace
 LEFT JOIN collection_members AS m ON m.unit_id = i.unit_id
 LEFT JOIN collections AS c ON c.namespace = m.namespace AND c.name_key = m.collection_key
 LEFT JOIN manual_locks AS ul ON ul.kind = 'unit' AND ul.object_id = i.unit_id
@@ -35,6 +41,16 @@ LEFT JOIN (
     JOIN manual_locks AS l ON l.kind = 'namespace' AND l.object_id = n.id
     WHERE n.name = $1
 ) AS nl ON TRUE
+LEFT JOIN (
+    SELECT j.namespace_id, j.unit_id,
+           CAST(MIN(CASE WHEN j.state = 'queued' THEN j.state_changed_at_ms END) AS bigint) AS queued_since_ms,
+           CAST(MIN(CASE WHEN j.state = 'awaiting-approval' THEN j.state_changed_at_ms END) AS bigint) AS approval_since_ms
+    FROM jobs AS j
+    WHERE j.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $1)
+      AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired')
+      AND j.state IN ('queued', 'awaiting-approval')
+    GROUP BY j.namespace_id, j.unit_id
+) AS w ON w.namespace_id = ns.id AND w.unit_id = i.unit_id
 WHERE `
 
 // namespaceLockedQuery reads whether a manual lock covers the namespace, so
@@ -49,7 +65,7 @@ const namespaceLockedQuery = `SELECT EXISTS (
 // first, so the cost follows the count of locked units and not the count of
 // units. The partial index inventory_locked serves the first source. Its
 // predicate is the lock test of the first source.
-const unitLockedFilter = ` AND i.unit_id IN (
+const unitLockedFilter = `i.unit_id IN (
     SELECT li.unit_id FROM inventory AS li
     WHERE li.namespace = $1
       AND (COALESCE(li.lock_holder, '') <> '' OR li.lock_since_ms IS NOT NULL OR COALESCE(li.lock_operation, '') <> '')
@@ -78,7 +94,7 @@ func (s *Store) QueryUnits(ctx context.Context, q inventory.UnitQuery) ([]invent
 	err := s.inSnapshotConn(ctx, func(tx pgx.Tx) error {
 		var nsLocked bool
 
-		if q.LockedOnly() {
+		if q.RestrictStates && slices.Contains(q.States, inventory.StateLocked) {
 			err := statementOf(namespaceLockedQuery).queryRow(ctx, tx, q.Namespace.String()).Scan(&nsLocked)
 			if err != nil {
 				return fmt.Errorf("select namespace manual lock: %w", err)
@@ -208,8 +224,8 @@ func unitPageQuery(q inventory.UnitQuery) (string, []any) {
 		)
 	}
 
-	if q.LockedOnly() {
-		b.WriteString(unitLockedFilter)
+	if q.RestrictStates {
+		b.WriteString(unitStateFilter(q.States))
 	}
 
 	args = append(args, q.PageLimit())
@@ -231,10 +247,28 @@ func scanUnitPageRow(row pgx.CollectableRow) (inventory.Entry, error) {
 		&r.UnitManualHolder, &r.UnitManualReason, &r.UnitManualSinceMs,
 		&r.CollectionManualHolder, &r.CollectionManualReason, &r.CollectionManualSinceMs,
 		&r.NamespaceManualHolder, &r.NamespaceManualReason, &r.NamespaceManualSinceMs,
+		&r.QueuedSinceMs, &r.ApprovalSinceMs, &r.HasQueued, &r.HasApproval,
 	)
 	if err != nil {
 		return inventory.Entry{}, fmt.Errorf("scan inventory page row: %w", err)
 	}
 
 	return inventoryEntry(r), nil
+}
+
+// unitStateFilter joins the supported states with OR before the page limit.
+// A job belongs to both the stable unit ID and the current namespace ID.
+func unitStateFilter(states []inventory.State) string {
+	var terms []string
+	if slices.Contains(states, inventory.StateLocked) {
+		terms = append(terms, unitLockedFilter)
+	}
+	if slices.Contains(states, inventory.StateQueued) {
+		terms = append(terms, "w.queued_since_ms IS NOT NULL")
+	}
+	if slices.Contains(states, inventory.StateAwaitingApproval) {
+		terms = append(terms, "w.approval_since_ms IS NOT NULL")
+	}
+
+	return " AND (" + strings.Join(terms, " OR ") + ")"
 }

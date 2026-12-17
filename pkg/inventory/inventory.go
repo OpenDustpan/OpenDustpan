@@ -31,6 +31,8 @@ import (
 // locked: a lock is a flag, not a status, so a unit can hold a lock in any
 // status.
 type Entry struct {
+	queuedSince   time.Time
+	approvalSince time.Time
 	LastChanged   time.Time
 	Namespace     namespace.Name
 	Tool          string

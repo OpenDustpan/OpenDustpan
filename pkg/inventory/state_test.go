@@ -176,8 +176,8 @@ func checkDerivedStates(t *testing.T, e inventory.Entry, want []inventory.StateS
 	}
 
 	for _, s := range inventory.States() {
-		if s != inventory.StateLocked && e.HasState(s) {
-			t.Errorf("HasState(%q) = true, want false: no other state is derived", s)
+		if e.HasState(s) != slices.ContainsFunc(want, func(w inventory.StateSince) bool { return w.State == s }) {
+			t.Errorf("HasState(%q) disagrees with expected states %v", s, want)
 		}
 	}
 }

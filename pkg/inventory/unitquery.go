@@ -68,15 +68,14 @@ func (q UnitQuery) MatchesNothing() bool {
 		return true
 	}
 
-	return q.RestrictStates && !slices.ContainsFunc(q.States, derived)
+	return q.RestrictStates && !slices.ContainsFunc(q.States, supportedState)
 }
 
-// LockedOnly reports whether q keeps only the units that have the locked
-// state. A store reads the lock columns for it. The locked state is the only
-// state that the server derives so far, so a state filter keeps the locked
-// units or none.
+// LockedOnly reports whether every matching unit must be locked.
+// A job wait can independently satisfy a mixed filter.
 func (q UnitQuery) LockedOnly() bool {
-	return q.RestrictStates && slices.Contains(q.States, StateLocked)
+	return q.RestrictStates && slices.Contains(q.States, StateLocked) &&
+		!slices.Contains(q.States, StateQueued) && !slices.Contains(q.States, StateAwaitingApproval)
 }
 
 // Matches reports whether e passes the filters of q. It ignores After and
