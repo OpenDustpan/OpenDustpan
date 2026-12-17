@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -17,9 +18,10 @@ import (
 // session generation for each principal ends every session of that
 // principal.
 //
-// The types and the ports come first. The implementation replaces Store and
-// its session rows: no adapter implements these ports yet, and the cases of
-// sessiontest that test them are skipped.
+// The types and the ports come first. Ring implements Sealer, StateSealer
+// and PurposeKeys over a KeyStore. The ports of the cookie sessions
+// themselves have no implementation yet, and the cases of sessiontest that
+// test them are skipped.
 
 // Cookie names and the path of the refresh route.
 const (
@@ -169,7 +171,48 @@ var (
 	// ErrKeyRetired reports a change of a session key version that is
 	// retired.
 	ErrKeyRetired = errors.New("session key is retired")
+	// ErrNoSealingKey reports a seal or a signing key when no version of the
+	// ring seals at that time.
+	ErrNoSealingKey = errors.New("no session key seals now")
+	// ErrRingStale reports a seal, an open or a purpose key of a ring that
+	// did not reload within RingStaleAfter. The replica cannot see a
+	// retirement or a restore, so it refuses.
+	ErrRingStale = errors.New("session key ring was not reloaded within its bound")
+	// ErrPurposeKeyUnknown reports a purpose key of a version that the ring
+	// does not hold or that it retired.
+	ErrPurposeKeyUnknown = errors.New("purpose key names an unknown or retired session key")
+	// ErrPurposeMAC reports a MAC that does not verify with its purpose key.
+	ErrPurposeMAC = errors.New("purpose MAC does not verify")
 )
+
+// RingStaleAfter is the longest time after the last successful reload of the
+// ring that it still seals, opens and gives purpose keys. A new version
+// seals at least KeySealDelay after its creation, so a replica that reloaded
+// within this bound knows each version before it seals.
+const RingStaleAfter = KeySealDelay
+
+// keyIDLength is the length of a key ID after KeyIDPrefix.
+const keyIDLength = 20
+
+// ValidKeyID returns ErrInvalid when id is not KeyIDPrefix and 20 lowercase
+// letters and digits, the form of a new key ID.
+func ValidKeyID(id string) error {
+	rest, ok := strings.CutPrefix(id, KeyIDPrefix)
+	if !ok || len(rest) != keyIDLength {
+		return fmt.Errorf("%w: a session key ID is %s and %d lowercase letters and digits",
+			ErrInvalid, KeyIDPrefix, keyIDLength)
+	}
+
+	for i := range len(rest) {
+		c := rest[i]
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') {
+			return fmt.Errorf("%w: a session key ID is %s and %d lowercase letters and digits",
+				ErrInvalid, KeyIDPrefix, keyIDLength)
+		}
+	}
+
+	return nil
+}
 
 // Thumbprint is the SHA-256 JWK thumbprint (RFC 7638) of the public part of
 // a refresh key.
@@ -419,8 +462,10 @@ type StateSealer interface {
 // WrappedKey is one session key version as SQL keeps it: wrapped by the
 // key-encryption key, never in plain form. A version opens from its
 // creation, and seals from SealsFrom, so that each replica loads it before
-// the first cookie that names it. SealsUntil is zero while no newer version
-// exists. RetiredAt is zero while the version can open.
+// the first cookie that names it. The newest version is the one with the
+// latest CreatedAt, then the greater ID. SealsUntil is the earliest
+// SealsFrom of a newer version, and zero while no newer version exists.
+// RetiredAt is zero while the version can open.
 type WrappedKey struct {
 	CreatedAt  time.Time
 	SealsFrom  time.Time
@@ -442,8 +487,8 @@ type WrappedKey struct {
 // audit.ErrInvalidEntry, and changes nothing, when the entry fails
 // validation.
 type KeyStore interface {
-	// AddKey stores k as the newest version, sets SealsUntil of the version
-	// that was the newest to k.SealsFrom, and appends e. It returns
+	// AddKey stores k, sets SealsUntil of each earlier version that is not
+	// retired, and appends e. It returns
 	// ErrInvalid when k fails validation or k.SealsFrom is before
 	// k.CreatedAt, and ErrAlreadyExists when the ID is taken.
 	AddKey(ctx context.Context, k WrappedKey, e audit.Entry) error
