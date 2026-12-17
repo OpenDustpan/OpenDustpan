@@ -2916,6 +2916,7 @@ func exportHidesSecrets(r e2e.Result) error {
 // auditListItem is one entry of GET /api/audit/entries, with the fields
 // the check below needs.
 type auditListItem struct {
+	TokenID    string `json:"tokenID"`
 	Sequence   int64  `json:"sequence"`
 	Subject    string `json:"subject"`
 	Action     string `json:"action"`

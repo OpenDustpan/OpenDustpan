@@ -1755,6 +1755,7 @@ func (h *Handler) finish(w http.ResponseWriter, r *http.Request, c *call) {
 
 	req := protocol.Finish{Succeeded: false, Message: ""}
 	if err := decodeBody(c.body, &req); err != nil {
+		h.refuseBody(r, "runner.finish.refused", c.session.Runner)
 		h.writeError(ctx, w, err)
 
 		return

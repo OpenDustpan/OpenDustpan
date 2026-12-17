@@ -3,13 +3,27 @@ package dustpan
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"time"
 
+	serverapi "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/setting"
 )
+
+const sinkLagKey = "audit-sink-max-lag-seconds"
+
+func sinkLagDeclaration() setting.Declaration {
+	return setting.Declaration{
+		Key: sinkLagKey, Level: setting.LevelInstallation, Kind: setting.KindInt,
+		Default: strconv.Itoa(serverapi.AuditSinkMaxLagSeconds),
+		Secret:  false, Database: false, StaticCredentialHost: false, Apply: setting.ApplyRestart, Check: nil,
+		ReducesSecurity: nil, Limit: 0,
+		Doc: "The maximum age in seconds of the oldest pending audit entry before GET /health/ready answers 503.",
+	}
+}
 
 // drainPeriodKey is the key of the drain period in the settings resource.
 const drainPeriodKey = "server.drainPeriod"
@@ -89,6 +103,10 @@ func settingDeclarations(cfg *settings) []setting.Declaration {
 		}
 	}
 
+	if len(cfg.auditSinks) > 0 {
+		out = append(out, sinkLagDeclaration())
+	}
+
 	out = append(out, decisionRecordRetentionDeclaration(), drainPeriodDeclaration(cfg.drainPeriod),
 		setting.FreshAuthEnabledDeclaration())
 
@@ -122,6 +140,12 @@ func WithSettings(store setting.Store, declarations []setting.Declaration, stati
 func checkSettingDeclarations(cfg *settings) error {
 	if cfg.settingsConfig.store == nil {
 		return nil
+	}
+
+	if static := cfg.settingsConfig.static; static != nil && len(cfg.auditSinks) > 0 {
+		if _, set := static.Lookup(sinkLagKey); set {
+			return fmt.Errorf("%s is read only: %w", sinkLagKey, ErrInvalidOption)
+		}
 	}
 
 	if _, err := setting.NewRegistry(settingDeclarations(cfg)); err != nil {
