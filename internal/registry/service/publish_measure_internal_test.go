@@ -36,7 +36,7 @@ func TestMeasuredRead_keepsNoArchiveBytes(t *testing.T) {
 		data := zipOf(t, stored("terraform-provider-payments", []byte("binary "+strconv.Itoa(i))))
 
 		f := archiveFile("archive-" + strconv.Itoa(i) + ".zip")
-		if err := f.read(bytes.NewReader(data), int64(len(data))); err != nil {
+		if err := testProviderService(t).readProvider(&f, bytes.NewReader(data), int64(len(data))); err != nil {
 			t.Fatalf("read archive %d: %v", i, err)
 		}
 
@@ -69,7 +69,7 @@ func TestMeasuredRead_keepsSumsBytes(t *testing.T) {
 	f := archiveFile("SHA256SUMS")
 	f.Role = RoleSums
 
-	if err := f.read(bytes.NewReader(body), int64(len(body))); err != nil {
+	if err := testProviderService(t).readProvider(&f, bytes.NewReader(body), int64(len(body))); err != nil {
 		t.Fatalf("read the checksums file: %v", err)
 	}
 
@@ -88,7 +88,7 @@ func TestMeasuredRead_bound(t *testing.T) {
 
 	f := archiveFile("big.zip")
 
-	err := f.read(bytes.NewReader(data), int64(len(data))-1)
+	err := testProviderService(t).readProvider(&f, bytes.NewReader(data), int64(len(data))-1)
 	if !errors.Is(err, ErrTooLarge) {
 		t.Fatalf("read past the limit: got %v, want %v", err, ErrTooLarge)
 	}
@@ -109,7 +109,7 @@ func TestMeasuredRead_manifestBound(t *testing.T) {
 	f := archiveFile("manifest.json")
 	f.Role = RoleManifest
 
-	err := f.read(bytes.NewReader(body), int64(len(body))-1)
+	err := testProviderService(t).readProvider(&f, bytes.NewReader(body), int64(len(body))-1)
 	if !errors.Is(err, registry.ErrInvalid) {
 		t.Fatalf("read a manifest past the limit: got %v, want %v", err, registry.ErrInvalid)
 	}
@@ -126,9 +126,7 @@ func TestMeasuredRead_manifestBound(t *testing.T) {
 func TestLimitOf_manifest(t *testing.T) {
 	t.Parallel()
 
-	var s Service
-
-	s.maxFile = 1 << 30
+	s := testProviderService(t)
 
 	if got := s.limitOf(RoleManifest); got != maxManifestBytes {
 		t.Fatalf("limit of the manifest role: got %d, want %d", got, maxManifestBytes)
@@ -146,7 +144,7 @@ func TestMeasuredRead_refusesNonZipBeforeHash(t *testing.T) {
 
 	f := archiveFile("not-a-zip.zip")
 
-	err := f.read(bytes.NewReader(body), int64(len(body)))
+	err := testProviderService(t).readProvider(&f, bytes.NewReader(body), int64(len(body)))
 	if !errors.Is(err, registry.ErrBadArchive) {
 		t.Fatalf("read a non-zip archive: got %v, want %v", err, registry.ErrBadArchive)
 	}
@@ -154,4 +152,15 @@ func TestMeasuredRead_refusesNonZipBeforeHash(t *testing.T) {
 	if f.sum != "" || f.size != 0 {
 		t.Fatalf("read a non-zip archive kept the hash %q and the size %d", f.sum, f.size)
 	}
+}
+
+func testProviderService(t *testing.T) *Service {
+	t.Helper()
+	limits, err := uploadLimits(1 << 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s Service
+	s.limits = limits
+	return &s
 }

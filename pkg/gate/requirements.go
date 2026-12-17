@@ -42,8 +42,13 @@ func DefaultRequirements(defaults []ApprovalDefault) ([]Requirement, error) {
 		}
 
 		if d.Unless != "" {
-			return nil, fmt.Errorf("%w: the approval default of %s holds an unless body, and this version cannot "+
-				"evaluate it; remove the unless body", ErrUnavailable, d.Scope.Key())
+			name := DefaultRequirement()
+			if !d.Approvers.Empty() {
+				name = ScopedDefaultRequirement(d.Scope)
+			}
+
+			return nil, fmt.Errorf("%w: the approval default of %s sets an unless body for requirement %s. "+
+				"Jobs do not support exemptions. To start the job, remove the unless body", ErrUnavailable, d.Scope.Key(), name)
 		}
 
 		if !d.Approvers.Empty() {

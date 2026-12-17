@@ -47,3 +47,15 @@ The server SHALL keep the discard of the JSON rendering for `PUT /api/v2/json-st
 #### Scenario: Rendering upload of a claim-bound version
 - **WHEN** a client sends the JSON rendering for a claim-bound version
 - **THEN** the server keeps only the sensitive value paths, discards the rest and runs no merge
+
+### Requirement: Current state under a job credential
+
+The server SHALL serve the accepted claim base to the authenticated job on its workspace and preserve the current version for callers without a claim.
+
+#### Scenario: Another job commits
+- **WHEN** another job commits after the plan and the first job reads current state
+- **THEN** the first job receives its own base and a caller without a claim receives the latest version
+
+#### Scenario: Verified refusal
+- **WHEN** the server refuses a merge after capability verification
+- **THEN** it records the holder, job and version once and returns 500 if the audit write fails

@@ -129,7 +129,7 @@ func TestUnpackProviderArchive_hostile(t *testing.T) {
 				data = zipOf(t, tc.entries...)
 			}
 
-			_, err := unpackProviderArchive(data)
+			_, err := unpackProviderArchive(data, testProviderService(t).limits)
 			if !errors.Is(err, registry.ErrBadArchive) {
 				t.Fatalf("unpack: got %v, want %v", err, registry.ErrBadArchive)
 			}
@@ -149,7 +149,7 @@ func TestUnpackProviderArchive_atTheBounds(t *testing.T) {
 
 	data := zipOf(t, stored("big", make([]byte, maxUnpackedFileBytes)))
 
-	if _, err := unpackProviderArchive(data); err != nil {
+	if _, err := unpackProviderArchive(data, testProviderService(t).limits); err != nil {
 		t.Fatalf("unpack at the bounds: %v", err)
 	}
 }
@@ -163,14 +163,14 @@ func TestUnpackProviderArchive_readsNoManifest(t *testing.T) {
 
 	binary := stored("terraform-provider-payments", []byte("binary"))
 
-	without, err := unpackProviderArchive(zipOf(t, binary))
+	without, err := unpackProviderArchive(zipOf(t, binary), testProviderService(t).limits)
 	if err != nil {
 		t.Fatalf("unpack an archive with the binary only: %v", err)
 	}
 
 	with, err := unpackProviderArchive(zipOf(t, binary,
 		stored("terraform-registry-manifest.json", []byte("not JSON")),
-	))
+	), testProviderService(t).limits)
 	if err != nil {
 		t.Fatalf("unpack an archive with a manifest entry that is not JSON: %v", err)
 	}
@@ -201,14 +201,15 @@ func TestHashEntries_separatorCollision(t *testing.T) {
 
 	archiveA := zipOf(t, stored("a", payloadX), stored("b", payloadY))
 
-	facts, err := unpackProviderArchive(archiveA)
+	facts, err := unpackProviderArchive(archiveA, testProviderService(t).limits)
 	if err != nil || facts.h1 != h1A {
 		t.Fatalf("unpack archive A: got %q, %v, want %q", facts.h1, err, h1A)
 	}
 
 	archiveB := zipOf(t, stored(forged, payloadX))
 
-	if _, err := unpackProviderArchive(archiveB); !errors.Is(err, registry.ErrBadArchive) {
+	_, err = unpackProviderArchive(archiveB, testProviderService(t).limits)
+	if !errors.Is(err, registry.ErrBadArchive) {
 		t.Fatalf("unpack archive B: got %v, want %v", err, registry.ErrBadArchive)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -505,6 +506,37 @@ func TestDecideFailsClosed(t *testing.T) {
 			got, err := d.Decide(t.Context(), input(t, job.ExecutorRunner, job.OperationApply))
 			if !errors.Is(err, tt.want) || got.Allow || len(got.Gates) != 0 {
 				t.Fatalf("Decide() = %+v, %v; want a refusal that wraps %v", got, err, tt.want)
+			}
+		})
+	}
+}
+
+func TestDecideNamesRequirementWithUnless(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name   string
+		groups []string
+		want   string
+	}{
+		{"merged", nil, "requirement default."},
+		{"scoped", []string{"dba"}, "requirement default/collection/acme/prod."},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			bad := def(colScope(), 1, tt.groups...)
+			bad.Unless = "context.change.replace == 0"
+
+			d := newDecider(t, withDefaults(def(nsScope(), 2, "platform"), bad), inCollection("prod"))
+			got, err := d.Decide(t.Context(), input(t, job.ExecutorRunner, job.OperationApply))
+			if !errors.Is(err, gate.ErrUnavailable) || got.Allow || len(got.Gates) != 0 {
+				t.Fatalf("Decide() = %+v, %v; want a refusal that wraps ErrUnavailable", got, err)
+			}
+			if !strings.Contains(err.Error(), "approval default of collection/acme/prod") ||
+				!strings.Contains(err.Error(), tt.want) || !strings.Contains(err.Error(), "remove the unless body") ||
+				strings.Contains(err.Error(), bad.Unless) {
+				t.Fatalf("got %q, want %q and the remedy without the expression", err, tt.want)
 			}
 		})
 	}

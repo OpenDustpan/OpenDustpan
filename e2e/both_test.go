@@ -5,6 +5,7 @@ package e2e_test
 import (
 	"context"
 	"net/http"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -163,5 +164,16 @@ func checkServerComponents(t *testing.T, env *e2e.Env) {
 			t.Fatalf("get %s without a token answers %d, want %d: %s",
 				route.path, status, http.StatusUnauthorized, body)
 		}
+	}
+}
+
+// checkNameLockMetrics checks the installation count after a failed sign-in.
+func checkNameLockMetrics(t *testing.T, env *e2e.Env) {
+	t.Helper()
+
+	status, body, err := env.TFEStatusA(t.Context(), http.MethodGet, "/api/server/metrics", "")
+	if err != nil || status != http.StatusOK ||
+		!regexp.MustCompile(`(?m)^dustpan_name_locks [1-9]\d*$`).MatchString(body) {
+		t.Fatalf("want a positive name lock row count, got status %d, error %v", status, err)
 	}
 }

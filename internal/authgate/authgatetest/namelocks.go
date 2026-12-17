@@ -95,6 +95,8 @@ func nameCases() []nameCase {
 // prune.
 func countCases() []nameCase {
 	return []nameCase{
+		{name: "counts every row of every scope", test: testRowCount},
+		{name: "count follows the prune", test: testPrunedRowCount},
 		{name: "a first failure counts 1 and sets no lock", test: testFirstFailure},
 		{name: "the failure that reaches the limit passes and sets the lock", test: testReachLimit},
 		{
@@ -1099,4 +1101,50 @@ func testExactName(t *testing.T, h NameLockHarness) {
 	if locks, err := c.NameLocks(t.Context(), authgate.ScopePassword, "digest-AbC"); err != nil || len(locks) != 1 {
 		t.Fatalf("list of the exact name = %+v, %v; want one", locks, err)
 	}
+}
+
+// AddNameRows adds three counts across two scopes for a metrics test.
+func AddNameRows(t *testing.T, c authgate.NameLockCounter) {
+	t.Helper()
+	add(t, c, key(authgate.ScopePassword, "one", "a"), rule(limitFive, longLock), nil)
+	add(t, c, key(authgate.ScopePassword, "one", "b"), rule(limitFive, longLock), nil)
+	add(t, c, key(authgate.ScopePasswordName, "one", ""), rule(limitFive, longLock), nil)
+}
+
+func checkRowCount(t *testing.T, c authgate.NameLockCounter, want int64) {
+	t.Helper()
+	counter, ok := c.(authgate.NameLockRowCounter)
+	if !ok {
+		t.Fatal("store cannot count name lock rows")
+	}
+	if got, err := counter.CountNameLockRows(t.Context()); err != nil || got != want {
+		t.Fatalf("count = %d, %v, want %d", got, err, want)
+	}
+}
+
+func testRowCount(t *testing.T, h NameLockHarness) {
+	t.Helper()
+	c := h.Open(t)
+	checkRowCount(t, c, 0)
+	AddNameRows(t, c)
+	checkRowCount(t, c, limitThree)
+}
+
+func testPrunedRowCount(t *testing.T, h NameLockHarness) {
+	t.Helper()
+	c := h.Open(t)
+	AddNameRows(t, c)
+	h.Age(t, doubleLock)
+	h.Place(t, authgate.ScopePasswordName, "one", "", longLock)
+	n, err := c.PruneNameLocks(
+		t.Context(),
+		shortLock,
+		authgate.MaxNamePruneRows,
+		authgate.MaxNamePruneEnded,
+		pruneEntry(),
+	)
+	if err != nil || n != limitTwo {
+		t.Fatalf("prune = %d, %v, want 2", n, err)
+	}
+	checkRowCount(t, c, 1)
 }
