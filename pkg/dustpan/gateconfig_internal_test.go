@@ -201,29 +201,7 @@ func groupFixture(t *testing.T, st principal.Store) approverdirectorytest.Fixtur
 
 			return g.ID
 		},
-		Member: func(t *testing.T, group, subject string, kind principal.Kind, disabled bool) string {
-			t.Helper()
-
-			p, err := svc.CreatePrincipal(t.Context(), entry(identity.ActionServerManagePrincipals),
-				principal.Input{Subject: subject, DisplayName: "", Kind: kind})
-			if err != nil {
-				t.Fatalf("create %s %q: %v", kind, subject, err)
-			}
-
-			_, err = svc.AddMember(t.Context(), entry(identity.ActionServerManageGroups), admin, groups[group], p.ID)
-			if err != nil {
-				t.Fatalf("add %q to %q: %v", subject, group, err)
-			}
-
-			if disabled {
-				err = svc.DisablePrincipal(t.Context(), entry(identity.ActionServerManagePrincipals), admin, p.ID)
-				if err != nil {
-					t.Fatalf("disable %q: %v", subject, err)
-				}
-			}
-
-			return p.ID
-		},
+		Member: memberMaker(svc, entry, admin, groups),
 		Remove: func(t *testing.T, group, id string) {
 			t.Helper()
 
@@ -235,6 +213,69 @@ func groupFixture(t *testing.T, st principal.Store) approverdirectorytest.Fixtur
 		Delete: del,
 		Rename: rename,
 	}
+}
+
+// memberMaker returns the Member function of the fixture: it makes a
+// principal through the service and adds it to the group, and makes an agent
+// with no membership.
+func memberMaker(
+	svc *principal.Service, entry func(identity.Action) audit.Entry, admin identity.Principal,
+	groups map[string]string,
+) func(t *testing.T, group, subject string, kind principal.Kind, disabled bool) string {
+	return func(t *testing.T, group, subject string, kind principal.Kind, disabled bool) string {
+		t.Helper()
+
+		if kind == principal.KindAgent {
+			if disabled {
+				t.Fatalf("the fixture makes no disabled agent %q", subject)
+			}
+
+			return newAgent(t, svc, entry, subject)
+		}
+
+		p, err := svc.CreatePrincipal(t.Context(), entry(identity.ActionServerManagePrincipals),
+			principal.Input{Subject: subject, DisplayName: "", Kind: kind})
+		if err != nil {
+			t.Fatalf("create %s %q: %v", kind, subject, err)
+		}
+
+		_, err = svc.AddMember(t.Context(), entry(identity.ActionServerManageGroups), admin, groups[group], p.ID)
+		if err != nil {
+			t.Fatalf("add %q to %q: %v", subject, group, err)
+		}
+
+		if disabled {
+			err = svc.DisablePrincipal(t.Context(), entry(identity.ActionServerManagePrincipals), admin, p.ID)
+			if err != nil {
+				t.Fatalf("disable %q: %v", subject, err)
+			}
+		}
+
+		return p.ID
+	}
+}
+
+// newAgent makes an agent with one sponsor, as the model connect request does.
+// An agent holds no membership of a group, so it joins no group.
+func newAgent(
+	t *testing.T, svc *principal.Service, entry func(identity.Action) audit.Entry, subject string,
+) string {
+	t.Helper()
+
+	sponsor, err := svc.CreatePrincipal(t.Context(), entry(identity.ActionServerManagePrincipals),
+		principal.Input{Subject: subject + "-sponsor", DisplayName: "", Kind: principal.KindPerson})
+	if err != nil {
+		t.Fatalf("create the sponsor of %q: %v", subject, err)
+	}
+
+	p, err := svc.CreateAgent(t.Context(), entry(identity.ActionServerManagePrincipals), principal.AgentInput{
+		Subject: subject, Sponsors: []string{sponsor.ID}, FallbackGroup: "", Creator: sponsor.ID,
+	})
+	if err != nil {
+		t.Fatalf("create agent %q: %v", subject, err)
+	}
+
+	return p.ID
 }
 
 // groupEditors returns the functions of the fixture that delete and rename a

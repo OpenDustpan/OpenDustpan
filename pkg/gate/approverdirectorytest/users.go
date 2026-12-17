@@ -27,7 +27,8 @@ func RunUsers(t *testing.T, newFixture Factory) {
 			}
 		}
 		f.Member(t, "platform", "disabled", principal.KindPerson, true)
-		for _, name := range []string{"ALICE", "ali", "missing", "disabled"} {
+		f.Member(t, "platform", principal.AgentSubject, principal.KindAgent, false)
+		for _, name := range []string{"ALICE", "ali", "missing", "disabled", principal.AgentSubject} {
 			if _, err := f.Users.ResolveUser(t.Context(), name); !errors.Is(err, gate.ErrNotFound) {
 				t.Errorf("ResolveUser(%q) = %v, want ErrNotFound", name, err)
 			}
