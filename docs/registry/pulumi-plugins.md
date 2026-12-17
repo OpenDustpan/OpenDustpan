@@ -159,10 +159,10 @@ with the command of step 3.
   the new version as in step 2. A repeat publish of the same version does not
   restore the file.
 - An unknown plugin, version, OS or architecture: 404 that names them.
-- A download when the server already sends the largest number of plugin and provider
-  downloads at the same time: 503 with the code `registry.spools-busy` and a
-  `Retry-After` header. The server reads no archive byte and writes an audit
-  entry. Send the download again after the `Retry-After` time. The operator
+- A download when the server already sends the largest number of plugin and
+  provider downloads at the same time: 503 with the code
+  `registry.spools-busy` and a `Retry-After` header. The server opens no
+  stored file, reads no byte of it and writes an audit entry. Send the download again after the `Retry-After` time. The operator
   sets the number with `--max-plugin-spools`.
 
 ## Limits
@@ -178,6 +178,6 @@ with the command of step 3.
 | Plugin and provider downloads at the same time, for the server | 8, set by `--max-plugin-spools` (`DUSTPAN_MAX_PLUGIN_SPOOLS`) |
 
 The server keeps each download in a temporary file of up to 512 MiB until the
-send ends. The bound of plugin downloads at the same time limits the disk space
-of these files. `0` gives the default of 8. The server does not start with a
+send ends. The bound of plugin and provider downloads at the same time limits
+the disk space of these files. `0` gives the default of 8. The server does not start with a
 negative value.

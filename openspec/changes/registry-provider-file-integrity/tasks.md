@@ -1,7 +1,7 @@
 ## 1. Serve verified files
 
 - [x] 1.1 Check the archive, checksums and signature before sending bytes. Test same length damage and incorrect archive sizes.
-- [x] 1.2 Audit integrity refusals with the signed file limiter. Test the HTTP error path and the spool bound.
+- [x] 1.2 Audit integrity refusals and read failures with the signed file limiter, and full spool pool refusals with the shared denial limiter. Test the HTTP error path, including the integrity refusal, and the spool bound.
 
 ## 2. Remember corruption across servers
 

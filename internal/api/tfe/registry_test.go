@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/api/tfe"
 	"opendustpan.org/opendustpan/internal/baseurl"
+	"opendustpan.org/opendustpan/internal/registry/service"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/registry"
@@ -870,6 +871,7 @@ func TestRegistryFileRefusal(t *testing.T) {
 		retry  string
 	}{
 		{io.ErrUnexpectedEOF, http.StatusInternalServerError, ""},
+		{service.ErrIntegrity, http.StatusInternalServerError, ""},
 		{registry.ErrSpoolsBusy, http.StatusServiceUnavailable, "1"},
 	} {
 		f.reg.openErr = tc.err
