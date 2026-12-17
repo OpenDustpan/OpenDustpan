@@ -51,6 +51,7 @@ A repeat in the same state succeeds and writes no second audit entry. A
 move to an earlier state answers 400 and a move out of `revoked` answers 409.
 Each of these refusals writes one denied audit entry. A download of a revoked
 version writes one denied audit entry too.
+See [Manage registry versions](../registry-lifecycle.md).
 
 The field `signatureVerifiedAtPublish` of a release says that the publish
 checked the signature with a key that the namespace trusted then. When the
