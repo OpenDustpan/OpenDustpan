@@ -275,14 +275,15 @@ func settingsIfMatch(r *http.Request) (int64, error) {
 	return quotedRevision(raw)
 }
 
-// quotedRevision returns the revision in s, one number in quotes.
+// quotedRevision accepts only a tag a read can emit. ParseInt alone
+// also accepts signs and leading zeros, which change the tag.
 func quotedRevision(s string) (int64, error) {
 	if len(s) < 3 || s[0] != '"' || s[len(s)-1] != '"' {
 		return 0, errSettingsIfMatchInvalid
 	}
 
 	v, err := strconv.ParseInt(s[1:len(s)-1], 10, 64)
-	if err != nil || v < 0 {
+	if err != nil || v < 0 || settingsETag(v) != s {
 		return 0, errSettingsIfMatchInvalid
 	}
 

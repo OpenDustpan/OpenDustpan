@@ -182,7 +182,7 @@ func (h *Handler) intake(w http.ResponseWriter, r *http.Request, _ identity.Prin
 		h.reject(r.Context(), reason)
 	}
 
-	answer(w)
+	answer(w, r)
 }
 
 // receive reads the delivery and passes it to the service. It returns the
@@ -214,9 +214,14 @@ func (h *Handler) receive(w http.ResponseWriter, r *http.Request) string {
 	return forge.EventReasonOther
 }
 
-// answer writes the one answer of the route: 204 with no body and one fixed
-// header, for an accepted delivery and for every reject.
-func answer(w http.ResponseWriter) {
+// answer sends the same empty 204 for an accepted delivery and every refusal.
+func answer(w http.ResponseWriter, r *http.Request) {
+	// net/http can close an HTTP/1 connection with unread request bytes.
+	// Close it for every delivery so the response headers stay uniform
+	// without reading past the limit. HTTP/2 forbids connection headers.
+	if r.ProtoMajor == 1 {
+		w.Header().Set("Connection", "close")
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusNoContent)
 }

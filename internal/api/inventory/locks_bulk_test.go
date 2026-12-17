@@ -953,12 +953,22 @@ func TestBulkUnlockHolderKeyed(t *testing.T) {
 	f := newBulkFixture(t, plainAuthz(), 3)
 	bulkAnswerOf(t, f.post(t, "alice", bulkLockPath, bulkLockBody(bulkReason, idsUpTo(3)...)))
 
-	got := bulkAnswerOf(t, f.keyedPost(t, bulkUnlockPath,
-		bulkUnlockBody(bulkUnitID(0), bulkUnitID(1), bulkUnitID(0)), "kd2"))
+	body := bulkUnlockBody(bulkUnitID(0), bulkUnitID(1), bulkUnitID(0))
+	got := bulkAnswerOf(t, f.keyedPost(t, bulkUnlockPath, body, "kd2"))
 
 	wantOK(t, &got.Results[0])
 	wantOK(t, &got.Results[1])
 	wantError(t, &got.Results[2], http.StatusNotFound, "lock.not-locked")
+
+	retry := f.keyedPost(t, bulkUnlockPath, body, "kd2")
+	again := bulkAnswerOf(t, retry)
+	wantOK(t, &again.Results[0])
+	wantOK(t, &again.Results[1])
+	wantError(t, &again.Results[2], http.StatusNotFound, "lock.not-locked")
+
+	if h := retry.Header().Get("Idempotent-Replayed"); h != "true" {
+		t.Fatalf("replay with a stored 404: Idempotent-Replayed = %q, want true", h)
+	}
 
 	if f.held() != 1 {
 		t.Fatalf("locks = %d, want 1", f.held())
@@ -1248,6 +1258,15 @@ func (f bulkFixture) unknownIDMessage(t *testing.T) string {
 	return got.Results[0].Error.Message
 }
 
+func (f bulkFixture) wantReadDenial(t *testing.T, ref string) {
+	t.Helper()
+	denied := f.audit.denied()
+	if len(denied) != 1 || denied[0].Action != string(identity.ActionUnitRead) ||
+		!strings.Contains(denied[0].Object, ref) {
+		t.Fatalf("denied audit entries = %+v, want one unit:read entry for %s", denied, ref)
+	}
+}
+
 // TestBulkLockReplayAfterReadRevoked: a retry with the same key checks unit:read
 // again for each item. An item that the caller can no longer read answers as an
 // ID that does not exist, with one denied audit entry, and does not answer its
@@ -1255,39 +1274,44 @@ func (f bulkFixture) unknownIDMessage(t *testing.T) string {
 func TestBulkLockReplayAfterReadRevoked(t *testing.T) {
 	t.Parallel()
 
-	authz := plainAuthz()
-	authz.deny = map[string]bool{}
-	f := newBulkFixture(t, authz, 3)
-	body := bulkLockBody(bulkReason, bulkUnitID(0), bulkUnitID(1))
+	for _, c := range bulkCalls(2) {
+		authz := plainAuthz()
+		authz.deny = map[string]bool{}
+		f := newBulkFixture(t, authz, 2)
+		if c.unlock {
+			f.seedAliceLocks(t, 2)
+		}
 
-	first := bulkAnswerOf(t, f.keyedPost(t, bulkLockPath, body, "krr"))
-	wantOK(t, &first.Results[0])
-	wantOK(t, &first.Results[1])
+		first := bulkAnswerOf(t, f.keyedPost(t, c.path, c.body, "krr"))
+		wantOK(t, &first.Results[0])
+		wantOK(t, &first.Results[1])
 
-	if n := len(f.audit.denied()); n != 0 {
-		t.Fatalf("denied audit entries before the revoke = %d, want 0", n)
-	}
+		if n := len(f.audit.denied()); n != 0 {
+			t.Fatalf("denied audit entries before the revoke = %d, want 0", n)
+		}
 
-	authz.deny[grant(identity.ActionUnitRead, bulkUnitRef(1))] = true
+		authz.deny[grant(identity.ActionUnitRead, bulkUnitRef(1))] = true
 
-	got := bulkAnswerOf(t, f.keyedPost(t, bulkLockPath, body, "krr"))
+		rec := f.keyedPost(t, c.path, c.body, "krr")
+		got := bulkAnswerOf(t, rec)
 
-	wantOK(t, &got.Results[0])
+		wantOK(t, &got.Results[0])
 
-	if l := got.Results[0].Lock; l == nil || l.Holder != "alice" || l.Reason != bulkReason {
-		t.Fatalf("replayed lock of the first item = %+v", l)
-	}
+		if l := got.Results[0].Lock; !c.unlock && (l == nil || l.Holder != "alice" || l.Reason != bulkReason) {
+			t.Fatalf("replayed lock of the first item = %+v", l)
+		}
 
-	wantError(t, &got.Results[1], http.StatusNotFound, "lock.target-not-found")
+		wantError(t, &got.Results[1], http.StatusNotFound, "lock.target-not-found")
 
-	if got.Results[1].Error.Message != f.unknownIDMessage(t) {
-		t.Fatalf("message %q differs from the message of an unknown ID", got.Results[1].Error.Message)
-	}
+		if got.Results[1].Error.Message != f.unknownIDMessage(t) {
+			t.Fatalf("message %q differs from the message of an unknown ID", got.Results[1].Error.Message)
+		}
 
-	denied := f.audit.denied()
-	if len(denied) != 1 || denied[0].Action != string(identity.ActionUnitRead) ||
-		!strings.Contains(denied[0].Object, bulkUnitRef(1)) {
-		t.Fatalf("denied audit entries = %+v, want one unit:read entry for %s", denied, bulkUnitRef(1))
+		f.wantReadDenial(t, bulkUnitRef(1))
+
+		if h := rec.Header().Get("Idempotent-Replayed"); h != "" {
+			t.Errorf("unlock=%v: Idempotent-Replayed = %q, want none after a new 404", c.unlock, h)
+		}
 	}
 }
 
@@ -1509,7 +1533,12 @@ func TestBulkLockStoredIDMismatch(t *testing.T) {
 	}
 	f.seedItemRecord(t, bulkItemRecordKey(t, "kid", 0, bulkUnitID(0)), material, &stored)
 
-	got := bulkAnswerOf(t, f.keyedPost(t, bulkLockPath, bulkLockBody(bulkReason, bulkUnitID(0)), "kid"))
+	rec := f.keyedPost(t, bulkLockPath, bulkLockBody(bulkReason, bulkUnitID(0)), "kid")
+	got := bulkAnswerOf(t, rec)
+
+	if h := rec.Header().Get("Idempotent-Replayed"); h != "" {
+		t.Fatalf("wrong stored ID: Idempotent-Replayed = %q, want none", h)
+	}
 
 	if r := got.Results[0]; r.ID != bulkUnitID(0) || r.Error == nil || r.Error.Code != http.StatusInternalServerError {
 		t.Fatalf("result = %+v, want a 500 result for %s", r, bulkUnitID(0))
@@ -1706,6 +1735,23 @@ func TestBulkLockReplayedHeaderPreRecord(t *testing.T) {
 
 		if h := rec.Header().Get("Idempotent-Replayed"); h != "" {
 			t.Fatalf("first call: Idempotent-Replayed = %q, want none", h)
+		}
+	})
+
+	t.Run("a missing ID with a stored result for another ID", func(t *testing.T) {
+		t.Parallel()
+
+		f := newBulkFixture(t, plainAuthz(), 2)
+		body := bulkLockBody(bulkReason, bulkUnitID(0), "u-missing")
+		bulkAnswerOf(t, f.keyedPost(t, bulkLockPath, body, "khm"))
+
+		rec := f.keyedPost(t, bulkLockPath, body, "khm")
+		got := bulkAnswerOf(t, rec)
+		wantOK(t, &got.Results[0])
+		wantError(t, &got.Results[1], http.StatusNotFound, "lock.target-not-found")
+
+		if h := rec.Header().Get("Idempotent-Replayed"); h != "" {
+			t.Fatalf("retry with a missing ID: Idempotent-Replayed = %q, want none", h)
 		}
 	})
 

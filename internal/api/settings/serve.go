@@ -539,17 +539,23 @@ func (h *Handler) bulkFailure(r *http.Request, id string, err error) bulkResult 
 // record. A request without the header is errPreconditionRequired, and a value
 // that is not one version is errIfMatchInvalid.
 func requireIfMatch(r *http.Request) (int64, error) {
-	raw := apidesc.Header(r, ifMatchHeader)
-	if raw == "" {
+	values := apidesc.HeaderValues(r, ifMatchHeader)
+	if len(values) == 0 {
 		return 0, errPreconditionRequired
 	}
 
+	if len(values) != 1 {
+		return 0, errIfMatchInvalid
+	}
+
+	raw := values[0]
 	if len(raw) < 3 || !strings.HasPrefix(raw, `"`) || !strings.HasSuffix(raw, `"`) {
 		return 0, errIfMatchInvalid
 	}
 
+	// ParseInt also accepts signs and leading zeros that the server never emits.
 	v, err := strconv.ParseInt(raw[1:len(raw)-1], 10, 64)
-	if err != nil || v < 0 {
+	if err != nil || v < 0 || raw != etag(v) {
 		return 0, errIfMatchInvalid
 	}
 

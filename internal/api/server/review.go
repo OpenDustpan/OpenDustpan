@@ -178,6 +178,7 @@ const (
 //
 // Contract: never remove or rename these fields.
 type reviewRowResponse struct {
+	ExpiresAt         *string            `json:"expiresAt,omitempty"`
 	Via               *reviewViaResponse `json:"via"`
 	RevokedAtMs       *int64             `json:"revokedAtMs"`
 	GrantedAtMs       *int64             `json:"grantedAtMs"`
@@ -648,7 +649,8 @@ func reviewRowOf(e access.ReviewEntry) (reviewRowResponse, error) {
 
 	row := e.Row
 	out := reviewRowResponse{
-		Via: nil, RevokedAtMs: millisOf(row.RevokedAt), GrantedAtMs: nil, EffectiveFromMs: nil,
+		ExpiresAt: grantExpiryTime(row.Grant.ExpiresAt),
+		Via:       nil, RevokedAtMs: millisOf(row.RevokedAt), GrantedAtMs: nil, EffectiveFromMs: nil,
 		EffectiveUntilMs: millisOf(e.EffectiveUntil), MemberCount: row.MemberCount, LastAccessTracked: nil,
 		LastAccessAtMs: nil, GrantID: row.Grant.ID, Subject: "", SubjectName: row.SubjectName, Holder: e.Holder,
 		Source: source, Rule: rule,
