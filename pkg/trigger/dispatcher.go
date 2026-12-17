@@ -102,7 +102,7 @@ func (d *dispatcher) Scheduled(ctx context.Context, ns namespace.Name, id ID, sl
 
 	return d.start(ctx, &t, startPlan{
 		version: "", actor: nil, key: ScheduleKey(id, slot), cause: "schedule slot " + slot.UTC().Format(time.RFC3339),
-		source: job.SourceSchedule, location: noLocation(),
+		source: job.SourceSchedule, location: noLocation(), auditPoolRefusal: true,
 		request: RequestInfo{Channel: "", SourceIP: "", UserAgent: "", RequestID: ""},
 	})
 }
@@ -148,6 +148,9 @@ func (d *dispatcher) Upstream(ctx context.Context, applied Applied) ([]Outcome, 
 			source:   job.SourceTrigger,
 			location: noLocation(),
 			request:  RequestInfo{Channel: "", SourceIP: "", UserAgent: "", RequestID: ""},
+			// No person waits for the start, so the dispatcher writes the
+			// audit entry of a missing pool.
+			auditPoolRefusal: true,
 		})
 		out = append(out, Outcome{Trigger: t.ID, Job: id, Err: err})
 	}
@@ -172,6 +175,8 @@ func (d *dispatcher) Manual(ctx context.Context, actor job.Actor, req ManualRequ
 	return d.start(ctx, &t, startPlan{
 		version: "", actor: &actor, key: key, cause: "manual: " + req.Reason, source: "", location: req.Location,
 		request: req.Request,
+		// The handler writes the audit entry of a missing pool for the caller.
+		auditPoolRefusal: false,
 	})
 }
 
@@ -196,15 +201,18 @@ func (d *dispatcher) load(ctx context.Context, ns namespace.Name, id ID) (Trigge
 }
 
 // startPlan is what one start needs besides the trigger. A nil actor means
-// the namespace service principal.
+// the namespace service principal. auditPoolRefusal is true when the
+// dispatcher writes the audit entry of a start that the job service refuses
+// because the namespace has no runner pool for jobs.
 type startPlan struct {
-	version  string
-	actor    *job.Actor
-	key      string
-	cause    string
-	source   job.SourceKind
-	location job.Location
-	request  RequestInfo
+	version          string
+	actor            *job.Actor
+	key              string
+	cause            string
+	source           job.SourceKind
+	location         job.Location
+	request          RequestInfo
+	auditPoolRefusal bool
 }
 
 // noLocation returns the zero code location: the plan takes the location of
@@ -242,7 +250,7 @@ func (d *dispatcher) start(ctx context.Context, t *Trigger, p startPlan) (job.ID
 		Location: p.location, Request: p.request,
 	})
 	if err != nil {
-		if p.version != "" && errors.Is(err, runner.ErrPoolRequired) && !errors.Is(err, identity.ErrDenied) {
+		if p.auditPoolRefusal && errors.Is(err, runner.ErrPoolRequired) && !errors.Is(err, identity.ErrDenied) {
 			return "", d.refuse(ctx, t, &actor, &p, err)
 		}
 		return "", fmt.Errorf("start the plan of trigger %s: %w", t.ID, err)
@@ -270,10 +278,18 @@ func (d *dispatcher) actorOf(t *Trigger, given *job.Actor) (job.Actor, error) {
 // the refusal. A failure to write the entry does not let the start through: the
 // returned error holds both causes.
 func (d *dispatcher) refuse(ctx context.Context, t *Trigger, actor *job.Actor, plan *startPlan, cause error) error {
-	reason := "runner.pool-required"
-	if errors.Is(cause, ErrSaverDenied) {
+	var reason string
+	switch {
+	case errors.Is(cause, ErrSaverDenied):
 		reason = "the last saver of the trigger no longer holds the actions of a start"
+	case errors.Is(cause, runner.ErrPoolRequired):
+		reason = "runner.pool-required"
+	default:
+		// A cause with no known reason gets no entry with a reason that is
+		// not true.
+		return cause
 	}
+
 	err := d.recordDenial(ctx, t, actor, plan, reason)
 	if err != nil {
 		return errors.Join(cause, fmt.Errorf("audit the refusal of trigger %s: %w", t.ID, err))
