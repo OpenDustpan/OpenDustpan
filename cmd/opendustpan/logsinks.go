@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/logsink/file"
 	"opendustpan.org/opendustpan/pkg/logsink/slogsink"
 	"opendustpan.org/opendustpan/pkg/logsink/syslog"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // Environment variables of the secret of a webhook log sink. No flag takes
@@ -144,7 +145,7 @@ func (a *appLog) openSinkHandler(
 		headersFileEnv: logOTLPHeadersFileEnvVar,
 		facility:       syslog.FacilityLocal0,
 		rules:          sinkRules(env.ranges),
-		options:        egresshttp.Options{RootCAs: nil, Resolver: nil},
+		options:        egresshttp.Options{TLS: tlspolicy.Policy{}, RootCAs: nil, Resolver: nil},
 	})
 	if err != nil {
 		return nil, err

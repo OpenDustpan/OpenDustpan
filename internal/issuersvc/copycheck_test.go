@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/profile"
 	"opendustpan.org/opendustpan/pkg/profile/profiletest"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // host is a static file host: the place where a person copies the two files.
@@ -84,7 +85,7 @@ func guardedClient(hs *host, rules egress.Rules) *http.Client {
 		rules,
 		egress.NoRedirect,
 		egress.HTTPSOnly,
-		egresshttp.Options{RootCAs: pool, Resolver: nil},
+		egresshttp.Options{TLS: tlspolicy.Policy{}, RootCAs: pool, Resolver: nil},
 	)
 }
 

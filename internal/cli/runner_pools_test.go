@@ -44,7 +44,25 @@ func TestRunnerPoolsList(t *testing.T) {
 	sweeps := poolAnswer(testPoolIDSweeps, "sweeps", "sweeps", 2, `["kubernetes"]`)
 	jobs := poolAnswer(testPoolIDJobs, "jobs", "jobs", 1, `["kubernetes","firecracker"]`)
 
+	emptyIsolation := `{"pools":[` + poolAnswer(testPoolIDJobs, "jobs", "jobs", 1, `[]`) + `]}`
+
 	for _, tc := range []runnerPoolsCase{
+		{
+			name:        "empty isolation list",
+			status:      200,
+			answer:      emptyIsolation,
+			output:      "jobs\t" + testPoolIDJobs + "\tjobs\t1\t\n",
+			errorText:   "",
+			extraOutput: "",
+		},
+		{
+			name:        "empty isolation list in JSON",
+			status:      200,
+			answer:      emptyIsolation,
+			output:      emptyIsolation + "\n",
+			errorText:   "",
+			extraOutput: "--output json",
+		},
 		{
 			name:   "two pools sorted by name",
 			status: 200,
@@ -151,6 +169,7 @@ func TestRunnerPoolsListRejectsHostileAnswers(t *testing.T) {
 		invalidName        = "invalid runner pool name in the server answer: run opendustpan runner pools list"
 		unknownPurpose     = "unknown runner pool purpose in the server answer: run opendustpan runner pools list"
 		invalidConcurrency = "invalid runner pool concurrency in the server answer: run opendustpan runner pools list"
+		missingIsolation   = "missing runner pool isolation list in the server answer: run opendustpan runner pools list"
 		unknownIsolation   = "unknown runner pool isolation in the server answer: run opendustpan runner pools list"
 		noPoolsList        = "runner pools list: the server answer has no pools list: " +
 			"run opendustpan runner pools list again"
@@ -206,6 +225,13 @@ func TestRunnerPoolsListRejectsHostileAnswers(t *testing.T) {
 		},
 		"bad concurrency": {
 			`{"pools":[` + poolAnswer(testPoolIDJobs, "jobs", "jobs", 0, `["kubernetes"]`) + `]}`, invalidConcurrency,
+		},
+		"missing isolation": {
+			`{"pools":[` + strings.Replace(jobs, `,"isolation":["kubernetes"]`, "", 1) + `]}`, missingIsolation,
+		},
+		"null isolation after a valid pool": {
+			`{"pools":[` + jobs + `,` + poolAnswer(testPoolIDSweeps, "sweeps", "sweeps", 2, `null`) + `]}`,
+			missingIsolation,
 		},
 		"unknown isolation": {
 			`{"pools":[` + poolAnswer(testPoolIDJobs, "jobs", "jobs", 1, `["unknown"]`) + `]}`, unknownIsolation,

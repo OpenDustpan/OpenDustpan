@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/api/tfe"
 	"opendustpan.org/opendustpan/internal/baseurl"
+	"opendustpan.org/opendustpan/internal/registry/service"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/registry"
@@ -33,6 +34,7 @@ const (
 
 // fakeRegistry serves one release of acme/payments.
 type fakeRegistry struct {
+	openErr error
 	mu      sync.Mutex
 	keyGone bool
 	files   map[string][]byte
@@ -148,6 +150,9 @@ func (f *fakeRegistry) OpenFile(
 		return 0, nil, registry.ErrNotFound
 	}
 
+	if f.openErr != nil {
+		return 0, nil, f.openErr
+	}
 	data, ok := f.files[sum]
 	if !ok {
 		return 0, nil, registry.ErrNotFound
@@ -214,7 +219,7 @@ func (f *fakeRegistry) reads() int {
 // newFakeRegistry returns the fake registry of acme/payments with its files.
 func newFakeRegistry() *fakeRegistry {
 	return &fakeRegistry{
-		mu: sync.Mutex{}, keyGone: false, releaseReads: 0, state: registry.Published,
+		openErr: nil, mu: sync.Mutex{}, keyGone: false, releaseReads: 0, state: registry.Published,
 		files: map[string][]byte{
 			zipHash: []byte("zip"), sumsHash: []byte("sums"), sigHash: []byte("sig"), moduleHash: []byte("tgz!"),
 		},
@@ -830,6 +835,7 @@ func TestNewHandlerRefusesAShortRegistryKey(t *testing.T) {
 		DenialLimiter:  nil,
 		Registry: &tfe.RegistryConfig{
 			Service: &fakeRegistry{
+				openErr:      nil,
 				mu:           sync.Mutex{},
 				keyGone:      false,
 				releaseReads: 0,
@@ -845,5 +851,37 @@ func TestNewHandlerRefusesAShortRegistryKey(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("NewHandler accepted a short URL key")
+	}
+}
+
+func TestRegistryFileRefusal(t *testing.T) {
+	t.Parallel()
+	f := newRegistryFixture(t, registryHost, allowAll())
+	var dl downloadURLWire
+	if err := json.Unmarshal(f.get(t, downloadPath).Body.Bytes(), &dl); err != nil {
+		t.Fatal(err)
+	}
+	u, err := url.Parse(dl.DownloadURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		err    error
+		status int
+		retry  string
+	}{
+		{io.ErrUnexpectedEOF, http.StatusInternalServerError, ""},
+		{service.ErrIntegrity, http.StatusInternalServerError, ""},
+		{registry.ErrSpoolsBusy, http.StatusServiceUnavailable, "1"},
+	} {
+		f.reg.openErr = tc.err
+		rec := f.get(t, u.RequestURI())
+		if rec.Code != tc.status || rec.Header().Get("Retry-After") != tc.retry ||
+			strings.Contains(
+				rec.Body.String(),
+				tc.err.Error(),
+			) || rec.Header().Get("Content-Type") == "application/octet-stream" {
+			t.Fatalf("refusal %v: %d %v %s", tc.err, rec.Code, rec.Header(), rec.Body.String())
+		}
 	}
 }
