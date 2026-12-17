@@ -45,7 +45,7 @@ A `PUT` needs two more actions when its body asks for them:
 | `unit:define-steps` on the unit | The body changes the custom steps. |
 
 The built-in role `maintainer` holds `namespace:use-git-host-connection`.
-The role `admin` holds every action.
+The role `admin` holds every action of the data family. It holds `namespace:use-git-host-connection` and `unit:define-steps`.
 
 The server checks `namespace:use-git-host-connection` on the namespace for now,
 not on one connection. A connection has no object of its own in the grants yet.
