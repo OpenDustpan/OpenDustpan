@@ -5,8 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/registry"
 )
@@ -135,14 +138,14 @@ func FileOf(rel registry.Release, sum string) (File, bool) {
 
 	switch {
 	case rel.SumsSHA256 == sum && rel.SumsFile != "":
-		return File{Name: rel.SumsFile, SHA256: sum, Size: 0}, true
+		return File{Name: rel.SumsFile, SHA256: rel.SumsSHA256, Size: 0}, true
 	case rel.SignatureSHA256 == sum && rel.SignatureFile != "":
-		return File{Name: rel.SignatureFile, SHA256: sum, Size: 0}, true
+		return File{Name: rel.SignatureFile, SHA256: rel.SignatureSHA256, Size: 0}, true
 	}
 
 	for _, a := range rel.Archives {
 		if a.SHA256 == sum {
-			return File{Name: a.FileName, SHA256: sum, Size: a.Size}, true
+			return File{Name: a.FileName, SHA256: a.SHA256, Size: a.Size}, true
 		}
 	}
 
@@ -175,7 +178,7 @@ func (s *Service) openAt(
 	}
 
 	if rel.State == registry.Revoked {
-		s.refuseRevokedFile(ctx, addr, version)
+		s.refuseSignedFile(ctx, addr, version, audit.OutcomeDenied, reasonVersionRevoked)
 
 		return File{}, nil, fmt.Errorf("%w: %s", registry.ErrRevoked, version)
 	}
@@ -197,6 +200,10 @@ func (s *Service) openAt(
 	key, err := registry.BlobKey(rec.ID, sum)
 	if err != nil {
 		return File{}, nil, fmt.Errorf("make the content key: %w", err)
+	}
+
+	if addr.Kind == registry.KindProvider {
+		return s.checkedProviderFile(ctx, rel, file, view, key)
 	}
 
 	r, err := view.Get(ctx, key)
@@ -266,4 +273,102 @@ func (s *Service) Providers(
 	}
 
 	return out, next, nil
+}
+
+// reasonProviderCorrupt is the audit reason of a stored provider file whose
+// bytes do not match the stored size or SHA-256.
+const reasonProviderCorrupt = "stored provider file fails its checksum"
+
+// checkedProviderFile takes a slot of the spool gate, opens the blob at key,
+// copies it into a spool file through a SHA-256 hash, and returns the spool at
+// its start only when the bytes match the stored file. A handler can send no
+// header before this check, and the spool is the file that was checked:
+// reopening the blob after the check could serve other bytes. The returned
+// spool holds the slot until its Close; every refusal frees the slot and
+// writes its audit entry before it returns.
+func (s *Service) checkedProviderFile(
+	ctx context.Context, rel registry.Release, file File, view *blob.Scoped, key blob.Key,
+) (File, io.ReadCloser, error) {
+	// The slot is taken before the blob store is called, so a download over the
+	// bound reads no byte and makes no temp file. The holder of a signed URL can
+	// repeat the request, so the entry goes through the shared denial limiter.
+	release, ok := s.spools.acquire()
+	if !ok {
+		busy := spoolsBusy()
+		s.denyServerLimitedWith(ctx, nil, serverDenial{
+			action: identity.ActionRegistryRead, outcome: busy.outcome, reason: busy.reason, changes: nil,
+		})
+
+		return File{}, nil, busy.err
+	}
+
+	spool, refused := s.providerSpool(ctx, rel, file, view, key)
+	if refused != nil {
+		release()
+
+		if errors.Is(refused.err, registry.ErrNotFound) {
+			return File{}, nil, refused.err
+		}
+
+		reason := refused.reason
+		if reason == reasonCorrupt {
+			reason = reasonProviderCorrupt
+		}
+
+		s.refuseSignedFile(ctx, rel.Address, rel.Version, refused.outcome, reason)
+
+		return File{}, nil, refused.err
+	}
+
+	return file, &spoolFile{File: spool, release: release}, nil
+}
+
+// providerSpool opens the blob at key and returns a spool file with its
+// verified bytes. A missing blob gives registry.ErrNotFound and no entry, as
+// the other files of the registry protocol do.
+func (s *Service) providerSpool(
+	ctx context.Context, rel registry.Release, file File, view *blob.Scoped, key blob.Key,
+) (*os.File, *pluginRefusal) {
+	limit := s.providerFileLimit(rel, file)
+	if limit <= 0 {
+		return nil, corrupt()
+	}
+
+	r, err := view.Get(ctx, key)
+	if errors.Is(err, blob.ErrNotFound) {
+		return nil, &pluginRefusal{
+			outcome: audit.OutcomeFailure, reason: reasonBlobMissing, err: registry.ErrNotFound, limited: false,
+		}
+	}
+
+	if err != nil {
+		return nil, readFailed(readFailure(ctx))
+	}
+
+	defer s.closeQuietly(ctx, r, "blob")
+
+	spool, _, refused := s.verifiedSpool(ctx, r, file.SHA256, file.Size, limit)
+
+	return spool, refused
+}
+
+// providerFileLimit returns the largest size of file: the publish limit of a
+// checksums file or a signature file, and the stored size of an archive. It
+// returns zero for a stored size that a publish cannot store, and the caller
+// then opens no blob.
+func (s *Service) providerFileLimit(rel registry.Release, file File) int64 {
+	switch {
+	case file.SHA256 == rel.SumsSHA256 && rel.SumsFile != "":
+		return s.limitOf(RoleSums)
+	case file.SHA256 == rel.SignatureSHA256 && rel.SignatureFile != "":
+		return s.limitOf(RoleSignature)
+	// Defense in depth: the publish refuses an archive over the request limit,
+	// and the release store refuses a size that is not positive. This check
+	// stays so that a stored row with another size opens no blob and makes no
+	// spool file of that size. It does not rely on the publish or on the store.
+	case file.Size > 0 && file.Size <= s.RequestBytes():
+		return file.Size
+	default:
+		return 0
+	}
 }
