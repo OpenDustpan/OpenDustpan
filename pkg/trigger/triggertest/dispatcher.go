@@ -41,7 +41,7 @@ func dispatcherCases() []suiteCase {
 			caseScheduledPool,
 		},
 		{"dispatcher: scheduled starts the plan of one slot once", caseScheduled},
-		{"dispatcher: scheduled refuses a trigger that is off, unknown or not a schedule", caseScheduledRefusals},
+		{"dispatcher: scheduled refuses an invalid trigger or foreign slot", caseScheduledRefusals},
 		{"dispatcher: manual starts the plan of any kind for the caller", caseManual},
 		{"dispatcher: manual refuses a trigger that is off or unknown", caseManualRefusals},
 		{"dispatcher: a stored row that no longer validates starts no plan", caseInvalidRow},
@@ -245,7 +245,7 @@ func caseScheduled(t *testing.T, h Harness, rec *Recorder) {
 
 	must(t, "put", h.Store.Put(t.Context(), scheduleTrigger("s1", a), fence, auditOf("trigger:put")))
 
-	slot := at(0)
+	slot := nextSlot(t, h, "s1")
 
 	first, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", slot)
 	must(t, "scheduled", err)
@@ -296,6 +296,15 @@ func caseScheduledRefusals(t *testing.T, h Harness, rec *Recorder) {
 
 	_, err = h.Dispatcher.Scheduled(t.Context(), acme, "s2", time.Time{})
 	wantErr(t, "zero slot", err, trigger.ErrInvalid)
+
+	slot := nextSlot(t, h, "s2")
+	for _, foreign := range []time.Time{slot.Add(time.Minute), slot.Add(time.Nanosecond)} {
+		id, slotErr := h.Dispatcher.Scheduled(t.Context(), acme, "s2", foreign)
+		wantErr(t, "foreign slot", slotErr, trigger.ErrInvalid)
+		if id != "" {
+			t.Errorf("foreign slot %v started job %q", foreign, id)
+		}
+	}
 
 	_, err = h.Dispatcher.Scheduled(t.Context(), other, "s2", at(0))
 	wantErr(t, "trigger of another namespace", err, trigger.ErrNotFound)
@@ -392,7 +401,7 @@ func caseStartRefused(t *testing.T, h Harness, rec *Recorder) {
 	for _, refusal := range []error{job.ErrFrozen, job.ErrPolicyDenied, job.ErrUnsupported} {
 		rec.FailFor(a, refusal)
 
-		_, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", at(0))
+		_, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", nextSlot(t, h, "s1"))
 		if !errors.Is(err, refusal) {
 			t.Errorf("Scheduled = %v, want %v", err, refusal)
 		}
@@ -411,7 +420,7 @@ func caseStartActor(t *testing.T, h Harness, rec *Recorder) {
 
 	putAll(t, h, fence, scheduleTrigger("s1", a), followsTrigger("f1", b, a), reviewTrigger("r1", a))
 
-	_, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", at(0))
+	_, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", nextSlot(t, h, "s1"))
 	must(t, "scheduled", err)
 
 	_, err = h.Dispatcher.Upstream(t.Context(), trigger.Applied{Unit: a, Version: h.Doubles.Final(t, a)})
@@ -462,7 +471,7 @@ func caseStartLocation(t *testing.T, h Harness, rec *Recorder) {
 
 	putAll(t, h, fence, scheduleTrigger("s1", a), followsTrigger("f1", b, a))
 
-	_, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", at(0))
+	_, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", nextSlot(t, h, "s1"))
 	must(t, "scheduled", err)
 
 	_, err = h.Dispatcher.Upstream(t.Context(), trigger.Applied{Unit: a, Version: h.Doubles.Final(t, a)})
@@ -502,7 +511,7 @@ func caseSaverRevoked(t *testing.T, h Harness, rec *Recorder) {
 
 	h.Doubles.RevokeSaver(ada)
 
-	_, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", at(0))
+	_, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", nextSlot(t, h, "s1"))
 	wantErr(t, "scheduled", err, trigger.ErrSaverDenied)
 	wantErr(t, "scheduled is a denial", err, identity.ErrDenied)
 
@@ -554,7 +563,7 @@ func caseSaverRevoked(t *testing.T, h Harness, rec *Recorder) {
 	// The check reads the access of the saver at each start.
 	h.Doubles.RestoreSaver(ada)
 
-	_, err = h.Dispatcher.Scheduled(t.Context(), acme, "s1", at(1))
+	_, err = h.Dispatcher.Scheduled(t.Context(), acme, "s1", nextSlot(t, h, "s1").Add(oneDay))
 	must(t, "scheduled after the access came back", err)
 }
 
@@ -572,12 +581,12 @@ func caseSaverReplaced(t *testing.T, h Harness, rec *Recorder) {
 
 	h.Doubles.RevokeSaver(ada)
 
-	_, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", at(0))
+	_, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", nextSlot(t, h, "s1"))
 	must(t, "scheduled with the first saver revoked", err)
 
 	h.Doubles.RevokeSaver(grace)
 
-	_, err = h.Dispatcher.Scheduled(t.Context(), acme, "s1", at(1))
+	_, err = h.Dispatcher.Scheduled(t.Context(), acme, "s1", nextSlot(t, h, "s1").Add(oneDay))
 	wantErr(t, "scheduled with the last saver revoked", err, trigger.ErrSaverDenied)
 
 	if got := rec.Jobs(); len(got) != 1 {
@@ -711,7 +720,7 @@ func caseManualRequest(t *testing.T, h Harness, rec *Recorder) {
 	}
 
 	// A start that no person makes carries no request.
-	_, err = h.Dispatcher.Scheduled(t.Context(), acme, "s1", at(0))
+	_, err = h.Dispatcher.Scheduled(t.Context(), acme, "s1", nextSlot(t, h, "s1"))
 	must(t, "scheduled", err)
 
 	starts = rec.Starts()
@@ -731,7 +740,7 @@ func caseSaverReused(t *testing.T, h Harness, rec *Recorder) {
 	// The principal ada is deleted, and a new principal takes the subject.
 	h.Doubles.ReuseSubject(ada)
 
-	_, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", at(0))
+	_, err := h.Dispatcher.Scheduled(t.Context(), acme, "s1", nextSlot(t, h, "s1"))
 	wantErr(t, "scheduled with a reused subject", err, trigger.ErrSaverDenied)
 
 	_, err = h.Dispatcher.Manual(t.Context(), ActorOf(ada), manual("s1", at(manualMinute)))

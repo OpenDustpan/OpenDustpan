@@ -222,8 +222,9 @@ type Dispatcher interface {
 	// namespace ns owes for slot. The idempotency key is ScheduleKey(id,
 	// slot), so two instances that fire the same slot start one job. It
 	// returns ErrNotFound for an unknown trigger, ErrInvalid for a trigger
-	// that is not a schedule trigger and for a zero slot, ErrDisabled for a
-	// trigger that is off, and the errors of Starter.StartPlan.
+	// that is not a schedule trigger or a slot outside its current frequency
+	// (including zero), ErrDisabled for a trigger that is off, and the errors
+	// of Starter.StartPlan.
 	Scheduled(ctx context.Context, ns namespace.Name, id ID, slot time.Time) (job.ID, error)
 	// Upstream starts a plan for each enabled follows trigger whose source is
 	// applied.Unit. It checks with the job store that applied.Version is a

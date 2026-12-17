@@ -100,6 +100,11 @@ func (d *dispatcher) Scheduled(ctx context.Context, ns namespace.Name, id ID, sl
 		return "", fmt.Errorf("%w: trigger %s is not a schedule trigger", ErrInvalid, id)
 	}
 
+	// The frequency may have changed since the caller claimed the slot.
+	if !IsSlot(t, slot) {
+		return "", fmt.Errorf("%w: slot is outside the schedule of trigger %s", ErrInvalid, id)
+	}
+
 	return d.start(ctx, &t, startPlan{
 		version: "", actor: nil, key: ScheduleKey(id, slot), cause: "schedule slot " + slot.UTC().Format(time.RFC3339),
 		source: job.SourceSchedule, location: noLocation(), auditPoolRefusal: true,

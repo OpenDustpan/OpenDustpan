@@ -132,7 +132,11 @@ func TestDispatcherRefusalIsAuditedAndFailsClosed(t *testing.T) {
 			r := newDispatcherRig(t, nil)
 			r.savers.err = tt.saverErr
 
-			_, err := r.d.Scheduled(t.Context(), acme, "s1", time.UnixMilli(1_800_000_000_000))
+			slot, err := trigger.NextSlot(r.store.triggers["s1"], time.UnixMilli(1_800_000_000_000))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = r.d.Scheduled(t.Context(), acme, "s1", slot)
 			if err == nil {
 				t.Fatal("Scheduled = nil, want a refusal")
 			}
