@@ -21,6 +21,8 @@ func dispatcherCases() []suiteCase {
 		{"dispatcher: a second upstream event for one apply starts nothing new", caseUpstreamRepeat},
 		{"dispatcher: upstream starts nothing for a unit that nothing follows", caseUpstreamNoFollowers},
 		{"dispatcher: upstream refuses a state version that is not a final version of the unit", caseUpstreamMismatch},
+		{"dispatcher: a newer final version during the first saver check stops all starts", caseNewFinalBeforeStart},
+		{"dispatcher: a newer final version between followers stops later starts", caseNewFinalDuringFanout},
 		{"dispatcher: upstream refuses an invalid event", caseUpstreamInvalid},
 		{"dispatcher: an error of one follower does not stop the others", caseUpstreamPartial},
 		{"dispatcher: upstream without a runner pool starts no job, and the refusal is audited", caseUpstreamPool},
@@ -158,10 +160,13 @@ func caseUpstreamMismatch(t *testing.T, h Harness, rec *Recorder) {
 
 	follower(t, h, "f1", b, a)
 
+	older := h.Doubles.Final(t, a)
+	h.Doubles.Final(t, a)
 	events := []struct {
 		name  string
 		event trigger.Applied
 	}{
+		{"a superseded final version", trigger.Applied{Unit: a, Version: older}},
 		{"a version inside a run", trigger.Applied{Unit: a, Version: h.Doubles.Intermediate(t, a)}},
 		{"a final version of another unit", trigger.Applied{Unit: a, Version: h.Doubles.Final(t, b)}},
 		{"an unknown version", trigger.Applied{Unit: a, Version: "version-unknown"}},
@@ -728,5 +733,38 @@ func caseSaverReused(t *testing.T, h Harness, rec *Recorder) {
 
 	if got := rec.Jobs(); len(got) != 0 {
 		t.Errorf("started %d jobs, want none", len(got))
+	}
+}
+
+func caseNewFinalBeforeStart(t *testing.T, h Harness, rec *Recorder) {
+	t.Helper()
+	checkNewFinal(t, h, rec, "f1", 0)
+}
+
+func caseNewFinalDuringFanout(t *testing.T, h Harness, rec *Recorder) {
+	t.Helper()
+	checkNewFinal(t, h, rec, "f2", 1)
+}
+
+func checkNewFinal(t *testing.T, h Harness, rec *Recorder, advanceAt trigger.ID, want int) {
+	t.Helper()
+	a := unit(acme, "a")
+	follower(t, h, "f1", unit(acme, "b"), a)
+	follower(t, h, "f2", unit(acme, "c"), a)
+	event := trigger.Applied{Unit: a, Version: h.Doubles.Final(t, a)}
+	// Commit the newer version while this event is in progress. This puts
+	// the write after follower lookup and before StartPlan without a sleep.
+	h.Doubles.duringCheck = func(id trigger.ID) {
+		if id == advanceAt {
+			h.Doubles.Final(t, a)
+		}
+	}
+	out, err := h.Dispatcher.Upstream(t.Context(), event)
+	wantErr(t, "superseded event", err, trigger.ErrVersionMismatch)
+	if len(out) != want || len(rec.Starts()) != want {
+		t.Fatalf("outcomes %+v, starts %+v, want %d before the newer version", out, rec.Starts(), want)
+	}
+	if want != 0 && (out[0].Trigger != "f1" || out[0].Job == "" || out[0].Err != nil) {
+		t.Fatalf("lost the earlier start: %+v", out)
 	}
 }

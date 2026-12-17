@@ -19,6 +19,8 @@ import (
 // builds its Dispatcher with Doubles.Dispatcher over its own Store, and the
 // suite drives the doubles through the methods below.
 type Doubles struct {
+	duringCheck func(trigger.ID)
+
 	revoked map[string]bool
 	reused  map[string]string
 	audited map[namespace.Name][]audit.Entry
@@ -30,6 +32,8 @@ type Doubles struct {
 // NewDoubles returns doubles that allow every saver and know no state version.
 func NewDoubles() *Doubles {
 	return &Doubles{
+		duringCheck: nil,
+
 		revoked: map[string]bool{},
 		reused:  map[string]string{},
 		audited: map[namespace.Name][]audit.Entry{},
@@ -133,7 +137,12 @@ func (d *Doubles) Refusals(ns namespace.Name) []audit.Entry {
 func (d *Doubles) CheckSave(_ context.Context, t trigger.Trigger) error { return d.check(t) }
 
 // CheckStart implements trigger.SaverCheck.
-func (d *Doubles) CheckStart(_ context.Context, t trigger.Trigger) error { return d.check(t) }
+func (d *Doubles) CheckStart(_ context.Context, t trigger.Trigger) error {
+	if d.duringCheck != nil {
+		d.duringCheck(t.ID)
+	}
+	return d.check(t)
+}
 
 // Object implements trigger.Units. The name of a unit is its ID.
 func (*Doubles) Object(_ context.Context, u graph.Unit) (identity.Object, error) {

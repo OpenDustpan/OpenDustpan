@@ -107,27 +107,18 @@ func (d *dispatcher) Scheduled(ctx context.Context, ns namespace.Name, id ID, sl
 	})
 }
 
+// A failed final version check stops the event. An error from the starter
+// belongs only to that follower, even if it wraps ErrVersionMismatch.
+var errRecheckFinal = errors.New("recheck the final version")
+
 // Upstream implements Dispatcher.
 func (d *dispatcher) Upstream(ctx context.Context, applied Applied) ([]Outcome, error) {
 	if err := applied.Validate(); err != nil {
 		return nil, err
 	}
 
-	// Fail closed: without a source of state versions, nothing proves that the
-	// event names an apply.
-	if d.versions == nil {
-		return nil, fmt.Errorf("%w: this server has no source of final state versions", ErrVersionMismatch)
-	}
-
-	last, ok, err := d.versions.LastFinal(ctx, applied.Unit)
-	if err != nil {
-		return nil, fmt.Errorf("last final state version of %s: %w", applied.Unit, err)
-	}
-
-	// An event for a version that is not the last final version is stale or
-	// false: a newer version fires, and a version inside a run is no apply.
-	if !ok || last != applied.Version {
-		return nil, ErrVersionMismatch
+	if err := d.checkFinal(ctx, applied.Unit, applied.Version); err != nil {
+		return nil, err
 	}
 
 	followers, err := d.store.Followers(ctx, applied.Unit)
@@ -152,6 +143,10 @@ func (d *dispatcher) Upstream(ctx context.Context, applied Applied) ([]Outcome, 
 			// audit entry of a missing pool.
 			auditPoolRefusal: true,
 		})
+		if errors.Is(err, errRecheckFinal) {
+			// Earlier starts have already committed. Keep their outcomes.
+			return out, err
+		}
 		out = append(out, Outcome{Trigger: t.ID, Job: id, Err: err})
 	}
 
@@ -178,6 +173,28 @@ func (d *dispatcher) Manual(ctx context.Context, actor job.Actor, req ManualRequ
 		// The handler writes the audit entry of a missing pool for the caller.
 		auditPoolRefusal: false,
 	})
+}
+
+// checkFinal rejects intermediate versions, stale events and missing evidence.
+func (d *dispatcher) checkFinal(ctx context.Context, unit graph.Unit, version string) error {
+	// Fail closed: without a source of state versions, nothing proves that the
+	// event names an apply.
+	if d.versions == nil {
+		return fmt.Errorf("%w: this server has no source of final state versions", ErrVersionMismatch)
+	}
+
+	last, ok, err := d.versions.LastFinal(ctx, unit)
+	if err != nil {
+		return fmt.Errorf("last final state version of %s: %w", unit, err)
+	}
+
+	// An event for a version that is not the last final version is stale or
+	// false: a newer version fires, and a version inside a run is no apply.
+	if !ok || last != version {
+		return ErrVersionMismatch
+	}
+
+	return nil
 }
 
 // load returns the trigger id after the checks that every method shares.
@@ -242,6 +259,15 @@ func (d *dispatcher) start(ctx context.Context, t *Trigger, p startPlan) (job.ID
 			return "", fmt.Errorf("trigger %s: %w", t.ID, err)
 		}
 		return "", d.refuse(ctx, t, &actor, &p, err)
+	}
+
+	// Lookup and saver checks can span a newer commit. Check immediately
+	// before each follower start, even when the first follower already ran.
+	if p.version != "" {
+		err = d.checkFinal(ctx, t.Source, p.version)
+		if err != nil {
+			return "", fmt.Errorf("%w: %w", errRecheckFinal, err)
+		}
 	}
 
 	id, err := d.starter.StartPlan(ctx, actor, t.Unit, PlanRequest{
