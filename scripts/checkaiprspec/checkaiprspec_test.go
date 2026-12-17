@@ -748,3 +748,38 @@ func TestMakeAIPRSpecCheckUsageWithoutVariables(t *testing.T) {
 		t.Errorf("the target said:\n%s\nwant the usage line", out)
 	}
 }
+
+func TestDeclarationPeriod(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		declaration string
+		ready       bool
+	}{
+		{"none. The owner answered Q1.", true},
+		{"none.", true},
+		{"none.yet", false},
+		{"none except Q1", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.declaration, func(t *testing.T) {
+			t.Parallel()
+
+			want := "demo-period is not spec-ready"
+			if tt.ready {
+				want = "demo-period is spec-ready"
+			}
+
+			proposal := "## Open questions\n\nOpen questions: " + tt.declaration + "\n"
+			runCase(t, aiCase{
+				name:      tt.declaration,
+				proposals: nil,
+				archived:  map[string]string{"demo-period": proposal},
+				body:      "Tool: test harness\n\nChange: openspec/changes/demo-period\n",
+				commits:   "someone@example.com\n",
+				wantPass:  tt.ready,
+				want:      want,
+			})
+		})
+	}
+}
