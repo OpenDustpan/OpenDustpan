@@ -20,6 +20,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/logsink"
 	"opendustpan.org/opendustpan/pkg/logsink/logsinktest"
 	"opendustpan.org/opendustpan/pkg/logsink/webhook"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // testSecret keys the signatures of the test receivers.
@@ -57,7 +58,7 @@ func TestWebhookSinkRefusesBlockedURL(t *testing.T) {
 	client := egresshttp.ClientWith(
 		egress.Rules{Allow: nil, LoopbackForTests: false},
 		egress.NoRedirect, egress.HTTPSOnly,
-		egresshttp.Options{RootCAs: nil, Resolver: nil},
+		egresshttp.Options{TLS: tlspolicy.Policy{}, RootCAs: nil, Resolver: nil},
 	)
 	t.Cleanup(client.CloseIdleConnections)
 

@@ -768,3 +768,69 @@ func TestIntakeRoutes(t *testing.T) {
 		t.Fatalf("patterns = %v", got)
 	}
 }
+
+// TestDeliveryConnection checks the transport decision that a ResponseRecorder
+// cannot observe. A wrapper, like the server's 405 handler, hides the private
+// methods of the net/http writer from MaxBytesReader.
+func TestDeliveryConnection(t *testing.T) {
+	t.Parallel()
+	for _, wrapped := range []bool{false, true} {
+		t.Run(fmt.Sprintf("wrapped=%t", wrapped), func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if wrapped {
+					w = struct{ http.ResponseWriter }{w}
+				}
+				e.handler.ServeHTTP(w, r)
+			}))
+			defer srv.Close()
+			small := sendDelivery(t, srv, []byte(`{"zen":"x"}`))
+			large := sendDelivery(t, srv, bytes.Repeat([]byte("a"), githubwebhook.MaxBodyBytes*2))
+			if small != large {
+				t.Fatalf("connection close differs: accepted=%t oversized=%t", small, large)
+			}
+		})
+	}
+}
+
+func sendDelivery(t *testing.T, srv *httptest.Server, body []byte) bool {
+	t.Helper()
+	req, err := http.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		srv.URL+"/webhooks/"+validHook,
+		bytes.NewReader(body),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("X-Hub-Signature-256", signature)
+	req.Header.Set("X-Github-Event", "ping")
+	req.Header.Set("X-Github-Delivery", "11111111-2222-3333-4444-555555555555")
+	res, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := io.ReadAll(res.Body)
+	if closeErr := res.Body.Close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	if err != nil || res.StatusCode != http.StatusNoContent || len(data) != 0 ||
+		res.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("delivery: %d, %d bytes, %v", res.StatusCode, len(data), err)
+	}
+	return res.Close
+}
+
+func TestDeliveryHTTP2Headers(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/webhooks/"+validHook, strings.NewReader("{}"))
+	req.Proto, req.ProtoMajor, req.ProtoMinor = "HTTP/2.0", 2, 0
+	rec := httptest.NewRecorder()
+	e.handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent || rec.Header().Get("Connection") != "" {
+		t.Fatalf("HTTP/2 delivery: %d %v", rec.Code, rec.Header())
+	}
+}

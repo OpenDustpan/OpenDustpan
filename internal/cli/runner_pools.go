@@ -451,6 +451,11 @@ func checkPool(p poolEntry) (poolLine, error) {
 			ErrInventoryRequest, runnerPoolsCommand)
 	}
 
+	if p.Isolation == nil {
+		return poolLine{}, fmt.Errorf("%w: missing runner pool isolation list in the server answer: run opendustpan %s",
+			ErrInventoryRequest, runnerPoolsCommand)
+	}
+
 	isolation := make([]string, 0, len(p.Isolation))
 	for _, kind := range p.Isolation {
 		if !runner.Isolation(kind).Valid() {

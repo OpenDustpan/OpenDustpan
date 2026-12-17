@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/internal/notify/post"
 	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/notify"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // SendTimeout is the longest time of one send, as a deadline on the context
@@ -64,8 +65,8 @@ func WithProduct(name string) Option {
 // rules of a chat webhook: https only, no redirect, the dial guard on every
 // connection and no proxy. A later renderer of one platform replaces an
 // earlier one.
-func NewSender(renderers []Renderer, opts ...Option) *Sender {
-	s := assemble(egresshttp.Client(egress.NoRedirect, egress.HTTPSOnly), time.Now, renderers)
+func NewSender(p tlspolicy.Policy, renderers []Renderer, opts ...Option) *Sender {
+	s := assemble(egresshttp.Client(egress.NoRedirect, egress.HTTPSOnly, p), time.Now, renderers)
 
 	for _, o := range opts {
 		o(s)

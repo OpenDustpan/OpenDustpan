@@ -1851,6 +1851,17 @@ func (q *Queries) CountMFARecoveryCodes(ctx context.Context, personID string) (i
 	return count, err
 }
 
+const countNameLocks = `-- name: CountNameLocks :one
+SELECT COUNT(*) FROM name_locks
+`
+
+func (q *Queries) CountNameLocks(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, countNameLocks)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countNamespaces = `-- name: CountNamespaces :one
 SELECT COUNT(*)
 FROM namespaces
@@ -6701,8 +6712,9 @@ func (q *Queries) FinalizeReleasedUnitState(ctx context.Context, arg FinalizeRel
 
 const finalizeStateVersion = `-- name: FinalizeStateVersion :execrows
 UPDATE state_versions
-SET serial = $1, lineage = $2, md5 = $3, outputs = $4, status = 'finalized', finalized_at_ms = $5, size = $6, client_encrypted = $7, received_md5 = $8, received_size = $9
-WHERE id = $10 AND status = 'pending' AND content_key = $11
+SET serial = $1, lineage = $2, md5 = $3, outputs = $4, status = 'finalized', finalized_at_ms = $5, size = $6, client_encrypted = $7, received_md5 = $8, received_size = $9,
+    parent_version_id = $10
+WHERE id = $11 AND status = 'pending' AND content_key = $12
 `
 
 type FinalizeStateVersionParams struct {
@@ -6715,6 +6727,7 @@ type FinalizeStateVersionParams struct {
 	ClientEncrypted pgtype.Bool
 	ReceivedMd5     []byte
 	ReceivedSize    int64
+	ParentVersionID string
 	ID              string
 	ContentKey      string
 }
@@ -6737,6 +6750,7 @@ func (q *Queries) FinalizeStateVersion(ctx context.Context, arg FinalizeStateVer
 		arg.ClientEncrypted,
 		arg.ReceivedMd5,
 		arg.ReceivedSize,
+		arg.ParentVersionID,
 		arg.ID,
 		arg.ContentKey,
 	)
@@ -7423,6 +7437,41 @@ func (q *Queries) GetBackup(ctx context.Context, id string) (Backup, error) {
 	return i, err
 }
 
+const getBackupStatus = `-- name: GetBackupStatus :one
+SELECT b.id, b.state, b.started_at_ms, b.ended_at_ms, b.target, b.error, b.attempt, CAST(COALESCE(o.expiries, 0) AS bigint) AS expiry_count
+FROM backups b
+LEFT JOIN durable_operations o
+  ON o.start_key = $1::text || b.id AND o.kind = $2
+WHERE b.id = $3
+`
+
+type GetBackupStatusParams struct {
+	Prefix string
+	Kind   string
+	ID     string
+}
+
+type GetBackupStatusRow struct {
+	Backup      Backup
+	ExpiryCount int64
+}
+
+func (q *Queries) GetBackupStatus(ctx context.Context, arg GetBackupStatusParams) (GetBackupStatusRow, error) {
+	row := q.db.QueryRow(ctx, getBackupStatus, arg.Prefix, arg.Kind, arg.ID)
+	var i GetBackupStatusRow
+	err := row.Scan(
+		&i.Backup.ID,
+		&i.Backup.State,
+		&i.Backup.StartedAtMs,
+		&i.Backup.EndedAtMs,
+		&i.Backup.Target,
+		&i.Backup.Error,
+		&i.Backup.Attempt,
+		&i.ExpiryCount,
+	)
+	return i, err
+}
+
 const getBreakGlassReview = `-- name: GetBreakGlassReview :one
 SELECT id, use_kind, use_ref, use_scope, use_object, use_subject, use_people, use_reason, use_at_ms, use_until_ms,
   state, created_at_ms, due_at_ms, calendar, calendar_from_namespace, calendar_from_group, step, next_notice_at_ms,
@@ -7857,7 +7906,8 @@ const getCurrentStateVersion = `-- name: GetCurrentStateVersion :one
 SELECT sv.id, sv.workspace_id, sv.status, sv.serial, sv.lineage, sv.md5, sv.size,
        sv.content_key, sv.outputs, sv.force, sv.upload_digest, sv.upload_expires_at_ms,
        sv.holder, sv.lock_id, sv.created_at_ms, sv.finalized_at_ms, sv.restored_from, sv.sealed,
-       sv.sensitive_marks, sv.fenced_by, unlocked_write, origin_job, sv.client_encrypted, sv.received_md5, sv.received_size
+       sv.sensitive_marks, sv.fenced_by, unlocked_write, origin_job, sv.client_encrypted, sv.received_md5, sv.received_size,
+       sv.parent_version_id, sv.base_version_id, sv.claim_id
 FROM state_versions AS sv
 JOIN workspaces AS w ON w.current_state_version_id = sv.id
 WHERE w.id = $1
@@ -7894,6 +7944,9 @@ func (q *Queries) GetCurrentStateVersion(ctx context.Context, id string) (StateV
 		&i.ClientEncrypted,
 		&i.ReceivedMd5,
 		&i.ReceivedSize,
+		&i.ParentVersionID,
+		&i.BaseVersionID,
+		&i.ClaimID,
 	)
 	return i, err
 }
@@ -8802,7 +8855,15 @@ SELECT i.namespace, i.tool, i.name, i.unit_id, i.display_name, i.last_changed_ms
        cl.holder AS collection_manual_holder, cl.reason AS collection_manual_reason,
        cl.since_ms AS collection_manual_since_ms,
        nl.holder AS namespace_manual_holder, nl.reason AS namespace_manual_reason,
-       nl.since_ms AS namespace_manual_since_ms
+       nl.since_ms AS namespace_manual_since_ms,
+       CAST(COALESCE(w.running_since_ms, 0) AS bigint) AS running_since_ms,
+       CAST(w.running_since_ms IS NOT NULL AS INTEGER) AS has_running,
+       CAST(COALESCE(w.queued_since_ms, 0) AS bigint) AS queued_since_ms,
+       CAST(COALESCE(w.approval_since_ms, 0) AS bigint) AS approval_since_ms,
+       CAST(w.queued_since_ms IS NOT NULL AS INTEGER) AS has_queued,
+       CAST(w.approval_since_ms IS NOT NULL AS INTEGER) AS has_approval,
+       COALESCE(ns.id, '') AS unit_namespace_id,
+       COALESCE(w.namespace_id, '') AS wait_namespace_id
 FROM inventory AS i
 LEFT JOIN collection_members AS m ON m.unit_id = i.unit_id
 LEFT JOIN collections AS c ON c.namespace = m.namespace AND c.name_key = m.collection_key
@@ -8810,6 +8871,34 @@ LEFT JOIN manual_locks AS ul ON ul.kind = 'unit' AND ul.object_id = i.unit_id
 LEFT JOIN manual_locks AS cl ON cl.kind = 'collection' AND cl.object_id = c.id
 LEFT JOIN namespaces AS ns ON ns.name = i.namespace
 LEFT JOIN manual_locks AS nl ON nl.kind = 'namespace' AND nl.object_id = ns.id
+LEFT JOIN (
+    SELECT j.namespace_id, j.unit_id,
+           CAST(MIN(CASE WHEN op.id IS NOT NULL THEN j.state_changed_at_ms END) AS bigint) AS running_since_ms,
+           CAST(MIN(CASE WHEN j.state = 'queued' THEN j.state_changed_at_ms END) AS bigint) AS queued_since_ms,
+           CAST(MIN(CASE WHEN j.state = 'awaiting-approval' THEN j.state_changed_at_ms END) AS bigint) AS approval_since_ms
+    FROM jobs AS j
+    -- Running needs a live claim of the current phase: the job runs, its
+    -- operation runs, a runner owns the claim and the claim has not expired.
+    -- Defense in depth: each of these checks stops a stale running state
+    -- alone, so that a change of one check cannot skip the others.
+    -- Defense in depth: the start key binds the operation to this job and its
+    -- current phase, in the format of job.PhaseKey, and not only the
+    -- operation ID that the job row names. The namespace binding is
+    -- transitive: the start key binds the operation to this job row, and the
+    -- namespace guards of the job read bind the job row to the namespace of
+    -- the unit.
+    LEFT JOIN durable_operations AS op ON j.state = 'running' AND op.id = j.current_operation
+      AND op.start_key = j.id || '/' || CAST(j.current_phase AS text)
+      AND op.state = 'running' AND op.claim_owner <> ''
+      AND op.claim_expires_at_ms > FLOOR(EXTRACT(EPOCH FROM statement_timestamp()) * 1000)::bigint
+    WHERE j.unit_id = $1
+      AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired')
+      AND j.state IN ('queued', 'awaiting-approval', 'running')
+    GROUP BY j.namespace_id, j.unit_id
+    -- Defense in depth: the join binds the job group to the namespace of its
+    -- unit. The adapter refuses a job group of another namespace too. The
+    -- binding stays so that a change of the adapter cannot skip it.
+) AS w ON w.namespace_id = ns.id AND w.unit_id = i.unit_id
 WHERE i.unit_id = $1
 `
 
@@ -8840,6 +8929,14 @@ type GetInventoryEntryByUnitIDRow struct {
 	NamespaceManualHolder   pgtype.Text
 	NamespaceManualReason   pgtype.Text
 	NamespaceManualSinceMs  pgtype.Int8
+	RunningSinceMs          int64
+	HasRunning              int32
+	QueuedSinceMs           int64
+	ApprovalSinceMs         int64
+	HasQueued               int32
+	HasApproval             int32
+	UnitNamespaceID         string
+	WaitNamespaceID         string
 }
 
 // One live unit by its stable ID, which is unique in the installation.
@@ -8873,6 +8970,14 @@ func (q *Queries) GetInventoryEntryByUnitID(ctx context.Context, unitID string) 
 		&i.NamespaceManualHolder,
 		&i.NamespaceManualReason,
 		&i.NamespaceManualSinceMs,
+		&i.RunningSinceMs,
+		&i.HasRunning,
+		&i.QueuedSinceMs,
+		&i.ApprovalSinceMs,
+		&i.HasQueued,
+		&i.HasApproval,
+		&i.UnitNamespaceID,
+		&i.WaitNamespaceID,
 	)
 	return i, err
 }
@@ -9270,7 +9375,7 @@ JOIN LATERAL (
     FROM workspaces AS w
     WHERE w.id = t.unit_id AND t.unit_tool = 'opentofu' AND w.deleted_at_ms IS NULL
 ) AS u ON true
-JOIN durable_operations AS o ON o.id = t.claim_operation
+JOIN durable_operations AS o ON o.id = t.claim_operation AND o.claim_token = t.claim_token
 JOIN jobs AS j ON j.id = t.job_id
 JOIN namespaces AS jn ON jn.id = j.namespace_id
 JOIN principals AS js ON js.subject COLLATE "C" = (j.body::jsonb ->> 'startedBy') AND js.deleted_at_ms IS NULL
@@ -9311,6 +9416,10 @@ type GetJobTokenRow struct {
 // unit row so that a restored token cannot reach a removed unit by name.
 // The lateral join gives each branch the unit ID and the tool of the token, so
 // each branch reads one row by its unit ID index and no branch scans a table.
+// Defense in depth: the service checks the claim token of the operation too,
+// and the issue checks it at the issue. Match the claim token of the token row
+// here as well, so that the store alone gives no row for a token whose claim
+// another runner took over, also before the stored step deadline.
 func (q *Queries) GetJobToken(ctx context.Context, digest string) (GetJobTokenRow, error) {
 	row := q.db.QueryRow(ctx, getJobToken, digest)
 	var i GetJobTokenRow
@@ -9501,8 +9610,44 @@ func (q *Queries) GetLatestDurableHeartbeat(ctx context.Context) (DurableHeartbe
 	return i, err
 }
 
+const getLatestOutputCheckpoint = `-- name: GetLatestOutputCheckpoint :one
+SELECT st.id AS stack_id, u.version,
+    EXISTS (SELECT 1 FROM updates AS active WHERE active.stack_id = st.id
+        AND active.status = 'running' AND active.dry_run = false AND active.kind <> 'preview') AS running
+FROM stacks AS st
+JOIN updates AS u ON u.stack_id = st.id
+JOIN checkpoints AS c ON c.stack_id = u.stack_id AND c.update_id = u.id
+WHERE st.namespace = $1 AND st.project = $2
+    AND st.name = $3 AND st.deleted_at_ms IS NULL
+    AND u.status <> 'not started' AND u.dry_run = false AND u.kind <> 'preview'
+    AND (u.journal_version = 0 OR (u.status = 'succeeded' AND u.ended_at_ms <> 0))
+ORDER BY u.version DESC
+LIMIT 1
+`
+
+type GetLatestOutputCheckpointParams struct {
+	Namespace string
+	Project   string
+	Name      string
+}
+
+type GetLatestOutputCheckpointRow struct {
+	StackID string
+	Version int64
+	Running bool
+}
+
+// Select the saved version and the running flag in the same snapshot.
+// Ordinary updates publish every save. A journal must finish successfully.
+func (q *Queries) GetLatestOutputCheckpoint(ctx context.Context, arg GetLatestOutputCheckpointParams) (GetLatestOutputCheckpointRow, error) {
+	row := q.db.QueryRow(ctx, getLatestOutputCheckpoint, arg.Namespace, arg.Project, arg.Name)
+	var i GetLatestOutputCheckpointRow
+	err := row.Scan(&i.StackID, &i.Version, &i.Running)
+	return i, err
+}
+
 const getLiveClaimOfStateVersion = `-- name: GetLiveClaimOfStateVersion :one
-SELECT c.id
+SELECT c.id, c.base, c.job_id, v.holder
 FROM workspace_claims AS c JOIN state_versions AS v ON v.workspace_id = c.workspace_id AND v.origin_job = c.job_id
 WHERE c.id = $1 AND v.id = $2 AND c.job_id <> '' AND c.state = 'accepted'
   AND (c.lease_ends_at_ms = 0 OR c.lease_ends_at_ms > $3)
@@ -9515,16 +9660,28 @@ type GetLiveClaimOfStateVersionParams struct {
 	NowMs     int64
 }
 
+type GetLiveClaimOfStateVersionRow struct {
+	ID     string
+	Base   string
+	JobID  string
+	Holder string
+}
+
 // The ID of the claim when it is live for the state version: it is on the
 // workspace of the version, its job is the origin job of the version and is
 // not empty, it is accepted, and it has no lease or a lease that ends after
 // now_ms. Any other claim gives no row. The claim row stays locked FOR SHARE
 // until the end of the transaction, so an end of the claim waits for it.
-func (q *Queries) GetLiveClaimOfStateVersion(ctx context.Context, arg GetLiveClaimOfStateVersionParams) (string, error) {
+func (q *Queries) GetLiveClaimOfStateVersion(ctx context.Context, arg GetLiveClaimOfStateVersionParams) (GetLiveClaimOfStateVersionRow, error) {
 	row := q.db.QueryRow(ctx, getLiveClaimOfStateVersion, arg.ClaimID, arg.VersionID, arg.NowMs)
-	var id string
-	err := row.Scan(&id)
-	return id, err
+	var i GetLiveClaimOfStateVersionRow
+	err := row.Scan(
+		&i.ID,
+		&i.Base,
+		&i.JobID,
+		&i.Holder,
+	)
+	return i, err
 }
 
 const getLiveProfileByID = `-- name: GetLiveProfileByID :one
@@ -11034,7 +11191,7 @@ func (q *Queries) GetRegistryKey(ctx context.Context, arg GetRegistryKeyParams) 
 const getRegistryRelease = `-- name: GetRegistryRelease :one
 SELECT n.name AS namespace, r.kind, r.name, r.system, r.version, r.sums_file, r.sums_sha256, r.signature_file,
     r.signature_sha256, r.key_fingerprint, r.protocols, r.published_by, r.archives_json, r.published_at_ms,
-    r.stored_files_json
+    r.stored_files_json, r.release_state
 FROM registry_releases AS r
 JOIN namespaces AS n ON n.id = r.namespace_id
 WHERE n.name = $1 AND r.kind = $2 AND r.name = $3
@@ -11065,6 +11222,7 @@ type GetRegistryReleaseRow struct {
 	ArchivesJson    string
 	PublishedAtMs   int64
 	StoredFilesJson string
+	ReleaseState    string
 }
 
 func (q *Queries) GetRegistryRelease(ctx context.Context, arg GetRegistryReleaseParams) (GetRegistryReleaseRow, error) {
@@ -11092,6 +11250,7 @@ func (q *Queries) GetRegistryRelease(ctx context.Context, arg GetRegistryRelease
 		&i.ArchivesJson,
 		&i.PublishedAtMs,
 		&i.StoredFilesJson,
+		&i.ReleaseState,
 	)
 	return i, err
 }
@@ -12140,7 +12299,8 @@ func (q *Queries) GetStackWithTags(ctx context.Context, arg GetStackWithTagsPara
 const getStateVersion = `-- name: GetStateVersion :one
 SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
        force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
-       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size
+       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size,
+       parent_version_id, base_version_id, claim_id
 FROM state_versions
 WHERE id = $1
 `
@@ -12174,6 +12334,9 @@ func (q *Queries) GetStateVersion(ctx context.Context, id string) (StateVersion,
 		&i.ClientEncrypted,
 		&i.ReceivedMd5,
 		&i.ReceivedSize,
+		&i.ParentVersionID,
+		&i.BaseVersionID,
+		&i.ClaimID,
 	)
 	return i, err
 }
@@ -12814,6 +12977,55 @@ func (q *Queries) GetUpdateLeaseForShare(ctx context.Context, arg GetUpdateLease
 	return i, err
 }
 
+const getUploadVersion = `-- name: GetUploadVersion :one
+SELECT v.id, v.workspace_id, v.status, v.serial, v.lineage, v.md5, v.size, v.content_key, v.outputs, v.force, v.upload_digest, v.upload_expires_at_ms, v.holder, v.lock_id, v.created_at_ms, v.finalized_at_ms, v.restored_from, v.sealed, v.sensitive_marks, v.fenced_by, v.unlocked_write, v.origin_job, v.client_encrypted, v.received_md5, v.received_size, v.parent_version_id, v.base_version_id, v.claim_id, w.namespace
+FROM state_versions v JOIN workspaces w ON w.id = v.workspace_id
+WHERE v.id = $1
+`
+
+type GetUploadVersionRow struct {
+	StateVersion StateVersion
+	Namespace    string
+}
+
+// Check the capability before returning the namespace to the caller.
+func (q *Queries) GetUploadVersion(ctx context.Context, id string) (GetUploadVersionRow, error) {
+	row := q.db.QueryRow(ctx, getUploadVersion, id)
+	var i GetUploadVersionRow
+	err := row.Scan(
+		&i.StateVersion.ID,
+		&i.StateVersion.WorkspaceID,
+		&i.StateVersion.Status,
+		&i.StateVersion.Serial,
+		&i.StateVersion.Lineage,
+		&i.StateVersion.Md5,
+		&i.StateVersion.Size,
+		&i.StateVersion.ContentKey,
+		&i.StateVersion.Outputs,
+		&i.StateVersion.Force,
+		&i.StateVersion.UploadDigest,
+		&i.StateVersion.UploadExpiresAtMs,
+		&i.StateVersion.Holder,
+		&i.StateVersion.LockID,
+		&i.StateVersion.CreatedAtMs,
+		&i.StateVersion.FinalizedAtMs,
+		&i.StateVersion.RestoredFrom,
+		&i.StateVersion.Sealed,
+		&i.StateVersion.SensitiveMarks,
+		&i.StateVersion.FencedBy,
+		&i.StateVersion.UnlockedWrite,
+		&i.StateVersion.OriginJob,
+		&i.StateVersion.ClientEncrypted,
+		&i.StateVersion.ReceivedMd5,
+		&i.StateVersion.ReceivedSize,
+		&i.StateVersion.ParentVersionID,
+		&i.StateVersion.BaseVersionID,
+		&i.StateVersion.ClaimID,
+		&i.Namespace,
+	)
+	return i, err
+}
+
 const getWorkspace = `-- name: GetWorkspace :one
 SELECT id, namespace, name, revision, lock_id, lock_holder, lock_reason, lock_token_id, lock_job_id,
        locked_at_ms, current_state_version_id, created_at_ms, updated_at_ms, allow_forced_writes, allow_unlocked_writes,
@@ -12942,7 +13154,7 @@ func (q *Queries) GetWorkspaceByID(ctx context.Context, id string) (Workspace, e
 }
 
 const getWorkspaceStateVersion = `-- name: GetWorkspaceStateVersion :one
-SELECT sv.id, sv.workspace_id, sv.status, sv.serial, sv.lineage, sv.md5, sv.size, sv.content_key, sv.outputs, sv.force, sv.upload_digest, sv.upload_expires_at_ms, sv.holder, sv.lock_id, sv.created_at_ms, sv.finalized_at_ms, sv.restored_from, sv.sealed, sv.sensitive_marks, sv.fenced_by, sv.unlocked_write, sv.origin_job, sv.client_encrypted, sv.received_md5, sv.received_size
+SELECT sv.id, sv.workspace_id, sv.status, sv.serial, sv.lineage, sv.md5, sv.size, sv.content_key, sv.outputs, sv.force, sv.upload_digest, sv.upload_expires_at_ms, sv.holder, sv.lock_id, sv.created_at_ms, sv.finalized_at_ms, sv.restored_from, sv.sealed, sv.sensitive_marks, sv.fenced_by, sv.unlocked_write, sv.origin_job, sv.client_encrypted, sv.received_md5, sv.received_size, sv.parent_version_id, sv.base_version_id, sv.claim_id
 FROM state_versions sv
 JOIN workspaces w ON w.id = sv.workspace_id
 WHERE sv.id = $1 AND sv.workspace_id = $2 AND w.namespace = $3
@@ -12984,6 +13196,9 @@ func (q *Queries) GetWorkspaceStateVersion(ctx context.Context, arg GetWorkspace
 		&i.ClientEncrypted,
 		&i.ReceivedMd5,
 		&i.ReceivedSize,
+		&i.ParentVersionID,
+		&i.BaseVersionID,
+		&i.ClaimID,
 	)
 	return i, err
 }
@@ -17774,7 +17989,8 @@ func (q *Queries) ListExpiredInventoryAfter(ctx context.Context, arg ListExpired
 const listExpiredPendingStateVersions = `-- name: ListExpiredPendingStateVersions :many
 SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
        force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
-       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size
+       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size,
+       parent_version_id, base_version_id, claim_id
 FROM state_versions
 WHERE workspace_id = $1 AND status = 'pending' AND upload_expires_at_ms < $2
 ORDER BY upload_expires_at_ms ASC, id ASC
@@ -17822,6 +18038,9 @@ func (q *Queries) ListExpiredPendingStateVersions(ctx context.Context, arg ListE
 			&i.ClientEncrypted,
 			&i.ReceivedMd5,
 			&i.ReceivedSize,
+			&i.ParentVersionID,
+			&i.BaseVersionID,
+			&i.ClaimID,
 		); err != nil {
 			return nil, err
 		}
@@ -18849,7 +19068,15 @@ SELECT i.namespace, i.tool, i.name, i.unit_id, i.display_name, i.last_changed_ms
        cl.holder AS collection_manual_holder, cl.reason AS collection_manual_reason,
        cl.since_ms AS collection_manual_since_ms,
        nl.holder AS namespace_manual_holder, nl.reason AS namespace_manual_reason,
-       nl.since_ms AS namespace_manual_since_ms
+       nl.since_ms AS namespace_manual_since_ms,
+       CAST(COALESCE(w.running_since_ms, 0) AS bigint) AS running_since_ms,
+       CAST(w.running_since_ms IS NOT NULL AS INTEGER) AS has_running,
+       CAST(COALESCE(w.queued_since_ms, 0) AS bigint) AS queued_since_ms,
+       CAST(COALESCE(w.approval_since_ms, 0) AS bigint) AS approval_since_ms,
+       CAST(w.queued_since_ms IS NOT NULL AS INTEGER) AS has_queued,
+       CAST(w.approval_since_ms IS NOT NULL AS INTEGER) AS has_approval,
+       COALESCE(ns.id, '') AS unit_namespace_id,
+       COALESCE(w.namespace_id, '') AS wait_namespace_id
 FROM inventory AS i
 LEFT JOIN collection_members AS m ON m.unit_id = i.unit_id
 LEFT JOIN collections AS c ON c.namespace = m.namespace AND c.name_key = m.collection_key
@@ -18857,6 +19084,38 @@ LEFT JOIN manual_locks AS ul ON ul.kind = 'unit' AND ul.object_id = i.unit_id
 LEFT JOIN manual_locks AS cl ON cl.kind = 'collection' AND cl.object_id = c.id
 LEFT JOIN namespaces AS ns ON ns.name = i.namespace
 LEFT JOIN manual_locks AS nl ON nl.kind = 'namespace' AND nl.object_id = ns.id
+LEFT JOIN (
+    SELECT j.namespace_id, j.unit_id,
+           CAST(MIN(CASE WHEN op.id IS NOT NULL THEN j.state_changed_at_ms END) AS bigint) AS running_since_ms,
+           CAST(MIN(CASE WHEN j.state = 'queued' THEN j.state_changed_at_ms END) AS bigint) AS queued_since_ms,
+           CAST(MIN(CASE WHEN j.state = 'awaiting-approval' THEN j.state_changed_at_ms END) AS bigint) AS approval_since_ms
+    FROM jobs AS j
+    -- Running needs a live claim of the current phase: the job runs, its
+    -- operation runs, a runner owns the claim and the claim has not expired.
+    -- Defense in depth: each of these checks stops a stale running state
+    -- alone, so that a change of one check cannot skip the others.
+    -- Defense in depth: the start key binds the operation to this job and its
+    -- current phase, in the format of job.PhaseKey, and not only the
+    -- operation ID that the job row names. The namespace binding is
+    -- transitive: the start key binds the operation to this job row, and the
+    -- namespace guards of the job read bind the job row to the namespace of
+    -- the unit.
+    LEFT JOIN durable_operations AS op ON j.state = 'running' AND op.id = j.current_operation
+      AND op.start_key = j.id || '/' || CAST(j.current_phase AS text)
+      AND op.state = 'running' AND op.claim_owner <> ''
+      AND op.claim_expires_at_ms > FLOOR(EXTRACT(EPOCH FROM statement_timestamp()) * 1000)::bigint
+    -- Defense in depth: the join below binds each job group to the namespace
+    -- of its unit, and the adapter refuses a job group of another namespace.
+    -- This filter stays so that a change of the join cannot skip it.
+    WHERE j.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $1)
+      AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired')
+      AND j.state IN ('queued', 'awaiting-approval', 'running')
+    GROUP BY j.namespace_id, j.unit_id
+    -- Defense in depth: the join binds the job group to the namespace of its
+    -- unit. The subquery keeps the jobs of one namespace, and the adapter
+    -- refuses a job group of another namespace. The binding stays so that a
+    -- change of the subquery cannot skip it.
+) AS w ON w.namespace_id = ns.id AND w.unit_id = i.unit_id
 WHERE i.namespace = $1
 ORDER BY i.tool, i.name
 `
@@ -18888,10 +19147,18 @@ type ListInventoryRow struct {
 	NamespaceManualHolder   pgtype.Text
 	NamespaceManualReason   pgtype.Text
 	NamespaceManualSinceMs  pgtype.Int8
+	RunningSinceMs          int64
+	HasRunning              int32
+	QueuedSinceMs           int64
+	ApprovalSinceMs         int64
+	HasQueued               int32
+	HasApproval             int32
+	UnitNamespaceID         string
+	WaitNamespaceID         string
 }
 
-func (q *Queries) ListInventory(ctx context.Context, namespace string) ([]ListInventoryRow, error) {
-	rows, err := q.db.Query(ctx, listInventory, namespace)
+func (q *Queries) ListInventory(ctx context.Context, name string) ([]ListInventoryRow, error) {
+	rows, err := q.db.Query(ctx, listInventory, name)
 	if err != nil {
 		return nil, err
 	}
@@ -18926,6 +19193,14 @@ func (q *Queries) ListInventory(ctx context.Context, namespace string) ([]ListIn
 			&i.NamespaceManualHolder,
 			&i.NamespaceManualReason,
 			&i.NamespaceManualSinceMs,
+			&i.RunningSinceMs,
+			&i.HasRunning,
+			&i.QueuedSinceMs,
+			&i.ApprovalSinceMs,
+			&i.HasQueued,
+			&i.HasApproval,
+			&i.UnitNamespaceID,
+			&i.WaitNamespaceID,
 		); err != nil {
 			return nil, err
 		}
@@ -21547,7 +21822,7 @@ func (q *Queries) ListRegistryKeys(ctx context.Context, namespace string) ([]Lis
 const listRegistryReleases = `-- name: ListRegistryReleases :many
 SELECT n.name AS namespace, r.kind, r.name, r.system, r.version, r.sums_file, r.sums_sha256, r.signature_file,
     r.signature_sha256, r.key_fingerprint, r.protocols, r.published_by, r.archives_json, r.published_at_ms,
-    r.stored_files_json
+    r.stored_files_json, r.release_state
 FROM registry_releases AS r
 JOIN namespaces AS n ON n.id = r.namespace_id
 WHERE n.name = $1 AND r.kind = $2 AND r.name = $3
@@ -21578,6 +21853,7 @@ type ListRegistryReleasesRow struct {
 	ArchivesJson    string
 	PublishedAtMs   int64
 	StoredFilesJson string
+	ReleaseState    string
 }
 
 // The caller orders the rows by version precedence.
@@ -21611,6 +21887,7 @@ func (q *Queries) ListRegistryReleases(ctx context.Context, arg ListRegistryRele
 			&i.ArchivesJson,
 			&i.PublishedAtMs,
 			&i.StoredFilesJson,
+			&i.ReleaseState,
 		); err != nil {
 			return nil, err
 		}
@@ -22528,10 +22805,62 @@ func (q *Queries) ListStateContentKeys(ctx context.Context, id string) ([]string
 	return items, nil
 }
 
+const listStateVersionHistory = `-- name: ListStateVersionHistory :many
+SELECT v.id, v.parent_version_id, v.base_version_id, v.claim_id, v.origin_job, v.finalized_at_ms
+FROM state_versions AS v JOIN workspaces AS w ON w.id = v.workspace_id
+WHERE w.namespace = $1 AND v.workspace_id = $2
+  AND v.status = 'finalized' AND v.finalized_at_ms <= $3
+ORDER BY v.finalized_at_ms DESC, v.id DESC LIMIT 100
+`
+
+type ListStateVersionHistoryParams struct {
+	Namespace   string
+	WorkspaceID string
+	AtMs        int64
+}
+
+type ListStateVersionHistoryRow struct {
+	ID              string
+	ParentVersionID string
+	BaseVersionID   string
+	ClaimID         string
+	OriginJob       string
+	FinalizedAtMs   int64
+}
+
+// A page of stable identifiers, with no state bytes or output values.
+func (q *Queries) ListStateVersionHistory(ctx context.Context, arg ListStateVersionHistoryParams) ([]ListStateVersionHistoryRow, error) {
+	rows, err := q.db.Query(ctx, listStateVersionHistory, arg.Namespace, arg.WorkspaceID, arg.AtMs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListStateVersionHistoryRow
+	for rows.Next() {
+		var i ListStateVersionHistoryRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ParentVersionID,
+			&i.BaseVersionID,
+			&i.ClaimID,
+			&i.OriginJob,
+			&i.FinalizedAtMs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listStateVersions = `-- name: ListStateVersions :many
 SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
        force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
-       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size
+       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size,
+       parent_version_id, base_version_id, claim_id
 FROM state_versions
 WHERE workspace_id = $1 AND status = 'finalized'
 ORDER BY finalized_at_ms DESC, id ASC
@@ -22581,6 +22910,9 @@ func (q *Queries) ListStateVersions(ctx context.Context, arg ListStateVersionsPa
 			&i.ClientEncrypted,
 			&i.ReceivedMd5,
 			&i.ReceivedSize,
+			&i.ParentVersionID,
+			&i.BaseVersionID,
+			&i.ClaimID,
 		); err != nil {
 			return nil, err
 		}
@@ -24444,6 +24776,39 @@ func (q *Queries) MoveProfileLatest(ctx context.Context, arg MoveProfileLatestPa
 		arg.NamespaceID,
 		arg.ID,
 		arg.Base,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const moveRegistryRelease = `-- name: MoveRegistryRelease :execrows
+UPDATE registry_releases SET release_state = $1
+WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $2)
+  AND kind = $3 AND registry_releases.name = $4 AND system = $5
+  AND version = $6 AND release_state = $7
+`
+
+type MoveRegistryReleaseParams struct {
+	TargetState   string
+	Namespace     string
+	Kind          string
+	Name          string
+	System        string
+	Version       string
+	PreviousState string
+}
+
+func (q *Queries) MoveRegistryRelease(ctx context.Context, arg MoveRegistryReleaseParams) (int64, error) {
+	result, err := q.db.Exec(ctx, moveRegistryRelease,
+		arg.TargetState,
+		arg.Namespace,
+		arg.Kind,
+		arg.Name,
+		arg.System,
+		arg.Version,
+		arg.PreviousState,
 	)
 	if err != nil {
 		return 0, err
@@ -28178,6 +28543,31 @@ SELECT set_config('transaction_timeout', $1::text, true)
 func (q *Queries) SetTransactionTimeout(ctx context.Context, timeoutMs string) error {
 	_, err := q.db.Exec(ctx, setTransactionTimeout, timeoutMs)
 	return err
+}
+
+const setVersionClaim = `-- name: SetVersionClaim :execrows
+UPDATE state_versions SET base_version_id = $1, claim_id = $2
+WHERE id = $3 AND status = 'finalized' AND claim_id = '' AND parent_version_id = $4
+`
+
+type SetVersionClaimParams struct {
+	BaseVersionID   string
+	ClaimID         string
+	ID              string
+	ParentVersionID string
+}
+
+func (q *Queries) SetVersionClaim(ctx context.Context, arg SetVersionClaimParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setVersionClaim,
+		arg.BaseVersionID,
+		arg.ClaimID,
+		arg.ID,
+		arg.ParentVersionID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const setWorkspaceCurrent = `-- name: SetWorkspaceCurrent :exec

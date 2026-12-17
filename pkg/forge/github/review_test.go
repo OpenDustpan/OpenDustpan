@@ -19,6 +19,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/forge"
 	"opendustpan.org/opendustpan/pkg/forge/github"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 const (
@@ -137,6 +138,7 @@ func cannedForge(t *testing.T, answers map[string]hostAnswer) *canned {
 	pool.AddCert(srv.Certificate())
 
 	o, err := github.NewOpener(github.Config{
+		TLS: tlspolicy.Policy{},
 		Rules: egress.Rules{
 			Allow:            nil,
 			LoopbackForTests: true,

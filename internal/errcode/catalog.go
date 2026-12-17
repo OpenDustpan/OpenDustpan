@@ -127,6 +127,7 @@ func areas() []func() []Spec {
 		sourceSpecs,
 		stackSpecs,
 		stateSpecs,
+		claimSpecs,
 		stateVersionSpecs,
 		storeCheckSpecs,
 		storeSpecs,

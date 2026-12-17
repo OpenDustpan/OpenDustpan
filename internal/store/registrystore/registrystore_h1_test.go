@@ -20,6 +20,7 @@ const testH1 = "h1:ASNFZ4mrze8BI0VniavN7wEjRWeJq83vASNFZ4mrze8="
 // archivesJSON.
 func providerRow(archivesJSON string) registrystore.Row {
 	return registrystore.Row{
+		State:           "published",
 		Namespace:       "acme",
 		Kind:            string(registry.KindProvider),
 		Name:            "payments",

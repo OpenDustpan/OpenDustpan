@@ -66,7 +66,7 @@ func TestExpiryRule(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			got := jobtoken.Expiry(tc.claimEnd, tc.stepStart, tc.timeout, tc.grace)
+			got := jobtoken.Expiry(tc.claimEnd, jobtoken.StepDeadline(tc.stepStart, tc.timeout, tc.grace))
 			if !got.Equal(tc.want) {
 				t.Fatalf("Expiry = %s, want %s", got, tc.want)
 			}

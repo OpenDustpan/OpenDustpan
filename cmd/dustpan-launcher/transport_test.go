@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/launcher/session"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 func TestTransport(t *testing.T) {
@@ -16,7 +17,7 @@ func TestTransport(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(transportHandler))
 	t.Cleanup(srv.Close)
 
-	tr, err := newTransport(srv.URL)
+	tr, err := newTransport(srv.URL, tlspolicy.Policy{})
 	if err != nil {
 		t.Fatalf("newTransport: %v", err)
 	}
@@ -39,7 +40,7 @@ func TestTransport(t *testing.T) {
 	}
 
 	for _, base := range []string{"http://dustpan.example.com", "dustpan.example.com", "https://"} {
-		if _, err := newTransport(base); err == nil {
+		if _, err := newTransport(base, tlspolicy.Policy{}); err == nil {
 			t.Errorf("newTransport(%q) = nil error", base)
 		}
 	}
@@ -54,7 +55,7 @@ func TestRetryAfterCap(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(transportHandler))
 	t.Cleanup(srv.Close)
 
-	tr, err := newTransport(srv.URL)
+	tr, err := newTransport(srv.URL, tlspolicy.Policy{})
 	if err != nil {
 		t.Fatalf("newTransport: %v", err)
 	}

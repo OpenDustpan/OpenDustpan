@@ -104,6 +104,7 @@ A row holds these fields:
 | `inheritedFrom` | The object that holds the grant of this row, when the row comes from a container of the reviewed object. `@server` is the installation. |
 | `grantedBy`, `grantedAtMs` | Who made the grant, and when. |
 | `revokedBy`, `revokedAtMs` | Who ended the grant, and when. `null` for a current grant. |
+| `expiresAt` | Scheduled expiry in RFC 3339 format, also returned by `GET /api/dustpan/v1/me/grants`. Grants with no expiry omit this field. |
 | `effectiveFromMs`, `effectiveUntilMs` | The period in which the grant applies. For a grant that expired, `effectiveUntilMs` is its expiry time. See [Roles and grants](roles-and-grants.md#give-a-grant-an-expiry). |
 | `memberCount` | The number of members of a group. Shown on a snapshot. |
 | `lastAccessTracked`, `lastAccessAtMs` | For a principal row, the last time the principal used a token or a session. Omitted when there is no use. |

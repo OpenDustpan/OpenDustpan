@@ -321,6 +321,13 @@ func (g *gateRun) evaluateGate() {
 func (g *gateRun) approvalGate() {
 	g.t.Helper()
 
+	const reviewer = "e2e-reviewer"
+
+	approvalCall(g.t.Context(), g.t, approvalEnv{env: g.env, person: ""}, approvalStep{
+		step: "create the named reviewer", method: http.MethodPost, path: "/api/server/principals",
+		body: `{"subject":"` + reviewer + `","kind":"person"}`, want: http.StatusCreated,
+	})
+
 	rule := gate.ApprovalRule{
 		Scope:   gate.NamespaceScope(g.ns),
 		ID:      "review-e2e",
@@ -328,7 +335,7 @@ func (g *gateRun) approvalGate() {
 		Approvers: gate.Approvers{
 			Groups:     nil,
 			GroupIDs:   nil,
-			Users:      []string{"e2e-reviewer"},
+			Users:      []string{reviewer},
 			UnitOwners: false,
 			UserIDs:    nil,
 		},

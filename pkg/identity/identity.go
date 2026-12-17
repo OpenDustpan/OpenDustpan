@@ -678,8 +678,8 @@ const (
 	// installation with its key and its event secret, and assigning each of its
 	// installations to a namespace. Its object is the installation.
 	ActionServerManageGitHost Action = "server:manage-git-host"
-	// ActionRegistryRead allows listing the releases of the private registry
-	// of a namespace and getting their files. Its object is the namespace that
+	// ActionRegistryRead allows listing signing keys and releases
+	// of a namespace and getting release files. Its object is the namespace that
 	// holds the registry.
 	ActionRegistryRead Action = "registry:read"
 	// ActionRegistryPublish allows staging the files of a release and
@@ -687,12 +687,15 @@ const (
 	// namespace that holds the registry. No built-in role below the
 	// administrator holds it.
 	ActionRegistryPublish Action = "registry:publish"
+	// ActionRegistryManage allows deprecating, retracting and revoking a
+	// release. Its object is the namespace that holds the registry.
+	ActionRegistryManage Action = "registry:manage"
 	// ActionNamespaceManageIssuer allows making, rotating and checking the
 	// signing keys of the OIDC issuer of a namespace, changing its settings
 	// and exporting its two files. Its object is a namespace.
 	ActionNamespaceManageIssuer Action = "namespace:manage-issuer"
 	// ActionRegistryManageKeys allows registering and removing the trusted
-	// signing keys of a namespace, and listing them. Its object is the
+	// signing keys of a namespace. Its object is the
 	// namespace that holds the registry.
 	ActionRegistryManageKeys Action = "registry:manage-keys"
 	// ActionServerOfferFirstAdministrator allows asking for the one-time code
@@ -763,7 +766,7 @@ func Actions() []Action {
 		ActionNamespaceManageNotifications, ActionViewCreate, ActionViewRead, ActionViewDelete,
 		ActionNamespaceReadGitHostConnections, ActionNamespaceManageGitHostConnections,
 		ActionNamespaceUseGitHostConnection, ActionServerReadGitHost, ActionServerManageGitHost,
-		ActionRegistryRead, ActionRegistryPublish, ActionNamespaceManageIssuer,
+		ActionRegistryRead, ActionRegistryPublish, ActionRegistryManage, ActionNamespaceManageIssuer,
 		ActionRegistryManageKeys, ActionServerOfferFirstAdministrator,
 		ActionServerReadFirstAdministrator, ActionCallerRedeemFirstAdministrator,
 	}

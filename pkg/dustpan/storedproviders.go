@@ -14,12 +14,14 @@ import (
 	"opendustpan.org/opendustpan/internal/oauth"
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/session"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // WithSignInHTTPClient sets the HTTP client of the requests to the sign-in
 // providers that the API keeps. Nil, the default, uses a client with a
-// timeout of 10 seconds. A provider of WithOIDCProvider has its own
-// client.
+// timeout of 10 seconds and the TLS version policy of WithTLSPolicy. A
+// client with its own transport uses that transport, and the policy does
+// not apply to it. A provider of WithOIDCProvider has its own client.
 func WithSignInHTTPClient(c *http.Client) Option {
 	return func(o *settings) { o.signInHTTPClient = c }
 }
@@ -70,6 +72,7 @@ func newProviderAdmin(cfg *settings, s providerStores) (*session.ProviderAdmin, 
 type storedProviders struct {
 	admin *session.ProviderAdmin
 	http  *http.Client
+	tls   tlspolicy.Policy
 	now   func() time.Time
 	cache map[string]cachedProvider
 	base  string
@@ -83,10 +86,11 @@ type cachedProvider struct {
 }
 
 func newStoredProviders(
-	admin *session.ProviderAdmin, base string, client *http.Client, now func() time.Time,
+	admin *session.ProviderAdmin, base string, client *http.Client, tls tlspolicy.Policy, now func() time.Time,
 ) *storedProviders {
 	return &storedProviders{
-		admin: admin, http: client, now: now, cache: map[string]cachedProvider{}, base: base, mu: sync.Mutex{},
+		admin: admin, http: client, tls: tls, now: now,
+		cache: map[string]cachedProvider{}, base: base, mu: sync.Mutex{},
 	}
 }
 
@@ -148,7 +152,8 @@ func (s *storedProviders) Provider(ctx context.Context, id string) (serverapi.Si
 // comes from.
 func (s *storedProviders) plainClient(p *session.ProviderConfig, clientSecret string) (*oauth.PlainClient, error) {
 	client, err := oauth.NewPlain(oauth.PlainConfig{
-		HTTPClient: s.http, Now: s.now, AuthorizationURL: p.OAuth.AuthorizationURL, TokenURL: p.OAuth.TokenURL,
+		HTTPClient: s.http, TLS: s.tls, Now: s.now,
+		AuthorizationURL: p.OAuth.AuthorizationURL, TokenURL: p.OAuth.TokenURL,
 		UserinfoURL: p.OAuth.UserinfoURL, ClientID: p.ClientID, ClientSecret: clientSecret,
 		RedirectURL: s.redirect(p.ID), Scopes: p.Scopes, Claims: oauth.Claims{
 			Subject: p.OAuth.SubjectClaim, Name: p.OAuth.NameClaim, Username: p.OAuth.UsernameClaim,
@@ -166,7 +171,7 @@ func (s *storedProviders) plainClient(p *session.ProviderConfig, clientSecret st
 // oidc mode. It reads the discovery document at its first use.
 func (s *storedProviders) openIDClient(p *session.ProviderConfig, clientSecret string) (*oauth.Lazy, error) {
 	client, err := oauth.NewLazy(oauth.Config{
-		HTTPClient: s.http, Now: s.now, Issuer: p.Issuer, ClientID: p.ClientID, ClientSecret: clientSecret,
+		HTTPClient: s.http, TLS: s.tls, Now: s.now, Issuer: p.Issuer, ClientID: p.ClientID, ClientSecret: clientSecret,
 		RedirectURL: s.redirect(p.ID), Scopes: p.Scopes,
 	})
 	if err != nil {

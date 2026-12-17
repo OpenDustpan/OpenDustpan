@@ -9,41 +9,75 @@ import (
 	"opendustpan.org/opendustpan/pkg/principal"
 )
 
-// errNoPrincipalStore reports a server whose store keeps no principals, so no
-// group membership can be read.
+// errNoPrincipalStore reports a server whose store keeps no principals, so the
+// service cannot read principal IDs or group memberships.
 var errNoPrincipalStore = errors.New("the store of this server keeps no principals")
 
-// jobGroups is the job.GroupReader over the principal store. The gate of a job
-// names its groups by ID, so the read compares IDs and never names.
+// JobApprovalReaders supplies the readers that a job service needs to
+// check approval requirements against a principal store.
+type JobApprovalReaders struct {
+	Groups     job.GroupReader
+	Principals job.PrincipalIDs
+}
+
+// NewJobApprovalReaders uses the same store for group and named user checks.
+func NewJobApprovalReaders(store principal.Store) JobApprovalReaders {
+	reader := jobGroups{principals: store}
+
+	return JobApprovalReaders{Groups: reader, Principals: reader}
+}
+
+// jobGroups implements job.GroupReader and job.PrincipalIDs over the
+// principal store.
 type jobGroups struct {
 	principals principal.Store
 }
 
-var _ job.GroupReader = jobGroups{principals: nil}
+var (
+	_ job.GroupReader  = jobGroups{principals: nil}
+	_ job.PrincipalIDs = jobGroups{principals: nil}
+)
+
+// IDOf returns the stable ID of the enabled principal with this subject.
+func (g jobGroups) IDOf(ctx context.Context, subject string) (string, error) {
+	if g.principals == nil {
+		return "", errNoPrincipalStore
+	}
+
+	p, err := g.principals.GetPrincipalBySubject(ctx, subject)
+	if errors.Is(err, principal.ErrNotFound) {
+		return "", nil
+	}
+
+	if err != nil {
+		return "", fmt.Errorf("get the principal of the approver: %w", err)
+	}
+
+	// Defense in depth: the principal store keys records by subject and
+	// always sets an ID. This check stays so that a damaged or restored
+	// record cannot give an empty or foreign ID to the job service.
+	if p.ID == "" || p.Subject != subject {
+		return "", fmt.Errorf("%w: inconsistent principal for approval", principal.ErrInvalid)
+	}
+
+	if !p.DisabledAt.IsZero() {
+		return "", nil
+	}
+
+	return p.ID, nil
+}
 
 // MemberOfAny implements job.GroupReader. A principal that is disabled, or that
 // no record names, is not a member of any group. Only an active membership
 // counts: a suspended membership gives no rights, and the store ignores it.
 // Any error of the store denies, also the refusal of too many group IDs.
 func (g jobGroups) MemberOfAny(ctx context.Context, subject string, groupIDs []string) (bool, error) {
-	if g.principals == nil {
-		return false, errNoPrincipalStore
+	id, err := g.IDOf(ctx, subject)
+	if err != nil || id == "" {
+		return false, err
 	}
 
-	p, err := g.principals.GetPrincipalBySubject(ctx, subject)
-	if errors.Is(err, principal.ErrNotFound) {
-		return false, nil
-	}
-
-	if err != nil {
-		return false, fmt.Errorf("get the principal of the approver: %w", err)
-	}
-
-	if !p.DisabledAt.IsZero() {
-		return false, nil
-	}
-
-	member, err := g.principals.IsActiveMemberOfAny(ctx, p.ID, groupIDs)
+	member, err := g.principals.IsActiveMemberOfAny(ctx, id, groupIDs)
 	if err != nil {
 		return false, fmt.Errorf("check the active memberships of the approver: %w", err)
 	}

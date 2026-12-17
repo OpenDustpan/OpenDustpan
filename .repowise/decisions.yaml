@@ -2846,6 +2846,7 @@ decisions:
   - ".golangci.yml"
   - "CLAUDE.md"
   - "Makefile"
+  - "internal/tools/sdksurface/api.txt"
   - "pkg/blob/fs"
   - "pkg/blob/s3"
   - "pkg/dustpan"
@@ -4747,3 +4748,27 @@ decisions:
   accepted_artifact: "docs/adr/0420-purpose-keys-derived-from-a-key-version.md"
   evidence:
   - "docs/adr/0420-purpose-keys-derived-from-a-key-version.md"
+- id: "adr-0421"
+  title: "ADR 421: The Codex commit email marks an AI-authored pull request"
+  decision: "1. **The commit signal is a list of agent emails (owner, 2026-12-16).** A pull request is AI-authored when a commit has an author email from the list in `scripts/check-ai-pr-spec.sh`. The list holds `noreply@anthropic.com` and `codex@openai.com`, the agent identities in use on 16 December 2026."
+  reason: "ADR 375 decision 1 says that a pull request is AI-authored when a commit has the author email of an agent commit (ADR 317 decision 2) or when its body discloses an AI tool. ADR 317 decision 2 names one identity: `Claude <noreply@anthropic.com>`. The check `scripts/check-ai-pr-spec.sh` looks for that email only."
+  scope:
+  - "scripts/check-ai-pr-spec.sh"
+  currency: "active"
+  source: "adr"
+  accepted_at: "2026-12-16"
+  accepted_artifact: "docs/adr/0421-the-codex-commit-email-marks-an-ai-authored-pull-request.md"
+  evidence:
+  - "docs/adr/0421-the-codex-commit-email-marks-an-ai-authored-pull-request.md"
+- id: "adr-0422"
+  title: "ADR 422: OpenTofu providers and modules have no yank"
+  decision: "1. **No yank for OpenTofu (owner, 2026-12-16).** The server refuses a yank (a move to `retracted`) of a provider or a module version. The answer has the stable error code `registry.yank-unsupported`. The refusal writes one denied audit entry, as the other refused moves of ADR 419 do.\n2. **Deprecate and revoke stay (owner, 2026-12-16).** A provider or a module version can still be deprecated and revoked, with the transitions of ADR 419.\n3. **Pulumi plugins keep the yank (owner, 2026-12-16).** The decision is for OpenTofu only. A Pulumi plugin version can still be yanked, as ADR 419 says."
+  reason: "ADR 419 lets an administrator yank a version: the version leaves the index, and a pinned download still works. For OpenTofu this is not true. OpenTofu reads the version list of a provider or a module before each download. The list leaves out a retracted version, so `tofu init` with an exact pin fails after a yank. A test with the real OpenTofu CLI (versions 1.10, 1.11 and 1.12) showed this: the CLI stops at the version list and never asks for the download document."
+  scope:
+  - "docs/adr/0422-opentofu-providers-and-modules-have-no-yank.md"
+  currency: "active"
+  source: "adr"
+  accepted_at: "2026-12-17"
+  accepted_artifact: "docs/adr/0422-opentofu-providers-and-modules-have-no-yank.md"
+  evidence:
+  - "docs/adr/0422-opentofu-providers-and-modules-have-no-yank.md"

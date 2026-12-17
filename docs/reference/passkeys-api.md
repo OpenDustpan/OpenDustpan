@@ -170,8 +170,17 @@ password does not stop it.
 
 A break-glass account signs in with a passkey and the `reason` field. Without a
 valid reason the finish answers 400 with the error code
-`mfa.break-glass-reason-required` and starts no session. The challenge is used
-by then, so the person starts the sign-in again.
+`mfa.break-glass-reason-required` and starts no session. The person starts the
+sign-in again. A valid reason has 1 to 500 Unicode code points in the original
+text, and no control or hidden characters. Even a leading tab or trailing
+newline makes the reason invalid. The server trims spaces before it records
+the reason and refuses a reason made entirely of spaces.
+
+The finish checks a `reason` that is not empty before it checks the passkey,
+for every account. An invalid reason gets the same 400 answer and a denied
+audit entry, also for an account that is not a break-glass account. This
+refusal does not count as a failed sign-in of the source address. An empty
+`reason` passes this check, and only a break-glass account needs one.
 
 A good break-glass sign-in does these things in one database transaction:
 

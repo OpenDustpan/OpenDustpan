@@ -167,10 +167,15 @@ type fakeStore struct {
 	triggers map[trigger.ID]trigger.Trigger
 	calls    []putCall
 	putErr   error
+	// stray is a list of rows that Followers returns first for every source,
+	// as a faulty adapter would.
+	stray []trigger.Trigger
 }
 
 func newStore() *fakeStore {
-	return &fakeStore{mu: sync.Mutex{}, triggers: map[trigger.ID]trigger.Trigger{}, calls: nil, putErr: nil}
+	return &fakeStore{
+		mu: sync.Mutex{}, triggers: map[trigger.ID]trigger.Trigger{}, calls: nil, putErr: nil, stray: nil,
+	}
 }
 
 func (s *fakeStore) Put(_ context.Context, t trigger.Trigger, _ namespace.Fence, e audit.Entry) error {
@@ -244,7 +249,7 @@ func (s *fakeStore) Followers(_ context.Context, source graph.Unit) ([]trigger.T
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	var out []trigger.Trigger
+	out := slices.Clone(s.stray)
 
 	all := s.all()
 	for i := range all {

@@ -68,6 +68,7 @@ import (
 	"opendustpan.org/opendustpan/internal/issuersvc"
 	"opendustpan.org/opendustpan/internal/jobunits"
 	"opendustpan.org/opendustpan/internal/metrics"
+	"opendustpan.org/opendustpan/internal/outputsharesvc"
 	"opendustpan.org/opendustpan/internal/pulumijournal"
 	"opendustpan.org/opendustpan/internal/requestid"
 	"opendustpan.org/opendustpan/internal/scopeaudit"
@@ -83,7 +84,6 @@ import (
 	blobcache "opendustpan.org/opendustpan/pkg/blob/cache"
 	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/drift"
-	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/forgelink"
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -730,6 +730,7 @@ type Server struct {
 
 // services holds the domain services that NewServer wires together.
 type services struct {
+	jobReads   *outputsharesvc.JobReads
 	namespaces *namespace.Service
 	stacks     *stack.Service
 	updates    *stack.Updates
@@ -807,7 +808,7 @@ func defaultSettings() *settings {
 		issuerStore:             nil,
 		issuerBaseURL:           "",
 		issuerOutbox:            nil,
-		sinks:                   sinkSettings{store: nil, senders: nil, ports: egress.Ports{}, reader: nil},
+		sinks:                   defaultSinkSettings(),
 		jobStore:                nil,
 		jobTokenStore:           nil,
 		triggerStore:            nil,
@@ -977,6 +978,9 @@ func buildServer(cfg *settings) (*Server, error) {
 		return nil, err
 	}
 
+	if readErr := svc.addJobReads(cfg); readErr != nil {
+		return nil, readErr
+	}
 	// The worker watch does not exist yet: prepareBackground makes it in
 	// assemble. So the claims of the backup service do not go through the
 	// claim recorder of the watch. The restore service and the store checks
@@ -1312,6 +1316,7 @@ func prepareBackground(cfg *settings, svc *services) (*metrics.ServerMetrics, *a
 	cfg.watch = newWorkerWatch(cfg)
 
 	registerBlobPurgeMetrics(observed.Registry(), cfg)
+	registerNameLockMetrics(observed.Registry(), cfg)
 
 	deleted, err := newDeletedSweeper(*svc, cfg, observed)
 	if err != nil {
@@ -1749,11 +1754,6 @@ func newJobAndDriftHandlers(svc services, cfg *settings, onFailure func()) (jobA
 // newReadiness builds the readiness probe: it pings the store and the blob
 // store, and counts its failures on observed.
 func newReadiness(cfg *settings, observed *metrics.ServerMetrics, chain *auditChain) *readiness {
-	var admits func(context.Context) bool
-	if chain != nil {
-		admits = chain.admits
-	}
-
 	// A store without the check leaves minimum nil: the probe skips the check.
 	var minimum minimumChecker
 	if checker, ok := cfg.namespaceStore.(minimumChecker); ok {
@@ -1772,13 +1772,14 @@ func newReadiness(cfg *settings, observed *metrics.ServerMetrics, chain *auditCh
 		store:       cfg.namespaceStore,
 		blobs:       cfg.blobStore,
 		watch:       cfg.watch,
-		chainAdmits: admits,
+		chainSource: chain,
 		minimum:     minimum,
 		writable:    writable,
 		timeout:     readinessTimeout,
 		failures:    observed.ReadinessFailures(),
 		logger:      cfg.logger,
 	})
+	probe.addSinkProbe(cfg)
 	probe.drainPeriod = cfg.drainPeriod
 
 	return probe
@@ -2084,7 +2085,7 @@ func newWorkspaceService(
 		return nil, fmt.Errorf("workspace service: %w", err)
 	}
 
-	workspaces, err := workspace.NewService(workspace.Config{
+	config := workspace.Config{
 		BlobSweep: workspace.SweepAccess{
 			Principal: sweepPrincipal, Authorizer: cfg.authorizer, Audit: sweepAudit,
 		},
@@ -2102,7 +2103,16 @@ func newWorkspaceService(
 		ManualLocks:        locks,
 		BlobGuard:          cfg.blobGuard,
 		OnDeleteWait:       blobDeleteWait(cfg.observed),
-	})
+	}
+	var workspaces *workspace.Service
+	if claims, ok := cfg.workspaceStore.(workspace.ClaimStore); ok {
+		workspaces, err = workspace.NewServiceWithClaims(config, claims)
+	} else {
+		// No silent fallback: the start log names the effective value.
+		cfg.logger.Warn("workspace store holds no apply claims: claim-base reads and merged uploads are off",
+			slog.Bool("apply_claims", false))
+		workspaces, err = workspace.NewService(config)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("workspace service: %w", err)
 	}
@@ -2303,6 +2313,7 @@ func newServices(cfg *settings, tokens *accesstoken.Service, authz identity.Auth
 		updates:     updates,
 		secrets:     secrets,
 		workspaces:  workspaces,
+		jobReads:    nil,
 		tokens:      nil, tempAdmins: nil, deleted: nil, claimSweeper: nil, access: nil, collections: nil,
 		grantExpiry: nil, placements: nil, gates: nil, stateWrite: stateWriteGates{svc: nil, guard: nil}, issuer: nil,
 	}, nil
@@ -2738,6 +2749,11 @@ func (s *Server) tlsConfig() (*tls.Config, error) {
 	// same configuration, not the clone that ServeTLS makes, so the list must
 	// be set here: otherwise a client gets HTTP/1.1 and not HTTP/2.
 	cfg := &tls.Config{
+		// The main listener never requests a client certificate. The
+		// handshake comes before routing, so a request here would apply to
+		// each route: a browser would ask the person to select a
+		// certificate, and every tool API connection would carry one.
+		ClientAuth:   tls.NoClientCert,
 		MinVersion:   minVersion,
 		Certificates: []tls.Certificate{cert},
 		NextProtos:   []string{"h2", "http/1.1"},

@@ -127,7 +127,10 @@ CREATE TABLE state_versions (
     finalized_at_ms       INTEGER NOT NULL DEFAULT 0
 , restored_from TEXT NOT NULL DEFAULT '', sealed INTEGER NOT NULL DEFAULT 0, sensitive_marks BLOB, fenced_by TEXT NOT NULL DEFAULT '', unlocked_write INTEGER NOT NULL DEFAULT 0, origin_job TEXT NOT NULL DEFAULT '', client_encrypted INTEGER,
     received_md5 BLOB NOT NULL DEFAULT X'' CHECK (length(received_md5) IN (0, 16)),
-    received_size INTEGER NOT NULL DEFAULT 0 CHECK (received_size >= 0)) STRICT;
+    received_size INTEGER NOT NULL DEFAULT 0 CHECK (received_size >= 0),
+    parent_version_id TEXT NOT NULL DEFAULT '',
+    base_version_id TEXT NOT NULL DEFAULT '',
+    claim_id TEXT NOT NULL DEFAULT '') STRICT;
 
 CREATE TABLE backups (
     id            TEXT    NOT NULL PRIMARY KEY,
@@ -1168,6 +1171,7 @@ CREATE TABLE registry_releases (
     archives_json    TEXT    NOT NULL,
     published_at_ms  INTEGER NOT NULL, stored_files_json TEXT NOT NULL DEFAULT ''
     CHECK (length(CAST(stored_files_json AS BLOB)) <= 1048576 AND (stored_files_json = '' OR json_valid(stored_files_json))),
+    release_state TEXT NOT NULL DEFAULT 'published' CHECK (release_state IN ('published', 'deprecated', 'retracted', 'revoked')),
     PRIMARY KEY (namespace_id, kind, name, system, version)
 ) STRICT;
 

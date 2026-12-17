@@ -83,7 +83,7 @@ With `TOXIPROXY_URL` set, `make faults` downloads no binary.
 Run the suite against PostgreSQL with the test URL:
 
 ```sh
-DUSTPAN_TEST_POSTGRES_URL=postgres://user:pass@localhost:5432/dustpan make faults
+DUSTPAN_TEST_POSTGRES_URL=postgres://user:pass@localhost:5432/dustpan?sslmode=disable make faults
 ```
 
 With the URL set the run adds the cut-database case.

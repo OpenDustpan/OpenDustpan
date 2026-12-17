@@ -432,7 +432,7 @@ func (fx *triggersFixture) firesATrigger(ctx context.Context, t *testing.T, firs
 	fx.env.APIStepA(ctx, t, e2e.APIStepSpec{
 		UserAgent: triggersAgent, Scheme: "token", Name: "fire without a jobs pool",
 		Method: http.MethodPost, Path: fire, Body: body, Want: http.StatusConflict,
-		Check: inDoc(`"errorCode":"runner.pool-required"`, `"feature":"run-trigger"`, `"purpose":"jobs"`),
+		Check: inDoc(`"errorCode":"runner.pool-required"`, `"feature":"run-triggers"`, `"purpose":"jobs"`),
 	})
 	fx.checkPoolDenial(ctx, t)
 	fx.env.APIStepA(ctx, t, e2e.APIStepSpec{

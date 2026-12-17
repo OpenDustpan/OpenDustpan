@@ -35,6 +35,10 @@ func TestApproverRefusalCodes(t *testing.T) {
 			errcode.GateApproversGroupMissing, nil,
 		},
 		{
+			"user does not exist", `{"count":1,"approvers":{"users":["nouser"]}}`,
+			errcode.GateApproversUserMissing, nil,
+		},
+		{
 			"user name with a control character", `{"count":1,"approvers":{"users":["al\u0001ice"]}}`,
 			errcode.GateApproversUserInvalid, nil,
 		},
@@ -102,9 +106,9 @@ var errPrincipalsDown = errors.New("the grant store is down")
 
 // TestApproverRefusalHidesGroups sends approver lists that probe the groups of
 // the installation, as a caller who may manage the gates of acme but may not
-// read the principals. A group that does not exist and a count above the
+// read the principals. A missing user or group and a count above the
 // members of a group give one code with no arguments, and the message names no
-// group and no number. A count above the named users keeps its own code. A
+// approver and no number. A count above named users gives the same answer. A
 // failed check of the read of the principals gives the one code too.
 func TestApproverRefusalHidesGroups(t *testing.T) {
 	t.Parallel()
@@ -121,6 +125,15 @@ func TestApproverRefusalHidesGroups(t *testing.T) {
 			errcode.GateApproversUnmet, nil,
 		},
 		{
+			"a user that does not exist", adminGates(), `{"count":1,"approvers":{"users":["nouser"]}}`,
+			errcode.GateApproversUnmet, nil,
+		},
+		{
+			"a failed principals check for a user",
+			failingPrincipalsCheck{adminGates()},
+			`{"count":1,"approvers":{"users":["nouser"]}}`, errcode.GateApproversUnmet, nil,
+		},
+		{
 			"a count above the members of a group", adminGates(),
 			`{"count":10,"approvers":{"groups":["platform"]}}`, errcode.GateApproversUnmet, nil,
 		},
@@ -135,8 +148,15 @@ func TestApproverRefusalHidesGroups(t *testing.T) {
 		},
 		{
 			"a count above the named users only", adminGates(), `{"count":3,"approvers":{"users":["alice"]}}`,
-			errcode.GateApproversCountAbove,
-			map[string]any{"people": int64(1)},
+			errcode.GateApproversUnmet, nil,
+		},
+		{
+			"invalid group alongside a missing user", adminGates(),
+			`{"count":1,"approvers":{"users":["nouser"],"groups":["<bad>"]}}`, errcode.GateApproversGroupInvalid, nil,
+		},
+		{
+			"invalid name after a missing user", adminGates(),
+			`{"count":1,"approvers":{"users":["nouser","alice "]}}`, errcode.GateApproversUserInvalid, nil,
 		},
 	}
 
@@ -165,12 +185,12 @@ func TestApproverRefusalHidesGroups(t *testing.T) {
 	}
 }
 
-// checkNoLeak fails when body names a group of the probe or a number of
+// checkNoLeak fails when body names an approver of the probe or a number of
 // members.
 func checkNoLeak(t *testing.T, body string) {
 	t.Helper()
 
-	for _, leak := range []string{"nogroup", "platform", "6", "5"} {
+	for _, leak := range []string{"nouser", "nogroup", "platform", "6", "5"} {
 		if strings.Contains(body, leak) {
 			t.Errorf("answer %s names %q", body, leak)
 		}

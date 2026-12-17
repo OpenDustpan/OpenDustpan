@@ -51,6 +51,8 @@ const (
 	ReasonResolveFailed Reason = "resolve-failed"
 	// ReasonDialFailed: the connection to the host failed.
 	ReasonDialFailed Reason = "dial-failed"
+	// ReasonTLSVersion pairs a fixed flag with the host and port in Host.
+	ReasonTLSVersion Reason = "tls-version-refused --tls12-destinations"
 	// ReasonUpstreamFailed: the host did not give a valid response.
 	ReasonUpstreamFailed Reason = "upstream-failed"
 	// ReasonAuthUnavailable: the credential of the proxy rule is not

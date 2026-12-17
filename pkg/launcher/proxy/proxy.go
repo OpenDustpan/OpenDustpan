@@ -35,6 +35,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/jobproxy"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // Errors of the package. Their text is fixed.
@@ -85,6 +86,8 @@ type Limits struct {
 
 // Config is the configuration of a job proxy.
 type Config struct {
+	// TLS controls the minimum versions for upstream and step connections.
+	TLS tlspolicy.Policy
 	// Rendered is the rendered proxy rules of the job. Its zero value allows
 	// nothing.
 	Rendered jobproxy.Rendered

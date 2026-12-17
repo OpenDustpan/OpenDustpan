@@ -208,6 +208,17 @@ func (s *Service) ResolvePluginArchive(ctx context.Context, c *Caller, req Plugi
 		return none, authErr
 	}
 
+	return s.resolvePlugin(ctx, c, rec, req, addr)
+}
+
+func (s *Service) resolvePlugin(
+	ctx context.Context,
+	c *Caller,
+	rec namespace.Namespace,
+	req PluginRequest,
+	addr registry.Address,
+) (PluginRef, error) {
+	var none PluginRef
 	rel, err := s.store.Get(ctx, addr, req.Version)
 	if errors.Is(err, registry.ErrNotFound) {
 		s.recordPlugin(ctx, c, pluginEvent{rec: rec, req: &req, arch: nil}, audit.OutcomeDenied, reasonNotFound)
@@ -225,6 +236,10 @@ func (s *Service) ResolvePluginArchive(ctx context.Context, c *Caller, req Plugi
 		return none, errReleaseRead
 	}
 
+	if rel.State == registry.Revoked {
+		s.recordPlugin(ctx, c, pluginEvent{rec: rec, req: &req, arch: nil}, audit.OutcomeDenied, "version revoked")
+		return none, fmt.Errorf("%w: %s", registry.ErrRevoked, req.Version)
+	}
 	dl, err := newPluginDownload(rec, rel, req)
 	if err != nil {
 		s.recordPlugin(ctx, c, pluginEvent{rec: rec, req: &req, arch: nil}, audit.OutcomeDenied, reasonNotFound)
@@ -384,6 +399,9 @@ func (s *Service) StreamPluginArchive(ctx context.Context, c *Caller, ref Plugin
 		return nil, err
 	}
 
+	if err := s.checkPluginState(ctx, c, ref.req, dl); err != nil {
+		return nil, err
+	}
 	spool, digest, err := s.spoolBlob(ctx, c, ref.req, dl)
 	if err != nil {
 		return nil, err
@@ -547,7 +565,7 @@ func (s *Service) openPluginBlob(ctx context.Context, dl *pluginDownload) (io.Re
 	// release store refuses an archive with a size that is not positive. This
 	// check stays so that a stored row with another size opens no blob. It does
 	// not rely on the publish or on the store.
-	if dl.archive.Size <= 0 || dl.archive.Size > s.maxFile {
+	if dl.archive.Size <= 0 || dl.archive.Size > s.RequestBytes() {
 		return nil, corrupt()
 	}
 
@@ -611,8 +629,14 @@ func (s *Service) fillSpool(ctx context.Context, dl *pluginDownload) (*os.File, 
 
 	defer s.closeQuietly(ctx, r, "blob")
 
-	archive := dl.archive
+	return s.verifiedSpool(ctx, r, dl.archive.SHA256, dl.archive.Size, dl.archive.Size)
+}
 
+// verifiedSpool returns the exact bytes that passed verification. A zero
+// size means only the role limit and digest are known for this file.
+func (s *Service) verifiedSpool(
+	ctx context.Context, r io.Reader, sum string, size, limit int64,
+) (*os.File, string, *pluginRefusal) {
 	spool, err := os.CreateTemp(s.spoolDir, "dustpan-plugin-*")
 	if err != nil {
 		return nil, "", readFailed(errArchiveRead)
@@ -628,7 +652,7 @@ func (s *Service) fillSpool(ctx context.Context, dl *pluginDownload) (*os.File, 
 
 	h := sha256.New()
 
-	n, err := copyChecked(ctx, io.MultiWriter(spool, h), r, archive.Size+1)
+	n, err := copyChecked(ctx, io.MultiWriter(spool, h), r, limit+1)
 	if err != nil {
 		s.closeQuietly(ctx, spool, "spool")
 
@@ -636,7 +660,7 @@ func (s *Service) fillSpool(ctx context.Context, dl *pluginDownload) (*os.File, 
 	}
 
 	digest := hex.EncodeToString(h.Sum(nil))
-	if n != archive.Size || digest != archive.SHA256 {
+	if n > limit || (size != 0 && n != size) || digest != sum {
 		s.closeQuietly(ctx, spool, "spool")
 
 		return nil, "", corrupt()
@@ -839,4 +863,19 @@ func (a *PluginArchive) Finish(ctx context.Context, sendErr error) {
 		// already, so nothing is left to refuse.
 		a.svc.recordPlugin(ctx, a.caller, a.dl.event(&a.req), audit.OutcomeFailure, reasonSendFailed)
 	})
+}
+
+// checkPluginState closes the gap between resolving a reference and opening it.
+func (s *Service) checkPluginState(ctx context.Context, c *Caller, req PluginRequest, dl *pluginDownload) error {
+	addr := registry.Address{Namespace: req.Namespace, Kind: registry.KindPlugin, Name: req.Name, System: ""}
+	rel, err := s.store.Get(ctx, addr, req.Version)
+	if err != nil {
+		s.recordPlugin(ctx, c, dl.event(&req), audit.OutcomeFailure, reasonStoreRead)
+		return errReleaseRead
+	}
+	if rel.State == registry.Revoked {
+		s.recordPlugin(ctx, c, dl.event(&req), audit.OutcomeDenied, "version revoked")
+		return fmt.Errorf("%w: %s", registry.ErrRevoked, req.Version)
+	}
+	return nil
 }

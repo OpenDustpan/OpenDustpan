@@ -22,6 +22,7 @@ import (
 // crashFixture runs the workspace service over fault wrappers: SQL through
 // sql and blobs through blobs.
 type crashFixture struct {
+	config  workspace.Config
 	service *workspace.Service
 	sql     *storefault.Store
 	blobs   *blobfault.Store
@@ -42,7 +43,7 @@ func TestCrashBlobWithoutFinalize(t *testing.T) {
 	ctx := t.Context()
 	content := `{"version":4,"serial":1}`
 
-	pending := beginCrash(t, f.service, f.ws.ID, "alice", newState("lineage-1", 1, content))
+	pending := f.beginCrash(t, newState("lineage-1", 1, content))
 
 	if _, err := f.service.Upload(ctx, pending.Version.ID, pending.Upload, strings.NewReader(content)); err == nil ||
 		!errors.Is(err, namespace.ErrUnavailable) {
@@ -97,7 +98,7 @@ func TestCrashCommittedWithoutDelete(t *testing.T) {
 	ctx := t.Context()
 	content := `{"version":4,"serial":1}`
 
-	pending := beginCrash(t, f.service, f.ws.ID, "alice", newState("lineage-1", 1, content))
+	pending := f.beginCrash(t, newState("lineage-1", 1, content))
 
 	if _, err := f.service.Upload(ctx, pending.Version.ID, pending.Upload, strings.NewReader(content)); err == nil {
 		t.Fatal("upload with a faulted finalize = nil, want an error")
@@ -144,7 +145,7 @@ func newCrashFixture(
 	wrappedBlobs := wrapCrashBlobs(t, blobFaults)
 	namespaces := crashNamespaces(t, wrappedSQL)
 
-	service, err := workspace.NewService(workspace.Config{
+	cfg := workspace.Config{
 		BlobSweep:          workspacetest.BlobSweep(t),
 		BlobGuard:          blobguardtest.None{},
 		ManualLocks:        nil,
@@ -160,7 +161,9 @@ func newCrashFixture(
 		MaxPendingVersions: 0,
 		Retention:          0,
 		OnDeleteWait:       nil,
-	})
+	}
+
+	service, err := workspace.NewService(cfg)
 	if err != nil {
 		t.Fatalf("service: %v", err)
 	}
@@ -211,7 +214,7 @@ func newCrashFixture(
 		t.Fatalf("lock workspace: %v", err)
 	}
 
-	return crashFixture{service: service, sql: wrappedSQL, blobs: wrappedBlobs, ws: ws}
+	return crashFixture{config: cfg, service: service, sql: wrappedSQL, blobs: wrappedBlobs, ws: ws}
 }
 
 // wrapCrashSQL opens a fresh SQLite store and wraps it with faults. Cleanup
@@ -281,13 +284,11 @@ func crashNamespaces(t *testing.T, store *storefault.Store) *namespace.Service {
 	return namespaces
 }
 
-// beginCrash declares a pending state version for holder.
-func beginCrash(
-	t *testing.T, service *workspace.Service, id workspace.ID, holder string, in workspace.NewState,
-) workspace.PendingState {
+// beginCrash declares a pending state version for the fixture's lock holder.
+func (f *crashFixture) beginCrash(t *testing.T, in workspace.NewState) workspace.PendingState {
 	t.Helper()
 
-	pending, err := service.BeginState(t.Context(), id, holder, in, authority(noOverrides(), nil))
+	pending, err := f.service.BeginState(t.Context(), f.ws.ID, "alice", in, authority(noOverrides(), nil))
 	if err != nil {
 		t.Fatalf("begin state: %v", err)
 	}

@@ -26,6 +26,9 @@ const MaxAddressPage = 1000
 // under a BlobKey is readable only through a published release. The server
 // removes staging blobs that no publish moved.
 type Store interface {
+	// Move changes the state and appends the audit entry in one transaction.
+	// A repeat in the target state changes nothing and writes no entry.
+	Move(ctx context.Context, move Move, fence namespace.Fence, e audit.Entry) error
 	// Publish stores r and appends the audit entry e in one transaction. A
 	// published version never changes. It returns:
 	//   - ErrInvalid when r.Validate fails.

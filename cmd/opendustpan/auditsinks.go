@@ -31,6 +31,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/logsink/otlp"
 	"opendustpan.org/opendustpan/pkg/logsink/syslog"
 	"opendustpan.org/opendustpan/pkg/logsink/webhook"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // Environment variables of the webhook sink secret. No flag takes the
@@ -103,7 +104,12 @@ func sinkRules(ranges []netip.Prefix) egress.Rules {
 }
 
 // auditSinkConfig answers the sink configuration of --audit-sink.
-func auditSinkConfig(blobs blob.Store, lookup func(string) (string, bool), ranges []netip.Prefix) sinkConfig {
+func auditSinkConfig(
+	policy tlspolicy.Policy,
+	blobs blob.Store,
+	lookup func(string) (string, bool),
+	ranges []netip.Prefix,
+) sinkConfig {
 	return sinkConfig{
 		setting:        errAuditSink,
 		blobs:          blobs,
@@ -114,7 +120,7 @@ func auditSinkConfig(blobs blob.Store, lookup func(string) (string, bool), range
 		headersFileEnv: otlpHeadersFileEnvVar,
 		facility:       syslog.FacilityLogAudit,
 		rules:          sinkRules(ranges),
-		options:        egresshttp.Options{RootCAs: nil, Resolver: nil},
+		options:        egresshttp.Options{TLS: policy, RootCAs: nil, Resolver: nil},
 	}
 }
 
@@ -124,7 +130,7 @@ func auditSinkConfig(blobs blob.Store, lookup func(string) (string, bool), range
 // one, the kind is the name (file, syslog, webhook or blob), so two sinks
 // of one kind need names. blobs is the live blob store, which blob: sinks
 // write to. On error it closes every sink it opened.
-func openAuditSinks(
+func openAuditSinks(policy tlspolicy.Policy,
 	items []string, blobs blob.Store, lookup func(string) (string, bool), ranges []netip.Prefix,
 ) (openedSinks, error) {
 	var out openedSinks
@@ -138,7 +144,7 @@ func openAuditSinks(
 		named := splitSinkName(item)
 		name, spec := named.name, named.spec
 
-		sink, interval, err := openSink(spec, auditSinkConfig(blobs, lookup, ranges))
+		sink, interval, err := openSink(spec, auditSinkConfig(policy, blobs, lookup, ranges))
 		if err != nil {
 			return openedSinks{}, errors.Join(err, out.close())
 		}
@@ -286,7 +292,7 @@ func openSyslogSink(spec string, cfg sinkConfig) (*syslog.Sink, error) {
 	}
 
 	if network == syslog.TLS {
-		conf.TLSConfig, err = syslogTLSConfig(u)
+		conf.TLSConfig, err = syslogTLSConfig(u, cfg.options.TLS)
 		if err != nil {
 			return nil, fmt.Errorf("%w %s: %w", cfg.setting, spec, err)
 		}
@@ -303,13 +309,13 @@ func openSyslogSink(spec string, cfg sinkConfig) (*syslog.Sink, error) {
 // syslogTLSConfig answers the TLS client configuration of a syslog+tls://
 // sink: the host of u as the server name, and the CA bundle of ca-file when
 // set, else the system store.
-func syslogTLSConfig(u *url.URL) (*tls.Config, error) {
+func syslogTLSConfig(u *url.URL, p tlspolicy.Policy) (*tls.Config, error) {
 	host, _, err := net.SplitHostPort(u.Host)
 	if err != nil {
 		return nil, fmt.Errorf("address: %w", err)
 	}
 
-	cfg := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: host}
+	cfg := &tls.Config{MinVersion: p.MinVersionFor(u.Host), ServerName: host}
 
 	caFile := u.Query().Get("ca-file")
 	if caFile == "" {

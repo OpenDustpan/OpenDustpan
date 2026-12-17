@@ -521,7 +521,7 @@ type ActionLink struct {
 // Sender delivers messages of one sink kind. The email adapter talks SMTP
 // to the relay of the installation. The chat and webhook adapters post
 // over https with the client of egresshttp.Client(egress.NoRedirect,
-// egress.HTTPSOnly): its dial guard checks the resolved address of each
+// egress.HTTPSOnly, policy): its dial guard checks the resolved address of each
 // connection with egress.CheckAddr, so a private, loopback or link-local
 // address fails, also after a DNS answer that changed. The adapters follow
 // no redirect, send no user information, and read at most

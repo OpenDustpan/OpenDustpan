@@ -85,6 +85,10 @@ type Domain interface {
 	// CreatePrincipal creates a principal of kind with the subject. The store
 	// reads the kind of an approver from this row.
 	CreatePrincipal(ctx context.Context, subject string, kind identity.Kind) error
+	// CreateGroupWithMember creates a local group with one active member.
+	CreateGroupWithMember(ctx context.Context, name, subject string) (string, error)
+	// RemoveGroupMember removes the member and verifies that the membership ended.
+	RemoveGroupMember(ctx context.Context, groupID, subject string) error
 	// CreateUnit creates a unit of tool in the namespace of fence and
 	// returns its reference, with its stable unit ID set.
 	CreateUnit(ctx context.Context, fence namespace.Fence, tool, name string) (identity.Object, error)
@@ -129,6 +133,22 @@ type Domain interface {
 	// wrote it. The SQL adapters run a direct update of the body column; the
 	// suite uses it to put a damaged row in the store.
 	DamageJobBody(ctx context.Context, id job.ID) error
+	// SetJobUnitID replaces the unit ID of the stored row of the job id with
+	// unitID and checks nothing, as a restore or another version of the
+	// server can leave a row: a job row names its unit by the unit ID only.
+	// The SQL adapters run a direct update of the unit_id column; the suite
+	// uses it to put a job row of one namespace on a unit of another.
+	SetJobUnitID(ctx context.Context, id job.ID, unitID string) error
+	// SetJobOperation replaces the current operation of the stored row of
+	// the job id with op and checks nothing, as a restore or another version
+	// of the server can leave a row. The SQL adapters run a direct update of
+	// the current_operation column.
+	SetJobOperation(ctx context.Context, id job.ID, op durable.ID) error
+	// SetOperationClaim writes the state, the claim owner and the claim
+	// expiry of the stored durable operation op and checks nothing, as a
+	// restore or another version of the server can leave a row. The SQL
+	// adapters run a direct update of the operation row.
+	SetOperationClaim(ctx context.Context, op durable.ID, state, owner string, expires time.Time) error
 	// AuditEntries returns the audit entries of the namespace ns, in the
 	// order of their append.
 	AuditEntries(ctx context.Context, ns namespace.Name) ([]audit.Entry, error)
@@ -252,7 +272,7 @@ func Run(t *testing.T, newHarness Factory) {
 		{"parallel creates in several namespaces, then paging returns every job", testParallelNamespaces},
 		{"parallel creates in one namespace, then paging returns every job", testParallelCreatesOneNamespace},
 	}, concurrentCases(), freezeCases(), denyStartCases(), createRuleCases(), keyRetentionCases(), reconcileCases(), approveCases(), damagedCases(), claimerCases(),
-		missingNamespaceCases(),
+		missingNamespaceCases(), inventoryCases(),
 		endClaimCases(), claimBoundCases(), claimGateCases(), claimCases(), blockedCases(), labelsCases())
 
 	runCases(t, newHarness, cases)

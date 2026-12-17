@@ -477,6 +477,22 @@ WHERE st.namespace = @namespace AND st.project = @project AND st.name = @name AN
 ORDER BY u.version DESC
 LIMIT 1;
 
+-- name: GetLatestOutputCheckpoint :one
+-- Select the saved version and the running flag in the same snapshot.
+-- Ordinary updates publish every save. A journal must finish successfully.
+SELECT st.id AS stack_id, u.version,
+    EXISTS (SELECT 1 FROM updates AS active WHERE active.stack_id = st.id
+        AND active.status = 'running' AND active.dry_run = false AND active.kind <> 'preview') AS running
+FROM stacks AS st
+JOIN updates AS u ON u.stack_id = st.id
+JOIN checkpoints AS c ON c.stack_id = u.stack_id AND c.update_id = u.id
+WHERE st.namespace = sqlc.arg(namespace) AND st.project = sqlc.arg(project)
+    AND st.name = sqlc.arg(name) AND st.deleted_at_ms IS NULL
+    AND u.status <> 'not started' AND u.dry_run = false AND u.kind <> 'preview'
+    AND (u.journal_version = 0 OR (u.status = 'succeeded' AND u.ended_at_ms <> 0))
+ORDER BY u.version DESC
+LIMIT 1;
+
 -- name: StackExistsByID :one
 SELECT id FROM stacks WHERE id = $1;
 
@@ -933,7 +949,15 @@ SELECT i.namespace, i.tool, i.name, i.unit_id, i.display_name, i.last_changed_ms
        cl.holder AS collection_manual_holder, cl.reason AS collection_manual_reason,
        cl.since_ms AS collection_manual_since_ms,
        nl.holder AS namespace_manual_holder, nl.reason AS namespace_manual_reason,
-       nl.since_ms AS namespace_manual_since_ms
+       nl.since_ms AS namespace_manual_since_ms,
+       CAST(COALESCE(w.running_since_ms, 0) AS bigint) AS running_since_ms,
+       CAST(w.running_since_ms IS NOT NULL AS INTEGER) AS has_running,
+       CAST(COALESCE(w.queued_since_ms, 0) AS bigint) AS queued_since_ms,
+       CAST(COALESCE(w.approval_since_ms, 0) AS bigint) AS approval_since_ms,
+       CAST(w.queued_since_ms IS NOT NULL AS INTEGER) AS has_queued,
+       CAST(w.approval_since_ms IS NOT NULL AS INTEGER) AS has_approval,
+       COALESCE(ns.id, '') AS unit_namespace_id,
+       COALESCE(w.namespace_id, '') AS wait_namespace_id
 FROM inventory AS i
 LEFT JOIN collection_members AS m ON m.unit_id = i.unit_id
 LEFT JOIN collections AS c ON c.namespace = m.namespace AND c.name_key = m.collection_key
@@ -941,6 +965,38 @@ LEFT JOIN manual_locks AS ul ON ul.kind = 'unit' AND ul.object_id = i.unit_id
 LEFT JOIN manual_locks AS cl ON cl.kind = 'collection' AND cl.object_id = c.id
 LEFT JOIN namespaces AS ns ON ns.name = i.namespace
 LEFT JOIN manual_locks AS nl ON nl.kind = 'namespace' AND nl.object_id = ns.id
+LEFT JOIN (
+    SELECT j.namespace_id, j.unit_id,
+           CAST(MIN(CASE WHEN op.id IS NOT NULL THEN j.state_changed_at_ms END) AS bigint) AS running_since_ms,
+           CAST(MIN(CASE WHEN j.state = 'queued' THEN j.state_changed_at_ms END) AS bigint) AS queued_since_ms,
+           CAST(MIN(CASE WHEN j.state = 'awaiting-approval' THEN j.state_changed_at_ms END) AS bigint) AS approval_since_ms
+    FROM jobs AS j
+    -- Running needs a live claim of the current phase: the job runs, its
+    -- operation runs, a runner owns the claim and the claim has not expired.
+    -- Defense in depth: each of these checks stops a stale running state
+    -- alone, so that a change of one check cannot skip the others.
+    -- Defense in depth: the start key binds the operation to this job and its
+    -- current phase, in the format of job.PhaseKey, and not only the
+    -- operation ID that the job row names. The namespace binding is
+    -- transitive: the start key binds the operation to this job row, and the
+    -- namespace guards of the job read bind the job row to the namespace of
+    -- the unit.
+    LEFT JOIN durable_operations AS op ON j.state = 'running' AND op.id = j.current_operation
+      AND op.start_key = j.id || '/' || CAST(j.current_phase AS text)
+      AND op.state = 'running' AND op.claim_owner <> ''
+      AND op.claim_expires_at_ms > FLOOR(EXTRACT(EPOCH FROM statement_timestamp()) * 1000)::bigint
+    -- Defense in depth: the join below binds each job group to the namespace
+    -- of its unit, and the adapter refuses a job group of another namespace.
+    -- This filter stays so that a change of the join cannot skip it.
+    WHERE j.namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = $1)
+      AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired')
+      AND j.state IN ('queued', 'awaiting-approval', 'running')
+    GROUP BY j.namespace_id, j.unit_id
+    -- Defense in depth: the join binds the job group to the namespace of its
+    -- unit. The subquery keeps the jobs of one namespace, and the adapter
+    -- refuses a job group of another namespace. The binding stays so that a
+    -- change of the subquery cannot skip it.
+) AS w ON w.namespace_id = ns.id AND w.unit_id = i.unit_id
 WHERE i.namespace = $1
 ORDER BY i.tool, i.name;
 
@@ -955,7 +1011,15 @@ SELECT i.namespace, i.tool, i.name, i.unit_id, i.display_name, i.last_changed_ms
        cl.holder AS collection_manual_holder, cl.reason AS collection_manual_reason,
        cl.since_ms AS collection_manual_since_ms,
        nl.holder AS namespace_manual_holder, nl.reason AS namespace_manual_reason,
-       nl.since_ms AS namespace_manual_since_ms
+       nl.since_ms AS namespace_manual_since_ms,
+       CAST(COALESCE(w.running_since_ms, 0) AS bigint) AS running_since_ms,
+       CAST(w.running_since_ms IS NOT NULL AS INTEGER) AS has_running,
+       CAST(COALESCE(w.queued_since_ms, 0) AS bigint) AS queued_since_ms,
+       CAST(COALESCE(w.approval_since_ms, 0) AS bigint) AS approval_since_ms,
+       CAST(w.queued_since_ms IS NOT NULL AS INTEGER) AS has_queued,
+       CAST(w.approval_since_ms IS NOT NULL AS INTEGER) AS has_approval,
+       COALESCE(ns.id, '') AS unit_namespace_id,
+       COALESCE(w.namespace_id, '') AS wait_namespace_id
 FROM inventory AS i
 LEFT JOIN collection_members AS m ON m.unit_id = i.unit_id
 LEFT JOIN collections AS c ON c.namespace = m.namespace AND c.name_key = m.collection_key
@@ -963,6 +1027,34 @@ LEFT JOIN manual_locks AS ul ON ul.kind = 'unit' AND ul.object_id = i.unit_id
 LEFT JOIN manual_locks AS cl ON cl.kind = 'collection' AND cl.object_id = c.id
 LEFT JOIN namespaces AS ns ON ns.name = i.namespace
 LEFT JOIN manual_locks AS nl ON nl.kind = 'namespace' AND nl.object_id = ns.id
+LEFT JOIN (
+    SELECT j.namespace_id, j.unit_id,
+           CAST(MIN(CASE WHEN op.id IS NOT NULL THEN j.state_changed_at_ms END) AS bigint) AS running_since_ms,
+           CAST(MIN(CASE WHEN j.state = 'queued' THEN j.state_changed_at_ms END) AS bigint) AS queued_since_ms,
+           CAST(MIN(CASE WHEN j.state = 'awaiting-approval' THEN j.state_changed_at_ms END) AS bigint) AS approval_since_ms
+    FROM jobs AS j
+    -- Running needs a live claim of the current phase: the job runs, its
+    -- operation runs, a runner owns the claim and the claim has not expired.
+    -- Defense in depth: each of these checks stops a stale running state
+    -- alone, so that a change of one check cannot skip the others.
+    -- Defense in depth: the start key binds the operation to this job and its
+    -- current phase, in the format of job.PhaseKey, and not only the
+    -- operation ID that the job row names. The namespace binding is
+    -- transitive: the start key binds the operation to this job row, and the
+    -- namespace guards of the job read bind the job row to the namespace of
+    -- the unit.
+    LEFT JOIN durable_operations AS op ON j.state = 'running' AND op.id = j.current_operation
+      AND op.start_key = j.id || '/' || CAST(j.current_phase AS text)
+      AND op.state = 'running' AND op.claim_owner <> ''
+      AND op.claim_expires_at_ms > FLOOR(EXTRACT(EPOCH FROM statement_timestamp()) * 1000)::bigint
+    WHERE j.unit_id = $1
+      AND j.state NOT IN ('succeeded', 'failed', 'canceled', 'rejected', 'expired')
+      AND j.state IN ('queued', 'awaiting-approval', 'running')
+    GROUP BY j.namespace_id, j.unit_id
+    -- Defense in depth: the join binds the job group to the namespace of its
+    -- unit. The adapter refuses a job group of another namespace too. The
+    -- binding stays so that a change of the adapter cannot skip it.
+) AS w ON w.namespace_id = ns.id AND w.unit_id = i.unit_id
 WHERE i.unit_id = $1;
 
 -- name: GetUnitNamespaceByID :one
@@ -1130,9 +1222,16 @@ INSERT INTO state_versions (
 -- name: GetStateVersion :one
 SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
        force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
-       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size
+       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size,
+       parent_version_id, base_version_id, claim_id
 FROM state_versions
 WHERE id = $1;
+
+-- name: GetUploadVersion :one
+-- Check the capability before returning the namespace to the caller.
+SELECT sqlc.embed(v), w.namespace
+FROM state_versions v JOIN workspaces w ON w.id = v.workspace_id
+WHERE v.id = $1;
 
 -- name: GetWorkspaceStateVersion :one
 -- One state version, only when it belongs to the workspace in the namespace.
@@ -1141,12 +1240,21 @@ FROM state_versions sv
 JOIN workspaces w ON w.id = sv.workspace_id
 WHERE sv.id = $1 AND sv.workspace_id = $2 AND w.namespace = $3;
 
+-- name: ListStateVersionHistory :many
+-- A page of stable identifiers, with no state bytes or output values.
+SELECT v.id, v.parent_version_id, v.base_version_id, v.claim_id, v.origin_job, v.finalized_at_ms
+FROM state_versions AS v JOIN workspaces AS w ON w.id = v.workspace_id
+WHERE w.namespace = @namespace AND v.workspace_id = @workspace_id
+  AND v.status = 'finalized' AND v.finalized_at_ms <= @at_ms
+ORDER BY v.finalized_at_ms DESC, v.id DESC LIMIT 100;
+
 -- name: ListStateVersions :many
 -- Finalized versions of one workspace, newest first. Ties on finalize time
 -- break by ID, as the port comment promises. The caller normalizes the page.
 SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
        force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
-       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size
+       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size,
+       parent_version_id, base_version_id, claim_id
 FROM state_versions
 WHERE workspace_id = $1 AND status = 'finalized'
 ORDER BY finalized_at_ms DESC, id ASC
@@ -1225,7 +1333,8 @@ WHERE w.id = $1;
 -- expiry break by ID, as the port comment promises.
 SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
        force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
-       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size
+       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size,
+       parent_version_id, base_version_id, claim_id
 FROM state_versions
 WHERE workspace_id = $1 AND status = 'pending' AND upload_expires_at_ms < $2
 ORDER BY upload_expires_at_ms ASC, id ASC;
@@ -1257,7 +1366,8 @@ WHERE id = $2;
 SELECT sv.id, sv.workspace_id, sv.status, sv.serial, sv.lineage, sv.md5, sv.size,
        sv.content_key, sv.outputs, sv.force, sv.upload_digest, sv.upload_expires_at_ms,
        sv.holder, sv.lock_id, sv.created_at_ms, sv.finalized_at_ms, sv.restored_from, sv.sealed,
-       sv.sensitive_marks, sv.fenced_by, unlocked_write, origin_job, sv.client_encrypted, sv.received_md5, sv.received_size
+       sv.sensitive_marks, sv.fenced_by, unlocked_write, origin_job, sv.client_encrypted, sv.received_md5, sv.received_size,
+       sv.parent_version_id, sv.base_version_id, sv.claim_id
 FROM state_versions AS sv
 JOIN workspaces AS w ON w.current_state_version_id = sv.id
 WHERE w.id = $1;
@@ -1271,8 +1381,13 @@ WHERE w.id = $1;
 -- document: a streamed write declares them only after its content is read
 -- and its row holds placeholders until then.
 UPDATE state_versions
-SET serial = @serial, lineage = @lineage, md5 = @md5, outputs = @outputs, status = 'finalized', finalized_at_ms = @finalized_at_ms, size = @size, client_encrypted = @client_encrypted, received_md5 = @received_md5, received_size = @received_size
+SET serial = @serial, lineage = @lineage, md5 = @md5, outputs = @outputs, status = 'finalized', finalized_at_ms = @finalized_at_ms, size = @size, client_encrypted = @client_encrypted, received_md5 = @received_md5, received_size = @received_size,
+    parent_version_id = @parent_version_id
 WHERE id = @id AND status = 'pending' AND content_key = @content_key;
+
+-- name: SetVersionClaim :execrows
+UPDATE state_versions SET base_version_id = @base_version_id, claim_id = @claim_id
+WHERE id = @id AND status = 'finalized' AND claim_id = '' AND parent_version_id = @parent_version_id;
 
 -- name: SetWorkspaceCurrent :exec
 UPDATE workspaces
@@ -1288,6 +1403,13 @@ ON CONFLICT DO NOTHING;
 SELECT id, state, started_at_ms, ended_at_ms, target, error, attempt
 FROM backups
 WHERE id = $1;
+
+-- name: GetBackupStatus :one
+SELECT sqlc.embed(b), CAST(COALESCE(o.expiries, 0) AS bigint) AS expiry_count
+FROM backups b
+LEFT JOIN durable_operations o
+  ON o.start_key = sqlc.arg('prefix')::text || b.id AND o.kind = sqlc.arg('kind')
+WHERE b.id = sqlc.arg('id');
 
 -- name: RunningWork :one
 -- Reads one backup in the running state, or else one restore in the checking
@@ -4394,7 +4516,7 @@ UPDATE workspace_claims SET state = 'ended', ended_at_ms = $1 WHERE id = $2 AND 
 -- not empty, it is accepted, and it has no lease or a lease that ends after
 -- now_ms. Any other claim gives no row. The claim row stays locked FOR SHARE
 -- until the end of the transaction, so an end of the claim waits for it.
-SELECT c.id
+SELECT c.id, c.base, c.job_id, v.holder
 FROM workspace_claims AS c JOIN state_versions AS v ON v.workspace_id = c.workspace_id AND v.origin_job = c.job_id
 WHERE c.id = sqlc.arg(claim_id) AND v.id = sqlc.arg(version_id) AND c.job_id <> '' AND c.state = 'accepted'
   AND (c.lease_ends_at_ms = 0 OR c.lease_ends_at_ms > sqlc.arg(now_ms))
@@ -5422,7 +5544,7 @@ ON CONFLICT (namespace_id, kind, name, system, version) DO NOTHING;
 -- name: GetRegistryRelease :one
 SELECT n.name AS namespace, r.kind, r.name, r.system, r.version, r.sums_file, r.sums_sha256, r.signature_file,
     r.signature_sha256, r.key_fingerprint, r.protocols, r.published_by, r.archives_json, r.published_at_ms,
-    r.stored_files_json
+    r.stored_files_json, r.release_state
 FROM registry_releases AS r
 JOIN namespaces AS n ON n.id = r.namespace_id
 WHERE n.name = sqlc.arg(namespace) AND r.kind = sqlc.arg(kind) AND r.name = sqlc.arg(name)
@@ -5432,7 +5554,7 @@ WHERE n.name = sqlc.arg(namespace) AND r.kind = sqlc.arg(kind) AND r.name = sqlc
 -- The caller orders the rows by version precedence.
 SELECT n.name AS namespace, r.kind, r.name, r.system, r.version, r.sums_file, r.sums_sha256, r.signature_file,
     r.signature_sha256, r.key_fingerprint, r.protocols, r.published_by, r.archives_json, r.published_at_ms,
-    r.stored_files_json
+    r.stored_files_json, r.release_state
 FROM registry_releases AS r
 JOIN namespaces AS n ON n.id = r.namespace_id
 WHERE n.name = sqlc.arg(namespace) AND r.kind = sqlc.arg(kind) AND r.name = sqlc.arg(name)
@@ -5453,6 +5575,12 @@ GROUP BY r.name, r.system
 -- The order is by code point, whatever the collation of the database.
 ORDER BY r.name COLLATE "C", r.system COLLATE "C"
 LIMIT sqlc.arg(lim);
+
+-- name: MoveRegistryRelease :execrows
+UPDATE registry_releases SET release_state = sqlc.arg(target_state)
+WHERE namespace_id = (SELECT n.id FROM namespaces AS n WHERE n.name = sqlc.arg(namespace))
+  AND kind = sqlc.arg(kind) AND registry_releases.name = sqlc.arg(name) AND system = sqlc.arg(system)
+  AND version = sqlc.arg(version) AND release_state = sqlc.arg(previous_state);
 
 -- name: InsertRegistryKey :execrows
 -- The caller checks the fence in the same transaction. A key with the same
@@ -6481,7 +6609,11 @@ JOIN LATERAL (
     FROM workspaces AS w
     WHERE w.id = t.unit_id AND t.unit_tool = 'opentofu' AND w.deleted_at_ms IS NULL
 ) AS u ON true
-JOIN durable_operations AS o ON o.id = t.claim_operation
+-- Defense in depth: the service checks the claim token of the operation too,
+-- and the issue checks it at the issue. Match the claim token of the token row
+-- here as well, so that the store alone gives no row for a token whose claim
+-- another runner took over, also before the stored step deadline.
+JOIN durable_operations AS o ON o.id = t.claim_operation AND o.claim_token = t.claim_token
 JOIN jobs AS j ON j.id = t.job_id
 JOIN namespaces AS jn ON jn.id = j.namespace_id
 JOIN principals AS js ON js.subject COLLATE "C" = (j.body::jsonb ->> 'startedBy') AND js.deleted_at_ms IS NULL
@@ -7445,6 +7577,9 @@ UPDATE mfa_totp_factors SET sign_in_locked_until_ms = sqlc.arg('until_ms') WHERE
 UPDATE mfa_totp_factors SET failures = failures + 1
 WHERE person_id = sqlc.arg('person_id') AND pending = FALSE AND disabled = FALSE AND locked_until_ms <= sqlc.arg('at_ms')
 RETURNING *;
+
+-- name: CountNameLocks :one
+SELECT COUNT(*) FROM name_locks;
 
 -- name: EnsureNameLock :exec
 -- Makes the count of a name and a sub-key in a scope when it does not exist,

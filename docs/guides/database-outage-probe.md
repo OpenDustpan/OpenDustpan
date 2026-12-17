@@ -66,7 +66,7 @@ Run the two outage tests with PostgreSQL and at least two instances. Set
 `DUSTPAN_TEST_POSTGRES_URL` to the URL of your PostgreSQL database:
 
 ```sh
-DUSTPAN_TEST_POSTGRES_URL=postgres://localhost:5432/dustpan_e2e E2E_INSTANCES=2 \
+DUSTPAN_TEST_POSTGRES_URL=postgres://localhost:5432/dustpan_e2e?sslmode=disable E2E_INSTANCES=2 \
   go test -tags e2e -run TestDatabaseOutage ./e2e/ha/
 ```
 

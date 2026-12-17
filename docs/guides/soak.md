@@ -46,7 +46,7 @@ make soak SOAK_DURATION=3m SOAK_PULUMI=2 SOAK_TOFU=2 SOAK_REPORT_DIR=my-reports
 Run it against PostgreSQL with the test URL:
 
 ```sh
-DUSTPAN_TEST_POSTGRES_URL=postgres://user:pass@localhost:5432/dustpan make soak
+DUSTPAN_TEST_POSTGRES_URL=postgres://user:pass@localhost:5432/dustpan?sslmode=disable make soak
 ```
 
 With the URL set the run uses PostgreSQL, else it uses SQLite.

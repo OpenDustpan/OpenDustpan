@@ -19,6 +19,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/notify/chat"
 	"opendustpan.org/opendustpan/pkg/notify/chat/slack"
 	"opendustpan.org/opendustpan/pkg/notify/notifytest"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 const (
@@ -643,7 +644,7 @@ func TestProductionSenderRefusesTheMachineOfTheServer(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
 	t.Cleanup(srv.Close)
 
-	s := chat.NewSender([]chat.Renderer{slack.New()})
+	s := chat.NewSender(tlspolicy.Policy{}, []chat.Renderer{slack.New()})
 	t.Cleanup(s.Close)
 
 	m := message()
@@ -661,7 +662,7 @@ func TestProductionSenderRefusesTheMachineOfTheServer(t *testing.T) {
 func TestServes(t *testing.T) {
 	t.Parallel()
 
-	s := chat.NewSender([]chat.Renderer{slack.New()})
+	s := chat.NewSender(tlspolicy.Policy{}, []chat.Renderer{slack.New()})
 	t.Cleanup(s.Close)
 
 	for _, tt := range []struct {
@@ -693,7 +694,7 @@ func TestServes(t *testing.T) {
 func TestSenderCheckHost(t *testing.T) {
 	t.Parallel()
 
-	s := chat.NewSender([]chat.Renderer{slack.New()})
+	s := chat.NewSender(tlspolicy.Policy{}, []chat.Renderer{slack.New()})
 	t.Cleanup(s.Close)
 
 	for _, tt := range []struct {

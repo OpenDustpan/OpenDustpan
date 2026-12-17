@@ -150,7 +150,7 @@ func (m *memWorld) GetByDigest(_ context.Context, d jobtoken.Digest) (jobtoken.M
 		return mch, jobtoken.ErrNotFound
 	}
 
-	claim, ok := m.claims[tok.ClaimOperation]
+	claim, ok := m.claimOfToken(tok)
 	if !ok {
 		return mch, jobtoken.ErrNotFound
 	}
@@ -175,6 +175,18 @@ func (m *memWorld) GetByDigest(_ context.Context, d jobtoken.Digest) (jobtoken.M
 	mch.Claim.StarterEnabled = !starter.disabled
 
 	return mch, nil
+}
+
+// claimOfToken returns the claim operation of tok when its claim token is the
+// claim token of tok. A claim that another runner took over gives false, as
+// the SQL stores give no row. The caller holds the lock.
+func (m *memWorld) claimOfToken(tok jobtoken.Token) (*memClaim, bool) {
+	claim, ok := m.claims[tok.ClaimOperation]
+	if !ok || claim.token != tok.ClaimToken {
+		return nil, false
+	}
+
+	return claim, true
 }
 
 // issueLocked writes tok and its audit entry. The caller holds the lock.

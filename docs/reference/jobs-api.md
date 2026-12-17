@@ -13,6 +13,11 @@ cancels jobs yet. The [drift API](drift-api.md) starts a drift
 check, which is a job with the operation `refresh` and the purpose `drift-check`.
 The job document has the field `purpose` for such a job.
 
+The audit entry for a new job includes a change with the key `policy-version`
+when the policy supplies a version. The built-in policy writes
+`approval-defaults` even for a plan. The value identifies the policy that
+made the decision. It does not mean that the job needs an approval.
+
 ## Paths
 
 The paths of the API start with `/api/dustpan/v1`. Each path in this page is
@@ -143,7 +148,7 @@ The `errorCode` is a stable code for a program.
 | 403 | `gate.limited` | An access limit forbids the start |
 | 403 | `gate.rule-failed` | An access limit failed to evaluate, so the start is refused |
 | 403 | `job.policy-denied` | The policy refused the start. A job token cannot start a job, even when it holds the start grants. |
-| 503 | `gate.unavailable` | An approval default of the unit needs more than a job enforces: it names users or unit owners, sets `freshAuthSeconds`, or holds an `unless` body. The message names the requirement. Change the default, and start the job again |
+| 503 | `gate.unavailable` | An approval default names unit owners, lacks approver IDs, sets `freshAuthSeconds`, or has an `unless` body. The message names the requirement. Change the default, and start the job again |
 | 503 | `job.source-filter-unavailable` | Source filter of <namespace> is not available. Retry the start. |
 | 403 | `job.agent-denied` | The agent mode does not allow the start |
 | 403 | `job.gate-enforced` | An enforced gate at `change.propose` or `state.write` covers the workspace, or the server cannot read the gates |
@@ -184,12 +189,11 @@ the request, and the server writes nothing to the job.
    person, unless the gate has `allowSelf`. That person can reject.
 6. A person who approved this phase already cannot approve it again. The server answers 409
    with the code `job.already-approved`. A person who approved can still reject.
-7. If a gate names groups, the caller must be an enabled person with an active membership
-   in at least one of its groups. A suspended or ended membership does not count. The server compares the immutable ID of the group,
-   so a group that someone renamed still matches, and a group that someone made again with
-   the same name does not. A caller who is not a member, a server that cannot read the
-   membership, and a gate that names groups with no group IDs all answer 403 with the
-   code `access.denied`. A gate with no groups needs no membership.
+7. A gate that names users or groups accepts a named user or an active member
+   of a named group. The server compares stable IDs at approval. A disabled
+   user or a suspended membership cannot qualify through that entry. A new
+   account or group with the same name has a different ID. Missing IDs or a
+   failed directory read cause a 403 with the code `access.denied`.
 8. The plan binding must be the binding of the stored plan. Another plan answers 409
    with the code `job.plan-changed`. A plan that is older than 24 hours, or that the
    server redacted, answers 409 with the code `job.plan-stale`. A job that waits for a
@@ -200,7 +204,7 @@ the request, and the server writes nothing to the job.
 One approval keeps the job in `awaiting-approval` until the gate has all the approvals
 that it needs from distinct people. The last approval moves the job to `queued`. A
 rejection moves the job to `rejected` at once. Any caller with `job:approve` on the unit
-can reject, also a caller who is not in the groups of the gate, because a rejection only
+can reject, including a caller who cannot fill any gate, because a rejection only
 stops the change. Each verdict adds one entry of the kind `change` to the audit log of the namespace. The
 entry has the caller, the verdict, the phase, the comment and the event that followed.
 
@@ -238,7 +242,7 @@ The answer is the job document with status 201 and the header `ETag`.
 | 400 | `request.body-invalid` | The body is not one JSON object, has an unknown field, or has an `Idempotency-Key` header |
 | 401 | `auth.unauthenticated` | The caller did not sign in |
 | 403 | `access.denied` | The caller lacks `job:approve` on the unit |
-| 403 | `job.no-requirement` | The caller is a member of no group of any requirement of the phase. The message names the requirements |
+| 403 | `job.no-requirement` | The caller cannot fill any requirement of the phase. The message names the requirements |
 | 403 | `job.agent-denied` | An agent tried to approve |
 | 403 | `job.self-approval` | The person who started the job tried to approve it |
 | 403 | `mfa.fresh-step-required` | The approval of a destroy has no fresh MFA step |
@@ -413,7 +417,7 @@ the item key of a plan or of a log.
 | `stateVersion` | The state version of the stack or workspace that a plan phase read |
 | `steps` | The records of the steps that ran: `name`, `exitCode`, `startedAt`, `finishedAt`, `cleanupMode` and the metadata of the log (`id`, `version`, `size`, `closed`, `redacted`). The `cleanupMode` is `pid1`, `subreaper` or `process-group`: how the launcher ended the processes that the step left. A step that has not ended has no `cleanupMode`. |
 | `plan` | The metadata of the stored plan: `id`, `stateVersion`, `parts`, `createdAt`, `expiresAt` and `redactedAt`. A part has `kind`, `size`, `sha256` and `secret`. |
-| `gates` | The gates in front of the phase: `type`, `approvals`, `groups`, `allowSelf` and `bindPlan` |
+| `gates` | The gates in front of the phase: `type`, `name`, `filled`, `approvals`, `groups`, `users`, `allowSelf` and `bindPlan` |
 | `approvals` | The approvals and confirmations that the gates got: `gate`, `subject`, `agent`, `verdict`, `comment` and `at` |
 | `startedAt`, `finishedAt` | Times in RFC 3339 format. A field is not there until the event happened. |
 

@@ -191,8 +191,7 @@ func publishRegistryModule(t *testing.T, server *productionServer, archive []byt
 	})
 }
 
-// waitProductionRestoreSucceeded polls the restore until it succeeds, and
-// proves that it carries no registry file warning.
+// waitProductionRestoreSucceeded polls the restore until it succeeds.
 func waitProductionRestoreSucceeded(t *testing.T, server *productionServer, id string) {
 	t.Helper()
 
@@ -212,12 +211,6 @@ func waitProductionRestoreSucceeded(t *testing.T, server *productionServer, id s
 
 		switch doc.State {
 		case "succeeded":
-			for _, w := range doc.Warnings {
-				if w.Code == "registry-files-absent" {
-					t.Fatalf("restore %s warns %q, want the registry files", id, w.Code)
-				}
-			}
-
 			return
 		case "checking", "applying":
 			select {

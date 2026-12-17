@@ -185,7 +185,8 @@ for `ada`. The entry shows only the fields that matter here:
   "changes": [
     { "key": "job", "new": "job-7f3a" },
     { "key": "source", "new": "agent" },
-    { "key": "operation", "new": "plan" }
+    { "key": "operation", "new": "plan" },
+    { "key": "policy-version", "new": "approval-defaults" }
   ],
   "agent": {
     "agentRun": "run-41",
@@ -362,10 +363,12 @@ The server refuses a value that has the form of an access token secret. It then 
 
 - `action`: `token:authenticate`. No role holds this action: it names the refusal only.
 - `outcome`: `denied`. `kind`: `change`. `channel`: `api`.
-- `subject`: `token:` and the ID of the token, or `token:unknown` when no token has the value.
-- `tokenID`: the ID of the token. It is empty when no token has the value.
+- `subject`: `token:` and the ID of the token. It is `token:unknown` when no token has the value, or when the ID does not have the form of a token ID.
+- `tokenID`: the ID of the token. It is empty when `subject` is `token:unknown`.
 - `reason`: one of the values below.
 - `sourceIP` and `requestID`: the address and the request ID of the refused request.
+
+The server writes the stored ID only when it has the form of a token ID. That form is `tok-`, then ASCII letters, digits, `-`, `_` and `.`, in 64 bytes or fewer. For each other ID, the server uses `token:unknown` and leaves `tokenID` empty. The reason still tells you why the server refused the token.
 
 An entry never holds the value, its digest or a part of it.
 

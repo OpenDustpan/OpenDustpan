@@ -36,7 +36,7 @@ func change(ctx context.Context, tx Tx, next *job.Job, c *job.Change, rules writ
 	}
 
 	if c.Approval != nil && next.Current < len(next.Phases) {
-		next.Phases[next.Current].Approvals = append(next.Phases[next.Current].Approvals, *c.Approval)
+		next.Phases[next.Current].Approvals = append(next.Phases[next.Current].Approvals, c.Approval.Clone())
 	}
 
 	//nolint:exhaustive // Every event that is not listed changes the state only.

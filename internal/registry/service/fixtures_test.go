@@ -629,3 +629,30 @@ func (e *env) publish(t *testing.T, ns namespace.Name, s *set) (registry.Release
 
 	return e.svc.Publish(context.Background(), e.caller, e.stage(t, ns, s))
 }
+
+func (m *memStore) Move(
+	_ context.Context,
+	move registry.Move,
+	fence namespace.Fence,
+	e audit.Entry,
+) error {
+	addr, version := move.Address, move.Version
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if addr.Namespace != fence.Namespace {
+		return namespace.ErrFenced
+	}
+	k := relKey(addr, version)
+	rel, ok := m.releases[k]
+	if !ok {
+		return registry.ErrNotFound
+	}
+	updated, changed, err := rel.State.Transition(move.Target, e)
+	if err != nil || !changed {
+		return err
+	}
+	rel.State = move.Target
+	m.releases[k] = rel
+	m.audits = append(m.audits, updated)
+	return nil
+}

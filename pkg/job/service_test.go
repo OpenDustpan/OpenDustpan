@@ -581,7 +581,7 @@ func newRig(t *testing.T, opts ...rigOption) *rig {
 		Now:       func() time.Time { return r.now },
 		NewID:     func() job.ID { return job.ID("job-fixed") },
 		Log:       slog.New(slog.DiscardHandler),
-		Approvers: nil, MaxPlanAge: 0, Groups: nil, Artifacts: nil, FreshGuard: freshstep.Guard{},
+		Approvers: nil, MaxPlanAge: 0, Groups: nil, Principals: nil, Artifacts: nil, FreshGuard: freshstep.Guard{},
 	}
 
 	for _, o := range opts {
@@ -719,6 +719,10 @@ func checkPlanAuditChanges(t *testing.T, changes []audit.Change) {
 	got := map[string]string{}
 	for _, ch := range changes {
 		got[ch.Key] = ch.New
+	}
+
+	if got["policy-version"] != "v1" {
+		t.Fatalf("audit changes = %v, want the decision policy version v1", got)
 	}
 
 	if got["job"] != "job-fixed" || got["source"] != "api" || got["operation"] != "plan" {
@@ -1171,7 +1175,7 @@ func (r *rig) rebuild(t *testing.T, change func(*job.ServiceConfig)) {
 		Now:       func() time.Time { return r.now },
 		NewID:     func() job.ID { return job.ID("job-fixed") },
 		Log:       slog.New(slog.DiscardHandler),
-		Approvers: nil, MaxPlanAge: 0, Groups: nil, Artifacts: nil, FreshGuard: freshstep.Guard{},
+		Approvers: nil, MaxPlanAge: 0, Groups: nil, Principals: nil, Artifacts: nil, FreshGuard: freshstep.Guard{},
 	}
 
 	change(&cfg)
@@ -1893,6 +1897,7 @@ func TestNewServiceRefusesAPartialConfig(t *testing.T) {
 			Approvers:    nil,
 			MaxPlanAge:   0,
 			Groups:       nil,
+			Principals:   nil,
 			Artifacts:    nil,
 			FreshGuard:   freshstep.Guard{},
 		}

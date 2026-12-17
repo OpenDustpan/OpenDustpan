@@ -94,17 +94,24 @@ func (f fakePrincipals) GetPrincipal(_ context.Context, id string) (principal.Pr
 }
 
 // grants allows the actions it lists, and records each check. A non-nil err
-// answers every check.
+// answers the principal check.
 type grants struct {
 	allow   []identity.Action
 	checked []string
 	err     error
 }
 
+func writerGrants() *grants {
+	return &grants{
+		allow:   []identity.Action{identity.ActionNamespaceManageTrustRules, identity.ActionPrincipalManageTokens},
+		checked: nil, err: nil,
+	}
+}
+
 func (g *grants) Authorize(_ context.Context, _ identity.Principal, a identity.Action, obj identity.Object) error {
 	g.checked = append(g.checked, string(a)+" "+obj.String())
 
-	if g.err != nil {
+	if g.err != nil && a == identity.ActionPrincipalManageTokens {
 		return g.err
 	}
 
@@ -162,7 +169,7 @@ func newFixture(t *testing.T) fixture {
 	t.Helper()
 
 	store := &fakeStore{created: nil, entries: nil, deleted: nil}
-	authz := &grants{allow: []identity.Action{identity.ActionPrincipalManageTokens}, checked: nil, err: nil}
+	authz := writerGrants()
 	reach := &fakeReach{checked: nil, err: nil}
 
 	disabled := principalOf("prn-disabled", principal.KindService, "acme")
@@ -257,7 +264,8 @@ func TestCreateStoresTheRuleWithItsEntry(t *testing.T) {
 		t.Errorf("entry = %+v", e)
 	}
 
-	if want := "principal:manage-tokens principal:prn-worker"; len(f.authz.checked) != 1 || f.authz.checked[0] != want {
+	want := []string{"namespace:manage-trust-rules acme", "principal:manage-tokens principal:prn-worker"}
+	if !slices.Equal(f.authz.checked, want) {
 		t.Errorf("checks = %v, want %q", f.authz.checked, want)
 	}
 }
@@ -383,7 +391,7 @@ func TestCreateDeniesBeforeItReadsThePrincipal(t *testing.T) {
 
 	for _, id := range []string{"prn-unknown", "prn-member", "prn-workload", "prn-worker", "prn-stranger"} {
 		f := newFixture(t)
-		f.authz.allow = nil
+		f.authz.allow = []identity.Action{identity.ActionNamespaceManageTrustRules}
 
 		in := input()
 		in.PrincipalID = id
@@ -402,7 +410,7 @@ func TestCreateNeedsManageTokensOnThePrincipal(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
-	f.authz.allow = nil
+	f.authz.allow = []identity.Action{identity.ActionNamespaceManageTrustRules}
 
 	_, err := f.svc.Create(freshSessionContext(t), person(), emptyEntry(), "acme", input())
 	if !errors.Is(err, identity.ErrDenied) || !errors.Is(err, trustrulesvc.ErrManageTokensDenied) {
@@ -568,7 +576,7 @@ func TestCreateRefusesWithNoReachChecker(t *testing.T) {
 	t.Parallel()
 
 	store := &fakeStore{created: nil, entries: nil, deleted: nil}
-	authz := &grants{allow: []identity.Action{identity.ActionPrincipalManageTokens}, checked: nil, err: nil}
+	authz := writerGrants()
 	people := fakePrincipals{"prn-worker": principalOf("prn-worker", principal.KindService, "acme")}
 
 	svc, err := trustrulesvc.NewService(trustrulesvc.Config{

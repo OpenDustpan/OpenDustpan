@@ -10,6 +10,7 @@ import (
 	"opendustpan.org/opendustpan/internal/signinsvc"
 	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/session"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // ldapUUID is the entryUUID of the test person of the directory.
@@ -21,6 +22,7 @@ func newLDAPMethod(t *testing.T, dir *ldaptest.Server) *ldapauth.Method {
 	t.Helper()
 
 	m, err := ldapauth.NewMethod(ldapauth.Config{
+		TLS:        tlspolicy.Policy{},
 		Enabled:    func(context.Context) (bool, error) { return true, nil },
 		AllowPlain: func(context.Context) (bool, error) { return false, nil },
 		Now:        testNow, Logger: nil, RootCAs: dir.CertPool(), ProviderID: ldapID, URL: dir.LDAPSURL(),

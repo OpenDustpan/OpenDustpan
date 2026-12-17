@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/logsink/file"
 	"opendustpan.org/opendustpan/pkg/logsink/slogsink"
 	"opendustpan.org/opendustpan/pkg/logsink/syslog"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // Environment variables of the secret of a webhook log sink. No flag takes
@@ -52,6 +53,7 @@ type appLog struct {
 // sinkEnv holds what a log sink reads beyond its item: the variables of its
 // secrets and headers, and the egress ranges that the operator allows.
 type sinkEnv struct {
+	tls    tlspolicy.Policy
 	lookup func(string) (string, bool)
 	ranges []netip.Prefix
 }
@@ -144,7 +146,7 @@ func (a *appLog) openSinkHandler(
 		headersFileEnv: logOTLPHeadersFileEnvVar,
 		facility:       syslog.FacilityLocal0,
 		rules:          sinkRules(env.ranges),
-		options:        egresshttp.Options{RootCAs: nil, Resolver: nil},
+		options:        egresshttp.Options{TLS: env.tls, RootCAs: nil, Resolver: nil},
 	})
 	if err != nil {
 		return nil, err

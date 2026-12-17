@@ -1052,6 +1052,7 @@ func newRedactService(t *testing.T, f *fixture, unit identity.Object) *redactSer
 		Log:          slog.New(slog.DiscardHandler),
 		Approvers:    nil,
 		Groups:       nil,
+		Principals:   nil,
 		MaxPlanAge:   0,
 		Artifacts:    arts,
 		FreshGuard:   freshstep.Guard{},
@@ -2537,4 +2538,18 @@ func TestFirstAdministratorActions(t *testing.T) {
 
 	assertChecks(t, f.authz, operator, []check{{server, identity.ActionServerReadFirstAdministrator, true}})
 	assertChecks(t, f.authz, plain, []check{{server, identity.ActionServerReadFirstAdministrator, false}})
+}
+
+func TestRegistryManageGrant(t *testing.T) {
+	t.Parallel()
+
+	// The string pins the wire value of the action, not only the Go
+	// constant: a rename of identity.ActionRegistryManage must fail here.
+	const action identity.Action = "registry:manage"
+	if !slices.Contains(identity.Actions(), action) {
+		t.Fatal("missing registry management action")
+	}
+	if family, ok := access.FamilyOf(action); !ok || family != access.FamilyData {
+		t.Fatalf("registry management family = %v, known = %v", family, ok)
+	}
 }

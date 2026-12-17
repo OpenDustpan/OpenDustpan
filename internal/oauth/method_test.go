@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/internal/oauth/oauthtest"
 	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/session/sessiontest"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // methodProvider is the provider ID of the methods of the tests.
@@ -47,6 +48,7 @@ func newMethodSetup(t *testing.T, mode oauthtest.Mode) methodSetup {
 	if mode == oauthtest.ModeOAuth {
 		kind = session.MethodOAuth
 		client, err = oauth.NewPlain(oauth.PlainConfig{
+			TLS:        tlspolicy.Policy{},
 			HTTPClient: p.Client(), Now: clk.Now, AuthorizationURL: p.AuthorizationEndpoint(),
 			TokenURL: p.TokenEndpoint(), UserinfoURL: p.UserinfoEndpoint(), ClientID: clientID,
 			ClientSecret: clientSecret, RedirectURL: redirectURI, Scopes: []string{"read:user"},
@@ -54,6 +56,7 @@ func newMethodSetup(t *testing.T, mode oauthtest.Mode) methodSetup {
 		})
 	} else {
 		client, err = oauth.NewLazy(oauth.Config{
+			TLS:        tlspolicy.Policy{},
 			HTTPClient: p.Client(), Now: clk.Now, Issuer: p.Issuer(), ClientID: clientID,
 			ClientSecret: clientSecret, RedirectURL: redirectURI, Scopes: []string{"profile", "email"},
 		})

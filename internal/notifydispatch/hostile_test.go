@@ -86,8 +86,8 @@ func TestHostileReceiverNeverAnswers(t *testing.T) {
 	r.senders = webhookSenders(fakeSender{err: errors.Join(context.DeadlineExceeded, notify.ErrTemporary), rec: nil})
 	r.tryRun(r.dispatcher())
 	hist := r.history("sub-1")
-	if len(hist) != 1 || hist[0].State != notify.DeliveryPending {
-		t.Fatalf("History = %+v, want pending after timeout", hist)
+	if len(hist) != 1 || hist[0].State != notify.DeliveryPending || hist[0].Attempts != 1 {
+		t.Fatalf("History = %+v, want pending with one attempt after timeout", hist)
 	}
 }
 

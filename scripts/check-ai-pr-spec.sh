@@ -8,10 +8,10 @@
 # top level of the checkout and holds the change folders under
 # openspec/changes.
 #
-# A pull request is AI-authored when a commit has the author email
-# noreply@anthropic.com, or when the body has a disclosure line that starts
-# with "Tool:" or "AI tool:". Any other pull request is a person's pull
-# request and passes with no link.
+# A pull request is AI-authored when a commit has an author email from the
+# list agent_emails below (noreply@anthropic.com, codex@openai.com), or when
+# the body has a disclosure line that starts with "Tool:" or "AI tool:". Any
+# other pull request is a person's pull request and passes with no link.
 #
 # A link is a line of the body, outside a fenced code block and outside an
 # HTML comment (<!-- ... -->), that names openspec/changes/<id>, where <id>
@@ -85,16 +85,49 @@ if [[ "$body_status" -eq 0 ]]; then
   ai_by_body=1
 fi
 
-commits_status=0
-grep -Eq '^[[:space:]]*noreply@anthropic\.com[[:space:]]*$' "$commits_file" || commits_status=$?
-if [[ "$commits_status" -ge 2 ]]; then
+# The author emails of agent commits. A commits file line that is one of
+# these emails, with optional blank space around it, is the commit signal.
+# Add a new agent identity here, with a test case.
+agent_emails=(
+  "noreply@anthropic.com"
+  "codex@openai.com"
+)
+
+# The commit signal compares each commit email to each list entry by exact
+# string equality. No pattern is built from the list, so no character of an
+# email (such as ".") can match more than itself, and an email inside a
+# longer address does not count. Both sides are lowercase, because the
+# domain of an email is case-insensitive. The read stops the check when it
+# fails: a commit list that the check cannot read must not pass as a
+# person's pull request.
+# Defense in depth: the file checks above refuse a missing file; this check
+# stays so that a file that the check cannot read, which those checks do not
+# see, cannot pass as a person's pull request.
+commits_lower=""
+if ! commits_lower="$(LC_ALL=C tr '[:upper:]' '[:lower:]' <"$commits_file")"; then
   echo "check-ai-pr-spec: cannot read commits file $commits_file" >&2
   exit 2
 fi
+
 ai_by_commit=0
-if [[ "$commits_status" -eq 0 ]]; then
-  ai_by_commit=1
-fi
+while IFS= read -r commit_email; do
+  # Remove the blank space around the email, also a CR of a CRLF line end.
+  commit_email="${commit_email#"${commit_email%%[![:space:]]*}"}"
+  commit_email="${commit_email%"${commit_email##*[![:space:]]}"}"
+  for agent_email in "${agent_emails[@]}"; do
+    # An empty list entry matches nothing, so a blank line in the commit
+    # list is never an agent email. Defense in depth: the list above holds
+    # no empty entry; this check stays so that a new entry cannot make a
+    # blank commit line count as an agent commit.
+    if [[ -z "$agent_email" ]]; then
+      continue
+    fi
+    agent_lower="$(printf '%s' "$agent_email" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+    if [[ "$commit_email" == "$agent_lower" ]]; then
+      ai_by_commit=1
+    fi
+  done
+done <<<"$commits_lower"
 
 if [[ "$ai_by_body" -eq 0 && "$ai_by_commit" -eq 0 ]]; then
   echo "check-ai-pr-spec: no AI signal; the pull request is a person's pull request and needs no change link"
@@ -223,12 +256,13 @@ if [[ ${#link_ids[@]} -gt 0 ]]; then
   done
 fi
 
-# A proposal is spec-ready when it holds the line "Open questions: none",
-# or when the first non-blank line of its "## Open questions" section reads
-# "none"; text after that line, such as answered questions, does not matter.
+# Accept "Open questions: none" as a line or a complete sentence. Text
+# after the period must start with whitespace so "none.yet" fails.
+# The first non-blank line of "## Open questions" can also read "none"
+# with answered questions on later lines.
 spec_ready() {
   local proposal="$1"
-  if grep -Eq '^[[:space:]]*Open questions:[[:space:]]*none[[:space:]]*$' "$proposal"; then
+  if grep -Eq '^[[:space:]]*Open questions:[[:space:]]*none([.]([[:space:]].*)?|[[:space:]]*)$' "$proposal"; then
     return 0
   fi
   local first

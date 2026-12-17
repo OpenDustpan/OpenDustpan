@@ -12,6 +12,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/runnerproxysvc"
 	"opendustpan.org/opendustpan/pkg/egress"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // lateDenied is an answer with five allowed addresses and a denied one last:
@@ -130,7 +131,10 @@ func TestBoundDialUsesCheckedAddress(t *testing.T) {
 		first: netip.MustParseAddr("127.0.0.1"), then: netip.MustParseAddr("10.0.0.1"), calls: atomic.Int32{},
 	}
 	a := assignment(tunnelRule(testHost, tg.port))
-	r := startLoopbackWith(t, &runnerproxysvc.Config{Assignment: a, Upstream: nil, Log: nil, Resolver: res})
+	r := startLoopbackWith(
+		t,
+		&runnerproxysvc.Config{TLS: tlspolicy.Policy{}, Assignment: a, Upstream: nil, Log: nil, Resolver: res},
+	)
 
 	c, _, status := r.connect(t, testHost+":"+strconv.Itoa(tg.port))
 	closeQuiet(c)

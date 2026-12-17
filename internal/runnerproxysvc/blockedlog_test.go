@@ -29,6 +29,21 @@ func TestBlockedLineHasHostAndPath(t *testing.T) {
 		want string
 	}{
 		{
+			"TLS version refusal",
+			recordOf("GET", testHost+":443", "/v1", proxy.ReasonTLSVersion),
+			blockedPrefix + "GET " + testHost + ":443/v1: tls-version-refused --tls12-destinations\n",
+		},
+		{
+			"forged TLS port",
+			recordOf("GET", testHost+":443"+forged, "", proxy.ReasonTLSVersion),
+			blockedPrefix + "GET -: tls-version-refused --tls12-destinations\n",
+		},
+		{
+			"forged TLS host",
+			recordOf("GET", testHost+forged+":443", "", proxy.ReasonTLSVersion),
+			blockedPrefix + "GET -: tls-version-refused --tls12-destinations\n",
+		},
+		{
 			"host and canonical path",
 			recordOf("GET", testHost, "/v1/x", proxy.ReasonGuardRefused),
 			blockedPrefix + "GET " + testHost + "/v1/x: guard-refused\n",

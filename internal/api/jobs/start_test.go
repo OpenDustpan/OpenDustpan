@@ -373,6 +373,7 @@ func TestStartRefusesHostileBodies(t *testing.T) {
 			`{"unit":{"tool":"opentofu","name":"net"},"operation":"plan","pool":7}`,
 			"request.body-invalid",
 		},
+		{"control in apply", strings.Replace(goodBody, `"plan"`, `"apply\n"`, 1), "job.invalid"},
 		{"an unknown operation", strings.Replace(goodBody, `"plan"`, `"reboot"`, 1), "job.invalid"},
 		{"no operation", `{"unit":{"tool":"opentofu","name":"net"}}`, "job.invalid"},
 		{"an operation in capitals", strings.Replace(goodBody, `"plan"`, `"PLAN"`, 1), "job.invalid"},

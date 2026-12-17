@@ -16,6 +16,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/forge"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // budgetRig is an Opener over a TLS server that counts its requests, with a
@@ -62,6 +63,7 @@ func newBudgetRigWith(t *testing.T, limit int, handle http.HandlerFunc) budgetRi
 	now := time.UnixMilli(1_700_000_000_000)
 
 	o, err := NewOpener(Config{
+		TLS:   tlspolicy.Policy{},
 		Rules: egress.Rules{Allow: nil, LoopbackForTests: true}, RootCAs: pool,
 		Now: func() time.Time { return now }, Prover: nil, AppBudget: budget,
 	})

@@ -19,6 +19,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/launcher/proxy"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // ErrClaimFailed is the error for a claim that ends failed before any step
@@ -207,6 +208,10 @@ type startedProxy struct {
 func (c *Coordinator) startProxy(ctx context.Context, opened *Opened, plan *Plan, log io.Writer) (startedProxy, error) {
 	none := startedProxy{srv: nil, ln: nil, credential: ""}
 	cfg := &Config{
+		// The coordinator takes no TLS setting, so its job proxy uses the
+		// zero policy: TLS 1.3 for each upstream, with no exception. A caller
+		// that needs TLS 1.2 runs the proxy process with its TLS flags.
+		TLS:        tlspolicy.Policy{},
 		Assignment: opened.Assignment, Upstream: opened.Upstream, Log: log, Resolver: c.resolver,
 		loopbackForTests: c.loopbackForTests,
 	}

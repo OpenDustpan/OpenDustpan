@@ -52,7 +52,7 @@ func (w checkGateWorkspaces) CheckJSONRenderingUpload(
 	return "acme", nil
 }
 
-func (w checkGateWorkspaces) Upload(
+func (w checkGateWorkspaces) MergeStateUpload(
 	_ context.Context, _ workspace.StateVersionID, tok token.Token, content io.Reader,
 ) (workspace.StateVersion, error) {
 	w.t.Helper()

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -147,9 +148,11 @@ func TestRepoTokenExpiryIsCut(t *testing.T) {
 		{"one hour and one second is cut to one hour", format(time.Hour + time.Second), time.Hour, false},
 		{"exactly one hour stays", format(time.Hour), time.Hour, false},
 		{"30 minutes stay", format(30 * time.Minute), 30 * time.Minute, false},
-		{"one second stays", format(time.Second), time.Second, false},
-		{"no expiry gets a short fallback", "", 5 * time.Minute, false},
-		{"an expiry that is not a time gets the fallback", "tomorrow", 5 * time.Minute, false},
+		{"just above the margin stays", format(time.Minute + time.Second), time.Minute + time.Second, false},
+		{"exactly the margin is refused", format(time.Minute), 0, true},
+		{"one second is refused", format(time.Second), 0, true},
+		{"no expiry is refused", "", 0, true},
+		{"an expiry that is not a time is refused", "tomorrow", 0, true},
 		{"the time of the call is refused", format(0), 0, true},
 		{"a past expiry is refused", format(-time.Minute), 0, true},
 		{"a past expiry of a day is refused", format(-24 * time.Hour), 0, true},
@@ -175,6 +178,69 @@ func TestRepoTokenExpiryIsCut(t *testing.T) {
 
 			if want := tokenClock().Add(tc.want); !got.ExpiresAt.Equal(want) || !got.Scoped {
 				t.Fatalf("RepoToken = %+v, want the expiry %v and Scoped", got, want)
+			}
+		})
+	}
+}
+
+func delayedTokenReply(t *testing.T, start time.Time, expires, elapsed time.Duration) rawHost {
+	t.Helper()
+	var replied atomic.Bool
+	return rawAppWithReply(t, func() string {
+		replied.Store(true)
+
+		return narrowAnswer(start.Add(expires).Format(time.RFC3339))
+	}, func() time.Time {
+		if replied.Load() {
+			return start.Add(elapsed)
+		}
+
+		return start
+	})
+}
+
+// TestRepoTokenExpiryAtReply checks both expiry bounds when the call takes time.
+func TestRepoTokenExpiryAtReply(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		expires time.Duration
+		elapsed time.Duration
+		want    time.Duration
+	}{
+		{"at the GitHub expiry", time.Second, time.Second, 0},
+		{"after the GitHub expiry", time.Second, 2 * time.Second, 0},
+		{"at the cap", 2 * time.Hour, time.Hour, 0},
+		{"after the cap", 2 * time.Hour, time.Hour + time.Second, 0},
+		{"within the margin of the cap", 2 * time.Hour, time.Hour - time.Minute, 0},
+		{"before the cap", 2 * time.Hour, time.Hour - time.Minute - time.Second, time.Hour},
+		{"within the margin of the GitHub expiry", 2 * time.Minute, time.Minute, 0},
+		{"before the GitHub expiry", 2 * time.Minute, time.Minute - time.Second, 2 * time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			start := tokenClock()
+			raw := delayedTokenReply(t, start, tc.expires, tc.elapsed)
+
+			got, err := raw.fg.RepoToken(t.Context(), conformanceRepo)
+			if tc.want == 0 {
+				if !errors.Is(err, forge.ErrUnavailable) {
+					t.Fatalf("RepoToken error = %v, want ErrUnavailable", err)
+				}
+
+				requireRefused(t, got, err)
+
+				return
+			}
+
+			if err != nil {
+				t.Fatalf("RepoToken: %v", err)
+			}
+
+			if want := start.Add(tc.want); !got.ExpiresAt.Equal(want) || !got.Scoped {
+				t.Fatalf("expiry = %v, scoped = %t, want %v and true", got.ExpiresAt, got.Scoped, want)
 			}
 		})
 	}

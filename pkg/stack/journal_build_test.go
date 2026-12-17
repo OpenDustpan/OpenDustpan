@@ -335,6 +335,7 @@ func (m *journalMemStore) verifyJournalRow(row stack.JournalRow) error {
 // buildFixture is an Updates service with a journal writer and a replayer,
 // over one stack with one finished update that holds the base checkpoint.
 type buildFixture struct {
+	config  stack.UpdatesConfig
 	svc     *stack.Updates
 	store   *journalMemStore
 	blobs   *memBlob
@@ -461,7 +462,7 @@ func newBuildFixtureGuarded(
 		t.Fatalf("journal writer: %v", err)
 	}
 
-	svc, err := stack.NewUpdates(stack.UpdatesConfig{
+	config := stack.UpdatesConfig{
 		CheckpointSweep:    stacktest.CheckpointSweep(t),
 		Membership:         stacktest.PlacedAll(),
 		Sealer:             secrettest.NewMemorySealer(),
@@ -481,7 +482,8 @@ func newBuildFixtureGuarded(
 		Replayer:           replayer,
 		Refusals:           refusals,
 		OnDeleteWait:       nil,
-	})
+	}
+	svc, err := stack.NewUpdates(config)
 	if err != nil {
 		t.Fatalf("new updates: %v", err)
 	}
@@ -531,7 +533,8 @@ func newBuildFixtureGuarded(
 	}
 
 	return &buildFixture{
-		svc: svc, store: store, blobs: blobs, clock: clk,
+		config: config,
+		svc:    svc, store: store, blobs: blobs, clock: clk,
 		ref: ref, stackID: got.ID, journal: journal, base: base, nsID: ns.ID,
 		nsStore: nsStore, refusals: refusals,
 	}

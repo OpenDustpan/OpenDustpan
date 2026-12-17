@@ -4,6 +4,7 @@
 package egresshttp
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"syscall"
 
 	"opendustpan.org/opendustpan/pkg/egress"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // ErrDialRefused marks a refusal of the dial guard: the name of the URL
@@ -63,12 +65,19 @@ const maxIdleConns = 16
 // first one and each redirect, the dial guard on every connection, no
 // proxy from the environment, the redirect policy r, and egress.Timeout
 // for each request. Read a body with ReadBody.
-func Client(r egress.Redirects, s egress.Scheme) *http.Client {
-	return ClientWith(egress.Rules{Allow: nil, LoopbackForTests: false}, r, s, Options{RootCAs: nil, Resolver: nil})
+func Client(r egress.Redirects, s egress.Scheme, p tlspolicy.Policy) *http.Client {
+	return ClientWith(
+		egress.Rules{Allow: nil, LoopbackForTests: false},
+		r,
+		s,
+		Options{TLS: p, RootCAs: nil, Resolver: nil},
+	)
 }
 
 // Options are the settings of ClientWith that are not egress rules.
 type Options struct {
+	// TLS sets the TLS version policy for outgoing connections.
+	TLS tlspolicy.Policy
 	// RootCAs holds the certificate authorities that the client trusts.
 	// Nil means the system roots. A test sets it for a local TLS server.
 	RootCAs *x509.CertPool
@@ -93,9 +102,20 @@ func ClientWith(rules egress.Rules, r egress.Redirects, s egress.Scheme, o Optio
 		TLSHandshakeTimeout: egress.Timeout,
 		MaxIdleConns:        maxIdleConns,
 		ForceAttemptHTTP2:   true,
-		TLSClientConfig: &tls.Config{
-			RootCAs:    o.RootCAs,
-			MinVersion: tls.VersionTLS12,
+		DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			// The same dial guard must check the resolved address for HTTP and HTTPS.
+			// A TLS exception changes only the version, never the address rules.
+			cfg := &tls.Config{
+				RootCAs:    o.RootCAs,
+				MinVersion: o.TLS.MinVersionFor(addr),
+				NextProtos: []string{"h2", "http/1.1"},
+			}
+			d := tls.Dialer{NetDialer: dialer, Config: cfg}
+			conn, err := d.DialContext(ctx, network, addr)
+			if err != nil {
+				return nil, tlspolicy.WrapHandshake(err, addr, "--tls12-destinations")
+			}
+			return conn, nil
 		},
 	}
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"net"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/jobproxy"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // Bounds of the transport to a host.
@@ -188,6 +190,10 @@ func (p *Proxy) exchange(w *statusWriter, r *http.Request, t target, pathQuery s
 
 	resp, err := tr.RoundTrip(out.req.WithContext(r.Context()))
 	if err != nil {
+		if errors.Is(err, tlspolicy.ErrVersionRefused) {
+			rec.Host = ruleAddress(adm.rule)
+			return newRefusal(http.StatusBadGateway, ReasonTLSVersion)
+		}
 		reason, status := upstreamReason(err)
 
 		return newRefusal(status, reason)
@@ -575,8 +581,7 @@ func (p *Proxy) transport(rule jobproxy.RenderedRule, k kind) (*http.Transport, 
 
 		if herr := tc.HandshakeContext(hctx); herr != nil {
 			p.shut(raw)
-
-			return nil, ErrDialFailed
+			return nil, upstreamHandshakeError(herr, rule)
 		}
 
 		return tc, nil
@@ -586,11 +591,19 @@ func (p *Proxy) transport(rule jobproxy.RenderedRule, k kind) (*http.Transport, 
 	return tr, nil
 }
 
+func upstreamHandshakeError(err error, rule jobproxy.RenderedRule) error {
+	return fmt.Errorf("%w: %w", ErrDialFailed, tlspolicy.WrapHandshake(err, ruleAddress(rule), "--tls12-destinations"))
+}
+
+func ruleAddress(rule jobproxy.RenderedRule) string {
+	return net.JoinHostPort(rule.Host, strconv.Itoa(rule.Port))
+}
+
 // upstreamTLS builds the TLS configuration for the host of a proxy rule: the
 // name of the rule, the roots of its server trust and its client certificate.
 func (p *Proxy) upstreamTLS(rule jobproxy.RenderedRule) (*tls.Config, error) {
 	cfg := &tls.Config{
-		MinVersion: tls.VersionTLS12,
+		MinVersion: p.cfg.TLS.MinVersionFor(ruleAddress(rule)),
 		ServerName: rule.Host,
 		NextProtos: []string{"h2", "http/1.1"},
 	}

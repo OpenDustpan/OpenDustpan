@@ -2,15 +2,19 @@
 
 ### Requirement: Version transitions
 
-The server SHALL apply the same four states to providers, modules and Pulumi plugins. Each action requires `registry:manage` and a reason of at most 500 characters. Each move writes one audit entry.
+The server SHALL apply the same four states to providers, modules and Pulumi plugins, except that a provider or a module version has no yank. Each action requires `registry:manage` and a reason of at most 500 characters. Each move writes one audit entry.
 
 #### Scenario: Deprecate
 - **WHEN** An administrator deprecates a published version.
 - **THEN** The state is `deprecated`, the index and default list include it, download succeeds and clients receive a warning where supported.
 
 #### Scenario: Yank after deprecation
-- **WHEN** An administrator yanks a published or deprecated version.
+- **WHEN** An administrator yanks a published or deprecated plugin version.
 - **THEN** The state is `retracted` and only the management list with the include flag shows it.
+
+#### Scenario: Yank of a provider or module refused
+- **WHEN** An administrator yanks a provider or a module version.
+- **THEN** The server answers 422 with code registry.yank-unsupported, the state does not change, and the server writes one refused audit entry.
 
 #### Scenario: Revoke from any earlier state
 - **WHEN** An administrator revokes a published, deprecated or retracted version.
@@ -27,10 +31,10 @@ The server SHALL apply the same four states to providers, modules and Pulumi plu
 
 ### Requirement: Yank release
 
-When a caller with the manage grant yanks a published or deprecated registry release, the server SHALL remove the version from the index and keep the download.
+When a caller with the manage grant yanks a published or deprecated plugin release, the server SHALL remove the version from the index and keep the download.
 
 #### Scenario: Yank keeps download
-- **WHEN** A caller with the manage grant yanks a published version with a reason.
+- **WHEN** A caller with the manage grant yanks a published plugin version with a reason.
 - **THEN** The version leaves the index, the archive download still succeeds, and the record stays.
 
 #### Scenario: Yanked plugin still downloads

@@ -41,6 +41,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 	"opendustpan.org/opendustpan/pkg/tempadmin/tempadmintest"
+	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
 func TestConformance(t *testing.T) {
@@ -878,6 +879,16 @@ func TestClaimFinalizeConformance(t *testing.T) {
 	})
 }
 
+func TestVersionHistoryConformance(t *testing.T) {
+	t.Parallel()
+
+	storetest.RunVersionHistory(t, func(t *testing.T) storetest.VersionHistoryStore {
+		t.Helper()
+
+		return openAuditedWorkspaces(t)
+	})
+}
+
 func TestIPAllowlistConformance(t *testing.T) {
 	t.Parallel()
 
@@ -1376,6 +1387,32 @@ func (s *auditedWorkspaces) ForceClaimLease(ctx context.Context, claimID string,
 	)
 	if err != nil {
 		return fmt.Errorf("plant the lease: %w", err)
+	}
+
+	return nil
+}
+
+var _ storetest.VersionClaimForcer = (*auditedWorkspaces)(nil)
+
+// ForceVersionClaim implements storetest.VersionClaimForcer. It writes the
+// claim ID on the version row with raw SQL, on the throwaway database.
+func (s *auditedWorkspaces) ForceVersionClaim(
+	ctx context.Context, id workspace.StateVersionID, claimID string,
+) (err error) {
+	db, err := openRawDB(s.path)
+	if err != nil {
+		return fmt.Errorf("open raw database: %w", err)
+	}
+
+	defer func() {
+		if closeErr := db.Close(); closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("close raw database: %w", closeErr))
+		}
+	}()
+
+	_, err = db.ExecContext(ctx, `UPDATE state_versions SET claim_id = ? WHERE id = ?`, claimID, id.String())
+	if err != nil {
+		return fmt.Errorf("plant the claim: %w", err)
 	}
 
 	return nil

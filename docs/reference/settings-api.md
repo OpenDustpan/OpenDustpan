@@ -96,6 +96,14 @@ database layer. They show where their value comes from. A `PATCH` of one of
 them answers 409. See [Configuration](configuration.md) for the flags and the
 variables.
 
+A namespace answer also shows the [IP allowlist lock](../guides/ip-allowlists.md#the-switch-and-its-lock)
+when the operator sets it. This row has installation scope, `source: static`
+and `databaseLayer: false`. It has no namespace value to edit or delete:
+a namespace `PATCH` that names it answers 400 `settings.key-unknown`, not
+409, and writes one failure entry in the namespace audit log.
+The installation answer keeps the exact source. A namespace revision does
+not track changes to the installation lock.
+
 ## Revision and ETag
 
 The resource of a scope has one revision. The revision changes:

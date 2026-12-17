@@ -280,3 +280,31 @@ func TestUnitListStateFilterPageToken(t *testing.T) {
 		t.Errorf("token with the same filter: status = %d, units = %d, want 200 and 1", code, len(next.Units))
 	}
 }
+
+func TestUnitJobStates(t *testing.T) {
+	t.Parallel()
+
+	entries := lockCombinationEntries()
+	early, late := stateTimes()[0], stateTimes()[1]
+	entries[0] = entries[0].WithJobWaits(early, late).WithRunningSince(late)
+	handler := newStateHandler(t, entries)
+	want := []stateBody{
+		{State: "awaiting-approval", Since: late.Format(time.RFC3339)},
+		{State: "running", Since: late.Format(time.RFC3339)},
+		{State: "queued", Since: early.Format(time.RFC3339)},
+	}
+
+	for _, state := range []string{"queued", "awaiting-approval", "running"} {
+		code, page := getPageFrom(t, handler, "acme", "state="+state)
+		if code != http.StatusOK || len(page.Units) != 1 || !slices.Equal(page.Units[0].States, want) {
+			t.Fatalf("state=%s: %d, units %v, want one unit with %v", state, code, page.Units, want)
+		}
+	}
+
+	rec := authorizedGet(t, handler, "/api/dustpan/v1/namespaces/-/units/wsp-1-neither", "test-token")
+	var unit unitBody
+	err := json.Unmarshal(rec.Body.Bytes(), &unit)
+	if err != nil || rec.Code != http.StatusOK || !slices.Equal(unit.States, want) {
+		t.Fatalf("get waiting unit: %d, %s, error %v", rec.Code, rec.Body, err)
+	}
+}

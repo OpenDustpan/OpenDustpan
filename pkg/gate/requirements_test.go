@@ -167,3 +167,16 @@ func TestDefaultRequirementsFailClosed(t *testing.T) {
 		}
 	}
 }
+
+func TestDefaultRequirementsRefusesOrphanUserIDsBeforeMerge(t *testing.T) {
+	t.Parallel()
+
+	broken := def(gate.CollectionScope("acme", "prod"), 1, 1)
+	broken.Approvers.UserIDs = []string{"prn-bo"}
+
+	// A merge with the namespace default would discard the only restriction.
+	got, err := gate.DefaultRequirements([]gate.ApprovalDefault{def(gate.NamespaceScope("acme"), 1, 2), broken})
+	if !errors.Is(err, gate.ErrUnavailable) || len(got) != 0 {
+		t.Fatalf("DefaultRequirements = %+v, %v, want no requirements and ErrUnavailable", got, err)
+	}
+}

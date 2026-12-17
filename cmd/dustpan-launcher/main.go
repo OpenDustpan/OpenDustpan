@@ -23,6 +23,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/launcher/session"
 	"opendustpan.org/opendustpan/pkg/launcher/stepchild"
 	"opendustpan.org/opendustpan/pkg/runner"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // version is the release of the build, set with -ldflags.
@@ -58,7 +59,7 @@ func launch(argv []string, stderr io.Writer) launcher.ExitCode {
 
 	// The proxy mode has its own command line, so it is chosen by its name
 	// before any parse of the modes of the steps: the coordinator starts it
-	// with --listen only, and no flag of another mode reaches it.
+	// with --listen and, optionally, the TLS flags.
 	if len(argv) > 1 && argv[1] == proxyModeName {
 		return launchProxy(argv, stderr, log)
 	}
@@ -214,9 +215,9 @@ func runModeWith(args *launcher.Args, log *slog.Logger, runPhase phaseFunc, prob
 		close(stop)
 	}()
 
-	transport, err := newTransport(args.Server)
+	transport, err := launcherTransport(args)
 	if err != nil {
-		log.Error("read the server URL", slog.Any("error", err))
+		log.Error("configure the server connection", slog.Any("error", err))
 
 		return launcher.ExitUsage
 	}
@@ -408,4 +409,12 @@ func stepUserOf(args *launcher.Args) *runner.StepUser {
 	}
 
 	return &runner.StepUser{UID: args.StepUser.UID, GID: args.StepUser.GID}
+}
+
+func launcherTransport(args *launcher.Args) (*httpTransport, error) {
+	policy, err := tlspolicy.New(args.AllowTLS12, args.TLS12Destinations)
+	if err != nil {
+		return nil, fmt.Errorf("--tls12-destinations: %w", err)
+	}
+	return newTransport(args.Server, policy)
 }

@@ -35,6 +35,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 const (
@@ -216,6 +217,7 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 	})
 
 	client, err := oauth.NewLazy(oauth.Config{
+		TLS:        tlspolicy.Policy{},
 		HTTPClient: idp.Client(), Now: clock.Now, Issuer: idp.Issuer(), ClientID: "dustpan",
 		ClientSecret: "client-secret-for-tests", RedirectURL: signInCallback, Scopes: []string{"profile", "email"},
 	})
@@ -278,7 +280,12 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 	}
 
 	gates, err := gate.NewConfigService(gate.ConfigServiceConfig{
-		Store: st, Namespaces: namespaces, Approvers: testApprovers{}, Engine: engine, Now: clock.Now,
+		Store:      st,
+		Namespaces: namespaces,
+		Approvers:  testApprovers{},
+		Users:      testApprovers{},
+		Engine:     engine,
+		Now:        clock.Now,
 	})
 	if err != nil {
 		t.Fatalf("gate config service: %v", err)

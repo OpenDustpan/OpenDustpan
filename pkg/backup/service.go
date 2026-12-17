@@ -103,9 +103,8 @@ type Manifest struct {
 	// by the stable namespace ID: one entry per unique release file with its
 	// SHA-256 content key, its size, and the release and version that name
 	// it. A restore checks each named file against its content key before it
-	// makes any of them visible. The key is written by every backup of this
-	// change: null means a backup from before registry file copy, and the
-	// restore then warns that the files are absent.
+	// makes any of them visible. Every backup writes the object, even
+	// when there are no files.
 	RegistryFiles map[string]RegistryFileSection `json:"registryFiles"`
 }
 
@@ -498,6 +497,17 @@ func (s *Service) Get(ctx context.Context, id ID) (Record, error) {
 	}
 
 	return record, nil
+}
+
+// Status returns the backup and the number of recorded claim expiries.
+// A release adds none. A backup created without an operation has zero.
+func (s *Service) Status(ctx context.Context, id ID) (Record, int64, error) {
+	record, count, err := s.registry.GetBackupStatus(ctx, id)
+	if err != nil {
+		return Record{}, 0, fmt.Errorf("get the status of backup %s: %w", id, err)
+	}
+
+	return record, count, nil
 }
 
 // RequireSucceeded returns ErrStillRunning for a backup that runs and
@@ -2226,6 +2236,9 @@ func parseManifest(id ID, data []byte) (Manifest, error) {
 		)
 	case manifest.ID != id:
 		return Manifest{}, fmt.Errorf("backup %s holds a manifest of %s: %w", id, manifest.ID, ErrCorrupt)
+	case manifest.RegistryFiles == nil:
+		return Manifest{}, fmt.Errorf("backup %s does not have the registryFiles object: %w, run %s again",
+			id, ErrCorrupt, backupCreateHint)
 	}
 
 	// The kind is a claim, and an unknown value is not valid. There is no

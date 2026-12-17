@@ -440,6 +440,7 @@ func runMirrorHTTPOnStore(t *testing.T, cli e2e.Install, store e2e.Store) {
 	}
 
 	mirrorRefusals(ctx, t, env, base)
+	checkProviderLifecycle(t, api, base, good, doc.Body)
 }
 
 // mirrorRefusals proves the mirror answers 404 for a host other than the

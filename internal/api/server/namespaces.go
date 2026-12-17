@@ -486,8 +486,10 @@ func (h *Handler) openNamespaceCursor(
 		return "", errNamespaceCursor
 	}
 
+	// Strict decoding still ignores CR and LF. The seal authenticates the
+	// bytes, so also require the exact text that sealNamespaceCursor emits.
 	sealed, err := base64.RawURLEncoding.Strict().DecodeString(cursor)
-	if err != nil {
+	if err != nil || base64.RawURLEncoding.EncodeToString(sealed) != cursor {
 		return "", errNamespaceCursor
 	}
 

@@ -247,14 +247,22 @@ func journalReporterOf(store namespace.Store) serverapi.JournalReporter {
 	return reporter
 }
 
+// IPAllowlistLock reports whether the switch is on and whether it is locked.
+// It exposes neither the list nor a stored value.
+func (l ipAllowlistLockStatic) IPAllowlistLock() serverapi.IPAllowlistLock {
+	value, locked := l.Lookup(ipallow.SettingEnabled)
+
+	return serverapi.IPAllowlistLock{On: value.Value == envTrue, Locked: locked}
+}
+
 // LockEntry uses the same static layer as the installation settings.
 func (l ipAllowlistLockStatic) LockEntry(name namespace.Name) (audit.Conditional, bool) {
-	value, locked := l.Lookup(ipallow.SettingEnabled)
-	if !locked {
+	lock := l.IPAllowlistLock()
+	if !lock.Locked {
 		var none audit.Conditional
 		return none, false
 	}
-	rec := ipallow.LockEntry(value.Value == envTrue, name)
+	rec := ipallow.LockEntry(lock.On, name)
 	rec.Entry.Channel = audit.ChannelAPI
 	return rec, true
 }

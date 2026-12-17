@@ -701,7 +701,7 @@ func checkReady(ctx context.Context, t *testing.T, env *e2e.Env) {
 }
 
 // checkReadyWithoutDatabase proves a stopped database turns /health/ready to
-// 503 with the check name only while /health/live stays 204, and that
+// 503 with only check names while /health/live stays 204, and that
 // starting the database again turns /health/ready to 200 again. The binary
 // server and the in-process server both reach PostgreSQL through a TCP proxy,
 // so pausing the proxy stops the database for that server only. The proxy
@@ -872,7 +872,7 @@ func waitReadyStatus(ctx context.Context, env *e2e.Env, want int) (int, string, 
 	)
 }
 
-// checkStoppedBody proves a 503 readiness body names the store check only,
+// checkStoppedBody proves a 503 readiness body names the store and chain-gate checks,
 // with no driver text. The blob store stays healthy, so the body must not
 // name it.
 func checkStoppedBody(status int, body string) error {
@@ -929,8 +929,8 @@ func checkStoppedFields(body string) error {
 		return fmt.Errorf("%w: GET %s body %q is not JSON: %w", errUnexpected, healthReadyPath, body, err)
 	}
 
-	if doc.Status != "unavailable" || !slices.Equal(doc.Failed, []string{"store"}) {
-		return fmt.Errorf("%w: GET %s body %q, want status unavailable and failed [store]",
+	if doc.Status != "unavailable" || !slices.Equal(doc.Failed, []string{"store", "chain-gate"}) {
+		return fmt.Errorf("%w: GET %s body %q, want status unavailable and failed [store chain-gate]",
 			errUnexpected, healthReadyPath, body)
 	}
 
@@ -939,6 +939,11 @@ func checkStoppedFields(body string) error {
 	}
 
 	for _, component := range doc.Components {
+		if component.Name == "api" && !slices.Equal(component.Failed, doc.Failed) {
+			return fmt.Errorf("%w: GET %s api failed %v, want %v",
+				errUnexpected, healthReadyPath, component.Failed, doc.Failed)
+		}
+
 		if component.Status != "unavailable" || !slices.Contains(component.Failed, "store") {
 			return fmt.Errorf("%w: GET %s component %q is %q with failed %v, want unavailable with store",
 				errUnexpected, healthReadyPath, component.Name, component.Status, component.Failed)
@@ -2911,6 +2916,7 @@ func exportHidesSecrets(r e2e.Result) error {
 // auditListItem is one entry of GET /api/audit/entries, with the fields
 // the check below needs.
 type auditListItem struct {
+	TokenID    string `json:"tokenID"`
 	Sequence   int64  `json:"sequence"`
 	Subject    string `json:"subject"`
 	Action     string `json:"action"`
@@ -2930,6 +2936,8 @@ type auditListItem struct {
 	// PrincipalKind is the kind of the principal record that acted.
 	PrincipalKind string `json:"principalKind"`
 	JobID         string `json:"jobID"`
+
+	Changes []e2eAuditChange `json:"changes"`
 }
 
 // checkUnitObjectIDs fails the test unless each successful entry on a unit

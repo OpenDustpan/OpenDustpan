@@ -58,6 +58,9 @@ type Change struct {
 // collection in a row may be out of date, and the entry has none.
 func (c Change) Entry() Entry {
 	return Entry{
+		runningSince:  time.Time{},
+		queuedSince:   time.Time{},
+		approvalSince: time.Time{},
 		LastRelease:   nil,
 		ManualLock:    nil,
 		LastChanged:   c.At,
@@ -290,4 +293,20 @@ func ReplayAt(changes []Change, at time.Time) []Entry {
 	})
 
 	return entries
+}
+
+// VersionRecord links a version to its predecessor and its plan, without state content.
+type VersionRecord struct {
+	VersionID       string `json:"id"`
+	ParentVersionID string `json:"parent"`
+	BaseVersionID   string `json:"base"`
+	ClaimID         string `json:"claim"`
+	JobID           string `json:"job"`
+	FinalizedAtMs   int64  `json:"finalizedAtMs"`
+}
+
+// VersionReader returns up to 100 finalized versions through at, newest first.
+// A missing unit or one outside ns has an empty history.
+type VersionReader interface {
+	VersionHistory(ctx context.Context, ns namespace.Name, unitID string, at time.Time) ([]VersionRecord, error)
 }

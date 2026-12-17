@@ -38,9 +38,10 @@ func requireFields(data []byte, required, notNull []string) error {
 
 // Capabilities is a schema of the API description.
 type Capabilities struct {
-	ApiVersion       string           `json:"apiVersion"`
-	InstallationKind *string          `json:"installationKind,omitempty"`
-	StateWriteGates  *StateWriteGates `json:"stateWriteGates,omitempty"`
+	ApiVersion             string           `json:"apiVersion"`
+	AuditSinkMaxLagSeconds *int64           `json:"auditSinkMaxLagSeconds,omitempty"`
+	InstallationKind       *string          `json:"installationKind,omitempty"`
+	StateWriteGates        *StateWriteGates `json:"stateWriteGates,omitempty"`
 }
 
 // UnmarshalJSON checks that the required members are there.
@@ -118,6 +119,7 @@ const (
 	ErrorCodeBackupTooManyUnverified               ErrorCode = "backup.too-many-unverified"
 	ErrorCodeBreakGlassNotFound                    ErrorCode = "break-glass.not-found"
 	ErrorCodeBreakGlassSelfReview                  ErrorCode = "break-glass.self-review"
+	ErrorCodeClaimEnded                            ErrorCode = "claim.ended"
 	ErrorCodeCollectionAlreadyExists               ErrorCode = "collection.already-exists"
 	ErrorCodeCollectionChanged                     ErrorCode = "collection.changed"
 	ErrorCodeCollectionInvalidName                 ErrorCode = "collection.invalid-name"
@@ -142,6 +144,7 @@ const (
 	ErrorCodeGateApproversGroupMissing             ErrorCode = "gate.approvers-group-missing"
 	ErrorCodeGateApproversUnmet                    ErrorCode = "gate.approvers-unmet"
 	ErrorCodeGateApproversUserInvalid              ErrorCode = "gate.approvers-user-invalid"
+	ErrorCodeGateApproversUserMissing              ErrorCode = "gate.approvers-user-missing"
 	ErrorCodeGateDenied                            ErrorCode = "gate.denied"
 	ErrorCodeGateFinal                             ErrorCode = "gate.final"
 	ErrorCodeGateInvalid                           ErrorCode = "gate.invalid"
@@ -273,6 +276,7 @@ const (
 	ErrorCodeNamespaceUnavailable                  ErrorCode = "namespace.unavailable"
 	ErrorCodeOutputSharingConflict                 ErrorCode = "output-sharing.conflict"
 	ErrorCodeOutputSharingNotFound                 ErrorCode = "output-sharing.not-found"
+	ErrorCodeOutputSharingRateLimited              ErrorCode = "output-sharing.rate-limited"
 	ErrorCodePasswordBlocked                       ErrorCode = "password.blocked"
 	ErrorCodePasswordForm                          ErrorCode = "password.form"
 	ErrorCodePasswordLettersAndDigits              ErrorCode = "password.letters-and-digits"
@@ -340,6 +344,8 @@ const (
 	ErrorCodeRegistrySpoolsBusy                    ErrorCode = "registry.spools-busy"
 	ErrorCodeRegistryTooLarge                      ErrorCode = "registry.too-large"
 	ErrorCodeRegistryVersionExists                 ErrorCode = "registry.version-exists"
+	ErrorCodeRegistryVersionRevoked                ErrorCode = "registry.version-revoked"
+	ErrorCodeRegistryYankUnsupported               ErrorCode = "registry.yank-unsupported"
 	ErrorCodeRequestBodyInvalid                    ErrorCode = "request.body-invalid"
 	ErrorCodeRequestBodyTooLarge                   ErrorCode = "request.body-too-large"
 	ErrorCodeRequestContentTypeUnsupported         ErrorCode = "request.content-type-unsupported"
@@ -437,9 +443,11 @@ const (
 	ErrorCodeStackResourceNotFound                 ErrorCode = "stack.resource-not-found"
 	ErrorCodeStackRevealPathTooLong                ErrorCode = "stack.reveal-path-too-long"
 	ErrorCodeStackStateTooComplex                  ErrorCode = "stack.state-too-complex"
+	ErrorCodeStateVersionBaseSuperseded            ErrorCode = "state-version.base-superseded"
 	ErrorCodeStateVersionBudgetTooSmall            ErrorCode = "state-version.budget-too-small"
 	ErrorCodeStateVersionBusy                      ErrorCode = "state-version.busy"
 	ErrorCodeStateVersionChecksumMismatch          ErrorCode = "state-version.checksum-mismatch"
+	ErrorCodeStateVersionInstanceConflict          ErrorCode = "state-version.instance-conflict"
 	ErrorCodeStateVersionInvalid                   ErrorCode = "state-version.invalid"
 	ErrorCodeStateVersionLineageMismatch           ErrorCode = "state-version.lineage-mismatch"
 	ErrorCodeStateVersionNotFound                  ErrorCode = "state-version.not-found"
@@ -449,6 +457,7 @@ const (
 	ErrorCodeStateVersionTooComplex                ErrorCode = "state-version.too-complex"
 	ErrorCodeStateVersionTooLarge                  ErrorCode = "state-version.too-large"
 	ErrorCodeStateVersionUploadDenied              ErrorCode = "state-version.upload-denied"
+	ErrorCodeStateVersionWholeUnitLocked           ErrorCode = "state-version.whole-unit-locked"
 	ErrorCodeStateBadPath                          ErrorCode = "state.bad-path"
 	ErrorCodeStateReadTimeout                      ErrorCode = "state.read-timeout"
 	ErrorCodeStoreFailoverSettingInvalid           ErrorCode = "store.failover-setting-invalid"

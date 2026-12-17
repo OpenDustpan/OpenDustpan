@@ -1227,6 +1227,7 @@ type RegistryRelease struct {
 	ArchivesJson    string
 	PublishedAtMs   int64
 	StoredFilesJson string
+	ReleaseState    string
 }
 
 type Restore struct {
@@ -1515,6 +1516,9 @@ type StateVersion struct {
 	ClientEncrypted   pgtype.Bool
 	ReceivedMd5       []byte
 	ReceivedSize      int64
+	ParentVersionID   string
+	BaseVersionID     string
+	ClaimID           string
 }
 
 type StoreCheck struct {

@@ -452,7 +452,7 @@ func sqliteWorkspaceBackupTables() []sqliteBackupTable {
 				"origin_job",
 				"client_encrypted",
 				"received_md5",
-				"received_size",
+				"received_size", "parent_version_id", "base_version_id", "claim_id",
 			},
 		},
 	}

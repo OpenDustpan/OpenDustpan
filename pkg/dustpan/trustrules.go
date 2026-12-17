@@ -1,16 +1,19 @@
 package dustpan
 
 import (
+	"context"
 	"crypto/x509"
 	"fmt"
 	"net/http"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/trustrules"
 	"opendustpan.org/opendustpan/internal/metrics"
 	"opendustpan.org/opendustpan/internal/trustkeys"
 	"opendustpan.org/opendustpan/internal/trustrulesvc"
 	"opendustpan.org/opendustpan/pkg/egress"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/trustrule"
 )
@@ -54,12 +57,30 @@ func trustRuleEgress(cfg *settings) egress.Rules {
 	return egress.Rules{Allow: nil, LoopbackForTests: cfg.trustRules.loopback}
 }
 
+// trustWriteAuthorizer records the namespace refusal even for a caller
+// outside HTTP. The handler records principal and reach refusals separately.
+type trustWriteAuthorizer struct {
+	identity.Authorizer
+
+	recorder *refusal.Recorder
+}
+
+func (a trustWriteAuthorizer) Authorize(
+	ctx context.Context, caller identity.Principal, action identity.Action, obj identity.Object,
+) error {
+	if action == identity.ActionNamespaceManageTrustRules {
+		return a.recorder.Authorize(ctx, nil, caller, action, obj)
+	}
+
+	return a.Authorizer.Authorize(ctx, caller, action, obj)
+}
+
 // newTrustRuleService builds the trust rule service. When the server has an
 // issuer, the service asks it whether an issuer URL is one that this
 // installation signs for itself, so a rule never trusts the issuer of the
 // server.
 func newTrustRuleService(
-	svc services, cfg *settings, policies *session.Policies,
+	svc services, cfg *settings, policies *session.Policies, onFailure func(),
 ) (*trustrulesvc.Service, error) {
 	principals, ok := cfg.namespaceStore.(trustrulesvc.Principals)
 	if !ok {
@@ -94,9 +115,25 @@ func newTrustRuleService(
 		sessionPolicy = policies
 	}
 
+	if cfg.authorizer == nil {
+		return nil, fmt.Errorf("%w: trust rule authorizer", trustrule.ErrMissingDependency)
+	}
+
+	entries, err := auditStoreOf(cfg)
+	if err != nil {
+		return nil, err
+	}
+	recorder, err := refusal.New(cfg.authorizer, entries, svc.namespaces, cfg.logger, onFailure)
+	if err != nil {
+		return nil, fmt.Errorf("trust write recorder: %w", err)
+	}
+	authz := trustWriteAuthorizer{
+		Authorizer: cfg.authorizer, recorder: recorder.WithLimiter(cfg.denialLimiter).WithSurface("trustrules"),
+	}
+
 	ruleSvc, err := trustrulesvc.NewService(trustrulesvc.Config{
 		Bundles: bundles, Sessions: sessionPolicy,
-		Store: cfg.trustRules.store, Namespaces: svc.namespaces, Principals: principals, Authorizer: cfg.authorizer,
+		Store: cfg.trustRules.store, Namespaces: svc.namespaces, Principals: principals, Authorizer: authz,
 		Reach:            reach,
 		InstallationURLs: []string{cfg.publicURL}, OwnIssuer: own,
 		CheckURL: func(raw string) error { return rules.CheckURL(raw, egress.HTTPSOnly) },
@@ -119,7 +156,7 @@ func newTrustRuleHandler(
 		return nil, err
 	}
 
-	ruleSvc, err := newTrustRuleService(svc, cfg, policies)
+	ruleSvc, err := newTrustRuleService(svc, cfg, policies, onFailure)
 	if err != nil {
 		return nil, err
 	}
@@ -189,7 +226,9 @@ func newExchanger(svc services, cfg *settings, exchanges trustrule.ExchangeStore
 		own = svc.issuer
 	}
 
-	keys := trustkeys.New(trustkeys.Config{Rules: trustRuleEgress(cfg), RootCAs: cfg.trustRules.cas, Now: cfg.now})
+	keys := trustkeys.New(
+		trustkeys.Config{TLS: cfg.tlsPolicy, Rules: trustRuleEgress(cfg), RootCAs: cfg.trustRules.cas, Now: cfg.now},
+	)
 
 	x, err := trustrulesvc.NewExchanger(trustrulesvc.ExchangeConfig{
 		Rules: cfg.trustRules.store, Exchanges: exchanges, Namespaces: svc.namespaces, Principals: principals,

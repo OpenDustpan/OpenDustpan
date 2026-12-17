@@ -171,6 +171,11 @@ the create. The value is a time in RFC 3339 format:
 {"subject":"principal:prn-...","role":"auditor","expiresAt":"2027-01-15T09:00:00Z"}
 ```
 
+Use two digits for the hour and a period before fractional seconds, with 1 to
+9 digits. A numeric
+offset has hours from 00 to 23 and minutes from 00 to 59. For example,
+`2027-01-15T10:00:00.500+01:00` is `2027-01-15T09:00:00.500Z`.
+
 The time must be later than the server time, and at most 366 days after it.
 Any other value, for example a past time, an empty string or a number, gets
 `400`. A grant with no `expiresAt` has no expiry. The answer of the create and
@@ -180,10 +185,10 @@ the grant list show `expiresAt` for a grant that has one.
   each request, so the end does not wait for the sweep. A grant that has its
   exact expiry time gives no access. The call of the holder gets `403` with the
   code `access.denied`.
-- A sweep of the server runs each minute. It ends each expired grant: it sets
-  the end time of the grant to its expiry time, and writes one audit entry that
-  holds the count and the IDs of the grants. The sweep ends at most 500 grants
-  in each run. The grant stays in the records, and the access review shows it.
+- The server checks for expired grants each minute and ends up to 500 per run.
+  For each grant it ends, the server sets the end time to the expiry time and
+  writes a separate audit entry with the grant ID, subject, role and object.
+  The grant stays in the records, and the access review shows it.
 - Until the sweep ends it, an expired grant stays in the grant list. Read its
   `expiresAt` to see that it gives no access.
 - A revoke before the expiry keeps its own end time. The sweep does not change
