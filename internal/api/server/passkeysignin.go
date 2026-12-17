@@ -265,6 +265,8 @@ func (h *Handler) finishPasskeySignIn(w http.ResponseWriter, r *http.Request, _ 
 	// characters, before the ceremony ends, and it does not rely on the
 	// check of the service. An empty reason passes here: only the service
 	// knows whether the account is a break-glass account that needs one.
+	// This refusal does not count as a failed sign-in: the begin budget of
+	// the address limits the retries, and the passkey was not checked.
 	if req.Reason != "" && audit.ValidateReason(req.Reason) != nil {
 		h.refusePasskeySignIn(w, r, "reason not valid", errBreakGlassReason)
 
