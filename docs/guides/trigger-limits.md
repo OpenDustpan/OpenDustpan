@@ -9,7 +9,7 @@ A namespace administrator can [save a trigger](run-triggers.md) on a stack or wo
 
 Each saved trigger counts, even when it is off. To free a slot, delete a trigger. To free a follower slot, you can also move a trigger to another source.
 
-If a save would exceed a limit, the server answers 422 with `trigger.invalid` and the limit in the message. A refused move leaves the old source in place. A loop gives [a separate error](run-triggers.md#a-loop-of-units).
+If a save would exceed a limit, the server answers 422 with `trigger.invalid` and the limit in the message. A refused move leaves the old source in place. The audit log keeps a `denied` entry with the action `unit:manage` and the limit that refused the save. A loop gives [a separate error](run-triggers.md#a-loop-of-units).
 
 ## Change a limit
 
