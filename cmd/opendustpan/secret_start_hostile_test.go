@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/logsink"
 	"opendustpan.org/opendustpan/pkg/logsink/webhook"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // The tests in this file drive the start path of each secret setting, as if
@@ -46,7 +47,7 @@ func secretStarts() []secretStart {
 			func(t *testing.T, lookup func(string) (string, bool)) (string, error) {
 				t.Helper()
 
-				return startWebhookSecret(t, auditSinkConfig(nil, lookup, nil))
+				return startWebhookSecret(t, auditSinkConfig(tlspolicy.Policy{}, nil, lookup, nil))
 			},
 		},
 		{
@@ -54,7 +55,7 @@ func secretStarts() []secretStart {
 			func(t *testing.T, lookup func(string) (string, bool)) (string, error) {
 				t.Helper()
 
-				cfg := auditSinkConfig(nil, lookup, nil)
+				cfg := auditSinkConfig(tlspolicy.Policy{}, nil, lookup, nil)
 				cfg.setting = errLogSink
 				cfg.secretEnv, cfg.secretFileEnv = logWebhookSecretEnvVar, logWebhookSecretFileEnvVar
 
@@ -132,7 +133,7 @@ func startWebhookSecret(t *testing.T, cfg sinkConfig) (string, error) {
 	t.Cleanup(srv.Close)
 
 	cfg.rules = egress.Rules{Allow: nil, LoopbackForTests: true}
-	cfg.options = egresshttp.Options{RootCAs: serverPool(t, srv), Resolver: nil}
+	cfg.options = egresshttp.Options{TLS: tlspolicy.Policy{}, RootCAs: serverPool(t, srv), Resolver: nil}
 
 	sink, err := openWebhookSink(srv.URL+"/hook", cfg)
 	if err != nil {

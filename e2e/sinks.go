@@ -31,6 +31,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/logsink/otlp"
 	"opendustpan.org/opendustpan/pkg/logsink/syslog"
 	"opendustpan.org/opendustpan/pkg/logsink/webhook"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // The audit sink receivers of the suite. They run in the test process and
@@ -301,7 +302,7 @@ func (r *AuditReceivers) Sinks(tb testing.TB) []audit.ShipSink {
 	roots := r.certPool(tb)
 	rules := egress.Rules{Allow: nil, LoopbackForTests: true}
 	client := egresshttp.ClientWith(rules, egress.NoRedirect, egress.HTTPSOnly,
-		egresshttp.Options{RootCAs: roots, Resolver: nil})
+		egresshttp.Options{TLS: tlspolicy.Policy{}, RootCAs: roots, Resolver: nil})
 
 	tb.Cleanup(client.CloseIdleConnections)
 

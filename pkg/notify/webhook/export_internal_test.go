@@ -10,6 +10,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/egress/egresshttp"
 	"opendustpan.org/opendustpan/pkg/egress"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // errNotTransport reports a test server whose client has no *http.Transport.
@@ -21,7 +22,7 @@ var errNotTransport = errors.New("the test server client has no *http.Transport"
 // the trust roots only. This file is part of the tests, so no production
 // build holds the replacement.
 func NewForTest(srv *httptest.Server, now func() time.Time) (*Sender, error) {
-	c := egresshttp.Client(egress.NoRedirect, egress.HTTPSOnly)
+	c := egresshttp.Client(egress.NoRedirect, egress.HTTPSOnly, tlspolicy.Policy{})
 
 	base, ok := srv.Client().Transport.(*http.Transport)
 	if !ok {
@@ -64,7 +65,7 @@ func (u urlChecked) CloseIdleConnections() {
 // connection stands for a name that resolves to a refused address, and the
 // test needs no DNS. This file is part of the tests.
 func NewDialGuardedForTest(now func() time.Time) *Sender {
-	c := egresshttp.Client(egress.NoRedirect, egress.HTTPSOnly)
+	c := egresshttp.Client(egress.NoRedirect, egress.HTTPSOnly, tlspolicy.Policy{})
 
 	dialer := new(net.Dialer)
 	dialer.Control = egresshttp.Control

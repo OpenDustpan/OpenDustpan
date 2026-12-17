@@ -933,3 +933,41 @@ func settingsScenarios() map[string]headertest.Scenario {
 		"updateNamespaceSettings": scenario(http.MethodPatch, settingsNSURL, `{"test.nsLimit":9}`),
 	}
 }
+
+// TestSettingsPatchExactETag checks that a different spelling of the current
+// revision cannot authorize a change, even when it parses to the same integer.
+func TestSettingsPatchExactETag(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		tag  string
+		seed bool
+	}{
+		{`"+0"`, false},
+		{`"-0"`, false},
+		{`"00"`, false},
+		{`"+1"`, true},
+		{`"01"`, true},
+	} {
+		t.Run(tc.tag, func(t *testing.T) {
+			t.Parallel()
+			e := newSettingsEnv(t, nil)
+			if tc.seed {
+				wantSettingsStatus(t, e.patch(t, settingsURL, `"0"`, `{"test.label":"blue"}`), http.StatusOK)
+			}
+			before := e.do(t, getCall(settingsURL))
+			wantSettingsStatus(t, before, http.StatusOK)
+			const body = `{"test.label":"red"}`
+			refused := e.patch(t, settingsURL, tc.tag, body)
+			wantSettingsStatus(t, refused, http.StatusBadRequest)
+			if !strings.Contains(refused.body, `"errorCode":"request.if-match-invalid"`) {
+				t.Fatalf("invalid tag: %s", refused.body)
+			}
+			after := e.do(t, getCall(settingsURL))
+			wantSettingsStatus(t, after, http.StatusOK)
+			if after.header.Get("ETag") != before.header.Get("ETag") || after.body != before.body {
+				t.Fatal("refusal changed settings or revision")
+			}
+			wantSettingsStatus(t, e.patch(t, settingsURL, before.header.Get("ETag"), body), http.StatusOK)
+		})
+	}
+}

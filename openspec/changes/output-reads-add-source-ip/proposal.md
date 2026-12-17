@@ -31,7 +31,7 @@ Evidence for the claims above:
 ## What Changes
 
 - Denied output-read audit entries carry SourceIP, UserAgent and RequestID.
-- Denial audit writes for output reads go through refusal.Recorder with its limiter.
+- Personal HTTP denials go through refusal.Recorder with its limiter. Job denials keep the budget and checked append from #4123. Both use the same observed request fields.
 
 Out of scope:
 

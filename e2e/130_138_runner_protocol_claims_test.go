@@ -101,17 +101,13 @@ func runnerLoopScenario(t *testing.T, env *e2e.Env) {
 	// Allow the request to reach the server before dispatch.
 	<-time.NewTimer(200 * time.Millisecond).C
 	jobID := startLoopJob(t, env)
-	maxWait := time.Second
-	if env.HAEnabled() {
-		maxWait = loopPollWait
-	}
-	claimCtx, stopClaim := context.WithTimeout(t.Context(), maxWait)
-	defer stopClaim()
-	select {
-	case <-rec.claimed:
-	case <-claimCtx.Done():
-		t.Errorf("no claim within %s of dispatch", maxWait)
-	}
+	// The step waits for the end of the loop and not for a time after the
+	// dispatch. The claim of the poll that the start wakes takes many
+	// database round trips, so its time follows the load of the host and not
+	// the wake. The handler tests of the wake set the fallback timer of the
+	// poll above the wait of the poll, so that only the start signal can give
+	// the work there. Here, rec.check requires the work of jobID, and
+	// loopLimit bounds the loop.
 	if err := <-done; err != nil {
 		t.Fatalf("Run = %v, want nil after the context ends", err)
 	}
@@ -159,16 +155,54 @@ func runClaimLoop(t *testing.T, env *e2e.Env, rn loopRunner, rec *loopRecorder) 
 func joinLoopRunner(t *testing.T, env *e2e.Env, rec *loopRecorder, poolID string) loopRunner {
 	t.Helper()
 
-	var token string
+	token := makeLoopToken(t, env, poolID)
+	resp, priv := sendLoopJoin(t, env, rec, poolID, token.Token)
+	if resp.Status != http.StatusOK {
+		t.Fatalf("join = %d, want 200", resp.Status)
+	}
 
+	var joined protocol.JoinResponse
+	if err := json.Unmarshal(resp.Body, &joined); err != nil || joined.Runner == "" {
+		t.Fatalf("decode the join answer: %v", err)
+	}
+
+	return loopRunner{id: joined.Runner, key: priv, lease: joined.Lease.Std()}
+}
+
+type loopToken struct {
+	ID    string `json:"id"`
+	Token string `json:"token"`
+}
+
+func makeLoopToken(t *testing.T, env *e2e.Env, poolID string) loopToken {
+	t.Helper()
+
+	var token loopToken
 	env.APIStepA(t.Context(), t, e2e.APIStepSpec{
 		UserAgent: loopAgent, Name: "runner loop: make a join token", Method: http.MethodPost,
 		Path:   "/api/dustpan/v1/namespaces/" + e2e.Namespace + "/runner-pools/" + poolID + "/join-tokens",
 		Body:   "",
 		Want:   http.StatusCreated,
 		Scheme: "token",
-		Check:  func(body string) error { return decodeJoinToken(body, &token) },
+		Check: func(body string) error {
+			if err := json.Unmarshal([]byte(body), &token); err != nil || token.Token == "" || token.ID == "" {
+				return fmt.Errorf("%w: missing join token or ID", errRunnerLoop)
+			}
+
+			return nil
+		},
 	})
+
+	return token
+}
+
+func sendLoopJoin(
+	t *testing.T,
+	env *e2e.Env,
+	rec *loopRecorder,
+	poolID, token string,
+) (*session.Response, ed25519.PrivateKey) {
+	t.Helper()
 
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -196,32 +230,11 @@ func joinLoopRunner(t *testing.T, env *e2e.Env, rec *loopRecorder, poolID string
 	resp, err := joinClient.Send(t.Context(), &session.Request{
 		Method: http.MethodPost, Path: protocol.PathJoin, Body: raw, Header: nil,
 	})
-	if err != nil || resp.Status != http.StatusOK {
-		t.Fatalf("join = %+v, %v; want 200", resp, err)
+	if err != nil {
+		t.Fatalf("send join: %v", err)
 	}
 
-	var joined protocol.JoinResponse
-	if err := json.Unmarshal(resp.Body, &joined); err != nil || joined.Runner == "" {
-		t.Fatalf("decode the join answer: %v", err)
-	}
-
-	return loopRunner{id: joined.Runner, key: priv, lease: joined.Lease.Std()}
-}
-
-// decodeJoinToken puts the token field of the JSON body in token. The error
-// does not hold the body: the body holds the secret of the token.
-func decodeJoinToken(body string, token *string) error {
-	var doc struct {
-		Token string `json:"token"`
-	}
-
-	if err := json.Unmarshal([]byte(body), &doc); err != nil || doc.Token == "" {
-		return fmt.Errorf("%w: the join token answer has no token", errRunnerLoop)
-	}
-
-	*token = doc.Token
-
-	return nil
+	return resp, priv
 }
 
 // loopTicker is the Ticker of the loop in the step: each ticker has the
@@ -282,11 +295,11 @@ func (h httpTransport) Do(ctx context.Context, req *session.Request) (*session.R
 // each renewal and each heartbeat, and closes seen when the server answered
 // 200 to a renewal and to a heartbeat.
 type loopRecorder struct {
-	t                *testing.T
-	inner            httpTransport
-	runnerID         string
-	seen             chan struct{}
-	polling, claimed chan struct{}
+	t        *testing.T
+	inner    httpTransport
+	runnerID string
+	seen     chan struct{}
+	polling  chan struct{}
 
 	mu         sync.Mutex
 	works      []protocol.Work
@@ -302,7 +315,7 @@ func newLoopRecorder(t *testing.T, env *e2e.Env) *loopRecorder {
 
 	return &loopRecorder{
 		t: t, inner: httpTransport{base: env.URL, client: env.BrowserClient(t)}, runnerID: "",
-		seen: make(chan struct{}), polling: make(chan struct{}, 1), claimed: make(chan struct{}, 1),
+		seen: make(chan struct{}), polling: make(chan struct{}, 1),
 		mu: sync.Mutex{}, works: nil, renewals: 0, heartbeats: 0, unsigned: nil, refused: nil, closed: false,
 	}
 }
@@ -349,7 +362,6 @@ func signalLoop(ch chan<- struct{}) {
 func (r *loopRecorder) record(req *session.Request, resp *session.Response) {
 	switch {
 	case req.Path == protocol.PathPoll && resp.Status == http.StatusOK:
-		signalLoop(r.claimed)
 		var w protocol.Work
 		if json.Unmarshal(resp.Body, &w) == nil {
 			r.works = append(r.works, w)

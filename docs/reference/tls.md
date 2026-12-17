@@ -1,8 +1,8 @@
 # TLS versions
 
-The listener of OpenDustpan uses TLS 1.3 by default. Outgoing connections of the server
-accept TLS 1.2 or later until the release that applies the policy to them. An
-operator can allow TLS 1.2 on the listener with `--allow-tls12`. TLS 1.2 is the
+The listener of OpenDustpan uses TLS 1.3 by default. PostgreSQL, S3, LDAP, syslog and outgoing HTTP connections
+also require TLS 1.3 when they use TLS. Set `--allow-tls12` to allow TLS 1.2
+on these connections. TLS 1.2 is the
 lowest version. No setting allows TLS 1.1 or TLS 1.0.
 
 The server never retries a connection with TLS 1.2 by itself. A handshake that
@@ -20,7 +20,7 @@ them. A change takes effect at the next start of the server.
 
 | Setting | Flag | Variable | File key | Default |
 | --- | --- | --- | --- | --- |
-| Allow TLS 1.2 on the listener | `--allow-tls12` | `DUSTPAN_ALLOW_TLS12` | `tls.allowTLS12` | `false` |
+| Allow TLS 1.2 on all covered connections | `--allow-tls12` | `DUSTPAN_ALLOW_TLS12` | `tls.allowTLS12` | `false` |
 | Keys of destinations for TLS 1.2 | `--tls12-destinations` | `DUSTPAN_TLS12_DESTINATIONS` | `tls.tls12Destinations` | empty |
 
 The settings resource of the installation shows the effective value and the
@@ -30,13 +30,59 @@ source of each setting. Read it with `GET /api/dustpan/v1/settings`.
 
 | Setting | Connections |
 | --- | --- |
-| `--allow-tls12` | The listener of the server. |
-| `--tls12-destinations` | No connection yet. The server checks each key at start. A key does not change the listener. |
+| `--allow-tls12` | The listener, PostgreSQL, the S3 blob store, the S3 backup target, LDAP, syslog, outgoing HTTPS requests and the sign-in clients. |
+| `--tls12-destinations` | The listed PostgreSQL hosts, S3 endpoints, LDAP directories, syslog collectors, HTTPS destinations and sign-in providers. A key does not change the listener. |
 
-On the server, only the listener reads the TLS version policy. The
-destination key is checked at start, and no outgoing connection reads it yet.
-Each outgoing connection of the server accepts TLS 1.2 or later until the release that
-applies the policy to it.
+Each PostgreSQL host has its own key, including a fallback host.
+The version policy applies only to TLS connections.
+The HTTP policy covers webhooks, chat, audit and application log sinks,
+issuer requests, trust keys, CAS and GitHub. Each redirect needs its own
+match. A TLS exception gives no permission to reach a blocked address.
+
+The OpenID Connect and OAuth sign-in clients use the same policy for each
+request to a provider: the discovery, the key set, the token exchange and
+the user information. This covers the provider of `--oidc-issuer` and the
+providers that the API keeps. Add the `host:port` of a provider that speaks
+only TLS 1.2, for example `--tls12-destinations idp.corp.example:443`. With an
+HTTPS proxy, the key of a provider does not change the connection to the
+proxy, which needs TLS 1.3 or its own key.
+
+`opendustpan host create-temp-admin` opens the database with the same rule.
+It takes `--allow-tls12` and `--tls12-destinations`, with the same variables
+and file keys as `serve`. Give it the same values as the server.
+
+### PostgreSQL URLs that can fall back to plain text
+
+With `sslmode=prefer` and `sslmode=allow`, the database client also tries a
+connection without TLS. A URL with no `sslmode` gets `prefer`. With these
+modes, a TLS handshake that fails on the version can give a plain-text
+connection with no error. So `serve`, `host create-temp-admin` and the SDK
+refuse these URLs and stop before they open the database:
+
+```
+the database URL uses sslmode prefer for host db.example:5432, which can fall back to plain text.
+Set sslmode=verify-full in the database URL, with sslrootcert=<file> for a private CA.
+To accept a connection without verified TLS, set sslmode=disable, require or verify-ca
+```
+
+Set `sslmode=verify-full` in the database URL. For a private CA, add
+`sslrootcert=<file>`. The modes `verify-ca`, `require` and `disable` do not
+fall back, so the server accepts them, but they do not verify the server.
+
+When the URL names two or more hosts that require TLS 1.3, the database
+client does not say which host refused the version. The error then names
+each of these hosts. Add the key of the host that speaks only TLS 1.2.
+
+## Launcher and job proxy
+
+The [launcher](launcher.md) requires TLS 1.3 for calls to the server by
+default. Its own `--tls12-destinations` flag allows TLS 1.2 for an exact
+server address. Its `--allow-tls12` flag takes `true` or `false`.
+
+The job proxy requires TLS 1.3 by default. It matches the host and port
+of each upstream rule against the keys in its policy. A destination key
+never changes the connection from a step to the proxy. Only the setting
+for all connections allows TLS 1.2 on that listener.
 
 ## CLI connections
 

@@ -484,12 +484,26 @@ func OperationKey(id ID) string {
 	return OperationKeyPrefix + id.String()
 }
 
+// RegistryReader reads the backups table. Each read sees one snapshot.
+type RegistryReader interface {
+	// GetBackup returns the backup row id, or ErrNotFound.
+	GetBackup(ctx context.Context, id ID) (Record, error)
+	// GetBackupStatus returns the backup row id and the number of claim
+	// expiries that its operation recorded, read in one snapshot. A release
+	// of a claim adds no expiry. A row with no operation has zero. It
+	// returns ErrNotFound if id does not exist.
+	GetBackupStatus(ctx context.Context, id ID) (Record, int64, error)
+	// ListBackups returns every backup row, newest first.
+	ListBackups(ctx context.Context) ([]Record, error)
+}
+
 // Registry tracks the backups table: one row for each backup that this
 // installation made. Rows carry no fence: they describe the installation,
 // not one namespace. A backup in progress is a durable operation: its row
 // ends only through a write that carries the fence of its claim, so an
 // instance that lost the claim cannot change the row.
 type Registry interface {
+	RegistryReader
 	// CreateBackup stores r as it is. It returns ErrAlreadyExists if the ID
 	// is taken, and ErrAlreadyRunning when r is running and another backup of
 	// the installation is running: one backup runs at a time, across every
@@ -538,10 +552,6 @@ type Registry interface {
 	// stored and nothing changes. It returns ErrNotFound if id does not
 	// exist, and ErrNotRunning if the row is not running.
 	RecordBackupAttempt(ctx context.Context, f durable.StepFence, id ID, attempt string) error
-	// GetBackup returns the backup row id, or ErrNotFound.
-	GetBackup(ctx context.Context, id ID) (Record, error)
-	// ListBackups returns every backup row, newest first.
-	ListBackups(ctx context.Context) ([]Record, error)
 	// FailEndedBackups marks failed each running row whose operation ended
 	// failed or canceled without a finish write, for example after too many
 	// holders stopped. The error text is the last error of the operation. It

@@ -22,7 +22,7 @@ func TestDrainStopsTheLogStreams(t *testing.T) {
 		store:       nil,
 		blobs:       nil,
 		watch:       nil,
-		chainAdmits: nil,
+		chainSource: nil,
 		minimum:     nil,
 		writable:    nil,
 		timeout:     time.Second,

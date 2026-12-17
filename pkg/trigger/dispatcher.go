@@ -11,6 +11,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/runner"
 )
 
 // Versions tells the dispatcher which state version of a unit is the last
@@ -86,6 +87,9 @@ func NewDispatcher(cfg DispatcherConfig) (Dispatcher, error) {
 
 // Scheduled implements Dispatcher.
 func (d *dispatcher) Scheduled(ctx context.Context, ns namespace.Name, id ID, slot time.Time) (job.ID, error) {
+	// Defense in depth: IsSlot also refuses the zero time. This check does not
+	// rely on IsSlot or on load: it refuses a zero slot before the store read,
+	// also for a trigger that does not exist.
 	if slot.IsZero() {
 		return "", fmt.Errorf("%w: a schedule slot is not zero", ErrInvalid)
 	}
@@ -99,12 +103,21 @@ func (d *dispatcher) Scheduled(ctx context.Context, ns namespace.Name, id ID, sl
 		return "", fmt.Errorf("%w: trigger %s is not a schedule trigger", ErrInvalid, id)
 	}
 
+	// The frequency may have changed since the caller claimed the slot.
+	if !IsSlot(t, slot) {
+		return "", fmt.Errorf("%w: slot is outside the schedule of trigger %s", ErrInvalid, id)
+	}
+
 	return d.start(ctx, &t, startPlan{
-		actor: nil, key: ScheduleKey(id, slot), cause: "schedule slot " + slot.UTC().Format(time.RFC3339),
-		source: job.SourceSchedule, location: noLocation(),
+		version: "", actor: nil, key: ScheduleKey(id, slot), cause: "schedule slot " + slot.UTC().Format(time.RFC3339),
+		source: job.SourceSchedule, location: noLocation(), auditPoolRefusal: true,
 		request: RequestInfo{Channel: "", SourceIP: "", UserAgent: "", RequestID: ""},
 	})
 }
+
+// A failed final version check stops the event. An error from the starter
+// belongs only to that follower, even if it wraps ErrVersionMismatch.
+var errRecheckFinal = errors.New("recheck the final version")
 
 // Upstream implements Dispatcher.
 func (d *dispatcher) Upstream(ctx context.Context, applied Applied) ([]Outcome, error) {
@@ -112,21 +125,12 @@ func (d *dispatcher) Upstream(ctx context.Context, applied Applied) ([]Outcome, 
 		return nil, err
 	}
 
-	// Fail closed: without a source of state versions, nothing proves that the
-	// event names an apply.
-	if d.versions == nil {
-		return nil, fmt.Errorf("%w: this server has no source of final state versions", ErrVersionMismatch)
-	}
-
-	last, ok, err := d.versions.LastFinal(ctx, applied.Unit)
-	if err != nil {
-		return nil, fmt.Errorf("last final state version of %s: %w", applied.Unit, err)
-	}
-
-	// An event for a version that is not the last final version is stale or
-	// false: a newer version fires, and a version inside a run is no apply.
-	if !ok || last != applied.Version {
-		return nil, ErrVersionMismatch
+	// Defense in depth: start checks the version again before each follower,
+	// but that check runs only for a follower. This check does not rely on it:
+	// it refuses a stale or false event before the follower lookup, also for a
+	// unit that nothing follows.
+	if err := d.checkFinal(ctx, applied.Unit, applied.Version); err != nil {
+		return nil, err
 	}
 
 	followers, err := d.store.Followers(ctx, applied.Unit)
@@ -139,11 +143,41 @@ func (d *dispatcher) Upstream(ctx context.Context, applied Applied) ([]Outcome, 
 	for i := range followers {
 		t := followers[i]
 
+		// Defense in depth: the store returns only the followers of
+		// applied.Unit. A row with another source gets its own refusal. Else
+		// the version check of start reads the other unit, sees a mismatch and
+		// stops the later followers.
+		if t.Source != applied.Unit {
+			out = append(out, Outcome{
+				Trigger: t.ID, Job: "",
+				Err: fmt.Errorf("%w: trigger %s follows %s, not %s", ErrInvalid, t.ID, t.Source, applied.Unit),
+			})
+
+			continue
+		}
+
 		id, err := d.start(ctx, &t, startPlan{
-			actor: nil, key: UpstreamKey(t.ID, applied.Version), cause: "unit " + applied.Unit.ID + " applied",
-			source: job.SourceTrigger, location: noLocation(),
-			request: RequestInfo{Channel: "", SourceIP: "", UserAgent: "", RequestID: ""},
+			version:  applied.Version,
+			actor:    nil,
+			key:      UpstreamKey(t.ID, applied.Version),
+			cause:    "unit " + applied.Unit.ID + " applied",
+			source:   job.SourceTrigger,
+			location: noLocation(),
+			request:  RequestInfo{Channel: "", SourceIP: "", UserAgent: "", RequestID: ""},
+			// No person waits for the start, so the dispatcher writes the
+			// audit entry of a missing pool.
+			auditPoolRefusal: true,
 		})
+		if errors.Is(err, errRecheckFinal) {
+			// Earlier starts have already committed. Keep their outcomes, and
+			// give this follower and each later follower the error of the stop,
+			// so that the result names every follower.
+			for j := i; j < len(followers); j++ {
+				out = append(out, Outcome{Trigger: followers[j].ID, Job: "", Err: err})
+			}
+
+			return out, err
+		}
 		out = append(out, Outcome{Trigger: t.ID, Job: id, Err: err})
 	}
 
@@ -165,9 +199,33 @@ func (d *dispatcher) Manual(ctx context.Context, actor job.Actor, req ManualRequ
 	}
 
 	return d.start(ctx, &t, startPlan{
-		actor: &actor, key: key, cause: "manual: " + req.Reason, source: "", location: req.Location,
+		version: "", actor: &actor, key: key, cause: "manual: " + req.Reason, source: "", location: req.Location,
 		request: req.Request,
+		// The handler writes the audit entry of a missing pool for the caller.
+		auditPoolRefusal: false,
 	})
+}
+
+// checkFinal rejects intermediate versions, stale events and missing evidence.
+func (d *dispatcher) checkFinal(ctx context.Context, unit graph.Unit, version string) error {
+	// Fail closed: without a source of state versions, nothing proves that the
+	// event names an apply.
+	if d.versions == nil {
+		return fmt.Errorf("%w: this server has no source of final state versions", ErrVersionMismatch)
+	}
+
+	last, ok, err := d.versions.LastFinal(ctx, unit)
+	if err != nil {
+		return fmt.Errorf("last final state version of %s: %w", unit, err)
+	}
+
+	// An event for a version that is not the last final version is stale or
+	// false: a newer version fires, and a version inside a run is no apply.
+	if !ok || last != version {
+		return ErrVersionMismatch
+	}
+
+	return nil
 }
 
 // load returns the trigger id after the checks that every method shares.
@@ -191,14 +249,18 @@ func (d *dispatcher) load(ctx context.Context, ns namespace.Name, id ID) (Trigge
 }
 
 // startPlan is what one start needs besides the trigger. A nil actor means
-// the namespace service principal.
+// the namespace service principal. auditPoolRefusal is true when the
+// dispatcher writes the audit entry of a start that the job service refuses
+// because the namespace has no runner pool for jobs.
 type startPlan struct {
-	actor    *job.Actor
-	key      string
-	cause    string
-	source   job.SourceKind
-	location job.Location
-	request  RequestInfo
+	version          string
+	actor            *job.Actor
+	key              string
+	cause            string
+	source           job.SourceKind
+	location         job.Location
+	request          RequestInfo
+	auditPoolRefusal bool
 }
 
 // noLocation returns the zero code location: the plan takes the location of
@@ -224,7 +286,19 @@ func (d *dispatcher) start(ctx context.Context, t *Trigger, p startPlan) (job.ID
 
 	err = d.savers.CheckStart(ctx, *t)
 	if err != nil {
-		return "", d.refuse(ctx, t, &actor, &p.request, err)
+		if !errors.Is(err, ErrSaverDenied) {
+			return "", fmt.Errorf("trigger %s: %w", t.ID, err)
+		}
+		return "", d.refuse(ctx, t, &actor, &p, err)
+	}
+
+	// Lookup and saver checks can span a newer commit. Check immediately
+	// before each follower start, even when the first follower already ran.
+	if p.version != "" {
+		err = d.checkFinal(ctx, t.Source, p.version)
+		if err != nil {
+			return "", fmt.Errorf("%w: %w", errRecheckFinal, err)
+		}
 	}
 
 	id, err := d.starter.StartPlan(ctx, actor, t.Unit, PlanRequest{
@@ -233,6 +307,9 @@ func (d *dispatcher) start(ctx context.Context, t *Trigger, p startPlan) (job.ID
 		Location: p.location, Request: p.request,
 	})
 	if err != nil {
+		if p.auditPoolRefusal && errors.Is(err, runner.ErrPoolRequired) && !errors.Is(err, identity.ErrDenied) {
+			return "", d.refuse(ctx, t, &actor, &p, err)
+		}
 		return "", fmt.Errorf("start the plan of trigger %s: %w", t.ID, err)
 	}
 
@@ -257,14 +334,20 @@ func (d *dispatcher) actorOf(t *Trigger, given *job.Actor) (job.Actor, error) {
 // refuse writes the audit entry of a refused start and returns the error of
 // the refusal. A failure to write the entry does not let the start through: the
 // returned error holds both causes.
-func (d *dispatcher) refuse(ctx context.Context, t *Trigger, actor *job.Actor, req *RequestInfo, cause error) error {
-	if !errors.Is(cause, ErrSaverDenied) {
-		// A failure of a port: the start fails closed with no entry, because
-		// the check decided nothing about the saver.
-		return fmt.Errorf("trigger %s: %w", t.ID, cause)
+func (d *dispatcher) refuse(ctx context.Context, t *Trigger, actor *job.Actor, plan *startPlan, cause error) error {
+	var reason string
+	switch {
+	case errors.Is(cause, ErrSaverDenied):
+		reason = "the last saver of the trigger no longer holds the actions of a start"
+	case errors.Is(cause, runner.ErrPoolRequired):
+		reason = "runner.pool-required"
+	default:
+		// A cause with no known reason gets no entry with a reason that is
+		// not true.
+		return cause
 	}
 
-	err := d.recordDenial(ctx, t, actor, req)
+	err := d.recordDenial(ctx, t, actor, plan, reason)
 	if err != nil {
 		return errors.Join(cause, fmt.Errorf("audit the refusal of trigger %s: %w", t.ID, err))
 	}
@@ -272,9 +355,16 @@ func (d *dispatcher) refuse(ctx context.Context, t *Trigger, actor *job.Actor, r
 	return cause
 }
 
-// recordDenial appends the entry of a start that the saver check refused. It
+// recordDenial appends the entry of a refused start. It
 // names the trigger and its saver, and holds no text of the cause.
-func (d *dispatcher) recordDenial(ctx context.Context, t *Trigger, actor *job.Actor, req *RequestInfo) error {
+func (d *dispatcher) recordDenial(
+	ctx context.Context,
+	t *Trigger,
+	actor *job.Actor,
+	plan *startPlan,
+	reason string,
+) error {
+	req := &plan.request
 	fence, err := d.fences.Fence(ctx, t.Unit.Namespace)
 	if err != nil {
 		return fmt.Errorf("fence of %s: %w", t.Unit.Namespace, err)
@@ -295,7 +385,7 @@ func (d *dispatcher) recordDenial(ctx context.Context, t *Trigger, actor *job.Ac
 		TokenID:    actor.Principal.TokenID,
 		Action:     string(StartAction),
 		Object:     object,
-		Version:    "",
+		Version:    plan.version,
 		ValuePath:  "",
 		ValueCount: nil,
 		Changes: []audit.Change{
@@ -315,7 +405,7 @@ func (d *dispatcher) recordDenial(ctx context.Context, t *Trigger, actor *job.Ac
 		FenceVersion:  0,
 		PrincipalKind: string(actor.Principal.Kind),
 		JobID:         "",
-		Reason:        "the last saver of the trigger no longer holds the actions of a start",
+		Reason:        reason,
 		Origin:        nil,
 	})
 	if err != nil {

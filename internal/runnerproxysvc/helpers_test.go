@@ -22,6 +22,7 @@ import (
 	"opendustpan.org/opendustpan/internal/runnerproxysvc"
 	"opendustpan.org/opendustpan/pkg/launcher/proxy"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 const (
@@ -219,14 +220,20 @@ func startAs(t *testing.T, cfg *runnerproxysvc.Config, cred string) *running {
 func start(t *testing.T, a protocol.ProxyAssignment, res *resolver) *running {
 	t.Helper()
 
-	return startWith(t, &runnerproxysvc.Config{Assignment: a, Upstream: nil, Log: nil, Resolver: res})
+	return startWith(
+		t,
+		&runnerproxysvc.Config{TLS: tlspolicy.Policy{}, Assignment: a, Upstream: nil, Log: nil, Resolver: res},
+	)
 }
 
 // startLoopback is start with a guard that passes the loopback addresses.
 func startLoopback(t *testing.T, a protocol.ProxyAssignment, res *resolver) *running {
 	t.Helper()
 
-	return startLoopbackWith(t, &runnerproxysvc.Config{Assignment: a, Upstream: nil, Log: nil, Resolver: res})
+	return startLoopbackWith(
+		t,
+		&runnerproxysvc.Config{TLS: tlspolicy.Policy{}, Assignment: a, Upstream: nil, Log: nil, Resolver: res},
+	)
 }
 
 // dial opens a connection with a deadline.

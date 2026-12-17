@@ -39,7 +39,7 @@ func TestManifestProtocols_hostile(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			_, err := manifestProtocols("manifest.json", tc.body)
+			_, err := manifestProtocols("manifest.json", tc.body, maxManifestBytes)
 			if !errors.Is(err, registry.ErrInvalid) {
 				t.Fatalf("manifest %q: got %v, want %v", tc.name, err, registry.ErrInvalid)
 			}
@@ -60,7 +60,7 @@ func TestManifestProtocols_valid(t *testing.T) {
 	body := []byte(`{"version":1,"metadata":{"protocol_versions":["6.0","5.0","6.0"]}}`)
 	body = append(body, bytes.Repeat([]byte{' '}, maxManifestBytes-len(body))...)
 
-	got, err := manifestProtocols("manifest.json", body)
+	got, err := manifestProtocols("manifest.json", body, maxManifestBytes)
 	if err != nil {
 		t.Fatalf("manifest at the bound: %v", err)
 	}
@@ -115,18 +115,18 @@ func TestReleaseProtocols(t *testing.T) {
 	m := manifestFile("bb")
 	m.bytes = []byte(`{"version":1,"metadata":{"protocol_versions":["5.0","6.0"]}}`)
 
-	got, err := releaseProtocols([]string{"6.0", "5.0", "5.0"}, m)
+	got, err := releaseProtocols([]string{"6.0", "5.0", "5.0"}, m, maxManifestBytes)
 	if err != nil || !slices.Equal(got, []string{"5.0", "6.0"}) {
 		t.Fatalf("matching set: got %q, %v, want [5.0 6.0]", got, err)
 	}
 
 	for _, stated := range [][]string{{"5.0"}, {"5.0", "6.0", "7.0"}, nil} {
-		if _, refuseErr := releaseProtocols(stated, m); !errors.Is(refuseErr, registry.ErrInvalid) {
+		if _, refuseErr := releaseProtocols(stated, m, maxManifestBytes); !errors.Is(refuseErr, registry.ErrInvalid) {
 			t.Fatalf("stated %q: got %v, want %v", stated, refuseErr, registry.ErrInvalid)
 		}
 	}
 
-	got, err = releaseProtocols([]string{"5.0"}, nil)
+	got, err = releaseProtocols([]string{"5.0"}, nil, maxManifestBytes)
 	if err != nil || !slices.Equal(got, []string{"5.0"}) {
 		t.Fatalf("no manifest: got %q, %v, want the stated [5.0]", got, err)
 	}

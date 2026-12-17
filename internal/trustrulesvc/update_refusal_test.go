@@ -64,7 +64,7 @@ func TestUpdateNeedsManageTokensOnThePrincipal(t *testing.T) {
 
 	stored := seededRule()
 	f := updateRefusalFixture(t, stored, nil)
-	f.authz.allow = nil
+	f.authz.allow = []identity.Action{identity.ActionNamespaceManageTrustRules}
 
 	in := renameInput(stored.ID, "", 1)
 	in.PrincipalID = "prn-stranger"

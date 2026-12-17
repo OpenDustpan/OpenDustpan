@@ -275,14 +275,15 @@ func settingsIfMatch(r *http.Request) (int64, error) {
 	return quotedRevision(raw)
 }
 
-// quotedRevision returns the revision in s, one number in quotes.
+// quotedRevision accepts only a tag a read can emit. ParseInt alone
+// also accepts signs and leading zeros, which change the tag.
 func quotedRevision(s string) (int64, error) {
 	if len(s) < 3 || s[0] != '"' || s[len(s)-1] != '"' {
 		return 0, errSettingsIfMatchInvalid
 	}
 
 	v, err := strconv.ParseInt(s[1:len(s)-1], 10, 64)
-	if err != nil || v < 0 {
+	if err != nil || v < 0 || settingsETag(v) != s {
 		return 0, errSettingsIfMatchInvalid
 	}
 
@@ -369,7 +370,7 @@ func (h *Handler) getSettings(w http.ResponseWriter, r *http.Request, _ identity
 
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("ETag", settingsETag(res.Revision))
-	h.writeJSON(ctx, w, http.StatusOK, settingsOf(res))
+	h.writeJSON(ctx, w, http.StatusOK, h.scopeSettings(obj, res))
 }
 
 // patchSettings serves PATCH /api/dustpan/v1/settings and the namespace form.
@@ -396,7 +397,7 @@ func (h *Handler) patchSettings(w http.ResponseWriter, r *http.Request, p identi
 	}
 
 	h.keyed(w, r, p, keyedCall{
-		build:    settingsAnswer,
+		build:    func(result any) (idempotency.Answer, error) { return h.settingsAnswer(obj, result) },
 		serve:    func(w http.ResponseWriter, r *http.Request) { h.writeSettingsPatch(w, r, p, obj) },
 		required: true,
 	})
@@ -408,13 +409,13 @@ var errSettingsResult = errors.New("the settings change passed a result of anoth
 
 // settingsAnswer makes the stored answer of a change from its result. The
 // stored answer and the sent answer are one.
-func settingsAnswer(result any) (idempotency.Answer, error) {
+func (h *Handler) settingsAnswer(obj identity.Object, result any) (idempotency.Answer, error) {
 	res, ok := result.(setting.Result)
 	if !ok {
 		return idempotency.Answer{}, errSettingsResult
 	}
 
-	answer, err := jsonAnswer(http.StatusOK, 0, settingsOf(res.Resource), "")
+	answer, err := jsonAnswer(http.StatusOK, 0, h.scopeSettings(obj, res.Resource), "")
 	if err != nil {
 		return idempotency.Answer{}, err
 	}
@@ -458,7 +459,7 @@ func (h *Handler) writeSettingsPatch(
 		return
 	}
 
-	answer, err := settingsAnswer(res)
+	answer, err := h.settingsAnswer(obj, res)
 	if err != nil {
 		h.writeError(ctx, w, err)
 

@@ -112,7 +112,7 @@ func runHighAvailability(t *testing.T, pair backupPair, store e2e.Store) {
 
 	t.Run("1 alternation", func(t *testing.T) { haAlternation(t, env, pair) })
 	t.Run("2 kill during work", func(t *testing.T) { haKillDuringWork(t, env, pair) })
-	t.Run("3 kill during backup", func(t *testing.T) { haKillDuringBackup(t, env) })
+	t.Run("3 kill during backup", func(t *testing.T) { haKillDuringBackup(t, env, nil) })
 
 	t.Run("4 restart during restore", func(t *testing.T) { haRestartDuringRestore(t, env) })
 	t.Run("5 rolling deploy", func(t *testing.T) {

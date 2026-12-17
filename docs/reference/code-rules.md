@@ -335,6 +335,16 @@ suffix" for each reason that gets this text.
 
 ## Jobs and agents
 
+<!-- code-rule: workspace.ErrWholeUnitLocked -->
+A state upload needs the whole workspace lock if the local wrapper holds
+it, the lineage changed since the plan, the upload changes the lineage,
+or the state has data resources or an encrypted envelope. A change to a
+top-level field or provider also needs the lock. A local run without the
+wrapper cannot upload while a runner applies a change. The server answers
+423 `state-version.whole-unit-locked`, stores no new state version and
+records `unit:write` with outcome `denied` in the audit log.
+
+
 <!-- code-rule: job.ErrSelfApproval -->
 - The principal that started a job cannot approve it, unless a gate of the
   phase sets `allowSelf`. This also covers a person who approves a job that

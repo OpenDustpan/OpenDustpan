@@ -678,6 +678,19 @@ type pagingWorkspaces struct {
 	items []workspace.Workspace
 }
 
+func (p pagingWorkspaces) ReadStateForClaim(
+	ctx context.Context,
+	id workspace.ID,
+	_ string,
+) (workspace.StateVersion, error) {
+	return p.Current(ctx, id)
+}
+
+func (p pagingWorkspaces) UploadActor(ctx context.Context, id workspace.StateVersionID) (workspace.UploadActor, error) {
+	sv, err := p.ReadState(ctx, id)
+	return workspace.UploadActor{Workspace: sv.Workspace, Holder: sv.Holder, Job: sv.Origin.Job}, err
+}
+
 func (pagingWorkspaces) Delete(_ context.Context, _ workspace.Ref, _ audit.Entry) error {
 	return workspace.ErrNotFound
 }
@@ -798,7 +811,7 @@ func (p pagingWorkspaces) BeginStateInCollection(
 	return workspace.PendingState{}, workspace.ErrNotLocked
 }
 
-func (p pagingWorkspaces) Upload(
+func (p pagingWorkspaces) MergeStateUpload(
 	_ context.Context, _ workspace.StateVersionID, _ token.Token, _ io.Reader,
 ) (workspace.StateVersion, error) {
 	return workspace.StateVersion{}, workspace.ErrUploadDenied

@@ -69,7 +69,7 @@ func readingStateDocsScenario(ctx context.Context, t *testing.T, env *e2e.Env) {
 		"/api/dustpan/v1/units/",
 		"%2F",
 		"?version=",
-		"?cursor=",
+		"?cursor=<nextCursor>&version=<version>",
 		"state.bad-path",
 		"state-version.not-found",
 		"unit.forbidden",

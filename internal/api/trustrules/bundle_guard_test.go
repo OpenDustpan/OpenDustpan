@@ -222,3 +222,35 @@ func TestBundleRotateRefusesAWeakTag(t *testing.T) {
 		t.Fatalf("bundle ETag after the refused rotate = %s, want %s", got, etag)
 	}
 }
+
+// TestTrustWritesRequireExactETag exercises both users of the revision parser.
+func TestTrustWritesRequireExactETag(t *testing.T) {
+	t.Parallel()
+	for _, tag := range []string{`"+1"`, `"01"`} {
+		t.Run(tag, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t, allActions())
+			id := e.mustSaveBundle()
+			original := e.bundleETag(t, id)
+			status, out := e.rotateRaw(t, id, []string{tag}, rotateBody(t, e, ""))
+			if status != http.StatusBadRequest || errorCode(t, out) != "request.if-match-invalid" {
+				t.Errorf("rotate with %s: got status %d, want 400 request.if-match-invalid", tag, status)
+			}
+			if e.bundleETag(t, id) != original {
+				t.Error("rotation changed the active revision")
+			}
+
+			existing := e.mustCreate("deploy")
+			before := len(e.ruleEntries())
+			status, out = e.send(http.MethodPatch, rulesURL+"/"+existing.ID, adminToken,
+				`{"spiffePattern":"spiffe://example.org/ns/acme/sa/other","bundle":`+quote(id)+`}`,
+				map[string]string{"If-Match": tag, sessionHeader: "1"})
+			if status != http.StatusBadRequest || errorCode(t, out) != "request.if-match-invalid" {
+				t.Errorf("update rule with %s: got status %d, want 400 request.if-match-invalid", tag, status)
+			}
+			if len(e.ruleEntries()) != before {
+				t.Error("unexpected rule write")
+			}
+		})
+	}
+}

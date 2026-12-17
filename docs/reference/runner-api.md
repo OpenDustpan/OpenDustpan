@@ -96,6 +96,27 @@ sender. Every answer has it with the release of the server. A runner may be up
 to two minor releases older than the server. A newer release gets 426 with the
 code `version-ahead`, and an older one gets 426 with `version-unsupported`.
 
+The rules of a request body apply to each JSON body of `/runner/v1`. The body
+is one JSON object and nothing after it, apart from whitespace. Each member
+name is exactly the name in this page, in the same letter case, and occurs one
+time. The server does not accept a member that the request does not have, or
+text that is not valid UTF-8. A body that breaks a rule gets 400 with the code
+`invalid`. The server does not run the requested operation.
+
+For join, rotate, heartbeat, poll, claim release, plan commit, finish and
+credentials, a body that fails to decode also produces a denial in the
+installation audit log. The reason is `invalid-body`. The entry names the
+verified runner, or `unverified-runner` for join. It contains no request body.
+The server limits repeated entries.
+
+For join, rotate, heartbeat, poll, claim release and the workspace claim
+routes (register, list and renew), the server reads the body before it
+checks the proof or the token. A body that has more than 4 MiB, or that cannot
+be read, produces a denial with the action `runner.body.refused`, the subject
+`unverified-caller` and the reason `body-too-large` or `body-unreadable`. For
+plan commit, finish and credentials, the session check records the same
+refusal with the reason `body`.
+
 | Method and path | Body | Answer |
 | --- | --- | --- |
 | `POST /join` | join request | the runner ID, the pool, the lease |
@@ -127,7 +148,8 @@ the unverified subject, the client address and one reason code, and never the
 token, its hash, the key, the proof or the text of an error. The reason code is
 one of `release` (no release header, a release that does not parse, or a release
 outside the skew), `body` (the body cannot be read, or has more than 4 MiB),
-`body-decode` (the body is not a valid request), `token-form` (the token has no
+`body-decode` (the body breaks a request rule, including a repeated
+`stepUser` key), `token-form` (the token has no
 handoff prefix, or is too long), `key` (the key is not an Ed25519 key),
 `launcher-release` (the release in the body does not parse, or is outside the
 skew), `challenge` (the signature of the session challenge does not match the
@@ -136,7 +158,8 @@ key), `proof-header` (the proof header is missing or does not parse), `proof-key
 (the server saw the nonce before), `session-store` (the store cannot keep the
 nonce) and one reason of a step user. The reasons of a step user are
 `step-user-null`, `step-user-empty`, `step-user-type`, `step-user-key-unknown`,
-`step-user-key-duplicate`, `step-user-key-missing`, `step-user-nested`,
+`step-user-key-duplicate` (a backup check: the body rules refuse a repeated
+key first, with `body-decode`), `step-user-key-missing`, `step-user-nested`,
 `step-user-sign`, `step-user-fraction`, `step-user-exponent`,
 `step-user-leading-zero`, `step-user-not-number`, `step-user-range` (above
 4294967294), `step-user-invalid` (user 0 or group 0) and `step-user-proxy` (a
@@ -438,7 +461,13 @@ a character that a step name does not allow gets `invalid`.
 
 The token ends at the earlier of two times: the end of the claim, and the start
 of the step plus its timeout plus a grace period. It also ends when the job
-ends. A new request for the same step gives a new token. The server shows the
+ends. The answer and the audit entry give the expiry at the time of issue.
+The audit entry also gives the step deadline (`stepDeadline`): the start of
+the step plus its timeout plus the grace period.
+Renewing the same claim before the lease ends keeps the token valid up to the
+new lease end or the step deadline, whichever comes first. A takeover ends
+the old token, also before the step deadline. A new request for the same step
+gives a new token with a new step deadline. The server shows the
 secret in this answer only. It writes one audit entry for each token. The entry
 names the job, the step and the expiry, and holds no secret. A refusal after
 the proof check writes an audit entry too, also for a step name that is not
@@ -553,7 +582,7 @@ Each answer with a status of 400 or more has the body
 
 | Code | Status | Meaning |
 | --- | --- | --- |
-| `invalid` | 400 | The request has a bad or unknown field. |
+| `invalid` | 400 | The request has a bad or unknown field, or its body breaks the rules of a request body. |
 | `bad-proof` | 401 | The proof does not match, is too old, or repeats a nonce. |
 | `key-expired` | 401 | The runner must join again. |
 | `token-used`, `token-expired` | 401 | The join token or the handoff token cannot be used. |

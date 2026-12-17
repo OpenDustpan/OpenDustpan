@@ -71,6 +71,7 @@ type listBackupsResponse struct {
 // UnverifiedKeyCount is the count of the unverified keys of the manifest, and
 // 0 for a backup without one.
 type getBackupResponse struct {
+	ExpiryCount        int64            `json:"expiryCount"`
 	ID                 string           `json:"id"`
 	State              string           `json:"state"`
 	StartedAt          string           `json:"startedAt"`
@@ -146,7 +147,7 @@ func (h *Handler) getBackup(w http.ResponseWriter, r *http.Request, _ identity.P
 
 	id := backup.ID(r.PathValue("id"))
 
-	record, err := h.backups.Get(ctx, id)
+	record, expiryCount, err := h.backups.Status(ctx, id)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
@@ -154,6 +155,7 @@ func (h *Handler) getBackup(w http.ResponseWriter, r *http.Request, _ identity.P
 	}
 
 	doc := getBackupResponse{
+		ExpiryCount:        expiryCount,
 		ID:                 record.ID.String(),
 		State:              string(record.State),
 		StartedAt:          formatBackupTime(record.StartedAt),
@@ -230,9 +232,10 @@ func formatBackupTime(t time.Time) string {
 // target holds every object the manifest names with the recorded size.
 // Complete is false with the first missing or short object in Error.
 type checkBackupResponse struct {
-	ID       string `json:"id"`
-	Complete bool   `json:"complete"`
-	Error    string `json:"error,omitempty"`
+	ExpiryCount int64  `json:"expiryCount"`
+	ID          string `json:"id"`
+	Complete    bool   `json:"complete"`
+	Error       string `json:"error,omitempty"`
 }
 
 // checkBackup checks the backup in the configured target and answers the
@@ -259,7 +262,7 @@ func (h *Handler) checkBackup(w http.ResponseWriter, r *http.Request, _ identity
 		return
 	}
 
-	record, err := h.backups.Get(ctx, id)
+	record, expiryCount, err := h.backups.Status(ctx, id)
 	if err != nil {
 		h.writeError(ctx, w, err)
 
@@ -268,13 +271,14 @@ func (h *Handler) checkBackup(w http.ResponseWriter, r *http.Request, _ identity
 
 	// A backup that runs or failed holds no live pointer. Say that, and do not
 	// report the backup as corrupt. The state is the state of the record that
-	// Get returned, so the check has one read.
+	// Status returned, so the check has one read.
 	if err := record.RequireSucceeded(); err != nil {
 		if errors.Is(err, backup.ErrStillRunning) || errors.Is(err, backup.ErrEndedFailed) {
 			h.writeJSON(ctx, w, http.StatusOK, checkBackupResponse{
-				ID:       id.String(),
-				Complete: false,
-				Error:    err.Error(),
+				ExpiryCount: expiryCount,
+				ID:          id.String(),
+				Complete:    false,
+				Error:       err.Error(),
 			})
 
 			return
@@ -288,9 +292,10 @@ func (h *Handler) checkBackup(w http.ResponseWriter, r *http.Request, _ identity
 	if err := h.backups.Check(ctx, id); err != nil {
 		if errors.Is(err, backup.ErrCorrupt) {
 			h.writeJSON(ctx, w, http.StatusOK, checkBackupResponse{
-				ID:       id.String(),
-				Complete: false,
-				Error:    err.Error(),
+				ExpiryCount: expiryCount,
+				ID:          id.String(),
+				Complete:    false,
+				Error:       err.Error(),
 			})
 
 			return
@@ -301,5 +306,10 @@ func (h *Handler) checkBackup(w http.ResponseWriter, r *http.Request, _ identity
 		return
 	}
 
-	h.writeJSON(ctx, w, http.StatusOK, checkBackupResponse{ID: id.String(), Complete: true, Error: ""})
+	h.writeJSON(
+		ctx,
+		w,
+		http.StatusOK,
+		checkBackupResponse{ExpiryCount: expiryCount, ID: id.String(), Complete: true, Error: ""},
+	)
 }

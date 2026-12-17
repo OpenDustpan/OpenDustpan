@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/api/tfe"
 	"opendustpan.org/opendustpan/internal/baseurl"
+	"opendustpan.org/opendustpan/internal/registry/service"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/registry"
@@ -33,33 +34,15 @@ const (
 
 // fakeRegistry serves one release of acme/payments.
 type fakeRegistry struct {
+	openErr error
 	mu      sync.Mutex
 	keyGone bool
 	files   map[string][]byte
 	// releaseReads counts the calls of Release: a test of a refused request
 	// checks that the store was not read.
 	releaseReads int
-}
-
-// fixtureRelease is the one release of acme/payments.
-func fixtureRelease() registry.Release {
-	return registry.Release{
-		PublishedAt: time.Unix(1_800_000_000, 0).UTC(),
-		Address:     registry.Address{Namespace: "acme", Kind: registry.KindProvider, Name: "payments", System: ""},
-		Version:     "1.0.0", SumsFile: "terraform-provider-payments_1.0.0_SHA256SUMS", SumsSHA256: sumsHash,
-		SignatureFile: "terraform-provider-payments_1.0.0_SHA256SUMS.sig", SignatureSHA256: sigHash,
-		KeyFingerprint: fingerprint, Protocols: []string{"5.0", "6.0"}, PublishedBy: "ada",
-		Archives: []registry.Archive{
-			{
-				Platform: "linux_amd64",
-				FileName: "terraform-provider-payments_1.0.0_linux_amd64.zip",
-				SHA256:   zipHash,
-				Size:     3,
-				H1:       "", // Fixture that no install reads.
-			},
-		},
-		Files: nil,
-	}
+	// state is the state of every release that the fake returns.
+	state registry.State
 }
 
 func (f *fakeRegistry) ServableReleases(_ context.Context, ns namespace.Name, name string) ([]registry.Release, error) {
@@ -75,7 +58,10 @@ func (f *fakeRegistry) ServableReleases(_ context.Context, ns namespace.Name, na
 		return nil, registry.ErrNotFound
 	}
 
-	return []registry.Release{fixtureRelease()}, nil
+	rel := fixtureRelease()
+	rel.State = f.state
+
+	return []registry.Release{rel}, nil
 }
 
 func (f *fakeRegistry) Release(_ context.Context, ns namespace.Name, name, version string) (registry.Release, error) {
@@ -87,7 +73,7 @@ func (f *fakeRegistry) Release(_ context.Context, ns namespace.Name, name, versi
 		return registry.Release{}, registry.ErrNotFound
 	}
 
-	return fixtureRelease(), nil
+	return f.withState(fixtureRelease()), nil
 }
 
 // moduleHash is the SHA-256 of the archive of the module acme/vpc/aws 1.0.0.
@@ -96,6 +82,7 @@ const moduleHash = "888888888888888888888888888888888888888888888888888888888888
 // fixtureModule is the one release of the module acme/vpc/aws.
 func fixtureModule() registry.Release {
 	return registry.Release{
+		State:       registry.Published,
 		PublishedAt: time.Unix(1_800_000_000, 0).UTC(),
 		Address:     registry.Address{Namespace: "acme", Kind: registry.KindModule, Name: "vpc", System: "aws"},
 		Version:     "1.0.0", SumsFile: "", SumsSHA256: "", SignatureFile: "", SignatureSHA256: "",
@@ -110,7 +97,7 @@ func fixtureModule() registry.Release {
 	}
 }
 
-func (f *fakeRegistry) ModuleReleases(_ context.Context, addr registry.Address) ([]registry.Release, error) {
+func (f *fakeRegistry) IndexedModuleReleases(_ context.Context, addr registry.Address) ([]registry.Release, error) {
 	if addr != fixtureModule().Address {
 		return nil, registry.ErrNotFound
 	}
@@ -125,7 +112,7 @@ func (f *fakeRegistry) ModuleRelease(
 		return registry.Release{}, registry.ErrNotFound
 	}
 
-	return fixtureModule(), nil
+	return f.withState(fixtureModule()), nil
 }
 
 func (f *fakeRegistry) OpenModuleFile(
@@ -163,12 +150,55 @@ func (f *fakeRegistry) OpenFile(
 		return 0, nil, registry.ErrNotFound
 	}
 
+	if f.openErr != nil {
+		return 0, nil, f.openErr
+	}
 	data, ok := f.files[sum]
 	if !ok {
 		return 0, nil, registry.ErrNotFound
 	}
 
 	return int64(len(data)), io.NopCloser(bytes.NewReader(data)), nil
+}
+
+// setState sets the state of every release that f returns.
+func (f *fakeRegistry) setState(s registry.State) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.state = s
+}
+
+// withState returns rel in the state that f holds.
+func (f *fakeRegistry) withState(rel registry.Release) registry.Release {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	rel.State = f.state
+
+	return rel
+}
+
+// fixtureRelease is the one release of acme/payments.
+func fixtureRelease() registry.Release {
+	return registry.Release{
+		State:       registry.Published,
+		PublishedAt: time.Unix(1_800_000_000, 0).UTC(),
+		Address:     registry.Address{Namespace: "acme", Kind: registry.KindProvider, Name: "payments", System: ""},
+		Version:     "1.0.0", SumsFile: "terraform-provider-payments_1.0.0_SHA256SUMS", SumsSHA256: sumsHash,
+		SignatureFile: "terraform-provider-payments_1.0.0_SHA256SUMS.sig", SignatureSHA256: sigHash,
+		KeyFingerprint: fingerprint, Protocols: []string{"5.0", "6.0"}, PublishedBy: "ada",
+		Archives: []registry.Archive{
+			{
+				Platform: "linux_amd64",
+				FileName: "terraform-provider-payments_1.0.0_linux_amd64.zip",
+				SHA256:   zipHash,
+				Size:     3,
+				H1:       "", // Fixture that no install reads.
+			},
+		},
+		Files: nil,
+	}
 }
 
 type registryFixture struct {
@@ -189,7 +219,7 @@ func (f *fakeRegistry) reads() int {
 // newFakeRegistry returns the fake registry of acme/payments with its files.
 func newFakeRegistry() *fakeRegistry {
 	return &fakeRegistry{
-		mu: sync.Mutex{}, keyGone: false, releaseReads: 0,
+		openErr: nil, mu: sync.Mutex{}, keyGone: false, releaseReads: 0, state: registry.Published,
 		files: map[string][]byte{
 			zipHash: []byte("zip"), sumsHash: []byte("sums"), sigHash: []byte("sig"), moduleHash: []byte("tgz!"),
 		},
@@ -299,6 +329,7 @@ const (
 // versionsWire, downloadWire and their parts decode the answers of the
 // registry protocol.
 type versionsWire struct {
+	Warnings []string      `json:"warnings"`
 	Versions []versionWire `json:"versions"`
 }
 
@@ -804,10 +835,12 @@ func TestNewHandlerRefusesAShortRegistryKey(t *testing.T) {
 		DenialLimiter:  nil,
 		Registry: &tfe.RegistryConfig{
 			Service: &fakeRegistry{
+				openErr:      nil,
 				mu:           sync.Mutex{},
 				keyGone:      false,
 				releaseReads: 0,
 				files:        nil,
+				state:        registry.Published,
 			},
 			Host:        registryHost,
 			DefaultPort: "443",
@@ -818,5 +851,37 @@ func TestNewHandlerRefusesAShortRegistryKey(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("NewHandler accepted a short URL key")
+	}
+}
+
+func TestRegistryFileRefusal(t *testing.T) {
+	t.Parallel()
+	f := newRegistryFixture(t, registryHost, allowAll())
+	var dl downloadURLWire
+	if err := json.Unmarshal(f.get(t, downloadPath).Body.Bytes(), &dl); err != nil {
+		t.Fatal(err)
+	}
+	u, err := url.Parse(dl.DownloadURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		err    error
+		status int
+		retry  string
+	}{
+		{io.ErrUnexpectedEOF, http.StatusInternalServerError, ""},
+		{service.ErrIntegrity, http.StatusInternalServerError, ""},
+		{registry.ErrSpoolsBusy, http.StatusServiceUnavailable, "1"},
+	} {
+		f.reg.openErr = tc.err
+		rec := f.get(t, u.RequestURI())
+		if rec.Code != tc.status || rec.Header().Get("Retry-After") != tc.retry ||
+			strings.Contains(
+				rec.Body.String(),
+				tc.err.Error(),
+			) || rec.Header().Get("Content-Type") == "application/octet-stream" {
+			t.Fatalf("refusal %v: %d %v %s", tc.err, rec.Code, rec.Header(), rec.Body.String())
+		}
 	}
 }

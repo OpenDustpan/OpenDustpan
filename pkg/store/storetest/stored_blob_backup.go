@@ -515,6 +515,7 @@ func publishModule(t *testing.T, rig *StoredBlobBackupRig, ns namespace.Namespac
 	}
 
 	rel := registry.Release{
+		State:       registry.Published,
 		PublishedAt: now(),
 		Address:     registry.Address{Namespace: ns.Name, Kind: registry.KindModule, Name: "net", System: "aws"},
 		Version:     "1.0.0",

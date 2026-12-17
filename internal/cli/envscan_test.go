@@ -182,7 +182,7 @@ func envReaderValuesAllowed() map[string]valueUse {
 				"DUSTPAN_AUDIT_SIGNING_KEY_FILE", "DUSTPAN_AUDIT_VERIFY_KEYS_FILE",
 			}, cli.DeclaredEnvs()...),
 		},
-		"cmd/opendustpan/main.go#serveFlags.serveWithStores": {
+		"cmd/opendustpan/main.go#serveFlags.openAuditSinks": {
 			sites:  1,
 			reason: "the audit sink reader reads the secrets of the audit sinks",
 			vars:   sinkVars(),

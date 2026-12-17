@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/notify/webhook"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 func TestDeliveryVerifies(t *testing.T) {
@@ -415,7 +416,7 @@ func TestProductionSenderRefuses(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			s := webhook.New()
+			s := webhook.New(tlspolicy.Policy{})
 			t.Cleanup(s.Close)
 
 			m := message([]byte(canary))
@@ -566,7 +567,7 @@ func TestNoCanaryInErrors(t *testing.T) {
 		{"a private address", func(t *testing.T) error {
 			t.Helper()
 
-			s := webhook.New()
+			s := webhook.New(tlspolicy.Policy{})
 			t.Cleanup(s.Close)
 
 			m := message([]byte(canary), []byte(canarySpare))
@@ -577,7 +578,7 @@ func TestNoCanaryInErrors(t *testing.T) {
 		{"an address that does not parse", func(t *testing.T) error {
 			t.Helper()
 
-			s := webhook.New()
+			s := webhook.New(tlspolicy.Policy{})
 			t.Cleanup(s.Close)
 
 			m := message([]byte(canary), []byte(canarySpare))
@@ -658,7 +659,7 @@ func TestWrongKindSendsNothing(t *testing.T) {
 func TestKind(t *testing.T) {
 	t.Parallel()
 
-	if got := webhook.New().Kind(); got != notify.SinkWebhook {
+	if got := webhook.New(tlspolicy.Policy{}).Kind(); got != notify.SinkWebhook {
 		t.Fatalf("Kind = %q, want %q", got, notify.SinkWebhook)
 	}
 }
@@ -743,7 +744,7 @@ func TestDialRefusalIsAFailedConnection(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
-	plain := webhook.New()
+	plain := webhook.New(tlspolicy.Policy{})
 	t.Cleanup(plain.Close)
 
 	toHost(&m, "https://nothing.invalid/hook")

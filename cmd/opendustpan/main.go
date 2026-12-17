@@ -65,6 +65,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/installation"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 var (
@@ -760,8 +761,12 @@ func (f *serveFlags) run(ctx context.Context, stderr io.Writer) error {
 		f.warnKeyNextToData(logger, path)
 	}
 
+	storePolicy, policyErr := f.buildTLSPolicy()
+	if policyErr != nil {
+		return policyErr
+	}
 	opened, storeErr := openStore(
-		ctx, f.database, logger, openMigrate, installation.KindProduction, f.databaseStoreOptions()...,
+		ctx, f.database, logger, openMigrate, installation.KindProduction, f.databaseStoreOptions(storePolicy)...,
 	)
 	if storeErr != nil {
 		return storeErr
@@ -818,12 +823,12 @@ func (f *serveFlags) beforeServe(
 
 // databaseStoreOptions returns the options of the database open that the
 // serve flags set.
-func (f *serveFlags) databaseStoreOptions() []dustpan.StoreOption {
-	if !f.databaseAllowWideFileMode {
-		return nil
+func (f *serveFlags) databaseStoreOptions(p tlspolicy.Policy) []dustpan.StoreOption {
+	opts := []dustpan.StoreOption{dustpan.WithStoreTLSPolicy(p)}
+	if f.databaseAllowWideFileMode {
+		opts = append(opts, dustpan.WithStoreAllowWideFileMode())
 	}
-
-	return []dustpan.StoreOption{dustpan.WithStoreAllowWideFileMode()}
+	return opts
 }
 
 // checkDatabaseFlag rejects a --database value with an unknown form before
@@ -842,10 +847,28 @@ func checkDatabaseFlag(database string) error {
 
 		return nil
 	case strings.HasPrefix(database, "postgres://"), strings.HasPrefix(database, "postgresql://"):
-		return nil
+		return checkDatabaseTransport(database)
 	default:
 		return errUnknownBackend
 	}
+}
+
+// checkDatabaseTransport refuses a PostgreSQL URL whose sslmode can fall back
+// to plain text, before the store opens. A value of another form passes: the
+// form checks of the caller and of the store refuse it.
+// Defense in depth: dustpan.OpenStore and the PostgreSQL store refuse such a
+// URL too; this check stays so that serve and host create-temp-admin stop
+// before they open the store, and do not rely on those checks.
+func checkDatabaseTransport(database string) error {
+	if !strings.HasPrefix(database, "postgres://") && !strings.HasPrefix(database, "postgresql://") {
+		return nil
+	}
+
+	if err := dustpan.CheckPostgreSQLTransport(database); err != nil {
+		return fmt.Errorf("check --database: %w", err)
+	}
+
+	return nil
 }
 
 // isTerminal reports whether stdin and stderr are both character devices, so
@@ -1073,6 +1096,15 @@ func builtinWrapper(key []byte) (secret.Wrapper, error) {
 	return wrapper, nil
 }
 
+func (f *serveFlags) openAuditSinks(blobs blob.Store) (openedSinks, error) {
+	policy, err := f.buildTLSPolicy()
+	if err != nil {
+		return openedSinks{}, err
+	}
+
+	return openAuditSinks(policy, f.auditSinks, blobs, os.LookupEnv, f.auditSinkRanges)
+}
+
 // serveWithStores opens the blob stores, wires the server and serves until
 // ctx is done.
 func (f *serveFlags) serveWithStores(
@@ -1093,7 +1125,7 @@ func (f *serveFlags) serveWithStores(
 		defer closeTargetStore(ctx, logger, backupTarget)
 	}
 
-	sinks, err := openAuditSinks(f.auditSinks, blobs, os.LookupEnv, f.auditSinkRanges)
+	sinks, err := f.openAuditSinks(blobs)
 	if err != nil {
 		return err
 	}
@@ -1171,7 +1203,22 @@ func (f *serveFlags) openBlobStores(
 		return nil, nil, err
 	}
 
-	target, err := openBackupTarget(ctx, f.backupTarget, f.s3Endpoint, f.s3Region, logger)
+	policy, policyErr := f.buildTLSPolicy()
+	if policyErr != nil {
+		closeLiveStore(ctx, logger, blobs)
+		return nil, nil, policyErr
+	}
+	target, err := openBackupTarget(
+		ctx,
+		s3StoreConfig{
+			raw:      f.backupTarget,
+			endpoint: f.s3Endpoint,
+			region:   f.s3Region,
+			tls:      policy,
+			formErr:  errBackupTarget,
+		},
+		logger,
+	)
 	if err != nil {
 		closeLiveStore(ctx, logger, blobs)
 
@@ -1187,7 +1234,12 @@ func (f *serveFlags) openBlobStores(
 func (f *serveFlags) openLiveBlobs(ctx context.Context, logger *slog.Logger) (blob.Store, error) {
 	f.warnUnusedS3Endpoint(ctx, logger)
 
+	policy, err := f.buildTLSPolicy()
+	if err != nil {
+		return nil, err
+	}
 	cfg := blobOpenConfig{
+		tls:      policy,
 		database: f.database,
 		dir:      f.blobDir,
 		store:    f.blobStore,
@@ -1427,6 +1479,7 @@ func parseSinkPorts(value string) (egress.Ports, error) {
 
 // blobOpenConfig holds the live blob store settings of serve.
 type blobOpenConfig struct {
+	tls      tlspolicy.Policy
 	database string
 	dir      string
 	store    string
@@ -1451,6 +1504,7 @@ func openBlobs(ctx context.Context, cfg blobOpenConfig, logger *slog.Logger) (bl
 			raw:      trimmed,
 			endpoint: cfg.endpoint,
 			region:   cfg.region,
+			tls:      cfg.tls,
 			formErr:  errBlobStore,
 		}, logger)
 	}
@@ -1581,6 +1635,7 @@ func warnPlainHTTP(ctx context.Context, logger *slog.Logger, endpoint string) {
 // formErr wraps a bad s3:// value, so the live blob store names --blob-store
 // and the backup target names --backup-target.
 type s3StoreConfig struct {
+	tls      tlspolicy.Policy
 	raw      string
 	endpoint string
 	region   string
@@ -1620,7 +1675,7 @@ func openS3Store(ctx context.Context, cfg s3StoreConfig, logger *slog.Logger) (b
 		Now:         nil,
 	}
 
-	store, err := blobs3.Open(ctx, signer, prefix, nil, blobs3.WithLogger(logger))
+	store, err := blobs3.Open(ctx, signer, prefix, s3HTTPClient(cfg.tls), blobs3.WithLogger(logger))
 	if err != nil {
 		return nil, err
 	}
@@ -1638,21 +1693,17 @@ func openS3Store(ctx context.Context, cfg s3StoreConfig, logger *slog.Logger) (b
 //nolint:nilnil,ireturn // No target without an error means backups stay off; the adapter is chosen at runtime.
 func openBackupTarget(
 	ctx context.Context,
-	raw, endpoint, region string,
+	cfg s3StoreConfig,
 	logger *slog.Logger,
 ) (blob.Store, error) {
-	trimmed := strings.TrimSpace(raw)
+	trimmed := strings.TrimSpace(cfg.raw)
 	if trimmed == "" {
 		return nil, nil
 	}
 
 	if strings.HasPrefix(trimmed, "s3://") {
-		return openS3Store(ctx, s3StoreConfig{
-			raw:      trimmed,
-			endpoint: endpoint,
-			region:   region,
-			formErr:  errBackupTarget,
-		}, logger)
+		cfg.raw = trimmed
+		return openS3Store(ctx, cfg, logger)
 	}
 
 	dir, ok := strings.CutPrefix(trimmed, "dir:")
@@ -1785,7 +1836,12 @@ func (f *serveFlags) appLogFor(stderr io.Writer) (appLog, error) {
 		return appLog{}, err
 	}
 
+	policy, policyErr := f.buildTLSPolicy()
+	if policyErr != nil {
+		return appLog{}, policyErr
+	}
 	return newAppLog(f.logSinks, logLevelOf(f.logLevel), f.logFormat, stderr, sinkEnv{
+		tls:    policy,
 		lookup: os.LookupEnv, ranges: f.auditSinkRanges,
 	})
 }

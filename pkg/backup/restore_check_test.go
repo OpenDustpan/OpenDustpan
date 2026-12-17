@@ -609,3 +609,38 @@ func TestCheckRefusesForeignDescriptorPath(t *testing.T) {
 
 	s.assertNoStage(t)
 }
+
+func TestCheckRestoreRequiresRegistryFiles(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name        string
+		replacement string
+	}{
+		{"missing", ""},
+		{"null", `,"registryFiles":null`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := newCheckSetup(t)
+			key := manifestKeyOf(s.id)
+			data := s.target.readObject(t, key)
+
+			edited := bytes.Replace(data, []byte(`,"registryFiles":{}`), []byte(tc.replacement), 1)
+			if bytes.Equal(edited, data) {
+				t.Fatal("fixture lacks the empty registryFiles object")
+			}
+
+			mustDelete(t, s.target, key)
+			s.target.storeObject(t, key, edited)
+
+			_, _, err := s.check(t, testWrapper(), "")
+			if !errors.Is(err, backup.ErrCorrupt) || !strings.Contains(err.Error(), "registryFiles") {
+				t.Fatalf("restore check = %v, want ErrCorrupt naming registryFiles", err)
+			}
+
+			s.assertNoStage(t)
+		})
+	}
+}

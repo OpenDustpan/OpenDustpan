@@ -2,6 +2,7 @@ package accesstoken_test
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -879,6 +880,50 @@ func TestFreshnessHook(t *testing.T) {
 	}
 }
 
+// hostileTokenIDs returns values that are not token IDs. Each one passes a
+// check that only refuses a long value, invalid UTF-8 and hidden characters.
+func hostileTokenIDs() map[string]string {
+	return map[string]string{
+		"space":              "tok-1 abc",
+		"quote":              `tok-1"abc`,
+		"markup":             "tok-<b>1</b>",
+		"reference":          "tok-1#token:other",
+		"Cyrillic homoglyph": "t\u043ek-1abc",
+		"no-break space":     "tok-1\u00a0abc",
+		"replacement":        "tok-1\ufffdabc",
+		"no prefix":          "1abc",
+	}
+}
+
+// TestValidID checks the allowlist of the token ID form. Layer: the port.
+func TestValidID(t *testing.T) {
+	t.Parallel()
+
+	limit := "tok-" + strings.Repeat("a", 60)
+
+	cases := map[string]bool{
+		"tok-abc": true, "tok-a_b.c-d": true, "64 bytes": true,
+		"65 bytes": false, "empty": false, "prefix only": false, "other prefix": false,
+		"upper prefix": false, "path": false, "NUL": false, "LF": false, "invalid UTF-8": false,
+	}
+	ids := map[string]string{
+		"tok-abc": "tok-abc", "tok-a_b.c-d": "tok-a_b.c-d", "64 bytes": limit,
+		"65 bytes": limit + "b", "empty": "", "prefix only": "tok", "other prefix": "prn-abc",
+		"upper prefix": "TOK-abc", "path": "tok-../etc/x/y", "NUL": "tok-1\x00", "LF": "tok-1\nx",
+		"invalid UTF-8": "tok-1\xff",
+	}
+
+	for name, id := range hostileTokenIDs() {
+		cases[name], ids[name] = false, id
+	}
+
+	for name, want := range cases {
+		if got := accesstoken.ValidID(ids[name]); got != want {
+			t.Errorf("%s: ValidID(%q) = %t, want %t", name, ids[name], got, want)
+		}
+	}
+}
+
 func TestRef(t *testing.T) {
 	t.Parallel()
 
@@ -890,9 +935,31 @@ func TestRef(t *testing.T) {
 		"tok-../etc": "token:invalid",
 	}
 
+	for _, id := range hostileTokenIDs() {
+		cases[id] = "token:invalid"
+	}
+
 	for in, want := range cases {
 		if got := accesstoken.Ref(in); got != want {
 			t.Errorf("Ref(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// TestDecodeCursorRefusesHostileIDs sends a cursor with each hostile ID to the
+// cursor decoder. Layer: the page cursor.
+func TestDecodeCursorRefusesHostileIDs(t *testing.T) {
+	t.Parallel()
+
+	valid := base64.RawURLEncoding.EncodeToString([]byte("1.tok-abc"))
+	if _, err := accesstoken.DecodeCursorForTest(valid); err != nil {
+		t.Fatalf("a valid cursor: %v", err)
+	}
+
+	for name, id := range hostileTokenIDs() {
+		cursor := base64.RawURLEncoding.EncodeToString([]byte("1." + id))
+		if got, err := accesstoken.DecodeCursorForTest(cursor); !errors.Is(err, accesstoken.ErrInvalid) {
+			t.Errorf("%s: decode = %q, %v, want ErrInvalid", name, got, err)
 		}
 	}
 }

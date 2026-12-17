@@ -24,8 +24,11 @@ limits.
 - A namespace, for example `acme`.
 - A token with the actions `registry:manage-keys` and `registry:publish` for
   the publisher, and a token with `registry:read` for each person or job that
-  runs `tofu init`. The role `admin` holds all three actions. No other
-  built-in role holds `registry:publish` or `registry:manage-keys`.
+  runs `tofu init`. A token with `registry:manage` deprecates or
+  revokes a version (see
+  [Manage registry versions](../registry-lifecycle.md)). The role `admin`
+  holds all four registry actions. No other built-in role holds
+  `registry:publish`, `registry:manage` or `registry:manage-keys`.
 - A provider that your build tool packed as an archive set: one zip archive for
   each platform, the checksums file and the detached signature of the
   checksums file. The names are:
@@ -185,6 +188,14 @@ The server does not unpack an archive, so it serves no `h1:` hash.
 OpenTofu downloads the files of a release without the token. The download
 document holds signed addresses for them. An address is valid for 15 minutes
 and for one file of one release.
+
+Before sending a provider file, the server checks its SHA-256 digest
+against the published release. A mismatch returns HTTP 500 and the server
+records the refusal in the audit log. A failed read of the stored file also
+returns HTTP 500, and the server records the failure in the audit log. The
+version can still appear in the index. Provider and plugin downloads share the temporary file limit set by
+`--max-plugin-spools`. When all slots are in use, retry the download after
+the time in the `Retry-After` header of the HTTP 503 response.
 
 ## Install through the provider mirror
 

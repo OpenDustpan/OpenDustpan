@@ -235,6 +235,7 @@ func ldapConfig(cfg *settings, p *LDAPProvider, settingsSvc *setting.Service) ld
 	}
 
 	return ldapauth.Config{
+		TLS:     cfg.tlsPolicy,
 		Enabled: func(context.Context) (bool, error) { return true, nil },
 		AllowPlain: func(ctx context.Context) (bool, error) {
 			// Read at each sign-in: a change of the setting applies to the next

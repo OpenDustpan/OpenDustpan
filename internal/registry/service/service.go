@@ -113,13 +113,13 @@ type Config struct {
 	MaxReleaseBytes int64
 	// MaxModuleArchiveBytes overrides DefaultMaxModuleArchiveBytes when above zero.
 	MaxModuleArchiveBytes int64
-	// MaxPluginSpools bounds the plugin downloads that hold a spool file at the
+	// MaxPluginSpools bounds the plugin and provider downloads that hold a spool file at the
 	// same time, server-wide. Zero means DefaultMaxPluginSpools. New refuses a
 	// negative value.
 	MaxPluginSpools int
 }
 
-// DefaultMaxPluginSpools is the default bound of the plugin downloads that hold
+// DefaultMaxPluginSpools is the default bound of the plugin and provider downloads that hold
 // a spool file at the same time. A spool holds up to DefaultMaxArchiveBytes.
 const DefaultMaxPluginSpools = 8
 
@@ -162,17 +162,17 @@ type Service struct {
 	logger     *slog.Logger
 	onAudit    func()
 	now        func() time.Time
-	maxFile    int64
+	limits     Limits
 	maxRelease int64
 	maxModule  int64
 	// spoolBlob copies and checks the blob of a plugin download. New sets it to
 	// checkedSpool; a test of the package replaces it to reach the spool guard
 	// of StreamPluginArchive.
 	spoolBlob func(ctx context.Context, c *Caller, req PluginRequest, dl *pluginDownload) (*spoolFile, string, error)
-	// spools bounds the plugin downloads that hold a spool file at the same
+	// spools bounds the plugin and provider downloads that hold a spool file at the same
 	// time, server-wide.
 	spools *spoolGate
-	// spoolDir is the directory of the plugin spool files. It is empty in
+	// spoolDir is the directory of the download spool files. It is empty in
 	// production, which means the temporary directory of the system. A test of
 	// the package sets it to check that no spool file keeps a name.
 	spoolDir string
@@ -219,6 +219,11 @@ func New(cfg Config) (*Service, error) {
 		return nil, err
 	}
 
+	limits, err := uploadLimits(cfg.MaxArchiveBytes)
+	if err != nil {
+		return nil, fmt.Errorf("registry limits: %w", err)
+	}
+
 	s := &Service{
 		store:      cfg.Store,
 		keys:       cfg.Keys,
@@ -233,7 +238,7 @@ func New(cfg Config) (*Service, error) {
 		logger:     cfg.Logger,
 		onAudit:    cfg.OnAuditFailure,
 		now:        cfg.Now,
-		maxFile:    cfg.MaxArchiveBytes,
+		limits:     limits,
 		maxRelease: cfg.MaxReleaseBytes,
 		maxModule:  cfg.MaxModuleArchiveBytes,
 		spoolBlob:  nil,
@@ -251,10 +256,6 @@ func New(cfg Config) (*Service, error) {
 		s.limiter = denylimit.New(denylimit.Config{
 			Window: 0, MaxKeys: 0, MaxFlush: 0, MaxKeysPerPrincipal: 0, Now: s.now,
 		})
-	}
-
-	if s.maxFile <= 0 {
-		s.maxFile = DefaultMaxArchiveBytes
 	}
 
 	if s.maxRelease <= 0 {
@@ -287,6 +288,22 @@ func (c *Caller) check() error {
 	}
 
 	return nil
+}
+
+// RequestBytes returns the bound for the early check of an upload.
+func (s *Service) RequestBytes() int64 { return s.limits.RequestBytes() }
+
+// UploadTooLarge reports the bound enforced on a staged file.
+func (s *Service) UploadTooLarge() error {
+	return fmt.Errorf("%w: upload at most %d bytes", ErrTooLarge, s.RequestBytes())
+}
+
+// Limits returns the provider limits for an existing namespace.
+func (s *Service) Limits(ctx context.Context, ns namespace.Name) (Limits, error) {
+	if _, err := s.namespaces.GetNamespace(ctx, ns); err != nil {
+		return Limits{}, notFound(err)
+	}
+	return s.limits, nil
 }
 
 // entry returns the audit entry of an action on object. The entry names the
@@ -355,4 +372,14 @@ func (m *measure) Read(p []byte) (int, error) {
 
 func (m *measure) sum() string {
 	return hex.EncodeToString(m.h.Sum(nil))
+}
+
+func uploadLimits(request int64) (Limits, error) {
+	if request <= 0 {
+		request = DefaultMaxArchiveBytes
+	}
+	return NewLimits(LimitValues{
+		Request: request, Unpacked: maxUnpackedBytes, Files: maxUnpackedFiles,
+		File: maxUnpackedFileBytes, Expansion: maxUnpackRatio, Manifest: maxManifestBytes,
+	})
 }

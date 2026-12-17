@@ -138,10 +138,12 @@ func TestCommandParsesBack(t *testing.T) {
 			Dest:        "",
 			HelperArgs:  nil,
 			StepUser:    nil,
+			AllowTLS12:  false, TLS12Destinations: nil,
 		},
 		{
 			Mode: launcher.ModeRun, Server: server, Handoff: runner.HandoffStdin, Coordinator: "", CAFile: "",
 			TokenFile: "", WorkDir: "/work", SecretsDir: "/secrets", Dest: "", HelperArgs: nil, StepUser: nil,
+			AllowTLS12: false, TLS12Destinations: nil,
 		},
 	}
 

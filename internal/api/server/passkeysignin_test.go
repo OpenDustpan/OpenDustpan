@@ -848,6 +848,9 @@ func TestPasskeySignInBreakGlass(t *testing.T) {
 	missing := e.signIn(t, e.ana, "", nil, nil)
 	want(t, "no reason", missing, http.StatusBadRequest, errcode.MFABreakGlassReasonRequired)
 	noSession(t, "no reason", missing)
+	if !strings.Contains(missing.Body.String(), "1 to 500") {
+		t.Fatalf("missing reason limits in %s", missing.Body)
+	}
 
 	if got := e.alerts(t); len(got) != 0 {
 		t.Fatalf("alerts after a refused sign-in = %+v, want none", got)
@@ -865,7 +868,61 @@ func TestPasskeySignInBreakGlass(t *testing.T) {
 	}
 
 	checkBreakGlassAlert(t, e.alerts(t))
-	checkBreakGlassEntry(t, serverEntries(t, e.f.store))
+	checkBreakGlassEntry(t, serverEntries(t, e.f.store), breakGlassReasonText)
+}
+
+func TestPasskeySignInBreakGlassReasonLimits(t *testing.T) {
+	t.Parallel()
+	for _, reason := range []string{"é", strings.Repeat("界", 500)} {
+		e := newPasskeySignInEnv(t)
+		signedIn(t, "valid reason", e.signIn(t, e.ana, reason, nil, nil))
+		checkBreakGlassEntry(t, serverEntries(t, e.f.store), reason)
+		alerts := e.alerts(t)
+		if len(alerts) != 1 || alerts[0].Type != notify.BreakGlassUsed ||
+			len(alerts[0].Summary) > notify.MaxSummaryLen {
+			t.Fatalf("want one bounded break-glass alert, got %+v", alerts)
+		}
+	}
+}
+
+func TestPasskeySignInBreakGlassInvalidReason(t *testing.T) {
+	t.Parallel()
+	e := newPasskeySignInEnv(t)
+	for _, reason := range []string{"\tdown", "down\r\n", strings.Repeat("界", 501)} {
+		rec := e.signIn(t, e.ana, reason, nil, nil)
+		want(t, "invalid reason", rec, http.StatusBadRequest, errcode.MFABreakGlassReasonRequired)
+		noSession(t, "invalid reason", rec)
+	}
+	if alerts := e.alerts(t); len(alerts) != 0 {
+		t.Fatalf("invalid reasons raised alerts: %+v", alerts)
+	}
+}
+
+// TestPasskeySignInRouteRefusesInvalidReason sends a reason that is not
+// valid text for an account that is not a break-glass account. The sign-in
+// service ignores the reason of such an account, so only the check of the
+// route refuses it.
+func TestPasskeySignInRouteRefusesInvalidReason(t *testing.T) {
+	t.Parallel()
+
+	for _, reason := range []string{
+		"\tdown", "down\r\n", "down\u202e", "down\u0085", "\u200b", strings.Repeat("界", 501),
+	} {
+		t.Run(fmt.Sprintf("%q", reason), func(t *testing.T) {
+			t.Parallel()
+
+			e := newPasskeySignInEnv(t)
+			mark := lastSequence(serverEntries(t, e.f.store))
+
+			rec := e.signIn(t, e.lena, reason, nil, nil)
+			want(t, "invalid reason", rec, http.StatusBadRequest, errcode.MFABreakGlassReasonRequired)
+			noSession(t, "invalid reason", rec)
+
+			if fresh := entriesAfter(serverEntries(t, e.f.store), mark); !hasRefusal(fresh) {
+				t.Errorf("entries after the refusal = %+v, want a refusal entry", fresh)
+			}
+		})
+	}
 }
 
 // TestPasskeySignInBreakGlassDuringDisable checks that a break-glass sign-in
@@ -908,7 +965,7 @@ func TestPasskeySignInBreakGlassDuringDisable(t *testing.T) {
 
 	signedIn(t, "break-glass sign-in during a disable", rec)
 	checkBreakGlassAlert(t, e.alerts(t))
-	checkBreakGlassEntry(t, serverEntries(t, e.f.store))
+	checkBreakGlassEntry(t, serverEntries(t, e.f.store), breakGlassReasonText)
 
 	got, err := e.f.store.GetPrincipal(t.Context(), "prn-ana")
 	if err != nil {
@@ -943,13 +1000,13 @@ func checkBreakGlassAlert(t *testing.T, got []notify.Notification) {
 
 // checkBreakGlassEntry fails unless entries holds the successful sign-in of
 // the break-glass account with the typed reason.
-func checkBreakGlassEntry(t *testing.T, entries []audit.Entry) {
+func checkBreakGlassEntry(t *testing.T, entries []audit.Entry, wantReason string) {
 	t.Helper()
 
 	for i := range entries {
 		en := &entries[i]
 		if en.Action == "session:sign-in" && en.Outcome == audit.OutcomeSuccess && en.Subject == "break-glass:ana" {
-			if en.Reason != breakGlassReasonText {
+			if en.Reason != wantReason {
 				t.Errorf("entry reason = %q, want the typed reason", en.Reason)
 			}
 

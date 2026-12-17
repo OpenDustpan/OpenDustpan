@@ -81,7 +81,7 @@ func newIssuerService(svc services, cfg *settings) (*issuersvc.Service, error) {
 		Sealer:        svc.secrets,
 		Authorizer:    cfg.authorizer,
 		Notifier:      notifier,
-		Fetcher:       issuerfetch.New(egresshttp.Client(egress.NoRedirect, egress.HTTPSOnly)),
+		Fetcher:       issuerfetch.New(egresshttp.Client(egress.NoRedirect, egress.HTTPSOnly, cfg.tlsPolicy)),
 		IssuerBaseURL: host.base,
 		PublicURL:     host.public,
 		Now:           cfg.now,

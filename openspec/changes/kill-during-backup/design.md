@@ -5,7 +5,7 @@ Three serve processes share one PostgreSQL database and one S3-compatible bucket
 ## Decisions
 
 1. **Takeover by claim expiry.** Reuse the existing durable operation claim with expiry and fencing token. Add no new lease table and no holder heartbeat outside the database.
-2. **Deterministic kill window.** Seed at least 500 MB of blobs, throttle the backup target copy so the copy still runs at kill time, and check backup status before the kill. The suite kills the holder named by backup status and waits the lease period plus 60 seconds.
+2. **Deterministic kill window.** Seed at least 500 MB of blobs, throttle the backup target copy so the copy still runs at kill time, and check that backup status reads running before the kill. Backup status does not name the holder: the suite reads the claim owner from its own test database, kills that instance and waits the lease period plus 60 seconds.
 
 ## Structure
 
@@ -29,7 +29,8 @@ participant B as Instance B
 participant D as database
 S->>P: start backup with at least 500 MB blobs
 P->>A: claim backup operation
-S->>P: read ANY /api/dustpan/v1/backups/{} to find holder
+S->>P: read ANY /api/dustpan/v1/backups/{}: running, expiryCount 0
+S->>D: read the claim owner in the test database
 S->>A: SIGKILL holder
 D->>D: claim expires after lease period
 B->>D: claim with new fencing token

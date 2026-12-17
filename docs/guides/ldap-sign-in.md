@@ -206,7 +206,8 @@ entry.
 
 Use `ldaps://`, or `ldap://` with StartTLS. The server checks the
 certificate of the directory against the CA bundle and the host name of
-the URL. It uses TLS 1.2 or later.
+the URL. It requires TLS 1.3 by default. For an older directory, see
+[Allow TLS 1.2 for one directory server](allow-tls12-one-directory-server.md).
 
 The server refuses a connection with no TLS, unless the setting in
 [Plain connections](#plain-connections) is on. A sign-in then answers 503

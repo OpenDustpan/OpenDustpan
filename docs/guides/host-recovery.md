@@ -46,6 +46,19 @@ terminal and no `--reason`, it refuses.
 
 With SQLite, stop the server first. With PostgreSQL, the server can keep running.
 
+With PostgreSQL, give the command the same TLS settings as the server. When
+the server starts with `--tls12-destinations` or `--allow-tls12`, pass the
+same flag or set the same variable for the command:
+
+```sh
+opendustpan host create-temp-admin --database "$DUSTPAN_DATABASE" \
+  --tls12-destinations pg.corp.example:5432 \
+  --reason "The last site administrator left the company" alice
+```
+
+The command refuses a database URL with `sslmode=prefer`, `sslmode=allow` or
+no `sslmode`, as the server does. See [TLS versions](../reference/tls.md).
+
 The command prints the person, the secret of a new personal access token,
 and its fixed expiry:
 

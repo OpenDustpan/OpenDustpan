@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/forge"
 	"opendustpan.org/opendustpan/pkg/forge/forgetest"
 	"opendustpan.org/opendustpan/pkg/forge/github"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // hostFixture is the Fixture of the conformance suite over the fake GitHub
@@ -512,6 +513,7 @@ func newHostOpenerAt(t *testing.T, host *githubfake.Fake, now func() time.Time) 
 	t.Helper()
 
 	o, err := github.NewOpener(github.Config{
+		TLS: tlspolicy.Policy{},
 		Rules: egress.Rules{
 			Allow:            nil,
 			LoopbackForTests: true,

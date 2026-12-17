@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/store/jobstore"
 	"opendustpan.org/opendustpan/internal/store/postgres"
+	storefixture "opendustpan.org/opendustpan/internal/store/storetest"
 	"opendustpan.org/opendustpan/internal/token"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
@@ -72,6 +73,14 @@ func (d *jobDomain) CreatePrincipal(ctx context.Context, subject string, kind id
 	}
 
 	return nil
+}
+
+func (d *jobDomain) CreateGroupWithMember(ctx context.Context, name, subject string) (string, error) {
+	return storefixture.CreateGroupWithMember(ctx, d.s, name, subject)
+}
+
+func (d *jobDomain) RemoveGroupMember(ctx context.Context, groupID, subject string) error {
+	return storefixture.RemoveGroupMember(ctx, d.s, groupID, subject)
 }
 
 // jobDomainPrincipalEntry returns a valid audit entry of a principal create.
@@ -341,6 +350,28 @@ func (d *jobDomain) AuditEntries(ctx context.Context, ns namespace.Name) ([]audi
 // reads, as a restore or another version of the server leaves one.
 func (d *jobDomain) DamageJobBody(ctx context.Context, id job.ID) error {
 	return d.s.ExecForTest(ctx, `UPDATE jobs SET body = '{' WHERE id = $1`, string(id))
+}
+
+// SetJobUnitID implements jobtest.Domain. It writes the unit ID with no
+// check, as a restore or another version of the server leaves a row.
+func (d *jobDomain) SetJobUnitID(ctx context.Context, id job.ID, unitID string) error {
+	return d.s.ExecForTest(ctx, `UPDATE jobs SET unit_id = $1 WHERE id = $2`, unitID, string(id))
+}
+
+// SetJobOperation implements jobtest.Domain. It writes the operation with no
+// check, as a restore or another version of the server leaves a row.
+func (d *jobDomain) SetJobOperation(ctx context.Context, id job.ID, op durable.ID) error {
+	return d.s.ExecForTest(ctx, `UPDATE jobs SET current_operation = $1 WHERE id = $2`, string(op), string(id))
+}
+
+// SetOperationClaim implements jobtest.Domain. It writes the claim with no
+// check, as a restore or another version of the server leaves a row.
+func (d *jobDomain) SetOperationClaim(
+	ctx context.Context, op durable.ID, state, owner string, expires time.Time,
+) error {
+	return d.s.ExecForTest(ctx,
+		`UPDATE durable_operations SET state = $1, claim_owner = $2, claim_expires_at_ms = $3 WHERE id = $4`,
+		state, owner, expires.UnixMilli(), string(op))
 }
 
 // createPlacedStack makes st and puts it in a collection: the stores refuse
@@ -814,4 +845,33 @@ func TestRecorderAppliesTheConfiguredLogRetention(t *testing.T) {
 	if got := times.ExpiresAt.Sub(times.CreatedAt); got != period {
 		t.Fatalf("log expiry - creation = %s, want %s", got, period)
 	}
+}
+
+func TestJobCancelRollback(t *testing.T) {
+	t.Parallel()
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL conformance suite", envURL)
+	}
+	jobtest.RunCancelRollback(t, func(t *testing.T) jobtest.CancelFault {
+		t.Helper()
+		r := newRecorderHarness(t, base)
+		exec := func(q string) {
+			t.Helper()
+			if err := r.store.ExecForTest(t.Context(), q); err != nil {
+				t.Fatalf("change the job fault: %v", err)
+			}
+		}
+
+		return jobtest.CancelFault{
+			Harness: r.h.Harness,
+			Fail: func() {
+				exec(`CREATE FUNCTION fail_job() RETURNS trigger LANGUAGE plpgsql AS
+$$ BEGIN RAISE EXCEPTION 'forced job failure'; END $$`)
+				exec(`CREATE TRIGGER fail_job AFTER UPDATE ON jobs
+FOR EACH ROW EXECUTE FUNCTION fail_job()`)
+			},
+			Restore: func() { exec("DROP TRIGGER fail_job ON jobs") },
+		}
+	})
 }

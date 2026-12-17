@@ -463,12 +463,17 @@ const gateDeployment = `{"version":3,"deployment":{"manifest":{},"resources":[]}
 func (e gateEnv) seedStackVersion(t *testing.T) {
 	t.Helper()
 
+	e.saveStackVersion(t, gateDeployment)
+}
+
+func (e gateEnv) saveStackVersion(t *testing.T, deployment string) {
+	t.Helper()
 	u := e.startStackUpdate(t)
 	prefix := "/api/stacks/acme/web/prod/update/" + u.id
 	lease := u.lease
 
 	status, body := doWithAuth(t, e.f, authRequest{
-		method: http.MethodPatch, path: prefix + "/checkpoint", auth: lease, body: gateDeployment,
+		method: http.MethodPatch, path: prefix + "/checkpoint", auth: lease, body: deployment,
 	})
 	if status != http.StatusOK {
 		t.Fatalf("save checkpoint: status %d, body %s", status, body)

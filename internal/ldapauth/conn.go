@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"strings"
 	"syscall"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/egress/plainconn"
 	"opendustpan.org/opendustpan/pkg/session"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // ErrPlainRefused reports a connection with no TLS to a host that is not a
@@ -138,17 +140,23 @@ func (m *Method) open(ctx context.Context) (*ldap.Conn, func(), error) {
 // secure starts TLS on raw for an ldaps:// URL or StartTLS, and returns the
 // LDAP connection.
 func (m *Method) secure(ctx context.Context, raw net.Conn) (*ldap.Conn, error) {
+	address := strings.ToLower(m.endpoint.address)
 	tlsConfig := &tls.Config{
 		RootCAs:    m.rootCAs,
 		ServerName: m.endpoint.host,
-		MinVersion: tls.VersionTLS12,
+		MinVersion: m.tlsPolicy.MinVersionFor(address),
 	}
 
 	switch m.endpoint.transport {
 	case transportLDAPS:
 		tc := tls.Client(raw, tlsConfig)
 		if err := tc.HandshakeContext(ctx); err != nil {
-			return nil, m.fail(ctx, session.ErrMethodUnavailable, "TLS handshake with the directory", err)
+			return nil, m.fail(
+				ctx,
+				session.ErrMethodUnavailable,
+				"TLS handshake with the directory",
+				tlspolicy.WrapHandshake(err, address, "--tls12-destinations"),
+			)
 		}
 
 		conn := ldap.NewConn(tc, true)
@@ -170,7 +178,12 @@ func (m *Method) secure(ctx context.Context, raw net.Conn) (*ldap.Conn, error) {
 		if err := conn.StartTLS(tlsConfig); err != nil {
 			m.closeConn(ctx, conn)
 
-			return nil, m.fail(ctx, session.ErrMethodUnavailable, "StartTLS with the directory", err)
+			return nil, m.fail(
+				ctx,
+				session.ErrMethodUnavailable,
+				"StartTLS with the directory",
+				tlspolicy.WrapHandshake(err, address, "--tls12-destinations"),
+			)
 		}
 
 		if err := raw.SetDeadline(time.Time{}); err != nil {

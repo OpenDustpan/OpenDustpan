@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/e2e/githubfake"
 	"opendustpan.org/opendustpan/pkg/forge"
 	"opendustpan.org/opendustpan/pkg/forge/github"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // opened is a fake host with the forge of an adapter that is open on it.
@@ -297,6 +298,7 @@ func rawFile(t *testing.T, body []byte) forgeBox {
 	pool.AddCert(srv.Certificate())
 
 	o, err := github.NewOpener(github.Config{
+		TLS:   tlspolicy.Policy{},
 		Rules: loopbackRules(t), RootCAs: pool, Now: nil, Prover: testProver{}, AppBudget: nil,
 	})
 	if err != nil {

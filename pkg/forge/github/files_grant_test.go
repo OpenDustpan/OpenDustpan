@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/e2e/githubfake"
 	"opendustpan.org/opendustpan/pkg/forge"
 	"opendustpan.org/opendustpan/pkg/forge/github"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // openAppWith opens an app connection on a host with the installation
@@ -125,6 +126,13 @@ func rawApp(t *testing.T, tokenBody string) rawHost {
 func rawAppAt(t *testing.T, tokenBody string, now func() time.Time) rawHost {
 	t.Helper()
 
+	return rawAppWithReply(t, func() string { return tokenBody }, now)
+}
+
+// rawAppWithReply lets a test advance the clock when GitHub answers the token request.
+func rawAppWithReply(t *testing.T, reply func() string, now func() time.Time) rawHost {
+	t.Helper()
+
 	var reads atomic.Int64
 
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -138,7 +146,7 @@ func rawAppAt(t *testing.T, tokenBody string, now func() time.Time) rawHost {
 		case r.Method == http.MethodPost:
 			w.WriteHeader(http.StatusCreated)
 
-			body = tokenBody
+			body = reply()
 		default:
 			reads.Add(1)
 			w.WriteHeader(http.StatusNotFound)
@@ -158,7 +166,14 @@ func rawAppAt(t *testing.T, tokenBody string, now func() time.Time) rawHost {
 	pool.AddCert(srv.Certificate())
 
 	o, err := github.NewOpener(
-		github.Config{Rules: loopbackRules(t), RootCAs: pool, Now: now, Prover: testProver{}, AppBudget: nil},
+		github.Config{
+			TLS:       tlspolicy.Policy{},
+			Rules:     loopbackRules(t),
+			RootCAs:   pool,
+			Now:       now,
+			Prover:    testProver{},
+			AppBudget: nil,
+		},
 	)
 	if err != nil {
 		t.Fatal(err)

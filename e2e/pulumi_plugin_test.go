@@ -221,6 +221,7 @@ func runPulumiPluginOnStore(t *testing.T, store e2e.Store) {
 	}
 
 	downloadPlugin(ctx, t, api, good)
+	checkPluginLifecycle(t, api, good)
 	corruptPluginDownload(ctx, t, env, api, buildPlugin(t, signer, "1.1.0", platform))
 }
 

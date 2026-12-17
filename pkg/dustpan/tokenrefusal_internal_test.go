@@ -248,7 +248,6 @@ func checkHostileInput(t *testing.T, f *budgetFixture) {
 	}
 
 	checkForgedRefusal(t)
-	checkControlInTokenID(t)
 }
 
 // checkForgedRefusal sends a refusal with a reason outside the closed list and
@@ -279,28 +278,66 @@ func checkForgedRefusal(t *testing.T) {
 	}
 }
 
-// checkControlInTokenID sends a refusal whose token ID holds one control
-// character to the decorator: the entry names no token. The rows cover the
-// start of the range (NUL), the tab, the escape character, CR, LF and DEL, so a
-// rule that tests only some of them fails.
-func checkControlInTokenID(t *testing.T) {
-	t.Helper()
+// TestRefusalAuditTokenID checks the ID in both fields of the stored denial.
+// The ID comes from the store, even when the client sent a well-formed secret.
+func TestRefusalAuditTokenID(t *testing.T) {
+	t.Parallel()
 
-	for name, c := range map[string]string{
-		"NUL": "\x00", "tab": "\t", "LF": "\n", "CR": "\r", "ESC": "\x1b", "unit separator": "\x1f", "DEL": "\x7f",
+	const prefix = "tok-"
+	limit := prefix + strings.Repeat("a", 64-len(prefix))
+
+	for name, id := range map[string]string{
+		"NUL": "tok-1\x00abc", "tab": "tok-1\tabc", "LF": "tok-1\nabc", "CR": "tok-1\rabc",
+		"ESC": "tok-1\x1babc", "unit separator": "tok-1\x1fabc", "DEL": "tok-1\x7fabc",
+		"first C1": "tok-1\u0080abc", "next line": "tok-1\u0085abc", "last C1": "tok-1\u009fabc",
+		"line separator": "tok-1\u2028abc", "paragraph separator": "tok-1\u2029abc",
+		"direction override": "tok-1\u202eabc", "invalid UTF-8": "tok-1\xffabc",
+		"65 bytes": limit + "b", "65 bytes in 64 runes": limit[:63] + "\u00e9",
+		"space": "tok-1 abc", "quote": `tok-1"abc`, "markup": "tok-<b>1</b>",
+		"reference": "tok-1#token:other", "Cyrillic homoglyph": "t\u043ek-1abc",
+		"no-break space": "tok-1\u00a0abc", "replacement": "tok-1\ufffdabc", "no prefix": "1abc",
+		"other prefix": "acc-1",
 	} {
-		withControl := &accesstoken.RefusalError{Reason: accesstoken.ReasonExpired, TokenID: "acc-1" + c + "abc"}
-		rig := newRefusalRig(answerAuthenticator{err: withControl}, newRecordingStore(nil))
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			checkRefusalID(t, id, "", "token:unknown")
+		})
+	}
 
-		if _, err := rig.decorator.AuthenticateToken(refusalCtx(t), guess()); !errors.Is(err, withControl) {
-			t.Fatalf("%s: err = %v, want the refusal unchanged", name, err)
-		}
+	t.Run("64 bytes", func(t *testing.T) {
+		t.Parallel()
+		checkRefusalID(t, limit, limit, "token:"+limit)
+	})
+}
 
-		entries := rig.store.got()
-		if len(entries) != 1 || entries[0].TokenID != "" || entries[0].Subject != "token:unknown" ||
-			strings.Contains(fmt.Sprintf("%+v", entries[0]), c) {
-			t.Fatalf("%s: entry = %+v, want no token ID and no control character", name, entries)
-		}
+// checkRefusalID sends a refusal with the token ID id to the decorator, as if
+// the token service and the store both failed to keep the ID safe. It checks
+// that the entry holds wantID and wantSubject and keeps the reason, and that a
+// refused id reaches no other field of the entry.
+func checkRefusalID(t *testing.T, id, wantID, wantSubject string) {
+	t.Helper()
+	refusal := &accesstoken.RefusalError{Reason: accesstoken.ReasonExpired, TokenID: id}
+	rig := newRefusalRig(answerAuthenticator{err: refusal}, newRecordingStore(nil))
+	if _, err := rig.decorator.AuthenticateToken(refusalCtx(t), guess()); !errors.Is(err, refusal) {
+		t.Fatalf("err = %v, want the refusal unchanged", err)
+	}
+	entries := rig.store.got()
+	if len(entries) != 1 {
+		t.Fatalf("got %d entries, want one", len(entries))
+	}
+	e := &entries[0]
+	if e.TokenID != wantID || e.Subject != wantSubject || e.Reason != string(accesstoken.ReasonExpired) {
+		t.Fatalf(
+			"got ID %q, subject %q, reason %q, want %q, %q, expired",
+			e.TokenID,
+			e.Subject,
+			e.Reason,
+			wantID,
+			wantSubject,
+		)
+	}
+	if wantID == "" && strings.Contains(fmt.Sprintf("%+v", *e), id) {
+		t.Fatal("unsafe ID reached another entry field")
 	}
 }
 

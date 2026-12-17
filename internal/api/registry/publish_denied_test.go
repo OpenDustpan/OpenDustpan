@@ -55,7 +55,7 @@ func TestNewHandlerRefusesNoNamespaces(t *testing.T) {
 
 	_, err := apiregistry.NewHandler(apiregistry.Config{
 		Service: &service.Service{}, Authenticator: testAuthn{}, Authorizer: testAuthz{deny: nil},
-		MaxUploadBytes: maxUpload, Audit: f.store, Namespaces: nil,
+		Audit: f.store, Namespaces: nil,
 		OnAuditFailure: nil, DenialLimiter: nil, Sessions: nil, Idempotency: nil,
 		Logger: slog.New(slog.DiscardHandler),
 	})

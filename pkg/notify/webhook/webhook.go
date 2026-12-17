@@ -26,6 +26,7 @@ import (
 	"opendustpan.org/opendustpan/internal/notify/post"
 	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/notify"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // contentType is the media type of the body.
@@ -61,8 +62,8 @@ func WithPorts(p egress.Ports) Option {
 // New returns a Sender with the egress rules for a webhook: https only,
 // the port 443 unless WithPorts adds more, no redirect, and the dial guard
 // on every connection.
-func New(opts ...Option) *Sender {
-	s := newSender(egresshttp.Client(egress.NoRedirect, egress.HTTPSOnly), time.Now)
+func New(p tlspolicy.Policy, opts ...Option) *Sender {
+	s := newSender(egresshttp.Client(egress.NoRedirect, egress.HTTPSOnly, p), time.Now)
 
 	for _, o := range opts {
 		o(s)

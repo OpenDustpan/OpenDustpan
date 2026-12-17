@@ -34,8 +34,8 @@ States and transitions after this change:
 ```mermaid
 stateDiagram-v2
 published --> deprecated
-published --> retracted
-deprecated --> retracted
+published --> retracted: plugin only
+deprecated --> retracted: plugin only
 deprecated --> revoked
 published --> revoked
 retracted --> revoked
@@ -45,7 +45,8 @@ retracted --> revoked
 
 | Attribute | Target | Unit | Scope |
 | --- | --- | --- | --- |
-| correctness | 100 | percent success | download of a yanked version |
+| correctness | 100 | percent success | download of a yanked plugin version |
+| correctness | 100 | percent refused with 422 | yank of a provider or a module version |
 | correctness | 100 | percent refused with 409 | download of a revoked version |
 
 ## Threat model
@@ -70,7 +71,8 @@ Namespace administrator -> management API -> registry store and audit log; Tool 
 - Invariant: Each release belongs to one namespace.
 - Invariant: A revoked release refuses download.
 - Invariant: A yanked release stays downloadable.
-- `yank`: pre: caller holds the manage grant; release exists in the namespace; release is not revoked. Post: index omits the version; download succeeds.
+- Invariant: A provider or a module release is never retracted. The HTTP handler, the service and the store each refuse the move with `registry.ErrYankUnsupported`.
+- `yank`: pre: caller holds the manage grant; release is a plugin; release exists in the namespace; release is not revoked. Post: index omits the version; download succeeds.
 - `revoke`: pre: caller holds the manage grant; release exists in the namespace; reason has at most 500 characters. Post: index omits the version; download answers 409.
 
 ## Failure modes

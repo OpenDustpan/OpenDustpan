@@ -37,6 +37,12 @@ var ErrUsage = errors.New(
 		"  opendustpan placement list <namespace>\n" +
 		"  opendustpan placement delete <namespace> <rule-id>\n" +
 		"  opendustpan runner pools list --namespace <namespace>\n" +
+		"  opendustpan registry release list --namespace <namespace>\n" +
+		"  opendustpan registry release show --namespace <namespace>\n" +
+		"  opendustpan registry keys list --namespace <namespace>\n" +
+		"  opendustpan registry release deprecate --namespace <namespace>\n" +
+		"  opendustpan registry release yank --namespace <namespace>\n" +
+		"  opendustpan registry release revoke --namespace <namespace>\n" +
 		"  opendustpan host create-temp-admin <person>\n" +
 		"  opendustpan audit-chain status\n" +
 		"  opendustpan audit-chain approve\n" +

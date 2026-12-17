@@ -132,9 +132,21 @@ func TestTempAdminSessionLimitOutsideRange(t *testing.T) {
 func TestTempAdminCreateAuditNamesLimit(t *testing.T) {
 	t.Parallel()
 
-	change := tempadmin.LimitChange(tempadmin.DefaultSessionLimit)
-	if change.Key != "session-limit-seconds" || change.New != "3600" {
-		t.Fatalf("change = %+v, want the limit of 3600 seconds", change)
+	for _, tc := range []struct {
+		limit time.Duration
+		want  string
+	}{
+		{tempadmin.DefaultSessionLimit, "3600"},
+		{tempadmin.MinSessionLimit, "0.001"},
+		{1500 * time.Millisecond, "1.5"},
+		{time.Hour + time.Millisecond, "3600.001"},
+		{tempadmin.MaxSessionLimit - time.Millisecond, "86399.999"},
+		{tempadmin.MaxSessionLimit, "86400"},
+	} {
+		change := tempadmin.LimitChange(tc.limit)
+		if change.Key != "session-limit-seconds" || change.New != tc.want {
+			t.Errorf("LimitChange(%s) = %+v, want %s seconds", tc.limit, change, tc.want)
+		}
 	}
 }
 

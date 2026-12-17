@@ -73,6 +73,7 @@ func linkedInternalPackages() []string {
 		"opendustpan.org/opendustpan/pkg/secret",
 		"opendustpan.org/opendustpan/pkg/source",
 		"opendustpan.org/opendustpan/pkg/stack",
+		"opendustpan.org/opendustpan/pkg/tlspolicy",
 		"opendustpan.org/opendustpan/pkg/workspace",
 	}
 }

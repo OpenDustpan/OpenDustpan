@@ -19,14 +19,28 @@ import (
 	"opendustpan.org/opendustpan/pkg/notify/sinks"
 	"opendustpan.org/opendustpan/pkg/notify/webhook"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 // sinkSettings holds the options of the notification sinks.
 type sinkSettings struct {
-	store   notify.SinkStore
-	senders []notify.Sender
-	ports   egress.Ports
-	reader  notify.Reader
+	webhookFactory func(tlspolicy.Policy, egress.Ports) notify.Sender
+	store          notify.SinkStore
+	senders        []notify.Sender
+	ports          egress.Ports
+	reader         notify.Reader
+}
+
+func defaultSinkSettings() sinkSettings {
+	return sinkSettings{
+		webhookFactory: func(policy tlspolicy.Policy, ports egress.Ports) notify.Sender {
+			return webhook.New(policy, webhook.WithPorts(ports))
+		},
+		store:   nil,
+		senders: nil,
+		ports:   egress.Ports{},
+		reader:  nil,
+	}
 }
 
 // WithSinkStore sets the store of notification sinks. With it, and with a
@@ -64,13 +78,13 @@ func sinkSenders(cfg *settings) []notify.Sender {
 	out := slices.Clone(cfg.sinks.senders)
 
 	if !slices.ContainsFunc(out, func(s notify.Sender) bool { return s.Kind() == notify.SinkWebhook }) {
-		out = append(out, webhook.New(webhook.WithPorts(cfg.sinks.ports)))
+		out = append(out, cfg.sinks.webhookFactory(cfg.tlsPolicy, cfg.sinks.ports))
 	}
 
 	if !slices.ContainsFunc(out, func(s notify.Sender) bool { return s.Kind() == notify.SinkChat }) {
 		out = append(
 			out,
-			chat.NewSender(
+			chat.NewSender(cfg.tlsPolicy,
 				[]chat.Renderer{slack.New(), mattermost.New(), teams.New(), matrix.New()},
 				chat.WithPorts(cfg.sinks.ports),
 			),
