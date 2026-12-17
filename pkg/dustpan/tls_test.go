@@ -274,7 +274,9 @@ func checkTLSVersion(t *testing.T, pool *x509.CertPool, addr string, tc tlsVersi
 	client := &http.Client{
 		Transport: &http.Transport{
 			TLSClientConfig: &tls.Config{
-				// Decline the request as an ordinary client without a certificate.
+				// crypto/tls calls this only when the server sends a
+				// certificate request. An empty certificate means "send
+				// none": the client declines as an ordinary client does.
 				GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
 					requested.Store(true)
 					return new(tls.Certificate), nil
@@ -312,8 +314,10 @@ func checkTLSVersion(t *testing.T, pool *x509.CertPool, addr string, tc tlsVersi
 		t.Fatalf("GET /health/live status %d, want %d", resp.StatusCode, http.StatusNoContent)
 	}
 
-	if !requested.Load() {
-		t.Error("TLS listener did not request a client certificate")
+	// The main listener must not request a client certificate: the
+	// handshake comes before routing, so a request would apply to each route.
+	if requested.Load() {
+		t.Error("the main TLS listener requested a client certificate")
 	}
 
 	if resp.TLS == nil || resp.TLS.Version != tc.maxVersion {
@@ -709,4 +713,95 @@ func ipv6LoopbackAvailable(t *testing.T) bool {
 	}
 
 	return true
+}
+
+// TestMainListenerIgnoresClientCertificate calls a tool API route on the main
+// TLS listener with a client that holds an unrelated client certificate. The
+// listener must not request the certificate, and the call must succeed with
+// the bearer token alone.
+func TestMainListenerIgnoresClientCertificate(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	serverCert := writeTestCertificate(t, filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem"))
+	writeTestCertificate(t, filepath.Join(dir, "client.pem"), filepath.Join(dir, "client-key.pem"))
+
+	clientCert, err := tls.LoadX509KeyPair(filepath.Join(dir, "client.pem"), filepath.Join(dir, "client-key.pem"))
+	if err != nil {
+		t.Fatalf("load client certificate: %v", err)
+	}
+
+	ln := openTestListener(t)
+	addr := ln.Addr().String()
+
+	srv := newServerWithOptions(
+		t,
+		addr,
+		dustpan.WithTLS(filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")),
+		dustpan.WithListener(ln),
+	)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := runServer(ctx, srv)
+
+	t.Cleanup(func() {
+		cancel()
+
+		if err := <-done; err != nil {
+			t.Errorf("run: %v", err)
+		}
+	})
+
+	waitForTCP(t, addr)
+
+	pool := x509.NewCertPool()
+	pool.AddCert(serverCert)
+
+	var requested atomic.Bool
+
+	//nolint:exhaustruct_v5 // The test client sets only the TLS configuration.
+	transport := &http.Transport{
+		//nolint:exhaustruct_v5 // The test client trusts one root and offers one certificate.
+		TLSClientConfig: &tls.Config{
+			RootCAs:    pool,
+			MinVersion: tls.VersionTLS13,
+			// crypto/tls calls this only when the server sends a certificate
+			// request. The client would then present the unrelated certificate.
+			GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+				requested.Store(true)
+
+				return &clientCert, nil
+			},
+		},
+	}
+	t.Cleanup(transport.CloseIdleConnections)
+
+	//nolint:exhaustruct_v5 // The test client sets only the transport.
+	client := &http.Client{Transport: transport}
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+addr+"/api/user", http.NoBody)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+
+	req.Header.Set("Authorization", "token "+adminToken)
+
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("GET /api/user: %v", err)
+	}
+
+	defer func() {
+		if closeErr := resp.Body.Close(); closeErr != nil {
+			t.Errorf("close body: %v", closeErr)
+		}
+	}()
+
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/user status %d, want %d", resp.StatusCode, http.StatusOK)
+	}
+
+	if requested.Load() {
+		t.Error("the main TLS listener requested a client certificate")
+	}
 }
