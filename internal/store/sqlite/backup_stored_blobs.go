@@ -118,7 +118,7 @@ ORDER BY c.log_id, c.seq`).query(ctx, conn)
 func addReleaseBlobRefs(ctx context.Context, conn *sql.DB, c *blobrefs.Collector) error {
 	rows, err := statementOf(`SELECT r.namespace_id, n.name, r.kind, r.name, r.system, r.version,
 r.sums_file, r.sums_sha256, r.signature_file, r.signature_sha256, r.key_fingerprint, r.protocols, r.published_by,
-r.archives_json, r.published_at_ms, r.stored_files_json
+r.archives_json, r.published_at_ms, r.stored_files_json, r.release_state
 FROM registry_releases AS r
 JOIN namespaces AS n ON n.id = r.namespace_id
 ORDER BY r.namespace_id, r.kind, r.name, r.system, r.version`).query(ctx, conn)
@@ -141,7 +141,7 @@ ORDER BY r.namespace_id, r.kind, r.name, r.system, r.version`).query(ctx, conn)
 		scanErr := rows.Scan(
 			&nsID, &row.Namespace, &row.Kind, &row.Name, &row.System, &row.Version, &row.SumsFile, &row.SumsSHA256,
 			&row.SignatureFile, &row.SignatureSHA256, &row.KeyFingerprint, &row.Protocols, &row.PublishedBy,
-			&row.ArchivesJSON, &row.PublishedAtMs, &row.StoredFilesJSON,
+			&row.ArchivesJSON, &row.PublishedAtMs, &row.StoredFilesJSON, &row.State,
 		)
 		if scanErr != nil {
 			return fmt.Errorf("read backup registry blob references: %w", scanErr)

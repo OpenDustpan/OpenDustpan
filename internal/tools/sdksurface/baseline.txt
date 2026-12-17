@@ -470,6 +470,8 @@ pkg/inventory: Sweeper is not reachable
 pkg/inventory: SweeperConfig is not reachable
 pkg/inventory: UnitAt is not reachable
 pkg/inventory: UnitsView is not reachable
+pkg/inventory: VersionReader is not reachable
+pkg/inventory: VersionRecord is not reachable
 pkg/ipallow: Config is not reachable
 pkg/ipallow: Gate is not reachable
 pkg/ipallow: Rules is not reachable

@@ -109,7 +109,7 @@ func (h *Handler) moduleVersions(w http.ResponseWriter, r *http.Request, _ ident
 	ctx := r.Context()
 	addr := moduleOf(r, obj.Namespace())
 
-	releases, err := h.registry.service.ModuleReleases(ctx, addr.address())
+	releases, err := h.registry.service.IndexedModuleReleases(ctx, addr.address())
 	if err != nil {
 		h.registryServiceError(ctx, w, err)
 

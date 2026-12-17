@@ -88,6 +88,7 @@ func RunStore(t *testing.T, newHarness StoreFactory) {
 // provider returns a valid provider release of the namespace acme.
 func provider(name, version string) registry.Release {
 	return registry.Release{
+		State:           registry.Published,
 		Address:         address(acme, registry.KindProvider, name, ""),
 		Version:         version,
 		SumsFile:        "terraform-provider-" + name + "_" + version + "_SHA256SUMS",
@@ -189,6 +190,7 @@ func publishEntries(t *testing.T, h Harness) []audit.Entry {
 func storeCases() []storeCase {
 	return []storeCase{
 		{"publish then get", testPublishGet},
+		{"lifecycle", testLifecycle},
 		{"get of a missing version", testGetMissing},
 		{"get with a bad version", testGetBadVersion},
 		{"publish of an invalid release", testPublishInvalid},
@@ -408,6 +410,7 @@ func testKinds(t *testing.T, h Harness) {
 	mustPublish(t, h, provider("vpc", v100), f)
 
 	mod := registry.Release{
+		State:           registry.Published,
 		Address:         address(acme, registry.KindModule, "vpc", "aws"),
 		Version:         v100,
 		SumsFile:        "",
@@ -438,6 +441,7 @@ func testKinds(t *testing.T, h Harness) {
 // plugin returns a valid plugin release of the namespace acme.
 func plugin(name, version string) registry.Release {
 	return registry.Release{
+		State:           registry.Published,
 		Address:         address(acme, registry.KindPlugin, name, ""),
 		Version:         version,
 		SumsFile:        registry.PluginSumsName(name, version),
@@ -900,6 +904,7 @@ func publishAddresses(t *testing.T, h Harness) {
 // moduleRelease returns a valid module release of the namespace acme.
 func moduleRelease(name, system string) registry.Release {
 	return registry.Release{
+		State:           registry.Published,
 		Address:         address(acme, registry.KindModule, name, system),
 		Version:         v100,
 		SumsFile:        "",

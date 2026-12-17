@@ -1774,6 +1774,7 @@ const pkg/profile/provider.TypeList pkg/profile/provider.Type = "list"
 const pkg/profile/provider.TypeMap pkg/profile/provider.Type = "map"
 const pkg/profile/provider.TypeNumber pkg/profile/provider.Type = "number"
 const pkg/profile/provider.TypeString pkg/profile/provider.Type = "string"
+const pkg/registry.Deprecated pkg/registry.State = 1
 const pkg/registry.KindModule pkg/registry.Kind = "module"
 const pkg/registry.KindPlugin pkg/registry.Kind = "plugin"
 const pkg/registry.KindProvider pkg/registry.Kind = "provider"
@@ -1785,6 +1786,9 @@ const pkg/registry.MaxKeysPerNamespace untyped int = 16
 const pkg/registry.MaxNameLength untyped int = 64
 const pkg/registry.MaxProtocols untyped int = 4
 const pkg/registry.MaxVersionLength untyped int = 64
+const pkg/registry.Published pkg/registry.State = 0
+const pkg/registry.Retracted pkg/registry.State = 2
+const pkg/registry.Revoked pkg/registry.State = 3
 const pkg/registry/pgpverify.MaxKeyBytes untyped int = 1048576
 const pkg/registry/pgpverify.MaxKeys untyped int = 64
 const pkg/registry/pgpverify.MaxSignatureBytes untyped int = 65536
@@ -3710,9 +3714,13 @@ func (pkg/profile/provider.Type).Valid() bool
 func (pkg/registry.Address).Label() string
 func (pkg/registry.Address).Validate() error
 func (pkg/registry.KeyRecord).Validate() error
+func (pkg/registry.Move).Validate() error
 func (pkg/registry.Release).FileHashes() []string
 func (pkg/registry.Release).SameContent(other pkg/registry.Release) bool
 func (pkg/registry.Release).Validate() error
+func (pkg/registry.State).Indexed() bool
+func (pkg/registry.State).String() string
+func (pkg/registry.State).Transition(to pkg/registry.State, e pkg/audit.Entry) (pkg/audit.Entry, bool, error)
 func (pkg/registry/pgpverify.Verifier).Inspect(ctx context.Context, armored []byte) (pkg/registry.TrustedKey, error)
 func (pkg/registry/pgpverify.Verifier).Verify(ctx context.Context, sums []byte, signature []byte, keys []pkg/registry.TrustedKey) (string, error)
 func (pkg/reviewrequest.BindingLevel).Valid() bool
@@ -4488,13 +4496,14 @@ func pkg/jobproxy/jobproxytest.RunRuleStore(t *testing.T, newHarness pkg/jobprox
 func pkg/jobproxy/rulestore.DocumentDigest(doc []byte) string
 func pkg/jobproxy/rulestore.ValidScope(s pkg/jobproxy/rulestore.Scope) error
 func pkg/jobtoken.DigestOf(s pkg/jobtoken.Secret) pkg/jobtoken.Digest
-func pkg/jobtoken.Expiry(claimEnd time.Time, stepStart time.Time, stepTimeout time.Duration, grace time.Duration) time.Time
+func pkg/jobtoken.Expiry(claimEnd time.Time, stepDeadline time.Time) time.Time
 func pkg/jobtoken.JobStateLive(s pkg/job.State) bool
 func pkg/jobtoken.LooksLikeSecret(raw string) bool
 func pkg/jobtoken.NewSecret() (pkg/jobtoken.Secret, error)
 func pkg/jobtoken.NewService(store pkg/jobtoken.Store, now func() time.Time) *pkg/jobtoken.Service
 func pkg/jobtoken.ParseDigest(s string) (pkg/jobtoken.Digest, error)
 func pkg/jobtoken.ParseSecret(raw string) (pkg/jobtoken.Secret, error)
+func pkg/jobtoken.StepDeadline(stepStart time.Time, stepTimeout time.Duration, grace time.Duration) time.Time
 func pkg/jobtoken/jobtokentest.CaseNames() []string
 func pkg/jobtoken/jobtokentest.Run(t *testing.T, newHarness pkg/jobtoken/jobtokentest.Factory)
 func pkg/launcher.BuildEnv(in pkg/launcher.EnvInput) ([]string, error)
@@ -4815,6 +4824,7 @@ func pkg/registry.BlobKey(id pkg/namespace.ID, sha256 string) (pkg/blob.Key, err
 func pkg/registry.CompareAddresses(a pkg/registry.Address, b pkg/registry.Address) int
 func pkg/registry.CompareVersions(a string, b string) int
 func pkg/registry.ParseAddressKey(ns pkg/namespace.Name, kind pkg/registry.Kind, key string) (pkg/registry.Address, error)
+func pkg/registry.ParseState(raw string) (pkg/registry.State, error)
 func pkg/registry.PluginArchiveName(name string, version string, platform string) string
 func pkg/registry.PluginSignatureName(name string, version string) string
 func pkg/registry.PluginSumsName(name string, version string) string
@@ -5145,6 +5155,7 @@ func pkg/store/storetest.RunSweepPrincipal(t *testing.T, newStore pkg/store/stor
 func pkg/store/storetest.RunUnitQuery(t *testing.T, newStore pkg/store/storetest.UnitQueryFactory)
 func pkg/store/storetest.RunUpdateHistory(t *testing.T, newStore pkg/store/storetest.HistoryFactory)
 func pkg/store/storetest.RunUpdates(t *testing.T, newStore pkg/store/storetest.UpdatesFactory)
+func pkg/store/storetest.RunVersionHistory(t *testing.T, newStore pkg/store/storetest.VersionHistoryFactory)
 func pkg/store/storetest.RunWorkspace(t *testing.T, newStore pkg/store/storetest.WorkspaceFactory)
 func pkg/store/storetest.RunWorkspaceStateAt(t *testing.T, newStore pkg/store/storetest.WorkspaceStateAtFactory)
 func pkg/store/storetest.RunWritesFailClosed(t *testing.T, names []string, newStore pkg/store/storetest.FaultFactory)
@@ -6050,6 +6061,8 @@ type pkg/inventory.UnitName struct{Tool string; Name string}
 type pkg/inventory.UnitQuerier interface{QueryUnits(ctx context.Context, q pkg/inventory.UnitQuery) ([]pkg/inventory.Entry, error)}
 type pkg/inventory.UnitQuery struct{Namespace pkg/namespace.Name; After string; Labels []pkg/inventory.UnitLabel; Units []pkg/inventory.UnitName; States []pkg/inventory.State; Limit int; RestrictUnits bool; RestrictStates bool}
 type pkg/inventory.UnitsView struct{Units []pkg/inventory.UnitAt; Purged int}
+type pkg/inventory.VersionReader interface{VersionHistory(ctx context.Context, ns pkg/namespace.Name, unitID string, at time.Time) ([]pkg/inventory.VersionRecord, error)}
+type pkg/inventory.VersionRecord struct{VersionID string "json:\"id\""; ParentVersionID string "json:\"parent\""; BaseVersionID string "json:\"base\""; ClaimID string "json:\"claim\""; JobID string "json:\"job\""; FinalizedAtMs int64 "json:\"finalizedAtMs\""}
 type pkg/inventory/inventorytest.Fixture interface{AppendChange(ctx context.Context, c pkg/inventory.Change, fence pkg/namespace.Fence) (pkg/inventory.Change, error); PurgeNamespace(ctx context.Context, ns pkg/namespace.Name) error; pkg/inventory.HistoryReader; pkg/namespace.Store}
 type pkg/ipallow.Config struct{Store pkg/ipallow.Store; Namespaces *pkg/namespace.Service; Now func() time.Time; Enabled func(context.Context) (bool, error)}
 type pkg/ipallow.Gate struct{}
@@ -6758,9 +6771,11 @@ type pkg/registry.KeyInspector interface{Inspect(ctx context.Context, armored []
 type pkg/registry.KeyRecord struct{AddedAt time.Time; Namespace pkg/namespace.Name; Key pkg/registry.TrustedKey; AddedBy string}
 type pkg/registry.KeyStore interface{AddKey(ctx context.Context, k pkg/registry.KeyRecord, fence pkg/namespace.Fence, e pkg/audit.Entry) error; Keys(ctx context.Context, ns pkg/namespace.Name) ([]pkg/registry.KeyRecord, error); RemoveKey(ctx context.Context, ns pkg/namespace.Name, fingerprint string, fence pkg/namespace.Fence, e pkg/audit.Entry) error}
 type pkg/registry.Kind string
-type pkg/registry.Release struct{PublishedAt time.Time; Address pkg/registry.Address; Version string; SumsFile string; SumsSHA256 string; SignatureFile string; SignatureSHA256 string; KeyFingerprint string; PublishedBy string; Protocols []string; Archives []pkg/registry.Archive; Files []pkg/registry.StoredFile}
+type pkg/registry.Move struct{Address pkg/registry.Address; Version string; Target pkg/registry.State}
+type pkg/registry.Release struct{State pkg/registry.State; PublishedAt time.Time; Address pkg/registry.Address; Version string; SumsFile string; SumsSHA256 string; SignatureFile string; SignatureSHA256 string; KeyFingerprint string; PublishedBy string; Protocols []string; Archives []pkg/registry.Archive; Files []pkg/registry.StoredFile}
 type pkg/registry.SignatureVerifier interface{Verify(ctx context.Context, sums []byte, signature []byte, keys []pkg/registry.TrustedKey) (fingerprint string, err error)}
-type pkg/registry.Store interface{Addresses(ctx context.Context, ns pkg/namespace.Name, kind pkg/registry.Kind, after string, limit int) ([]pkg/registry.Address, string, error); Get(ctx context.Context, addr pkg/registry.Address, version string) (pkg/registry.Release, error); List(ctx context.Context, addr pkg/registry.Address) ([]pkg/registry.Release, error); Publish(ctx context.Context, r pkg/registry.Release, fence pkg/namespace.Fence, e pkg/audit.Entry) error}
+type pkg/registry.State uint8
+type pkg/registry.Store interface{Addresses(ctx context.Context, ns pkg/namespace.Name, kind pkg/registry.Kind, after string, limit int) ([]pkg/registry.Address, string, error); Get(ctx context.Context, addr pkg/registry.Address, version string) (pkg/registry.Release, error); List(ctx context.Context, addr pkg/registry.Address) ([]pkg/registry.Release, error); Move(ctx context.Context, move pkg/registry.Move, fence pkg/namespace.Fence, e pkg/audit.Entry) error; Publish(ctx context.Context, r pkg/registry.Release, fence pkg/namespace.Fence, e pkg/audit.Entry) error}
 type pkg/registry.StoredFile struct{SHA256 string; Size int64; MD5 string}
 type pkg/registry.TrustedKey struct{Fingerprint string; Armored []byte}
 type pkg/registry/pgpverify.Verifier struct{Now func() time.Time}
@@ -7319,6 +7334,9 @@ type pkg/store/storetest.Unwrapper interface{Unwrap() any}
 type pkg/store/storetest.UpdateLocker interface{HoldUpdate(ctx context.Context, stackID pkg/stack.ID, id pkg/stack.UpdateID) (release func(), err error)}
 type pkg/store/storetest.UpdatesFactory func(t *testing.T) pkg/store/storetest.UpdatesStore
 type pkg/store/storetest.UpdatesStore interface{pkg/store/storetest.Store; pkg/stack.UpdateStore; pkg/stack.CheckpointStore; pkg/stack.EventStore; pkg/stack.JournalStore; pkg/stack.BuiltCheckpointStore}
+type pkg/store/storetest.VersionClaimForcer interface{ForceVersionClaim(ctx context.Context, id pkg/workspace.StateVersionID, claimID string) error}
+type pkg/store/storetest.VersionHistoryFactory func(t *testing.T) pkg/store/storetest.VersionHistoryStore
+type pkg/store/storetest.VersionHistoryStore interface{pkg/store/storetest.ClaimFinalizeStore; pkg/inventory.VersionReader}
 type pkg/store/storetest.WorkspaceFactory func(t *testing.T) pkg/store/storetest.WorkspaceStore
 type pkg/store/storetest.WorkspaceStateAtFactory func(t *testing.T) pkg/store/storetest.WorkspaceStateAtStore
 type pkg/store/storetest.WorkspaceStateAtStore interface{pkg/store/storetest.WorkspaceStore; pkg/workspace.StateAtReader}
@@ -8105,6 +8123,8 @@ var pkg/registry.ErrKeyExists error
 var pkg/registry.ErrKeyLimit error
 var pkg/registry.ErrKeyNotFound error
 var pkg/registry.ErrNotFound error
+var pkg/registry.ErrReverseMove error
+var pkg/registry.ErrRevoked error
 var pkg/registry.ErrSpoolsBusy error
 var pkg/registry.ErrUntrustedKey error
 var pkg/registry.ErrVersionExists error
