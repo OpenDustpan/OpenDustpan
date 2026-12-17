@@ -30,7 +30,7 @@ func scopeManifest(id backup.ID, attempt string, data []byte) backup.Manifest {
 		Attempt:              attempt,
 		Dialect:              backup.DialectSQLite,
 		PrimaryInstallations: nil,
-		RegistryFiles:        nil,
+		RegistryFiles:        map[string]backup.RegistryFileSection{},
 		WrapperIDs:           nil,
 		Blobs:                nil,
 		Version:              "test-1.0",
