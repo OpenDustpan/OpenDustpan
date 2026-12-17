@@ -33,15 +33,23 @@ func legacyServer(t *testing.T) *httptest.Server {
 	return srv
 }
 
-// The command reads the token and the TLS setting from the environment.
-func TestInventoryClientTLSPolicy(t *testing.T) {
-	t.Setenv("DUSTPAN_ADMIN_TOKEN", "test-token")
-	srv := legacyServer(t)
+func legacyServerCA(t *testing.T, srv *httptest.Server) string {
+	t.Helper()
+
 	ca := filepath.Join(t.TempDir(), "ca.pem")
 	cert := pem.EncodeToMemory(&pem.Block{Headers: nil, Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
 	if err := os.WriteFile(ca, cert, 0o600); err != nil {
 		t.Fatal(err)
 	}
+
+	return ca
+}
+
+// The command reads the token and the TLS setting from the environment.
+func TestInventoryClientTLSPolicy(t *testing.T) {
+	t.Setenv("DUSTPAN_ADMIN_TOKEN", "test-token")
+	srv := legacyServer(t)
+	ca := legacyServerCA(t, srv)
 
 	for _, tc := range []struct {
 		name     string
@@ -80,5 +88,25 @@ func TestAllowTLS12Flag(t *testing.T) {
 	err := cli.CollectionList(t.Context(), []string{"--allow-tls12=yes"}, io.Discard, io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "allow-tls12") || !strings.Contains(err.Error(), "bool") {
 		t.Fatalf("want invalid boolean flag error, got %v", err)
+	}
+}
+
+func TestRegistryClientTLSPolicy(t *testing.T) {
+	t.Setenv("DUSTPAN_ADMIN_TOKEN_FILE", "")
+	t.Setenv("DUSTPAN_ADMIN_TOKEN", "test-token")
+	t.Setenv("DUSTPAN_ALLOW_TLS12", "")
+
+	srv := legacyServer(t)
+	ca := legacyServerCA(t, srv)
+
+	keys := cli.RegistryCommand("keys list", "listRegistryKeys", "")
+	args := []string{"--server", srv.URL, "--namespace", "acme", "--ca-file", ca}
+	if err := keys.Run(t.Context(), args, io.Discard, io.Discard); !errors.Is(err, tlspolicy.ErrVersionRefused) {
+		t.Fatalf("default registry client = %v, want TLS version refusal", err)
+	}
+
+	args = append([]string{"--allow-tls12"}, args...)
+	if err := keys.Run(t.Context(), args, io.Discard, io.Discard); err != nil {
+		t.Fatalf("explicit TLS 1.2 opt-in: %v", err)
 	}
 }

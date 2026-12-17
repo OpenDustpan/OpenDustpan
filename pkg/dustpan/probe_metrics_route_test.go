@@ -19,9 +19,14 @@ func TestProbeMetricsRouteListsTheCounter(t *testing.T) {
 		}
 	})
 
-	srv.Metrics().AddClaimPollSkipped(5)
-
 	h := startedHandler(t, srv)
+	checkClaimSkipSample(t, h, "0")
+	srv.Metrics().AddClaimPollSkipped(5)
+	checkClaimSkipSample(t, h, "5")
+}
+
+func checkClaimSkipSample(t *testing.T, h http.Handler, want string) {
+	t.Helper()
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/server/metrics", http.NoBody)
 	req.Header.Set("Authorization", "Bearer "+adminToken)
@@ -33,7 +38,7 @@ func TestProbeMetricsRouteListsTheCounter(t *testing.T) {
 		t.Fatalf("metrics = %d, want 200", rec.Code)
 	}
 
-	if !strings.Contains(rec.Body.String(), "dustpan_job_claim_poll_skipped_total 5") {
-		t.Fatalf("the metrics route misses the counter:\n%s", rec.Body.String())
+	if !strings.Contains(rec.Body.String(), "\ndustpan_job_claim_poll_skipped_total "+want+"\n") {
+		t.Fatalf("metrics route lacks an exact claim skip sample of %s", want)
 	}
 }

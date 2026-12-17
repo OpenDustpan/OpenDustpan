@@ -510,6 +510,9 @@ func portableSpec() []PortableTable {
 				{Name: "client_encrypted", Kind: KindBool},
 				{Name: "received_md5", Kind: KindBytes},
 				{Name: "received_size", Kind: KindInteger},
+				{Name: "parent_version_id", Kind: KindText},
+				{Name: "base_version_id", Kind: KindText},
+				{Name: "claim_id", Kind: KindText},
 			},
 		},
 		{

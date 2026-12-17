@@ -38,7 +38,7 @@ func (coverageRegistryService) OpenFile(
 	return 0, nil, registry.ErrNotFound
 }
 
-func (coverageRegistryService) ModuleReleases(
+func (coverageRegistryService) IndexedModuleReleases(
 	context.Context, registry.Address,
 ) ([]registry.Release, error) {
 	return nil, registry.ErrNotFound
@@ -242,5 +242,45 @@ func registryMirrorAllowEntries() []AllowEntry {
 	return []AllowEntry{
 		{Method: http.MethodGet, Path: base + "/index.json", CoveringTest: test, Reason: why},
 		{Method: http.MethodGet, Path: base + "/{file}", CoveringTest: test, Reason: why},
+	}
+}
+
+// OpenTofu and Pulumi never administer releases. TestRegistryProviderLifecycle
+// checks the operator calls over TLS and verifies each against the recorder.
+func registryLifecycleAllowEntries() []AllowEntry {
+	const (
+		list = "/api/dustpan/v1/namespaces/{namespace}/registry/releases"
+		item = list + "/{kind}/{name}/{version}"
+		test = "TestRegistryProviderLifecycle"
+		why  = "Operator route outside the OpenTofu and Pulumi protocols. The TLS test checks the state and download."
+	)
+
+	return []AllowEntry{
+		{Method: http.MethodGet, Path: list, CoveringTest: test, Reason: why},
+		{Method: http.MethodGet, Path: item, CoveringTest: test, Reason: why},
+		{Method: http.MethodPost, Path: item + "/deprecate", CoveringTest: test, Reason: why},
+		{Method: http.MethodPost, Path: item + "/yank", CoveringTest: test, Reason: why},
+		{Method: http.MethodPost, Path: item + "/revoke", CoveringTest: test, Reason: why},
+	}
+}
+
+// CheckRegistryLifecycleCoverage requires a successful request for every
+// release route covered outside the CLI matrix.
+func CheckRegistryLifecycleCoverage(tb testing.TB, entries []Entry) {
+	tb.Helper()
+
+	for _, route := range registryLifecycleAllowEntries() {
+		reached := false
+		for i := range entries {
+			e := &entries[i]
+			if e.Status >= http.StatusOK && e.Status < http.StatusMultipleChoices &&
+				e.Method == route.Method && matchPattern(route.Path, e.Path) {
+				reached = true
+				break
+			}
+		}
+		if !reached {
+			tb.Errorf("no successful request for %s %s", route.Method, route.Path)
+		}
 	}
 }

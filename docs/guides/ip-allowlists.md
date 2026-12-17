@@ -112,6 +112,14 @@ the lock is set, the setting does not change until the next start. A lock to off
 writes a warning to the log and an audit entry at each start. The server needs a
 settings store to run the feature. Without a store, a lock to on does not start.
 
+Read `GET /api/dustpan/v1/namespaces/{namespace}/settings` to check the lock.
+When the operator locks the switch, the answer includes `ipAllowlist.enabled`
+with `scope: installation`, `source: static` and `locked: true`. The value
+shows whether the operator locked the switch on or off. Only the operator can
+change it. The namespace answer does not include the installation list.
+Read the settings again after a restart. A change to this lock alone does
+not change the namespace revision.
+
 When the lock is off, each namespace gets an audit entry with the action
 `ip-allowlist.lock-applied` and the state `off`. A new namespace gets the entry
 when you create it. A restart with the same lock adds no namespace entry.

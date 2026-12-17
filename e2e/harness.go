@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/md5" //nolint:gosec // The TFE protocol names state by MD5 for integrity, not security.
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -323,7 +324,7 @@ func defaultEnvInput(tb testing.TB, cli Install, store Store) envInput {
 		dir:                    tb.TempDir(),
 		token:                  newToken(tb),
 		tokenB:                 newToken(tb),
-		rec:                    &Recorder{step: "", entries: nil, arrived: 0, mu: sync.Mutex{}},
+		rec:                    newRecorder(),
 	}
 }
 
@@ -503,7 +504,7 @@ func NewEnvWithDeltaCutoff(ctx context.Context, tb testing.TB, cli Install, stor
 	dir := tb.TempDir()
 	token := newToken(tb)
 	tokenB := newToken(tb)
-	rec := &Recorder{step: "", entries: nil, arrived: 0, mu: sync.Mutex{}}
+	rec := newRecorder()
 	in := envInput{
 		deltaCutoff:            cutoff,
 		sinkSenders:            nil,
@@ -557,6 +558,7 @@ func startInprocessServer(
 	ctx context.Context,
 	in envInput,
 	member string,
+	clientAuth tls.ClientAuthType,
 ) (*inprocessServer, serverBuild, *signInSetup) {
 	tb := in.tb
 	tb.Helper()
@@ -604,6 +606,9 @@ func startInprocessServer(
 	handler = cappedHandler(faultedHandler(build.handler, in.journalRefuser), in.journalCap)
 
 	if in.servesTLS() {
+		if clientAuth != tls.NoClientCert {
+			ts.TLS = &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: clientAuth}
+		}
 		ts.StartTLS()
 	} else {
 		ts.Start()
@@ -693,12 +698,26 @@ func startRunInprocessServer(
 // newInprocessEnv starts an in-process server for cli and returns the
 // environment.
 func newInprocessEnv(ctx context.Context, in envInput) *Env {
+	return newInprocessEnvWithAuth(ctx, in, tls.NoClientCert)
+}
+
+// NewEnvWithClientCert requests a client certificate at the TLS handshake.
+// The exchange handler verifies the chain against the namespace bundle.
+func NewEnvWithClientCert(ctx context.Context, tb testing.TB, store Store) *Env {
+	tb.Helper()
+	in := defaultEnvInput(tb, NoCLI(), store)
+	in.signIn = true
+	in.signInRealTime = true
+	return newInprocessEnvWithAuth(ctx, in, tls.RequestClientCert)
+}
+
+func newInprocessEnvWithAuth(ctx context.Context, in envInput, clientAuth tls.ClientAuthType) *Env {
 	tb := in.tb
 	tb.Helper()
 
 	member := newToken(tb)
 
-	srv, build, signIn := startInprocessServer(ctx, in, member)
+	srv, build, signIn := startInprocessServer(ctx, in, member, clientAuth)
 
 	if srv.close != nil {
 		tb.Cleanup(srv.close)

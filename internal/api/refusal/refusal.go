@@ -326,6 +326,9 @@ func (r *Recorder) RecordVersion(
 	}
 
 	entry := deniedEntry(ctx, req, p, d, scope)
+	if hint.Code == sharingCheck && d.Action == identity.ActionUnitReadOutputs {
+		entry.Kind = audit.KindToolOperation
+	}
 	entry.Version = keyInfo.Version
 	entry.Reason = reasonOf(req, d, decision.Suppressed, decision.Network)
 

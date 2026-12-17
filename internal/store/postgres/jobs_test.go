@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/store/jobstore"
 	"opendustpan.org/opendustpan/internal/store/postgres"
+	storefixture "opendustpan.org/opendustpan/internal/store/storetest"
 	"opendustpan.org/opendustpan/internal/token"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
@@ -72,6 +73,14 @@ func (d *jobDomain) CreatePrincipal(ctx context.Context, subject string, kind id
 	}
 
 	return nil
+}
+
+func (d *jobDomain) CreateGroupWithMember(ctx context.Context, name, subject string) (string, error) {
+	return storefixture.CreateGroupWithMember(ctx, d.s, name, subject)
+}
+
+func (d *jobDomain) RemoveGroupMember(ctx context.Context, groupID, subject string) error {
+	return storefixture.RemoveGroupMember(ctx, d.s, groupID, subject)
 }
 
 // jobDomainPrincipalEntry returns a valid audit entry of a principal create.

@@ -52,61 +52,91 @@ func NewOutputStates(stacks *Service, updates *Updates) *OutputStates {
 // is an unknown producer, after the same lookup as a known one. A stack with
 // no state answers the zero State.
 func (s *OutputStates) Latest(ctx context.Context, u identity.Object) (outputshare.State, error) {
-	ref, st, err := s.lookup(ctx, u)
-	if err != nil {
-		return outputshare.State{}, err
-	}
-
-	version, err := s.updates.LatestStateVersion(ctx, ref)
-	noState := errors.Is(err, ErrNoState)
-
-	if err != nil && !noState {
-		return outputshare.State{}, fmt.Errorf("read the latest checkpoint of %q: %w", u, err)
-	}
-
-	if recheckErr := s.recheck(ctx, u); recheckErr != nil {
-		return outputshare.State{}, recheckErr
-	}
-
-	if noState {
-		return outputshare.State{ID: "", ClientEncrypted: false}, nil
-	}
-
-	return outputshare.State{ID: StateID(st.ID, version), ClientEncrypted: false}, nil
+	state, _, err := s.LatestOutput(ctx, u)
+	return state, err
 }
 
-// Outputs implements outputshare.Outputs. It looks the stack up as Latest
-// does, before the reads and after them. It reads the blob of the checkpoint once, for the version that
-// stateID names, so a checkpoint that a new update saves in between is not
-// mixed in. The checkpoint holds a secret output as ciphertext, and the read
-// answers it as secret with no value: the server decrypts nothing here.
-func (s *OutputStates) Outputs(
-	ctx context.Context, u identity.Object, stateID string,
+// LatestOutput reads the saved state ID and the running flag together.
+func (s *OutputStates) LatestOutput(ctx context.Context, u identity.Object) (outputshare.State, bool, error) {
+	ref, st, err := s.lookup(ctx, u)
+	if err != nil {
+		return outputshare.State{}, false, err
+	}
+	row, err := s.updates.checkpoints.LatestOutputCheckpoint(ctx, ref)
+	if err != nil && !errors.Is(err, ErrNoState) {
+		return outputshare.State{}, false, fmt.Errorf("read latest output version of %q: %w", u, err)
+	}
+	if recheckErr := s.recheck(ctx, u); recheckErr != nil {
+		return outputshare.State{}, false, recheckErr
+	}
+	if errors.Is(err, ErrNoState) {
+		return outputshare.State{ID: "", ClientEncrypted: false}, false, nil
+	}
+	if row.StackID != st.ID {
+		return outputshare.State{}, false, outputshare.ErrUnknownProducer
+	}
+	return outputshare.State{ID: StateID(st.ID, row.Version), ClientEncrypted: false}, row.Running, nil
+}
+
+// Outputs implements outputshare.Outputs. It checks that the requested version
+// is still current, then loads that version even if another update completes.
+func (s *OutputStates) Outputs(ctx context.Context, u identity.Object, stateID string) ([]outputshare.Output, error) {
+	state, err := s.Latest(ctx, u)
+	if err != nil {
+		return nil, err
+	}
+	if state.ID != stateID {
+		return nil, fmt.Errorf("%w: stack %q", outputshare.ErrStateMoved, u)
+	}
+	return s.PinnedOutputs(ctx, u, stateID)
+}
+
+// PinnedOutputs reads a state ID selected and authorized earlier in the same
+// request. The caller must never take this ID from the client.
+func (s *OutputStates) PinnedOutputs(
+	ctx context.Context,
+	u identity.Object,
+	stateID string,
 ) ([]outputshare.Output, error) {
 	ref, st, err := s.lookup(ctx, u)
 	if err != nil {
 		return nil, err
 	}
-
-	version, err := s.updates.LatestStateVersion(ctx, ref)
-	if err != nil {
-		return nil, s.gone(ctx, u, fmt.Errorf("read the latest checkpoint of %q: %w", u, err))
-	}
-
-	if StateID(st.ID, version) != stateID {
+	_, suffix, _ := strings.Cut(stateID, ":")
+	version, err := strconv.ParseInt(suffix, 10, 64)
+	if err != nil || version <= 0 || StateID(st.ID, version) != stateID {
 		return nil, fmt.Errorf("%w: stack %q", outputshare.ErrStateMoved, u)
 	}
-
-	cp, err := s.updates.ExportVersion(ctx, ref, version)
+	cp, update, err := s.updates.outputMetadata(ctx, ref, OutputRow{StackID: st.ID, Version: version, Running: false})
 	if err != nil {
-		return nil, s.gone(ctx, u, fmt.Errorf("read the checkpoint of %q: %w", u, err))
+		return nil, s.gone(ctx, u, fmt.Errorf("read checkpoint of %q: %w", u, err))
+	}
+	outputs, err := s.readOutputValues(ctx, &cp, &update)
+	if err != nil {
+		return nil, s.gone(ctx, u, err)
 	}
 
 	if recheckErr := s.recheck(ctx, u); recheckErr != nil {
 		return nil, recheckErr
 	}
+	return outputs, nil
+}
 
-	return rootOutputs(ctx, cp.Deployment)
+func (s *OutputStates) readOutputValues(ctx context.Context, cp *Checkpoint, u *Update) ([]outputshare.Output, error) {
+	// A non-journal update publishes every saved checkpoint immediately.
+	if u.JournalVersion == 0 && (u.Status == StatusRunning || u.Status == StatusCanceled || u.Status == StatusFailed) {
+		saved, err := s.updates.resolveOutput(ctx, cp)
+		if err != nil {
+			return nil, err
+		}
+		return rootOutputs(ctx, saved.Deployment)
+	}
+
+	completed, err := s.updates.completedOutput(ctx, cp, u, false)
+	if err != nil {
+		return nil, err
+	}
+	return completed.Outputs(ctx)
 }
 
 // recheck looks the stack of u up again, after a read of its checkpoint by

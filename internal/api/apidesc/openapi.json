@@ -2991,6 +2991,7 @@
           "namespace.unavailable",
           "output-sharing.conflict",
           "output-sharing.not-found",
+          "output-sharing.rate-limited",
           "password.blocked",
           "password.form",
           "password.letters-and-digits",
@@ -3058,6 +3059,8 @@
           "registry.spools-busy",
           "registry.too-large",
           "registry.version-exists",
+          "registry.version-revoked",
+          "registry.yank-unsupported",
           "request.body-invalid",
           "request.body-too-large",
           "request.content-type-unsupported",
@@ -7623,6 +7626,17 @@
         ],
         "type": "object"
       },
+      "RegistryMoveRequest": {
+        "properties": {
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "type": "object"
+      },
       "RegistryProvider": {
         "properties": {
           "name": {
@@ -7676,6 +7690,62 @@
         },
         "required": [
           "retryAfterSeconds"
+        ],
+        "type": "object"
+      },
+      "RegistryVersion": {
+        "properties": {
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/ProviderReleaseFile"
+            },
+            "type": "array"
+          },
+          "keyFingerprint": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "signatureVerifiedAtPublish": {
+            "type": "boolean"
+          },
+          "state": {
+            "type": "string"
+          },
+          "system": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "files",
+          "keyFingerprint",
+          "kind",
+          "name",
+          "signatureVerifiedAtPublish",
+          "state",
+          "system",
+          "version"
+        ],
+        "type": "object"
+      },
+      "RegistryVersionList": {
+        "properties": {
+          "releases": {
+            "items": {
+              "$ref": "#/components/schemas/RegistryVersion"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "releases"
         ],
         "type": "object"
       },
@@ -10685,6 +10755,12 @@
           },
           "unitID": {
             "type": "string"
+          },
+          "versions": {
+            "items": {
+              "$ref": "#/components/schemas/VersionRecord"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -10894,13 +10970,17 @@
           },
           "unitId": {
             "type": "string"
+          },
+          "updateRunning": {
+            "type": "boolean"
           }
         },
         "required": [
           "outputs",
           "stateId",
           "tool",
-          "unitId"
+          "unitId",
+          "updateRunning"
         ],
         "type": "object"
       },
@@ -11661,6 +11741,38 @@
           "runningJournaledUpdates",
           "schemaVersion",
           "version"
+        ],
+        "type": "object"
+      },
+      "VersionRecord": {
+        "properties": {
+          "base": {
+            "type": "string"
+          },
+          "claim": {
+            "type": "string"
+          },
+          "finalizedAtMs": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "job": {
+            "type": "string"
+          },
+          "parent": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "base",
+          "claim",
+          "finalizedAtMs",
+          "id",
+          "job",
+          "parent"
         ],
         "type": "object"
       },
@@ -20398,7 +20510,7 @@
         ],
         "x-dustpan-actions": [
           {
-            "action": "registry:manage-keys",
+            "action": "registry:read",
             "object": "namespace"
           }
         ]
@@ -21206,6 +21318,386 @@
         "x-dustpan-actions": [
           {
             "action": "registry:publish",
+            "object": "namespace"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/namespaces/{namespace}/registry/releases": {
+      "get": {
+        "operationId": "listRegistryReleases",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Include retracted and revoked versions.",
+            "in": "query",
+            "name": "include",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegistryVersionList"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "registry"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "registry:read",
+            "object": "namespace"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/namespaces/{namespace}/registry/releases/{kind}/{name}/{version}": {
+      "get": {
+        "operationId": "showRegistryRelease",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The target system of a module.",
+            "in": "query",
+            "name": "system",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegistryVersion"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "registry"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "registry:read",
+            "object": "namespace"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/namespaces/{namespace}/registry/releases/{kind}/{name}/{version}/deprecate": {
+      "post": {
+        "operationId": "deprecateRegistryRelease",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The target system of a module.",
+            "in": "query",
+            "name": "system",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegistryMoveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "registry"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "registry:manage",
+            "object": "namespace"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/namespaces/{namespace}/registry/releases/{kind}/{name}/{version}/revoke": {
+      "post": {
+        "operationId": "revokeRegistryRelease",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The target system of a module.",
+            "in": "query",
+            "name": "system",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegistryMoveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "registry"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "registry:manage",
+            "object": "namespace"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/namespaces/{namespace}/registry/releases/{kind}/{name}/{version}/yank": {
+      "post": {
+        "operationId": "yankRegistryRelease",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The target system of a module.",
+            "in": "query",
+            "name": "system",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegistryMoveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "registry"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "registry:manage",
             "object": "namespace"
           }
         ]
@@ -23964,6 +24456,15 @@
             "description": "Lists the units as they were at this time, an RFC 3339 time with Z or an offset, for example 2026-10-18T09:30:00Z. It takes no filter and no page token.",
             "in": "query",
             "name": "at",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "With at, list up to 100 versions of this workspace ID, newest first.",
+            "in": "query",
+            "name": "history",
             "required": false,
             "schema": {
               "type": "string"

@@ -1,6 +1,6 @@
 ## 0. Confirm against the code first
 
-- [ ] 0.1 Confirm against the code first: read each fact of "What main already does" at its file, line and function on the current main, and record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
+- [x] 0.1 Confirm against the code first: read each fact of "What main already does" at its file, line and function on the current main, and record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
 
 ## 1. Failing tests first
 
@@ -13,7 +13,8 @@
 - [ ] 2.2 SECURITY. Build the authorize layer in the file internal/api/runnerapi/sweep_report.go. Check the session proof and the live sweep claim on upload. Check the namespace:manage-sweeps action on list and triage in the adapter of the findings routes. Check: `go test ./internal/api/runnerapi -run TestSweepReportRefusesJobClaimAndBadProof`
 - [ ] 2.3 SECURITY. Build the fail-closed layer in the file internal/api/runnerapi/sweep_report.go. On any error, delete the staged blob, fail the sweep once and store no findings. Check: `go test ./internal/api/runnerapi -run TestSweepReportFailsClosedOnCutStream`
 - [ ] 2.4 SECURITY. Write the hostile test TestSweepReportRefusesJobClaimAndBadProof in the new file internal/api/runnerapi/sweepreport_authz_test.go. It sends a job claim, a bad proof and a caller without the action straight to the layer. Check: `go test ./internal/api/runnerapi -run TestSweepReportRefusesJobClaimAndBadProof`
-- [ ] 2.5 SECURITY. Write the hostile test TestSweepReportFailsClosedOnCutStream in the new file internal/api/runnerapi/sweepreport_failclosed_test.go. It cuts the stream and checks that no findings exist and the staged blob is deleted. Check: `go test ./internal/api/runnerapi -run TestSweepReportFailsClosedOnCutStream`
+- [x] 2.5a TestSweepReportFailsClosedOnCutStream checks that a store retry after a read error cannot turn the upload into a success. The handler refuses the report and records the denial. The existing runCutStream in pkg/dustpan checks the failed sweep and removal of the staged blob.
+- [ ] 2.5 SECURITY. When the findings store in 2.1 exists, extend the cut stream test through the store. Verify that no findings exist and the staged blob is deleted in the same scenario. Check: `go test ./internal/api/runnerapi -run TestSweepReportFailsClosedOnCutStream`
 - [ ] 2.6 Add the line of each NEW error code (the code and its arguments, as `TestNewCodesHaveTheirLine` prints it) in its place in the name order: `unmanaged.bad-report` and `unmanaged.scope-not-in-target` in the NEW file `internal/errcode/testdata/catalog/unmanaged.txt`; `unmanaged.report-too-large` in the NEW file `internal/errcode/testdata/catalog/unmanaged.txt`; `unmanaged.forbidden` in the NEW file `internal/errcode/testdata/catalog/unmanaged.txt`. No route: the test reads the catalog only. Check: `go test ./internal/errcode/ -run TestNewCodesHaveTheirLine -count=1` passes.
 
 ## 3. Side effects (computed from main)

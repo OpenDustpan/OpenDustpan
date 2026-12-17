@@ -1503,6 +1503,7 @@ func TestOpenSweepReportRefusalWritesDenial(t *testing.T) {
 		{"unreadable operation", runOpenReportOperationNotReadable},
 		{"unreadable sweep", runOpenReportSweepNotReadable},
 		{"scope error", runOpenReportScopeError},
+		{"unreadable report key", runOpenReportKeyNotReadable},
 		{"bad blob key", runOpenReportBadBlobKey},
 		{"decrypt failure", runOpenReportDecryptFailure},
 	}
@@ -1556,6 +1557,31 @@ type foreignOpReader struct {
 
 func (r foreignOpReader) Get(context.Context, durable.ID) (durable.Operation, error) {
 	return r.op, nil
+}
+
+type unreadableReportKey struct {
+	unmanaged.ScanStore
+}
+
+func (unreadableReportKey) ScanReportKey(context.Context, namespace.Name, string) (string, error) {
+	return "", errReadRefused
+}
+
+func runOpenReportKeyNotReadable(t *testing.T, f sweepFixture) {
+	t.Helper()
+
+	seed := seedReportSweep(t, f)
+	seed.store.scans = unreadableReportKey{ScanStore: f.store.UnmanagedScans()}
+	r, err := seed.store.OpenSweepReport(t.Context(), seed.name, seed.claim.Operation)
+	if r != nil {
+		closeReport(t, r)
+		t.Fatal("opened a report without reading its key")
+	}
+	if !errors.Is(err, errReadRefused) {
+		t.Fatalf("OpenSweepReport = %v, want the key read error", err)
+	}
+
+	requireDenial(t, f, seed.name, seed.claim.Owner, 1)
 }
 
 type badReportKeyScans struct {

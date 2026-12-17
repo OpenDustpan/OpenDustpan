@@ -8,6 +8,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/api/route"
 	"opendustpan.org/opendustpan/pkg/identity"
+	coreinventory "opendustpan.org/opendustpan/pkg/inventory"
 )
 
 // Tags of the operations of this adapter.
@@ -41,6 +42,7 @@ var operationLabels = map[string]apidesc.Label{
 				Repeat(),
 			apidesc.StringParam("reference", "Keeps the unit with this reference in the namespace.").Repeat(),
 			apidesc.StringParam("state", "Keeps the units in this state. One of the states must match.").Repeat(),
+			apidesc.StringParam("history", "With at, list up to 100 versions of this workspace ID, newest first."),
 			apidesc.StringParam(
 				"at",
 				"Lists the units as they were at this time, an RFC 3339 time with Z or an offset, "+
@@ -213,6 +215,7 @@ var (
 	unitList = apidesc.Typed[listUnitsResponse](
 		"ListUnitsResponse",
 		apidesc.Named[unitEntry]("Unit"),
+		apidesc.Named[coreinventory.VersionRecord]("VersionRecord"),
 		apidesc.Named[stateEntry]("UnitState"),
 		apidesc.Named[lockEntry]("UnitLock"),
 		apidesc.Named[lastReleaseEntry]("UnitLastRelease"),
