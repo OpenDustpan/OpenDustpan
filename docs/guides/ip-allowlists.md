@@ -106,6 +106,10 @@ One switch turns on the installation list and the lists of the namespaces: the
 setting `ipAllowlist.enabled`. There is no second switch for the namespaces.
 The switch is off by default.
 
+A request reads the switch one time, when the server admits it. A change of
+the switch applies to the next request at once. A request that is already
+running keeps the value that it read for up to 30 seconds.
+
 The option `--ip-allowlists`, or `DUSTPAN_IP_ALLOWLISTS`, locks the switch.
 `--ip-allowlists=true` locks it on. `--ip-allowlists=false` locks it off. While
 the lock is set, the setting does not change until the next start. A lock to off

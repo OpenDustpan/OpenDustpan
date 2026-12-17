@@ -170,6 +170,10 @@ func (g Gate) CheckAddress(ctx context.Context, ns namespace.Name) error {
 }
 
 func (g Gate) readSwitch(ctx context.Context) (bool, error) {
+	if v, ok := switchFrom(ctx); ok {
+		return v.on, nil
+	}
+
 	on, err := g.enabled(ctx)
 	if err != nil {
 		if g.onSwitchError != nil {

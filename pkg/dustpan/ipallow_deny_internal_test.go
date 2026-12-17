@@ -912,3 +912,46 @@ func assertOutageAnswer(t *testing.T, rec *httptest.ResponseRecorder) {
 		t.Fatalf("body = %s, want the code %s and no ip-not-allowed", body, errcode.NamespaceUnavailable)
 	}
 }
+
+// TestAdmitCarriesOnlyASuccessfulSwitchRead proves that admit puts the value of
+// the switch in the context of the request only when the read succeeded. A
+// failed read must never become an "off" value that the gate trusts. It fails
+// when admit stores a value after a failed read.
+func TestAdmitCarriesOnlyASuccessfulSwitchRead(t *testing.T) {
+	t.Parallel()
+
+	addr := netip.MustParseAddr("198.51.100.7")
+
+	t.Run("failed read carries nothing", func(t *testing.T) {
+		t.Parallel()
+
+		gate := newTestGate(t, &failingSettingsStore{
+			Store: nil, values: nil, err: wrappedOutage(), failFrom: 1, calls: atomic.Int32{},
+		})
+		caller := requestCaller{authn: &countingAuthn{calls: atomic.Int32{}}, allow: gate}
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/dustpan/v1/namespaces", http.NoBody)
+		r.Header.Set("Authorization", "Bearer token")
+
+		got := caller.admit(httptest.NewRecorder(), r, addr, slog.New(slog.DiscardHandler))
+		if got.switchRead {
+			t.Fatal("admit carried a switch value after a failed read, want none")
+		}
+	})
+
+	t.Run("successful read carries the value", func(t *testing.T) {
+		t.Parallel()
+
+		gate := newTestGate(t, &failingSettingsStore{
+			Store: nil, err: nil, calls: atomic.Int32{}, failFrom: 1 << 20,
+			values: map[string]string{ipallow.SettingEnabled: "false"},
+		})
+		caller := requestCaller{authn: &countingAuthn{calls: atomic.Int32{}}, allow: gate}
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/dustpan/v1/namespaces", http.NoBody)
+		r.Header.Set("Authorization", "Bearer token")
+
+		got := caller.admit(httptest.NewRecorder(), r, addr, slog.New(slog.DiscardHandler))
+		if !got.switchRead || got.switchOn {
+			t.Fatal("admit carried no switch value after a successful read, want one")
+		}
+	})
+}
