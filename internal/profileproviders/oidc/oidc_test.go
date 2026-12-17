@@ -27,6 +27,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/profile/provider"
 	"opendustpan.org/opendustpan/pkg/profile/provider/providertest"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
 
 const (
@@ -206,7 +207,7 @@ func fetchJWKS(t *testing.T, iss *issuer) []byte {
 	pool.AddCert(srv.Certificate())
 
 	client := egresshttp.ClientWith(egress.Rules{Allow: nil, LoopbackForTests: true}, egress.NoRedirect,
-		egress.HTTPSOnly, egresshttp.Options{RootCAs: pool, Resolver: nil})
+		egress.HTTPSOnly, egresshttp.Options{TLS: tlspolicy.Policy{}, RootCAs: pool, Resolver: nil})
 	defer client.CloseIdleConnections()
 
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/jwks", http.NoBody)

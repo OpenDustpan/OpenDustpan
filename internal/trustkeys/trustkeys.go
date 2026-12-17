@@ -19,6 +19,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/egress/egresshttp"
 	"opendustpan.org/opendustpan/pkg/egress"
+	"opendustpan.org/opendustpan/pkg/tlspolicy"
 	"opendustpan.org/opendustpan/pkg/trustrule"
 )
 
@@ -92,7 +93,7 @@ func New(cfg Config) *Fetcher {
 	}
 
 	client := egresshttp.ClientWith(cfg.Rules, egress.NoRedirect, egress.HTTPSOnly,
-		egresshttp.Options{RootCAs: cfg.RootCAs, Resolver: nil})
+		egresshttp.Options{TLS: tlspolicy.Policy{}, RootCAs: cfg.RootCAs, Resolver: nil})
 
 	return &Fetcher{
 		client: client, rules: cfg.Rules, now: now, mu: sync.Mutex{}, cache: map[string]entry{},
