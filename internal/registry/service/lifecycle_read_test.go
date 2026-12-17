@@ -13,7 +13,7 @@ func TestRegistryReleaseListShow(t *testing.T) {
 	t.Parallel()
 	e, rel := lifecycleProvider(t)
 	ctx := t.Context()
-	for _, state := range []registry.State{registry.Deprecated, registry.Retracted, registry.Revoked} {
+	for _, state := range []registry.State{registry.Deprecated, registry.Revoked} {
 		move := registry.Move{Address: rel.Address, Version: rel.Version, Target: state}
 		if err := e.svc.ChangeState(ctx, e.caller, move, "bad release"); err != nil {
 			t.Fatal(err)

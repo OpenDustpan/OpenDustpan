@@ -51,13 +51,14 @@ func TestRegistryModuleLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := t.Context()
-	for _, state := range []registry.State{registry.Retracted, registry.Revoked} {
+	for _, state := range []registry.State{registry.Deprecated, registry.Revoked} {
 		move := registry.Move{Address: rel.Address, Version: rel.Version, Target: state}
 		if err = e.svc.ChangeState(ctx, e.caller, move, "unsafe"); err != nil {
 			t.Fatal(err)
 		}
-		if _, err = e.svc.IndexedModuleReleases(ctx, rel.Address); !errors.Is(err, registry.ErrNotFound) {
-			t.Fatalf("module index: %v", err)
+		_, indexErr := e.svc.IndexedModuleReleases(ctx, rel.Address)
+		if (state == registry.Deprecated) != (indexErr == nil) {
+			t.Fatalf("module index after %s: %v", state, indexErr)
 		}
 		// The management list keeps every state, as the provider list does.
 		all, listErr := e.svc.ModuleReleases(ctx, rel.Address)
@@ -65,7 +66,7 @@ func TestRegistryModuleLifecycle(t *testing.T) {
 			t.Fatalf("management module list = %v, %v", all, listErr)
 		}
 		_, body, openErr := e.svc.OpenModuleFile(ctx, rel.Address, rel.Version, rel.Archives[0].SHA256)
-		if state == registry.Retracted {
+		if state == registry.Deprecated {
 			if openErr != nil {
 				t.Fatal(openErr)
 			}

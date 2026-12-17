@@ -159,6 +159,7 @@ var registryProblems = []registryProblem{
 	{service.ErrNotStaged, errcode.RegistryNotStaged, http.StatusNotFound},
 	{service.ErrTooLarge, errcode.RegistryTooLarge, http.StatusRequestEntityTooLarge},
 	{registry.ErrRevoked, errcode.RegistryVersionRevoked, http.StatusConflict},
+	{registry.ErrYankUnsupported, errcode.RegistryYankUnsupported, http.StatusUnprocessableEntity},
 	{registry.ErrVersionExists, errcode.RegistryVersionExists, http.StatusConflict},
 	{registry.ErrKeyExists, errcode.RegistryKeyExists, http.StatusConflict},
 	{registry.ErrBadSignature, errcode.RegistrySignatureInvalid, http.StatusUnprocessableEntity},

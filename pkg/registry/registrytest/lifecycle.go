@@ -31,7 +31,7 @@ func checkLifecycle(t *testing.T, h Harness, f namespace.Fence, r registry.Relea
 	if len(h.Entries(t, acme)) != before {
 		t.Fatal("stale move wrote an entry")
 	}
-	for _, to := range []registry.State{registry.Deprecated, registry.Retracted, registry.Revoked} {
+	for _, to := range targetsOf(r.Address.Kind) {
 		move.Target = to
 		for range 2 {
 			if err := h.Store.Move(t.Context(), move, f, e); err != nil {
@@ -45,13 +45,40 @@ func checkLifecycle(t *testing.T, h Harness, f namespace.Fence, r registry.Relea
 		}
 		checkMoveEntry(t, h, before, to)
 		before++
-		if to == registry.Retracted {
-			checkReverseMove(t, h, f, move, e)
-		}
+		checkRefusals(t, h, f, move, e)
 	}
-	move.Target = registry.Retracted
+	move.Target = registry.Deprecated
 	if err := h.Store.Move(t.Context(), move, f, e); !errors.Is(err, registry.ErrRevoked) {
-		t.Fatalf("yank after revoke: %v", err)
+		t.Fatalf("move out of revoked: %v", err)
+	}
+}
+
+// targetsOf returns the states that a release of kind moves through, in
+// order: a provider and a module have no yank.
+func targetsOf(kind registry.Kind) []registry.State {
+	if kind == registry.KindPlugin {
+		return []registry.State{registry.Deprecated, registry.Retracted, registry.Revoked}
+	}
+
+	return []registry.State{registry.Deprecated, registry.Revoked}
+}
+
+// checkNoYank requires that a yank of a provider or a module fails with
+// registry.ErrYankUnsupported, keeps the state and writes no entry. The store
+// refuses it even when the caller checked nothing.
+func checkNoYank(t *testing.T, h Harness, f namespace.Fence, move registry.Move, e audit.Entry) {
+	t.Helper()
+	before := len(h.Entries(t, acme))
+	move.Target = registry.Retracted
+	if err := h.Store.Move(t.Context(), move, f, e); !errors.Is(err, registry.ErrYankUnsupported) {
+		t.Fatalf("yank of a %s: %v", move.Address.Kind, err)
+	}
+	got, err := h.Store.Get(t.Context(), move.Address, move.Version)
+	if err != nil || got.State != registry.Deprecated {
+		t.Fatalf("state after a refused yank = %v, %v", got.State, err)
+	}
+	if len(h.Entries(t, acme)) != before {
+		t.Fatal("refused yank wrote an entry in the store")
 	}
 }
 
@@ -80,5 +107,18 @@ func checkReverseMove(t *testing.T, h Harness, f namespace.Fence, move registry.
 	}
 	if len(h.Entries(t, acme)) != before {
 		t.Fatal("reverse move wrote an entry in the store")
+	}
+}
+
+// checkRefusals runs the refusal checks that apply after the move to
+// move.Target: the reverse move of a retracted plugin, and the yank of a
+// deprecated provider or module.
+func checkRefusals(t *testing.T, h Harness, f namespace.Fence, move registry.Move, e audit.Entry) {
+	t.Helper()
+	if move.Target == registry.Retracted {
+		checkReverseMove(t, h, f, move, e)
+	}
+	if move.Target == registry.Deprecated && move.Address.Kind != registry.KindPlugin {
+		checkNoYank(t, h, f, move, e)
 	}
 }

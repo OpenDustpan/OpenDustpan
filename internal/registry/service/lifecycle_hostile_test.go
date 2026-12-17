@@ -213,23 +213,28 @@ func TestRegistryRefusedMoveAudit(t *testing.T) {
 				return e.svc.ChangeState(t.Context(), e.caller, m, "bad release")
 			}
 
-			mustMoveTwice(t, move, registry.Retracted)
-			checkEntryCount(t, e.aud, 0)
-
-			if err := move(registry.Deprecated); !errors.Is(err, registry.ErrReverseMove) {
-				t.Fatalf("reverse move: %v", err)
+			// A provider and a module have no yank, so their first move is a
+			// deprecation and they have no earlier state to move back to.
+			first, refused := registry.Retracted, 0
+			if kind != registry.KindPlugin {
+				first = registry.Deprecated
 			}
 
-			checkRefusedMove(t, e.aud, 1, registry.Deprecated, "reverse move")
+			mustMoveTwice(t, move, first)
+			checkEntryCount(t, e.aud, 0)
+
+			if kind == registry.KindPlugin {
+				refused = checkReverseRefused(t, e.aud, move)
+			}
 
 			mustMoveTwice(t, move, registry.Revoked)
-			checkEntryCount(t, e.aud, 1)
+			checkEntryCount(t, e.aud, refused)
 
-			if err := move(registry.Retracted); !errors.Is(err, registry.ErrRevoked) {
+			if err := move(registry.Deprecated); !errors.Is(err, registry.ErrRevoked) {
 				t.Fatalf("move out of revoked: %v", err)
 			}
 
-			checkRefusedMove(t, e.aud, 2, registry.Retracted, "version revoked")
+			checkRefusedMove(t, e.aud, refused+1, registry.Deprecated, "version revoked")
 
 			if n := len(e.aud.serverEntries()); n != 0 {
 				t.Fatalf("installation entries = %d, want 0", n)
@@ -514,4 +519,19 @@ func openArchive(t *testing.T, e *env, rel registry.Release) error {
 	}
 
 	return err
+}
+
+// checkReverseRefused moves a retracted release back to deprecated, requires
+// registry.ErrReverseMove and one denied entry, and returns the count of
+// refused entries.
+func checkReverseRefused(t *testing.T, aud *memAudit, move func(registry.State) error) int {
+	t.Helper()
+
+	if err := move(registry.Deprecated); !errors.Is(err, registry.ErrReverseMove) {
+		t.Fatalf("reverse move: %v", err)
+	}
+
+	checkRefusedMove(t, aud, 1, registry.Deprecated, "reverse move")
+
+	return 1
 }

@@ -381,6 +381,9 @@ func (m *mem) Move(
 	e audit.Entry,
 ) error {
 	addr, version := move.Address, move.Version
+	if err := move.CheckTarget(); err != nil {
+		return err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if addr.Namespace != fence.Namespace || m.fences[fence.Namespace] != fence.FailoverVersion {

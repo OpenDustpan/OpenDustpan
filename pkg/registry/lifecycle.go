@@ -22,6 +22,11 @@ const (
 // ErrRevoked reports a blocked download or a move out of the terminal state.
 var ErrRevoked = errors.New("the version is revoked")
 
+// ErrYankUnsupported reports a yank (a move to Retracted) of a provider or a
+// module version. OpenTofu reads the version list before each download, so a
+// pinned version does not survive a yank. Deprecate or revoke the version.
+var ErrYankUnsupported = errors.New("a provider or a module version cannot be yanked: deprecate or revoke it")
+
 // ErrReverseMove reports a move to an earlier state. It wraps ErrInvalid, so a
 // caller that checks for ErrInvalid also refuses it.
 var ErrReverseMove = fmt.Errorf("%w: release state cannot move backwards", ErrInvalid)
@@ -97,4 +102,29 @@ func (m Move) Validate() error {
 		return fmt.Errorf("%w: release state", ErrInvalid)
 	}
 	return nil
+}
+
+// CheckTarget checks the target state against the states that the kind of
+// the address allows. A provider and a module allow Deprecated and Revoked:
+// a move to Retracted returns ErrYankUnsupported. A plugin allows Deprecated,
+// Retracted and Revoked. Every other kind or target returns ErrInvalid (fail
+// closed).
+func (m Move) CheckTarget() error {
+	switch m.Address.Kind {
+	case KindProvider, KindModule:
+		if m.Target == Retracted {
+			return ErrYankUnsupported
+		}
+
+		if m.Target == Deprecated || m.Target == Revoked {
+			return nil
+		}
+	case KindPlugin:
+		if m.Target >= Deprecated && m.Target <= Revoked {
+			return nil
+		}
+	default:
+	}
+
+	return fmt.Errorf("%w: release kind or state", ErrInvalid)
 }

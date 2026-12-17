@@ -40,8 +40,12 @@ The role `admin` holds all four actions. No other built-in role holds
 
 For a module, add `?system=aws` with its target system to the version path.
 For a state change, send a JSON body such as `{"reason":"Bad defaults"}`.
-A deprecated version stays in the index. A yank retracts a version and
-removes it from the index. The archive stays available by URL. A revoke
+A deprecated version stays in the index. A yank retracts a Pulumi plugin
+version and removes it from the index. The archive stays available by URL. A
+provider or a module version has no yank: the route answers 422 with the code
+`registry.yank-unsupported`. OpenTofu reads the version list before each
+download, so a pin of a version that left the list stops working. Deprecate or
+revoke a provider or a module version instead. A revoke
 removes the version from the index and blocks the download with HTTP 409.
 A repeat in the same state succeeds and writes no second audit entry. A
 move to an earlier state answers 400 and a move out of `revoked` answers 409.
@@ -220,6 +224,7 @@ example `server.internal` for a 500.
 | 422 | `registry.archive-set-refused` | The checksums file, a hash or a file name fails a check |
 | 422 | `registry.module-archive-refused` | The module archive has an unsafe path or link, passes a limit, or is not a zip file or a tar.gz file |
 | 422 | `registry.key-limit` | The namespace holds 16 keys |
+| 422 | `registry.yank-unsupported` | A provider or a module version has no yank. Deprecate or revoke it |
 
 ## Provider registry protocol
 
