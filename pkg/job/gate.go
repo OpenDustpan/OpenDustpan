@@ -103,15 +103,10 @@ type Gate struct {
 	// Approvals is the number of approvals that a gate of type GateApproval
 	// needs. Zero needs none. A confirmation gate needs one confirmation.
 	Approvals int
-	// Groups holds the names of the approver groups of the gate. Empty names
-	// no group. This version does not check the groups of an approver: it does
-	// not record approvals (see Service.Approve).
+	// Groups holds the display names of the approver groups.
 	Groups []string
 	// GroupIDs holds the immutable ID of each group in Groups, at the same
-	// index. No check of the approvers runs in this version. A check of the
-	// approvers must match a member by these IDs, never by the names: a group
-	// that someone made again with the same name has another ID. Groups is for
-	// display only.
+	// index. A group created again under the same name has a different ID.
 	GroupIDs []string
 	// Users holds the names of the approver users of the gate, for display
 	// only.
@@ -154,6 +149,21 @@ func ConfirmationGate(bindPlan bool) Gate {
 // one requirement each.
 const MaxApprovalGates = 3
 
+// CloneGates copies the gates and their approver lists so that each phase
+// owns the names and stable IDs captured at job start.
+func CloneGates(gates []Gate) []Gate {
+	out := slices.Clone(gates)
+	for i := range out {
+		g := &out[i]
+		g.Groups = slices.Clone(g.Groups)
+		g.GroupIDs = slices.Clone(g.GroupIDs)
+		g.Users = slices.Clone(g.Users)
+		g.UserIDs = slices.Clone(g.UserIDs)
+	}
+
+	return out
+}
+
 // PolicyGates returns the gates of each phase of kinds, in order: the gates
 // that d gives for the kind, each as a gate of type GateApproval. A phase with
 // no gate in d gets none.
@@ -161,10 +171,9 @@ func PolicyGates(kinds []PhaseKind, d Decision) [][]Gate {
 	out := make([][]Gate, len(kinds))
 
 	for i, k := range kinds {
-		for j := range d.Gates[k] {
-			g := d.Gates[k][j]
-			g.Type = GateApproval
-			out[i] = append(out[i], g)
+		out[i] = CloneGates(d.Gates[k])
+		for j := range out[i] {
+			out[i][j].Type = GateApproval
 		}
 	}
 
@@ -180,7 +189,7 @@ func WithConfirmations(kinds []PhaseKind, gates [][]Gate) [][]Gate {
 
 	for i, k := range kinds {
 		if i < len(gates) {
-			out[i] = slices.Clone(gates[i])
+			out[i] = CloneGates(gates[i])
 		}
 
 		if k.Changes() {
@@ -205,8 +214,8 @@ type Approval struct {
 	// Gate is the type of the gate that the verdict is for. Empty is
 	// GateApproval.
 	Gate GateType
-	// For holds the names of the approval gates whose groups held the
-	// approver when the approver signed. An approval with an empty For fills
+	// For holds the names of the gates the approver could fill when signing.
+	// An approval with an empty For fills
 	// no slot of an approval gate.
 	For     []string
 	Subject string
@@ -229,6 +238,17 @@ type Approval struct {
 	// confirmation counts only when Auth is valid and At - AuthAt is at
 	// most ConfirmFreshness.
 	AuthAt time.Time
+}
+
+// Clone copies the gate names and the plan binding recorded at approval time.
+func (a Approval) Clone() Approval {
+	a.For = slices.Clone(a.For)
+	if a.Plan != nil {
+		plan := *a.Plan
+		a.Plan = &plan
+	}
+
+	return a
 }
 
 // typeOf returns the gate type t, with empty as GateApproval.
@@ -264,8 +284,8 @@ const (
 //
 // A gate of type GateApproval: each subject counts once, and an approval
 // by startedBy counts only when g allows it. A user who started the job
-// through an agent is the starter too. Status does not check groups, and
-// Service.Approve does not check them in this version.
+// through an agent is the starter too. Status ignores Approval.For.
+// Use GatesStatus to assign eligible approvals to requirements.
 //
 // A gate of type GateConfirmation opens with one confirmation by startedBy
 // with a fresh authentication at most ConfirmFreshness before it.

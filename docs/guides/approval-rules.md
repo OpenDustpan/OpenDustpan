@@ -27,25 +27,35 @@ first version of that gate:
   the count of the namespace. It cannot lower it.
 - A default that names no approvers lets any holder of the approve action, who is
   not the author, approve.
-- A default that names groups lets only members of those groups approve.
+- A default that names users or groups accepts a named user or an active
+  member of a named group. The server checks the principal ID at approval.
+  Reusing a name for a new account gives that account no right to approve
+  an existing job. Save the default again to select the new account for
+  future jobs.
 - Each default is one requirement. If two defaults apply to one unit (for
   example, a default with 2 approvers of group `platform` in the namespace and a
   default with no approvers in a collection), the job gets one gate for each
   requirement. A unit has at most 3 requirements: one for the namespace, one for
   the collection and one for the unit. The gates have the names `default` (the
   defaults with no approvers, merged) and `default/<scope>` (a default that names
-  groups).
+  users or groups).
 - The approvers of all the gates of a job are distinct people. One person fills
   one place of one gate, also when that person is a member of the groups of two
   gates. In the example above, the job needs 3 people: 2 members of `platform`
   and 1 other person. The order of the approvals does not change the result.
 - A job has no `unless` exemption. If any applicable default has an `unless`
   body, the job cannot start. Remove the body from that default.
-- Job approvals do not yet support users, unit owners or `freshAuthSeconds`.
-  A default that uses any of these also prevents the job from starting.
+- Job approvals do not yet support unit owners or `freshAuthSeconds`.
+  Either setting prevents the job from starting. If an older default names
+  users without their IDs, check the names and save it again before starting.
 
 In both cases, the start answers 503 with the code `gate.unavailable`. The
 message names the requirement to change, even if it is the second requirement.
+
+Before you use named users, upgrade all servers that share the database.
+An older development build can ignore the user IDs on a stored job and
+let any holder of the approve action sign a gate that names only users.
+Do not start that build against the database while these jobs can run.
 
 ## A plan whose state changed
 

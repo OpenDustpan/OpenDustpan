@@ -528,7 +528,6 @@ pkg/job: Freeze is not reachable
 pkg/job: FreezeCursor is not reachable
 pkg/job: FreezePage is not reachable
 pkg/job: FreezeStore is not reachable
-pkg/job: GroupReader is not reachable
 pkg/job: LogCap is not reachable
 pkg/job: LogChunkRef is not reachable
 pkg/job: LogClose is not reachable

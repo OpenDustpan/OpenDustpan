@@ -161,6 +161,7 @@ type gateResponse struct {
 	Filled    int      `json:"filled"`
 	Approvals int      `json:"approvals"`
 	Groups    []string `json:"groups,omitempty"`
+	Users     []string `json:"users,omitempty"`
 	AllowSelf bool     `json:"allowSelf"`
 	BindPlan  bool     `json:"bindPlan"`
 }
@@ -495,7 +496,7 @@ func toPhaseResponse(p *job.Phase, startedBy string, policy gate.ApproverPolicy,
 		}
 
 		out.Gates = append(out.Gates, gateResponse{
-			Type: string(g.Type), Name: g.Name, Filled: slots, Approvals: g.Approvals, Groups: g.Groups,
+			Type: string(g.Type), Name: g.Name, Filled: slots, Approvals: g.Approvals, Groups: g.Groups, Users: g.Users,
 			AllowSelf: g.AllowSelf, BindPlan: g.BindPlan,
 		})
 	}

@@ -314,6 +314,54 @@ func TestDecideNamesTheGroupsAndNeverCountsTheAuthor(t *testing.T) {
 	}
 }
 
+func TestDecideCopiesUsersAndIDs(t *testing.T) {
+	t.Parallel()
+
+	ns := def(nsScope(), 1, "platform")
+	ns.Approvers.Users = []string{"bo", "carol"}
+	ns.Approvers.UserIDs = []string{"prn-bo", "prn-carol"}
+	d := newDecider(t, withDefaults(ns), inCollection("prod"))
+
+	got, err := d.Decide(t.Context(), input(t, job.ExecutorRunner, job.OperationApply))
+	if err != nil || !got.Allow || len(got.Gates[job.PhaseApply]) != 1 {
+		t.Fatalf("Decide = %+v, %v, want one gate on the apply phase", got, err)
+	}
+
+	ns.Approvers.Users[0], ns.Approvers.UserIDs[0] = "changed", "changed"
+	g := got.Gates[job.PhaseApply][0]
+
+	if !slices.Equal(g.Users, []string{"bo", "carol"}) || !slices.Equal(g.UserIDs, []string{"prn-bo", "prn-carol"}) ||
+		!slices.Equal(g.GroupIDs, []string{"id-platform"}) {
+		t.Fatalf("gate = %+v, want both users with their original IDs and the group", g)
+	}
+}
+
+func TestDecideRefusesIncompleteUserIDs(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		ids  []string
+	}{
+		{"fewer IDs", []string{"prn-bo"}},
+		{"extra ID", []string{"prn-bo", "prn-carol", "prn-dave"}},
+		{"empty ID", []string{"prn-bo", ""}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			ns := def(nsScope(), 1)
+			ns.Approvers.Users, ns.Approvers.UserIDs = []string{"bo", "carol"}, tc.ids
+			d := newDecider(t, withDefaults(ns), inCollection("prod"))
+
+			got, err := d.Decide(t.Context(), input(t, job.ExecutorRunner, job.OperationApply))
+			if !errors.Is(err, gate.ErrUnavailable) || got.Allow || len(got.Gates) != 0 {
+				t.Fatalf("Decide = %+v, %v, want a refusal with ErrUnavailable", got, err)
+			}
+		})
+	}
+}
+
 // TestDecideRefusesGroupsWithoutIDs proves that a default that names groups
 // and holds no group IDs, as a default saved before the IDs existed, makes the
 // start fail: the gate never falls back to the group names.
@@ -471,7 +519,7 @@ func TestDecideFailsClosed(t *testing.T) {
 		want     error
 	}{
 		{
-			"users in the second requirement",
+			"users without IDs in the second requirement",
 			[]gate.ApprovalDefault{def(nsScope(), 2, "platform"), colUsers},
 			gate.ErrUnavailable,
 		},
@@ -490,7 +538,7 @@ func TestDecideFailsClosed(t *testing.T) {
 			[]gate.ApprovalDefault{def(nsScope(), 2, "platform"), colUnless},
 			gate.ErrUnavailable,
 		},
-		{"users", []gate.ApprovalDefault{users}, gate.ErrUnavailable},
+		{"users without IDs", []gate.ApprovalDefault{users}, gate.ErrUnavailable},
 		{"unit owners", []gate.ApprovalDefault{owners}, gate.ErrUnavailable},
 		{"fresh authentication", []gate.ApprovalDefault{fresh}, gate.ErrUnavailable},
 		{"unless body", []gate.ApprovalDefault{unless}, gate.ErrUnavailable},

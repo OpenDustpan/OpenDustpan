@@ -921,6 +921,33 @@ func TestPolicyGatesSeveral(t *testing.T) {
 	}
 }
 
+// TestPolicyGatesIsolation checks both copies made between the decision and the job.
+func TestPolicyGatesIsolation(t *testing.T) {
+	t.Parallel()
+
+	g := job.ConfirmationGate(false)
+	g.Type = job.GateApproval
+	g.Groups, g.GroupIDs = []string{"ops"}, []string{"grp-ops"}
+	g.Users, g.UserIDs = []string{"bo"}, []string{"prn-bo"}
+	d := job.Decision{
+		Allow: true, Reason: "", Gates: map[job.PhaseKind][]job.Gate{job.PhaseApply: {g}}, PolicyVersion: "v1",
+	}
+	kinds := []job.PhaseKind{job.PhaseApply}
+	policy := job.PolicyGates(kinds, d)
+	confirmed := job.WithConfirmations(kinds, policy)
+	for _, item := range []struct {
+		source, copyOf *job.Gate
+	}{{&policy[0][0], &confirmed[0][0]}, {&g, &policy[0][0]}} {
+		item.copyOf.Users[0], item.copyOf.UserIDs[0] = "changed", "changed"
+		item.copyOf.Groups[0], item.copyOf.GroupIDs[0] = "changed", "changed"
+		src := item.source
+		if src.Users[0] != "bo" || src.UserIDs[0] != "prn-bo" || src.Groups[0] != "ops" ||
+			src.GroupIDs[0] != "grp-ops" {
+			t.Errorf("mutation of gate copy changed source: %+v", src)
+		}
+	}
+}
+
 // TestCheckGates proves that the start refuses a set of gates that the
 // matching cannot count, and stores no job.
 func TestCheckGates(t *testing.T) {
