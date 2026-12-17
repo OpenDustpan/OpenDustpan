@@ -69,8 +69,8 @@ func TestSigningCertificate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if key.N.BitLen() != 2048 {
-		t.Fatalf("key size = %d, want 2048", key.N.BitLen())
+	if key.N.BitLen() != 3072 {
+		t.Fatalf("key size = %d, want 3072", key.N.BitLen())
 	}
 	der, err := fakecred.SigningCertificate(key, "idp.example.test")
 	if err != nil {

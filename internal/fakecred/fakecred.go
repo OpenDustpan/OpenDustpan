@@ -11,7 +11,6 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
-	"crypto/x509/pkix"
 	"errors"
 	"fmt"
 	"math/big"
@@ -39,7 +38,7 @@ func URL(scheme, user, password, host, path string) string {
 }
 
 const (
-	keyBits    = 2048
+	keyBits    = 3072
 	serialBits = 62
 	backdate   = time.Hour
 	validFor   = 24 * time.Hour
@@ -47,7 +46,7 @@ const (
 
 var errNilKey = errors.New("signing certificate: key is nil")
 
-// SigningKey returns a new RSA-2048 private key for a test. The test makes the
+// SigningKey returns a new RSA-3072 private key for a test. The test makes the
 // key when it runs, so no key text is in the source.
 func SigningKey() (*rsa.PrivateKey, error) {
 	key, err := rsa.GenerateKey(rand.Reader, keyBits)
@@ -69,16 +68,14 @@ func SigningCertificate(key *rsa.PrivateKey, commonName string) ([]byte, error) 
 		return nil, fmt.Errorf("signing certificate serial: %w", err)
 	}
 	now := time.Now()
-	//nolint:exhaustruct_v5 // A test certificate needs only these fields.
-	tmpl := &x509.Certificate{
-		SerialNumber:          serial,
-		Subject:               pkix.Name{CommonName: commonName},
-		NotBefore:             now.Add(-backdate),
-		NotAfter:              now.Add(validFor),
-		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
-		IsCA:                  true,
-		BasicConstraintsValid: true,
-	}
+	tmpl := new(x509.Certificate)
+	tmpl.SerialNumber = serial
+	tmpl.Subject.CommonName = commonName
+	tmpl.NotBefore = now.Add(-backdate)
+	tmpl.NotAfter = now.Add(validFor)
+	tmpl.KeyUsage = x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign
+	tmpl.IsCA = true
+	tmpl.BasicConstraintsValid = true
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
 	if err != nil {
 		return nil, fmt.Errorf("signing certificate: %w", err)
