@@ -232,6 +232,56 @@ func (s *Service) authorizePluginPublish(
 	return errPublishRefused
 }
 
+// authorizeProviderPublish checks the registry publish action of c on the
+// namespace rec for a provider publish. A denial returns an error that wraps
+// identity.ErrDenied, and an authorizer failure returns
+// registry.ErrAuthorizeFailed: the cause goes to the log only. Each refusal
+// writes one entry in the installation scope, and none in the audit log of the
+// namespace, because a caller that lacks the action must not write there. The
+// entry names the subject, the action, the namespace and, when it is valid, the
+// provider. A caller can repeat the refusal, so the entry goes through the
+// shared denial limiter.
+func (s *Service) authorizeProviderPublish(
+	ctx context.Context, c *Caller, rec namespace.Namespace, provider string,
+) error {
+	// Defense in depth: the route authorizes the publish action before it calls
+	// the service. This check stays so that a new caller of the service, or a
+	// route that lost its check, cannot publish without the action. It does not
+	// rely on the route, on the request check or on the signature check.
+	err := s.authorizer.Authorize(ctx, c.Principal, identity.ActionRegistryPublish, identity.NamespaceObject(rec.Name))
+	if err == nil {
+		return nil
+	}
+
+	changes := []audit.Change{namespaceChange(rec.Name)}
+
+	addr := registry.Address{Namespace: rec.Name, Kind: registry.KindProvider, Name: provider, System: ""}
+	if addr.Validate() == nil {
+		changes = append(changes,
+			audit.Change{Key: "registry.provider", Old: nil, New: provider, Layer: "", TakesEffect: ""})
+	}
+
+	d := serverDenial{
+		action:  identity.ActionRegistryPublish,
+		outcome: audit.OutcomeDenied,
+		reason:  reasonPublishDeny,
+		changes: changes,
+	}
+
+	if !errors.Is(err, identity.ErrDenied) {
+		s.logger.ErrorContext(ctx, "authorizer failed for a provider publish", slog.Any("cause", err))
+
+		d.outcome, d.reason = audit.OutcomeFailure, reasonAuthorizeError
+		s.denyServerLimitedWith(ctx, c, d)
+
+		return registry.ErrAuthorizeFailed
+	}
+
+	s.denyServerLimitedWith(ctx, c, d)
+
+	return fmt.Errorf("%w: no provider publish in this namespace", identity.ErrDenied)
+}
+
 // checkPluginRequest checks a plugin request before any read of the store or
 // of the blob store. Every field comes from outside the process. A plugin has
 // no manifest file, so a request with one is refused.

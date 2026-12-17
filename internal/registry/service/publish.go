@@ -222,6 +222,12 @@ func (s *Service) Publish(ctx context.Context, c *Caller, req PublishRequest) (r
 		return registry.Release{}, err
 	}
 
+	// The check runs before the staged files are read or removed: a caller
+	// without the publish action touches no staged file.
+	if authErr := s.authorizeProviderPublish(ctx, c, p.rec, req.Name); authErr != nil {
+		return registry.Release{}, authErr
+	}
+
 	// The staged files go away whatever happens. A caller who retries uploads
 	// them again, or replays the answer through the Idempotency-Key.
 	defer func() {
