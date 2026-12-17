@@ -146,6 +146,34 @@ func TestCreateGrantExpiresAtRoundTrip(t *testing.T) {
 	if plain.ExpiresAt != nil {
 		t.Fatalf("a grant with no expiry answers expiresAt %q", *plain.ExpiresAt)
 	}
+
+	checkCallerExpiry(t, f, created.ID, plain.ID, want)
+}
+
+func checkCallerExpiry(t *testing.T, f accessFixture, expiring, permanent string, want time.Time) {
+	t.Helper()
+
+	var foundExpiry, foundPermanent bool
+	for _, row := range reviewRowsAsMap(t, f, "olga", "/api/dustpan/v1/me/grants") {
+		switch row["grantID"] {
+		case expiring:
+			foundExpiry = true
+			if row["expiresAt"] != want.Format(time.RFC3339Nano) {
+				t.Errorf("expiresAt = %v, want %s", row["expiresAt"], want)
+			}
+		case permanent:
+			foundPermanent = true
+			if _, ok := row["expiresAt"]; ok {
+				t.Error("permanent grant returned expiresAt")
+			}
+		default:
+			continue
+		}
+	}
+
+	if !foundExpiry || !foundPermanent {
+		t.Error("caller did not see both grants")
+	}
 }
 
 // TestCreateGrantNormalizesExpiry checks offsets and sub-millisecond fractions

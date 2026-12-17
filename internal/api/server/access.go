@@ -162,12 +162,15 @@ func roleOf(r access.Role) roleResponse {
 	}
 }
 
-func grantOf(g access.Grant) grantResponse {
-	var expiresAt *string
-	if g.ExpiresAt != nil {
-		v := wireTime(*g.ExpiresAt)
-		expiresAt = &v
+func grantExpiryTime(expiry *time.Time) *string {
+	if expiry == nil {
+		return nil
 	}
+	value := wireTime(*expiry)
+	return &value
+}
+
+func grantOf(g access.Grant) grantResponse {
 	return grantResponse{
 		ID:        g.ID,
 		Subject:   g.Subject.String(),
@@ -175,7 +178,7 @@ func grantOf(g access.Grant) grantResponse {
 		Object:    g.Object.String(),
 		CreatedAt: wireTime(g.CreatedAt),
 		CreatedBy: g.CreatedBy,
-		ExpiresAt: expiresAt,
+		ExpiresAt: grantExpiryTime(g.ExpiresAt),
 	}
 }
 
