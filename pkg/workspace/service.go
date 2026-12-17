@@ -1893,11 +1893,10 @@ func (s *Service) restoreChecked(
 		return StateVersion{}, fmt.Errorf("restore %s: %w", id, err)
 	}
 
-	// Restores of one workspace share a stripe from the retry check to the
-	// finalize. A holder that already holds the lock takes no lock below,
-	// so without the stripe two concurrent restores of the same version
-	// would both pass the check and both write a restored version. With
-	// it, the second waits and then answers the first one's version.
+	// The stripe saves a second copy on this instance. Two instances can
+	// both pass the retry check for the same holder and source. The store
+	// checks again in the finalize transaction. On ErrAlreadyRestored we
+	// discard the duplicate and look up the winning version below.
 	unlock := s.lockKey("restore/" + id.String())
 	defer unlock()
 
@@ -1966,7 +1965,7 @@ func (s *Service) releaseWithoutState(
 
 // answerDuplicateRestore answers the version that a concurrent restore of from
 // made current, after the store refused this restore as a duplicate with
-// dupErr. The duplicate wrote nothing. When the current state no longer
+// dupErr. The duplicate did not become current. When the current state no longer
 // restores from, dupErr stays the answer.
 func (s *Service) answerDuplicateRestore(
 	ctx context.Context, id ID, from StateVersionID, holder string, dupErr error,
