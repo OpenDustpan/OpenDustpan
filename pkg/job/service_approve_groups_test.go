@@ -117,7 +117,8 @@ func groupCases() []groupCase {
 		{"no reader", platform, oneID, nil, nil, true, job.VerdictApprove, identity.ErrDenied, 0},
 		{"names with no IDs", platform, nil, member, nil, false, job.VerdictApprove, identity.ErrDenied, 0},
 		{
-			"an empty group ID", platform, []string{""},
+			"an empty group ID", platform,
+			[]string{""},
 			map[string][]string{"carol": {""}},
 			nil, false, job.VerdictApprove, identity.ErrDenied, 0,
 		},
@@ -668,13 +669,13 @@ func TestApproveNamedUsersAndGroups(t *testing.T) {
 }
 
 type ownerReader struct {
-	list   []string
+	list   []job.UnitOwner
 	err    error
 	scopes []gate.Scope
 	units  []identity.Object
 }
 
-func (r *ownerReader) UnitOwners(_ context.Context, unit identity.Object, scope gate.Scope) ([]string, error) {
+func (r *ownerReader) UnitOwners(_ context.Context, unit identity.Object, scope gate.Scope) ([]job.UnitOwner, error) {
 	r.scopes = append(r.scopes, scope)
 	r.units = append(r.units, unit)
 
@@ -725,12 +726,11 @@ func TestApproveUnitOwners(t *testing.T) {
 	t.Parallel()
 
 	ns := gate.NamespaceScope("acme")
-	person := "principal:prn-1"
-	other := "principal:prn-2"
-	group := "group:platform"
-	text := "carol"
-	bad := "principal:"
-	read := func(list ...string) job.UnitOwnerReader {
+	person := job.UnitOwner{PrincipalID: "prn-1", GroupName: ""}
+	other := job.UnitOwner{PrincipalID: "prn-2", GroupName: ""}
+	group := job.UnitOwner{PrincipalID: "", GroupName: "platform"}
+	bad := job.UnitOwner{PrincipalID: "", GroupName: ""}
+	read := func(list ...job.UnitOwner) job.UnitOwnerReader {
 		return &ownerReader{list: list, err: nil, scopes: nil, units: nil}
 	}
 
@@ -744,7 +744,7 @@ func TestApproveUnitOwners(t *testing.T) {
 		{"principal owner", ns, read(person), nil, nil},
 		{"another principal owns the unit", ns, read(other), nil, job.ErrNoRequirement},
 		{"group owner", ns, read(group), &ownerGroups{err: nil, asked: nil}, nil},
-		{"text owner", ns, read(text), nil, job.ErrNoRequirement},
+		{"text owner filtered by the reader", ns, read(), nil, job.ErrNoRequirement},
 		{"no owners", ns, read(), nil, job.ErrNoRequirement},
 		{"no owner reader", ns, nil, nil, identity.ErrDenied},
 		{"no group resolver", ns, read(group), nil, identity.ErrDenied},
@@ -772,8 +772,8 @@ func TestApproveUnitOwners(t *testing.T) {
 func TestApproveReadsEachOwnerScope(t *testing.T) {
 	t.Parallel()
 
-	group := "group:platform"
-	owners := &ownerReader{list: []string{group}, err: nil, scopes: nil, units: nil}
+	group := job.UnitOwner{PrincipalID: "", GroupName: "platform"}
+	owners := &ownerReader{list: []job.UnitOwner{group}, err: nil, scopes: nil, units: nil}
 	names := &ownerGroups{err: nil, asked: nil}
 	r := ownerRig(t, owners, names)
 	ns, col := gate.NamespaceScope("acme"), gate.CollectionScope("acme", "prod")
@@ -801,8 +801,8 @@ func TestApproveReadsEachOwnerScope(t *testing.T) {
 func TestApproveOwnersChangeAfterApproval(t *testing.T) {
 	t.Parallel()
 
-	person := "principal:prn-1"
-	owners := &ownerReader{list: []string{person}, err: nil, scopes: nil, units: nil}
+	person := job.UnitOwner{PrincipalID: "prn-1", GroupName: ""}
+	owners := &ownerReader{list: []job.UnitOwner{person}, err: nil, scopes: nil, units: nil}
 	r := ownerRig(t, owners, &ownerGroups{err: nil, asked: nil})
 	g := ownerGate(gate.NamespaceScope("acme"))
 	r.seed(func(j *job.Job) { j.Phases[1].Gates = []job.Gate{g} })
@@ -819,7 +819,7 @@ func TestApproveOwnersChangeAfterApproval(t *testing.T) {
 
 	// The fake store records changes separately. Seed the second read
 	// with the recorded approval after the owner changes.
-	owners.list = []string{"group:platform"}
+	owners.list = []job.UnitOwner{{PrincipalID: "", GroupName: "platform"}}
 	r.seed(func(j *job.Job) {
 		j.Phases[1].Gates = []job.Gate{g}
 		j.Phases[1].Approvals = []job.Approval{*first}

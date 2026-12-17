@@ -47,7 +47,7 @@ var _ job.UnitOwnerReader = jobOwners{store: nil, members: nil}
 // approval rule. The context store reads all eligible layers in one call.
 func (j jobOwners) UnitOwners(
 	ctx context.Context, unit identity.Object, scope gate.Scope,
-) ([]string, error) {
+) ([]job.UnitOwner, error) {
 	if j.store == nil {
 		return nil, gate.ErrUnavailable
 	}
@@ -113,19 +113,31 @@ func (j jobOwners) ownerRefs(
 	return append(refs, ns), nil
 }
 
-func parseJobOwners(values []string) ([]string, error) {
+func parseJobOwners(values []string) ([]job.UnitOwner, error) {
 	if len(values) > objectcontext.MaxOwners {
 		return nil, objectcontext.ErrInvalidContext
 	}
 
+	owners := make([]job.UnitOwner, 0, len(values))
 	for _, v := range values {
-		_, err := objectcontext.ParseOwner(v)
+		o, err := objectcontext.ParseOwner(v)
 		if err != nil {
 			return nil, fmt.Errorf("parse job owner: %w", err)
 		}
+
+		switch o.Kind {
+		case objectcontext.OwnerPrincipal:
+			owners = append(owners, job.UnitOwner{PrincipalID: o.Value, GroupName: ""})
+		case objectcontext.OwnerGroup:
+			owners = append(owners, job.UnitOwner{PrincipalID: "", GroupName: o.Value})
+		case objectcontext.OwnerText:
+			continue
+		default:
+			return nil, objectcontext.ErrInvalidContext
+		}
 	}
 
-	return values, nil
+	return owners, nil
 }
 
 func jobOwnerLayers(refs []objectcontext.Ref, entries []objectcontext.Entry) ([]objectcontext.Layer, error) {

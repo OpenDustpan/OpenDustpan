@@ -165,11 +165,18 @@ type PrincipalIDs interface {
 	IDOf(ctx context.Context, subject string) (string, error)
 }
 
+// UnitOwner names one principal or group eligible through the context.
+// The reader excludes text owners and sets exactly one field.
+type UnitOwner struct {
+	PrincipalID string
+	GroupName   string
+}
+
 // UnitOwnerReader reads the owners of a unit at approval time.
 type UnitOwnerReader interface {
 	// UnitOwners returns the owners at scope and wider scopes. A read or
 	// parse error denies the approval.
-	UnitOwners(ctx context.Context, unit identity.Object, scope gate.Scope) ([]string, error)
+	UnitOwners(ctx context.Context, unit identity.Object, scope gate.Scope) ([]UnitOwner, error)
 }
 
 // GroupNames resolves group names in the owners of a unit.

@@ -6,7 +6,6 @@ import (
 	"fmt"
 
 	"opendustpan.org/opendustpan/pkg/identity"
-	"opendustpan.org/opendustpan/pkg/objectcontext"
 )
 
 // ownerIDs holds the owners of one gate for this approval only. The approval
@@ -49,35 +48,29 @@ func (s *service) approvalOwners(ctx context.Context, unit identity.Object, gate
 	return out, nil
 }
 
-func (s *service) addOwner(ctx context.Context, ids *ownerIDs, raw string, names map[string]string) error {
-	owner, err := objectcontext.ParseOwner(raw)
-	if err != nil {
+func (s *service) addOwner(ctx context.Context, ids *ownerIDs, owner UnitOwner, names map[string]string) error {
+	if (owner.PrincipalID == "") == (owner.GroupName == "") {
 		return fmt.Errorf("%w: invalid unit owner", identity.ErrDenied)
 	}
 
-	switch owner.Kind {
-	case objectcontext.OwnerPrincipal:
-		ids.principals = append(ids.principals, owner.Value)
-	case objectcontext.OwnerGroup:
-		id, found := names[owner.Value]
-		if !found {
-			id, err = s.ownerGroupID(ctx, owner.Value)
-			if err != nil {
-				return err
-			}
-
-			names[owner.Value] = id
-		}
-
-		if id != "" {
-			ids.groups = append(ids.groups, id)
-		}
-	case objectcontext.OwnerText:
-		// A text owner counts no one.
-	default:
-		return fmt.Errorf("%w: unknown owner kind", identity.ErrDenied)
+	if owner.PrincipalID != "" {
+		ids.principals = append(ids.principals, owner.PrincipalID)
+		return nil
 	}
 
+	id, found := names[owner.GroupName]
+	if !found {
+		var err error
+		id, err = s.ownerGroupID(ctx, owner.GroupName)
+		if err != nil {
+			return err
+		}
+		names[owner.GroupName] = id
+	}
+
+	if id != "" {
+		ids.groups = append(ids.groups, id)
+	}
 	return nil
 }
 

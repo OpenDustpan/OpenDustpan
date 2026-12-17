@@ -9,6 +9,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/objectcontext"
 )
 
@@ -70,31 +71,31 @@ func TestJobOwnersScopes(t *testing.T) {
 		scope gate.Scope
 		refs  []objectcontext.Ref
 		rows  []objectcontext.Entry
-		want  string
+		want  job.UnitOwner
 	}{
 		{
 			"namespace", gate.NamespaceScope("acme"),
 			[]objectcontext.Ref{ns},
 			[]objectcontext.Entry{wide},
-			"group:ops",
+			job.UnitOwner{PrincipalID: "", GroupName: "ops"},
 		},
 		{
 			"collection", gate.CollectionScope("acme", "Apps"),
 			[]objectcontext.Ref{col, ns},
 			[]objectcontext.Entry{middle, wide},
-			"principal:p-web",
+			job.UnitOwner{PrincipalID: "p-web", GroupName: ""},
 		},
 		{
 			"inherit", scope,
 			[]objectcontext.Ref{ref, col, ns},
 			[]objectcontext.Entry{middle, wide},
-			"principal:p-web",
+			job.UnitOwner{PrincipalID: "p-web", GroupName: ""},
 		},
 		{
 			"output", scope,
 			[]objectcontext.Ref{ref, col, ns},
 			[]objectcontext.Entry{ownerEntry(ref, "group:api"), output, middle, wide},
-			"group:release",
+			job.UnitOwner{PrincipalID: "", GroupName: "release"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -102,7 +103,7 @@ func TestJobOwnersScopes(t *testing.T) {
 			store := &ownerContextStore{Store: nil, rows: tc.rows, refs: nil, err: nil}
 			reader := jobOwners{store: store, members: ownerMembership{name: "apps", err: nil}}
 			got, err := reader.UnitOwners(t.Context(), unit, tc.scope)
-			if err != nil || !slices.Equal(store.refs, tc.refs) || !slices.Equal(got, []string{tc.want}) {
+			if err != nil || !slices.Equal(store.refs, tc.refs) || !slices.Equal(got, []job.UnitOwner{tc.want}) {
 				t.Fatalf("refs = %v, owners = %v, error = %v, want %v and %v", store.refs, got, err, tc.refs, tc.want)
 			}
 		})
@@ -121,10 +122,10 @@ func TestJobOwnersUncollected(t *testing.T) {
 	}
 	reader := jobOwners{store: store, members: ownerMembership{name: "", err: gate.ErrNotFound}}
 	got, err := reader.UnitOwners(t.Context(), unit, scope)
-	if err != nil || len(got) != 1 || got[0] != "operations" ||
+	if err != nil || len(got) != 0 ||
 		len(store.refs) != 2 || store.refs[1] != ns {
 		t.Fatalf(
-			"refs = %v, owners = %v, error = %v, want the unit and namespace and one text owner",
+			"refs = %v, owners = %v, error = %v, want the unit and namespace and no eligible owner",
 			store.refs,
 			got,
 			err,
