@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -813,4 +814,59 @@ func absenceEntries(t *testing.T, target string, authn identity.Authenticator) [
 	entries.mu.Lock()
 	defer entries.mu.Unlock()
 	return append([]audit.Entry(nil), entries.entries...)
+}
+
+// refusalSpy is an output checker whose RecordJobRefusal records each call
+// and has no check of its own, so a test of the route sees the route's check
+// alone.
+type refusalSpy struct {
+	outputshare.Checker
+
+	mu    sync.Mutex
+	calls []string
+}
+
+func (s *refusalSpy) RecordJobRefusal(_ context.Context, p identity.Principal, _, id, check string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls = append(s.calls, p.Subject+" "+id+" "+check)
+}
+
+func (s *refusalSpy) recorded() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.calls...)
+}
+
+// TestJobAbsenceRecordNeedsAJobOnAnOutputsRoute sends absent objects to a
+// handler whose recorder records every call. Only a job on a route that
+// declares unit:read-outputs reaches the recorder: a person on that route and
+// a job on another route do not.
+func TestJobAbsenceRecordNeedsAJobOnAnOutputsRoute(t *testing.T) {
+	t.Parallel()
+	const outputsTarget = "/api/v2/workspaces/ws-nosuch00000/current-state-version-outputs"
+	for _, tc := range []struct {
+		name   string
+		authn  identity.Authenticator
+		target string
+		want   int
+	}{
+		{"job on an outputs route", jobTokenAuthenticator{}, outputsTarget, 1},
+		{"person on an outputs route", tokenAuthenticator{}, outputsTarget, 0},
+		{"job on a workspace route", jobTokenAuthenticator{}, "/api/v2/workspaces/ws-nosuch00000", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			spy := &refusalSpy{Checker: nil, mu: sync.Mutex{}, calls: nil}
+			handler := outputHandlerWithAuth(t, selectiveAuthorizer{deny: nil}, spy, tc.authn)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, stateRequest(t, tc.target))
+			if rec.Code != http.StatusNotFound {
+				t.Fatalf("status = %d: %s", rec.Code, rec.Body)
+			}
+			if got := spy.recorded(); len(got) != tc.want {
+				t.Fatalf("recorder calls = %v, want %d", got, tc.want)
+			}
+		})
+	}
 }
