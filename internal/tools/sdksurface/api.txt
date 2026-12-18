@@ -6827,7 +6827,7 @@ type pkg/registry.TrustedKey struct{Fingerprint string; Armored []byte}
 type pkg/registry/pgpverify.Verifier struct{Now func() time.Time}
 type pkg/registry/registrytest.Harness struct{Store pkg/registry.Store; Keys pkg/registry.KeyStore; Namespace func(t *testing.T, name pkg/namespace.Name) pkg/namespace.Fence; Entries func(t *testing.T, name pkg/namespace.Name) []pkg/audit.Entry}
 type pkg/registry/registrytest.KeyFactory func(t *testing.T) pkg/registry/registrytest.KeyHarness
-type pkg/registry/registrytest.KeyHarness struct{Store pkg/registry.KeyStore; Namespace func(t *testing.T, name pkg/namespace.Name) pkg/namespace.Fence; Entries func(t *testing.T, name pkg/namespace.Name) []pkg/audit.Entry}
+type pkg/registry/registrytest.KeyHarness struct{Store pkg/registry.KeyStore; Namespace func(t *testing.T, name pkg/namespace.Name) pkg/namespace.Fence; Entries func(t *testing.T, name pkg/namespace.Name) []pkg/audit.Entry; Rename func(t *testing.T, name pkg/namespace.Name, newName pkg/namespace.Name); Purge func(t *testing.T, name pkg/namespace.Name)}
 type pkg/registry/registrytest.StoreFactory func(t *testing.T) pkg/registry/registrytest.Harness
 type pkg/registry/registrytest.VerifierFactory func(t *testing.T) pkg/registry/registrytest.VerifierHarness
 type pkg/registry/registrytest.VerifierHarness struct{Verifier pkg/registry.SignatureVerifier; Key pkg/registry.TrustedKey; Sums []byte; Signature []byte; OtherKey pkg/registry.TrustedKey}
