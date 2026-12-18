@@ -63,6 +63,14 @@ as `ETag`. Send that digest in `If-Match` to save only when nobody changed the
 set after your read. A save with no `If-Match` always saves. Each save writes
 an audit entry with the old and the new digest.
 
+The proxy of a job joins the set of the namespace and the set of the unit. So
+a save also checks the set against the stored sets of the other scope: the
+set of the namespace for a unit, and the set of each unit for the namespace.
+The save fails with 422 when the two sets use one `id`, or give one host and
+port two modes. The message names the rule and the other scope. The refused
+save writes a denied audit entry. Change the `id` or the mode in one of the
+two sets.
+
 ## Read the rules of a unit
 
 The read of a unit answers with the set of the unit and with `joined`: the
@@ -85,4 +93,4 @@ the job gets its rules from the server, not from this route.
 | 412 | `request.precondition-failed` | The set changed after your read. Read it again and send the save again. |
 | 413 | `request.body-too-large` | The body is larger than 64 KB. Remove rules. |
 | 415 | `request.content-type-unsupported` | The content type is not `application/json`. Set the header. |
-| 422 | `request.body-invalid` | A rule is not valid. The message names the rule and the field. Correct it. |
+| 422 | `request.body-invalid` | A rule is not valid, or it conflicts with a rule of the other scope. The message names the rule and the field or the scope. Correct it. |
