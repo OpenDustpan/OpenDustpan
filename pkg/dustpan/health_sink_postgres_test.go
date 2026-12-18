@@ -69,6 +69,13 @@ func TestReadinessAfterPostgresWorker(t *testing.T) {
 		}
 	})
 	handler := startedHandler(t, srv)
+
+	// The start wrote the entry of the first session key: read the scope
+	// again, so the worker clears each entry.
+	entries, err = st.After(t.Context(), audit.ServerScope, 0, 100)
+	if err != nil {
+		t.Fatalf("installation entries after the start: %v", err)
+	}
 	check := func(elapsed time.Duration, want int) {
 		t.Helper()
 		clock.now = start.Add(elapsed)
