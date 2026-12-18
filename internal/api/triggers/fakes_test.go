@@ -456,6 +456,9 @@ type rig struct {
 	// the manager, so that a test can turn off one layer.
 	limits        *fakeLimits
 	managerLimits *fakeLimits
+	// parts are the other parts of the handler, so that a test can build
+	// the handler again with one part changed.
+	parts *rigParts
 }
 
 func newRig(t *testing.T, authz identity.Authorizer) *rig {
@@ -506,6 +509,7 @@ func newRigGuarded(
 		inv:           fakeInventory{gone: map[string]bool{}, extra: map[string]coreinventory.Entry{}},
 		limits:        newLimits(),
 		managerLimits: newLimits(),
+		parts:         nil,
 	}
 
 	namespaces, err := namespace.NewService(
@@ -530,26 +534,45 @@ func newRigGuarded(
 		t.Fatalf("manager: %v", err)
 	}
 
-	r.h, err = triggers.NewHandler(triggers.Config{
-		Namespaces:     namespaces,
-		Units:          r.inv,
-		Store:          r.store,
-		Manager:        manager,
-		Limits:         r.limits,
-		Workers:        workers,
-		Authenticator:  tokenAuthenticator{},
-		Authorizer:     authz,
-		Audit:          guard.records,
-		OnAuditFailure: nil,
-		DenialLimiter:  guard.limiter,
-		Sessions:       nil,
-		Logger:         logger,
-	})
+	r.parts = &rigParts{
+		namespaces: namespaces, manager: manager, authz: authz, logger: logger, workers: workers, guard: guard,
+	}
+
+	r.h, err = triggers.NewHandler(rigConfig(r, r.parts))
 	if err != nil {
 		t.Fatalf("handler: %v", err)
 	}
 
 	return r
+}
+
+// rigParts are the parts of the handler of a rig that are not fakes of the rig.
+type rigParts struct {
+	namespaces *namespace.Service
+	manager    *trigger.Manager
+	authz      identity.Authorizer
+	logger     *slog.Logger
+	workers    admit.Source
+	guard      guardOptions
+}
+
+// rigConfig returns the handler config of r.
+func rigConfig(r *rig, p *rigParts) triggers.Config {
+	return triggers.Config{
+		Namespaces:     p.namespaces,
+		Units:          r.inv,
+		Store:          r.store,
+		Manager:        p.manager,
+		Limits:         r.limits,
+		Workers:        p.workers,
+		Authenticator:  tokenAuthenticator{},
+		Authorizer:     p.authz,
+		Audit:          p.guard.records,
+		OnAuditFailure: nil,
+		DenialLimiter:  p.guard.limiter,
+		Sessions:       nil,
+		Logger:         p.logger,
+	}
 }
 
 // request is one call of a test.
