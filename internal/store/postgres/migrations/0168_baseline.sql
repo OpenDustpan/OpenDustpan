@@ -1048,6 +1048,7 @@ CREATE TABLE notification_subscriptions (
     sink_id text NOT NULL,
     types text NOT NULL,
     objects text NOT NULL,
+    tools text NOT NULL,
     min_severity bigint NOT NULL,
     state text NOT NULL,
     reason text NOT NULL,

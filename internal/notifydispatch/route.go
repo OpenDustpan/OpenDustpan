@@ -91,7 +91,7 @@ func (d *Dispatcher) routeNotifications(
 	)
 
 	for i := range ns {
-		matched, err := notify.Route(ctx, ns[i], subs, d.cfg.Reader, nil)
+		matched, err := notify.Route(ctx, ns[i], subs, d.cfg.Reader, nil, d.cfg.Objects)
 		if err != nil {
 			return nil, 0, fmt.Errorf("route %s: %w", ns[i].ID, err)
 		}

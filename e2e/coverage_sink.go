@@ -42,6 +42,7 @@ func coverageSinkRoutes(tb testing.TB) []RouteRef {
 		Subscriptions: struct{ subscriptionPort }{nil},
 		Deliveries:    struct{ notify.Deliveries }{nil},
 		Namespaces:    coverageNamespaces(tb),
+		Objects:       struct{ notify.FilterObjects }{nil},
 		Now:           nil,
 	})
 	if err != nil {

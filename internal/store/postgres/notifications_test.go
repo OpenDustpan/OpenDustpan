@@ -150,3 +150,37 @@ func (s *revocationStore) SeedExpiryNotice(t *testing.T, n notify.Notification) 
 		t.Fatal(err)
 	}
 }
+
+// TestNotificationFilterObjectsConformance runs the suite of the reads of the
+// units and the collections that a notification filter names.
+func TestNotificationFilterObjectsConformance(t *testing.T) {
+	t.Parallel()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL conformance suite", envURL)
+	}
+
+	notifytest.RunFilterObjects(t, func(t *testing.T) notifytest.FilterObjectsHarness {
+		t.Helper()
+
+		s := open(t, base)
+
+		return notifytest.FilterObjectsHarness{
+			Objects: s.Notifications(),
+			Units:   s,
+			Namespace: func(t *testing.T, name namespace.Name) namespace.Namespace {
+				t.Helper()
+
+				ensureNamespace(t, s, name)
+
+				ns, err := s.GetNamespace(t.Context(), name)
+				if err != nil {
+					t.Fatalf("read namespace %s: %v", name, err)
+				}
+
+				return ns
+			},
+		}
+	})
+}

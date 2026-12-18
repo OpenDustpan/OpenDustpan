@@ -153,7 +153,7 @@ func newService(t *testing.T, rows []notify.Delivery) *subscriptionsvc.Service {
 
 	svc, err := subscriptionsvc.NewService(subscriptionsvc.Config{
 		Subscriptions: fakeSubs{nil}, Deliveries: fakeDeliveries{Deliveries: nil, rows: rows, countErr: nil},
-		Namespaces: fakeNamespaces{}, Now: at,
+		Namespaces: fakeNamespaces{}, Objects: fakeObjects{}, Now: at,
 	})
 	if err != nil {
 		t.Fatalf("new service: %v", err)
@@ -370,7 +370,7 @@ func TestHistoryReturnsTheCountError(t *testing.T) {
 			svc, err := subscriptionsvc.NewService(subscriptionsvc.Config{
 				Subscriptions: fakeSubs{nil},
 				Deliveries:    fakeDeliveries{Deliveries: nil, rows: historyRows(at(), 1, 5), countErr: errCount},
-				Namespaces:    fakeNamespaces{}, Now: at,
+				Namespaces:    fakeNamespaces{}, Objects: fakeObjects{}, Now: at,
 			})
 			if err != nil {
 				t.Fatalf("new service: %v", err)
@@ -429,7 +429,7 @@ func TestListRefusesAnEmptyNamespaceID(t *testing.T) {
 	svc, err := subscriptionsvc.NewService(subscriptionsvc.Config{
 		Subscriptions: fakeSubs{nil},
 		Deliveries:    fakeDeliveries{Deliveries: nil, rows: nil, countErr: nil},
-		Namespaces:    noIDNamespaces{}, Now: at,
+		Namespaces:    noIDNamespaces{}, Objects: fakeObjects{}, Now: at,
 	})
 	if err != nil {
 		t.Fatalf("new service: %v", err)
@@ -445,7 +445,7 @@ func TestNewServiceNeedsItsPorts(t *testing.T) {
 	t.Parallel()
 
 	_, err := subscriptionsvc.NewService(subscriptionsvc.Config{
-		Subscriptions: nil, Deliveries: nil, Namespaces: nil, Now: nil,
+		Subscriptions: nil, Deliveries: nil, Namespaces: nil, Objects: nil, Now: nil,
 	})
 	if !errors.Is(err, subscriptionsvc.ErrMissingDependency) {
 		t.Fatalf("NewService = %v, want ErrMissingDependency", err)

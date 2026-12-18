@@ -104,7 +104,7 @@ func TestHostileDenialEntry(t *testing.T) {
 	sub := r.sub("sub-1", "snk-1")
 	sub.Scope = notify.NewNamespaceScope("ns-other", "other")
 	subs := []notify.Subscription{sub}
-	if _, err := notify.Route(t.Context(), r.note("ntf-1"), subs, allowAlice(), write); err != nil {
+	if _, err := notify.Route(t.Context(), r.note("ntf-1"), subs, allowAlice(), write, nil); err != nil {
 		t.Fatalf("Route = %v", err)
 	}
 	if len(entries) != 1 {

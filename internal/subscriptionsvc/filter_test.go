@@ -1,0 +1,243 @@
+package subscriptionsvc_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"opendustpan.org/opendustpan/internal/subscriptionsvc"
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/notify"
+)
+
+// The IDs of the fake units and collections. The fake namespace acme holds
+// acmeUnit and acmeCol. otherUnit is a unit of another namespace.
+const (
+	acmeUnit  = "ws-acmenet1"
+	otherUnit = "ws-othernet1"
+	acmeCol   = "col-acmecore1"
+)
+
+// fakeObjects is a notify.FilterObjects over fixed units and collections of
+// two namespaces. A unit answers only in its own namespace ID.
+type fakeObjects struct {
+	// renamed shows a new reference for acmeUnit.
+	renamed bool
+	// gone answers acmeUnit and acmeCol as deleted.
+	gone bool
+}
+
+func (f fakeObjects) FilterUnit(_ context.Context, scope notify.Scope, id string) (notify.FilterUnit, error) {
+	units := map[string]notify.FilterUnit{
+		acmeUnit:  {ID: acmeUnit, Tool: notify.ToolOpenTofu, Reference: "opentofu:acme/network", CollectionID: ""},
+		otherUnit: {ID: otherUnit, Tool: notify.ToolOpenTofu, Reference: "opentofu:other/network", CollectionID: ""},
+	}
+	owner := map[string]namespace.ID{acmeUnit: "ns-acme", otherUnit: "ns-other"}
+
+	if f.renamed {
+		units[acmeUnit] = notify.FilterUnit{
+			ID: acmeUnit, Tool: notify.ToolOpenTofu, Reference: "opentofu:acme/core-network", CollectionID: "",
+		}
+	}
+
+	u, ok := units[id]
+	if !ok || owner[id] != scope.ID() || (f.gone && id == acmeUnit) {
+		return notify.FilterUnit{}, notify.ErrNotFound
+	}
+
+	return u, nil
+}
+
+func (f fakeObjects) FilterCollection(_ context.Context, scope notify.Scope, id string) (string, error) {
+	if id != acmeCol || scope.ID() != "ns-acme" || f.gone {
+		return "", notify.ErrNotFound
+	}
+
+	return "acme/core", nil
+}
+
+// recordingSubs is a notify.Subscriptions that holds one sink and keeps each
+// put.
+type recordingSubs struct {
+	subscriptionPort
+
+	puts *[]notify.Subscription
+	list []notify.Subscription
+}
+
+func (r recordingSubs) Sinks(context.Context, notify.Scope) ([]notify.Sink, error) {
+	return []notify.Sink{{
+		ID: "snk-1", Scope: notify.NewNamespaceScope("ns-acme", "acme"), Kind: notify.SinkWebhook, Name: "ops",
+		Platform: "", Target: "", SecretRefs: nil, CreatedBy: "prn-alice", Version: 1,
+	}}, nil
+}
+
+func (r recordingSubs) PutSubscription(
+	_ context.Context, s notify.Subscription, _ namespace.Fence, _ audit.Entry,
+) error {
+	*r.puts = append(*r.puts, s)
+
+	return nil
+}
+
+func (r recordingSubs) Subscriptions(context.Context, notify.Scope) ([]notify.Subscription, error) {
+	return r.list, nil
+}
+
+func filterService(t *testing.T, objects fakeObjects, list []notify.Subscription) (
+	*subscriptionsvc.Service, *[]notify.Subscription,
+) {
+	t.Helper()
+
+	puts := &[]notify.Subscription{}
+
+	svc, err := subscriptionsvc.NewService(subscriptionsvc.Config{
+		Subscriptions: recordingSubs{subscriptionPort: nil, puts: puts, list: list},
+		Deliveries:    fakeDeliveries{Deliveries: nil, rows: nil, countErr: nil},
+		Namespaces:    fakeNamespaces{}, Objects: objects, Now: at,
+	})
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+
+	return svc, puts
+}
+
+func filterCaller() *subscriptionsvc.Caller {
+	return &subscriptionsvc.Caller{
+		Principal: identity.Principal{
+			Subject: "alice", DisplayName: "", Admin: false, TokenID: "", TemporaryAdministrator: false,
+			Kind: identity.KindPerson, Credential: identity.CredentialAccessToken, JobID: "",
+		},
+		PrincipalID: "prn-alice",
+		By:          audit.Entry{},
+	}
+}
+
+func entryOf(t *testing.T, kind notify.EntryKind, id string) notify.ObjectEntry {
+	t.Helper()
+
+	e, err := notify.NewObjectEntry(kind, id)
+	if err != nil {
+		t.Fatalf("entry %s %s: %v", kind, id, err)
+	}
+
+	return e
+}
+
+func objectsFilter(es ...notify.ObjectEntry) notify.Filter {
+	return notify.Filter{Types: nil, Objects: es, Tools: nil, MinSeverity: notify.SeverityInfo}
+}
+
+// TestCreateRefusesObjectsOfOtherNamespaces is the hostile table of the
+// service: the namespace must hold each ID, and nothing is stored on a
+// refusal. Remove the read of each entry in resolveFilter and the unit of
+// another namespace is stored.
+func TestCreateRefusesObjectsOfOtherNamespaces(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name    string
+		objects fakeObjects
+		filter  notify.Filter
+		want    error
+	}{
+		{"a unit of another namespace", fakeObjects{}, objectsFilter(entryOf(t, notify.EntryUnit, otherUnit)),
+			subscriptionsvc.ErrObjectNotInNamespace},
+		{"an unknown unit ID", fakeObjects{}, objectsFilter(entryOf(t, notify.EntryUnit, "ws-unknown1")),
+			subscriptionsvc.ErrObjectNotInNamespace},
+		{"a deleted unit", fakeObjects{gone: true}, objectsFilter(entryOf(t, notify.EntryUnit, acmeUnit)),
+			subscriptionsvc.ErrObjectNotInNamespace},
+		{"a deleted collection", fakeObjects{gone: true}, objectsFilter(entryOf(t, notify.EntryCollection, acmeCol)),
+			subscriptionsvc.ErrObjectNotInNamespace},
+		{"the zero entry", fakeObjects{}, objectsFilter(notify.ObjectEntry{}), notify.ErrInvalid},
+		{"an unknown tool", fakeObjects{}, notify.Filter{
+			Types: nil, Objects: nil, Tools: []string{"terraform"}, MinSeverity: notify.SeverityInfo,
+		}, notify.ErrInvalid},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			svc, puts := filterService(t, tc.objects, nil)
+
+			_, err := svc.Create(t.Context(), filterCaller(), "acme", subscriptionsvc.New{Sink: "snk-1", Filter: tc.filter})
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("Create err = %v, want %v", err, tc.want)
+			}
+
+			if len(*puts) != 0 {
+				t.Fatalf("Create stored %d subscriptions, want none", len(*puts))
+			}
+		})
+	}
+}
+
+// TestCreateStoresTheReferenceOfTheStore shows that a reference that the
+// caller sets never stays: the service stores the reference that the store
+// reads for the ID.
+func TestCreateStoresTheReferenceOfTheStore(t *testing.T) {
+	t.Parallel()
+
+	svc, puts := filterService(t, fakeObjects{}, nil)
+
+	forged, err := entryOf(t, notify.EntryUnit, acmeUnit).WithReference("opentofu:other/payments")
+	if err != nil {
+		t.Fatalf("reference: %v", err)
+	}
+
+	filter := objectsFilter(forged, entryOf(t, notify.EntryCollection, acmeCol))
+	if _, err = svc.Create(t.Context(), filterCaller(), "acme", subscriptionsvc.New{Sink: "snk-1", Filter: filter}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	if len(*puts) != 1 {
+		t.Fatalf("Create stored %d subscriptions, want 1", len(*puts))
+	}
+
+	got := (*puts)[0].Filter.Objects
+	if got[0].Reference() != "opentofu:acme/network" || got[1].Reference() != "acme/core" {
+		t.Fatalf("stored references = %q and %q, want the references of the store", got[0].Reference(),
+			got[1].Reference())
+	}
+}
+
+// TestListShowsTheCurrentReference shows that a rename changes the label and
+// keeps the entry, and that a deleted unit shows as missing.
+func TestListShowsTheCurrentReference(t *testing.T) {
+	t.Parallel()
+
+	stored := notify.Subscription{
+		ID: "sub-1", Scope: notify.NewNamespaceScope("ns-acme", "acme"), Sink: "snk-1",
+		Filter: objectsFilter(entryOf(t, notify.EntryUnit, acmeUnit)),
+		State:  notify.SubscriptionStateActive, Reason: "", CreatedBy: "prn-alice", Version: 1,
+	}
+
+	svc, _ := filterService(t, fakeObjects{renamed: true}, []notify.Subscription{stored})
+
+	got, err := svc.Get(t.Context(), "acme", "sub-1")
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+
+	if e := got.Filter.Objects[0]; e.ID() != acmeUnit || e.Reference() != "opentofu:acme/core-network" || e.Missing() {
+		t.Fatalf("entry after a rename = %s %q missing %t, want %s with the new reference", e.ID(), e.Reference(),
+			e.Missing(), acmeUnit)
+	}
+
+	stored.Filter = objectsFilter(entryOf(t, notify.EntryUnit, acmeUnit))
+	svc, _ = filterService(t, fakeObjects{gone: true}, []notify.Subscription{stored})
+
+	got, err = svc.Get(t.Context(), "acme", "sub-1")
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+
+	if e := got.Filter.Objects[0]; !e.Missing() || e.Reference() != "" {
+		t.Fatalf("entry of a deleted unit: missing %t reference %q, want missing and no reference", e.Missing(),
+			e.Reference())
+	}
+}

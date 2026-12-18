@@ -326,8 +326,6 @@ func TestFilterMatch(t *testing.T) {
 		{"a type prefix", notify.Filter{Types: []string{"job.*"}, Objects: nil, MinSeverity: 0}, true},
 		{"another prefix", notify.Filter{Types: []string{"freeze.*"}, Objects: nil, MinSeverity: 0}, false},
 		{"a prefix is a whole word", notify.Filter{Types: []string{"jo.*"}, Objects: nil, MinSeverity: 0}, false},
-		{"an object prefix", notify.Filter{Types: nil, Objects: []string{"opentofu:shop/*"}, MinSeverity: 0}, true},
-		{"another object", notify.Filter{Types: nil, Objects: []string{"opentofu:shop/db"}, MinSeverity: 0}, false},
 		{"a severity above", notify.Filter{Types: nil, Objects: nil, MinSeverity: notify.SeverityCritical}, false},
 	}
 
@@ -335,7 +333,7 @@ func TestFilterMatch(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			if got := tc.f.Match(sample()); got != tc.want {
+			if got := tc.f.Match(sample(), notify.FilterUnit{}); got != tc.want {
 				t.Fatalf("Match = %t, want %t", got, tc.want)
 			}
 		})
@@ -379,7 +377,7 @@ func TestRouteComparesTheScopeID(t *testing.T) {
 		Filter: notify.Filter{Types: []string{"job.*"}, Objects: nil, MinSeverity: 0},
 	}
 
-	got, err := notify.Route(t.Context(), n, []notify.Subscription{sub}, reader{"alice": true}, discardDenial)
+	got, err := notify.Route(t.Context(), n, []notify.Subscription{sub}, reader{"alice": true}, discardDenial, nil)
 	if err != nil {
 		t.Fatalf("Route = %v, want nil", err)
 	}
@@ -403,7 +401,7 @@ func TestRouteNilDenialWriterFailsClosed(t *testing.T) {
 		Filter: notify.Filter{Types: []string{"job.*"}, Objects: nil, MinSeverity: 0},
 	}
 
-	got, err := notify.Route(t.Context(), n, []notify.Subscription{sub}, reader{"alice": true}, nil)
+	got, err := notify.Route(t.Context(), n, []notify.Subscription{sub}, reader{"alice": true}, nil, nil)
 	if !errors.Is(err, notify.ErrInvalid) {
 		t.Fatalf("Route = %v, %v, want ErrInvalid", got, err)
 	}
@@ -456,7 +454,7 @@ func TestRouteScopeMismatchDenialEntry(t *testing.T) {
 		return nil
 	}
 
-	got, err := notify.Route(t.Context(), n, []notify.Subscription{sub}, reader{"alice": true}, write)
+	got, err := notify.Route(t.Context(), n, []notify.Subscription{sub}, reader{"alice": true}, write, nil)
 	if err != nil {
 		t.Fatalf("Route = %v, want nil", err)
 	}
@@ -516,7 +514,7 @@ func TestRoute(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			got, err := notify.Route(t.Context(), sample(), tc.subs, tc.readers, discardDenial)
+			got, err := notify.Route(t.Context(), sample(), tc.subs, tc.readers, discardDenial, nil)
 			if !errors.Is(err, tc.err) {
 				t.Fatalf("Route err = %v, want %v", err, tc.err)
 			}

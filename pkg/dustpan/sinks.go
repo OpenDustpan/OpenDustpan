@@ -181,8 +181,13 @@ func newSubscriptionService(svc services, cfg *settings) (*subscriptionsvc.Servi
 		return nil, fmt.Errorf("sink store keeps no deliveries: %w", ErrMissingOption)
 	}
 
+	objects, ok := cfg.sinks.store.(notify.FilterObjects)
+	if !ok {
+		return nil, fmt.Errorf("sink store reads no filter objects: %w", ErrMissingOption)
+	}
+
 	service, err := subscriptionsvc.NewService(subscriptionsvc.Config{
-		Subscriptions: subscriptions, Deliveries: deliveries, Namespaces: svc.namespaces,
+		Subscriptions: subscriptions, Deliveries: deliveries, Namespaces: svc.namespaces, Objects: objects,
 		Now: cfg.now,
 	})
 	if err != nil {

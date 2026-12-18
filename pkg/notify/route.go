@@ -23,7 +23,8 @@ const (
 	SinkIDPrefix = "snk-"
 	// SubscriptionIDPrefix starts every subscription ID.
 	SubscriptionIDPrefix = "sub-"
-	// MaxFilterEntries caps the types and the objects of a filter.
+	// MaxFilterEntries caps the types, the objects and the tools of a
+	// filter.
 	MaxFilterEntries = 50
 	// MaxNameLen caps the name of a sink, in bytes.
 	MaxNameLen = 100
@@ -523,75 +524,6 @@ func validAddress(target string, secrets int) error {
 	return nil
 }
 
-// Filter selects the notifications of a subscription. A type entry is a
-// type, or a prefix that ends in ".*", for example "job.*". An object
-// entry is a unit reference, or a prefix of references that ends in "/*",
-// for example "opentofu:shop/*". An empty list selects every type or
-// object. MinSeverity drops the notifications below it.
-type Filter struct {
-	Types       []string
-	Objects     []string
-	MinSeverity Severity
-}
-
-// Validate returns ErrInvalid for a filter with too many entries, or with
-// a type entry that names no type of the catalog.
-func (f Filter) Validate() error {
-	if len(f.Types) > MaxFilterEntries || len(f.Objects) > MaxFilterEntries {
-		return fmt.Errorf("%w: a filter has at most %d types and %d objects", ErrInvalid, MaxFilterEntries,
-			MaxFilterEntries)
-	}
-
-	for _, t := range f.Types {
-		if !matchesAnyType(t) {
-			return fmt.Errorf("%w: filter entry %q names no notification type", ErrInvalid, t)
-		}
-	}
-
-	return nil
-}
-
-// Match reports whether f selects n.
-func (f Filter) Match(n Notification) bool {
-	if n.Severity < f.MinSeverity {
-		return false
-	}
-
-	return matchList(f.Types, string(n.Type), ".*") && matchList(f.Objects, n.Object, "/*")
-}
-
-func matchList(list []string, v, wildcard string) bool {
-	if len(list) == 0 {
-		return true
-	}
-
-	for _, p := range list {
-		if prefix, ok := strings.CutSuffix(p, wildcard); ok {
-			if strings.HasPrefix(v, prefix+wildcard[:1]) {
-				return true
-			}
-
-			continue
-		}
-
-		if p == v {
-			return true
-		}
-	}
-
-	return false
-}
-
-func matchesAnyType(entry string) bool {
-	for _, t := range Types() {
-		if matchList([]string{entry}, string(t), ".*") {
-			return true
-		}
-	}
-
-	return false
-}
-
 // SubscriptionState is the state of a subscription.
 type SubscriptionState string
 
@@ -763,19 +695,34 @@ type Access interface {
 // notifications. The dispatcher calls Route when it routes n, and calls
 // Reader again before each attempt of a delivery. deny writes the denial
 // entry of each active, matching subscription of another scope ID. A nil
-// deny makes such a subscription ErrInvalid.
+// deny makes such a subscription ErrInvalid. objects reads the unit of n
+// once, when a filter of an active subscription has a tool, a unit entry or
+// a collection entry (Filter.NeedsUnit). A nil objects makes such a
+// subscription ErrInvalid: a filter that cannot read the unit never guesses.
 func Route(
 	ctx context.Context,
 	n Notification,
 	subs []Subscription,
 	r Reader,
 	deny DenialWriter,
+	objects FilterObjects,
 ) ([]Subscription, error) {
 	var out []Subscription
 
+	unit := routeUnit{objects: objects, n: n, read: false, unit: FilterUnit{}}
+
 	for i := range subs {
 		s := subs[i]
-		if s.State != SubscriptionStateActive || !s.Filter.Match(n) {
+		if s.State != SubscriptionStateActive {
+			continue
+		}
+
+		u, err := unit.get(ctx, s.Filter)
+		if err != nil {
+			return nil, fmt.Errorf("route %s to %s: %w", n.ID, s.ID, err)
+		}
+
+		if !s.Filter.Match(n, u) {
 			continue
 		}
 
@@ -802,6 +749,48 @@ func Route(
 	}
 
 	return out, nil
+}
+
+// routeUnit reads the unit of one notification at most once for a route.
+type routeUnit struct {
+	objects FilterObjects
+	n       Notification
+	read    bool
+	unit    FilterUnit
+}
+
+// get returns the unit of the notification for a match of f: the zero
+// FilterUnit when f does not need it, when the notification is of the server
+// scope, or when its object ID is not the ID of a live unit of its scope.
+func (u *routeUnit) get(ctx context.Context, f Filter) (FilterUnit, error) {
+	if !f.NeedsUnit() || u.n.Scope.IsServer() || !ValidUnitID(u.n.ObjectID) {
+		return FilterUnit{}, nil
+	}
+
+	if u.read {
+		return u.unit, nil
+	}
+
+	if u.objects == nil {
+		return FilterUnit{}, fmt.Errorf("%w: no reader of the units that a filter names", ErrInvalid)
+	}
+
+	got, err := u.objects.FilterUnit(ctx, u.n.Scope, u.n.ObjectID)
+
+	switch {
+	case errors.Is(err, ErrNotFound):
+		got = FilterUnit{}
+	case err != nil:
+		return FilterUnit{}, fmt.Errorf("read unit %s: %w", u.n.ObjectID, err)
+	case got.ID != u.n.ObjectID:
+		// Defense in depth: the store reads the unit by this ID. This check
+		// stays so that an adapter that answers another unit matches nothing.
+		got = FilterUnit{}
+	}
+
+	u.read, u.unit = true, got
+
+	return got, nil
 }
 
 // ReasonScopeMismatch is the reason of a route refusal: the subscription is

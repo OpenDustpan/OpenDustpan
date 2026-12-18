@@ -464,7 +464,7 @@ func buildFixtureParts(t *testing.T, parts fixtureParts, deny ...identity.Action
 
 	subscriptionSvc, err := subscriptionsvc.NewService(subscriptionsvc.Config{
 		Subscriptions: subscriptions, Deliveries: store.Notifications(), Namespaces: namespaces,
-		Now: clock.Now,
+		Objects: store.Notifications(), Now: clock.Now,
 	})
 	if err != nil {
 		t.Fatalf("subscription service: %v", err)
