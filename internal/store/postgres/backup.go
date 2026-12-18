@@ -1376,6 +1376,26 @@ func checkStaged(ctx context.Context, q db.DBTX, staging string, restoreAt time.
 		return tagsErr
 	}
 
+	if principalErr := checkStagedPrincipalRows(ctx, q, staging); principalErr != nil {
+		return principalErr
+	}
+
+	if markerErr := checkStagedRemovalAlerts(ctx, q, staging, restoreAt); markerErr != nil {
+		return markerErr
+	}
+
+	if featureErr := checkStagedFeatureRows(ctx, q, staging, restoreAt); featureErr != nil {
+		return featureErr
+	}
+
+	return checkStagedAuditChain(ctx, q, staging)
+}
+
+// checkStagedPrincipalRows runs the checks of the staged principals, grants and
+// memberships in q: the housekeeping principals, the grant IDs, the grants and
+// the memberships of principals of a namespace, and the memberships of the
+// housekeeping principals.
+func checkStagedPrincipalRows(ctx context.Context, q db.DBTX, staging string) error {
 	if err := checkStagedHousekeepingPrincipals(ctx, q, staging); err != nil {
 		return err
 	}
@@ -1392,15 +1412,7 @@ func checkStaged(ctx context.Context, q db.DBTX, staging string, restoreAt time.
 		return memberErr
 	}
 
-	if markerErr := checkStagedRemovalAlerts(ctx, q, staging, restoreAt); markerErr != nil {
-		return markerErr
-	}
-
-	if featureErr := checkStagedFeatureRows(ctx, q, staging, restoreAt); featureErr != nil {
-		return featureErr
-	}
-
-	return checkStagedAuditChain(ctx, q, staging)
+	return checkStagedHousekeepingMemberships(ctx, q, staging)
 }
 
 // summarizeStaging reads the summary of the staging schema: the dialect, the

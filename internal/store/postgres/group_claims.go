@@ -269,6 +269,24 @@ func (t claimTx) AddMember(ctx context.Context, m principal.Membership) (bool, e
 		return false, err
 	}
 
+	row, err := t.q.GetPrincipal(ctx, m.PrincipalID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, fmt.Errorf("principal: %w", principal.ErrNotFound)
+	}
+
+	if err != nil {
+		return false, fmt.Errorf("select principal: %w", err)
+	}
+
+	// Defense in depth: the run of the claims accepts only a person as its
+	// target, and the principal service refuses a housekeeping principal on
+	// each other member add. This check stays in the transaction of the
+	// write so that a new caller of this path cannot give a housekeeping
+	// principal the grants of a group.
+	if refuseErr := principal.RefuseHousekeepingMember(row.ID, row.Subject); refuseErr != nil {
+		return false, refuseErr
+	}
+
 	n, err := t.q.AddGroupMember(ctx, db.AddGroupMemberParams{
 		GroupID:       m.GroupID,
 		PrincipalID:   m.PrincipalID,

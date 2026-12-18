@@ -4833,6 +4833,7 @@ func pkg/principal.ParseRemovalAlertWindow(value string) (time.Duration, error)
 func pkg/principal.ParseSource(s string) (pkg/principal.Source, error)
 func pkg/principal.Ref(id string) string
 func pkg/principal.RefuseDevSubjects(next pkg/identity.Authenticator) pkg/principal.DevGuard
+func pkg/principal.RefuseHousekeepingMember(id string, subject string) error
 func pkg/principal.RefuseNamespaceServiceSubjects(next pkg/identity.Authenticator) pkg/principal.NamespaceServiceGuard
 func pkg/principal.RemovalAlertSettingDeclarations() []pkg/setting.Declaration
 func pkg/principal.ValidID(id string) bool
@@ -8229,6 +8230,7 @@ var pkg/principal.ErrBreakGlassNoticeUnavailable error
 var pkg/principal.ErrBreakGlassPassword error
 var pkg/principal.ErrBreakGlassUnavailable error
 var pkg/principal.ErrDisabled error
+var pkg/principal.ErrHousekeepingMember error
 var pkg/principal.ErrInvalid error
 var pkg/principal.ErrManagedByDirectory error
 var pkg/principal.ErrMissingDependency error
