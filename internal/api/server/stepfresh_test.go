@@ -127,6 +127,8 @@ func wantStepRefusal(t *testing.T, rec *httptest.ResponseRecorder, text string) 
 const (
 	noFactorText = "this person has no factor"
 	staleText    = "sign in again"
+	passkeyText  = `sign in again with a passkey through POST /api/dustpan/v1/sign-in/passkey/begin before this change",` +
+		`"code":403,"errorCode":"mfa.fresh-step-required","reauthenticate":"/api/dustpan/v1/sign-in/passkey/begin"`
 )
 
 // TestFreshStepFromTheAccessCookie proves the steps that pass: the fresh fact
@@ -181,7 +183,7 @@ func TestFreshStepFromTheAccessCookieHostile(t *testing.T) {
 	}{
 		{
 			"a password alone of a person with a factor", stepNoSSOFixture, withKey, localuser.ProviderID,
-			sessionauth.SignInPassword, staleText,
+			sessionauth.SignInPassword, passkeyText,
 		},
 		{
 			"a password alone while an SSO provider exists", stepFixture, noKey, localuser.ProviderID,
@@ -199,7 +201,7 @@ func TestFreshStepFromTheAccessCookieHostile(t *testing.T) {
 			"a plain OAuth 2.0 sign-in that claims an SSO time", stepFixture, noKey, "plain", sessionauth.SignInSSO,
 			noFactorText,
 		},
-		{"a plain OAuth 2.0 sign-in with a factor", stepFixture, withKey, "plain", sessionauth.SignInSSO, staleText},
+		{"a plain OAuth 2.0 sign-in with a factor", stepFixture, withKey, "plain", sessionauth.SignInSSO, passkeyText},
 		{"a trusted header sign-in", stepFixture, noKey, "proxy", sessionauth.SignInSSO, noFactorText},
 		{"a sign-in with no step", stepFixture, noKey, "corp", sessionauth.SignInNoStep, staleText},
 		{

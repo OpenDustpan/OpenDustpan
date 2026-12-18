@@ -34,6 +34,11 @@ type reauthenticateError struct {
 }
 
 func (e reauthenticateError) Error() string {
+	if e.url == signInWebauthnBeginPath {
+		return fmt.Sprintf("the sign-in of this console session is older than %s or gives no fresh step, so sign "+
+			"in again with a passkey through POST %s before this change", e.window, signInWebauthnBeginPath)
+	}
+
 	if e.url == localSignInPath {
 		return fmt.Sprintf("the sign-in of this console session is older than %s, so sign in again with the "+
 			"password through POST %s before this change", e.window, localSignInPath)
@@ -296,10 +301,16 @@ func (h *Handler) checkSignInFreshness(r *http.Request) error {
 		window: window.duration(),
 	}
 
-	verdict, err := h.stepVerdict(r, &caller, h.signIn.sessions.Now(), window.duration())
+	verdict, facts, err := h.stepVerdict(r, &caller, h.signIn.sessions.Now(), window.duration())
 	if err != nil {
 		// Fail closed: a lookup that cannot answer gives no step.
 		return fmt.Errorf("check the fresh step: %w", err)
+	}
+
+	// Outside OIDC, SAML and CAS, a person with a passkey does the step with
+	// the passkey: a new password or a new plain OAuth 2.0 sign-in gives none.
+	if facts.HasFactor && facts.Method != sessionauth.StepMethodSSO {
+		stale.url = signInWebauthnBeginPath
 	}
 
 	verdict = window.limit(verdict)

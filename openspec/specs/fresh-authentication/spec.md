@@ -127,7 +127,7 @@ A passkey, or a password and a second factor, SHALL count for each method. A new
 
 #### Scenario: Password alone of a person with a passkey
 - **WHEN** a person with a passkey signed in with a password alone and sends a change that needs a fresh step
-- **THEN** the server answers 403 with `mfa.fresh-step-required` and `reauthenticate`
+- **THEN** the server answers 403 with `mfa.fresh-step-required` and the `reauthenticate` path `/api/dustpan/v1/sign-in/passkey/begin`
 
 #### Scenario: Password alone of a person with no factor and no SSO provider
 - **WHEN** a person with no factor signed in with a password in an installation with no SSO provider and sends the change in the window

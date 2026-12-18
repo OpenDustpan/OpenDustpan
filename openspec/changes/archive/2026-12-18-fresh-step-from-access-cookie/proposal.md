@@ -29,7 +29,10 @@ The path after this change:
    - A step that counts for the person exists, but the fact is missing, old
      or of a kind that does not count: 403 `mfa.fresh-step-required` with
      `reauthenticate`, as today. The one command: the path in
-     `reauthenticate`.
+     `reauthenticate`. For a person with a passkey who did not sign in
+     through OIDC, SAML or CAS, that path is
+     `/api/dustpan/v1/sign-in/passkey/begin` (ADR 301 decision 13: the
+     refusal names the factor step).
    - The person has no step that counts (no factor, and a sign-in that gives
      none): 403 `mfa.fresh-step-required`, message "this change needs a fresh
      step with a factor, and this person has no factor; enroll a passkey with
@@ -55,6 +58,16 @@ The path after this change:
 ## Fix boundary
 
 - `internal/sessionauth/stepcheck.go` (new): the pure rule `CheckStep`.
+- `internal/sessionkeysvc/keyring.go`: a stale ring reads the store again at
+  the next seal or open, at most once each `KeyOnDemandReloadEvery` on the
+  clock of the ring. `Run` reloads on the system clock, and the stale bound
+  reads the clock of the ring; an e2e test that moves the shared clock 16
+  minutes in one second made each seal and open fail with `ErrRingStale`
+  until a real minute passed, so the fresh fact of each session was lost. A
+  reload that fails changes nothing: the stale check still refuses.
+- `e2e/passkeys_test.go`: after the enrollment, the password session cannot
+  remove the passkey (403 with the passkey sign-in path); the person signs
+  in with the passkey, then removes it.
 - `internal/api/server/stepfacts.go` (new) and
   `internal/api/server/freshness.go`: the handler reads `Caller.Fresh` and the
   facts of the rule.

@@ -29,15 +29,16 @@ var errNoFactorStep = &codedError{
 // window. It reads the factors of the person and the providers of the
 // installation only when the fact does not pass without them: those facts
 // change only whether a password counts, and which refusal a stale fact gets.
-// An error of a lookup returns the error: the caller refuses the step.
+// It also returns the facts that it read. An error of a lookup returns the
+// error: the caller refuses the step.
 func (h *Handler) stepVerdict(
 	r *http.Request, caller *sessionCaller, now time.Time, window time.Duration,
-) (sessionauth.StepVerdict, error) {
+) (sessionauth.StepVerdict, sessionauth.StepFacts, error) {
 	ctx := r.Context()
 
 	method, err := h.stepMethod(ctx, caller.Match.Session.Provider)
 	if err != nil {
-		return sessionauth.StepRefused, err
+		return sessionauth.StepRefused, sessionauth.StepFacts{}, err
 	}
 
 	facts := sessionauth.StepFacts{
@@ -50,27 +51,27 @@ func (h *Handler) stepVerdict(
 	// With a factor and an SSO provider, a password never counts. So a fact
 	// that passes here passes with each value of the two facts.
 	if v := sessionauth.CheckStep(caller.Fresh, facts, now, window); v == sessionauth.StepPassed {
-		return v, nil
+		return v, facts, nil
 	}
 
 	// For OIDC, SAML and CAS, the provider gives a step and a password never
 	// counts, so the two facts change nothing.
 	if method == sessionauth.StepMethodSSO {
-		return sessionauth.CheckStep(caller.Fresh, facts, now, window), nil
+		return sessionauth.CheckStep(caller.Fresh, facts, now, window), facts, nil
 	}
 
 	if facts.HasFactor, err = h.hasFactor(r, caller); err != nil {
-		return sessionauth.StepRefused, err
+		return sessionauth.StepRefused, facts, err
 	}
 
 	// Only a local or directory password reads the providers.
 	if method == sessionauth.StepMethodLocal || method == sessionauth.StepMethodDirectory {
 		if facts.SSOProviderExists, err = h.ssoProviderExists(ctx); err != nil {
-			return sessionauth.StepRefused, err
+			return sessionauth.StepRefused, facts, err
 		}
 	}
 
-	return sessionauth.CheckStep(caller.Fresh, facts, now, window), nil
+	return sessionauth.CheckStep(caller.Fresh, facts, now, window), facts, nil
 }
 
 // stepMethod returns the group of the sign-in method of the provider id of a

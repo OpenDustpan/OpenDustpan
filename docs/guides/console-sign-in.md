@@ -360,6 +360,12 @@ A session of the password sign-in has no start route. Its `reauthenticate`
 field is `/api/dustpan/v1/sign-in/password`: the person signs in again with
 the password, through a `POST` to that path.
 
+A person with a passkey, who did not sign in through an OpenID, SAML or CAS
+provider, gets the `reauthenticate` field
+`/api/dustpan/v1/sign-in/passkey/begin`: a new password or a new plain OAuth
+2.0 sign-in gives no fresh step, so the person signs in again with the
+passkey.
+
 The same rule holds for these changes:
 
 - the session policy and the sign-in providers

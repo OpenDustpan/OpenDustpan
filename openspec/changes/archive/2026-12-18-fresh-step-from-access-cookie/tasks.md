@@ -14,4 +14,5 @@
 
 - [x] 3.1 Document which sign-in gives a fresh step and the refusal of a person with no factor in `docs/guides/console-sign-in.md` and `docs/guides/trusted-header-sign-in.md`. Check: `make docs-lint` passes.
 - [x] 3.2 Not applicable: no route and no schema change, so `internal/api/apidesc/openapi.json`, the clients and the migrations do not change. Check: `make clients-check` is clean.
-- [x] 3.3 Not applicable: no e2e step. The e2e suite drives the tool CLIs with access tokens; a console session and its access cookie have no CLI path. The handler tests drive the real handler with real sealed cookies. Check: `go test ./internal/api/server -run TestFreshStep` passes.
+- [x] 3.3 E2E: in `e2e/passkeys_test.go`, after the enrollment the password session gets 403 with the passkey sign-in path for the removal; a passkey sign-in then removes the passkey. Check: `make e2e E2E_FOCUS=TestPasskeyEnrollment` passes.
+- [x] 3.4 A stale session key ring reads the store again at the next seal or open (`internal/sessionkeysvc/keyring.go`), with `TestStaleRingReloadsOnDemand` and `TestStaleRingThatCannotReloadRefuses` in `internal/sessionkeysvc/stale_reload_test.go`. Check: `go test ./internal/sessionkeysvc` passes, and `TestSignIn` of the e2e suite passes on the shared clock.

@@ -48,6 +48,7 @@ Answers of the handler: `StepPassed` gives nil. `StepStale` gives the existing
 | --- | --- | --- |
 | Checker (on main) | `BindFact` and the session and principal check of `freshFact` | `TestCallerFreshHostile`, `TestBindFactHostile` |
 | Rule | owner is a person; method known; kind counts for the method; the three conditions of a password | `TestCheckStepHostile`, `TestStepMethodOf` |
+| Key ring | a reload that fails keeps the stale refusal | `TestStaleRingThatCannotReloadRefuses` |
 | Handler | fact from the cookie; unknown provider; factor lookup fails closed; SSO provider lookup; window 0 | `TestFreshStepFromTheAccessCookieHostile`, `TestFreshStepAccessCookieHostile`, `TestFreshStepOfAnAgent`, `TestFreshStepLookupFailsClosed`, `TestFreshStepWindowZeroLimitsAPass` |
 | Setting | `freshAuthEnabled` off asks nothing | `TestFreshStepPolicyGatesEachHandlerSite` (on main) |
 
