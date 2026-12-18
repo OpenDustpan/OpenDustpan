@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/access"
@@ -51,9 +52,25 @@ type HostStore interface {
 	// time and at least to the expiry of the token; and the principal holds
 	// no token of any status. Else it returns ErrNotOwnToken and changes
 	// nothing. Of two concurrent calls for one subject, at most one
-	// succeeds.
+	// succeeds. It returns ErrRestoreRunning and changes nothing when a
+	// restore checks or applies at the time of its transaction: the restore
+	// can replace the access tables and drop the new person.
 	CreateHostRecovery(ctx context.Context, r *HostRecovery) error
 }
+
+// RunningRestoreReader lists the restores that run. The host issuer reads
+// it before a recovery.
+type RunningRestoreReader interface {
+	// RunningRestores returns the IDs of the restores that check or apply,
+	// in ID order. It returns an empty list when no restore runs.
+	RunningRestores(ctx context.Context) ([]string, error)
+}
+
+// ErrRestoreRunning reports a host recovery while a restore checks or
+// applies. A restore can replace the access tables, so a temporary
+// administrator that the recovery made could be lost when the restore
+// ends. The recovery changes nothing.
+var ErrRestoreRunning = errors.New("a restore is in progress")
 
 // HostIssuer issues the first token of a temporary administrator that the
 // host command creates. It is a narrow exception to the own-token rule:
@@ -63,16 +80,18 @@ type HostStore interface {
 // one, and the normal Create path has no flag that reaches it. Every other
 // caller keeps ErrNotOwnToken.
 type HostIssuer struct {
-	svc   *Service
-	store HostStore
+	svc      *Service
+	store    HostStore
+	restores RunningRestoreReader
 }
 
 // NewHostIssuer returns the issuer of the host command over svc and store.
 // It returns ErrNoTempAdminReader when svc has no temporary administrator
 // reader: without the record the issuer cannot prove that the person is a
 // temporary administrator, so it fails closed. It returns
-// ErrMissingDependency when store is nil.
-func NewHostIssuer(svc *Service, store HostStore) (*HostIssuer, error) {
+// ErrMissingDependency when store or restores is nil: without the reader of
+// the running restores the issuer cannot refuse a recovery during a restore.
+func NewHostIssuer(svc *Service, store HostStore, restores RunningRestoreReader) (*HostIssuer, error) {
 	if svc == nil || svc.tempAdmins == nil {
 		return nil, ErrNoTempAdminReader
 	}
@@ -81,7 +100,11 @@ func NewHostIssuer(svc *Service, store HostStore) (*HostIssuer, error) {
 		return nil, fmt.Errorf("%w: host store", ErrMissingDependency)
 	}
 
-	return &HostIssuer{svc: svc, store: store}, nil
+	if restores == nil {
+		return nil, fmt.Errorf("%w: running restore reader", ErrMissingDependency)
+	}
+
+	return &HostIssuer{svc: svc, store: store, restores: restores}, nil
 }
 
 // ErrNoTempAdminReader reports a HostIssuer over a Service that has no
@@ -121,8 +144,16 @@ type HostResult struct {
 // of the token policy when that is shorter. The entry e names the host as
 // the subject. Each create gets its own copy of e with its action and
 // object, and the entry of the record holds the reason. A crash leaves
-// all four, or none.
+// all four, or none. While a restore checks or applies, it returns
+// ErrRestoreRunning and makes nothing.
 func (h *HostIssuer) Recover(ctx context.Context, e audit.Entry, in HostInput) (HostResult, error) {
+	// Defense in depth: the store checks for a running restore again in the
+	// transaction of the recovery; this check stays so that a store that
+	// skips its check cannot make a person that a restore then drops.
+	if err := h.refuseDuringRestore(ctx); err != nil {
+		return HostResult{}, err
+	}
+
 	r, secret, err := h.recovery(ctx, e, in, h.svc.Now())
 	if err != nil {
 		return HostResult{}, err
@@ -137,6 +168,22 @@ func (h *HostIssuer) Recover(ctx context.Context, e audit.Entry, in HostInput) (
 	}
 
 	return HostResult{Person: r.Person, GrantID: r.Grant.ID, Record: r.Record, Token: r.Token, Secret: secret}, nil
+}
+
+// refuseDuringRestore returns ErrRestoreRunning with the ID of each restore
+// that checks or applies. It fails closed: an error of the read refuses the
+// recovery too.
+func (h *HostIssuer) refuseDuringRestore(ctx context.Context) error {
+	ids, err := h.restores.RunningRestores(ctx)
+	if err != nil {
+		return fmt.Errorf("create temporary administrator: read running restores: %w", err)
+	}
+
+	if len(ids) > 0 {
+		return fmt.Errorf("create temporary administrator: %w: %s", ErrRestoreRunning, strings.Join(ids, ", "))
+	}
+
+	return nil
 }
 
 // recovery builds the person, the grant, the record and the token of a

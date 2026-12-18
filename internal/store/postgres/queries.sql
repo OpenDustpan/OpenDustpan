@@ -1781,6 +1781,15 @@ SELECT id, state, backup_id, pre_backup_id, requested_by, started_at_ms, ended_a
 FROM restores
 ORDER BY started_at_ms DESC, id ASC;
 
+-- name: ListRunningRestoreIDs :many
+-- Lists the IDs of the restores in the checking or applying state. A host
+-- recovery reads it in its transaction and refuses while a restore runs:
+-- the restore can replace the access tables.
+SELECT id
+FROM restores
+WHERE state IN ('checking', 'applying')
+ORDER BY id;
+
 -- name: GetRestoreMaintenance :one
 -- Reads the state of one restore and whether it holds the maintenance mode
 -- that it entered.

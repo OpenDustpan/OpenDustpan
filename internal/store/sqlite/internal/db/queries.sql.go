@@ -22060,6 +22060,39 @@ func (q *Queries) ListRunners(ctx context.Context, poolID string) ([]ListRunners
 	return items, nil
 }
 
+const listRunningRestoreIDs = `-- name: ListRunningRestoreIDs :many
+SELECT id
+FROM restores
+WHERE state IN ('checking', 'applying')
+ORDER BY id
+`
+
+// Lists the IDs of the restores in the checking or applying state. A host
+// recovery reads it in its transaction and refuses while a restore runs:
+// the restore can replace the access tables.
+func (q *Queries) ListRunningRestoreIDs(ctx context.Context) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listRunningRestoreIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSavedViewIDsOfOwner = `-- name: ListSavedViewIDsOfOwner :many
 SELECT v.id
 FROM saved_views AS v
