@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check that an AI-authored pull request links a spec-ready OpenSpec change.
+# Check that an AI-authored pull request links a ready change or documents exempt maintenance.
 # Usage: scripts/check-ai-pr-spec.sh <body-file> <commits-file> [repo-root]
 #
 # The body file holds the pull request body. The commits file holds the
@@ -62,7 +62,7 @@ if [[ ! -d "$changes_dir" ]]; then
   exit 2
 fi
 
-fix_line='the pull request names no spec-ready change: add a line "Change: openspec/changes/<id>" for a change whose proposal says "Open questions: none"'
+fix_line='the pull request names no spec-ready change: add a line "Change: openspec/changes/<id>" for a change whose proposal says "Open questions: none". For exempt maintenance see Exemption, Failure, Fix and Check in CONTRIBUTING.md.'
 
 # The disclosure signal: a line that starts with "Tool:" or "AI tool:".
 # This check and the commit-email check below are independent signals; the
@@ -148,8 +148,12 @@ fi
 # with its sentence mark. The read loop avoids mapfile, which the bash of
 # macOS lacks.
 link_ids=()
-while IFS= read -r link_id; do
-  link_ids+=("$link_id")
+maintenance=0
+while IFS= read -r record; do
+  case "$record" in
+    maintenance) maintenance=1 ;;
+    link:*) link_ids+=("${record#link:}") ;;
+  esac
 done < <(awk '
   {
     line = $0
@@ -161,10 +165,12 @@ done < <(awk '
     # only the closing fence ends the fence. The closing fence holds the marker
     # character of the opening fence, at least as many times; GitHub keeps the
     # fence open on any other line, such as a ~~~ line inside a ``` block.
+    # Markdown allows up to three spaces before a fence.
+    if (line ~ /^ ? ? ?(```|~~~)/) { sub(/^ +/, "", line) }
     if (in_fence) {
       run = 0
       while (substr(line, run + 1, 1) == fence_char) { run++ }
-      if (run >= fence_len) { in_fence = 0 }
+      if (run >= fence_len && run == length(line)) { in_fence = 0 }
       next
     }
     # A comment opened on an earlier line ends at the first -->. The text
@@ -197,16 +203,34 @@ done < <(awk '
       in_fence = 1
       next
     }
+    # Only visible, top-level fields count. Reviewers assess the evidence.
+    sub(/[[:space:]]+$/, "", visible)
+    if (visible ~ /^Exemption:/) {
+      declarations++
+      allowed = (visible ~ /^Exemption:[[:blank:]]+(bug-fix|flaky-test|test-fake|test-fixture|tooling|ci|lint|behavior-preserving-refactor)$/)
+    }
+    if (visible ~ /^Failure:[[:blank:]]+[^[:space:]]/) { failure = 1 }
+    if (visible ~ /^Fix:[[:blank:]]+[^[:space:]]/) { fix = 1 }
+    if (visible ~ /^Check:[[:blank:]]+[^[:space:]]/) { check = 1 }
     line = visible
     while (match(line, /openspec\/changes\/[^"\x27`()<>]*/)) {
       hit = substr(line, RSTART, RLENGTH)
       id = substr(hit, length("openspec/changes/") + 1)
       rest = substr(line, RSTART + RLENGTH)
-      print id
+      print "link:" id
       line = rest
     }
   }
+  END {
+    if (declarations == 1 && allowed && failure && fix && check) { print "maintenance" }
+  }
 ' "$body_file")
+
+# A supplied link still has to pass the normal checks.
+if [[ "$maintenance" -eq 1 && ${#link_ids[@]} -eq 0 ]]; then
+  echo "check-ai-pr-spec: exempt maintenance with failure, fix and check"
+  exit 0
+fi
 
 # An id goes through three layers before the script builds a path from it:
 # the length cap, then the allowlist, and the log form for a refused id.
