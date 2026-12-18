@@ -72,6 +72,7 @@ type AccessStorePorts interface {
 	principal.Store
 	accesstoken.Store
 	accesstoken.HostStore
+	accesstoken.RunningRestoreReader
 	tempadmin.Store
 }
 

@@ -216,6 +216,37 @@ func (s *rawTokenStore) InsertRawToken(
 	return nil
 }
 
+// InsertRawRestore writes a restore row with the ID id and the state that
+// the call names, with direct SQL, so a case can make a restore that runs without the
+// restore steps.
+func (s *rawTokenStore) InsertRawRestore(ctx context.Context, id, state string) (err error) {
+	conn, err := pgx.Connect(ctx, s.url)
+	if err != nil {
+		return fmt.Errorf("connect: %w", err)
+	}
+
+	defer func() { err = errors.Join(err, conn.Close(ctx)) }()
+
+	// The restores table is in the control schema of the live schema, which
+	// the store adds to the search path of its own connections.
+	_, err = conn.Exec(ctx, `SELECT set_config('search_path',
+		quote_ident(current_schema()) || ', ' || quote_ident(current_schema() || '_control'), false)`)
+	if err != nil {
+		return fmt.Errorf("set search path: %w", err)
+	}
+
+	_, err = conn.Exec(
+		ctx,
+		`INSERT INTO restores (id, state, backup_id, started_at_ms) VALUES ($1, $2, $3, $4)`,
+		id, state, "bkp-raw", time.Now().UnixMilli(),
+	)
+	if err != nil {
+		return fmt.Errorf("insert raw restore: %w", err)
+	}
+
+	return nil
+}
+
 // TestSessionConformance runs the session store suite. Its entries carry the
 // fixed times of the suite, so the store opens at the install time before
 // them: an entry the suite appends keeps its own time.

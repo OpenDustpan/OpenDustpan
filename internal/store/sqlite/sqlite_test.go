@@ -217,6 +217,29 @@ func (s *rawTokenStore) InsertRawToken(
 	return nil
 }
 
+// InsertRawRestore writes a restore row with the ID id and the state that
+// the call names, with direct SQL, so a case can make a restore that runs without the
+// restore steps.
+func (s *rawTokenStore) InsertRawRestore(ctx context.Context, id, state string) (err error) {
+	conn, err := openRawDB(s.path)
+	if err != nil {
+		return err
+	}
+
+	defer func() { err = errors.Join(err, conn.Close()) }()
+
+	_, err = conn.ExecContext(
+		ctx,
+		`INSERT INTO restores (id, state, backup_id, started_at_ms) VALUES (?, ?, ?, ?)`,
+		id, state, "bkp-raw", time.Now().UnixMilli(),
+	)
+	if err != nil {
+		return fmt.Errorf("insert raw restore: %w", err)
+	}
+
+	return nil
+}
+
 // TestSessionConformance runs the session store suite. Its entries carry the
 // fixed times of the suite, so every store copies a template whose install
 // ran at the install time before them: an entry the suite appends keeps its

@@ -3904,7 +3904,7 @@ func pkg/accesstoken.DefaultPolicy() pkg/accesstoken.Policy
 func pkg/accesstoken.DigestOf(s pkg/accesstoken.Secret) pkg/accesstoken.Digest
 func pkg/accesstoken.KindFor(k pkg/principal.Kind) (pkg/accesstoken.Kind, error)
 func pkg/accesstoken.LooksLikeSecret(raw string) bool
-func pkg/accesstoken.NewHostIssuer(svc *pkg/accesstoken.Service, store pkg/accesstoken.HostStore) (*pkg/accesstoken.HostIssuer, error)
+func pkg/accesstoken.NewHostIssuer(svc *pkg/accesstoken.Service, store pkg/accesstoken.HostStore, restores pkg/accesstoken.RunningRestoreReader) (*pkg/accesstoken.HostIssuer, error)
 func pkg/accesstoken.NewService(cfg pkg/accesstoken.Config) (*pkg/accesstoken.Service, error)
 func pkg/accesstoken.ParseDigest(s string) (pkg/accesstoken.Digest, error)
 func pkg/accesstoken.ParseFilter(s string) (pkg/accesstoken.Filter, error)
@@ -5424,6 +5424,7 @@ type pkg/accesstoken.Replacement struct{OldEndsAt time.Time; OldID string; Next 
 type pkg/accesstoken.RevokeResult struct{Revoked []string}
 type pkg/accesstoken.RotateInput struct{OldEndsAt *time.Time; ExpiresAt time.Time; ID string; Scope pkg/accesstoken.Scope}
 type pkg/accesstoken.Rotation struct{Old pkg/accesstoken.Token; New pkg/accesstoken.Token}
+type pkg/accesstoken.RunningRestoreReader interface{RunningRestores(ctx context.Context) ([]string, error)}
 type pkg/accesstoken.Scope int
 type pkg/accesstoken.Secret struct{}
 type pkg/accesstoken.Service struct{}
@@ -5436,9 +5437,9 @@ type pkg/accesstoken.SweptToken struct{ID string; PrincipalID string}
 type pkg/accesstoken.Token struct{CreatedAt time.Time; ExpiresAt time.Time; LastUsedAt time.Time; RevokedAt time.Time; DisabledAt time.Time; ID string; PrincipalID string; Name string; Kind pkg/accesstoken.Kind; ReplacedBy string; CreatedBy string; MakerID string}
 type pkg/accesstoken.TokenStore interface{CreateToken(ctx context.Context, t pkg/accesstoken.Token, d pkg/accesstoken.Digest, e pkg/audit.Entry, check pkg/accesstoken.IssueCheck) error; GetToken(ctx context.Context, id string) (pkg/accesstoken.Token, error); GetTokenByDigest(ctx context.Context, d pkg/accesstoken.Digest) (pkg/accesstoken.Match, error); ListTokens(ctx context.Context, q pkg/accesstoken.Query) ([]pkg/accesstoken.Token, int64, error); RevokeToken(ctx context.Context, id string, e pkg/audit.Entry) error; RotateToken(ctx context.Context, r pkg/accesstoken.Replacement, e pkg/audit.Entry, check pkg/accesstoken.IssueCheck) error; TouchToken(ctx context.Context, id string, at time.Time, every time.Duration) error}
 type pkg/accesstoken.UnknownKindError struct{ID string; PrincipalID string; Kind string}
-type pkg/accesstoken/accesstokentest.BaseStore interface{pkg/accesstoken.Store; pkg/accesstoken.HostStore; pkg/principal.RecordStore; pkg/tempadmin.Store}
+type pkg/accesstoken/accesstokentest.BaseStore interface{pkg/accesstoken.Store; pkg/accesstoken.HostStore; pkg/accesstoken.RunningRestoreReader; pkg/principal.RecordStore; pkg/tempadmin.Store}
 type pkg/accesstoken/accesstokentest.Factory func(t *testing.T) pkg/accesstoken/accesstokentest.Store
-type pkg/accesstoken/accesstokentest.Store interface{InsertRawToken(ctx context.Context, t pkg/accesstoken.Token, d pkg/accesstoken.Digest) error; pkg/accesstoken/accesstokentest.BaseStore}
+type pkg/accesstoken/accesstokentest.Store interface{InsertRawRestore(ctx context.Context, id string, state string) error; InsertRawToken(ctx context.Context, t pkg/accesstoken.Token, d pkg/accesstoken.Digest) error; pkg/accesstoken/accesstokentest.BaseStore}
 type pkg/audit.ChainChange struct{At time.Time "json:\"at\""; By string "json:\"by\""; To pkg/audit.ChainState "json:\"to\""}
 type pkg/audit.ChainRecord struct{ChangedAt time.Time; ChangedBy string; State pkg/audit.ChainState; Pending bool; EnteredMaintenance bool; MigratingAt time.Time; LogReplaced bool}
 type pkg/audit.ChainScope struct{Record pkg/audit.ChainRecord; Start int64}
@@ -5707,7 +5708,7 @@ type pkg/durable/durabletest.Mem struct{}
 type pkg/durable/durabletest.ScheduleFactory func(t *testing.T) pkg/durable/durabletest.ScheduleHarness
 type pkg/durable/durabletest.ScheduleHarness struct{Open func(t *testing.T, skew time.Duration) pkg/durable/durabletest.ScheduledStore}
 type pkg/durable/durabletest.ScheduledStore interface{pkg/durable.Store; pkg/durable.ScheduleStore}
-type pkg/dustpan.AccessStorePorts interface{pkg/inventory.Reader; pkg/ipallow.Store; pkg/audit.ServerStore; pkg/principal.Store; pkg/accesstoken.Store; pkg/accesstoken.HostStore; pkg/tempadmin.Store}
+type pkg/dustpan.AccessStorePorts interface{pkg/inventory.Reader; pkg/ipallow.Store; pkg/audit.ServerStore; pkg/principal.Store; pkg/accesstoken.Store; pkg/accesstoken.HostStore; pkg/accesstoken.RunningRestoreReader; pkg/tempadmin.Store}
 type pkg/dustpan.ApprovalDirectories struct{Groups pkg/gate.ApproverDirectory; Users pkg/gate.UserResolver}
 type pkg/dustpan.BuiltinSettingStore struct{pkg/setting.Store}
 type pkg/dustpan.BuiltinStore struct{pkg/dustpan.storePorts}
@@ -7617,6 +7618,7 @@ var pkg/accesstoken.ErrNotFound error
 var pkg/accesstoken.ErrNotOwnToken error
 var pkg/accesstoken.ErrPrincipalNotFound error
 var pkg/accesstoken.ErrReachExceeded error
+var pkg/accesstoken.ErrRestoreRunning error
 var pkg/accesstoken.ErrSignInRequired error
 var pkg/accesstoken.ErrUnknownKind error
 var pkg/accesstoken.ErrWrongKind error
