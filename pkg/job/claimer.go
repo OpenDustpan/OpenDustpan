@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -762,7 +763,14 @@ func (c *DurableClaimer) claimOnce(
 		return none, false, c.endPhase(ctx, op.Claim, &j, fence, pe)
 	}
 
-	if pe, refused := c.gateRefusal(ctx, op, &j); refused {
+	pe, refused, err := c.gateRefusal(ctx, op, &j)
+	if err != nil {
+		// The guard could not read the gates. No claim runs without a read, and
+		// the phase stays unclaimed, so that a later poll reads the gates again.
+		return none, false, c.giveBack(ctx, op.Claim, err)
+	}
+
+	if refused {
 		return none, false, c.endPhase(ctx, op.Claim, &j, fence, pe)
 	}
 
@@ -774,13 +782,17 @@ func (c *DurableClaimer) claimOnce(
 const (
 	// reasonNoGateGuard is the reason of a claim on a claimer with no guard.
 	reasonNoGateGuard = "the claim is refused: the server has no gate guard, so it cannot check the gates of the unit"
-	// reasonGatesUnread is the reason of a claim whose gates the guard
-	// cannot read.
+	// reasonGatesUnread is the text of the log and of the error of a claim
+	// whose gates the guard cannot read.
 	reasonGatesUnread = "the claim is refused: the gates of the unit cannot be read"
 	// reasonGateCovers starts the reason of a claim that an enforced gate
 	// covers. The text of the GateError follows it.
 	reasonGateCovers = "the claim is refused: "
 )
+
+// errGatesUnread is the error of a claim whose gates the guard cannot read. It
+// holds no text of the cause, which only the log shows.
+var errGatesUnread = errors.New(reasonGatesUnread)
 
 // gateRefusal checks the gates of the unit of j before the claim op runs its
 // phase. It returns true and the end of the phase, with the audit entry of
@@ -793,13 +805,17 @@ const (
 // Defense in depth: the start of the job checks the same gates. This check
 // stays so that a gate saved after the start, or a job that some other path
 // stored, still stops at the claim, and it does not rely on the start check.
-func (c *DurableClaimer) gateRefusal(ctx context.Context, op *durable.Operation, j *Job) (phaseEnd, bool) {
-	reason, refused := c.gateReason(ctx, j)
+func (c *DurableClaimer) gateRefusal(ctx context.Context, op *durable.Operation, j *Job) (phaseEnd, bool, error) {
+	reason, refused, err := c.gateReason(ctx, j)
+	if err != nil {
+		return phaseEnd{}, false, err
+	}
+
 	if !refused {
 		return phaseEnd{
 			event: "", reason: "", delivery: nil, entries: nil,
 			operation: OperationEnd{Claim: op.Claim, Kind: "", Failure: noFailure()},
-		}, false
+		}, false, nil
 	}
 
 	return phaseEnd{
@@ -808,28 +824,60 @@ func (c *DurableClaimer) gateRefusal(ctx context.Context, op *durable.Operation,
 			Claim: op.Claim, Kind: EndFail, Failure: durable.Failure{Message: reason, Final: true, RetryAfter: 0},
 		},
 		entries: []audit.Entry{c.claimEntry(op, j, audit.OutcomeDenied, reason)},
-	}, true
+	}, true, nil
+}
+
+// urlUserinfo matches the user information of a URL in a text: the part
+// from "://" to the "@" of the host.
+var urlUserinfo = regexp.MustCompile(`://[^/@\s]*@`)
+
+// logText returns s as one line for a log value, with the user information of
+// each URL in it replaced. The text of a guard error can hold the connection
+// string of a driver with its password, and any value can hold CR or LF that
+// would start a false line in a log handler that does not quote.
+//
+// Defense in depth: the slog handlers of the server quote a value with a
+// control character, and the stores do not put a password in an error. This
+// function stays so that a handler that writes raw text, or a driver error
+// that names a connection string, does not rely on either.
+func logText(s string) string {
+	s = urlUserinfo.ReplaceAllString(s, "://redacted@")
+
+	return strings.Map(func(r rune) rune {
+		if r < ' ' || r == 0x7f {
+			return '?'
+		}
+
+		return r
+	}, s)
 }
 
 // gateReason asks the guard for the enforced gates of the unit of j. It
 // returns the reason of the refusal and true when the claim must not run.
-func (c *DurableClaimer) gateReason(ctx context.Context, j *Job) (string, bool) {
+// When the guard cannot read the gates, it logs the cause at error level and
+// returns an error: the claim must not run, and the job does not fail for an
+// error that a later poll may not meet.
+func (c *DurableClaimer) gateReason(ctx context.Context, j *Job) (string, bool, error) {
 	if c.gates == nil {
-		return reasonNoGateGuard, true
+		return reasonNoGateGuard, true, nil
 	}
 
 	enforced, err := c.gates.Enforced(ctx, j.Spec.Unit)
 	if err != nil {
-		// The text of the cause may hold detail of a driver, so the reason,
-		// which the job and the audit entry show, is a fixed text.
-		return reasonGatesUnread, true
+		// The log is the only place that holds the cause: it may hold detail
+		// of a driver, so neither the job nor the audit entry shows it.
+		c.log.ErrorContext(ctx, reasonGatesUnread,
+			slog.String("job", logText(string(j.ID))), slog.String("unit", logText(j.Spec.Unit.String())),
+			slog.String("error", logText(err.Error())))
+
+		return "", false, errGatesUnread
 	}
 
 	if len(enforced) > 0 {
-		return reasonGateCovers + (&GateError{Gates: enforced}).Error(), true
+		return reasonGateCovers + (&GateError{Gates: enforced}).Error(), true, nil
 	}
 
-	return "", false
+	return "", false, nil
 }
 
 // endUnrunnable ends the claimed operation op of the job j, which cannot take
