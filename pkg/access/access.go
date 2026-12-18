@@ -234,6 +234,7 @@ var families = map[identity.Action]Family{
 	identity.ActionUnitRedact:                        FamilyData,
 	identity.ActionUnitReadAccess:                    FamilyData,
 	identity.ActionUnitSetContext:                    FamilyData,
+	identity.ActionCollectionSetContext:              FamilyData,
 	identity.ActionNamespaceSetContext:               FamilyData,
 	identity.ActionJobRead:                           FamilyData,
 	identity.ActionJobReadLogs:                       FamilyData,

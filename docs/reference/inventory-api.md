@@ -1,7 +1,7 @@
 # Inventory API
 
 The inventory API lists the units of a namespace for all tools in one
-document. It also serves the context of a namespace and of a unit. A client
+document. It also serves the context of a namespace, of a collection and of a unit. A client
 that reads the units of a namespace, for example a developer portal, uses
 only this API.
 
@@ -43,6 +43,9 @@ page is relative to that prefix.
 | `GET /namespaces/{namespace}/units/{unit_id}/context` | `unit:read` | The context document of the unit |
 | `PATCH /namespaces/{namespace}/units/{unit_id}/context` | `unit:set-context` | The new context |
 | `DELETE /namespaces/{namespace}/units/{unit_id}/context` | `unit:set-context` | No body |
+| `GET /namespaces/{namespace}/collections/{collection}/context` | `collection:read` | The context document of the collection: the `context` section |
+| `PATCH /namespaces/{namespace}/collections/{collection}/context` | `collection:set-context` | The new context |
+| `DELETE /namespaces/{namespace}/collections/{collection}/context` | `collection:set-context` | No body |
 
 A unit path holds the unit ID. The unit ID never changes, also when a person
 renames the stack or the workspace. The tool is a field of the unit and is not
