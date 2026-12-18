@@ -107,7 +107,10 @@ func Run(t *testing.T, newStore Factory) {
 		{name: "a member add runs the check before more", test: testMemberAddOrder},
 		{name: "the check of a member add reads the grants of the group", test: testMemberAddReadsGrants},
 		{name: "a member add of a member is ErrAlreadyExists after the check", test: testMemberAddAlreadyMember},
-		{name: "a member add of a housekeeping principal is refused and writes nothing", test: testMemberAddHousekeeping},
+		{
+			name: "a member add of a housekeeping principal is refused and writes nothing",
+			test: testMemberAddHousekeeping,
+		},
 		{name: "TestAgentRecordStoreRoundTrip", test: testAgentRecordStoreRoundTrip},
 		{name: "TestAgentRecordStoreRefusesHostileSponsors", test: testAgentRecordStoreRefusesHostileSponsors},
 	}

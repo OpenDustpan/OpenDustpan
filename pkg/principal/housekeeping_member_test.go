@@ -53,11 +53,9 @@ func newHousekeepingMemberService(t *testing.T, st principal.Store) *principal.S
 }
 
 // wantHousekeepingMemberDenied fails unless err is the refusal of a
-// housekeeping member, the log holds exactly one denied entry with the
-// object and the cause of that refusal, and the group has no member.
-func wantHousekeepingMemberDenied(
-	t *testing.T, svc *principal.Service, st *sqlite.Store, err error, groupID, principalID string,
-) {
+// housekeeping member and the log holds exactly one denied entry with the
+// object and the cause of that refusal.
+func wantHousekeepingMemberDenied(t *testing.T, st *sqlite.Store, err error, groupID, principalID string) {
 	t.Helper()
 
 	if !errors.Is(err, principal.ErrHousekeepingMember) || !errors.Is(err, principal.ErrReservedSubject) {
@@ -77,10 +75,15 @@ func wantHousekeepingMemberDenied(
 	if len(e.Changes) != 1 || e.Changes[0].Key != "cause" || e.Changes[0].New != housekeepingMemberCause {
 		t.Fatalf("denied entry changes = %+v, want the cause %q", e.Changes, housekeepingMemberCause)
 	}
+}
 
-	page, listErr := svc.ListMembers(t.Context(), groupID, principal.PageRequest{Prefix: "", Cursor: "", Limit: 0})
-	if listErr != nil {
-		t.Fatalf("list the members: %v", listErr)
+// wantNoMembers fails unless the group has no member.
+func wantNoMembers(t *testing.T, svc *principal.Service, groupID string) {
+	t.Helper()
+
+	page, err := svc.ListMembers(t.Context(), groupID, principal.PageRequest{Prefix: "", Cursor: "", Limit: 0})
+	if err != nil {
+		t.Fatalf("list the members: %v", err)
 	}
 
 	if len(page.Items) != 0 || page.Total != 0 {
@@ -94,8 +97,11 @@ func wantHousekeepingMemberDenied(
 func TestServiceRefusesHousekeepingMember(t *testing.T) {
 	t.Parallel()
 
-	ids := []string{"PRN-HOUSEKEEPING-token-sweep", "prn-housekeeping-unknown"}
-	for _, purpose := range principal.HousekeepingPurposes() {
+	purposes := principal.HousekeepingPurposes()
+	ids := make([]string, 0, len(purposes)+2)
+	ids = append(ids, "PRN-HOUSEKEEPING-token-sweep", "prn-housekeeping-unknown")
+
+	for _, purpose := range purposes {
 		ids = append(ids, purpose.ID())
 	}
 
@@ -118,7 +124,8 @@ func TestServiceRefusesHousekeepingMember(t *testing.T) {
 				t.Fatal("the store is not a SQLite store")
 			}
 
-			wantHousekeepingMemberDenied(t, svc, raw, addErr, group.ID, id)
+			wantHousekeepingMemberDenied(t, raw, addErr, group.ID, id)
+			wantNoMembers(t, svc, group.ID)
 
 			if n := st.adds.Load(); n != 0 {
 				t.Fatalf("member writes = %d, want 0: the service refuses by itself", n)
@@ -154,7 +161,8 @@ func TestServiceAuditsStoreRefusalOfHousekeepingMember(t *testing.T) {
 		t.Fatalf("member writes = %d, want 1: the store refuses the write", n)
 	}
 
-	wantHousekeepingMemberDenied(t, svc, st.Store, addErr, group.ID, person.ID)
+	wantHousekeepingMemberDenied(t, st.Store, addErr, group.ID, person.ID)
+	wantNoMembers(t, svc, group.ID)
 }
 
 // TestRefuseHousekeepingMember proves the rule on each form of a
@@ -182,7 +190,8 @@ func TestRefuseHousekeepingMember(t *testing.T) {
 			t.Fatalf("RefuseHousekeepingMember(%q, %q) = %v, want refused %v", tc.id, tc.subject, err, tc.refused)
 		}
 
-		if tc.refused && (!errors.Is(err, principal.ErrHousekeepingMember) || !errors.Is(err, principal.ErrReservedSubject)) {
+		bothSentinels := errors.Is(err, principal.ErrHousekeepingMember) && errors.Is(err, principal.ErrReservedSubject)
+		if tc.refused && !bothSentinels {
 			t.Fatalf("RefuseHousekeepingMember(%q, %q) = %v, want both sentinels", tc.id, tc.subject, err)
 		}
 	}

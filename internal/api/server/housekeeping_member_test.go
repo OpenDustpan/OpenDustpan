@@ -17,8 +17,11 @@ import (
 func TestAddMemberOfAHousekeepingPrincipalIsDenied(t *testing.T) {
 	t.Parallel()
 
-	ids := []string{"PRN-HOUSEKEEPING-token-sweep", "prn-housekeeping-unknown"}
-	for _, purpose := range principal.HousekeepingPurposes() {
+	purposes := principal.HousekeepingPurposes()
+	ids := make([]string, 0, len(purposes)+2)
+	ids = append(ids, "PRN-HOUSEKEEPING-token-sweep", "prn-housekeeping-unknown")
+
+	for _, purpose := range purposes {
 		ids = append(ids, purpose.ID())
 	}
 

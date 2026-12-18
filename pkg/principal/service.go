@@ -661,32 +661,11 @@ func (s *Service) AddMember(
 		return Membership{}, fmt.Errorf("add principal %q to group %q: %w", principalID, groupID, memberErr)
 	}
 
+	if err := s.refuseMember(ctx, e, groupID, principalID, member); err != nil {
+		return Membership{}, err
+	}
+
 	kind := member.Kind
-
-	// Defense in depth: the HTTP handler refuses a housekeeping principal,
-	// and the store refuses it again in the transaction of the write. This
-	// check stays so that a caller that skips the route cannot give a
-	// housekeeping principal the grants of a group: it holds only the grants
-	// of its purpose. The check uses the ID of the request too, so that a
-	// principal that the read does not find is refused on its ID.
-	if err := RefuseHousekeepingMember(principalID, member.Subject); err != nil {
-		return Membership{}, s.refuse(ctx, e, MemberRef(groupID, principalID), housekeepingMemberCause,
-			fmt.Errorf("add principal %q to group %q: %w", principalID, groupID, err))
-	}
-
-	// Defense in depth: the grant service refuses the kind agent too, and
-	// the audit log never names an agent membership. This check stays so
-	// that a caller that skips the route cannot give an agent the grants of
-	// a group: an agent acts for a person and holds no membership of its
-	// own. The service holds the store, so it writes the denied entry of
-	// this refusal with AppendServer.
-	if kind == KindAgent {
-		return Membership{}, s.refuse(ctx, e, MemberRef(groupID, principalID), "the kind agent holds no membership",
-			fmt.Errorf(
-				"add principal %q to group %q: %w: the kind %q holds no membership; the agent acts for a person",
-				principalID, groupID, ErrInvalid, kind,
-			))
-	}
 
 	m := Membership{
 		AddedAt: s.Now(), SuspendedAt: time.Time{}, GroupID: groupID, PrincipalID: principalID,
@@ -717,21 +696,8 @@ func (s *Service) AddMember(
 	}
 
 	check := s.groupReachCheckForMemberAdd(ctx, caller, groupID)
-	err := s.store.AddMember(ctx, m, entry, check, actsAsChange(groupID))
-	if errors.Is(err, ErrHousekeepingMember) {
-		// The store refused a housekeeping principal in its transaction and
-		// wrote nothing, so the service writes the denied entry.
-		return Membership{}, s.refuse(ctx, e, MemberRef(groupID, principalID), housekeepingMemberCause,
-			fmt.Errorf("add principal %q to group %q: %w", principalID, groupID, err))
-	}
-
-	if errors.Is(err, ErrAlreadyExists) {
-		return Membership{}, fmt.Errorf("add principal %q to group %q: %w: the principal is a member of the group, "+
-			"or it left the group in this millisecond. If it is not a member, try again", principalID, groupID, err)
-	}
-
-	if err != nil {
-		return Membership{}, fmt.Errorf("add principal %q to group %q: %w", principalID, groupID, err)
+	if err := s.storeMember(ctx, e, m, entry, check); err != nil {
+		return Membership{}, err
 	}
 
 	return m, nil
@@ -983,6 +949,66 @@ func (s *Service) signIn(
 	return p, true, nil
 }
 
+// refuseMember refuses a member that cannot hold a membership of its own: a
+// housekeeping principal and a principal of the kind agent. It writes the
+// denied entry of each refusal.
+func (s *Service) refuseMember(
+	ctx context.Context, e audit.Entry, groupID, principalID string, member Principal,
+) error {
+	// Defense in depth: the HTTP handler refuses a housekeeping principal,
+	// and the store refuses it again in the transaction of the write. This
+	// check stays so that a caller that skips the route cannot give a
+	// housekeeping principal the grants of a group: it holds only the grants
+	// of its purpose. The check uses the ID of the request too, so that a
+	// principal that the read does not find is refused on its ID.
+	if err := RefuseHousekeepingMember(principalID, member.Subject); err != nil {
+		return s.refuse(ctx, e, MemberRef(groupID, principalID), housekeepingMemberCause,
+			fmt.Errorf("add principal %q to group %q: %w", principalID, groupID, err))
+	}
+
+	// Defense in depth: the grant service refuses the kind agent too, and
+	// the audit log never names an agent membership. This check stays so
+	// that a caller that skips the route cannot give an agent the grants of
+	// a group: an agent acts for a person and holds no membership of its
+	// own. The service holds the store, so it writes the denied entry of
+	// this refusal with AppendServer.
+	if member.Kind == KindAgent {
+		return s.refuse(ctx, e, MemberRef(groupID, principalID), "the kind agent holds no membership",
+			fmt.Errorf(
+				"add principal %q to group %q: %w: the kind %q holds no membership; the agent acts for a person",
+				principalID, groupID, ErrInvalid, member.Kind,
+			))
+	}
+
+	return nil
+}
+
+// storeMember writes the membership m with the entry of the change. When the
+// store refuses a housekeeping principal in its transaction, it wrote
+// nothing, so storeMember writes the denied entry with the entry e.
+func (s *Service) storeMember(
+	ctx context.Context, e audit.Entry, m Membership, entry audit.Entry, check MemberCheck,
+) error {
+	groupID, principalID := m.GroupID, m.PrincipalID
+
+	err := s.store.AddMember(ctx, m, entry, check, actsAsChange(groupID))
+	if errors.Is(err, ErrHousekeepingMember) {
+		return s.refuse(ctx, e, MemberRef(groupID, principalID), housekeepingMemberCause,
+			fmt.Errorf("add principal %q to group %q: %w", principalID, groupID, err))
+	}
+
+	if errors.Is(err, ErrAlreadyExists) {
+		return fmt.Errorf("add principal %q to group %q: %w: the principal is a member of the group, "+
+			"or it left the group in this millisecond. If it is not a member, try again", principalID, groupID, err)
+	}
+
+	if err != nil {
+		return fmt.Errorf("add principal %q to group %q: %w", principalID, groupID, err)
+	}
+
+	return nil
+}
+
 // housekeepingMemberCause is the cause of the denied entry of a membership
 // of a housekeeping principal.
 const housekeepingMemberCause = "a housekeeping principal holds no membership"
@@ -995,7 +1021,9 @@ const housekeepingMemberCause = "a housekeeping principal holds no membership"
 func (s *Service) member(ctx context.Context, principalID string) (Principal, error) {
 	p, err := s.store.GetPrincipal(ctx, principalID)
 	if errors.Is(err, ErrNotFound) {
-		return Principal{}, nil
+		var none Principal
+
+		return none, nil
 	}
 
 	if err != nil {

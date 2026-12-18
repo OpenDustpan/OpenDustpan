@@ -168,8 +168,8 @@ var ErrHousekeepingMember = errors.New("a housekeeping principal cannot be a mem
 const housekeepingIDPrefix = "prn-housekeeping-"
 
 // RefuseHousekeepingMember returns an error that wraps ErrReservedSubject and
-// ErrHousekeepingMember when the principal with the ID id and the subject
-// subject is a housekeeping principal or looks like one: the subject starts
+// ErrHousekeepingMember when the principal with the given ID and subject is
+// a housekeeping principal or looks like one: the subject starts
 // with the reserved prefix in any case, or the ID starts with the ID prefix
 // of a housekeeping principal in any case. It refuses a name that is not on
 // the closed list of purposes too, so that a changed or restored row cannot
@@ -182,6 +182,8 @@ func RefuseHousekeepingMember(id, subject string) error {
 		return nil
 	}
 
-	return fmt.Errorf("%w: %w: the principal %q is a housekeeping principal, which holds only the grants of its purpose",
-		ErrReservedSubject, ErrHousekeepingMember, id)
+	return fmt.Errorf(
+		"%w: %w: the principal %q is a housekeeping principal, which holds only the grants of its purpose",
+		ErrReservedSubject, ErrHousekeepingMember, id,
+	)
 }
