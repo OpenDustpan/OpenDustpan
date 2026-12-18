@@ -22,9 +22,8 @@ namespace.
 
 When the IP allowlist feature is on, the list leaves out each namespace whose
 IP allowlist does not contain the client address. This applies to a grant on
-the installation and to an administrator too. Only the bootstrap administrator
-token is exempt, unless the server runs with
-`--ip-allowlists-include-bootstrap`. `total` leaves out the same namespaces.
+the installation and to an administrator too. This includes the
+bootstrap administrator token. `total` leaves out the same namespaces.
 See [IP allowlists](../guides/ip-allowlists.md#what-a-list-shows).
 
 | Query value | Meaning |

@@ -123,7 +123,7 @@ type gateEnv struct {
 }
 
 func newJobTokenStateGateServer(
-	t *testing.T, st *sqlite.Store, blobs *fs.Store, now time.Time,
+	t *testing.T, st *sqlite.Store, blobs *fs.Store, now time.Time, lists bool,
 ) (*dustpan.Server, *gateJobStore, *jobTokenStateTokenStore) {
 	t.Helper()
 
@@ -140,7 +140,7 @@ func newJobTokenStateGateServer(
 	jobStore := &gateJobStore{Store: nil, mu: sync.Mutex{}, jobs: map[job.ID]job.Job{}, gets: 0}
 	tokenStore := new(jobTokenStateTokenStore)
 
-	srv, err := dustpan.NewServer(
+	opts := []dustpan.Option{
 		dustpan.WithInstallation(installationName),
 		dustpan.WithNamespaceStore(st),
 		dustpan.WithStackStore(st),
@@ -159,7 +159,13 @@ func newJobTokenStateGateServer(
 		dustpan.WithJobTokenStore(tokenStore),
 		dustpan.WithClock(func() time.Time { return now }),
 		dustpan.WithSettings(st.SettingStore(), access.SettingDeclarations(), nil),
-	)
+	}
+	if lists {
+		dustpan.SeedInstallationList(t, st, dustpan.OpenInstallationList)
+		opts = append(opts, dustpan.WithIPAllowlists(true), dustpan.WithIPAllowlistStore(st))
+	}
+
+	srv, err := dustpan.NewServer(opts...)
 	if err != nil {
 		t.Fatalf("new server: %v", err)
 	}
@@ -172,6 +178,11 @@ func newJobTokenStateGateServer(
 // the starter has a principal record, the seed lock is released, and the
 // unlocked and forced writes are switched on.
 func setupJobTokenStateGate(t *testing.T) gateEnv {
+	t.Helper()
+	return setupJobGateWithLists(t, false)
+}
+
+func setupJobGateWithLists(t *testing.T, lists bool) gateEnv {
 	t.Helper()
 
 	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
@@ -194,18 +205,19 @@ func setupJobTokenStateGate(t *testing.T) gateEnv {
 		}
 	})
 
-	// The server clock stays at this time, but it starts at the real time: the
-	// database checks the start time of each blob write attempt of a Pulumi
-	// checkpoint against its own clock, and refuses an attempt that started
-	// more than a few minutes away from it.
-	now, err := st.DatabaseNow(t.Context())
-	if err != nil {
-		t.Fatalf("database now: %v", err)
+	now := time.Date(2026, time.October, 8, 21, 0, 0, 0, time.UTC)
+	if !lists {
+		// The checkpoint tests need a start time close to the database
+		// clock. The namespace list test only reads the stack.
+		now, err = st.DatabaseNow(t.Context())
+		if err != nil {
+			t.Fatalf("database now: %v", err)
+		}
+
+		now = now.UTC().Truncate(time.Second)
 	}
 
-	now = now.UTC().Truncate(time.Second)
-
-	srv, jobStore, tokenStore := newJobTokenStateGateServer(t, st, blobs, now)
+	srv, jobStore, tokenStore := newJobTokenStateGateServer(t, st, blobs, now, lists)
 
 	ts := httptest.NewServer(startedHandler(t, srv))
 	t.Cleanup(ts.Close)

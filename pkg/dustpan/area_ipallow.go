@@ -15,18 +15,16 @@ import (
 	"opendustpan.org/opendustpan/pkg/setting"
 )
 
-// ipAllowlistSettings holds the IP allowlist store, the bootstrap exemption
-// switch and the static lock of the switch.
+// ipAllowlistSettings holds the IP allowlist store and the static lock of the switch.
 type ipAllowlistSettings struct {
-	store            ipallow.Store
-	lock             *bool
-	includeBootstrap bool
+	store ipallow.Store
+	lock  *bool
 }
 
 // defaultIPAllowlistSettings returns the IP allowlist settings before the
-// options: no lock, the bootstrap admin token exempt and no store.
+// options: no lock and no store.
 func defaultIPAllowlistSettings() *ipAllowlistSettings {
-	return &ipAllowlistSettings{store: nil, lock: nil, includeBootstrap: false}
+	return &ipAllowlistSettings{store: nil, lock: nil}
 }
 
 // WithIPAllowlists sets the static lock of the IP allowlist switch. A start
@@ -36,15 +34,6 @@ func WithIPAllowlists(on bool) Option {
 		v := on
 		ipAllowlistConfig(o).lock = &v
 	}
-}
-
-// WithIPAllowlistsIncludeBootstrap applies the namespace allowlists to the
-// bootstrap admin token too when on is true. Off by default: the bootstrap
-// admin token is exempt from the namespace lists. The exemption never covers
-// the installation list, which applies to every credentialed request. To
-// recover from a lock-out, start with WithIPAllowlists(false).
-func WithIPAllowlistsIncludeBootstrap(on bool) Option {
-	return func(o *settings) { ipAllowlistConfig(o).includeBootstrap = on }
 }
 
 // WithIPAllowlistStore sets the IP allowlist persistence port. Required when
@@ -220,7 +209,7 @@ func allowlistGate(
 	if allow == nil || allow.store == nil {
 		return next
 	}
-	gate, err := ipallow.NewGate(next, allow.store, enabled, allow.includeBootstrap, onSwitchError)
+	gate, err := ipallow.NewGate(next, allow.store, enabled, onSwitchError)
 	if err != nil {
 		// Defense in depth: a missing switch must not produce a gate that silently allows.
 		return denyAuthorizer{err: err}
@@ -242,7 +231,7 @@ func allowlistAddressGate(
 	if allow == nil || allow.store == nil {
 		return nil
 	}
-	gate, err := ipallow.NewGate(nil, allow.store, enabled, allow.includeBootstrap, onSwitchError)
+	gate, err := ipallow.NewGate(nil, allow.store, enabled, onSwitchError)
 	if err != nil {
 		// Defense in depth: NewGate refuses a nil switch. This branch stays so that
 		// a missing switch never produces a gate that skips the address check,

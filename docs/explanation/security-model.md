@@ -458,14 +458,11 @@ A request whose client address (see the section about the client address) is out
 The body is the generic text `forbidden`.
 It names neither the list nor the namespace.
 An unknown address is denied.
-The bootstrap admin token is exempt from the lists of the namespaces unless `--ip-allowlists-include-bootstrap` is set, so an administrator cannot lock themselves out.
-The bootstrap exemption does not cover the installation list.
-The installation list applies to the bootstrap admin token too.
+The installation list and the namespace lists apply to the bootstrap admin token.
 Every change is audited in the chain of the namespace in the same transaction.
 The check runs in the authorization step of every route that calls Authorize.
 The Pulumi update-lease routes and the OpenTofu upload-capability routes carry no principal.
 They get an address-only check against the list of the namespace of the stack or workspace.
-The bootstrap exemption does not apply to them.
 For the OpenTofu uploads the check runs after the server checks the capability token and before it reads the body.
 For the Pulumi lease routes the check runs after the server checks the lease token of the update.
 A caller without the token gets the same answer for a namespace with and without a list.
@@ -477,17 +474,10 @@ A TFE route that lists units can answer 404 for a namespace that the caller may 
 
 ### Recovery
 
-By default the bootstrap admin token is exempt from the lists of the namespaces: it can read, set and delete every rule from any address.
-With `--ip-allowlists-include-bootstrap` the lists of the namespaces apply to it too.
-The installation list applies to every credential, the bootstrap admin token included.
-A rule that holds none of the addresses that the operator uses locks the namespace.
-The server refuses the REST calls of that namespace from outside the list, including the DELETE of the rule.
-To recover, restart the server without `--ip-allowlists-include-bootstrap`.
-The bootstrap admin token is exempt from the lists of the namespaces again.
-Delete the rule with `DELETE /api/server/namespaces/{namespace}/ip-allowlist`.
-Then start with the option again if wanted.
-When the server has no bootstrap admin token, the exemption never applies.
-The server refuses the common ways to get there.
+To change a namespace list, use an authorized session from an address in both lists.
+If no such address is available, use the host recovery steps below.
+Restrict network access while the lists are off.
+
 A start with `--ip-allowlists=true` and an empty installation list fails with an error that names `--ip-allowlists` and `ipAllowlist.enabled`.
 A `PATCH /api/dustpan/v1/settings` can leave the lists on with an installation list that is empty or that lacks the address of the caller. The server then returns `400` with the code `ip-allowlist.empty-list` or `ip-allowlist.caller-not-listed`.
 Each refusal writes an audit entry with the outcome `denied`.

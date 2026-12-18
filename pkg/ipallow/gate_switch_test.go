@@ -19,7 +19,7 @@ func downSwitch(context.Context) (bool, error) { return false, errSwitchDown }
 
 // switchGate returns a gate over a list that holds the address of the test,
 // whose switch cannot be read, with a recorder of the read errors.
-func switchGate(t *testing.T, includeBootstrap bool) (ipallow.Gate, *fakeRules, *[]error) {
+func switchGate(t *testing.T) (ipallow.Gate, *fakeRules, *[]error) {
 	t.Helper()
 
 	rules := &fakeRules{
@@ -30,7 +30,7 @@ func switchGate(t *testing.T, includeBootstrap bool) (ipallow.Gate, *fakeRules, 
 
 	var recorded []error
 
-	gate, err := ipallow.NewGate(&fakeNext{calls: 0, err: nil}, rules, downSwitch, includeBootstrap,
+	gate, err := ipallow.NewGate(&fakeNext{calls: 0, err: nil}, rules, downSwitch,
 		func(_ context.Context, err error) { recorded = append(recorded, err) })
 	if err != nil {
 		t.Fatalf("new gate: %v", err)
@@ -69,7 +69,7 @@ func TestGateDeniesWhenSwitchUnreadable(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			gate, rules, recorded := switchGate(t, false)
+			gate, rules, recorded := switchGate(t)
 
 			err := tc.call(gate)
 			if err == nil {
@@ -95,7 +95,7 @@ func TestGateDeniesWhenSwitchUnreadable(t *testing.T) {
 func TestGateAuthorizeUnreadableSwitchIsNotAnAddressRefusal(t *testing.T) {
 	t.Parallel()
 
-	gate, _, _ := switchGate(t, false)
+	gate, _, _ := switchGate(t)
 	inside := ctxWithAddr(netip.MustParseAddr("198.51.100.7"))
 
 	err := gate.Authorize(
@@ -124,7 +124,7 @@ func TestGateDeniesWithNoRecorder(t *testing.T) {
 
 	gate, err := ipallow.NewGate(&fakeNext{calls: 0, err: nil}, &fakeRules{
 		calls: 0, lists: map[namespace.Name]ipallow.List{}, errs: map[namespace.Name]error{},
-	}, downSwitch, false, nil)
+	}, downSwitch, nil)
 	if err != nil {
 		t.Fatalf("new gate: %v", err)
 	}
@@ -141,7 +141,7 @@ func TestNewGateRefusesNoSwitch(t *testing.T) {
 
 	rules := &fakeRules{calls: 0, lists: map[namespace.Name]ipallow.List{}, errs: map[namespace.Name]error{}}
 
-	if _, err := ipallow.NewGate(&fakeNext{calls: 0, err: nil}, rules, nil, false, nil); err == nil {
+	if _, err := ipallow.NewGate(&fakeNext{calls: 0, err: nil}, rules, nil, nil); err == nil {
 		t.Fatal("NewGate with no switch = nil error, want a refusal")
 	}
 }

@@ -157,7 +157,6 @@ not apply. Set the list again, and then start without the option, or with
 | Setting | Effect |
 | --- | --- |
 | `--ip-allowlists` | Locks the switch `ipAllowlist.enabled`: `true` is on and `false` is off. The default is no lock. |
-| `--ip-allowlists-include-bootstrap` | Applies the lists of the namespaces to the bootstrap administrator token too. The default is off, so the bootstrap token is exempt from them. The exemption never covers the installation list. |
 
 Behind a reverse proxy, also set the trusted proxies. Otherwise every client
 appears to come from the proxy's address. Use `--trusted-proxies` and
@@ -229,17 +228,16 @@ has no list answers `204` and writes no audit entry.
 
 ## What the list applies to
 
-When the feature is on, the list is checked before a route runs. A request that
-the list refuses gets `403` with the code `access.ip-not-allowed` and the
+When the feature is on, a namespace settings request from outside the list
+gets `403` with the code `access.ip-not-allowed` and the
 message `forbidden`. The answer does not name the list or the namespace.
 
-The check applies to every route that checks access, including the runner
-protocol and the jobs and drift routes. It also applies to the address-only
-routes of the OpenTofu state writes and the Pulumi update leases. These routes
-have no principal, so the bootstrap exemption does not reach them.
+The namespace check runs when a route checks access to a namespace, a
+stack or a workspace. The OpenTofu upload and Pulumi update lease routes
+check the address after they check the capability token.
 
-A read that is refused by the list gets `403`, not the `404` that a denied
-object normally gets.
+The response format depends on the route. For example, the OpenTofu HTTP
+state endpoint returns `403` with the text `permission denied`.
 
 ## What a list shows
 
@@ -259,9 +257,8 @@ the installation. For that principal:
   objects of the namespaces in that list.
 - The list of the deleted stacks and workspaces of the namespace holds none.
 
-The bootstrap administrator token is exempt, as it is for a request, unless the
-server runs with `--ip-allowlists-include-bootstrap`. From an address in the
-list, the namespace is in each list again.
+The namespace lists apply to the bootstrap administrator token too.
+Use an address in both the installation list and the namespace list.
 
 To find the namespaces that a list leaves out for your address, read your
 access:
@@ -310,16 +307,12 @@ and the stored lists stay. Set a list that has your address. Then start without
 the option, or with `--ip-allowlists=true`. For the steps, read
 [the switch and its lock](#the-switch-and-its-lock).
 
-A namespace list that refuses every client, including the operator, can be
-deleted in two ways.
-
-1. Restart the server with `--ip-allowlists`, and without
-   `--ip-allowlists-include-bootstrap`. The bootstrap administrator token is
-   exempt again. Then delete the list in the console. The delete needs a fresh sign-in.
-2. If no bootstrap token is available, restart the server without
-   `--ip-allowlists`. The lists stay stored and do not apply while the feature
-   is off. The delete works while the feature is off, so delete the list in the console
-   on that run. Then restart with `--ip-allowlists` again.
+To change a namespace list, use an authorized session from an address in
+both lists. If you have no such address, restart the server on the host
+with `--ip-allowlists=false`. This turns off all IP checks for these lists.
+Restrict network access during recovery. Change or delete the namespace
+list with an authorized session. Then restart with the previous switch
+configuration and check access from an allowed address.
 
 The [security model](../explanation/security-model.md) describes the recovery
 in more detail.

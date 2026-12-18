@@ -39,7 +39,7 @@ func lockedOffStart(store setting.Store, auditStore audit.ServerStore) ipAllowli
 	off := false
 	cfg := defaultSettings()
 	cfg.settingsConfig.store = store
-	cfg.ipAllowlists = &ipAllowlistSettings{store: nil, lock: &off, includeBootstrap: false}
+	cfg.ipAllowlists = &ipAllowlistSettings{store: nil, lock: &off}
 
 	return ipAllowlistLockStart{
 		namespaces: &pruneNamespaceList{Store: nil, names: nil},
@@ -52,7 +52,7 @@ func lockedOffStart(store setting.Store, auditStore audit.ServerStore) ipAllowli
 func testServerWith(start ipAllowlistLockStart) *Server {
 	srv := new(Server)
 	srv.logger = slog.New(slog.DiscardHandler)
-	srv.now = time.Now
+	srv.now = func() time.Time { return time.Unix(1, 0).UTC() }
 	srv.ipLock = start
 
 	return srv
@@ -155,7 +155,7 @@ func lockedOnStartWith(store setting.Store, static setting.Static, auditStore au
 	cfg := defaultSettings()
 	cfg.settingsConfig.store = store
 	cfg.settingsConfig.static = static
-	cfg.ipAllowlists = &ipAllowlistSettings{store: nil, lock: &on, includeBootstrap: false}
+	cfg.ipAllowlists = &ipAllowlistSettings{store: nil, lock: &on}
 
 	return ipAllowlistLockStart{
 		namespaces: &pruneNamespaceList{Store: nil, names: nil},
