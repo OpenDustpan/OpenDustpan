@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand/v2"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -326,7 +328,9 @@ type conformanceWalk struct {
 func walkConformanceTree(node any, base string, tokens []string, out *conformanceWalk) {
 	switch typed := node.(type) {
 	case map[string]any:
-		for key, child := range typed {
+		// Sorted keys: a seed must give the same path list on each run.
+		for _, key := range slices.Sorted(maps.Keys(typed)) {
+			child := typed[key]
 			childPath := base + "/" + escapeConformanceToken(key)
 			childTokens := append(append([]string(nil), tokens...), key)
 			out.paths = append(out.paths, childPath)
@@ -631,8 +635,9 @@ func checkAgreement(
 	t.Helper()
 	masked, err := workspace.MaskedPaths([]byte(state), marks)
 	// Fail closed: a state with an ambiguous mark is refused with ErrStateBound
-	// of the mark cause. The reveal must refuse every candidate path too. A
-	// depth or size refusal is not skipped: the generator makes no such state.
+	// of the mark cause. In the one-instance states of the generators, the
+	// reveal must refuse every candidate path too. A depth or size refusal is
+	// not skipped: the generator makes no such state.
 	if errors.Is(err, workspace.ErrStateBound) {
 		if !workspace.IsMarkBoundForTest(err) {
 			t.Fatalf("%s: masked paths refused for depth or size: %v; state %s", label, err, state)
@@ -660,7 +665,12 @@ func checkAgreement(
 }
 
 // checkRefusedAgreement runs every candidate path of a state that the masked
-// read refuses, and fails for each reveal that succeeds.
+// read refuses, and fails for each reveal that succeeds. It holds for a state
+// with one instance, which is the only shape that the generators make. A
+// reveal decides each instance on its own, so in a state with more than one
+// instance a reveal in an instance that has no ambiguous mark can answer
+// while the masked read refuses the whole state. This check does not claim
+// that case.
 func checkRefusedAgreement(
 	t *testing.T, label, state string, marks workspace.SensitiveMarks,
 ) agreementCount {
@@ -1187,7 +1197,9 @@ func randomAttributes(rng *rand.Rand) map[string]any {
 func collectRandomTokens(node any, prefix []string, out *[][]string) {
 	switch typed := node.(type) {
 	case map[string]any:
-		for key, child := range typed {
+		// Sorted keys: a seed must give the same token list on each run.
+		for _, key := range slices.Sorted(maps.Keys(typed)) {
+			child := typed[key]
 			next := append(append([]string(nil), prefix...), key)
 			*out = append(*out, next)
 			collectRandomTokens(child, next, out)
@@ -1987,5 +1999,46 @@ func TestIsAmbiguousWrapperPath(t *testing.T) {
 				t.Fatalf("got %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+// seededState builds the state of one seed with generate.
+func seededState(
+	t *testing.T, name string, seed uint64, generate func(*rand.Rand) (string, workspace.SensitiveMarks, error),
+) (string, workspace.SensitiveMarks) {
+	t.Helper()
+
+	rng := rand.New(rand.NewPCG(seed, seed+1)) //nolint:gosec // Seeded test data generator, not a security use.
+
+	state, marks, err := generate(rng)
+	if err != nil {
+		t.Fatalf("%s seed %d: %v", name, seed, err)
+	}
+
+	return state, marks
+}
+
+// TestRevealConformanceSeedsReproduce proves that one seed gives the same
+// state and the same marks each time, so that a failing seed can run again.
+func TestRevealConformanceSeedsReproduce(t *testing.T) {
+	t.Parallel()
+
+	generators := map[string]func(*rand.Rand) (string, workspace.SensitiveMarks, error){
+		"random":   randomState,
+		"disjoint": disjointState,
+	}
+
+	for name, generate := range generators {
+		for seed := range uint64(60) {
+			first, firstMarks := seededState(t, name, seed, generate)
+
+			for run := 1; run < 5; run++ {
+				state, marks := seededState(t, name, seed, generate)
+				if state != first || !reflect.DeepEqual(marks, firstMarks) {
+					t.Fatalf("%s seed %d: run %d gave another state or marks than run 0\nrun 0: %s %v\nrun %d: %s %v",
+						name, seed, run, first, firstMarks, run, state, marks)
+				}
+			}
+		}
 	}
 }
