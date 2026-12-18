@@ -901,3 +901,52 @@ func TestPlanRoutesFailClosedWithoutADependency(t *testing.T) {
 		})
 	}
 }
+
+// TestAssignmentNamesThePlanToApply proves that the session exchange of an
+// apply phase names the plan of the job, with the kind, the size and the hash
+// of each part, and that a plan phase and an apply phase with no stored plan
+// get no plan.
+func TestAssignmentNamesThePlanToApply(t *testing.T) {
+	t.Parallel()
+
+	want := &protocol.Plan{ID: planID, Parts: []protocol.PlanPart{
+		{Kind: string(job.OutputPlanDisplay), Size: int64(len(planDisplayText)), SHA256: textHash(planDisplayText)},
+		{Kind: string(job.OutputPlanApply), Size: int64(len(planApplyText)), SHA256: textHash(planApplyText)},
+	}}
+
+	tests := []struct {
+		name   string
+		phase  int
+		stored *job.PlanRef
+		want   *protocol.Plan
+	}{
+		{"apply phase with a plan", 1, storedPlan(), want},
+		{"apply phase with no plan", 1, nil, nil},
+		{"plan phase with a plan", 0, storedPlan(), nil},
+	}
+
+	for _, b := range backends() {
+		for _, tc := range tests {
+			t.Run(b.name+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				s := newPlanEnv(t, b, tc.phase, tc.stored)
+
+				status, body := s.sendExchange(s.newExchange(s.runner.handoff(s.work.Operation)))
+				if status != http.StatusOK {
+					t.Fatalf("session exchange = %d %s, want 200", status, body)
+				}
+
+				var resp protocol.SessionResponse
+
+				decode(t, body, &resp)
+
+				got := resp.Assignment.Plan
+				if (got == nil) != (tc.want == nil) ||
+					(got != nil && (got.ID != tc.want.ID || !slices.Equal(got.Parts, tc.want.Parts))) {
+					t.Fatalf("assignment plan = %+v, want %+v", got, tc.want)
+				}
+			})
+		}
+	}
+}

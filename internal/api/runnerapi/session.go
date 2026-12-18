@@ -898,8 +898,8 @@ func (h *Handler) sessionResponse(r *http.Request, sess *runner.Session) (protoc
 			Namespace: unit.Namespace().String(), Unit: unit.String(), Tool: unit.Tool(), Job: string(j.ID),
 			Phase: string(kind), Sweep: "", ServerURL: h.serverURL, Source: nil,
 			Steps: stepsOf(j.Spec.Steps, kind, j.Phases, sp.claim.Phase),
-			Plan:  nil, GitCredentials: gitModeOf(sp.pool.GitCredentials), GitHelper: sp.pool.GitCredentials.Helper,
-			Profile: j.Spec.Profile,
+			Plan:  assignmentPlan(&j, kind, sp.claim.Phase), GitCredentials: gitModeOf(sp.pool.GitCredentials),
+			GitHelper: sp.pool.GitCredentials.Helper, Profile: j.Spec.Profile,
 		},
 	}, nil
 }
@@ -1890,4 +1890,28 @@ func checkFinishMessage(m string) error {
 	}
 
 	return nil
+}
+
+// assignmentPlan returns the plan that the apply phase at index phase of j
+// applies, with the kind, the size and the hash of each part, or nil for a
+// phase that is not an apply phase and for an apply phase with no stored plan.
+// The plan comes from the job of the claim, never from the request, so the
+// assignment names no plan of another job. GET /session/plan/parts/{part}
+// reads the same plan, and the launcher checks each part against the hash.
+func assignmentPlan(j *job.Job, kind job.PhaseKind, phase int) *protocol.Plan {
+	if kind != job.PhaseApply {
+		return nil
+	}
+
+	ref := planToApply(j, phase)
+	if ref == nil {
+		return nil
+	}
+
+	parts := make([]protocol.PlanPart, 0, len(ref.Parts))
+	for _, p := range ref.Parts {
+		parts = append(parts, protocol.PlanPart{Kind: string(p.Kind), Size: p.Size, SHA256: p.SHA256})
+	}
+
+	return &protocol.Plan{ID: ref.ID, Parts: parts}
 }

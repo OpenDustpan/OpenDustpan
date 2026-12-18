@@ -299,7 +299,10 @@ exchange with one token gets `token-used`. The exchange of a claim that is not
 live, or that the launcher asks for more than 30 minutes after the claim, gets
 `claim-lost`. The assignment holds the steps of the phase, the unit, the tool
 and the git credential mode of the pool. It holds no secret. It has no source
-and no plan yet.
+yet. The assignment of an apply phase has `plan`: the ID of the plan that the
+plan phase of the job stored, and the `kind`, `size` and `sha256` of each part.
+The plan comes from the job of the claim, never from the request. The assignment
+of a plan phase, and of an apply phase whose job stored no plan, has no `plan`.
 
 A session request may carry `stepUser`: an object with exactly the keys `uid`
 and `gid`, each a decimal integer from 1 to 4294967294 with no sign, fraction,
