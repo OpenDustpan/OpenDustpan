@@ -109,6 +109,10 @@ When the job of an accepted claim ends or its lease expires, the server SHALL ma
 - **WHEN** its runner crashes or its lease expires
 - **THEN** the server marks the claim ended with an end time
 
+#### Scenario: Job token claims end with their jobs
+- **WHEN** two runner jobs on one workspace each register a disjoint claim with the job token of their phase, and then each job ends
+- **THEN** the server accepts both claims, and marks each claim ended with an end time when its own job ends, while the claim of the other job stays accepted
+
 ### Requirement: Refuse overlapping runner claim
 
 When a runner job registers a claim that names a resource instance of an accepted claim of the same workspace, the server SHALL store the new claim in state refused with the blocking claim ID before any apply starts.

@@ -144,6 +144,12 @@ type KeyStore interface {
 	CreateKey(ctx context.Context, k WrappedKey, fence namespace.Fence) (WrappedKey, error)
 	// GetKey returns the scope's key, or ErrKeyNotFound.
 	GetKey(ctx context.Context, scope Scope) (WrappedKey, error)
+	// GetKeys returns the keys of the given scopes, with one read. It
+	// returns only the keys that exist, in no set order: a scope with no
+	// key is not an error, and the caller matches each key by its scope. A
+	// key of a scope that the caller did not name is never returned. An empty
+	// list returns an empty list with no read.
+	GetKeys(ctx context.Context, scopes []Scope) ([]WrappedKey, error)
 	// ListWrapperIDs returns the distinct wrapper IDs of stored keys, ordered,
 	// for the start-up check that refuses a key-encryption key that opens
 	// less than every one of them. It returns an empty list when no key exists.
@@ -235,7 +241,8 @@ func checkWrapperIDs(ids []string, wrapper Wrapper) error {
 		if id != wrapper.ID() {
 			return fmt.Errorf(
 				"server refuses to start: database holds keys wrapped by %q: server holds %q: "+
-					"rewrap the database with one key-encryption key: no rewrap command exists yet: %w",
+					"set DUSTPAN_KEY_ENCRYPTION_KEY or DUSTPAN_KEY_ENCRYPTION_KEY_FILE to the key that wrapped the database "+
+					"(no command rewraps a database yet): %w",
 				ids,
 				wrapper.ID(),
 				ErrWrapperMismatch,
@@ -370,6 +377,14 @@ func (s *Service) dataKey(ctx context.Context, scope Scope, create bool) (cipher
 func (s *Service) unwrapDataKey(ctx context.Context, scope Scope, create bool) ([]byte, error) {
 	stored, err := s.keys.GetKey(ctx, scope)
 
+	return s.unwrapRead(ctx, scope, stored, err, create)
+}
+
+// unwrapRead is unwrapDataKey after the read of the stored key: stored and
+// err are the result of the read of the key of scope.
+func (s *Service) unwrapRead(
+	ctx context.Context, scope Scope, stored WrappedKey, err error, create bool,
+) ([]byte, error) {
 	switch {
 	case errors.Is(err, ErrKeyNotFound) && create:
 		stored, err = s.createKey(ctx, scope)

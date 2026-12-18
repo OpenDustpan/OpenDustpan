@@ -21,6 +21,9 @@ const (
 	LocalUserLastCredential = "local-user.last-credential"
 	// LocalUserNameInvalid means that the user name does not match the pattern of a user name.
 	LocalUserNameInvalid = "local-user.name-invalid"
+	// LocalUserNoSignInPath means that a change would turn the password sign-in off while the installation has
+	// no identity provider, so nobody could sign in to the console.
+	LocalUserNoSignInPath = "local-user.no-sign-in-path"
 	// LocalUserNotFound means that the person has no local user.
 	LocalUserNotFound = "local-user.not-found"
 	// LocalUserOutsideReach means that the reach of the administrator does not cover the reach of the person.
@@ -66,6 +69,12 @@ func localUserSpecs() []Spec {
 			Code:    LocalUserLastCredential,
 			Meaning: "the change removes the last sign-in credential of the person",
 			Args:    nil,
+		},
+		{
+			Code: LocalUserNoSignInPath,
+			Meaning: "the change would turn the password sign-in off while the installation has no identity " +
+				"provider, so nobody could sign in to the console",
+			Args: nil,
 		},
 		{Code: LocalUserNameInvalid, Meaning: "the user name does not match the pattern of a user name", Args: nil},
 		{Code: LocalUserNotFound, Meaning: "the person has no local user", Args: nil},

@@ -267,3 +267,43 @@ func testMemberAddAlreadyMember(t *testing.T, s principal.Store) {
 
 	coverNothingWritten(t, s, 1, entries)
 }
+
+// testMemberAddHousekeeping proves that the store refuses a membership of
+// each housekeeping principal in the transaction of the write, also when the
+// check allows it, and that the refusal writes nothing. The store writes no
+// entry for the refusal: the service writes the denied entry.
+func testMemberAddHousekeeping(t *testing.T, s principal.Store) {
+	t.Helper()
+	coverSeed(t, s)
+
+	entries := coverAuditCount(t, s)
+	moreCalled := false
+	more := principal.MemberAudit(func(context.Context, principal.GroupReads) ([]audit.Change, error) {
+		moreCalled = true
+
+		return nil, nil
+	})
+
+	for _, purpose := range principal.HousekeepingPurposes() {
+		err := s.AddMember(t.Context(), coverMembership("grp-1", purpose.ID()), entry(), coverAllowCheck, more)
+		wantErr(t, "add "+purpose.Name(), err, principal.ErrHousekeepingMember)
+		wantErr(t, "add "+purpose.Name(), err, principal.ErrReservedSubject)
+	}
+
+	if moreCalled {
+		t.Fatal("more ran for a housekeeping principal")
+	}
+
+	coverNothingWritten(t, s, 0, entries)
+
+	for _, purpose := range principal.HousekeepingPurposes() {
+		groups, _, err := s.ListGroupsOf(t.Context(), purpose.ID(), all())
+		if err != nil {
+			t.Fatalf("list the groups of %s: %v", purpose.Name(), err)
+		}
+
+		if len(groups) != 0 {
+			t.Fatalf("groups of %s = %d, want 0", purpose.Name(), len(groups))
+		}
+	}
+}

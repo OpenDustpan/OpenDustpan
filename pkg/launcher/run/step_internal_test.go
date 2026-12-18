@@ -317,6 +317,8 @@ func guardRun(t *testing.T, tr *guardTransport, a protocol.Assignment) *phaseRun
 		cfg:             cfg,
 		identity:        stepIdentity{user: nil, self: testOwner(t), exe: childExe},
 		stepRoot:        "",
+		stepDirPath:     "",
+		helperDenials:   nil,
 		stepRootDir:     stepRoot,
 		procFS:          os.DirFS("/proc"),
 		sandboxErr:      nil,

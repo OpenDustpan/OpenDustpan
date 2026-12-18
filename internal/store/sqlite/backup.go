@@ -1005,6 +1005,10 @@ func checkStagedRows(ctx context.Context, conn *sql.DB, restoreAt time.Time) err
 		return memberErr
 	}
 
+	if memberErr := checkStagedHousekeepingMemberships(ctx, conn); memberErr != nil {
+		return memberErr
+	}
+
 	if featureErr := checkStagedFeatureRows(ctx, conn, restoreAt); featureErr != nil {
 		return featureErr
 	}

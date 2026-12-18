@@ -40,20 +40,22 @@ const (
 // test until it is in this list with a form that the test can check.
 func longPathAllowlist() map[string]pathForm {
 	return map[string]pathForm{
-		"Open":            formPoolOwner,
-		"CloseContext":    formPoolOwner,
-		"Ping":            formPoolOwner,
-		"migrate":         formSetLocal,
-		"inLongTx":        formSetLocal,
-		"longConn":        formHelper,
-		"unmarkForHijack": formHelper,
-		"afterRelease":    formHelper,
-		"TryLockSweep":    formSession,
-		"idleReadOnly":    formCheck,
-		"checkWritable":   formCheck,
-		"reset":           formCheck,
-		"Begin":           formGuarded,
-		"BeginTx":         formGuarded,
+		"Open":                 formPoolOwner,
+		"CloseContext":         formPoolOwner,
+		"Ping":                 formPoolOwner,
+		"idlePing":             formPoolOwner,
+		"migrate":              formSetLocal,
+		"inLongTx":             formSetLocal,
+		"longConn":             formHelper,
+		"unmarkForHijack":      formHelper,
+		"afterRelease":         formHelper,
+		"TryLockSweep":         formSession,
+		"idleReadOnly":         formCheck,
+		"checkWritable":        formCheck,
+		"reset":                formCheck,
+		"resetAfterFailedPing": formPoolOwner,
+		"Begin":                formGuarded,
+		"BeginTx":              formGuarded,
 	}
 }
 

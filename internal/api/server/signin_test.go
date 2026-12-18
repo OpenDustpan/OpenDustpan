@@ -30,10 +30,12 @@ import (
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/ipallow"
+	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
+	"opendustpan.org/opendustpan/pkg/setting"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
@@ -88,6 +90,8 @@ type signInEnv struct {
 	// freshOn is the value of the setting freshAuthEnabled that the handler
 	// reads. It is true until a test turns it off.
 	freshOn *atomic.Bool
+	// settings is the settings service of the handler, or nil.
+	settings *setting.Service
 }
 
 // envClock is the clock that the test provider, the OIDC client and the
@@ -128,6 +132,7 @@ func newSignInEnv(t *testing.T, autoCreate bool) signInEnv {
 		autoCreate: autoCreate, noPolicyRoutes: false, noGateEngine: false, stored: nil, authz: nil, namespaces: nil,
 		hostile: nil, passwords: nil, failPolicyRead: nil, idempotency: false, failTempAdminRead: false,
 		wrapGates: nil,
+		lockout:   nil,
 	})
 }
 
@@ -164,6 +169,45 @@ type signInEnvOptions struct {
 	// wrapGates, when set, wraps the gate configuration port of the handler,
 	// for example to make one of its writes fail.
 	wrapGates func(apiserver.GateConfig) apiserver.GateConfig
+	// lockout, when set, gives the handler no provider of the configuration
+	// and a settings service with the settings of the password sign-in, so a
+	// test can reach the lock-out checks.
+	lockout *lockoutOptions
+}
+
+// lockoutOptions are the options of an env for the lock-out checks.
+type lockoutOptions struct {
+	// wrapSettings, when set, wraps the settings store, for example to make
+	// a read fail.
+	wrapSettings func(setting.Store) setting.Store
+}
+
+// lockoutSettings returns the settings service of an env for the lock-out
+// checks, with the settings of the password sign-in, and takes the providers
+// of the configuration out of signIn. A nil opts changes nothing and returns
+// nil.
+func lockoutSettings(
+	t *testing.T, st *sqlite.Store, signIn *apiserver.SignIn, opts *lockoutOptions,
+) *setting.Service {
+	t.Helper()
+
+	if opts == nil {
+		return nil
+	}
+
+	signIn.Providers = nil
+
+	reg, err := setting.NewRegistry(localuser.SettingDeclarations())
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+
+	store := setting.Store(st.SettingStore())
+	if opts.wrapSettings != nil {
+		store = opts.wrapSettings(store)
+	}
+
+	return setting.NewService(store, reg, nil, st, nil)
 }
 
 // gatePort is the gate configuration port of the handler of a signInEnv.
@@ -335,6 +379,9 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 			},
 		},
 	}
+
+	settings := lockoutSettings(t, st, signIn, opts.lockout)
+
 	addPasswordProviders(signIn, opts.passwords, limiter)
 
 	keys := keysOf(t, st, opts)
@@ -353,7 +400,7 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 		LocalUsers:         nil,
 		Preferences:        nil,
 		GitHostLinks:       nil,
-		Settings:           nil,
+		Settings:           settings,
 		GitHost:            nil,
 		Idempotency:        keys,
 		Workers:            nil,
@@ -400,7 +447,9 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 
 	handler.SetFreshPolicy(freshstep.PolicyFunc(func(context.Context) bool { return freshOn.Load() }))
 
-	return signInEnv{handler: handler, idp: idp, store: st, limiter: limiter, clock: clock, freshOn: freshOn}
+	return signInEnv{
+		handler: handler, idp: idp, store: st, limiter: limiter, clock: clock, freshOn: freshOn, settings: settings,
+	}
 }
 
 // addPasswordProviders gives in the password providers passwords and, with
@@ -1486,6 +1535,7 @@ func TestSignInFreshnessWithNoPolicyService(t *testing.T) {
 		autoCreate: true, noPolicyRoutes: true, noGateEngine: false, stored: nil, authz: nil, namespaces: nil,
 		hostile: nil, passwords: nil, failPolicyRead: nil, idempotency: false, failTempAdminRead: false,
 		wrapGates: nil,
+		lockout:   nil,
 	})
 
 	created := e.postWithSession(t, e.signIn(t), "/api/dustpan/v1/me/tokens", ownTokenBody())
@@ -1913,6 +1963,7 @@ func TestSignInCallbackRefusesAHostileAssertion(t *testing.T) {
 				idempotency:       false,
 				failTempAdminRead: false,
 				wrapGates:         nil,
+				lockout:           nil,
 			})
 
 			binding, authURL := e.start(t, "/console/tokens")
@@ -2000,6 +2051,7 @@ func TestSignInCallbackRefusesAFailedTempAdminRead(t *testing.T) {
 		namespaces: nil, hostile: nil, passwords: nil, failPolicyRead: nil, idempotency: false,
 		failTempAdminRead: true,
 		wrapGates:         nil,
+		lockout:           nil,
 	})
 
 	at := time.Date(2026, time.October, 13, 12, 0, 0, 0, time.UTC)

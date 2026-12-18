@@ -218,6 +218,7 @@ const (
 	ErrorCodeLocalUserHashBusy                     ErrorCode = "local-user.hash-busy"
 	ErrorCodeLocalUserLastCredential               ErrorCode = "local-user.last-credential"
 	ErrorCodeLocalUserNameInvalid                  ErrorCode = "local-user.name-invalid"
+	ErrorCodeLocalUserNoSignInPath                 ErrorCode = "local-user.no-sign-in-path"
 	ErrorCodeLocalUserNotFound                     ErrorCode = "local-user.not-found"
 	ErrorCodeLocalUserOutsideReach                 ErrorCode = "local-user.outside-reach"
 	ErrorCodeLocalUserOwnAccount                   ErrorCode = "local-user.own-account"
