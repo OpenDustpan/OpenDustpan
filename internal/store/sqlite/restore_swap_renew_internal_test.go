@@ -15,13 +15,34 @@ import (
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
-// Durations of the slow swap test. The swap is held for longer than the whole
-// lease, so it ends only when the renewals keep the claim.
+// Durations of the slow swap test. The swap is held until the runner renewed
+// the claim slowSwapRenewals times: longer than the whole lease, so the swap
+// ends only when the renewals keep the claim.
 const (
-	slowSwapLease = 3 * time.Second
-	slowSwapRenew = 500 * time.Millisecond
-	slowSwapHold  = 2 * slowSwapLease
+	slowSwapLease    = 3 * time.Second
+	slowSwapRenew    = 500 * time.Millisecond
+	slowSwapRenewals = 2 * int(slowSwapLease/slowSwapRenew)
 )
+
+// renewCounter is a durable store that signals done after renewals
+// successful renewals of a claim.
+type renewCounter struct {
+	durable.Store
+
+	renewals int
+	count    atomic.Int32
+	done     chan struct{}
+}
+
+// Extend implements durable.Store.
+func (r *renewCounter) Extend(ctx context.Context, c durable.Claim, lease time.Duration) (durable.Claim, error) {
+	out, err := r.Store.Extend(ctx, c, lease)
+	if err == nil && int(r.count.Add(1)) == r.renewals {
+		close(r.done)
+	}
+
+	return out, err
+}
 
 // openSwapStore opens a store in a new directory of the test.
 func openSwapStore(t *testing.T) *Store {
@@ -73,11 +94,13 @@ func TestSlowRestoreSwapKeepsItsClaim(t *testing.T) {
 
 	var swaps atomic.Int32
 
+	renews := &renewCounter{Store: ops, renewals: slowSwapRenewals, count: atomic.Int32{}, done: make(chan struct{})}
+
 	s.swapBeforeLockHook = func(ctx context.Context) {
 		swaps.Add(1)
 
 		select {
-		case <-time.After(slowSwapHold):
+		case <-renews.done:
 		case <-ctx.Done():
 		}
 	}
@@ -89,7 +112,7 @@ func TestSlowRestoreSwapKeepsItsClaim(t *testing.T) {
 	}
 
 	runner, err := durable.NewRunner(durable.RunnerConfig{
-		Store: ops,
+		Store: renews,
 		Owner: "instance-b",
 		Kinds: []durable.KindSpec{
 			{

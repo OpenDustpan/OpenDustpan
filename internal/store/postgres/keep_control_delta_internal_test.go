@@ -73,7 +73,10 @@ func TestKeepControlTablesCopiesTheChangesOfTheFirstPass(t *testing.T) {
 	}
 
 	if keepErr := s.keepControlTables(ctx, tx, serverAuditTx{q: db.New(tx)}, live, previous); keepErr != nil {
-		_ = tx.Rollback(ctx) //nolint:errcheck // The test fails on the keep error.
+		if rollbackErr := tx.Rollback(ctx); rollbackErr != nil {
+			t.Errorf("roll back: %v", rollbackErr)
+		}
+
 		t.Fatalf("keep control tables: %v", keepErr)
 	}
 
