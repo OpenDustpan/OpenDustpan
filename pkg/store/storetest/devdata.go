@@ -513,7 +513,8 @@ func devStripBaseCases() []devStripCase {
 			add: func(t *testing.T, e *devExport) *devExport {
 				t.Helper()
 
-				out := e.withKeeper(t).with(t, "principals", DevPrincipalRow("prn-dev", "dev:admin"))
+				out := e.withKeeper(t).with(t, "principals",
+					DevPrincipalRow("prn-dev", "dev:admin"), DevPrincipalRow("prn-other", "other"))
 
 				return out.with(t, "temp_admins",
 					DevTempAdminRow("prn-dev", "dev:admin"), DevTempAdminRow("prn-keeper", "Dev:x"),
@@ -1322,7 +1323,8 @@ func devSwapCases() []struct {
 		{name: "a temp admin by subject", add: func(t *testing.T, e *devExport) *devExport {
 			t.Helper()
 
-			return e.with(t, "temp_admins", DevTempAdminRow("prn-x", "Dev:x"))
+			return e.with(t, "principals", DevPrincipalRow("prn-x", "x")).
+				with(t, "temp_admins", DevTempAdminRow("prn-x", "Dev:x"))
 		}},
 		{name: "a session of the reserved provider", add: func(t *testing.T, e *devExport) *devExport {
 			t.Helper()
@@ -1579,7 +1581,8 @@ func testDevSwapUnreadableKind(t *testing.T, env *devEnv) {
 // testDevKeepKeepsLiveTempAdmins checks the swap that keeps the access tables: the
 // live temp_admins rows stay as they were, and no staged row arrives. The
 // staged table holds three rows: one with a dev subject, one for a principal
-// that the live principals do not hold, and one for a live principal. The
+// that only the backup holds, and one for a live principal. Each row names a
+// principal of the backup, as the foreign key of the table requires. The
 // strip removes the row with the dev subject. The swap does not take the other
 // two, because temp_admins is an access table.
 func testDevKeepKeepsLiveTempAdmins(t *testing.T, env *devEnv) {
@@ -1608,7 +1611,9 @@ func testDevKeepKeepsLiveTempAdmins(t *testing.T, env *devEnv) {
 	before := tableRows(t, dst, "temp_admins")
 
 	second := base.
-		with(t, "principals", DevPrincipalRow("prn-live", "alice")).
+		with(t, "principals",
+			DevPrincipalRow("prn-live", "alice"), DevPrincipalRow("prn-absent", "bob"),
+			DevPrincipalRow("prn-live-2", "carol")).
 		with(t, "temp_admins",
 			DevTempAdminRow("prn-live", "alice"), DevTempAdminRow("prn-absent", "bob"),
 			DevTempAdminRow("prn-live-2", "Dev:x"))
