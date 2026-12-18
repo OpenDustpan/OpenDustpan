@@ -26,7 +26,7 @@ func TestCheckStagedHousekeepingPrincipals(t *testing.T) {
 		{"external", change + "source = 'oidc'" + row, backup.ErrCorrupt},
 		{"external person", change + "kind = 'person', source = 'oidc'" + row, backup.ErrCorrupt},
 		{"subject", change + "subject = 'untrusted'" + row, backup.ErrCorrupt},
-		{"namespace", change + "namespace = 'acme'" + row, backup.ErrCorrupt},
+		{"namespace", change + "namespace_id = (SELECT id FROM namespaces WHERE name = 'acme')" + row, backup.ErrCorrupt},
 		{"break glass", change + "break_glass = TRUE" + row, backup.ErrCorrupt},
 		{"deleted", change + "deleted_at_ms = 1" + row, backup.ErrCorrupt},
 		{"missing", "DELETE FROM principals" + row, backup.ErrCorrupt},
@@ -37,6 +37,7 @@ func TestCheckStagedHousekeepingPrincipals(t *testing.T) {
 			t.Parallel()
 			s := openAt(t, membershipURL(t), "v0.4.0")
 			ctx := t.Context()
+			createAcme(t, s)
 			if tc.update != "" {
 				if _, err := s.pool.Exec(ctx, tc.update); err != nil {
 					t.Fatalf("change principal: %v", err)
@@ -56,9 +57,17 @@ func checkHousekeepingExport(t *testing.T, s *Store, want error) {
 		if err != nil {
 			t.Fatalf("stage valid backup: %v", err)
 		}
+		if applyErr := s.ApplyStaging(ctx); applyErr != nil {
+			t.Fatalf("restore valid backup: %v", applyErr)
+		}
+		const read = "SELECT namespace_id IS NULL FROM principals WHERE id = 'prn-housekeeping-history-retention'"
+		var installation bool
+		if readErr := s.pool.QueryRow(ctx, read).Scan(&installation); readErr != nil || !installation {
+			t.Fatal("restored principal must have a NULL namespace ID")
+		}
 		return
 	}
-	if !errors.Is(err, want) || strings.Contains(err.Error(), "untrusted") {
+	if err == nil || !errors.Is(err, want) || strings.Contains(err.Error(), "untrusted") {
 		t.Fatal("expected a corrupt backup without input in the error")
 	}
 }
@@ -101,7 +110,7 @@ func TestCheckStagedHousekeepingReadFailure(t *testing.T) {
 
 	s := openForSavedViews(t)
 	err := checkStagedHousekeepingPrincipals(t.Context(), s.pool, "absent")
-	if !errors.Is(err, backup.ErrExportRead) || strings.Contains(err.Error(), "absent") {
+	if err == nil || !errors.Is(err, backup.ErrExportRead) || strings.Contains(err.Error(), "absent") {
 		t.Fatal("expected a safe read failure")
 	}
 }

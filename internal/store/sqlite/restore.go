@@ -149,6 +149,20 @@ type swapPlan struct {
 	after func(ctx context.Context, tx *sql.Tx, kept backup.KeepAccessResult) error
 }
 
+// checkSwapLocked checks the live minimum and the whole staging area before
+// any write, including the access tables that a swap can discard.
+func (s *Store) checkSwapLocked(ctx context.Context, staged string) error {
+	if err := s.checkSwapMinimumLocked(ctx); err != nil {
+		return err
+	}
+
+	if err := checkSwapHousekeeping(ctx, staged); err != nil {
+		return err
+	}
+
+	return s.checkSwapDevLocked(ctx, staged)
+}
+
 // swapStaged fences the staged file of plan, copies the control tables of
 // the live database into it, and swaps it live with one file rename. With
 // plan.keepAccess it keeps the current rows of the access tables first. The
@@ -185,20 +199,7 @@ func (s *Store) swapStaged(ctx context.Context, plan swapPlan) (backup.KeepAcces
 		}
 	}
 
-	// A binary below the minimum of the live database must not swap in a
-	// file that it built.
-	if minErr := s.checkSwapMinimumLocked(ctx); minErr != nil {
-		return backup.KeepAccessResult{}, minErr
-	}
-
-	// The check covers the whole staging area, also the access tables that
-	// a swap that keeps them does not take, and runs before any write to the
-	// staged file.
-	if checkErr := checkSwapHousekeeping(ctx, plan.staged); checkErr != nil {
-		return backup.KeepAccessResult{}, checkErr
-	}
-
-	if checkErr := s.checkSwapDevLocked(ctx, plan.staged); checkErr != nil {
+	if checkErr := s.checkSwapLocked(ctx, plan.staged); checkErr != nil {
 		return backup.KeepAccessResult{}, checkErr
 	}
 

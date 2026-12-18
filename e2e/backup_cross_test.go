@@ -261,32 +261,38 @@ func waitHousekeepingRefusal(t *testing.T, server *productionServer, id, backupI
 			t.Fatal("no restore refusal and audit entry")
 		case <-poll.C:
 		}
-		status, body := get(t, server.url, "/api/dustpan/v1/restores/"+id)
-		var doc struct {
-			ID          string          `json:"id"`
-			BackupID    string          `json:"backupID"`
-			Manifest    json.RawMessage `json:"manifest"`
-			State       string          `json:"state"`
-			Error       string          `json:"error"`
-			PreBackupID string          `json:"preBackupID"`
-		}
-		if status != http.StatusOK || json.Unmarshal([]byte(body), &doc) != nil {
-			t.Fatal("cannot read restore")
-		}
-		if doc.State == "checking" {
-			continue
-		}
-		if doc.ID != id || doc.BackupID != backupID || doc.Manifest != nil || doc.PreBackupID != "" {
-			t.Fatal("unexpected restore metadata")
-		}
-		if doc.State != "failed" || doc.Error != "backup data is corrupt" ||
-			strings.Contains(body, "untrusted-subject") {
-			t.Fatal("expected a corrupt backup before the pre-restore backup")
-		}
-		if hasHousekeepingRefusal(t, server, id, backupID) {
+		if housekeepingRestoreFailed(t, server, id, backupID) && hasHousekeepingRefusal(t, server, id, backupID) {
 			return
 		}
 	}
+}
+
+func housekeepingRestoreFailed(t *testing.T, server *productionServer, id, backupID string) bool {
+	t.Helper()
+
+	status, body := get(t, server.url, "/api/dustpan/v1/restores/"+id)
+	var doc struct {
+		ID          string          `json:"id"`
+		BackupID    string          `json:"backupID"`
+		Manifest    json.RawMessage `json:"manifest"`
+		State       string          `json:"state"`
+		Error       string          `json:"error"`
+		PreBackupID string          `json:"preBackupID"`
+	}
+	if status != http.StatusOK || json.Unmarshal([]byte(body), &doc) != nil {
+		t.Fatal("cannot read restore")
+	}
+	if doc.State == "checking" {
+		return false
+	}
+	if doc.ID != id || doc.BackupID != backupID || doc.Manifest != nil || doc.PreBackupID != "" {
+		t.Fatal("unexpected restore metadata")
+	}
+	if doc.State != "failed" || doc.Error != "backup data is corrupt" ||
+		strings.Contains(body, "untrusted-subject") {
+		t.Fatal("expected a corrupt backup before the pre-restore backup")
+	}
+	return true
 }
 
 func hasHousekeepingRefusal(t *testing.T, server *productionServer, id, backupID string) bool {
@@ -299,10 +305,17 @@ func hasHousekeepingRefusal(t *testing.T, server *productionServer, id, backupID
 		strings.Contains(body, "untrusted-subject") {
 		t.Fatal("invalid server audit response")
 	}
+	return checkHousekeepingAudit(t, page.Entries, id, backupID)
+}
+
+func checkHousekeepingAudit(t *testing.T, entries []auditListItem, id, backupID string) bool {
+	t.Helper()
+
 	prefix := "restore " + id + " of backup " + backupID
 	want := prefix + " failed before the swap. The live state, history and access tables did not change."
 	requests, count := 0, 0
-	for _, entry := range page.Entries {
+	for i := range entries {
+		entry := &entries[i]
 		if entry.Action != "server:restore" || !strings.Contains(entry.Object, id) {
 			continue
 		}

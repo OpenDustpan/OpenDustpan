@@ -11,7 +11,9 @@ import (
 // Defense in depth: a backup can bypass principal creation. Check each reserved
 // ID and each built-in row before the restore can use the grants of that ID.
 func checkStagedHousekeepingPrincipals(ctx context.Context, conn pgQuerier, staging string) error {
-	rows, queryErr := statementOf(`SELECT id, subject, kind, source, namespace, break_glass, deleted_at_ms IS NOT NULL
+	// Only NULL denotes the installation. A name lookup could hide a dangling ID.
+	rows, queryErr := statementOf(`SELECT id, subject, kind, source, namespace_id IS NOT NULL,
+       break_glass, deleted_at_ms IS NOT NULL
 FROM `+stagingTable(staging, backup.TablePrincipals)+`
 WHERE starts_with(id, 'prn-housekeeping-') OR source = 'builtin'`).query(ctx, conn)
 	if queryErr != nil {
@@ -27,8 +29,8 @@ WHERE starts_with(id, 'prn-housekeeping-') OR source = 'builtin'`).query(ctx, co
 
 	for rows.Next() {
 		var p principal.Principal
-		var deleted bool
-		scanErr := rows.Scan(&p.ID, &p.Subject, &p.Kind, &p.Source, &p.Namespace, &p.BreakGlass, &deleted)
+		var scoped, deleted bool
+		scanErr := rows.Scan(&p.ID, &p.Subject, &p.Kind, &p.Source, &scoped, &p.BreakGlass, &deleted)
 		if scanErr != nil {
 			return fmt.Errorf("read staged housekeeping principal: %w", backup.ErrExportRead)
 		}
@@ -37,7 +39,7 @@ WHERE starts_with(id, 'prn-housekeeping-') OR source = 'builtin'`).query(ctx, co
 		if !required[p.ID] {
 			return fmt.Errorf("unexpected staged housekeeping principal: %w", backup.ErrCorrupt)
 		}
-		if deleted || !principal.IsBuiltinHousekeeping(p) {
+		if scoped || deleted || !principal.IsBuiltinHousekeeping(p) {
 			return fmt.Errorf("invalid staged housekeeping principal %s: %w", p.ID, backup.ErrCorrupt)
 		}
 		delete(required, p.ID)
