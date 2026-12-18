@@ -14,8 +14,6 @@ import (
 // An empty token or a server URL with no host is refused before the bind: no
 // socket is made. A configuration that startHelper refuses stops and closes
 // the listener before this function returns: no connection is served.
-//
-// Nothing outside the tests calls startStepHelper yet.
 func (s stepIdentity) startStepHelper(sDir string, server *url.URL, token string) (*helperServer, error) {
 	// Fail closed: check the configuration before the socket exists.
 	if err := checkHelperTarget(server, token); err != nil {

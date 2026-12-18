@@ -636,6 +636,16 @@ SELECT namespace, stack_id, wrapper_id, ciphertext, created_at_ms
 FROM secret_keys
 WHERE namespace = ? AND stack_id = ?;
 
+-- name: GetSecretKeys :many
+-- One read of the keys of many scopes. The argument is a JSON array of
+-- [namespace, stack_id] pairs.
+SELECT namespace, stack_id, wrapper_id, ciphertext, created_at_ms
+FROM secret_keys
+WHERE (namespace, stack_id) IN (
+    SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]')
+    FROM json_each(sqlc.arg('scopes'))
+);
+
 -- name: ListSecretWrapperIDs :many
 SELECT DISTINCT wrapper_id
 FROM secret_keys
@@ -1051,6 +1061,13 @@ JOIN namespaces AS n ON n.name = w.namespace
 WHERE w.namespace = ? AND w.deleted_at_ms IS NULL
 ORDER BY w.name;
 
+-- name: ReadWorkspacesByID :many
+SELECT sqlc.embed(w), n.id AS namespace_id,
+       EXISTS (SELECT 1 FROM collection_members AS m WHERE m.unit_id = w.id AND m.namespace = w.namespace) AS in_collection
+FROM workspaces AS w
+JOIN namespaces AS n ON n.name = w.namespace
+WHERE w.id IN (SELECT value FROM json_each(sqlc.arg('ids'))) AND w.deleted_at_ms IS NULL;
+
 -- name: CountWorkspacePage :one
 -- The count of the live workspaces of a namespace whose name holds the
 -- search, for the total of a workspace page.
@@ -1117,6 +1134,14 @@ SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, output
        parent_version_id, base_version_id, claim_id
 FROM state_versions
 WHERE id = ?;
+
+-- name: GetStateVersions :many
+SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
+       force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
+       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size,
+       parent_version_id, base_version_id, claim_id
+FROM state_versions
+WHERE id IN (SELECT value FROM json_each(sqlc.arg('ids')));
 
 -- name: GetUploadVersion :one
 -- Check the capability before returning the namespace to the caller.

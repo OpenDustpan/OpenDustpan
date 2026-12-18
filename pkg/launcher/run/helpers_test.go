@@ -3,14 +3,17 @@ package run_test
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
@@ -21,6 +24,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/launcher"
+	"opendustpan.org/opendustpan/pkg/launcher/helper"
 	"opendustpan.org/opendustpan/pkg/launcher/run"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
 	"opendustpan.org/opendustpan/pkg/runner"
@@ -41,8 +45,12 @@ const (
 //   - pid-wait: print its own process ID, then wait until a signal ends it.
 //   - names: print the names of the variables of the environment, never
 //     their values.
+//   - helper-bad: send a line that is not a request to the helper socket, and
+//     print helper-closed when the launcher closes the connection.
 func stepProgram(mode string) {
 	switch mode {
+	case "helper-bad":
+		badHelperRequest()
 	case "pid-wait":
 		if _, err := fmt.Fprintf(os.Stdout, "pid=%d\n", os.Getpid()); err != nil {
 			return
@@ -77,6 +85,37 @@ func stepProgram(mode string) {
 		}
 	default:
 		sweepProgram(mode)
+	}
+}
+
+// badHelperRequest sends a line that is not a request to the helper socket of
+// the step, reads until the launcher closes the connection, and prints
+// helper-closed. It prints nothing when it cannot connect.
+func badHelperRequest() {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+
+	conn, err := helper.UnixDialer(ctx, os.Getenv(launcher.EnvHelperSocket))
+	if err != nil {
+		return
+	}
+
+	defer func() {
+		if cerr := conn.Close(); cerr != nil {
+			return
+		}
+	}()
+
+	if _, err = conn.Write([]byte("not a request\n")); err != nil {
+		return
+	}
+
+	if _, err = io.Copy(io.Discard, conn); err != nil {
+		return
+	}
+
+	if _, err = fmt.Fprintln(os.Stdout, "helper-closed"); err != nil {
+		return
 	}
 }
 
@@ -129,12 +168,17 @@ type fakeServer struct {
 	endAnswer *session.Response
 	// finishAnswer replaces the answer to the finish when it is not nil.
 	finishAnswer *session.Response
-	renewals     int
-	begun        []string
-	logs         map[string][][]byte
-	ends         map[string]protocol.StepEnd
-	finish       *protocol.Finish
-	finishes     int
+	// credentials answers the request for the credentials of a step when it
+	// is not nil. The default answer holds the token stubBearer.
+	credentials func(step string) *session.Response
+	// credentialCalls holds the step of each request for credentials.
+	credentialCalls []string
+	renewals        int
+	begun           []string
+	logs            map[string][][]byte
+	ends            map[string]protocol.StepEnd
+	finish          *protocol.Finish
+	finishes        int
 }
 
 func newFake(steps ...protocol.Step) *fakeServer {
@@ -146,8 +190,8 @@ func newFake(steps ...protocol.Step) *fakeServer {
 			Profile: "",
 		},
 		openAnswer: nil, renew: nil, begin: nil, logAnswer: nil, endAnswer: nil, finishAnswer: nil, renewals: 0,
-		begun: nil,
-		logs:  map[string][][]byte{}, ends: map[string]protocol.StepEnd{}, finish: nil, finishes: 0,
+		begun: nil, credentials: nil, credentialCalls: nil,
+		logs: map[string][][]byte{}, ends: map[string]protocol.StepEnd{}, finish: nil, finishes: 0,
 	}
 }
 
@@ -217,6 +261,8 @@ func (f *fakeServer) Do(_ context.Context, req *session.Request) (*session.Respo
 		}
 
 		return answer(200, &protocol.RenewResponse{ExpiresAt: time.Now(), Canceled: false, SessionOpen: false}), nil
+	case protocol.PathSessionCredentials:
+		return f.credentialsAnswer(req), nil
 	case protocol.PathSessionFinish:
 		f.finishes++
 		if f.finishAnswer != nil {
@@ -234,6 +280,31 @@ func (f *fakeServer) Do(_ context.Context, req *session.Request) (*session.Respo
 	default:
 		return f.step(req)
 	}
+}
+
+// credentialExpiry is the expiry of the job token that the fake server gives.
+func credentialExpiry() time.Time { return time.Date(2026, time.December, 1, 12, 0, 0, 0, time.UTC) }
+
+// stubBearer is the job token that the fake server gives to a tool step.
+func stubBearer() string { return "djt_FAKETOKEN0123456789" }
+
+// credentialsAnswer answers a request for the credentials of a step. The
+// caller holds the lock.
+func (f *fakeServer) credentialsAnswer(req *session.Request) *session.Response {
+	var cr protocol.CredentialsRequest
+	if !decode(req.Body, &cr) {
+		return refusal(400, protocol.ErrorInvalid)
+	}
+
+	f.credentialCalls = append(f.credentialCalls, cr.Step)
+
+	if f.credentials != nil {
+		return f.credentials(cr.Step)
+	}
+
+	return answer(200, &protocol.CredentialsResponse{
+		Token: stubBearer(), ExpiresAt: credentialExpiry(), Files: nil,
+	})
 }
 
 // runBegin runs the begin hook for req and returns its answer, or nil when
@@ -426,6 +497,25 @@ func noCapabilities() (runner.CapabilitySets, error) {
 	return runner.CapabilitySets{Permitted: 0, Effective: 0, Ambient: 0, NoNewPrivs: true}, nil
 }
 
+// shortSecretsDir returns a new memory volume directory with a short path: the
+// path of the helper socket in it must fit in a socket address.
+func shortSecretsDir(t *testing.T) string {
+	t.Helper()
+
+	dir := filepath.Join(os.TempDir(), "ds"+rand.Text()[:8])
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatalf("make the secrets directory: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if rmErr := os.RemoveAll(dir); rmErr != nil {
+			t.Errorf("remove the secrets directory: %v", rmErr)
+		}
+	})
+
+	return dir
+}
+
 // config returns the configuration of a run against f.
 func config(t *testing.T, f *fakeServer) runConfig {
 	t.Helper()
@@ -441,7 +531,7 @@ func config(t *testing.T, f *fakeServer) runConfig {
 		Logger:     slog.New(slog.NewTextHandler(messages, nil)),
 		Grace:      func(bool) time.Duration { return 2 * time.Second },
 		RenewEvery: 50 * time.Millisecond, ChunkSize: 0, FlushEvery: 50 * time.Millisecond, Retry: time.Millisecond,
-		Sleep: nil, StepState: store, Audit: audit, StepUser: nil, SecretsDir: t.TempDir(),
+		Sleep: nil, StepState: store, Audit: audit, StepUser: nil, SecretsDir: shortSecretsDir(t),
 		Capabilities: noCapabilities,
 	}
 

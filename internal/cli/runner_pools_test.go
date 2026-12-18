@@ -85,7 +85,7 @@ func TestRunnerPoolsList(t *testing.T) {
 			status:      403,
 			answer:      `{"message":"access denied","errorCode":"access.denied"}`,
 			output:      "",
-			errorText:   "access denied",
+			errorText:   "access denied: ask a site administrator for a grant on this object for the token, then run opendustpan runner pools list again",
 			extraOutput: "",
 		},
 		{
@@ -93,7 +93,7 @@ func TestRunnerPoolsList(t *testing.T) {
 			status:      404,
 			answer:      `{"message":"namespace not found","errorCode":"namespace.not-found"}`,
 			output:      "",
-			errorText:   "namespace not found",
+			errorText:   "namespace not found: check the namespace and the name in the command, then run opendustpan runner pools list again",
 			extraOutput: "",
 		},
 		{

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"slices"
 	"strconv"
@@ -326,7 +327,9 @@ type conformanceWalk struct {
 func walkConformanceTree(node any, base string, tokens []string, out *conformanceWalk) {
 	switch typed := node.(type) {
 	case map[string]any:
-		for key, child := range typed {
+		// Sorted keys: a seed must give the same path list on each run.
+		for _, key := range slices.Sorted(maps.Keys(typed)) {
+			child := typed[key]
 			childPath := base + "/" + escapeConformanceToken(key)
 			childTokens := append(append([]string(nil), tokens...), key)
 			out.paths = append(out.paths, childPath)
@@ -631,8 +634,9 @@ func checkAgreement(
 	t.Helper()
 	masked, err := workspace.MaskedPaths([]byte(state), marks)
 	// Fail closed: a state with an ambiguous mark is refused with ErrStateBound
-	// of the mark cause. The reveal must refuse every candidate path too. A
-	// depth or size refusal is not skipped: the generator makes no such state.
+	// of the mark cause. In the one-instance states of the generators, the
+	// reveal must refuse every candidate path too. A depth or size refusal is
+	// not skipped: the generator makes no such state.
 	if errors.Is(err, workspace.ErrStateBound) {
 		if !workspace.IsMarkBoundForTest(err) {
 			t.Fatalf("%s: masked paths refused for depth or size: %v; state %s", label, err, state)
@@ -660,7 +664,12 @@ func checkAgreement(
 }
 
 // checkRefusedAgreement runs every candidate path of a state that the masked
-// read refuses, and fails for each reveal that succeeds.
+// read refuses, and fails for each reveal that succeeds. It holds for a state
+// with one instance, which is the only shape that the generators make. A
+// reveal decides each instance on its own, so in a state with more than one
+// instance a reveal in an instance that has no ambiguous mark can answer
+// while the masked read refuses the whole state. This check does not claim
+// that case.
 func checkRefusedAgreement(
 	t *testing.T, label, state string, marks workspace.SensitiveMarks,
 ) agreementCount {
@@ -1187,7 +1196,9 @@ func randomAttributes(rng *rand.Rand) map[string]any {
 func collectRandomTokens(node any, prefix []string, out *[][]string) {
 	switch typed := node.(type) {
 	case map[string]any:
-		for key, child := range typed {
+		// Sorted keys: a seed must give the same token list on each run.
+		for _, key := range slices.Sorted(maps.Keys(typed)) {
+			child := typed[key]
 			next := append(append([]string(nil), prefix...), key)
 			*out = append(*out, next)
 			collectRandomTokens(child, next, out)
@@ -1987,5 +1998,46 @@ func TestIsAmbiguousWrapperPath(t *testing.T) {
 				t.Fatalf("got %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestRevealConformanceTokenOrderIsFixed proves that the walkers of the
+// conformance generators list the nodes of one tree in the same order each
+// time, so that a seed picks the same nodes on each run and a failing seed can
+// run again. A walk over a Go map gives a new order for each run.
+func TestRevealConformanceTokenOrderIsFixed(t *testing.T) {
+	t.Parallel()
+
+	tree := map[string]any{
+		"a": map[string]any{"x": 1, "y": []any{"p", "q", map[string]any{"m": 1, "n": 2, "o": 3}}, "z": 3},
+		"b": "leaf", "c": map[string]any{"k1": 1, "k2": 2, "k3": 3, "k4": 4}, "d": []any{"e", "f"},
+		"e": 5, "f": 6, "g": 7, "h": 8,
+	}
+
+	var first [][]string
+
+	collectRandomTokens(tree, nil, &first)
+
+	var firstWalk conformanceWalk
+
+	walkConformanceTree(tree, "", nil, &firstWalk)
+
+	for run := range 50 {
+		var again [][]string
+
+		collectRandomTokens(tree, nil, &again)
+
+		if !slices.EqualFunc(first, again, slices.Equal) {
+			t.Fatalf("collectRandomTokens run %d gave another order:\nrun 0: %v\nrun %d: %v", run, first, run, again)
+		}
+
+		var againWalk conformanceWalk
+
+		walkConformanceTree(tree, "", nil, &againWalk)
+
+		if !slices.Equal(firstWalk.paths, againWalk.paths) {
+			t.Fatalf("walkConformanceTree run %d gave another order:\nrun 0: %v\nrun %d: %v",
+				run, firstWalk.paths, run, againWalk.paths)
+		}
 	}
 }

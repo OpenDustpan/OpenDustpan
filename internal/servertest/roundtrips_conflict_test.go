@@ -116,8 +116,22 @@ func TestRoundTripsOfRestoreWithSwapConflict(t *testing.T) {
 	want := restoreModel().count(schema)
 
 	checkCount(t, "restore of "+size.name+" without the failed swap", counted(run.restore), want)
-	checkCount(t, "restore of "+size.name+" with one failed swap",
-		withoutTimerReads(withoutPrepares(run.restore)), want+swapRetryTrips)
+
+	// The test forces one failed swap. On a loaded machine, a transaction of
+	// the runner can end a later attempt in the same way, so the number of
+	// attempts is not fixed. Each failed attempt costs swapRetryTrips, so the
+	// expected count follows the number of attempts that the restore made.
+	attempts := swapAttempts(withoutPrepares(run.restore))
+	if attempts < 2 {
+		t.Fatalf(
+			"restore of %s made %d attempts of the swap, want at least 2: the forced conflict did not fail the swap",
+			size.name,
+			attempts,
+		)
+	}
+
+	checkCount(t, fmt.Sprintf("restore of %s with %d failed swaps", size.name, attempts-1),
+		withoutTimerReads(withoutPrepares(run.restore)), want+(attempts-1)*swapRetryTrips)
 }
 
 // forceSwapConflict holds a write lock on the durable operations table, and
@@ -289,4 +303,37 @@ func askForInstallationRow(ctx context.Context, tx pgx.Tx, live string) error {
 	}
 
 	return err
+}
+
+// TestSwapAttempts proves that swapAttempts counts each start of the swap
+// step, so that the restore count follows the number of failed attempts and
+// not a fixed number: a restore with three attempts has two failed swaps.
+func TestSwapAttempts(t *testing.T) {
+	t.Parallel()
+
+	start := roundTrip{kind: "query", sql: swapStartSQL + " AND true", frame: ""}
+	other := roundTrip{kind: "query", sql: "SELECT 1", frame: ""}
+	prepare := roundTrip{kind: "prepare", sql: swapStartSQL, frame: ""}
+
+	tests := []struct {
+		name  string
+		trips []roundTrip
+		want  int
+	}{
+		{name: "no trips", trips: nil, want: 0},
+		{name: "one attempt", trips: []roundTrip{other, start, other}, want: 1},
+		{name: "one failed swap", trips: []roundTrip{start, other, start, other}, want: 2},
+		{name: "two failed swaps", trips: []roundTrip{start, other, start, other, start}, want: 3},
+		{name: "a prepare is not an attempt", trips: withoutPrepares([]roundTrip{prepare, start}), want: 1},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := swapAttempts(tc.trips); got != tc.want {
+				t.Fatalf("swapAttempts = %d, want %d", got, tc.want)
+			}
+		})
+	}
 }

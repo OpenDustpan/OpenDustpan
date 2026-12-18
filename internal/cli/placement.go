@@ -98,7 +98,8 @@ func (p *placementAddFlags) body(fs *flag.FlagSet, command, usage string) (place
 	}
 
 	if err := p.check(); err != nil {
-		return placementRuleBody{}, argumentError(command, err.Error(), usage)
+		return placementRuleBody{}, fmt.Errorf("%w: %s: %w: run opendustpan %s %s again",
+			ErrInventoryArguments, command, err, command, usage)
 	}
 
 	out := placementRuleBody{
@@ -125,19 +126,21 @@ func (p *placementAddFlags) body(fs *flag.FlagSet, command, usage string) (place
 
 func (p *placementAddFlags) check() error {
 	if p.tool != collection.ToolPulumi && p.tool != collection.ToolOpenTofu {
-		return collection.ErrInvalidPlacementTool
+		return fmt.Errorf(
+			"--tool %q is not valid: %w: use pulumi or opentofu", p.tool, collection.ErrInvalidPlacementTool,
+		)
 	}
 	if _, err := collection.ParsePattern(p.project); err != nil {
-		return fmt.Errorf("project: %w", err)
+		return fmt.Errorf("--project is not valid: %w", err)
 	}
 	if _, err := collection.ParsePattern(p.stack); err != nil {
-		return fmt.Errorf("stack: %w", err)
+		return fmt.Errorf("--stack is not valid: %w", err)
 	}
 	// The collection is a stable ID or a name that the command resolves once
 	// against the collection list.
 	if !validCollectionID(p.collection) {
 		if _, err := collection.ParseName(p.collection); err != nil {
-			return fmt.Errorf("collection: %w", err)
+			return fmt.Errorf("--collection is not valid: %w", err)
 		}
 	}
 	return nil

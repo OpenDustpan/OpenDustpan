@@ -877,6 +877,8 @@ func ErrorClass(err error) string {
 		{ErrInvalid, "invalid"},
 		{ErrNotFound, "not_found"},
 		{ErrNoWork, "no_work"},
+		{namespace.ErrUnreachable, "database_unreachable"},
+		{namespace.ErrUnavailable, "database_unavailable"},
 		{context.DeadlineExceeded, "deadline"},
 		{context.Canceled, "context_canceled"},
 	}

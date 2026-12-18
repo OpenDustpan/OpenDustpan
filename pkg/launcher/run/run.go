@@ -161,6 +161,8 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 		identity:        stepIdentity{user: nil, self: launcher.Owner{UID: 0, GID: 0}, exe: childExe},
 		stepRoot:        "",
 		stepRootDir:     nil,
+		stepDirPath:     "",
+		helperDenials:   nil,
 		procFS:          os.DirFS("/proc"),
 		sandboxErr:      nil,
 		processIdent:    readProcessIdentity,
@@ -378,6 +380,13 @@ type phaseRun struct {
 	// stepRoot is the path of the step root, and stepRootDir its open handle.
 	stepRoot    string
 	stepRootDir *os.Root
+	// stepDirPath is the path of the directory of the step that runs, in the
+	// step root, or empty between two steps.
+	stepDirPath string
+	// helperDenials are the denials of the helper socket of the step that
+	// just ended. The steps of a phase run one after the other, so one field
+	// holds them.
+	helperDenials []protocol.HelperDenial
 	// procFS is /proc for the check of a started process. A test replaces it.
 	procFS fs.FS
 	// sandboxErr is the first failure that ends the launcher with

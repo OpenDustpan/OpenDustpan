@@ -122,8 +122,8 @@ The rules:
 - A stored provider can hold an issuer that the server now refuses, for
   example from an older version or a restored backup. The answer shows
   `issuerRefused: true` for it. That provider cannot sign a person in.
-  Disable it with `"enabled": false`, which always works, and make a new
-  provider with a new ID for the issuer.
+  Disable it with `"enabled": false`, which works with any stored value,
+  and make a new provider with a new ID for the issuer.
 - Disable a provider with `"enabled": false`. A disabled provider answers
   404 at the start of a sign-in. The disable also ends every active
   session of a person with a subject of the provider, and its audit entry
@@ -131,6 +131,14 @@ The rules:
   is in progress gets no session. The server deletes a provider only
   when no principal has a subject of its ID. Else the delete answers 409.
   So a provider that the server deletes has no session.
+- The server refuses to disable or delete the last enabled identity
+  provider while `signIn.localPassword.enabled` is `"false"`. The answer is
+  409 with the code `local-user.no-sign-in-path`, the server changes
+  nothing, and it writes an audit entry with the outcome `denied`. Else no
+  person could sign in. Set `signIn.localPassword.enabled` to `"true"` or
+  to `null` first, or add another identity provider. When the server
+  cannot read the providers or the setting, the change answers 503 with
+  `local-user.unavailable` and changes nothing.
 - A change from a console session needs a sign-in inside the token
   freshness window, as a new token does.
 

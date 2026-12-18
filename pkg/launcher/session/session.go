@@ -415,6 +415,33 @@ func (s *Session) BeginStep(ctx context.Context, step string) error {
 	return s.noContent(ctx, "begin the step", StepPath(protocol.PathSessionStepBegin, step, 0), nil)
 }
 
+// Credentials asks for the credentials of the step: its job token and the
+// credential files of its profile. The answer holds secrets: the caller must
+// mask them before it uses them.
+func (s *Session) Credentials(ctx context.Context, step string) (protocol.CredentialsResponse, error) {
+	var none protocol.CredentialsResponse
+
+	if err := checkStep(step); err != nil {
+		return none, err
+	}
+
+	resp, err := s.Post(ctx, protocol.PathSessionCredentials, protocol.CredentialsRequest{Step: step})
+	if err != nil {
+		return none, err
+	}
+
+	if err = check(resp, statusOK); err != nil {
+		return none, fmt.Errorf("get the credentials of the step: %w", err)
+	}
+
+	var cr protocol.CredentialsResponse
+	if err = json.Unmarshal(resp.Body, &cr); err != nil {
+		return none, fmt.Errorf("%w: the answer to the credentials request is not valid", ErrRefused)
+	}
+
+	return cr, nil
+}
+
 // EndStep records the end of the step.
 func (s *Session) EndStep(ctx context.Context, step string, end protocol.StepEnd) error {
 	if err := checkStep(step); err != nil {

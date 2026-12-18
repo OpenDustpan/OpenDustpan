@@ -115,7 +115,9 @@ func endCalls() []endCall {
 			job.StateFailed, durable.StateFailed,
 		},
 		{
-			"release", func(ctx context.Context, c job.Claimer, pc job.PhaseClaim) error { return c.Release(ctx, pc) },
+			"release", func(ctx context.Context, c job.Claimer, pc job.PhaseClaim) error {
+				return c.Release(ctx, pc, job.ReleaseGiveBack)
+			},
 			job.StateDispatched, durable.StatePending,
 		},
 	}
@@ -308,7 +310,10 @@ type takeover struct {
 // endOf returns the end of the claim c by kind.
 func endOf(c job.PhaseClaim, kind job.EndKind) *job.OperationEnd {
 	return &job.OperationEnd{
-		Claim: c.Claim, Kind: kind, Failure: durable.Failure{Message: "late", Final: true, RetryAfter: 0},
+		Claim:   c.Claim,
+		Kind:    kind,
+		Refusal: false,
+		Failure: durable.Failure{Message: "late", Final: true, RetryAfter: 0},
 	}
 }
 
@@ -539,7 +544,7 @@ func testClaimAudit(t *testing.T, h Harness) {
 
 	wroteNone("Renew")
 
-	if err := h.Claimer.Release(t.Context(), a.Claim); err != nil {
+	if err := h.Claimer.Release(t.Context(), a.Claim, job.ReleaseGiveBack); err != nil {
 		t.Fatalf("Release = %v", err)
 	}
 
