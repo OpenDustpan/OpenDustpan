@@ -381,7 +381,36 @@ func scopeAdminTofu(ctx context.Context, t *testing.T, env *e2e.Env, cli e2e.Ins
 func scopeNormalize(text, name string) string {
 	word := regexp.MustCompile(`\b` + regexp.QuoteMeta(name) + `\b`)
 
-	return word.ReplaceAllString(text, "WORKSPACE")
+	return word.ReplaceAllString(scopeDropTimingLines(text), "WORKSPACE")
+}
+
+// scopeTimingLine matches a whole line that the OpenTofu CLI prints only when
+// a call takes longer than the delay of the CLI. Such a line shows how long
+// the call took, not what the server answered. The lines come from OpenTofu
+// 1.12.12 (the newest pinned version):
+//
+//   - "Acquiring state lock. This may take a few moments..." and "Releasing
+//     state lock. This may take a few moments..." (internal/command/views,
+//     state_locker.go). The CLI prints them when the lock call or the unlock
+//     call takes longer than 400 ms (internal/command/clistate, state.go).
+//   - "<address>: Still creating... [10s elapsed]", and the same line for
+//     "Still modifying...", "Still destroying...", "Still reading...",
+//     "Still opening...", "Still renewing..." and "Still closing..."
+//     (internal/command/views, hook_ui.go). The CLI prints them on a timer.
+//
+// No other line is dropped.
+var scopeTimingLine = regexp.MustCompile(
+	`(?m)^(?:` +
+		`(?:Acquiring|Releasing) state lock\. This may take a few moments\.\.\.` +
+		`|[^\n]*: Still (?:creating|modifying|destroying|reading|opening|renewing|closing)\.\.\. \[[^\]\n]*elapsed\]` +
+		`)\r?\n?`,
+)
+
+// scopeDropTimingLines removes each whole line that the CLI prints by elapsed
+// time (see scopeTimingLine), so that two runs with the same answer from the
+// server compare equal even when one run was slower.
+func scopeDropTimingLines(text string) string {
+	return scopeTimingLine.ReplaceAllString(text, "")
 }
 
 // scopeWriterHiddenNoOracle proves the no-oracle rule for the writer on
@@ -884,6 +913,36 @@ func TestScopeNormalizeReplacesWholeWords(t *testing.T) {
 			`{"errors":[{"status":"404","title":"not found","detail":"workspace WORKSPACE not found"}]}`,
 		},
 		{"no use of the name", "backend body bb", "b", "backend body bb"},
+		{
+			"lock timing line",
+			"Acquiring state lock. This may take a few moments...\nError loading state: error creating workspace b: resource not found\n",
+			"b",
+			"Error loading state: error creating workspace WORKSPACE: resource not found\n",
+		},
+		{
+			"unlock timing line",
+			"Error: no state\nReleasing state lock. This may take a few moments...\n",
+			"b",
+			"Error: no state\n",
+		},
+		{
+			"elapsed timer line",
+			"null_resource.a: Still creating... [10s elapsed]\nError: failed\n",
+			"b",
+			"Error: failed\n",
+		},
+		{
+			"timing text inside a longer line stays",
+			"Error: Acquiring state lock. This may take a few moments... failed\n",
+			"b",
+			"Error: Acquiring state lock. This may take a few moments... failed\n",
+		},
+		{
+			"other lines stay",
+			"Error acquiring the state lock\nInfo: ID 1\n",
+			"b",
+			"Error acquiring the state lock\nInfo: ID 1\n",
+		},
 	}
 
 	for _, tt := range tests {
@@ -894,5 +953,33 @@ func TestScopeNormalizeReplacesWholeWords(t *testing.T) {
 				t.Fatalf("scopeNormalize(%q, %q) = %q, want %q", tt.text, tt.workspace, got, tt.want)
 			}
 		})
+	}
+}
+
+// TestScopeDropTimingLinesKeepsDifferences proves that dropping a timing line
+// does not hide a real difference: two outputs that differ by a timing line
+// compare equal, and two outputs that differ by any other line do not.
+func TestScopeDropTimingLinesKeepsDifferences(t *testing.T) {
+	t.Parallel()
+
+	const tail = "Error loading state: error creating workspace b: resource not found\n"
+
+	fast := scopeNormalize(tail, "b")
+	slow := scopeNormalize("Acquiring state lock. This may take a few moments...\n"+tail, "b")
+
+	if fast != slow {
+		t.Fatalf("timing line changed the comparison:\n--- fast ---\n%s\n--- slow ---\n%s", fast, slow)
+	}
+
+	other := scopeNormalize("Error loading state: workspace b is locked\n", "b")
+
+	if fast == other {
+		t.Fatalf("a different answer compared equal: %q", other)
+	}
+
+	withExtra := scopeNormalize("Warning: unrelated\n"+tail, "b")
+
+	if fast == withExtra {
+		t.Fatalf("an extra line compared equal: %q", withExtra)
 	}
 }
