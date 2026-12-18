@@ -14,7 +14,7 @@ const ReasonApprovalDefault = "the approval default added a requirement"
 // QueuedDefaults returns the gates after a recheck and reports an increase.
 // An incompatible change to a named requirement cannot reuse its signatures.
 func QueuedDefaults(j *Job, defaults []Gate) ([]Gate, bool, error) {
-	if !validQueuedPhase(j) || checkGates(defaults) != nil {
+	if j == nil || !validQueuedPhase(j) || checkGates(defaults) != nil {
 		return nil, false, ErrInvalid
 	}
 
