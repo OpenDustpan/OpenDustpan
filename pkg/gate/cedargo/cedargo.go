@@ -182,8 +182,9 @@ func (e *Engine) Evaluate(ctx context.Context, set gate.PolicySet, requests []ga
 
 // compiledSet is the Cedar policy set of a gate.PolicySet.
 type compiledSet struct {
-	policies *cedar.PolicySet
-	byID     map[cedar.PolicyID]gate.PolicyID
+	stateIndependent []gate.PolicyID
+	policies         *cedar.PolicySet
+	byID             map[cedar.PolicyID]gate.PolicyID
 	// refused holds the policies that the engine refuses. They are a
 	// diagnostic of each answer.
 	refused []gate.Diagnostic
@@ -198,7 +199,10 @@ func (cs *compiledSet) answer(r *gate.Request) (gate.Answer, error) {
 
 	_, diag := cedar.Authorize(cs.policies, entities, creq)
 
-	answer := gate.Answer{RequestID: r.ID, Matched: nil, Diagnostics: slices.Clone(cs.refused)}
+	answer := gate.Answer{
+		RequestID: r.ID, Matched: nil, Diagnostics: slices.Clone(cs.refused),
+		StateIndependent: slices.Clone(cs.stateIndependent),
+	}
 
 	for _, reason := range diag.Reasons {
 		if id, ok := cs.byID[reason.PolicyID]; ok {
@@ -223,9 +227,10 @@ func (cs *compiledSet) answer(r *gate.Request) (gate.Answer, error) {
 // gate.ErrInvalid for two policies with one ID.
 func (e *Engine) compileSet(ts *typedSchema, set gate.PolicySet) (*compiledSet, error) {
 	cs := &compiledSet{
-		policies: cedar.NewPolicySet(),
-		byID:     make(map[cedar.PolicyID]gate.PolicyID, len(set.Policies)),
-		refused:  nil,
+		stateIndependent: nil,
+		policies:         cedar.NewPolicySet(),
+		byID:             make(map[cedar.PolicyID]gate.PolicyID, len(set.Policies)),
+		refused:          nil,
 	}
 
 	hasLimit := false
@@ -248,6 +253,9 @@ func (e *Engine) compileSet(ts *typedSchema, set gate.PolicySet) (*compiledSet, 
 			continue
 		}
 
+		if c.stateIndependent {
+			cs.stateIndependent = append(cs.stateIndependent, p.ID)
+		}
 		cs.policies.Add(id, c.policy)
 	}
 

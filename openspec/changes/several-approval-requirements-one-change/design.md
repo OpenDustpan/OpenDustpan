@@ -33,7 +33,7 @@ The flow on main, which this change keeps:
 16. **The ports and the wiring of Part B.** This decision names the readers that decisions 11 and 12 need. It does not change their rules.
     - At save, the config service resolves each user name through the NEW port `gate.UserResolver`. The port is the NEW optional field `Users` of `ConfigServiceConfig`. The NEW type `userDirectory` in `pkg/dustpan/gateconfig.go` is its adapter over the principal store. With a nil port, a save that names a user fails with `gate.ErrUnavailable`. An unknown user fails the save with the NEW reason `ApproversUserMissing`. The API hides that reason from a caller without `server:read-principals`, as it hides a missing group. So a role of a namespace cannot learn which users exist.
     - At approval, `Approve` reads the ID of the subject through the NEW port `job.PrincipalIDs` (decision 11). The port is the NEW optional field `Principals` of `ServiceConfig`, and `jobGroups` in `pkg/dustpan/jobgroups.go` is its adapter. With a nil port, a gate with users holds no one.
-    - A gate with unit owners holds the NEW field `Scope`. `gatesOf` sets it from the chain: a requirement that names approvers is `default/<scope key>`, so it has exactly one scope (ADR 225 decision 4). `UnitOwnerReader` reads at that scope and the wider scopes. The NEW type `jobOwners` in the NEW file `pkg/dustpan/jobowners.go` is its adapter over the context store. A zero `Scope` on a gate with unit owners refuses the approval.
+    - A gate with unit owners holds the NEW field `Scope`. `gatesOf` sets it from the chain: a requirement that names approvers is `default/<scope key>`, so it has exactly one scope (ADR 225 decision 4). `UnitOwnerReader` reads at that scope and the wider scopes. The NEW type `jobOwners` in the NEW file `pkg/dustpan/jobowners.go` is its adapter over the context store. A zero `Scope` on a gate with unit owners refuses the approval. The adapter parses each string with objectcontext.ParseOwner and omits text owners. The port carries principal IDs or group names. This keeps the context and graph packages out of the launcher and the context package out of the SDK (ADR 272).
     - A `group:<name>` owner goes through the NEW port `job.GroupNames`, then through `GroupReader` by ID. `jobGroups` is its adapter. A missing group counts no one. A read error or a nil port refuses the approval. The name is read once, at the approval. The approval stores only the names of the gates in `For`, and no group name.
     - The job store keeps `users`, `userIds`, `unitOwners` and `scope` in `gateBody`. A scope key that does not parse fails the decode, so a gate never loses its scope in silence.
     - The jobs API shows `users` and `unitOwners` on each gate. `userIds` stays in the store only, as `groupIds` does.
@@ -93,7 +93,7 @@ type PrincipalIDs interface {
 type UnitOwnerReader interface {
     // UnitOwners returns the owners of the unit from the context at the scope
     // of the rule or wider.
-    UnitOwners(ctx context.Context, unit identity.Object, scope gate.Scope) ([]objectcontext.Owner, error)
+    UnitOwners(ctx context.Context, unit identity.Object, scope gate.Scope) ([]UnitOwner, error)
 }
 
 // GroupNames is NEW (Part B). It resolves the group of a "group:<name>"

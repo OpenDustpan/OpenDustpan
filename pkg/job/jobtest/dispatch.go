@@ -241,6 +241,33 @@ func testCancelFrozen(t *testing.T, h Harness) {
 	}
 }
 
+func cancelCases() []suiteCase {
+	return []suiteCase{
+		{"a cancel before dispatch leaves no runner operation", testCancelQueued},
+		{"a cancel of a dispatched job cancels its operation", testCancelDispatched},
+		{"a cancel of a running job requests the cancel of its operation", testCancelRunning},
+	}
+}
+
+// A queued job has no operation until dispatch. Cancel must not start one.
+func testCancelQueued(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	j := create(t, h, f, newJob(f.unit, job.OperationPlan, ""), nil)
+	assertState(t, h, j.ID, job.StateQueued)
+	cancelJob(t, h, f, j.ID)
+	got := jobOf(t, h, j.ID)
+	if got.State != job.StateCanceled || len(got.Phases) != 1 || got.Phases[0].Operation != "" {
+		t.Fatal("want a canceled plan job with no phase operation")
+	}
+
+	ops, err := h.Durable.List(t.Context(), durable.Filter{Kind: runnerKind(&j), States: nil, Limit: 1})
+	if err != nil || len(ops) != 0 {
+		t.Fatalf("runner operations after cancel = %d, %v, want none", len(ops), err)
+	}
+}
+
 func testCancelDispatched(t *testing.T, h Harness) {
 	t.Helper()
 

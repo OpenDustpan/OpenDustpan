@@ -53,6 +53,12 @@ const claimAttempts = 5
 // bound is only a guard: a poll never spins on one operation.
 const maxSkippedClaims = 64
 
+// pollCountLimit is the most matching candidates that one poll counts. The
+// count runs before each runner poll, so the limit keeps its cost bounded
+// when the queue is long. One poll adds at most pollCountLimit minus
+// maxSkippedClaims to the counter.
+const pollCountLimit = 1024
+
 // endTimeout is the time that the end of a claim has, from its start. The end
 // does not use the context of the request, so a runner that drops its
 // connection cannot stop it between steps.
@@ -114,6 +120,7 @@ type DurableClaimer struct {
 	// denialAudit receives the audit entry of a denied apply.
 	denialAudit DenialAuditor
 	observer    ClaimObserver
+	pollSkipped func(int64)
 	now         func() time.Time
 	log         *slog.Logger
 }
@@ -138,6 +145,12 @@ func WithClaimerLogger(logger *slog.Logger) ClaimerOption {
 			c.log = logger
 		}
 	}
+}
+
+// WithPollSkipCounter records the number of matching candidates after
+// the poll bound. Only runner polls need this count.
+func WithPollSkipCounter(add func(int64)) ClaimerOption {
+	return func(c *DurableClaimer) { c.pollSkipped = add }
 }
 
 // WithClaimObserver sets the observer that hears how many operations one Claim
@@ -184,7 +197,7 @@ func NewClaimer(
 ) *DurableClaimer {
 	c := &DurableClaimer{
 		jobs: jobs, operations: operations, namespaces: namespaces, gates: gates, applyGate: nil, denialAudit: nil,
-		now: time.Now, observer: NoopClaimObserver{}, log: slog.New(slog.DiscardHandler),
+		now: time.Now, observer: NoopClaimObserver{}, pollSkipped: nil, log: slog.New(slog.DiscardHandler),
 	}
 
 	for _, o := range opts {
@@ -239,36 +252,23 @@ func (c *DurableClaimer) Claim(ctx context.Context, req ClaimRequest) (Assignmen
 		return Assignment{}, claimError(fmt.Errorf("claim request: %w", err))
 	}
 
-	last := ""
-
-	for range maxSkippedClaims {
-		if err := ctx.Err(); err != nil {
-			return Assignment{}, fmt.Errorf("claim: %w", err)
-		}
-
-		op, err := c.operations.Claim(ctx, dreq)
-		if err != nil {
-			return Assignment{}, claimError(err)
-		}
-
-		a, ok, err := c.assign(ctx, &op)
-		if err != nil {
-			return Assignment{}, err
-		}
-
-		if ok {
-			return a, nil
-		}
-
-		last = string(op.ID)
-		c.logSkipped(ctx, &op)
+	// Take one snapshot before the first claim changes the queue. A poll
+	// can return the first assignment without examining the other candidates.
+	if c.pollSkipped == nil {
+		return c.claimNext(ctx, dreq)
 	}
 
-	// The bound is the only reason to count: a poll that ends on a claim, a
-	// context or a store error did not reach it.
-	c.recordSkipped(ctx, maxSkippedClaims, last)
+	n, err := c.operations.CountClaimable(ctx, dreq, pollCountLimit)
+	if err != nil {
+		c.log.WarnContext(ctx, "cannot count job poll candidates", slog.Any("error", err))
+		return c.claimNext(ctx, dreq)
+	}
 
-	return Assignment{}, claimError(fmt.Errorf("claim: %d operations skipped: %w", maxSkippedClaims, durable.ErrNoWork))
+	a, err := c.claimNext(ctx, dreq)
+	if n > maxSkippedClaims && (err == nil || errors.Is(err, durable.ErrNoWork)) {
+		c.pollSkipped(n - maxSkippedClaims)
+	}
+	return a, err
 }
 
 // Renew implements Claimer.
@@ -538,6 +538,40 @@ func (c *DurableClaimer) Block(
 	}
 
 	return fmt.Errorf("block job %s: %w", id, lastErr)
+}
+
+// claimNext tries up to maxSkippedClaims operations for one poll.
+func (c *DurableClaimer) claimNext(ctx context.Context, dreq durable.ClaimRequest) (Assignment, error) {
+	last := ""
+
+	for range maxSkippedClaims {
+		if err := ctx.Err(); err != nil {
+			return Assignment{}, fmt.Errorf("claim: %w", err)
+		}
+
+		op, err := c.operations.Claim(ctx, dreq)
+		if err != nil {
+			return Assignment{}, claimError(err)
+		}
+
+		a, ok, err := c.assign(ctx, &op)
+		if err != nil {
+			return Assignment{}, err
+		}
+
+		if ok {
+			return a, nil
+		}
+
+		last = string(op.ID)
+		c.logSkipped(ctx, &op)
+	}
+
+	// The bound is the only reason to count: a poll that ends on a claim, a
+	// context or a store error did not reach it.
+	c.recordSkipped(ctx, maxSkippedClaims, last)
+
+	return Assignment{}, claimError(fmt.Errorf("claim: %d operations skipped: %w", maxSkippedClaims, durable.ErrNoWork))
 }
 
 // requireApplyClaim denies the end of an apply phase without an accepted
