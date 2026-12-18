@@ -372,9 +372,14 @@ func checkKeptPrincipals(stagedNS map[string]bool, live accessRows) error {
 			return err
 		}
 
-		ns, err := accessString(row, nsIdx, backup.TablePrincipals, "namespace")
-		if err != nil {
-			return err
+		// A principal of the installation has a NULL namespace.
+		ns := ""
+
+		if row[nsIdx] != nil {
+			ns, err = accessString(row, nsIdx, backup.TablePrincipals, "namespace")
+			if err != nil {
+				return err
+			}
 		}
 
 		if ns != "" && !stagedNS[ns] {

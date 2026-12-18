@@ -111,7 +111,7 @@ func stageLocalPerson(t *testing.T, s *Store, staging string, breakGlass bool, h
 
 	_, err := s.pool.Exec(t.Context(), "INSERT INTO "+stagingTable(staging, "principals")+
 		" (id, subject, display_name, kind, source, created_at_ms, updated_at_ms, namespace, break_glass)"+
-		" VALUES ('prn-glass', 'glass', '', 'person', 'local', $1, $1, '', $2)", at, breakGlass)
+		" VALUES ('prn-glass', 'glass', '', 'person', 'local', $1, $1, NULL, $2)", at, breakGlass)
 	if err != nil {
 		t.Fatalf("stage the person: %v", err)
 	}

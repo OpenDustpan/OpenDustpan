@@ -58,7 +58,7 @@ func checkStagedTrustRules(ctx context.Context, conn *sql.DB, restoreAt time.Tim
 	const query = `SELECT r.id, r.namespace, r.name, r.issuer, r.audience, r.key_source, r.static_keys,
 r.conditions_json, r.principal_id, r.created_by, r.created_at_ms, r.revision, r.spiffe_id_pattern,
 COALESCE(r.bundle_id, ''),
-p.kind, p.namespace,
+p.kind, CAST(COALESCE(p.namespace, '') AS TEXT),
 COALESCE(p.deleted_at_ms, 0), p.id IS NOT NULL
 FROM trust_rules AS r LEFT JOIN principals AS p ON p.id = r.principal_id`
 

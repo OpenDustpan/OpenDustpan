@@ -1222,7 +1222,7 @@ CREATE TABLE principals (
     disabled_at_ms bigint,
     last_active_at_ms bigint DEFAULT 0 NOT NULL,
     last_sign_in_at_ms bigint,
-    namespace text DEFAULT ''::text NOT NULL,
+    namespace text,
     break_glass boolean DEFAULT false NOT NULL
 );
 
@@ -2921,6 +2921,9 @@ ALTER TABLE ONLY placement_rules
 
 ALTER TABLE ONLY principal_session_generations
     ADD CONSTRAINT principal_session_generations_principal_id_fkey FOREIGN KEY (principal_id) REFERENCES principals(id);
+
+ALTER TABLE ONLY principals
+    ADD CONSTRAINT principals_namespace_fkey FOREIGN KEY (namespace) REFERENCES namespaces(name);
 
 ALTER TABLE ONLY profile_open_sessions
     ADD CONSTRAINT profile_open_sessions_namespace_id_fkey FOREIGN KEY (namespace_id) REFERENCES namespaces(id);

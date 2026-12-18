@@ -168,7 +168,7 @@ const (
 const workingBreakGlassQueryTemplate = `SELECT COUNT(*) FROM %[1]s.principals p
 WHERE p.break_glass = 1
   AND p.kind = 'person'
-  AND p.namespace = ?2
+  AND p.namespace IS NULLIF(CAST(?2 AS TEXT), '')
   AND p.deleted_at_ms IS NULL
   AND p.disabled_at_ms IS NULL
   AND p.source = 'local'
@@ -239,7 +239,7 @@ const breakGlassNamespacesQuery = `SELECT DISTINCT p.namespace FROM %[1]s.princi
 WHERE p.break_glass = 1
   AND p.kind = 'person'
   AND p.deleted_at_ms IS NULL
-  AND p.namespace <> ''`
+  AND p.namespace IS NOT NULL`
 
 // breakGlassNamespaceScopes returns the namespaces of the schema that hold a
 // break-glass person, in no order. The schema is one of the fixed constants,
@@ -341,7 +341,7 @@ func (c writeCounter) CountWorkingInScope(ctx context.Context, ns namespace.Name
 	}
 
 	n, err := c.q.CountWorkingBreakGlassPrincipals(ctx, db.CountWorkingBreakGlassPrincipalsParams{
-		CreatedAtMs: codec.Millis(c.at), Namespace: string(ns), ObjectKind: objectKind,
+		AtMs: codec.Millis(c.at), Namespace: string(ns), ObjectKind: objectKind,
 	})
 	if err != nil {
 		return 0, fmt.Errorf("count working break-glass accounts: %w: %w", principal.ErrBreakGlassUnavailable, err)

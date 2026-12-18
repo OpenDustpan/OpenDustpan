@@ -59,7 +59,7 @@ func checkStagedTrustRules(ctx context.Context, pool pgQuerier, staging string, 
 
 	query := "SELECT r.id, r.namespace, r.name, r.issuer, r.audience, r.key_source, r.static_keys, " +
 		"r.conditions_json, r.principal_id, r.created_by, r.created_at_ms, r.revision, r.spiffe_id_pattern, " +
-		"COALESCE(r.bundle_id, ''), p.kind, p.namespace, " +
+		"COALESCE(r.bundle_id, ''), p.kind, COALESCE(p.namespace, ''), " +
 		"COALESCE(p.deleted_at_ms, 0), p.id IS NOT NULL FROM " + stagingTable(staging, backup.TableTrustRules) +
 		" AS r LEFT JOIN " + stagingTable(staging, backup.TablePrincipals) + " AS p ON p.id = r.principal_id"
 

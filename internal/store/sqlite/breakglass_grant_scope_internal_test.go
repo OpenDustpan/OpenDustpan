@@ -28,6 +28,12 @@ func TestWorkingBreakGlassCountIgnoresGrantsOfAnotherNamespace(t *testing.T) {
 		args  []any
 	}{
 		{
+			name: "the home namespace",
+			query: `INSERT INTO namespaces (name, primary_installation, failover_version, created_at_ms, id)
+				VALUES (?, 'eu-west', 1, 0, 'ns-grant-home')`,
+			args: []any{home},
+		},
+		{
 			name: "the person",
 			query: `INSERT INTO principals (id, subject, display_name, kind, source, created_at_ms, updated_at_ms,
 				namespace, break_glass, last_active_at_ms)

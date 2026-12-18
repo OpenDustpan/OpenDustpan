@@ -380,10 +380,19 @@ func checkKeptPrincipals(
 	defer rows.Close()
 
 	for rows.Next() {
-		var id, ns string
+		var (
+			id string
+			// A principal of the installation has a NULL namespace.
+			nsValue *string
+		)
 
-		if scanErr := rows.Scan(&id, &ns); scanErr != nil {
+		if scanErr := rows.Scan(&id, &nsValue); scanErr != nil {
 			return fmt.Errorf("check kept principals: %w", backup.ErrExportRead)
+		}
+
+		ns := ""
+		if nsValue != nil {
+			ns = *nsValue
 		}
 
 		if ns != "" && !stagedNS[ns] {

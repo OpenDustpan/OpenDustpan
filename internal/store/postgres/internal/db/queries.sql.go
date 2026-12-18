@@ -2132,7 +2132,7 @@ func (q *Queries) CountOpenUnmanagedScansOfTarget(ctx context.Context, arg Count
 const countOtherEnabledBreakGlassInScope = `-- name: CountOtherEnabledBreakGlassInScope :one
 SELECT COUNT(*) FROM principals o
 JOIN principals t ON t.id = $1
-WHERE o.id <> t.id AND o.namespace = t.namespace AND o.break_glass AND o.kind = 'person'
+WHERE o.id <> t.id AND o.namespace IS NOT DISTINCT FROM t.namespace AND o.break_glass AND o.kind = 'person'
   AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL
 `
 
@@ -2201,7 +2201,7 @@ WHERE deleted_at_ms IS NULL
   AND ($2::text = '' OR subject COLLATE "C" < $2::text)
   AND ($3::text = '' OR kind = $3::text)
   AND ($4::text = '' OR namespace = $4::text)
-  AND ($5::boolean = false OR namespace = '')
+  AND ($5::boolean = false OR namespace IS NULL)
   AND ($6::text = '' OR source = $6::text)
 `
 
@@ -2579,7 +2579,7 @@ func (q *Queries) CountSignInProvider(ctx context.Context, providerID string) (i
 
 const countSiteAdministrators = `-- name: CountSiteAdministrators :one
 SELECT COUNT(*) FROM principals p
-WHERE p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL AND p.namespace = '' AND p.kind = 'person'
+WHERE p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL AND p.namespace IS NULL AND p.kind = 'person'
   AND EXISTS (
     SELECT 1 FROM grants g
     WHERE g.role = $1 AND g.object_kind = 'installation' AND g.revoked_at_ms IS NULL
@@ -2745,7 +2745,7 @@ const countWorkingBreakGlassPrincipals = `-- name: CountWorkingBreakGlassPrincip
 SELECT COUNT(*) FROM principals p
 WHERE p.break_glass
   AND p.kind = 'person'
-  AND p.namespace = $1::text
+  AND p.namespace IS NOT DISTINCT FROM NULLIF($1::text, '')
   AND p.deleted_at_ms IS NULL
   AND p.disabled_at_ms IS NULL
   AND p.source = 'local'
@@ -3038,7 +3038,7 @@ SELECT $1, p.id, $2, $3, $4,
 FROM principals p
 JOIN temp_admins t ON t.principal_id = p.id
 WHERE p.id = $9 AND num_nulls(p.deleted_at_ms) = 1 AND p.disabled_at_ms IS NULL
-  AND p.kind = 'person' AND p.namespace = ''
+  AND p.kind = 'person' AND p.namespace IS NULL
   AND p.created_at_ms <= $5::bigint
   AND p.created_at_ms >= $5::bigint - $10::bigint
   AND t.expires_at_ms > $5::bigint
@@ -3462,7 +3462,8 @@ func (q *Queries) CreatePlacementRule(ctx context.Context, arg CreatePlacementRu
 
 const createPrincipal = `-- name: CreatePrincipal :execrows
 INSERT INTO principals (id, subject, display_name, kind, source, created_at_ms, updated_at_ms, namespace, break_glass)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+VALUES ($1, $2, $3, $4, $5,
+  $6, $7, NULLIF($8::text, ''), $9)
 ON CONFLICT DO NOTHING
 `
 
@@ -5275,10 +5276,10 @@ func (q *Queries) DeletePlacementRulesOfCollection(ctx context.Context, arg Dele
 
 const deletePrincipal = `-- name: DeletePrincipal :execrows
 UPDATE principals SET deleted_at_ms = $1
-WHERE principals.id = $2 AND principals.namespace = $3 AND num_nulls(principals.deleted_at_ms) = 1
+WHERE principals.id = $2 AND principals.namespace IS NOT DISTINCT FROM NULLIF($3::text, '') AND num_nulls(principals.deleted_at_ms) = 1
   AND (NOT principals.break_glass OR principals.disabled_at_ms IS NOT NULL OR EXISTS (
     SELECT 1 FROM principals o
-    WHERE o.id <> principals.id AND o.break_glass AND o.kind = 'person' AND o.namespace = principals.namespace
+    WHERE o.id <> principals.id AND o.break_glass AND o.kind = 'person' AND o.namespace IS NOT DISTINCT FROM principals.namespace
       AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL
   ))
 `
@@ -5918,7 +5919,7 @@ UPDATE principals SET disabled_at_ms = $1::bigint,
 WHERE principals.id = $2 AND principals.deleted_at_ms IS NULL AND principals.disabled_at_ms IS NULL
   AND (NOT principals.break_glass OR EXISTS (
     SELECT 1 FROM principals o
-    WHERE o.id <> principals.id AND o.break_glass AND o.kind = 'person' AND o.namespace = principals.namespace
+    WHERE o.id <> principals.id AND o.break_glass AND o.kind = 'person' AND o.namespace IS NOT DISTINCT FROM principals.namespace
       AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL
   ))
 `
@@ -5950,7 +5951,7 @@ UPDATE principals SET disabled_at_ms = $1::bigint,
 WHERE principals.id = $2 AND principals.deleted_at_ms IS NULL AND principals.disabled_at_ms IS NULL
   AND (NOT principals.break_glass OR EXISTS (
     SELECT 1 FROM principals o
-    WHERE o.id <> principals.id AND o.break_glass AND o.kind = 'person' AND o.namespace = principals.namespace
+    WHERE o.id <> principals.id AND o.break_glass AND o.kind = 'person' AND o.namespace IS NOT DISTINCT FROM principals.namespace
       AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL
   ))
 `
@@ -8203,7 +8204,7 @@ func (q *Queries) GetDurableSchedule(ctx context.Context, name string) (DurableS
 }
 
 const getExchangePrincipal = `-- name: GetExchangePrincipal :one
-SELECT kind, namespace, COALESCE(deleted_at_ms, 0) AS deleted_at_ms, COALESCE(disabled_at_ms, 0) AS disabled_at_ms
+SELECT kind, COALESCE(namespace, '')::text AS namespace, COALESCE(deleted_at_ms, 0) AS deleted_at_ms, COALESCE(disabled_at_ms, 0) AS disabled_at_ms
 FROM principals
 WHERE id = $1
 FOR SHARE
@@ -10672,7 +10673,7 @@ func (q *Queries) GetPlacementRule(ctx context.Context, arg GetPlacementRulePara
 }
 
 const getPrincipal = `-- name: GetPrincipal :one
-SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, p.namespace,
+SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, COALESCE(p.namespace, '')::text AS namespace,
   p.break_glass,
   (SELECT COUNT(*) FROM group_members m WHERE m.principal_id = p.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS group_count
 FROM principals p WHERE p.id = $1 AND p.deleted_at_ms IS NULL
@@ -10712,7 +10713,7 @@ func (q *Queries) GetPrincipal(ctx context.Context, id string) (GetPrincipalRow,
 }
 
 const getPrincipalBySubject = `-- name: GetPrincipalBySubject :one
-SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, p.namespace,
+SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, COALESCE(p.namespace, '')::text AS namespace,
   p.break_glass,
   (SELECT COUNT(*) FROM group_members m WHERE m.principal_id = p.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS group_count
 FROM principals p WHERE p.subject COLLATE "C" = $1::text AND p.deleted_at_ms IS NULL
@@ -10752,7 +10753,7 @@ func (q *Queries) GetPrincipalBySubject(ctx context.Context, subject string) (Ge
 }
 
 const getPrincipalNamespace = `-- name: GetPrincipalNamespace :one
-SELECT namespace FROM principals WHERE id = $1 AND deleted_at_ms IS NULL
+SELECT COALESCE(namespace, '')::text AS namespace FROM principals WHERE id = $1 AND deleted_at_ms IS NULL
 `
 
 // The namespace of a current principal: empty for a principal of the
@@ -12605,7 +12606,7 @@ func (q *Queries) GetTrustRule(ctx context.Context, arg GetTrustRuleParams) (Get
 }
 
 const getTrustRulePrincipal = `-- name: GetTrustRulePrincipal :one
-SELECT kind, namespace, COALESCE(deleted_at_ms, 0) AS deleted_at_ms
+SELECT kind, COALESCE(namespace, '')::text AS namespace, COALESCE(deleted_at_ms, 0) AS deleted_at_ms
 FROM principals
 WHERE id = $1
 FOR SHARE
@@ -17456,11 +17457,11 @@ func (q *Queries) ListBlobPurgesAfter(ctx context.Context, arg ListBlobPurgesAft
 }
 
 const listBreakGlassNamespaceScopes = `-- name: ListBreakGlassNamespaceScopes :many
-SELECT DISTINCT p.namespace FROM principals p
+SELECT DISTINCT COALESCE(p.namespace, '')::text AS namespace FROM principals p
 WHERE p.break_glass
   AND p.kind = 'person'
   AND p.deleted_at_ms IS NULL
-  AND p.namespace <> ''
+  AND p.namespace IS NOT NULL
 `
 
 // The namespaces that hold a break-glass person: the scopes that the
@@ -18621,7 +18622,7 @@ func (q *Queries) ListGroupMappings(ctx context.Context, arg ListGroupMappingsPa
 }
 
 const listGroupMembers = `-- name: ListGroupMembers :many
-SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, p.namespace,
+SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, COALESCE(p.namespace, '')::text AS namespace,
   p.break_glass,
   (SELECT COUNT(*) FROM group_members o WHERE o.principal_id = p.id AND o.removed_at_ms IS NULL AND o.state = 'active') AS group_count,
   m.added_at_ms, m.source AS member_source, m.source_id AS member_source_id, m.state AS member_state,
@@ -21326,7 +21327,7 @@ func (q *Queries) ListPlacementRulesOfCollection(ctx context.Context, arg ListPl
 }
 
 const listPrincipals = `-- name: ListPrincipals :many
-SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, p.namespace,
+SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, COALESCE(p.namespace, '')::text AS namespace,
   p.break_glass,
   (SELECT COUNT(*) FROM group_members m WHERE m.principal_id = p.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS group_count
 FROM principals p
@@ -21336,7 +21337,7 @@ WHERE p.deleted_at_ms IS NULL
   AND ($3::text = '' OR p.subject COLLATE "C" < $3::text)
   AND ($4::text = '' OR p.kind = $4::text)
   AND ($5::text = '' OR p.namespace = $5::text)
-  AND ($6::boolean = false OR p.namespace = '')
+  AND ($6::boolean = false OR p.namespace IS NULL)
   AND ($7::text = '' OR p.source = $7::text)
 ORDER BY p.subject COLLATE "C"
 LIMIT $8
@@ -26503,7 +26504,7 @@ UPDATE principals AS p SET disabled_at_ms = $1::bigint, updated_at_ms = $1::bigi
 WHERE p.id = $2::text AND p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL
   AND (NOT p.break_glass OR EXISTS (
     SELECT 1 FROM principals o
-    WHERE o.id <> p.id AND o.break_glass AND o.kind = 'person' AND o.namespace = p.namespace
+    WHERE o.id <> p.id AND o.break_glass AND o.kind = 'person' AND o.namespace IS NOT DISTINCT FROM p.namespace
       AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL))
 `
 
@@ -26709,7 +26710,7 @@ UPDATE principals AS p SET disabled_at_ms = $1::bigint
 WHERE p.id = $2::text AND p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL
   AND (NOT p.break_glass OR EXISTS (
     SELECT 1 FROM principals o
-    WHERE o.id <> p.id AND o.break_glass AND o.kind = 'person' AND o.namespace = p.namespace
+    WHERE o.id <> p.id AND o.break_glass AND o.kind = 'person' AND o.namespace IS NOT DISTINCT FROM p.namespace
       AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL))
 `
 
@@ -26741,7 +26742,7 @@ WHERE principal_id = $2::text AND removed_at_ms IS NULL
     WHERE t.id = $2::text AND t.break_glass AND t.deleted_at_ms IS NULL AND t.disabled_at_ms IS NULL
       AND NOT EXISTS (
         SELECT 1 FROM principals o
-        WHERE o.id <> t.id AND o.break_glass AND o.kind = 'person' AND o.namespace = t.namespace
+        WHERE o.id <> t.id AND o.break_glass AND o.kind = 'person' AND o.namespace IS NOT DISTINCT FROM t.namespace
           AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL))
 `
 
@@ -26773,7 +26774,7 @@ WHERE subject_kind = 'principal' AND subject_id = $3::text AND revoked_at_ms IS 
     WHERE t.id = $3::text AND t.break_glass AND t.deleted_at_ms IS NULL AND t.disabled_at_ms IS NULL
       AND NOT EXISTS (
         SELECT 1 FROM principals o
-        WHERE o.id <> t.id AND o.break_glass AND o.kind = 'person' AND o.namespace = t.namespace
+        WHERE o.id <> t.id AND o.break_glass AND o.kind = 'person' AND o.namespace IS NOT DISTINCT FROM t.namespace
           AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL))
 `
 
@@ -26807,7 +26808,7 @@ WHERE principal_id = $2::text AND revoked_at_ms IS NULL AND disabled_at_ms IS NU
     WHERE t.id = $2::text AND t.break_glass AND t.deleted_at_ms IS NULL AND t.disabled_at_ms IS NULL
       AND NOT EXISTS (
         SELECT 1 FROM principals o
-        WHERE o.id <> t.id AND o.break_glass AND o.kind = 'person' AND o.namespace = t.namespace
+        WHERE o.id <> t.id AND o.break_glass AND o.kind = 'person' AND o.namespace IS NOT DISTINCT FROM t.namespace
           AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL))
 `
 
@@ -29812,7 +29813,7 @@ func (q *Queries) UpdatePlacementRuleContent(ctx context.Context, arg UpdatePlac
 
 const updatePrincipal = `-- name: UpdatePrincipal :execrows
 UPDATE principals SET display_name = $1, updated_at_ms = $2
-WHERE id = $3 AND namespace = $4 AND num_nulls(deleted_at_ms) = 1
+WHERE id = $3 AND namespace IS NOT DISTINCT FROM NULLIF($4::text, '') AND num_nulls(deleted_at_ms) = 1
 `
 
 type UpdatePrincipalParams struct {

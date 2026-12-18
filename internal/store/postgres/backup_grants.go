@@ -34,7 +34,7 @@ func checkStagedNamespacePrincipalMemberships(
 	query := "SELECT m.group_id, m.principal_id " +
 		"FROM " + stagingTable(staging, backup.TableGroupMembers) + " AS m " +
 		"JOIN " + stagingTable(staging, backup.TablePrincipals) + " AS p ON p.id = m.principal_id " +
-		"WHERE p.namespace <> ''"
+		"WHERE p.namespace IS NOT NULL"
 
 	rows, err := statementOf(query).query(ctx, pool)
 	if err != nil {
@@ -96,13 +96,13 @@ type stagedGrantRow struct {
 // the database at all.
 func checkStagedNamespacePrincipalGrants(ctx context.Context, pool pgQuerier, staging string) error {
 	query := "SELECT g.id, g.subject, g.object, g.namespace, g.target, " +
-		"COALESCE(s.namespace, w.namespace, c.namespace, '') AS target_namespace, p.namespace " +
+		"COALESCE(s.namespace, w.namespace, c.namespace, '') AS target_namespace, COALESCE(p.namespace, '') " +
 		"FROM " + stagingTable(staging, backup.TableGrants) + " AS g " +
 		"JOIN " + stagingTable(staging, backup.TablePrincipals) + " AS p ON p.id = g.subject_id " +
 		"LEFT JOIN " + stagingTable(staging, "stacks") + " AS s ON g.target = 'unit:' || s.id " +
 		"LEFT JOIN " + stagingTable(staging, "workspaces") + " AS w ON g.target = 'unit:' || w.id " +
 		"LEFT JOIN " + stagingTable(staging, "collections") + " AS c ON g.target = 'collection:' || c.id " +
-		"WHERE g.subject_kind = $1 AND p.namespace <> ''"
+		"WHERE g.subject_kind = $1 AND p.namespace IS NOT NULL"
 
 	rows, err := statementOf(query).query(ctx, pool, string(access.SubjectPrincipal))
 	if err != nil {

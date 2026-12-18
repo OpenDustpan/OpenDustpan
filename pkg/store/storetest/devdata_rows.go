@@ -114,7 +114,7 @@ func DevPrincipalRow(id, subject string) map[string]any {
 	return map[string]any{
 		"id": id, "subject": subject, "display_name": "", "kind": "person", "source": "local",
 		"created_at_ms": 1, "updated_at_ms": 1, "deleted_at_ms": nil, "disabled_at_ms": nil,
-		"last_active_at_ms": 0, "last_sign_in_at_ms": nil, "namespace": "", "break_glass": false,
+		"last_active_at_ms": 0, "last_sign_in_at_ms": nil, "namespace": nil, "break_glass": false,
 	}
 }
 

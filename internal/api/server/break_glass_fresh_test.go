@@ -1103,9 +1103,20 @@ func plantBreakGlassRecord(t *testing.T, f accessFixture, id, kind, namespace st
 		}
 	})
 
+	// The column namespace is a foreign key: NULL is the installation, and a
+	// name needs its row.
+	if namespace != "" {
+		const nsQuery = `INSERT OR IGNORE INTO namespaces (name, primary_installation, failover_version, created_at_ms, id)
+			VALUES (?, 'eu-west', 1, 0, ?)`
+
+		if _, execErr := conn.ExecContext(t.Context(), nsQuery, namespace, "ns-"+namespace); execErr != nil {
+			t.Fatalf("plant namespace %q: %v", namespace, execErr)
+		}
+	}
+
 	const query = `INSERT INTO principals
 		(id, subject, display_name, kind, source, created_at_ms, updated_at_ms, namespace, break_glass)
-		VALUES (?, ?, '', ?, 'local', 0, 0, ?, 1)`
+		VALUES (?, ?, '', ?, 'local', 0, 0, NULLIF(?, ''), 1)`
 
 	if _, execErr := conn.ExecContext(t.Context(), query, id, id, kind, namespace); execErr != nil {
 		t.Fatalf("plant break-glass record %q: %v", id, execErr)
