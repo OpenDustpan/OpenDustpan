@@ -91,42 +91,64 @@ The GitHub adapter answers `https://github.com/<owner>/<name>.git` for the API a
 ### `internal/gitfetch` (new)
 
 ```go
+// ErrConnection: no answer from the Git host, with one text for every cause.
+var ErrConnection error
+
 // Connections opens a forge connection; *forge.Service implements it.
 type Connections interface {
 	Open(ctx context.Context, e audit.Entry, ns namespace.Name, id string) (forge.Forge, error)
 }
 
+// Namespaces reads a namespace, for the fence of an audit entry.
+type Namespaces interface {
+	GetNamespace(ctx context.Context, name namespace.Name) (namespace.Namespace, error)
+}
+
+// Auditor appends an audit entry; the audit store implements it.
+type Auditor interface {
+	Append(ctx context.Context, fence namespace.Fence, e audit.Entry) (audit.Entry, error)
+}
+
 type Config struct {
 	Connections Connections
-	Namespaces  Namespaces // GetNamespace: the fence of an audit entry
-	Audit       audit.Store
+	Namespaces  Namespaces
+	Audit       Auditor
 	Rules       egress.Rules
 	TLS         tlspolicy.Policy
 	RootCAs     *x509.CertPool // nil means the system roots
+	Resolver    *net.Resolver  // nil means the system resolver; a test sets it
 	Timeout     time.Duration  // the whole fetch; zero means 30 minutes
 	IdleTimeout time.Duration  // zero means gitwire.DefaultIdleTimeout
+	MaxPack     int64          // bytes; zero means source.MaxPack
 	Now         func() time.Time
 	AuditLost   func() // counts an audit entry that the adapter could not write
+	Logger      *slog.Logger // gets the cause of a failed connection
 }
 
-// ErrInvalid (source): a nil dependency or a negative time.
+// source.ErrInvalid (pkg/source): a nil dependency, a negative time or a
+// negative byte limit.
 func New(cfg Config) (*Adapter, error)
+
+func (a *Adapter) CloseIdleConnections()
 
 // For returns the Fetcher of one caller. e holds who asks and why; the
 // adapter uses it for the audit entry of a refusal.
 func (a *Adapter) For(e audit.Entry) *Fetcher
 
 // Fetch implements source.Fetcher.Fetch.
-//   source.ErrInvalid (pkg/source): a request that fails Request.Validate.
+//   source.ErrInvalid (pkg/source): a request that fails Request.Validate,
+//     or an entry of the caller that cannot make a valid denial entry.
 //   source.ErrFetchFailed: the connection, the repository or the commit is
-//     not there or not given, the Git host does not support the fetch, or
-//     it answered a redirect.
-//   source.ErrTooLarge: the pack is above source.MaxPack.
-//   any other error can pass, and the durable fetch retries it.
+//     not there or not given, the Git host does not support the fetch, it
+//     answered a redirect, or the rules refuse the address as it is written.
+//   source.ErrTooLarge: the pack is above the limit.
+//   any other error can pass, and the durable fetch retries it:
+//     ErrConnection, a status such as 429 or 500, gitwire.ErrStalled, the
+//     deadline, and an error of the writer.
 func (f *Fetcher) Fetch(ctx context.Context, r source.Request, w io.Writer) (int64, string, error)
 ```
 
-The audit entry of a refusal has the action `source:fetch`, the kind `security`, the outcome `denied`, the namespace of the request, the connection as the object ID, and a reason that names the class: `address-refused` or `redirect`. It holds no credential and no part of an answer of the Git host.
+The audit entry of a refusal has the action `source:fetch`, the kind `security`, the outcome `denied`, the namespace of the request, the connection as the object ID, a reason that names the class (`address-refused` or `redirect`), and one change with the key `host` and the host of the repository address as it is written. It holds no credential, no address that a name resolved to and no part of an answer of the Git host. The write of an entry has a limit of 10 seconds of its own.
 
 ## Layers (defense in depth)
 
@@ -145,6 +167,8 @@ The attacker controls the repository of a code location (a namespace member), th
 | 9 | The outbound address rules at dial | `egresshttp` through `gitfetch` | a name that resolves to a loopback, private, link-local, metadata or mapped address; a numeric host form | resolver table: each refused range, with an audit entry |
 | 10 | No redirect in the HTTP client | `egresshttp` through `gitfetch` | a redirect to any address | redirect test with an audit entry |
 | 11 | The token only for the git address | `gitfetch` | a repository URL of another host or another repository with the token of the connection | table of URLs: no token is asked for or sent |
+| 12 | The text of an error | `gitfetch` | a Git host that repeats the token in its message, and a network error that names an address | a host that repeats the token; a connection that the network resets in the pack |
+| 13 | The check of the denial entry before the fetch | `gitfetch` | a fetch that the adapter could not audit | an entry of the caller with no subject: no request leaves |
 
 Each layer stops its attack alone. Layers 2, 3 and 10 overlap on purpose, and so do 1, 2 and 11.
 
@@ -158,7 +182,11 @@ Each layer stops its attack alone. Layers 2, 3 and 10 overlap on purpose, and so
 
 ## Risks
 
-- A Git host that serves only protocol version 0 or 1 fails with a reason that says so. D1 accepts this.
+- A Git host that serves only protocol version 0 or 1 fails with a reason that says so. D1 accepts this. The tests run against `git http-backend` only. The behavior of each hosted Git service is not measured here.
+- A public repository of another account on the Git host of an app connection, given as a URL, is the git address of a repository that the installation cannot read. The forge answers `ErrNotFound` and the fetch fails. D4 accepts this: the address is on the host of the connection, so it gets the token or nothing.
+- Each attempt of a durable fetch of a refused address writes one denial entry. The number of attempts of an operation bounds them. The worker change decides whether the shared denial limiter applies.
+- A name with several addresses: the dialer skips a refused address and can connect to an allowed one. No connection opens to a refused address. When the allowed address does not answer, the error of the dialer is not the refusal, and no denial entry is written.
+- The client asks for a commit by its ID. A Git host can give a commit that no branch of the repository reaches, for example a commit of a fork on a host that shares objects between forks. The job start resolves and stores the commit, and this change does not check how the commit relates to the ref.
 - The interop tests need the program `git`. They skip on a machine with none. CI has git.
 - Nothing calls the adapter until the worker change, which also makes it in the server with the rules of the Git hosts. Until then a reader of the code can see the adapter and its tests, and no job uses it.
 - A refusal of the address rules answers at once, and a failed connection can take longer. A person who measures the time of a job could tell the two apart. The reason text does not, and the audit entry tells an administrator about each refusal.
