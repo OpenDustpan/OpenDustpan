@@ -114,8 +114,9 @@ func (t *workspaceClaimTx) Touches(ctx context.Context) ([]workspace.ClaimTouch,
 		}
 
 		touch := workspace.ClaimTouch{
-			Version: workspace.StateVersionID(rows[i].VersionID), Serial: rows[i].Serial, Addresses: addresses,
-			All: rows[i].AllAddresses != 0,
+			Version: workspace.StateVersionID(rows[i].VersionID), FinalizedAt: codec.FromMillis(rows[i].FinalizedAtMs),
+			Addresses: addresses,
+			All:       rows[i].AllAddresses != 0,
 		}
 
 		// A damaged row fails the read, so the touched-base check fails
@@ -460,10 +461,10 @@ func (s *Store) AddClaimTouch(
 		touch.Addresses = []string{}
 	}
 
-	// Defense in depth: the registry builds each touch with a version, a
-	// serial and its addresses. This check stays so that a new caller of the
-	// store cannot record a touch that the read refuses, and the schema checks
-	// the version and the serial again.
+	// Defense in depth: the registry builds each touch with a version, the
+	// finalize time of that version and its addresses. This check stays so
+	// that a new caller of the store cannot record a touch that the read
+	// refuses, and the schema checks the version and the time again.
 	if err := workspace.ValidateClaimTouch(&touch); err != nil {
 		return err
 	}
@@ -482,8 +483,9 @@ func (s *Store) AddClaimTouch(
 		}
 
 		return q.InsertWorkspaceClaimTouch(ctx, db.InsertWorkspaceClaimTouchParams{
-			WorkspaceID: ws.String(), VersionID: touch.Version.String(), Addresses: text, Serial: touch.Serial,
-			AllAddresses: codec.Flag(touch.All),
+			WorkspaceID: ws.String(), VersionID: touch.Version.String(), Addresses: text,
+			FinalizedAtMs: codec.Millis(touch.FinalizedAt),
+			AllAddresses:  codec.Flag(touch.All),
 		})
 	})
 }

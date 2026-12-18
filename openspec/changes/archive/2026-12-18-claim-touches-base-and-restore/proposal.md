@@ -17,11 +17,11 @@ Evidence on main:
 
 ## What Changes
 
-- A touch carries the serial of its version (`ClaimTouch.Serial`) and a flag for a touch of every address (`ClaimTouch.All`). `ClaimStore.AddClaimTouch` takes a `ClaimTouch`. `NoteCommitted` takes the committed state version, so the touch gets its serial. NEW columns `serial` and `all_addresses` of `workspace_claim_touches` in the baseline of each dialect, and in the backup column lists.
-- The touched-base check counts a touch only after the base: a touch of another version whose serial is not below the serial of the base. A touch of the same serial as the base counts, so two versions of one serial fail closed.
+- A touch carries the finalize time of its version (`ClaimTouch.FinalizedAt`) and a flag for a touch of every address (`ClaimTouch.All`). `ClaimStore.AddClaimTouch` takes a `ClaimTouch`. `NoteCommitted` takes the committed state version and reads it again, so the touch gets the time that the store stamped. NEW columns `finalized_at_ms` and `all_addresses` of `workspace_claim_touches` in the baseline of each dialect, and in the backup column lists.
+- The touched-base check counts a touch only after the base: a touch of another version that was not finalized before the base. A touch with the finalize time of the base counts, and so does each touch for a base with no finalize time, so an order that the store cannot prove fails closed. The serial does not order the versions: a forced upload and the restore of an older version commit a lower serial.
 - A touch of every address refuses each address.
-- `ValidateClaimTouch` refuses a touch with no version, a negative serial, no address, or a touch of every address that names an address. The memory store and both SQL stores check it on write, and the SQL stores check it on read, so a damaged row fails the registration.
-- The registry checks that the version store returned the base of the workspace before it uses the serial.
+- `ValidateClaimTouch` refuses a touch with no version, no finalize time, no address, or a touch of every address that names an address. The memory store and both SQL stores check it on write, and the SQL stores check it on read, so a damaged row fails the registration.
+- The registry checks that the version store returned the base of the workspace before it uses the finalize time.
 - A restore records, in the swap transaction, one touch of every address for the current state version of each workspace. A claim on a base before the restore is then refused as stale, and a claim on the current version is accepted.
 - An e2e step after two merges: a claim of the local wrapper on the first base and a touched address answers 422 `claim-stale-base`, and a claim on the current version and the same address is accepted.
 - `docs/guides/claims.md` says which versions count and what a restore does.
@@ -48,4 +48,4 @@ none
 Questions considered and answered:
 
 - Rebuild the touches after a restore, or refuse a claim on a base older than the restore? The issue allows either. A rebuild needs the addresses that each restored version changed, which the server does not store. So the restore records a touch of every address for the current version of each workspace.
-- Which touches count for a base? The spec says a touch "after its base". The serial orders the versions of a workspace. A tie of serials counts, so the check fails closed.
+- Which touches count for a base? The spec says a touch "after its base". The finalize time orders the versions of a workspace: each store stamps a finalize after every earlier finalize of the workspace. The serial does not, because a forced upload and the restore of an older version commit a lower serial. A tie counts, so the check fails closed.

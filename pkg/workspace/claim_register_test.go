@@ -143,12 +143,18 @@ func newClaimFixture() *claimFixture {
 	}
 }
 
+// fixtureBaseFinalizedAt returns the finalize time of the base version of the
+// fixture.
+func fixtureBaseFinalizedAt() time.Time {
+	return time.UnixMilli(1_700_000_000_000).UTC()
+}
+
 // fixtureBaseVersion returns a finalized base state version with every
 // field set explicitly.
 func fixtureBaseVersion(base workspace.StateVersionID, wsID workspace.ID) workspace.StateVersion {
 	return workspace.StateVersion{
 		CreatedAt:       time.Time{},
-		FinalizedAt:     time.Time{},
+		FinalizedAt:     fixtureBaseFinalizedAt(),
 		UploadExpiresAt: time.Time{},
 		Upload:          token.Digest{},
 		Holder:          "",
@@ -227,19 +233,32 @@ func (f *claimFixture) list(t *testing.T, r *workspace.ClaimRegistry) []workspac
 	return got
 }
 
-// noteCommitted records a later version, of serial 2, on the fixture
-// workspace. The base of the fixture has a lower serial.
+// noteCommitted stores a later version on the fixture workspace, finalized a
+// minute after the base, and records its touch of the addresses.
 func (f *claimFixture) noteCommitted(
 	t *testing.T, r *workspace.ClaimRegistry, id workspace.StateVersionID, addresses ...string,
 ) {
 	t.Helper()
 
-	later := fixtureBaseVersion(id, f.ws)
-	later.Serial = 2
+	later := f.addVersion(id, fixtureBaseFinalizedAt().Add(time.Minute))
 
 	if err := r.NoteCommitted(t.Context(), f.fence, &later, addresses); err != nil {
 		t.Fatalf("note committed: %v", err)
 	}
+}
+
+// addVersion stores a finalized version id of the fixture workspace, finalized
+// at, and returns it.
+func (f *claimFixture) addVersion(id workspace.StateVersionID, at time.Time) workspace.StateVersion {
+	sv := fixtureBaseVersion(id, f.ws)
+	sv.FinalizedAt = at
+
+	f.versions.mu.Lock()
+	defer f.versions.mu.Unlock()
+
+	f.versions.versions[versionKey{ns: f.ns, ws: f.ws, id: id}] = sv
+
+	return sv
 }
 
 // register registers one claim of the fixture workspace and fails the test
@@ -1104,5 +1123,151 @@ func TestApplyClaimEmptyJobIDRefused(t *testing.T) {
 
 	if err := r.ApplyClaim(t.Context(), f.ws, ""); !errors.Is(err, workspace.ErrClaimRequired) {
 		t.Fatalf("apply claim with no job ID = %v, want ErrClaimRequired", err)
+	}
+}
+
+// TestClaimTouchOrderIsTheFinalizeTime sends touches straight to the store and
+// registers a claim on the base. The finalize time orders a touch against the
+// base, never the serial: a restore of an older version and a forced upload
+// commit a lower serial after the base.
+func TestClaimTouchOrderIsTheFinalizeTime(t *testing.T) {
+	t.Parallel()
+
+	base := fixtureBaseFinalizedAt()
+
+	tests := []struct {
+		name      string
+		version   workspace.StateVersionID
+		at        time.Time
+		baseAt    time.Time
+		wantStale bool
+	}{
+		{
+			"version finalized after the base, as after a restore of an older version",
+			"sv-rolled-back",
+			base.Add(time.Minute),
+			base,
+			true,
+		},
+		{"version finalized after the base", "sv-2", base.Add(time.Minute), base, true},
+		{"other version finalized at the time of the base", "sv-tie", base, base, true},
+		{"base with no finalize time", "sv-0", base.Add(-time.Hour), time.Time{}, true},
+		{"version finalized before the base", "sv-0", base.Add(-time.Minute), base, false},
+		{"touch of the base itself", "sv-1", base, base, false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newClaimFixture()
+			key := versionKey{ns: f.ns, ws: f.ws, id: f.base}
+			sv := f.versions.versions[key]
+			sv.FinalizedAt = tc.baseAt
+			f.versions.versions[key] = sv
+			r := f.registry()
+
+			touch := workspace.ClaimTouch{
+				Version: tc.version, FinalizedAt: tc.at, Addresses: []string{"aws_instance.a"}, All: false,
+			}
+			if err := f.store.AddClaimTouch(t.Context(), f.fence, f.ws, touch); err != nil {
+				t.Fatalf("add touch: %v", err)
+			}
+
+			_, err := r.Register(t.Context(), &workspace.RegisterClaimRequest{
+				ViaJobToken: false, Audit: claimAudit(), WorkspaceID: f.ws, Base: f.base,
+				Addresses: []string{"aws_instance.a"}, Principal: "ada", JobID: "job-1", Replace: false, Trigger: "",
+			}, f.fence)
+
+			touched, _ := errors.AsType[*workspace.TouchedBaseError](err)
+			if tc.wantStale && (touched == nil || touched.Version != tc.version) {
+				t.Fatalf("register = %v, want a TouchedBaseError of %s", err, tc.version)
+			}
+
+			if !tc.wantStale && err != nil {
+				t.Fatalf("register = %v, want the claim", err)
+			}
+		})
+	}
+}
+
+// TestNoteCommittedTakesTheStoredFinalizeTime gives NoteCommitted a version
+// whose finalize time is older than the time the store stamped, as a caller
+// holds before the store moves the stamp after the latest finalize. The touch
+// takes the stored time, so a claim on the base is stale.
+func TestNoteCommittedTakesTheStoredFinalizeTime(t *testing.T) {
+	t.Parallel()
+
+	f := newClaimFixture()
+	r := f.registry()
+
+	stored := f.addVersion("sv-2", fixtureBaseFinalizedAt().Add(time.Minute))
+	held := stored
+	held.FinalizedAt = fixtureBaseFinalizedAt().Add(-time.Minute)
+
+	if err := r.NoteCommitted(t.Context(), f.fence, &held, []string{"aws_instance.a"}); err != nil {
+		t.Fatalf("note committed: %v", err)
+	}
+
+	_, err := r.Register(t.Context(), &workspace.RegisterClaimRequest{
+		ViaJobToken: false, Audit: claimAudit(), WorkspaceID: f.ws, Base: f.base,
+		Addresses: []string{"aws_instance.a"}, Principal: "ada", JobID: "job-1", Replace: false, Trigger: "",
+	}, f.fence)
+	if touched, _ := errors.AsType[*workspace.TouchedBaseError](err); touched == nil || touched.Version != "sv-2" {
+		t.Fatalf("register = %v, want a TouchedBaseError of sv-2", err)
+	}
+}
+
+// TestNoteCommittedRefusesAVersionThatDidNotCommit sends NoteCommitted the
+// versions that the store cannot give a finalize time for. Each records no
+// touch.
+func TestNoteCommittedRefusesAVersionThatDidNotCommit(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		store func(f *claimFixture, sv *workspace.StateVersion)
+		want  error
+	}{
+		{
+			"version the store does not hold", func(*claimFixture, *workspace.StateVersion) {},
+			workspace.ErrStateVersionNotFound,
+		},
+		{"pending version", func(f *claimFixture, sv *workspace.StateVersion) {
+			stored := f.addVersion(sv.ID, time.Time{})
+			stored.Status = workspace.StatusPending
+			f.versions.versions[versionKey{ns: f.ns, ws: f.ws, id: sv.ID}] = stored
+		}, workspace.ErrClaimInvalid},
+		{"store answers another version", func(f *claimFixture, sv *workspace.StateVersion) {
+			stored := f.addVersion(sv.ID, fixtureBaseFinalizedAt().Add(time.Minute))
+			stored.ID = "sv-other"
+			f.versions.versions[versionKey{ns: f.ns, ws: f.ws, id: sv.ID}] = stored
+		}, workspace.ErrClaimInvalid},
+		{"store answers another workspace", func(f *claimFixture, sv *workspace.StateVersion) {
+			stored := f.addVersion(sv.ID, fixtureBaseFinalizedAt().Add(time.Minute))
+			stored.Workspace = "ws-other"
+			f.versions.versions[versionKey{ns: f.ns, ws: f.ws, id: sv.ID}] = stored
+		}, workspace.ErrClaimInvalid},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newClaimFixture()
+			r := f.registry()
+			sv := fixtureBaseVersion("sv-2", f.ws)
+			sv.FinalizedAt = fixtureBaseFinalizedAt().Add(time.Minute)
+			tc.store(f, &sv)
+
+			err := r.NoteCommitted(t.Context(), f.fence, &sv, []string{"aws_instance.a"})
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("note committed = %v, want %v", err, tc.want)
+			}
+
+			// The refused touch is not in the store: a claim on the base and
+			// the address is accepted.
+			f.register(t, r, "job-1", "aws_instance.a")
+		})
 	}
 }

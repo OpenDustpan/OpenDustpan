@@ -16779,7 +16779,7 @@ func (q *Queries) InsertWorkspaceClaim(ctx context.Context, arg InsertWorkspaceC
 }
 
 const insertWorkspaceClaimTouch = `-- name: InsertWorkspaceClaimTouch :exec
-INSERT INTO workspace_claim_touches (workspace_id, seq, version_id, addresses, serial, all_addresses)
+INSERT INTO workspace_claim_touches (workspace_id, seq, version_id, addresses, finalized_at_ms, all_addresses)
 VALUES (
     $1,
     (SELECT COALESCE(MAX(t.seq), 0) + 1 FROM workspace_claim_touches AS t WHERE t.workspace_id = $1),
@@ -16788,11 +16788,11 @@ VALUES (
 `
 
 type InsertWorkspaceClaimTouchParams struct {
-	WorkspaceID  string
-	VersionID    string
-	Addresses    string
-	Serial       int64
-	AllAddresses bool
+	WorkspaceID   string
+	VersionID     string
+	Addresses     string
+	FinalizedAtMs int64
+	AllAddresses  bool
 }
 
 func (q *Queries) InsertWorkspaceClaimTouch(ctx context.Context, arg InsertWorkspaceClaimTouchParams) error {
@@ -16800,7 +16800,7 @@ func (q *Queries) InsertWorkspaceClaimTouch(ctx context.Context, arg InsertWorks
 		arg.WorkspaceID,
 		arg.VersionID,
 		arg.Addresses,
-		arg.Serial,
+		arg.FinalizedAtMs,
 		arg.AllAddresses,
 	)
 	return err
@@ -24338,14 +24338,14 @@ func (q *Queries) ListWorkspaceBlameSummaries(ctx context.Context, arg ListWorks
 }
 
 const listWorkspaceClaimTouches = `-- name: ListWorkspaceClaimTouches :many
-SELECT version_id, addresses, serial, all_addresses FROM workspace_claim_touches WHERE workspace_id = $1 ORDER BY seq
+SELECT version_id, addresses, finalized_at_ms, all_addresses FROM workspace_claim_touches WHERE workspace_id = $1 ORDER BY seq
 `
 
 type ListWorkspaceClaimTouchesRow struct {
-	VersionID    string
-	Addresses    string
-	Serial       int64
-	AllAddresses bool
+	VersionID     string
+	Addresses     string
+	FinalizedAtMs int64
+	AllAddresses  bool
 }
 
 func (q *Queries) ListWorkspaceClaimTouches(ctx context.Context, workspaceID string) ([]ListWorkspaceClaimTouchesRow, error) {
@@ -24360,7 +24360,7 @@ func (q *Queries) ListWorkspaceClaimTouches(ctx context.Context, workspaceID str
 		if err := rows.Scan(
 			&i.VersionID,
 			&i.Addresses,
-			&i.Serial,
+			&i.FinalizedAtMs,
 			&i.AllAddresses,
 		); err != nil {
 			return nil, err

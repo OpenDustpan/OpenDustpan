@@ -22,9 +22,10 @@ type ClaimTouchStore interface {
 // testRestoreKeepsTheTouchedBaseCheck proves that a restore keeps the
 // touched-base check of the apply claims. A backup holds no claim touch, and a
 // restore leaves the touches empty, so the restore records a touch of every
-// address for the current version of each workspace. After the restore, a
-// claim on a base before the current version is refused as stale, and a claim
-// on the current version is accepted.
+// address for each workspace, at the latest finalize time of the workspace.
+// After the restore, a claim on a base before the current version is refused
+// as stale, and claims on the current version and on a version that commits
+// after the restore are accepted.
 func testRestoreKeepsTheTouchedBaseCheck(t *testing.T, newStore RestoreFactory) {
 	t.Helper()
 
@@ -64,21 +65,53 @@ func testRestoreKeepsTheTouchedBaseCheck(t *testing.T, newStore RestoreFactory) 
 	// The restore raised the failover version of the namespace.
 	fence := mustGetNamespace(t, ps.dst, acme.Name).Fence()
 
-	request := func(base workspace.StateVersionID) *workspace.RegisterClaimRequest {
+	request := func(base workspace.StateVersionID, address string) *workspace.RegisterClaimRequest {
 		return &workspace.RegisterClaimRequest{
-			ViaJobToken: false, WorkspaceID: ws, Base: base, Addresses: []string{"aws_instance.a"}, Replace: false,
+			ViaJobToken: false, WorkspaceID: ws, Base: base, Addresses: []string{address}, Replace: false,
 			Principal: "ada", JobID: "", Trigger: "", Audit: workspacetest.AcceptEntry(fence),
 		}
 	}
 
-	_, err = registry.Register(t.Context(), request(older), fence)
+	_, err = registry.Register(t.Context(), request(older, "aws_instance.a"), fence)
 	if touched, _ := errors.AsType[*workspace.TouchedBaseError](err); touched == nil || touched.Version != current {
 		t.Fatalf("claim on a base before the restore = %v, want a TouchedBaseError of %s", err, current)
 	}
 
-	if _, err = registry.Register(t.Context(), request(current), fence); err != nil {
+	if _, err = registry.Register(t.Context(), request(current, "aws_instance.a"), fence); err != nil {
 		t.Fatalf("claim on the current version after the restore = %v", err)
 	}
+
+	later := finalizeAfterRestore(t, ps.dst, claims, mustGetNamespace(t, ps.dst, acme.Name), ws)
+
+	if _, err = registry.Register(t.Context(), request(later, "aws_instance.b"), fence); err != nil {
+		t.Fatalf("claim on a version that committed after the restore = %v", err)
+	}
+}
+
+// finalizeAfterRestore commits a third version on the restored workspace ws,
+// with a finalize time before the times of the restored versions, as a clock
+// that is behind gives. The store stamps the finalize after the latest one of
+// the workspace, so the version comes after the touch of the restore.
+func finalizeAfterRestore(
+	t *testing.T, s BackupStore, claims ClaimTouchStore, ns namespace.Namespace, ws workspace.ID,
+) workspace.StateVersionID {
+	t.Helper()
+
+	w, err := claims.GetWorkspaceByID(t.Context(), ws)
+	if err != nil {
+		t.Fatalf("read the restored workspace: %v", err)
+	}
+
+	locked := lockTestWorkspace(t, s, ns, w, "alice")
+	declared := createPendingVersion(t, s, ns,
+		newPendingVersion(t, locked, locked.Lock.ID, stateInput("l1", "v3", 3)))
+	if err := finalizeRecorded(t, s, ns.Fence(), finalizedVersion(declared, now(), "v3")); err != nil {
+		t.Fatalf("finalize the version after the restore: %v", err)
+	}
+
+	unlockTestWorkspace(t, s, ns, w.Ref)
+
+	return declared.ID
 }
 
 // twoStateVersions is what seedTwoStateVersions made: the namespace, the

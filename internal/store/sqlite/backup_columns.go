@@ -842,8 +842,15 @@ func sqliteAgentEmptiedTables() []sqliteBackupTable {
 func sqliteClaimBackupTables() []sqliteBackupTable {
 	return []sqliteBackupTable{
 		{
-			table:   backup.TableWorkspaceClaimTouches,
-			columns: []string{backupColWorkspaceID, backupColSeq, "version_id", "addresses", "serial", "all_addresses"},
+			table: backup.TableWorkspaceClaimTouches,
+			columns: []string{
+				backupColWorkspaceID,
+				backupColSeq,
+				"version_id",
+				"addresses",
+				"finalized_at_ms",
+				"all_addresses",
+			},
 		},
 		{
 			table: backup.TableWorkspaceClaims,

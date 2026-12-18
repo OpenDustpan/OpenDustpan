@@ -76,11 +76,14 @@ const (
 	claimExpireBatch = 100
 	// claimTouchVersion is the ID of the later version in the touch cases.
 	claimTouchVersion = "sv-2"
-	// claimTouchSerial is the serial of the later version. The base of the
-	// suite has serial 1.
-	claimTouchSerial = 2
+	// claimTouchAtMs is the finalize time of the later version, in Unix
+	// milliseconds: an hour after the time of the suite.
+	claimTouchAtMs = claimNowMs + 3_600_000
 	// claimTouchedAddress is the address of the touch cases.
 	claimTouchedAddress = "aws_instance.a"
+	// claimEarlierVersion is the ID of a version before the base in the touch
+	// cases.
+	claimEarlierVersion = "sv-0"
 )
 
 // claimNow returns the fixed time of the suite.
@@ -140,7 +143,7 @@ func RunClaimStore(t *testing.T, newBackend ClaimBackendFactory) {
 		{"renew a lease", claimRenew},
 		{"renew by a clock that is behind", claimRenewClockBack},
 		{"touched base", claimTouchedBase},
-		{"touch at or before the base is not stale", claimTouchAtTheBase},
+		{"touch of the base and the finalize time of a touch", claimTouchAtTheBase},
 		{"touch of every address after the base", claimTouchOfEveryAddress},
 		{"ended claim frees its addresses", claimEndedFrees},
 		{"lock taken after the pre-check", claimLockAfterPreCheck},
@@ -903,8 +906,10 @@ func claimHostileStore(t *testing.T, w *claimWorld) {
 	every.All = true
 	everyNamed := every
 	everyNamed.Addresses = []string{"a"}
-	negative := touchOf(claimTouchVersion, "a")
-	negative.Serial = -1
+	untimed := touchOf(claimTouchVersion, "a")
+	untimed.FinalizedAt = time.Time{}
+	epoch := touchOf(claimTouchVersion, "a")
+	epoch.FinalizedAt = time.UnixMilli(0).UTC()
 
 	touchCases := []struct {
 		name  string
@@ -915,7 +920,8 @@ func claimHostileStore(t *testing.T, w *claimWorld) {
 	}{
 		{"unknown workspace", w.acme, "ws-missing", touchOf(claimTouchVersion, "a"), workspace.ErrNotFound},
 		{"no version", w.acme, w.wsAcme, touchOf("", "a"), workspace.ErrClaimInvalid},
-		{"negative serial", w.acme, w.wsAcme, negative, workspace.ErrClaimInvalid},
+		{"no finalize time", w.acme, w.wsAcme, untimed, workspace.ErrClaimInvalid},
+		{"finalize time at the epoch", w.acme, w.wsAcme, epoch, workspace.ErrClaimInvalid},
 		{"no address", w.acme, w.wsAcme, touchOf(claimTouchVersion), workspace.ErrClaimInvalid},
 		{"every address with a named address", w.acme, w.wsAcme, everyNamed, workspace.ErrClaimInvalid},
 		{"workspace of another namespace", w.acme, w.wsOther, touchOf(claimTouchVersion, "a"), workspace.ErrNotFound},
@@ -1436,33 +1442,22 @@ func (w *claimWorld) wantTouches(t *testing.T, want int) {
 	}
 }
 
-// laterVersion returns the later version of the touch cases on the workspace
-// ws: its ID and its serial are the ones of the touch cases.
-func laterVersion(ws workspace.ID) workspace.StateVersion {
-	return workspace.StateVersion{
-		CreatedAt: time.Time{}, FinalizedAt: time.Time{}, UploadExpiresAt: time.Time{}, Upload: token.Digest{},
-		Holder: "", LockID: "", ID: claimTouchVersion, Workspace: ws, Lineage: "lin-1",
-		Status: workspace.StatusFinalized, Content: "", Outputs: nil, MD5: [16]byte{}, Serial: claimTouchSerial,
-		Size: 0, Force: false, UnlockedWrite: false, Sealed: false, ClientEncrypted: workspace.ClientEncryptedUnknown,
-		SensitiveMarks: nil, RestoredFrom: "", FenceBy: "", Origin: identity.StateOrigin{Job: "", Commit: ""},
-		Received: workspace.UploadReceipt{MD5: [16]byte{}, Size: 0},
-	}
-}
+// claimTouchAt returns the finalize time of the later version of the touch
+// cases.
+func claimTouchAt() time.Time { return time.UnixMilli(claimTouchAtMs).UTC() }
 
-// touchOf returns the touch of the later version id, of serial 2, one above
-// the serial of the base of the suite, over the addresses.
+// touchOf returns the touch of the later version id, finalized an hour after
+// the time of the suite, over the addresses.
 func touchOf(id workspace.StateVersionID, addresses ...string) workspace.ClaimTouch {
-	return workspace.ClaimTouch{Version: id, Serial: claimTouchSerial, Addresses: addresses, All: false}
+	return workspace.ClaimTouch{Version: id, FinalizedAt: claimTouchAt(), Addresses: addresses, All: false}
 }
 
 func claimTouchedBase(t *testing.T, w *claimWorld) {
 	t.Helper()
 
-	later := laterVersion(w.wsAcme)
-
-	err := w.registry.NoteCommitted(t.Context(), w.acme, &later, []string{"aws_instance.a"})
+	err := w.backend.AddClaimTouch(t.Context(), w.acme, w.wsAcme, touchOf(claimTouchVersion, "aws_instance.a"))
 	if err != nil {
-		t.Fatalf("note committed: %v", err)
+		t.Fatalf("add touch: %v", err)
 	}
 
 	_, err = w.registry.Register(t.Context(), w.request(claimJob1, "aws_instance.a"), w.acme)
@@ -1479,32 +1474,69 @@ func claimTouchedBase(t *testing.T, w *claimWorld) {
 	w.register(t, claimJob1, "aws_instance.untouched")
 }
 
-// claimTouchAtTheBase proves that a touch is stale only after the base: the
-// touch of the base itself, and of a version below its serial, are in the
-// base. A touch of another version with the serial of the base counts, so two
-// versions of one serial fail closed.
+// claimTouchAtTheBase proves that the store keeps the finalize time of a
+// touch to the millisecond, that the touch of the base itself is in the base,
+// and that the touch of another version counts for a base with no finalize
+// time: the base of the suite is a pending version, so the store cannot order
+// a touch before it, and the check fails closed.
 func claimTouchAtTheBase(t *testing.T, w *claimWorld) {
 	t.Helper()
 
-	for _, touch := range []workspace.ClaimTouch{
-		{Version: w.baseAcme, Serial: 1, Addresses: []string{claimTouchedAddress}, All: false},
-		{Version: "sv-0", Serial: 0, Addresses: []string{claimTouchedAddress}, All: false},
-	} {
-		if err := w.backend.AddClaimTouch(t.Context(), w.acme, w.wsAcme, touch); err != nil {
-			t.Fatalf("touch of %s: %v", touch.Version, err)
-		}
+	own := workspace.ClaimTouch{
+		Version: w.baseAcme, FinalizedAt: claimNow(), Addresses: []string{claimTouchedAddress}, All: false,
+	}
+	if err := w.backend.AddClaimTouch(t.Context(), w.acme, w.wsAcme, own); err != nil {
+		t.Fatalf("touch of the base: %v", err)
 	}
 
 	w.register(t, claimJob1, claimTouchedAddress)
 
-	tie := workspace.ClaimTouch{Version: "sv-1b", Serial: 1, Addresses: []string{"aws_instance.b"}, All: false}
-	if err := w.backend.AddClaimTouch(t.Context(), w.acme, w.wsAcme, tie); err != nil {
-		t.Fatalf("touch of the same serial: %v", err)
+	earlier := workspace.ClaimTouch{
+		Version:     claimEarlierVersion,
+		FinalizedAt: claimNow().Add(-time.Hour),
+		Addresses:   []string{"aws_instance.b"},
+		All:         false,
+	}
+	if err := w.backend.AddClaimTouch(t.Context(), w.acme, w.wsAcme, earlier); err != nil {
+		t.Fatalf("touch of an earlier version: %v", err)
 	}
 
 	_, err := w.registry.Register(t.Context(), w.request(claimJob2, "aws_instance.b"), w.acme)
-	if touched, _ := errors.AsType[*workspace.TouchedBaseError](err); touched == nil || touched.Version != "sv-1b" {
-		t.Fatalf("claim after a touch of the same serial = %v, want a TouchedBaseError of sv-1b", err)
+	touched, _ := errors.AsType[*workspace.TouchedBaseError](err)
+	if touched == nil || touched.Version != claimEarlierVersion {
+		t.Fatalf("claim on a base with no finalize time = %v, want a TouchedBaseError of sv-0", err)
+	}
+
+	w.wantTouchTimes(t, map[workspace.StateVersionID]time.Time{
+		w.baseAcme: claimNow(), claimEarlierVersion: claimNow().Add(-time.Hour),
+	})
+}
+
+// wantTouchTimes reads the touches of the acme workspace and fails the test
+// unless each version of want has one touch with its finalize time.
+func (w *claimWorld) wantTouchTimes(t *testing.T, want map[workspace.StateVersionID]time.Time) {
+	t.Helper()
+
+	err := w.backend.WithClaims(t.Context(), w.wsAcme, w.acme, func(tx workspace.ClaimTx) error {
+		touches, readErr := tx.Touches(t.Context())
+		if readErr != nil {
+			return readErr
+		}
+
+		if len(touches) != len(want) {
+			t.Errorf("touches = %+v, want %d", touches, len(want))
+		}
+
+		for i := range touches {
+			if at, ok := want[touches[i].Version]; !ok || !touches[i].FinalizedAt.Equal(at) {
+				t.Errorf("touch of %s finalized at %v, want %v", touches[i].Version, touches[i].FinalizedAt, at)
+			}
+		}
+
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("read the touches: %v", err)
 	}
 }
 
@@ -1553,7 +1585,7 @@ func (w *claimWorld) wantEveryTouch(t *testing.T) {
 			return readErr
 		}
 
-		if len(touches) != 1 || !touches[0].All || touches[0].Serial != claimTouchSerial ||
+		if len(touches) != 1 || !touches[0].All || !touches[0].FinalizedAt.Equal(claimTouchAt()) ||
 			touches[0].Version != claimTouchVersion || len(touches[0].Addresses) != 0 {
 			t.Errorf("touches = %+v, want the one touch of every address", touches)
 		}

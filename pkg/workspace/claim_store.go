@@ -18,12 +18,16 @@ import (
 // ClaimTouch is one committed version with the addresses it touched. A
 // claim whose set shares an address with a touch that came after its base
 // is stale. A touch comes after a base when it names another version and its
-// serial is not below the serial of the base (AfterBase).
+// version was not finalized before the base (AfterBase).
 type ClaimTouch struct {
 	// Version is the state version that touched the addresses.
 	Version StateVersionID
-	// Serial is the serial of Version.
-	Serial int64
+	// FinalizedAt is the finalize time of Version, as the store stamped it.
+	// A store stamps each finalize of a workspace after every earlier
+	// finalize of that workspace, so this time orders the commits of the
+	// workspace. The serial does not: a forced upload and the restore of an
+	// older version commit a lower serial.
+	FinalizedAt time.Time
 	// Addresses is the normalized set that the version touched.
 	Addresses []string
 	// All reports a touch of every address. A restore records one for the
@@ -33,11 +37,12 @@ type ClaimTouch struct {
 }
 
 // AfterBase reports whether the touch came after base: it names another
-// version, and its serial is not below the serial of base. A touch of the
-// same serial as base counts, so that two versions with one serial fail
-// closed.
+// version, and that version was not finalized before base. A touch with the
+// finalize time of base counts, so that an order the store cannot prove fails
+// closed. A base with no finalize time, as a pending version, is before every
+// touch: ValidateClaimTouch refuses a touch with no finalize time.
 func (t *ClaimTouch) AfterBase(base *StateVersion) bool {
-	return t.Version != base.ID && t.Serial >= base.Serial
+	return t.Version != base.ID && !t.FinalizedAt.Before(base.FinalizedAt)
 }
 
 // Touches reports whether the touch shares an address with set, and returns
@@ -54,14 +59,14 @@ func (t *ClaimTouch) Touches(set []string) (string, bool) {
 }
 
 // ValidateClaimTouch checks a touch before a store records it: it names a
-// version, its serial is not negative, and it holds addresses or is a touch
-// of every address with no address.
+// version and the finalize time of that version, and it holds addresses or is
+// a touch of every address with no address.
 func ValidateClaimTouch(t *ClaimTouch) error {
 	switch {
 	case t.Version == "":
 		return fmt.Errorf("%w: a touch names its version", ErrClaimInvalid)
-	case t.Serial < 0:
-		return fmt.Errorf("%w: the serial of a touch is negative", ErrClaimInvalid)
+	case t.FinalizedAt.IsZero() || t.FinalizedAt.UnixMilli() <= 0:
+		return fmt.Errorf("%w: a touch names the finalize time of its version", ErrClaimInvalid)
 	case t.All && len(t.Addresses) > 0:
 		return fmt.Errorf("%w: a touch of every address names no address", ErrClaimInvalid)
 	case !t.All && len(t.Addresses) == 0:

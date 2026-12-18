@@ -689,19 +689,29 @@ func deriveRestoredRows(ctx context.Context, tx *sql.Tx, logger *slog.Logger) er
 	return deriveClaimTouches(ctx, tx)
 }
 
-// deriveClaimTouches records, in tx, one touch of every address for the
-// current state version of each workspace of the staged file. A restore
-// empties the touches and brings none back, so without this touch a claim
-// with a base before the restore would pass the touched-base check. With it,
-// such a claim is stale, and a claim on the current version is not. The write
-// is one statement. The touches table of the staged file is empty, so each
-// touch is the first of its workspace.
+// deriveClaimTouches records, in tx, one touch of every address for each
+// workspace of the staged file that has a state version. A restore empties the
+// touches and brings none back, so without this touch a claim with a base
+// before the restore would pass the touched-base check. The touch names the
+// current version, or the version that was finalized last when no version is
+// current, and the latest finalize time of the workspace, at least 1. So a
+// claim on any other version of the staged file is stale, a claim on the
+// current version is not, and a version that commits after the restore gets a
+// later finalize time. The write is one statement. The touches table of the
+// staged file is empty, so each touch is the first of its workspace.
 func deriveClaimTouches(ctx context.Context, tx *sql.Tx) error {
 	const insert = `INSERT INTO main.workspace_claim_touches
-    (workspace_id, seq, version_id, addresses, serial, all_addresses)
-    SELECT w.id, 1, sv.id, '[]', sv.serial, 1
+    (workspace_id, seq, version_id, addresses, finalized_at_ms, all_addresses)
+    SELECT w.id, 1,
+        CASE WHEN w.current_state_version_id <> '' THEN w.current_state_version_id ELSE
+            (SELECT l.id FROM main.state_versions AS l WHERE l.workspace_id = w.id
+             ORDER BY l.finalized_at_ms DESC, l.id ASC LIMIT 1) END,
+        '[]',
+        max(1, (SELECT COALESCE(MAX(l.finalized_at_ms), 0) FROM main.state_versions AS l
+                WHERE l.workspace_id = w.id)),
+        1
     FROM main.workspaces AS w
-    JOIN main.state_versions AS sv ON sv.id = w.current_state_version_id AND sv.workspace_id = w.id`
+    WHERE EXISTS (SELECT 1 FROM main.state_versions AS l WHERE l.workspace_id = w.id)`
 
 	if _, err := statementOf(insert).exec(ctx, tx); err != nil {
 		return fmt.Errorf("record the claim touches of the restore: %w", err)

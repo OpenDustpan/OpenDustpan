@@ -311,7 +311,7 @@ func wantDamagedTouchRefused(t *testing.T, base, addresses string, all bool) {
 	})
 
 	const insert = `INSERT INTO workspace_claim_touches
-(workspace_id, seq, version_id, addresses, serial, all_addresses) VALUES ($1, 1, 'sv-9', $2, 9, $3)`
+(workspace_id, seq, version_id, addresses, finalized_at_ms, all_addresses) VALUES ($1, 1, 'sv-9', $2, 9, $3)`
 
 	if _, err = conn.Exec(t.Context(), insert, ws.String(), addresses, all); err != nil {
 		t.Fatalf("insert the damaged touch: %v", err)
@@ -337,9 +337,10 @@ func wantDamagedTouchRefused(t *testing.T, base, addresses string, all bool) {
 	}
 }
 
-// TestClaimTouchTableRefusesANegativeSerial sends a touch row with a negative
-// serial straight to the database: the CHECK of the table refuses it.
-func TestClaimTouchTableRefusesANegativeSerial(t *testing.T) {
+// TestClaimTouchTableRefusesATouchWithNoFinalizeTime sends touch rows with a
+// finalize time of 0 and below straight to the database: the CHECK of the
+// table refuses them.
+func TestClaimTouchTableRefusesATouchWithNoFinalizeTime(t *testing.T) {
 	t.Parallel()
 
 	base := os.Getenv(envURL)
@@ -363,14 +364,17 @@ func TestClaimTouchTableRefusesANegativeSerial(t *testing.T) {
 	})
 
 	const insert = `INSERT INTO workspace_claim_touches
-(workspace_id, seq, version_id, addresses, serial, all_addresses) VALUES ($1, $2, 'sv-9', '["a"]', $3, false)`
+(workspace_id, seq, version_id, addresses, finalized_at_ms, all_addresses)
+VALUES ($1, $2, 'sv-9', '["a"]', $3, false)`
 
-	if _, err = conn.Exec(t.Context(), insert, ws.String(), 1, -1); err == nil {
-		t.Fatal("the table took a touch with a negative serial")
+	for seq, at := range []int64{0, -1} {
+		if _, err = conn.Exec(t.Context(), insert, ws.String(), seq+1, at); err == nil {
+			t.Fatalf("the table took a touch with the finalize time %d", at)
+		}
 	}
 
-	if _, err = conn.Exec(t.Context(), insert, ws.String(), 2, 0); err != nil {
-		t.Fatalf("the table refused a touch of serial 0: %v", err)
+	if _, err = conn.Exec(t.Context(), insert, ws.String(), 3, 1); err != nil {
+		t.Fatalf("the table refused a touch with the finalize time 1: %v", err)
 	}
 }
 

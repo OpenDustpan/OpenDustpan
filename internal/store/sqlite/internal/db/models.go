@@ -1786,12 +1786,12 @@ type WorkspaceClaim struct {
 }
 
 type WorkspaceClaimTouch struct {
-	WorkspaceID  string
-	Seq          int64
-	VersionID    string
-	Addresses    string
-	Serial       int64
-	AllAddresses int64
+	WorkspaceID   string
+	Seq           int64
+	VersionID     string
+	Addresses     string
+	FinalizedAtMs int64
+	AllAddresses  int64
 }
 
 type WorkspaceResourceChange struct {
