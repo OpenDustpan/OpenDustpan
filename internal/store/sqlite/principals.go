@@ -316,6 +316,15 @@ func (s *Store) DisablePrincipal(ctx context.Context, id string, e audit.Entry) 
 	rev := revocation{kind: maintenance.RevokedPrincipal, target: id, endReason: ""}
 
 	return s.inRevokingTx(ctx, e, rev, guardSiteAdministrator(ctx, func(q *db.Queries) error {
+		// Defense in depth: a caller can bypass the handler and the service.
+		// Check the stored flag before the generic write in this transaction.
+		row, err := disableTarget(ctx, q, id)
+		if err != nil {
+			return err
+		}
+		if row.BreakGlass {
+			return principal.ErrBreakGlassNeedsNotice
+		}
 		return disablePrincipalRow(ctx, q, id, codec.Millis(e.At))
 	}))
 }

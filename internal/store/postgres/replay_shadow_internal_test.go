@@ -349,7 +349,7 @@ func TestReplayIgnoresTheSessionSearchPath(t *testing.T) {
 	}
 
 	srv := serverAuditTx{q: db.New(tx)}
-	if replayErr := s.replayRevocations(ctx, srv, tx, live); replayErr != nil {
+	if replayErr := s.replayRevocations(ctx, srv, tx, live, ""); replayErr != nil {
 		t.Fatalf("replayRevocations: %v", replayErr)
 	}
 

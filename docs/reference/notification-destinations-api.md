@@ -212,6 +212,13 @@ deliveries stay in the history.
 
 ## Deliveries
 
+Use `dedupeKey` within each scope to detect a repeated notification. A restore
+can deliver a stored notification again. A replay of a break-glass disable,
+including a disable at expiry, can create a new notification ID with the
+original dedupe key.
+The attributes `restore.id` and `journal.id` identify the restore operation and
+the revocation entry of a replayed notice.
+
 `GET /subscriptions/{subscription_id}/deliveries` answers one page of the
 deliveries of the subscription, newest `createdAt` first. The query parameters:
 

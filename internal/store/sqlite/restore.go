@@ -121,7 +121,7 @@ func (s *Store) ApplyStaging(ctx context.Context) error {
 		return backup.ErrCorrupt
 	}
 
-	plan := swapPlan{staged: s.stagingPath, keepAccess: false, keepSettings: nil, before: nil, after: nil}
+	plan := swapPlan{restore: "", staged: s.stagingPath, keepAccess: false, keepSettings: nil, before: nil, after: nil}
 	if _, err := s.swapStaged(ctx, plan); err != nil {
 		return err
 	}
@@ -133,6 +133,7 @@ func (s *Store) ApplyStaging(ctx context.Context) error {
 
 // swapPlan is one swap of a staged file into the live database.
 type swapPlan struct {
+	restore backup.RestoreID
 	// staged is the path of the staged file.
 	staged string
 	// keepAccess keeps the current rows of the access tables.
@@ -187,6 +188,7 @@ func (s *Store) swapStaged(ctx context.Context, plan swapPlan) (backup.KeepAcces
 		return backup.KeepAccessResult{}, err
 	}
 
+	keep.restore = plan.restore
 	keep.keepAccess = plan.keepAccess
 
 	// Hold the write lock from the fence through the swap, so a durable
@@ -557,7 +559,7 @@ func applyStagedFence(
 	// revocations that ran in this stay in maintenance mode, so the swap does not
 	// bring back a session or a token that an operator ended. The swap must
 	// not lower the working break-glass count below the floor.
-	if err := replayStagedRevocations(ctx, tx); err != nil {
+	if err := replayStagedRevocations(ctx, tx, keep.restore); err != nil {
 		return 0, errors.Join(err, tx.Rollback())
 	}
 
@@ -721,7 +723,8 @@ func (s *Store) BumpFailoverVersions(ctx context.Context) (int64, error) {
 // audit chain record. The control tables stay across the swap with the live
 // rows, so the installation state needs no separate copy.
 type bookkeeping struct {
-	chain audit.ChainRecord
+	restore backup.RestoreID
+	chain   audit.ChainRecord
 	// keepAccess is true for a swap that keeps the access tables of the live
 	// database. It is not a row: the fence reads it to choose the steps of
 	// the second factors.
@@ -735,7 +738,7 @@ func (s *Store) liveBookkeeping(ctx context.Context) (bookkeeping, error) {
 		return bookkeeping{}, err
 	}
 
-	return bookkeeping{chain: chain, keepAccess: false}, nil
+	return bookkeeping{restore: "", chain: chain, keepAccess: false}, nil
 }
 
 // durableOperationColumns lists the columns of durable_operations.

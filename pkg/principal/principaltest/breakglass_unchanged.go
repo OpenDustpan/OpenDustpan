@@ -47,7 +47,7 @@ func UnchangedDisableReadIsScoped(t *testing.T, s principal.Store, read Unchange
 	countNamespaceBreakGlass(t, store, unchangedDisableScope, "prn-unchanged-last")
 	countNamespaceBreakGlass(t, store, unchangedDisableScope, "prn-unchanged-off")
 
-	if err := store.DisablePrincipal(ctx, "prn-unchanged-off", entry()); err != nil {
+	if err := disableWithNotice(ctx, store, "prn-unchanged-off"); err != nil {
 		t.Fatalf("disable of one of two break-glass persons of a namespace: %v", err)
 	}
 

@@ -50,7 +50,18 @@ func TestNoWorkingBreakGlassIsKept(t *testing.T) {
 	t.Parallel()
 
 	principals, st := newTestPrincipalStore(t)
-	h := newPrincipalHandler(t, principals)
+	addFloorSiteAdministrator(
+		t,
+		st,
+		floorPerson{ID: floorIDX, Subject: floorSubjectX, DisplayName: "Operator", BreakGlass: false},
+	)
+	h := newReachPrincipalHandlerWith(t, principals, st, reachConfigOf(principals), principalHandlerOptions{
+		now:            floorClock,
+		authenticator:  floorAuth{"test-token": floorIdentity(floorSubjectX, "Operator")},
+		logger:         nil,
+		onAuditFailure: nil,
+		tempAdmins:     nil,
+	})
 
 	first := addBreakGlass(t, st, "prn-bg1", "first")
 	second := addBreakGlass(t, st, "prn-bg2", "second")

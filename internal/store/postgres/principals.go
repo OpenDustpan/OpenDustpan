@@ -292,27 +292,40 @@ func (s *Store) DisablePrincipal(ctx context.Context, id string, e audit.Entry) 
 	rev := revocation{kind: maintenance.RevokedPrincipal, target: id, endReason: ""}
 
 	return s.inRevokingTx(ctx, e, rev, guardSiteAdministrator(ctx, func(q *db.Queries) error {
-		// Defense in depth: the conditional update keeps the last enabled
-		// break-glass account in its own statement, and the read after an
-		// update that changed no row refuses it too. This check stays so
-		// that a change of the update or of that read cannot disable the
-		// last account. It does not rely on the conditional update or on the
-		// read after it.
-		if err := enforceBeforeEnd(ctx, q, id); err != nil {
+		// Defense in depth: a caller can bypass the handler and the service.
+		// Check the stored flag before the generic write in this transaction.
+		row, err := disableTarget(ctx, q, id)
+		if err != nil {
 			return err
 		}
-
-		n, err := q.DisablePrincipal(ctx, db.DisablePrincipalParams{DisabledAtMs: codec.Millis(e.At), ID: id})
-		if err != nil {
-			return fmt.Errorf("disable principal: %w", err)
+		if row.BreakGlass {
+			return principal.ErrBreakGlassNeedsNotice
 		}
-
-		if n == 1 {
-			return nil
-		}
-
-		return explainUnchangedDisable(ctx, q, id)
+		return disablePrincipalRow(ctx, q, id, codec.Millis(e.At))
 	}))
+}
+
+func disablePrincipalRow(ctx context.Context, q *db.Queries, id string, at int64) error {
+	// Defense in depth: the conditional update keeps the last enabled
+	// break-glass account in its own statement, and the read after an
+	// update that changed no row refuses it too. This check stays so
+	// that a change of the update or of that read cannot disable the
+	// last account. It does not rely on the conditional update or on the
+	// read after it.
+	if err := enforceBeforeEnd(ctx, q, id); err != nil {
+		return err
+	}
+
+	n, err := q.DisablePrincipal(ctx, db.DisablePrincipalParams{DisabledAtMs: at, ID: id})
+	if err != nil {
+		return fmt.Errorf("disable principal: %w", err)
+	}
+
+	if n == 1 {
+		return nil
+	}
+
+	return explainUnchangedDisable(ctx, q, id)
 }
 
 // explainUnchangedDisable runs after a disable of the principal id that

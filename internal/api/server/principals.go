@@ -1108,7 +1108,42 @@ func (h *Handler) switchPrincipal(
 func (h *Handler) disablePrincipal(
 	_ http.ResponseWriter, r *http.Request, svc *principal.Service, e audit.Entry, caller identity.Principal,
 ) (principalResult, error) {
-	return h.switchPrincipal(r, svc, e, caller, svc.DisablePrincipal)
+	ctx := r.Context()
+	id := r.PathValue("id")
+	object := principal.Ref(id)
+	target, err := svc.DisableTarget(ctx, caller, id)
+	if err != nil {
+		return failed(object), err
+	}
+	reachErr := h.refuseInstallationReach(ctx, caller, identity.ActionServerManagePrincipals, target)
+	if reachErr != nil {
+		return failed(object), reachErr
+	}
+	if _, err = principal.ParseKind(string(target.Kind)); err != nil {
+		return failed(object), errStoredDisableKind
+	}
+	run := svc.DisablePrincipal
+	if target.BreakGlass {
+		run = svc.DisableBreakGlass
+	}
+	if err = run(ctx, e, caller, id); err != nil {
+		if target.BreakGlass {
+			h.logger.WarnContext(
+				ctx,
+				"break-glass disable refused",
+				slog.String("account", id),
+				slog.String("cause", causeType(err)),
+			)
+		}
+		return failed(object), err
+	}
+	p, err := svc.GetPrincipal(ctx, id)
+	if err != nil {
+		// The transaction already recorded success. A response read failure
+		// must not add a second entry for the committed disable.
+		return failed(""), err
+	}
+	return ok(http.StatusOK, principalOf(p), object), nil
 }
 
 // reachReasonSetting is the audit reason of an installation reach refusal
@@ -1502,5 +1537,31 @@ func classifyPrincipalState(err error) (failure, bool) {
 		return failCoded(http.StatusNotImplemented, err.Error(), errcode.PrincipalUnsupported), true
 	}
 
+	return fail(0, ""), false
+}
+
+var errStoredDisableKind = errors.New("the stored principal kind is invalid")
+
+func disableFailureCode(err error) string {
+	switch {
+	case errors.Is(err, principal.ErrBreakGlassNoticeFailed):
+		return errcode.PrincipalBreakGlassNoticeFailed
+	case errors.Is(err, principal.ErrBreakGlassNoticeUnavailable):
+		return errcode.PrincipalBreakGlassNoticeUnavailable
+	case errors.Is(err, principal.ErrBreakGlassNeedsNotice),
+		errors.Is(err, principal.ErrNotBreakGlass),
+		errors.Is(err, principal.ErrBreakGlassActorRefused):
+		return errcode.PrincipalBreakGlassNoticeRefused
+	case errors.Is(err, errStoredDisableKind):
+		return errcode.PrincipalInvalid
+	default:
+		return ""
+	}
+}
+
+func classifyDisable(err error) (failure, bool) {
+	if code := disableFailureCode(err); code != "" {
+		return failCoded(http.StatusInternalServerError, "The server could not disable the principal.", code), true
+	}
 	return fail(0, ""), false
 }

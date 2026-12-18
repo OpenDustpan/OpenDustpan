@@ -1415,6 +1415,7 @@ const pkg/notify.ActionObserve untyped string = "server:observe"
 const pkg/notify.ActionRead untyped string = "namespace:read"
 const pkg/notify.ActionReadCost untyped string = "namespace:read-cost"
 const pkg/notify.ActionStoreWrite untyped string = "notification:write"
+const pkg/notify.BreakGlassDisabled pkg/notify.Type = "break-glass.disabled"
 const pkg/notify.BreakGlassNotice pkg/notify.Type = "break-glass.review-notice"
 const pkg/notify.BreakGlassReviewed pkg/notify.Type = "break-glass.reviewed"
 const pkg/notify.BreakGlassUsed pkg/notify.Type = "break-glass.used"
@@ -1651,6 +1652,8 @@ const pkg/principal.AuditActionClaimUnmapped untyped string = "group-claim:unmap
 const pkg/principal.AuditActionMappingDelete untyped string = "group-mapping:delete"
 const pkg/principal.AuditActionMappingPut untyped string = "group-mapping:put"
 const pkg/principal.AuditActionMassRemovalAlert untyped string = "principal:mass-removal-alert"
+const pkg/principal.ChangeNoticeDedupeKey untyped string = "notice.dedupe-key"
+const pkg/principal.ChangeNoticeType untyped string = "notice.type"
 const pkg/principal.DefaultLimit untyped int = 100
 const pkg/principal.DefaultRemovalAlertCount untyped int = 10
 const pkg/principal.DefaultRemovalAlertPercent untyped int = 20
@@ -1692,6 +1695,16 @@ const pkg/principal.MembershipStateSuspended pkg/principal.MembershipState = "su
 const pkg/principal.MinRemovalAlertCount untyped int = 1
 const pkg/principal.MinRemovalAlertPercent untyped int = 1
 const pkg/principal.MinRemovalAlertWindow time.Duration = 60000000000
+const pkg/principal.NoticeActorBootstrap untyped string = "bootstrap-token"
+const pkg/principal.NoticeActorRestoreReplay untyped string = "restore-replay"
+const pkg/principal.NoticeAttrActorID untyped string = "actor.id"
+const pkg/principal.NoticeAttrActorKind untyped string = "actor.kind"
+const pkg/principal.NoticeAttrDisabledAt untyped string = "disabled.at"
+const pkg/principal.NoticeAttrJournalID untyped string = "journal.id"
+const pkg/principal.NoticeAttrNamespaceID untyped string = "namespace.id"
+const pkg/principal.NoticeAttrPrincipalID untyped string = "principal.id"
+const pkg/principal.NoticeAttrRestoreID untyped string = "restore.id"
+const pkg/principal.NoticeAttrWorkingRemaining untyped string = "working.remaining"
 const pkg/principal.ReasonNoWorkingBreakGlass untyped string = "principal.no-working-break-glass"
 const pkg/principal.RemovalSourceIdentityProvider pkg/principal.RemovalSourceKind = "identity-provider"
 const pkg/principal.RemovalSourceSCIMToken pkg/principal.RemovalSourceKind = "scim-token"
@@ -2893,7 +2906,9 @@ func (*pkg/principal.Service).CreatePrincipal(ctx context.Context, e pkg/audit.E
 func (*pkg/principal.Service).DeleteGroup(ctx context.Context, e pkg/audit.Entry, caller pkg/identity.Principal, id string) error
 func (*pkg/principal.Service).DeleteNamespacePrincipal(ctx context.Context, e pkg/audit.Entry, caller pkg/identity.Principal, ns pkg/namespace.Name, id string) error
 func (*pkg/principal.Service).DeletePrincipal(ctx context.Context, e pkg/audit.Entry, caller pkg/identity.Principal, id string) error
+func (*pkg/principal.Service).DisableBreakGlass(ctx context.Context, e pkg/audit.Entry, caller pkg/identity.Principal, id string) error
 func (*pkg/principal.Service).DisablePrincipal(ctx context.Context, e pkg/audit.Entry, caller pkg/identity.Principal, id string) error
+func (*pkg/principal.Service).DisableTarget(ctx context.Context, caller pkg/identity.Principal, id string) (pkg/principal.Principal, error)
 func (*pkg/principal.Service).EnablePrincipal(ctx context.Context, e pkg/audit.Entry, caller pkg/identity.Principal, id string) error
 func (*pkg/principal.Service).GetAgentRecord(ctx context.Context, principalID string) (pkg/principal.AgentRecord, []pkg/principal.AgentSponsor, error)
 func (*pkg/principal.Service).GetGroup(ctx context.Context, id string) (pkg/principal.Group, error)
@@ -2915,6 +2930,7 @@ func (*pkg/principal.Service).UpdateGroup(ctx context.Context, e pkg/audit.Entry
 func (*pkg/principal.Service).UpdateNamespacePrincipal(ctx context.Context, e pkg/audit.Entry, ns pkg/namespace.Name, id string, c pkg/principal.Change) (pkg/principal.Principal, error)
 func (*pkg/principal.Service).UpdatePrincipal(ctx context.Context, e pkg/audit.Entry, caller pkg/identity.Principal, id string, c pkg/principal.Change) (pkg/principal.Principal, error)
 func (*pkg/principal.Service).WithInstallationReach(reach pkg/principal.InstallationReach) *pkg/principal.Service
+func (*pkg/principal.Service).WritesBreakGlassNotice() bool
 func (*pkg/profile.CopyCheck).AddStep(name string, detail string, ok bool)
 func (*pkg/profile.CopyCheck).Holds(issuerURL string, id pkg/profile.KeyID) bool
 func (*pkg/profile.Discovery).UnmarshalJSON(raw []byte) error
@@ -4789,6 +4805,7 @@ func pkg/preferences.ParseSettings(text string) (pkg/preferences.Settings, error
 func pkg/preferences.ParseStored(text string) (pkg/preferences.Settings, []string)
 func pkg/preferences.Text(s string) *string
 func pkg/preferences/preferencestest.Run(t *testing.T, newStore pkg/preferences/preferencestest.Factory)
+func pkg/principal.BreakGlassDisableNotice(id string, kind string, actor string, at time.Time) (pkg/notify.Notification, error)
 func pkg/principal.DefaultRemovalAlertLimits() pkg/principal.RemovalAlertLimits
 func pkg/principal.Enforce(ctx context.Context, c *pkg/principal.BreakGlassChange) error
 func pkg/principal.GroupRef(id string) string
@@ -4829,6 +4846,8 @@ func pkg/principal/principaltest.Bench(b *testing.B, s pkg/principal.Store)
 func pkg/principal/principaltest.DevSubjectCases() []pkg/principal/principaltest.DevSubjectCase
 func pkg/principal/principaltest.LastBreakGlassOfNamespaceRefused(t *testing.T, s pkg/principal.Store)
 func pkg/principal/principaltest.Run(t *testing.T, newStore pkg/principal/principaltest.Factory)
+func pkg/principal/principaltest.RunBreakGlassNoticeRollback(t *testing.T, s pkg/principal.Store, out pkg/notify.Outbox, inject func(), table string)
+func pkg/principal/principaltest.RunBreakGlassNoticeStore(t *testing.T, open func(t *testing.T) (pkg/principal.Store, pkg/notify.Outbox))
 func pkg/principal/principaltest.RunGroupClaims(t *testing.T, fixture func(t *testing.T) pkg/principal/principaltest.GroupClaimsFixture)
 func pkg/principal/principaltest.RunGroupMapper(t *testing.T, fixture func(t *testing.T) pkg/principal/principaltest.GroupMapperFixture)
 func pkg/principal/principaltest.RunGroupMappingStore(t *testing.T, newStore func(t *testing.T) pkg/principal/principaltest.GroupMappingStore)
@@ -5748,7 +5767,7 @@ type pkg/durable/durabletest.Mem struct{}
 type pkg/durable/durabletest.ScheduleFactory func(t *testing.T) pkg/durable/durabletest.ScheduleHarness
 type pkg/durable/durabletest.ScheduleHarness struct{Open func(t *testing.T, skew time.Duration) pkg/durable/durabletest.ScheduledStore}
 type pkg/durable/durabletest.ScheduledStore interface{pkg/durable.Store; pkg/durable.ScheduleStore}
-type pkg/dustpan.AccessStorePorts interface{pkg/inventory.Reader; pkg/ipallow.Store; pkg/audit.ServerStore; pkg/audit.MultiAppender; pkg/principal.Store; pkg/accesstoken.Store; pkg/dustpan.hostRecoveryStorePorts; pkg/tempadmin.Store}
+type pkg/dustpan.AccessStorePorts interface{pkg/inventory.Reader; pkg/ipallow.Store; pkg/audit.ServerStore; pkg/audit.MultiAppender; pkg/dustpan.principalStorePorts; pkg/accesstoken.Store; pkg/dustpan.hostRecoveryStorePorts; pkg/tempadmin.Store}
 type pkg/dustpan.ApprovalDirectories struct{Groups pkg/gate.ApproverDirectory; Users pkg/gate.UserResolver}
 type pkg/dustpan.BuiltinSettingStore struct{pkg/setting.Store}
 type pkg/dustpan.BuiltinStore struct{pkg/dustpan.storePorts}
@@ -6711,6 +6730,7 @@ type pkg/principal.AgentRecord struct{PrincipalID string; FallbackGroupID string
 type pkg/principal.AgentSponsor struct{PrincipalID string; SponsorID string; AddedBy string; AddedAt time.Time}
 type pkg/principal.AgentStore interface{CreateAgentRecord(ctx context.Context, p pkg/principal.Principal, sponsors []pkg/principal.AgentSponsor, record pkg/principal.AgentRecord, e pkg/audit.Entry) error; GetAgentRecord(ctx context.Context, principalID string) (pkg/principal.AgentRecord, []pkg/principal.AgentSponsor, error); pkg/audit.ServerStore}
 type pkg/principal.BreakGlassChange struct{}
+type pkg/principal.BreakGlassNoticeStore interface{DisableBreakGlassWithNotice(ctx context.Context, id string, e pkg/audit.Entry, n pkg/notify.Notification) error}
 type pkg/principal.Change struct{DisplayName *string}
 type pkg/principal.Config struct{Store pkg/principal.Store; Guard pkg/principal.Guard; GroupReach pkg/principal.GroupReach; Namespaces pkg/principal.Namespaces; Tokens pkg/principal.Tokens; TempAdmins pkg/principal.TempAdmins; Now func() time.Time; NewID func(prefix string) string}
 type pkg/principal.DevGuard struct{}
@@ -8197,7 +8217,11 @@ var pkg/preferences.ErrUnknownField error
 var pkg/principal.ErrAgentSponsorInvalid error
 var pkg/principal.ErrAgentSubjectReserved error
 var pkg/principal.ErrAlreadyExists error
+var pkg/principal.ErrBreakGlassActorRefused error
 var pkg/principal.ErrBreakGlassKind error
+var pkg/principal.ErrBreakGlassNeedsNotice error
+var pkg/principal.ErrBreakGlassNoticeFailed error
+var pkg/principal.ErrBreakGlassNoticeUnavailable error
 var pkg/principal.ErrBreakGlassPassword error
 var pkg/principal.ErrBreakGlassUnavailable error
 var pkg/principal.ErrDisabled error
@@ -8206,6 +8230,7 @@ var pkg/principal.ErrManagedByDirectory error
 var pkg/principal.ErrMissingDependency error
 var pkg/principal.ErrNoGroupMapping error
 var pkg/principal.ErrNoWorkingBreakGlass error
+var pkg/principal.ErrNotBreakGlass error
 var pkg/principal.ErrNotDisabled error
 var pkg/principal.ErrNotFound error
 var pkg/principal.ErrNotSignInTarget error

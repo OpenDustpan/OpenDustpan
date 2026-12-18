@@ -2174,6 +2174,11 @@ WHERE p.break_glass
   AND p.kind = 'person'
   AND p.deleted_at_ms IS NULL;
 
+-- name: GetPrincipalDisableTarget :one
+-- Read the stored namespace ID before a disable. Never infer the scope from a label.
+SELECT kind, source, namespace_id, break_glass FROM principals
+WHERE id = $1 AND deleted_at_ms IS NULL FOR UPDATE;
+
 -- name: GetPrincipalNamespace :one
 -- The namespace of a current principal: empty for a principal of the
 -- installation. A grant write reads it in its own transaction.

@@ -100,3 +100,6 @@ func ValidSlug(s string, maxLen int) bool {
 func NewID(prefix string) string {
 	return prefix + strings.ToLower(rand.Text()[:idLength])
 }
+
+// PrincipalPrefix starts each stable principal ID.
+const PrincipalPrefix = "prn-"

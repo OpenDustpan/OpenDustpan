@@ -10173,6 +10173,31 @@ func (q *Queries) GetPrincipalBySubject(ctx context.Context, subject string) (Ge
 	return i, err
 }
 
+const getPrincipalDisableTarget = `-- name: GetPrincipalDisableTarget :one
+SELECT kind, source, namespace_id, break_glass FROM principals
+WHERE id = ? AND deleted_at_ms IS NULL
+`
+
+type GetPrincipalDisableTargetRow struct {
+	Kind        string
+	Source      string
+	NamespaceID sql.NullString
+	BreakGlass  bool
+}
+
+// Read the stored namespace ID before a disable. Never infer the scope from a label.
+func (q *Queries) GetPrincipalDisableTarget(ctx context.Context, id string) (GetPrincipalDisableTargetRow, error) {
+	row := q.db.QueryRowContext(ctx, getPrincipalDisableTarget, id)
+	var i GetPrincipalDisableTargetRow
+	err := row.Scan(
+		&i.Kind,
+		&i.Source,
+		&i.NamespaceID,
+		&i.BreakGlass,
+	)
+	return i, err
+}
+
 const getPrincipalNamespace = `-- name: GetPrincipalNamespace :one
 SELECT CAST(CASE WHEN principals.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = principals.namespace_id) END AS TEXT) AS namespace FROM principals WHERE principals.id = ? AND principals.deleted_at_ms IS NULL
 `
