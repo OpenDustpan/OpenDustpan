@@ -157,7 +157,7 @@ func newSpyRigLogged(
 
 	inner := newStore()
 	spy := &spyStore{Store: inner, mu: sync.Mutex{}, reads: nil, fail: map[trigger.ID]error{}}
-	inv := fakeInventory{gone: map[string]bool{}, extra: map[string]coreinventory.Entry{}}
+	inv := fakeInventory{probe: nil, gone: map[string]bool{}, extra: map[string]coreinventory.Entry{}}
 	liar := liarInventory{fakeInventory: inv, lie: lie, gets: &r0gets}
 
 	namespaces, err := namespace.NewService(
@@ -168,6 +168,7 @@ func newSpyRigLogged(
 	}
 
 	manager, err := trigger.NewManager(trigger.ManagerConfig{
+		Records: nil, Tokens: nil,
 		Store:      inner,
 		Dispatcher: &dispatcher{mu: sync.Mutex{}, reqs: nil, subjs: nil, err: nil},
 		Authorizer: authz,
@@ -198,7 +199,7 @@ func newSpyRigLogged(
 	inner.plant(trigger.Trigger{
 		ID: "trg-1", Unit: unitNet(), Kind: trigger.KindSchedule,
 		Frequency: trigger.Frequency{Preset: "daily", Cron: ""}, Source: noUnit(),
-		Enabled: true, LastSaver: ada, LastSaverID: "prn-" + ada,
+		Enabled: true, LastSaver: ada, RunAsID: "", LastSaverID: "prn-" + ada,
 	})
 
 	return r
