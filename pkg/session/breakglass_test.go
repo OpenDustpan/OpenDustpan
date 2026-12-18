@@ -3,6 +3,7 @@ package session_test
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -111,13 +112,40 @@ func TestBreakGlassSessionEndsAtTheLimit(t *testing.T) {
 	}
 }
 
+// failedReads counts the calls of a session.BreakGlassLimitFailed and keeps
+// the last error.
+type failedReads struct {
+	mu   sync.Mutex
+	n    int
+	last error
+}
+
+func (r *failedReads) record(_ context.Context, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.n++
+	r.last = err
+}
+
+func (r *failedReads) count() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return r.n
+}
+
+func (r *failedReads) lastErr() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return r.last
+}
+
 // TestBreakGlassLimitSetting checks that the reader of the setting sets the
-// limit, and that a reader that fails or that answers a value out of bounds
-// gives the default of 1 hour, never no limit.
+// limit.
 func TestBreakGlassLimitSetting(t *testing.T) {
 	t.Parallel()
-
-	failure := errSettingsDown
 
 	cases := []struct {
 		read      session.BreakGlassLimit
@@ -130,9 +158,6 @@ func TestBreakGlassLimitSetting(t *testing.T) {
 			30 * time.Minute,
 		},
 		{func(context.Context) (time.Duration, error) { return 3 * time.Hour, nil }, "longer setting", 3 * time.Hour},
-		{func(context.Context) (time.Duration, error) { return 0, failure }, "reader fails", time.Hour},
-		{func(context.Context) (time.Duration, error) { return 100 * time.Hour, nil }, "out of bounds", time.Hour},
-		{func(context.Context) (time.Duration, error) { return 0, nil }, "zero", time.Hour},
 	}
 
 	for _, tc := range cases {
@@ -141,7 +166,11 @@ func TestBreakGlassLimitSetting(t *testing.T) {
 
 			f := newSessionsFixture(t)
 			f.addBreakGlass(t)
-			f.svc.SetBreakGlassLimit(tc.read)
+
+			reads := &failedReads{mu: sync.Mutex{}, n: 0, last: nil}
+			if err := f.svc.SetBreakGlassLimit(tc.read, reads.record); err != nil {
+				t.Fatalf("SetBreakGlassLimit() = %v", err)
+			}
 
 			secret := f.startFor(t, breakGlassID)
 
@@ -154,7 +183,107 @@ func TestBreakGlassLimitSetting(t *testing.T) {
 			if _, err := f.svc.Authenticate(t.Context(), secret); !errors.Is(err, session.ErrUnauthenticated) {
 				t.Fatalf("after the limit: err = %v, want ErrUnauthenticated", err)
 			}
+
+			if n := reads.count(); n != 0 {
+				t.Fatalf("failed reads = %d, want 0", n)
+			}
 		})
+	}
+}
+
+// TestBreakGlassLimitFailsClosed sends each hostile answer of the reader
+// straight to the sessions service, as if the setting check and the parse had
+// failed: each one refuses the break-glass session at once, never the default
+// and never no limit, and gives the failure to the recorder once.
+func TestBreakGlassLimitFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	answer := func(d time.Duration, err error) session.BreakGlassLimit {
+		return func(context.Context) (time.Duration, error) { return d, err }
+	}
+
+	cases := []struct {
+		read session.BreakGlassLimit
+		name string
+	}{
+		{answer(0, errSettingsDown), "reader fails"},
+		{answer(30*time.Minute, errSettingsDown), "reader fails with a valid value"},
+		{answer(0, nil), "zero"},
+		{answer(-time.Hour, nil), "negative"},
+		{answer(session.MinBreakGlassMaxLength-time.Second, nil), "below the bounds"},
+		{answer(session.MaxBreakGlassMaxLength+time.Second, nil), "above the bounds"},
+		{answer(100*time.Hour, nil), "far above the bounds"},
+		{answer(time.Hour+500*time.Millisecond, nil), "not whole seconds"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			checkLimitFailsClosed(t, tc.read)
+		})
+	}
+}
+
+// checkLimitFailsClosed checks that the reader read refuses a break-glass
+// session, records the failure once for each read, and leaves the session of
+// another person working.
+func checkLimitFailsClosed(t *testing.T, read session.BreakGlassLimit) {
+	t.Helper()
+
+	f := newSessionsFixture(t)
+	f.addBreakGlass(t)
+
+	secret := f.startFor(t, breakGlassID)
+	normal := f.startFor(t, personID)
+
+	reads := &failedReads{mu: sync.Mutex{}, n: 0, last: nil}
+	if err := f.svc.SetBreakGlassLimit(read, reads.record); err != nil {
+		t.Fatalf("SetBreakGlassLimit() = %v", err)
+	}
+
+	_, err := f.svc.Authenticate(t.Context(), secret)
+	if !errors.Is(err, session.ErrUnauthenticated) || !errors.Is(err, session.ErrBreakGlassLimitUnread) {
+		t.Fatalf("Authenticate() = %v, want ErrUnauthenticated and ErrBreakGlassLimitUnread", err)
+	}
+
+	if n := reads.count(); n != 1 || !errors.Is(reads.lastErr(), session.ErrBreakGlassLimitUnread) {
+		t.Fatalf("failed reads = %d, %v; want 1 with ErrBreakGlassLimitUnread", n, reads.lastErr())
+	}
+
+	if _, err := f.svc.BreakGlassMaxLength(t.Context()); !errors.Is(err, session.ErrBreakGlassLimitUnread) {
+		t.Fatalf("BreakGlassMaxLength() = %v, want ErrBreakGlassLimitUnread", err)
+	}
+
+	// The session of a person who is not a break-glass account does not read
+	// the limit, so it keeps working and records nothing.
+	if _, err := f.svc.Authenticate(t.Context(), normal); err != nil {
+		t.Fatalf("normal session: %v", err)
+	}
+
+	if n := reads.count(); n != 2 {
+		t.Fatalf("failed reads = %d, want 2: one for each call that read the limit", n)
+	}
+}
+
+// TestSetBreakGlassLimitNeedsARecorder checks that a reader without a recorder
+// is refused, so that no failed read goes without a record.
+func TestSetBreakGlassLimitNeedsARecorder(t *testing.T) {
+	t.Parallel()
+
+	f := newSessionsFixture(t)
+
+	read := func(context.Context) (time.Duration, error) { return time.Hour, nil }
+	if err := f.svc.SetBreakGlassLimit(read, nil); !errors.Is(err, session.ErrMissingDependency) {
+		t.Fatalf("SetBreakGlassLimit(read, nil) = %v, want ErrMissingDependency", err)
+	}
+
+	if err := f.svc.SetBreakGlassLimit(nil, nil); err != nil {
+		t.Fatalf("SetBreakGlassLimit(nil, nil) = %v, want nil: the default applies", err)
+	}
+
+	if d, err := f.svc.BreakGlassMaxLength(t.Context()); err != nil || d != session.DefaultBreakGlassMaxLength {
+		t.Fatalf("BreakGlassMaxLength() = %v, %v; want the default", d, err)
 	}
 }
 
