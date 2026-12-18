@@ -377,9 +377,6 @@ pkg/gate: UnitInfo is not reachable
 pkg/gate: UnitSource is not reachable
 pkg/graph: Access is not reachable
 pkg/graph: Completeness is not reachable
-pkg/graph: Direction is not reachable
-pkg/graph: Edge is not reachable
-pkg/graph: EdgeReader is not reachable
 pkg/graph: Facts is not reachable
 pkg/graph: FocusQuery is not reachable
 pkg/graph: FocusView is not reachable

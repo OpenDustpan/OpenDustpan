@@ -482,6 +482,7 @@ const (
 	ErrorCodeTokenUnsupported                      ErrorCode = "token.unsupported"
 	ErrorCodeTokenWrongKind                        ErrorCode = "token.wrong-kind"
 	ErrorCodeTriggerCycle                          ErrorCode = "trigger.cycle"
+	ErrorCodeTriggerDependents                     ErrorCode = "trigger.dependents"
 	ErrorCodeTriggerDisabled                       ErrorCode = "trigger.disabled"
 	ErrorCodeTriggerFireConflict                   ErrorCode = "trigger.fire-conflict"
 	ErrorCodeTriggerInvalid                        ErrorCode = "trigger.invalid"

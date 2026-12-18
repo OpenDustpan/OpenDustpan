@@ -42,6 +42,31 @@ func review(id trigger.ID, unit graph.Unit) trigger.Trigger {
 	}
 }
 
+func TestDeclaredEdgeRejectsRestoredRows(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		damage func(*triggerstore.Row)
+	}{
+		{"foreign source", func(r *triggerstore.Row) { r.SourceNamespace = "other" }},
+		{"missing owner", func(r *triggerstore.Row) { r.UnitID = "" }},
+		{"missing saver", func(r *triggerstore.Row) { r.LastSaverID = "" }},
+		{"invalid source", func(r *triggerstore.Row) { r.SourceUnitID = "bad/path" }},
+		{"invalid flag", func(r *triggerstore.Row) { r.Enabled = 2 }},
+		{"schedule", func(r *triggerstore.Row) { r.Kind = string(trigger.KindSchedule) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			row := triggerstore.RowOf(follows("follow", unitA(), unitB()), 42)
+			tc.damage(&row)
+			edge, err := triggerstore.Edge(row)
+			if !errors.Is(err, triggerstore.ErrCorrupt) || edge.Evidence != "" {
+				t.Fatal("invalid row produced a declaration")
+			}
+		})
+	}
+}
+
 func TestRowRoundTrip(t *testing.T) {
 	t.Parallel()
 
