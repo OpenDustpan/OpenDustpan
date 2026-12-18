@@ -69,6 +69,18 @@ func TestMaxPluginSpools_NegativeRefused(t *testing.T) {
 	}
 }
 
+// TestMaxPluginSpoolsPerPrincipal_NegativeRefused proves that a negative bound
+// of the spools of one principal stops the server. It fails when the check of
+// the wiring is removed.
+func TestMaxPluginSpoolsPerPrincipal_NegativeRefused(t *testing.T) {
+	t.Parallel()
+
+	err := dustpan.NewRegistryServiceForTest(dustpan.WithMaxPluginSpoolsPerPrincipal(-1))
+	if !errors.Is(err, dustpan.ErrInvalidOption) || !strings.Contains(err.Error(), "WithMaxPluginSpoolsPerPrincipal") {
+		t.Fatalf("registry wiring with a negative share = %v, want ErrInvalidOption that names the option", err)
+	}
+}
+
 // TestMaxPluginSpools_InSettingsAPI proves that the settings resource shows the
 // spool bound with its value and its source: the effective default 8 with the
 // source default, and a value of the static layer with its source.

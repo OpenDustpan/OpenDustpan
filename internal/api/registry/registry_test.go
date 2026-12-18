@@ -282,6 +282,8 @@ func newFixtureWithAuthorizers(
 		MaxReleaseBytes:       8 * maxUpload,
 		MaxModuleArchiveBytes: 0,
 		MaxPluginSpools:       0,
+		// One principal holds every slot in the spool tests of this package.
+		MaxPluginSpoolsPerPrincipal: service.DefaultMaxPluginSpools,
 	})
 	if err != nil {
 		t.Fatalf("registry service: %v", err)

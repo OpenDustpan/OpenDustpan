@@ -4191,6 +4191,7 @@ func pkg/dustpan.WithLogger(l *log/slog.Logger) pkg/dustpan.Option
 func pkg/dustpan.WithMaxBodyBytesInFlight(n int64) pkg/dustpan.Option
 func pkg/dustpan.WithMaxCheckpointBytes(n int) pkg/dustpan.Option
 func pkg/dustpan.WithMaxPluginSpools(n int) pkg/dustpan.Option
+func pkg/dustpan.WithMaxPluginSpoolsPerPrincipal(n int) pkg/dustpan.Option
 func pkg/dustpan.WithMaxSecretBatchBytes(n int) pkg/dustpan.Option
 func pkg/dustpan.WithMaxStateBytes(n int64) pkg/dustpan.Option
 func pkg/dustpan.WithNamespaceStore(s pkg/namespace.Store) pkg/dustpan.Option
