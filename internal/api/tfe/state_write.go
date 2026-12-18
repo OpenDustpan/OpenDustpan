@@ -220,6 +220,20 @@ func (h *Handler) createStateVersion(
 		return
 	}
 
+	// A declare under a lock that another token or job of the same subject
+	// took is refused with 409, as an unlock by that caller is, before the
+	// gates run. A lock that stores no token and no job keeps the subject rule.
+	//
+	// Defense in depth: the workspace service refuses this declare too. This
+	// check does not rely on that refusal, on the gates or on the access limit
+	// of the caller.
+	if lockTakenByOtherToken(ws, p) {
+		h.recordLockBindingDenied(r, p, obj)
+		h.writeClassError(ctx, w, lockConflict(id, ws.Lock.Holder))
+
+		return
+	}
+
 	// A declare under the lock of the caller met the gates at that lock. Each
 	// other declare met no gate at a lock, so the gates and the access limit
 	// run here, before the version exists.
@@ -249,11 +263,21 @@ func (h *Handler) createStateVersion(
 
 	// The job of a job token is the origin of the declared version, which the
 	// finalize of that version reads. Any other token passes no job.
-	pending, err := h.workspaces.BeginStateInCollection(workspace.WithJob(ctx, p.JobTokenID()), id, p.Subject, in, auth)
+	//
+	// The stored token of the caller lets the domain check the binding of the
+	// lock again.
+	declareCtx := workspace.WithLockToken(workspace.WithJob(ctx, p.JobTokenID()), p.TokenID)
+
+	pending, err := h.workspaces.BeginStateInCollection(declareCtx, id, p.Subject, in, auth)
 	if err != nil {
 		h.rules().RecordOverrideRefusal(ctx, r, p, obj, err)
 		h.recordServiceNoCollection(r, p, obj, err)
 		h.recordLostLock(r, p, obj, heldLockID, err)
+
+		if errors.Is(err, workspace.ErrLockTokenMismatch) {
+			h.recordLockBindingDenied(r, p, obj)
+		}
+
 		h.writeError(ctx, w, h.lineageLockedDetail(ctx, id, p.Subject, err))
 
 		return
@@ -326,6 +350,27 @@ func holdsLock(ws workspace.Workspace, p identity.Principal) bool {
 	jobID := p.JobTokenID()
 
 	return ws.Lock.JobID != "" && jobID == ws.Lock.JobID
+}
+
+// lockTakenByOtherToken reports whether the subject of p holds the lock of
+// ws, the lock stores the token or the job that took it, and p is neither that
+// token nor that job. A state write of p under such a lock is refused. A
+// caller with no token ID and no job ID matches no stored ID, so it is
+// refused too. A free workspace, a lock of another subject and a lock that
+// stores no token and no job give false: the subject rule applies to them.
+func lockTakenByOtherToken(ws workspace.Workspace, p identity.Principal) bool {
+	l := ws.Lock
+	if !l.Locked() || l.Holder != p.Subject || (l.TokenID == "" && l.JobID == "") {
+		return false
+	}
+
+	if l.TokenID != "" && p.TokenID == l.TokenID {
+		return false
+	}
+
+	jobID := p.JobTokenID()
+
+	return l.JobID == "" || jobID != l.JobID
 }
 
 // lineageLockedDetail names the force-unlock command in a refused state

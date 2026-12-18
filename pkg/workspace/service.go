@@ -3407,6 +3407,16 @@ func (s *Service) declareState(ctx context.Context, req declareRequest) (Pending
 		known = &current
 	}
 
+	// A declare under a lock that another token or job of the same subject
+	// took is refused, as an unlock by that caller is.
+	//
+	// Defense in depth: the TFE handler refuses this declare too, from its own
+	// read of the workspace. This check does not rely on that refusal, on the
+	// gates or on the access limit of the caller.
+	if bindErr := w.refuseOtherBinding(holder, LockTokenFrom(ctx), JobFrom(ctx)); bindErr != nil {
+		return PendingState{}, fmt.Errorf("new state for %s: %w", w.Ref, bindErr)
+	}
+
 	unlocked, used, err := declareOverridesGated(w, holder, in, known, auth)
 	if err != nil {
 		return PendingState{}, fmt.Errorf("new state for %s: %w", w.Ref, err)

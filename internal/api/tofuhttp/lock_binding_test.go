@@ -1,0 +1,227 @@
+package tofuhttp_test
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"opendustpan.org/opendustpan/internal/api/tofuhttp"
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/gate"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/workspace"
+)
+
+// bindingAuth knows tokens of the one subject alice: two stored access tokens,
+// a job token of job-a, and an access token with no token ID.
+type bindingAuth struct{}
+
+func (bindingAuth) AuthenticateToken(_ context.Context, raw string) (identity.Principal, error) {
+	p := identity.Principal{
+		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{},
+		Subject: "alice", DisplayName: "", Admin: true, TokenID: "", TokenExpiresAt: time.Time{},
+		Kind: "", Credential: identity.CredentialAccessToken, JobID: "",
+	}
+
+	switch raw {
+	case "bind-token-a":
+		p.TokenID = "tok-a"
+	case "bind-token-b":
+		p.TokenID = "tok-b"
+	case "bind-job-a":
+		p.Credential = identity.CredentialJobToken
+		p.JobID = "job-a"
+	case "bind-no-id":
+	default:
+		return identity.Principal{}, identity.ErrUnauthenticated
+	}
+
+	return p, nil
+}
+
+// passingUnits accepts each state write with no lock check, as if the check
+// of the domain failed, and keeps the token that each write names.
+type passingUnits struct {
+	*fakeUnits
+
+	mu     sync.Mutex
+	writes int
+	tokens []string
+}
+
+func (u *passingUnits) WriteState(
+	ctx context.Context, _ workspace.ID, _ workspace.StreamInput, _ workspace.StreamAuthority, body io.Reader,
+) (workspace.StateVersion, error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+
+	u.writes++
+	u.tokens = append(u.tokens, workspace.LockTokenFrom(ctx))
+
+	if _, err := io.Copy(io.Discard, body); err != nil {
+		return workspace.StateVersion{}, err
+	}
+
+	return workspace.StateVersion{}, nil
+}
+
+// newBindingHandler returns a handler over a unit locked under lockOne by
+// alice with the stored token tokenID and the job jobID.
+func newBindingHandler(t *testing.T, units *passingUnits, guard *fakeGuard, entries *testAudit) http.Handler {
+	t.Helper()
+
+	h, err := tofuhttp.NewHandler(tofuhttp.Config{
+		Authenticator: bindingAuth{}, Authorizer: userAuthz{}, Logger: slog.New(slog.DiscardHandler),
+		Workspaces: units, Namespaces: fakeNamespaces{}, Audit: entries, Gate: nil, OnAuditFailure: nil,
+		DenialLimiter: nil, StateGuard: guard, Placer: testPlacer(),
+	})
+	if err != nil {
+		t.Fatalf("new handler: %v", err)
+	}
+
+	return h
+}
+
+// TestStateWriteUnderABoundLockNeedsItsTokenOrJob locks the unit with a lock
+// that stores the token or the job that took it, as a lock of the TFE API
+// does, and writes state with the ID of that lock from callers of the same
+// subject. The workspace port accepts each write, so the handler is the only
+// check. Only the token or the job that took the lock writes. Each other
+// caller gets 423 with the lock info, one denied unit:write entry, no guard
+// check and no write. A lock that stores no token and no job keeps the
+// subject rule. It fails when the handler stops comparing the binding of the
+// lock.
+func TestStateWriteUnderABoundLockNeedsItsTokenOrJob(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name, lockToken, lockJob, caller string
+		refused                          bool
+	}{
+		{name: "the token that took the lock", lockToken: "tok-a", lockJob: "", caller: "bind-token-a", refused: false},
+		{name: "another token of the subject", lockToken: "tok-a", lockJob: "", caller: "bind-token-b", refused: true},
+		{name: "a caller with no token ID", lockToken: "tok-a", lockJob: "", caller: "bind-no-id", refused: true},
+		{name: "the job that took the lock", lockToken: "", lockJob: "job-a", caller: "bind-job-a", refused: false},
+		{name: "another job of the subject", lockToken: "", lockJob: "job-b", caller: "bind-job-a", refused: true},
+		{name: "an access token under a job lock", lockToken: "", lockJob: "job-a", caller: "bind-token-a", refused: true},
+		{name: "a job token under a token lock", lockToken: "tok-a", lockJob: "", caller: "bind-job-a", refused: true},
+		{name: "a lock with no binding", lockToken: "", lockJob: "", caller: "bind-token-b", refused: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			units := &passingUnits{fakeUnits: newFakeUnits(true), mu: sync.Mutex{}, writes: 0, tokens: nil}
+			units.ws.Lock = workspace.Lock{
+				LockedAt: units.ws.CreatedAt, ID: lockOne, Holder: "alice", Reason: "",
+				TokenID: tc.lockToken, JobID: tc.lockJob,
+			}
+			guard := newFakeGuard(gate.ResultAllow, nil)
+			entries := newTestAudit()
+
+			rec := do(newBindingHandler(t, units, guard, entries), http.MethodPost, unitPath+"?ID="+lockOne,
+				`{"version":4,"serial":1,"lineage":"L","outputs":{},"resources":[]}`, bearer(tc.caller))
+
+			if !tc.refused {
+				if rec.Code != http.StatusOK || units.writes != 1 {
+					t.Fatalf("status %d with %d writes, want 200 and 1: %s", rec.Code, units.writes, rec.Body)
+				}
+
+				return
+			}
+
+			if rec.Code != http.StatusLocked || units.writes != 0 || len(guard.checks()) != 0 ||
+				!strings.Contains(rec.Body.String(), lockOne) {
+				t.Fatalf("status %d with %d writes and %d checks, want 423 with the lock info, no write, no check: %s",
+					rec.Code, units.writes, len(guard.checks()), rec.Body)
+			}
+
+			checkBindingDenial(t, entries)
+		})
+	}
+}
+
+// TestStateWritePassesTheTokenOfTheCaller proves that the handler names the
+// stored token of the caller to the workspace service, so the service checks
+// the binding of the lock again. It fails when the handler stops passing the
+// token: the service then sees a caller with no token.
+func TestStateWritePassesTheTokenOfTheCaller(t *testing.T) {
+	t.Parallel()
+
+	units := &passingUnits{fakeUnits: newFakeUnits(true), mu: sync.Mutex{}, writes: 0, tokens: nil}
+	units.ws.Lock = workspace.Lock{
+		LockedAt: units.ws.CreatedAt, ID: lockOne, Holder: "alice", Reason: "", TokenID: "tok-a", JobID: "",
+	}
+
+	rec := do(newBindingHandler(t, units, newFakeGuard(gate.ResultAllow, nil), newTestAudit()),
+		http.MethodPost, unitPath+"?ID="+lockOne,
+		`{"version":4,"serial":1,"lineage":"L","outputs":{},"resources":[]}`, bearer("bind-token-a"))
+
+	if rec.Code != http.StatusOK || len(units.tokens) != 1 || units.tokens[0] != "tok-a" {
+		t.Fatalf("status %d, tokens %q, want 200 and [tok-a]: %s", rec.Code, units.tokens, rec.Body)
+	}
+}
+
+// TestStateWriteAuditsTheBindingRefusalOfTheService makes the workspace
+// service refuse a write with ErrLockTokenMismatch while the handler sees a
+// lock with no binding, as when the lock changed between the two reads. The
+// write answers 423 and writes one denied unit:write entry. It fails when the
+// handler stops writing the entry of a refusal of the service.
+func TestStateWriteAuditsTheBindingRefusalOfTheService(t *testing.T) {
+	t.Parallel()
+
+	units := newFakeUnits(true)
+	units.ws.Lock = workspace.Lock{
+		LockedAt: units.ws.CreatedAt, ID: lockOne, Holder: "alice", Reason: "", TokenID: "", JobID: "",
+	}
+	units.writeErr = workspace.ErrLockTokenMismatch
+	entries := newTestAudit()
+
+	h, err := tofuhttp.NewHandler(tofuhttp.Config{
+		Authenticator: bindingAuth{}, Authorizer: userAuthz{}, Logger: slog.New(slog.DiscardHandler),
+		Workspaces: units, Namespaces: fakeNamespaces{}, Audit: entries, Gate: nil, OnAuditFailure: nil,
+		DenialLimiter: nil, StateGuard: newFakeGuard(gate.ResultAllow, nil), Placer: testPlacer(),
+	})
+	if err != nil {
+		t.Fatalf("new handler: %v", err)
+	}
+
+	rec := do(h, http.MethodPost, unitPath+"?ID="+lockOne,
+		`{"version":4,"serial":1,"lineage":"L","outputs":{},"resources":[]}`, bearer("bind-token-b"))
+	if rec.Code != http.StatusLocked {
+		t.Fatalf("status %d, want 423: %s", rec.Code, rec.Body)
+	}
+
+	checkBindingDenial(t, entries)
+}
+
+// checkBindingDenial checks that the audit log holds one denied unit:write
+// entry with the reason of the binding of the lock.
+func checkBindingDenial(t *testing.T, entries *testAudit) {
+	t.Helper()
+
+	listing, err := entries.List(t.Context(), "acme", audit.Page{Size: audit.MaxPageSize, Before: 0})
+	if err != nil {
+		t.Fatalf("list audit: %v", err)
+	}
+
+	denied := 0
+
+	for i := range listing.Entries {
+		e := &listing.Entries[i]
+		if e.Action == string(identity.ActionUnitWrite) && e.Outcome == audit.OutcomeDenied &&
+			strings.HasPrefix(e.Reason, "the lock was taken with another token or job") {
+			denied++
+		}
+	}
+
+	if denied != 1 {
+		t.Fatalf("audit entries %+v, want one denied unit:write entry of the binding", listing.Entries)
+	}
+}
