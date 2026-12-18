@@ -398,7 +398,10 @@ func purposeAnErrorHoldsNoPartOfTheKeyOrTheMAC(t *testing.T, h RingHarness) {
 		t.Fatalf("MAC of %d bytes, want 32", len(mac))
 	}
 
-	err := verifyingKey(t, h, k.KeyID()).Verify(purposePayload(), append([]byte{0}, mac[1:]...))
+	changed := bytes.Clone(mac)
+	changed[0] = mac[0] ^ 0xff
+
+	err := verifyingKey(t, h, k.KeyID()).Verify(purposePayload(), changed)
 	if err == nil {
 		t.Fatal("Verify of a changed MAC = nil, want ErrPurposeMAC")
 	}
