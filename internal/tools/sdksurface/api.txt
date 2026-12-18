@@ -2778,6 +2778,7 @@ func (*pkg/launcher/session.Error).Error() string
 func (*pkg/launcher/session.Error).Is(target error) bool
 func (*pkg/launcher/session.Session).BeginStep(ctx context.Context, step string) error
 func (*pkg/launcher/session.Session).ClaimKey() (string, error)
+func (*pkg/launcher/session.Session).Credentials(ctx context.Context, step string) (pkg/runner/protocol.CredentialsResponse, error)
 func (*pkg/launcher/session.Session).EndStep(ctx context.Context, step string, end pkg/runner/protocol.StepEnd) error
 func (*pkg/launcher/session.Session).Finish(ctx context.Context, f pkg/runner/protocol.Finish) error
 func (*pkg/launcher/session.Session).Get(ctx context.Context, path string) (*pkg/launcher/session.Response, error)

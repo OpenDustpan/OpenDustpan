@@ -245,6 +245,9 @@ func (f *fakeServer) Do(_ context.Context, req *session.Request) (*session.Respo
 	}
 }
 
+// credentialExpiry is the expiry of the job token that the fake server gives.
+func credentialExpiry() time.Time { return time.Date(2026, time.December, 1, 12, 0, 0, 0, time.UTC) }
+
 // stubBearer is the job token that the fake server gives to a tool step.
 func stubBearer() string { return "djt_FAKETOKEN0123456789" }
 
@@ -263,7 +266,7 @@ func (f *fakeServer) credentialsAnswer(req *session.Request) *session.Response {
 	}
 
 	return answer(200, &protocol.CredentialsResponse{
-		Token: stubBearer(), ExpiresAt: time.Now().Add(time.Hour), Files: nil,
+		Token: stubBearer(), ExpiresAt: credentialExpiry(), Files: nil,
 	})
 }
 

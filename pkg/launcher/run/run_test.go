@@ -983,7 +983,7 @@ func TestCredentialFileContentMasked(t *testing.T) {
 	f := newFake(toolStep(`cat "$AWS_SHARED_CREDENTIALS_FILE"; echo; echo "$DUSTPAN_HELPER_SOCKET" >/dev/null`))
 	f.credentials = func(string) *session.Response {
 		return answer(200, &protocol.CredentialsResponse{
-			Token: stubBearer(), ExpiresAt: time.Now().Add(time.Hour),
+			Token: stubBearer(), ExpiresAt: credentialExpiry(),
 			Files: []protocol.CredentialFile{
 				{Name: "aws", Content: []byte(content), PathVariable: "AWS_SHARED_CREDENTIALS_FILE"},
 			},
