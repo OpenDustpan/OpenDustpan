@@ -512,6 +512,12 @@ func (s *Service) Rotate(
 		return Rotation{}, Secret{}, err
 	}
 
+	// The new token keeps the IP allowlist of the old token, so a rotation
+	// never removes a restriction. Defense in depth: the store copies the
+	// list of the old row in its own transaction too; this copy stays so
+	// that the answer shows the list without a read after the write.
+	n.token = n.token.WithIPAllowlist(old.IPAllowlist())
+
 	r := Replacement{OldEndsAt: oldEndsAt, OldID: id, Next: n.token, Digest: n.digest}
 	if err := s.store.RotateToken(ctx, r, change(e, at, TokenRef(old.PrincipalID, id))); err != nil {
 		return Rotation{}, Secret{}, fmt.Errorf("rotate access token %q: %w", id, err)

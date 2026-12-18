@@ -53,6 +53,7 @@ func insertToken(ctx context.Context, q *db.Queries, t accesstoken.Token, d acce
 		ExpiresAtMs: codec.Millis(t.ExpiresAt),
 		CreatedBy:   t.CreatedBy,
 		MakerID:     t.MakerID,
+		IpAllowlist: t.IPAllowlist().Encode(),
 		PrincipalID: t.PrincipalID,
 	})
 	if err != nil {
@@ -320,12 +321,39 @@ func (s *Store) RotateToken(ctx context.Context, r accesstoken.Replacement, e au
 			return endedOrMissing(ctx, q, r.OldID)
 		}
 
-		if err := insertToken(ctx, q, r.Next, r.Digest); err != nil {
+		next, err := rotatedToken(ctx, q, r)
+		if err != nil {
 			return err
 		}
 
-		return finishCompletion(ctx, q, r.Next)
+		if err := insertToken(ctx, q, next, r.Digest); err != nil {
+			return err
+		}
+
+		return finishCompletion(ctx, q, next)
 	})
+}
+
+// rotatedToken returns the new token of r with the IP allowlist of the old
+// token, read in the transaction of q after the old row is ended. So a
+// rotation never gives a token that admits more addresses than the old one,
+// also when another request changed the list after the service read it.
+func rotatedToken(ctx context.Context, q *db.Queries, r accesstoken.Replacement) (accesstoken.Token, error) {
+	row, err := q.GetAccessToken(ctx, r.OldID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return accesstoken.Token{}, accesstoken.ErrNotFound
+	}
+	if err != nil {
+		return accesstoken.Token{}, fmt.Errorf("select rotated access token: %w", err)
+	}
+
+	// Fail closed: a stored list that does not decode stops the rotation.
+	old, err := codec.FromAccessTokenRow(tokenRow(db.ListAccessTokensRow(row)))
+	if err != nil {
+		return accesstoken.Token{}, fmt.Errorf("rotate access token: %w", err)
+	}
+
+	return r.Next.WithIPAllowlist(old.IPAllowlist()), nil
 }
 
 // endedOrMissing returns ErrEnded when the token id exists, and

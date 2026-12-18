@@ -2,9 +2,11 @@ package dustpan_test
 
 import (
 	"database/sql"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -356,5 +358,73 @@ func TestMalformedBackendBasic(t *testing.T) {
 	requireUnusedToken(t, r, rec)
 	if len(denialEntries(t, r.store, "installation", addr)) != 0 {
 		t.Fatal("unexpected IP denial for a malformed credential")
+	}
+}
+
+// TestTokenListMappedEntry checks a token list entry written in the
+// IPv4-mapped IPv6 form. The entry reads as its one IPv4 address. It admits
+// that address in both forms and admits no other address, IPv6 included. The
+// raw case stores the mapped text straight in the column, as a row of
+// another version could hold it.
+func TestTokenListMappedEntry(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		addr string
+		want int
+	}{
+		{"192.0.2.1", http.StatusOK},
+		{"::ffff:192.0.2.1", http.StatusOK},
+		{"192.0.2.2", http.StatusForbidden},
+		{"::ffff:192.0.2.2", http.StatusForbidden},
+		{"2001:db8::1", http.StatusForbidden},
+		{"2001:db8::c000:201", http.StatusForbidden},
+	} {
+		for name, write := range map[string]func(*testing.T, refusalRoutes, string){
+			"store": setTokenList, "raw": writeRawTokenList,
+		} {
+			t.Run(fmt.Sprintf("%s %s", tc.addr, name), func(t *testing.T) {
+				t.Parallel()
+				checkMappedEntry(t, tc.addr, tc.want, write)
+			})
+		}
+	}
+}
+
+// checkMappedEntry sets the list ::ffff:192.0.2.1 on the active token with
+// write, sends a request from addr and expects the status want.
+func checkMappedEntry(t *testing.T, addr string, want int, write func(*testing.T, refusalRoutes, string)) {
+	t.Helper()
+	r := tokenRoutes(t, seedSwitchOn)
+	dustpan.SeedInstallationList(t, r.store, "192.0.2.0/24,2001:db8::/32")
+	write(t, r, "::ffff:192.0.2.1")
+	rec := tokenRequest(t, r, addr, "token", "/api/user")
+	if rec.Code != want {
+		t.Fatalf("status = %d, want %d", rec.Code, want)
+	}
+	if want == http.StatusOK {
+		return
+	}
+	// The audit entry holds the client address in its unmapped form.
+	checkTokenDenial(t, r, rec, netip.MustParseAddr(addr).Unmap().String(), "token")
+}
+
+// writeRawTokenList writes value straight in the column of the active token.
+func writeRawTokenList(t *testing.T, r refusalRoutes, value string) {
+	t.Helper()
+	conn, err := sql.Open("sqlite3", r.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if closeErr := conn.Close(); closeErr != nil {
+			t.Error(closeErr)
+		}
+	})
+	_, err = conn.ExecContext(
+		t.Context(), "UPDATE access_tokens SET ip_allowlist = ? WHERE id = ?", value, r.ids["active"],
+	)
+	if err != nil {
+		t.Fatal(err)
 	}
 }

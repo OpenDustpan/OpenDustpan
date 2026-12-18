@@ -2500,9 +2500,9 @@ SELECT id, namespace, name FROM workspaces WHERE id IN (sqlc.slice('ids')) AND d
 -- Access tokens (ADR 53).
 
 -- name: CreateAccessToken :execrows
-INSERT INTO access_tokens (id, principal_id, name, kind, digest, created_at_ms, expires_at_ms, created_by, maker_id)
+INSERT INTO access_tokens (id, principal_id, name, kind, digest, created_at_ms, expires_at_ms, created_by, maker_id, ip_allowlist)
 SELECT sqlc.arg('id'), p.id, sqlc.arg('name'), sqlc.arg('kind'), sqlc.arg('digest'),
-  sqlc.arg('created_at_ms'), sqlc.arg('expires_at_ms'), sqlc.arg('created_by'), sqlc.arg('maker_id')
+  sqlc.arg('created_at_ms'), sqlc.arg('expires_at_ms'), sqlc.arg('created_by'), sqlc.arg('maker_id'), sqlc.arg('ip_allowlist')
 FROM principals p
 WHERE p.id = sqlc.arg('principal_id') AND p.deleted_at_ms IS NULL
 ON CONFLICT DO NOTHING;
@@ -2571,6 +2571,10 @@ WHERE id = sqlc.arg('id') AND revoked_at_ms IS NULL AND disabled_at_ms IS NULL A
   AND expires_at_ms > sqlc.arg('now_ms');
 
 -- name: SetAccessTokenIPAllowlist :execrows
+-- Defense in depth: codec.TokenListChange.Check refuses an ended row and the
+-- store reads the previous list in the same transaction. These predicates
+-- stay so that the write does not rely on that check: a stale previous list
+-- or an ended row (revoked, disabled, replaced or expired) changes 0 rows.
 UPDATE access_tokens SET ip_allowlist = sqlc.arg('ip_allowlist')
 WHERE id = sqlc.arg('id') AND ip_allowlist = sqlc.arg('previous_list')
   AND revoked_at_ms IS NULL AND disabled_at_ms IS NULL AND replaced_by IS NULL

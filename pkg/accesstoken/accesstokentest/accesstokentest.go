@@ -64,6 +64,7 @@ func Run(t *testing.T, newStore Factory) {
 		{name: "token IP allowlist", test: testTokenIPAllowlist},
 		{name: "token IP allowlist invalid rows", test: testInvalidTokenLists},
 		{name: "token IP allowlist concurrent changes", test: testConcurrentTokenLists},
+		{name: "token IP allowlist kept on rotation", test: testRotateKeepsTokenList},
 		{name: "token round trip", test: testRoundTrip},
 		{name: "a stored token of an unknown kind is ErrUnknownKind", test: testUnknownKind},
 		{

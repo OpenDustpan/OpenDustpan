@@ -2,6 +2,8 @@ package accesstokentest
 
 import (
 	"errors"
+	"fmt"
+	"net/netip"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/accesstoken"
@@ -111,4 +113,41 @@ func testConcurrentTokenLists(t *testing.T, s Store) {
 	}
 	wantErr(t, "winner", first, nil)
 	wantErr(t, "disjoint write", second, accesstoken.ErrListWidening)
+}
+
+// testRotateKeepsTokenList checks that a rotation gives the new token the
+// list of the old row, read in the rotation transaction. The new token of
+// the replacement carries no list or a wider list, as if the service did not
+// copy it, so the store copy alone must keep the restriction.
+func testRotateKeepsTokenList(t *testing.T, s Store) {
+	t.Helper()
+	ctx := t.Context()
+	mustPrincipal(t, s, "prn-1", "ci", principal.KindService)
+	const restricted = "192.0.2.0/24"
+	outside := netip.MustParseAddr("198.51.100.7")
+	inside := netip.MustParseAddr("192.0.2.7")
+	mustToken(t, s, newToken("tok-1", "prn-1", 1), digest(1))
+	if err := s.SetTokenIPAllowlist(ctx, "tok-1", tokenList(t, restricted), false, entry("tok-1")); err != nil {
+		t.Fatal(err)
+	}
+	for i, next := range []string{"", "0.0.0.0/0,::/0"} {
+		oldID, newID := fmt.Sprintf("tok-%d", i+1), fmt.Sprintf("tok-%d", i+2)
+		tok := newToken(newID, "prn-1", 5+i).WithIPAllowlist(tokenList(t, next))
+		r := accesstoken.Replacement{OldEndsAt: at(30), OldID: oldID, Next: tok, Digest: digest(i + 2)}
+		if err := s.RotateToken(ctx, r, entryAt(oldID, at(5+i))); err != nil {
+			t.Fatalf("rotate %s: %v", oldID, err)
+		}
+		match, err := s.GetTokenByDigest(ctx, digest(i+2))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, list := range []ipallow.List{match.Token.IPAllowlist(), mustGet(t, s, newID).IPAllowlist()} {
+			if list.Encode() != restricted || list.Contains(outside) || !list.Contains(inside) {
+				t.Fatalf(
+					"rotated token %s with list %q: stored list %q, want %q",
+					newID, next, list.Encode(), restricted,
+				)
+			}
+		}
+	}
 }

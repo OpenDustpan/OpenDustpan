@@ -2450,11 +2450,11 @@ func (q *Queries) CountWorkspacePage(ctx context.Context, arg CountWorkspacePage
 
 const createAccessToken = `-- name: CreateAccessToken :execrows
 
-INSERT INTO access_tokens (id, principal_id, name, kind, digest, created_at_ms, expires_at_ms, created_by, maker_id)
+INSERT INTO access_tokens (id, principal_id, name, kind, digest, created_at_ms, expires_at_ms, created_by, maker_id, ip_allowlist)
 SELECT ?1, p.id, ?2, ?3, ?4,
-  ?5, ?6, ?7, ?8
+  ?5, ?6, ?7, ?8, ?9
 FROM principals p
-WHERE p.id = ?9 AND p.deleted_at_ms IS NULL
+WHERE p.id = ?10 AND p.deleted_at_ms IS NULL
 ON CONFLICT DO NOTHING
 `
 
@@ -2467,6 +2467,7 @@ type CreateAccessTokenParams struct {
 	ExpiresAtMs int64
 	CreatedBy   string
 	MakerID     string
+	IpAllowlist string
 	PrincipalID string
 }
 
@@ -2481,6 +2482,7 @@ func (q *Queries) CreateAccessToken(ctx context.Context, arg CreateAccessTokenPa
 		arg.ExpiresAtMs,
 		arg.CreatedBy,
 		arg.MakerID,
+		arg.IpAllowlist,
 		arg.PrincipalID,
 	)
 	if err != nil {
@@ -27025,6 +27027,10 @@ type SetAccessTokenIPAllowlistParams struct {
 	AtMs         int64
 }
 
+// Defense in depth: codec.TokenListChange.Check refuses an ended row and the
+// store reads the previous list in the same transaction. These predicates
+// stay so that the write does not rely on that check: a stale previous list
+// or an ended row (revoked, disabled, replaced or expired) changes 0 rows.
 func (q *Queries) SetAccessTokenIPAllowlist(ctx context.Context, arg SetAccessTokenIPAllowlistParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, setAccessTokenIPAllowlist,
 		arg.IpAllowlist,
