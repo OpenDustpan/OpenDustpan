@@ -67,6 +67,37 @@ func openHotpathStore(b *testing.B) (*sqlite.Store, namespace.Fence) {
 	return s, fence
 }
 
+// hotpathFences gives the fence of the namespace for the next queued job. A
+// namespace takes at most job.MaxOpenPerNamespace jobs that are not terminal,
+// and a benchmark loop can queue more jobs than that. So after each
+// job.MaxOpenPerNamespace jobs, next makes a new namespace outside the timer.
+type hotpathFences struct {
+	s      *sqlite.Store
+	fence  namespace.Fence
+	queued int
+	made   int
+}
+
+func (f *hotpathFences) next(b *testing.B) namespace.Fence {
+	b.Helper()
+
+	if f.queued == job.MaxOpenPerNamespace {
+		f.made++
+
+		fence, err := (&jobDomain{s: f.s}).CreateNamespace(b.Context(), namespace.Name(fmt.Sprintf("acme-%d", f.made)))
+		if err != nil {
+			b.Fatalf("create namespace: %v", err)
+		}
+
+		f.fence = fence
+		f.queued = 0
+	}
+
+	f.queued++
+
+	return f.fence
+}
+
 // hotpathPlanJob returns a queued runner job of the plan operation on unit,
 // with one step called plan. Its phases come from the default phases of the
 // operation, as a dispatch makes them.
@@ -134,6 +165,7 @@ func BenchmarkRecorderPutPlan(b *testing.B) {
 	b.ReportAllocs()
 
 	s, fence := openHotpathStore(b)
+	fences := &hotpathFences{s: s, fence: fence, queued: 0, made: 0}
 	ctx := b.Context()
 	domain := &jobDomain{s: s}
 
@@ -197,6 +229,8 @@ func BenchmarkRecorderPutPlan(b *testing.B) {
 	for i := 0; b.Loop(); i++ {
 		b.StopTimer()
 
+		fence := fences.next(b)
+
 		unit, err := domain.CreateUnit(ctx, fence, "opentofu", fmt.Sprintf("plan-%d", i))
 		if err != nil {
 			b.Fatalf("create unit: %v", err)
@@ -235,6 +269,7 @@ func BenchmarkRunnerClaim(b *testing.B) {
 	b.ReportAllocs()
 
 	s, fence := openHotpathStore(b)
+	fences := &hotpathFences{s: s, fence: fence, queued: 0, made: 0}
 	ctx := b.Context()
 	domain := &jobDomain{s: s}
 
@@ -248,6 +283,8 @@ func BenchmarkRunnerClaim(b *testing.B) {
 
 	for i := 0; b.Loop(); i++ {
 		b.StopTimer()
+
+		fence := fences.next(b)
 
 		unit, err := domain.CreateUnit(ctx, fence, "opentofu", fmt.Sprintf("network-%d", i))
 		if err != nil {
