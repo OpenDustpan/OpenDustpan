@@ -702,7 +702,7 @@ CREATE TABLE inventory_changes (
 ) STRICT;
 
 CREATE TABLE temp_admins (
-  principal_id TEXT PRIMARY KEY,
+  principal_id TEXT PRIMARY KEY REFERENCES principals (id),
   subject TEXT NOT NULL,
   expires_at_ms BIGINT NOT NULL,
   created_at_ms BIGINT NOT NULL,
