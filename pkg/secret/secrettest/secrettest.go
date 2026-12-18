@@ -50,6 +50,7 @@ func Run(t *testing.T, newStore Factory) {
 		{name: "create then get returns the same key", test: testRoundTrip},
 		{name: "concurrent creates agree on one key", test: testConcurrentCreates},
 		{name: "get of a missing key is ErrKeyNotFound", test: testMissingKey},
+		{name: "get of many keys returns only the keys of the named scopes", test: testGetKeys},
 		{name: "create with a stale fence is ErrFenced", test: testStaleFence},
 		{name: "wrapper IDs are listed", test: testWrapperIDs},
 		{name: "delete of the stack keeps its key", test: testDeleteStackKeepsKey},
@@ -256,6 +257,65 @@ func testConcurrentCreates(t *testing.T, s Store) {
 	}
 
 	assertKey(t, stored, got[0])
+}
+
+// testGetKeys proves GetKeys returns the key of each named scope that has
+// one, skips a scope with no key, and never returns the key of a scope that
+// the caller did not name, also when the stack ID matches a named one in
+// another namespace.
+func testGetKeys(t *testing.T, s Store) {
+	t.Helper()
+
+	ns := newNamespace(t, s)
+	first := createStack(t, s, ns, "first")
+	second := createStack(t, s, ns, "second")
+	unnamed := createStack(t, s, ns, "unnamed")
+	keyed := make(map[stack.ID]secret.WrappedKey, 3)
+
+	for _, st := range []*stack.Stack{&first, &second, &unnamed} {
+		key := newKey(newScope(t, ns.Name, st.ID), "kek-1", "wrapped-"+st.ID.String())
+		if _, err := s.CreateKey(t.Context(), key, ns.Fence()); err != nil {
+			t.Fatalf("create key of %s: %v", st.ID, err)
+		}
+
+		keyed[st.ID] = key
+	}
+
+	if got, err := s.GetKeys(t.Context(), nil); err != nil || len(got) != 0 {
+		t.Fatalf("get keys of no scope = %v, %v; want none", got, err)
+	}
+
+	scopes := []secret.Scope{
+		keyed[first.ID].Scope,
+		keyed[second.ID].Scope,
+		newScope(t, ns.Name, "stk-aaaaaaaaaaaaaaaaaaaa"),
+		newScope(t, "ghost", first.ID),
+		keyed[first.ID].Scope,
+	}
+
+	got, err := s.GetKeys(t.Context(), scopes)
+	if err != nil {
+		t.Fatalf("get keys: %v", err)
+	}
+
+	if len(got) != 2 {
+		t.Fatalf("get keys returned %d keys, want 2 (the named scopes that hold a key): %+v", len(got), got)
+	}
+
+	for _, key := range got {
+		var want secret.WrappedKey
+
+		switch key.Scope {
+		case keyed[first.ID].Scope:
+			want = keyed[first.ID]
+		case keyed[second.ID].Scope:
+			want = keyed[second.ID]
+		default:
+			t.Fatalf("get keys returned the key of scope %s, which the caller did not name", key.Scope)
+		}
+
+		assertKey(t, key, want)
+	}
 }
 
 func testMissingKey(t *testing.T, s Store) {

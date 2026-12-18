@@ -142,7 +142,7 @@ func newBackupService(in backupInputs) (*backup.Service, error) {
 
 	var opener backup.StateOpener
 	if in.workspaces != nil {
-		opener = uncachedStateOpener{workspaces: in.workspaces}
+		opener = uncachedStateOpener{workspaces: in.workspaces, page: nil}
 	}
 
 	ops, err := backupOperations(in.store, in.watch)
@@ -400,9 +400,25 @@ func afterRestore(steps ...restoreStep) restoreStep {
 
 // uncachedStateOpener opens OpenTofu state blobs for the backup copy check
 // without the blob cache, so the check reads the stored bytes and a backup
-// does not fill the cache.
+// does not fill the cache. It holds the page of a PrepareStateBlobs call, or
+// no page: then each open reads its rows and its key on its own.
 type uncachedStateOpener struct {
 	workspaces *workspace.Service
+	page       *workspace.StateBlobPage
+}
+
+// PrepareStateBlobs implements backup.StatePreparer: the returned opener
+// opens the blobs under keys with the rows and the keys that one read of each
+// kind loaded.
+//
+//nolint:ireturn // The method implements the port, which returns the opener as an interface.
+func (o uncachedStateOpener) PrepareStateBlobs(ctx context.Context, keys []blob.Key) (backup.StateOpener, error) {
+	page, err := o.workspaces.PrepareStateBlobs(blobcache.WithoutCache(ctx), keys)
+	if err != nil {
+		return nil, fmt.Errorf("prepare state blobs: %w", err)
+	}
+
+	return uncachedStateOpener{workspaces: o.workspaces, page: page}, nil
 }
 
 // OpenStateBlob implements backup.StateOpener. Plain bytes that do not match
@@ -412,7 +428,19 @@ type uncachedStateOpener struct {
 // both cause that, so a restore stops at it. Every other error keeps its own
 // class.
 func (o uncachedStateOpener) OpenStateBlob(ctx context.Context, key blob.Key) (io.ReadCloser, error) {
-	reader, err := o.workspaces.OpenStateBlob(blobcache.WithoutCache(ctx), key)
+	ctx = blobcache.WithoutCache(ctx)
+
+	var (
+		reader io.ReadCloser
+		err    error
+	)
+
+	if o.page != nil {
+		reader, err = o.page.OpenStateBlob(ctx, key)
+	} else {
+		reader, err = o.workspaces.OpenStateBlob(ctx, key)
+	}
+
 	if err != nil {
 		return nil, fmt.Errorf("open state blob: %w", stateDamage(err))
 	}

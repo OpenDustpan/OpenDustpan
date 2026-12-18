@@ -628,6 +628,16 @@ func (s *Store) GetWorkspace(ctx context.Context, ref workspace.Ref) (workspace.
 	return s.inner.GetWorkspace(ctx, ref)
 }
 
+// GetWorkspacesByID returns the workspaces with the given IDs, unless a fault
+// fires first.
+func (s *Store) GetWorkspacesByID(ctx context.Context, ids []workspace.ID) ([]workspace.Workspace, error) {
+	if err := s.before(ctx, "GetWorkspacesByID"); err != nil {
+		return nil, err
+	}
+
+	return s.inner.GetWorkspacesByID(ctx, ids)
+}
+
 // GetWorkspaceByID returns the workspace with id, unless a fault fires first.
 func (s *Store) GetWorkspaceByID(ctx context.Context, id workspace.ID) (workspace.Workspace, error) {
 	if err := s.before(ctx, "GetWorkspaceByID"); err != nil {
@@ -773,6 +783,18 @@ func (s *Store) GetStateVersion(
 	}
 
 	return s.inner.GetStateVersion(ctx, id)
+}
+
+// GetStateVersions returns the state versions with the given IDs, unless a
+// fault fires first.
+func (s *Store) GetStateVersions(
+	ctx context.Context, ids []workspace.StateVersionID,
+) ([]workspace.StateVersion, error) {
+	if err := s.before(ctx, "GetStateVersions"); err != nil {
+		return nil, err
+	}
+
+	return s.inner.GetStateVersions(ctx, ids)
 }
 
 // GetWorkspaceStateVersion returns the state version of one workspace, unless

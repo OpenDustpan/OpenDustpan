@@ -262,10 +262,21 @@ func (r *blobDeleteRig) buildServices(t *testing.T, nsSvc *namespace.Service) {
 	}
 
 	r.backups, err = backup.NewService(backup.Config{
-		Jobs:     jobcheck.Checker{},
-		Exporter: r.store, Kinds: r.store, Registry: r.store, Blobs: r.gate, StateOpener: r.workspaces,
-		Target: r.target, TargetName: "dir:test", Now: nil, Version: "test", MaxSQLBytes: 0,
-		Operations: r.store.DurableOperationsPort(), Owner: "", Lease: backupLongLease, Logger: nil,
+		Jobs:        jobcheck.Checker{},
+		Exporter:    r.store,
+		Kinds:       r.store,
+		Registry:    r.store,
+		Blobs:       r.gate,
+		StateOpener: workspaceOpener{service: r.workspaces, page: nil},
+		Target:      r.target,
+		TargetName:  "dir:test",
+		Now:         nil,
+		Version:     "test",
+		MaxSQLBytes: 0,
+		Operations:  r.store.DurableOperationsPort(),
+		Owner:       "",
+		Lease:       backupLongLease,
+		Logger:      nil,
 	})
 	if err != nil {
 		t.Fatalf("backup service: %v", err)
@@ -919,4 +930,32 @@ func testBlobDeleteRestore(t *testing.T, r *blobDeleteRig) {
 			}
 		}
 	}
+}
+
+// workspaceOpener is the backup.StateOpener of the workspace service. A page
+// holds what one PrepareStateBlobs call loaded.
+type workspaceOpener struct {
+	service *workspace.Service
+	page    *workspace.StateBlobPage
+}
+
+// OpenStateBlob implements backup.StateOpener.
+func (o workspaceOpener) OpenStateBlob(ctx context.Context, key blob.Key) (io.ReadCloser, error) {
+	if o.page != nil {
+		return o.page.OpenStateBlob(ctx, key)
+	}
+
+	return o.service.OpenStateBlob(ctx, key)
+}
+
+// PrepareStateBlobs implements backup.StateOpener.
+//
+//nolint:ireturn // The method implements the port, which returns the opener as an interface.
+func (o workspaceOpener) PrepareStateBlobs(ctx context.Context, keys []blob.Key) (backup.StateOpener, error) {
+	page, err := o.service.PrepareStateBlobs(ctx, keys)
+	if err != nil {
+		return nil, fmt.Errorf("prepare state blobs: %w", err)
+	}
+
+	return workspaceOpener{service: o.service, page: page}, nil
 }

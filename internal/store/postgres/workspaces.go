@@ -170,6 +170,28 @@ func (s *Store) GetWorkspaceByID(ctx context.Context, id workspace.ID) (workspac
 	return w, nil
 }
 
+// GetWorkspacesByID implements workspace.Store.
+func (s *Store) GetWorkspacesByID(ctx context.Context, ids []workspace.ID) ([]workspace.Workspace, error) {
+	if len(ids) == 0 {
+		return []workspace.Workspace{}, nil
+	}
+
+	rows, err := s.queries.ReadWorkspacesByID(ctx, idStrings(ids))
+	if err != nil {
+		return nil, fmt.Errorf("select workspaces: %w", err)
+	}
+
+	out := make([]workspace.Workspace, 0, len(rows))
+
+	for i := range rows {
+		w := workspaceFromRow(rows[i].Workspace, rows[i].NamespaceID)
+		w.InCollection = rows[i].InCollection
+		out = append(out, w)
+	}
+
+	return out, nil
+}
+
 // ListWorkspaces implements workspace.Store.
 func (s *Store) ListWorkspaces(ctx context.Context, ns namespace.Name) ([]workspace.Workspace, error) {
 	rows, err := s.queries.ReadWorkspaces(ctx, ns.String())
@@ -413,6 +435,44 @@ func (s *Store) GetStateVersion(
 	}
 
 	return stateFromRow(row)
+}
+
+// GetStateVersions implements workspace.StateStore.
+func (s *Store) GetStateVersions(
+	ctx context.Context, ids []workspace.StateVersionID,
+) ([]workspace.StateVersion, error) {
+	if len(ids) == 0 {
+		return []workspace.StateVersion{}, nil
+	}
+
+	rows, err := s.queries.GetStateVersions(ctx, idStrings(ids))
+	if err != nil {
+		return nil, fmt.Errorf("select state versions: %w", err)
+	}
+
+	out := make([]workspace.StateVersion, 0, len(rows))
+
+	for i := range rows {
+		sv, convErr := stateFromRow(rows[i])
+		if convErr != nil {
+			return nil, convErr
+		}
+
+		out = append(out, sv)
+	}
+
+	return out, nil
+}
+
+// idStrings returns the text of each ID, so that a statement takes the list
+// as one array argument.
+func idStrings[T fmt.Stringer](ids []T) []string {
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, id.String())
+	}
+
+	return out
 }
 
 // GetUploadVersion reads the version and its namespace in one statement.

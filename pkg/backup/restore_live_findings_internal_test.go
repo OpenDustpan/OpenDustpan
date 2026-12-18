@@ -514,6 +514,11 @@ type fakeOpener struct {
 	source *mapStore
 }
 
+//nolint:ireturn // The method implements the port, which returns the opener as an interface.
+func (o fakeOpener) PrepareStateBlobs(context.Context, []blob.Key) (StateOpener, error) {
+	return o, nil
+}
+
 func (o fakeOpener) OpenStateBlob(ctx context.Context, key blob.Key) (io.ReadCloser, error) {
 	if o.err != nil {
 		return nil, o.err

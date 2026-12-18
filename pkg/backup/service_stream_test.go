@@ -32,6 +32,11 @@ type streamOpener struct {
 	fail  map[string]error
 }
 
+//nolint:ireturn // The method implements the port, which returns the opener as an interface.
+func (o *streamOpener) PrepareStateBlobs(context.Context, []blob.Key) (backup.StateOpener, error) {
+	return o, nil
+}
+
 func (o *streamOpener) OpenStateBlob(_ context.Context, key blob.Key) (io.ReadCloser, error) {
 	if err, ok := o.fail[key.String()]; ok {
 		return nil, err
