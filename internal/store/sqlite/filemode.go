@@ -171,7 +171,13 @@ func linkCount(info os.FileInfo) (uint64, bool) {
 		return 0, false
 	}
 
-	return uint64(stat.Nlink), true //nolint:unconvert // Nlink is uint16 on macOS and uint64 on Linux.
+	return widen(stat.Nlink), true
+}
+
+// widen answers n as a uint64. Nlink is uint16 on macOS and uint64 on Linux,
+// so the conversion goes through a type parameter and builds on both.
+func widen[T ~uint16 | ~uint32 | ~uint64](n T) uint64 {
+	return uint64(n)
 }
 
 // quotedPathError wraps err with the operation and the path of the file, with
