@@ -164,8 +164,8 @@ const (
 	SweepFailureCapTime SweepFailure = "cap-time"
 	// SweepFailureProc means that the scan of /proc cannot see every process.
 	SweepFailureProc SweepFailure = "proc"
-	// SweepFailureHelper is reserved for the sweep helper of a separate step
-	// user.
+	// SweepFailureHelper means that the sweep helper or the step child of a
+	// separate step user failed or did not end in its bound.
 	SweepFailureHelper SweepFailure = "helper"
 )
 

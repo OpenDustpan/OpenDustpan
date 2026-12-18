@@ -1222,11 +1222,13 @@ const pkg/launcher.ModeOpenTofuHelper pkg/launcher.Mode = "opentofu-helper"
 const pkg/launcher.ModeRun pkg/launcher.Mode = "run"
 const pkg/launcher.ModeSocket untyped int = 384
 const pkg/launcher.ModeStepChild pkg/launcher.Mode = "step-child"
+const pkg/launcher.ModeSweepHelper pkg/launcher.Mode = "sweep-helper"
 const pkg/launcher.SocketFixedBytes int = 52
 const pkg/launcher.SocketHelper untyped string = "helper.sock"
 const pkg/launcher.StepChild untyped string = "dustpan-step-child"
 const pkg/launcher.StepDirBytes int = 6
 const pkg/launcher.StepRootBytes int = 32
+const pkg/launcher.SweepHelper untyped string = "dustpan-sweep-helper"
 const pkg/launcher.ToolOpenTofu pkg/launcher.Tool = "opentofu"
 const pkg/launcher.ToolPulumi pkg/launcher.Tool = "pulumi"
 const pkg/launcher/helper.KindGit untyped string = "git"
@@ -1235,6 +1237,8 @@ const pkg/launcher/helper.MaxAnswer untyped int = 16384
 const pkg/launcher/helper.MaxHost untyped int = 261
 const pkg/launcher/helper.MaxInput untyped int = 65536
 const pkg/launcher/helper.Timeout time.Duration = 30000000000
+const pkg/launcher/procwalk.HelperModePID1 untyped string = "pid1"
+const pkg/launcher/procwalk.HelperModeSubreaper untyped string = "subreaper"
 const pkg/launcher/proxy.DefaultRecordBuffer untyped int = 10000
 const pkg/launcher/proxy.KindBasic pkg/launcher/proxy.CredentialKind = 2
 const pkg/launcher/proxy.KindClientCertificate pkg/launcher/proxy.CredentialKind = 4
@@ -4570,7 +4574,10 @@ func pkg/launcher.ValidHandoffToken(s string) bool
 func pkg/launcher/helper.Run(ctx context.Context, c *pkg/launcher/helper.Call) error
 func pkg/launcher/helper.UnixDialer(ctx context.Context, path string) (net.Conn, error)
 func pkg/launcher/helper.ValidHost(h string) bool
+func pkg/launcher/procwalk.CheckHelperArgs(args []string) (string, error)
+func pkg/launcher/procwalk.HelperMain(args []string, stderr io.Writer, in *pkg/launcher/procwalk.HelperIO) int
 func pkg/launcher/procwalk.New(sys pkg/launcher/procwalk.Sys) *pkg/launcher/procwalk.Walker
+func pkg/launcher/procwalk.RealHelperSystem() (pkg/launcher/procwalk.HelperSystem, error)
 func pkg/launcher/proxy.New(cfg pkg/launcher/proxy.Config) (*pkg/launcher/proxy.Proxy, error)
 func pkg/launcher/proxy.NewWithUpstream(cfg pkg/launcher/proxy.Config, up pkg/launcher/proxy.UpstreamProxy) (*pkg/launcher/proxy.Proxy, error)
 func pkg/launcher/proxy.ParseConnectTarget(s string) (string, int, error)
@@ -6356,6 +6363,8 @@ type pkg/launcher/helper.Answer struct{Token string "json:\"token,omitempty\""}
 type pkg/launcher/helper.Call struct{Mode pkg/launcher.Mode; Args []string; Stdin io.Reader; Stdout io.Writer; Socket string; Dial pkg/launcher/helper.Dialer}
 type pkg/launcher/helper.Dialer func(ctx context.Context, path string) (net.Conn, error)
 type pkg/launcher/helper.Request struct{Kind string "json:\"kind\""; Host string "json:\"host\""}
+type pkg/launcher/procwalk.HelperIO struct{Environ []string; Sys pkg/launcher/procwalk.HelperSystem}
+type pkg/launcher/procwalk.HelperSystem struct{SetNoNewPrivs func() error; SetNotDumpable func() error; Getpid func() int; Getppid func() int; Getsid func() (int, error); KillAll func() error; ReadFile func(name string) ([]byte, error); ReadDir func(name string) ([]string, error); PidfdOpen func(pid int) (pkg/launcher/procwalk.Pidfd, error)}
 type pkg/launcher/procwalk.Pidfd struct{Signal func(sig syscall.Signal) error; Close func() error}
 type pkg/launcher/procwalk.Sys interface{Open(pid int) (pkg/launcher/procwalk.Pidfd, error); StartTime(pid int) (uint64, error)}
 type pkg/launcher/procwalk.Walker struct{}
@@ -7985,6 +7994,13 @@ var pkg/launcher/helper.ErrNoLauncher error
 var pkg/launcher/helper.ErrUsage error
 var pkg/launcher/procwalk.ErrBadPID error
 var pkg/launcher/procwalk.ErrGone error
+var pkg/launcher/procwalk.ErrHelperArgs error
+var pkg/launcher/procwalk.ErrHelperEnvironment error
+var pkg/launcher/procwalk.ErrHelperHarden error
+var pkg/launcher/procwalk.ErrHelperParent error
+var pkg/launcher/procwalk.ErrHelperParentChanged error
+var pkg/launcher/procwalk.ErrHelperProc error
+var pkg/launcher/procwalk.ErrHelperSession error
 var pkg/launcher/procwalk.ErrIdentity error
 var pkg/launcher/proxy.ErrAuthInResponse error
 var pkg/launcher/proxy.ErrBadTarget error
