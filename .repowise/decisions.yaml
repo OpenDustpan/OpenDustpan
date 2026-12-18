@@ -4772,3 +4772,15 @@ decisions:
   accepted_artifact: "docs/adr/0422-opentofu-providers-and-modules-have-no-yank.md"
   evidence:
   - "docs/adr/0422-opentofu-providers-and-modules-have-no-yank.md"
+- id: "adr-0423"
+  title: "ADR 423: Maintenance pull requests give evidence"
+  decision: "1. **Keep the link for a new or changed capability (owner, 2026-12-18).** A pull request that includes feature work still needs a ready change. A supplied link still goes through the check.\n2. **Accept evidence for maintenance (owner, 2026-12-18).** A bug fix, a flaky test, a test fake or fixture, tooling, CI, lint or a refactor that preserves behavior can use one explicit category and give the failure, fix and check with evidence. The body format is in CONTRIBUTING.md.\n\nLater changes, from the status line of ADR 423: Decided by the project owner on 18 December 2026."
+  reason: "The PostgreSQL service could not start when the registry refused the pull. Switching registries kept the image digest. The project rules exempt this CI fix from a new OpenSpec change, but the check required a link."
+  scope:
+  - "docs/adr/0423-maintenance-pull-requests-give-evidence.md"
+  currency: "active"
+  source: "adr"
+  accepted_at: "2026-12-18"
+  accepted_artifact: "docs/adr/0423-maintenance-pull-requests-give-evidence.md"
+  evidence:
+  - "docs/adr/0423-maintenance-pull-requests-give-evidence.md"
