@@ -6210,7 +6210,7 @@ LEFT JOIN workspaces AS ws
 JOIN durable_operations AS o ON o.id = t.claim_operation AND o.claim_token = t.claim_token
 JOIN jobs AS j ON j.id = t.job_id
 JOIN namespaces AS jn ON jn.id = j.namespace_id
-JOIN principals AS js ON js.subject = json_extract(j.body, '$.startedBy') AND js.deleted_at_ms IS NULL
+JOIN principals AS js ON js.id = json_extract(j.body, '$.startedByID') AND js.deleted_at_ms IS NULL
 JOIN principals AS s ON s.id = t.starter_id AND s.deleted_at_ms IS NULL
 WHERE t.digest = sqlc.arg(digest) AND (st.id IS NOT NULL OR ws.id IS NOT NULL);
 
@@ -7234,17 +7234,18 @@ WHERE p.id = ? AND p.deleted_at_ms IS NULL AND sp.id = 1 AND ap.id = 1;
 -- namespace, because a caller names a namespace by its name.
 
 -- name: CancelUnmanagedScansOfTarget :execrows
--- Cancels the sweeps of target that a cancel event allows: a sweep in the match
--- keeps its status. The caller appends one audit entry for the delete.
+-- Cancels the sweeps of the target with the stable ID target_id that a cancel
+-- event allows: a sweep in the match keeps its status. The caller appends one
+-- audit entry for the delete.
 UPDATE unmanaged_scans SET status = 'canceled', ended_at_ms = sqlc.arg(ended_at_ms)
-WHERE namespace_id = sqlc.arg(namespace_id) AND target = sqlc.arg(target)
+WHERE namespace_id = sqlc.arg(namespace_id) AND target_id = sqlc.arg(target_id)
   AND status IN ('queued', 'dispatched', 'running');
 
 -- name: CountOpenUnmanagedScansOfTarget :one
--- The sweeps of target that did not end. A start of a sweep refuses while one
--- exists.
+-- The sweeps of the target with the stable ID target_id that did not end. A
+-- start of a sweep refuses while one exists.
 SELECT COUNT(*) FROM unmanaged_scans
-WHERE namespace_id = sqlc.arg(namespace_id) AND target = sqlc.arg(target) AND kind = sqlc.arg(kind)
+WHERE namespace_id = sqlc.arg(namespace_id) AND target_id = sqlc.arg(target_id) AND kind = sqlc.arg(kind)
   AND status NOT IN ('succeeded', 'failed', 'canceled', 'expired');
 
 -- name: CountUnmanagedTargets :one
@@ -7256,11 +7257,14 @@ SELECT COUNT(*) FROM unmanaged_targets WHERE namespace_id = sqlc.arg(namespace_i
 -- exists.
 SELECT COUNT(*) FROM unmanaged_targets WHERE pool_id = sqlc.arg(pool_id);
 
--- name: DeleteUnmanagedTarget :execrows
-DELETE FROM unmanaged_targets WHERE namespace_id = sqlc.arg(namespace_id) AND name = sqlc.arg(name);
+-- name: DeleteUnmanagedTarget :one
+-- It returns the stable ID of the deleted target, and no row when the target is
+-- not there.
+DELETE FROM unmanaged_targets WHERE namespace_id = sqlc.arg(namespace_id) AND name = sqlc.arg(name)
+RETURNING id;
 
 -- name: GetUnmanagedScan :one
-SELECT s.id, n.name AS namespace, s.seq, s.target, s.kind, s.status, s.started_by, s.reason, s.scopes_json,
+SELECT s.id, n.name AS namespace, s.seq, s.target, s.target_id, s.kind, s.status, s.started_by, s.reason, s.scopes_json,
        s.counts_json, s.report_key, s.created_at_ms, s.ended_at_ms
 FROM unmanaged_scans AS s
 JOIN namespaces AS n ON n.id = s.namespace_id
@@ -7270,7 +7274,7 @@ WHERE n.name = sqlc.arg(namespace) AND s.id = sqlc.arg(id);
 -- The pool of a target and its purpose, for a write of the target and for the
 -- kind of the durable operation of a sweep. A target whose pool belongs to
 -- another namespace gives no row.
-SELECT t.pool_id, p.purpose, p.namespace_id AS pool_namespace_id
+SELECT t.id, t.pool_id, p.purpose, p.namespace_id AS pool_namespace_id
 FROM unmanaged_targets AS t
 JOIN runner_pools AS p ON p.id = t.pool_id
 WHERE t.namespace_id = sqlc.arg(namespace_id) AND t.name = sqlc.arg(name)
@@ -7278,10 +7282,10 @@ WHERE t.namespace_id = sqlc.arg(namespace_id) AND t.name = sqlc.arg(name)
 
 -- name: InsertUnmanagedScan :exec
 INSERT INTO unmanaged_scans (
-    id, namespace_id, seq, target, kind, status, started_by, reason, scopes_json, counts_json, report_key,
+    id, namespace_id, seq, target, target_id, kind, status, started_by, reason, scopes_json, counts_json, report_key,
     created_at_ms, ended_at_ms
 ) VALUES (
-    sqlc.arg(id), sqlc.arg(namespace_id), sqlc.arg(seq), sqlc.arg(target), sqlc.arg(kind), sqlc.arg(status),
+    sqlc.arg(id), sqlc.arg(namespace_id), sqlc.arg(seq), sqlc.arg(target), sqlc.arg(target_id), sqlc.arg(kind), sqlc.arg(status),
     sqlc.arg(started_by), sqlc.arg(reason), sqlc.arg(scopes_json), sqlc.arg(counts_json), sqlc.arg(report_key),
     sqlc.arg(created_at_ms), sqlc.arg(ended_at_ms)
 );
@@ -7290,23 +7294,35 @@ INSERT INTO unmanaged_scans (
 -- The caller checks the fence in the same transaction. A target of the same
 -- name in the namespace is not written.
 INSERT INTO unmanaged_targets (
-    namespace_id, name, pool_id, scopes_json, command_json, every_ms, timeout_ms, enabled
+    id, namespace_id, name, pool_id, scopes_json, command_json, every_ms, timeout_ms, enabled
 ) VALUES (
-    sqlc.arg(namespace_id), sqlc.arg(name), sqlc.arg(pool_id), sqlc.arg(scopes_json), sqlc.arg(command_json),
+    sqlc.arg(id), sqlc.arg(namespace_id), sqlc.arg(name), sqlc.arg(pool_id), sqlc.arg(scopes_json),
+    sqlc.arg(command_json),
     sqlc.arg(every_ms), sqlc.arg(timeout_ms), sqlc.arg(enabled)
 )
 ON CONFLICT (namespace_id, name) DO NOTHING;
 
 -- name: ListUnmanagedScans :many
--- The sweeps of a namespace for target, newest first, or of every target when
--- target is empty. It starts after the sweep whose ID is after, and an unknown
+-- The sweeps of a namespace for the target name target, newest first, or of
+-- every target when target is empty. A name that a live target holds gives the
+-- sweeps with the stable ID of that target: a target that a person deleted and
+-- created again with the same name takes over no sweep. A name that no live
+-- target holds gives the sweeps of the deleted targets with that name. It starts after the sweep whose ID is after, and an unknown
 -- after gives no row.
-SELECT s.id, n.name AS namespace, s.seq, s.target, s.kind, s.status, s.started_by, s.reason, s.scopes_json,
+SELECT s.id, n.name AS namespace, s.seq, s.target, s.target_id, s.kind, s.status, s.started_by, s.reason, s.scopes_json,
        s.counts_json, s.report_key, s.created_at_ms, s.ended_at_ms
 FROM unmanaged_scans AS s
 JOIN namespaces AS n ON n.id = s.namespace_id
 WHERE n.name = sqlc.arg(namespace)
-  AND (CAST(sqlc.arg(target) AS TEXT) = '' OR s.target = sqlc.arg(target))
+  AND (CAST(sqlc.arg(target) AS TEXT) = ''
+      OR s.target_id = COALESCE((
+          SELECT t.id FROM unmanaged_targets AS t
+          WHERE t.namespace_id = s.namespace_id AND t.name = sqlc.arg(target)), '')
+      OR (s.target = sqlc.arg(target)
+          AND NOT EXISTS (SELECT 1 FROM unmanaged_targets AS t WHERE t.id = s.target_id)
+          AND NOT EXISTS (
+              SELECT 1 FROM unmanaged_targets AS t
+              WHERE t.namespace_id = s.namespace_id AND t.name = sqlc.arg(target))))
   AND (CAST(sqlc.arg(after) AS TEXT) = '' OR s.seq < (
       SELECT c.seq FROM unmanaged_scans AS c
       WHERE c.namespace_id = s.namespace_id AND c.id = sqlc.arg(after)))
@@ -7316,7 +7332,7 @@ LIMIT sqlc.arg(page_size);
 -- name: ListUnmanagedTargets :many
 -- The targets of a namespace with the name of their pool, ordered by name. A
 -- target whose pool belongs to another namespace gives no row.
-SELECT n.name AS namespace, t.name, p.name AS pool_name, t.scopes_json, t.command_json, t.every_ms,
+SELECT t.id, n.name AS namespace, t.name, p.name AS pool_name, t.scopes_json, t.command_json, t.every_ms,
        t.timeout_ms, t.enabled
 FROM unmanaged_targets AS t
 JOIN namespaces AS n ON n.id = t.namespace_id

@@ -34,6 +34,10 @@ const (
 	MaxScanTimeout = 24 * time.Hour
 	// maxNameLength bounds the name of a target and the ID of a pool.
 	maxNameLength = 100
+	// TargetIDPrefix starts the stable ID of a sweep target.
+	TargetIDPrefix = "utg-"
+	// maxTargetIDLength bounds the stable ID of a sweep target.
+	maxTargetIDLength = 64
 	// ScheduleTick is the period of the schedule row unmanaged.schedule. It
 	// starts the sweeps whose time came, the daily state checks, and ends the
 	// ignores and the pending actions whose time came.
@@ -79,6 +83,11 @@ type TargetScope struct {
 // runner names in the variable DUSTPAN_SWEEP_REPORT. Every is zero for a
 // target that sweeps only on request.
 type Target struct {
+	// ID is the stable ID that the store gives the target when it creates the
+	// target. A sweep keeps this ID, so a target that a person deletes and
+	// creates again with the same name takes over no sweep. A write ignores
+	// the ID that a caller sets, and a read returns the ID that is stored.
+	ID        string
 	Namespace namespace.Name
 	Name      string
 	Pool      string
@@ -346,7 +355,12 @@ type ScanCounts struct {
 }
 
 // Scan is one sweep of one target, or one state check of a namespace.
-// Target is empty for a state check. Scopes holds the scopes of the header
+// Target is the name of the target when the sweep started, a label for people:
+// it is empty for a state check. TargetID is the stable ID of the target, and
+// every match of a sweep to its target uses it, so a target that a person
+// deletes and creates again with the same name takes over no sweep. The store
+// sets it when a sweep starts and ignores the value of a caller; it is empty
+// for a state check. Scopes holds the scopes of the header
 // of the report, after the upload. Reason is the reason of a failure.
 // StartedBy is the principal subject of a person who started it, or empty
 // for a sweep from the schedule.
@@ -356,6 +370,7 @@ type Scan struct {
 	ID        string
 	Namespace namespace.Name
 	Target    string
+	TargetID  string
 	Kind      ScanKind
 	Status    ScanStatus
 	StartedBy string
@@ -525,4 +540,14 @@ func SweepReportPrefix(ns, id string) string {
 // UTF-8 with no hidden character.
 func validSubject(s string) bool {
 	return len(s) <= maxSubjectLength && utf8.ValidString(s) && !ident.HasHidden(s)
+}
+
+// ValidTargetID reports whether id has the form of the stable ID of a sweep
+// target: the prefix TargetIDPrefix, then at least one ASCII letter, digit,
+// '-', '_' or '.', with at most maxTargetIDLength characters in all. A sweep
+// matches its target by this ID, so a stored or restored ID of another form
+// is corrupt.
+func ValidTargetID(id string) bool {
+	return len(id) > len(TargetIDPrefix) && strings.HasPrefix(id, TargetIDPrefix) &&
+		ident.Valid(id, maxTargetIDLength)
 }

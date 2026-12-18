@@ -259,6 +259,7 @@ func driveArtifactSweep(t *testing.T, w blobWaitWorld) {
 		CreatedAt:      time.Time{},
 		UpdatedAt:      time.Time{},
 		StateChangedAt: time.Time{},
+		StartedByID:    "",
 	}
 
 	if _, _, createErr := w.store.Jobs().Create(ctx, j, nil, ns.Fence(), nil); createErr != nil {
