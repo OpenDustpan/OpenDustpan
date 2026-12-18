@@ -23,7 +23,7 @@ func pgCopyRegistryTables() []pgCopyTable {
 			columns: []string{
 				pgColNamespaceID, pgColKind, pgColName, "system", pgColVersion, "sums_file", "sums_sha256",
 				"signature_file", "signature_sha256", "key_fingerprint", "protocols", "published_by", "archives_json",
-				"published_at_ms", "stored_files_json", "release_state",
+				"published_at_ms", "stored_files_json", "corrupt_files", "release_state",
 			},
 			orderBy: []string{pgColNamespaceID, pgColKind, pgColName, "system", pgColVersion},
 		},

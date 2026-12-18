@@ -611,6 +611,8 @@ const maintenanceRetryAfter = 30 * time.Second
 // A path that has no code of the catalog keeps its own body, the same as before.
 // Every error answer carries Cache-Control: no-store.
 func (h *Handler) writeError(ctx context.Context, w http.ResponseWriter, err error) {
+	noteGateRefusal(ctx, err)
+
 	if f, ok := uncodedFailure(err); ok {
 		h.writeJSON(ctx, w, f.status, errorResponse{Code: f.status, Message: f.message})
 

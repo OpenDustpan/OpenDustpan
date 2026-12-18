@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/accesstoken"
+	"opendustpan.org/opendustpan/pkg/accesstoken/accesstokentest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/installation"
 	"opendustpan.org/opendustpan/pkg/localuser"
@@ -1326,7 +1327,7 @@ func mustToken(t *testing.T, s Store, id, principalID string, n int) {
 	}
 
 	d := accesstoken.Digest(localuser.DigestOf("token " + strconv.Itoa(n)))
-	if err := s.CreateToken(t.Context(), tok, d, entry("token:"+id, at(1))); err != nil {
+	if err := s.CreateToken(t.Context(), tok, d, entry("token:"+id, at(1)), accesstokentest.AllowFixture); err != nil {
 		t.Fatalf("create token %s: %v", id, err)
 	}
 }

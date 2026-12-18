@@ -30,7 +30,6 @@ pkg/access: PageRequest is not reachable
 pkg/access: PrincipalNamespaces is not reachable
 pkg/access: Reach is not reachable
 pkg/access: ReachConfig is not reachable
-pkg/access: ReachReads is not reachable
 pkg/access: RecordingCreator is not reachable
 pkg/access: RecordingOptions is not reachable
 pkg/access: ReviewEntry is not reachable

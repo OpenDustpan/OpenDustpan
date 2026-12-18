@@ -1,0 +1,227 @@
+package backup_test
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"opendustpan.org/opendustpan/pkg/backup"
+	"opendustpan.org/opendustpan/pkg/durable"
+)
+
+// runRestoreTick runs one claim of the restore worker. When the backoff of a
+// counted failure keeps the operation from a claim, it moves the clock of the
+// operation store past the largest retry delay and claims one more time.
+func runRestoreTick(ctx context.Context, t *testing.T, setup *restoreServiceSetup) error {
+	t.Helper()
+
+	if setup.live.opsClock == nil {
+		t.Fatal("runRestoreTick needs a setup from newRestoreServiceSetupAt")
+	}
+
+	err := setup.service.RunOnce(ctx)
+	if !errors.Is(err, durable.ErrNoWork) {
+		return err
+	}
+
+	setup.live.opsClock.advance(durable.DefaultBackoffMax)
+
+	return setup.service.RunOnce(ctx)
+}
+
+// errCleanupReset is a cleanup failure that a retry can fix.
+var errCleanupReset = errors.New("cleanup connection reset")
+
+// cleanupAudit is the count of the audit entries of the first cleanup wait
+// and of the last.
+type cleanupAudit struct {
+	first int
+	last  int
+}
+
+// cleanupAuditOf counts the audit entries of the first cleanup wait and of
+// the last.
+func cleanupAuditOf(setup *restoreServiceSetup) cleanupAudit {
+	got := cleanupAudit{first: 0, last: 0}
+
+	appends := setup.live.devSnapshot().appends
+
+	for i := range appends {
+		switch object := appends[i].Object; {
+		case strings.Contains(object, "cleanup waits for a lock on the old data"):
+			got.first++
+		case strings.Contains(object, "cleanup stopped after 10 waits"):
+			got.last++
+		default:
+		}
+	}
+
+	return got
+}
+
+// waitCleanupTicks runs waits ticks with the old data locked. Each tick
+// defers, keeps the restore applying, and counts one wait on the row.
+func waitCleanupTicks(t *testing.T, setup *restoreServiceSetup, id backup.RestoreID, waits int) {
+	t.Helper()
+
+	ctx := t.Context()
+
+	for attempt := 1; attempt <= waits; attempt++ {
+		if err := runRestoreTick(ctx, t, setup); !errors.Is(err, durable.ErrDeferred) {
+			t.Fatalf("attempt %d with old schema locked: got %v, want deferred", attempt, err)
+		}
+
+		row, err := setup.live.GetRestore(ctx, id)
+		if err != nil || row.State != backup.RestoreApplying || row.CleanupDeferrals != attempt ||
+			row.CleanupWait == "" {
+			t.Fatalf("restore after wait %d: state %q, deferrals %d, wait %q, error %v", attempt, row.State,
+				row.CleanupDeferrals, row.CleanupWait, err)
+		}
+	}
+}
+
+func TestDropOldLiveSchemaRetriesOnHeldLock(t *testing.T) {
+	t.Parallel()
+
+	setup := newRestoreServiceSetupAt(t, newLeaseClock())
+	id := backup.MintRestoreID()
+	ctx := t.Context()
+	setup.live.cleanupErr = backup.ErrRestoreBusy
+
+	if err := setup.service.Start(ctx, id, startRequestOf(setup.id)); err != nil {
+		t.Fatalf("start restore: %v", err)
+	}
+
+	// More waits than the failure limit of the runner, and fewer than the
+	// wait limit.
+	waits := backup.MaxCleanupDeferrals - 1
+	waitCleanupTicks(t, setup, id, waits)
+
+	if got := cleanupAuditOf(setup); got != (cleanupAudit{first: 1, last: 0}) {
+		t.Fatalf("cleanup audit entries = %+v, want the first only", got)
+	}
+
+	setup.live.cleanupErr = nil
+	if err := runRestoreTick(ctx, t, setup); err != nil {
+		t.Fatalf("retry after unlock: %v", err)
+	}
+
+	row, err := setup.live.GetRestore(ctx, id)
+	if err != nil || row.State != backup.RestoreSucceeded {
+		t.Fatalf("restore after unlock: state %q, error %v, want succeeded", row.State, err)
+	}
+
+	if row.CleanupDeferrals != waits {
+		t.Fatalf("restore after unlock: deferrals %d, want %d", row.CleanupDeferrals, waits)
+	}
+
+	if got := setup.live.counts().applied; got != 1 {
+		t.Fatalf("applied %d times, want one swap", got)
+	}
+}
+
+// TestDropOldLiveSchemaStopsAtDeferralLimit holds the lock through 11 ticks.
+// The tenth wait ends the restore failed after its swap, with the stored
+// reason and the audit entry of the limit. The eleventh tick finds no work.
+func TestDropOldLiveSchemaStopsAtDeferralLimit(t *testing.T) {
+	t.Parallel()
+
+	setup := newRestoreServiceSetupAt(t, newLeaseClock())
+	id := backup.MintRestoreID()
+	ctx := t.Context()
+	setup.live.cleanupErr = backup.ErrRestoreBusy
+
+	if err := setup.service.Start(ctx, id, startRequestOf(setup.id)); err != nil {
+		t.Fatalf("start restore: %v", err)
+	}
+
+	// Ticks 1 to 9 wait.
+	waitCleanupTicks(t, setup, id, backup.MaxCleanupDeferrals-1)
+
+	// Tick 10 reaches the limit and ends the restore.
+	if err := runRestoreTick(ctx, t, setup); err != nil {
+		t.Fatalf("tick %d: %v, want the end of the restore", backup.MaxCleanupDeferrals, err)
+	}
+
+	// Tick 11 finds no work: the restore stays failed and nothing runs again.
+	if err := setup.service.RunOnce(ctx); !errors.Is(err, durable.ErrNoWork) {
+		t.Fatalf("tick %d: got %v, want no work", backup.MaxCleanupDeferrals+1, err)
+	}
+
+	row, err := setup.live.GetRestore(ctx, id)
+	if err != nil || row.State != backup.RestoreFailed {
+		t.Fatalf("restore at the limit: state %q, error %v, want failed", row.State, err)
+	}
+
+	if row.Error != backup.ErrCleanupDeferralLimit.Error() || row.CleanupDeferrals != backup.MaxCleanupDeferrals {
+		t.Fatalf("restore at the limit: error %q, deferrals %d", row.Error, row.CleanupDeferrals)
+	}
+
+	if got := cleanupAuditOf(setup); got != (cleanupAudit{first: 1, last: 1}) {
+		t.Fatalf("cleanup audit entries = %+v, want the first and the last", got)
+	}
+
+	// The swap stays committed: the restored data is live.
+	if got := setup.live.counts().applied; got != 1 {
+		t.Fatalf("applied %d times, want one swap", got)
+	}
+}
+
+// TestDropOldLiveSchemaDefersOnLastAttempt proves that a wait is no failure
+// also when the earlier attempts used all but one try of the runner.
+func TestDropOldLiveSchemaDefersOnLastAttempt(t *testing.T) {
+	t.Parallel()
+
+	setup := newRestoreServiceSetupAt(t, newLeaseClock())
+	id := backup.MintRestoreID()
+	ctx := t.Context()
+	setup.live.cleanupErr = errCleanupReset
+
+	if err := setup.service.Start(ctx, id, startRequestOf(setup.id)); err != nil {
+		t.Fatalf("start restore: %v", err)
+	}
+
+	for attempt := 1; attempt < durable.DefaultMaxAttempts; attempt++ {
+		if err := runRestoreTick(ctx, t, setup); err != nil {
+			t.Fatalf("failed attempt %d: %v", attempt, err)
+		}
+	}
+
+	op, err := setup.live.ops.Get(ctx, operationIDOf(ctx, t, setup, id))
+	if err != nil || op.Failures != durable.DefaultMaxAttempts-1 {
+		t.Fatalf("operation before the wait: failures %d, error %v, want %d", op.Failures, err,
+			durable.DefaultMaxAttempts-1)
+	}
+
+	setup.live.cleanupErr = backup.ErrRestoreBusy
+	if tickErr := runRestoreTick(ctx, t, setup); !errors.Is(tickErr, durable.ErrDeferred) {
+		t.Fatalf("wait on the last attempt: got %v, want deferred", tickErr)
+	}
+
+	row, err := setup.live.GetRestore(ctx, id)
+	if err != nil || row.State != backup.RestoreApplying || row.CleanupDeferrals != 1 {
+		t.Fatalf("restore after the wait: state %q, deferrals %d, error %v, want applying with 1",
+			row.State, row.CleanupDeferrals, err)
+	}
+}
+
+// operationIDOf returns the ID of the durable operation of restore id.
+func operationIDOf(ctx context.Context, t *testing.T, setup *restoreServiceSetup, id backup.RestoreID) durable.ID {
+	t.Helper()
+
+	ops, err := setup.live.ops.List(ctx, durable.Filter{Kind: backup.RestoreOperationKind, States: nil, Limit: 0})
+	if err != nil {
+		t.Fatalf("list operations: %v", err)
+	}
+
+	for i := range ops {
+		if ops[i].Key == backup.RestoreOperationKey(id) {
+			return ops[i].ID
+		}
+	}
+
+	t.Fatalf("no operation for restore %s", id)
+
+	return ""
+}

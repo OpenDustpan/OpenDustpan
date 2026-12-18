@@ -1222,7 +1222,7 @@ CREATE TABLE principals (
     disabled_at_ms bigint,
     last_active_at_ms bigint DEFAULT 0 NOT NULL,
     last_sign_in_at_ms bigint,
-    namespace text DEFAULT ''::text NOT NULL,
+    namespace_id text,
     break_glass boolean DEFAULT false NOT NULL
 );
 
@@ -1405,7 +1405,9 @@ CREATE TABLE registry_releases (
     archives_json text NOT NULL,
     published_at_ms bigint NOT NULL,
     stored_files_json text DEFAULT ''::text NOT NULL,
+    corrupt_files TEXT NOT NULL DEFAULT '{}',
     release_state TEXT NOT NULL DEFAULT 'published' CHECK (release_state IN ('published', 'deprecated', 'retracted', 'revoked')),
+    CONSTRAINT registry_releases_corrupt_files_check CHECK (((octet_length(corrupt_files) <= 8192) AND CASE WHEN pg_input_is_valid(corrupt_files, 'jsonb'::text) THEN (jsonb_typeof((corrupt_files)::jsonb) = 'object'::text) ELSE false END)),
     CONSTRAINT registry_releases_stored_files_check CHECK (((octet_length(stored_files_json) <= 1048576) AND ((stored_files_json = ''::text) OR pg_input_is_valid(stored_files_json, 'jsonb'::text))))
 );
 
@@ -2709,7 +2711,7 @@ CREATE INDEX placement_rules_order ON placement_rules USING btree (namespace, "p
 
 CREATE UNIQUE INDEX principal_groups_name_key ON principal_groups USING btree (name_key COLLATE "C") WHERE (deleted_at_ms IS NULL);
 
-CREATE INDEX principals_namespace ON principals USING btree (namespace, subject COLLATE "C") WHERE (deleted_at_ms IS NULL);
+CREATE INDEX principals_namespace ON principals USING btree (namespace_id, subject COLLATE "C") WHERE (deleted_at_ms IS NULL);
 
 CREATE UNIQUE INDEX principals_subject ON principals USING btree (subject COLLATE "C") WHERE (deleted_at_ms IS NULL);
 
@@ -2940,6 +2942,9 @@ ALTER TABLE ONLY placement_rules
 ALTER TABLE ONLY principal_session_generations
     ADD CONSTRAINT principal_session_generations_principal_id_fkey FOREIGN KEY (principal_id) REFERENCES principals(id);
 
+ALTER TABLE ONLY principals
+    ADD CONSTRAINT principals_namespace_id_fkey FOREIGN KEY (namespace_id) REFERENCES namespaces(id);
+
 ALTER TABLE ONLY profile_open_sessions
     ADD CONSTRAINT profile_open_sessions_namespace_id_fkey FOREIGN KEY (namespace_id) REFERENCES namespaces(id);
 
@@ -3145,7 +3150,10 @@ CREATE TABLE restores (
     error text DEFAULT ''::text NOT NULL,
     dev_report text DEFAULT ''::text NOT NULL,
     maintenance_entered boolean DEFAULT false NOT NULL,
-    audit_events text DEFAULT '[]'::text NOT NULL
+    audit_events text DEFAULT '[]'::text NOT NULL,
+    cleanup_deferrals integer DEFAULT 0 NOT NULL,
+    cleanup_wait text DEFAULT ''::text NOT NULL,
+    CONSTRAINT restores_cleanup_deferrals CHECK ((cleanup_deferrals >= 0))
 );
 
 CREATE TABLE store_checks (

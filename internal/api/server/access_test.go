@@ -170,6 +170,10 @@ type accessFixtureParts struct {
 	// principal.ErrBreakGlassUnavailable, as the store answers a floor count
 	// that cannot run.
 	groupCountFails bool
+	// beforeTokenWrite, when not nil, runs before each create and each
+	// rotation of a token reaches the store: after every check before the
+	// write, and before the check in the write transaction.
+	beforeTokenWrite func()
 }
 
 // newAccessFixturePorts is newAccessFixture with the collection port and the
@@ -181,7 +185,8 @@ func newAccessFixturePorts(t *testing.T, ports accessPorts) accessFixture {
 		entries: func(st *sqlite.Store) auditStore { return st }, passkeys: nil, tweak: nil,
 		links: noGitHostLinks, ports: ports, now: nil, logger: nil,
 		noSignIn: false, getGrantErr: nil, afterRevoke: nil, tokenList: nil, principalReadFails: "",
-		groupCountFails: false,
+		groupCountFails:  false,
+		beforeTokenWrite: nil,
 	})
 }
 
@@ -198,7 +203,8 @@ func newAccessFixtureSignIn(
 		entries: entries, passkeys: passkeys, tweak: tweak, links: noGitHostLinks,
 		ports: accessPorts{collections: nil, settings: nil, authzSettings: nil}, now: nil, logger: nil,
 		noSignIn: false, getGrantErr: nil, afterRevoke: nil, tokenList: nil, principalReadFails: "",
-		groupCountFails: false,
+		groupCountFails:  false,
+		beforeTokenWrite: nil,
 	})
 }
 
@@ -222,7 +228,8 @@ func newAccessFixtureLinks(
 		entries: entries, passkeys: nil, tweak: nil, links: links,
 		ports: accessPorts{collections: nil, settings: nil, authzSettings: nil}, now: nil, logger: nil,
 		noSignIn: false, getGrantErr: nil, afterRevoke: nil, tokenList: nil, principalReadFails: "",
-		groupCountFails: false,
+		groupCountFails:  false,
+		beforeTokenWrite: nil,
 	})
 }
 
@@ -238,7 +245,8 @@ func newAccessFixtureClock(
 		entries: entries, passkeys: nil, tweak: nil, links: noGitHostLinks,
 		ports: accessPorts{collections: nil, settings: nil, authzSettings: nil}, now: now, logger: logger,
 		noSignIn: false, getGrantErr: nil, afterRevoke: nil, tokenList: nil, principalReadFails: "",
-		groupCountFails: false,
+		groupCountFails:  false,
+		beforeTokenWrite: nil,
 	})
 }
 
@@ -346,10 +354,11 @@ func newAccessFixtureAll(t *testing.T, parts accessFixtureParts) accessFixture {
 	tokens, err := accesstoken.NewService(accesstoken.Config{
 		Makers:     grants,
 		TempAdmins: nil,
-		Store:      hookedTokenStore{Store: st, onList: parts.tokenList},
+		Store:      hookedTokenStore{Store: st, onList: parts.tokenList, beforeWrite: parts.beforeTokenWrite},
 		Audit: hookedTokenStore{
-			Store:  st,
-			onList: parts.tokenList,
+			Store:       st,
+			onList:      parts.tokenList,
+			beforeWrite: parts.beforeTokenWrite,
 		},
 		Principals: st,
 		Guard:      noFreshStepGuard(t),
@@ -1559,11 +1568,41 @@ func (s readFailStore) GetGrant(ctx context.Context, id string) (access.Grant, e
 
 // hookedTokenStore is the token store of the token service of the fixture. A
 // non-nil onList runs at the start of each list of the tokens, and its error
-// is the error of the list.
+// is the error of the list. A non-nil beforeWrite runs before each create and
+// each rotation of a token reaches the store.
 type hookedTokenStore struct {
 	*sqlite.Store
 
-	onList func(ctx context.Context) error
+	onList      func(ctx context.Context) error
+	beforeWrite func()
+}
+
+func (s hookedTokenStore) CreateToken(
+	ctx context.Context, t accesstoken.Token, d accesstoken.Digest, e audit.Entry, check accesstoken.IssueCheck,
+) error {
+	if s.beforeWrite != nil {
+		s.beforeWrite()
+	}
+
+	if err := s.Store.CreateToken(ctx, t, d, e, check); err != nil {
+		return fmt.Errorf("create the access token in the store: %w", err)
+	}
+
+	return nil
+}
+
+func (s hookedTokenStore) RotateToken(
+	ctx context.Context, r accesstoken.Replacement, e audit.Entry, check accesstoken.IssueCheck,
+) error {
+	if s.beforeWrite != nil {
+		s.beforeWrite()
+	}
+
+	if err := s.Store.RotateToken(ctx, r, e, check); err != nil {
+		return fmt.Errorf("rotate the access token in the store: %w", err)
+	}
+
+	return nil
 }
 
 func (s hookedTokenStore) ListTokens(ctx context.Context, q accesstoken.Query) ([]accesstoken.Token, int64, error) {

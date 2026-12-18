@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 )
 
@@ -22,6 +23,10 @@ type Store interface {
 	PolicyStore
 }
 
+// IssueCheck checks the issue in the token write transaction, after the
+// installation lock and before the insert. An error aborts the write.
+type IssueCheck func(context.Context, access.ReachReads) error
+
 // TokenStore keeps the token records.
 type TokenStore interface {
 	// CreateToken persists t with the digest d of its secret. It returns
@@ -29,7 +34,9 @@ type TokenStore interface {
 	// ErrPrincipalNotFound when the principal t.PrincipalID does not exist
 	// or was deleted, and ErrUnknownKind when t.Kind is not a kind that this
 	// version issues.
-	CreateToken(ctx context.Context, t Token, d Digest, e audit.Entry) error
+	// The store returns ErrInvalid for a nil check. It returns a check
+	// error unchanged and stores neither the token nor the success entry.
+	CreateToken(ctx context.Context, t Token, d Digest, e audit.Entry, check IssueCheck) error
 	// GetToken returns the token with the ID id, or ErrNotFound.
 	GetToken(ctx context.Context, id string) (Token, error)
 	// GetTokenByDigest returns the token whose secret has the digest d, with
@@ -56,7 +63,9 @@ type TokenStore interface {
 	// returns ErrNotFound when no token r.OldID exists, ErrEnded when it is
 	// not active at e.At or a rotation replaced it, and the errors of
 	// CreateToken for r.Next.
-	RotateToken(ctx context.Context, r Replacement, e audit.Entry) error
+	// The check runs before the old token changes. A nil check returns
+	// ErrInvalid. A check error leaves both records unchanged.
+	RotateToken(ctx context.Context, r Replacement, e audit.Entry, check IssueCheck) error
 	// TouchToken sets the last-used time of the token id to at, when no
 	// time is set or the set time is at or before at minus every. A touch
 	// writes no audit entry. It returns nil when the token does not exist

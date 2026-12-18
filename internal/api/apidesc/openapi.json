@@ -3565,6 +3565,9 @@
           "backupID": {
             "type": "string"
           },
+          "cleanup": {
+            "$ref": "#/components/schemas/RestoreCleanup"
+          },
           "devData": {
             "$ref": "#/components/schemas/DevData"
           },
@@ -3613,6 +3616,7 @@
         },
         "required": [
           "backupID",
+          "cleanup",
           "id",
           "missingBlobLimit",
           "requestedBy",
@@ -7171,6 +7175,12 @@
       },
       "ProviderRelease": {
         "properties": {
+          "corruptFiles": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "files": {
             "items": {
               "$ref": "#/components/schemas/ProviderReleaseFile"
@@ -7184,6 +7194,9 @@
             "type": "string"
           },
           "namespace": {
+            "type": "string"
+          },
+          "notServedReason": {
             "type": "string"
           },
           "protocols": {
@@ -7206,10 +7219,12 @@
           }
         },
         "required": [
+          "corruptFiles",
           "files",
           "keyFingerprint",
           "name",
           "namespace",
+          "notServedReason",
           "protocols",
           "publishedAt",
           "publishedBy",
@@ -7958,6 +7973,26 @@
         "required": [
           "expiresAt",
           "resetCode"
+        ],
+        "type": "object"
+      },
+      "RestoreCleanup": {
+        "properties": {
+          "deferrals": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "lastWait": {
+            "type": "string"
+          },
+          "limit": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "deferrals",
+          "limit"
         ],
         "type": "object"
       },

@@ -40,7 +40,11 @@ func testCreateWildcardSpiffe(t *testing.T, h Harness) {
 		r.SpiffeIDPattern = pattern
 		r.Bundle = own
 
-		err := h.Store.Create(t.Context(), r, fence, auditEntry(nsAcme, "create", r.ID))
+		err := h.Store.Create(
+			t.Context(),
+			r,
+			trustrule.Write{Fence: fence, Entry: auditEntry(nsAcme, "create", r.ID), Check: allowIssue},
+		)
 		if !errors.Is(err, trustrule.ErrSpiffeWildcard) || !errors.Is(err, trustrule.ErrInvalid) {
 			t.Errorf("create with %q = %v, want ErrSpiffeWildcard and ErrInvalid", pattern, err)
 		}
@@ -77,7 +81,12 @@ func testUpdateWildcardSpiffe(t *testing.T, h Harness) {
 		next.SpiffeIDPattern = pattern
 		next.Bundle = own
 
-		_, err := h.Store.Update(t.Context(), nsAcme, next, fence, updateEntry(nsAcme, r.ID))
+		_, err := h.Store.Update(
+			t.Context(),
+			nsAcme,
+			next,
+			trustrule.Write{Fence: fence, Entry: updateEntry(nsAcme, r.ID), Check: allowIssue},
+		)
 		if !errors.Is(err, trustrule.ErrSpiffeWildcard) || !errors.Is(err, trustrule.ErrInvalid) {
 			t.Errorf("update with %q = %v, want ErrSpiffeWildcard and ErrInvalid", pattern, err)
 		}

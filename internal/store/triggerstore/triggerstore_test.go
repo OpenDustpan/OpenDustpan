@@ -1026,3 +1026,48 @@ func TestApplyPutFailsClosedOnLimitReadErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestApplyPutPresetSpread(t *testing.T) {
+	t.Parallel()
+
+	tx := newMemTx()
+	tr := schedule("s1", unitA(), trigger.Frequency{Preset: cron.PresetEvery6Hours, Cron: ""})
+	first := time.Date(2026, 12, 31, 21, 16, 0, 0, time.UTC)
+	stamp := first.Add(-24 * time.Hour)
+
+	save := func(now, want time.Time) {
+		t.Helper()
+
+		tx.clock = now
+		if err := triggerstore.ApplyPut(t.Context(), tx, tr, stamp, nil); err != nil {
+			t.Fatal(err)
+		}
+		if got := triggerstore.NextSlot(tx.rows[string(tr.ID)]); !got.Equal(want) {
+			t.Fatalf("save at %v, enabled %t: slot = %v, want %v", now, tr.Enabled, got, want)
+		}
+	}
+
+	save(first.Add(-time.Millisecond), first)
+	save(first, first)
+	tr.Enabled = false
+	save(first, time.Time{})
+	tr.Enabled = true
+	save(first.Add(6*time.Hour), first.Add(12*time.Hour))
+}
+
+type failedClock struct{ *memTx }
+
+func (failedClock) Now(context.Context) (time.Time, error) { return time.Time{}, errTxRead }
+
+func TestApplyPutPresetClockFailure(t *testing.T) {
+	t.Parallel()
+
+	tr := schedule("s1", unitA(), trigger.Frequency{Preset: cron.PresetDaily, Cron: ""})
+	tr.Enabled = false
+	tx := failedClock{newMemTx(tr)}
+	tr.Enabled = true
+	err := triggerstore.ApplyPut(t.Context(), tx, tr, tx.clock, nil)
+	if !errors.Is(err, errTxRead) || tx.upserts != 0 {
+		t.Fatalf("re-enable = %v, writes = %d, want clock error and no write", err, tx.upserts)
+	}
+}

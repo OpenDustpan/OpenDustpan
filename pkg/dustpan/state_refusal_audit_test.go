@@ -77,7 +77,9 @@ func (w *contextWorld) pushState(t *testing.T, svc *workspace.Service) workspace
 		t.Fatalf("lock: %v", err)
 	}
 
-	auth := workspace.Authority{Allow: namespace.Overrides{Forced: false, Unlocked: false}, Record: nil}
+	auth := workspace.Authority{
+		Allow: namespace.Overrides{Forced: false, Unlocked: false}, Record: nil, HeldLockID: "",
+	}
 
 	pending, err := svc.BeginState(t.Context(), id, "alice", workspace.NewState{
 		Lineage: "lin-1", MD5: hex.EncodeToString(digest[:]), Outputs: nil, Serial: 1, Force: false,

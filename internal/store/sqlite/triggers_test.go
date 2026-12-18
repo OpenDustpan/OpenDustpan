@@ -131,6 +131,12 @@ func triggerHarness(t *testing.T, starter trigger.Starter) triggertest.Harness {
 
 			plantTrigger(t, s, tr)
 		},
+		Limits: s.TriggerLimits(),
+		SetLimit: func(t *testing.T, key, value string) {
+			t.Helper()
+
+			setSetting(t, s, key, value)
+		},
 	}
 }
 
@@ -317,5 +323,18 @@ func TestTriggerRowsMatchTheMigration(t *testing.T) {
 		if err := s.ExecForTest(t.Context(), update); err == nil {
 			t.Errorf("%s: the database accepted it", update)
 		}
+	}
+}
+
+// setSetting writes value as the installation setting key with raw SQL, with
+// no check of the value, as a restore of another version could.
+func setSetting(t *testing.T, s *sqlite.Store, key, value string) {
+	t.Helper()
+
+	err := s.ExecForTest(t.Context(), `INSERT INTO settings (scope_id, key, value, updated_at_ms)
+VALUES (?, ?, ?, 1) ON CONFLICT (scope_id, key) DO UPDATE SET value = excluded.value`,
+		string(audit.ServerScope), key, value)
+	if err != nil {
+		t.Fatalf("set setting %s: %v", key, err)
 	}
 }

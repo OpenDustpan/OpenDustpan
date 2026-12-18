@@ -1074,7 +1074,7 @@ type Principal struct {
 	DisabledAtMs   pgtype.Int8
 	LastActiveAtMs int64
 	LastSignInAtMs pgtype.Int8
-	Namespace      string
+	NamespaceID    pgtype.Text
 	BreakGlass     bool
 }
 
@@ -1227,6 +1227,7 @@ type RegistryRelease struct {
 	ArchivesJson    string
 	PublishedAtMs   int64
 	StoredFilesJson string
+	CorruptFiles    string
 	ReleaseState    string
 }
 
@@ -1242,6 +1243,8 @@ type Restore struct {
 	DevReport          string
 	MaintenanceEntered bool
 	AuditEvents        string
+	CleanupDeferrals   int32
+	CleanupWait        string
 }
 
 type Role struct {

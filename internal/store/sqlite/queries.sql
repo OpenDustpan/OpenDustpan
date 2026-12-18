@@ -380,6 +380,21 @@ LEFT JOIN checkpoints AS c ON c.stack_id = u.stack_id AND c.update_id = u.id
 WHERE u.stack_id = ?
   AND u.status = 'running' AND u.dry_run = 0 AND u.kind <> 'preview';
 
+-- name: ActiveUpdatesInNamespace :many
+-- One statement reads the running mutating update of every live stack in a
+-- namespace, so the read count does not grow with the number of stacks.
+SELECT st.project, st.name AS stack_name,
+       u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
+       u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
+       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.git_head,
+       CAST(COALESCE(c.size, 0) AS INTEGER) AS checkpoint_bytes
+FROM updates AS u
+JOIN stacks AS st ON st.id = u.stack_id
+LEFT JOIN checkpoints AS c ON c.stack_id = u.stack_id AND c.update_id = u.id
+WHERE st.namespace = ? AND st.deleted_at_ms IS NULL
+  AND u.status = 'running' AND u.dry_run = 0 AND u.kind <> 'preview'
+ORDER BY st.project, st.name, u.id;
+
 -- name: ListUpdates :many
 SELECT u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
@@ -1429,7 +1444,7 @@ UPDATE principals SET disabled_at_ms = CAST(sqlc.arg('at_ms') AS INTEGER), updat
 WHERE principals.id = sqlc.arg('target') AND principals.deleted_at_ms IS NULL AND principals.disabled_at_ms IS NULL
   AND (principals.break_glass = 0 OR EXISTS (
     SELECT 1 FROM principals o
-    WHERE o.id <> principals.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace = principals.namespace
+    WHERE o.id <> principals.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace_id IS principals.namespace_id
       AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL
   ));
 
@@ -1496,7 +1511,7 @@ UPDATE principals SET disabled_at_ms = CAST(sqlc.arg('at_ms') AS INTEGER)
 WHERE principals.id = sqlc.arg('target') AND principals.deleted_at_ms IS NULL AND principals.disabled_at_ms IS NULL
   AND (principals.break_glass = 0 OR EXISTS (
     SELECT 1 FROM principals o
-    WHERE o.id <> principals.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace = principals.namespace
+    WHERE o.id <> principals.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace_id IS principals.namespace_id
       AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL));
 
 -- name: ReplayTempAdminRemoveMemberships :execrows
@@ -1514,7 +1529,7 @@ WHERE principal_id = sqlc.arg('target') AND removed_at_ms IS NULL
     WHERE t.id = sqlc.arg('target') AND t.break_glass = 1 AND t.deleted_at_ms IS NULL AND t.disabled_at_ms IS NULL
       AND NOT EXISTS (
         SELECT 1 FROM principals o
-        WHERE o.id <> t.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace = t.namespace
+        WHERE o.id <> t.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace_id IS t.namespace_id
           AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL));
 
 -- name: ReplayTempAdminRevokeGrants :execrows
@@ -1532,7 +1547,7 @@ WHERE subject_kind = 'principal' AND subject_id = sqlc.arg('target') AND revoked
     WHERE t.id = sqlc.arg('target') AND t.break_glass = 1 AND t.deleted_at_ms IS NULL AND t.disabled_at_ms IS NULL
       AND NOT EXISTS (
         SELECT 1 FROM principals o
-        WHERE o.id <> t.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace = t.namespace
+        WHERE o.id <> t.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace_id IS t.namespace_id
           AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL));
 
 -- name: ReplayTempAdminRevokeTokens :execrows
@@ -1551,7 +1566,7 @@ WHERE principal_id = sqlc.arg('target') AND revoked_at_ms IS NULL AND disabled_a
     WHERE t.id = sqlc.arg('target') AND t.break_glass = 1 AND t.deleted_at_ms IS NULL AND t.disabled_at_ms IS NULL
       AND NOT EXISTS (
         SELECT 1 FROM principals o
-        WHERE o.id <> t.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace = t.namespace
+        WHERE o.id <> t.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace_id IS t.namespace_id
           AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL));
 
 -- name: GetInstallationKind :one
@@ -1577,12 +1592,14 @@ VALUES (?, 'checking', ?, '', ?, ?, NULL, '', ?)
 ON CONFLICT DO NOTHING;
 
 -- name: GetRestore :one
-SELECT id, state, backup_id, pre_backup_id, requested_by, started_at_ms, ended_at_ms, error, dev_report
+SELECT id, state, backup_id, pre_backup_id, requested_by, started_at_ms, ended_at_ms, error, dev_report,
+       cleanup_deferrals, cleanup_wait
 FROM restores
 WHERE id = ?;
 
 -- name: ListRestores :many
-SELECT id, state, backup_id, pre_backup_id, requested_by, started_at_ms, ended_at_ms, error, dev_report
+SELECT id, state, backup_id, pre_backup_id, requested_by, started_at_ms, ended_at_ms, error, dev_report,
+       cleanup_deferrals, cleanup_wait
 FROM restores
 ORDER BY started_at_ms DESC, id ASC;
 
@@ -1592,6 +1609,19 @@ ORDER BY started_at_ms DESC, id ASC;
 SELECT state, maintenance_entered
 FROM restores
 WHERE id = ?;
+
+-- name: DeferRestoreCleanup :one
+-- Counts one cleanup wait of one applying restore and stores the reason of the
+-- wait. The count stops at max_deferrals. A restore that is not applying
+-- matches no row.
+-- Defense in depth: countCleanupWait returns before this query when the count
+-- is at MaxCleanupDeferrals already. The MIN cap stays so that a caller that
+-- skips that check cannot count past the limit; it does not rely on that check.
+UPDATE restores
+SET cleanup_deferrals = MIN(cleanup_deferrals + 1, CAST(sqlc.arg(max_deferrals) AS INTEGER)),
+    cleanup_wait = sqlc.arg(wait)
+WHERE id = sqlc.arg(id) AND state = 'applying'
+RETURNING cleanup_deferrals;
 
 -- name: EndRestore :execrows
 -- Moves one running restore to its end state with its final dev report, and
@@ -1811,24 +1841,25 @@ WHERE principal_id = ?
 ORDER BY sponsor_id;
 
 -- name: CreatePrincipal :execrows
-INSERT INTO principals (id, subject, display_name, kind, source, created_at_ms, updated_at_ms, namespace, break_glass)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO principals (id, subject, display_name, kind, source, created_at_ms, updated_at_ms, namespace_id, break_glass)
+VALUES (sqlc.arg('id'), sqlc.arg('subject'), sqlc.arg('display_name'), sqlc.arg('kind'), sqlc.arg('source'),
+  sqlc.arg('created_at_ms'), sqlc.arg('updated_at_ms'), (CASE WHEN CAST(sqlc.arg('namespace') AS TEXT) = '' THEN NULL ELSE COALESCE((SELECT pn.id FROM namespaces pn WHERE pn.name = sqlc.arg('namespace')), '') END), sqlc.arg('break_glass'))
 ON CONFLICT DO NOTHING;
 
 -- name: GetPrincipal :one
-SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, p.namespace,
+SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, CAST(CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END AS TEXT) AS namespace,
   p.break_glass,
   (SELECT COUNT(*) FROM group_members m WHERE m.principal_id = p.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS group_count
 FROM principals p WHERE p.id = ? AND p.deleted_at_ms IS NULL;
 
 -- name: GetPrincipalBySubject :one
-SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, p.namespace,
+SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, CAST(CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END AS TEXT) AS namespace,
   p.break_glass,
   (SELECT COUNT(*) FROM group_members m WHERE m.principal_id = p.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS group_count
 FROM principals p WHERE p.subject = sqlc.arg('subject') AND p.deleted_at_ms IS NULL;
 
 -- name: ListPrincipals :many
-SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, p.namespace,
+SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, CAST(CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END AS TEXT) AS namespace,
   p.break_glass,
   (SELECT COUNT(*) FROM group_members m WHERE m.principal_id = p.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS group_count
 FROM principals p
@@ -1837,8 +1868,8 @@ WHERE p.deleted_at_ms IS NULL
   AND p.subject >= sqlc.arg('low')
   AND (CAST(sqlc.arg('high') AS TEXT) = '' OR p.subject < sqlc.arg('high'))
   AND (CAST(sqlc.arg('kind') AS TEXT) = '' OR p.kind = sqlc.arg('kind'))
-  AND (CAST(sqlc.arg('namespace') AS TEXT) = '' OR p.namespace = sqlc.arg('namespace'))
-  AND (CAST(sqlc.arg('installation_only') AS INTEGER) = 0 OR p.namespace = '')
+  AND (CAST(sqlc.arg('namespace') AS TEXT) = '' OR p.namespace_id = (SELECT pn.id FROM namespaces pn WHERE pn.name = sqlc.arg('namespace')))
+  AND (CAST(sqlc.arg('installation_only') AS INTEGER) = 0 OR p.namespace_id IS NULL)
   AND (CAST(sqlc.arg('source') AS TEXT) = '' OR p.source = sqlc.arg('source'))
 ORDER BY p.subject
 LIMIT sqlc.arg('row_limit');
@@ -1849,18 +1880,18 @@ WHERE deleted_at_ms IS NULL
   AND subject >= sqlc.arg('low')
   AND (CAST(sqlc.arg('high') AS TEXT) = '' OR subject < sqlc.arg('high'))
   AND (CAST(sqlc.arg('kind') AS TEXT) = '' OR kind = sqlc.arg('kind'))
-  AND (CAST(sqlc.arg('namespace') AS TEXT) = '' OR namespace = sqlc.arg('namespace'))
-  AND (CAST(sqlc.arg('installation_only') AS INTEGER) = 0 OR namespace = '')
+  AND (CAST(sqlc.arg('namespace') AS TEXT) = '' OR namespace_id = (SELECT pn.id FROM namespaces pn WHERE pn.name = sqlc.arg('namespace')))
+  AND (CAST(sqlc.arg('installation_only') AS INTEGER) = 0 OR namespace_id IS NULL)
   AND (CAST(sqlc.arg('source') AS TEXT) = '' OR source = sqlc.arg('source'));
 
 -- name: GetPrincipalNamespace :one
 -- The namespace of a current principal: empty for a principal of the
 -- installation. A grant write reads it in its own transaction.
-SELECT namespace FROM principals WHERE id = ? AND deleted_at_ms IS NULL;
+SELECT CAST(CASE WHEN principals.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = principals.namespace_id) END AS TEXT) AS namespace FROM principals WHERE principals.id = ? AND principals.deleted_at_ms IS NULL;
 
 -- name: UpdatePrincipal :execrows
-UPDATE principals SET display_name = ?, updated_at_ms = ?
-WHERE id = ? AND namespace = ? AND deleted_at_ms IS NULL;
+UPDATE principals SET display_name = sqlc.arg('display_name'), updated_at_ms = sqlc.arg('updated_at_ms')
+WHERE principals.id = sqlc.arg('id') AND namespace_id IS (CASE WHEN CAST(sqlc.arg('namespace') AS TEXT) = '' THEN NULL ELSE COALESCE((SELECT pn.id FROM namespaces pn WHERE pn.name = sqlc.arg('namespace')), '') END) AND principals.deleted_at_ms IS NULL;
 
 -- name: DeletePrincipal :execrows
 -- Ends the principal. An enabled break-glass account stays while no other
@@ -1868,11 +1899,11 @@ WHERE id = ? AND namespace = ? AND deleted_at_ms IS NULL;
 -- enabled one, so its end is allowed. SQLite runs one write transaction at a
 -- time, so the check and the change see one state: the second of two writes
 -- at the same time reads the commit of the first.
-UPDATE principals SET deleted_at_ms = ?
-WHERE principals.id = ? AND principals.namespace = ? AND principals.deleted_at_ms IS NULL
+UPDATE principals SET deleted_at_ms = sqlc.arg('deleted_at_ms')
+WHERE principals.id = sqlc.arg('id') AND principals.namespace_id IS (CASE WHEN CAST(sqlc.arg('namespace') AS TEXT) = '' THEN NULL ELSE COALESCE((SELECT pn.id FROM namespaces pn WHERE pn.name = sqlc.arg('namespace')), '') END) AND principals.deleted_at_ms IS NULL
   AND (principals.break_glass = 0 OR principals.disabled_at_ms IS NOT NULL OR EXISTS (
     SELECT 1 FROM principals o
-    WHERE o.id <> principals.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace = principals.namespace
+    WHERE o.id <> principals.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace_id IS principals.namespace_id
       AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL
   ));
 
@@ -1898,7 +1929,7 @@ WHERE id = ? AND break_glass = 1 AND deleted_at_ms IS NULL AND disabled_at_ms IS
 -- the empty namespace. A person of another namespace never counts.
 SELECT COUNT(*) FROM principals o
 JOIN principals t ON t.id = ?
-WHERE o.id <> t.id AND o.namespace = t.namespace AND o.break_glass = 1 AND o.kind = 'person'
+WHERE o.id <> t.id AND o.namespace_id IS t.namespace_id AND o.break_glass = 1 AND o.kind = 'person'
   AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL;
 
 -- name: EndMembershipsOfPrincipal :exec
@@ -1969,7 +2000,7 @@ UPDATE group_members SET removed_at_ms = NULL
 WHERE group_id = ? AND principal_id = ? AND removed_at_ms = ?;
 
 -- name: ListGroupMembers :many
-SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, p.namespace,
+SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, CAST(CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END AS TEXT) AS namespace,
   p.break_glass,
   (SELECT COUNT(*) FROM group_members o WHERE o.principal_id = p.id AND o.removed_at_ms IS NULL AND o.state = 'active') AS group_count,
   m.added_at_ms, m.source AS member_source, m.source_id AS member_source_id, m.state AS member_state,
@@ -2146,33 +2177,33 @@ ON CONFLICT DO NOTHING;
 
 -- name: CountWorkingBreakGlassPrincipals :one
 -- The working break-glass accounts of one scope at one time, for the write
--- that can lower the count. ?1 is the time in milliseconds, ?2 the namespace
--- of the scope (empty for the installation) and ?3 the object kind of its
+-- that can lower the count. at_ms is the time in milliseconds, namespace the namespace
+-- of the scope (empty for the installation) and object_kind the object kind of its
 -- grants. It reads the same rows as the count of the store port.
 SELECT COUNT(*) FROM principals p
 WHERE p.break_glass = 1
   AND p.kind = 'person'
-  AND p.namespace = ?2
+  AND p.namespace_id IS (CASE WHEN CAST(sqlc.arg('namespace') AS TEXT) = '' THEN NULL ELSE COALESCE((SELECT pn.id FROM namespaces pn WHERE pn.name = sqlc.arg('namespace')), '') END)
   AND p.deleted_at_ms IS NULL
   AND p.disabled_at_ms IS NULL
   AND p.source = 'local'
-  AND p.created_at_ms <= ?1
+  AND p.created_at_ms <= sqlc.arg('at_ms')
   AND EXISTS (
     SELECT 1 FROM passkeys pk
     WHERE pk.principal_id = p.id AND pk.suspended_at_ms = 0
-      AND pk.created_at_ms <= ?1
+      AND pk.created_at_ms <= sqlc.arg('at_ms')
   )
   AND EXISTS (
     SELECT 1 FROM grants g
-    WHERE g.object_kind = ?3
-      AND g.namespace = ?2
+    WHERE g.object_kind = sqlc.arg('object_kind')
+      AND g.namespace = sqlc.arg('namespace')
       AND (
         (g.object_kind = 'installation' AND g.role IN ('site-administrator', 'account-administrator'))
         OR (g.object_kind = 'namespace' AND g.role = 'admin')
       )
       AND g.revoked_at_ms IS NULL
       AND g.condition IS NULL
-      AND g.created_at_ms <= ?1
+      AND g.created_at_ms <= sqlc.arg('at_ms')
       AND (
         (g.subject_kind = 'principal' AND g.subject_id = p.id)
         OR (g.subject_kind = 'group' AND EXISTS (
@@ -2183,8 +2214,8 @@ WHERE p.break_glass = 1
             AND m.removed_at_ms IS NULL
             AND m.state = 'active'
             AND pg.deleted_at_ms IS NULL
-            AND m.added_at_ms <= ?1
-            AND pg.created_at_ms <= ?1
+            AND m.added_at_ms <= sqlc.arg('at_ms')
+            AND pg.created_at_ms <= sqlc.arg('at_ms')
         ))
       )
   );
@@ -2263,7 +2294,7 @@ WHERE role = ? AND object_kind IN ('namespace', 'collection', 'unit') AND revoke
 -- principal can hold the role, but every route that makes a site administrator
 -- needs a fresh console session, which only a person has.
 SELECT COUNT(*) FROM principals p
-WHERE p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL AND p.namespace = '' AND p.kind = 'person'
+WHERE p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL AND p.namespace_id IS NULL AND p.kind = 'person'
   AND EXISTS (
     SELECT 1 FROM grants g
     WHERE g.role = ? AND g.object_kind = 'installation' AND g.revoked_at_ms IS NULL
@@ -3153,7 +3184,7 @@ SELECT sqlc.arg('id'), p.id, sqlc.arg('name'), sqlc.arg('kind'), sqlc.arg('diges
 FROM principals p
 JOIN temp_admins t ON t.principal_id = p.id
 WHERE p.id = sqlc.arg('principal_id') AND p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL
-  AND p.kind = 'person' AND p.namespace = ''
+  AND p.kind = 'person' AND p.namespace_id IS NULL
   AND p.created_at_ms <= CAST(sqlc.arg('created_at_ms') AS INTEGER)
   AND p.created_at_ms >= CAST(sqlc.arg('created_at_ms') AS INTEGER) - CAST(sqlc.arg('window_ms') AS INTEGER)
   AND t.expires_at_ms > CAST(sqlc.arg('created_at_ms') AS INTEGER)
@@ -3189,7 +3220,7 @@ UPDATE principals SET disabled_at_ms = CAST(sqlc.arg('disabled_at_ms') AS INTEGE
 WHERE principals.id = sqlc.arg('id') AND principals.deleted_at_ms IS NULL AND principals.disabled_at_ms IS NULL
   AND (principals.break_glass = 0 OR EXISTS (
     SELECT 1 FROM principals o
-    WHERE o.id <> principals.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace = principals.namespace
+    WHERE o.id <> principals.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace_id IS principals.namespace_id
       AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL
   ));
 
@@ -3205,7 +3236,7 @@ UPDATE principals SET disabled_at_ms = CAST(sqlc.arg('disabled_at_ms') AS INTEGE
 WHERE principals.id = sqlc.arg('id') AND principals.deleted_at_ms IS NULL AND principals.disabled_at_ms IS NULL
   AND (principals.break_glass = 0 OR EXISTS (
     SELECT 1 FROM principals o
-    WHERE o.id <> principals.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace = principals.namespace
+    WHERE o.id <> principals.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace_id IS principals.namespace_id
       AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL
   ));
 
@@ -5051,6 +5082,26 @@ VALUES (
 )
 ON CONFLICT (namespace_id, kind, name, system, version) DO NOTHING;
 
+-- name: FlagRegistryFile :execrows
+-- json_object takes the digest as a key, never as a JSON path, so no character
+-- of the digest can select another member. The row changes only when it does
+-- not hold the flag yet.
+UPDATE registry_releases
+SET corrupt_files = json_patch(corrupt_files, json_object(CAST(sqlc.arg(digest) AS TEXT), 1))
+WHERE namespace_id = (SELECT id FROM namespaces WHERE namespaces.name = sqlc.arg(namespace))
+  AND kind = 'provider' AND registry_releases.name = sqlc.arg(name) AND system = ''
+  AND version = sqlc.arg(version)
+  AND NOT EXISTS (
+    SELECT 1 FROM json_each(registry_releases.corrupt_files) AS f WHERE f.key = CAST(sqlc.arg(digest) AS TEXT)
+  );
+
+-- name: GetRegistryFileFlags :one
+SELECT r.corrupt_files
+FROM registry_releases AS r
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE n.name = sqlc.arg(namespace) AND r.kind = sqlc.arg(kind) AND r.name = sqlc.arg(name)
+  AND r.system = sqlc.arg(system) AND r.version = sqlc.arg(version);
+
 -- name: GetRegistryRelease :one
 SELECT n.name AS namespace, r.kind, r.name, r.system, r.version, r.sums_file, r.sums_sha256, r.signature_file,
     r.signature_sha256, r.key_fingerprint, r.protocols, r.published_by, r.archives_json, r.published_at_ms,
@@ -5069,6 +5120,7 @@ FROM registry_releases AS r
 JOIN namespaces AS n ON n.id = r.namespace_id
 WHERE n.name = sqlc.arg(namespace) AND r.kind = sqlc.arg(kind) AND r.name = sqlc.arg(name)
   AND r.system = sqlc.arg(system)
+  AND (CAST(sqlc.arg(include_flagged) AS INTEGER) = 1 OR r.corrupt_files = '{}')
 ORDER BY r.version;
 
 -- name: ListRegistryAddresses :many
@@ -6629,9 +6681,9 @@ SELECT COUNT(*) FROM trust_rules WHERE namespace = sqlc.arg(namespace);
 -- name: GetTrustRulePrincipal :one
 -- Reads the principal of a new rule in the transaction of the create, so a
 -- delete of the principal cannot pass between the check and the insert.
-SELECT kind, namespace, COALESCE(deleted_at_ms, 0) AS deleted_at_ms
+SELECT kind, CAST(CASE WHEN principals.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = principals.namespace_id) END AS TEXT) AS namespace, COALESCE(deleted_at_ms, 0) AS deleted_at_ms
 FROM principals
-WHERE id = sqlc.arg(id);
+WHERE principals.id = sqlc.arg(id);
 
 -- name: GetTrustRule :one
 -- The namespace is part of the key: a rule of another namespace reads as no
@@ -6717,9 +6769,9 @@ DELETE FROM trust_bundle_versions WHERE bundle_id = sqlc.arg(bundle_id) AND vers
 -- Reads the principal of a token exchange in its transaction, so a delete or
 -- a disable of the principal cannot pass between the check and the insert of
 -- the token.
-SELECT kind, namespace, COALESCE(deleted_at_ms, 0) AS deleted_at_ms, COALESCE(disabled_at_ms, 0) AS disabled_at_ms
+SELECT kind, CAST(CASE WHEN principals.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = principals.namespace_id) END AS TEXT) AS namespace, COALESCE(deleted_at_ms, 0) AS deleted_at_ms, COALESCE(disabled_at_ms, 0) AS disabled_at_ms
 FROM principals
-WHERE id = sqlc.arg(id);
+WHERE principals.id = sqlc.arg(id);
 
 -- name: GetLocalUserPrincipal :one
 -- The kind, the break-glass flag and the subject of a principal that exists,

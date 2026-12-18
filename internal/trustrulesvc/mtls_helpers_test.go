@@ -378,7 +378,8 @@ func (e *mtlsEnv) createRule(
 	}
 
 	entry := mtlsTestEntry(ns, "trust-rule:create", string(r.ID))
-	if err := e.store.TrustRules().Create(e.t.Context(), r, n.Fence(), entry); err != nil {
+	w := trustrule.Write{Fence: n.Fence(), Entry: entry, Check: allowIssue}
+	if err := e.store.TrustRules().Create(e.t.Context(), r, w); err != nil {
 		e.t.Fatalf("create rule: %v", err)
 	}
 
@@ -494,3 +495,7 @@ var errDiskFull = errors.New("disk full")
 
 // isErr reports whether err wraps want.
 func isErr(err, want error) bool { return errors.Is(err, want) }
+
+// allowIssue is the issue check of a rule write that the test does not
+// refuse.
+func allowIssue(context.Context, access.ReachReads) error { return nil }

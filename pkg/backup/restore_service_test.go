@@ -105,7 +105,8 @@ type restoreServiceLive struct {
 	applyErr error
 	// swapHook runs at the start of each ApplyRestoreArea call with the number
 	// of the attempt, from 1, and its error fails the call before any change.
-	swapHook func(attempt int) error
+	swapHook   func(attempt int) error
+	cleanupErr error
 	// backupSetting is the text of the restore access setting in the backup:
 	// the value that a swap that keeps no setting row records as the value
 	// after the swap.
@@ -124,10 +125,14 @@ type restoreServiceLive struct {
 	// ops is the store of durable operations of the restores, maint the
 	// installation state that the fenced writes change, entered the
 	// maintenance flag of each restore, and areas the staging areas.
-	ops     durable.Store
-	maint   *restoreServiceMaintenance
-	entered map[backup.RestoreID]bool
-	areas   []backup.StagingArea
+	ops durable.Store
+	// opsClock, when it is not nil, is the clock of ops. A test moves it past
+	// the retry delay of a failed attempt. Nil means that ops reads the wall
+	// clock.
+	opsClock *leaseClock
+	maint    *restoreServiceMaintenance
+	entered  map[backup.RestoreID]bool
+	areas    []backup.StagingArea
 	// events holds the stored audit events of each restore.
 	events map[backup.RestoreID]string
 	// minErr is the answer of CheckBinaryMinimum.
@@ -532,6 +537,33 @@ func (r *restoreServiceRegistry) MarkRestoreApplying(
 	return nil
 }
 
+// deferCleanup counts one cleanup wait of the applying restore id, as the
+// stores do: the count stops at MaxCleanupDeferrals. changed is false when
+// the count was at the limit already.
+func (r *restoreServiceRegistry) deferCleanup(id backup.RestoreID, wait string) (int, bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	row, ok := r.rows[id]
+	if !ok {
+		return 0, false, backup.ErrRestoreNotFound
+	}
+
+	if row.State != backup.RestoreApplying {
+		return 0, false, backup.ErrRestoreNotRunning
+	}
+
+	if row.CleanupDeferrals >= backup.MaxCleanupDeferrals {
+		return row.CleanupDeferrals, false, nil
+	}
+
+	row.CleanupDeferrals++
+	row.CleanupWait = wait
+	r.rows[id] = row
+
+	return row.CleanupDeferrals, true, nil
+}
+
 // setWorker sets the service whose restore operations waitRestoreEnd runs:
 // no worker runs in these tests.
 func (r *restoreServiceRegistry) setWorker(service *backup.RestoreService) {
@@ -677,6 +709,25 @@ func newRestoreServiceSetup(t *testing.T) *restoreServiceSetup {
 func newRestoreServiceSetupWith(t *testing.T, change func(*backup.RestoreConfig)) *restoreServiceSetup {
 	t.Helper()
 
+	return newRestoreServiceSetupOn(t, nil, change)
+}
+
+// newRestoreServiceSetupAt is newRestoreServiceSetup with a store of durable
+// operations whose clock is opsClock, so that a test moves the clock past the
+// retry delay of a failed attempt.
+func newRestoreServiceSetupAt(t *testing.T, opsClock *leaseClock) *restoreServiceSetup {
+	t.Helper()
+
+	return newRestoreServiceSetupOn(t, opsClock, func(*backup.RestoreConfig) {})
+}
+
+// newRestoreServiceSetupOn builds the setup. A nil opsClock keeps the wall
+// clock for the store of durable operations.
+func newRestoreServiceSetupOn(
+	t *testing.T, opsClock *leaseClock, change func(*backup.RestoreConfig),
+) *restoreServiceSetup {
+	t.Helper()
+
 	setup := newCheckSetup(t)
 	regs := newRestoreServiceRegistry()
 	order := &orderLog{mu: sync.Mutex{}, events: nil}
@@ -688,6 +739,11 @@ func newRestoreServiceSetupWith(t *testing.T, change func(*backup.RestoreConfig)
 	live := newRestoreServiceLive(setup.live, regs)
 	live.dev.order = order
 	live.maint = maint
+
+	if opsClock != nil {
+		live.ops = durabletest.NewMemAt(opsClock.Now).Store()
+		live.opsClock = opsClock
+	}
 
 	backupRegs := newFakeRegistry()
 	exporter := &stubBackupExporter{
@@ -808,6 +864,9 @@ func waitRestoreEnd(t *testing.T, regs *restoreServiceRegistry, id backup.Restor
 		Error:       "",
 		State:       "",
 		DevReport:   nil,
+
+		CleanupWait:      "",
+		CleanupDeferrals: 0,
 	}
 }
 
@@ -1209,6 +1268,9 @@ func pollRestoreSucceeded(
 		Error:       "",
 		State:       "",
 		DevReport:   nil,
+
+		CleanupWait:      "",
+		CleanupDeferrals: 0,
 	}
 }
 
@@ -2049,6 +2111,7 @@ func newRestoreServiceLive(checks *checkLiveStore, regs *restoreServiceRegistry)
 		keepingErr:    nil,
 		applyErr:      nil,
 		swapHook:      nil,
+		cleanupErr:    nil,
 		backupSetting: "",
 		swapAttempts:  0,
 		decisions:     nil,
@@ -2058,6 +2121,7 @@ func newRestoreServiceLive(checks *checkLiveStore, regs *restoreServiceRegistry)
 			stageOpts: nil, strips: nil, records: nil, appends: nil, discards: 0,
 		},
 		ops:        durabletest.NewMem().Store(),
+		opsClock:   nil,
 		maint:      nil,
 		entered:    map[backup.RestoreID]bool{},
 		areas:      nil,

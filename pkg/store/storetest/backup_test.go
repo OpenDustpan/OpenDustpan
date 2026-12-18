@@ -695,6 +695,33 @@ func (s *fakeBackupStore) ActiveUpdate(_ context.Context, ref stack.Ref) (stack.
 	return stack.Update{}, stack.ErrUpdateNotFound
 }
 
+// ActiveUpdatesInNamespace implements stack.UpdateStore.
+func (s *fakeBackupStore) ActiveUpdatesInNamespace(_ context.Context, ns namespace.Name) ([]stack.Update, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if s.closed {
+		return nil, errFakeClosed
+	}
+
+	var out []stack.Update
+
+	for key := range s.data.stacks {
+		st := s.data.stacks[key]
+		if st.Ref.Namespace != ns {
+			continue
+		}
+
+		for id := range s.data.updates[st.ID.String()] {
+			if u := s.data.updates[st.ID.String()][id]; u.Status == stack.StatusRunning && u.Mutates() {
+				out = append(out, u)
+			}
+		}
+	}
+
+	return out, nil
+}
+
 // ListUpdates implements stack.UpdateStore: started mutating updates, newest
 // first.
 func (s *fakeBackupStore) ListUpdates(

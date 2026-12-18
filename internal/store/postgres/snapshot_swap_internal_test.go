@@ -294,20 +294,20 @@ func TestSwapWaitingForLongReadDoesNotStopNewReads(t *testing.T) {
 		t.Run(path.name, func(t *testing.T) {
 			t.Parallel()
 
-			checkSwapDoesNotQueueReads(t, path)
+			s, live := stageOwnExport(t)
+			checkSwapDoesNotQueueReads(t, s, live, path)
 		})
 	}
 }
 
 // checkSwapDoesNotQueueReads runs the case of
 // TestSwapWaitingForLongReadDoesNotStopNewReads while path swaps.
-func checkSwapDoesNotQueueReads(t *testing.T, path swapPath) {
+func checkSwapDoesNotQueueReads(t *testing.T, s *Store, live string, path swapPath) {
 	t.Helper()
 
-	const readBound = 5 * swapLockTimeout
+	const readBound = 500 * time.Millisecond
 
 	ctx := t.Context()
-	s, _ := stageOwnExport(t)
 	release := make(chan struct{})
 	started := make(chan struct{})
 	longDone := make(chan error, 1)
@@ -340,18 +340,19 @@ func checkSwapDoesNotQueueReads(t *testing.T, path swapPath) {
 
 	go func() { applied <- path.apply(ctx, s) }()
 
-	// Let the swap make several attempts at the lock.
-	<-time.After(3 * swapLockTimeout)
+	// Start the sequence behind an actual exclusive lock request.
+	waitForSwap(ctx, t, s.pool, live, "LOCK TABLE")
+	begin := time.Now()
+	reads, cancel := context.WithTimeout(ctx, readBound)
+	defer cancel()
 
 	for range 5 {
-		begin := time.Now()
-
-		if got := readFailoverVersion(ctx, s); got.err != nil {
+		if got := readFailoverVersion(reads, s); got.err != nil {
 			t.Fatalf("short read while the swap waits: %v", got.err)
 		}
 
 		if took := time.Since(begin); took > readBound {
-			t.Fatalf("short read took %v while the swap waits, want at most %v", took, readBound)
+			t.Fatalf("short read sequence took %v while the swap waits, want at most %v", took, readBound)
 		}
 	}
 
@@ -410,7 +411,7 @@ func TestSwapLockGivesUpWithClearError(t *testing.T) {
 		_ = tx.Rollback(context.WithoutCancel(ctx))
 	}()
 
-	err = lockSwap(ctx, tx, live)
+	err = lockSwap(ctx, tx, live, nil)
 	if err == nil || !strings.Contains(err.Error(), "backup") ||
 		!strings.Contains(err.Error(), "run the restore again") {
 		t.Fatalf("lockSwap with a held lock = %v, want an error that names a backup and the retry", err)

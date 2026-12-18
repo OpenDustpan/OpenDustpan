@@ -35,6 +35,12 @@ const (
 // prefix.
 var areaPattern = regexp.MustCompile(`^` + areaPrefix + `([a-z2-7]{20})_([1-9]\d{0,18})$`)
 
+// cleanSchemaPattern matches each schema name that the cleanup of a restore
+// drops: a staging area, the control schema of a staging area, and a
+// previous schema. It is an allowlist of the full name, not of a prefix.
+var cleanSchemaPattern = regexp.MustCompile(`^(?:` + areaPrefix + `[a-z2-7]{20}_[1-9]\d{0,18}(?:_control)?|` +
+	previousPrefix + `[a-z2-7]{20})$`)
+
 // areaSchema returns the schema of the staging area a. It checks a again,
 // so a value that the service did not build never reaches a schema name.
 func areaSchema(a backup.StagingArea) (string, error) {
@@ -420,6 +426,121 @@ func (s *Store) RecordRestoreEvent(
 
 		return nil
 	})
+}
+
+// DeferRestoreCleanup implements backup.RestoreOperations.
+func (s *Store) DeferRestoreCleanup(
+	ctx context.Context, f durable.StepFence, id backup.RestoreID, wait string, entries []audit.Entry,
+) (int, error) {
+	// Defense in depth: the service passes a valid ID, reason and entries;
+	// these checks stay so that no caller stores a reason outside the bounds,
+	// a count of entries other than two, or an audit entry that is not valid.
+	// They do not rely on the service.
+	if err := backup.ValidateCleanupDeferral(id, wait, entries); err != nil {
+		return 0, err
+	}
+
+	for i := range entries {
+		if err := validServerEntry(entries[i]); err != nil {
+			return 0, err
+		}
+	}
+
+	var count int
+
+	err := runServerAuditTx(ctx, s.inControlTx, func(tx serverAuditTx) error {
+		var (
+			changed  bool
+			deferErr error
+		)
+
+		count, changed, deferErr = countCleanupWait(ctx, tx.q, f, id, wait)
+		if deferErr != nil || !changed {
+			return deferErr
+		}
+
+		return appendCleanupEntries(ctx, tx, count, entries)
+	})
+	if err != nil {
+		return 0, err
+	}
+
+	return count, nil
+}
+
+// appendCleanupEntries appends entries[0] when count is 1 and entries[1]
+// when count is MaxCleanupDeferrals, in the transaction of tx.
+func appendCleanupEntries(ctx context.Context, tx serverAuditTx, count int, entries []audit.Entry) error {
+	if count == 1 {
+		if _, err := appendServerEntry(ctx, tx, entries[0]); err != nil {
+			return err
+		}
+	}
+
+	if count == backup.MaxCleanupDeferrals {
+		if _, err := appendServerEntry(ctx, tx, entries[1]); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// countCleanupWait counts one cleanup wait of the applying restore id under
+// the fence f and stores wait, in the transaction of q. It returns the new
+// count and true, or the count and false when the count is at
+// MaxCleanupDeferrals already: that count stays as it is.
+func countCleanupWait(
+	ctx context.Context, q *db.Queries, f durable.StepFence, id backup.RestoreID, wait string,
+) (int, bool, error) {
+	if _, _, err := fencedRestore(ctx, q, f, id); err != nil {
+		return 0, false, err
+	}
+
+	if _, err := runningRestore(ctx, q, id); err != nil {
+		return 0, false, err
+	}
+
+	row, err := q.GetRestore(ctx, id.String())
+	if err != nil {
+		return 0, false, fmt.Errorf("select restore: %w", err)
+	}
+
+	if row.State != string(backup.RestoreApplying) {
+		return 0, false, backup.ErrRestoreNotRunning
+	}
+
+	if row.CleanupDeferrals >= backup.MaxCleanupDeferrals {
+		return int(row.CleanupDeferrals), false, nil
+	}
+
+	next, err := deferCleanupRow(ctx, q, id, wait)
+	if err != nil {
+		return 0, false, err
+	}
+
+	return next, true, nil
+}
+
+// deferCleanupRow runs the DeferRestoreCleanup query for the applying restore
+// id and returns the new count. It returns backup.ErrRestoreNotRunning when
+// no applying row matches, for example when the state of the restore changed
+// after the read of countCleanupWait.
+func deferCleanupRow(ctx context.Context, q *db.Queries, id backup.RestoreID, wait string) (int, error) {
+	next, err := q.DeferRestoreCleanup(ctx, db.DeferRestoreCleanupParams{
+		MaxDeferrals: backup.MaxCleanupDeferrals,
+		Wait:         wait,
+		ID:           id.String(),
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, backup.ErrRestoreNotRunning
+	}
+
+	if err != nil {
+		return 0, fmt.Errorf("count the cleanup wait of restore %s: %w", id, err)
+	}
+
+	return int(next), nil
 }
 
 // CheckRestoreFence implements backup.RestoreOperations.
@@ -1044,8 +1165,8 @@ func dropCleanSchemas(ctx context.Context, tx pgx.Tx, names []string, lockWait t
 	for _, name := range names {
 		// Defense in depth: every name comes from areaSchema or
 		// previousSchemaOf; this check stays so that a defect there never
-		// drops a live schema.
-		if !strings.HasPrefix(name, areaPrefix) && !strings.HasPrefix(name, previousPrefix) {
+		// drops a live schema. The quoting of pgIdent does not rely on it.
+		if !cleanSchemaPattern.MatchString(name) {
 			return fmt.Errorf("drop schema %q: %w", name, backup.ErrCorrupt)
 		}
 

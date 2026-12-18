@@ -1074,7 +1074,7 @@ type Principal struct {
 	DisabledAtMs   sql.NullInt64
 	LastActiveAtMs int64
 	LastSignInAtMs sql.NullInt64
-	Namespace      string
+	NamespaceID    sql.NullString
 	BreakGlass     bool
 }
 
@@ -1227,6 +1227,7 @@ type RegistryRelease struct {
 	ArchivesJson    string
 	PublishedAtMs   int64
 	StoredFilesJson string
+	CorruptFiles    string
 	ReleaseState    string
 }
 
@@ -1242,6 +1243,8 @@ type Restore struct {
 	DevReport          string
 	MaintenanceEntered int64
 	AuditEvents        string
+	CleanupDeferrals   int64
+	CleanupWait        string
 }
 
 type Role struct {
