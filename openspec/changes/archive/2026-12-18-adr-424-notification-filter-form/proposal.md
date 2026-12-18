@@ -27,4 +27,6 @@ Out of scope: the code of the stored form. A separate change builds it.
 
 ## Open questions
 
-none. The owner decided the option (comment on issue #2991, 2026-12-18). RFC 146 open questions 3 and 4 are listed in ADR 424 "Not decided here" and go to the change that builds the stored form.
+none
+
+The owner decided the option (comment on issue #2991, 2026-12-18). RFC 146 open questions 3 and 4 are listed in ADR 424 "Not decided here" and go to the change that builds the stored form.
