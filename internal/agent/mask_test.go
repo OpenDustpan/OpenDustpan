@@ -1,6 +1,7 @@
 package agent_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -81,7 +82,7 @@ func TestMaskMessage(t *testing.T) {
 	const secret = "s3cr3t-value"
 
 	m := agent.Message{Role: agent.RoleAssistant, Parts: []agent.Part{
-		{Kind: agent.PartText, Text: "The value is " + secret, Call: noCall(), Result: noResult()},
+		{Kind: agent.PartText, Text: "The value is " + secret, Call: noCall(), Result: noResult(), Opaque: noOpaque()},
 		{
 			Kind: agent.PartToolCall, Text: "",
 			Call: agent.ToolCall{
@@ -89,6 +90,7 @@ func TestMaskMessage(t *testing.T) {
 				Arguments: json.RawMessage(`{"reason":"set ` + secret + `"}`),
 			},
 			Result: noResult(),
+			Opaque: noOpaque(),
 		},
 	}}
 
@@ -118,4 +120,33 @@ func noResult() agent.ToolResult {
 	var r agent.ToolResult
 
 	return r
+}
+
+func noOpaque() agent.OpaqueData {
+	return agent.OpaqueData{Format: "", Bytes: nil}
+}
+
+// TestMaskMessage_OpaqueUnchanged: an opaque part goes back to the provider
+// byte for byte, so the mask never changes it, also when it holds a revealed
+// value.
+func TestMaskMessage_OpaqueUnchanged(t *testing.T) {
+	t.Parallel()
+
+	const secret = "s3cr3t-value"
+
+	raw := []byte(`{"data":"` + secret + `"}`)
+	m := agent.Message{Role: agent.RoleAssistant, Parts: []agent.Part{{
+		Kind: agent.PartOpaque, Text: "", Call: noCall(), Result: noResult(),
+		Opaque: agent.OpaqueData{Format: "chat-completions", Bytes: raw},
+	}}}
+
+	got, err := agent.MaskMessage(m, []string{secret})
+	if err != nil {
+		t.Fatalf("MaskMessage() = %v", err)
+	}
+
+	if len(got.Parts) != 1 || !bytes.Equal(got.Parts[0].Opaque.Bytes, raw) ||
+		got.Parts[0].Opaque.Format != "chat-completions" {
+		t.Fatalf("MaskMessage() = %+v, want the opaque part unchanged", got.Parts)
+	}
 }

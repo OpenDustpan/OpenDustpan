@@ -198,3 +198,39 @@ func TestValidateChecksTheChanges(t *testing.T) {
 func changeOf(key, newValue string, old *string, layer, takesEffect string) []audit.Change {
 	return []audit.Change{{Key: key, Old: old, New: newValue, Layer: layer, TakesEffect: takesEffect}}
 }
+
+func TestValidateStepChanges(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, key, value string
+		old              *string
+		valid            bool
+	}{
+		{"empty reason", "callReason", "", nil, true},
+		{"line break", "callReason", "read\nmore", nil, false},
+		{"old reason", "callReason", "read", new(""), false},
+		{"largest sequence", "stepEntry", "9223372036854775807", nil, true},
+		{"overflow", "stepEntry", "9223372036854775808", nil, false},
+		{"zero", "stepEntry", "0", nil, false},
+		{"negative", "stepEntry", "-1", nil, false},
+		{"leading zero", "stepEntry", "01", nil, false},
+		{"plus", "stepEntry", "+1", nil, false},
+		{"old step", "stepEntry", "1", new(""), false},
+		{"other key", "notes", "a\nb\tc", new("old"), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			e := testEntry()
+			e.Changes = changeOf(tc.key, tc.value, tc.old, "", "")
+			err := e.Validate()
+			if tc.valid && err != nil {
+				t.Fatal("valid change refused")
+			}
+			if !tc.valid && !errors.Is(err, audit.ErrInvalidEntry) {
+				t.Fatal("want ErrInvalidEntry")
+			}
+		})
+	}
+}

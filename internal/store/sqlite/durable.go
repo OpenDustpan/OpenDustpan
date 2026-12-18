@@ -233,6 +233,35 @@ func durableListQuery(f durable.Filter) (string, []any) {
 	return query, args
 }
 
+// CountClaimable implements durable.Store.
+func (o *DurableOperations) CountClaimable(ctx context.Context, req durable.ClaimRequest, limit int) (int64, error) {
+	if err := req.Validate(); err != nil {
+		return 0, err
+	}
+	if limit < 1 {
+		return 0, fmt.Errorf("%w: count limit %d is below 1", durable.ErrInvalid, limit)
+	}
+	labels, err := encodeLabels(req.Labels())
+	if err != nil {
+		return 0, err
+	}
+
+	s := o.store
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	now, err := storeNow(ctx, db.New(s.conn))
+	if err != nil {
+		return 0, err
+	}
+
+	query, args := durableCountQuery(req, now, labels, limit)
+	var n int64
+	if err = statementOf(query).queryRow(ctx, s.conn, args...).Scan(&n); err != nil {
+		return 0, fmt.Errorf("count claim candidates: %w", err)
+	}
+	return n, nil
+}
+
 // Claim implements durable.Store. It runs in one IMMEDIATE transaction, so
 // of several concurrent claims of one operation only one sees it due.
 func (o *DurableOperations) Claim(ctx context.Context, req durable.ClaimRequest) (durable.Operation, error) {
@@ -383,13 +412,40 @@ func takeClaim(row db.DurableOperation, req durable.ClaimRequest, now int64) db.
 	return row
 }
 
-// durableClaimQuery builds the query for the oldest operation that req
+// durableCountQuery builds the count of the operations that a claim of req
+// can take, up to limit. The count stops at limit rows, so a long queue does
+// not make it slow.
+func durableCountQuery(req durable.ClaimRequest, now int64, labels string, limit int) (string, []any) {
+	where, args := durableClaimFilter(req, now, labels)
+	if !req.TakeCanceled {
+		where += " AND (state != 'running' OR NOT cancel_requested)"
+	}
+
+	// The kind list repeats the kind terms of the filter in a form that lets
+	// SQLite read the index durable_operations_open_kind for each kind.
+	kinds := make([]string, 0, len(req.Kinds))
+	for _, kind := range req.Kinds {
+		kinds = append(kinds, "?")
+		args = append(args, string(kind))
+	}
+
+	where += " AND kind IN (" + strings.Join(kinds, ", ") + ")"
+
+	return "SELECT COUNT(*) FROM (SELECT 1" + where + " LIMIT ?)", append(args, limit)
+}
+
+func durableClaimQuery(req durable.ClaimRequest, now int64, labels string) (string, []any) {
+	where, args := durableClaimFilter(req, now, labels)
+	return durableColumns + where + " ORDER BY created_at_ms, id LIMIT 1", args
+}
+
+// durableClaimFilter selects the operations that req
 // allows and that can run at now: a pending operation whose not_before_ms
 // passed, or a running operation whose claim expired. The labels of req must
 // hold each required label of the operation with the same value. The kinds
 // of req, the version limit of each kind and the labels of req, as one JSON
 // object, are bind parameters.
-func durableClaimQuery(req durable.ClaimRequest, now int64, labels string) (string, []any) {
+func durableClaimFilter(req durable.ClaimRequest, now int64, labels string) (string, []any) {
 	kinds := make([]string, 0, len(req.Kinds))
 	var args []any
 
@@ -411,14 +467,13 @@ func durableClaimQuery(req durable.ClaimRequest, now int64, labels string) (stri
 	// A required label that the claim does not hold with the same value
 	// keeps the operation for another claimer. The match runs in the
 	// transaction of the claim.
-	query := durableColumns + " FROM durable_operations" +
+	query := " FROM durable_operations" +
 		" WHERE (" + strings.Join(kinds, " OR ") + ")" +
 		" AND state IN ('pending', 'running')" +
 		" AND ((state = 'pending' AND not_before_ms <= ?)" +
 		" OR (state = 'running' AND claim_expires_at_ms <= ?))" +
 		" AND NOT EXISTS (SELECT 1 FROM json_each(durable_operations.required_labels) AS r" +
-		" WHERE NOT EXISTS (SELECT 1 FROM json_each(?) AS h WHERE h.key = r.key AND h.value = r.value))" +
-		" ORDER BY created_at_ms, id LIMIT 1"
+		" WHERE NOT EXISTS (SELECT 1 FROM json_each(?) AS h WHERE h.key = r.key AND h.value = r.value))"
 
 	return query, args
 }

@@ -4206,6 +4206,7 @@ func pkg/dustpan.WithWorkspaceStore(s pkg/workspace.Store) pkg/dustpan.Option
 func pkg/dustpan.WithoutStoreMigrate() pkg/dustpan.StoreOption
 func pkg/egress.CheckAddr(a net/netip.Addr) error
 func pkg/egress.CheckAllowedRange(p net/netip.Prefix) error
+func pkg/egress.CheckDialAddr(a pkg/egress.Allowlist, publicOnly pkg/egress.PublicOnly, network string, address string) error
 func pkg/egress.CheckModelAddrs(rawURL string, addrs []net/netip.Addr, a pkg/egress.Allowlist, publicOnly pkg/egress.PublicOnly) error
 func pkg/egress.CheckModelURL(rawURL string, a pkg/egress.Allowlist, publicOnly pkg/egress.PublicOnly) error
 func pkg/egress.CheckPort(raw string, p pkg/egress.Ports) error
@@ -4272,6 +4273,7 @@ func pkg/freshstep.NewPolicy(read func(ctx context.Context) (bool, error)) pkg/f
 func pkg/gate.ApprovalOutcome(id pkg/gate.ID) pkg/gate.Outcome
 func pkg/gate.BlueprintScope(name string, version int) (pkg/gate.Scope, error)
 func pkg/gate.BuiltinID(name pkg/gate.ID) pkg/gate.ID
+func pkg/gate.ClientEncryptedChange(current string) *pkg/gate.StateChange
 func pkg/gate.Code(err error) (string, bool)
 func pkg/gate.CollectionScope(ns pkg/namespace.Name, c pkg/collection.Name) pkg/gate.Scope
 func pkg/gate.DecisionPoints() []pkg/gate.DecisionPoint
@@ -4499,6 +4501,7 @@ func pkg/job.WithClaimObserver(observer pkg/job.ClaimObserver) pkg/job.ClaimerOp
 func pkg/job.WithClaimerClock(now func() time.Time) pkg/job.ClaimerOption
 func pkg/job.WithClaimerLogger(logger *log/slog.Logger) pkg/job.ClaimerOption
 func pkg/job.WithConfirmations(kinds []pkg/job.PhaseKind, gates [][]pkg/job.Gate) [][]pkg/job.Gate
+func pkg/job.WithPollSkipCounter(add func(int64)) pkg/job.ClaimerOption
 func pkg/job/jobtest.HousekeepingPrincipal(tb testing.TB, name string) pkg/identity.Principal
 func pkg/job/jobtest.LogExpiry(t *testing.T, h pkg/job/jobtest.RecorderHarness) pkg/job/jobtest.LogTimes
 func pkg/job/jobtest.NewRecorderHarness(t *testing.T, parts pkg/job/jobtest.RecorderParts) pkg/job/jobtest.RecorderHarness
@@ -5675,7 +5678,7 @@ type pkg/durable.StepContext struct{Operation pkg/durable.Operation; Fence pkg/d
 type pkg/durable.StepFence struct{Operation pkg/durable.ID; Token int64; Step string}
 type pkg/durable.StepFunc func(ctx context.Context, sc pkg/durable.StepContext) ([]byte, error)
 type pkg/durable.StepRecord struct{Name string; Result []byte; DoneAt time.Time}
-type pkg/durable.Store interface{Cancel(ctx context.Context, id pkg/durable.ID) error; Claim(ctx context.Context, req pkg/durable.ClaimRequest) (pkg/durable.Operation, error); Complete(ctx context.Context, c pkg/durable.Claim) error; Extend(ctx context.Context, c pkg/durable.Claim, lease time.Duration) (pkg/durable.Claim, error); Fail(ctx context.Context, c pkg/durable.Claim, f pkg/durable.Failure) error; Get(ctx context.Context, id pkg/durable.ID) (pkg/durable.Operation, error); GiveBack(ctx context.Context, c pkg/durable.Claim) error; List(ctx context.Context, f pkg/durable.Filter) ([]pkg/durable.Operation, error); RecordStep(ctx context.Context, f pkg/durable.StepFence, result []byte) error; Release(ctx context.Context, c pkg/durable.Claim) error; ReleaseAtDeadline(ctx context.Context, c pkg/durable.Claim) error; Start(ctx context.Context, req pkg/durable.StartRequest) (op pkg/durable.Operation, created bool, err error)}
+type pkg/durable.Store interface{Cancel(ctx context.Context, id pkg/durable.ID) error; Claim(ctx context.Context, req pkg/durable.ClaimRequest) (pkg/durable.Operation, error); Complete(ctx context.Context, c pkg/durable.Claim) error; CountClaimable(ctx context.Context, req pkg/durable.ClaimRequest, limit int) (int64, error); Extend(ctx context.Context, c pkg/durable.Claim, lease time.Duration) (pkg/durable.Claim, error); Fail(ctx context.Context, c pkg/durable.Claim, f pkg/durable.Failure) error; Get(ctx context.Context, id pkg/durable.ID) (pkg/durable.Operation, error); GiveBack(ctx context.Context, c pkg/durable.Claim) error; List(ctx context.Context, f pkg/durable.Filter) ([]pkg/durable.Operation, error); RecordStep(ctx context.Context, f pkg/durable.StepFence, result []byte) error; Release(ctx context.Context, c pkg/durable.Claim) error; ReleaseAtDeadline(ctx context.Context, c pkg/durable.Claim) error; Start(ctx context.Context, req pkg/durable.StartRequest) (op pkg/durable.Operation, created bool, err error)}
 type pkg/durable.Tick struct{Operation pkg/durable.Operation; Schedule pkg/durable.Schedule}
 type pkg/durable/durabletest.Domain interface{BumpFences(ctx context.Context) error; CreateNamespace(ctx context.Context, name pkg/namespace.Name) (pkg/namespace.Fence, error); StartWith(ctx context.Context, req pkg/durable.StartRequest, value string, hooks pkg/durable/durabletest.Hooks) (pkg/durable.Operation, error); Values(ctx context.Context) ([]string, error); WriteStep(ctx context.Context, f pkg/durable.StepFence, ns pkg/namespace.Fence, value string, hooks pkg/durable/durabletest.Hooks) error}
 type pkg/durable/durabletest.Factory func(t *testing.T) pkg/durable/durabletest.Harness
@@ -5836,7 +5839,7 @@ type pkg/gate.AccessCall struct{Principal pkg/identity.Principal; Action pkg/ide
 type pkg/gate.AccessFacts struct{Schema pkg/gate.SchemaVersion "json:\"schema\""; Principal pkg/gate.PrincipalFacts "json:\"principal\""; AuthAgeSeconds int64 "json:\"authAgeSeconds\""; Unit pkg/gate.AccessUnitFacts "json:\"unit\""; Ref string "json:\"ref\""; RefProtected bool "json:\"refProtected\""; EventSource string "json:\"eventSource\""}
 type pkg/gate.AccessLimit struct{Scope pkg/gate.Scope; ID pkg/gate.ID; Version int64; Policy string}
 type pkg/gate.AccessUnitFacts struct{Collection string "json:\"collection\""; Labels []string "json:\"labels\""}
-type pkg/gate.Answer struct{RequestID string; Matched []pkg/gate.PolicyID; Diagnostics []pkg/gate.Diagnostic}
+type pkg/gate.Answer struct{StateIndependent []pkg/gate.PolicyID; RequestID string; Matched []pkg/gate.PolicyID; Diagnostics []pkg/gate.Diagnostic}
 type pkg/gate.ApprovalDefault struct{Scope pkg/gate.Scope; Version int64; Count int; FreshAuth pkg/gate.FreshAuth; Approvers pkg/gate.Approvers; Unless string; Reads []pkg/gate.ID}
 type pkg/gate.ApprovalRule struct{Scope pkg/gate.Scope; ID pkg/gate.ID; Version int64; Approvers pkg/gate.Approvers; Count int; AuthorMayApprove bool; FreshAuth pkg/gate.FreshAuth; Timeout time.Duration}
 type pkg/gate.ApproverDirectory interface{GroupByID(ctx context.Context, id string) (pkg/gate.GroupRef, pkg/gate.MemberCounts, error); pkg/gate.GroupResolver}
@@ -7472,7 +7475,7 @@ type pkg/unitsettings.Store interface{Defaults(ctx context.Context, ns pkg/names
 type pkg/unitsettings.WriteBack struct{Delivery pkg/job.Delivery "json:\"delivery,omitempty\""; Files []string "json:\"files,omitempty\""}
 type pkg/unitsettings/unitsettingstest.Factory func(t *testing.T) pkg/unitsettings/unitsettingstest.Harness
 type pkg/unitsettings/unitsettingstest.Harness struct{Store pkg/unitsettings.Store; Namespace func(t *testing.T, name string) pkg/namespace.Fence; Unit func(t *testing.T, ns string, tool string, name string) pkg/identity.Object; Audit func(t *testing.T, ns string) []pkg/audit.Entry; Records pkg/idempotency.Store}
-type pkg/workspace.Authority struct{Allow pkg/namespace.Overrides; Record func(pkg/workspace.Override) error}
+type pkg/workspace.Authority struct{Allow pkg/namespace.Overrides; Record func(pkg/workspace.Override) error; HeldLockID string}
 type pkg/workspace.BlameStore interface{BlameCursor(ctx context.Context, id pkg/workspace.ID) (int64, error); ItemChanges(ctx context.Context, id pkg/workspace.ID, sv pkg/workspace.StateVersionID) (pkg/workspace.ItemBlame, error); ItemSummaries(ctx context.Context, id pkg/workspace.ID, svs []pkg/workspace.StateVersionID) (map[pkg/workspace.StateVersionID]pkg/workspace.ItemSummary, error); RecordResourceChanges(ctx context.Context, ns pkg/namespace.Name, b pkg/workspace.ItemBlame, fence pkg/namespace.Fence) error; ResourceHistory(ctx context.Context, id pkg/workspace.ID, address string, before int64, limit int) ([]pkg/workspace.ResourceChange, error)}
 type pkg/workspace.Budget interface{Capacity() int64; Grow(n int64) bool; Held() int64}
 type pkg/workspace.Claim struct{ID string; WorkspaceID pkg/workspace.ID; Base pkg/workspace.StateVersionID; Addresses []string; Principal string; JobID string; Trigger string; State pkg/workspace.ClaimState; BlockerID string; OverlapAddress string; StartedAt time.Time; EndedAt time.Time; LeaseEndsAt time.Time; RenewedAt time.Time}

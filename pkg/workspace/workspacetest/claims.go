@@ -221,6 +221,13 @@ func seedClaimNamespace(
 	return fence, wsID, base
 }
 
+// seedHolder and seedLockID name the lock that the seed holds while it declares
+// the base version of a workspace.
+const (
+	seedHolder = "seed"
+	seedLockID = "seed-lock"
+)
+
 // claimSeed names a workspace that a case creates, and the base version on it.
 type claimSeed struct {
 	id   workspace.ID
@@ -253,13 +260,26 @@ func createClaimWorkspace(t *testing.T, b ClaimBackend, ns *namespace.Namespace,
 		t.Fatalf("create workspace %s: %v", wsID, err)
 	}
 
+	// The store refuses a version under a lock that the workspace does not
+	// hold, so the seed holds a lock while it declares the base version, and
+	// releases it after.
+	locked := w
+	locked.Lock = workspace.Lock{
+		TokenID: "", JobID: "", LockedAt: claimNow(), ID: seedLockID, Holder: seedHolder, Reason: seedHolder,
+	}
+	locked.Revision++
+
+	if err := b.SaveWorkspace(t.Context(), locked, fence); err != nil {
+		t.Fatalf("lock workspace %s for the seed: %v", wsID, err)
+	}
+
 	sv := workspace.StateVersion{
 		CreatedAt:       time.Time{},
 		FinalizedAt:     time.Time{},
 		UploadExpiresAt: time.Time{},
 		Upload:          token.Digest{},
-		Holder:          "",
-		LockID:          "",
+		Holder:          seedHolder,
+		LockID:          seedLockID,
 		ID:              base,
 		Workspace:       wsID,
 		Lineage:         "lin-1",
@@ -282,6 +302,14 @@ func createClaimWorkspace(t *testing.T, b ClaimBackend, ns *namespace.Namespace,
 
 	if err := b.CreateStateVersion(t.Context(), sv, fence, workspace.DefaultMaxPendingVersions); err != nil {
 		t.Fatalf("create base version %s: %v", base, err)
+	}
+
+	released := locked
+	released.Lock = workspace.Lock{TokenID: "", JobID: "", LockedAt: time.Time{}, ID: "", Holder: "", Reason: ""}
+	released.Revision++
+
+	if err := b.SaveWorkspace(t.Context(), released, fence); err != nil {
+		t.Fatalf("release workspace %s after the seed: %v", wsID, err)
 	}
 }
 

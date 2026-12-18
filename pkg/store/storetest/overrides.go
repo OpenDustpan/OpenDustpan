@@ -151,7 +151,12 @@ func testUnlockedFinalizeNeedsTheFlag(t *testing.T, s WorkspaceStore) {
 	ns := newWorkspaceNamespace(t, s, "acme")
 	w := createTestWorkspace(t, s, ns, "network")
 
-	pending := createPendingVersion(t, s, ns, newPendingVersion(t, w, "", stateInput("l1", "v1", 1)))
+	// The create refuses a version under a lock that is gone, so the version is
+	// declared under a lock, and the unit is unlocked before the finalize.
+	locked := lockTestWorkspace(t, s, ns, w, "alice")
+	pending := createPendingVersion(t, s, ns, newPendingVersion(t, locked, locked.Lock.ID, stateInput("l1", "v1", 1)))
+
+	unlockTestWorkspace(t, s, ns, locked.Ref)
 
 	err := finalizeRecorded(t, s, ns.Fence(), finalizedVersion(pending, now().Add(time.Hour), "v1"))
 	if !errors.Is(err, workspace.ErrNotLocked) {
