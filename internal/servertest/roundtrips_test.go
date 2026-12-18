@@ -1635,6 +1635,25 @@ func counted(trips []roundTrip) []roundTrip {
 // restore: the read that checks that the staged schema exists.
 const swapStartSQL = "SELECT count(*) FROM pg_namespace WHERE nspname = $1"
 
+// swapAttemptStarts returns the index of the first statement of each attempt
+// of the swap step of a restore.
+func swapAttemptStarts(trips []roundTrip) []int {
+	var starts []int
+
+	for i, trip := range trips {
+		if strings.HasPrefix(trip.sql, swapStartSQL) {
+			starts = append(starts, i)
+		}
+	}
+
+	return starts
+}
+
+// swapAttempts returns the number of attempts of the swap step of a restore.
+func swapAttempts(trips []roundTrip) int {
+	return len(swapAttemptStarts(trips))
+}
+
 // withoutSwapRetries returns the round trips of the last attempt of the swap
 // step of a restore, and drops each earlier attempt. The swap transaction
 // rolls back when PostgreSQL ends it to break a deadlock with another
@@ -1645,13 +1664,7 @@ const swapStartSQL = "SELECT count(*) FROM pg_namespace WHERE nspname = $1"
 // from its first statement to the first statement of the next attempt, so
 // the end of the claim after a failed attempt goes with it.
 func withoutSwapRetries(trips []roundTrip) []roundTrip {
-	var starts []int
-
-	for i, trip := range trips {
-		if strings.HasPrefix(trip.sql, swapStartSQL) {
-			starts = append(starts, i)
-		}
-	}
+	starts := swapAttemptStarts(trips)
 
 	if len(starts) < 2 {
 		return trips

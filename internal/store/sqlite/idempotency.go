@@ -111,10 +111,10 @@ func (i *Idempotency) Begin(
 	// Defense in depth: the route decides Reducing. The routes of
 	// maintenance.ReducingRoutes pass the runner maintenance gate
 	// (withRunnerMaintenance in pkg/dustpan), and the installation API has no
-	// maintenance gate. This store does not check the route, so a caller that
-	// passes Reducing for a route that is not on the list could write its
-	// record in maintenance mode. No test checks that every route that uses
-	// Reducing is on the list.
+	// maintenance gate. This store does not check the route. The HTTP
+	// middleware (HandleReducing in internal/api/idempotent) refuses Reducing
+	// for a route that is not on the list, so a route outside the list cannot
+	// write its record in maintenance mode.
 	run := i.store.inTx
 	if slices.Contains(opts, idempotency.Reducing) {
 		run = i.store.inControlTx
