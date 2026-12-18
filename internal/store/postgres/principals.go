@@ -37,6 +37,12 @@ func (s *Store) CreatePrincipal(ctx context.Context, p principal.Principal, e au
 // ID or its subject is taken. It returns ErrBreakGlassKind when a principal
 // that is not a person is marked as a break-glass account.
 func insertPrincipal(ctx context.Context, q *db.Queries, p principal.Principal) error {
+	// Defense in depth: installation and namespace writes share this insert.
+	// Do not rely on the service or sign-in checks. The baseline seeds its own rows.
+	if p.Source == principal.SourceBuiltin || principal.IsHousekeepingSubject(p.Subject) {
+		return principal.ErrReservedSubject
+	}
+
 	if p.BreakGlass && p.Kind != principal.KindPerson {
 		return fmt.Errorf("%w: kind %q", principal.ErrBreakGlassKind, p.Kind)
 	}

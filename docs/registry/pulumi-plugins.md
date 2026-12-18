@@ -14,14 +14,38 @@ stored archive again when you download it, before it sends one byte.
 
 The paths of the API are under `/api/dustpan/v1`.
 
+## Terms
+
+- **Archive set**: the files of one plugin version: one archive for each
+  platform, the checksums file and the signature file.
+- **Checksums file**: a text file with one line for each archive. A line holds
+  the SHA-256 of the archive, two spaces and the name of the archive.
+- **Detached signature**: a signature that is in its own file, not in the file
+  that it signs. Here the signature file signs the checksums file.
+- **ASCII armor**: the OpenPGP text form of a key or a signature. It starts
+  with `-----BEGIN PGP`. The server accepts a signature in this form only, and
+  a public key in this form only.
+- **Fingerprint**: the identifier of a signing key. The answer of the server
+  gives it for each key and each published version.
+- **Protocol versions**: the plugin protocol versions of a Terraform or
+  OpenTofu provider, for example `5.0`. A Pulumi plugin has none, so a request
+  that gives them is refused.
+- **Manifest**: a JSON file that lists the protocol versions of a provider. A
+  Pulumi plugin has none, so a request that names one is refused.
+
 ## What you need
 
 - A namespace, for example `acme`.
-- A personal access token with the actions `registry:manage-keys` and
-  `registry:publish` for the publisher, and a token with `registry:read` for
-  each person or job that installs the plugin. A token with `registry:manage`
+- A personal access token. To make one, see
+  [Access tokens](../guides/access-tokens.md). The publisher needs the actions `registry:manage-keys` and
+  `registry:publish`. Each person or job that installs the plugin needs a token
+  with `registry:read`. A token with `registry:manage`
   deprecates, yanks or revokes a version. The role `admin` holds all four
   registry actions.
+- An OpenPGP signing key pair. To make one, see the
+  [GnuPG manual](https://www.gnupg.org/documentation/manuals/gnupg/OpenPGP-Key-Management.html).
+  The build tool of the plugin signs with the private key. The namespace
+  trusts only the public key (step 1).
 - A plugin that your build tool packed as an archive set: one `.tar.gz` archive
   for each platform, the checksums file and the detached signature of the
   checksums file. The names are:
@@ -32,9 +56,19 @@ The paths of the API are under `/api/dustpan/v1`.
   pulumi-resource-<name>-v<version>_SHA256SUMS.sig
   ```
 
-The name of the plugin uses lowercase letters, digits and single dashes. It
-does not start or end with a dash, and it has at most 64 characters. A plugin
-release has no protocol versions and no manifest file.
+## What the registry accepts
+
+- **Plugins**: a Pulumi resource plugin, with the archive name
+  `pulumi-resource-<name>-v<version>-<os>-<arch>.tar.gz`. The name of the
+  plugin uses lowercase letters, digits and single dashes. It does not start or
+  end with a dash, and it has at most 64 characters. A plugin release has no
+  protocol versions and no manifest file.
+- **Platforms**: the registry has no fixed list. `<os>` and `<arch>` each use
+  lowercase letters and digits, 1 to 32 characters, for example `linux`,
+  `darwin`, `windows`, `amd64` and `arm64`. A release has 1 to 64 archives, and
+  each platform appears one time.
+- **Signature**: an ASCII armored detached signature, made by a key of the
+  namespace, of the exact bytes of the checksums file.
 
 ## Step 1: register the public signing key
 
@@ -50,9 +84,9 @@ curl -X POST -H "Authorization: token $TOKEN" \
 
 ## Step 2: publish a version
 
-Upload each file of the set: each archive, the checksums file and the
-signature file. Send one command for each file. The answer to each command
-holds an upload token for that file:
+Publish has two parts. First, upload each file of the set: each archive, the
+checksums file and then the signature file. Send one command for each file.
+The server keeps the file and does not yet show it to a reader.
 
 ```sh
 curl -X POST -H "Authorization: token $TOKEN" \
@@ -76,12 +110,25 @@ curl -X POST -H "Authorization: token $TOKEN" \
   https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/uploads
 ```
 
+The answer to each upload command has the status 201. It holds the upload
+token of that file, the SHA-256 of the bytes that the server got and their
+size in bytes:
+
+```json
+{"upload": "<token>", "sha256": "<SHA-256 of the file>", "size": 1048576}
+```
+
+The field is `upload`. Keep the value of each file: the publish request below
+names it. A request with an upload token that the server does not know gets
+404 with the code `registry.not-staged`. Upload the file again.
+
 The example has two platforms. For a plugin with one platform, send only the
 first archive command, and remove the second archive entry from the publish
 request below. For more platforms, send the same command for each
 archive.
 
-Name the files in one request. Put every archive of the release in the `files`
+Second, name the files in one request. The `role` of each entry is `sums`,
+`signature` or `archive`. Put the upload token of the file in `upload`. Put every archive of the release in the `files`
 array, one entry for each platform. The checksums file has one line for each
 archive, and the server refuses a line that has no archive. Send an `Idempotency-Key` header, so that a retry after a
 timeout is safe:
@@ -116,6 +163,35 @@ The server refuses the publish at the first check that fails:
 A refused publish stores no release and writes an audit entry with the reason.
 A published version never changes. Publish other files for the same version and
 the server answers 409. Fix a mistake with a new version.
+
+### Read a refusal
+
+The answer to a refused publish has a 4xx status and a JSON body with three
+fields: `message` names the file or the field that fails, `code` repeats the
+status, and `errorCode` is the stable name of the reason. The text holds no byte
+of a key. This body is the answer when a key that the namespace does not trust
+made the signature:
+
+```json
+{"message":"signature key is not trusted: pulumi-resource-payments-v1.0.0_SHA256SUMS.sig","code":422,"errorCode":"registry.signature-untrusted-key"}
+```
+
+Read `errorCode` first, then the file in `message`. These are the codes of a
+plugin publish:
+
+| Status | `errorCode` | What to do |
+| --- | --- | --- |
+| 400 | `registry.invalid` | A field is not valid, for example a file name that is not in the list of names above, or a manifest file. Use the name in `message`. |
+| 400 | `registry.bad-archive` | An archive is not one gzip stream of a tar archive, or it breaks a limit. Pack the archive again. |
+| 404 | `registry.not-staged` | The upload token is not known. Upload the file again. |
+| 409 | `registry.version-exists` | The version exists with other files. Publish a new version. |
+| 422 | `registry.no-keys` | The namespace trusts no key. Do step 1. |
+| 422 | `registry.signature-invalid` | The signature does not match the checksums file, or it is not in ASCII armor. Sign the exact checksums file again. |
+| 422 | `registry.signature-untrusted-key` | No key of the namespace made the signature. Register the public key (step 1). |
+| 422 | `registry.archive-set-refused` | The checksums file, a hash or a file name fails a check. Read the name in `message`. |
+| 413 | `registry.too-large` | A file is above its limit. See [Limits](#limits). |
+
+The full list is in the [registry API reference](../reference/registry-api.md#errors).
 
 ## Step 3: download the plugin
 
