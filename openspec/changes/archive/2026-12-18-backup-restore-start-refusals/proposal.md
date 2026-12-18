@@ -49,4 +49,8 @@ CLAUDE.md "Security code": a refusal is audited, and the 4xx entry has the outco
 
 ## Open questions
 
-none. Considered: the status of the second restore (409 stays), the list lookup instead of a port change (keeps the ports unchanged and other work in this area apart), the hostile ID in the CLI (refused by `ParseID`).
+none
+
+## Considered questions
+
+Questions considered, each answered: the status of the second restore (409 stays), the list lookup instead of a port change (keeps the ports unchanged and other work in this area apart), the hostile ID in the CLI (refused by `ParseID`).
