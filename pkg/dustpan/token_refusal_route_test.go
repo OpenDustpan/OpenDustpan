@@ -52,6 +52,11 @@ type refusalRoutes struct {
 // disabled token, and an active one.
 func newRefusalRoutes(t *testing.T) refusalRoutes {
 	t.Helper()
+	return tokenRoutes(t, false)
+}
+
+func tokenRoutes(t *testing.T, lists bool) refusalRoutes {
+	t.Helper()
 
 	st, blobs, authn := requireServerPorts(t)
 
@@ -158,7 +163,11 @@ func newRefusalRoutes(t *testing.T) refusalRoutes {
 
 	clock.Advance(2 * time.Hour)
 
-	srv, err := dustpan.NewServer(append(fullServerOptions(t, st, blobs, authn), dustpan.WithClock(clock.Now))...)
+	opts := append(fullServerOptions(t, st, blobs, authn), dustpan.WithClock(clock.Now))
+	if lists {
+		opts = append(opts, dustpan.WithIPAllowlists(true), dustpan.WithIPAllowlistStore(st))
+	}
+	srv, err := dustpan.NewServer(opts...)
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
