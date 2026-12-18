@@ -908,7 +908,7 @@ func (h *Handler) listPrincipals(
 	}
 
 	if kind == principal.KindAgent {
-		return h.agentPrincipalsOf(r.Context(), svc, page)
+		return h.agentPrincipalsOf(r.Context(), caller, svc, page)
 	}
 
 	out := principalListResponse{
@@ -923,10 +923,13 @@ func (h *Handler) listPrincipals(
 
 // agentPrincipalsOf answers the agent records of page with their sponsors,
 // their creator and their ceiling grants, the grants of the two ceiling roles
-// only. A missing record or grant read answers an error, never a row without
-// its sponsors: a reader sees the whole record or nothing.
+// only. A ceiling grant is in the answer only when caller holds the read
+// action of the access of its object: server:read-access for a grant on the
+// installation, namespace:read-access for a grant on a namespace. A missing
+// record or grant read answers an error, never a row without its sponsors: a
+// reader sees the whole record or nothing.
 func (h *Handler) agentPrincipalsOf(
-	ctx context.Context, svc *principal.Service, page principal.Page[principal.Principal],
+	ctx context.Context, caller identity.Principal, svc *principal.Service, page principal.Page[principal.Principal],
 ) (principalResult, error) {
 	if h.access == nil || svc == nil {
 		return failed(""), errNoAccessStore
@@ -954,13 +957,9 @@ func (h *Handler) agentPrincipalsOf(
 			ids = append(ids, sp.SponsorID)
 		}
 
-		ceiling := make([]grantResponse, 0, len(grants))
-		for i := range grants {
-			if grants[i].Role != access.RoleAgentToolsRead && grants[i].Role != access.RoleAgentTools {
-				continue
-			}
-
-			ceiling = append(ceiling, grantOf(grants[i]))
+		ceiling, err := h.readableCeilingGrants(ctx, caller, grants)
+		if err != nil {
+			return failed(""), err
 		}
 
 		out.Principals = append(out.Principals, agentPrincipalResponse{
@@ -972,6 +971,66 @@ func (h *Handler) agentPrincipalsOf(
 	}
 
 	return ok(http.StatusOK, out, ""), nil
+}
+
+// readableCeilingGrants returns the grants of the two ceiling roles in grants
+// that caller may read. The read action is server:read-access for a grant on
+// the installation and namespace:read-access for a grant on a namespace. A
+// grant on another kind of object is left out. A denial leaves the grant out.
+// Any other error of the authorizer answers that error: the list fails closed
+// and never shows a grant that it could not check.
+func (h *Handler) readableCeilingGrants(
+	ctx context.Context, caller identity.Principal, grants []access.Grant,
+) ([]grantResponse, error) {
+	if h.authz == nil {
+		return nil, errNoAccessStore
+	}
+
+	out := make([]grantResponse, 0, len(grants))
+
+	for i := range grants {
+		if grants[i].Role != access.RoleAgentToolsRead && grants[i].Role != access.RoleAgentTools {
+			continue
+		}
+
+		action, ok := ceilingReadAction(grants[i].Object)
+		if !ok {
+			continue
+		}
+
+		err := h.authz.Authorize(ctx, caller, action, grants[i].Object)
+		if errors.Is(err, identity.ErrDenied) {
+			continue
+		}
+
+		if err != nil {
+			return nil, fmt.Errorf("check the read of a ceiling grant: %w", err)
+		}
+
+		out = append(out, grantOf(grants[i]))
+	}
+
+	return out, nil
+}
+
+// ceilingReadAction returns the read action of the access of obj, the object
+// of a ceiling grant: server:read-access for the installation and
+// namespace:read-access for a namespace. Any other object reports false.
+func ceilingReadAction(obj identity.Object) (identity.Action, bool) {
+	kind, ok := access.KindOf(obj)
+	if !ok {
+		return "", false
+	}
+
+	if kind == access.ObjectInstallation {
+		return identity.ActionServerReadAccess, true
+	}
+
+	if kind == access.ObjectNamespace {
+		return identity.ActionNamespaceReadAccess, true
+	}
+
+	return "", false
 }
 
 // getPrincipal serves GET /api/server/principals/{id}. An unknown ID

@@ -20,6 +20,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/pkg/access"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
 
@@ -31,7 +32,7 @@ func TestAgentPrincipalsOfFailsClosedWithoutTheAccessStore(t *testing.T) {
 
 	h := new(Handler)
 
-	res, err := h.agentPrincipalsOf(t.Context(), nil, principal.Page[principal.Principal]{
+	res, err := h.agentPrincipalsOf(t.Context(), agentListCaller(), nil, principal.Page[principal.Principal]{
 		Items: []principal.Principal{}, NextCursor: "", Total: 0,
 	})
 	if !errors.Is(err, errNoAccessStore) {
@@ -75,11 +76,12 @@ type noNamespaces struct{ access.Namespaces }
 type grantStore struct {
 	access.Store
 
-	err error
+	grants []access.Grant
+	err    error
 }
 
 func (s grantStore) GrantsOf(context.Context, access.Subject) ([]access.Grant, error) {
-	return nil, s.err
+	return s.grants, s.err
 }
 
 // agentListFixture returns a handler over the two stores and a page with one
@@ -134,10 +136,10 @@ func TestAgentPrincipalsOfFailsClosedWithoutTheRecord(t *testing.T) {
 	t.Parallel()
 
 	h, svc, page := agentListFixture(
-		t, recordStore{Store: nil, err: principal.ErrNotFound}, grantStore{Store: nil, err: nil},
+		t, recordStore{Store: nil, err: principal.ErrNotFound}, grantStore{Store: nil, grants: nil, err: nil},
 	)
 
-	res, err := h.agentPrincipalsOf(t.Context(), svc, page)
+	res, err := h.agentPrincipalsOf(t.Context(), agentListCaller(), svc, page)
 	if !errors.Is(err, principal.ErrNotFound) {
 		t.Fatalf("agentPrincipalsOf of an agent without a record = %v, want ErrNotFound", err)
 	}
@@ -155,10 +157,10 @@ func TestAgentPrincipalsOfFailsClosedOnAFailedGrantRead(t *testing.T) {
 	t.Parallel()
 
 	h, svc, page := agentListFixture(
-		t, recordStore{Store: nil, err: nil}, grantStore{Store: nil, err: errGrantReadFailed},
+		t, recordStore{Store: nil, err: nil}, grantStore{Store: nil, grants: nil, err: errGrantReadFailed},
 	)
 
-	res, err := h.agentPrincipalsOf(t.Context(), svc, page)
+	res, err := h.agentPrincipalsOf(t.Context(), agentListCaller(), svc, page)
 	if !errors.Is(err, errGrantReadFailed) {
 		t.Fatalf("agentPrincipalsOf with a failed grant read = %v, want the read error", err)
 	}
@@ -205,5 +207,163 @@ func TestClassifyPrincipalMapsTheAgentCodes(t *testing.T) {
 		if got.status != http.StatusBadRequest || got.code != tc.code {
 			t.Errorf("classifyPrincipal of %s = %d %q, want 400 %q", tc.name, got.status, got.code, tc.code)
 		}
+	}
+}
+
+// agentListCaller returns the caller of the internal tests of the agent list.
+func agentListCaller() identity.Principal {
+	return identity.Principal{
+		Subject: "reader", DisplayName: "reader", Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
+		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: identity.KindPerson,
+		Credential: "", JobID: "",
+	}
+}
+
+// errAuthorizerDown is the error of ceilingAuthorizer when it fails.
+var errAuthorizerDown = errors.New("the authorizer cannot read its store")
+
+// ceilingAuthorizer answers err for every check.
+type ceilingAuthorizer struct {
+	identity.Authorizer
+
+	err error
+}
+
+func (a ceilingAuthorizer) Authorize(context.Context, identity.Principal, identity.Action, identity.Object) error {
+	return a.err
+}
+
+// TestAgentPrincipalsOfChecksTheReadOfEachCeilingGrant sends a ceiling grant on
+// the installation to the agent list alone, with an authorizer that denies, one
+// that fails and one that allows. A denial leaves the grant out of the row. A
+// failure answers the error and no row. An allow keeps the grant. Remove the
+// read check of the ceiling grants and the first two cases fail.
+func TestAgentPrincipalsOfChecksTheReadOfEachCeilingGrant(t *testing.T) {
+	t.Parallel()
+
+	grant := access.Grant{
+		ExpiresAt: nil, CreatedAt: time.Time{}, Condition: nil, Object: identity.ServerObject(),
+		ID: "grt-ceiling", Role: access.RoleAgentToolsRead, CreatedBy: "prn-sponsor",
+		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: "prn-agent"},
+	}
+
+	cases := []struct {
+		name   string
+		err    error
+		grants int
+		failed bool
+	}{
+		{name: "a denial", err: fmt.Errorf("%w: no read-access", identity.ErrDenied), grants: 0, failed: false},
+		{name: "a failure", err: errAuthorizerDown, grants: 0, failed: true},
+		{name: "an allow", err: nil, grants: 1, failed: false},
+	}
+
+	for _, tc := range cases {
+		h, svc, page := agentListFixture(
+			t, recordStore{Store: nil, err: nil}, grantStore{Store: nil, grants: []access.Grant{grant}, err: nil},
+		)
+		h.authz = ceilingAuthorizer{Authorizer: nil, err: tc.err}
+
+		res, err := h.agentPrincipalsOf(t.Context(), agentListCaller(), svc, page)
+		if tc.failed {
+			if !errors.Is(err, errAuthorizerDown) || res.body != nil {
+				t.Errorf("%s: agentPrincipalsOf = %+v, %v, want the error and no row", tc.name, res, err)
+			}
+
+			continue
+		}
+
+		list, ok := res.body.(agentPrincipalListResponse)
+		if err != nil || !ok || len(list.Principals) != 1 || len(list.Principals[0].CeilingGrants) != tc.grants {
+			t.Errorf("%s: agentPrincipalsOf = %+v, %v, want one row with %d ceiling grants",
+				tc.name, res, err, tc.grants)
+		}
+	}
+}
+
+// objectAuthorizer allows only the pairs of action and object in allow and
+// denies every other check. The object "*" allows the action on every object,
+// as a grant on the installation does.
+type objectAuthorizer struct {
+	identity.Authorizer
+
+	allow map[identity.Action]string
+}
+
+func (a objectAuthorizer) Authorize(
+	_ context.Context, _ identity.Principal, act identity.Action, obj identity.Object,
+) error {
+	if want, ok := a.allow[act]; ok && (want == "*" || want == obj.String()) {
+		return nil
+	}
+
+	return fmt.Errorf("%w: %s on %s", identity.ErrDenied, act, obj.String())
+}
+
+// TestReadableCeilingGrantsChecksEachObject sends ceiling grants on the
+// installation, on two namespaces, on a collection and on a principal to the
+// read check alone. The authorizer allows server:read-access on every object
+// and namespace:read-access on the namespace "team-a" only. The
+// check keeps the grant on the installation and the grant on "team-a". It
+// leaves out the grant on "team-b", which the caller may not read, and the
+// grants on objects of other kinds, which no read action covers. Check the
+// installation action for every object, check each grant on the
+// installation, or give an object of another kind a read action, and the
+// test fails.
+func TestReadableCeilingGrantsChecksEachObject(t *testing.T) {
+	t.Parallel()
+
+	objects := []string{"@server", "team-a", "team-b", "team-a/infra", "principal:prn-sponsor"}
+
+	grants := make([]access.Grant, 0, len(objects))
+	for i, s := range objects {
+		obj, err := identity.ParseObject(s)
+		if err != nil {
+			t.Fatalf("ParseObject(%q): %v", s, err)
+		}
+
+		grants = append(grants, access.Grant{
+			ExpiresAt: nil, CreatedAt: time.Time{}, Condition: nil, Object: obj,
+			ID: fmt.Sprintf("grt-ceiling-%d", i), Role: access.RoleAgentTools, CreatedBy: "prn-sponsor",
+			Subject: access.Subject{Kind: access.SubjectPrincipal, ID: "prn-agent"},
+		})
+	}
+
+	h := new(Handler)
+	h.authz = objectAuthorizer{Authorizer: nil, allow: map[identity.Action]string{
+		identity.ActionServerReadAccess:    "*",
+		identity.ActionNamespaceReadAccess: "team-a",
+	}}
+
+	got, err := h.readableCeilingGrants(t.Context(), agentListCaller(), grants)
+	if err != nil {
+		t.Fatalf("readableCeilingGrants = %v, want no error", err)
+	}
+
+	ids := make([]string, 0, len(got))
+	for _, g := range got {
+		ids = append(ids, g.ID)
+	}
+
+	if len(ids) != 2 || ids[0] != "grt-ceiling-0" || ids[1] != "grt-ceiling-1" {
+		t.Fatalf("readable ceiling grants = %v, want [grt-ceiling-0 grt-ceiling-1]", ids)
+	}
+}
+
+// TestReadableCeilingGrantsFailsClosedWithoutTheAuthorizer proves that the
+// read check answers an error and no grant when the handler holds no
+// authorizer.
+func TestReadableCeilingGrantsFailsClosedWithoutTheAuthorizer(t *testing.T) {
+	t.Parallel()
+
+	grant := access.Grant{
+		ExpiresAt: nil, CreatedAt: time.Time{}, Condition: nil, Object: identity.ServerObject(),
+		ID: "grt-ceiling", Role: access.RoleAgentToolsRead, CreatedBy: "prn-sponsor",
+		Subject: access.Subject{Kind: access.SubjectPrincipal, ID: "prn-agent"},
+	}
+
+	got, err := new(Handler).readableCeilingGrants(t.Context(), agentListCaller(), []access.Grant{grant})
+	if !errors.Is(err, errNoAccessStore) || got != nil {
+		t.Fatalf("readableCeilingGrants without an authorizer = %+v, %v, want errNoAccessStore and no grant", got, err)
 	}
 }
