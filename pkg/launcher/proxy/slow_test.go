@@ -67,12 +67,17 @@ func TestNoTLSHandshake(t *testing.T) {
 // TestIdleAfterHandshake checks that an idle inspected connection ends. It
 // runs on pipes in a synctest bubble: on a real socket, a stall of the test
 // process during the handshake can pass the short limits before the
-// connection is idle.
+// connection is idle. Only the idle timeout is short: a short request line or
+// handshake timeout could end the connection before it is idle.
 func TestIdleAfterHandshake(t *testing.T) {
 	t.Parallel()
 
 	synctest.Test(t, func(t *testing.T) {
-		e := newPipeEnv(t, withLimits(shortLimits()))
+		limits := shortLimits()
+		limits.HeaderTimeout = 10 * time.Second
+		limits.HandshakeTimeout = 10 * time.Second
+
+		e := newPipeEnv(t, withLimits(limits))
 		c, _ := e.rawTLS(t)
 
 		waitClosed(t, c, "idle TLS end")
@@ -100,12 +105,15 @@ func TestIdleTunnel(t *testing.T) {
 // TestSlowHost checks that a host that answers too slowly gives a 504. It
 // runs on pipes in a synctest bubble: on a real socket, a stall of the test
 // process can pass the short header, handshake and idle limits of the client
-// and host legs before the host has the request.
+// and host legs before the host has the request. Only the response header
+// timeout is short: a short handshake or header timeout could end the request
+// before the host is slow.
 func TestSlowHost(t *testing.T) {
 	t.Parallel()
 
 	synctest.Test(t, func(t *testing.T) {
-		limits := shortLimits()
+		limits := noLimits()
+		limits.DialTimeout = time.Second
 		limits.ResponseHeaderTimeout = 100 * time.Millisecond
 
 		e := newPipeEnv(t, withLimits(limits), withHandler(func(http.ResponseWriter, *http.Request) {

@@ -86,7 +86,7 @@ func makeWeb(t *testing.T, srv *dustpan.Server, store any, ns namespace.Name) {
 func allowlistLockServer(t *testing.T) *dustpan.Server {
 	t.Helper()
 
-	srv, st := newIPAllowlistServerWith(t, true)
+	srv, st := newIPAllowlistServerWith(t)
 	makeWeb(t, srv, st, "acme")
 
 	return srv

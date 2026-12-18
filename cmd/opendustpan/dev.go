@@ -51,23 +51,24 @@ var (
 // devFlags holds the settings of the dev command. The values come from the
 // flags only.
 type devFlags struct {
-	dataDir        string
-	listen         string
-	adminTokenFile string
-	consoleDir     string
-	logLevel       string
-	logFormat      string
-	hostnames      []string
-	maxCheckpoint  int64
-	maxSecretBatch int64
-	maxState       int64
-	maxBodyFlight  int64
-	pluginSpools   int64
-	blobCache      int64
-	demo           bool
-	ephemeral      bool
-	tls            bool
-	noJournaling   bool
+	dataDir                  string
+	listen                   string
+	adminTokenFile           string
+	consoleDir               string
+	logLevel                 string
+	logFormat                string
+	hostnames                []string
+	maxCheckpoint            int64
+	maxSecretBatch           int64
+	maxState                 int64
+	maxBodyFlight            int64
+	pluginSpools             int64
+	pluginSpoolsPerPrincipal int64
+	blobCache                int64
+	demo                     bool
+	ephemeral                bool
+	tls                      bool
+	noJournaling             bool
 }
 
 // register registers the flags of dev. The flags read no variable.
@@ -88,6 +89,7 @@ func (f *devFlags) register(fs *flag.FlagSet) {
 	cli.DevByFlag("max-state-bytes").Int64(fs, &f.maxState)
 	cli.DevByFlag("max-body-bytes-in-flight").Int64(fs, &f.maxBodyFlight)
 	cli.DevByFlag("max-plugin-spools").Int64(fs, &f.pluginSpools)
+	cli.DevByFlag("max-plugin-spools-per-principal").Int64(fs, &f.pluginSpoolsPerPrincipal)
 	cli.DevByFlag("blob-cache-bytes").Int64(fs, &f.blobCache)
 }
 
@@ -106,7 +108,7 @@ func (f *devFlags) check() error {
 		return err
 	}
 
-	if f.pluginSpools < 0 {
+	if f.pluginSpools < 0 || f.pluginSpoolsPerPrincipal < 0 {
 		return errPluginSpools
 	}
 
@@ -960,6 +962,7 @@ func (r *devRun) serveFlags(serverURL string, cert devCert, instanceID string) (
 	f.blobCacheBytes = r.flags.blobCache
 	f.maxBodyBytesInFlight = r.flags.maxBodyFlight
 	f.maxPluginSpools = r.flags.pluginSpools
+	f.maxPluginSpoolsPerPrincipal = r.flags.pluginSpoolsPerPrincipal
 	f.checkpointDeltaCutoff = cutoff
 	f.disablePulumiJournaling = r.flags.noJournaling
 	f.auditChain = cli.ByFlag("audit-chain").Default

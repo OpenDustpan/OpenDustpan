@@ -78,8 +78,6 @@ func newGroupLimitFixture(t *testing.T) groupLimitFixture {
 		t.Fatalf("newPrincipalService = %v, %v, want a service", svc, err)
 	}
 
-	seedNamingLimits(t, st)
-
 	caller := identity.Principal{
 		Subject: "grpadmin", DisplayName: "", Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
 		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: "", Credential: "", JobID: "",
@@ -95,6 +93,10 @@ func newGroupLimitFixture(t *testing.T) groupLimitFixture {
 	gated := createGroup(t, svc, "gated")
 	approved := createGroup(t, svc, "approved")
 
+	// A limit and a gate name a group by its stable ID, so they are stored
+	// after the groups are made.
+	seedNamingLimits(t, st, named.ID, other.ID)
+
 	// Each group holds the member, so a remove and a delete find it. The
 	// administrator makes the adds: the guard of the caller refuses an add
 	// to the group of the unless clause.
@@ -104,7 +106,7 @@ func newGroupLimitFixture(t *testing.T) groupLimitFixture {
 		}
 	}
 
-	seedGateAndRule(t, st, gated.Name, approved.ID)
+	seedGateAndRule(t, st, gated.ID, approved.ID)
 
 	return groupLimitFixture{
 		svc:      svc,
@@ -206,19 +208,14 @@ func TestGroupGuardReadsTheAccessLimits(t *testing.T) {
 			want: access.ErrEscalation,
 		},
 		{
-			name: "a rename to the name of a group of an unless clause is refused",
-			run:  func(f groupLimitFixture) error { return rename(f, f.caller, f.free, f.named.Name) },
-			want: access.ErrEscalation,
+			name: "a rename of a group of an unless clause keeps the grants check",
+			run:  func(f groupLimitFixture) error { return rename(f, f.caller, f.named, "sre-two") },
+			want: nil,
 		},
 		{
-			name: "a rename to the name of a group that no group holds is refused",
-			run:  func(f groupLimitFixture) error { return rename(f, f.caller, f.free, "auditors") },
-			want: access.ErrEscalation,
-		},
-		{
-			name: "a rename from the name of a group of a when clause is refused",
+			name: "a rename of a group of a when clause keeps the grants check",
 			run:  func(f groupLimitFixture) error { return rename(f, f.caller, f.other, "platform-two") },
-			want: access.ErrEscalation,
+			want: nil,
 		},
 		{
 			name: "a rename that no limit names keeps the grants check",
@@ -342,7 +339,7 @@ func TestGroupGuardRefusesALimitThatTheAPIWouldRefuse(t *testing.T) {
 // group platform in a when clause, and one that names the group auditors in
 // an unless clause. No group holds the name auditors, so a group takes it
 // only through a rename.
-func seedNamingLimits(t *testing.T, st *sqlite.Store) {
+func seedNamingLimits(t *testing.T, st *sqlite.Store, namedID, otherID string) {
 	t.Helper()
 
 	ctx := t.Context()
@@ -358,15 +355,11 @@ func seedNamingLimits(t *testing.T, st *sqlite.Store) {
 	for _, limit := range []gate.AccessLimit{
 		{
 			Scope: gate.NamespaceScope("acme"), ID: "l1", Version: 0,
-			Policy: `forbid (principal, action, resource) unless { principal in OpenDustpan::Group::"sre" };`,
+			Policy: `forbid (principal, action, resource) unless { principal in OpenDustpan::Group::"` + namedID + `" };`,
 		},
 		{
 			Scope: gate.NamespaceScope("acme"), ID: "l2", Version: 0,
-			Policy: `forbid (principal, action, resource) when { principal in OpenDustpan::Group::"platform" };`,
-		},
-		{
-			Scope: gate.NamespaceScope("acme"), ID: "l3", Version: 0,
-			Policy: `forbid (principal, action, resource) unless { principal in OpenDustpan::Group::"auditors" };`,
+			Policy: `forbid (principal, action, resource) when { principal in OpenDustpan::Group::"` + otherID + `" };`,
 		},
 	} {
 		putLimit(t, st, limit)
@@ -374,9 +367,9 @@ func seedNamingLimits(t *testing.T, st *sqlite.Store) {
 }
 
 // seedGateAndRule stores the namespace acme and the gate and approval rule of
-// it: the unless of the gate names the group gateName, and the approval rule
+// it: the unless of the gate names the group with the ID gateGroupID, and the approval rule
 // names the group with the ID ruleGroupID as its approver.
-func seedGateAndRule(t *testing.T, st *sqlite.Store, gateName, ruleGroupID string) {
+func seedGateAndRule(t *testing.T, st *sqlite.Store, gateGroupID, ruleGroupID string) {
 	t.Helper()
 
 	ctx := t.Context()
@@ -386,7 +379,7 @@ func seedGateAndRule(t *testing.T, st *sqlite.Store, gateName, ruleGroupID strin
 	_, err := st.Gates().Put(ctx, gate.Gate{
 		Scope: gate.NamespaceScope("acme"), ID: "g1", Version: 0,
 		DecisionPoint: gate.PointChangePlanned, Condition: "",
-		Unless:  `principal in OpenDustpan::Group::"` + gateName + `"`,
+		Unless:  `principal in OpenDustpan::Group::"` + gateGroupID + `"`,
 		Outcome: gate.OutcomeDeny, Message: "", Mode: gate.ModeEnforce, OnError: gate.OnErrorFail,
 		Final: false, Reads: nil,
 		CheckedWith: gate.CheckedWith{

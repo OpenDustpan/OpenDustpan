@@ -513,7 +513,6 @@ func gateOptions(p ports) []dustpan.Option {
 		dustpan.WithIPAllowlistStore(p.allowlists),
 		dustpan.WithSettings(p.settings, nil, nil),
 		dustpan.WithIPAllowlists(true),
-		dustpan.WithIPAllowlistsIncludeBootstrap(true),
 	}
 }
 

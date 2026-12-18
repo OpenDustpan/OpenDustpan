@@ -140,3 +140,32 @@ func AllowedRequestFields(rec namespace.Namespace, req PluginRequest) PluginRequ
 func RecordPluginEntry(ctx context.Context, s *Service, c *Caller, rec namespace.Namespace, req PluginRequest) bool {
 	return s.recordPlugin(ctx, c, pluginEvent{rec: rec, req: &req, arch: nil}, audit.OutcomeSuccess, "")
 }
+
+// SpoolGateForTest is the gate of the open download spools, so that the
+// external tests reach its checks without the service in front of it.
+type SpoolGateForTest struct{ g *spoolGate }
+
+// NewSpoolGateForTest returns a gate with n slots and perHolder slots for each
+// principal, as New makes it.
+func NewSpoolGateForTest(n, perHolder int) SpoolGateForTest {
+	return SpoolGateForTest{g: newSpoolGate(n, perHolder)}
+}
+
+// AcquireFor takes a slot for the principal holder. It returns the error and
+// the fixed reason of a refusal.
+func (g SpoolGateForTest) AcquireFor(holder string) (func(), string, error) {
+	return refusalParts(g.g.acquireFor(holder))
+}
+
+// AcquireUnowned takes a slot for a download that no principal holds.
+func (g SpoolGateForTest) AcquireUnowned() (func(), string, error) {
+	return refusalParts(g.g.acquireUnowned())
+}
+
+func refusalParts(release func(), refused *pluginRefusal) (func(), string, error) {
+	if refused != nil {
+		return nil, refused.reason, refused.err
+	}
+
+	return release, "", nil
+}

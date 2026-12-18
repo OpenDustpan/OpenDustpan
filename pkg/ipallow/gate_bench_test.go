@@ -43,7 +43,7 @@ func benchGate(b *testing.B, list ipallow.List, addr netip.Addr) (ipallow.Gate, 
 		errs:  map[namespace.Name]error{},
 	}
 
-	gate := mustGate(b, next, rules, enabledFunc(true), false)
+	gate := mustGate(b, next, rules, enabledFunc(true))
 
 	return gate, clientip.WithAddr(context.Background(), addr)
 }

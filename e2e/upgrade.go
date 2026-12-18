@@ -433,7 +433,6 @@ func plainBackendConfig(binPath, dbURL, blobDir, tokens string, cert backendCert
 	return backendConfig{
 		signIn:            nil,
 		disableJournaling: false,
-		ipAllowlists:      false,
 		bin:               binPath,
 		dbURL:             dbURL,
 		blobDir:           blobDir,

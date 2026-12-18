@@ -244,6 +244,11 @@ func unmanagedBackend(base string) unmanagedtest.Factory {
 
 				return claimSweep(t, s, id)
 			},
+			ClaimScanFor: func(t *testing.T, _ namespace.Name, id string, lease time.Duration) durable.Claim {
+				t.Helper()
+
+				return claimSweepFor(t, s, id, lease)
+			},
 			// FailAudit proves that each write appends its entry in its own
 			// transaction, so the suite needs no audit reader here.
 			Audited: nil,
@@ -258,10 +263,17 @@ func unmanagedBackend(base string) unmanagedtest.Factory {
 func claimSweep(t *testing.T, s *postgres.Store, id string) durable.Claim {
 	t.Helper()
 
+	return claimSweepFor(t, s, id, time.Minute)
+}
+
+// claimSweepFor is claimSweep with the lease of the claim.
+func claimSweepFor(t *testing.T, s *postgres.Store, id string, lease time.Duration) durable.Claim {
+	t.Helper()
+
 	ops := s.DurableOperations()
 	req := durable.ClaimRequest{
 		Owner: id, Kinds: []durable.Kind{sweepKind(t, ops, id)}, MaxVersions: nil,
-		Lease: time.Minute, TakeCanceled: false,
+		Lease: lease, TakeCanceled: false,
 	}
 
 	var claim durable.Claim

@@ -100,7 +100,7 @@ func testExpiryKeepsLastBreakGlass(t *testing.T, s RevocationStore, tc breakGlas
 	revTokenActive(t, s, "tok-"+a)
 
 	if tc.target == "" {
-		revWantActiveGroups(t, s, a, []string{"Bg"})
+		revWantActiveGroups(t, s, a, []string{"grp-expiry"})
 	}
 
 	entries := revExpiryEntries(t, s, a)

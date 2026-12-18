@@ -31,7 +31,8 @@ type claimSubjects struct {
 func (s claimSubjects) Subject(_ context.Context, p identity.Principal) (gate.Subject, error) {
 	return gate.Subject{
 		ID:                p.Subject,
-		Groups:            nil,
+		PrincipalID:       "",
+		GroupIDs:          nil,
 		Kind:              s.kind,
 		Credential:        s.credential,
 		AuthAt:            claimTime(),

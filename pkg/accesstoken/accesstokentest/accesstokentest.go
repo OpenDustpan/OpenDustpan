@@ -32,6 +32,7 @@ import (
 type BaseStore interface {
 	accesstoken.Store
 	accesstoken.HostStore
+	accesstoken.RunningRestoreReader
 	principal.RecordStore
 	tempadmin.Store
 }
@@ -49,6 +50,18 @@ type Store interface {
 	// its kind, as a write to the database itself would. The cases of an
 	// unknown kind use it to store a row that the write path refuses.
 	InsertRawToken(ctx context.Context, t accesstoken.Token, d accesstoken.Digest) error
+	// InsertRawRestore writes a restore row with the ID id in the state
+	// state, as the restore steps would. The cases of a host recovery
+	// during a restore use it.
+	InsertRawRestore(ctx context.Context, id, state string) error
+	// HoldRestoreStart begins a transaction that writes a restore row with
+	// the ID id in the state checking, with the locks that the start of a
+	// restore takes, and keeps it open. The returned commit ends it. The
+	// case of a host recovery that races the start of a restore uses it.
+	HoldRestoreStart(ctx context.Context, id string) (commit func() error, err error)
+	// BreakRestores renames the restores table, so each later read of the
+	// restores fails. The case of a failed read of the restores uses it.
+	BreakRestores(ctx context.Context) error
 }
 
 // Factory returns a fresh, empty store for one subtest.
@@ -104,6 +117,22 @@ func Run(t *testing.T, newStore Factory) {
 		{name: "a sweep with a refused entry changes nothing", test: testSweepRefused},
 		{name: "a host recovery writes the person, grant, record and token", test: testHostRecovery},
 		{name: "a failed host recovery changes nothing", test: testHostRecoveryRollsBack},
+		{
+			name: "a host recovery while a restore checks changes nothing",
+			test: testHostRecoveryDuringRestore("checking"),
+		},
+		{
+			name: "a host recovery while a restore applies changes nothing",
+			test: testHostRecoveryDuringRestore("applying"),
+		},
+		{
+			name: "a host recovery that races the start of a restore changes nothing",
+			test: testHostRecoveryDuringRestoreStart,
+		},
+		{
+			name: "a host recovery that cannot read the restores changes nothing",
+			test: testHostRecoveryRestoresUnreadable,
+		},
 		{name: "concurrent host recoveries of one person: one wins", test: testConcurrentHostRecoveries},
 		{name: "enable, then sweep: the principal stays enabled", test: testEnablePrincipal},
 		{name: "the sweep never disables a break-glass account", test: testSweepSkipsBreakGlass},

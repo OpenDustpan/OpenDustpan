@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"opendustpan.org/opendustpan/internal/store/jobstore"
@@ -296,4 +297,15 @@ func RegistryFileFlagsText(ctx context.Context, s *Store, addr registry.Address,
 // transaction guard. The caller must have exclusive use of s.
 func SetTransactionPoolForTest(s *Store, pool txBeginner) {
 	s.txs.pool = pool
+}
+
+// LockBlobDeleteLeaseExclusive takes, in tx, the exclusive form of the blob
+// delete lease lock that the start of a restore takes before it writes its
+// checking row, so a test can hold a start open.
+func LockBlobDeleteLeaseExclusive(ctx context.Context, tx pgx.Tx) error {
+	if err := db.New(tx).LockBlobDeleteLeaseExclusive(ctx, blobDeleteLockClass); err != nil {
+		return fmt.Errorf("lock the blob delete leases: %w", err)
+	}
+
+	return nil
 }

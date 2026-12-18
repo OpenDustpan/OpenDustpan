@@ -15,6 +15,7 @@ package server
 // request field, header or query value sets it.
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"time"
@@ -101,7 +102,7 @@ func (h *Handler) startBackup(w http.ResponseWriter, r *http.Request, _ identity
 	id := backup.ID(ident.NewID(backupIDPrefix))
 
 	if err := h.backups.Start(ctx, id); err != nil {
-		h.writeError(ctx, w, err)
+		h.writeError(ctx, w, h.refineBackupStartError(ctx, err))
 
 		return
 	}
@@ -312,4 +313,86 @@ func (h *Handler) checkBackup(w http.ResponseWriter, r *http.Request, _ identity
 		http.StatusOK,
 		checkBackupResponse{ExpiryCount: expiryCount, ID: id.String(), Complete: true, Error: ""},
 	)
+}
+
+// refineBackupStartError gives the 409 of a refused backup start the ID of
+// the running backup, so that the caller can read its state instead of
+// starting again. Only a refusal with ErrAlreadyRunning gets the code
+// backup.already-running. A refusal for a running restore keeps the plain 409:
+// the backup routes need server:backup only, and the ID of a restore is for
+// the holders of server:restore. When the registry shows no running backup,
+// for example because it ended after the refusal, or the read fails, the
+// answer stays the plain 409 of the sentinel. Any other error passes through.
+func (h *Handler) refineBackupStartError(ctx context.Context, err error) error {
+	if errors.Is(err, backup.ErrAlreadyRunning) && h.backups != nil {
+		return h.runningBackupError(ctx, err)
+	}
+
+	return err
+}
+
+// refineRestoreStartError gives the 409 of a refused restore start the ID of
+// the running restore. Only a refusal with ErrRestoreRunning gets the code
+// restore.already-running. A refusal for a running backup keeps its own
+// answer: the restore routes need server:restore only, and the ID of a backup
+// is for the holders of server:backup. The other rules are the ones of
+// refineBackupStartError.
+func (h *Handler) refineRestoreStartError(ctx context.Context, err error) error {
+	if errors.Is(err, backup.ErrRestoreRunning) && h.restores != nil {
+		return h.runningRestoreError(ctx, err)
+	}
+
+	return err
+}
+
+// runningBackupError returns the coded 409 that names the running backup, or
+// err when no backup runs or the list fails.
+func (h *Handler) runningBackupError(ctx context.Context, err error) error {
+	records, listErr := h.backups.List(ctx)
+	if listErr != nil {
+		return err
+	}
+
+	for i := range records {
+		if records[i].State != backup.StateRunning {
+			continue
+		}
+
+		id := records[i].ID.String()
+
+		return &codedError{
+			status: http.StatusConflict, code: errcode.BackupAlreadyRunning,
+			message: "a backup is already running: the server continues backup " + id +
+				": read its state with GET /api/dustpan/v1/backups/" + id,
+			args: []errcode.Value{errcode.Identifier("backup", id)},
+		}
+	}
+
+	return err
+}
+
+// runningRestoreError returns the coded 409 that names the running restore,
+// or err when no restore runs or the list fails.
+func (h *Handler) runningRestoreError(ctx context.Context, err error) error {
+	records, listErr := h.restores.List(ctx)
+	if listErr != nil {
+		return err
+	}
+
+	for i := range records {
+		if records[i].State != backup.RestoreChecking && records[i].State != backup.RestoreApplying {
+			continue
+		}
+
+		id := records[i].ID.String()
+
+		return &codedError{
+			status: http.StatusConflict, code: errcode.RestoreAlreadyRunning,
+			message: "a restore is already running: the server continues restore " + id +
+				": read its state with GET /api/dustpan/v1/restores/" + id,
+			args: []errcode.Value{errcode.Identifier("restore", id)},
+		}
+	}
+
+	return err
 }

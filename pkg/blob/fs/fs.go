@@ -64,17 +64,12 @@ func (s *Store) Close() error {
 	return nil
 }
 
-// Put writes r to a temporary file and links it to key. It returns
+// Put writes r to a temporary file, makes the directory of key and links the
+// file to key. It returns
 // blob.ErrExists when the key already holds an object.
 func (s *Store) Put(ctx context.Context, key blob.Key, r io.Reader) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("put %s: %w", key, err)
-	}
-
-	if dir := path.Dir(key.String()); dir != "." {
-		if err := s.root.MkdirAll(dir, dirPerm); err != nil {
-			return fmt.Errorf("put %s: %w", key, err)
-		}
 	}
 
 	tmp, err := tempName()
@@ -86,7 +81,7 @@ func (s *Store) Put(ctx context.Context, key blob.Key, r io.Reader) error {
 		return errors.Join(fmt.Errorf("put %s: %w", key, err), s.removeIfExists(tmp))
 	}
 
-	if err := s.root.Link(tmp, key.String()); err != nil {
+	if err := s.linkKey(tmp, key.String()); err != nil {
 		cleanup := s.removeIfExists(tmp)
 		if errors.Is(err, fs.ErrExist) {
 			return errors.Join(fmt.Errorf("put %s: %w", key, blob.ErrExists), cleanup)
@@ -130,7 +125,11 @@ func (s *Store) Get(ctx context.Context, key blob.Key) (io.ReadCloser, error) {
 	return f, nil
 }
 
-// Delete removes the object under key.
+// Delete removes the object under key, then each parent directory of the
+// key that is now empty, up to the root. A directory that still holds an
+// entry stays. Without the second step, each delete of the last key under a
+// directory leaves an empty tree behind, for example the temporary keys of a
+// restore.
 func (s *Store) Delete(ctx context.Context, key blob.Key) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("delete %s: %w", key, err)
@@ -139,6 +138,8 @@ func (s *Store) Delete(ctx context.Context, key blob.Key) error {
 	if err := s.removeIfExists(key.String()); err != nil {
 		return fmt.Errorf("delete %s: %w", key, err)
 	}
+
+	s.pruneEmptyParents(path.Dir(key.String()))
 
 	return nil
 }
@@ -400,4 +401,121 @@ func tempName() (string, error) {
 	}
 
 	return path.Join(tmpDir, hex.EncodeToString(b)), nil
+}
+
+// pruneEmptyParents removes dir and each parent of it while the directory is
+// empty, and stops at the first directory that is not empty, that is gone,
+// or that cannot be removed. It never removes the root or the temporary
+// directory. A Put that runs at the same time makes its directory again (see
+// linkKey), so the prune needs no lock. It is best effort: an empty
+// directory that stays holds no object.
+func (s *Store) pruneEmptyParents(dir string) {
+	for dir != "." && dir != "/" && dir != "" {
+		// The temporary directory holds the uploads in flight, and Put
+		// expects it to exist. The prune never removes it, also when a key
+		// names it.
+		if dir == tmpDir || strings.HasPrefix(dir, tmpDir+"/") {
+			return
+		}
+
+		// Remove refuses a directory that is not empty, so a directory that
+		// holds an object or another directory stays.
+		if err := s.root.Remove(dir); err != nil {
+			return
+		}
+
+		dir = path.Dir(dir)
+	}
+}
+
+// linkAttempts bounds the tries of one Put to make the directory of its key
+// and link the file: a Delete can remove an empty directory of the key at any
+// time before the link.
+const linkAttempts = 32
+
+// linkKey makes the directory of name and links the temporary file tmp to
+// name. When a directory of name is gone at the MkdirAll or at the link, a
+// Delete removed it: linkKey tries again, at most linkAttempts times.
+func (s *Store) linkKey(tmp, name string) error {
+	dir := path.Dir(name)
+
+	var (
+		err     error
+		retried bool
+	)
+
+	for range linkAttempts {
+		var again bool
+
+		again, err = s.makeDir(dir)
+		if again {
+			retried = true
+
+			continue
+		}
+
+		if err != nil {
+			return err
+		}
+
+		err = s.root.Link(tmp, name)
+		if retried && errors.Is(err, fs.ErrExist) && s.sameFile(tmp, name) {
+			// A link of an earlier try landed although it reported a missing
+			// directory: the key holds this file, so the Put succeeded.
+			return nil
+		}
+
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("link: %w", err)
+		}
+
+		if err == nil {
+			return nil
+		}
+
+		retried = true
+	}
+
+	return fmt.Errorf("link after %d tries: %w", linkAttempts, err)
+}
+
+// makeDir makes the directory dir of a key. It reports again when a Delete
+// removed a directory of dir while MkdirAll made it: MkdirAll then reports
+// the directory as missing, or as existing and then gone. A file in the path
+// of dir never goes away, so that error returns with again false.
+func (s *Store) makeDir(dir string) (bool, error) {
+	if dir == "." {
+		return false, nil
+	}
+
+	err := s.root.MkdirAll(dir, dirPerm)
+	if err == nil {
+		return false, nil
+	}
+
+	again := errors.Is(err, fs.ErrNotExist) || (errors.Is(err, fs.ErrExist) && !s.holdsFile(dir))
+
+	return again, fmt.Errorf("make directory: %w", err)
+}
+
+// holdsFile reports whether a file that is not a directory is at name or at
+// one of its parents, so a MkdirAll of name can never succeed. A failed read
+// reports false.
+func (s *Store) holdsFile(name string) bool {
+	for ; name != "." && name != "/" && name != ""; name = path.Dir(name) {
+		if info, err := s.root.Lstat(name); err == nil && !info.IsDir() {
+			return true
+		}
+	}
+
+	return false
+}
+
+// sameFile reports whether the names a and b are the same file. A failed
+// read of either name reports false.
+func (s *Store) sameFile(a, b string) bool {
+	ai, aErr := s.root.Lstat(a)
+	bi, bErr := s.root.Lstat(b)
+
+	return aErr == nil && bErr == nil && os.SameFile(ai, bi)
 }

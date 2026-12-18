@@ -343,3 +343,23 @@ func BreakGlassDisplayNameRuneForTest(r rune) bool {
 func BreakGlassActorForTest(r *http.Request, e audit.Entry, p identity.Principal) *mfasvc.Actor {
 	return breakGlassActor(r, e, p)
 }
+
+// RefineBackupStartErrorForTest runs the refinement of a refused backup start
+// of h on err, so that the black-box tests can send it an error that no
+// backup start returns today.
+func RefineBackupStartErrorForTest(ctx context.Context, h *Handler, err error) error {
+	return h.refineBackupStartError(ctx, err)
+}
+
+// RefineRestoreStartErrorForTest runs the refinement of a refused restore
+// start of h on err.
+func RefineRestoreStartErrorForTest(ctx context.Context, h *Handler, err error) error {
+	return h.refineRestoreStartError(ctx, err)
+}
+
+// AuditRefusedRestoreForTest writes the entry of a refused restore start of h
+// for backupID, with no check of the ID before it, so that the tests reach the
+// check of the entry alone.
+func AuditRefusedRestoreForTest(r *http.Request, h *Handler, p identity.Principal, backupID string, err error) {
+	h.auditRefusedRestore(r, p, backupID, err)
+}

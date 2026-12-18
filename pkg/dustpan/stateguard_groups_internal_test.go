@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/installation"
@@ -22,6 +23,7 @@ import (
 type groupsGuard struct {
 	svc  *gateService
 	unit identity.Object
+	st   *sqlite.Store
 }
 
 // newGroupsGuard seeds the groups ops and sre with active and suspended
@@ -128,7 +130,7 @@ func newGroupsGuard(t *testing.T, limit gate.AccessLimit) groupsGuard {
 		t.Fatal(err)
 	}
 
-	return groupsGuard{svc: gates.svc, unit: unit}
+	return groupsGuard{svc: gates.svc, unit: unit, st: st}
 }
 
 // TestGuardReadsOnlyActiveGroups proves, over a real store, that the gates
@@ -138,11 +140,11 @@ func TestGuardReadsOnlyActiveGroups(t *testing.T) {
 
 	opsOnly := gate.AccessLimit{
 		Scope: gate.NamespaceScope("acme"), ID: "ops-only", Version: 0,
-		Policy: `forbid (principal, action, resource) when { principal in OpenDustpan::Group::"ops" };`,
+		Policy: `forbid (principal, action, resource) when { principal in OpenDustpan::Group::"grp-ops" };`,
 	}
 	sreUnless := gate.AccessLimit{
 		Scope: gate.NamespaceScope("acme"), ID: "sre-exempt", Version: 0,
-		Policy: `forbid (principal, action, resource) unless { principal in OpenDustpan::Group::"sre" };`,
+		Policy: `forbid (principal, action, resource) unless { principal in OpenDustpan::Group::"grp-sre" };`,
 	}
 
 	cases := []struct {
@@ -193,4 +195,78 @@ func TestGuardReadsOnlyActiveGroups(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestGuardNamesPrincipalsByID proves, over a real store, that a limit names a
+// principal by the stable ID of its record. The limit forbids prn-ops-member:
+// the principal with that ID is refused, a limit that names the subject
+// instead names no one, and a principal that someone made again with the same
+// subject has another ID and does not meet the limit of the old principal.
+func TestGuardNamesPrincipalsByID(t *testing.T) {
+	t.Parallel()
+
+	limitOf := func(id string) gate.AccessLimit {
+		return gate.AccessLimit{
+			Scope: gate.NamespaceScope("acme"), ID: "one-principal", Version: 0,
+			Policy: `forbid (principal == OpenDustpan::Principal::"` + id + `", action, resource);`,
+		}
+	}
+
+	guard := func(g groupsGuard, subject string) error {
+		_, err := g.svc.GuardStateWrite(t.Context(), gate.StateWrite{
+			Principal: gatePrincipal(subject, identity.KindPerson, identity.CredentialAccessToken),
+			Unit:      g.unit,
+			Operation: gate.OperationLock,
+			Action:    identity.ActionUnitLock,
+			Source:    gate.SourceAPI,
+			PlanLock:  false,
+			State:     nil,
+		})
+
+		return err
+	}
+
+	t.Run("the principal with the ID is refused", func(t *testing.T) {
+		t.Parallel()
+
+		g := newGroupsGuard(t, limitOf("prn-ops-member"))
+		if err := guard(g, "ops-member"); !errors.Is(err, gate.ErrLimited) {
+			t.Fatalf("GuardStateWrite() = %v, want a refusal that wraps gate.ErrLimited", err)
+		}
+	})
+
+	t.Run("a limit that names the subject names no one", func(t *testing.T) {
+		t.Parallel()
+
+		g := newGroupsGuard(t, limitOf("ops-member"))
+		if err := guard(g, "ops-member"); err != nil {
+			t.Fatalf("GuardStateWrite() = %v, want nil", err)
+		}
+	})
+
+	t.Run("a principal made again with the subject does not meet the limit", func(t *testing.T) {
+		t.Parallel()
+
+		g := newGroupsGuard(t, limitOf("prn-ops-member"))
+		at := time.Unix(2, 0)
+
+		deleteEntry := storetest.ServerChange(at, "principal:prn-ops-member")
+		if err := g.st.DeletePrincipal(t.Context(), "prn-ops-member", deleteEntry); err != nil {
+			t.Fatalf("delete the principal: %v", err)
+		}
+
+		again := principal.Principal{
+			CreatedAt: at, UpdatedAt: at, DisabledAt: time.Time{}, ID: "prn-ops-member-again", Subject: "ops-member",
+			DisplayName: "", Kind: principal.KindPerson, Source: principal.SourceLocal, Namespace: "",
+			GroupCount: 0, BreakGlass: false,
+		}
+		createEntry := storetest.ServerChange(at, "principal:"+again.ID)
+		if err := g.st.CreatePrincipal(t.Context(), again, createEntry); err != nil {
+			t.Fatalf("create the principal again: %v", err)
+		}
+
+		if err := guard(g, "ops-member"); err != nil {
+			t.Fatalf("GuardStateWrite() for the principal made again = %v, want nil", err)
+		}
+	})
 }

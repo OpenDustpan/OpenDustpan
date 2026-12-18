@@ -65,6 +65,14 @@ func newRegistryService(cfg *settings, onFailure func()) (*service.Service, erro
 		return nil, fmt.Errorf("%w: WithMaxPluginSpools needs 0 or more, got %d", ErrInvalidOption, cfg.maxPluginSpools)
 	}
 
+	if cfg.maxPluginSpoolsPerPrincipal < 0 {
+		return nil, fmt.Errorf(
+			"%w: WithMaxPluginSpoolsPerPrincipal needs 0 or more, got %d",
+			ErrInvalidOption,
+			cfg.maxPluginSpoolsPerPrincipal,
+		)
+	}
+
 	if cfg.registry == nil || cfg.registry.releases == nil || cfg.registry.keys == nil {
 		return nil, nil //nolint:nilnil // No registry: no registry store is set.
 	}
@@ -91,23 +99,24 @@ func newRegistryService(cfg *settings, onFailure func()) (*service.Service, erro
 	}
 
 	svc, err := service.New(service.Config{
-		Store:                 cfg.registry.releases,
-		Keys:                  cfg.registry.keys,
-		Verifier:              verifier,
-		Inspector:             verifier,
-		Blobs:                 cfg.blobStore,
-		Namespaces:            cfg.namespaceStore,
-		Authorizer:            cfg.authorizer,
-		Audit:                 entries,
-		ServerAudit:           serverEntries,
-		DenialLimiter:         cfg.denialLimiter,
-		Logger:                cfg.logger,
-		OnAuditFailure:        onFailure,
-		Now:                   cfg.now,
-		MaxArchiveBytes:       0,
-		MaxReleaseBytes:       0,
-		MaxModuleArchiveBytes: 0,
-		MaxPluginSpools:       cfg.maxPluginSpools,
+		Store:                       cfg.registry.releases,
+		Keys:                        cfg.registry.keys,
+		Verifier:                    verifier,
+		Inspector:                   verifier,
+		Blobs:                       cfg.blobStore,
+		Namespaces:                  cfg.namespaceStore,
+		Authorizer:                  cfg.authorizer,
+		Audit:                       entries,
+		ServerAudit:                 serverEntries,
+		DenialLimiter:               cfg.denialLimiter,
+		Logger:                      cfg.logger,
+		OnAuditFailure:              onFailure,
+		Now:                         cfg.now,
+		MaxArchiveBytes:             0,
+		MaxReleaseBytes:             0,
+		MaxModuleArchiveBytes:       0,
+		MaxPluginSpools:             cfg.maxPluginSpools,
+		MaxPluginSpoolsPerPrincipal: cfg.maxPluginSpoolsPerPrincipal,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("registry service: %w", err)

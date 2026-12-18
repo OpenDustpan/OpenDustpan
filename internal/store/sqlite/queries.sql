@@ -1604,6 +1604,15 @@ SELECT id, state, backup_id, pre_backup_id, requested_by, started_at_ms, ended_a
 FROM restores
 ORDER BY started_at_ms DESC, id ASC;
 
+-- name: ListRunningRestoreIDs :many
+-- Lists the IDs of the restores in the checking or applying state. A host
+-- recovery reads it in its transaction and refuses while a restore runs:
+-- the restore can replace the access tables.
+SELECT id
+FROM restores
+WHERE state IN ('checking', 'applying')
+ORDER BY id;
+
 -- name: GetRestoreMaintenance :one
 -- Reads the state of one restore and whether it holds the maintenance mode
 -- that it entered.
@@ -2035,12 +2044,14 @@ FROM group_members m JOIN principals p ON p.id = m.principal_id
 WHERE m.group_id = ? AND m.removed_at_ms IS NULL AND m.state = 'active'
   AND p.break_glass = 1 AND p.kind = 'person' AND p.deleted_at_ms IS NULL;
 
--- name: ListActiveGroupNamesOfPrincipal :many
-SELECT g.name
+-- name: ListActiveGroupIDsOfPrincipal :many
+-- The IDs, not the names: a policy names a group by its stable ID. The order is
+-- the order of the names, so that a read is stable.
+SELECT g.id
 FROM group_members m JOIN principal_groups g ON g.id = m.group_id
 WHERE m.principal_id = sqlc.arg('principal_id') AND m.removed_at_ms IS NULL
   AND m.state = 'active' AND g.deleted_at_ms IS NULL
-GROUP BY g.name, g.name_key
+GROUP BY g.id, g.name_key
 ORDER BY g.name_key;
 
 -- name: ListGroupsOfPrincipal :many
@@ -5840,6 +5851,13 @@ JOIN namespaces AS n ON n.id = t.namespace_id
 WHERE n.name = sqlc.arg(namespace) AND t.kind = 'follows'
   AND t.source_namespace = sqlc.arg(source_namespace) AND t.source_tool = sqlc.arg(source_tool)
   AND t.source_unit_id = sqlc.arg(source_unit_id);
+
+-- name: CountLiveInventoryUnit :one
+-- Counts the live entries of one unit by its stable ID. A soft delete removes
+-- the entry in its own transaction, so a save under the namespace fence reads
+-- the answer of the last delete.
+SELECT count(*) FROM inventory
+WHERE namespace = sqlc.arg(namespace) AND tool = sqlc.arg(tool) AND unit_id = sqlc.arg(unit_id);
 
 -- name: ListTriggersOfUnit :many
 SELECT n.name AS namespace, t.id, t.unit_tool, t.unit_id, t.kind, t.preset, t.cron, t.source_namespace,

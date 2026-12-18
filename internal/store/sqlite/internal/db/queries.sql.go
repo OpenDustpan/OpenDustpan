@@ -1481,6 +1481,27 @@ func (q *Queries) CountLiveCollectionMembers(ctx context.Context, arg CountLiveC
 	return count, err
 }
 
+const countLiveInventoryUnit = `-- name: CountLiveInventoryUnit :one
+SELECT count(*) FROM inventory
+WHERE namespace = ?1 AND tool = ?2 AND unit_id = ?3
+`
+
+type CountLiveInventoryUnitParams struct {
+	Namespace string
+	Tool      string
+	UnitID    string
+}
+
+// Counts the live entries of one unit by its stable ID. A soft delete removes
+// the entry in its own transaction, so a save under the namespace fence reads
+// the answer of the last delete.
+func (q *Queries) CountLiveInventoryUnit(ctx context.Context, arg CountLiveInventoryUnitParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countLiveInventoryUnit, arg.Namespace, arg.Tool, arg.UnitID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countLivePasskeys = `-- name: CountLivePasskeys :one
 SELECT COUNT(*) FROM passkeys WHERE principal_id = ? AND suspended_at_ms = 0
 `
@@ -16426,28 +16447,30 @@ func (q *Queries) ListAccessTokens(ctx context.Context, arg ListAccessTokensPara
 	return items, nil
 }
 
-const listActiveGroupNamesOfPrincipal = `-- name: ListActiveGroupNamesOfPrincipal :many
-SELECT g.name
+const listActiveGroupIDsOfPrincipal = `-- name: ListActiveGroupIDsOfPrincipal :many
+SELECT g.id
 FROM group_members m JOIN principal_groups g ON g.id = m.group_id
 WHERE m.principal_id = ?1 AND m.removed_at_ms IS NULL
   AND m.state = 'active' AND g.deleted_at_ms IS NULL
-GROUP BY g.name, g.name_key
+GROUP BY g.id, g.name_key
 ORDER BY g.name_key
 `
 
-func (q *Queries) ListActiveGroupNamesOfPrincipal(ctx context.Context, principalID string) ([]string, error) {
-	rows, err := q.db.QueryContext(ctx, listActiveGroupNamesOfPrincipal, principalID)
+// The IDs, not the names: a policy names a group by its stable ID. The order is
+// the order of the names, so that a read is stable.
+func (q *Queries) ListActiveGroupIDsOfPrincipal(ctx context.Context, principalID string) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listActiveGroupIDsOfPrincipal, principalID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var items []string
 	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
+		var id string
+		if err := rows.Scan(&id); err != nil {
 			return nil, err
 		}
-		items = append(items, name)
+		items = append(items, id)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -22054,6 +22077,39 @@ func (q *Queries) ListRunners(ctx context.Context, poolID string) ([]ListRunners
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRunningRestoreIDs = `-- name: ListRunningRestoreIDs :many
+SELECT id
+FROM restores
+WHERE state IN ('checking', 'applying')
+ORDER BY id
+`
+
+// Lists the IDs of the restores in the checking or applying state. A host
+// recovery reads it in its transaction and refuses while a restore runs:
+// the restore can replace the access tables.
+func (q *Queries) ListRunningRestoreIDs(ctx context.Context) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listRunningRestoreIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err

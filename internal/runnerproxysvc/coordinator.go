@@ -16,11 +16,17 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/runnerroute"
+	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/launcher/proxy"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
+
+// ErrStepUserRefused is the error for a claim whose step user is not valid for
+// the isolation, or differs between the spec and the command line of the
+// launcher. No proxy session opens and no sandbox starts.
+var ErrStepUserRefused = errors.New("the step user of the claim is refused")
 
 // ErrClaimFailed is the error for a claim that ends failed before any step
 // starts, because its job proxy did not start. The sandbox of the claim is not
@@ -131,6 +137,19 @@ func (c *Coordinator) Start(ctx context.Context, claim *Claim) (*Phase, error) {
 	}
 
 	log := &lockedWriter{mu: sync.Mutex{}, w: claim.Log}
+
+	// Defense in depth: the sandbox adapter and the launcher check the step
+	// user again; these checks stay so that no proxy session opens and no
+	// sandbox starts from a spec whose step user is not valid, or whose
+	// command line names another step user. They do not rely on the adapter.
+	iso := c.sandbox.Isolation()
+	if err := runner.CheckStepUser(iso, claim.Spec.StepUID, claim.Spec.StepGID); err != nil {
+		return nil, failStart(log, ReasonStartFailed, errors.Join(ErrStepUserRefused, err))
+	}
+
+	if err := launcher.CheckSandboxSpec(iso, &claim.Spec); err != nil {
+		return nil, failStart(log, ReasonStartFailed, errors.Join(ErrStepUserRefused, err))
+	}
 
 	opened, err := c.opener.Open(ctx, claim.Operation)
 	if err != nil {
