@@ -206,9 +206,10 @@ func (h *Handler) authorizeTarget(r *http.Request, p identity.Principal, rt Rout
 // does not exist. A policy refusal continues, so that the later check records
 // it once. It asks through Decide, which writes no entry.
 //
-// Defense in depth: AuthorizeObject checks the allowlist again on the found
+// Defense in depth: the shared route wrapper checks the address before the
+// lookup, and AuthorizeObject checks the allowlist again on the found
 // namespace. This check stays so that the order of the lookup never decides
-// the answer.
+// the answer, also when the wrapper changes.
 func (h *Handler) checkAddress(
 	ctx context.Context, r *http.Request, p identity.Principal,
 ) error {

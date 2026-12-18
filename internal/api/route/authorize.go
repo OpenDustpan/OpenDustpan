@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"net/http"
 
+	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/ipallow"
+	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
 // Checks are the checks that AuthorizeObject runs on one object of a route.
@@ -102,4 +104,46 @@ func readRefusal(action identity.Action, err, notFound error) error {
 	default:
 		return fmt.Errorf("authorize %s: %w", action, err)
 	}
+}
+
+// checkAddress refuses a client address that is outside the IP allowlist of
+// the namespace in the path, before the resolver reads the target. The answer
+// is the same 403 for a name that exists and for a name that does not exist,
+// so it does not tell whether a namespace, a unit or another object exists.
+// A request with no namespace in the path, or with a name that no namespace
+// can have, continues: the resolver answers it. A policy refusal continues
+// too, so that the check of the route records it once. An address refusal
+// and an authorizer error stop the request here, with one audit entry. It
+// asks through Decide, which writes no entry, and records the refusal itself.
+//
+// Defense in depth: the authorizer checks the allowlist again on every action
+// of the route, on the found object. This check stays so that the order of
+// the lookup never decides the answer.
+func (g Guard) checkAddress(ctx context.Context, r *http.Request, p identity.Principal) error {
+	name, parseErr := namespace.ParseName(r.PathValue("namespace"))
+	if parseErr == nil {
+		return g.checkNamespaceAddress(ctx, r, p, name)
+	}
+
+	return nil
+}
+
+// checkNamespaceAddress is the address check of checkAddress for the
+// namespace name.
+func (g Guard) checkNamespaceAddress(
+	ctx context.Context, r *http.Request, p identity.Principal, name namespace.Name,
+) error {
+	action := identity.ActionNamespaceRead
+	obj := identity.NamespaceObject(name)
+
+	err := g.Refusals.Decide(ctx, p, action, obj)
+	if err == nil || (errors.Is(err, identity.ErrDenied) && !errors.Is(err, ipallow.ErrAddressNotAllowed)) {
+		return nil
+	}
+
+	g.Refusals.Record(ctx, r, p, refusal.Denial{
+		Action: action, Object: obj, Reason: refusal.ReasonFor(err), ReasonWithin: nil, Window: 0,
+	})
+
+	return fmt.Errorf("authorize %s: %w", action, err)
 }

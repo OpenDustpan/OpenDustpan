@@ -547,9 +547,10 @@ func checkRoute(t *testing.T, rc *routeCase, held int) {
 
 	// The read document asks the same questions again for each layer of its
 	// chain, so a read route may repeat checks. The namespace read of the path
-	// runs once for the address check, before the decision on the target, and
-	// once more with the other checks.
-	wantChecks := append([]string{rc.checks[0]}, rc.checks[:min(held+1, len(rc.checks))]...)
+	// runs once for the address check of the shared wrapper, before the
+	// lookup, once for the address check of this adapter, before the decision
+	// on the target, and once more with the other checks.
+	wantChecks := append([]string{rc.checks[0], rc.checks[0]}, rc.checks[:min(held+1, len(rc.checks))]...)
 	if got := authz.seen(); len(got) < len(wantChecks) || !slices.Equal(got[:len(wantChecks)], wantChecks) {
 		t.Errorf("checks = %q, want %q first, in order", got, wantChecks)
 	}
