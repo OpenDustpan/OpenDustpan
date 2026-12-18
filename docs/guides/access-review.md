@@ -4,6 +4,8 @@ This guide shows how to read the access review of an installation, a namespace,
 a unit or a principal, how to read a past state of the grants, and how to save
 the review. It also shows what each read writes to the audit log.
 
+To try the commands on your machine, see [Start a local server for these guides](local-server.md).
+
 The access review lists the grants of an object, the principal that holds each
 grant, and the time that each grant was made, revoked or changed. An operator
 uses it to answer who can do what, and to find the access that is no longer

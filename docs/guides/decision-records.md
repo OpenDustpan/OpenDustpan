@@ -4,6 +4,8 @@ This guide tells you how to read one decision record that the server stored. A
 decision record shows why a gate or an access limit allowed or refused an
 action. See [Gates and access limits on state writes](state-write-gates.md).
 
+To try the commands on your machine, see [Start a local server for these guides](local-server.md).
+
 ## Find the record ID
 
 When a gate refuses a state write, the refusal text names the record ID and the
