@@ -311,6 +311,10 @@ type textBuffer struct {
 func AppendText(built any, d string) (any, bool) {
 	switch b := built.(type) {
 	case *textBuffer:
+		if b == nil {
+			return nil, false
+		}
+
 		b.b.WriteString(d)
 
 		return b, true
@@ -331,6 +335,10 @@ func AppendText(built any, d string) (any, bool) {
 func Freeze(v any) any {
 	switch t := v.(type) {
 	case *textBuffer:
+		if t == nil {
+			return ""
+		}
+
 		return t.b.String()
 	case map[string]any:
 		for k, e := range t {
