@@ -202,3 +202,34 @@ func TestRestoreUnderABoundLockNeedsItsTokenOrJob(t *testing.T) {
 		})
 	}
 }
+
+// TestRestoreOfAFreeWorkspaceReleasesItsOwnLock restores a version of a free
+// workspace from a caller that names its token, as the TFE handler does. The
+// restore takes its own lock, which stores no token, and releases it. It fails
+// when the release reads the token of the caller: the lock then stays.
+func TestRestoreOfAFreeWorkspaceReleasesItsOwnLock(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+
+	mustLock(t, f, "alice")
+
+	first := pushVersion(t, f, 1, "{\"v\":1}")
+	pushVersion(t, f, 2, "{\"v\":2}")
+
+	mustUnlock(t, f)
+
+	ctx := workspace.WithLockToken(t.Context(), "tok-a")
+	if _, err := f.svc.Restore(ctx, f.ws.ID, first.ID, "alice"); err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+
+	got, err := f.svc.GetByID(t.Context(), f.ws.ID)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+
+	if got.Lock.Locked() {
+		t.Fatalf("the workspace is locked by %+v after the restore, want free", got.Lock)
+	}
+}

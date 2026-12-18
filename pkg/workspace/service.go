@@ -1937,8 +1937,10 @@ func (s *Service) restoreChecked(
 
 	// The release that ends a restore belongs to the restore, not to the
 	// request that started it: it records no origin, like the version that
-	// the restore writes.
-	_, unlockErr := s.Unlock(WithJob(ctx, ""), id, holder)
+	// the restore writes. The lock that the restore took stores no token and
+	// no job, so the release names none: a token of the request would not
+	// match that lock.
+	_, unlockErr := s.Unlock(WithLockToken(WithJob(ctx, ""), ""), id, holder)
 
 	return sv, errors.Join(err, unlockErr)
 }
