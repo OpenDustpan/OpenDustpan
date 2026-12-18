@@ -350,6 +350,7 @@ func TestGrantExpirySweepInstallationSpendsTheBudget(t *testing.T) {
 
 type countedGrantExpirer struct {
 	access.GrantExpirer
+
 	calls int
 }
 
