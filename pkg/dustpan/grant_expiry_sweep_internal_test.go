@@ -348,33 +348,76 @@ func TestGrantExpirySweepInstallationSpendsTheBudget(t *testing.T) {
 	}
 }
 
-// TestGrantExpirySweepDeniedEndsNothing proves that a run whose principal holds
-// no grant of server:expire-grants ends no grant, and that it writes the
-// entry of the denial in the installation scope.
+type countedGrantExpirer struct {
+	access.GrantExpirer
+	calls int
+}
+
+func (x *countedGrantExpirer) ExpireGrants(
+	ctx context.Context, fence namespace.Fence, now time.Time, limit int, e audit.Entry,
+) ([]string, error) {
+	x.calls++
+
+	return x.GrantExpirer.ExpireGrants(ctx, fence, now, limit, e)
+}
+
 func TestGrantExpirySweepDeniedEndsNothing(t *testing.T) {
 	t.Parallel()
 
+	subject := namedPurpose(t, grantExpiryPurpose).Subject()
+	authz := housekeepingtest.Allowing(subject, identity.ActionServerExpireGrants)
 	w := newGrantSweepWorld(t, 3)
 	denials := housekeepingtest.NewAuditLog()
-	// The authorizer holds a grant of another action only.
-	authz := housekeepingtest.Allowing(namedPurpose(t, grantExpiryPurpose).Subject(), identity.ActionServerSweepBlobs)
 	s := w.sweeperWith(t, 500, time.Second, authz, denials)
+	// A successful run must not give authority to the next run.
+	w.now = w.now.Add(-2 * time.Hour)
+	s.sweepOnce(t.Context())
+	w.now = w.now.Add(2 * time.Hour)
+	authz.Revoke(subject, identity.ActionServerExpireGrants, identity.ServerObject())
+	checkRefusedExpiryRun(t, w, s, denials)
+}
 
+func TestGrantExpirySweepFailedReadEndsNothing(t *testing.T) {
+	t.Parallel()
+
+	w := newGrantSweepWorld(t, 1)
+	denials := housekeepingtest.NewAuditLog()
+	s := w.sweeperWith(t, 500, time.Second, undecidedAuthorizer{}, denials)
+	checkRefusedExpiryRun(t, w, s, denials)
+}
+
+func checkRefusedExpiryRun(
+	t *testing.T, w *grantSweepWorld, s *grantExpirySweeper, denials *housekeepingtest.AuditLog,
+) {
+	t.Helper()
+
+	g := w.addInstallationGrant(t, "grt-sweep-refused")
+	x := &countedGrantExpirer{GrantExpirer: w.store, calls: 0}
+	s.expirer = x
 	s.sweepOnce(t.Context())
 
-	if got := w.ended(t); got != 0 {
-		t.Fatalf("ended grants = %d, want 0: a denied run ends nothing", got)
+	if x.calls != 0 || w.ended(t) != 0 || w.entries(t) != 0 {
+		t.Fatal("a refused run called the store, ended a grant or wrote a namespace entry")
+	}
+	if _, err := w.store.GetGrant(t.Context(), g.ID); err != nil {
+		t.Fatalf("installation grant after refusal: %v", err)
 	}
 
-	if got := w.entries(t); got != 0 {
-		t.Fatalf("entries in the namespace = %d, want 0", got)
-	}
+	checkExpiryDenial(t, denials.Entries())
+}
 
-	entries := denials.Entries()
-	if len(entries) != 1 || entries[0].Outcome != audit.OutcomeDenied ||
-		entries[0].Action != string(identity.ActionServerExpireGrants) ||
-		entries[0].Subject != namedPurpose(t, grantExpiryPurpose).Subject() {
-		t.Fatalf("denial entries = %+v, want one denied entry of server:expire-grants", entries)
+func checkExpiryDenial(t *testing.T, entries []audit.Entry) {
+	t.Helper()
+
+	if len(entries) != 1 {
+		t.Fatalf("installation denials = %d, want one", len(entries))
+	}
+	e := entries[0]
+	if e.Outcome != audit.OutcomeDenied || e.Kind != audit.KindSecurity || e.Namespace != audit.ServerScope ||
+		e.Object != identity.ServerObject().String() || e.Action != string(identity.ActionServerExpireGrants) ||
+		e.Subject != namedPurpose(t, grantExpiryPurpose).Subject() || e.PrincipalKind != audit.PrincipalKindService ||
+		e.Reason != "end of expired grants denied: no grant of server:expire-grants" {
+		t.Fatal("wrong installation denial for the grant expiry principal")
 	}
 }
 
