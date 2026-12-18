@@ -45,6 +45,11 @@ const (
 // ReconcilerConfig configures a Reconciler. A zero timeout, age or batch takes
 // its default.
 type ReconcilerConfig struct {
+	// Recheck reads the approval defaults for the ID, NamespaceID and
+	// Spec of a queued job. A missing reader or an error blocks a phase
+	// that changes the unit.
+	Recheck func(context.Context, *Job) (Decision, error)
+
 	Store Store
 	// Principal is the identity that the reconcile acts as. Its audit entries
 	// name it. It is required and has no default. It holds no action that
@@ -179,7 +184,7 @@ type ReconcileResult struct {
 	// phase, because their plan was stale.
 	Replanned int
 	// Waiting counts the queued jobs that the run left queued, because the
-	// unit is busy, a freeze is active or a manual lock covers the unit.
+	// defaults cannot be checked, the unit is busy, a freeze is active or a manual lock covers the unit.
 	Waiting int
 	// Skipped counts the jobs that a concurrent change or a stale fence kept
 	// the run from changing. The next tick sees them again.
@@ -396,13 +401,23 @@ func (run *reconcileRun) dispatchQueued(ctx context.Context) error {
 
 // dispatchJob moves the queued job j forward, if its wait ended.
 func (run *reconcileRun) dispatchJob(ctx context.Context, j *Job) error {
-	if j.Current >= len(j.Phases) {
+	if j.Current < 0 || j.Current >= len(j.Phases) {
 		run.fail(j, "dispatch", fmt.Errorf("%w: job %s is queued with no phase left", ErrInvalid, j.ID))
 
 		return nil
 	}
 
 	p := &j.Phases[j.Current]
+
+	if !matchesPhases(j) {
+		return run.denyDefaults(ctx, j)
+	}
+	if p.Kind.Changes() {
+		proceed, err := run.recheck(ctx, j)
+		if !proceed || err != nil {
+			return err
+		}
+	}
 
 	status := GatesStatus(p.Gates, p.Approvals, j.StartedBy, run.r.cfg.Approvers, run.r.cfg.FreshGuard.Required(ctx))
 	if status == GateOpen {
@@ -856,4 +871,79 @@ func (run *reconcileRun) entry(j *Job, action identity.Action, why string) audit
 		Reason:        ReconcileName + ": " + why,
 		Origin:        nil,
 	}
+}
+
+func (run *reconcileRun) denyDefaults(ctx context.Context, j *Job) error {
+	run.res.Waiting++
+	f, err := run.fence(ctx, j.Spec.Unit.Namespace())
+	if err != nil {
+		run.skip(j, err)
+		return nil
+	}
+	e := run.entry(j, identity.ActionJobReconcile, "cannot verify the approval defaults")
+	e.Outcome = audit.OutcomeDenied
+	if err := run.r.denier.DenyStart(ctx, f, e); err != nil {
+		return fmt.Errorf("record the approval default refusal: %w", err)
+	}
+	return nil
+}
+
+// recheck lets dispatch continue only after a successful read with no
+// increase. An increase and its approval wait commit together.
+func (run *reconcileRun) recheck(ctx context.Context, j *Job) (bool, error) {
+	read := run.r.cfg.Recheck
+	if read == nil {
+		return false, run.denyDefaults(ctx, j)
+	}
+	// The reader needs the spec and namespace identity only. Keep the
+	// stored phase and its approval records private to the reconcile.
+	var request Job
+	request.ID, request.NamespaceID, request.Spec = j.ID, j.NamespaceID, j.Spec
+	d, err := read(ctx, &request)
+	kind := j.Phases[j.Current].Kind
+	defaults, found := d.Gates[kind]
+	if err != nil || !d.Allow || len(d.Gates) > 0 && (!found || len(defaults) == 0 || len(d.Gates) != 1) {
+		return false, run.denyDefaults(ctx, j)
+	}
+	_, changed, err := QueuedDefaults(j, defaults)
+	if err != nil {
+		return false, run.denyDefaults(ctx, j)
+	}
+	if !changed {
+		return true, nil
+	}
+	return false, run.requireDefaults(ctx, j, defaults)
+}
+
+func (run *reconcileRun) requireDefaults(ctx context.Context, j *Job, defaults []Gate) error {
+	store, ok := run.r.cfg.Store.(defaultStore)
+	if !ok {
+		return run.denyDefaults(ctx, j)
+	}
+	action, err := reconcileAction(j)
+	if err != nil {
+		return run.denyDefaults(ctx, j)
+	}
+	f, err := run.fence(ctx, j.Spec.Unit.Namespace())
+	if err != nil {
+		run.skip(j, err)
+		return nil
+	}
+	allowed, err := run.allowed(ctx, j)
+	if err != nil || !allowed {
+		return err
+	}
+	e := run.entry(j, action, ReasonApprovalDefault)
+	err = store.RequireDefaults(ctx, j, defaults, f, e)
+	if err != nil {
+		if errors.Is(err, ErrInvalid) {
+			return run.denyDefaults(ctx, j)
+		}
+		var c Change
+		c.Event = EventNeedApproval
+		_, err = run.afterApply(ctx, j, &c, err)
+		return err
+	}
+	run.res.Gated++
+	return nil
 }

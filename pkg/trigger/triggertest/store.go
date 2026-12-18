@@ -34,6 +34,7 @@ func storeCases() []suiteCase {
 		{"store: a trigger that is off closes no loop and switching it on is checked", caseCycleDisabled},
 		{"store: a replace is checked without its old edge", caseCycleReplace},
 		{"store: a delete opens the loop again", caseCycleDelete},
+		{"store: a follows trigger of a deleted source is refused", caseDeletedSource},
 		{"store: get and delete of an unknown trigger", caseNotFound},
 		{"store: delete refuses a stale fence", caseDeleteFence},
 		{"store: list returns the triggers of one unit ordered by ID", caseList},
@@ -510,6 +511,46 @@ func casePutConcurrentCycle(t *testing.T, h Harness, _ *Recorder) {
 			t.Fatalf("round %d: %d saves got ErrCycle, want exactly 1 (errors %v)", round, refused, errs)
 		}
 	}
+}
+
+func caseDeletedSource(t *testing.T, h Harness, _ *Recorder) {
+	t.Helper()
+
+	if h.RemoveSource == nil {
+		t.Skip("the harness has no source hook")
+	}
+
+	fence := h.Namespace(t, string(acme))
+	a, b, c := unit(acme, "a"), unit(acme, "b"), unit(acme, "c")
+
+	must(
+		t,
+		"put before the delete",
+		h.Store.Put(t.Context(), followsTrigger("f1", a, b), fence, auditOf("trigger:put")),
+	)
+
+	h.RemoveSource(t, b)
+
+	wantErr(
+		t,
+		"new follower of the deleted source",
+		h.Store.Put(t.Context(), followsTrigger("f2", c, b), fence, auditOf("trigger:put")),
+		trigger.ErrUnitGone,
+	)
+	wantErr(
+		t,
+		"replace of a follower of the deleted source",
+		h.Store.Put(t.Context(), followsTrigger("f1", a, b), fence, auditOf("trigger:put")),
+		trigger.ErrUnitGone,
+	)
+
+	if _, err := h.Store.Get(t.Context(), acme, "f2"); !errors.Is(err, trigger.ErrNotFound) {
+		t.Errorf("get of the refused trigger = %v, want ErrNotFound", err)
+	}
+
+	// A trigger that follows no source and a follower of a live source stay possible.
+	must(t, "schedule trigger", h.Store.Put(t.Context(), scheduleTrigger("s1", c), fence, auditOf("trigger:put")))
+	must(t, "live source", h.Store.Put(t.Context(), followsTrigger("f3", c, a), fence, auditOf("trigger:put")))
 }
 
 func caseInvalidNamespace(t *testing.T, h Harness, _ *Recorder) {

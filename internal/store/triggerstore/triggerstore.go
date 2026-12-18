@@ -396,12 +396,18 @@ type Tx interface {
 type PutTx interface {
 	Tx
 	LimitTx
+	// SourceLive reports whether the inventory of the transaction holds the
+	// unit source as a live unit. A delete removes the entry in its own
+	// transaction under the same namespace fence.
+	SourceLive(ctx context.Context, source graph.Unit) (bool, error)
 }
 
 // ApplyPut writes t in tx, stamped with at. It refuses a replace that changes
 // the unit or the kind, reads the enabled follows triggers of the namespace in
-// tx, applies trigger.CheckCycle, and writes the row. It returns
-// trigger.ErrInvalid, a *trigger.CycleError, or an error of tx.
+// tx, applies trigger.CheckCycle, and writes the row. A follows trigger needs a
+// live source unit in tx: a source that a delete removed after the caller found
+// it gives trigger.ErrUnitGone. It returns trigger.ErrInvalid,
+// trigger.ErrUnitGone, a *trigger.CycleError, or an error of tx.
 //
 // A row of the namespace that fails its checks does not fail the call: no
 // dispatcher starts a plan for that row, so it is no edge of the graph, and one
@@ -427,8 +433,8 @@ func ApplyPut(ctx context.Context, tx PutTx, t trigger.Trigger, at time.Time, on
 		prev = &stored
 	}
 
-	if limitErr := checkLimits(ctx, tx, t, prev); limitErr != nil {
-		return limitErr
+	if checkErr := checkSave(ctx, tx, t, prev); checkErr != nil {
+		return checkErr
 	}
 
 	rows, err := tx.EnabledFollows(ctx, t.Unit.Namespace)
@@ -459,6 +465,39 @@ func ApplyPut(ctx context.Context, tx PutTx, t trigger.Trigger, at time.Time, on
 	r.NextSlotMs = toMs(slot)
 
 	return tx.Upsert(ctx, r)
+}
+
+// checkSave runs the checks of a save that read the store before the loop check:
+// the limits, and the live source of a follows trigger.
+func checkSave(ctx context.Context, tx PutTx, t trigger.Trigger, prev *trigger.Trigger) error {
+	if err := checkLimits(ctx, tx, t, prev); err != nil {
+		return err
+	}
+
+	return checkSourceLive(ctx, tx, t)
+}
+
+// checkSourceLive refuses a follows trigger whose source is not a live unit.
+//
+// Defense in depth: the manager finds the source before the write, and a normal
+// delete refuses a source that has followers. This check stays so that a save
+// that ran between those two steps cannot leave a declared edge on a deleted
+// source. It does not rely on either of them.
+func checkSourceLive(ctx context.Context, tx PutTx, t trigger.Trigger) error {
+	if t.Kind != trigger.KindFollows {
+		return nil
+	}
+
+	live, err := tx.SourceLive(ctx, t.Source)
+	if err != nil {
+		return err
+	}
+
+	if !live {
+		return fmt.Errorf("put trigger: the source: %w", trigger.ErrUnitGone)
+	}
+
+	return nil
 }
 
 // fromMs returns the time of a slot in Unix milliseconds, and the zero time for 0.

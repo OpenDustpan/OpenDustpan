@@ -486,6 +486,10 @@ type memTx struct {
 	// limitsErr, unitErr and followErr, when set, are the errors of Limits,
 	// CountUnit and CountFollowers.
 	limitsErr, unitErr, followErr error
+	// gone lists the units that SourceLive reports as removed. liveErr, when
+	// set, is the error of SourceLive.
+	gone    map[graph.Unit]bool
+	liveErr error
 }
 
 func newMemTx(triggers ...trigger.Trigger) *memTx {
@@ -494,6 +498,7 @@ func newMemTx(triggers ...trigger.Trigger) *memTx {
 		rows:     map[string]triggerstore.Row{}, upserts: 0, removes: 0, moves: 0,
 		clock: time.UnixMilli(1_700_000_000_000).UTC(), stale: false,
 		limitsErr: nil, unitErr: nil, followErr: nil,
+		gone: map[graph.Unit]bool{}, liveErr: nil,
 	}
 	for i := range triggers {
 		m.rows[string(triggers[i].ID)] = triggerstore.RowOf(triggers[i], 1)
@@ -780,6 +785,47 @@ func TestApplyPut(t *testing.T) {
 	})
 }
 
+func TestApplyPutChecksTheSource(t *testing.T) {
+	t.Parallel()
+
+	at := time.UnixMilli(5_000)
+
+	t.Run("refuses a source that a delete removed and writes nothing", func(t *testing.T) {
+		t.Parallel()
+
+		tx := newMemTx()
+		tx.gone[unitC()] = true
+
+		err := triggerstore.ApplyPut(t.Context(), tx, follows("f1", unitA(), unitC()), at, nil)
+		if !errors.Is(err, trigger.ErrUnitGone) || tx.upserts != 0 {
+			t.Fatalf("put = %v after %d upserts, want ErrUnitGone and no write", err, tx.upserts)
+		}
+	})
+
+	t.Run("a failed read of the source refuses the save", func(t *testing.T) {
+		t.Parallel()
+
+		tx := newMemTx()
+		tx.liveErr = errTxRead
+
+		err := triggerstore.ApplyPut(t.Context(), tx, follows("f1", unitA(), unitC()), at, nil)
+		if !errors.Is(err, errTxRead) || tx.upserts != 0 {
+			t.Fatalf("put = %v after %d upserts, want the read error and no write", err, tx.upserts)
+		}
+	})
+
+	t.Run("a trigger without a source needs no live source", func(t *testing.T) {
+		t.Parallel()
+
+		tx := newMemTx()
+		tx.liveErr = errTxRead
+
+		if err := triggerstore.ApplyPut(t.Context(), tx, review("r1", unitA()), at, nil); err != nil {
+			t.Fatalf("put: %v", err)
+		}
+	})
+}
+
 func TestApplyPutBesideARowThatFailsItsChecks(t *testing.T) {
 	t.Parallel()
 
@@ -969,6 +1015,13 @@ func (m *memTx) CountUnit(_ context.Context, u graph.Unit) (int64, error) {
 		}
 	}
 	return n, nil
+}
+
+func (m *memTx) SourceLive(_ context.Context, u graph.Unit) (bool, error) {
+	if m.liveErr != nil {
+		return false, m.liveErr
+	}
+	return !m.gone[u], nil
 }
 
 func (m *memTx) CountFollowers(_ context.Context, u graph.Unit) (int64, error) {

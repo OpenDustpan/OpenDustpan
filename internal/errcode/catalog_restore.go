@@ -22,6 +22,10 @@ const RestoreLiveBlobsMissing = "restore.live-blobs-missing"
 // live data.
 const RestorePreBackupForeign = "restore.pre-backup-foreign"
 
+// RestoreAlreadyRunning means that a start came while a restore runs. The
+// answer names the running restore, which the server continues on its own.
+const RestoreAlreadyRunning = "restore.already-running"
+
 // RestoreSwapped means that a cancel came after the swap of the restore: the
 // restored data is live, and the restore runs to its end.
 const RestoreSwapped = "restore.swapped"
@@ -29,9 +33,17 @@ const RestoreSwapped = "restore.swapped"
 // RestoreEnded means that a cancel came after the end of the restore.
 const RestoreEnded = "restore.ended"
 
+// argRestore is the name of the argument that carries a restore ID.
+const argRestore = "restore"
+
 // restoreSpecs are the codes of the restores of the installation.
 func restoreSpecs() []Spec {
 	return []Spec{
+		{
+			Code:    RestoreAlreadyRunning,
+			Meaning: "another restore runs, so the start is refused; the answer names the running restore",
+			Args:    []Arg{{Name: argRestore, Kind: KindIdentifier}},
+		},
 		{
 			Code:    RestoreBlobsMissing,
 			Meaning: "the data of the backup names blobs that the backup does not hold, so the restore refused it",
@@ -55,12 +67,12 @@ func restoreSpecs() []Spec {
 		{
 			Code:    RestoreSwapped,
 			Meaning: "the restore already swapped the data, so a cancel cannot stop it",
-			Args:    []Arg{{Name: "restore", Kind: KindIdentifier}},
+			Args:    []Arg{{Name: argRestore, Kind: KindIdentifier}},
 		},
 		{
 			Code:    RestoreEnded,
 			Meaning: "the restore already ended, so a cancel has nothing to stop",
-			Args:    []Arg{{Name: "restore", Kind: KindIdentifier}},
+			Args:    []Arg{{Name: argRestore, Kind: KindIdentifier}},
 		},
 	}
 }

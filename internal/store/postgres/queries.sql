@@ -6377,6 +6377,13 @@ WHERE n.name = sqlc.arg(namespace) AND t.kind = 'follows'
   AND t.source_namespace = sqlc.arg(source_namespace) AND t.source_tool = sqlc.arg(source_tool)
   AND t.source_unit_id = sqlc.arg(source_unit_id);
 
+-- name: CountLiveInventoryUnit :one
+-- Counts the live entries of one unit by its stable ID. A soft delete removes
+-- the entry in its own transaction, so a save under the namespace fence reads
+-- the answer of the last delete.
+SELECT count(*) FROM inventory
+WHERE namespace = sqlc.arg(namespace) AND tool = sqlc.arg(tool) AND unit_id = sqlc.arg(unit_id);
+
 -- name: ListTriggersOfUnit :many
 SELECT n.name AS namespace, t.id, t.unit_tool, t.unit_id, t.kind, t.preset, t.cron, t.source_namespace,
     t.source_tool, t.source_unit_id, t.enabled, t.last_saver_subject, t.last_saver_id, t.run_as_id, t.created_at_ms, t.updated_at_ms,

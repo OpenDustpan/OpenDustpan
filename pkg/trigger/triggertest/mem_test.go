@@ -39,6 +39,9 @@ type mem struct {
 	// settings holds the installation settings as text, as the settings table
 	// does. A missing key gives the default limit.
 	settings map[string]string
+	// removed holds the source units that a delete took away. Every other
+	// source is live.
+	removed map[graph.Unit]bool
 	// now is the clock of the store. The harness injects a fixed clock, and
 	// Harness.Now reads the same one. A mem without a clock fails its writes.
 	now func() time.Time
@@ -53,6 +56,7 @@ func newMem() *mem {
 		audited:  map[namespace.Name]int{},
 		last:     map[namespace.Name]audit.Entry{},
 		settings: map[string]string{},
+		removed:  map[graph.Unit]bool{},
 		now:      nil,
 		mu:       sync.Mutex{},
 	}
@@ -98,6 +102,10 @@ func (m *mem) Put(_ context.Context, t trigger.Trigger, fence namespace.Fence, e
 
 	if err := m.checkCaps(k, t); err != nil {
 		return err
+	}
+
+	if t.Kind == trigger.KindFollows && m.removed[t.Source] {
+		return fmt.Errorf("put: the source: %w", trigger.ErrUnitGone)
 	}
 
 	// A stored row that fails Validate starts no plan, so it is no edge.
@@ -449,7 +457,13 @@ func TestConformance(t *testing.T) {
 				return namespace.Fence{Namespace: namespace.Name(name), FailoverVersion: 1}
 			},
 			StoreRaw: func(_ *testing.T, tr trigger.Trigger) { m.storeRaw(tr) },
-			Limits:   m,
+			RemoveSource: func(_ *testing.T, u graph.Unit) {
+				m.mu.Lock()
+				defer m.mu.Unlock()
+
+				m.removed[u] = true
+			},
+			Limits: m,
 			SetLimit: func(_ *testing.T, k, value string) {
 				m.mu.Lock()
 				defer m.mu.Unlock()

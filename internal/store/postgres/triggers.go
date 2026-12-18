@@ -407,3 +407,15 @@ func (t triggers) writeTrigger(
 		})
 	})
 }
+
+// SourceLive implements triggerstore.PutTx.
+func (x triggerTx) SourceLive(ctx context.Context, u graph.Unit) (bool, error) {
+	n, err := x.q.CountLiveInventoryUnit(
+		ctx,
+		db.CountLiveInventoryUnitParams{Namespace: u.Namespace.String(), Tool: u.Tool, UnitID: u.ID},
+	)
+	if err != nil {
+		return false, fmt.Errorf("read source unit: %w", err)
+	}
+	return n > 0, nil
+}

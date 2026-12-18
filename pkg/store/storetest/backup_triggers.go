@@ -30,7 +30,9 @@ func seedBackupTriggers(t *testing.T, s BackupStore, acme namespace.Namespace) {
 	}
 
 	app := graph.Unit{Namespace: acme.Name, Tool: "opentofu", ID: "wks-seed-app"}
-	net := graph.Unit{Namespace: acme.Name, Tool: "pulumi", ID: "stk-seed-net"}
+	// The source of a follows trigger must be a live unit.
+	netStack := mustCreateStack(t, s, acme, "seed-net")
+	net := graph.Unit{Namespace: acme.Name, Tool: "pulumi", ID: netStack.ID.String()}
 	none := graph.Unit{Namespace: "", Tool: "", ID: ""}
 
 	for _, tr := range []*trigger.Trigger{

@@ -43,6 +43,10 @@ type Harness struct {
 	Audited    func(t *testing.T, ns string) int
 	LastAudit  func(t *testing.T, ns string) audit.Entry
 	StoreRaw   func(t *testing.T, tr trigger.Trigger)
+	// RemoveSource deletes the unit u as a unit delete does: a follows trigger
+	// that names u as its source is no longer saved. Any other unit that a case
+	// names is live. A case that needs it skips when it is nil.
+	RemoveSource func(t *testing.T, u graph.Unit)
 	// SetNextSlot writes the next slot of the enabled schedule trigger id of ns
 	// without any check, as if the time since its save had passed. The claim cases
 	// use it: the store reads its own clock, which a case cannot move, so a case

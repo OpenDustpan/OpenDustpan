@@ -437,6 +437,36 @@ type SandboxSpec struct {
 	// coordinator.
 	CPU    int
 	Memory int64
+	// StepUID and StepGID are the user and the group of the steps. Both zero
+	// means no step user: the steps run as the launcher user. CheckStepUser
+	// gives the rules.
+	StepUID uint32
+	StepGID uint32
+}
+
+// CheckStepUser checks the step user of a sandbox on the isolation iso. No
+// step user (both IDs 0) is always valid. A step user is valid only on
+// firecracker and gvisor, with a user and a group from 1 to MaxStepID. It
+// returns ErrInvalid with the reason otherwise.
+func CheckStepUser(iso Isolation, uid, gid uint32) error {
+	if uid == 0 && gid == 0 {
+		return nil
+	}
+
+	if iso != IsolationFirecracker && iso != IsolationGVisor {
+		return fmt.Errorf("%w: a step user is for the isolation firecracker or gvisor only, not %s",
+			ErrInvalid, iso)
+	}
+
+	if uid == 0 || gid == 0 {
+		return fmt.Errorf("%w: the step user must have a user and a group, and neither can be 0", ErrInvalid)
+	}
+
+	if uid > MaxStepID || gid > MaxStepID {
+		return fmt.Errorf("%w: the step user must have a user and a group of at most %d", ErrInvalid, MaxStepID)
+	}
+
+	return nil
 }
 
 // SandboxHandle is one started sandbox.
