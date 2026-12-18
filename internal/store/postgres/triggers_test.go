@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -79,22 +80,80 @@ func plantTrigger(t *testing.T, s *postgres.Store, tr trigger.Trigger) {
 	}
 }
 
+// liveSources is a trigger.Store that makes the source of a follows trigger a
+// live unit in the inventory before each save, as a stack or a workspace is
+// when a person saves such a trigger. RemoveSource takes a unit away, as a
+// delete does, and the store then stops making it live.
+type liveSources struct {
+	trigger.Store
+
+	s       *postgres.Store
+	removed map[graph.Unit]bool
+	mu      sync.Mutex
+}
+
+// insertLiveSourceSQL writes the inventory entry of a unit. It names the entry by the unit ID.
+const insertLiveSourceSQL = `INSERT INTO inventory (namespace, tool, name, unit_id, display_name, last_changed_ms)
+VALUES ($1, $2, $3, $3, $3, 0) ON CONFLICT DO NOTHING`
+
+// deleteLiveSourceSQL removes the inventory entry of a unit, as a delete does.
+const deleteLiveSourceSQL = `DELETE FROM inventory WHERE namespace = $1 AND tool = $2 AND unit_id = $3`
+
+// Put implements trigger.Store.
+func (l *liveSources) Put(ctx context.Context, tr trigger.Trigger, fence namespace.Fence, e audit.Entry) error {
+	// A source with no ID or in another namespace is invalid, and the store refuses it first.
+	if tr.Kind == trigger.KindFollows && tr.Source.ID != "" && tr.Source.Namespace == tr.Unit.Namespace {
+		l.mu.Lock()
+		gone := l.removed[tr.Source]
+		l.mu.Unlock()
+
+		if !gone {
+			err := l.s.ExecForTest(ctx, insertLiveSourceSQL, tr.Source.Namespace.String(), tr.Source.Tool, tr.Source.ID)
+			if err != nil {
+				return fmt.Errorf("make source live: %w", err)
+			}
+		}
+	}
+
+	return l.Store.Put(ctx, tr, fence, e)
+}
+
+// RemoveSource takes the unit u out of the inventory.
+func (l *liveSources) RemoveSource(t *testing.T, u graph.Unit) {
+	t.Helper()
+
+	l.mu.Lock()
+	l.removed[u] = true
+	l.mu.Unlock()
+
+	err := l.s.ExecForTest(t.Context(), deleteLiveSourceSQL, u.Namespace.String(), u.Tool, u.ID)
+	if err != nil {
+		t.Fatalf("remove source %s: %v", u.ID, err)
+	}
+}
+
+func newLiveSources(s *postgres.Store) *liveSources {
+	return &liveSources{Store: s.Triggers(), s: s, removed: map[graph.Unit]bool{}, mu: sync.Mutex{}}
+}
+
 func triggerHarness(base string) triggertest.Factory {
 	return func(t *testing.T, starter trigger.Starter) triggertest.Harness {
 		t.Helper()
 
 		s := open(t, base)
 		doubles := triggertest.NewDoubles()
+		live := newLiveSources(s)
 
-		dispatcher, err := doubles.Dispatcher(s.Triggers(), starter, namespaceFences{s: s})
+		dispatcher, err := doubles.Dispatcher(live, starter, namespaceFences{s: s})
 		if err != nil {
 			t.Fatalf("dispatcher: %v", err)
 		}
 
 		return triggertest.Harness{
-			Store:      s.Triggers(),
-			Dispatcher: dispatcher,
-			Doubles:    doubles,
+			Store:        live,
+			RemoveSource: live.RemoveSource,
+			Dispatcher:   dispatcher,
+			Doubles:      doubles,
 			Now: func(t *testing.T) time.Time {
 				t.Helper()
 
@@ -165,6 +224,17 @@ func TestFollowerDeleteFailures(t *testing.T) {
 	storetest.CheckFollowerDeleteFailures(t, s, a, triggerEntry(), func() error {
 		return s.ExecForTest(t.Context(), "ALTER TABLE triggers RENAME TO unavailable_triggers")
 	})
+}
+
+func TestFollowerPutDeleteRace(t *testing.T) {
+	t.Parallel()
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skip("PostgreSQL test database not configured")
+	}
+	s := open(t, base)
+	ensureNamespace(t, s, "acme")
+	storetest.CheckFollowerPutDeleteRace(t, s, "acme", triggerEntry())
 }
 
 func TestTriggerConformance(t *testing.T) {
@@ -281,7 +351,7 @@ func openWithConnectBudget(tb testing.TB, base string) *postgres.Store {
 func checkCorruptRow(t *testing.T, s *postgres.Store, tc corruptTriggerRow) {
 	t.Helper()
 
-	store := s.Triggers()
+	store := newLiveSources(s)
 	fence := ensureNamespace(t, s, "acme")
 	a := graph.Unit{Namespace: "acme", Tool: "opentofu", ID: "a"}
 	b := graph.Unit{Namespace: "acme", Tool: "opentofu", ID: "b"}
@@ -329,7 +399,7 @@ func TestTriggerPutIgnoresACorruptFollowsRow(t *testing.T) {
 	}
 
 	s := open(t, base)
-	store := s.Triggers()
+	store := newLiveSources(s)
 	fence := ensureNamespace(t, s, "acme")
 	a, b, c := graph.Unit{Namespace: "acme", Tool: "opentofu", ID: "a"},
 		graph.Unit{Namespace: "acme", Tool: "opentofu", ID: "b"},
@@ -374,7 +444,7 @@ func TestTriggerRowsMatchTheMigration(t *testing.T) {
 	}
 
 	s := open(t, base)
-	store := s.Triggers()
+	store := newLiveSources(s)
 	fence := ensureNamespace(t, s, "acme")
 
 	putTrigger(t, store, fence, triggerOf("s1", trigger.KindSchedule,
