@@ -61,6 +61,12 @@ type Store interface {
 	GetWorkspace(ctx context.Context, ref Ref) (Workspace, error)
 	// GetWorkspaceByID returns the workspace with id, or ErrNotFound.
 	GetWorkspaceByID(ctx context.Context, id ID) (Workspace, error)
+	// GetWorkspacesByID returns the live workspaces with the given IDs, with
+	// one read. It returns only the workspaces that exist and are not
+	// deleted, in no set order: a missing ID is not an error, and the
+	// caller matches each row by its ID. A repeated ID returns its
+	// workspace once. An empty list returns an empty list with no read.
+	GetWorkspacesByID(ctx context.Context, ids []ID) ([]Workspace, error)
 	// ListWorkspaces returns the namespace's workspaces, ordered by name; an
 	// empty list if it has none or does not exist.
 	ListWorkspaces(ctx context.Context, ns namespace.Name) ([]Workspace, error)
@@ -150,6 +156,12 @@ type StateStore interface {
 	) error
 	// GetStateVersion returns the state version, or ErrStateVersionNotFound.
 	GetStateVersion(ctx context.Context, id StateVersionID) (StateVersion, error)
+	// GetStateVersions returns the state versions with the given IDs, with
+	// one read. It returns only the versions that exist, in no set order: a
+	// missing ID is not an error, and the caller matches each row by its
+	// ID. A repeated ID returns its version once. An empty list returns an
+	// empty list with no read.
+	GetStateVersions(ctx context.Context, ids []StateVersionID) ([]StateVersion, error)
 	// GetWorkspaceStateVersion returns the state version id only when it
 	// belongs to workspace ws in namespace ns. A missing version, a version of
 	// another workspace of the same namespace, and a version of a workspace of
@@ -1709,28 +1721,7 @@ func (s *Service) OpenStateBlob(ctx context.Context, key blob.Key) (io.ReadClose
 		return nil, err
 	}
 
-	// The key must name the workspace and the version it resolves to:
-	// a key whose workspace segment names another workspace opens
-	// nothing, so one workspace never opens another's sealed bytes. The
-	// refusal goes to the audit log in the namespace of the row.
-	if parsed.Workspace != sv.Workspace || parsed.Version != sv.ID {
-		return nil, fmt.Errorf(
-			"open state blob %s of workspace %s: %w",
-			parsed.Version, parsed.Workspace, s.blobs.refuseMismatch(ctx, w.NamespaceID),
-		)
-	}
-
-	r, err := s.blobs.get(ctx, w.NamespaceID, w.ID, key)
-	if err != nil {
-		return nil, fmt.Errorf("open state %s: %w", sv.ID, err)
-	}
-
-	opened, err := s.sealer.OpenState(ctx, w.Ref.Namespace, w.ID.String(), string(sv.ID), r)
-	if err != nil {
-		return nil, errors.Join(sanitizeOpenError(sv.ID, err), r.Close())
-	}
-
-	return &closeReader{reader: newVerifiedReader(opened, sv), opened: opened, closer: r, id: sv.ID}, nil
+	return s.openLoadedState(ctx, &loadedState{key: key, parsed: parsed, version: sv, workspace: w}, s.sealer.OpenState)
 }
 
 // History returns the finalized state versions of the workspace, newest
@@ -3522,4 +3513,51 @@ func (s *Service) uploadHeld(
 	}
 
 	return sv, nil
+}
+
+// stateOpenFunc opens the sealed stream r of one state version, as
+// Sealer.OpenState does.
+type stateOpenFunc = func(
+	ctx context.Context, ns namespace.Name, workspaceID, versionID string, r io.Reader,
+) (io.ReadCloser, error)
+
+// loadedState is one state blob key with the rows that the caller read for it.
+type loadedState struct {
+	key       blob.Key
+	parsed    StateBlobKey
+	version   StateVersion
+	workspace Workspace
+}
+
+// openLoadedState opens the state blob under in.key, when the caller has read
+// the version and the workspace of the key. It checks that the key names the
+// workspace and the version that it resolves to, so one workspace never opens
+// the sealed bytes of another, then reads the blob and opens it with open.
+func (s *Service) openLoadedState(
+	ctx context.Context, in *loadedState, open stateOpenFunc,
+) (io.ReadCloser, error) {
+	key, parsed, sv, w := in.key, in.parsed, in.version, in.workspace
+
+	// The key must name the workspace and the version it resolves to:
+	// a key whose workspace segment names another workspace opens
+	// nothing, so one workspace never opens another's sealed bytes. The
+	// refusal goes to the audit log in the namespace of the row.
+	if parsed.Workspace != sv.Workspace || parsed.Version != sv.ID || w.ID != sv.Workspace {
+		return nil, fmt.Errorf(
+			"open state blob %s of workspace %s: %w",
+			parsed.Version, parsed.Workspace, s.blobs.refuseMismatch(ctx, w.NamespaceID),
+		)
+	}
+
+	r, err := s.blobs.get(ctx, w.NamespaceID, w.ID, key)
+	if err != nil {
+		return nil, fmt.Errorf("open state %s: %w", sv.ID, err)
+	}
+
+	opened, err := open(ctx, w.Ref.Namespace, w.ID.String(), string(sv.ID), r)
+	if err != nil {
+		return nil, errors.Join(sanitizeOpenError(sv.ID, err), r.Close())
+	}
+
+	return &closeReader{reader: newVerifiedReader(opened, sv), opened: opened, closer: r, id: sv.ID}, nil
 }

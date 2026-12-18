@@ -5,6 +5,7 @@ import (
 	"io"
 
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/secret"
 )
 
 // Sealer seals OpenTofu state blobs and outputs documents with the data key
@@ -28,6 +29,11 @@ type Sealer interface {
 	OpenState(
 		ctx context.Context, ns namespace.Name, workspaceID, versionID string, r io.Reader,
 	) (io.ReadCloser, error)
+	// LoadStateKeys reads the data keys of the scopes with one read, and
+	// returns what opens state with them. It never creates a key. A scope
+	// without a key is not an error here: the open of that scope fails as
+	// OpenState does.
+	LoadStateKeys(ctx context.Context, scopes []secret.Scope) (stateOpenFunc, error)
 	// SealOutputs seals one outputs document with the data key of the scope,
 	// bound to versionID.
 	SealOutputs(

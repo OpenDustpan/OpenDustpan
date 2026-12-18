@@ -405,6 +405,22 @@ type uncachedStateOpener struct {
 	workspaces *workspace.Service
 }
 
+// PrepareStateBlobs implements backup.StateOpener: the returned function
+// opens the blobs under keys with the rows and the keys that one read of each
+// kind loaded.
+func (o uncachedStateOpener) PrepareStateBlobs(
+	ctx context.Context, keys []blob.Key,
+) (func(ctx context.Context, key blob.Key) (io.ReadCloser, error), error) {
+	page, err := o.workspaces.PrepareStateBlobs(blobcache.WithoutCache(ctx), keys)
+	if err != nil {
+		return nil, fmt.Errorf("prepare state blobs: %w", err)
+	}
+
+	return func(ctx context.Context, key blob.Key) (io.ReadCloser, error) {
+		return openDamageChecked(ctx, key, page.OpenStateBlob)
+	}, nil
+}
+
 // OpenStateBlob implements backup.StateOpener. Plain bytes that do not match
 // the size and the MD5 of the row of their version wrap
 // backup.ErrLiveBlobDamaged, at the open and at each read. Sealed bytes that
@@ -412,7 +428,15 @@ type uncachedStateOpener struct {
 // both cause that, so a restore stops at it. Every other error keeps its own
 // class.
 func (o uncachedStateOpener) OpenStateBlob(ctx context.Context, key blob.Key) (io.ReadCloser, error) {
-	reader, err := o.workspaces.OpenStateBlob(blobcache.WithoutCache(ctx), key)
+	return openDamageChecked(ctx, key, o.workspaces.OpenStateBlob)
+}
+
+// openDamageChecked opens the blob under key with open, without the blob
+// cache, and maps its errors as OpenStateBlob does.
+func openDamageChecked(
+	ctx context.Context, key blob.Key, open func(context.Context, blob.Key) (io.ReadCloser, error),
+) (io.ReadCloser, error) {
+	reader, err := open(blobcache.WithoutCache(ctx), key)
 	if err != nil {
 		return nil, fmt.Errorf("open state blob: %w", stateDamage(err))
 	}
