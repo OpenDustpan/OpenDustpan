@@ -366,7 +366,8 @@ func TestErrorsMapToSentinels(t *testing.T) {
 }
 
 // TestHostileStepNamesNeverReachAPath checks that a step name that would
-// change the path of a call is refused before any call.
+// change the path of a call is refused before any call. The request for
+// credentials carries the name in its body, and it refuses the same names.
 func TestHostileStepNamesNeverReachAPath(t *testing.T) {
 	t.Parallel()
 
@@ -379,6 +380,11 @@ func TestHostileStepNamesNeverReachAPath(t *testing.T) {
 			func() error { return sess.BeginStep(ctx, name) },
 			func() error { return sess.EndStep(ctx, name, emptyEnd()) },
 			func() error { return sess.PutLog(ctx, name, 0, []byte("x")) },
+			func() error {
+				_, err := sess.Credentials(ctx, name)
+
+				return err
+			},
 		}
 
 		for i, call := range calls {

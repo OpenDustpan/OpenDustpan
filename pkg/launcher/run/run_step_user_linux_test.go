@@ -4,16 +4,22 @@ package run_test
 
 import (
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/launcher/run"
+	"opendustpan.org/opendustpan/pkg/launcher/session"
 	"opendustpan.org/opendustpan/pkg/runner"
+	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
 // TestRunStepsAsAStepUser runs a real step as the step user 3000:3000 through
@@ -184,4 +190,317 @@ func stepUserDirs(t *testing.T, workDir string) stepUserPaths {
 // stepUserPaths are the memory volume directory and the step child program.
 type stepUserPaths struct {
 	secrets, child string
+}
+
+// Bodies of the operation remove in the recording child.
+const (
+	removeBody     = `/bin/rm -rf -- "$2/$3"`
+	removeFailBody = "echo 'remove refused' >&2; exit 1"
+)
+
+// recorder is a fake step child in the memory volume directory and the file
+// of its calls.
+type recorder struct {
+	child, calls string
+}
+
+// newRecorder writes a fake step child. It appends one line to the call file
+// for each call: the user and the group that the child runs as, the operation
+// and the last parts of its arguments. The operation bind fails, because a
+// shell script cannot send a descriptor. The operation remove runs removeBody.
+func newRecorder(t *testing.T, secrets, removeBody string) recorder {
+	t.Helper()
+
+	dir := t.TempDir()
+	if err := syscall.Chmod(dir, 0o711); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+
+	rec := recorder{child: filepath.Join(secrets, "recorder"), calls: filepath.Join(dir, "calls")}
+
+	script := fmt.Sprintf(`#!/bin/sh
+rec='%s'
+[ "$1" = probe ] && exit 0
+echo "$(/usr/bin/id -u):$(/usr/bin/id -g) $1 ${2##*/} $3 $4" >> "$rec"
+case "$1" in
+mkdir) umask 077; /bin/mkdir -- "$2/$3";;
+write) umask 077; /bin/cat > "$2/$3/$4";;
+bind) exit 1;;
+group) ;;
+remove) %s;;
+*) exit 1;;
+esac
+`, rec.calls, removeBody)
+
+	// The step user appends to the call file of the test.
+	for path, file := range map[string]struct {
+		content string
+		mode    uint32
+	}{rec.calls: {"", 0o666}, rec.child: {script, 0o755}} {
+		if err := os.WriteFile(path, []byte(file.content), 0o600); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+
+		if err := syscall.Chmod(path, file.mode); err != nil {
+			t.Fatalf("chmod: %v", err)
+		}
+	}
+
+	waitExecutable(t, rec.child)
+
+	return rec
+}
+
+// waitExecutable runs the probe call of the child until no forked process of
+// another test holds its write descriptor (ETXTBSY).
+func waitExecutable(t *testing.T, child string) {
+	t.Helper()
+
+	for range 100 {
+		err := exec.CommandContext(t.Context(), child, "probe").Run()
+		if !errors.Is(err, syscall.ETXTBSY) {
+			if err != nil {
+				t.Fatalf("probe the child: %v", err)
+			}
+
+			return
+		}
+
+		timer := time.NewTimer(10 * time.Millisecond)
+
+		select {
+		case <-timer.C:
+		case <-t.Context().Done():
+			timer.Stop()
+			t.Fatalf("probe the child: %v", t.Context().Err())
+		}
+	}
+
+	t.Fatal("the child stays busy")
+}
+
+// lines returns the calls of the child.
+func (r recorder) lines(t *testing.T) []string {
+	t.Helper()
+
+	root, err := os.OpenRoot(filepath.Dir(r.calls))
+	if err != nil {
+		t.Fatalf("open the call directory: %v", err)
+	}
+
+	data, err := root.ReadFile(filepath.Base(r.calls))
+	if cerr := root.Close(); err == nil {
+		err = cerr
+	}
+
+	if err != nil {
+		t.Fatalf("read the call file: %v", err)
+	}
+
+	var out []string
+
+	for l := range strings.SplitSeq(string(data), "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			out = append(out, l)
+		}
+	}
+
+	return out
+}
+
+// has reports whether a call line has the prefix.
+func has(lines []string, prefix string) bool {
+	return slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, prefix) })
+}
+
+// stepUserRun returns the configuration of a run with a step user and a
+// recording child. Only user 0 can run it.
+func stepUserRun(t *testing.T, f *fakeServer, removeBody string) (runConfig, recorder) {
+	t.Helper()
+
+	if os.Geteuid() != 0 {
+		t.Skip("the test starts a process as another user: it needs user 0")
+	}
+
+	rc := config(t, f)
+	paths := stepUserDirs(t, rc.workDir)
+	rec := newRecorder(t, paths.secrets, removeBody)
+
+	rc.StepUser = &launcher.StepUser{UID: 3000, GID: 3001}
+	rc.SecretsDir = paths.secrets
+	rc.Capabilities = func() (runner.CapabilitySets, error) { return runner.StepUserCapabilities(), nil }
+
+	run.SetChildExe(rc.Config, rec.child)
+
+	return rc, rec
+}
+
+// credentialFile answers the credentials request with one file.
+func credentialFile(string) *session.Response {
+	return answer(200, &protocol.CredentialsResponse{
+		Token: stubBearer(), ExpiresAt: credentialExpiry(),
+		Files: []protocol.CredentialFile{
+			{Name: "aws", Content: []byte("aws-secret-0123456789"), PathVariable: "AWS_SHARED_CREDENTIALS_FILE"},
+		},
+	})
+}
+
+// TestHelperActionsRunInChild proves that the directory profile, each
+// credential file, the socket and the removal of the directory of a tool step
+// run each in its own child with the step credential, and that the launcher
+// makes no fchown. A run with no step user starts no child. A launcher without
+// CAP_SETUID in its effective set exits with the sandbox code and starts no
+// child.
+//
+// Removal test: make the directory profile in the launcher process, and the
+// call "mkdir s-0 profile" is missing.
+func TestHelperActionsRunInChild(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a step user", func(t *testing.T) { t.Parallel(); helperCallsOfAStepUser(t) })
+	t.Run("no step user", func(t *testing.T) { t.Parallel(); helperCallsWithNoStepUser(t) })
+	t.Run("no CAP_SETUID", func(t *testing.T) { t.Parallel(); helperCallsWithNoCapability(t) })
+}
+
+// helperCallsOfAStepUser checks the calls of the child for a tool step.
+func helperCallsOfAStepUser(t *testing.T) {
+	t.Helper()
+
+	f := newFake(toolStep("true"))
+	f.credentials = credentialFile
+	rc, rec := stepUserRun(t, f, removeBody)
+
+	run.Run(t.Context(), rc.Config)
+
+	got := rec.lines(t)
+
+	for _, want := range []string{
+		"3000:3001 mkdir s-0 profile", "3000:3001 write s-0 profile aws", "3000:3001 bind s-0 helper.sock",
+	} {
+		if !slices.Contains(got, want) {
+			t.Errorf("calls = %q, want %q", got, want)
+		}
+	}
+
+	if !has(got, "3000:3001 remove ") {
+		t.Errorf("calls = %q, want the removal in a child", got)
+	}
+
+	for _, l := range got {
+		if !strings.HasPrefix(l, "3000:3001 ") || strings.Contains(l, "chown") {
+			t.Errorf("call %q does not run with the step credential, or changes an owner", l)
+		}
+	}
+}
+
+// helperCallsWithNoStepUser checks that a run with no step user starts no
+// child.
+func helperCallsWithNoStepUser(t *testing.T) {
+	t.Helper()
+
+	f := newFake(toolStep("true"))
+	f.credentials = credentialFile
+	rc := config(t, f)
+
+	dir := t.TempDir()
+	calls := filepath.Join(dir, "calls")
+	child := filepath.Join(dir, "child")
+
+	if err := os.WriteFile(child, []byte("#!/bin/sh\necho \"$@\" >> '"+calls+"'\n"), 0o600); err != nil {
+		t.Fatalf("write the child: %v", err)
+	}
+
+	run.SetChildExe(rc.Config, child)
+	wantExit(t, rc, launcher.ExitOK)
+
+	if _, err := os.Stat(calls); err == nil {
+		t.Fatal("a run with no step user started a child")
+	}
+}
+
+// helperCallsWithNoCapability checks the refusal of a launcher without
+// CAP_SETUID.
+func helperCallsWithNoCapability(t *testing.T) {
+	t.Helper()
+
+	f := newFake(toolStep("true"))
+	f.credentials = credentialFile
+	rc, rec := stepUserRun(t, f, removeBody)
+
+	rc.Capabilities = func() (runner.CapabilitySets, error) {
+		sets := runner.StepUserCapabilities()
+		sets.Effective &^= uint64(1) << runner.CapSetuid
+
+		return sets, nil
+	}
+
+	wantExit(t, rc, launcher.ExitSandbox)
+
+	if got := rec.lines(t); len(got) != 0 {
+		t.Fatalf("calls = %q, want no child", got)
+	}
+
+	if !strings.Contains(rc.messages.String(), "capability CAP_SETUID is missing from the effective set.") {
+		t.Fatalf("messages = %q, want the reason of the missing capability", rc.messages.String())
+	}
+}
+
+// TestStepDirRemovedByChild proves that, with a step user, the removal of the
+// directory of a tool step runs in a child with the step credential and
+// removes the socket and the files. A real child runs the first row. In the
+// second row the child removal fails: no later step starts, and the reason is
+// the one text of ErrStepDirRemove.
+//
+// Removal test: ignore the error of the removal in the step loop, and the
+// reason of the phase is not the removal.
+func TestStepDirRemovedByChild(t *testing.T) {
+	t.Parallel()
+
+	t.Run("the child removes the directory", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFake(toolStep(`test -S "$DUSTPAN_HELPER_SOCKET" && echo "socket as $(id -u)"`))
+		rc, _ := stepUserRun(t, f, removeBody)
+
+		child := filepath.Join(rc.SecretsDir, "child")
+		if err := os.Link(os.Args[0], child); err != nil {
+			t.Skipf("the test binary cannot be linked: %v", err)
+		}
+
+		run.SetChildExe(rc.Config, child)
+		wantExit(t, rc, launcher.ExitOK)
+
+		if got := f.log("tool"); !strings.HasSuffix(got, "socket as 3000\n") {
+			t.Fatalf("log = %q, want the socket of the step user", got)
+		}
+
+		entries, err := os.ReadDir(rc.SecretsDir)
+		if err != nil || len(entries) != 2 {
+			t.Fatalf("memory volume = %v, %v, want the two children and no socket and no file left", entries, err)
+		}
+	})
+
+	t.Run("the child removal fails", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFake(step("first", "true"), step("second", "sh", "-c", "echo ran"))
+		rc, rec := stepUserRun(t, f, removeFailBody)
+
+		wantExit(t, rc, launcher.ExitSandbox)
+
+		if got := f.log("second"); strings.Contains(got, "ran") {
+			t.Fatalf("log of the second step = %q, want no process", got)
+		}
+
+		if f.finish == nil || f.finish.Succeeded || !strings.Contains(f.finish.Message, run.ErrStepDirRemove.Error()) {
+			t.Fatalf("finish = %+v, want the failure %q", f.finish, run.ErrStepDirRemove.Error())
+		}
+
+		got := rec.lines(t)
+		noSecond := !slices.ContainsFunc(got, func(l string) bool { return strings.HasSuffix(l, " s-1") })
+
+		if !has(got, "3000:3001 remove ") || !noSecond {
+			t.Fatalf("calls = %q, want the removal in a child and no directory for the second step", got)
+		}
+	})
 }
