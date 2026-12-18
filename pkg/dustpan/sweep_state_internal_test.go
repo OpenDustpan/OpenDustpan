@@ -181,6 +181,7 @@ func seedSweepTarget(t *testing.T, f sweepFixture) (namespace.Name, unmanaged.Sc
 			{Provider: "aws", Scope: "111111111111", Regions: nil},
 		},
 		Command: []string{"inventory-sweep"}, Every: 24 * time.Hour, Timeout: 0, Enabled: true,
+		ID: "",
 	}
 
 	err = f.store.UnmanagedScans().CreateTarget(ctx, target, fence, stateEntry(name))
@@ -191,7 +192,8 @@ func seedSweepTarget(t *testing.T, f sweepFixture) (namespace.Name, unmanaged.Sc
 	scan, err := f.store.UnmanagedScans().StartScan(ctx, unmanaged.Scan{
 		CreatedAt: now, EndedAt: time.Time{}, ID: "", Namespace: name, Target: "aws",
 		Kind: unmanaged.ScanCloud, Status: "", StartedBy: "", Reason: "", Scopes: nil,
-		Counts: zeroCounts(),
+		Counts:   zeroCounts(),
+		TargetID: "",
 	}, fence, stateEntry(name))
 	if err != nil {
 		t.Fatalf("start scan: %v", err)

@@ -840,6 +840,7 @@ func reportTarget() unmanaged.Target {
 		Namespace: "acme", Name: "aws", Pool: "sweepers",
 		Scopes:  []unmanaged.TargetScope{{Provider: "aws", Scope: "111111111111", Regions: nil}},
 		Command: []string{"inventory-sweep"}, Every: 24 * time.Hour, Timeout: 0, Enabled: true,
+		ID: "",
 	}
 }
 
@@ -1343,7 +1344,8 @@ func (b badIDScans) Scan(_ context.Context, _ namespace.Name, _ string) (unmanag
 		Scopes: []unmanaged.ReportScope{{
 			Provider: "aws", Scope: "111111111111", Error: "", Regions: nil, Complete: true,
 		}},
-		Counts: zeroCounts(),
+		Counts:   zeroCounts(),
+		TargetID: "",
 	}, nil
 }
 
@@ -1359,6 +1361,7 @@ func (b badIDScans) Targets(_ context.Context, _ namespace.Name) ([]unmanaged.Ta
 		Every:   24 * time.Hour,
 		Timeout: 0,
 		Enabled: true,
+		ID:      "",
 	}}, nil
 }
 

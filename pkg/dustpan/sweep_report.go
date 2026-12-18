@@ -728,9 +728,11 @@ func (s *sweepReportStore) targetOf(
 		return unmanaged.Target{}, fmt.Errorf("read the targets of the sweep: %w", err)
 	}
 
-	for _, t := range targets {
-		if t.Name == sweep.Target {
-			return t, nil
+	// A target that a person deleted and made again with the same name is
+	// another target: the sweep names its target by the stable ID.
+	for i := range targets {
+		if targets[i].ID == sweep.TargetID {
+			return targets[i], nil
 		}
 	}
 
