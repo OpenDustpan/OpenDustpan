@@ -4,6 +4,8 @@ This guide shows how to read and change the settings of an installation and of
 a namespace through the API. It also shows the refusals that you can get and the
 one request that helps with each of them.
 
+To try the commands on your machine, see [Start a local server for these guides](local-server.md).
+
 Each scope has one settings resource. The installation has one, and each
 namespace has one. The resource lists each setting that the scope declares, with
 its effective value, its source and its lock state. A change is a JSON merge

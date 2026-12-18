@@ -3,6 +3,8 @@
 This guide shows how to read the agent principal that the model connect
 request makes: the record of Dusty, its sponsors and its ceiling grants.
 
+To try the commands on your machine, see [Start a local server for these guides](local-server.md).
+
 A model connection makes Dusty as an agent principal. The connecting
 administrator is its creator and its first sponsor. Dusty holds the built-in
 role `agent-tools-read` on the installation and the built-in role `agent-tools`
