@@ -254,8 +254,8 @@ the same name, without regard to case, gets `409` with the code
 | `GET /api/server/principals/{id}/groups` | `server:read-principals` | `200`, the groups of a principal |
 
 A group has `id` (with the prefix `grp-`), `name`, `description`, `source`,
-`createdAt`, `updatedAt`, `memberCount`, `closedToIdentityProvider` and
-`protected`.
+`createdAt`, `updatedAt`, `memberCount`, `closedToIdentityProvider`,
+`protected` and `protectedBy`.
 
 `protected` is `true` when the group holds a sensitive action on the
 installation or on a principal of the installation through its own grants. A
@@ -269,6 +269,22 @@ the principal again. This classification is one of the
 [code rules](../reference/code-rules.md) that no grant, setting or
 administrator can change.
 
+`protectedBy` names one grant that makes the group protected, so that you
+can see why the group is protected:
+
+| Field | Value |
+| --- | --- |
+| `grantID` | The ID of the grant. Revoke it with `DELETE /api/server/grants/{id}`. |
+| `action` | The sensitive action that the grant gives. |
+| `object` | The object of the action: `@server` for the installation, or a principal of the installation. |
+| `actAs` | The IDs of the service principals that the group acts as to reach the holder of the grant, in order. It is empty when the group holds the grant itself. |
+
+`protectedBy` is `null` when the group is not protected. When several grants
+make the group protected, the server names the grant with the shortest
+`actAs` list, then the lowest grant ID. Revoke that grant and read the group
+again to see the next grant. After a write that the server stored, a failed
+check shows the group as protected with `protectedBy: null`.
+
 The server stores a new group before it checks whether the group is
 protected. A new group holds no grant, so it is not protected.
 
@@ -277,33 +293,42 @@ These actions are sensitive:
 | Action | Why it is sensitive |
 | --- | --- |
 | `installation:manage-gates` | Saves and deletes the gates, the access limits and the approval rules that act on every namespace. |
+| `installation:read-gates` | Reads the gates, the access limits, the approval rules and the decision records of every namespace. |
 | `installation:store-check` | Runs the deep check of the blob store, and writes throwaway objects in it. |
-| `server:backup` | Starts a backup, and reads the data of the installation. |
-| `server:delete-instance` | Deletes the version row of a server process. |
-| `server:maintenance` | Changes the installation between normal operation and maintenance mode. |
-| `server:manage-git-host` | Registers the Git host app of the installation, and maps its installations to namespaces. |
-| `server:manage-settings` | Changes the settings of the installation. |
-| `server:observe` | Reads the metrics of the installation. |
-| `server:restore` | Starts a restore, and replaces the data of the installation. |
-| `server:set-audit-chain` | Approves a change of the audit chain, on or off. |
+| `namespace:break-freeze` | Starts a job through an active change freeze. |
 | `namespace:manage-ip-allowlist` | Changes the addresses that can reach a namespace. |
+| `principal:manage-tokens` | Makes the tokens of a service principal, and so acts as that principal with its grants. |
+| `server:backup` | Starts a backup, and reads the data of the installation. |
 | `server:create-namespace` | Creates a namespace, and gives its creator the admin role on it. |
+| `server:delete-instance` | Deletes the version row of a server process. |
 | `server:disable-audit-chain` | Turns the audit chain off. |
+| `server:expire-grants` | Ends the grants that are past their end time. |
+| `server:expire-temporary-administrators` | Ends the temporary administrators whose time is over. |
+| `server:maintenance` | Changes the installation between normal operation and maintenance mode. |
 | `server:manage-access` | Gives roles on the installation. |
+| `server:manage-git-host` | Registers the Git host app of the installation, and maps its installations to namespaces. |
 | `server:manage-groups` | Creates groups, changes their members, and so changes who holds the grants of each group. |
 | `server:manage-principals` | Creates, changes and deletes principals. |
 | `server:manage-roles` | Defines the actions that a custom role gives. |
 | `server:manage-service-tokens` | Makes the tokens of a service principal, and so acts as that principal with its grants. No route declares it, and a stored role can hold it. |
+| `server:manage-settings` | Changes the settings of the installation. |
 | `server:manage-sign-in` | Changes the sign-in settings, and so who can sign in to the installation. |
 | `server:manage-token-policy` | Changes the token policy, and so how long a token works. |
 | `server:manage-tokens` | Revokes the personal tokens of other persons. |
+| `server:observe` | Reads the metrics of the installation. |
+| `server:prune-name-locks` | Deletes the expired name locks of the installation. |
+| `server:restore` | Starts a restore, and replaces the data of the installation. |
 | `server:restore-access` | Lets a restore replace the access tables, and so who has access. |
-| `principal:manage-tokens` | Makes the tokens of a service principal, and so acts as that principal with its grants. |
+| `server:set-audit-chain` | Approves a change of the audit chain, on or off. |
+| `server:sweep-agent-reveals` | Deletes the expired agent reveals of the installation. |
+| `server:sweep-artifacts` | Deletes the expired job artifacts of the installation. |
+| `server:sweep-blobs` | Deletes the expired blobs of the installation. |
+| `server:sweep-checkpoints` | Deletes the superseded checkpoints of the installation. |
 
 Each `server:read-*` action is not in the table:
 `server:read-principals`, `server:read-access`, `server:read-tokens`,
-`server:read-audit`, `server:read-settings`, `server:read-instances` and
-`server:read-git-host`. A read-only action cannot raise a privilege, so a
+`server:read-audit`, `server:read-settings`, `server:read-instances`,
+`server:read-git-host` and `server:read-first-administrator`. A read-only action cannot raise a privilege, so a
 group that holds one is not protected.
 
 The server shows the `protected` flag on the group list and the group read.

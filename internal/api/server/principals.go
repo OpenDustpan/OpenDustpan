@@ -131,6 +131,54 @@ type groupResponse struct {
 	// add members to the group.
 	ClosedToIdentityProvider bool `json:"closedToIdentityProvider"`
 	Protected                bool `json:"protected"`
+	// ProtectedBy names one grant that makes the group protected. It is null
+	// when the group is not protected, and when the server stored a write
+	// but could not check the group afterward: the group then shows as
+	// protected with no cause.
+	ProtectedBy *protectionCauseResponse `json:"protectedBy"`
+}
+
+// protectionCauseResponse is one grant that makes a group protected, on the
+// wire: the grant, the sensitive action that it gives and the object of the
+// action. ActAs holds the IDs of the service principals that the group acts
+// as to reach the grant, in order. It is empty when the group holds the
+// grant itself.
+//
+// Contract: never remove or rename these fields.
+type protectionCauseResponse struct {
+	GrantID string   `json:"grantID"`
+	Action  string   `json:"action"`
+	Object  string   `json:"object"`
+	ActAs   []string `json:"actAs"`
+}
+
+// protection is the protected flag of a group with the cause of the flag on
+// the wire. The cause is nil when the group is not protected, and when a
+// failed check of a stored group answers protected.
+type protection struct {
+	protected bool
+	cause     *protectionCauseResponse
+}
+
+// protectionOf returns the protected flag of the group of reach with its
+// cause. An error of the check returns the error and no flag.
+func protectionOf(ctx context.Context, reach access.Reach) (protection, error) {
+	var cause *protectionCauseResponse
+
+	protected, err := reach.ProtectedBy(ctx, func(grantID string, held access.HeldAction, actAs []string) {
+		if actAs == nil {
+			actAs = []string{}
+		}
+
+		cause = &protectionCauseResponse{
+			GrantID: grantID, Action: string(held.Action), Object: held.Object.String(), ActAs: actAs,
+		}
+	})
+	if err != nil {
+		return protection{protected: false, cause: nil}, err
+	}
+
+	return protection{protected: protected, cause: cause}, nil
 }
 
 // memberResponse is one member of a group on the wire.
@@ -354,8 +402,9 @@ func markTempAdminMembers(
 	return v
 }
 
-// groupOf returns one group on the wire with its protected flag.
-func groupOf(g principal.Group, protected bool) groupResponse {
+// groupOf returns one group on the wire with its protected flag and the
+// cause of the flag.
+func groupOf(g principal.Group, p protection) groupResponse {
 	return groupResponse{
 		ID:                       g.ID,
 		Name:                     g.Name,
@@ -365,7 +414,8 @@ func groupOf(g principal.Group, protected bool) groupResponse {
 		UpdatedAt:                wireTime(g.UpdatedAt),
 		MemberCount:              g.MemberCount,
 		ClosedToIdentityProvider: g.ClosedToIdentityProvider,
-		Protected:                protected,
+		Protected:                p.protected,
+		ProtectedBy:              p.cause,
 	}
 }
 
@@ -373,12 +423,17 @@ func groupOf(g principal.Group, protected bool) groupResponse {
 // failed check answers its error, so the route answers an error, never a
 // false flag.
 func (h *Handler) protectedGroupOf(ctx context.Context, g principal.Group) (groupResponse, error) {
-	protected, err := access.Protected(ctx, h.reach, g.ID)
+	reach, err := access.GroupReachOf(ctx, h.reach, g.ID)
 	if err != nil {
 		return groupResponse{}, err
 	}
 
-	return groupOf(g, protected), nil
+	p, err := protectionOf(ctx, reach)
+	if err != nil {
+		return groupResponse{}, err
+	}
+
+	return groupOf(g, p), nil
 }
 
 // storedGroupOf returns one stored group on the wire with its protected
@@ -392,7 +447,7 @@ func (h *Handler) storedGroupOf(ctx context.Context, g principal.Group) groupRes
 		h.logger.WarnContext(ctx, "the protected check of a stored group failed",
 			slog.String("group", g.ID), slog.String("cause", causeType(err)))
 
-		return groupOf(g, true)
+		return groupOf(g, protection{protected: true, cause: nil})
 	}
 
 	return body
@@ -410,9 +465,20 @@ func (h *Handler) protectedGroupsOf(
 		ids = append(ids, page.Items[i].ID)
 	}
 
-	flags, err := access.ProtectedGroups(ctx, h.reach, ids)
+	reaches, err := access.GroupReaches(ctx, h.reach, ids)
 	if err != nil {
 		return groupListResponse{}, err
+	}
+
+	flags := make(map[string]protection, len(reaches))
+
+	for id, reach := range reaches {
+		p, err := protectionOf(ctx, reach)
+		if err != nil {
+			return groupListResponse{}, fmt.Errorf("protected flag of group %q: %w", id, err)
+		}
+
+		flags[id] = p
 	}
 
 	return groupsWithFlags(page, flags)
@@ -420,7 +486,9 @@ func (h *Handler) protectedGroupsOf(
 
 // groupsWithFlags returns page on the wire with the flag of each group from
 // flags. A group with no flag answers an error, never a false flag.
-func groupsWithFlags(page principal.Page[principal.Group], flags map[string]bool) (groupListResponse, error) {
+func groupsWithFlags(
+	page principal.Page[principal.Group], flags map[string]protection,
+) (groupListResponse, error) {
 	out := groupListResponse{
 		Groups: make([]groupResponse, 0, len(page.Items)), NextCursor: page.NextCursor, Total: page.Total,
 	}
