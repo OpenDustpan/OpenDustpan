@@ -154,3 +154,6 @@ func ProbeWrapper(h *Handler, servesDamaged bool) http.HandlerFunc {
 
 // ProbePattern is the ServeMux pattern for ProbeWrapper.
 const ProbePattern = "GET " + jobPath
+
+// MaxRedactBody is the bound of the body of a redaction.
+const MaxRedactBody = int(maxRedactBody)

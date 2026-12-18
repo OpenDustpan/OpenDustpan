@@ -4484,6 +4484,7 @@
       "JobLogSubstitution": {
         "properties": {
           "match": {
+            "description": "The text to replace: 1 to 4096 bytes of UTF-8 text after the JSON decode. A JSON string holds only UTF-8 text, so a match cannot hold a byte that is not valid UTF-8. The server refuses a body with such a byte or with a lone surrogate escape (400, request.body-invalid). The server derives the limit of the body from the limits of the fields, so each request in those limits fits, also with each byte in a \\u escape.",
             "type": "string"
           }
         },
