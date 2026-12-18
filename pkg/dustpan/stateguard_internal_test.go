@@ -362,6 +362,29 @@ func TestSubjectRefusesAgentKind(t *testing.T) {
 	}
 }
 
+// TestSubjectRefusesARecordlessSubjectWithAPrincipalID proves that a
+// principal with no record whose subject has the form of a principal ID is
+// denied. The policy names it by its subject, so it could meet a limit or an
+// exemption that names the principal with that ID.
+func TestSubjectRefusesARecordlessSubjectWithAPrincipalID(t *testing.T) {
+	t.Parallel()
+
+	reads := &fakePrincipalReads{
+		record: principal.Principal{
+			CreatedAt: time.Time{}, UpdatedAt: time.Time{}, DisabledAt: time.Time{}, ID: "", Subject: "",
+			DisplayName: "", Kind: "", Source: "", Namespace: "", GroupCount: 0, BreakGlass: false,
+		},
+		recordErr: principal.ErrNotFound, groups: nil, groupsErr: nil, calls: 0,
+	}
+
+	s, err := principalSubjects{principals: reads}.Subject(
+		t.Context(), gatePrincipal(principal.IDPrefix+"alice", "", identity.CredentialAccessToken),
+	)
+	if !errors.Is(err, identity.ErrDenied) {
+		t.Fatalf("Subject() = %+v, %v, want %v", s, err, identity.ErrDenied)
+	}
+}
+
 // TestPrincipalSubjectsResolveTheRecordGroupsAndAuthentication proves the
 // reads of the principal record, its groups and the authentication time.
 func TestPrincipalSubjectsResolveTheRecordGroupsAndAuthentication(t *testing.T) {

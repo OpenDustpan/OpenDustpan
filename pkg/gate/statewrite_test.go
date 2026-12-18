@@ -57,6 +57,10 @@ func (swSubjects) Subject(_ context.Context, p identity.Principal) (gate.Subject
 	}
 
 	switch p.Subject {
+	case "recorded":
+		// A principal with a record: the policy names it by the ID of the
+		// record, never by its subject.
+		s.PrincipalID = "prn-recorded"
 	case "dusty":
 		// Supply a resolved gate fact, independent of credential issuance.
 		// Production does not give this fact yet: the subject source refuses an agent.
@@ -1369,5 +1373,37 @@ func (tc swDeletedCase) checkLimit(t *testing.T) {
 
 	if limited := errors.Is(err, gate.ErrLimited); limited == tc.reuse {
 		t.Fatalf("GuardStateWrite(deleted web) = %v, want ErrLimited only by the deleted unit's own limit", err)
+	}
+}
+
+// TestStateWriteGateNamesThePrincipalByID proves that a state write gate
+// meets a principal by the stable ID of its record. A gate that names the ID
+// stops the write, and a gate that names the subject meets no one.
+func TestStateWriteGateNamesThePrincipalByID(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, id string
+		stops    bool
+	}{
+		{"the ID of the record", "prn-recorded", true},
+		{"the subject", "recorded", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			e := newSWEnv(t, swUnits{collections: nil, labels: nil}, nil)
+			condition := `principal == OpenDustpan::Principal::"` + tc.id + `"`
+			e.putGate(t, newSWGate(atUnit, "who", condition, gate.OutcomeDeny, "not this principal"))
+
+			_, err := e.svc.GuardStateWrite(t.Context(), swWrite(t, "recorded", "web", gate.OperationLock))
+			if tc.stops && err == nil {
+				t.Fatal("GuardStateWrite() = nil, want a refusal: the gate names the ID of the principal")
+			}
+
+			if !tc.stops && err != nil {
+				t.Fatalf("GuardStateWrite() = %v, want nil: the gate names the subject, which meets no one", err)
+			}
+		})
 	}
 }

@@ -11,5 +11,5 @@ The Cedar request of an access limit and of a gate held the subject of the princ
 
 ## Risks
 
-- A limit that names a principal ID that no principal has matches no one, and the save does not refuse it. The gate service has no read of a principal by ID. This stays open.
+- A limit that names a principal ID that no principal has would match no one. The save refuses it with `gate.invalid`: the handler reads each principal ID of the text with `principal.Service.GetPrincipal`, as it reads each group ID. A stored row that no save wrote, for example from a restore, still matches no one at evaluation: the forbid holds for no principal, and an exemption exempts no principal.
 - Gates share the Cedar request, so a gate condition that names a group must name its ID too.

@@ -20,7 +20,7 @@ Evidence: the status comment of the issue names `principalSubjects.Subject` in `
 - The save of an access limit refuses a limit that names a group ID that no group has (`422`, `gate.invalid`). This closes the old fail-open: a name that no group holds named no one.
 - The guide of the state write gates says that a limit names a principal and a group by ID.
 
-Out of scope: a save check for a principal ID in a limit (the principal reader of the gate service has no read by ID; a limit that names an unknown principal ID matches no one), the other stored references that ADR 362 lists as follow-ups.
+The save refuses a limit that names a principal ID or a group ID that no record has. Out of scope: the other stored references that ADR 362 lists as follow-ups.
 
 Upgrade path: none. No tag shipped a limit text, so no stored limit needs a conversion (`internal/store/AGENTS.md`).
 

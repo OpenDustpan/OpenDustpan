@@ -27,3 +27,15 @@ If the text of an access limit names a group ID that no group has, then the serv
 #### Scenario: A name in place of an ID
 - **WHEN** a caller saves a limit that names a group by its name
 - **THEN** the server answers 422 with the code gate.invalid and stores nothing
+
+### Requirement: The save refuses a principal that does not exist
+
+If the text of an access limit names a principal ID that no principal has, then the server SHALL refuse the save with the status 422 and the code gate.invalid.
+
+#### Scenario: Unknown principal ID
+- **WHEN** a caller saves a limit that names a principal ID that no principal has
+- **THEN** the server answers 422 with the code gate.invalid and stores nothing
+
+#### Scenario: A subject in place of an ID
+- **WHEN** a caller saves a limit that names a principal by its subject
+- **THEN** the server answers 422 with the code gate.invalid and stores nothing

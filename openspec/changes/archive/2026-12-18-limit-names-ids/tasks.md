@@ -10,6 +10,7 @@
 - [x] 2.3 Compare group IDs in `limitgroups`; a rename lifts nothing.
 - [x] 2.4 Refuse an unknown group ID at the save of an access limit.
 - [x] 2.5 Update the guide of the state write gates.
+- [x] 2.6 Refuse an unknown principal ID at the save of an access limit.
 
 ## 3. Check
 

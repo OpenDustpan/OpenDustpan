@@ -2018,3 +2018,56 @@ func installationScopeOfThePath(t *testing.T) {
 		t.Fatalf("scope of a namespace object = %v, %v; want the scope of acme", got, err)
 	}
 }
+
+// TestAccessLimitNamesPrincipalsByExistingID proves that the save refuses a
+// limit that names a principal by an ID that no principal has, or by a
+// subject. A limit names a principal by the stable ID of its record, so such a
+// limit would name no one: an exemption or a forbid for that principal would
+// hold for nobody. A limit that names the ID of a principal that exists saves.
+func TestAccessLimitNamesPrincipalsByExistingID(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, principal string
+		status          int
+	}{
+		{"the subject of a principal", "limit-person", http.StatusUnprocessableEntity},
+		{"an ID that no principal has", "prn-missing", http.StatusUnprocessableEntity},
+		{"the ID of a principal that exists", "prn-limit-person", http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			st, h := newGateHandler(t, groupManagerGates())
+
+			at := time.UnixMilli(1_700_000_000_000).UTC()
+			prn := principal.Principal{
+				CreatedAt: at, UpdatedAt: at, ID: "prn-limit-person", Subject: "limit-person", DisplayName: "",
+				Kind: principal.KindPerson, Source: principal.SourceLocal, Namespace: "", GroupCount: 0,
+				BreakGlass: false, DisabledAt: time.Time{},
+			}
+
+			change := storetest.ServerChange(at, "principal:"+prn.ID)
+			if err := st.CreatePrincipal(t.Context(), prn, change); err != nil {
+				t.Fatalf("create the principal: %v", err)
+			}
+
+			item := gateBase + "acme/access-limits/limit"
+			policy := `{"policy":"forbid (principal, action, resource) unless { principal == ` +
+				`OpenDustpan::Principal::\"` + tc.principal + `\" };"}`
+
+			rec := saveAccessLimit(t, h, item, policy, noBootstrapAdmin)
+			wantStatus(t, rec, tc.status)
+
+			if tc.status == http.StatusOK {
+				return
+			}
+
+			if !strings.Contains(rec.Body.String(), `"errorCode":"gate.invalid"`) {
+				t.Errorf("body = %s, want the code gate.invalid", rec.Body.String())
+			}
+
+			wantStatus(t, serveGate(t, h, gateCall{http.MethodGet, item, "", ""}), http.StatusNotFound)
+		})
+	}
+}

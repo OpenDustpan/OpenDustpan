@@ -709,7 +709,40 @@ func (h *Handler) checkLimitGroups(
 		}
 	}
 
-	return h.limitGroupsExist(ctx, policy)
+	if err := h.limitGroupsExist(ctx, policy); err != nil {
+		return err
+	}
+
+	return h.limitPrincipalsExist(ctx, policy)
+}
+
+// limitPrincipalsExist checks that each principal that the text of an access
+// limit names by ID is a principal that exists. A limit names a principal by
+// the stable ID of its record, so an ID that no principal has would name no
+// one: an exemption or a forbid that was meant for a principal would hold for
+// nobody, and the save refuses it instead. It returns gate.ErrInvalid for such
+// an ID. A text that LimitPrincipalIDs refuses is not decided here: the save
+// below refuses it with its own error.
+func (h *Handler) limitPrincipalsExist(ctx context.Context, policy string) error {
+	ids, err := cedargo.LimitPrincipalIDs(policy)
+	if err != nil {
+		// Not decided here: the save below refuses the text with its own error.
+		ids = nil
+	}
+
+	for _, id := range ids {
+		_, getErr := h.principals.GetPrincipal(ctx, id)
+		if errors.Is(getErr, principal.ErrNotFound) {
+			return fmt.Errorf("%w: the access limit names the principal %q, and no principal has this ID",
+				gate.ErrInvalid, id)
+		}
+
+		if getErr != nil {
+			return fmt.Errorf("read the principal %q of the access limit: %w", id, getErr)
+		}
+	}
+
+	return nil
 }
 
 // limitGroupsExist checks that each group that the text of an access limit

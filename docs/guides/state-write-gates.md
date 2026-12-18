@@ -303,6 +303,8 @@ ID of the record, for example `OpenDustpan::Principal::"prn-..."` and
 `OpenDustpan::Group::"grp-..."`, never by a subject or a name. A principal that
 someone made again with the same subject has a new ID, so it does not meet a
 limit that names the old principal. A rename of a group changes no limit. The
+server refuses to save a limit that names a principal ID or a group ID that no
+record has, with the code `gate.invalid`. The
 server shows the ID of each principal and group in its API. The server knows the time of the last authentication only for a
 session. A session of a break-glass account is outside the access limits, and
 an access token of that account is not.

@@ -427,6 +427,19 @@ func (s principalSubjects) Subject(ctx context.Context, p identity.Principal) (g
 			)
 		}
 
+		// The policy names such a principal by its subject, and every other
+		// principal by the ID of its record. A subject with the form of a
+		// record ID could then meet a limit that names another principal, so
+		// it fails closed. Defense in depth: the server sets the subject of a
+		// principal with no record; this check stays so that a new source of
+		// such principals cannot take the ID of another principal.
+		if strings.HasPrefix(p.Subject, principal.IDPrefix) {
+			return gate.Subject{}, fmt.Errorf(
+				"%w: the principal %q has no record and a subject with the form of a principal ID",
+				identity.ErrDenied, p.Subject,
+			)
+		}
+
 		return gate.Subject{
 			ID: p.Subject, PrincipalID: "", GroupIDs: nil, Kind: kind, Credential: credential,
 			AuthAt: authAt(ctx, credential), BreakGlassAccount: false, Job: nil,
