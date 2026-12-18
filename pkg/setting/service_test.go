@@ -251,3 +251,29 @@ func TestChangeRefusesAKeyTwiceInOnePatch(t *testing.T) {
 		t.Fatalf("stored = %+v, %v; want nothing written", stored, loadErr)
 	}
 }
+
+func TestServiceSyncInherited(t *testing.T) {
+	t.Parallel()
+	svc, store := newService(t, nil)
+	item, err := svc.Effective(t.Context(), setting.InstallationScope(), settingtest.KeyEnabled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, value := range []string{"false", "true"} {
+		item.Value = value
+		if err := svc.SyncInherited(t.Context(), item); err != nil {
+			t.Fatal(err)
+		}
+		if store.inherited.digest != "unlocked" || store.inherited.revision != 0 {
+			t.Fatalf("unlocked state after value %d = %+v", i, store.inherited)
+		}
+	}
+	item.Locked = true
+	item.Value = "unknown"
+	if err := svc.SyncInherited(t.Context(), item); !errors.Is(err, setting.ErrInvalidValue) {
+		t.Fatalf("unknown switch = %v", err)
+	}
+	if store.inherited.digest != "unlocked" {
+		t.Fatal("stored an unknown switch")
+	}
+}

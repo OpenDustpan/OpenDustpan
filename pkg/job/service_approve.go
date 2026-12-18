@@ -348,13 +348,18 @@ func (s *service) approvalRequirements(ctx context.Context, j *Job, subject stri
 		return &DeniedError{Action: ActionJobApprove, Object: j.Spec.Unit, Err: err}
 	}
 
+	owners, err := s.approvalOwners(ctx, j.Spec.Unit, gates)
+	if err != nil {
+		return nil, denied(err)
+	}
+
 	var id string
-	if slices.ContainsFunc(gates, func(g Gate) bool { return len(g.Users) > 0 }) {
+	if slices.ContainsFunc(gates, func(g Gate) bool { return len(g.Users) > 0 }) ||
+		slices.ContainsFunc(owners, func(o ownerIDs) bool { return len(o.principals) > 0 }) {
 		if s.principals == nil {
 			return nil, denied(fmt.Errorf("%w: this server cannot read principal IDs", identity.ErrDenied))
 		}
 
-		var err error
 		id, err = s.principals.IDOf(ctx, subject)
 		if err != nil {
 			return nil, denied(fmt.Errorf("%w: read the ID of the approver: %w", identity.ErrDenied, err))
@@ -364,7 +369,7 @@ func (s *service) approvalRequirements(ctx context.Context, j *Job, subject stri
 	var holding []string
 
 	for i := range gates {
-		eligible, err := s.holdsApprover(ctx, &gates[i], subject, id)
+		eligible, err := s.holdsApprover(ctx, &gates[i], subject, id, owners[i])
 		if err != nil {
 			return nil, denied(err)
 		}
@@ -382,33 +387,48 @@ func (s *service) approvalRequirements(ctx context.Context, j *Job, subject stri
 	return holding, nil
 }
 
-// holdsApprover checks the union of named users and group members. A gate
-// without either restriction accepts any otherwise eligible approver.
-func (s *service) holdsApprover(ctx context.Context, g *Gate, subject, id string) (bool, error) {
-	// Defense in depth: a restored job can bypass the checks of the decider.
-	// Never treat an incomplete list of IDs as an unrestricted gate.
-	switch {
-	case len(g.UserIDs) != len(g.Users) || slices.Contains(g.UserIDs, ""):
-		return false, fmt.Errorf("%w: the gate has incomplete user IDs", identity.ErrDenied)
-	case len(g.GroupIDs) != len(g.Groups) || slices.Contains(g.GroupIDs, ""):
-		return false, fmt.Errorf("%w: the gate names groups with no group IDs", identity.ErrDenied)
+// holdsApprover checks the union of named users, group members and owners.
+func (s *service) holdsApprover(ctx context.Context, g *Gate, subject, id string, owners ownerIDs) (bool, error) {
+	if err := checkApproverIDs(g); err != nil {
+		return false, err
 	}
 
-	named := id != "" && slices.Contains(g.UserIDs, id)
-	if len(g.Groups) == 0 {
-		return len(g.Users) == 0 || named, nil
+	if len(g.Users) == 0 && len(g.Groups) == 0 && !g.UnitOwners {
+		return true, nil
+	}
+
+	member, err := s.approverInGroups(ctx, subject, g.GroupIDs)
+	if err != nil {
+		return false, err
+	}
+
+	owner, err := s.approverInGroups(ctx, subject, owners.groups)
+	if err != nil {
+		return false, err
+	}
+
+	named := id != "" && (slices.Contains(g.UserIDs, id) || slices.Contains(owners.principals, id))
+
+	return named || member || owner, nil
+}
+
+// Check configured groups and owner groups separately. Together the lists
+// can exceed the membership reader's limit.
+func (s *service) approverInGroups(ctx context.Context, subject string, ids []string) (bool, error) {
+	if len(ids) == 0 {
+		return false, nil
 	}
 
 	if s.groups == nil {
 		return false, fmt.Errorf("%w: this server cannot read group membership", identity.ErrDenied)
 	}
 
-	member, err := s.groups.MemberOfAny(ctx, subject, g.GroupIDs)
+	member, err := s.groups.MemberOfAny(ctx, subject, ids)
 	if err != nil {
 		return false, fmt.Errorf("%w: the group membership cannot be read: %w", identity.ErrDenied, err)
 	}
 
-	return named || member, nil
+	return member, nil
 }
 
 // requirementNames returns the names of gates for an error text, clipped.

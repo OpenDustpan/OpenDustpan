@@ -77,6 +77,7 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 	}
 
 	readers := NewJobApprovalReaders(principalStoreOf(cfg))
+	owners := NewJobOwnerReaders(cfg.namespaceStore, facts, principalStoreOf(cfg))
 	svcCfg := job.ServiceConfig{
 		Store: cfg.jobStore, Units: jobUnits{facts: facts}, Planner: newJobPlanner(cfg),
 		Executors: []job.Executor{executor}, Decider: decider,
@@ -89,6 +90,7 @@ func newJobService(svc services, cfg *settings) (job.Starter, error) {
 		RefProtected: nil,
 		Freezes:      freezes, Switches: nil, Now: cfg.now, NewID: nil,
 		Log: log, Approvers: &approvers, MaxPlanAge: 0, Groups: readers.Groups, Principals: readers.Principals,
+		Owners: owners.Owners, GroupNames: owners.GroupNames,
 		// The store of job logs: setJobArtifacts sets it.
 		Artifacts: nil,
 		// The same setting decides in the handler, the service and the store.

@@ -79,6 +79,10 @@ func TestPurposeKey(t *testing.T) {
 		}
 
 		is(t, zero.Verify(payload, make([]byte, 32)), session.ErrPurposeMAC)
+		// The zero key gives a nil MAC, and an empty MAC has the same
+		// length: only the check of the lengths refuses it.
+		is(t, zero.Verify(payload, nil), session.ErrPurposeMAC)
+		is(t, zero.Verify(payload, []byte{}), session.ErrPurposeMAC)
 	})
 
 	t.Run("AMACOf31Or33Bytes", func(t *testing.T) {

@@ -2575,6 +2575,8 @@ CREATE INDEX durable_operations_created ON durable_operations USING btree (creat
 
 CREATE INDEX durable_operations_open ON durable_operations USING btree (created_at_ms, id) WHERE (state = ANY (ARRAY['pending'::text, 'running'::text]));
 
+CREATE INDEX durable_operations_open_kind ON durable_operations USING btree (kind, created_at_ms, id) WHERE (state = ANY (ARRAY['pending'::text, 'running'::text]));
+
 CREATE INDEX forge_account_links_principal ON forge_account_links USING btree (principal_id);
 
 CREATE INDEX forge_link_requests_principal ON forge_link_requests USING btree (principal_id, expires_at_ms);

@@ -2,6 +2,8 @@
 
 A stack or a workspace stays in its namespace. The server has no action that moves it to another namespace.
 
+To try the commands on your machine, see [Start a local server for these guides](local-server.md).
+
 To move a stack or a workspace to another namespace, export it from the source namespace and import it into the target namespace.
 
 ## Before you move

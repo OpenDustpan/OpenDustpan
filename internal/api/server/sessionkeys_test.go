@@ -394,13 +394,18 @@ func sessionKeysRetireAllOn(t *testing.T) {
 	wantKeyCode(t, e.send(t, http.MethodPost, rotatePath, `{"reason":"compromise","retireAll":true}`),
 		http.StatusForbidden, "mfa.fresh-step-required")
 
+	// The handler checks the reason before the fresh step and before the
+	// ring, so only its own check gives this code.
+	wantKeyCode(t, e.send(t, http.MethodPost, rotatePath, `{"reason":" ","retireAll":true}`),
+		http.StatusBadRequest, "session.reason-required")
+
 	doc := e.read(t)
 	if len(doc.Keys) != 1 || doc.Keys[0].KeyID != first {
 		t.Fatalf("keys = %+v, want the ring unchanged", doc.Keys)
 	}
 
-	if len(failures(t, e.st)) != 1 {
-		t.Fatalf("failure entries = %+v, want 1", failures(t, e.st))
+	if len(failures(t, e.st)) != 2 {
+		t.Fatalf("failure entries = %+v, want 2", failures(t, e.st))
 	}
 }
 

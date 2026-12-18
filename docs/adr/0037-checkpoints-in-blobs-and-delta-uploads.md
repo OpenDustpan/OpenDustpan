@@ -13,6 +13,8 @@ Changed by:
 - ADR 151 changes decision 1: each checkpoint blob is sealed with the item
   key.
 - ADR 220 changes decision 2: the checkpoint blob key gets a namespace prefix.
+- ADR 281 changes decision 2: the key is `<sequence>-<attempt>`, one key for
+  each attempt, and the database row decides which write wins.
 
 ## Context
 

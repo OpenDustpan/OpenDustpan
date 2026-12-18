@@ -118,6 +118,7 @@ type ServerMetrics struct {
 	gitHost    *Counter
 	gitEvent   *Counter
 	claimSkip  *Counter
+	pollSkip   *Counter
 	mtlsRefuse *Counter
 }
 
@@ -182,6 +183,7 @@ func NewServerMetrics(version string, startedAt time.Time) *ServerMetrics {
 		gitHost:    newGitHostRefusedCounter(reg),
 		gitEvent:   newGitHostEventRejectedCounter(reg),
 		claimSkip:  newClaimPollSkippedCounter(reg),
+		pollSkip:   newPollSkippedJobsCounter(reg),
 		mtlsRefuse: newMtlsRefusedCounter(reg),
 	}
 
@@ -190,15 +192,18 @@ func NewServerMetrics(version string, startedAt time.Time) *ServerMetrics {
 	m.reloadOK.Set(1, []string{}...)
 
 	reg.NewGauge("dustpan_build_info", "Server build info.", []string{labelVersion}, maxBuildCount).Set(1, version)
+	registerProcessMetrics(reg, startedAt)
 
+	return m
+}
+
+func registerProcessMetrics(reg *Registry, startedAt time.Time) {
 	start := reg.NewGauge("dustpan_process_start_time_seconds", "Process start time in seconds.", nil, 1)
 	start.Set(float64(startedAt.Unix()), []string{}...)
 
 	reg.RegisterFunc("dustpan_go_goroutines", "Goroutine count.", Goroutines)
 	reg.RegisterFunc("dustpan_go_heap_bytes", "Live heap size in bytes.", HeapBytes)
 	reg.RegisterFunc("dustpan_go_gc_cycles_total", "Completed garbage collection cycles.", GCCycles)
-
-	return m
 }
 
 // Registry returns the registry that holds every family.
@@ -828,6 +833,20 @@ func (m *ServerMetrics) ObserveGitHostEventRejected(reason string) {
 	}
 
 	m.gitEvent.Inc(reason)
+}
+
+func newPollSkippedJobsCounter(reg *Registry) *Counter {
+	counter := reg.NewCounter("dustpan_runner_poll_skipped_jobs_total",
+		"Matching jobs beyond the candidate bound at each runner poll.", nil, 1)
+	counter.Add(0)
+	return counter
+}
+
+// AddRunnerPollSkippedJobs counts matching jobs beyond the poll bound.
+func (m *ServerMetrics) AddRunnerPollSkippedJobs(n int64) {
+	if m != nil && n > 0 {
+		m.pollSkip.Add(uint64(n))
+	}
 }
 
 // newClaimPollSkippedCounter creates dustpan_job_claim_poll_skipped_total in

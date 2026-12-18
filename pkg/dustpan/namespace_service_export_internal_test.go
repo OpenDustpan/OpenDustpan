@@ -116,3 +116,5 @@ func (f fixedAllowlists) NamespacesWithList(context.Context) ([]ipallow.NamedLis
 
 	return out, nil
 }
+
+func (fixedSettingStore) SyncInherited(context.Context, string) error { return nil }
