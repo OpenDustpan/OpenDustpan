@@ -1093,7 +1093,9 @@ func TestTokenWarningStep(t *testing.T) {
 
 	s := testServer(cfg.durableStore, "one")
 	s.tokens = tokens
-	err = s.configureTokenWarnings(cfg)
+	var workers assembleWorkersOut
+	err = workers.configureTokenWarnings(cfg, tokens)
+	s.tokenWarnings = workers.warnings
 	if err != nil || s.tokenWarnings == nil {
 		t.Fatal("missing token warning service")
 	}
@@ -1122,5 +1124,18 @@ func TestTokenWarningStep(t *testing.T) {
 	if err != nil || len(rows) != 2 ||
 		rows[0].Attributes["level"] != "soon" || rows[1].Attributes["level"] != "imminent" {
 		t.Fatal("expected one warning at each boundary")
+	}
+}
+
+func TestTokenWarningNeedsOwnerReader(t *testing.T) {
+	t.Parallel()
+	st := openScheduleChainStore(t)
+	cfg := defaultSettings()
+	cfg.durableStore, cfg.sinks.store = st.DurableOperations(), st.NotificationSinks()
+	cfg.namespaceStore = nil
+	var workers assembleWorkersOut
+	err := workers.configureTokenWarnings(cfg, new(accesstoken.Service))
+	if !errors.Is(err, errWarningOwner) || workers.warnings != nil {
+		t.Fatal("warning worker configured without an owner reader")
 	}
 }

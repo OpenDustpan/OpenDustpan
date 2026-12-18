@@ -25,6 +25,7 @@ var errRead = errors.New("private-canary")
 
 type source struct {
 	notify.Outbox
+
 	listed, current accesstoken.Token
 	owner           principal.Principal
 	now             time.Time
@@ -119,6 +120,8 @@ func (f *source) Notification(_ context.Context, scope notify.Scope, id string) 
 				row.Scope = notify.NewNamespaceScope("ns-other", "other")
 			case "row key":
 				row.DedupeKey = "other"
+			default:
+				// Return the stored row unchanged.
 			}
 
 			return row, nil
@@ -149,37 +152,49 @@ func TestTokenWarningsDue(t *testing.T) {
 		left  time.Duration
 		level string
 	}{
-		{20 * day, ""}, {14*day + time.Millisecond, ""}, {14 * day, "soon"}, {13 * day, "soon"},
-		{3*day + time.Millisecond, "soon"}, {3 * day, "imminent"}, {2 * day, "imminent"},
-		{time.Millisecond, "imminent"}, {0, ""}, {-time.Millisecond, ""},
+		{20 * day, ""},
+		{14*day + time.Millisecond, ""},
+		{14 * day, "soon"},
+		{13 * day, "soon"},
+		{3*day + time.Millisecond, "soon"},
+		{3 * day, "imminent"},
+		{2 * day, "imminent"},
+		{time.Millisecond, "imminent"},
+		{0, ""},
+		{-time.Millisecond, ""},
 	} {
 		t.Run(tc.left.String(), func(t *testing.T) {
 			t.Parallel()
 
-			f := fixture()
-			f.current.ExpiresAt = f.now.Add(tc.left)
-			f.listed = f.current
-			count, err := f.service(t).Run(t.Context())
-			if err != nil || count != len(f.rows) {
-				t.Fatal("wrong count or error")
-			}
-
-			if tc.level == "" {
-				if count != 0 || f.gets != 0 || f.reads != 0 {
-					t.Fatal("read or appended for a token outside the warning period")
-				}
-
-				return
-			}
-
-			if count != 1 || f.rows[0].Attributes["level"] != tc.level {
-				t.Fatal("wrong level")
-			}
-
-			if (tc.level == "imminent") != (f.rows[0].Severity == notify.SeverityCritical) {
-				t.Fatal("wrong severity")
-			}
+			checkDue(t, tc.left, tc.level)
 		})
+	}
+}
+
+func checkDue(t *testing.T, left time.Duration, level string) {
+	t.Helper()
+	f := fixture()
+	f.current.ExpiresAt = f.now.Add(left)
+	f.listed = f.current
+	count, err := f.service(t).Run(t.Context())
+	if err != nil || count != len(f.rows) {
+		t.Fatal("wrong count or error")
+	}
+
+	if level == "" {
+		if count != 0 || f.gets != 0 || f.reads != 0 {
+			t.Fatal("read or appended for a token outside the warning period")
+		}
+
+		return
+	}
+
+	if count != 1 || f.rows[0].Attributes["level"] != level {
+		t.Fatal("wrong level")
+	}
+
+	if (level == "imminent") != (f.rows[0].Severity == notify.SeverityCritical) {
+		t.Fatal("wrong severity")
 	}
 }
 
@@ -289,7 +304,6 @@ func TestTokenWarningFields(t *testing.T) {
 func checkMetadata(t *testing.T, n *notify.Notification, f *source) {
 	t.Helper()
 
-	key := "tok-test:soon:" + strconv.FormatInt(f.current.ExpiresAt.UnixMilli(), 10)
 	if n.Type != notify.TokenExpiryWarning || n.Scope != notify.ServerScope() || n.Subject != history.ServerSubject {
 		t.Fatal("wrong warning type, scope or subject")
 	}
@@ -298,6 +312,12 @@ func checkMetadata(t *testing.T, n *notify.Notification, f *source) {
 		t.Fatal("unexpected notification ID")
 	}
 
+	checkEnvelope(t, n, f)
+}
+
+func checkEnvelope(t *testing.T, n *notify.Notification, f *source) {
+	t.Helper()
+	key := "tok-test:soon:" + strconv.FormatInt(f.current.ExpiresAt.UnixMilli(), 10)
 	if n.Object != notify.NotificationsObject(n.Scope) || n.ObjectID != "" || n.Agent != "" || len(n.Links) != 0 ||
 		n.Summary != "A personal access token expires soon." || n.Severity != notify.SeverityWarning ||
 		n.At != f.now || n.Sequence != 0 || n.DedupeKey != key {

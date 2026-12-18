@@ -132,7 +132,7 @@ const (
 	// BreakGlassDisabled reports a stored break-glass disable to scope administrators.
 	BreakGlassDisabled Type = "break-glass.disabled"
 	// TokenExpiryWarning is a personal notice for the owner of an access token.
-	TokenExpiryWarning Type = "token.expiry-warning"
+	TokenExpiryWarning = Type("token.expiry-warning")
 	// SinkTest is the fixed message of the test route of a sink. A person
 	// sends it to check a sink. It reports no event.
 	SinkTest Type = "sink.test"

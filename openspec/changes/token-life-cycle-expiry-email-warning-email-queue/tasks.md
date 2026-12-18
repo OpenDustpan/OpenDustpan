@@ -5,8 +5,12 @@
 
 The dispatcher has a stub for `ContactsOf` that returns no contacts.
 It routes subscriptions only. Personal delivery and SMTP remain blocked.
-The tests below were added first. The workspace lacks a Go toolchain, so
-the test runs and the implementation checks remain unverified.
+The local race tests cover the warning job on SQLite, the notification
+service and dispatcher, and concurrent warning insertion on both stores.
+The token and owner reads are separate from the outbox write. A change
+between the final read and the write can leave a stale private warning.
+No subscription receives these notifications. A future personal sender
+must recheck the token and owner before sending.
 
 ## 1. Failing tests first
 
@@ -19,8 +23,8 @@ the test runs and the implementation checks remain unverified.
 
 ## 2. Implementation
 
-- [ ] 2.1 Add the NEW constant `TokenExpiryWarning` to the catalog in pkg/notify/notify.go and to `Types()`. Check: `go test ./pkg/notify/...` passes.
-- [ ] 2.2 Add `internal/tokenwarnsvc` with the contract of the design, the NEW file `internal/tokenwarnsvc/leak_test.go` and the constructor that checks the ports. Check: `go test ./internal/tokenwarnsvc/...` passes.
+- [x] 2.1 Add the NEW constant `TokenExpiryWarning` to the catalog in pkg/notify/notify.go and to `Types()`. Check: `go test ./pkg/notify/...` passes.
+- [x] 2.2 Add `internal/tokenwarnsvc` with the contract of the design, the NEW file `internal/tokenwarnsvc/leak_test.go` and the constructor that checks the ports. Check: `go test ./internal/tokenwarnsvc/...` passes.
 - [ ] 2.3 Add the durable schedule kind and its job next to `kindInactivity` in pkg/dustpan/schedules.go (:57, :85, :172), and wire the service in `pkg/dustpan`. Check: `go test ./pkg/dustpan/...` passes.
 
 ## 3. Side effects (computed from main)

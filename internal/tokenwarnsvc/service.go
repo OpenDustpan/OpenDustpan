@@ -21,13 +21,13 @@ import (
 
 // TokenLister reads pages and checks the current row before each append.
 type TokenLister interface {
-	List(context.Context, accesstoken.PageRequest) (accesstoken.Page, error)
-	Get(context.Context, string) (accesstoken.Token, error)
+	List(ctx context.Context, req accesstoken.PageRequest) (accesstoken.Page, error)
+	Get(ctx context.Context, id string) (accesstoken.Token, error)
 }
 
 // OwnerReader returns principal.ErrNotFound for a deleted owner.
 type OwnerReader interface {
-	GetPrincipal(context.Context, string) (principal.Principal, error)
+	GetPrincipal(ctx context.Context, id string) (principal.Principal, error)
 }
 
 // Config holds the dependencies of the hourly job. The outbox must also
@@ -152,7 +152,8 @@ func (s *Service) enabled(ctx context.Context, id string) (bool, error) {
 		return false, errOwner
 	}
 
-	if err != nil || p.ID != id || p.Kind != principal.KindPerson || p.Namespace != "" || !p.DisabledAt.IsZero() {
+	if errors.Is(err, principal.ErrNotFound) || p.ID != id || p.Kind != principal.KindPerson || p.Namespace != "" ||
+		!p.DisabledAt.IsZero() {
 		s.cfg.Logger.InfoContext(ctx, "Skipped a token warning for an unavailable owner.", slog.Int("skipped", 1))
 
 		return false, nil

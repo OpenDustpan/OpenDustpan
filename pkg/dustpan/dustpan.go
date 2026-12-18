@@ -1233,14 +1233,13 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		return nil, err
 	}
 
-	flushDenials := workers.flush
 	reconciler := workers.reconciler
 	artifactSweeper := workers.sweeper
 
 	started := newStartState()
 
 	srv := &Server{
-		flushDenials: flushDenials,
+		flushDenials: workers.flush,
 		handler:      withStartGate(handlers.served, started, cfg.logger),
 		started:      started,
 		ungated:      handlers.ungated, mounted: &mount, root: handlers.root, manualLocks: svc.manualLocks,
@@ -1278,11 +1277,7 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		components: cfg.components, nameLocks: nameLocksOf(cfg), closeBuiltin: nil,
 		recordPrune: recordPrunerOf(cfg), recordPruneEvery: decisionRecordPruneEvery,
 		watch: cfg.watch, auditChainEvery: cfg.auditChainInterval, stateWrite: newStateWriteStart(cfg, svc),
-		notifyDispatcher: workers.notifier,
-		tokenWarnings:    nil,
-	}
-	if warnErr := srv.configureTokenWarnings(cfg); warnErr != nil {
-		return nil, warnErr
+		notifyDispatcher: workers.notifier, tokenWarnings: workers.warnings,
 	}
 
 	cfg.watch.attach(srv, observed.Registry())
@@ -1291,13 +1286,14 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 }
 
 // assembleWorkersOut holds the background workers of assemble: the denial
-// flusher, the job reconciler with its artifact sweeper, and the notification
-// dispatcher.
+// flusher, the job reconciler with its artifact sweeper, the token warning
+// service and the notification dispatcher.
 type assembleWorkersOut struct {
 	flush      func(context.Context)
 	reconciler *job.Reconciler
 	sweeper    *job.ArtifactSweeper
 	notifier   notifyRunner
+	warnings   *tokenwarnsvc.Service
 }
 
 // assembleWorkers starts the background flushers and sweepers of assemble:
@@ -1315,7 +1311,16 @@ func assembleWorkers(
 		return assembleWorkersOut{}, err
 	}
 
-	out := assembleWorkersOut{flush: flushDenials, reconciler: reconciler, sweeper: artifactSweeper, notifier: nil}
+	out := assembleWorkersOut{
+		warnings:   nil,
+		flush:      flushDenials,
+		reconciler: reconciler,
+		sweeper:    artifactSweeper,
+		notifier:   nil,
+	}
+	if warnErr := out.configureTokenWarnings(cfg, svc.tokens); warnErr != nil {
+		return assembleWorkersOut{}, warnErr
+	}
 
 	dispatcher, started, err := newNotifyWorker(cfg, svc, observed)
 	if err != nil {
