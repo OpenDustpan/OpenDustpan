@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1241,5 +1242,94 @@ func TestHostCreateRefusesAStoredLimitOutsideTheRange(t *testing.T) {
 
 	if failures != 1 {
 		t.Fatalf("failure entries = %d, want 1", failures)
+	}
+}
+
+// errRestoreRead is the read failure of restoreHostStore.
+var errRestoreRead = errors.New("restore read failed")
+
+// restoreHostStore reports the running restores ids, or the read error err,
+// and counts each list of temporary administrators: the sweep of the host
+// command starts with that list.
+type restoreHostStore struct {
+	store
+
+	err   error
+	swept *atomic.Int32
+	ids   []string
+}
+
+// RunningRestores implements accesstoken.RunningRestoreReader with the fixed
+// answer.
+func (s restoreHostStore) RunningRestores(context.Context) ([]string, error) {
+	return s.ids, s.err
+}
+
+// ListTempAdmins implements tempadmin.Store and counts the call.
+func (s restoreHostStore) ListTempAdmins(ctx context.Context) ([]tempadmin.TempAdmin, error) {
+	s.swept.Add(1)
+
+	return s.store.ListTempAdmins(ctx)
+}
+
+// TestHostRefusesDuringRestore proves the check of the host command with no
+// help from the issuer or the store: while a restore runs, or when the
+// restores cannot be read, the command refuses before its sweep writes
+// anything, and the refusal names the step that helps.
+//
+// Mutation: remove the call of refuseHostDuringRestore in createTempAdmin.
+// The sweep then lists the records, and both cases fail.
+func TestHostRefusesDuringRestore(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		want     error
+		name     string
+		wantText string
+		ids      []string
+		readErr  error
+	}{
+		{
+			name:     "a running restore",
+			ids:      []string{"rst-1"},
+			readErr:  nil,
+			want:     accesstoken.ErrRestoreRunning,
+			wantText: "rst-1: wait until the restore ends, then run the command again",
+		},
+		{
+			name: "a failed read of the restores", ids: nil, readErr: errRestoreRead,
+			want: errRestoreRead, wantText: "read running restores",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx := t.Context()
+
+			st, err := openStore(ctx, hostTestDB(t), slog.New(slog.DiscardHandler), openMigrate, "")
+			if err != nil {
+				t.Fatalf("open store: %v", err)
+			}
+
+			t.Cleanup(st.close)
+
+			swept := new(atomic.Int32)
+			reporting := restoreHostStore{store: st, err: tc.readErr, swept: swept, ids: tc.ids}
+
+			_, err = createTempAdmin(ctx, reporting, aliceInput(), io.Discard)
+			if !errors.Is(err, tc.want) || !strings.Contains(err.Error(), tc.wantText) {
+				t.Fatalf("host run: err = %v, want %v with %q", err, tc.want, tc.wantText)
+			}
+
+			if n := swept.Load(); n != 0 {
+				t.Fatalf("sweep ran %d times before the refusal, want 0", n)
+			}
+
+			if _, getErr := st.GetPrincipalBySubject(ctx, "alice"); !errors.Is(getErr, principal.ErrNotFound) {
+				t.Fatalf("person after a refused run: err = %v, want principal.ErrNotFound", getErr)
+			}
+		})
 	}
 }

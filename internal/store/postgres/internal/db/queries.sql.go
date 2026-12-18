@@ -1923,6 +1923,27 @@ func (q *Queries) CountLiveCollectionMembers(ctx context.Context, arg CountLiveC
 	return count, err
 }
 
+const countLiveInventoryUnit = `-- name: CountLiveInventoryUnit :one
+SELECT count(*) FROM inventory
+WHERE namespace = $1 AND tool = $2 AND unit_id = $3
+`
+
+type CountLiveInventoryUnitParams struct {
+	Namespace string
+	Tool      string
+	UnitID    string
+}
+
+// Counts the live entries of one unit by its stable ID. A soft delete removes
+// the entry in its own transaction, so a save under the namespace fence reads
+// the answer of the last delete.
+func (q *Queries) CountLiveInventoryUnit(ctx context.Context, arg CountLiveInventoryUnitParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countLiveInventoryUnit, arg.Namespace, arg.Tool, arg.UnitID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countLivePasskeys = `-- name: CountLivePasskeys :one
 SELECT COUNT(*) FROM passkeys WHERE principal_id = $1 AND suspended_at_ms = 0
 `
@@ -2983,11 +3004,11 @@ func (q *Queries) CountWorkspacePage(ctx context.Context, arg CountWorkspacePage
 
 const createAccessToken = `-- name: CreateAccessToken :execrows
 
-INSERT INTO access_tokens (id, principal_id, name, kind, digest, created_at_ms, expires_at_ms, created_by, maker_id)
+INSERT INTO access_tokens (id, principal_id, name, kind, digest, created_at_ms, expires_at_ms, created_by, maker_id, ip_allowlist)
 SELECT $1, p.id, $2, $3, $4,
-  $5, $6, $7, $8
+  $5, $6, $7, $8, $9
 FROM principals p
-WHERE p.id = $9 AND p.deleted_at_ms IS NULL
+WHERE p.id = $10 AND p.deleted_at_ms IS NULL
 ON CONFLICT DO NOTHING
 `
 
@@ -3000,6 +3021,7 @@ type CreateAccessTokenParams struct {
 	ExpiresAtMs int64
 	CreatedBy   string
 	MakerID     string
+	IpAllowlist string
 	PrincipalID string
 }
 
@@ -3014,6 +3036,7 @@ func (q *Queries) CreateAccessToken(ctx context.Context, arg CreateAccessTokenPa
 		arg.ExpiresAtMs,
 		arg.CreatedBy,
 		arg.MakerID,
+		arg.IpAllowlist,
 		arg.PrincipalID,
 	)
 	if err != nil {
@@ -7208,7 +7231,7 @@ func (q *Queries) GateUnitCollection(ctx context.Context, arg GateUnitCollection
 }
 
 const getAccessToken = `-- name: GetAccessToken :one
-SELECT id, principal_id, name, kind, created_at_ms, expires_at_ms, last_used_at_ms, revoked_at_ms, replaced_by, created_by, maker_id, disabled_at_ms
+SELECT id, principal_id, name, kind, created_at_ms, expires_at_ms, last_used_at_ms, revoked_at_ms, replaced_by, created_by, maker_id, disabled_at_ms, ip_allowlist
 FROM access_tokens WHERE id = $1
 `
 
@@ -7225,6 +7248,7 @@ type GetAccessTokenRow struct {
 	CreatedBy    string
 	MakerID      string
 	DisabledAtMs pgtype.Int8
+	IpAllowlist  string
 }
 
 func (q *Queries) GetAccessToken(ctx context.Context, id string) (GetAccessTokenRow, error) {
@@ -7243,13 +7267,14 @@ func (q *Queries) GetAccessToken(ctx context.Context, id string) (GetAccessToken
 		&i.CreatedBy,
 		&i.MakerID,
 		&i.DisabledAtMs,
+		&i.IpAllowlist,
 	)
 	return i, err
 }
 
 const getAccessTokenByDigest = `-- name: GetAccessTokenByDigest :one
 SELECT t.id, t.principal_id, t.name, t.kind, t.digest, t.created_at_ms, t.expires_at_ms, t.last_used_at_ms,
-  t.revoked_at_ms, t.replaced_by, t.created_by, t.maker_id, t.disabled_at_ms, p.subject, p.display_name, p.kind AS principal_kind,
+  t.revoked_at_ms, t.replaced_by, t.created_by, t.maker_id, t.disabled_at_ms, t.ip_allowlist, p.subject, p.display_name, p.kind AS principal_kind,
   p.disabled_at_ms AS principal_disabled_at_ms, p.break_glass AS principal_break_glass,
   GREATEST(p.created_at_ms, p.last_active_at_ms, COALESCE(p.last_sign_in_at_ms, 0), COALESCE((
     SELECT MAX(GREATEST(o.created_at_ms, COALESCE(o.last_used_at_ms, 0))) FROM access_tokens o WHERE o.principal_id = p.id
@@ -7280,6 +7305,7 @@ type GetAccessTokenByDigestRow struct {
 	CreatedBy                string
 	MakerID                  string
 	DisabledAtMs             pgtype.Int8
+	IpAllowlist              string
 	Subject                  string
 	DisplayName              string
 	PrincipalKind            string
@@ -7317,6 +7343,7 @@ func (q *Queries) GetAccessTokenByDigest(ctx context.Context, digest string) (Ge
 		&i.CreatedBy,
 		&i.MakerID,
 		&i.DisabledAtMs,
+		&i.IpAllowlist,
 		&i.Subject,
 		&i.DisplayName,
 		&i.PrincipalKind,
@@ -10971,6 +10998,31 @@ func (q *Queries) GetPrincipalBySubject(ctx context.Context, subject string) (Ge
 	return i, err
 }
 
+const getPrincipalDisableTarget = `-- name: GetPrincipalDisableTarget :one
+SELECT kind, source, namespace_id, break_glass FROM principals
+WHERE id = $1 AND deleted_at_ms IS NULL FOR UPDATE
+`
+
+type GetPrincipalDisableTargetRow struct {
+	Kind        string
+	Source      string
+	NamespaceID pgtype.Text
+	BreakGlass  bool
+}
+
+// Read the stored namespace ID before a disable. Never infer the scope from a label.
+func (q *Queries) GetPrincipalDisableTarget(ctx context.Context, id string) (GetPrincipalDisableTargetRow, error) {
+	row := q.db.QueryRow(ctx, getPrincipalDisableTarget, id)
+	var i GetPrincipalDisableTargetRow
+	err := row.Scan(
+		&i.Kind,
+		&i.Source,
+		&i.NamespaceID,
+		&i.BreakGlass,
+	)
+	return i, err
+}
+
 const getPrincipalNamespace = `-- name: GetPrincipalNamespace :one
 SELECT (CASE WHEN principals.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = principals.namespace_id) END)::text AS namespace FROM principals WHERE principals.id = $1 AND principals.deleted_at_ms IS NULL
 `
@@ -12020,6 +12072,46 @@ func (q *Queries) GetSecretKey(ctx context.Context, arg GetSecretKeyParams) (Sec
 	return i, err
 }
 
+const getSecretKeys = `-- name: GetSecretKeys :many
+SELECT namespace, stack_id, wrapper_id, ciphertext, created_at_ms
+FROM secret_keys
+WHERE namespace = ANY($1::text[]) AND stack_id = ANY($2::text[])
+`
+
+type GetSecretKeysParams struct {
+	Namespaces []string
+	StackIds   []string
+}
+
+// One read of the keys of many scopes. The statement matches the namespaces
+// and the stack IDs independently, so it can return a key of a pair that no
+// caller asked for. The caller keeps the rows of its own scopes.
+func (q *Queries) GetSecretKeys(ctx context.Context, arg GetSecretKeysParams) ([]SecretKey, error) {
+	rows, err := q.db.Query(ctx, getSecretKeys, arg.Namespaces, arg.StackIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SecretKey
+	for rows.Next() {
+		var i SecretKey
+		if err := rows.Scan(
+			&i.Namespace,
+			&i.StackID,
+			&i.WrapperID,
+			&i.Ciphertext,
+			&i.CreatedAtMs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getSelfServiceBlueprintDraft = `-- name: GetSelfServiceBlueprintDraft :one
 SELECT b.draft_version, b.draft_json
 FROM self_service_blueprints AS b
@@ -12625,6 +12717,64 @@ func (q *Queries) GetStateVersion(ctx context.Context, id string) (StateVersion,
 		&i.ClaimID,
 	)
 	return i, err
+}
+
+const getStateVersions = `-- name: GetStateVersions :many
+SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
+       force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
+       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size,
+       parent_version_id, base_version_id, claim_id
+FROM state_versions
+WHERE id = ANY($1::text[])
+`
+
+func (q *Queries) GetStateVersions(ctx context.Context, ids []string) ([]StateVersion, error) {
+	rows, err := q.db.Query(ctx, getStateVersions, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []StateVersion
+	for rows.Next() {
+		var i StateVersion
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.Status,
+			&i.Serial,
+			&i.Lineage,
+			&i.Md5,
+			&i.Size,
+			&i.ContentKey,
+			&i.Outputs,
+			&i.Force,
+			&i.UploadDigest,
+			&i.UploadExpiresAtMs,
+			&i.Holder,
+			&i.LockID,
+			&i.CreatedAtMs,
+			&i.FinalizedAtMs,
+			&i.RestoredFrom,
+			&i.Sealed,
+			&i.SensitiveMarks,
+			&i.FencedBy,
+			&i.UnlockedWrite,
+			&i.OriginJob,
+			&i.ClientEncrypted,
+			&i.ReceivedMd5,
+			&i.ReceivedSize,
+			&i.ParentVersionID,
+			&i.BaseVersionID,
+			&i.ClaimID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const getStoreCheck = `-- name: GetStoreCheck :one
@@ -16727,22 +16877,30 @@ func (q *Queries) InsertWorkspaceClaim(ctx context.Context, arg InsertWorkspaceC
 }
 
 const insertWorkspaceClaimTouch = `-- name: InsertWorkspaceClaimTouch :exec
-INSERT INTO workspace_claim_touches (workspace_id, seq, version_id, addresses)
+INSERT INTO workspace_claim_touches (workspace_id, seq, version_id, addresses, finalized_at_ms, all_addresses)
 VALUES (
     $1,
     (SELECT COALESCE(MAX(t.seq), 0) + 1 FROM workspace_claim_touches AS t WHERE t.workspace_id = $1),
-    $2, $3
+    $2, $3, $4, $5
 )
 `
 
 type InsertWorkspaceClaimTouchParams struct {
-	WorkspaceID string
-	VersionID   string
-	Addresses   string
+	WorkspaceID   string
+	VersionID     string
+	Addresses     string
+	FinalizedAtMs int64
+	AllAddresses  bool
 }
 
 func (q *Queries) InsertWorkspaceClaimTouch(ctx context.Context, arg InsertWorkspaceClaimTouchParams) error {
-	_, err := q.db.Exec(ctx, insertWorkspaceClaimTouch, arg.WorkspaceID, arg.VersionID, arg.Addresses)
+	_, err := q.db.Exec(ctx, insertWorkspaceClaimTouch,
+		arg.WorkspaceID,
+		arg.VersionID,
+		arg.Addresses,
+		arg.FinalizedAtMs,
+		arg.AllAddresses,
+	)
 	return err
 }
 
@@ -17112,7 +17270,7 @@ func (q *Queries) LatestWorkspaceStateFinalize(ctx context.Context, workspaceID 
 }
 
 const listAccessTokens = `-- name: ListAccessTokens :many
-SELECT id, principal_id, name, kind, created_at_ms, expires_at_ms, last_used_at_ms, revoked_at_ms, replaced_by, created_by, maker_id, disabled_at_ms
+SELECT id, principal_id, name, kind, created_at_ms, expires_at_ms, last_used_at_ms, revoked_at_ms, replaced_by, created_by, maker_id, disabled_at_ms, ip_allowlist
 FROM access_tokens
 WHERE ($1::text = '' OR principal_id = $1::text)
   AND ($2::bigint = 0
@@ -17150,6 +17308,7 @@ type ListAccessTokensRow struct {
 	CreatedBy    string
 	MakerID      string
 	DisabledAtMs pgtype.Int8
+	IpAllowlist  string
 }
 
 func (q *Queries) ListAccessTokens(ctx context.Context, arg ListAccessTokensParams) ([]ListAccessTokensRow, error) {
@@ -17183,6 +17342,7 @@ func (q *Queries) ListAccessTokens(ctx context.Context, arg ListAccessTokensPara
 			&i.CreatedBy,
 			&i.MakerID,
 			&i.DisabledAtMs,
+			&i.IpAllowlist,
 		); err != nil {
 			return nil, err
 		}
@@ -17194,28 +17354,30 @@ func (q *Queries) ListAccessTokens(ctx context.Context, arg ListAccessTokensPara
 	return items, nil
 }
 
-const listActiveGroupNamesOfPrincipal = `-- name: ListActiveGroupNamesOfPrincipal :many
-SELECT g.name
+const listActiveGroupIDsOfPrincipal = `-- name: ListActiveGroupIDsOfPrincipal :many
+SELECT g.id
 FROM group_members m JOIN principal_groups g ON g.id = m.group_id
 WHERE m.principal_id = $1 AND m.removed_at_ms IS NULL
   AND m.state = 'active' AND g.deleted_at_ms IS NULL
-GROUP BY g.name, g.name_key
+GROUP BY g.id, g.name_key
 ORDER BY g.name_key COLLATE "C"
 `
 
-func (q *Queries) ListActiveGroupNamesOfPrincipal(ctx context.Context, principalID string) ([]string, error) {
-	rows, err := q.db.Query(ctx, listActiveGroupNamesOfPrincipal, principalID)
+// The IDs, not the names: a policy names a group by its stable ID. The order is
+// the order of the names, so that a read is stable.
+func (q *Queries) ListActiveGroupIDsOfPrincipal(ctx context.Context, principalID string) ([]string, error) {
+	rows, err := q.db.Query(ctx, listActiveGroupIDsOfPrincipal, principalID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var items []string
 	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
+		var id string
+		if err := rows.Scan(&id); err != nil {
 			return nil, err
 		}
-		items = append(items, name)
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -22582,6 +22744,36 @@ func (q *Queries) ListRunners(ctx context.Context, poolID string) ([]ListRunners
 	return items, nil
 }
 
+const listRunningRestoreIDs = `-- name: ListRunningRestoreIDs :many
+SELECT id
+FROM restores
+WHERE state IN ('checking', 'applying')
+ORDER BY id
+`
+
+// Lists the IDs of the restores in the checking or applying state. A host
+// recovery reads it in its transaction and refuses while a restore runs:
+// the restore can replace the access tables.
+func (q *Queries) ListRunningRestoreIDs(ctx context.Context) ([]string, error) {
+	rows, err := q.db.Query(ctx, listRunningRestoreIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSavedViewIDsOfOwner = `-- name: ListSavedViewIDsOfOwner :many
 SELECT v.id
 FROM saved_views AS v
@@ -24244,12 +24436,14 @@ func (q *Queries) ListWorkspaceBlameSummaries(ctx context.Context, arg ListWorks
 }
 
 const listWorkspaceClaimTouches = `-- name: ListWorkspaceClaimTouches :many
-SELECT version_id, addresses FROM workspace_claim_touches WHERE workspace_id = $1 ORDER BY seq
+SELECT version_id, addresses, finalized_at_ms, all_addresses FROM workspace_claim_touches WHERE workspace_id = $1 ORDER BY seq
 `
 
 type ListWorkspaceClaimTouchesRow struct {
-	VersionID string
-	Addresses string
+	VersionID     string
+	Addresses     string
+	FinalizedAtMs int64
+	AllAddresses  bool
 }
 
 func (q *Queries) ListWorkspaceClaimTouches(ctx context.Context, workspaceID string) ([]ListWorkspaceClaimTouchesRow, error) {
@@ -24261,7 +24455,12 @@ func (q *Queries) ListWorkspaceClaimTouches(ctx context.Context, workspaceID str
 	var items []ListWorkspaceClaimTouchesRow
 	for rows.Next() {
 		var i ListWorkspaceClaimTouchesRow
-		if err := rows.Scan(&i.VersionID, &i.Addresses); err != nil {
+		if err := rows.Scan(
+			&i.VersionID,
+			&i.Addresses,
+			&i.FinalizedAtMs,
+			&i.AllAddresses,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -26466,6 +26665,66 @@ func (q *Queries) ReadWorkspaces(ctx context.Context, namespace string) ([]ReadW
 	return items, nil
 }
 
+const readWorkspacesByID = `-- name: ReadWorkspacesByID :many
+SELECT w.id, w.namespace, w.name, w.revision, w.lock_id, w.lock_holder, w.lock_reason, w.lock_token_id, w.lock_job_id, w.locked_at_ms, w.current_state_version_id, w.created_at_ms, w.updated_at_ms, w.allow_forced_writes, w.allow_unlocked_writes, w.deleted_at_ms, w.deleted_name, w.last_release_lock_id, w.last_release_holder, w.last_release_by, w.last_release_kind, w.last_release_at_ms, n.id AS namespace_id,
+       EXISTS (SELECT 1 FROM collection_members AS m WHERE m.unit_id = w.id AND m.namespace = w.namespace) AS in_collection
+FROM workspaces AS w
+JOIN namespaces AS n ON n.name = w.namespace
+WHERE w.id = ANY($1::text[]) AND num_nulls(w.deleted_at_ms) = 1
+`
+
+type ReadWorkspacesByIDRow struct {
+	Workspace    Workspace
+	NamespaceID  string
+	InCollection bool
+}
+
+// The live check is num_nulls(deleted_at_ms) = 1, as in ReadWorkspaceByID.
+func (q *Queries) ReadWorkspacesByID(ctx context.Context, ids []string) ([]ReadWorkspacesByIDRow, error) {
+	rows, err := q.db.Query(ctx, readWorkspacesByID, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ReadWorkspacesByIDRow
+	for rows.Next() {
+		var i ReadWorkspacesByIDRow
+		if err := rows.Scan(
+			&i.Workspace.ID,
+			&i.Workspace.Namespace,
+			&i.Workspace.Name,
+			&i.Workspace.Revision,
+			&i.Workspace.LockID,
+			&i.Workspace.LockHolder,
+			&i.Workspace.LockReason,
+			&i.Workspace.LockTokenID,
+			&i.Workspace.LockJobID,
+			&i.Workspace.LockedAtMs,
+			&i.Workspace.CurrentStateVersionID,
+			&i.Workspace.CreatedAtMs,
+			&i.Workspace.UpdatedAtMs,
+			&i.Workspace.AllowForcedWrites,
+			&i.Workspace.AllowUnlockedWrites,
+			&i.Workspace.DeletedAtMs,
+			&i.Workspace.DeletedName,
+			&i.Workspace.LastReleaseLockID,
+			&i.Workspace.LastReleaseHolder,
+			&i.Workspace.LastReleaseBy,
+			&i.Workspace.LastReleaseKind,
+			&i.Workspace.LastReleaseAtMs,
+			&i.NamespaceID,
+			&i.InCollection,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const recordBackupAttempt = `-- name: RecordBackupAttempt :execrows
 UPDATE backups
 SET attempt = $1
@@ -28174,6 +28433,37 @@ func (q *Queries) SaveWorkspace(ctx context.Context, arg SaveWorkspaceParams) (i
 		arg.LastReleaseAtMs,
 		arg.ID,
 		arg.ExpectedRevision,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const setAccessTokenIPAllowlist = `-- name: SetAccessTokenIPAllowlist :execrows
+UPDATE access_tokens SET ip_allowlist = $1
+WHERE id = $2 AND ip_allowlist = $3
+  AND revoked_at_ms IS NULL AND disabled_at_ms IS NULL AND replaced_by IS NULL
+  AND expires_at_ms > $4::bigint
+`
+
+type SetAccessTokenIPAllowlistParams struct {
+	IpAllowlist  string
+	ID           string
+	PreviousList string
+	AtMs         int64
+}
+
+// Defense in depth: codec.TokenListChange.Check refuses an ended row and the
+// store reads the previous list in the same transaction. These predicates
+// stay so that the write does not rely on that check: a stale previous list
+// or an ended row (revoked, disabled, replaced or expired) changes 0 rows.
+func (q *Queries) SetAccessTokenIPAllowlist(ctx context.Context, arg SetAccessTokenIPAllowlistParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setAccessTokenIPAllowlist,
+		arg.IpAllowlist,
+		arg.ID,
+		arg.PreviousList,
+		arg.AtMs,
 	)
 	if err != nil {
 		return 0, err

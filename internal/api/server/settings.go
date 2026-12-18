@@ -452,6 +452,12 @@ func (h *Handler) writeSettingsPatch(
 		return
 	}
 
+	if lockErr := h.checkLocalPasswordLockout(ctx, scope, patch); lockErr != nil {
+		h.refuseSettings(w, r, p, obj, lockErr)
+
+		return
+	}
+
 	res, err := h.applySettings(r, p, obj, patch, revision)
 	if err != nil {
 		h.refuseSettings(w, r, p, obj, err)
@@ -600,7 +606,9 @@ func (h *Handler) settingsEntry(r *http.Request, p identity.Principal, obj ident
 // answer. A change that the revision refuses with 412 changes nothing and is
 // no failure of the caller, so it writes no entry. A request that the server
 // cannot attribute to a change (a store in maintenance mode answers 503)
-// writes none either. The entry names no value of the request.
+// writes none either, except a change that the server cannot check for a
+// lock-out: that 503 is a denial and writes a denied entry. The entry names no
+// value of the request.
 func (h *Handler) refuseSettings(
 	w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object, err error,
 ) {
@@ -609,11 +617,13 @@ func (h *Handler) refuseSettings(
 
 	// A sign-in that is too old refuses the change with 403, and it is a
 	// refusal of the caller as well.
-	if refused || errors.Is(err, errReauthenticate) {
+	// A change that the server cannot check for a lock-out is refused, and
+	// the refusal is a denial with an entry too.
+	if refused || errors.Is(err, errReauthenticate) || errors.Is(err, errSignInPathUnknown) {
 		outcome := audit.OutcomeFailure
 		reason := ""
 
-		if isIPAllowlistLockout(err) {
+		if isSettingsLockout(err) {
 			// The server refused the change on a rule, so the entry says denied
 			// and names the rule by its error code.
 			outcome = audit.OutcomeDenied

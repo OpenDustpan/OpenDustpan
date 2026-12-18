@@ -284,7 +284,10 @@ func (h *Handler) workspaceOf(
 
 // requireCollection returns ws and err unchanged when err is set. Else it
 // refuses a workspace that no collection holds: such a workspace takes no LOCK
-// and no state.
+// and no state. The membership comes from the read of ws, so the check adds no
+// round trip. The lock and the state write of this handler do not check the
+// membership again, so a removal from the collection after this read is not
+// seen.
 func (h *Handler) requireCollection(
 	ctx context.Context, c call, ws workspace.Workspace, err error,
 ) (workspace.Workspace, error) {
@@ -297,10 +300,17 @@ func (h *Handler) requireCollection(
 		return workspace.Workspace{}, objErr
 	}
 
-	if reqErr := h.placer.Require(ctx, obj); reqErr != nil {
+	if reqErr := h.placer.RequireEnabled(obj); reqErr != nil {
 		h.recordPlacementRefusal(ctx, c, obj, reqErr)
 
 		return workspace.Workspace{}, reqErr
+	}
+
+	if !ws.InCollection {
+		noCollection := fmt.Errorf("write to %s: %w", obj, collection.ErrNoCollection)
+		h.recordPlacementRefusal(ctx, c, obj, noCollection)
+
+		return workspace.Workspace{}, noCollection
 	}
 
 	return ws, nil

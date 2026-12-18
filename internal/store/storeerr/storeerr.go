@@ -5,6 +5,7 @@
 package storeerr
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
@@ -90,4 +91,52 @@ func Is(err error) bool {
 	var target *Error
 
 	return errors.As(err, &target)
+}
+
+// stepError is a failed step of an adapter. Its text names the step and keeps
+// the text of the cause, and its chain holds only the sentinels that a caller
+// may act on, never the error of the driver.
+type stepError struct {
+	step     string
+	text     string
+	sentinel error
+}
+
+// Error returns the step and the text of the cause.
+func (e *stepError) Error() string {
+	return e.step + ": " + e.text
+}
+
+// Unwrap returns the sentinel that the step keeps, or nothing.
+func (e *stepError) Unwrap() error {
+	return e.sentinel
+}
+
+// Step returns the error of a failed step of an adapter for a caller. A nil
+// cause gives nil. A database that does not answer (see Is) keeps its type,
+// so the APIs answer 503. A canceled or expired context keeps its sentinel
+// (context.Canceled or context.DeadlineExceeded). Any other cause, such as a
+// driver error, goes into the text of the result and not into its chain, so
+// no caller can match the type of a driver with errors.As.
+func Step(step string, err error) error {
+	if err == nil {
+		return nil
+	}
+
+	if Is(err) {
+		return fmt.Errorf("%s: %w", step, err)
+	}
+
+	return &stepError{step: step, text: err.Error(), sentinel: contextSentinel(err)}
+}
+
+// contextSentinel returns the context error that err holds, or nil.
+func contextSentinel(err error) error {
+	for _, c := range []error{context.Canceled, context.DeadlineExceeded} {
+		if errors.Is(err, c) {
+			return c
+		}
+	}
+
+	return nil
 }

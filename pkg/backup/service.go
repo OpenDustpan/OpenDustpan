@@ -236,7 +236,21 @@ type StateOpener interface {
 	// backup stops. A missing blob wraps blob.ErrNotFound. Any other error
 	// stops the backup. No error names a key, a scope or content.
 	OpenStateBlob(ctx context.Context, key blob.Key) (io.ReadCloser, error)
+	// PrepareStateBlobs reads what the open of the blobs under keys needs,
+	// with one read for each kind of row, and returns the function that opens
+	// them. The function behaves as OpenStateBlob does, also for a key that is not in
+	// keys. The caller bounds len(keys). An opener that has nothing to read
+	// in advance returns itself.
+	PrepareStateBlobs(
+		ctx context.Context,
+		keys []blob.Key,
+	) (func(ctx context.Context, key blob.Key) (io.ReadCloser, error), error)
 }
+
+// stateBlobPageSize is the largest number of sealed blobs for which the copy
+// reads the state rows and the keys with one read. It bounds the size of the
+// read and the memory of the page.
+const stateBlobPageSize = 500
 
 // NewService returns a Service. Exporter, Registry, Blobs and Target are
 // required. A nil Now means time.Now; an empty Version means "dev".
@@ -1235,8 +1249,22 @@ func (s *Service) copyBlobs(
 
 	var damaged []DamagedBlob
 
-	for _, ref := range ordered {
-		copied, copyErr := s.copyBlob(ctx, ref)
+	var (
+		opener    openStateFunc
+		pageStart int
+	)
+
+	for i, ref := range ordered {
+		if i >= pageStart {
+			var pageErr error
+
+			opener, pageStart, pageErr = s.prepareStatePage(ctx, ordered, i)
+			if pageErr != nil {
+				return nil, nil, pageErr
+			}
+		}
+
+		copied, copyErr := s.copyBlob(ctx, ref, opener)
 		if copyErr == nil {
 			stored = append(stored, copied)
 
@@ -1259,6 +1287,50 @@ func (s *Service) copyBlobs(
 	}
 
 	return stored, damaged, nil
+}
+
+// openStateFunc opens the sealed state blob under key, as StateOpener.OpenStateBlob does.
+type openStateFunc = func(ctx context.Context, key blob.Key) (io.ReadCloser, error)
+
+// prepareStatePage returns the function that opens the blobs of ordered from index
+// from, and the index at which the next page starts. The function holds what
+// the open of the next stateBlobPageSize sealed blobs needs, read with one
+// read for each kind. Without an opener of the service, the page is the rest
+// of the list and the function is nil.
+func (s *Service) prepareStatePage(
+	ctx context.Context, ordered []BlobRef, from int,
+) (openStateFunc, int, error) {
+	if s.opener == nil {
+		return nil, len(ordered), nil
+	}
+
+	end := min(from+stateBlobPageSize, len(ordered))
+	keys := make([]blob.Key, 0, end-from)
+
+	for _, ref := range ordered[from:end] {
+		if !ref.Sealed {
+			continue
+		}
+
+		key, err := blob.ParseKey(ref.Key)
+		if err != nil {
+			// The copy of the blob reports the key that does not parse.
+			continue
+		}
+
+		keys = append(keys, key)
+	}
+
+	if len(keys) == 0 {
+		return s.opener.OpenStateBlob, end, nil
+	}
+
+	page, err := s.opener.PrepareStateBlobs(ctx, keys)
+	if err != nil {
+		return nil, 0, fmt.Errorf("prepare the state blobs of the backup: %w", err)
+	}
+
+	return page, end, nil
 }
 
 // readKind reads the installation kind of the database from its own store.
@@ -1605,14 +1677,14 @@ const copyBufferSize = 32 * 1024
 // bytes, so plain state never reaches the backup target. A blob the target
 // already holds keeps its first copy, after the live bytes still pass the
 // check.
-func (s *Service) copyBlob(ctx context.Context, ref BlobRef) (ManifestBlob, error) {
+func (s *Service) copyBlob(ctx context.Context, ref BlobRef, opener openStateFunc) (ManifestBlob, error) {
 	keys, keysErr := copyKeys(ref.Key)
 	if keysErr != nil {
 		return ManifestBlob{}, keysErr
 	}
 
 	if ref.Sealed {
-		return s.copySealedBlob(ctx, keys.dest, keys.source, ref)
+		return s.copySealedBlob(ctx, keys.dest, keys.source, ref, opener)
 	}
 
 	return s.copyPlainBlob(ctx, keys.dest, keys.source, ref)
@@ -1691,9 +1763,9 @@ func (s *Service) copyPlainBlob(
 // the sealed side ever sits in memory whole. A blob the target already holds
 // keeps its first copy.
 func (s *Service) copySealedBlob(
-	ctx context.Context, dest, source blob.Key, ref BlobRef,
+	ctx context.Context, dest, source blob.Key, ref BlobRef, opener openStateFunc,
 ) (ManifestBlob, error) {
-	if s.opener == nil {
+	if opener == nil {
 		size, sum, err := s.hashStoredBlob(ctx, source, ref)
 		if err != nil {
 			return ManifestBlob{}, err
@@ -1702,7 +1774,7 @@ func (s *Service) copySealedBlob(
 		return ManifestBlob{}, corruptBlobError(ref.Key, size, sum, ref)
 	}
 
-	size, sum, err := s.hashPlainCopy(ctx, source, ref)
+	size, sum, err := s.hashPlainCopy(ctx, source, ref, opener)
 	if err != nil {
 		return ManifestBlob{}, sealedDamage(ref, err)
 	}
@@ -1825,9 +1897,9 @@ func (s *Service) hashStoredBlob(
 // through MD5, returning the plain size and checksum for the SQL data check.
 // An open failure names the blob key only, never a key, a scope or content.
 func (s *Service) hashPlainCopy(
-	ctx context.Context, key blob.Key, ref BlobRef,
+	ctx context.Context, key blob.Key, ref BlobRef, opener openStateFunc,
 ) (int64, []byte, error) {
-	reader, err := s.opener.OpenStateBlob(ctx, key)
+	reader, err := opener(ctx, key)
 	if err != nil {
 		return 0, nil, fmt.Errorf("open sealed blob %q: %w", ref.Key, err)
 	}

@@ -350,9 +350,23 @@ type RenewResponse struct {
 	SessionOpen bool `json:"sessionOpen,omitempty"`
 }
 
-// ReleaseRequest gives back a claim. Reason is for people.
+// The reasons of a release that the server checks and records. Any other
+// reason is for people: the claim is released and no audit entry is written.
+const (
+	// ReleaseReasonStepUserRefused is a claim whose step user the coordinator
+	// refused. It has no exit code.
+	ReleaseReasonStepUserRefused = "step-user-refused"
+	// ReleaseReasonLauncherExit is a claim whose launcher ended with an exit
+	// code that asks for a release (64, 65, 66 or 67). It needs ExitCode.
+	ReleaseReasonLauncherExit = "launcher-exit"
+)
+
+// ReleaseRequest gives back a claim. Reason is for people, except the two
+// values above. ExitCode is the exit code of the launcher, and only
+// ReleaseReasonLauncherExit takes it.
 type ReleaseRequest struct {
-	Reason string `json:"reason"`
+	Reason   string `json:"reason"`
+	ExitCode *int   `json:"exitCode,omitempty"`
 }
 
 // SessionRequest exchanges a handoff token for a job session. Proof is the
@@ -636,8 +650,8 @@ const (
 	SweepFailureCapTime SweepFailure = "cap-time"
 	// SweepFailureProc means that the scan of /proc cannot see every process.
 	SweepFailureProc SweepFailure = "proc"
-	// SweepFailureHelper is reserved for the sweep helper of a separate step
-	// user.
+	// SweepFailureHelper means that the sweep helper or the step child of a
+	// separate step user failed or did not end in its bound.
 	SweepFailureHelper SweepFailure = "helper"
 )
 

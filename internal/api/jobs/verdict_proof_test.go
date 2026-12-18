@@ -489,7 +489,7 @@ func TestConfirmationBindsStarterID(t *testing.T) {
 				errcodetest.Want{Code: errcode.AccessDenied, Args: nil, RequestBody: nil},
 			)
 			e := r.entries.entries[0]
-			const reason = "only the person who started the job can confirm it on POST /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/confirmations"
+			const reason = "only the person who started the job can confirm or reject it on POST /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/confirmations"
 			if e.Action != string(job.ActionUnitRunDestroy) || e.Object != "opentofu:acme/net" ||
 				e.Namespace != "acme" ||
 				e.Reason != reason {

@@ -20,6 +20,14 @@ The server SHALL store a list on an access token, read it in the lookup of the t
 - **WHEN** the feature is on and an access token has no list
 - **THEN** the token list adds no check
 
+#### Scenario: IPv4-mapped entry
+- **WHEN** a token list holds the entry `::ffff:192.0.2.1`
+- **THEN** the entry reads as `192.0.2.1/32`, the token is admitted from `192.0.2.1` and from `::ffff:192.0.2.1`, and the server answers 403 with the scope `token` for every other address, IPv6 addresses included
+
+#### Scenario: Rotation keeps the list
+- **WHEN** a token that has a list is rotated
+- **THEN** the new token has the same list, written in the transaction of the rotation, and the server answers 403 with the scope `token` when the new token is used from an address outside that list
+
 #### Scenario: Bad write
 - **WHEN** a write of a token list holds an invalid entry, an empty list, more than 64 entries or more than 4096 bytes
 - **THEN** the server answers 400 and stores no change

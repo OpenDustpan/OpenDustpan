@@ -20,6 +20,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/secret/secrettest"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/stack/stacktest"
@@ -55,6 +56,16 @@ func (stubSealer) OpenState(
 	_ context.Context, _ namespace.Name, _, _ string, r io.Reader,
 ) (io.ReadCloser, error) {
 	return io.NopCloser(r), nil
+}
+
+// errNoStateKeys is the answer of a fake sealer that loads no key.
+var errNoStateKeys = errors.New("fake sealer loads no state keys")
+
+func (stubSealer) LoadStateKeys(
+	context.Context,
+	[]secret.Scope,
+) (func(context.Context, namespace.Name, string, string, io.Reader) (io.ReadCloser, error), error) {
+	return nil, errNoStateKeys
 }
 
 func (stubSealer) SealOutputs(
@@ -383,6 +394,18 @@ func (f *fakeWorkspaces) GetWorkspaceByID(_ context.Context, id workspace.ID) (w
 	return w, nil
 }
 
+func (f *fakeWorkspaces) GetWorkspacesByID(_ context.Context, ids []workspace.ID) ([]workspace.Workspace, error) {
+	out := make([]workspace.Workspace, 0, len(ids))
+
+	for _, id := range ids {
+		if w, ok := f.workspaces[id]; ok {
+			out = append(out, w)
+		}
+	}
+
+	return out, nil
+}
+
 func (f *fakeWorkspaces) ListWorkspaces(_ context.Context, _ namespace.Name) ([]workspace.Workspace, error) {
 	out := make([]workspace.Workspace, 0, len(f.workspaces))
 	for id := range f.workspaces {
@@ -461,6 +484,10 @@ func (fakeStates) GetWorkspaceStateVersion(
 
 func (fakeStates) GetStateVersion(context.Context, workspace.StateVersionID) (workspace.StateVersion, error) {
 	return workspace.StateVersion{}, workspace.ErrStateVersionNotFound
+}
+
+func (fakeStates) GetStateVersions(context.Context, []workspace.StateVersionID) ([]workspace.StateVersion, error) {
+	return nil, nil
 }
 
 func (fakeStates) FinalizeStateVersion(context.Context, workspace.StateVersion, namespace.Fence) error {

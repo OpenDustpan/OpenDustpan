@@ -677,7 +677,10 @@ The server then logs an error and adds one to `dustpan_audit_restore_check_failu
 When the log does not agree, the installation stays in maintenance mode until a person approves the change.
 The approval runs the same migration on the restored log.
 A restore that stops after the swap gets the comparison at the next start.
-A restore trusts the audit log in the backup: signed checkpoints (see below) protect a backup.
+Before the swap, a restore walks the chain of each namespace and of the installation in the backup.
+It refuses a backup whose chain does not match.
+The hash takes no key, so this check cannot find a change that also computed the hashes again, or entries deleted from the end.
+Signed checkpoints (see below) protect a backup against such changes.
 
 The server checks the chain of every namespace and of `@server` at start and every hour.
 One server process runs each check, as the schedule `audit-chain-check`.

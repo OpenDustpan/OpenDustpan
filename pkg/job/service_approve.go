@@ -542,7 +542,7 @@ func (s *service) record(ctx context.Context, j *Job, a Actor, ap *Approval, as 
 
 	// Defense in depth: the route and service authorize before the plan
 	// and fence reads. A grant can end during those reads.
-	if ap.Verdict == VerdictApprove && (j.Spec.Operation == OperationDestroy || ap.Gate == GateConfirmation) {
+	if ap.Gate == GateConfirmation || (ap.Verdict == VerdictApprove && j.Spec.Operation == OperationDestroy) {
 		if authErr := s.authorizeSignature(ctx, a, j, ap, as.action); authErr != nil {
 			return Job{}, authErr
 		}

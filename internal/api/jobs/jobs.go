@@ -60,6 +60,8 @@ type Config struct {
 	// Starter starts jobs. Nil serves the read route only: a server that lacks
 	// a port of the job service starts no job.
 	Starter job.Starter
+	// Principals checks the stable ID of the requester on each confirmation verdict.
+	Principals job.PrincipalIDs
 	// Freezes creates, ends and lists the change freezes of a namespace. Nil
 	// serves no freeze route.
 	Freezes job.FreezeStore
@@ -119,6 +121,7 @@ type Handler struct {
 	cursors    secret.Wrapper
 	approvers  gate.ApproverPolicy
 	starter    job.Starter
+	principals job.PrincipalIDs
 	freezes    job.FreezeStore
 	workers    admit.Source
 	pools      runner.PoolReader
@@ -169,7 +172,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		streams:    nil,
 		cursors:    cfg.Cursors,
 		approvers:  cfg.Approvers,
-		starter:    cfg.Starter,
+		starter:    cfg.Starter, principals: cfg.Principals,
 		freezes:    cfg.Freezes,
 		workers:    cfg.Workers,
 		pools:      cfg.Pools,

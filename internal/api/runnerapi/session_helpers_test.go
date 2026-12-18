@@ -477,7 +477,7 @@ func newSessionEnvWith(t *testing.T, b backend, mutate func(cfg *runnerapi.Confi
 	claimer := &sessionClaimer{opsClaimer: nil, finished: atomic.Int64{}, outcome: atomic.Pointer[job.Outcome]{}}
 
 	e := newEnvServing(t, b.open, func(s stores, o *serveOptions) {
-		claimer.opsClaimer = &opsClaimer{ops: s.operations, released: atomic.Int64{}}
+		claimer.opsClaimer = &opsClaimer{ops: s.operations, released: atomic.Int64{}, mu: sync.Mutex{}, reasons: nil}
 		o.claimer, o.recorder, o.jobs = claimer, jobs, jobs
 		o.logger = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 		o.mutate = mutate

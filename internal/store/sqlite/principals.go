@@ -316,6 +316,15 @@ func (s *Store) DisablePrincipal(ctx context.Context, id string, e audit.Entry) 
 	rev := revocation{kind: maintenance.RevokedPrincipal, target: id, endReason: ""}
 
 	return s.inRevokingTx(ctx, e, rev, guardSiteAdministrator(ctx, func(q *db.Queries) error {
+		// Defense in depth: a caller can bypass the handler and the service.
+		// Check the stored flag before the generic write in this transaction.
+		row, err := disableTarget(ctx, q, id)
+		if err != nil {
+			return err
+		}
+		if row.BreakGlass {
+			return principal.ErrBreakGlassNeedsNotice
+		}
 		return disablePrincipalRow(ctx, q, id, codec.Millis(e.At))
 	}))
 }
@@ -742,20 +751,25 @@ func groupAndPrincipalExist(ctx context.Context, q *db.Queries, groupID, princip
 		return err
 	}
 
-	ns, err := q.GetPrincipalNamespace(ctx, principalID)
+	row, err := q.GetPrincipal(ctx, principalID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("principal: %w", principal.ErrNotFound)
 	}
 
 	if err != nil {
-		return fmt.Errorf("select principal namespace: %w", err)
+		return fmt.Errorf("select principal: %w", err)
 	}
 
-	if ns != "" {
+	if row.Namespace != "" {
 		return fmt.Errorf("%w: a principal of a namespace cannot be a member of a group", principal.ErrInvalid)
 	}
 
-	return nil
+	// Defense in depth: the HTTP handler and the principal service refuse a
+	// housekeeping principal too. This check stays in the transaction of the
+	// write so that a caller that skips both cannot give it the grants of a
+	// group. The store writes no entry for the refusal: the transaction rolls
+	// back, and the service writes the denied entry.
+	return principal.RefuseHousekeepingMember(row.ID, row.Subject)
 }
 
 // localGroup returns ErrNotFound when the group groupID does not exist, and
@@ -961,9 +975,9 @@ func (s *Store) IsActiveMemberOfAny(ctx context.Context, principalID string, gro
 	return count > 0, nil
 }
 
-// ListActiveGroupNamesOf implements principal.Store. It reads the principal
-// and the names in one transaction.
-func (s *Store) ListActiveGroupNamesOf(ctx context.Context, principalID string) ([]string, error) {
+// ListActiveGroupIDsOf implements principal.Store. It reads the principal
+// and the group IDs in one transaction.
+func (s *Store) ListActiveGroupIDsOf(ctx context.Context, principalID string) ([]string, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -979,9 +993,9 @@ func (s *Store) ListActiveGroupNamesOf(ctx context.Context, principalID string) 
 			return principal.ErrNotFound
 		}
 
-		out, err = q.ListActiveGroupNamesOfPrincipal(ctx, principalID)
+		out, err = q.ListActiveGroupIDsOfPrincipal(ctx, principalID)
 		if err != nil {
-			return fmt.Errorf("select active group names of principal: %w", err)
+			return fmt.Errorf("select active group IDs of principal: %w", err)
 		}
 
 		return nil

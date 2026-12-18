@@ -907,6 +907,46 @@ func (m *memDB) ListFreezes(
 	return out[:min(len(out), page.Limit)], nil
 }
 
+func (m *memDB) RequireDefaults(
+	_ context.Context,
+	q *job.Job,
+	defaults []job.Gate,
+	f namespace.Fence,
+	e audit.Entry,
+) error {
+	if !defaultEntryOf(q, &e) {
+		return job.ErrInvalid
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.checkFence(f); err != nil {
+		return err
+	}
+	cur, ok := m.lookup(q.ID)
+	if !ok || cur.Spec.Unit.Namespace() != f.Namespace {
+		return job.ErrNotFound
+	}
+	if staleQueued(cur, q) {
+		return job.ErrConflict
+	}
+	gates, changed, err := job.QueuedDefaults(cur, defaults)
+	if err != nil || !changed {
+		return job.ErrInvalid
+	}
+	if m.failAudit {
+		return errAuditAppend
+	}
+	cur.Phases[cur.Current].Gates = gates
+	cur.State = job.StateAwaitingApproval
+	cur.Reason = job.ReasonApprovalDefault
+	cur.Wait = job.WaitNone
+	cur.Version++
+	cur.UpdatedAt = cur.UpdatedAt.Add(time.Millisecond)
+	cur.StateChangedAt = cur.UpdatedAt
+	m.audit[f.Namespace] = append(m.audit[f.Namespace], e)
+	return nil
+}
+
 // operationEnd is what Orphans reads of the durable operation of the current
 // phase of a job: whether it has ended, and whether the durable store does not
 // hold it.
@@ -1194,6 +1234,22 @@ func (m *memDB) followUp(ctx context.Context, id job.ID, k durable.Kind) error {
 
 // change makes the fields of c on next, and checks the rules of its event.
 // It keeps nothing on an error.
+// countRefusal adds 1 to Phase.Refusals when the end of c asks for it, as the
+// SQL adapters do. Only a release or a failed phase takes it.
+func countRefusal(next *job.Job, c *job.Change) error {
+	if c.End == nil || !c.End.Refusal {
+		return nil
+	}
+
+	if c.Event != job.EventRelease && c.Event != job.EventPhaseFailed || next.Current >= len(next.Phases) {
+		return fmt.Errorf("%w: event %s cannot count a refusal", job.ErrInvalid, c.Event)
+	}
+
+	next.Phases[next.Current].Refusals++
+
+	return nil
+}
+
 func (m *memDB) change(ctx context.Context, next *job.Job, c *job.Change, now time.Time) error {
 	// The kind of the approver comes from its principal row. A missing row gives
 	// the zero kind, which is no kind of a principal, so the check refuses it.
@@ -1203,6 +1259,10 @@ func (m *memDB) change(ctx context.Context, next *job.Job, c *job.Change, now ti
 	}
 
 	if err := checkDestroyProof(next, c.Approval, kind, now); err != nil {
+		return err
+	}
+
+	if err := countRefusal(next, c); err != nil {
 		return err
 	}
 
@@ -1228,6 +1288,10 @@ func (m *memDB) change(ctx context.Context, next *job.Job, c *job.Change, now ti
 // checkDestroyProof checks the approval of a destroy. kind is the kind of the
 // approver, or the zero kind when its principal row is missing.
 func checkDestroyProof(j *job.Job, ap *job.Approval, kind identity.Kind, now time.Time) error {
+	if ap != nil && ap.Gate == job.GateConfirmation && ap.Verdict == job.VerdictReject &&
+		(kind != identity.KindPerson || ap.Agent != "" || ap.Subject != j.StartedBy || j.StartedByID != "prn-"+ap.Subject) {
+		return job.ErrNotRequester
+	}
 	if ap == nil || (j.Spec.Operation != job.OperationDestroy && ap.Gate != job.GateConfirmation) ||
 		ap.Verdict == job.VerdictReject {
 		return nil
@@ -1611,4 +1675,16 @@ func (m *memDB) appendAudit(stored *job.Job, e []audit.Entry, key string) (job.J
 	m.audit[ns] = append(m.audit[ns], e...)
 
 	return copyJob(stored), true, nil
+}
+
+// defaultEntryOf reports whether e describes the approval wait of q.
+func defaultEntryOf(q *job.Job, e *audit.Entry) bool {
+	return q != nil && e.JobID == string(q.ID) && e.Object == q.Spec.Unit.String() &&
+		e.ObjectID == q.Spec.Unit.UnitID() && e.Outcome == audit.OutcomeSuccess && e.Reason != ""
+}
+
+// staleQueued reports whether the stored job cur changed since the caller read q.
+func staleQueued(cur, q *job.Job) bool {
+	return cur.Version != q.Version || cur.StartedBy != q.StartedBy || cur.Current != q.Current ||
+		cur.NamespaceID != q.NamespaceID || cur.Spec.Unit != q.Spec.Unit
 }

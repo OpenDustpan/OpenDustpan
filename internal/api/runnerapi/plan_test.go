@@ -273,7 +273,7 @@ func newPlanEnvOf(t *testing.T, b backend, phase int, stored *job.PlanRef, tool 
 	claimer := &sessionClaimer{opsClaimer: nil, finished: atomic.Int64{}, outcome: atomic.Pointer[job.Outcome]{}}
 
 	e := newEnvServing(t, b.open, func(s stores, o *serveOptions) {
-		claimer.opsClaimer = &opsClaimer{ops: s.operations, released: atomic.Int64{}}
+		claimer.opsClaimer = &opsClaimer{ops: s.operations, released: atomic.Int64{}, mu: sync.Mutex{}, reasons: nil}
 		o.claimer, o.recorder, o.jobs = &phaseClaimer{sessionClaimer: claimer, phase: phase}, jobs, jobs
 		o.logger = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 		o.mutate = func(cfg *runnerapi.Config) { cfg.Plans, cfg.Artifacts = plans, reads }

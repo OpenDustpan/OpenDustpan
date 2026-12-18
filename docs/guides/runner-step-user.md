@@ -78,3 +78,47 @@ has a step user. It holds the user and the group. A step user that the server
 refuses writes `runner.session.refused` with one fixed reason, for example
 `step-user-range`. The proxy exchange refuses each step user with the reason
 `step-user-proxy`.
+
+## The step user of a machine runner
+
+The coordinator of a machine runner sets the step user for each claim. Only the
+isolation `firecracker` and `gvisor` take a step user. The user and the group
+are each from 1 to 4294967294. The coordinator writes the same user and group
+in the sandbox spec and in the command line of the launcher, and it checks both
+again before it starts the sandbox. The launcher rule for the capabilities is
+in [What the launcher needs](#what-the-launcher-needs).
+
+The coordinator refuses a claim before it opens a proxy session or starts a
+sandbox, and it gives the claim back to the server. The job log gets one blocked
+line with the reason `start-failed`. The server writes one audit entry with the
+action `runner:claim`, the outcome `denied` and the change `event` with the value
+`claim-refused`.
+
+| Refusal | What the coordinator says | The command that helps |
+| --- | --- | --- |
+| A step user on the isolation `kubernetes` or `process`. | `a step user is for the isolation firecracker or gvisor only, not <isolation>.` | `opendustpan runner pools list --namespace <namespace>` |
+| A user 0, a group 0, or only one of the two. | `the step user must have a user and a group, and neither can be 0.` | `id <user>` in the image |
+| A user or a group above 4294967294. | `the step user must have a user and a group of at most 4294967294.` | `id <user>` in the image |
+| The command line and the spec name different step users. | `the command line names the step user <uid>:<gid>, and the spec names <uid>:<gid>.` | The `curl` command below |
+| The launcher ends with exit code 64, 65, 66 or 67. | The coordinator gives the claim back with the reason `launcher-exit` and the exit code. | `grep -E '^(Cap\|NoNewPrivs)' /proc/self/status` in the image |
+
+A release that fails leaves the claim to its lease. The claim ends when the lease
+expires, and the next poll takes the operation over. The runner stops its
+renewal of that claim.
+
+The server counts each release with the reason `step-user-refused` or
+`launcher-exit` for a phase. The third one fails the phase with the reason
+`the runner refused this phase 3 times.` Read the job to see the reason and the
+`runAs` of each step:
+
+```sh
+curl -H "Authorization: Bearer $TOKEN" \
+  "$SERVER/api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}"
+```
+
+Read the refusals in the audit log:
+
+```sh
+curl -H "Authorization: token $DUSTPAN_ADMIN_TOKEN" \
+  "$SERVER/api/audit/entries?organization=acme&pageSize=50"
+```

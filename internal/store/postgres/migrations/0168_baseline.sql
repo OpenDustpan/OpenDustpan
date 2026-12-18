@@ -30,6 +30,7 @@ CREATE TABLE access_token_policy (
 
 CREATE TABLE access_tokens (
     id text NOT NULL,
+    ip_allowlist text DEFAULT ''::text NOT NULL,
     principal_id text NOT NULL,
     name text NOT NULL,
     kind text NOT NULL,
@@ -1933,6 +1934,9 @@ CREATE TABLE workspace_claim_touches (
     seq bigint NOT NULL,
     version_id text NOT NULL,
     addresses text NOT NULL,
+    finalized_at_ms bigint NOT NULL,
+    all_addresses boolean NOT NULL,
+    CONSTRAINT workspace_claim_touches_finalized_at_ms_check CHECK ((finalized_at_ms > 0)),
     CONSTRAINT workspace_claim_touches_seq_check CHECK ((seq >= 1)),
     CONSTRAINT workspace_claim_touches_version_id_check CHECK ((version_id <> ''::text))
 );
@@ -3027,6 +3031,9 @@ ALTER TABLE ONLY stacks
 
 ALTER TABLE ONLY state_versions
     ADD CONSTRAINT state_versions_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES workspaces(id);
+
+ALTER TABLE ONLY temp_admins
+    ADD CONSTRAINT temp_admins_principal_id_fkey FOREIGN KEY (principal_id) REFERENCES principals(id);
 
 ALTER TABLE ONLY triggers
     ADD CONSTRAINT triggers_namespace_id_fkey FOREIGN KEY (namespace_id) REFERENCES namespaces(id);

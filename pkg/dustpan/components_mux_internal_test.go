@@ -109,3 +109,19 @@ func TestWorkerMuxHoldsNoAPIRoute(t *testing.T) {
 		t.Errorf("mux with the api component, GET /api/server/namespaces: status %d, want 200", got)
 	}
 }
+
+func TestWorkerIgnoresBasicPassword(t *testing.T) {
+	t.Parallel()
+	authn := new(countingAuthn)
+	srv := newMuxServer(t, workerOnly(), WithAuthenticator(authn))
+	if err := srv.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/tofu/state/acme/main", http.NoBody)
+	req.SetBasicAuth("ci", muxTestToken)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound || authn.calls.Load() != 0 {
+		t.Fatalf("status = %d, lookups = %d, want 404 and 0", rec.Code, authn.calls.Load())
+	}
+}

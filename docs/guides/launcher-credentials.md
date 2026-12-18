@@ -6,18 +6,22 @@ with credential files, and what the launcher does today.
 ## What works today
 
 A profile can hold `exports.files`. The server checks it when you save the
-profile. The launcher has the code that writes the files and serves the
-helper socket, but no step calls it yet. So today:
+profile. The launcher writes the files and serves the helper socket for each
+tool step. So today:
 
+- A tool step gets the helper socket in its step directory. The variable
+  `DUSTPAN_HELPER_SOCKET` names it. The helper of OpenTofu gets the job token
+  of the step through the socket, and gets nothing for another host.
 - A tool step whose assignment names a profile still fails before its program
   starts, with the reason `this launcher release cannot deliver the
-  credentials of profile "<name>"`.
+  credentials of profile "<name>"`. The server does not send the files of a
+  profile yet.
 - The real OpenTofu CLI does not call the helper until a later change writes
   its configuration file.
 
 ## What a tool step gets
 
-When the step wiring lands, a step of the role `tool` gets two things in its
+A step of the role `tool` gets two things in its
 own step directory. The directory is on the memory volume, has mode 0700 and
 belongs to the step user:
 

@@ -257,6 +257,8 @@ type settings struct {
 	// maxPluginSpools bounds the plugin downloads that hold a spool file at
 	// the same time. Zero means the default of the registry service.
 	maxPluginSpools int
+	// maxPluginSpoolsPerPrincipal bounds the open spools of one principal.
+	maxPluginSpoolsPerPrincipal int
 	// checkpointDeltaCutoff is the checkpoint size in bytes from which the
 	// CLI sends delta uploads. Zero hides the delta capability.
 	checkpointDeltaCutoff int
@@ -589,6 +591,13 @@ func WithMaxPluginSpools(n int) Option {
 	return func(o *settings) { o.maxPluginSpools = n }
 }
 
+// WithMaxPluginSpoolsPerPrincipal bounds the plugin downloads that one
+// principal holds at the same time. Zero means the default of the registry
+// service. A negative value makes NewServer fail.
+func WithMaxPluginSpoolsPerPrincipal(n int) Option {
+	return func(o *settings) { o.maxPluginSpoolsPerPrincipal = n }
+}
+
 // WithDisablePulumiJournaling turns Pulumi journaling off when disabled is
 // true. The server then answers journalVersion 0 at the start of a Pulumi
 // update, so the Pulumi CLI saves checkpoints. Journaling is on by default.
@@ -822,63 +831,70 @@ func defaultSettings() *settings {
 		unitSettingsStore:       nil,
 		driftStore:              nil,
 		savedViewStore:          nil,
-		gitHost:                 gitHostSettings{store: nil, allow: nil, cas: nil, loopback: false, checkLimits: nil},
-		registry:                nil,
-		idempotencyStore:        nil,
-		authenticator:           nil,
-		authorizer:              nil,
-		logger:                  slog.New(slog.DiscardHandler),
-		now:                     time.Now,
-		installation:            "",
-		listenAddr:              defaultListenAddr,
-		listener:                nil,
-		consoleDir:              "",
-		allowedOrigins:          nil,
-		consoleHeaders:          noConsoleHeaders(),
-		proxies:                 defaultProxySettings(),
-		tlsCertFile:             "",
-		tlsKeyFile:              "",
-		tlsPolicy:               tlspolicy.Policy{},
-		publicURL:               "",
-		oidcProviders:           nil,
-		ldapProviders:           nil,
-		ldapLoopback:            false,
-		claimTiming:             claimTiming{lease: 0, every: 0},
-		signInHTTPClient:        nil,
-		sessionCookies:          nil,
-		version:                 "",
-		maxCheckpointBytes:      0,
-		maxSecretBatchBytes:     0,
-		maxStateBytes:           0,
-		softDeleteRetention:     0,
-		jobRetention:            defaultJobRetention(),
-		maxBodyBytesInFlight:    0,
-		maxPluginSpools:         0,
-		backup:                  defaultBackupSettings(),
-		beforeServe:             nil,
-		installationKind:        "",
-		kindStore:               nil,
-		instanceStore:           nil,
-		devSignIn:               nil,
-		checkpointDeltaCutoff:   pulumi.DefaultCheckpointDeltaCutoff,
-		auditChain:              audit.ChainOn,
-		auditChainInterval:      auditChainCheckInterval,
-		drainPeriod:             0,
-		ipAllowlists:            defaultIPAllowlistSettings(),
-		auditSinks:              nil,
-		instanceID:              "",
-		auditShipper:            nil,
-		auditSigner:             nil,
-		durableStore:            nil,
-		runners:                 nil,
-		sourceFilters:           nil,
-		trustRules:              trustRuleSettings{store: nil, cas: nil, loopback: false},
-		selfService:             selfServiceSettings{store: nil},
-		jobClaimer:              nil,
-		jobRecorder:             nil,
-		components:              AllComponents(),
-		operationLease:          0,
-		watch:                   nil,
+		gitHost: gitHostSettings{
+			store:       nil,
+			allow:       nil,
+			cas:         nil,
+			loopback:    false,
+			checkLimits: nil,
+		},
+		registry:                    nil,
+		idempotencyStore:            nil,
+		authenticator:               nil,
+		authorizer:                  nil,
+		logger:                      slog.New(slog.DiscardHandler),
+		now:                         time.Now,
+		installation:                "",
+		listenAddr:                  defaultListenAddr,
+		listener:                    nil,
+		consoleDir:                  "",
+		allowedOrigins:              nil,
+		consoleHeaders:              noConsoleHeaders(),
+		proxies:                     defaultProxySettings(),
+		tlsCertFile:                 "",
+		tlsKeyFile:                  "",
+		tlsPolicy:                   tlspolicy.Policy{},
+		publicURL:                   "",
+		oidcProviders:               nil,
+		ldapProviders:               nil,
+		ldapLoopback:                false,
+		claimTiming:                 claimTiming{lease: 0, every: 0},
+		signInHTTPClient:            nil,
+		sessionCookies:              nil,
+		version:                     "",
+		maxCheckpointBytes:          0,
+		maxSecretBatchBytes:         0,
+		maxStateBytes:               0,
+		softDeleteRetention:         0,
+		jobRetention:                defaultJobRetention(),
+		maxBodyBytesInFlight:        0,
+		maxPluginSpools:             0,
+		maxPluginSpoolsPerPrincipal: 0,
+		backup:                      defaultBackupSettings(),
+		beforeServe:                 nil,
+		installationKind:            "",
+		kindStore:                   nil,
+		instanceStore:               nil,
+		devSignIn:                   nil,
+		checkpointDeltaCutoff:       pulumi.DefaultCheckpointDeltaCutoff,
+		auditChain:                  audit.ChainOn,
+		auditChainInterval:          auditChainCheckInterval,
+		drainPeriod:                 0,
+		ipAllowlists:                defaultIPAllowlistSettings(),
+		auditSinks:                  nil,
+		instanceID:                  "",
+		auditShipper:                nil,
+		auditSigner:                 nil,
+		durableStore:                nil,
+		runners:                     nil,
+		sourceFilters:               nil,
+		trustRules:                  trustRuleSettings{store: nil, cas: nil, loopback: false},
+		selfService:                 selfServiceSettings{store: nil},
+		jobClaimer:                  nil,
+		jobRecorder:                 nil,
+		components:                  AllComponents(),
+		operationLease:              0,
+		watch:                       nil,
 		builtinStore: builtinStoreSettings{
 			source: builtinStoreNone, path: "", dsn: "", config: defaultStoreConfig(), handle: nil,
 			open: nil, close: nil,
@@ -4056,10 +4072,10 @@ func gateSource(addr netip.Addr) string {
 	return addr.String()
 }
 
-// callerForRequest returns the signed-in principal, or false when the
+// callerForRequest returns the signed-in principal, or an error when the
 // request carries no valid access token. Lease and upload requests carry no
 // access token, so they log with no subject.
-func callerForRequest(ctx context.Context, authn identity.Authenticator, r *http.Request) (identity.Principal, bool) {
+func (c requestCaller) callerForRequest(ctx context.Context, r *http.Request) (identity.Principal, error) {
 	var none identity.Principal
 
 	header := r.Header.Get("Authorization")
@@ -4071,20 +4087,20 @@ func callerForRequest(ctx context.Context, authn identity.Authenticator, r *http
 		raw = strings.TrimPrefix(header, "token ")
 	case strings.HasPrefix(header, "Bearer "):
 		raw = strings.TrimPrefix(header, "Bearer ")
+	case header != "" && c.acceptsBasic != nil && c.acceptsBasic(r):
+		_, raw, _ = r.BasicAuth()
 	default:
-		return none, false
+		return none, identity.ErrUnauthenticated
 	}
-
 	if raw == "" {
-		return none, false
+		return none, identity.ErrUnauthenticated
 	}
 
-	caller, err := authn.AuthenticateToken(ctx, raw)
+	caller, err := c.authn.AuthenticateToken(ctx, raw)
 	if err != nil || caller.Subject == "" {
-		return none, false
+		return none, err
 	}
-
-	return caller, true
+	return caller, nil
 }
 
 // withRequestLog resolves the client address, mints a request ID, stores
@@ -4348,6 +4364,21 @@ func mountV1(mux *rootMux, h http.Handler, wrap func(http.Handler) http.Handler)
 	}
 }
 
+const backendMount = "/tofu/state/"
+
+// Match both routers. The root may omit the API component. The backend
+// knows which methods and escaped paths reach its authentication check.
+func backendBasicAuth(root *rootMux, backend http.Handler) func(*http.Request) bool {
+	h, ok := backend.(*tofuhttp.Handler)
+	if !ok {
+		return nil
+	}
+	return func(r *http.Request) bool {
+		_, pattern := root.mux.Handler(r)
+		return pattern == backendMount && h.AcceptsBasic(r)
+	}
+}
+
 // mountOpenTofuAPI mounts the TFE-compatible API and the OpenTofu http
 // backend. Both are refused in maintenance mode like the other tool adapters.
 func mountOpenTofuAPI(mux *rootMux, a adapters, cfg *settings) {
@@ -4358,7 +4389,7 @@ func mountOpenTofuAPI(mux *rootMux, a adapters, cfg *settings) {
 	// The OpenTofu http backend answers tool calls under its own
 	// prefix.
 	mux.Handle(
-		"/tofu/state/", metrics.AdapterOpenTofu,
+		backendMount, metrics.AdapterOpenTofu,
 		withMaintenance(a.tofuHTTP, a.maintenance, shapeHTTPBackend, cfg.logger),
 	)
 }
@@ -4577,7 +4608,7 @@ func routes(a adapters, cfg *settings, observed *metrics.ServerMetrics) (routeHa
 	return routeHandlers{
 		served: withMisuseReporter(apidesc.NewReporter(cfg.logger), withRequestCache(withRequestLog(
 			gateComponents(gated, cfg.components), addr, cfg.logger,
-			requestCaller{authn: cfg.authenticator, allow: allow},
+			requestCaller{authn: cfg.authenticator, allow: allow, acceptsBasic: backendBasicAuth(mux, a.tofuHTTP)},
 			requestMetrics{observed: observed, root: mux, labels: labels},
 		))),
 		ungated: gated,

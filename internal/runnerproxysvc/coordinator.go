@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/netip"
 	"net/url"
@@ -16,11 +17,24 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/runnerroute"
+	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/launcher/proxy"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
+
+// ErrStepUserRefused is the error for a claim whose step user is not valid for
+// the isolation, or differs between the spec and the command line of the
+// launcher. No proxy session opens and no sandbox starts.
+var ErrStepUserRefused = errors.New("the step user of the claim is refused")
+
+// ErrReleaseFailed is the error for a refused or ended claim that the server
+// did not release. The claim then ends when its lease expires, and the next
+// poll takes the operation over. The runner that renews the claim stops its
+// renewal when an error wraps ErrReleaseFailed: a renewal would keep a claim
+// that no launcher runs.
+var ErrReleaseFailed = errors.New("the release of the claim failed")
 
 // ErrClaimFailed is the error for a claim that ends failed before any step
 // starts, because its job proxy did not start. The sandbox of the claim is not
@@ -82,6 +96,11 @@ type Opened struct {
 // refusal of the server. A failure of the transport is another error.
 type Opener interface {
 	Open(ctx context.Context, operation string) (Opened, error)
+	// Release gives the claim of operation back to the server with the reason
+	// and, for the reason launcher-exit, the exit code of the launcher. It
+	// returns an error for a refusal of the server or a call that got no
+	// answer.
+	Release(ctx context.Context, operation string, r protocol.ReleaseRequest) error
 }
 
 // Claim is one claimed phase that the coordinator starts.
@@ -106,6 +125,8 @@ type Coordinator struct {
 	hostAddr netip.Addr
 	resolver proxy.Resolver
 
+	// log gets the line of a release that failed. It is never nil.
+	log *slog.Logger
 	// loopbackForTests lets the loopback addresses pass the outbound guard.
 	// Only the tests set it.
 	loopbackForTests bool
@@ -116,7 +137,20 @@ type Coordinator struct {
 // that run the job proxy on the host. A nil resolver means the system
 // resolver.
 func NewCoordinator(sb runner.Sandbox, op Opener, hostAddr netip.Addr, res proxy.Resolver) *Coordinator {
-	return &Coordinator{sandbox: sb, opener: op, hostAddr: hostAddr, resolver: res, loopbackForTests: false}
+	return &Coordinator{
+		sandbox: sb, opener: op, hostAddr: hostAddr, resolver: res, log: slog.Default(), loopbackForTests: false,
+	}
+}
+
+// WithLogger sets the logger of the coordinator and returns it. A nil logger
+// keeps the current one. The coordinator logs one line when the release of a
+// claim fails.
+func (c *Coordinator) WithLogger(l *slog.Logger) *Coordinator {
+	if l != nil {
+		c.log = l
+	}
+
+	return c
 }
 
 // Start starts the claim. It opens the proxy session first. When the unit has
@@ -131,6 +165,19 @@ func (c *Coordinator) Start(ctx context.Context, claim *Claim) (*Phase, error) {
 	}
 
 	log := &lockedWriter{mu: sync.Mutex{}, w: claim.Log}
+
+	// Defense in depth: the sandbox adapter and the launcher check the step
+	// user again; these checks stay so that no proxy session opens and no
+	// sandbox starts from a spec whose step user is not valid, or whose
+	// command line names another step user. They do not rely on the adapter.
+	iso := c.sandbox.Isolation()
+	if err := runner.CheckStepUser(iso, claim.Spec.StepUID, claim.Spec.StepGID); err != nil {
+		return nil, c.refuseStepUser(ctx, log, claim.Operation, err)
+	}
+
+	if err := launcher.CheckSandboxSpec(iso, &claim.Spec); err != nil {
+		return nil, c.refuseStepUser(ctx, log, claim.Operation, err)
+	}
 
 	opened, err := c.opener.Open(ctx, claim.Operation)
 	if err != nil {
@@ -156,7 +203,7 @@ func (c *Coordinator) Start(ctx context.Context, claim *Claim) (*Phase, error) {
 		}
 	}
 
-	ph := newPhase(log)
+	ph := c.newPhase(log, claim.Operation)
 
 	if !plan.Proxy {
 		if serr := c.startSandbox(ctx, claim, &claim.Spec, ph); serr != nil {
@@ -188,11 +235,62 @@ func (c *Coordinator) Start(ctx context.Context, claim *Claim) (*Phase, error) {
 	return ph, nil
 }
 
-// newPhase returns a Phase with no sandbox and no job proxy.
-func newPhase(log io.Writer) *Phase {
+// msgReleaseFailed is the log message of a release that failed.
+const msgReleaseFailed = "the release of the claim failed, and the claim ends when its lease expires"
+
+// releaseTimeout bounds the release of a claim. The release does not stop when
+// the context of the caller ends, so a canceled caller does not leave a claim
+// that no launcher runs.
+const releaseTimeout = 30 * time.Second
+
+// refuseStepUser ends a claim whose step user was refused: the blocked line
+// with the reason start-failed, and the release of the claim with the reason
+// step-user-refused. The returned error wraps ErrClaimFailed and
+// ErrStepUserRefused, and also ErrReleaseFailed when the release failed.
+func (c *Coordinator) refuseStepUser(ctx context.Context, log io.Writer, operation string, cause error) error {
+	startErr := failStart(log, ReasonStartFailed, errors.Join(ErrStepUserRefused, cause))
+
+	relErr := c.release(ctx, operation, &protocol.ReleaseRequest{
+		Reason: protocol.ReleaseReasonStepUserRefused, ExitCode: nil,
+	})
+
+	return errors.Join(startErr, relErr)
+}
+
+// release gives the claim of operation back. On an error it logs the line that
+// tells the person that the claim ends when its lease expires, and returns an
+// error that wraps ErrReleaseFailed.
+func (c *Coordinator) release(ctx context.Context, operation string, r *protocol.ReleaseRequest) error {
+	return releaseClaim(ctx, c.opener, c.log, operation, r)
+}
+
+// releaseClaim is the release of Coordinator.release and Phase.Wait.
+func releaseClaim(
+	ctx context.Context, op Opener, logger *slog.Logger, operation string, r *protocol.ReleaseRequest,
+) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseTimeout)
+	defer cancel()
+
+	err := op.Release(ctx, operation, *r)
+	if err == nil {
+		return nil
+	}
+
+	// The operation and the reason are attributes, so a handler of the log
+	// quotes a line break and no value can start a second line.
+	logger.ErrorContext(ctx, msgReleaseFailed, slog.String("operation", operation), slog.String("reason", err.Error()))
+
+	return fmt.Errorf("%w: %w", ErrReleaseFailed, err)
+}
+
+// newPhase returns a Phase with no sandbox and no job proxy. It releases the
+// claim of operation through c when the launcher ends with an exit code that
+// asks for a release.
+func (c *Coordinator) newPhase(log io.Writer, operation string) *Phase {
 	return &Phase{
 		handle: nil, log: log, proxy: nil, listener: nil, lost: make(chan struct{}),
 		closing: atomic.Bool{}, done: make(chan struct{}), serveErrors: atomic.Int64{},
+		operation: operation, opener: c.opener, logger: c.log,
 	}
 }
 
@@ -344,6 +442,9 @@ type Outcome struct {
 	// Reason is ReasonProxyLost when the job proxy stopped, and empty
 	// otherwise.
 	Reason proxy.Reason
+	// Released is true when the coordinator gave the claim back to the server
+	// because the launcher ended with an exit code that asks for a release.
+	Released bool
 }
 
 // Phase is one started claim.
@@ -360,6 +461,12 @@ type Phase struct {
 	// serveErrors counts the stops of the job proxy with an error, and the
 	// closes of its listener that failed.
 	serveErrors atomic.Int64
+
+	// operation, opener and logger release the claim after a launcher exit
+	// that asks for it.
+	operation string
+	opener    Opener
+	logger    *slog.Logger
 }
 
 // waitResult is the end of the launcher of a sandbox.
@@ -393,15 +500,38 @@ func (p *Phase) Wait(ctx context.Context) (Outcome, error) {
 		stopErr := p.stopProxy()
 
 		if r.err != nil {
-			out := Outcome{ExitCode: -1, Failed: true, Reason: ""}
+			out := Outcome{ExitCode: -1, Failed: true, Reason: "", Released: false}
 
 			return out, errors.Join(fmt.Errorf("wait for the sandbox: %w", r.err), stopErr)
 		}
 
-		return Outcome{ExitCode: r.code, Failed: r.code != 0, Reason: ""}, stopErr
+		out := Outcome{ExitCode: r.code, Failed: r.code != 0, Reason: "", Released: false}
+
+		return p.releaseAfterExit(ctx, out, stopErr)
 	case <-lost:
 		return p.loseProxy(ctx, exit)
 	}
+}
+
+// releaseAfterExit releases the claim when the exit code of the launcher has
+// the disposition release: no step began, so the server can give the phase to
+// another runner. Any other exit code leaves the claim to the server.
+//
+// Defense in depth: the server checks the exit code of a release with an
+// allowlist too. This check stays so that the coordinator never sends an exit
+// code that asks for no release.
+func (p *Phase) releaseAfterExit(ctx context.Context, out Outcome, stopErr error) (Outcome, error) {
+	if launcher.DispositionFor(launcher.ExitCode(out.ExitCode)) != launcher.DispositionRelease {
+		return out, stopErr
+	}
+
+	code := out.ExitCode
+	err := releaseClaim(ctx, p.opener, p.logger, p.operation, &protocol.ReleaseRequest{
+		Reason: protocol.ReleaseReasonLauncherExit, ExitCode: &code,
+	})
+	out.Released = err == nil
+
+	return out, errors.Join(stopErr, err)
 }
 
 // serve runs the job proxy until it stops. A stop that the coordinator did not
@@ -452,7 +582,7 @@ func (p *Phase) loseProxy(ctx context.Context, exit <-chan waitResult) (Outcome,
 
 	stopErr := p.stopProxy()
 
-	out := Outcome{ExitCode: -1, Failed: true, Reason: ReasonProxyLost}
+	out := Outcome{ExitCode: -1, Failed: true, Reason: ReasonProxyLost, Released: false}
 
 	if destroyErr != nil {
 		destroyErr = fmt.Errorf("destroy the sandbox: %w", destroyErr)

@@ -61,7 +61,7 @@ func Run(t *testing.T, newStore Factory) {
 		{name: "delete of a missing group is ErrNotFound", test: testDeleteMissingGroup},
 		{name: "member round trip", test: testMemberRoundTrip},
 		{name: "a principal can be in more than one group", test: testManyGroups},
-		{name: "list active group names of a principal", test: testActiveGroupNames},
+		{name: "list active group IDs of a principal", test: testActiveGroupIDs},
 		{name: "duplicate membership is ErrAlreadyExists", test: testDuplicateMember},
 		{name: "membership needs the group and the principal", test: testMemberMissing},
 		{name: "remove of a missing membership is ErrNotFound", test: testRemoveMissingMember},
@@ -82,6 +82,7 @@ func Run(t *testing.T, newStore Factory) {
 		{name: "a membership with a bad source or state is ErrInvalid", test: testInvalidMembership},
 		{name: "a break-glass person round trips", test: testBreakGlassRoundTrip},
 		{name: "a break-glass account must be a person", test: testBreakGlassKind},
+		{name: "generic disable refuses break-glass", test: testGenericDisableRefused},
 		{name: "the working break-glass accounts count", test: testWorkingBreakGlassCount},
 		{name: "the last enabled break-glass account stays", test: testNoWorkingBreakGlassRefused},
 		{name: "a disabled or ended break-glass account does not count", test: testBreakGlassDisabledOrEndedDoNotCount},
@@ -107,6 +108,10 @@ func Run(t *testing.T, newStore Factory) {
 		{name: "a member add runs the check before more", test: testMemberAddOrder},
 		{name: "the check of a member add reads the grants of the group", test: testMemberAddReadsGrants},
 		{name: "a member add of a member is ErrAlreadyExists after the check", test: testMemberAddAlreadyMember},
+		{
+			name: "a member add of a housekeeping principal is refused and writes nothing",
+			test: testMemberAddHousekeeping,
+		},
 		{name: "TestAgentRecordStoreRoundTrip", test: testAgentRecordStoreRoundTrip},
 		{name: "TestAgentRecordStoreRefusesHostileSponsors", test: testAgentRecordStoreRefusesHostileSponsors},
 	}
@@ -937,7 +942,7 @@ func testManyGroups(t *testing.T, s principal.Store) {
 	equalStrings(t, "groups", groupNames(groups), []string{"Dev", "ops"})
 }
 
-func testActiveGroupNames(t *testing.T, s principal.Store) {
+func testActiveGroupIDs(t *testing.T, s principal.Store) {
 	t.Helper()
 
 	allowCheck := principal.MemberCheck(func(_ context.Context, _ principal.GroupReads) error { return nil })
@@ -982,15 +987,15 @@ func testActiveGroupNames(t *testing.T, s principal.Store) {
 		wantErr     error
 	}{
 		{
-			"active memberships in name order without regard to case", "prn-1",
-			[]string{"alpha", "Ops"},
+			"active memberships by ID, in name order without regard to case", "prn-1",
+			[]string{"grp-alpha", "grp-ops"},
 			nil,
 		},
 		{"a missing principal", "prn-missing", nil, principal.ErrNotFound},
 	}
 
 	for _, tc := range cases {
-		got, err := s.ListActiveGroupNamesOf(ctx, tc.principalID)
+		got, err := s.ListActiveGroupIDsOf(ctx, tc.principalID)
 		if tc.wantErr != nil {
 			wantErr(t, tc.name, err, tc.wantErr)
 
@@ -1008,7 +1013,7 @@ func testActiveGroupNames(t *testing.T, s principal.Store) {
 		t.Fatalf("delete the principal: %v", err)
 	}
 
-	_, err := s.ListActiveGroupNamesOf(ctx, "prn-1")
+	_, err := s.ListActiveGroupIDsOf(ctx, "prn-1")
 	wantErr(t, "a deleted principal", err, principal.ErrNotFound)
 }
 

@@ -367,6 +367,7 @@ func newLoggedWorkerHandler(
 	}
 
 	handler, err := jobsapi.NewHandler(jobsapi.Config{
+		Principals:     requesterIDs{},
 		Namespaces:     namespaces,
 		Jobs:           deps.jobs,
 		Units:          deps.units,
@@ -548,7 +549,7 @@ func runningJob(t *testing.T, id job.ID) job.Job {
 			},
 		},
 		StateChangedAt: time.Time{},
-		StartedByID:    "",
+		StartedByID:    "prn-1",
 	}
 }
 
@@ -925,6 +926,7 @@ func TestNewHandlerNeedsItsDependencies(t *testing.T) {
 	t.Parallel()
 
 	_, err := jobsapi.NewHandler(jobsapi.Config{
+		Principals:     requesterIDs{},
 		Namespaces:     nil,
 		Jobs:           nil,
 		Units:          nil,
@@ -1195,3 +1197,7 @@ func jobDocumentWithMode(t *testing.T, mode job.CleanupMode) string {
 
 	return rec.Body.String()
 }
+
+type requesterIDs struct{}
+
+func (requesterIDs) IDOf(context.Context, string) (string, error) { return "prn-1", nil }

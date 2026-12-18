@@ -2,7 +2,9 @@ package accesstokentest
 
 import (
 	"errors"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -105,6 +107,164 @@ func testHostRecovery(t *testing.T, s Store) {
 	again := recovery("prn-other", "alice", at(11))
 	again.Digest = digest(2)
 	wantErr(t, "recovery of a taken subject", s.CreateHostRecovery(ctx, &again), principal.ErrAlreadyExists)
+}
+
+// testHostRecoveryDuringRestore covers the refusal of a host recovery while a
+// restore is in the state running: checking or applying. A restore can
+// replace the access tables, so the new person could be lost. The store lists
+// the running restore, refuses the recovery with ErrRestoreRunning and writes
+// nothing. An ended restore does not count.
+func testHostRecoveryDuringRestore(running string) func(t *testing.T, s Store) {
+	return func(t *testing.T, s Store) {
+		t.Helper()
+
+		ctx := t.Context()
+
+		recoverAfterEndedRestores(t, s)
+
+		if err := s.InsertRawRestore(ctx, "rst-running", running); err != nil {
+			t.Fatalf("insert restore rst-running: %v", err)
+		}
+
+		ids, err := s.RunningRestores(ctx)
+		if err != nil || !slices.Equal(ids, []string{"rst-running"}) {
+			t.Fatalf("running restores = %v, %v; want rst-running", ids, err)
+		}
+
+		r := recovery("prn-during", "dave", at(10))
+
+		err = s.CreateHostRecovery(ctx, &r)
+		wantErr(t, "host recovery during a restore", err, accesstoken.ErrRestoreRunning)
+
+		if !strings.Contains(err.Error(), "rst-running") {
+			t.Fatalf("host recovery during a restore: err = %q, want the ID of the restore", err)
+		}
+
+		requireNoRecovery(t, s, "prn-during")
+	}
+}
+
+// hostRecoveryWait is how long a host recovery runs before the start of a
+// restore that it races commits. A store that orders the recovery after the
+// start waits the whole time; a store that reads the restores without that
+// order ends before it.
+const hostRecoveryWait = 300 * time.Millisecond
+
+// testHostRecoveryDuringRestoreStart covers a host recovery that runs while
+// the start of a restore has written its checking row and has not committed.
+// The store must order the recovery after the start and then refuse it with
+// ErrRestoreRunning. A store that reads the restores at the wrong time sees
+// no running restore, makes the person, and the restore then replaces it.
+func testHostRecoveryDuringRestoreStart(t *testing.T, s Store) {
+	t.Helper()
+
+	ctx := t.Context()
+
+	commit, err := s.HoldRestoreStart(ctx, "rst-starting")
+	if err != nil {
+		t.Fatalf("hold the start of restore rst-starting: %v", err)
+	}
+
+	committed := false
+
+	t.Cleanup(func() {
+		if committed {
+			return
+		}
+
+		if cleanupErr := commit(); cleanupErr != nil {
+			t.Errorf("end the start of restore rst-starting: %v", cleanupErr)
+		}
+	})
+
+	r := recovery("prn-racing", "frank", at(10))
+	done := make(chan error, 1)
+
+	go func() { done <- s.CreateHostRecovery(ctx, &r) }()
+
+	timer := time.NewTimer(hostRecoveryWait)
+	defer timer.Stop()
+
+	select {
+	case early := <-done:
+		t.Fatalf("host recovery ended before the start of the restore committed: err = %v", early)
+	case <-timer.C:
+	}
+
+	committed = true
+
+	if err = commit(); err != nil {
+		t.Fatalf("commit the start of restore rst-starting: %v", err)
+	}
+
+	err = <-done
+	wantErr(t, "host recovery that races the start of a restore", err, accesstoken.ErrRestoreRunning)
+
+	requireNoRecovery(t, s, "prn-racing")
+}
+
+// testHostRecoveryRestoresUnreadable covers a host recovery whose read of
+// the running restores fails. The store fails closed: the recovery returns
+// an error and writes nothing.
+func testHostRecoveryRestoresUnreadable(t *testing.T, s Store) {
+	t.Helper()
+
+	ctx := t.Context()
+
+	if err := s.BreakRestores(ctx); err != nil {
+		t.Fatalf("break the restores table: %v", err)
+	}
+
+	r := recovery("prn-unread", "grace", at(10))
+
+	if err := s.CreateHostRecovery(ctx, &r); err == nil {
+		t.Fatal("host recovery with an unreadable restores table: err = nil, want an error")
+	}
+
+	requireNoRecovery(t, s, "prn-unread")
+}
+
+// recoverAfterEndedRestores stores a succeeded and a failed restore and
+// proves that they do not count: the store lists no running restore and
+// makes a host recovery.
+func recoverAfterEndedRestores(t *testing.T, s Store) {
+	t.Helper()
+
+	ctx := t.Context()
+
+	for _, row := range []struct{ id, state string }{
+		{"rst-ended", "succeeded"},
+		{"rst-failed", "failed"},
+	} {
+		if err := s.InsertRawRestore(ctx, row.id, row.state); err != nil {
+			t.Fatalf("insert restore %s: %v", row.id, err)
+		}
+	}
+
+	if ids, err := s.RunningRestores(ctx); err != nil || len(ids) != 0 {
+		t.Fatalf("running restores after two ended restores = %v, %v; want none", ids, err)
+	}
+
+	ended := recovery("prn-after", "erin", at(10))
+	if err := s.CreateHostRecovery(ctx, &ended); err != nil {
+		t.Fatalf("host recovery after the restores ended: %v", err)
+	}
+}
+
+// requireNoRecovery fails t when the store holds the person or the record of
+// the principal id.
+func requireNoRecovery(t *testing.T, s Store, id string) {
+	t.Helper()
+
+	ctx := t.Context()
+
+	if _, err := s.GetPrincipal(ctx, id); !errors.Is(err, principal.ErrNotFound) {
+		t.Fatalf("person after a refused recovery: err = %v, want principal.ErrNotFound", err)
+	}
+
+	if _, err := s.GetTempAdmin(ctx, id); !errors.Is(err, tempadmin.ErrNotFound) {
+		t.Fatalf("record after a refused recovery: err = %v, want tempadmin.ErrNotFound", err)
+	}
 }
 
 func testHostRecoveryRollsBack(t *testing.T, s Store) {

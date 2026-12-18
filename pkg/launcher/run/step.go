@@ -300,7 +300,8 @@ func (r *phaseRun) reportStored(ctx context.Context, step *protocol.Step, st Ste
 	end := protocol.StepEnd{
 		ExitCode: st.ExitCode, StartedAt: parseTime(st.StartedAt), FinishedAt: parseTime(st.FinishedAt),
 		LogChunks: st.LogChunks, LogSHA256: st.LogSHA256,
-		CleanupMode: st.CleanupMode, SweepFailure: st.SweepFailure, RunAs: r.identity.runAs(), HelperDenials: nil,
+		CleanupMode: st.CleanupMode, SweepFailure: st.SweepFailure, RunAs: r.identity.runAs(),
+		HelperDenials: r.takeHelperDenials(),
 	}
 
 	if err := r.retry(ctx, func() error { return r.sess.EndStep(ctx, step.Name, end) }); err != nil {
@@ -807,11 +808,8 @@ const startUnknownReason = "the launcher restarted while the step started and ca
 func prepareToolFiles(
 	creds *protocol.CredentialsResponse, id stepIdentity, stepDir string, log launcher.Masker,
 ) ([]string, error) {
-	lines, err := writeProfileFiles(creds.Files, id, stepDir)
-	if err != nil {
-		return nil, err
-	}
-
+	// Mask each secret before the launcher writes it: a step that starts
+	// after a failed mask would show the secret in its log.
 	if err := log.Add([]byte(creds.Token)); err != nil {
 		return nil, fmt.Errorf("mask the job token: %w", err)
 	}
@@ -820,6 +818,11 @@ func prepareToolFiles(
 		if err := log.Add(file.Content); err != nil {
 			return nil, fmt.Errorf("mask credential file %q: %w", file.Name, err)
 		}
+	}
+
+	lines, err := writeProfileFiles(creds.Files, id, stepDir)
+	if err != nil {
+		return nil, err
 	}
 
 	return lines, nil
@@ -921,13 +924,21 @@ func (r *phaseRun) execStep(ctx context.Context, step *protocol.Step, log launch
 		return res
 	}
 
-	// This release does not deliver credentials. A tool step whose
-	// assignment names a profile was refused above, so a tool step that
-	// reaches this point runs with no credentials.
-	if step.Role == string(job.RoleTool) {
-		r.note(log, "this launcher release gives no credentials to a tool step")
+	// A tool step gets its credentials through the helper socket and its
+	// credential files. Any other step gets none: no socket is made for it.
+	tool, res, failed := r.startToolHelper(ctx, step, cmd, log)
+	if failed {
+		return res
 	}
 
+	return r.closeToolHelper(ctx, step, tool, r.execStarted(ctx, step, cmd, log))
+}
+
+// execStarted starts the process of the step with its command and waits for
+// its end.
+func (r *phaseRun) execStarted(
+	ctx context.Context, step *protocol.Step, cmd *exec.Cmd, log launcher.Masker,
+) stepResult {
 	pr, pw, err := os.Pipe()
 	if err != nil {
 		return stepResult{exitCode: -1, reason: "the launcher could not make the pipe of the output"}
@@ -1060,11 +1071,21 @@ func (r *phaseRun) endStep(
 	// process: the zombie keeps the process ID, so the group number cannot
 	// name another group before the kill.
 	groupErr := r.killEndGroup(cmd.Process.Pid)
-	waitErr := cmd.Wait()
+	bounded, waitErr := r.waitCommand(cmd)
 
 	res := result(waitErr, why, timeout)
-	if groupErr != nil {
+
+	switch {
+	case bounded:
+		res = r.signalFailed(
+			ctx,
+			step.Name,
+			fmt.Errorf("%w: the step command did not end after SIGKILL", errHelperBound),
+		)
+	case groupErr != nil:
 		res = r.signalFailed(ctx, step.Name, groupErr)
+	default:
+		// The step ended and its group ended.
 	}
 
 	// The sweep runs after the group kill and before the wait for the output
@@ -1269,7 +1290,41 @@ func (r *phaseRun) signalFailed(ctx context.Context, step string, err error) ste
 
 	r.logRefusal(ctx, r.refuse(ctx, step, reason))
 
+	if errors.Is(err, errHelperBound) {
+		r.noteHelperFailure(ctx, step)
+	}
+
 	return stepResult{exitCode: -1, reason: reason}
+}
+
+// noteHelperFailure keeps the reason helper for the step end and writes the
+// audit record of it.
+func (r *phaseRun) noteHelperFailure(ctx context.Context, step string) {
+	r.noteSweepFailure(protocol.SweepFailureHelper)
+
+	if err := r.audit.RecordSweepFailure(ctx, r.claim, step, string(protocol.SweepFailureHelper)); err != nil {
+		r.log.WarnContext(ctx, "record the failed helper", slog.Any("error", err))
+	}
+}
+
+// waitCommand reaps the step command after the group kill. It stops at the
+// bound: a command that does not end after SIGKILL leaves a stuck wait, and
+// the step then fails closed with the reason helper. The goroutine of the wait
+// ends when the command ends.
+func (r *phaseRun) waitCommand(cmd *exec.Cmd) (bool, error) {
+	done := make(chan error, 1)
+
+	go func() { done <- cmd.Wait() }()
+
+	t := time.NewTimer(r.helperBound)
+	defer t.Stop()
+
+	select {
+	case err := <-done:
+		return false, err
+	case <-t.C:
+		return true, nil
+	}
 }
 
 // sandboxDetail returns the text of err after its sentinel, with the path of

@@ -541,6 +541,175 @@ func TestParseRefusesALongSecretsDir(t *testing.T) {
 	}
 }
 
+// TestCommandWritesTheStepUser checks that a step user goes through Command and
+// Parse, and that a value above the maximum is refused by Parse.
+//
+// Removal test: remove the write of --step-gid, and the row 3000:3000 fails.
+func TestCommandWritesTheStepUser(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		user *launcher.StepUser
+		bad  bool
+	}{
+		{"3000:3000", &launcher.StepUser{UID: 3000, GID: 3000}, false},
+		{"4294967294:1", &launcher.StepUser{UID: 4294967294, GID: 1}, false},
+		{"none", nil, false},
+		{"4294967295:1", &launcher.StepUser{UID: 4294967295, GID: 1}, true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			a := launcher.Args{
+				Mode: launcher.ModeRun, Server: "https://dustpan.example.com", Handoff: runner.HandoffPipe,
+				Coordinator: "", CAFile: "", TokenFile: "", WorkDir: "", SecretsDir: "", Dest: "",
+				HelperArgs: nil, StepUser: tt.user, AllowTLS12: false, TLS12Destinations: nil,
+			}
+
+			got, err := launcher.Parse(launcher.Command(launcher.DefaultBinDir, &a))
+			if tt.bad {
+				if !errors.Is(err, launcher.ErrUsage) {
+					t.Fatalf("Parse = %v, want ErrUsage", err)
+				}
+
+				return
+			}
+
+			if err != nil || (got.StepUser == nil) != (tt.user == nil) ||
+				(tt.user != nil && *got.StepUser != *tt.user) {
+				t.Fatalf("Parse = %+v, %v, want the step user %v", got.StepUser, err, tt.user)
+			}
+		})
+	}
+}
+
+// TestCheckSandboxSpecRefuses gives each hostile spec straight to the check.
+//
+// Removal test: remove the compare, and the first row passes.
+func TestCheckSandboxSpecRefuses(t *testing.T) {
+	t.Parallel()
+
+	run := func(flags ...string) []string {
+		return append([]string{
+			"/dustpan/bin/dustpan-launcher", "run", "--server", "https://dustpan.example.com",
+			"--handoff", "pipe",
+		}, flags...)
+	}
+
+	tests := []struct {
+		name     string
+		iso      runner.Isolation
+		args     []string
+		uid, gid uint32
+		ok       bool
+	}{
+		{
+			"flags differ from the spec",
+			runner.IsolationGVisor,
+			run("--step-uid", "0", "--step-gid", "3000"),
+			3000,
+			3000,
+			false,
+		},
+		{
+			"flags with no spec user",
+			runner.IsolationGVisor,
+			run("--step-uid", "3000", "--step-gid", "3000"),
+			0,
+			0,
+			false,
+		},
+		{
+			"flags name another user",
+			runner.IsolationGVisor,
+			run("--step-uid", "4000", "--step-gid", "3000"),
+			3000,
+			3000,
+			false,
+		},
+		{
+			"flags name another group",
+			runner.IsolationGVisor,
+			run("--step-uid", "3000", "--step-gid", "4000"),
+			3000,
+			3000,
+			false,
+		},
+		{"spec user with no flags", runner.IsolationGVisor, run(), 3000, 3000, false},
+		{
+			"kubernetes with matching values",
+			runner.IsolationKubernetes,
+			run("--step-uid", "3000", "--step-gid", "3000"),
+			3000,
+			3000,
+			false,
+		},
+		{"a command line that Parse refuses", runner.IsolationGVisor, []string{"x", "bad"}, 0, 0, false},
+		{"no command line", runner.IsolationGVisor, nil, 0, 0, false},
+		{
+			"matching step user",
+			runner.IsolationGVisor,
+			run("--step-uid", "3000", "--step-gid", "3001"),
+			3000,
+			3001,
+			true,
+		},
+		{"no step user", runner.IsolationProcess, run(), 0, 0, true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			spec := runner.SandboxSpec{
+				Name: "claim-a", Image: "img", Args: tt.args, Env: nil, Deadline: 0, Grace: 0,
+				MemoryVolumeSize: 0, CPU: 0, Memory: 0, StepUID: tt.uid, StepGID: tt.gid,
+			}
+
+			err := launcher.CheckSandboxSpec(tt.iso, &spec)
+			if tt.ok && err != nil {
+				t.Fatalf("CheckSandboxSpec = %v, want nil", err)
+			}
+
+			if !tt.ok && !errors.Is(err, runner.ErrInvalid) {
+				t.Fatalf("CheckSandboxSpec = %v, want ErrInvalid", err)
+			}
+		})
+	}
+}
+
+// TestParseSelectsTheSweepHelperByName checks that the base name of the
+// program selects the sweep helper with the two allowed lists, refuses each
+// other list, and that the helper never starts as a flag mode.
+func TestParseSelectsTheSweepHelperByName(t *testing.T) {
+	t.Parallel()
+
+	for _, list := range []string{"pid1", "subreaper"} {
+		got, err := launcher.Parse([]string{"/proc/self/" + launcher.SweepHelper, list})
+		if err != nil || got.Mode != launcher.ModeSweepHelper || len(got.HelperArgs) != 1 || got.HelperArgs[0] != list {
+			t.Fatalf("Parse %q = %+v, %v, want the sweep helper mode", list, got, err)
+		}
+	}
+
+	refused := [][]string{
+		nil, {"all"}, {"pid1", "pid1"}, {"group", "77", "KILL"}, {"group", "1", "KILL"}, {"PID1"}, {""},
+	}
+
+	for _, rest := range refused {
+		_, err := launcher.Parse(append([]string{launcher.SweepHelper}, rest...))
+		if !errors.Is(err, launcher.ErrUsage) {
+			t.Errorf("Parse %q: %v, want ErrUsage", rest, err)
+		}
+	}
+
+	if _, err := launcher.Parse([]string{launcher.Binary, "sweep-helper", "pid1"}); !errors.Is(err, launcher.ErrUsage) {
+		t.Errorf("Parse by mode name: %v, want ErrUsage", err)
+	}
+}
+
 // TestHelpRequested checks which command lines ask for the usage text.
 func TestHelpRequested(t *testing.T) {
 	t.Parallel()
@@ -561,6 +730,7 @@ func TestHelpRequested(t *testing.T) {
 		{"the OpenTofu helper", []string{"/x/" + launcher.HelperOpenTofu, "--help"}, false},
 		{"the git helper", []string{"/x/" + launcher.HelperGit, "-h"}, false},
 		{"the step child", []string{"/x/" + launcher.StepChild, "--help"}, false},
+		{"the sweep helper", []string{"/x/" + launcher.SweepHelper, "--help"}, false},
 	}
 
 	for _, tt := range tests {

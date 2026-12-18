@@ -38,8 +38,15 @@ type JobClaim struct {
 // Subject is the principal of a change or a call, with the facts that the
 // server knows from its credential.
 type Subject struct {
-	ID         string
-	Groups     []string
+	// ID is the subject of the principal, a label for people. Records of a
+	// decision name the principal by it.
+	ID string
+	// PrincipalID is the stable ID of the principal record. It is empty for a
+	// principal with no record, for example the bootstrap administrator.
+	PrincipalID string
+	// GroupIDs are the stable IDs of the groups in which the principal has an
+	// active membership.
+	GroupIDs   []string
 	Kind       PrincipalKind
 	Credential CredentialKind
 	// AuthAt is the time of the last authentication, or the zero time.
@@ -49,6 +56,19 @@ type Subject struct {
 	BreakGlassAccount bool
 	// Job is the job of a job token, and nil for each other credential.
 	Job *JobClaim
+}
+
+// PolicyPrincipal returns the ID of the principal entity that a Cedar policy
+// names: the stable ID of the principal record, so a principal that someone
+// made again with the same subject does not meet a policy that names the old
+// principal. A principal with no record has no stable ID. The subject, which
+// the server sets for such a principal, is its ID then.
+func (s Subject) PolicyPrincipal() string {
+	if s.PrincipalID != "" {
+		return s.PrincipalID
+	}
+
+	return s.ID
 }
 
 // SubjectSource gives the Subject of an authenticated principal.

@@ -636,6 +636,16 @@ SELECT namespace, stack_id, wrapper_id, ciphertext, created_at_ms
 FROM secret_keys
 WHERE namespace = ? AND stack_id = ?;
 
+-- name: GetSecretKeys :many
+-- One read of the keys of many scopes. The argument is a JSON array of
+-- [namespace, stack_id] pairs.
+SELECT namespace, stack_id, wrapper_id, ciphertext, created_at_ms
+FROM secret_keys
+WHERE (namespace, stack_id) IN (
+    SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]')
+    FROM json_each(sqlc.arg('scopes'))
+);
+
 -- name: ListSecretWrapperIDs :many
 SELECT DISTINCT wrapper_id
 FROM secret_keys
@@ -1051,6 +1061,13 @@ JOIN namespaces AS n ON n.name = w.namespace
 WHERE w.namespace = ? AND w.deleted_at_ms IS NULL
 ORDER BY w.name;
 
+-- name: ReadWorkspacesByID :many
+SELECT sqlc.embed(w), n.id AS namespace_id,
+       EXISTS (SELECT 1 FROM collection_members AS m WHERE m.unit_id = w.id AND m.namespace = w.namespace) AS in_collection
+FROM workspaces AS w
+JOIN namespaces AS n ON n.name = w.namespace
+WHERE w.id IN (SELECT value FROM json_each(sqlc.arg('ids'))) AND w.deleted_at_ms IS NULL;
+
 -- name: CountWorkspacePage :one
 -- The count of the live workspaces of a namespace whose name holds the
 -- search, for the total of a workspace page.
@@ -1117,6 +1134,14 @@ SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, output
        parent_version_id, base_version_id, claim_id
 FROM state_versions
 WHERE id = ?;
+
+-- name: GetStateVersions :many
+SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
+       force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
+       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size,
+       parent_version_id, base_version_id, claim_id
+FROM state_versions
+WHERE id IN (SELECT value FROM json_each(sqlc.arg('ids')));
 
 -- name: GetUploadVersion :one
 -- Check the capability before returning the namespace to the caller.
@@ -1604,6 +1629,15 @@ SELECT id, state, backup_id, pre_backup_id, requested_by, started_at_ms, ended_a
 FROM restores
 ORDER BY started_at_ms DESC, id ASC;
 
+-- name: ListRunningRestoreIDs :many
+-- Lists the IDs of the restores in the checking or applying state. A host
+-- recovery reads it in its transaction and refuses while a restore runs:
+-- the restore can replace the access tables.
+SELECT id
+FROM restores
+WHERE state IN ('checking', 'applying')
+ORDER BY id;
+
 -- name: GetRestoreMaintenance :one
 -- Reads the state of one restore and whether it holds the maintenance mode
 -- that it entered.
@@ -1885,6 +1919,11 @@ WHERE deleted_at_ms IS NULL
   AND (CAST(sqlc.arg('installation_only') AS INTEGER) = 0 OR namespace_id IS NULL)
   AND (CAST(sqlc.arg('source') AS TEXT) = '' OR source = sqlc.arg('source'));
 
+-- name: GetPrincipalDisableTarget :one
+-- Read the stored namespace ID before a disable. Never infer the scope from a label.
+SELECT kind, source, namespace_id, break_glass FROM principals
+WHERE id = ? AND deleted_at_ms IS NULL;
+
 -- name: GetPrincipalNamespace :one
 -- The namespace of a current principal: empty for a principal of the
 -- installation. A grant write reads it in its own transaction.
@@ -2030,12 +2069,14 @@ FROM group_members m JOIN principals p ON p.id = m.principal_id
 WHERE m.group_id = ? AND m.removed_at_ms IS NULL AND m.state = 'active'
   AND p.break_glass = 1 AND p.kind = 'person' AND p.deleted_at_ms IS NULL;
 
--- name: ListActiveGroupNamesOfPrincipal :many
-SELECT g.name
+-- name: ListActiveGroupIDsOfPrincipal :many
+-- The IDs, not the names: a policy names a group by its stable ID. The order is
+-- the order of the names, so that a read is stable.
+SELECT g.id
 FROM group_members m JOIN principal_groups g ON g.id = m.group_id
 WHERE m.principal_id = sqlc.arg('principal_id') AND m.removed_at_ms IS NULL
   AND m.state = 'active' AND g.deleted_at_ms IS NULL
-GROUP BY g.name, g.name_key
+GROUP BY g.id, g.name_key
 ORDER BY g.name_key;
 
 -- name: ListGroupsOfPrincipal :many
@@ -2527,9 +2568,9 @@ SELECT id, namespace, name FROM workspaces WHERE id IN (sqlc.slice('ids')) AND d
 -- Access tokens (ADR 53).
 
 -- name: CreateAccessToken :execrows
-INSERT INTO access_tokens (id, principal_id, name, kind, digest, created_at_ms, expires_at_ms, created_by, maker_id)
+INSERT INTO access_tokens (id, principal_id, name, kind, digest, created_at_ms, expires_at_ms, created_by, maker_id, ip_allowlist)
 SELECT sqlc.arg('id'), p.id, sqlc.arg('name'), sqlc.arg('kind'), sqlc.arg('digest'),
-  sqlc.arg('created_at_ms'), sqlc.arg('expires_at_ms'), sqlc.arg('created_by'), sqlc.arg('maker_id')
+  sqlc.arg('created_at_ms'), sqlc.arg('expires_at_ms'), sqlc.arg('created_by'), sqlc.arg('maker_id'), sqlc.arg('ip_allowlist')
 FROM principals p
 WHERE p.id = sqlc.arg('principal_id') AND p.deleted_at_ms IS NULL
 ON CONFLICT DO NOTHING;
@@ -2541,14 +2582,14 @@ SELECT COUNT(*) FROM principals WHERE id = ? AND deleted_at_ms IS NULL;
 SELECT COUNT(*) FROM access_tokens WHERE id = ?;
 
 -- name: GetAccessToken :one
-SELECT id, principal_id, name, kind, created_at_ms, expires_at_ms, last_used_at_ms, revoked_at_ms, replaced_by, created_by, maker_id, disabled_at_ms
+SELECT id, principal_id, name, kind, created_at_ms, expires_at_ms, last_used_at_ms, revoked_at_ms, replaced_by, created_by, maker_id, disabled_at_ms, ip_allowlist
 FROM access_tokens WHERE id = ?;
 
 -- name: GetAccessTokenByDigest :one
 -- The token, its owner and the token policy of the installation in one read,
 -- so a policy change applies to the next lookup on every instance.
 SELECT t.id, t.principal_id, t.name, t.kind, t.digest, t.created_at_ms, t.expires_at_ms, t.last_used_at_ms,
-  t.revoked_at_ms, t.replaced_by, t.created_by, t.maker_id, t.disabled_at_ms, p.subject, p.display_name, p.kind AS principal_kind,
+  t.revoked_at_ms, t.replaced_by, t.created_by, t.maker_id, t.disabled_at_ms, t.ip_allowlist, p.subject, p.display_name, p.kind AS principal_kind,
   p.disabled_at_ms AS principal_disabled_at_ms, p.break_glass AS principal_break_glass,
   CAST(MAX(p.created_at_ms, p.last_active_at_ms, COALESCE(p.last_sign_in_at_ms, 0), COALESCE((
     SELECT MAX(MAX(o.created_at_ms, COALESCE(o.last_used_at_ms, 0))) FROM access_tokens o WHERE o.principal_id = p.id
@@ -2565,7 +2606,7 @@ CROSS JOIN access_token_policy ap
 WHERE t.digest = ? AND p.deleted_at_ms IS NULL AND ap.id = 1;
 
 -- name: ListAccessTokens :many
-SELECT id, principal_id, name, kind, created_at_ms, expires_at_ms, last_used_at_ms, revoked_at_ms, replaced_by, created_by, maker_id, disabled_at_ms
+SELECT id, principal_id, name, kind, created_at_ms, expires_at_ms, last_used_at_ms, revoked_at_ms, replaced_by, created_by, maker_id, disabled_at_ms, ip_allowlist
 FROM access_tokens
 WHERE (CAST(sqlc.arg('principal_id') AS TEXT) = '' OR principal_id = sqlc.arg('principal_id'))
   AND (CAST(sqlc.arg('status') AS INTEGER) = 0
@@ -2596,6 +2637,16 @@ SET expires_at_ms = MIN(expires_at_ms, CAST(sqlc.arg('ends_at_ms') AS INTEGER)),
   replaced_by = CAST(sqlc.arg('replaced_by') AS TEXT)
 WHERE id = sqlc.arg('id') AND revoked_at_ms IS NULL AND disabled_at_ms IS NULL AND replaced_by IS NULL
   AND expires_at_ms > sqlc.arg('now_ms');
+
+-- name: SetAccessTokenIPAllowlist :execrows
+-- Defense in depth: codec.TokenListChange.Check refuses an ended row and the
+-- store reads the previous list in the same transaction. These predicates
+-- stay so that the write does not rely on that check: a stale previous list
+-- or an ended row (revoked, disabled, replaced or expired) changes 0 rows.
+UPDATE access_tokens SET ip_allowlist = sqlc.arg('ip_allowlist')
+WHERE id = sqlc.arg('id') AND ip_allowlist = sqlc.arg('previous_list')
+  AND revoked_at_ms IS NULL AND disabled_at_ms IS NULL AND replaced_by IS NULL
+  AND expires_at_ms > sqlc.arg('at_ms');
 
 -- name: TouchAccessToken :exec
 UPDATE access_tokens SET last_used_at_ms = CAST(sqlc.arg('at_ms') AS INTEGER)
@@ -4127,11 +4178,11 @@ VALUES (
 );
 
 -- name: InsertWorkspaceClaimTouch :exec
-INSERT INTO workspace_claim_touches (workspace_id, seq, version_id, addresses)
+INSERT INTO workspace_claim_touches (workspace_id, seq, version_id, addresses, finalized_at_ms, all_addresses)
 VALUES (
     sqlc.arg(workspace_id),
     (SELECT COALESCE(MAX(t.seq), 0) + 1 FROM workspace_claim_touches AS t WHERE t.workspace_id = sqlc.arg(workspace_id)),
-    sqlc.arg(version_id), sqlc.arg(addresses)
+    sqlc.arg(version_id), sqlc.arg(addresses), sqlc.arg(finalized_at_ms), sqlc.arg(all_addresses)
 );
 
 -- name: GetDeletedWorkspaceRefByID :one
@@ -4160,7 +4211,7 @@ WHERE c.job_id = sqlc.arg(job_id) AND c.state = 'accepted' AND w.namespace = sql
 ORDER BY c.workspace_id, c.seq;
 
 -- name: ListWorkspaceClaimTouches :many
-SELECT version_id, addresses FROM workspace_claim_touches WHERE workspace_id = ? ORDER BY seq;
+SELECT version_id, addresses, finalized_at_ms, all_addresses FROM workspace_claim_touches WHERE workspace_id = ? ORDER BY seq;
 
 -- name: ListWorkspaceClaims :many
 SELECT id, workspace_id, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,
@@ -5825,6 +5876,13 @@ JOIN namespaces AS n ON n.id = t.namespace_id
 WHERE n.name = sqlc.arg(namespace) AND t.kind = 'follows'
   AND t.source_namespace = sqlc.arg(source_namespace) AND t.source_tool = sqlc.arg(source_tool)
   AND t.source_unit_id = sqlc.arg(source_unit_id);
+
+-- name: CountLiveInventoryUnit :one
+-- Counts the live entries of one unit by its stable ID. A soft delete removes
+-- the entry in its own transaction, so a save under the namespace fence reads
+-- the answer of the last delete.
+SELECT count(*) FROM inventory
+WHERE namespace = sqlc.arg(namespace) AND tool = sqlc.arg(tool) AND unit_id = sqlc.arg(unit_id);
 
 -- name: ListTriggersOfUnit :many
 SELECT n.name AS namespace, t.id, t.unit_tool, t.unit_id, t.kind, t.preset, t.cron, t.source_namespace,

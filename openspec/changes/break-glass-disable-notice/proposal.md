@@ -13,7 +13,7 @@ The user path this change must make work:
 1. **API.** An administrator disables one of two working break-glass accounts. The change keep-two-working-break-glass accepts it and names the live count.
 2. **Notification.** Every administrator of the installation gets one notice of type break-glass.disabled. For a namespace account, the administrators of that namespace get it too. It names the account, the actor and the number of working break-glass accounts that stay.
 3. **One record.** The disable, its audit entry and the notice commit in one store transaction. A disable never exists without its notice, and a notice never exists without its disable.
-4. **One path.** Only the disable with notice and the restore replay disable a break-glass account. The service and the store refuse a plain disable of one.
+4. **One path.** Manual disable, temporary administrator expiry and restore replay write a notice when they disable a break-glass account. The service and the store refuse a plain disable of one.
 5. **Restore.** A restore replays a disable from maintenance mode. When the replay changes a break-glass row, it appends the notice in the replay transaction, with the same dedupe key.
 6. **Docs page.** The guide for break-glass accounts names the notice, its recipients and where to read it. It says "namespace" where it means a namespace account.
 
@@ -46,12 +46,12 @@ Evidence for the claims above:
 - `actor.id` is the stable principal ID of the actor. The service reads it with `GetPrincipalBySubject` (main).
 - The bootstrap token has no record. The service names it only after an explicit check: `Admin` true, an empty `Kind`, an empty `TokenID` and no stored record. It then writes the fixed actor `actor.kind` `bootstrap-token` and `actor.id` `bootstrap-token`, from NEW named constants. Every other caller with an empty kind or no record is refused. No `unknown` value exists.
 - The store writes `working.remaining`. It is the count of working break-glass accounts after the disable, read in the same transaction.
-- The restore replay of a `RevokedPrincipal` journal entry, in both dialects, appends one `break-glass.disabled` notice when it changes a break-glass row. It appends in the replay transaction, with the dedupe key of the original disable. The outbox skips a key that it already holds. The notice holds the working count after the replay, and the fixed actor `restore-replay`. The notice and the replay audit entry hold the restore operation ID (`restore.id`) and the journal entry ID (`journal.id`).
+- The restore replay of a `RevokedPrincipal` or `RevokedTempAdmin` journal entry, in both dialects, appends one `break-glass.disabled` notice when it changes a break-glass row. It appends in the replay transaction, with the dedupe key of the original disable. The outbox skips a key that it already holds. The notice holds the working count after the replay, and the fixed actor `restore-replay`. The notice and the replay audit entry hold the restore operation ID (`restore.id`) and the journal entry ID (`journal.id`).
 - The disable with notice works in maintenance mode. `appendNotifications` (main) commits in the `inRevokingTxOf` transaction there, and a conformance row shows it.
 - The audit entry of the disable commits with the notice. A refused or failed disable stores nothing and writes the failure entry of the route.
 - The audit entry of the disable names the notice. The store adds the changes `notice.type`, `notice.dedupe-key` and `working.remaining` in the transaction, with `inRevokingTxOf` (main).
 - A NEW error `principal.ErrBreakGlassNeedsNotice`. `Service.DisablePrincipal` refuses a break-glass target with it, after `loadGuardedPrincipal`.
-- `Store.DisablePrincipal` in both SQL stores reads the row in its transaction and refuses a break-glass row with the same error. Only `DisableBreakGlassWithNotice` disables a break-glass account.
+- `Store.DisablePrincipal` in both SQL stores reads the row in its transaction and refuses a break-glass row with the same error. Manual disable uses `DisableBreakGlassWithNotice`. Automatic expiry names the service principal of the catalog purpose `temp-admin-expiry` in the notice.
 - The sign-in service calls `Store.DisablePrincipal` directly. The store refusal covers that path too.
 - `DisableBreakGlass` uses `loadGuardedPrincipal` (main), so the namespace reach guard of `DisablePrincipal` applies to it too.
 - The disable handler reads the kind of the target before the store write. A failed read, or a kind that `principal.ParseKind` does not know, refuses the disable (fail closed).

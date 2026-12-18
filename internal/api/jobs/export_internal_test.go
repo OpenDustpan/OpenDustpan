@@ -44,6 +44,12 @@ func WriteErrorTo(
 	h.writeError(ctx, w, err)
 }
 
+// CheckRequester runs the requester check of the confirmation route, for a
+// hostile test of the check alone.
+func CheckRequester(p identity.Principal, j *job.Job) error {
+	return checkRequester(p, "prn-1", j)
+}
+
 // ErrNotFound is the not-found answer of the jobs API, for a test of its
 // precedence.
 var ErrNotFound = errNotFound
@@ -82,7 +88,7 @@ func ServeHandlerOnly(h *Handler, w http.ResponseWriter, r *http.Request, patter
 
 		stub.ID, stub.Spec.Unit = "job-abcdefghijklmnopqrst", unit
 
-		t := target{proof: nil, ns: ns, job: stub, obj: unit, damaged: true}
+		t := target{sessionOwner: nil, proof: nil, ns: ns, job: stub, obj: unit, damaged: true}
 
 		rt.Serve(w, r, p, &t)
 

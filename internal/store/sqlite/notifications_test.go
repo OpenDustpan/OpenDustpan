@@ -3,8 +3,11 @@ package sqlite_test
 import (
 	"testing"
 
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/notify/notifytest"
+	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/principal/principaltest"
 )
 
 func TestNotificationConformance(t *testing.T) {
@@ -52,4 +55,71 @@ func TestWiredSinkStoreConformance(t *testing.T) {
 
 		return notifytest.Harness{Outbox: st, Subscriptions: wired, Deliveries: st, Domain: sinkDomain{s: s}}
 	})
+}
+
+// DisableNotices reads one outbox of the revocation fixture.
+func (s *revocationStore) DisableNotices(t *testing.T, scope notify.Scope) []notify.Notification {
+	t.Helper()
+	rows, err := s.Notifications().After(t.Context(), scope, 0, 3)
+	if err != nil {
+		t.Fatal("read the server outbox")
+	}
+	return rows
+}
+
+func TestBreakGlassNoticeStore(t *testing.T) {
+	t.Parallel()
+
+	principaltest.RunBreakGlassNoticeStore(t, func(t *testing.T) (principal.Store, notify.Outbox) {
+		t.Helper()
+		s := open(t)
+		out := s.Notifications()
+		return s, out
+	})
+}
+
+func TestBreakGlassNoticeStoreRollback(t *testing.T) {
+	t.Parallel()
+
+	for table, ddl := range map[string]string{
+		"notifications": failNoticeInsert,
+		"audit_entries": `CREATE TRIGGER fail_disable BEFORE INSERT ON audit_entries
+ BEGIN SELECT RAISE(ABORT, 'injected disable failure'); END`,
+	} {
+		t.Run(table, func(t *testing.T) {
+			t.Parallel()
+			s := open(t)
+			principaltest.RunBreakGlassNoticeRollback(t, s, s.Notifications(), func() {
+				if err := s.ExecForTest(t.Context(), ddl); err != nil {
+					t.Fatal("create the failure trigger")
+				}
+			}, table)
+		})
+	}
+}
+
+const failNoticeInsert = `CREATE TRIGGER fail_disable BEFORE INSERT ON notifications
+ BEGIN SELECT RAISE(ABORT, 'injected disable failure'); END`
+
+// FailExpiryNotice aborts the outbox insert until the test retries the expiry.
+func (s *revocationStore) FailExpiryNotice(t *testing.T) func() {
+	t.Helper()
+	if err := s.ExecForTest(t.Context(), failNoticeInsert); err != nil {
+		t.Fatal("install notification failure")
+	}
+	return func() {
+		if err := s.ExecForTest(t.Context(), `DROP TRIGGER fail_disable`); err != nil {
+			t.Fatal("remove notification failure")
+		}
+	}
+}
+
+// SeedExpiryNotice stores an existing key before the backup.
+func (s *revocationStore) SeedExpiryNotice(t *testing.T, n notify.Notification) {
+	t.Helper()
+	var fence namespace.Fence
+	err := s.Notifications().Append(t.Context(), fence, []notify.Notification{n})
+	if err != nil {
+		t.Fatal(err)
+	}
 }

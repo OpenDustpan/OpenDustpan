@@ -6,12 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -161,7 +163,7 @@ func TestFakeSandboxChecksSpec(t *testing.T) {
 
 			spec := runner.SandboxSpec{
 				Name: "claim-a", Image: "img", Args: tc.args, Env: tc.env,
-				Deadline: 0, Grace: 0, MemoryVolumeSize: 0, CPU: 0, Memory: 0,
+				Deadline: 0, Grace: 0, MemoryVolumeSize: 0, CPU: 0, Memory: 0, StepUID: 0, StepGID: 0,
 			}
 
 			err := checkSpecEnv(spec)
@@ -249,6 +251,21 @@ type fakeOpener struct {
 	opened runnerproxysvc.Opened
 	err    error
 	calls  atomic.Int32
+
+	// releaseErr is the error that Release returns, and releases holds the
+	// requests of its calls.
+	releaseErr error
+	mu         sync.Mutex
+	releases   []protocol.ReleaseRequest
+}
+
+func (f *fakeOpener) Release(_ context.Context, _ string, r protocol.ReleaseRequest) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.releases = append(f.releases, r)
+
+	return f.releaseErr
 }
 
 func (f *fakeOpener) Open(context.Context, string) (runnerproxysvc.Opened, error) {
@@ -257,19 +274,50 @@ func (f *fakeOpener) Open(context.Context, string) (runnerproxysvc.Opened, error
 	return f.opened, f.err
 }
 
+// released returns the requests of the calls of Release so far.
+func (f *fakeOpener) released() []protocol.ReleaseRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return slices.Clone(f.releases)
+}
+
 func openerFor(rules ...protocol.ProxyRule) *fakeOpener {
 	opened := runnerproxysvc.Opened{Assignment: assignment(rules...), Upstream: nil}
 
-	return &fakeOpener{opened: opened, err: nil, calls: atomic.Int32{}}
+	return &fakeOpener{
+		opened: opened, err: nil, calls: atomic.Int32{}, releaseErr: nil, mu: sync.Mutex{}, releases: nil,
+	}
 }
 
 // coordinatorFor builds a coordinator for sb and op. The host address is a
 // loopback address, so that the listener of a host-side plan binds in the
 // test host.
 func coordinatorFor(sb *fakeSandbox, op *fakeOpener) *runnerproxysvc.Coordinator {
+	return coordinatorWithLog(sb, op, nil)
+}
+
+// coordinatorWithLog is coordinatorFor with the logger of the coordinator. A
+// nil logger keeps the default one.
+func coordinatorWithLog(sb *fakeSandbox, op *fakeOpener, logger *slog.Logger) *runnerproxysvc.Coordinator {
 	res := answering([]string{"10.0.0.1"}, testHost, serverName)
 
-	return runnerproxysvc.NewCoordinator(sb, op, netip.MustParseAddr("127.0.0.1"), res)
+	return runnerproxysvc.NewCoordinator(sb, op, netip.MustParseAddr("127.0.0.1"), res).WithLogger(logger)
+}
+
+// launcherArgs returns the command line of the launcher for a claim. A step
+// user gives its flags, like "--step-uid 3000 --step-gid 3000".
+func launcherArgs(stepFlags string) []string {
+	base := []string{
+		"/dustpan/bin/dustpan-launcher",
+		"run",
+		"--server",
+		"https://dustpan.example.com",
+		"--handoff",
+		"pipe",
+	}
+
+	return slices.Concat(base, strings.Fields(stepFlags))
 }
 
 // claimWith returns a claim with a spec that holds data of its own.
@@ -277,8 +325,8 @@ func claimWith(log io.Writer) *runnerproxysvc.Claim {
 	return &runnerproxysvc.Claim{
 		Operation: "plan",
 		Spec: runner.SandboxSpec{
-			Name: "claim-a", Image: "img", Args: []string{"run"}, Env: nil,
-			Deadline: 0, Grace: 0, MemoryVolumeSize: 0, CPU: 0, Memory: 0,
+			Name: "claim-a", Image: "img", Args: launcherArgs(""), Env: nil,
+			Deadline: 0, Grace: 0, MemoryVolumeSize: 0, CPU: 0, Memory: 0, StepUID: 0, StepGID: 0,
 		},
 		Handoff: strings.NewReader("handoff"),
 		Log:     log,
@@ -819,4 +867,239 @@ func TestLauncherTunnelLoss(t *testing.T) {
 	if polls.Load() < 1 {
 		t.Error("the launcher never polled through the proxy")
 	}
+}
+
+// wantRefusedStart checks a claim that the coordinator refused for its step
+// user: the error, no Open, no sandbox start and the one blocked line.
+func wantRefusedStart(t *testing.T, sb *fakeSandbox, op *fakeOpener, log *logBuf, err error) {
+	t.Helper()
+
+	if !errors.Is(err, runnerproxysvc.ErrClaimFailed) || !errors.Is(err, runnerproxysvc.ErrStepUserRefused) {
+		t.Fatalf("Start = %v; want ErrClaimFailed and ErrStepUserRefused", err)
+	}
+
+	if op.calls.Load() != 0 || sb.starts.Load() != 0 {
+		t.Errorf("Open calls %d and sandbox starts %d, want 0 and 0", op.calls.Load(), sb.starts.Load())
+	}
+
+	if got := log.text(); got != blockedPrefix+"- -: start-failed\n" {
+		t.Errorf("job log %q, want one blocked line with start-failed", got)
+	}
+}
+
+// TestCoordinatorRefusesAStepUserMismatch gives claims whose step user is not
+// valid for the isolation, or differs between the spec and the command line.
+// Each claim fails with ErrStepUserRefused before the proxy session opens: no
+// Open, no proxy and no sandbox start, and the job log has one blocked line
+// with the reason start-failed. A matching claim on gvisor starts once.
+//
+// Removal test: remove the two checks at the top of Start, and the fake
+// Opener is called.
+func TestCoordinatorRefusesAStepUserMismatch(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		iso      runner.Isolation
+		args     []string
+		uid, gid uint32
+		ok       bool
+	}{
+		{"mismatch", runner.IsolationGVisor, launcherArgs("--step-uid 0 --step-gid 3000"), 3000, 3000, false},
+		{"spec user with no flags", runner.IsolationFirecracker, launcherArgs(""), 3000, 3000, false},
+		{"kubernetes", runner.IsolationKubernetes, launcherArgs("--step-uid 3000 --step-gid 3000"), 3000, 3000, false},
+		{"process", runner.IsolationProcess, launcherArgs("--step-uid 3000 --step-gid 3000"), 3000, 3000, false},
+		{"user 0", runner.IsolationGVisor, launcherArgs("--step-uid 0 --step-gid 3000"), 0, 3000, false},
+		{"matching values", runner.IsolationGVisor, launcherArgs("--step-uid 3000 --step-gid 3000"), 3000, 3000, true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			sb := newFakeSandbox(tt.iso)
+			op := openerFor()
+			log := newLogBuf()
+			claim := claimWith(log)
+			claim.Spec.Args, claim.Spec.StepUID, claim.Spec.StepGID = tt.args, tt.uid, tt.gid
+
+			ph, err := coordinatorFor(sb, op).Start(t.Context(), claim)
+			if tt.ok {
+				if err != nil || ph == nil || sb.starts.Load() != 1 {
+					t.Fatalf("Start = %v, %v with %d starts, want one start", ph, err, sb.starts.Load())
+				}
+
+				return
+			}
+
+			if ph != nil {
+				t.Fatalf("Start gave a phase %v for a refused claim", ph)
+			}
+
+			wantRefusedStart(t, sb, op, log, err)
+		})
+	}
+}
+
+// releaseMessage is the log message of a release that failed.
+const releaseMessage = "the release of the claim failed, and the claim ends when its lease expires"
+
+var errReleaseDown = errors.New("the release server is down")
+
+// mismatchClaim returns a claim on gvisor whose command line names another step
+// user than its spec.
+func mismatchClaim() *runnerproxysvc.Claim {
+	claim := claimWith(newLogBuf())
+	claim.Spec.Args, claim.Spec.StepUID, claim.Spec.StepGID = launcherArgs("--step-uid 0 --step-gid 3000"), 3000, 3000
+
+	return claim
+}
+
+// TestCoordinatorReleasesARefusedStepUser proves that a claim with a step user
+// that the coordinator refuses goes back to the server with step-user-refused
+// and no exit code.
+//
+// Removal test: remove the release call, and the count of releases is 0.
+func TestCoordinatorReleasesARefusedStepUser(t *testing.T) {
+	t.Parallel()
+
+	sb := newFakeSandbox(runner.IsolationGVisor)
+	op := openerFor()
+
+	_, err := coordinatorFor(sb, op).Start(t.Context(), mismatchClaim())
+	if !errors.Is(err, runnerproxysvc.ErrStepUserRefused) {
+		t.Fatalf("Start = %v, want ErrStepUserRefused", err)
+	}
+
+	got := op.released()
+	if len(got) != 1 || got[0].Reason != "step-user-refused" || got[0].ExitCode != nil {
+		t.Fatalf("releases = %+v, want one step-user-refused with no exit code", got)
+	}
+}
+
+// TestCoordinatorReleasesALauncherExit proves that an exit code with the
+// disposition release gives the claim back with launcher-exit and the code.
+func TestCoordinatorReleasesALauncherExit(t *testing.T) {
+	t.Parallel()
+
+	for _, code := range []int{64, 65, 66, 67} {
+		t.Run(strconv.Itoa(code), func(t *testing.T) {
+			t.Parallel()
+
+			out, op := runToExit(t, code, nil)
+			got := op.released()
+
+			if len(got) != 1 || got[0].Reason != "launcher-exit" || got[0].ExitCode == nil || *got[0].ExitCode != code {
+				t.Fatalf("releases = %+v, want one launcher-exit with %d", got, code)
+			}
+
+			if !out.Released || out.ExitCode != code {
+				t.Fatalf("Outcome = %+v, want released with %d", out, code)
+			}
+		})
+	}
+}
+
+// TestCoordinatorKeepsAClaimAfterAnotherExit proves that an exit code with no
+// disposition release gives nothing back.
+func TestCoordinatorKeepsAClaimAfterAnotherExit(t *testing.T) {
+	t.Parallel()
+
+	for _, code := range []int{0, 1, 2, 63, 68, 137} {
+		t.Run(strconv.Itoa(code), func(t *testing.T) {
+			t.Parallel()
+
+			out, op := runToExit(t, code, nil)
+
+			if got := op.released(); len(got) != 0 || out.Released {
+				t.Fatalf("releases = %+v, released %t; want none", got, out.Released)
+			}
+		})
+	}
+}
+
+// TestCoordinatorLogsAFailedRelease proves that a release that fails joins its
+// error to the returned error, wraps ErrReleaseFailed so the runner stops its
+// renewal, and writes one log line with the operation and the reason.
+func TestCoordinatorLogsAFailedRelease(t *testing.T) {
+	t.Parallel()
+
+	t.Run("after a refusal", func(t *testing.T) {
+		t.Parallel()
+
+		logs := newLogBuf()
+		sb := newFakeSandbox(runner.IsolationGVisor)
+		op := openerFor()
+		op.releaseErr = errReleaseDown
+
+		_, err := coordinatorWithLog(
+			sb,
+			op,
+			slog.New(slog.NewTextHandler(logs, nil)),
+		).Start(t.Context(), mismatchClaim())
+		if !errors.Is(err, runnerproxysvc.ErrReleaseFailed) || !errors.Is(err, errReleaseDown) ||
+			!errors.Is(err, runnerproxysvc.ErrStepUserRefused) {
+			t.Fatalf("Start = %v, want ErrStepUserRefused, ErrReleaseFailed and the cause", err)
+		}
+
+		wantLogLine(t, logs.text())
+	})
+
+	t.Run("after a launcher exit", func(t *testing.T) {
+		t.Parallel()
+
+		logs := newLogBuf()
+		out, _ := runToExit(t, 67, slog.New(slog.NewTextHandler(logs, nil)))
+
+		if out.Released {
+			t.Fatalf("Outcome = %+v, want not released", out)
+		}
+
+		wantLogLine(t, logs.text())
+	})
+}
+
+// wantLogLine checks that the log holds the line of a failed release.
+func wantLogLine(t *testing.T, text string) {
+	t.Helper()
+
+	for _, want := range []string{releaseMessage, "operation=plan", `reason="the release server is down"`} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("log = %q, want %q", text, want)
+		}
+	}
+}
+
+// runToExit starts a claim on gvisor whose launcher ends with code, waits for
+// the phase, and returns the outcome and the opener. A logger other than nil
+// makes the release fail with errReleaseDown, and the error of Wait must wrap
+// ErrReleaseFailed.
+func runToExit(t *testing.T, code int, logger *slog.Logger) (runnerproxysvc.Outcome, *fakeOpener) {
+	t.Helper()
+
+	sb := newFakeSandbox(runner.IsolationGVisor)
+	sb.launcher = func(context.Context, runner.SandboxSpec) int { return code }
+
+	op := openerFor()
+	if logger != nil {
+		op.releaseErr = errReleaseDown
+	}
+
+	claim := claimWith(newLogBuf())
+	claim.Spec.Args, claim.Spec.StepUID, claim.Spec.StepGID = launcherArgs(
+		"--step-uid 3000 --step-gid 3000",
+	), 3000, 3000
+
+	ph, err := coordinatorWithLog(sb, op, logger).Start(t.Context(), claim)
+	if err != nil {
+		t.Fatalf("Start = %v", err)
+	}
+
+	out, err := ph.Wait(t.Context())
+	if wantFail := logger != nil; wantFail != errors.Is(err, runnerproxysvc.ErrReleaseFailed) ||
+		!wantFail && err != nil {
+		t.Fatalf("Wait = %v, want ErrReleaseFailed only with a failing release", err)
+	}
+
+	return out, op
 }

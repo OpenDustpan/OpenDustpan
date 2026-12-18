@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/e2e"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
@@ -108,6 +109,19 @@ func claimAPhase(t *testing.T, env *e2e.Env) claimed {
 	t.Helper()
 
 	ctx := t.Context()
+
+	// A tool step of the launcher asks for the job token of its step, and the
+	// credentials path gives it only for a job whose starter has a person
+	// record and a grant. The namespace opts out of the default placement, so
+	// that the seeded catch-all rules of the harness place its units. The
+	// harness may have made the namespace already, so a conflict is fine.
+	status, answer, err := env.ServerAPIStatus(ctx, http.MethodPost, "/api/server/namespaces",
+		`{"name":"`+e2e.Namespace+`","defaultPlacement":false}`)
+	if err != nil || (status != http.StatusCreated && status != http.StatusConflict) {
+		t.Fatalf("make the namespace = %d, %v: %s", status, err, answer)
+	}
+
+	env.EnsureStarter(ctx, t, access.RoleNamespaceAdmin)
 
 	var poolID string
 

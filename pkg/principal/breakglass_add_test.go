@@ -429,7 +429,12 @@ func checkBreakGlassReportDisabled(t *testing.T) {
 	}
 
 	entry := storetest.ServerChange(breakGlassTestTime(), principal.Ref("prn-bg1"))
-	if disableErr := svc.store.DisablePrincipal(ctx, "prn-bg1", entry); disableErr != nil {
+	const actor = principal.NoticeActorBootstrap
+	n, noticeErr := principal.BreakGlassDisableNotice("prn-bg1", actor, actor, entry.At)
+	if noticeErr != nil {
+		t.Fatal(noticeErr)
+	}
+	if disableErr := svc.store.DisableBreakGlassWithNotice(ctx, "prn-bg1", entry, n); disableErr != nil {
 		t.Fatalf("disable prn-bg1: %v", disableErr)
 	}
 

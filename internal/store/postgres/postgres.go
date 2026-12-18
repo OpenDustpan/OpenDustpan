@@ -352,8 +352,22 @@ func (s *Store) CloseContext(ctx context.Context) {
 
 // Ping implements namespace.Store. It maps any driver failure to
 // ErrUnavailable without driver text.
+//
+// A ping that answers also checks each idle connection. A connection of the
+// old session that the outage killed still looks open, so a ping that used one
+// good connection could answer while a later statement met a dead one. A
+// failed ping resets the pool, so a connection that was in use during the
+// outage does not return to it.
 func (s *Store) Ping(ctx context.Context) error {
 	if err := s.pool.Ping(ctx); err != nil {
+		s.guard.resetAfterFailedPing(ctx)
+
+		return fmt.Errorf("ping postgres database: %w", namespace.ErrUnavailable)
+	}
+
+	if !s.idlePing(ctx) {
+		s.guard.resetAfterFailedPing(ctx)
+
 		return fmt.Errorf("ping postgres database: %w", namespace.ErrUnavailable)
 	}
 
@@ -2008,4 +2022,21 @@ func (s *Store) applyOptions(cfg *pgxpool.Config, opts []Option) {
 	}
 
 	cfg.AfterRelease, cfg.BeforeClose = s.marks.afterRelease, s.marks.beforeClose
+}
+
+// idlePing pings each idle connection of the pool and reports whether all of
+// them answered. A connection that does not answer is closed by the pool when
+// it is released.
+func (s *Store) idlePing(ctx context.Context) bool {
+	ok := true
+
+	for _, c := range s.pool.AcquireAllIdle(ctx) {
+		if err := c.Conn().Ping(ctx); err != nil {
+			ok = false
+		}
+
+		c.Release()
+	}
+
+	return ok
 }

@@ -63,10 +63,6 @@ func TestServiceActionsConfirmRecordsTheVerdict(t *testing.T) {
 			"rejection by the requester ends the job", job.VerdictReject,
 			func(*rig) job.Actor { return actorOf("alice") }, job.EventRejected,
 		},
-		{
-			"rejection needs no step and no requester", job.VerdictReject,
-			func(*rig) job.Actor { return actorOf("carol") }, job.EventRejected,
-		},
 	}
 
 	for _, tc := range tests {
@@ -221,9 +217,20 @@ func confirmRefusals() []confirmCase {
 			job.ErrNotRequester,
 			cMod(func(j *job.Job) { j.StartedByID = "prn-old" }),
 		),
+		confirmRefuses("rejection by a recreated requester", job.ErrNotRequester, cVerdict(job.VerdictReject),
+			cMod(func(j *job.Job) { j.StartedByID = "prn-old" })),
+		confirmRefuses("rejection with no requester ID", job.ErrNotRequester, cVerdict(job.VerdictReject),
+			cMod(func(j *job.Job) { j.StartedByID = "" })),
 		confirmRefuses("missing requester ID", job.ErrNotRequester, cMod(func(j *job.Job) { j.StartedByID = "" })),
 		confirmRefuses("not the requester", job.ErrNotRequester,
 			cActor(actorAt(func(_ *rig, a *job.Actor) { a.Principal.Subject = "carol" }))),
+		confirmRefuses("rejection by another person", job.ErrNotRequester, cVerdict(job.VerdictReject),
+			cActor(func(*rig) job.Actor { return actorOf("carol") })),
+		confirmRefuses("rejection by another person who holds job:cancel", job.ErrNotRequester,
+			cVerdict(job.VerdictReject), cActor(func(*rig) job.Actor { return actorOf("carol") }),
+			cPrep(func(r *rig) { r.authz.allow[allowed(r, job.ActionJobCancel)] = true })),
+		confirmRefuses("rejection of a job with no starter", job.ErrNotRequester, cVerdict(job.VerdictReject),
+			cActor(func(*rig) job.Actor { return actorOf("") }), cMod(func(j *job.Job) { j.StartedBy = "" })),
 		confirmRefuses("no fresh step", job.ErrAuthStale, cActor(func(*rig) job.Actor { return actorOf("alice") })),
 		confirmRefuses("step too old", job.ErrAuthStale,
 			cActor(actorAt(func(r *rig, a *job.Actor) { a.AuthAt = r.now.Add(-job.ConfirmFreshness - time.Second) }))),

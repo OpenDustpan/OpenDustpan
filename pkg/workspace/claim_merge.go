@@ -1136,7 +1136,7 @@ func (s *Service) finalizeMergedVersion(
 	// The touch runs in its own fenced transaction after the commit. A failed
 	// touch leaves the commit: the per-instance check of each later merge does
 	// not rely on the touch.
-	if touchErr := s.registry.NoteCommitted(ctx, in.fence, sv.Workspace, sv.ID, addresses); touchErr != nil {
+	if touchErr := s.registry.NoteCommitted(ctx, in.fence, &sv, addresses); touchErr != nil {
 		s.logger.ErrorContext(
 			ctx,
 			"record touched addresses of committed state version",

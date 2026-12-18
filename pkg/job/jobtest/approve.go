@@ -676,6 +676,11 @@ func testReplacedStarter(t *testing.T, h Harness) {
 	if _, err := h.Jobs.Apply(t.Context(), c, f.fence, nil); !errors.Is(err, job.ErrAuthStale) {
 		t.Fatalf("replacement starter: %v", err)
 	}
+	c = verdict(&j, j.StartedBy, job.VerdictReject, job.EventRejected)
+	c.Approval.Gate, c.Approval.For = job.GateConfirmation, nil
+	if _, err := h.Jobs.Apply(t.Context(), c, f.fence, nil); !errors.Is(err, job.ErrNotRequester) {
+		t.Fatalf("rejection by replacement starter: %v", err)
+	}
 	got, err := h.Jobs.Get(t.Context(), j.ID)
 	if err != nil || got.Version != j.Version || len(got.Phases[1].Approvals) != 0 {
 		t.Fatal("refusal changed the job")

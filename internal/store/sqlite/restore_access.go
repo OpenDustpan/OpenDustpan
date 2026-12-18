@@ -26,7 +26,7 @@ func (s *Store) ApplyStagingKeepingAccess(ctx context.Context) (backup.KeepAcces
 		return backup.KeepAccessResult{}, backup.ErrCorrupt
 	}
 
-	plan := swapPlan{staged: s.stagingPath, keepAccess: true, keepSettings: nil, before: nil, after: nil}
+	plan := swapPlan{restore: "", staged: s.stagingPath, keepAccess: true, keepSettings: nil, before: nil, after: nil}
 
 	kept, err := s.swapStaged(ctx, plan)
 	if err != nil {

@@ -262,6 +262,13 @@ func (c storeCheckCall) start(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("%w: %w: check --server and %s", ErrStoreCheckStart, err, rerun)
 	}
 
+	if status == http.StatusConflict && c.target == "backup" {
+		return "", fmt.Errorf(
+			"%w: %s: start the server with --backup-target (DUSTPAN_BACKUP_TARGET) and %s",
+			ErrStoreCheckStart, answerMessage(status, raw), rerun,
+		)
+	}
+
 	if status != http.StatusAccepted {
 		return "", fmt.Errorf("%w: %s", ErrStoreCheckStart,
 			answerText(status, answerMessage(status, raw), "check the server log and "+rerun))

@@ -86,6 +86,10 @@ type OperationEnd struct {
 	Kind  EndKind
 	// Failure is the failure of EndFail, and empty for the other kinds.
 	Failure durable.Failure
+	// Refusal adds 1 to Phase.Refusals of the current phase in the
+	// transaction of the end. Only EventRelease and EventPhaseFailed accept
+	// it.
+	Refusal bool
 }
 
 // Validate returns ErrInvalid for an end that names no operation, no owner or
@@ -206,6 +210,15 @@ type StartDenier interface {
 	// whose outcome is not denied, or that fails audit.Entry.Validate, or
 	// that names another namespace than the fence. An error stores nothing.
 	DenyStart(ctx context.Context, fence namespace.Fence, e audit.Entry) error
+}
+
+// defaultStore persists approval defaults at reconcile time.
+type defaultStore interface {
+	// RequireDefaults adds or raises the approval defaults of the queued
+	// phase and moves the job to awaiting-approval with one audit entry.
+	// It returns ErrConflict for a stale job, ErrNotFound outside the fence
+	// and ErrInvalid for an incompatible gate or no increase.
+	RequireDefaults(ctx context.Context, expected *Job, defaults []Gate, fence namespace.Fence, e audit.Entry) error
 }
 
 // Store is the persistence port for jobs. Each SQL store adapter implements
@@ -529,8 +542,8 @@ type Service interface {
 	// not Job.StartedBy, ErrAuthStale when the fresh authentication is
 	// missing or older than ConfirmFreshness, ErrPlanChanged and
 	// ErrPlanStale as Approve does, and ErrFinished for a job that ended. A
-	// rejection ends the job rejected. A rejection needs the state checks
-	// and no agent; it needs no requester, no fresh authentication and no
+	// rejection ends the job rejected. A rejection needs the state checks,
+	// no agent and the requester; it needs no fresh authentication and no
 	// plan binding.
 	Confirm(ctx context.Context, a Actor, id ID, v Verdict, plan PlanBinding) (Job, error)
 	// RedactLog replaces each match of subs in the log version with the ID

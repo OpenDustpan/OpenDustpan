@@ -6,13 +6,17 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	"opendustpan.org/opendustpan/e2e"
@@ -70,6 +74,29 @@ func TestLauncherStepUser(t *testing.T) {
 
 				rootStepUserIsRefused(t, e2e.NewEnvWithRealTimeSignIn(t.Context(), t, e2e.NoCLI(), store))
 			})
+			t.Run("background_process", func(t *testing.T) {
+				t.Parallel()
+
+				backgroundProcessEnds(
+					t,
+					e2e.NewEnvWithRealTimeSignIn(t.Context(), t, e2e.NoCLI(), store),
+					plainBackground,
+				)
+			})
+			t.Run("setsid_escapee", func(t *testing.T) {
+				t.Parallel()
+
+				backgroundProcessEnds(
+					t,
+					e2e.NewEnvWithRealTimeSignIn(t.Context(), t, e2e.NoCLI(), store),
+					setsidBackground,
+				)
+			})
+			t.Run("step_root_removed_and_audited", func(t *testing.T) {
+				t.Parallel()
+
+				stepRootGoneAndAudited(t, e2e.NewEnvWithRealTimeSignIn(t.Context(), t, e2e.NoCLI(), store))
+			})
 		})
 	}
 }
@@ -81,6 +108,8 @@ type stepUserDirs struct {
 	work     string
 	tools    string
 	secrets  string
+	// out is a directory that the step user can write and the test reads.
+	out string
 }
 
 // stepUserTree makes the directories of one run, so that the step user can
@@ -113,12 +142,12 @@ func stepUserTree(t *testing.T) stepUserDirs {
 		}
 	})
 
-	work, tools := filepath.Join(base, "work"), filepath.Join(base, "tools")
+	work, tools, out := filepath.Join(base, "work"), filepath.Join(base, "tools"), filepath.Join(base, "out")
 
 	for _, d := range []struct {
 		path string
 		mode os.FileMode
-	}{{base, 0o755}, {work, 0o777}, {tools, 0o755}, {secrets, 0o711}} {
+	}{{base, 0o755}, {work, 0o777}, {tools, 0o755}, {out, 0o777}, {secrets, 0o711}} {
 		if d.path != base && d.path != secrets {
 			if err = os.Mkdir(d.path, d.mode); err != nil {
 				t.Fatalf("make %s: %v", d.path, err)
@@ -133,7 +162,7 @@ func stepUserTree(t *testing.T) stepUserDirs {
 	shared := filepath.Join(base, launcher.Binary)
 	buildLauncherTo(t, shared)
 
-	return stepUserDirs{launcher: shared, work: work, tools: tools, secrets: secrets}
+	return stepUserDirs{launcher: shared, work: work, tools: tools, secrets: secrets, out: out}
 }
 
 // buildLauncherTo builds cmd/dustpan-launcher with no cgo to out, with mode
@@ -168,13 +197,26 @@ const launcherGroup = "0"
 func startStepUserLauncher(t *testing.T, env *e2e.Env, handoff string, uid int) (int, string) {
 	t.Helper()
 
-	dirs := stepUserTree(t)
-	writeShim(t, dirs.tools, stepUserShim)
+	code, stderr, _ := startStepUserLauncherWith(t, env, handoff, uid, func(string) string { return stepUserShim })
 
-	shim := filepath.Join(dirs.tools, "tofu")
+	return code, stderr
+}
+
+// startStepUserLauncherWith is startStepUserLauncher with the shim text that
+// shim makes from the directory that the step user can write. It also returns
+// the directories of the run.
+func startStepUserLauncherWith(
+	t *testing.T, env *e2e.Env, handoff string, uid int, shim func(out string) string,
+) (int, string, stepUserDirs) {
+	t.Helper()
+
+	dirs := stepUserTree(t)
+	writeShim(t, dirs.tools, shim(dirs.out))
+
+	shimPath := filepath.Join(dirs.tools, "tofu")
 
 	// The step user must execute the shim.
-	if err := os.Chmod(shim, executableMode); err != nil {
+	if err := os.Chmod(shimPath, executableMode); err != nil {
 		t.Fatalf("chmod the shim: %v", err)
 	}
 
@@ -219,7 +261,7 @@ func startStepUserLauncher(t *testing.T, env *e2e.Env, handoff string, uid int) 
 		t.Fatalf("start the launcher: %v", err)
 	}
 
-	return waitLauncher(t, cmd), stderr.String()
+	return waitLauncher(t, cmd), stderr.String(), dirs
 }
 
 // stepRunsAsTheStepUser checks the identity row: the step reads the user 3000,
@@ -314,5 +356,110 @@ func rootStepUserIsRefused(t *testing.T, env *e2e.Env) {
 	code, stderr := startStepUserLauncher(t, env, c.handoff, 0)
 	if code != int(launcher.ExitUsage) {
 		t.Fatalf("the launcher ended with %d, want %d (usage):\n%s", code, launcher.ExitUsage, stderr)
+	}
+}
+
+// readOut returns the content of the file name in the directory out, or ""
+// when the file does not exist.
+func readOut(t *testing.T, out, name string) string {
+	t.Helper()
+
+	root, err := os.OpenRoot(out)
+	if err != nil {
+		t.Fatalf("open %s: %v", out, err)
+	}
+
+	defer func() {
+		if closeErr := root.Close(); closeErr != nil {
+			t.Errorf("close %s: %v", out, closeErr)
+		}
+	}()
+
+	raw, err := root.ReadFile(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return ""
+	}
+
+	if err != nil {
+		t.Fatalf("read %s: %v", name, err)
+	}
+
+	return strings.TrimSpace(string(raw))
+}
+
+// background is the way the first step leaves a process.
+type background int
+
+const (
+	// plainBackground leaves a process in the group of the step.
+	plainBackground background = iota
+	// setsidBackground leaves a process in its own session.
+	setsidBackground
+)
+
+// backgroundProcessEnds checks that a process that the first step leaves is
+// gone in the second step and after the launcher. With setsidBackground, the
+// process leaves the process group, so that only the sweep can end it.
+func backgroundProcessEnds(t *testing.T, env *e2e.Env, how background) {
+	t.Helper()
+
+	c := claimAPhase(t, env)
+
+	code, stderr, dirs := startStepUserLauncherWith(t, env, c.handoff, stepUserID, func(out string) string {
+		start := "sleep 1000 </dev/null >/dev/null 2>&1 & echo $! > " + out + "/pid\n"
+		if how == setsidBackground {
+			start = "setsid sh -c 'echo $$ > " + out + "/pid; exec sleep 1000' </dev/null >/dev/null 2>&1 &\n" +
+				"while [ ! -s " + out + "/pid ]; do :; done\n"
+		}
+
+		return "#!/bin/sh\n" +
+			"if [ \"$1\" = init ]; then\n" + start + "fi\n" +
+			"if [ \"$1\" = plan ]; then kill -0 \"$(cat " + out + "/pid)\" 2>/dev/null && echo alive > " + out + "/alive; fi\n" +
+			"exit 0\n"
+	})
+	if code != int(launcher.ExitOK) {
+		t.Fatalf("the launcher ended with %d, want 0:\n%s", code, stderr)
+	}
+
+	if alive := readOut(t, dirs.out, "alive"); alive != "" {
+		t.Fatal("the second step saw the process of the first step")
+	}
+
+	pid, err := strconv.Atoi(readOut(t, dirs.out, "pid"))
+	if err != nil {
+		t.Fatalf("the process ID of the left process: %v", err)
+	}
+
+	if kerr := syscall.Kill(pid, 0); !errors.Is(kerr, syscall.ESRCH) {
+		t.Fatalf("kill(%d, 0) = %v, want ESRCH: the process outlived the launcher", pid, kerr)
+	}
+}
+
+// stepRootGoneAndAudited checks that the step root is gone at the end of the
+// phase and that the phase has one audit entry of its step user.
+func stepRootGoneAndAudited(t *testing.T, env *e2e.Env) {
+	t.Helper()
+
+	c := claimAPhase(t, env)
+
+	code, stderr, dirs := startStepUserLauncherWith(t, env, c.handoff, stepUserID,
+		func(string) string { return stepUserShim })
+	if code != int(launcher.ExitOK) {
+		t.Fatalf("the launcher ended with %d, want 0:\n%s", code, stderr)
+	}
+
+	left, err := filepath.Glob(filepath.Join(dirs.secrets, "steps-*"))
+	if err != nil || len(left) > 0 {
+		t.Fatalf("step roots left in the memory volume directory = %v (error %v), want none", left, err)
+	}
+
+	status, body, err := env.APIStatus(t.Context(), http.MethodGet,
+		"/api/audit/entries?organization="+e2e.Namespace+"&pageSize=200", "")
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("list the audit entries answers %d, %v: %s", status, err, body)
+	}
+
+	if count := strings.Count(body, `"runner.phase.step-user"`); count != 1 {
+		t.Fatalf("audit entries runner.phase.step-user = %d, want 1: %s", count, body)
 	}
 }

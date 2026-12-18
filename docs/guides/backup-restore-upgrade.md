@@ -38,7 +38,7 @@ A backup holds OpenTofu state that the server encrypted: protect the target.
 
 A backup of an installation with no registry release prints `registry files: 0 files, 0 bytes`.
 
-The two warnings name two risks. Without the key-encryption key, the backup keeps secrets unreadable. It holds OpenTofu state that the server encrypted, so protect the target. Only one backup runs at a time. A second start while one runs answers 409.
+The two warnings name two risks. Without the key-encryption key, the backup keeps secrets unreadable. It holds OpenTofu state that the server encrypted, so protect the target. Only one backup runs at a time. A second start while one runs answers 409 with the code `backup.already-running` and the ID of the running backup. The server continues that backup on its own, so do not start again. Read its state with `GET /api/dustpan/v1/backups/{id}`.
 
 If the command cannot read the state of a backup that started, it names the backup ID. The server continues the backup on its own. Do not run the command again. To read the state of the backup, send `GET /api/dustpan/v1/backups/{id}`.
 
@@ -96,6 +96,8 @@ opendustpan backup check --server https://dustpan.example --ca-file ca.pem --bac
 
 The command takes only `--server`, `--ca-file` and `--backup`. A complete backup prints `backup bkp-aaa is complete` and exits with status 0. A broken backup exits with status 1 and names the first missing object by key, or the total that does not match.
 
+`backup check` checks only a backup that this installation made: it reads the record of the backup in the database. A backup that you copied to the target of another installation has no record there, and `backup check` answers `404 Not Found: backup not found`. To check such a backup, run `opendustpan restore --backup <id> --check-only`. It runs the same checks on the target and changes no data.
+
 The backup report and `backup check` print the count as `claim expiries: N`.
 A failed check prints the line before the error.
 The status and check APIs return the count in the field `expiryCount`.
@@ -125,6 +127,13 @@ still `checking`. Use the same key-encryption key and the same schema version as
 source. The database may differ: a backup of SQLite restores into PostgreSQL
 and a backup of PostgreSQL restores into SQLite.
 
+| Restore error | Cause | What to do |
+| --- | --- | --- |
+| `backup data is corrupt` | A housekeeping principal is missing, deleted or has a different identity. An unknown built-in principal or reserved ID also causes this error. | Restore an unchanged copy that has all the built-in housekeeping principals. |
+
+The server checks the staged principals before maintenance mode and again before the swap.
+If either check fails, the server does not swap the staged data into the installation.
+
 Run the restore command. It calls the server and waits until the restore
 leaves the running state. The token comes from `DUSTPAN_ADMIN_TOKEN` or from
 the file in `DUSTPAN_ADMIN_TOKEN_FILE`. It never comes from a flag.
@@ -144,7 +153,7 @@ backup before restore: bkp-cnsz7imkyfh4mcrk5n3z
 It ends with `restore rst-aaa succeeded`. Only one restore runs
 at a time. A second start while one runs answers 409.
 
-A start for a backup that is still running answers 409 with the code `backup.still-running`. A start for a backup that ended with an error answers 409 with the code `backup.ended-failed`. Each answer has a text that names the state. A start for a backup ID that the server does not know answers 404 with the text `backup not found`. A backup that has no record on this installation starts when the target holds its live pointer. Use this to restore into a new installation. If the target holds a live pointer that the server cannot read, the start is refused and makes no restore.
+A second restore start while a restore runs answers 409 with the code `restore.already-running` and the ID of the running restore. Read its state with `GET /api/dustpan/v1/restores/{id}`. A start for a backup that is still running answers 409 with the code `backup.still-running`. A start for a backup that ended with an error answers 409 with the code `backup.ended-failed`. Each answer has a text that names the state. A start for a backup ID that the server does not know answers 404 with the text `backup not found`. A backup that has no record on this installation starts when the target holds its live pointer. Use this to restore into a new installation. If the target holds a live pointer that the server cannot read, the start is refused and makes no restore. Each refused start writes an audit entry of the action `server:restore` with the outcome `denied`, or `failure` for a server error. The entry names the backup when the request holds a valid backup ID.
 
 The server answers the start with 202 and the restore ID. A `worker` process
 runs the restore in steps, and records the result of each step in the
@@ -300,15 +309,32 @@ restore stops and leaves the live data unchanged. The error names the owner or
 the namespace, the number of saved views and the limit, for example `namespace
 "acme" has 10001 saved views, the limit is 10000`.
 
+The stage also checks the hash chain of the audit log, scope by scope. Each
+hash must match the fields of its entry and the hash of the entry before it,
+and no sequence may be missing. A backup with a changed, deleted or added
+audit entry is corrupt. The restore stops and leaves the live data unchanged.
+The error names the scope and the first sequence that does not match, for
+example `staged audit chain of scope "acme" fails at sequence 2`. A scope
+without a hash chain passes only when its first entry comes after the audit
+entry that turned the chain off. The check cannot see entries deleted from the
+end of a scope. The hash takes no key, so a person who can write the backup can
+also compute the hashes again: the check finds a change that did not update
+the hashes, not every change. A signed checkpoint of the audit log shows such
+changes.
+
 The command refuses a backup with no manifest or with an unknown format
 number. The refusal does not change the live data.
 
 Disaster recovery on a new machine: start the server on an empty database
 with the same key-encryption key, then restore through the API. The
 bootstrap admin token can restore into the empty installation. The new
-database may be the other kind.
+database may be the other kind. The new installation has no record of the
+backup, so check it with `opendustpan restore --backup <id> --check-only`, not
+with `backup check`.
 
 A restore replaces the access tables only when the caller holds server:restore-access, which only the site administrator holds. Any other restore keeps the current principals, temporary administrators, roles, grants, tokens, preferences of people and sign-in providers. It also keeps the registration of the GitHub App and the map of GitHub installations to namespaces. A revoked token stays revoked, and a disabled sign-in provider stays disabled. The sign-in providers include their client secrets and the issuer of each provider ID.
+
+While a restore checks or applies, `opendustpan host create-temp-admin` refuses and writes nothing. A restore that replaces the access tables also replaces a temporary administrator that the command made before the restore. See [Host recovery](host-recovery.md).
 
 A restore needs the key-encryption key that encrypted every key in the backup, also when it keeps the access tables. The check opens a key of the backup with it: a key of a namespace, or else a key of the sign-in providers. A restore with another key stops before it changes anything.
 

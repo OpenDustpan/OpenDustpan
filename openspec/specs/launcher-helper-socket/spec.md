@@ -78,7 +78,12 @@ Only for a step of the role `tool`, the `bind` child SHALL bind `helper.sock` in
 
 ### Requirement: The launcher checks the received listener
 
-Before it uses the descriptor from the `bind` child, the launcher SHALL check that `SO_DOMAIN` is `AF_UNIX`, `SO_TYPE` is `SOCK_STREAM` and `SO_ACCEPTCONN` is 1. It SHALL check that `getsockname` gives the expected socket path. Any other value SHALL end the launcher with `ExitSandbox`.
+Before it uses the descriptor from the `bind` child, the launcher SHALL check that `SO_DOMAIN` is `AF_UNIX`, `SO_TYPE` is `SOCK_STREAM` and `SO_ACCEPTCONN` is 1. It SHALL check that `getsockname` gives the expected socket path. Any other value SHALL end the launcher with `ExitSandbox`. When the launcher runs as another user than the step user, it cannot search the per-step directory (mode 0700, owner the step user) and has no capability that lets it. It SHALL then check that the owner of the descriptor is the step user. The kernel gives a socket the user that made it. The child checks the node (type, mode 0600, owner) before it sends the descriptor. When the launcher runs as the step user, it SHALL check the node itself.
+
+#### Scenario: A listener of another user
+
+- **WHEN** the launcher runs as another user than the step user and the child sends a socket that another user made
+- **THEN** the launcher does not accept on it and ends with `ExitSandbox`
 
 #### Scenario: A listener on another path
 

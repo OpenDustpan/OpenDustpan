@@ -1,0 +1,158 @@
+package run
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"net/url"
+	"os/exec"
+	"path/filepath"
+	"strings"
+
+	"opendustpan.org/opendustpan/pkg/job"
+	"opendustpan.org/opendustpan/pkg/launcher"
+	"opendustpan.org/opendustpan/pkg/runner/protocol"
+)
+
+// toolHelper is the helper socket of one tool step and the server that
+// answers on it.
+type toolHelper struct {
+	server *helperServer
+}
+
+// startToolHelper gives a step of the role tool its credentials. In this
+// order: it asks the server for the credentials of the step, adds each secret
+// to the masks, writes the credential files and binds the socket (each in a
+// child with the step credential), starts the helper server and sets the
+// variables of the command. It returns nil for a step of any other role: such
+// a step gets no socket, no profile directory and no variable. A failure
+// returns the result of the failed step before its process starts, and no
+// helper runs then.
+func (r *phaseRun) startToolHelper(
+	ctx context.Context, step *protocol.Step, cmd *exec.Cmd, log launcher.Masker,
+) (*toolHelper, stepResult, bool) {
+	// Defense in depth: command allows the roles tool and hook only, and the
+	// server stores the role of each step; this check stays so that a role of
+	// another release never gets a socket, and a hook step never does.
+	if step.Role != string(job.RoleTool) {
+		return nil, stepResult{exitCode: 0, reason: ""}, false
+	}
+
+	tool, err := r.openToolHelper(ctx, step, cmd, log)
+	if err != nil {
+		reason := "the launcher could not give the credentials to the tool step: " + oneLine(err.Error())
+		r.log.WarnContext(ctx, "give the credentials to a tool step", slog.String("step", step.Name),
+			slog.Any("error", err))
+		r.note(log, reason)
+
+		return nil, stepResult{exitCode: -1, reason: reason}, true
+	}
+
+	return tool, stepResult{exitCode: 0, reason: ""}, false
+}
+
+// openToolHelper does the work of startToolHelper. It closes the helper when a
+// later part fails.
+func (r *phaseRun) openToolHelper(
+	ctx context.Context, step *protocol.Step, cmd *exec.Cmd, log launcher.Masker,
+) (*toolHelper, error) {
+	sDir := r.stepDirPath
+	if sDir == "" || !filepath.IsAbs(sDir) {
+		return nil, fmt.Errorf("%w: the step has no directory", ErrStepRefused)
+	}
+
+	server, err := url.Parse(r.sess.Assignment.ServerURL)
+	if err != nil || server.Host == "" {
+		return nil, fmt.Errorf("%w: the server URL of the job is not valid", ErrStepRefused)
+	}
+
+	var creds protocol.CredentialsResponse
+
+	ask := func() error {
+		got, callErr := r.sess.Credentials(ctx, step.Name)
+		creds = got
+
+		return callErr
+	}
+
+	if err = r.retry(ctx, ask); err != nil {
+		return nil, fmt.Errorf("ask for the credentials: %w", err)
+	}
+
+	lines, err := prepareToolFiles(&creds, r.identity, sDir, log)
+	if err != nil {
+		return nil, err
+	}
+
+	helper, err := r.identity.startStepHelper(sDir, server, creds.Token)
+	if err != nil {
+		return nil, err
+	}
+
+	files := make(map[string]string, len(lines))
+
+	for _, line := range lines {
+		name, path, _ := strings.Cut(line, "=")
+		files[name] = path
+	}
+
+	env, err := r.stepEnv(step, &toolEnv{socket: filepath.Join(sDir, launcher.SocketHelper), files: files})
+	if err != nil {
+		return nil, closeHelperAfter(helper, err)
+	}
+
+	cmd.Env = env
+
+	return &toolHelper{server: helper}, nil
+}
+
+// closeHelperAfter closes the helper after a failure and returns the failure.
+func closeHelperAfter(h *helperServer, cause error) error {
+	if _, err := h.Close(); err != nil {
+		return fmt.Errorf("%w; %w", cause, err)
+	}
+
+	return cause
+}
+
+// closeToolHelper closes the helper of a step that ended: no new connection,
+// no open connection. It keeps the denials for the step end. A failed close
+// fails the step that has no other failure. The removal of the directory of
+// the step runs after this, so no connection can open the socket again.
+func (r *phaseRun) closeToolHelper(
+	ctx context.Context, step *protocol.Step, tool *toolHelper, res stepResult,
+) stepResult {
+	if tool == nil {
+		return res
+	}
+
+	denials, err := tool.server.Close()
+
+	r.mu.Lock()
+	r.helperDenials = denials
+	r.mu.Unlock()
+
+	if err == nil {
+		return res
+	}
+
+	r.log.WarnContext(ctx, "close the helper socket of a step", slog.String("step", step.Name), slog.Any("error", err))
+
+	if res.reason != "" {
+		return res
+	}
+
+	return stepResult{exitCode: -1, reason: "the launcher could not close the helper socket of the step"}
+}
+
+// takeHelperDenials returns the denials of the helper socket of the step that
+// just ended, and clears them.
+func (r *phaseRun) takeHelperDenials() []protocol.HelperDenial {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	d := r.helperDenials
+	r.helperDenials = nil
+
+	return d
+}

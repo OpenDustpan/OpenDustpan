@@ -123,7 +123,7 @@ func applyIn(ctx context.Context, tx Tx, c *job.Change, ns namespace.Name, readF
 // approval of a destroy, a confirmation or a verdict that claims none.
 func changeIn(ctx context.Context, tx Tx, next *job.Job, c *job.Change, rules writeRules) error {
 	ap := c.Approval
-	confirmation := ap != nil && ap.Gate == job.GateConfirmation && ap.Verdict == job.VerdictApprove
+	confirmation := ap != nil && ap.Gate == job.GateConfirmation
 	if confirmation || approvesDestroy(next, ap) || (ap != nil && ap.Auth == job.ConfirmAuthNone) {
 		expectedID := ""
 		if confirmation {

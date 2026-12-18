@@ -30,6 +30,11 @@ The command runs only when the installation allows host recovery:
   that applies them. Back up the database, start `opendustpan serve
   --database <database>` of the same binary once, then run the command
   again.
+- No restore runs. While a restore checks or applies, the command refuses,
+  names the restore and writes nothing. Wait until the restore ends, then run
+  the command again. A restore that replaces the access tables also replaces
+  each temporary administrator that the command made before the restore:
+  after such a restore, run the command again.
 
 ## Make the temporary administrator
 

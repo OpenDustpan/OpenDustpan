@@ -86,11 +86,11 @@ The coordinator SHALL release a refused claim with `step-user-refused`, or with 
 
 ### Requirement: A release that fails
 
-If the release of a refused claim fails, the coordinator SHALL stop the renewal of the claim and log one line with the reason. The claim SHALL end at the expiry of its lease, and the next poll SHALL take the operation over. The store SHALL add 1 to `durable.Operation.Expiries` (rev2, lead, 2026-12-06).
+If the release of a refused claim fails, the coordinator SHALL log one line with the operation and the reason and return an error that wraps `ErrReleaseFailed`, so that the runner stops the renewal of the claim. The claim SHALL end at the expiry of its lease, and the next poll SHALL take the operation over. The store SHALL add 1 to `durable.Operation.Expiries` (rev2, lead, 2026-12-06).
 
 #### Scenario: release error
 - **WHEN** the release of a refused claim returns an error
-- **THEN** the coordinator does not renew the claim, it logs `the release of the claim <operation> failed, and the claim ends when its lease expires: <reason>.`, and after the lease expiry a takeover adds 1 to `Expiries`
+- **THEN** the coordinator does not renew the claim, it logs the message `the release of the claim failed, and the claim ends when its lease expires` with the attributes `operation` and `reason`, the error that it returns wraps `ErrReleaseFailed`, and after the lease expiry a takeover adds 1 to `Expiries`
 
 ### Requirement: Bound on refusals
 

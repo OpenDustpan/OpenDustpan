@@ -45,7 +45,7 @@ func RunCancelRollback(t *testing.T, setup func(*testing.T) CancelFault) {
 			}
 			attempt := func() error {
 				if state == job.StateCanceling {
-					return h.Claimer.Release(t.Context(), a.Claim)
+					return h.Claimer.Release(t.Context(), a.Claim, job.ReleaseGiveBack)
 				}
 				_, err := h.Jobs.Apply(t.Context(), change(&before, job.EventCancel), f.fence,
 					[]audit.Entry{entry(f.unit, job.ActionJobCancel)})

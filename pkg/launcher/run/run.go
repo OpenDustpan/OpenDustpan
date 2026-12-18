@@ -161,6 +161,8 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 		identity:        stepIdentity{user: nil, self: launcher.Owner{UID: 0, GID: 0}, exe: childExe},
 		stepRoot:        "",
 		stepRootDir:     nil,
+		stepDirPath:     "",
+		helperDenials:   nil,
 		procFS:          os.DirFS("/proc"),
 		sandboxErr:      nil,
 		processIdent:    readProcessIdentity,
@@ -172,6 +174,7 @@ func Run(ctx context.Context, cfg *Config) launcher.ExitCode {
 		sweep:           processGroupSweeperValue(),
 		sweepInitErr:    nil,
 		sweepFailure:    protocol.SweepFailureNone,
+		helperBound:     helperBound,
 		start:           nil,
 		startWait:       nil,
 		startLimitValue: 0,
@@ -343,6 +346,9 @@ type phaseRun struct {
 	sweepInitErr error
 	// sweepFailure is the reason of the failed sweep of the running step.
 	sweepFailure protocol.SweepFailure
+	// helperBound is the longest wait for a helper of the launcher and for the
+	// step command after the group kill. A test shortens it.
+	helperBound time.Duration
 	// claimKey returns the key of the claim of the session. A test replaces
 	// it to prove the check at use on its own.
 	claimKey func() (string, error)
@@ -374,6 +380,13 @@ type phaseRun struct {
 	// stepRoot is the path of the step root, and stepRootDir its open handle.
 	stepRoot    string
 	stepRootDir *os.Root
+	// stepDirPath is the path of the directory of the step that runs, in the
+	// step root, or empty between two steps.
+	stepDirPath string
+	// helperDenials are the denials of the helper socket of the step that
+	// just ended. The steps of a phase run one after the other, so one field
+	// holds them.
+	helperDenials []protocol.HelperDenial
 	// procFS is /proc for the check of a started process. A test replaces it.
 	procFS fs.FS
 	// sandboxErr is the first failure that ends the launcher with
@@ -890,6 +903,12 @@ func (r *phaseRun) selectCleanup(ctx context.Context) error {
 		r.sweepInitErr = err
 	}
 
+	// A separate step user gets the sweep helper: the launcher has no
+	// CAP_KILL for a process of that user. With no step user, no helper starts.
+	if h := newHelperRunner(r.identity, sys); h != nil && sw.setHelper != nil {
+		sw.setHelper(h)
+	}
+
 	r.sweep = sw
 	r.log.InfoContext(
 		ctx,
@@ -919,5 +938,5 @@ func cleanupLine(mode protocol.CleanupMode) string {
 // processGroupSweeperValue is the sweeper of a phaseRun before Run selects
 // one.
 func processGroupSweeperValue() sweeper {
-	return sweeper{mode: protocol.CleanupProcessGroup, sweep: processGroupSweep}
+	return sweeper{mode: protocol.CleanupProcessGroup, sweep: processGroupSweep, setHelper: nil}
 }

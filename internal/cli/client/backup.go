@@ -16,6 +16,7 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -93,6 +94,49 @@ const rerunHelp = "run opendustpan backup --server %s again"
 // backup instead. A second start answers 409 while the backup runs.
 const backupResumeHelp = "the server continues backup %s on its own and it needs no second run: " +
 	"read its state with GET %s/api/dustpan/v1/backups/%s"
+
+// backupContinuesHelp says what to do when a second start finds a backup that
+// runs: the server continues it, so the operator reads its state and does not
+// start again.
+const backupContinuesHelp = "the server continues backup %s on its own: " +
+	"read its state with GET %s/api/dustpan/v1/backups/%s"
+
+// backupAlreadyRunningCode is the error code of a start that another backup
+// refused.
+const backupAlreadyRunningCode = "backup.already-running"
+
+// runningBackupAnswer is the part of a coded error answer that names the
+// running backup.
+type runningBackupAnswer struct {
+	ErrorCode string                `json:"errorCode"`
+	ErrorArgs runningBackupArgument `json:"errorArgs"`
+}
+
+// runningBackupArgument is the argument of the code backup.already-running.
+type runningBackupArgument struct {
+	Backup string `json:"backup"`
+}
+
+// runningBackupID returns the ID of the running backup that a 409 answer with
+// the code backup.already-running names. It answers false for any other
+// answer, and for an ID that has characters outside the ID alphabet, because
+// the text goes to a terminal and into a URL.
+func runningBackupID(status int, raw []byte) (string, bool) {
+	if status != http.StatusConflict {
+		return "", false
+	}
+
+	var doc runningBackupAnswer
+	if err := json.Unmarshal(raw, &doc); err != nil || doc.ErrorCode != backupAlreadyRunningCode {
+		return "", false
+	}
+
+	if _, err := backup.ParseID(doc.ErrorArgs.Backup); err != nil {
+		return "", false
+	}
+
+	return doc.ErrorArgs.Backup, true
+}
 
 // backupFlags holds the settings of the backup subcommand.
 type backupFlags struct {
@@ -286,9 +330,7 @@ func startBackup(ctx context.Context, client *http.Client, server, token string)
 	}()
 
 	if resp.StatusCode != http.StatusAccepted {
-		hint := fmt.Sprintf("check the server log and "+rerunHelp, server)
-
-		return "", fmt.Errorf("%w: %s", ErrBackupStart, answerText(resp.StatusCode, decodeErrorAnswer(resp), hint))
+		return "", backupStartRefusal(resp, server)
 	}
 
 	var doc backupStartResponse
@@ -302,6 +344,28 @@ func startBackup(ctx context.Context, client *http.Client, server, token string)
 	}
 
 	return doc.ID, nil
+}
+
+// backupStartRefusal returns the error of a backup start that the server did not
+// accept. A 409 with the code backup.already-running says that the server
+// continues the named backup, so the operator reads its state and does not
+// start again. Any other answer gives the text of the server and, for a 5xx,
+// the one command that helps.
+func backupStartRefusal(resp *http.Response, server string) error {
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, MaxClientBodyBytes+1))
+	if readErr != nil || len(raw) > MaxClientBodyBytes {
+		// Same as decodeErrorAnswer: a failed or oversize read gives the status alone.
+		raw = nil
+	}
+
+	if running, ok := runningBackupID(resp.StatusCode, raw); ok {
+		return fmt.Errorf("%w: a backup is already running: "+backupContinuesHelp,
+			ErrBackupStart, running, server, running)
+	}
+
+	hint := fmt.Sprintf("check the server log and "+rerunHelp, server)
+
+	return fmt.Errorf("%w: %s", ErrBackupStart, answerText(resp.StatusCode, errorAnswerText(resp.Status, raw), hint))
 }
 
 // readBackup reads one backup row.

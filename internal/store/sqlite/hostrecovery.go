@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
@@ -12,7 +13,10 @@ import (
 	"opendustpan.org/opendustpan/pkg/tempadmin"
 )
 
-var _ accesstoken.HostStore = (*Store)(nil)
+var (
+	_ accesstoken.HostStore            = (*Store)(nil)
+	_ accesstoken.RunningRestoreReader = (*Store)(nil)
+)
 
 // CreateHostRecovery implements accesstoken.HostStore: the person, the
 // grant, the record and the token of r, and their four entries, in one
@@ -29,6 +33,10 @@ func (s *Store) CreateHostRecovery(ctx context.Context, r *accesstoken.HostRecov
 	defer s.mu.RUnlock()
 
 	return s.inControlTx(ctx, func(q *db.Queries) error {
+		if err := refuseDuringRestore(ctx, q); err != nil {
+			return err
+		}
+
 		if err := insertHostRecovery(ctx, q, r); err != nil {
 			return err
 		}
@@ -63,6 +71,39 @@ func hostRecoveryEntries(r *accesstoken.HostRecovery) ([]audit.Entry, error) {
 	}
 
 	return entries, nil
+}
+
+// RunningRestores implements accesstoken.RunningRestoreReader: the IDs of the
+// restores in the checking or applying state, in ID order.
+func (s *Store) RunningRestores(ctx context.Context) ([]string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	ids, err := s.queries.ListRunningRestoreIDs(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("select running restores: %w", err)
+	}
+
+	return ids, nil
+}
+
+// refuseDuringRestore returns accesstoken.ErrRestoreRunning with the ID of
+// each restore that checks or applies, read in the transaction of q.
+// Defense in depth: the host issuer reads the running restores before the
+// transaction too; this check stays because only a read in the transaction
+// sees the rows at the time of the writes, and a caller can skip the
+// issuer.
+func refuseDuringRestore(ctx context.Context, q *db.Queries) error {
+	ids, err := q.ListRunningRestoreIDs(ctx)
+	if err != nil {
+		return fmt.Errorf("select running restores: %w", err)
+	}
+
+	if len(ids) > 0 {
+		return fmt.Errorf("%w: %s", accesstoken.ErrRestoreRunning, strings.Join(ids, ", "))
+	}
+
+	return nil
 }
 
 // insertHostRecovery inserts the person, the grant, the record and the

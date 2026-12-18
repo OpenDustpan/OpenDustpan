@@ -86,9 +86,16 @@ func runRefusalTextCase(t *testing.T, name, method string) {
 		ID: idX, Subject: names.subjectX, DisplayName: names.nameX, BreakGlass: false,
 	})
 
+	// Keep both hostile records. The authenticated operator needs a valid
+	// subject so the request reaches the floor check.
+	addFloorSiteAdministrator(
+		t,
+		st,
+		floorPerson{ID: floorIDX, Subject: "tester", DisplayName: names.nameX, BreakGlass: false},
+	)
 	h := newReachPrincipalHandlerWith(t, svc, st, reachConfigOf(svc), principalHandlerOptions{
 		now:            floorClock,
-		authenticator:  nil,
+		authenticator:  floorAuth{"test-token": floorIdentity("tester", names.nameX)},
 		logger:         nil,
 		onAuditFailure: nil,
 		tempAdmins:     nil,

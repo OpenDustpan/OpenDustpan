@@ -131,6 +131,11 @@ example `{}`, answers 422 with the code `job.invalid`. A rejection needs no
 `planBinding`. A job that does not wait at a confirmation gate, and a job that
 ended, answers 409 with the code `job.wrong-state`.
 
+Only the person who started the job can confirm or reject it. A verdict from
+another person answers 403 with the code `access.denied`, also when that person
+holds `job:cancel`, and the audit log records the refusal. To stop the job of
+another person, use the cancel route with `job:cancel`.
+
 ## Redact a log
 
 The `log-redactions` route needs `unit:redact` on the unit. The built-in

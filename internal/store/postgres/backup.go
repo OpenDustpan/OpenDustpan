@@ -729,8 +729,15 @@ func pgEmptiedAgentTables() []pgCopyTable {
 func pgCopyClaimTables() []pgCopyTable {
 	return []pgCopyTable{
 		{
-			table:   backup.TableWorkspaceClaimTouches,
-			columns: []string{pgColWorkspaceID, pgColSeq, "version_id", "addresses"},
+			table: backup.TableWorkspaceClaimTouches,
+			columns: []string{
+				pgColWorkspaceID,
+				pgColSeq,
+				"version_id",
+				"addresses",
+				"finalized_at_ms",
+				"all_addresses",
+			},
 			orderBy: []string{pgColWorkspaceID, pgColSeq},
 		},
 		{
@@ -860,6 +867,7 @@ func pgCopyPrincipalTables() []pgCopyTable {
 			table: backup.TableAccessTokens,
 			columns: []string{
 				"id",
+				"ip_allowlist",
 				pgColPrincipalID,
 				pgColName,
 				pgColKind,
@@ -1351,8 +1359,8 @@ func (s *Store) buildChecked(ctx context.Context, in stagingInput) (backup.Summa
 
 // checkStaged runs the checks of the staged rows in q: the staging name, the
 // sealed state, the namespace IDs, the owned rows, the tag values, the grants and the
-// memberships of principals of a namespace, the removal alert markers and the
-// feature rows. q is the handle of the transaction, so a check can read the
+// memberships of principals of a namespace, the removal alert markers, the
+// feature rows and the hash chain of the audit log. q is the handle of the transaction, so a check can read the
 // clock of the store in it.
 func checkStaged(ctx context.Context, q db.DBTX, staging string, restoreAt time.Time) error {
 	if identErr := checkStagingIdent(staging); identErr != nil {
@@ -1375,6 +1383,30 @@ func checkStaged(ctx context.Context, q db.DBTX, staging string, restoreAt time.
 		return tagsErr
 	}
 
+	if principalErr := checkStagedPrincipalRows(ctx, q, staging); principalErr != nil {
+		return principalErr
+	}
+
+	if markerErr := checkStagedRemovalAlerts(ctx, q, staging, restoreAt); markerErr != nil {
+		return markerErr
+	}
+
+	if featureErr := checkStagedFeatureRows(ctx, q, staging, restoreAt); featureErr != nil {
+		return featureErr
+	}
+
+	return checkStagedAuditChain(ctx, q, staging)
+}
+
+// checkStagedPrincipalRows runs the checks of the staged principals, grants and
+// memberships in q: the housekeeping principals, the grant IDs, the grants and
+// the memberships of principals of a namespace, and the memberships of the
+// housekeeping principals.
+func checkStagedPrincipalRows(ctx context.Context, q db.DBTX, staging string) error {
+	if err := checkStagedHousekeepingPrincipals(ctx, q, staging); err != nil {
+		return err
+	}
+
 	if idErr := checkStagedGrantIDs(ctx, q, staging); idErr != nil {
 		return idErr
 	}
@@ -1387,11 +1419,7 @@ func checkStaged(ctx context.Context, q db.DBTX, staging string, restoreAt time.
 		return memberErr
 	}
 
-	if markerErr := checkStagedRemovalAlerts(ctx, q, staging, restoreAt); markerErr != nil {
-		return markerErr
-	}
-
-	return checkStagedFeatureRows(ctx, q, staging, restoreAt)
+	return checkStagedHousekeepingMemberships(ctx, q, staging)
 }
 
 // summarizeStaging reads the summary of the staging schema: the dialect, the

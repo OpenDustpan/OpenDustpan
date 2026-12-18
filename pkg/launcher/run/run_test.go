@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -755,6 +756,70 @@ func TestStepEndsWithLogNotStored(t *testing.T) {
 	}
 }
 
+// wantReady fails the test when the read of the ready FIFO failed. A nil
+// channel means the step does not use one.
+func wantReady(t *testing.T, ready <-chan error) {
+	t.Helper()
+
+	if ready == nil {
+		return
+	}
+
+	if err := <-ready; err != nil {
+		t.Fatalf("ready FIFO: %v", err)
+	}
+}
+
+// readyStep returns a step that writes to a FIFO when its process runs, and
+// the stop channel that closes at that write. The open of the FIFO blocks
+// until the step writes, so no timer decides when the stop comes. A stop
+// that comes before the process starts ends the step with the exit code -1.
+func readyStep(t *testing.T) (protocol.Step, chan struct{}, <-chan error) {
+	t.Helper()
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "ready")
+
+	if err := syscall.Mkfifo(path, 0o600); err != nil {
+		t.Fatalf("mkfifo: %v", err)
+	}
+
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatalf("open root: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if err := root.Close(); err != nil {
+			t.Errorf("close root: %v", err)
+		}
+	})
+
+	stop, done := make(chan struct{}), make(chan error, 1)
+
+	go func() {
+		// On an error, the stop still closes and the test fails on the
+		// exit code of the step.
+		defer close(stop)
+
+		fifo, err := root.Open("ready")
+		if err != nil {
+			done <- err
+
+			return
+		}
+
+		_, err = fifo.Read(make([]byte, 1))
+		if cerr := fifo.Close(); err == nil {
+			err = cerr
+		}
+
+		done <- err
+	}()
+
+	return step("slow", "sh", "-c", `echo up > "$1"; exec sleep 30`, "sh", path), stop, done
+}
+
 func TestTheLauncherStopsAStep(t *testing.T) {
 	t.Parallel()
 
@@ -775,31 +840,48 @@ func TestTheLauncherStopsAStep(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			f := newFake(tc.step)
+			st := tc.step
+
+			var (
+				stop  chan struct{}
+				ready <-chan error
+			)
+
+			if tc.stop {
+				st, stop, ready = readyStep(t)
+			}
+
+			f := newFake(st)
 			cfg := config(t, f)
 
 			if tc.stop {
-				stop := make(chan struct{})
 				cfg.Stop = stop
-
-				time.AfterFunc(200*time.Millisecond, func() { close(stop) })
 			}
 
 			started := time.Now()
 			wantExit(t, cfg, launcher.ExitOK)
+			wantReady(t, ready)
 
-			if time.Since(started) > 10*time.Second {
-				t.Fatalf("the step ran for %v", time.Since(started))
-			}
-
-			if f.finish == nil || f.finish.Succeeded || f.finish.Message != tc.message {
-				t.Fatalf("finish = %+v, want %q", f.finish, tc.message)
-			}
-
-			if f.ends["slow"].ExitCode != signalExitBase+int(syscall.SIGINT) {
-				t.Fatalf("end = %+v, want the exit code of SIGINT", f.ends["slow"])
-			}
+			wantStopped(t, f, tc.message, time.Since(started))
 		})
+	}
+}
+
+// wantStopped checks that the launcher stopped the step with SIGINT, with the
+// message, and in less than 10 seconds.
+func wantStopped(t *testing.T, f *fakeServer, message string, ran time.Duration) {
+	t.Helper()
+
+	if ran > 10*time.Second {
+		t.Fatalf("the step ran for %v", ran)
+	}
+
+	if f.finish == nil || f.finish.Succeeded || f.finish.Message != message {
+		t.Fatalf("finish = %+v, want %q", f.finish, message)
+	}
+
+	if f.ends["slow"].ExitCode != signalExitBase+int(syscall.SIGINT) {
+		t.Fatalf("end = %+v, want the exit code of SIGINT", f.ends["slow"])
 	}
 }
 
@@ -827,5 +909,141 @@ func TestRunWritesTheCleanupMode(t *testing.T) {
 
 	if end := f.ends["say"]; end.CleanupMode != "process-group" || end.SweepFailure != "" {
 		t.Fatalf("end = %+v, want the mode process-group and no failure", end)
+	}
+}
+
+// toolStep returns the step "tool" of the role tool that runs the shell script.
+func toolStep(script string) protocol.Step {
+	s := step("tool", "sh", "-c", script)
+	s.Role = string(job.RoleTool)
+
+	return s
+}
+
+// TestToolStepGetsTheHelperSocket proves the helper socket of a tool step: the
+// launcher asks for the credentials of the tool step, the variable names a
+// socket in the directory of the step, and the socket exists while the step
+// runs.
+func TestToolStepGetsTheHelperSocket(t *testing.T) {
+	t.Parallel()
+
+	f := newFake(toolStep(`test -S "$DUSTPAN_HELPER_SOCKET" && echo socket-found`))
+	rc := config(t, f)
+	wantExit(t, rc, launcher.ExitOK)
+
+	if got := f.log("tool"); !strings.Contains(got, "socket-found") {
+		t.Fatalf("log = %q, want the socket of the tool step", got)
+	}
+
+	if got := f.credentialCalls; len(got) != 1 || got[0] != "tool" {
+		t.Fatalf("credential requests = %q, want one request for the tool step", got)
+	}
+}
+
+// TestHookStepGetsNoSocket proves that a hook step after a tool step gets no
+// credentials request, no variable DUSTPAN_HELPER_SOCKET, and finds no
+// helper.sock and no profile directory anywhere in the memory volume.
+//
+// Removal test: start the helper for each role, and the request for the hook
+// step, the variable and the socket appear.
+func TestHookStepGetsNoSocket(t *testing.T) {
+	t.Parallel()
+
+	f := newFake()
+	rc := config(t, f)
+
+	hook := step("hook", "sh", "-c",
+		`echo "variable=${DUSTPAN_HELPER_SOCKET-unset}"; find "$0" \( -name helper.sock -o -name profile \) -print`,
+		rc.SecretsDir)
+	f.assignment.Steps = []protocol.Step{toolStep(`echo "tool=$DUSTPAN_HELPER_SOCKET"`), hook}
+
+	wantExit(t, rc, launcher.ExitOK)
+
+	got := f.log("hook")
+	if !strings.Contains(got, "variable=unset\n") || strings.Contains(got, "helper.sock") ||
+		strings.Contains(got, "profile") {
+		t.Fatalf("log of the hook step = %q, want no variable, no socket and no profile", got)
+	}
+
+	if calls := f.credentialCalls; len(calls) != 1 || calls[0] != "tool" {
+		t.Fatalf("credential requests = %q, want one request for the tool step only", calls)
+	}
+}
+
+// TestCredentialFileContentMasked proves that the whole content of a
+// credential file never reaches the step log: a tool step reads the file
+// through the variable of its path, and the log holds the mask. The token of
+// the job is masked too.
+//
+// Removal test: do not add the content to the masks, and the log holds it.
+func TestCredentialFileContentMasked(t *testing.T) {
+	t.Parallel()
+
+	const content = "aws-secret-FILECONTENT-0123456789"
+
+	f := newFake(toolStep(`cat "$AWS_SHARED_CREDENTIALS_FILE"; echo; echo "$DUSTPAN_HELPER_SOCKET" >/dev/null`))
+	f.credentials = func(string) *session.Response {
+		return answer(200, &protocol.CredentialsResponse{
+			Token: stubBearer(), ExpiresAt: credentialExpiry(),
+			Files: []protocol.CredentialFile{
+				{Name: "aws", Content: []byte(content), PathVariable: "AWS_SHARED_CREDENTIALS_FILE"},
+			},
+		})
+	}
+
+	wantExit(t, config(t, f), launcher.ExitOK)
+
+	got := f.log("tool")
+	if strings.Contains(got, content) {
+		t.Fatalf("log = %q, holds the content of the credential file", got)
+	}
+
+	if !strings.Contains(got, launcher.MaskText) {
+		t.Fatalf("log = %q, want the mask %q", got, launcher.MaskText)
+	}
+}
+
+// TestToolStepReportsHelperDenials proves that the step end carries the
+// denials of the helper socket of the tool step: a request line that is not
+// valid is refused and counted, and the server gets the count.
+//
+// Removal test: send no denials in the step end, and the count is missing.
+func TestToolStepReportsHelperDenials(t *testing.T) {
+	t.Parallel()
+
+	tool := selfStep(t, "tool", "helper-bad")
+	tool.Role = string(job.RoleTool)
+
+	f := newFake(tool)
+	wantExit(t, config(t, f), launcher.ExitOK)
+
+	if got := f.log("tool"); !strings.Contains(got, "helper-closed") {
+		t.Fatalf("log = %q, want the closed helper connection", got)
+	}
+
+	want := []protocol.HelperDenial{{Reason: protocol.HelperDeniedRequest, Count: 1}}
+	if got := f.ends["tool"].HelperDenials; !slices.Equal(got, want) {
+		t.Fatalf("helper denials = %+v, want %+v", got, want)
+	}
+}
+
+// TestToolStepFailsWhenTheCredentialsFail proves that a tool step does not
+// start when the server refuses its credentials, and that the reason holds no
+// token.
+func TestToolStepFailsWhenTheCredentialsFail(t *testing.T) {
+	t.Parallel()
+
+	marker := filepath.Join(t.TempDir(), "started")
+	f := newFake(toolStep(`touch ` + marker))
+	f.credentials = func(string) *session.Response { return refusal(403, protocol.ErrorForbidden) }
+
+	wantExit(t, config(t, f), launcher.ExitOK)
+
+	if f.finish == nil || f.finish.Succeeded {
+		t.Fatalf("finish = %+v, want a failed phase", f.finish)
+	}
+
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("the tool step started with no credentials")
 	}
 }

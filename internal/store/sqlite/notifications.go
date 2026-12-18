@@ -197,15 +197,17 @@ func checkNotifyFence(
 // the denied write records the attempted ID with that name.
 func checkFenceID(w scopedWrite, rowID string, fence namespace.Fence, scope notify.Scope) error {
 	if rowID == scope.ID().String() {
+		// Defense in depth: the IDs already match here. This check stays so
+		// that a fence of another namespace never passes on the ID alone. It
+		// does not rely on the scope builder or on the namespace join.
 		if scope.Name() != "" && fence.Namespace != scope.Name() {
-			return fenceMismatch(w)
+			return &fenceIDMismatchError{
+				scope: notify.StoredScope(scope.ID().String(), fence.Namespace.String()),
+				err:   fenceMismatch(w),
+			}
 		}
 
 		return nil
-	}
-
-	if scope.Name() != "" && scope.Name() != fence.Namespace {
-		return fenceMismatch(w)
 	}
 
 	return &fenceIDMismatchError{

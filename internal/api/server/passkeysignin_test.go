@@ -945,7 +945,7 @@ func TestPasskeySignInBreakGlassDuringDisable(t *testing.T) {
 
 	entry := audit.Entry{
 		At: time.Date(2026, time.October, 13, 12, 0, 0, 0, time.UTC), Namespace: audit.ServerScope,
-		Subject: "test", IDPSubject: "", TokenID: "", Action: "server:manage-principals",
+		Subject: "admin", IDPSubject: "", TokenID: "", Action: "server:manage-principals",
 		Object: principal.Ref("prn-bo"), Version: "", ValuePath: "", ValueCount: nil, Changes: nil,
 		SourceIP: "192.0.2.1", UserAgent: "test", Channel: audit.ChannelAPI, Kind: audit.KindChange,
 		Outcome: audit.OutcomeSuccess, RequestID: "", ObjectID: "", PrevHash: "", Hash: "", Sequence: 0,
@@ -959,7 +959,13 @@ func TestPasskeySignInBreakGlassDuringDisable(t *testing.T) {
 	)
 
 	wg.Go(func() {
-		disableErr = e.f.store.DisablePrincipal(t.Context(), "prn-bo", entry)
+		const actor = principal.NoticeActorBootstrap
+		n, err := principal.BreakGlassDisableNotice("prn-bo", actor, actor, entry.At)
+		if err != nil {
+			disableErr = err
+			return
+		}
+		disableErr = e.f.store.DisableBreakGlassWithNotice(t.Context(), "prn-bo", entry, n)
 	})
 	wg.Go(func() {
 		rec = e.signIn(t, e.ana, breakGlassReasonText, nil, nil)
@@ -971,7 +977,17 @@ func TestPasskeySignInBreakGlassDuringDisable(t *testing.T) {
 	}
 
 	signedIn(t, "break-glass sign-in during a disable", rec)
-	checkBreakGlassAlert(t, e.alerts(t))
+	alerts := e.alerts(t)
+	if len(alerts) != 2 {
+		t.Fatalf("alerts = %d, want the use and the disable", len(alerts))
+	}
+	if alerts[0].Type == notify.BreakGlassDisabled {
+		alerts[0], alerts[1] = alerts[1], alerts[0]
+	}
+	if alerts[1].Type != notify.BreakGlassDisabled || alerts[1].Attributes["principal.id"] != "prn-bo" {
+		t.Fatal("missing disable notice")
+	}
+	checkBreakGlassAlert(t, alerts[:1])
 	checkBreakGlassEntry(t, serverEntries(t, e.f.store), breakGlassReasonText)
 
 	got, err := e.f.store.GetPrincipal(t.Context(), "prn-ana")

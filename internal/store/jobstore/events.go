@@ -39,6 +39,10 @@ func change(ctx context.Context, tx Tx, next *job.Job, c *job.Change, rules writ
 		next.Phases[next.Current].Approvals = append(next.Phases[next.Current].Approvals, c.Approval.Clone())
 	}
 
+	if err := countRefusal(next, c); err != nil {
+		return err
+	}
+
 	//nolint:exhaustive // Every event that is not listed changes the state only.
 	switch c.Event {
 	case job.EventDispatch:
@@ -57,6 +61,31 @@ func change(ctx context.Context, tx Tx, next *job.Job, c *job.Change, rules writ
 	}
 }
 
+// countRefusal adds 1 to Phase.Refusals of the current phase when the end of
+// the change asks for it. Only a release or a failed phase of a claimed phase
+// counts a refusal.
+//
+// Defense in depth: the claimer chooses the event, and the handler checks the
+// reason. This check stays so that a new caller of the store cannot count a
+// refusal on another event.
+func countRefusal(next *job.Job, c *job.Change) error {
+	if c.End == nil || !c.End.Refusal {
+		return nil
+	}
+
+	if c.Event != job.EventRelease && c.Event != job.EventPhaseFailed {
+		return fmt.Errorf("%w: event %s cannot count a refusal", job.ErrInvalid, c.Event)
+	}
+
+	if next.Current >= len(next.Phases) {
+		return fmt.Errorf("%w: job %s has no phase to refuse", job.ErrInvalid, next.ID)
+	}
+
+	next.Phases[next.Current].Refusals++
+
+	return nil
+}
+
 // checkDestroyProof refuses an approval whose proof expired before the
 // signature write. Confirmations also need a step. A rejection needs no fresh step. When the installation
 // requires no fresh step (the setting freshAuthEnabled is off), an approval
@@ -73,6 +102,12 @@ func checkDestroyProof(j *job.Job, ap *job.Approval, rules writeRules) error {
 		return err
 	}
 
+	// Defense in depth: the handler and service check the requester too.
+	// A rejection needs no step, but the starter must still own the subject.
+	if ap.Gate == job.GateConfirmation && ap.Verdict == job.VerdictReject &&
+		(!rules.approverFound || rules.approverKind != identity.KindPerson || ap.Agent != "" || !requesterConfirmation(j, ap)) {
+		return job.ErrNotRequester
+	}
 	if (j.Spec.Operation != job.OperationDestroy && ap.Gate != job.GateConfirmation) ||
 		ap.Verdict == job.VerdictReject {
 		return nil

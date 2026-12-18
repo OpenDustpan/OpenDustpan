@@ -84,3 +84,31 @@ While the caller of a restore does not hold server:restore-access, the server SH
 #### Scenario: Backup value, caller with the action
 - **WHEN** a caller with server:restore-access restores a backup that holds another value
 - **THEN** the server takes the value of the backup and writes a setting-change audit entry with the old and the new value
+
+### Requirement: Restore checks the audit chain before the swap
+
+A restore SHALL walk the hash chain of each scope of the staged audit log before the swap, and SHALL refuse the backup as corrupt when a hash does not match the fields of its entry, a previous hash does not match the entry before it, or a sequence is missing. A scope without a chain SHALL be valid only when its first entry comes after a hashed change of the chain to off in the scope `@server` of the same log.
+
+#### Scenario: Altered audit row
+- **WHEN** a backup holds an audit entry whose subject differs from the subject that its hash covers
+- **THEN** the restore fails with an error that names the scope and the sequence, and no live row changes
+
+#### Scenario: Removed audit row
+- **WHEN** a backup lacks an audit entry between two entries of the same scope
+- **THEN** the restore fails as corrupt before the swap
+
+#### Scenario: Scope after the chain went off
+- **WHEN** the staged log holds a hashed change of the chain to off, and a scope whose entries hold no hash begins after it
+- **THEN** the check accepts the scope
+
+### Requirement: A temporary administrator names a principal that exists
+
+The table `temp_admins` SHALL hold a foreign key from `principal_id` to `principals`, in the SQLite and the PostgreSQL schema. A restore that replaces the access tables SHALL refuse a backup with a `temp_admins` row whose principal the backup does not hold, and SHALL change nothing.
+
+#### Scenario: Insert of a row with no principal
+- **WHEN** a write inserts a `temp_admins` row for a principal ID that no principal has
+- **THEN** the database refuses the row with a foreign key failure
+
+#### Scenario: Backup with a dangling row
+- **WHEN** a restore with `server:restore-access` gets a backup whose `temp_admins` row names a principal that the backup does not hold
+- **THEN** the restore refuses the backup and the live data stays

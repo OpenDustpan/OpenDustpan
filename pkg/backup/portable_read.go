@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/outputshare"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -261,8 +262,8 @@ func checkOtherValue(table, column string, value any) error {
 		return checkOutputSharingRuleValue(column, value)
 	}
 
-	if table == TableAccessTokens && column == "maker_id" {
-		return checkAccessTokenMakerID(value)
+	if table == TableAccessTokens {
+		return checkAccessTokenValue(column, value)
 	}
 
 	if (table == portTableWorkspaces || table == portTableInventory) && column == portColLastReleaseKind {
@@ -270,6 +271,26 @@ func checkOtherValue(table, column string, value any) error {
 	}
 
 	return checkUnitSettingsValue(table, column, value)
+}
+
+// Defense in depth: reject a corrupt list before the restore. Do not rely
+// on the token codec to catch it after the swap.
+func checkAccessTokenValue(column string, value any) error {
+	switch column {
+	case "maker_id":
+		return checkAccessTokenMakerID(value)
+	case portColIPAllowlist:
+		text, ok := value.(string)
+		if !ok || len(text) > ipallow.MaxListBytes {
+			return fmt.Errorf("invalid token IP allowlist size or type: %w", ErrCorrupt)
+		}
+		if _, err := ipallow.DecodeList(text); err != nil {
+			return fmt.Errorf("invalid token IP allowlist: %w", ErrCorrupt)
+		}
+		return nil
+	default:
+		return nil
+	}
 }
 
 // checkAccessTokenMakerID refuses an access token row whose maker ID is not

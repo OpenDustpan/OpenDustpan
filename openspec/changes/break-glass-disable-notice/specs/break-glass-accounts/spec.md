@@ -32,6 +32,24 @@ When the disable of a break-glass account is stored, the server SHALL append one
 - **THEN** the attribute `actor.id` is the stable principal ID of the actor
 - **AND** the summary holds no part of the subject
 
+#### Scenario: Automatic expiry disables an account
+
+- **WHEN** a scheduled sweep, a host sweep or use after expiry disables a break-glass account
+- **THEN** the notice names the service principal of the housekeeping purpose `temp-admin-expiry` by stable ID
+- **AND** the audit entry keeps the original subject
+- **AND** a retry of the completed expiry produces no second notice
+
+#### Scenario: Expiry cannot store the notice
+
+- **WHEN** the append fails during expiry
+- **THEN** the transaction rolls back and the expired credential stays denied
+
+#### Scenario: Restore replays expiry
+
+- **WHEN** replay of `RevokedTempAdmin` disables a break-glass account
+- **THEN** the notice uses the restore actor, restore ID, journal ID and original dedupe key
+- **AND** ending a temporary record alone produces no notice
+
 #### Scenario: Bootstrap token as the actor
 
 - **WHEN** the caller is an administrator with an empty kind, no token ID and no stored record

@@ -32,6 +32,12 @@ type streamOpener struct {
 	fail  map[string]error
 }
 
+func (o *streamOpener) PrepareStateBlobs(
+	context.Context, []blob.Key,
+) (func(context.Context, blob.Key) (io.ReadCloser, error), error) {
+	return o.OpenStateBlob, nil
+}
+
 func (o *streamOpener) OpenStateBlob(_ context.Context, key blob.Key) (io.ReadCloser, error) {
 	if err, ok := o.fail[key.String()]; ok {
 		return nil, err

@@ -342,7 +342,7 @@ func (w *fakeWorld) pid1(t *testing.T, clock *fakeClock) *pid1Sweeper {
 }
 
 func (w *fakeWorld) subreaperSweeper(clock *fakeClock) *subreaperSweeper {
-	return &subreaperSweeper{core: sweepCore{sys: w, now: clock.now, pause: noPause}}
+	return &subreaperSweeper{core: sweepCore{sys: w, now: clock.now, pause: noPause, helper: nil, helperMode: ""}}
 }
 
 func (w *fakeWorld) killAllCalls() int {
@@ -423,7 +423,7 @@ func TestPID1SweeperRefusesAnotherPID(t *testing.T) {
 
 	w := newWorld(4242)
 	clock := newClock(time.Millisecond)
-	p := &pid1Sweeper{core: sweepCore{sys: w, now: clock.now, pause: noPause}}
+	p := &pid1Sweeper{core: sweepCore{sys: w, now: clock.now, pause: noPause, helper: nil, helperMode: ""}}
 
 	_, err := p.sweep(t.Context())
 	if !errors.Is(err, errNotPID1) {

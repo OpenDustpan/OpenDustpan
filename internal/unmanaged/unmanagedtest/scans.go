@@ -1920,6 +1920,46 @@ func testCompleteScanLostClaim(t *testing.T, h Harness) {
 	if key != "" {
 		t.Errorf("report key after a lost claim = %q, want empty", key)
 	}
+
+	// This case goes last: its claim ends in the store, and the next claim
+	// of the suite would take that operation over.
+	testCompleteScanStoredLeaseEnded(t, h, f)
+}
+
+// testCompleteScanStoredLeaseEnded proves that the stored lease holds the
+// claim: a claim whose stored lease ended is lost, also when the caller
+// presents a copy with a fresh expiry. The sweep stays running.
+func testCompleteScanStoredLeaseEnded(t *testing.T, h Harness, f namespace.Fence) {
+	t.Helper()
+
+	if h.ClaimScanFor == nil {
+		t.Fatal("the harness has no ClaimScanFor: the check of the stored lease would not run")
+	}
+
+	const lease = 100 * time.Millisecond
+
+	s := runningScan(t, h, f, "stale-stored-lease")
+	claim := h.ClaimScanFor(t, f.Namespace, s.ID, lease)
+
+	select {
+	case <-time.After(3 * lease):
+	case <-t.Context().Done():
+		t.Fatal("the test ended while it waited for the lease to end")
+	}
+
+	// The claim of this sweep is the one that ClaimScanFor made, so the
+	// completion is built here and not through completionOf, which claims again.
+	claim.ExpiresAt = time.Now().Add(time.Hour)
+
+	c := unmanaged.ScanCompletion{
+		Namespace: f.Namespace, ID: s.ID, Claim: claim, Event: unmanaged.ScanEventUploaded,
+		ReportKey: unmanaged.SweepReportPrefix(f.Namespace.String(), s.ID) + "attempt-1",
+		Update:    unmanaged.ScanUpdate{Scopes: nil, Counts: nil, Reason: ""},
+	}
+
+	_, err := h.Scans.CompleteScan(t.Context(), c, f, auditOf("acme", "namespace:complete-sweep"))
+	wantErr(t, "fresh copy of an ended stored lease", err, durable.ErrClaimLost)
+	wantScanStatus(t, h, "fresh copy of an ended stored lease", s.ID, unmanaged.ScanRunning)
 }
 
 // completeWith runs one completion of the sweep id with change and returns its

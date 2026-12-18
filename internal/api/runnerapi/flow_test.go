@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -374,7 +375,7 @@ func newAuditedApplyEnv(t *testing.T, w *claimWorld, jobID string, log audit.Sto
 	base := &sessionClaimer{opsClaimer: nil, finished: atomic.Int64{}, outcome: atomic.Pointer[job.Outcome]{}}
 
 	e := newEnvServing(t, openSQLite, func(s stores, o *serveOptions) {
-		base.opsClaimer = &opsClaimer{ops: s.operations, released: atomic.Int64{}}
+		base.opsClaimer = &opsClaimer{ops: s.operations, released: atomic.Int64{}, mu: sync.Mutex{}, reasons: nil}
 		o.claimer, o.recorder, o.jobs = &applyClaimer{sessionClaimer: base, jobID: jobID}, jobs, jobs
 		o.logger = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 		o.mutate = func(cfg *runnerapi.Config) {
@@ -1111,5 +1112,407 @@ func TestReplicasClaimOnePhase(t *testing.T) {
 
 	if wins != 1 {
 		t.Fatalf("%d runners got the phase, want exactly 1", wins)
+	}
+}
+
+// The access token routes use the namespace of the path. The pool and
+// runner IDs identify rows inside that namespace, not authorization objects.
+const (
+	controlBase     = "/api/dustpan/v1/namespaces/acme"
+	controlPools    = "/runner-pools"
+	controlPoolBody = `{"name":"prod","purpose":"jobs"}`
+)
+
+type controlPolicy struct {
+	allowAllAuthorizer
+
+	deny atomic.Pointer[identity.Action]
+}
+
+func (p *controlPolicy) Authorize(
+	_ context.Context,
+	principal identity.Principal,
+	action identity.Action,
+	obj identity.Object,
+) error {
+	if principal.Subject != "ada" || obj != identity.NamespaceObject("acme") {
+		return identity.ErrDenied
+	}
+
+	if denied := p.deny.Load(); denied != nil && action == *denied {
+		return identity.ErrDenied
+	}
+
+	return nil
+}
+
+func (e *env) control(method, path, body, key string, want int) []byte {
+	e.t.Helper()
+
+	req, err := http.NewRequestWithContext(e.t.Context(), method, e.server.URL+path, strings.NewReader(body))
+	if err != nil {
+		e.t.Fatal("build control request")
+	}
+
+	req.Header.Set("Authorization", "Bearer "+adminToken)
+	if key != "" {
+		req.Header.Set("Idempotency-Key", key)
+	}
+
+	status, raw := e.send(req)
+	header := e.last.Load()
+	if status != want || header.Values("Idempotent-Replayed") != nil {
+		e.t.Fatalf("%s status = %d, want %d without a replay", method, status, want)
+	}
+
+	if status == http.StatusNoContent && len(raw) != 0 {
+		e.t.Fatal("unexpected response body")
+	}
+
+	if status >= http.StatusBadRequest {
+		wantBody := map[int]string{
+			400: `{"message":"the body is not the JSON object of this path","code":400,"errorCode":"request.body-invalid"}`,
+			403: `{"message":"forbidden","code":403,"errorCode":"access.denied"}`,
+			404: `{"message":"not found","code":404,"errorCode":"runner.not-found"}`,
+			409: `{"message":"a runner pool with this name exists: choose another name","code":409,"errorCode":"runner.pool-exists"}`,
+			500: `{"message":"internal error","code":500,"errorCode":"server.internal"}`,
+		}
+		if strings.TrimSpace(string(raw)) != wantBody[status] || header.Values("Location") != nil ||
+			header.Values("ETag") != nil {
+			e.t.Fatalf("unexpected error body or success header for status %d", status)
+		}
+	}
+
+	return raw
+}
+
+func (e *env) controlAudit() []audit.Entry {
+	e.t.Helper()
+
+	list, err := e.store.audit.List(e.t.Context(), "acme", audit.Page{Size: audit.MaxPageSize, Before: 0})
+	if err != nil || list.More {
+		e.t.Fatal("cannot read the full control audit log")
+	}
+
+	return list.Entries
+}
+
+func checkControlDenial(t *testing.T, log *testAudit, ns namespace.Name, action identity.Action, pattern string) {
+	t.Helper()
+
+	list, err := log.List(t.Context(), "", audit.Page{Size: audit.MaxPageSize, Before: 0})
+	if err != nil || len(list.Entries) != 1 {
+		t.Fatalf("refusal entries = %d, want one", len(list.Entries))
+	}
+
+	entry := list.Entries[0]
+	if entry.Subject != "ada" || entry.Namespace != ns || entry.Object != identity.NamespaceObject(ns).String() ||
+		entry.Action != string(action) || entry.Outcome != audit.OutcomeDenied ||
+		entry.Reason != "denied by policy on "+pattern {
+		t.Fatalf("wrong refusal for %s on %s", action, pattern)
+	}
+}
+
+func controlTime() time.Time { return time.Unix(1_750_000_000, 0).UTC() }
+
+func newControlEnv(
+	t *testing.T,
+	open func(*testing.T) stores,
+	now func() time.Time,
+) (*env, *controlPolicy, *testAudit) {
+	t.Helper()
+	var policy controlPolicy
+	log := newTestAudit()
+	e := newEnvServing(t, open, func(_ stores, opts *serveOptions) {
+		opts.now, opts.authz = now, &policy
+		opts.mutate = func(cfg *runnerapi.Config) { cfg.Audit = log }
+	})
+	return e, &policy, log
+}
+
+func TestRunnerControlAuthorization(t *testing.T) {
+	t.Parallel()
+
+	const (
+		base   = "/api/dustpan/v1/namespaces/{namespace}"
+		tokens = controlPools + "/{pool}/join-tokens"
+		member = "/runners/{runner}"
+		read   = identity.ActionNamespaceReadRunners
+		manage = identity.ActionNamespaceManageRunners
+	)
+
+	for _, b := range backends() {
+		for _, tc := range []struct {
+			method, path, body string
+			deny               identity.Action
+			status             int
+		}{
+			{"GET", controlPools, "", identity.ActionNamespaceRead, 404},
+			{"GET", controlPools, "", read, 403},
+			{"GET", controlPools + "/{pool}", "", read, 403},
+			{"POST", controlPools, `{"name":"other","purpose":"jobs"}`, manage, 403},
+			{"POST", tokens, "", manage, 403},
+			{"GET", tokens, "", read, 403},
+			{"POST", tokens + "/{id}/revoke", "", manage, 403},
+			{"GET", controlPools + "/{pool}/runners", "", read, 403},
+			{"POST", member + "/drain", "", manage, 403},
+			{"POST", member + "/retire", "", manage, 403},
+			{"POST", member + "/retire", "", identity.ActionNamespaceRead, 404},
+		} {
+			t.Run(b.name+"/"+tc.method+tc.path+"/"+string(tc.deny), func(t *testing.T) {
+				t.Parallel()
+
+				e, policy, log := newControlEnv(t, b.open, controlTime)
+				pool := e.createPool()
+				r := e.newRunner("builder")
+				if status, _ := r.join(pool, e.joinToken(pool)); status != http.StatusOK {
+					t.Fatalf("join status = %d", status)
+				}
+
+				_ = e.joinToken(pool)
+				before := e.controlState(pool, r.id)
+				unused := slices.IndexFunc(
+					before.tokens,
+					func(tok runner.JoinToken) bool { return tok.UsedAt.IsZero() },
+				)
+				if unused < 0 {
+					t.Fatal("missing unused token")
+				}
+
+				path := strings.NewReplacer("{pool}", pool, "{id}", before.tokens[unused].ID, "{runner}", r.id).
+					Replace(tc.path)
+				policy.deny.Store(&tc.deny)
+				e.control(tc.method, controlBase+path, tc.body, "private-request-key", tc.status)
+				checkControlDenial(t, log, "acme", tc.deny, tc.method+" "+base+tc.path)
+				if !reflect.DeepEqual(before, e.controlState(pool, r.id)) {
+					t.Fatal("refusal changed the pool, tokens, runner or stored audit")
+				}
+			})
+		}
+	}
+}
+
+type controlState struct {
+	pools   []runner.Pool
+	tokens  []runner.JoinToken
+	member  runner.Runner
+	entries int
+}
+
+func (e *env) controlState(pool, id string) controlState {
+	e.t.Helper()
+
+	pools, poolErr := e.store.runners.Pools(e.t.Context(), "acme")
+	tokens, tokenErr := e.store.runners.JoinTokens(e.t.Context(), pool)
+	member, runnerErr := e.store.runners.Runner(e.t.Context(), id)
+	if poolErr != nil || tokenErr != nil || runnerErr != nil {
+		e.t.Fatal("cannot read runner control state")
+	}
+
+	return controlState{pools: pools, tokens: tokens, member: member, entries: len(e.controlAudit())}
+}
+
+func TestRunnerControlRepeatedKey(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range backends() {
+		t.Run(b.name, func(t *testing.T) {
+			t.Parallel()
+
+			var offset atomic.Int64
+			e, policy, log := newControlEnv(
+				t,
+				b.open,
+				func() time.Time { return controlTime().Add(time.Duration(offset.Load())) },
+			)
+
+			pool := e.checkPoolRequests(policy)
+			read, manage := identity.ActionNamespaceReadRunners, identity.ActionNamespaceManageRunners
+			policy.deny.Store(&read)
+			r := e.newRunner("builder")
+			if status, _ := r.join(pool, e.joinToken(pool)); status != http.StatusOK {
+				t.Fatalf("join status = %d", status)
+			}
+
+			retire := func(status int) {
+				e.control(http.MethodPost, controlBase+"/runners/"+r.id+"/retire", "", "retire-builder", status)
+			}
+			retire(http.StatusNoContent)
+			first := e.controlState(pool, r.id)
+			if !first.member.RetiredAt.Equal(controlTime()) {
+				t.Fatal("first retire did not set the retirement time")
+			}
+			e.checkControlEvent(4, runner.EventRunnerRetired)
+
+			// A second retire is a store no-op. The handler must still check access.
+			offset.Store(int64(time.Minute))
+			retire(http.StatusNoContent)
+			policy.deny.Store(&manage)
+			retire(http.StatusForbidden)
+			checkControlDenial(
+				t,
+				log,
+				"acme",
+				manage,
+				"POST /api/dustpan/v1/namespaces/{namespace}/runners/{runner}/retire",
+			)
+			if !reflect.DeepEqual(first, e.controlState(pool, r.id)) {
+				t.Fatal("repeated retire changed the runner or audit log")
+			}
+		})
+	}
+}
+
+type controlPool struct {
+	ID string `json:"id"`
+}
+
+func (e *env) checkPoolRequests(policy *controlPolicy) string {
+	t := e.t
+	t.Helper()
+	read, manage := identity.ActionNamespaceReadRunners, identity.ActionNamespaceManageRunners
+	policy.deny.Store(&read)
+	create := func(status int) []byte {
+		return e.control(http.MethodPost, controlBase+controlPools, controlPoolBody, "create-prod", status)
+	}
+	e.control(
+		http.MethodPost,
+		controlBase+controlPools,
+		`{"name":"private-input","purpose":"jobs","extra":true}`,
+		"create-prod",
+		http.StatusBadRequest,
+	)
+	if len(e.controlAudit()) != 0 {
+		t.Fatal("malformed pool request wrote a success entry")
+	}
+
+	var pool controlPool
+	decode(t, create(http.StatusCreated), &pool)
+	create(http.StatusConflict)
+	pools, err := e.store.runners.Pools(t.Context(), "acme")
+	if err != nil || len(pools) != 1 || pools[0].ID != pool.ID || pool.ID == "" || pools[0].Name != "prod" {
+		t.Fatal("duplicate create did not preserve the original pool")
+	}
+	e.checkControlEvent(1, runner.EventPoolCreated)
+
+	policy.deny.Store(&manage)
+	raw := e.control(http.MethodGet, controlBase+controlPools, "", "", http.StatusOK)
+	var list struct {
+		Pools []controlPool `json:"pools"`
+	}
+	decode(t, raw, &list)
+	if len(list.Pools) != 1 || list.Pools[0].ID != pool.ID {
+		t.Fatal("read returned the wrong pool")
+	}
+
+	return pool.ID
+}
+
+func (e *env) checkControlEvent(count int, event runner.Event) {
+	e.t.Helper()
+
+	entries := e.controlAudit()
+	if len(entries) != count {
+		e.t.Fatalf("stored audit entries = %d, want %d", len(entries), count)
+	}
+	entry := entries[0]
+	hasEvent := slices.ContainsFunc(entry.Changes, func(c audit.Change) bool {
+		return c.Key == "event" && c.New == string(event)
+	})
+	if entry.Subject != "ada" || entry.Namespace != "acme" || entry.Outcome != audit.OutcomeSuccess ||
+		entry.Action != string(identity.ActionNamespaceManageRunners) || !hasEvent {
+		e.t.Fatalf("wrong audit entry for %s", event)
+	}
+}
+
+// Return the real ID with a foreign namespace. If the handler skips the
+// namespace check, the store can retire the real runner with the local fence.
+type controlMembers struct {
+	runner.MemberStore
+
+	fail bool
+}
+
+func (m controlMembers) Runner(ctx context.Context, id string) (runner.Runner, error) {
+	row, err := m.MemberStore.Runner(ctx, id)
+	if m.fail {
+		// A caller that ignores the error would have a usable local ID.
+		return row, errUnused
+	}
+	row.Namespace = "other"
+
+	return row, err
+}
+
+func TestRunnerControlLookup(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		fail bool
+		want int
+	}{
+		{"foreign namespace", false, http.StatusNotFound},
+		{"failed read", true, http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			e := newEnvServing(t, openSQLite, func(_ stores, opts *serveOptions) {
+				opts.now = controlTime
+				opts.mutate = func(cfg *runnerapi.Config) {
+					cfg.Members = controlMembers{MemberStore: cfg.Members, fail: tc.fail}
+				}
+			})
+			pool := e.createPool()
+			r := e.newRunner("builder")
+			if status, _ := r.join(pool, e.joinToken(pool)); status != http.StatusOK {
+				t.Fatalf("join status = %d", status)
+			}
+			before := e.controlState(pool, r.id)
+			for _, action := range []string{"drain", "retire"} {
+				e.control(http.MethodPost, controlBase+"/runners/"+r.id+"/"+action, "", "", tc.want)
+			}
+			if !reflect.DeepEqual(before, e.controlState(pool, r.id)) {
+				t.Fatal("failed lookup changed the runner or audit log")
+			}
+		})
+	}
+}
+
+func TestRunnerControlOtherNamespace(t *testing.T) {
+	t.Parallel()
+
+	e, _, log := newControlEnv(t, openSQLite, controlTime)
+	ns := namespace.Namespace{
+		ID:                  namespace.NewID(),
+		CreatedAt:           controlTime(),
+		Name:                "other",
+		PrimaryInstallation: installationName,
+		FailoverVersion:     1,
+		Overrides:           namespace.Overrides{Forced: false, Unlocked: false},
+	}
+	if err := e.store.namespaces.CreateNamespace(t.Context(), ns); err != nil {
+		t.Fatal("create second namespace")
+	}
+	e.control(
+		http.MethodPost,
+		"/api/dustpan/v1/namespaces/other/runner-pools",
+		controlPoolBody,
+		"other-pool",
+		http.StatusNotFound,
+	)
+	checkControlDenial(
+		t,
+		log,
+		"other",
+		identity.ActionNamespaceRead,
+		"POST /api/dustpan/v1/namespaces/{namespace}/runner-pools",
+	)
+	for _, name := range []namespace.Name{"acme", "other"} {
+		pools, err := e.store.runners.Pools(t.Context(), name)
+		if err != nil || len(pools) != 0 {
+			t.Fatal("expected two empty namespaces")
+		}
 	}
 }

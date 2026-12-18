@@ -62,15 +62,21 @@ func decodeErrorAnswer(resp *http.Response) string {
 		return resp.Status
 	}
 
+	return errorAnswerText(resp.Status, raw)
+}
+
+// errorAnswerText renders an error body that is already read: the message, or
+// the text of the body when it is not JSON, after status.
+func errorAnswerText(status string, raw []byte) string {
 	var doc errorAnswer
 
 	if jsonErr := json.Unmarshal(raw, &doc); jsonErr != nil || doc.Message == "" {
 		if text := strings.TrimSpace(string(raw)); text != "" {
-			return fmt.Sprintf("%s: %s", resp.Status, text)
+			return fmt.Sprintf("%s: %s", status, text)
 		}
 
-		return resp.Status
+		return status
 	}
 
-	return fmt.Sprintf("%s: %s", resp.Status, doc.Message)
+	return fmt.Sprintf("%s: %s", status, doc.Message)
 }

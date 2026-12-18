@@ -1577,6 +1577,65 @@ func (s *fakeBackupStore) GetWorkspace(_ context.Context, ref workspace.Ref) (wo
 }
 
 // GetWorkspaceByID implements workspace.Store.
+func (s *fakeBackupStore) GetKeys(_ context.Context, scopes []secret.Scope) ([]secret.WrappedKey, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if s.closed {
+		return nil, errFakeClosed
+	}
+
+	out := make([]secret.WrappedKey, 0, len(scopes))
+
+	for _, scope := range scopes {
+		if k, ok := s.data.keys[scope.String()]; ok {
+			out = append(out, k)
+		}
+	}
+
+	return out, nil
+}
+
+func (s *fakeBackupStore) GetWorkspacesByID(_ context.Context, ids []workspace.ID) ([]workspace.Workspace, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if s.closed {
+		return nil, errFakeClosed
+	}
+
+	out := make([]workspace.Workspace, 0, len(ids))
+
+	for _, id := range ids {
+		if w, ok := s.data.workspaces[id.String()]; ok {
+			out = append(out, w)
+		}
+	}
+
+	return out, nil
+}
+
+func (s *fakeBackupStore) GetStateVersions(
+	_ context.Context, ids []workspace.StateVersionID,
+) ([]workspace.StateVersion, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if s.closed {
+		return nil, errFakeClosed
+	}
+
+	out := make([]workspace.StateVersion, 0, len(ids))
+
+	for _, id := range ids {
+		if sv, ok := s.data.states[id.String()]; ok {
+			out = append(out, sv)
+		}
+	}
+
+	return out, nil
+}
+
 func (s *fakeBackupStore) GetWorkspaceByID(_ context.Context, id workspace.ID) (workspace.Workspace, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

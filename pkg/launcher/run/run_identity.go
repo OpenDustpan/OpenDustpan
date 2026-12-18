@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strconv"
 
 	"opendustpan.org/opendustpan/pkg/launcher"
@@ -138,12 +139,20 @@ func (r *phaseRun) beginStepDir(i int) error {
 		return err
 	}
 
-	return r.identity.mkdir(r.stepRootDir, name)
+	if err := r.identity.mkdir(r.stepRootDir, name); err != nil {
+		return err
+	}
+
+	r.stepDirPath = filepath.Join(r.stepRoot, name)
+
+	return nil
 }
 
 // endStepDir removes the directory of the step with the index i. A failed
 // removal starts no later step.
 func (r *phaseRun) endStepDir(i int) error {
+	r.stepDirPath = ""
+
 	name, err := stepDirName(i)
 	if err != nil {
 		return err

@@ -45,9 +45,8 @@ func AuthorizeWiredAllowlisted(
 	cfg.authorizer = authz
 	cfg.settingsConfig.store = fixedSettingStore{}
 	cfg.ipAllowlists = &ipAllowlistSettings{
-		store:            fixedAllowlists{namespace.Name("acme"): list},
-		lock:             func() *bool { v := true; return &v }(),
-		includeBootstrap: false,
+		store: fixedAllowlists{namespace.Name("acme"): list},
+		lock:  func() *bool { v := true; return &v }(),
 	}
 
 	ports, err := newAuthPorts(cfg, nil)

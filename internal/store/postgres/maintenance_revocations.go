@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -545,7 +546,7 @@ func setReplaySearchPath(ctx context.Context, q *db.Queries, schema string) erro
 // target that is not an ID) changes nothing and gets an entry with the outcome
 // denied. The entries follow the chain state that the swap kept.
 func (s *Store) replayRevocations(
-	ctx context.Context, srv serverAuditTx, tx pgx.Tx, live string,
+	ctx context.Context, srv serverAuditTx, tx pgx.Tx, live string, restore backup.RestoreID,
 ) error {
 	q := db.New(tx)
 
@@ -570,7 +571,7 @@ func (s *Store) replayRevocations(
 	}
 
 	for _, r := range journal {
-		entry, replayErr := replayRevocation(ctx, tx, r)
+		entry, replayErr := replayRevocation(ctx, tx, r, restore)
 		if replayErr != nil {
 			return replayErr
 		}
@@ -595,7 +596,12 @@ func (s *Store) replayRevocations(
 
 // replayRevocation applies one journal row in tx. It returns the audit entry
 // to append, or nil when the restored data held nothing live to change.
-func replayRevocation(ctx context.Context, tx pgx.Tx, r maintenance.Revocation) (*audit.Entry, error) {
+func replayRevocation(
+	ctx context.Context,
+	tx pgx.Tx,
+	r maintenance.Revocation,
+	restore backup.RestoreID,
+) (*audit.Entry, error) {
 	if err := r.Validate(); err != nil {
 		return checkedReplayEntry(r, err)
 	}
@@ -605,7 +611,7 @@ func replayRevocation(ctx context.Context, tx pgx.Tx, r maintenance.Revocation) 
 		return checkedReplayEntry(r, fmt.Errorf("%w: unknown kind %q", maintenance.ErrInvalidRevocation, r.Kind))
 	}
 
-	applied, err := applyReplayPlan(ctx, tx, r, plan)
+	changes, err := applyReplayPlan(ctx, tx, r, plan)
 	if err != nil {
 		return nil, err
 	}
@@ -613,7 +619,7 @@ func replayRevocation(ctx context.Context, tx pgx.Tx, r maintenance.Revocation) 
 	// A disable of a principal that changed no row, or an expiry of a temporary
 	// administrator that changed its row, may have left a break-glass account
 	// enabled as the last one of its scope.
-	if (!applied && r.Kind == maintenance.RevokedPrincipal) || (applied && r.Kind == maintenance.RevokedTempAdmin) {
+	if changes.mayKeepAccount(r.Kind) {
 		entry, kept, err := keptBreakGlassEntry(ctx, tx, r)
 		if err != nil {
 			return nil, err
@@ -624,31 +630,71 @@ func replayRevocation(ctx context.Context, tx pgx.Tx, r maintenance.Revocation) 
 		}
 	}
 
-	if !applied {
+	if changes.disabled && changes.applied {
+		return replayChangedAccount(ctx, db.New(tx), r, restore)
+	}
+	if !changes.applied {
 		return nil, nil //nolint:nilnil // No restored row changed: the caller appends no entry.
 	}
 
 	return checkedReplayEntry(r, nil)
 }
 
+func replayChangedAccount(
+	ctx context.Context,
+	q *db.Queries,
+	r maintenance.Revocation,
+	restore backup.RestoreID,
+) (*audit.Entry, error) {
+	entry, err := checkedReplayEntry(r, nil)
+	if err != nil {
+		return nil, err
+	}
+	if noticeErr := replayDisableNotice(ctx, q, r, restore, entry); noticeErr != nil {
+		return nil, noticeErr
+	}
+	return entry, nil
+}
+
+type replayChanges struct{ applied, disabled bool }
+
+func (c replayChanges) mayKeepAccount(kind string) bool {
+	return (!c.applied && kind == maintenance.RevokedPrincipal) || (c.applied && kind == maintenance.RevokedTempAdmin)
+}
+
 // applyReplayPlan runs the statements of plan for r and reports whether the
 // first one changed a restored row.
-func applyReplayPlan(ctx context.Context, tx pgx.Tx, r maintenance.Revocation, plan []replayStep) (bool, error) {
-	applied := false
+func applyReplayPlan(
+	ctx context.Context,
+	tx pgx.Tx,
+	r maintenance.Revocation,
+	plan []replayStep,
+) (replayChanges, error) {
+	var changes replayChanges
 	q := db.New(tx)
 
 	for i, step := range plan {
 		n, err := step(ctx, q, r)
 		if err != nil {
-			return false, fmt.Errorf("replay revocation %d (%s): %w", r.ID, r.Kind, err)
+			return replayChanges{}, fmt.Errorf("replay revocation %d (%s): %w", r.ID, r.Kind, err)
 		}
 
-		if i == 0 && n > 0 {
-			applied = true
+		if i == 0 {
+			changes.applied = n > 0
+			changes.disabled = changes.applied && r.Kind == maintenance.RevokedPrincipal
+		}
+		// The second step of tempAdminPlan disables the account. Ending
+		// its temporary record alone must never produce a disable notice.
+		if i == 1 && r.Kind == maintenance.RevokedTempAdmin {
+			changes.disabled = n > 0
 		}
 	}
-
-	return applied, nil
+	// Defense in depth: a restored account can lack a live
+	// temporary record. A disable must never skip its notice.
+	if changes.disabled && !changes.applied {
+		return changes, checkOrphanExpiry(ctx, q, r.Target)
+	}
+	return changes, nil
 }
 
 // keptBreakGlassEntry returns the entry of a replayed disable that changed no

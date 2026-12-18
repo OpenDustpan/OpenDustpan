@@ -974,7 +974,8 @@ func checkForeignKeys(ctx context.Context, conn *sql.DB) error {
 
 // checkStagedRows checks the rows of the staged database with the rules of
 // the store: the namespace IDs, the owned rows, the tag values, the grants and the
-// memberships of principals of a namespace, and the feature rows.
+// memberships of principals of a namespace, the feature rows and the hash
+// chain of the audit log.
 func checkStagedRows(ctx context.Context, conn *sql.DB, restoreAt time.Time) error {
 	if idsErr := checkStagedNamespaceIDs(ctx, conn); idsErr != nil {
 		return idsErr
@@ -986,6 +987,10 @@ func checkStagedRows(ctx context.Context, conn *sql.DB, restoreAt time.Time) err
 
 	if tagsErr := checkStagedStackTags(ctx, conn); tagsErr != nil {
 		return tagsErr
+	}
+
+	if err := checkStagedHousekeepingPrincipals(ctx, conn); err != nil {
+		return err
 	}
 
 	if idErr := checkStagedGrantIDs(ctx, conn); idErr != nil {
@@ -1000,7 +1005,15 @@ func checkStagedRows(ctx context.Context, conn *sql.DB, restoreAt time.Time) err
 		return memberErr
 	}
 
-	return checkStagedFeatureRows(ctx, conn, restoreAt)
+	if memberErr := checkStagedHousekeepingMemberships(ctx, conn); memberErr != nil {
+		return memberErr
+	}
+
+	if featureErr := checkStagedFeatureRows(ctx, conn, restoreAt); featureErr != nil {
+		return featureErr
+	}
+
+	return checkStagedAuditChain(ctx, conn)
 }
 
 // checkStagedNamespaceIDs refuses a staged backup with a namespace whose ID is
@@ -1393,17 +1406,23 @@ func snapshotPath(dir string) (string, error) {
 }
 
 // removeSnapshot removes a snapshot file with its WAL and journal sidecars, if
-// present.
+// present, and its guard file when no store holds it.
 func removeSnapshot(path string) {
 	for _, name := range []string{path, path + "-wal", path + "-shm", path + "-journal"} {
 		_ = os.Remove(name) //nolint:errcheck // Best-effort cleanup of scratch files.
 	}
+
+	// The cleanup is best effort, as for the files above: a guard file that
+	// stays holds no data.
+	if removeFreeGuard(path) != nil {
+		return
+	}
 }
 
-// removeSnapshotErr removes a snapshot file with its WAL sidecars. A missing
-// file is not an error, so discarding an already-removed staging area
-// succeeds; any other remove error reports and the caller retains the path
-// for retry.
+// removeSnapshotErr removes a snapshot file with its WAL sidecars, and its
+// guard file when no store holds it. A missing file is not an error, so
+// discarding an already-removed staging area succeeds; any other remove
+// error reports and the caller retains the path for retry.
 func removeSnapshotErr(path string) error {
 	var errs []error
 
@@ -1411,6 +1430,10 @@ func removeSnapshotErr(path string) error {
 		if err := os.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
 			errs = append(errs, err)
 		}
+	}
+
+	if err := removeFreeGuard(path); err != nil {
+		errs = append(errs, err)
 	}
 
 	return errors.Join(errs...)

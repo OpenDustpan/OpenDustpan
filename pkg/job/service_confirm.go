@@ -18,12 +18,14 @@ import (
 //  3. The state: a job that ended, a job that does not wait, and a phase with
 //     no confirmation gate that waits.
 //  4. An agent, which can never confirm.
-//  5. The requester: only the person who started the job confirms it.
+//  5. The requester: only the person who started the job confirms it or
+//     rejects it.
 //  6. The fresh authentication of that person.
 //  7. The binding to the plan of the phase before, when there is one.
 //
-// A rejection needs checks 1 to 4 only: it stops the change and needs no
-// proof.
+// A rejection needs checks 1 to 5 only: it stops the change and needs no
+// fresh authentication and no plan. Another person stops the job with the
+// cancel route, which needs job:cancel.
 //
 // The store records the verdict, and the event that follows from it, in one
 // transaction with the audit entry.
@@ -65,6 +67,14 @@ func (s *service) Confirm(ctx context.Context, a Actor, id ID, v Verdict, plan P
 	ap := Approval{
 		Gate: GateConfirmation, For: nil, Subject: a.Principal.Subject, Agent: "", Verdict: v, Comment: "",
 		Plan: nil, At: now, Auth: "", AuthAt: time.Time{},
+	}
+
+	// The rejection of a confirmation stops the job, as a cancel does. Only
+	// the person who asked may give it. Another person needs job:cancel and
+	// the cancel route.
+	err = checkRequester(&j, a)
+	if err != nil {
+		return Job{}, err
 	}
 
 	if v == VerdictApprove {
@@ -123,12 +133,26 @@ func hasConfirmation(p *Phase) bool {
 	return false
 }
 
+// checkRequester returns ErrNotRequester when a is not the person who started
+// j. An empty starter matches no one (fail closed).
+func checkRequester(j *Job, a Actor) error {
+	if j.StartedBy == "" || a.Principal.Subject != j.StartedBy {
+		return fmt.Errorf("%w: ask %s to confirm or reject", ErrNotRequester, clip(j.StartedBy))
+	}
+
+	return nil
+}
+
 // checkConfirmation runs the checks that only a confirmation needs: the
 // requester, the policy, the fresh authentication and the plan. It records the
 // authentication and the binding in ap.
 func (s *service) checkConfirmation(j *Job, a Actor, ap *Approval, plan PlanBinding) error {
-	if a.Principal.Subject != j.StartedBy {
-		return fmt.Errorf("%w: ask %s to confirm", ErrNotRequester, clip(j.StartedBy))
+	// Defense in depth: Confirm checks the requester for each verdict before
+	// it calls this function. This check stays so that a new caller of this
+	// function cannot skip it.
+	err := checkRequester(j, a)
+	if err != nil {
+		return err
 	}
 
 	// Defense in depth: Gate.Status does not count such a subject either. This

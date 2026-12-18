@@ -15,6 +15,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"sync"
 
 	"opendustpan.org/opendustpan/pkg/blob"
 )
@@ -30,9 +31,37 @@ const (
 // credential and no path, so callers can log it.
 var errPing = errors.New("ping blob store: store not reachable")
 
+// errNotDir reports that the name of the directory of a key is not a
+// directory.
+var errNotDir = errors.New("not a directory")
+
 // Store is a blob.Store rooted at a local directory.
 type Store struct {
 	root *os.Root
+	// prune orders the prune of empty directories after the directory
+	// steps of each Put of this Store. A Put holds it for reading from the
+	// MkdirAll of the directory of its key until its link lands, so the
+	// prune of a Delete never removes that directory in the window. Puts do
+	// not wait for each other.
+	prune sync.RWMutex
+	hooks hooks
+}
+
+// hooks are the points inside a Put at which a test runs its own code, for
+// example a Delete, to make a race occur in a known order. Outside tests each
+// hook is nil and does nothing.
+type hooks struct {
+	afterMakeDir func()
+	afterOpenDir func()
+	afterLink    func()
+	syncedDir    func(fs.FileInfo)
+}
+
+// run calls f when f is not nil.
+func run(f func()) {
+	if f != nil {
+		f()
+	}
 }
 
 var _ blob.Store = (*Store)(nil)
@@ -52,7 +81,11 @@ func Open(dir string) (*Store, error) {
 		return nil, errors.Join(fmt.Errorf("create temporary directory: %w", err), root.Close())
 	}
 
-	return &Store{root: root}, nil
+	return &Store{
+		root:  root,
+		prune: sync.RWMutex{},
+		hooks: hooks{afterMakeDir: nil, afterOpenDir: nil, afterLink: nil, syncedDir: nil},
+	}, nil
 }
 
 // Close releases the directory handle.
@@ -64,17 +97,12 @@ func (s *Store) Close() error {
 	return nil
 }
 
-// Put writes r to a temporary file and links it to key. It returns
+// Put writes r to a temporary file, makes the directory of key and links the
+// file to key. It returns
 // blob.ErrExists when the key already holds an object.
 func (s *Store) Put(ctx context.Context, key blob.Key, r io.Reader) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("put %s: %w", key, err)
-	}
-
-	if dir := path.Dir(key.String()); dir != "." {
-		if err := s.root.MkdirAll(dir, dirPerm); err != nil {
-			return fmt.Errorf("put %s: %w", key, err)
-		}
 	}
 
 	tmp, err := tempName()
@@ -86,18 +114,21 @@ func (s *Store) Put(ctx context.Context, key blob.Key, r io.Reader) error {
 		return errors.Join(fmt.Errorf("put %s: %w", key, err), s.removeIfExists(tmp))
 	}
 
-	if err := s.root.Link(tmp, key.String()); err != nil {
+	d, linkErr := s.linkKey(tmp, key.String())
+	if linkErr != nil {
 		cleanup := s.removeIfExists(tmp)
-		if errors.Is(err, fs.ErrExist) {
+		if errors.Is(linkErr, fs.ErrExist) {
 			return errors.Join(fmt.Errorf("put %s: %w", key, blob.ErrExists), cleanup)
 		}
 
-		return errors.Join(fmt.Errorf("put %s: %w", key, err), cleanup)
+		return errors.Join(fmt.Errorf("put %s: %w", key, linkErr), cleanup)
 	}
+
+	run(s.hooks.afterLink)
 
 	// The link is durable only after the directory entry reaches the disk,
 	// so sync the parent directory before removing the temporary name.
-	if err := s.syncDir(path.Dir(key.String())); err != nil {
+	if err := s.syncLinked(path.Dir(key.String()), d); err != nil {
 		return errors.Join(
 			fmt.Errorf("put %s: %w", key, err),
 			s.removeIfExists(key.String()),
@@ -130,7 +161,11 @@ func (s *Store) Get(ctx context.Context, key blob.Key) (io.ReadCloser, error) {
 	return f, nil
 }
 
-// Delete removes the object under key.
+// Delete removes the object under key, then each parent directory of the
+// key that is now empty, up to the root. A directory that still holds an
+// entry stays. Without the second step, each delete of the last key under a
+// directory leaves an empty tree behind, for example the temporary keys of a
+// restore.
 func (s *Store) Delete(ctx context.Context, key blob.Key) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("delete %s: %w", key, err)
@@ -139,6 +174,8 @@ func (s *Store) Delete(ctx context.Context, key blob.Key) error {
 	if err := s.removeIfExists(key.String()); err != nil {
 		return fmt.Errorf("delete %s: %w", key, err)
 	}
+
+	s.pruneEmptyParents(path.Dir(key.String()))
 
 	return nil
 }
@@ -371,15 +408,49 @@ func (s *Store) removeIfExists(name string) error {
 	return fmt.Errorf("remove %s: %w", name, err)
 }
 
-// syncDir fsyncs the directory dir, so a link just created in it survives a
-// crash. dir is "." for the root itself.
+// syncLinked fsyncs the directory of a key that linkKey linked, through the
+// handle d that linkKey opened before the link, and closes d. A Delete of the
+// key can remove the directory after the link, so the sync never opens the
+// directory by its name first. When the directory at the name dir is no
+// longer the directory of d, a Delete removed the directory of d and a Put
+// made it again: the link can be in the new directory, so syncLinked syncs
+// that directory too.
+func (s *Store) syncLinked(dir string, d *os.File) error {
+	syncErr := d.Sync()
+	held, statErr := d.Stat()
+	closeErr := d.Close()
+
+	if err := errors.Join(syncErr, statErr, closeErr); err != nil {
+		return fmt.Errorf("sync directory: %w", err)
+	}
+
+	s.noteSynced(held)
+
+	current, err := s.root.Lstat(dir)
+	if err == nil && os.SameFile(held, current) {
+		return nil
+	}
+
+	return s.syncDir(dir)
+}
+
+// syncDir fsyncs the directory dir by its name. dir is "." for the root
+// itself. A missing directory is not an error: a directory leaves its name
+// only when a Delete removes it, and that occurs only when it is empty, so
+// the link that the caller made was deleted and nothing of it is left to
+// sync.
 func (s *Store) syncDir(dir string) error {
 	f, err := s.root.Open(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+
 	if err != nil {
 		return fmt.Errorf("open directory: %w", err)
 	}
 
 	syncErr := f.Sync()
+	info, statErr := f.Stat()
 	closeErr := f.Close()
 
 	if syncErr != nil {
@@ -390,7 +461,19 @@ func (s *Store) syncDir(dir string) error {
 		return fmt.Errorf("close directory: %w", closeErr)
 	}
 
+	if statErr == nil {
+		s.noteSynced(info)
+	}
+
 	return nil
+}
+
+// noteSynced tells the test hook, when one is set, which directory a Put
+// synced.
+func (s *Store) noteSynced(info fs.FileInfo) {
+	if s.hooks.syncedDir != nil {
+		s.hooks.syncedDir(info)
+	}
 }
 
 func tempName() (string, error) {
@@ -400,4 +483,177 @@ func tempName() (string, error) {
 	}
 
 	return path.Join(tmpDir, hex.EncodeToString(b)), nil
+}
+
+// pruneEmptyParents removes dir and each parent of it while the directory is
+// empty, and stops at the first directory that is not empty, that is gone,
+// or that cannot be removed. It never removes the root or the temporary
+// directory. It waits for each Put of this Store that is between the
+// MkdirAll of its directory and its link. It is best effort: an empty
+// directory that stays holds no object.
+func (s *Store) pruneEmptyParents(dir string) {
+	s.prune.Lock()
+	defer s.prune.Unlock()
+
+	for dir != "." && dir != "/" && dir != "" {
+		// The temporary directory holds the uploads in flight, and Put
+		// expects it to exist. The prune never removes it, also when a key
+		// names it.
+		if dir == tmpDir || strings.HasPrefix(dir, tmpDir+"/") {
+			return
+		}
+
+		// Remove refuses a directory that is not empty, so a directory that
+		// holds an object or another directory stays.
+		if err := s.root.Remove(dir); err != nil {
+			return
+		}
+
+		dir = path.Dir(dir)
+	}
+}
+
+// linkAttempts bounds the tries of one Put to make the directory of its key,
+// open it and link the file: a Delete can remove an empty directory of the
+// key at any time before the link.
+const linkAttempts = 32
+
+// linkKey makes the directory of name, opens it and links the temporary file
+// tmp to name. It returns the open directory, which the caller syncs and
+// closes. The handle stays valid when a Delete removes the directory after
+// the link, so the sync needs no second open by name. The prune of a Delete
+// of this Store waits until the link lands. When a directory of name is gone
+// at the MkdirAll, at the open or at the link, another Store or another
+// process on the same directory removed it: linkKey tries again, at most
+// linkAttempts times.
+func (s *Store) linkKey(tmp, name string) (*os.File, error) {
+	// Defense in depth: the tries below also recover from a directory that
+	// a prune removed; this lock stays so that a Delete of this Store can
+	// never remove the directory in the window, also when every try fails.
+	s.prune.RLock()
+	defer s.prune.RUnlock()
+
+	dir := path.Dir(name)
+
+	var err error
+
+	for range linkAttempts {
+		var (
+			d     *os.File
+			again bool
+		)
+
+		d, again, err = s.linkOnce(tmp, name, dir)
+		if !again {
+			return d, err
+		}
+	}
+
+	return nil, fmt.Errorf("link after %d tries: %w", linkAttempts, err)
+}
+
+// linkOnce is one try of linkKey. It reports again when a directory of name
+// was gone at the MkdirAll, at the open or at the link.
+func (s *Store) linkOnce(tmp, name, dir string) (*os.File, bool, error) {
+	again, err := s.makeDir(dir)
+	if again || err != nil {
+		return nil, again, err
+	}
+
+	run(s.hooks.afterMakeDir)
+
+	d, again, err := s.openDir(dir)
+	if again || err != nil {
+		return nil, again, err
+	}
+
+	run(s.hooks.afterOpenDir)
+
+	err = s.root.Link(tmp, name)
+	if err == nil {
+		return d, false, nil
+	}
+
+	if errors.Is(err, fs.ErrExist) && s.sameFile(tmp, name) {
+		// A link of an earlier try landed although it reported a missing
+		// directory: the key holds this file, so the Put succeeded. On the
+		// first try the key never holds the file, because the name of the
+		// temporary file is new.
+		return d, false, nil
+	}
+
+	if closeErr := d.Close(); closeErr != nil {
+		return nil, false, errors.Join(fmt.Errorf("link: %w", err), fmt.Errorf("close directory: %w", closeErr))
+	}
+
+	return nil, errors.Is(err, fs.ErrNotExist), fmt.Errorf("link: %w", err)
+}
+
+// openDir opens the directory dir of a key. It reports again when the
+// directory is missing: a Delete removed it after the MkdirAll. It refuses a
+// name that is not a directory.
+func (s *Store) openDir(dir string) (*os.File, bool, error) {
+	d, err := s.root.Open(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, true, fmt.Errorf("open directory: %w", err)
+	}
+
+	if err != nil {
+		return nil, false, fmt.Errorf("open directory: %w", err)
+	}
+
+	// Defense in depth: the link refuses a path through a file too; this
+	// check stays so that the sync never runs on a handle that is not the
+	// directory of the key.
+	info, err := d.Stat()
+	if err == nil && !info.IsDir() {
+		err = errNotDir
+	}
+
+	if err != nil {
+		return nil, false, errors.Join(fmt.Errorf("open directory: %w", err), d.Close())
+	}
+
+	return d, false, nil
+}
+
+// makeDir makes the directory dir of a key. It reports again when a Delete
+// removed a directory of dir while MkdirAll made it: MkdirAll then reports
+// the directory as missing, or as existing and then gone. A file in the path
+// of dir never goes away, so that error returns with again false.
+func (s *Store) makeDir(dir string) (bool, error) {
+	if dir == "." {
+		return false, nil
+	}
+
+	err := s.root.MkdirAll(dir, dirPerm)
+	if err == nil {
+		return false, nil
+	}
+
+	again := errors.Is(err, fs.ErrNotExist) || (errors.Is(err, fs.ErrExist) && !s.holdsFile(dir))
+
+	return again, fmt.Errorf("make directory: %w", err)
+}
+
+// holdsFile reports whether a file that is not a directory is at name or at
+// one of its parents, so a MkdirAll of name can never succeed. A failed read
+// reports false.
+func (s *Store) holdsFile(name string) bool {
+	for ; name != "." && name != "/" && name != ""; name = path.Dir(name) {
+		if info, err := s.root.Lstat(name); err == nil && !info.IsDir() {
+			return true
+		}
+	}
+
+	return false
+}
+
+// sameFile reports whether the names a and b are the same file. A failed
+// read of either name reports false.
+func (s *Store) sameFile(a, b string) bool {
+	ai, aErr := s.root.Lstat(a)
+	bi, bErr := s.root.Lstat(b)
+
+	return aErr == nil && bErr == nil && os.SameFile(ai, bi)
 }

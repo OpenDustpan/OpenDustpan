@@ -39,10 +39,11 @@ const maxIDLength = 64
 // target is the object of a request, found before any authorization check:
 // the namespace of the path, the job, and the unit reference of the job.
 type target struct {
-	proof *verdictProof
-	ns    namespace.Namespace
-	job   job.Job
-	obj   identity.Object
+	proof        *verdictProof
+	sessionOwner *string
+	ns           namespace.Namespace
+	job          job.Job
+	obj          identity.Object
 	// damaged is true when the stored row of the job cannot be read. The job
 	// then holds the ID and the unit of the row only, and no other value.
 	damaged bool
@@ -321,7 +322,7 @@ func (h *Handler) resolveNamespace(r *http.Request) (target, error) {
 
 	var noJob job.Job
 
-	return target{proof: nil, ns: ns, job: noJob, obj: identity.NamespaceObject(ns.Name), damaged: false}, nil
+	return target{sessionOwner: nil, proof: nil, ns: ns, job: noJob, obj: identity.NamespaceObject(ns.Name), damaged: false}, nil
 }
 
 // resolveJob finds the namespace of the path and the job of the path in it.
@@ -399,7 +400,7 @@ func (h *Handler) loadTarget(ctx context.Context, ns namespace.Namespace, id job
 		return target{}, errNotFound
 	}
 
-	return target{proof: nil, ns: ns, job: j, obj: j.Spec.Unit, damaged: false}, nil
+	return target{sessionOwner: nil, proof: nil, ns: ns, job: j, obj: j.Spec.Unit, damaged: false}, nil
 }
 
 // errRepaired is the answer when the row of a job was repaired between the
@@ -457,7 +458,7 @@ func (h *Handler) damagedTarget(ctx context.Context, ns namespace.Namespace, id 
 
 	stub.ID, stub.Spec.Unit = id, unit
 
-	return target{proof: nil, ns: ns, job: stub, obj: unit, damaged: true}, nil
+	return target{sessionOwner: nil, proof: nil, ns: ns, job: stub, obj: unit, damaged: true}, nil
 }
 
 // enforce wraps one route table row: it authenticates, finds the object,
@@ -530,6 +531,9 @@ func (rt *Route) resolveRequest(r *http.Request, caller *sessionauth.Caller) (ta
 		return target{}, errNotFound
 	}
 	t.proof = proofOf(caller)
+	if caller != nil {
+		t.sessionOwner = &caller.Match.Owner.ID
+	}
 
 	return t, nil
 }

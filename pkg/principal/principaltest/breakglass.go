@@ -1,6 +1,7 @@
 package principaltest
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync"
@@ -104,11 +105,11 @@ func testNoWorkingBreakGlassRefused(t *testing.T, s principal.Store) {
 	breakGlassPerson(t, s, "prn-1", "first")
 	breakGlassPerson(t, s, "prn-2", "second")
 
-	if err := s.DisablePrincipal(ctx, "prn-1", entry()); err != nil {
+	if err := disableWithNotice(ctx, s, "prn-1"); err != nil {
 		t.Fatalf("disable of one of two break-glass accounts: %v", err)
 	}
 
-	wantErr(t, "disable of the last break-glass account", s.DisablePrincipal(ctx, "prn-2", entry()),
+	wantErr(t, "disable of the last break-glass account", disableWithNotice(ctx, s, "prn-2"),
 		principal.ErrNoWorkingBreakGlass)
 	wantErr(t, "delete of the last break-glass account", s.DeletePrincipal(ctx, "prn-2", entry()),
 		principal.ErrNoWorkingBreakGlass)
@@ -126,7 +127,7 @@ func testNoWorkingBreakGlassRefused(t *testing.T, s principal.Store) {
 		t.Fatalf("delete of one of two break-glass accounts: %v", err)
 	}
 
-	wantErr(t, "disable of the one break-glass account that is left", s.DisablePrincipal(ctx, "prn-1", entry()),
+	wantErr(t, "disable of the one break-glass account that is left", disableWithNotice(ctx, s, "prn-1"),
 		principal.ErrNoWorkingBreakGlass)
 }
 
@@ -146,11 +147,11 @@ func testBreakGlassDisabledOrEndedDoNotCount(t *testing.T, s principal.Store) {
 		t.Fatalf("delete of one of three break-glass accounts: %v", err)
 	}
 
-	if err := s.DisablePrincipal(ctx, "prn-2", entry()); err != nil {
+	if err := disableWithNotice(ctx, s, "prn-2"); err != nil {
 		t.Fatalf("disable of one of two break-glass accounts: %v", err)
 	}
 
-	wantErr(t, "disable with a disabled and an ended account left", s.DisablePrincipal(ctx, "prn-1", entry()),
+	wantErr(t, "disable with a disabled and an ended account left", disableWithNotice(ctx, s, "prn-1"),
 		principal.ErrNoWorkingBreakGlass)
 	wantErr(t, "delete with a disabled and an ended account left", s.DeletePrincipal(ctx, "prn-1", entry()),
 		principal.ErrNoWorkingBreakGlass)
@@ -258,8 +259,8 @@ func testBreakGlassParallel(t *testing.T, s principal.Store) {
 	breakGlassPerson(t, s, "prn-2", "second")
 
 	results := RunParallelWrites(t, s, [2]func() error{
-		func() error { return s.DisablePrincipal(t.Context(), "prn-1", entry()) },
-		func() error { return s.DisablePrincipal(t.Context(), "prn-2", entry()) },
+		func() error { return disableWithNotice(t.Context(), s, "prn-1") },
+		func() error { return disableWithNotice(t.Context(), s, "prn-2") },
 	})
 
 	assertOneRefused(t, "parallel disables of the last two break-glass accounts", results)
@@ -278,7 +279,7 @@ func testBreakGlassParallelDelete(t *testing.T, s principal.Store) {
 	breakGlassPerson(t, s, "prn-2", "second")
 
 	results := RunParallelWrites(t, s, [2]func() error{
-		func() error { return s.DisablePrincipal(t.Context(), "prn-1", entry()) },
+		func() error { return disableWithNotice(t.Context(), s, "prn-1") },
 		func() error { return s.DeletePrincipal(t.Context(), "prn-2", entry()) },
 	})
 
@@ -309,14 +310,14 @@ func testBreakGlassParallelNamespaceDelete(t *testing.T, s principal.Store) {
 	ctx := t.Context()
 
 	disable := func(id string) func() error {
-		return func() error { return s.DisablePrincipal(ctx, id, entry()) }
+		return func() error { return disableWithNotice(ctx, s, id) }
 	}
 
 	remove := func(ns namespace.Name, id string) func() error {
 		return func() error { return s.DeleteNamespacePrincipal(ctx, id, fenceOf(ns), nsEntry(ns)) }
 	}
 
-	person := func(ns namespace.Name, n int) string { return fmt.Sprintf("%s-%d", ns, n) }
+	person := func(ns namespace.Name, n int) string { return fmt.Sprintf("prn-%s-%d", ns, n) }
 
 	cases := []struct {
 		writes  func(a, b namespace.Name) [2]func() error
@@ -404,4 +405,34 @@ func assertRefused(t *testing.T, what string, results []error, want int) {
 	if refused != want {
 		t.Fatalf("%s: %d refused (%v), want %d", what, refused, results, want)
 	}
+}
+
+func testGenericDisableRefused(t *testing.T, s principal.Store) {
+	t.Helper()
+	breakGlassPerson(t, s, "prn-a", "account-a")
+	breakGlassPerson(t, s, "prn-b", "account-b")
+	before := len(auditEntries(t, s))
+	e := entry()
+	e.Object = principal.Ref("prn-a")
+	err := s.DisablePrincipal(t.Context(), "prn-a", e)
+	wantErr(t, "generic disable", err, principal.ErrBreakGlassNeedsNotice)
+	got, err := s.GetPrincipal(t.Context(), "prn-a")
+	if err != nil || !got.DisabledAt.IsZero() || len(auditEntries(t, s)) != before {
+		t.Fatal("generic disable changed the account or audit")
+	}
+}
+
+func disableWithNotice(ctx context.Context, s principal.Store, id string) error {
+	st, ok := s.(principal.BreakGlassNoticeStore)
+	if !ok {
+		return principal.ErrBreakGlassNoticeUnavailable
+	}
+	e := entry()
+	e.Object = principal.Ref(id)
+	const actor = principal.NoticeActorBootstrap
+	n, err := principal.BreakGlassDisableNotice(id, actor, actor, e.At)
+	if err != nil {
+		return err
+	}
+	return st.DisableBreakGlassWithNotice(ctx, id, e, n)
 }

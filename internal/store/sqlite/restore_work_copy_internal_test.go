@@ -98,7 +98,7 @@ func TestWorkCopyReplacesAStaleCopy(t *testing.T) {
 
 	got, err := s.workCopy(
 		t.Context(),
-		swapPlan{staged: staged, keepAccess: true, keepSettings: nil, before: nil, after: nil},
+		swapPlan{restore: "", staged: staged, keepAccess: true, keepSettings: nil, before: nil, after: nil},
 	)
 	if err != nil {
 		t.Fatalf("work copy: %v", err)
@@ -141,7 +141,7 @@ func TestWorkCopyRefusesASymlink(t *testing.T) {
 
 	_, err = s.workCopy(
 		t.Context(),
-		swapPlan{staged: staged, keepAccess: true, keepSettings: nil, before: nil, after: nil},
+		swapPlan{restore: "", staged: staged, keepAccess: true, keepSettings: nil, before: nil, after: nil},
 	)
 	if !errors.Is(err, backup.ErrCorrupt) {
 		t.Fatalf("work copy error = %v, want ErrCorrupt", err)
@@ -298,7 +298,7 @@ func TestWorkCopyHasMode0600(t *testing.T) {
 
 	work, err := s.workCopy(
 		t.Context(),
-		swapPlan{staged: staged, keepAccess: true, keepSettings: nil, before: nil, after: nil},
+		swapPlan{restore: "", staged: staged, keepAccess: true, keepSettings: nil, before: nil, after: nil},
 	)
 	if err != nil {
 		t.Fatalf("work copy: %v", err)

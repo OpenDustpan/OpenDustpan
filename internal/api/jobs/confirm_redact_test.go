@@ -2,6 +2,7 @@ package jobs_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -97,6 +98,18 @@ type actionsRig struct {
 func newActionsRig(t *testing.T, holds ...string) *actionsRig {
 	t.Helper()
 
+	return newActionsRigOf(t, nil, holds...)
+}
+
+// newActionsRigOf is newActionsRig with the stored job changed by mod.
+func newActionsRigOf(t *testing.T, mod func(*job.Job), holds ...string) *actionsRig {
+	t.Helper()
+
+	stored := runningJob(t, testJob)
+	if mod != nil {
+		mod(&stored)
+	}
+
 	closed := time.Date(2026, 10, 20, 10, 0, 0, 0, time.UTC)
 	svc := &fakeActions{
 		Starter: nil, mu: sync.Mutex{}, confirms: nil, redacts: nil, job: runningJob(t, testJob), err: nil,
@@ -109,7 +122,7 @@ func newActionsRig(t *testing.T, holds ...string) *actionsRig {
 	entries := &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil}
 
 	return &actionsRig{
-		h:   newStartHandler(t, newAuthorizer(holds...), newFakeJobs(runningJob(t, testJob)), svc, entries),
+		h:   newStartHandler(t, newAuthorizer(holds...), newFakeJobs(stored), svc, entries),
 		svc: svc, entries: entries,
 	}
 }
@@ -287,6 +300,124 @@ func TestJobActionRoutesConfirmRefuses(t *testing.T) {
 				t.Error("a refused request called the service")
 			}
 		})
+	}
+}
+
+// TestJobActionRoutesConfirmRejectNeedsTheRequester sends the verdicts of a
+// person who did not start the job straight to the handler. The handler
+// refuses each one before the service, with one audit entry, also when the
+// person holds job:cancel: that person stops the job with the cancel route.
+func TestJobActionRoutesConfirmRejectNeedsTheRequester(t *testing.T) {
+	t.Parallel()
+
+	const reject = `{"verdict":"reject"}`
+
+	cancelHold := string(job.ActionJobCancel) + " opentofu:acme/net"
+
+	tests := []struct {
+		name  string
+		mod   func(*job.Job)
+		body  string
+		holds []string
+	}{
+		{"rejection by a new principal with the same subject", func(j *job.Job) { j.StartedByID = "old" }, reject, holdsBoth()},
+		{"rejection without a starter ID", func(j *job.Job) { j.StartedByID = "" }, reject, holdsBoth()},
+		{"rejection by another person", startedByAlice, reject, holdsBoth()},
+		{"rejection by another person who holds job:cancel", startedByAlice, reject, append(holdsBoth(), cancelHold)},
+		{"rejection of a job with no starter", func(j *job.Job) { j.StartedBy = "" }, reject, holdsBoth()},
+		{"confirmation by another person", startedByAlice, goodConfirm, holdsBoth()},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newActionsRigOf(t, tc.mod, tc.holds...)
+
+			rec := r.post(t, confirmURL(testJob), tc.body)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("status = %d %s, want 403", rec.Code, rec.Body.String())
+			}
+
+			errcodetest.CheckAnswer(t, errcodetest.ShapeCamelCase, rec.Code, rec.Body.Bytes(),
+				errcodetest.Want{Code: errcode.AccessDenied, Args: nil, RequestBody: nil})
+
+			if len(r.svc.confirmed()) != 0 {
+				t.Error("a refused verdict called the service")
+			}
+
+			checkConfirmDenied(t, r)
+		})
+	}
+}
+
+// TestConfirmRequesterCheckAlone sends each hostile pair of caller and starter
+// directly to the requester check of the handler, as if the service let every
+// verdict through.
+func TestConfirmRequesterCheckAlone(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		subject   string
+		startedBy string
+	}{
+		{"another person", "carol", "alice"},
+		{"no starter", "carol", ""},
+		{"no starter and a caller with no subject", "", ""},
+		{"a caller with no subject", "", "alice"},
+		{"a subject that differs in case", "Alice", "alice"},
+		{"a subject with a trailing space", "alice ", "alice"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			j := runningJob(t, testJob)
+			j.StartedBy = tc.startedBy
+
+			var p identity.Principal
+			p.Subject = tc.subject
+
+			err := jobsapi.CheckRequester(p, &j)
+			if !errors.Is(err, job.ErrNotRequester) {
+				t.Fatalf("CheckRequester(%q, starter %q) = %v, want ErrNotRequester", tc.subject, tc.startedBy, err)
+			}
+		})
+	}
+
+	j := runningJob(t, testJob)
+	j.StartedBy = "alice"
+
+	var starter identity.Principal
+	starter.Subject = "alice"
+
+	err := jobsapi.CheckRequester(starter, &j)
+	if err != nil {
+		t.Fatalf("CheckRequester(the starter) = %v, want nil", err)
+	}
+}
+
+// TestJobActionRoutesConfirmRejectByTheRequester checks that the person who
+// started the job still rejects its confirmation.
+func TestJobActionRoutesConfirmRejectByTheRequester(t *testing.T) {
+	t.Parallel()
+
+	r := newActionsRigOf(t, startedByAda, holdsBoth()...)
+
+	rec := r.post(t, confirmURL(testJob), `{"verdict":"reject"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d %s, want 201", rec.Code, rec.Body.String())
+	}
+
+	calls := r.svc.confirmed()
+	if len(calls) != 1 || calls[0].verdict != job.VerdictReject || calls[0].actor.Principal.Subject != "ada" {
+		t.Fatalf("calls = %+v, want ada's rejection", calls)
+	}
+
+	if len(r.entries.entries) != 0 {
+		t.Fatalf("audit entries = %d, want none from the handler", len(r.entries.entries))
 	}
 }
 

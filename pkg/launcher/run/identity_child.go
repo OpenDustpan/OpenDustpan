@@ -14,13 +14,19 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/launcher"
-	"opendustpan.org/opendustpan/pkg/launcher/stepchild"
 )
 
-// childWait is the longest wait of the launcher for the step child. The child
-// ends itself after five seconds, so the launcher gives it one second more and
-// then fails closed.
-const childWait = stepchild.MaxRun + time.Second
+// helperBound is the longest wait of the launcher for the step child, and for
+// the step command after the group kill. At the bound the launcher fails
+// closed with the reason helper.
+const helperBound = 5 * time.Second
+
+// childWait is the longest wait for the step child.
+const childWait = helperBound
+
+// errHelperBound reports a helper or a step command that did not end in its
+// bound.
+var errHelperBound = errors.New("a helper did not end in its bound")
 
 // childErrBytes is the most that the launcher keeps of the standard error of
 // the child.
@@ -82,7 +88,7 @@ func (s stepIdentity) runChild(args []string, stdin io.Reader, stdout io.Writer)
 
 		return nil
 	case <-timer.C:
-		return fmt.Errorf("%w: it did not end in %s%s", ErrStepChild, childWait, errSuffix(&errOut))
+		return fmt.Errorf("%w: %w: it did not end in %s%s", ErrStepChild, errHelperBound, childWait, errSuffix(&errOut))
 	}
 }
 
