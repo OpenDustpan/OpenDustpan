@@ -1,4 +1,11 @@
-## MODIFIED Requirements
+## REMOVED Requirements
+
+### Requirement: Groups are read and not applied
+
+**Reason**: main applies the groups of an LDAP sign-in.
+**Migration**: none; no tag shipped the rule.
+
+## ADDED Requirements
 
 ### Requirement: Groups are applied with the source ldap
 
