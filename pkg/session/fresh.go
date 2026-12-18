@@ -71,8 +71,11 @@ func ClaimsOf(s Session, how SignInMethod, now time.Time) Claims {
 		if !at.IsZero() && !at.After(now) && now.Sub(at) <= MaxTokenFreshness {
 			c.FreshKind, c.FreshAt = FreshSSO, at
 		}
+	case SignInNoStep:
+		// A start with no step of this sign-in gives no fact.
 	default:
-		// SignInNoStep and each unknown method give no fact.
+		// An unknown method gives no fact.
+		c.FreshKind = FreshNone
 	}
 
 	return c
@@ -106,24 +109,26 @@ func boundTo(c *AccessClaims, m *Match, now time.Time) bool {
 		return false
 	case c.SignInAt.IsZero() || !c.SignInAt.Equal(wireMilli(m.Session.CreatedAt)):
 		return false
-	case c.ExpiresAt.IsZero() || !now.Before(c.ExpiresAt):
-		// Defense in depth: OpenAccess refuses an expired cookie. This check
-		// stays, so that a caller with claims from another source cannot use
-		// them after the expiry, and it does not rely on the sealer.
-		return false
 	default:
-		return true
+		return liveAt(c, now)
 	}
+}
+
+// liveAt reports whether the claims c have not expired at now.
+func liveAt(c *AccessClaims, now time.Time) bool {
+	// Defense in depth: OpenAccess refuses an expired cookie. This check
+	// stays, so that a caller with claims from another source cannot use
+	// them after the expiry, and it does not rely on the sealer.
+	return !c.ExpiresAt.IsZero() && now.Before(c.ExpiresAt)
 }
 
 // completeFact reports whether the claims c hold a known kind with a time
 // that is not after now.
 func completeFact(c *AccessClaims, now time.Time) bool {
-	switch c.FreshKind {
-	case FreshPasskey, FreshMFA, FreshPassword, FreshSSO:
-	case FreshNone:
-		return false
-	default:
+	// An unknown kind from a value of another version gives no fact.
+	known := c.FreshKind == FreshPasskey || c.FreshKind == FreshMFA || c.FreshKind == FreshPassword ||
+		c.FreshKind == FreshSSO
+	if !known {
 		return false
 	}
 

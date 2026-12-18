@@ -781,7 +781,7 @@ func (h *Handler) changeOwnPassword(w http.ResponseWriter, r *http.Request, p id
 		return
 	}
 
-	h.renewSession(ctx, w, r, caller, g)
+	h.renewSession(ctx, w, r, &caller, g)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -791,7 +791,7 @@ func (h *Handler) changeOwnPassword(w http.ResponseWriter, r *http.Request, p id
 // when another change bumped the generation after g. A failure leaves the
 // browser signed out, which is the safe direction: the password changed.
 func (h *Handler) renewSession(
-	ctx context.Context, w http.ResponseWriter, r *http.Request, caller sessionCaller, g uint64,
+	ctx context.Context, w http.ResponseWriter, r *http.Request, caller *sessionCaller, g uint64,
 ) {
 	// Defense in depth: the service returns the generation of its write and
 	// never 0. This check stays so that a renewal never starts a session that
