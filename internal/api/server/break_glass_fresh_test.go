@@ -1103,11 +1103,31 @@ func plantBreakGlassRecord(t *testing.T, f accessFixture, id, kind, namespace st
 		}
 	})
 
+	// The column namespace_id is a foreign key: NULL is the installation, and
+	// an ID needs its row.
+	if namespace != "" {
+		const nsQuery = `INSERT OR IGNORE INTO namespaces (name, primary_installation, failover_version, created_at_ms, id)
+			VALUES (?, 'eu-west', 1, 0, ?)`
+
+		if _, execErr := conn.ExecContext(t.Context(), nsQuery, namespace, "ns-"+namespace); execErr != nil {
+			t.Fatalf("plant namespace %q: %v", namespace, execErr)
+		}
+	}
+
 	const query = `INSERT INTO principals
-		(id, subject, display_name, kind, source, created_at_ms, updated_at_ms, namespace, break_glass)
+		(id, subject, display_name, kind, source, created_at_ms, updated_at_ms, namespace_id, break_glass)
 		VALUES (?, ?, '', ?, 'local', 0, 0, ?, 1)`
 
-	if _, execErr := conn.ExecContext(t.Context(), query, id, id, kind, namespace); execErr != nil {
+	// A namespace that the fixture made already keeps its own ID.
+	var nsID any
+	if namespace != "" {
+		row := conn.QueryRowContext(t.Context(), `SELECT id FROM namespaces WHERE name = ?`, namespace)
+		if scanErr := row.Scan(&nsID); scanErr != nil {
+			t.Fatalf("read the ID of namespace %q: %v", namespace, scanErr)
+		}
+	}
+
+	if _, execErr := conn.ExecContext(t.Context(), query, id, id, kind, nsID); execErr != nil {
 		t.Fatalf("plant break-glass record %q: %v", id, execErr)
 	}
 }

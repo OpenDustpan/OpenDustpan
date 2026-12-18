@@ -54,6 +54,9 @@ const (
 	ScenarioTooLong Scenario = "too-long"
 	// ScenarioRefusal: the provider answers that the model refused.
 	ScenarioRefusal Scenario = "refusal"
+	// ScenarioQuota: the provider refuses because the plan of the account is
+	// used up. The loop does not retry.
+	ScenarioQuota Scenario = "quota"
 	// ScenarioHang: the provider never answers.
 	ScenarioHang Scenario = "hang"
 )
@@ -129,6 +132,7 @@ func Request() agent.ModelRequest {
 		}},
 		Tools:           agent.Catalog(),
 		MaxOutputTokens: 256,
+		Conversation:    "",
 	}
 }
 
@@ -139,6 +143,7 @@ func TextPart(text string) agent.Part {
 		Text:   text,
 		Call:   agent.ToolCall{ID: "", Name: "", Arguments: nil},
 		Result: agent.ToolResult{CallID: "", Content: nil, IsError: false},
+		Opaque: agent.OpaqueData{Format: "", Bytes: nil},
 	}
 }
 
@@ -151,6 +156,7 @@ func modelCases() []modelCase {
 		{name: "credential refused", scenario: ScenarioAuth, check: wantFinal(agent.ErrModelAuth)},
 		{name: "request refused", scenario: ScenarioBadRequest, check: wantFinal(agent.ErrModelRequest)},
 		{name: "context too long", scenario: ScenarioTooLong, check: wantFinal(agent.ErrContextTooLong)},
+		{name: "quota used up", scenario: ScenarioQuota, check: wantFinal(agent.ErrModelQuota)},
 		{name: "model refused", scenario: ScenarioRefusal, check: wantFinal(agent.ErrModelRefused)},
 		{name: "context ends", scenario: ScenarioHang, check: checkHang},
 	}

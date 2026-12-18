@@ -93,8 +93,9 @@ wire formats that a document can name:
 ## Replace the egress allowlist
 
 The allowlist holds host names and CIDR rules for the model calls. A rule
-never opens an always-denied range such as loopback, link-local or a cloud
-metadata address, whatever the list says. Send the whole list: a change
+never opens an always-denied range such as link-local or a cloud metadata
+address, whatever the list says. A loopback address passes only with a CIDR
+rule that names the range and the port of the model server. Send the whole list: a change
 replaces the stored list.
 
 ```

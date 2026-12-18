@@ -1,6 +1,7 @@
 package fakecred_test
 
 import (
+	"crypto/x509"
 	"net/url"
 	"testing"
 
@@ -59,5 +60,33 @@ func TestURLEscapesSpecialCharacters(t *testing.T) {
 	pw, _ := u.User.Password()
 	if u.User.Username() != "us@er" || pw != "p:w/" || u.Host != "host" {
 		t.Fatalf("round trip of %q gave %q, %q, %q", got, u.User.Username(), pw, u.Host)
+	}
+}
+
+func TestSigningCertificate(t *testing.T) {
+	t.Parallel()
+	key, err := fakecred.SigningKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if key.N.BitLen() != 3072 {
+		t.Fatalf("key size = %d, want 3072", key.N.BitLen())
+	}
+	der, err := fakecred.SigningCertificate(key, "idp.example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cert.Subject.CommonName != "idp.example.test" {
+		t.Fatalf("common name = %q", cert.Subject.CommonName)
+	}
+	if err := cert.CheckSignatureFrom(cert); err != nil {
+		t.Fatalf("not self-signed: %v", err)
+	}
+	if _, err := fakecred.SigningCertificate(nil, "x"); err == nil {
+		t.Fatal("a nil key must fail")
 	}
 }

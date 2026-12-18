@@ -700,3 +700,35 @@ func TestUploadRefusesABodyThatIsNotAState(t *testing.T) {
 
 	assertNoOrphanBlobs(t, f)
 }
+
+// TestWriteStateNamingALockIsRefusedAfterTheForceUnlock proves that a streamed
+// write that names its lock is refused after an operator force-unlocks the
+// workspace, even when the caller may make unlocked writes. The write does not
+// turn into an unlocked write that met no gate.
+func TestWriteStateNamingALockIsRefusedAfterTheForceUnlock(t *testing.T) {
+	t.Parallel()
+
+	f := lockedFixture(t)
+	ctx := t.Context()
+
+	if _, _, err := f.svc.ForceUnlock(ctx, f.ws.ID, "admin", noOverrides(), nil, forceEntry()); err != nil {
+		t.Fatalf("force-unlock: %v", err)
+	}
+
+	allow := namespace.Overrides{Forced: false, Unlocked: true}
+
+	_, err := f.svc.WriteState(
+		ctx,
+		f.ws.ID,
+		workspace.StreamInput{Holder: "alice", LockID: "lock-1", MD5: ""},
+		streamAuthority(allow, func(workspace.Override, int64) error { return nil }),
+		strings.NewReader(streamDoc("lin-l", 1)),
+	)
+	if !errors.Is(err, workspace.ErrLockMismatch) && !errors.Is(err, workspace.ErrNotLocked) {
+		t.Fatalf("write after the force-unlock: err = %v, want a lock refusal", err)
+	}
+
+	if _, curErr := f.svc.Current(ctx, f.ws.ID); !errors.Is(curErr, workspace.ErrNoState) {
+		t.Fatalf("refused write left a current state: %v", curErr)
+	}
+}
