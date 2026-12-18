@@ -2,8 +2,10 @@ package runnerapi_test
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/api/runnerapi"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/jobtoken"
 )
@@ -109,4 +111,89 @@ func TestClaimRefusedJobTokenWritesAuditEntry(t *testing.T) {
 			checkRefusedTokenEntry(t, refusedTokenEntries(log), tt.reason)
 		})
 	}
+}
+
+// callFrom sends a list call with the bearer value auth from the client
+// address addr and returns the status.
+func callFrom(t *testing.T, w *claimWorld, auth, addr string) int {
+	t.Helper()
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, w.env.server.URL+claimPath(w.wsID), http.NoBody)
+	if err != nil {
+		t.Fatalf("request: %v", err)
+	}
+
+	req.Header.Set("Dustpan-Release", "0.4.0")
+	req.Header.Set("Authorization", auth)
+	req.Header.Set(testClientHeader, addr)
+
+	status, _ := w.env.send(req)
+
+	return status
+}
+
+// TestClaimRefusedJobTokenKeyedByReasonAndClient proves that the limit of the
+// refused-token entries cannot hide a refusal. A flood of one reason from one
+// client does not hide another reason from that client, and it does not hide
+// the same reason from a client in another network. The test fails when the
+// key drops the reason or the client.
+func TestClaimRefusedJobTokenKeyedByReasonAndClient(t *testing.T) {
+	t.Parallel()
+
+	log := newTestAudit()
+	w := newClaimWorldAudited(t, allowAllAuthorizer{}, log)
+	invalid := "Bearer not-a-job-token"
+	ended := unknownTokenAuth(t, w)
+
+	steps := []struct{ auth, addr string }{
+		{invalid, "198.51.100.7:4000"},
+		{invalid, "198.51.100.7:4000"},
+		{ended, "198.51.100.7:4000"},
+		{invalid, "203.0.113.9:4000"},
+	}
+	for i, s := range steps {
+		if status := callFrom(t, w, s.auth, s.addr); status != http.StatusUnauthorized {
+			t.Fatalf("step %d: status = %d, want 401", i, status)
+		}
+	}
+
+	got := refusedTokenEntries(log)
+	want := []struct{ ip, reason string }{
+		{"198.51.100.7", "job-token-invalid"},
+		{"198.51.100.7", "job-token-ended"},
+		{"203.0.113.9", "job-token-invalid"},
+	}
+
+	if len(got) != len(want) {
+		t.Fatalf("entries = %d, want %d: %+v", len(got), len(want), got)
+	}
+
+	for i, wt := range want {
+		if got[i].SourceIP != wt.ip || !strings.Contains(got[i].Reason, wt.reason) {
+			t.Fatalf("entry %d = %+v, want client %s and reason %s", i, got[i], wt.ip, wt.reason)
+		}
+	}
+}
+
+// TestClaimBearerWithoutJobTokensWritesAuditEntry proves that a server that
+// issues no job tokens still writes the entry of a bearer value that it
+// refuses on the claims routes. The test fails when that path skips the record.
+func TestClaimBearerWithoutJobTokensWritesAuditEntry(t *testing.T) {
+	t.Parallel()
+
+	log := newTestAudit()
+	w := newClaimWorldWith(t, allowAllAuthorizer{}, func(b runnerapi.JobBlocker) runnerapi.JobBlocker { return b },
+		func(cfg *runnerapi.Config) {
+			cfg.Audit = log
+			cfg.JobTokens = nil
+		})
+
+	for range 5 {
+		status, raw := w.call(t, http.MethodGet, claimPath(w.wsID), "Bearer not-a-job-token", nil)
+		if status != http.StatusUnauthorized {
+			t.Fatalf("list = %d %s, want 401", status, raw)
+		}
+	}
+
+	checkRefusedTokenEntry(t, refusedTokenEntries(log), "job-token-invalid")
 }

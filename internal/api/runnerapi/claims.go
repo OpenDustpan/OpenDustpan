@@ -588,10 +588,10 @@ func (h *Handler) authenticateJobToken(
 	ctx context.Context, r *http.Request, secret string,
 ) (claimCaller, error) {
 	if h.tokens == nil {
-		return claimCaller{}, fmt.Errorf(
-			"%w: the server issues no job tokens",
-			identity.ErrUnauthenticated,
-		)
+		err := fmt.Errorf("%w: the server issues no job tokens", identity.ErrUnauthenticated)
+		h.recordClaimTokenRefusal(ctx, r, err)
+
+		return claimCaller{}, err
 	}
 
 	principal, tokenUnit, err := h.tokens.Authenticate(ctx, secret)
