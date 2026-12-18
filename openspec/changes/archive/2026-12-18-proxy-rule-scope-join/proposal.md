@@ -32,7 +32,9 @@ Upgrade path: none. No tag shipped (ADR 72).
 
 ## Open questions
 
-none. Considered:
+none
+
+Considered:
 
 - Refuse at save, or render one rule? The issue allows both. Refusal at save keeps one rule per ID and per host and port, as `jobproxy.Join` documents; a silent choice of one rule would be a hidden rule.
 - Race between a namespace save and a unit save: the store check runs inside the fenced transaction, which locks the namespace row (PostgreSQL `GetFailoverVersionForUpdate`; SQLite writes are serial).
