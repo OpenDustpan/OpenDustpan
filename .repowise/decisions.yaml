@@ -1202,6 +1202,7 @@ decisions:
   scope:
   - "CLAUDE.md"
   - "GLOSSARY.md"
+  - "internal/modeladapter"
   - "pkg/egress"
   currency: "active"
   source: "adr"
