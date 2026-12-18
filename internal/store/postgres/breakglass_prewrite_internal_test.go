@@ -34,7 +34,7 @@ WHERE principals.id = $2 AND principals.deleted_at_ms IS NULL AND principals.dis
 // unconditionalDeleteSQL is the end of a principal with no break-glass
 // condition. It takes the arguments of the DeletePrincipal statement.
 const unconditionalDeleteSQL = `UPDATE principals SET deleted_at_ms = $1
-WHERE principals.id = $2 AND principals.namespace = $3 AND num_nulls(principals.deleted_at_ms) = 1`
+WHERE principals.id = $2 AND principals.namespace IS NOT DISTINCT FROM NULLIF($3::text, '') AND num_nulls(principals.deleted_at_ms) = 1`
 
 // unconditionalWritePool opens the real transactions of inner and wraps each
 // one in an unconditionalWriteTx.

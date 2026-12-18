@@ -32,8 +32,8 @@ WHERE principals.id = ?2 AND principals.deleted_at_ms IS NULL AND principals.dis
 
 // unconditionalDeleteSQL is the end of a principal with no break-glass
 // condition. It takes the arguments of the DeletePrincipal statement.
-const unconditionalDeleteSQL = `UPDATE principals SET deleted_at_ms = ?
-WHERE principals.id = ? AND principals.namespace = ? AND principals.deleted_at_ms IS NULL`
+const unconditionalDeleteSQL = `UPDATE principals SET deleted_at_ms = ?1
+WHERE principals.id = ?2 AND principals.namespace IS NULLIF(CAST(?3 AS TEXT), '') AND principals.deleted_at_ms IS NULL`
 
 // unconditionalWriteDB sends the DisablePrincipal and the DeletePrincipal
 // statements without their break-glass condition, and each other statement
