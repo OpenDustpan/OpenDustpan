@@ -417,6 +417,21 @@ LEFT JOIN checkpoints AS c ON c.stack_id = u.stack_id AND c.update_id = u.id
 WHERE st.namespace = @namespace AND st.project = @project AND st.name = @name AND st.deleted_at_ms IS NULL
   AND u.status = 'running' AND NOT u.dry_run AND u.kind <> 'preview';
 
+-- name: ActiveUpdatesInNamespace :many
+-- One statement reads the running mutating update of every live stack in a
+-- namespace, so the read count does not grow with the number of stacks.
+SELECT st.project, st.name AS stack_name,
+       u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
+       u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
+       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.git_head,
+       COALESCE(c.size, 0)::BIGINT AS checkpoint_bytes
+FROM updates AS u
+JOIN stacks AS st ON st.id = u.stack_id
+LEFT JOIN checkpoints AS c ON c.stack_id = u.stack_id AND c.update_id = u.id
+WHERE st.namespace = @namespace AND st.deleted_at_ms IS NULL
+  AND u.status = 'running' AND NOT u.dry_run AND u.kind <> 'preview'
+ORDER BY st.project, st.name, u.id;
+
 -- name: ListUpdates :many
 SELECT u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,

@@ -117,6 +117,7 @@ func RunUpdates(t *testing.T, newStore UpdatesFactory) {
 		{name: "stale revision is ErrConcurrentModification", test: testStaleRevision},
 		{name: "concurrent transitions admit exactly one", test: testConcurrentSaves},
 		{name: "active update is the running mutating one", test: testActiveUpdate},
+		{name: "active updates of a namespace are the running mutating ones", test: testActiveUpdatesInNamespace},
 		{name: "history is started mutating updates, newest first", test: testListUpdates},
 		{name: "checkpoint round trip keeps bytes", test: testCheckpointRoundTrip},
 		{name: "checkpoint blob metadata round trip", test: testCheckpointBlobMetadata},
@@ -1111,6 +1112,67 @@ func testActiveUpdate(t *testing.T, f fixture) {
 
 	if _, err := f.s.ActiveUpdate(t.Context(), f.ref); !errors.Is(err, stack.ErrUpdateNotFound) {
 		t.Fatalf("active update after it ended: err = %v, want ErrUpdateNotFound", err)
+	}
+}
+
+func testActiveUpdatesInNamespace(t *testing.T, f fixture) {
+	t.Helper()
+
+	assertActiveInNamespace(t, f)
+
+	other := f.other(t)
+
+	f.create(t, f.ref, "waiting", mutating())
+	f.run(t, f.ref, "p1", preview())
+	f.run(t, f.ref, "p2", dryRun())
+
+	assertActiveInNamespace(t, f)
+
+	first := f.run(t, f.ref, "u1", mutating())
+	second := f.run(t, other, "u2", mutating())
+
+	assertActiveInNamespace(t, f, first, second)
+
+	f.end(t, first, stack.StatusSucceeded)
+
+	assertActiveInNamespace(t, f, second)
+	assertNoActiveUpdatesInOtherNamespace(t, f)
+}
+
+// assertActiveInNamespace checks that the running updates of the namespace of
+// the fixture are exactly want, each with its stack reference.
+func assertActiveInNamespace(t *testing.T, f fixture, want ...stack.Update) {
+	t.Helper()
+
+	got, err := f.s.ActiveUpdatesInNamespace(t.Context(), f.ref.Namespace)
+	if err != nil {
+		t.Fatalf("active updates of the namespace: %v", err)
+	}
+
+	if len(got) != len(want) {
+		t.Fatalf("active updates = %+v, want %+v", got, want)
+	}
+
+	for i := range want {
+		found := slices.ContainsFunc(got, func(u stack.Update) bool {
+			return sameUpdate(u, want[i]) && u.Ref == want[i].Ref
+		})
+		if !found {
+			t.Fatalf("active updates = %+v, want %+v among them", got, want[i])
+		}
+	}
+}
+
+func assertNoActiveUpdatesInOtherNamespace(t *testing.T, f fixture) {
+	t.Helper()
+
+	missing, err := namespace.ParseName("no-such-namespace")
+	if err != nil {
+		t.Fatalf("parse namespace: %v", err)
+	}
+
+	if list, err := f.s.ActiveUpdatesInNamespace(t.Context(), missing); err != nil || len(list) != 0 {
+		t.Fatalf("active updates of another namespace = %v, %v; want empty", list, err)
 	}
 }
 

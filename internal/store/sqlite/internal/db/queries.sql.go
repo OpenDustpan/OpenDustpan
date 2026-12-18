@@ -163,6 +163,91 @@ func (q *Queries) ActiveUpdate(ctx context.Context, stackID string) (ActiveUpdat
 	return i, err
 }
 
+const activeUpdatesInNamespace = `-- name: ActiveUpdatesInNamespace :many
+SELECT st.project, st.name AS stack_name,
+       u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
+       u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
+       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.git_head,
+       CAST(COALESCE(c.size, 0) AS INTEGER) AS checkpoint_bytes
+FROM updates AS u
+JOIN stacks AS st ON st.id = u.stack_id
+LEFT JOIN checkpoints AS c ON c.stack_id = u.stack_id AND c.update_id = u.id
+WHERE st.namespace = ? AND st.deleted_at_ms IS NULL
+  AND u.status = 'running' AND u.dry_run = 0 AND u.kind <> 'preview'
+ORDER BY st.project, st.name, u.id
+`
+
+type ActiveUpdatesInNamespaceRow struct {
+	Project          string
+	StackName        string
+	StackID          string
+	ID               string
+	Kind             string
+	DryRun           bool
+	Status           string
+	Version          int64
+	Revision         int64
+	LeaseDigest      []byte
+	LeaseExpiresAtMs int64
+	CreatedAtMs      int64
+	StartedAtMs      int64
+	EndedAtMs        int64
+	CreatedBy        string
+	RestoredFrom     int64
+	JournalVersion   int64
+	TokenID          string
+	JobID            string
+	GitHead          string
+	CheckpointBytes  int64
+}
+
+// One statement reads the running mutating update of every live stack in a
+// namespace, so the read count does not grow with the number of stacks.
+func (q *Queries) ActiveUpdatesInNamespace(ctx context.Context, namespace string) ([]ActiveUpdatesInNamespaceRow, error) {
+	rows, err := q.db.QueryContext(ctx, activeUpdatesInNamespace, namespace)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ActiveUpdatesInNamespaceRow
+	for rows.Next() {
+		var i ActiveUpdatesInNamespaceRow
+		if err := rows.Scan(
+			&i.Project,
+			&i.StackName,
+			&i.StackID,
+			&i.ID,
+			&i.Kind,
+			&i.DryRun,
+			&i.Status,
+			&i.Version,
+			&i.Revision,
+			&i.LeaseDigest,
+			&i.LeaseExpiresAtMs,
+			&i.CreatedAtMs,
+			&i.StartedAtMs,
+			&i.EndedAtMs,
+			&i.CreatedBy,
+			&i.RestoredFrom,
+			&i.JournalVersion,
+			&i.TokenID,
+			&i.JobID,
+			&i.GitHead,
+			&i.CheckpointBytes,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const addGitHostEventReceiptCount = `-- name: AddGitHostEventReceiptCount :one
 UPDATE git_host_event_receipt_count
 SET receipts = receipts + ?1, max_receipts = ?2

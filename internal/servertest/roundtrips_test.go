@@ -1907,7 +1907,7 @@ const attemptClaimTrips = 23
 // backups/.
 func restoreModel() costModel {
 	return costModel{
-		fixed: 331 + 1 + attemptClaimTrips + reachSettingReadTrips + forgeStripClassTrips + blobDeleteLeaseTrips - breakGlassReviewTrips + stagedJobCheckTrips +
+		fixed: 331 + 1 - maintenanceScanSavedTrips + attemptClaimTrips + reachSettingReadTrips + forgeStripClassTrips + blobDeleteLeaseTrips - breakGlassReviewTrips + stagedJobCheckTrips +
 			removalAlertTrips + stagedPrincipalCheckTrips + stagedGrantIDCheckTrips + stagedStackTagCheckTrips + stagedTriggerClockTrips +
 			unitStateTrips +
 			breakGlassFloorTrips + breakGlassPasswordTrips + serverAuditLockTrips + checkpointSupersedesTrips +
@@ -1919,9 +1919,15 @@ func restoreModel() costModel {
 		perTable:     7 + claimReadTrips,
 		perOther:     2,
 		perMigration: 2,
-		perUnit:      maintenanceScans + stateVersionReads,
+		perUnit:      stateVersionReads,
 	}
 }
+
+// maintenanceScanSavedTrips is the change in the fixed part for the scan of
+// the active work: each of the 2 scans of a restore read the stacks of the
+// installation with 3 statements before, and now reads the running updates
+// of the namespace with one statement. The count does not grow with the units.
+const maintenanceScanSavedTrips = 6
 
 // replaySearchPathTrips is the change in the fixed part for the search path of
 // the replay of the revocation journal: it reads the search path of the
@@ -2241,27 +2247,16 @@ func checkCount(t *testing.T, name string, trips []roundTrip, want int) {
 // exact, so no statement may differ: each one differs by its allowance.
 const growthSlack = 0
 
-// maintenanceScans is the number of times that a restore reads the active work
-// of the installation: when it enters maintenance mode, and when it leaves.
-// Each scan reads the active update of each stack with one statement, so the
-// restore makes this many reads for each stack.
-const maintenanceScans = 2
-
 // stateVersionReads is the number of statements that a backup, and the restore
 // that holds one, makes for each state version: the read of the state version,
 // of its workspace and of the secret key of its scope.
 const stateVersionReads = 3
 
 // backupGrowthAllowance names the statements of a backup that grow with the rows, and
-// by how much. The two allowances are known reads for each row:
-//
-//   - A backup reads each state version, its workspace and its secret key with
-//     one statement each (stateVersionReads in all). A restore holds a backup, so
-//     it makes the same reads.
-//   - Each maintenance scan of a restore reads the active update of each stack
-//     with one statement.
-//
-// A batch read removes the allowance and the perUnit term of the cost model.
+// by how much. The allowance is a known read for each row: a backup reads each
+// state version, its workspace and its secret key with one statement each
+// (stateVersionReads in all). A restore holds a backup, so it makes the same
+// reads. A batch read removes the allowance and the perUnit term of the cost model.
 // extraUnits is the difference of units between the two runs.
 func backupGrowthAllowance(extraUnits int) map[string]int {
 	return map[string]int{
@@ -2272,12 +2267,9 @@ func backupGrowthAllowance(extraUnits int) map[string]int {
 }
 
 // restoreGrowthAllowance is the allowance of a restore: the reads of the backup
-// that it holds, and the reads of the maintenance scans.
+// that it holds.
 func restoreGrowthAllowance(extraUnits int) map[string]int {
-	out := backupGrowthAllowance(extraUnits)
-	out["query ActiveUpdate"] = maintenanceScans * extraUnits
-
-	return out
+	return backupGrowthAllowance(extraUnits)
 }
 
 // quotedName finds a quoted identifier, which may be cut at the end of a
