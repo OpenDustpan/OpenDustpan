@@ -75,6 +75,7 @@ import (
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/sessionkeysvc"
 	"opendustpan.org/opendustpan/internal/storecheck"
+	"opendustpan.org/opendustpan/internal/tokenwarnsvc"
 	"opendustpan.org/opendustpan/internal/unmanaged"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
@@ -741,6 +742,7 @@ type Server struct {
 	ipLock ipAllowlistLockStart
 	// notifyDispatcher routes the notification outbox to deliveries.
 	notifyDispatcher notifyRunner
+	tokenWarnings    *tokenwarnsvc.Service
 }
 
 // services holds the domain services that NewServer wires together.
@@ -1277,7 +1279,12 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		recordPrune: recordPrunerOf(cfg), recordPruneEvery: decisionRecordPruneEvery,
 		watch: cfg.watch, auditChainEvery: cfg.auditChainInterval, stateWrite: newStateWriteStart(cfg, svc),
 		notifyDispatcher: workers.notifier,
+		tokenWarnings:    nil,
 	}
+	if warnErr := srv.configureTokenWarnings(cfg); warnErr != nil {
+		return nil, warnErr
+	}
+
 	cfg.watch.attach(srv, observed.Registry())
 
 	return srv, nil
