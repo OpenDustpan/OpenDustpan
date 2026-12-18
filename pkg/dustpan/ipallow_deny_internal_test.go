@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/allowlistswitch"
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/internal/errcode"
@@ -910,5 +911,80 @@ func assertOutageAnswer(t *testing.T, rec *httptest.ResponseRecorder) {
 
 	if !strings.Contains(body, errcode.NamespaceUnavailable) || strings.Contains(body, "ip-not-allowed") {
 		t.Fatalf("body = %s, want the code %s and no ip-not-allowed", body, errcode.NamespaceUnavailable)
+	}
+}
+
+// TestAdmitCarriesOnlyASuccessfulSwitchRead proves that admit puts the value of
+// the switch in the context of the request only when the read succeeded. A
+// failed read must never become an "off" value that the gate trusts. It fails
+// when admit stores a value after a failed read.
+func TestAdmitCarriesOnlyASuccessfulSwitchRead(t *testing.T) {
+	t.Parallel()
+
+	addr := netip.MustParseAddr("198.51.100.7")
+
+	t.Run("failed read carries nothing", func(t *testing.T) {
+		t.Parallel()
+
+		gate := newTestGate(t, &failingSettingsStore{
+			Store: nil, values: nil, err: wrappedOutage(), failFrom: 1, calls: atomic.Int32{},
+		})
+		caller := requestCaller{authn: &countingAuthn{calls: atomic.Int32{}}, allow: gate}
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/dustpan/v1/namespaces", http.NoBody)
+		r.Header.Set("Authorization", "Bearer token")
+
+		// Defense in depth: admit refuses the request after a failed read, and
+		// the checker also marks no read. Each layer is checked alone.
+		if checker := gate.checker(r.Context(), r); checker == nil || checker.switchRead {
+			t.Fatal("the checker marked a failed switch read as a read, want no read")
+		}
+
+		got := caller.admit(httptest.NewRecorder(), r, addr, slog.New(slog.DiscardHandler))
+		if got.switchRead {
+			t.Fatal("admit carried a switch value after a failed read, want none")
+		}
+	})
+
+	t.Run("successful read carries the value", func(t *testing.T) {
+		t.Parallel()
+
+		gate := newTestGate(t, &failingSettingsStore{
+			Store: nil, err: nil, calls: atomic.Int32{}, failFrom: 1 << 20,
+			values: map[string]string{ipallow.SettingEnabled: "false"},
+		})
+		caller := requestCaller{authn: &countingAuthn{calls: atomic.Int32{}}, allow: gate}
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/dustpan/v1/namespaces", http.NoBody)
+		r.Header.Set("Authorization", "Bearer token")
+
+		got := caller.admit(httptest.NewRecorder(), r, addr, slog.New(slog.DiscardHandler))
+		if !got.switchRead || got.switchOn {
+			t.Fatal("admit carried no switch value after a successful read, want one")
+		}
+	})
+}
+
+// TestWithSwitchStoresOnlyARead proves that a request whose admit did not read
+// the switch gets no value in its context, so that the gate reads the switch
+// itself and a failed read denies. It fails when withSwitch stores a value
+// without a successful read, because the gate then trusts "off".
+func TestWithSwitchStoresOnlyARead(t *testing.T) {
+	t.Parallel()
+
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/dustpan/v1/namespaces", http.NoBody)
+
+	var none identity.Principal
+
+	unread := admission{
+		caller: none, signedIn: false, refused: false, switchRead: false, switchOn: false,
+	}
+	if _, ok := allowlistswitch.From(unread.withSwitch(r).Context()); ok {
+		t.Fatal("withSwitch stored a switch value with no read, want none")
+	}
+
+	read := admission{
+		caller: none, signedIn: false, refused: false, switchRead: true, switchOn: true,
+	}
+	if v, ok := allowlistswitch.From(read.withSwitch(r).Context()); !ok || !v.On {
+		t.Fatalf("withSwitch after a read of on = %+v, %v, want on and stored", v, ok)
 	}
 }
