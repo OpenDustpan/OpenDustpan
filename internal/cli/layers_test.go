@@ -661,6 +661,7 @@ func TestResolveRefusesBadBoolEnv(t *testing.T) {
 		{"truee", true},
 		{"true\x00", true},
 		{"true\r\nfake log line", true},
+		{"s3cret-token-value", true},
 		{"true", false},
 		{"TRUE", false},
 		{" 1 ", false},
@@ -684,6 +685,10 @@ func TestResolveRefusesBadBoolEnv(t *testing.T) {
 
 			if tc.bad && (!strings.Contains(err.Error(), key) || strings.ContainsAny(err.Error(), "\r\n")) {
 				t.Errorf("error does not name the variable, or holds a raw line break: %q", err)
+			}
+
+			if tc.bad && strings.Contains(err.Error(), strings.TrimSpace(tc.value)) {
+				t.Errorf("error holds the value of the variable: %q", err)
 			}
 		})
 	}

@@ -310,8 +310,9 @@ func redact(r Resolved) Resolved {
 // not accept, as a flag value is refused. The check runs for every bool
 // variable that is set, also when a flag or a lower layer has the final say,
 // so a typo never stays hidden. The error names the variable and the values
-// that it accepts, and not the whole text of the value alone: the value is
-// quoted, so CR and LF cannot start a new log line.
+// that it accepts, never the value: a wrong value can be a secret that was
+// put in the wrong variable, and the value can hold CR, LF or a terminal
+// escape.
 func checkEnvBool(setting *Setting, lookup LookupFunc) error {
 	if setting.Kind != KindBool || setting.Env == "" {
 		return nil
@@ -323,7 +324,7 @@ func checkEnvBool(setting *Setting, lookup LookupFunc) error {
 	}
 
 	if _, err := parseEnvBool(raw); err != nil {
-		return fmt.Errorf("%w: %s=%q: set true, false, 1 or 0", err, setting.Env, raw)
+		return fmt.Errorf("%w: %s: set true, false, 1 or 0", err, setting.Env)
 	}
 
 	return nil

@@ -134,11 +134,8 @@ func inspectFiles(policy widePolicy, names ...string) ([]WideFile, error) {
 		// A second hard link keeps a path to the data that the mode check of
 		// this path does not see. The opt-out for a wide mode does not relax
 		// this rule.
-		if links, ok := linkCount(info); ok && links > 1 {
-			return nil, fmt.Errorf(
-				"%w: %q has %d hard links: remove the other links so that the file has one link",
-				ErrFileMode, name, links,
-			)
+		if err := checkLinkCount(name, info); err != nil {
+			return nil, err
 		}
 
 		perm := info.Mode().Perm()
@@ -162,16 +159,25 @@ func inspectFiles(policy widePolicy, names ...string) ([]WideFile, error) {
 	return wide, nil
 }
 
-// linkCount answers the number of hard links of the file that info describes.
-// It answers false when the platform gives no count, and the check then
-// passes: Linux and macOS give the count.
-func linkCount(info os.FileInfo) (uint64, bool) {
+// checkLinkCount refuses the file name that info describes when it has more
+// than one hard link. Like the mode check, it reads the path (Lstat), not the
+// descriptor that SQLite opens: see checkPrivateFiles for that limit. A file
+// whose link count the platform does not give fails too, so the check fails
+// closed. Linux and macOS give the count.
+func checkLinkCount(name string, info os.FileInfo) error {
 	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok {
-		return 0, false
+	if !ok || stat == nil {
+		return fmt.Errorf("%w: the link count of %q is not known: the store cannot check it", ErrFileMode, name)
 	}
 
-	return widen(stat.Nlink), true
+	if links := widen(stat.Nlink); links > 1 {
+		return fmt.Errorf(
+			"%w: %q has %d hard links: remove the other links so that the file has one link",
+			ErrFileMode, name, links,
+		)
+	}
+
+	return nil
 }
 
 // widen answers n as a uint64. Nlink is uint16 on macOS and uint64 on Linux,

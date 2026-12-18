@@ -142,3 +142,35 @@ func TestStartPathErrorsQuoteTheHostilePath(t *testing.T) {
 		requireNoRawLineBreak(t, err.Error())
 	})
 }
+
+// unknownLinksInfo is a FileInfo whose Sys gives no link count.
+type unknownLinksInfo struct{ os.FileInfo }
+
+func (unknownLinksInfo) Sys() any { return nil }
+
+// Layer: the link check fails closed when the platform gives no link count,
+// and it refuses a hostile path without a raw line break.
+func TestCheckLinkCountFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "dustpan.db")
+	writeMode(t, path, databaseFileMode)
+
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatalf("lstat: %v", err)
+	}
+
+	if err := checkLinkCount(path, info); err != nil {
+		t.Fatalf("checkLinkCount of one link = %v, want nil", err)
+	}
+
+	hostile := filepath.Join(t.TempDir(), hostileName())
+
+	err = checkLinkCount(hostile, unknownLinksInfo{FileInfo: info})
+	if !errors.Is(err, ErrFileMode) {
+		t.Fatalf("checkLinkCount with no count = %v, want ErrFileMode", err)
+	}
+
+	requireNoRawLineBreak(t, err.Error())
+}
