@@ -6,6 +6,8 @@ the reservation of the resource instances that one saved plan changes and
 reads. The server accepts a second claim only when its address set shares
 no address with each accepted claim.
 
+To try the commands on your machine, see [Start a local server for these guides](local-server.md).
+
 The examples use the host `dustpan.example.com` and these variables:
 
 | Variable | Value |

@@ -38,6 +38,12 @@ func (s *Store) CreatePrincipal(ctx context.Context, p principal.Principal, e au
 // ID or its subject is taken. It returns ErrBreakGlassKind when a principal
 // that is not a person is marked as a break-glass account.
 func insertPrincipal(ctx context.Context, q *db.Queries, p principal.Principal) error {
+	// Defense in depth: installation and namespace writes share this insert.
+	// Do not rely on the service or sign-in checks. The baseline seeds its own rows.
+	if p.Source == principal.SourceBuiltin || principal.IsHousekeepingSubject(p.Subject) {
+		return principal.ErrReservedSubject
+	}
+
 	if p.BreakGlass && p.Kind != principal.KindPerson {
 		return fmt.Errorf("%w: kind %q", principal.ErrBreakGlassKind, p.Kind)
 	}
@@ -395,17 +401,23 @@ type ending struct {
 // The store writes no entry for the refusal: the transaction rolls back, and
 // the HTTP handler writes the denied entry (appendBreakGlassRefusal).
 func refuseLastBreakGlass(ctx context.Context, q *db.Queries, id string, ns namespace.Name) error {
-	scope, err := q.GetPrincipalNamespace(ctx, id)
+	row, err := q.GetPrincipal(ctx, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 
 	if err != nil {
-		return fmt.Errorf("select principal namespace: %w", err)
+		return fmt.Errorf("select principal before delete: %w", err)
 	}
 
-	if scope != ns.String() {
+	if row.Namespace != ns.String() {
 		return nil
+	}
+
+	// Defense in depth: read the source in the delete transaction before
+	// ending memberships or grants. Do not rely on either service route.
+	if principal.Source(row.Source) == principal.SourceBuiltin {
+		return principal.ErrReservedSubject
 	}
 
 	return principal.Enforce(ctx, principal.NewBreakGlassChange(q, id, nil))

@@ -966,7 +966,7 @@ func TestRevokeBuiltinWithoutManageAccessIsRefused(t *testing.T) {
 
 // TestDeleteBuiltinPrincipalByRouteIsRefused proves that the route that
 // deletes a principal refuses a principal of the source builtin, and writes
-// one failure entry for the refusal.
+// one denied entry for the refusal, with no failure entry.
 func TestDeleteBuiltinPrincipalByRouteIsRefused(t *testing.T) {
 	t.Parallel()
 
@@ -985,17 +985,17 @@ func TestDeleteBuiltinPrincipalByRouteIsRefused(t *testing.T) {
 		t.Fatalf("list audit: %v", err)
 	}
 
-	failures := 0
+	outcomes := map[audit.Outcome]int{}
 
 	for i := range listing.Entries {
 		e := listing.Entries[i]
-		if e.Object == "principal:"+id && e.Outcome == audit.OutcomeFailure {
-			failures++
+		if e.Object == "principal:"+id {
+			outcomes[e.Outcome]++
 		}
 	}
 
-	if failures != 1 {
-		t.Fatalf("failure entries of the delete of %s = %d, want 1", id, failures)
+	if outcomes[audit.OutcomeDenied] != 1 || outcomes[audit.OutcomeFailure] != 0 {
+		t.Fatalf("entries of the delete of %s = %v, want 1 denied and no failure", id, outcomes)
 	}
 }
 
