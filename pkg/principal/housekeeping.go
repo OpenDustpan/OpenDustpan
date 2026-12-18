@@ -1,6 +1,8 @@
 package principal
 
 import (
+	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -154,4 +156,34 @@ func IsBuiltinHousekeeping(p Principal) bool {
 func IsHousekeepingSubject(subject string) bool {
 	const prefix = "housekeeping:"
 	return len(subject) >= len(prefix) && strings.EqualFold(subject[:len(prefix)], prefix)
+}
+
+// ErrHousekeepingMember reports a group membership of a housekeeping
+// principal. A housekeeping principal holds only the grants of its purpose,
+// and a membership gives it the grants of the group. An error with this
+// sentinel wraps ErrReservedSubject too.
+var ErrHousekeepingMember = errors.New("a housekeeping principal cannot be a member of a group")
+
+// housekeepingIDPrefix is the start of the ID of each housekeeping principal.
+const housekeepingIDPrefix = "prn-housekeeping-"
+
+// RefuseHousekeepingMember returns an error that wraps ErrReservedSubject and
+// ErrHousekeepingMember when the principal with the given ID and subject is
+// a housekeeping principal or looks like one: the subject starts
+// with the reserved prefix in any case, or the ID starts with the ID prefix
+// of a housekeeping principal in any case. It refuses a name that is not on
+// the closed list of purposes too, so that a changed or restored row cannot
+// get a membership. It returns nil for each other principal. It writes no
+// audit entry: the caller writes the denied entry.
+func RefuseHousekeepingMember(id, subject string) error {
+	idHousekeeping := len(id) >= len(housekeepingIDPrefix) &&
+		strings.EqualFold(id[:len(housekeepingIDPrefix)], housekeepingIDPrefix)
+	if !idHousekeeping && !IsHousekeepingSubject(subject) {
+		return nil
+	}
+
+	return fmt.Errorf(
+		"%w: %w: the principal %q is a housekeeping principal, which holds only the grants of its purpose",
+		ErrReservedSubject, ErrHousekeepingMember, id,
+	)
 }

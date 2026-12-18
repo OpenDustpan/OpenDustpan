@@ -104,6 +104,21 @@ func (m *memKeys) GetKey(_ context.Context, scope secret.Scope) (secret.WrappedK
 	return k, nil
 }
 
+func (m *memKeys) GetKeys(_ context.Context, scopes []secret.Scope) ([]secret.WrappedKey, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	out := make([]secret.WrappedKey, 0, len(scopes))
+
+	for _, scope := range scopes {
+		if k, ok := m.keys[scope]; ok {
+			out = append(out, k)
+		}
+	}
+
+	return out, nil
+}
+
 func (m *memKeys) ListWrapperIDs(_ context.Context) ([]string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

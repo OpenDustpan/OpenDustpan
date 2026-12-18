@@ -248,6 +248,10 @@ func (coverageKeyStore) GetKey(_ context.Context, _ secret.Scope) (secret.Wrappe
 	return none, secret.ErrKeyNotFound
 }
 
+func (coverageKeyStore) GetKeys(_ context.Context, _ []secret.Scope) ([]secret.WrappedKey, error) {
+	return nil, nil
+}
+
 func (coverageKeyStore) ListWrapperIDs(_ context.Context) ([]string, error) {
 	return nil, nil
 }

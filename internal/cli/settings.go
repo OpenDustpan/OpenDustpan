@@ -377,24 +377,25 @@ var Settings = []*Setting{
 	).WithFile("key-encryption-key-file").
 		WithDoc("A file that holds that value. Only its owner can read it."),
 	intSetting(
-		"max-checkpoint-bytes", "DUSTPAN_MAX_CHECKPOINT_BYTES", "0",
-		"largest checkpoint in bytes, 0 means the default (DUSTPAN_MAX_CHECKPOINT_BYTES)",
-		"`0`: 32 MiB, the largest Pulumi checkpoint",
+		"max-checkpoint-bytes", "DUSTPAN_MAX_CHECKPOINT_BYTES", "33554432",
+		"largest checkpoint in bytes, 0 means the default of 33554432 (32 MiB) (DUSTPAN_MAX_CHECKPOINT_BYTES)",
+		"`33554432` (32 MiB), the largest Pulumi checkpoint. `0` means the same as `33554432`.",
 	).WithFile("max-checkpoint-bytes"),
 	intSetting(
-		"max-secret-batch-bytes", "DUSTPAN_MAX_SECRET_BATCH_BYTES", "0",
-		"largest secrets batch in bytes, 0 means the default (DUSTPAN_MAX_SECRET_BATCH_BYTES)",
-		"`0`: 32 MiB, the largest batch of Pulumi secrets",
+		"max-secret-batch-bytes", "DUSTPAN_MAX_SECRET_BATCH_BYTES", "33554432",
+		"largest secrets batch in bytes, 0 means the default of 33554432 (32 MiB) (DUSTPAN_MAX_SECRET_BATCH_BYTES)",
+		"`33554432` (32 MiB), the largest batch of Pulumi secrets. `0` means the same as `33554432`.",
 	).WithFile("max-secret-batch-bytes"),
 	intSetting(
-		"max-state-bytes", "DUSTPAN_MAX_STATE_BYTES", "0",
-		"largest OpenTofu state in bytes, 0 means the default (DUSTPAN_MAX_STATE_BYTES)",
-		"`0`: 32 MiB, the largest OpenTofu state",
+		"max-state-bytes", "DUSTPAN_MAX_STATE_BYTES", "33554432",
+		"largest OpenTofu state in bytes, 0 means the default of 33554432 (32 MiB) (DUSTPAN_MAX_STATE_BYTES)",
+		"`33554432` (32 MiB), the largest OpenTofu state. `0` means the same as `33554432`.",
 	).WithFile("max-state-bytes"),
 	intSetting(
-		"max-body-bytes-in-flight", "DUSTPAN_MAX_BODY_BYTES_IN_FLIGHT", "0",
-		"concurrent large bodies in bytes, 0 means the default (DUSTPAN_MAX_BODY_BYTES_IN_FLIGHT)",
-		"`0`: 128 MiB of large request bodies of the Pulumi CLI and OpenTofu at the same time. "+
+		"max-body-bytes-in-flight", "DUSTPAN_MAX_BODY_BYTES_IN_FLIGHT", "134217728",
+		"concurrent large bodies in bytes, 0 means the default of 134217728 (128 MiB) "+
+			"(DUSTPAN_MAX_BODY_BYTES_IN_FLIGHT)",
+		"`134217728` (128 MiB) of large request bodies of the Pulumi CLI and OpenTofu at the same time. "+
 			"The budget covers OpenTofu state uploads as well. An upload whose OpenTofu state has a large outputs "+
 			"document asks for more budget as the document grows. One encrypted state with 16 MiB of outputs takes "+
 			"about 72 MiB of the budget. Installations with large outputs should raise this value. An upload "+

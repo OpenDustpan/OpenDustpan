@@ -51,13 +51,28 @@ type workspaceCase struct {
 func RunWorkspace(t *testing.T, newStore WorkspaceFactory) {
 	t.Helper()
 
-	cases := slices.Concat(workspaceCases(), releaseAuditCases(), lastReleaseCases(), workspacePageCases())
+	cases := slices.Concat(
+		workspaceCases(),
+		batchReadCases(),
+		releaseAuditCases(),
+		lastReleaseCases(),
+		workspacePageCases(),
+	)
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			tc.test(t, newStore(t))
 		})
+	}
+}
+
+// batchReadCases returns the cases of the reads of many rows with one
+// statement.
+func batchReadCases() []workspaceCase {
+	return []workspaceCase{
+		{name: "the read of many state versions returns the versions that exist", test: testGetStateVersions},
+		{name: "the read of many workspaces returns the live workspaces", test: testGetWorkspacesByID},
 	}
 }
 
@@ -4218,6 +4233,107 @@ func testStateVersionOriginJob(t *testing.T, s WorkspaceStore) {
 	}
 }
 
+// testGetStateVersions proves GetStateVersions returns each named version
+// that exists once, with the same fields as GetStateVersion, skips a missing
+// ID, and returns no version that the caller did not name.
+func testGetStateVersions(t *testing.T, s WorkspaceStore) {
+	t.Helper()
+
+	ns := newWorkspaceNamespace(t, s, "acme")
+	w := createTestWorkspace(t, s, ns, "network")
+	locked := lockTestWorkspace(t, s, ns, w, "alice")
+	first := createPendingVersion(t, s, ns, newPendingVersion(t, locked, locked.Lock.ID, stateInput("l1", "v1", 1)))
+	second := createPendingVersion(t, s, ns, newPendingVersion(t, locked, locked.Lock.ID, stateInput("l1", "v2", 2)))
+	unnamed := createPendingVersion(t, s, ns, newPendingVersion(t, locked, locked.Lock.ID, stateInput("l1", "v3", 3)))
+
+	if got, err := s.GetStateVersions(t.Context(), nil); err != nil || len(got) != 0 {
+		t.Fatalf("get no state versions = %v, %v; want none", got, err)
+	}
+
+	missing := workspace.StateVersionID(ident.NewID("sv-"))
+
+	got, err := s.GetStateVersions(t.Context(), []workspace.StateVersionID{first.ID, second.ID, missing, first.ID})
+	if err != nil {
+		t.Fatalf("get state versions: %v", err)
+	}
+
+	if len(got) != 2 {
+		t.Fatalf("get state versions returned %d rows, want 2: %+v", len(got), got)
+	}
+
+	for i := range got {
+		switch got[i].ID {
+		case first.ID:
+			assertStateVersion(t, got[i], first)
+		case second.ID:
+			assertStateVersion(t, got[i], second)
+		default:
+			t.Fatalf("get state versions returned %s, which the caller did not name (%s was not named)",
+				got[i].ID, unnamed.ID)
+		}
+	}
+}
+
+// testGetWorkspacesByID proves GetWorkspacesByID returns each named live
+// workspace once with the fields of GetWorkspaceByID, skips a missing ID and a
+// deleted workspace, and returns no workspace that the caller did not name.
+func testGetWorkspacesByID(t *testing.T, s WorkspaceStore) {
+	t.Helper()
+
+	ns := newWorkspaceNamespace(t, s, "acme")
+	first := createTestWorkspace(t, s, ns, "first")
+	second := createTestWorkspace(t, s, ns, "second")
+	_ = createTestWorkspace(t, s, ns, "unnamed")
+	gone := createTestWorkspace(t, s, ns, "gone")
+
+	deleteErr := s.DeleteWorkspace(
+		t.Context(), gone.Ref, ns.Fence(),
+		inventory.Deletion{Entry: workspaceDeleteEntry(ns.Name), PurgeAfter: purgeAt()},
+	)
+	if deleteErr != nil {
+		t.Fatalf("delete workspace %s: %v", gone.Ref, deleteErr)
+	}
+
+	if got, err := s.GetWorkspacesByID(t.Context(), nil); err != nil || len(got) != 0 {
+		t.Fatalf("get no workspaces = %v, %v; want none", got, err)
+	}
+
+	missing := workspace.ID(ident.NewID("ws-"))
+
+	got, err := s.GetWorkspacesByID(t.Context(), []workspace.ID{first.ID, second.ID, missing, gone.ID, first.ID})
+	if err != nil {
+		t.Fatalf("get workspaces: %v", err)
+	}
+
+	if len(got) != 2 {
+		t.Fatalf("get workspaces returned %d rows, want 2: %+v", len(got), got)
+	}
+
+	for i := range got {
+		assertSameWorkspaceRow(t, s, got[i], first.ID, second.ID)
+	}
+}
+
+// assertSameWorkspaceRow checks that w is one of the named workspaces, and
+// that it has the fields that GetWorkspaceByID returns for it.
+func assertSameWorkspaceRow(t *testing.T, s WorkspaceStore, w workspace.Workspace, named ...workspace.ID) {
+	t.Helper()
+
+	if !slices.Contains(named, w.ID) {
+		t.Fatalf("get workspaces returned %s, which the caller did not name", w.ID)
+	}
+
+	single, err := s.GetWorkspaceByID(t.Context(), w.ID)
+	if err != nil {
+		t.Fatalf("get workspace %s: %v", w.ID, err)
+	}
+
+	if w.NamespaceID != single.NamespaceID || w.Ref != single.Ref || w.Revision != single.Revision ||
+		w.InCollection != single.InCollection {
+		t.Errorf("workspace %s = %+v, want the row that GetWorkspaceByID returns: %+v", w.ID, w, single)
+	}
+}
+
 // testFinalizeKeepsUploadReceipt proves a finalize stores the upload receipt
 // of a version whose receipt differs from its MD5 and size, as for a merged
 // upload, and that a version with a zero receipt reads back with a zero one.
@@ -4714,6 +4830,22 @@ func (m *testKeys) GetKey(_ context.Context, scope secret.Scope) (secret.Wrapped
 	}
 
 	return k, nil
+}
+
+// GetKeys implements secret.KeyStore.
+func (m *testKeys) GetKeys(_ context.Context, scopes []secret.Scope) ([]secret.WrappedKey, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	out := make([]secret.WrappedKey, 0, len(scopes))
+
+	for _, scope := range scopes {
+		if k, ok := m.keys[scope.String()]; ok {
+			out = append(out, k)
+		}
+	}
+
+	return out, nil
 }
 
 // ListWrapperIDs implements secret.KeyStore.

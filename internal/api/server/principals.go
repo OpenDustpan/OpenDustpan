@@ -1401,7 +1401,8 @@ func listMembers(
 // principal of the body in the group and answers 201 with the member. A
 // principal that is a member answers 409, and so does a rejoin in the same
 // millisecond as a removal: the message says to try again. An unknown group
-// or principal answers 404.
+// or principal answers 404. A housekeeping principal answers 400 with the
+// code principal.reserved-subject.
 func addMember(
 	w http.ResponseWriter, r *http.Request, svc *principal.Service, e audit.Entry, caller identity.Principal,
 ) (principalResult, error) {
@@ -1416,6 +1417,16 @@ func addMember(
 
 	ctx := r.Context()
 	object := principal.MemberRef(r.PathValue("id"), *req.PrincipalID)
+
+	// Defense in depth: the principal service and the store refuse a
+	// housekeeping principal too. This check stays so that the route refuses
+	// it before any read. Each housekeeping record has the ID prefix, and no
+	// record can take a housekeeping subject, so the route checks the ID of
+	// the request. The error wraps ErrReservedSubject, so the route writes
+	// the denied entry of this refusal.
+	if err := principal.RefuseHousekeepingMember(*req.PrincipalID, ""); err != nil {
+		return failed(object), err
+	}
 
 	p, err := svc.GetPrincipal(ctx, *req.PrincipalID)
 	if err != nil {
