@@ -67,12 +67,12 @@ func helperCmd(cred *syscall.Credential, mode string) *exec.Cmd {
 
 	// The path is a constant and the arguments are an allowlisted constant:
 	// no value from outside reaches the command.
-	// nosemgrep: go.lang.security.audit.dangerous-exec-cmd.dangerous-exec-cmd
-	return &exec.Cmd{
-		Path: helperExePath, Args: []string{launcher.SweepHelper, mode}, Env: []string{}, Dir: "",
-		Stdin: nil, Stdout: nil, Stderr: nil, ExtraFiles: nil, SysProcAttr: attr,
-		Process: nil, ProcessState: nil, Err: nil, Cancel: nil, WaitDelay: 0,
-	}
+	cmd := exec.CommandContext(context.WithoutCancel(context.Background()), "/proc/self/exe")
+	cmd.Args = []string{launcher.SweepHelper, mode}
+	cmd.Env = []string{}
+	cmd.SysProcAttr = attr
+
+	return cmd
 }
 
 // newHelperRunner returns the runner that starts the real helper as the step
