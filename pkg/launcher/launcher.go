@@ -636,3 +636,36 @@ func stepID(name, text string) (uint32, error) {
 
 	return uint32(n), nil
 }
+
+// CheckSandboxSpec checks that the command line of the launcher in spec and the
+// step user of spec name the same step user, on the isolation iso. It returns
+// an error that wraps runner.ErrInvalid for a step user that CheckStepUser
+// refuses, for a command line that Parse refuses and for two step users that
+// differ.
+//
+// Defense in depth: Parse and the step identity of the launcher check the same
+// flags again when the launcher starts; this check stays so that a coordinator
+// never starts a sandbox whose spec and command line disagree. It does not rely
+// on the launcher.
+func CheckSandboxSpec(iso runner.Isolation, spec *runner.SandboxSpec) error {
+	if err := runner.CheckStepUser(iso, spec.StepUID, spec.StepGID); err != nil {
+		return fmt.Errorf("check the step user of the sandbox: %w", err)
+	}
+
+	args, err := Parse(spec.Args)
+	if err != nil {
+		return fmt.Errorf("%w: the command line of the launcher is not valid: %w", runner.ErrInvalid, err)
+	}
+
+	var uid, gid uint32
+	if args.StepUser != nil {
+		uid, gid = args.StepUser.UID, args.StepUser.GID
+	}
+
+	if uid != spec.StepUID || gid != spec.StepGID {
+		return fmt.Errorf("%w: the command line names the step user %d:%d, and the spec names %d:%d",
+			runner.ErrInvalid, uid, gid, spec.StepUID, spec.StepGID)
+	}
+
+	return nil
+}

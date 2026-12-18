@@ -161,7 +161,7 @@ func TestFakeSandboxChecksSpec(t *testing.T) {
 
 			spec := runner.SandboxSpec{
 				Name: "claim-a", Image: "img", Args: tc.args, Env: tc.env,
-				Deadline: 0, Grace: 0, MemoryVolumeSize: 0, CPU: 0, Memory: 0,
+				Deadline: 0, Grace: 0, MemoryVolumeSize: 0, CPU: 0, Memory: 0, StepUID: 0, StepGID: 0,
 			}
 
 			err := checkSpecEnv(spec)
@@ -272,13 +272,28 @@ func coordinatorFor(sb *fakeSandbox, op *fakeOpener) *runnerproxysvc.Coordinator
 	return runnerproxysvc.NewCoordinator(sb, op, netip.MustParseAddr("127.0.0.1"), res)
 }
 
+// launcherArgs returns the command line of the launcher for a claim. A step
+// user gives its flags, like "--step-uid 3000 --step-gid 3000".
+func launcherArgs(stepFlags string) []string {
+	base := []string{
+		"/dustpan/bin/dustpan-launcher",
+		"run",
+		"--server",
+		"https://dustpan.example.com",
+		"--handoff",
+		"pipe",
+	}
+
+	return slices.Concat(base, strings.Fields(stepFlags))
+}
+
 // claimWith returns a claim with a spec that holds data of its own.
 func claimWith(log io.Writer) *runnerproxysvc.Claim {
 	return &runnerproxysvc.Claim{
 		Operation: "plan",
 		Spec: runner.SandboxSpec{
-			Name: "claim-a", Image: "img", Args: []string{"run"}, Env: nil,
-			Deadline: 0, Grace: 0, MemoryVolumeSize: 0, CPU: 0, Memory: 0,
+			Name: "claim-a", Image: "img", Args: launcherArgs(""), Env: nil,
+			Deadline: 0, Grace: 0, MemoryVolumeSize: 0, CPU: 0, Memory: 0, StepUID: 0, StepGID: 0,
 		},
 		Handoff: strings.NewReader("handoff"),
 		Log:     log,
@@ -818,5 +833,77 @@ func TestLauncherTunnelLoss(t *testing.T) {
 
 	if polls.Load() < 1 {
 		t.Error("the launcher never polled through the proxy")
+	}
+}
+
+// wantRefusedStart checks a claim that the coordinator refused for its step
+// user: the error, no Open, no sandbox start and the one blocked line.
+func wantRefusedStart(t *testing.T, sb *fakeSandbox, op *fakeOpener, log *logBuf, err error) {
+	t.Helper()
+
+	if !errors.Is(err, runnerproxysvc.ErrClaimFailed) || !errors.Is(err, runnerproxysvc.ErrStepUserRefused) {
+		t.Fatalf("Start = %v; want ErrClaimFailed and ErrStepUserRefused", err)
+	}
+
+	if op.calls.Load() != 0 || sb.starts.Load() != 0 {
+		t.Errorf("Open calls %d and sandbox starts %d, want 0 and 0", op.calls.Load(), sb.starts.Load())
+	}
+
+	if got := log.text(); got != blockedPrefix+"- -: start-failed\n" {
+		t.Errorf("job log %q, want one blocked line with start-failed", got)
+	}
+}
+
+// TestCoordinatorRefusesAStepUserMismatch gives claims whose step user is not
+// valid for the isolation, or differs between the spec and the command line.
+// Each claim fails with ErrStepUserRefused before the proxy session opens: no
+// Open, no proxy and no sandbox start, and the job log has one blocked line
+// with the reason start-failed. A matching claim on gvisor starts once.
+//
+// Removal test: remove the two checks at the top of Start, and the fake
+// Opener is called.
+func TestCoordinatorRefusesAStepUserMismatch(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		iso      runner.Isolation
+		args     []string
+		uid, gid uint32
+		ok       bool
+	}{
+		{"mismatch", runner.IsolationGVisor, launcherArgs("--step-uid 0 --step-gid 3000"), 3000, 3000, false},
+		{"spec user with no flags", runner.IsolationFirecracker, launcherArgs(""), 3000, 3000, false},
+		{"kubernetes", runner.IsolationKubernetes, launcherArgs("--step-uid 3000 --step-gid 3000"), 3000, 3000, false},
+		{"process", runner.IsolationProcess, launcherArgs("--step-uid 3000 --step-gid 3000"), 3000, 3000, false},
+		{"user 0", runner.IsolationGVisor, launcherArgs("--step-uid 0 --step-gid 3000"), 0, 3000, false},
+		{"matching values", runner.IsolationGVisor, launcherArgs("--step-uid 3000 --step-gid 3000"), 3000, 3000, true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			sb := newFakeSandbox(tt.iso)
+			op := openerFor()
+			log := newLogBuf()
+			claim := claimWith(log)
+			claim.Spec.Args, claim.Spec.StepUID, claim.Spec.StepGID = tt.args, tt.uid, tt.gid
+
+			ph, err := coordinatorFor(sb, op).Start(t.Context(), claim)
+			if tt.ok {
+				if err != nil || ph == nil || sb.starts.Load() != 1 {
+					t.Fatalf("Start = %v, %v with %d starts, want one start", ph, err, sb.starts.Load())
+				}
+
+				return
+			}
+
+			if ph != nil {
+				t.Fatalf("Start gave a phase %v for a refused claim", ph)
+			}
+
+			wantRefusedStart(t, sb, op, log, err)
+		})
 	}
 }
