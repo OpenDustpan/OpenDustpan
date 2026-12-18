@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
@@ -20,10 +21,15 @@ type memProviderConfigs struct {
 	entries   []audit.Entry
 	inUse     []string
 	disables  int
+	// paths holds the rule of a sign-in path of each update, disable and
+	// delete, in call order.
+	paths []localuser.SignInPath
 }
 
 func newMemProviderConfigs() *memProviderConfigs {
-	return &memProviderConfigs{providers: map[string]session.ProviderConfig{}, entries: nil, inUse: nil, disables: 0}
+	return &memProviderConfigs{
+		providers: map[string]session.ProviderConfig{}, entries: nil, inUse: nil, disables: 0, paths: nil,
+	}
 }
 
 func (m *memProviderConfigs) CreateProviderConfig(_ context.Context, p session.ProviderConfig, e audit.Entry) error {
@@ -61,7 +67,10 @@ func (m *memProviderConfigs) ListProviderConfigs(_ context.Context) ([]session.P
 	return out, nil
 }
 
-func (m *memProviderConfigs) UpdateProviderConfig(_ context.Context, p session.ProviderConfig, e audit.Entry) error {
+func (m *memProviderConfigs) UpdateProviderConfig(
+	_ context.Context, p session.ProviderConfig, e audit.Entry, path localuser.SignInPath,
+) error {
+	m.paths = append(m.paths, path)
 	old, ok := m.providers[p.ID]
 
 	switch {
@@ -79,8 +88,9 @@ func (m *memProviderConfigs) UpdateProviderConfig(_ context.Context, p session.P
 }
 
 func (m *memProviderConfigs) DisableProviderConfig(
-	_ context.Context, id string, version int64, updatedAt time.Time, e audit.Entry,
+	_ context.Context, id string, version int64, updatedAt time.Time, e audit.Entry, path localuser.SignInPath,
 ) error {
+	m.paths = append(m.paths, path)
 	old, ok := m.providers[id]
 
 	switch {
@@ -98,7 +108,10 @@ func (m *memProviderConfigs) DisableProviderConfig(
 	return nil
 }
 
-func (m *memProviderConfigs) DeleteProviderConfig(_ context.Context, id string, e audit.Entry) error {
+func (m *memProviderConfigs) DeleteProviderConfig(
+	_ context.Context, id string, e audit.Entry, path localuser.SignInPath,
+) error {
+	m.paths = append(m.paths, path)
 	if _, ok := m.providers[id]; !ok {
 		return session.ErrProviderNotFound
 	}

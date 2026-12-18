@@ -26,6 +26,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/idempotency"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/ipallow"
+	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/setting"
 )
 
@@ -131,6 +132,12 @@ func settingsError(err error) error {
 	}
 
 	switch {
+	case errors.Is(err, localuser.ErrNoSignInPath):
+		// The transaction of the change applied the rule of a sign-in path
+		// and refused the change.
+		return errNoSignInPath
+	case errors.Is(err, localuser.ErrSignInPathUnavailable):
+		return errSignInPathUnknown
 	case errors.Is(err, setting.ErrLocked) && hasKey:
 		return &codedError{
 			status: http.StatusConflict, code: errcode.SettingsLocked,

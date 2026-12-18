@@ -487,6 +487,7 @@ func setRawRestoreAccessSetting(t *testing.T, store setting.Store, value string)
 			IfMatch:  current.Revision,
 			Fresh:    true,
 			AtMs:     1,
+			Guards:   nil,
 		},
 	)
 	if err != nil {

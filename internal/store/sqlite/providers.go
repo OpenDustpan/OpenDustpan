@@ -10,6 +10,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/session"
@@ -195,7 +196,9 @@ func (s *Store) ListProviderConfigs(ctx context.Context) ([]session.ProviderConf
 }
 
 // UpdateProviderConfig implements session.ProviderConfigStore.
-func (s *Store) UpdateProviderConfig(ctx context.Context, p session.ProviderConfig, e audit.Entry) error {
+func (s *Store) UpdateProviderConfig(
+	ctx context.Context, p session.ProviderConfig, e audit.Entry, path localuser.SignInPath,
+) error {
 	row, err := providerRowOf(p)
 	if err != nil {
 		return err
@@ -245,6 +248,10 @@ func (s *Store) UpdateProviderConfig(ctx context.Context, p session.ProviderConf
 			}
 
 			e = session.WithSessionsEnded(e, ended)
+
+			if pathErr := path.Check(ctx, signInPathReader{q: q}); pathErr != nil {
+				return fmt.Errorf("disable sign-in provider %s: %w", p.ID, pathErr)
+			}
 		}
 
 		return appendProviderEntry(ctx, q, e)
@@ -256,7 +263,7 @@ func (s *Store) UpdateProviderConfig(ctx context.Context, p session.ProviderConf
 // journals it there. It cannot enable a provider or change its issuer or
 // client: it sets one flag.
 func (s *Store) DisableProviderConfig(
-	ctx context.Context, id string, version int64, updatedAt time.Time, e audit.Entry,
+	ctx context.Context, id string, version int64, updatedAt time.Time, e audit.Entry, path localuser.SignInPath,
 ) error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -284,6 +291,10 @@ func (s *Store) DisableProviderConfig(
 
 		e = session.WithSessionsEnded(e, ended)
 
+		if pathErr := path.Check(ctx, signInPathReader{q: q}); pathErr != nil {
+			return fmt.Errorf("disable sign-in provider %s: %w", id, pathErr)
+		}
+
 		return nil
 	})
 }
@@ -292,7 +303,9 @@ func (s *Store) DisableProviderConfig(
 // control path, so it works in maintenance mode, and the transaction journals
 // it there as the disable of the provider: a restore applies that disable
 // again to the restored provider.
-func (s *Store) DeleteProviderConfig(ctx context.Context, id string, e audit.Entry) error {
+func (s *Store) DeleteProviderConfig(
+	ctx context.Context, id string, e audit.Entry, path localuser.SignInPath,
+) error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -318,6 +331,10 @@ func (s *Store) DeleteProviderConfig(ctx context.Context, id string, e audit.Ent
 
 		if _, err := q.DeleteSignInProvider(ctx, id); err != nil {
 			return fmt.Errorf("delete sign-in provider: %w", err)
+		}
+
+		if pathErr := path.Check(ctx, signInPathReader{q: q}); pathErr != nil {
+			return fmt.Errorf("delete sign-in provider %s: %w", id, pathErr)
 		}
 
 		return nil

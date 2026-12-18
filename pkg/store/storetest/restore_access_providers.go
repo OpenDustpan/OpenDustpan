@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/session"
 )
@@ -69,7 +70,7 @@ func mutateKeepProviders(t *testing.T, ports keepProviderPorts) {
 	corp.UpdatedAt = now()
 	corp.Version++
 
-	updateErr := ports.configs.UpdateProviderConfig(ctx, corp, ServerChange(now(), "sign-in-provider:corp"))
+	updateErr := ports.configs.UpdateProviderConfig(ctx, corp, ServerChange(now(), "sign-in-provider:corp"), localuser.SignInPath{})
 	if updateErr != nil {
 		t.Fatalf("update provider corp: %v", updateErr)
 	}
