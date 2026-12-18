@@ -197,8 +197,9 @@ factor again, and it cannot read when the person last gave them. A new
 sign-in with `fresh=1` proves only that the person has a live session at
 the provider.
 
-Thus a sign-in through a plain OAuth 2.0 provider never gives a fresh
-step. A person of such a provider does a fresh step with a passkey that the
+Thus a sign-in through a plain OAuth 2.0 provider gives no fresh step,
+except for the steps that do not read the record of the access cookie yet.
+A person of such a provider does a fresh step with a passkey that the
 person enrolled with the server (see [Passkeys](passkeys.md)). A person
 with no passkey cannot do a change that needs a fresh step: the change
 answers 403 with `mfa.fresh-step-required`, and the message names the route
@@ -405,6 +406,14 @@ record in the fields `freshKind` and `freshAt`.
 | A dev sign-in, or a session renewed after a password change | No. |
 
 An agent never does a fresh step.
+
+Some steps do not read this record yet. They read only the time of the
+last sign-in of the session: the reveal of a state value through the
+Pulumi Cloud-compatible API or the TFE-compatible API, the reveal of a
+profile value, a change of an issuer, and a change of a trust rule bundle.
+For these steps, each new sign-in in the table gives a fresh step, also a
+password alone, a plain OAuth 2.0 sign-in with `fresh=1` and a sign-in
+through the trusted header.
 
 A person who has no step that counts gets 403 with `mfa.fresh-step-required`
 and the message `this change needs a fresh step with a factor, and this
