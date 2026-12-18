@@ -38,11 +38,16 @@
 8. **Task 0.0 follows the direction of the work.** The two changes go as
    stacked pull requests: `session-key-ring` is on the base branch of this
    change, not archived on main yet.
+9. **The fact is in `internal/sessionauth`.** CI refuses a new line in the
+   SDK baseline, and a new exported type of `pkg/session` that `pkg/dustpan`
+   cannot reach adds one. So `FreshFact`, `SignInMethod`, `ClaimsOf` and
+   `BindFact` are in `internal/sessionauth/freshfact.go`, next to the reader
+   of the cookie. The claim types stay in `pkg/session`.
 
 ## Contract
 
 ```go
-// pkg/session/fresh.go (NEW)
+// internal/sessionauth/freshfact.go (NEW)
 
 // FreshFact is the fresh authentication that a request carries. The zero
 // FreshFact is no fact.
@@ -62,7 +67,7 @@ func ClaimsOf(s Session, how SignInMethod, now time.Time) Claims
 func BindFact(c AccessClaims, m Match, now time.Time) FreshFact
 ```
 
-`sessionauth.Caller` gets the field `Fresh session.FreshFact`. The handler keeps the sealed value in memory only for the response.
+`sessionauth.Caller` gets the field `Fresh sessionauth.FreshFact`. The handler keeps the sealed value in memory only for the response.
 
 ## Layers
 

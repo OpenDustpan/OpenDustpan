@@ -462,9 +462,9 @@ func (h *Handler) finishSignIn(w http.ResponseWriter, r *http.Request, _ identit
 	http.SetCookie(w, sessionCookie(res.Secret.Reveal(), h.sessionLength(ctx, res.Session)))
 
 	// The provider gives the time of an SSO step only when it proved it.
-	how := session.SignInNoStep
+	how := sessionauth.SignInNoStep
 	if res.AuthTimeKnown {
-		how = session.SignInSSO
+		how = sessionauth.SignInSSO
 	}
 
 	h.setAccessCookie(ctx, w, &res.Session, how)

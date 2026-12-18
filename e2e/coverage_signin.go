@@ -7,8 +7,6 @@ import (
 	"crypto/rand"
 	"log/slog"
 	"net/http"
-	"opendustpan.org/opendustpan/internal/sessionkeysvc"
-	"opendustpan.org/opendustpan/internal/sessionkeysvc/sessionkeytest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -20,6 +18,8 @@ import (
 	"opendustpan.org/opendustpan/internal/devcode"
 	"opendustpan.org/opendustpan/internal/localusersvc"
 	"opendustpan.org/opendustpan/internal/mfasvc"
+	"opendustpan.org/opendustpan/internal/sessionkeysvc"
+	"opendustpan.org/opendustpan/internal/sessionkeysvc/sessionkeytest"
 	"opendustpan.org/opendustpan/internal/signinsvc"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
@@ -32,7 +32,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/session"
-	"opendustpan.org/opendustpan/pkg/session/sessiontest"
 	"opendustpan.org/opendustpan/pkg/setting"
 )
 
@@ -410,7 +409,7 @@ const coverageKeyBytes = 32
 // coverageSealer returns the sealer of a loaded session key ring over a
 // store in memory, for the sign-in of the coverage handler. It panics on an
 // error: the coverage helpers have no test to fail.
-func coverageSealer() session.RingSealer {
+func coverageSealer() sessionkeysvc.RingSealer {
 	key := make([]byte, coverageKeyBytes)
 	_, _ = rand.Read(key)
 
@@ -419,10 +418,10 @@ func coverageSealer() session.RingSealer {
 		panic(err)
 	}
 
-	ring, err := session.NewRing(context.Background(), session.RingConfig{
-		Store: sessiontest.NewMemKeyStore(), Wrapper: w, Clock: time.Now,
-		Setting: func(context.Context) (session.RotationSetting, error) {
-			return session.RotationSetting{Layer: "default", Days: session.DefaultKeyRotationDays}, nil
+	ring, err := sessionkeysvc.NewRing(context.Background(), sessionkeysvc.RingConfig{
+		Store: sessionkeytest.NewMemKeyStore(), Wrapper: w, Clock: time.Now,
+		Setting: func(context.Context) (sessionkeysvc.RotationSetting, error) {
+			return sessionkeysvc.RotationSetting{Layer: "default", Days: session.DefaultKeyRotationDays}, nil
 		},
 		Logger: slog.New(slog.DiscardHandler), SealCountLimit: 0,
 	})

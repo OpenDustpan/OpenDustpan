@@ -37,6 +37,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/mfasvc"
+	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/signinsvc"
 	"opendustpan.org/opendustpan/internal/textbody"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -325,9 +326,9 @@ func (h *Handler) completePasskey(
 		http.SetCookie(w, sessionCookie(res.Secret.Reveal(), length))
 
 		// A passkey with user verification is a fresh step.
-		how := session.SignInNoStep
+		how := sessionauth.SignInNoStep
 		if signed.UserVerified {
-			how = session.SignInPasskey
+			how = sessionauth.SignInPasskey
 		}
 
 		h.setAccessCookie(ctx, w, &res.Session, how)

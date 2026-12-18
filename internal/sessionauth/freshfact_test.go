@@ -1,9 +1,10 @@
-package session_test
+package sessionauth_test
 
 import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
@@ -29,42 +30,42 @@ func TestClaimsOf(t *testing.T) {
 	now := freshNow()
 
 	cases := map[string]struct {
-		how     session.SignInMethod
+		how     sessionauth.SignInMethod
 		auth    time.Time
 		kind    session.FreshKind
 		freshAt time.Time
 		mfaAt   time.Time
 	}{
 		"passkey": {
-			how:     session.SignInPasskey,
+			how:     sessionauth.SignInPasskey,
 			auth:    now,
 			kind:    session.FreshPasskey,
 			freshAt: now,
 			mfaAt:   now,
 		},
 		"password and MFA": {
-			how:     session.SignInPasswordMFA,
+			how:     sessionauth.SignInPasswordMFA,
 			auth:    now,
 			kind:    session.FreshMFA,
 			freshAt: now,
 			mfaAt:   now,
 		},
 		"password alone": {
-			how:     session.SignInPassword,
+			how:     sessionauth.SignInPassword,
 			auth:    now,
 			kind:    session.FreshPassword,
 			freshAt: now,
 			mfaAt:   time.Time{},
 		},
 		"SSO with its time": {
-			how:     session.SignInSSO,
+			how:     sessionauth.SignInSSO,
 			auth:    now.Add(-time.Minute),
 			kind:    session.FreshSSO,
 			freshAt: now.Add(-time.Minute),
 			mfaAt:   time.Time{},
 		},
 		"dev sign-in": {
-			how:     session.SignInNoStep,
+			how:     sessionauth.SignInNoStep,
 			auth:    now,
 			kind:    session.FreshNone,
 			freshAt: time.Time{},
@@ -78,21 +79,21 @@ func TestClaimsOf(t *testing.T) {
 			mfaAt:   time.Time{},
 		},
 		"SSO in the future": {
-			how:     session.SignInSSO,
+			how:     sessionauth.SignInSSO,
 			auth:    now.Add(time.Second),
 			kind:    session.FreshNone,
 			freshAt: time.Time{},
 			mfaAt:   time.Time{},
 		},
 		"SSO with no time": {
-			how:     session.SignInSSO,
+			how:     sessionauth.SignInSSO,
 			auth:    time.Time{},
 			kind:    session.FreshNone,
 			freshAt: time.Time{},
 			mfaAt:   time.Time{},
 		},
 		"SSO older than 15m": {
-			how:     session.SignInSSO,
+			how:     sessionauth.SignInSSO,
 			auth:    now.Add(-session.MaxTokenFreshness - time.Millisecond),
 			kind:    session.FreshNone,
 			freshAt: time.Time{},
@@ -105,7 +106,7 @@ func TestClaimsOf(t *testing.T) {
 			t.Parallel()
 
 			s := startedSession(c.auth)
-			got := session.ClaimsOf(s, c.how, now)
+			got := sessionauth.ClaimsOf(s, c.how, now)
 
 			if got.FreshKind != c.kind || !got.FreshAt.Equal(c.freshAt) || !got.MFAAt.Equal(c.mfaAt) {
 				t.Fatalf("ClaimsOf = kind %q at %v, MFA at %v; want %q at %v, MFA at %v",
@@ -121,11 +122,11 @@ func TestClaimsOf(t *testing.T) {
 
 // bound returns access claims of the session s with the method how, issued
 // at the time of the cases.
-func bound(s session.Session, how session.SignInMethod) session.AccessClaims {
+func bound(s session.Session, how sessionauth.SignInMethod) session.AccessClaims {
 	now := freshNow()
 
 	return session.AccessClaims{
-		Claims: session.ClaimsOf(s, how, now), IssuedAt: now, ExpiresAt: now.Add(session.AccessLifetime), KeyID: "",
+		Claims: sessionauth.ClaimsOf(s, how, now), IssuedAt: now, ExpiresAt: now.Add(session.AccessLifetime), KeyID: "",
 	}
 }
 
@@ -145,7 +146,7 @@ func TestBindFact(t *testing.T) {
 	now := freshNow()
 	s := startedSession(now)
 
-	got := session.BindFact(bound(s, session.SignInPasskey), matchOf(s), now.Add(time.Minute))
+	got := sessionauth.BindFact(bound(s, sessionauth.SignInPasskey), matchOf(s), now.Add(time.Minute))
 	if got.Kind != session.FreshPasskey || !got.At.Equal(now) || !got.MFAAt.Equal(now) {
 		t.Fatalf("BindFact = %+v, want the passkey fact of the sign-in", got)
 	}
@@ -154,7 +155,7 @@ func TestBindFact(t *testing.T) {
 	zero := s
 	zero.Generation = 0
 
-	if got := session.BindFact(bound(zero, session.SignInSSO), matchOf(s), now); got.Kind != session.FreshSSO {
+	if got := sessionauth.BindFact(bound(zero, sessionauth.SignInSSO), matchOf(s), now); got.Kind != session.FreshSSO {
 		t.Fatalf("BindFact with no generation in the claims = %+v, want the SSO fact", got)
 	}
 }
@@ -228,16 +229,16 @@ func TestBindFactHostile(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			c, m := bound(s, session.SignInPasskey), matchOf(s)
+			c, m := bound(s, sessionauth.SignInPasskey), matchOf(s)
 			at := change(&c, &m)
 
-			if got := session.BindFact(c, m, at); !got.IsZero() {
+			if got := sessionauth.BindFact(c, m, at); !got.IsZero() {
 				t.Fatalf("BindFact = %+v, want no fact", got)
 			}
 		})
 	}
 
-	if got := session.BindFact(bound(s, session.SignInNoStep), matchOf(s), now); !got.IsZero() {
+	if got := sessionauth.BindFact(bound(s, sessionauth.SignInNoStep), matchOf(s), now); !got.IsZero() {
 		t.Fatalf("BindFact of a renewal = %+v, want no fact", got)
 	}
 }

@@ -926,7 +926,6 @@ pkg/session: EndReason is not reachable
 pkg/session: Factor is not reachable
 pkg/session: ForgeClaims is not reachable
 pkg/session: ForgeToken is not reachable
-pkg/session: FreshFact is not reachable
 pkg/session: FreshKind is not reachable
 pkg/session: FreshTarget is not reachable
 pkg/session: InactivityRule is not reachable
@@ -977,7 +976,6 @@ pkg/session: SecretSealer is not reachable
 pkg/session: Session is not reachable
 pkg/session: Sessions is not reachable
 pkg/session: SessionsConfig is not reachable
-pkg/session: SignInMethod is not reachable
 pkg/session: SignOutRequest is not reachable
 pkg/session: Start is not reachable
 pkg/session: StateSealer is not reachable

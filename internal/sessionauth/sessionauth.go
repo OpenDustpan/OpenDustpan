@@ -112,7 +112,7 @@ type Caller struct {
 	Access *session.AccessClaims
 	Match  session.Match
 	Secret session.Secret
-	Fresh  session.FreshFact
+	Fresh  FreshFact
 }
 
 // Authenticate resolves the session cookie of r to its owner. A nil Checker,
@@ -341,8 +341,8 @@ func Fresh(now, authTime time.Time, window time.Duration) bool {
 // m. A missing, malformed, expired, forged or unbound cookie gives the zero
 // claims and the zero fact, never an error: the request keeps the refusals of
 // a request with no fact.
-func (c *Checker) freshFact(r *http.Request, m *session.Match) (*session.AccessClaims, session.FreshFact) {
-	var noFact session.FreshFact
+func (c *Checker) freshFact(r *http.Request, m *session.Match) (*session.AccessClaims, FreshFact) {
+	var noFact FreshFact
 
 	if c.sealer == nil {
 		return nil, noFact
@@ -360,7 +360,7 @@ func (c *Checker) freshFact(r *http.Request, m *session.Match) (*session.AccessC
 		return nil, noFact
 	}
 
-	fact := session.BindFact(claims, *m, now)
+	fact := BindFact(claims, *m, now)
 
 	// Defense in depth: BindFact compares the session ID and the principal.
 	// This check stays, so that the claims of a cookie of another session

@@ -29,6 +29,7 @@ import (
 	"opendustpan.org/opendustpan/internal/authgate"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/localusersvc"
+	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/signinsvc"
 	"opendustpan.org/opendustpan/internal/textbody"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -467,7 +468,7 @@ func (h *Handler) passwordSignIn(w http.ResponseWriter, r *http.Request, _ ident
 	h.clearNameCounts(ctx, in)
 
 	http.SetCookie(w, sessionCookie(res.Secret.Reveal(), h.sessionLength(ctx, res.Session)))
-	h.setAccessCookie(ctx, w, &res.Session, session.SignInPassword)
+	h.setAccessCookie(ctx, w, &res.Session, sessionauth.SignInPassword)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -815,7 +816,7 @@ func (h *Handler) renewSession(
 
 	// A renewal is not a sign-in: its access cookie carries no fact, and the
 	// fact of the earlier cookie ends with the earlier session.
-	h.setAccessCookie(ctx, w, &sess, session.SignInNoStep)
+	h.setAccessCookie(ctx, w, &sess, sessionauth.SignInNoStep)
 }
 
 // localUserError returns the coded answer of an error of the local user

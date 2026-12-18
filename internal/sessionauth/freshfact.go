@@ -1,7 +1,9 @@
-package session
+package sessionauth
 
 import (
 	"time"
+
+	"opendustpan.org/opendustpan/pkg/session"
 )
 
 // The fresh fact of a console session. The stored session answers who the
@@ -14,12 +16,12 @@ import (
 type FreshFact struct {
 	MFAAt time.Time
 	At    time.Time
-	Kind  FreshKind
+	Kind  session.FreshKind
 }
 
 // IsZero reports whether f is no fact.
 func (f FreshFact) IsZero() bool {
-	return f.Kind == FreshNone && f.At.IsZero() && f.MFAAt.IsZero()
+	return f.Kind == session.FreshNone && f.At.IsZero() && f.MFAAt.IsZero()
 }
 
 // SignInMethod names how a sign-in authenticated the person, for the fresh
@@ -49,33 +51,33 @@ const (
 // a kind and a time only for a step that happened in this sign-in. An SSO
 // time that is zero, after now, or older than MaxTokenFreshness gives no
 // fact. An unknown method gives no fact.
-func ClaimsOf(s Session, how SignInMethod, now time.Time) Claims {
-	c := Claims{
+func ClaimsOf(s session.Session, how SignInMethod, now time.Time) session.Claims {
+	c := session.Claims{
 		SignInAt: wireMilli(s.CreatedAt), AuthTime: wireMilli(s.AuthTime), MFAAt: time.Time{},
 		FreshAt: time.Time{}, IdleDeadline: time.Time{}, AbsoluteDeadline: time.Time{}, PrincipalID: s.PrincipalID,
-		SignInID: s.ID, Provider: s.Provider, FreshKind: FreshNone, Restriction: RestrictionNone,
-		Generation: s.Generation, RefreshKey: Thumbprint{}, CSRF: CSRF{},
+		SignInID: s.ID, Provider: s.Provider, FreshKind: session.FreshNone, Restriction: session.RestrictionNone,
+		Generation: s.Generation, RefreshKey: session.Thumbprint{}, CSRF: session.CSRF{},
 	}
 
 	now = wireMilli(now)
 
 	switch how {
 	case SignInPasskey:
-		c.FreshKind, c.FreshAt, c.MFAAt = FreshPasskey, now, now
+		c.FreshKind, c.FreshAt, c.MFAAt = session.FreshPasskey, now, now
 	case SignInPasswordMFA:
-		c.FreshKind, c.FreshAt, c.MFAAt = FreshMFA, now, now
+		c.FreshKind, c.FreshAt, c.MFAAt = session.FreshMFA, now, now
 	case SignInPassword:
-		c.FreshKind, c.FreshAt = FreshPassword, now
+		c.FreshKind, c.FreshAt = session.FreshPassword, now
 	case SignInSSO:
 		at := wireMilli(s.AuthTime)
-		if !at.IsZero() && !at.After(now) && now.Sub(at) <= MaxTokenFreshness {
-			c.FreshKind, c.FreshAt = FreshSSO, at
+		if !at.IsZero() && !at.After(now) && now.Sub(at) <= session.MaxTokenFreshness {
+			c.FreshKind, c.FreshAt = session.FreshSSO, at
 		}
 	case SignInNoStep:
 		// A start with no step of this sign-in gives no fact.
 	default:
 		// An unknown method gives no fact.
-		c.FreshKind = FreshNone
+		c.FreshKind = session.FreshNone
 	}
 
 	return c
@@ -87,7 +89,7 @@ func ClaimsOf(s Session, how SignInMethod, now time.Time) Claims {
 // name one, an expiry after now, and a fact that is complete. It returns the
 // zero FreshFact otherwise. The stored session authenticates only while its
 // generation is the stored one, so a bump ends the fact with the session.
-func BindFact(c AccessClaims, m Match, now time.Time) FreshFact {
+func BindFact(c session.AccessClaims, m session.Match, now time.Time) FreshFact {
 	var none FreshFact
 
 	if !boundTo(&c, &m, now) || !completeFact(&c, now) {
@@ -99,7 +101,7 @@ func BindFact(c AccessClaims, m Match, now time.Time) FreshFact {
 
 // boundTo reports whether the claims c belong to the stored session m and
 // have not expired at now.
-func boundTo(c *AccessClaims, m *Match, now time.Time) bool {
+func boundTo(c *session.AccessClaims, m *session.Match, now time.Time) bool {
 	switch {
 	case c.PrincipalID == "" || c.PrincipalID != m.Session.PrincipalID:
 		return false
@@ -115,7 +117,7 @@ func boundTo(c *AccessClaims, m *Match, now time.Time) bool {
 }
 
 // liveAt reports whether the claims c have not expired at now.
-func liveAt(c *AccessClaims, now time.Time) bool {
+func liveAt(c *session.AccessClaims, now time.Time) bool {
 	// Defense in depth: OpenAccess refuses an expired cookie. This check
 	// stays, so that a caller with claims from another source cannot use
 	// them after the expiry, and it does not rely on the sealer.
@@ -124,10 +126,11 @@ func liveAt(c *AccessClaims, now time.Time) bool {
 
 // completeFact reports whether the claims c hold a known kind with a time
 // that is not after now.
-func completeFact(c *AccessClaims, now time.Time) bool {
+func completeFact(c *session.AccessClaims, now time.Time) bool {
 	// An unknown kind from a value of another version gives no fact.
-	known := c.FreshKind == FreshPasskey || c.FreshKind == FreshMFA || c.FreshKind == FreshPassword ||
-		c.FreshKind == FreshSSO
+	known := c.FreshKind == session.FreshPasskey || c.FreshKind == session.FreshMFA ||
+		c.FreshKind == session.FreshPassword ||
+		c.FreshKind == session.FreshSSO
 	if !known {
 		return false
 	}
@@ -138,5 +141,9 @@ func completeFact(c *AccessClaims, now time.Time) bool {
 // wireMilli returns t at a whole millisecond in UTC, as a sealed value keeps
 // it, or the zero time.
 func wireMilli(t time.Time) time.Time {
-	return timeOfWire(wireTime(t))
+	if t.IsZero() {
+		return time.Time{}
+	}
+
+	return time.UnixMilli(t.UnixMilli()).UTC()
 }

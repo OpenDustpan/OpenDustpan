@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/internal/baseurl"
 	"opendustpan.org/opendustpan/internal/oauth"
 	"opendustpan.org/opendustpan/internal/sessionauth"
+	"opendustpan.org/opendustpan/internal/sessionkeysvc"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/installation"
@@ -226,7 +227,7 @@ func storedSignInReady(cfg *settings, policies *session.Policies) bool {
 // gates of the sign-in routes and of the password routes. Each result is nil
 // when cfg has none.
 func newConsoleSignIn(
-	cfg *settings, tokens *accesstoken.Service, gates signInGates, ring *session.Ring,
+	cfg *settings, tokens *accesstoken.Service, gates signInGates, ring *sessionkeysvc.Ring,
 ) (*session.Policies, *serverapi.SignIn, error) {
 	policies, err := newSessionPolicyService(cfg)
 	if err != nil {

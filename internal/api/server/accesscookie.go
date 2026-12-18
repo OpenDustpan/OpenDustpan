@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
@@ -32,7 +33,7 @@ func accessCookie(value string) *http.Cookie {
 // sets no access cookie and logs the error: the session works with no fresh
 // fact.
 func (h *Handler) setAccessCookie(ctx context.Context, w http.ResponseWriter, sess *session.Session,
-	how session.SignInMethod,
+	how sessionauth.SignInMethod,
 ) {
 	// Defense in depth: newSignInState refuses a sign-in with no sealer. This
 	// check stays, so that a handler with no sign-in state never panics, and
@@ -43,7 +44,7 @@ func (h *Handler) setAccessCookie(ctx context.Context, w http.ResponseWriter, se
 
 	now := h.signIn.sessions.Now().UTC().Truncate(time.Millisecond)
 	claims := session.AccessClaims{
-		Claims: session.ClaimsOf(*sess, how, now), IssuedAt: now, ExpiresAt: now.Add(session.AccessLifetime),
+		Claims: sessionauth.ClaimsOf(*sess, how, now), IssuedAt: now, ExpiresAt: now.Add(session.AccessLifetime),
 		KeyID: "",
 	}
 

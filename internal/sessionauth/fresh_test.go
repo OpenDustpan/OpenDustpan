@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/sessionauth"
+	"opendustpan.org/opendustpan/internal/sessionkeysvc/sessionkeytest"
 	"opendustpan.org/opendustpan/pkg/session"
-	"opendustpan.org/opendustpan/pkg/session/sessiontest"
 )
 
 // clockSessions is fakeSessions with the clock of the cases, which the
@@ -32,11 +32,11 @@ func freshMatch(now time.Time) session.Match {
 
 // sealedFor seals access claims of the passkey sign-in of the stored session
 // m at now with the sealer of h.
-func sealedFor(t *testing.T, h sessiontest.RingHarness, m session.Match, now time.Time) string {
+func sealedFor(t *testing.T, h sessionkeytest.RingHarness, m session.Match, now time.Time) string {
 	t.Helper()
 
 	c := session.AccessClaims{
-		Claims: session.ClaimsOf(m.Session, session.SignInPasskey, now), IssuedAt: now,
+		Claims: sessionauth.ClaimsOf(m.Session, sessionauth.SignInPasskey, now), IssuedAt: now,
 		ExpiresAt: now.Add(session.AccessLifetime), KeyID: "",
 	}
 
@@ -51,7 +51,7 @@ func sealedFor(t *testing.T, h sessiontest.RingHarness, m session.Match, now tim
 // authenticateWith authenticates a GET with the session secret and the
 // access cookie value access, with a checker over f and the sealer of h.
 func authenticateWith(
-	t *testing.T, f *fakeSessions, h sessiontest.RingHarness, access string,
+	t *testing.T, f *fakeSessions, h sessionkeytest.RingHarness, access string,
 ) (sessionauth.Caller, error) {
 	t.Helper()
 
@@ -85,14 +85,14 @@ func authenticateWith(
 func TestCallerFreshHostile(t *testing.T) {
 	t.Parallel()
 
-	h := sessiontest.NewRingHarness(t)
+	h := sessionkeytest.NewRingHarness(t)
 	now := h.Clock.Now()
 	m := freshMatch(now)
 
 	good := sealedFor(t, h, m, now)
 
 	refresh, err := h.Ring.Sealer().SealRefresh(t.Context(), session.RefreshClaims{
-		Claims: session.ClaimsOf(m.Session, session.SignInPasskey, now), KeyID: "",
+		Claims: sessionauth.ClaimsOf(m.Session, sessionauth.SignInPasskey, now), KeyID: "",
 	})
 	if err != nil {
 		t.Fatalf("SealRefresh: %v", err)
