@@ -178,6 +178,13 @@ So a long backup keeps unused blobs in the store for longer.
 See [Blob deletes wait for a backup or a restore](deleted-units.md#blob-deletes-wait-for-a-backup-or-a-restore).
 
 A restore puts the installation in maintenance mode, and each instance refuses writes in its next request.
+
+On PostgreSQL, a snapshot read such as a backup can hold the lock that a restore needs to swap schemas.
+Each lock attempt waits at most 100 ms. The worker pauses between attempts so that new snapshot reads can start.
+After 500 ms of total wait, including the pauses, the worker logs one warning.
+It continues to try without another warning for the same claim.
+If another worker claims the restore, its wait starts at zero.
+
 See [Back up, restore and upgrade](backup-restore-upgrade.md).
 
 ## What is not supported
