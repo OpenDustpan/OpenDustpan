@@ -375,6 +375,7 @@ func TestBodyRefusesDamagedGateScope(t *testing.T) {
 		{"another namespace", "namespace/other", "default/namespace/other"},
 		{"wrong requirement", "collection/acme/ops", "default/namespace/acme"},
 		{"another unit", "unit/acme/opentofu/other", "default/unit/acme/opentofu/other"},
+		{"level with no approval default", "profile/acme/ops", "default/profile/acme/ops"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -400,6 +401,23 @@ func TestEncodeBodyRefusesDamagedGateScope(t *testing.T) {
 	j.Phases[0].Gates[0].Scope = gate.Scope{}
 	if _, err := jobstore.EncodeJobBody(&j); !errors.Is(err, job.ErrInvalid) {
 		t.Fatalf("encode owner gate without scope = %v, want ErrInvalid", err)
+	}
+
+	scope, err := gate.UnitScope("acme", "opentofu", "net")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	scope, err = scope.WithUnitID("unt-other")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	j = fullJob(t)
+	j.Phases[0].Gates[0].Scope = scope
+	j.Phases[0].Gates[0].Name = string(gate.ScopedDefaultRequirement(scope))
+	if _, err := jobstore.EncodeJobBody(&j); !errors.Is(err, job.ErrInvalid) {
+		t.Fatalf("encode unit gate of another unit ID = %v, want ErrInvalid", err)
 	}
 }
 

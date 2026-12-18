@@ -52,6 +52,11 @@ func ownerUnit(t *testing.T) (identity.Object, gate.Scope) {
 		t.Fatal(err)
 	}
 
+	scope, err = scope.WithUnitID("u-web")
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	return unit.WithUnitID("u-web"), scope
 }
 
@@ -190,5 +195,63 @@ func TestJobOwnersRefusals(t *testing.T) {
 		if readErr == nil || len(got) != 0 {
 			t.Fatalf("%s: got %v, %v, want refusal", tc.name, got, readErr)
 		}
+	}
+}
+
+// TestJobOwnersRefusesAMissingUnitID proves that a read without the stable ID
+// of the unit stops before the context read.
+func TestJobOwnersRefusesAMissingUnitID(t *testing.T) {
+	t.Parallel()
+	unit, _ := ownerUnit(t)
+	store := &ownerContextStore{
+		Store: nil, rows: []objectcontext.Entry{ownerEntry(objectcontext.NamespaceRef("acme"), "group:ops")},
+		refs: nil, err: nil,
+	}
+	reader := jobOwners{store: store, members: ownerMembership{name: "apps", err: nil}}
+
+	bareScope, err := gate.UnitScope("acme", "opentofu", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bareUnit, err := identity.UnitObject("opentofu", "acme", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		unit  identity.Object
+		scope gate.Scope
+	}{
+		{"unit scope without unit ID", unit, bareScope},
+		{"object without unit ID at a collection", bareUnit, gate.CollectionScope("acme", "apps")},
+		{"object without unit ID at a unit", bareUnit, bareScope},
+	} {
+		got, readErr := reader.UnitOwners(t.Context(), tc.unit, tc.scope)
+		if readErr == nil || len(got) != 0 || store.refs != nil {
+			t.Fatalf("%s: got %v, %v, refs %v, want refusal before the context read", tc.name, got, readErr, store.refs)
+		}
+	}
+}
+
+// TestMatchesOwnerScopeNeedsAUnitID sends a unit scope without a stable ID
+// straight to matchesOwnerScope. ownerRefs refuses an object without a unit
+// ID too, but this check must refuse on its own.
+func TestMatchesOwnerScopeNeedsAUnitID(t *testing.T) {
+	t.Parallel()
+	unit, scope := ownerUnit(t)
+	bareScope, err := gate.UnitScope("acme", "opentofu", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bareUnit, err := identity.UnitObject("opentofu", "acme", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !matchesOwnerScope(scope, unit) {
+		t.Fatal("a unit scope with the ID of the unit does not match")
+	}
+	if matchesOwnerScope(bareScope, unit) || matchesOwnerScope(bareScope, bareUnit) {
+		t.Fatal("a unit scope without a unit ID matches")
 	}
 }

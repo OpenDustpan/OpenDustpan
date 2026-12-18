@@ -175,7 +175,9 @@ func matchesOwnerScope(scope gate.Scope, unit identity.Object) bool {
 		return true
 	}
 
+	// A unit scope without a stable ID could match a unit that was removed
+	// and made again with the same name. Refuse it.
 	target, ok := scope.Unit()
-	return ok && target.Tool() == unit.Tool() && target.UnitName() == unit.UnitName() &&
-		(scope.UnitID() == "" || scope.UnitID() == unit.UnitID())
+	return ok && scope.UnitID() != "" && target.Tool() == unit.Tool() && target.UnitName() == unit.UnitName() &&
+		scope.UnitID() == unit.UnitID()
 }

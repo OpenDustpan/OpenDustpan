@@ -221,6 +221,7 @@ func TestOwnerJobsAPI(t *testing.T) {
 	const approve = `{"verdict":"approve"}`
 	h.token = old.secret
 	h.call(http.MethodPost, path+"/approvals", approve, http.StatusForbidden)
+	checkApproveDenials(t, h, 1)
 	h.token = current.secret
 	h.call(http.MethodPost, path+"/approvals", approve, http.StatusCreated)
 
@@ -232,4 +233,28 @@ func TestOwnerJobsAPI(t *testing.T) {
 		t.Fatalf("want one owner gate with one approval and no owner ID: %s", answer)
 	}
 	checkNamedVerdict(h, &doc, 1)
+	checkApproveDenials(t, h, 1)
+}
+
+// checkApproveDenials checks that the audit log of acme holds want denials
+// of job:approve.
+func checkApproveDenials(t *testing.T, h *rtHarness, want int) {
+	t.Helper()
+
+	listing, err := h.cluster.Store(t, 0).List(t.Context(), "acme", audit.Page{Size: audit.MaxPageSize, Before: 0})
+	if err != nil {
+		t.Fatalf("audit entries: %v", err)
+	}
+
+	got := 0
+	for i := range listing.Entries {
+		entry := &listing.Entries[i]
+		if entry.Outcome == audit.OutcomeDenied && entry.Action == string(job.ActionJobApprove) {
+			got++
+		}
+	}
+
+	if got != want {
+		t.Fatalf("job:approve denials in the audit log = %d, want %d", got, want)
+	}
 }

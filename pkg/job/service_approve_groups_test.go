@@ -730,6 +730,7 @@ func TestApproveUnitOwners(t *testing.T) {
 	other := job.UnitOwner{PrincipalID: "prn-2", GroupName: ""}
 	group := job.UnitOwner{PrincipalID: "", GroupName: "platform"}
 	bad := job.UnitOwner{PrincipalID: "", GroupName: ""}
+	both := job.UnitOwner{PrincipalID: "prn-1", GroupName: "platform"}
 	read := func(list ...job.UnitOwner) job.UnitOwnerReader {
 		return &ownerReader{list: list, err: nil, scopes: nil, units: nil}
 	}
@@ -752,7 +753,8 @@ func TestApproveUnitOwners(t *testing.T) {
 		{"group lookup fails", ns, read(person, group), &ownerGroups{err: errGroupsDown, asked: nil}, errGroupsDown},
 		{"context read fails", ns, &ownerReader{list: nil, err: errGroupsDown, scopes: nil, units: nil}, nil, errGroupsDown},
 		{"zero scope", gate.Scope{}, read(person), nil, identity.ErrDenied},
-		{"invalid owner after a match", ns, read(person, bad), nil, identity.ErrDenied},
+		{"invalid owner after a match", ns, read(person, bad), &ownerGroups{err: nil, asked: nil}, identity.ErrDenied},
+		{"owner with principal and group", ns, read(both), &ownerGroups{err: nil, asked: nil}, identity.ErrDenied},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
