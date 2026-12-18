@@ -168,6 +168,10 @@ func TestCheckLinkCountFailsClosed(t *testing.T) {
 	hostile := filepath.Join(t.TempDir(), hostileName())
 
 	err = checkLinkCount(hostile, unknownLinksInfo{FileInfo: info})
+	if err == nil {
+		t.Fatal("checkLinkCount with no count = nil, want ErrFileMode")
+	}
+
 	if !errors.Is(err, ErrFileMode) {
 		t.Fatalf("checkLinkCount with no count = %v, want ErrFileMode", err)
 	}
