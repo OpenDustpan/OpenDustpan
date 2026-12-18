@@ -302,12 +302,12 @@ the namespace, the number of saved views and the limit, for example `namespace
 
 The stage also checks the hash chain of the audit log, scope by scope. Each
 hash must match the fields of its entry and the hash of the entry before it,
-and no sequence may be missing. A backup with a changed, removed or added
+and no sequence may be missing. A backup with a changed, deleted or added
 audit entry is corrupt. The restore stops and leaves the live data unchanged.
 The error names the scope and the first sequence that does not match, for
 example `staged audit chain of scope "acme" fails at sequence 2`. A scope
 without a hash chain passes only when its first entry comes after the audit
-entry that turned the chain off. The check cannot see entries removed from the
+entry that turned the chain off. The check cannot see entries deleted from the
 end of a scope. A signed checkpoint of the audit log shows such a change.
 
 The command refuses a backup with no manifest or with an unknown format
