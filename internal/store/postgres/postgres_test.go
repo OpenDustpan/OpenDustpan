@@ -251,6 +251,82 @@ func (s *rawTokenStore) InsertRawRestore(ctx context.Context, id, state string) 
 	return nil
 }
 
+// BreakRestores renames the restores table in the control schema, so each
+// later read of the restores fails.
+func (s *rawTokenStore) BreakRestores(ctx context.Context) (err error) {
+	conn, err := pgx.Connect(ctx, s.url)
+	if err != nil {
+		return fmt.Errorf("connect: %w", err)
+	}
+
+	defer func() { err = errors.Join(err, conn.Close(ctx)) }()
+
+	_, err = conn.Exec(ctx, `SELECT set_config('search_path',
+		quote_ident(current_schema()) || ', ' || quote_ident(current_schema() || '_control'), false)`)
+	if err != nil {
+		return fmt.Errorf("set search path: %w", err)
+	}
+
+	if _, err = conn.Exec(ctx, `ALTER TABLE restores RENAME TO restores_broken`); err != nil {
+		return fmt.Errorf("rename restores: %w", err)
+	}
+
+	return nil
+}
+
+// HoldRestoreStart begins a transaction that takes the exclusive blob delete
+// lease lock and writes the checking row of restore id, as the start of a
+// restore does, and keeps it open until commit runs.
+func (s *rawTokenStore) HoldRestoreStart(ctx context.Context, id string) (func() error, error) {
+	conn, err := pgx.Connect(ctx, s.url)
+	if err != nil {
+		return nil, fmt.Errorf("connect: %w", err)
+	}
+
+	tx, err := holdRestoreStartTx(ctx, conn, id)
+	if err != nil {
+		return nil, errors.Join(err, conn.Close(context.WithoutCancel(ctx)))
+	}
+
+	return func() error {
+		end := context.WithoutCancel(ctx)
+
+		return errors.Join(tx.Commit(end), conn.Close(end))
+	}, nil
+}
+
+// holdRestoreStartTx begins the transaction of HoldRestoreStart on conn.
+func holdRestoreStartTx(ctx context.Context, conn *pgx.Conn, id string) (pgx.Tx, error) {
+	// The restores table is in the control schema of the live schema, which
+	// the store adds to the search path of its own connections. The lock key
+	// is the live schema, the current schema of the store's connections.
+	_, err := conn.Exec(ctx, `SELECT set_config('search_path',
+		quote_ident(current_schema()) || ', ' || quote_ident(current_schema() || '_control'), false)`)
+	if err != nil {
+		return nil, fmt.Errorf("set search path: %w", err)
+	}
+
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin: %w", err)
+	}
+
+	if err = postgres.LockBlobDeleteLeaseExclusive(ctx, tx); err != nil {
+		return nil, errors.Join(err, tx.Rollback(ctx))
+	}
+
+	_, err = tx.Exec(
+		ctx,
+		`INSERT INTO restores (id, state, backup_id, started_at_ms) VALUES ($1, 'checking', $2, $3)`,
+		id, "bkp-raw", rawRestoreStartMs,
+	)
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("insert held restore: %w", err), tx.Rollback(ctx))
+	}
+
+	return tx, nil
+}
+
 // TestSessionConformance runs the session store suite. Its entries carry the
 // fixed times of the suite, so the store opens at the install time before
 // them: an entry the suite appends keeps its own time.

@@ -21,3 +21,7 @@ The host command `opendustpan host create-temp-admin` SHALL refuse while a resto
 #### Scenario: Restores cannot be read
 - **WHEN** the read of the running restores fails
 - **THEN** the command refuses and makes nothing
+
+#### Scenario: Restore starts during the recovery
+- **WHEN** the start of a restore has written its `checking` row and has not committed while the store transaction of a recovery reads the running restores
+- **THEN** the store orders the recovery after the start, refuses it with `ErrRestoreRunning` and makes nothing

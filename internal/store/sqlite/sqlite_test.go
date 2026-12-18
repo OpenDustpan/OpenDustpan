@@ -244,6 +244,49 @@ func (s *rawTokenStore) InsertRawRestore(ctx context.Context, id, state string) 
 	return nil
 }
 
+// BreakRestores renames the restores table, so each later read of the
+// restores fails.
+func (s *rawTokenStore) BreakRestores(ctx context.Context) (err error) {
+	conn, err := openRawDB(s.path)
+	if err != nil {
+		return err
+	}
+
+	defer func() { err = errors.Join(err, conn.Close()) }()
+
+	if _, err = conn.ExecContext(ctx, `ALTER TABLE restores RENAME TO restores_broken`); err != nil {
+		return fmt.Errorf("rename restores: %w", err)
+	}
+
+	return nil
+}
+
+// HoldRestoreStart begins a transaction that writes the checking row of
+// restore id, as the start of a restore does, and keeps it open until commit
+// runs. The insert takes the write lock of the database.
+func (s *rawTokenStore) HoldRestoreStart(ctx context.Context, id string) (func() error, error) {
+	conn, err := openRawDB(s.path)
+	if err != nil {
+		return nil, err
+	}
+
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("begin: %w", err), conn.Close())
+	}
+
+	_, err = tx.ExecContext(
+		ctx,
+		`INSERT INTO restores (id, state, backup_id, started_at_ms) VALUES (?, 'checking', ?, ?)`,
+		id, "bkp-raw", rawRestoreStartMs,
+	)
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("insert held restore: %w", err), tx.Rollback(), conn.Close())
+	}
+
+	return func() error { return errors.Join(tx.Commit(), conn.Close()) }, nil
+}
+
 // TestSessionConformance runs the session store suite. Its entries carry the
 // fixed times of the suite, so every store copies a template whose install
 // ran at the install time before them: an entry the suite appends keeps its

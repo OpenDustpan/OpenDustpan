@@ -106,7 +106,19 @@ func (s *Store) RunningRestores(ctx context.Context) ([]string, error) {
 // transaction too; this check stays because only a read in the transaction
 // sees the rows at the time of the writes, and a caller can skip the
 // issuer.
+//
+// It takes the shared form of the blob delete lease lock first. Each start
+// of a restore takes the exclusive form before it writes its checking row,
+// so the read below sees every start that the lock ordered before this
+// transaction, and a later start waits until the recovery commits. Without
+// the lock, a start can commit between the read and the commit of the
+// recovery: the read under READ COMMITTED sees no restore, and the restore
+// then replaces the new person.
 func refuseDuringRestore(ctx context.Context, q *db.Queries) error {
+	if err := q.LockBlobDeleteLeaseShared(ctx, blobDeleteLockClass); err != nil {
+		return fmt.Errorf("lock the blob delete leases: %w", err)
+	}
+
 	ids, err := q.ListRunningRestoreIDs(ctx)
 	if err != nil {
 		return fmt.Errorf("select running restores: %w", err)
