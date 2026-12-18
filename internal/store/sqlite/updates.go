@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
+	"strings"
 	"time"
 
 	sqlite3 "github.com/ncruces/go-sqlite3"
@@ -867,7 +869,7 @@ func (s *Store) AppendEvents(ctx context.Context, batch stack.EventBatch, fence 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	return s.inFencedTx(ctx, fence, func(q *db.Queries) error {
+	return s.inFencedTxHandle(ctx, fence, func(tx *sql.Tx, q *db.Queries) error {
 		stackID, err := stackIDFor(ctx, q, batch.Ref)
 		if errors.Is(err, stack.ErrNotFound) {
 			return stack.ErrWrongUpdateState
@@ -881,21 +883,50 @@ func (s *Store) AppendEvents(ctx context.Context, batch stack.EventBatch, fence 
 			return err
 		}
 
-		for _, e := range batch.Events {
-			err := q.AppendEvent(ctx, db.AppendEventParams{
-				StackID:     stackID,
-				UpdateID:    batch.Update.String(),
-				Sequence:    e.Sequence,
-				TimestampMs: codec.Millis(e.Timestamp),
-				Payload:     e.Payload,
-			})
-			if err != nil {
-				return fmt.Errorf("insert event %d: %w", e.Sequence, err)
+		for chunk := range slices.Chunk(batch.Events, eventInsertRows) {
+			if err := insertEvents(ctx, tx, stackID, batch.Update.String(), chunk); err != nil {
+				return err
 			}
 		}
 
 		return nil
 	})
+}
+
+// eventInsertRows is the most rows that one insert of events holds. Each row
+// has 5 placeholders, so one statement has at most 500, far below the limit
+// of the driver.
+const eventInsertRows = 100
+
+// eventInsertColumns is the number of placeholders of one row.
+const eventInsertColumns = 5
+
+// insertEvents writes the rows of events with one statement. A row whose
+// sequence the update already has is skipped.
+func insertEvents(ctx context.Context, tx *sql.Tx, stackID, update string, events []stack.Event) error {
+	var b strings.Builder
+
+	b.WriteString("INSERT INTO update_events (stack_id, update_id, sequence, timestamp_ms, payload) VALUES ")
+
+	args := make([]any, 0, len(events)*eventInsertColumns)
+
+	for i, e := range events {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+
+		b.WriteString("(?, ?, ?, ?, ?)")
+
+		args = append(args, stackID, update, e.Sequence, codec.Millis(e.Timestamp), e.Payload)
+	}
+
+	b.WriteString(" ON CONFLICT DO NOTHING")
+
+	if _, err := statementOf(b.String()).exec(ctx, tx, args...); err != nil {
+		return fmt.Errorf("insert %d events: %w", len(events), err)
+	}
+
+	return nil
 }
 
 // ListEvents implements stack.EventStore. A stack delete is a soft delete

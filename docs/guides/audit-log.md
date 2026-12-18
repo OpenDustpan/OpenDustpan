@@ -3,6 +3,8 @@
 This guide shows how to read the audit entries of a namespace, check their chain and send a copy of each entry to a sink.
 This guide does not describe retention settings or the full catalog of events.
 
+To try the commands on your machine, see [Start a local server for these guides](local-server.md).
+
 ## What the log records
 
 Each response that gives a secret value in plain text writes one audit entry.
