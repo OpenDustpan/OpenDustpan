@@ -1,6 +1,7 @@
 package procwalk_test
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"slices"
@@ -191,13 +192,21 @@ func TestSweepHelperRefusesAnUnknownArgumentList(t *testing.T) {
 		{strings.Repeat("a", 4096)},
 	}
 
-	for _, args := range tests {
-		w := newWorld()
-		w.ppid = 1
+	// Parent 1 is the parent of mode pid1, and parent 50 is the parent of mode
+	// subreaper. Neither parent lets an unknown list signal.
+	for _, parent := range []int{1, 50} {
+		for _, args := range tests {
+			w := newWorld()
+			w.ppid = parent
 
-		code, _ := w.run(args, nil)
-		if code != 1 || len(w.signals()) != 0 {
-			t.Errorf("args %q: code = %d, signals = %v", args, code, w.signals())
+			code, _ := w.run(args, nil)
+			if code != 1 || len(w.signals()) != 0 {
+				t.Errorf("parent %d, args %q: code = %d, signals = %v", parent, args, code, w.signals())
+			}
+
+			if _, err := procwalk.CheckHelperArgs(args); !errors.Is(err, procwalk.ErrHelperArgs) {
+				t.Errorf("CheckHelperArgs(%q) = %v, want ErrHelperArgs", args, err)
+			}
 		}
 	}
 }
@@ -316,5 +325,32 @@ func TestSweepHelperRefusesABadStat(t *testing.T) {
 		if code != 1 {
 			t.Errorf("stat %q: code = %d", bad, code)
 		}
+	}
+}
+
+// TestSweepHelperFailsOnAnUnreadableStat gives a stat file that the helper
+// cannot read for a reason other than the end of the process. The helper
+// cannot see every process, so it fails closed before any signal.
+//
+// Removal test: skip the process on the read error, and the helper exits 0.
+func TestSweepHelperFailsOnAnUnreadableStat(t *testing.T) {
+	t.Parallel()
+
+	w := newWorld()
+	sys := w.sys()
+	read := sys.ReadFile
+	sys.ReadFile = func(name string) ([]byte, error) {
+		if name == "77/stat" {
+			return nil, fs.ErrPermission
+		}
+
+		return read(name)
+	}
+
+	var stderr strings.Builder
+
+	code := procwalk.HelperMain([]string{"subreaper"}, &stderr, &procwalk.HelperIO{Environ: nil, Sys: sys})
+	if code != 1 || len(w.signals()) != 0 || !strings.Contains(stderr.String(), "cannot read /proc") {
+		t.Fatalf("code = %d, signals = %v, stderr = %q", code, w.signals(), stderr.String())
 	}
 }

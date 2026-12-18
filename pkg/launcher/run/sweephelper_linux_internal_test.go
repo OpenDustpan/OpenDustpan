@@ -4,6 +4,7 @@ package run
 
 import (
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -95,5 +96,44 @@ func TestHelperRunnerIgnoresAReplacedCopy(t *testing.T) {
 
 	if _, err := os.Stat(marker); err == nil {
 		t.Fatal("the script of the replaced copy ran")
+	}
+}
+
+// unreadableStatSys is the real system with a /proc that cannot read a stat
+// file.
+type unreadableStatSys struct{ *linuxSys }
+
+func (u unreadableStatSys) proc() procFiles {
+	p := u.linuxSys.proc()
+	p.ReadFile = func(string) ([]byte, error) { return nil, fs.ErrPermission }
+
+	return p
+}
+
+// TestStartSweepHelperFailsClosedOnAnUnreadableStart starts the helper with a
+// /proc that cannot read its stat file. The launcher cannot prove the helper,
+// so the start fails and gives no helper.
+//
+// Removal test: return the helper with start time 0 on the read error, and
+// the start succeeds.
+func TestStartSweepHelperFailsClosedOnAnUnreadableStart(t *testing.T) {
+	t.Parallel()
+
+	sys, err := newLinuxSys()
+	if err != nil {
+		t.Fatalf("open /proc: %v", err)
+	}
+
+	cmd := helperCmd(t.Context(), nil, "report")
+
+	h, err := startSweepHelper(cmd, unreadableStatSys{sys})
+	if err == nil || h != nil {
+		t.Fatalf("start = %+v, %v, want a failure and no helper", h, err)
+	}
+
+	// The helper ends by itself after one pass. Reap it, so that no zombie
+	// stays.
+	if _, err = cmd.Process.Wait(); err != nil {
+		t.Fatalf("reap the helper: %v", err)
 	}
 }

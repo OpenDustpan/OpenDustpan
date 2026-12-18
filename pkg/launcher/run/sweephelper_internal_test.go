@@ -4,13 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
@@ -27,6 +30,9 @@ type fakeHelper struct {
 	block chan struct{}
 	// hidden makes /proc not list the helper.
 	hidden bool
+	// replace, when not nil, changes the entry of the helper in /proc after
+	// the start, so that the scan lists another process under its number.
+	replace func(p *fakeProc)
 
 	mu    sync.Mutex
 	modes []string
@@ -36,7 +42,7 @@ type fakeHelper struct {
 func newFakeHelper(w *fakeWorld) *fakeHelper {
 	return &fakeHelper{
 		w: w, startErr: nil, exit: helperExit{Code: 0, Signal: 0}, effect: nil, block: nil, hidden: false,
-		mu: sync.Mutex{}, modes: nil, wg: sync.WaitGroup{},
+		replace: nil, mu: sync.Mutex{}, modes: nil, wg: sync.WaitGroup{},
 	}
 }
 
@@ -83,6 +89,10 @@ func (f *fakeHelper) start(_ context.Context, mode string) (*helperProc, error) 
 
 	if f.hidden {
 		delete(f.w.procs, pid)
+	}
+
+	if f.replace != nil {
+		f.replace(p)
 	}
 	f.w.mu.Unlock()
 
@@ -285,6 +295,42 @@ func TestSweepHelperHiddenFailsWithProc(t *testing.T) {
 	fh.wg.Wait()
 }
 
+// TestSweepHelperReplacedFailsWithProc gives a /proc that lists another
+// process under the number of the helper: another start time, or another
+// parent. The scan does not show the helper that the launcher started, so
+// the sweep fails with proc.
+//
+// Removal test: remove the compare of the start time and the parent in
+// checkHelperVisible, and both rows succeed.
+func TestSweepHelperReplacedFailsWithProc(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		replace func(p *fakeProc)
+	}{
+		{"another start time", func(p *fakeProc) { p.start += 1000 }},
+		{"another parent", func(p *fakeProc) { p.ppid = 999 }},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			w := newWorld(1)
+			fh := newFakeHelper(w)
+			fh.replace = tt.replace
+
+			res, err := w.pid1WithHelper(t, newClock(time.Millisecond), fh).sweep(t.Context())
+			if err == nil || res.Failure != protocol.SweepFailureProc {
+				t.Fatalf("sweep = %+v, %v, want the reason proc", res, err)
+			}
+
+			fh.wg.Wait()
+		})
+	}
+}
+
 // TestSweepRunsNoHelperForTheLauncherUser checks that a step with no step
 // user starts no helper: the runner is nil, and a sweep with no runner works.
 func TestSweepRunsNoHelperForTheLauncherUser(t *testing.T) {
@@ -440,4 +486,62 @@ func TestHelperBoundFailsTheStepWithTheReasonHelper(t *testing.T) {
 	if len(audit.failures) != 1 || audit.failures[0] != "helper" {
 		t.Fatalf("failure records = %v, want one helper", audit.failures)
 	}
+}
+
+// TestEndStepFailsClosedAtTheHelperBound runs endStep on a step command whose
+// wait does not end after the group kill: a child that it left holds the pipe
+// of its output, and the fake kill reaches nobody. The step fails with exit
+// code -1 and the reason helper, and the audit has one helper record.
+//
+// Removal test: remove the case of the bound in endStep, and the step ends
+// with exit code 0.
+func TestEndStepFailsClosedAtTheHelperBound(t *testing.T) {
+	t.Parallel()
+
+	audit := new(sweepAudit)
+	r := guardRun(t, newGuardTransport(), assignmentOf("", ""))
+	r.audit = audit
+	r.kill = func(int, syscall.Signal) error { return nil }
+	r.helperBound = 50 * time.Millisecond
+
+	var out strings.Builder
+
+	cmd := exec.CommandContext(t.Context(), "sh", "-c", "sleep 1 & exit 0")
+	cmd.Stdout = &out
+
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("pipe: %v", err)
+	}
+
+	r.closeFile(pw)
+
+	step := stepOf()
+	log := launcher.NewMasker(func([]byte) error { return nil })
+
+	res := r.endStep(t.Context(), &step, cmd, log, pr)
+	if res.exitCode != -1 || res.reason == "" {
+		t.Errorf("result = %+v, want exit code -1 and a reason", res)
+	}
+
+	if r.sweepFailure != protocol.SweepFailureHelper {
+		t.Errorf("sweepFailure = %q, want helper", r.sweepFailure)
+	}
+
+	audit.smu.Lock()
+	failures := slices.Clone(audit.failures)
+	audit.smu.Unlock()
+
+	if len(failures) != 1 || failures[0] != "helper" {
+		t.Errorf("failure records = %v, want one helper", failures)
+	}
+
+	// The goroutine of the wait ends when the child ends: wait for it, so
+	// that the goroutine check passes.
+	timer := time.NewTimer(1500 * time.Millisecond)
+	<-timer.C
 }
