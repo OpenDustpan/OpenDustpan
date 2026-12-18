@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -48,7 +47,7 @@ func TestStateAtConflictMapsUnavailable(t *testing.T) {
 
 	s := open(t, baseURL(t))
 	ctx := t.Context()
-	at := time.Now()
+	at := conformanceInstallTime()
 	for _, code := range []string{"40P01", "40001"} {
 		for _, begin := range []bool{true, false} {
 			var fault pgconn.PgError

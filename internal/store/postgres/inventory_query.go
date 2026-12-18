@@ -162,10 +162,13 @@ func unitPageQuery(q inventory.UnitQuery) (string, []any) {
 		b.WriteString(`i.namespace = $1 AND i.unit_id COLLATE "C" > $2`)
 	}
 
+	// Defense in depth: the first label and the returned labels are scoped
+	// separately. A damaged row must not satisfy a later filter by unit ID alone.
 	for _, l := range labels {
 		args = append(args, l.Key, l.Value)
 		fmt.Fprintf(&b, ` AND EXISTS (SELECT 1 FROM inventory_labels AS lb
-    WHERE lb.unit_id = i.unit_id AND lb.label_key = $%d AND lb.label_value = $%d)`, len(args)-1, len(args))
+    WHERE lb.unit_id = i.unit_id AND lb.namespace = i.namespace
+      AND lb.label_key = $%d AND lb.label_value = $%d)`, len(args)-1, len(args))
 	}
 
 	if q.RestrictUnits {
