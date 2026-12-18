@@ -7,9 +7,10 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"opendustpan.org/opendustpan/pkg/session"
 	"strings"
 	"time"
+
+	"opendustpan.org/opendustpan/pkg/session"
 )
 
 // The seal of a cookie or a nonce. A sealed value is
@@ -91,7 +92,12 @@ func (r *Ring) seal(ctx context.Context, kind string, v any, extra ...string) (s
 	}
 
 	if len(plain) > session.MaxCookiePlaintext {
-		return "", fmt.Errorf("%w: the %s value is longer than %d bytes", session.ErrInvalid, kind, session.MaxCookiePlaintext)
+		return "", fmt.Errorf(
+			"%w: the %s value is longer than %d bytes",
+			session.ErrInvalid,
+			kind,
+			session.MaxCookiePlaintext,
+		)
 	}
 
 	k, err := r.sealingKey(ctx)
@@ -231,11 +237,20 @@ func (w wireClaims) claims() (session.Claims, error) {
 	}
 
 	return session.Claims{
-		SignInAt: timeOfWire(w.SignInAt), AuthTime: timeOfWire(w.AuthTime), MFAAt: timeOfWire(w.MFAAt),
-		FreshAt: timeOfWire(w.FreshAt), IdleDeadline: timeOfWire(w.IdleDeadline),
-		AbsoluteDeadline: timeOfWire(w.AbsoluteDeadline), PrincipalID: w.PrincipalID, SignInID: w.SignInID,
-		Provider: w.Provider, FreshKind: session.FreshKind(w.FreshKind), Restriction: session.Restriction(w.Restriction),
-		Generation: w.Generation, RefreshKey: refresh, CSRF: session.CSRF(csrf),
+		SignInAt:         timeOfWire(w.SignInAt),
+		AuthTime:         timeOfWire(w.AuthTime),
+		MFAAt:            timeOfWire(w.MFAAt),
+		FreshAt:          timeOfWire(w.FreshAt),
+		IdleDeadline:     timeOfWire(w.IdleDeadline),
+		AbsoluteDeadline: timeOfWire(w.AbsoluteDeadline),
+		PrincipalID:      w.PrincipalID,
+		SignInID:         w.SignInID,
+		Provider:         w.Provider,
+		FreshKind:        session.FreshKind(w.FreshKind),
+		Restriction:      session.Restriction(w.Restriction),
+		Generation:       w.Generation,
+		RefreshKey:       refresh,
+		CSRF:             session.CSRF(csrf),
 	}, nil
 }
 
@@ -301,7 +316,11 @@ type RingSealer struct {
 // not after the time of issue, or that is more than AccessLifetime after it.
 func (s RingSealer) SealAccess(ctx context.Context, c session.AccessClaims) (string, error) {
 	if c.IssuedAt.IsZero() || !c.ExpiresAt.After(c.IssuedAt) || c.ExpiresAt.Sub(c.IssuedAt) > session.AccessLifetime {
-		return "", fmt.Errorf("%w: an access cookie expires after its issue and within %s", session.ErrInvalid, session.AccessLifetime)
+		return "", fmt.Errorf(
+			"%w: an access cookie expires after its issue and within %s",
+			session.ErrInvalid,
+			session.AccessLifetime,
+		)
 	}
 
 	return s.r.seal(ctx, session.AccessCookie, wireAccess{
@@ -385,7 +404,11 @@ func (s RingSealer) SealForge(ctx context.Context, c session.ForgeClaims) (strin
 }
 
 // OpenForge implements Sealer.
-func (s RingSealer) OpenForge(ctx context.Context, raw, connectionID string, now time.Time) (session.ForgeClaims, error) {
+func (s RingSealer) OpenForge(
+	ctx context.Context,
+	raw, connectionID string,
+	now time.Time,
+) (session.ForgeClaims, error) {
 	var w wireForge
 
 	var none session.ForgeClaims

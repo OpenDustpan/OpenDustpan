@@ -1,9 +1,9 @@
 package sqlite_test
 
 import (
-	"opendustpan.org/opendustpan/internal/sessionkeysvc/sessionkeytest"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/sessionkeysvc/sessionkeytest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob/fs"
 	"opendustpan.org/opendustpan/pkg/installation"

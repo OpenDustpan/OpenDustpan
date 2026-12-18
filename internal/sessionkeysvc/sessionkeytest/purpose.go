@@ -7,13 +7,13 @@ import (
 	"fmt"
 	"go/ast"
 	"log/slog"
-	"opendustpan.org/opendustpan/internal/sessionkeysvc"
 	"reflect"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/sessionkeysvc"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
@@ -272,7 +272,9 @@ func purposeThePurposeKeysDifferFromEachOtherAndFromTheVersion(t *testing.T, h R
 
 	// The MAC of the planted version itself, with the input of the
 	// purpose, must differ from the MAC of the purpose key.
-	raw := p.rawMAC(append([]byte(sessionkeysvc.PurposePluginDownloadURL().String()+"\x00"+p.ID+"\x00"), purposePayload()...))
+	raw := p.rawMAC(
+		append([]byte(sessionkeysvc.PurposePluginDownloadURL().String()+"\x00"+p.ID+"\x00"), purposePayload()...),
+	)
 	if bytes.Equal(raw, k.MAC(purposePayload())) {
 		t.Fatal("the purpose key equals its version")
 	}
@@ -370,7 +372,9 @@ func purposeAKeyIsRedactedInEachFormat(t *testing.T, h RingHarness) {
 	var buf bytes.Buffer
 	slog.New(slog.NewJSONHandler(&buf, nil)).Info("key", slog.Any("key", k))
 
-	wantLog := `"key":{"purpose":"` + sessionkeysvc.PurposePluginDownloadURL().String() + `","key_id":"` + k.KeyID() + `"}`
+	wantLog := `"key":{"purpose":"` + sessionkeysvc.PurposePluginDownloadURL().
+		String() +
+		`","key_id":"` + k.KeyID() + `"}`
 	if !strings.Contains(buf.String(), wantLog) {
 		t.Fatalf("slog of a purpose key = %s, want %s", buf.String(), wantLog)
 	}

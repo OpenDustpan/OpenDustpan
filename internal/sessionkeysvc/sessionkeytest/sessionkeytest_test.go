@@ -31,7 +31,10 @@ func TestKeySuites(t *testing.T) {
 
 			s := sessionkeytest.NewMemKeyStore()
 
-			return sessionkeytest.KeyStoreHarness{Store: s, Entries: func(*testing.T) []audit.Entry { return s.Entries() }}
+			return sessionkeytest.KeyStoreHarness{
+				Store:   s,
+				Entries: func(*testing.T) []audit.Entry { return s.Entries() },
+			}
 		})
 	})
 }

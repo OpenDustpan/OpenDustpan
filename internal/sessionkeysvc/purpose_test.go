@@ -6,11 +6,11 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"fmt"
-	"opendustpan.org/opendustpan/internal/sessionkeysvc"
-	"opendustpan.org/opendustpan/internal/sessionkeysvc/sessionkeytest"
 	"strings"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/sessionkeysvc"
+	"opendustpan.org/opendustpan/internal/sessionkeysvc/sessionkeytest"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
