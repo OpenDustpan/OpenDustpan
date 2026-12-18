@@ -327,6 +327,7 @@ const pkg/backup.TableProfileOpenSessions untyped string = "profile_open_session
 const pkg/backup.TableRestores untyped string = "restores"
 const pkg/backup.TableRoles untyped string = "roles"
 const pkg/backup.TableSessionGenerations untyped string = "principal_session_generations"
+const pkg/backup.TableSessionKeys untyped string = "session_keys"
 const pkg/backup.TableSessionPolicy untyped string = "session_policy"
 const pkg/backup.TableSessions untyped string = "sessions"
 const pkg/backup.TableSignInFailures untyped string = "sign_in_failures"
@@ -2053,6 +2054,7 @@ const pkg/session.ChangeSessionsEnded untyped string = "sessionsEnded"
 const pkg/session.DefaultBreakGlassMaxLength time.Duration = 3600000000000
 const pkg/session.DefaultIdle time.Duration = 900000000000
 const pkg/session.DefaultKeyRotation time.Duration = 2592000000000000
+const pkg/session.DefaultKeyRotationDays untyped int = 30
 const pkg/session.DefaultMaxLength time.Duration = 43200000000000
 const pkg/session.DefaultTokenFreshness time.Duration = 900000000000
 const pkg/session.DevProviderID untyped string = "dev"
@@ -2081,6 +2083,7 @@ const pkg/session.MaxBreakGlassMaxLength time.Duration = 43200000000000
 const pkg/session.MaxCookiePlaintext untyped int = 2048
 const pkg/session.MaxCookieValue untyped int = 4096
 const pkg/session.MaxForgeCookies untyped int = 4
+const pkg/session.MaxKeyRotationDays untyped int = 30
 const pkg/session.MaxLengthBound time.Duration = 604800000000000
 const pkg/session.MaxProof untyped int = 2048
 const pkg/session.MaxProviderIDLength untyped int = 256
@@ -2098,6 +2101,7 @@ const pkg/session.MethodPasskey pkg/session.MethodKind = "passkey"
 const pkg/session.MethodSAML pkg/session.MethodKind = "saml"
 const pkg/session.MinBreakGlassMaxLength time.Duration = 300000000000
 const pkg/session.MinIdle time.Duration = 300000000000
+const pkg/session.MinKeyRotationDays untyped int = 1
 const pkg/session.MinTokenFreshness time.Duration = 60000000000
 const pkg/session.ModeCAS pkg/session.ProviderMode = "cas"
 const pkg/session.ModeHeader pkg/session.ProviderMode = "header"
@@ -2129,9 +2133,11 @@ const pkg/session.RefusalSubject pkg/session.Refusal = "subject"
 const pkg/session.RequestLifetime time.Duration = 600000000000
 const pkg/session.RestrictionEnrollOnly pkg/session.Restriction = "enroll-only"
 const pkg/session.RestrictionNone pkg/session.Restriction = ""
+const pkg/session.RingStaleAfter time.Duration = 300000000000
 const pkg/session.SecretLength int = 48
 const pkg/session.SecretPrefix untyped string = "odps_"
 const pkg/session.SettingBreakGlassMaxLength untyped string = "session.breakGlassMaxLength"
+const pkg/session.SettingKeyRotationDays untyped string = "session.keyRotationDays"
 const pkg/session.SignInIDPrefix untyped string = "sin-"
 const pkg/session.SignInRequestCookie untyped string = "__Host-dustpan_signin"
 const pkg/session.SignOutRoute untyped string = "/api/server/session/sign-out"
@@ -3790,6 +3796,7 @@ func (pkg/session.Secret).String() string
 func (pkg/session.Session).StatusAt(now time.Time, l pkg/session.Limits) pkg/session.Status
 func (pkg/session.Session).Validate() error
 func (pkg/session.TicketDigest).String() string
+func (pkg/session.WrappedKey).Validate() error
 func (pkg/setting.Declaration).CheckValue(value string) error
 func (pkg/setting.Declaration).Validate() error
 func (pkg/setting.NoStatic).Lookup(string) (pkg/setting.StaticValue, bool)
@@ -4995,6 +5002,7 @@ func pkg/session.DigestOfTicket(ticket string) pkg/session.TicketDigest
 func pkg/session.FullRef(principalID string, id string) string
 func pkg/session.IsDisplayText(s string) bool
 func pkg/session.IsSafeText(s string) bool
+func pkg/session.KeyRotationSettingDeclarations() []pkg/setting.Declaration
 func pkg/session.LoopbackHost(host string) bool
 func pkg/session.NewForgeToken(v string) pkg/session.ForgeToken
 func pkg/session.NewID() string
@@ -5009,14 +5017,17 @@ func pkg/session.NormalizeEndpoint(raw string) string
 func pkg/session.NormalizeIssuer(issuer string) string
 func pkg/session.ParseBreakGlassMaxLength(value string) (time.Duration, error)
 func pkg/session.ParseDigest(s string) (pkg/session.Digest, error)
+func pkg/session.ParseKeyRotationDays(value string) (int, error)
 func pkg/session.ParseSecret(raw string) (pkg/session.Secret, error)
 func pkg/session.ProviderRef(id string) string
 func pkg/session.Ref(id string) string
 func pkg/session.SecretScope(id string) string
 func pkg/session.SettingDeclarations() []pkg/setting.Declaration
+func pkg/session.SortKeys(ks []pkg/session.WrappedKey)
 func pkg/session.SubjectPrefix(id string) string
 func pkg/session.ValidBumpCause(c pkg/session.BumpCause) error
 func pkg/session.ValidEndReason(r pkg/session.EndReason) error
+func pkg/session.ValidKeyID(id string) error
 func pkg/session.ValidProviderID(id string) bool
 func pkg/session.ValidReturnPath(p string) bool
 func pkg/session.ValidTokenFreshness(d time.Duration) error
@@ -5028,15 +5039,12 @@ func pkg/session/sessiontest.Run(t *testing.T, newStore pkg/session/sessiontest.
 func pkg/session/sessiontest.RunAlertStore(t *testing.T, newHarness pkg/session/sessiontest.AlertFactory)
 func pkg/session/sessiontest.RunCookieSessions(t *testing.T, _ func(t *testing.T) pkg/session.CookieSessions)
 func pkg/session/sessiontest.RunFresh(t *testing.T, newPair pkg/session/sessiontest.PairFactory)
-func pkg/session/sessiontest.RunKeyStore(t *testing.T, _ func(t *testing.T) pkg/session.KeyStore)
 func pkg/session/sessiontest.RunNoSessionAtRest(t *testing.T, _ func(t *testing.T) pkg/session.CookieSessions)
 func pkg/session/sessiontest.RunPasswordMethod(t *testing.T, factory func(t *testing.T) pkg/session/sessiontest.PasswordFixture)
 func pkg/session/sessiontest.RunPrincipalStateStore(t *testing.T, newStore pkg/session/sessiontest.StateFactory)
 func pkg/session/sessiontest.RunProofVerifier(t *testing.T, _ func(t *testing.T) pkg/session.ProofVerifier)
 func pkg/session/sessiontest.RunRedirectMethod(t *testing.T, factory func(t *testing.T) pkg/session/sessiontest.RedirectFixture)
 func pkg/session/sessiontest.RunRequestMethod(t *testing.T, factory func(t *testing.T) pkg/session/sessiontest.RequestFixture)
-func pkg/session/sessiontest.RunSealer(t *testing.T, _ func(t *testing.T) pkg/session.Sealer)
-func pkg/session/sessiontest.RunStateSealer(t *testing.T, _ func(t *testing.T) pkg/session/sessiontest.Sealers)
 func pkg/session/sessiontest.RunTicketStore(t *testing.T, factory func(t *testing.T) pkg/session/sessiontest.TicketStoreHarness)
 func pkg/session/sessiontest.RunUsedTickets(t *testing.T, factory func(t *testing.T) pkg/session/sessiontest.TicketsFixture)
 func pkg/setting.Change(ctx context.Context, tx pkg/setting.Tx, scope pkg/setting.Scope, in pkg/setting.ChangeInput) (pkg/setting.Result, error)
@@ -5187,6 +5195,7 @@ func pkg/store/storetest.RunRemovalBackup(t *testing.T, newStore pkg/store/store
 func pkg/store/storetest.RunRestore(t *testing.T, newStore pkg/store/storetest.RestoreFactory)
 func pkg/store/storetest.RunRevocations(t *testing.T, newStore pkg/store/storetest.RevocationFactory)
 func pkg/store/storetest.RunSchema(t *testing.T, newStore pkg/store/storetest.SchemaFactory)
+func pkg/store/storetest.RunSessionKeyBackup(t *testing.T, newRig pkg/store/storetest.ItemKeyBackupFactory)
 func pkg/store/storetest.RunShared(t *testing.T, newPair pkg/store/storetest.PairFactory)
 func pkg/store/storetest.RunSharedLimits(t *testing.T, newShared pkg/store/storetest.SharedLimitsFactory)
 func pkg/store/storetest.RunSignInFailures(t *testing.T, newHarness pkg/store/storetest.SignInFailureFactory)
@@ -7140,7 +7149,6 @@ type pkg/session/sessiontest.PasswordFixture struct{Method pkg/session.PasswordM
 type pkg/session/sessiontest.RedirectFixture struct{Method pkg/session.RedirectMethod; Answer func(t *testing.T, r pkg/session.Redirect, p pkg/session/sessiontest.TestPerson) pkg/session.Callback; Broken func(t *testing.T, r pkg/session.Redirect, p pkg/session/sessiontest.TestPerson) pkg/session.Callback; AsksFresh func(t *testing.T, r pkg/session.Redirect) bool; Stop func(t *testing.T); Disable func(t *testing.T); Now func() time.Time; ProviderID string; AuthTime bool; Groups bool; ReportsDisabled bool; CAS *pkg/session/sessiontest.CASFixture}
 type pkg/session/sessiontest.RequestFixture struct{Method pkg/session.RequestMethod; Facts func(t *testing.T, p pkg/session/sessiontest.TestPerson) pkg/session.RequestFacts; Disable func(t *testing.T); Stop func(t *testing.T); Hang func(t *testing.T) pkg/session.RequestMethod; Refused func(t *testing.T) pkg/session.RequestMethod; Now func() time.Time; JWT *pkg/session/sessiontest.RequestJWT; ProviderID string; UserHeader string; SecretHeader string; UntrustedPeer net/netip.Addr; ClientProxyPeer net/netip.Addr; Groups bool}
 type pkg/session/sessiontest.RequestJWT struct{Header func() map[string]any; Claims func(p pkg/session/sessiontest.TestPerson) map[string]any; Sign func(t *testing.T, header map[string]any, claims map[string]any) string; SignOther func(t *testing.T, header map[string]any, claims map[string]any) string; KeyRequests func() []string; PublicKeys [][]byte; SignerMember string; Audience bool; KeyIDInURL bool; HeaderClaims bool}
-type pkg/session/sessiontest.Sealers struct{Cookies pkg/session.Sealer; State pkg/session.StateSealer}
 type pkg/session/sessiontest.StateFactory func(t *testing.T) pkg/session/sessiontest.StateStore
 type pkg/session/sessiontest.StateStore interface{pkg/session/sessiontest.Store; pkg/session.PrincipalStateStore; pkg/session/sessiontest.auditLister}
 type pkg/session/sessiontest.Store interface{pkg/session.Store; pkg/session.PolicyStore; pkg/session.ProviderStore; pkg/session.ProviderConfigStore; pkg/session.ProviderSessionStore; pkg/principal.RecordStore; pkg/accesstoken.Store}
@@ -8295,12 +8303,14 @@ var pkg/session.ErrIssuer error
 var pkg/session.ErrIssuerChanged error
 var pkg/session.ErrKeyNotFound error
 var pkg/session.ErrKeyRetired error
+var pkg/session.ErrKeyRotationDays error
 var pkg/session.ErrMethodAnswer error
 var pkg/session.ErrMethodInput error
 var pkg/session.ErrMethodRejected error
 var pkg/session.ErrMethodUnavailable error
 var pkg/session.ErrMissingDependency error
 var pkg/session.ErrNoAssertion error
+var pkg/session.ErrNoSealingKey error
 var pkg/session.ErrNonceStale error
 var pkg/session.ErrNotFound error
 var pkg/session.ErrPrincipalDisabled error
@@ -8317,8 +8327,11 @@ var pkg/session.ErrProviderExists error
 var pkg/session.ErrProviderInUse error
 var pkg/session.ErrProviderNotFound error
 var pkg/session.ErrProviderStatic error
+var pkg/session.ErrPurposeKeyUnknown error
+var pkg/session.ErrPurposeMAC error
 var pkg/session.ErrReplay error
 var pkg/session.ErrRequestBinding error
+var pkg/session.ErrRingStale error
 var pkg/session.ErrSubjectDisabled error
 var pkg/session.ErrUnauthenticated error
 var pkg/session.ErrUntrustedSource error

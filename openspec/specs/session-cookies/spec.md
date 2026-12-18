@@ -1,4 +1,9 @@
-## ADDED Requirements
+# session-cookies Specification
+
+## Purpose
+The server seals the cookies of a console session with a ring of session keys. It rotates and retires each key version, keeps no version in a backup, and derives the purpose keys of other features from the ring.
+
+## Requirements
 
 ### Requirement: The server keeps a ring of session keys
 
@@ -27,6 +32,10 @@ The server SHALL keep each session key version random, wrapped by the key-encryp
 #### Scenario: Two replicas over one store
 - **WHEN** two replicas share one store and one of them adds a version
 - **THEN** each replica opens the cookies of the other, and neither seals with the new version before its `SealsFrom`
+
+#### Scenario: Two replicas add at the same time
+- **WHEN** two replicas add a version at the same time
+- **THEN** both versions are stored, each replica names the one created last as the newest, and the other one seals at most until the newest seals
 
 #### Scenario: Retire all
 - **WHEN** an administrator with `server:manage-sign-in`, a reason and the fresh step that the policy requires rotates with `retireAll`
@@ -70,7 +79,7 @@ The ring SHALL give, for a declared purpose, a signing key from the version that
 
 #### Scenario: Seal-to-retire gap
 - **WHEN** a consumer reads `SealToRetire` of the port
-- **THEN** it gets 7 days (`session.MaxLengthBound`), the same value as `rotation.sealToRetireSeconds` of `GET /api/server/session-keys`
+- **THEN** it gets 7 days (`session.MaxLengthBound`), the same value as `rotation.sealToRetireSeconds` of `GET /api/dustpan/v1/session-keys`
 
 #### Scenario: Zero purpose
 - **WHEN** a caller asks for a key with the zero `Purpose`
@@ -86,10 +95,10 @@ The ring SHALL give, for a declared purpose, a signing key from the version that
 
 ### Requirement: The purposes are a closed set and keys stay in the package
 
-Only `pkg/session` SHALL declare a purpose, and no purpose label SHALL be a cookie name or `dpop-nonce`. No method SHALL return the bytes of a version or of a purpose key.
+Only `internal/sessionkeysvc` SHALL declare a purpose, and no purpose label SHALL be a cookie name or `dpop-nonce`. No method SHALL return the bytes of a version or of a purpose key.
 
 #### Scenario: Labels of the declared purposes
-- **WHEN** the test reads `session.Purposes()`
+- **WHEN** the test reads `sessionkeysvc.Purposes()`
 - **THEN** it gets `opendustpan plugin-download-url v1` only, each label matches `^opendustpan [a-z][a-z0-9-]{2,40} v[1-9][0-9]*$`, and none is a cookie name or `dpop-nonce`
 
 ### Requirement: A session value and a URL token never stand for each other
@@ -122,16 +131,15 @@ A version that the next version superseded SHALL retire after the longest maximu
 
 ### Requirement: The API shows the ring and its effective rotation values
 
-`GET /api/server/session-keys` SHALL show, to a holder of `server:manage-sign-in`, each version that is not retired with its key ID, state and times, the effective rotation values of the API contract in `design.md`, and the declared purpose labels. No answer SHALL hold a key, a wrapped key or a wrapper ID.
+`GET /api/dustpan/v1/session-keys` SHALL show, to a holder of `server:manage-sign-in`, each version that is not retired with its key ID, state and times, the effective rotation values of the API contract in `design.md`, and the declared purpose labels. No answer SHALL hold a key, a wrapped key or a wrapper ID.
 
 #### Scenario: Read the ring
-- **WHEN** a holder of `server:manage-sign-in` reads `GET /api/server/session-keys`
+- **WHEN** a holder of `server:manage-sign-in` reads `GET /api/dustpan/v1/session-keys`
 - **THEN** the answer is 200 with the versions, `rotation.periodDays` 30 with `periodLayer` `default` on a new installation, and the purpose `opendustpan plugin-download-url v1`
 
 #### Scenario: Read without the action
 - **WHEN** a token without `server:manage-sign-in` reads the ring
 - **THEN** the answer is 403 `access.denied`, and the server writes the denial entry
-
 
 #### Scenario: Rotate with no reason
 - **WHEN** an administrator rotates with an empty reason
@@ -167,7 +175,7 @@ When the last successful reload of a replica is more than 5 minutes old, the rin
 
 ### Requirement: The server does not start without a key-encryption key
 
-`session.NewRing` SHALL refuse a nil wrapper with `ErrInvalid`, so the server never runs without a ring.
+`sessionkeysvc.NewRing` SHALL refuse a nil wrapper with `ErrInvalid`, so the server never runs without a ring.
 
 #### Scenario: No wrapper
 - **WHEN** `NewRing` gets a nil wrapper

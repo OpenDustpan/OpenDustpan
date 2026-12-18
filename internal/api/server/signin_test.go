@@ -382,6 +382,7 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 		Gates:              gatePortOf(gates, opts.wrapGates),
 		ProxyRules:         proxyRules,
 		SessionPolicy:      policyRoutes,
+		SessionKeys:        nil,
 		InstallationKind:   "",
 		StateWriteGates:    stategate.Effective{Mode: "", Reason: "", Checked: nil, Unchecked: nil},
 		SignIn:             signIn,
@@ -1326,6 +1327,7 @@ func TestSignInProviderDown(t *testing.T) {
 		IPAllowlists:       nil,
 		Gates:              nil,
 		SessionPolicy:      policies,
+		SessionKeys:        nil,
 		InstallationKind:   "",
 		StateWriteGates:    stategate.Effective{Mode: "", Reason: "", Checked: nil, Unchecked: nil},
 		SignIn: &apiserver.SignIn{

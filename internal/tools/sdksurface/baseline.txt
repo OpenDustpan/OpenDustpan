@@ -897,7 +897,6 @@ pkg/session/sessiontest: PasswordFixture is not reachable
 pkg/session/sessiontest: RedirectFixture is not reachable
 pkg/session/sessiontest: RequestFixture is not reachable
 pkg/session/sessiontest: RequestJWT is not reachable
-pkg/session/sessiontest: Sealers is not reachable
 pkg/session/sessiontest: StateFactory is not reachable
 pkg/session/sessiontest: StateStore is not reachable
 pkg/session/sessiontest: Store is not reachable

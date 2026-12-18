@@ -402,6 +402,7 @@ const (
 	ErrorCodeServerRouteNotFound                   ErrorCode = "server.route-not-found"
 	ErrorCodeSessionCsrf                           ErrorCode = "session.csrf"
 	ErrorCodeSessionOtherSite                      ErrorCode = "session.other-site"
+	ErrorCodeSessionReasonRequired                 ErrorCode = "session.reason-required"
 	ErrorCodeSettingsKeyUnknown                    ErrorCode = "settings.key-unknown"
 	ErrorCodeSettingsLocked                        ErrorCode = "settings.locked"
 	ErrorCodeSettingsPatchInvalid                  ErrorCode = "settings.patch-invalid"
