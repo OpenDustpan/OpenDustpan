@@ -178,6 +178,9 @@ type backendConfig struct {
 	// signIn turns on the console sign-in through a test OpenID provider
 	// when it is not nil.
 	signIn *binarySignIn
+	// ldap turns on the LDAP provider LDAPTLSProvider of the flags when it is
+	// not nil.
+	ldap *binaryLDAP
 	// publicURL passes --public-url with this value when it is set and signIn
 	// is nil, so the provider registry of an OpenTofu run answers on the
 	// host of the recording proxy. The sign-in passes its own public URL.
@@ -587,6 +590,8 @@ func serveArgs(cfg backendConfig, port string) []string {
 
 	args = append(args, cfg.auditSinks.args()...)
 
+	args = append(args, cfg.ldap.args()...)
+
 	return append(args, cfg.signIn.args()...)
 }
 
@@ -719,6 +724,7 @@ func spawnBinaryBackend(ctx context.Context, cfg backendConfig, port string) (*e
 	cmd.Env = append(backendServeEnv(cfg.tokens, cfg.dbURL), cfg.signIn.env()...)
 	cmd.Env = append(cmd.Env, journalingServeEnv(cfg)...)
 	cmd.Env = append(cmd.Env, cfg.auditSinks.env()...)
+	cmd.Env = append(cmd.Env, cfg.ldap.env()...)
 
 	var out lockedBuffer
 
@@ -829,6 +835,7 @@ func (e *Env) MigrateDatabase(ctx context.Context, tb testing.TB, dbURL string) 
 	cfg := backendConfig{
 		disableJournaling: false,
 		signIn:            nil,
+		ldap:              nil,
 		bin:               e.binPath,
 		dbURL:             dbURL,
 		blobDir:           blobDir,
@@ -1177,6 +1184,10 @@ func binarySignInSetup(tb testing.TB, in envInput, proxy *recordingProxy, cfg *b
 	s := newSignInSetup(tb, proxy.publicURL(), nil)
 	cfg.signIn = writeBinarySignIn(tb, in.dir, s, in.signInSecretInVariable)
 
+	if in.ldap != nil {
+		cfg.ldap = writeBinaryLDAP(tb, in.dir, in.ldap)
+	}
+
 	return s
 }
 
@@ -1342,6 +1353,7 @@ func binaryBackendConfig(in envInput, bin, dbURL string, setup blobSetup, cert b
 		auditChain:        "",
 		components:        "",
 		signIn:            nil,
+		ldap:              nil,
 		publicURL:         "",
 		auditSinks:        nil,
 	}

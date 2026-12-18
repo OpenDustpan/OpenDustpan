@@ -12,6 +12,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"math/big"
 	"net"
@@ -163,18 +164,42 @@ func Start(tb testing.TB) *Server {
 // TLS configuration and a fresh certificate for LDAPS and StartTLS.
 func StartWithTLS(tb testing.TB, peer *tls.Config) *Server {
 	tb.Helper()
-	cert, pool := newCertificate(tb)
+
+	return startDirectory(tb, peer, net.ParseIP("127.0.0.1"))
+}
+
+// StartOn starts a directory on the address ip, with a new certificate
+// authority whose certificate also names ip, and stops it when the test
+// ends. A test uses it for a server process that refuses a directory on the
+// loopback.
+func StartOn(tb testing.TB, ip net.IP) *Server {
+	tb.Helper()
+
+	if ip == nil || ip.IsUnspecified() {
+		tb.Fatalf("ldaptest: StartOn needs one address, got %v", ip)
+	}
+
+	return startDirectory(tb, &tls.Config{MinVersion: tls.VersionTLS12}, ip)
+}
+
+// startDirectory starts a directory on ip with a copy of peer and a fresh
+// certificate for LDAPS and StartTLS.
+func startDirectory(tb testing.TB, peer *tls.Config, ip net.IP) *Server {
+	tb.Helper()
+	cert, pool := newCertificate(tb, ip)
 	tlsCfg := peer.Clone()
 	tlsCfg.Certificates = []tls.Certificate{cert}
 
 	var lc net.ListenConfig
 
-	tlsLn, err := lc.Listen(tb.Context(), "tcp", "127.0.0.1:0")
+	addr := net.JoinHostPort(ip.String(), "0")
+
+	tlsLn, err := lc.Listen(tb.Context(), "tcp", addr)
 	if err != nil {
 		tb.Fatalf("listen: %v", err)
 	}
 
-	plainLn, err := lc.Listen(tb.Context(), "tcp", "127.0.0.1:0")
+	plainLn, err := lc.Listen(tb.Context(), "tcp", addr)
 	if err != nil {
 		tb.Fatalf("listen: %v", err)
 	}
@@ -216,9 +241,9 @@ func StartWithTLS(tb testing.TB, peer *tls.Config) *Server {
 	return s
 }
 
-// newCertificate returns a self-signed certificate for 127.0.0.1, ::1 and
-// localhost, and a pool that trusts it.
-func newCertificate(tb testing.TB) (tls.Certificate, *x509.CertPool) {
+// newCertificate returns a self-signed certificate for 127.0.0.1, ::1,
+// localhost and ip, and a pool that trusts it.
+func newCertificate(tb testing.TB, ip net.IP) (tls.Certificate, *x509.CertPool) {
 	tb.Helper()
 
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -240,6 +265,9 @@ func newCertificate(tb testing.TB) (tls.Certificate, *x509.CertPool) {
 	tmpl.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
 	tmpl.DNSNames = []string{"localhost"}
 	tmpl.IPAddresses = []net.IP{net.ParseIP("127.0.0.1"), net.IPv6loopback}
+	if !ip.IsLoopback() {
+		tmpl.IPAddresses = append(tmpl.IPAddresses, ip)
+	}
 
 	der, err := x509.CreateCertificate(rand.Reader, &tmpl, &tmpl, &key.PublicKey, key)
 	if err != nil {
@@ -288,6 +316,12 @@ func (s *Server) PlainNameURL() string {
 // directory makes a new random password when it starts.
 func (s *Server) ServicePassword() string {
 	return s.servicePassword
+}
+
+// CertificatePEM returns the certificate of the directory in PEM form, for a
+// CA file of a server process. The certificate is its own authority.
+func (s *Server) CertificatePEM() []byte {
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Headers: nil, Bytes: s.tlsCfg.Certificates[0].Leaf.Raw})
 }
 
 // CertPool returns a pool that trusts the certificate of the directory.
