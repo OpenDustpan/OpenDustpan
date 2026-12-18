@@ -84,6 +84,9 @@ type ManagerConfig struct {
 	Savers     SaverCheck
 	Units      Units
 	Fences     Fences
+	// Limits reads the live trigger limits and counts for the check before
+	// the write.
+	Limits LimitReader
 	// Now is the clock, and time.Now when nil.
 	Now func() time.Time
 	// NewID makes the ID of a new trigger, and IDPrefix with random letters
@@ -101,6 +104,7 @@ type Manager struct {
 	savers     SaverCheck
 	units      Units
 	fences     Fences
+	limits     LimitReader
 	now        func() time.Time
 	newID      func() ID
 }
@@ -109,14 +113,14 @@ type Manager struct {
 // a required port is nil.
 func NewManager(cfg ManagerConfig) (*Manager, error) {
 	if cfg.Store == nil || cfg.Dispatcher == nil || cfg.Authorizer == nil || cfg.Savers == nil || cfg.Units == nil ||
-		cfg.Fences == nil {
-		return nil, fmt.Errorf("%w: a manager needs a store, a dispatcher, an authorizer, a saver check, units "+
-			"and fences", ErrInvalid)
+		cfg.Fences == nil || cfg.Limits == nil {
+		return nil, fmt.Errorf("%w: a manager needs a store, a dispatcher, an authorizer, a saver check, units, "+
+			"fences and a limit reader", ErrInvalid)
 	}
 
 	m := &Manager{
 		store: cfg.Store, dispatcher: cfg.Dispatcher, authorizer: cfg.Authorizer, savers: cfg.Savers,
-		units: cfg.Units, fences: cfg.Fences, now: cfg.Now, newID: cfg.NewID,
+		units: cfg.Units, fences: cfg.Fences, limits: cfg.Limits, now: cfg.Now, newID: cfg.NewID,
 	}
 
 	if m.now == nil {
@@ -140,10 +144,13 @@ func NewManager(cfg ManagerConfig) (*Manager, error) {
 //     trigger);
 //   - ErrInvalid for a value that fails validation;
 //   - ErrCycle (a *CycleError with the names of the units) for a loop;
+//   - a *LimitError when the save would exceed a trigger limit;
 //   - the errors of Store.Put.
 func (m *Manager) Create(ctx context.Context, caller identity.Principal, info RequestInfo, in SaveInput,
 ) (Trigger, error) {
-	return m.save(ctx, &saveCall{caller: caller, info: info, id: m.newID(), in: in, reason: "save trigger"})
+	return m.save(ctx, &saveCall{
+		caller: caller, info: info, id: m.newID(), in: in, old: nil, reason: "save trigger",
+	})
 }
 
 // SaverOK reports whether the last saver of t still holds the actions of a
@@ -180,7 +187,7 @@ func (m *Manager) Replace(
 		return Trigger{}, err
 	}
 
-	return m.save(ctx, &saveCall{caller: caller, info: info, id: id, in: in, reason: "replace trigger"})
+	return m.save(ctx, &saveCall{caller: caller, info: info, id: id, in: in, old: &old, reason: "replace trigger"})
 }
 
 // Get returns the trigger id of the namespace ns, and the reference of its
@@ -355,6 +362,8 @@ type saveCall struct {
 	info   RequestInfo
 	id     ID
 	in     SaveInput
+	// old is the saved trigger that a replace changes, and nil for a create.
+	old    *Trigger
 	reason string
 }
 
@@ -388,6 +397,11 @@ func (m *Manager) save(ctx context.Context, c *saveCall) (Trigger, error) {
 	// example a bootstrap token with no record, would save a trigger that
 	// never starts.
 	err = m.savers.CheckSave(ctx, t)
+	if err != nil {
+		return Trigger{}, err
+	}
+
+	err = m.checkLimits(ctx, &t, c.old)
 	if err != nil {
 		return Trigger{}, err
 	}
@@ -443,6 +457,27 @@ func (m *Manager) build(ctx context.Context, c *saveCall) (Trigger, identity.Obj
 	t.Source = source
 
 	return t, obj, nil
+}
+
+// checkLimits refuses a save of t that would exceed a trigger limit, before
+// the write. old is the saved trigger that t replaces, or nil.
+//
+// Defense in depth: the HTTP adapter checks the limits before it calls the
+// manager, and Store.Put checks them in its fenced write transaction. This
+// check stays so that a caller that skips the adapter cannot pass a limit. It
+// is a pre-check: two saves at the same time can both pass it, and the check of
+// the store decides. A failed read refuses the save.
+func (m *Manager) checkLimits(ctx context.Context, t, old *Trigger) error {
+	usage, err := m.limits.LimitUsage(ctx, t.Unit, LimitSource(t))
+	if err != nil {
+		return fmt.Errorf("read trigger limits: %w", err)
+	}
+
+	if err := CheckLimits(usage, t, old); err != nil {
+		return fmt.Errorf("save trigger %s: %w", t.ID, err)
+	}
+
+	return nil
 }
 
 // checkCaller refuses a caller that cannot change or fire a trigger by kind of
