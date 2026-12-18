@@ -235,7 +235,8 @@ func checkWrapperIDs(ids []string, wrapper Wrapper) error {
 		if id != wrapper.ID() {
 			return fmt.Errorf(
 				"server refuses to start: database holds keys wrapped by %q: server holds %q: "+
-					"rewrap the database with one key-encryption key: no rewrap command exists yet: %w",
+					"set DUSTPAN_KEY_ENCRYPTION_KEY or DUSTPAN_KEY_ENCRYPTION_KEY_FILE to the key that wrapped the database "+
+					"(no command rewraps a database yet): %w",
 				ids,
 				wrapper.ID(),
 				ErrWrapperMismatch,

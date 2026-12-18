@@ -478,8 +478,7 @@ func seedSecondKey(t *testing.T, path string, key []byte) {
 }
 
 // refuseHalfRotatedKey proves serve refuses a database that holds wrapped
-// keys under more than one key-encryption key, and names the missing rewrap
-// command (ADR 23).
+// keys under more than one key-encryption key, and names the variable to set.
 func refuseHalfRotatedKey(t *testing.T) {
 	t.Helper()
 
@@ -494,8 +493,8 @@ func refuseHalfRotatedKey(t *testing.T) {
 		t.Fatalf("serve a half-rotated database: err = %v, want ErrWrapperMismatch", err)
 	}
 
-	if !strings.Contains(err.Error(), "rewrap") {
-		t.Fatalf("serve a half-rotated database: err = %v, want it to name the rewrap command", err)
+	if !strings.Contains(err.Error(), "DUSTPAN_KEY_ENCRYPTION_KEY") || strings.Contains(err.Error(), "ADR") {
+		t.Fatalf("serve a half-rotated database: err = %v, want the variable name and no ADR reference", err)
 	}
 }
 
