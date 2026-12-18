@@ -237,11 +237,14 @@ type StateOpener interface {
 	// stops the backup. No error names a key, a scope or content.
 	OpenStateBlob(ctx context.Context, key blob.Key) (io.ReadCloser, error)
 	// PrepareStateBlobs reads what the open of the blobs under keys needs,
-	// with one read for each kind of row, and returns an opener for them.
-	// The opener behaves as this one does, also for a key that is not in
+	// with one read for each kind of row, and returns the function that opens
+	// them. The function behaves as OpenStateBlob does, also for a key that is not in
 	// keys. The caller bounds len(keys). An opener that has nothing to read
 	// in advance returns itself.
-	PrepareStateBlobs(ctx context.Context, keys []blob.Key) (StateOpener, error)
+	PrepareStateBlobs(
+		ctx context.Context,
+		keys []blob.Key,
+	) (func(ctx context.Context, key blob.Key) (io.ReadCloser, error), error)
 }
 
 // stateBlobPageSize is the largest number of sealed blobs for which the copy
@@ -1247,7 +1250,7 @@ func (s *Service) copyBlobs(
 	var damaged []DamagedBlob
 
 	var (
-		opener    = s.opener
+		opener    openStateFunc
 		pageStart int
 	)
 
@@ -1286,16 +1289,17 @@ func (s *Service) copyBlobs(
 	return stored, damaged, nil
 }
 
-// prepareStatePage returns the opener for the blobs of ordered from index
-// from, and the index at which the next page starts. The opener holds what the
-// open of the next stateBlobPageSize sealed blobs needs, read with one read
-// for each kind. Without an opener of the service, the page is the rest of the
-// list and the opener is nil.
-//
-//nolint:ireturn // The result is the opener of the port, or the opener of the service.
+// openStateFunc opens the sealed state blob under key, as StateOpener.OpenStateBlob does.
+type openStateFunc = func(ctx context.Context, key blob.Key) (io.ReadCloser, error)
+
+// prepareStatePage returns the function that opens the blobs of ordered from index
+// from, and the index at which the next page starts. The function holds what
+// the open of the next stateBlobPageSize sealed blobs needs, read with one
+// read for each kind. Without an opener of the service, the page is the rest
+// of the list and the function is nil.
 func (s *Service) prepareStatePage(
 	ctx context.Context, ordered []BlobRef, from int,
-) (StateOpener, int, error) {
+) (openStateFunc, int, error) {
 	if s.opener == nil {
 		return nil, len(ordered), nil
 	}
@@ -1318,7 +1322,7 @@ func (s *Service) prepareStatePage(
 	}
 
 	if len(keys) == 0 {
-		return s.opener, end, nil
+		return s.opener.OpenStateBlob, end, nil
 	}
 
 	page, err := s.opener.PrepareStateBlobs(ctx, keys)
@@ -1673,7 +1677,7 @@ const copyBufferSize = 32 * 1024
 // bytes, so plain state never reaches the backup target. A blob the target
 // already holds keeps its first copy, after the live bytes still pass the
 // check.
-func (s *Service) copyBlob(ctx context.Context, ref BlobRef, opener StateOpener) (ManifestBlob, error) {
+func (s *Service) copyBlob(ctx context.Context, ref BlobRef, opener openStateFunc) (ManifestBlob, error) {
 	keys, keysErr := copyKeys(ref.Key)
 	if keysErr != nil {
 		return ManifestBlob{}, keysErr
@@ -1759,7 +1763,7 @@ func (s *Service) copyPlainBlob(
 // the sealed side ever sits in memory whole. A blob the target already holds
 // keeps its first copy.
 func (s *Service) copySealedBlob(
-	ctx context.Context, dest, source blob.Key, ref BlobRef, opener StateOpener,
+	ctx context.Context, dest, source blob.Key, ref BlobRef, opener openStateFunc,
 ) (ManifestBlob, error) {
 	if opener == nil {
 		size, sum, err := s.hashStoredBlob(ctx, source, ref)
@@ -1893,9 +1897,9 @@ func (s *Service) hashStoredBlob(
 // through MD5, returning the plain size and checksum for the SQL data check.
 // An open failure names the blob key only, never a key, a scope or content.
 func (s *Service) hashPlainCopy(
-	ctx context.Context, key blob.Key, ref BlobRef, opener StateOpener,
+	ctx context.Context, key blob.Key, ref BlobRef, opener openStateFunc,
 ) (int64, []byte, error) {
-	reader, err := opener.OpenStateBlob(ctx, key)
+	reader, err := opener(ctx, key)
 	if err != nil {
 		return 0, nil, fmt.Errorf("open sealed blob %q: %w", ref.Key, err)
 	}

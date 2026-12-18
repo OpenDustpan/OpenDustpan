@@ -5566,7 +5566,7 @@ type pkg/backup.Service struct{}
 type pkg/backup.StageOptions struct{BackupKind pkg/installation.Kind; AllowDev bool; RestoreAt time.Time}
 type pkg/backup.StagingArea struct{Restore pkg/backup.RestoreID; Token int64}
 type pkg/backup.State string
-type pkg/backup.StateOpener interface{OpenStateBlob(ctx context.Context, key pkg/blob.Key) (io.ReadCloser, error); PrepareStateBlobs(ctx context.Context, keys []pkg/blob.Key) (pkg/backup.StateOpener, error)}
+type pkg/backup.StateOpener interface{OpenStateBlob(ctx context.Context, key pkg/blob.Key) (io.ReadCloser, error); PrepareStateBlobs(ctx context.Context, keys []pkg/blob.Key) (func(ctx context.Context, key pkg/blob.Key) (io.ReadCloser, error), error)}
 type pkg/backup.Summary struct{Dialect pkg/backup.Dialect; PrimaryInstallations []string; WrapperIDs []string; RowCounts map[string]int64; Blobs []pkg/backup.BlobRef; RegistryFiles map[string][]pkg/backup.RegistryFileEntry; Unverified []string; SchemaVersion int}
 type pkg/backup.SwapDecision struct{KeepAccessTables bool; Widened bool; KeepSettingKeys []string; SettingBefore string; SettingAfter string; SettingStatic bool}
 type pkg/backup.TableWriter struct{}

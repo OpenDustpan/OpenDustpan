@@ -2,7 +2,6 @@ package backup_test
 
 import (
 	"context"
-	"crypto/md5" //nolint:gosec // The test computes the MD5 values the manifest records.
 	"fmt"
 	"io"
 	"sync"
@@ -31,13 +30,14 @@ func (o *pagedOpener) OpenStateBlob(ctx context.Context, key blob.Key) (io.ReadC
 	return o.streamOpener.OpenStateBlob(ctx, key)
 }
 
-//nolint:ireturn // The method implements the port, which returns the opener as an interface.
-func (o *pagedOpener) PrepareStateBlobs(_ context.Context, keys []blob.Key) (backup.StateOpener, error) {
+func (o *pagedOpener) PrepareStateBlobs(
+	_ context.Context, keys []blob.Key,
+) (func(context.Context, blob.Key) (io.ReadCloser, error), error) {
 	o.mu.Lock()
 	o.pages = append(o.pages, len(keys))
 	o.mu.Unlock()
 
-	return o.streamOpener, nil
+	return o.streamOpener.OpenStateBlob, nil
 }
 
 // TestRunPreparesSealedBlobsInPages proves that a backup of many sealed blobs
@@ -52,7 +52,10 @@ func TestRunPreparesSealedBlobsInPages(t *testing.T) {
 	)
 
 	plain := []byte("state")
-	sum := md5.Sum(plain) //nolint:gosec // The test computes the MD5 values the manifest records.
+	hash := blob.NewMD5()
+	_, _ = hash.Write(plain)
+
+	sum := [16]byte(hash.Sum(nil))
 	streams := &streamOpener{plain: map[string][]byte{}, fail: map[string]error{}}
 	opener := &pagedOpener{streamOpener: streams, mu: sync.Mutex{}, pages: nil, direct: 0}
 	stored := map[string][]byte{}
