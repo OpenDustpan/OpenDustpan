@@ -96,7 +96,11 @@ func seedFlaggedProvider(t *testing.T, rig *StoredBlobBackupRig, ns namespace.Na
 		}
 	}
 	for _, sum := range []string{rel.SumsSHA256, rel.SignatureSHA256} {
-		if err := rig.Registry.FlagProviderFile(ctx, rel.Address, rel.Version, sum, ns.Fence()); err != nil {
+		e := gateEntry(ns.Name, "registry:read")
+		e.Subject = "registry-integrity-check"
+		e.Object = rel.Address.Label() + "@" + rel.Version
+		ref := registry.FileRef{Address: rel.Address, Version: rel.Version, SHA256: sum}
+		if err := rig.Registry.FlagProviderFile(ctx, ref, ns.Fence(), e); err != nil {
 			t.Fatal(err)
 		}
 	}

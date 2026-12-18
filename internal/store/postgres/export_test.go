@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/outputshare"
+	"opendustpan.org/opendustpan/pkg/registry"
 	"opendustpan.org/opendustpan/pkg/stack"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -273,4 +274,20 @@ func (s *Store) MarkBreakGlassForTest(t *testing.T, principalID string) {
 	if tag.RowsAffected() != 1 {
 		t.Fatalf("mark %s as a break-glass account: %d rows, want 1 row", principalID, tag.RowsAffected())
 	}
+}
+
+// FlagRegistryFileSQL runs the file flag update of the registry with no check
+// in front of it, so that a test can send a digest that the store refuses.
+func FlagRegistryFileSQL(ctx context.Context, s *Store, addr registry.Address, version, digest string) (int64, error) {
+	return s.queries.FlagRegistryFile(ctx, db.FlagRegistryFileParams{
+		Digest: digest, Namespace: addr.Namespace.String(), Name: addr.Name, Version: version,
+	})
+}
+
+// RegistryFileFlagsText reads the stored text of the file flags of a release.
+func RegistryFileFlagsText(ctx context.Context, s *Store, addr registry.Address, version string) (string, error) {
+	return s.queries.GetRegistryFileFlags(ctx, db.GetRegistryFileFlagsParams{
+		Namespace: addr.Namespace.String(), Kind: string(addr.Kind), Name: addr.Name, System: addr.System,
+		Version: version,
+	})
 }

@@ -193,3 +193,111 @@ func runTofuLifecycle(t *testing.T, cli e2e.Install) {
 	env.StepIn(ctx, t, project("project-revoked"), failStep("registry init of a revoked version",
 		outputContains("Failed to query available provider packages"), "init", "-input=false", "-no-color"))
 }
+
+// TestRegistryProviderFileFlag drives the provider protocol without a binary,
+// over TLS, as TestRegistryProviderLifecycle does. A download of a damaged
+// archive fails its integrity check. The server then leaves the version out
+// of the provider and mirror indexes, refuses its download document and its
+// mirror version document, refuses the intact files of the version, and shows
+// the reason and the digest in the management document. The other version
+// stays served.
+func TestRegistryProviderFileFlag(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	protocol := e2e.NoCLI()
+	protocol.Tool = e2e.ToolTofu
+	env := e2e.NewEnvOverTLS(ctx, t, protocol, e2e.StoreSQLite)
+	api := pluginAPI(env)
+	signer := pgpfixture.NewSigner(t)
+	api.addKey(ctx, t, signer)
+	damaged, healthy := buildProvider(t, signer, "1.0.0"), buildProvider(t, signer, "2.0.0")
+	for _, p := range []registryProvider{damaged, healthy} {
+		if resp := api.publish(ctx, t, p, p.asBuilt()); resp.Status != http.StatusOK {
+			t.Fatalf("publish %s = %d %s", p.version, resp.Status, resp.Body)
+		}
+	}
+	mirror := "/v1/mirror/" + env.Host() + "/" + e2e.Namespace + "/" + providerName
+	providers := "/v1/providers/" + e2e.Namespace + "/" + providerName
+	download := providers + "/" + damaged.version + "/download/linux/amd64"
+	files := downloadURLs(ctx, t, env, download)
+	env.CorruptRegistryBlob(ctx, t, damaged.archiveSHA(), []byte("damaged"))
+	if got := mirrorGet(ctx, t, env, files.archive.RequestURI()); got.Status == http.StatusOK {
+		t.Fatalf("damaged archive = %d", got.Status)
+	}
+	// The checksums file is intact, and the server refuses it too.
+	if got := mirrorGet(ctx, t, env, files.sums.RequestURI()); got.Status != http.StatusNotFound {
+		t.Fatalf("intact checksums file of a flagged version = %d %s, want 404", got.Status, got.Body)
+	}
+	requireFlaggedProtocol(ctx, t, env, flaggedProtocol{
+		refused: []string{download, mirror + "/" + damaged.version + ".json"},
+		lists:   []string{providers + "/versions", mirror + "/index.json"},
+		flagged: damaged.version,
+		healthy: healthy.version,
+	})
+	got := api.call(ctx, t, http.MethodGet, "/providers/"+providerName+"/versions/"+damaged.version, "")
+	if got.Status != http.StatusOK || !strings.Contains(got.Body, `"notServedReason":"file_corrupt"`) ||
+		!strings.Contains(got.Body, `"corruptFiles":["`+damaged.archiveSHA()+`"]`) {
+		t.Fatalf("management document = %d %s", got.Status, got.Body)
+	}
+}
+
+// downloadURLs reads the download document at path and returns the URLs of
+// the archive and of the checksums file.
+func downloadURLs(ctx context.Context, t *testing.T, env *e2e.Env, path string) fileURLs {
+	t.Helper()
+	doc := mirrorGet(ctx, t, env, path)
+	if doc.Status != http.StatusOK {
+		t.Fatalf("download document = %d %s", doc.Status, doc.Body)
+	}
+	var urls struct {
+		DownloadURL string `json:"download_url"` //nolint:tagliatelle // OpenTofu fixes the name.
+		ShasumsURL  string `json:"shasums_url"`  //nolint:tagliatelle // OpenTofu fixes the name.
+	}
+	if err := json.Unmarshal([]byte(doc.Body), &urls); err != nil {
+		t.Fatal(err)
+	}
+	archive, err := url.Parse(urls.DownloadURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sums, err := url.Parse(urls.ShasumsURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fileURLs{archive: archive, sums: sums}
+}
+
+// fileURLs are the file URLs of a download document.
+type fileURLs struct {
+	archive, sums *url.URL
+}
+
+// flaggedProtocol names the protocol paths of a flagged version.
+type flaggedProtocol struct {
+	// refused are the documents of the flagged version.
+	refused []string
+	// lists are the version lists.
+	lists []string
+	// flagged and healthy are the flagged version and a served version.
+	flagged, healthy string
+}
+
+// requireFlaggedProtocol checks that each document of p.refused answers 404
+// with no file URL, and that each version list of p.lists names p.healthy and
+// not p.flagged.
+func requireFlaggedProtocol(ctx context.Context, t *testing.T, env *e2e.Env, p flaggedProtocol) {
+	t.Helper()
+	for _, path := range p.refused {
+		got := mirrorGet(ctx, t, env, path)
+		if got.Status != http.StatusNotFound || strings.Contains(got.Body, "/files/") {
+			t.Fatalf("%s of a flagged version = %d %s, want 404", path, got.Status, got.Body)
+		}
+	}
+	for _, path := range p.lists {
+		got := mirrorGet(ctx, t, env, path)
+		if got.Status != http.StatusOK || strings.Contains(got.Body, `"`+p.flagged+`"`) ||
+			!strings.Contains(got.Body, `"`+p.healthy+`"`) {
+			t.Fatalf("%s = %d %s, want only %s", path, got.Status, got.Body, p.healthy)
+		}
+	}
+}

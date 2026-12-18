@@ -1782,6 +1782,7 @@ const pkg/registry.KindPlugin pkg/registry.Kind = "plugin"
 const pkg/registry.KindProvider pkg/registry.Kind = "provider"
 const pkg/registry.MaxAddressPage untyped int = 1000
 const pkg/registry.MaxArchives untyped int = 64
+const pkg/registry.MaxFileFlagsBytes untyped int = 8192
 const pkg/registry.MaxFileNameLength untyped int = 255
 const pkg/registry.MaxKeyBytes untyped int = 1048576
 const pkg/registry.MaxKeysPerNamespace untyped int = 16
@@ -4844,6 +4845,7 @@ func pkg/registry.AddressKey(a pkg/registry.Address) string
 func pkg/registry.BlobKey(id pkg/namespace.ID, sha256 string) (pkg/blob.Key, error)
 func pkg/registry.CompareAddresses(a pkg/registry.Address, b pkg/registry.Address) int
 func pkg/registry.CompareVersions(a string, b string) int
+func pkg/registry.DecodeFileFlags(text string) ([]string, error)
 func pkg/registry.ParseAddressKey(ns pkg/namespace.Name, kind pkg/registry.Kind, key string) (pkg/registry.Address, error)
 func pkg/registry.ParseState(raw string) (pkg/registry.State, error)
 func pkg/registry.PluginArchiveName(name string, version string, platform string) string
@@ -4852,9 +4854,11 @@ func pkg/registry.PluginSumsName(name string, version string) string
 func pkg/registry.StagingKey(id pkg/namespace.ID, upload string) (pkg/blob.Key, error)
 func pkg/registry.ValidFingerprint(s string) bool
 func pkg/registry.ValidH1(h1 string) bool
+func pkg/registry.ValidateSHA256(sum string) error
 func pkg/registry.ValidateVersion(v string) error
 func pkg/registry/registrytest.RunKeyStore(t *testing.T, newHarness pkg/registry/registrytest.KeyFactory)
 func pkg/registry/registrytest.RunProviderFlagPersistence(t *testing.T, open func(*testing.T) (pkg/registry/registrytest.Harness, pkg/registry.Store))
+func pkg/registry/registrytest.RunRawFileFlags(t *testing.T, h pkg/registry/registrytest.Harness, raw pkg/registry/registrytest.RawFlags)
 func pkg/registry/registrytest.RunStore(t *testing.T, newHarness pkg/registry/registrytest.StoreFactory)
 func pkg/registry/registrytest.RunVerifier(t *testing.T, newHarness pkg/registry/registrytest.VerifierFactory)
 func pkg/reviewrequest.IsPlanAddress(s string) bool
@@ -6796,6 +6800,7 @@ type pkg/profile/provider/providertest.Harness struct{New func(t *testing.T) pkg
 type pkg/profile/provider/providertest.Recorder struct{Next pkg/profile/provider.TokenSource}
 type pkg/registry.Address struct{Namespace pkg/namespace.Name; Kind pkg/registry.Kind; Name string; System string}
 type pkg/registry.Archive struct{Platform string; FileName string; SHA256 string; Size int64; H1 string}
+type pkg/registry.FileRef struct{Address pkg/registry.Address; Version string; SHA256 string}
 type pkg/registry.KeyInspector interface{Inspect(ctx context.Context, armored []byte) (pkg/registry.TrustedKey, error)}
 type pkg/registry.KeyRecord struct{AddedAt time.Time; Namespace pkg/namespace.Name; Key pkg/registry.TrustedKey; AddedBy string}
 type pkg/registry.KeyStore interface{AddKey(ctx context.Context, k pkg/registry.KeyRecord, fence pkg/namespace.Fence, e pkg/audit.Entry) error; Keys(ctx context.Context, ns pkg/namespace.Name) ([]pkg/registry.KeyRecord, error); RemoveKey(ctx context.Context, ns pkg/namespace.Name, fingerprint string, fence pkg/namespace.Fence, e pkg/audit.Entry) error}
@@ -6804,13 +6809,14 @@ type pkg/registry.Move struct{Address pkg/registry.Address; Version string; Targ
 type pkg/registry.Release struct{State pkg/registry.State; PublishedAt time.Time; Address pkg/registry.Address; Version string; SumsFile string; SumsSHA256 string; SignatureFile string; SignatureSHA256 string; KeyFingerprint string; PublishedBy string; Protocols []string; Archives []pkg/registry.Archive; Files []pkg/registry.StoredFile}
 type pkg/registry.SignatureVerifier interface{Verify(ctx context.Context, sums []byte, signature []byte, keys []pkg/registry.TrustedKey) (fingerprint string, err error)}
 type pkg/registry.State uint8
-type pkg/registry.Store interface{Addresses(ctx context.Context, ns pkg/namespace.Name, kind pkg/registry.Kind, after string, limit int) ([]pkg/registry.Address, string, error); FlagProviderFile(ctx context.Context, addr pkg/registry.Address, version string, sum string, fence pkg/namespace.Fence) error; Get(ctx context.Context, addr pkg/registry.Address, version string) (pkg/registry.Release, error); List(ctx context.Context, addr pkg/registry.Address) ([]pkg/registry.Release, error); ListUnflagged(ctx context.Context, addr pkg/registry.Address) ([]pkg/registry.Release, error); Move(ctx context.Context, move pkg/registry.Move, fence pkg/namespace.Fence, e pkg/audit.Entry) error; Publish(ctx context.Context, r pkg/registry.Release, fence pkg/namespace.Fence, e pkg/audit.Entry) error}
+type pkg/registry.Store interface{Addresses(ctx context.Context, ns pkg/namespace.Name, kind pkg/registry.Kind, after string, limit int) ([]pkg/registry.Address, string, error); FlagProviderFile(ctx context.Context, ref pkg/registry.FileRef, fence pkg/namespace.Fence, e pkg/audit.Entry) error; Get(ctx context.Context, addr pkg/registry.Address, version string) (pkg/registry.Release, error); List(ctx context.Context, addr pkg/registry.Address) ([]pkg/registry.Release, error); ListUnflagged(ctx context.Context, addr pkg/registry.Address) ([]pkg/registry.Release, error); Move(ctx context.Context, move pkg/registry.Move, fence pkg/namespace.Fence, e pkg/audit.Entry) error; ProviderFileFlags(ctx context.Context, addr pkg/registry.Address, version string) ([]string, error); Publish(ctx context.Context, r pkg/registry.Release, fence pkg/namespace.Fence, e pkg/audit.Entry) error}
 type pkg/registry.StoredFile struct{SHA256 string; Size int64; MD5 string}
 type pkg/registry.TrustedKey struct{Fingerprint string; Armored []byte}
 type pkg/registry/pgpverify.Verifier struct{Now func() time.Time}
 type pkg/registry/registrytest.Harness struct{Store pkg/registry.Store; Keys pkg/registry.KeyStore; Namespace func(t *testing.T, name pkg/namespace.Name) pkg/namespace.Fence; Entries func(t *testing.T, name pkg/namespace.Name) []pkg/audit.Entry}
 type pkg/registry/registrytest.KeyFactory func(t *testing.T) pkg/registry/registrytest.KeyHarness
 type pkg/registry/registrytest.KeyHarness struct{Store pkg/registry.KeyStore; Namespace func(t *testing.T, name pkg/namespace.Name) pkg/namespace.Fence; Entries func(t *testing.T, name pkg/namespace.Name) []pkg/audit.Entry}
+type pkg/registry/registrytest.RawFlags struct{Flag func(ctx context.Context, addr pkg/registry.Address, version string, digest string) (int64, error); Text func(ctx context.Context, addr pkg/registry.Address, version string) (string, error); Set func(ctx context.Context, text string) error}
 type pkg/registry/registrytest.StoreFactory func(t *testing.T) pkg/registry/registrytest.Harness
 type pkg/registry/registrytest.VerifierFactory func(t *testing.T) pkg/registry/registrytest.VerifierHarness
 type pkg/registry/registrytest.VerifierHarness struct{Verifier pkg/registry.SignatureVerifier; Key pkg/registry.TrustedKey; Sums []byte; Signature []byte; OtherKey pkg/registry.TrustedKey}
@@ -8153,6 +8159,7 @@ var pkg/registry.ErrAuthorizeFailed error
 var pkg/registry.ErrBadArchive error
 var pkg/registry.ErrBadKey error
 var pkg/registry.ErrBadSignature error
+var pkg/registry.ErrFileCorrupt error
 var pkg/registry.ErrInvalid error
 var pkg/registry.ErrKeyExists error
 var pkg/registry.ErrKeyLimit error

@@ -1,6 +1,7 @@
 package tfe
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 
@@ -122,7 +123,17 @@ func (h *Handler) mirrorVersion(w http.ResponseWriter, r *http.Request, p identi
 		return
 	}
 
-	rel, err := h.registry.service.Release(ctx, obj.Namespace(), r.PathValue("type"), version)
+	// Defense in depth: the service refuses every file of a release with a
+	// flagged file when the client fetches it (OpenFile), and the mirror index
+	// leaves the release out. This check stays so that no signed URL of such a
+	// release is issued to a client with a pinned version or a lock file. It
+	// does not rely on the file route or on the index.
+	rel, err := h.registry.service.ServableRelease(ctx, obj.Namespace(), r.PathValue("type"), version)
+	if errors.Is(err, registry.ErrFileCorrupt) {
+		h.refuseFlagged(w, r, p, obj, version)
+
+		return
+	}
 	if err != nil {
 		h.registryServiceError(ctx, w, err)
 

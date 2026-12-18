@@ -290,7 +290,12 @@ func TestProviderFileRefusalFreesSlot(t *testing.T) {
 			refuse: func(t *testing.T, e *dlEnv, _ *atomic.Bool, rel registry.Release) error {
 				t.Helper()
 
-				return openProvider(t.Context(), t, e, rel, rel.SumsSHA256)
+				err := openProvider(t.Context(), t, e, rel, rel.SumsSHA256)
+				// The flag refuses the next open before the spool, so the test
+				// clears it to take a slot again on each refusal.
+				e.store.clearFlags()
+
+				return err
 			},
 		},
 	} {

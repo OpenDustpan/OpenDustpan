@@ -8,10 +8,14 @@
 package registrytest
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -239,7 +243,8 @@ func RunProviderFlagPersistence(t *testing.T, open func(*testing.T) (Harness, re
 		mustPublish(t, writer, rel, f)
 		mustPublish(t, writer, twin, homed(t, writer, beta))
 		checkProviderIndex(t, reader, rel.Address, v100)
-		if err := writer.Store.FlagProviderFile(t.Context(), rel.Address, v100, sumB, f); err != nil {
+		err := writer.Store.FlagProviderFile(t.Context(), fileRef(rel.Address, sumB), f, flagEntry(acme, sumB))
+		if err != nil {
 			t.Fatal(err)
 		}
 		checkProviderIndex(t, reader, rel.Address)
@@ -252,6 +257,27 @@ func RunProviderFlagPersistence(t *testing.T, open func(*testing.T) (Harness, re
 	checkProviderIndex(t, reopened.Store, twin.Address, v100)
 }
 
+// fileRef returns the reference of the file sum of version v100 of addr.
+func fileRef(addr registry.Address, sum string) registry.FileRef {
+	return registry.FileRef{Address: addr, Version: v100, SHA256: sum}
+}
+
+// flagEntry returns the audit entry of a file flag in ns.
+func flagEntry(ns namespace.Name, sum string) audit.Entry {
+	e := entry(ns)
+	e.Subject = "registry-integrity-check"
+	e.Action = actionFlag
+	e.Object = "provider/payments@" + v100
+	e.Version = v100
+	e.SourceIP = ""
+	e.Reason = "digest mismatch"
+	e.Changes = []audit.Change{{Key: "registry.corruptFile", Old: nil, New: sum, Layer: "", TakesEffect: ""}}
+	return e
+}
+
+// actionFlag is the action of the audit entry of a file flag in the suite.
+const actionFlag = "registry:read"
+
 func testProviderFlags(t *testing.T, h Harness) {
 	t.Helper()
 	ctx := t.Context()
@@ -262,32 +288,127 @@ func testProviderFlags(t *testing.T, h Harness) {
 	twin.Address.Namespace = beta
 	mustPublish(t, h, twin, other)
 	mustPublish(t, h, provider("payments", "2.0.0"), f)
-	for _, tc := range []struct {
-		fence        namespace.Fence
-		version, sum string
-		want         error
-	}{
-		{other, v100, sumA, namespace.ErrFenced},
-		{stale(f), v100, sumA, namespace.ErrFenced},
-		{f, v100, sumC, registry.ErrNotFound},
-		{f, "3.0.0", sumA, registry.ErrNotFound},
-		{f, "bad", sumA, registry.ErrInvalid},
-	} {
-		if err := h.Store.FlagProviderFile(ctx, rel.Address, tc.version, tc.sum, tc.fence); !errors.Is(err, tc.want) {
-			t.Fatalf("flag file: got %v, want %v", err, tc.want)
-		}
-	}
+	checkFlags(t, h.Store, rel.Address, v100)
+	checkRefusedFlags(t, h, rel.Address, f, other)
+	checkFlags(t, h.Store, rel.Address, v100)
 	checkProviderIndex(t, h.Store, rel.Address, v100, "2.0.0")
-	for _, sum := range []string{sumA, sumB, sumA} {
-		if err := h.Store.FlagProviderFile(ctx, rel.Address, v100, sum, f); err != nil {
+	if n := countFlagEntries(t, h, acme); n != 0 {
+		t.Fatalf("refused flags wrote %d entries", n)
+	}
+	for _, sum := range []string{sumB, sumA, sumB} {
+		if err := h.Store.FlagProviderFile(ctx, fileRef(rel.Address, sum), f, flagEntry(acme, sum)); err != nil {
 			t.Fatal(err)
 		}
+	}
+	checkFlags(t, h.Store, rel.Address, v100, sumA, sumB)
+	checkFlags(t, h.Store, rel.Address, "2.0.0")
+	checkFlags(t, h.Store, twin.Address, v100)
+	// One entry for each new flag: the repeat of sumB changes nothing.
+	const newFlags = 2
+	if n := countFlagEntries(t, h, acme); n != newFlags {
+		t.Fatalf("flag entries: got %d, want %d", n, newFlags)
+	}
+	if n := countFlagEntries(t, h, beta); n != 0 {
+		t.Fatalf("flag entries of another namespace: got %d, want 0", n)
 	}
 	checkProviderIndex(t, h.Store, rel.Address, "2.0.0")
 	checkProviderIndex(t, h.Store, twin.Address, v100)
 	if all, err := h.Store.List(ctx, rel.Address); err != nil || len(all) != 2 || all[0].State != registry.Published {
 		t.Fatalf("release history changed: %v, %v", all, err)
 	}
+	checkFlagReads(t, h, rel.Address)
+}
+
+// checkRefusedFlags sends each flag that the store must refuse.
+func checkRefusedFlags(t *testing.T, h Harness, addr registry.Address, f, other namespace.Fence) {
+	t.Helper()
+	noEntry := flagEntry(acme, sumA)
+	noEntry.Subject = ""
+	module := addr
+	module.Kind = registry.KindModule
+	module.System = "aws"
+	ref := func(a registry.Address, version, sum string) registry.FileRef {
+		return registry.FileRef{Address: a, Version: version, SHA256: sum}
+	}
+	cases := []struct {
+		name  string
+		ref   registry.FileRef
+		fence namespace.Fence
+		e     audit.Entry
+		want  error
+	}{
+		{"fence of another namespace", ref(addr, v100, sumA), other, flagEntry(acme, sumA), namespace.ErrFenced},
+		{"stale fence", ref(addr, v100, sumA), stale(f), flagEntry(acme, sumA), namespace.ErrFenced},
+		{"file of no release", ref(addr, v100, sumC), f, flagEntry(acme, sumC), registry.ErrNotFound},
+		{"missing version", ref(addr, "3.0.0", sumA), f, flagEntry(acme, sumA), registry.ErrNotFound},
+		{"bad version", ref(addr, "bad", sumA), f, flagEntry(acme, sumA), registry.ErrInvalid},
+		{"module address", ref(module, v100, sumA), f, flagEntry(acme, sumA), registry.ErrInvalid},
+		{"entry of another namespace", ref(addr, v100, sumA), f, flagEntry(beta, sumA), audit.ErrInvalidEntry},
+		{"entry that is not valid", ref(addr, v100, sumA), f, noEntry, audit.ErrInvalidEntry},
+		// Hostile digests: JSON path syntax, quotes and a key of another
+		// member. The store refuses each one before any SQL runs.
+		{"digest with a dot", ref(addr, v100, "a.b"), f, flagEntry(acme, sumA), registry.ErrInvalid},
+		{"digest with a quote", ref(addr, v100, `a"b`), f, flagEntry(acme, sumA), registry.ErrInvalid},
+		{"digest as a path", ref(addr, v100, "$."+sumA), f, flagEntry(acme, sumA), registry.ErrInvalid},
+		{"digest with a member", ref(addr, v100, sumA+`"."x`), f, flagEntry(acme, sumA), registry.ErrInvalid},
+		{"uppercase digest", ref(addr, v100, strings.ToUpper(sumA)), f, flagEntry(acme, sumA), registry.ErrInvalid},
+		{"empty digest", ref(addr, v100, ""), f, flagEntry(acme, sumA), registry.ErrInvalid},
+	}
+	for i := range cases {
+		tc := &cases[i]
+		if err := h.Store.FlagProviderFile(t.Context(), tc.ref, tc.fence, tc.e); !errors.Is(err, tc.want) {
+			t.Fatalf("%s: got %v, want %v", tc.name, err, tc.want)
+		}
+	}
+}
+
+// checkFlagReads checks the errors of ProviderFileFlags.
+func checkFlagReads(t *testing.T, h Harness, addr registry.Address) {
+	t.Helper()
+	module := addr
+	module.Kind = registry.KindModule
+	module.System = "aws"
+	for _, tc := range []struct {
+		addr    registry.Address
+		version string
+		want    error
+	}{
+		{addr, "3.0.0", registry.ErrNotFound},
+		{addr, "bad", registry.ErrInvalid},
+		{module, v100, registry.ErrInvalid},
+	} {
+		if _, err := h.Store.ProviderFileFlags(t.Context(), tc.addr, tc.version); !errors.Is(err, tc.want) {
+			t.Fatalf("flags of %v@%s: got %v, want %v", tc.addr, tc.version, err, tc.want)
+		}
+	}
+}
+
+// checkFlags checks the file flags of the release of addr at version.
+func checkFlags(t *testing.T, store registry.Store, addr registry.Address, version string, want ...string) {
+	t.Helper()
+	got, err := store.ProviderFileFlags(t.Context(), addr, version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) == 0 && len(want) == 0 {
+		return
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("flags of %v@%s: got %v, want %v", addr, version, got, want)
+	}
+}
+
+// countFlagEntries counts the audit entries of file flags in ns.
+func countFlagEntries(t *testing.T, h Harness, ns namespace.Name) int {
+	t.Helper()
+	n := 0
+	entries := h.Entries(t, ns)
+	for i := range entries {
+		if entries[i].Subject == "registry-integrity-check" {
+			n++
+		}
+	}
+	return n
 }
 
 func checkProviderIndex(t *testing.T, store registry.Store, addr registry.Address, want ...string) {
@@ -1262,4 +1383,86 @@ func testPublishUnknownKey(t *testing.T, h Harness) {
 	}
 
 	expectNoReleases(t, h, r.Address)
+}
+
+// RawFlags runs the file flag queries of an SQL adapter with no check in
+// front of them, so that the suite can send a digest that the store refuses.
+type RawFlags struct {
+	// Flag runs the flag update for the digest and returns the count of
+	// changed rows.
+	Flag func(ctx context.Context, addr registry.Address, version, digest string) (int64, error)
+	// Text reads the stored text of the file flags of the release.
+	Text func(ctx context.Context, addr registry.Address, version string) (string, error)
+	// Set writes text as the file flags of every release, with no check in
+	// front of the schema.
+	Set func(ctx context.Context, text string) error
+}
+
+// RunRawFileFlags sends hostile digests straight to the flag query of an SQL
+// adapter, as if every check in front of it failed. The query must store each
+// digest as one literal key: a dot, a quote or a path in a digest selects no
+// other member and adds no other key. A read through the store must then fail
+// closed, because a stored key that is not a SHA-256 is not valid.
+func RunRawFileFlags(t *testing.T, h Harness, raw RawFlags) {
+	t.Helper()
+	ctx := t.Context()
+	f := homed(t, h, acme)
+	rel := provider("payments", v100)
+	mustPublish(t, h, rel, f)
+	hostile := []string{
+		"a.b",
+		`a"b`,
+		"$.x",
+		`x"]`,
+		`a\b`,
+		"a[0]",
+		sumA + `"."` + sumB,
+		"$",
+	}
+	for _, digest := range hostile {
+		n, err := raw.Flag(ctx, rel.Address, v100, digest)
+		if err != nil || n != 1 {
+			t.Fatalf("flag %q: %d rows, %v", digest, n, err)
+		}
+		// A repeat changes no row.
+		if n, err = raw.Flag(ctx, rel.Address, v100, digest); err != nil || n != 0 {
+			t.Fatalf("repeat flag %q: %d rows, %v", digest, n, err)
+		}
+	}
+	text, err := raw.Text(ctx, rel.Address, v100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored map[string]json.RawMessage
+	if err = json.Unmarshal([]byte(text), &stored); err != nil {
+		t.Fatalf("stored flags %q: %v", text, err)
+	}
+	got := slices.Sorted(maps.Keys(stored))
+	want := slices.Sorted(slices.Values(hostile))
+	if !slices.Equal(got, want) {
+		t.Fatalf("stored keys: got %q, want %q", got, want)
+	}
+	if _, err = h.Store.ProviderFileFlags(ctx, rel.Address, v100); !errors.Is(err, registry.ErrInvalid) {
+		t.Fatalf("read of hostile flags: %v, want registry.ErrInvalid", err)
+	}
+	if rows, listErr := h.Store.ListUnflagged(ctx, rel.Address); listErr != nil || len(rows) != 0 {
+		t.Fatalf("index with hostile flags: %v, %v", rows, listErr)
+	}
+	checkFlagsSchema(t, raw)
+}
+
+// checkFlagsSchema checks that the schema refuses stored file flags that are
+// not a JSON object or that are over registry.MaxFileFlagsBytes.
+func checkFlagsSchema(t *testing.T, raw RawFlags) {
+	t.Helper()
+	ctx := t.Context()
+	big := `{"` + strings.Repeat("a", registry.MaxFileFlagsBytes) + `":1}`
+	for _, text := range []string{"", "[]", `"x"`, "1", "null", "not json", "{", big} {
+		if err := raw.Set(ctx, text); err == nil {
+			t.Fatalf("the schema stored file flags %.40q", text)
+		}
+	}
+	if err := raw.Set(ctx, "{}"); err != nil {
+		t.Fatalf("the schema refused empty file flags: %v", err)
+	}
 }

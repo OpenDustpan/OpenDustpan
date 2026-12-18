@@ -26,10 +26,20 @@ const MaxAddressPage = 1000
 // under a BlobKey is readable only through a published release. The server
 // removes staging blobs that no publish moved.
 type Store interface {
-	// FlagProviderFile records a failed integrity check once per release and digest.
-	// It returns ErrInvalid for a bad provider address or version, ErrNotFound
-	// for a missing release or file, and namespace.ErrFenced for a wrong fence.
-	FlagProviderFile(ctx context.Context, addr Address, version, sum string, fence namespace.Fence) error
+	// FlagProviderFile records a failed integrity check of the file ref of a
+	// provider release, and appends the audit entry e in the same transaction.
+	// A repeat of a flag that the release holds changes nothing and writes no
+	// entry. It returns ErrInvalid for a bad provider address, version or
+	// SHA-256, ErrNotFound for a missing release or file, audit.ErrInvalidEntry
+	// for an entry of another namespace or an entry that is not valid, and
+	// namespace.ErrFenced for a wrong fence.
+	FlagProviderFile(ctx context.Context, ref FileRef, fence namespace.Fence, e audit.Entry) error
+	// ProviderFileFlags returns the SHA-256 of each file of a provider release
+	// that failed its integrity check, in order. A release with no flag gives
+	// an empty list. It returns ErrInvalid for a bad provider address or
+	// version, and ErrNotFound for a missing release. A stored value that
+	// DecodeFileFlags refuses gives an error, so that a caller fails closed.
+	ProviderFileFlags(ctx context.Context, addr Address, version string) ([]string, error)
 	// ListUnflagged is like List but omits releases with a corrupt file.
 	ListUnflagged(ctx context.Context, addr Address) ([]Release, error)
 	// Move changes the state and appends the audit entry in one transaction.

@@ -6469,28 +6469,38 @@ func (q *Queries) FirstWorkspaceStateFinalize(ctx context.Context, workspaceID s
 	return finalized_at_ms, err
 }
 
-const flagRegistryFile = `-- name: FlagRegistryFile :exec
-UPDATE registry_releases SET corrupt_files = json_set(corrupt_files, '$.' || ?1, 1)
+const flagRegistryFile = `-- name: FlagRegistryFile :execrows
+UPDATE registry_releases
+SET corrupt_files = json_patch(corrupt_files, json_object(CAST(?1 AS TEXT), 1))
 WHERE namespace_id = (SELECT id FROM namespaces WHERE namespaces.name = ?2)
   AND kind = 'provider' AND registry_releases.name = ?3 AND system = ''
   AND version = ?4
+  AND NOT EXISTS (
+    SELECT 1 FROM json_each(registry_releases.corrupt_files) AS f WHERE f.key = CAST(?1 AS TEXT)
+  )
 `
 
 type FlagRegistryFileParams struct {
-	Digest    sql.NullString
+	Digest    string
 	Namespace string
 	Name      string
 	Version   string
 }
 
-func (q *Queries) FlagRegistryFile(ctx context.Context, arg FlagRegistryFileParams) error {
-	_, err := q.db.ExecContext(ctx, flagRegistryFile,
+// json_object takes the digest as a key, never as a JSON path, so no character
+// of the digest can select another member. The row changes only when it does
+// not hold the flag yet.
+func (q *Queries) FlagRegistryFile(ctx context.Context, arg FlagRegistryFileParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, flagRegistryFile,
 		arg.Digest,
 		arg.Namespace,
 		arg.Name,
 		arg.Version,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const gateUnitCollection = `-- name: GateUnitCollection :one
@@ -10408,6 +10418,35 @@ func (q *Queries) GetRedactionTargetState(ctx context.Context, arg GetRedactionT
 	var state string
 	err := row.Scan(&state)
 	return state, err
+}
+
+const getRegistryFileFlags = `-- name: GetRegistryFileFlags :one
+SELECT r.corrupt_files
+FROM registry_releases AS r
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE n.name = ?1 AND r.kind = ?2 AND r.name = ?3
+  AND r.system = ?4 AND r.version = ?5
+`
+
+type GetRegistryFileFlagsParams struct {
+	Namespace string
+	Kind      string
+	Name      string
+	System    string
+	Version   string
+}
+
+func (q *Queries) GetRegistryFileFlags(ctx context.Context, arg GetRegistryFileFlagsParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, getRegistryFileFlags,
+		arg.Namespace,
+		arg.Kind,
+		arg.Name,
+		arg.System,
+		arg.Version,
+	)
+	var corrupt_files string
+	err := row.Scan(&corrupt_files)
+	return corrupt_files, err
 }
 
 const getRegistryKey = `-- name: GetRegistryKey :one

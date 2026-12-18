@@ -7166,6 +7166,12 @@
       },
       "ProviderRelease": {
         "properties": {
+          "corruptFiles": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "files": {
             "items": {
               "$ref": "#/components/schemas/ProviderReleaseFile"
@@ -7179,6 +7185,9 @@
             "type": "string"
           },
           "namespace": {
+            "type": "string"
+          },
+          "notServedReason": {
             "type": "string"
           },
           "protocols": {
@@ -7201,10 +7210,12 @@
           }
         },
         "required": [
+          "corruptFiles",
           "files",
           "keyFingerprint",
           "name",
           "namespace",
+          "notServedReason",
           "protocols",
           "publishedAt",
           "publishedBy",

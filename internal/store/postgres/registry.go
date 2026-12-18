@@ -218,16 +218,14 @@ func registryRow(row db.GetRegistryReleaseRow) registrystore.Row {
 // FlagProviderFile implements registry.Store.
 func (r registryStore) FlagProviderFile(
 	ctx context.Context,
-	addr registry.Address,
-	version, sum string,
+	ref registry.FileRef,
 	fence namespace.Fence,
+	e audit.Entry,
 ) error {
-	if addr.Kind != registry.KindProvider || addr.Validate() != nil || registry.ValidateVersion(version) != nil {
-		return registry.ErrInvalid
+	if err := registrystore.CheckFlag(ref, fence, e); err != nil {
+		return err
 	}
-	if addr.Namespace != fence.Namespace {
-		return namespace.ErrFenced
-	}
+	addr, version := ref.Address, ref.Version
 	return r.s.inFencedUpdateTx(ctx, fence, func(q *db.Queries) error {
 		row, err := q.GetRegistryRelease(ctx, db.GetRegistryReleaseParams{
 			Namespace: addr.Namespace.String(),
@@ -246,18 +244,54 @@ func (r registryStore) FlagProviderFile(
 		if err != nil {
 			return fmt.Errorf("decode the provider release: %w", err)
 		}
-		// Defense in depth: check membership again under the fence, independently of the download check.
-		if rel.Address != addr || rel.Version != version || !slices.Contains(rel.FileHashes(), sum) {
-			return registry.ErrNotFound
+		if memberErr := registrystore.CheckFlagMember(rel, ref); memberErr != nil {
+			return memberErr
 		}
-		err = q.FlagRegistryFile(ctx, db.FlagRegistryFileParams{
-			Namespace: addr.Namespace.String(), Name: addr.Name, Version: version, Digest: sum,
+		changed, err := q.FlagRegistryFile(ctx, db.FlagRegistryFileParams{
+			Namespace: addr.Namespace.String(), Name: addr.Name, Version: version, Digest: ref.SHA256,
 		})
 		if err != nil {
 			return fmt.Errorf("flag the provider file: %w", err)
 		}
+		// A repeat of a flag that the release holds changes nothing and writes
+		// no entry.
+		if changed == 0 {
+			return nil
+		}
+		if _, err = appendAuditEntry(ctx, q, e); err != nil {
+			return fmt.Errorf("append the file flag audit entry: %w", err)
+		}
 		return nil
 	})
+}
+
+// ProviderFileFlags implements registry.Store.
+func (r registryStore) ProviderFileFlags(
+	ctx context.Context,
+	addr registry.Address,
+	version string,
+) ([]string, error) {
+	if err := registrystore.CheckProviderRef(addr, version); err != nil {
+		return nil, err
+	}
+	text, err := r.s.queries.GetRegistryFileFlags(ctx, db.GetRegistryFileFlagsParams{
+		Namespace: addr.Namespace.String(),
+		Kind:      string(addr.Kind),
+		Name:      addr.Name,
+		System:    addr.System,
+		Version:   version,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, registry.ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the provider file flags: %w", err)
+	}
+	flags, err := registry.DecodeFileFlags(text)
+	if err != nil {
+		return nil, fmt.Errorf("decode the provider file flags: %w", err)
+	}
+	return flags, nil
 }
 
 // ListUnflagged implements registry.Store.

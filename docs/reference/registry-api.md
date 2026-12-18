@@ -154,6 +154,8 @@ The answer is the release:
   "publishedBy": "ada",
   "keyFingerprint": "276D23ED2E9E5E63...",
   "served": true,
+  "notServedReason": "",
+  "corruptFiles": [],
   "files": [
     {"role": "sums", "name": "...", "sha256": "..."},
     {"role": "signature", "name": "...", "sha256": "..."},
@@ -166,6 +168,16 @@ The answer is the release:
 now. A release whose signing key the namespace removed stays in the list of
 `GET /providers/{name}/versions` with `"served": false`. The version list of
 the protocol leaves it out, so `tofu init` selects an older release.
+
+`notServedReason` gives the cause when `served` is `false`. The values are
+`file_corrupt`, `not_indexed` and `key_removed`. When more than one cause
+applies, the field shows the first value in this order. The value is empty when
+`served` is `true`.
+
+`corruptFiles` lists the SHA-256 of each file of the release that failed its
+checksum when the server read it. The list is empty for an intact release. A
+release with a flagged file is not served, and each of its files gets 404. See
+"When a stored file is damaged" in the private registry guide.
 
 ### Modules
 

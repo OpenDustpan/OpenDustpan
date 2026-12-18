@@ -76,6 +76,43 @@ type releaseDocument struct {
 	// now. A release whose signing key the namespace removed stays in the
 	// management list with Served false.
 	Served bool `json:"served"`
+	// NotServedReason names why the registry protocol does not serve the
+	// release: "file_corrupt" when a file failed its integrity check,
+	// "not_indexed" for a retracted or revoked release, and "key_removed" when
+	// the namespace no longer trusts the signing key. The first cause in that
+	// order wins. It is empty when Served is true.
+	NotServedReason string `json:"notServedReason"`
+	// CorruptFiles holds the SHA-256 of each file that failed its integrity
+	// check on a download, in order. It is empty for an intact release.
+	CorruptFiles []string `json:"corruptFiles"`
+}
+
+// The values of releaseDocument.NotServedReason.
+const (
+	notServedFileCorrupt = "file_corrupt"
+	notServedNotIndexed  = "not_indexed"
+	notServedKeyRemoved  = "key_removed"
+)
+
+// withServing sets the serving fields of doc: served, the reason when it is
+// false, and the flagged files. The served set comes from the version list of
+// the protocol, so the reason never says that a served release is refused.
+func withServing(doc releaseDocument, rel registry.Release, served bool, flags []string) releaseDocument {
+	doc.Served = served
+	doc.CorruptFiles = append([]string{}, flags...)
+	doc.NotServedReason = ""
+
+	switch {
+	case served:
+	case len(flags) > 0:
+		doc.NotServedReason = notServedFileCorrupt
+	case !rel.State.Indexed():
+		doc.NotServedReason = notServedNotIndexed
+	default:
+		doc.NotServedReason = notServedKeyRemoved
+	}
+
+	return doc
 }
 
 type listReleasesResponse struct {
@@ -138,6 +175,7 @@ func toRelease(r registry.Release, served bool) releaseDocument {
 		Namespace: r.Address.Namespace.String(), Name: r.Address.Name, Version: r.Version,
 		Protocols: append([]string{}, r.Protocols...), PublishedAt: formatTime(r.PublishedAt),
 		PublishedBy: r.PublishedBy, KeyFingerprint: r.KeyFingerprint, Files: files, Served: served,
+		NotServedReason: "", CorruptFiles: []string{},
 	}
 }
 
@@ -441,7 +479,14 @@ func (h *Handler) listReleases(w http.ResponseWriter, r *http.Request, _ identit
 
 	out := make([]releaseDocument, 0, len(found))
 	for i := range found {
-		out = append(out, toRelease(found[i], served[found[i].Version]))
+		doc, docErr := h.releaseDoc(ctx, found[i], served[found[i].Version])
+		if docErr != nil {
+			h.writeError(ctx, w, docErr)
+
+			return
+		}
+
+		out = append(out, doc)
 	}
 
 	h.writeJSON(ctx, w, http.StatusOK, listReleasesResponse{Releases: out})
@@ -465,7 +510,26 @@ func (h *Handler) getRelease(w http.ResponseWriter, r *http.Request, _ identity.
 		return
 	}
 
-	h.writeJSON(ctx, w, http.StatusOK, toRelease(rel, served[rel.Version]))
+	doc, err := h.releaseDoc(ctx, rel, served[rel.Version])
+	if err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	h.writeJSON(ctx, w, http.StatusOK, doc)
+}
+
+// releaseDoc returns the management document of the provider release rel,
+// with its file flags. A flag that cannot be read fails the request, so the
+// document never hides a flag.
+func (h *Handler) releaseDoc(ctx context.Context, rel registry.Release, served bool) (releaseDocument, error) {
+	flags, err := h.service.ProviderFileFlags(ctx, rel.Address.Namespace, rel.Address.Name, rel.Version)
+	if err != nil {
+		return releaseDocument{}, err
+	}
+
+	return withServing(toRelease(rel, served), rel, served, flags), nil
 }
 
 // addKey serves POST .../registry/keys.
