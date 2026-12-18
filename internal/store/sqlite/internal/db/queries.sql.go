@@ -18706,9 +18706,14 @@ func (q *Queries) ListInventoryLabels(ctx context.Context, namespace string) ([]
 const listInventoryLabelsOfUnits = `-- name: ListInventoryLabelsOfUnits :many
 SELECT unit_id, label_key, label_value
 FROM inventory_labels
-WHERE unit_id IN (/*SLICE:unit_ids*/?)
+WHERE namespace = ? AND unit_id IN (/*SLICE:unit_ids*/?)
 ORDER BY unit_id, label_key
 `
+
+type ListInventoryLabelsOfUnitsParams struct {
+	Namespace string
+	UnitIds   []string
+}
 
 type ListInventoryLabelsOfUnitsRow struct {
 	UnitID     string
@@ -18716,15 +18721,17 @@ type ListInventoryLabelsOfUnitsRow struct {
 	LabelValue string
 }
 
-// Every label of the live units with the IDs, for one page of the unit list.
-func (q *Queries) ListInventoryLabelsOfUnits(ctx context.Context, unitIds []string) ([]ListInventoryLabelsOfUnitsRow, error) {
+// Every label of the live units with the IDs in one namespace, for one page of
+// the unit list. A label row of another namespace is never a label of the unit.
+func (q *Queries) ListInventoryLabelsOfUnits(ctx context.Context, arg ListInventoryLabelsOfUnitsParams) ([]ListInventoryLabelsOfUnitsRow, error) {
 	query := listInventoryLabelsOfUnits
 	var queryParams []interface{}
-	if len(unitIds) > 0 {
-		for _, v := range unitIds {
+	queryParams = append(queryParams, arg.Namespace)
+	if len(arg.UnitIds) > 0 {
+		for _, v := range arg.UnitIds {
 			queryParams = append(queryParams, v)
 		}
-		query = strings.Replace(query, "/*SLICE:unit_ids*/?", strings.Repeat(",?", len(unitIds))[1:], 1)
+		query = strings.Replace(query, "/*SLICE:unit_ids*/?", strings.Repeat(",?", len(arg.UnitIds))[1:], 1)
 	} else {
 		query = strings.Replace(query, "/*SLICE:unit_ids*/?", "NULL", 1)
 	}

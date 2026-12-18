@@ -23,14 +23,25 @@ type UnitQueryStore interface {
 type UnitQueryFactory func(t *testing.T) UnitQueryStore
 
 // RunUnitQuery runs the conformance cases of inventory.UnitQuerier against
-// stores produced by newStore.
-func RunUnitQuery(t *testing.T, newStore UnitQueryFactory) {
+// stores produced by newStore. writeLabel writes the label row (unit ID, key,
+// value) with the namespace ns, or replaces the row of the same unit ID and
+// key, with no check that the unit is in ns. The cases use it to write a
+// damaged row that the port cannot write.
+func RunUnitQuery(
+	t *testing.T,
+	newStore UnitQueryFactory,
+	writeLabel func(t *testing.T, s UnitQueryStore, ns namespace.Name, unitID, key, value string),
+) {
 	t.Helper()
 
 	cases := []struct {
 		test func(t *testing.T, s UnitQueryStore)
 		name string
 	}{
+		{name: "ignores a label row of another namespace", test: func(t *testing.T, s UnitQueryStore) {
+			t.Helper()
+			testQueryUnitsForeignLabels(t, s, writeLabel)
+		}},
 		{name: "walks every page in the order of the unit ID", test: testQueryUnitsPageBoundaries},
 		{name: "orders units with the same name by the unit ID", test: testQueryUnitsTies},
 		{name: "answers an empty page", test: testQueryUnitsEmptyPage},
@@ -596,5 +607,54 @@ func testStackInventoryHasNoLastRelease(t *testing.T, s Store) {
 
 	if byID.LastRelease != nil {
 		t.Fatalf("stack entry by unit ID has last release %+v, want none", byID.LastRelease)
+	}
+}
+
+// testQueryUnitsForeignLabels checks that a label row never counts for a unit
+// of another namespace. The label filter and the returned labels each ignore a
+// damaged row, with the row at every position of the filter.
+func testQueryUnitsForeignLabels(
+	t *testing.T,
+	s UnitQueryStore,
+	writeLabel func(t *testing.T, s UnitQueryStore, ns namespace.Name, unitID, key, value string),
+) {
+	t.Helper()
+
+	ns := newNamespace(t, s, "acme")
+	other := newNamespace(t, s, "other")
+	local := createStacks(t, s, ns, [][2]string{{"web", "s1"}}, []map[string]string{{"team": "blue"}})
+	foreign := createStacks(t, s, other, [][2]string{{"web", "s2"}}, []map[string]string{{}})
+
+	// A label of "other" names the unit of "acme". The unit of "acme" must not
+	// show it, and no filter of "acme" may match it.
+	writeLabel(t, s, other.Name, string(local[0].ID), "zone", "west")
+	// A label of "acme" names the unit of "other". The page of "acme" must
+	// stay empty with a filter on this label.
+	writeLabel(t, s, ns.Name, string(foreign[0].ID), "env", "prod")
+
+	q := inventory.UnitQuery{Namespace: ns.Name, Limit: 10} //nolint:exhaustruct_v5 // Labels only.
+
+	got := queryUnits(t, s, q)
+	if len(got) != 1 || !maps.Equal(got[0].Labels, map[string]string{"team": "blue"}) {
+		t.Fatalf("unit page of acme = %+v, want one unit with the label team=blue only", got)
+	}
+
+	team := inventory.UnitLabel{Key: "team", Value: "blue"}
+	zone := inventory.UnitLabel{Key: "zone", Value: "west"}
+	env := inventory.UnitLabel{Key: "env", Value: "prod"}
+
+	for _, labels := range [][]inventory.UnitLabel{{zone}, {team, zone}, {zone, team}, {env}, {env, team}, {team, env}} {
+		q.Labels = labels
+
+		if got := queryUnits(t, s, q); len(got) != 0 {
+			t.Errorf("labels %v: got %d units, want an empty page", labels, len(got))
+		}
+	}
+
+	q.Namespace = other.Name
+	q.Labels = []inventory.UnitLabel{zone}
+
+	if got := queryUnits(t, s, q); len(got) != 0 {
+		t.Errorf("labels %v in other: got %d units, want an empty page", q.Labels, len(got))
 	}
 }
