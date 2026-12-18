@@ -779,6 +779,7 @@ func (h *Handler) releaseClaim(w http.ResponseWriter, r *http.Request, c *call) 
 
 	kind, err := checkRelease(&req)
 	if err != nil {
+		h.refuseBody(r, "runner.claim.release.refused", c.runner.ID)
 		h.writeError(ctx, w, err)
 
 		return
@@ -804,8 +805,15 @@ func (h *Handler) releaseClaim(w http.ResponseWriter, r *http.Request, c *call) 
 		return
 	}
 
+	if appendErr := h.recordClaimRelease(r, &c.runner, claim, req.Reason); appendErr != nil {
+		h.writeError(ctx, w, appendErr)
+
+		return
+	}
+
 	h.logger.InfoContext(ctx, "runner released a claim", slog.String("runner", c.runner.ID),
-		slog.String("operation", string(claim.Operation)))
+		slog.String("operation", string(claim.Operation)),
+		slog.String("reason", runner.SafeReleaseReason(req.Reason)))
 	w.WriteHeader(http.StatusNoContent)
 }
 
