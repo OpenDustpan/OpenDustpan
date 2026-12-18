@@ -77,6 +77,10 @@ func list(t *testing.T, s session.KeyStore) []session.WrappedKey {
 	ks, err := s.ListKeys(t.Context())
 	wantOK(t, err)
 
+	if ks == nil {
+		return []session.WrappedKey{}
+	}
+
 	return ks
 }
 

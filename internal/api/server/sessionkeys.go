@@ -265,7 +265,7 @@ func (h *Handler) rotate(
 	}
 
 	if req.RetireAll {
-		if err := requireFresh(r); err != nil {
+		if err := h.checkTokenFreshness(r); err != nil {
 			return none, err
 		}
 	}
