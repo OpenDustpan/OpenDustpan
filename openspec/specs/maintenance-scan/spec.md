@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change maintenance-batch-active-update-read. Update Purpose after archive.
+The scan of the active work finds the updates that run now, so that maintenance mode waits for them. It reads them in a way that keeps the read count flat as the number of stacks grows.
 
 ## Requirements
 
