@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -792,6 +793,31 @@ func (c *DurableClaimer) gateRefusal(ctx context.Context, op *durable.Operation,
 	}, true, nil
 }
 
+// urlUserinfo matches the user information of a URL in a text: the part
+// from "://" to the "@" of the host.
+var urlUserinfo = regexp.MustCompile(`://[^/@\s]*@`)
+
+// logText returns s as one line for a log value, with the user information of
+// each URL in it replaced. The text of a guard error can hold the connection
+// string of a driver with its password, and any value can hold CR or LF that
+// would start a false line in a log handler that does not quote.
+//
+// Defense in depth: the slog handlers of the server quote a value with a
+// control character, and the stores do not put a password in an error. This
+// function stays so that a handler that writes raw text, or a driver error
+// that names a connection string, does not rely on either.
+func logText(s string) string {
+	s = urlUserinfo.ReplaceAllString(s, "://redacted@")
+
+	return strings.Map(func(r rune) rune {
+		if r < ' ' || r == 0x7f {
+			return '?'
+		}
+
+		return r
+	}, s)
+}
+
 // gateReason asks the guard for the enforced gates of the unit of j. It
 // returns the reason of the refusal and true when the claim must not run.
 // When the guard cannot read the gates, it logs the cause at error level and
@@ -807,8 +833,8 @@ func (c *DurableClaimer) gateReason(ctx context.Context, j *Job) (string, bool, 
 		// The log is the only place that holds the cause: it may hold detail
 		// of a driver, so neither the job nor the audit entry shows it.
 		c.log.ErrorContext(ctx, reasonGatesUnread,
-			slog.String("job", string(j.ID)), slog.String("unit", j.Spec.Unit.String()),
-			slog.String("error", err.Error()))
+			slog.String("job", logText(string(j.ID))), slog.String("unit", logText(j.Spec.Unit.String())),
+			slog.String("error", logText(err.Error())))
 
 		return "", false, errGatesUnread
 	}

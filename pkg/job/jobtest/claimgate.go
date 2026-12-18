@@ -3,6 +3,8 @@ package jobtest
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -153,6 +155,60 @@ func testClaimGates(t *testing.T, h Harness) {
 	}
 }
 
+// errGateStoreLines is a guard error with the connection string of
+// errGateStore and a CR LF that starts a false log line.
+var errGateStoreLines = fmt.Errorf("%w\r\nlevel=INFO msg=forged", errGateStore)
+
+// rawLog is a slog.Handler that keeps the raw text of each attribute value,
+// with no quote, as a log handler that writes raw text gets it.
+type rawLog struct {
+	mu     sync.Mutex
+	values []string
+}
+
+// Enabled implements slog.Handler.
+func (*rawLog) Enabled(context.Context, slog.Level) bool { return true }
+
+// Handle implements slog.Handler.
+func (l *rawLog) Handle(_ context.Context, r slog.Record) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	r.Attrs(func(a slog.Attr) bool {
+		l.values = append(l.values, a.Key+"="+a.Value.String())
+
+		return true
+	})
+
+	return nil
+}
+
+// WithAttrs implements slog.Handler.
+func (l *rawLog) WithAttrs([]slog.Attr) slog.Handler { return l }
+
+// WithGroup implements slog.Handler.
+func (l *rawLog) WithGroup(string) slog.Handler { return l }
+
+// check fails t when the log of the guard error does not name the job and the
+// cause, or holds a CR, an LF or the password of the connection string.
+func (l *rawLog) check(t *testing.T, id string) {
+	t.Helper()
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	all := strings.Join(l.values, " ")
+	if strings.ContainsAny(all, "\r\n") || strings.Contains(all, "hunter2") {
+		t.Fatalf("log values = %q, want one line with no password", l.values)
+	}
+
+	for _, want := range []string{"job=" + id, "unit=", "gate store down"} {
+		if !strings.Contains(all, want) {
+			t.Fatalf("log values = %q, want %q", l.values, want)
+		}
+	}
+}
+
 // testClaimGatesUnreadable proves that a guard that cannot read the gates,
 // with or without a gate in its answer, does not fail the job and does not let
 // the claim run: the claim gives the phase back, the error shows no detail of
@@ -164,10 +220,11 @@ func testClaimGatesUnreadable(t *testing.T, h Harness) {
 
 	for i, enforced := range [][]job.EnforcedGate{nil, {gateAt("no-plans", "state.write")}} {
 		guard := &switchGates{mu: sync.Mutex{}, enforced: nil, err: nil, asked: nil}
-		c := job.NewClaimer(h.Jobs, h.Durable, h.Namespaces, guard)
+		logs := &rawLog{mu: sync.Mutex{}, values: nil}
+		c := job.NewClaimer(h.Jobs, h.Durable, h.Namespaces, guard, job.WithClaimerLogger(slog.New(logs)))
 
 		j := dispatched(t, h, f, plannedJob{unit: unitName(i), op: job.OperationRefresh, steps: changeSteps()})
-		guard.set(enforced, errGateStore)
+		guard.set(enforced, errGateStoreLines)
 
 		a, err := c.Claim(t.Context(), request(runnerOne, longRenew, runnerKind(&j)))
 		if err == nil || errors.Is(err, durable.ErrNoWork) || a.Job.ID != "" {
@@ -177,6 +234,8 @@ func testClaimGatesUnreadable(t *testing.T, h Harness) {
 		if strings.Contains(err.Error(), "hunter2") {
 			t.Fatalf("case %d: the error %q shows the detail of the guard error", i, err)
 		}
+
+		logs.check(t, string(j.ID))
 
 		got := jobOf(t, h, j.ID)
 		if got.State == job.StateFailed || got.Phases[0].Claims != 0 {
