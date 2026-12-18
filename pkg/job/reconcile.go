@@ -916,7 +916,7 @@ func (run *reconcileRun) recheck(ctx context.Context, j *Job) (bool, error) {
 }
 
 func (run *reconcileRun) requireDefaults(ctx context.Context, j *Job, defaults []Gate) error {
-	store, ok := run.r.cfg.Store.(DefaultStore)
+	store, ok := run.r.cfg.Store.(defaultStore)
 	if !ok {
 		return run.denyDefaults(ctx, j)
 	}

@@ -6,10 +6,10 @@
 
 - [ ] 1.1 Add a failing test for the start of an apply and a destroy of an OpenTofu workspace in `pkg/dustpan/jobservice_internal_test.go`. It replaces `TestJobPlannerRefusesApplyAndDestroyWithTheOldAnswer` for OpenTofu and keeps the refusal for another tool. Check: `TestJobPlannerStartsApplyAndDestroyOfOpenTofuFailsOnMain` shows the 422 on main.
 - [ ] 1.2 Add a failing service test in `pkg/job/service_test.go` for an apply job under a default of two approvers: it waits after the plan phase and is queued after two approvers. Check: `TestApplyJobWaitsForTheDefaultFailsOnMain` fails on main.
-- [x] 1.3 The reconcile tests and the job store suite cover a new default, removal during a wait, and a failed read. Before the reconcile called the new port, all five cases of `TestReconcileRechecksTheDefaultsFailsOnMain` failed.
+- [x] 1.3 The reconcile tests and the job store suite cover a new default, removal during a wait, and a failed read. Before the reconcile called the new port, the five original cases of `TestReconcileRechecksTheDefaultsFailsOnMain` failed.
 - [x] 1.4 TestStartPlan and TestJobsAPI failed without the policy version. TestStartEntryNamesThePolicyVersionFailsOnMain in `pkg/job/service_start_internal_test.go` checks the exact version and omission for an empty version.
 - [x] 1.5 SECURITY. `TestApplyStartRefusals` in `pkg/dustpan/job_apply_start_test.go` sends three requests through the HTTP handler with the server's authorizer, planner and SQLite store. A control character in the operation gives 400, an apply by a Planner gives 403 and an apply on a Pulumi stack gives 422. Each leaves the store empty. `TestStartRefusesHostileBodies/control_in_apply` in `internal/api/jobs/start_test.go` checks that the handler stops the bad operation before the service. Removing each guard in turn failed its test. The planner still refuses all applies until 2.1.
-- [x] 1.6 SECURITY. `TestRecheckRejectsBadSnapshots` rejects a foreign default and a failed snapshot. `TestReconcileRechecksTheDefaultsFailsOnMain` checks the denial and no dispatch. The store suite checks the unchanged job and the denial entry.
+- [x] 1.6 SECURITY. `TestRecheckRejectsBadSnapshots` rejects a foreign default and a failed snapshot. `TestReconcileRechecksTheDefaultsFailsOnMain` checks one denial and no dispatch, including when the store cannot add a gate. The store suite checks the unchanged job and the denial entry.
 
 ## 2. Wiring
 

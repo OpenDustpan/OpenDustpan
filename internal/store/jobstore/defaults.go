@@ -8,7 +8,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
-// RequireDefaults implements job.DefaultStore.
+// RequireDefaults adds the approval wait and its audit entry in one transaction.
 func (s *Store) RequireDefaults(
 	ctx context.Context,
 	expected *job.Job,

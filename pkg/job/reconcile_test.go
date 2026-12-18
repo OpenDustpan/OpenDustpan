@@ -99,6 +99,13 @@ func noDefaults(context.Context, *job.Job) (job.Decision, error) {
 	return job.Decision{Allow: true, Reason: "", Gates: nil, PolicyVersion: ""}, nil
 }
 
+// A store can support dispatch and denial without the gate write.
+type withoutDefaultWriter struct {
+	job.Store
+	job.StartDenier
+	job.FreezeStore
+}
+
 func TestReconcileRechecksTheDefaultsFailsOnMain(t *testing.T) {
 	t.Parallel()
 	unit, err := identity.UnitObject("opentofu", "acme", "network")
@@ -106,25 +113,31 @@ func TestReconcileRechecksTheDefaultsFailsOnMain(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		name string
-		read func(context.Context, *job.Job) (job.Decision, error)
+		name          string
+		read          func(context.Context, *job.Job) (job.Decision, error)
+		withoutWriter bool
 	}{
-		{"missing", nil},
+		{"missing", nil, false},
+		{"missing writer", decisionFor(job.PhaseApply, "default"), true},
 		{"failed", func(context.Context, *job.Job) (job.Decision, error) {
 			return job.Decision{Allow: true, Reason: "", Gates: nil, PolicyVersion: ""}, errFreezeReadBroken
-		}},
+		}, false},
 		{"deny", func(context.Context, *job.Job) (job.Decision, error) {
 			return job.Decision{Allow: false, Reason: "private input", Gates: nil, PolicyVersion: ""}, nil
-		}},
-		{"foreign", decisionFor(job.PhaseApply, "default/namespace/other")},
-		{"wrong phase", decisionFor(job.PhaseDeliver, "default")},
+		}, false},
+		{"foreign", decisionFor(job.PhaseApply, "default/namespace/other"), false},
+		{"wrong phase", decisionFor(job.PhaseDeliver, "default"), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			s := new(queuedStore)
-			s.queued = *newFreezeJob(unit)
+			s.queued = *newFreezeJob(unit.WithUnitID("unt-abc"))
 			cfg := reconcilerConfig(func(c *job.ReconcilerConfig) {
-				c.Store = defaultsFixture(s)
+				store := defaultsFixture(s)
+				c.Store = store
+				if tc.withoutWriter {
+					c.Store = withoutDefaultWriter{Store: store, StartDenier: store, FreezeStore: store}
+				}
 				c.Namespaces = acmeNamespaces{}
 				c.Recheck = tc.read
 				c.Now = freezeTestNow
@@ -137,13 +150,7 @@ func TestReconcileRechecksTheDefaultsFailsOnMain(t *testing.T) {
 			if err != nil || res != reconcileResult(0, 1) || s.applied.Load() != 0 {
 				t.Fatalf("recheck: %+v %v", res, err)
 			}
-			checkDeniedCount(t, s, 1)
-			e := s.denied[0]
-			if e.Outcome != audit.OutcomeDenied || e.JobID != string(s.queued.ID) || e.Namespace != "acme" ||
-				!defaultAuditScope(e.Object, e.Action, unit.String()) ||
-				e.Reason != job.ReconcileName+": cannot verify the approval defaults" {
-				t.Fatal("wrong denial")
-			}
+			checkDefaultRefusal(t, s, cfg.Principal.Subject)
 		})
 	}
 }
@@ -274,7 +281,7 @@ func TestQueuedDefaultsCheckStoredBinding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	j := newFreezeJobOf(unit, "", job.OperationApply)
+	j := newFreezeJobOf(unit, "queued-apply", job.OperationApply)
 	j.Current = 1
 	j.Phases[0].Plan = new(job.PlanRef)
 	j.Phases[0].Plan.ID = "pln-abc"
@@ -295,6 +302,16 @@ func TestQueuedDefaultsCheckStoredBinding(t *testing.T) {
 	}
 }
 
-func defaultAuditScope(object, action, want string) bool {
-	return object == want && action == string(identity.ActionJobReconcile)
+func checkDefaultRefusal(t *testing.T, s *queuedStore, subject string) {
+	t.Helper()
+
+	checkDeniedCount(t, s, 1)
+	e := &s.denied[0]
+	unit := s.queued.Spec.Unit
+	if e.Outcome != audit.OutcomeDenied || e.JobID != string(s.queued.ID) || e.Namespace != unit.Namespace() ||
+		e.Object != unit.String() || e.ObjectID != unit.UnitID() || e.Subject != subject ||
+		e.Action != string(identity.ActionJobReconcile) || e.Kind != audit.KindChange ||
+		e.Reason != job.ReconcileName+": cannot verify the approval defaults" {
+		t.Fatal("wrong denial")
+	}
 }

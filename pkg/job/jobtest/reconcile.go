@@ -912,11 +912,23 @@ const (
 	recheckScoped = "default/namespace/acme"
 )
 
+// defaultStore is the capability that the suite requires from each adapter.
+// The reconcile tests also exercise the write through the production port.
+type defaultStore interface {
+	RequireDefaults(
+		ctx context.Context,
+		expected *job.Job,
+		defaults []job.Gate,
+		fence namespace.Fence,
+		e audit.Entry,
+	) error
+}
+
 func testRequireDefaults(t *testing.T, h Harness) {
 	t.Helper()
 	f := setUp(t, h)
 	j := newJob(f.unit, job.OperationRefresh, "")
-	store, ok := h.Jobs.(job.DefaultStore)
+	store, ok := h.Jobs.(defaultStore)
 	if !ok {
 		t.Fatal("missing default store")
 	}
@@ -970,7 +982,7 @@ func checkRaisedDefault(t *testing.T, h Harness, q *job.Job) {
 
 func checkDefaultConflicts(
 	t *testing.T,
-	store job.DefaultStore,
+	store defaultStore,
 	queued *job.Job,
 	g *job.Gate,
 	f fixture,
@@ -1122,7 +1134,7 @@ func testDefaultRefusal(t *testing.T, h Harness, want error) {
 	e.JobID, e.ObjectID, e.Reason = string(q.ID), f.unit.UnitID(), job.ReasonApprovalDefault
 	gs := standardApprovalGates()
 	gs[0].Name, gs[0].BindPlan = recheckName, false
-	store, ok := h.Jobs.(job.DefaultStore)
+	store, ok := h.Jobs.(defaultStore)
 	if !ok {
 		t.Fatal("missing default store")
 	}
