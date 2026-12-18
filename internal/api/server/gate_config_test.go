@@ -109,10 +109,21 @@ func newGateEnv(t *testing.T, authz identity.Authorizer) gateEnv {
 func newGateEnvWith(t *testing.T, authz identity.Authorizer, noEngine bool) gateEnv {
 	t.Helper()
 
+	return newGateEnvWrapped(t, authz, noEngine, nil)
+}
+
+// newGateEnvWrapped builds a gateEnv as newGateEnvWith does. With wrap, the
+// handler gets the gate configuration port that wrap returns.
+func newGateEnvWrapped(
+	t *testing.T, authz identity.Authorizer, noEngine bool, wrap func(apiserver.GateConfig) apiserver.GateConfig,
+) gateEnv {
+	t.Helper()
+
 	e := newSignInEnvWith(t, signInEnvOptions{
 		autoCreate:        true,
 		idempotency:       false,
 		failTempAdminRead: false,
+		wrapGates:         wrap,
 		noPolicyRoutes:    false,
 		noGateEngine:      noEngine,
 		stored:            nil,
@@ -269,6 +280,7 @@ func gateHandler(
 		IPAllowlists:       nil,
 		Gates:              port,
 		SessionPolicy:      nil,
+		SessionKeys:        nil,
 		DeletedUnits:       nil,
 		AuditChain:         nil,
 		AuditSinks:         nil,
@@ -1835,6 +1847,7 @@ func guardStaleSession(t *testing.T, level string) {
 		autoCreate: true, noPolicyRoutes: false, noGateEngine: false, stored: nil, authz: nil,
 		namespaces: []namespace.Name{"acme"}, hostile: nil, passwords: nil, failPolicyRead: nil,
 		idempotency: false, failTempAdminRead: false,
+		wrapGates: nil,
 	})
 	createGateUnits(t, e.store)
 

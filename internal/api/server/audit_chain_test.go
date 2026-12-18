@@ -122,6 +122,7 @@ func newAuditChainHandlerWorkers(
 		OnAuditFailure:     nil,
 		DeletedUnits:       nil,
 		SessionPolicy:      nil,
+		SessionKeys:        nil,
 		AuditChain:         chain,
 		AuditSinks:         nil,
 		SignIn:             sessions.signIn(),

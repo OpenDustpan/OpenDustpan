@@ -29,7 +29,15 @@ func (s *Store) TrustRules() TrustRules {
 }
 
 // Create implements trustrule.Store.
-func (t TrustRules) Create(ctx context.Context, r trustrule.Rule, fence namespace.Fence, e audit.Entry) error {
+func (t TrustRules) Create(ctx context.Context, r trustrule.Rule, w trustrule.Write) error {
+	// Defense in depth: the trust rule service always passes a check. This
+	// check stays so that a new caller of the store cannot skip it.
+	if w.Check == nil {
+		return fmt.Errorf("%w: no issue check", trustrule.ErrInvalid)
+	}
+
+	fence, e, check := w.Fence, w.Entry, w.Check
+
 	row, err := trustrulestore.CheckCreate(&r, fence)
 	if err != nil {
 		return err
@@ -39,6 +47,10 @@ func (t TrustRules) Create(ctx context.Context, r trustrule.Rule, fence namespac
 	defer t.s.mu.RUnlock()
 
 	return t.s.inFencedAuditedTx(ctx, fence, &e, func(q *db.Queries) error {
+		if checkErr := check(ctx, grantReads{q: q}); checkErr != nil {
+			return checkErr
+		}
+
 		if refErr := checkRuleRefs(ctx, q, &row, r.Namespace); refErr != nil {
 			return refErr
 		}
@@ -160,8 +172,16 @@ func (t TrustRules) Delete(
 
 // Update implements trustrule.Store.
 func (t TrustRules) Update(
-	ctx context.Context, ns namespace.Name, r trustrule.Rule, fence namespace.Fence, e audit.Entry,
+	ctx context.Context, ns namespace.Name, r trustrule.Rule, w trustrule.Write,
 ) (trustrule.Rule, error) {
+	// Defense in depth: the trust rule service always passes a check. This
+	// check stays so that a new caller of the store cannot skip it.
+	if w.Check == nil {
+		return trustrule.Rule{}, fmt.Errorf("%w: no issue check", trustrule.ErrInvalid)
+	}
+
+	fence, e, check := w.Fence, w.Entry, w.Check
+
 	row, err := trustrulestore.CheckUpdate(ns, &r, fence)
 	if err != nil {
 		return trustrule.Rule{}, err
@@ -173,6 +193,10 @@ func (t TrustRules) Update(
 	var out trustrule.Rule
 
 	err = t.s.inFencedAuditedTx(ctx, fence, &e, func(q *db.Queries) error {
+		if checkErr := check(ctx, grantReads{q: q}); checkErr != nil {
+			return checkErr
+		}
+
 		stored, getErr := q.GetTrustRule(ctx, db.GetTrustRuleParams{Namespace: ns.String(), ID: string(r.ID)})
 		if errors.Is(getErr, sql.ErrNoRows) {
 			return trustrule.ErrNotFound

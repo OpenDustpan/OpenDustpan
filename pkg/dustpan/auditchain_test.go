@@ -34,8 +34,8 @@ func TestAuditChainIsOnByDefault(t *testing.T) {
 	acme := createChainNamespace(t, st)
 
 	// A new store holds the install entries in the server scope. The start
-	// writes none besides them.
-	serverBefore := len(listServer(t, st))
+	// writes one besides them: the entry of the first session key.
+	serverBefore := len(listServer(t, st)) + firstStartEntries
 
 	srv := runChainServer(t, st, audit.ChainOn)
 	waitForMetricLine(t, srv.srv, "dustpan_audit_chain_invalid 0")
@@ -46,7 +46,7 @@ func TestAuditChainIsOnByDefault(t *testing.T) {
 
 	if got := listServer(t, st); len(got) != serverBefore {
 		t.Fatalf(
-			"server scope after a start: got %d entries, want the %d from before the start",
+			"server scope after a start: got %d entries, want the %d from before the start and the start",
 			len(got),
 			serverBefore,
 		)

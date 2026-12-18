@@ -23,9 +23,14 @@ import (
 // the trigger API under /api/dustpan/v1/namespaces/{namespace}/units/{unit_id}/
 // triggers. A trigger starts a plan job through the job service, so the server
 // serves the routes only when the job service is set up too (see
-// WithJobStore).
-func WithTriggerStore(st trigger.Store) Option {
-	return func(o *settings) { o.triggerStore = st }
+// WithJobStore). limits reads the live trigger limits and counts of the same
+// store: the service and the HTTP adapter check a save against them before the
+// write, and the store checks the save again in its write transaction.
+func WithTriggerStore(st trigger.Store, limits trigger.LimitReader) Option {
+	return func(o *settings) {
+		o.triggerStore = st
+		o.triggerLimits = limits
+	}
 }
 
 // triggerPorts are the ports of the server that the triggers need besides the
@@ -44,6 +49,14 @@ func triggerPortsOf(svc services, cfg *settings) (triggerPorts, bool, error) {
 	entries, err := auditStoreOf(cfg)
 	if err != nil {
 		return triggerPorts{records: nil, entries: nil}, false, err
+	}
+
+	// Fail closed: a trigger store with no limit reader is a setup error, and
+	// not a server with no trigger API.
+	if cfg.triggerStore != nil && cfg.triggerLimits == nil {
+		return triggerPorts{records: nil, entries: nil}, false, fmt.Errorf(
+			"%w: WithTriggerStore needs the trigger limit reader of the store", ErrMissingOption,
+		)
 	}
 
 	records, hasRecords := cfg.namespaceStore.(principal.RecordStore)
@@ -87,6 +100,7 @@ func newTriggersHandler(svc services, cfg *settings, onFailure func()) (http.Han
 		Units:          cfg.inventoryReader,
 		Store:          cfg.triggerStore,
 		Manager:        manager,
+		Limits:         cfg.triggerLimits,
 		Workers:        cfg.watch,
 		Authenticator:  cfg.authenticator,
 		Authorizer:     cfg.authorizer,
@@ -150,7 +164,7 @@ func newTriggerManager(svc services, cfg *settings, ports *triggerPorts, jobs jo
 
 	manager, err := trigger.NewManager(trigger.ManagerConfig{
 		Store: cfg.triggerStore, Dispatcher: dispatcher, Authorizer: cfg.authorizer, Savers: savers, Units: units,
-		Fences: fences, Now: cfg.now, NewID: nil,
+		Fences: fences, Limits: cfg.triggerLimits, Now: cfg.now, NewID: nil,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("trigger manager: %w", err)

@@ -4,11 +4,13 @@ package e2e
 
 import (
 	"context"
+	"crypto/rand"
 	"log/slog"
 	"net/http"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	serverapi "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/api/stategate"
@@ -16,6 +18,8 @@ import (
 	"opendustpan.org/opendustpan/internal/devcode"
 	"opendustpan.org/opendustpan/internal/localusersvc"
 	"opendustpan.org/opendustpan/internal/mfasvc"
+	"opendustpan.org/opendustpan/internal/sessionkeysvc"
+	"opendustpan.org/opendustpan/internal/sessionkeysvc/sessionkeytest"
 	"opendustpan.org/opendustpan/internal/signinsvc"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
@@ -86,6 +90,7 @@ func coverageSignInRoutes(tb testing.TB) []RouteRef {
 		IPAllowlists:       nil,
 		Gates:              nil,
 		SessionPolicy:      nil,
+		SessionKeys:        nil,
 		Agent:              nil,
 		SignIn: coverageSignIn(
 			coverageSignInService(tb, st, principals, sessions), sessions, admin, code, coveragePasskeys(tb, st),
@@ -338,6 +343,7 @@ func coverageSignIn(
 	return &serverapi.SignIn{
 		Service:           service,
 		OnDevRefused:      nil,
+		Sealer:            coverageSealer(),
 		Sessions:          sessions,
 		Limiter:           nil,
 		Stored:            nil,
@@ -382,6 +388,67 @@ func coverageSessionPolicies(tb testing.TB) *session.Policies {
 	}
 
 	return svc
+}
+
+// coverageSessionKeys returns a session key ring over a store in memory, so
+// that the route table mounts the session key routes.
+func coverageSessionKeys(tb testing.TB) *sessionkeysvc.Ring {
+	tb.Helper()
+
+	t, ok := tb.(*testing.T)
+	if !ok {
+		tb.Fatal("the session key ring of the coverage needs a *testing.T")
+	}
+
+	return sessionkeytest.NewRingHarness(t).Ring
+}
+
+// coverageKeyBytes is the length of a key-encryption key of the coverage.
+const coverageKeyBytes = 32
+
+// coverageSealer returns the sealer of a loaded session key ring over a
+// store in memory, for the sign-in of the coverage handler. It panics on an
+// error: the coverage helpers have no test to fail.
+func coverageSealer() sessionkeysvc.RingSealer {
+	key := make([]byte, coverageKeyBytes)
+	_, _ = rand.Read(key)
+
+	w, err := secret.NewBuiltinWrapper(key)
+	if err != nil {
+		panic(err)
+	}
+
+	ring, err := sessionkeysvc.NewRing(context.Background(), sessionkeysvc.RingConfig{
+		Store: sessionkeytest.NewMemKeyStore(), Wrapper: w, Clock: time.Now,
+		Setting: func(context.Context) (sessionkeysvc.RotationSetting, error) {
+			return sessionkeysvc.RotationSetting{Layer: "default", Days: session.DefaultKeyRotationDays}, nil
+		},
+		Logger: slog.New(slog.DiscardHandler), SealCountLimit: 0,
+	})
+	if err != nil {
+		panic(err)
+	}
+
+	return ring.Sealer()
+}
+
+// sessionKeyAllowEntries returns the session key routes. No CLI reads or
+// rotates the ring. The steps of TestSessionKeys call them through the real
+// binary.
+func sessionKeyAllowEntries() []AllowEntry {
+	reason := "Operator route: no CLI reads or rotates the session key ring. " +
+		"The harness step calls it through the real binary and checks the answer."
+
+	return []AllowEntry{
+		{
+			Method: http.MethodGet, Path: "/api/dustpan/v1/session-keys", CoveringTest: "TestSessionKeys",
+			Reason: reason,
+		},
+		{
+			Method: http.MethodPost, Path: "/api/dustpan/v1/session-keys/rotate", CoveringTest: "TestSessionKeys",
+			Reason: reason,
+		},
+	}
 }
 
 // devCoveringTest names the test that proves the routes of the dev command

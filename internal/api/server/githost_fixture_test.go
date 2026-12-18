@@ -425,6 +425,7 @@ func buildHostEnv(t *testing.T, parts hostParts, authz identity.Authorizer) *hos
 		IPAllowlists:       nil,
 		Gates:              nil,
 		SessionPolicy:      nil,
+		SessionKeys:        nil,
 		DeletedUnits:       nil,
 		AuditChain:         nil,
 		AuditSinks:         nil,

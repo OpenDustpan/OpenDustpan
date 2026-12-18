@@ -18,6 +18,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/access"
+	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/egress"
 	"opendustpan.org/opendustpan/pkg/freshstep"
@@ -99,12 +100,19 @@ type Principals interface {
 }
 
 // Reach compares the reach of a caller with the reach of the principal of a
-// new rule, as the create and the rotate paths of a token do. It returns an
-// error that wraps identity.ErrDenied when the caller holds
-// principal:manage-tokens on the installation only and does not hold every
-// action of the reach of the principal. *accesstoken.Service meets it.
+// new rule, as the create and the rotate paths of a token do.
+// *accesstoken.Service meets it.
 type Reach interface {
+	// CheckReach returns an error that wraps identity.ErrDenied when the
+	// caller holds principal:manage-tokens on the installation only and does
+	// not hold every action of the reach of the principal, or when the reach
+	// of the caller, without the paths through the principal, does not cover
+	// the reach of each protected group of the principal. The second check
+	// applies to a holder of the action on the principal alone too.
 	CheckReach(ctx context.Context, caller identity.Principal, principalID string) error
+	// RuleIssueCheck returns the check that the store runs again in the
+	// write transaction of a rule, under the lock of the grant writes.
+	RuleIssueCheck(ctx context.Context, caller identity.Principal, principalID string) accesstoken.IssueCheck
 }
 
 // Config holds the dependencies of a Service. Store, Namespaces, Principals
@@ -364,7 +372,9 @@ func (s *Service) Create(
 		return trustrule.Rule{}, fmt.Errorf("read namespace %s: %w", ns, err)
 	}
 
-	if createErr := s.store.Create(ctx, r, n.Fence(), s.createEntry(e, &r)); createErr != nil {
+	check := s.issueCheck(ctx, caller, r.PrincipalID)
+	w := trustrule.Write{Fence: n.Fence(), Entry: s.createEntry(e, &r), Check: check}
+	if createErr := s.store.Create(ctx, r, w); createErr != nil {
 		return trustrule.Rule{}, fmt.Errorf("create trust rule: %w", createErr)
 	}
 
@@ -567,10 +577,16 @@ func (s *Service) authorizeCreate(ctx context.Context, caller identity.Principal
 // every other error of the port, return ErrReachUnchecked: the check could
 // not run. The missing port also wraps identity.ErrDenied.
 //
-// Defense in depth: the create and the rotate paths of a token run the same
-// compare, in package accesstoken. This check stays so that the rule path
-// cannot get the tokens of a principal that the token path refuses, and so
-// that a new caller of the store cannot skip the compare.
+// The port also checks the protected groups of the principal for each
+// caller, also a holder of the action on the principal alone: the author of
+// a rule can act as its principal, so a rule is a credential issue.
+//
+// Defense in depth: the store runs the same checks again in the write
+// transaction (issueCheck), and the create and the rotate paths of a token
+// run the same compare, in package accesstoken. This check stays so that a
+// refused caller costs no write and gets the refusal before the namespace
+// read, and so that the rule path cannot get the tokens of a principal that
+// the token path refuses.
 func (s *Service) checkReach(ctx context.Context, caller identity.Principal, principalID string) error {
 	// Defense in depth: NewService allows a missing Reach, for an
 	// installation that keeps no token service. This check stays so that a
@@ -594,6 +610,55 @@ func (s *Service) checkReach(ctx context.Context, caller identity.Principal, pri
 	}
 
 	return fmt.Errorf("%w: %w", ErrReachUnchecked, err)
+}
+
+// issueCheck returns the check that the store runs in the write transaction
+// of a rule for the principal principalID: the reach port repeats its
+// decision with the reads of the transaction. Without the port the check
+// refuses.
+//
+// Defense in depth: checkReach refuses a missing port before the write too.
+// This check stays so that the store refuses a rule that a later change of
+// a grant or a membership makes a credential issue that the caller cannot
+// make.
+func (s *Service) issueCheck(
+	ctx context.Context,
+	caller identity.Principal,
+	principalID string,
+) accesstoken.IssueCheck {
+	if s.reach == nil {
+		return func(context.Context, access.ReachReads) error {
+			return fmt.Errorf(
+				"%w: %w: the server cannot check the reach of the principal of a trust rule",
+				ErrReachUnchecked,
+				identity.ErrDenied,
+			)
+		}
+	}
+
+	check := s.reach.RuleIssueCheck(ctx, caller, principalID)
+	if check == nil {
+		return func(context.Context, access.ReachReads) error {
+			return fmt.Errorf("%w: %w: no issue check", ErrReachUnchecked, identity.ErrDenied)
+		}
+	}
+
+	return func(ctx context.Context, r access.ReachReads) error {
+		err := check(ctx, r)
+		if err == nil {
+			return nil
+		}
+
+		if refused, ok := errors.AsType[access.ReachRefusal](err); ok && len(refused.MissingActions()) > 0 {
+			return err
+		}
+
+		if errors.Is(err, identity.ErrDenied) && !errors.Is(err, accesstoken.ErrReachExceeded) {
+			return fmt.Errorf("%w: %w", ErrManageTokensDenied, err)
+		}
+
+		return fmt.Errorf("%w: %w", ErrReachUnchecked, err)
+	}
 }
 
 // ownsURL reports whether u is at or under one of the installation URLs.

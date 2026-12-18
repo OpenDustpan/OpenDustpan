@@ -83,7 +83,7 @@ func pgCopyRunnerTables() []pgCopyTable {
 				"rotated_at_ms",
 				"joined_with",
 				"draining",
-				"retired_at_ms",
+				pgColRetiredAtMs,
 				"last_seen_at_ms",
 				"joined_at_ms",
 			},

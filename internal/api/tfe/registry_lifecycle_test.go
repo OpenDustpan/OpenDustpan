@@ -137,3 +137,50 @@ func TestRegistryVersionsDeprecationWarning(t *testing.T) {
 		})
 	}
 }
+
+// TestRegistryFlaggedDownloadDocuments sends a request for the download
+// document of a version with a flagged file to each provider route that issues
+// a signed file URL: the provider download and the mirror version document.
+// Each answers 404, as for a version that the indexes do not list, issues no
+// file URL and writes one denied audit entry that names the principal and the
+// reason. The fake service still serves the files, so a case fails when the
+// check of its route is removed.
+func TestRegistryFlaggedDownloadDocuments(t *testing.T) {
+	t.Parallel()
+
+	for _, path := range []string{downloadPath, mirrorVersionPath} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+
+			f := newRegistryFixture(t, registryHost, allowAll())
+			f.reg.mu.Lock()
+			f.reg.flagged = true
+			f.reg.mu.Unlock()
+
+			rec := f.get(t, path)
+			body := rec.Body.String()
+
+			if rec.Code != http.StatusNotFound {
+				t.Fatalf("flagged %s = %d %s, want 404", path, rec.Code, body)
+			}
+
+			if strings.Contains(body, "/files/") || strings.Contains(body, "zh:") {
+				t.Fatalf("flagged %s issued a file URL: %s", path, body)
+			}
+
+			f.audits.mu.Lock()
+			defer f.audits.mu.Unlock()
+
+			if len(f.audits.entries) != 1 {
+				t.Fatalf("%d audit entries, want 1: %+v", len(f.audits.entries), f.audits.entries)
+			}
+
+			e := f.audits.entries[0]
+			if e.Outcome != audit.OutcomeDenied || e.Action != "registry:read" || e.Namespace != "acme" ||
+				e.Subject != "tester" ||
+				!strings.Contains(e.Reason, "version 1.0.0 has a file that failed its integrity check") {
+				t.Fatalf("audit entry = %+v", e)
+			}
+		})
+	}
+}

@@ -571,9 +571,9 @@ func devSignInLink(t *testing.T, bin string) {
 	}
 
 	status, cookies := devPost(t.Context(), t, server.url, match[1])
-	if status != http.StatusNoContent || len(cookies) != 1 {
+	if status != http.StatusNoContent || len(cookies) != 2 {
 		t.Fatalf(
-			"the code the first time: status %d with %d cookies, want 204 and the session cookie",
+			"the code the first time: status %d with %d cookies, want 204, the session cookie and the access cookie",
 			status,
 			len(cookies),
 		)

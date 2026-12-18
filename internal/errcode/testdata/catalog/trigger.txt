@@ -1,4 +1,5 @@
 trigger.cycle
+trigger.dependents
 trigger.disabled
 trigger.fire-conflict
 trigger.invalid

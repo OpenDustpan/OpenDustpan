@@ -1,11 +1,15 @@
 package sqlite_test
 
 import (
+	"context"
+	"fmt"
+	"path/filepath"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/registry"
 	"opendustpan.org/opendustpan/pkg/registry/registrytest"
 )
 
@@ -34,6 +38,38 @@ func newRegistryHarness(t *testing.T, s *sqlite.Store) registrytest.Harness {
 			return allAuditEntries(t, s, name)
 		},
 	}
+}
+
+func TestRegistryProviderFlagPersistence(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "registry.db")
+	copyTemplate(t, path)
+	registrytest.RunProviderFlagPersistence(t, func(t *testing.T) (registrytest.Harness, registry.Store) {
+		t.Helper()
+		// SQLite permits only one open store on a database file.
+		s := openPath(t, path)
+		return newRegistryHarness(t, s), s.Registry()
+	})
+}
+
+func TestRegistryRawFileFlags(t *testing.T) {
+	t.Parallel()
+	s := open(t)
+	registrytest.RunRawFileFlags(t, newRegistryHarness(t, s),
+		func(ctx context.Context, addr registry.Address, version, digest string) (int64, error) {
+			return sqlite.FlagRegistryFileSQL(ctx, s, addr, version, digest)
+		},
+		func(ctx context.Context, addr registry.Address, version string) (string, error) {
+			return sqlite.RegistryFileFlagsText(ctx, s, addr, version)
+		},
+		func(ctx context.Context, text string) error {
+			_, err := sqlite.DB(s).ExecContext(ctx, `UPDATE registry_releases SET corrupt_files = ?`, text)
+			if err != nil {
+				return fmt.Errorf("set the file flags: %w", err)
+			}
+			return nil
+		},
+	)
 }
 
 func TestRegistryConformance(t *testing.T) {

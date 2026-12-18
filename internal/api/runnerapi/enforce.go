@@ -64,7 +64,7 @@ func (h *Handler) enforce(rt Route) http.HandlerFunc {
 		case ScopeRunnerKey:
 			err = h.checkRunner(r, rt, c)
 		case ScopeHandoffToken, ScopeProxyHandoffToken:
-			err = h.checkHandoff(r, c)
+			err = h.checkHandoff(r, rt, c)
 		case ScopeSessionKey, ScopeProxySessionKey:
 			err = h.checkSession(r, rt, c)
 		default:

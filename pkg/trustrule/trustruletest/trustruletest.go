@@ -98,6 +98,9 @@ func cases() []suiteCase {
 		updateCases(),
 		// A SPIFFE ID pattern with a * is refused, and nothing changes.
 		spiffeWildcardCases(),
+		// A create and an update run the issue check in the transaction of
+		// the write, and a refusal changes nothing.
+		issueCheckCases(),
 		// The trust bundle of a namespace keeps append-only versions with one
 		// active pointer, and refuses input that fails its checks.
 		bundleCases(),

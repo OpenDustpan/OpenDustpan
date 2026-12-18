@@ -641,8 +641,57 @@ func TestPublishAnswerServed(t *testing.T) {
 
 // servedRelease is the part of a release answer that the served tests read.
 type servedRelease struct {
-	Version string `json:"version"`
-	Served  bool   `json:"served"`
+	Version         string   `json:"version"`
+	Served          bool     `json:"served"`
+	NotServedReason string   `json:"notServedReason"`
+	CorruptFiles    []string `json:"corruptFiles"`
+}
+
+// listDocs returns the management list of the provider by version.
+func (f fixture) listDocs(t *testing.T) map[string]servedRelease {
+	t.Helper()
+
+	list := f.call(t, "reader", http.MethodGet, base+"/providers/"+providerName+"/versions", nil)
+	wantCode(t, "list", list, http.StatusOK)
+
+	var page servedPage
+	if err := json.Unmarshal([]byte(list.body), &page); err != nil {
+		t.Fatalf("list answer = %q, %v", list.body, err)
+	}
+
+	out := make(map[string]servedRelease, len(page.Releases))
+	for _, rel := range page.Releases {
+		out[rel.Version] = rel
+	}
+
+	return out
+}
+
+// getDoc returns the management document of one release of the provider.
+func (f fixture) getDoc(t *testing.T, version string) servedRelease {
+	t.Helper()
+
+	got := f.call(t, "reader", http.MethodGet, base+"/providers/"+providerName+"/versions/"+version, nil)
+	wantCode(t, "get "+version, got, http.StatusOK)
+
+	var doc servedRelease
+	if err := json.Unmarshal([]byte(got.body), &doc); err != nil {
+		t.Fatalf("get answer = %q, %v", got.body, err)
+	}
+
+	return doc
+}
+
+// checkServing checks the serving fields of doc. An empty reason means that
+// the registry serves the release.
+func checkServing(t *testing.T, doc servedRelease, reason string, corrupt ...string) {
+	t.Helper()
+
+	if doc.Served != (reason == "") || doc.NotServedReason != reason || doc.CorruptFiles == nil ||
+		!slices.Equal(doc.CorruptFiles, append([]string{}, corrupt...)) {
+		t.Fatalf("release %s = %+v, want reason %q, corrupt files %v",
+			doc.Version, doc, reason, corrupt)
+	}
 }
 
 // servedPage is the list answer of the served test.
@@ -716,6 +765,81 @@ func sameServed(a, b map[string]bool) bool {
 	return true
 }
 
+// TestCorruptProviderIndex follows a published release from the download
+// check to the protocol index and the management list.
+func TestCorruptProviderIndex(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newFixture(t)
+	sg := pgpfixture.NewSigner(t)
+	f.trust(t, "acme", sg)
+	const version = "1.0.0"
+	f.publishVersion(t, sg, version)
+	f.publishVersion(t, sg, "2.0.0")
+	if !f.listServed(t)[version] {
+		t.Fatal("the new release is absent from the index")
+	}
+	f.damageProviderSums(t, version)
+	if got := f.listServed(t); !maps.Equal(got, map[string]bool{version: false, "2.0.0": true}) {
+		t.Fatalf("served versions: %v", got)
+	}
+	rows, err := f.service.MirrorIndex(ctx, "acme", providerName)
+	if err != nil || len(rows) != 1 || rows[0].Version != "2.0.0" {
+		t.Fatalf("mirror index: %v, %v", rows, err)
+	}
+	rel, err := f.service.Release(ctx, "acme", providerName, version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	docs := f.listDocs(t)
+	checkServing(t, docs[version], "file_corrupt", rel.SumsSHA256)
+	checkServing(t, docs["2.0.0"], "")
+	checkServing(t, f.getDoc(t, version), "file_corrupt", rel.SumsSHA256)
+	checkServing(t, f.getDoc(t, "2.0.0"), "")
+	// Every file of the flagged release is refused, also the intact archive.
+	_, body, openErr := f.service.OpenFile(ctx, "acme", providerName, version, rel.Archives[0].SHA256)
+	if body != nil {
+		closeErr := body.Close()
+		t.Fatalf("served the intact archive of a flagged release (close: %v)", closeErr)
+	}
+	if !errors.Is(openErr, registry.ErrFileCorrupt) {
+		t.Fatalf("open the intact archive of a flagged release: %v", openErr)
+	}
+}
+
+func (f fixture) damageProviderSums(t *testing.T, version string) {
+	t.Helper()
+	ctx := t.Context()
+	rel, err := f.service.Release(ctx, "acme", providerName, version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns, err := f.store.GetNamespace(ctx, "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := registry.BlobKey(ns.ID, rel.SumsSHA256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = f.blobs.Delete(ctx, key); err != nil {
+		t.Fatal(err)
+	}
+	if err = f.blobs.Put(ctx, key, strings.NewReader("damaged")); err != nil {
+		t.Fatal(err)
+	}
+	_, body, err := f.service.OpenFile(ctx, "acme", providerName, version, rel.SumsSHA256)
+	if body != nil {
+		if closeErr := body.Close(); closeErr != nil {
+			t.Error(closeErr)
+		}
+		t.Fatal("opened the damaged checksums file")
+	}
+	if !errors.Is(err, service.ErrIntegrity) {
+		t.Fatalf("download: %v", err)
+	}
+}
+
 // TestListReleasesServed proves that the management versions list keeps a
 // release whose signing key was removed, marks it not served, and marks the
 // releases that the registry protocol serves. Each flag agrees with the list
@@ -758,6 +882,11 @@ func TestListReleasesServed(t *testing.T) {
 			served := f.listServed(t)
 			if !maps.Equal(served, tt.wantServed) {
 				t.Fatalf("served = %v, want %v", served, tt.wantServed)
+			}
+
+			reasons := map[bool]string{true: "", false: "key_removed"}
+			for _, doc := range f.listDocs(t) {
+				checkServing(t, doc, reasons[doc.Served])
 			}
 
 			// The list of the protocol is the rule: a version is served

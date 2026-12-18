@@ -176,6 +176,10 @@ func (h *Handler) createTrigger(w http.ResponseWriter, r *http.Request, p identi
 		return
 	}
 
+	if !h.refuseOverLimit(w, r, p, t, limitSave{in: &in, old: nil}) {
+		return
+	}
+
 	got, err := h.manager.Create(ctx, p, requestInfo(r), in)
 	if err != nil {
 		h.manageError(r, p, err)
@@ -205,6 +209,11 @@ func (h *Handler) replaceTrigger(w http.ResponseWriter, r *http.Request, p ident
 	if err != nil {
 		h.writeError(ctx, w, err)
 
+		return
+	}
+
+	old := t.trigger
+	if !h.refuseOverLimit(w, r, p, t, limitSave{in: &in, old: &old}) {
 		return
 	}
 

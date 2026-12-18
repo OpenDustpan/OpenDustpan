@@ -14,6 +14,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
+	"opendustpan.org/opendustpan/pkg/accesstoken/accesstokentest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/audit/audittest"
 	"opendustpan.org/opendustpan/pkg/backup"
@@ -306,8 +307,15 @@ func revToken(id, principalID string, kind accesstoken.Kind) accesstoken.Token {
 func revMustToken(t *testing.T, s RevocationStore, tok accesstoken.Token, n int) {
 	t.Helper()
 
-	if err := s.CreateToken(t.Context(), tok, revDigest(n), revEntry(accesstoken.Ref(tok.ID), revAt(1))); err != nil {
-		t.Fatalf("create token %q: %v", tok.ID, err)
+	createErr := s.CreateToken(
+		t.Context(),
+		tok,
+		revDigest(n),
+		revEntry(accesstoken.Ref(tok.ID), revAt(1)),
+		accesstokentest.AllowFixture,
+	)
+	if createErr != nil {
+		t.Fatalf("create token %q: %v", tok.ID, createErr)
 	}
 }
 
@@ -1139,7 +1147,13 @@ func testGrantsRefused(t *testing.T, s RevocationStore) {
 					Name: "new", Kind: accesstoken.KindPersonal, ReplacedBy: "", CreatedBy: "admin", MakerID: "",
 				}
 
-				return s.CreateToken(t.Context(), tok, revDigest(101), revEntry(accesstoken.Ref("tok-new"), revAt(20)))
+				return s.CreateToken(
+					t.Context(),
+					tok,
+					revDigest(101),
+					revEntry(accesstoken.Ref("tok-new"), revAt(20)),
+					accesstokentest.AllowFixture,
+				)
 			},
 		},
 		{

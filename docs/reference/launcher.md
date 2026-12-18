@@ -17,6 +17,7 @@ Build it with `make build-launcher`. The binary is `bin/dustpan-launcher`.
 | Command line | What it does |
 | --- | --- |
 | `dustpan-launcher run --server <URL> --handoff <handoff>` | Runs one claimed phase. |
+| `dustpan-launcher --help` or `dustpan-launcher -h` | Prints each mode and each flag with its default, and stops with exit code 0. `run --help` and `copy --help` print the same text. It needs no server and no handoff. |
 | `dustpan-launcher copy --dest <directory>` | Copies the binary to the directory as `dustpan-launcher` with mode 0711, and stops. The owner reads, writes and runs the copy. Every other user only runs it. The init container of a Kubernetes Job uses it. |
 | `terraform-credentials-dustpan get <host>` | The credentials helper of OpenTofu. |
 | `git-credential-dustpan get` | The git credential helper of the git credential mode `forge`. |

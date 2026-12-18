@@ -24,7 +24,9 @@ func (coverageRegistryService) ServableReleases(context.Context, namespace.Name,
 	return nil, registry.ErrNotFound
 }
 
-func (coverageRegistryService) Release(context.Context, namespace.Name, string, string) (registry.Release, error) {
+func (coverageRegistryService) ServableRelease(
+	context.Context, namespace.Name, string, string,
+) (registry.Release, error) {
 	return registry.Release{}, registry.ErrNotFound
 }
 

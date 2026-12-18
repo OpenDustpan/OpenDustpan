@@ -101,6 +101,25 @@ linters:
           deny:
             - pkg: opendustpan.org/opendustpan
               desc: The client generator reads the published description; it never imports server code.
+        hkdf:
+          # Only the session key ring and the secret service derive a key: the
+          # ring derives the purpose keys of a session key version, and the
+          # secret service derives the key of each sealed stream. No other
+          # package derives a key from another key.
+          files:
+            - "!**/internal/sessionkeysvc/*.go"
+            - "!**/pkg/secret/*.go"
+          deny:
+            - pkg: crypto/hkdf
+              desc: Only internal/sessionkeysvc and pkg/secret derive a key; ask the session key ring for a purpose key.
+            - pkg: golang.org/x/crypto/hkdf
+              desc: Use crypto/hkdf of the standard library, in internal/sessionkeysvc or pkg/secret only.
+        xhkdf:
+          # The library of golang.org/x/crypto has its own HKDF. The standard
+          # library has one too, so no file imports the other one.
+          deny:
+            - pkg: golang.org/x/crypto/hkdf
+              desc: Use crypto/hkdf of the standard library, in internal/sessionkeysvc or pkg/secret only.
         expr:
           # The Expr engine of internal/expr is the only code that imports the
           # library. Everything else uses the selfservice.Evaluator port.
@@ -421,6 +440,20 @@ linters:
               desc: Only the machine runner pulls and unpacks OCI images (ADR 139).
             - pkg: opendustpan.org/opendustpan/cmd/dustpan-runner
               desc: The runner module imports the server module, never the reverse (ADR 139).
+        allowlistswitch:
+          # A value of the switch of the IP allowlists in a context makes the
+          # gate skip its own read of the switch. Only the step that admits a
+          # request stores it, and only the gate reads it. The globs match the
+          # absolute path of a file.
+          files:
+            - "$all"
+            - "!**/internal/allowlistswitch/**"
+            - "!**/pkg/dustpan/ipallow.go"
+            - "!**/pkg/ipallow/gate.go"
+            - "!**/*_test.go"
+          deny:
+            - pkg: opendustpan.org/opendustpan/internal/allowlistswitch
+              desc: Only the admit step stores the switch value, and only the IP allowlist gate reads it.
         faultlog:
           files:
             - "**/internal/api/faultlog/**"
@@ -793,7 +826,7 @@ linters:
     rules:
       # Tests may use numeric literals and longer table-driven functions. The
       # conformance suites are tests that adapters import, so the same applies.
-      - path: (_test\.go$|^pkg/store/storetest/|^pkg/blob/blobtest/|^pkg/secret/secrettest/|^pkg/audit/audittest/|^pkg/principal/principaltest/|^pkg/accesstoken/accesstokentest/|^pkg/session/sessiontest/|^pkg/access/accesstest/|^pkg/durable/durabletest/|^internal/history/historytest/|^pkg/inventory/inventorytest/|^internal/dependency/dependencytest/|^pkg/stack/stackhistorytest/|^pkg/workspace/workspacehistorytest/|^internal/agent/agenttest/|^internal/graph/graphtest/|^pkg/objectcontext/objectcontexttest/|^internal/unmanaged/unmanagedtest/|^pkg/runner/runnertest/|^internal/calendar/calendartest/|^internal/freeze/freezetest/|^internal/breakglass/breakglasstest/|^internal/oncall/oncalltest/|^internal/cost/costtest/|^pkg/notify/notifytest/|^internal/chatops/chatopstest/|^internal/incident/incidenttest/|^internal/selfservice/selfservicetest/|^internal/policy/policytest/|^internal/quota/quotatest/|^pkg/gate/gatetest/|^internal/unitimport/unitimporttest/|^pkg/forge/forgetest/|^pkg/preferences/preferencestest/|^pkg/localuser/localusertest/|^pkg/mfa/mfatest/|^pkg/profile/profiletest/)
+      - path: (_test\.go$|^pkg/store/storetest/|^pkg/blob/blobtest/|^pkg/secret/secrettest/|^pkg/audit/audittest/|^pkg/principal/principaltest/|^pkg/accesstoken/accesstokentest/|^pkg/session/sessiontest/|^internal/sessionkeysvc/sessionkeytest/|^pkg/access/accesstest/|^pkg/durable/durabletest/|^internal/history/historytest/|^pkg/inventory/inventorytest/|^internal/dependency/dependencytest/|^pkg/stack/stackhistorytest/|^pkg/workspace/workspacehistorytest/|^internal/agent/agenttest/|^internal/graph/graphtest/|^pkg/objectcontext/objectcontexttest/|^internal/unmanaged/unmanagedtest/|^pkg/runner/runnertest/|^internal/calendar/calendartest/|^internal/freeze/freezetest/|^internal/breakglass/breakglasstest/|^internal/oncall/oncalltest/|^internal/cost/costtest/|^pkg/notify/notifytest/|^internal/chatops/chatopstest/|^internal/incident/incidenttest/|^internal/selfservice/selfservicetest/|^internal/policy/policytest/|^internal/quota/quotatest/|^pkg/gate/gatetest/|^internal/unitimport/unitimporttest/|^pkg/forge/forgetest/|^pkg/preferences/preferencestest/|^pkg/localuser/localusertest/|^pkg/mfa/mfatest/|^pkg/profile/profiletest/)
         linters:
           - mnd
           - funlen

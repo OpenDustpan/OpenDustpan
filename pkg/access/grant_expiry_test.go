@@ -1,12 +1,12 @@
 package access_test
 
 import (
+	"errors"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/identity"
-	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
 func at(minute int) time.Time {
@@ -17,25 +17,9 @@ func TestAuthorizerDropsExpiredGrant(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
-	now := at(10)
-	expiryPast := at(5)
 	alice := f.person(t, "alice")
-
-	g := access.Grant{
-		CreatedAt: at(1),
-		Condition: nil,
-		ExpiresAt: &expiryPast,
-		Object:    identity.NamespaceObject("acme"),
-		ID:        "grt-expired",
-		Role:      access.RoleViewer,
-		CreatedBy: "admin",
-		Subject:   prn("alice"),
-	}
-	fence, e := storetest.GrantWrite(t, f.store, identity.NamespaceObject("acme"), at(1), "grant:expired")
-	if err := f.store.CreateGrant(t.Context(), g, fence, e, nil); err != nil {
-		t.Fatalf("create grant: %v", err)
-	}
-
+	storeExpiringGrant(t, f, access.RoleViewer, prn("alice"))
+	now := at(5).Add(-time.Millisecond)
 	authz, err := access.NewAuthorizer(access.AuthorizerConfig{
 		Now:   func() time.Time { return now },
 		Store: f.store, Callers: f.store, Collections: f.units, Units: f.store, Principals: f.store,
@@ -44,38 +28,19 @@ func TestAuthorizerDropsExpiredGrant(t *testing.T) {
 		t.Fatalf("new authorizer: %v", err)
 	}
 
-	authorizeErr := authz.Authorize(t.Context(), alice, identity.ActionNamespaceRead, identity.NamespaceObject("acme"))
-	if authorizeErr == nil {
-		t.Fatal("expired grant allowed access, want denied")
+	obj := identity.NamespaceObject("acme")
+	action := identity.ActionNamespaceRead
+	if err := authz.Authorize(t.Context(), alice, action, obj); err != nil {
+		t.Fatalf("before expiry: %v", err)
 	}
 
-	// Exact expiry time also denies.
-	exactNow := at(10)
-	exactExpiry := exactNow
-	g2 := access.Grant{
-		CreatedAt: at(1),
-		Condition: nil,
-		ExpiresAt: &exactExpiry,
-		Object:    identity.NamespaceObject("acme"),
-		ID:        "grt-exact",
-		Role:      access.RoleAuditor,
-		CreatedBy: "admin",
-		Subject:   prn("alice"),
-	}
-	fence2, e2 := storetest.GrantWrite(t, f.store, identity.NamespaceObject("acme"), at(1), "grant:exact")
-	if createErr := f.store.CreateGrant(t.Context(), g2, fence2, e2, nil); createErr != nil {
-		t.Fatalf("create exact grant: %v", createErr)
-	}
-	authzExact, err := access.NewAuthorizer(access.AuthorizerConfig{
-		Now:   func() time.Time { return exactNow },
-		Store: f.store, Callers: f.store, Collections: f.units, Units: f.store, Principals: f.store,
-	})
-	if err != nil {
-		t.Fatalf("new authorizer: %v", err)
-	}
-	exactErr := authzExact.Authorize(t.Context(), alice, identity.ActionNamespaceRead, identity.NamespaceObject("acme"))
-	if exactErr == nil {
-		t.Fatal("grant at exact expiry allowed access, want denied")
+	for _, instant := range []time.Time{at(5), at(10)} {
+		now = instant
+		err := authz.Authorize(t.Context(), alice, action, obj)
+		denial, ok := errors.AsType[*identity.DeniedError](err)
+		if !ok || denial.Subject != alice.Subject || denial.Action != action || denial.Object != obj {
+			t.Fatalf("Authorize at %v: want a denial for the caller, action and namespace", now)
+		}
 	}
 }
 
@@ -122,14 +87,18 @@ func TestGrantRefusesExpiryOutOfBounds(t *testing.T) {
 		{name: "now", at: &atNow},
 		{name: "367 days", at: &far},
 	} {
-		_, err := svc.Grant(t.Context(), testEntry(), granter, access.GrantInput{
+		g, err := svc.Grant(t.Context(), testEntry(), granter, access.GrantInput{
 			ExpiresAt: tc.at,
 			Object:    identity.NamespaceObject("acme"),
 			Role:      access.RoleViewer,
 			Subject:   prn("bob"),
 		})
-		if err == nil {
-			t.Fatalf("%s: Grant error = nil, want error", tc.name)
+		if !errors.Is(err, access.ErrInvalid) || g.ID != "" {
+			t.Fatalf("%s: want ErrInvalid and no grant ID", tc.name)
+		}
+		grants, readErr := f.store.GrantsOf(t.Context(), prn("bob"))
+		if readErr != nil || len(grants) != 0 {
+			t.Fatalf("%s: grants = %d, want none, error = %v", tc.name, len(grants), readErr)
 		}
 	}
 }

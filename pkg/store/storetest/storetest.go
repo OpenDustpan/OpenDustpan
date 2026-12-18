@@ -49,6 +49,7 @@ func Run(t *testing.T, newStore Factory) {
 		test func(t *testing.T, s Store)
 		name string
 	}{
+		{name: "declared followers", test: testDeclaredFollowers},
 		{name: "namespace round trip", test: testNamespaceRoundTrip},
 		{
 			name: "namespace recording create commits namespace and conditional entry",

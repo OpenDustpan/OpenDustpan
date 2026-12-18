@@ -54,7 +54,12 @@ func testUpdate(t *testing.T, h Harness) {
 
 	next := changed(r)
 
-	got, err := h.Store.Update(t.Context(), nsAcme, next, fence, updateEntry(nsAcme, r.ID))
+	got, err := h.Store.Update(
+		t.Context(),
+		nsAcme,
+		next,
+		trustrule.Write{Fence: fence, Entry: updateEntry(nsAcme, r.ID), Check: allowIssue},
+	)
 	if err != nil {
 		t.Fatalf("update: %v", err)
 	}
@@ -79,7 +84,12 @@ func testUpdateKeepsImmutables(t *testing.T, h Harness) {
 	next.CreatedBy = "mallory"
 	next.CreatedAt = next.CreatedAt.Add(1)
 
-	got, err := h.Store.Update(t.Context(), nsAcme, next, fence, updateEntry(nsAcme, r.ID))
+	got, err := h.Store.Update(
+		t.Context(),
+		nsAcme,
+		next,
+		trustrule.Write{Fence: fence, Entry: updateEntry(nsAcme, r.ID), Check: allowIssue},
+	)
 	if err != nil {
 		t.Fatalf("update: %v", err)
 	}
@@ -100,7 +110,12 @@ func testUpdateStaleRevision(t *testing.T, h Harness) {
 		next := changed(r)
 		next.Revision = revision
 
-		_, err := h.Store.Update(t.Context(), nsAcme, next, fence, updateEntry(nsAcme, r.ID))
+		_, err := h.Store.Update(
+			t.Context(),
+			nsAcme,
+			next,
+			trustrule.Write{Fence: fence, Entry: updateEntry(nsAcme, r.ID), Check: allowIssue},
+		)
 		if !errors.Is(err, trustrule.ErrStale) {
 			t.Errorf("update with revision %d = %v, want ErrStale", revision, err)
 		}
@@ -120,7 +135,12 @@ func testUpdateUnknown(t *testing.T, h Harness) {
 	r := newRule(nsAcme, "deploy", workload(t, h, nsAcme))
 	r.Revision = 2
 
-	_, err := h.Store.Update(t.Context(), nsAcme, r, fence, updateEntry(nsAcme, r.ID))
+	_, err := h.Store.Update(
+		t.Context(),
+		nsAcme,
+		r,
+		trustrule.Write{Fence: fence, Entry: updateEntry(nsAcme, r.ID), Check: allowIssue},
+	)
 	if !errors.Is(err, trustrule.ErrNotFound) {
 		t.Fatalf("update of an unknown rule = %v, want ErrNotFound", err)
 	}
@@ -141,7 +161,12 @@ func testUpdateOtherNamespace(t *testing.T, h Harness) {
 	next := changed(r)
 	next.Namespace = nsOther
 
-	_, err := h.Store.Update(t.Context(), nsOther, next, other, updateEntry(nsOther, r.ID))
+	_, err := h.Store.Update(
+		t.Context(),
+		nsOther,
+		next,
+		trustrule.Write{Fence: other, Entry: updateEntry(nsOther, r.ID), Check: allowIssue},
+	)
 	if !errors.Is(err, trustrule.ErrNotFound) {
 		t.Fatalf("update through another namespace = %v, want ErrNotFound", err)
 	}
@@ -156,7 +181,12 @@ func testUpdateStaleFence(t *testing.T, h Harness) {
 	r := newRule(nsAcme, "deploy", workload(t, h, nsAcme))
 	mustCreate(t, h, r)
 
-	_, err := h.Store.Update(t.Context(), nsAcme, changed(r), staleFence(fence), updateEntry(nsAcme, r.ID))
+	_, err := h.Store.Update(
+		t.Context(),
+		nsAcme,
+		changed(r),
+		trustrule.Write{Fence: staleFence(fence), Entry: updateEntry(nsAcme, r.ID), Check: allowIssue},
+	)
 	if !errors.Is(err, namespace.ErrFenced) {
 		t.Fatalf("update with a stale fence = %v, want ErrFenced", err)
 	}
@@ -176,7 +206,12 @@ func testUpdateOtherFence(t *testing.T, h Harness) {
 	r := newRule(nsAcme, "deploy", workload(t, h, nsAcme))
 	mustCreate(t, h, r)
 
-	_, err := h.Store.Update(t.Context(), nsAcme, changed(r), other, updateEntry(nsOther, r.ID))
+	_, err := h.Store.Update(
+		t.Context(),
+		nsAcme,
+		changed(r),
+		trustrule.Write{Fence: other, Entry: updateEntry(nsOther, r.ID), Check: allowIssue},
+	)
 	if !errors.Is(err, namespace.ErrFenced) {
 		t.Fatalf("update with the fence of another namespace = %v, want ErrFenced", err)
 	}
@@ -192,7 +227,12 @@ func testUpdateOtherEntry(t *testing.T, h Harness) {
 	r := newRule(nsAcme, "deploy", workload(t, h, nsAcme))
 	mustCreate(t, h, r)
 
-	_, err := h.Store.Update(t.Context(), nsAcme, changed(r), fence, updateEntry(nsOther, r.ID))
+	_, err := h.Store.Update(
+		t.Context(),
+		nsAcme,
+		changed(r),
+		trustrule.Write{Fence: fence, Entry: updateEntry(nsOther, r.ID), Check: allowIssue},
+	)
 	if !errors.Is(err, audit.ErrInvalidEntry) {
 		t.Fatalf("update with an entry of another namespace = %v, want audit.ErrInvalidEntry", err)
 	}
@@ -214,7 +254,12 @@ func testUpdateTakenName(t *testing.T, h Harness) {
 	next.Name = a.Name
 	next.Revision++
 
-	_, err := h.Store.Update(t.Context(), nsAcme, next, fence, updateEntry(nsAcme, b.ID))
+	_, err := h.Store.Update(
+		t.Context(),
+		nsAcme,
+		next,
+		trustrule.Write{Fence: fence, Entry: updateEntry(nsAcme, b.ID), Check: allowIssue},
+	)
 	if !errors.Is(err, trustrule.ErrExists) {
 		t.Fatalf("update to a taken name = %v, want ErrExists", err)
 	}
@@ -226,7 +271,8 @@ func testUpdateTakenName(t *testing.T, h Harness) {
 	keep.Audience = "https://other.example.com"
 	keep.Revision++
 
-	if _, err := h.Store.Update(t.Context(), nsAcme, keep, fence, updateEntry(nsAcme, b.ID)); err != nil {
+	w := trustrule.Write{Fence: fence, Entry: updateEntry(nsAcme, b.ID), Check: allowIssue}
+	if _, err := h.Store.Update(t.Context(), nsAcme, keep, w); err != nil {
 		t.Fatalf("update that keeps the name: %v", err)
 	}
 }
@@ -241,7 +287,12 @@ func testUpdateInvalid(t *testing.T, h Harness) {
 	bad := changed(r)
 	bad.Conditions = nil
 
-	_, err := h.Store.Update(t.Context(), nsAcme, bad, fence, updateEntry(nsAcme, r.ID))
+	_, err := h.Store.Update(
+		t.Context(),
+		nsAcme,
+		bad,
+		trustrule.Write{Fence: fence, Entry: updateEntry(nsAcme, r.ID), Check: allowIssue},
+	)
 	if !errors.Is(err, trustrule.ErrInvalid) {
 		t.Fatalf("update to a rule with no condition = %v, want ErrInvalid", err)
 	}
@@ -249,7 +300,12 @@ func testUpdateInvalid(t *testing.T, h Harness) {
 	bad = changed(r)
 	bad.SpiffeIDPattern = "https://not-spiffe.example.com/x"
 
-	_, err = h.Store.Update(t.Context(), nsAcme, bad, fence, updateEntry(nsAcme, r.ID))
+	_, err = h.Store.Update(
+		t.Context(),
+		nsAcme,
+		bad,
+		trustrule.Write{Fence: fence, Entry: updateEntry(nsAcme, r.ID), Check: allowIssue},
+	)
 	if !errors.Is(err, trustrule.ErrInvalid) {
 		t.Fatalf("update to a bad SPIFFE ID pattern = %v, want ErrInvalid", err)
 	}
@@ -274,7 +330,12 @@ func testUpdatePrincipal(t *testing.T, h Harness) {
 		next := changed(r)
 		next.PrincipalID = id
 
-		_, err := h.Store.Update(t.Context(), nsAcme, next, fence, updateEntry(nsAcme, r.ID))
+		_, err := h.Store.Update(
+			t.Context(),
+			nsAcme,
+			next,
+			trustrule.Write{Fence: fence, Entry: updateEntry(nsAcme, r.ID), Check: allowIssue},
+		)
 		if !errors.Is(err, trustrule.ErrPrincipal) {
 			t.Errorf("update to %s = %v, want ErrPrincipal", name, err)
 		}
@@ -308,14 +369,22 @@ func testCreateOtherBundle(t *testing.T, h Harness) {
 	r.SpiffeIDPattern = "spiffe://example.org/ns/acme"
 	r.Bundle = foreign
 
-	err := h.Store.Create(t.Context(), r, fence, auditEntry(nsAcme, "create", r.ID))
+	err := h.Store.Create(
+		t.Context(),
+		r,
+		trustrule.Write{Fence: fence, Entry: auditEntry(nsAcme, "create", r.ID), Check: allowIssue},
+	)
 	if !errors.Is(err, trustrule.ErrBundle) {
 		t.Fatalf("create with the bundle of another namespace = %v, want ErrBundle", err)
 	}
 
 	r.Bundle = string(trustrule.NewBundleID())
 
-	err = h.Store.Create(t.Context(), r, fence, auditEntry(nsAcme, "create", r.ID))
+	err = h.Store.Create(
+		t.Context(),
+		r,
+		trustrule.Write{Fence: fence, Entry: auditEntry(nsAcme, "create", r.ID), Check: allowIssue},
+	)
 	if !errors.Is(err, trustrule.ErrBundle) {
 		t.Fatalf("create with an unknown bundle = %v, want ErrBundle", err)
 	}
@@ -335,7 +404,12 @@ func testUpdateOtherBundle(t *testing.T, h Harness) {
 	next := changed(r)
 	next.Bundle = foreign
 
-	_, err := h.Store.Update(t.Context(), nsAcme, next, fence, updateEntry(nsAcme, r.ID))
+	_, err := h.Store.Update(
+		t.Context(),
+		nsAcme,
+		next,
+		trustrule.Write{Fence: fence, Entry: updateEntry(nsAcme, r.ID), Check: allowIssue},
+	)
 	if !errors.Is(err, trustrule.ErrBundle) {
 		t.Fatalf("update with the bundle of another namespace = %v, want ErrBundle", err)
 	}
@@ -356,7 +430,12 @@ func testUpdateMTLS(t *testing.T, h Harness) {
 	next.SpiffeIDPattern = "spiffe://example.org/ns/acme/sa/deploy"
 	next.Bundle = own
 
-	got, err := h.Store.Update(t.Context(), nsAcme, next, fence, updateEntry(nsAcme, r.ID))
+	got, err := h.Store.Update(
+		t.Context(),
+		nsAcme,
+		next,
+		trustrule.Write{Fence: fence, Entry: updateEntry(nsAcme, r.ID), Check: allowIssue},
+	)
 	if err != nil {
 		t.Fatalf("update: %v", err)
 	}

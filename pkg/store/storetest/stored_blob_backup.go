@@ -88,6 +88,10 @@ type storedBlobSeed struct {
 // with an empty blob store brings every one of them back, byte for byte.
 func RunStoredBlobBackup(t *testing.T, newRig StoredBlobBackupFactory) {
 	t.Helper()
+	t.Run("provider file flags", func(t *testing.T) {
+		t.Parallel()
+		testProviderFlagBackup(t, newRig)
+	})
 
 	in := newStoredBlobInput(t)
 	source := newRig(t, in)

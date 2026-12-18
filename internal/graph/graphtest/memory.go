@@ -46,7 +46,7 @@ func (m MemoryEdges) Edges(
 			end = m[i].Dependent
 		}
 
-		if in[end] && !m[i].LastSeen.Before(since) {
+		if in[end] && inWindow(&m[i], since) {
 			out = append(out, m[i])
 		}
 	}
@@ -60,9 +60,13 @@ func (m MemoryEdges) Edges(
 		)
 	})
 
-	if len(out) > limit+1 {
+	if len(out)-1 > limit {
 		out = out[:limit+1]
 	}
 
 	return out, nil
+}
+
+func inWindow(edge *graph.Edge, since time.Time) bool {
+	return edge.Evidence == "declared" || !edge.LastSeen.Before(since)
 }

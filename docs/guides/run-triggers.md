@@ -108,6 +108,18 @@ workspace that you cannot read is not in the list: the message gives only the
 number of such units. A trigger that is
 off closes no loop. When you switch it on, the server checks it again.
 
+## Delete a source stack
+
+A saved `follows` trigger declares a dependency on its source. Switching the
+trigger off keeps the dependency. To end the dependency, delete the trigger
+or change its source.
+
+If a stack has no managed resources but has followers, a normal stack delete
+returns 409 with `trigger.dependents`. The message gives the count of distinct
+follower stacks and workspaces without their names. Use `pulumi stack rm --force`
+only if you intend to delete the stack despite its followers. The TFE-compatible
+API treats a workspace DELETE request as a forced delete.
+
 ## Delete a trigger
 
 Send `DELETE .../triggers/{trigger_id}`. The answer is 204. A stored trigger can

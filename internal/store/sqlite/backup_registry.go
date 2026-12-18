@@ -30,7 +30,7 @@ func sqliteRegistryBackupTables() []sqliteBackupTable {
 				"published_by",
 				"archives_json",
 				"published_at_ms",
-				"stored_files_json", "release_state",
+				"stored_files_json", "corrupt_files", "release_state",
 			},
 		},
 		{

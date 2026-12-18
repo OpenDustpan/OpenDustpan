@@ -52,7 +52,7 @@ const maxSessionID = 128
 // its own transaction. These checks stay so that a request without the new
 // key never reaches the store, and so that a request that has the token but
 // not the key never uses it.
-func (h *Handler) checkHandoff(r *http.Request, c *call) error {
+func (h *Handler) checkHandoff(r *http.Request, rt Route, c *call) error {
 	if err := h.checkRelease(r); err != nil {
 		return h.refuseSession(r, sessionRefusedRelease, err)
 	}
@@ -95,6 +95,10 @@ func (h *Handler) checkHandoff(r *http.Request, c *call) error {
 		return h.refuseSession(r, sessionRefusedProofKey, errProofRefused)
 	}
 
+	if tokenErr := h.checkHandoffToken(r, rt, subject, now); tokenErr != nil {
+		return tokenErr
+	}
+
 	if err = h.handoffs.UseNonce(r.Context(), subject, proof.Nonce, runner.NonceExpiry(proof), now); err != nil {
 		reason = sessionRefusedStore
 		if errors.Is(err, runner.ErrReplay) {
@@ -105,6 +109,40 @@ func (h *Handler) checkHandoff(r *http.Request, c *call) error {
 	}
 
 	c.handoff = req
+
+	return nil
+}
+
+// checkHandoffToken checks that the handoff token with the hash subject may
+// open a session of the kind of the route at now, and changes nothing.
+//
+// Only a handoff token that may open a session keeps a nonce row. The proof
+// proves possession of the new key, not of the token, so any caller can pass
+// the checks above with a made-up token. Without this check, one request
+// would write one row until its nonce expires. An unknown, used, expired or
+// lost token is refused here, with the entry that OpenSession would write.
+//
+// Defense in depth: OpenSession checks the token again when it opens the
+// session. This check does not rely on that one, and that one does not rely
+// on this one.
+func (h *Handler) checkHandoffToken(r *http.Request, rt Route, subject string, now time.Time) error {
+	kind := runner.SessionKindLauncher
+	if rt.Scope == ScopeProxyHandoffToken {
+		kind = runner.SessionKindProxy
+	}
+
+	if err := h.handoffCheck.CheckHandoffToken(r.Context(), subject, kind, now); err != nil {
+		h.recordUnverifiedHandoffRefusal(r.Context(), r, err)
+
+		// A launcher handoff token is unknown to a proxy session. The answer is
+		// the one of a token that does not authenticate this path, as the
+		// exchange of the proxy session answers it.
+		if kind == runner.SessionKindProxy && errors.Is(err, runner.ErrNotFound) {
+			return errProofRefused
+		}
+
+		return fmt.Errorf("check handoff token: %w", err)
+	}
 
 	return nil
 }

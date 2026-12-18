@@ -522,6 +522,8 @@ func TestCleanMessage(t *testing.T) {
 		{"empty secret", "plain", "plain", []string{""}},
 		{"secret", "a s3cr3t b", "a [secret] b", []string{"s3cr3t"}},
 		{"line breaks", "a\rb\nc", "a b c", nil},
+		{"hidden runes", "a\x00b\x1bc\x07d\x7fe\u0085f\u2028g\u2029h\u200bi\u202ej\ufeffk\tl", "a b c d e f g h i j k l", nil},
+		{"hidden rune next to a secret", "x\x1b[31ms3cr3t\x00y", "x [31m[secret] y", []string{"s3cr3t"}},
 		{"part of a token", "x abcdefghijklmnopq y", "x [secret] y", []string{"head.abcdefghijklmnopq.sig"}},
 		{"cut on a rune", strings.Repeat("a", provider.MaxErrorBytes-1) + "é", strings.Repeat("a", provider.MaxErrorBytes-1), nil},
 	} {

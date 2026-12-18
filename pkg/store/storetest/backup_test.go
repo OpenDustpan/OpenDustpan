@@ -695,6 +695,33 @@ func (s *fakeBackupStore) ActiveUpdate(_ context.Context, ref stack.Ref) (stack.
 	return stack.Update{}, stack.ErrUpdateNotFound
 }
 
+// ActiveUpdatesInNamespace implements stack.UpdateStore.
+func (s *fakeBackupStore) ActiveUpdatesInNamespace(_ context.Context, ns namespace.Name) ([]stack.Update, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if s.closed {
+		return nil, errFakeClosed
+	}
+
+	var out []stack.Update
+
+	for key := range s.data.stacks {
+		st := s.data.stacks[key]
+		if st.Ref.Namespace != ns {
+			continue
+		}
+
+		for id := range s.data.updates[st.ID.String()] {
+			if u := s.data.updates[st.ID.String()][id]; u.Status == stack.StatusRunning && u.Mutates() {
+				out = append(out, u)
+			}
+		}
+	}
+
+	return out, nil
+}
+
 // ListUpdates implements stack.UpdateStore: started mutating updates, newest
 // first.
 func (s *fakeBackupStore) ListUpdates(
@@ -3523,5 +3550,22 @@ func (s *fakeBackupStore) rebuildIndexes() {
 	s.data.workspaceIDs = map[string]string{}
 	for id := range s.data.workspaces {
 		s.data.workspaceIDs[s.data.workspaces[id].Ref.String()] = id
+	}
+}
+
+// TestBackupHoldsNoSessionKey proves that the table lists keep the session
+// key ring out of each backup: a backup copies no session key version, and
+// a restore empties the table. The SQL adapters run RunSessionKeyBackup,
+// which reads the files of a real backup and restore.
+func TestBackupHoldsNoSessionKey(t *testing.T) {
+	t.Parallel()
+
+	if slices.Contains(backup.TablesCopy(), backup.TableSessionKeys) ||
+		slices.Contains(backup.ControlTables, backup.TableSessionKeys) {
+		t.Fatalf("a backup copies the table %s", backup.TableSessionKeys)
+	}
+
+	if !slices.Contains(backup.EmptiedTables, backup.TableSessionKeys) {
+		t.Fatalf("a restore does not empty the table %s", backup.TableSessionKeys)
 	}
 }

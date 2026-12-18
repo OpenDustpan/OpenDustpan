@@ -30,7 +30,6 @@ pkg/access: PageRequest is not reachable
 pkg/access: PrincipalNamespaces is not reachable
 pkg/access: Reach is not reachable
 pkg/access: ReachConfig is not reachable
-pkg/access: ReachReads is not reachable
 pkg/access: RecordingCreator is not reachable
 pkg/access: RecordingOptions is not reachable
 pkg/access: ReviewEntry is not reachable
@@ -378,9 +377,6 @@ pkg/gate: UnitInfo is not reachable
 pkg/gate: UnitSource is not reachable
 pkg/graph: Access is not reachable
 pkg/graph: Completeness is not reachable
-pkg/graph: Direction is not reachable
-pkg/graph: Edge is not reachable
-pkg/graph: EdgeReader is not reachable
 pkg/graph: Facts is not reachable
 pkg/graph: FocusQuery is not reachable
 pkg/graph: FocusView is not reachable
@@ -898,7 +894,6 @@ pkg/session/sessiontest: PasswordFixture is not reachable
 pkg/session/sessiontest: RedirectFixture is not reachable
 pkg/session/sessiontest: RequestFixture is not reachable
 pkg/session/sessiontest: RequestJWT is not reachable
-pkg/session/sessiontest: Sealers is not reachable
 pkg/session/sessiontest: StateFactory is not reachable
 pkg/session/sessiontest: StateStore is not reachable
 pkg/session/sessiontest: Store is not reachable
