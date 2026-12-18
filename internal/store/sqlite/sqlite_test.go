@@ -473,6 +473,15 @@ func TestAuditChainConformance(t *testing.T) {
 
 		return audittest.ChainTestStore{
 			Store: &chainApprovalStore{Store: s, path: path},
+			FailLastInsert: func(t *testing.T) {
+				t.Helper()
+
+				execRawSQL(t, path, `CREATE TRIGGER fail_last BEFORE INSERT ON audit_entries
+WHEN NEW.request_id = 'last' AND EXISTS (
+    SELECT 1 FROM audit_entries WHERE namespace = NEW.namespace
+    AND sequence = NEW.sequence - 1 AND request_id = 'first')
+BEGIN SELECT RAISE(ABORT, 'last audit insert'); END;`)
+			},
 			TamperEntry: func(t *testing.T, ns namespace.Name, seq int64, field, value string) {
 				t.Helper()
 

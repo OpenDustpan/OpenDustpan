@@ -657,6 +657,21 @@ func TestAuditChainConformance(t *testing.T) {
 
 		return audittest.ChainTestStore{
 			Store: &chainApprovalStore{Store: s, url: schemaURL},
+			FailLastInsert: func(t *testing.T) {
+				t.Helper()
+
+				execRawSQL(t, schemaURL, `CREATE FUNCTION fail_last() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.request_id = 'last' AND EXISTS (
+    SELECT 1 FROM audit_entries WHERE namespace = NEW.namespace
+    AND sequence = NEW.sequence - 1 AND request_id = 'first') THEN
+        RAISE EXCEPTION 'last audit insert';
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER fail_last BEFORE INSERT ON audit_entries
+FOR EACH ROW EXECUTE FUNCTION fail_last();`)
+			},
 			TamperEntry: func(t *testing.T, ns namespace.Name, seq int64, field, value string) {
 				t.Helper()
 

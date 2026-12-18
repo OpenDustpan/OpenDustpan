@@ -69,6 +69,7 @@ type AccessStorePorts interface {
 	inventory.Reader
 	ipallow.Store
 	audit.ServerStore
+	audit.MultiAppender
 	principal.Store
 	accesstoken.Store
 	accesstoken.HostStore

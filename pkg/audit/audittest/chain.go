@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"reflect"
 	"strconv"
 	"strings"
@@ -21,6 +22,7 @@ import (
 type ChainStore interface {
 	Store
 	audit.ServerStore
+	audit.MultiAppender
 	audit.ChainStore
 	audit.ScopesChecker
 }
@@ -59,8 +61,10 @@ type ChainOperations interface {
 // adapter that allows one handle per database: the case that needs a fresh
 // handle then skips. DeleteChainState deletes the row of the chain state
 // behind the back of the store, as a corrupt database lacks it.
+// FailLastInsert refuses request "last" after request "first" in the same scope.
 type ChainTestStore struct {
 	Store            ChainStore
+	FailLastInsert   func(t *testing.T)
 	TamperEntry      func(t *testing.T, ns namespace.Name, seq int64, field, value string)
 	Reopen           func(t *testing.T) ChainStore
 	DeleteChainState func(t *testing.T)
@@ -82,6 +86,13 @@ func RunChain(t *testing.T, newStore ChainFactory) {
 	}{
 		{name: "a new store keeps the chain on from the first entry", test: testChainDefaultOn},
 		{name: "step changes", test: testChainStepChanges},
+		{name: "batch concurrent writes", test: testBatchWrites},
+		{name: "batch exhausted sequence", test: testBatchExhausted},
+		{name: "batch rollback", test: testBatchRollback},
+		{name: "batch invalid entries", test: testBatchInvalid},
+		{name: "batch fence", test: testBatchFence},
+		{name: "batch missing chain state", test: testBatchMissingState},
+		{name: "batch corrupt predecessor", test: testBatchCorrupt},
 		{name: "an oversized user agent leaves the chain head unchanged", test: testChainUserAgentLimit},
 		{name: "a missing chain state row is ErrChainStateMissing", test: testChainStateMissing},
 		{name: "an end entry closes the chain and later entries hold no hash", test: testChainEnd},
@@ -303,19 +314,58 @@ func testChainStepChanges(t *testing.T, ts ChainTestStore) {
 		}
 	}
 
-	// Until the store reserves stepEntry, use the existing append paths
-	// to check the stored value. Move these writes to the outcome port then.
-	entry.Changes = stepLink(len(before))
-	server.Changes = stepLink(len(serverBefore))
-	entry.Outcome, server.Outcome = audit.OutcomeFailure, audit.OutcomeFailure
-	entry.Reason, server.Reason = "failed", "failed"
-	appendEntry(t, s, ns.Fence(), entry)
-	if _, err := s.AppendServer(t.Context(), server); err != nil {
-		t.Fatal("server append refused a valid step number")
-	}
+	checkStoredReason(t, s, before, entry.Changes)
+	checkStoredReason(t, s, serverBefore, server.Changes)
 
-	checkStepRoundTrip(t, s, ns.Name, len(before))
-	checkStepRoundTrip(t, s, audit.ServerScope, len(serverBefore))
+	checkReservedWrites(t, s, ns.Fence(), entry, server)
+	if !reflect.DeepEqual(listScope(t, s, ns.Name), before) ||
+		!reflect.DeepEqual(listScope(t, s, audit.ServerScope), serverBefore) {
+		t.Fatal("reserved change modified a chain")
+	}
+}
+
+func checkStoredReason(t *testing.T, s ChainStore, rows []audit.Entry, changes []audit.Change) {
+	t.Helper()
+
+	last := rows[len(rows)-1]
+	if last.Reason != "unknown approval" || last.Outcome != audit.OutcomeDenied ||
+		!reflect.DeepEqual(last.Changes, changes) {
+		t.Fatal("stored call reason differs from the input")
+	}
+	checkValidChain(t, rows)
+	wantValid(t, check(t, s, last.Namespace))
+}
+
+func checkReservedWrites(t *testing.T, s ChainStore, fence namespace.Fence, entry, server audit.Entry) {
+	t.Helper()
+
+	entry.Changes = append(entry.Changes, stepLink(1)...)
+	server.Changes = entry.Changes
+	got, err := s.Append(t.Context(), fence, entry)
+	checkReservedStep(t, got, err)
+	got, err = s.AppendServer(t.Context(), server)
+	checkReservedStep(t, got, err)
+	conditional, ok := s.(audit.ConditionalAppender)
+	if !ok {
+		t.Fatal("store does not implement audit.ConditionalAppender")
+	}
+	got, appended, err := conditional.AppendIfNewestDiffers(t.Context(), fence, entry, func(audit.Entry, bool) bool {
+		return true
+	})
+	checkReservedStep(t, got, err)
+	if appended {
+		t.Fatal("conditional append reported a reserved change")
+	}
+}
+
+func checkReservedStep(t *testing.T, got audit.Entry, err error) {
+	t.Helper()
+
+	const want = "invalid audit entry: reserved stepEntry change"
+	if !errors.Is(err, audit.ErrInvalidEntry) || !reflect.ValueOf(got).IsZero() ||
+		(err.Error() != want && err.Error() != "transaction: "+want) {
+		t.Fatal("want refusal of the reserved change and no entry")
+	}
 }
 
 func checkConditionalStepRefusal(
@@ -338,24 +388,249 @@ func checkConditionalStepRefusal(
 	}
 }
 
-func checkStepRoundTrip(t *testing.T, s ChainStore, scope namespace.Name, seq int) {
+func batchFor(scope namespace.Name) []audit.Entry {
+	entries := []audit.Entry{
+		newEntry(scope, "admin", "first", now()),
+		newEntry(scope, "admin", "last", now()),
+	}
+	if scope == audit.ServerScope {
+		entries = []audit.Entry{newServerEntry("admin", "first"), newServerEntry("admin", "last")}
+	}
+	return entries
+}
+
+func writeBatch(
+	ctx context.Context,
+	s audit.MultiAppender,
+	fence namespace.Fence,
+	entries []audit.Entry,
+) ([]audit.Entry, error) {
+	if fence.Namespace == audit.ServerScope {
+		return s.AppendServerAll(ctx, entries)
+	}
+	return s.AppendAll(ctx, fence, entries)
+}
+
+func batchFences(t *testing.T, s ChainStore) []namespace.Fence {
 	t.Helper()
 
-	rows := listScope(t, s, scope)
-	if seq < 1 || len(rows) != seq+1 {
-		t.Fatal("unexpected entry count")
-	}
+	return []namespace.Fence{newNamespace(t, s).Fence(), {Namespace: audit.ServerScope, FailoverVersion: 0}}
+}
 
-	first, last := rows[seq-1], rows[seq]
-	if first.Reason != "unknown approval" || first.Outcome != audit.OutcomeDenied ||
-		len(first.Changes) != 1 || first.Changes[0].Key != "callReason" || first.Changes[0].Old != nil ||
-		first.Changes[0].New != strings.Repeat("é", audit.MaxReasonLen) ||
-		!reflect.DeepEqual(last.Changes, stepLink(seq)) {
-		t.Fatal("stored step changes differ from the input")
-	}
+func testBatchWrites(t *testing.T, ts ChainTestStore) {
+	t.Helper()
 
+	second := ts.Store
+	if ts.Reopen != nil {
+		second = ts.Reopen(t)
+	}
+	for _, fence := range batchFences(t, ts.Store) {
+		checkBatchWrites(t, ts.Store, second, fence)
+	}
+}
+
+func checkBatchWrites(t *testing.T, s, second ChainStore, fence namespace.Fence) {
+	t.Helper()
+
+	base := len(listScope(t, s, fence.Namespace))
+	start := make(chan struct{})
+	stores := []ChainStore{s, second, s, second}
+	results := make([][]audit.Entry, len(stores))
+	var wg sync.WaitGroup
+	for i, store := range stores {
+		wg.Go(func() {
+			<-start
+			results[i] = concurrentBatch(t, store, fence, strconv.Itoa(i))
+		})
+	}
+	close(start)
+	wg.Wait()
+
+	rows := listScope(t, s, fence.Namespace)
+	if len(rows) != base+2*len(stores) {
+		t.Fatal("want two new entries per batch")
+	}
+	for _, result := range results {
+		for i := range result {
+			e := result[i]
+			if e.Namespace != fence.Namespace || e.FenceVersion != fence.FailoverVersion ||
+				e.Sequence <= int64(
+					base,
+				) || e.Sequence > int64(len(rows)) || !reflect.DeepEqual(rows[e.Sequence-1], e) {
+				t.Fatal("returned entry differs from the stored entry")
+			}
+		}
+	}
 	checkValidChain(t, rows)
-	wantValid(t, check(t, s, scope))
+	wantValid(t, check(t, s, fence.Namespace))
+}
+
+func concurrentBatch(t *testing.T, store ChainStore, fence namespace.Fence, id string) []audit.Entry {
+	t.Helper()
+
+	entries := batchFor(fence.Namespace)
+	entries[0].RequestID, entries[1].RequestID = id+"a", id+"b"
+	entries[1].At = now().Add(-chainStep)
+	entries[1].Sequence, entries[1].FenceVersion = 99, 99
+	entries[1].Hash, entries[1].PrevHash = "wrong", "wrong"
+	got, err := writeBatch(t.Context(), store, fence, entries)
+	if err != nil || len(got) != 2 || got[1].Sequence != got[0].Sequence+1 ||
+		got[0].RequestID != id+"a" || got[1].RequestID != id+"b" ||
+		entries[1].Sequence != 99 || got[1].At.Before(got[0].At) {
+		t.Error("want two consecutive entries in input order")
+	}
+	return got
+}
+
+func refuseBatch(t *testing.T, s ChainStore, fence namespace.Fence, entries []audit.Entry, want error) {
+	t.Helper()
+
+	before := listScope(t, s, fence.Namespace)
+	got, err := writeBatch(t.Context(), s, fence, entries)
+	if got != nil || !errors.Is(err, want) || err.Error() != want.Error() {
+		t.Fatal("want the batch refusal and no entries")
+	}
+	if !reflect.DeepEqual(before, listScope(t, s, fence.Namespace)) {
+		t.Fatal("refusal changed the audit log")
+	}
+}
+
+func testBatchInvalid(t *testing.T, ts ChainTestStore) {
+	t.Helper()
+
+	fences := batchFences(t, ts.Store)
+	for i, fence := range fences {
+		other := fences[1-i].Namespace
+		before := listScope(t, ts.Store, other)
+		entries := batchFor(fence.Namespace)
+		entries[1] = batchFor(other)[1]
+		refuseBatch(t, ts.Store, fence, entries, audit.ErrInvalidEntry)
+		if !reflect.DeepEqual(before, listScope(t, ts.Store, other)) {
+			t.Fatal("mixed batch changed the other scope")
+		}
+
+		entries = batchFor(fence.Namespace)
+		for _, tc := range hostileStepChanges() {
+			bad := entries[1]
+			bad.Changes = []audit.Change{{Key: tc.key, New: tc.value, Old: tc.old, Layer: "", TakesEffect: ""}}
+			refuseBatch(t, ts.Store, fence, []audit.Entry{entries[0], bad}, audit.ErrInvalidEntry)
+			if tc.key == "callReason" && tc.old == nil {
+				bad = entries[1]
+				bad.Reason = tc.value
+				refuseBatch(t, ts.Store, fence, []audit.Entry{entries[0], bad}, audit.ErrInvalidEntry)
+			}
+		}
+		entries[1].Changes = stepLink(1)
+		refuseBatch(t, ts.Store, fence, entries, audit.ErrInvalidEntry)
+	}
+}
+
+func testBatchFence(t *testing.T, ts ChainTestStore) {
+	t.Helper()
+
+	fence := newNamespace(t, ts.Store).Fence()
+	bumper, ok := ts.Store.(fenceBumper)
+	if !ok {
+		t.Fatal("store cannot change the fence")
+	}
+	if _, err := bumper.BumpFailoverVersions(t.Context()); err != nil {
+		t.Fatal("change the fence")
+	}
+	refuseBatch(t, ts.Store, fence, batchFor(fence.Namespace), namespace.ErrFenced)
+	fence.FailoverVersion++
+	mixed := batchFor(fence.Namespace)
+	mixed[1] = newEntry("missing", "admin", "last", now())
+	refuseBatch(t, ts.Store, fence, mixed, audit.ErrInvalidEntry)
+	fence.Namespace = "missing"
+	refuseBatch(t, ts.Store, fence, batchFor(fence.Namespace), namespace.ErrNotFound)
+	before := listScope(t, ts.Store, audit.ServerScope)
+	server := namespace.Fence{Namespace: audit.ServerScope, FailoverVersion: 0}
+	got, err := ts.Store.AppendAll(t.Context(), server, batchFor(audit.ServerScope))
+	if got != nil || !errors.Is(err, audit.ErrInvalidEntry) || err.Error() != audit.ErrInvalidEntry.Error() ||
+		!reflect.DeepEqual(before, listScope(t, ts.Store, audit.ServerScope)) {
+		t.Fatal("namespace append accepted the server scope")
+	}
+}
+
+func testBatchMissingState(t *testing.T, ts ChainTestStore) {
+	t.Helper()
+
+	fences := batchFences(t, ts.Store)
+	ts.DeleteChainState(t)
+	for _, fence := range fences {
+		refuseBatch(t, ts.Store, fence, batchFor(fence.Namespace), audit.ErrChainStateMissing)
+	}
+}
+
+func testBatchCorrupt(t *testing.T, ts ChainTestStore) {
+	t.Helper()
+
+	for _, fence := range batchFences(t, ts.Store) {
+		entries := batchFor(fence.Namespace)
+		got, err := writeBatch(t.Context(), ts.Store, fence, entries)
+		if err != nil || len(got) != len(entries) {
+			t.Fatal("seed audit chain")
+		}
+		seq := got[1].Sequence
+		ts.TamperEntry(t, fence.Namespace, seq, "tool", "read")
+		got, err = writeBatch(t.Context(), ts.Store, fence, entries)
+		if got != nil || !errors.Is(err, audit.ErrInvalidOrigin) || err.Error() != audit.ErrInvalidOrigin.Error() {
+			t.Fatal("want refusal of a partial origin")
+		}
+		ts.TamperEntry(t, fence.Namespace, seq, "tool", "")
+		if int64(len(listScope(t, ts.Store, fence.Namespace))) != seq {
+			t.Fatal("corrupt predecessor permitted an append")
+		}
+	}
+}
+
+func testBatchExhausted(t *testing.T, ts ChainTestStore) {
+	t.Helper()
+
+	for _, fence := range batchFences(t, ts.Store) {
+		entries := batchFor(fence.Namespace)
+		got, err := writeBatch(t.Context(), ts.Store, fence, entries[:1])
+		if err != nil || len(got) != 1 {
+			t.Fatal("seed audit chain")
+		}
+		seq := got[0].Sequence
+		for _, tail := range []int64{math.MaxInt64 - 2, math.MaxInt64} {
+			ts.TamperEntry(t, fence.Namespace, seq, "sequence", strconv.FormatInt(tail, 10))
+			seq = tail
+			before := listScope(t, ts.Store, fence.Namespace)
+			got, err = writeBatch(t.Context(), ts.Store, fence, entries)
+			if got != nil || err == nil || err.Error() != "write audit batch" ||
+				!reflect.DeepEqual(before, listScope(t, ts.Store, fence.Namespace)) {
+				t.Fatal("exhausted sequence must roll back the batch")
+			}
+			last, found, readErr := ts.Store.LastEntry(t.Context(), fence.Namespace)
+			if readErr != nil || !found || last.Sequence != tail {
+				t.Fatal("exhausted sequence changed the last entry")
+			}
+		}
+	}
+}
+
+func testBatchRollback(t *testing.T, ts ChainTestStore) {
+	t.Helper()
+
+	fences := batchFences(t, ts.Store)
+	ts.FailLastInsert(t)
+	for _, fence := range fences {
+		entries := batchFor(fence.Namespace)
+		before := listScope(t, ts.Store, fence.Namespace)
+		got, err := writeBatch(t.Context(), ts.Store, fence, entries)
+		if got != nil || err == nil || err.Error() != "write audit batch" ||
+			!reflect.DeepEqual(before, listScope(t, ts.Store, fence.Namespace)) {
+			t.Fatal("last insert failure must roll back the batch")
+		}
+		entries[1].RequestID = "retry"
+		got, err = writeBatch(t.Context(), ts.Store, fence, entries)
+		if err != nil || len(got) != 2 || got[0].Sequence != int64(len(before))+1 {
+			t.Fatal("retry after rollback did not reuse the next sequence")
+		}
+		checkValidChain(t, listScope(t, ts.Store, fence.Namespace))
+	}
 }
 
 func stepLink(seq int) []audit.Change {

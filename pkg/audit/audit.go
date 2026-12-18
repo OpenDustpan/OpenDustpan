@@ -795,7 +795,8 @@ type CheckResult struct {
 type Store interface {
 	// Append writes e in the namespace of fence and returns the stored
 	// entry with its sequence, previous hash and hash. It returns
-	// ErrInvalidEntry if e fails validation or names another namespace,
+	// ErrInvalidEntry if e fails validation, has a reserved stepEntry change
+	// or names another namespace,
 	// namespace.ErrNotFound if the fence names a missing namespace, and
 	// namespace.ErrFenced if the fence carries a stale failover version.
 	Append(ctx context.Context, fence namespace.Fence, e Entry) (Entry, error)
@@ -832,8 +833,21 @@ type ServerStore interface {
 	// its sequence, previous hash and hash. The scope has no fence: it
 	// describes the installation. The appends of the scope form one
 	// sequence, also when they run at the same time. It returns
-	// ErrInvalidEntry if e fails validation or names another scope.
+	// ErrInvalidEntry if e fails validation, has a reserved stepEntry change
+	// or names another scope.
 	AppendServer(ctx context.Context, e Entry) (Entry, error)
+}
+
+// MultiAppender writes entries in input order in one transaction. It returns
+// the stored entries with consecutive sequence numbers in one scope. On any
+// error it writes and returns no entries. An invalid entry, a reserved
+// stepEntry change or a different scope gives ErrInvalidEntry.
+type MultiAppender interface {
+	// AppendAll checks fence in the transaction. A missing namespace gives
+	// namespace.ErrNotFound and a stale version gives namespace.ErrFenced.
+	AppendAll(ctx context.Context, fence namespace.Fence, entries []Entry) ([]Entry, error)
+	// AppendServerAll writes only entries of ServerScope.
+	AppendServerAll(ctx context.Context, entries []Entry) ([]Entry, error)
 }
 
 // Conditional is the entry and the decision for a conditional append: the
