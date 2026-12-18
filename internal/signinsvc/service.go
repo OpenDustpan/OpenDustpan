@@ -53,6 +53,10 @@ var ErrMissingDependency = errors.New("sign-in service needs a dependency")
 // entry of its failure could not be written, so the sign-in was refused.
 var ErrRemovalAlertUnrecorded = errors.New("the removal alert and its audit entry could not be written")
 
+// ErrNoMembershipSource reports a provider whose method kind changes no
+// membership: the group values of its sign-in are not applied.
+var ErrNoMembershipSource = errors.New("the sign-in provider has no membership source")
+
 // Reasons of a refused sign-in, in the audit entry. No reason holds a
 // password, a ticket, a code, a token, a state or a cookie value.
 const (
@@ -320,6 +324,27 @@ func SourceOf(kind session.MethodKind) (principal.Source, bool) {
 	// SAML, CAS and the trusted header get their source with the first
 	// adapter of the method. The local methods make no principal here. An
 	// empty or unknown kind has no source.
+	return "", false
+}
+
+// membershipSourceOf returns the source of the memberships that the group
+// values of a sign-in of the method kind change: ldap for an LDAP
+// directory, and claim for each other method that sends group values. It is
+// the only place that derives a membership source. A local method, an empty
+// kind and an unknown kind return false: no membership changes.
+func membershipSourceOf(kind session.MethodKind) (principal.MembershipSource, bool) {
+	if kind == session.MethodLDAP {
+		return principal.MembershipSourceLDAP, true
+	}
+
+	if slices.Contains([]session.MethodKind{
+		session.MethodOIDC, session.MethodOAuth, session.MethodSAML, session.MethodCAS, session.MethodHeader,
+	}, kind) {
+		return principal.MembershipSourceClaim, true
+	}
+
+	// A local method sends no group values. An empty or unknown kind is no
+	// method.
 	return "", false
 }
 
@@ -616,6 +641,14 @@ func (s *Service) applyGroups(
 		return noGroupMapping, nil
 	}
 
+	// Defense in depth: checkProviderKind refuses a provider whose kind is not
+	// a method port before the session starts. This check stays so that a new
+	// caller of applyGroups cannot change memberships with no source.
+	source, ok := membershipSourceOf(p.Kind)
+	if !ok {
+		return "", fmt.Errorf("%w: kind %q of provider %q", ErrNoMembershipSource, p.Kind, p.ID)
+	}
+
 	// The membership entries are server-scope change entries, like the entry
 	// of a refused sign-in. The caller's base entry holds no time or scope.
 	e.At = s.cfg.Sessions.Now()
@@ -625,8 +658,7 @@ func (s *Service) applyGroups(
 	e.Outcome = audit.OutcomeSuccess
 
 	res, err := s.cfg.Groups.ApplyGroupClaims(ctx, e, principal.GroupClaims{
-		PrincipalID: principalID, Source: principal.MembershipSourceClaim, SourceID: p.ID, Groups: a.Groups,
-		Present: true,
+		PrincipalID: principalID, Source: source, SourceID: p.ID, Groups: a.Groups, Present: true,
 	})
 	if err != nil {
 		return "", fmt.Errorf("apply the group claims of a sign-in: %w", err)
