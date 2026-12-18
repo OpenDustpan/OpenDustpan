@@ -44,6 +44,12 @@ func RunBreakGlassNoticeStore(t *testing.T, open func(t *testing.T) (principal.S
 			f.check(t, tc.want)
 		})
 	}
+	t.Run("not break-glass", func(t *testing.T) {
+		t.Parallel()
+		s, out := open(t)
+		f := noticeFixtureOf(t, s, out)
+		f.checkPlainTarget(t, s)
+	})
 }
 
 type noticeFixture struct {
@@ -187,5 +193,29 @@ func RunBreakGlassNoticeRollback(t *testing.T, s principal.Store, out notify.Out
 	if len(auditEntries(t, f.s)) != before || len(f.rows(t, notify.ServerScope())) != 0 ||
 		len(f.rows(t, f.scope)) != 0 {
 		t.Fatal("the failed transaction left an audit entry or notice")
+	}
+}
+
+// checkPlainTarget sends a valid notice for an account without the
+// break-glass flag. The transaction must refuse it and change nothing.
+func (f *noticeFixture) checkPlainTarget(t *testing.T, s principal.Store) {
+	t.Helper()
+	const plain = "prn-notice-plain"
+	mustCreatePrincipal(t, s, newPrincipal(plain, "plain", principal.KindPerson))
+	e := f.e
+	e.Object = principal.Ref(plain)
+	n, err := principal.BreakGlassDisableNotice(plain, "person", "prn-actor", e.At)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := notify.ServerScope()
+	before, rows := len(auditEntries(t, f.s)), len(f.rows(t, server))
+	err = f.port.DisableBreakGlassWithNotice(t.Context(), plain, e, n)
+	if !errors.Is(err, principal.ErrNotBreakGlass) {
+		t.Fatalf("disable error = %v, want ErrNotBreakGlass", err)
+	}
+	wantEnabled(t, f.s, plain)
+	if len(auditEntries(t, f.s)) != before || len(f.rows(t, server)) != rows {
+		t.Fatal("refusal changed the audit log or the outbox")
 	}
 }

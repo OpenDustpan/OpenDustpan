@@ -6,7 +6,9 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/store/notifystore"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/tempadmin"
@@ -29,6 +31,35 @@ func TestReplayDisableIdentity(t *testing.T) {
 	r.Kind = maintenance.RevokedTempAdmin
 	r.Object = tempadmin.Ref(target)
 	checkReplayIdentity(t, r, id)
+}
+
+// TestCheckDisableRefusesReplayActor sends a well-formed restore-replay
+// notice to the live disable check, which must refuse it.
+func TestCheckDisableRefusesReplayActor(t *testing.T) {
+	t.Parallel()
+	const target = "prn-target"
+	var e audit.Entry
+	e.At = time.Unix(100, 0)
+	e.Subject = "operator"
+	e.Object = principal.Ref(target)
+	e.Action = string(identity.ActionServerManagePrincipals)
+	e.Outcome = audit.OutcomeSuccess
+	e.Kind = audit.KindChange
+	const actor = principal.NoticeActorRestoreReplay
+	n, err := principal.BreakGlassDisableNotice(target, actor, actor, e.At)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = notifystore.CheckDisable(target, e, n); !errors.Is(err, principal.ErrBreakGlassActorRefused) {
+		t.Fatalf("check error = %v, want ErrBreakGlassActorRefused", err)
+	}
+	valid, err := principal.BreakGlassDisableNotice(target, "person", "prn-actor", e.At)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = notifystore.CheckDisable(target, e, valid); err != nil {
+		t.Fatalf("valid notice refused: %v", err)
+	}
 }
 
 func checkReplayIdentity(t *testing.T, r maintenance.Revocation, id backup.RestoreID) {

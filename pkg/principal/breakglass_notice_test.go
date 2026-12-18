@@ -10,6 +10,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
 type noticeSpy struct {
@@ -131,6 +132,58 @@ func checkRejectedActors(t *testing.T, spy *noticeSpy, bootstrap identity.Princi
 	spy.actorErr = context.Canceled
 	if err := svc.DisableBreakGlass(ctx, e, bootstrap, id); !errors.Is(err, context.Canceled) || spy.writes != 0 {
 		t.Fatal("failed actor read allowed a disable")
+	}
+}
+
+// TestDisableBreakGlassServiceGuards sends hostile input to the service
+// guards. The spy store accepts every write, so only the service can refuse.
+func TestDisableBreakGlassServiceGuards(t *testing.T) {
+	t.Parallel()
+	st := openStore(t)
+	storeBreakGlass(t, st, "prn-target", "target")
+	storeBreakGlass(t, st, "prn-spare", "spare")
+	plain := principal.Principal{
+		CreatedAt: time.Unix(0, 0), UpdatedAt: time.Unix(0, 0), DisabledAt: time.Time{},
+		ID: "prn-plain", Subject: "plain", DisplayName: "plain", Kind: principal.KindPerson,
+		Source: principal.SourceLocal, Namespace: "", GroupCount: 0, BreakGlass: false,
+	}
+	if err := st.CreatePrincipal(t.Context(), plain, storetest.ServerChange(time.Unix(0, 0), "@server")); err != nil {
+		t.Fatal(err)
+	}
+	actor := plain
+	actor.ID, actor.Subject, actor.DisplayName = "prn-operator", "operator", "operator"
+	if err := st.CreatePrincipal(t.Context(), actor, storetest.ServerChange(time.Unix(0, 0), "@server")); err != nil {
+		t.Fatal(err)
+	}
+	spy := &noticeSpy{Store: st, actorErr: nil, reads: 0, writes: 0}
+	svc := noticeService(t, spy)
+	ctx := t.Context()
+	var bootstrap identity.Principal
+	bootstrap.Admin = true
+	bootstrap.Subject = "admin"
+	e := testEntry()
+	if err := svc.DisableBreakGlass(ctx, e, bootstrap, "prn-plain"); !errors.Is(err, principal.ErrNotBreakGlass) ||
+		spy.writes != 0 {
+		t.Fatal("service sent a plain account to the notice store")
+	}
+	forged := e
+	forged.Subject = "someone-else"
+	err := svc.DisableBreakGlass(ctx, forged, bootstrap, "prn-target")
+	if !errors.Is(err, principal.ErrBreakGlassActorRefused) || spy.writes != 0 {
+		t.Fatal("service accepted an audit subject of another caller")
+	}
+	if err = st.DisablePrincipal(ctx, "prn-operator", storetest.ServerChange(time.Unix(10, 0), "@server")); err != nil {
+		t.Fatal(err)
+	}
+	var operator identity.Principal
+	operator.Admin = true
+	operator.Subject = "operator"
+	operator.Kind = identity.KindPerson
+	op := e
+	op.Subject = operator.Subject
+	err = svc.DisableBreakGlass(ctx, op, operator, "prn-target")
+	if !errors.Is(err, principal.ErrBreakGlassActorRefused) || spy.writes != 0 {
+		t.Fatalf("service accepted a disabled actor: %v, writes %d", err, spy.writes)
 	}
 }
 
