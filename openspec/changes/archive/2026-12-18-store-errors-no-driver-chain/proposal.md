@@ -58,6 +58,9 @@ point. The change adds a layer and removes none.
 
 ## Open questions
 
-none. Each question is answered: the text of the cause stays (the existing
-rule of `jobIndexError`), and `context` errors keep their sentinels so a
-caller can still stop on a canceled call.
+none
+
+Questions that were considered: whether the text of the cause stays (yes, as
+`jobIndexError` does), and whether a canceled call keeps its sentinel (yes,
+`context.Canceled` and `context.DeadlineExceeded` stay in the chain, so a
+caller can still stop on them).
