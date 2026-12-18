@@ -18,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
+	"opendustpan.org/opendustpan/pkg/accesstoken/accesstokentest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -83,7 +84,7 @@ func seedLostMaker(t *testing.T, f accessFixture, path makerPath) {
 		Kind: accesstoken.KindService, ReplacedBy: "", CreatedBy: "tina", MakerID: "prn-tina",
 	}
 	created := f.store.CreateToken(ctx, tok, sha256.Sum256([]byte(lostMakerToken)),
-		storetest.ServerChange(at, "token:"+lostMakerToken))
+		storetest.ServerChange(at, "token:"+lostMakerToken), accesstokentest.AllowFixture)
 	if created != nil {
 		t.Fatalf("create the token: %v", created)
 	}

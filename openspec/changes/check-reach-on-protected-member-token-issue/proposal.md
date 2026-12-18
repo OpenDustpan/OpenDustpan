@@ -6,38 +6,34 @@ Issue: #609, #610.
 
 ## Why
 
-**Persona: site administrator.** A credential issue to a principal in a protected group is a protected action. A protected action needs a reach that covers the reach of the protected group. The token issue path does not check this.
+**Persona: site administrator.** A service principal can join a protected
+group after a person gets the right to make its tokens. The person must
+not use that right to prove cover of the group.
 
-The user path this change must make work:
+## What changes
 
-1. **API.** A member of a protected group issues a token for a service principal. The server checks cover at issue time.
-2. **Docs page.** The person reads the refusal text.
-3. **E2e.** The suite drives a refused and an allowed issue with the real OpenTofu CLI.
-
-Errors the person may hit, and the one command that helps:
-
-| Error | What the answer says | The command that helps |
-| --- | --- | --- |
-| The request is refused. | 403 or 400 with text that names the target and the missing item. The server stores nothing. | `GET /api/server/principals/{id}/access-review` |
-
-Evidence for the claims above:
-
-- The grant service has no such record or check. Proof: pkg/access/service.go (Service.Grant)
-
-## What Changes
-
-- The token issue check compares the reach of the issuer with the reach of the protected group.
-- A refusal names the group and the missing actions.
-
-Depends on the open change check-reach-when-grant-membership.
-
-## Usability
-
-- A refusal names the target and the missing actions.
+1. A signed-in issuer makes or rotates a service token through the existing
+   installation API. The server checks each protected group of the recipient.
+2. On refusal the server returns `403` and `token.outside-reach`, names the
+   group and the missing actions on readable objects, and audits the refusal.
+   No token changes. Read `GET /api/server/principals/{id}/access-review`.
+3. The guide explains the check. The end-to-end test uses the installation
+   API with a fresh session. A personal access token cannot give a fresh sign-in.
 
 ## What main already does
 
-- The grant service checks cover before the write. (`pkg/access/service.go:354 (Service.Grant)`)
+- `pkg/access/service.go` checks the granter. The archived change
+  `check-reach-when-grant-membership` also checks a member add in the write.
+- `pkg/accesstoken/scope.go` checks the full reach for an installation grant
+  alone. A grant on the principal skips that comparison. The account
+  administrator description already states the reach limit.
+- `pkg/access/reach.go` follows a principal grant into the recipient. This
+  makes an ordinary comparison with its groups circular.
+
+## Usability
+
+The refusal names the protected group ID and the principal ID. It keeps
+the existing limit on the objects that the message can show.
 
 ## Owner decisions that apply
 
@@ -47,18 +43,17 @@ The project owner approved this decision on 13 Nov 2026 ("these are all approved
 
 ## ADR check
 
-**ADR 70: Act-as reach, identity provider groups and break-glass accounts** (not owner-tagged).
-
-- Decisions that apply: 16, 22 (current).
-- Quote: "A grant that makes a group protected while the group has members from the identity provider fails, unless the same request decides the trust of the group (decision 16)."
-- Conflict: none.
+**ADR 70, decisions 1, 2, 22 and 32.** Decision 22 says "A credential issue
+to a principal in a protected group is a protected action." Decision 1
+defines reach. Decision 2 limits the installation right. The row for
+ADR 67 decision 3 in decision 32 exempts a principal grant from that
+full comparison. It does not exempt the protected groups of the recipient.
+The approved refinement in the design removes paths through the recipient
+only for the group comparison. Conflict: none.
 
 ## Open questions
 
 none
 
-Questions considered and answered:
-
-- Which ADR decides the trust decision field? ADR 70 decisions 22 and 16, accepted.
-
-Drafted by the spec factory of the spec compiler from the roadmap, the issues and the ADRs.
+The recipient determines the groups. The issuer must cover each one
+independently of the right under test. Self-issue keeps the full reach.

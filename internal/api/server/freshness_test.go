@@ -90,13 +90,6 @@ func freshRoutes() []freshRoute {
 		return ""
 	}
 
-	administrator := func(t *testing.T, e providerEnv) string {
-		t.Helper()
-
-		e.makeSiteAdministrator(t)
-
-		return ""
-	}
 	makeRole := func(t *testing.T, e providerEnv) string {
 		t.Helper()
 
@@ -131,7 +124,7 @@ func freshRoutes() []freshRoute {
 	return slices.Concat(
 		freshGroupRoutes(makeFreshGroup, makeFreshGroupWithMember),
 		freshOwnRoutes(createBeta, ownToken, seedDefault, seedRule, principalTokens),
-		freshAccessRoutes(administrator, makeRole, grantBody),
+		freshAccessRoutes(freshAdministrator, makeRole, grantBody),
 		freshOtherRoutes(seedAllowlist),
 	)
 }
@@ -261,7 +254,8 @@ func freshOtherRoutes(seedAllowlist func(*testing.T, providerEnv) string) []fres
 // freshOwnRoutes lists the token routes, the session policy, the providers
 // and the gate writes that need a fresh authentication.
 func freshOwnRoutes(
-	createBeta, ownToken, seedDefault, seedRule func(*testing.T, providerEnv) string, principalTokens string,
+	createBeta, ownToken, seedDefault, seedRule func(*testing.T, providerEnv) string,
+	principalTokens string,
 ) []freshRoute {
 	return []freshRoute{
 		{nil, "create own token", http.MethodPost, "/api/dustpan/v1/me/tokens", ownTokenBody(), http.StatusCreated},
@@ -270,20 +264,27 @@ func freshOwnRoutes(
 			http.StatusCreated,
 		},
 		{
-			nil, "create service token", http.MethodPost, "/api/server/service-tokens",
+			freshAdministrator, "create service token", http.MethodPost, "/api/server/service-tokens",
 			`{"principalID":"` + testOtherPrincipalID + `","name":"ci"}`, http.StatusCreated,
 		},
 		{
-			nil,
+			freshAdministrator,
 			"rotate service token",
 			http.MethodPost,
 			"/api/server/service-tokens/" + testServiceTokenID + "/rotate",
 			`{}`,
 			http.StatusCreated,
 		},
-		{nil, "create principal token", http.MethodPost, principalTokens, `{"name":"ci"}`, http.StatusCreated},
 		{
-			nil,
+			freshAdministrator,
+			"create principal token",
+			http.MethodPost,
+			principalTokens,
+			`{"name":"ci"}`,
+			http.StatusCreated,
+		},
+		{
+			freshAdministrator,
 			"rotate principal token",
 			http.MethodPost,
 			principalTokens + "/" + testServiceTokenID + "/rotate",
@@ -896,4 +897,10 @@ func TestFreshAuthFailsClosedWhenThePolicyReadFails(t *testing.T) {
 		t.Fatalf("own token with a failed policy read = %d %s, want 403 with the code and the path",
 			rec.Code, rec.Body.String())
 	}
+}
+
+func freshAdministrator(t *testing.T, e providerEnv) string {
+	t.Helper()
+	e.makeSiteAdministrator(t)
+	return ""
 }

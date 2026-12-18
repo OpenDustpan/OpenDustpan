@@ -408,6 +408,24 @@ that principal. Otherwise the answer is `403`. See
 A group that a directory manages does not take membership changes from this
 API. Change the membership in the directory.
 
+### Service tokens for group members
+
+When you make or rotate a service token, your reach must cover each
+protected group of the service principal. This rule also applies if you
+hold `principal:manage-tokens` on that principal. The server checks active
+memberships again when it stores the token.
+
+For example, a service principal gets `installation-operator` from a
+protected group. A token manager cannot use the grants of that principal
+to pass the check. If the manager belongs to the same group, the group
+gives the manager those actions directly.
+
+If you lack an action, the server returns `403` with `token.outside-reach`.
+The message names the group, the principal and the missing actions on
+objects that you can read. The server stores no token. A refused rotation
+leaves the old token unchanged. Use
+`GET /api/server/principals/{id}/access-review` to check the grants.
+
 ## The mass removal alert
 
 The server counts the memberships that one source ends or suspends in a

@@ -10,6 +10,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
+	"opendustpan.org/opendustpan/pkg/accesstoken/accesstokentest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 )
@@ -31,8 +32,15 @@ func storeMtlsTrust(t *testing.T, f *fixture, leafNotAfter time.Time) (accesstok
 	e.At, e.Namespace, e.Object = f.clock.Now(), audit.ServerScope, accesstoken.TokenRef(f.service.ID, issued.Token.ID)
 	e.Kind, e.Outcome = audit.KindChange, audit.OutcomeSuccess
 
-	if storeErr := f.store.CreateToken(t.Context(), issued.Token, issued.Digest, e); storeErr != nil {
-		t.Fatalf("store the mTLS trust token: %v", storeErr)
+	createErr := f.store.CreateToken(
+		t.Context(),
+		issued.Token,
+		issued.Digest,
+		e,
+		accesstokentest.AllowFixture,
+	)
+	if createErr != nil {
+		t.Fatalf("store the mTLS trust token: %v", createErr)
 	}
 
 	return issued, nil

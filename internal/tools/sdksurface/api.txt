@@ -3875,10 +3875,13 @@ func pkg/access.ParseCollectionUnitCap(value string) (int, error)
 func pkg/access.ParseSubject(s string) (pkg/access.Subject, error)
 func pkg/access.Protected(ctx context.Context, cfg pkg/access.ReachConfig, groupID string) (bool, error)
 func pkg/access.ProtectedGroups(ctx context.Context, cfg pkg/access.ReachConfig, ids []string) (map[string]bool, error)
+func pkg/access.ProtectedTokenGroups(ctx context.Context, cfg pkg/access.ReachConfig, recipient pkg/principal.Principal) (map[string]pkg/access.Reach, error)
 func pkg/access.ReachOf(ctx context.Context, cfg pkg/access.ReachConfig, id string) (pkg/access.Reach, error)
 func pkg/access.RoleRef(id string) string
 func pkg/access.SensitiveActions() []pkg/identity.Action
 func pkg/access.SettingDeclarations() []pkg/setting.Declaration
+func pkg/access.TokenIssuerReach(ctx context.Context, cfg pkg/access.ReachConfig, issuer string, recipient string) (pkg/access.Reach, error)
+func pkg/access.TokenWriteAccess(r pkg/access.ReachReads, settings pkg/access.Settings, now func() time.Time) (*pkg/access.Authorizer, pkg/access.ReachConfig)
 func pkg/access.ValidGrantID(id string) bool
 func pkg/access.WithRequestCache(ctx context.Context) context.Context
 func pkg/access.WithoutRequestCache(ctx context.Context) context.Context
@@ -3908,6 +3911,7 @@ func pkg/accesstoken.TokenRef(principalID string, tokenID string) string
 func pkg/accesstoken.ValidID(id string) bool
 func pkg/accesstoken.ValidateName(s string) error
 func pkg/accesstoken.WarningFor(expiresAt time.Time, now time.Time) pkg/accesstoken.ExpiryWarning
+func pkg/accesstoken/accesstokentest.AllowFixture(context.Context, pkg/access.ReachReads) error
 func pkg/accesstoken/accesstokentest.Run(t *testing.T, newStore pkg/accesstoken/accesstokentest.Factory)
 func pkg/audit.ChainSetEntry(caller pkg/audit.Entry, change pkg/audit.ChainChange) pkg/audit.Entry
 func pkg/audit.ChannelFrom(ctx context.Context) pkg/audit.Channel
@@ -5379,6 +5383,7 @@ type pkg/accesstoken.HostRecovery struct{Person pkg/principal.Principal; PersonE
 type pkg/accesstoken.HostResult struct{Person pkg/principal.Principal; GrantID string; Record pkg/tempadmin.TempAdmin; Token pkg/accesstoken.Token; Secret pkg/accesstoken.Secret}
 type pkg/accesstoken.HostStore interface{CreateHostRecovery(ctx context.Context, r *pkg/accesstoken.HostRecovery) error}
 type pkg/accesstoken.Input struct{ExpiresAt time.Time; PrincipalID string; Name string}
+type pkg/accesstoken.IssueCheck func(context.Context, pkg/access.ReachReads) error
 type pkg/accesstoken.Issued struct{Token pkg/accesstoken.Token; Secret pkg/accesstoken.Secret; Digest pkg/accesstoken.Digest}
 type pkg/accesstoken.Kind string
 type pkg/accesstoken.MakerChecker interface{CanActAs(ctx context.Context, maker pkg/access.Maker, principalID string) (bool, error)}
@@ -5409,7 +5414,7 @@ type pkg/accesstoken.SweepEntryFunc func(at time.Time, object string) pkg/audit.
 type pkg/accesstoken.SweepResult struct{At time.Time; Tokens []pkg/accesstoken.SweptToken; Principals []string}
 type pkg/accesstoken.SweptToken struct{ID string; PrincipalID string}
 type pkg/accesstoken.Token struct{CreatedAt time.Time; ExpiresAt time.Time; LastUsedAt time.Time; RevokedAt time.Time; DisabledAt time.Time; ID string; PrincipalID string; Name string; Kind pkg/accesstoken.Kind; ReplacedBy string; CreatedBy string; MakerID string}
-type pkg/accesstoken.TokenStore interface{CreateToken(ctx context.Context, t pkg/accesstoken.Token, d pkg/accesstoken.Digest, e pkg/audit.Entry) error; GetToken(ctx context.Context, id string) (pkg/accesstoken.Token, error); GetTokenByDigest(ctx context.Context, d pkg/accesstoken.Digest) (pkg/accesstoken.Match, error); ListTokens(ctx context.Context, q pkg/accesstoken.Query) ([]pkg/accesstoken.Token, int64, error); RevokeToken(ctx context.Context, id string, e pkg/audit.Entry) error; RotateToken(ctx context.Context, r pkg/accesstoken.Replacement, e pkg/audit.Entry) error; TouchToken(ctx context.Context, id string, at time.Time, every time.Duration) error}
+type pkg/accesstoken.TokenStore interface{CreateToken(ctx context.Context, t pkg/accesstoken.Token, d pkg/accesstoken.Digest, e pkg/audit.Entry, check pkg/accesstoken.IssueCheck) error; GetToken(ctx context.Context, id string) (pkg/accesstoken.Token, error); GetTokenByDigest(ctx context.Context, d pkg/accesstoken.Digest) (pkg/accesstoken.Match, error); ListTokens(ctx context.Context, q pkg/accesstoken.Query) ([]pkg/accesstoken.Token, int64, error); RevokeToken(ctx context.Context, id string, e pkg/audit.Entry) error; RotateToken(ctx context.Context, r pkg/accesstoken.Replacement, e pkg/audit.Entry, check pkg/accesstoken.IssueCheck) error; TouchToken(ctx context.Context, id string, at time.Time, every time.Duration) error}
 type pkg/accesstoken.UnknownKindError struct{ID string; PrincipalID string; Kind string}
 type pkg/accesstoken/accesstokentest.BaseStore interface{pkg/accesstoken.Store; pkg/accesstoken.HostStore; pkg/principal.RecordStore; pkg/tempadmin.Store}
 type pkg/accesstoken/accesstokentest.Factory func(t *testing.T) pkg/accesstoken/accesstokentest.Store

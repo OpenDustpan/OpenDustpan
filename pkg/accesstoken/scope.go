@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -57,7 +58,8 @@ var (
 	// ErrReachExceeded reports a caller that holds principal:manage-tokens
 	// on the installation and makes or rotates a token of a service
 	// principal that holds an action on an object outside the reach of the
-	// caller. A holder on the principal itself is not compared. A zero or
+	// caller. Each issuer also needs independent cover of the protected
+	// groups of the recipient, even with a grant on the principal. A zero or
 	// incomplete reach config, and a read of the reach that fails, refuse
 	// the request too. It comes wrapped with identity.ErrDenied.
 	ErrReachExceeded = errors.New("the reach of the principal is not inside the reach of the caller")
@@ -252,6 +254,11 @@ func (s *Service) mayActFor(ctx context.Context, caller identity.Principal, kind
 		return err
 	}
 
+	if !caller.Admin {
+		if err := s.requireProtectedGroups(ctx, caller, principalID); err != nil {
+			return err
+		}
+	}
 	return s.requireReach(ctx, caller, principalID)
 }
 
@@ -338,7 +345,7 @@ func (s *Service) requireReach(ctx context.Context, caller identity.Principal, p
 // principal:manage-tokens on the installation only and does not hold each
 // action of the reach of the principal, with the same error as the create
 // and the rotate paths of a token. A holder of the action on the principal
-// itself is not compared, as for a token.
+// itself is not compared here. Token issue also checks protected groups.
 //
 // The check of the hold on the action stays with the caller: this method
 // compares the reaches alone.
@@ -398,6 +405,13 @@ func (s *Service) tokenHolds(ctx context.Context, caller identity.Principal, pri
 		return out, err
 	}
 
+	// Defense in depth: the authorizer checks grant expiry too. An expired
+	// principal grant must not exempt an installation grant from the compare.
+	now := s.Now()
+	grants = slices.DeleteFunc(
+		grants,
+		func(g access.Grant) bool { return g.ExpiresAt != nil && !g.ExpiresAt.After(now) },
+	)
 	roles, err := rolesOf(ctx, grants, s.reach.Roles)
 	if err != nil {
 		return out, err
@@ -651,4 +665,41 @@ func objectText(obj identity.Object) string {
 	default:
 		return fmt.Sprintf("namespace %q", obj.Namespace())
 	}
+}
+
+// requireProtectedGroups applies even to a holder on the principal itself.
+// The installation check is separate and still covers the full principal.
+func (s *Service) requireProtectedGroups(ctx context.Context, caller identity.Principal, id string) error {
+	recipient, err := s.principals.GetPrincipal(ctx, id)
+	if err != nil {
+		return refuseReach(id, err)
+	}
+	if recipient.ID != id {
+		return refuseReach(id, access.ErrInvalid)
+	}
+	groups, err := access.ProtectedTokenGroups(ctx, s.reach, recipient)
+	if err != nil {
+		return refuseReach(id, err)
+	}
+	if len(groups) == 0 {
+		return nil
+	}
+	issuer, err := s.principals.GetPrincipalBySubject(ctx, caller.Subject)
+	if err != nil {
+		return refuseReach(id, err)
+	}
+	holder, err := access.TokenIssuerReach(ctx, s.reach, issuer.ID, id)
+	if err != nil {
+		return refuseReach(id, err)
+	}
+	for _, groupID := range slices.Sorted(maps.Keys(groups)) {
+		missing, err := holder.Missing(ctx, groups[groupID])
+		if err != nil {
+			return refuseReach(id, err)
+		}
+		if len(missing) > 0 {
+			return fmt.Errorf("protected group %q of %w", groupID, refuseMissing(ctx, holder, id, missing))
+		}
+	}
+	return nil
 }

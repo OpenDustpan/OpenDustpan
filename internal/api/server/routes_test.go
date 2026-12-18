@@ -29,6 +29,7 @@ import (
 	"opendustpan.org/opendustpan/internal/storecheck"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
+	"opendustpan.org/opendustpan/pkg/accesstoken/accesstokentest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	blobfs "opendustpan.org/opendustpan/pkg/blob/fs"
@@ -544,8 +545,15 @@ func seedRouteTokens(t *testing.T, st *sqlite.Store) *accesstoken.Service {
 		}
 
 		d := accesstoken.Digest{byte(i + 1)}
-		if err := st.CreateToken(ctx, tok, d, storetest.ServerChange(at, accesstoken.Ref(seed.id))); err != nil {
-			t.Fatalf("seed token %s: %v", seed.id, err)
+		createErr := st.CreateToken(
+			ctx,
+			tok,
+			d,
+			storetest.ServerChange(at, accesstoken.Ref(seed.id)),
+			accesstokentest.AllowFixture,
+		)
+		if createErr != nil {
+			t.Fatalf("seed token %s: %v", seed.id, createErr)
 		}
 	}
 

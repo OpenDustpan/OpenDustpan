@@ -161,9 +161,12 @@ that says `objects that you cannot read`, so the message does not tell how many
 objects the caller cannot read. The audit entry of the refusal names
 every missing action with its object.
 
-A holder of `principal:manage-tokens` on the service principal itself is not
-compared. A site administrator holds every action, so it passes. A rotation
-follows the same rule.
+A grant of `principal:manage-tokens` on the service principal itself skips
+the comparison with the full reach of that principal. It does not skip the
+check of the [protected groups of the principal](principals-and-groups.md#service-tokens-for-group-members).
+For each such group, the server counts only the actions that you hold
+without a path through the service principal. A rotation follows the same
+rule.
 
 The same compare protects the grant that lets its holder act as the principal.
 A grant of a delegation role, such as `token-manager`, on a service principal
