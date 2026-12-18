@@ -209,6 +209,18 @@ func (c *Checker) SignInFromBody(r *http.Request) bool {
 		return false
 	}
 
+	return c.SignInFromOrigin(r)
+}
+
+// SignInFromOrigin reports whether a sign-in step that takes no body may come
+// from where it comes from. It is the part of SignInFromBody that does not
+// read the media type: the start of a passkey sign-in takes no body, so a
+// client can send it with no Content-Type.
+//
+//   - The Origin header, when present, must be an allowed origin. "null" is
+//     not one.
+//   - The Sec-Fetch-Site header, when present, must not be cross-site.
+func (c *Checker) SignInFromOrigin(r *http.Request) bool {
 	if origin := apidesc.Header(r, "Origin"); origin != "" && !slices.Contains(c.origins, origin) {
 		return false
 	}
