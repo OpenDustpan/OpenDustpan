@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"syscall"
 )
 
 // ErrFileMode reports a database file, or one of its -wal and -shm files,
@@ -50,7 +51,8 @@ const (
 
 // CheckFileMode checks the database file at path and its -wal and -shm files.
 // A file that does not exist passes: the store makes it with mode 0600. A
-// file that is not a regular file fails, and so does a file that group or
+// file that is not a regular file fails, so does a file with more than one
+// hard link, and so does a file that group or
 // other users can access, with an error that wraps ErrFileMode and names the
 // command that fixes it. It changes no file. A symbolic link at path is
 // followed, as Open does.
@@ -63,8 +65,8 @@ func CheckFileMode(path string) error {
 // CheckFileModeAllowWide checks the database file at path and its -wal and
 // -shm files for an operator who accepted a wider mode. A file that group or
 // other users can access passes, and the answer lists it with its mode, so
-// the caller can log it. A file that is not a regular file still fails with
-// an error that wraps ErrFileMode, and so does a symbolic link in place of a
+// the caller can log it. A file that is not a regular file or has more than one hard link
+// still fails with an error that wraps ErrFileMode, and so does a symbolic link in place of a
 // -wal or -shm file. It changes no file.
 func CheckFileModeAllowWide(path string) ([]WideFile, error) {
 	return inspectDatabasePath(path, listWide)
@@ -129,6 +131,13 @@ func inspectFiles(policy widePolicy, names ...string) ([]WideFile, error) {
 			)
 		}
 
+		// A second hard link keeps a path to the data that the mode check of
+		// this path does not see. The opt-out for a wide mode does not relax
+		// this rule.
+		if err := checkLinkCount(name, info); err != nil {
+			return nil, err
+		}
+
 		perm := info.Mode().Perm()
 		if perm&groupOtherBits == 0 {
 			continue
@@ -148,6 +157,33 @@ func inspectFiles(policy widePolicy, names ...string) ([]WideFile, error) {
 	}
 
 	return wide, nil
+}
+
+// checkLinkCount refuses the file name that info describes when it has more
+// than one hard link. Like the mode check, it reads the path (Lstat), not the
+// descriptor that SQLite opens: see checkPrivateFiles for that limit. A file
+// whose link count the platform does not give fails too, so the check fails
+// closed. Linux and macOS give the count.
+func checkLinkCount(name string, info os.FileInfo) error {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || stat == nil {
+		return fmt.Errorf("%w: the link count of %q is not known: the store cannot check it", ErrFileMode, name)
+	}
+
+	if links := widen(stat.Nlink); links > 1 {
+		return fmt.Errorf(
+			"%w: %q has %d hard links: remove the other links so that the file has one link",
+			ErrFileMode, name, links,
+		)
+	}
+
+	return nil
+}
+
+// widen answers n as a uint64. Nlink is uint16 on macOS and uint64 on Linux,
+// so the conversion goes through a type parameter and builds on both.
+func widen[T ~uint16 | ~uint32 | ~uint64](n T) uint64 {
+	return uint64(n)
 }
 
 // quotedPathError wraps err with the operation and the path of the file, with

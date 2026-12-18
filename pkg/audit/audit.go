@@ -565,6 +565,10 @@ func (e Entry) validateHow() error {
 		return err
 	}
 
+	if err := validateStepChanges(e.Changes); err != nil {
+		return err
+	}
+
 	switch {
 	case !knownChannel(e.Channel):
 		return fmt.Errorf("%w: unknown channel %q", ErrInvalidEntry, e.Channel)
@@ -575,6 +579,31 @@ func (e Entry) validateHow() error {
 	default:
 		return e.validateAgent()
 	}
+}
+
+// validateStepChanges checks the values after the general change checks.
+func validateStepChanges(changes []Change) error {
+	for _, c := range changes {
+		switch c.Key {
+		case "callReason":
+			// Defense in depth: do not rely on the planned Toolset and
+			// adapter checks. A caller can write directly to the store.
+			if c.Old != nil || ValidateReason(c.New) != nil {
+				return fmt.Errorf("%w: invalid callReason change", ErrInvalidEntry)
+			}
+		case "stepEntry":
+			// Defense in depth: the planned reserved-key check and unique
+			// index do not establish the canonical form of a sequence.
+			seq, err := strconv.ParseInt(c.New, 10, 64)
+			if c.Old != nil || err != nil || seq < 1 || strconv.FormatInt(seq, 10) != c.New {
+				return fmt.Errorf("%w: invalid stepEntry change", ErrInvalidEntry)
+			}
+		default:
+			continue
+		}
+	}
+
+	return nil
 }
 
 // knownChannel reports whether c is one of the channels of this package.

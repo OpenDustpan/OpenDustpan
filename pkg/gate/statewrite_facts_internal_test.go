@@ -27,6 +27,10 @@ func TestStateWriteFactsChecksTheChangeAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	change := func(current string, removed []string) *StateChange {
+		return &StateChange{Current: current, Resources: 1, Removed: removed, Unavailable: "", encryptedVersion: ""}
+	}
+
 	tests := []struct {
 		name  string
 		op    OperationKind
@@ -37,39 +41,32 @@ func TestStateWriteFactsChecksTheChangeAgain(t *testing.T) {
 		{
 			"a lock with a state change", OperationLock,
 			[]identity.Object{unit},
-			&StateChange{Current: "sv-1", Resources: 1, Removed: nil, Unavailable: ""}, ErrInvalid,
+			change("sv-1", nil), ErrInvalid,
 		},
 		{
 			"no current version", OperationRollback,
 			[]identity.Object{unit},
-			&StateChange{Current: "", Resources: 1, Removed: nil, Unavailable: ""}, ErrInvalid,
+			change("", nil), ErrInvalid,
 		},
 		{
 			"an address with a newline", OperationRollback,
 			[]identity.Object{unit},
-			&StateChange{Current: "sv-1", Resources: 1, Removed: []string{"a\nb"}, Unavailable: ""}, ErrInvalid,
+			change("sv-1", []string{"a\nb"}), ErrInvalid,
 		},
 		{
 			"too many addresses", OperationRollback,
 			[]identity.Object{unit},
-			&StateChange{
-				Current: "sv-1", Resources: 1, Removed: make([]string, MaxRemovedAddresses+1), Unavailable: "",
-			}, ErrLimit,
+			change("sv-1", make([]string, MaxRemovedAddresses+1)), ErrLimit,
 		},
 		{
 			"an address above its limit", OperationRollback,
 			[]identity.Object{unit},
-			&StateChange{
-				Current:     "sv-1",
-				Resources:   1,
-				Removed:     []string{strings.Repeat("a", MaxAddressBytes+1)},
-				Unavailable: "",
-			}, ErrLimit,
+			change("sv-1", []string{strings.Repeat("a", MaxAddressBytes+1)}), ErrLimit,
 		},
 		{
 			"two units", OperationRollback,
 			[]identity.Object{unit, other},
-			&StateChange{Current: "sv-1", Resources: 1, Removed: nil, Unavailable: ""}, ErrInvalid,
+			change("sv-1", nil), ErrInvalid,
 		},
 	}
 

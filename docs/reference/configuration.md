@@ -122,6 +122,11 @@ A bool is only `true` or `false`. A string setting takes only a string, so
 0 or more. A refused file stops the start. The error names the key and the
 rule, never the value.
 
+A bool environment variable takes `true`, `false`, `1`, `0`, `t` or `f`, in any
+letter case. An empty value is the same as an unset variable. Any other value,
+for example `yes` or `on`, stops the start. The error names the variable and
+the accepted values.
+
 A string value that YAML reads as a number, a bool or a date needs quotes,
 for example `"8080"`, `"true"` or `"2026-10-14"`. The JSON shape of
 the example below quotes each string.

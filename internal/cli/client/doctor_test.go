@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/cli"
 	"opendustpan.org/opendustpan/internal/cli/client"
 	"opendustpan.org/opendustpan/internal/store/schema"
 )
@@ -217,11 +218,11 @@ func TestDoctorLocalChecks(t *testing.T) {
 			wantErr: nil,
 		},
 		{
-			name:    "plain HTTP with a hostile opt-in variable",
+			name:    "plain HTTP with an opt-in variable that is no bool",
 			env:     map[string]string{"DUSTPAN_ADMIN_TOKEN": doctorToken, "DUSTPAN_ALLOW_PLAIN_HTTP": "yes"},
 			args:    func(dir, key string) []string { return append(goodArgs(dir, key), "--listen", ":8080") },
-			want:    []string{"fail  listen address: "},
-			wantErr: client.ErrDoctorFailed,
+			want:    nil,
+			wantErr: cli.ErrBadBool,
 		},
 		{
 			name: "TLS on a public address", env: map[string]string{"DUSTPAN_ADMIN_TOKEN": doctorToken},
