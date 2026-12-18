@@ -24,6 +24,7 @@ import (
 	blobfs "opendustpan.org/opendustpan/pkg/blob/fs"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/installation"
+	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/secret"
@@ -288,6 +289,7 @@ func (r *workerRig) service(t *testing.T, w workerService) *backup.RestoreServic
 		CleanupLockWait: w.lockWait, RetryBase: time.Millisecond, Now: nil, Logger: nil,
 		AccessSetting:       nil,
 		AccessSettingStatic: nil,
+		SignInPath:          localuser.SignInPath{},
 	})
 	if err != nil {
 		t.Fatalf("restore service of %s: %v", w.owner, err)

@@ -20,6 +20,7 @@ import (
 	"opendustpan.org/opendustpan/internal/signinsvc"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/secret"
@@ -224,6 +225,9 @@ func newProviderEnvLockout(
 
 			admin, err = session.NewProviderAdmin(session.ProviderAdminConfig{
 				Store: configs, Binder: st, Secrets: secrets, Now: clock.Now, Static: static,
+				// A lockout env takes the providers of the configuration out of
+				// the sign-in, so its rule has none.
+				SignInPath: localuser.NewSignInPath(lockout == nil, nil),
 			})
 			if err != nil {
 				t.Fatalf("provider admin: %v", err)

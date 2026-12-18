@@ -14,6 +14,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
+	"opendustpan.org/opendustpan/pkg/localuser"
 )
 
 // The principal of the TOTP factor rows that the cases add to a backup.
@@ -288,6 +289,7 @@ func (r *workerRig) loggedService(t *testing.T) (*backup.RestoreService, *locked
 		),
 		AccessSetting:       nil,
 		AccessSettingStatic: nil,
+		SignInPath:          localuser.SignInPath{},
 	})
 	if err != nil {
 		t.Fatalf("restore service with a logger: %v", err)

@@ -3,6 +3,7 @@ package storetest
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -32,6 +33,10 @@ func signInPathCases() []restoreCase {
 			test: testSignInPathConcurrent,
 		},
 		{name: "a swap refuses a backup with no sign-in path as corrupt", test: testSignInPathRestore},
+		{
+			name: "a restore of a backup with no sign-in path fails with the rule and a denied entry",
+			test: testSignInPathRestoreWorker,
+		},
 	}
 }
 
@@ -405,5 +410,47 @@ func testSignInPathRestore(t *testing.T, newStore RestoreFactory) {
 				t.Fatalf("stored value after the refused swap = %q, want the live state (none)", got)
 			}
 		})
+	}
+}
+
+// testSignInPathRestoreWorker runs a whole restore of a backup that holds the
+// setting at "false" with no enabled provider. The restore fails with the
+// text of the rule, writes one denied end entry that names the rule, and
+// changes no live data.
+func testSignInPathRestoreWorker(t *testing.T, newStore RestoreFactory) {
+	t.Helper()
+
+	r := newWorkerRig(t, newStore)
+	r.addBackupRows(t, "settings", map[string]any{
+		"scope_id": string(audit.ServerScope), "key": localuser.SettingEnabled, "value": "false", "updated_at_ms": 1,
+	})
+
+	restores, _ := r.loggedService(t)
+	id := r.start(t, restores, false, false)
+	row := r.driveToEnd(t, restores, id)
+
+	if row.State != backup.RestoreFailed || row.Error != localuser.ErrNoSignInPath.Error() {
+		t.Fatalf("restore = %q %q, want failed with %q", row.State, row.Error, localuser.ErrNoSignInPath)
+	}
+
+	r.mustUnchanged(t)
+
+	listing, err := r.st.List(t.Context(), audit.ServerScope, audit.Page{Size: audit.MaxPageSize, Before: 0})
+	if err != nil {
+		t.Fatalf("list the audit log: %v", err)
+	}
+
+	denied := 0
+
+	for i := range listing.Entries {
+		e := listing.Entries[i]
+		if strings.HasPrefix(e.Object, "restore "+row.ID.String()) && e.Outcome == audit.OutcomeDenied &&
+			strings.Contains(e.Reason, localuser.ErrNoSignInPath.Error()) {
+			denied++
+		}
+	}
+
+	if denied != 1 {
+		t.Fatalf("denied end entries of restore %s that name the rule = %d, want 1", row.ID, denied)
 	}
 }

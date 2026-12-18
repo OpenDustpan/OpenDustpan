@@ -170,6 +170,7 @@ func newAdminFixture(t *testing.T, static ...string) adminFixture {
 
 	admin, err := session.NewProviderAdmin(session.ProviderAdminConfig{
 		Store: store, Binder: binder, Secrets: xorSealer{}, Now: func() time.Time { return at }, Static: static,
+		SignInPath: localuser.SignInPath{},
 	})
 	if err != nil {
 		t.Fatalf("provider admin: %v", err)
@@ -434,6 +435,7 @@ func TestProviderAdminCreateWithNoKeyBindsNothing(t *testing.T) {
 
 	admin, err := session.NewProviderAdmin(session.ProviderAdminConfig{
 		Store: store, Binder: binder, Secrets: failSealer{}, Now: time.Now, Static: nil,
+		SignInPath: localuser.SignInPath{},
 	})
 	if err != nil {
 		t.Fatalf("provider admin: %v", err)
@@ -523,6 +525,61 @@ func TestProviderAdminDisableOnlyTakesTheNarrowingWrite(t *testing.T) {
 
 		if got := f.store.disables - before; (got == 1) != tc.wantNarrowed {
 			t.Fatalf("%s: narrowing writes = %d, want narrowed = %v", tc.name, got, tc.wantNarrowed)
+		}
+	}
+}
+
+// TestProviderAdminPassesTheSignInPath proves that each update, disable and
+// delete gives the store the rule of a sign-in path of the configuration, so
+// the store applies it in its transaction. A rule that the admin drops would
+// leave the store with the zero rule.
+func TestProviderAdminPassesTheSignInPath(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	store := newMemProviderConfigs()
+	path := localuser.NewSignInPath(true, nil)
+
+	admin, err := session.NewProviderAdmin(session.ProviderAdminConfig{
+		Store: store, Binder: &memoryProviders{err: nil, issuers: map[string]string{}}, Secrets: xorSealer{},
+		Now: time.Now, Static: nil, SignInPath: path,
+	})
+	if err != nil {
+		t.Fatalf("provider admin: %v", err)
+	}
+
+	if _, err := admin.Create(ctx, sessionCallerEntry(), corpInput()); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	name, off := "Corp SSO", false
+
+	for _, c := range []session.ProviderChange{
+		{
+			Mode: nil, Issuer: nil, DisplayName: &name, ClientID: nil, ClientSecret: nil, Scopes: nil,
+			OAuth: noOAuthChange(), AutoCreate: nil, Enabled: nil, Version: 1,
+		},
+		{
+			Mode: nil, Issuer: nil, DisplayName: nil, ClientID: nil, ClientSecret: nil, Scopes: nil,
+			OAuth: noOAuthChange(), AutoCreate: nil, Enabled: &off, Version: 2,
+		},
+	} {
+		if _, err := admin.Update(ctx, sessionCallerEntry(), "corp", c); err != nil {
+			t.Fatalf("update: %v", err)
+		}
+	}
+
+	if err := admin.Delete(ctx, sessionCallerEntry(), "corp"); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+
+	if len(store.paths) != 3 {
+		t.Fatalf("the store got %d rules, want 3", len(store.paths))
+	}
+
+	for i, got := range store.paths {
+		if got != path {
+			t.Fatalf("rule %d = %+v, want the rule of the configuration", i, got)
 		}
 	}
 }

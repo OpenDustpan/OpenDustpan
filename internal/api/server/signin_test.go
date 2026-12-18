@@ -207,7 +207,9 @@ func lockoutSettings(
 		store = opts.wrapSettings(store)
 	}
 
-	return setting.NewService(store, reg, nil, st, nil)
+	// The server applies the rule of a sign-in path in the transaction of
+	// each change, as the built server does.
+	return setting.NewService(store, reg, nil, st, nil).WithGuards(localuser.NewSignInPath(false, nil).SettingGuard())
 }
 
 // gatePort is the gate configuration port of the handler of a signInEnv.
