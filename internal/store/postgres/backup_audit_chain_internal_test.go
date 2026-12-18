@@ -213,3 +213,22 @@ func TestCheckStagedRefusesAChangedAuditChain(t *testing.T) {
 		t.Fatalf("check = %v, want ErrCorrupt of the audit chain", err)
 	}
 }
+
+// TestCheckStagedAuditChainIdent proves that the audit chain check refuses a
+// staging name before it runs a query: the fake querier fails the test on any
+// query. The test fails when the check of the name in checkStagedAuditChain
+// is removed.
+func TestCheckStagedAuditChainIdent(t *testing.T) {
+	t.Parallel()
+
+	for _, staging := range []string{"bad-name", "1abc", `x"; DROP TABLE audit_entries; --`, ""} {
+		t.Run(staging, func(t *testing.T) {
+			t.Parallel()
+
+			err := checkStagedAuditChain(t.Context(), failQuerier{t: t}, staging)
+			if !errors.Is(err, backup.ErrCorrupt) {
+				t.Fatalf("check of %q = %v, want ErrCorrupt", staging, err)
+			}
+		})
+	}
+}
