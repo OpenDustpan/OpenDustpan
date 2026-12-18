@@ -262,6 +262,7 @@ func serveWith(ctx context.Context, args []string, stderr io.Writer, terminal bo
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 
 	fs.SetOutput(stderr)
+	setServeUsage(fs, stderr)
 	f.register(fs)
 
 	if err := fs.Parse(args); err != nil {

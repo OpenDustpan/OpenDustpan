@@ -1217,14 +1217,14 @@ func requestFlows() []requestFlow {
 				})
 			},
 		},
-		// The budget is 1010. The batch opens the item key of the update one
+		// The budget is 11. The batch opens the item key of the update one
 		// time for all its events: a read of the key record and a read of
 		// the namespace, then one seal for each event in memory. The store
-		// writes each event with its own insert, so 1000 of the round trips
-		// are the inserts of the rows.
+		// writes all rows of the batch with one insert, so the count does not
+		// grow with the number of events.
 		{
 			"pulumi event batch of 1000 events",
-			1010 + reachSettingReadTrips + allowlistSwitchReadTrips,
+			11 + reachSettingReadTrips + allowlistSwitchReadTrips,
 			func(h *rtHarness) {
 				h.newStack()
 				run := h.startUpdate()
@@ -1271,9 +1271,10 @@ func requestFlows() []requestFlow {
 		}},
 		// The budget is 14. The publish reads the staged files from the blob
 		// store, unpacks the archive and writes the release with its audit entry.
-		// The check of the namespace object reads the reach setting once, which
-		// adds reachSettingReadTrips.
-		{"registry publish", 14 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
+		// The check of the namespace object reads the reach setting twice, once
+		// for the route and once for the check of the service, which adds
+		// 2 * reachSettingReadTrips.
+		{"registry publish", 14 + 2*reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			req := h.stageRelease()
 			h.measure(func() { h.call(http.MethodPut, req.path, req.body, http.StatusOK) })
 		}},

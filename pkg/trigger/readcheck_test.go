@@ -41,7 +41,7 @@ func TestOutputReadCheck(t *testing.T) {
 		return obj.WithUnitID("a")
 	}
 
-	read := identity.ActionUnitRead
+	read := identity.ActionUnitReadOutputs
 	secrets := identity.ActionUnitReadSecrets
 
 	base := func() trigger.OutputRead {
@@ -69,7 +69,7 @@ func TestOutputReadCheck(t *testing.T) {
 			func() trigger.OutputRead { in := base(); in.Secret = true; return in }, false,
 		},
 		{
-			"the saver lost unit:read",
+			"the saver lost unit:read-outputs",
 			func(_ *fakeResolver, a *fakeAuthz, _ *fakeStore) { delete(a.allow, ada+" "+string(read)+" a") },
 			base, false,
 		},
@@ -133,6 +133,14 @@ func TestOutputReadCheck(t *testing.T) {
 			func() trigger.OutputRead { in := base(); in.Source = identity.NamespaceObject(acme); return in }, false,
 		},
 		{
+			"the source has no stable ID", nil,
+			func() trigger.OutputRead {
+				in := base()
+				in.Source = in.Source.WithUnitID("")
+				return in
+			}, false,
+		},
+		{
 			"the source is in another namespace",
 			func(_ *fakeResolver, a *fakeAuthz, _ *fakeStore) { a.grant(ada, "a", read) },
 			func() trigger.OutputRead {
@@ -143,7 +151,7 @@ func TestOutputReadCheck(t *testing.T) {
 					t.Fatalf("UnitObject = %v", err)
 				}
 
-				in.Source = obj
+				in.Source = obj.WithUnitID("a")
 
 				return in
 			}, false,
@@ -154,7 +162,7 @@ func TestOutputReadCheck(t *testing.T) {
 			func() trigger.OutputRead { in := base(); in.Caller = callerOf(person(grace)); return in }, true,
 		},
 		{
-			"a manual fire: a caller without unit:read gains nothing through the trigger", nil,
+			"a manual fire: a caller without unit:read-outputs gains nothing through the trigger", nil,
 			func() trigger.OutputRead { in := base(); in.Caller = callerOf(person(grace)); return in }, false,
 		},
 		{
@@ -243,5 +251,107 @@ func checkRefused(t *testing.T, err error) {
 
 	if !errors.Is(err, identity.ErrDenied) {
 		t.Errorf("Allow = %v, want it to wrap identity.ErrDenied", err)
+	}
+}
+
+// TestOutputReadCheckCause checks that a refusal names the class of its cause,
+// so that an operator can tell a saver that is gone from a lost grant and from
+// an error of a port.
+func TestOutputReadCheckCause(t *testing.T) {
+	t.Parallel()
+
+	read := identity.ActionUnitReadOutputs
+
+	tests := []struct {
+		name  string
+		setup func(r *fakeResolver, a *fakeAuthz, s *fakeStore)
+		want  error
+		not   []error
+	}{
+		{
+			"the saver is gone", func(r *fakeResolver, _ *fakeAuthz, _ *fakeStore) { delete(r.people, ada) },
+			trigger.ErrSaverGone,
+			[]error{trigger.ErrReadGrant},
+		},
+		{
+			"a subject that a new principal reuses",
+			func(r *fakeResolver, _ *fakeAuthz, _ *fakeStore) { r.ids[ada] = "prn-new-" + ada },
+			trigger.ErrSaverGone,
+			[]error{trigger.ErrReadGrant},
+		},
+		{
+			"the resolver answers another subject",
+			func(r *fakeResolver, _ *fakeAuthz, _ *fakeStore) { r.people[ada] = person(grace) },
+			trigger.ErrSaverGone,
+			[]error{trigger.ErrReadGrant},
+		},
+		{
+			"the saver lost unit:read-outputs",
+			func(_ *fakeResolver, a *fakeAuthz, _ *fakeStore) { delete(a.allow, ada+" "+string(read)+" a") },
+			trigger.ErrReadGrant,
+			[]error{trigger.ErrSaverGone},
+		},
+		{
+			"the authorizer fails",
+			func(_ *fakeResolver, a *fakeAuthz, _ *fakeStore) { a.fail[ada+" "+string(read)+" a"] = errDBDown },
+			errDBDown,
+			[]error{trigger.ErrReadGrant, trigger.ErrSaverGone},
+		},
+		{
+			"the resolver fails",
+			func(r *fakeResolver, _ *fakeAuthz, _ *fakeStore) { r.errs[ada] = errDBDown },
+			errDBDown,
+			[]error{trigger.ErrReadGrant, trigger.ErrSaverGone},
+		},
+		{
+			"the trigger is gone",
+			func(_ *fakeResolver, _ *fakeAuthz, s *fakeStore) { delete(s.triggers, "f1") },
+			trigger.ErrNotFound,
+			[]error{trigger.ErrReadGrant, trigger.ErrSaverGone},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			s, r, a := newStore(), newResolver(), newAuthz()
+			s.triggers["f1"] = follows("f1", "b", "a")
+			r.people[ada] = person(ada)
+			a.grant(ada, "a", read)
+			tt.setup(r, a, s)
+
+			c, err := trigger.NewOutputReadCheck(s, r, a)
+			if err != nil {
+				t.Fatalf("NewOutputReadCheck = %v", err)
+			}
+
+			obj, err := identity.UnitObject("opentofu", acme, "a")
+			if err != nil {
+				t.Fatalf("UnitObject = %v", err)
+			}
+
+			err = c.Allow(t.Context(), trigger.OutputRead{
+				Namespace: acme, Trigger: "f1", Unit: unit("b"), Source: obj.WithUnitID("a"),
+				Secret: false, Caller: nil,
+			})
+			checkCause(t, err, tt.want, tt.not)
+		})
+	}
+}
+
+// checkCause checks that err is a refusal that wraps want and none of not.
+func checkCause(t *testing.T, err, want error, not []error) {
+	t.Helper()
+	checkRefused(t, err)
+
+	if !errors.Is(err, want) {
+		t.Errorf("Allow = %v, want it to wrap %v", err, want)
+	}
+
+	for _, other := range not {
+		if errors.Is(err, other) {
+			t.Errorf("Allow = %v, want it not to wrap %v", err, other)
+		}
 	}
 }
