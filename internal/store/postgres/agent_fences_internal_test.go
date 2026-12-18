@@ -8,6 +8,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -145,5 +146,21 @@ func TestCheckEntryFencesRefusesAnEntryOutsideTheFences(t *testing.T) {
 	}
 	if err := checkEntryFences(good, fences); err != nil {
 		t.Errorf("checkEntryFences of good entries = %v, want nil", err)
+	}
+}
+
+// TestCheckEntryFencesRefusesAnUnnamedNamespaceItself proves that the check of
+// a namespace that no ceiling grant names refuses the entry by itself, with
+// its own message. checkFencedEntry refuses the same entry with another
+// message, so this test fails when the own check is removed, even while
+// checkFencedEntry still refuses.
+func TestCheckEntryFencesRefusesAnUnnamedNamespaceItself(t *testing.T) {
+	t.Parallel()
+
+	fences := map[string]namespace.Fence{"acme": {Namespace: "acme", FailoverVersion: 1}}
+
+	err := checkEntryFences([]audit.Entry{fenceTestEntry("other", "agent:prn-agent")}, fences)
+	if !errors.Is(err, audit.ErrInvalidEntry) || !strings.Contains(err.Error(), "which no ceiling grant names") {
+		t.Fatalf("checkEntryFences of a namespace that no grant names = %v, want the refusal of that check", err)
 	}
 }
