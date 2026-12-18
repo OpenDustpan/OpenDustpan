@@ -30,6 +30,18 @@ func TestHousekeepingReserved(t *testing.T) {
 	if _, _, err := svc.SignInPrincipal(ctx, testEntry(), in); !errors.Is(err, principal.ErrReservedSubject) {
 		t.Errorf("builtin sign-in: %v", err)
 	}
+	// The person exists, and the sign-in does not make one, so Validate and
+	// the insert guard of the store do not run. Only the source check of
+	// SignInPrincipal refuses it.
+	if _, made, err := svc.SignInPrincipal(ctx, testEntry(), signIn("external:bob", true)); err != nil || !made {
+		t.Fatalf("first sign-in: %t, %v", made, err)
+	}
+	in = signIn("external:bob", false)
+	in.Source = principal.SourceBuiltin
+	p, _, err := svc.SignInPrincipal(ctx, testEntry(), in)
+	if !errors.Is(err, principal.ErrReservedSubject) || p.ID != "" {
+		t.Errorf("builtin sign-in of an existing person: %q, %v", p.ID, err)
+	}
 	for _, subject := range []string{"housekeeping", "housekeeping-x", "external:housekeeping:x"} {
 		if err := principal.ValidateSubject(subject); err != nil {
 			t.Errorf("validate %q: %v", subject, err)

@@ -21,6 +21,8 @@
 
 - [ ] 3.1 Regenerate the generated files that the change touches with `make generate`. Never edit a generated file by hand. Check: `make generate` leaves no diff. Confirmed by: the driver's gates.
 
+- [ ] 3.2 Known gap, not in this change: `UpdatePrincipal` can still disable a `builtin` housekeeping principal. This change keeps that behavior. A later change decides whether to refuse it. Check: an issue records the gap.
+
 ## 4. Definition of done
 
 - [ ] 4.1 E2e: `POST /api/dustpan/v1/restores` with the bootstrap admin token, for a backup in which a housekeeping row is changed, in `e2e/backup_cross_test.go`, expects the refusal `backup data is corrupt`. Check: `make e2e` passes.

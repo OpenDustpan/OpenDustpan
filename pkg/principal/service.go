@@ -846,6 +846,8 @@ func (s *Service) SignInPrincipal(ctx context.Context, e audit.Entry, in SignInI
 
 	// Defense in depth: validation and the store check new records only.
 	// Refuse the reserved subject before a lookup can return an existing row.
+	// A provider puts its ID and a colon before each subject, so a provider
+	// with the ID housekeeping composes a subject with this prefix.
 	if err := refuseHousekeepingSubject(in.Subject); err != nil {
 		return Principal{}, false, err
 	}
