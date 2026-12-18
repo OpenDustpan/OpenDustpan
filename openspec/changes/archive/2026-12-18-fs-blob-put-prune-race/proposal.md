@@ -88,7 +88,7 @@ constructor can make a value."
 
 ## Open questions
 
-None.
+none
 
 Questions considered and answered:
 
