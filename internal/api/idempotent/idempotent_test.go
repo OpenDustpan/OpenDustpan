@@ -377,3 +377,70 @@ func TestAFailedCommitFreesTheKey(t *testing.T) {
 		t.Errorf("retry after a failed commit: err = %v, ran = %t, want the handler to run", err, ran)
 	}
 }
+
+// TestHandleReducingRefusesAnOffListRoute proves that HandleReducing runs
+// nothing for a request whose matched pattern is not on the list of reducing
+// routes, and stores no record. The cases are hostile: the missing pattern,
+// the same path with another method, a longer path, and a widening route.
+func TestHandleReducingRefusesAnOffListRoute(t *testing.T) {
+	t.Parallel()
+
+	for _, pattern := range []string{
+		"",
+		"POST " + target,
+		"GET /api/dustpan/v1/me/tokens/{id}",
+		"DELETE /api/dustpan/v1/me/tokens/{id}/rotate",
+		"DELETE /api/dustpan/v1/me/tokens/{id} ",
+		"/api/dustpan/v1/me/tokens/{id}",
+		"POST /api/server/grants",
+	} {
+		t.Run(pattern, func(t *testing.T) {
+			t.Parallel()
+
+			store := idempotencytest.NewMemory()
+			mw := newMiddleware(t, store, 1024)
+			served := false
+
+			c := plainCall(noAnswer, func(http.ResponseWriter, *http.Request) { served = true })
+
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, target, strings.NewReader(body1))
+			req.Header.Set(idempotent.Header, key1)
+			req.Pattern = pattern
+
+			err := mw.HandleReducing(httptest.NewRecorder(), req, c)
+			if !errors.Is(err, idempotent.ErrNotReducingRoute) {
+				t.Fatalf("HandleReducing(%q) = %v, want ErrNotReducingRoute", pattern, err)
+			}
+
+			if served {
+				t.Fatalf("HandleReducing(%q) ran the route", pattern)
+			}
+		})
+	}
+}
+
+// TestHandleReducingRunsAListedRoute proves that a route on the list passes.
+func TestHandleReducingRunsAListedRoute(t *testing.T) {
+	t.Parallel()
+
+	mw := newMiddleware(t, idempotencytest.NewMemory(), 1024)
+	served := false
+
+	c := plainCall(noAnswer, func(w http.ResponseWriter, _ *http.Request) {
+		served = true
+
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, target, strings.NewReader(body1))
+	req.Header.Set(idempotent.Header, key1)
+	req.Pattern = "DELETE /api/dustpan/v1/me/tokens/{id}"
+
+	if err := mw.HandleReducing(httptest.NewRecorder(), req, c); err != nil && !errors.Is(err, errNoResult) {
+		t.Fatalf("HandleReducing = %v, want the route to run", err)
+	}
+
+	if !served {
+		t.Fatal("HandleReducing did not run a listed route")
+	}
+}

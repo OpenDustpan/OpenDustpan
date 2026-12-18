@@ -27,6 +27,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/faultlog"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/pkg/idempotency"
+	"opendustpan.org/opendustpan/pkg/maintenance"
 )
 
 // Header is the request header that carries the key.
@@ -188,8 +189,34 @@ func (m *Middleware) Handle(w http.ResponseWriter, r *http.Request, c Call) erro
 // list of reducing routes (pkg/maintenance/reducing.go). The record of the
 // request is then written in maintenance mode too. The route picks this
 // method, so the request never sets it.
+//
+// HandleReducing returns ErrNotReducingRoute, and runs nothing, when the
+// pattern that the server mux matched for the request is not on that list.
+// Defense in depth: the store does not check the route, and the route table
+// does not rely on this check to pick the method.
 func (m *Middleware) HandleReducing(w http.ResponseWriter, r *http.Request, c Call) error {
+	if !onReducingList(r.Pattern) {
+		return fmt.Errorf("%w: %q", ErrNotReducingRoute, r.Pattern)
+	}
+
 	return m.handleRoute(w, r, c, []idempotency.BeginOption{idempotency.Reducing})
+}
+
+// ErrNotReducingRoute is the error of HandleReducing for a request whose
+// route is not on the list of reducing routes. The route table must pass
+// Handle for such a route. No record is written.
+var ErrNotReducingRoute = errors.New("idempotent: the route is not on the list of reducing routes")
+
+// onReducingList reports whether pattern, in the form "METHOD /path" of
+// http.Request.Pattern, is an entry of maintenance.ReducingRoutes.
+func onReducingList(pattern string) bool {
+	for _, route := range maintenance.ReducingRoutes() {
+		if pattern == route.Method+" "+route.Pattern {
+			return true
+		}
+	}
+
+	return false
 }
 
 // handleRoute is Handle with the options of the store call for the route.
