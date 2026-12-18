@@ -202,6 +202,11 @@ func TestGroupClaimsConformance(t *testing.T) {
 			WithProtected: func(fn func(ctx context.Context, ids []string) (map[string]bool, error)) principal.GroupClaimApplier {
 				return s.GroupClaimApplier(nil, fn, allowCover)
 			},
+			WithCover: func(
+				cover func(ctx context.Context, caller identity.Principal, groupID string) principal.MemberCheck,
+			) principal.GroupClaimApplier {
+				return s.GroupClaimApplier(nil, notProtected, cover)
+			},
 			MakeTempAdmin: func(t *testing.T, principalID string) {
 				t.Helper()
 

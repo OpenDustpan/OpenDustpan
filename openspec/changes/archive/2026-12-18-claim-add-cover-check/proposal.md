@@ -12,10 +12,10 @@ The owner decided on #4906: "add the cover check in the group-claims transaction
 
 ## What Changes
 
-- `groupclaims.Applier` takes a cover check (`groupclaims.CoverCheck`, the signature of `access.Service.GroupReachCheck`). For each add, it runs the check of the member, as a principal that is not an administrator, in the write transaction of the claims, with the reads of that transaction (`Tx.MemberReads`). A refusal, and an error of the check, refuse the group with the audit entry `group-claim:refuse-member` and the reason `the member does not cover the reach of the group`. A member that holds the group already runs no check.
+- `groupclaims.Applier` takes a cover check (`groupclaims.CoverCheck`, the signature of `access.Service.GroupReachCheck`). For each add, it runs the check of the member, as a principal that is not an administrator, in the write transaction of the claims, with the reads of that transaction (`Tx.RunMemberCheck`). A refusal, and an error of the check, refuse the group with the audit entry `group-claim:refuse-member` and the reason `the member does not cover the reach of the group`. A member that holds the group already runs no check.
 - A nil cover check refuses each add (fail closed).
 - The applier reads the subject of the member before the transaction for the check, and reads it again in the transaction. A subject that changed fails the call closed with `principal.ErrNotSignInTarget`.
-- `groupclaims.Target` holds the subject. The SQL stores fill it, give `MemberReads`, and take the cover check in `GroupClaimApplier`.
+- `groupclaims.Target` holds the subject. The SQL stores fill it, implement `RunMemberCheck`, and take the cover check in `GroupClaimApplier`.
 - The server wires `access.Service.GroupReachCheck` into the applier of the sign-in service.
 - The guide `docs/guides/principals-and-groups.md` names the new reason and the way to let the person join.
 
