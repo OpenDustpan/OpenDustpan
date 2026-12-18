@@ -78,6 +78,21 @@ many claims are active. After the phase starts, read its log.
 curl -q -fsS -H @access.header "$api/jobs/$job/logs/plan"
 ```
 
+## Read a claim that the server gave back
+
+When a runner polls and the server cannot read the job, the namespace of the
+job or the gates of its unit, the server gives the phase back and answers the
+poll with an error. The phase stays unclaimed, and a later poll tries again.
+The server writes one audit entry for each job, cause and minute. The entry has
+the outcome `denied`, the action `runner:claim` and the scope `@server`. Its
+object and `jobID` are the job. Its `code` change is `job-unread`,
+`fence-unread` or `gates-unread`. Its `count` change is the number of
+give-backs that the entry stands for. The next entry of the job and the cause
+carries the count of the polls that wrote no entry. Read the entries with
+`GET /api/audit/entries` on the scope `@server`, and look for the code and the
+job. Many entries of one cause show that a store does not answer: check the
+database, then poll again.
+
 ## Drain before retirement
 
 ```sh
