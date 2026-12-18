@@ -115,6 +115,9 @@ type env struct {
 	tokens  *accesstoken.Service
 	// worker is a service principal of acme, and stranger one of other.
 	worker, stranger string
+	// path is the database file of store. A test opens a second connection
+	// to it to plant a row that no port writes.
+	path string
 }
 
 // newEnv opens a store, creates the namespaces and the principals, and
@@ -132,7 +135,9 @@ func newEnvWithReach(
 ) *env {
 	t.Helper()
 
-	s, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	path := filepath.Join(t.TempDir(), "dustpan.db")
+
+	s, err := sqlite.Open(t.Context(), path)
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -145,6 +150,7 @@ func newEnvWithReach(
 
 	e := &env{
 		t: t, store: s, audit: newTestAudit(), server: nil, handler: nil, tokens: nil, worker: "", stranger: "",
+		path: path,
 	}
 
 	for _, name := range []namespace.Name{"acme", "other"} {

@@ -13,6 +13,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
+	"opendustpan.org/opendustpan/pkg/accesstoken/accesstokentest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 )
@@ -35,8 +36,15 @@ func storeTokenOfKind(t *testing.T, f *fixture, k accesstoken.Kind) accesstoken.
 	e.At, e.Namespace, e.Object = f.clock.Now(), audit.ServerScope, accesstoken.TokenRef(f.service.ID, issued.Token.ID)
 	e.Kind, e.Outcome = audit.KindChange, audit.OutcomeSuccess
 
-	if err := f.store.CreateToken(t.Context(), issued.Token, issued.Digest, e); err != nil {
-		t.Fatalf("store the token: %v", err)
+	createErr := f.store.CreateToken(
+		t.Context(),
+		issued.Token,
+		issued.Digest,
+		e,
+		accesstokentest.AllowFixture,
+	)
+	if createErr != nil {
+		t.Fatalf("store the token: %v", createErr)
 	}
 
 	// No port writes a kind that it does not know, so change the stored row
@@ -223,10 +231,15 @@ func (s rotateCountStore) GetToken(ctx context.Context, id string) (accesstoken.
 	return tok, err
 }
 
-func (s rotateCountStore) RotateToken(ctx context.Context, r accesstoken.Replacement, e audit.Entry) error {
+func (s rotateCountStore) RotateToken(
+	ctx context.Context,
+	r accesstoken.Replacement,
+	e audit.Entry,
+	check accesstoken.IssueCheck,
+) error {
 	s.rotates.Add(1)
 
-	return s.Store.RotateToken(ctx, r, e)
+	return s.Store.RotateToken(ctx, r, e, check)
 }
 
 // TestRotateRefusesTokenOfUnknownKind checks that a store that gives back a

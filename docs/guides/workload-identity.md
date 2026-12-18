@@ -95,7 +95,11 @@ for a token that names an unknown key.
    [Console sign-in](console-sign-in.md#tokens-from-a-console-session).
 
 2. Make a trust rule for it. You need `namespace:manage-trust-rules` on the
-   namespace and `principal:manage-tokens` on the principal. Only a person who
+   namespace and `principal:manage-tokens` on the principal. A rule gives the
+   tokens of its principal, so the server checks your reach as for a
+   [service token](access-tokens.md): your reach must also cover each
+   [protected group of the principal](principals-and-groups.md#service-tokens-for-group-members),
+   without a path through the principal. Only a person who
    signed in to the console with a recent sign-in can make a rule. The
    bootstrap admin token gets 403 with the error code
    `mfa.fresh-step-required`. Any other access token gets 403 with the error
