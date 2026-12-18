@@ -38,10 +38,10 @@ type LimitRef struct {
 type LimitGroups interface {
 	// LimitLiftedBy returns the access limit, gate or approval rule that
 	// the change can widen access through for the members of the group with
-	// the ID groupID. newName is the name that the group takes in a rename,
-	// and "" for another change: a rename removes the members from the old
-	// name and adds them to the new name, so an object that names either
-	// name can lift.
+	// the ID groupID. An object names a group by its stable ID, so a rename,
+	// which changes the label only, lifts nothing. newName is the name that
+	// the group takes in a rename, and "" for another change; the reader
+	// does not use it.
 	//
 	// It reports false and nil when no such object of the installation
 	// can lift for the change.

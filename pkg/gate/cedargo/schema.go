@@ -14,7 +14,8 @@ import (
 )
 
 // The Cedar names of the engine. Each one is in the namespace OpenDustpan,
-// so a policy writes OpenDustpan::Group::"sre".
+// so a policy writes OpenDustpan::Group::"<group ID>". A policy names a
+// principal and a group by the stable ID of the record, never by a name.
 const (
 	namespaceName = "OpenDustpan"
 	typePrincipal = namespaceName + "::Principal"

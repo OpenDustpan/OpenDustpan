@@ -17223,28 +17223,30 @@ func (q *Queries) ListAccessTokens(ctx context.Context, arg ListAccessTokensPara
 	return items, nil
 }
 
-const listActiveGroupNamesOfPrincipal = `-- name: ListActiveGroupNamesOfPrincipal :many
-SELECT g.name
+const listActiveGroupIDsOfPrincipal = `-- name: ListActiveGroupIDsOfPrincipal :many
+SELECT g.id
 FROM group_members m JOIN principal_groups g ON g.id = m.group_id
 WHERE m.principal_id = $1 AND m.removed_at_ms IS NULL
   AND m.state = 'active' AND g.deleted_at_ms IS NULL
-GROUP BY g.name, g.name_key
+GROUP BY g.id, g.name_key
 ORDER BY g.name_key COLLATE "C"
 `
 
-func (q *Queries) ListActiveGroupNamesOfPrincipal(ctx context.Context, principalID string) ([]string, error) {
-	rows, err := q.db.Query(ctx, listActiveGroupNamesOfPrincipal, principalID)
+// The IDs, not the names: a policy names a group by its stable ID. The order is
+// the order of the names, so that a read is stable.
+func (q *Queries) ListActiveGroupIDsOfPrincipal(ctx context.Context, principalID string) ([]string, error) {
+	rows, err := q.db.Query(ctx, listActiveGroupIDsOfPrincipal, principalID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var items []string
 	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
+		var id string
+		if err := rows.Scan(&id); err != nil {
 			return nil, err
 		}
-		items = append(items, name)
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
