@@ -24,6 +24,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/inventory"
+	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
@@ -1176,6 +1177,14 @@ func seedBackupTokens(t *testing.T, s BackupStore) {
 		if createErr != nil {
 			t.Fatalf("create token %q: %v", tokens[i].ID, createErr)
 		}
+	}
+
+	list, err := ipallow.DecodeList("192.0.2.0/24")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ts.SetTokenIPAllowlist(ctx, "tok-used", list, false, ServerChange(now(), "token:tok-used")); err != nil {
+		t.Fatal(err)
 	}
 
 	if err := ts.TouchToken(ctx, "tok-used", now().Add(time.Hour), time.Minute); err != nil {

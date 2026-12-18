@@ -216,6 +216,7 @@ func (f *sessionJobs) Get(_ context.Context, id job.ID) (job.Job, error) {
 		StartedBy: "", Source: "", Agent: "", AgentMode: "", BreakGlass: nil, Trigger: nil, Delivery: nil,
 		Closed: nil, Verification: "", IdempotencyKey: "", RequestHash: "", Version: 0, CreatedAt: time.Time{},
 		UpdatedAt: time.Time{}, StateChangedAt: time.Time{},
+		StartedByID: "",
 	}, nil
 }
 
@@ -328,6 +329,7 @@ func (f *sessionJobs) logJob(c job.PhaseClaim) job.Job {
 		StartedBy: "", Source: "", Agent: "", AgentMode: "", BreakGlass: nil, Trigger: nil, Delivery: nil,
 		Closed: nil, Verification: "", IdempotencyKey: "", RequestHash: "", Version: 0, CreatedAt: time.Time{},
 		UpdatedAt: time.Time{}, StateChangedAt: time.Time{},
+		StartedByID: "",
 	}
 }
 

@@ -17,6 +17,7 @@ func sqliteUnmanagedBackupTables() []sqliteBackupTable {
 		{
 			table: "unmanaged_targets",
 			columns: []string{
+				"id",
 				backupColNamespaceID,
 				backupColName,
 				backupColPoolID,
@@ -34,6 +35,7 @@ func sqliteUnmanagedBackupTables() []sqliteBackupTable {
 				backupColNamespaceID,
 				backupColSeq,
 				backupColTarget,
+				"target_id",
 				backupColKind,
 				backupColStatus,
 				"started_by",
@@ -64,7 +66,7 @@ func checkStagedUnmanaged(ctx context.Context, conn *sql.DB) error {
 }
 
 func checkStagedUnmanagedTargets(ctx context.Context, conn *sql.DB) error {
-	const query = `SELECT n.name, t.name, p.name, t.scopes_json, t.command_json, t.every_ms, t.timeout_ms, t.enabled,
+	const query = `SELECT t.id, n.name, t.name, p.name, t.scopes_json, t.command_json, t.every_ms, t.timeout_ms, t.enabled,
 t.namespace_id, p.namespace_id
 FROM unmanaged_targets AS t
 LEFT JOIN namespaces AS n ON n.id = t.namespace_id
@@ -91,8 +93,17 @@ LEFT JOIN runner_pools AS p ON p.id = t.pool_id`
 		)
 
 		scanErr := rows.Scan(
-			&ns, &row.Name, &pool, &row.ScopesJSON, &row.CommandJSON, &row.EveryMs, &row.TimeoutMs, &row.Enabled,
-			&targetNS, &poolNS,
+			&row.ID,
+			&ns,
+			&row.Name,
+			&pool,
+			&row.ScopesJSON,
+			&row.CommandJSON,
+			&row.EveryMs,
+			&row.TimeoutMs,
+			&row.Enabled,
+			&targetNS,
+			&poolNS,
 		)
 		if scanErr != nil {
 			return fmt.Errorf("read staged sweep targets: %w", backup.ErrExportRead)
@@ -141,7 +152,7 @@ func checkStagedTargetPoolNamespace(name string, targetNS, poolNS sql.NullString
 }
 
 func checkStagedUnmanagedScans(ctx context.Context, conn *sql.DB) error {
-	const query = `SELECT n.name, s.id, s.seq, s.target, s.kind, s.status, s.started_by, s.reason, s.scopes_json,
+	const query = `SELECT n.name, s.id, s.seq, s.target, s.target_id, s.kind, s.status, s.started_by, s.reason, s.scopes_json,
 s.counts_json, s.report_key, s.created_at_ms, s.ended_at_ms
 FROM unmanaged_scans AS s LEFT JOIN namespaces AS n ON n.id = s.namespace_id`
 
@@ -163,7 +174,7 @@ FROM unmanaged_scans AS s LEFT JOIN namespaces AS n ON n.id = s.namespace_id`
 		)
 
 		scanErr := rows.Scan(
-			&ns, &row.ID, &row.Seq, &row.Target, &row.Kind, &row.Status, &row.StartedBy, &row.Reason,
+			&ns, &row.ID, &row.Seq, &row.Target, &row.TargetID, &row.Kind, &row.Status, &row.StartedBy, &row.Reason,
 			&row.ScopesJSON, &row.CountsJSON, &row.ReportKey, &row.CreatedAtMs, &row.EndedAtMs,
 		)
 		if scanErr != nil {

@@ -372,6 +372,8 @@ func TestMemKeyStore(t *testing.T) {
 
 				return slices.Clone(m.entries[name])
 			},
+			Rename: nil,
+			Purge:  nil,
 		}
 	})
 }

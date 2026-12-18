@@ -9,6 +9,8 @@
   - [ ] Test an oversize HTTP answer, status mapping, a non-JSON body and a redirect when a provider makes an HTTP exchange. The OIDC adapter uses a token source.
 - [ ] 1.2 Add RunRotator (NEW) in NEW file pkg/profile/provider/providertest/rotator.go and its cases with a fake remote and goleak. The task adds the NEW top-level test `TestRunRotatorConformance` in a `_test.go` file of `pkg/profile/provider/providertest`, so that the Check runs it. Check: `go test ./pkg/profile/provider/providertest/ -run TestRunRotatorConformance -count=1` fails on main
 - [ ] 1.3 Add table tests in NEW file pkg/egress/dialguard_refusals_test.go for dial refusals, rebinding, redirect and listed host:port and CIDR. Check: `go test ./pkg/egress/... -run TestDialGuardRefusals -count=1` fails on main
+  - [ ] Support exact host:port entries. The model allowlist matches host names. Only CIDR entries specify a port.
+  - [ ] Verify the provider call with its namespace policy and error mapping after task 2.3. The shared guard tests do not exercise a provider call.
 - [x] 1.4 Add registry tests in pkg/profile/provider/registry_test.go for Register and Lookup, with a duplicate pair and an unknown pair. Check: `go test ./pkg/profile/... -run TestProviderRegistry -count=1` fails on main
 - [ ] 1.5 Add validHost, Fetcher and Checkout hostile tests in NEW file internal/source/hostile_test.go (Checkout is at internal/source/source.go:263). Check: `go test ./internal/source/... -run TestFetcherPinAndCheckout -count=1` fails on main
 

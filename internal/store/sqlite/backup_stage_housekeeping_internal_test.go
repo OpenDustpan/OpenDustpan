@@ -48,7 +48,7 @@ func TestPortableStageKeepsHousekeepingRows(t *testing.T) {
 		}
 	})
 
-	checkStagedHousekeepingPrincipals(t, staged)
+	assertStagedHousekeepingPrincipals(t, staged)
 	checkStagedHousekeepingGrants(t, staged, serverPurposes, revokedID, revokedAt)
 }
 
@@ -343,9 +343,9 @@ func seededHousekeepingGrantID(t *testing.T, s *Store, role string) string {
 	return id
 }
 
-// checkStagedHousekeepingPrincipals checks that the staged file holds one
+// assertStagedHousekeepingPrincipals checks that the staged file holds one
 // builtin principal for each purpose, and no row twice.
-func checkStagedHousekeepingPrincipals(t *testing.T, staged *sql.DB) {
+func assertStagedHousekeepingPrincipals(t *testing.T, staged *sql.DB) {
 	t.Helper()
 
 	rows, err := staged.QueryContext(

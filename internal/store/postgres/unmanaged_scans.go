@@ -56,13 +56,17 @@ func (u *UnmanagedScans) CreateTarget(
 			return err
 		}
 
+		// The ID is new, and a caller cannot choose it: a sweep matches its
+		// target by this ID.
+		t.ID = ident.NewID(unmanaged.TargetIDPrefix)
+
 		row, err := unmanagedstore.EncodeTarget(t, t.Pool)
 		if err != nil {
 			return err
 		}
 
 		n, err := q.InsertUnmanagedTarget(ctx, db.InsertUnmanagedTargetParams{
-			NamespaceID: nsID, Name: t.Name, PoolID: poolID, ScopesJson: row.ScopesJSON,
+			ID: row.ID, NamespaceID: nsID, Name: t.Name, PoolID: poolID, ScopesJson: row.ScopesJSON,
 			CommandJson: row.CommandJSON, EveryMs: row.EveryMs, TimeoutMs: row.TimeoutMs, Enabled: row.Enabled,
 		})
 		if err != nil {
@@ -159,20 +163,20 @@ func (u *UnmanagedScans) DeleteTarget(
 			return err
 		}
 
-		n, err := q.DeleteUnmanagedTarget(ctx, db.DeleteUnmanagedTargetParams{NamespaceID: nsID, Name: name})
-		if err != nil {
-			return fmt.Errorf("delete sweep target: %w", err)
+		targetID, err := q.DeleteUnmanagedTarget(ctx, db.DeleteUnmanagedTargetParams{NamespaceID: nsID, Name: name})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("%w: target %q of %s", unmanaged.ErrNotFound, name, ns)
 		}
 
-		if n == 0 {
-			return fmt.Errorf("%w: target %q of %s", unmanaged.ErrNotFound, name, ns)
+		if err != nil {
+			return fmt.Errorf("delete sweep target: %w", err)
 		}
 
 		// The sweeps of the target that did not end are canceled now, with the
 		// time of the entry that this transaction appends. A sweep in the match
 		// keeps its status: the match ends on its own.
 		_, err = q.CancelUnmanagedScansOfTarget(ctx, db.CancelUnmanagedScansOfTargetParams{
-			EndedAtMs: codec.Millis(e.At), NamespaceID: nsID, Target: name,
+			EndedAtMs: codec.Millis(e.At), NamespaceID: nsID, TargetID: targetID,
 		})
 		if err != nil {
 			return fmt.Errorf("cancel the sweeps of the target: %w", err)
@@ -196,7 +200,7 @@ func (u *UnmanagedScans) Targets(ctx context.Context, ns namespace.Name) ([]unma
 
 	for _, row := range rows {
 		t, tErr := unmanagedstore.Target(ns, unmanagedstore.TargetRow{
-			Namespace: row.Namespace, Name: row.Name, Pool: row.PoolName, ScopesJSON: row.ScopesJson,
+			ID: row.ID, Namespace: row.Namespace, Name: row.Name, Pool: row.PoolName, ScopesJSON: row.ScopesJson,
 			CommandJSON: row.CommandJson, EveryMs: row.EveryMs, TimeoutMs: row.TimeoutMs, Enabled: row.Enabled,
 		})
 		if tErr != nil {
@@ -261,10 +265,14 @@ func startScan(
 		return unmanaged.Scan{}, err
 	}
 
-	pool, err := sweepPoolOf(ctx, q, nsID, s)
+	route, err := sweepPoolOf(ctx, q, nsID, s)
 	if err != nil {
 		return unmanaged.Scan{}, err
 	}
+
+	// The sweep stores the stable ID of the target that it matched by name just
+	// now, and the value of a caller is dropped. A state check has no target.
+	s.TargetID = route.targetID
 
 	err = checkScanIdle(ctx, q, nsID, s)
 	if err != nil {
@@ -285,36 +293,43 @@ func startScan(
 		return unmanaged.Scan{}, err
 	}
 
-	if pool == "" {
+	if route.pool == "" {
 		return s, nil
 	}
 
-	if err := startSweepOperation(ctx, q, s, pool); err != nil {
+	if err := startSweepOperation(ctx, q, s, route.pool); err != nil {
 		return unmanaged.Scan{}, err
 	}
-	*kind = runner.SweepKind(pool)
+	*kind = runner.SweepKind(route.pool)
 	return s, nil
 }
 
-// sweepPoolOf returns the ID of the runner pool of the target of s, or "" for a
-// state check, which reads the index in the server. It returns ErrNotFound for
-// a target that is not there, and ErrInvalidTarget for a pool that does not run
-// sweeps or that belongs to another namespace.
-func sweepPoolOf(ctx context.Context, q *db.Queries, nsID string, s unmanaged.Scan) (string, error) {
+// sweepRoute is where a sweep runs: the ID of the runner pool of its target and
+// the stable ID of the target. Both are empty for a state check.
+type sweepRoute struct {
+	pool     string
+	targetID string
+}
+
+// sweepPoolOf returns the ID of the runner pool and the stable ID of the target
+// of s, or "" for both for a state check, which reads the index in the server.
+// It returns ErrNotFound for a target that is not there, and ErrInvalidTarget
+// for a pool that does not run sweeps or that belongs to another namespace.
+func sweepPoolOf(ctx context.Context, q *db.Queries, nsID string, s unmanaged.Scan) (sweepRoute, error) {
 	if s.Kind != unmanaged.ScanCloud {
-		return "", nil
+		return sweepRoute{pool: "", targetID: ""}, nil
 	}
 
 	target, err := unmanagedTargetRow(ctx, q, nsID, s.Target)
 	if err != nil {
-		return "", err
+		return sweepRoute{pool: "", targetID: ""}, err
 	}
 
 	if err := checkTargetPool(target, nsID, s.Target); err != nil {
-		return "", err
+		return sweepRoute{pool: "", targetID: ""}, err
 	}
 
-	return target.PoolID, nil
+	return sweepRoute{pool: target.PoolID, targetID: target.ID}, nil
 }
 
 // checkTargetPool returns ErrInvalidTarget when the pool of the target row
@@ -344,7 +359,7 @@ func checkTargetPool(row db.GetUnmanagedTargetRow, nsID, target string) error {
 // kind that did not end.
 func checkScanIdle(ctx context.Context, q *db.Queries, nsID string, s unmanaged.Scan) error {
 	busy, err := q.CountOpenUnmanagedScansOfTarget(ctx, db.CountOpenUnmanagedScansOfTargetParams{
-		NamespaceID: nsID, Target: s.Target, Kind: string(s.Kind),
+		NamespaceID: nsID, TargetID: s.TargetID, Kind: string(s.Kind),
 	})
 	if err != nil {
 		return fmt.Errorf("count the sweeps of the target that did not end: %w", err)
@@ -365,9 +380,20 @@ func insertScan(ctx context.Context, q *db.Queries, nsID string, s unmanaged.Sca
 	}
 
 	err = q.InsertUnmanagedScan(ctx, db.InsertUnmanagedScanParams{
-		ID: row.ID, NamespaceID: nsID, Seq: row.Seq, Target: row.Target, Kind: row.Kind, Status: row.Status,
-		StartedBy: row.StartedBy, Reason: row.Reason, ScopesJson: row.ScopesJSON, CountsJson: row.CountsJSON,
-		ReportKey: row.ReportKey, CreatedAtMs: row.CreatedAtMs, EndedAtMs: row.EndedAtMs,
+		ID:          row.ID,
+		NamespaceID: nsID,
+		Seq:         row.Seq,
+		Target:      row.Target,
+		TargetID:    row.TargetID,
+		Kind:        row.Kind,
+		Status:      row.Status,
+		StartedBy:   row.StartedBy,
+		Reason:      row.Reason,
+		ScopesJson:  row.ScopesJSON,
+		CountsJson:  row.CountsJSON,
+		ReportKey:   row.ReportKey,
+		CreatedAtMs: row.CreatedAtMs,
+		EndedAtMs:   row.EndedAtMs,
 	})
 	if err != nil {
 		return fmt.Errorf("insert sweep: %w", err)
@@ -802,7 +828,7 @@ func (u *UnmanagedScans) Scans(
 // scanRowOfGet returns the row of a sweep that GetUnmanagedScan read.
 func scanRowOfGet(row db.GetUnmanagedScanRow) unmanagedstore.ScanRow {
 	return unmanagedstore.ScanRow{
-		ID: row.ID, Namespace: row.Namespace, Seq: row.Seq, Target: row.Target, Kind: row.Kind,
+		ID: row.ID, Namespace: row.Namespace, Seq: row.Seq, Target: row.Target, TargetID: row.TargetID, Kind: row.Kind,
 		Status: row.Status, StartedBy: row.StartedBy, Reason: row.Reason, ScopesJSON: row.ScopesJson,
 		CountsJSON: row.CountsJson, ReportKey: row.ReportKey, CreatedAtMs: row.CreatedAtMs, EndedAtMs: row.EndedAtMs,
 	}
@@ -811,7 +837,7 @@ func scanRowOfGet(row db.GetUnmanagedScanRow) unmanagedstore.ScanRow {
 // scanRowOfList returns the row of a sweep that ListUnmanagedScans read.
 func scanRowOfList(row db.ListUnmanagedScansRow) unmanagedstore.ScanRow {
 	return unmanagedstore.ScanRow{
-		ID: row.ID, Namespace: row.Namespace, Seq: row.Seq, Target: row.Target, Kind: row.Kind,
+		ID: row.ID, Namespace: row.Namespace, Seq: row.Seq, Target: row.Target, TargetID: row.TargetID, Kind: row.Kind,
 		Status: row.Status, StartedBy: row.StartedBy, Reason: row.Reason, ScopesJSON: row.ScopesJson,
 		CountsJSON: row.CountsJson, ReportKey: row.ReportKey, CreatedAtMs: row.CreatedAtMs, EndedAtMs: row.EndedAtMs,
 	}

@@ -324,6 +324,7 @@ func guardRun(t *testing.T, tr *guardTransport, a protocol.Assignment) *phaseRun
 		sweep:           processGroupSweeperValue(),
 		sweepInitErr:    nil,
 		sweepFailure:    "",
+		helperBound:     helperBound,
 		log:             slog.New(slog.DiscardHandler),
 		sess:            sess,
 		profile:         "",

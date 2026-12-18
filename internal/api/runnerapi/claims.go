@@ -556,7 +556,7 @@ func (h *Handler) authenticateClaimCaller(ctx context.Context, r *http.Request) 
 	raw := r.Header.Get("Authorization")
 
 	if secret, ok := strings.CutPrefix(raw, "Bearer "); ok && secret != "" {
-		return h.authenticateJobToken(ctx, secret)
+		return h.authenticateJobToken(ctx, r, secret)
 	}
 
 	if secret, ok := strings.CutPrefix(raw, "token "); ok && secret != "" {
@@ -584,16 +584,20 @@ func (h *Handler) authenticateClaimCaller(ctx context.Context, r *http.Request) 
 // authenticateJobToken authenticates a bearer job token. The token service
 // binds the token to its job and its apply claim: the token of an ended
 // claim is refused.
-func (h *Handler) authenticateJobToken(ctx context.Context, secret string) (claimCaller, error) {
+func (h *Handler) authenticateJobToken(
+	ctx context.Context, r *http.Request, secret string,
+) (claimCaller, error) {
 	if h.tokens == nil {
-		return claimCaller{}, fmt.Errorf(
-			"%w: the server issues no job tokens",
-			identity.ErrUnauthenticated,
-		)
+		err := fmt.Errorf("%w: the server issues no job tokens", identity.ErrUnauthenticated)
+		h.recordClaimTokenRefusal(ctx, r, err)
+
+		return claimCaller{}, err
 	}
 
 	principal, tokenUnit, err := h.tokens.Authenticate(ctx, secret)
 	if err != nil {
+		h.recordClaimTokenRefusal(ctx, r, err)
+
 		return claimCaller{}, err
 	}
 
@@ -769,4 +773,52 @@ func (h *Handler) claimEntry(
 	e.TokenID = principal.TokenID
 
 	return e
+}
+
+// actionClaimTokenRefused is the action of the audit entry of a job token that
+// the claims routes refuse.
+const actionClaimTokenRefused identity.Action = "runner.claim.token-refused"
+
+// The reasons of the audit entry of a refused job token. Each is a fixed text,
+// so no token text, job or unit name enters an entry.
+const (
+	// claimTokenEnded is a job token that the server does not know, or whose
+	// claim, job, expiry or starter ended. A takeover is one such case.
+	claimTokenEnded = "job-token-ended"
+	// claimTokenInvalid is a refusal that is not an ended token: a value that
+	// is not a job token, or a record that is not valid.
+	claimTokenInvalid = "job-token-invalid"
+)
+
+// recordClaimTokenRefusal writes the entry of a job token that the claims
+// routes refused. The refusal comes from the token service, which gives no
+// namespace for a token that it refuses, and a forged or taken-over token has
+// no row. So the entry lands in the installation scope, with the subject
+// unverifiedSubject. The limiter holds one entry for each client network and
+// reason in a window, so a flood of forged tokens cannot fill the audit log.
+// An error that is not a refusal of the token (a store failure) writes no
+// entry: the caller answers it as a server fault. The entry never changes the
+// answer: it is best effort, and the recorder logs and counts a failure.
+//
+// Defense in depth: the token service refuses the token and the route answers
+// 401 without this entry. This record does not rely on either, so a new claims
+// route that authenticates through authenticateJobToken cannot refuse a token
+// without a record.
+func (h *Handler) recordClaimTokenRefusal(ctx context.Context, r *http.Request, err error) {
+	if !errors.Is(err, identity.ErrUnauthenticated) || h.refusals == nil {
+		return
+	}
+
+	code := claimTokenInvalid
+	if errors.Is(err, identity.ErrJobTokenEnded) {
+		code = claimTokenEnded
+	}
+
+	h.refusals.RecordKeyed(ctx, r, identity.Principal{
+		Subject: unverifiedSubject, DisplayName: "", Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
+		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: "", Credential: "", JobID: "",
+	}, refusal.Denial{
+		Action: actionClaimTokenRefused, Object: identity.ServerObject(), ReasonWithin: nil, Window: 0,
+		Reason: "job token refused on the claims routes: " + code,
+	}, refusal.KeyHint{Code: code, ByClient: true})
 }
