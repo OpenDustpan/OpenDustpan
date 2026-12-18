@@ -99,7 +99,14 @@ When the installation has no identity provider, a change of the key to
 changes nothing. Else no person could sign in, and no API route could turn
 the setting on again. The server writes an audit entry with the outcome
 `denied` for the refusal. Add an identity provider first, or leave the key
-empty.
+empty. A disabled stored provider does not count. When the server
+cannot read the providers, the change answers 503 with
+`local-user.unavailable`, changes nothing, and writes an audit entry with the
+outcome `denied`.
+
+The other order is refused too: while the key is `"false"`, a disable or a
+delete of the last enabled identity provider gets 409 with the code
+`local-user.no-sign-in-path` (see [Console sign-in](console-sign-in.md)).
 
 ## Refusals
 

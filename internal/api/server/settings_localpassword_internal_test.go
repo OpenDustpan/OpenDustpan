@@ -2,6 +2,8 @@ package server
 
 import (
 	"testing"
+
+	"opendustpan.org/opendustpan/pkg/session"
 )
 
 // handlerWith returns a handler whose sign-in state is set by fill. A nil
@@ -50,6 +52,55 @@ func TestHasIdentityProvider(t *testing.T) {
 			got, err := tt.h.hasIdentityProvider(t.Context())
 			if err != nil || got != tt.want {
 				t.Fatalf("hasIdentityProvider = %v, %v; want %v, nil", got, err, tt.want)
+			}
+		})
+	}
+}
+
+// TestRemovesLastProvider sends each shape of the stored providers straight
+// to removesLastProvider, as if every other layer failed. Only a change of
+// the one enabled provider removes the last provider.
+func TestRemovesLastProvider(t *testing.T) {
+	t.Parallel()
+
+	on := func(id string) session.ProviderConfig {
+		var p session.ProviderConfig
+
+		p.ID, p.Enabled = id, true
+
+		return p
+	}
+	off := func(id string) session.ProviderConfig {
+		p := on(id)
+		p.Enabled = false
+
+		return p
+	}
+
+	tests := []struct {
+		name   string
+		stored []session.ProviderConfig
+		id     string
+		want   bool
+	}{
+		{"no provider", nil, "beta", false},
+		{"the one enabled provider", []session.ProviderConfig{on("beta")}, "beta", true},
+		{
+			"the one enabled provider next to a disabled one",
+			[]session.ProviderConfig{on("beta"), off("gamma")},
+			"beta", true,
+		},
+		{"another enabled provider stays", []session.ProviderConfig{on("beta"), on("gamma")}, "beta", false},
+		{"a disabled provider", []session.ProviderConfig{off("beta")}, "beta", false},
+		{"an unknown provider", []session.ProviderConfig{on("beta")}, "gamma", false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := removesLastProvider(tt.stored, tt.id); got != tt.want {
+				t.Fatalf("removesLastProvider = %v, want %v", got, tt.want)
 			}
 		})
 	}

@@ -415,7 +415,16 @@ session that a sign-in started while the change ran.
 
 A change of `signIn.localPassword.enabled` to `"false"` gets 400 with the code
 `local-user.no-sign-in-path` when the installation has no identity provider.
-Add an identity provider first.
+Add an identity provider first. While the key is `"false"`, the server also
+refuses to disable or delete the last enabled identity provider, with 409 and
+the same code.
+
+A static value of the key, or a restored backup, can still leave the password
+sign-in off with no identity provider. A break-glass account signs in with a
+passkey and not with the password sign-in, so its console session can set the
+key back to `"true"` (see [Keep a break-glass account](break-glass-accounts.md)).
+With no break-glass account, use [Host recovery](host-recovery.md), or delete
+the static value and restart the server.
 
 `password.minLength` is a JSON number, for example `{"password.minLength": 20}`.
 The other values are JSON strings or booleans as the table shows. The
