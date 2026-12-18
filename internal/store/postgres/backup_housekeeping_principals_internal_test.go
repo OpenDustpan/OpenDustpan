@@ -1,9 +1,14 @@
 package postgres
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -145,4 +150,64 @@ func checkHousekeepingSwap(t *testing.T, s *Store, staged storetest.StagedArea, 
 	if err != nil || kind != "service" {
 		t.Fatal("refusal changed the live principal")
 	}
+}
+
+// TestSwapLocksStagedHousekeepingPrincipals holds the swap transaction after
+// its checks and proves that a second connection cannot change the staged
+// principals until the swap ends. The second connection uses a short lock
+// timeout, so the test waits for no fixed time.
+func TestSwapLocksStagedHousekeepingPrincipals(t *testing.T) {
+	t.Parallel()
+
+	url := membershipURL(t)
+	s := openAt(t, url, "v0.4.0")
+	staged := storetest.StageRestoreArea(t, s)
+	schema, err := areaSchema(staged.Area)
+	if err != nil {
+		t.Fatal(err)
+	}
+	table := stagingTable(schema, backup.TablePrincipals)
+
+	var updateErr error
+	held := false
+	s.swapHook = func(ctx context.Context) {
+		held = true
+		updateErr = updateStagedPrincipal(ctx, url, table)
+	}
+
+	_, applyErr := s.ApplyRestoreArea(t.Context(), staged.Swap, staged.Area, backup.PlainSwap(false))
+	if applyErr != nil {
+		t.Fatalf("apply restore: %v", applyErr)
+	}
+	if !held {
+		t.Fatal("swap did not run the hook")
+	}
+	var pgErr *pgconn.PgError
+	if !errors.As(updateErr, &pgErr) || pgErr.Code != "55P03" {
+		t.Fatalf("update of the staged principals during the swap = %v, want a lock timeout", updateErr)
+	}
+}
+
+// updateStagedPrincipal changes no value, but it needs the row lock of an
+// UPDATE, which the share lock of the swap blocks.
+func updateStagedPrincipal(ctx context.Context, url, table string) (err error) {
+	conn, err := pgx.Connect(ctx, url)
+	if err != nil {
+		return fmt.Errorf("connect: %w", err)
+	}
+	defer func() {
+		if closeErr := conn.Close(context.WithoutCancel(ctx)); closeErr != nil && err == nil {
+			err = fmt.Errorf("close: %w", closeErr)
+		}
+	}()
+
+	if _, err = conn.Exec(ctx, "SET lock_timeout = '200ms'"); err != nil {
+		return fmt.Errorf("set lock timeout: %w", err)
+	}
+	_, err = conn.Exec(ctx,
+		"UPDATE "+table+" SET subject = subject WHERE id = 'prn-housekeeping-history-retention'")
+	if err != nil {
+		return fmt.Errorf("update staged principal: %w", err)
+	}
+	return nil
 }

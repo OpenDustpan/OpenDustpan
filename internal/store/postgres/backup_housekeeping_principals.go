@@ -10,6 +10,10 @@ import (
 
 // Defense in depth: a backup can bypass principal creation. Check each reserved
 // ID and each built-in row before the restore can use the grants of that ID.
+// The query selects each row with a reserved ID and each built-in row. It does
+// not select a row with a "housekeeping:" subject, a non-reserved ID and a
+// non-built-in source. That row is safe: grants name the stable principal ID,
+// never the subject, so the row holds no grant of a housekeeping principal.
 func checkStagedHousekeepingPrincipals(ctx context.Context, conn pgQuerier, staging string) error {
 	// Only NULL denotes the installation. A name lookup could hide a dangling ID.
 	rows, queryErr := statementOf(`SELECT id, subject, kind, source, namespace_id IS NOT NULL,
