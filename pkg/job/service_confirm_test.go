@@ -18,6 +18,7 @@ func confirmRig(t *testing.T, policy *gate.ApproverPolicy) *rig {
 
 	return newRig(t, func(cfg *job.ServiceConfig, r *rig) {
 		cfg.Approvers = policy
+		cfg.Principals = &fakePrincipalIDs{id: "prn-1", err: nil, asked: nil}
 
 		for _, action := range []identity.Action{job.ActionJobRead, job.ActionUnitRunApply} {
 			r.authz.allow[string(action)+" "+r.unit.String()] = true
@@ -29,6 +30,7 @@ func confirmRig(t *testing.T, policy *gate.ApproverPolicy) *rig {
 // who started it. mod changes it before it is stored.
 func (r *rig) seedConfirm(mod func(*job.Job)) job.Job {
 	return r.seed(func(j *job.Job) {
+		j.StartedByID = "prn-1"
 		j.Phases[1].Gates = []job.Gate{job.ConfirmationGate(true)}
 
 		if mod != nil {
@@ -206,11 +208,20 @@ func confirmRefusals() []confirmCase {
 		confirmRefuses("job that does not wait", job.ErrTransition,
 			cMod(func(j *job.Job) { j.State = job.StateRunning })),
 		confirmRefuses("phase with no confirmation gate", job.ErrTransition,
-			cMod(func(j *job.Job) { j.Phases[1].Gates = []job.Gate{twoApprovals()} })),
+			cMod(func(j *job.Job) {
+				j.StartedByID = "prn-1"
+				j.Phases[1].Gates = []job.Gate{twoApprovals()}
+			})),
 		confirmRefuses("confirmation recorded already", job.ErrTransition, cMod(confirmed)),
 		confirmRefuses("agent", job.ErrAgentDenied, cActor(actorAt(func(_ *rig, a *job.Actor) { a.Agent = "bot" }))),
 		confirmRefuses("agent rejection", job.ErrAgentDenied, cVerdict(job.VerdictReject),
 			cActor(func(*rig) job.Actor { return agentActor("alice", "bot") })),
+		confirmRefuses(
+			"recreated requester",
+			job.ErrNotRequester,
+			cMod(func(j *job.Job) { j.StartedByID = "prn-old" }),
+		),
+		confirmRefuses("missing requester ID", job.ErrNotRequester, cMod(func(j *job.Job) { j.StartedByID = "" })),
 		confirmRefuses("not the requester", job.ErrNotRequester,
 			cActor(actorAt(func(_ *rig, a *job.Actor) { a.Principal.Subject = "carol" }))),
 		confirmRefuses("no fresh step", job.ErrAuthStale, cActor(func(*rig) job.Actor { return actorOf("alice") })),
@@ -292,6 +303,7 @@ func TestServiceActionsConfirmNeedsTheFence(t *testing.T) {
 
 	r := newRig(t, func(cfg *job.ServiceConfig, r *rig) {
 		cfg.Approvers = openPolicy()
+		cfg.Principals = &fakePrincipalIDs{id: "prn-1", err: nil, asked: nil}
 		cfg.Fences = svcFences{err: errDriver}
 
 		for _, action := range []identity.Action{job.ActionJobRead, job.ActionUnitRunApply} {
@@ -350,5 +362,23 @@ func TestDestroySSOConfirmationLeavesApprovalGatesWaiting(t *testing.T) {
 	e := r.store.applyEntries[0][0]
 	if e.Action != string(job.ActionUnitRunDestroy) || e.Subject != "alice" || e.Object != r.unit.String() {
 		t.Fatal("wrong confirmation scope")
+	}
+}
+
+func TestConfirmationFailsClosedOnPrincipalRead(t *testing.T) {
+	t.Parallel()
+	ids := &fakePrincipalIDs{id: "prn-1", err: errDriver, asked: nil}
+	r := newRig(t, func(cfg *job.ServiceConfig, r *rig) {
+		cfg.Approvers = openPolicy()
+		cfg.Principals = ids
+		for _, action := range []identity.Action{job.ActionJobRead, job.ActionUnitRunApply} {
+			r.authz.allow[string(action)+" "+r.unit.String()] = true
+		}
+	})
+	r.seedConfirm(nil)
+	_, err := r.svc.Confirm(t.Context(), r.requester(), approveID, job.VerdictApprove, r.binding())
+	if !errors.Is(err, job.ErrAuthorizerFailed) || !errors.Is(err, identity.ErrDenied) || len(r.store.applies) != 0 ||
+		len(r.store.applyEntries) != 0 {
+		t.Fatal("failed principal read must refuse the confirmation")
 	}
 }

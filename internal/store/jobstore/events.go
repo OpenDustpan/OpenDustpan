@@ -14,7 +14,7 @@ import (
 // writeRules holds what a change checks besides its own fields: the database
 // clock of the transaction, whether the installation requires a fresh step,
 // and the principal of the approval subject. The principal is read in the
-// transaction for destroy approvals and verdicts with authentication none.
+// transaction for destroy approvals, confirmations and verdicts with authentication none.
 type writeRules struct {
 	now           time.Time
 	freshRequired bool
@@ -58,7 +58,7 @@ func change(ctx context.Context, tx Tx, next *job.Job, c *job.Change, rules writ
 }
 
 // checkDestroyProof refuses an approval whose proof expired before the
-// signature write. A rejection needs no fresh step. When the installation
+// signature write. Confirmations also need a step. A rejection needs no fresh step. When the installation
 // requires no fresh step (the setting freshAuthEnabled is off), an approval
 // of a person that records the authentication none needs no proof. An agent
 // is refused in each case. The authentication none is refused for any change
@@ -73,7 +73,8 @@ func checkDestroyProof(j *job.Job, ap *job.Approval, rules writeRules) error {
 		return err
 	}
 
-	if j.Spec.Operation != job.OperationDestroy || ap.Verdict == job.VerdictReject {
+	if (j.Spec.Operation != job.OperationDestroy && ap.Gate != job.GateConfirmation) ||
+		ap.Verdict == job.VerdictReject {
 		return nil
 	}
 
@@ -128,7 +129,8 @@ func checkNoneAuth(j *job.Job, ap *job.Approval, rules writeRules) error {
 // Defense in depth: the service checks the requester and gate too. A
 // caller cannot use SSO for an approval by changing the type of the gate.
 func requesterConfirmation(j *job.Job, ap *job.Approval) bool {
-	if ap.Subject == "" || ap.Subject != j.StartedBy || j.Current < 0 || j.Current >= len(j.Phases) {
+	if j.StartedByID == "" || ap.Subject == "" || ap.Subject != j.StartedBy || j.Current < 0 ||
+		j.Current >= len(j.Phases) {
 		return false
 	}
 	phase := &j.Phases[j.Current]

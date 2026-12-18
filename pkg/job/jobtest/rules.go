@@ -8,6 +8,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/gate"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 )
 
@@ -265,6 +266,10 @@ func testConfirmationStored(t *testing.T, h Harness) {
 	none := job.Decision{Allow: true, Reason: "", Gates: nil, PolicyVersion: ""}
 
 	j := newJob(f.unit, job.OperationRefresh, "")
+	if err := h.Domain.CreatePrincipal(t.Context(), "al", identity.KindPerson); err != nil {
+		t.Fatal(err)
+	}
+	j.StartedByID = starterIDOf(t, h)
 	j.StartedBy, j.Agent, j.AgentMode = "al", "dusty", job.AgentModeApproveFirst
 
 	kinds := []job.PhaseKind{job.PhaseApply}

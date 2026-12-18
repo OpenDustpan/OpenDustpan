@@ -416,3 +416,44 @@ func TestApproveProofIgnoredWithSettingOff(t *testing.T) {
 		t.Fatal("want one approval without a step")
 	}
 }
+
+func TestConfirmationBindsStarterID(t *testing.T) {
+	t.Parallel()
+	for _, id := range []string{"", "prn-replaced"} {
+		t.Run("starter-"+id, func(t *testing.T) {
+			t.Parallel()
+			req, v, checker := signedVerdict(
+				t,
+				proofCase{"MFA", sessionauth.SignInPasswordMFA, time.Minute, job.ConfirmAuthMFA},
+				confirmURL(testJob),
+				goodConfirm,
+			)
+			svc := newActionsRig(t).svc
+			j := runningJob(t, testJob)
+			j.Spec.Operation, j.State, j.StartedByID = job.OperationDestroy, job.StateAwaitingApproval, id
+			r := proofRig(t, nil, identity.KindPerson, func(cfg *jobsapi.Config) {
+				cfg.Starter, cfg.Sessions, cfg.Now, cfg.Jobs = svc, checker, v.Now, newFakeJobs(j)
+			})
+			rec := httptest.NewRecorder()
+			r.h.ServeHTTP(rec, req)
+			if rec.Code != http.StatusForbidden || len(svc.confirmed()) != 0 || rec.Header().Get("ETag") != "" ||
+				len(r.entries.entries) != 1 {
+				t.Fatal("want one denial before confirmation")
+			}
+			errcodetest.CheckAnswer(
+				t,
+				errcodetest.ShapeCamelCase,
+				rec.Code,
+				rec.Body.Bytes(),
+				errcodetest.Want{Code: errcode.AccessDenied, Args: nil, RequestBody: nil},
+			)
+			e := r.entries.entries[0]
+			const reason = "only the person who started the job can confirm it on POST /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/confirmations"
+			if e.Action != string(job.ActionUnitRunDestroy) || e.Object != "opentofu:acme/net" ||
+				e.Namespace != "acme" ||
+				e.Reason != reason {
+				t.Fatal("wrong denial")
+			}
+		})
+	}
+}

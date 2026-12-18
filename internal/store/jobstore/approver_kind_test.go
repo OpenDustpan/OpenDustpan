@@ -22,7 +22,7 @@ type kindTx struct {
 }
 
 // PrincipalKind implements jobstore.Tx.
-func (f kindTx) PrincipalKind(_ context.Context, subject string) (identity.Kind, bool, error) {
+func (f kindTx) PrincipalKind(_ context.Context, subject, _ string) (identity.Kind, bool, error) {
 	k, ok := f.principals[subject]
 
 	return k, ok, nil

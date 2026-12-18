@@ -12,6 +12,7 @@ import (
 
 // verdictProof keeps only the bound step and the window of the session.
 type verdictProof struct {
+	owner  string
 	at     time.Time
 	auth   job.ConfirmAuth
 	window time.Duration
@@ -37,7 +38,7 @@ func proofOf(c *sessionauth.Caller) *verdictProof {
 		return nil
 	}
 
-	return &verdictProof{auth: auth, at: c.Fresh.At, window: window}
+	return &verdictProof{owner: m.Owner.ID, auth: auth, at: c.Fresh.At, window: window}
 }
 
 func stepKind(kind session.FreshKind) job.ConfirmAuth {

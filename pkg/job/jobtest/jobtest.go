@@ -80,6 +80,8 @@ type StateWriter func(
 //
 //nolint:interfacebloat // One fixture contract: the rows that the cases of the suite need from the other ports.
 type Domain interface {
+	// PrincipalIDs resolves the starter of a confirmation gate.
+	job.PrincipalIDs
 	// CreateNamespace creates the namespace name and returns its fence.
 	CreateNamespace(ctx context.Context, name namespace.Name) (namespace.Fence, error)
 	// CreatePrincipal creates a principal of kind with the subject. The store

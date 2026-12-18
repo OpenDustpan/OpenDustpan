@@ -113,6 +113,6 @@ func TestApplyReadsTheSettingOnlyForAnApproval(t *testing.T) {
 }
 
 // PrincipalKind supplies the person whose approval reads the setting.
-func (countingTx) PrincipalKind(context.Context, string) (identity.Kind, bool, error) {
+func (countingTx) PrincipalKind(context.Context, string, string) (identity.Kind, bool, error) {
 	return identity.KindPerson, true, nil
 }

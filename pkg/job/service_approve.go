@@ -543,7 +543,7 @@ func (s *service) record(ctx context.Context, j *Job, a Actor, ap *Approval, as 
 	// Defense in depth: the route and service authorize before the plan
 	// and fence reads. A grant can end during those reads.
 	if ap.Verdict == VerdictApprove && (j.Spec.Operation == OperationDestroy || ap.Gate == GateConfirmation) {
-		if authErr := s.authorizeSignature(ctx, a.Principal, j.Spec.Unit, as.action); authErr != nil {
+		if authErr := s.authorizeSignature(ctx, a, j, ap, as.action); authErr != nil {
 			return Job{}, authErr
 		}
 	}
@@ -622,12 +622,14 @@ func (s *service) approvalEntry(
 
 func (s *service) authorizeSignature(
 	ctx context.Context,
-	p identity.Principal,
-	unit identity.Object,
+	a Actor,
+	j *Job,
+	ap *Approval,
 	action identity.Action,
 ) error {
+	unit := j.Spec.Unit
 	for _, check := range []identity.Action{ActionJobRead, action} {
-		err := s.authorizer.Authorize(ctx, p, check, unit)
+		err := s.authorizer.Authorize(ctx, a.Principal, check, unit)
 		if err == nil {
 			continue
 		}
@@ -635,6 +637,20 @@ func (s *service) authorizeSignature(
 			err = fmt.Errorf("%w: %w: %w", identity.ErrDenied, ErrAuthorizerFailed, err)
 		}
 		return &DeniedError{Action: check, Object: unit, Err: err}
+	}
+
+	if ap.Gate == GateConfirmation {
+		id, err := s.starterIDOf(ctx, a)
+		if err != nil {
+			return &DeniedError{
+				Action: action,
+				Object: unit,
+				Err:    fmt.Errorf("%w: %w: %w", identity.ErrDenied, ErrAuthorizerFailed, err),
+			}
+		}
+		if id == "" || id != j.StartedByID {
+			return ErrNotRequester
+		}
 	}
 
 	return nil

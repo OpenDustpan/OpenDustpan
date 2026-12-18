@@ -31,6 +31,7 @@ func approveCases() []suiteCase {
 		},
 		{"approval: a write on an older version is ErrConflict and records nothing", testApprovalConflict},
 		{"approval: a dispatch refuses an approval bound to another plan", testApprovalOtherPlan},
+		{"approval: a destroy confirmation refuses a replacement starter", testReplacedStarter},
 		{"approval: a destroy confirmation accepts SSO only for the requester", testDestroyConfirmation},
 		{"approval: a destroy needs fresh proof in the write transaction", testDestroyApprovalFresh},
 		{"approval: a destroy records fresh proof and permits rejection without it", testDestroyApprovalProofStored},
@@ -100,6 +101,11 @@ type approvalSpec struct {
 // plan of its plan phase.
 func awaitingApprovalWith(t *testing.T, h Harness, f fixture, s approvalSpec) job.Job {
 	t.Helper()
+	return waitingForStarter(t, h, f, s, "")
+}
+
+func waitingForStarter(t *testing.T, h Harness, f fixture, s approvalSpec, starterID string) job.Job {
+	t.Helper()
 
 	// A harness without a state writer has no state version to bind.
 	version := ""
@@ -110,6 +116,7 @@ func awaitingApprovalWith(t *testing.T, h Harness, f fixture, s approvalSpec) jo
 	made := time.Now()
 
 	j := newJob(f.unit, s.op, s.key)
+	j.StartedByID = starterID
 	j.Current = 1
 	j.Phases[0].StateVersion = version
 	j.Phases[0].Plan = &job.PlanRef{
@@ -137,7 +144,13 @@ func testDestroyApprovalFresh(t *testing.T, h Harness) {
 	if err := h.Domain.CreatePrincipal(t.Context(), "al", identity.KindPerson); err != nil {
 		t.Fatal(err)
 	}
-	j := awaitingApprovalFor(t, h, f, job.OperationDestroy)
+	j := waitingForStarter(
+		t,
+		h,
+		f,
+		approvalSpec{op: job.OperationDestroy, key: "", gates: standardApprovalGates()},
+		starterIDOf(t, h),
+	)
 	tests := []struct {
 		name string
 		edit func(*job.Approval)
@@ -610,11 +623,16 @@ func testDestroyConfirmation(t *testing.T, h Harness) {
 	if err := h.Domain.CreatePrincipal(t.Context(), "other", identity.KindPerson); err != nil {
 		t.Fatal(err)
 	}
-	j := awaitingApprovalWith(
+	j := waitingForStarter(
 		t,
 		h,
 		f,
-		approvalSpec{op: job.OperationDestroy, key: "", gates: []job.Gate{job.ConfirmationGate(true)}},
+		approvalSpec{
+			op:    job.OperationDestroy,
+			key:   "",
+			gates: []job.Gate{job.ConfirmationGate(true)},
+		},
+		starterIDOf(t, h),
 	)
 	c := verdict(&j, "other", job.VerdictApprove, job.EventApproved)
 	c.Approval.Gate, c.Approval.For = job.GateConfirmation, nil
@@ -627,5 +645,39 @@ func testDestroyConfirmation(t *testing.T, h Harness) {
 	if got := stored.Phases[1].Approvals; len(got) != 1 || got[0].Auth != job.ConfirmAuthSSO ||
 		got[0].Subject != j.StartedBy {
 		t.Fatal("missing requester confirmation")
+	}
+}
+
+func starterIDOf(t *testing.T, h Harness) string {
+	t.Helper()
+	id, err := h.Domain.IDOf(t.Context(), "al")
+	if err != nil || id == "" {
+		t.Fatal("missing starter ID")
+	}
+	return id
+}
+
+func testReplacedStarter(t *testing.T, h Harness) {
+	t.Helper()
+	f := setUp(t, h)
+	if err := h.Domain.CreatePrincipal(t.Context(), "al", identity.KindPerson); err != nil {
+		t.Fatal(err)
+	}
+	j := waitingForStarter(
+		t,
+		h,
+		f,
+		approvalSpec{op: job.OperationDestroy, key: "", gates: []job.Gate{job.ConfirmationGate(true)}},
+		"prn-previous",
+	)
+	c := verdict(&j, j.StartedBy, job.VerdictApprove, job.EventApproved)
+	c.Approval.Gate, c.Approval.For = job.GateConfirmation, nil
+	c.Approval.Auth, c.Approval.AuthAt = job.ConfirmAuthSSO, c.Approval.At.Add(-time.Minute)
+	if _, err := h.Jobs.Apply(t.Context(), c, f.fence, nil); !errors.Is(err, job.ErrAuthStale) {
+		t.Fatalf("replacement starter: %v", err)
+	}
+	got, err := h.Jobs.Get(t.Context(), j.ID)
+	if err != nil || got.Version != j.Version || len(got.Phases[1].Approvals) != 0 {
+		t.Fatal("refusal changed the job")
 	}
 }

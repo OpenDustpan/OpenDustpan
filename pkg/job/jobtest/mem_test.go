@@ -157,6 +157,16 @@ func newMemDB() *memDB {
 	}
 }
 
+// IDOf returns the stable ID of the fixture principal.
+func (m *memDB) IDOf(_ context.Context, subject string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.principals[subject]; !ok {
+		return "", nil
+	}
+	return "prn-" + subject, nil
+}
+
 // CreatePrincipal implements jobtest.Domain.
 func (m *memDB) CreatePrincipal(_ context.Context, subject string, kind identity.Kind) error {
 	m.mu.Lock()
@@ -1218,29 +1228,33 @@ func (m *memDB) change(ctx context.Context, next *job.Job, c *job.Change, now ti
 // checkDestroyProof checks the approval of a destroy. kind is the kind of the
 // approver, or the zero kind when its principal row is missing.
 func checkDestroyProof(j *job.Job, ap *job.Approval, kind identity.Kind, now time.Time) error {
-	if j.Spec.Operation != job.OperationDestroy || ap == nil || ap.Verdict == job.VerdictReject {
+	if ap == nil || (j.Spec.Operation != job.OperationDestroy && ap.Gate != job.GateConfirmation) ||
+		ap.Verdict == job.VerdictReject {
 		return nil
 	}
 
-	if ap.Auth == job.ConfirmAuthNone {
+	if ap.Agent != "" || kind != identity.KindPerson {
+		return job.ErrAuthStale
+	}
+	if ap.Auth == job.ConfirmAuthNone && ap.Gate != job.GateConfirmation {
 		return checkNoneProof(ap, kind)
 	}
 
 	// Defense in depth: the handler and service check the verdict too.
 	// Keep this check so that a direct store caller cannot skip it.
-	return checkSignature(j, ap, kind, now)
+	return checkSignature(j, ap, now)
 }
 
-func checkSignature(j *job.Job, ap *job.Approval, kind identity.Kind, now time.Time) error {
+func checkSignature(j *job.Job, ap *job.Approval, now time.Time) error {
 	valid := ap.Auth == job.ConfirmAuthMFA
 	if ap.Gate == job.GateConfirmation {
-		valid = ap.Auth.Valid() && ap.Subject == j.StartedBy &&
+		valid = ap.Auth.Valid() && ap.Subject == j.StartedBy && j.StartedByID == "prn-"+ap.Subject &&
 			slices.ContainsFunc(
 				j.Phases[j.Current].Gates,
 				func(g job.Gate) bool { return g.Type == job.GateConfirmation },
 			)
 	}
-	if ap.Verdict != job.VerdictApprove || ap.Agent != "" || kind != identity.KindPerson ||
+	if ap.Verdict != job.VerdictApprove ||
 		!valid || ap.AuthAt.IsZero() ||
 		ap.AuthAt.After(ap.At) ||
 		ap.At.After(now) ||

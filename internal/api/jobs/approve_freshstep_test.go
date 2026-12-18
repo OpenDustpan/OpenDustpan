@@ -48,6 +48,7 @@ func proofRig(t *testing.T, policy freshstep.Policy, kind identity.Kind, configu
 	r := newApproveRig(t, holdsApprove()...)
 	j := runningJob(t, testJob)
 	j.Spec.Operation = job.OperationDestroy
+	j.StartedByID = "prn-1"
 	j.State = job.StateAwaitingApproval
 
 	namespaces, err := namespace.NewService(

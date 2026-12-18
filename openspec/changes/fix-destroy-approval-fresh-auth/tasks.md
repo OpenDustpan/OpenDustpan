@@ -4,7 +4,7 @@ This change starts after `session-fresh-cookie` (the source of the proof) and ta
 
 ## 0. Confirm against main
 
-- [x] 0.0 Check the archived session-fresh-cookie change and the freshstep gate in internal/api/jobs/approve.go. Both passed on 32803add.
+- [x] 0.0 Check the archived session-fresh-cookie change and the freshstep gate in internal/api/jobs/approve.go. Both passed on 32803add and on the updated base 7452efd4f.
 - [x] 0.1 Record the differences from the proposal in the draft body. The session checker already returns Caller.Fresh and Caller.Access. The setting already controls the destroy approval refusal. The store also applies the destroy MFA rule to confirmations.
 
 ## 1. Tests
@@ -21,11 +21,12 @@ This change starts after `session-fresh-cookie` (the source of the proof) and ta
 - [x] 2.2 Use the existing checker and require a matching owner and generation for the step.
 - [x] 2.3 Supply the step to Approve and Confirm. Keep the destroy approval MFA requirement separate from the requester confirmation.
 - [x] 2.3a Use the existing fresh step policy for destroy approvals. Keep the service and transaction checks.
+- [x] 2.3b Bind a confirmation to the stable starter ID at the handler, service and transaction. A missing ID cannot establish the requester.
 - [x] 2.4 Document the checks that each layer repeats.
 
 ## 3. Side effects
 
-- [x] 3.1 No route or client shape changed. Run make clients-check.
+- [x] 3.1 The conformance fixture uses job.PrincipalIDs. Regenerate the SDK snapshot and run make sdk-surface and make clients-check. No HTTP shape changed.
 - [x] 3.2 No new ADR.
 
 ## 4. Verification and limits
