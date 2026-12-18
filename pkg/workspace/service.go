@@ -850,11 +850,13 @@ func (s *Service) LockForJob(ctx context.Context, id ID, holder, reason, jobID s
 // LockForJobInCollection is LockForJob for a workspace that a collection must
 // hold. It returns an error that matches collection.ErrNoCollection, and
 // writes nothing, when no collection holds the workspace. The membership comes
-// from the same read of the workspace as the lock, so the check adds no round
-// trip. LockForJob reads the workspace only when a manual lock port is set;
-// this method always reads it once and passes that read to the manual lock
-// check. The check runs before the manual lock check: a workspace in no
-// collection takes no lock, whatever manual locks cover it.
+// from a read of the workspace, so the check adds no round trip. The write
+// checks it again on its own read. A removal from the collection between that
+// read and the save is not seen, because the save compares only the revision.
+// LockForJob reads the workspace only when a manual lock port is set; this
+// method always reads it once and passes that read to the manual lock check.
+// The check runs before the manual lock check: a workspace in no collection
+// takes no lock, whatever manual locks cover it.
 func (s *Service) LockForJobInCollection(ctx context.Context, id ID, holder, reason, jobID string) (Workspace, error) {
 	if holder == "" {
 		return Workspace{}, fmt.Errorf("%w: lock without a holder", ErrNotLocked)
@@ -878,6 +880,15 @@ func (s *Service) LockForJobInCollection(ctx context.Context, id ID, holder, rea
 	}
 
 	return s.change(ctx, id, func(w Workspace, now time.Time) (Workspace, error) {
+		// Defense in depth: change reads the workspace again, so this check
+		// sees a removal that committed after the read above. The save
+		// compares only the revision, and a move out of a collection does not
+		// change the workspace row, so a removal after this read is still not
+		// seen. This check stays so that the window is one read, not two.
+		if !w.InCollection {
+			return w, fmt.Errorf("lock %s: %w", w.Ref, collection.ErrNoCollection)
+		}
+
 		return w.lockBound(now, holder, reason, LockTokenFrom(ctx), jobID)
 	})
 }

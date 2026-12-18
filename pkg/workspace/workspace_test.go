@@ -73,6 +73,10 @@ type memStore struct {
 	released []audit.Entry
 	// placements holds the placement of each workspace that CreateWorkspacePlaced made.
 	placements map[workspace.ID]workspace.Placement
+	// afterGetByID, when set, runs after each GetWorkspaceByID with the number
+	// of the call, so that a test can change the store between two reads.
+	afterGetByID func(call int)
+	getByIDCalls int
 	// claimSource holds the claims that FinalizeStateVersionForClaim checks,
 	// as the claims table of a SQL store. Nil means that no claim is live.
 	claimSource *workspace.MemoryClaimStore
@@ -121,6 +125,8 @@ func newMemStore() *memStore {
 		released:       nil,
 		lastLockPass:   time.Time{},
 		placements:     map[workspace.ID]workspace.Placement{},
+		afterGetByID:   nil,
+		getByIDCalls:   0,
 		claimSource:    nil,
 	}
 }
@@ -348,14 +354,23 @@ func (m *memStore) GetWorkspace(_ context.Context, ref workspace.Ref) (workspace
 
 func (m *memStore) GetWorkspaceByID(_ context.Context, id workspace.ID) (workspace.Workspace, error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.getByIDCalls++
+	call, hook := m.getByIDCalls, m.afterGetByID
 
 	w, ok := m.workspaces[id]
 	if !ok {
+		m.mu.Unlock()
+
 		return workspace.Workspace{}, workspace.ErrNotFound
 	}
 
 	_, w.InCollection = m.placements[id]
+
+	m.mu.Unlock()
+
+	if hook != nil {
+		hook(call)
+	}
 
 	return w, nil
 }
