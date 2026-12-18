@@ -56,8 +56,10 @@ func checkProviderProcesses(t *testing.T, store e2e.Store) {
 	api.addKey(ctx, t, signer)
 	damaged := buildProvider(t, signer, "1.0.0")
 	healthy := buildProvider(t, signer, "2.0.0")
-	for _, p := range []registryProvider{damaged, healthy} {
-		if got := api.publish(ctx, t, p, p.asBuilt()); got.Status != http.StatusOK {
+	releases := []registryProvider{damaged, healthy}
+	for i := range releases {
+		p := &releases[i]
+		if got := api.publish(ctx, t, *p, p.asBuilt()); got.Status != http.StatusOK {
 			t.Fatalf("publish %s = %d", p.version, got.Status)
 		}
 	}
@@ -116,12 +118,14 @@ func failProviderDownload(t *testing.T, writer *e2e.Env, p registryProvider) {
 	writer.CorruptRegistryBlob(ctx, t, p.archiveSHA(), p.archive)
 }
 
+type processProviderVersion struct {
+	Version string `json:"version"`
+}
+
 func checkProcessIndexes(t *testing.T, reader *e2e.Env, host string, want ...string) {
 	t.Helper()
 	var providers struct {
-		Versions []struct {
-			Version string `json:"version"`
-		} `json:"versions"`
+		Versions []processProviderVersion `json:"versions"`
 	}
 	var mirror struct {
 		Versions map[string]struct{} `json:"versions"`
@@ -163,21 +167,23 @@ func readProcessIndex(t *testing.T, reader *e2e.Env, host, path string, dst any)
 	}
 }
 
-type processAuditEntry struct {
-	Subject string `json:"subject"`
-	Action  string `json:"action"`
-	Object  string `json:"object"`
-	Version string `json:"version"`
-	Kind    string `json:"kind"`
-	Outcome string `json:"outcome"`
-	Reason  string `json:"reason"`
-	Changes []struct {
-		Key string `json:"key"`
-		New string `json:"new"`
-	} `json:"changes"`
+type processAuditChange struct {
+	Key string `json:"key"`
+	New string `json:"new"`
 }
 
-func checkProcessFlagAudit(t *testing.T, reader *e2e.Env, p registryProvider) {
+type processAuditEntry struct {
+	Subject string               `json:"subject"`
+	Action  string               `json:"action"`
+	Object  string               `json:"object"`
+	Version string               `json:"version"`
+	Kind    string               `json:"kind"`
+	Outcome string               `json:"outcome"`
+	Reason  string               `json:"reason"`
+	Changes []processAuditChange `json:"changes"`
+}
+
+func readProcessAudit(t *testing.T, reader *e2e.Env) []processAuditEntry {
 	t.Helper()
 	var page struct {
 		Entries []processAuditEntry `json:"entries"`
@@ -187,9 +193,15 @@ func checkProcessFlagAudit(t *testing.T, reader *e2e.Env, p registryProvider) {
 	if err != nil || status != http.StatusOK || json.Unmarshal([]byte(body), &page) != nil {
 		t.Fatalf("cannot read the namespace audit entries, status %d", status)
 	}
+	return page.Entries
+}
+
+func checkProcessFlagAudit(t *testing.T, reader *e2e.Env, p registryProvider) {
+	t.Helper()
+	entries := readProcessAudit(t, reader)
 	var flags, denials int
-	for i := range page.Entries {
-		entry := &page.Entries[i]
+	for i := range entries {
+		entry := &entries[i]
 		switch entry.Subject {
 		case "registry-integrity-check":
 			flags++
