@@ -17,6 +17,14 @@ When a principal with the read action reads the settings of a scope, the server 
 - **WHEN** a principal with no grant reads the namespace settings
 - **THEN** the server answers 403 and shows no key
 
+### Requirement: Show the effective value of a size limit
+
+The declared default of a size limit SHALL be the value that the server applies when no layer sets the limit. The value 0 SHALL stay valid and SHALL mean the same as that default.
+
+#### Scenario: Read an unset size limit
+- **WHEN** a principal reads the installation settings and no layer sets `max-body-bytes-in-flight`
+- **THEN** the key answers 134217728 with the source default
+
 ### Requirement: Atomic patch
 
 When a principal patches a settings resource, the server SHALL apply all database values in one transaction or none.
