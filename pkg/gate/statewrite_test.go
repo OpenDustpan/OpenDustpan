@@ -328,6 +328,11 @@ func scopeAt(t *testing.T, at string) gate.Scope {
 
 func (e swEnv) putGate(t *testing.T, g swGate) {
 	t.Helper()
+	e.putGateWithUnless(t, g, "")
+}
+
+func (e swEnv) putGateWithUnless(t *testing.T, g swGate, unless string) {
+	t.Helper()
 
 	obj := gate.Gate{
 		Scope: scopeAt(
@@ -338,7 +343,7 @@ func (e swEnv) putGate(t *testing.T, g swGate) {
 		Version:       0,
 		DecisionPoint: gate.PointStateWrite,
 		Condition:     g.condition,
-		Unless:        "",
+		Unless:        unless,
 		Outcome:       g.outcome,
 		Message:       g.message,
 		Mode:          g.mode,
@@ -1405,5 +1410,159 @@ func TestStateWriteGateNamesThePrincipalByID(t *testing.T) {
 				t.Fatalf("GuardStateWrite() = %v, want nil: the gate names the subject, which meets no one", err)
 			}
 		})
+	}
+}
+
+func TestStateWriteEnforceRefusesWhenFactsUnavailable(t *testing.T) {
+	t.Parallel()
+
+	const count = "context.state.available && context.state.resources > 0"
+	for _, tc := range []struct {
+		name, condition, unless, reason string
+	}{
+		{"count", count, "", "state read failed"},
+		{"removed", `context["state"].available && context.state["removed"].contains("a.x")`, "", "state read failed"},
+		{"unless", "false", count, "state read failed"},
+		{"whole record", "context.state.available && context.state == context.state", "", "state read failed"},
+		{"whole context", "context.state.available && context == context", "", "state read failed"},
+		{"claimed encryption", count, "", "state is client-encrypted"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			e := newSWEnv(t, swUnitsOfTests(), nil)
+			g := newSWGate(atUnit, "keep", tc.condition, gate.OutcomeDeny, "keep")
+			e.putGateWithUnless(t, g, tc.unless)
+			sc := &gate.StateChange{Current: "sv-current", Resources: 0, Removed: nil, Unavailable: tc.reason}
+			_, err := e.svc.GuardStateWrite(t.Context(), rollbackWrite(t, sc))
+			var refusal *gate.RefusalError
+			if !errors.Is(err, gate.ErrRuleFailed) || !errors.As(err, &refusal) {
+				t.Fatalf("GuardStateWrite error = %v, want a rule failure", err)
+			}
+			rec := e.newestRecord(t)
+			pr := rec.Units[0].Gates[0]
+			if rec.ID != refusal.Record || rec.Result != gate.ResultError || !pr.Error || pr.Skipped ||
+				!strings.Contains(pr.Diagnostic, tc.reason) || rec.Units[0].Facts.State.Available {
+				t.Fatalf("wrong refusal record for %s", tc.name)
+			}
+		})
+	}
+}
+
+func TestStateWriteUnavailablePreservesOtherGates(t *testing.T) {
+	t.Parallel()
+
+	e := newSWEnv(t, swUnitsOfTests(), nil)
+	e.putGate(t, newSWGate(atUnit, "observe", "context.state.available && context.state.resources > 0",
+		gate.OutcomeDeny, "observe").inEvaluate())
+	e.putGate(t, newSWGate(atUnit, "other", `context.unit.tool == "context.state.resources"`,
+		gate.OutcomeDeny, "{{state.resources}}"))
+	e.putGate(t, newSWGate(atUnit, "flag", "context.state.available", gate.OutcomeDeny, "available"))
+	sc := &gate.StateChange{Current: "sv-current", Resources: 0, Removed: nil, Unavailable: "state read failed"}
+	if _, err := e.svc.GuardStateWrite(t.Context(), rollbackWrite(t, sc)); err != nil {
+		t.Fatal(err)
+	}
+	rec := e.newestRecord(t)
+	if len(rec.Units[0].Gates) != 3 || len(rec.Warnings) != 1 {
+		t.Fatal("missing gate results or warning")
+	}
+}
+
+func TestStateWriteEncryptedBodyContinues(t *testing.T) {
+	t.Parallel()
+
+	e := newSWEnv(t, swUnitsOfTests(), nil)
+	e.putGate(t, newSWGate(atUnit, "keep", "context.state.available && context.state.resources > 0",
+		gate.OutcomeDeny, "keep"))
+	w := rollbackWrite(t, gate.ClientEncryptedChange("sv-current"))
+	if _, err := e.svc.GuardStateWrite(t.Context(), w); err != nil {
+		t.Fatal(err)
+	}
+	rec := e.newestRecord(t)
+	if rec.Result != gate.ResultWarn || rec.Units[0].Facts.State.Available ||
+		!slices.Contains(rec.Warnings, "state.* facts are not available: state is client-encrypted") {
+		t.Fatal("missing encrypted state warning or wrong result")
+	}
+	e.putGate(t, newSWGate(atUnit, "require", "!context.state.available", gate.OutcomeDeny, "require contents"))
+	if _, err := e.svc.GuardStateWrite(t.Context(), w); !errors.Is(err, gate.ErrDenied) {
+		t.Fatalf("gate on availability gave %v, want denial", err)
+	}
+}
+
+func TestStateWriteEncryptionIsBoundToCurrentVersion(t *testing.T) {
+	t.Parallel()
+
+	e := newSWEnv(t, swUnitsOfTests(), nil)
+	e.putGate(t, newSWGate(atUnit, "keep", "context.state.available && context.state.resources > 0",
+		gate.OutcomeDeny, "keep").skippingErrors())
+	sc := gate.ClientEncryptedChange("sv-old")
+	sc.Current = "sv-current"
+	if _, err := e.svc.GuardStateWrite(t.Context(), rollbackWrite(t, sc)); !errors.Is(err, gate.ErrRuleFailed) {
+		t.Fatalf("changed version gave %v, want a rule failure", err)
+	}
+
+	sc = gate.ClientEncryptedChange("sv-current")
+	sc.Unavailable = "state read failed"
+	if _, err := e.svc.GuardStateWrite(t.Context(), rollbackWrite(t, sc)); !errors.Is(err, gate.ErrRuleFailed) {
+		t.Fatalf("other reason gave %v, want a rule failure", err)
+	}
+}
+
+// Only an OpenTofu unit has client-encrypted state. An encrypted change for a
+// Pulumi stack does not let a gate on state facts pass.
+func TestStateWriteEncryptionIsBoundToOpenTofu(t *testing.T) {
+	t.Parallel()
+
+	e := newSWEnv(t, swUnitsOfTests(), nil)
+	e.putGate(t, newSWGate(atNamespace, "keep", "context.state.available && context.state.resources > 0",
+		gate.OutcomeDeny, "keep"))
+
+	unit, err := identity.UnitObject("pulumi", "acme", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	w := rollbackWrite(t, gate.ClientEncryptedChange("sv-current"))
+	w.Unit = unit
+	if _, err = e.svc.GuardStateWrite(t.Context(), w); !errors.Is(err, gate.ErrRuleFailed) {
+		t.Fatalf("encrypted Pulumi state gave %v, want a rule failure", err)
+	}
+}
+
+// With an engine error, no gate is known to be independent of the state
+// facts, so each enforced gate fails on the missing state, also with onError
+// skip.
+func TestStateWriteEngineErrorFailsOnMissingState(t *testing.T) {
+	t.Parallel()
+
+	e := newSWEnv(t, swUnitsOfTests(), errEngineDown)
+	e.putGate(t, newSWGate(atUnit, "keep", "true", gate.OutcomeDeny, "keep").skippingErrors())
+	sc := &gate.StateChange{Current: "sv-current", Resources: 0, Removed: nil, Unavailable: "state read failed"}
+	if _, err := e.svc.GuardStateWrite(t.Context(), rollbackWrite(t, sc)); !errors.Is(err, gate.ErrUnavailable) {
+		t.Fatalf("engine error gave %v, want ErrUnavailable", err)
+	}
+
+	pr := e.newestRecord(t).Units[0].Gates[0]
+	if !pr.Error || !strings.Contains(pr.Diagnostic, "state facts are not available") {
+		t.Fatalf("gate result = %+v, want the missing state", pr)
+	}
+}
+
+// A message never shows a state fact that the server could not read as a
+// count.
+func TestStateWriteMessageShowsUnavailableState(t *testing.T) {
+	t.Parallel()
+
+	e := newSWEnv(t, swUnitsOfTests(), nil)
+	e.putGate(t, newSWGate(atUnit, "count", `context.unit.tool == "opentofu"`, gate.OutcomeWarn,
+		"{{state.resources}} resources, removes {{state.removed}}, available {{state.available}}"))
+	sc := &gate.StateChange{Current: "sv-current", Resources: 0, Removed: nil, Unavailable: "state read failed"}
+	if _, err := e.svc.GuardStateWrite(t.Context(), rollbackWrite(t, sc)); err != nil {
+		t.Fatal(err)
+	}
+
+	const want = "unavailable resources, removes unavailable, available false"
+	if got := e.newestRecord(t).Units[0].Gates[0].Message; got != want {
+		t.Fatalf("message = %q, want %q", got, want)
 	}
 }

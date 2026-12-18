@@ -90,6 +90,10 @@ type Diagnostic struct {
 
 // Answer is the answer of the engine to one request.
 type Answer struct {
+	// StateIndependent lists state.write gates whose condition and unless
+	// need no state contents. They may read state.available. A missing
+	// entry gives no assurance that the gate can run after a read failure.
+	StateIndependent []PolicyID
 	// RequestID echoes Request.ID.
 	RequestID string
 	// Matched holds the determining policies: the matched gates, or the
