@@ -223,9 +223,40 @@ func TestSSOAuthTimeHostile(t *testing.T) {
 
 	rec := ssoSignIn(t, e)
 
-	_, fact := readFresh(t, e.handler, cookieOf(rec, "__Host-dustpan_session"), wantAccessCookie(t, "old SSO", rec))
+	sess, access := cookieOf(rec, "__Host-dustpan_session"), wantAccessCookie(t, "old SSO", rec)
+
+	_, fact := readFresh(t, e.handler, sess, access)
 	if fact.FreshKind != "" || fact.FreshAt != nil {
 		t.Fatalf("fact of an old SSO authentication = %+v, want none", fact)
+	}
+
+	// A cookie that belongs to the session and carries no fact never gets a
+	// new expiry.
+	e.clock.Add(session.AccessLifetime - 30*time.Second)
+
+	if near, _ := readFresh(t, e.handler, sess, access); accessCookieOf(near) != nil {
+		t.Fatal("a cookie with no fact got a new access cookie")
+	}
+}
+
+// TestSSOWithNoAuthTime proves that an SSO sign-in whose provider gives no
+// time of the authentication gives no fact: the time of the session is the
+// time of the sign-in, not a time that the provider proved.
+func TestSSOWithNoAuthTime(t *testing.T) {
+	t.Parallel()
+
+	e := newSignInEnv(t, true)
+
+	var faults oauthtest.Faults
+
+	faults.NoAuthTime = true
+	e.idp.SetFaults(faults)
+
+	rec := ssoSignIn(t, e)
+
+	_, fact := readFresh(t, e.handler, cookieOf(rec, "__Host-dustpan_session"), wantAccessCookie(t, "SSO", rec))
+	if fact.FreshKind != "" || fact.FreshAt != nil {
+		t.Fatalf("fact of an SSO sign-in with no time = %+v, want none", fact)
 	}
 }
 
