@@ -33,7 +33,7 @@ func checkStagedNamespacePrincipalMemberships(ctx context.Context, conn *sql.DB)
 	const query = `SELECT m.group_id, m.principal_id
 FROM group_members AS m
 JOIN principals AS p ON p.id = m.principal_id
-WHERE p.namespace IS NOT NULL`
+WHERE p.namespace_id IS NOT NULL`
 
 	rows, queryErr := statementOf(query).query(ctx, conn)
 	if queryErr != nil {
@@ -100,13 +100,13 @@ type stagedGrantRow struct {
 func checkStagedNamespacePrincipalGrants(ctx context.Context, conn *sql.DB) (err error) {
 	const query = `SELECT g.id, g.subject, g.object, g.namespace, g.target,
   CAST(COALESCE(s.namespace, w.namespace, c.namespace, '') AS TEXT) AS target_namespace,
-  CAST(COALESCE(p.namespace, '') AS TEXT)
+  CAST(CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END AS TEXT)
 FROM grants AS g
 JOIN principals AS p ON p.id = g.subject_id
 LEFT JOIN stacks AS s ON g.target = 'unit:' || s.id
 LEFT JOIN workspaces AS w ON g.target = 'unit:' || w.id
 LEFT JOIN collections AS c ON g.target = 'collection:' || c.id
-WHERE g.subject_kind = ? AND p.namespace IS NOT NULL`
+WHERE g.subject_kind = ? AND p.namespace_id IS NOT NULL`
 
 	rows, queryErr := statementOf(query).query(ctx, conn, string(access.SubjectPrincipal))
 	if queryErr != nil {

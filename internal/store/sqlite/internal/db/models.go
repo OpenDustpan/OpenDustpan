@@ -1074,7 +1074,7 @@ type Principal struct {
 	DisabledAtMs   sql.NullInt64
 	LastActiveAtMs int64
 	LastSignInAtMs sql.NullInt64
-	Namespace      sql.NullString
+	NamespaceID    sql.NullString
 	BreakGlass     bool
 }
 

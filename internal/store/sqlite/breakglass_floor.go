@@ -164,11 +164,15 @@ const (
 
 // workingBreakGlassQueryTemplate holds the text of the count for one schema.
 // ?1 is the time in milliseconds, ?2 is the namespace of the scope (empty for
-// the installation) and ?3 is the object kind of the grants of the scope.
+// the installation) and ?3 is the object kind of the grants of the scope. A
+// principal row holds the namespace ID: the count reads the ID of the namespace
+// called ?2. A name with no namespace gives the empty ID, which no row holds,
+// so the count of a missing namespace is zero, never the installation count.
 const workingBreakGlassQueryTemplate = `SELECT COUNT(*) FROM %[1]s.principals p
 WHERE p.break_glass = 1
   AND p.kind = 'person'
-  AND p.namespace IS NULLIF(CAST(?2 AS TEXT), '')
+  AND p.namespace_id IS (CASE WHEN CAST(?2 AS TEXT) = '' THEN NULL
+    ELSE COALESCE((SELECT pn.id FROM %[1]s.namespaces pn WHERE pn.name = ?2), '') END)
   AND p.deleted_at_ms IS NULL
   AND p.disabled_at_ms IS NULL
   AND p.source = 'local'
@@ -235,11 +239,11 @@ func countWorkingBreakGlass(ctx context.Context, q rowRunner, schema breakGlassS
 // breakGlassNamespacesQuery holds the text of the namespaces of one schema
 // that hold a break-glass person. %[1]s is the schema. The installation is
 // no row: its empty namespace is the scope of CountWorkingBreakGlass.
-const breakGlassNamespacesQuery = `SELECT DISTINCT p.namespace FROM %[1]s.principals p
+const breakGlassNamespacesQuery = `SELECT DISTINCT n.name FROM %[1]s.principals p
+JOIN %[1]s.namespaces n ON n.id = p.namespace_id
 WHERE p.break_glass = 1
   AND p.kind = 'person'
-  AND p.deleted_at_ms IS NULL
-  AND p.namespace IS NOT NULL`
+  AND p.deleted_at_ms IS NULL`
 
 // breakGlassNamespaceScopes returns the namespaces of the schema that hold a
 // break-glass person, in no order. The schema is one of the fixed constants,

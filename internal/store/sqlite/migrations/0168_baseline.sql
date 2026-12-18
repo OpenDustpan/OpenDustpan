@@ -210,7 +210,7 @@ CREATE TABLE principals (
     created_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL,
     deleted_at_ms INTEGER
-, disabled_at_ms INTEGER, last_active_at_ms INTEGER NOT NULL DEFAULT 0, last_sign_in_at_ms INTEGER, namespace TEXT REFERENCES namespaces (name), break_glass INTEGER NOT NULL DEFAULT 0 CHECK (break_glass IN (0, 1))) STRICT;
+, disabled_at_ms INTEGER, last_active_at_ms INTEGER NOT NULL DEFAULT 0, last_sign_in_at_ms INTEGER, namespace_id TEXT REFERENCES namespaces (id), break_glass INTEGER NOT NULL DEFAULT 0 CHECK (break_glass IN (0, 1))) STRICT;
 
 CREATE TABLE principal_groups (
     id            TEXT    NOT NULL PRIMARY KEY,
@@ -2042,7 +2042,7 @@ CREATE INDEX sign_in_requests_expiry ON sign_in_requests (expires_at_ms);
 
 CREATE INDEX blob_purges_age ON blob_purges (purged_at_ms, tool, unit_id);
 
-CREATE INDEX principals_namespace ON principals (namespace, subject) WHERE deleted_at_ms IS NULL;
+CREATE INDEX principals_namespace ON principals (namespace_id, subject) WHERE deleted_at_ms IS NULL;
 
 CREATE UNIQUE INDEX backups_one_running ON backups ((state = 'running'))
     WHERE state = 'running';

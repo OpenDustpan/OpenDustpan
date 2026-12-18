@@ -99,7 +99,7 @@ func stageLocalPerson(t *testing.T, s *Store, breakGlass bool, hash string) {
 	const at = int64(1_700_000_000_000)
 
 	_, err = conn.ExecContext(t.Context(), `INSERT INTO principals
-(id, subject, display_name, kind, source, created_at_ms, updated_at_ms, namespace, break_glass)
+(id, subject, display_name, kind, source, created_at_ms, updated_at_ms, namespace_id, break_glass)
 VALUES ('prn-glass', 'glass', '', 'person', 'local', ?, ?, NULL, ?)`, at, at, breakGlass)
 	if err != nil {
 		t.Fatalf("stage the person: %v", err)

@@ -194,18 +194,19 @@ func checkKeptAccessReferences(ctx context.Context, path string, live accessRows
 		return err
 	}
 
-	return checkKeptPrincipals(staged.namespaces, live)
+	return checkKeptPrincipals(staged.namespaceIDs, live)
 }
 
-// stagedRefs holds the namespace names and unit IDs of a staged backup:
-// the namespaces table and the stack and workspace IDs.
+// stagedRefs holds the namespace names, the namespace IDs and the unit IDs
+// of a staged backup: the namespaces table and the stack and workspace IDs.
 type stagedRefs struct {
-	namespaces map[string]bool
-	units      map[string]bool
+	namespaces   map[string]bool
+	namespaceIDs map[string]bool
+	units        map[string]bool
 }
 
-// readStagedNamespacesAndUnits returns the namespace names and the unit IDs
-// (stack and workspace IDs) of the staged file at path.
+// readStagedNamespacesAndUnits returns the namespace names, the namespace IDs
+// and the unit IDs (stack and workspace IDs) of the staged file at path.
 func readStagedNamespacesAndUnits(ctx context.Context, path string) (stagedRefs, error) {
 	conn, err := openStagedAccess(ctx, path)
 	if err != nil {
@@ -217,6 +218,11 @@ func readStagedNamespacesAndUnits(ctx context.Context, path string) (stagedRefs,
 	}()
 
 	namespaces, err := stringSet(ctx, conn, "namespaces", `SELECT name FROM namespaces`)
+	if err != nil {
+		return stagedRefs{}, err
+	}
+
+	namespaceIDs, err := stringSet(ctx, conn, "namespaces", `SELECT id FROM namespaces`)
 	if err != nil {
 		return stagedRefs{}, err
 	}
@@ -240,7 +246,7 @@ func readStagedNamespacesAndUnits(ctx context.Context, path string) (stagedRefs,
 		units[id] = true
 	}
 
-	return stagedRefs{namespaces: namespaces, units: units}, nil
+	return stagedRefs{namespaces: namespaces, namespaceIDs: namespaceIDs, units: units}, nil
 }
 
 // stringSet returns the distinct text values of a one-column query over the
@@ -350,11 +356,12 @@ func checkOneKeptGrant(staged stagedRefs, cols grantColumns, row []any) error {
 }
 
 // checkKeptPrincipals reports ErrRestoreAccessMismatch when a current kept
-// namespace-scoped principal names a namespace the staged backup does not
-// hold.
-func checkKeptPrincipals(stagedNS map[string]bool, live accessRows) error {
+// namespace-scoped principal names a namespace ID the staged backup does not
+// hold. The check reads the ID, not the name: a staged namespace of the same
+// name with another ID is another namespace.
+func checkKeptPrincipals(stagedNSIDs map[string]bool, live accessRows) error {
 	columns := live.columns[backup.TablePrincipals]
-	nsIdx := columnIndex(columns, `"namespace"`)
+	nsIdx := columnIndex(columns, `"namespace_id"`)
 	deletedIdx := columnIndex(columns, `"deleted_at_ms"`)
 	idIdx := columnIndex(columns, `"id"`)
 
@@ -372,19 +379,19 @@ func checkKeptPrincipals(stagedNS map[string]bool, live accessRows) error {
 			return err
 		}
 
-		// A principal of the installation has a NULL namespace.
-		ns := ""
-
-		if row[nsIdx] != nil {
-			ns, err = accessString(row, nsIdx, backup.TablePrincipals, "namespace")
-			if err != nil {
-				return err
-			}
+		// A principal of the installation has a NULL namespace ID.
+		if row[nsIdx] == nil {
+			continue
 		}
 
-		if ns != "" && !stagedNS[ns] {
+		ns, err := accessString(row, nsIdx, backup.TablePrincipals, "namespace_id")
+		if err != nil {
+			return err
+		}
+
+		if !stagedNSIDs[ns] {
 			return fmt.Errorf(
-				"kept principal %q names missing namespace %q: %w",
+				"kept principal %q names missing namespace ID %q: %w",
 				id,
 				ns,
 				backup.ErrRestoreAccessMismatch,

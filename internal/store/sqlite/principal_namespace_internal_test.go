@@ -1,44 +1,231 @@
 package sqlite
 
 import (
+	"database/sql"
+	"fmt"
 	"strings"
 	"testing"
+
+	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
+)
+
+// principalNamespaceFixture sends raw SQL to the database of a seeded store.
+type principalNamespaceFixture struct {
+	s *Store
+}
+
+func (f principalNamespaceFixture) queries() *db.Queries { return db.New(f.s.conn) }
+
+func (f principalNamespaceFixture) exec(t *testing.T, query string, args ...any) error {
+	t.Helper()
+
+	_, err := f.s.conn.ExecContext(t.Context(), query, args...)
+	if err != nil {
+		return fmt.Errorf("exec: %w", err)
+	}
+
+	return nil
+}
+
+func (f principalNamespaceFixture) mustExec(t *testing.T, query string, args ...any) {
+	t.Helper()
+
+	if err := f.exec(t, query, args...); err != nil {
+		t.Fatalf("exec %q: %v", query, err)
+	}
+}
+
+func (f principalNamespaceFixture) wantForeignKey(t *testing.T, what, query string, args ...any) {
+	t.Helper()
+
+	if err := f.exec(t, query, args...); err == nil || !strings.Contains(err.Error(), "FOREIGN KEY constraint") {
+		t.Errorf("%s: err = %v, want a refusal by the foreign key", what, err)
+	}
+}
+
+func (f principalNamespaceFixture) namespaceOf(t *testing.T, id string) string {
+	t.Helper()
+
+	got, err := f.queries().GetPrincipalNamespace(t.Context(), id)
+	if err != nil {
+		t.Fatalf("namespace of principal %s: %v", id, err)
+	}
+
+	return got
+}
+
+const (
+	pnNamespaceInsert = `INSERT INTO namespaces (name, primary_installation, failover_version, created_at_ms, id)
+		VALUES (?, 'eu-west', 1, 0, ?)`
+	pnPrincipalInsert = `INSERT INTO principals
+		(id, subject, display_name, kind, source, created_at_ms, updated_at_ms, namespace_id)
+		VALUES (?, ?, 'Check', 'service', 'local', 1000, 1000, ?)`
+	pnPrincipalUpdate   = `UPDATE principals SET namespace_id = ? WHERE id = 'prn-ns-install'`
+	pnNamespaceDelete   = `DELETE FROM namespaces WHERE id = ?`
+	pnNamespaceChangeID = `UPDATE namespaces SET id = ? WHERE id = ?`
+	pnNamespaceRename   = `UPDATE namespaces SET name = ? WHERE id = ?`
 )
 
 // TestPrincipalNamespaceRefusesMissingNamespace sends a hostile namespace
-// straight to the database, as a restored backup or a write that skipped the
-// store would. The column principals.namespace holds NULL for the
-// installation or the name of a namespace that exists. It fails when the
-// foreign key is removed from the baseline. Defense in depth: the fence
-// check of the service and the check of a kept principal in a restore refuse
-// the same rows; this test does not rely on them.
+// reference straight to the database, as a restored backup or a write that
+// skipped the store would. The column principals.namespace_id holds NULL for
+// the installation or the stable ID of a namespace that exists. A name is not
+// a reference: the name of a namespace that exists is refused too. It fails
+// when the foreign key is removed from the baseline. Defense in depth: the
+// fence check of the service and the check of a kept principal in a restore
+// refuse the same rows; this test does not rely on them.
 func TestPrincipalNamespaceRefusesMissingNamespace(t *testing.T) {
 	t.Parallel()
 
-	s := openSeededKeepStore(t)
-	ctx := t.Context()
-
-	const insert = `INSERT INTO principals (id, subject, display_name, kind, source, created_at_ms, updated_at_ms, namespace)
-		VALUES (?, ?, 'Check', 'service', 'local', 1000, 1000, ?)`
+	f := principalNamespaceFixture{s: openSeededKeepStore(t)}
+	f.mustExec(t, pnNamespaceInsert, "pnfk-acme", "ns-pnfk-acme")
 
 	// The empty string is not a namespace: only NULL means the installation.
-	for _, value := range []any{"", "no-such-namespace", " ", "NO-SUCH"} {
-		_, err := s.conn.ExecContext(ctx, insert, "prn-ns-bad", "ns-bad", value)
-		if err == nil || !strings.Contains(err.Error(), "FOREIGN KEY constraint") {
-			t.Errorf("insert with namespace %q: err = %v, want a refusal by the foreign key", value, err)
+	// The name of the namespace is a label, not its ID.
+	for _, value := range []string{"", "no-such-namespace", " ", "pnfk-acme", "NS-PNFK-ACME", "ns-pnfk-acme "} {
+		f.wantForeignKey(t, "insert with namespace ID "+value, pnPrincipalInsert, "prn-ns-bad", "ns-bad", value)
+	}
+
+	f.mustExec(t, pnPrincipalInsert, "prn-ns-install", "ns-install", nil)
+	f.mustExec(t, pnPrincipalInsert, "prn-ns-acme", "ns-acme", "ns-pnfk-acme")
+
+	for _, value := range []string{"", "no-such-namespace", "pnfk-acme"} {
+		f.wantForeignKey(t, "update to namespace ID "+value, pnPrincipalUpdate, value)
+	}
+}
+
+// TestPrincipalNamespaceRestrictsDelete shows that the database refuses the
+// delete of a namespace that holds a principal, and the change of its ID, so
+// a principal never points to a missing namespace and a later namespace of
+// the same name never inherits it. A rename keeps the reference. It fails
+// when the foreign key is removed or given a cascade.
+func TestPrincipalNamespaceRestrictsDelete(t *testing.T) {
+	t.Parallel()
+
+	f := principalNamespaceFixture{s: openSeededKeepStore(t)}
+	f.mustExec(t, pnNamespaceInsert, "pnrd-acme", "ns-pnrd-acme")
+	f.mustExec(t, pnPrincipalInsert, "prn-pnrd-acme", "pnrd-acme", "ns-pnrd-acme")
+
+	f.wantForeignKey(t, "delete of a namespace that holds a principal", pnNamespaceDelete, "ns-pnrd-acme")
+	f.wantForeignKey(
+		t,
+		"change of the ID of a namespace that holds a principal",
+		pnNamespaceChangeID,
+		"ns-pnrd-other",
+		"ns-pnrd-acme",
+	)
+
+	f.mustExec(t, pnNamespaceRename, "pnrd-renamed", "ns-pnrd-acme")
+
+	if got := f.namespaceOf(t, "prn-pnrd-acme"); got != "pnrd-renamed" {
+		t.Fatalf("namespace of the principal after the rename = %q, want pnrd-renamed", got)
+	}
+}
+
+// TestPrincipalQueriesKeepTheScope sends hostile namespace names straight to
+// the queries that write a principal of one scope. The queries turn a name
+// into the stable ID of its namespace. A name with no namespace becomes the
+// empty ID, which no row holds, so it never matches a principal of the
+// installation, and a principal of one namespace never matches the name of
+// another. It fails when the empty ID becomes NULL, or when a query compares
+// the name. Defense in depth: the service checks the fence of the namespace
+// first; this test does not rely on it.
+func TestPrincipalQueriesKeepTheScope(t *testing.T) {
+	t.Parallel()
+
+	f := principalNamespaceFixture{s: openSeededKeepStore(t)}
+	q := f.queries()
+
+	f.mustExec(t, pnNamespaceInsert, "pnks-acme", "ns-pnks-acme")
+	f.mustExec(t, pnNamespaceInsert, "pnks-beta", "ns-pnks-beta")
+	mustCreateScopedPrincipal(t, q, "prn-pnks-install", "")
+	mustCreateScopedPrincipal(t, q, "prn-pnks-acme", "pnks-acme")
+
+	if _, err := q.CreatePrincipal(t.Context(), scopedPrincipal("prn-pnks-ghost", "pnks-ghost")); err == nil {
+		t.Error("create in a namespace that does not exist: err = nil, want a refusal")
+	}
+
+	cases := []struct{ id, ns string }{
+		{"prn-pnks-install", "pnks-ghost"},
+		{"prn-pnks-install", "pnks-acme"},
+		{"prn-pnks-acme", ""},
+		{"prn-pnks-acme", "pnks-beta"},
+		{"prn-pnks-acme", "pnks-ghost"},
+		{"prn-pnks-acme", "ns-pnks-acme"},
+	}
+
+	for _, tc := range cases {
+		wantNoScopedWrite(t, q, tc.id, tc.ns)
+	}
+
+	for _, ns := range []string{"pnks-ghost", "pnks-beta", "ns-pnks-acme"} {
+		if n := countInNamespace(t, q, ns); n != 0 {
+			t.Errorf("count of namespace %q = %d, want 0", ns, n)
 		}
 	}
 
-	if _, err := s.conn.ExecContext(ctx, insert, "prn-ns-install", "ns-install", nil); err != nil {
-		t.Fatalf("insert with a NULL namespace: %v", err)
+	n, err := q.UpdatePrincipal(t.Context(), db.UpdatePrincipalParams{
+		DisplayName: "changed", UpdatedAtMs: 2000, ID: "prn-pnks-acme", Namespace: "pnks-acme",
+	})
+	if err != nil || n != 1 {
+		t.Fatalf("update through its own namespace = %d, %v; want 1 row", n, err)
+	}
+}
+
+// scopedPrincipal returns the parameters of a service principal of ns.
+func scopedPrincipal(id, ns string) db.CreatePrincipalParams {
+	return db.CreatePrincipalParams{
+		ID: id, Subject: id, DisplayName: "", Kind: "service", Source: "local",
+		CreatedAtMs: 1000, UpdatedAtMs: 1000, Namespace: ns, BreakGlass: false,
+	}
+}
+
+// mustCreateScopedPrincipal writes a service principal of ns and checks that
+// it reads back with ns.
+func mustCreateScopedPrincipal(t *testing.T, q *db.Queries, id, ns string) {
+	t.Helper()
+
+	if _, err := q.CreatePrincipal(t.Context(), scopedPrincipal(id, ns)); err != nil {
+		t.Fatalf("create principal %s of %q: %v", id, ns, err)
 	}
 
-	const update = `UPDATE principals SET namespace = ? WHERE id = 'prn-ns-install'`
-
-	for _, value := range []any{"", "no-such-namespace"} {
-		_, err := s.conn.ExecContext(ctx, update, value)
-		if err == nil || !strings.Contains(err.Error(), "FOREIGN KEY constraint") {
-			t.Errorf("update to namespace %q: err = %v, want a refusal by the foreign key", value, err)
-		}
+	got, err := q.GetPrincipalNamespace(t.Context(), id)
+	if err != nil || got != ns {
+		t.Fatalf("namespace of principal %s = %q, %v; want %q", id, got, err, ns)
 	}
+}
+
+// wantNoScopedWrite checks that the update and the delete of principal id
+// through the namespace ns change no row.
+func wantNoScopedWrite(t *testing.T, q *db.Queries, id, ns string) {
+	t.Helper()
+
+	n, err := q.UpdatePrincipal(t.Context(), db.UpdatePrincipalParams{
+		DisplayName: "changed", UpdatedAtMs: 2000, ID: id, Namespace: ns,
+	})
+	if err != nil || n != 0 {
+		t.Errorf("update %s through namespace %q = %d, %v; want 0 rows", id, ns, n, err)
+	}
+
+	n, err = q.DeletePrincipal(
+		t.Context(),
+		db.DeletePrincipalParams{DeletedAtMs: sql.NullInt64{Int64: 2000, Valid: true}, ID: id, Namespace: ns},
+	)
+	if err != nil || n != 0 {
+		t.Errorf("delete %s through namespace %q = %d, %v; want 0 rows", id, ns, n, err)
+	}
+}
+
+// countInNamespace counts the current principals of the namespace ns.
+func countInNamespace(t *testing.T, q *db.Queries, ns string) int64 {
+	t.Helper()
+
+	n, err := q.CountPrincipals(t.Context(), db.CountPrincipalsParams{
+		Low: "", High: "", Kind: "", Namespace: ns, InstallationOnly: 0, Source: "",
+	})
+	if err != nil {
+		t.Fatalf("count of namespace %q: %v", ns, err)
+	}
+
+	return n
 }
