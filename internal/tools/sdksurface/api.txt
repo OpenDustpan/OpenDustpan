@@ -2390,6 +2390,7 @@ func (*pkg/accesstoken.Service).SweepInactive(ctx context.Context, e pkg/audit.E
 func (*pkg/accesstoken.UnknownKindError).Error() string
 func (*pkg/accesstoken.UnknownKindError).Is(target error) bool
 func (*pkg/audit.ChainWalk).Finish() bool
+func (*pkg/audit.ChainWalk).FinishRestored() bool
 func (*pkg/audit.ChainWalk).Step(e pkg/audit.Entry) bool
 func (*pkg/audit.ChainWalk).StepStored(e pkg/audit.Entry, changesText string) bool
 func (*pkg/audit.ChainWalk).Unchained() int64
@@ -3955,6 +3956,7 @@ func pkg/audit.NewSigner(seed []byte) (*pkg/audit.Signer, error)
 func pkg/audit.NormalizeChannel(raw string) pkg/audit.Channel
 func pkg/audit.ParseChainSetting(raw string) (pkg/audit.ChainSetting, error)
 func pkg/audit.ParseVerifyKey(raw string) (crypto/ed25519.PublicKey, error)
+func pkg/audit.RestoredChainRecord(lastSet *pkg/audit.Entry) pkg/audit.ChainRecord
 func pkg/audit.ServerFence() pkg/namespace.Fence
 func pkg/audit.SinkLeaseKey(sink string) string
 func pkg/audit.StartChanges(d *pkg/audit.Digest) []pkg/audit.Change
