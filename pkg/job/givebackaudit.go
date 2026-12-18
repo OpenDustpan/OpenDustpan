@@ -24,8 +24,12 @@ const (
 	GiveBackGatesUnread = "gates-unread"
 )
 
+// giveBackAuditTimeout bounds the append of the entry of one give-back. The
+// claim is already given back when the append starts.
+const giveBackAuditTimeout = 5 * time.Second
+
 // giveBackAudit writes the denied audit entry of the claim give-backs on read
-// errors. It goes through the shared denial limiter: the first give-back of a
+// errors. It goes through a denial limiter (the counter): the first give-back of a
 // job and a cause in a window writes an entry, and the later ones are counted
 // in the next entry of the key. The entries go to the installation scope: the
 // read that failed (the job, the namespace) is the read that a scoped entry
@@ -71,7 +75,8 @@ func WithGiveBackAudit(
 
 // FlushGiveBackAudit writes the entries that carry the counts of the give-backs
 // that no entry carries yet, for example at shutdown. It does nothing for a
-// claimer with no give-back auditor.
+// claimer with no give-back auditor. A server that does not keep the claimer
+// at shutdown uses FlushGiveBacks with the same counter.
 func (c *DurableClaimer) FlushGiveBackAudit(ctx context.Context) {
 	if c.giveBacks == nil {
 		return
@@ -83,6 +88,30 @@ func (c *DurableClaimer) FlushGiveBackAudit(ctx context.Context) {
 	c.giveBacks.drain(c.giveBacks.emitter(ctx, c.now()))
 }
 
+// FlushGiveBacks writes to auditor the entries that carry the counts of the
+// give-backs that no entry carries yet: drain is the drain function of the
+// counter that WithGiveBackAudit got. The server calls it once at shutdown, so
+// that no give-back leaves the count. A nil store or a nil drain does nothing.
+func FlushGiveBacks(
+	ctx context.Context, auditor audit.ServerStore,
+	drain func(emit func(code, job string, count int) bool), at time.Time, logger *slog.Logger,
+) {
+	if auditor == nil || drain == nil {
+		return
+	}
+
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+
+	g := &giveBackAudit{auditor: auditor, count: nil, drain: drain, log: logger}
+
+	ctx, cancel := endContext(ctx)
+	defer cancel()
+
+	drain(g.emitter(ctx, at))
+}
+
 // record writes, or counts, the denied entry of one give-back of the claim of
 // job on the read error with code. A failed append is logged and the count goes
 // back to the counter, so a failed write never hides a give-back.
@@ -92,7 +121,9 @@ func (c *DurableClaimer) FlushGiveBackAudit(ctx context.Context) {
 // carries the code only as text, and a full table of the counter counts the
 // give-back in its overflow entry.
 func (g *giveBackAudit) record(ctx context.Context, at time.Time, job ID, code string) {
-	ctx, cancel := endContext(ctx)
+	// The append has a short timeout of its own: a stuck audit store delays the
+	// answer to the poll by at most giveBackAuditTimeout.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), giveBackAuditTimeout)
 	defer cancel()
 
 	g.count(code, string(job), g.emitter(ctx, at))

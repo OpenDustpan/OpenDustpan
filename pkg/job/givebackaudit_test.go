@@ -512,3 +512,67 @@ func TestGiveBackEntryPassesTheStore(t *testing.T) {
 		t.Fatalf("stored entry = %+v, want a denied entry of job-1 with count 2", last)
 	}
 }
+
+// orderAudit records, for each append, the give-backs that happened before it
+// and the time left on the context of the append.
+type orderAudit struct {
+	ops *giveBackOps
+
+	mu    sync.Mutex
+	given []int
+	left  []time.Duration
+}
+
+// AppendServer implements audit.ServerStore.
+func (a *orderAudit) AppendServer(ctx context.Context, e audit.Entry) (audit.Entry, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	a.given = append(a.given, a.ops.given())
+
+	left := time.Duration(-1)
+	if deadline, ok := ctx.Deadline(); ok {
+		left = time.Until(deadline)
+	}
+
+	a.left = append(a.left, left)
+
+	return e, nil
+}
+
+// TestGiveBackComesBeforeTheAudit proves that the claim is given back before
+// the audit append starts, and that the append has a short timeout, so a slow
+// audit store cannot hold the lease of the phase.
+func TestGiveBackComesBeforeTheAudit(t *testing.T) {
+	t.Parallel()
+
+	const maxLeft = 5 * time.Second
+
+	for _, tc := range giveBackCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			unit, held := claimerUnit(t)
+			jobs, namespaces, gates := tc.build(unit, held)
+			ops := &giveBackOps{Store: nil, mu: sync.Mutex{}, gives: 0, next: ""}
+			a := &orderAudit{ops: ops, mu: sync.Mutex{}, given: nil, left: nil}
+			ctr := claimdenial.New(nil)
+			c := job.NewClaimer(jobs, ops, namespaces, gates, job.WithGiveBackAudit(a, ctr.Count, ctr.Drain))
+
+			if err := pollOnce(t, c); !tc.matches(err) {
+				t.Fatalf("Claim = %v, want %v", err, tc.cause)
+			}
+
+			a.mu.Lock()
+			defer a.mu.Unlock()
+
+			if len(a.given) != 1 || a.given[0] != 1 {
+				t.Fatalf("give-backs before the append = %v, want [1]", a.given)
+			}
+
+			if a.left[0] <= 0 || a.left[0] > maxLeft {
+				t.Fatalf("time left on the append = %v, want at most %v", a.left[0], maxLeft)
+			}
+		})
+	}
+}

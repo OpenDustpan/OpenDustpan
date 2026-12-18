@@ -88,7 +88,9 @@ the outcome `denied`, the action `runner:claim` and the scope `@server`. Its
 object and `jobID` are the job. Its `code` change is `job-unread`,
 `fence-unread` or `gates-unread`. Its `count` change is the number of
 give-backs that the entry stands for. The next entry of the job and the cause
-carries the count of the polls that wrote no entry. Read the entries with
+carries the count of the polls that wrote no entry. When an entry fails to
+append, the server keeps its count for the next entry. When the server stops
+with a signal, it writes the counts that it still holds. Read the entries with
 `GET /api/audit/entries` on the scope `@server`, and look for the code and the
 job. Many entries of one cause show that a store does not answer: check the
 database, then poll again.

@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"sync"
 
-	"opendustpan.org/opendustpan/internal/claimdenial"
 	"opendustpan.org/opendustpan/internal/store/postgres"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -419,9 +418,10 @@ func claimerOptions(cfg *settings, st any) []job.ClaimerOption {
 	// A claim that gives a phase back on a read error writes a denied entry
 	// through the denial limiter. The built-in stores keep the installation
 	// scope; a store that does not leaves the give-back without an entry.
-	if server, ok := st.(audit.ServerStore); ok {
-		counter := claimdenial.New(nil)
-		opts = append(opts, job.WithGiveBackAudit(server, counter.Count, counter.Drain))
+	// The counter is the one of the server, so the flush at shutdown writes
+	// its counts.
+	if server, ok := st.(audit.ServerStore); ok && cfg.giveBackCounter != nil {
+		opts = append(opts, job.WithGiveBackAudit(server, cfg.giveBackCounter.Count, cfg.giveBackCounter.Drain))
 	}
 
 	return opts

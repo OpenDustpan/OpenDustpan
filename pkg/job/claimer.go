@@ -778,9 +778,12 @@ func (c *DurableClaimer) claimOnce(
 	}
 
 	if err != nil {
+		// The give-back comes first, so a slow audit store never holds the
+		// lease of the phase.
+		given := c.giveBack(ctx, op.Claim, err)
 		c.auditGiveBack(ctx, id, GiveBackJobUnread)
 
-		return none, false, c.giveBack(ctx, op.Claim, err)
+		return none, false, given
 	}
 
 	if j.Current != phase || phase >= len(j.Phases) || j.Phases[phase].Operation != string(op.ID) {
@@ -815,9 +818,10 @@ func (c *DurableClaimer) claimOnce(
 	if err != nil {
 		// The guard could not read the gates. No claim runs without a read, and
 		// the phase stays unclaimed, so that a later poll reads the gates again.
+		given := c.giveBack(ctx, op.Claim, err)
 		c.auditGiveBack(ctx, j.ID, GiveBackGatesUnread)
 
-		return none, false, c.giveBack(ctx, op.Claim, err)
+		return none, false, given
 	}
 
 	if refused {
@@ -1068,9 +1072,10 @@ func (c *DurableClaimer) endOperation(ctx context.Context, claim durable.Claim, 
 // names it.
 func (c *DurableClaimer) giveBackOrEnd(ctx context.Context, j *Job, claim durable.Claim, cause error) error {
 	if !errors.Is(cause, namespace.ErrNotFound) {
+		given := c.giveBack(ctx, claim, cause)
 		c.auditGiveBack(ctx, j.ID, GiveBackFenceUnread)
 
-		return c.giveBack(ctx, claim, cause)
+		return given
 	}
 
 	c.log.WarnContext(ctx, "the phase ends failed: the namespace of the job does not exist",

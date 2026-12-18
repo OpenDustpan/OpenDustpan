@@ -4522,6 +4522,7 @@ func pkg/job.DefaultedValues(req *pkg/job.StartRequest, spec *pkg/job.Spec) []st
 func pkg/job.EndStepRecord(j *pkg/job.Job, k pkg/job.StepKey, end pkg/job.StepEndRecord, now time.Time) (bool, error)
 func pkg/job.Events() []pkg/job.Event
 func pkg/job.FinishEvent(k pkg/job.PhaseKind, last bool, o pkg/job.Outcome) pkg/job.Event
+func pkg/job.FlushGiveBacks(ctx context.Context, auditor pkg/audit.ServerStore, drain func(emit func(code string, job string, count int) bool), at time.Time, logger *log/slog.Logger)
 func pkg/job.FollowUpKey(id pkg/job.ID, k pkg/durable.Kind) string
 func pkg/job.GatesProgress(gates []pkg/job.Gate, approvals []pkg/job.Approval, startedBy string, policy pkg/gate.ApproverPolicy, freshRequired bool) (pkg/job.GateStatus, map[string]int)
 func pkg/job.GatesStatus(gates []pkg/job.Gate, approvals []pkg/job.Approval, startedBy string, policy pkg/gate.ApproverPolicy, freshRequired bool) pkg/job.GateStatus

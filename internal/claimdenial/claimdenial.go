@@ -1,10 +1,14 @@
-// Package claimdenial counts the claim give-backs of the runner claimer in the
-// shared denial limiter. The claimer (package job) takes the counter as two
+// Package claimdenial counts the claim give-backs of the runner claimer in a
+// denial limiter of its own, with the window and the bounds of the shared one.
+// Its keys are not refusal keys, so they do not go into the limiter of the
+// refusal recorder, whose flush writes entries of another shape. The server
+// keeps one Counter and drains it at shutdown. The claimer (package job) takes the counter as two
 // functions, so that the launcher contract, which links package job, does not
 // link the limiter.
 package claimdenial
 
 import (
+	"sync"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/denylimit"
@@ -23,25 +27,38 @@ const overflowCode = "overflow"
 // codes, so no job reaches the bound of keys for one principal.
 type Counter struct {
 	limiter *denylimit.Limiter
+
+	// mu guards held and heldOverflow.
+	mu sync.Mutex
+	// held holds the counts of ended windows whose entry failed to append. The
+	// next Count writes them first. It never holds more than
+	// denylimit.DefaultMaxKeys items.
+	held []denylimit.Pending
+	// heldOverflow counts the give-backs of the items that did not fit in held.
+	heldOverflow int
 }
 
 // New returns a Counter with its own limiter. now is the clock of the limiter;
 // nil means time.Now. The window is the default window of the limiter.
 func New(now func() time.Time) *Counter {
-	return &Counter{limiter: denylimit.New(denylimit.Config{
-		Window: 0, MaxKeys: 0, MaxFlush: 0, MaxKeysPerPrincipal: 0, Now: now,
-	})}
+	return &Counter{
+		limiter: denylimit.New(denylimit.Config{
+			Window: 0, MaxKeys: 0, MaxFlush: 0, MaxKeysPerPrincipal: 0, Now: now,
+		}),
+		mu:           sync.Mutex{},
+		held:         nil,
+		heldOverflow: 0,
+	}
 }
 
-// emitPending calls emit for the count of p.
-func emitPending(p denylimit.Pending, emit func(code, job string, count int) bool) {
+// emitPending calls emit for the count of p, and reports whether the append
+// worked.
+func emitPending(p denylimit.Pending, emit func(code, job string, count int) bool) bool {
 	if p.Overflow {
-		emit(overflowCode, "", p.Suppressed)
-
-		return
+		return emit(overflowCode, "", p.Suppressed)
 	}
 
-	emit(p.Key.Scope, p.Key.Principal, p.Suppressed)
+	return emit(p.Key.Scope, p.Key.Principal, p.Suppressed)
 }
 
 // Count records one give-back of job with code. It calls emit for the counts of
@@ -52,9 +69,8 @@ func (c *Counter) Count(code, job string, emit func(code, job string, count int)
 	key := denylimit.Key{Principal: job, Action: kind, Kind: kind, Scope: code}
 	d := c.limiter.Allow(key)
 
-	for _, p := range d.Flush {
-		emitPending(p, emit)
-	}
+	// The counts that an earlier failed append held go out first.
+	c.emitAll(append(c.takeHeld(), d.Flush...), emit)
 
 	if !d.Write {
 		return
@@ -71,8 +87,56 @@ func (c *Counter) Count(code, job string, emit func(code, job string, count int)
 }
 
 // Drain calls emit for each count that no entry carries yet, and clears them.
+// A count whose append fails stays held for a later Count or Drain.
 func (c *Counter) Drain(emit func(code, job string, count int) bool) {
-	for _, p := range c.limiter.Drain() {
-		emitPending(p, emit)
+	c.emitAll(append(c.takeHeld(), c.limiter.Drain()...), emit)
+}
+
+// emitAll calls emit for each count of pending. It stops at the first append
+// that fails and holds that count and the rest, so a failed append never loses
+// a count. The next Count or Drain writes them.
+func (c *Counter) emitAll(pending []denylimit.Pending, emit func(code, job string, count int) bool) {
+	for i := range pending {
+		if !emitPending(pending[i], emit) {
+			c.hold(pending[i:])
+
+			return
+		}
 	}
+}
+
+// hold keeps the counts of pending for a later write. A count that does not fit
+// in the bound joins heldOverflow, so no count is lost.
+func (c *Counter) hold(pending []denylimit.Pending) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	for _, p := range pending {
+		switch {
+		case p.Suppressed <= 0:
+			continue
+		case p.Overflow, len(c.held) >= denylimit.DefaultMaxKeys:
+			c.heldOverflow += p.Suppressed
+		default:
+			c.held = append(c.held, p)
+		}
+	}
+}
+
+// takeHeld returns the held counts and clears them.
+func (c *Counter) takeHeld() []denylimit.Pending {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	out := c.held
+	if c.heldOverflow > 0 {
+		out = append(out, denylimit.Pending{
+			Key:        denylimit.Key{Principal: "", Action: "", Kind: "", Scope: ""},
+			Suppressed: c.heldOverflow, Overflow: true, Network: "", First: "",
+		})
+	}
+
+	c.held, c.heldOverflow = nil, 0
+
+	return out
 }

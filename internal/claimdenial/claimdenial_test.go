@@ -111,3 +111,60 @@ func TestEndedWindowCountsGoOut(t *testing.T) {
 		t.Fatalf("entries = %+v, want the count 2 of job-1 as the second entry", s.got)
 	}
 }
+
+// TestFailedFlushAppendKeepsTheCount proves that the count of a window that
+// ended is kept when its entry fails to append, and that a later Count writes
+// it: no give-back leaves the count.
+func TestFailedFlushAppendKeepsTheCount(t *testing.T) {
+	t.Parallel()
+
+	now, advance := clock()
+	c, s := claimdenial.New(now), &sink{got: nil, fails: 0}
+
+	for range 3 {
+		c.Count("job-unread", "job-1", s.emit)
+	}
+
+	advance(2 * time.Minute)
+
+	// The flush entry of job-1 fails; the entry of job-2 works.
+	s.fails = 1
+	c.Count("job-unread", "job-2", s.emit)
+
+	c.Count("job-unread", "job-3", s.emit)
+
+	if total := sum(s.got); total != 5 {
+		t.Fatalf("entries carry %d give-backs, want 5: %+v", total, s.got)
+	}
+}
+
+// TestFailedDrainAppendKeepsTheCount proves that a count whose append fails in
+// Drain stays for the next Drain.
+func TestFailedDrainAppendKeepsTheCount(t *testing.T) {
+	t.Parallel()
+
+	now, _ := clock()
+	c, s := claimdenial.New(now), &sink{got: nil, fails: 0}
+
+	for range 4 {
+		c.Count("gates-unread", "job-1", s.emit)
+	}
+
+	s.fails = 1
+	c.Drain(s.emit)
+	c.Drain(s.emit)
+
+	if total := sum(s.got); total != 4 {
+		t.Fatalf("entries carry %d give-backs, want 4: %+v", total, s.got)
+	}
+}
+
+// sum returns the count of give-backs that the entries carry.
+func sum(got []emitted) int {
+	total := 0
+	for _, e := range got {
+		total += e.count
+	}
+
+	return total
+}
