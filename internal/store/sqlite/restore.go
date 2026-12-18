@@ -235,6 +235,11 @@ func (s *Store) swapStaged(ctx context.Context, plan swapPlan) (backup.KeepAcces
 		return backup.KeepAccessResult{}, err
 	}
 
+	// The rename moved the file of work to the live path. The guard file of
+	// work stays at the old name, so remove it. The swap succeeded: a guard
+	// that stays costs one empty file and does not fail the restore.
+	_ = removeFreeGuard(work) //nolint:errcheck // Best-effort cleanup of a scratch file.
+
 	if work != plan.staged {
 		// The copy is live now. The staged file has no more use.
 		removeSnapshot(plan.staged)

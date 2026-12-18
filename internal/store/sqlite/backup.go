@@ -1393,17 +1393,19 @@ func snapshotPath(dir string) (string, error) {
 }
 
 // removeSnapshot removes a snapshot file with its WAL and journal sidecars, if
-// present.
+// present, and its guard file when no store holds it.
 func removeSnapshot(path string) {
 	for _, name := range []string{path, path + "-wal", path + "-shm", path + "-journal"} {
 		_ = os.Remove(name) //nolint:errcheck // Best-effort cleanup of scratch files.
 	}
+
+	_ = removeFreeGuard(path) //nolint:errcheck // Best-effort cleanup of scratch files.
 }
 
-// removeSnapshotErr removes a snapshot file with its WAL sidecars. A missing
-// file is not an error, so discarding an already-removed staging area
-// succeeds; any other remove error reports and the caller retains the path
-// for retry.
+// removeSnapshotErr removes a snapshot file with its WAL sidecars, and its
+// guard file when no store holds it. A missing file is not an error, so
+// discarding an already-removed staging area succeeds; any other remove
+// error reports and the caller retains the path for retry.
 func removeSnapshotErr(path string) error {
 	var errs []error
 
@@ -1411,6 +1413,10 @@ func removeSnapshotErr(path string) error {
 		if err := os.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
 			errs = append(errs, err)
 		}
+	}
+
+	if err := removeFreeGuard(path); err != nil {
+		errs = append(errs, err)
 	}
 
 	return errors.Join(errs...)
