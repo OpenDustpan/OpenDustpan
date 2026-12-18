@@ -78,7 +78,7 @@ func TestRunProviderConformance(t *testing.T) {
 			{oidc.InputAudience: {Value: "invalid\x00audience", Secret: false}},
 			{
 				oidc.InputAudience:      {Value: audience, Secret: false},
-				oidc.InputTokenLifetime: {Value: "-1m", Secret: false},
+				oidc.InputTokenLifetime: {Value: "2h", Secret: false},
 			},
 		},
 		Errors: []providertest.ErrorCase{
@@ -90,6 +90,11 @@ func TestRunProviderConformance(t *testing.T) {
 			{Name: "expired at issue", Want: provider.ErrUnavailable, Env: func(*testing.T) providertest.Env {
 				bad := token
 				bad.ExpiresAt = clock()
+				return environment(&source{token: bad, err: nil, slow: false})
+			}},
+			{Name: "expiry past lifetime", Want: provider.ErrUnavailable, Env: func(*testing.T) providertest.Env {
+				bad := token
+				bad.ExpiresAt = clock().Add(oidc.DefaultLifetime + 2*time.Minute)
 				return environment(&source{token: bad, err: nil, slow: false})
 			}},
 			{Name: "issuer read failed", Want: provider.ErrUnavailable, Env: func(*testing.T) providertest.Env {
@@ -125,7 +130,7 @@ func (p *echoProvider) Open(_ context.Context, r provider.Request) (provider.Res
 
 	key := r.Inputs["key"].Value
 
-	return provider.Result{}, fmt.Errorf("%w: %v\r\n%v", provider.ErrRemoteDenied, key, key)
+	return provider.Result{}, fmt.Errorf("%w: %v\r\n\x00\x1b\u2028%v", provider.ErrRemoteDenied, key, key)
 }
 
 func testSecretInput(t *testing.T) {
@@ -139,7 +144,7 @@ func testSecretInput(t *testing.T) {
 		message string
 	}{
 		{"literal", false, profile.ErrInvalid, 0, profile.ErrInvalid.Error() + ": the input key must come from a secret"},
-		{"masked", true, provider.ErrRemoteDenied, 1, provider.ErrRemoteDenied.Error() + ": [secret]  [secret]"},
+		{"masked", true, provider.ErrRemoteDenied, 1, provider.ErrRemoteDenied.Error() + ": [secret]     [secret]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
