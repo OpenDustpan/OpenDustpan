@@ -102,285 +102,26 @@ func RunKeyStore(t *testing.T, factory func(t *testing.T) KeyStoreHarness) {
 	}
 }
 
-//nolint:maintidx,cyclop,gocognit // One map of the cases of the suite, each case a short function.
 func keyStoreCases() map[string]func(t *testing.T, h KeyStoreHarness) {
 	return map[string]func(t *testing.T, h KeyStoreHarness){
-		"AddThenListNewestFirst": func(t *testing.T, h KeyStoreHarness) {
-			t.Helper()
-
-			a, b := wrapped(keyStoreStart()), wrapped(keyStoreStart().Add(time.Hour))
-			add(t, h.Store, a)
-			add(t, h.Store, b)
-
-			got := list(t, h.Store)
-			if !slices.Equal(ids(got), []string{b.ID, a.ID}) {
-				t.Fatalf("ListKeys = %v, want %v", ids(got), []string{b.ID, a.ID})
-			}
-
-			if !got[0].CreatedAt.Equal(b.CreatedAt) || !got[0].SealsFrom.Equal(b.SealsFrom) ||
-				got[0].WrapperID != b.WrapperID || !bytes.Equal(got[0].Ciphertext, b.Ciphertext) {
-				t.Fatalf("ListKeys[0] = %+v, want %+v", got[0], b)
-			}
-		},
-		"AddEndsTheSealOfTheEarlierNewestAtSealsFrom": func(t *testing.T, h KeyStoreHarness) {
-			t.Helper()
-
-			a, b := wrapped(keyStoreStart()), wrapped(keyStoreStart().Add(time.Hour))
-			add(t, h.Store, a)
-			add(t, h.Store, b)
-
-			got := list(t, h.Store)
-			if !got[0].SealsUntil.IsZero() || !got[1].SealsUntil.Equal(b.SealsFrom) {
-				t.Fatalf("SealsUntil = %v and %v, want zero and %v", got[0].SealsUntil, got[1].SealsUntil, b.SealsFrom)
-			}
-		},
-		"AddWithSealsFromBeforeTheCreationIsInvalid": func(t *testing.T, h KeyStoreHarness) {
-			t.Helper()
-
-			k := wrapped(keyStoreStart())
-			k.SealsFrom = k.CreatedAt.Add(-time.Millisecond)
-			wantIs(t, h.Store.AddKey(t.Context(), k, keyEntry(session.ActionKeyAdded, k.ID)), session.ErrInvalid)
-		},
-		"AddOfATakenIDIsAlreadyExists": func(t *testing.T, h KeyStoreHarness) {
-			t.Helper()
-
-			k := wrapped(keyStoreStart())
-			add(t, h.Store, k)
-			wantIs(t, h.Store.AddKey(t.Context(), k, keyEntry(session.ActionKeyAdded, k.ID)), session.ErrAlreadyExists)
-		},
-		"AddOfAnInvalidKeyIsInvalid": func(t *testing.T, h KeyStoreHarness) {
-			t.Helper()
-
-			for name, change := range map[string]func(k *session.WrappedKey){
-				"no ciphertext": func(k *session.WrappedKey) { k.Ciphertext = nil },
-				"no wrapper":    func(k *session.WrappedKey) { k.WrapperID = "" },
-				"no creation":   func(k *session.WrappedKey) { k.CreatedAt = time.Time{} },
-				"retired":       func(k *session.WrappedKey) { k.RetiredAt = keyStoreStart() },
-				"seals until":   func(k *session.WrappedKey) { k.SealsUntil = keyStoreStart().Add(time.Hour) },
-			} {
-				k := wrapped(keyStoreStart())
-				change(&k)
-
-				if err := h.Store.AddKey(t.Context(), k, keyEntry(session.ActionKeyAdded, k.ID)); !errors.Is(err,
-					session.ErrInvalid) {
-					t.Fatalf("%s: AddKey = %v, want %v", name, err, session.ErrInvalid)
-				}
-			}
-
-			if len(list(t, h.Store)) != 0 {
-				t.Fatal("an invalid key was stored")
-			}
-		},
-		"AddOfAnIDOutsideThePatternIsInvalid": func(t *testing.T, h KeyStoreHarness) {
-			t.Helper()
-
-			for _, id := range []string{"", "sk-AAAAAAAAAAAAAAAAAAAA", "sk-aaaa", "xx-aaaaaaaaaaaaaaaaaaaa", unknownID + "a"} {
-				k := wrapped(keyStoreStart())
-				k.ID = id
-				wantIs(
-					t,
-					h.Store.AddKey(t.Context(), k, keyEntry(session.ActionKeyAdded, unknownID)),
-					session.ErrInvalid,
-				)
-			}
-		},
-		"AnIDWithQuotesAndSemicolonsIsInvalid": func(t *testing.T, h KeyStoreHarness) {
-			t.Helper()
-
-			k := wrapped(keyStoreStart())
-			k.ID = "sk-a';drop table x;--aa"
-			wantIs(t, h.Store.AddKey(t.Context(), k, keyEntry(session.ActionKeyAdded, unknownID)), session.ErrInvalid)
-
-			wantIs(t, h.Store.RetireKeys(t.Context(), []string{k.ID}, keyStoreStart(),
-				keyEntry(session.ActionKeyRetired, unknownID)), session.ErrInvalid)
-
-			if len(list(t, h.Store)) != 0 {
-				t.Fatal("a key with a hostile ID was stored")
-			}
-		},
-		"AddWithABadAuditEntryChangesNothing": func(t *testing.T, h KeyStoreHarness) {
-			t.Helper()
-
-			k := wrapped(keyStoreStart())
-			wantIs(t, h.Store.AddKey(t.Context(), k, badEntry()), audit.ErrInvalidEntry)
-
-			if len(list(t, h.Store)) != 0 {
-				t.Fatal("an add with a bad entry stored the key")
-			}
-		},
-		"AddAppendsTheEntryInTheSameTransaction": func(t *testing.T, h KeyStoreHarness) {
-			t.Helper()
-
-			k := wrapped(keyStoreStart())
-			add(t, h.Store, k)
-
-			if !hasEntry(h.Entries(t), session.ActionKeyAdded, "session-key:"+k.ID) {
-				t.Fatalf("no entry %s of %s", session.ActionKeyAdded, k.ID)
-			}
-		},
-		"ListOmitsRetiredKeys": func(t *testing.T, h KeyStoreHarness) {
-			t.Helper()
-
-			a, b := wrapped(keyStoreStart()), wrapped(keyStoreStart().Add(time.Hour))
-			add(t, h.Store, a)
-			add(t, h.Store, b)
-			wantOK(t, h.Store.RetireKeys(t.Context(), []string{a.ID}, keyStoreStart().Add(2*time.Hour),
-				keyEntry(session.ActionKeyRetired, a.ID)))
-
-			if got := ids(list(t, h.Store)); !slices.Equal(got, []string{b.ID}) {
-				t.Fatalf("ListKeys = %v, want %v", got, []string{b.ID})
-			}
-
-			if !hasEntry(h.Entries(t), session.ActionKeyRetired, "session-key:"+a.ID) {
-				t.Fatal("the retire wrote no entry")
-			}
-		},
-		"RetireOfAnUnknownKeyIsNotFound": func(t *testing.T, h KeyStoreHarness) {
-			t.Helper()
-
-			add(t, h.Store, wrapped(keyStoreStart()))
-			wantIs(t, h.Store.RetireKeys(t.Context(), []string{unknownID}, keyStoreStart(),
-				keyEntry(session.ActionKeyRetired, unknownID)), session.ErrKeyNotFound)
-		},
-		"RetireOfARetiredKeyIsRetired": func(t *testing.T, h KeyStoreHarness) {
-			t.Helper()
-
-			a, b := wrapped(keyStoreStart()), wrapped(keyStoreStart().Add(time.Hour))
-			add(t, h.Store, a)
-			add(t, h.Store, b)
-
-			e := keyEntry(session.ActionKeyRetired, a.ID)
-			wantOK(t, h.Store.RetireKeys(t.Context(), []string{a.ID}, keyStoreStart(), e))
-			wantIs(t, h.Store.RetireKeys(t.Context(), []string{a.ID}, keyStoreStart(), e), session.ErrKeyRetired)
-		},
-		"RetireOfTheNewestKeyIsInvalid": func(t *testing.T, h KeyStoreHarness) {
-			t.Helper()
-
-			a, b := wrapped(keyStoreStart()), wrapped(keyStoreStart().Add(time.Hour))
-			add(t, h.Store, a)
-			add(t, h.Store, b)
-			wantIs(t, h.Store.RetireKeys(t.Context(), []string{b.ID}, keyStoreStart(),
-				keyEntry(session.ActionKeyRetired, b.ID)), session.ErrInvalid)
-		},
-		"RetireWithOneBadIDChangesNothing": func(t *testing.T, h KeyStoreHarness) {
-			t.Helper()
-
-			a, b, c := wrapped(
-				keyStoreStart(),
-			), wrapped(
-				keyStoreStart().Add(time.Hour),
-			), wrapped(
-				keyStoreStart().Add(2*time.Hour),
-			)
-			add(t, h.Store, a)
-			add(t, h.Store, b)
-			add(t, h.Store, c)
-			wantIs(t, h.Store.RetireKeys(t.Context(), []string{a.ID, unknownID}, keyStoreStart(),
-				keyEntry(session.ActionKeyRetired, a.ID)), session.ErrKeyNotFound)
-
-			if got := len(list(t, h.Store)); got != 3 {
-				t.Fatalf("ListKeys has %d keys after a failed retire, want 3", got)
-			}
-		},
-		"RetireWithABadAuditEntryChangesNothing": func(t *testing.T, h KeyStoreHarness) {
-			t.Helper()
-
-			a, b := wrapped(keyStoreStart()), wrapped(keyStoreStart().Add(time.Hour))
-			add(t, h.Store, a)
-			add(t, h.Store, b)
-			wantIs(
-				t,
-				h.Store.RetireKeys(t.Context(), []string{a.ID}, keyStoreStart(), badEntry()),
-				audit.ErrInvalidEntry,
-			)
-
-			if got := len(list(t, h.Store)); got != 2 {
-				t.Fatalf("ListKeys has %d keys after a failed retire, want 2", got)
-			}
-		},
-		"RetireThenAddKeepsTheRetiredVersionOutOfList": func(t *testing.T, h KeyStoreHarness) {
-			t.Helper()
-
-			a, b := wrapped(keyStoreStart()), wrapped(keyStoreStart().Add(time.Hour))
-			add(t, h.Store, a)
-			add(t, h.Store, b)
-			wantOK(t, h.Store.RetireKeys(t.Context(), []string{a.ID}, keyStoreStart().Add(2*time.Hour),
-				keyEntry(session.ActionKeyRetired, a.ID)))
-
-			c := wrapped(keyStoreStart().Add(3 * time.Hour))
-			add(t, h.Store, c)
-
-			got := list(t, h.Store)
-			if !slices.Equal(ids(got), []string{c.ID, b.ID}) {
-				t.Fatalf("ListKeys = %v, want %v", ids(got), []string{c.ID, b.ID})
-			}
-
-			if !got[1].SealsUntil.Equal(c.SealsFrom) || !got[0].SealsUntil.IsZero() {
-				t.Fatalf("SealsUntil = %v and %v", got[0].SealsUntil, got[1].SealsUntil)
-			}
-		},
-		"ConcurrentAddsKeepOneNewest": func(t *testing.T, h KeyStoreHarness) {
-			t.Helper()
-
-			var wg sync.WaitGroup
-
-			errs := make(chan error, 8)
-
-			for i := range 8 {
-				wg.Go(func() {
-					k := wrapped(keyStoreStart().Add(time.Duration(i%3) * time.Minute))
-					errs <- h.Store.AddKey(t.Context(), k, keyEntry(session.ActionKeyAdded, k.ID))
-				})
-			}
-
-			wg.Wait()
-			close(errs)
-
-			for err := range errs {
-				wantOK(t, err)
-			}
-
-			got := list(t, h.Store)
-			if len(got) != 8 {
-				t.Fatalf("ListKeys has %d keys, want 8", len(got))
-			}
-
-			var until time.Time
-
-			for i := range got {
-				k := &got[i]
-				want := until
-				if i == 0 || k.SealsFrom.Before(until) {
-					until = k.SealsFrom
-				}
-
-				if i == 0 {
-					want = time.Time{}
-				}
-
-				if !k.SealsUntil.Equal(want) {
-					t.Fatalf("key %d of %s: SealsUntil = %v, want %v", i, fmt.Sprint(ids(got)), k.SealsUntil, want)
-				}
-			}
-		},
-		"TheStoreKeepsOnlyWrappedKeys": func(t *testing.T, h KeyStoreHarness) {
-			t.Helper()
-
-			k := wrapped(keyStoreStart())
-			add(t, h.Store, k)
-
-			got := list(t, h.Store)
-			if !bytes.Equal(got[0].Ciphertext, k.Ciphertext) || got[0].WrapperID != k.WrapperID {
-				t.Fatal("the store changed the wrapped key")
-			}
-
-			entries := h.Entries(t)
-			for i := range entries {
-				if bytes.Contains(fmt.Appendf(nil, "%+v", entries[i]), k.Ciphertext) {
-					t.Fatal("an entry holds the wrapped key")
-				}
-			}
-		},
+		"AddThenListNewestFirst":                       keyStoreAddThenListNewestFirst,
+		"AddEndsTheSealOfTheEarlierNewestAtSealsFrom":  keyStoreAddEndsTheSealOfTheEarlierNewestAtSealsFrom,
+		"AddWithSealsFromBeforeTheCreationIsInvalid":   keyStoreAddWithSealsFromBeforeTheCreationIsInvalid,
+		"AddOfATakenIDIsAlreadyExists":                 keyStoreAddOfATakenIDIsAlreadyExists,
+		"AddOfAnInvalidKeyIsInvalid":                   keyStoreAddOfAnInvalidKeyIsInvalid,
+		"AddOfAnIDOutsideThePatternIsInvalid":          keyStoreAddOfAnIDOutsideThePatternIsInvalid,
+		"AnIDWithQuotesAndSemicolonsIsInvalid":         keyStoreAnIDWithQuotesAndSemicolonsIsInvalid,
+		"AddWithABadAuditEntryChangesNothing":          keyStoreAddWithABadAuditEntryChangesNothing,
+		"AddAppendsTheEntryInTheSameTransaction":       keyStoreAddAppendsTheEntryInTheSameTransaction,
+		"ListOmitsRetiredKeys":                         keyStoreListOmitsRetiredKeys,
+		"RetireOfAnUnknownKeyIsNotFound":               keyStoreRetireOfAnUnknownKeyIsNotFound,
+		"RetireOfARetiredKeyIsRetired":                 keyStoreRetireOfARetiredKeyIsRetired,
+		"RetireOfTheNewestKeyIsInvalid":                keyStoreRetireOfTheNewestKeyIsInvalid,
+		"RetireWithOneBadIDChangesNothing":             keyStoreRetireWithOneBadIDChangesNothing,
+		"RetireWithABadAuditEntryChangesNothing":       keyStoreRetireWithABadAuditEntryChangesNothing,
+		"RetireThenAddKeepsTheRetiredVersionOutOfList": keyStoreRetireThenAddKeepsTheRetiredVersionOutOfList,
+		"ConcurrentAddsKeepOneNewest":                  keyStoreConcurrentAddsKeepOneNewest,
+		"TheStoreKeepsOnlyWrappedKeys":                 keyStoreTheStoreKeepsOnlyWrappedKeys,
 	}
 }
 
@@ -399,4 +140,298 @@ func hasEntry(entries []audit.Entry, action, object string) bool {
 	}
 
 	return false
+}
+
+func keyStoreAddThenListNewestFirst(t *testing.T, h KeyStoreHarness) {
+	t.Helper()
+
+	a, b := wrapped(keyStoreStart()), wrapped(keyStoreStart().Add(time.Hour))
+	add(t, h.Store, a)
+	add(t, h.Store, b)
+
+	got := list(t, h.Store)
+	if !slices.Equal(ids(got), []string{b.ID, a.ID}) {
+		t.Fatalf("ListKeys = %v, want %v", ids(got), []string{b.ID, a.ID})
+	}
+
+	if !got[0].CreatedAt.Equal(b.CreatedAt) || !got[0].SealsFrom.Equal(b.SealsFrom) ||
+		got[0].WrapperID != b.WrapperID || !bytes.Equal(got[0].Ciphertext, b.Ciphertext) {
+		t.Fatalf("ListKeys[0] = %+v, want %+v", got[0], b)
+	}
+}
+
+func keyStoreAddEndsTheSealOfTheEarlierNewestAtSealsFrom(t *testing.T, h KeyStoreHarness) {
+	t.Helper()
+
+	a, b := wrapped(keyStoreStart()), wrapped(keyStoreStart().Add(time.Hour))
+	add(t, h.Store, a)
+	add(t, h.Store, b)
+
+	got := list(t, h.Store)
+	if !got[0].SealsUntil.IsZero() || !got[1].SealsUntil.Equal(b.SealsFrom) {
+		t.Fatalf("SealsUntil = %v and %v, want zero and %v", got[0].SealsUntil, got[1].SealsUntil, b.SealsFrom)
+	}
+}
+
+func keyStoreAddWithSealsFromBeforeTheCreationIsInvalid(t *testing.T, h KeyStoreHarness) {
+	t.Helper()
+
+	k := wrapped(keyStoreStart())
+	k.SealsFrom = k.CreatedAt.Add(-time.Millisecond)
+	wantIs(t, h.Store.AddKey(t.Context(), k, keyEntry(session.ActionKeyAdded, k.ID)), session.ErrInvalid)
+}
+
+func keyStoreAddOfATakenIDIsAlreadyExists(t *testing.T, h KeyStoreHarness) {
+	t.Helper()
+
+	k := wrapped(keyStoreStart())
+	add(t, h.Store, k)
+	wantIs(t, h.Store.AddKey(t.Context(), k, keyEntry(session.ActionKeyAdded, k.ID)), session.ErrAlreadyExists)
+}
+
+func keyStoreAddOfAnInvalidKeyIsInvalid(t *testing.T, h KeyStoreHarness) {
+	t.Helper()
+
+	for name, change := range map[string]func(k *session.WrappedKey){
+		"no ciphertext": func(k *session.WrappedKey) { k.Ciphertext = nil },
+		"no wrapper":    func(k *session.WrappedKey) { k.WrapperID = "" },
+		"no creation":   func(k *session.WrappedKey) { k.CreatedAt = time.Time{} },
+		"retired":       func(k *session.WrappedKey) { k.RetiredAt = keyStoreStart() },
+		"seals until":   func(k *session.WrappedKey) { k.SealsUntil = keyStoreStart().Add(time.Hour) },
+	} {
+		k := wrapped(keyStoreStart())
+		change(&k)
+
+		if err := h.Store.AddKey(t.Context(), k, keyEntry(session.ActionKeyAdded, k.ID)); !errors.Is(err,
+			session.ErrInvalid) {
+			t.Fatalf("%s: AddKey = %v, want %v", name, err, session.ErrInvalid)
+		}
+	}
+
+	if len(list(t, h.Store)) != 0 {
+		t.Fatal("an invalid key was stored")
+	}
+}
+
+func keyStoreAddOfAnIDOutsideThePatternIsInvalid(t *testing.T, h KeyStoreHarness) {
+	t.Helper()
+
+	for _, id := range []string{"", "sk-AAAAAAAAAAAAAAAAAAAA", "sk-aaaa", "xx-aaaaaaaaaaaaaaaaaaaa", unknownID + "a"} {
+		k := wrapped(keyStoreStart())
+		k.ID = id
+		wantIs(
+			t,
+			h.Store.AddKey(t.Context(), k, keyEntry(session.ActionKeyAdded, unknownID)),
+			session.ErrInvalid,
+		)
+	}
+}
+
+func keyStoreAnIDWithQuotesAndSemicolonsIsInvalid(t *testing.T, h KeyStoreHarness) {
+	t.Helper()
+
+	k := wrapped(keyStoreStart())
+	k.ID = "sk-a';drop table x;--aa"
+	wantIs(t, h.Store.AddKey(t.Context(), k, keyEntry(session.ActionKeyAdded, unknownID)), session.ErrInvalid)
+
+	wantIs(t, h.Store.RetireKeys(t.Context(), []string{k.ID}, keyStoreStart(),
+		keyEntry(session.ActionKeyRetired, unknownID)), session.ErrInvalid)
+
+	if len(list(t, h.Store)) != 0 {
+		t.Fatal("a key with a hostile ID was stored")
+	}
+}
+
+func keyStoreAddWithABadAuditEntryChangesNothing(t *testing.T, h KeyStoreHarness) {
+	t.Helper()
+
+	k := wrapped(keyStoreStart())
+	wantIs(t, h.Store.AddKey(t.Context(), k, badEntry()), audit.ErrInvalidEntry)
+
+	if len(list(t, h.Store)) != 0 {
+		t.Fatal("an add with a bad entry stored the key")
+	}
+}
+
+func keyStoreAddAppendsTheEntryInTheSameTransaction(t *testing.T, h KeyStoreHarness) {
+	t.Helper()
+
+	k := wrapped(keyStoreStart())
+	add(t, h.Store, k)
+
+	if !hasEntry(h.Entries(t), session.ActionKeyAdded, "session-key:"+k.ID) {
+		t.Fatalf("no entry %s of %s", session.ActionKeyAdded, k.ID)
+	}
+}
+
+func keyStoreListOmitsRetiredKeys(t *testing.T, h KeyStoreHarness) {
+	t.Helper()
+
+	a, b := wrapped(keyStoreStart()), wrapped(keyStoreStart().Add(time.Hour))
+	add(t, h.Store, a)
+	add(t, h.Store, b)
+	wantOK(t, h.Store.RetireKeys(t.Context(), []string{a.ID}, keyStoreStart().Add(2*time.Hour),
+		keyEntry(session.ActionKeyRetired, a.ID)))
+
+	if got := ids(list(t, h.Store)); !slices.Equal(got, []string{b.ID}) {
+		t.Fatalf("ListKeys = %v, want %v", got, []string{b.ID})
+	}
+
+	if !hasEntry(h.Entries(t), session.ActionKeyRetired, "session-key:"+a.ID) {
+		t.Fatal("the retire wrote no entry")
+	}
+}
+
+func keyStoreRetireOfAnUnknownKeyIsNotFound(t *testing.T, h KeyStoreHarness) {
+	t.Helper()
+
+	add(t, h.Store, wrapped(keyStoreStart()))
+	wantIs(t, h.Store.RetireKeys(t.Context(), []string{unknownID}, keyStoreStart(),
+		keyEntry(session.ActionKeyRetired, unknownID)), session.ErrKeyNotFound)
+}
+
+func keyStoreRetireOfARetiredKeyIsRetired(t *testing.T, h KeyStoreHarness) {
+	t.Helper()
+
+	a, b := wrapped(keyStoreStart()), wrapped(keyStoreStart().Add(time.Hour))
+	add(t, h.Store, a)
+	add(t, h.Store, b)
+
+	e := keyEntry(session.ActionKeyRetired, a.ID)
+	wantOK(t, h.Store.RetireKeys(t.Context(), []string{a.ID}, keyStoreStart(), e))
+	wantIs(t, h.Store.RetireKeys(t.Context(), []string{a.ID}, keyStoreStart(), e), session.ErrKeyRetired)
+}
+
+func keyStoreRetireOfTheNewestKeyIsInvalid(t *testing.T, h KeyStoreHarness) {
+	t.Helper()
+
+	a, b := wrapped(keyStoreStart()), wrapped(keyStoreStart().Add(time.Hour))
+	add(t, h.Store, a)
+	add(t, h.Store, b)
+	wantIs(t, h.Store.RetireKeys(t.Context(), []string{b.ID}, keyStoreStart(),
+		keyEntry(session.ActionKeyRetired, b.ID)), session.ErrInvalid)
+}
+
+func keyStoreRetireWithOneBadIDChangesNothing(t *testing.T, h KeyStoreHarness) {
+	t.Helper()
+
+	a, b, c := wrapped(
+		keyStoreStart(),
+	), wrapped(
+		keyStoreStart().Add(time.Hour),
+	), wrapped(
+		keyStoreStart().Add(2*time.Hour),
+	)
+	add(t, h.Store, a)
+	add(t, h.Store, b)
+	add(t, h.Store, c)
+	wantIs(t, h.Store.RetireKeys(t.Context(), []string{a.ID, unknownID}, keyStoreStart(),
+		keyEntry(session.ActionKeyRetired, a.ID)), session.ErrKeyNotFound)
+
+	if got := len(list(t, h.Store)); got != 3 {
+		t.Fatalf("ListKeys has %d keys after a failed retire, want 3", got)
+	}
+}
+
+func keyStoreRetireWithABadAuditEntryChangesNothing(t *testing.T, h KeyStoreHarness) {
+	t.Helper()
+
+	a, b := wrapped(keyStoreStart()), wrapped(keyStoreStart().Add(time.Hour))
+	add(t, h.Store, a)
+	add(t, h.Store, b)
+	wantIs(
+		t,
+		h.Store.RetireKeys(t.Context(), []string{a.ID}, keyStoreStart(), badEntry()),
+		audit.ErrInvalidEntry,
+	)
+
+	if got := len(list(t, h.Store)); got != 2 {
+		t.Fatalf("ListKeys has %d keys after a failed retire, want 2", got)
+	}
+}
+
+func keyStoreRetireThenAddKeepsTheRetiredVersionOutOfList(t *testing.T, h KeyStoreHarness) {
+	t.Helper()
+
+	a, b := wrapped(keyStoreStart()), wrapped(keyStoreStart().Add(time.Hour))
+	add(t, h.Store, a)
+	add(t, h.Store, b)
+	wantOK(t, h.Store.RetireKeys(t.Context(), []string{a.ID}, keyStoreStart().Add(2*time.Hour),
+		keyEntry(session.ActionKeyRetired, a.ID)))
+
+	c := wrapped(keyStoreStart().Add(3 * time.Hour))
+	add(t, h.Store, c)
+
+	got := list(t, h.Store)
+	if !slices.Equal(ids(got), []string{c.ID, b.ID}) {
+		t.Fatalf("ListKeys = %v, want %v", ids(got), []string{c.ID, b.ID})
+	}
+
+	if !got[1].SealsUntil.Equal(c.SealsFrom) || !got[0].SealsUntil.IsZero() {
+		t.Fatalf("SealsUntil = %v and %v", got[0].SealsUntil, got[1].SealsUntil)
+	}
+}
+
+func keyStoreConcurrentAddsKeepOneNewest(t *testing.T, h KeyStoreHarness) {
+	t.Helper()
+
+	var wg sync.WaitGroup
+
+	errs := make(chan error, 8)
+
+	for i := range 8 {
+		wg.Go(func() {
+			k := wrapped(keyStoreStart().Add(time.Duration(i%3) * time.Minute))
+			errs <- h.Store.AddKey(t.Context(), k, keyEntry(session.ActionKeyAdded, k.ID))
+		})
+	}
+
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		wantOK(t, err)
+	}
+
+	got := list(t, h.Store)
+	if len(got) != 8 {
+		t.Fatalf("ListKeys has %d keys, want 8", len(got))
+	}
+
+	var until time.Time
+
+	for i := range got {
+		k := &got[i]
+		want := until
+		if i == 0 || k.SealsFrom.Before(until) {
+			until = k.SealsFrom
+		}
+
+		if i == 0 {
+			want = time.Time{}
+		}
+
+		if !k.SealsUntil.Equal(want) {
+			t.Fatalf("key %d of %s: SealsUntil = %v, want %v", i, fmt.Sprint(ids(got)), k.SealsUntil, want)
+		}
+	}
+}
+
+func keyStoreTheStoreKeepsOnlyWrappedKeys(t *testing.T, h KeyStoreHarness) {
+	t.Helper()
+
+	k := wrapped(keyStoreStart())
+	add(t, h.Store, k)
+
+	got := list(t, h.Store)
+	if !bytes.Equal(got[0].Ciphertext, k.Ciphertext) || got[0].WrapperID != k.WrapperID {
+		t.Fatal("the store changed the wrapped key")
+	}
+
+	entries := h.Entries(t)
+	for i := range entries {
+		if bytes.Contains(fmt.Appendf(nil, "%+v", entries[i]), k.Ciphertext) {
+			t.Fatal("an entry holds the wrapped key")
+		}
+	}
 }

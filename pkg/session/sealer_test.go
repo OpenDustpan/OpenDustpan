@@ -66,7 +66,7 @@ func TestSealer(t *testing.T) {
 		}, want: session.ErrCookieOpen},
 		"MAC token in the cookie form": {raw: func(t *testing.T, h sessiontest.RingHarness, _ string) string {
 			t.Helper()
-			k, err := h.Ring.PurposeKeys().SigningKey(t.Context(), session.PurposePluginDownloadURL)
+			k, err := h.Ring.PurposeKeys().SigningKey(t.Context(), session.PurposePluginDownloadURL())
 			ok(t, err)
 
 			p := []byte(`{"claims":{},"issuedAt":1,"expiresAt":99999999999999}`)

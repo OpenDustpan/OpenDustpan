@@ -243,214 +243,20 @@ func sealerRoundTripCases() map[string]func(t *testing.T, h RingHarness) {
 	}
 }
 
-//nolint:cyclop,gocognit // One map of the cases of the suite, each case a short function.
 func sealerRotationCases() map[string]func(t *testing.T, h RingHarness) {
 	return map[string]func(t *testing.T, h RingHarness){
-		"SealUsesTheNewestKey": func(t *testing.T, h RingHarness) {
-			t.Helper()
-
-			id := h.Rotate(t, false)
-			h.Advance(t, session.KeySealDelay)
-
-			v, err := h.Ring.Sealer().SealAccess(t.Context(), sampleAccess(h.Clock.Now()))
-			wantOK(t, err)
-
-			if keyIDOf(v) != id {
-				t.Fatalf("seal key ID = %s, want the newest %s", keyIDOf(v), id)
-			}
-		},
-		"AnOlderKeyThatIsNotRetiredOpens": func(t *testing.T, h RingHarness) {
-			t.Helper()
-
-			v, err := h.Ring.Sealer().SealRefresh(t.Context(), session.RefreshClaims{
-				Claims: sampleClaims(h.Clock.Now()), KeyID: "",
-			})
-			wantOK(t, err)
-
-			h.Rotate(t, false)
-			h.Advance(t, session.KeySealDelay)
-
-			_, err = h.Ring.Sealer().OpenRefresh(t.Context(), v)
-			wantOK(t, err)
-		},
-		"ARetiredKeyIsUnknown": func(t *testing.T, h RingHarness) {
-			t.Helper()
-
-			v, err := h.Ring.Sealer().SealRefresh(t.Context(), session.RefreshClaims{
-				Claims: sampleClaims(h.Clock.Now()), KeyID: "",
-			})
-			wantOK(t, err)
-
-			h.Rotate(t, true)
-
-			_, err = h.Ring.Sealer().OpenRefresh(t.Context(), v)
-			wantIs(t, err, session.ErrCookieKeyUnknown)
-		},
-		"AnUnknownKeyIsUnknown": func(t *testing.T, h RingHarness) {
-			t.Helper()
-
-			_, err := h.Ring.Sealer().OpenRefresh(t.Context(), fakeValue(unknownID))
-			wantIs(t, err, session.ErrCookieKeyUnknown)
-		},
-		"AVersionBeforeItsSealsFromOpensButDoesNotSeal": func(t *testing.T, h RingHarness) {
-			t.Helper()
-
-			old := h.NewestID(t)
-			id := h.Rotate(t, false)
-
-			v, err := h.Ring.Sealer().SealAccess(t.Context(), sampleAccess(h.Clock.Now()))
-			wantOK(t, err)
-
-			if keyIDOf(v) != old {
-				t.Fatalf("seal key ID = %s before the SealsFrom of %s, want %s", keyIDOf(v), id, old)
-			}
-
-			ahead := NewClock(h.Clock.Now().Add(session.KeySealDelay))
-			replica := h.NewReplica(t, ahead, 0)
-
-			nv, err := replica.Sealer().SealAccess(t.Context(), sampleAccess(ahead.Now()))
-			wantOK(t, err)
-
-			if keyIDOf(nv) != id {
-				t.Fatalf("replica seal key ID = %s, want %s", keyIDOf(nv), id)
-			}
-
-			_, err = h.Ring.Sealer().OpenAccess(t.Context(), nv, h.Clock.Now())
-			wantOK(t, err)
-		},
-		"AVersionSealsFromItsSealsFrom": func(t *testing.T, h RingHarness) {
-			t.Helper()
-
-			id := h.Rotate(t, false)
-			h.Advance(t, session.KeySealDelay-time.Millisecond)
-
-			v, err := sealNow(t, h)
-			wantOK(t, err)
-
-			if keyIDOf(v) == id {
-				t.Fatal("the new version sealed before its SealsFrom")
-			}
-
-			h.Advance(t, time.Millisecond)
-
-			v, err = sealNow(t, h)
-			wantOK(t, err)
-
-			if keyIDOf(v) != id {
-				t.Fatalf("seal key ID = %s at the SealsFrom, want %s", keyIDOf(v), id)
-			}
-		},
-		"ARetiredVersionStopsOpeningWithinOneReloadInterval": func(t *testing.T, h RingHarness) {
-			t.Helper()
-
-			clock := NewClock(h.Clock.Now())
-			replica := h.NewReplica(t, clock, 0)
-
-			v, err := replica.Sealer().SealRefresh(t.Context(), session.RefreshClaims{
-				Claims: sampleClaims(clock.Now()), KeyID: "",
-			})
-			wantOK(t, err)
-
-			h.Rotate(t, true)
-
-			clock.Advance(session.KeyReloadInterval)
-			wantOK(t, replica.Reload(t.Context()))
-
-			_, err = replica.Sealer().OpenRefresh(t.Context(), v)
-			wantIs(t, err, session.ErrCookieKeyUnknown)
-		},
-		"AnUnknownKeyIDOfTheRightFormReloadsTheRingOnce": func(t *testing.T, h RingHarness) {
-			t.Helper()
-
-			before := h.Store.Lists()
-
-			_, err := h.Ring.Sealer().OpenRefresh(t.Context(), fakeValue(unknownID))
-			wantIs(t, err, session.ErrCookieKeyUnknown)
-
-			_, err = h.Ring.Sealer().OpenRefresh(t.Context(), fakeValue(unknownID))
-			wantIs(t, err, session.ErrCookieKeyUnknown)
-
-			if got := h.Store.Lists() - before; got != 1 {
-				t.Fatalf("lists = %d, want 1", got)
-			}
-		},
-		"OnDemandReloadsAreAtMostOneEach10Seconds": func(t *testing.T, h RingHarness) {
-			t.Helper()
-
-			before := h.Store.Lists()
-
-			for i := range 100 {
-				h.Clock.Advance(session.KeyOnDemandReloadEvery / 100)
-
-				_, err := h.Ring.Sealer().OpenRefresh(t.Context(), fakeValue(fmt.Sprintf("sk-%020d", i)))
-				wantIs(t, err, session.ErrCookieKeyUnknown)
-			}
-
-			if got := h.Store.Lists() - before; got != 1 {
-				t.Fatalf("lists in 10 seconds = %d, want 1", got)
-			}
-
-			h.Clock.Advance(session.KeyOnDemandReloadEvery)
-
-			_, err := h.Ring.Sealer().OpenRefresh(t.Context(), fakeValue(unknownID))
-			wantIs(t, err, session.ErrCookieKeyUnknown)
-
-			if got := h.Store.Lists() - before; got != 2 {
-				t.Fatalf("lists after 10 more seconds = %d, want 2", got)
-			}
-		},
-		"ASealCountOverTheLimitAddsAVersion": func(t *testing.T, h RingHarness) {
-			t.Helper()
-
-			replica := h.NewReplica(t, h.Clock, 3)
-			old := h.NewestID(t)
-
-			for range 4 {
-				_, err := replica.Sealer().SealAccess(t.Context(), sampleAccess(h.Clock.Now()))
-				wantOK(t, err)
-			}
-
-			wantOK(t, replica.Reload(t.Context()))
-
-			if id := h.NewestID(t); id == old {
-				t.Fatal("no version after the seal count passed its limit")
-			}
-
-			if got := lastCause(h.Store); got != string(session.KeyCauseSealCount) {
-				t.Fatalf("cause = %q, want %q", got, session.KeyCauseSealCount)
-			}
-		},
-		"AVersionThatDoesNotUnwrapStopsTheStart": func(t *testing.T, h RingHarness) {
-			t.Helper()
-
-			bad := NewMemKeyStore()
-			bad.Put(session.WrappedKey{
-				CreatedAt: h.Clock.Now(), SealsFrom: h.Clock.Now(), SealsUntil: time.Time{}, RetiredAt: time.Time{},
-				ID: unknownID, WrapperID: "builtin-other", Ciphertext: make([]byte, 60),
-			})
-
-			_, err := session.NewRing(t.Context(), session.RingConfig{
-				Store: bad, Wrapper: h.Wrapper, Clock: h.Clock.Now,
-				Setting: defaultSetting, Logger: discardLogger(), SealCountLimit: 0,
-			})
-			wantIs(t, err, session.ErrKeyUnwrap)
-
-			if !strings.Contains(err.Error(), unknownID) || !strings.Contains(err.Error(), "builtin-other") {
-				t.Fatalf("error %q does not name the key ID and the wrapper ID", err)
-			}
-		},
-		"TheKeyRingIsReachableOnlyThroughTheSealer": func(t *testing.T, h RingHarness) {
-			t.Helper()
-
-			noBytesInAPI(t, reflect.TypeOf(h.Ring))
-			noBytesInAPI(t, reflect.TypeOf(h.Ring.Sealer()))
-			noBytesInAPI(t, reflect.TypeOf(h.Ring.StateSealer()))
-
-			out := fmt.Sprintf("%v %+v %#v %s %x %d", h.Ring, h.Ring, h.Ring, h.Ring, h.Ring, h.Ring)
-			if out != strings.Repeat("session key ring ", 5)+"session key ring" {
-				t.Fatalf("the ring formats as %q", out)
-			}
-		},
+		"SealUsesTheNewestKey":                               sealerSealUsesTheNewestKey,
+		"AnOlderKeyThatIsNotRetiredOpens":                    sealerAnOlderKeyThatIsNotRetiredOpens,
+		"ARetiredKeyIsUnknown":                               sealerARetiredKeyIsUnknown,
+		"AnUnknownKeyIsUnknown":                              sealerAnUnknownKeyIsUnknown,
+		"AVersionBeforeItsSealsFromOpensButDoesNotSeal":      sealerAVersionBeforeItsSealsFromOpensButDoesNotSeal,
+		"AVersionSealsFromItsSealsFrom":                      sealerAVersionSealsFromItsSealsFrom,
+		"ARetiredVersionStopsOpeningWithinOneReloadInterval": sealerARetiredVersionStopsOpeningWithinOneReloadInterval,
+		"AnUnknownKeyIDOfTheRightFormReloadsTheRingOnce":     sealerAnUnknownKeyIDOfTheRightFormReloadsTheRingOnce,
+		"OnDemandReloadsAreAtMostOneEach10Seconds":           sealerOnDemandReloadsAreAtMostOneEach10Seconds,
+		"ASealCountOverTheLimitAddsAVersion":                 sealerASealCountOverTheLimitAddsAVersion,
+		"AVersionThatDoesNotUnwrapStopsTheStart":             sealerAVersionThatDoesNotUnwrapStopsTheStart,
+		"TheKeyRingIsReachableOnlyThroughTheSealer":          sealerTheKeyRingIsReachableOnlyThroughTheSealer,
 	}
 }
 
@@ -717,7 +523,7 @@ func wantOpenRefused(t *testing.T, err error) {
 func macTokenInCookieForm(t *testing.T, h RingHarness) string {
 	t.Helper()
 
-	k, err := h.Ring.PurposeKeys().SigningKey(t.Context(), session.PurposePluginDownloadURL)
+	k, err := h.Ring.PurposeKeys().SigningKey(t.Context(), session.PurposePluginDownloadURL())
 	wantOK(t, err)
 
 	payload := []byte(`{"claims":{},"issuedAt":1,"expiresAt":99999999999999}`)
@@ -769,4 +575,221 @@ func lastCause(s *MemKeyStore) string {
 	}
 
 	return ""
+}
+
+func sealerSealUsesTheNewestKey(t *testing.T, h RingHarness) {
+	t.Helper()
+
+	id := h.Rotate(t, false)
+	h.Advance(t, session.KeySealDelay)
+
+	v, err := h.Ring.Sealer().SealAccess(t.Context(), sampleAccess(h.Clock.Now()))
+	wantOK(t, err)
+
+	if keyIDOf(v) != id {
+		t.Fatalf("seal key ID = %s, want the newest %s", keyIDOf(v), id)
+	}
+}
+
+func sealerAnOlderKeyThatIsNotRetiredOpens(t *testing.T, h RingHarness) {
+	t.Helper()
+
+	v, err := h.Ring.Sealer().SealRefresh(t.Context(), session.RefreshClaims{
+		Claims: sampleClaims(h.Clock.Now()), KeyID: "",
+	})
+	wantOK(t, err)
+
+	h.Rotate(t, false)
+	h.Advance(t, session.KeySealDelay)
+
+	_, err = h.Ring.Sealer().OpenRefresh(t.Context(), v)
+	wantOK(t, err)
+}
+
+func sealerARetiredKeyIsUnknown(t *testing.T, h RingHarness) {
+	t.Helper()
+
+	v, err := h.Ring.Sealer().SealRefresh(t.Context(), session.RefreshClaims{
+		Claims: sampleClaims(h.Clock.Now()), KeyID: "",
+	})
+	wantOK(t, err)
+
+	h.Rotate(t, true)
+
+	_, err = h.Ring.Sealer().OpenRefresh(t.Context(), v)
+	wantIs(t, err, session.ErrCookieKeyUnknown)
+}
+
+func sealerAnUnknownKeyIsUnknown(t *testing.T, h RingHarness) {
+	t.Helper()
+
+	_, err := h.Ring.Sealer().OpenRefresh(t.Context(), fakeValue(unknownID))
+	wantIs(t, err, session.ErrCookieKeyUnknown)
+}
+
+func sealerAVersionBeforeItsSealsFromOpensButDoesNotSeal(t *testing.T, h RingHarness) {
+	t.Helper()
+
+	old := h.NewestID(t)
+	id := h.Rotate(t, false)
+
+	v, err := h.Ring.Sealer().SealAccess(t.Context(), sampleAccess(h.Clock.Now()))
+	wantOK(t, err)
+
+	if keyIDOf(v) != old {
+		t.Fatalf("seal key ID = %s before the SealsFrom of %s, want %s", keyIDOf(v), id, old)
+	}
+
+	ahead := NewClock(h.Clock.Now().Add(session.KeySealDelay))
+	replica := h.NewReplica(t, ahead, 0)
+
+	nv, err := replica.Sealer().SealAccess(t.Context(), sampleAccess(ahead.Now()))
+	wantOK(t, err)
+
+	if keyIDOf(nv) != id {
+		t.Fatalf("replica seal key ID = %s, want %s", keyIDOf(nv), id)
+	}
+
+	_, err = h.Ring.Sealer().OpenAccess(t.Context(), nv, h.Clock.Now())
+	wantOK(t, err)
+}
+
+func sealerAVersionSealsFromItsSealsFrom(t *testing.T, h RingHarness) {
+	t.Helper()
+
+	id := h.Rotate(t, false)
+	h.Advance(t, session.KeySealDelay-time.Millisecond)
+
+	v, err := sealNow(t, h)
+	wantOK(t, err)
+
+	if keyIDOf(v) == id {
+		t.Fatal("the new version sealed before its SealsFrom")
+	}
+
+	h.Advance(t, time.Millisecond)
+
+	v, err = sealNow(t, h)
+	wantOK(t, err)
+
+	if keyIDOf(v) != id {
+		t.Fatalf("seal key ID = %s at the SealsFrom, want %s", keyIDOf(v), id)
+	}
+}
+
+func sealerARetiredVersionStopsOpeningWithinOneReloadInterval(t *testing.T, h RingHarness) {
+	t.Helper()
+
+	clock := NewClock(h.Clock.Now())
+	replica := h.NewReplica(t, clock, 0)
+
+	v, err := replica.Sealer().SealRefresh(t.Context(), session.RefreshClaims{
+		Claims: sampleClaims(clock.Now()), KeyID: "",
+	})
+	wantOK(t, err)
+
+	h.Rotate(t, true)
+
+	clock.Advance(session.KeyReloadInterval)
+	wantOK(t, replica.Reload(t.Context()))
+
+	_, err = replica.Sealer().OpenRefresh(t.Context(), v)
+	wantIs(t, err, session.ErrCookieKeyUnknown)
+}
+
+func sealerAnUnknownKeyIDOfTheRightFormReloadsTheRingOnce(t *testing.T, h RingHarness) {
+	t.Helper()
+
+	before := h.Store.Lists()
+
+	_, err := h.Ring.Sealer().OpenRefresh(t.Context(), fakeValue(unknownID))
+	wantIs(t, err, session.ErrCookieKeyUnknown)
+
+	_, err = h.Ring.Sealer().OpenRefresh(t.Context(), fakeValue(unknownID))
+	wantIs(t, err, session.ErrCookieKeyUnknown)
+
+	if got := h.Store.Lists() - before; got != 1 {
+		t.Fatalf("lists = %d, want 1", got)
+	}
+}
+
+func sealerOnDemandReloadsAreAtMostOneEach10Seconds(t *testing.T, h RingHarness) {
+	t.Helper()
+
+	before := h.Store.Lists()
+
+	for i := range 100 {
+		h.Clock.Advance(session.KeyOnDemandReloadEvery / 100)
+
+		_, err := h.Ring.Sealer().OpenRefresh(t.Context(), fakeValue(fmt.Sprintf("sk-%020d", i)))
+		wantIs(t, err, session.ErrCookieKeyUnknown)
+	}
+
+	if got := h.Store.Lists() - before; got != 1 {
+		t.Fatalf("lists in 10 seconds = %d, want 1", got)
+	}
+
+	h.Clock.Advance(session.KeyOnDemandReloadEvery)
+
+	_, err := h.Ring.Sealer().OpenRefresh(t.Context(), fakeValue(unknownID))
+	wantIs(t, err, session.ErrCookieKeyUnknown)
+
+	if got := h.Store.Lists() - before; got != 2 {
+		t.Fatalf("lists after 10 more seconds = %d, want 2", got)
+	}
+}
+
+func sealerASealCountOverTheLimitAddsAVersion(t *testing.T, h RingHarness) {
+	t.Helper()
+
+	replica := h.NewReplica(t, h.Clock, 3)
+	old := h.NewestID(t)
+
+	for range 4 {
+		_, err := replica.Sealer().SealAccess(t.Context(), sampleAccess(h.Clock.Now()))
+		wantOK(t, err)
+	}
+
+	wantOK(t, replica.Reload(t.Context()))
+
+	if id := h.NewestID(t); id == old {
+		t.Fatal("no version after the seal count passed its limit")
+	}
+
+	if got := lastCause(h.Store); got != string(session.KeyCauseSealCount) {
+		t.Fatalf("cause = %q, want %q", got, session.KeyCauseSealCount)
+	}
+}
+
+func sealerAVersionThatDoesNotUnwrapStopsTheStart(t *testing.T, h RingHarness) {
+	t.Helper()
+
+	bad := NewMemKeyStore()
+	bad.Put(session.WrappedKey{
+		CreatedAt: h.Clock.Now(), SealsFrom: h.Clock.Now(), SealsUntil: time.Time{}, RetiredAt: time.Time{},
+		ID: unknownID, WrapperID: "builtin-other", Ciphertext: make([]byte, 60),
+	})
+
+	_, err := session.NewRing(t.Context(), session.RingConfig{
+		Store: bad, Wrapper: h.Wrapper, Clock: h.Clock.Now,
+		Setting: defaultSetting, Logger: discardLogger(), SealCountLimit: 0,
+	})
+	wantIs(t, err, session.ErrKeyUnwrap)
+
+	if !strings.Contains(err.Error(), unknownID) || !strings.Contains(err.Error(), "builtin-other") {
+		t.Fatalf("error %q does not name the key ID and the wrapper ID", err)
+	}
+}
+
+func sealerTheKeyRingIsReachableOnlyThroughTheSealer(t *testing.T, h RingHarness) {
+	t.Helper()
+
+	noBytesInAPI(t, reflect.TypeOf(h.Ring))
+	noBytesInAPI(t, reflect.TypeOf(h.Ring.Sealer()))
+	noBytesInAPI(t, reflect.TypeOf(h.Ring.StateSealer()))
+
+	out := fmt.Sprintf("%v %+v %#v %s %x %d", h.Ring, h.Ring, h.Ring, h.Ring, h.Ring, h.Ring)
+	if out != strings.Repeat("session key ring ", 5)+"session key ring" {
+		t.Fatalf("the ring formats as %q", out)
+	}
 }

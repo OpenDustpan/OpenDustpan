@@ -985,6 +985,9 @@ pkg/session: RequestMethod is not reachable
 pkg/session: Restriction is not reachable
 pkg/session: Ring is not reachable
 pkg/session: RingConfig is not reachable
+pkg/session: RingPurposeKeys is not reachable
+pkg/session: RingSealer is not reachable
+pkg/session: RingStateSealer is not reachable
 pkg/session: RingStatus is not reachable
 pkg/session: RotateRequest is not reachable
 pkg/session: Rotation is not reachable

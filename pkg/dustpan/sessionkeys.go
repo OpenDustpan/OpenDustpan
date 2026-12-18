@@ -2,6 +2,7 @@ package dustpan
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	serverapi "opendustpan.org/opendustpan/internal/api/server"
@@ -9,13 +10,19 @@ import (
 	"opendustpan.org/opendustpan/pkg/setting"
 )
 
+// errNoSessionKeys reports a store that keeps no session keys: the server
+// mounts no ring and no console sign-in.
+var errNoSessionKeys = errors.New("the store keeps no session keys")
+
 // newSessionRing builds the session key ring of the store, or returns nil for
 // a store that keeps no session keys. The start-up step loadSessionKeys loads
 // it, and the ring refuses each seal and each open until then.
 func newSessionRing(cfg *settings) (*session.Ring, error) {
+	// A store with no session keys gives a nil ring and the error
+	// errNoSessionKeys, which the caller reads as no ring.
 	keys, ok := cfg.namespaceStore.(session.KeyStore)
 	if !ok {
-		return nil, nil //nolint:nilnil // A store with no session keys mounts no ring.
+		return nil, errNoSessionKeys
 	}
 
 	ring, err := session.BuildRing(session.RingConfig{
@@ -83,7 +90,7 @@ func newConsoleParts(cfg *settings, svc services, early earlyParts) (consolePart
 	none := consoleParts{ring: nil, policies: nil, signIn: nil}
 
 	ring, err := newSessionRing(cfg)
-	if err != nil {
+	if err != nil && !errors.Is(err, errNoSessionKeys) {
 		return none, err
 	}
 

@@ -146,161 +146,20 @@ func RunStateSealer(t *testing.T, factory func(t *testing.T) RingHarness) {
 	}
 }
 
-//nolint:cyclop,gocognit // One map of the cases of the suite, each case a short function.
 func stateSealerCases() map[string]func(t *testing.T, h RingHarness) {
 	return map[string]func(t *testing.T, h RingHarness){
-		"NonceRoundTrip": func(t *testing.T, h RingHarness) {
-			t.Helper()
-
-			now := ms(h.Clock.Now())
-
-			v, err := h.Ring.StateSealer().SealNonce(t.Context(), now)
-			wantOK(t, err)
-
-			got, err := h.Ring.StateSealer().OpenNonce(t.Context(), v, now)
-			wantOK(t, err)
-
-			if !got.Equal(now) {
-				t.Fatalf("OpenNonce = %v, want %v", got, now)
-			}
-		},
-		"ANonceOlderThanTheWindowIsStale": func(t *testing.T, h RingHarness) {
-			t.Helper()
-
-			now := ms(h.Clock.Now())
-
-			v, err := h.Ring.StateSealer().SealNonce(t.Context(), now)
-			wantOK(t, err)
-
-			_, err = h.Ring.StateSealer().OpenNonce(t.Context(), v, now.Add(session.NonceWindow))
-			wantOK(t, err)
-
-			_, err = h.Ring.StateSealer().OpenNonce(t.Context(), v, now.Add(session.NonceWindow+time.Millisecond))
-			wantIs(t, err, session.ErrNonceStale)
-		},
-		"ANonceUpTo5SecondsAheadOpens": func(t *testing.T, h RingHarness) {
-			t.Helper()
-
-			now := ms(h.Clock.Now())
-
-			v, err := h.Ring.StateSealer().SealNonce(t.Context(), now.Add(session.NonceFutureTolerance))
-			wantOK(t, err)
-
-			_, err = h.Ring.StateSealer().OpenNonce(t.Context(), v, now)
-			wantOK(t, err)
-		},
-		"ANonceMoreThan5SecondsAheadIsStale": func(t *testing.T, h RingHarness) {
-			t.Helper()
-
-			now := ms(h.Clock.Now())
-
-			v, err := h.Ring.StateSealer().SealNonce(t.Context(),
-				now.Add(session.NonceFutureTolerance+time.Millisecond))
-			wantOK(t, err)
-
-			_, err = h.Ring.StateSealer().OpenNonce(t.Context(), v, now)
-			wantIs(t, err, session.ErrNonceStale)
-		},
-		"SignInRequestRoundTrip": func(t *testing.T, h RingHarness) {
-			t.Helper()
-
-			in := sampleRequest(h.Clock.Now())
-
-			v, err := h.Ring.StateSealer().SealRequest(t.Context(), in)
-			wantOK(t, err)
-
-			got, err := h.Ring.StateSealer().OpenRequest(t.Context(), v, h.Clock.Now())
-			wantOK(t, err)
-
-			if !reflect.DeepEqual(got, in) {
-				t.Fatalf("OpenRequest = %+v, want %+v", got, in)
-			}
-		},
-		"PendingRoundTrip": func(t *testing.T, h RingHarness) {
-			t.Helper()
-
-			in := samplePending(h.Clock.Now())
-
-			v, err := h.Ring.StateSealer().SealPending(t.Context(), in)
-			wantOK(t, err)
-
-			got, err := h.Ring.StateSealer().OpenPending(t.Context(), v, h.Clock.Now())
-			wantOK(t, err)
-
-			if !reflect.DeepEqual(got, in) {
-				t.Fatalf("OpenPending = %+v, want %+v", got, in)
-			}
-		},
-		"ASignInRequestAfterItsExpiryIsExpired": func(t *testing.T, h RingHarness) {
-			t.Helper()
-
-			in := sampleRequest(h.Clock.Now())
-
-			v, err := h.Ring.StateSealer().SealRequest(t.Context(), in)
-			wantOK(t, err)
-
-			_, err = h.Ring.StateSealer().OpenRequest(t.Context(), v, in.Request.ExpiresAt)
-			wantIs(t, err, session.ErrCookieExpired)
-		},
-		"APendingSignInAfterItsExpiryIsExpired": func(t *testing.T, h RingHarness) {
-			t.Helper()
-
-			in := samplePending(h.Clock.Now())
-
-			v, err := h.Ring.StateSealer().SealPending(t.Context(), in)
-			wantOK(t, err)
-
-			_, err = h.Ring.StateSealer().OpenPending(t.Context(), v, in.ExpiresAt)
-			wantIs(t, err, session.ErrCookieExpired)
-		},
-		"TheSealedRequestHoldsTheStateDigestNotThePlainState": func(t *testing.T, _ RingHarness) {
-			t.Helper()
-
-			got := reflect.TypeFor[session.RequestClaims]()
-			if _, ok := got.FieldByName("State"); ok {
-				t.Fatal("RequestClaims has a field State")
-			}
-
-			if f, _ := got.FieldByName("StateDigest"); f.Type != reflect.TypeFor[session.Digest]() {
-				t.Fatalf("StateDigest is %v, want session.Digest", f.Type)
-			}
-		},
-		"TheSealedRequestHoldsNoPlainNonceOrVerifier": func(t *testing.T, h RingHarness) {
-			t.Helper()
-
-			in := sampleRequest(h.Clock.Now())
-
-			v, err := h.Ring.StateSealer().SealRequest(t.Context(), in)
-			wantOK(t, err)
-
-			if strings.Contains(v, in.Request.Nonce) || strings.Contains(v, in.Request.Verifier) ||
-				strings.Contains(v, "nnnnnnnn") || strings.Contains(v, "vvvvvvvv") {
-				t.Fatal("the sealed request holds the plain nonce or verifier")
-			}
-		},
-		"AnErrorHoldsNoPartOfTheValue": func(t *testing.T, h RingHarness) {
-			t.Helper()
-
-			for name, k := range stateKinds() {
-				v := k.seal(t, h)
-
-				for _, raw := range []string{changeOneByte(v), withKeyID(v, unknownID)} {
-					err := k.open(t.Context(), h, raw)
-					if err == nil || strings.Contains(err.Error(), bodyOf(raw)[:16]) {
-						t.Fatalf("%s: error %v holds a part of the value", name, err)
-					}
-				}
-			}
-		},
-		"AMACTokenInTheCookieFormDoesNotOpenAsStateOrNonce": func(t *testing.T, h RingHarness) {
-			t.Helper()
-
-			raw := macTokenInCookieForm(t, h)
-
-			for _, name := range []string{"request", "pending", "nonce"} {
-				wantOpenRefused(t, stateKinds()[name].open(t.Context(), h, raw))
-			}
-		},
+		"NonceRoundTrip":                                      stateNonceRoundTrip,
+		"ANonceOlderThanTheWindowIsStale":                     stateANonceOlderThanTheWindowIsStale,
+		"ANonceUpTo5SecondsAheadOpens":                        stateANonceUpTo5SecondsAheadOpens,
+		"ANonceMoreThan5SecondsAheadIsStale":                  stateANonceMoreThan5SecondsAheadIsStale,
+		"SignInRequestRoundTrip":                              stateSignInRequestRoundTrip,
+		"PendingRoundTrip":                                    statePendingRoundTrip,
+		"ASignInRequestAfterItsExpiryIsExpired":               stateASignInRequestAfterItsExpiryIsExpired,
+		"APendingSignInAfterItsExpiryIsExpired":               stateAPendingSignInAfterItsExpiryIsExpired,
+		"TheSealedRequestHoldsTheStateDigestNotThePlainState": stateTheSealedRequestHoldsTheStateDigestNotThePlainState,
+		"TheSealedRequestHoldsNoPlainNonceOrVerifier":         stateTheSealedRequestHoldsNoPlainNonceOrVerifier,
+		"AnErrorHoldsNoPartOfTheValue":                        stateAnErrorHoldsNoPartOfTheValue,
+		"AMACTokenInTheCookieFormDoesNotOpenAsStateOrNonce":   stateAMACTokenInTheCookieFormDoesNotOpenAsStateOrNonce,
 	}
 }
 
@@ -410,4 +269,168 @@ func crossKindCases() map[string]func(t *testing.T, h RingHarness) {
 	}
 
 	return out
+}
+
+func stateNonceRoundTrip(t *testing.T, h RingHarness) {
+	t.Helper()
+
+	now := ms(h.Clock.Now())
+
+	v, err := h.Ring.StateSealer().SealNonce(t.Context(), now)
+	wantOK(t, err)
+
+	got, err := h.Ring.StateSealer().OpenNonce(t.Context(), v, now)
+	wantOK(t, err)
+
+	if !got.Equal(now) {
+		t.Fatalf("OpenNonce = %v, want %v", got, now)
+	}
+}
+
+func stateANonceOlderThanTheWindowIsStale(t *testing.T, h RingHarness) {
+	t.Helper()
+
+	now := ms(h.Clock.Now())
+
+	v, err := h.Ring.StateSealer().SealNonce(t.Context(), now)
+	wantOK(t, err)
+
+	_, err = h.Ring.StateSealer().OpenNonce(t.Context(), v, now.Add(session.NonceWindow))
+	wantOK(t, err)
+
+	_, err = h.Ring.StateSealer().OpenNonce(t.Context(), v, now.Add(session.NonceWindow+time.Millisecond))
+	wantIs(t, err, session.ErrNonceStale)
+}
+
+func stateANonceUpTo5SecondsAheadOpens(t *testing.T, h RingHarness) {
+	t.Helper()
+
+	now := ms(h.Clock.Now())
+
+	v, err := h.Ring.StateSealer().SealNonce(t.Context(), now.Add(session.NonceFutureTolerance))
+	wantOK(t, err)
+
+	_, err = h.Ring.StateSealer().OpenNonce(t.Context(), v, now)
+	wantOK(t, err)
+}
+
+func stateANonceMoreThan5SecondsAheadIsStale(t *testing.T, h RingHarness) {
+	t.Helper()
+
+	now := ms(h.Clock.Now())
+
+	v, err := h.Ring.StateSealer().SealNonce(t.Context(),
+		now.Add(session.NonceFutureTolerance+time.Millisecond))
+	wantOK(t, err)
+
+	_, err = h.Ring.StateSealer().OpenNonce(t.Context(), v, now)
+	wantIs(t, err, session.ErrNonceStale)
+}
+
+func stateSignInRequestRoundTrip(t *testing.T, h RingHarness) {
+	t.Helper()
+
+	in := sampleRequest(h.Clock.Now())
+
+	v, err := h.Ring.StateSealer().SealRequest(t.Context(), in)
+	wantOK(t, err)
+
+	got, err := h.Ring.StateSealer().OpenRequest(t.Context(), v, h.Clock.Now())
+	wantOK(t, err)
+
+	if !reflect.DeepEqual(got, in) {
+		t.Fatalf("OpenRequest = %+v, want %+v", got, in)
+	}
+}
+
+func statePendingRoundTrip(t *testing.T, h RingHarness) {
+	t.Helper()
+
+	in := samplePending(h.Clock.Now())
+
+	v, err := h.Ring.StateSealer().SealPending(t.Context(), in)
+	wantOK(t, err)
+
+	got, err := h.Ring.StateSealer().OpenPending(t.Context(), v, h.Clock.Now())
+	wantOK(t, err)
+
+	if !reflect.DeepEqual(got, in) {
+		t.Fatalf("OpenPending = %+v, want %+v", got, in)
+	}
+}
+
+func stateASignInRequestAfterItsExpiryIsExpired(t *testing.T, h RingHarness) {
+	t.Helper()
+
+	in := sampleRequest(h.Clock.Now())
+
+	v, err := h.Ring.StateSealer().SealRequest(t.Context(), in)
+	wantOK(t, err)
+
+	_, err = h.Ring.StateSealer().OpenRequest(t.Context(), v, in.Request.ExpiresAt)
+	wantIs(t, err, session.ErrCookieExpired)
+}
+
+func stateAPendingSignInAfterItsExpiryIsExpired(t *testing.T, h RingHarness) {
+	t.Helper()
+
+	in := samplePending(h.Clock.Now())
+
+	v, err := h.Ring.StateSealer().SealPending(t.Context(), in)
+	wantOK(t, err)
+
+	_, err = h.Ring.StateSealer().OpenPending(t.Context(), v, in.ExpiresAt)
+	wantIs(t, err, session.ErrCookieExpired)
+}
+
+func stateTheSealedRequestHoldsTheStateDigestNotThePlainState(t *testing.T, _ RingHarness) {
+	t.Helper()
+
+	got := reflect.TypeFor[session.RequestClaims]()
+	if _, ok := got.FieldByName("State"); ok {
+		t.Fatal("RequestClaims has a field State")
+	}
+
+	if f, _ := got.FieldByName("StateDigest"); f.Type != reflect.TypeFor[session.Digest]() {
+		t.Fatalf("StateDigest is %v, want session.Digest", f.Type)
+	}
+}
+
+func stateTheSealedRequestHoldsNoPlainNonceOrVerifier(t *testing.T, h RingHarness) {
+	t.Helper()
+
+	in := sampleRequest(h.Clock.Now())
+
+	v, err := h.Ring.StateSealer().SealRequest(t.Context(), in)
+	wantOK(t, err)
+
+	if strings.Contains(v, in.Request.Nonce) || strings.Contains(v, in.Request.Verifier) ||
+		strings.Contains(v, "nnnnnnnn") || strings.Contains(v, "vvvvvvvv") {
+		t.Fatal("the sealed request holds the plain nonce or verifier")
+	}
+}
+
+func stateAnErrorHoldsNoPartOfTheValue(t *testing.T, h RingHarness) {
+	t.Helper()
+
+	for name, k := range stateKinds() {
+		v := k.seal(t, h)
+
+		for _, raw := range []string{changeOneByte(v), withKeyID(v, unknownID)} {
+			err := k.open(t.Context(), h, raw)
+			if err == nil || strings.Contains(err.Error(), bodyOf(raw)[:16]) {
+				t.Fatalf("%s: error %v holds a part of the value", name, err)
+			}
+		}
+	}
+}
+
+func stateAMACTokenInTheCookieFormDoesNotOpenAsStateOrNonce(t *testing.T, h RingHarness) {
+	t.Helper()
+
+	raw := macTokenInCookieForm(t, h)
+
+	for _, name := range []string{"request", "pending", "nonce"} {
+		wantOpenRefused(t, stateKinds()[name].open(t.Context(), h, raw))
+	}
 }

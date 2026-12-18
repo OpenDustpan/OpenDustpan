@@ -17,9 +17,7 @@ const testKeyBytes = 32
 // testSealer returns the sealer of a loaded session key ring over a store in
 // memory, for the sign-in of a test handler. It panics on an error: a test
 // helper with no *testing.T cannot fail a test.
-//
-//nolint:ireturn // The helper gives the port that the sign-in takes.
-func testSealer() session.Sealer {
+func testSealer() session.RingSealer {
 	key := make([]byte, testKeyBytes)
 	_, _ = rand.Read(key)
 

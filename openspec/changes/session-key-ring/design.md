@@ -91,6 +91,15 @@ contract and the tables below show the result.
 20. **The two-server e2e step is a step of the high-availability suite**
     (`1a session keys`, `make e2e-ha`), which runs several instances on one
     database. `TestSessionKeys` runs the other steps against the real binary.
+21. **No nolint marker.** The project refuses a new nolint marker of the linter
+    without an approval label. So a declared purpose is a function
+    (`PurposePluginDownloadURL()`, and `PurposeTestOnly()` in the tests), not
+    a global variable; `Ring.Sealer`, `Ring.StateSealer` and
+    `Ring.PurposeKeys` return the exported concrete types `RingSealer`,
+    `RingStateSealer` and `RingPurposeKeys`, which have no exported field and
+    implement the ports; the case maps of the suites are named functions; and
+    a store with no session keys answers `errNoSessionKeys` in `pkg/dustpan`
+    in place of a nil ring with no error.
 
 ## Contract
 
@@ -106,9 +115,7 @@ func ValidKeyID(id string) error // NEW; ErrInvalid
 // pkg/session/purpose.go (NEW)
 type Purpose struct{ /* unexported label */ }
 
-var (
-	PurposePluginDownloadURL = Purpose{ /* "opendustpan plugin-download-url v1" */ }
-)
+func PurposePluginDownloadURL() Purpose // "opendustpan plugin-download-url v1" (decision 21)
 
 func (p Purpose) String() string // the label
 func Purposes() []Purpose         // each declared purpose, label order
@@ -159,9 +166,9 @@ type RingConfig struct {
 // does not unwrap. ErrInvalid for a nil field, also a nil Wrapper: with no
 // key-encryption key the server does not start (see "No key-encryption key").
 func NewRing(ctx context.Context, c RingConfig) (*Ring, error)
-func (r *Ring) Sealer() Sealer
-func (r *Ring) StateSealer() StateSealer
-func (r *Ring) PurposeKeys() PurposeKeys
+func (r *Ring) Sealer() RingSealer           // implements Sealer (decision 21)
+func (r *Ring) StateSealer() RingStateSealer // implements StateSealer
+func (r *Ring) PurposeKeys() RingPurposeKeys // implements PurposeKeys
 func (r *Ring) Run(ctx context.Context) error // the reload loop; returns on ctx done
 func (r *Ring) Reload(ctx context.Context) error // one reload now
 func (r *Ring) Status(ctx context.Context) (RingStatus, error)

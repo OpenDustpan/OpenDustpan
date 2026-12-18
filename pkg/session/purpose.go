@@ -30,11 +30,11 @@ type Purpose struct {
 	label string
 }
 
-// PurposePluginDownloadURL is the purpose of the signed download URL of a
-// Pulumi plugin.
-//
-//nolint:gochecknoglobals // A declared purpose: no code can make one, so it cannot be a constant.
-var PurposePluginDownloadURL = Purpose{label: "opendustpan plugin-download-url v1"}
+// PurposePluginDownloadURL returns the purpose of the signed download URL
+// of a Pulumi plugin.
+func PurposePluginDownloadURL() Purpose {
+	return Purpose{label: "opendustpan plugin-download-url v1"}
+}
 
 // String returns the purpose label.
 func (p Purpose) String() string {
@@ -43,7 +43,7 @@ func (p Purpose) String() string {
 
 // Purposes returns each declared purpose, in label order.
 func Purposes() []Purpose {
-	return []Purpose{PurposePluginDownloadURL}
+	return []Purpose{PurposePluginDownloadURL()}
 }
 
 // validPurpose returns ErrInvalid for the zero Purpose and for a label
@@ -136,7 +136,9 @@ func (k PurposeKey) GoString() string {
 
 // Format writes String for each verb, so no verb prints the key bytes.
 func (k PurposeKey) Format(f fmt.State, _ rune) {
-	_, _ = fmt.Fprint(f, k.String()) //nolint:errcheck // Format has no error to return.
+	if _, err := fmt.Fprint(f, k.String()); err != nil {
+		return
+	}
 }
 
 // LogValue gives the purpose label and the key ID only.
