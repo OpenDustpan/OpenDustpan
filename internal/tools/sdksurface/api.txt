@@ -2153,7 +2153,12 @@ const pkg/session.SecretPrefix untyped string = "odps_"
 const pkg/session.SettingBreakGlassMaxLength untyped string = "session.breakGlassMaxLength"
 const pkg/session.SettingKeyRotationDays untyped string = "session.keyRotationDays"
 const pkg/session.SignInIDPrefix untyped string = "sin-"
+const pkg/session.SignInNoStep pkg/session.SignInMethod = "none"
+const pkg/session.SignInPasskey pkg/session.SignInMethod = "passkey"
+const pkg/session.SignInPassword pkg/session.SignInMethod = "password"
+const pkg/session.SignInPasswordMFA pkg/session.SignInMethod = "password-mfa"
 const pkg/session.SignInRequestCookie untyped string = "__Host-dustpan_signin"
+const pkg/session.SignInSSO pkg/session.SignInMethod = "sso"
 const pkg/session.SignOutRoute untyped string = "/api/server/session/sign-out"
 const pkg/session.StatusActive pkg/session.Status = "active"
 const pkg/session.StatusEnded pkg/session.Status = "ended"
@@ -3025,6 +3030,7 @@ func (*pkg/session.ProviderAdmin).List(ctx context.Context) ([]pkg/session.Provi
 func (*pkg/session.ProviderAdmin).Static(id string) bool
 func (*pkg/session.ProviderAdmin).Update(ctx context.Context, e pkg/audit.Entry, id string, c pkg/session.ProviderChange) (pkg/session.ProviderConfig, error)
 func (*pkg/session.Ring).Format(f fmt.State, _ rune)
+func (*pkg/session.Ring).Load(ctx context.Context) error
 func (*pkg/session.Ring).PurposeKeys() pkg/session.PurposeKeys
 func (*pkg/session.Ring).Reload(ctx context.Context) error
 func (*pkg/session.Ring).Rotate(ctx context.Context, req pkg/session.RotateRequest, e pkg/audit.Entry) (pkg/session.RingStatus, error)
@@ -3813,6 +3819,7 @@ func (pkg/session.Digest).String() string
 func (pkg/session.ForgeToken).GoString() string
 func (pkg/session.ForgeToken).Reveal() string
 func (pkg/session.ForgeToken).String() string
+func (pkg/session.FreshFact).IsZero() bool
 func (pkg/session.Limits).ActiveAfter(when time.Time) pkg/session.ActiveBounds
 func (pkg/session.Limits).Validate() error
 func (pkg/session.OAuthSettings).WithDefaultClaims() pkg/session.OAuthSettings
@@ -5019,12 +5026,15 @@ func pkg/secret/secrettest.RunInstallation(t *testing.T, newStore pkg/secret/sec
 func pkg/secret/secrettest.RunItemKeys(t *testing.T, newStore pkg/secret/secrettest.ItemKeyFactory)
 func pkg/secret/secrettest.RunItemSealer(t *testing.T, newRig pkg/secret/secrettest.SealerFactory)
 func pkg/secret/secrettest.RunWrapper(t *testing.T, newWrapper pkg/secret/secrettest.WrapperFactory)
+func pkg/session.BindFact(c pkg/session.AccessClaims, m pkg/session.Match, now time.Time) pkg/session.FreshFact
 func pkg/session.BindProviders(ctx context.Context, store pkg/session.ProviderStore, providers []pkg/session.Provider, at time.Time) error
+func pkg/session.BuildRing(c pkg/session.RingConfig) (*pkg/session.Ring, error)
 func pkg/session.CSRFValue(s pkg/session.Secret) string
 func pkg/session.CheckAssertion(a pkg/session.Assertion, now time.Time) error
 func pkg/session.CheckCSRF(s pkg/session.Secret, value string) bool
 func pkg/session.CheckFreshSubject(want pkg/session.FreshTarget, a pkg/session.Assertion) error
 func pkg/session.CheckIssuer(issuer string) error
+func pkg/session.ClaimsOf(s pkg/session.Session, how pkg/session.SignInMethod, now time.Time) pkg/session.Claims
 func pkg/session.DefaultLimits() pkg/session.Limits
 func pkg/session.DefaultPolicy() pkg/session.Policy
 func pkg/session.DigestOf(s pkg/session.Secret) pkg/session.Digest
@@ -7099,6 +7109,7 @@ type pkg/session.EndReason string
 type pkg/session.Factor string
 type pkg/session.ForgeClaims struct{ExpiresAt time.Time; ConnectionID string; ForgeUserID string; SignInID string; KeyID string; Generation uint64; Token pkg/session.ForgeToken}
 type pkg/session.ForgeToken struct{}
+type pkg/session.FreshFact struct{MFAAt time.Time; At time.Time; Kind pkg/session.FreshKind}
 type pkg/session.FreshKind string
 type pkg/session.FreshTarget struct{PrincipalID string; Subject string}
 type pkg/session.InactivityRule interface{AccountInactive(o pkg/session.Owner, p pkg/session.AccountPolicy, now time.Time) bool}
@@ -7162,6 +7173,7 @@ type pkg/session.SecretSealer interface{Open(ctx context.Context, id string, cip
 type pkg/session.Session struct{CreatedAt time.Time; LastSeenAt time.Time; AuthTime time.Time; EndedAt time.Time; ID string; PrincipalID string; Provider string; EndReason pkg/session.EndReason; SourceIP string; UserAgent string; Generation uint64}
 type pkg/session.Sessions struct{}
 type pkg/session.SessionsConfig struct{Store pkg/session.Store; Providers pkg/session.ProviderSessionStore; Inactivity pkg/session.InactivityRule; Now func() time.Time}
+type pkg/session.SignInMethod string
 type pkg/session.SignOutRequest struct{Now time.Time; AccessCookie string; RefreshCookies []string; CSRFHeader string; Origin string; SecFetchSite string; SourceIP string; UserAgent string}
 type pkg/session.Start struct{AuthTime time.Time; PrincipalID string; Provider string; SourceIP string; UserAgent string; Generation uint64; Stored bool; Alert *pkg/notify.Notification}
 type pkg/session.StateSealer interface{OpenNonce(ctx context.Context, raw string, now time.Time) (time.Time, error); OpenPending(ctx context.Context, raw string, now time.Time) (pkg/session.PendingClaims, error); OpenRequest(ctx context.Context, raw string, now time.Time) (pkg/session.RequestClaims, error); SealNonce(ctx context.Context, at time.Time) (string, error); SealPending(ctx context.Context, c pkg/session.PendingClaims) (string, error); SealRequest(ctx context.Context, c pkg/session.RequestClaims) (string, error)}
