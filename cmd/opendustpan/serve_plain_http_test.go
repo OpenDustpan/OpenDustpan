@@ -84,22 +84,25 @@ func TestServeRefusesHostileOptInFlag(t *testing.T) {
 func TestServeOptInVariable(t *testing.T) {
 	t.Parallel()
 
+	// want is the error of the first step that refuses the value: a value
+	// that is no bool stops the layer resolve, and a bool that is not true
+	// fails the plain HTTP check.
 	tests := []struct {
-		value   string
-		refused bool
+		value string
+		want  error
 	}{
-		{"true", false},
-		{"TRUE", false},
-		{" 1 ", false},
-		{"yes", true},
-		{"on", true},
-		{"y", true},
-		{"2", true},
-		{"-1", true},
-		{"truee", true},
-		{"true\x00", true},
-		{"false", true},
-		{"0", true},
+		{"true", nil},
+		{"TRUE", nil},
+		{" 1 ", nil},
+		{"yes", cli.ErrBadBool},
+		{"on", cli.ErrBadBool},
+		{"y", cli.ErrBadBool},
+		{"2", cli.ErrBadBool},
+		{"-1", cli.ErrBadBool},
+		{"truee", cli.ErrBadBool},
+		{"true\x00", cli.ErrBadBool},
+		{"false", cli.ErrPlainHTTP},
+		{"0", cli.ErrPlainHTTP},
 	}
 
 	for _, tt := range tests {
@@ -121,13 +124,13 @@ func TestServeOptInVariable(t *testing.T) {
 				return "", false
 			}
 
-			if err := f.resolveLayers(fs, lookup); err != nil {
-				t.Fatalf("resolve layers: %v", err)
+			err := f.resolveLayers(fs, lookup)
+			if err == nil {
+				err = f.checkPlainHTTP()
 			}
 
-			err := f.checkPlainHTTP()
-			if tt.refused != errors.Is(err, cli.ErrPlainHTTP) {
-				t.Fatalf("DUSTPAN_ALLOW_PLAIN_HTTP=%q: checkPlainHTTP = %v, want refused %v", tt.value, err, tt.refused)
+			if (tt.want == nil) != (err == nil) || !errors.Is(err, tt.want) {
+				t.Fatalf("DUSTPAN_ALLOW_PLAIN_HTTP=%q: error = %v, want %v", tt.value, err, tt.want)
 			}
 		})
 	}
