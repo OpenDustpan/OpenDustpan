@@ -27,6 +27,11 @@ const writableCheckTimeout = 2 * time.Second
 // held a connection to a server that refuses writes.
 const ResetReasonReadOnly = "read-only"
 
+// ResetReasonPingFailed is the reason of a reset of the pool after a readiness
+// ping failed. The connections that the pool held before the outage are not
+// trusted: a connection that was in use during the outage still looks open.
+const ResetReasonPingFailed = "ping-failed"
+
 // poolGuard resets the pool when it holds a connection to a server that
 // refuses writes. A write that fails with SQLSTATE 25006 starts a check of the
 // idle connections. The pool resets only when a connection fails the check,
@@ -39,9 +44,12 @@ type poolGuard struct {
 
 	mu        sync.Mutex
 	lastReset time.Time
-	checking  bool
-	closed    bool
-	wg        sync.WaitGroup
+	// lastPingReset is the time of the last reset after a failed ping. It has
+	// its own interval, so a read-only reset does not hide an outage reset.
+	lastPingReset time.Time
+	checking      bool
+	closed        bool
+	wg            sync.WaitGroup
 
 	resets atomic.Uint64
 }
@@ -49,15 +57,16 @@ type poolGuard struct {
 // newPoolGuard returns the guard of pool.
 func newPoolGuard(pool *pgxpool.Pool, logger *slog.Logger) *poolGuard {
 	return &poolGuard{
-		pool:      pool,
-		logger:    logger,
-		now:       time.Now,
-		mu:        sync.Mutex{},
-		lastReset: time.Time{},
-		checking:  false,
-		closed:    false,
-		wg:        sync.WaitGroup{},
-		resets:    atomic.Uint64{},
+		pool:          pool,
+		logger:        logger,
+		now:           time.Now,
+		mu:            sync.Mutex{},
+		lastReset:     time.Time{},
+		lastPingReset: time.Time{},
+		checking:      false,
+		closed:        false,
+		wg:            sync.WaitGroup{},
+		resets:        atomic.Uint64{},
 	}
 }
 
@@ -142,6 +151,29 @@ func (g *poolGuard) reset(ctx context.Context) {
 	g.resets.Add(1)
 	g.logger.WarnContext(ctx, "database connection pool reset: a connection reached a server that refuses writes",
 		slog.String("reason", ResetReasonReadOnly))
+}
+
+// resetAfterFailedPing resets the pool after a readiness ping failed, unless it
+// did so in the last resetInterval. The reset closes the idle connections now
+// and each connection in use when the caller releases it. So a ping that
+// answers after the outage leaves no connection of the old session in the pool.
+// It logs each reset with its reason and counts it.
+func (g *poolGuard) resetAfterFailedPing(ctx context.Context) {
+	g.mu.Lock()
+
+	if g.closed || (!g.lastPingReset.IsZero() && g.now().Sub(g.lastPingReset) < resetInterval) {
+		g.mu.Unlock()
+
+		return
+	}
+
+	g.lastPingReset = g.now()
+	g.mu.Unlock()
+
+	g.pool.Reset()
+	g.resets.Add(1)
+	g.logger.WarnContext(ctx, "database connection pool reset: the readiness ping failed",
+		slog.String("reason", ResetReasonPingFailed))
 }
 
 // close stops new checks and waits for a running check.
