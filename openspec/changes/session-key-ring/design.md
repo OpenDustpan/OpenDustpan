@@ -64,7 +64,12 @@ contract and the tables below show the result.
     A read that fails, or a value outside 1 to 30, gives the default 30 and a
     log record. `RingConfig.SealCountLimit` (0 is `KeySealCountRotate`, a
     larger value is refused) lets the tests reach the seal count. `Ring.Reload`
-    is exported, so a test and `Status` read the ring now.
+    is exported, so a test and `Status` read the ring now. `BuildRing` makes a
+    ring with no I/O and `Ring.Load` reads it the first time; `NewRing` does
+    both. The server builds the ring in `NewServer`, which takes no context,
+    and loads it in the start-up step `loadSessionKeys` before it serves. A
+    ring that is not loaded refuses each seal and each open with
+    `ErrRingStale`.
 15. **Entries that the ring writes by itself** have the subject `server`, the
     channel `startup` and the kind `change`, as the lock entry of the IP
     allowlists does.

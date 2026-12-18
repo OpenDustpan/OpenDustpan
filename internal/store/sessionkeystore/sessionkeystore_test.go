@@ -32,10 +32,15 @@ func (refuseTx) SetSealsUntil(context.Context, string, time.Time) error { return
 
 func (refuseTx) Append(context.Context, audit.Entry) error { return errWrite }
 
+// fixedTime is the time of the entries and the versions of the cases.
+func fixedTime() time.Time {
+	return time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC)
+}
+
 // entry returns a valid entry of the scope @server.
 func entry() audit.Entry {
 	return audit.Entry{
-		At: time.Now(), Namespace: audit.ServerScope, Subject: "server", IDPSubject: "", TokenID: "",
+		At: fixedTime(), Namespace: audit.ServerScope, Subject: "server", IDPSubject: "", TokenID: "",
 		Action: session.ActionKeyAdded, Object: "session-key:x", Version: "", ValuePath: "", ValueCount: nil,
 		Changes: nil, SourceIP: "", UserAgent: "", Channel: audit.ChannelStartup, Kind: audit.KindChange,
 		Outcome: audit.OutcomeSuccess, RequestID: "", ObjectID: "", PrevHash: "", Hash: "", Sequence: 0,
@@ -45,7 +50,7 @@ func entry() audit.Entry {
 
 // key returns a valid version.
 func key() session.WrappedKey {
-	now := time.Now()
+	now := fixedTime()
 
 	return session.WrappedKey{
 		CreatedAt: now, SealsFrom: now, SealsUntil: time.Time{}, RetiredAt: time.Time{},
@@ -93,10 +98,10 @@ func TestHostileInputNeverReachesTheTransaction(t *testing.T) {
 		ids  []string
 		want error
 	}{
-		"no ID":            {ids: nil, at: time.Now(), e: entry(), want: session.ErrInvalid},
+		"no ID":            {ids: nil, at: fixedTime(), e: entry(), want: session.ErrInvalid},
 		"a zero time":      {ids: []string{key().ID}, at: time.Time{}, e: entry(), want: session.ErrInvalid},
-		"an ID with a ';'": {ids: []string{quoted.ID}, at: time.Now(), e: entry(), want: session.ErrInvalid},
-		"a bad entry":      {ids: []string{key().ID}, at: time.Now(), e: noSubject, want: audit.ErrInvalidEntry},
+		"an ID with a ';'": {ids: []string{quoted.ID}, at: fixedTime(), e: entry(), want: session.ErrInvalid},
+		"a bad entry":      {ids: []string{key().ID}, at: fixedTime(), e: noSubject, want: audit.ErrInvalidEntry},
 	}
 
 	for name, c := range retires {

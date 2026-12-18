@@ -3,40 +3,45 @@ package dustpan
 import (
 	"context"
 	"fmt"
-	"time"
 
 	serverapi "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/setting"
 )
 
-// sessionRingLoadTimeout bounds the first load of the session key ring at the
-// start.
-const sessionRingLoadTimeout = 30 * time.Second
-
-// newSessionRing loads the session key ring of the store, or makes its first
-// version. It returns nil for a store that keeps no session keys. A stored
-// version that does not unwrap with the key-encryption key stops the start.
+// newSessionRing builds the session key ring of the store, or returns nil for
+// a store that keeps no session keys. The start-up step loadSessionKeys loads
+// it, and the ring refuses each seal and each open until then.
 func newSessionRing(cfg *settings) (*session.Ring, error) {
 	keys, ok := cfg.namespaceStore.(session.KeyStore)
 	if !ok {
 		return nil, nil //nolint:nilnil // A store with no session keys mounts no ring.
 	}
 
-	// NewServer takes no context, so the load has its own bound, as the open
-	// of the built-in stores has.
-	ctx, cancel := context.WithTimeout(context.Background(), sessionRingLoadTimeout)
-	defer cancel()
-
-	ring, err := session.NewRing(ctx, session.RingConfig{
+	ring, err := session.BuildRing(session.RingConfig{
 		Store: keys, Wrapper: cfg.secretWrapper, Clock: cfg.now,
 		Setting: keyRotationOf(newSettingService(cfg, nil)), Logger: cfg.logger, SealCountLimit: 0,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("load the session key ring: %w", err)
+		return nil, fmt.Errorf("build the session key ring: %w", err)
 	}
 
 	return ring, nil
+}
+
+// loadSessionKeys is the start-up step that loads the session key ring, or
+// makes its first version. A stored version that does not unwrap with the
+// key-encryption key stops the start.
+func (s *Server) loadSessionKeys(ctx context.Context) error {
+	if s.sessionKeys == nil {
+		return nil
+	}
+
+	if err := s.sessionKeys.Load(ctx); err != nil {
+		return fmt.Errorf("load the session key ring: %w", err)
+	}
+
+	return nil
 }
 
 // keyRotationOf returns the reader of the setting session.keyRotationDays
@@ -64,20 +69,28 @@ func keyRotationOf(svc *setting.Service) func(context.Context) (session.Rotation
 	}
 }
 
-// newSessionKeysAndSignIn builds the session key ring and then the console
-// sign-in, so that the sign-in can seal with the ring.
-func newSessionKeysAndSignIn(
-	cfg *settings, svc services, early earlyParts,
-) (*session.Ring, *session.Policies, *serverapi.SignIn, error) {
+// consoleParts are the session key ring, the session policy service and the
+// console sign-in.
+type consoleParts struct {
+	ring     *session.Ring
+	policies *session.Policies
+	signIn   *serverapi.SignIn
+}
+
+// newConsoleParts builds the session key ring and then the console sign-in,
+// so that the sign-in can seal with the ring.
+func newConsoleParts(cfg *settings, svc services, early earlyParts) (consoleParts, error) {
+	none := consoleParts{ring: nil, policies: nil, signIn: nil}
+
 	ring, err := newSessionRing(cfg)
 	if err != nil {
-		return nil, nil, nil, err
+		return none, err
 	}
 
 	policies, signIn, err := newConsoleSignIn(cfg, svc.tokens, early.gates)
 	if err != nil {
-		return nil, nil, nil, err
+		return none, err
 	}
 
-	return ring, policies, signIn, nil
+	return consoleParts{ring: ring, policies: policies, signIn: signIn}, nil
 }

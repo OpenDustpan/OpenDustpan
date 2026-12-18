@@ -3,6 +3,7 @@
 package e2e_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"path/filepath"
@@ -140,12 +141,16 @@ func sessionKeysReadAndRotate(t *testing.T, base string) []string {
 	return ids
 }
 
-// waitNewRing waits up to two reload intervals until the ring of the server
-// lists no key ID of before and has a version that seals.
+// waitNewRing waits up to two minutes until the ring of the server lists no
+// key ID of before and has a version that seals.
 func waitNewRing(t *testing.T, base string, before []string) {
 	t.Helper()
 
-	deadline := time.Now().Add(2 * time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+
+	ticker := time.NewTicker(devPollInterval)
+	defer ticker.Stop()
 
 	for {
 		status, body := get(t, base, sessionKeysPath)
@@ -157,14 +162,10 @@ func waitNewRing(t *testing.T, base string, before []string) {
 			}
 		}
 
-		if time.Now().After(deadline) {
-			t.Fatalf("the ring after the restore = %d %s, want no key ID of %v", status, body, before)
-		}
-
 		select {
-		case <-t.Context().Done():
-			t.Fatalf("wait for the new ring: %v", t.Context().Err())
-		case <-time.After(time.Second):
+		case <-ctx.Done():
+			t.Fatalf("the ring after the restore = %d %s, want no key ID of %v: %v", status, body, before, ctx.Err())
+		case <-ticker.C:
 		}
 	}
 }

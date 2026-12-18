@@ -1408,17 +1408,17 @@ func newAdapters(
 
 	gate := bodygate.New(cfg.maxBodyBytesInFlight)
 
-	ring, sessionPolicies, signIn, err := newSessionKeysAndSignIn(cfg, svc, early)
+	console, err := newConsoleParts(cfg, svc, early)
 	if err != nil {
 		return adapters{}, err
 	}
 
-	api, err := newPulumiHandler(svc, cfg, observed, pulumiDeps{base: base, gate: gate, policies: sessionPolicies})
+	api, err := newPulumiHandler(svc, cfg, observed, pulumiDeps{base: base, gate: gate, policies: console.policies})
 	if err != nil {
 		return adapters{}, err
 	}
 
-	neutral, err := newNeutralHandlers(svc, cfg, observed, sessionPolicies)
+	neutral, err := newNeutralHandlers(svc, cfg, observed, console.policies)
 	if err != nil {
 		return adapters{}, err
 	}
@@ -1428,14 +1428,14 @@ func newAdapters(
 		return adapters{}, err
 	}
 
-	tfeAPI, err := newTFEHandler(cfg, svc, observed, tfeDeps{base: base, gate: gate, policies: sessionPolicies})
+	tfeAPI, err := newTFEHandler(cfg, svc, observed, tfeDeps{base: base, gate: gate, policies: console.policies})
 	if err != nil {
 		return adapters{}, err
 	}
 
 	parts, err := newInstallationAPI(cfg, installationDeps{
 		services: svc, backups: early.backups, maint: maint, observed: observed, chain: chain,
-		policies: sessionPolicies, signIn: signIn, sessionKeys: ring,
+		policies: console.policies, signIn: console.signIn, sessionKeys: console.ring,
 	})
 	if err != nil {
 		return adapters{}, err
@@ -1450,7 +1450,7 @@ func newAdapters(
 		restores:    parts.restores,
 		storeChecks: parts.storeChecks,
 		chain:       chain,
-		signIn:      signIn, sessionKeys: ring,
+		signIn:      console.signIn, sessionKeys: console.ring,
 		gitHostWebhook: parts.webhook,
 	}
 

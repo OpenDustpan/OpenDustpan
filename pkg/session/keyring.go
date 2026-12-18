@@ -165,11 +165,25 @@ type Ring struct {
 	lastStaleLog time.Time
 }
 
-// NewRing loads the ring, makes the first version when none exists, and
-// returns an error that names the key ID and the wrapper ID when a version
-// does not unwrap. It returns ErrInvalid for a nil field, also a nil
-// Wrapper: with no key-encryption key the server does not start.
+// NewRing builds the ring with BuildRing and loads it with Load.
 func NewRing(ctx context.Context, c RingConfig) (*Ring, error) {
+	r, err := BuildRing(c)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := r.Load(ctx); err != nil {
+		return nil, err
+	}
+
+	return r, nil
+}
+
+// BuildRing returns a ring that holds no version yet: it refuses each seal,
+// open and purpose key with ErrRingStale until Load succeeds. It reads no
+// store. It returns ErrInvalid for a nil field, also a nil Wrapper: with no
+// key-encryption key the server does not start.
+func BuildRing(c RingConfig) (*Ring, error) {
 	if c.Store == nil || c.Wrapper == nil || c.Clock == nil || c.Setting == nil || c.Logger == nil {
 		return nil, fmt.Errorf("%w: the session key ring needs a store, a key-encryption key, a clock, "+
 			"a setting and a logger", ErrInvalid)
@@ -191,11 +205,15 @@ func NewRing(ctx context.Context, c RingConfig) (*Ring, error) {
 		lastOnDemand: time.Time{}, lastStaleLog: time.Time{},
 	}
 
-	if err := r.reloadWith(ctx, KeyCauseFirstStart); err != nil {
-		return nil, err
-	}
-
 	return r, nil
+}
+
+// Load reads the ring for the first time: it makes the first version when
+// none exists, with the cause first-start. It returns an error that names the
+// key ID and the wrapper ID when a version does not unwrap, and the server
+// does not start then.
+func (r *Ring) Load(ctx context.Context) error {
+	return r.reloadWith(ctx, KeyCauseFirstStart)
 }
 
 // Format writes a fixed text, so no verb prints a version.
