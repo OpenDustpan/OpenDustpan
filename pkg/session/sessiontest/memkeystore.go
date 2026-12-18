@@ -60,54 +60,6 @@ func (s *MemKeyStore) AddKey(_ context.Context, k session.WrappedKey, e audit.En
 	return nil
 }
 
-// setSealsUntil sets SealsUntil of each version that is not retired to the
-// earliest SealsFrom of a newer one, and clears it for the newest. The
-// caller holds s.mu.
-func (s *MemKeyStore) setSealsUntil() {
-	open := s.openSorted()
-
-	var until time.Time
-
-	for n, i := range open {
-		if n == 0 {
-			s.keys[i].SealsUntil = time.Time{}
-			until = s.keys[i].SealsFrom
-
-			continue
-		}
-
-		s.keys[i].SealsUntil = until
-		if s.keys[i].SealsFrom.Before(until) {
-			until = s.keys[i].SealsFrom
-		}
-	}
-}
-
-// openSorted returns the indexes of the versions that are not retired,
-// newest first. The caller holds s.mu.
-func (s *MemKeyStore) openSorted() []int {
-	var out []int
-
-	for i, k := range s.keys {
-		if k.RetiredAt.IsZero() {
-			out = append(out, i)
-		}
-	}
-
-	slices.SortFunc(out, func(a, b int) int {
-		ks := []session.WrappedKey{s.keys[a], s.keys[b]}
-		session.SortKeys(ks)
-
-		if ks[0].ID == s.keys[a].ID {
-			return -1
-		}
-
-		return 1
-	})
-
-	return out
-}
-
 // ListKeys implements session.KeyStore.
 func (s *MemKeyStore) ListKeys(_ context.Context) ([]session.WrappedKey, error) {
 	s.mu.Lock()
@@ -236,4 +188,52 @@ func (s *MemKeyStore) Raw() []session.WrappedKey {
 	defer s.mu.Unlock()
 
 	return slices.Clone(s.keys)
+}
+
+// setSealsUntil sets SealsUntil of each version that is not retired to the
+// earliest SealsFrom of a newer one, and clears it for the newest. The
+// caller holds s.mu.
+func (s *MemKeyStore) setSealsUntil() {
+	open := s.openSorted()
+
+	var until time.Time
+
+	for n, i := range open {
+		if n == 0 {
+			s.keys[i].SealsUntil = time.Time{}
+			until = s.keys[i].SealsFrom
+
+			continue
+		}
+
+		s.keys[i].SealsUntil = until
+		if s.keys[i].SealsFrom.Before(until) {
+			until = s.keys[i].SealsFrom
+		}
+	}
+}
+
+// openSorted returns the indexes of the versions that are not retired,
+// newest first. The caller holds s.mu.
+func (s *MemKeyStore) openSorted() []int {
+	var out []int
+
+	for i := range s.keys {
+		if s.keys[i].RetiredAt.IsZero() {
+			out = append(out, i)
+		}
+	}
+
+	slices.SortFunc(out, func(a, b int) int {
+		ks := []session.WrappedKey{s.keys[a], s.keys[b]}
+		session.SortKeys(ks)
+
+		if ks[0].ID == s.keys[a].ID {
+			return -1
+		}
+
+		return 1
+	})
+
+	return out
 }

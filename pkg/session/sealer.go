@@ -32,6 +32,8 @@ const (
 
 // sealedEncoding is the base64 encoding of the sealed part: URL-safe, no
 // padding, and strict, so each value has one text.
+//
+//nolint:gochecknoglobals // A fixed encoding, set once.
 var sealedEncoding = base64.RawURLEncoding.Strict()
 
 // sealAAD returns the associated data of a seal of kind with the key id and
@@ -222,7 +224,9 @@ func (w wireClaims) claims() (Claims, error) {
 	csrf, okCSRF := fixed32(w.CSRF)
 
 	if !okRefresh || !okCSRF {
-		return Claims{}, ErrCookieOpen //nolint:exhaustruct // The zero claims go with an error.
+		var none Claims
+
+		return none, ErrCookieOpen
 	}
 
 	return Claims{
@@ -308,7 +312,7 @@ func (s ringSealer) SealAccess(ctx context.Context, c AccessClaims) (string, err
 func (s ringSealer) OpenAccess(ctx context.Context, raw string, now time.Time) (AccessClaims, error) {
 	var w wireAccess
 
-	none := AccessClaims{} //nolint:exhaustruct // The zero claims go with an error.
+	var none AccessClaims
 
 	id, err := s.r.open(ctx, AccessCookie, raw, &w)
 	if err != nil {
@@ -337,7 +341,7 @@ func (s ringSealer) SealRefresh(ctx context.Context, c RefreshClaims) (string, e
 func (s ringSealer) OpenRefresh(ctx context.Context, raw string) (RefreshClaims, error) {
 	var w wireRefresh
 
-	none := RefreshClaims{} //nolint:exhaustruct // The zero claims go with an error.
+	var none RefreshClaims
 
 	id, err := s.r.open(ctx, RefreshCookie, raw, &w)
 	if err != nil {
@@ -383,7 +387,7 @@ func (s ringSealer) SealForge(ctx context.Context, c ForgeClaims) (string, error
 func (s ringSealer) OpenForge(ctx context.Context, raw, connectionID string, now time.Time) (ForgeClaims, error) {
 	var w wireForge
 
-	none := ForgeClaims{} //nolint:exhaustruct // The zero claims go with an error.
+	var none ForgeClaims
 
 	if validConnectionID(connectionID) != nil {
 		return none, ErrCookieOpen
@@ -437,7 +441,7 @@ func (s ringStateSealer) SealRequest(ctx context.Context, c RequestClaims) (stri
 func (s ringStateSealer) OpenRequest(ctx context.Context, raw string, now time.Time) (RequestClaims, error) {
 	var w wireRequest
 
-	none := RequestClaims{} //nolint:exhaustruct // The zero claims go with an error.
+	var none RequestClaims
 
 	if _, err := s.r.open(ctx, SignInRequestCookie, raw, &w); err != nil {
 		return none, err
@@ -482,7 +486,7 @@ func (s ringStateSealer) SealPending(ctx context.Context, c PendingClaims) (stri
 func (s ringStateSealer) OpenPending(ctx context.Context, raw string, now time.Time) (PendingClaims, error) {
 	var w wirePending
 
-	none := PendingClaims{} //nolint:exhaustruct // The zero claims go with an error.
+	var none PendingClaims
 
 	if _, err := s.r.open(ctx, PendingCookie, raw, &w); err != nil {
 		return none, err

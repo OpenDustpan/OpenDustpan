@@ -2,8 +2,10 @@ package sessiontest
 
 import (
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"strings"
 	"testing"
@@ -36,11 +38,22 @@ func sampleClaims(now time.Time) session.Claims {
 	now = ms(now)
 
 	return session.Claims{
-		SignInAt: now.Add(-time.Hour), AuthTime: now.Add(-time.Hour), MFAAt: now.Add(-30 * time.Minute),
-		FreshAt: now.Add(-10 * time.Minute), IdleDeadline: now.Add(time.Hour), AbsoluteDeadline: now.Add(12 * time.Hour),
-		PrincipalID: "prn-alice", SignInID: "sin-abcdefghij0123456789", Provider: "oidc-main",
-		FreshKind: session.FreshPasskey, Restriction: session.RestrictionNone, Generation: 7,
-		RefreshKey: fill(0x11), CSRF: session.CSRF(fill(0x22)),
+		SignInAt: now.Add(-time.Hour),
+		AuthTime: now.Add(-time.Hour),
+		MFAAt:    now.Add(-30 * time.Minute),
+		FreshAt: now.Add(
+			-10 * time.Minute,
+		),
+		IdleDeadline:     now.Add(time.Hour),
+		AbsoluteDeadline: now.Add(12 * time.Hour),
+		PrincipalID:      "prn-alice",
+		SignInID:         "sin-abcdefghij0123456789",
+		Provider:         "oidc-main",
+		FreshKind:        session.FreshPasskey,
+		Restriction:      session.RestrictionNone,
+		Generation:       7,
+		RefreshKey:       fill(0x11),
+		CSRF:             session.CSRF(fill(0x22)),
 	}
 }
 
@@ -54,9 +67,9 @@ func sampleAccess(now time.Time) session.AccessClaims {
 }
 
 // sampleForge returns Git host token claims of the connection conn.
-func sampleForge(now time.Time, conn string) session.ForgeClaims {
+func sampleForge(now time.Time) session.ForgeClaims {
 	return session.ForgeClaims{
-		ExpiresAt: ms(now).Add(time.Hour), ConnectionID: conn, ForgeUserID: "4242",
+		ExpiresAt: ms(now).Add(time.Hour), ConnectionID: "fc-one", ForgeUserID: "4242",
 		SignInID: "sin-abcdefghij0123456789", KeyID: "", Generation: 7,
 		Token: session.NewForgeToken("gho_" + strings.Repeat("t", 36)),
 	}
@@ -150,25 +163,11 @@ func RunSealer(t *testing.T, factory func(t *testing.T) RingHarness) {
 func sealerCases() map[string]func(t *testing.T, h RingHarness) {
 	cases := map[string]func(t *testing.T, h RingHarness){}
 
-	for name, fn := range sealerRoundTripCases() {
-		cases[name] = fn
-	}
-
-	for name, fn := range sealerRotationCases() {
-		cases[name] = fn
-	}
-
-	for name, fn := range sealerBoundaryCases() {
-		cases[name] = fn
-	}
-
-	for name, fn := range sealerContainCases() {
-		cases[name] = fn
-	}
-
-	for name, fn := range sealerLimitCases() {
-		cases[name] = fn
-	}
+	maps.Copy(cases, sealerRoundTripCases())
+	maps.Copy(cases, sealerRotationCases())
+	maps.Copy(cases, sealerBoundaryCases())
+	maps.Copy(cases, sealerContainCases())
+	maps.Copy(cases, sealerLimitCases())
 
 	return cases
 }
@@ -176,6 +175,8 @@ func sealerCases() map[string]func(t *testing.T, h RingHarness) {
 func sealerRoundTripCases() map[string]func(t *testing.T, h RingHarness) {
 	return map[string]func(t *testing.T, h RingHarness){
 		"AccessRoundTrip": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			s, now := h.Ring.Sealer(), h.Clock.Now()
 			in := sampleAccess(now)
 
@@ -191,6 +192,8 @@ func sealerRoundTripCases() map[string]func(t *testing.T, h RingHarness) {
 			}
 		},
 		"RefreshRoundTrip": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			s := h.Ring.Sealer()
 			in := session.RefreshClaims{Claims: sampleClaims(h.Clock.Now()), KeyID: ""}
 
@@ -206,8 +209,10 @@ func sealerRoundTripCases() map[string]func(t *testing.T, h RingHarness) {
 			}
 		},
 		"ForgeRoundTrip": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			s, now := h.Ring.Sealer(), h.Clock.Now()
-			in := sampleForge(now, "fc-one")
+			in := sampleForge(now)
 
 			v, err := s.SealForge(t.Context(), in)
 			wantOK(t, err)
@@ -221,6 +226,8 @@ func sealerRoundTripCases() map[string]func(t *testing.T, h RingHarness) {
 			}
 		},
 		"TwoSealsOfTheSameClaimsDiffer": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			in := sampleAccess(h.Clock.Now())
 
 			a, err := h.Ring.Sealer().SealAccess(t.Context(), in)
@@ -236,9 +243,12 @@ func sealerRoundTripCases() map[string]func(t *testing.T, h RingHarness) {
 	}
 }
 
+//nolint:cyclop,gocognit // One map of the cases of the suite, each case a short function.
 func sealerRotationCases() map[string]func(t *testing.T, h RingHarness) {
 	return map[string]func(t *testing.T, h RingHarness){
 		"SealUsesTheNewestKey": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			id := h.Rotate(t, false)
 			h.Advance(t, session.KeySealDelay)
 
@@ -250,6 +260,8 @@ func sealerRotationCases() map[string]func(t *testing.T, h RingHarness) {
 			}
 		},
 		"AnOlderKeyThatIsNotRetiredOpens": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			v, err := h.Ring.Sealer().SealRefresh(t.Context(), session.RefreshClaims{
 				Claims: sampleClaims(h.Clock.Now()), KeyID: "",
 			})
@@ -262,6 +274,8 @@ func sealerRotationCases() map[string]func(t *testing.T, h RingHarness) {
 			wantOK(t, err)
 		},
 		"ARetiredKeyIsUnknown": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			v, err := h.Ring.Sealer().SealRefresh(t.Context(), session.RefreshClaims{
 				Claims: sampleClaims(h.Clock.Now()), KeyID: "",
 			})
@@ -273,10 +287,14 @@ func sealerRotationCases() map[string]func(t *testing.T, h RingHarness) {
 			wantIs(t, err, session.ErrCookieKeyUnknown)
 		},
 		"AnUnknownKeyIsUnknown": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			_, err := h.Ring.Sealer().OpenRefresh(t.Context(), fakeValue(unknownID))
 			wantIs(t, err, session.ErrCookieKeyUnknown)
 		},
 		"AVersionBeforeItsSealsFromOpensButDoesNotSeal": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			old := h.NewestID(t)
 			id := h.Rotate(t, false)
 
@@ -301,6 +319,8 @@ func sealerRotationCases() map[string]func(t *testing.T, h RingHarness) {
 			wantOK(t, err)
 		},
 		"AVersionSealsFromItsSealsFrom": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			id := h.Rotate(t, false)
 			h.Advance(t, session.KeySealDelay-time.Millisecond)
 
@@ -321,6 +341,8 @@ func sealerRotationCases() map[string]func(t *testing.T, h RingHarness) {
 			}
 		},
 		"ARetiredVersionStopsOpeningWithinOneReloadInterval": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			clock := NewClock(h.Clock.Now())
 			replica := h.NewReplica(t, clock, 0)
 
@@ -338,6 +360,8 @@ func sealerRotationCases() map[string]func(t *testing.T, h RingHarness) {
 			wantIs(t, err, session.ErrCookieKeyUnknown)
 		},
 		"AnUnknownKeyIDOfTheRightFormReloadsTheRingOnce": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			before := h.Store.Lists()
 
 			_, err := h.Ring.Sealer().OpenRefresh(t.Context(), fakeValue(unknownID))
@@ -351,6 +375,8 @@ func sealerRotationCases() map[string]func(t *testing.T, h RingHarness) {
 			}
 		},
 		"OnDemandReloadsAreAtMostOneEach10Seconds": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			before := h.Store.Lists()
 
 			for i := range 100 {
@@ -374,6 +400,8 @@ func sealerRotationCases() map[string]func(t *testing.T, h RingHarness) {
 			}
 		},
 		"ASealCountOverTheLimitAddsAVersion": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			replica := h.NewReplica(t, h.Clock, 3)
 			old := h.NewestID(t)
 
@@ -393,6 +421,8 @@ func sealerRotationCases() map[string]func(t *testing.T, h RingHarness) {
 			}
 		},
 		"AVersionThatDoesNotUnwrapStopsTheStart": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			bad := NewMemKeyStore()
 			bad.Put(session.WrappedKey{
 				CreatedAt: h.Clock.Now(), SealsFrom: h.Clock.Now(), SealsUntil: time.Time{}, RetiredAt: time.Time{},
@@ -410,6 +440,8 @@ func sealerRotationCases() map[string]func(t *testing.T, h RingHarness) {
 			}
 		},
 		"TheKeyRingIsReachableOnlyThroughTheSealer": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			noBytesInAPI(t, reflect.TypeOf(h.Ring))
 			noBytesInAPI(t, reflect.TypeOf(h.Ring.Sealer()))
 			noBytesInAPI(t, reflect.TypeOf(h.Ring.StateSealer()))
@@ -432,6 +464,8 @@ func sealNow(t *testing.T, h RingHarness) (string, error) {
 func sealerBoundaryCases() map[string]func(t *testing.T, h RingHarness) {
 	malformed := func(reason string) func(t *testing.T, h RingHarness) {
 		return func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			v, err := sealNow(t, h)
 			wantOK(t, err)
 
@@ -469,6 +503,8 @@ func sealerBoundaryCases() map[string]func(t *testing.T, h RingHarness) {
 func sealerContainCases() map[string]func(t *testing.T, h RingHarness) {
 	return map[string]func(t *testing.T, h RingHarness){
 		"OneChangedByteDoesNotOpen": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			v, err := sealNow(t, h)
 			wantOK(t, err)
 
@@ -476,6 +512,8 @@ func sealerContainCases() map[string]func(t *testing.T, h RingHarness) {
 			wantIs(t, err, session.ErrCookieOpen)
 		},
 		"AnAccessValueDoesNotOpenAsARefreshValue": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			v, err := sealNow(t, h)
 			wantOK(t, err)
 
@@ -483,6 +521,8 @@ func sealerContainCases() map[string]func(t *testing.T, h RingHarness) {
 			wantIs(t, err, session.ErrCookieOpen)
 		},
 		"ARefreshValueDoesNotOpenAsAnAccessValue": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			v, err := h.Ring.Sealer().SealRefresh(t.Context(), session.RefreshClaims{
 				Claims: sampleClaims(h.Clock.Now()), KeyID: "",
 			})
@@ -492,6 +532,8 @@ func sealerContainCases() map[string]func(t *testing.T, h RingHarness) {
 			wantIs(t, err, session.ErrCookieOpen)
 		},
 		"AnAccessValueDoesNotOpenAsAForgeValue": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			v, err := sealNow(t, h)
 			wantOK(t, err)
 
@@ -499,13 +541,17 @@ func sealerContainCases() map[string]func(t *testing.T, h RingHarness) {
 			wantIs(t, err, session.ErrCookieOpen)
 		},
 		"AForgeValueOfOneConnectionDoesNotOpenForAnother": func(t *testing.T, h RingHarness) {
-			v, err := h.Ring.Sealer().SealForge(t.Context(), sampleForge(h.Clock.Now(), "fc-one"))
+			t.Helper()
+
+			v, err := h.Ring.Sealer().SealForge(t.Context(), sampleForge(h.Clock.Now()))
 			wantOK(t, err)
 
 			_, err = h.Ring.Sealer().OpenForge(t.Context(), v, "fc-two", h.Clock.Now())
 			wantIs(t, err, session.ErrCookieOpen)
 		},
 		"AValueWithAnotherKeyIDInItsTextDoesNotOpen": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			v, err := sealNow(t, h)
 			wantOK(t, err)
 
@@ -515,6 +561,8 @@ func sealerContainCases() map[string]func(t *testing.T, h RingHarness) {
 			wantIs(t, err, session.ErrCookieOpen)
 		},
 		"APlaintextWithAnUnknownFieldDoesNotOpen": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			p := h.PlantKey(t)
 			exp := ms(h.Clock.Now()).Add(time.Minute).UnixMilli()
 			v := p.Seal(session.AccessCookie,
@@ -529,6 +577,8 @@ func sealerContainCases() map[string]func(t *testing.T, h RingHarness) {
 			wantOK(t, err)
 		},
 		"APlaintextWithADuplicateFieldDoesNotOpen": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			p := h.PlantKey(t)
 			exp := ms(h.Clock.Now()).Add(time.Minute).UnixMilli()
 			v := p.Seal(session.AccessCookie, fmt.Appendf(nil,
@@ -538,6 +588,8 @@ func sealerContainCases() map[string]func(t *testing.T, h RingHarness) {
 			wantIs(t, err, session.ErrCookieOpen)
 		},
 		"AMACTokenInTheCookieFormDoesNotOpen": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			raw := macTokenInCookieForm(t, h)
 
 			_, err := h.Ring.Sealer().OpenAccess(t.Context(), raw, h.Clock.Now())
@@ -550,7 +602,9 @@ func sealerContainCases() map[string]func(t *testing.T, h RingHarness) {
 			wantOpenRefused(t, err)
 		},
 		"TheForgeTokenIsRedactedInEachFormat": func(t *testing.T, h RingHarness) {
-			in := sampleForge(h.Clock.Now(), "fc-one")
+			t.Helper()
+
+			in := sampleForge(h.Clock.Now())
 
 			v, err := h.Ring.Sealer().SealForge(t.Context(), in)
 			wantOK(t, err)
@@ -562,14 +616,18 @@ func sealerContainCases() map[string]func(t *testing.T, h RingHarness) {
 			noSecretInFormats(t, got.Token, in.Token.Reveal())
 		},
 		"TheCSRFValueIsRedactedInEachFormat": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			got, err := h.Ring.Sealer().OpenAccess(t.Context(), mustSeal(t, h), h.Clock.Now())
 			wantOK(t, err)
 
 			c := got.CSRF
-			noSecretInFormats(t, c, fmt.Sprintf("%x", c[:]))
+			noSecretInFormats(t, c, hex.EncodeToString(c[:]))
 			noSecretInFormats(t, c, base64.StdEncoding.EncodeToString(c[:]))
 		},
 		"AnErrorHoldsNoPartOfTheValue": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			v := mustSeal(t, h)
 
 			for _, raw := range []string{changeOneByte(v), withKeyID(v, unknownID), v[:len(v)-5] + "*****"} {
@@ -585,6 +643,8 @@ func sealerContainCases() map[string]func(t *testing.T, h RingHarness) {
 func sealerLimitCases() map[string]func(t *testing.T, h RingHarness) {
 	return map[string]func(t *testing.T, h RingHarness){
 		"ASealOfAPlaintextOverTheLimitFails": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			in := sampleAccess(h.Clock.Now())
 			in.PrincipalID = strings.Repeat("p", session.MaxCookiePlaintext)
 
@@ -592,6 +652,8 @@ func sealerLimitCases() map[string]func(t *testing.T, h RingHarness) {
 			wantIs(t, err, session.ErrInvalid)
 		},
 		"AnAccessValueAfterItsExpiryIsExpired": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			in := sampleAccess(h.Clock.Now())
 
 			v, err := h.Ring.Sealer().SealAccess(t.Context(), in)
@@ -604,7 +666,9 @@ func sealerLimitCases() map[string]func(t *testing.T, h RingHarness) {
 			wantIs(t, err, session.ErrCookieExpired)
 		},
 		"AForgeValueAfterItsExpiryIsExpired": func(t *testing.T, h RingHarness) {
-			in := sampleForge(h.Clock.Now(), "fc-one")
+			t.Helper()
+
+			in := sampleForge(h.Clock.Now())
 
 			v, err := h.Ring.Sealer().SealForge(t.Context(), in)
 			wantOK(t, err)
@@ -613,6 +677,8 @@ func sealerLimitCases() map[string]func(t *testing.T, h RingHarness) {
 			wantIs(t, err, session.ErrCookieExpired)
 		},
 		"AnAccessExpiryLaterThanTheLifetimeFailsTheSeal": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			in := sampleAccess(h.Clock.Now())
 			in.ExpiresAt = in.IssuedAt.Add(session.AccessLifetime + time.Millisecond)
 
@@ -676,14 +742,12 @@ func noSecretInFormats(t *testing.T, v any, secret string) {
 func noBytesInAPI(t *testing.T, typ reflect.Type) {
 	t.Helper()
 
-	for i := range typ.NumMethod() {
-		m := typ.Method(i)
+	for m := range typ.Methods() {
 		if m.Name == "MAC" {
 			continue
 		}
 
-		for j := range m.Type.NumOut() {
-			out := m.Type.Out(j)
+		for out := range m.Type.Outs() {
 			if (out.Kind() == reflect.Slice || out.Kind() == reflect.Array) && out.Elem().Kind() == reflect.Uint8 {
 				t.Errorf("%s.%s returns %s", typ, m.Name, out)
 			}

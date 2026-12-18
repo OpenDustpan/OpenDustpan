@@ -101,6 +101,25 @@ linters:
           deny:
             - pkg: opendustpan.org/opendustpan
               desc: The client generator reads the published description; it never imports server code.
+        hkdf:
+          # Only the session key ring and the secret service derive a key: the
+          # ring derives the purpose keys of a session key version, and the
+          # secret service derives the key of each sealed stream. No other
+          # package derives a key from another key.
+          files:
+            - "!**/pkg/session/*.go"
+            - "!**/pkg/secret/*.go"
+          deny:
+            - pkg: crypto/hkdf
+              desc: Only pkg/session and pkg/secret derive a key; ask the session key ring for a purpose key.
+            - pkg: golang.org/x/crypto/hkdf
+              desc: Use crypto/hkdf of the standard library, in pkg/session or pkg/secret only.
+        xhkdf:
+          # The library of golang.org/x/crypto has its own HKDF. The standard
+          # library has one too, so no file imports the other one.
+          deny:
+            - pkg: golang.org/x/crypto/hkdf
+              desc: Use crypto/hkdf of the standard library, in pkg/session or pkg/secret only.
         expr:
           # The Expr engine of internal/expr is the only code that imports the
           # library. Everything else uses the selfservice.Evaluator port.

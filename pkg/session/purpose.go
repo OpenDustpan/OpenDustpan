@@ -22,7 +22,7 @@ const purposeKeyLength = sha256.Size
 
 // purposeLabelForm is the form of each purpose label: the project, the use
 // and a version.
-var purposeLabelForm = regexp.MustCompile(`^opendustpan [a-z][a-z0-9-]{2,40} v[1-9][0-9]*$`)
+var purposeLabelForm = regexp.MustCompile(`^opendustpan [a-z][a-z0-9-]{2,40} v[1-9]\d*$`)
 
 // Purpose names one use of a purpose key. Only this package declares a
 // value, so no label comes from input. The zero Purpose is no purpose.
@@ -32,6 +32,8 @@ type Purpose struct {
 
 // PurposePluginDownloadURL is the purpose of the signed download URL of a
 // Pulumi plugin.
+//
+//nolint:gochecknoglobals // A declared purpose: no code can make one, so it cannot be a constant.
 var PurposePluginDownloadURL = Purpose{label: "opendustpan plugin-download-url v1"}
 
 // String returns the purpose label.
@@ -92,18 +94,6 @@ func (k PurposeKey) KeyID() string {
 	return k.keyID
 }
 
-// macInput returns the MAC input: the label, a zero byte, the key ID, a zero
-// byte and the payload. A label and a key ID hold no zero byte.
-func (k PurposeKey) macInput(payload []byte) []byte {
-	in := make([]byte, 0, len(k.purpose.label)+len(k.keyID)+2+len(payload))
-	in = append(in, k.purpose.label...)
-	in = append(in, 0)
-	in = append(in, k.keyID...)
-	in = append(in, 0)
-
-	return append(in, payload...)
-}
-
 // MAC returns the HMAC-SHA-256 of payload under k, 32 bytes. The MAC input
 // holds the purpose label and the key ID too. The zero PurposeKey gives nil.
 func (k PurposeKey) MAC(payload []byte) []byte {
@@ -146,12 +136,24 @@ func (k PurposeKey) GoString() string {
 
 // Format writes String for each verb, so no verb prints the key bytes.
 func (k PurposeKey) Format(f fmt.State, _ rune) {
-	_, _ = f.Write([]byte(k.String()))
+	_, _ = fmt.Fprint(f, k.String()) //nolint:errcheck // Format has no error to return.
 }
 
 // LogValue gives the purpose label and the key ID only.
 func (k PurposeKey) LogValue() slog.Value {
-	return slog.GroupValue(slog.String("purpose", k.purpose.label), slog.String("keyID", k.keyID))
+	return slog.GroupValue(slog.String("purpose", k.purpose.label), slog.String("key_id", k.keyID))
+}
+
+// macInput returns the MAC input: the label, a zero byte, the key ID, a zero
+// byte and the payload. A label and a key ID hold no zero byte.
+func (k PurposeKey) macInput(payload []byte) []byte {
+	in := make([]byte, 0, len(k.purpose.label)+len(k.keyID)+2+len(payload))
+	in = append(in, k.purpose.label...)
+	in = append(in, 0)
+	in = append(in, k.keyID...)
+	in = append(in, 0)
+
+	return append(in, payload...)
 }
 
 // PurposeKeys is the port that a signer of a URL uses. The port writes no

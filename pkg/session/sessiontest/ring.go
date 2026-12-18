@@ -1,13 +1,15 @@
 package sessiontest
 
 import (
+	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hmac"
-	"crypto/sha256"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -48,16 +50,48 @@ func (c *Clock) Advance(d time.Duration) {
 }
 
 // RingHarness is a ring over a MemKeyStore with a clock that a case moves.
+// Days sets the rotation period that each ring of the harness reads, and
+// Logs holds the log records of each ring of the harness.
 type RingHarness struct {
 	Ring    *session.Ring
 	Store   *MemKeyStore
 	Clock   *Clock
 	Wrapper secret.Wrapper
 	Days    *int
+	Logs    *LogBuffer
 }
 
-// harnessStart is the time of the clock of a new harness.
-var harnessStart = time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC)
+// LogBuffer keeps log records in memory, safe for concurrent writes.
+type LogBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+// Write implements io.Writer.
+func (b *LogBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	n, err := b.buf.Write(p)
+	if err != nil {
+		return n, fmt.Errorf("write a log record: %w", err)
+	}
+
+	return n, nil
+}
+
+// String returns the records so far.
+func (b *LogBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return b.buf.String()
+}
+
+// harnessStart() is the time of the clock of a new harness.
+func harnessStart() time.Time {
+	return time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC)
+}
 
 // NewRingHarness returns a ring over a new MemKeyStore, with a new
 // key-encryption key and a clock at a fixed time. The rotation setting is
@@ -74,7 +108,8 @@ func NewRingHarness(t *testing.T) RingHarness {
 	}
 
 	h := RingHarness{
-		Ring: nil, Store: NewMemKeyStore(), Clock: NewClock(harnessStart), Wrapper: w, Days: new(int),
+		Ring: nil, Store: NewMemKeyStore(), Clock: NewClock(harnessStart()), Wrapper: w, Days: new(int),
+		Logs: &LogBuffer{mu: sync.Mutex{}, buf: bytes.Buffer{}},
 	}
 	*h.Days = session.DefaultKeyRotationDays
 	h.Ring = h.NewReplica(t, h.Clock, 0)
@@ -94,7 +129,7 @@ func (h RingHarness) NewReplica(t *testing.T, clock *Clock, limit uint64) *sessi
 		Setting: func(context.Context) (session.RotationSetting, error) {
 			return session.RotationSetting{Layer: "default", Days: *days}, nil
 		},
-		Logger: slog.New(slog.DiscardHandler), SealCountLimit: limit,
+		Logger: slog.New(slog.NewJSONHandler(h.Logs, nil)), SealCountLimit: limit,
 	})
 	if err != nil {
 		t.Fatalf("NewRing: %v", err)
@@ -123,7 +158,11 @@ func (h RingHarness) Rotate(t *testing.T, retireAll bool) string {
 
 	h.Clock.Advance(time.Millisecond)
 
-	st, err := h.Ring.Rotate(t.Context(), retireAll, "a test rotation", AdminEntry(h.Clock.Now()))
+	st, err := h.Ring.Rotate(
+		t.Context(),
+		session.RotateRequest{Reason: "a test rotation", RetireAll: retireAll},
+		AdminEntry(h.Clock.Now()),
+	)
 	if err != nil {
 		t.Fatalf("Rotate: %v", err)
 	}
@@ -162,14 +201,6 @@ type PlantedKey struct {
 	key  []byte
 }
 
-// rawMAC returns the HMAC-SHA-256 of in under the version itself.
-func (p PlantedKey) rawMAC(in []byte) []byte {
-	m := hmac.New(sha256.New, p.key)
-	m.Write(in)
-
-	return m.Sum(nil)
-}
-
 // PlantKey moves the clock of h by one millisecond, stores a version with
 // known bytes that is the newest and seals at once, and reloads the ring.
 func (h RingHarness) PlantKey(t *testing.T) PlantedKey {
@@ -193,8 +224,8 @@ func (h RingHarness) PlantKey(t *testing.T) PlantedKey {
 		RetiredAt: time.Time{}, ID: id, WrapperID: h.Wrapper.ID(), Ciphertext: wrapped,
 	})
 
-	if err := h.Ring.Reload(t.Context()); err != nil {
-		t.Fatalf("Reload: %v", err)
+	if reloadErr := h.Ring.Reload(t.Context()); reloadErr != nil {
+		t.Fatalf("Reload: %v", reloadErr)
 	}
 
 	block, err := aes.NewCipher(key)
@@ -220,6 +251,14 @@ func (p PlantedKey) Seal(kind string, plain []byte, extra ...string) string {
 	aad := strings.Join(append([]string{"v1", kind, p.ID}, extra...), "\x00")
 
 	return "v1." + p.ID + "." + base64.RawURLEncoding.EncodeToString(p.aead.Seal(nonce, nonce, plain, []byte(aad)))
+}
+
+// rawMAC returns the HMAC-SHA-256 of in under the version itself.
+func (p PlantedKey) rawMAC(in []byte) []byte {
+	m := hmac.New(sha256.New, p.key)
+	m.Write(in)
+
+	return m.Sum(nil)
 }
 
 // defaultSetting answers the default rotation period.

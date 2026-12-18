@@ -3,6 +3,7 @@ package sessiontest
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"go/ast"
 	"log/slog"
@@ -28,39 +29,40 @@ func RunPurposeKeys(t *testing.T, factory func(t *testing.T) RingHarness) {
 	}
 }
 
-// plugin is the declared purpose of the suite.
-var plugin = session.PurposePluginDownloadURL
-
-// signingKey returns the signing key of the plugin purpose.
+// signingKey returns the signing key of the session.PurposePluginDownloadURL purpose.
 func signingKey(t *testing.T, h RingHarness) session.PurposeKey {
 	t.Helper()
 
-	k, err := h.Ring.PurposeKeys().SigningKey(t.Context(), plugin)
+	k, err := h.Ring.PurposeKeys().SigningKey(t.Context(), session.PurposePluginDownloadURL)
 	wantOK(t, err)
 
 	return k
 }
 
-// verifyingKey returns the verifying key of the plugin purpose of id.
+// verifyingKey returns the verifying key of the session.PurposePluginDownloadURL purpose of id.
 func verifyingKey(t *testing.T, h RingHarness, id string) session.PurposeKey {
 	t.Helper()
 
-	k, err := h.Ring.PurposeKeys().VerifyingKey(t.Context(), plugin, id)
+	k, err := h.Ring.PurposeKeys().VerifyingKey(t.Context(), session.PurposePluginDownloadURL, id)
 	wantOK(t, err)
 
 	return k
 }
 
-//nolint:maintidx // One map of the cases of the suite, each one short.
+//nolint:maintidx,cyclop,gocognit // One map of the cases of the suite, each case a short function.
 func purposeCases() map[string]func(t *testing.T, h RingHarness) {
-	payload := []byte("plugin/resource-aws/6.0.0/linux-amd64")
+	payload := []byte("session.PurposePluginDownloadURL/resource-aws/6.0.0/linux-amd64")
 
 	return map[string]func(t *testing.T, h RingHarness){
 		"SignThenVerify": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			k := signingKey(t, h)
 			wantOK(t, verifyingKey(t, h, k.KeyID()).Verify(payload, k.MAC(payload)))
 		},
 		"VerifyWithAnEarlierVersionThatIsNotRetired": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			k := signingKey(t, h)
 			mac := k.MAC(payload)
 
@@ -70,6 +72,8 @@ func purposeCases() map[string]func(t *testing.T, h RingHarness) {
 			wantOK(t, verifyingKey(t, h, k.KeyID()).Verify(payload, mac))
 		},
 		"SigningKeyNamesTheVersionThatSeals": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			old := signingKey(t, h).KeyID()
 			id := h.Rotate(t, false)
 
@@ -91,6 +95,8 @@ func purposeCases() map[string]func(t *testing.T, h RingHarness) {
 			}
 		},
 		"AMACOfAnotherPurposeDoesNotVerify": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			k := signingKey(t, h)
 
 			// A MAC with the same key and no label in the input stands for
@@ -103,21 +109,27 @@ func purposeCases() map[string]func(t *testing.T, h RingHarness) {
 			}
 		},
 		"ARetiredKeyIDIsUnknown": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			k := signingKey(t, h)
 			h.Rotate(t, true)
 
-			_, err := h.Ring.PurposeKeys().VerifyingKey(t.Context(), plugin, k.KeyID())
+			_, err := h.Ring.PurposeKeys().VerifyingKey(t.Context(), session.PurposePluginDownloadURL, k.KeyID())
 			wantIs(t, err, session.ErrPurposeKeyUnknown)
 		},
 		"AnUnknownKeyIDIsUnknown": func(t *testing.T, h RingHarness) {
-			_, err := h.Ring.PurposeKeys().VerifyingKey(t.Context(), plugin, unknownID)
+			t.Helper()
+
+			_, err := h.Ring.PurposeKeys().VerifyingKey(t.Context(), session.PurposePluginDownloadURL, unknownID)
 			wantIs(t, err, session.ErrPurposeKeyUnknown)
 		},
 		"AKeyIDOutsideTheFormIsInvalid": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			before := h.Store.Lists()
 
 			for _, id := range []string{"", "sk-AAAA", "sk-aaaaaaaaaaaaaaaaaaa", unknownID + "a", "pk-aaaaaaaaaaaaaaaaaaaa"} {
-				_, err := h.Ring.PurposeKeys().VerifyingKey(t.Context(), plugin, id)
+				_, err := h.Ring.PurposeKeys().VerifyingKey(t.Context(), session.PurposePluginDownloadURL, id)
 				wantIs(t, err, session.ErrInvalid)
 			}
 
@@ -126,6 +138,8 @@ func purposeCases() map[string]func(t *testing.T, h RingHarness) {
 			}
 		},
 		"TheZeroPurposeIsInvalid": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			_, err := h.Ring.PurposeKeys().SigningKey(t.Context(), session.Purpose{})
 			wantIs(t, err, session.ErrInvalid)
 
@@ -133,10 +147,12 @@ func purposeCases() map[string]func(t *testing.T, h RingHarness) {
 			wantIs(t, err, session.ErrInvalid)
 		},
 		"NoFunctionMakesAPurposeFromAString": func(t *testing.T, _ RingHarness) {
+			t.Helper()
+
 			typ := reflect.TypeFor[session.Purpose]()
-			for i := range typ.NumField() {
-				if ast.IsExported(typ.Field(i).Name) {
-					t.Fatalf("Purpose has the exported field %s", typ.Field(i).Name)
+			for f := range typ.Fields() {
+				if ast.IsExported(f.Name) {
+					t.Fatalf("Purpose has the exported field %s", f.Name)
 				}
 			}
 
@@ -145,6 +161,8 @@ func purposeCases() map[string]func(t *testing.T, h RingHarness) {
 			}
 		},
 		"AValueThatTheVersionSealedDoesNotVerifyAsAMAC": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			v, err := sealNow(t, h)
 			wantOK(t, err)
 
@@ -157,6 +175,8 @@ func purposeCases() map[string]func(t *testing.T, h RingHarness) {
 			wantIs(t, k.Verify(sealed[:len(sealed)-32], sealed[len(sealed)-32:]), session.ErrPurposeMAC)
 		},
 		"ASealedCookieDoesNotVerifyAsAMAC": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			v, err := sealNow(t, h)
 			wantOK(t, err)
 
@@ -165,6 +185,8 @@ func purposeCases() map[string]func(t *testing.T, h RingHarness) {
 			wantIs(t, k.Verify(body[:len(body)-32], body[len(body)-32:]), session.ErrPurposeMAC)
 		},
 		"NoSealingVersionIsNoSealingKey": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			store := NewMemKeyStore()
 			future := wrapped(h.Clock.Now().Add(time.Hour))
 			future.CreatedAt = h.Clock.Now()
@@ -183,16 +205,18 @@ func purposeCases() map[string]func(t *testing.T, h RingHarness) {
 			})
 			wantOK(t, err)
 
-			_, err = r.PurposeKeys().SigningKey(t.Context(), plugin)
+			_, err = r.PurposeKeys().SigningKey(t.Context(), session.PurposePluginDownloadURL)
 			wantIs(t, err, session.ErrNoSealingKey)
 
 			_, err = r.Sealer().SealAccess(t.Context(), sampleAccess(h.Clock.Now()))
 			wantIs(t, err, session.ErrNoSealingKey)
 
-			_, err = r.PurposeKeys().VerifyingKey(t.Context(), plugin, future.ID)
+			_, err = r.PurposeKeys().VerifyingKey(t.Context(), session.PurposePluginDownloadURL, future.ID)
 			wantOK(t, err)
 		},
 		"AMACOf31Or33BytesDoesNotVerify": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			k := signingKey(t, h)
 			mac := k.MAC(payload)
 			v := verifyingKey(t, h, k.KeyID())
@@ -202,12 +226,14 @@ func purposeCases() map[string]func(t *testing.T, h RingHarness) {
 			wantIs(t, v.Verify(payload, nil), session.ErrPurposeMAC)
 		},
 		"ThePurposeKeysDifferFromEachOtherAndFromTheVersion": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			p := h.PlantKey(t)
 			k := verifyingKey(t, h, p.ID)
 
 			// The MAC of the planted version itself, with the input of the
 			// purpose, must differ from the MAC of the purpose key.
-			raw := p.rawMAC(append([]byte(plugin.String()+"\x00"+p.ID+"\x00"), payload...))
+			raw := p.rawMAC(append([]byte(session.PurposePluginDownloadURL.String()+"\x00"+p.ID+"\x00"), payload...))
 			if bytes.Equal(raw, k.MAC(payload)) {
 				t.Fatal("the purpose key equals its version")
 			}
@@ -218,7 +244,9 @@ func purposeCases() map[string]func(t *testing.T, h RingHarness) {
 			}
 		},
 		"EachLabelMatchesItsFormAndIsNoCookieName": func(t *testing.T, _ RingHarness) {
-			form := regexp.MustCompile(`^opendustpan [a-z][a-z0-9-]{2,40} v[1-9][0-9]*$`)
+			t.Helper()
+
+			form := regexp.MustCompile(`^opendustpan [a-z][a-z0-9-]{2,40} v[1-9]\d*$`)
 			names := []string{
 				session.AccessCookie, session.RefreshCookie, session.SignInRequestCookie, session.PendingCookie,
 				session.ForgeCookiePrefix, "dpop-nonce",
@@ -241,12 +269,16 @@ func purposeCases() map[string]func(t *testing.T, h RingHarness) {
 			}
 		},
 		"TheOnlyDeclaredLabelIsThePluginDownloadURL": func(t *testing.T, _ RingHarness) {
+			t.Helper()
+
 			got := session.Purposes()
 			if len(got) != 1 || got[0].String() != "opendustpan plugin-download-url v1" {
 				t.Fatalf("Purposes = %v, want [opendustpan plugin-download-url v1]", got)
 			}
 		},
 		"NoExportedTypeOrMethodGivesKeyBytes": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			for _, typ := range []reflect.Type{
 				reflect.TypeFor[session.PurposeKey](), reflect.TypeFor[session.Purpose](),
 				reflect.TypeOf(h.Ring), reflect.TypeOf(h.Ring.PurposeKeys()),
@@ -258,8 +290,7 @@ func purposeCases() map[string]func(t *testing.T, h RingHarness) {
 					continue
 				}
 
-				for i := range typ.NumField() {
-					f := typ.Field(i)
+				for f := range typ.Fields() {
 					if f.IsExported() && f.Type.Kind() == reflect.Slice && f.Type.Elem().Kind() == reflect.Uint8 {
 						t.Errorf("%s.%s is an exported byte slice", typ, f.Name)
 					}
@@ -267,6 +298,8 @@ func purposeCases() map[string]func(t *testing.T, h RingHarness) {
 			}
 		},
 		"SealToRetireIsMaxLengthBound": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			if got := h.Ring.PurposeKeys().SealToRetire(); got != session.MaxLengthBound {
 				t.Fatalf("SealToRetire = %v, want %v", got, session.MaxLengthBound)
 			}
@@ -279,8 +312,10 @@ func purposeCases() map[string]func(t *testing.T, h RingHarness) {
 			}
 		},
 		"AKeyIsRedactedInEachFormat": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			k := signingKey(t, h)
-			want := "purpose key " + plugin.String() + " " + k.KeyID()
+			want := "purpose key " + session.PurposePluginDownloadURL.String() + " " + k.KeyID()
 
 			for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%x", "%d", "%q"} {
 				if got := fmt.Sprintf(verb, k); got != want {
@@ -291,19 +326,21 @@ func purposeCases() map[string]func(t *testing.T, h RingHarness) {
 			var buf bytes.Buffer
 			slog.New(slog.NewJSONHandler(&buf, nil)).Info("key", slog.Any("key", k))
 
-			wantLog := `"key":{"purpose":"` + plugin.String() + `","keyID":"` + k.KeyID() + `"}`
+			wantLog := `"key":{"purpose":"` + session.PurposePluginDownloadURL.String() + `","key_id":"` + k.KeyID() + `"}`
 			if !strings.Contains(buf.String(), wantLog) {
 				t.Fatalf("slog of a purpose key = %s, want %s", buf.String(), wantLog)
 			}
 		},
 		"AnErrorHoldsNoPartOfTheKeyOrTheMAC": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			k := signingKey(t, h)
 			mac := k.MAC(payload)
 
 			err := verifyingKey(t, h, k.KeyID()).Verify(payload, append([]byte{0}, mac[1:]...))
 			wantIs(t, err, session.ErrPurposeMAC)
 
-			for _, part := range []string{fmt.Sprintf("%x", mac[1:9]), base64.RawURLEncoding.EncodeToString(mac[1:9])} {
+			for _, part := range []string{hex.EncodeToString(mac[1:9]), base64.RawURLEncoding.EncodeToString(mac[1:9])} {
 				if strings.Contains(err.Error(), part) {
 					t.Fatalf("error %q holds a part of the MAC", err)
 				}

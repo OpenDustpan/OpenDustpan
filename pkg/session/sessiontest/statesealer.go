@@ -2,6 +2,7 @@ package sessiontest
 
 import (
 	"context"
+	"maps"
 	"reflect"
 	"strings"
 	"testing"
@@ -114,7 +115,7 @@ func stateKinds() map[string]stateKind {
 		"forge": {
 			seal: func(t *testing.T, h RingHarness) string {
 				t.Helper()
-				v, err := h.Ring.Sealer().SealForge(t.Context(), sampleForge(h.Clock.Now(), "fc-one"))
+				v, err := h.Ring.Sealer().SealForge(t.Context(), sampleForge(h.Clock.Now()))
 				wantOK(t, err)
 
 				return v
@@ -134,13 +135,8 @@ func RunStateSealer(t *testing.T, factory func(t *testing.T) RingHarness) {
 	t.Helper()
 
 	cases := stateSealerCases()
-	for name, fn := range stateBoundaryCases() {
-		cases[name] = fn
-	}
-
-	for name, fn := range crossKindCases() {
-		cases[name] = fn
-	}
+	maps.Copy(cases, stateBoundaryCases())
+	maps.Copy(cases, crossKindCases())
 
 	for name, fn := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -150,9 +146,12 @@ func RunStateSealer(t *testing.T, factory func(t *testing.T) RingHarness) {
 	}
 }
 
+//nolint:cyclop,gocognit // One map of the cases of the suite, each case a short function.
 func stateSealerCases() map[string]func(t *testing.T, h RingHarness) {
 	return map[string]func(t *testing.T, h RingHarness){
 		"NonceRoundTrip": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			now := ms(h.Clock.Now())
 
 			v, err := h.Ring.StateSealer().SealNonce(t.Context(), now)
@@ -166,6 +165,8 @@ func stateSealerCases() map[string]func(t *testing.T, h RingHarness) {
 			}
 		},
 		"ANonceOlderThanTheWindowIsStale": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			now := ms(h.Clock.Now())
 
 			v, err := h.Ring.StateSealer().SealNonce(t.Context(), now)
@@ -178,6 +179,8 @@ func stateSealerCases() map[string]func(t *testing.T, h RingHarness) {
 			wantIs(t, err, session.ErrNonceStale)
 		},
 		"ANonceUpTo5SecondsAheadOpens": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			now := ms(h.Clock.Now())
 
 			v, err := h.Ring.StateSealer().SealNonce(t.Context(), now.Add(session.NonceFutureTolerance))
@@ -187,6 +190,8 @@ func stateSealerCases() map[string]func(t *testing.T, h RingHarness) {
 			wantOK(t, err)
 		},
 		"ANonceMoreThan5SecondsAheadIsStale": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			now := ms(h.Clock.Now())
 
 			v, err := h.Ring.StateSealer().SealNonce(t.Context(),
@@ -197,6 +202,8 @@ func stateSealerCases() map[string]func(t *testing.T, h RingHarness) {
 			wantIs(t, err, session.ErrNonceStale)
 		},
 		"SignInRequestRoundTrip": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			in := sampleRequest(h.Clock.Now())
 
 			v, err := h.Ring.StateSealer().SealRequest(t.Context(), in)
@@ -210,6 +217,8 @@ func stateSealerCases() map[string]func(t *testing.T, h RingHarness) {
 			}
 		},
 		"PendingRoundTrip": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			in := samplePending(h.Clock.Now())
 
 			v, err := h.Ring.StateSealer().SealPending(t.Context(), in)
@@ -223,6 +232,8 @@ func stateSealerCases() map[string]func(t *testing.T, h RingHarness) {
 			}
 		},
 		"ASignInRequestAfterItsExpiryIsExpired": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			in := sampleRequest(h.Clock.Now())
 
 			v, err := h.Ring.StateSealer().SealRequest(t.Context(), in)
@@ -232,6 +243,8 @@ func stateSealerCases() map[string]func(t *testing.T, h RingHarness) {
 			wantIs(t, err, session.ErrCookieExpired)
 		},
 		"APendingSignInAfterItsExpiryIsExpired": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			in := samplePending(h.Clock.Now())
 
 			v, err := h.Ring.StateSealer().SealPending(t.Context(), in)
@@ -240,7 +253,9 @@ func stateSealerCases() map[string]func(t *testing.T, h RingHarness) {
 			_, err = h.Ring.StateSealer().OpenPending(t.Context(), v, in.ExpiresAt)
 			wantIs(t, err, session.ErrCookieExpired)
 		},
-		"TheSealedRequestHoldsTheStateDigestNotThePlainState": func(t *testing.T, h RingHarness) {
+		"TheSealedRequestHoldsTheStateDigestNotThePlainState": func(t *testing.T, _ RingHarness) {
+			t.Helper()
+
 			got := reflect.TypeFor[session.RequestClaims]()
 			if _, ok := got.FieldByName("State"); ok {
 				t.Fatal("RequestClaims has a field State")
@@ -251,6 +266,8 @@ func stateSealerCases() map[string]func(t *testing.T, h RingHarness) {
 			}
 		},
 		"TheSealedRequestHoldsNoPlainNonceOrVerifier": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			in := sampleRequest(h.Clock.Now())
 
 			v, err := h.Ring.StateSealer().SealRequest(t.Context(), in)
@@ -262,6 +279,8 @@ func stateSealerCases() map[string]func(t *testing.T, h RingHarness) {
 			}
 		},
 		"AnErrorHoldsNoPartOfTheValue": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			for name, k := range stateKinds() {
 				v := k.seal(t, h)
 
@@ -274,6 +293,8 @@ func stateSealerCases() map[string]func(t *testing.T, h RingHarness) {
 			}
 		},
 		"AMACTokenInTheCookieFormDoesNotOpenAsStateOrNonce": func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			raw := macTokenInCookieForm(t, h)
 
 			for _, name := range []string{"request", "pending", "nonce"} {
@@ -293,10 +314,12 @@ func stateBoundaryCases() map[string]func(t *testing.T, h RingHarness) {
 	} {
 		k := stateKinds()[kind.name]
 
-		check := func(make func(v string) string, want error) func(t *testing.T, h RingHarness) {
+		check := func(change func(v string) string, want error) func(t *testing.T, h RingHarness) {
 			return func(t *testing.T, h RingHarness) {
+				t.Helper()
+
 				v := k.seal(t, h)
-				wantIs(t, k.open(t.Context(), h, make(v)), want)
+				wantIs(t, k.open(t.Context(), h, change(v)), want)
 			}
 		}
 
@@ -314,6 +337,8 @@ func stateBoundaryCases() map[string]func(t *testing.T, h RingHarness) {
 		}, session.ErrCookieKeyUnknown)
 		out[kind.op+"RefusesOneChangedByte"] = check(changeOneByte, session.ErrCookieOpen)
 		out[kind.op+"RefusesAnotherKeyIDInTheText"] = func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			v := k.seal(t, h)
 			other := h.Rotate(t, false)
 			wantIs(t, k.open(t.Context(), h, withKeyID(v, other)), session.ErrCookieOpen)
@@ -321,12 +346,16 @@ func stateBoundaryCases() map[string]func(t *testing.T, h RingHarness) {
 	}
 
 	out["OpenRequestRefusesAPlaintextWithAnUnknownField"] = func(t *testing.T, h RingHarness) {
+		t.Helper()
+
 		p := h.PlantKey(t)
 		exp := ms(h.Clock.Now()).Add(time.Minute).UnixMilli()
 		raw := p.Seal(session.SignInRequestCookie, []byte(`{"expiresAt":`+itoa(exp)+`,"admin":true}`))
 		wantIs(t, stateKinds()["request"].open(t.Context(), h, raw), session.ErrCookieOpen)
 	}
 	out["OpenPendingRefusesAPlaintextWithAnUnknownField"] = func(t *testing.T, h RingHarness) {
+		t.Helper()
+
 		p := h.PlantKey(t)
 		exp := ms(h.Clock.Now()).Add(time.Minute).UnixMilli()
 		raw := p.Seal(session.PendingCookie, []byte(`{"expiresAt":`+itoa(exp)+`,"admin":true}`))
@@ -340,20 +369,28 @@ func stateBoundaryCases() map[string]func(t *testing.T, h RingHarness) {
 // another.
 func crossKindCases() map[string]func(t *testing.T, h RingHarness) {
 	pairs := map[string][][2]string{
-		"ARequestDoesNotOpenAsAPending":                     {{"request", "pending"}},
-		"APendingDoesNotOpenAsARequest":                     {{"pending", "request"}},
-		"ARequestDoesNotOpenAsANonce":                       {{"request", "nonce"}},
-		"APendingDoesNotOpenAsANonce":                       {{"pending", "nonce"}},
-		"ANonceDoesNotOpenAsARequest":                       {{"nonce", "request"}},
-		"ANonceDoesNotOpenAsAPending":                       {{"nonce", "pending"}},
-		"ARefreshCookieDoesNotOpenAsARequestOrAPending":     {{"refresh", "request"}, {"refresh", "pending"}},
-		"AForgeCookieDoesNotOpenAsARequestOrAPending":       {{"forge", "request"}, {"forge", "pending"}},
-		"APendingDoesNotOpenAsAnAccessCookie":               {{"pending", "access"}},
-		"ARequestDoesNotOpenAsAnAccessCookie":               {{"request", "access"}},
-		"AnAccessCookieDoesNotOpenAsARequest":               {{"access", "request"}},
-		"AnAccessCookieDoesNotOpenAsAPending":               {{"access", "pending"}},
-		"ANonceDoesNotOpenAsAnAccessRefreshOrForgeCookie":   {{"nonce", "access"}, {"nonce", "refresh"}, {"nonce", "forge"}},
-		"AnAccessRefreshOrForgeCookieDoesNotOpenAsANonce":   {{"access", "nonce"}, {"refresh", "nonce"}, {"forge", "nonce"}},
+		"ARequestDoesNotOpenAsAPending":                 {{"request", "pending"}},
+		"APendingDoesNotOpenAsARequest":                 {{"pending", "request"}},
+		"ARequestDoesNotOpenAsANonce":                   {{"request", "nonce"}},
+		"APendingDoesNotOpenAsANonce":                   {{"pending", "nonce"}},
+		"ANonceDoesNotOpenAsARequest":                   {{"nonce", "request"}},
+		"ANonceDoesNotOpenAsAPending":                   {{"nonce", "pending"}},
+		"ARefreshCookieDoesNotOpenAsARequestOrAPending": {{"refresh", "request"}, {"refresh", "pending"}},
+		"AForgeCookieDoesNotOpenAsARequestOrAPending":   {{"forge", "request"}, {"forge", "pending"}},
+		"APendingDoesNotOpenAsAnAccessCookie":           {{"pending", "access"}},
+		"ARequestDoesNotOpenAsAnAccessCookie":           {{"request", "access"}},
+		"AnAccessCookieDoesNotOpenAsARequest":           {{"access", "request"}},
+		"AnAccessCookieDoesNotOpenAsAPending":           {{"access", "pending"}},
+		"ANonceDoesNotOpenAsAnAccessRefreshOrForgeCookie": {
+			{"nonce", "access"},
+			{"nonce", "refresh"},
+			{"nonce", "forge"},
+		},
+		"AnAccessRefreshOrForgeCookieDoesNotOpenAsANonce": {
+			{"access", "nonce"},
+			{"refresh", "nonce"},
+			{"forge", "nonce"},
+		},
 		"ARefreshCookieDoesNotOpenAsAForgeOrAnAccessCookie": {{"refresh", "forge"}, {"refresh", "access"}},
 	}
 
@@ -361,6 +398,8 @@ func crossKindCases() map[string]func(t *testing.T, h RingHarness) {
 
 	for name, list := range pairs {
 		out[name] = func(t *testing.T, h RingHarness) {
+			t.Helper()
+
 			kinds := stateKinds()
 
 			for _, p := range list {

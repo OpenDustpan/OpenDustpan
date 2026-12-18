@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -128,7 +129,7 @@ type ringKey struct {
 
 // Format writes the key ID only, so no verb prints the key.
 func (k *ringKey) Format(f fmt.State, _ rune) {
-	_, _ = f.Write([]byte("session key " + k.id))
+	_, _ = fmt.Fprint(f, "session key "+k.id) //nolint:errcheck // Format has no error to return.
 }
 
 // newer reports whether a is newer than b: a later creation, then a greater
@@ -164,11 +165,6 @@ type Ring struct {
 	lastStaleLog time.Time
 }
 
-// Format writes a fixed text, so no verb prints a version.
-func (r *Ring) Format(f fmt.State, _ rune) {
-	_, _ = f.Write([]byte("session key ring"))
-}
-
 // NewRing loads the ring, makes the first version when none exists, and
 // returns an error that names the key ID and the wrapper ID when a version
 // does not unwrap. It returns ErrInvalid for a nil field, also a nil
@@ -195,20 +191,31 @@ func NewRing(ctx context.Context, c RingConfig) (*Ring, error) {
 		lastOnDemand: time.Time{}, lastStaleLog: time.Time{},
 	}
 
-	if err := r.reload(ctx, KeyCauseFirstStart); err != nil {
+	if err := r.reloadWith(ctx, KeyCauseFirstStart); err != nil {
 		return nil, err
 	}
 
 	return r, nil
 }
 
+// Format writes a fixed text, so no verb prints a version.
+func (r *Ring) Format(f fmt.State, _ rune) {
+	_, _ = fmt.Fprint(f, "session key ring") //nolint:errcheck // Format has no error to return.
+}
+
 // Sealer returns the cookie sealer of r.
+//
+//nolint:ireturn // The method gives the port that the ring implements.
 func (r *Ring) Sealer() Sealer { return ringSealer{r: r} }
 
 // StateSealer returns the state sealer of r.
+//
+//nolint:ireturn // The method gives the port that the ring implements.
 func (r *Ring) StateSealer() StateSealer { return ringStateSealer{r: r} }
 
 // PurposeKeys returns the purpose keys of r.
+//
+//nolint:ireturn // The method gives the port that the ring implements.
 func (r *Ring) PurposeKeys() PurposeKeys { return ringPurposeKeys{r: r} }
 
 // Run reads the ring again each KeyReloadInterval, and at once when a seal
@@ -238,11 +245,280 @@ func (r *Ring) Run(ctx context.Context) error {
 // KeyRetireAfter, and adds a version at the end of the period or at the seal
 // count. Run calls it each KeyReloadInterval.
 func (r *Ring) Reload(ctx context.Context) error {
-	return r.reload(ctx, KeyCauseRestore)
+	return r.reloadWith(ctx, KeyCauseRestore)
 }
 
-// reload is Reload with the cause of an add to an empty store.
-func (r *Ring) reload(ctx context.Context, emptyCause KeyCause) error {
+// wrapAAD returns the associated data of the wrap of the version id, so a
+// wrapped version moved to another ID does not unwrap.
+func wrapAAD(id string) []byte {
+	return []byte(keyWrapLabel + "\x00" + id)
+}
+
+// safeWrapperID returns id when it holds no hidden character and no more
+// than 128 bytes, and a fixed text otherwise, so a stored row cannot write
+// a line break into a log.
+func safeWrapperID(id string) string {
+	if id == "" || len(id) > 128 || !utf8.ValidString(id) || ident.HasHidden(id) || strings.ContainsAny(id, "\r\n") {
+		return "(an ID that cannot be shown)"
+	}
+
+	return id
+}
+
+// createdAfter returns now at a whole millisecond, or one millisecond after
+// latest when now is not later, so a new version is the newest of the
+// versions that the caller listed.
+func createdAfter(now, latest time.Time) time.Time {
+	now = now.UTC().Truncate(time.Millisecond)
+	if !now.After(latest) {
+		return latest.Add(time.Millisecond)
+	}
+
+	return now
+}
+
+// latestCreated returns the latest CreatedAt of stored.
+func latestCreated(stored []WrappedKey) time.Time {
+	var out time.Time
+	for i := range stored {
+		if stored[i].CreatedAt.After(out) {
+			out = stored[i].CreatedAt
+		}
+	}
+
+	return out
+}
+
+// sealsUntil returns the end of the seal of the version at index i of keys,
+// newest first: the earliest SealsFrom of a newer version. It returns false
+// for the newest version.
+func sealsUntil(keys []*ringKey, i int) (time.Time, bool) {
+	if i == 0 {
+		return time.Time{}, false
+	}
+
+	until := keys[0].sealsFrom
+	for _, k := range keys[1:i] {
+		if k.sealsFrom.Before(until) {
+			until = k.sealsFrom
+		}
+	}
+
+	return until, true
+}
+
+// retireAt returns when the version at index i of keys retires: the end of
+// its seal and KeyRetireAfter. It returns false for the newest version,
+// which never retires.
+func retireAt(keys []*ringKey, i int) (time.Time, bool) {
+	until, ok := sealsUntil(keys, i)
+	if !ok {
+		return time.Time{}, false
+	}
+
+	return until.Add(KeyRetireAfter), true
+}
+
+// retireChanges returns the changes of a retire entry.
+func retireChanges(ids []string, cause KeyCause) []audit.Change {
+	return []audit.Change{
+		{Key: "key-ids", Old: nil, New: strings.Join(ids, "\n"), Layer: "", TakesEffect: ""},
+		{Key: "cause", Old: nil, New: string(cause), Layer: "", TakesEffect: ""},
+	}
+}
+
+// RingStatus is the state of the ring on this replica. It holds no key
+// material.
+type RingStatus struct {
+	Rotation Rotation
+	// Keys holds each version that is not retired, newest first.
+	Keys     []KeyStatus
+	Purposes []Purpose
+}
+
+// KeyStatus is one version in RingStatus.
+type KeyStatus struct {
+	CreatedAt time.Time
+	SealsFrom time.Time
+	// SealsUntil is zero while the version is the newest.
+	SealsUntil time.Time
+	// RetiresAt is zero while the version is the newest.
+	RetiresAt time.Time
+	ID        string
+	State     KeyState
+}
+
+// Rotation holds the effective rotation values of the ring.
+type Rotation struct {
+	NextRotationAt    time.Time
+	LastReloadAt      time.Time
+	PeriodLayer       string
+	PeriodDays        int
+	SealCountLimit    uint64
+	SealCountInstance uint64
+	SealDelay         time.Duration
+	ReloadInterval    time.Duration
+	OnDemandReloadMin time.Duration
+	RetireAfter       time.Duration
+	SealToRetire      time.Duration
+	StaleAfter        time.Duration
+}
+
+// Status reads the ring again and returns its state on this replica.
+func (r *Ring) Status(ctx context.Context) (RingStatus, error) {
+	if err := r.Reload(ctx); err != nil {
+		var none RingStatus
+
+		return none, err
+	}
+
+	rot := r.rotationSetting(ctx)
+	now := r.clock()
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	sealing := ""
+
+	for _, k := range r.keys {
+		if !k.sealsFrom.After(now) {
+			sealing = k.id
+
+			break
+		}
+	}
+
+	out := RingStatus{
+		Keys: make([]KeyStatus, 0, len(r.keys)), Purposes: Purposes(),
+		Rotation: Rotation{
+			NextRotationAt: time.Time{}, LastReloadAt: r.lastReload, PeriodLayer: rot.Layer, PeriodDays: rot.Days,
+			SealCountLimit: r.sealLimit, SealCountInstance: r.sealCounts[sealing], SealDelay: KeySealDelay,
+			ReloadInterval: KeyReloadInterval, OnDemandReloadMin: KeyOnDemandReloadEvery,
+			RetireAfter: KeyRetireAfter, SealToRetire: KeySealToRetire, StaleAfter: RingStaleAfter,
+		},
+	}
+
+	if len(r.keys) > 0 {
+		out.Rotation.NextRotationAt = r.keys[0].sealsFrom.Add(time.Duration(rot.Days) * 24 * time.Hour)
+	}
+
+	for i, k := range r.keys {
+		s := KeyStatus{
+			CreatedAt: k.createdAt, SealsFrom: k.sealsFrom, SealsUntil: time.Time{}, RetiresAt: time.Time{},
+			ID: k.id, State: KeySuperseded,
+		}
+
+		switch {
+		case k.id == sealing:
+			s.State = KeySealing
+		case k.sealsFrom.After(now):
+			s.State = KeyOpening
+		default:
+			s.State = KeySuperseded
+		}
+
+		if until, ok := sealsUntil(r.keys, i); ok {
+			s.SealsUntil = until
+			s.RetiresAt = until.Add(KeyRetireAfter)
+		}
+
+		out.Keys = append(out.Keys, s)
+	}
+
+	return out, nil
+}
+
+// ValidRotationReason returns ErrInvalid for an empty reason, one over
+// MaxRotationReason characters, or one that audit.ValidateReason refuses.
+func ValidRotationReason(reason string) error {
+	if strings.TrimSpace(reason) == "" || utf8.RuneCountInString(reason) > MaxRotationReason {
+		return fmt.Errorf("%w: the rotation needs a reason of 1 to %d characters", ErrInvalid, MaxRotationReason)
+	}
+
+	if err := audit.ValidateReason(reason); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+
+	return nil
+}
+
+// RotateRequest is a rotation by an administrator.
+type RotateRequest struct {
+	// Reason is the reason of the rotation, 1 to MaxRotationReason
+	// characters.
+	Reason string
+	// RetireAll retires each earlier version at once.
+	RetireAll bool
+}
+
+// Rotate adds a version and writes session:keys-rotated with the reason and
+// the actor of e, the template of the entry. A rotation without retireAll
+// adds a version that seals after KeySealDelay. With retireAll the version
+// seals at once, and each earlier version retires with the entry
+// session:key-retired, so each cookie and each purpose value of an earlier
+// version stops at once on this replica and within one reload interval on
+// each other replica. It returns ErrInvalid for a reason that
+// ValidRotationReason refuses.
+func (r *Ring) Rotate(ctx context.Context, req RotateRequest, e audit.Entry) (RingStatus, error) {
+	retireAll := req.RetireAll
+	var none RingStatus
+
+	if err := ValidRotationReason(req.Reason); err != nil {
+		return none, err
+	}
+
+	r.reloadMu.Lock()
+
+	now := r.clock()
+
+	stored, err := r.store.ListKeys(ctx)
+	if err != nil {
+		r.reloadMu.Unlock()
+
+		return none, fmt.Errorf("list the session keys: %w", err)
+	}
+
+	earlier := make([]string, 0, len(stored))
+	for i := range stored {
+		earlier = append(earlier, stored[i].ID)
+	}
+
+	created := createdAfter(now, latestCreated(stored))
+
+	delay := KeySealDelay
+	if retireAll {
+		delay = 0
+	}
+
+	e = rotationEntry(e, now, req, earlier)
+
+	id, err := r.addKey(ctx, created, delay, KeyCauseAdministrator, e)
+	if err != nil {
+		r.reloadMu.Unlock()
+
+		return none, err
+	}
+
+	if retireAll && len(earlier) > 0 {
+		re := e
+		re.Action = ActionKeyRetired
+		re.Object = "session-keys"
+		re.Changes = retireChanges(earlier, KeyCauseRetireAll)
+
+		if err := r.store.RetireKeys(ctx, earlier, now, re); err != nil {
+			r.reloadMu.Unlock()
+
+			return none, fmt.Errorf("retire the session keys before %s: run the rotation again: %w", id, err)
+		}
+	}
+
+	r.reloadMu.Unlock()
+
+	return r.Status(ctx)
+}
+
+// reloadWith is Reload with the cause of an add to an empty store.
+func (r *Ring) reloadWith(ctx context.Context, emptyCause KeyCause) error {
 	r.reloadMu.Lock()
 	defer r.reloadMu.Unlock()
 
@@ -283,22 +559,9 @@ func (r *Ring) load(ctx context.Context, emptyCause KeyCause) error {
 		}
 	}
 
-	held := r.heldByID()
-	keys := make([]*ringKey, 0, len(stored))
-
-	for _, w := range stored {
-		if k, ok := held[w.ID]; ok {
-			keys = append(keys, k)
-
-			continue
-		}
-
-		k, unwrapErr := r.unwrap(ctx, w)
-		if unwrapErr != nil {
-			return unwrapErr
-		}
-
-		keys = append(keys, k)
+	keys, err := r.unwrapAll(ctx, stored)
+	if err != nil {
+		return err
 	}
 
 	slices.SortFunc(keys, func(a, b *ringKey) int {
@@ -324,6 +587,30 @@ func (r *Ring) load(ctx context.Context, emptyCause KeyCause) error {
 	return nil
 }
 
+// unwrapAll returns the versions of stored: the one that r holds, or the
+// one that unwraps. A version that does not unwrap fails the call.
+func (r *Ring) unwrapAll(ctx context.Context, stored []WrappedKey) ([]*ringKey, error) {
+	held := r.heldByID()
+	keys := make([]*ringKey, 0, len(stored))
+
+	for i := range stored {
+		if k, ok := held[stored[i].ID]; ok {
+			keys = append(keys, k)
+
+			continue
+		}
+
+		k, err := r.unwrap(ctx, &stored[i])
+		if err != nil {
+			return nil, err
+		}
+
+		keys = append(keys, k)
+	}
+
+	return keys, nil
+}
+
 // heldByID returns the versions of r by ID.
 func (r *Ring) heldByID() map[string]*ringKey {
 	r.mu.Lock()
@@ -337,15 +624,9 @@ func (r *Ring) heldByID() map[string]*ringKey {
 	return out
 }
 
-// wrapAAD returns the associated data of the wrap of the version id, so a
-// wrapped version moved to another ID does not unwrap.
-func wrapAAD(id string) []byte {
-	return []byte(keyWrapLabel + "\x00" + id)
-}
-
 // unwrap unwraps the stored version w. The error names the key ID and the
 // wrapper ID, never a part of the key.
-func (r *Ring) unwrap(ctx context.Context, w WrappedKey) (*ringKey, error) {
+func (r *Ring) unwrap(ctx context.Context, w *WrappedKey) (*ringKey, error) {
 	// Defense in depth: the store checks the key ID at each add. This check
 	// stays so that a row that another version wrote cannot reach the
 	// associated data or a log.
@@ -373,41 +654,6 @@ func (r *Ring) unwrap(ctx context.Context, w WrappedKey) (*ringKey, error) {
 	return &ringKey{createdAt: w.CreatedAt, sealsFrom: w.SealsFrom, aead: aead, id: w.ID, key: key}, nil
 }
 
-// safeWrapperID returns id when it holds no hidden character and no more
-// than 128 bytes, and a fixed text otherwise, so a stored row cannot write
-// a line break into a log.
-func safeWrapperID(id string) string {
-	if id == "" || len(id) > 128 || !utf8.ValidString(id) || ident.HasHidden(id) || strings.ContainsAny(id, "\r\n") {
-		return "(an ID that cannot be shown)"
-	}
-
-	return id
-}
-
-// createdAfter returns now at a whole millisecond, or one millisecond after
-// latest when now is not later, so a new version is the newest of the
-// versions that the caller listed.
-func createdAfter(now, latest time.Time) time.Time {
-	now = now.UTC().Truncate(time.Millisecond)
-	if !now.After(latest) {
-		return latest.Add(time.Millisecond)
-	}
-
-	return now
-}
-
-// latestCreated returns the latest CreatedAt of stored.
-func latestCreated(stored []WrappedKey) time.Time {
-	var out time.Time
-	for _, w := range stored {
-		if w.CreatedAt.After(out) {
-			out = w.CreatedAt
-		}
-	}
-
-	return out
-}
-
 // addKey makes a random version created at now that seals delay after now,
 // wraps it, and stores it with e. It returns the key ID.
 func (r *Ring) addKey(
@@ -429,9 +675,16 @@ func (r *Ring) addKey(
 	}
 
 	e.Object = "session-key:" + id
-	e.Changes = append(e.Changes,
+	e.Changes = append(
+		e.Changes,
 		audit.Change{Key: "key-id", Old: nil, New: id, Layer: "", TakesEffect: ""},
-		audit.Change{Key: "seals-from", Old: nil, New: sealsFrom.UTC().Format(time.RFC3339), Layer: "", TakesEffect: ""},
+		audit.Change{
+			Key:         "seals-from",
+			Old:         nil,
+			New:         sealsFrom.UTC().Format(time.RFC3339),
+			Layer:       "",
+			TakesEffect: "",
+		},
 		audit.Change{Key: "cause", Old: nil, New: string(cause), Layer: "", TakesEffect: ""},
 	)
 
@@ -459,36 +712,6 @@ func (r *Ring) serverEntry(at time.Time) audit.Entry {
 	}
 }
 
-// sealsUntil returns the end of the seal of the version at index i of keys,
-// newest first: the earliest SealsFrom of a newer version. It returns false
-// for the newest version.
-func sealsUntil(keys []*ringKey, i int) (time.Time, bool) {
-	if i == 0 {
-		return time.Time{}, false
-	}
-
-	until := keys[0].sealsFrom
-	for _, k := range keys[1:i] {
-		if k.sealsFrom.Before(until) {
-			until = k.sealsFrom
-		}
-	}
-
-	return until, true
-}
-
-// retireAt returns when the version at index i of keys retires: the end of
-// its seal and KeyRetireAfter. It returns false for the newest version,
-// which never retires.
-func retireAt(keys []*ringKey, i int) (time.Time, bool) {
-	until, ok := sealsUntil(keys, i)
-	if !ok {
-		return time.Time{}, false
-	}
-
-	return until.Add(KeyRetireAfter), true
-}
-
 // maintain retires each superseded version past its time, and adds a
 // version at the end of the period or at the seal count. It reports whether
 // it wrote.
@@ -508,31 +731,7 @@ func (r *Ring) maintain(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 
-	wrote := false
-
-	var due []string
-
-	for i, k := range keys {
-		if at, ok := retireAt(keys, i); ok && !now.Before(at) {
-			due = append(due, k.id)
-		}
-	}
-
-	if len(due) > 0 {
-		e := r.serverEntry(now)
-		e.Action = ActionKeyRetired
-		e.Object = "session-keys"
-		e.Changes = retireChanges(due, KeyCauseSuperseded)
-
-		// The ring refuses each due version in memory whatever the result of
-		// this write, and tries the write again at the next reload.
-		if err := r.store.RetireKeys(ctx, due, now, e); err != nil {
-			r.logger.ErrorContext(ctx, "retire the superseded session keys",
-				slog.String("keyIDs", strings.Join(due, ",")), slog.String("error", err.Error()))
-		} else {
-			wrote = true
-		}
-	}
+	wrote := r.retireDue(ctx, keys, now)
 
 	newest := keys[0]
 	if newest.sealsFrom.After(now) {
@@ -562,12 +761,36 @@ func (r *Ring) maintain(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-// retireChanges returns the changes of a retire entry.
-func retireChanges(ids []string, cause KeyCause) []audit.Change {
-	return []audit.Change{
-		{Key: "key-ids", Old: nil, New: strings.Join(ids, "\n"), Layer: "", TakesEffect: ""},
-		{Key: "cause", Old: nil, New: string(cause), Layer: "", TakesEffect: ""},
+// retireDue retires each version of keys past its retire time at now, and
+// reports whether it wrote. The ring refuses each due version in memory
+// whatever the result of the write, and tries the write again at the next
+// reload.
+func (r *Ring) retireDue(ctx context.Context, keys []*ringKey, now time.Time) bool {
+	var due []string
+
+	for i, k := range keys {
+		if at, ok := retireAt(keys, i); ok && !now.Before(at) {
+			due = append(due, k.id)
+		}
 	}
+
+	if len(due) == 0 {
+		return false
+	}
+
+	e := r.serverEntry(now)
+	e.Action = ActionKeyRetired
+	e.Object = "session-keys"
+	e.Changes = retireChanges(due, KeyCauseSuperseded)
+
+	if err := r.store.RetireKeys(ctx, due, now, e); err != nil {
+		r.logger.ErrorContext(ctx, "retire the superseded session keys",
+			slog.String("key_ids", strings.Join(due, ",")), slog.String("error", err.Error()))
+
+		return false
+	}
+
+	return true
 }
 
 // rotationSetting returns the effective rotation setting. A read that fails,
@@ -606,7 +829,7 @@ func (r *Ring) freshLocked(ctx context.Context, now time.Time) error {
 		r.lastStaleLog = now
 		r.logger.ErrorContext(ctx, "the session key ring did not reload within its bound: "+
 			"each seal, open and purpose key is refused until a reload succeeds",
-			slog.Time("lastReload", r.lastReload))
+			slog.Time("last_reload", r.lastReload))
 	}
 
 	return ErrRingStale
@@ -732,193 +955,34 @@ func (r *Ring) countSeal(id string) {
 	}
 }
 
-// RingStatus is the state of the ring on this replica. It holds no key
-// material.
-type RingStatus struct {
-	Rotation Rotation
-	// Keys holds each version that is not retired, newest first.
-	Keys     []KeyStatus
-	Purposes []Purpose
-}
-
-// KeyStatus is one version in RingStatus.
-type KeyStatus struct {
-	CreatedAt time.Time
-	SealsFrom time.Time
-	// SealsUntil is zero while the version is the newest.
-	SealsUntil time.Time
-	// RetiresAt is zero while the version is the newest.
-	RetiresAt time.Time
-	ID        string
-	State     KeyState
-}
-
-// Rotation holds the effective rotation values of the ring.
-type Rotation struct {
-	NextRotationAt    time.Time
-	LastReloadAt      time.Time
-	PeriodLayer       string
-	PeriodDays        int
-	SealCountLimit    uint64
-	SealCountInstance uint64
-	SealDelay         time.Duration
-	ReloadInterval    time.Duration
-	OnDemandReloadMin time.Duration
-	RetireAfter       time.Duration
-	SealToRetire      time.Duration
-	StaleAfter        time.Duration
-}
-
-// Status reads the ring again and returns its state on this replica.
-func (r *Ring) Status(ctx context.Context) (RingStatus, error) {
-	if err := r.Reload(ctx); err != nil {
-		return RingStatus{}, err //nolint:exhaustruct // The zero status goes with an error.
-	}
-
-	rot := r.rotationSetting(ctx)
-	now := r.clock()
-
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	sealing := ""
-
-	for _, k := range r.keys {
-		if !k.sealsFrom.After(now) {
-			sealing = k.id
-
-			break
-		}
-	}
-
-	out := RingStatus{
-		Keys: make([]KeyStatus, 0, len(r.keys)), Purposes: Purposes(),
-		Rotation: Rotation{
-			NextRotationAt: time.Time{}, LastReloadAt: r.lastReload, PeriodLayer: rot.Layer, PeriodDays: rot.Days,
-			SealCountLimit: r.sealLimit, SealCountInstance: r.sealCounts[sealing], SealDelay: KeySealDelay,
-			ReloadInterval: KeyReloadInterval, OnDemandReloadMin: KeyOnDemandReloadEvery,
-			RetireAfter: KeyRetireAfter, SealToRetire: KeySealToRetire, StaleAfter: RingStaleAfter,
-		},
-	}
-
-	if len(r.keys) > 0 {
-		out.Rotation.NextRotationAt = r.keys[0].sealsFrom.Add(time.Duration(rot.Days) * 24 * time.Hour)
-	}
-
-	for i, k := range r.keys {
-		s := KeyStatus{
-			CreatedAt: k.createdAt, SealsFrom: k.sealsFrom, SealsUntil: time.Time{}, RetiresAt: time.Time{},
-			ID: k.id, State: KeySuperseded,
-		}
-
-		switch {
-		case k.id == sealing:
-			s.State = KeySealing
-		case k.sealsFrom.After(now):
-			s.State = KeyOpening
-		}
-
-		if until, ok := sealsUntil(r.keys, i); ok {
-			s.SealsUntil = until
-			s.RetiresAt = until.Add(KeyRetireAfter)
-		}
-
-		out.Keys = append(out.Keys, s)
-	}
-
-	return out, nil
-}
-
-// ValidRotationReason returns ErrInvalid for an empty reason, one over
-// MaxRotationReason characters, or one that audit.ValidateReason refuses.
-func ValidRotationReason(reason string) error {
-	if strings.TrimSpace(reason) == "" || utf8.RuneCountInString(reason) > MaxRotationReason {
-		return fmt.Errorf("%w: the rotation needs a reason of 1 to %d characters", ErrInvalid, MaxRotationReason)
-	}
-
-	if err := audit.ValidateReason(reason); err != nil {
-		return fmt.Errorf("%w: %w", ErrInvalid, err)
-	}
-
-	return nil
-}
-
-// Rotate adds a version and writes session:keys-rotated with the reason and
-// the actor of e, the template of the entry. A rotation without retireAll
-// adds a version that seals after KeySealDelay. With retireAll the version
-// seals at once, and each earlier version retires with the entry
-// session:key-retired, so each cookie and each purpose value of an earlier
-// version stops at once on this replica and within one reload interval on
-// each other replica. It returns ErrInvalid for a reason that
-// ValidRotationReason refuses.
-func (r *Ring) Rotate(ctx context.Context, retireAll bool, reason string, e audit.Entry) (RingStatus, error) {
-	none := RingStatus{} //nolint:exhaustruct // The zero status goes with an error.
-
-	if err := ValidRotationReason(reason); err != nil {
-		return none, err
-	}
-
-	r.reloadMu.Lock()
-
-	now := r.clock()
-
-	stored, err := r.store.ListKeys(ctx)
-	if err != nil {
-		r.reloadMu.Unlock()
-
-		return none, fmt.Errorf("list the session keys: %w", err)
-	}
-
-	earlier := make([]string, 0, len(stored))
-	for _, w := range stored {
-		earlier = append(earlier, w.ID)
-	}
-
-	created := createdAfter(now, latestCreated(stored))
-
-	delay := KeySealDelay
-	if retireAll {
-		delay = 0
-	}
-
+// rotationEntry returns the entry session:keys-rotated of req at now from the
+// template e. earlier holds the versions that a retire of each version
+// retires.
+func rotationEntry(e audit.Entry, now time.Time, req RotateRequest, earlier []string) audit.Entry {
 	e.At = now.UTC().Truncate(time.Millisecond)
 	e.Namespace = audit.ServerScope
 	e.Action = ActionKeysRotated
 	e.Kind = audit.KindChange
 	e.Outcome = audit.OutcomeSuccess
-	e.Reason = reason
+	e.Reason = req.Reason
 	e.Changes = []audit.Change{
-		{Key: "retire-all", Old: nil, New: fmt.Sprint(retireAll), Layer: "", TakesEffect: ""},
+		{Key: "retire-all", Old: nil, New: strconv.FormatBool(req.RetireAll), Layer: "", TakesEffect: ""},
 	}
 
-	if retireAll {
-		e.Changes = append(e.Changes,
-			audit.Change{Key: "retired-key-ids", Old: nil, New: strings.Join(earlier, "\n"), Layer: "", TakesEffect: ""})
+	if req.RetireAll {
+		e.Changes = append(
+			e.Changes,
+			audit.Change{
+				Key:         "retired-key-ids",
+				Old:         nil,
+				New:         strings.Join(earlier, "\n"),
+				Layer:       "",
+				TakesEffect: "",
+			},
+		)
 	}
 
-	id, err := r.addKey(ctx, created, delay, KeyCauseAdministrator, e)
-	if err != nil {
-		r.reloadMu.Unlock()
-
-		return none, err
-	}
-
-	if retireAll && len(earlier) > 0 {
-		re := e
-		re.Action = ActionKeyRetired
-		re.Object = "session-keys"
-		re.Changes = retireChanges(earlier, KeyCauseRetireAll)
-
-		if err := r.store.RetireKeys(ctx, earlier, now, re); err != nil {
-			r.reloadMu.Unlock()
-
-			return none, fmt.Errorf("retire the session keys before %s: run the rotation again: %w", id, err)
-		}
-	}
-
-	r.reloadMu.Unlock()
-
-	return r.Status(ctx)
+	return e
 }
 
 // ringPurposeKeys is the PurposeKeys of a Ring.
