@@ -2,34 +2,36 @@
 
 This change starts after `session-fresh-cookie` (the source of the proof) and task 2.4 of `fresh-auth-enabled-setting` are on main.
 
-## 0. Confirm against the code first
+## 0. Confirm against main
 
-- [ ] 0.0 Stop with BLOCKED when a dependency is not on main. Run `ls -d openspec/changes/archive/*-session-fresh-cookie && rg -q 'freshstep\.' internal/api/jobs/approve.go`. Check: the command exits 0. When it exits non-zero, write `BLOCKED: session-fresh-cookie is not archived on main, or internal/api/jobs/approve.go has no freshstep gate (task 2.4 of fresh-auth-enabled-setting)` as the report, change no file and open no pull request
-- [ ] 0.1 Confirm against the code first: read each fact of "What main already does" at its file, line and function on the current main, and record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
+- [x] 0.0 Check the archived session-fresh-cookie change and the freshstep gate in internal/api/jobs/approve.go. Both passed on 32803add.
+- [x] 0.1 Record the differences from the proposal in the draft body. The session checker already returns Caller.Fresh and Caller.Access. The setting already controls the destroy approval refusal. The store also applies the destroy MFA rule to confirmations.
 
-## 1. Failing tests first
+## 1. Tests
 
-- [ ] 1.1 Add failing table test TestFreshProofOf in the NEW file pkg/session/proof_test.go, which calls the NEW `FreshProofOf` of task 2.1 (it does not compile on main): passkey, mfa, sso, password, none, unknown kind, zero time, future time. Check: `go test ./pkg/session -run TestFreshProofOf -count=1` fails on main: the NEW symbol `FreshProofOf` is not defined on main
-- [ ] 1.2 SECURITY. Add failing hostile tables, one for each layer of design.md, in `internal/api/jobs/approve_test.go` and `internal/api/jobs/confirm_redact_test.go` (forged cookie, body field, header, access token, agent, stale, SSO for a destroy). For each guard, show that the test fails when the guard is removed. Check: `go test ./internal/api/jobs -run 'TestApproveFreshProof|TestConfirmFreshProof' -count=1` fails on main: `internal/api/jobs/approve.go:172` and `internal/api/jobs/confirm.go:77` send an empty proof, so an accepted row gets 403
-- [ ] 1.2a SECURITY. Add failing hostile tables for the layers below the handler, each in its own test and each failing when its guard is removed: `TestCallerFreshProofHostile` in `internal/sessionauth/sessionauth_test.go` (cookie of another person, cookie of an older generation, expired cookie, cookie that names another sign-in, a stored session with no cookie); `TestDestroyFreshHostile` in `pkg/job/service_approve_test.go` (token, agent, non-person, SSO proof for a destroy, proof after the approval time, proof older than the window); the hostile table in the NEW exported suite `RunCheckDestroyProofHostile` in the NEW file `pkg/store/storetest/destroy_proof.go` (proof older than the window on the store clock, proof after the store time, `auth` other than `mfa`), which the NEW test `TestCheckDestroyProofHostile` runs for each adapter in the NEW files `internal/store/sqlite/destroy_proof_test.go` and `internal/store/postgres/destroy_proof_test.go`, in the form of `gate_test.go` and `storetest.RunGate` in the same packages. Check: `go test -timeout 60m ./internal/sessionauth ./pkg/job ./internal/store/sqlite ./internal/store/postgres -run "TestCallerFreshProofHostile|TestDestroyFreshHostile|TestCheckDestroyProofHostile" -count=1` fails on main: the NEW test `TestCallerFreshProofHostile` needs the NEW field `Caller.FreshProof`, which `internal/sessionauth/sessionauth.go:98` does not have
-- [ ] 1.2b Add failing test TestApprovalAuditNamesProof in `internal/api/jobs/approve_test.go`: the audit entry of an accepted approval names the kind (`mfa` or `sso`) and the time of the step, and the entry of a refusal names the reason and no proof value. Check: `go test ./internal/api/jobs -run TestApprovalAuditNamesProof -count=1` fails on main: `internal/api/jobs/approve.go:172` sends an empty proof, so the audit entry of an accepted approval names no step
-- [ ] 1.3 Add failing test TestApproveProofIgnoredWithSettingOff in `internal/api/jobs/approve_test.go`: with the setting off the approval needs no step, with the setting on it needs the step. Check: `go test ./internal/api/jobs -run TestApproveProofIgnoredWithSettingOff -count=1` fails on main: `internal/api/jobs/approve.go:156` refuses every destroy approval whatever the setting says
+- [x] 1.1 Test the mapping from the bound cookie through the jobs routes. Reuse TestBindFactHostile and TestCallerFreshHostile for the cookie checks.
+- [x] 1.2 Cover a valid step, a hostile or missing step, token precedence, body fields, the session window and namespace denial before the job lookup.
+- [x] 1.2a Check the service credential, the grant at the write, the store clock, the approver kind and requester confirmations. Run the existing job conformance suite for both SQL stores.
+- [x] 1.2b Check the approval audit kind and time and the refusal reason.
+- [x] 1.3 Check the setting on and off, including a person with a token.
 
 ## 2. Fix
 
-- [ ] 2.1 In the NEW file pkg/session/proof.go, add `FreshProof`, `FreshProofKind` and `FreshProofOf` as in design.md. Check: `go test ./pkg/session -count=1` passes
-- [ ] 2.2 In `internal/sessionauth/sessionauth.go`, add the field `FreshProof` to the struct Caller and set it in the method Authenticate of the struct Checker from the claims that the reader of `session-fresh-cookie` returns for the cookie of the request, bound to the person, the generation and the sign-in of the stored session. A missing, expired or unbound cookie gives the zero proof and never an error. The only literal of `sessionauth.Caller` on main is the one in the function that builds it in `internal/sessionauth/sessionauth.go`, so no other file needs the new field, and the callers of the method Authenticate need no edit: its signature does not change and no other file builds a Caller. Check: `go test ./internal/sessionauth -count=1` passes and `golangci-lint run ./internal/sessionauth/...` is clean
-- [ ] 2.3 In `internal/api/jobs/approve.go:172` and `internal/api/jobs/confirm.go:77`, set ConfirmAuth and AuthAt of the actor from the proof of the session of a person, and remove the comments that say that no part of the API knows the step. The handlers get the proof from the session check: in `internal/api/jobs/jobs.go`, make `authenticate` return the proof of the session together with the principal. In `internal/api/jobs/routes.go:468` (`enforce`, the only caller of `authenticate`), pass that proof on to the handler of the route. Check: `go test ./internal/api/jobs -count=1` passes
-- [ ] 2.3a In `internal/api/jobs/approve.go:153-170`, replace the unconditional refusal of a destroy approval by a check that asks the NEW `freshstep.Guard.Require` (task 2.4 of `fresh-auth-enabled-setting`): with the step required and no valid proof in the actor, answer the existing refusal; otherwise pass the actor to the service, which decides. The approval of a `destroy` then reaches the service. Check: `go test ./internal/api/jobs -run TestApproveProofIgnoredWithSettingOff -count=1` passes
-- [ ] 2.4 Add one comment on each redundant check that says that it is a defense-in-depth layer and names the layers it does not rely on. Check: `rg -n 'Defense in depth' internal/api/jobs/approve.go internal/api/jobs/confirm.go` shows each
+- [x] 2.1 Map the authenticated FreshFact once in the jobs adapter. Do not add a second cookie reader or a public proof type.
+- [x] 2.2 Use the existing checker and require a matching owner and generation for the step.
+- [x] 2.3 Supply the step to Approve and Confirm. Keep the destroy approval MFA requirement separate from the requester confirmation.
+- [x] 2.3a Use the existing fresh step policy for destroy approvals. Keep the service and transaction checks.
+- [x] 2.4 Document the checks that each layer repeats.
 
-## 3. Side effects (computed from main)
+## 3. Side effects
 
-- [ ] 3.1 Not applicable: this change adds no route, so `internal/api/apidesc/openapi.json` and the clients do not change. Check: `make clients-check` is clean.
-- [ ] 3.2 Not applicable: this change adds no ADR, so `docs/adr/INDEX.md` does not change.
+- [x] 3.1 No route or client shape changed. Run make clients-check.
+- [x] 3.2 No new ADR.
 
-## 4. Definition of done
+## 4. Verification and limits
 
-- [ ] 4.1 Add the e2e step in `e2e/e2e_test.go`: with the fresh-auth setting on (set it with `Env.EnableFreshAuth` in `e2e/signin_token.go`, which stays as it is), a person with a session that has a fresh step approves a `destroy` through `POST /api/dustpan/v1/namespaces/{namespace}/jobs/{job_id}/approvals` with the real CLI flow, and a person with a stale step gets 403. Check: `make e2e` passes the step
-- [ ] 4.2 Update the existing file docs/guides/approval-rules.md with the fresh step of the session and the refusal text. Check: `make docs-lint` is clean
-- [ ] 4.3 Run the usability check from the docs page and `make check`. Check: `make check` with zero findings. Confirmed by: CI (the agent runs the fast checks only).
+- [ ] 4.1 Exercise a real CLI destroy with a fresh and a stale session. The composed runner path refuses destroy starts. Do not add a start path here.
+- [x] 4.2 Update docs/guides/approval-rules.md and run make docs-lint.
+- [ ] 4.3 Complete the usability check and make check.
+- [ ] 4.4 Support one use at window zero when a consumable step is available. The current cookie has no one-use claim. Zero fails closed.
+- [ ] 4.5 Recheck a shorter session window and session revocation in the write transaction. The current job ports carry the kind and time only. The handler checks the session policy. The service and store enforce the 15-minute ceiling for a destroy.

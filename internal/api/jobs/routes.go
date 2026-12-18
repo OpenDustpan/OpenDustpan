@@ -39,9 +39,10 @@ const maxIDLength = 64
 // target is the object of a request, found before any authorization check:
 // the namespace of the path, the job, and the unit reference of the job.
 type target struct {
-	ns  namespace.Namespace
-	job job.Job
-	obj identity.Object
+	proof *verdictProof
+	ns    namespace.Namespace
+	job   job.Job
+	obj   identity.Object
 	// damaged is true when the stored row of the job cannot be read. The job
 	// then holds the ID and the unit of the row only, and no other value.
 	damaged bool
@@ -320,7 +321,7 @@ func (h *Handler) resolveNamespace(r *http.Request) (target, error) {
 
 	var noJob job.Job
 
-	return target{ns: ns, job: noJob, obj: identity.NamespaceObject(ns.Name), damaged: false}, nil
+	return target{proof: nil, ns: ns, job: noJob, obj: identity.NamespaceObject(ns.Name), damaged: false}, nil
 }
 
 // resolveJob finds the namespace of the path and the job of the path in it.
@@ -398,7 +399,7 @@ func (h *Handler) loadTarget(ctx context.Context, ns namespace.Namespace, id job
 		return target{}, errNotFound
 	}
 
-	return target{ns: ns, job: j, obj: j.Spec.Unit, damaged: false}, nil
+	return target{proof: nil, ns: ns, job: j, obj: j.Spec.Unit, damaged: false}, nil
 }
 
 // errRepaired is the answer when the row of a job was repaired between the
@@ -456,7 +457,7 @@ func (h *Handler) damagedTarget(ctx context.Context, ns namespace.Namespace, id 
 
 	stub.ID, stub.Spec.Unit = id, unit
 
-	return target{ns: ns, job: stub, obj: unit, damaged: true}, nil
+	return target{proof: nil, ns: ns, job: stub, obj: unit, damaged: true}, nil
 }
 
 // enforce wraps one route table row: it authenticates, finds the object,
@@ -465,25 +466,25 @@ func (h *Handler) enforce(rt Route) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 
-		p, session, err := h.authenticate(r)
+		p, caller, err := h.authenticate(r, rt.Path)
 		if err != nil {
 			h.writeError(ctx, w, err)
 
 			return
 		}
 
-		if session {
+		if caller != nil {
 			ctx = sessionauth.WithSession(ctx)
 			r = r.WithContext(ctx)
 		}
 
-		if err = h.checkAddress(ctx, r, p); err != nil {
+		if err = h.checkAddress(ctx, r, p, rt.Path); err != nil {
 			h.writeError(ctx, w, err)
 
 			return
 		}
 
-		t, err := rt.Resolve(r)
+		t, err := rt.resolveRequest(r, caller)
 		if err != nil {
 			h.writeError(ctx, w, err)
 
@@ -516,20 +517,37 @@ func (h *Handler) enforce(rt Route) http.HandlerFunc {
 	}
 }
 
+func verdictPath(path string) bool { return path == approvalsPath || path == confirmationsPath }
+
+func (rt *Route) resolveRequest(r *http.Request, caller *sessionauth.Caller) (target, error) {
+	t, err := rt.Resolve(r)
+	if err != nil || !verdictPath(rt.Path) {
+		return t, err
+	}
+	// Defense in depth: the resolver checks the namespace too. Bind the
+	// verdict to both path fields before the service can record it.
+	if t.job.ID != job.ID(r.PathValue("job_id")) || t.ns.Name.String() != r.PathValue("namespace") {
+		return target{}, errNotFound
+	}
+	t.proof = proofOf(caller)
+
+	return t, nil
+}
+
 // checkAddress refuses a client address that is outside the IP allowlist of
 // the namespace in the path, before any lookup of the namespace or of the
 // job. The answer is the same 403 for a name that exists and for a name that
 // does not exist, so it does not tell whether the job exists. Every other
 // result, also an invalid name, continues. An authorizer error stops the
 // request here and writes one entry, also for a namespace that does not exist.
-// A policy refusal continues, so that the later check records it once. It asks
-// through Decide, which writes no entry.
+// Except on verdict routes, a policy refusal continues so the later check
+// records it once. Decide writes no entry.
 //
 // Defense in depth: AuthorizeObject checks the allowlist again on the found
 // namespace. This check stays so that the order of the lookup never decides
 // the answer.
 func (h *Handler) checkAddress(
-	ctx context.Context, r *http.Request, p identity.Principal,
+	ctx context.Context, r *http.Request, p identity.Principal, path string,
 ) error {
 	action := identity.ActionNamespaceRead
 
@@ -539,21 +557,23 @@ func (h *Handler) checkAddress(
 		obj := identity.NamespaceObject(name)
 
 		err := h.guard.Decide(ctx, p, action, obj)
-		if errors.Is(err, ipallow.ErrAddressNotAllowed) {
-			h.guard.Record(ctx, r, p, refusal.Denial{
-				Action: action, Object: obj, Reason: refusal.ReasonFor(err), ReasonWithin: nil, Window: 0,
-			})
-
-			return fmt.Errorf("authorize %s: %w", action, err)
+		if err == nil {
+			return nil
+		}
+		denied := errors.Is(err, identity.ErrDenied) && !errors.Is(err, ipallow.ErrAddressNotAllowed)
+		if denied && !verdictPath(path) {
+			return nil
+		}
+		h.guard.Record(ctx, r, p, refusal.Denial{
+			Action: action, Object: obj, Reason: refusal.ReasonFor(err), ReasonWithin: nil, Window: 0,
+		})
+		// Defense in depth: AuthorizeObject checks namespace access again.
+		// For verdicts a denied namespace must not trigger a job lookup.
+		if denied {
+			return errNotFound
 		}
 
-		if err != nil && !errors.Is(err, identity.ErrDenied) {
-			h.guard.Record(ctx, r, p, refusal.Denial{
-				Action: action, Object: obj, Reason: refusal.ReasonFor(err), ReasonWithin: nil, Window: 0,
-			})
-
-			return fmt.Errorf("authorize %s: %w", action, err)
-		}
+		return fmt.Errorf("authorize %s: %w", action, err)
 	}
 
 	return nil

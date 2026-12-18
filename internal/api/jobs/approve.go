@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
@@ -110,13 +109,7 @@ func classifyApproval(err error) (problem.Problem, bool) {
 // with the job after the verdict. The route wrapper allowed job:read and
 // job:approve on the unit of the job. The job service checks both again, and
 // checks the state of the job, the approver, the plan and the MFA step of a
-// destroy. The handler also refuses a destroy without session proof.
-//
-// This handler does not set Actor.ConfirmAuth or Actor.AuthAt: no part of this
-// API knows the MFA step of the session yet. So with the setting
-// freshAuthEnabled on, the approval of a destroy fails closed until the server
-// sets them from the sign-in. With the setting off, no step is needed, and the
-// service records the approval with the authentication none.
+// destroy. With the setting on, the handler also checks the session step.
 func (h *Handler) approveJob(w http.ResponseWriter, r *http.Request, p identity.Principal, t *target) {
 	if h.refuseDamaged(r.Context(), w, t) {
 		return
@@ -158,7 +151,8 @@ func (h *Handler) approveVerdict(w http.ResponseWriter, r *http.Request, p ident
 	// same value.
 	freshRequired := h.freshGuard.Required(ctx)
 
-	err = h.checkDestroyFresh(p, t, verdict, stepRequirement(freshRequired))
+	actor := h.verdictActor(p, t, verdict)
+	err = h.checkDestroyFresh(actor, t, verdict, stepRequirement(freshRequired))
 	if err != nil {
 		h.recordApprovalRefusal(r, p, t, err)
 		h.writeError(ctx, w, err)
@@ -169,8 +163,6 @@ func (h *Handler) approveVerdict(w http.ResponseWriter, r *http.Request, p ident
 	if !h.authorizeReject(w, r, p, t, verdict) {
 		return
 	}
-
-	actor := job.Actor{Principal: p, Agent: "", Mode: "", ConfirmAuth: "", AuthAt: time.Time{}}
 
 	j, err := h.starter.Approve(ctx, actor, t.job.ID, verdict, bound, body.Comment)
 	if err != nil {
@@ -202,24 +194,18 @@ type stepRequirement bool
 // operation.
 //
 // Defense in depth: the service and the job store check the proof and the
-// credential too, with the same policy. This handler has no session MFA proof
-// yet. With the setting freshAuthEnabled on, it refuses a destroy even when an
-// implementation of the service would allow it. With the setting off, only a
-// person gets an approval of a destroy. This check does not rely on the service
-// or on the store.
-func (h *Handler) checkDestroyFresh(p identity.Principal, t *target, v job.Verdict, step stepRequirement) error {
+// credential too. Refuse a missing or stale step before calling the service.
+func (h *Handler) checkDestroyFresh(a job.Actor, t *target, v job.Verdict, step stepRequirement) error {
 	if v != job.VerdictApprove || t.job.Spec.Operation != job.OperationDestroy {
 		return nil
 	}
 
-	// The caller read the setting once for the request. The check of the guard
-	// always refuses, so an unset requirement means that no step is needed.
 	if !step {
 		// Defense in depth: the service and the job store also allow only a
 		// person here. This check stays so that a service, a workload or an agent
 		// never gets the approval of a destroy without a step, whatever the
 		// credential.
-		if p.Kind != identity.KindPerson {
+		if a.Principal.Kind != identity.KindPerson {
 			return job.ErrAuthStale
 		}
 
@@ -231,15 +217,16 @@ func (h *Handler) checkDestroyFresh(p identity.Principal, t *target, v job.Verdi
 		return job.ErrFinished
 	case t.job.State != job.StateAwaitingApproval:
 		return job.ErrTransition
-	default:
+	case a.ConfirmAuth != job.ConfirmAuthMFA:
 		return job.ErrAuthStale
+	default:
+		return nil
 	}
 }
 
-// newDestroyFreshGuard returns the guard of the approval of a destroy. Its
-// check returns job.ErrAuthStale, because this handler has no session MFA
-// proof yet. A nil policy gives a policy that always requires the step (fail
-// closed).
+// newDestroyFreshGuard returns the guard of the approval of a destroy. It
+// supplies the requirement. The handler checks the actor of each request.
+// A nil policy always requires the step.
 func newDestroyFreshGuard(p freshstep.Policy) freshstep.Guard {
 	if p == nil {
 		p = freshstep.PolicyFunc(nil)

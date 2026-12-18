@@ -205,15 +205,21 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // authenticate resolves the "Authorization: token <t>" or the
 // "Authorization: Bearer <t>" header to a principal. A request with no
-// Authorization header uses the console session cookie, and the bool
-// reports that the cookie signed it in. A request with an Authorization
+// Authorization header uses the console session cookie, and returns the
+// authenticated caller. A request with an Authorization
 // header never uses the cookie.
-func (h *Handler) authenticate(r *http.Request) (identity.Principal, bool, error) {
+func (h *Handler) authenticate(r *http.Request, path string) (identity.Principal, *sessionauth.Caller, error) {
 	header := apidesc.Header(r, "Authorization")
+	if verdictPath(path) {
+		headers := apidesc.HeaderValues(r, "Authorization")
+		if len(headers) > 1 || (len(headers) == 1 && header == "") {
+			return identity.Principal{}, nil, identity.ErrUnauthenticated
+		}
+	}
 	if header == "" {
-		p, _, err := h.sessions.Authenticate(r)
+		p, caller, err := h.sessions.Authenticate(r)
 
-		return p, err == nil, err
+		return p, &caller, err
 	}
 
 	raw, ok := strings.CutPrefix(header, tokenScheme)
@@ -222,12 +228,12 @@ func (h *Handler) authenticate(r *http.Request) (identity.Principal, bool, error
 	}
 
 	if !ok || raw == "" {
-		return identity.Principal{}, false, identity.ErrUnauthenticated
+		return identity.Principal{}, nil, identity.ErrUnauthenticated
 	}
 
 	p, err := h.authn.AuthenticateToken(r.Context(), raw)
 
-	return p, false, err
+	return p, nil, err
 }
 
 // errNotFound is the one answer for an unknown namespace, an unknown job, a

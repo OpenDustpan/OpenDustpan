@@ -7,6 +7,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/jobstore"
 	"opendustpan.org/opendustpan/pkg/idempotency"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 )
 
@@ -109,4 +110,9 @@ func TestApplyReadsTheSettingOnlyForAnApproval(t *testing.T) {
 			}
 		})
 	}
+}
+
+// PrincipalKind supplies the person whose approval reads the setting.
+func (countingTx) PrincipalKind(context.Context, string) (identity.Kind, bool, error) {
+	return identity.KindPerson, true, nil
 }

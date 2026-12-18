@@ -540,6 +540,14 @@ func (s *service) record(ctx context.Context, j *Job, a Actor, ap *Approval, as 
 		return Job{}, fmt.Errorf("fence of %s: %w", j.Spec.Unit.Namespace(), err)
 	}
 
+	// Defense in depth: the route and service authorize before the plan
+	// and fence reads. A grant can end during those reads.
+	if ap.Verdict == VerdictApprove && (j.Spec.Operation == OperationDestroy || ap.Gate == GateConfirmation) {
+		if authErr := s.authorizeSignature(ctx, a.Principal, j.Spec.Unit, as.action); authErr != nil {
+			return Job{}, authErr
+		}
+	}
+
 	stored, err := s.store.Apply(ctx, c, fence, []audit.Entry{e})
 	if err != nil {
 		return Job{}, fmt.Errorf("record approval: %w", err)
@@ -585,6 +593,18 @@ func (s *service) approvalEntry(
 		changes = append(changes, audit.Change{Key: keyPlan, Old: nil, New: ap.Plan.Plan, Layer: "", TakesEffect: ""})
 	}
 
+	if !ap.AuthAt.IsZero() {
+		changes = append(
+			changes,
+			audit.Change{
+				Key:         "authAt",
+				Old:         nil,
+				New:         ap.AuthAt.UTC().Format(time.RFC3339Nano),
+				Layer:       "",
+				TakesEffect: "",
+			},
+		)
+	}
 	if as.auth != "" {
 		changes = append(changes, audit.Change{Key: "auth", Old: nil, New: string(as.auth), Layer: "", TakesEffect: ""})
 	}
@@ -598,4 +618,24 @@ func (s *service) approvalEntry(
 		Reason: ap.Comment,
 		Origin: origin,
 	}, nil
+}
+
+func (s *service) authorizeSignature(
+	ctx context.Context,
+	p identity.Principal,
+	unit identity.Object,
+	action identity.Action,
+) error {
+	for _, check := range []identity.Action{ActionJobRead, action} {
+		err := s.authorizer.Authorize(ctx, p, check, unit)
+		if err == nil {
+			continue
+		}
+		if !errors.Is(err, identity.ErrDenied) {
+			err = fmt.Errorf("%w: %w: %w", identity.ErrDenied, ErrAuthorizerFailed, err)
+		}
+		return &DeniedError{Action: check, Object: unit, Err: err}
+	}
+
+	return nil
 }

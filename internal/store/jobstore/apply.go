@@ -120,9 +120,9 @@ func applyIn(ctx context.Context, tx Tx, c *job.Change, ns namespace.Name, readF
 
 // changeIn makes the change c on next in the transaction tx with the rules
 // of the write. The principal of an approval is read in tx, and only for an
-// approval with the authentication none, so no other write reads it.
+// approval of a destroy or a verdict that claims the authentication none.
 func changeIn(ctx context.Context, tx Tx, next *job.Job, c *job.Change, rules writeRules) error {
-	if c.Approval != nil && c.Approval.Auth == job.ConfirmAuthNone {
+	if approvesDestroy(next, c.Approval) || (c.Approval != nil && c.Approval.Auth == job.ConfirmAuthNone) {
 		kind, found, err := tx.PrincipalKind(ctx, c.Approval.Subject)
 		if err != nil {
 			return fmt.Errorf("read the kind of the approver: %w", err)

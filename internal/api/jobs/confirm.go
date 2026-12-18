@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"time"
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/api/refusal"
@@ -37,11 +36,6 @@ type confirmBody struct {
 // with the job after the verdict. The route wrapper allowed job:read. The job
 // service checks it again, the start action of the job, the state, the
 // requester, the fresh authentication and the plan.
-//
-// This handler does not set Actor.ConfirmAuth or Actor.AuthAt: no part of this
-// API knows the fresh step of the session yet. So the confirmation of a job
-// fails closed until the server sets them from the sign-in. A rejection needs
-// no step.
 func (h *Handler) confirmJob(w http.ResponseWriter, r *http.Request, p identity.Principal, t *target) {
 	ctx := r.Context()
 
@@ -74,7 +68,9 @@ func (h *Handler) confirmJob(w http.ResponseWriter, r *http.Request, p identity.
 		return
 	}
 
-	actor := job.Actor{Principal: p, Agent: "", Mode: "", ConfirmAuth: "", AuthAt: time.Time{}}
+	// Defense in depth: the service checks the requester and freshness too.
+	// Pass only the step of the session that signed this request.
+	actor := h.verdictActor(p, t, verdict)
 
 	j, err := h.starter.Confirm(ctx, actor, t.job.ID, verdict, bound)
 	if err != nil {
@@ -102,6 +98,9 @@ func (h *Handler) confirmJob(w http.ResponseWriter, r *http.Request, p identity.
 // on the unit that the route found, whatever the error names.
 func (h *Handler) recordConfirmRefusal(r *http.Request, p identity.Principal, t *target, err error) {
 	reason, ok := approvalRefusalReason(err)
+	if errors.Is(err, job.ErrAuthStale) {
+		reason = "the confirmation needs a fresh authentication"
+	}
 	if errors.Is(err, job.ErrNotRequester) {
 		reason, ok = reasonNotRequester, true
 	}

@@ -1228,8 +1228,23 @@ func checkDestroyProof(j *job.Job, ap *job.Approval, kind identity.Kind, now tim
 
 	// Defense in depth: the handler and service check the verdict too.
 	// Keep this check so that a direct store caller cannot skip it.
-	if ap.Verdict != job.VerdictApprove || ap.Agent != "" || ap.Auth != job.ConfirmAuthMFA || ap.AuthAt.IsZero() ||
-		ap.AuthAt.After(ap.At) || ap.At.After(now) || now.Sub(ap.AuthAt) > job.ConfirmFreshness {
+	return checkSignature(j, ap, kind, now)
+}
+
+func checkSignature(j *job.Job, ap *job.Approval, kind identity.Kind, now time.Time) error {
+	valid := ap.Auth == job.ConfirmAuthMFA
+	if ap.Gate == job.GateConfirmation {
+		valid = ap.Auth.Valid() && ap.Subject == j.StartedBy &&
+			slices.ContainsFunc(
+				j.Phases[j.Current].Gates,
+				func(g job.Gate) bool { return g.Type == job.GateConfirmation },
+			)
+	}
+	if ap.Verdict != job.VerdictApprove || ap.Agent != "" || kind != identity.KindPerson ||
+		!valid || ap.AuthAt.IsZero() ||
+		ap.AuthAt.After(ap.At) ||
+		ap.At.After(now) ||
+		now.Sub(ap.AuthAt) > job.ConfirmFreshness {
 		return job.ErrAuthStale
 	}
 

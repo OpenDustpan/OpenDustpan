@@ -40,6 +40,7 @@ func (r *rig) seedConfirm(mod func(*job.Job)) job.Job {
 // requester returns alice with a fresh MFA step of a minute ago.
 func (r *rig) requester() job.Actor {
 	a := actorOf("alice")
+	a.Principal.Credential = identity.CredentialSession
 	a.ConfirmAuth = job.ConfirmAuthMFA
 	a.AuthAt = r.now.Add(-time.Minute)
 
@@ -302,5 +303,52 @@ func TestServiceActionsConfirmNeedsTheFence(t *testing.T) {
 	_, err := r.svc.Confirm(t.Context(), r.requester(), approveID, job.VerdictApprove, r.binding())
 	if !errors.Is(err, errDriver) || len(r.store.applies) != 0 {
 		t.Fatalf("Confirm = %v with %d changes, want the fence error and no change", err, len(r.store.applies))
+	}
+}
+
+func TestConfirmationProofSubject(t *testing.T) {
+	t.Parallel()
+	for name, edit := range map[string]func(*job.Actor){
+		"service":    func(a *job.Actor) { a.Principal.Kind = identity.KindService },
+		"credential": func(a *job.Actor) { a.Principal.Credential = identity.CredentialAccessToken },
+		"token ID":   func(a *job.Actor) { a.Principal.TokenID = "tok-1" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := confirmRig(t, openPolicy())
+			r.seedConfirm(nil)
+			a := r.requester()
+			edit(&a)
+			_, err := r.svc.Confirm(t.Context(), a, approveID, job.VerdictApprove, r.binding())
+			if !errors.Is(err, job.ErrAuthStale) || len(r.store.applies) != 0 || len(r.store.applyEntries) != 0 {
+				t.Fatal("want stale proof and no write")
+			}
+		})
+	}
+}
+
+func TestDestroySSOConfirmationLeavesApprovalGatesWaiting(t *testing.T) {
+	t.Parallel()
+	r := confirmRig(t, openPolicy())
+	r.authz.allow[string(job.ActionUnitRunDestroy)+" "+r.unit.String()] = true
+	r.seedConfirm(func(j *job.Job) {
+		j.Spec.Operation = job.OperationDestroy
+		j.Phases[1].Gates = append(j.Phases[1].Gates, twoApprovals())
+	})
+	a := r.requester()
+	a.ConfirmAuth = job.ConfirmAuthSSO
+	_, err := r.svc.Confirm(t.Context(), a, approveID, job.VerdictApprove, r.binding())
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkAuditStep(t, r, a)
+	c := r.store.applies[0]
+	if c.Event != job.EventApprovalRecorded || c.Dispatch != nil || c.Approval == nil ||
+		c.Approval.Gate != job.GateConfirmation {
+		t.Fatal("a confirmation must leave the approval gates waiting")
+	}
+	e := r.store.applyEntries[0][0]
+	if e.Action != string(job.ActionUnitRunDestroy) || e.Subject != "alice" || e.Object != r.unit.String() {
+		t.Fatal("wrong confirmation scope")
 	}
 }

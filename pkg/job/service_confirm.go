@@ -141,7 +141,12 @@ func (s *service) checkConfirmation(j *Job, a Actor, ap *Approval, plan PlanBind
 		}
 	}
 
-	if !a.ConfirmAuth.Valid() || a.AuthAt.IsZero() || a.AuthAt.After(ap.At) || ap.At.Sub(a.AuthAt) > ConfirmFreshness {
+	// Defense in depth: the handler also accepts proof only from a person's
+	// session. A direct caller cannot attach a step to a token.
+	if a.Principal.Kind != identity.KindPerson || a.Principal.Credential != identity.CredentialSession ||
+		a.Principal.TokenID != "" ||
+		!a.ConfirmAuth.Valid() || a.AuthAt.IsZero() || a.AuthAt.After(ap.At) ||
+		ap.At.Sub(a.AuthAt) > ConfirmFreshness {
 		return fmt.Errorf("%w: the confirmation needs a step in the last %s", ErrAuthStale, ConfirmFreshness)
 	}
 

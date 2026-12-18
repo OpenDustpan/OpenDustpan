@@ -306,10 +306,10 @@ The rules:
   plan, the old approvals do not count, and the job waits again.
 - The approval of a `destroy` job needs a fresh MFA step only when the setting
   `freshAuthEnabled` is on (see "The setting freshAuthEnabled"). With the setting
-  on, this version cannot read the MFA step of a console session yet, so it
-  refuses the approval of a destroy with 403 and the error code
-  `mfa.fresh-step-required`. A rejection works. With the setting off, an access
-  token that holds `job:approve` approves a destroy.
+  on, sign in with a passkey or a password and a second factor. A missing
+  or stale step gives 403 and `mfa.fresh-step-required`. A rejection needs
+  no step. With the setting off, a person can use an access token that holds
+  the required grants.
 - One `reject` ends the job in the state `rejected`. A rejection by a person who
   did not start the job needs `job:cancel` on the unit. A namespace
   administrator can add the grant after they check the grant list:
@@ -431,9 +431,17 @@ A person with no factor must first open the factor enrollment page. The first
 factor needs an email code, a key that the Git host lists, or an enrollment
 code from an administrator. A session alone is not proof of an enrolled factor.
 
-This version does not pass session MFA proof to job approvals. A new sign-in
-therefore does not make destroy approval work yet. Do not retry with an access
-token or put an MFA time in the request body.
+Use the same console session for the sign-in and the approval. Send both
+cookies and the CSRF header. Omit the Authorization header. The server
+uses the time of the step in the access cookie. A password alone or an SSO
+sign-in alone cannot approve a destroy. The refusal starts with
+“Destroy approval needs a fresh step.” Sign in with a passkey or a password
+and a second factor, then check the plan again before you approve.
+
+For a job confirmation, the requester can also use a recent SSO authentication.
+A confirmation still needs a step when the setting is off. The audit entry
+of a successful step records `auth` and `authAt`. A window of zero currently
+refuses all steps on these routes.
 
 The composed plan and apply path is not available yet. The server starts plan
 jobs only. It refuses runner apply and destroy starts, rather than omit a plan,

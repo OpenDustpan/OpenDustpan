@@ -13,7 +13,7 @@ import (
 
 // CheckAddress runs the address check of h on r for p.
 func CheckAddress(ctx context.Context, h *Handler, r *http.Request, p identity.Principal) error {
-	return h.checkAddress(ctx, r, p)
+	return h.checkAddress(ctx, r, p, jobPath)
 }
 
 // WriteError answers err as a handler does, with a logger that discards
@@ -82,7 +82,7 @@ func ServeHandlerOnly(h *Handler, w http.ResponseWriter, r *http.Request, patter
 
 		stub.ID, stub.Spec.Unit = "job-abcdefghijklmnopqrst", unit
 
-		t := target{ns: ns, job: stub, obj: unit, damaged: true}
+		t := target{proof: nil, ns: ns, job: stub, obj: unit, damaged: true}
 
 		rt.Serve(w, r, p, &t)
 

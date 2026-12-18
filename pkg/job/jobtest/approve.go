@@ -31,6 +31,7 @@ func approveCases() []suiteCase {
 		},
 		{"approval: a write on an older version is ErrConflict and records nothing", testApprovalConflict},
 		{"approval: a dispatch refuses an approval bound to another plan", testApprovalOtherPlan},
+		{"approval: a destroy confirmation accepts SSO only for the requester", testDestroyConfirmation},
 		{"approval: a destroy needs fresh proof in the write transaction", testDestroyApprovalFresh},
 		{"approval: a destroy records fresh proof and permits rejection without it", testDestroyApprovalProofStored},
 		{
@@ -130,12 +131,27 @@ func testDestroyApprovalFresh(t *testing.T, h Harness) {
 	t.Helper()
 
 	f := setUp(t, h)
+	if err := h.Domain.CreatePrincipal(t.Context(), "cy", identity.KindPerson); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Domain.CreatePrincipal(t.Context(), "al", identity.KindPerson); err != nil {
+		t.Fatal(err)
+	}
 	j := awaitingApprovalFor(t, h, f, job.OperationDestroy)
 	tests := []struct {
 		name string
 		edit func(*job.Approval)
 	}{
+		{"missing person", func(ap *job.Approval) { ap.Subject = "missing" }},
 		{"no proof", func(ap *job.Approval) { ap.Auth, ap.AuthAt = "", time.Time{} }},
+		{"proof after verdict", func(ap *job.Approval) { ap.At = ap.At.Add(-time.Minute) }},
+		{"verdict after write", func(ap *job.Approval) { ap.At = ap.At.Add(time.Hour) }},
+		{"false confirmation", func(ap *job.Approval) {
+			ap.Gate = job.GateConfirmation
+			ap.Subject = j.StartedBy
+			ap.Auth = job.ConfirmAuthSSO
+			ap.For = nil
+		}},
 		{"stale proof", func(ap *job.Approval) { ap.AuthAt = ap.At.Add(-time.Hour) }},
 		{"future proof", func(ap *job.Approval) { ap.AuthAt = ap.At.Add(time.Hour) }},
 		{"unknown proof", func(ap *job.Approval) { ap.Auth = "unknown" }},
@@ -173,6 +189,9 @@ func testDestroyApprovalProofStored(t *testing.T, h Harness) {
 	t.Helper()
 
 	f := setUp(t, h)
+	if err := h.Domain.CreatePrincipal(t.Context(), "cy", identity.KindPerson); err != nil {
+		t.Fatal(err)
+	}
 	j := awaitingApprovalFor(t, h, f, job.OperationDestroy)
 	c := verdict(&j, "cy", job.VerdictApprove, job.EventApprovalRecorded)
 	c.Approval.Auth, c.Approval.AuthAt = job.ConfirmAuthMFA, c.Approval.At.Add(-time.Minute)
@@ -579,5 +598,34 @@ func testApprovalOtherPlan(t *testing.T, h Harness) {
 	_, err := h.Jobs.Apply(t.Context(), c, f.fence, nil)
 	if !errors.Is(err, job.ErrPlanChanged) {
 		t.Fatalf("dispatch with approvals of another plan = %v, want ErrPlanChanged", err)
+	}
+}
+
+func testDestroyConfirmation(t *testing.T, h Harness) {
+	t.Helper()
+	f := setUp(t, h)
+	if err := h.Domain.CreatePrincipal(t.Context(), "al", identity.KindPerson); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Domain.CreatePrincipal(t.Context(), "other", identity.KindPerson); err != nil {
+		t.Fatal(err)
+	}
+	j := awaitingApprovalWith(
+		t,
+		h,
+		f,
+		approvalSpec{op: job.OperationDestroy, key: "", gates: []job.Gate{job.ConfirmationGate(true)}},
+	)
+	c := verdict(&j, "other", job.VerdictApprove, job.EventApproved)
+	c.Approval.Gate, c.Approval.For = job.GateConfirmation, nil
+	c.Approval.Auth, c.Approval.AuthAt = job.ConfirmAuthSSO, c.Approval.At.Add(-time.Minute)
+	if _, err := h.Jobs.Apply(t.Context(), c, f.fence, nil); !errors.Is(err, job.ErrAuthStale) {
+		t.Fatalf("other requester: %v", err)
+	}
+	c.Approval.Subject = j.StartedBy
+	stored := apply(t, h, f, c)
+	if got := stored.Phases[1].Approvals; len(got) != 1 || got[0].Auth != job.ConfirmAuthSSO ||
+		got[0].Subject != j.StartedBy {
+		t.Fatal("missing requester confirmation")
 	}
 }
