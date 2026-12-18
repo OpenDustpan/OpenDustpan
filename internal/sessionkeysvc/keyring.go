@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"opendustpan.org/opendustpan/pkg/session"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,6 +18,7 @@ import (
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/session"
 )
 
 // The session key ring. Each session key version is a random 256-bit key
@@ -448,7 +448,11 @@ func (r *Ring) Status(ctx context.Context) (RingStatus, error) {
 // MaxRotationReason characters, or one that audit.ValidateReason refuses.
 func ValidRotationReason(reason string) error {
 	if strings.TrimSpace(reason) == "" || utf8.RuneCountInString(reason) > MaxRotationReason {
-		return fmt.Errorf("%w: the rotation needs a reason of 1 to %d characters", session.ErrInvalid, MaxRotationReason)
+		return fmt.Errorf(
+			"%w: the rotation needs a reason of 1 to %d characters",
+			session.ErrInvalid,
+			MaxRotationReason,
+		)
 	}
 
 	if err := audit.ValidateReason(reason); err != nil {
@@ -814,7 +818,8 @@ func (r *Ring) retireDue(ctx context.Context, keys []*ringKey, now time.Time) bo
 func (r *Ring) rotationSetting(ctx context.Context) RotationSetting {
 	s, err := r.setting(ctx)
 	if err != nil {
-		r.logger.ErrorContext(ctx, "read the setting "+session.SettingKeyRotationDays, slog.String("error", err.Error()))
+		r.logger.ErrorContext(ctx, "cannot read the key rotation setting",
+			slog.String("setting", session.SettingKeyRotationDays), slog.String("error", err.Error()))
 
 		return RotationSetting{Layer: "default", Days: session.DefaultKeyRotationDays}
 	}

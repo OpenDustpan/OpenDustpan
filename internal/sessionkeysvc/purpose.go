@@ -7,9 +7,10 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"log/slog"
-	"opendustpan.org/opendustpan/pkg/session"
 	"regexp"
 	"time"
+
+	"opendustpan.org/opendustpan/pkg/session"
 )
 
 // A purpose key is a key that the ring computes in memory from one session

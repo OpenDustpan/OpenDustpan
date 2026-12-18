@@ -7,13 +7,13 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
-	"opendustpan.org/opendustpan/internal/sessionkeysvc"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/internal/sessionkeysvc"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	blobfs "opendustpan.org/opendustpan/pkg/blob/fs"
@@ -48,7 +48,11 @@ func RunSessionKeyBackup(t *testing.T, newRig ItemKeyBackupFactory) {
 	}
 
 	ring := newBackupRing(t, keys, wrapper)
-	_, err = ring.Rotate(t.Context(), sessionkeysvc.RotateRequest{Reason: "backup", RetireAll: false}, sessionKeyEntry())
+	_, err = ring.Rotate(
+		t.Context(),
+		sessionkeysvc.RotateRequest{Reason: "backup", RetireAll: false},
+		sessionKeyEntry(),
+	)
 	if err != nil {
 		t.Fatalf("rotate: %v", err)
 	}

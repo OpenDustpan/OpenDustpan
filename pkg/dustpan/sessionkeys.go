@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"opendustpan.org/opendustpan/internal/sessionkeysvc"
 
 	serverapi "opendustpan.org/opendustpan/internal/api/server"
+	"opendustpan.org/opendustpan/internal/sessionkeysvc"
 	"opendustpan.org/opendustpan/pkg/session"
 	"opendustpan.org/opendustpan/pkg/setting"
 )
@@ -65,7 +65,11 @@ func keyRotationOf(svc *setting.Service) func(context.Context) (sessionkeysvc.Ro
 
 		item, err := svc.Effective(ctx, setting.InstallationScope(), session.SettingKeyRotationDays)
 		if err != nil {
-			return sessionkeysvc.RotationSetting{}, fmt.Errorf("read the setting %s: %w", session.SettingKeyRotationDays, err)
+			return sessionkeysvc.RotationSetting{}, fmt.Errorf(
+				"read the setting %s: %w",
+				session.SettingKeyRotationDays,
+				err,
+			)
 		}
 
 		days, err := session.ParseKeyRotationDays(item.Value)

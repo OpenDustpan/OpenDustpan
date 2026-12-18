@@ -17,10 +17,10 @@ import (
 	"fmt"
 	"math"
 	"net/http"
-	"opendustpan.org/opendustpan/internal/sessionkeysvc"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/internal/sessionkeysvc"
 	"opendustpan.org/opendustpan/internal/textbody"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -234,7 +234,11 @@ func (h *Handler) rotateSessionKeys(w http.ResponseWriter, r *http.Request, p id
 }
 
 // rotate decodes the body of r, checks it, and rotates the ring.
-func (h *Handler) rotate(w http.ResponseWriter, r *http.Request, p identity.Principal) (sessionkeysvc.RingStatus, error) {
+func (h *Handler) rotate(
+	w http.ResponseWriter,
+	r *http.Request,
+	p identity.Principal,
+) (sessionkeysvc.RingStatus, error) {
 	var none sessionkeysvc.RingStatus
 
 	if err := h.authorizeSessionKeys(r.Context(), p); err != nil {
@@ -266,8 +270,11 @@ func (h *Handler) rotate(w http.ResponseWriter, r *http.Request, p identity.Prin
 		}
 	}
 
-	st, err := h.sessionKeys.Rotate(r.Context(), sessionkeysvc.RotateRequest{Reason: req.Reason, RetireAll: req.RetireAll},
-		callerEntry(r, p, identity.ActionServerManageSignIn))
+	st, err := h.sessionKeys.Rotate(
+		r.Context(),
+		sessionkeysvc.RotateRequest{Reason: req.Reason, RetireAll: req.RetireAll},
+		callerEntry(r, p, identity.ActionServerManageSignIn),
+	)
 	if errors.Is(err, session.ErrInvalid) {
 		return none, errSessionKeyReason
 	}

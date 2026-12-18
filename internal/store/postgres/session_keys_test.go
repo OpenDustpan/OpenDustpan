@@ -1,10 +1,10 @@
 package postgres_test
 
 import (
-	"opendustpan.org/opendustpan/internal/sessionkeysvc/sessionkeytest"
 	"os"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/sessionkeysvc/sessionkeytest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/installation"
 	"opendustpan.org/opendustpan/pkg/store/storetest"

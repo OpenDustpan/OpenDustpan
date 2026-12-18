@@ -3,12 +3,12 @@ package sessionkeysvc_test
 import (
 	"encoding/base64"
 	"errors"
-	"opendustpan.org/opendustpan/internal/sessionkeysvc"
-	"opendustpan.org/opendustpan/internal/sessionkeysvc/sessionkeytest"
 	"strings"
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/sessionkeysvc"
+	"opendustpan.org/opendustpan/internal/sessionkeysvc/sessionkeytest"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
