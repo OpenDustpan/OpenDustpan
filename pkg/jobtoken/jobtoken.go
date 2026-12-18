@@ -255,8 +255,8 @@ func (t Token) validateTimes() error {
 // lease, the ID of the job, the state of the job, the current operation of the
 // job, the unit ID of the job, the principal that started the job, the starter
 // principal and whether the starter is enabled. JobID is the ID of the job
-// that the store read. JobStarterID is the ID of the principal that the store
-// resolved from the subject in job.StartedBy; a subject with no principal
+// that the store read. JobStarterID is the ID of the live principal that the
+// store read by the ID in job.StartedByID; an ID that no live principal has
 // gives ErrNotFound. Starter is the principal record of Token.StarterID,
 // with the fields that a request carries. StarterRecordID is the ID of that
 // principal record. StarterEnabled is true only when the store read the

@@ -117,6 +117,7 @@ func (r *rig) seed(mod func(*job.Job)) job.Job {
 		Current: 1, StartedBy: "alice", Source: job.SourceAPI, Agent: "", AgentMode: "", BreakGlass: nil,
 		Trigger: nil, Delivery: nil, Closed: nil, Verification: job.VerificationNone, IdempotencyKey: "",
 		RequestHash: "", Version: 5, CreatedAt: time.Time{}, UpdatedAt: time.Time{}, StateChangedAt: time.Time{},
+		StartedByID: "",
 	}
 
 	if mod != nil {

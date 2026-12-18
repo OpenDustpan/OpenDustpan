@@ -96,7 +96,8 @@ func hotpathPlanJob(b *testing.B, unit identity.Object) *job.Job {
 			Delivery: "", Defaulted: nil,
 			RefProtected: false,
 		},
-		Phases: make([]job.Phase, len(phases)),
+		Phases:      make([]job.Phase, len(phases)),
+		StartedByID: "",
 	}
 
 	for i, k := range phases {
