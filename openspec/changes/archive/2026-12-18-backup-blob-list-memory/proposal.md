@@ -35,7 +35,9 @@ Out of scope: a SQL-side ordered stream of the references (the sorted list stays
 
 ## Open questions
 
-none. Considered:
+none
+
+## Questions considered
 
 - Does a refusal of a key with two contents break a backup that a restore can use today? No: a restore refuses a manifest that names one key with two contents (`uniqueBlobs`), and a backup that records no damage already stops at the reference whose size or MD5 does not match the live bytes (`copyPlainBlob`). Only the store rows can make such a snapshot; the error tells the operator to delete the row that names the key.
 - Is the refusal audited? A backup failure is stored on the backup row with its error text, as every other backup failure (`Service.Run`). No new route.
