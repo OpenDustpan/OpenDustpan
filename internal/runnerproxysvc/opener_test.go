@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -835,6 +836,72 @@ func TestOpenerRefusalCodes(t *testing.T) {
 			}).Open(t.Context(), "op-1")
 
 			tt.assert(t, opened, err)
+		})
+	}
+}
+
+// TestOpenerReleasesAClaim proves that the opener releases a claim with the
+// proof of the runner key, and returns an *OpenError for a refusal of the
+// server and an error for a call that got no answer.
+func TestOpenerReleasesAClaim(t *testing.T) {
+	t.Parallel()
+
+	exit := 67
+	req := protocol.ReleaseRequest{Reason: protocol.ReleaseReasonLauncherExit, ExitCode: &exit}
+	path := strings.NewReplacer("{operation}", "op-1").Replace(protocol.PathClaimRelease)
+
+	t.Run("released", func(t *testing.T) {
+		t.Parallel()
+
+		c := openerClientWith(
+			t,
+			&openerScripted{
+				t:     t,
+				steps: []openerStep{{path: path, status: http.StatusNoContent, body: "", fail: false}},
+				i:     0,
+			},
+		)
+		if err := c.Release(t.Context(), "op-1", req); err != nil {
+			t.Fatalf("Release = %v, want nil", err)
+		}
+	})
+
+	t.Run("refused", func(t *testing.T) {
+		t.Parallel()
+
+		body := openerErrorBody(protocol.ErrorInvalid, "no")
+		c := openerClientWith(t, &openerScripted{
+			t: t, steps: []openerStep{{path: path, status: http.StatusBadRequest, body: body, fail: false}}, i: 0,
+		})
+
+		var oe *runnerproxysvc.OpenError
+		if err := c.Release(t.Context(), "op-1", req); !errors.As(err, &oe) || oe.Code != protocol.ErrorInvalid {
+			t.Fatalf("Release = %v, want an OpenError with the code invalid", err)
+		}
+	})
+
+	t.Run("no answer", func(t *testing.T) {
+		t.Parallel()
+
+		c := openerClientWith(
+			t,
+			&openerScripted{t: t, steps: []openerStep{{path: path, status: 0, body: "", fail: true}}, i: 0},
+		)
+		if err := c.Release(t.Context(), "op-1", req); !errors.Is(err, errTransportDown) {
+			t.Fatalf("Release = %v, want the transport error", err)
+		}
+	})
+
+	// A hostile operation never reaches a path: the script has no step, so a
+	// call would fail the test.
+	for _, op := range []string{"", "../x", "a/b", "op 1", "op\r\nx", strings.Repeat("a", 129)} {
+		t.Run("operation "+strconv.Quote(op), func(t *testing.T) {
+			t.Parallel()
+
+			c := openerClientWith(t, &openerScripted{t: t, steps: nil, i: 0})
+			if err := c.Release(t.Context(), op, req); err == nil {
+				t.Fatal("Release = nil, want an error for an operation that is not valid")
+			}
 		})
 	}
 }

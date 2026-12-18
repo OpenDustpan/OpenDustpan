@@ -266,7 +266,7 @@ func TestRecorderPlanStoreFailure(t *testing.T) {
 
 	// The claim ends before the plan, so the store refuses the plan after the
 	// parts are stored.
-	if err := h.Claimer.Release(t.Context(), a.Claim); err != nil {
+	if err := h.Claimer.Release(t.Context(), a.Claim, job.ReleaseGiveBack); err != nil {
 		t.Fatalf("Release = %v", err)
 	}
 

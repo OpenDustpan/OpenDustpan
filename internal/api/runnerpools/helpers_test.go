@@ -110,7 +110,7 @@ func (*opsClaimer) Renew(context.Context, job.PhaseClaim, time.Duration) (job.Ph
 
 // Release counts the call and gives the operation back, as the job service
 // does for a phase with no started step.
-func (c *opsClaimer) Release(ctx context.Context, p job.PhaseClaim) error {
+func (c *opsClaimer) Release(ctx context.Context, p job.PhaseClaim, _ job.ReleaseReason) error {
 	c.released.Add(1)
 
 	if err := c.ops.Release(ctx, p.Claim); err != nil {

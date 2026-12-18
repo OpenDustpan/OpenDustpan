@@ -375,7 +375,7 @@ func newAuditedApplyEnv(t *testing.T, w *claimWorld, jobID string, log audit.Sto
 	base := &sessionClaimer{opsClaimer: nil, finished: atomic.Int64{}, outcome: atomic.Pointer[job.Outcome]{}}
 
 	e := newEnvServing(t, openSQLite, func(s stores, o *serveOptions) {
-		base.opsClaimer = &opsClaimer{ops: s.operations, released: atomic.Int64{}}
+		base.opsClaimer = &opsClaimer{ops: s.operations, released: atomic.Int64{}, mu: sync.Mutex{}, reasons: nil}
 		o.claimer, o.recorder, o.jobs = &applyClaimer{sessionClaimer: base, jobID: jobID}, jobs, jobs
 		o.logger = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 		o.mutate = func(cfg *runnerapi.Config) {

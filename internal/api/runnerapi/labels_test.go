@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -51,7 +52,7 @@ func TestPollRefusesClaimWithMissingLabels(t *testing.T) {
 	var base *opsClaimer
 
 	e := newEnvWith(t, openSQLite, func(s stores) job.Claimer {
-		base = &opsClaimer{ops: s.operations, released: atomic.Int64{}}
+		base = &opsClaimer{ops: s.operations, released: atomic.Int64{}, mu: sync.Mutex{}, reasons: nil}
 
 		return &labelledClaimer{opsClaimer: base, required: map[string]string{"gpu": "yes"}}
 	})

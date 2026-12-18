@@ -33,6 +33,9 @@ func claimerCases() []suiteCase {
 		{"claimer: release by a claim that is not live is ErrClaimLost", testReleaseLost},
 		{"claimer: release after a begin of a change fails the phase", testReleaseAfterChange},
 		{"claimer: release during a cancel ends canceled, or failed after a change", testReleaseCancel},
+		{"claimer: an unknown release reason is refused and releases nothing", testReleaseUnknownReason},
+		{"claimer: a give-back does not count a refusal", testReleaseGiveBackCountsNothing},
+		{"claimer: the third refusal fails the phase", testReleaseRefusalBound},
 		{"claimer: finish moves the job by the state machine", testFinish},
 		{"claimer: finish by a claim that is not live is ErrClaimLost", testFinishLost},
 		{"claimer: finish during a cancel never hides a failure", testFinishCancel},
@@ -684,7 +687,7 @@ func testClaimerStaleFence(t *testing.T, h Harness) {
 		call func(c job.PhaseClaim) error
 	}{
 		{"Renew", func(c job.PhaseClaim) error { _, err := h.Claimer.Renew(t.Context(), c, time.Minute); return err }},
-		{"Release", func(c job.PhaseClaim) error { return h.Claimer.Release(t.Context(), c) }},
+		{"Release", func(c job.PhaseClaim) error { return h.Claimer.Release(t.Context(), c, job.ReleaseGiveBack) }},
 		{"Finish", func(c job.PhaseClaim) error {
 			return h.Claimer.Finish(t.Context(), c, job.Outcome{Succeeded: true, Message: ""})
 		}},
@@ -717,7 +720,7 @@ func testRelease(t *testing.T, h Harness) {
 	// A begin of a step that changes nothing does not stop the next claim.
 	record(t, h, &first, ended(&first, stepPrepare))
 
-	if err := h.Claimer.Release(t.Context(), first.Claim); err != nil {
+	if err := h.Claimer.Release(t.Context(), first.Claim, job.ReleaseGiveBack); err != nil {
 		t.Fatalf("Release = %v", err)
 	}
 
@@ -751,7 +754,7 @@ func testReleaseLost(t *testing.T, h Harness) {
 		t.Fatalf("takeover = %v", err)
 	}
 
-	if err = h.Claimer.Release(t.Context(), first.Claim); !errors.Is(err, job.ErrClaimLost) {
+	if err = h.Claimer.Release(t.Context(), first.Claim, job.ReleaseGiveBack); !errors.Is(err, job.ErrClaimLost) {
 		t.Fatalf("Release by the replaced claim = %v, want ErrClaimLost", err)
 	}
 
@@ -761,11 +764,11 @@ func testReleaseLost(t *testing.T, h Harness) {
 			got.Phases[0].Executor)
 	}
 
-	if err = h.Claimer.Release(t.Context(), second.Claim); err != nil {
+	if err = h.Claimer.Release(t.Context(), second.Claim, job.ReleaseGiveBack); err != nil {
 		t.Fatalf("Release by the new claim = %v", err)
 	}
 
-	if err = h.Claimer.Release(t.Context(), second.Claim); !errors.Is(err, job.ErrClaimLost) {
+	if err = h.Claimer.Release(t.Context(), second.Claim, job.ReleaseGiveBack); !errors.Is(err, job.ErrClaimLost) {
 		t.Fatalf("second Release = %v, want ErrClaimLost", err)
 	}
 }
@@ -788,7 +791,7 @@ func testReleaseAfterChange(t *testing.T, h Harness) {
 		a := claim(t, h, runnerOne, time.Minute, runnerKind(&j))
 		record(t, h, &a, tc.record(&a))
 
-		if err := h.Claimer.Release(t.Context(), a.Claim); err != nil {
+		if err := h.Claimer.Release(t.Context(), a.Claim, job.ReleaseGiveBack); err != nil {
 			t.Fatalf("Release after %s = %v", tc.name, err)
 		}
 
@@ -802,6 +805,96 @@ func testReleaseAfterChange(t *testing.T, h Harness) {
 		}
 
 		noWork(t, h, runnerTwo, runnerKind(&j), "of a failed phase")
+	}
+}
+
+func testReleaseUnknownReason(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	j := dispatched(t, h, f, plannedJob{unit: "", op: job.OperationPlan, steps: nil})
+	a := claim(t, h, runnerOne, time.Minute, runnerKind(&j))
+
+	for _, reason := range []job.ReleaseReason{"", "not-a-reason", "step-user-refused\r\nx", "GIVE-BACK"} {
+		if err := h.Claimer.Release(t.Context(), a.Claim, reason); !errors.Is(err, job.ErrInvalid) {
+			t.Fatalf("Release with the reason %q = %v, want ErrInvalid", string(reason), err)
+		}
+	}
+
+	if got := jobOf(t, h, j.ID); got.State != job.StateRunning || got.Phases[0].Refusals != 0 {
+		t.Fatalf("job after refused reasons = %s, %d refusals; want running, 0", got.State, got.Phases[0].Refusals)
+	}
+
+	if op := opState(t, h, a.Claim); op.State != durable.StateRunning {
+		t.Fatalf("operation after refused reasons = %s, want running", op.State)
+	}
+}
+
+func testReleaseGiveBackCountsNothing(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+	j := dispatched(t, h, f, plannedJob{unit: "", op: job.OperationPlan, steps: nil})
+
+	for range job.MaxRefusals + 1 {
+		a := claim(t, h, runnerOne, time.Minute, runnerKind(&j))
+		if err := h.Claimer.Release(t.Context(), a.Claim, job.ReleaseGiveBack); err != nil {
+			t.Fatalf("Release = %v", err)
+		}
+	}
+
+	got := jobOf(t, h, j.ID)
+	if got.State != job.StateDispatched || got.Phases[0].Refusals != 0 {
+		t.Fatalf("job after give-backs = %s, %d refusals; want dispatched, 0", got.State, got.Phases[0].Refusals)
+	}
+}
+
+func testReleaseRefusalBound(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := setUp(t, h)
+
+	for i, reason := range []job.ReleaseReason{job.ReleaseStepUserRefused, job.ReleaseLauncherExit} {
+		j := dispatched(t, h, f, plannedJob{unit: unitName(i), op: job.OperationPlan, steps: nil})
+
+		refuseBelowBound(t, h, &j, reason)
+
+		a := claim(t, h, runnerOne, time.Minute, runnerKind(&j))
+		if err := h.Claimer.Release(t.Context(), a.Claim, reason); err != nil {
+			t.Fatalf("Release %d with %s = %v", job.MaxRefusals, reason, err)
+		}
+
+		got := jobOf(t, h, j.ID)
+		if got.State != job.StateFailed || got.Reason != job.ReasonRefused ||
+			got.Phases[0].Refusals != job.MaxRefusals {
+			t.Fatalf("job after %d refusals with %s = %s, %q, %d refusals; want failed, %q, %d", job.MaxRefusals,
+				reason, got.State, got.Reason, got.Phases[0].Refusals, job.ReasonRefused, job.MaxRefusals)
+		}
+
+		if op := opState(t, h, a.Claim); op.State != durable.StateFailed {
+			t.Fatalf("operation after the bound = %s, want failed", op.State)
+		}
+
+		noWork(t, h, runnerTwo, runnerKind(&j), "of a phase that the runner refused 3 times")
+	}
+}
+
+// refuseBelowBound releases the phase of j with reason one time less than the
+// bound, and checks that the job waits for the next claim with the count.
+func refuseBelowBound(t *testing.T, h Harness, j *job.Job, reason job.ReleaseReason) {
+	t.Helper()
+
+	for n := 1; n < job.MaxRefusals; n++ {
+		a := claim(t, h, runnerOne, time.Minute, runnerKind(j))
+		if err := h.Claimer.Release(t.Context(), a.Claim, reason); err != nil {
+			t.Fatalf("Release %d with %s = %v", n, reason, err)
+		}
+
+		got := jobOf(t, h, j.ID)
+		if got.State != job.StateDispatched || got.Phases[0].Refusals != n {
+			t.Fatalf("job after %d refusals with %s = %s, %d refusals; want dispatched, %d", n, reason,
+				got.State, got.Phases[0].Refusals, n)
+		}
 	}
 }
 
@@ -830,7 +923,7 @@ func testReleaseCancel(t *testing.T, h Harness) {
 
 		cancelJob(t, h, f, j.ID)
 
-		if err := h.Claimer.Release(t.Context(), a.Claim); err != nil {
+		if err := h.Claimer.Release(t.Context(), a.Claim, job.ReleaseGiveBack); err != nil {
 			t.Fatalf("Release during a cancel, %s = %v", tc.name, err)
 		}
 
@@ -1202,7 +1295,7 @@ func testTakeoverDeliver(t *testing.T, h Harness) {
 		t.Fatal("first claim of a deliver phase needs a commit lookup, want none")
 	}
 
-	if err := h.Claimer.Release(t.Context(), a.Claim); err != nil {
+	if err := h.Claimer.Release(t.Context(), a.Claim, job.ReleaseGiveBack); err != nil {
 		t.Fatalf("Release = %v", err)
 	}
 

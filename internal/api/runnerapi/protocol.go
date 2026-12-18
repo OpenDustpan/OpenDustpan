@@ -472,7 +472,7 @@ func (h *Handler) pollOnce(
 	claim := durable.Claim{
 		Operation: durable.ID(work.Operation), Owner: rn.ID, Token: work.Token, ExpiresAt: work.ExpiresAt,
 	}
-	if giveErr := h.giveBack(r, &rn, claim); giveErr != nil && !errors.Is(giveErr, runner.ErrClaimLost) {
+	if giveErr := h.giveBackPlain(r, &rn, claim); giveErr != nil && !errors.Is(giveErr, runner.ErrClaimLost) {
 		h.logger.WarnContext(r.Context(), "release of a claim after a drain", slog.String("runner", rn.ID),
 			slog.String("operation", work.Operation), slog.Any("error", giveErr))
 	}
@@ -548,7 +548,7 @@ func (h *Handler) claimPhase(
 	// claimer that does not match them cannot give the phase to this runner.
 	if missing := a.Job.Spec.MissingLabels([]map[string]string{rn.Labels}); len(missing) > 0 {
 		phase := job.PhaseClaim{Job: claim.Job, Phase: claim.Phase, Claim: claim.Claim, Fence: claim.Fence}
-		relErr := h.claimer.Release(context.WithoutCancel(ctx), phase)
+		relErr := h.claimer.Release(context.WithoutCancel(ctx), phase, job.ReleaseGiveBack)
 		h.logger.WarnContext(ctx, "claim of a phase whose job requires labels that the runner does not hold",
 			slog.String("runner", rn.ID), slog.String("job", string(claim.Job)),
 			slog.String("operation", string(claim.Claim.Operation)), slog.Int("missing", len(missing)),
@@ -563,7 +563,7 @@ func (h *Handler) claimPhase(
 		// Nothing else knows the claim, so release it now. Its lease would
 		// block the operation until the lease ends.
 		phase := job.PhaseClaim{Job: claim.Job, Phase: claim.Phase, Claim: claim.Claim, Fence: claim.Fence}
-		if relErr := h.claimer.Release(context.WithoutCancel(ctx), phase); relErr != nil {
+		if relErr := h.claimer.Release(context.WithoutCancel(ctx), phase, job.ReleaseGiveBack); relErr != nil {
 			h.logger.WarnContext(ctx, "release of a claim that failed to record", slog.String("runner", rn.ID),
 				slog.String("operation", string(claim.Claim.Operation)), slog.Any("error", relErr))
 		}
@@ -742,7 +742,7 @@ func (h *Handler) renew(w http.ResponseWriter, r *http.Request, c *call) {
 	case errors.Is(err, runner.ErrSessionWaitPassed):
 		// The store changed nothing. The claimer releases the claim with
 		// its own rules, then the runner gets the claim-lost answer.
-		if giveErr := h.giveBack(r, &c.runner, claim); giveErr != nil {
+		if giveErr := h.giveBackPlain(r, &c.runner, claim); giveErr != nil {
 			h.writeError(ctx, w, giveErr)
 
 			return
@@ -777,6 +777,13 @@ func (h *Handler) releaseClaim(w http.ResponseWriter, r *http.Request, c *call) 
 		}
 	}
 
+	kind, err := checkRelease(&req)
+	if err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
 	claim, _, err := h.liveClaim(r, &c.runner)
 	if err != nil {
 		h.writeError(ctx, w, err)
@@ -784,8 +791,15 @@ func (h *Handler) releaseClaim(w http.ResponseWriter, r *http.Request, c *call) 
 		return
 	}
 
-	if err = h.giveBack(r, &c.runner, claim); err != nil {
-		h.writeError(ctx, w, err)
+	jobID, relErr := h.giveBack(r, &c.runner, claim, kind.reason)
+	if kind.recorded {
+		h.finishRefusal(w, r, c, &refusalOutcome{req: &req, jobID: jobID, relErr: relErr})
+
+		return
+	}
+
+	if relErr != nil {
+		h.writeError(ctx, w, relErr)
 
 		return
 	}
@@ -799,48 +813,80 @@ func (h *Handler) releaseClaim(w http.ResponseWriter, r *http.Request, c *call) 
 // purpose of its pool, so the rules of the claimer decide what the release
 // does to the operation: a phase after a started change fails, and a cancel
 // ends the job. A claim with a job session is not released.
-func (h *Handler) giveBack(r *http.Request, rn *runner.Runner, claim durable.Claim) error {
+func (h *Handler) giveBack(
+	r *http.Request, rn *runner.Runner, claim durable.Claim, reason job.ReleaseReason,
+) (job.ID, error) {
 	ctx := r.Context()
 
 	rec, err := h.handoffs.LookupClaim(ctx, claim)
 	if err != nil {
-		return fmt.Errorf("look up claim: %w", err)
+		return "", fmt.Errorf("look up claim: %w", err)
 	}
 
 	if rec.HasSession {
-		return fmt.Errorf("%w: the claim has a job session", runner.ErrConflict)
+		return "", fmt.Errorf("%w: the claim has a job session", runner.ErrConflict)
 	}
 
 	pool, err := h.pools.Pool(ctx, rn.Pool)
 	if err != nil {
-		return fmt.Errorf("select pool: %w", err)
+		return "", fmt.Errorf("select pool: %w", err)
 	}
 
 	fence, fenceErr := h.fenceOf(r, rn.Namespace)
 	if fenceErr != nil {
-		return fenceErr
+		return "", fenceErr
 	}
 
 	switch pool.Purpose {
 	case runner.PurposeJobs:
-		if h.claimer == nil {
-			return runner.ErrNotFound
-		}
-
-		phase := job.PhaseClaim{Job: job.ID(rec.Job), Phase: rec.Phase, Claim: claim, Fence: fence}
-		if err = h.claimer.Release(ctx, phase); err != nil {
-			return fmt.Errorf("release phase: %w", err)
-		}
+		return h.releasePhase(ctx, &rec, claim, fence, reason)
 	case runner.PurposeSweeps:
-		if h.sweeps == nil {
-			return runner.ErrNotFound
-		}
-
-		if err = h.sweeps.Release(ctx, claim, fence); err != nil {
-			return fmt.Errorf("release sweep: %w", err)
-		}
+		return "", h.releaseSweep(ctx, claim, fence, reason)
 	default:
-		return fmt.Errorf("%w: unknown purpose %q", runner.ErrInvalid, pool.Purpose)
+		return "", fmt.Errorf("%w: unknown purpose %q", runner.ErrInvalid, pool.Purpose)
+	}
+}
+
+// giveBackPlain releases the claim of the runner for no refusal.
+func (h *Handler) giveBackPlain(r *http.Request, rn *runner.Runner, claim durable.Claim) error {
+	_, err := h.giveBack(r, rn, claim, job.ReleaseGiveBack)
+
+	return err
+}
+
+// releasePhase releases the claim of a job phase through the job claimer, and
+// returns the ID of the job.
+func (h *Handler) releasePhase(
+	ctx context.Context, rec *runner.ClaimRecord, claim durable.Claim, fence namespace.Fence,
+	reason job.ReleaseReason,
+) (job.ID, error) {
+	if h.claimer == nil {
+		return "", runner.ErrNotFound
+	}
+
+	phase := job.PhaseClaim{Job: job.ID(rec.Job), Phase: rec.Phase, Claim: claim, Fence: fence}
+	if err := h.claimer.Release(ctx, phase, reason); err != nil {
+		return phase.Job, fmt.Errorf("release phase: %w", err)
+	}
+
+	return phase.Job, nil
+}
+
+// releaseSweep releases the claim of a sweep. A sweep claim has no step user
+// and no launcher, so it has no refusal: a refusal reason gets runner.ErrInvalid.
+func (h *Handler) releaseSweep(
+	ctx context.Context, claim durable.Claim, fence namespace.Fence, reason job.ReleaseReason,
+) error {
+	if reason.Counts() {
+		return fmt.Errorf("%w: a sweep claim has no refusal", runner.ErrInvalid)
+	}
+
+	if h.sweeps == nil {
+		return runner.ErrNotFound
+	}
+
+	if err := h.sweeps.Release(ctx, claim, fence); err != nil {
+		return fmt.Errorf("release sweep: %w", err)
 	}
 
 	return nil

@@ -178,7 +178,12 @@ type Claimer interface {
 	// next claim. Else the phase fails, also when the change ended. During
 	// a cancel, the job ends canceled when no change began, and failed when
 	// one began: a release after a change never ends canceled.
-	Release(ctx context.Context, c PhaseClaim) error
+	//
+	// The reason tells why the runner gives the phase back. The reasons
+	// ReleaseStepUserRefused and ReleaseLauncherExit add 1 to Phase.Refusals
+	// in the same transaction, and the third one fails the phase. An unknown
+	// reason returns ErrInvalid and releases nothing.
+	Release(ctx context.Context, c PhaseClaim, reason ReleaseReason) error
 	// Finish ends the phase with o, and moves the job by the state machine:
 	// to the next phase, to succeeded or to failed. A phase that fails
 	// during a cancel ends the job failed, never canceled. The end of the
@@ -190,6 +195,40 @@ type Claimer interface {
 	// before Finish and must not depend on this error. Finish with a failed
 	// outcome and Release still work.
 	Finish(ctx context.Context, c PhaseClaim, o Outcome) error
+}
+
+// ReleaseReason says why a runner gives a phase back.
+type ReleaseReason string
+
+// The reasons of Claimer.Release.
+const (
+	// ReleaseGiveBack is a release for any reason that is not a refusal. It
+	// does not change Phase.Refusals.
+	ReleaseGiveBack ReleaseReason = "give-back"
+	// ReleaseStepUserRefused is a release because the step user of the claim
+	// was refused.
+	ReleaseStepUserRefused ReleaseReason = "step-user-refused"
+	// ReleaseLauncherExit is a release because the launcher ended with an
+	// exit code that asks for a release.
+	ReleaseLauncherExit ReleaseReason = "launcher-exit"
+)
+
+// MaxRefusals is the count of refusals of one phase that fails the phase.
+const MaxRefusals = 3
+
+// ReasonRefused is the reason of a phase that the runner refused MaxRefusals
+// times.
+const ReasonRefused = "the runner refused this phase 3 times."
+
+// Counts reports whether the reason adds 1 to Phase.Refusals. It is false for
+// ReleaseGiveBack and for an unknown reason.
+func (r ReleaseReason) Counts() bool {
+	return r == ReleaseStepUserRefused || r == ReleaseLauncherExit
+}
+
+// Valid reports whether r is one of the three reasons.
+func (r ReleaseReason) Valid() bool {
+	return r == ReleaseGiveBack || r.Counts()
 }
 
 // Recorder is the port through which an executor records the progress of a

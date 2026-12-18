@@ -136,7 +136,7 @@ func TestRunningRefusesAnotherNamespaceID(t *testing.T) {
 				job.WithClaimerClock(func() time.Time { return at }),
 			)
 
-			err := c.Release(t.Context(), claimerClaim(&j, at))
+			err := c.Release(t.Context(), claimerClaim(&j, at), job.ReleaseGiveBack)
 			if !errors.Is(err, job.ErrClaimLost) || !errors.Is(err, durable.ErrClaimLost) {
 				t.Fatalf("Release = %v, want ErrClaimLost", err)
 			}

@@ -19,6 +19,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -71,6 +73,10 @@ type env struct {
 type opsClaimer struct {
 	ops      durable.Store
 	released atomic.Int64
+	// mu guards reasons.
+	mu sync.Mutex
+	// reasons are the reasons of the calls of Release, in order.
+	reasons []job.ReleaseReason
 }
 
 var _ job.Claimer = (*opsClaimer)(nil)
@@ -113,7 +119,11 @@ func (*opsClaimer) Renew(context.Context, job.PhaseClaim, time.Duration) (job.Ph
 
 // Release counts the call and gives the operation back, as the job service
 // does for a phase with no started step.
-func (c *opsClaimer) Release(ctx context.Context, p job.PhaseClaim) error {
+func (c *opsClaimer) Release(ctx context.Context, p job.PhaseClaim, reason job.ReleaseReason) error {
+	c.mu.Lock()
+	c.reasons = append(c.reasons, reason)
+	c.mu.Unlock()
+
 	c.released.Add(1)
 
 	if err := c.ops.Release(ctx, p.Claim); err != nil {
@@ -124,6 +134,14 @@ func (c *opsClaimer) Release(ctx context.Context, p job.PhaseClaim) error {
 }
 
 func (*opsClaimer) Finish(context.Context, job.PhaseClaim, job.Outcome) error { return errUnused }
+
+// releaseReasons returns the reasons of the calls of Release so far.
+func (c *opsClaimer) releaseReasons() []job.ReleaseReason {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return slices.Clone(c.reasons)
+}
 
 // adminAuthenticator signs in the administrator for adminToken.
 type adminAuthenticator struct{}
@@ -455,7 +473,7 @@ func configFor(t *testing.T, s stores, opts serveOptions) (runnerapi.Config, *op
 		t.Fatalf("namespace service: %v", err)
 	}
 
-	claimer := &opsClaimer{ops: s.operations, released: atomic.Int64{}}
+	claimer := &opsClaimer{ops: s.operations, released: atomic.Int64{}, mu: sync.Mutex{}, reasons: nil}
 
 	var phases job.Claimer = claimer
 	if opts.claimer != nil {

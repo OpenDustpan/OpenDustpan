@@ -297,7 +297,7 @@ func newSweepEnvWith(t *testing.T, b backend, report func(r io.Reader) error) (*
 	claimer := &sessionClaimer{opsClaimer: nil, finished: atomic.Int64{}, outcome: atomic.Pointer[job.Outcome]{}}
 
 	e := newEnvServing(t, b.open, func(s stores, o *serveOptions) {
-		claimer.opsClaimer = &opsClaimer{ops: s.operations, released: atomic.Int64{}}
+		claimer.opsClaimer = &opsClaimer{ops: s.operations, released: atomic.Int64{}, mu: sync.Mutex{}, reasons: nil}
 		o.claimer, o.recorder, o.jobs = claimer, jobs, jobs
 		o.mutate = func(cfg *runnerapi.Config) {
 			cfg.Sweeps = fakeSweeps{ops: s.operations, report: report}

@@ -126,7 +126,7 @@ refusal with the reason `body`.
 | `POST /claims/{operation}/handoff` | none | the handoff token |
 | `POST /claims/{operation}/proxy-handoff` | none | the handoff token of the job proxy |
 | `POST /claims/{operation}/renew` | none | the new expiry, `canceled`, `sessionOpen` |
-| `POST /claims/{operation}/release` | the reason | 204, or 409 when the claim has a job session |
+| `POST /claims/{operation}/release` | the reason, and `exitCode` for the reason `launcher-exit` | 204, 400 `invalid`, or 409 when the claim has a job session |
 
 Every path but the join needs the header `Dustpan-Proof`:
 `v1 sub=<runner ID> t=<Unix milliseconds> n=<nonce in hex> sig=<signature in base64url>`.
@@ -249,6 +249,29 @@ A release gives the claim back through the job service, with the same rules as
 the end of a claim. When no step that changes resources began, the phase waits
 for the next claim. Else the phase fails. A release of a claim that has a job
 session fails with 409, because the launcher holds the claim.
+
+The server checks the `reason` of a release with an allowlist:
+
+| Reason | `exitCode` | What the server does |
+| --- | --- | --- |
+| `step-user-refused` | none | Releases the claim, then writes the audit entry `claim-refused`. |
+| `launcher-exit` | 64, 65, 66 or 67 | Releases the claim, then writes the audit entry `claim-refused` with the change `exitCode`. |
+| Any other text | ignored | Releases the claim and writes no entry. |
+
+A release with `step-user-refused` and an `exitCode`, or with `launcher-exit`
+and no `exitCode` or another value, gets 400 `invalid`. The claim stays. A claim
+of a sweep pool takes no refusal reason and gets 400 `invalid`.
+
+The audit entry `claim-refused` has the action `runner:claim`, the outcome
+`denied` and the runner as subject. Its changes are `event`, `reason`,
+`exitCode` (only with `launcher-exit`) and `release`. The change `release` is
+`released`, `failed` or `phase-failed`. If the append fails, the answer is an
+error and the release stays.
+
+Each release with one of the two reasons adds 1 to the count of refusals of the
+phase. The third one fails the phase with the reason
+`the runner refused this phase 3 times.`, and the change `release` is
+`phase-failed`.
 
 ## The job session
 

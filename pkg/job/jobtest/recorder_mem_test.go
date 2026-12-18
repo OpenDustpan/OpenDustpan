@@ -678,7 +678,7 @@ func (m *memDB) failStalePhase(ctx context.Context, pc job.PhaseClaim, why error
 		Dispatch: nil, PlanNotBefore: time.Time{}, Executor: "", Claim: nil, Delivery: nil, MergedAt: time.Time{},
 		Approval: nil,
 		End: &job.OperationEnd{
-			Claim: pc.Claim, Kind: job.EndFail,
+			Claim: pc.Claim, Kind: job.EndFail, Refusal: false,
 			Failure: durable.Failure{Message: msg, Final: true, RetryAfter: 0},
 		},
 	}

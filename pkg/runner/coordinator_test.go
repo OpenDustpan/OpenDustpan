@@ -155,6 +155,7 @@ func TestEveryEventHasAnAuditRule(t *testing.T) {
 		runner.EventRunnerRetired,
 		runner.EventCredentialsIssued,
 		runner.EventHandoffRefused,
+		runner.EventClaimRefused,
 		runner.EventPoolProxySettingsChanged,
 		runner.EventProxySessionOpened,
 		runner.EventProxyCredentialIssued,
