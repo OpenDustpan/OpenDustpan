@@ -463,6 +463,43 @@ func TestAdapter_OversizeAnswer(t *testing.T) {
 	}
 }
 
+// TestAdapter_OversizeErrorBody: the client reads a bounded part of the body
+// of a failed call. A server that sends a body with no end gets its
+// connection closed.
+func TestAdapter_OversizeErrorBody(t *testing.T) {
+	t.Parallel()
+
+	const total = 64 << 20
+
+	written := make(chan int, 1)
+	chunk := []byte(strings.Repeat("a", 32<<10))
+
+	f := newFake(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+
+		n := 0
+		for n < total {
+			k, err := w.Write(chunk)
+			n += k
+
+			if err != nil {
+				break
+			}
+		}
+
+		written <- n
+	})
+
+	_, err := complete(t, model(t, f, nil), nil)
+	if !errors.Is(err, agent.ErrModelUnavailable) {
+		t.Fatalf("Complete() = %v, want ErrModelUnavailable", err)
+	}
+
+	if n := <-written; n >= total {
+		t.Fatalf("the client read the whole error body of %d bytes", n)
+	}
+}
+
 func TestAdapter_UnknownStop(t *testing.T) {
 	t.Parallel()
 
@@ -829,5 +866,31 @@ func TestAdapter_SecretWithControlCharacter(t *testing.T) {
 
 	if f.hits != 0 {
 		t.Fatalf("the server got %d requests, want none", f.hits)
+	}
+}
+
+// TestNew_RefusesEndUserSettings: the adapter refuses settings that name an
+// end user, also when they did not pass the parser of the document.
+func TestNew_RefusesEndUserSettings(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]func(*agent.ModelSettings){
+		"body field": func(s *agent.ModelSettings) { s.ProviderFields = map[string]any{"user": "a@example.com"} },
+		"header": func(s *agent.ModelSettings) {
+			s.Headers = append(s.Headers, agent.SettingEntry{Name: "x-user-id", Value: "a", Secret: ""})
+		},
+	}
+
+	for name, edit := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			ep := adaptertest.Endpoint(t, adaptertest.Document(chatcompletions.Format, "http://127.0.0.1:1/v1"))
+			edit(&ep.Settings)
+
+			if _, err := chatcompletions.New(ep); !errors.Is(err, agent.ErrInvalid) {
+				t.Fatalf("New() = %v, want ErrInvalid", err)
+			}
+		})
 	}
 }

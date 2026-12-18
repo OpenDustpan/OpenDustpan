@@ -113,7 +113,7 @@ func (a *Adapter) readStream(ctx context.Context, body io.ReadCloser) (answer, e
 		return answer{}, fmt.Errorf("%w: the stream ended early", agent.ErrModelUnavailable)
 	}
 
-	raw, err := json.Marshal(built)
+	raw, err := json.Marshal(modeladapter.Freeze(built))
 	if err != nil {
 		return answer{}, fmt.Errorf("%w: the stream does not encode", agent.ErrModelUnavailable)
 	}

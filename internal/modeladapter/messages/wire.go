@@ -175,7 +175,7 @@ func (st *streamState) finish() error {
 			blk["input"] = json.RawMessage(joined)
 		}
 
-		raw, err := json.Marshal(blk)
+		raw, err := json.Marshal(modeladapter.Freeze(blk))
 		if err != nil {
 			return fmt.Errorf("%w: a block does not encode", agent.ErrModelUnavailable)
 		}
@@ -225,11 +225,11 @@ func applyDelta(st *streamState, index int, delta map[string]any) {
 			continue
 		}
 
-		prev, isText := blk[k].(string)
-		if !isText {
-			prev = ""
+		out, ok := modeladapter.AppendText(blk[k], text)
+		if !ok {
+			out, _ = modeladapter.AppendText("", text)
 		}
 
-		blk[k] = prev + text
+		blk[k] = out
 	}
 }

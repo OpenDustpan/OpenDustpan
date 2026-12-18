@@ -39,6 +39,10 @@ type Adapter struct {
 // of the connection. New sets the path and the Accept header on its own
 // copy.
 func New(ep *modeladapter.Endpoint) (*Adapter, error) {
+	if err := modeladapter.CheckEndpoint(ep); err != nil {
+		return nil, fmt.Errorf("adapter %s: %w", Format, err)
+	}
+
 	if ep.Settings.Format != Format {
 		return nil, fmt.Errorf("%w: %q", agent.ErrFormatNotSupported, ep.Settings.Format)
 	}

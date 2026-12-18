@@ -459,3 +459,29 @@ func isTrue(v any) bool {
 
 	return ok && b
 }
+
+// TestNew_RefusesEndUserSettings: the adapter refuses settings that name an
+// end user, also when they did not pass the parser of the document.
+func TestNew_RefusesEndUserSettings(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]func(*agent.ModelSettings){
+		"body field": func(s *agent.ModelSettings) { s.ProviderFields = map[string]any{"user": "a@example.com"} },
+		"header": func(s *agent.ModelSettings) {
+			s.Headers = append(s.Headers, agent.SettingEntry{Name: "x-user-id", Value: "a", Secret: ""})
+		},
+	}
+
+	for name, edit := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			ep := adaptertest.Endpoint(t, adaptertest.Document(messages.Format, "http://127.0.0.1:1/v1"))
+			edit(&ep.Settings)
+
+			if _, err := messages.New(ep); !errors.Is(err, agent.ErrInvalid) {
+				t.Fatalf("New() = %v, want ErrInvalid", err)
+			}
+		})
+	}
+}

@@ -173,15 +173,16 @@ func Lookup(obj map[string]json.RawMessage, path string) (json.RawMessage, bool)
 }
 
 // MergeDelta merges one delta of a stream into the value that was built.
-// A string appends to a string. An object merges key by key with the same
+// A string appends to a string, through a text buffer: call Freeze on the
+// built value before it is encoded. An object merges key by key with the same
 // rule. An array appends each element, and an element with an index field
 // merges into the element with the same index. Another value replaces the
 // built value.
 func MergeDelta(built, delta any) any {
 	switch d := delta.(type) {
 	case string:
-		if b, ok := built.(string); ok {
-			return b + d
+		if out, ok := AppendText(built, d); ok {
+			return out
 		}
 	case map[string]any:
 		if b, ok := built.(map[string]any); ok {
@@ -296,4 +297,54 @@ func DecodeNumbers(raw []byte) (map[string]any, bool) {
 	}
 
 	return m, true
+}
+
+// textBuffer holds a string that a stream builds. Each append costs the
+// length of the delta, so a stream of many small deltas costs time linear
+// in the size of the answer and not quadratic.
+type textBuffer struct {
+	b strings.Builder
+}
+
+// AppendText appends d to built when built is a string or a text buffer,
+// and returns the text buffer. It returns false for another value.
+func AppendText(built any, d string) (any, bool) {
+	switch b := built.(type) {
+	case *textBuffer:
+		b.b.WriteString(d)
+
+		return b, true
+	case string:
+		tb := new(textBuffer)
+		tb.b.Grow(len(b) + len(d))
+		tb.b.WriteString(b)
+		tb.b.WriteString(d)
+
+		return tb, true
+	default:
+		return nil, false
+	}
+}
+
+// Freeze returns v with each text buffer replaced by its string, in each
+// object and each list. Call it before the value is encoded.
+func Freeze(v any) any {
+	switch t := v.(type) {
+	case *textBuffer:
+		return t.b.String()
+	case map[string]any:
+		for k, e := range t {
+			t[k] = Freeze(e)
+		}
+
+		return t
+	case []any:
+		for i, e := range t {
+			t[i] = Freeze(e)
+		}
+
+		return t
+	default:
+		return v
+	}
 }
