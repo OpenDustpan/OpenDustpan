@@ -17,6 +17,7 @@ import (
 	apiserver "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/oauth"
 	"opendustpan.org/opendustpan/internal/oauth/oauthtest"
+	"opendustpan.org/opendustpan/internal/signinsvc"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/maintenance"
@@ -933,5 +934,52 @@ func TestSignInPlainOAuthProviderNoAutoCreate(t *testing.T) {
 	rec = e.adminDo(t, http.MethodPost, "/api/server/sign-in-providers", e.betaBody())
 	if rec.Code != http.StatusCreated || !strings.Contains(rec.Body.String(), `"autoCreate":true`) {
 		t.Fatalf("create of an OpenID provider = %d %s, want autoCreate true", rec.Code, rec.Body.String())
+	}
+}
+
+// TestSignInRefusesAHousekeepingSubject proves that a sign-in provider with
+// the ID housekeeping cannot sign in a person: the subject that the server
+// composes starts with the reserved prefix "housekeeping:". The callback
+// answers 400, starts no session, makes no principal, and the audit entry is
+// a denied sign-in with the reason subject.
+func TestSignInRefusesAHousekeepingSubject(t *testing.T) {
+	t.Parallel()
+
+	e := newProviderEnv(t)
+
+	var noFaults oauthtest.Faults
+
+	// A plain OAuth 2.0 provider on HTTP on a loopback host, so the HTTP
+	// client of beta reaches it too, as for hub.
+	idp := oauthtest.New(t, oauthtest.Config{
+		Now: e.clock.Now, ClientID: "dustpan-hk", ClientSecret: hubSecret,
+		RedirectURI: signInBase + "/api/server/sign-in/housekeeping/callback",
+		Algorithm:   oauthtest.RS256, User: alice(), Mode: oauthtest.ModeOAuth, Faults: noFaults, TLS: false,
+	})
+
+	body := `{"id":"housekeeping","mode":"oauth","displayName":"Housekeeping","clientID":"dustpan-hk",` +
+		`"clientSecret":"` + hubSecret + `","authorizationURL":"` + idp.AuthorizationEndpoint() +
+		`","tokenURL":"` + idp.TokenEndpoint() + `","userinfoURL":"` + idp.UserinfoEndpoint() +
+		`","claims":{"subject":"sub"},"autoCreate":true}`
+
+	rec := e.adminDo(t, http.MethodPost, "/api/server/sign-in-providers", body)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create = %d %s, want 201", rec.Code, rec.Body.String())
+	}
+
+	binding, back := e.authorizeWith(t, idp, "housekeeping")
+
+	cb := e.get(t, "/api/server/sign-in/housekeeping/callback?"+back.Encode(), binding)
+	if cb.Code != http.StatusForbidden || cookieOf(cb, apiserver.SessionCookie) != nil {
+		t.Fatalf("callback = %d %s, want 403 with no session", cb.Code, cb.Body.String())
+	}
+
+	subject := "housekeeping:" + alice().Subject
+	if _, err := e.store.GetPrincipalBySubject(t.Context(), subject); !errors.Is(err, principal.ErrNotFound) {
+		t.Fatalf("principal %s after the refusal: %v, want not found", subject, err)
+	}
+
+	if reason, outcome := e.refusedReason(t); reason != signinsvc.ReasonSubject || outcome != audit.OutcomeDenied {
+		t.Fatalf("audit = %q %s, want %q denied", reason, outcome, signinsvc.ReasonSubject)
 	}
 }

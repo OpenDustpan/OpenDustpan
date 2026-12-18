@@ -45,7 +45,9 @@ type Store interface {
 	AgentStore
 }
 
-// RecordStore keeps the records of the principals.
+// RecordStore keeps the records of the principals. Creation returns
+// ErrReservedSubject for a housekeeping subject or the source builtin.
+// Deletion returns ErrReservedSubject for the source builtin.
 type RecordStore interface {
 	// CreatePrincipal persists p. It returns ErrAlreadyExists when the ID is
 	// taken, or when a principal that exists has the subject.
@@ -94,6 +96,7 @@ type RecordStore interface {
 }
 
 // NamespaceRecordStore keeps the records of the principals of a namespace.
+// Creation and deletion have the same reservations as RecordStore.
 //
 // Each write takes the fence of the namespace of the principal and checks it
 // in the transaction of the write, and appends its audit entry in that

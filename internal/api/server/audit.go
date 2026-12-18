@@ -52,12 +52,17 @@ func reachReason(err error) string {
 }
 
 // refusalReason returns the audit reason of a refused change: the code
-// access.last-site-administrator for a change that would leave the
+// principal.reserved-subject for the refusal of a reserved subject or a
+// built-in principal, the code access.last-site-administrator for a change that would leave the
 // installation with no site administrator, the code
 // principal.no-working-break-glass for a change that would leave too few
 // working break-glass accounts, and the reason of reachReason for any other
 // error.
 func refusalReason(err error) string {
+	if isReservedRefusal(err) {
+		return errcode.PrincipalReservedSubject
+	}
+
 	if errors.Is(err, access.ErrLastSiteAdministrator) {
 		return errcode.AccessLastSiteAdministrator
 	}
@@ -67,6 +72,27 @@ func refusalReason(err error) string {
 	}
 
 	return reachReason(err)
+}
+
+// changeOutcome returns the outcome of the entry of a principal or group
+// change that failed with err: denied for the refusal of a reserved subject
+// or a built-in principal, which a rule makes, and failure for any other
+// error. The agent errors stay failure: the service writes their denied
+// entry itself.
+func changeOutcome(err error) audit.Outcome {
+	if isReservedRefusal(err) {
+		return audit.OutcomeDenied
+	}
+
+	return audit.OutcomeFailure
+}
+
+// isReservedRefusal reports whether err is the refusal of a reserved subject
+// or a built-in principal, and not one of the agent errors that wrap it.
+func isReservedRefusal(err error) bool {
+	return errors.Is(err, principal.ErrReservedSubject) &&
+		!errors.Is(err, principal.ErrAgentSubjectReserved) &&
+		!errors.Is(err, principal.ErrAgentSponsorInvalid)
 }
 
 // callerEntry returns the audit entry of the caller p for action: who acted,
