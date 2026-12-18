@@ -163,6 +163,91 @@ func (q *Queries) ActiveUpdate(ctx context.Context, stackID string) (ActiveUpdat
 	return i, err
 }
 
+const activeUpdatesInNamespace = `-- name: ActiveUpdatesInNamespace :many
+SELECT st.project, st.name AS stack_name,
+       u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
+       u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
+       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.git_head,
+       CAST(COALESCE(c.size, 0) AS INTEGER) AS checkpoint_bytes
+FROM updates AS u
+JOIN stacks AS st ON st.id = u.stack_id
+LEFT JOIN checkpoints AS c ON c.stack_id = u.stack_id AND c.update_id = u.id
+WHERE st.namespace = ? AND st.deleted_at_ms IS NULL
+  AND u.status = 'running' AND u.dry_run = 0 AND u.kind <> 'preview'
+ORDER BY st.project, st.name, u.id
+`
+
+type ActiveUpdatesInNamespaceRow struct {
+	Project          string
+	StackName        string
+	StackID          string
+	ID               string
+	Kind             string
+	DryRun           bool
+	Status           string
+	Version          int64
+	Revision         int64
+	LeaseDigest      []byte
+	LeaseExpiresAtMs int64
+	CreatedAtMs      int64
+	StartedAtMs      int64
+	EndedAtMs        int64
+	CreatedBy        string
+	RestoredFrom     int64
+	JournalVersion   int64
+	TokenID          string
+	JobID            string
+	GitHead          string
+	CheckpointBytes  int64
+}
+
+// One statement reads the running mutating update of every live stack in a
+// namespace, so the read count does not grow with the number of stacks.
+func (q *Queries) ActiveUpdatesInNamespace(ctx context.Context, namespace string) ([]ActiveUpdatesInNamespaceRow, error) {
+	rows, err := q.db.QueryContext(ctx, activeUpdatesInNamespace, namespace)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ActiveUpdatesInNamespaceRow
+	for rows.Next() {
+		var i ActiveUpdatesInNamespaceRow
+		if err := rows.Scan(
+			&i.Project,
+			&i.StackName,
+			&i.StackID,
+			&i.ID,
+			&i.Kind,
+			&i.DryRun,
+			&i.Status,
+			&i.Version,
+			&i.Revision,
+			&i.LeaseDigest,
+			&i.LeaseExpiresAtMs,
+			&i.CreatedAtMs,
+			&i.StartedAtMs,
+			&i.EndedAtMs,
+			&i.CreatedBy,
+			&i.RestoredFrom,
+			&i.JournalVersion,
+			&i.TokenID,
+			&i.JobID,
+			&i.GitHead,
+			&i.CheckpointBytes,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const addGitHostEventReceiptCount = `-- name: AddGitHostEventReceiptCount :one
 UPDATE git_host_event_receipt_count
 SET receipts = receipts + ?1, max_receipts = ?2
@@ -6445,6 +6530,40 @@ func (q *Queries) FirstWorkspaceStateFinalize(ctx context.Context, workspaceID s
 	return finalized_at_ms, err
 }
 
+const flagRegistryFile = `-- name: FlagRegistryFile :execrows
+UPDATE registry_releases
+SET corrupt_files = json_patch(corrupt_files, json_object(CAST(?1 AS TEXT), 1))
+WHERE namespace_id = (SELECT id FROM namespaces WHERE namespaces.name = ?2)
+  AND kind = 'provider' AND registry_releases.name = ?3 AND system = ''
+  AND version = ?4
+  AND NOT EXISTS (
+    SELECT 1 FROM json_each(registry_releases.corrupt_files) AS f WHERE f.key = CAST(?1 AS TEXT)
+  )
+`
+
+type FlagRegistryFileParams struct {
+	Digest    string
+	Namespace string
+	Name      string
+	Version   string
+}
+
+// json_object takes the digest as a key, never as a JSON path, so no character
+// of the digest can select another member. The row changes only when it does
+// not hold the flag yet.
+func (q *Queries) FlagRegistryFile(ctx context.Context, arg FlagRegistryFileParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, flagRegistryFile,
+		arg.Digest,
+		arg.Namespace,
+		arg.Name,
+		arg.Version,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const gateUnitCollection = `-- name: GateUnitCollection :one
 SELECT m.collection_key
 FROM namespaces AS n
@@ -10360,6 +10479,35 @@ func (q *Queries) GetRedactionTargetState(ctx context.Context, arg GetRedactionT
 	var state string
 	err := row.Scan(&state)
 	return state, err
+}
+
+const getRegistryFileFlags = `-- name: GetRegistryFileFlags :one
+SELECT r.corrupt_files
+FROM registry_releases AS r
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE n.name = ?1 AND r.kind = ?2 AND r.name = ?3
+  AND r.system = ?4 AND r.version = ?5
+`
+
+type GetRegistryFileFlagsParams struct {
+	Namespace string
+	Kind      string
+	Name      string
+	System    string
+	Version   string
+}
+
+func (q *Queries) GetRegistryFileFlags(ctx context.Context, arg GetRegistryFileFlagsParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, getRegistryFileFlags,
+		arg.Namespace,
+		arg.Kind,
+		arg.Name,
+		arg.System,
+		arg.Version,
+	)
+	var corrupt_files string
+	err := row.Scan(&corrupt_files)
+	return corrupt_files, err
 }
 
 const getRegistryKey = `-- name: GetRegistryKey :one
@@ -21274,14 +21422,16 @@ FROM registry_releases AS r
 JOIN namespaces AS n ON n.id = r.namespace_id
 WHERE n.name = ?1 AND r.kind = ?2 AND r.name = ?3
   AND r.system = ?4
+  AND (CAST(?5 AS INTEGER) = 1 OR r.corrupt_files = '{}')
 ORDER BY r.version
 `
 
 type ListRegistryReleasesParams struct {
-	Namespace string
-	Kind      string
-	Name      string
-	System    string
+	Namespace      string
+	Kind           string
+	Name           string
+	System         string
+	IncludeFlagged int64
 }
 
 type ListRegistryReleasesRow struct {
@@ -21310,6 +21460,7 @@ func (q *Queries) ListRegistryReleases(ctx context.Context, arg ListRegistryRele
 		arg.Kind,
 		arg.Name,
 		arg.System,
+		arg.IncludeFlagged,
 	)
 	if err != nil {
 		return nil, err

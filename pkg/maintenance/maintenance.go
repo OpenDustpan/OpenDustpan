@@ -670,29 +670,24 @@ func (s *Service) activeWork(ctx context.Context) (activeWork, error) {
 	return out, nil
 }
 
-// activeUpdates returns the running mutating updates of one namespace.
+// activeUpdates returns the running mutating updates of one namespace. One
+// store read answers for every stack, so the read count does not grow with the
+// number of stacks.
 func (s *Service) activeUpdates(ctx context.Context, ns namespace.Name) (activeWork, error) {
-	stacks, err := s.stacks.List(ctx, stack.Filter{Namespace: ns, Project: ""})
+	updates, err := s.updates.ActiveInNamespace(ctx, ns)
 	if err != nil {
-		return nil, fmt.Errorf("list stacks in %q: %w", ns, err)
+		return nil, fmt.Errorf("active updates in %q: %w", ns, err)
 	}
 
 	var out activeWork
 
-	for i := range stacks {
-		u, err := s.updates.Active(ctx, stacks[i].Ref)
-		if errors.Is(err, stack.ErrUpdateNotFound) {
-			continue
-		}
-
-		if err != nil {
-			return nil, fmt.Errorf("active update of %s: %w", stacks[i].Ref, err)
-		}
+	for i := range updates {
+		u := updates[i]
 
 		ref, err := unitObject(
 			"pulumi",
-			stacks[i].Ref.Namespace,
-			stacks[i].Ref.Project.String()+"/"+stacks[i].Ref.Stack.String(),
+			u.Ref.Namespace,
+			u.Ref.Project.String()+"/"+u.Ref.Stack.String(),
 		)
 		if err != nil {
 			return nil, err

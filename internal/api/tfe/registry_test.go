@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"maps"
@@ -43,6 +44,9 @@ type fakeRegistry struct {
 	releaseReads int
 	// state is the state of every release that the fake returns.
 	state registry.State
+	// flagged makes ServableRelease answer registry.ErrFileCorrupt, as the
+	// service does for a release with a file that failed its integrity check.
+	flagged bool
 }
 
 func (f *fakeRegistry) ServableReleases(_ context.Context, ns namespace.Name, name string) ([]registry.Release, error) {
@@ -64,13 +68,20 @@ func (f *fakeRegistry) ServableReleases(_ context.Context, ns namespace.Name, na
 	return []registry.Release{rel}, nil
 }
 
-func (f *fakeRegistry) Release(_ context.Context, ns namespace.Name, name, version string) (registry.Release, error) {
+func (f *fakeRegistry) ServableRelease(
+	_ context.Context, ns namespace.Name, name, version string,
+) (registry.Release, error) {
 	f.mu.Lock()
 	f.releaseReads++
+	flagged := f.flagged
 	f.mu.Unlock()
 
 	if ns != "acme" || name != "payments" || version != "1.0.0" {
 		return registry.Release{}, registry.ErrNotFound
+	}
+
+	if flagged {
+		return registry.Release{}, fmt.Errorf("%w: version %s", registry.ErrFileCorrupt, version)
 	}
 
 	return f.withState(fixtureRelease()), nil
@@ -219,7 +230,7 @@ func (f *fakeRegistry) reads() int {
 // newFakeRegistry returns the fake registry of acme/payments with its files.
 func newFakeRegistry() *fakeRegistry {
 	return &fakeRegistry{
-		openErr: nil, mu: sync.Mutex{}, keyGone: false, releaseReads: 0, state: registry.Published,
+		openErr: nil, mu: sync.Mutex{}, keyGone: false, flagged: false, releaseReads: 0, state: registry.Published,
 		files: map[string][]byte{
 			zipHash: []byte("zip"), sumsHash: []byte("sums"), sigHash: []byte("sig"), moduleHash: []byte("tgz!"),
 		},
@@ -838,6 +849,7 @@ func TestNewHandlerRefusesAShortRegistryKey(t *testing.T) {
 				openErr:      nil,
 				mu:           sync.Mutex{},
 				keyGone:      false,
+				flagged:      false,
 				releaseReads: 0,
 				files:        nil,
 				state:        registry.Published,
@@ -872,6 +884,7 @@ func TestRegistryFileRefusal(t *testing.T) {
 	}{
 		{io.ErrUnexpectedEOF, http.StatusInternalServerError, ""},
 		{service.ErrIntegrity, http.StatusInternalServerError, ""},
+		{fmt.Errorf("%w: version 1.0.0", registry.ErrFileCorrupt), http.StatusNotFound, ""},
 		{registry.ErrSpoolsBusy, http.StatusServiceUnavailable, "1"},
 	} {
 		f.reg.openErr = tc.err

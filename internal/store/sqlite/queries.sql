@@ -380,6 +380,21 @@ LEFT JOIN checkpoints AS c ON c.stack_id = u.stack_id AND c.update_id = u.id
 WHERE u.stack_id = ?
   AND u.status = 'running' AND u.dry_run = 0 AND u.kind <> 'preview';
 
+-- name: ActiveUpdatesInNamespace :many
+-- One statement reads the running mutating update of every live stack in a
+-- namespace, so the read count does not grow with the number of stacks.
+SELECT st.project, st.name AS stack_name,
+       u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
+       u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
+       u.created_by, u.restored_from, u.journal_version, u.token_id, u.job_id, u.git_head,
+       CAST(COALESCE(c.size, 0) AS INTEGER) AS checkpoint_bytes
+FROM updates AS u
+JOIN stacks AS st ON st.id = u.stack_id
+LEFT JOIN checkpoints AS c ON c.stack_id = u.stack_id AND c.update_id = u.id
+WHERE st.namespace = ? AND st.deleted_at_ms IS NULL
+  AND u.status = 'running' AND u.dry_run = 0 AND u.kind <> 'preview'
+ORDER BY st.project, st.name, u.id;
+
 -- name: ListUpdates :many
 SELECT u.stack_id, u.id, u.kind, u.dry_run, u.status, u.version, u.revision,
        u.lease_digest, u.lease_expires_at_ms, u.created_at_ms, u.started_at_ms, u.ended_at_ms,
@@ -5025,6 +5040,26 @@ VALUES (
 )
 ON CONFLICT (namespace_id, kind, name, system, version) DO NOTHING;
 
+-- name: FlagRegistryFile :execrows
+-- json_object takes the digest as a key, never as a JSON path, so no character
+-- of the digest can select another member. The row changes only when it does
+-- not hold the flag yet.
+UPDATE registry_releases
+SET corrupt_files = json_patch(corrupt_files, json_object(CAST(sqlc.arg(digest) AS TEXT), 1))
+WHERE namespace_id = (SELECT id FROM namespaces WHERE namespaces.name = sqlc.arg(namespace))
+  AND kind = 'provider' AND registry_releases.name = sqlc.arg(name) AND system = ''
+  AND version = sqlc.arg(version)
+  AND NOT EXISTS (
+    SELECT 1 FROM json_each(registry_releases.corrupt_files) AS f WHERE f.key = CAST(sqlc.arg(digest) AS TEXT)
+  );
+
+-- name: GetRegistryFileFlags :one
+SELECT r.corrupt_files
+FROM registry_releases AS r
+JOIN namespaces AS n ON n.id = r.namespace_id
+WHERE n.name = sqlc.arg(namespace) AND r.kind = sqlc.arg(kind) AND r.name = sqlc.arg(name)
+  AND r.system = sqlc.arg(system) AND r.version = sqlc.arg(version);
+
 -- name: GetRegistryRelease :one
 SELECT n.name AS namespace, r.kind, r.name, r.system, r.version, r.sums_file, r.sums_sha256, r.signature_file,
     r.signature_sha256, r.key_fingerprint, r.protocols, r.published_by, r.archives_json, r.published_at_ms,
@@ -5043,6 +5078,7 @@ FROM registry_releases AS r
 JOIN namespaces AS n ON n.id = r.namespace_id
 WHERE n.name = sqlc.arg(namespace) AND r.kind = sqlc.arg(kind) AND r.name = sqlc.arg(name)
   AND r.system = sqlc.arg(system)
+  AND (CAST(sqlc.arg(include_flagged) AS INTEGER) = 1 OR r.corrupt_files = '{}')
 ORDER BY r.version;
 
 -- name: ListRegistryAddresses :many

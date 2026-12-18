@@ -226,6 +226,10 @@ func (coverageUpdateStore) ActiveUpdate(_ context.Context, _ stack.Ref) (stack.U
 	return stack.Update{}, stack.ErrUpdateNotFound
 }
 
+func (coverageUpdateStore) ActiveUpdatesInNamespace(_ context.Context, _ namespace.Name) ([]stack.Update, error) {
+	return nil, nil
+}
+
 // coverageKeyStore answers no key. It exists only to build a Handler for
 // its route table; no request is ever served.
 type coverageKeyStore struct{}
