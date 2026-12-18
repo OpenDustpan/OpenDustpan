@@ -3029,6 +3029,9 @@ ALTER TABLE ONLY stacks
 ALTER TABLE ONLY state_versions
     ADD CONSTRAINT state_versions_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES workspaces(id);
 
+ALTER TABLE ONLY temp_admins
+    ADD CONSTRAINT temp_admins_principal_id_fkey FOREIGN KEY (principal_id) REFERENCES principals(id);
+
 ALTER TABLE ONLY triggers
     ADD CONSTRAINT triggers_namespace_id_fkey FOREIGN KEY (namespace_id) REFERENCES namespaces(id);
 
