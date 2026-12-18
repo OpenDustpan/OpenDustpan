@@ -9,7 +9,7 @@
 - [x] 2.2 Exclude flagged versions from the provider and mirror indexes. Both routes read committed rows on each request and send `Cache-Control: no-store`. There is no listing cache to invalidate. Run TestProviderFileIntegrity and TestCorruptProviderIndex.
 - [x] 2.3 Verify exclusion after reopening both stores and isolation between namespaces with TestRegistryProviderFlagPersistence. Check two PostgreSQL connections and two registry adapters on one SQLite store.
 - [x] 2.4 Verify both indexes after a failed provider download. The coordinator ran TestRegistryProviderFlagAcrossProcesses at 81706131f. Sequential SQLite processes and concurrent PostgreSQL 18 processes passed. Both indexes excluded the flagged version and kept the unaffected version.
-- [ ] 2.5 Verify the real OpenTofu download and subsequent version selection in the end-to-end suite.
+- [x] 2.5 Verify the real OpenTofu download and subsequent version selection in the end-to-end suite. Main has it: `TestRegistryProviderIntegrityTofu` in `e2e/registry_provider_integrity_test.go` runs `tofu init` against a damaged archive (exit 1, archive 500 then 404) and `tofu init` in a fresh directory that selects the healthy version, on SQLite and PostgreSQL.
 
 ## 3. Refuse every file of a flagged release
 
@@ -22,7 +22,7 @@
 - [x] 4.1 The management release document has `notServedReason` (`file_corrupt`, `not_indexed`, `key_removed`) and `corruptFiles`. Regenerate the API description. Run TestCorruptProviderIndex and TestListReleasesServed.
 - [x] 4.2 `FlagProviderFile` writes one audit entry in the same transaction when it changes a row: the server is the actor, the reason is the digest mismatch and the change holds the digest. A repeat flag writes no entry.
 - [x] 4.3 Document the behavior and the operator recovery in the private registry guide and the registry API reference.
-- [ ] 4.4 Follow-up: a route to clear a flag after an operator fixes the blob. This change has no such route.
+- [x] 4.4 Follow-up: a route to clear a flag after an operator fixes the blob. This change has no such route. Moved out of this change to issue #5358. The private registry guide says that this release has no route to remove a flag.
 
 ## 5. Hardening
 
