@@ -172,6 +172,7 @@ func RunUpdates(t *testing.T, newStore UpdatesFactory) {
 		{name: "delete races a finishing update without dropping resources", test: testDeleteRaceWithFinishingUpdate},
 		{name: "delete races a new update without dropping resources", test: testDeleteRaceWithNewUpdate},
 		{name: "events append, dedupe and page", test: testEvents},
+		{name: "events of a large batch, with a repeat inside the batch", test: testEventsLargeBatch},
 		{name: "events need the running update's lease", test: testEventsLease},
 		{name: "journal rows get arrivals and retries write nothing", test: testJournalPut},
 		{name: "journal refuses leases, previews, stacks, fences and foreign keys", test: testJournalRefusals},
@@ -3062,6 +3063,44 @@ func newEvents(u stack.Update, round int, seqs ...int64) stack.EventBatch {
 	}
 
 	return stack.EventBatch{Events: events, Ref: u.Ref, Update: u.ID, Lease: u.Lease.Digest}
+}
+
+// testEventsLargeBatch checks a batch with more rows than one insert of an
+// adapter may hold, a sequence that the batch repeats, and a sequence that an
+// earlier batch stored: the first write of each sequence wins.
+func testEventsLargeBatch(t *testing.T, f fixture) {
+	t.Helper()
+
+	const rows = 250
+
+	u := f.run(t, f.ref, "u1", mutating())
+
+	if err := f.s.AppendEvents(t.Context(), newEvents(u, 1, 7), f.fence); err != nil {
+		t.Fatalf("append first batch: %v", err)
+	}
+
+	seqs := make([]int64, 0, rows+1)
+	for seq := range int64(rows) {
+		seqs = append(seqs, seq)
+	}
+
+	seqs = append(seqs, 3)
+
+	if err := f.s.AppendEvents(t.Context(), newEvents(u, 2, seqs...), f.fence); err != nil {
+		t.Fatalf("append large batch: %v", err)
+	}
+
+	got, err := f.s.ListEvents(t.Context(), f.ref, u.ID, -1, rows+10)
+	if err != nil {
+		t.Fatalf("list events: %v", err)
+	}
+
+	want := newEvents(u, 2, seqs[:rows]...).Events
+	want[7] = newEvents(u, 1, 7).Events[0]
+
+	if !sameEvents(got, want) {
+		t.Errorf("events = %d rows, want %d rows with the first write of sequence 7", len(got), len(want))
+	}
 }
 
 func testEvents(t *testing.T, f fixture) {
