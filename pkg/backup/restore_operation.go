@@ -471,19 +471,22 @@ type RestoreOperations interface {
 	// ErrRestoreNotFound, ErrRestoreNotRunning and ErrRestoreEventInvalid.
 	RecordRestoreEvent(ctx context.Context, f durable.StepFence, id RestoreID, object string) error
 
-	// DeferRestoreCleanup counts one cleanup try of the applying restore
-	// d.ID that waited for a lock on the old data, stores d.Wait as the
-	// reason of the wait, and returns the new count, in one transaction under
-	// the fence f. It records no step. The count stops at d.Limit: a count
-	// that is at d.Limit stays, changes nothing and appends nothing. In the
-	// same transaction it appends d.First to the audit log when the new count
-	// is 1, and d.Last when the new count is d.Limit. It checks d with
-	// ValidateCleanupDeferral and f with the rules of
-	// durable.Store.RecordStep. It returns ErrRestoreDeferralInvalid, the
+	// DeferRestoreCleanup counts one cleanup try of the applying restore id
+	// that waited for a lock on the old data, stores wait as the reason of
+	// the wait, and returns the new count, in one transaction under the fence
+	// f. It records no step. The count stops at MaxCleanupDeferrals: a count
+	// that is at the limit stays, changes nothing and appends nothing. In the
+	// same transaction it appends entries[0] to the audit log when the new
+	// count is 1, and entries[1] when the new count is MaxCleanupDeferrals.
+	// It checks id, wait and the count of entries with
+	// ValidateCleanupDeferral, and f with the rules
+	// of durable.Store.RecordStep. It returns ErrRestoreDeferralInvalid, the
 	// errors of the fence, ErrRestoreNotFound, ErrRestoreNotRunning for a
 	// restore that is not applying, and the error of an audit entry that is
 	// not valid, with no change.
-	DeferRestoreCleanup(ctx context.Context, f durable.StepFence, d *RestoreCleanupDeferral) (int, error)
+	DeferRestoreCleanup(
+		ctx context.Context, f durable.StepFence, id RestoreID, wait string, entries []audit.Entry,
+	) (int, error)
 
 	// CheckRestoreFence checks, with no write, that f is the live claim of
 	// the operation of the checking or applying restore id. It records no
@@ -659,38 +662,29 @@ const MaxCleanupDeferrals = 10
 // maxCleanupWaitBytes bounds the stored reason of a cleanup wait.
 const maxCleanupWaitBytes = 256
 
-// RestoreCleanupDeferral is one cleanup try of a restore that waited for a
-// lock on the old data. Wait is the reason that the restore row stores.
-// Limit is the count at which the waits stop. First is the audit entry of
-// the first wait, and Last the audit entry of the wait that reaches Limit.
-type RestoreCleanupDeferral struct {
-	ID    RestoreID
-	Wait  string
-	Limit int
-	First audit.Entry
-	Last  audit.Entry
-}
+// cleanupDeferralEntries is the count of audit entries of a cleanup wait:
+// the entry of the first wait and the entry of the last.
+const cleanupDeferralEntries = 2
 
-// ValidateCleanupDeferral returns ErrRestoreDeferralInvalid for a nil
-// deferral, a deferral with an ID that is not valid, a Limit outside 1 to MaxCleanupDeferrals, or
-// a Wait that is empty, longer than 256 bytes, or holds a control
-// character. The store checks the audit entries.
-func ValidateCleanupDeferral(d *RestoreCleanupDeferral) error {
-	if d == nil {
-		return fmt.Errorf("%w: no deferral", ErrRestoreDeferralInvalid)
-	}
-
-	if _, err := ParseRestoreID(d.ID.String()); err != nil {
+// ValidateCleanupDeferral returns ErrRestoreDeferralInvalid for a cleanup
+// wait of a restore with an ID that is not valid, with a wait reason that is
+// empty, longer than 256 bytes, or holds a control character, or with a
+// count of audit entries other than two: the entry of the first wait and the
+// entry of the wait that reaches MaxCleanupDeferrals. The store checks the
+// content of the audit entries.
+func ValidateCleanupDeferral(id RestoreID, wait string, entries []audit.Entry) error {
+	if _, err := ParseRestoreID(id.String()); err != nil {
 		return fmt.Errorf("%w: %w", ErrRestoreDeferralInvalid, err)
 	}
 
-	if d.Limit < 1 || d.Limit > MaxCleanupDeferrals {
-		return fmt.Errorf("%w: limit %d is outside 1 to %d", ErrRestoreDeferralInvalid, d.Limit, MaxCleanupDeferrals)
+	if wait == "" || len(wait) > maxCleanupWaitBytes ||
+		strings.ContainsFunc(wait, func(r rune) bool { return r < ' ' || r == 0x7f }) {
+		return fmt.Errorf("%w: wait reason of %d bytes", ErrRestoreDeferralInvalid, len(wait))
 	}
 
-	if d.Wait == "" || len(d.Wait) > maxCleanupWaitBytes ||
-		strings.ContainsFunc(d.Wait, func(r rune) bool { return r < ' ' || r == 0x7f }) {
-		return fmt.Errorf("%w: wait reason of %d bytes", ErrRestoreDeferralInvalid, len(d.Wait))
+	if len(entries) != cleanupDeferralEntries {
+		return fmt.Errorf("%w: %d audit entries, want %d",
+			ErrRestoreDeferralInvalid, len(entries), cleanupDeferralEntries)
 	}
 
 	return nil

@@ -538,9 +538,9 @@ func (r *restoreServiceRegistry) MarkRestoreApplying(
 }
 
 // deferCleanup counts one cleanup wait of the applying restore id, as the
-// stores do: the count stops at limit. changed is false when the count was
-// at limit already.
-func (r *restoreServiceRegistry) deferCleanup(id backup.RestoreID, wait string, limit int) (int, bool, error) {
+// stores do: the count stops at MaxCleanupDeferrals. changed is false when
+// the count was at the limit already.
+func (r *restoreServiceRegistry) deferCleanup(id backup.RestoreID, wait string) (int, bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -553,7 +553,7 @@ func (r *restoreServiceRegistry) deferCleanup(id backup.RestoreID, wait string, 
 		return 0, false, backup.ErrRestoreNotRunning
 	}
 
-	if row.CleanupDeferrals >= limit {
+	if row.CleanupDeferrals >= backup.MaxCleanupDeferrals {
 		return row.CleanupDeferrals, false, nil
 	}
 

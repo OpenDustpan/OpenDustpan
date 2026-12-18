@@ -1392,19 +1392,16 @@ const cleanupWaitText = "a database session holds a lock on the old data; the cl
 func (s *RestoreService) deferCleanup(
 	ctx context.Context, sc durable.StepContext, in restoreInput, busy error,
 ) error {
-	d := &RestoreCleanupDeferral{
-		ID:    in.ID,
-		Wait:  cleanupWaitText,
-		Limit: MaxCleanupDeferrals,
-		First: s.restoreAuditEntry(in, "restore "+in.ID.String()+
+	entries := []audit.Entry{
+		s.restoreAuditEntry(in, "restore "+in.ID.String()+
 			" cleanup waits for a lock on the old data; the cleanup tries again, at most "+
 			strconv.Itoa(MaxCleanupDeferrals)+" times"),
-		Last: s.restoreAuditEntry(in, "restore "+in.ID.String()+" cleanup stopped after "+
+		s.restoreAuditEntry(in, "restore "+in.ID.String()+" cleanup stopped after "+
 			strconv.Itoa(MaxCleanupDeferrals)+
 			" waits for a lock on the old data; the restored data is live and the old data stays"),
 	}
 
-	count, err := s.live.DeferRestoreCleanup(ctx, sc.Fence, d)
+	count, err := s.live.DeferRestoreCleanup(ctx, sc.Fence, in.ID, cleanupWaitText, entries)
 	if err != nil {
 		return fmt.Errorf("count the cleanup wait of restore %s: %w", in.ID, err)
 	}
