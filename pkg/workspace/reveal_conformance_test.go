@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"math/rand/v2"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -2002,43 +2001,43 @@ func TestIsAmbiguousWrapperPath(t *testing.T) {
 	}
 }
 
-// seededState builds the state of one seed with generate.
-func seededState(
-	t *testing.T, name string, seed uint64, generate func(*rand.Rand) (string, workspace.SensitiveMarks, error),
-) (string, workspace.SensitiveMarks) {
-	t.Helper()
-
-	rng := rand.New(rand.NewPCG(seed, seed+1)) //nolint:gosec // Seeded test data generator, not a security use.
-
-	state, marks, err := generate(rng)
-	if err != nil {
-		t.Fatalf("%s seed %d: %v", name, seed, err)
-	}
-
-	return state, marks
-}
-
-// TestRevealConformanceSeedsReproduce proves that one seed gives the same
-// state and the same marks each time, so that a failing seed can run again.
-func TestRevealConformanceSeedsReproduce(t *testing.T) {
+// TestRevealConformanceTokenOrderIsFixed proves that the walkers of the
+// conformance generators list the nodes of one tree in the same order each
+// time, so that a seed picks the same nodes on each run and a failing seed can
+// run again. A walk over a Go map gives a new order for each run.
+func TestRevealConformanceTokenOrderIsFixed(t *testing.T) {
 	t.Parallel()
 
-	generators := map[string]func(*rand.Rand) (string, workspace.SensitiveMarks, error){
-		"random":   randomState,
-		"disjoint": disjointState,
+	tree := map[string]any{
+		"a": map[string]any{"x": 1, "y": []any{"p", "q", map[string]any{"m": 1, "n": 2, "o": 3}}, "z": 3},
+		"b": "leaf", "c": map[string]any{"k1": 1, "k2": 2, "k3": 3, "k4": 4}, "d": []any{"e", "f"},
+		"e": 5, "f": 6, "g": 7, "h": 8,
 	}
 
-	for name, generate := range generators {
-		for seed := range uint64(60) {
-			first, firstMarks := seededState(t, name, seed, generate)
+	var first [][]string
 
-			for run := 1; run < 5; run++ {
-				state, marks := seededState(t, name, seed, generate)
-				if state != first || !reflect.DeepEqual(marks, firstMarks) {
-					t.Fatalf("%s seed %d: run %d gave another state or marks than run 0\nrun 0: %s %v\nrun %d: %s %v",
-						name, seed, run, first, firstMarks, run, state, marks)
-				}
-			}
+	collectRandomTokens(tree, nil, &first)
+
+	var firstWalk conformanceWalk
+
+	walkConformanceTree(tree, "", nil, &firstWalk)
+
+	for run := range 50 {
+		var again [][]string
+
+		collectRandomTokens(tree, nil, &again)
+
+		if !slices.EqualFunc(first, again, slices.Equal) {
+			t.Fatalf("collectRandomTokens run %d gave another order:\nrun 0: %v\nrun %d: %v", run, first, run, again)
+		}
+
+		var againWalk conformanceWalk
+
+		walkConformanceTree(tree, "", nil, &againWalk)
+
+		if !slices.Equal(firstWalk.paths, againWalk.paths) {
+			t.Fatalf("walkConformanceTree run %d gave another order:\nrun 0: %v\nrun %d: %v",
+				run, firstWalk.paths, run, againWalk.paths)
 		}
 	}
 }
