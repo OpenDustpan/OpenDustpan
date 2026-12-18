@@ -41,6 +41,9 @@ type BaseStore interface {
 type Store interface {
 	BaseStore
 
+	// CorruptTokenList writes a list that cannot be decoded.
+	CorruptTokenList(ctx context.Context, id string) error
+
 	// InsertRawToken writes the token t with the digest d with no check of
 	// its kind, as a write to the database itself would. The cases of an
 	// unknown kind use it to store a row that the write path refuses.
@@ -58,6 +61,9 @@ func Run(t *testing.T, newStore Factory) {
 		test func(t *testing.T, s Store)
 		name string
 	}{
+		{name: "token IP allowlist", test: testTokenIPAllowlist},
+		{name: "token IP allowlist invalid rows", test: testInvalidTokenLists},
+		{name: "token IP allowlist concurrent changes", test: testConcurrentTokenLists},
 		{name: "token round trip", test: testRoundTrip},
 		{name: "a stored token of an unknown kind is ErrUnknownKind", test: testUnknownKind},
 		{

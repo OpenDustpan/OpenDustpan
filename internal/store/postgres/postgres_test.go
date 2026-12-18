@@ -185,6 +185,19 @@ type rawTokenStore struct {
 	url string
 }
 
+// CorruptTokenList simulates a row from another version.
+func (s *rawTokenStore) CorruptTokenList(ctx context.Context, id string) (err error) {
+	conn, err := pgx.Connect(ctx, s.url)
+	if err != nil {
+		return fmt.Errorf("connect: %w", err)
+	}
+
+	defer func() { err = errors.Join(err, conn.Close(ctx)) }()
+
+	_, err = conn.Exec(ctx, "UPDATE access_tokens SET ip_allowlist = 'invalid' WHERE id = $1", id)
+	return err
+}
+
 // InsertRawToken writes the row of t without any check of its kind.
 func (s *rawTokenStore) InsertRawToken(
 	ctx context.Context, t accesstoken.Token, d accesstoken.Digest,
