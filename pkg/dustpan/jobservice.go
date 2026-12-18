@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard"
 	"opendustpan.org/opendustpan/pkg/blob"
+	"opendustpan.org/opendustpan/pkg/collection"
 	"opendustpan.org/opendustpan/pkg/forge"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/gate/jobgate"
@@ -259,7 +260,12 @@ func newJobReconciler(svc services, cfg *settings) (*job.Reconciler, error) {
 		return nil, fmt.Errorf("job reconcile: %w", err)
 	}
 
+	recheck, err := queuedRecheck(svc, cfg)
+	if err != nil {
+		return nil, err
+	}
 	r, err := job.NewReconciler(job.ReconcilerConfig{
+		Recheck:         recheck,
 		Store:           cfg.jobStore,
 		Principal:       principal.Housekeeping(purpose),
 		Authorizer:      cfg.authorizer,
@@ -279,6 +285,27 @@ func newJobReconciler(svc services, cfg *settings) (*job.Reconciler, error) {
 	}
 
 	return r, nil
+}
+
+// queuedMembership uses only live inventory. A deleted unit and a unit
+// with no collection must give different answers at dispatch.
+type queuedMembership struct{ reader inventory.Reader }
+
+func (m queuedMembership) Collection(ctx context.Context, u identity.Object) (collection.Name, error) {
+	if !ident.Valid(u.UnitID(), maxJobUnitIDLength) {
+		return "", job.ErrNotFound
+	}
+	e, err := m.reader.GetUnit(ctx, u.UnitID())
+	// Defense in depth: do not rely on the inventory lookup to check the
+	// namespace, stable ID or the name used to select the unit default.
+	if err != nil || e.Namespace != u.Namespace() || e.Tool != u.Tool() || e.UnitID != u.UnitID() ||
+		e.Name != u.UnitName() {
+		return "", job.ErrNotFound
+	}
+	if e.Collection == "" {
+		return "", gate.ErrNotFound
+	}
+	return collection.ParseName(e.Collection)
 }
 
 // jobNamespaces is the job.NamespaceReader over the namespace service.
@@ -1249,4 +1276,33 @@ func artifactSweepPortsOf(cfg *settings, log *slog.Logger) (artifactSweepPorts, 
 	}
 
 	return p, true
+}
+
+func queuedRecheck(svc services, cfg *settings) (func(context.Context, *job.Job) (job.Decision, error), error) {
+	var recheck func(context.Context, *job.Job) (job.Decision, error)
+	if gates, ok := cfg.namespaceStore.(gate.Store); ok && cfg.inventoryReader != nil {
+		d, err := jobgate.New(jobgate.Config{Config: gates, Members: queuedMembership{reader: cfg.inventoryReader}})
+		if err != nil {
+			return nil, fmt.Errorf("job reconcile: %w", err)
+		}
+		recheck = func(ctx context.Context, j *job.Job) (job.Decision, error) {
+			ns, readErr := svc.namespaces.Get(ctx, j.Spec.Unit.Namespace())
+			if readErr != nil || !sameJobNamespace(&ns, j) {
+				return job.Decision{}, job.ErrNotFound
+			}
+			return d.Recheck(ctx, j)
+		}
+	}
+	return recheck, nil
+}
+
+// sameJobNamespace reports whether ns is the namespace that the job j was
+// created in. A namespace that was removed and made again has the same name
+// and a new ID. An empty ID never matches.
+//
+// Defense in depth: the store write of the approval wait checks the
+// namespace ID of the job again under its fence. This check stays so that
+// the defaults of another namespace never decide a dispatch.
+func sameJobNamespace(ns *namespace.Namespace, j *job.Job) bool {
+	return ns.ID != "" && ns.ID == j.NamespaceID && ns.Name == j.Spec.Unit.Namespace()
 }
