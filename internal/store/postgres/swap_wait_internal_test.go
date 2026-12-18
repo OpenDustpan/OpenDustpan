@@ -55,26 +55,35 @@ func TestSwapWaitThreshold(t *testing.T) {
 		}
 
 		for range 2 {
-			wait := newHolderWait(t.Context(), logger)
-			<-time.NewTimer(500*time.Millisecond - time.Nanosecond).C
-			synctest.Wait()
-			if len(logs) != 0 {
-				t.Fatal("warning before 500 ms")
-			}
-
-			<-time.NewTimer(time.Nanosecond).C
-			synctest.Wait()
-			if len(logs) != 1 {
-				t.Fatal("want one warning at 500 ms")
-			}
-			<-logs
-			<-time.NewTimer(10 * time.Second).C
-			wait.stop()
-			if len(logs) != 0 {
-				t.Fatal("repeated warning")
-			}
+			checkHolderWarning(t, logger, logs)
 		}
 	})
+}
+
+func checkHolderWarning(t *testing.T, logger *slog.Logger, logs SwapLogForTest) {
+	t.Helper()
+
+	wait := newHolderWait(t.Context(), logger)
+	<-time.NewTimer(500*time.Millisecond - time.Nanosecond).C
+	synctest.Wait()
+	if len(logs) != 0 {
+		t.Fatal("warning before 500 ms")
+	}
+
+	<-time.NewTimer(time.Nanosecond).C
+	synctest.Wait()
+	if len(logs) != 1 {
+		t.Fatal("want one warning at 500 ms")
+	}
+	record := <-logs
+	if record.Level != slog.LevelWarn || record.Time.Sub(wait.start) != 500*time.Millisecond {
+		t.Fatal("want a warning exactly 500 ms after the wait starts")
+	}
+	<-time.NewTimer(10 * time.Second).C
+	wait.stop()
+	if len(logs) != 0 {
+		t.Fatal("repeated warning")
+	}
 }
 
 func checkNoSwapStep(t *testing.T, s *Store, staged storetest.StagedArea) {
@@ -198,12 +207,16 @@ func TestSwapWaitCancellation(t *testing.T) {
 		wait()
 		cancel()
 
+		// The deadline must be independent of the canceled apply context.
+		bound, stop := context.WithTimeout(ctx, 3*time.Second)
+		defer stop()
+
 		select {
 		case applyErr := <-done:
 			if !errors.Is(applyErr, context.Canceled) {
 				t.Fatal("want a canceled swap")
 			}
-		case <-time.After(3 * time.Second):
+		case <-bound.Done():
 			t.Fatal("swap still waiting after cancellation")
 		}
 	})

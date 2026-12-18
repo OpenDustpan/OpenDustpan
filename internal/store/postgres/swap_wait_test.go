@@ -12,7 +12,8 @@ import (
 
 const swapWarning = "Restore has waited 500 ms for the swap lock. A backup can hold this lock."
 
-// Use a real lock queue for the call path and a virtual clock for the boundary.
+// Observe the warning while PostgreSQL holds the swap in the lock queue.
+// TestSwapWaitThreshold checks the exact boundary with a virtual clock.
 func TestSwapWaitLogsOnce(t *testing.T) {
 	t.Parallel()
 
@@ -23,14 +24,13 @@ func TestSwapWaitLogsOnce(t *testing.T) {
 
 	done := make(chan error, 1)
 	postgres.HoldSwapForTest(ctx, t, s, func(wait func()) {
-		start := time.Now()
 		go func() {
 			_, applyErr := s.ApplyRestoreArea(ctx, staged.Swap, staged.Area, backup.PlainSwap(true))
 			done <- applyErr
 		}()
 		wait()
 
-		checkSwapWarning(t, logs, start)
+		checkSwapWarning(ctx, t, logs)
 
 		// The swap must still wait after the warning.
 		wait()
@@ -58,16 +58,18 @@ func TestSwapWaitLogsOnce(t *testing.T) {
 	}
 }
 
-func checkSwapWarning(t *testing.T, logs postgres.SwapLogForTest, start time.Time) {
+func checkSwapWarning(ctx context.Context, t *testing.T, logs postgres.SwapLogForTest) {
 	t.Helper()
+
+	bound, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
 
 	select {
 	case record := <-logs:
-		if record.Time.Sub(start) < 500*time.Millisecond || record.Level != slog.LevelWarn ||
-			record.Message != swapWarning || record.NumAttrs() != 0 {
-			t.Fatal("early warning or unexpected log content")
+		if record.Level != slog.LevelWarn || record.Message != swapWarning || record.NumAttrs() != 0 {
+			t.Fatal("unexpected swap warning content")
 		}
-	case <-time.After(3 * time.Second):
+	case <-bound.Done():
 		t.Fatal("no warning while the snapshot holds the swap lock")
 	}
 }
