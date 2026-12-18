@@ -2,6 +2,7 @@ package jobs_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -143,10 +144,13 @@ func TestConfirmFreshProof(t *testing.T) {
 		{"token", sessionauth.SignInPasskey, time.Minute, ""},
 		{"password", sessionauth.SignInPassword, time.Minute, ""},
 		{"stale", sessionauth.SignInPasskey, time.Hour, ""},
+		{"short window", sessionauth.SignInPasskey, time.Minute + time.Millisecond, ""},
+		{"zero window", sessionauth.SignInPasskey, 0, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			checkConfirmProof(t, tc)
+			checkConfirmProof(t, tc, nil)
+			checkConfirmProof(t, tc, freshstep.PolicyFunc(func(context.Context) bool { return false }))
 		})
 	}
 }
@@ -240,6 +244,7 @@ func checkProofDenial(t *testing.T, r *approveRig, rec *httptest.ResponseRecorde
 		rec.Body.Bytes(),
 		errcodetest.Want{Code: errcode.MFAFreshStepRequired, Args: nil, RequestBody: nil},
 	)
+	checkVerdictCanary(t, r, rec)
 	checkDestroyFreshRefusal(t, rec, r.entries)
 	e := r.entries.entries[0]
 	if e.Namespace != "acme" || e.Object != "opentofu:acme/net" || e.Subject != "ada" ||
@@ -249,7 +254,7 @@ func checkProofDenial(t *testing.T, r *approveRig, rec *httptest.ResponseRecorde
 	}
 }
 
-func checkConfirmProof(t *testing.T, tc proofCase) {
+func checkConfirmProof(t *testing.T, tc proofCase, policy freshstep.Policy) {
 	t.Helper()
 	req, v, checker := signedVerdict(t, tc, confirmURL(testJob), goodConfirm)
 	svc := newActionsRig(t).svc
@@ -258,7 +263,7 @@ func checkConfirmProof(t *testing.T, tc proofCase) {
 	}
 	r := proofRig(
 		t,
-		nil,
+		policy,
 		identity.KindPerson,
 		func(cfg *jobsapi.Config) { cfg.Starter, cfg.Sessions, cfg.Now = svc, checker, v.Now },
 	)
@@ -279,6 +284,7 @@ func checkConfirmProof(t *testing.T, tc proofCase) {
 		if !calls[0].actor.AuthAt.IsZero() || rec.Code != http.StatusForbidden || len(r.entries.entries) != 1 {
 			t.Fatal("want refusal without a step")
 		}
+		checkVerdictCanary(t, r, rec)
 		checkConfirmationDenial(t, r, rec)
 	} else if rec.Code != http.StatusCreated || !calls[0].actor.AuthAt.Equal(v.match.Session.CreatedAt) {
 		t.Fatal("wrong time of the step")
@@ -399,21 +405,56 @@ func TestVerdictMismatchedJob(t *testing.T) {
 
 func TestApproveProofIgnoredWithSettingOff(t *testing.T) {
 	t.Parallel()
-	off := freshstep.PolicyFunc(func(context.Context) bool { return false })
-	req, v, checker := signedVerdict(
-		t,
-		proofCase{"password", sessionauth.SignInPassword, time.Minute, ""},
-		approvalsURL(testJob),
-		goodApprove,
-	)
-	r := proofRig(t, off, identity.KindPerson, func(cfg *jobsapi.Config) { cfg.Sessions, cfg.Now = checker, v.Now })
+	for _, tc := range []proofCase{
+		{"password", sessionauth.SignInPassword, time.Minute, ""},
+		{"MFA", sessionauth.SignInPasswordMFA, time.Minute, ""},
+		{"short window", sessionauth.SignInPasswordMFA, time.Minute + time.Millisecond, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			reads := 0
+			off := freshstep.PolicyFunc(func(context.Context) bool {
+				reads++
+				return false
+			})
+			req, v, checker := signedVerdict(t, tc, approvalsURL(testJob), goodApprove)
+			r := proofRig(
+				t,
+				off,
+				identity.KindPerson,
+				func(cfg *jobsapi.Config) { cfg.Sessions, cfg.Now = checker, v.Now },
+			)
+			rec := httptest.NewRecorder()
+			r.h.ServeHTTP(rec, req)
+			calls := r.svc.called()
+			if reads != 1 || rec.Code != http.StatusCreated || len(calls) != 1 || calls[0].actor.ConfirmAuth != "" ||
+				!calls[0].actor.AuthAt.IsZero() || calls[0].actor.Principal.Subject != "ada" ||
+				len(r.entries.entries) != 0 {
+				t.Fatal("want one setting read and one approval without a step")
+			}
+			checkVerdictCanary(t, r, rec)
+		})
+	}
+}
+
+func TestApproveSettingReadFailure(t *testing.T) {
+	t.Parallel()
+	policy := freshstep.NewPolicy(func(context.Context) (bool, error) {
+		return false, context.DeadlineExceeded
+	})
+	tc := proofCase{"short window", sessionauth.SignInPasswordMFA, time.Minute + time.Millisecond, ""}
+	req, v, checker := signedVerdict(t, tc, approvalsURL(testJob), goodApprove)
+	r := proofRig(t, policy, identity.KindPerson, func(cfg *jobsapi.Config) { cfg.Sessions, cfg.Now = checker, v.Now })
 	rec := httptest.NewRecorder()
 	r.h.ServeHTTP(rec, req)
-	calls := r.svc.called()
-	if rec.Code != http.StatusCreated || len(calls) != 1 || calls[0].actor.ConfirmAuth != "" ||
-		!calls[0].actor.AuthAt.IsZero() ||
-		len(r.entries.entries) != 0 {
-		t.Fatal("want one approval without a step")
+	checkProofDenial(t, r, rec)
+}
+
+func checkVerdictCanary(t *testing.T, r *approveRig, rec *httptest.ResponseRecorder) {
+	t.Helper()
+	data, err := json.Marshal([]any{rec.Header(), rec.Body.String(), r.entries.entries})
+	if err != nil || strings.Contains(string(data), "untrusted") {
+		t.Fatal("cannot verify that the response and audit exclude the untrusted header")
 	}
 }
 

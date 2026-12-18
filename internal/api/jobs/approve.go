@@ -151,8 +151,9 @@ func (h *Handler) approveVerdict(w http.ResponseWriter, r *http.Request, p ident
 	// same value.
 	freshRequired := h.freshGuard.Required(ctx)
 
-	actor := h.verdictActor(p, t, verdict)
-	err = h.checkDestroyFresh(actor, t, verdict, stepRequirement(freshRequired))
+	step := stepRequirement(freshRequired)
+	actor := h.verdictActor(ctx, p, t, verdict, step)
+	err = h.checkDestroyFresh(actor, t, verdict, step)
 	if err != nil {
 		h.recordApprovalRefusal(r, p, t, err)
 		h.writeError(ctx, w, err)
@@ -188,6 +189,9 @@ func (h *Handler) approveVerdict(w http.ResponseWriter, r *http.Request, p ident
 // stepRequirement is the answer of the setting freshAuthEnabled that the
 // handler read once for the request: true when a fresh step is required.
 type stepRequirement bool
+
+// Required uses the same policy decision for the proof and the response.
+func (s stepRequirement) Required(context.Context) bool { return bool(s) }
 
 // checkDestroyFresh returns the refusal of the approval of a destroy that the
 // handler gives itself, or nil. It never refuses another verdict or another

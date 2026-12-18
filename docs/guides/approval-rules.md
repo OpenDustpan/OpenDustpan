@@ -363,7 +363,7 @@ works, with the refusals of a request with no fact.
 
 The installation setting `freshAuthEnabled` turns the fresh step on and off for
 the approval of a `destroy` and for the changes that make a setting weaker. Its
-default is `false`: no person gets a request for a fresh authentication. Read
+default is `false`. A job confirmation still needs a fresh step. Read
 the value and its source with `GET /api/dustpan/v1/settings`. The entry
 `freshAuthEnabled` shows `value`, `default` and `source`. Change it with
 `PATCH /api/dustpan/v1/settings`. The request needs three headers:
@@ -406,8 +406,8 @@ the new value.
   can turn the setting off. This is a known gap. A later change closes it.
 
 - With the setting off, an access token that holds `job:approve` may approve a
-  `destroy`, and may make a setting weaker. The grant and the audit entry are
-  then the only checks. The audit entry of a `destroy` approval records
+  `destroy` for a person who meets the approval rules. The server still checks
+  the plan binding. The audit entry of a `destroy` approval records
   `auth: none`. An agent still cannot approve.
 - With the setting on, each step in this guide asks for a fresh authentication,
   as the next section says.

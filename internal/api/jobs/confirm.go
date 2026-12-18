@@ -70,7 +70,9 @@ func (h *Handler) confirmJob(w http.ResponseWriter, r *http.Request, p identity.
 
 	// Defense in depth: the service checks the requester and freshness too.
 	// Pass only the step of the session that signed this request.
-	actor := h.verdictActor(p, t, verdict)
+	// A requester must give a fresh step even when destroy approvals need none.
+	const confirmationStep stepRequirement = true
+	actor := h.verdictActor(ctx, p, t, verdict, confirmationStep)
 	// Defense in depth: the service and store check the current principal.
 	// A new owner of the same subject cannot use this session to confirm.
 	if actor.ConfirmAuth.Valid() && (t.proof == nil || t.job.StartedByID == "" || t.proof.owner != t.job.StartedByID) {

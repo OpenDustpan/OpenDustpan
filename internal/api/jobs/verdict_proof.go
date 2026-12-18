@@ -1,9 +1,11 @@
 package jobs
 
 import (
+	"context"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/sessionauth"
+	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -52,15 +54,28 @@ func stepKind(kind session.FreshKind) job.ConfirmAuth {
 	return ""
 }
 
-func (h *Handler) verdictActor(p identity.Principal, t *target, v job.Verdict) job.Actor {
+func (h *Handler) verdictActor(
+	ctx context.Context, p identity.Principal, t *target, v job.Verdict, step stepRequirement,
+) job.Actor {
 	a := job.Actor{Principal: p, Agent: "", Mode: "", ConfirmAuth: "", AuthAt: time.Time{}}
 	// Defense in depth: the service checks the credential and age again.
 	// A token never inherits a step from a cookie on the same request.
-	if t.proof != nil && v == job.VerdictApprove && p.Kind == identity.KindPerson &&
-		p.Credential == identity.CredentialSession &&
-		p.TokenID == "" &&
-		sessionauth.Fresh(h.clock(), t.proof.at, t.proof.window) {
-		a.ConfirmAuth, a.AuthAt = t.proof.auth, t.proof.at
+	proof := t.proof
+	if proof == nil || v != job.VerdictApprove || p.Kind != identity.KindPerson ||
+		p.Credential != identity.CredentialSession || p.TokenID != "" {
+		return a
+	}
+
+	guard, err := freshstep.NewGuard(step, func(context.Context, string) error {
+		if !sessionauth.Fresh(h.clock(), proof.at, proof.window) {
+			return job.ErrAuthStale
+		}
+		return nil
+	})
+	// Require also returns nil when the policy skips the check. In that
+	// case the actor must carry no claim of fresh authentication.
+	if err == nil && guard.Require(ctx, p.Subject) == nil && step {
+		a.ConfirmAuth, a.AuthAt = proof.auth, proof.at
 	}
 	return a
 }
