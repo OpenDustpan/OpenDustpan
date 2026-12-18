@@ -65,8 +65,10 @@ func runProviderIntegrity(t *testing.T, cli e2e.Install, store e2e.Store) {
 	sc.api.addKey(ctx, t, signer)
 	newer := buildProvider(t, signer, "1.1.0")
 
-	for _, p := range []registryProvider{sc.good, newer} {
-		if resp := sc.api.publish(ctx, t, p, p.asBuilt()); resp.Status != http.StatusOK {
+	releases := []registryProvider{sc.good, newer}
+	for i := range releases {
+		p := &releases[i]
+		if resp := sc.api.publish(ctx, t, *p, p.asBuilt()); resp.Status != http.StatusOK {
 			t.Fatalf("publish %s returned %d, want 200", p.version, resp.Status)
 		}
 	}
@@ -171,11 +173,13 @@ func providerGETs(entries []e2e.Entry, path string) []*e2e.Entry {
 	return matches
 }
 
+type tofuIntegrityProviderVersion struct {
+	Version string `json:"version"`
+}
+
 func providerIndexMatches(req *e2e.Entry, want []string) bool {
 	var index struct {
-		Versions []struct {
-			Version string `json:"version"`
-		} `json:"versions"`
+		Versions []tofuIntegrityProviderVersion `json:"versions"`
 	}
 
 	if req.Status != http.StatusOK || req.ResponseCut || json.Unmarshal([]byte(req.ResponseBody), &index) != nil {
