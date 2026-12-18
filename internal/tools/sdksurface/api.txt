@@ -4204,6 +4204,7 @@ func pkg/dustpan.WithWorkspaceStore(s pkg/workspace.Store) pkg/dustpan.Option
 func pkg/dustpan.WithoutStoreMigrate() pkg/dustpan.StoreOption
 func pkg/egress.CheckAddr(a net/netip.Addr) error
 func pkg/egress.CheckAllowedRange(p net/netip.Prefix) error
+func pkg/egress.CheckDialAddr(a pkg/egress.Allowlist, publicOnly pkg/egress.PublicOnly, network string, address string) error
 func pkg/egress.CheckModelAddrs(rawURL string, addrs []net/netip.Addr, a pkg/egress.Allowlist, publicOnly pkg/egress.PublicOnly) error
 func pkg/egress.CheckModelURL(rawURL string, a pkg/egress.Allowlist, publicOnly pkg/egress.PublicOnly) error
 func pkg/egress.CheckPort(raw string, p pkg/egress.Ports) error
@@ -7472,7 +7473,7 @@ type pkg/unitsettings.Store interface{Defaults(ctx context.Context, ns pkg/names
 type pkg/unitsettings.WriteBack struct{Delivery pkg/job.Delivery "json:\"delivery,omitempty\""; Files []string "json:\"files,omitempty\""}
 type pkg/unitsettings/unitsettingstest.Factory func(t *testing.T) pkg/unitsettings/unitsettingstest.Harness
 type pkg/unitsettings/unitsettingstest.Harness struct{Store pkg/unitsettings.Store; Namespace func(t *testing.T, name string) pkg/namespace.Fence; Unit func(t *testing.T, ns string, tool string, name string) pkg/identity.Object; Audit func(t *testing.T, ns string) []pkg/audit.Entry; Records pkg/idempotency.Store}
-type pkg/workspace.Authority struct{Allow pkg/namespace.Overrides; Record func(pkg/workspace.Override) error}
+type pkg/workspace.Authority struct{Allow pkg/namespace.Overrides; Record func(pkg/workspace.Override) error; HeldLockID string}
 type pkg/workspace.BlameStore interface{BlameCursor(ctx context.Context, id pkg/workspace.ID) (int64, error); ItemChanges(ctx context.Context, id pkg/workspace.ID, sv pkg/workspace.StateVersionID) (pkg/workspace.ItemBlame, error); ItemSummaries(ctx context.Context, id pkg/workspace.ID, svs []pkg/workspace.StateVersionID) (map[pkg/workspace.StateVersionID]pkg/workspace.ItemSummary, error); RecordResourceChanges(ctx context.Context, ns pkg/namespace.Name, b pkg/workspace.ItemBlame, fence pkg/namespace.Fence) error; ResourceHistory(ctx context.Context, id pkg/workspace.ID, address string, before int64, limit int) ([]pkg/workspace.ResourceChange, error)}
 type pkg/workspace.Budget interface{Capacity() int64; Grow(n int64) bool; Held() int64}
 type pkg/workspace.Claim struct{ID string; WorkspaceID pkg/workspace.ID; Base pkg/workspace.StateVersionID; Addresses []string; Principal string; JobID string; Trigger string; State pkg/workspace.ClaimState; BlockerID string; OverlapAddress string; StartedAt time.Time; EndedAt time.Time; LeaseEndsAt time.Time; RenewedAt time.Time}
