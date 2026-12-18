@@ -232,3 +232,13 @@ func TestPlacementListRejectsHostileAnswers(t *testing.T) {
 		})
 	}
 }
+
+func TestPlacementAddNamesTheFlagAndTheValidValues(t *testing.T) {
+	t.Setenv("DUSTPAN_ADMIN_TOKEN", "")
+	t.Setenv("DUSTPAN_ADMIN_TOKEN_FILE", "")
+
+	srv := serveCollectionCommands(t, nil)
+	args := append([]string{"--server", srv.URL}, placementArgs("--tool", "tofu")...)
+	got := runCommand(t, "placement add", args, "variable")
+	checkCollectionResult(t, got, "", `--tool "tofu" is not valid: invalid placement tool: use pulumi or opentofu`)
+}

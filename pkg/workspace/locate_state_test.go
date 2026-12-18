@@ -37,6 +37,16 @@ func (f faultSealer) OpenState(
 	return nil, f.fault
 }
 
+// errNoStateKeys is the answer of a fake sealer that loads no key.
+var errNoStateKeys = errors.New("fake sealer loads no state keys")
+
+func (f faultSealer) LoadStateKeys(
+	context.Context,
+	[]secret.Scope,
+) (func(context.Context, namespace.Name, string, string, io.Reader) (io.ReadCloser, error), error) {
+	return nil, errNoStateKeys
+}
+
 func (f faultSealer) SealOutputs(context.Context, namespace.Name, string, string, []byte) ([]byte, error) {
 	return nil, f.fault
 }

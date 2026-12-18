@@ -68,6 +68,10 @@ func (stubSecretKeys) GetKey(_ context.Context, _ secret.Scope) (secret.WrappedK
 	return secret.WrappedKey{}, secret.ErrKeyNotFound
 }
 
+func (stubSecretKeys) GetKeys(_ context.Context, _ []secret.Scope) ([]secret.WrappedKey, error) {
+	return nil, nil
+}
+
 func (stubSecretKeys) ListWrapperIDs(_ context.Context) ([]string, error) {
 	return nil, nil
 }
@@ -118,6 +122,21 @@ func (m *memSecretKeys) GetKey(_ context.Context, scope secret.Scope) (secret.Wr
 	}
 
 	return k, nil
+}
+
+func (m *memSecretKeys) GetKeys(_ context.Context, scopes []secret.Scope) ([]secret.WrappedKey, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	out := make([]secret.WrappedKey, 0, len(scopes))
+
+	for _, scope := range scopes {
+		if k, ok := m.keys[scope]; ok {
+			out = append(out, k)
+		}
+	}
+
+	return out, nil
 }
 
 func (m *memSecretKeys) ListWrapperIDs(_ context.Context) ([]string, error) {

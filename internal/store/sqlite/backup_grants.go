@@ -9,6 +9,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/principal"
 )
 
 // stagedMembershipRow holds the group and the principal of one staged
@@ -71,6 +72,65 @@ WHERE p.namespace_id IS NOT NULL`
 func checkStagedNamespacePrincipalMembership(row stagedMembershipRow) error {
 	return fmt.Errorf("staged membership of group %q has namespace principal %q: %w",
 		row.groupID, row.principalID, backup.ErrCorrupt)
+}
+
+// checkStagedHousekeepingMemberships checks each staged membership, current
+// or removed, whose principal is a housekeeping principal or looks like one,
+// by its ID or its subject. A housekeeping principal holds only the grants of
+// its purpose, and a membership gives it the grants of a group. A row that
+// fails makes the backup corrupt. It returns backup.ErrCorrupt.
+//
+// Defense in depth: the principal service and the member add of the store
+// refuse the membership on write, and the Authorizer drops the group subjects
+// of a housekeeping principal. This check stays so that a crafted backup
+// never puts the row in the database at all.
+func checkStagedHousekeepingMemberships(ctx context.Context, conn *sql.DB) (err error) {
+	const query = `SELECT m.group_id, m.principal_id, COALESCE(p.subject, '')
+FROM group_members AS m
+LEFT JOIN principals AS p ON p.id = m.principal_id`
+
+	rows, queryErr := statementOf(query).query(ctx, conn)
+	if queryErr != nil {
+		return fmt.Errorf("read staged memberships: %w", backup.ErrExportRead)
+	}
+
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil && err == nil {
+			err = fmt.Errorf("read staged memberships: %w", backup.ErrExportRead)
+		}
+	}()
+
+	for rows.Next() {
+		var row stagedMembershipRow
+
+		var subject string
+
+		scanErr := rows.Scan(&row.groupID, &row.principalID, &subject)
+		if scanErr != nil {
+			return fmt.Errorf("read staged memberships: %w", backup.ErrExportRead)
+		}
+
+		if rowErr := checkStagedHousekeepingMembership(row, subject); rowErr != nil {
+			return rowErr
+		}
+	}
+
+	if rowsErr := rows.Err(); rowsErr != nil {
+		return fmt.Errorf("read staged memberships: %w", backup.ErrExportRead)
+	}
+
+	return nil
+}
+
+// checkStagedHousekeepingMembership refuses one staged membership whose
+// principal is a housekeeping principal or looks like one.
+func checkStagedHousekeepingMembership(row stagedMembershipRow, subject string) error {
+	if refuseErr := principal.RefuseHousekeepingMember(row.principalID, subject); refuseErr != nil {
+		return fmt.Errorf("staged membership of group %q has housekeeping principal %q: %w",
+			row.groupID, row.principalID, backup.ErrCorrupt)
+	}
+
+	return nil
 }
 
 // stagedGrantRow holds the columns of one staged grant that the check of a

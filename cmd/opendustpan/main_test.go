@@ -478,8 +478,7 @@ func seedSecondKey(t *testing.T, path string, key []byte) {
 }
 
 // refuseHalfRotatedKey proves serve refuses a database that holds wrapped
-// keys under more than one key-encryption key, and names the missing rewrap
-// command (ADR 23).
+// keys under more than one key-encryption key, and names the variable to set.
 func refuseHalfRotatedKey(t *testing.T) {
 	t.Helper()
 
@@ -494,8 +493,8 @@ func refuseHalfRotatedKey(t *testing.T) {
 		t.Fatalf("serve a half-rotated database: err = %v, want ErrWrapperMismatch", err)
 	}
 
-	if !strings.Contains(err.Error(), "rewrap") {
-		t.Fatalf("serve a half-rotated database: err = %v, want it to name the rewrap command", err)
+	if !strings.Contains(err.Error(), "DUSTPAN_KEY_ENCRYPTION_KEY") || strings.Contains(err.Error(), "ADR") {
+		t.Fatalf("serve a half-rotated database: err = %v, want the variable name and no ADR reference", err)
 	}
 }
 
@@ -674,10 +673,11 @@ func TestServeSizeFlagDefaults(t *testing.T) {
 		t.Fatalf("parse defaults: %v", err)
 	}
 
-	if f.maxCheckpointBytes != 0 || f.maxSecretBatchBytes != 0 || f.maxStateBytes != 0 || f.maxBodyBytesInFlight != 0 ||
-		f.blobCacheBytes != 0 {
+	// The four limits show their effective value; the blob cache is off at 0.
+	if f.maxCheckpointBytes != 32<<20 || f.maxSecretBatchBytes != 32<<20 || f.maxStateBytes != 32<<20 ||
+		f.maxBodyBytesInFlight != 128<<20 || f.blobCacheBytes != 0 {
 		t.Fatalf(
-			"size flags = %d %d %d %d %d, want all zero for domain defaults",
+			"size flags = %d %d %d %d %d, want 32 MiB, 32 MiB, 32 MiB, 128 MiB and 0",
 			f.maxCheckpointBytes, f.maxSecretBatchBytes, f.maxStateBytes, f.maxBodyBytesInFlight, f.blobCacheBytes,
 		)
 	}

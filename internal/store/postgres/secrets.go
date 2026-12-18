@@ -85,6 +85,50 @@ func (s *Store) GetKey(ctx context.Context, scope secret.Scope) (secret.WrappedK
 	}), nil
 }
 
+// GetKeys implements secret.KeyStore. The statement matches the namespaces
+// and the stack IDs apart, so the adapter keeps only the rows of the scopes
+// that the caller named.
+func (s *Store) GetKeys(ctx context.Context, scopes []secret.Scope) ([]secret.WrappedKey, error) {
+	if len(scopes) == 0 {
+		return []secret.WrappedKey{}, nil
+	}
+
+	wanted := make(map[secret.Scope]struct{}, len(scopes))
+	namespaces := make([]string, 0, len(scopes))
+	stackIDs := make([]string, 0, len(scopes))
+
+	for _, scope := range scopes {
+		wanted[scope] = struct{}{}
+		namespaces = append(namespaces, scope.Namespace.String())
+		stackIDs = append(stackIDs, scope.ID)
+	}
+
+	rows, err := s.queries.GetSecretKeys(ctx, db.GetSecretKeysParams{Namespaces: namespaces, StackIds: stackIDs})
+	if err != nil {
+		return nil, fmt.Errorf("select secret keys: %w", err)
+	}
+
+	out := make([]secret.WrappedKey, 0, len(rows))
+
+	for _, row := range rows {
+		key := codec.FromSecretKeyRow(codec.SecretKeyRow{
+			Namespace:   row.Namespace,
+			StackID:     row.StackID,
+			WrapperID:   row.WrapperID,
+			Ciphertext:  row.Ciphertext,
+			CreatedAtMs: row.CreatedAtMs,
+		})
+
+		// Defense in depth: the statement can return a key of another pair
+		// of a namespace and a stack ID; the caller never gets it.
+		if _, ok := wanted[key.Scope]; ok {
+			out = append(out, key)
+		}
+	}
+
+	return out, nil
+}
+
 // ListWrapperIDs implements secret.KeyStore.
 func (s *Store) ListWrapperIDs(ctx context.Context) ([]string, error) {
 	ids, err := s.queries.ListSecretWrapperIDs(ctx)
