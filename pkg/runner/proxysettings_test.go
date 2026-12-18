@@ -39,6 +39,19 @@ func TestNewProxySettings(t *testing.T) {
 		{"URL with no host", nil, "http://"},
 		{"URL that names loopback", nil, "http://127.0.0.1:3128"},
 		{"URL that names the metadata address", nil, "http://169.254.169.254:80"},
+		{"URL with a host of 10 kB", nil, "http://" + strings.Repeat("a", 10_000) + ".example:3128"},
+		{"URL over the length limit", nil, "http://proxy.example:3128/" + strings.Repeat("a", 2048)},
+		{"host over 253 characters", nil, "http://" + strings.Repeat("a.", 127) + "com"},
+		{"host label over 63 characters", nil, "http://" + strings.Repeat("a", 64) + ".example"},
+		{"host with an empty label", nil, "http://proxy..example"},
+		{"host with two trailing dots", nil, "http://proxy.example..:3128"},
+		{"host that is only a dot", nil, "http://.:3128"},
+		{"host with an underscore", nil, "http://pro_xy.example:3128"},
+		{"host label that starts with a hyphen", nil, "http://-proxy.example:3128"},
+		{"host label that ends with a hyphen", nil, "http://proxy-.example:3128"},
+		{"host with a percent escape", nil, "http://pro%78y.example:3128"},
+		{"host with a non-ASCII letter", nil, "http://pr\u00f6xy.example:3128"},
+		{"host with a control byte", nil, "http://proxy\x01.example:3128"},
 	}
 
 	for _, tc := range tests {
@@ -79,6 +92,15 @@ func TestNewProxySettingsValid(t *testing.T) {
 
 	if got := s.UpstreamURL(); got != "https://proxy.example:3128" {
 		t.Fatalf("UpstreamURL = %q", got)
+	}
+
+	for _, raw := range []string{
+		"http://localhost:3128", "http://proxy.example.:3128", "http://Proxy-1.Example.com:3128", "https://[fd00::1]:3128",
+		"http://" + strings.Repeat("a", 63) + ".example", "http://proxy.example",
+	} {
+		if _, hostErr := runner.NewProxySettings([]string{"fd00::/48"}, raw); hostErr != nil {
+			t.Errorf("NewProxySettings(%q) = %v, want no error", raw, hostErr)
+		}
 	}
 
 	none, err := runner.NewProxySettings(nil, "")

@@ -84,6 +84,10 @@ func checkUpstreamURL(raw string) error {
 		return nil
 	}
 
+	if len(raw) > maxUpstreamURLBytes {
+		return NewFieldRangeError(fieldUpstreamProxy, "bytes", 1, maxUpstreamURLBytes)
+	}
+
 	u, err := url.Parse(raw)
 	if err != nil {
 		return NewFieldError(fieldUpstreamProxy, "use an http or https URL with a host.")
@@ -104,12 +108,26 @@ func checkUpstreamURL(raw string) error {
 		return NewFieldError(fieldUpstreamProxy, "use a URL with no fragment.")
 	}
 
-	host := u.Hostname()
+	return checkUpstreamHost(u.Hostname())
+}
+
+// checkUpstreamHost checks the host of the upstream URL: a DNS name in the
+// letters-digits-hyphens form, or an address that an allowed range opens.
+func checkUpstreamHost(host string) error {
 	if host == "" {
 		return NewFieldError(fieldUpstreamProxy, "use a URL with a host.")
 	}
 
-	if a, err := netip.ParseAddr(host); err == nil {
+	a, addrErr := netip.ParseAddr(host)
+	if addrErr != nil && !validHostName(host) {
+		// The rule holds fixed text: the answer never repeats the host.
+		return NewFieldError(
+			fieldUpstreamProxy,
+			"use a host name of 1 to 253 characters with letters, digits and hyphens, or an IP address.",
+		)
+	}
+
+	if addrErr == nil {
 		// Defense in depth: the job proxy checks the resolved address too; this
 		// check stops a literal that no range opens at the save.
 		if err := egress.CheckAllowedRange(netip.PrefixFrom(a, a.BitLen())); err != nil {
@@ -118,6 +136,36 @@ func checkUpstreamURL(raw string) error {
 	}
 
 	return nil
+}
+
+// maxUpstreamURLBytes is the longest upstream proxy URL that a save accepts.
+const maxUpstreamURLBytes = 2048
+
+// Limits of a DNS name (RFC 1035): 253 characters in all, 63 in a label.
+const (
+	maxHostNameBytes = 253
+	maxHostLabelSize = 63
+)
+
+// validHostName reports whether host is a DNS name in the letters, digits,
+// hyphens (LDH) form: labels of 1 to 63 characters that do not start or end
+// with a hyphen, and at most 253 characters in all. One trailing dot, the
+// root label of a full name, is allowed. An underscore, a second trailing dot
+// and every other byte are refused.
+func validHostName(host string) bool {
+	host = strings.TrimSuffix(host, ".")
+
+	if host == "" || len(host) > maxHostNameBytes {
+		return false
+	}
+
+	for label := range strings.SplitSeq(host, ".") {
+		if !validHostLabel(label) {
+			return false
+		}
+	}
+
+	return true
 }
 
 // ProxySettingsRecord is the stored row of the proxy settings of one pool.
@@ -147,4 +195,25 @@ type PoolProxyStore interface {
 	SetProxySettings(
 		ctx context.Context, f namespace.Fence, poolID string, rec ProxySettingsRecord, e audit.Entry,
 	) (ProxySettingsRecord, error)
+}
+
+// validHostLabel reports whether label has 1 to 63 letters, digits and
+// hyphens and does not start or end with a hyphen.
+func validHostLabel(label string) bool {
+	if label == "" || len(label) > maxHostLabelSize || label[0] == '-' || label[len(label)-1] == '-' {
+		return false
+	}
+
+	for i := range len(label) {
+		if !ldhByte(label[i]) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// ldhByte reports whether c is an ASCII letter, a digit or a hyphen.
+func ldhByte(c byte) bool {
+	return c == '-' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 }
