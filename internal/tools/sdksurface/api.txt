@@ -4204,6 +4204,7 @@ func pkg/dustpan.WithWorkspaceStore(s pkg/workspace.Store) pkg/dustpan.Option
 func pkg/dustpan.WithoutStoreMigrate() pkg/dustpan.StoreOption
 func pkg/egress.CheckAddr(a net/netip.Addr) error
 func pkg/egress.CheckAllowedRange(p net/netip.Prefix) error
+func pkg/egress.CheckDialAddr(a pkg/egress.Allowlist, publicOnly pkg/egress.PublicOnly, network string, address string) error
 func pkg/egress.CheckModelAddrs(rawURL string, addrs []net/netip.Addr, a pkg/egress.Allowlist, publicOnly pkg/egress.PublicOnly) error
 func pkg/egress.CheckModelURL(rawURL string, a pkg/egress.Allowlist, publicOnly pkg/egress.PublicOnly) error
 func pkg/egress.CheckPort(raw string, p pkg/egress.Ports) error
