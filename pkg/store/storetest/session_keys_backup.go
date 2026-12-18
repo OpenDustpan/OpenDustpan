@@ -1,0 +1,181 @@
+package storetest
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/backup"
+	blobfs "opendustpan.org/opendustpan/pkg/blob/fs"
+	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/session"
+)
+
+// RunSessionKeyBackup proves that a backup holds no session key version and
+// that a restore leaves the ring empty, so the next reload of a running ring
+// makes a new one. The factory is the one of RunItemKeyBackup. Its store must
+// implement session.KeyStore.
+func RunSessionKeyBackup(t *testing.T, newRig ItemKeyBackupFactory) {
+	t.Helper()
+
+	kek := make([]byte, 32)
+	_, _ = rand.Read(kek)
+
+	wrapper, err := secret.NewBuiltinWrapper(kek)
+	if err != nil {
+		t.Fatalf("wrapper: %v", err)
+	}
+
+	dir := t.TempDir()
+
+	target, err := blobfs.Open(dir)
+	if err != nil {
+		t.Fatalf("open backup target: %v", err)
+	}
+
+	t.Cleanup(func() { _ = target.Close() }) //nolint:errcheck // Test cleanup.
+
+	in := ItemKeyBackupInput{Key: wrapper, Target: target}
+	source := newRig(t, in)
+
+	keys, ok := source.Store.(session.KeyStore)
+	if !ok {
+		t.Fatal("the store does not implement session.KeyStore")
+	}
+
+	ring := newBackupRing(t, keys, wrapper)
+	_, err = ring.Rotate(t.Context(), session.RotateRequest{Reason: "backup", RetireAll: false}, sessionKeyEntry())
+	if err != nil {
+		t.Fatalf("rotate: %v", err)
+	}
+
+	stored, err := keys.ListKeys(t.Context())
+	if err != nil {
+		t.Fatalf("ListKeys: %v", err)
+	}
+
+	if len(stored) != 2 {
+		t.Fatalf("ListKeys = %d keys, %v; want 2", len(stored), err)
+	}
+
+	backupID := backup.ID(ident.NewID("bkp-"))
+	if _, err = source.Backups.Run(t.Context(), backupID); err != nil {
+		t.Fatalf("run backup: %v", err)
+	}
+
+	checkNoKeyInFiles(t, dir, stored)
+
+	dest := newRig(t, in)
+	destKeys, ok := dest.Store.(session.KeyStore)
+	if !ok {
+		t.Fatal("the store does not implement session.KeyStore")
+	}
+
+	newBackupRing(t, destKeys, wrapper)
+
+	restoreID := backup.RestoreID(ident.NewID("rst-"))
+	req := backup.RestoreRequest{
+		BackupID: backupID, PreBackupID: "", CheckOnly: false, Force: false, RequestedBy: "tester",
+		KeepAccessTables: false,
+	}
+
+	if err = dest.Restores.Start(t.Context(), restoreID, req); err != nil {
+		t.Fatalf("start restore: %v", err)
+	}
+
+	waitItemKeyRestore(t, dest.Restores, restoreID)
+
+	after, err := destKeys.ListKeys(t.Context())
+	if err != nil {
+		t.Fatalf("ListKeys after the restore: %v", err)
+	}
+
+	if len(after) != 0 {
+		t.Fatalf("the restore left %d session keys, want none", len(after))
+	}
+}
+
+// newBackupRing returns a ring over keys, which makes the first version.
+func newBackupRing(t *testing.T, keys session.KeyStore, wrapper secret.Wrapper) *session.Ring {
+	t.Helper()
+
+	ring, err := session.NewRing(t.Context(), session.RingConfig{
+		Store: keys, Wrapper: wrapper, Clock: time.Now,
+		Setting: func(_ context.Context) (session.RotationSetting, error) {
+			return session.RotationSetting{Layer: "default", Days: session.DefaultKeyRotationDays}, nil
+		},
+		Logger: slog.New(slog.DiscardHandler), SealCountLimit: 0,
+	})
+	if err != nil {
+		t.Fatalf("NewRing: %v", err)
+	}
+
+	return ring
+}
+
+// sessionKeyEntry returns the entry template of an administrator.
+func sessionKeyEntry() audit.Entry {
+	return audit.Entry{
+		At: time.Now(), Namespace: audit.ServerScope, Subject: "user:admin", IDPSubject: "", TokenID: "",
+		Action: session.ActionKeysRotated, Object: "session-keys", Version: "", ValuePath: "", ValueCount: nil,
+		Changes: nil, SourceIP: "", UserAgent: "", Channel: audit.ChannelAPI, Kind: audit.KindChange,
+		Outcome: audit.OutcomeSuccess, RequestID: "", ObjectID: "", PrevHash: "", Hash: "", Sequence: 0,
+		FenceVersion: 0, PrincipalKind: "", JobID: "", Reason: "", Origin: nil,
+	}
+}
+
+// checkNoKeyIn fails t when body, the file path, holds the ID, the wrapped
+// key or the wrapper ID of a version of stored.
+func checkNoKeyIn(t *testing.T, path string, body []byte, stored []session.WrappedKey) {
+	t.Helper()
+
+	for i := range stored {
+		k := &stored[i]
+		for _, part := range [][]byte{[]byte(k.ID), k.Ciphertext, []byte(k.WrapperID)} {
+			if bytes.Contains(body, part) {
+				t.Errorf("the backup file %s holds a part of the session key %s", path, k.ID)
+			}
+		}
+	}
+}
+
+// checkNoKeyInFiles fails t when a file under dir holds the ID, the wrapped
+// key or the wrapper ID of a version of stored.
+func checkNoKeyInFiles(t *testing.T, dir string, stored []session.WrappedKey) {
+	t.Helper()
+
+	files := 0
+
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() {
+			return walkErr
+		}
+
+		files++
+
+		body, err := os.ReadFile(path) //nolint:gosec // The path is under the temporary directory of the test.
+		if err != nil {
+			return fmt.Errorf("read %s: %w", path, err)
+		}
+
+		checkNoKeyIn(t, path, body, stored)
+
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("read the backup: %v", err)
+	}
+
+	if files == 0 {
+		t.Fatal("the backup wrote no file")
+	}
+}

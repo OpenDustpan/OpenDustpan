@@ -3525,3 +3525,20 @@ func (s *fakeBackupStore) rebuildIndexes() {
 		s.data.workspaceIDs[s.data.workspaces[id].Ref.String()] = id
 	}
 }
+
+// TestBackupHoldsNoSessionKey proves that the table lists keep the session
+// key ring out of each backup: a backup copies no session key version, and
+// a restore empties the table. The SQL adapters run RunSessionKeyBackup,
+// which reads the files of a real backup and restore.
+func TestBackupHoldsNoSessionKey(t *testing.T) {
+	t.Parallel()
+
+	if slices.Contains(backup.TablesCopy(), backup.TableSessionKeys) ||
+		slices.Contains(backup.ControlTables, backup.TableSessionKeys) {
+		t.Fatalf("a backup copies the table %s", backup.TableSessionKeys)
+	}
+
+	if !slices.Contains(backup.EmptiedTables, backup.TableSessionKeys) {
+		t.Fatalf("a restore does not empty the table %s", backup.TableSessionKeys)
+	}
+}

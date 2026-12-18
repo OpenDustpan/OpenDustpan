@@ -1563,6 +1563,17 @@ CREATE TABLE self_service_blueprints (
     CONSTRAINT self_service_blueprints_draft_version_check CHECK ((draft_version >= 1))
 );
 
+CREATE TABLE session_keys (
+    id text NOT NULL,
+    wrapper_id text NOT NULL,
+    ciphertext bytea NOT NULL,
+    created_at_ms bigint NOT NULL,
+    seals_from_ms bigint NOT NULL,
+    seals_until_ms bigint,
+    retired_at_ms bigint,
+    CONSTRAINT session_keys_check CHECK ((seals_from_ms >= created_at_ms))
+);
+
 CREATE TABLE session_policy (
     id bigint NOT NULL,
     idle_ms bigint NOT NULL,
@@ -2417,6 +2428,9 @@ ALTER TABLE ONLY self_service_blueprint_versions
 ALTER TABLE ONLY self_service_blueprints
     ADD CONSTRAINT self_service_blueprints_pkey PRIMARY KEY (namespace_id, name);
 
+ALTER TABLE ONLY session_keys
+    ADD CONSTRAINT session_keys_pkey PRIMARY KEY (id);
+
 ALTER TABLE ONLY session_policy
     ADD CONSTRAINT session_policy_pkey PRIMARY KEY (id);
 
@@ -2718,6 +2732,8 @@ CREATE INDEX saved_views_owner ON saved_views USING btree (owner);
 CREATE UNIQUE INDEX saved_views_owner_name ON saved_views USING btree (namespace_id, owner, name);
 
 CREATE UNIQUE INDEX self_service_blueprint_versions_draft ON self_service_blueprint_versions USING btree (namespace_id, name, draft_version);
+
+CREATE INDEX session_keys_open ON session_keys USING btree (created_at_ms DESC, id COLLATE "C" DESC) WHERE (retired_at_ms IS NULL);
 
 CREATE UNIQUE INDEX sessions_digest ON sessions USING btree (digest);
 

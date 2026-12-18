@@ -3070,6 +3070,33 @@ ON CONFLICT DO NOTHING;
 -- name: PruneUsedTickets :execrows
 DELETE FROM used_tickets WHERE until_ms <= ?;
 
+-- name: GetSessionKeyRetiredAt :one
+-- Reads the retirement time of one session key version, NULL while it is
+-- not retired.
+SELECT retired_at_ms FROM session_keys WHERE id = ?;
+
+-- name: InsertSessionKey :execrows
+-- Stores a new session key version. A taken ID writes no row.
+INSERT INTO session_keys (id, wrapper_id, ciphertext, created_at_ms, seals_from_ms)
+VALUES (?, ?, ?, ?, ?)
+ON CONFLICT DO NOTHING;
+
+-- name: ListSessionKeys :many
+-- Lists the session key versions that are not retired, newest first.
+SELECT id, wrapper_id, ciphertext, created_at_ms, seals_from_ms, seals_until_ms
+FROM session_keys
+WHERE retired_at_ms IS NULL
+ORDER BY created_at_ms DESC, id DESC;
+
+-- name: RetireSessionKey :execrows
+-- Retires one session key version that is not retired.
+UPDATE session_keys SET retired_at_ms = CAST(sqlc.arg('retired_at_ms') AS INTEGER)
+WHERE id = sqlc.arg('id') AND retired_at_ms IS NULL;
+
+-- name: SetSessionKeySealsUntil :exec
+-- Sets the end of the seal of one session key version, NULL for the newest.
+UPDATE session_keys SET seals_until_ms = CAST(sqlc.narg('seals_until_ms') AS INTEGER) WHERE id = sqlc.arg('id');
+
 -- name: GetSessionPolicy :one
 SELECT idle_ms, max_length_ms, updated_at_ms, token_freshness_ms FROM session_policy WHERE id = 1;
 

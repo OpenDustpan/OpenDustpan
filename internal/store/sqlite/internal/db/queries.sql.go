@@ -11221,6 +11221,19 @@ func (q *Queries) GetSessionGeneration(ctx context.Context, id string) (int64, e
 	return generation, err
 }
 
+const getSessionKeyRetiredAt = `-- name: GetSessionKeyRetiredAt :one
+SELECT retired_at_ms FROM session_keys WHERE id = ?
+`
+
+// Reads the retirement time of one session key version, NULL while it is
+// not retired.
+func (q *Queries) GetSessionKeyRetiredAt(ctx context.Context, id string) (sql.NullInt64, error) {
+	row := q.db.QueryRowContext(ctx, getSessionKeyRetiredAt, id)
+	var retired_at_ms sql.NullInt64
+	err := row.Scan(&retired_at_ms)
+	return retired_at_ms, err
+}
+
 const getSessionPolicy = `-- name: GetSessionPolicy :one
 SELECT idle_ms, max_length_ms, updated_at_ms, token_freshness_ms FROM session_policy WHERE id = 1
 `
@@ -15325,6 +15338,35 @@ func (q *Queries) InsertSelfServiceBlueprintVersion(ctx context.Context, arg Ins
 		arg.PublishedAtMs,
 	)
 	return err
+}
+
+const insertSessionKey = `-- name: InsertSessionKey :execrows
+INSERT INTO session_keys (id, wrapper_id, ciphertext, created_at_ms, seals_from_ms)
+VALUES (?, ?, ?, ?, ?)
+ON CONFLICT DO NOTHING
+`
+
+type InsertSessionKeyParams struct {
+	ID          string
+	WrapperID   string
+	Ciphertext  []byte
+	CreatedAtMs int64
+	SealsFromMs int64
+}
+
+// Stores a new session key version. A taken ID writes no row.
+func (q *Queries) InsertSessionKey(ctx context.Context, arg InsertSessionKeyParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, insertSessionKey,
+		arg.ID,
+		arg.WrapperID,
+		arg.Ciphertext,
+		arg.CreatedAtMs,
+		arg.SealsFromMs,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const insertTicket = `-- name: InsertTicket :execrows
@@ -21899,6 +21941,53 @@ func (q *Queries) ListSelfServiceBlueprintLatest(ctx context.Context, namespace 
 	return items, nil
 }
 
+const listSessionKeys = `-- name: ListSessionKeys :many
+SELECT id, wrapper_id, ciphertext, created_at_ms, seals_from_ms, seals_until_ms
+FROM session_keys
+WHERE retired_at_ms IS NULL
+ORDER BY created_at_ms DESC, id DESC
+`
+
+type ListSessionKeysRow struct {
+	ID           string
+	WrapperID    string
+	Ciphertext   []byte
+	CreatedAtMs  int64
+	SealsFromMs  int64
+	SealsUntilMs sql.NullInt64
+}
+
+// Lists the session key versions that are not retired, newest first.
+func (q *Queries) ListSessionKeys(ctx context.Context) ([]ListSessionKeysRow, error) {
+	rows, err := q.db.QueryContext(ctx, listSessionKeys)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListSessionKeysRow
+	for rows.Next() {
+		var i ListSessionKeysRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.WrapperID,
+			&i.Ciphertext,
+			&i.CreatedAtMs,
+			&i.SealsFromMs,
+			&i.SealsUntilMs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSettings = `-- name: ListSettings :many
 SELECT key, value
 FROM settings
@@ -26227,6 +26316,25 @@ func (q *Queries) RetireSelfServiceBlueprintVersion(ctx context.Context, arg Ret
 	return result.RowsAffected()
 }
 
+const retireSessionKey = `-- name: RetireSessionKey :execrows
+UPDATE session_keys SET retired_at_ms = CAST(?1 AS INTEGER)
+WHERE id = ?2 AND retired_at_ms IS NULL
+`
+
+type RetireSessionKeyParams struct {
+	RetiredAtMs int64
+	ID          string
+}
+
+// Retires one session key version that is not retired.
+func (q *Queries) RetireSessionKey(ctx context.Context, arg RetireSessionKeyParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, retireSessionKey, arg.RetiredAtMs, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const reviewGrants = `-- name: ReviewGrants :many
 SELECT g.id, g.subject, g.subject_kind, g.subject_id, g.role, g.object, g.target, g.condition,
   g.created_at_ms, g.created_by, g.revoked_at_ms, g.revoked_by, g.expires_at_ms,
@@ -27748,6 +27856,21 @@ func (q *Queries) SetSelfServiceBlueprintExprVersion(ctx context.Context, arg Se
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const setSessionKeySealsUntil = `-- name: SetSessionKeySealsUntil :exec
+UPDATE session_keys SET seals_until_ms = CAST(?1 AS INTEGER) WHERE id = ?2
+`
+
+type SetSessionKeySealsUntilParams struct {
+	SealsUntilMs sql.NullInt64
+	ID           string
+}
+
+// Sets the end of the seal of one session key version, NULL for the newest.
+func (q *Queries) SetSessionKeySealsUntil(ctx context.Context, arg SetSessionKeySealsUntilParams) error {
+	_, err := q.db.ExecContext(ctx, setSessionKeySealsUntil, arg.SealsUntilMs, arg.ID)
+	return err
 }
 
 const setSessionPolicy = `-- name: SetSessionPolicy :execrows
