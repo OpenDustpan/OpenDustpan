@@ -63,11 +63,17 @@ func TestNoTLSHandshake(t *testing.T) {
 	waitClosed(t, c, "no TLS handshake")
 }
 
-// TestIdleAfterHandshake checks that an idle inspected connection ends.
+// TestIdleAfterHandshake checks that an idle inspected connection ends. Only
+// the idle timeout is short: a short request line or handshake timeout could
+// end the connection on a busy machine before it is idle.
 func TestIdleAfterHandshake(t *testing.T) {
 	t.Parallel()
 
-	e := newEnv(t, withLimits(shortLimits()))
+	limits := shortLimits()
+	limits.HeaderTimeout = 10 * time.Second
+	limits.HandshakeTimeout = 10 * time.Second
+
+	e := newEnv(t, withLimits(limits))
 	c, _ := e.rawTLS(t)
 
 	waitClosed(t, c, "idle TLS end")
