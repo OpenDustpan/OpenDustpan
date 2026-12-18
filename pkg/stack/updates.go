@@ -77,6 +77,13 @@ type UpdateStore interface {
 	SaveUpdate(ctx context.Context, u Update, fence namespace.Fence) error
 	// ActiveUpdate returns the stack's running update that Mutates, or ErrUpdateNotFound.
 	ActiveUpdate(ctx context.Context, ref Ref) (Update, error)
+	// ActiveUpdatesInNamespace returns the running updates that Mutate of
+	// every stack in ns, one for each stack that has one, ordered by project,
+	// stack name and update ID. Each update carries its Ref. A deleted stack
+	// has none. A namespace with no running update, or one that does not
+	// exist, yields an empty list. The store reads them with one statement, so
+	// the number of reads does not grow with the number of stacks.
+	ActiveUpdatesInNamespace(ctx context.Context, ns namespace.Name) ([]Update, error)
 	// ListUpdates returns the stack's started updates that Mutates, newest
 	// first. A stack without updates, or one that does not exist, yields an
 	// empty list. Each entry carries its CreatedBy, its RestoredFrom (0 when
@@ -1129,6 +1136,17 @@ func (s *Updates) Active(ctx context.Context, ref Ref) (Update, error) {
 	}
 
 	return u, nil
+}
+
+// ActiveInNamespace returns the running mutating updates of every stack in ns
+// with one store read. Each update carries its Ref.
+func (s *Updates) ActiveInNamespace(ctx context.Context, ns namespace.Name) ([]Update, error) {
+	list, err := s.updates.ActiveUpdatesInNamespace(ctx, ns)
+	if err != nil {
+		return nil, fmt.Errorf("active updates of namespace %q: %w", ns, err)
+	}
+
+	return list, nil
 }
 
 // History returns the stack's updates, newest first. Previews are not history.

@@ -351,6 +351,16 @@ func (s *Store) ActiveUpdate(ctx context.Context, ref stack.Ref) (stack.Update, 
 	return s.inner.ActiveUpdate(ctx, ref)
 }
 
+// ActiveUpdatesInNamespace returns the running mutating updates of a
+// namespace, unless a fault fires first.
+func (s *Store) ActiveUpdatesInNamespace(ctx context.Context, ns namespace.Name) ([]stack.Update, error) {
+	if err := s.before(ctx, "ActiveUpdatesInNamespace"); err != nil {
+		return nil, err
+	}
+
+	return s.inner.ActiveUpdatesInNamespace(ctx, ns)
+}
+
 // ListUpdates returns the started mutating updates, unless a fault fires first.
 func (s *Store) ListUpdates(ctx context.Context, ref stack.Ref, page stack.Page) ([]stack.Update, error) {
 	if err := s.before(ctx, "ListUpdates"); err != nil {

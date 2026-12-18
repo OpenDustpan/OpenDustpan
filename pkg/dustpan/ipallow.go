@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/allowlistswitch"
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/denylimit"
@@ -65,6 +66,11 @@ type allowChecker struct {
 	// unavailable is true when the read of the list failed because the
 	// database does not answer.
 	unavailable bool
+	// switchRead is true when the checker read the switch without an error, so
+	// that the gate of the object checks of the same request can use the
+	// value. A failed read leaves it false: the gate then reads the switch
+	// itself, and an unreadable switch denies.
+	switchRead bool
 }
 
 // newAllowChecker returns a checker for the lists. record writes the denial
@@ -74,7 +80,9 @@ func newAllowChecker(
 	installation ipallow.List,
 	record func(context.Context, allowDenial),
 ) *allowChecker {
-	return &allowChecker{enabled: enabled, installation: installation, record: record, unavailable: false}
+	return &allowChecker{
+		enabled: enabled, installation: installation, record: record, unavailable: false, switchRead: false,
+	}
 }
 
 // check answers whether addr is outside the installation list.
@@ -168,7 +176,10 @@ func (g allowlistRequestGate) checker(ctx context.Context, r *http.Request) *all
 	}
 
 	if !enabled {
-		return newAllowChecker(false, ipallow.List{}, record)
+		off := newAllowChecker(false, ipallow.List{}, record)
+		off.switchRead = true
+
+		return off
 	}
 
 	installation, err := g.settings.Effective(ctx, setting.InstallationScope(), ipallow.SettingInstallation)
@@ -179,7 +190,10 @@ func (g allowlistRequestGate) checker(ctx context.Context, r *http.Request) *all
 		return failedReadChecker(err, record)
 	}
 
-	return g.installationChecker(ctx, installation.Value, record)
+	on := g.installationChecker(ctx, installation.Value, record)
+	on.switchRead = true
+
+	return on
 }
 
 // failedReadChecker returns the checker for a failed read of an allowlist
@@ -472,6 +486,21 @@ type admission struct {
 	caller   identity.Principal
 	signedIn bool
 	refused  bool
+	// switchRead is true when admit read the switch without an error.
+	// switchOn is the value that it read.
+	switchRead bool
+	switchOn   bool
+}
+
+// withSwitch returns r with the switch value that admit read in its context,
+// so that the IP allowlist gate of the object checks does not read the switch
+// again. It returns r when admit read no switch, or the read failed.
+func (a admission) withSwitch(r *http.Request) *http.Request {
+	if !a.switchRead {
+		return r
+	}
+
+	return r.WithContext(allowlistswitch.With(r.Context(), a.switchOn))
 }
 
 // admit checks the installation list before the credential is used, so a
@@ -491,16 +520,20 @@ func (c requestCaller) admit(
 	if healthProbeRequest(r) {
 		var none identity.Principal
 
-		return admission{caller: none, signedIn: false, refused: false}
+		return admission{caller: none, signedIn: false, refused: false, switchRead: false, switchOn: false}
 	}
 
+	var read, on bool
+
 	if checker := c.allow.checker(ctx, r); checker != nil {
+		read, on = checker.switchRead, checker.enabled
+
 		if decision := checker.check(ctx, addr); decision.Denied {
 			writeAllowlistDenial(ctx, w, logger, decision)
 
 			var none identity.Principal
 
-			return admission{caller: none, signedIn: false, refused: true}
+			return admission{caller: none, signedIn: false, refused: true, switchRead: false, switchOn: false}
 		}
 	}
 
@@ -509,7 +542,7 @@ func (c requestCaller) admit(
 		warnTokenExpiry(w, caller, time.Now())
 	}
 
-	return admission{caller: caller, signedIn: signedIn, refused: false}
+	return admission{caller: caller, signedIn: signedIn, refused: false, switchRead: read, switchOn: on}
 }
 
 // writeAllowlistDenial writes the answer of a denial. A refusal gets a 403
