@@ -412,6 +412,14 @@ func (m *Manager) save(ctx context.Context, c *saveCall) (Trigger, error) {
 	}
 
 	err = m.store.Put(ctx, t, fence, m.entry(c.caller, c.info, &t, obj, c.reason))
+	if errors.Is(err, ErrUnitGone) {
+		// A delete removed the source after build found it, and the store
+		// refused the save in its write transaction. The answer is the same
+		// denial as for a source that build does not find, so that the adapter
+		// writes the audit entry of the refusal and the answer names no unit.
+		return Trigger{}, m.unitError(t.Unit.Namespace, err)
+	}
+
 	if err != nil {
 		return Trigger{}, m.named(ctx, c.caller, fmt.Errorf("save trigger %s: %w", t.ID, err))
 	}
