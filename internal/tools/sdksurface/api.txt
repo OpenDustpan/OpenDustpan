@@ -4753,7 +4753,7 @@ func pkg/notify.RedeliverableAt(d pkg/notify.Delivery) (time.Time, bool)
 func pkg/notify.RedeliveriesRemaining(d pkg/notify.Delivery) int
 func pkg/notify.RetryAt(n int, at time.Time, err error) (time.Time, bool)
 func pkg/notify.RetryWait(n int) time.Duration
-func pkg/notify.Route(ctx context.Context, n pkg/notify.Notification, subs []pkg/notify.Subscription, r pkg/notify.Reader, deny pkg/notify.DenialWriter, objects pkg/notify.FilterObjects) ([]pkg/notify.Subscription, error)
+func pkg/notify.Route(ctx context.Context, n pkg/notify.Notification, subs []pkg/notify.Subscription, ports interface{pkg/notify.Reader; pkg/notify.FilterObjects}, deny pkg/notify.DenialWriter) ([]pkg/notify.Subscription, error)
 func pkg/notify.ScopeActions(n pkg/notify.Notification) []string
 func pkg/notify.SendsFor(sub pkg/notify.Subscription, d pkg/notify.Delivery) bool
 func pkg/notify.ServerScope() pkg/notify.Scope
