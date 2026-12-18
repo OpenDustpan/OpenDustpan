@@ -1242,6 +1242,8 @@ type Restore struct {
 	DevReport          string
 	MaintenanceEntered int64
 	AuditEvents        string
+	CleanupDeferrals   int64
+	CleanupWait        string
 }
 
 type Role struct {

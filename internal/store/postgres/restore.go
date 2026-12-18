@@ -85,6 +85,9 @@ func restoreRecord(row db.GetRestoreRow) (backup.RestoreRecord, error) {
 		StartedAtMs: row.StartedAtMs,
 		EndedAtMs:   codec.OptionalMillis(endedAt),
 		DevReport:   row.DevReport,
+		CleanupWait: row.CleanupWait,
+		// The column is an integer, so the value fits in int64.
+		CleanupDeferrals: int64(row.CleanupDeferrals),
 	})
 }
 

@@ -292,6 +292,7 @@ func (s *RestoreService) Start(ctx context.Context, id RestoreID, req RestoreReq
 	record := RestoreRecord{
 		StartedAt: s.now().UTC(), EndedAt: time.Time{}, ID: id, BackupID: req.BackupID, PreBackupID: "",
 		RequestedBy: req.RequestedBy, Error: "", State: RestoreChecking, DevReport: nil,
+		CleanupWait: "", CleanupDeferrals: 0,
 	}
 
 	if len(warnings) > 0 {
@@ -464,11 +465,9 @@ func (s *RestoreService) newRunner(cfg RestoreConfig) (*durable.Runner, error) {
 			Base: cmp.Or(cfg.RetryBase, durable.DefaultBackoffBase),
 			Max:  durable.DefaultBackoffMax,
 		},
-		ClaimBackoff: durable.Backoff{Base: 0, Max: 0},
-		WriteTimeout: 0,
-		// The after-apply step waits for zero live leases of the blob
-		// deleters. The operation then waits, and the wait counts no attempt.
-		Deferred:           func(err error) bool { return errors.Is(err, ErrLiveBlobDeletes) },
+		ClaimBackoff:       durable.Backoff{Base: 0, Max: 0},
+		WriteTimeout:       0,
+		Deferred:           deferredRestoreError,
 		StopOnRenewalError: true,
 		Logger:             cfg.Logger,
 		Rand:               nil,
@@ -841,6 +840,7 @@ func (s *RestoreService) auditEnded(ctx context.Context, op durable.Operation) {
 //
 //nolint:gochecknoglobals // A frozen list of sentinels, like the table lists of this package.
 var storedRestoreSentinels = []error{
+	ErrCleanupDeferralLimit,
 	ErrPreBackupForeign,
 	ErrManifestKindInvalid,
 	ErrDevStripIncomplete,

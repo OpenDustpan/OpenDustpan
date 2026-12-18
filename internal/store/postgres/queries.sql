@@ -1755,12 +1755,14 @@ VALUES ($1, 'checking', $2, '', $3, $4, NULL, '', $5)
 ON CONFLICT DO NOTHING;
 
 -- name: GetRestore :one
-SELECT id, state, backup_id, pre_backup_id, requested_by, started_at_ms, ended_at_ms, error, dev_report
+SELECT id, state, backup_id, pre_backup_id, requested_by, started_at_ms, ended_at_ms, error, dev_report,
+       cleanup_deferrals, cleanup_wait
 FROM restores
 WHERE id = $1;
 
 -- name: ListRestores :many
-SELECT id, state, backup_id, pre_backup_id, requested_by, started_at_ms, ended_at_ms, error, dev_report
+SELECT id, state, backup_id, pre_backup_id, requested_by, started_at_ms, ended_at_ms, error, dev_report,
+       cleanup_deferrals, cleanup_wait
 FROM restores
 ORDER BY started_at_ms DESC, id ASC;
 
@@ -1770,6 +1772,19 @@ ORDER BY started_at_ms DESC, id ASC;
 SELECT state, maintenance_entered
 FROM restores
 WHERE id = $1;
+
+-- name: DeferRestoreCleanup :one
+-- Counts one cleanup wait of one applying restore and stores the reason of the
+-- wait. The count stops at max_deferrals. A restore that is not applying
+-- matches no row.
+-- Defense in depth: countCleanupWait returns before this query when the count
+-- is at MaxCleanupDeferrals already. The LEAST cap stays so that a caller that
+-- skips that check cannot count past the limit; it does not rely on that check.
+UPDATE restores
+SET cleanup_deferrals = LEAST(cleanup_deferrals + 1, sqlc.arg(max_deferrals)::integer),
+    cleanup_wait = sqlc.arg(wait)
+WHERE id = sqlc.arg(id) AND state = 'applying'
+RETURNING cleanup_deferrals;
 
 -- name: EndRestore :execrows
 -- Moves one running restore to its end state with its final dev report, and
