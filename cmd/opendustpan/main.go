@@ -94,6 +94,11 @@ var (
 		"invalid --installation (DUSTPAN_INSTALLATION): use 1 to 100 letters, digits, '-', '_' and '.', " +
 			"and do not start with '.' or '-'",
 	)
+	// errInstanceName reports an --instance-name value that is not valid.
+	errInstanceName = errors.New(
+		"invalid --instance-name (DUSTPAN_INSTANCE_NAME): use 1 to 64 lowercase letters, digits, '.' and '-', " +
+			"start and end with a letter or a digit, and do not start with 'ins-'",
+	)
 	// errTLSCertMissing reports --tls-key without --tls-cert.
 	errTLSCertMissing = errors.New(
 		"TLS certificate is missing: set --tls-cert (DUSTPAN_TLS_CERT) or clear --tls-key",
@@ -341,6 +346,10 @@ type serveFlags struct {
 	// on its own (ADR 63 decision 10).
 	instanceID string
 
+	// instanceName is the stable name of the version row of this process
+	// (--instance-name). Empty means the instance ID.
+	instanceName string
+
 	// drainPeriod is the time between the stop and the shutdown, in which
 	// GET /health/ready answers 503. serveCommand sets
 	// dustpan.DefaultDrainPeriod; no flag sets it.
@@ -540,6 +549,17 @@ func (f *serveFlags) checkNames() error {
 		return fmt.Errorf("%w: %q", errInstallationName, f.installation)
 	}
 
+	// Defense in depth: the server and the store check the name too; this
+	// check stays so that the error names the flag and comes before the
+	// database opens. It rejects the value and never changes it. The error
+	// does not quote the value, so a control character never reaches the
+	// output.
+	if f.instanceName != "" {
+		if err := instance.CheckName(f.instanceName); err != nil {
+			return errInstanceName
+		}
+	}
+
 	return nil
 }
 
@@ -657,6 +677,7 @@ func (f *serveFlags) consoleHeaders() dustpan.ConsoleHeaders {
 // registerNet registers the network and console flags.
 func (f *serveFlags) registerNet(fs *flag.FlagSet) {
 	cli.ByFlag("components").String(fs, &f.components)
+	cli.ByFlag("instance-name").String(fs, &f.instanceName)
 	cli.ByFlag("listen").String(fs, &f.listen)
 	cli.ByFlag("console-dir").String(fs, &f.consoleDir)
 	cli.ByFlag("allowed-origins").String(fs, &f.origins)
@@ -776,6 +797,16 @@ func (f *serveFlags) run(ctx context.Context, stderr io.Writer) error {
 	st = opened
 
 	return f.serveWithStores(ctx, opened, authn, wrapper, logger)
+}
+
+// versionRowID answers the ID of the version row of this process: the
+// instance name when --instance-name sets one, else the instance ID.
+func (f *serveFlags) versionRowID() string {
+	if f.instanceName != "" {
+		return f.instanceName
+	}
+
+	return f.instanceID
 }
 
 // writeStartEntry writes the start entry of ADR 63 decision 10: one audit
@@ -1301,7 +1332,8 @@ func (f *serveFlags) logComponents(ctx context.Context, logger *slog.Logger) err
 	}
 
 	logger.LogAttrs(ctx, slog.LevelInfo, "instance",
-		slog.String("instance_id", f.instanceID), slog.String("components", set.String()))
+		slog.String("instance_id", f.instanceID), slog.String("version_row_id", f.versionRowID()),
+		slog.String("components", set.String()))
 
 	for _, name := range cli.UnreadFlags(f.resolved, set.Strings()) {
 		logger.LogAttrs(ctx, slog.LevelInfo, "setting has no effect: no selected component reads it",
@@ -1381,6 +1413,7 @@ func (f *serveFlags) serverOptions(
 		// The flag --ip-allowlists is the static lock of the switch ipAllowlist.enabled:
 		// the static layer of the settings resource carries it, not an option.
 		dustpan.WithInstanceID(f.instanceID),
+		dustpan.WithInstanceName(f.instanceName),
 	}, append(signIn, checkpoints...)...)
 
 	tail, tailErr := f.storeOptions(st)
