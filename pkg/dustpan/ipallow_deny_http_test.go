@@ -31,10 +31,16 @@ func TestDenyAnyListDeniesOverHTTP(t *testing.T) {
 	} {
 		t.Run("token and installation refuse at "+tc.scope, func(t *testing.T) {
 			t.Parallel()
-			r := tokenRoutes(t, true)
+			r := tokenRoutes(t, seedSwitchOn)
 			dustpan.SeedInstallationList(t, r.store, denyHTTPInstallationList)
 			setTokenList(t, r, "198.51.100.128/25")
-			checkTokenDenial(t, r, tokenRequest(t, r, tc.addr, "Bearer", "/api/dustpan/v1/me/tokens"), tc.addr, tc.scope)
+			checkTokenDenial(
+				t,
+				r,
+				tokenRequest(t, r, tc.addr, "Bearer", "/api/dustpan/v1/me/tokens"),
+				tc.addr,
+				tc.scope,
+			)
 		})
 	}
 

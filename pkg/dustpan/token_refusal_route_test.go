@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -42,6 +43,7 @@ func (c *refusalClock) Advance(d time.Duration) {
 type refusalRoutes struct {
 	handler http.Handler
 	store   *sqlite.Store
+	path    string
 	// secrets maps the name of a case to the raw token.
 	secrets map[string]string
 	// ids maps the name of a case to the ID of its token.
@@ -52,13 +54,14 @@ type refusalRoutes struct {
 // disabled token, and an active one.
 func newRefusalRoutes(t *testing.T) refusalRoutes {
 	t.Helper()
-	return tokenRoutes(t, false)
+	return tokenRoutes(t, nil)
 }
 
-func tokenRoutes(t *testing.T, lists bool) refusalRoutes {
+func tokenRoutes(t *testing.T, seed switchSeed) refusalRoutes {
 	t.Helper()
 
-	st, blobs, authn := requireServerPorts(t)
+	path := filepath.Join(t.TempDir(), "dustpan.db")
+	st, blobs, authn := serverPortsAt(t, path)
 
 	// The sweep reads the clock of the database, so the tokens start one
 	// inactivity period and one hour before the time of the database.
@@ -104,7 +107,7 @@ func tokenRoutes(t *testing.T, lists bool) refusalRoutes {
 	}
 
 	r := refusalRoutes{
-		handler: nil, store: st, secrets: map[string]string{
+		handler: nil, store: st, path: path, secrets: map[string]string{
 			"unknown": accesstoken.SecretPrefix + strings.Repeat("A", 43),
 		}, ids: map[string]string{"unknown": ""},
 	}
@@ -164,9 +167,7 @@ func tokenRoutes(t *testing.T, lists bool) refusalRoutes {
 	clock.Advance(2 * time.Hour)
 
 	opts := append(fullServerOptions(t, st, blobs, authn), dustpan.WithClock(clock.Now))
-	if lists {
-		opts = append(opts, dustpan.WithIPAllowlists(true), dustpan.WithIPAllowlistStore(st))
-	}
+	opts = append(opts, tokenListOptions(t, st, seed)...)
 	srv, err := dustpan.NewServer(opts...)
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)

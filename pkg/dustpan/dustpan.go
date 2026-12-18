@@ -4029,10 +4029,10 @@ func gateSource(addr netip.Addr) string {
 	return addr.String()
 }
 
-// callerForRequest returns the signed-in principal, or false when the
+// callerForRequest returns the signed-in principal, or an error when the
 // request carries no valid access token. Lease and upload requests carry no
 // access token, so they log with no subject.
-func callerForRequest(ctx context.Context, authn identity.Authenticator, r *http.Request) (identity.Principal, bool) {
+func callerForRequest(ctx context.Context, authn identity.Authenticator, r *http.Request) (identity.Principal, error) {
 	var none identity.Principal
 
 	header := r.Header.Get("Authorization")
@@ -4045,19 +4045,14 @@ func callerForRequest(ctx context.Context, authn identity.Authenticator, r *http
 	case strings.HasPrefix(header, "Bearer "):
 		raw = strings.TrimPrefix(header, "Bearer ")
 	default:
-		return none, false
+		// The HTTP backend also accepts an access token as the Basic password.
+		_, raw, _ = r.BasicAuth()
 	}
-
 	if raw == "" {
-		return none, false
+		return none, identity.ErrUnauthenticated
 	}
 
-	caller, err := authn.AuthenticateToken(ctx, raw)
-	if err != nil || caller.Subject == "" {
-		return none, false
-	}
-
-	return caller, true
+	return authn.AuthenticateToken(ctx, raw)
 }
 
 // withRequestLog resolves the client address, mints a request ID, stores

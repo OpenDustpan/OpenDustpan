@@ -888,7 +888,12 @@ func TestNewServerRefusesShortRetention(t *testing.T) {
 func requireServerPorts(t *testing.T) (*sqlite.Store, *fs.Store, *identity.StaticToken) {
 	t.Helper()
 
-	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
+	return serverPortsAt(t, filepath.Join(t.TempDir(), "dustpan.db"))
+}
+
+func serverPortsAt(t *testing.T, path string) (*sqlite.Store, *fs.Store, *identity.StaticToken) {
+	t.Helper()
+	st, err := sqlite.Open(t.Context(), path)
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}

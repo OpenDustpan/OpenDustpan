@@ -738,6 +738,12 @@ func (s *Service) AuthenticateToken(ctx context.Context, raw string) (identity.P
 		return identity.Principal{}, err
 	}
 
+	// Check the list from this digest lookup only after all credential
+	// checks. A refusal must not update the last use of the token.
+	if err := checkTokenAddress(ctx, m.Token); err != nil {
+		return identity.Principal{}, err
+	}
+
 	s.touch(ctx, m.Token, now)
 
 	return identity.Principal{

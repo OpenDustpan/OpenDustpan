@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/requestfacts"
 	"opendustpan.org/opendustpan/internal/sessionauth"
+	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/ipallow"
@@ -34,12 +35,14 @@ type allowScope string
 // The scopes of an allowlist.
 const (
 	allowScopeInstallation allowScope = "installation"
+	allowScopeToken        allowScope = "token"
 	allowScopeNamespace    allowScope = "namespace"
 )
 
 // allowDenial is one refusal: the scope that refused and the recorded client
 // address.
 type allowDenial struct {
+	TokenID string
 	Scope   allowScope
 	Address netip.Addr
 }
@@ -94,7 +97,7 @@ func (c *allowChecker) check(ctx context.Context, addr netip.Addr) allowDecision
 	}
 
 	if c.record != nil {
-		c.record(ctx, allowDenial{Scope: allowScopeInstallation, Address: addr})
+		c.record(ctx, allowDenial{TokenID: "", Scope: allowScopeInstallation, Address: addr})
 	}
 
 	return allowDecision{Scope: allowScopeInstallation, Denied: true, Unavailable: false}
@@ -374,7 +377,7 @@ func (a allowlistAudit) pendingEntry(pending denylimit.Pending) audit.Entry {
 		address = netip.Addr{}
 	}
 
-	entry := allowlistDenialEntry(a.now, nil, allowDenial{Scope: scope, Address: address})
+	entry := allowlistDenialEntry(a.now, nil, allowDenial{TokenID: "", Scope: scope, Address: address})
 	entry.Reason = fmt.Sprintf(
 		"%d further refusals in the last window were not recorded one by one",
 		pending.Suppressed,
@@ -386,7 +389,7 @@ func (a allowlistAudit) pendingEntry(pending denylimit.Pending) audit.Entry {
 // overflowEntry returns the entry that stands for the refusals of client
 // addresses that the limiter had no room to track.
 func (a allowlistAudit) overflowEntry(suppressed int) audit.Entry {
-	entry := allowlistDenialEntry(a.now, nil, allowDenial{Scope: "", Address: netip.Addr{}})
+	entry := allowlistDenialEntry(a.now, nil, allowDenial{TokenID: "", Scope: "", Address: netip.Addr{}})
 	entry.Object = "refusals of untracked client addresses"
 	entry.Reason = fmt.Sprintf(
 		"%d refusals were not recorded one by one: too many client addresses in one window",
@@ -434,7 +437,7 @@ func allowlistDenialEntry(now func() time.Time, r *http.Request, denial allowDen
 		Namespace:     audit.ServerScope,
 		Subject:       "anonymous",
 		IDPSubject:    "",
-		TokenID:       "",
+		TokenID:       denial.TokenID,
 		Action:        allowlistDenyAction,
 		Object:        string(denial.Scope),
 		Version:       "",
@@ -494,7 +497,8 @@ func (c requestCaller) admit(
 		return admission{caller: none, signedIn: false, refused: false}
 	}
 
-	if checker := c.allow.checker(ctx, r); checker != nil {
+	checker := c.allow.checker(ctx, r)
+	if checker != nil {
 		if decision := checker.check(ctx, addr); decision.Denied {
 			writeAllowlistDenial(ctx, w, logger, decision)
 
@@ -504,12 +508,41 @@ func (c requestCaller) admit(
 		}
 	}
 
-	caller, signedIn := callerForRequest(ctx, c.authn, r)
-	if signedIn {
-		warnTokenExpiry(w, caller, time.Now())
+	// The authenticator checks the list of the same row as the digest.
+	// The request gate caches its answer for the adapter of this request.
+	var none identity.Principal
+	ctx = accesstoken.WithTokenAddress(ctx, addr, checker != nil && checker.enabled)
+	caller, err := callerForRequest(ctx, c.authn, r)
+	if decision := checker.tokenDenial(ctx, addr, err); decision.Denied {
+		writeAllowlistDenial(ctx, w, logger, decision)
+		return admission{caller: none, signedIn: false, refused: true}
 	}
 
-	return admission{caller: caller, signedIn: signedIn, refused: false}
+	if err != nil || caller.Subject == "" {
+		return admission{caller: none, signedIn: false, refused: false}
+	}
+	warnTokenExpiry(w, caller, time.Now())
+	return admission{caller: caller, signedIn: true, refused: false}
+}
+
+// tokenDenial records both an address outside the list and an unreadable
+// list. The response names only the scope. The audit entry holds the ID.
+func (c *allowChecker) tokenDenial(ctx context.Context, addr netip.Addr, err error) allowDecision {
+	var invalid *accesstoken.IPAllowlistError
+	var denied *accesstoken.AddressDeniedError
+	var id string
+	switch {
+	case errors.As(err, &invalid):
+		id = invalid.TokenID
+	case errors.As(err, &denied):
+		id = denied.TokenID
+	default:
+		return allowDecision{Scope: "", Denied: false, Unavailable: false}
+	}
+	if c != nil && c.record != nil {
+		c.record(ctx, allowDenial{Scope: allowScopeToken, Address: addr, TokenID: id})
+	}
+	return allowDecision{Scope: allowScopeToken, Denied: true, Unavailable: false}
 }
 
 // writeAllowlistDenial writes the answer of a denial. A refusal gets a 403
