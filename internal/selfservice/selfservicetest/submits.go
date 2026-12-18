@@ -104,6 +104,40 @@ func testSubmitQuotaFails(t *testing.T, h Harness, f fixture) {
 	}
 }
 
+// testSubmitKeyWithoutCheck proves that a submit whose reservation holds a key
+// that no units check covers is refused with quota.ErrInvalid, so a caller
+// cannot count a key that no limit checked, and that the refusal keeps no
+// request, no reservation and no audit entry.
+func testSubmitKeyWithoutCheck(t *testing.T, h Harness, f fixture) {
+	t.Helper()
+
+	s := withQuota(submission(f, none(), selfservice.OperationCreate, "small"), "first", 5, 5)
+	before := entries(t, h)
+
+	uncovered := unitsKey()
+	uncovered.Scope = "requester:alice"
+	s.Quota.Reservation.Keys = append(s.Quota.Reservation.Keys, uncovered)
+
+	_, _, err := h.Requests.Submit(t.Context(), s, f.fence)
+	if !errors.Is(err, quota.ErrInvalid) {
+		t.Fatalf("Submit(a reservation key without a check) = %v, want quota.ErrInvalid", err)
+	}
+
+	wantQuota(t, h, 0, 0)
+
+	if after := entries(t, h); len(after) != len(before) {
+		t.Fatal("a refused submit appended its audit entries")
+	}
+
+	// The same submit passes when a check covers each key.
+	s.Quota.Units = append(s.Quota.Units, quota.Check{Key: uncovered, Window: 0, Max: 5})
+	s.Request.QuotaKeys = s.Quota.Reservation.Keys
+
+	if _, _, err := h.Requests.Submit(t.Context(), s, f.fence); err != nil {
+		t.Fatalf("Submit(a check for each key) = %v, want nil", err)
+	}
+}
+
 func testSubmitExceeded(t *testing.T, h Harness, f fixture) {
 	t.Helper()
 

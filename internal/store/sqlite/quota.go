@@ -13,6 +13,7 @@ import (
 	"opendustpan.org/opendustpan/internal/quota"
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
+	"opendustpan.org/opendustpan/internal/store/storeerr"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -214,7 +215,7 @@ func insertQuotaReservation(ctx context.Context, q *db.Queries, r quota.Reservat
 			return fmt.Errorf("%w: reservation %s exists", quota.ErrConflict, r.ID)
 		}
 
-		return fmt.Errorf("insert quota reservation %s: %w", r.ID, err)
+		return storeerr.Step(fmt.Sprintf("insert quota reservation %s", r.ID), err)
 	}
 
 	for _, k := range r.Keys {
@@ -226,7 +227,7 @@ func insertQuotaReservation(ctx context.Context, q *db.Queries, r quota.Reservat
 			Scope:         k.Scope,
 		})
 		if err != nil {
-			return fmt.Errorf("insert key %s of quota reservation %s: %w", k, r.ID, err)
+			return storeerr.Step(fmt.Sprintf("insert key %s of quota reservation %s", k, r.ID), err)
 		}
 	}
 

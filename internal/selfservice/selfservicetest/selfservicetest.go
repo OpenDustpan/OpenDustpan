@@ -83,6 +83,7 @@ func Run(t *testing.T, newHarness Factory) {
 		{"a stale fence writes nothing", testSubmitFenced},
 		{"a submit reserves and records in its transaction", testSubmitQuota},
 		{"a failed submit keeps no reservation and no request", testSubmitQuotaFails},
+		{"a reservation key that no check covers is ErrInvalid and stores nothing", testSubmitKeyWithoutCheck},
 		{"a submit refused by a units limit records no request", testSubmitExceeded},
 		{"a revision needs a deadline, and its reservation ends at it", testSubmitDeadline},
 		{"a revision from git supersedes a create and takes its unit and reservation", testSupersedeCreate},
