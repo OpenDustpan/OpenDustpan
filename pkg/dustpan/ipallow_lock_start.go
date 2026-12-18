@@ -81,17 +81,28 @@ func (s *Server) recordIPAllowlistLock(ctx context.Context) error {
 		return fmt.Errorf("read the IP allowlist switch at the start: %w", err)
 	}
 
-	if item.Locked && item.Value == "true" {
+	if !item.Locked {
+		// Keep the first unlocked state. Otherwise a later lock would look
+		// like the first start and leave the old namespace ETag valid.
+		return s.ipLock.settings.SyncInherited(ctx, item)
+	}
+
+	on := item.Value == "true"
+	if on {
 		if lockErr := s.refuseIPAllowlistLockout(ctx, item); lockErr != nil {
 			return lockErr
 		}
-		return s.ipLock.recordNamespaces(ctx, true)
+	} else if auditErr := s.recordIPAllowlistOff(ctx, item); auditErr != nil {
+		return auditErr
 	}
 
-	if !item.Locked || item.Value != "false" {
-		return nil
+	if recordErr := s.ipLock.recordNamespaces(ctx, on); recordErr != nil {
+		return recordErr
 	}
+	return s.ipLock.settings.SyncInherited(ctx, item)
+}
 
+func (s *Server) recordIPAllowlistOff(ctx context.Context, item setting.Item) error {
 	s.logger.WarnContext(ctx, "IP allowlists: locked off", slog.String("locked_by", item.LockedBy))
 
 	// Defense in depth: the options may leave the server with no audit store of
@@ -101,11 +112,11 @@ func (s *Server) recordIPAllowlistLock(ctx context.Context) error {
 		return errIPAllowlistLockNoAudit
 	}
 
-	if _, err = s.ipLock.audit.AppendServer(ctx, ipAllowlistLockEntry(item, s.now())); err != nil {
+	if _, err := s.ipLock.audit.AppendServer(ctx, ipAllowlistLockEntry(item, s.now())); err != nil {
 		return fmt.Errorf("record the IP allowlists locked off: %w", err)
 	}
 
-	return s.ipLock.recordNamespaces(ctx, false)
+	return nil
 }
 
 func (l ipAllowlistLockStart) recordNamespaces(ctx context.Context, on bool) error {
