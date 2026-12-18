@@ -1680,3 +1680,84 @@ func TestSettingsPlannerFailsClosed(t *testing.T) {
 		t.Fatalf("Plan with a location and the default pool = %v, want no read of the connections", err)
 	}
 }
+
+func TestReconcileLiveDefault(t *testing.T) {
+	t.Parallel()
+	env := artifactWiring(t)
+	env.cfg.authorizer = allowAllAuthorizer{}
+	env.cfg.durableStore = env.store.DurableOperations()
+	unit := seedUnit(t, env.store, env.ns, "opentofu", "network")
+	units := jobUnits{facts: newInventoryFacts(env.cfg)}
+	live, err := units.Unit(t.Context(), unit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logRef job.LogRef
+	j := artifactRouteJobValue(t, env.ns.Name, logRef)
+	j.Spec.Operation = job.OperationApply
+	j.Spec.Unit = live
+	j.Current = 1
+	var phase job.Phase
+	phase.Kind = job.PhaseApply
+	j.Phases = append(j.Phases, phase)
+	created, _, err := env.cfg.jobStore.Create(t.Context(), j, nil, env.ns.Fence(), nil)
+	env.cfg.now = func() time.Time { return created.CreatedAt }
+	if err != nil {
+		t.Fatal(err)
+	}
+	var d gate.ApprovalDefault
+	d.Scope = gate.NamespaceScope(env.ns.Name)
+	d.Count = 2
+	e := nsChange(env.ns.CreatedAt, env.ns.Name, "approval-default")
+	if _, err = env.store.Settings().PutApprovalDefault(t.Context(), d, 0, env.ns.Fence(), e); err != nil {
+		t.Fatal(err)
+	}
+	r, err := newJobReconciler(env.svc, env.cfg)
+	if err != nil || r == nil {
+		t.Fatalf("newJobReconciler: %v", err)
+	}
+	res, err := r.Reconcile(t.Context())
+	if err != nil || res.Gated != 1 || res.Dispatched != 0 {
+		t.Fatalf("recheck: %+v %v", res, err)
+	}
+	got, err := env.cfg.jobStore.Get(t.Context(), j.ID)
+	if err != nil || got.State != job.StateAwaitingApproval {
+		t.Fatalf("wait: %v %v", got.State, err)
+	}
+	checkLiveDefault(t, &got.Phases[1])
+}
+
+func checkLiveDefault(t *testing.T, p *job.Phase) {
+	t.Helper()
+	if p.Operation != "" || len(p.Gates) != 1 || p.Gates[0].Name != "default" || p.Gates[0].Approvals != 2 ||
+		!p.Gates[0].BindPlan {
+		t.Fatal("missing plan-bound default")
+	}
+}
+
+func TestQueuedMembershipRefusesWrongUnit(t *testing.T) {
+	t.Parallel()
+	unit := jobTestUnit(t, "acme", "web").WithUnitID("unt-abc")
+	for _, tc := range []struct {
+		name string
+		edit func(*inventory.Entry)
+	}{
+		{"namespace", func(e *inventory.Entry) { e.Namespace = "other" }},
+		{"tool", func(e *inventory.Entry) { e.Tool = "pulumi" }},
+		{"ID", func(e *inventory.Entry) { e.UnitID = "unt-other" }},
+		{"name", func(e *inventory.Entry) { e.Name = "other" }},
+		{"collection", func(e *inventory.Entry) { e.Collection = "bad\nname" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var inv wrongEntryInventory
+			inv.entry = inventoryEntry("web", "unt-abc")
+			tc.edit(&inv.entry)
+			m := queuedMembership{reader: inv}
+			col, err := m.Collection(t.Context(), unit)
+			if err == nil || errors.Is(err, gate.ErrNotFound) || col != "" {
+				t.Fatal("accepted a foreign or malformed inventory row")
+			}
+		})
+	}
+}

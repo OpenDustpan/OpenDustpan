@@ -208,6 +208,15 @@ type StartDenier interface {
 	DenyStart(ctx context.Context, fence namespace.Fence, e audit.Entry) error
 }
 
+// DefaultStore persists approval defaults at reconcile time.
+type DefaultStore interface {
+	// RequireDefaults adds or raises the approval defaults of the queued
+	// phase and moves the job to awaiting-approval with one audit entry.
+	// It returns ErrConflict for a stale job, ErrNotFound outside the fence
+	// and ErrInvalid for an incompatible gate or no increase.
+	RequireDefaults(ctx context.Context, expected *Job, defaults []Gate, fence namespace.Fence, e audit.Entry) error
+}
+
 // Store is the persistence port for jobs. Each SQL store adapter implements
 // it in its own SQL and runs the conformance suite in package jobtest.
 //

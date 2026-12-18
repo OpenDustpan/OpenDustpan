@@ -30,6 +30,11 @@ const (
 // state change that it reads.
 func reconcileCases() []suiteCase {
 	return []suiteCase{
+		{"recheck adds an approval default once at the queued version", testRequireDefaults},
+		{"recheck refuses a stale fence", testDefaultFence},
+		{"recheck refuses a queued phase with a claim", testDefaultClaim},
+		{"recheck rolls back the wait if the audit fails", testDefaultAuditFailure},
+		{"recheck blocks a failed read and keeps a removed default", testQueuedDefaults},
 		{"a job keeps the time of its last state change, and List filters by it", testStateChangedAt},
 		{"the reconcile leaves a locked job queued and dispatches it after the unlock", testReconcileLocked},
 		{"the reconcile dispatches a queued job when the unit is free again", testReconcileUnitBusy},
@@ -85,6 +90,9 @@ func reconcilerWithGuard(
 	t.Helper()
 
 	r, err := job.NewReconciler(job.ReconcilerConfig{
+		Recheck: func(context.Context, *job.Job) (job.Decision, error) {
+			return job.Decision{Allow: true, Reason: "", PolicyVersion: "", Gates: nil}, nil
+		},
 		Store:           jobs,
 		Principal:       HousekeepingPrincipal(t, "job-reconcile"),
 		Authorizer:      AllowAll{},
@@ -896,4 +904,283 @@ func testReconcileOrphanReadFails(t *testing.T, h Harness) {
 	assertState(t, h, fx.queued.ID, job.StateExpired)
 	assertState(t, h, fx.dispatched.ID, job.StateExpired)
 	assertState(t, h, fx.awaiting.ID, job.StateAwaitingState)
+}
+
+const (
+	recheckName   = "default"
+	recheckOther  = "other"
+	recheckScoped = "default/namespace/acme"
+)
+
+func testRequireDefaults(t *testing.T, h Harness) {
+	t.Helper()
+	f := setUp(t, h)
+	j := newJob(f.unit, job.OperationRefresh, "")
+	store, ok := h.Jobs.(job.DefaultStore)
+	if !ok {
+		t.Fatal("missing default store")
+	}
+	g := standardApprovalGates()[0]
+	g.Name = recheckName
+	g.BindPlan = false
+	g.Approvals = 1
+	j.Phases[0].Gates = []job.Gate{g}
+	j.Phases[0].Approvals = []job.Approval{
+		{
+			Gate:    job.GateApproval,
+			For:     []string{recheckName},
+			Subject: "bo",
+			Verdict: job.VerdictApprove,
+			At:      time.Unix(0, 0).UTC(), Agent: "", Auth: "", AuthAt: time.Time{}, Comment: "", Plan: nil,
+		},
+	}
+	stored := create(t, h, f, j, nil)
+	q, err := h.Jobs.Get(t.Context(), stored.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := entry(f.unit, job.ActionUnitRunApply)
+	e.JobID = string(q.ID)
+	e.ObjectID = f.unit.UnitID()
+	e.Reason = job.ReasonApprovalDefault
+	g.Approvals = 2
+	checkDefaultConflicts(t, store, &q, &g, f)
+	if err = store.RequireDefaults(t.Context(), &q, []job.Gate{g}, f.fence, e); err != nil {
+		t.Fatal(err)
+	}
+	if err = store.RequireDefaults(t.Context(), &q, []job.Gate{g}, f.fence, e); !errors.Is(err, job.ErrConflict) {
+		t.Fatalf("replay: %v", err)
+	}
+	checkRaisedDefault(t, h, &q)
+}
+
+func checkRaisedDefault(t *testing.T, h Harness, q *job.Job) {
+	t.Helper()
+	got, err := h.Jobs.Get(t.Context(), q.ID)
+	if err != nil || got.Version != q.Version+1 || got.State != job.StateAwaitingApproval ||
+		got.Reason != job.ReasonApprovalDefault ||
+		len(got.Phases[0].Gates) != 1 ||
+		got.Phases[0].Gates[0].Approvals != needApprovals ||
+		len(got.Phases[0].Approvals) != 1 ||
+		got.Phases[0].Approvals[0].Subject != "bo" ||
+		got.Phases[0].Operation != "" {
+		t.Fatalf("stored approval wait: %v", err)
+	}
+}
+
+func checkDefaultConflicts(
+	t *testing.T,
+	store job.DefaultStore,
+	queued *job.Job,
+	g *job.Gate,
+	f fixture,
+) {
+	t.Helper()
+	e := entry(f.unit, job.ActionUnitRunApply)
+	e.JobID, e.ObjectID, e.Reason = string(queued.ID), f.unit.UnitID(), job.ReasonApprovalDefault
+	for _, tc := range []struct {
+		name string
+		edit func(*job.Job, *job.Gate)
+		want error
+	}{
+		{"version", func(x *job.Job, _ *job.Gate) { x.Version++ }, job.ErrConflict},
+		{"starter", func(x *job.Job, _ *job.Gate) { x.StartedBy = recheckOther }, job.ErrConflict},
+		{"phase", func(x *job.Job, _ *job.Gate) { x.Current++ }, job.ErrConflict},
+		{"namespace", func(x *job.Job, _ *job.Gate) { x.NamespaceID = recheckOther }, job.ErrConflict},
+		{"no increase", func(_ *job.Job, a *job.Gate) { a.Approvals = 1 }, job.ErrInvalid},
+		{"malformed", func(_ *job.Job, a *job.Gate) { a.Approvals = -1 }, job.ErrInvalid},
+		{"owner", func(_ *job.Job, a *job.Gate) {
+			a.Name = recheckScoped
+			a.UnitOwners = true
+			a.Scope = gate.NamespaceScope(recheckOther)
+		}, job.ErrInvalid},
+		{"foreign", func(_ *job.Job, a *job.Gate) {
+			a.Name = "default/namespace/other"
+			a.UnitOwners = true
+			a.Scope = gate.NamespaceScope(recheckOther)
+		}, job.ErrInvalid},
+		{"missing IDs", func(_ *job.Job, a *job.Gate) {
+			a.Name = recheckScoped
+			a.Users = []string{"bo"}
+		}, job.ErrInvalid},
+	} {
+		x, a := *queued, *g
+		tc.edit(&x, &a)
+		if err := store.RequireDefaults(t.Context(), &x, []job.Gate{a}, f.fence, e); !errors.Is(err, tc.want) {
+			t.Fatalf("%s: got %v, want %v", tc.name, err, tc.want)
+		}
+	}
+}
+
+func testQueuedDefaults(t *testing.T, h Harness) {
+	t.Helper()
+	f := setUp(t, h)
+	q := create(t, h, f, newJob(f.unit, job.OperationRefresh, ""), nil)
+	var d job.Decision
+	readErr := context.Canceled
+	cfg := job.ReconcilerConfig{
+		Store:           h.Jobs,
+		QueueTimeout:    0,
+		DispatchTimeout: 0,
+		StateTimeout:    0,
+		MaxPlanAge:      0,
+		Approvers:       approverPolicy(),
+		FreshGuard:      freshstep.Guard{},
+		Batch:           0,
+		Log:             nil,
+		Namespaces:      h.Namespaces,
+		Principal:       HousekeepingPrincipal(t, "job-reconcile"),
+		Authorizer:      AllowAll{},
+		Now:             func() time.Time { return q.CreatedAt },
+		Recheck:         func(context.Context, *job.Job) (job.Decision, error) { return d, readErr },
+	}
+	r, err := job.NewReconciler(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want job.ReconcileResult
+	want.Waiting = 1
+	checkDefaultRun(t, r, want)
+	checkDefaultUnchanged(t, h, &q)
+	checkDefaultDenial(t, h, f, q.ID)
+	readErr = nil
+	g := standardApprovalGates()[0]
+	g.Name, g.BindPlan = recheckName, false
+	d.Allow = true
+	d.Gates = map[job.PhaseKind][]job.Gate{job.PhaseApply: {g}}
+	want.Waiting, want.Gated = 0, 1
+	checkDefaultRun(t, r, want)
+	d.Gates = nil
+	want.Gated = 0
+	checkDefaultRun(t, r, want)
+	assertState(t, h, q.ID, job.StateAwaitingApproval)
+	checkDefaultWaitEntry(t, h, f, q.ID)
+}
+
+func checkDefaultDenial(t *testing.T, h Harness, f fixture, id job.ID) {
+	t.Helper()
+	entries, err := h.Domain.AuditEntries(t.Context(), f.fence.Namespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for i := range entries {
+		e := &entries[i]
+		if e.JobID != string(id) {
+			continue
+		}
+		count++
+		if e.Outcome != audit.OutcomeDenied || e.Namespace != f.fence.Namespace || e.Object != f.unit.String() ||
+			e.ObjectID != f.unit.UnitID() || e.Action != string(identity.ActionJobReconcile) ||
+			e.Reason != job.ReconcileName+": cannot verify the approval defaults" {
+			t.Fatal("wrong denial")
+		}
+	}
+	if count != 1 {
+		t.Fatalf("denials = %d, want one", count)
+	}
+}
+
+func testDefaultFence(t *testing.T, h Harness) {
+	t.Helper()
+	testDefaultRefusal(t, h, namespace.ErrFenced)
+}
+
+func testDefaultClaim(t *testing.T, h Harness) {
+	t.Helper()
+	testDefaultRefusal(t, h, job.ErrInvalid)
+}
+
+func testDefaultAuditFailure(t *testing.T, h Harness) {
+	t.Helper()
+	if h.FailAudit != nil {
+		testDefaultRefusal(t, h, errDefaultAudit)
+	}
+}
+
+func testDefaultRefusal(t *testing.T, h Harness, want error) {
+	t.Helper()
+	f := setUp(t, h)
+	j := newJob(f.unit, job.OperationRefresh, "")
+	if errors.Is(want, job.ErrInvalid) {
+		j.Phases[0].Claims = 1
+	}
+	made := create(t, h, f, j, nil)
+	q, err := h.Jobs.Get(t.Context(), made.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if errors.Is(want, namespace.ErrFenced) {
+		if _, err = h.Domain.BumpFence(t.Context(), f.fence); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if errors.Is(want, errDefaultAudit) {
+		h.FailAudit(t)
+	}
+	e := entry(f.unit, job.ActionUnitRunApply)
+	e.JobID, e.ObjectID, e.Reason = string(q.ID), f.unit.UnitID(), job.ReasonApprovalDefault
+	gs := standardApprovalGates()
+	gs[0].Name, gs[0].BindPlan = recheckName, false
+	store, ok := h.Jobs.(job.DefaultStore)
+	if !ok {
+		t.Fatal("missing default store")
+	}
+	err = store.RequireDefaults(t.Context(), &q, gs, f.fence, e)
+	if err == nil || !errors.Is(want, errDefaultAudit) && !errors.Is(err, want) {
+		t.Fatalf("RequireDefaults = %v, want refusal %v", err, want)
+	}
+	checkDefaultUnchanged(t, h, &q)
+	checkNoDefaultEntry(t, h, f, q.ID)
+}
+
+func checkNoDefaultEntry(t *testing.T, h Harness, f fixture, id job.ID) {
+	t.Helper()
+	entries, err := h.Domain.AuditEntries(t.Context(), f.fence.Namespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range entries {
+		if entries[i].JobID == string(id) {
+			t.Fatal("unexpected success entry")
+		}
+	}
+}
+
+var errDefaultAudit = errors.New("audit failure")
+
+func checkDefaultUnchanged(t *testing.T, h Harness, q *job.Job) {
+	t.Helper()
+	got, err := h.Jobs.Get(t.Context(), q.ID)
+	if err != nil || got.Version != q.Version || got.State != job.StateQueued || len(got.Phases[0].Gates) != 0 ||
+		got.Phases[0].Operation != "" {
+		t.Fatalf("changed after refusal: %v", err)
+	}
+}
+
+func checkDefaultRun(t *testing.T, r *job.Reconciler, want job.ReconcileResult) {
+	t.Helper()
+	if res, err := r.Reconcile(t.Context()); err != nil || res != want {
+		t.Fatalf("recheck: %+v %v, want %+v", res, err, want)
+	}
+}
+
+func checkDefaultWaitEntry(t *testing.T, h Harness, f fixture, id job.ID) {
+	t.Helper()
+	const denialAndWait = 2
+	if n := reconcileEntries(t, h, f, id); n != denialAndWait {
+		t.Fatalf("entries = %d, want 2", n)
+	}
+	entries, err := h.Domain.AuditEntries(t.Context(), f.fence.Namespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range entries {
+		e := &entries[i]
+		if e.JobID == string(id) && e.Outcome == audit.OutcomeSuccess && e.ObjectID == f.unit.UnitID() &&
+			e.Namespace == f.fence.Namespace && e.Reason == job.ReconcileName+": the approval default added a requirement" {
+			return
+		}
+	}
+	t.Fatal("missing approval wait entry")
 }

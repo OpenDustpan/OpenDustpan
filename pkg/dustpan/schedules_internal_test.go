@@ -434,10 +434,22 @@ func TestJobScheduleReconcileRuns(t *testing.T) {
 	})
 
 	reconciler, err := job.NewReconciler(job.ReconcilerConfig{
-		Store: store.Jobs(), Principal: housekeepingTestPrincipal(t, "job-reconcile"), Authorizer: allowAllAuthorizer{},
-		Namespaces: store, QueueTimeout: 0, DispatchTimeout: 0, StateTimeout: 0,
-		MaxPlanAge: 0, Approvers: gate.ApproverPolicy{Production: true, IsDev: nil}, FreshGuard: freshstep.Guard{},
-		Batch: 0, Now: nil, Log: nil,
+		Recheck: func(context.Context, *job.Job) (job.Decision, error) {
+			return job.Decision{Allow: true, Reason: "", PolicyVersion: "", Gates: nil}, nil
+		},
+		Store:           store.Jobs(),
+		Principal:       housekeepingTestPrincipal(t, "job-reconcile"),
+		Authorizer:      allowAllAuthorizer{},
+		Namespaces:      store,
+		QueueTimeout:    0,
+		DispatchTimeout: 0,
+		StateTimeout:    0,
+		MaxPlanAge:      0,
+		Approvers:       gate.ApproverPolicy{Production: true, IsDev: nil},
+		FreshGuard:      freshstep.Guard{},
+		Batch:           0,
+		Now:             nil,
+		Log:             nil,
 	})
 	if err != nil {
 		t.Fatalf("new reconciler: %v", err)

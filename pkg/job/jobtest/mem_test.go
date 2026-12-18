@@ -1583,3 +1583,42 @@ func (m *memDB) appendAudit(stored *job.Job, e []audit.Entry, key string) (job.J
 
 	return copyJob(stored), true, nil
 }
+
+func (m *memDB) RequireDefaults(
+	_ context.Context,
+	q *job.Job,
+	defaults []job.Gate,
+	f namespace.Fence,
+	e audit.Entry,
+) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.checkFence(f); err != nil {
+		return err
+	}
+	cur, ok := m.lookup(q.ID)
+	if !ok || cur.Spec.Unit.Namespace() != f.Namespace {
+		return job.ErrNotFound
+	}
+	if cur.Version != q.Version || cur.StartedBy != q.StartedBy || cur.Current != q.Current ||
+		cur.NamespaceID != q.NamespaceID ||
+		cur.Spec.Unit != q.Spec.Unit {
+		return job.ErrConflict
+	}
+	gates, changed, err := job.QueuedDefaults(cur, defaults)
+	if err != nil || !changed {
+		return job.ErrInvalid
+	}
+	if m.failAudit {
+		return errAuditAppend
+	}
+	cur.Phases[cur.Current].Gates = gates
+	cur.State = job.StateAwaitingApproval
+	cur.Reason = job.ReasonApprovalDefault
+	cur.Wait = job.WaitNone
+	cur.Version++
+	cur.UpdatedAt = cur.UpdatedAt.Add(time.Millisecond)
+	cur.StateChangedAt = cur.UpdatedAt
+	m.audit[f.Namespace] = append(m.audit[f.Namespace], e)
+	return nil
+}

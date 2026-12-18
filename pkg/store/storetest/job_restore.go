@@ -133,6 +133,9 @@ func reconcileRestored(t *testing.T, b JobBackup, seeded restoredJobs) {
 	t.Helper()
 
 	r, err := job.NewReconciler(job.ReconcilerConfig{
+		Recheck: func(context.Context, *job.Job) (job.Decision, error) {
+			return job.Decision{Allow: true, Reason: "", PolicyVersion: "", Gates: nil}, nil
+		},
 		Store: b.Jobs, Principal: reconcilePrincipal(t), Authorizer: allowEveryAction{},
 		Namespaces: b.Namespaces, QueueTimeout: 0, DispatchTimeout: 0, StateTimeout: 0,
 		MaxPlanAge: 0, Approvers: gate.ApproverPolicy{Production: false, IsDev: nil}, FreshGuard: freshstep.Guard{},
