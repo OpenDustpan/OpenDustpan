@@ -52,6 +52,15 @@ func TestNewProxySettings(t *testing.T) {
 		{"host with a percent escape", nil, "http://pro%78y.example:3128"},
 		{"host with a non-ASCII letter", nil, "http://pr\u00f6xy.example:3128"},
 		{"host with a control byte", nil, "http://proxy\x01.example:3128"},
+		{"host that is a short IPv4 spelling", nil, "http://127.1:3128"},
+		{"host that is an IPv4 address as one number", nil, "http://2130706433:3128"},
+		{"host that is an IPv4 address in hex", nil, "http://0x7f.0.0.1:3128"},
+		{"host that is one hex number", nil, "http://0x7f000001:3128"},
+		{"host with a numeric last label and a trailing dot", nil, "http://proxy.127.:3128"},
+		{"host with a hex last label", nil, "http://proxy.0XA9:3128"},
+		{"URL with port 0", nil, "http://proxy.example:0"},
+		{"URL with a port over 65535", nil, "http://proxy.example:65536"},
+		{"URL with a long port", nil, "http://proxy.example:0000003128"},
 	}
 
 	for _, tc := range tests {
@@ -97,6 +106,7 @@ func TestNewProxySettingsValid(t *testing.T) {
 	for _, raw := range []string{
 		"http://localhost:3128", "http://proxy.example.:3128", "http://Proxy-1.Example.com:3128", "https://[fd00::1]:3128",
 		"http://" + strings.Repeat("a", 63) + ".example", "http://proxy.example",
+		"http://proxy.example:1", "http://proxy.example:65535", "http://10-0-0-1.example", "http://proxy.0xg",
 	} {
 		if _, hostErr := runner.NewProxySettings([]string{"fd00::/48"}, raw); hostErr != nil {
 			t.Errorf("NewProxySettings(%q) = %v, want no error", raw, hostErr)

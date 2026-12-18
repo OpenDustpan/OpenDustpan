@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -108,6 +109,10 @@ func checkUpstreamURL(raw string) error {
 		return NewFieldError(fieldUpstreamProxy, "use a URL with no fragment.")
 	}
 
+	if !validUpstreamPort(u.Port()) {
+		return NewFieldError(fieldUpstreamProxy, "use a port from 1 to 65535, or no port.")
+	}
+
 	return checkUpstreamHost(u.Hostname())
 }
 
@@ -141,6 +146,25 @@ func checkUpstreamHost(host string) error {
 // maxUpstreamURLBytes is the longest upstream proxy URL that a save accepts.
 const maxUpstreamURLBytes = 2048
 
+// maxUpstreamPort is the highest port of an upstream proxy URL.
+const maxUpstreamPort = 65535
+
+// validUpstreamPort reports whether port, the port of a parsed URL, is empty
+// or holds only digits with a value from 1 to maxUpstreamPort.
+func validUpstreamPort(port string) bool {
+	if port == "" {
+		return true
+	}
+
+	if len(port) > len("65535") || !allDigits(port) {
+		return false
+	}
+
+	n, err := strconv.Atoi(port)
+
+	return err == nil && n >= 1 && n <= maxUpstreamPort
+}
+
 // Limits of a DNS name (RFC 1035): 253 characters in all, 63 in a label.
 const (
 	maxHostNameBytes = 253
@@ -151,7 +175,10 @@ const (
 // hyphens (LDH) form: labels of 1 to 63 characters that do not start or end
 // with a hyphen, and at most 253 characters in all. One trailing dot, the
 // root label of a full name, is allowed. An underscore, a second trailing dot
-// and every other byte are refused.
+// and every other byte are refused. A name whose last label is a number, in
+// decimal or with a 0x prefix, is refused: some resolvers read such a name as
+// an IPv4 address, for example "127.1" or "0x7f.0.0.1", and the range check
+// of an address literal must not be skipped.
 func validHostName(host string) bool {
 	host = strings.TrimSuffix(host, ".")
 
@@ -159,13 +186,32 @@ func validHostName(host string) bool {
 		return false
 	}
 
+	last := ""
+
 	for label := range strings.SplitSeq(host, ".") {
 		if !validHostLabel(label) {
 			return false
 		}
+
+		last = label
 	}
 
-	return true
+	return !numericLabel(last)
+}
+
+// numericLabel reports whether label is a number as an IPv4 parser reads a
+// part of an address: only decimal digits, or 0x or 0X and hex digits.
+func numericLabel(label string) bool {
+	if len(label) >= 2 && label[0] == '0' && (label[1] == 'x' || label[1] == 'X') {
+		return strings.Trim(label[2:], "0123456789abcdefABCDEF") == ""
+	}
+
+	return allDigits(label)
+}
+
+// allDigits reports whether s holds only the decimal digits 0 to 9.
+func allDigits(s string) bool {
+	return strings.Trim(s, "0123456789") == ""
 }
 
 // ProxySettingsRecord is the stored row of the proxy settings of one pool.

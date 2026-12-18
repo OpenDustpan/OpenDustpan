@@ -37,7 +37,9 @@ The body must be valid UTF-8 text. The server refuses a body with an invalid
 byte or a lone surrogate escape with 400. The URL has at most 2048 bytes. Its
 host is an IP address or a host name of at most 253 characters. A host name
 has labels of 1 to 63 letters, digits and hyphens. A label does not start or
-end with a hyphen. A refused save writes one audit entry with the outcome
+end with a hyphen. The last label is not a number, such as `1` or `0x7f`,
+because some resolvers read such a name as an IPv4 address. A port, if the
+URL has one, is from 1 to 65535. A refused save writes one audit entry with the outcome
 `denied` and the name of the field. The entry holds no value.
 
 The user name is 1 to 256 bytes and has no colon. The password is at most 1024

@@ -65,10 +65,10 @@ The server SHALL refuse a save whose body has a byte that is not valid UTF-8 or 
 
 ### Requirement: Limit the upstream host
 
-The server SHALL accept an upstream host only when it is an IP address that an allowed range opens, or a DNS name of at most 253 characters with labels of 1 to 63 letters, digits and hyphens that do not start or end with a hyphen. One trailing dot is allowed. The server SHALL accept an upstream URL of at most 2048 bytes. The field error SHALL NOT repeat the value.
+The server SHALL accept an upstream host only when it is an IP address that an allowed range opens, or a DNS name of at most 253 characters with labels of 1 to 63 letters, digits and hyphens that do not start or end with a hyphen. One trailing dot is allowed. The server SHALL refuse a DNS name whose last label is a number in decimal or with a 0x prefix, because a resolver can read it as an IPv4 address. The server SHALL accept a port only from 1 to 65535. The server SHALL accept an upstream URL of at most 2048 bytes. The field error SHALL NOT repeat the value.
 
 #### Scenario: Host that is not a DNS name
-- **WHEN** a save holds a host with an underscore, an empty label, a label over 63 characters or more than 253 characters
+- **WHEN** a save holds a host with an underscore, an empty label, a label over 63 characters, more than 253 characters or a last label that is a number, or a port outside 1 to 65535
 - **THEN** the server answers 400 with a field error for `upstreamProxy` and changes nothing
 
 ### Requirement: Audit a refused save
