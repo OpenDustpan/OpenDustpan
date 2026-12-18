@@ -21,4 +21,4 @@ No ADR applies. The change touches the text of one archived task only.
 
 ## Open questions
 
-none. Considered: "Does the e2e step run in CI?" Answered by the CI artifact above.
+Open questions: none. Considered: "Does the e2e step run in CI?" Answered by the CI artifact above.
