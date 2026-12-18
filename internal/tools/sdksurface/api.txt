@@ -4539,6 +4539,7 @@ func pkg/launcher.CopyBinary(src string, dest string) error
 func pkg/launcher.DeliveryFor(t pkg/launcher.Tool) (pkg/launcher.Delivery, error)
 func pkg/launcher.DispositionFor(c pkg/launcher.ExitCode) pkg/launcher.Disposition
 func pkg/launcher.GitConfig(helper string) ([]byte, error)
+func pkg/launcher.HelpRequested(argv []string) bool
 func pkg/launcher.NewMasker(out pkg/launcher.Emit) *pkg/launcher.StreamMasker
 func pkg/launcher.OpenTofuAnswer(host string, serverURL string, token string) ([]byte, error)
 func pkg/launcher.OpenTofuConfig() []byte
@@ -4546,6 +4547,7 @@ func pkg/launcher.Parse(argv []string) (pkg/launcher.Args, error)
 func pkg/launcher.ParseProxyFlags(rest []string) (string, pkg/tlspolicy.Policy, error)
 func pkg/launcher.PulumiCredentials(serverURL string, token string) ([]byte, error)
 func pkg/launcher.ReadHandoff(f *os.File) (string, error)
+func pkg/launcher.Usage() string
 func pkg/launcher.ValidHandoffToken(s string) bool
 func pkg/launcher/helper.Run(ctx context.Context, c *pkg/launcher/helper.Call) error
 func pkg/launcher/helper.UnixDialer(ctx context.Context, path string) (net.Conn, error)
