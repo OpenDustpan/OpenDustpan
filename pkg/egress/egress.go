@@ -24,6 +24,8 @@ import (
 const (
 	http  = "http"
 	https = "https"
+	// localhost is the name that never passes as a host.
+	localhost = "localhost"
 )
 
 // ipv4MappedBits is the length of the prefix of an IPv4-mapped IPv6 address.
@@ -370,7 +372,7 @@ func (r Rules) allowed(a netip.Addr) bool {
 
 func (r Rules) checkHost(host string) error {
 	host = strings.TrimSuffix(strings.ToLower(host), ".")
-	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+	if host == localhost || strings.HasSuffix(host, "."+localhost) {
 		return fmt.Errorf("%w: the host is localhost", ErrRefused)
 	}
 
@@ -689,7 +691,7 @@ func hostURLAllowed(u *url.URL, host string, a Allowlist) error {
 	// A name that no resolver may read as a host name never passes, also when
 	// an entry of the allowlist names it. Defense in depth: the check of the
 	// resolved addresses refuses the loopback address too.
-	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+	if host == localhost || strings.HasSuffix(host, "."+localhost) {
 		return fmt.Errorf("%w: the host is localhost", ErrRefused)
 	}
 

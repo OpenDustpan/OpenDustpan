@@ -434,6 +434,8 @@ const pkg/egress.DefaultPort untyped int = 443
 const pkg/egress.HTTPOrHTTPS pkg/egress.Scheme = 1
 const pkg/egress.HTTPSOnly pkg/egress.Scheme = 0
 const pkg/egress.MaxBodyBytes untyped int = 4194304
+const pkg/egress.MaxProviderNetworkNamespaces untyped int = 32
+const pkg/egress.MaxProviderNetworks untyped int = 64
 const pkg/egress.MaxRedirects untyped int = 3
 const pkg/egress.MaxURLBytes untyped int = 2048
 const pkg/egress.MinAllowedBits4 untyped int = 8
@@ -4287,11 +4289,14 @@ func pkg/egress.CheckDialAddr(a pkg/egress.Allowlist, publicOnly pkg/egress.Publ
 func pkg/egress.CheckModelAddrs(rawURL string, addrs []net/netip.Addr, a pkg/egress.Allowlist, publicOnly pkg/egress.PublicOnly) error
 func pkg/egress.CheckModelURL(rawURL string, a pkg/egress.Allowlist, publicOnly pkg/egress.PublicOnly) error
 func pkg/egress.CheckPort(raw string, p pkg/egress.Ports) error
+func pkg/egress.CheckProviderDial(networks string, ns pkg/namespace.ID, host string, network string, address string) error
+func pkg/egress.CheckProviderNetworks(value string) error
 func pkg/egress.CheckRedirect(from *net/url.URL, to *net/url.URL, r pkg/egress.Redirects, s pkg/egress.Scheme) error
 func pkg/egress.CheckURL(raw string, s pkg/egress.Scheme) error
 func pkg/egress.NewPorts(extra ...int) (pkg/egress.Ports, error)
 func pkg/egress.ParseAllowedRanges(list []string) ([]net/netip.Prefix, error)
 func pkg/egress.ParseRanges(list []string) ([]net/netip.Prefix, error)
+func pkg/egress.ProviderNetworksWiden(old string, next string) bool
 func pkg/egress/plainconn.PlainAllowed(ctx context.Context, read pkg/egress/plainconn.PlainRead) bool
 func pkg/egress/plainconn.SettingDeclarations() []pkg/setting.Declaration
 func pkg/firstadmin.CheckPrincipal(p pkg/principal.Principal, tempAdmin bool) error
@@ -7898,6 +7903,7 @@ var pkg/dustpan.ErrStoreSchemaDiverged error
 var pkg/dustpan.ErrStoreServerVersion error
 var pkg/dustpan.ErrStoreTransportFallback error
 var pkg/dustpan.ErrUnknownComponent error
+var pkg/egress.ErrProviderNetwork error
 var pkg/egress.ErrRange error
 var pkg/egress.ErrRangeTooWide error
 var pkg/egress.ErrRefused error
