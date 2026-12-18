@@ -45,7 +45,9 @@ Add `docs/rfc/0146-the-stored-form-of-a-notification-filter.md` with status
 
 ## Open questions
 
-none for this change. Considered: (1) the form itself: open, and recorded as
+none
+
+The questions below apply to this change only. Considered: (1) the form itself: open, and recorded as
 the open questions of the RFC, which the owner decides; (2) a code change for
 the scope: not necessary, the scope is the namespace ID on main; (3) the RFC
 number: 146 is free on main and in the open pull requests.
