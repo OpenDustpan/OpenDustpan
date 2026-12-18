@@ -2093,6 +2093,43 @@ func TestListAgentPrincipalsNeedsTheAction(t *testing.T) {
 	}
 }
 
+// TestListAgentPrincipalsHidesCeilingGrantsWithoutReadAccess proves that the
+// principal list of the kind agent answers a ceiling grant only to a caller
+// that holds the read action of the access of its object. A caller with
+// server:read-principals and without server:read-access gets the record with
+// no ceiling grant. Remove the read check of the ceiling grants and the test
+// fails.
+func TestListAgentPrincipalsHidesCeilingGrantsWithoutReadAccess(t *testing.T) {
+	t.Parallel()
+
+	handler, st := newServiceBackedHandlerOf(
+		t, tokenAuthenticator{}, selectiveAuthorizer{
+			deny: map[identity.Action]bool{identity.ActionServerReadAccess: true},
+		},
+	)
+	seedAgentRecord(t, st)
+
+	var agents struct {
+		Principals []agentDoc `json:"principals"`
+		Total      int64      `json:"total"`
+	}
+
+	mustCall(t, handler, apiCall{http.MethodGet, "/api/server/principals?kind=agent", "", http.StatusOK}, &agents)
+
+	if agents.Total != 1 || len(agents.Principals) != 1 {
+		t.Fatalf("the list of the kind agent = %+v, want one record", agents)
+	}
+
+	got := agents.Principals[0]
+	if got.Subject != "dusty" || len(got.Sponsors) != 1 {
+		t.Fatalf("the agent record = %+v, want dusty with its sponsor", got)
+	}
+
+	if len(got.CeilingGrants) != 0 {
+		t.Fatalf("ceiling grants = %+v, want none without server:read-access", got.CeilingGrants)
+	}
+}
+
 // seedAgentRecord stores the Dusty record that the model connect request
 // makes: the principal, its sponsor and its ceiling grant on the
 // installation.

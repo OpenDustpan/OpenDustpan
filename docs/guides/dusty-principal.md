@@ -40,7 +40,7 @@ A page holds `principals`, `nextCursor` and `total`. Each principal of the kind
 | --- | --- |
 | `sponsors` | The stable IDs of the persons that answer for the agent. Dusty has 1 to 5 sponsors. |
 | `creator` | The stable ID of the person that made the record. |
-| `ceilingGrants` | The stored grants of the agent, with `id`, `subject`, `role`, `object`, `createdAt` and `createdBy`. |
+| `ceilingGrants` | The stored grants of the agent that you may read, with `id`, `subject`, `role`, `object`, `createdAt` and `createdBy`. |
 
 The `object` of a grant is `@server` for the installation, and the name of the
 namespace for a grant on a namespace. The role `agent-tools-read` holds the
@@ -68,7 +68,10 @@ Dusty.
 
 ## Read the grants
 
-The `ceilingGrants` field holds the grants of Dusty. To read the grants of the
+The `ceilingGrants` field holds the grants of Dusty that you may read. A grant
+on the installation needs `server:read-access` on the installation. A grant on
+a namespace needs `namespace:read-access` on that namespace. Without the
+action, the record has no row for that grant. To read the grants of the
 installation, use the grant list:
 
 ```sh

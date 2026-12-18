@@ -31,21 +31,6 @@ import (
 
 const agentChecksURL = "DUSTPAN_TEST_POSTGRES_URL"
 
-func agentChecksOpen(t *testing.T) *Store {
-	t.Helper()
-	base := os.Getenv(agentChecksURL)
-	if base == "" {
-		t.Skipf("set %s to run the PostgreSQL agent checks", agentChecksURL)
-	}
-	st, err := Open(t.Context(), base)
-	if err != nil {
-		t.Fatalf("open store: %v", err)
-	}
-	t.Cleanup(st.Close)
-
-	return st
-}
-
 // agentChecksIsolated opens a store in a fresh schema of the test
 // database, so a row of one test cannot reach another test.
 func agentChecksIsolated(t *testing.T) *Store {
@@ -176,7 +161,7 @@ func TestCheckAgentWriteRejectsSponsorOfAnotherRecord(t *testing.T) {
 func TestCheckStagedAgentRecordsWithoutPrincipal(t *testing.T) {
 	t.Parallel()
 
-	st := agentChecksOpen(t)
+	st := agentChecksIsolated(t)
 	ctx := t.Context()
 
 	staging := "restore_stage_agentchecks"
@@ -473,7 +458,7 @@ func TestCheckGrantFenceRefusesAStaleFence(t *testing.T) {
 func TestConnectModelRefusesAZeroWrite(t *testing.T) {
 	t.Parallel()
 
-	st := agentChecksOpen(t)
+	st := agentChecksIsolated(t)
 
 	if err := st.ConnectModel(t.Context(), agent.ConnectWrite{}); !errors.Is(err, principal.ErrInvalid) {
 		t.Fatalf("ConnectModel of a zero write = %v, want ErrInvalid", err)
