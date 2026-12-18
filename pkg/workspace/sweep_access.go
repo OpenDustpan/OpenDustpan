@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"strings"
 
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -46,10 +45,15 @@ func (a SweepAccess) check(what string) error {
 	return nil
 }
 
+// errBlobSweepRefused marks the error of a blob sweep that the authorizer
+// refused, so that a caller does not ask again in the same run.
+var errBlobSweepRefused = errors.New("blob sweep refused")
+
 // authorizeBlobSweep asks the authorizer whether the principal of the blob
 // sweep may sweep the blobs of the installation. A denial, and an error of the
 // authorizer, both stop the sweep: it fails closed. A denied sweep writes an
-// audit entry with the outcome denied that names the principal.
+// audit entry with the outcome denied that names the principal. A failed write
+// of that entry is returned with the refusal, so the caller sees both.
 func (s *Service) authorizeBlobSweep(ctx context.Context) error {
 	err := s.blobSweep.Authorizer.Authorize(
 		ctx, s.blobSweep.Principal, identity.ActionServerSweepBlobs, identity.ServerObject(),
@@ -58,22 +62,26 @@ func (s *Service) authorizeBlobSweep(ctx context.Context) error {
 		return nil
 	}
 
-	s.recordBlobSweepDenied(ctx, err)
+	refused := fmt.Errorf("sweep state content: %w: %w", errBlobSweepRefused, err)
 
-	return fmt.Errorf("sweep unreferenced state content: %w", err)
+	if writeErr := s.recordBlobSweepDenied(ctx, err); writeErr != nil {
+		return errors.Join(refused, writeErr)
+	}
+
+	return refused
 }
 
-// recordBlobSweepDenied appends the audit entry of a denied blob sweep. A
-// failure to append is logged and does not change the denial: the sweep stays
-// denied. The reason names a missing grant only when the authorizer denied the
-// sweep. An authorizer that could not decide gets its own reason.
-func (s *Service) recordBlobSweepDenied(ctx context.Context, cause error) {
+// recordBlobSweepDenied appends the audit entry of a denied blob sweep. It
+// returns a failure to append. The sweep stays denied in both cases. The reason
+// names a missing grant only when the authorizer denied the sweep. An
+// authorizer that could not decide gets its own reason.
+func (s *Service) recordBlobSweepDenied(ctx context.Context, cause error) error {
 	// The entry must reach the log also when the caller canceled the request.
 	ctx = context.WithoutCancel(ctx)
 
-	reason := "sweep of unreferenced state content denied: no grant of " + string(identity.ActionServerSweepBlobs)
+	reason := "sweep of state content denied: no grant of " + string(identity.ActionServerSweepBlobs)
 	if !errors.Is(cause, identity.ErrDenied) {
-		reason = "sweep of unreferenced state content denied: the authorizer could not decide"
+		reason = "sweep of state content denied: the authorizer could not decide"
 	}
 
 	entry := audit.Entry{
@@ -87,7 +95,8 @@ func (s *Service) recordBlobSweepDenied(ctx context.Context, cause error) {
 	}
 
 	if _, err := s.blobSweep.Audit.AppendServer(ctx, entry); err != nil {
-		s.logger.WarnContext(ctx, "append the audit entry of a denied blob sweep",
-			slog.String("principal", s.blobSweep.Principal.Subject), slog.String("error", err.Error()))
+		return fmt.Errorf("blob sweep: write the denial entry: %w", err)
 	}
+
+	return nil
 }

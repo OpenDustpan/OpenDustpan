@@ -150,6 +150,10 @@ of the following eight principals one grant on `@server`:
 - `housekeeping:temp-admin-expiry`
 - `housekeeping:token-sweep`
 
+`housekeeping:history-retention` holds a grant in each namespace, but the
+server does not run the retention of history yet. The end of a retention
+period does not redact a history item, and this principal makes no change.
+
 The access review shows the install time and the creator of each grant.
 `@server` means the server itself. It appears as the creator in the access
 review and as the subject of each of the eight audit entries. The server

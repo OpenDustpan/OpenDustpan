@@ -179,6 +179,25 @@ func newReconcileRig(
 ) (*entryStore, *job.Reconciler) {
 	t.Helper()
 
+	return newReconcileRigOver(t, p, authz, rigInput{ns: ns, denyErr: denyErr, namespaces: acmeNamespaces{}})
+}
+
+// rigInput is the namespace, the error of the denial write and the namespace
+// reader of newReconcileRigOver.
+type rigInput struct {
+	ns         string
+	denyErr    error
+	namespaces job.NamespaceReader
+}
+
+// newReconcileRigOver is newReconcileRig with the namespace reader of in.
+func newReconcileRigOver(
+	t *testing.T, p identity.Principal, authz identity.Authorizer, in rigInput,
+) (*entryStore, *job.Reconciler) {
+	t.Helper()
+
+	ns, denyErr := in.ns, in.denyErr
+
 	unit, err := identity.UnitObject("opentofu", namespace.Name(ns), "network")
 	if err != nil {
 		t.Fatalf("unit object: %v", err)
@@ -193,7 +212,7 @@ func newReconcileRig(
 
 	r, err := job.NewReconciler(job.ReconcilerConfig{
 		Recheck: noDefaults,
-		Store:   store, Principal: p, Authorizer: authz, Namespaces: acmeNamespaces{},
+		Store:   store, Principal: p, Authorizer: authz, Namespaces: in.namespaces,
 		QueueTimeout: 0, DispatchTimeout: 0, StateTimeout: 0, MaxPlanAge: 0,
 		Approvers: gate.ApproverPolicy{Production: false, IsDev: nil}, FreshGuard: freshstep.Guard{},
 		Batch: 0, Now: nil, Log: nil,

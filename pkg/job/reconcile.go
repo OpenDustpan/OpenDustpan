@@ -649,9 +649,13 @@ func (run *reconcileRun) denyReconcile(ctx context.Context, j *Job, cause error)
 
 	fence, err := run.fence(ctx, j.Spec.Unit.Namespace())
 	if err != nil {
-		run.skip(j, err)
+		// The denial entry needs the fence of the namespace. With no fence
+		// there is no entry, so the refusal is returned with the read error
+		// and is not a silent skip.
+		run.r.cfg.Log.WarnContext(ctx, "job reconcile could not read the fence of a denial entry",
+			slog.String("job", string(j.ID)), slog.String("error", err.Error()))
 
-		return nil
+		return errors.Join(cause, fmt.Errorf("job reconcile: read the fence of the denial entry: %w", err))
 	}
 
 	denial := run.entry(j, identity.ActionJobReconcile,

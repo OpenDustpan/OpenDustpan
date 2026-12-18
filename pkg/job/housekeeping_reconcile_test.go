@@ -1,6 +1,7 @@
 package job_test
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -8,6 +9,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
 
@@ -50,6 +52,44 @@ func TestReconcileHoldsNoStartAction(t *testing.T) {
 	t.Run("the grant of another purpose", checkOtherPurposeReconcile)
 	t.Run("an authorizer that fails", checkFailingAuthorizerReconcile)
 	t.Run("a denial entry that cannot be written", checkFailedDenialEntryReconcile)
+	t.Run("a fence that cannot be read for the denial entry", checkFailedDenialFenceReconcile)
+}
+
+// errFenceGone is the failure of a namespace reader that cannot read the fence.
+var errFenceGone = errors.New("namespace store is gone")
+
+// goneNamespaces is a job.NamespaceReader whose every read fails.
+type goneNamespaces struct{}
+
+func (goneNamespaces) GetNamespace(context.Context, namespace.Name) (namespace.Namespace, error) {
+	return namespace.Namespace{}, errFenceGone
+}
+
+// checkFailedDenialFenceReconcile checks that a refused change whose denial
+// entry cannot get the fence of its namespace is not a silent refusal:
+// Reconcile returns the read error with the refusal, and changes no job.
+// Layer: the reconcile. Restore the skip of denyReconcile and this case fails.
+func checkFailedDenialFenceReconcile(t *testing.T) {
+	t.Parallel()
+
+	reconciler := principal.Housekeeping(reconcilePurpose())
+
+	for name, authz := range map[string]identity.Authorizer{
+		"an authorizer that fails":  failingAuthorizer{},
+		"an authorizer that denies": denyingAuthorizer{},
+	} {
+		in := rigInput{ns: "acme", denyErr: nil, namespaces: goneNamespaces{}}
+		store, r := newReconcileRigOver(t, reconciler, authz, in)
+
+		_, err := r.Reconcile(t.Context())
+		if !errors.Is(err, errFenceGone) || !errors.Is(err, identity.ErrDenied) {
+			t.Errorf("%s: Reconcile = %v, want the refusal with the error of the fence read", name, err)
+		}
+
+		if got := store.changes(); got != 0 {
+			t.Errorf("%s: changes = %d, want none", name, got)
+		}
+	}
 }
 
 // checkFailedDenialEntryReconcile checks that a refused change whose denial
