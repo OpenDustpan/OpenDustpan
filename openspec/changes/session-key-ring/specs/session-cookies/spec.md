@@ -28,6 +28,10 @@ The server SHALL keep each session key version random, wrapped by the key-encryp
 - **WHEN** two replicas share one store and one of them adds a version
 - **THEN** each replica opens the cookies of the other, and neither seals with the new version before its `SealsFrom`
 
+#### Scenario: Two replicas add at the same time
+- **WHEN** two replicas add a version at the same time
+- **THEN** both versions are stored, each replica names the one created last as the newest, and the other one seals at most until the newest seals
+
 #### Scenario: Retire all
 - **WHEN** an administrator with `server:manage-sign-in`, a reason and the fresh step that the policy requires rotates with `retireAll`
 - **THEN** each earlier version retires, the server writes `session:keys-rotated` and `session:key-retired` with the cause `retire-all`, and each cookie and each purpose key that names an earlier version fails within one reload interval
@@ -70,7 +74,7 @@ The ring SHALL give, for a declared purpose, a signing key from the version that
 
 #### Scenario: Seal-to-retire gap
 - **WHEN** a consumer reads `SealToRetire` of the port
-- **THEN** it gets 7 days (`session.MaxLengthBound`), the same value as `rotation.sealToRetireSeconds` of `GET /api/server/session-keys`
+- **THEN** it gets 7 days (`session.MaxLengthBound`), the same value as `rotation.sealToRetireSeconds` of `GET /api/dustpan/v1/session-keys`
 
 #### Scenario: Zero purpose
 - **WHEN** a caller asks for a key with the zero `Purpose`
@@ -122,10 +126,10 @@ A version that the next version superseded SHALL retire after the longest maximu
 
 ### Requirement: The API shows the ring and its effective rotation values
 
-`GET /api/server/session-keys` SHALL show, to a holder of `server:manage-sign-in`, each version that is not retired with its key ID, state and times, the effective rotation values of the API contract in `design.md`, and the declared purpose labels. No answer SHALL hold a key, a wrapped key or a wrapper ID.
+`GET /api/dustpan/v1/session-keys` SHALL show, to a holder of `server:manage-sign-in`, each version that is not retired with its key ID, state and times, the effective rotation values of the API contract in `design.md`, and the declared purpose labels. No answer SHALL hold a key, a wrapped key or a wrapper ID.
 
 #### Scenario: Read the ring
-- **WHEN** a holder of `server:manage-sign-in` reads `GET /api/server/session-keys`
+- **WHEN** a holder of `server:manage-sign-in` reads `GET /api/dustpan/v1/session-keys`
 - **THEN** the answer is 200 with the versions, `rotation.periodDays` 30 with `periodLayer` `default` on a new installation, and the purpose `opendustpan plugin-download-url v1`
 
 #### Scenario: Read without the action

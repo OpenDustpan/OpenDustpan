@@ -28,6 +28,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/session"
+	"opendustpan.org/opendustpan/pkg/session/sessiontest"
 	"opendustpan.org/opendustpan/pkg/setting"
 )
 
@@ -383,6 +384,38 @@ func coverageSessionPolicies(tb testing.TB) *session.Policies {
 	}
 
 	return svc
+}
+
+// coverageSessionKeys returns a session key ring over a store in memory, so
+// that the route table mounts the session key routes.
+func coverageSessionKeys(tb testing.TB) *session.Ring {
+	tb.Helper()
+
+	t, ok := tb.(*testing.T)
+	if !ok {
+		tb.Fatal("the session key ring of the coverage needs a *testing.T")
+	}
+
+	return sessiontest.NewRingHarness(t).Ring
+}
+
+// sessionKeyAllowEntries returns the session key routes. No CLI reads or
+// rotates the ring. The steps of TestSessionKeys call them through the real
+// binary.
+func sessionKeyAllowEntries() []AllowEntry {
+	reason := "Operator route: no CLI reads or rotates the session key ring. " +
+		"The harness step calls it through the real binary and checks the answer."
+
+	return []AllowEntry{
+		{
+			Method: http.MethodGet, Path: "/api/dustpan/v1/session-keys", CoveringTest: "TestSessionKeys",
+			Reason: reason,
+		},
+		{
+			Method: http.MethodPost, Path: "/api/dustpan/v1/session-keys/rotate", CoveringTest: "TestSessionKeys",
+			Reason: reason,
+		},
+	}
 }
 
 // devCoveringTest names the test that proves the routes of the dev command

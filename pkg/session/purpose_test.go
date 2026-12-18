@@ -2,6 +2,9 @@ package session_test
 
 import (
 	"bytes"
+	"crypto/hkdf"
+	"crypto/hmac"
+	"crypto/sha256"
 	"fmt"
 	"strings"
 	"testing"
@@ -121,4 +124,46 @@ func TestPurposeKey(t *testing.T) {
 			t.Fatalf("LogValue = %s", s.LogValue())
 		}
 	})
+}
+
+// TestPurposeKeyDerivation recomputes the key and the MAC of a purpose from
+// the stored version, as the format says: HKDF-SHA-256 of the version with the
+// label as the info and no salt, and an HMAC-SHA-256 over the label, a zero
+// byte, the key ID, a zero byte and the payload. Each part fails alone when
+// the code leaves it out.
+func TestPurposeKeyDerivation(t *testing.T) {
+	t.Parallel()
+
+	h := sessiontest.NewRingHarness(t)
+	payload := []byte("plugin/resource-aws/6.0.0/linux-amd64")
+
+	k, err := h.Ring.PurposeKeys().SigningKey(t.Context(), session.PurposePluginDownloadURL)
+	ok(t, err)
+
+	w := h.Store.Raw()[0]
+
+	version, err := h.Wrapper.Unwrap(t.Context(), w.Ciphertext, []byte("session-key\x00"+w.ID))
+	ok(t, err)
+
+	key, err := hkdf.Key(sha256.New, version, nil, session.PurposePluginDownloadURL.String(), 32)
+	ok(t, err)
+
+	m := hmac.New(sha256.New, key)
+	m.Write([]byte(session.PurposePluginDownloadURL.String() + "\x00" + k.KeyID() + "\x00"))
+	m.Write(payload)
+
+	if !bytes.Equal(k.MAC(payload), m.Sum(nil)) {
+		t.Fatal("the MAC is not HMAC-SHA-256(HKDF(version, label), label 0 key ID 0 payload)")
+	}
+}
+
+// TestPurposeLabelForm proves that the check of the form of a label refuses
+// a label outside it, with no other check in the way.
+func TestPurposeLabelForm(t *testing.T) {
+	t.Parallel()
+
+	h := sessiontest.NewRingHarness(t)
+
+	_, err := h.Ring.PurposeKeys().SigningKey(t.Context(), session.PurposeBadLabel)
+	is(t, err, session.ErrInvalid)
 }

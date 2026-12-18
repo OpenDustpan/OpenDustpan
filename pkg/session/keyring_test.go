@@ -719,3 +719,22 @@ func ringStartEachNilFieldIsInvalid(t *testing.T) {
 		}
 	}
 }
+
+// TestRotateReason proves that the ring alone refuses a rotation with no
+// reason, a blank reason, a reason over 500 characters or one with a hidden
+// character, and adds no version.
+func TestRotateReason(t *testing.T) {
+	t.Parallel()
+
+	h := sessiontest.NewRingHarness(t)
+
+	for _, reason := range []string{"", "   ", strings.Repeat("r", session.MaxRotationReason+1), "a\u200bb"} {
+		_, err := h.Ring.Rotate(t.Context(), session.RotateRequest{Reason: reason, RetireAll: true},
+			sessiontest.AdminEntry(h.Clock.Now()))
+		is(t, err, session.ErrInvalid)
+	}
+
+	if got := len(h.Store.Raw()); got != 1 {
+		t.Fatalf("stored versions = %d after refused rotations, want 1", got)
+	}
+}

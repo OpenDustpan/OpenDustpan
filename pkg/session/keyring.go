@@ -636,9 +636,9 @@ func (r *Ring) unwrap(ctx context.Context, w *WrappedKey) (*ringKey, error) {
 
 	key, err := r.wrapper.Unwrap(ctx, w.Ciphertext, wrapAAD(w.ID))
 	if err != nil || len(key) != keyBytes {
-		return nil, fmt.Errorf("%w: session key %s does not unwrap with key-encryption key %s: "+
-			"start the server with the key-encryption key that wrapped it",
-			ErrKeyUnwrap, w.ID, safeWrapperID(w.WrapperID))
+		return nil, fmt.Errorf("session key %s does not unwrap with key-encryption key %s: "+
+			"start the server with the key-encryption key that wrapped it: %w",
+			w.ID, safeWrapperID(w.WrapperID), ErrKeyUnwrap)
 	}
 
 	block, err := aes.NewCipher(key)

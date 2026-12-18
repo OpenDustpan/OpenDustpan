@@ -5,3 +5,9 @@ package session
 //
 //nolint:gochecknoglobals // A declared purpose of the tests.
 var PurposeTestOnly = Purpose{label: "opendustpan test-only v1"}
+
+// PurposeBadLabel is a purpose whose label is outside the form, so that a
+// test reaches the check of the form alone.
+//
+//nolint:gochecknoglobals // A declared purpose of the tests.
+var PurposeBadLabel = Purpose{label: "OpenDustpan Bad Label"}

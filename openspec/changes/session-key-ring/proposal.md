@@ -22,11 +22,11 @@ The path after this change:
 
 1. The server starts and finds no ring. It makes the first version, which seals at once, and writes `session:key-added` with the cause `first-start`.
    - Error: a stored version does not unwrap. The server does not start. The log line names the key ID and the wrapper ID, never the key: `session key sk-… does not unwrap with key-encryption key <wrapper ID>: start the server with the key-encryption key that wrapped it`. The docs page `docs/guides/session-keys.md` has the steps. No command repairs it: the operator gives the right key, or runs a restore, which makes a new ring.
-2. An administrator reads the ring with `GET /api/server/session-keys`: the key IDs, the times and the state of each version, the effective rotation values and the purpose labels. The answer never holds a key.
+2. An administrator reads the ring with `GET /api/dustpan/v1/session-keys`: the key IDs, the times and the state of each version, the effective rotation values and the purpose labels. The answer never holds a key.
    - Error: `403` with the opaque body `forbidden` and the code `access.denied` when the token does not hold `server:manage-sign-in`, as for each installation route. The audit entry of the denial names the action. `GET /api/dustpan/v1/me/grants` shows which grants the caller holds.
 3. The server rotates each `session.keyRotationDays` days (default 30, from 1 to 30) and when a replica reaches the seal count. A new version seals 5 minutes after its creation. The server retires a superseded version after the longest maximum length of a session plus one reload interval. Each change writes an audit entry.
    - The operator sets a shorter period with `PATCH /api/dustpan/v1/settings` and `{"session.keyRotationDays": 7}`. A value outside 1 to 30 answers `400` with the code `settings.value-invalid` and the message `session.keyRotationDays must be a whole number from 1 to 30`. `GET /api/dustpan/v1/settings` shows the effective value and its layer.
-4. An administrator ends each session and each signed URL at once with `POST /api/server/session-keys/rotate` and `{"retireAll": true, "reason": "…"}`.
+4. An administrator ends each session and each signed URL at once with `POST /api/dustpan/v1/session-keys/rotate` and `{"retireAll": true, "reason": "…"}`.
    - Error: `400` with the NEW code `session.reason-required` and the message `the rotation needs a reason of 1 to 500 characters` when the reason is empty or too long. Error: `403` with the code `mfa.fresh-step-required` from `freshstep.Guard` when the fresh-step policy requires a fresh step; the console then asks for the step, as for each other write that needs it.
 5. A later change signs a URL: it asks the ring for the signing key of its purpose, puts the key ID in the token, and verifies with the key of the key ID in the token.
    - Error: a token with a retired or unknown key ID gives `session.ErrPurposeKeyUnknown`. The consumer answers with its own error code, for example `registry.signature-invalid`.
@@ -77,7 +77,7 @@ Each command ran on main at 7da9559 on 16 Dec 2026.
 - The implementation of `session.Sealer` and `session.StateSealer`: AES-256-GCM with the associated data of ADR 297 decision 9, the in-memory ring, the reload and the seal count. Their conformance suites, filled.
 - The purpose-key derivation: the NEW port `session.PurposeKeys`, the NEW types `session.Purpose` and `session.PurposeKey`, one purpose label (`opendustpan plugin-download-url v1`, the catalog of ADR 420 decision 4), and the NEW conformance suite `sessiontest.RunPurposeKeys`.
 - The rotation (decision 11): each `session.keyRotationDays` days, at the seal count, the retirement of a superseded version, and `retireAll`. The audit entries `session:key-added`, `session:key-retired` and `session:keys-rotated` (ADR 297 decision 21).
-- The NEW routes `GET /api/server/session-keys` and `POST /api/server/session-keys/rotate` of the installation API, with the effective rotation values in the read.
+- The NEW routes `GET /api/dustpan/v1/session-keys` and `POST /api/dustpan/v1/session-keys/rotate` of the installation API, with the effective rotation values in the read.
 
 Not in this change:
 

@@ -5,14 +5,14 @@
 
 Numbered decisions:
 
-1. **The ring goes in `apiserver.Config`.** internal/api/server/server.go `Config` gets the NEW field `SessionKeys *session.Ring`. The routes `GET /api/server/session-keys` and `POST /api/server/session-keys/rotate` read it. A nil ring mounts neither route, as other optional fields of `Config` do. The ring is not a field of `apiserver.SignIn`, because many handlers run with `SignIn` nil, and the session-key routes are installation routes, not sign-in routes. `pkg/dustpan/area_installation.go` sets the field from the ring that `pkg/dustpan` makes at the start (task 2.8). (lead-approved 2026-12-07)
+1. **The ring goes in `apiserver.Config`.** internal/api/server/server.go `Config` gets the NEW field `SessionKeys *session.Ring`. The routes `GET /api/dustpan/v1/session-keys` and `POST /api/dustpan/v1/session-keys/rotate` read it. A nil ring mounts neither route, as other optional fields of `Config` do. The ring is not a field of `apiserver.SignIn`, because many handlers run with `SignIn` nil, and the session-key routes are installation routes, not sign-in routes. `pkg/dustpan/area_installation.go` sets the field from the ring that `pkg/dustpan` makes at the start (task 2.8). (lead-approved 2026-12-07)
 2. **A purpose key comes from one version, with the label as the info.** (ADR 420 decisions 3 and 4) The signing key of a purpose is `hkdf.Key(sha256.New, secret = the version that seals now, salt = nil, info = the purpose label, length = 32)`. The verifying key of a key ID is the same derivation from that version, for each version that is not retired. A seal uses the version itself, never a derived key, so a cookie key and a purpose key are never the same key. The key is never stored: the ring computes it at each call (ADR 420 decision 3.4).
 3. **The purpose is in the MAC input too.** (ADR 420 decision 3.6) A purpose key gives an HMAC-SHA-256 only over `label 0x00 key ID 0x00 payload`. The caller gives only the payload. So a MAC of one purpose fails for another purpose even if one key were shared, and a payload of a token never collides with a seal, whose AEAD tag is over a different associated data.
 4. **The purposes are a closed set.** `session.Purpose` has one unexported field. Only `pkg/session` declares a value, one for each row of the catalog of ADR 420 decision 4 whose parent is a session key version: `PurposePluginDownloadURL` (`opendustpan plugin-download-url v1`). No function makes a `Purpose` from a string, so no label comes from input. The zero `Purpose` is refused with `ErrInvalid`. A test checks that each label matches `^opendustpan [a-z][a-z0-9-]{2,40} v[1-9][0-9]*$` and is not a cookie name, not `dpop-nonce`, and not the label of another purpose. The NEW file `pkg/session/export_test.go` declares a second purpose for the tests only (`opendustpan test-only v1`), so the tests of another purpose of the same parent run with one real purpose. A new use needs a new ADR row first (ADR 420 decision 4).
 5a. **The seal-to-retire gap is readable.** `PurposeKeys.SealToRetire` gives the guaranteed gap from the last signing with a version to its retirement: `MaxLengthBound` (7 days). Design decision 8b makes this a guarantee: a replica signs with a version only while it reloaded the ring within `KeySealDelay`, so it knows each successor before that successor seals. A consumer uses it so that a consumer such as the signer of `pulumi-plugin-signed-url` refuses to start when its validity (360 seconds) is not shorter (ADR 420 decision 5: a normal rotation never ends a valid value early). The read route shows it as `rotation.sealToRetireSeconds` (604800). `rotation.retireAfterSeconds` (604860) is the time from the `SealsFrom` of the successor to the retirement, which is longer by the reload interval.
 5. **The key never leaves `pkg/session`.** `session.PurposeKey` has unexported fields, and no method returns the key bytes. Its `String`, `GoString` and `LogValue` give the purpose label and the key ID only. `Ring` keeps each unwrapped version in an unexported field and gives no method that returns a version. So the only code that reads a version or a purpose key is in `pkg/session`.
 6. **The sealer and the purpose keys refuse before the open.** Each key ID must match `^sk-[a-z0-9]{20}$` (the form of `ident.NewID`), checked by the NEW `session.ValidKeyID`. A key ID outside the form is `ErrCookieMalformed` for a cookie and `ErrInvalid` for a purpose key, and never starts a reload.
-7. **Rotation.** The reload loop of each replica adds a version when the version that seals is older than `session.keyRotationDays` days, or when this replica's seal count of it passes `KeySealCountRotate`. Two replicas that add at the same time both succeed: the newest version is the one with the latest `SealsFrom`, then the greater ID, and the earlier one never seals (its `SealsUntil` is the `SealsFrom` of the next). The first version at an empty start seals at once, with the cause `first-start`. A rotation without `retireAll` makes a version that seals after `KeySealDelay`.
+7. **Rotation.** The reload loop of each replica adds a version when the version that seals is older than `session.keyRotationDays` days, or when this replica's seal count of it passes `KeySealCountRotate`. Two replicas that add at the same time both succeed: the newest version is the one with the latest `CreatedAt`, then the greater ID (decision 12), and the earlier one seals at most until the `SealsFrom` of the newer one (its `SealsUntil`). The first version at an empty start seals at once, with the cause `first-start`. A rotation without `retireAll` makes a version that seals after `KeySealDelay`.
 8. **Retirement.** A version retires when the time since the `SealsFrom` of its successor is more than the longest maximum length of a session that the setting allows (`session.MaxLengthBound`, 7 days, `pkg/session/policy.go:21`), plus the reload interval: 7 days and 60 seconds. The ring stops opening it and stops giving its purpose key at that time in memory, whatever the result of the write, and retries a failed write at each reload. `retireAll` adds a version that seals at once and retires each earlier version in one transaction.
 8a. **A restore ends the ring.** (ADR 420 decisions 3.3 and 5) A restore empties `session_keys` while the server runs (an online restore). At each reload, the ring drops from memory each version that the store does not list, and fails closed: a cookie or a purpose key that names a dropped version gets `ErrCookieKeyUnknown` or `ErrPurposeKeyUnknown`. When the store lists no version, the replica adds one that seals at once and writes `session:key-added` with the cause `restore`. Two replicas that add at the same time both succeed, and decision 7 picks the newest; the other one is superseded and retires by decision 8. So within one reload interval of a restore, no earlier cookie opens, no earlier purpose value verifies, and `SigningKey` names a new key ID. A database restore outside the backup feature brings back an earlier ring, not an empty one; the docs page tells the operator to run `retireAll` then (ADR 297 decision 11).
 8b. **A stale ring fails closed.** The ring records the time of its last successful reload. When that time is more than `KeySealDelay` (5 minutes) ago, each seal, open, `SigningKey` and `VerifyingKey` answers the NEW `ErrRingStale`, and the ring logs it at most once a minute with no key material. A replica that cannot read the store cannot see a retirement or a restore, so it does not keep using what it holds. The bound is `KeySealDelay` because a new version seals at least `KeySealDelay` after its creation (except at `retireAll` and at a restore, which retire each earlier version anyway): a replica that reloaded within that bound knows each successor before it seals, which makes the gap of decision 5a hold.
@@ -22,6 +22,70 @@ Numbered decisions:
     - "A key reaches a log or a response": no exported field, no method that returns bytes, redacted formats (decision 5).
     - "A sealed value verifies as a token, or the reverse": different keys (decision 2), different inputs (decision 3).
     - What stays a check: the key ID form, the length limits, the expiry, the retirement time, the seal count. Each has a removal test (tasks 1.2 to 1.5). golangci-lint `depguard` gets a rule that refuses `crypto/hkdf` outside `pkg/session` and `pkg/secret`, and refuses `golang.org/x/crypto/hkdf` everywhere, so no other package derives a key.
+
+## Decisions made during the implementation
+
+Each decision below follows a recorded rule, or is the one way that works. The
+contract and the tables below show the result.
+
+11. **The routes sit under the prefix of the tool-neutral API.** ADR 210
+    decisions 1, 3 and 5: each tool-neutral route moves under
+    `/api/dustpan/v1/`, no path holds the word "server", and a custom method is
+    a sub-path. So the routes are `GET /api/dustpan/v1/session-keys` and
+    `POST /api/dustpan/v1/session-keys/rotate`, with the operations
+    `getSessionKeys` and `rotateSessionKeys` in the API description. The
+    description refuses a field name that is not camelCase, so the key ID is
+    `keyId` on the wire. The seal counts are `int64` on the wire, because the
+    client generator has no `uint64`. The rotation takes no
+    `Idempotency-Key` (ADR 210 decision 6: the key is optional for each
+    route); a repeated rotation adds one more version and is safe.
+12. **The newest version is the one created last.** Order by `SealsFrom`
+    (decision 7 as first written) cannot hold when `retireAll` runs while a
+    version waits for its `SealsFrom`: the version of `retireAll` seals at
+    once, so it has the earlier `SealsFrom`, and the store then refuses to
+    retire the waiting version as the newest. The ring and the store order by
+    `CreatedAt`, then the ID. A new version gets a `CreatedAt` one
+    millisecond after the latest one that the ring lists when the clock has
+    not moved. The end of the seal of a version is the earliest `SealsFrom` of
+    a newer version, and its retirement is that time plus
+    `KeyRetireAfter`. The index is `session_keys_open (created_at_ms DESC,
+    id DESC) WHERE retired_at_ms IS NULL`.
+13. **An administrator rotation writes `session:keys-rotated` with the add.**
+    `KeyStore.AddKey` appends one entry in its transaction. For a rotation by
+    an administrator that entry is `session:keys-rotated`, with the actor,
+    the reason, `retire-all`, the retired key IDs, the new key ID and the
+    cause `administrator`, in place of a second `session:key-added`.
+    `retireAll` then calls `RetireKeys` with `session:key-retired` and the
+    cause `retire-all`. The port does not change (proposal), so the add and
+    the retirement are two transactions. When the second one fails, the route
+    answers the error and names the step: run the rotation again.
+14. **The setting reader gives the layer too.** `RingConfig.Setting` returns
+    `RotationSetting{Days, Layer}`, so the read of the ring shows the layer.
+    A read that fails, or a value outside 1 to 30, gives the default 30 and a
+    log record. `RingConfig.SealCountLimit` (0 is `KeySealCountRotate`, a
+    larger value is refused) lets the tests reach the seal count. `Ring.Reload`
+    is exported, so a test and `Status` read the ring now.
+15. **Entries that the ring writes by itself** have the subject `server`, the
+    channel `startup` and the kind `change`, as the lock entry of the IP
+    allowlists does.
+16. **The store writes are shared code.** `internal/store/sessionkeystore`
+    holds the checks and the writes of `AddKey` and `RetireKeys`. Each dialect
+    runs them in one transaction; PostgreSQL takes the lock of the scope
+    `@server` first, so two adds never interleave.
+17. **The test purpose lives in `export_internal_test.go`.** The linter
+    `testpackage` refuses a file `export_test.go` in the package itself.
+18. **The suites take a harness.** `RunSealer`, `RunStateSealer` and
+    `RunPurposeKeys` take a factory of `sessiontest.RingHarness` (a ring over
+    `MemKeyStore`, a clock that a case moves, and a planted key for the cases
+    that seal a hostile plaintext in the documented format). `RunKeyStore`
+    takes a `KeyStoreHarness` with a reader of the entries of `@server`.
+19. **The backup proof is a store suite.** `storetest.RunSessionKeyBackup`
+    runs a real backup and restore on each SQL adapter: no backup file holds a
+    key ID, a wrapped key or a wrapper ID, and the restore leaves the ring
+    empty. `TestBackupHoldsNoSessionKey` checks the table lists.
+20. **The two-server e2e step is a step of the high-availability suite**
+    (`1a session keys`, `make e2e-ha`), which runs several instances on one
+    database. `TestSessionKeys` runs the other steps against the real binary.
 
 ## Contract
 
@@ -77,11 +141,12 @@ type PurposeKeys interface {
 type Ring struct{ /* unexported */ }
 
 type RingConfig struct {
-	Store   KeyStore
-	Wrapper secret.Wrapper
-	Clock   func() time.Time
-	Setting func(ctx context.Context) (int, error)    // session.keyRotationDays
-	Logger  *slog.Logger
+	Store          KeyStore
+	Wrapper        secret.Wrapper
+	Clock          func() time.Time
+	Setting        func(ctx context.Context) (RotationSetting, error) // session.keyRotationDays and its layer
+	Logger         *slog.Logger
+	SealCountLimit uint64 // 0 is KeySealCountRotate
 }
 
 // NewRing loads the ring, makes the first version when none exists, and
@@ -93,11 +158,17 @@ func (r *Ring) Sealer() Sealer
 func (r *Ring) StateSealer() StateSealer
 func (r *Ring) PurposeKeys() PurposeKeys
 func (r *Ring) Run(ctx context.Context) error // the reload loop; returns on ctx done
+func (r *Ring) Reload(ctx context.Context) error // one reload now
 func (r *Ring) Status(ctx context.Context) (RingStatus, error)
 // Rotate adds a version and writes session:keys-rotated with the reason.
 // ErrInvalid for an empty reason or one over 500 characters.
 // e is the template of the entry: the actor fields of the request.
-func (r *Ring) Rotate(ctx context.Context, retireAll bool, reason string, e audit.Entry) (RingStatus, error)
+func (r *Ring) Rotate(ctx context.Context, req RotateRequest, e audit.Entry) (RingStatus, error)
+
+type RotateRequest struct {
+	Reason    string
+	RetireAll bool
+}
 
 type RingStatus struct {
 	Keys     []KeyStatus // newest first; no key material
@@ -132,13 +203,13 @@ type Rotation struct {
 
 ### API
 
-`GET /api/server/session-keys`. Action `server:manage-sign-in` on the server object. No paging (at most a few versions). No ETag.
+`GET /api/dustpan/v1/session-keys`. Action `server:manage-sign-in` on the server object. No paging (at most a few versions). No ETag.
 
 ```json
 {
   "keys": [
-    {"keyID": "sk-…", "state": "sealing", "createdAt": "<RFC 3339>", "sealsFrom": "<RFC 3339>"},
-    {"keyID": "sk-…", "state": "superseded", "createdAt": "<RFC 3339>", "sealsFrom": "<RFC 3339>",
+    {"keyId": "sk-…", "state": "sealing", "createdAt": "<RFC 3339>", "sealsFrom": "<RFC 3339>"},
+    {"keyId": "sk-…", "state": "superseded", "createdAt": "<RFC 3339>", "sealsFrom": "<RFC 3339>",
      "sealsUntil": "<RFC 3339>", "retiresAt": "<RFC 3339>"}
   ],
   "rotation": {
@@ -155,7 +226,7 @@ type Rotation struct {
 - 200: the body above. A time with no value is absent. Each `…Seconds` field is whole seconds.
 - 401 `auth.unauthenticated`. 403 `access.denied` with the body `forbidden`.
 
-`POST /api/server/session-keys/rotate`. Action `server:manage-sign-in` on the server object. Request: `{"reason": "<1 to 500 characters>", "retireAll": false}`. The strict decoder of `internal/textbody` refuses an unknown field.
+`POST /api/dustpan/v1/session-keys/rotate`. Action `server:manage-sign-in` on the server object. Request: `{"reason": "<1 to 500 characters>", "retireAll": false}`. The strict decoder of `internal/textbody` refuses an unknown field.
 
 - 200: the body of the read, after the rotation.
 - 400 `session.reason-required` (NEW): no reason, or more than 500 characters. 400 `request.body-invalid`: a body that the strict decoder refuses.
@@ -188,7 +259,7 @@ CREATE TABLE session_keys (
     retired_at_ms  INTEGER,
     CHECK (seals_from_ms >= created_at_ms)
 ) STRICT;
-CREATE INDEX session_keys_open ON session_keys (seals_from_ms DESC, id DESC) WHERE retired_at_ms IS NULL;
+CREATE INDEX session_keys_open ON session_keys (created_at_ms DESC, id DESC) WHERE retired_at_ms IS NULL;
 ```
 
 PostgreSQL (`internal/store/postgres/migrations/0168_baseline.sql`): the same columns with `text`, `bytea` and `bigint`, the primary key on `id`, the same check and the same partial index.
