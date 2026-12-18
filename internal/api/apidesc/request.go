@@ -251,6 +251,12 @@ func (m *Reporter) report(mode misuseMode, kind, route, name, fix string) {
 // SessionCookie is the name of the cookie of a console session.
 const SessionCookie = "__Host-dustpan_session"
 
+// AccessCookie is the name of the sealed access cookie of a console session.
+// It carries the time and the kind of the last fresh authentication of the
+// sign-in. The session cookie authenticates the request; this cookie alone
+// authenticates nothing.
+const AccessCookie = "__Host-dustpan_access"
+
 // CSRFHeader is the name of the header that carries the CSRF value of a
 // console session on a request that can change state.
 const CSRFHeader = "X-Dustpan-Csrf"
@@ -283,6 +289,7 @@ var requestHeaders = map[string]string{
 //nolint:gochecknoglobals // A fixed table; Go has no constant maps.
 var requestCookies = map[string]string{
 	SessionCookie: "the security scheme sessionCookie",
+	AccessCookie:  "the security scheme accessCookie",
 }
 
 // RequestHeaders returns a copy of the list of the request headers that a
