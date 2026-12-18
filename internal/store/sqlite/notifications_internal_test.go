@@ -394,8 +394,8 @@ func TestAppendNotificationsKeysTheScopeByID(t *testing.T) {
 // TestNotificationFenceDenialEntryOfAnotherName is the denial-entry test of a
 // fence that names another live namespace: the write of a row of acme with the
 // fence of the namespace other is refused and writes one denial entry, in the
-// scope that the fence names. Remove the fenceIDMismatchError wrap of the
-// name check in checkFenceID and this test fails: "denial entries = 0, want 1".
+// scope that the fence names. Make checkFenceID return the plain refusal for a
+// fence of another ID and this test fails: "denial entries = 0, want 1".
 func TestNotificationFenceDenialEntryOfAnotherName(t *testing.T) {
 	t.Parallel()
 
@@ -658,6 +658,74 @@ func TestNotificationFenceDenialEntryOfAServerWrite(t *testing.T) {
 	if denials != 1 {
 		t.Fatalf("denial entries = %d, want 1", denials)
 	}
+}
+
+// TestNotificationFenceDenialEntryOfAStaleName is the denial-entry test of a
+// fence whose namespace has the ID of the scope, while the scope of the write
+// carries another name: an append to the outbox of acme with a scope of the ID
+// of acme and the name renamed is refused, stores nothing and writes one
+// denial entry in acme that names the server. Remove the name check of
+// checkFenceID, or make it return the plain refusal, and this test fails.
+func TestNotificationFenceDenialEntryOfAStaleName(t *testing.T) {
+	t.Parallel()
+
+	s := openInternalTemplated(t)
+
+	acme := denialNamespace(namespace.NewID(), "acme")
+	if err := s.CreateNamespace(t.Context(), acme); err != nil {
+		t.Fatalf("create the namespace: %v", err)
+	}
+
+	stale := notify.NewNamespaceScope(acme.ID, "renamed")
+	n := notify.Notification{
+		ID: "ntf-1", Type: notify.JobFailed, Scope: stale, Object: "o", ObjectID: "", Subject: "", Agent: "",
+		Severity: notify.SeverityWarning, Summary: "x", Links: nil, Attributes: nil, Recipients: nil,
+		DedupeKey: "k", At: time.UnixMilli(1).UTC(), Sequence: 0,
+	}
+	fence := namespace.Fence{Namespace: acme.Name, FailoverVersion: 1}
+
+	appendErr := s.Notifications().Append(t.Context(), fence, []notify.Notification{n})
+	if !errors.Is(appendErr, notify.ErrInvalid) {
+		t.Fatalf("Append = %v, want ErrInvalid", appendErr)
+	}
+
+	if got := countNotificationsOfScope(t, s, acme.ID.String()); got.in != 0 || got.other != 0 {
+		t.Fatalf("notifications = %d in acme, %d elsewhere, want none", got.in, got.other)
+	}
+
+	if denials := serverFenceDenials(t, s, acme.Name); denials != 1 {
+		t.Fatalf("denial entries = %d, want 1", denials)
+	}
+}
+
+// serverFenceDenials returns the number of denial entries in scope, and fails
+// the test for a denial entry that does not name the server, the store write
+// and the reason of a fence mismatch.
+func serverFenceDenials(t *testing.T, s *Store, scope namespace.Name) int {
+	t.Helper()
+
+	listing, err := s.List(t.Context(), scope, audit.Page{Size: 0, Before: 0})
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+
+	denials := 0
+
+	for i := range listing.Entries {
+		entry := &listing.Entries[i]
+		if entry.Kind != audit.KindSecurity || entry.Outcome != audit.OutcomeDenied {
+			continue
+		}
+
+		denials++
+
+		if entry.Subject != history.ServerSubject || entry.Action != notify.ActionStoreWrite ||
+			entry.Reason != notify.ReasonFenceMismatch {
+			t.Fatalf("denial entry = %+v, want the server, the store write and the reason", entry)
+		}
+	}
+
+	return denials
 }
 
 // denialNamespace returns a namespace with every field set.
