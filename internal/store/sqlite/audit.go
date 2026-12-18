@@ -553,7 +553,7 @@ func (s *Store) CheckEach(ctx context.Context, scopes []namespace.Name) ([]audit
 		}
 
 		for _, ns := range scopes {
-			result, err := checkScope(ctx, q, ns, rec)
+			result, err := checkScope(ctx, q, ns, rec, (*audit.ChainWalk).Finish)
 			if err != nil {
 				return err
 			}
@@ -575,12 +575,16 @@ func (s *Store) CheckEach(ctx context.Context, scopes []namespace.Name) ([]audit
 var errCheckCount = errors.New("the check answered no result")
 
 // checkScope walks the chain of ns in q against the record rec (see
-// audit.ChainWalk), from sequence 1, in pages of audit.CheckPageSize.
+// audit.ChainWalk), from sequence 1, in pages of audit.CheckPageSize. finish
+// decides after the last entry whether the scope ends as it must: the check
+// of a live log uses audit.ChainWalk.Finish, and the check of a restored log
+// uses audit.ChainWalk.FinishRestored.
 func checkScope(
 	ctx context.Context,
 	q *db.Queries,
 	ns namespace.Name,
 	rec audit.ChainRecord,
+	finish func(*audit.ChainWalk) bool,
 ) (audit.CheckResult, error) {
 	lowest, err := q.MinAuditSequence(ctx, ns.String())
 	if err != nil {
@@ -627,7 +631,7 @@ func checkScope(
 		return audit.CheckResult{}, err
 	}
 
-	if bad == 0 && !walk.Finish() {
+	if bad == 0 && !finish(walk) {
 		bad = checked
 	}
 

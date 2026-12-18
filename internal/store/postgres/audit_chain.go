@@ -261,10 +261,18 @@ func lastEntry(ctx context.Context, q *db.Queries, scope namespace.Name) (*audit
 	return &e, nil
 }
 
+// chainReader is the read side of the chain check. *db.Queries reads the
+// live log, and stagedChainReader reads the log of a staging schema.
+type chainReader interface {
+	MinAuditSequence(ctx context.Context, scope string) (int64, error)
+	LastAuditChainStartSequence(ctx context.Context, scope string) (int64, error)
+	ListAuditChainPage(ctx context.Context, arg db.ListAuditChainPageParams) ([]db.AuditEntry, error)
+}
+
 // walkScope calls fn for each entry of scope in q in order of sequence, in
 // pages of audit.CheckPageSize. fn reports a row it refuses, for example an
 // entry with a partial agent block that no validated write could store.
-func walkScope(ctx context.Context, q *db.Queries, scope namespace.Name, fn func(row db.AuditEntry) error) error {
+func walkScope(ctx context.Context, q chainReader, scope namespace.Name, fn func(row db.AuditEntry) error) error {
 	var after int64
 
 	for {
