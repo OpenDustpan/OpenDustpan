@@ -315,3 +315,80 @@ func checkDefaultRefusal(t *testing.T, s *queuedStore, subject string) {
 		t.Fatal("wrong denial")
 	}
 }
+
+func TestReconcileRefusesAJobWithOtherPhases(t *testing.T) {
+	t.Parallel()
+	unit, err := identity.UnitObject("opentofu", "acme", "network")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := new(queuedStore)
+	// The current phase is a plan, which changes nothing, so the recheck
+	// of the defaults does not run for it. The stored phases belong to an
+	// apply, but the spec names a refresh.
+	s.queued = *newFreezeJobOf(unit.WithUnitID("unt-abc"), "", job.OperationApply)
+	s.queued.Spec.Operation = job.OperationRefresh
+	cfg := reconcilerConfig(func(c *job.ReconcilerConfig) {
+		c.Store = defaultsFixture(s)
+		c.Namespaces = acmeNamespaces{}
+		c.Recheck = noDefaults
+		c.Now = freezeTestNow
+	})
+	r, err := job.NewReconciler(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := r.Reconcile(t.Context())
+	if err != nil || res != reconcileResult(0, 1) || s.applied.Load() != 0 {
+		t.Fatalf("other phases: %+v %v", res, err)
+	}
+	checkDefaultRefusal(t, s, cfg.Principal.Subject)
+}
+
+func TestQueuedDefaultsRefusesAnInvalidJob(t *testing.T) {
+	t.Parallel()
+	unit, err := identity.UnitObject("opentofu", "acme", "network")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var d job.Gate
+	d.Name, d.Type, d.Approvals = string(gate.DefaultRequirement()), job.GateApproval, 1
+	if _, changed, err := job.QueuedDefaults(newFreezeJob(unit), []job.Gate{d}); err != nil || !changed {
+		t.Fatalf("valid job: changed %v, error %v", changed, err)
+	}
+	for _, tc := range []struct {
+		name string
+		edit func(*job.Job)
+	}{
+		{"nil", nil},
+		{"awaiting approval", func(j *job.Job) { j.State = job.StateAwaitingApproval }},
+		{"dispatched", func(j *job.Job) { j.State = job.StateDispatched }},
+		{"negative phase", func(j *job.Job) { j.Current = -1 }},
+		{"no phase left", func(j *job.Job) { j.Current = len(j.Phases) }},
+		{"no starter", func(j *job.Job) { j.StartedBy = "" }},
+		{"claimed", func(j *job.Job) { j.Phases[j.Current].Claims = 1 }},
+		{"operation", func(j *job.Job) { j.Phases[j.Current].Operation = "op-abc" }},
+		{"executor", func(j *job.Job) { j.Phases[j.Current].Executor = "run-abc" }},
+		{"other phases", func(j *job.Job) { j.Spec.Operation = job.OperationApply }},
+		{"signed for a new requirement", func(j *job.Job) {
+			var a job.Approval
+			a.Subject = "bo"
+			a.For = []string{d.Name}
+			j.Phases[j.Current].Approvals = []job.Approval{a}
+		}},
+	} {
+		var j *job.Job
+		if tc.edit != nil {
+			j = newFreezeJob(unit)
+			tc.edit(j)
+		}
+		got, changed, err := job.QueuedDefaults(j, []job.Gate{d})
+		if !errors.Is(err, job.ErrInvalid) || changed || got != nil {
+			t.Fatalf("%s: changed %v, error %v", tc.name, changed, err)
+		}
+	}
+	j := newFreezeJobOf(unit, "", job.OperationApply)
+	if _, _, err := job.QueuedDefaults(j, []job.Gate{d}); !errors.Is(err, job.ErrInvalid) {
+		t.Fatalf("plan phase: %v", err)
+	}
+}

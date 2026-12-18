@@ -1022,6 +1022,35 @@ func checkDefaultConflicts(
 			t.Fatalf("%s: got %v, want %v", tc.name, err, tc.want)
 		}
 	}
+	checkDefaultEntries(t, store, queued, g, f)
+}
+
+// checkDefaultEntries sends an audit entry that does not describe the
+// queued job directly to the store. The store refuses it with no change.
+func checkDefaultEntries(t *testing.T, store defaultStore, queued *job.Job, g *job.Gate, f fixture) {
+	t.Helper()
+	e := entry(f.unit, job.ActionUnitRunApply)
+	e.JobID, e.ObjectID, e.Reason = string(queued.ID), f.unit.UnitID(), job.ReasonApprovalDefault
+	for _, tc := range []struct {
+		name string
+		edit func(*audit.Entry)
+	}{
+		{"job", func(x *audit.Entry) { x.JobID = recheckOther }},
+		{"object", func(x *audit.Entry) { x.Object = recheckOther }},
+		{"object ID", func(x *audit.Entry) { x.ObjectID = recheckOther }},
+		{"denied", func(x *audit.Entry) { x.Outcome = audit.OutcomeDenied }},
+		{"no reason", func(x *audit.Entry) { x.Reason = "" }},
+	} {
+		x := e
+		tc.edit(&x)
+		err := store.RequireDefaults(t.Context(), queued, []job.Gate{*g}, f.fence, x)
+		if !errors.Is(err, job.ErrInvalid) {
+			t.Fatalf("entry %s: got %v, want %v", tc.name, err, job.ErrInvalid)
+		}
+	}
+	if err := store.RequireDefaults(t.Context(), nil, []job.Gate{*g}, f.fence, e); !errors.Is(err, job.ErrInvalid) {
+		t.Fatalf("no job: got %v, want %v", err, job.ErrInvalid)
+	}
 }
 
 func testQueuedDefaults(t *testing.T, h Harness) {

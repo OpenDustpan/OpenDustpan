@@ -1287,11 +1287,22 @@ func queuedRecheck(svc services, cfg *settings) (func(context.Context, *job.Job)
 		}
 		recheck = func(ctx context.Context, j *job.Job) (job.Decision, error) {
 			ns, readErr := svc.namespaces.Get(ctx, j.Spec.Unit.Namespace())
-			if readErr != nil || ns.ID == "" || ns.ID != j.NamespaceID || ns.Name != j.Spec.Unit.Namespace() {
+			if readErr != nil || !sameJobNamespace(&ns, j) {
 				return job.Decision{}, job.ErrNotFound
 			}
 			return d.Recheck(ctx, j)
 		}
 	}
 	return recheck, nil
+}
+
+// sameJobNamespace reports whether ns is the namespace that the job j was
+// created in. A namespace that was removed and made again has the same name
+// and a new ID. An empty ID never matches.
+//
+// Defense in depth: the store write of the approval wait checks the
+// namespace ID of the job again under its fence. This check stays so that
+// the defaults of another namespace never decide a dispatch.
+func sameJobNamespace(ns *namespace.Namespace, j *job.Job) bool {
+	return ns.ID != "" && ns.ID == j.NamespaceID && ns.Name == j.Spec.Unit.Namespace()
 }

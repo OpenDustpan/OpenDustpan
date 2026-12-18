@@ -904,6 +904,9 @@ func (m *memDB) RequireDefaults(
 	f namespace.Fence,
 	e audit.Entry,
 ) error {
+	if !defaultEntryOf(q, &e) {
+		return job.ErrInvalid
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := m.checkFence(f); err != nil {
@@ -913,9 +916,7 @@ func (m *memDB) RequireDefaults(
 	if !ok || cur.Spec.Unit.Namespace() != f.Namespace {
 		return job.ErrNotFound
 	}
-	if cur.Version != q.Version || cur.StartedBy != q.StartedBy || cur.Current != q.Current ||
-		cur.NamespaceID != q.NamespaceID ||
-		cur.Spec.Unit != q.Spec.Unit {
+	if staleQueued(cur, q) {
 		return job.ErrConflict
 	}
 	gates, changed, err := job.QueuedDefaults(cur, defaults)
@@ -1621,4 +1622,16 @@ func (m *memDB) appendAudit(stored *job.Job, e []audit.Entry, key string) (job.J
 	m.audit[ns] = append(m.audit[ns], e...)
 
 	return copyJob(stored), true, nil
+}
+
+// defaultEntryOf reports whether e describes the approval wait of q.
+func defaultEntryOf(q *job.Job, e *audit.Entry) bool {
+	return q != nil && e.JobID == string(q.ID) && e.Object == q.Spec.Unit.String() &&
+		e.ObjectID == q.Spec.Unit.UnitID() && e.Outcome == audit.OutcomeSuccess && e.Reason != ""
+}
+
+// staleQueued reports whether the stored job cur changed since the caller read q.
+func staleQueued(cur, q *job.Job) bool {
+	return cur.Version != q.Version || cur.StartedBy != q.StartedBy || cur.Current != q.Current ||
+		cur.NamespaceID != q.NamespaceID || cur.Spec.Unit != q.Spec.Unit
 }

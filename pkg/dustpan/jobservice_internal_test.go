@@ -1761,3 +1761,73 @@ func TestQueuedMembershipRefusesWrongUnit(t *testing.T) {
 		})
 	}
 }
+
+func TestQueuedRecheckRefusesAnotherNamespace(t *testing.T) {
+	t.Parallel()
+	env := artifactWiring(t)
+	unit := seedUnit(t, env.store, env.ns, "opentofu", "network")
+	units := jobUnits{facts: newInventoryFacts(env.cfg)}
+	live, err := units.Unit(t.Context(), unit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recheck, err := queuedRecheck(env.svc, env.cfg)
+	if err != nil || recheck == nil {
+		t.Fatalf("queuedRecheck: %v", err)
+	}
+	var logRef job.LogRef
+	j := artifactRouteJobValue(t, env.ns.Name, logRef)
+	j.Spec.Operation = job.OperationApply
+	j.Spec.Unit = live
+	j.NamespaceID = env.ns.ID
+	if _, err = recheck(t.Context(), &j); err != nil {
+		t.Fatalf("same namespace: %v", err)
+	}
+	// A namespace that was removed and made again has the same name and a
+	// new ID. The defaults of the new namespace do not apply to the job.
+	j.NamespaceID = "nsp-other"
+	if _, err = recheck(t.Context(), &j); !errors.Is(err, job.ErrNotFound) {
+		t.Fatalf("other namespace ID: %v", err)
+	}
+	j.NamespaceID = ""
+	if _, err = recheck(t.Context(), &j); !errors.Is(err, job.ErrNotFound) {
+		t.Fatalf("no namespace ID: %v", err)
+	}
+	other, err := identity.UnitObject("opentofu", "missing", "network")
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.NamespaceID = env.ns.ID
+	j.Spec.Unit = other.WithUnitID(live.UnitID())
+	if _, err = recheck(t.Context(), &j); !errors.Is(err, job.ErrNotFound) {
+		t.Fatalf("missing namespace: %v", err)
+	}
+}
+
+func TestSameJobNamespace(t *testing.T) {
+	t.Parallel()
+	unit := jobTestUnit(t, "acme", "web").WithUnitID("unt-abc")
+	var j job.Job
+	j.NamespaceID = "nsp-acme"
+	j.Spec.Unit = unit
+	for _, tc := range []struct {
+		name string
+		id   namespace.ID
+		ns   namespace.Name
+		job  namespace.ID
+		want bool
+	}{
+		{"same", "nsp-acme", "acme", "nsp-acme", true},
+		{"other ID", "nsp-other", "acme", "nsp-acme", false},
+		{"other name", "nsp-acme", "other", "nsp-acme", false},
+		{"empty IDs", "", "acme", "", false},
+	} {
+		var ns namespace.Namespace
+		ns.ID, ns.Name = tc.id, tc.ns
+		x := j
+		x.NamespaceID = tc.job
+		if got := sameJobNamespace(&ns, &x); got != tc.want {
+			t.Fatalf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
