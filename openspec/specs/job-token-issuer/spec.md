@@ -168,3 +168,11 @@ The server SHALL store the stable ID of the principal record of the starter in t
 #### Scenario: The token store refuses another starter
 - **WHEN** a token is issued for a principal that is not the principal with the starter ID of the job
 - **THEN** the store refuses the issue with ErrInvalid, and a read of a record of such a principal gives ErrNotFound
+
+#### Scenario: The issue service refuses another starter ID
+- **WHEN** a caller asks `jobtoken.Service.Issue` for a token with a starter ID that is empty or is not the starter ID of the job, also with the subject of the starter
+- **THEN** the service refuses with `jobtoken.ErrInvalid` and the store writes nothing
+
+#### Scenario: A stored job with a starter ID of another form is damaged
+- **WHEN** the store reads a job body whose starter ID is not empty and does not have the form of a principal ID
+- **THEN** the decode refuses the body with `ErrDamaged`

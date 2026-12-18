@@ -9,6 +9,7 @@
 - [x] 2.1 Add `Job.StartedByID` and store it in the job body.
 - [x] 2.2 Set it in `Service.Start`.
 - [x] 2.3 Read the starter by ID in the credentials route and in both token stores, and regenerate with `sqlc generate`.
+- [x] 2.4 Compare the starter ID with the job in `jobtoken.Service.Issue` too, and refuse a stored job body whose starter ID does not have the form of a principal ID.
 
 ## 3. Check
 

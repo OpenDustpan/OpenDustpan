@@ -109,6 +109,27 @@ func newTokenEnvOn(
 ) *tokenEnv {
 	t.Helper()
 
+	return newTokenEnvWith(t, tokenEnvOptions{
+		open: open, starterIDOf: func(p principal.Principal) string { return p.ID },
+		poolLease: poolLease, timeout: timeout,
+	}, changes...)
+}
+
+// tokenEnvOptions holds the settings of newTokenEnvWith. starterIDOf gives
+// the starter ID that the job stores, from the principal record of the
+// starter ada.
+type tokenEnvOptions struct {
+	open               func(*testing.T) stores
+	starterIDOf        func(principal.Principal) string
+	poolLease, timeout time.Duration
+}
+
+// newTokenEnvWith is newTokenEnvOn with the settings of o.
+func newTokenEnvWith(t *testing.T, o tokenEnvOptions, changes ...func(cfg *runnerapi.Config)) *tokenEnv {
+	t.Helper()
+
+	open, starterIDOf, poolLease, timeout := o.open, o.starterIDOf, o.poolLease, o.timeout
+
 	written := newTestAudit()
 	logs := &syncBuffer{mu: sync.Mutex{}, buf: bytes.Buffer{}}
 
@@ -151,7 +172,9 @@ func newTokenEnvOn(
 
 	unit := unitOf(t, e.store, e.fence, "network")
 	ada := newStarter(t, e.store, "ada")
-	j := dispatchCredentialsJob(t, e, credentialsJob{pool: pool, unit: unit, timeout: timeout, starterID: ada.ID})
+	j := dispatchCredentialsJob(t, e, credentialsJob{
+		pool: pool, unit: unit, timeout: timeout, starterID: starterIDOf(ada),
+	})
 
 	work := r.poll(2 * time.Second)
 	if work == nil {
@@ -941,6 +964,41 @@ func TestSessionCredentialsStarterRecordOfAnother(t *testing.T) {
 
 	if len(issuedEntries(t, s)) != 0 {
 		t.Fatal("the record of another principal got a token")
+	}
+
+	denied := refusedEntries(t, s)
+	if len(denied) != 1 {
+		t.Fatalf("the refusal wrote %d denial entries, want 1", len(denied))
+	}
+
+	checkDenial(t, denied[0], s.l.id, string(s.job.ID), "starter-gone")
+}
+
+// TestSessionCredentialsJobWithoutStarterID proves that a job that stores no
+// starter ID gets no token, also when the reader of the starters answers for
+// the empty ID with a record that has the empty ID. The store reads no
+// principal for the empty ID; this test sends the empty ID to the handler as
+// if the store did.
+func TestSessionCredentialsJobWithoutStarterID(t *testing.T) {
+	t.Parallel()
+
+	var blank principal.Principal
+
+	blank.Subject = "ada"
+	blank.Kind = principal.KindPerson
+
+	s := newTokenEnvWith(t, tokenEnvOptions{
+		open: openSQLite, starterIDOf: func(principal.Principal) string { return "" }, poolLease: 0, timeout: 0,
+	}, func(cfg *runnerapi.Config) { cfg.Starters = foreignStarters{other: blank} })
+	s.launch()
+
+	status, body := s.ask("plan")
+	if status != http.StatusNotFound {
+		t.Fatalf("credentials of a job with no starter ID = %d %s, want 404", status, body)
+	}
+
+	if len(issuedEntries(t, s)) != 0 {
+		t.Fatal("a job with no starter ID got a token")
 	}
 
 	denied := refusedEntries(t, s)
