@@ -53,7 +53,9 @@ program of the tests.
 
 ## Open questions
 
-none. Considered: `AllThreadsSyscall` in `procwalk.RealHelperSystem` (refused:
+none
+
+Considered: `AllThreadsSyscall` in `procwalk.RealHelperSystem` (refused:
 it fails with ENOTSUP in a cgo or `-race` build, and the launcher binary
 already sets the flag on each thread before the helper runs); a check of each
 thread in `/proc/self/task` (refused: the test binary does not run `harden`,
