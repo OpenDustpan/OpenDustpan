@@ -764,7 +764,7 @@ func pgCopyPrincipalsTable() pgCopyTable {
 		table: backup.TablePrincipals,
 		columns: []string{
 			"id", pgColSubject, "display_name", pgColKind, pgColSource, pgColCreatedAtMs, pgColUpdatedAtMs,
-			pgColDeletedAtMs, "disabled_at_ms", "last_active_at_ms", "last_sign_in_at_ms", "namespace",
+			pgColDeletedAtMs, "disabled_at_ms", "last_active_at_ms", "last_sign_in_at_ms", "namespace_id",
 			"break_glass",
 		},
 		orderBy: []string{"id"},
