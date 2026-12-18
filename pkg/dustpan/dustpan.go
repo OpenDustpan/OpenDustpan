@@ -4056,10 +4056,10 @@ func gateSource(addr netip.Addr) string {
 	return addr.String()
 }
 
-// callerForRequest returns the signed-in principal, or false when the
+// callerForRequest returns the signed-in principal, or an error when the
 // request carries no valid access token. Lease and upload requests carry no
 // access token, so they log with no subject.
-func callerForRequest(ctx context.Context, authn identity.Authenticator, r *http.Request) (identity.Principal, bool) {
+func (c requestCaller) callerForRequest(ctx context.Context, r *http.Request) (identity.Principal, error) {
 	var none identity.Principal
 
 	header := r.Header.Get("Authorization")
@@ -4071,20 +4071,20 @@ func callerForRequest(ctx context.Context, authn identity.Authenticator, r *http
 		raw = strings.TrimPrefix(header, "token ")
 	case strings.HasPrefix(header, "Bearer "):
 		raw = strings.TrimPrefix(header, "Bearer ")
+	case header != "" && c.acceptsBasic != nil && c.acceptsBasic(r):
+		_, raw, _ = r.BasicAuth()
 	default:
-		return none, false
+		return none, identity.ErrUnauthenticated
 	}
-
 	if raw == "" {
-		return none, false
+		return none, identity.ErrUnauthenticated
 	}
 
-	caller, err := authn.AuthenticateToken(ctx, raw)
+	caller, err := c.authn.AuthenticateToken(ctx, raw)
 	if err != nil || caller.Subject == "" {
-		return none, false
+		return none, err
 	}
-
-	return caller, true
+	return caller, nil
 }
 
 // withRequestLog resolves the client address, mints a request ID, stores
@@ -4348,6 +4348,21 @@ func mountV1(mux *rootMux, h http.Handler, wrap func(http.Handler) http.Handler)
 	}
 }
 
+const backendMount = "/tofu/state/"
+
+// Match both routers. The root may omit the API component. The backend
+// knows which methods and escaped paths reach its authentication check.
+func backendBasicAuth(root *rootMux, backend http.Handler) func(*http.Request) bool {
+	h, ok := backend.(*tofuhttp.Handler)
+	if !ok {
+		return nil
+	}
+	return func(r *http.Request) bool {
+		_, pattern := root.mux.Handler(r)
+		return pattern == backendMount && h.AcceptsBasic(r)
+	}
+}
+
 // mountOpenTofuAPI mounts the TFE-compatible API and the OpenTofu http
 // backend. Both are refused in maintenance mode like the other tool adapters.
 func mountOpenTofuAPI(mux *rootMux, a adapters, cfg *settings) {
@@ -4358,7 +4373,7 @@ func mountOpenTofuAPI(mux *rootMux, a adapters, cfg *settings) {
 	// The OpenTofu http backend answers tool calls under its own
 	// prefix.
 	mux.Handle(
-		"/tofu/state/", metrics.AdapterOpenTofu,
+		backendMount, metrics.AdapterOpenTofu,
 		withMaintenance(a.tofuHTTP, a.maintenance, shapeHTTPBackend, cfg.logger),
 	)
 }
@@ -4577,7 +4592,7 @@ func routes(a adapters, cfg *settings, observed *metrics.ServerMetrics) (routeHa
 	return routeHandlers{
 		served: withMisuseReporter(apidesc.NewReporter(cfg.logger), withRequestCache(withRequestLog(
 			gateComponents(gated, cfg.components), addr, cfg.logger,
-			requestCaller{authn: cfg.authenticator, allow: allow},
+			requestCaller{authn: cfg.authenticator, allow: allow, acceptsBasic: backendBasicAuth(mux, a.tofuHTTP)},
 			requestMetrics{observed: observed, root: mux, labels: labels},
 		))),
 		ungated: gated,

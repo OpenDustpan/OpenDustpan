@@ -168,9 +168,6 @@ type backendConfig struct {
 	// DUSTPAN_DISABLE_PULUMI_JOURNALING=true when set, so an inherited
 	// variable never changes a test backend.
 	disableJournaling bool
-	// ipAllowlists passes --ip-allowlists-include-bootstrap when set, so the binary server checks
-	// the lists of every namespace, including for the bootstrap admin token.
-	ipAllowlists bool
 	// auditChain passes --audit-chain with this value when set, so a test
 	// restarts the server with another setting of the audit chain.
 	auditChain string
@@ -566,10 +563,6 @@ func serveArgs(cfg backendConfig, port string) []string {
 	// then send requests from another loopback address.
 	args = append(args, "--trusted-proxies", "127.0.0.1/32")
 
-	if cfg.ipAllowlists {
-		args = append(args, "--ip-allowlists-include-bootstrap")
-	}
-
 	if cfg.blobStore != "" {
 		args = append(args, "--blob-store", cfg.blobStore, "--s3-endpoint", cfg.s3Endpoint)
 	} else {
@@ -748,7 +741,6 @@ func (e *Env) MigrateDatabase(ctx context.Context, tb testing.TB, dbURL string) 
 	cfg := backendConfig{
 		disableJournaling: false,
 		signIn:            nil,
-		ipAllowlists:      false,
 		bin:               e.binPath,
 		dbURL:             dbURL,
 		blobDir:           blobDir,
@@ -1259,7 +1251,6 @@ func binaryBackendConfig(in envInput, bin, dbURL string, setup blobSetup, cert b
 		tokens:            in.token + "," + in.tokenB,
 		deltaCutoff:       in.deltaCutoff,
 		disableJournaling: in.disableJournaling,
-		ipAllowlists:      in.ipAllowlists,
 		auditChain:        "",
 		components:        "",
 		signIn:            nil,

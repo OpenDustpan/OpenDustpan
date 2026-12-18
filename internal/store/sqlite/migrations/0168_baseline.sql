@@ -303,6 +303,7 @@ CREATE TABLE inventory_deleted (
 
 CREATE TABLE access_tokens (
     id              TEXT    NOT NULL PRIMARY KEY,
+    ip_allowlist    TEXT    NOT NULL DEFAULT '',
     principal_id    TEXT    NOT NULL REFERENCES principals (id),
     name            TEXT    NOT NULL,
     kind            TEXT    NOT NULL,

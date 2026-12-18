@@ -40,6 +40,11 @@ type placementStore interface {
 func seedCatchAllPlacement(t *testing.T, store any, ns namespace.Name) {
 	t.Helper()
 
+	seedToolPlacement(t, store, ns, "pulumi")
+}
+
+func seedToolPlacement(t *testing.T, store any, ns namespace.Name, tool string) {
+	t.Helper()
 	st, ok := store.(placementStore)
 	if !ok {
 		t.Fatalf("store %T keeps no collections or placement rules", store)
@@ -74,7 +79,7 @@ func seedCatchAllPlacement(t *testing.T, store any, ns namespace.Name) {
 		t.Fatalf("placement service: %v", err)
 	}
 
-	in := collection.RuleInput{Tool: "pulumi", Project: "*", Stack: "*", CollectionID: c.ID, Position: 0}
+	in := collection.RuleInput{Tool: tool, Project: "*", Stack: "*", CollectionID: c.ID, Position: 0}
 	ruled := entry(identity.ActionNamespaceManagePlacementRules, "namespace:"+ns.String())
 
 	if _, ruleErr := rules.Create(t.Context(), ns, in, ruled); ruleErr != nil {

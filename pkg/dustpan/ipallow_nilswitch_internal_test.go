@@ -36,7 +36,7 @@ func (allowAllAuthorizer) ListObjects(context.Context, identity.Principal, ident
 func TestAllowlistGateWithNilSwitchDenies(t *testing.T) {
 	t.Parallel()
 
-	allow := &ipAllowlistSettings{store: unusedAllowStore{Store: nil}, lock: nil, includeBootstrap: false}
+	allow := &ipAllowlistSettings{store: unusedAllowStore{Store: nil}, lock: nil}
 	ctx := context.Background()
 	var principal identity.Principal
 	obj := identity.NamespaceObject("acme")
@@ -65,7 +65,7 @@ func TestAllowlistGateWithNilSwitchDenies(t *testing.T) {
 func errNoSwitch(t *testing.T) error {
 	t.Helper()
 
-	_, err := ipallow.NewGate(nil, unusedAllowStore{Store: nil}, nil, false, nil)
+	_, err := ipallow.NewGate(nil, unusedAllowStore{Store: nil}, nil, nil)
 	if err == nil {
 		t.Fatal("NewGate with a nil switch = nil, want an error")
 	}

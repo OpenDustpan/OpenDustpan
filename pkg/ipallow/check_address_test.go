@@ -16,140 +16,107 @@ import (
 // checkAddressCase is one CheckAddress case: the gate flags, the namespace,
 // the rule tables, the client address and the want.
 type checkAddressCase struct {
-	name             string
-	enabled          bool
-	includeBootstrap bool
-	ns               namespace.Name
-	lists            map[namespace.Name]ipallow.List
-	errs             map[namespace.Name]error
-	addr             netip.Addr
-	bare             bool
-	wantDenied       bool
-	wantErr          bool
+	name       string
+	enabled    bool
+	ns         namespace.Name
+	lists      map[namespace.Name]ipallow.List
+	errs       map[namespace.Name]error
+	addr       netip.Addr
+	bare       bool
+	wantDenied bool
+	wantErr    bool
 }
 
 // checkAddressCases returns every CheckAddress case.
 func checkAddressCases(outside, inside netip.Addr) []checkAddressCase {
 	return []checkAddressCase{
 		{
-			name:             "off allows without a store read",
-			enabled:          false,
-			includeBootstrap: false,
-			ns:               "acme",
-			lists:            nil,
-			errs:             nil,
-			addr:             outside,
-			bare:             false,
-			wantDenied:       false,
-			wantErr:          false,
+			name:       "off allows without a store read",
+			enabled:    false,
+			ns:         "acme",
+			lists:      nil,
+			errs:       nil,
+			addr:       outside,
+			bare:       false,
+			wantDenied: false,
+			wantErr:    false,
 		},
 		{
-			name:             "empty namespace allows",
-			enabled:          true,
-			includeBootstrap: false,
-			ns:               "",
-			lists:            nil,
-			errs:             nil,
-			addr:             outside,
-			bare:             false,
-			wantDenied:       false,
-			wantErr:          false,
+			name:       "empty namespace allows",
+			enabled:    true,
+			ns:         "",
+			lists:      nil,
+			errs:       nil,
+			addr:       outside,
+			bare:       false,
+			wantDenied: false,
+			wantErr:    false,
 		},
 		{
-			name:             "no rule allows",
-			enabled:          true,
-			includeBootstrap: false,
-			ns:               "acme",
-			lists:            map[namespace.Name]ipallow.List{},
-			errs:             map[namespace.Name]error{},
-			addr:             outside,
-			bare:             false,
-			wantDenied:       false,
-			wantErr:          false,
+			name:       "no rule allows",
+			enabled:    true,
+			ns:         "acme",
+			lists:      map[namespace.Name]ipallow.List{},
+			errs:       map[namespace.Name]error{},
+			addr:       outside,
+			bare:       false,
+			wantDenied: false,
+			wantErr:    false,
 		},
 		{
-			name:             "inside allows",
-			enabled:          true,
-			includeBootstrap: false,
-			ns:               "acme",
-			lists:            nil,
-			errs:             nil,
-			addr:             inside,
-			bare:             false,
-			wantDenied:       false,
-			wantErr:          false,
+			name:       "inside allows",
+			enabled:    true,
+			ns:         "acme",
+			lists:      nil,
+			errs:       nil,
+			addr:       inside,
+			bare:       false,
+			wantDenied: false,
+			wantErr:    false,
 		},
 		{
-			name:             "outside denies",
-			enabled:          true,
-			includeBootstrap: false,
-			ns:               "acme",
-			lists:            nil,
-			errs:             nil,
-			addr:             outside,
-			bare:             false,
-			wantDenied:       true,
-			wantErr:          false,
+			name:       "outside denies",
+			enabled:    true,
+			ns:         "acme",
+			lists:      nil,
+			errs:       nil,
+			addr:       outside,
+			bare:       false,
+			wantDenied: true,
+			wantErr:    false,
 		},
 		{
-			name:             "unknown address denies",
-			enabled:          true,
-			includeBootstrap: false,
-			ns:               "acme",
-			lists:            nil,
-			errs:             nil,
-			addr:             netip.Addr{},
-			bare:             true,
-			wantDenied:       true,
-			wantErr:          false,
+			name:       "unknown address denies",
+			enabled:    true,
+			ns:         "acme",
+			lists:      nil,
+			errs:       nil,
+			addr:       netip.Addr{},
+			bare:       true,
+			wantDenied: true,
+			wantErr:    false,
 		},
 		{
-			name:             "store error fails closed",
-			enabled:          true,
-			includeBootstrap: false,
-			ns:               "acme",
-			lists:            nil,
-			errs:             map[namespace.Name]error{"acme": errStoreDown},
-			addr:             outside,
-			bare:             false,
-			wantDenied:       false,
-			wantErr:          true,
+			name:       "store error fails closed",
+			enabled:    true,
+			ns:         "acme",
+			lists:      nil,
+			errs:       map[namespace.Name]error{"acme": errStoreDown},
+			addr:       outside,
+			bare:       false,
+			wantDenied: false,
+			wantErr:    true,
 		},
 		{
-			name:             "unknown namespace reads as no rule",
-			enabled:          true,
-			includeBootstrap: false,
-			ns:               "ghost",
-			lists:            nil,
-			errs:             map[namespace.Name]error{"ghost": namespace.ErrNotFound},
-			addr:             outside,
-			bare:             false,
-			wantDenied:       false,
-			wantErr:          false,
-		},
-		{
-			name:             "no bootstrap exemption when excluded",
-			enabled:          true,
-			includeBootstrap: false,
-			ns:               "acme",
-			lists:            nil,
-			errs:             nil,
-			addr:             outside,
-			bare:             false,
-			wantDenied:       true,
-			wantErr:          false,
-		},
-		{
-			name:             "no bootstrap exemption when included",
-			enabled:          true,
-			includeBootstrap: true,
-			ns:               "acme",
-			lists:            nil,
-			errs:             nil,
-			addr:             outside,
-			bare:             false,
-			wantDenied:       true,
-			wantErr:          false,
+			name:       "unknown namespace reads as no rule",
+			enabled:    true,
+			ns:         "ghost",
+			lists:      nil,
+			errs:       map[namespace.Name]error{"ghost": namespace.ErrNotFound},
+			addr:       outside,
+			bare:       false,
+			wantDenied: false,
+			wantErr:    false,
 		},
 	}
 }
@@ -173,7 +140,7 @@ func checkAddressGate(t *testing.T, tc checkAddressCase) (ipallow.Gate, *fakeNex
 
 	rules := &fakeRules{calls: 0, lists: lists, errs: errs}
 
-	return gateWith(t, next, rules, tc.enabled, tc.includeBootstrap), next, rules
+	return gateWith(t, next, rules, tc.enabled), next, rules
 }
 
 // expectDenied proves err denies for ns without naming the list or addr.
@@ -181,13 +148,13 @@ func expectDenied(t *testing.T, err error, ns namespace.Name, addr netip.Addr) {
 	t.Helper()
 
 	if err == nil {
-		t.Fatal("CheckAddress = nil, want ErrDenied")
+		t.Fatal("gate allowed the address")
 
 		return
 	}
 
-	if !errors.Is(err, identity.ErrDenied) {
-		t.Fatalf("CheckAddress = %v, want ErrDenied", err)
+	if !errors.Is(err, identity.ErrDenied) || !errors.Is(err, ipallow.ErrAddressNotAllowed) {
+		t.Fatal("want an IP allowlist denial")
 	}
 
 	text := err.Error()
@@ -262,8 +229,7 @@ func runCheckAddressCase(t *testing.T, tc checkAddressCase) {
 // it allows when the feature is off, the namespace is empty or holds no
 // rule, and the client address is inside the list; it denies an outside or
 // unknown address with ErrDenied that names the namespace and never the
-// list; a store error fails closed; an unknown namespace reads as no rule;
-// and there is no bootstrap exemption because no principal exists here.
+// list; a store error fails closed; an unknown namespace reads as no rule.
 func TestCheckAddress(t *testing.T) {
 	t.Parallel()
 

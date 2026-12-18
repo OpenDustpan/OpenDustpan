@@ -44,7 +44,7 @@ func TestAllowlistDenialEntryEscapesTheUserAgent(t *testing.T) {
 			got := allowlistDenialEntry(
 				now,
 				r,
-				allowDenial{Scope: allowScopeInstallation, Address: netip.MustParseAddr("203.0.113.9")},
+				allowDenial{TokenID: "", Scope: allowScopeInstallation, Address: netip.MustParseAddr("203.0.113.9")},
 			)
 
 			want := tc.agent
