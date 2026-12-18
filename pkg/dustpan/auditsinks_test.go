@@ -73,7 +73,8 @@ func TestRunShipsAuditEntriesToAFileSink(t *testing.T) {
 
 	// The shipper counts a batch just after it moves the cursor, so wait for
 	// the count before the server stops.
-	waitForMetric(t, srv, `dustpan_audit_sink_entries_total{sink="file"} `+strconv.Itoa(installGrantCount+firstStartEntries+2))
+	shipped := strconv.Itoa(installGrantCount + firstStartEntries + 2)
+	waitForMetric(t, srv, `dustpan_audit_sink_entries_total{sink="file"} `+shipped)
 
 	cancel()
 

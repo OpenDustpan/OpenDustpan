@@ -114,8 +114,8 @@ func checkStartEntry(t *testing.T, path, logs string, secrets ...string) {
 	}
 
 	// A new store holds one install entry for each housekeeping purpose that
-	// acts on the installation. The list is newest first, so entry 0 is the
-	// start entry.
+	// acts on the installation. The first start adds the start entry and the
+	// entry of the first session key.
 	installs := 0
 	for _, p := range principal.HousekeepingPurposes() {
 		if p.ActsOnInstallation() {
@@ -123,18 +123,39 @@ func checkStartEntry(t *testing.T, path, logs string, secrets ...string) {
 		}
 	}
 
-	if len(listing.Entries) != installs+1 {
-		t.Fatalf("server scope holds %d entries, want 1 start entry and %d install entries",
+	if len(listing.Entries) != installs+2 {
+		t.Fatalf("server scope holds %d entries, want 1 start entry, 1 session key entry and %d install entries",
 			len(listing.Entries), installs)
 	}
 
-	entry := listing.Entries[0]
+	entry := startEntryOf(t, listing.Entries)
 	if entry.Channel != audit.ChannelStartup || entry.Subject != match[1] ||
 		entry.Action != string(identity.ActionServerManageSettings) || entry.Kind != audit.KindChange {
 		t.Fatalf("start entry = %+v, want channel startup and subject %s", entry, match[1])
 	}
 
 	checkStartSettings(t, entry.Changes, secrets)
+}
+
+// startEntryOf returns the one entry of entries with the channel startup and
+// the action of the settings.
+func startEntryOf(t *testing.T, entries []audit.Entry) audit.Entry {
+	t.Helper()
+
+	var found []audit.Entry
+
+	for i := range entries {
+		if entries[i].Channel == audit.ChannelStartup &&
+			entries[i].Action == string(identity.ActionServerManageSettings) {
+			found = append(found, entries[i])
+		}
+	}
+
+	if len(found) != 1 {
+		t.Fatalf("server scope holds %d start entries, want 1", len(found))
+	}
+
+	return found[0]
 }
 
 // checkStartSettings proves the settings of the start entry of
