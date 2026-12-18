@@ -132,6 +132,9 @@ func TestReadCapabilitySets(t *testing.T) {
 	bad := map[string]string{
 		"a line twice":    good + "CapEff:\t0000000000000000\n",
 		"a missing line":  strings.Replace(good, "CapAmb:\t0000000000000000\n", "", 1),
+		"no CapPrm":       strings.Replace(good, "CapPrm:\t00000000000000c0\n", "", 1),
+		"no CapEff":       strings.Replace(good, "CapEff:\t00000000000000c0\n", "", 1),
+		"no NoNewPrivs":   strings.Replace(good, "NoNewPrivs:\t1\n", "", 1),
 		"15 digits":       strings.Replace(good, "00000000000000c0\nCapEff", "0000000000000c0\nCapEff", 1),
 		"17 digits":       strings.Replace(good, "CapAmb:\t0000000000000000", "CapAmb:\t00000000000000000", 1),
 		"a non-hex digit": strings.Replace(good, "CapAmb:\t0000000000000000", "CapAmb:\t000000000000000g", 1),
