@@ -21,6 +21,9 @@ permissions:
 
 jobs:
   e2e-ha:
+    permissions:
+      contents: read
+      packages: read
     # A scheduled run uses the default branch. A run by hand must use it too.
     if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-26.04
@@ -28,7 +31,10 @@ jobs:
     services:
       postgres:
         # The same image as the e2e job of ci.yml.
-        image: public.ecr.aws/docker/library/postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336
+        image: ghcr.io/opendustpan/postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
         env:
           POSTGRES_PASSWORD: postgres
         ports: [ "5432:5432" ]

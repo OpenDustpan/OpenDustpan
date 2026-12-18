@@ -376,6 +376,9 @@ jobs:
   # job, so a name with a matrix expression shows as raw text there. The
   # default name shows "go-shard (1)" for a shard and "go-shard" when skipped.
   go-shard:
+    permissions: &postgres-permissions
+      contents: read
+      packages: read
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
     runs-on: ubuntu-26.04
@@ -391,7 +394,10 @@ jobs:
         # The Go test cache does not see the image. The digest makes sure that
         # the image changes only in a commit, not under cached test results. The
         # scheduled uncached run tests each new digest.
-        image: public.ecr.aws/docker/library/postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336
+        image: ghcr.io/opendustpan/postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
         env:
           POSTGRES_PASSWORD: postgres
         # A fixed port keeps DUSTPAN_TEST_POSTGRES_URL the same from job to job,
@@ -764,6 +770,7 @@ jobs:
           esac
 
   store-postgres-shard:
+    permissions: *postgres-permissions
     needs: [ changes, test-times ]
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.store == 'true') }}
     runs-on: ubuntu-26.04
@@ -779,7 +786,10 @@ jobs:
     services:
       postgres:
         # The same image as the go job.
-        image: public.ecr.aws/docker/library/postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336
+        image: ghcr.io/opendustpan/postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
         env:
           POSTGRES_PASSWORD: postgres
         ports: [ "5432:5432" ]
@@ -1057,6 +1067,7 @@ jobs:
   # writes the summary and checks the route coverage and the CLI contracts.
   # The shard jobs have no name: key, as go-shard.
   e2e-shard:
+    permissions: *postgres-permissions
     needs: [ changes, test-times ]
     if: ${{ !cancelled() && github.event_name != 'schedule' && (needs.changes.result != 'success' || needs.changes.outputs.e2e == 'true') }}
     runs-on: ubuntu-26.04
@@ -1078,7 +1089,10 @@ jobs:
         # The Go test cache does not see the image. The digest makes sure that
         # the image changes only in a commit, not under cached test results. The
         # scheduled uncached run tests each new digest.
-        image: public.ecr.aws/docker/library/postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336
+        image: ghcr.io/opendustpan/postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
         env:
           POSTGRES_PASSWORD: postgres
         # A fixed port keeps DUSTPAN_TEST_POSTGRES_URL the same from job to job,
@@ -1224,6 +1238,7 @@ jobs:
   # upgrade, a crash and network faults. Each one runs in a job of its own,
   # next to the e2e suite.
   e2e-journal:
+    permissions: *postgres-permissions
     needs: changes
     if: ${{ !cancelled() && github.event_name != 'schedule' && (needs.changes.result != 'success' || needs.changes.outputs.e2e == 'true') }}
     runs-on: ubuntu-26.04
@@ -1249,6 +1264,7 @@ jobs:
         if: ${{ !cancelled() }}
 
   upgrade-test:
+    permissions: *postgres-permissions
     needs: changes
     if: ${{ !cancelled() && github.event_name != 'schedule' && (needs.changes.result != 'success' || needs.changes.outputs.e2e == 'true') }}
     runs-on: ubuntu-26.04
@@ -1289,6 +1305,7 @@ jobs:
         if: ${{ !cancelled() }}
 
   crash-test:
+    permissions: *postgres-permissions
     needs: changes
     if: ${{ !cancelled() && github.event_name != 'schedule' && (needs.changes.result != 'success' || needs.changes.outputs.e2e == 'true') }}
     runs-on: ubuntu-26.04
@@ -1316,6 +1333,7 @@ jobs:
         if: ${{ !cancelled() }}
 
   faults:
+    permissions: *postgres-permissions
     needs: changes
     if: ${{ !cancelled() && github.event_name != 'schedule' && (needs.changes.result != 'success' || needs.changes.outputs.e2e == 'true') }}
     runs-on: ubuntu-26.04
