@@ -161,8 +161,8 @@ func TestCheckLinkCountFailsClosed(t *testing.T) {
 		t.Fatalf("lstat: %v", err)
 	}
 
-	if err := checkLinkCount(path, info); err != nil {
-		t.Fatalf("checkLinkCount of one link = %v, want nil", err)
+	if checkErr := checkLinkCount(path, info); checkErr != nil {
+		t.Fatalf("checkLinkCount of one link = %v, want nil", checkErr)
 	}
 
 	hostile := filepath.Join(t.TempDir(), hostileName())
