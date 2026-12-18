@@ -26,16 +26,18 @@ func (s *Store) GroupMapper() *groupclaims.Mapper {
 // GroupClaimApplier returns the principal.GroupClaimApplier over the
 // memberships of the store. It reads the mapping with mapper. A nil mapper
 // is the one of GroupMapper. protected reports which groups are protected; a
-// nil function treats every group as protected.
+// nil function treats every group as protected. cover gives the cover check of
+// each add; a nil function refuses each add.
 func (s *Store) GroupClaimApplier(
 	mapper principal.GroupMapper,
 	protected groupclaims.ProtectedGroups,
+	cover groupclaims.CoverCheck,
 ) *groupclaims.Applier {
 	if mapper == nil {
 		mapper = s.GroupMapper()
 	}
 
-	return groupclaims.NewApplier(claimRunner{s: s}, mapper, protected)
+	return groupclaims.NewApplier(claimRunner{s: s}, mapper, protected, cover)
 }
 
 // PutGroupMapping implements principal.GroupMappingStore.
@@ -218,7 +220,7 @@ func (r claimReads) Principal(ctx context.Context, id string) (groupclaims.Targe
 	}
 
 	return groupclaims.Target{
-		Kind: principal.Kind(row.Kind), Namespace: row.Namespace, BreakGlass: row.BreakGlass,
+		Subject: row.Subject, Kind: principal.Kind(row.Kind), Namespace: row.Namespace, BreakGlass: row.BreakGlass,
 		Disabled: row.DisabledAtMs.Valid,
 	}, nil
 }
@@ -366,4 +368,11 @@ func (t claimTx) EndMember(ctx context.Context, groupID, principalID string, at 
 // Append implements groupclaims.Tx.
 func (t claimTx) Append(ctx context.Context, e audit.Entry) error {
 	return appendMemberAudit(ctx, t.q, e)
+}
+
+// RunMemberCheck implements groupclaims.Tx: it runs check with the reads of
+// the transaction that a member add through the principal service gives to
+// its check.
+func (t claimTx) RunMemberCheck(ctx context.Context, check principal.MemberCheck) error {
+	return check(ctx, grantReads{q: t.q})
 }

@@ -108,7 +108,10 @@ func TestTokenIsRefusedAfterAPathWithNoSweep(t *testing.T) {
 					return out, nil
 				}
 
-				applier := rf.store.GroupClaimApplier(noGroupsMapper{}, noneProtected)
+				applier := rf.store.GroupClaimApplier(noGroupsMapper{}, noneProtected,
+					func(context.Context, identity.Principal, string) principal.MemberCheck {
+						return func(context.Context, principal.GroupReads) error { return nil }
+					})
 
 				res, err := applier.ApplyGroupClaims(t.Context(),
 					storetest.ServerChange(rf.clock.Now(), principal.Ref(rf.holder.ID)), principal.GroupClaims{

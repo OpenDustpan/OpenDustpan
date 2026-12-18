@@ -10,6 +10,7 @@ import (
 	"opendustpan.org/opendustpan/internal/localusersvc"
 	"opendustpan.org/opendustpan/internal/mfasvc"
 	"opendustpan.org/opendustpan/internal/removalalertsvc"
+	"opendustpan.org/opendustpan/internal/store/groupclaims"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/ipallow"
@@ -117,7 +118,7 @@ func wireSignIn(
 	deps.signIn.Service, err = newSignInService(signInServiceInputs{
 		principals: principals, store: cfg.namespaceStore, sessions: deps.signIn.Sessions, audit: serverAudit,
 		logger: cfg.logger, onAuditFailure: deps.observed.IncAuditAppendFailure, removals: wiring.service,
-		reach: reach,
+		reach: reach, cover: coverCheckOf(deps.services.access),
 	})
 	if err != nil {
 		return err
@@ -369,4 +370,15 @@ func identityProviders(cfg *settings, signIn *serverapi.SignIn) func(ctx context
 
 		return false, nil
 	}
+}
+
+// coverCheckOf returns the cover check of each add of a group claim sync: the
+// check that a member add through the API runs in its transaction. With no
+// access service it returns nil, and the applier refuses each add.
+func coverCheckOf(grants *access.Service) groupclaims.CoverCheck {
+	if grants == nil {
+		return nil
+	}
+
+	return grants.GroupReachCheck
 }
