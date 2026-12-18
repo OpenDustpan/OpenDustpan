@@ -1,0 +1,51 @@
+package notifystore_test
+
+import (
+	"errors"
+	"testing"
+	"time"
+
+	"opendustpan.org/opendustpan/internal/store/notifystore"
+	"opendustpan.org/opendustpan/pkg/backup"
+	"opendustpan.org/opendustpan/pkg/maintenance"
+	"opendustpan.org/opendustpan/pkg/principal"
+)
+
+func TestReplayDisableIdentity(t *testing.T) {
+	t.Parallel()
+	const target = "prn-target"
+	id := backup.MintRestoreID()
+	r := maintenance.Revocation{
+		ID:        1,
+		Kind:      maintenance.RevokedPrincipal,
+		Target:    target,
+		EndReason: "",
+		Actor:     "private",
+		Object:    principal.Ref(target),
+		At:        time.Unix(100, 0),
+	}
+	n, err := notifystore.ReplayDisable(r, id)
+	if err != nil || n.Attributes[principal.NoticeAttrRestoreID] != string(id) ||
+		n.Attributes[principal.NoticeAttrActorID] != principal.NoticeActorRestoreReplay {
+		t.Fatal("valid replay identity refused")
+	}
+	for _, tc := range []struct {
+		name    string
+		restore backup.RestoreID
+		object  string
+		journal int64
+	}{
+		{"missing restore", "", r.Object, r.ID},
+		{"invalid restore", "malformed", r.Object, r.ID},
+		{"wrong object", id, principal.Ref("prn-other"), r.ID},
+		{"missing journal", id, r.Object, 0},
+	} {
+		row := r
+		row.Object = tc.object
+		row.ID = tc.journal
+		got, replayErr := notifystore.ReplayDisable(row, tc.restore)
+		if !errors.Is(replayErr, principal.ErrBreakGlassNoticeFailed) || got.ID != "" || len(got.Attributes) != 0 {
+			t.Errorf("%s: expected a refusal without a notice", tc.name)
+		}
+	}
+}

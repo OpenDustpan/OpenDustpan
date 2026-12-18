@@ -100,8 +100,8 @@ func RunRevocations(t *testing.T, newStore RevocationFactory) {
 		{name: "the replay of a runner retire ends the claim of the runner", test: testRunnerRetireEndsClaim},
 		{name: "a restore applies only the revocations of its own stay", test: testRevocationStayIsBounded},
 		{name: "a restore refuses hostile journal rows and applies the rest", test: testReplayRefusesHostileRows},
-		{name: "the sweep disables a break-glass account with a notice", test: testBreakGlassSweepNotice},
 		{name: "the sweep of temporary administrators expires in maintenance mode", test: testTempAdminSweepRuns},
+		{name: "a break-glass replay without a restore ID fails", test: testDisableReplayWithoutID},
 		{name: "the last break-glass account stays in maintenance mode", test: testBreakGlassInMaintenance},
 		{name: "a restore replays a disable but keeps one break-glass account", test: testRestoreKeepsOneBreakGlass},
 		{

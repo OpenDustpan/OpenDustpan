@@ -15,7 +15,6 @@ import (
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/egress"
-	"opendustpan.org/opendustpan/pkg/principal"
 )
 
 // Bounds of sinks and subscriptions.
@@ -1126,8 +1125,8 @@ func SinkTestNotification(s Sink, id string, at time.Time) Notification {
 }
 
 // validPrincipalID reports whether id has the shape of the stable ID of a
-// principal: the prefix of principal.IDPrefix and at least one more byte. The
+// principal: the prefix of ident.PrincipalPrefix and at least one more byte. The
 // Reader looks a principal up by this ID, so a subject never matches it.
 func validPrincipalID(id string) bool {
-	return len(id) > len(principal.IDPrefix) && strings.HasPrefix(id, principal.IDPrefix)
+	return len(id) > len(ident.PrincipalPrefix) && strings.HasPrefix(id, ident.PrincipalPrefix)
 }

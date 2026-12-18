@@ -1571,3 +1571,17 @@ func TestHostThatPassesTheAllowlist(t *testing.T) {
 		}
 	}
 }
+
+func TestBreakGlassDisabledScope(t *testing.T) {
+	t.Parallel()
+	n := sample()
+	n.Type = notify.BreakGlassDisabled
+	n.Scope = notify.NewNamespaceScope(namespace.NewID(), "team-a")
+	if !slices.Contains(notify.Types(), notify.Type("break-glass.disabled")) || n.Validate() != nil {
+		t.Fatal("valid disable notice refused")
+	}
+	n.Scope = notify.NewNamespaceScope("", "team-a")
+	if !errors.Is(n.Scope.Validate(), notify.ErrInvalid) || !errors.Is(n.Validate(), notify.ErrInvalid) {
+		t.Fatal("missing namespace ID accepted")
+	}
+}

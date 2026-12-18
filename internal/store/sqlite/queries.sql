@@ -1885,6 +1885,11 @@ WHERE deleted_at_ms IS NULL
   AND (CAST(sqlc.arg('installation_only') AS INTEGER) = 0 OR namespace_id IS NULL)
   AND (CAST(sqlc.arg('source') AS TEXT) = '' OR source = sqlc.arg('source'));
 
+-- name: GetPrincipalDisableTarget :one
+-- Read the stored namespace ID before a disable. Never infer the scope from a label.
+SELECT kind, source, namespace_id, break_glass FROM principals
+WHERE id = ? AND deleted_at_ms IS NULL;
+
 -- name: GetPrincipalNamespace :one
 -- The namespace of a current principal: empty for a principal of the
 -- installation. A grant write reads it in its own transaction.

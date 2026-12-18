@@ -59,6 +59,9 @@ func reachReason(err error) string {
 // working break-glass accounts, and the reason of reachReason for any other
 // error.
 func refusalReason(err error) string {
+	if code := disableFailureCode(err); code != "" {
+		return code
+	}
 	if isReservedRefusal(err) {
 		return errcode.PrincipalReservedSubject
 	}

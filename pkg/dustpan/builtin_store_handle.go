@@ -72,6 +72,7 @@ type AccessStorePorts interface {
 	ipallow.Store
 	audit.ServerStore
 	principal.Store
+	principal.BreakGlassNoticeStore
 	accesstoken.Store
 	accesstoken.HostStore
 	tempadmin.Store

@@ -237,6 +237,22 @@ compromise of its credential. Do this while a second enabled account exists.
 The disable works in maintenance mode, as every other revocation does. The
 server writes an audit entry for it.
 
+A manual disable writes a warning named `break-glass.disabled` to the server
+outbox for the installation administrators. For a namespace account, the
+namespace administrators get a copy in the namespace outbox. The notice gives
+the account ID, the actor ID and the remaining working account count for that
+scope. An enabled account without a passkey or the required grant does not
+count as working.
+
+If the server cannot store the notice, the disable fails. The account stays
+enabled. At startup the server logs a warning if the principal store cannot
+write the notice in the disable transaction.
+
+A restore that reapplies a manual disable can send the warning again. Its
+actor is `restore-replay`. Check the delivery history of the configured
+[notification destination](../reference/notification-destinations-api.md#deliveries).
+Temporary administrator expiry uses a separate path without this warning.
+
 The caller must hold every action that the grants of the account give, as
 for every other principal. A caller that does not hold them gets 403.
 

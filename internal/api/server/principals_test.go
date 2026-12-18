@@ -291,12 +291,12 @@ func newReachPrincipalHandlerWith(
 ) testHandler {
 	t.Helper()
 
-	return principalHandlerWithPolicy(t, principals, entries, reach, opts, selectiveAuthorizer{deny: map[identity.Action]bool{}})
+	return opts.withPolicy(t, principals, entries, reach, selectiveAuthorizer{deny: map[identity.Action]bool{}})
 }
 
-func principalHandlerWithPolicy(
+func (opts principalHandlerOptions) withPolicy(
 	t *testing.T, principals *principal.Service, entries audit.ServerStore, reach access.ReachConfig,
-	opts principalHandlerOptions, authz identity.Authorizer,
+	authz identity.Authorizer,
 ) testHandler {
 	t.Helper()
 

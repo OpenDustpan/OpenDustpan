@@ -356,7 +356,14 @@ func runBreakGlassDisableRace(t *testing.T) {
 
 	for i, id := range ids {
 		wg.Go(func() {
-			results[i] = st.DisablePrincipal(t.Context(), id, storetest.ServerChange(breakGlassNow(), "principal:"+id))
+			entry := storetest.ServerChange(breakGlassNow(), principal.Ref(id))
+			const actor = principal.NoticeActorBootstrap
+			n, err := principal.BreakGlassDisableNotice(id, actor, actor, entry.At)
+			if err != nil {
+				results[i] = err
+				return
+			}
+			results[i] = st.DisableBreakGlassWithNotice(t.Context(), id, entry, n)
 		})
 	}
 

@@ -53,12 +53,14 @@ func TestNoWorkingBreakGlassIsKept(t *testing.T) {
 	e := testEntry()
 
 	var caller identity.Principal
+	caller.Subject = e.Subject
+	caller.Admin = true
 
-	if disableErr := svc.DisablePrincipal(ctx, e, caller, "prn-bg1"); disableErr != nil {
+	if disableErr := svc.DisableBreakGlass(ctx, e, caller, "prn-bg1"); disableErr != nil {
 		t.Fatalf("disable of one of two break-glass accounts: %v", disableErr)
 	}
 
-	disableErr := svc.DisablePrincipal(ctx, e, caller, "prn-bg2")
+	disableErr := svc.DisableBreakGlass(ctx, e, caller, "prn-bg2")
 	if !errors.Is(disableErr, principal.ErrNoWorkingBreakGlass) {
 		t.Fatalf("disable of the last break-glass account = %v, want ErrNoWorkingBreakGlass", disableErr)
 	}
@@ -71,7 +73,7 @@ func TestNoWorkingBreakGlassIsKept(t *testing.T) {
 	// A caller who lacks the grants of the target stops at the Guard.
 	guard.refuse["prn-bg2"] = true
 
-	disableErr = svc.DisablePrincipal(ctx, e, caller, "prn-bg2")
+	disableErr = svc.DisableBreakGlass(ctx, e, caller, "prn-bg2")
 	if !errors.Is(disableErr, errRefused) {
 		t.Fatalf("disable by a caller that fails the guard = %v, want the refusal of the guard", disableErr)
 	}

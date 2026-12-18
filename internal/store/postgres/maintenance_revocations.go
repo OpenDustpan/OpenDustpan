@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -545,7 +546,7 @@ func setReplaySearchPath(ctx context.Context, q *db.Queries, schema string) erro
 // target that is not an ID) changes nothing and gets an entry with the outcome
 // denied. The entries follow the chain state that the swap kept.
 func (s *Store) replayRevocations(
-	ctx context.Context, srv serverAuditTx, tx pgx.Tx, live string,
+	ctx context.Context, srv serverAuditTx, tx pgx.Tx, live string, restore backup.RestoreID,
 ) error {
 	q := db.New(tx)
 
@@ -577,6 +578,9 @@ func (s *Store) replayRevocations(
 
 		if entry == nil {
 			continue
+		}
+		if noticeErr := replayDisableNotice(ctx, q, r, restore, entry); noticeErr != nil {
+			return noticeErr
 		}
 
 		if _, appendErr := appendServerEntry(ctx, srv, *entry); appendErr != nil {

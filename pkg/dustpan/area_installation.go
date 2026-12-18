@@ -100,6 +100,10 @@ type serverHandlerInputs struct {
 // the upgrade check reads, and the principal service when the store keeps
 // principals.
 func newServerHandler(in *serverHandlerInputs) (http.Handler, error) {
+	if in.principals != nil && !in.principals.WritesBreakGlassNotice() && in.logger != nil {
+		in.logger.Warn("break-glass disable notice: the principal store cannot write the notice " +
+			"in the transaction of the disable, so each disable of a break-glass account is refused")
+	}
 	firstAdminSvc, firstAdminMounted, err := newFirstAdministrator(in)
 	if err != nil {
 		return nil, err

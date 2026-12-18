@@ -411,7 +411,10 @@ func siteAdministrator() identity.Principal {
 func disableBreakGlass(t *testing.T, svc *principal.Service, id string) error {
 	t.Helper()
 
-	if err := svc.DisablePrincipal(t.Context(), testEntry(), siteAdministrator(), id); err != nil {
+	var caller identity.Principal
+	caller.Subject = "admin"
+	caller.Admin = true
+	if err := svc.DisableBreakGlass(t.Context(), testEntry(), caller, id); err != nil {
 		return fmt.Errorf("disable principal %q: %w", id, err)
 	}
 

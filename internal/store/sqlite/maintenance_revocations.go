@@ -9,6 +9,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -321,7 +322,7 @@ func refuseTempShadows(ctx context.Context, tx *sql.Tx) error {
 // the original revocations are gone from it. A row of the journal that fails
 // its checks (an unknown kind, a target that is not an ID) changes nothing
 // and gets an entry with the outcome denied.
-func replayRevocations(ctx context.Context, tx *sql.Tx) error {
+func replayRevocations(ctx context.Context, tx *sql.Tx, restore backup.RestoreID) error {
 	if err := refuseTempShadows(ctx, tx); err != nil {
 		return err
 	}
@@ -341,6 +342,9 @@ func replayRevocations(ctx context.Context, tx *sql.Tx) error {
 
 		if entry == nil {
 			continue
+		}
+		if noticeErr := replayDisableNotice(ctx, q, r, restore, entry); noticeErr != nil {
+			return noticeErr
 		}
 
 		if _, err := appendAuditEntry(ctx, q, *entry); err != nil {
