@@ -1,8 +1,7 @@
 # start-input-checks Specification
 
 ## Purpose
-
-TBD - created by archiving change start-input-checks. Update Purpose after archive.
+The start-input checks capability covers what the server and the SQLite store refuse at start: a bool environment variable with an unknown value, and a database file with more than one hard link. The refusal names the variable or the path.
 
 ## Requirements
 
