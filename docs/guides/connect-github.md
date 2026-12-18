@@ -5,6 +5,8 @@ the whole installation. The operator registers the app one time and gives each
 installation of the app to a namespace. A namespace administrator then makes a
 connection and checks it.
 
+To try the commands on your machine, see [Start a local server for these guides](local-server.md).
+
 A connection of this kind holds no key. The key and the event secret of the app
 belong to the installation. A connection names only the GitHub installation
 that the operator gave to its namespace.

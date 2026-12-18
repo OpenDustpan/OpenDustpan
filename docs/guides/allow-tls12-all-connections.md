@@ -3,6 +3,8 @@
 This guide shows how to let clients that offer only TLS 1.2 connect to the
 listener of the server. Read the risk first.
 
+To try the commands on your machine, see [Start a local server for these guides](local-server.md).
+
 ## The risk
 
 TLS 1.2 has no forward secrecy unless the connection uses a cipher suite with

@@ -32,6 +32,7 @@ func RunNamespace(t *testing.T, newStore NamespaceFactory) {
 		test func(t *testing.T, s NamespaceStore)
 		name string
 	}{
+		{name: "housekeeping subjects are reserved", test: testNamespaceHousekeepingReserved},
 		{name: "a principal of a namespace round trips", test: testNamespacePrincipalRoundTrip},
 		{name: "a write audits in the namespace and checks its fence", test: testNamespacePrincipalFence},
 		{name: "a subject is unique on the whole installation", test: testNamespaceSubjectUnique},
@@ -313,4 +314,14 @@ func testNamespacePrincipalNoGroup(t *testing.T, s NamespaceStore) {
 		s.AddMember(t.Context(), m, entry(), allowCheck, nil),
 		principal.ErrInvalid,
 	)
+}
+
+func testNamespaceHousekeepingReserved(t *testing.T, s NamespaceStore) {
+	t.Helper()
+
+	for _, subject := range []string{"housekeeping:", "housekeeping:x", "HOUSEKEEPING:token-sweep"} {
+		p := nsPrincipal("prn-forged", subject, "acme")
+		err := s.CreateNamespacePrincipal(t.Context(), p, fenceOf(p.Namespace), nsEntry(p.Namespace))
+		wantErr(t, "reserved namespace create", err, principal.ErrReservedSubject)
+	}
 }

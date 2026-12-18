@@ -72,11 +72,17 @@ add sign-in providers through the API, with no restart. The bootstrap admin
 token and other access tokens cannot do this: `POST`, `PATCH` and `DELETE`
 answer 403 with `mfa.fresh-step-required` (see "Tokens from a console
 session"). The server keeps them in its database. Each provider has its own
-ID, issuer and client, so several providers can work side by side.
+ID, issuer and client, so several providers can work side by side. The
+examples send the session cookie, the `csrfToken` value of `GET
+/api/server/session` and the `Origin` header, as the console does. A write
+with the session cookie and no `Origin` header is refused.
 
 ```sh
 curl -X POST https://dustpan.example/api/server/sign-in-providers \
-  -H "Authorization: Bearer $DUSTPAN_TOKEN" \
+  -H "Cookie: __Host-dustpan_session=$SESSION" \
+  -H "Origin: https://dustpan.example" \
+  -H "X-Dustpan-CSRF: $CSRF" \
+  -H "Content-Type: application/json" \
   -d '{"id":"partner","issuer":"https://idp.partner.example","displayName":"Partner",
        "clientID":"dustpan","clientSecret":"...","scopes":["profile","email"]}'
 ```
@@ -141,7 +147,10 @@ issuer:
 
 ```sh
 curl -X POST https://dustpan.example/api/server/sign-in-providers \
-  -H "Authorization: Bearer $DUSTPAN_TOKEN" \
+  -H "Cookie: __Host-dustpan_session=$SESSION" \
+  -H "Origin: https://dustpan.example" \
+  -H "X-Dustpan-CSRF: $CSRF" \
+  -H "Content-Type: application/json" \
   -d '{"id":"github","mode":"oauth","displayName":"GitHub",
        "clientID":"...","clientSecret":"...","scopes":["read:user"],
        "authorizationURL":"https://github.com/login/oauth/authorize",

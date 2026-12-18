@@ -36,17 +36,23 @@ func enforceBeforeEnd(ctx context.Context, q *db.Queries, id string) error {
 // exist in ns passes: the write finds no row and the caller reports it as not
 // found.
 func enforceBeforeEndIn(ctx context.Context, q *db.Queries, id string, ns namespace.Name) error {
-	scope, err := q.GetPrincipalNamespace(ctx, id)
+	row, err := q.GetPrincipal(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 
 	if err != nil {
-		return fmt.Errorf("select principal namespace: %w", err)
+		return fmt.Errorf("select principal before delete: %w", err)
 	}
 
-	if scope != ns.String() {
+	if row.Namespace != ns.String() {
 		return nil
+	}
+
+	// Defense in depth: read the source in the delete transaction before
+	// ending memberships or grants. Do not rely on either service route.
+	if principal.Source(row.Source) == principal.SourceBuiltin {
+		return principal.ErrReservedSubject
 	}
 
 	return enforceBeforeEnd(ctx, q, id)
