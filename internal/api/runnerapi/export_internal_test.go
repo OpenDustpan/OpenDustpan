@@ -153,6 +153,14 @@ func SweepReportPut(ctx context.Context, h *Handler, sess runner.Session, p Swee
 	return w.Code, w.Body.Bytes()
 }
 
+// HandoffCheckOf calls the check of NewHandler that the session store s has
+// the handoff token check, without validate, and returns its error.
+func HandoffCheckOf(s runner.SessionStore) error {
+	_, err := handoffCheckOf(s)
+
+	return err
+}
+
 // Denials calls the check of cfg that builds the refusal recorder, without the
 // check of validate first. It returns the error of the check.
 func Denials(cfg Config) error {

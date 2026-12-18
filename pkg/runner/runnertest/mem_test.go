@@ -1007,6 +1007,10 @@ func (m *mem) LookupClaim(_ context.Context, c durable.Claim) (runner.ClaimRecor
 }
 
 func (m *mem) CheckHandoffToken(_ context.Context, sum string, kind runner.SessionKind, now time.Time) error {
+	if _, err := runner.ParseSessionKind(string(kind)); err != nil {
+		return fmt.Errorf("session kind: %w", err)
+	}
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 

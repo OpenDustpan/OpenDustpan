@@ -557,8 +557,8 @@ type handoffTokenChecker interface {
 // testCheckHandoffToken checks that CheckHandoffToken gives the answer that
 // OpenSession would give, and changes nothing: a live token passes any number
 // of checks and still opens one session, a token of the other kind or an
-// unknown token is not found, a token after its expiry is expired, and a used
-// token is used.
+// unknown token is not found, an unknown kind is invalid, a token after its
+// expiry is expired, and a used token is used.
 func testCheckHandoffToken(t *testing.T, h Harness) {
 	t.Helper()
 
@@ -581,6 +581,8 @@ func testCheckHandoffToken(t *testing.T, h Harness) {
 	wantErr(t, "CheckHandoffToken of an unknown token",
 		checker.CheckHandoffToken(t.Context(), hash(runner.HandoffTokenPrefix+"unknown"),
 			runner.SessionKindLauncher, now), runner.ErrNotFound)
+	wantErr(t, "CheckHandoffToken of an unknown kind",
+		checker.CheckHandoffToken(t.Context(), sum, runner.SessionKind("unknown"), now), runner.ErrInvalid)
 	wantErr(t, "CheckHandoffToken after the expiry",
 		checker.CheckHandoffToken(t.Context(), sum, runner.SessionKindLauncher,
 			now.Add(runner.HandoffTokenTTL+time.Second)), runner.ErrTokenExpired)

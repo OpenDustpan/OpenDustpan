@@ -225,6 +225,19 @@ type handoffTokenChecker interface {
 	CheckHandoffToken(ctx context.Context, sha256 string, kind runner.SessionKind, now time.Time) error
 }
 
+// handoffCheckOf returns the handoff token check of the session store s.
+//
+// Defense in depth: validate refuses a store without the check too. This check
+// stays so that a caller that skips validate cannot get a handler without it.
+func handoffCheckOf(s runner.SessionStore) (handoffTokenChecker, error) {
+	check, ok := s.(handoffTokenChecker)
+	if !ok {
+		return nil, fmt.Errorf("%w: handoff token check", ErrMissingDependency)
+	}
+
+	return check, nil
+}
+
 // hasHandoffCheck reports whether s is a session store that implements the
 // handoff token check.
 func hasHandoffCheck(s runner.SessionStore) bool {
@@ -335,10 +348,9 @@ func NewHandler(cfg Config) (*Handler, error) {
 		interval = defaultPollInterval
 	}
 
-	// Defense in depth: validate refuses a store without the check too.
-	check, ok := cfg.Handoffs.(handoffTokenChecker)
-	if !ok {
-		return nil, fmt.Errorf("%w: handoff token check", ErrMissingDependency)
+	check, err := handoffCheckOf(cfg.Handoffs)
+	if err != nil {
+		return nil, err
 	}
 
 	h := &Handler{
