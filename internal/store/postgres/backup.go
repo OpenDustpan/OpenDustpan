@@ -860,6 +860,7 @@ func pgCopyPrincipalTables() []pgCopyTable {
 			table: backup.TableAccessTokens,
 			columns: []string{
 				"id",
+				"ip_allowlist",
 				pgColPrincipalID,
 				pgColName,
 				pgColKind,
@@ -1373,6 +1374,10 @@ func checkStaged(ctx context.Context, q db.DBTX, staging string, restoreAt time.
 
 	if tagsErr := checkStagedStackTags(ctx, q, staging); tagsErr != nil {
 		return tagsErr
+	}
+
+	if err := checkStagedHousekeepingPrincipals(ctx, q, staging); err != nil {
+		return err
 	}
 
 	if idErr := checkStagedGrantIDs(ctx, q, staging); idErr != nil {

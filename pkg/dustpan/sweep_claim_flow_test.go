@@ -494,6 +494,7 @@ func seedSweep(t *testing.T, st *sqlite.Store) unmanaged.Scan {
 			{Provider: "aws", Scope: "111111111111", Regions: nil},
 		},
 		Command: []string{"inventory-sweep"}, Every: 24 * time.Hour, Timeout: 0, Enabled: true,
+		ID: "",
 	}
 
 	err := st.UnmanagedScans().CreateTarget(ctx, target, fence, entry)
@@ -508,6 +509,7 @@ func seedSweep(t *testing.T, st *sqlite.Store) unmanaged.Scan {
 			Records: 0, Managed: 0, Elsewhere: 0, NotInAnyUnit: 0, LeftBehind: 0, ManagedTwice: 0,
 			Resolved: 0, Rejected: 0, OutOfScope: 0,
 		},
+		TargetID: "",
 	}, fence, entry)
 	if err != nil {
 		t.Fatalf("start scan: %v", err)

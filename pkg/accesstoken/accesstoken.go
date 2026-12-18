@@ -34,6 +34,7 @@ import (
 	"unicode/utf8"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
 
@@ -153,6 +154,7 @@ const (
 // maker reads MakerID, so a principal that is removed and made again with the
 // same subject is not the maker of the old token.
 type Token struct {
+	ipAllowlist ipallow.List
 	CreatedAt   time.Time
 	ExpiresAt   time.Time
 	LastUsedAt  time.Time

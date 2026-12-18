@@ -795,7 +795,8 @@ type CheckResult struct {
 type Store interface {
 	// Append writes e in the namespace of fence and returns the stored
 	// entry with its sequence, previous hash and hash. It returns
-	// ErrInvalidEntry if e fails validation or names another namespace,
+	// ErrInvalidEntry if e fails validation, has a reserved stepEntry change
+	// or names another namespace,
 	// namespace.ErrNotFound if the fence names a missing namespace, and
 	// namespace.ErrFenced if the fence carries a stale failover version.
 	Append(ctx context.Context, fence namespace.Fence, e Entry) (Entry, error)
@@ -832,8 +833,30 @@ type ServerStore interface {
 	// its sequence, previous hash and hash. The scope has no fence: it
 	// describes the installation. The appends of the scope form one
 	// sequence, also when they run at the same time. It returns
-	// ErrInvalidEntry if e fails validation or names another scope.
+	// ErrInvalidEntry if e fails validation, has a reserved stepEntry change
+	// or names another scope.
 	AppendServer(ctx context.Context, e Entry) (Entry, error)
+}
+
+// MaxBatchEntries is the largest number of entries that one MultiAppender
+// call accepts. The store holds the lock of the scope (the namespace row, the
+// server lock or the write lock of the database) while it writes the whole
+// batch, so a small limit keeps that lock short. The only caller writes two
+// entries: a tool entry and its reveal entry. 16 leaves room for later
+// callers and still bounds the lock time.
+const MaxBatchEntries = 16
+
+// MultiAppender writes entries in input order in one transaction. It returns
+// the stored entries with consecutive sequence numbers in one scope. On any
+// error it writes and returns no entries. An invalid entry, a reserved
+// stepEntry change, a different scope, an empty batch or a batch of more than
+// MaxBatchEntries entries gives ErrInvalidEntry.
+type MultiAppender interface {
+	// AppendAll checks fence in the transaction. A missing namespace gives
+	// namespace.ErrNotFound and a stale version gives namespace.ErrFenced.
+	AppendAll(ctx context.Context, fence namespace.Fence, entries []Entry) ([]Entry, error)
+	// AppendServerAll writes only entries of ServerScope.
+	AppendServerAll(ctx context.Context, entries []Entry) ([]Entry, error)
 }
 
 // Conditional is the entry and the decision for a conditional append: the

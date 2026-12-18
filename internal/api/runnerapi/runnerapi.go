@@ -142,13 +142,15 @@ type JobReader interface {
 // implements it.
 type JobBlocker = job.Blocker
 
-// StarterRecords reads the records of the principals by their subject. The
-// credentials path resolves the subject of the principal that started the job
-// to its record, so the token names the record that the store keeps.
+// StarterRecords reads the records of the principals by their stable ID. The
+// credentials path reads the principal that started the job by the ID that the
+// job stores, so the token names the record that the store keeps. A subject is
+// a label: a principal that someone made again with the same subject has
+// another ID and is not the starter.
 type StarterRecords interface {
-	// GetPrincipalBySubject returns the principal that exists with the
-	// subject, or principal.ErrNotFound.
-	GetPrincipalBySubject(ctx context.Context, subject string) (principal.Principal, error)
+	// GetPrincipal returns the live principal with the ID, or
+	// principal.ErrNotFound for an ID that no live principal has.
+	GetPrincipal(ctx context.Context, id string) (principal.Principal, error)
 }
 
 // Handler serves the runner protocol. The 429 for a second concurrent poll

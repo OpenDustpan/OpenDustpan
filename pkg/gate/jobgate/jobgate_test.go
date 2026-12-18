@@ -714,3 +714,28 @@ func TestDecideScopesUnitOwners(t *testing.T) {
 		})
 	}
 }
+
+func TestRecheckRejectsBadSnapshots(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		src  *source
+	}{
+		{"foreign", withDefaults(def(gate.NamespaceScope("other"), 1))},
+		{"duplicate", withDefaults(def(nsScope(), 1), def(nsScope(), 2))},
+		{"invalid", withDefaults(def(nsScope(), 0))},
+		{"read failure", failingSource(gate.ErrUnavailable)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			d := newDecider(t, tc.src, inCollection("prod"))
+			var j job.Job
+			j.Spec = input(t, job.ExecutorRunner, job.OperationApply).Spec
+			j.Spec.Unit = j.Spec.Unit.WithUnitID("unt-abc")
+			got, err := d.Recheck(t.Context(), &j)
+			if err == nil || got.Allow || len(got.Gates) != 0 {
+				t.Fatal("accepted a bad snapshot")
+			}
+		})
+	}
+}

@@ -21,6 +21,7 @@ Build it with `make build-launcher`. The binary is `bin/dustpan-launcher`.
 | `dustpan-launcher copy --dest <directory>` | Copies the binary to the directory as `dustpan-launcher` with mode 0711, and stops. The owner reads, writes and runs the copy. Every other user only runs it. The init container of a Kubernetes Job uses it. |
 | `terraform-credentials-dustpan get <host>` | The credentials helper of OpenTofu. |
 | `git-credential-dustpan get` | The git credential helper of the git credential mode `forge`. |
+| `dustpan-sweep-helper pid1` or `dustpan-sweep-helper subreaper` | The sweep helper of a separate step user. The launcher starts it from `/proc/self/exe` as the step user. The binary refuses each other argument list. Do not start it by hand. |
 
 The two helpers are links to the launcher binary. The launcher selects the
 helper from the name of the link. A helper asks the launcher of the step for
@@ -213,7 +214,7 @@ The step end has two fields:
 | Field | Value |
 | --- | --- |
 | `cleanupMode` | `pid1`, `subreaper` or `process-group`. The server refuses a step end with another value, or with none. |
-| `sweepFailure` | Empty when the sweep succeeded. Else `subreaper`, `survivor`, `cap-rounds`, `cap-time` or `proc`. The server refuses another value. |
+| `sweepFailure` | Empty when the sweep succeeded. Else `subreaper`, `survivor`, `cap-rounds`, `cap-time`, `proc` or `helper`. The server refuses another value. |
 
 For each process that a sweep ends, the launcher writes one line to the log of
 the step: `the process sweep ended process <pid> (<comm>).` A failed sweep

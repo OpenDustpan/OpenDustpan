@@ -302,3 +302,51 @@ func work(sa string) runner.Work {
 		Image: "", ServiceAccount: sa, Deadline: 0, Grace: 0,
 	}
 }
+
+// TestCheckStepUserRefuses gives each hostile step user straight to the check.
+//
+// Removal test: remove the allowlist of the isolation, and the rows
+// kubernetes and process pass; remove the maximum, and the rows of 4294967295
+// pass.
+func TestCheckStepUserRefuses(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		iso      runner.Isolation
+		uid, gid uint32
+		ok       bool
+	}{
+		{"kubernetes", runner.IsolationKubernetes, 3000, 3000, false},
+		{"process", runner.IsolationProcess, 3000, 3000, false},
+		{"unknown isolation", runner.Isolation("lxc"), 3000, 3000, false},
+		{"empty isolation", runner.Isolation(""), 3000, 3000, false},
+		{"gvisor user 0", runner.IsolationGVisor, 0, 3000, false},
+		{"gvisor group 0", runner.IsolationGVisor, 3000, 0, false},
+		{"gvisor user above the maximum", runner.IsolationGVisor, 4294967295, 1, false},
+		{"gvisor group above the maximum", runner.IsolationGVisor, 1, 4294967295, false},
+		{"firecracker group above the maximum", runner.IsolationFirecracker, 1, 4294967295, false},
+		{"kubernetes none", runner.IsolationKubernetes, 0, 0, true},
+		{"process none", runner.IsolationProcess, 0, 0, true},
+		{"firecracker none", runner.IsolationFirecracker, 0, 0, true},
+		{"gvisor none", runner.IsolationGVisor, 0, 0, true},
+		{"firecracker", runner.IsolationFirecracker, 3000, 3000, true},
+		{"gvisor", runner.IsolationGVisor, 3000, 3000, true},
+		{"gvisor maximum", runner.IsolationGVisor, 4294967294, 4294967294, true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := runner.CheckStepUser(tt.iso, tt.uid, tt.gid)
+			if tt.ok && err != nil {
+				t.Fatalf("CheckStepUser = %v, want nil", err)
+			}
+
+			if !tt.ok && !errors.Is(err, runner.ErrInvalid) {
+				t.Fatalf("CheckStepUser = %v, want ErrInvalid", err)
+			}
+		})
+	}
+}

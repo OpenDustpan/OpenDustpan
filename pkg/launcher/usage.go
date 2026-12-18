@@ -27,7 +27,7 @@ func HelpRequested(argv []string) bool {
 	}
 
 	switch path.Base(argv[0]) {
-	case HelperOpenTofu, HelperGit, StepChild:
+	case HelperOpenTofu, HelperGit, StepChild, SweepHelper:
 		return false
 	default:
 		// The launcher binary runs under its own name or under another name.

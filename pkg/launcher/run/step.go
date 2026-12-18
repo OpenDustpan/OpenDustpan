@@ -1060,11 +1060,21 @@ func (r *phaseRun) endStep(
 	// process: the zombie keeps the process ID, so the group number cannot
 	// name another group before the kill.
 	groupErr := r.killEndGroup(cmd.Process.Pid)
-	waitErr := cmd.Wait()
+	bounded, waitErr := r.waitCommand(cmd)
 
 	res := result(waitErr, why, timeout)
-	if groupErr != nil {
+
+	switch {
+	case bounded:
+		res = r.signalFailed(
+			ctx,
+			step.Name,
+			fmt.Errorf("%w: the step command did not end after SIGKILL", errHelperBound),
+		)
+	case groupErr != nil:
 		res = r.signalFailed(ctx, step.Name, groupErr)
+	default:
+		// The step ended and its group ended.
 	}
 
 	// The sweep runs after the group kill and before the wait for the output
@@ -1269,7 +1279,41 @@ func (r *phaseRun) signalFailed(ctx context.Context, step string, err error) ste
 
 	r.logRefusal(ctx, r.refuse(ctx, step, reason))
 
+	if errors.Is(err, errHelperBound) {
+		r.noteHelperFailure(ctx, step)
+	}
+
 	return stepResult{exitCode: -1, reason: reason}
+}
+
+// noteHelperFailure keeps the reason helper for the step end and writes the
+// audit record of it.
+func (r *phaseRun) noteHelperFailure(ctx context.Context, step string) {
+	r.noteSweepFailure(protocol.SweepFailureHelper)
+
+	if err := r.audit.RecordSweepFailure(ctx, r.claim, step, string(protocol.SweepFailureHelper)); err != nil {
+		r.log.WarnContext(ctx, "record the failed helper", slog.Any("error", err))
+	}
+}
+
+// waitCommand reaps the step command after the group kill. It stops at the
+// bound: a command that does not end after SIGKILL leaves a stuck wait, and
+// the step then fails closed with the reason helper. The goroutine of the wait
+// ends when the command ends.
+func (r *phaseRun) waitCommand(cmd *exec.Cmd) (bool, error) {
+	done := make(chan error, 1)
+
+	go func() { done <- cmd.Wait() }()
+
+	t := time.NewTimer(r.helperBound)
+	defer t.Stop()
+
+	select {
+	case err := <-done:
+		return false, err
+	case <-t.C:
+		return true, nil
+	}
 }
 
 // sandboxDetail returns the text of err after its sentinel, with the path of

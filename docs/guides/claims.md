@@ -134,6 +134,15 @@ refused claim. See [Refused claims](refused-claims.md).
 | Claim holds more than 10,000 addresses, an address longer than 256 characters, or an address with a control, format or bidirectional character. | Server answers 422, stores no claim and writes a denied audit entry with the reason `invalid-claim`. Send a smaller address set of plain addresses, then register again. | `tofu plan` |
 | Claim names a missing, deleted or locked workspace or an unknown base. | Server answers 404 for a missing workspace, 410 for a deleted workspace and 422 for a locked workspace or an unknown base version. A caller without the right on the workspace gets 404 for a deleted workspace too. Use the current workspace and base, then register again. | `GET /runner/v1/workspaces/{id}/claims` |
 
+A job token that the server refuses on a claims route also writes an audit
+entry. The server answers 401 and writes a denied entry with the action
+`runner.claim.token-refused` in the installation scope. The entry holds the
+reason `job-token-ended` (the token is unknown, expired, ended, or taken over by
+another claim) or `job-token-invalid` (the value is not a job token) and the
+client address. It holds no token text. For each client network and reason, the
+server writes one entry in a time window and counts the others, so a flood of
+forged tokens cannot fill the audit log.
+
 Each accepted claim and each refused claim writes one audit entry, in the same
 transaction that stores the claim. The server keeps the claims in its database, so a restart
 does not lose them. A claim of a runner job ends, with an end time, in the

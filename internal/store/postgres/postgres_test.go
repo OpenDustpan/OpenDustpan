@@ -185,6 +185,22 @@ type rawTokenStore struct {
 	url string
 }
 
+// CorruptTokenList simulates a row from another version.
+func (s *rawTokenStore) CorruptTokenList(ctx context.Context, id string) (err error) {
+	conn, err := pgx.Connect(ctx, s.url)
+	if err != nil {
+		return fmt.Errorf("connect: %w", err)
+	}
+
+	defer func() { err = errors.Join(err, conn.Close(ctx)) }()
+
+	_, err = conn.Exec(ctx, "UPDATE access_tokens SET ip_allowlist = 'invalid' WHERE id = $1", id)
+	if err != nil {
+		return fmt.Errorf("corrupt token list: %w", err)
+	}
+	return nil
+}
+
 // InsertRawToken writes the row of t without any check of its kind.
 func (s *rawTokenStore) InsertRawToken(
 	ctx context.Context, t accesstoken.Token, d accesstoken.Digest,
@@ -657,6 +673,21 @@ func TestAuditChainConformance(t *testing.T) {
 
 		return audittest.ChainTestStore{
 			Store: &chainApprovalStore{Store: s, url: schemaURL},
+			FailLastInsert: func(t *testing.T) {
+				t.Helper()
+
+				execRawSQL(t, schemaURL, `CREATE FUNCTION fail_last() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.request_id = 'last' AND EXISTS (
+    SELECT 1 FROM audit_entries WHERE namespace = NEW.namespace
+    AND sequence = NEW.sequence - 1 AND request_id = 'first') THEN
+        RAISE EXCEPTION 'last audit insert';
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER fail_last BEFORE INSERT ON audit_entries
+FOR EACH ROW EXECUTE FUNCTION fail_last();`)
+			},
 			TamperEntry: func(t *testing.T, ns namespace.Name, seq int64, field, value string) {
 				t.Helper()
 
