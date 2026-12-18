@@ -1,6 +1,12 @@
 ## 0. Confirm against the code first
 
-- [ ] 0.1 Confirm against the code first: read each fact of "What main already does" at its file, line and function on the current main, and record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
+- [x] 0.1 Confirm against the code first: read each fact of "What main already does" at its file, line and function on the current main, and record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
+
+Tasks 1.2 and 2.1 remain open. The store tests cover version identity and refusals only. Run them with `go test -timeout 60m ./internal/store/sqlite ./internal/store/postgres -run TestOutputVersion`.
+
+- [ ] Bind the final Pulumi version to the checkpoint of the same update and its kind. An update can end without a new checkpoint.
+- [ ] Establish the OpenTofu apply rule for commands the backend cannot distinguish. A release can finalize the last of several writes.
+- [ ] Supply verified root outputs and secret marks for that exact version at publication. Keep absent documents and sealed bytes without a verified projection unknown.
 
 ## 1. Failing tests first
 
