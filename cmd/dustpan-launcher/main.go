@@ -19,10 +19,10 @@ import (
 	"opendustpan.org/opendustpan/internal/logguard"
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/launcher/helper"
+	"opendustpan.org/opendustpan/pkg/launcher/procwalk"
 	"opendustpan.org/opendustpan/pkg/launcher/run"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
 	"opendustpan.org/opendustpan/pkg/launcher/stepchild"
-	"opendustpan.org/opendustpan/pkg/launcher/sweephelper"
 	"opendustpan.org/opendustpan/pkg/runner"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
@@ -151,7 +151,7 @@ func stepChildMode(args *launcher.Args, stderr io.Writer) launcher.ExitCode {
 // launcher starts it through the name launcher.SweepHelper, with no
 // environment. It reads only /proc.
 func sweepHelperMode(args *launcher.Args, stderr io.Writer) launcher.ExitCode {
-	sys, err := sweephelper.Real()
+	sys, err := procwalk.RealHelperSystem()
 	if err != nil {
 		if _, werr := fmt.Fprintln(stderr, "dustpan-sweep-helper: "+err.Error()); werr != nil {
 			return helperFailed
@@ -160,7 +160,7 @@ func sweepHelperMode(args *launcher.Args, stderr io.Writer) launcher.ExitCode {
 		return helperFailed
 	}
 
-	return launcher.ExitCode(sweephelper.Main(args.HelperArgs, stderr, &sweephelper.IO{
+	return launcher.ExitCode(procwalk.HelperMain(args.HelperArgs, stderr, &procwalk.HelperIO{
 		Environ: os.Environ(), Sys: sys,
 	}))
 }

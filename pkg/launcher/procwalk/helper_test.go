@@ -1,4 +1,4 @@
-package sweephelper_test
+package procwalk_test
 
 import (
 	"fmt"
@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/launcher/procwalk"
-	"opendustpan.org/opendustpan/pkg/launcher/sweephelper"
 )
 
 // world is a fake of the calls of the helper.
@@ -58,8 +57,8 @@ func (w *world) signals() []string {
 	return out
 }
 
-func (w *world) sys() sweephelper.System {
-	return sweephelper.System{
+func (w *world) sys() procwalk.HelperSystem {
+	return procwalk.HelperSystem{
 		SetNoNewPrivs:  func() error { w.rec("nnp"); return w.nnpErr },
 		SetNotDumpable: func() error { w.rec("dump"); return w.dumpErr },
 		Getpid:         func() int { return w.pid },
@@ -124,7 +123,7 @@ func (w *world) sys() sweephelper.System {
 func (w *world) run(args, environ []string) (int, string) {
 	var stderr strings.Builder
 
-	code := sweephelper.Main(args, &stderr, &sweephelper.IO{Environ: environ, Sys: w.sys()})
+	code := procwalk.HelperMain(args, &stderr, &procwalk.HelperIO{Environ: environ, Sys: w.sys()})
 
 	return code, stderr.String()
 }
@@ -313,7 +312,7 @@ func TestSweepHelperRefusesABadStat(t *testing.T) {
 		sys.ReadFile = func(string) ([]byte, error) { return []byte(bad), nil }
 
 		var stderr strings.Builder
-		code := sweephelper.Main([]string{"subreaper"}, &stderr, &sweephelper.IO{Environ: nil, Sys: sys})
+		code := procwalk.HelperMain([]string{"subreaper"}, &stderr, &procwalk.HelperIO{Environ: nil, Sys: sys})
 		if code != 1 {
 			t.Errorf("stat %q: code = %d", bad, code)
 		}

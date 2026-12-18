@@ -1,6 +1,6 @@
 //go:build !linux
 
-package sweephelper
+package procwalk
 
 import "errors"
 
@@ -8,7 +8,7 @@ import "errors"
 // step user path that starts the helper.
 var errUnsupported = errors.New("the sweep helper runs on Linux only")
 
-// Real returns an error: this platform has no sweep helper.
-func Real() (System, error) {
-	return System{}, errUnsupported
+// RealHelperSystem returns an error: this platform has no sweep helper.
+func RealHelperSystem() (HelperSystem, error) {
+	return HelperSystem{}, errUnsupported
 }

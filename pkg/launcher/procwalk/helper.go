@@ -1,4 +1,4 @@
-// Package sweephelper is the sweep helper of the launcher. The launcher
+// Sweep helper (file helper.go): the sweep helper of the launcher. The launcher
 // starts itself under the name dustpan-sweep-helper, as the step user, when a
 // step runs as a separate step user. The launcher has no CAP_KILL, so it
 // cannot end a process of the step user. The helper has the user ID of the
@@ -8,7 +8,8 @@
 // list: the group kill of a separate step user goes through the step child.
 // The helper reads only /proc. It opens no socket, reads no variable and no
 // secret, and writes only one line to its standard error when it refuses.
-package sweephelper
+
+package procwalk
 
 import (
 	"errors"
@@ -18,42 +19,40 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
-
-	"opendustpan.org/opendustpan/pkg/launcher/procwalk"
 )
 
 // The two argument lists of the helper.
 const (
-	// ModePID1 ends every process that the step user may signal, with
+	// HelperModePID1 ends every process that the step user may signal, with
 	// kill(-1). The launcher is process 1.
-	ModePID1 = "pid1"
-	// ModeSubreaper ends each child of the launcher that the step user may
+	HelperModePID1 = "pid1"
+	// HelperModeSubreaper ends each child of the launcher that the step user may
 	// signal, through a pidfd.
-	ModeSubreaper = "subreaper"
+	HelperModeSubreaper = "subreaper"
 )
 
 // Errors of the helper. Each one gives exit code 1 and one line on the
 // standard error.
 var (
-	// ErrArgs reports an argument list that is not on the allowlist.
-	ErrArgs = errors.New("the sweep helper takes pid1 or subreaper only")
-	// ErrEnvironment reports a start with an environment variable.
-	ErrEnvironment = errors.New("the sweep helper refuses an environment")
-	// ErrHarden reports a failed hardening call.
-	ErrHarden = errors.New("the sweep helper could not harden itself")
-	// ErrSession reports a start outside a session of its own.
-	ErrSession = errors.New("the sweep helper is not the leader of its session")
-	// ErrParent reports a parent that does not match the mode.
-	ErrParent = errors.New("the sweep helper refused: its parent does not match the mode")
-	// ErrParentChanged reports a parent that changed during the walk.
-	ErrParentChanged = errors.New("the sweep helper stopped: its parent changed")
-	// ErrProc reports a /proc that the helper cannot read or parse.
-	ErrProc = errors.New("the sweep helper cannot read /proc")
+	// ErrHelperArgs reports an argument list that is not on the allowlist.
+	ErrHelperArgs = errors.New("the sweep helper takes pid1 or subreaper only")
+	// ErrHelperEnvironment reports a start with an environment variable.
+	ErrHelperEnvironment = errors.New("the sweep helper refuses an environment")
+	// ErrHelperHarden reports a failed hardening call.
+	ErrHelperHarden = errors.New("the sweep helper could not harden itself")
+	// ErrHelperSession reports a start outside a session of its own.
+	ErrHelperSession = errors.New("the sweep helper is not the leader of its session")
+	// ErrHelperParent reports a parent that does not match the mode.
+	ErrHelperParent = errors.New("the sweep helper refused: its parent does not match the mode")
+	// ErrHelperParentChanged reports a parent that changed during the walk.
+	ErrHelperParentChanged = errors.New("the sweep helper stopped: its parent changed")
+	// ErrHelperProc reports a /proc that the helper cannot read or parse.
+	ErrHelperProc = errors.New("the sweep helper cannot read /proc")
 )
 
-// System holds the calls of the helper. The tests give a fake. Its calls are
+// HelperSystem holds the calls of the helper. The tests give a fake. Its calls are
 // the only ways that the helper reads or signals.
-type System struct {
+type HelperSystem struct {
 	// SetNoNewPrivs sets PR_SET_NO_NEW_PRIVS.
 	SetNoNewPrivs func() error
 	// SetNotDumpable sets PR_SET_DUMPABLE to 0.
@@ -71,20 +70,20 @@ type System struct {
 	// ReadDir returns the entry names of the directory name below /proc.
 	ReadDir func(name string) ([]string, error)
 	// PidfdOpen opens a handle of process pid.
-	PidfdOpen func(pid int) (procwalk.Pidfd, error)
+	PidfdOpen func(pid int) (Pidfd, error)
 }
 
-// IO is what the helper reads from its start.
-type IO struct {
+// HelperIO is what the helper reads from its start.
+type HelperIO struct {
 	// Environ is the environment of the process. It must be empty.
 	Environ []string
 	// Sys holds the calls of the helper.
-	Sys System
+	Sys HelperSystem
 }
 
-// Main runs the helper with the arguments args, which follow the program
+// HelperMain runs the helper with the arguments args, which follow the program
 // name. It returns 0, or 1 after one line on stderr.
-func Main(args []string, stderr io.Writer, in *IO) int {
+func HelperMain(args []string, stderr io.Writer, in *HelperIO) int {
 	if err := run(args, in); err != nil {
 		// A write error of the standard error has no other way out: the exit
 		// code carries the failure.
@@ -109,37 +108,37 @@ func oneLine(s string) string {
 	}, s)
 }
 
-// CheckArgs returns the mode of an argument list, or ErrArgs. It accepts
+// CheckHelperArgs returns the mode of an argument list, or ErrHelperArgs. It accepts
 // "pid1" and "subreaper" and nothing else.
-func CheckArgs(args []string) (string, error) {
-	if len(args) != 1 || (args[0] != ModePID1 && args[0] != ModeSubreaper) {
-		return "", ErrArgs
+func CheckHelperArgs(args []string) (string, error) {
+	if len(args) != 1 || (args[0] != HelperModePID1 && args[0] != HelperModeSubreaper) {
+		return "", ErrHelperArgs
 	}
 
 	return args[0], nil
 }
 
 // run checks the start, hardens the process and does the sweep.
-func run(args []string, in *IO) error {
+func run(args []string, in *HelperIO) error {
 	// Defense in depth: the launcher checks the argument list in Parse and
 	// starts the helper with an empty environment; these checks stay so that
 	// a changed start path cannot give the helper another list or a variable
 	// such as LD_PRELOAD.
-	mode, err := CheckArgs(args)
+	mode, err := CheckHelperArgs(args)
 	if err != nil {
 		return err
 	}
 
 	if len(in.Environ) != 0 {
-		return ErrEnvironment
+		return ErrHelperEnvironment
 	}
 
 	if err = in.Sys.SetNoNewPrivs(); err != nil {
-		return fmt.Errorf("%w: no_new_privs: %w", ErrHarden, err)
+		return fmt.Errorf("%w: no_new_privs: %w", ErrHelperHarden, err)
 	}
 
 	if err = in.Sys.SetNotDumpable(); err != nil {
-		return fmt.Errorf("%w: dumpable: %w", ErrHarden, err)
+		return fmt.Errorf("%w: dumpable: %w", ErrHelperHarden, err)
 	}
 
 	// Defense in depth: the launcher starts the helper with Setsid; this
@@ -147,14 +146,14 @@ func run(args []string, in *IO) error {
 	// of the step, never signals from there.
 	sid, err := in.Sys.Getsid()
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrSession, err)
+		return fmt.Errorf("%w: %w", ErrHelperSession, err)
 	}
 
 	if sid != in.Sys.Getpid() {
-		return fmt.Errorf("%w: session %d, process %d", ErrSession, sid, in.Sys.Getpid())
+		return fmt.Errorf("%w: session %d, process %d", ErrHelperSession, sid, in.Sys.Getpid())
 	}
 
-	if mode == ModePID1 {
+	if mode == HelperModePID1 {
 		return doPID1(in)
 	}
 
@@ -162,10 +161,10 @@ func run(args []string, in *IO) error {
 }
 
 // doPID1 sends kill(-1) when the launcher is process 1.
-func doPID1(in *IO) error {
+func doPID1(in *HelperIO) error {
 	if parent := in.Sys.Getppid(); parent != 1 {
 		return fmt.Errorf("%w: the sweep helper refused kill(-1): its parent is process %d, not process 1",
-			ErrParent, parent)
+			ErrHelperParent, parent)
 	}
 
 	err := in.Sys.KillAll()
@@ -186,14 +185,14 @@ type entry struct {
 }
 
 // doSubreaper ends each child of the launcher that is not the helper.
-func doSubreaper(in *IO) error {
+func doSubreaper(in *HelperIO) error {
 	parent := in.Sys.Getppid()
 	if parent == 1 {
-		return fmt.Errorf("%w: the sweep helper refused the walk: its parent is process 1", ErrParent)
+		return fmt.Errorf("%w: the sweep helper refused the walk: its parent is process 1", ErrHelperParent)
 	}
 
 	self := in.Sys.Getpid()
-	walker := procwalk.New(walkSys{in: in})
+	walker := New(walkSys{in: in})
 
 	entries, err := scan(in)
 	if err != nil {
@@ -208,13 +207,18 @@ func doSubreaper(in *IO) error {
 		}
 
 		if now := in.Sys.Getppid(); now != parent {
-			return fmt.Errorf("%w: its parent changed from process %d to process %d", ErrParentChanged, parent, now)
+			return fmt.Errorf(
+				"%w: its parent changed from process %d to process %d",
+				ErrHelperParentChanged,
+				parent,
+				now,
+			)
 		}
 
 		kerr := walker.Kill(e.pid, e.start)
 		// A process of another user gives EPERM: the launcher ends it and
 		// proves the result with its own scan.
-		if kerr != nil && !errors.Is(kerr, procwalk.ErrGone) && !errors.Is(kerr, procwalk.ErrIdentity) &&
+		if kerr != nil && !errors.Is(kerr, ErrGone) && !errors.Is(kerr, ErrIdentity) &&
 			!errors.Is(kerr, syscall.EPERM) {
 			return fmt.Errorf("end process %d: %w", e.pid, kerr)
 		}
@@ -224,7 +228,7 @@ func doSubreaper(in *IO) error {
 }
 
 // walkSys gives the calls of the helper to the walker.
-type walkSys struct{ in *IO }
+type walkSys struct{ in *HelperIO }
 
 func (w walkSys) StartTime(pid int) (uint64, error) {
 	data, err := w.in.Sys.ReadFile(strconv.Itoa(pid) + "/stat")
@@ -240,7 +244,7 @@ func (w walkSys) StartTime(pid int) (uint64, error) {
 	return e.start, nil
 }
 
-func (w walkSys) Open(pid int) (procwalk.Pidfd, error) {
+func (w walkSys) Open(pid int) (Pidfd, error) {
 	fd, err := w.in.Sys.PidfdOpen(pid)
 	if err != nil {
 		return fd, fmt.Errorf("open a handle of process %d: %w", pid, err)
@@ -251,10 +255,10 @@ func (w walkSys) Open(pid int) (procwalk.Pidfd, error) {
 
 // scan lists the processes of /proc. An entry whose name is not a decimal
 // number above 0 is no process. A process that ends during the scan is gone.
-func scan(in *IO) ([]entry, error) {
+func scan(in *HelperIO) ([]entry, error) {
 	names, err := in.Sys.ReadDir(".")
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrProc, err)
+		return nil, fmt.Errorf("%w: %w", ErrHelperProc, err)
 	}
 
 	var out []entry
@@ -271,7 +275,7 @@ func scan(in *IO) ([]entry, error) {
 				continue
 			}
 
-			return nil, fmt.Errorf("%w: process %d: %w", ErrProc, pid, err)
+			return nil, fmt.Errorf("%w: process %d: %w", ErrHelperProc, pid, err)
 		}
 
 		e, err := parseStat(pid, data)
@@ -312,22 +316,22 @@ const statStartField = 19
 func parseStat(pid int, data []byte) (entry, error) {
 	_, tail, found := strings.CutLast(string(data), ")")
 	if !found {
-		return entry{}, fmt.Errorf("%w: process %d has no comm", ErrProc, pid)
+		return entry{}, fmt.Errorf("%w: process %d has no comm", ErrHelperProc, pid)
 	}
 
 	rest := strings.Fields(tail)
 	if len(rest) <= statStartField {
-		return entry{}, fmt.Errorf("%w: process %d has a short stat file", ErrProc, pid)
+		return entry{}, fmt.Errorf("%w: process %d has a short stat file", ErrHelperProc, pid)
 	}
 
 	ppid, err := strconv.Atoi(rest[1])
 	if err != nil {
-		return entry{}, fmt.Errorf("%w: the parent of process %d is not a number", ErrProc, pid)
+		return entry{}, fmt.Errorf("%w: the parent of process %d is not a number", ErrHelperProc, pid)
 	}
 
 	start, err := strconv.ParseUint(rest[statStartField], 10, 64)
 	if err != nil {
-		return entry{}, fmt.Errorf("%w: the start time of process %d is not a number", ErrProc, pid)
+		return entry{}, fmt.Errorf("%w: the start time of process %d is not a number", ErrHelperProc, pid)
 	}
 
 	return entry{pid: pid, ppid: ppid, start: start, zombie: rest[0] == "Z"}, nil

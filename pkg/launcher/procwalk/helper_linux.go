@@ -1,14 +1,12 @@
 //go:build linux
 
-package sweephelper
+package procwalk
 
 import (
 	"fmt"
 	"io/fs"
 	"os"
 	"syscall"
-
-	"opendustpan.org/opendustpan/pkg/launcher/procwalk"
 )
 
 // The constants of the calls that the syscall package does not define. They
@@ -20,15 +18,15 @@ const (
 	sysPidfdSendSignal = 424
 )
 
-// Real returns the calls of the Linux kernel. It reads only /proc, through an
+// RealHelperSystem returns the calls of the Linux kernel. It reads only /proc, through an
 // *os.Root.
-func Real() (System, error) {
+func RealHelperSystem() (HelperSystem, error) {
 	root, err := os.OpenRoot("/proc")
 	if err != nil {
-		return System{}, fmt.Errorf("open /proc: %w", err)
+		return HelperSystem{}, fmt.Errorf("open /proc: %w", err)
 	}
 
-	return System{
+	return HelperSystem{
 		SetNoNewPrivs:  func() error { return prctl(prSetNoNewPrivs, 1, "no_new_privs") },
 		SetNotDumpable: func() error { return prctl(prSetDumpable, 0, "dumpable") },
 		Getpid:         os.Getpid,
@@ -81,13 +79,13 @@ func prctl(option, arg uintptr, what string) error {
 	return nil
 }
 
-func pidfdOpen(pid int) (procwalk.Pidfd, error) {
+func pidfdOpen(pid int) (Pidfd, error) {
 	fd, _, errno := syscall.Syscall(sysPidfdOpen, uintptr(pid), 0, 0)
 	if errno != 0 {
-		return procwalk.Pidfd{Signal: nil, Close: nil}, fmt.Errorf("pidfd_open %d: %w", pid, errno)
+		return Pidfd{Signal: nil, Close: nil}, fmt.Errorf("pidfd_open %d: %w", pid, errno)
 	}
 
-	return procwalk.Pidfd{
+	return Pidfd{
 		Signal: func(sig syscall.Signal) error {
 			_, _, serr := syscall.Syscall6(sysPidfdSendSignal, fd, uintptr(sig), 0, 0, 0, 0)
 			if serr != 0 {

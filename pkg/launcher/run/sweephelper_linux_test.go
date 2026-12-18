@@ -8,7 +8,7 @@ import (
 	"strings"
 	"syscall"
 
-	"opendustpan.org/opendustpan/pkg/launcher/sweephelper"
+	"opendustpan.org/opendustpan/pkg/launcher/procwalk"
 )
 
 // sweepHelperProgram is the program of the test binary that the launcher code
@@ -19,7 +19,7 @@ func sweepHelperProgram(args []string) int {
 		return 1
 	}
 
-	sys, err := sweephelper.Real()
+	sys, err := procwalk.RealHelperSystem()
 	if err != nil || sys.SetNoNewPrivs() != nil || sys.SetNotDumpable() != nil {
 		return 2
 	}
