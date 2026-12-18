@@ -18,4 +18,4 @@
 ## 3. Remaining verification
 
 - [ ] 3.1 Drive the runner poll and the metrics read in one end-to-end test. The runner API tests check the registry. A separate server test checks the metrics route.
-- [ ] 3.2 Measure the cost of the count under load. It needs a store read before each claim. The snapshot can differ from the claim if another runner takes work between the two reads. The PostgreSQL count does not lock rows.
+- [x] 3.2 Measure the cost of the count under load. It needs a store read before each claim. The snapshot can differ from the claim if another runner takes work between the two reads. The PostgreSQL count does not lock rows. The count stops at 1,024 rows and reads the index durable_operations_open_kind. On PostgreSQL 18.7 with 2,000,000 rows and 400,000 open, EXPLAIN ANALYZE gives 2.5 ms (was 48 ms) with 2,000 open rows of the polled kind, and 18 ms (was 125 ms) when all 400,000 open rows are of the polled kind. The pull request body has the measurement.

@@ -143,6 +143,8 @@ func Run(t *testing.T, newHarness Factory) {
 		{"claim takes only the requested kinds", testClaimKinds},
 		{"a claim skips a version above its limit", testClaimMaxVersions},
 		{"count claim candidates", testCountClaimable},
+		{"count claim candidates up to the limit", testCountClaimableLimit},
+		{"count a canceled takeover only for TakeCanceled", testCountClaimableCanceled},
 		{"concurrent claims of one operation give one claim", testClaimRace},
 		{"a live claim blocks another claim", testLiveClaimBlocks},
 		{"the expiry comes from the clock of the store", testExpiryFromStoreClock},
@@ -344,7 +346,7 @@ func testClaimValidates(t *testing.T, h Harness) {
 		{Owner: ownerA, Kinds: []durable.Kind{kindA}, MaxVersions: nil, Lease: 0, TakeCanceled: false},
 		{Owner: ownerA, Kinds: []durable.Kind{kindA}, MaxVersions: map[durable.Kind]int{kindA: -1}, Lease: longLease, TakeCanceled: false},
 	} {
-		if _, err := s.CountClaimable(t.Context(), req); !errors.Is(err, durable.ErrInvalid) {
+		if _, err := s.CountClaimable(t.Context(), req, 1); !errors.Is(err, durable.ErrInvalid) {
 			t.Errorf("CountClaimable(%+v) error = %v, want ErrInvalid", req, err)
 		}
 		if _, err := s.Claim(t.Context(), req); !errors.Is(err, durable.ErrInvalid) {
@@ -1947,7 +1949,7 @@ func testCountClaimable(t *testing.T, h Harness) {
 	}
 	mustStart(t, s, "eligible", kindA)
 	for _, want := range []int64{1, 0} {
-		if n, err := s.CountClaimable(t.Context(), req); err != nil || n != want {
+		if n, err := s.CountClaimable(t.Context(), req, 10); err != nil || n != want {
 			t.Fatalf("CountClaimable = %d, %v, want %d", n, err, want)
 		}
 		if want > 0 {
@@ -1955,5 +1957,60 @@ func testCountClaimable(t *testing.T, h Harness) {
 				t.Fatalf("Claim: %v", err)
 			}
 		}
+	}
+}
+
+// testCountClaimableLimit checks that the count stops at the limit and that a
+// limit below 1 is not valid.
+func testCountClaimableLimit(t *testing.T, h Harness) {
+	t.Helper()
+
+	s := h.Open(t, 0)
+	req := claimReq(ownerA, longLease, kindA)
+
+	for _, key := range []string{"one", "two", "three"} {
+		mustStart(t, s, key, kindA)
+	}
+
+	for _, c := range []struct {
+		limit int
+		want  int64
+	}{{1, 1}, {2, 2}, {3, 3}, {4, 3}} {
+		if n, err := s.CountClaimable(t.Context(), req, c.limit); err != nil || n != c.want {
+			t.Errorf("CountClaimable(limit %d) = %d, %v, want %d", c.limit, n, err, c.want)
+		}
+	}
+
+	for _, limit := range []int{0, -1} {
+		if _, err := s.CountClaimable(t.Context(), req, limit); !errors.Is(err, durable.ErrInvalid) {
+			t.Errorf("CountClaimable(limit %d) error = %v, want ErrInvalid", limit, err)
+		}
+	}
+}
+
+// testCountClaimableCanceled checks that a running operation whose claim
+// expired after a cancel request counts only for a request that takes
+// canceled operations, as Claim does.
+func testCountClaimableCanceled(t *testing.T, h Harness) {
+	t.Helper()
+
+	s := h.Open(t, 0)
+	mustStart(t, s, "k", kindA)
+	held := mustClaim(t, s, ownerA, shortLease, kindA)
+
+	if err := s.Cancel(t.Context(), held.ID); err != nil {
+		t.Fatalf("Cancel: %v", err)
+	}
+
+	pause(t, shortLease+4*pollEvery)
+
+	req := claimReq(ownerB, longLease, kindA)
+	if n, err := s.CountClaimable(t.Context(), req, 10); err != nil || n != 0 {
+		t.Errorf("CountClaimable of an expired canceled claim = %d, %v, want 0", n, err)
+	}
+
+	req.TakeCanceled = true
+	if n, err := s.CountClaimable(t.Context(), req, 10); err != nil || n != 1 {
+		t.Errorf("CountClaimable with TakeCanceled of an expired canceled claim = %d, %v, want 1", n, err)
 	}
 }

@@ -52,6 +52,12 @@ const claimAttempts = 5
 // bound is only a guard: a poll never spins on one operation.
 const maxSkippedClaims = 64
 
+// pollCountLimit is the most matching candidates that one poll counts. The
+// count runs before each runner poll, so the limit keeps its cost bounded
+// when the queue is long. One poll adds at most pollCountLimit minus
+// maxSkippedClaims to the counter.
+const pollCountLimit = 1024
+
 // endTimeout is the time that the end of a claim has, from its start. The end
 // does not use the context of the request, so a runner that drops its
 // connection cannot stop it between steps.
@@ -251,7 +257,7 @@ func (c *DurableClaimer) Claim(ctx context.Context, req ClaimRequest) (Assignmen
 		return c.claimNext(ctx, dreq)
 	}
 
-	n, err := c.operations.CountClaimable(ctx, dreq)
+	n, err := c.operations.CountClaimable(ctx, dreq, pollCountLimit)
 	if err != nil {
 		c.log.WarnContext(ctx, "cannot count job poll candidates", slog.Any("error", err))
 		return c.claimNext(ctx, dreq)

@@ -3791,18 +3791,24 @@ SELECT id, start_key, kind, input, version, state, attempt, expiries, deadline_r
 FROM durable_operations WHERE start_key = $1;
 
 -- name: CountClaimableDurableOperations :one
--- Use the filters of ClaimDurableOperation without taking row locks.
+-- Use the filters of ClaimDurableOperation without taking row locks. The
+-- count stops at max_count rows, so a long queue does not make it slow. The
+-- index durable_operations_open_kind finds the open operations of the kinds.
 WITH c AS MATERIALIZED (
   SELECT FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint AS now_ms
 )
-SELECT COUNT(*) FROM durable_operations o, c
+SELECT COUNT(*) FROM (
+  SELECT 1 FROM durable_operations o, c
   WHERE o.kind = ANY(sqlc.arg('kinds')::text[])
+    AND o.state IN ('pending', 'running')
     AND o.version <= (sqlc.arg('max_versions')::bigint[])[array_position(sqlc.arg('kinds')::text[], o.kind)] AND (
     (o.state = 'pending' AND o.not_before_ms <= c.now_ms)
     OR (o.state = 'running' AND o.claim_expires_at_ms <= c.now_ms
       AND (NOT o.cancel_requested OR sqlc.arg('take_canceled')::boolean))
   )
-    AND o.required_labels::jsonb <@ sqlc.arg('labels')::jsonb;
+    AND o.required_labels::jsonb <@ sqlc.arg('labels')::jsonb
+  LIMIT sqlc.arg('max_count')::bigint
+) AS m;
 
 -- name: CountRunnableDurableOperations :one
 -- The count of operations of one kind that can run now: pending or running.

@@ -234,9 +234,12 @@ func durableListQuery(f durable.Filter) (string, []any) {
 }
 
 // CountClaimable implements durable.Store.
-func (o *DurableOperations) CountClaimable(ctx context.Context, req durable.ClaimRequest) (int64, error) {
+func (o *DurableOperations) CountClaimable(ctx context.Context, req durable.ClaimRequest, limit int) (int64, error) {
 	if err := req.Validate(); err != nil {
 		return 0, err
+	}
+	if limit < 1 {
+		return 0, fmt.Errorf("%w: count limit %d is below 1", durable.ErrInvalid, limit)
 	}
 	labels, err := encodeLabels(req.Labels())
 	if err != nil {
@@ -251,12 +254,9 @@ func (o *DurableOperations) CountClaimable(ctx context.Context, req durable.Clai
 		return 0, err
 	}
 
-	where, args := durableClaimFilter(req, now, labels)
-	if !req.TakeCanceled {
-		where += " AND (state != 'running' OR NOT cancel_requested)"
-	}
+	query, args := durableCountQuery(req, now, labels, limit)
 	var n int64
-	if err = statementOf("SELECT COUNT(*)"+where).queryRow(ctx, s.conn, args...).Scan(&n); err != nil {
+	if err = statementOf(query).queryRow(ctx, s.conn, args...).Scan(&n); err != nil {
 		return 0, fmt.Errorf("count claim candidates: %w", err)
 	}
 	return n, nil
@@ -410,6 +410,28 @@ func takeClaim(row db.DurableOperation, req durable.ClaimRequest, now int64) db.
 	row.UpdatedAtMs = now
 
 	return row
+}
+
+// durableCountQuery builds the count of the operations that a claim of req
+// can take, up to limit. The count stops at limit rows, so a long queue does
+// not make it slow.
+func durableCountQuery(req durable.ClaimRequest, now int64, labels string, limit int) (string, []any) {
+	where, args := durableClaimFilter(req, now, labels)
+	if !req.TakeCanceled {
+		where += " AND (state != 'running' OR NOT cancel_requested)"
+	}
+
+	// The kind list repeats the kind terms of the filter in a form that lets
+	// SQLite read the index durable_operations_open_kind for each kind.
+	kinds := make([]string, 0, len(req.Kinds))
+	for _, kind := range req.Kinds {
+		kinds = append(kinds, "?")
+		args = append(args, string(kind))
+	}
+
+	where += " AND kind IN (" + strings.Join(kinds, ", ") + ")"
+
+	return "SELECT COUNT(*) FROM (SELECT 1" + where + " LIMIT ?)", append(args, limit)
 }
 
 func durableClaimQuery(req durable.ClaimRequest, now int64, labels string) (string, []any) {

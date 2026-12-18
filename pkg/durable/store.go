@@ -54,8 +54,11 @@ type Store interface {
 	List(ctx context.Context, f Filter) ([]Operation, error)
 
 	// CountClaimable counts operations that match the claim filters at the
-	// time of the read. It reserves no work. An invalid request returns ErrInvalid.
-	CountClaimable(ctx context.Context, req ClaimRequest) (int64, error)
+	// time of the read, up to limit. It returns limit when limit or more
+	// operations match, so a caller cannot tell a count of limit from a larger
+	// one. It reserves no work. An invalid request or a limit below 1 returns
+	// ErrInvalid.
+	CountClaimable(ctx context.Context, req ClaimRequest, limit int) (int64, error)
 
 	// Claim takes one operation that req.Allows and that can run now, and
 	// returns it with its new claim. An operation of a version above the

@@ -251,6 +251,9 @@ work. For example, 70 matching jobs add 6, even if the runner takes the
 first job. The next poll can count the same waiting jobs again. The count
 uses the pool, runner labels, assignment version and claim expiry.
 A long poll can try more than once.
+Each poll counts at most 1,024 matching jobs, so one poll adds at most
+960. When more than 1,024 jobs match, the counter is a lower bound: a
+queue of 5,000 matching jobs also adds 960.
 
 `dustpan_job_claim_poll_skipped_total` starts at zero on each server.
 When a job poll skips 64 operations and returns no work, the counter rises

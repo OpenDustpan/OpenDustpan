@@ -174,7 +174,7 @@ type failedPoll struct {
 	durable.Store
 }
 
-func (failedPoll) CountClaimable(context.Context, durable.ClaimRequest) (int64, error) {
+func (failedPoll) CountClaimable(context.Context, durable.ClaimRequest, int) (int64, error) {
 	return maxClaimSkips + 1, nil
 }
 
@@ -198,5 +198,58 @@ func TestFailedClaimDoesNotCountPollSkips(t *testing.T) {
 	})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("Claim = %v, want context.Canceled", err)
+	}
+}
+
+// pollCountLimit is the count limit of pkg/job/claimer.go. The limit is
+// unexported, so the test states the number that the code holds.
+const pollCountLimit = 1024
+
+// longQueue is a queue that holds more matching operations than the count
+// limit. It records the limit of the count and holds no work to claim.
+type longQueue struct {
+	durable.Store
+
+	limit int
+}
+
+func (q *longQueue) CountClaimable(_ context.Context, _ durable.ClaimRequest, limit int) (int64, error) {
+	q.limit = limit
+
+	return int64(limit), nil
+}
+
+func (*longQueue) Claim(context.Context, durable.ClaimRequest) (durable.Operation, error) {
+	return durable.Operation{}, durable.ErrNoWork
+}
+
+// TestPollCountStopsAtTheLimit proves that the claimer asks the store for a
+// count with the limit, and that a queue at the limit adds the limit minus
+// the bound: the counter is a lower bound for a longer queue.
+func TestPollCountStopsAtTheLimit(t *testing.T) {
+	t.Parallel()
+
+	queue := &longQueue{Store: nil, limit: 0}
+
+	var added []int64
+
+	claimer := job.NewClaimer(
+		newNoJobs(), queue, oneNamespace{ns: claimerNamespace()}, jobtest.NoGates{},
+		job.WithPollSkipCounter(func(n int64) { added = append(added, n) }),
+	)
+
+	_, err := claimer.Claim(t.Context(), job.ClaimRequest{
+		Owner: "runner-1", Kinds: []durable.Kind{job.KindWriteBack}, MaxVersions: nil, Lease: time.Minute, Labels: nil,
+	})
+	if !errors.Is(err, durable.ErrNoWork) {
+		t.Fatalf("Claim = %v, want durable.ErrNoWork", err)
+	}
+
+	if queue.limit != pollCountLimit {
+		t.Fatalf("count limit = %d, want %d", queue.limit, pollCountLimit)
+	}
+
+	if len(added) != 1 || added[0] != pollCountLimit-maxClaimSkips {
+		t.Fatalf("counter additions = %v, want [%d]", added, pollCountLimit-maxClaimSkips)
 	}
 }
