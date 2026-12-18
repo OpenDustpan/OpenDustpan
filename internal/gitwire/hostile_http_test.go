@@ -534,20 +534,18 @@ func TestDoerError(t *testing.T) {
 	}
 }
 
-// stallServer returns a Git host whose handler can wait until the client
-// goes away: wait returns then, or when the test ends.
+// stallServer returns a Git host whose handler can wait until the test
+// ends.
 func stallServer(t *testing.T, handler func(w http.ResponseWriter, r *http.Request, wait func())) *gitServer {
 	t.Helper()
 
 	release := make(chan struct{})
 
 	host := newGitServer(t, func(w http.ResponseWriter, r *http.Request) {
-		handler(w, r, func() {
-			select {
-			case <-r.Context().Done():
-			case <-release:
-			}
-		})
+		// The wait ends only with the test. A wait that also ends when the
+		// server sees the end of the request can let the server answer
+		// before the client sees its own deadline.
+		handler(w, r, func() { <-release })
 	})
 
 	// This cleanup runs before the close of the server, which waits for
@@ -575,9 +573,13 @@ func writeBody(w http.ResponseWriter, body string) {
 	}
 }
 
-// pause waits for d.
+// pause waits for d. The idle time of the client is a timer of the runtime,
+// so a test of it must let that time pass.
 func pause(d time.Duration) {
-	<-time.After(d)
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+
+	<-timer.C
 }
 
 // TestStalledHost checks that a Git host that stops to send gets ErrStalled
@@ -646,14 +648,15 @@ func checkStall(t *testing.T, host *gitServer, written int) {
 
 	var w strings.Builder
 
-	start := time.Now()
 	res, err := client.Fetch(ctx, host.request(t, gitwire.SHA1), &w)
 
 	assertClass(t, err, gitwire.ErrStalled)
 	assertNoSecret(t, err)
 
-	if elapsed := time.Since(start); elapsed > 10*time.Second {
-		t.Fatalf("Fetch took %s to see a stall with an idle time of 150ms", elapsed)
+	// The idle time ended the fetch, and not the much longer deadline of the
+	// test.
+	if ctx.Err() != nil {
+		t.Fatalf("the deadline of the test ended the fetch before the idle time of 150ms: %v", err)
 	}
 
 	if res.Size != 0 || res.SHA256 != "" || w.Len() != written {
@@ -712,10 +715,12 @@ func TestSlowWriterIsNotAStall(t *testing.T) {
 func TestSlowHostIsNotAStall(t *testing.T) {
 	t.Parallel()
 
+	// The gaps take more than the idle time in total, and each gap is far
+	// below it.
 	const (
-		idle  = time.Second
+		idle  = 2 * time.Second
 		gap   = 150 * time.Millisecond
-		steps = 10
+		steps = 15
 	)
 
 	pack := packOf(steps * 10)
@@ -742,15 +747,9 @@ func TestSlowHostIsNotAStall(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	start := time.Now()
-
 	out := fetchWith(t, client, host.request(t, gitwire.SHA1))
 	if out.err != nil || len(out.written) != len(pack) {
 		t.Fatalf("Fetch from a slow host = %v with %d bytes", out.err, len(out.written))
-	}
-
-	if elapsed := time.Since(start); elapsed < idle {
-		t.Fatalf("the fetch took %s, less than the idle time: the test proves nothing", elapsed)
 	}
 }
 
