@@ -81,10 +81,8 @@ func TestStateFactsAreFilledFromTheStateChange(t *testing.T) {
 			wantWarn:  "",
 		},
 		{
-			name: "a client-encrypted state gives available false and the reason in the record",
-			state: &gate.StateChange{
-				Current: "sv-current", Resources: 0, Removed: nil, Unavailable: "state is client-encrypted",
-			},
+			name:       "a client-encrypted state gives available false and the reason in the record",
+			state:      gate.ClientEncryptedChange("sv-current"),
 			condition:  `context.state.available && context.state.removed.contains("aws_s3_bucket.data")`,
 			wantRefuse: false, message: "",
 			wantFacts: gate.StateFacts{Available: false, Resources: 0, Removed: nil},

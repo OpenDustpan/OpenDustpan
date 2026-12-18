@@ -158,7 +158,7 @@ func StoredKind(ctx context.Context, path string) (installation.Kind, error) {
 	}
 
 	if _, statErr := os.Stat(resolved); statErr != nil {
-		return "", fmt.Errorf("open database file %s: %w", resolved, statErr)
+		return "", quotedPathError("open database file", resolved, statErr)
 	}
 
 	guard, err := acquireGuard(resolved)

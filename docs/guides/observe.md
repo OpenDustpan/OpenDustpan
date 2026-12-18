@@ -116,6 +116,7 @@ Serve metrics on a private port through a proxy rule for now.
 | `dustpan_git_host_connection_refused_total` | `reason` |
 | `dustpan_worker_silent_seconds` | (none) |
 | `dustpan_oldest_unclaimed_operation_age_seconds` | (none) |
+| `dustpan_runner_poll_skipped_jobs_total` | (none) |
 | `dustpan_job_claim_poll_skipped_total` | (none) |
 | `dustpan_config_reloads_total` | `result` |
 | `dustpan_config_last_reload_success` | (none) |
@@ -244,6 +245,16 @@ or renewed a claim, on the clock of the store.
 `dustpan_oldest_unclaimed_operation_age_seconds` holds the seconds that the
 oldest unclaimed durable operation or due schedule waits, or 0 when none
 waits. Alert when either gauge keeps growing: no worker takes the work.
+`dustpan_runner_poll_skipped_jobs_total` starts at zero on each server.
+Each runner poll counts matching jobs beyond the first 64 before it takes
+work. For example, 70 matching jobs add 6, even if the runner takes the
+first job. The next poll can count the same waiting jobs again. The count
+uses the pool, runner labels, assignment version and claim expiry.
+A long poll can try more than once.
+Each poll counts at most 1,024 matching jobs, so one poll adds at most
+960. When more than 1,024 jobs match, the counter is a lower bound: a
+queue of 5,000 matching jobs also adds 960.
+
 `dustpan_job_claim_poll_skipped_total` starts at zero on each server.
 When a job poll skips 64 operations and returns no work, the counter rises
 by 64. It counts the operations the poll examined and skipped. It does

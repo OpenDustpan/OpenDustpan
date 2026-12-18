@@ -32,6 +32,7 @@ func RunNamespace(t *testing.T, newStore NamespaceFactory) {
 		test func(t *testing.T, s NamespaceStore)
 		name string
 	}{
+		{name: "housekeeping subjects are reserved", test: testNamespaceHousekeepingReserved},
 		{name: "a principal of a namespace round trips", test: testNamespacePrincipalRoundTrip},
 		{name: "a write audits in the namespace and checks its fence", test: testNamespacePrincipalFence},
 		{name: "a subject is unique on the whole installation", test: testNamespaceSubjectUnique},
@@ -39,6 +40,7 @@ func RunNamespace(t *testing.T, newStore NamespaceFactory) {
 		{name: "update and delete act in its own namespace only", test: testNamespacePrincipalUpdateDelete},
 		{name: "a principal of a namespace cannot join a group", test: testNamespacePrincipalNoGroup},
 		{name: "an installation only query leaves out the principals of a namespace", test: testInstallationOnlyQuery},
+		{name: "the namespace of a principal is empty or names a namespace that exists", test: testNamespaceReference},
 	}
 
 	for _, tc := range cases {
@@ -96,6 +98,32 @@ func mustCreateNamespacePrincipal(t *testing.T, s NamespaceStore, p principal.Pr
 
 	if err := s.CreateNamespacePrincipal(t.Context(), p, fenceOf(p.Namespace), nsEntry(p.Namespace)); err != nil {
 		t.Fatalf("create principal %q in %q: %v", p.Subject, p.Namespace, err)
+	}
+}
+
+// testNamespaceReference checks that a principal of the installation reads
+// back with an empty namespace, and that a write for a namespace that has no
+// row stores nothing.
+func testNamespaceReference(t *testing.T, s NamespaceStore) {
+	t.Helper()
+
+	ctx := t.Context()
+
+	person := newPrincipal("prn-1", "alice", principal.KindPerson)
+	mustCreatePrincipal(t, s, person)
+
+	got, err := s.GetPrincipal(ctx, "prn-1")
+	if err != nil || got.Namespace != "" {
+		t.Fatalf("principal of the installation = %+v, %v; want an empty namespace", got, err)
+	}
+
+	ghost := nsPrincipal("prn-2", "ci-ghost", "ghost")
+	if err = s.CreateNamespacePrincipal(ctx, ghost, fenceOf("ghost"), nsEntry("ghost")); err == nil {
+		t.Fatal("create in a namespace that has no row: err = nil, want a refusal")
+	}
+
+	if _, err = s.GetPrincipal(ctx, "prn-2"); err == nil {
+		t.Fatal("a refused write stored the principal of a namespace that has no row")
 	}
 }
 
@@ -313,4 +341,14 @@ func testNamespacePrincipalNoGroup(t *testing.T, s NamespaceStore) {
 		s.AddMember(t.Context(), m, entry(), allowCheck, nil),
 		principal.ErrInvalid,
 	)
+}
+
+func testNamespaceHousekeepingReserved(t *testing.T, s NamespaceStore) {
+	t.Helper()
+
+	for _, subject := range []string{"housekeeping:", "housekeeping:x", "HOUSEKEEPING:token-sweep"} {
+		p := nsPrincipal("prn-forged", subject, "acme")
+		err := s.CreateNamespacePrincipal(t.Context(), p, fenceOf(p.Namespace), nsEntry(p.Namespace))
+		wantErr(t, "reserved namespace create", err, principal.ErrReservedSubject)
+	}
 }

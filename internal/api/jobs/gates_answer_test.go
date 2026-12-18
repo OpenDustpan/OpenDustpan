@@ -23,10 +23,11 @@ type gatesPhase struct {
 }
 
 type gatesGate struct {
-	Users     []string `json:"users"`
-	Name      string   `json:"name"`
-	Approvals int      `json:"approvals"`
-	Filled    int      `json:"filled"`
+	UnitOwners *bool    `json:"unitOwners"`
+	Users      []string `json:"users"`
+	Name       string   `json:"name"`
+	Approvals  int      `json:"approvals"`
+	Filled     int      `json:"filled"`
 }
 
 type gatesApproval struct {
@@ -53,8 +54,8 @@ func TestGetJobListsTheGatesWithTheirFilledSlots(t *testing.T) {
 			GroupIDs: []string{"grp-a"}, AllowSelf: false, Timeout: 0, BindPlan: false,
 			Users:      []string{"bo"},
 			UserIDs:    []string{"prn-secret-bo"},
-			UnitOwners: false,
-			Scope:      gate.Scope{},
+			UnitOwners: true,
+			Scope:      gate.NamespaceScope("acme"),
 		},
 		{
 			Type: job.GateApproval, Name: "default", Approvals: 1, Groups: nil, GroupIDs: nil, AllowSelf: false,
@@ -89,9 +90,7 @@ func TestGetJobListsTheGatesWithTheirFilledSlots(t *testing.T) {
 		t.Fatalf("gates = %+v, want the two named gates in order", gates)
 	}
 
-	if !slices.Equal(gates[0].Users, []string{"bo"}) || strings.Contains(rec.Body.String(), "prn-secret-bo") {
-		t.Fatalf("want only the display name of the approver, got %s", rec.Body.String())
-	}
+	checkGateApprovers(t, gates, rec.Body.String())
 
 	// Two people fill two of the three slots: bo and cy take the two slots of
 	// the first gate, or one of them takes the second gate. The total is 2.
@@ -101,5 +100,17 @@ func TestGetJobListsTheGatesWithTheirFilledSlots(t *testing.T) {
 
 	if !slices.Equal(doc.Phases[0].Approvals[0].For, []string{"default/namespace/acme", "default"}) {
 		t.Fatalf("approval For = %v, want both gates", doc.Phases[0].Approvals[0].For)
+	}
+}
+
+func checkGateApprovers(t *testing.T, gates []gatesGate, body string) {
+	t.Helper()
+
+	if !slices.Equal(gates[0].Users, []string{"bo"}) || strings.Contains(body, "prn-secret-bo") {
+		t.Fatalf("want only the display name of the approver, got %s", body)
+	}
+
+	if gates[0].UnitOwners == nil || !*gates[0].UnitOwners || gates[1].UnitOwners == nil || *gates[1].UnitOwners {
+		t.Fatalf("want unitOwners true then false: %s", body)
 	}
 }

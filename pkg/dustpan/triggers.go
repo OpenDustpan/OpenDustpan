@@ -5,9 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"time"
 
 	triggersapi "opendustpan.org/opendustpan/internal/api/triggers"
+	"opendustpan.org/opendustpan/internal/triggersvc"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -147,7 +147,7 @@ func newTriggerManager(svc services, cfg *settings, ports *triggerPorts, jobs jo
 	}
 
 	savers, err := trigger.NewSaverCheck(trigger.SaverCheckConfig{
-		Resolver: saverRecords{records: ports.records}, Authorizer: cfg.authorizer, Units: units,
+		Resolver: triggersvc.SaverRecords{Records: ports.records}, Authorizer: cfg.authorizer, Units: units,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("trigger saver check: %w", err)
@@ -259,43 +259,4 @@ func (u triggerUnits) entry(ctx context.Context, ns namespace.Name, unitID strin
 	}
 
 	return e, nil
-}
-
-// saverRecords is the trigger.SaverResolver over the principal records.
-type saverRecords struct {
-	records principal.RecordStore
-}
-
-// Saver implements trigger.SaverResolver. It finds the principal record with
-// the subject now. A record that is missing, deleted or disabled is
-// trigger.ErrSaverGone. The answer never carries the administrator flag, a
-// token or a session: the grants of the record decide.
-func (r saverRecords) Saver(ctx context.Context, subject string) (trigger.SaverRecord, error) {
-	// Defense in depth: the form of a subject that belongs to the server never
-	// names a saver, whatever the records hold.
-	if identity.IsNamespaceServiceSubject(subject) {
-		return trigger.SaverRecord{}, trigger.ErrSaverGone
-	}
-
-	p, err := r.records.GetPrincipalBySubject(ctx, subject)
-
-	switch {
-	case errors.Is(err, principal.ErrNotFound):
-		return trigger.SaverRecord{}, trigger.ErrSaverGone
-	case err != nil:
-		return trigger.SaverRecord{}, fmt.Errorf("saver %q: %w", subject, err)
-	case !p.DisabledAt.IsZero():
-		return trigger.SaverRecord{}, trigger.ErrSaverGone
-	case p.Subject != subject:
-		return trigger.SaverRecord{}, trigger.ErrSaverGone
-	}
-
-	return trigger.SaverRecord{
-		Principal: identity.Principal{
-			Subject: p.Subject, DisplayName: p.DisplayName, Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
-			TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: identity.Kind(p.Kind),
-			Credential: identity.CredentialAccessToken, JobID: "",
-		},
-		ID: p.ID,
-	}, nil
 }

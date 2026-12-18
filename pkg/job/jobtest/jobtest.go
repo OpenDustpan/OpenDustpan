@@ -252,8 +252,6 @@ func Run(t *testing.T, newHarness Factory) {
 		{"a queued locked job keeps its queue timeout and dispatches after the unlock", testLockedQueue},
 		{"a phase that runs when the lock arrives runs to its end", testLockRunsOn},
 		{"a refused dispatch of a locked unit writes no audit entry", testLockedAuditRollback},
-		{"a cancel of a dispatched job cancels its operation", testCancelDispatched},
-		{"a cancel of a running job requests the cancel of its operation", testCancelRunning},
 		{"a takeover is a new claim on the same operation", testTakeover},
 		{"a failure during a cancel ends failed", testFailDuringCancel},
 		{"a stale fence changes nothing", testStaleFence},
@@ -272,7 +270,7 @@ func Run(t *testing.T, newHarness Factory) {
 		{"parallel creates in several namespaces, then paging returns every job", testParallelNamespaces},
 		{"parallel creates in one namespace, then paging returns every job", testParallelCreatesOneNamespace},
 	}, concurrentCases(), freezeCases(), denyStartCases(), createRuleCases(), keyRetentionCases(), reconcileCases(), approveCases(), damagedCases(), claimerCases(),
-		missingNamespaceCases(), inventoryCases(),
+		missingNamespaceCases(), inventoryCases(), cancelCases(),
 		endClaimCases(), claimBoundCases(), claimGateCases(), claimCases(), blockedCases(), labelsCases())
 
 	runCases(t, newHarness, cases)

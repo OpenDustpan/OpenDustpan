@@ -38,6 +38,11 @@ var (
 	errOtherUnit     = errors.New("the trigger does not start the unit of the job")
 )
 
+// ErrReadGrant reports a read that the authorizer refused: the last saver, or
+// the caller of a manual fire, does not hold a read action on the source now.
+// An error of the authorizer that is not identity.ErrDenied does not wrap it.
+var ErrReadGrant = errors.New("a grant for the read of the outputs is missing")
+
 // OutputReadCheck decides check 2 of the read of an output for a job that a
 // trigger started. The namespace service principal that started the job
 // holds no read action, so the grants of the last saver of the trigger decide,
@@ -61,14 +66,18 @@ func NewOutputReadCheck(store Store, resolver SaverResolver, authorizer identity
 }
 
 // Allow returns nil when the read is allowed and an error that wraps
-// identity.ErrDenied otherwise. It does not decide check 1 (the sharing rule
+// identity.ErrDenied otherwise. A refusal also wraps the class of its cause:
+// ErrNotFound for a trigger that is gone, ErrSaverGone for a saver that is
+// gone or that another principal replaced, and ErrReadGrant for a read action
+// that the saver or the caller does not hold. An error of a port wraps that
+// error instead. It does not decide check 1 (the sharing rule
 // of the source), which the caller applies as well.
 func (c *OutputReadCheck) Allow(ctx context.Context, in OutputRead) error {
 	if err := in.Trigger.Validate(); err != nil {
 		return denyRead(in, err)
 	}
 
-	if !in.Source.IsUnit() {
+	if !in.Source.IsUnit() || in.Source.UnitID() == "" {
 		return denyRead(in, errSourceNotUnit)
 	}
 
@@ -77,11 +86,8 @@ func (c *OutputReadCheck) Allow(ctx context.Context, in OutputRead) error {
 		return denyRead(in, err)
 	}
 
-	// Defense in depth: the job records the trigger ID, and the ID alone must
-	// not let a job borrow the grants of another trigger. The trigger must
-	// start the unit of the job, in the namespace of the job.
-	if t.Unit != in.Unit || t.Unit.Namespace != in.Namespace || in.Source.Namespace() != in.Namespace {
-		return denyRead(in, errOtherUnit)
+	if err = in.validateTrigger(&t); err != nil {
+		return denyRead(in, err)
 	}
 
 	rec, err := c.resolver.Saver(ctx, t.LastSaver)
@@ -97,14 +103,14 @@ func (c *OutputReadCheck) Allow(ctx context.Context, in OutputRead) error {
 	saver.Admin = false
 
 	if saver.Subject != t.LastSaver {
-		return denyRead(in, errOtherSubject)
+		return denyRead(in, fmt.Errorf("%w: %w", ErrSaverGone, errOtherSubject))
 	}
 
 	// Defense in depth: a subject that a new principal reuses does not carry
 	// the reads of the principal that saved the trigger. The ID of the record
 	// must match, whatever the resolver and the subject check say.
 	if rec.ID != t.LastSaverID {
-		return denyRead(in, errOtherPrincipal)
+		return denyRead(in, fmt.Errorf("%w: %w", ErrSaverGone, errOtherPrincipal))
 	}
 
 	if err := c.authorize(ctx, saver, in); err != nil {
@@ -118,15 +124,33 @@ func (c *OutputReadCheck) Allow(ctx context.Context, in OutputRead) error {
 	return c.authorize(ctx, *in.Caller, in)
 }
 
+func (in *OutputRead) validateTrigger(t *Trigger) error {
+	// Defense in depth: the job records the trigger ID, and the ID alone must
+	// not let a job borrow the grants of another trigger. The trigger must
+	// start the unit of the job, in the namespace of the job.
+	if t.ID != in.Trigger || t.Unit != in.Unit ||
+		t.Unit.Namespace != in.Namespace || in.Source.Namespace() != in.Namespace {
+		return errOtherUnit
+	}
+
+	// Defense in depth: reject a missing saver identity even if the store
+	// and the resolver both return the same empty field.
+	return t.Validate()
+}
+
 // authorize checks the read actions of in for p.
 func (c *OutputReadCheck) authorize(ctx context.Context, p identity.Principal, in OutputRead) error {
-	actions := []identity.Action{identity.ActionUnitRead}
+	actions := []identity.Action{identity.ActionUnitReadOutputs}
 	if in.Secret {
 		actions = append(actions, identity.ActionUnitReadSecrets)
 	}
 
 	for _, action := range actions {
-		if err := c.authorizer.Authorize(ctx, p, action, in.Source); err != nil {
+		err := c.authorizer.Authorize(ctx, p, action, in.Source)
+		switch {
+		case errors.Is(err, identity.ErrDenied):
+			return denyRead(in, fmt.Errorf("%w: %w", ErrReadGrant, err))
+		case err != nil:
 			return denyRead(in, err)
 		}
 	}

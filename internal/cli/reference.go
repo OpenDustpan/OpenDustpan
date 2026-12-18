@@ -107,6 +107,11 @@ func writeConfigFile(out *strings.Builder) {
 	out.WriteString("0 or more. A refused file stops the start. The error names the key and the\n")
 	out.WriteString("rule, never the value.\n")
 	out.WriteString("\n")
+	out.WriteString("A bool environment variable takes `true`, `false`, `1`, `0`, `t` or `f`, in any\n")
+	out.WriteString("letter case. An empty value is the same as an unset variable. Any other value,\n")
+	out.WriteString("for example `yes` or `on`, stops the start. The error names the variable and\n")
+	out.WriteString("the accepted values.\n")
+	out.WriteString("\n")
 	writeConfigValues(out)
 
 	out.WriteString("At start, the server writes one INFO line for each setting, with its key,\n")

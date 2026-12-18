@@ -29,7 +29,8 @@ var errPolicy = errors.New("policy refused")
 
 // compiled is one policy that passed each check of one schema.
 type compiled struct {
-	policy *cedar.Policy
+	policy           *cedar.Policy
+	stateIndependent bool
 }
 
 // build returns the Cedar policy of p, checked against ts. It returns an
@@ -65,7 +66,36 @@ func build(ts *typedSchema, p *gate.Policy) (*compiled, error) {
 		return nil, fmt.Errorf("%w: %w", errPolicy, err)
 	}
 
-	return &compiled{policy: cedar.NewPolicyFromAST(toRoot(xp))}, nil
+	return &compiled{
+		policy:           cedar.NewPolicyFromAST(toRoot(xp)),
+		stateIndependent: p.Kind == gate.PolicyGate && p.Point == gate.PointStateWrite && independentOfState(xp),
+	}, nil
+}
+
+// independentOfState checks both clauses, including branches that short-circuit.
+// Stop at a read of the flag or of another group. A use of the whole context
+// or state record can read the contents indirectly.
+func independentOfState(p *xast.Policy) bool {
+	independent := true
+	visit := func(n xast.IsNode) bool {
+		if group, ok := contextGroup(n); ok {
+			independent = independent && group != gate.GroupState
+			return false
+		}
+		if a, ok := n.(xast.NodeTypeAccess); ok && a.Value == "available" {
+			if group, ok := contextGroup(a.Arg); ok && group == gate.GroupState {
+				return false
+			}
+		}
+		if v, ok := n.(xast.NodeTypeVariable); ok && v.Name == "context" {
+			independent = false
+		}
+		return independent
+	}
+	for _, c := range p.Conditions {
+		xast.Inspect(xast.NewNode(c.Body), visit)
+	}
+	return independent
 }
 
 // buildGate builds the permit policy of a gate with the action pinned to
