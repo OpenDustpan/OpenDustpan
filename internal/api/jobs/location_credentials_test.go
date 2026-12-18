@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/fakecred"
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
 )
 
 // TestStartRefusesRepositoryCredentials proves that a job start with a
@@ -37,6 +39,8 @@ func TestStartRefusesRepositoryCredentials(t *testing.T) {
 			if strings.Contains(rec.Body.String(), "hunter2") || strings.Contains(rec.Body.String(), "example.com") {
 				t.Fatalf("the answer echoes the repository: %s", rec.Body.String())
 			}
+
+			checkLocationDenial(t, entries.entries, repo)
 		})
 	}
 }
@@ -71,6 +75,29 @@ func TestStartRefusesRepositoryAddressHost(t *testing.T) {
 			if strings.Contains(rec.Body.String(), host+"/acme") {
 				t.Fatalf("the answer echoes the repository: %s", rec.Body.String())
 			}
+
+			checkLocationDenial(t, entries.entries, repo)
 		})
+	}
+}
+
+// checkLocationDenial checks that the refusal of the location wrote one
+// denied audit entry of unit:run-plan on the unit, with a fixed reason that
+// never holds the repository.
+func checkLocationDenial(t *testing.T, entries []audit.Entry, repo string) {
+	t.Helper()
+
+	if len(entries) != 1 {
+		t.Fatalf("audit entries = %d, want 1 denial of the location", len(entries))
+	}
+
+	e := entries[0]
+	if e.Outcome != audit.OutcomeDenied || e.Action != string(identity.ActionUnitRunPlan) ||
+		e.Object != "opentofu:acme/net" || !strings.HasPrefix(e.Reason, "the repository of the code location is not valid") {
+		t.Errorf("entry = %+v, want a denial of unit:run-plan on the unit for the location", e)
+	}
+
+	if strings.Contains(e.Reason, repo) || strings.Contains(e.Reason, "hunter2") {
+		t.Errorf("reason %q holds the repository", e.Reason)
 	}
 }

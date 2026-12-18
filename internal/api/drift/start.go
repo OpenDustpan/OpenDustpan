@@ -87,6 +87,12 @@ func (h *Handler) startCheck(w http.ResponseWriter, r *http.Request, p identity.
 		return
 	}
 
+	if err = h.checkLocation(r, p, t, body); err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
 	req := checkRequest(r, t, body)
 
 	// Defense in depth: the drift service validates the request too. This
@@ -130,6 +136,30 @@ func (h *Handler) startCheck(w http.ResponseWriter, r *http.Request, p identity.
 	h.writeJSON(ctx, w, http.StatusAccepted, checkResponse{JobID: string(id), Unit: toUnitResponse(t)})
 }
 
+// checkLocation refuses a code location whose repository job.CheckRepository
+// refuses, for example a URL with credentials or with an address as its host.
+// The refusal writes an audit entry, like each other refusal of the start. The
+// entry holds a fixed reason and never the repository.
+//
+// Defense in depth: the planner of the job service checks the whole code
+// location. This check stays so that a repository with credentials is refused
+// at the boundary, before any other layer holds it.
+func (h *Handler) checkLocation(r *http.Request, p identity.Principal, t *target, b *startBody) error {
+	if b.Location == nil {
+		return nil
+	}
+
+	if err := job.CheckRepository(b.Location.Repository); err != nil {
+		h.guard.Record(r.Context(), r, p, refusal.Denial{
+			Action: identity.ActionUnitRunPlan, Object: t.obj, Reason: reasonLocation, ReasonWithin: nil, Window: 0,
+		})
+
+		return fmt.Errorf("location: %w", err)
+	}
+
+	return nil
+}
+
 // checkRequest builds the request to the checker from the body and the request.
 func checkRequest(r *http.Request, t *target, b *startBody) drift.CheckRequest {
 	facts := requestfacts.Read(r, sessionauth.AuditChannel(r, channelHeader))
@@ -170,6 +200,9 @@ const (
 	reasonLimit        = "too many open jobs"
 	reasonGate         = "an enforced gate covers the unit"
 	reasonUnsupported  = "the server cannot start this job"
+	// reasonLocation is the reason of the entry of a start whose code location
+	// names a repository that the server refuses.
+	reasonLocation = "the repository of the code location is not valid"
 )
 
 // refusalReason returns the reason for the audit entry of err, and false for
@@ -212,8 +245,7 @@ func refusalReason(err error) (string, bool) {
 
 // readStartBody reads and decodes the optional body. An empty body is no body.
 // It refuses a body above maxStartBody bytes, an unknown field, a value that
-// is null, data after the document, and a repository that
-// job.CheckRepository refuses.
+// is null and data after the document. checkLocation checks the repository.
 func readStartBody(w http.ResponseWriter, r *http.Request) (*startBody, error) {
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxStartBody))
 	if err != nil {
@@ -234,15 +266,6 @@ func readStartBody(w http.ResponseWriter, r *http.Request) (*startBody, error) {
 
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("%w: send one JSON object only", errBody)
-	}
-
-	// Defense in depth: the planner of the job service checks the whole code
-	// location. This check stays so that a repository with credentials is
-	// refused at the boundary, before any other layer holds it.
-	if body.Location != nil {
-		if err := job.CheckRepository(body.Location.Repository); err != nil {
-			return nil, fmt.Errorf("location: %w", err)
-		}
 	}
 
 	return &body, nil
