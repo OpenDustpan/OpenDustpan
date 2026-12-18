@@ -6,6 +6,8 @@ The launcher ends the process group of each step. It also sweeps the processes
 that left the group, so that no process of one step runs into the next step or
 after the job.
 
+To try the commands on your machine, see [Start a local server for these guides](local-server.md).
+
 The sweep runs after each step, also after a timeout or a cancel. It runs
 after the end of the process group and before the launcher waits for the output
 of the step.

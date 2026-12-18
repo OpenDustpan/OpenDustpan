@@ -5,14 +5,30 @@ Terragrunt unit talks to its own workspace through the TFE-compatible API,
 with its own lock, its own state versions and its own history. There is no
 wrapper and no change order on this path.
 
+To try the commands on your machine, see [Start a local server for these guides](local-server.md).
+
 Profiles and blueprints stay the recommended path for new setups. See
 [Why profiles and blueprints stay the recommended path](../explanation/profiles-and-blueprints.md).
 
 ## Run Terragrunt locally
 
-You need OpenTofu, Terragrunt, and a running server. The examples use the
-server `https://localhost:8080`, the namespace `acme`, and the certificate
-file `data/cert.pem` from the quickstart. Set them once:
+You need OpenTofu, Terragrunt, and a running server with a namespace.
+
+- OpenTofu: the tests of this project run 1.10.10, 1.11.14 and 1.12.12.
+  Install a release from the [OpenTofu install guide](https://opentofu.org/docs/intro/install/).
+- Terragrunt: the tests of this project run 1.2.1. Install a release from the
+  [Terragrunt install guide](https://terragrunt.gruntwork.io/docs/getting-started/install/).
+- The server and the namespace: follow
+  [One process with SQLite](quickstart.md#one-process-with-sqlite) in the
+  quickstart. It builds the server, starts it with a test certificate, makes
+  the namespace `acme`, and makes a collection and a placement rule for each
+  tool. Do not skip the placement rules: without them, a new workspace
+  fails with `placement.no-match`.
+
+The examples use the server `https://localhost:8080`, the namespace `acme`, and
+the certificate file `data/cert.pem` from that quickstart section. Set them
+once, in a shell where `DUSTPAN_ADMIN_TOKEN` is the admin token that you gave
+the server:
 
 ```sh
 export SERVER=https://localhost:8080 TOKEN=$DUSTPAN_ADMIN_TOKEN CACERT=data/cert.pem
@@ -37,8 +53,38 @@ unit directories that name one workspace merge their state into one chain.
 
 ### 2. Point each unit at its workspace
 
-In each unit directory, the backend names the server and the workspace of
-that unit:
+The live directory holds one directory for each unit, and one root file:
+
+```text
+live/
+  root.hcl
+  web/
+    terragrunt.hcl
+    main.tf
+  api/
+    terragrunt.hcl
+    main.tf
+  worker/
+    terragrunt.hcl
+    main.tf
+```
+
+The root file `root.hcl` is empty or holds your shared settings. Do not put a
+`remote_state` block in it: each unit names its backend in its own `main.tf`.
+Name the root file `root.hcl`. A root file named `terragrunt.hcl` runs as a
+unit of its own.
+
+Each `terragrunt.hcl` has the same content. It finds the root file:
+
+```hcl
+include "root" {
+  path = find_in_parent_folders("root.hcl")
+}
+```
+
+In the file `main.tf` of each unit directory, the `cloud` block names the
+server and the workspace of that unit. This example is for `live/web/main.tf`.
+In `api` and `worker`, change `name` to the unit name:
 
 ```hcl
 terraform {
@@ -61,7 +107,7 @@ export TF_CLI_CONFIG_FILE=$PWD/dev.tfrc SSL_CERT_FILE=data/cert.pem
 
 ### 3. Run the apply
 
-From the live directory, run the apply over all units:
+From the `live` directory, run the apply over all units:
 
 ```sh
 terragrunt run --all --non-interactive --parallelism 3 -- apply --auto-approve
@@ -111,8 +157,8 @@ export TF_CLI_CONFIG_FILE=$CREDS SSL_CERT_FILE=$CA_CERT_FILE
 
 ### 2. Point each unit at its workspace
 
-Use the `cloud` block of step 2 above in each unit directory. The unit
-directories of the job are the same as on a laptop.
+Use the layout and the `cloud` block of step 2 above. The unit directories of
+the job are the same as on a laptop.
 
 ### 3. Run the apply in the job
 

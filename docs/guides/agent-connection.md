@@ -4,6 +4,8 @@ This guide shows how to store the key of a model as a secret item, rotate
 it, read the connection document, replace the egress allowlist, and
 disconnect again.
 
+To try the commands on your machine, see [Start a local server for these guides](local-server.md).
+
 A secret item holds one credential of the scope `@server`, sealed at rest.
 The connection document holds references such as `itm-abc1`, never values.
 No route answers a value. No route writes a connection document yet: this

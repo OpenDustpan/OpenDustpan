@@ -7,6 +7,8 @@ Changed by:
 - ADR 151 changes decisions 6 and 10: items 6.1 and 10.3, sealed batches and
   cancel after a failed replay.
 - ADR 220 changes decision 6: the journal blob key gets a namespace prefix.
+- ADR 281 changes decision 6: the journal blob has one key for each attempt,
+  and the database row decides which write wins.
 
 ## Context
 
