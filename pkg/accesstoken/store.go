@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/ipallow"
@@ -44,6 +45,10 @@ type Store interface {
 	PolicyStore
 }
 
+// IssueCheck checks the issue in the token write transaction, after the
+// installation lock and before the insert. An error aborts the write.
+type IssueCheck func(context.Context, access.ReachReads) error
+
 // TokenStore keeps the token records.
 type TokenStore interface {
 	// CreateToken persists t with the digest d of its secret. It returns
@@ -51,7 +56,9 @@ type TokenStore interface {
 	// ErrPrincipalNotFound when the principal t.PrincipalID does not exist
 	// or was deleted, and ErrUnknownKind when t.Kind is not a kind that this
 	// version issues.
-	CreateToken(ctx context.Context, t Token, d Digest, e audit.Entry) error
+	// The store returns ErrInvalid for a nil check. It returns a check
+	// error unchanged and stores neither the token nor the success entry.
+	CreateToken(ctx context.Context, t Token, d Digest, e audit.Entry, check IssueCheck) error
 	// GetToken returns the token with the ID id, or ErrNotFound.
 	GetToken(ctx context.Context, id string) (Token, error)
 	// GetTokenByDigest returns the token whose secret has the digest d, with
@@ -78,7 +85,9 @@ type TokenStore interface {
 	// returns ErrNotFound when no token r.OldID exists, ErrEnded when it is
 	// not active at e.At or a rotation replaced it, and the errors of
 	// CreateToken for r.Next.
-	RotateToken(ctx context.Context, r Replacement, e audit.Entry) error
+	// The check runs before the old token changes. A nil check returns
+	// ErrInvalid. A check error leaves both records unchanged.
+	RotateToken(ctx context.Context, r Replacement, e audit.Entry, check IssueCheck) error
 	// SetTokenIPAllowlist replaces the list, or clears it for a zero list.
 	// It returns ErrNotFound, ErrEnded, ErrUnknownKind or ipallow.ErrInvalidList
 	// for a missing, ended, unknown or corrupt row. With narrowOnly it returns

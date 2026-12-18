@@ -9,6 +9,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
+	"opendustpan.org/opendustpan/pkg/accesstoken/accesstokentest"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
@@ -32,8 +33,15 @@ func seedToken(t *testing.T, f *fixture, tok accesstoken.Token, secret string) {
 
 	e := storetest.ServerChange(tok.CreatedAt, "token:"+tok.ID)
 
-	if err := f.store.CreateToken(t.Context(), tok, sha256.Sum256([]byte(secret)), e); err != nil {
-		t.Fatalf("create token %q: %v", tok.ID, err)
+	createErr := f.store.CreateToken(
+		t.Context(),
+		tok,
+		sha256.Sum256([]byte(secret)),
+		e,
+		accesstokentest.AllowFixture,
+	)
+	if createErr != nil {
+		t.Fatalf("create token %q: %v", tok.ID, createErr)
 	}
 }
 

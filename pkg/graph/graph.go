@@ -184,7 +184,8 @@ type EdgeReader interface {
 	// Edges returns the unit edges that touch units in dir: for Downstream
 	// the edges whose source is in units, for Upstream the edges whose
 	// dependent is in units. It returns only edges that name a dependent
-	// unit and whose last time seen is at or after since. It returns at
+	// unit. Declared edges last until removal. Other edges must have a last
+	// time seen at or after since. It returns at
 	// most limit+1 edges, so that the caller sees that more exist. units
 	// holds 1 to MaxBatch units. The order is the source, then the
 	// dependent, then the kind and the evidence, by the String of each unit.

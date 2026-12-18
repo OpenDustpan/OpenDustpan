@@ -936,6 +936,21 @@ func TestUnitQueryConformance(t *testing.T) {
 		t.Helper()
 
 		return open(t)
+	}, func(t *testing.T, s storetest.UnitQueryStore, ns namespace.Name, unitID, key, value string) {
+		t.Helper()
+
+		st, ok := s.(*sqlite.Store)
+		if !ok {
+			t.Fatalf("store is %T, want *sqlite.Store", s)
+		}
+
+		_, err := sqlite.DB(st).ExecContext(t.Context(),
+			`INSERT INTO inventory_labels (namespace, unit_id, label_key, label_value) VALUES (?, ?, ?, ?)
+			 ON CONFLICT (unit_id, label_key) DO UPDATE SET namespace = excluded.namespace, label_value = excluded.label_value`,
+			ns.String(), unitID, key, value)
+		if err != nil {
+			t.Fatalf("write damaged label: %v", err)
+		}
 	})
 }
 

@@ -32,6 +32,7 @@ func newNoPublicURLFixture(t *testing.T) accessFixture {
 		tokenList:          nil,
 		principalReadFails: "",
 		groupCountFails:    false,
+		beforeTokenWrite:   nil,
 	})
 }
 

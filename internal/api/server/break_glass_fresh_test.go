@@ -1279,7 +1279,8 @@ func TestBreakGlassRotateReadFailureReason(t *testing.T) {
 		passkeys: nil, tweak: nil, links: noGitHostLinks,
 		ports: accessPorts{collections: nil, settings: nil, authzSettings: nil}, now: nil, logger: nil,
 		noSignIn: false, getGrantErr: nil, afterRevoke: nil, tokenList: nil, principalReadFails: id,
-		groupCountFails: false,
+		groupCountFails:  false,
+		beforeTokenWrite: nil,
 	})
 	f.seedSessionAdmin(t, "admin")
 	account := addBreakGlassAccount(t, f)

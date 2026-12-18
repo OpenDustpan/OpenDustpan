@@ -237,7 +237,8 @@ type Store interface {
 	// checkpoint is no longer the one guard names, it returns
 	// ErrConcurrentModification so the caller recounts once. The check runs
 	// in the same transaction as the delete, so an update that finishes
-	// concurrently cannot drop resources.
+	// concurrently cannot drop resources. A declared follower blocks a normal
+	// delete even when the stack has no resources.
 	// It returns ErrNotFound if no live stack has ref, ErrUpdateConflict while
 	// a mutating update of the stack runs (a *UpdateConflictError that names
 	// that update), namespace.ErrNotFound if the namespace does not exist,

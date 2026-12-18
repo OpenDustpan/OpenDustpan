@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -215,12 +216,16 @@ func handoffRefusalCases() []handoffRefusalCase {
 			send: viaExchange(func(s *sessionEnv, x *exchange) { x.at = s.clock.now().Add(-2 * time.Minute) }),
 		},
 		{
-			// The first exchange is valid and uses the nonce. The same proof sent
-			// again is the replay.
+			// The first exchange keeps the nonce and is refused for its step user,
+			// so the handoff token stays live. The same proof sent again is the
+			// replay. A replay after a session opened answers token-used: the
+			// check of the token comes before the nonce.
 			name: "replayed nonce", reason: "nonce-replay", status: http.StatusUnauthorized,
 			send: func(s *sessionEnv, x exchange) (int, []byte) {
-				if status, body := s.sendExchange(x); status != http.StatusOK {
-					s.t.Fatalf("first exchange = %d %s, want 200", status, body)
+				x.stepUser = json.RawMessage(`"not a step user"`)
+
+				if status, body := s.sendExchange(x); status != http.StatusBadRequest {
+					s.t.Fatalf("first exchange = %d %s, want 400", status, body)
 				}
 
 				return s.sendExchange(x)
@@ -260,13 +265,24 @@ func TestHandoffRefusalIsRecorded(t *testing.T) {
 func requireHandoffRefusal(t *testing.T, log *testAudit, reason, route string, x *exchange) {
 	t.Helper()
 
-	entries := log.entriesOf(sessionRefusedAction)
+	// A case may send an earlier request that has its own refusal: the check
+	// counts the entries with this reason only.
+	want := "session check refused: reason " + reason + " on POST " + route
+
+	var entries []audit.Entry
+
+	all := log.entriesOf(sessionRefusedAction)
+	for i := range all {
+		if all[i].Reason == want {
+			entries = append(entries, all[i])
+		}
+	}
+
 	if len(entries) != 1 {
 		t.Fatalf("%s entries = %+v, want exactly 1 with the reason %s", sessionRefusedAction, entries, reason)
 	}
 
 	e := &entries[0]
-	want := "session check refused: reason " + reason + " on POST " + route
 	if e.Outcome != audit.OutcomeDenied || e.Reason != want {
 		t.Fatalf("entry = %+v, want a denial with the reason %q", *e, want)
 	}
@@ -377,4 +393,14 @@ func TestProxyHandoffRefusalIsRecorded(t *testing.T) {
 	}
 
 	requireHandoffRefusal(t, p.audit, "key", protocol.PathProxySession, &x)
+}
+
+// CheckHandoffToken passes the check to the wrapped store.
+func (f failingNonceStore) CheckHandoffToken(
+	ctx context.Context,
+	sum string,
+	kind runner.SessionKind,
+	now time.Time,
+) error {
+	return forwardHandoffCheck(ctx, f.SessionStore, sum, kind, now)
 }

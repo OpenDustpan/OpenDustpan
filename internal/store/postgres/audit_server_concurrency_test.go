@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/internal/authgate"
 	"opendustpan.org/opendustpan/internal/store/postgres"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
+	"opendustpan.org/opendustpan/pkg/accesstoken/accesstokentest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/mfa"
@@ -309,7 +310,13 @@ func writeServerAccessToken(ctx context.Context, s *postgres.Store, i int) error
 
 	d := accesstoken.Digest(sha256.Sum256([]byte(id)))
 
-	return s.CreateToken(ctx, token, d, storetest.ServerChange(serverAuditAt(), "token:"+id))
+	return s.CreateToken(
+		ctx,
+		token,
+		d,
+		storetest.ServerChange(serverAuditAt(), "token:"+id),
+		accesstokentest.AllowFixture,
+	)
 }
 
 // serverDeadlockRounds is the count of the rounds of one case of

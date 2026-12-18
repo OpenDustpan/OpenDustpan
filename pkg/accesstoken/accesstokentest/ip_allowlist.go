@@ -134,7 +134,7 @@ func testRotateKeepsTokenList(t *testing.T, s Store) {
 		oldID, newID := fmt.Sprintf("tok-%d", i+1), fmt.Sprintf("tok-%d", i+2)
 		tok := newToken(newID, "prn-1", 5+i).WithIPAllowlist(tokenList(t, next))
 		r := accesstoken.Replacement{OldEndsAt: at(30), OldID: oldID, Next: tok, Digest: digest(i + 2)}
-		if err := s.RotateToken(ctx, r, entryAt(oldID, at(5+i))); err != nil {
+		if err := s.RotateToken(ctx, r, entryAt(oldID, at(5+i)), AllowFixture); err != nil {
 			t.Fatalf("rotate %s: %v", oldID, err)
 		}
 		match, err := s.GetTokenByDigest(ctx, digest(i+2))

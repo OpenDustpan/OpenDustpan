@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -65,6 +66,7 @@ func Run(t *testing.T, newStore Factory) {
 		{name: "token IP allowlist invalid rows", test: testInvalidTokenLists},
 		{name: "token IP allowlist concurrent changes", test: testConcurrentTokenLists},
 		{name: "token IP allowlist kept on rotation", test: testRotateKeepsTokenList},
+		{name: "token creation and rotation need a successful check", test: testIssueCheck},
 		{name: "token round trip", test: testRoundTrip},
 		{name: "a stored token of an unknown kind is ErrUnknownKind", test: testUnknownKind},
 		{
@@ -224,7 +226,7 @@ func mustPrincipal(t *testing.T, s Store, id, subject string, kind principal.Kin
 func mustToken(t *testing.T, s Store, tok accesstoken.Token, d accesstoken.Digest) {
 	t.Helper()
 
-	if err := s.CreateToken(t.Context(), tok, d, entryAt(tok.ID, tok.CreatedAt)); err != nil {
+	if err := s.CreateToken(t.Context(), tok, d, entryAt(tok.ID, tok.CreatedAt), AllowFixture); err != nil {
 		t.Fatalf("create token %q: %v", tok.ID, err)
 	}
 }
@@ -295,7 +297,7 @@ func testMissingPrincipal(t *testing.T, s Store) {
 
 	ctx := t.Context()
 
-	err := s.CreateToken(ctx, newToken("tok-1", "prn-none", 1), digest(1), entry("tok-1"))
+	err := s.CreateToken(ctx, newToken("tok-1", "prn-none", 1), digest(1), entry("tok-1"), AllowFixture)
 	wantErr(t, "create for a missing principal", err, accesstoken.ErrPrincipalNotFound)
 
 	mustPrincipal(t, s, "prn-1", "alice", principal.KindService)
@@ -304,7 +306,7 @@ func testMissingPrincipal(t *testing.T, s Store) {
 		t.Fatalf("delete principal: %v", delErr)
 	}
 
-	err = s.CreateToken(ctx, newToken("tok-1", "prn-1", 1), digest(1), entry("tok-1"))
+	err = s.CreateToken(ctx, newToken("tok-1", "prn-1", 1), digest(1), entry("tok-1"), AllowFixture)
 	wantErr(t, "create for a deleted principal", err, accesstoken.ErrPrincipalNotFound)
 
 	_, err = s.GetToken(ctx, "tok-1")
@@ -317,10 +319,10 @@ func testDuplicate(t *testing.T, s Store) {
 	mustPrincipal(t, s, "prn-1", "alice", principal.KindService)
 	mustToken(t, s, newToken("tok-1", "prn-1", 1), digest(1))
 
-	err := s.CreateToken(t.Context(), newToken("tok-1", "prn-1", 2), digest(2), entry("tok-1"))
+	err := s.CreateToken(t.Context(), newToken("tok-1", "prn-1", 2), digest(2), entry("tok-1"), AllowFixture)
 	wantErr(t, "duplicate ID", err, accesstoken.ErrAlreadyExists)
 
-	err = s.CreateToken(t.Context(), newToken("tok-2", "prn-1", 2), digest(1), entry("tok-2"))
+	err = s.CreateToken(t.Context(), newToken("tok-2", "prn-1", 2), digest(1), entry("tok-2"), AllowFixture)
 	wantErr(t, "duplicate digest", err, accesstoken.ErrAlreadyExists)
 }
 
@@ -345,7 +347,7 @@ func testMissingToken(t *testing.T, s Store) {
 			Next:      newToken("tok-2", "prn-1", 9),
 			Digest:    digest(2),
 		},
-		entry("tok-none"),
+		entry("tok-none"), AllowFixture,
 	)
 	wantErr(t, "rotate", err, accesstoken.ErrNotFound)
 
@@ -439,7 +441,7 @@ func testRotate(t *testing.T, s Store) {
 
 	next := newToken("tok-2", "prn-1", 5)
 	r := accesstoken.Replacement{OldEndsAt: at(30), OldID: "tok-1", Next: next, Digest: digest(2)}
-	if err := s.RotateToken(ctx, r, entryAt("tok-1", at(5))); err != nil {
+	if err := s.RotateToken(ctx, r, entryAt("tok-1", at(5)), AllowFixture); err != nil {
 		t.Fatalf("rotate: %v", err)
 	}
 
@@ -459,7 +461,7 @@ func testRotate(t *testing.T, s Store) {
 	late := next.ExpiresAt.Add(time.Hour)
 
 	r = accesstoken.Replacement{OldEndsAt: late, OldID: "tok-2", Next: third, Digest: digest(3)}
-	if err := s.RotateToken(ctx, r, entryAt("tok-2", at(6))); err != nil {
+	if err := s.RotateToken(ctx, r, entryAt("tok-2", at(6)), AllowFixture); err != nil {
 		t.Fatalf("rotate with a late end: %v", err)
 	}
 
@@ -490,7 +492,7 @@ func testRotateEnded(t *testing.T, s Store) {
 			Next:      newToken("tok-a", "prn-1", 3),
 			Digest:    digest(3),
 		},
-		entryAt("tok-done", at(3)),
+		entryAt("tok-done", at(3)), AllowFixture,
 	)
 	if err != nil {
 		t.Fatalf("first rotation: %v", err)
@@ -510,7 +512,7 @@ func testRotateEnded(t *testing.T, s Store) {
 				Next:      newToken(tc.next, "prn-1", 5),
 				Digest:    digest(10 + i),
 			},
-			entryAt(tc.id, at(5)),
+			entryAt(tc.id, at(5)), AllowFixture,
 		)
 		wantErr(t, "rotate "+tc.id, err, accesstoken.ErrEnded)
 
@@ -537,7 +539,7 @@ func testRotateRollsBack(t *testing.T, s Store) {
 			Next:      newToken("tok-2", "prn-1", 5),
 			Digest:    digest(2),
 		},
-		entryAt("tok-1", at(5)),
+		entryAt("tok-1", at(5)), AllowFixture,
 	)
 	wantErr(t, "rotate to a taken digest", err, accesstoken.ErrAlreadyExists)
 
@@ -551,7 +553,7 @@ func testRotateRollsBack(t *testing.T, s Store) {
 			Next:      newToken("tok-2", "prn-1", 5),
 			Digest:    digest(3),
 		},
-		refused("tok-1"),
+		refused("tok-1"), AllowFixture,
 	)
 	wantErr(t, "rotate with a refused entry", err, audit.ErrInvalidEntry)
 
@@ -707,7 +709,7 @@ func testChangeAppendsEntry(t *testing.T, s Store) {
 		Next:      newToken("tok-2", "prn-1", 2),
 		Digest:    digest(2),
 	}
-	if err := s.RotateToken(ctx, r, entryAt("tok-1", at(2))); err != nil {
+	if err := s.RotateToken(ctx, r, entryAt("tok-1", at(2)), AllowFixture); err != nil {
 		t.Fatalf("rotate: %v", err)
 	}
 
@@ -746,7 +748,7 @@ func testRefusedEntryChangesNothing(t *testing.T, s Store) {
 
 	mustPrincipal(t, s, "prn-1", "alice", principal.KindService)
 
-	err := s.CreateToken(ctx, newToken("tok-x", "prn-1", 1), digest(9), refused("tok-x"))
+	err := s.CreateToken(ctx, newToken("tok-x", "prn-1", 1), digest(9), refused("tok-x"), AllowFixture)
 	wantErr(t, "create with a refused entry", err, audit.ErrInvalidEntry)
 
 	_, err = s.GetToken(ctx, "tok-x")
@@ -779,7 +781,7 @@ func testConcurrentRotations(t *testing.T, s Store) {
 			errs[i] = s.RotateToken(
 				ctx,
 				accesstoken.Replacement{OldEndsAt: at(20), OldID: "tok-1", Next: next, Digest: digest(10 + i)},
-				entryAt("tok-1", at(2)),
+				entryAt("tok-1", at(2)), AllowFixture,
 			)
 		})
 	}
@@ -1205,7 +1207,12 @@ func testSweepTokens(t *testing.T, s Store) {
 		Next:      relToken("tok-n", "prn-1", res.At, ts),
 		Digest:    digest(9),
 	}
-	wantErr(t, "rotate a disabled token", s.RotateToken(ctx, r, entryAt("tok-unused", res.At)), accesstoken.ErrEnded)
+	wantErr(
+		t,
+		"rotate a disabled token",
+		s.RotateToken(ctx, r, entryAt("tok-unused", res.At), AllowFixture),
+		accesstoken.ErrEnded,
+	)
 
 	again := mustSweep(t, s, sweep(true, false))
 	if len(again.Tokens) != 0 {
@@ -1741,7 +1748,7 @@ func testWriteRefusesUnknownKind(t *testing.T, s Store) {
 		bad := newToken(id, "prn-1", 2)
 		bad.Kind = kind
 
-		err := s.CreateToken(ctx, bad, digest(100+i), entryAt(id, at(2)))
+		err := s.CreateToken(ctx, bad, digest(100+i), entryAt(id, at(2)), AllowFixture)
 		wantErr(t, "create a token of the kind "+strconv.Quote(string(kind)), err, accesstoken.ErrUnknownKind)
 
 		if _, getErr := s.GetToken(ctx, id); !errors.Is(getErr, accesstoken.ErrNotFound) {
@@ -1749,7 +1756,7 @@ func testWriteRefusesUnknownKind(t *testing.T, s Store) {
 		}
 
 		r := accesstoken.Replacement{OldEndsAt: at(30), OldID: "tok-1", Next: bad, Digest: digest(200 + i)}
-		err = s.RotateToken(ctx, r, entryAt("tok-1", at(5)))
+		err = s.RotateToken(ctx, r, entryAt("tok-1", at(5)), AllowFixture)
 		wantErr(t, "rotate to a token of the kind "+strconv.Quote(string(kind)), err, accesstoken.ErrUnknownKind)
 	}
 
@@ -1760,4 +1767,47 @@ func testWriteRefusesUnknownKind(t *testing.T, s Store) {
 	}
 
 	wantList(t, s, listQuery(""), []string{"tok-1"}, 1)
+}
+
+// AllowFixture permits a test to seed a token without a grant.
+func AllowFixture(context.Context, access.ReachReads) error { return nil }
+
+func testIssueCheck(t *testing.T, s Store) {
+	t.Helper()
+	mustPrincipal(t, s, "prn-ci", "ci", principal.KindService)
+	tok := newToken("tok-ci", "prn-ci", 1)
+	ctx := t.Context()
+	refuse := func(ctx context.Context, r access.ReachReads) error {
+		p, err := r.GetPrincipal(ctx, tok.PrincipalID)
+		if err != nil || p.Subject != "ci" {
+			t.Fatalf("read token owner in write: %v", err)
+		}
+		return accesstoken.ErrReachExceeded
+	}
+	for _, tc := range []struct {
+		check accesstoken.IssueCheck
+		want  error
+	}{{nil, accesstoken.ErrInvalid}, {refuse, accesstoken.ErrReachExceeded}} {
+		err := s.CreateToken(ctx, tok, digest(1), entryAt(tok.ID, tok.CreatedAt), tc.check)
+		wantErr(t, "refused create", err, tc.want)
+		_, err = s.GetToken(ctx, tok.ID)
+		wantErr(t, "read after refusal", err, accesstoken.ErrNotFound)
+	}
+	mustToken(t, s, tok, digest(1))
+	r := accesstoken.Replacement{
+		OldID:     tok.ID,
+		Next:      newToken("tok-new", "prn-ci", 5),
+		Digest:    digest(2),
+		OldEndsAt: at(5),
+	}
+	for _, tc := range []struct {
+		check accesstoken.IssueCheck
+		want  error
+	}{{nil, accesstoken.ErrInvalid}, {refuse, accesstoken.ErrReachExceeded}} {
+		err := s.RotateToken(ctx, r, entryAt(tok.ID, at(5)), tc.check)
+		wantErr(t, "refused rotation", err, tc.want)
+		equalToken(t, mustGet(t, s, tok.ID), tok)
+		_, err = s.GetToken(ctx, r.Next.ID)
+		wantErr(t, "read after refused rotation", err, accesstoken.ErrNotFound)
+	}
 }

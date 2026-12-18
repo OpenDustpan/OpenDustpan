@@ -198,6 +198,40 @@ func (l *restoreServiceLive) RecordRestoreEvent(
 	return nil
 }
 
+// DeferRestoreCleanup implements backup.RestoreOperations. Like a store, it
+// checks the ID, the reason, the count of entries and the fence before the row, stops the count at
+// MaxCleanupDeferrals, and appends the audit entry of the first wait and of
+// the last.
+func (l *restoreServiceLive) DeferRestoreCleanup(
+	ctx context.Context, f durable.StepFence, id backup.RestoreID, wait string, entries []audit.Entry,
+) (int, error) {
+	if err := backup.ValidateCleanupDeferral(id, wait, entries); err != nil {
+		return 0, err
+	}
+
+	if err := l.checkFence(ctx, f, id); err != nil {
+		return 0, err
+	}
+
+	count, changed, err := l.registry.deferCleanup(id, wait)
+	if err != nil || !changed {
+		return count, err
+	}
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if count == 1 {
+		l.dev.appends = append(l.dev.appends, entries[0])
+	}
+
+	if count == backup.MaxCleanupDeferrals {
+		l.dev.appends = append(l.dev.appends, entries[1])
+	}
+
+	return count, nil
+}
+
 // RestoreEvents implements backup.RestoreOperations.
 func (l *restoreServiceLive) RestoreEvents(ctx context.Context, id backup.RestoreID) ([]string, error) {
 	if _, err := l.registry.GetRestore(ctx, id); err != nil {
@@ -483,6 +517,19 @@ func (l *restoreServiceLive) ApplyRestoreArea(
 func (l *restoreServiceLive) CleanRestoreAreas(
 	ctx context.Context, f durable.StepFence, id backup.RestoreID, _ time.Duration,
 ) ([]backup.StagingArea, error) {
+	// Like PostgreSQL, the fence comes before the first drop.
+	if err := l.checkFence(ctx, f, id); err != nil {
+		return nil, err
+	}
+
+	l.mu.Lock()
+	cleanupErr := l.cleanupErr
+	l.mu.Unlock()
+
+	if cleanupErr != nil {
+		return nil, cleanupErr
+	}
+
 	if err := l.recordFence(ctx, f, id, nil); err != nil {
 		return nil, err
 	}

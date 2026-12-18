@@ -7,10 +7,10 @@ import (
 )
 
 // The suites in this file test the ports of sessions that the server does
-// not store: session.Sealer, session.StateSealer, session.KeyStore,
-// session.PrincipalStateStore, session.ProofVerifier and
-// session.CookieSessions. No adapter implements them yet. Each case names
-// one rule and is skipped until the adapter exists. A case that sends
+// not store and that no adapter implements yet: session.ProofVerifier and
+// session.CookieSessions. Each case names one rule and is skipped until the
+// adapter exists. The suites of session.Sealer, session.StateSealer and
+// session.KeyStore are in sealer.go, statesealer.go and keystore.go. A case that sends
 // hostile input tests one defense-in-depth layer alone, as if every other
 // layer had failed.
 
@@ -27,150 +27,6 @@ func skipCases(t *testing.T, names []string) {
 			t.Skip(designOnly)
 		})
 	}
-}
-
-// RunSealer runs the conformance suite of a session.Sealer. The factory
-// returns a sealer over a fresh key ring.
-func RunSealer(t *testing.T, _ func(t *testing.T) session.Sealer) {
-	t.Helper()
-
-	skipCases(t, []string{
-		"AccessRoundTrip",
-		"RefreshRoundTrip",
-		"ForgeRoundTrip",
-		"SealUsesTheNewestKey",
-		"AnOlderKeyThatIsNotRetiredOpens",
-		"ARetiredKeyIsUnknown",
-		"AnUnknownKeyIsUnknown",
-		"TwoSealsOfTheSameClaimsDiffer",
-		// Two-phase rotation and the reload of the ring.
-		"AVersionBeforeItsSealsFromOpensButDoesNotSeal",
-		"AVersionSealsFromItsSealsFrom",
-		"ARetiredVersionStopsOpeningWithinOneReloadInterval",
-		"AnUnknownKeyIDOfTheRightFormReloadsTheRingOnce",
-		"OnDemandReloadsAreAtMostOneEach10Seconds",
-		"ASealCountOverTheLimitAddsAVersion",
-		"AVersionThatDoesNotUnwrapStopsTheStart",
-		"TheKeyRingIsReachableOnlyThroughTheSealer",
-		// Boundary: the form and the length, before any open.
-		"AValueLongerThanTheLimitIsMalformedBeforeTheOpen",
-		"AValueWithNoVersionIsMalformed",
-		"AValueOfAnotherVersionIsMalformed",
-		"AValueWithBadBase64IsMalformed",
-		"AKeyIDOutsideThePatternIsMalformed",
-		"AnEmptyValueIsMalformed",
-		// Containment: the associated data binds the cookie and the key.
-		"OneChangedByteDoesNotOpen",
-		"AnAccessValueDoesNotOpenAsARefreshValue",
-		"ARefreshValueDoesNotOpenAsAnAccessValue",
-		"AnAccessValueDoesNotOpenAsAForgeValue",
-		"AForgeValueOfOneConnectionDoesNotOpenForAnother",
-		"AValueWithAnotherKeyIDInItsTextDoesNotOpen",
-		"APlaintextWithAnUnknownFieldDoesNotOpen",
-		"APlaintextWithADuplicateFieldDoesNotOpen",
-		// Limit: the size and the expiry.
-		"ASealOfAPlaintextOverTheLimitFails",
-		"AnAccessValueAfterItsExpiryIsExpired",
-		"AForgeValueAfterItsExpiryIsExpired",
-		"AnAccessExpiryLaterThanTheLifetimeFailsTheSeal",
-		// Containment: no secret in a formatted output.
-		"TheForgeTokenIsRedactedInEachFormat",
-		"TheCSRFValueIsRedactedInEachFormat",
-		"AnErrorHoldsNoPartOfTheValue",
-	})
-}
-
-// Sealers is the full set of sealers over one key ring, so that a case can
-// seal a value of one kind and open it as another.
-type Sealers struct {
-	Cookies session.Sealer
-	State   session.StateSealer
-}
-
-// RunStateSealer runs the conformance suite of a session.StateSealer. The
-// factory returns both sealers over one fresh key ring.
-func RunStateSealer(t *testing.T, _ func(t *testing.T) Sealers) {
-	t.Helper()
-
-	skipCases(t, []string{
-		// The server nonce.
-		"NonceRoundTrip",
-		"ANonceOlderThanTheWindowIsStale",
-		"ANonceUpTo5SecondsAheadOpens",
-		"ANonceMoreThan5SecondsAheadIsStale",
-		// The sealed state of a sign-in.
-		"SignInRequestRoundTrip",
-		"PendingRoundTrip",
-		"ASignInRequestAfterItsExpiryIsExpired",
-		"APendingSignInAfterItsExpiryIsExpired",
-		"TheSealedRequestHoldsTheStateDigestNotThePlainState",
-		"TheSealedRequestHoldsNoPlainNonceOrVerifier",
-		// Boundary, for each of OpenRequest, OpenPending and OpenNonce: the
-		// length, the form and the key ID, before any open.
-		"OpenRequestRefusesAValueLongerThanTheLimit",
-		"OpenRequestRefusesAValueOfTheWrongForm",
-		"OpenRequestRefusesAKeyIDOutsideThePattern",
-		"OpenRequestRefusesAnUnknownKeyID",
-		"OpenPendingRefusesAValueLongerThanTheLimit",
-		"OpenPendingRefusesAValueOfTheWrongForm",
-		"OpenPendingRefusesAKeyIDOutsideThePattern",
-		"OpenPendingRefusesAnUnknownKeyID",
-		"OpenNonceRefusesAValueLongerThanTheLimit",
-		"OpenNonceRefusesAValueOfTheWrongForm",
-		"OpenNonceRefusesAKeyIDOutsideThePattern",
-		"OpenNonceRefusesAnUnknownKeyID",
-		// Containment: a changed value does not open.
-		"OpenRequestRefusesOneChangedByte",
-		"OpenPendingRefusesOneChangedByte",
-		"OpenNonceRefusesOneChangedByte",
-		"OpenRequestRefusesAnotherKeyIDInTheText",
-		"OpenPendingRefusesAnotherKeyIDInTheText",
-		"OpenNonceRefusesAnotherKeyIDInTheText",
-		"OpenRequestRefusesAPlaintextWithAnUnknownField",
-		"OpenPendingRefusesAPlaintextWithAnUnknownField",
-		// Containment: a value of one kind never opens as another.
-		"ARequestDoesNotOpenAsAPending",
-		"APendingDoesNotOpenAsARequest",
-		"ARequestDoesNotOpenAsANonce",
-		"APendingDoesNotOpenAsANonce",
-		"ANonceDoesNotOpenAsARequest",
-		"ANonceDoesNotOpenAsAPending",
-		"ARefreshCookieDoesNotOpenAsARequestOrAPending",
-		"AForgeCookieDoesNotOpenAsARequestOrAPending",
-		"APendingDoesNotOpenAsAnAccessCookie",
-		"ARequestDoesNotOpenAsAnAccessCookie",
-		"AnAccessCookieDoesNotOpenAsARequest",
-		"AnAccessCookieDoesNotOpenAsAPending",
-		"ANonceDoesNotOpenAsAnAccessRefreshOrForgeCookie",
-		"AnAccessRefreshOrForgeCookieDoesNotOpenAsANonce",
-		// Containment: no secret in an error.
-		"AnErrorHoldsNoPartOfTheValue",
-	})
-}
-
-// RunKeyStore runs the conformance suite of a session.KeyStore. The factory
-// returns an empty store.
-func RunKeyStore(t *testing.T, _ func(t *testing.T) session.KeyStore) {
-	t.Helper()
-
-	skipCases(t, []string{
-		"AddThenListNewestFirst",
-		"AddEndsTheSealOfTheEarlierNewestAtSealsFrom",
-		"AddWithSealsFromBeforeTheCreationIsInvalid",
-		"AddOfATakenIDIsAlreadyExists",
-		"AddOfAnInvalidKeyIsInvalid",
-		"AddOfAnIDOutsideThePatternIsInvalid",
-		"AddWithABadAuditEntryChangesNothing",
-		"AddAppendsTheEntryInTheSameTransaction",
-		"ListOmitsRetiredKeys",
-		"RetireOfAnUnknownKeyIsNotFound",
-		"RetireOfARetiredKeyIsRetired",
-		"RetireOfTheNewestKeyIsInvalid",
-		"RetireWithOneBadIDChangesNothing",
-		"RetireWithABadAuditEntryChangesNothing",
-		"ConcurrentAddsKeepOneNewest",
-		"TheStoreKeepsOnlyWrappedKeys",
-	})
 }
 
 // RunProofVerifier runs the conformance suite of a session.ProofVerifier.

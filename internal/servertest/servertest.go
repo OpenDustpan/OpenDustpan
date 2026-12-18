@@ -844,7 +844,7 @@ func explicitStoreOptions(store *postgres.Store, wrapper secret.Wrapper, logger 
 		dustpan.WithJobClaimer(func(g job.GateGuard) job.Claimer {
 			return job.NewClaimer(store.Jobs(), store.DurableOperationsPort(), store, g, job.WithClaimerLogger(logger))
 		}),
-		dustpan.WithTriggerStore(store.Triggers()),
+		dustpan.WithTriggerStore(store.Triggers(), store.TriggerLimits()),
 		dustpan.WithSavedViewStore(store.SavedViews()),
 		dustpan.WithDriftStore(store.DriftResults()),
 		dustpan.WithGitHostStore(store.GitHost()),

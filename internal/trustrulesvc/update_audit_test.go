@@ -34,7 +34,7 @@ func auditFixture(t *testing.T, stored trustrule.Rule) fixture {
 	underlying := &fakeStore{created: nil, entries: nil, deleted: nil}
 	store := &seededStore{fakeStore: underlying, stored: stored}
 	authz := writerGrants()
-	reach := &fakeReach{checked: nil, err: nil}
+	reach := newFakeReach()
 	people := fakePrincipals{"prn-worker": principalOf("prn-worker", principal.KindService, "acme")}
 
 	svc, err := trustrulesvc.NewService(trustrulesvc.Config{

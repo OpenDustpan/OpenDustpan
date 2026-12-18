@@ -159,7 +159,9 @@ CREATE TABLE restores (
     ended_at_ms   INTEGER,
     error         TEXT    NOT NULL DEFAULT ''
 , dev_report TEXT NOT NULL DEFAULT '', maintenance_entered INTEGER NOT NULL DEFAULT 0
-    CHECK (maintenance_entered IN (0, 1)), audit_events TEXT NOT NULL DEFAULT '[]') STRICT;
+    CHECK (maintenance_entered IN (0, 1)), audit_events TEXT NOT NULL DEFAULT '[]',
+    cleanup_deferrals INTEGER NOT NULL DEFAULT 0 CHECK (cleanup_deferrals >= 0),
+    cleanup_wait TEXT NOT NULL DEFAULT '') STRICT;
 
 CREATE TABLE update_journal_sequences (
     stack_id  TEXT    NOT NULL,
@@ -441,6 +443,17 @@ CREATE TABLE collection_members (
     collection_key TEXT    NOT NULL,
     assigned_at_ms INTEGER NOT NULL,
     FOREIGN KEY (namespace, collection_key) REFERENCES collections (namespace, name_key)
+) STRICT;
+
+CREATE TABLE session_keys (
+    id             TEXT    NOT NULL PRIMARY KEY,
+    wrapper_id     TEXT    NOT NULL,
+    ciphertext     BLOB    NOT NULL,
+    created_at_ms  INTEGER NOT NULL,
+    seals_from_ms  INTEGER NOT NULL,
+    seals_until_ms INTEGER,
+    retired_at_ms  INTEGER,
+    CHECK (seals_from_ms >= created_at_ms)
 ) STRICT;
 
 CREATE TABLE sessions (
@@ -1170,6 +1183,8 @@ CREATE TABLE registry_releases (
     archives_json    TEXT    NOT NULL,
     published_at_ms  INTEGER NOT NULL, stored_files_json TEXT NOT NULL DEFAULT ''
     CHECK (length(CAST(stored_files_json AS BLOB)) <= 1048576 AND (stored_files_json = '' OR json_valid(stored_files_json))),
+    corrupt_files TEXT NOT NULL DEFAULT '{}'
+    CHECK (length(CAST(corrupt_files AS BLOB)) <= 8192 AND json_valid(corrupt_files) AND json_type(corrupt_files) = 'object'),
     release_state TEXT NOT NULL DEFAULT 'published' CHECK (release_state IN ('published', 'deprecated', 'retracted', 'revoked')),
     PRIMARY KEY (namespace_id, kind, name, system, version)
 ) STRICT;
@@ -2034,6 +2049,8 @@ CREATE INDEX grants_holder ON grants (subject_kind, subject_id) WHERE revoked_at
 CREATE INDEX inventory_deleted_purge_after ON inventory_deleted (purge_after_ms, tool, unit_id);
 
 CREATE INDEX collection_members_collection ON collection_members (namespace, collection_key);
+
+CREATE INDEX session_keys_open ON session_keys (created_at_ms DESC, id DESC) WHERE retired_at_ms IS NULL;
 
 CREATE UNIQUE INDEX sessions_digest ON sessions (digest);
 

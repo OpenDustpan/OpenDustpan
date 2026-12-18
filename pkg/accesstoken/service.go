@@ -64,7 +64,8 @@ type Config struct {
 	// roles, the callers and the principals of the installation. A make or
 	// a rotation of a service token by a caller that holds
 	// principal:manage-tokens on the installation compares the reach of
-	// the principal with the reach of the caller. A zero or incomplete
+	// the principal with the reach of the caller. Each issuer also needs
+	// independent cover of the protected groups of the recipient. An incomplete
 	// config refuses each such change: the check never skips.
 	Reach access.ReachConfig
 	// Makers decides whether the maker of a service token still has an
@@ -238,7 +239,9 @@ func (s *Service) Create(
 		return Token{}, Secret{}, err
 	}
 
-	if err := s.store.CreateToken(ctx, n.token, n.digest, change(e, at, TokenRef(p.ID, n.token.ID))); err != nil {
+	entry := change(e, at, TokenRef(p.ID, n.token.ID))
+	check := s.issueCheck(ctx, caller, scope, n.token)
+	if err := s.store.CreateToken(ctx, n.token, n.digest, entry, check); err != nil {
 		return Token{}, Secret{}, fmt.Errorf("create access token %q: %w", in.Name, err)
 	}
 
@@ -519,7 +522,9 @@ func (s *Service) Rotate(
 	n.token = n.token.WithIPAllowlist(old.IPAllowlist())
 
 	r := Replacement{OldEndsAt: oldEndsAt, OldID: id, Next: n.token, Digest: n.digest}
-	if err := s.store.RotateToken(ctx, r, change(e, at, TokenRef(old.PrincipalID, id))); err != nil {
+	entry := change(e, at, TokenRef(old.PrincipalID, id))
+	check := s.issueCheck(ctx, caller, in.Scope, n.token)
+	if err := s.store.RotateToken(ctx, r, entry, check); err != nil {
 		return Rotation{}, Secret{}, fmt.Errorf("rotate access token %q: %w", id, err)
 	}
 
@@ -1155,4 +1160,47 @@ func refuseNamespaceServiceOwner(subject string) error {
 	}
 
 	return nil
+}
+
+// issueCheck repeats the service token decision under the installation
+// lock. Defense in depth: the route and mayActFor can both have seen a
+// membership or grant that has since changed.
+func (s *Service) issueCheck(ctx context.Context, caller identity.Principal, scope Scope, tok Token) IssueCheck {
+	// A person covers its own groups.
+	if scope == ScopeOwn {
+		return passIssue
+	}
+
+	return s.issueCheckFor(ctx, caller, tok.Kind, tok.PrincipalID)
+}
+
+// passIssue is the check of an issue that needs no check in the write.
+func passIssue(context.Context, access.ReachReads) error { return nil }
+
+// issueCheckFor is issueCheck for a credential of kind for the principal
+// principalID that another principal issues: a service token or a trust
+// rule.
+func (s *Service) issueCheckFor(
+	ctx context.Context, caller identity.Principal, kind Kind, principalID string,
+) IssueCheck {
+	// The bootstrap administrator holds every action and has no principal
+	// record to walk.
+	if caller.Admin {
+		return passIssue
+	}
+	// Read the setting before the lock, as for a member add. Do not use
+	// pool connections or cached memberships inside the transaction.
+	enabled, err := access.InstallationGrantsReachNamespaces(access.WithoutRequestCache(ctx), s.reach.Settings)
+	return func(ctx context.Context, r access.ReachReads) error {
+		if err != nil {
+			return refuseReach(principalID, err)
+		}
+		if r == nil {
+			return refuseReach(principalID, access.ErrMissingDependency)
+		}
+		w := *s
+		w.principals = r
+		w.authz, w.reach = access.TokenWriteAccess(r, access.FixedSettings(enabled), s.Now)
+		return w.mayActFor(access.WithoutRequestCache(ctx), caller, kind, principalID)
+	}
 }

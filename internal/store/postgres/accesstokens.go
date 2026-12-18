@@ -24,8 +24,17 @@ var _ accesstoken.Store = (*Store)(nil)
 
 // CreateToken implements accesstoken.Store. When ctx carries an idempotency
 // completion, the transaction also stores its answer for t.
-func (s *Store) CreateToken(ctx context.Context, t accesstoken.Token, d accesstoken.Digest, e audit.Entry) error {
+func (s *Store) CreateToken(
+	ctx context.Context, t accesstoken.Token, d accesstoken.Digest, e audit.Entry, check accesstoken.IssueCheck,
+) error {
+	// Defense in depth: require the check even if a caller bypasses the token service.
+	if check == nil {
+		return accesstoken.ErrInvalid
+	}
 	return s.inAuditedTx(ctx, e, func(q *db.Queries) error {
+		if err := check(ctx, grantReads{q: q}); err != nil {
+			return err
+		}
 		if err := insertToken(ctx, q, t, d); err != nil {
 			return err
 		}
@@ -308,8 +317,20 @@ func (s *Store) RevokeToken(ctx context.Context, id string, e audit.Entry) error
 
 // RotateToken implements accesstoken.Store. When ctx carries an idempotency
 // completion, the transaction also stores its answer for the new token.
-func (s *Store) RotateToken(ctx context.Context, r accesstoken.Replacement, e audit.Entry) error {
+func (s *Store) RotateToken(
+	ctx context.Context,
+	r accesstoken.Replacement,
+	e audit.Entry,
+	check accesstoken.IssueCheck,
+) error {
 	return s.inAuditedTx(ctx, e, func(q *db.Queries) error {
+		// Defense in depth: require a check before a caller can replace the old token.
+		if check == nil {
+			return accesstoken.ErrInvalid
+		}
+		if err := check(ctx, grantReads{q: q}); err != nil {
+			return err
+		}
 		n, err := q.EndRotatedAccessToken(ctx, db.EndRotatedAccessTokenParams{
 			EndsAtMs: codec.Millis(r.OldEndsAt), ReplacedBy: r.Next.ID, ID: r.OldID, NowMs: codec.Millis(e.At),
 		})

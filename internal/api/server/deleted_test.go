@@ -87,6 +87,7 @@ func newSweepHandler(
 		IPAllowlists:       nil,
 		Gates:              nil,
 		SessionPolicy:      nil,
+		SessionKeys:        nil,
 		SignIn:             nil,
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,

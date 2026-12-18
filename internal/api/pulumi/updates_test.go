@@ -220,6 +220,21 @@ func (m *memUpdateStore) ActiveUpdate(_ context.Context, ref stack.Ref) (stack.U
 	return stack.Update{}, stack.ErrUpdateNotFound
 }
 
+func (m *memUpdateStore) ActiveUpdatesInNamespace(_ context.Context, ns namespace.Name) ([]stack.Update, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	var out []stack.Update
+
+	for id := range m.updates {
+		if u := m.updates[id]; u.Ref.Namespace == ns && u.Mutates() && u.Status == stack.StatusRunning {
+			out = append(out, u)
+		}
+	}
+
+	return out, nil
+}
+
 func (m *memUpdateStore) ListUpdates(_ context.Context, ref stack.Ref, _ stack.Page) ([]stack.Update, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

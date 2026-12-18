@@ -471,6 +471,23 @@ type RestoreOperations interface {
 	// ErrRestoreNotFound, ErrRestoreNotRunning and ErrRestoreEventInvalid.
 	RecordRestoreEvent(ctx context.Context, f durable.StepFence, id RestoreID, object string) error
 
+	// DeferRestoreCleanup counts one cleanup try of the applying restore id
+	// that waited for a lock on the old data, stores wait as the reason of
+	// the wait, and returns the new count, in one transaction under the fence
+	// f. It records no step. The count stops at MaxCleanupDeferrals: a count
+	// that is at the limit stays, changes nothing and appends nothing. In the
+	// same transaction it appends entries[0] to the audit log when the new
+	// count is 1, and entries[1] when the new count is MaxCleanupDeferrals.
+	// It checks id, wait and the count of entries with
+	// ValidateCleanupDeferral, and f with the rules
+	// of durable.Store.RecordStep. It returns ErrRestoreDeferralInvalid, the
+	// errors of the fence, ErrRestoreNotFound, ErrRestoreNotRunning for a
+	// restore that is not applying, and the error of an audit entry that is
+	// not valid, with no change.
+	DeferRestoreCleanup(
+		ctx context.Context, f durable.StepFence, id RestoreID, wait string, entries []audit.Entry,
+	) (int, error)
+
 	// CheckRestoreFence checks, with no write, that f is the live claim of
 	// the operation of the checking or applying restore id. It records no
 	// step and changes no row. A restore calls it before it writes a live
@@ -622,8 +639,69 @@ type RestoreStaging interface {
 }
 
 // ErrRestoreBusy reports a drop of the cleanup that waited for its locks
-// longer than the limit. The cleanup step tries again with backoff.
+// longer than the limit. The cleanup step tries again with backoff, at most
+// MaxCleanupDeferrals times.
 var ErrRestoreBusy = errors.New("restore cleanup waits for a lock on the old data")
+
+// ErrCleanupDeferralLimit reports a cleanup that waited MaxCleanupDeferrals
+// times for a lock on the old data. The restore ends failed after its swap:
+// the restored data stays live, and the old data stays until an operator
+// ends the session that holds the lock and a later restore cleans it.
+var ErrCleanupDeferralLimit = errors.New("restore cleanup stopped after 10 waits for a lock on the old data; " +
+	"the restored data is live; end the session that holds the lock, and the next restore drops the old data")
+
+// ErrRestoreDeferralInvalid reports a cleanup deferral that
+// ValidateCleanupDeferral refuses.
+var ErrRestoreDeferralInvalid = errors.New("restore cleanup deferral is not valid")
+
+// MaxCleanupDeferrals is the number of cleanup tries of one restore that can
+// wait for a lock on the old data. The cleanup step that counts this many
+// waits ends the restore failed.
+const MaxCleanupDeferrals = 10
+
+// maxCleanupWaitBytes bounds the stored reason of a cleanup wait.
+const maxCleanupWaitBytes = 256
+
+// cleanupDeferralEntries is the count of audit entries of a cleanup wait:
+// the entry of the first wait and the entry of the last.
+const cleanupDeferralEntries = 2
+
+// ValidateCleanupDeferral returns ErrRestoreDeferralInvalid for a cleanup
+// wait of a restore with an ID that is not valid, with a wait reason that is
+// empty, longer than 256 bytes, or holds a byte that is not printable ASCII, or with a
+// count of audit entries other than two: the entry of the first wait and the
+// entry of the wait that reaches MaxCleanupDeferrals. The store checks the
+// content of the audit entries.
+func ValidateCleanupDeferral(id RestoreID, wait string, entries []audit.Entry) error {
+	if _, err := ParseRestoreID(id.String()); err != nil {
+		return fmt.Errorf("%w: %w", ErrRestoreDeferralInvalid, err)
+	}
+
+	if wait == "" || len(wait) > maxCleanupWaitBytes ||
+		!printableASCII(wait) {
+		return fmt.Errorf("%w: wait reason of %d bytes", ErrRestoreDeferralInvalid, len(wait))
+	}
+
+	if len(entries) != cleanupDeferralEntries {
+		return fmt.Errorf("%w: %d audit entries, want %d",
+			ErrRestoreDeferralInvalid, len(entries), cleanupDeferralEntries)
+	}
+
+	return nil
+}
+
+// printableASCII reports whether s holds only the bytes 0x20 to 0x7e. The
+// wait reason is a server constant, so an allowlist is enough, and it refuses
+// control characters, non-ASCII text and invalid UTF-8.
+func printableASCII(s string) bool {
+	for i := range len(s) {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			return false
+		}
+	}
+
+	return true
+}
 
 // RestoreMaintenanceResult is the result that ConfirmRestoreMaintenance
 // records with the step: whether this restore entered maintenance mode, the

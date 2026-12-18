@@ -238,6 +238,7 @@ func CoverageAllowlist() []AllowEntry {
 		tokenAllowEntries(),
 		tokenPolicyAllowEntries(),
 		sessionPolicyAllowEntries(),
+		sessionKeyAllowEntries(),
 		signInAllowEntries(),
 		ldapSignInAllowEntries(),
 		devAllowEntries(),

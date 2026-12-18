@@ -271,6 +271,19 @@ func (f *fakeUpdates) ActiveUpdate(_ context.Context, ref stack.Ref) (stack.Upda
 	return stack.Update{}, stack.ErrUpdateNotFound
 }
 
+func (f *fakeUpdates) ActiveUpdatesInNamespace(_ context.Context, ns namespace.Name) ([]stack.Update, error) {
+	var out []stack.Update
+
+	for id := range f.updates {
+		u := f.updates[id]
+		if u.Ref.Namespace == ns && u.Status == stack.StatusRunning && u.Mutates() {
+			out = append(out, u)
+		}
+	}
+
+	return out, nil
+}
+
 func (*fakeUpdates) ListUpdates(context.Context, stack.Ref, stack.Page) ([]stack.Update, error) {
 	return nil, nil
 }

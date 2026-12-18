@@ -199,7 +199,7 @@ func (f *reachFixture) serviceOf(t *testing.T, subject string) principal.Princip
 }
 
 // grant writes the grant of role on obj to subject.
-func (f *reachFixture) grant(
+func (f *fixture) grant(
 	t *testing.T, id string, subject access.Subject, role string, obj identity.Object,
 ) {
 	t.Helper()

@@ -87,6 +87,7 @@ func newEpochHandler(t *testing.T, epochs apiserver.CheckpointEpochs, st *sqlite
 		IPAllowlists:       nil,
 		Gates:              nil,
 		SessionPolicy:      nil,
+		SessionKeys:        nil,
 		CheckpointEpochs:   epochs,
 		OnAuditFailure:     nil,
 		AuditChain:         nil,

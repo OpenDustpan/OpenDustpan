@@ -68,10 +68,12 @@ func (l *lookupStore) GetTokenByDigest(ctx context.Context, d accesstoken.Digest
 }
 
 // RotateToken records r and passes it to the store.
-func (l *lookupStore) RotateToken(ctx context.Context, r accesstoken.Replacement, e audit.Entry) error {
+func (l *lookupStore) RotateToken(
+	ctx context.Context, r accesstoken.Replacement, e audit.Entry, check accesstoken.IssueCheck,
+) error {
 	l.rotated = append(l.rotated, r)
 
-	return l.Store.RotateToken(ctx, r, e)
+	return l.Store.RotateToken(ctx, r, e, check)
 }
 
 // serviceWithLookup returns a service over the store of f with the lookup of l.

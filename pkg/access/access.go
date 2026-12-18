@@ -584,7 +584,8 @@ type GrantStore interface {
 	// on it from the start, and the housekeeping principals hold their roles
 	// on it. An empty list of grants stores the namespace and the entry e
 	// alone. It returns namespace.ErrAlreadyExists when the name is taken, and
-	// ErrInvalid when a grant has no ID. The entry e stays in the scope
+	// ErrInvalid when a grant has no ID or a housekeeping role and its live
+	// built-in principal do not match in the transaction. The entry e stays in the scope
 	// audit.ServerScope. The store builds the entry of each grant from e, with
 	// the object GrantRef of the grant and the time of the grant. The entry of
 	// a grant whose holder is a housekeeping principal (HousekeepingSubject)

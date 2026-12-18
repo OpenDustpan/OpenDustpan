@@ -7,7 +7,6 @@ import (
 
 	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/internal/trustrulesvc"
-	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -31,14 +30,22 @@ func renameInput(id trustrule.ID, name string, revision int64) trustrulesvc.Upda
 }
 
 func (f *failingStore) Update(
-	_ context.Context, _ namespace.Name, r trustrule.Rule, _ namespace.Fence, e audit.Entry,
+	ctx context.Context, _ namespace.Name, r trustrule.Rule, w trustrule.Write,
 ) (trustrule.Rule, error) {
+	if w.Check == nil {
+		return trustrule.Rule{}, trustrule.ErrInvalid
+	}
+
+	if err := w.Check(ctx, nil); err != nil {
+		return trustrule.Rule{}, err
+	}
+
 	if r.Revision != 2 {
 		return trustrule.Rule{}, trustrule.ErrStale
 	}
 
 	f.updated = append(f.updated, r)
-	f.entries = append(f.entries, e)
+	f.entries = append(f.entries, w.Entry)
 
 	return r, nil
 }

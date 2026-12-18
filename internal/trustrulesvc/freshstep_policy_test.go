@@ -22,7 +22,7 @@ func policyService(t *testing.T, bundles *guardBundleStore, opts ...trustrulesvc
 
 	svc, err := trustrulesvc.NewService(trustrulesvc.Config{
 		Store: &fakeStore{created: nil, entries: nil, deleted: nil}, Namespaces: fakeNamespaces{},
-		Principals: people, Authorizer: authz, Reach: &fakeReach{checked: nil, err: nil},
+		Principals: people, Authorizer: authz, Reach: newFakeReach(),
 		InstallationURLs: []string{"https://dustpan.example.com"}, OwnIssuer: nil, CheckURL: nil,
 		Bundles: bundles, Sessions: guardSessionPolicy{window: session.DefaultTokenFreshness},
 		Now: exchangeNow,

@@ -5,7 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
+	"strings"
+	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
@@ -26,6 +29,12 @@ type File struct {
 // does not exist and for a provider with no release, so a caller cannot tell
 // the two apart.
 func (s *Service) Releases(ctx context.Context, ns namespace.Name, name string) ([]registry.Release, error) {
+	return s.providerReleases(ctx, ns, name, s.store.List)
+}
+
+func (s *Service) providerReleases(ctx context.Context, ns namespace.Name, name string,
+	list func(context.Context, registry.Address) ([]registry.Release, error),
+) ([]registry.Release, error) {
 	addr := registry.Address{Namespace: ns, Kind: registry.KindProvider, Name: name, System: ""}
 	if err := addr.Validate(); err != nil {
 		return nil, fmt.Errorf("check the address: %w", err)
@@ -35,7 +44,7 @@ func (s *Service) Releases(ctx context.Context, ns namespace.Name, name string) 
 		return nil, notFound(err)
 	}
 
-	out, err := s.store.List(ctx, addr)
+	out, err := list(ctx, addr)
 	if err != nil {
 		return nil, fmt.Errorf("list releases: %w", err)
 	}
@@ -48,13 +57,15 @@ func (s *Service) Releases(ctx context.Context, ns namespace.Name, name string) 
 }
 
 // ServableReleases returns the releases of the provider name in ns whose
-// signing key the namespace still trusts, from the lowest version to the
-// highest. A release of a removed key is left out, because the registry serves
+// files have no corruption flags and whose signing key the namespace still
+// trusts. It sorts them from the lowest version to the highest.
+// A release of a removed key is left out, because the registry serves
 // no download of it and a client that picks it fails. It returns
 // registry.ErrNotFound as Releases does, also when the namespace trusts the
 // key of no release.
 func (s *Service) ServableReleases(ctx context.Context, ns namespace.Name, name string) ([]registry.Release, error) {
-	all, err := s.Releases(ctx, ns, name)
+	// Both indexes read the committed file flags on each request.
+	all, err := s.providerReleases(ctx, ns, name, s.store.ListUnflagged)
 	if err != nil {
 		return nil, err
 	}
@@ -203,7 +214,18 @@ func (s *Service) openAt(
 	}
 
 	if addr.Kind == registry.KindProvider {
-		return s.checkedProviderFile(ctx, rel, file, view, key)
+		// Fail closed: a release with a flagged file serves no file, also an
+		// intact one, so that a client with a pinned version or a lock file
+		// cannot install a part of it.
+		if flagErr := s.refuseFlagged(ctx, rel); flagErr != nil {
+			return File{}, nil, flagErr
+		}
+
+		verified, body, openErr := s.checkedProviderFile(ctx, rel, file, view, key)
+		if errors.Is(openErr, ErrIntegrity) {
+			s.flagProviderFile(ctx, rec, rel, file)
+		}
+		return verified, body, openErr
 	}
 
 	r, err := view.Get(ctx, key)
@@ -216,6 +238,118 @@ func (s *Service) openAt(
 	}
 
 	return file, r, nil
+}
+
+// flagTimeout bounds the write of a file flag. The write does not stop when
+// the client goes away, so that each server records the failure it saw.
+const flagTimeout = 5 * time.Second
+
+// integritySubject is the subject of the audit entry of a file flag. The
+// server writes the flag, not the client of the download that found the
+// damage.
+const integritySubject = "registry-integrity-check"
+
+// flagProviderFile records the failed integrity check of file in rel, so that
+// every server leaves the release out of its indexes and refuses its files.
+// The store appends the audit entry only when the flag is new. The download
+// still fails when the store cannot record the flag.
+func (s *Service) flagProviderFile(ctx context.Context, rec namespace.Namespace, rel registry.Release, file File) {
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), flagTimeout)
+	defer cancel()
+
+	e := s.serverEntry(nil, serverDenial{
+		action:  identity.ActionRegistryRead,
+		outcome: audit.OutcomeSuccess,
+		reason:  reasonFileFlagged,
+		changes: []audit.Change{
+			{Key: "registry.corruptFile", Old: nil, New: file.SHA256, Layer: "", TakesEffect: ""},
+		},
+	})
+	e.Subject = integritySubject
+	e.Kind = audit.KindChange
+	e.Namespace = rec.Name
+	e.Object = rel.Address.Label() + "@" + rel.Version
+	e.Version = rel.Version
+
+	ref := registry.FileRef{Address: rel.Address, Version: rel.Version, SHA256: file.SHA256}
+	if err := s.store.FlagProviderFile(wctx, ref, rec.Fence(), e); err != nil {
+		s.logger.ErrorContext(ctx, "cannot flag the corrupt provider file",
+			slog.String("namespace", logText(rel.Address.Namespace.String())),
+			slog.String("provider", logText(rel.Address.Name)),
+			slog.String("version", logText(rel.Version)),
+			slog.String("sha256", logText(file.SHA256)),
+			slog.Any("cause", err))
+	}
+}
+
+// logText removes CR and LF from a value of a log line.
+func logText(v string) string {
+	return strings.NewReplacer("\r", "", "\n", "").Replace(v)
+}
+
+// ProviderFileFlags returns the SHA-256 of each file of the provider release
+// at version that failed its integrity check, in order. It returns
+// registry.ErrNotFound as Release does.
+func (s *Service) ProviderFileFlags(ctx context.Context, ns namespace.Name, name, version string) ([]string, error) {
+	addr := registry.Address{Namespace: ns, Kind: registry.KindProvider, Name: name, System: ""}
+	if err := addr.Validate(); err != nil {
+		return nil, fmt.Errorf("check the address: %w", err)
+	}
+
+	if _, err := s.namespaces.GetNamespace(ctx, ns); err != nil {
+		return nil, notFound(err)
+	}
+
+	flags, err := s.store.ProviderFileFlags(ctx, addr, version)
+	if err != nil {
+		return nil, fmt.Errorf("read the provider file flags: %w", err)
+	}
+
+	return flags, nil
+}
+
+// ServableRelease returns the release of version of the provider name in ns,
+// as Release does, and registry.ErrFileCorrupt for a release with a flagged
+// file. A caller that issues a download of the release uses it.
+func (s *Service) ServableRelease(
+	ctx context.Context, ns namespace.Name, name, version string,
+) (registry.Release, error) {
+	rel, err := s.Release(ctx, ns, name, version)
+	if err != nil {
+		return registry.Release{}, err
+	}
+
+	flags, err := s.store.ProviderFileFlags(ctx, rel.Address, rel.Version)
+	if err != nil {
+		// Fail closed: a flag that cannot be read serves no download.
+		return registry.Release{}, fmt.Errorf("read the provider file flags: %w", err)
+	}
+
+	if len(flags) > 0 {
+		return registry.Release{}, fmt.Errorf("%w: version %s", registry.ErrFileCorrupt, rel.Version)
+	}
+
+	return rel, nil
+}
+
+// refuseFlagged returns registry.ErrFileCorrupt and writes the denied entry of
+// the signed file route when rel has a flagged file. A flag that cannot be
+// read refuses the file too (fail closed).
+func (s *Service) refuseFlagged(ctx context.Context, rel registry.Release) error {
+	flags, err := s.store.ProviderFileFlags(ctx, rel.Address, rel.Version)
+	if err != nil {
+		s.refuseSignedFile(ctx, rel.Address, rel.Version, audit.OutcomeFailure, reasonFlagsUnreadable)
+
+		return fmt.Errorf("read the provider file flags: %w", err)
+	}
+
+	if len(flags) > 0 {
+		s.refuseSignedFile(ctx, rel.Address, rel.Version, audit.OutcomeDenied, reasonReleaseFlagged)
+
+		return fmt.Errorf("%w: version %s", registry.ErrFileCorrupt, rel.Version)
+	}
+
+	return nil
 }
 
 // notFound maps a missing namespace to registry.ErrNotFound, and keeps every
@@ -274,6 +408,18 @@ func (s *Service) Providers(
 
 	return out, next, nil
 }
+
+// reasonFileFlagged is the audit reason of a new file flag: the stored bytes
+// of the file do not match its digest.
+const reasonFileFlagged = "digest mismatch: the server flagged the provider file"
+
+// reasonReleaseFlagged is the audit reason of a refused file of a provider
+// release that has a flagged file.
+const reasonReleaseFlagged = "provider release has a file that failed its checksum"
+
+// reasonFlagsUnreadable is the audit reason of a refused file of a provider
+// release whose file flags the store cannot read.
+const reasonFlagsUnreadable = "provider file flags cannot be read"
 
 // reasonProviderCorrupt is the audit reason of a stored provider file whose
 // bytes do not match the stored size or SHA-256.

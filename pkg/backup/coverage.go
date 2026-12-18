@@ -86,7 +86,9 @@ var ControlTables = []string{
 // document belongs to a probe that runs now: a restore that brought one back
 // would let an old probe promote a document that the restore removed. A
 // pending sign-in lives for minutes, so a restore cancels it. A recovery code
-// that a restore brought back would be valid again after its use. The
+// that a restore brought back would be valid again after its use. A backup
+// holds no session key version, and a restore makes a new ring, so a copy of
+// a backup opens no cookie and verifies no signed URL. The
 // schema holds these tables and the tables of Tables and ControlTables, and
 // no other table.
 // Treat the list as a constant and never mutate it.
@@ -106,6 +108,7 @@ var EmptiedTables = []string{
 	TableMFARecoveryCodes,
 	TablePasskeyChallenges,
 	TableProfileOpenSessions,
+	TableSessionKeys,
 	TableUnitState,
 	TableWorkspaceClaimTouches,
 	TableWorkspaceClaims,

@@ -120,6 +120,9 @@ func requireReadFailure(t *testing.T, e *dlEnv, rel registry.Release, err error)
 		t.Fatalf("read failure: %v, want a read error", err)
 	}
 
+	if rows, listErr := e.store.ListUnflagged(t.Context(), rel.Address); listErr != nil || len(rows) != 1 {
+		t.Fatalf("after a read failure: %v, %v", rows, listErr)
+	}
 	entries := namespaceEntries(e.aud)
 	if len(entries) != 1 {
 		t.Fatalf("got %d entries, want one failure entry: %+v", len(entries), entries)
@@ -287,7 +290,12 @@ func TestProviderFileRefusalFreesSlot(t *testing.T) {
 			refuse: func(t *testing.T, e *dlEnv, _ *atomic.Bool, rel registry.Release) error {
 				t.Helper()
 
-				return openProvider(t.Context(), t, e, rel, rel.SumsSHA256)
+				err := openProvider(t.Context(), t, e, rel, rel.SumsSHA256)
+				// The flag refuses the next open before the spool, so the test
+				// clears it to take a slot again on each refusal.
+				e.store.clearFlags()
+
+				return err
 			},
 		},
 	} {

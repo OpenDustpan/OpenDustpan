@@ -5,6 +5,8 @@ package errcode
 const (
 	// TriggerCycle means that the save would close a loop of follows triggers.
 	TriggerCycle = "trigger.cycle"
+	// TriggerDependents means that a follows trigger blocks the delete.
+	TriggerDependents = "trigger.dependents"
 	// TriggerDisabled means that the trigger is off, so a fire is refused.
 	TriggerDisabled = "trigger.disabled"
 	// TriggerFireConflict means that the idempotency key of the fire names a job with another request.
@@ -22,6 +24,7 @@ const (
 func triggerSpecs() []Spec {
 	return []Spec{
 		{Code: TriggerCycle, Meaning: "the save would close a loop of follows triggers", Args: nil},
+		{Code: TriggerDependents, Meaning: "a follows trigger blocks the delete", Args: nil},
 		{Code: TriggerDisabled, Meaning: "the trigger is off, so the fire is refused", Args: nil},
 		{
 			Code:    TriggerFireConflict,
