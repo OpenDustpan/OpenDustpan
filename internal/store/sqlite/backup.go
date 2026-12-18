@@ -1399,7 +1399,11 @@ func removeSnapshot(path string) {
 		_ = os.Remove(name) //nolint:errcheck // Best-effort cleanup of scratch files.
 	}
 
-	_ = removeFreeGuard(path) //nolint:errcheck // Best-effort cleanup of scratch files.
+	// The cleanup is best effort, as for the files above: a guard file that
+	// stays holds no data.
+	if removeFreeGuard(path) != nil {
+		return
+	}
 }
 
 // removeSnapshotErr removes a snapshot file with its WAL sidecars, and its

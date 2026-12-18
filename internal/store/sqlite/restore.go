@@ -235,10 +235,7 @@ func (s *Store) swapStaged(ctx context.Context, plan swapPlan) (backup.KeepAcces
 		return backup.KeepAccessResult{}, err
 	}
 
-	// The rename moved the file of work to the live path. The guard file of
-	// work stays at the old name, so remove it. The swap succeeded: a guard
-	// that stays costs one empty file and does not fail the restore.
-	_ = removeFreeGuard(work) //nolint:errcheck // Best-effort cleanup of a scratch file.
+	s.dropSwappedGuard(ctx, work)
 
 	if work != plan.staged {
 		// The copy is live now. The staged file has no more use.
@@ -246,6 +243,17 @@ func (s *Store) swapStaged(ctx context.Context, plan swapPlan) (backup.KeepAcces
 	}
 
 	return backup.KeepAccessResult{ExpiredUpdateLeases: expired}, nil
+}
+
+// dropSwappedGuard removes the guard file of the staged file work after the
+// rename moved work to the live path: the guard file stays at the old name.
+// The swap succeeded, and a guard that stays costs one empty file, so a
+// failure is a warning and does not fail the restore.
+func (s *Store) dropSwappedGuard(ctx context.Context, work string) {
+	if err := removeFreeGuard(work); err != nil {
+		s.logger.LogAttrs(ctx, slog.LevelWarn, "remove the guard file of a swapped staging file",
+			slog.String("error", err.Error()))
+	}
 }
 
 // keepOnWorkCopy makes the file that one swap attempt changes, keeps the live

@@ -465,14 +465,18 @@ func (s *Store) linkKey(tmp, name string) error {
 			return nil
 		}
 
-		if !errors.Is(err, fs.ErrNotExist) {
-			return err //nolint:wrapcheck // The caller wraps it with the key.
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("link: %w", err)
+		}
+
+		if err == nil {
+			return nil
 		}
 
 		retried = true
 	}
 
-	return err //nolint:wrapcheck // The caller wraps it with the key.
+	return fmt.Errorf("link after %d tries: %w", linkAttempts, err)
 }
 
 // makeDir makes the directory dir of a key. It reports again when a Delete
@@ -485,11 +489,13 @@ func (s *Store) makeDir(dir string) (bool, error) {
 	}
 
 	err := s.root.MkdirAll(dir, dirPerm)
-	if errors.Is(err, fs.ErrNotExist) || (errors.Is(err, fs.ErrExist) && !s.holdsFile(dir)) {
-		return true, err //nolint:wrapcheck // The caller wraps it with the key.
+	if err == nil {
+		return false, nil
 	}
 
-	return false, err //nolint:wrapcheck // The caller wraps it with the key.
+	again := errors.Is(err, fs.ErrNotExist) || (errors.Is(err, fs.ErrExist) && !s.holdsFile(dir))
+
+	return again, fmt.Errorf("make directory: %w", err)
 }
 
 // holdsFile reports whether a file that is not a directory is at name or at

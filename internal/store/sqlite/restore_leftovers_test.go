@@ -21,13 +21,13 @@ import (
 func TestAppliedRestoreLeavesNoStagingFiles(t *testing.T) {
 	t.Parallel()
 
-	ps, dir := stagedRestore(t)
+	st := stagedRestore(t)
 
-	if err := ps.ApplyStaging(t.Context()); err != nil {
+	if err := st.ps.ApplyStaging(t.Context()); err != nil {
 		t.Fatalf("apply staged backup: %v", err)
 	}
 
-	discardAndCheck(t, ps, dir)
+	discardAndCheck(t, st.ps, st.dir)
 }
 
 // TestCheckOnlyRestoreLeavesNoStagingFiles proves the same for a restore
@@ -38,16 +38,20 @@ func TestAppliedRestoreLeavesNoStagingFiles(t *testing.T) {
 func TestCheckOnlyRestoreLeavesNoStagingFiles(t *testing.T) {
 	t.Parallel()
 
-	ps, dir := stagedRestore(t)
+	st := stagedRestore(t)
 
-	discardAndCheck(t, ps, dir)
+	discardAndCheck(t, st.ps, st.dir)
 }
 
-// stagedRestore opens a store in a new directory, stages a portable backup of
-// it, and returns the store and the directory.
-//
-//nolint:ireturn // The suite names the stage methods by this interface only.
-func stagedRestore(t *testing.T) (storetest.PortableRestoreStore, string) {
+// staged is a store with a staged portable backup, and its directory.
+type staged struct {
+	ps  storetest.PortableRestoreStore
+	dir string
+}
+
+// stagedRestore opens a store in a new directory and stages a portable backup
+// of it.
+func stagedRestore(t *testing.T) staged {
 	t.Helper()
 
 	dir := t.TempDir()
@@ -76,7 +80,7 @@ func stagedRestore(t *testing.T) (storetest.PortableRestoreStore, string) {
 		t.Fatalf("stage portable backup: %v", err)
 	}
 
-	return ps, dir
+	return staged{ps: ps, dir: dir}
 }
 
 // discardAndCheck discards the staging area of ps and fails t when a file
