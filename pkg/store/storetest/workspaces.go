@@ -2980,8 +2980,9 @@ func finalizeRacesSweepOnce(t *testing.T, s WorkspaceStore, ns namespace.Namespa
 // version.
 // testCreateStateVersionLockChanged proves that the create reads the lock in
 // its own transaction. A version built under a lock is refused after the lock
-// is gone or held by another principal, and an unlocked version is refused
-// after another principal took the lock.
+// is gone, held by another principal or taken again by the same principal. A
+// version that names a lock needs it also when it is marked as an unlocked
+// write. An unlocked version is refused after another principal took the lock.
 func testCreateStateVersionLockChanged(t *testing.T, s WorkspaceStore) {
 	t.Helper()
 
@@ -3032,7 +3033,32 @@ func testCreateStateVersionLockChanged(t *testing.T, s WorkspaceStore) {
 		t.Fatalf("unlocked create under a lock: err = %v, want ErrLockedByOther", err)
 	}
 
-	for _, name := range []string{"released", "retaken", "taken"} {
+	// The same principal holds a new lock: the version names an earlier lock of
+	// that principal (another token or job, or a lock taken before a
+	// force-unlock).
+	w = createTestWorkspace(t, s, ns, "relocked")
+	locked = lockTestWorkspace(t, s, ns, w, "alice")
+	earlier := newPendingVersion(t, locked, "lock-alice-earlier", stateInput("l1", "v1", 1))
+
+	if err := s.CreateStateVersion(t.Context(), earlier, ns.Fence(), 2); !errors.Is(err, workspace.ErrLockedByOther) {
+		t.Fatalf("create under an earlier lock of the same holder: err = %v, want ErrLockedByOther", err)
+	}
+
+	// A version that names a lock and is marked as an unlocked write still
+	// needs that lock: the mark does not turn it into a write that no lock
+	// check covers.
+	w = createTestWorkspace(t, s, ns, "marked")
+	locked = lockTestWorkspace(t, s, ns, w, "alice")
+	marked := newPendingVersion(t, locked, locked.Lock.ID, stateInput("l1", "v1", 1))
+	marked.UnlockedWrite = true
+
+	unlockTestWorkspace(t, s, ns, locked.Ref)
+
+	if err := s.CreateStateVersion(t.Context(), marked, ns.Fence(), 2); !errors.Is(err, workspace.ErrNotLocked) {
+		t.Fatalf("unlocked create that names a released lock: err = %v, want ErrNotLocked", err)
+	}
+
+	for _, name := range []string{"released", "retaken", "taken", "relocked", "marked"} {
 		ref := workspace.Ref{Namespace: ns.Name, Name: mustWorkspaceName(t, name)}
 
 		got, getErr := s.GetWorkspace(t.Context(), ref)
@@ -4779,9 +4805,9 @@ func pushThrough(
 	}
 
 	pending, err := svc.BeginState(t.Context(), id, "alice", in, workspace.Authority{
-		Allow:        namespace.Overrides{Forced: false, Unlocked: false},
-		Record:       nil,
-		GatesSkipped: false,
+		Allow:      namespace.Overrides{Forced: false, Unlocked: false},
+		Record:     nil,
+		HeldLockID: "",
 	})
 	if err != nil {
 		t.Fatalf("begin serial %d: %v", serial, err)

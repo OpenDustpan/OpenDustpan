@@ -213,7 +213,7 @@ func prepareLargeWorkspace(
 		Outputs: nil,
 		Serial:  serial,
 		Force:   false,
-	}, workspace.Authority{Allow: namespace.Overrides{Forced: false, Unlocked: false}, Record: nil, GatesSkipped: false})
+	}, workspace.Authority{Allow: namespace.Overrides{Forced: false, Unlocked: false}, Record: nil, HeldLockID: ""})
 	if beginErr != nil {
 		t.Fatalf("begin state: %v", beginErr)
 	}
@@ -425,7 +425,7 @@ func checkTFEFollowUp(t *testing.T, small largeOutputsFixture, ws workspace.Work
 		Outputs: nil,
 		Serial:  1,
 		Force:   false,
-	}, workspace.Authority{Allow: namespace.Overrides{Forced: false, Unlocked: false}, Record: nil, GatesSkipped: false})
+	}, workspace.Authority{Allow: namespace.Overrides{Forced: false, Unlocked: false}, Record: nil, HeldLockID: ""})
 	if beginErr != nil {
 		t.Fatalf("begin follow-up state: %v", beginErr)
 	}

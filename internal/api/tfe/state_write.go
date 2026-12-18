@@ -227,8 +227,8 @@ func (h *Handler) createStateVersion(
 	// Defense in depth: the domain refuses an unlocked write without the
 	// switch and the permission. This check does not rely on that refusal: a
 	// token with an access limit meets the limit here all the same.
-	held := holdsLock(ws, p)
-	if !held && !h.guardStateWrite(
+	heldLockID := heldLockOf(ws, p)
+	if heldLockID == "" && !h.guardStateWrite(
 		w, r, p, obj, newStateCheck(identity.ActionUnitWriteUnlocked, gate.OperationUnlockedWrite),
 	) {
 		return
@@ -242,10 +242,10 @@ func (h *Handler) createStateVersion(
 		return h.appendOverrideAudit(r, p, obj, tofuunit.OverrideAction(override), version)
 	}
 
-	// GatesSkipped tells the domain that the gates did not run because the
-	// caller held the lock at the read above. The domain refuses the declare if
-	// the lock changed since then.
-	auth := workspace.Authority{Allow: allow, Record: record, GatesSkipped: held}
+	// HeldLockID tells the domain that the gates did not run because the
+	// caller held this lock at the read above. The domain and the store refuse
+	// the declare when the workspace has another lock or none since then.
+	auth := workspace.Authority{Allow: allow, Record: record, HeldLockID: heldLockID}
 
 	// The job of a job token is the origin of the declared version, which the
 	// finalize of that version reads. Any other token passes no job.
@@ -253,12 +253,48 @@ func (h *Handler) createStateVersion(
 	if err != nil {
 		h.rules().RecordOverrideRefusal(ctx, r, p, obj, err)
 		h.recordServiceNoCollection(r, p, obj, err)
+		h.recordLostLock(r, p, obj, heldLockID, err)
 		h.writeError(ctx, w, h.lineageLockedDetail(ctx, id, p.Subject, err))
 
 		return
 	}
 
 	h.writeStateVersionCreate(ctx, w, r, pending)
+}
+
+// recordLostLock writes the denied audit entry of a declare that skipped the
+// gates under the lock heldLockID, when the domain or the store refused it
+// because the workspace no longer has that lock. A declare that ran the gates
+// writes no entry here: the gates wrote their own entries.
+func (h *Handler) recordLostLock(
+	r *http.Request, p identity.Principal, obj identity.Object, heldLockID string, err error,
+) {
+	if heldLockID == "" {
+		return
+	}
+
+	if !errors.Is(err, workspace.ErrNotLocked) && !errors.Is(err, workspace.ErrLockedByOther) {
+		return
+	}
+
+	h.guard.Record(r.Context(), r, p, refusal.Denial{
+		Action:       identity.ActionUnitWriteUnlocked,
+		Object:       obj,
+		Reason:       "lock changed since the gate check",
+		ReasonWithin: nil,
+		Window:       0,
+	})
+}
+
+// heldLockOf returns the ID of the lock of ws when the caller p took it, and
+// an empty string otherwise. A declare under that lock skips the gates, and
+// the domain checks that the workspace still has that lock.
+func heldLockOf(ws workspace.Workspace, p identity.Principal) string {
+	if !holdsLock(ws, p) {
+		return ""
+	}
+
+	return ws.Lock.ID
 }
 
 // holdsLock reports whether the caller p took the lock of ws. Only a write of

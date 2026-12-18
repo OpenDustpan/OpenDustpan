@@ -128,7 +128,7 @@ func beginTFEUpload(t *testing.T, srv *dustpan.Server, store any) (string, strin
 		Outputs: nil,
 		Serial:  1,
 		Force:   false,
-	}, workspace.Authority{Allow: namespace.Overrides{Forced: false, Unlocked: false}, Record: nil, GatesSkipped: false})
+	}, workspace.Authority{Allow: namespace.Overrides{Forced: false, Unlocked: false}, Record: nil, HeldLockID: ""})
 	if err != nil {
 		t.Fatalf("begin state: %v", err)
 	}

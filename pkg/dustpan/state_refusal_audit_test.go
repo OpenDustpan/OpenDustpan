@@ -78,7 +78,7 @@ func (w *contextWorld) pushState(t *testing.T, svc *workspace.Service) workspace
 	}
 
 	auth := workspace.Authority{
-		Allow: namespace.Overrides{Forced: false, Unlocked: false}, Record: nil, GatesSkipped: false,
+		Allow: namespace.Overrides{Forced: false, Unlocked: false}, Record: nil, HeldLockID: "",
 	}
 
 	pending, err := svc.BeginState(t.Context(), id, "alice", workspace.NewState{

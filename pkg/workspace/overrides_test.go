@@ -254,7 +254,7 @@ func noRecord(workspace.Override) error { return nil }
 // authority returns the caller's side of a declare: the overrides it may use
 // and the callback that records each override it uses.
 func authority(allow namespace.Overrides, record func(workspace.Override) error) workspace.Authority {
-	return workspace.Authority{Allow: allow, Record: record, GatesSkipped: false}
+	return workspace.Authority{Allow: allow, Record: record, HeldLockID: ""}
 }
 
 // TestForceUnlockStopsWhenItsAuditEntryFails proves that an unfenced release
@@ -516,9 +516,10 @@ func checkRefusalText(t *testing.T, msg, word, action string) {
 }
 
 // lockLostFixture returns a fixture whose caller alice took the lock and lost it
-// to a force-unlock, and whose unlocked-write switches are on. When newHolder
-// is not empty, that principal holds the lock after the force-unlock.
-func lockLostFixture(t *testing.T, newHolder string) fixture {
+// to a force-unlock, and whose unlocked-write switches are on, and the ID of the
+// lock that alice lost. When newHolder is not empty, that principal holds a new
+// lock after the force-unlock.
+func lockLostFixture(t *testing.T, newHolder string) (fixture, string) {
 	t.Helper()
 
 	f := newFixture(t)
@@ -533,7 +534,8 @@ func lockLostFixture(t *testing.T, newHolder string) fixture {
 		t.Fatalf("turn on the unit switch: %v", err)
 	}
 
-	if _, err := f.svc.Lock(ctx, f.ws.ID, "alice", "apply"); err != nil {
+	held, err := f.svc.Lock(ctx, f.ws.ID, "alice", "apply")
+	if err != nil {
 		t.Fatalf("lock: %v", err)
 	}
 
@@ -547,27 +549,29 @@ func lockLostFixture(t *testing.T, newHolder string) fixture {
 		}
 	}
 
-	return f
+	return f, held.Lock.ID
 }
 
 // TestDeclareRefusedWhenTheLockChangedAfterTheGateDecision proves that a declare
-// whose adapter skipped the gates because the caller held the lock is refused
-// when the lock is gone at the declare. Without GatesSkipped the same declare
-// is an unlocked write that the caller may make.
+// whose adapter skipped the gates because the caller held a lock is refused
+// when the workspace no longer has that lock at the declare: the lock is gone,
+// another principal holds a lock, or the caller holds a new lock (another token
+// or job of the same subject, or a lock taken again). Without HeldLockID the
+// same declare is an unlocked write that the caller may make.
 func TestDeclareRefusedWhenTheLockChangedAfterTheGateDecision(t *testing.T) {
 	t.Parallel()
 
 	allow := namespace.Overrides{Forced: false, Unlocked: true}
 
-	for _, newHolder := range []string{"", "bob"} {
+	for _, newHolder := range []string{"", "bob", "alice"} {
 		t.Run(fmt.Sprintf("new holder %q", newHolder), func(t *testing.T) {
 			t.Parallel()
 
-			f := lockLostFixture(t, newHolder)
+			f, lostLock := lockLostFixture(t, newHolder)
 			in := newState("lin-old", 1, smallDoc)
 
 			auth := authority(allow, noRecord)
-			auth.GatesSkipped = true
+			auth.HeldLockID = lostLock
 
 			_, err := f.svc.BeginState(t.Context(), f.ws.ID, "alice", in, auth)
 			if !errors.Is(err, workspace.ErrNotLocked) && !errors.Is(err, workspace.ErrLockedByOther) {
@@ -576,6 +580,12 @@ func TestDeclareRefusedWhenTheLockChangedAfterTheGateDecision(t *testing.T) {
 
 			if errors.Is(err, workspace.ErrOverrideRefused) {
 				t.Fatalf("declare after the lock changed: err = %v, want no override refusal", err)
+			}
+
+			// The refusal comes from the service, not from the store, which
+			// checks the lock again.
+			if !strings.Contains(err.Error(), "lock changed since the gate check") {
+				t.Fatalf("declare after the lock changed: err = %v, want the refusal of the service", err)
 			}
 		})
 	}
@@ -586,7 +596,7 @@ func TestDeclareRefusedWhenTheLockChangedAfterTheGateDecision(t *testing.T) {
 func TestDeclareWithTheGatesRunIsAnUnlockedWrite(t *testing.T) {
 	t.Parallel()
 
-	f := lockLostFixture(t, "")
+	f, _ := lockLostFixture(t, "")
 	auth := authority(namespace.Overrides{Forced: false, Unlocked: true}, noRecord)
 
 	if _, err := f.svc.BeginState(t.Context(), f.ws.ID, "alice", newState("lin-old", 1, smallDoc), auth); err != nil {

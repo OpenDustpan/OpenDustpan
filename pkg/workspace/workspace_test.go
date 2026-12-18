@@ -5752,7 +5752,7 @@ func checkDeclareLock(w workspace.Workspace, sv workspace.StateVersion) error {
 	switch {
 	case sv.FenceBy != "":
 		return nil
-	case sv.UnlockedWrite:
+	case sv.UnlockedWrite && sv.LockID == "":
 		if w.Lock.Locked() && w.Lock.Holder != sv.Holder {
 			return workspace.ErrLockedByOther
 		}

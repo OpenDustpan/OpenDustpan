@@ -1268,12 +1268,15 @@ type Authority struct {
 	// Record writes the audit entry of one override. A declare that uses an
 	// override while Record is nil is refused with ErrNoRecorder.
 	Record func(Override) error
-	// GatesSkipped is true when the adapter skipped the gates of an unlocked
-	// write because the caller held the lock of the workspace when it read the
-	// workspace. The declare then needs that lock still held by the caller. A
-	// declare that finds the lock released or held by another principal is
-	// refused, and it never turns into an unlocked write that no gate checked.
-	GatesSkipped bool
+	// HeldLockID names the lock at which the adapter skipped the gates of an
+	// unlocked write, because the caller took that lock. It is empty when the
+	// adapter ran the gates. The declare then needs that same lock, held by the
+	// caller: a released lock, a lock of another principal and a new lock of
+	// the same principal (another token or job, or a lock taken again after a
+	// force-unlock) refuse the declare. The declared version names this lock,
+	// so the store checks it again. The declare never turns into an unlocked
+	// write that no gate checked.
+	HeldLockID string
 }
 
 // Override names an override that a declare uses. The domain reports each use
@@ -1390,6 +1393,10 @@ type pendingDeclare struct {
 	// empty: the version holds the content of an earlier one, and no write of
 	// this request made it.
 	origin identity.StateOrigin
+	// heldLockID is the lock at which the adapter skipped the gates, or empty.
+	// The declared version names this lock and its holder, so the store
+	// refuses the version when the workspace has another lock or none.
+	heldLockID string
 }
 
 // forcedRefusal names the action and the switches that allow a forced write.
@@ -2280,7 +2287,7 @@ func (s *Service) copyState(
 		Outputs: outputs,
 		Serial:  src.Serial,
 		Force:   true,
-	}, src.MD5, pendingDeclare{restoredFrom: src.ID, unlocked: false, origin: identity.StateOrigin{Job: "", Commit: ""}})
+	}, src.MD5, pendingDeclare{restoredFrom: src.ID, unlocked: false, origin: identity.StateOrigin{Job: "", Commit: ""}, heldLockID: ""})
 	if err != nil {
 		return StateVersion{}, err
 	}
@@ -2782,6 +2789,15 @@ func (s *Service) createPending(
 	// version come from its body (ADR 49, decision 8).
 	svID := StateVersionID(ident.NewID("sv-"))
 
+	lockID := w.Lock.ID
+
+	// Defense in depth: the declare already refused a lock other than the
+	// held lock. The version still names the lock at which the gates were
+	// skipped, so that the store refuses it alone when the lock changed.
+	if decl.heldLockID != "" {
+		lockID = decl.heldLockID
+	}
+
 	sv := StateVersion{
 		CreatedAt:       now,
 		FinalizedAt:     time.Time{},
@@ -2790,7 +2806,7 @@ func (s *Service) createPending(
 		ID:              svID,
 		Workspace:       w.ID,
 		Holder:          w.Lock.Holder,
-		LockID:          w.Lock.ID,
+		LockID:          lockID,
 		Lineage:         in.Lineage,
 		Status:          StatusPending,
 		Content:         "",
@@ -3398,7 +3414,7 @@ func (s *Service) declareState(ctx context.Context, req declareRequest) (Pending
 	defer unlock()
 
 	return s.createPending(ctx, w, in, sum, pendingDeclare{
-		restoredFrom: "", unlocked: unlocked, origin: originFrom(ctx),
+		restoredFrom: "", unlocked: unlocked, origin: originFrom(ctx), heldLockID: auth.HeldLockID,
 	})
 }
 
@@ -3414,19 +3430,26 @@ func declareOverridesGated(
 }
 
 // refuseLostLock refuses a declare whose adapter skipped the gates of an
-// unlocked write because the caller held the lock, when the lock is gone or
-// held by another principal. The declare does not become an unlocked write that
-// met no gate.
+// unlocked write because the caller took the lock auth.HeldLockID, when the
+// workspace no longer has that lock held by holder. A released lock, a lock of
+// another principal and a new lock of the same principal all refuse. The
+// declare does not become an unlocked write that met no gate.
 //
-// Defense in depth: the store checks the lock again in the transaction of the
-// declare. This check does not rely on that check.
+// Defense in depth: the declared version names auth.HeldLockID and the store
+// checks that lock again in the transaction of the declare. This check does
+// not rely on that check.
 func refuseLostLock(w Workspace, holder string, auth Authority) error {
-	if !auth.GatesSkipped {
+	if auth.HeldLockID == "" {
 		return nil
 	}
 
 	if lockErr := w.heldBy(holder); lockErr != nil {
 		return fmt.Errorf("lock changed since the gate check: %w", lockErr)
+	}
+
+	if w.Lock.ID != auth.HeldLockID {
+		return lockRefused(w.Lock, fmt.Errorf("lock changed since the gate check: %w: lock %s is a new lock",
+			ErrLockedByOther, w.Lock.ID))
 	}
 
 	return nil

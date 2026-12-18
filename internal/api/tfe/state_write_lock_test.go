@@ -5,11 +5,14 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/api/tfe"
 	"opendustpan.org/opendustpan/internal/baseurl"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
@@ -65,21 +68,25 @@ func (g gateCapture) BeginStateInCollection(
 }
 
 // TestCreateStateVersionTellsTheDomainWhenGatesWereSkipped proves that a declare
-// under the lock of the caller names that the unlocked-write gates did not run,
-// so that the domain refuses the declare when the lock is gone at the write.
-// A declare of a caller that does not hold the lock runs the gates and does not
-// set the flag. Without the flag a force-unlock between the read of the lock and
-// the write would turn the write into an unlocked write that no gate checked.
+// under the lock of the caller names the lock at which the unlocked-write gates
+// did not run, so that the domain refuses the declare when the workspace has
+// another lock or none at the write. A declare of a caller that does not hold
+// the lock runs the gates and names no lock. Without the lock ID a force-unlock
+// between the read of the lock and the write would turn the write into an
+// unlocked write that no gate checked. The lock refusal of a declare that
+// skipped the gates writes one denied audit entry; the same refusal of a
+// declare that ran the gates writes none here.
 func TestCreateStateVersionTellsTheDomainWhenGatesWereSkipped(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
-		name        string
-		locked      bool
-		wantSkipped bool
+		name       string
+		locked     bool
+		wantLockID string
+		wantDenied int
 	}{
-		{name: "the caller holds the lock", locked: true, wantSkipped: true},
-		{name: "no one holds the lock", locked: false, wantSkipped: false},
+		{name: "the caller holds the lock", locked: true, wantLockID: "lock-1", wantDenied: 1},
+		{name: "no one holds the lock", locked: false, wantLockID: "", wantDenied: 0},
 	}
 
 	for _, tc := range cases {
@@ -87,6 +94,8 @@ func TestCreateStateVersionTellsTheDomainWhenGatesWereSkipped(t *testing.T) {
 			t.Parallel()
 
 			var got workspace.Authority
+
+			entries := &memAuditStore{entries: nil, err: nil, mu: sync.Mutex{}}
 
 			handler, err := tfe.NewHandler(tfe.Config{
 				Registry:       nil,
@@ -98,7 +107,7 @@ func TestCreateStateVersionTellsTheDomainWhenGatesWereSkipped(t *testing.T) {
 				Workspaces:     gateCapture{stubWorkspaces: stubWorkspaces{}, locked: tc.locked, auth: &got},
 				OutputChecker:  newTestOutputChecker(t, allowAll(), stubWorkspaces{}),
 				BaseURL:        baseurl.Resolver{},
-				Audit:          newTestAudit(),
+				Audit:          entries,
 				Gate:           nil,
 				MaxStateBytes:  0,
 				OnAuditFailure: nil,
@@ -122,9 +131,29 @@ func TestCreateStateVersionTellsTheDomainWhenGatesWereSkipped(t *testing.T) {
 				t.Fatalf("status %d, want 409 from the stub refusal; body %s", rec.Code, rec.Body.String())
 			}
 
-			if got.GatesSkipped != tc.wantSkipped {
-				t.Fatalf("GatesSkipped = %v, want %v", got.GatesSkipped, tc.wantSkipped)
+			if got.HeldLockID != tc.wantLockID {
+				t.Fatalf("HeldLockID = %q, want %q", got.HeldLockID, tc.wantLockID)
 			}
+
+			checkLostLockEntries(t, deniedEntries(entries), tc.wantDenied)
 		})
+	}
+}
+
+// checkLostLockEntries checks that denied holds want entries, each the denied
+// entry of a lost lock.
+func checkLostLockEntries(t *testing.T, denied []audit.Entry, want int) {
+	t.Helper()
+
+	if len(denied) != want {
+		t.Fatalf("denied entries = %+v, want %d", denied, want)
+	}
+
+	for i := range denied {
+		e := &denied[i]
+		if e.Action != string(identity.ActionUnitWriteUnlocked) ||
+			!strings.HasPrefix(e.Reason, "lock changed since the gate check") {
+			t.Fatalf("denied entry = %+v, want the lost-lock refusal", *e)
+		}
 	}
 }

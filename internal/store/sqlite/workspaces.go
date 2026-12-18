@@ -1316,8 +1316,9 @@ func checkForcedSwitches(ctx context.Context, q *db.Queries, wrow db.Workspace) 
 }
 
 // checkDeclareLock checks that the workspace still has the lock that the
-// declared version names. A version under a lock needs that lock ID and holder.
-// An unlocked write needs a workspace that no other principal holds. A fence
+// declared version names. A version that names a lock needs that lock ID and
+// holder, also when it is marked as an unlocked write. An unlocked write that
+// names no lock needs a workspace that no other principal holds. A fence
 // version is staged by a force-unlock under the lock of another principal, so
 // it is not checked here.
 func checkDeclareLock(sv workspace.StateVersion, wrow db.Workspace) error {
@@ -1325,7 +1326,7 @@ func checkDeclareLock(sv workspace.StateVersion, wrow db.Workspace) error {
 		return nil
 	}
 
-	if !sv.UnlockedWrite {
+	if sv.LockID != "" || !sv.UnlockedWrite {
 		return checkFinalizeLock(wrow, sv.LockID, sv.Holder)
 	}
 

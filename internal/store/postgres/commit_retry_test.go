@@ -74,7 +74,7 @@ func beginStateAsAlice(t *testing.T, env lockEnv, content string) workspace.Pend
 
 	pending, err := env.svc.BeginState(t.Context(), env.ws.ID, "alice", workspace.NewState{
 		Lineage: "lineage-1", MD5: hex.EncodeToString(sum[:]), Outputs: nil, Serial: 1, Force: false,
-	}, workspace.Authority{Allow: namespace.Overrides{Forced: false, Unlocked: false}, Record: nil, GatesSkipped: false})
+	}, workspace.Authority{Allow: namespace.Overrides{Forced: false, Unlocked: false}, Record: nil, HeldLockID: ""})
 	if err != nil {
 		t.Fatalf("BeginState: %v", err)
 	}

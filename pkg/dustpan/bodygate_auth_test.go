@@ -139,7 +139,7 @@ func prepareAuthFixture(t *testing.T, f fixture) authFixtureIDs {
 		"admin",
 		workspace.NewState{Lineage: "l1", MD5: hex.EncodeToString(sum[:]), Outputs: nil, Serial: 1, Force: false},
 		workspace.Authority{
-			Allow: namespace.Overrides{Forced: false, Unlocked: false}, Record: nil, GatesSkipped: false,
+			Allow: namespace.Overrides{Forced: false, Unlocked: false}, Record: nil, HeldLockID: "",
 		},
 	)
 	if err != nil {
