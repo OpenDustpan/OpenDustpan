@@ -57,30 +57,20 @@ func TestDialGuardRefusals(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		address string
-		refuse  bool
+		want    error
 	}{
-		{"first answer", "10.1.0.1:8443", false},
-		{"second range on its own port", "10.2.0.1:443", false},
-		{"rebound to the second range", "10.2.0.1:8443", true},
-		{"first range on the second port", "10.1.0.1:443", true},
+		{"first answer", "10.1.0.1:8443", nil},
+		{"second range on its own port", "10.2.0.1:443", nil},
+		{"rebound to the second range", "10.2.0.1:8443", egress.ErrRefused},
+		{"first range on the second port", "10.1.0.1:443", egress.ErrRefused},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
 			err := egress.CheckDialAddr(list, false, "tcp4", tc.address)
-			checkDialResult(t, tc.refuse, err)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("CheckDialAddr = %v, want %v", err, tc.want)
+			}
 		})
-	}
-}
-
-func checkDialResult(t *testing.T, refuse bool, err error) {
-	t.Helper()
-
-	if refuse {
-		if !errors.Is(err, egress.ErrRefused) {
-			t.Fatalf("CheckDialAddr = %v, want ErrRefused", err)
-		}
-	} else if err != nil {
-		t.Fatalf("CheckDialAddr = %v, want nil", err)
 	}
 }
