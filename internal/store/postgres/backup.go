@@ -721,6 +721,11 @@ func pgEmptiedAgentTables() []pgCopyTable {
 			columns: []string{"probe_id", pgColProxyDocument, pgColVersion, pgColCreatedAtMs},
 			orderBy: []string{"probe_id"},
 		},
+		{
+			table:   "agent_probes",
+			columns: []string{"probe_id", "started_at_ms", "document_hash", "state"},
+			orderBy: []string{"probe_id"},
+		},
 	}
 }
 

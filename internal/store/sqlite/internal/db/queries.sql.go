@@ -643,6 +643,29 @@ func (q *Queries) CallerGrants(ctx context.Context, arg CallerGrantsParams) ([]C
 	return items, nil
 }
 
+const cancelAgentPendingProbes = `-- name: CancelAgentPendingProbes :exec
+UPDATE agent_probes SET state = 'canceled'
+WHERE state = 'pending' AND document_hash <> ''
+`
+
+func (q *Queries) CancelAgentPendingProbes(ctx context.Context) error {
+	_, err := q.db.ExecContext(ctx, cancelAgentPendingProbes)
+	return err
+}
+
+const cancelAgentProbe = `-- name: CancelAgentProbe :execrows
+UPDATE agent_probes SET state = 'canceled'
+WHERE probe_id = ? AND state = 'pending'
+`
+
+func (q *Queries) CancelAgentProbe(ctx context.Context, probeID string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, cancelAgentProbe, probeID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const cancelUnmanagedScansOfTarget = `-- name: CancelUnmanagedScansOfTarget :execrows
 
 UPDATE unmanaged_scans SET status = 'canceled', ended_at_ms = ?1
@@ -6908,6 +6931,23 @@ func (q *Queries) GetAgentConnectionPending(ctx context.Context, probeID string)
 	row := q.db.QueryRowContext(ctx, getAgentConnectionPending, probeID)
 	var i GetAgentConnectionPendingRow
 	err := row.Scan(&i.Document, &i.Version)
+	return i, err
+}
+
+const getAgentProbe = `-- name: GetAgentProbe :one
+SELECT probe_id, started_at_ms, document_hash, state FROM agent_probes
+WHERE probe_id = ?
+`
+
+func (q *Queries) GetAgentProbe(ctx context.Context, probeID string) (AgentProbe, error) {
+	row := q.db.QueryRowContext(ctx, getAgentProbe, probeID)
+	var i AgentProbe
+	err := row.Scan(
+		&i.ProbeID,
+		&i.StartedAtMs,
+		&i.DocumentHash,
+		&i.State,
+	)
 	return i, err
 }
 
@@ -13179,6 +13219,26 @@ func (q *Queries) InsertAgentEgressAllowlistRule(ctx context.Context, arg Insert
 	return err
 }
 
+const insertAgentProbe = `-- name: InsertAgentProbe :execrows
+INSERT INTO agent_probes (probe_id, started_at_ms, document_hash, state)
+VALUES (?, ?, ?, 'pending')
+ON CONFLICT (probe_id) DO NOTHING
+`
+
+type InsertAgentProbeParams struct {
+	ProbeID      string
+	StartedAtMs  int64
+	DocumentHash string
+}
+
+func (q *Queries) InsertAgentProbe(ctx context.Context, arg InsertAgentProbeParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, insertAgentProbe, arg.ProbeID, arg.StartedAtMs, arg.DocumentHash)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const insertAgentSecretRef = `-- name: InsertAgentSecretRef :exec
 INSERT INTO agent_secret_refs (ref, secret)
 VALUES (?, ?)
@@ -16679,6 +16739,62 @@ func (q *Queries) ListAgentEgressAllowlistRules(ctx context.Context) ([]ListAgen
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAgentPendingProbes = `-- name: ListAgentPendingProbes :many
+SELECT probe_id FROM agent_probes
+WHERE state = 'pending' AND document_hash <> ''
+`
+
+func (q *Queries) ListAgentPendingProbes(ctx context.Context) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listAgentPendingProbes)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var probe_id string
+		if err := rows.Scan(&probe_id); err != nil {
+			return nil, err
+		}
+		items = append(items, probe_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAgentProbeStarts = `-- name: ListAgentProbeStarts :many
+SELECT started_at_ms FROM agent_probes
+WHERE started_at_ms > ? ORDER BY started_at_ms DESC LIMIT 6
+`
+
+func (q *Queries) ListAgentProbeStarts(ctx context.Context, startedAtMs int64) ([]int64, error) {
+	rows, err := q.db.QueryContext(ctx, listAgentProbeStarts, startedAtMs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var started_at_ms int64
+		if err := rows.Scan(&started_at_ms); err != nil {
+			return nil, err
+		}
+		items = append(items, started_at_ms)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
