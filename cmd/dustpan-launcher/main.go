@@ -19,6 +19,7 @@ import (
 	"opendustpan.org/opendustpan/internal/logguard"
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/launcher/helper"
+	"opendustpan.org/opendustpan/pkg/launcher/procwalk"
 	"opendustpan.org/opendustpan/pkg/launcher/run"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
 	"opendustpan.org/opendustpan/pkg/launcher/stepchild"
@@ -93,6 +94,8 @@ func launch(argv []string, stderr io.Writer) launcher.ExitCode {
 		return helperMode(&args, log)
 	case launcher.ModeStepChild:
 		return stepChildMode(&args, stderr)
+	case launcher.ModeSweepHelper:
+		return sweepHelperMode(&args, stderr)
 	case launcher.ModeRun:
 		return runMode(&args, log)
 	default:
@@ -157,6 +160,24 @@ func stepChildMode(args *launcher.Args, stderr io.Writer) launcher.ExitCode {
 	case <-timer.C:
 		return helperFailed
 	}
+}
+
+// sweepHelperMode ends the processes of the step user that a step left. The
+// launcher starts it through the name launcher.SweepHelper, with no
+// environment. It reads only /proc.
+func sweepHelperMode(args *launcher.Args, stderr io.Writer) launcher.ExitCode {
+	sys, err := procwalk.RealHelperSystem()
+	if err != nil {
+		if _, werr := fmt.Fprintln(stderr, "dustpan-sweep-helper: "+err.Error()); werr != nil {
+			return helperFailed
+		}
+
+		return helperFailed
+	}
+
+	return launcher.ExitCode(procwalk.HelperMain(args.HelperArgs, stderr, &procwalk.HelperIO{
+		Environ: os.Environ(), Sys: sys,
+	}))
 }
 
 // runMode runs one claimed phase.

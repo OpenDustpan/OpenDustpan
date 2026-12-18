@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/profile"
 )
@@ -473,16 +474,23 @@ func newBlockError(b *Block, err error, secrets []string) *BlockError {
 	return blockFailure(b, class, CleanMessage(err.Error(), secrets))
 }
 
-// CleanMessage returns msg with each secret replaced, CR and LF replaced by a
-// space, and cut to MaxErrorBytes on a rune boundary. A secret of a compact
-// JWT is removed whole and also part by part, so that a message that holds
-// only the signature or the payload of a token loses it too.
+// CleanMessage returns msg with each secret replaced, each control or hidden
+// rune (CR, LF, NUL, ESC, U+2028 and the like) replaced by a space, and cut
+// to MaxErrorBytes on a rune boundary. A secret of a compact JWT is removed
+// whole and also part by part, so that a message that holds only the
+// signature or the payload of a token loses it too.
 func CleanMessage(msg string, secrets []string) string {
 	for _, s := range expand(secrets) {
 		msg = strings.ReplaceAll(msg, s, redacted)
 	}
 
-	msg = strings.NewReplacer("\r", " ", "\n", " ").Replace(msg)
+	msg = strings.Map(func(r rune) rune {
+		if ident.IsHiddenRune(r) {
+			return ' '
+		}
+
+		return r
+	}, msg)
 
 	if len(msg) <= MaxErrorBytes {
 		return msg

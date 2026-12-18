@@ -71,11 +71,17 @@ type AccessStorePorts interface {
 	inventory.Reader
 	ipallow.Store
 	audit.ServerStore
-	principal.Store
-	principal.BreakGlassNoticeStore
+	audit.MultiAppender
+	principalStorePorts
 	accesstoken.Store
 	accesstoken.HostStore
 	tempadmin.Store
+}
+
+// principalStorePorts holds the principal records and the transactional disable.
+type principalStorePorts interface {
+	principal.Store
+	principal.BreakGlassNoticeStore
 }
 
 // LocalUserStorePorts holds the ports of the local users, their passwords and

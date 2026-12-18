@@ -291,7 +291,8 @@ func (w *jobTokenWorld) makeJob(
 	var location job.Location
 
 	j := job.Job{
-		ID: job.ID(ident.NewID(job.IDPrefix)), NamespaceID: "",
+		ID:          job.ID(ident.NewID(job.IDPrefix)),
+		NamespaceID: "",
 		Spec: job.Spec{
 			Unit:           unit,
 			Operation:      job.OperationPlan,
@@ -307,10 +308,27 @@ func (w *jobTokenWorld) makeJob(
 			Defaulted:      nil,
 			RefProtected:   false,
 		},
-		State: job.StateQueued, Wait: job.WaitNone, Reason: "", Phases: phases, Current: 0,
-		StartedBy: starter.Principal.Subject, Source: job.SourceAPI, Agent: "", AgentMode: "", BreakGlass: nil,
-		Trigger: nil, Delivery: nil, Closed: nil, Verification: job.VerificationNone, IdempotencyKey: "",
-		RequestHash: "", Version: 0, CreatedAt: time.Time{}, UpdatedAt: time.Time{}, StateChangedAt: time.Time{},
+		State:          job.StateQueued,
+		Wait:           job.WaitNone,
+		Reason:         "",
+		Phases:         phases,
+		Current:        0,
+		StartedBy:      starter.Principal.Subject,
+		StartedByID:    starter.ID,
+		Source:         job.SourceAPI,
+		Agent:          "",
+		AgentMode:      "",
+		BreakGlass:     nil,
+		Trigger:        nil,
+		Delivery:       nil,
+		Closed:         nil,
+		Verification:   job.VerificationNone,
+		IdempotencyKey: "",
+		RequestHash:    "",
+		Version:        0,
+		CreatedAt:      time.Time{},
+		UpdatedAt:      time.Time{},
+		StateChangedAt: time.Time{},
 	}
 
 	stored, _, err := w.s.Jobs().Create(t.Context(), j, nil, namespace.Fence{

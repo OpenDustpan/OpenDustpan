@@ -35,3 +35,11 @@ An SSO authentication time that is unknown, in the future or older than the fres
 #### Scenario: SSO time in the future
 - **WHEN** the provider gives an authentication time in the future
 - **THEN** the access cookie has no kind and no times
+
+### Requirement: The fresh fact is readable
+
+`GET /api/server/session` SHALL answer the fresh fact of the request: `freshKind` and `freshAt`, an empty kind and a null time for no fact.
+
+#### Scenario: Read the fact after a passkey sign-in
+- **WHEN** a person who signed in with a passkey reads `GET /api/server/session` with both cookies
+- **THEN** the answer has `freshKind` `passkey` and the time of the sign-in

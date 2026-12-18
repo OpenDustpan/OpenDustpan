@@ -334,6 +334,12 @@ func NewHandler(cfg *Config) (*Handler, error) {
 		cfg = &zero
 	}
 
+	// A console sign-in seals the access cookie of each sign-in, so a
+	// sign-in with no sealer fails at the start, never later with no cookie.
+	if cfg.SignIn != nil && cfg.SignIn.Sealer == nil {
+		return nil, fmt.Errorf("%w: sign-in sealer of the access cookie", ErrMissingDependency)
+	}
+
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}

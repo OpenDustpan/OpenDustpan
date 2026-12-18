@@ -198,7 +198,7 @@ func (h *Handler) storeNamespace(
 		}
 	}
 	if err != nil {
-		if locked && !errors.Is(err, namespace.ErrAlreadyExists) {
+		if locked && !errors.Is(err, namespace.ErrAlreadyExists) && !access.IsHousekeepingRefusal(err) {
 			h.guard.Record(
 				ctx,
 				r,

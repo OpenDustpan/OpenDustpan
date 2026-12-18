@@ -12,6 +12,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 )
 
@@ -25,13 +26,15 @@ type lookupStore struct {
 
 	err    error
 	mutate func(accesstoken.Match) accesstoken.Match
-	calls  atomic.Int64
+	// rotated records the replacement of each rotation that reached the store.
+	rotated []accesstoken.Replacement
+	calls   atomic.Int64
 }
 
 // forgingStore answers a record with another digest than the lookup digest.
 func forgingStore() *lookupStore {
 	return &lookupStore{
-		Store: nil, err: nil, calls: atomic.Int64{},
+		Store: nil, err: nil, rotated: nil, calls: atomic.Int64{},
 		mutate: func(m accesstoken.Match) accesstoken.Match {
 			m.Digest[0] ^= 0xff
 
@@ -42,7 +45,7 @@ func forgingStore() *lookupStore {
 
 // failingStore answers err for every lookup.
 func failingStore(err error) *lookupStore {
-	return &lookupStore{Store: nil, err: err, mutate: nil, calls: atomic.Int64{}}
+	return &lookupStore{Store: nil, err: err, mutate: nil, rotated: nil, calls: atomic.Int64{}}
 }
 
 func (l *lookupStore) GetTokenByDigest(ctx context.Context, d accesstoken.Digest) (accesstoken.Match, error) {
@@ -62,6 +65,15 @@ func (l *lookupStore) GetTokenByDigest(ctx context.Context, d accesstoken.Digest
 	}
 
 	return m, nil
+}
+
+// RotateToken records r and passes it to the store.
+func (l *lookupStore) RotateToken(
+	ctx context.Context, r accesstoken.Replacement, e audit.Entry, check accesstoken.IssueCheck,
+) error {
+	l.rotated = append(l.rotated, r)
+
+	return l.Store.RotateToken(ctx, r, e, check)
 }
 
 // serviceWithLookup returns a service over the store of f with the lookup of l.

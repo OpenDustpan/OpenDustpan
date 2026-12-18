@@ -12147,6 +12147,12 @@
       }
     },
     "securitySchemes": {
+      "accessCookie": {
+        "description": "The sealed access cookie of the session of the console. The server sets it at each sign-in, and it carries the time and the kind of the last fresh authentication. It authenticates nothing alone: the server reads it only after the session cookie authenticated the request.",
+        "in": "cookie",
+        "name": "__Host-dustpan_access",
+        "type": "apiKey"
+      },
       "bearerAuth": {
         "description": "An access token.",
         "scheme": "bearer",

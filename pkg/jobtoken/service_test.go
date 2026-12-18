@@ -708,6 +708,19 @@ func TestIssueRefusesBeforeTheStore(t *testing.T) {
 			req.StarterSubject = ""
 			req.Job.StartedBy = ""
 		}},
+		{
+			name: "a principal made again with the subject of the job starter", nilReq: false,
+			mutate: func(req *jobtoken.IssueRequest) {
+				req.StarterID = "prn-alice-again"
+			},
+		},
+		{name: "an empty starter ID", nilReq: false, mutate: func(req *jobtoken.IssueRequest) {
+			req.StarterID = ""
+		}},
+		{name: "an empty starter ID and no job starter ID", nilReq: false, mutate: func(req *jobtoken.IssueRequest) {
+			req.StarterID = ""
+			req.Job.StartedByID = ""
+		}},
 		{name: "a claim of another operation than the job", nilReq: false, mutate: func(req *jobtoken.IssueRequest) {
 			req.Claim.Operation = "op-2"
 		}},
@@ -795,6 +808,8 @@ func issueRequest(t *testing.T, expiry time.Time) *jobtoken.IssueRequest {
 	claim.ExpiresAt = testNow().Add(time.Minute)
 
 	var req jobtoken.IssueRequest
+
+	j.StartedByID = "prn-alice"
 
 	req.StarterID = "prn-alice"
 	req.StarterSubject = "alice"

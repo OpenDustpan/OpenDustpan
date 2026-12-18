@@ -186,6 +186,22 @@ type rawTokenStore struct {
 	path string
 }
 
+// CorruptTokenList simulates a row from another version.
+func (s *rawTokenStore) CorruptTokenList(ctx context.Context, id string) (err error) {
+	conn, err := openRawDB(s.path)
+	if err != nil {
+		return err
+	}
+
+	defer func() { err = errors.Join(err, conn.Close()) }()
+
+	_, err = conn.ExecContext(ctx, "UPDATE access_tokens SET ip_allowlist = 'invalid' WHERE id = ?", id)
+	if err != nil {
+		return fmt.Errorf("corrupt token list: %w", err)
+	}
+	return nil
+}
+
 // InsertRawToken writes the row of t without any check of its kind.
 func (s *rawTokenStore) InsertRawToken(
 	ctx context.Context, t accesstoken.Token, d accesstoken.Digest,
@@ -473,6 +489,15 @@ func TestAuditChainConformance(t *testing.T) {
 
 		return audittest.ChainTestStore{
 			Store: &chainApprovalStore{Store: s, path: path},
+			FailLastInsert: func(t *testing.T) {
+				t.Helper()
+
+				execRawSQL(t, path, `CREATE TRIGGER fail_last BEFORE INSERT ON audit_entries
+WHEN NEW.request_id = 'last' AND EXISTS (
+    SELECT 1 FROM audit_entries WHERE namespace = NEW.namespace
+    AND sequence = NEW.sequence - 1 AND request_id = 'first')
+BEGIN SELECT RAISE(ABORT, 'last audit insert'); END;`)
+			},
 			TamperEntry: func(t *testing.T, ns namespace.Name, seq int64, field, value string) {
 				t.Helper()
 

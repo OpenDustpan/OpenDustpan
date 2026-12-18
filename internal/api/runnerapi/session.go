@@ -1284,13 +1284,32 @@ const invalidStepLabel = "(invalid)"
 // read leaves the namespace empty, so the entry lands in the installation
 // scope. The entry is written in each case.
 func (h *Handler) recordUnphasedEndRefusal(r *http.Request, c *call, why string) {
-	// Defense in depth: the audit recorder writes the entry with a context that
-	// the client cannot cancel, but the reads of the runner and of the claim run
-	// before it. This context stays so that a client that closes the request
-	// cannot make the entry lose its job and its namespace. It does not rely on
-	// the context of the recorder or on the store of the sessions.
-	ctx := context.WithoutCancel(r.Context())
-	sess := &c.session
+	ns, jobID := h.unphasedEndRefusalFacts(r.Context(), &c.session)
+
+	step, err := stepOf(r)
+	if err != nil {
+		step = invalidStepLabel
+	}
+
+	h.recordEndRefusal(r, c, endRefusal{job: jobID, namespace: ns, step: step, why: why})
+}
+
+// unphasedEndRefusalFacts returns the namespace of the runner of sess and the
+// job of its claim, for the entry of a refused exit report. The reads run on a
+// context that the client cannot cancel and that has its own deadline: a store
+// that does not answer holds the request for at most endRefusalReadTimeout,
+// and the entry then has the placeholder job and no namespace.
+//
+// Defense in depth: the audit recorder writes the entry with a context that
+// the client cannot cancel, but these reads run before it. The detached
+// context stays so that a client that closes the request cannot make the entry
+// lose its job and its namespace, and the deadline stays so that a store that
+// does not answer cannot hold the goroutine of the request without a limit.
+// Neither relies on the context of the recorder or on the store of the
+// sessions.
+func (h *Handler) unphasedEndRefusalFacts(ctx context.Context, sess *runner.Session) (namespace.Name, string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), endRefusalReadTimeout)
+	defer cancel()
 
 	var ns namespace.Name
 
@@ -1312,13 +1331,12 @@ func (h *Handler) recordUnphasedEndRefusal(r *http.Request, c *call, why string)
 		jobID = rec.Job
 	}
 
-	step, err := stepOf(r)
-	if err != nil {
-		step = invalidStepLabel
-	}
-
-	h.recordEndRefusal(r, c, endRefusal{job: jobID, namespace: ns, step: step, why: why})
+	return ns, jobID
 }
+
+// endRefusalReadTimeout bounds the reads of the runner and of the claim for
+// the entry of a refused exit report. It is the bound of the pre-proof entry.
+const endRefusalReadTimeout = handoffAuditTimeout
 
 // readRunAs checks the runAs of the step end. It answers 400 and writes the
 // denial entry when the check refuses, and returns false then. It returns nil

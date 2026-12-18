@@ -12,6 +12,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
 
@@ -226,6 +227,7 @@ type jobBody struct {
 	Reason       string            `json:"reason"`
 	Phases       []phaseBody       `json:"phases"`
 	StartedBy    string            `json:"startedBy"`
+	StartedByID  string            `json:"startedByID,omitempty"`
 	Source       string            `json:"source"`
 	Agent        string            `json:"agent"`
 	AgentMode    string            `json:"agentMode"`
@@ -598,6 +600,7 @@ func encodeBody(j *job.Job) (string, error) {
 		Reason:       j.Reason,
 		Phases:       nil,
 		StartedBy:    j.StartedBy,
+		StartedByID:  j.StartedByID,
 		Source:       string(j.Source),
 		Agent:        j.Agent,
 		AgentMode:    string(j.AgentMode),
@@ -654,7 +657,8 @@ func encodeBody(j *job.Job) (string, error) {
 }
 
 // checkEnums returns an error that wraps sentinel for a source kind, an
-// agent mode or a verification result in b that this server never writes.
+// agent mode, a verification result or a starter ID in b that this server
+// never writes.
 // The error names the field and never the value. The decode wraps ErrDamaged,
 // because a stored row is untrusted: a restore or another version may have
 // written it. The encode wraps job.ErrInvalid, because there the value comes
@@ -674,6 +678,12 @@ func checkEnums(b *jobBody, sentinel error) error {
 	verification := job.Verification(b.Verification)
 	if !verification.Valid() {
 		return fmt.Errorf("verification: %w", sentinel)
+	}
+
+	// The credentials path reads the starter of the job by this ID. An ID of
+	// another form names no principal that this server makes.
+	if b.StartedByID != "" && !principal.ValidID(b.StartedByID) {
+		return fmt.Errorf("starter ID: %w", sentinel)
 	}
 
 	return nil
@@ -745,6 +755,7 @@ func decodeBody(body string, j *job.Job) error {
 	j.Spec, j.Reason, j.StartedBy, j.Agent, j.AgentMode = spec, b.Reason, b.StartedBy, b.Agent, job.AgentMode(
 		b.AgentMode,
 	)
+	j.StartedByID = b.StartedByID
 	j.Source = job.SourceKind(b.Source)
 	j.Closed, j.Verification = closed, job.Verification(b.Verification)
 	j.RequestHash = b.RequestHash

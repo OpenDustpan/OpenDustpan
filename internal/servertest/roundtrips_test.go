@@ -1909,7 +1909,8 @@ const attemptClaimTrips = 23
 func restoreModel() costModel {
 	return costModel{
 		fixed: 331 + 1 - maintenanceScanSavedTrips + attemptClaimTrips + reachSettingReadTrips + forgeStripClassTrips + blobDeleteLeaseTrips - breakGlassReviewTrips + stagedJobCheckTrips +
-			removalAlertTrips + stagedPrincipalCheckTrips + stagedGrantIDCheckTrips + stagedStackTagCheckTrips + stagedTriggerClockTrips +
+			removalAlertTrips + stagedPrincipalCheckTrips + stagedHousekeepingTrips + swapHousekeepingTrips +
+			stagedGrantIDCheckTrips + stagedStackTagCheckTrips + stagedTriggerClockTrips +
 			unitStateTrips +
 			breakGlassFloorTrips + breakGlassPasswordTrips + serverAuditLockTrips + checkpointSupersedesTrips +
 			droppedRunnerCredentialTrips + proxyRuleSetTrips + poolProxySettingsTrips + sharingRuleTrips + trustBundleTrips +
@@ -2147,6 +2148,13 @@ const stagedJobCheckTrips = 1
 // query, once for each restore. The count is fixed: it does not grow with the
 // units or the tables.
 const stagedPrincipalCheckTrips = 2
+
+// The stage reads all built-in and reserved principals in one query.
+const stagedHousekeepingTrips = 1
+
+// Each swap attempt locks the staged principals and reads them again.
+// A retry can reuse a completed stage.
+const swapHousekeepingTrips = 2
 
 // stagedGrantIDCheckTrips is the number of round trips of the staged check of
 // the grant IDs: checkStagedGrantIDs reads the IDs of the staging schema in

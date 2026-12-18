@@ -87,6 +87,7 @@ The description shows these request values:
 | `Content-Type` | The media type of the body |
 | `Idempotency-Key`, `If-Match` | The shared parameters |
 | The cookie `__Host-dustpan_session` | The security scheme `sessionCookie` |
+| The cookie `__Host-dustpan_access` | The security scheme `accessCookie` |
 | `X-Dustpan-Csrf` | The security scheme `csrfHeader` |
 
 A request that uses the session cookie must also send `X-Dustpan-Csrf` when its
@@ -134,6 +135,7 @@ reads them as they are. They are renamed in a later version of the API.
 | --- | --- |
 | `components.securitySchemes.bearerAuth` | An HTTP `Authorization: Bearer` header with an access token. All routes use it except the routes that need no sign-in. |
 | `components.securitySchemes.sessionCookie` | The cookie `__Host-dustpan_session` of a session of the console. A route accepts it in place of `bearerAuth`, together with `csrfHeader`. |
+| `components.securitySchemes.accessCookie` | The sealed cookie `__Host-dustpan_access` of a session of the console. It carries the time and the kind of the last fresh authentication. It authenticates nothing alone. |
 | `components.securitySchemes.csrfHeader` | The `X-Dustpan-Csrf` request header: the CSRF value of the session. A request with a session needs it when its method is not `GET`, `HEAD` or `OPTIONS`. Without it, or with a wrong value, the answer is 403 with the `errorCode` `session.csrf`. |
 | `components.parameters.IdempotencyKey` | The `Idempotency-Key` request header: a string of 1 to 255 printable ASCII characters. A route that takes it refers to this parameter. |
 | `components.parameters.IfMatch` | The `If-Match` request header: the `ETag` of the version that the request replaces. A version that does not match answers 412. |

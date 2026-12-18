@@ -168,3 +168,30 @@ func testActsAsDropsExpiredGrant(t *testing.T, s access.Store) {
 		t.Fatalf("ActsAs = %v, want only [%s]: a grant that has ended gives no act-as right", got, want)
 	}
 }
+
+// The audit entry must name the namespace of the fence.
+func testExpireGrantWrongEntry(t *testing.T, s access.Store) {
+	t.Helper()
+
+	call := expiryOf(fenceOf(t, s, "acme"))
+	fenceOf(t, s, "beta")
+	call.Entry = scoped(call.Entry, "beta")
+	call.Entry.Subject = "housekeeping:grant-expiry"
+	expiry := at(5)
+	g := newGrant("grt-wrong-entry", principalSubject("prn-a"), access.RoleViewer, identity.NamespaceObject("acme"))
+	g.ExpiresAt = &expiry
+	mustCreateGrant(t, s, g)
+
+	acme := len(auditEntries(t, s, "acme"))
+	beta := len(auditEntries(t, s, "beta"))
+	ids, err := expireGrants(t, s, call)
+	if !errors.Is(err, audit.ErrInvalidEntry) || len(ids) != 0 {
+		t.Fatalf("ExpireGrants returned %d IDs and %v, want none and ErrInvalidEntry", len(ids), err)
+	}
+	if _, err := s.GetGrant(t.Context(), g.ID); err != nil {
+		t.Fatalf("GetGrant after refusal: %v", err)
+	}
+	if len(auditEntries(t, s, "acme")) != acme || len(auditEntries(t, s, "beta")) != beta {
+		t.Fatal("a refused call wrote an audit entry")
+	}
+}

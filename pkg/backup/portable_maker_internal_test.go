@@ -43,3 +43,12 @@ func TestCheckPortableValueRefusesAHostileMakerID(t *testing.T) {
 		})
 	}
 }
+
+func TestPortableTokenList(t *testing.T) {
+	t.Parallel()
+	for _, v := range []any{1, "invalid", strings.Repeat("192.0.2.1,", 410) + "192.0.2.1"} {
+		if err := checkPortableValue(TableAccessTokens, "ip_allowlist", v); !errors.Is(err, ErrCorrupt) {
+			t.Fatal("restore accepted an invalid token list")
+		}
+	}
+}

@@ -319,8 +319,10 @@ func TestDevFirstStartPrintsALinkThatWorksOnce(t *testing.T) {
 	}
 
 	status, cookies := devPost(t, r.url, match[1])
-	if status != http.StatusNoContent || len(cookies) != 1 {
-		t.Fatalf("the code: status = %d, cookies = %d, want 204 and the session cookie", status, len(cookies))
+	// The sign-in sets the session cookie and the access cookie.
+	if status != http.StatusNoContent || len(cookies) != 2 {
+		t.Fatalf("the code: status = %d, cookies = %d, want 204, the session cookie and the access cookie",
+			status, len(cookies))
 	}
 
 	if again, _ := devPost(t, r.url, match[1]); again != http.StatusForbidden {

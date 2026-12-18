@@ -4,11 +4,13 @@ package e2e
 
 import (
 	"context"
+	"crypto/rand"
 	"log/slog"
 	"net/http"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	serverapi "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/api/stategate"
@@ -341,6 +343,7 @@ func coverageSignIn(
 	return &serverapi.SignIn{
 		Service:           service,
 		OnDevRefused:      nil,
+		Sealer:            coverageSealer(),
 		Sessions:          sessions,
 		Limiter:           nil,
 		Stored:            nil,
@@ -398,6 +401,35 @@ func coverageSessionKeys(tb testing.TB) *sessionkeysvc.Ring {
 	}
 
 	return sessionkeytest.NewRingHarness(t).Ring
+}
+
+// coverageKeyBytes is the length of a key-encryption key of the coverage.
+const coverageKeyBytes = 32
+
+// coverageSealer returns the sealer of a loaded session key ring over a
+// store in memory, for the sign-in of the coverage handler. It panics on an
+// error: the coverage helpers have no test to fail.
+func coverageSealer() sessionkeysvc.RingSealer {
+	key := make([]byte, coverageKeyBytes)
+	_, _ = rand.Read(key)
+
+	w, err := secret.NewBuiltinWrapper(key)
+	if err != nil {
+		panic(err)
+	}
+
+	ring, err := sessionkeysvc.NewRing(context.Background(), sessionkeysvc.RingConfig{
+		Store: sessionkeytest.NewMemKeyStore(), Wrapper: w, Clock: time.Now,
+		Setting: func(context.Context) (sessionkeysvc.RotationSetting, error) {
+			return sessionkeysvc.RotationSetting{Layer: "default", Days: session.DefaultKeyRotationDays}, nil
+		},
+		Logger: slog.New(slog.DiscardHandler), SealCountLimit: 0,
+	})
+	if err != nil {
+		panic(err)
+	}
+
+	return ring.Sealer()
 }
 
 // sessionKeyAllowEntries returns the session key routes. No CLI reads or

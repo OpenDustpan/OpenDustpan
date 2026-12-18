@@ -30,6 +30,9 @@ const (
 	// the browser refuse a cookie that is not Secure, that has a Domain, or
 	// whose Path is not "/".
 	Cookie = apidesc.SessionCookie
+	// AccessCookie is the sealed access cookie, which carries the fresh fact
+	// of the sign-in.
+	AccessCookie = apidesc.AccessCookie
 	// CSRFHeader is the header that carries the CSRF value of the session.
 	CSRFHeader = apidesc.CSRFHeader
 )
@@ -58,6 +61,8 @@ type Checker struct {
 	// onRefused is called with the subject of each dev person that refuse
 	// turns away. Nil means no call.
 	onRefused func(ctx context.Context, subject string)
+	// sealer opens the access cookie. Nil gives no fresh fact.
+	sealer session.Sealer
 }
 
 // Option changes a Checker.
@@ -69,6 +74,12 @@ type Option func(*Checker)
 // authenticates nothing.
 func RefuseDevSubjects() Option {
 	return func(c *Checker) { c.refuse = true }
+}
+
+// WithSealer makes the Checker open the access cookie with s, after the
+// stored session authenticated the request, for its fresh fact.
+func WithSealer(s session.Sealer) Option {
+	return func(c *Checker) { c.sealer = s }
 }
 
 // OnDevRefused makes the Checker call f with the subject of each dev person
@@ -85,7 +96,7 @@ func New(sessions Sessions, origins []string, opts ...Option) (*Checker, error) 
 		return nil, errNoSessions
 	}
 
-	c := &Checker{sessions: sessions, origins: slices.Clone(origins), refuse: false, onRefused: nil}
+	c := &Checker{sessions: sessions, origins: slices.Clone(origins), refuse: false, onRefused: nil, sealer: nil}
 	for _, opt := range opts {
 		opt(c)
 	}
@@ -94,10 +105,14 @@ func New(sessions Sessions, origins []string, opts ...Option) (*Checker, error) 
 }
 
 // Caller is the console session that authenticated a request, and its
-// secret, from which the CSRF value comes.
+// secret, from which the CSRF value comes. Fresh is the fresh fact of the
+// access cookie that belongs to the session, and Access its claims; Fresh is
+// zero and Access nil when the request has no such cookie.
 type Caller struct {
+	Access *session.AccessClaims
 	Match  session.Match
 	Secret session.Secret
+	Fresh  FreshFact
 }
 
 // Authenticate resolves the session cookie of r to its owner. A nil Checker,
@@ -154,7 +169,9 @@ func (c *Checker) Authenticate(r *http.Request) (identity.Principal, Caller, err
 		JobID:          "",
 	}
 
-	return p, Caller{Match: m, Secret: secret}, nil
+	access, fresh := c.freshFact(r, &m)
+
+	return p, Caller{Match: m, Secret: secret, Access: access, Fresh: fresh}, nil
 }
 
 // Now returns the time of the clock of the session service, or the system
@@ -318,4 +335,39 @@ func Fresh(now, authTime time.Time, window time.Duration) bool {
 	age := now.Sub(authTime)
 
 	return age >= 0 && age <= window
+}
+
+// freshFact opens the access cookie of r and binds it to the stored session
+// m. A missing, malformed, expired, forged or unbound cookie gives the zero
+// claims and the zero fact, never an error: the request keeps the refusals of
+// a request with no fact.
+func (c *Checker) freshFact(r *http.Request, m *session.Match) (*session.AccessClaims, FreshFact) {
+	var noFact FreshFact
+
+	if c.sealer == nil {
+		return nil, noFact
+	}
+
+	raw, found := apidesc.Cookie(r, AccessCookie)
+	if !found {
+		return nil, noFact
+	}
+
+	now := c.Now()
+
+	claims, err := c.sealer.OpenAccess(r.Context(), raw, now)
+	if err != nil {
+		return nil, noFact
+	}
+
+	fact := BindFact(claims, *m, now)
+
+	// Defense in depth: BindFact compares the session ID and the principal.
+	// This check stays, so that the claims of a cookie of another session
+	// never reach a re-issue, and it does not rely on BindFact.
+	if claims.SignInID != m.Session.ID || claims.PrincipalID != m.Session.PrincipalID {
+		return nil, noFact
+	}
+
+	return &claims, fact
 }
