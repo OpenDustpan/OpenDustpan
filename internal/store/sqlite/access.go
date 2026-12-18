@@ -646,6 +646,10 @@ func (s *Store) insertNamespaceWithGrants(
 			return err
 		}
 
+		if err := access.CheckNamespaceHousekeeping(ctx, grants, (grantReads{q: q}).GetPrincipal); err != nil {
+			return err
+		}
+
 		if err := appendNamespaceGrantEntries(ctx, q, grants, e, entries); err != nil {
 			return err
 		}
