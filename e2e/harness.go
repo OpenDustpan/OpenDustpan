@@ -886,7 +886,7 @@ type serverArgs struct {
 // ipAllowlistOptions adds the IP allowlist options to opts when args turns
 // the feature on, so the in-process server checks the lists of every
 // namespace, including for the bootstrap admin token. The option gives the
-// store and the bootstrap switch only. The test turns the switch on with the
+// store only. The test turns the switch on with the
 // setting ipAllowlist.enabled, as an administrator does.
 func ipAllowlistOptions(st serverStore, args serverArgs, opts []dustpan.Option) []dustpan.Option {
 	if !args.ipAllowlists {
@@ -894,7 +894,6 @@ func ipAllowlistOptions(st serverStore, args serverArgs, opts []dustpan.Option) 
 	}
 
 	return append(opts,
-		dustpan.WithIPAllowlistsIncludeBootstrap(true),
 		dustpan.WithIPAllowlistStore(st),
 	)
 }

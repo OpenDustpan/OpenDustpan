@@ -30,7 +30,7 @@ func switchCtxGate(t *testing.T, enabled func(context.Context) (bool, error)) ip
 		errs:  map[namespace.Name]error{},
 	}
 
-	gate, err := ipallow.NewGate(&fakeNext{calls: 0, err: nil}, rules, enabled, false, nil)
+	gate, err := ipallow.NewGate(&fakeNext{calls: 0, err: nil}, rules, enabled, nil)
 	if err != nil {
 		t.Fatalf("new gate: %v", err)
 	}
@@ -112,7 +112,7 @@ func TestGateUsesSwitchOfContext(t *testing.T) {
 func TestGateReadsSwitchWhenContextHoldsNone(t *testing.T) {
 	t.Parallel()
 
-	gate, rules, _ := switchGate(t, false)
+	gate, rules, _ := switchGate(t)
 	outside := ctxWithAddr(netip.MustParseAddr("203.0.113.9"))
 
 	obj := identity.NamespaceObject("acme")

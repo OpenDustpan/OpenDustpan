@@ -41,7 +41,7 @@ func TestDenyAnyListDeniesOverHTTP(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			srv, st := newIPAllowlistServerWith(t, true)
+			srv, st := newIPAllowlistServerWith(t)
 			dustpan.SeedInstallationList(t, st, denyHTTPInstallationList)
 
 			code, body := serveNamespaceRead(t, srv, tc.addr+":4000")
