@@ -25,7 +25,7 @@ func startReportHelper(t *testing.T) string {
 		t.Fatalf("pipe: %v", err)
 	}
 
-	cmd := helperCmd(nil, "report")
+	cmd := helperCmd(t.Context(), nil, "report")
 	cmd.Stdout = pw
 
 	h, err := startSweepHelper(cmd, sys)

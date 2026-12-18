@@ -1,6 +1,7 @@
 package run
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os/exec"
@@ -60,7 +61,7 @@ func (f *fakeHelper) runner() *helperRunner {
 	return &helperRunner{Start: f.start}
 }
 
-func (f *fakeHelper) start(mode string) (*helperProc, error) {
+func (f *fakeHelper) start(_ context.Context, mode string) (*helperProc, error) {
 	f.mu.Lock()
 	f.modes = append(f.modes, mode)
 	pid := 900 + len(f.modes)
@@ -345,7 +346,7 @@ func TestHelperCmdGuards(t *testing.T) {
 	t.Parallel()
 
 	cred := &syscall.Credential{Uid: 20000, Gid: 20000, Groups: []uint32{}, NoSetGroups: false}
-	cmd := helperCmd(cred, "subreaper")
+	cmd := helperCmd(t.Context(), cred, "subreaper")
 
 	if cmd.Path != "/proc/self/exe" {
 		t.Errorf("Path = %q, want /proc/self/exe", cmd.Path)

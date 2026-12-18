@@ -12,12 +12,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/launcher"
 )
 
-// helperExePath is the program of the sweep helper: the launcher binary that
-// runs now, by the link of the kernel. It is never a path that a step can
-// write, for example the directory of "copy --dest" with mode 0777. A file
-// named dustpan-sweep-helper on PATH does not run.
-const helperExePath = "/proc/self/exe"
-
 // errSweepHelper reports a sweep helper that did not end the processes of the
 // step user.
 var errSweepHelper = errors.New("the sweep helper did not end the processes of the step user")
@@ -51,9 +45,14 @@ type helperProc struct {
 type helperRunner struct {
 	// Start starts the helper with the argument list mode ("pid1" or
 	// "subreaper").
-	Start func(mode string) (*helperProc, error)
+	Start func(ctx context.Context, mode string) (*helperProc, error)
 }
 
+// The program of the sweep helper is /proc/self/exe: the launcher binary that
+// runs now, by the link of the kernel. It is never a path that a step can write,
+// for example the directory of "copy --dest" with mode 0777. A file named
+// dustpan-sweep-helper on PATH does not run.
+//
 // helperCmd returns the command of the sweep helper for the argument list
 // mode. Each field is a guard with its own test:
 //   - Path is /proc/self/exe, never a path that a step can write;
@@ -61,13 +60,13 @@ type helperRunner struct {
 //   - Env is not nil and is empty, so no variable such as LD_PRELOAD;
 //   - the credential is the step user with an empty list of groups;
 //   - Setsid and Pdeathsig SIGKILL come from sysProcAttr.
-func helperCmd(cred *syscall.Credential, mode string) *exec.Cmd {
+func helperCmd(ctx context.Context, cred *syscall.Credential, mode string) *exec.Cmd {
 	attr := sysProcAttr()
 	attr.Credential = cred
 
 	// The path is a constant and the arguments are an allowlisted constant:
 	// no value from outside reaches the command.
-	cmd := exec.CommandContext(context.WithoutCancel(context.Background()), "/proc/self/exe")
+	cmd := exec.CommandContext(context.WithoutCancel(ctx), "/proc/self/exe")
 	cmd.Args = []string{launcher.SweepHelper, mode}
 	cmd.Env = []string{}
 	cmd.SysProcAttr = attr
@@ -82,8 +81,8 @@ func newHelperRunner(id stepIdentity, sys procSys) *helperRunner {
 		return nil
 	}
 
-	return &helperRunner{Start: func(mode string) (*helperProc, error) {
-		return startSweepHelper(helperCmd(id.credential(), mode), sys)
+	return &helperRunner{Start: func(ctx context.Context, mode string) (*helperProc, error) {
+		return startSweepHelper(helperCmd(ctx, id.credential(), mode), sys)
 	}}
 }
 
@@ -116,7 +115,7 @@ func startSweepHelper(cmd *exec.Cmd, sys procSys) (*helperProc, error) {
 // the bound, and the check of its end. It returns the helper to reap, or nil. The caller checks
 // that c.helper is not nil.
 func (c *sweepCore) runHelper(ctx context.Context, mode string, st *sweepState) (*helperProc, error) {
-	h, err := c.helper.Start(mode)
+	h, err := c.helper.Start(ctx, mode)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errSweepHelper, err)
 	}
