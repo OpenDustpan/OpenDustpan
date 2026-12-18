@@ -739,3 +739,56 @@ func TestRestoreAuditsTheBindingRefusalOfTheService(t *testing.T) {
 		t.Fatalf("entries = %+v, want one denied unit:write entry of the binding", entries.entries)
 	}
 }
+
+// failingSecondReadWorkspaces answers the first GetByID, which resolves the
+// unit of the restore route, and fails each later GetByID: the read of the
+// workspace for the binding check of the lock.
+type failingSecondReadWorkspaces struct {
+	bindingRestoreWorkspaces
+
+	reads *int
+}
+
+func (f failingSecondReadWorkspaces) GetByID(ctx context.Context, id workspace.ID) (workspace.Workspace, error) {
+	f.mu.Lock()
+	*f.reads++
+	n := *f.reads
+	f.mu.Unlock()
+
+	if n > 1 {
+		return workspace.Workspace{}, errStoreDown
+	}
+
+	return f.bindingRestoreWorkspaces.GetByID(ctx, id)
+}
+
+// TestRestoreFailsClosedWhenTheLockReadFails makes the read of the workspace
+// for the binding check fail. The restore is refused with no restore and no
+// guard check. It fails when the restore handler goes on after a failed read.
+func TestRestoreFailsClosedWhenTheLockReadFails(t *testing.T) {
+	t.Parallel()
+
+	tokens := []string{}
+	reads := 0
+	ws := failingSecondReadWorkspaces{
+		writeCounter: newWriteCounter(), holder: "tester", tokenID: "tok-a", jobID: "",
+		mu: &sync.Mutex{}, tokens: &tokens, err: nil,
+		reads: &reads,
+	}
+	guard := newFakeGuard(nil)
+
+	req := restoreRequest(t, "sv-test123")
+	req.Header.Set("Authorization", "Bearer token-b")
+
+	rec := httptest.NewRecorder()
+	newTwoTokenHandler(t, ws, guard).ServeHTTP(rec, req)
+
+	if rec.Code < http.StatusBadRequest || len(tokens) != 0 || len(guard.seen) != 0 {
+		t.Fatalf("restore answers %d with %d restores and %d checks, want an error and none: %s",
+			rec.Code, len(tokens), len(guard.seen), rec.Body)
+	}
+
+	if reads < 2 {
+		t.Fatalf("GetByID ran %d times, want the read of the binding check too", reads)
+	}
+}
