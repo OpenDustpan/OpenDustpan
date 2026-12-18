@@ -34,7 +34,7 @@ Errors and the one command that helps: a poll that fails with a read error keeps
 ## Fix boundary
 
 - The give-backs on a read error in `pkg/job/claimer.go`: the job read, the namespace fence read and the gate read. The give-backs on a write error or on a conflict are not read errors and stay as they are.
-- A new option `job.WithGiveBackAudit` gives the claimer an `AppendServer` auditor and a counter. The counter is the shared denial limiter, behind an interface, in the new package `internal/claimdenial`: package job is linked by the launcher contract, which must not link the limiter. The built-in stores give both in `pkg/dustpan/builtin_stores.go`.
+- A new option `job.WithGiveBackAudit` gives the claimer an `AppendServer` auditor and a counter. The counter is the shared denial limiter, behind two functions, in the new package `internal/claimdenial`: package job is linked by the launcher contract, which must not link the limiter. The built-in stores give both in `pkg/dustpan/builtin_stores.go`.
 - The entries go to the installation scope. The read that failed (the job, the namespace) is the read that an entry in the scope of the namespace needs, so a scoped append could fail for the same cause.
 - The entry has no secret and no error text. It holds the code, the job ID and the count.
 

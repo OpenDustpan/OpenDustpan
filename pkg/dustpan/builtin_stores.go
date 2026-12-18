@@ -420,7 +420,8 @@ func claimerOptions(cfg *settings, st any) []job.ClaimerOption {
 	// through the denial limiter. The built-in stores keep the installation
 	// scope; a store that does not leaves the give-back without an entry.
 	if server, ok := st.(audit.ServerStore); ok {
-		opts = append(opts, job.WithGiveBackAudit(server, claimdenial.New(nil)))
+		counter := claimdenial.New(nil)
+		opts = append(opts, job.WithGiveBackAudit(server, counter.Count, counter.Drain))
 	}
 
 	return opts

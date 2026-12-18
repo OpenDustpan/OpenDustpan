@@ -1,6 +1,6 @@
 // Package claimdenial counts the claim give-backs of the runner claimer in the
-// shared denial limiter. The claimer (package job) takes the counter as an
-// interface, so that the launcher contract, which links package job, does not
+// shared denial limiter. The claimer (package job) takes the counter as two
+// functions, so that the launcher contract, which links package job, does not
 // link the limiter.
 package claimdenial
 
@@ -8,21 +8,22 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/denylimit"
-	"opendustpan.org/opendustpan/pkg/job"
 )
 
 // kind is the kind in the key of the limiter of a give-back.
 const kind = "claim-give-back"
 
-// Counter is a job.GiveBackCounter over a denylimit.Limiter. The key of a
-// give-back is its job and its code, so the give-backs of one job with
-// different causes count apart. The job is the principal of the key: a job has
-// at most three codes, so no job reaches the bound of keys for one principal.
+// overflowCode is the code of the entry that stands for the give-backs of keys
+// that the limiter has no room for.
+const overflowCode = "overflow"
+
+// Counter counts give-backs in a denylimit.Limiter. The key of a give-back is
+// its job and its code, so the give-backs of one job with different causes
+// count apart. The job is the principal of the key: a job has at most three
+// codes, so no job reaches the bound of keys for one principal.
 type Counter struct {
 	limiter *denylimit.Limiter
 }
-
-var _ job.GiveBackCounter = (*Counter)(nil)
 
 // New returns a Counter with its own limiter. now is the clock of the limiter;
 // nil means time.Now. The window is the default window of the limiter.
@@ -32,42 +33,46 @@ func New(now func() time.Time) *Counter {
 	})}
 }
 
-func keyOf(code string, id job.ID) denylimit.Key {
-	return denylimit.Key{Principal: string(id), Action: kind, Kind: kind, Scope: code}
+// emitPending calls emit for the count of p.
+func emitPending(p denylimit.Pending, emit func(code, job string, count int) bool) {
+	if p.Overflow {
+		emit(overflowCode, "", p.Suppressed)
+
+		return
+	}
+
+	emit(p.Key.Scope, p.Key.Principal, p.Suppressed)
 }
 
-func countOf(p denylimit.Pending) job.GiveBackCount {
-	return job.GiveBackCount{Code: p.Key.Scope, Job: job.ID(p.Key.Principal), Count: p.Suppressed, Overflow: p.Overflow}
-}
-
-// Count implements job.GiveBackCounter.
-func (c *Counter) Count(code string, id job.ID) job.GiveBackDecision {
-	key := keyOf(code, id)
+// Count records one give-back of job with code. It calls emit for the counts of
+// windows that ended, and for this give-back when it opens a window. When emit
+// reports a failed append for this give-back, Count gives the write back, so
+// the next entry of the key carries its count.
+func (c *Counter) Count(code, job string, emit func(code, job string, count int) bool) {
+	key := denylimit.Key{Principal: job, Action: kind, Kind: kind, Scope: code}
 	d := c.limiter.Allow(key)
 
-	out := job.GiveBackDecision{
-		Write:    d.Write,
-		Count:    d.Suppressed + 1,
-		Overflow: d.Overflow,
-		Earlier:  make([]job.GiveBackCount, 0, len(d.Flush)),
-		Release:  func() { c.limiter.Release(key, d) },
-	}
-
 	for _, p := range d.Flush {
-		out.Earlier = append(out.Earlier, countOf(p))
+		emitPending(p, emit)
 	}
 
-	return out
+	if !d.Write {
+		return
+	}
+
+	entryCode, entryJob := code, job
+	if d.Overflow {
+		entryCode, entryJob = overflowCode, ""
+	}
+
+	if !emit(entryCode, entryJob, d.Suppressed+1) {
+		c.limiter.Release(key, d)
+	}
 }
 
-// Drain implements job.GiveBackCounter.
-func (c *Counter) Drain() []job.GiveBackCount {
-	pending := c.limiter.Drain()
-	out := make([]job.GiveBackCount, 0, len(pending))
-
-	for _, p := range pending {
-		out = append(out, countOf(p))
+// Drain calls emit for each count that no entry carries yet, and clears them.
+func (c *Counter) Drain(emit func(code, job string, count int) bool) {
+	for _, p := range c.limiter.Drain() {
+		emitPending(p, emit)
 	}
-
-	return out
 }

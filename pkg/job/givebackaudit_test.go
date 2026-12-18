@@ -112,7 +112,7 @@ func (g failingGates) Enforced(context.Context, identity.Object) ([]job.Enforced
 	return nil, g.err
 }
 
-// serverAudit is a ServerDenialAuditor that keeps the entries it gets. It
+// serverAudit is an audit.ServerStore that keeps the entries it gets. It
 // fails the first failures appends.
 type serverAudit struct {
 	mu       sync.Mutex
@@ -120,7 +120,7 @@ type serverAudit struct {
 	failures int
 }
 
-// AppendServer implements job.ServerDenialAuditor.
+// AppendServer implements audit.ServerStore.
 func (a *serverAudit) AppendServer(_ context.Context, e audit.Entry) (audit.Entry, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -282,8 +282,10 @@ func newGiveBackClaimer(
 	jobs, namespaces, gates := tc.build(unit, held)
 	ops := &giveBackOps{Store: nil, mu: sync.Mutex{}, gives: 0, next: ""}
 
+	ctr := claimdenial.New(clock.now)
+
 	return job.NewClaimer(jobs, ops, namespaces, gates,
-		job.WithClaimerClock(clock.now), job.WithGiveBackAudit(a, claimdenial.New(clock.now))), ops
+		job.WithClaimerClock(clock.now), job.WithGiveBackAudit(a, ctr.Count, ctr.Drain)), ops
 }
 
 // pollGiveBacks polls n times and checks that each poll returns the error of
@@ -431,7 +433,7 @@ func TestGiveBackWithoutAuditorStillGivesBack(t *testing.T) {
 			unit, held := claimerUnit(t)
 			jobs, namespaces, gates := tc.build(unit, held)
 			ops := &giveBackOps{Store: nil, mu: sync.Mutex{}, gives: 0, next: ""}
-			c := job.NewClaimer(jobs, ops, namespaces, gates, job.WithGiveBackAudit(nil, nil))
+			c := job.NewClaimer(jobs, ops, namespaces, gates, job.WithGiveBackAudit(nil, nil, nil))
 
 			if err := pollOnce(t, c); !tc.matches(err) || ops.given() != 1 {
 				t.Fatalf("Claim = %v after %d give-backs, want %v after 1", err, ops.given(), tc.cause)
@@ -495,7 +497,8 @@ func TestGiveBackEntryPassesTheStore(t *testing.T) {
 	unit, held := claimerUnit(t)
 	jobs, namespaces, gates := tc.build(unit, held)
 	ops := &giveBackOps{Store: nil, mu: sync.Mutex{}, gives: 0, next: ""}
-	c := job.NewClaimer(jobs, ops, namespaces, gates, job.WithGiveBackAudit(st, claimdenial.New(nil)))
+	ctr := claimdenial.New(nil)
+	c := job.NewClaimer(jobs, ops, namespaces, gates, job.WithGiveBackAudit(st, ctr.Count, ctr.Drain))
 
 	pollGiveBacks(t, tc, c, 3)
 	c.FlushGiveBackAudit(t.Context())

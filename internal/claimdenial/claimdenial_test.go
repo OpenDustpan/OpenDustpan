@@ -5,13 +5,37 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/claimdenial"
-	"opendustpan.org/opendustpan/pkg/job"
 )
 
-func at() func() time.Time {
+// emitted is one entry that the counter asked to write.
+type emitted struct {
+	code  string
+	job   string
+	count int
+}
+
+// sink collects the entries. It fails the first fails appends.
+type sink struct {
+	got   []emitted
+	fails int
+}
+
+func (s *sink) emit(code, job string, count int) bool {
+	if s.fails > 0 {
+		s.fails--
+
+		return false
+	}
+
+	s.got = append(s.got, emitted{code: code, job: job, count: count})
+
+	return true
+}
+
+func clock() (func() time.Time, func(time.Duration)) {
 	now := time.Date(2031, time.March, 4, 5, 6, 7, 0, time.UTC)
 
-	return func() time.Time { return now }
+	return func() time.Time { return now }, func(d time.Duration) { now = now.Add(d) }
 }
 
 // TestFirstGiveBackWritesAndTheRestCount proves that the first give-back of a
@@ -20,63 +44,70 @@ func at() func() time.Time {
 func TestFirstGiveBackWritesAndTheRestCount(t *testing.T) {
 	t.Parallel()
 
-	c := claimdenial.New(at())
+	now, _ := clock()
+	c, s := claimdenial.New(now), &sink{got: nil, fails: 0}
 
-	if d := c.Count("job-unread", "job-1"); !d.Write || d.Count != 1 {
-		t.Fatalf("first = %+v, want a write with count 1", d)
+	c.Count("job-unread", "job-1", s.emit)
+	c.Count("job-unread", "job-1", s.emit)
+	c.Count("fence-unread", "job-1", s.emit)
+	c.Count("job-unread", "job-2", s.emit)
+
+	want := []emitted{
+		{code: "job-unread", job: "job-1", count: 1},
+		{code: "fence-unread", job: "job-1", count: 1},
+		{code: "job-unread", job: "job-2", count: 1},
+	}
+	if len(s.got) != len(want) {
+		t.Fatalf("entries = %+v, want %+v", s.got, want)
 	}
 
-	if d := c.Count("job-unread", "job-1"); d.Write {
-		t.Fatalf("second give-back in the window wrote an entry: %+v", d)
-	}
-
-	for _, other := range []struct {
-		code string
-		id   job.ID
-	}{{"fence-unread", "job-1"}, {"job-unread", "job-2"}} {
-		if d := c.Count(other.code, other.id); !d.Write {
-			t.Fatalf("%v shares the key of another give-back: %+v", other, d)
+	for i := range want {
+		if s.got[i] != want[i] {
+			t.Fatalf("entry %d = %+v, want %+v", i, s.got[i], want[i])
 		}
 	}
 
-	pending := c.Drain()
-	if len(pending) != 1 || pending[0].Count != 1 || pending[0].Code != "job-unread" || pending[0].Job != "job-1" {
-		t.Fatalf("drain = %+v, want one count of 1 for job-unread of job-1", pending)
+	drained := &sink{got: nil, fails: 0}
+	c.Drain(drained.emit)
+
+	if len(drained.got) != 1 || drained.got[0] != (emitted{code: "job-unread", job: "job-1", count: 1}) {
+		t.Fatalf("drain = %+v, want one count of 1 for job-unread of job-1", drained.got)
 	}
 }
 
-// TestReleaseGivesTheWriteBack proves that a released write goes to the next
-// give-back together with the count of the released one.
-func TestReleaseGivesTheWriteBack(t *testing.T) {
+// TestFailedAppendGivesTheWriteBack proves that a failed append goes to the next
+// give-back together with the count of the failed one.
+func TestFailedAppendGivesTheWriteBack(t *testing.T) {
 	t.Parallel()
 
-	c := claimdenial.New(at())
+	now, _ := clock()
+	c, s := claimdenial.New(now), &sink{got: nil, fails: 1}
 
-	first := c.Count("gates-unread", "job-1")
-	first.Release()
+	c.Count("gates-unread", "job-1", s.emit)
+	c.Count("gates-unread", "job-1", s.emit)
 
-	d := c.Count("gates-unread", "job-1")
-	if !d.Write || d.Count != 2 {
-		t.Fatalf("after release = %+v, want a write with count 2", d)
+	if len(s.got) != 1 || s.got[0].count != 2 {
+		t.Fatalf("entries = %+v, want one entry with count 2", s.got)
 	}
 }
 
 // TestEndedWindowCountsGoOut proves that the count of a window that ended goes
-// out as an earlier count with the next give-back of any job.
+// out with the next give-back of any job.
 func TestEndedWindowCountsGoOut(t *testing.T) {
 	t.Parallel()
 
-	now := at()()
-	c := claimdenial.New(func() time.Time { return now })
+	now, advance := clock()
+	c, s := claimdenial.New(now), &sink{got: nil, fails: 0}
 
-	c.Count("job-unread", "job-1")
-	c.Count("job-unread", "job-1")
-	c.Count("job-unread", "job-1")
+	for range 3 {
+		c.Count("job-unread", "job-1", s.emit)
+	}
 
-	now = now.Add(2 * time.Minute)
+	advance(2 * time.Minute)
+	c.Count("job-unread", "job-2", s.emit)
 
-	d := c.Count("job-unread", "job-2")
-	if len(d.Earlier) != 1 || d.Earlier[0].Count != 2 || d.Earlier[0].Job != "job-1" {
-		t.Fatalf("earlier = %+v, want one count of 2 for job-1", d.Earlier)
+	// The entry of job-1 (1), then the count of its window (2), then job-2 (1).
+	if len(s.got) != 3 || s.got[1] != (emitted{code: "job-unread", job: "job-1", count: 2}) {
+		t.Fatalf("entries = %+v, want the count 2 of job-1 as the second entry", s.got)
 	}
 }
