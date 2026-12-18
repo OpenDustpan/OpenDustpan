@@ -144,7 +144,7 @@ type runnerStores interface {
 	runner.PoolStore
 	runner.MemberStore
 	runner.SessionStore
-	runner.HandoffTokenChecker
+	handoffTokenChecker
 }
 
 // stores are the ports of one SQL store that the tests use.
@@ -821,7 +821,7 @@ func loggerOf(opts serveOptions) *slog.Logger {
 func forwardHandoffCheck(
 	ctx context.Context, s runner.SessionStore, sum string, kind runner.SessionKind, now time.Time,
 ) error {
-	checker, ok := s.(runner.HandoffTokenChecker)
+	checker, ok := s.(handoffTokenChecker)
 	if !ok {
 		return errNoHandoffCheck
 	}
@@ -834,3 +834,9 @@ func forwardHandoffCheck(
 }
 
 var errNoHandoffCheck = errors.New("the session store has no handoff token check")
+
+// handoffTokenChecker is the check of a handoff token that the session stores
+// implement next to runner.SessionStore.
+type handoffTokenChecker interface {
+	CheckHandoffToken(ctx context.Context, sum string, kind runner.SessionKind, now time.Time) error
+}

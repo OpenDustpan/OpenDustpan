@@ -248,21 +248,6 @@ type SessionStore interface {
 	UseNonce(ctx context.Context, subject, nonce string, expires, now time.Time) error
 }
 
-// HandoffTokenChecker is the read-only check of a handoff token. The store
-// of the sessions implements it next to SessionStore, and the protocol adapter
-// needs both.
-type HandoffTokenChecker interface {
-	// CheckHandoffToken reports whether OpenSession would accept the handoff
-	// token whose secret has the hash sha256, for a session of the given
-	// kind, at now. It changes nothing and stores no nonce. It returns nil
-	// for a token that may open a session, and the errors of OpenSession
-	// for any other: ErrNotFound for an unknown hash and for a token of
-	// another kind, ErrTokenUsed and ErrTokenExpired, and ErrClaimLost. The
-	// protocol adapter calls it before UseNonce, so that only a token that is
-	// live keeps a nonce row.
-	CheckHandoffToken(ctx context.Context, sha256 string, kind SessionKind, now time.Time) error
-}
-
 // ConditionalNonceStore extends SessionStore for poll admission. UseNonceIf
 // checks replay before calling allow once. A replay returns ErrReplay without
 // calling allow. A false result returns ErrLimit and stores no nonce.

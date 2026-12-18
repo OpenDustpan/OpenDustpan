@@ -160,7 +160,7 @@ type Handler struct {
 	handoffs   runner.SessionStore
 	// handoffCheck is the read-only check of a handoff token. It is the same
 	// store as handoffs: validate refuses a Handoffs store that lacks it.
-	handoffCheck runner.HandoffTokenChecker
+	handoffCheck handoffTokenChecker
 	claimer      job.Claimer
 	sweeps       runner.SweepClaimer
 	operations   durable.Store
@@ -209,10 +209,26 @@ func (cfg Config) handlerClock() func() time.Time {
 	return func() time.Time { return clock().UTC().Truncate(time.Millisecond) }
 }
 
+// handoffTokenChecker is the read-only check of a handoff token. The session
+// stores implement it next to runner.SessionStore, and the exchange needs both.
+// The handler defines the interface, not the runner package, because the SDK
+// surface of the runner package holds no new type for it.
+type handoffTokenChecker interface {
+	// CheckHandoffToken reports whether OpenSession would accept the handoff
+	// token whose secret has the hash sha256, for a session of the given
+	// kind, at now. It changes nothing and stores no nonce. It returns nil
+	// for a token that may open a session, and the errors of OpenSession
+	// for any other: ErrNotFound for an unknown hash and for a token of
+	// another kind, ErrTokenUsed and ErrTokenExpired, and ErrClaimLost. The
+	// handler calls it before UseNonce, so that only a token that is live
+	// keeps a nonce row.
+	CheckHandoffToken(ctx context.Context, sha256 string, kind runner.SessionKind, now time.Time) error
+}
+
 // hasHandoffCheck reports whether s is a session store that implements the
 // handoff token check.
 func hasHandoffCheck(s runner.SessionStore) bool {
-	_, ok := s.(runner.HandoffTokenChecker)
+	_, ok := s.(handoffTokenChecker)
 
 	return ok
 }
@@ -320,7 +336,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 	}
 
 	// Defense in depth: validate refuses a store without the check too.
-	check, ok := cfg.Handoffs.(runner.HandoffTokenChecker)
+	check, ok := cfg.Handoffs.(handoffTokenChecker)
 	if !ok {
 		return nil, fmt.Errorf("%w: handoff token check", ErrMissingDependency)
 	}

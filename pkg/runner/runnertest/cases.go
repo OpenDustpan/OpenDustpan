@@ -2,6 +2,7 @@ package runnertest
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -547,6 +548,12 @@ func testHandoffTokenSingleUse(t *testing.T, h Harness) {
 	wantErr(t, "OpenSession with an unknown token", err, runner.ErrNotFound)
 }
 
+// handoffTokenChecker is the check of a handoff token that the session stores
+// implement next to runner.SessionStore.
+type handoffTokenChecker interface {
+	CheckHandoffToken(ctx context.Context, sha256 string, kind runner.SessionKind, now time.Time) error
+}
+
 // testCheckHandoffToken checks that CheckHandoffToken gives the answer that
 // OpenSession would give, and changes nothing: a live token passes any number
 // of checks and still opens one session, a token of the other kind or an
@@ -558,9 +565,9 @@ func testCheckHandoffToken(t *testing.T, h Harness) {
 	l := handoffSetUp(t, h)
 	sum := hash(l.secret)
 
-	checker, ok := h.Sessions.(runner.HandoffTokenChecker)
+	checker, ok := h.Sessions.(handoffTokenChecker)
 	if !ok {
-		t.Fatal("the session store does not implement runner.HandoffTokenChecker")
+		t.Fatal("the session store has no CheckHandoffToken")
 	}
 
 	for range 2 {
