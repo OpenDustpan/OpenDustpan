@@ -265,6 +265,16 @@ func TestRouteReadsTheUnitByID(t *testing.T) {
 		t.Fatalf("Route with no ports = %v, want ErrInvalid", err)
 	}
 
+	// Removal test of the nil check of Route: a filter that reads no unit
+	// never reaches the inner check of the unit read.
+	typesOnly := sub("sub-3")
+	typesOnly.Filter = notify.Filter{Types: []string{"job.*"}, Objects: nil, Tools: nil, MinSeverity: 0}
+
+	_, err = notify.Route(t.Context(), unitNote(), []notify.Subscription{typesOnly}, nil, discardDenial)
+	if !errors.Is(err, notify.ErrInvalid) {
+		t.Fatalf("Route of a type filter with no ports = %v, want ErrInvalid", err)
+	}
+
 	failing := unitPorts{reader: alice, units: nil, err: errStore, reads: &reads}
 
 	_, err = notify.Route(t.Context(), unitNote(), subs, failing, discardDenial)
