@@ -1125,6 +1125,9 @@
             "format": "int64",
             "type": "integer"
           },
+          "consoleSignIn": {
+            "$ref": "#/components/schemas/ConsoleSignInBody"
+          },
           "installationKind": {
             "type": "string"
           },
@@ -1232,6 +1235,21 @@
         "required": [
           "planBinding",
           "verdict"
+        ],
+        "type": "object"
+      },
+      "ConsoleSignInBody": {
+        "properties": {
+          "condition": {
+            "type": "string"
+          },
+          "configured": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "condition",
+          "configured"
         ],
         "type": "object"
       },
@@ -2992,11 +3010,14 @@
           "local-user.outside-reach",
           "local-user.own-account",
           "local-user.password-sign-in-off",
+          "local-user.public-url-not-usable",
           "local-user.public-url-required",
           "local-user.reason-required",
           "local-user.second-factor-required",
           "local-user.session-ended",
           "local-user.sign-in-failed",
+          "local-user.store-keeps-no-providers",
+          "local-user.store-keeps-no-sessions",
           "local-user.unavailable",
           "lock.already-locked",
           "lock.bulk-size",

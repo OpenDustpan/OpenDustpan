@@ -8125,10 +8125,13 @@ var pkg/localuser.ErrPasswordLettersAndDigits error
 var pkg/localuser.ErrPasswordSignInOff error
 var pkg/localuser.ErrPasswordTooLong error
 var pkg/localuser.ErrPasswordTooShort error
+var pkg/localuser.ErrPublicURLNotUsable error
 var pkg/localuser.ErrPublicURLRequired error
 var pkg/localuser.ErrReasonRequired error
 var pkg/localuser.ErrSecondFactorRequired error
 var pkg/localuser.ErrSignInFailed error
+var pkg/localuser.ErrStoreKeepsNoProviders error
+var pkg/localuser.ErrStoreKeepsNoSessions error
 var pkg/localuser.ErrUnavailable error
 var pkg/localuser.ErrWrongPassword error
 var pkg/logsink.ErrClosed error

@@ -16,6 +16,7 @@ import (
 
 	apiserver "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/internal/api/stategate"
+	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/forgelinksvc"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
@@ -150,9 +151,9 @@ type accessFixtureParts struct {
 	ports    accessPorts
 	now      func() time.Time
 	logger   *slog.Logger
-	// noSignIn builds the handler with no console sign-in, as a server with
-	// no public URL does.
-	noSignIn bool
+	// noSignIn builds the handler with no console sign-in for this cause.
+	// Empty builds the console sign-in.
+	noSignIn consolesignin.Condition
 	// getGrantErr is the error of each read of a grant by the access service.
 	// With nil, the read goes to the store.
 	getGrantErr error
@@ -184,7 +185,7 @@ func newAccessFixturePorts(t *testing.T, ports accessPorts) accessFixture {
 	return newAccessFixtureAll(t, accessFixtureParts{
 		entries: func(st *sqlite.Store) auditStore { return st }, passkeys: nil, tweak: nil,
 		links: noGitHostLinks, ports: ports, now: nil, logger: nil,
-		noSignIn: false, getGrantErr: nil, afterRevoke: nil, tokenList: nil, principalReadFails: "",
+		noSignIn: "", getGrantErr: nil, afterRevoke: nil, tokenList: nil, principalReadFails: "",
 		groupCountFails:  false,
 		beforeTokenWrite: nil,
 	})
@@ -202,7 +203,7 @@ func newAccessFixtureSignIn(
 	return newAccessFixtureAll(t, accessFixtureParts{
 		entries: entries, passkeys: passkeys, tweak: tweak, links: noGitHostLinks,
 		ports: accessPorts{collections: nil, settings: nil, authzSettings: nil}, now: nil, logger: nil,
-		noSignIn: false, getGrantErr: nil, afterRevoke: nil, tokenList: nil, principalReadFails: "",
+		noSignIn: "", getGrantErr: nil, afterRevoke: nil, tokenList: nil, principalReadFails: "",
 		groupCountFails:  false,
 		beforeTokenWrite: nil,
 	})
@@ -227,7 +228,7 @@ func newAccessFixtureLinks(
 	return newAccessFixtureAll(t, accessFixtureParts{
 		entries: entries, passkeys: nil, tweak: nil, links: links,
 		ports: accessPorts{collections: nil, settings: nil, authzSettings: nil}, now: nil, logger: nil,
-		noSignIn: false, getGrantErr: nil, afterRevoke: nil, tokenList: nil, principalReadFails: "",
+		noSignIn: "", getGrantErr: nil, afterRevoke: nil, tokenList: nil, principalReadFails: "",
 		groupCountFails:  false,
 		beforeTokenWrite: nil,
 	})
@@ -244,7 +245,7 @@ func newAccessFixtureClock(
 	return newAccessFixtureAll(t, accessFixtureParts{
 		entries: entries, passkeys: nil, tweak: nil, links: noGitHostLinks,
 		ports: accessPorts{collections: nil, settings: nil, authzSettings: nil}, now: now, logger: logger,
-		noSignIn: false, getGrantErr: nil, afterRevoke: nil, tokenList: nil, principalReadFails: "",
+		noSignIn: "", getGrantErr: nil, afterRevoke: nil, tokenList: nil, principalReadFails: "",
 		groupCountFails:  false,
 		beforeTokenWrite: nil,
 	})
@@ -451,6 +452,7 @@ func newAccessFixtureAll(t *testing.T, parts accessFixtureParts) accessFixture {
 		SessionPolicy:      nil,
 		SessionKeys:        nil,
 		SignIn:             consoleOf(parts, signIn),
+		ConsoleSignIn:      conditionOf(parts),
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
 		Instances:          nil,
@@ -1525,11 +1527,20 @@ func TestEscalationRefusalIsAudited(t *testing.T) {
 // consoleOf returns the console sign-in of the fixture, or nil for a fixture
 // of a server with no public URL.
 func consoleOf(parts accessFixtureParts, in *apiserver.SignIn) *apiserver.SignIn {
-	if parts.noSignIn {
+	if parts.noSignIn != "" {
 		return nil
 	}
 
 	return in
+}
+
+// conditionOf returns the console sign-in condition of the fixture.
+func conditionOf(parts accessFixtureParts) consolesignin.Condition {
+	if parts.noSignIn != "" {
+		return parts.noSignIn
+	}
+
+	return consolesignin.Stored
 }
 
 // readFailStore is the store of the access service. A non-nil err fails each

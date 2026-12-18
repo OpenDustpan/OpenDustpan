@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/consolesignin"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/localusersvc"
 	"opendustpan.org/opendustpan/internal/mfasvc"
@@ -362,4 +363,9 @@ func RefineRestoreStartErrorForTest(ctx context.Context, h *Handler, err error) 
 // check of the entry alone.
 func AuditRefusedRestoreForTest(r *http.Request, h *Handler, p identity.Principal, backupID string, err error) {
 	h.auditRefusedRestore(r, p, backupID, err)
+}
+
+// CheckConsoleSignInForTest is checkConsoleSignIn.
+func CheckConsoleSignInForTest(signIn *SignIn, c consolesignin.Condition) error {
+	return checkConsoleSignIn(signIn, c)
 }
