@@ -3,6 +3,7 @@ package principaltest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
@@ -406,6 +408,11 @@ type GroupClaimsFixture struct {
 	// WithProtected returns an applier over the same store that uses the
 	// given protected-groups check.
 	WithProtected func(fn func(ctx context.Context, ids []string) (map[string]bool, error)) principal.GroupClaimApplier
+	// WithCover returns an applier over the same store that uses the given
+	// cover check for each add, and treats no group as protected.
+	WithCover func(
+		cover func(ctx context.Context, caller identity.Principal, groupID string) principal.MemberCheck,
+	) principal.GroupClaimApplier
 	// MakeTempAdmin makes the principal a temporary administrator.
 	MakeTempAdmin func(t *testing.T, principalID string)
 	// GrantSiteAdministrator gives the subject the site-administrator role on
@@ -464,6 +471,8 @@ func RunGroupClaims(t *testing.T, fixture func(t *testing.T) GroupClaimsFixture)
 		{"AProtectedCheckWithNoAnswerRefusesTheAdd", "", testProtectedCheckMissingAnswerRefusesAdd},
 		{"AMissingProtectedCheckRefusesTheAdd", "", testNoProtectedCheckRefusesAdd},
 		{"AProtectedGroupThatTrustsTheIdentityProviderAcceptsTheAdd", skipTrustedData, nil},
+		{"ACoverCheckThatRefusesKeepsTheMemberOut", "", testCoverRefusalKeepsMemberOut},
+		{"TheCoverCheckRunsAsTheMemberInTheWriteTransaction", "", testCoverRunsAsMemberInTx},
 		{"AGroupClosedToTheIdentityProviderRefusesTheAdd", "", testClosedGroupRefusesAdd},
 		{"AGroupClosedToTheIdentityProviderRefusesTheAddForSCIM", "", testClosedGroupRefusesAddSCIM},
 		{"AGroupClosedToTheIdentityProviderRefusesTheAddForLDAP", "", testClosedGroupRefusesAddLDAP},
@@ -1553,5 +1562,133 @@ func testRefusedAddAuditFailureKeepsLocalSource(t *testing.T, fx GroupClaimsFixt
 	m, ok := memberOf(t, fx.Store, "grp-eng")
 	if !ok || m.Source != principal.MembershipSourceLocal {
 		t.Fatalf("membership = %+v (found %v), want local membership kept on audit failure", m, ok)
+	}
+}
+
+// errCoverRefused is the refusal of the hostile cover check.
+var errCoverRefused = errors.New("hostile cover check refuses")
+
+// testCoverRefusalKeepsMemberOut proves the cover rule of the store alone:
+// a cover check that refuses keeps the person out of the group, and the
+// refusal is in the audit log with the outcome denied.
+func testCoverRefusalKeepsMemberOut(t *testing.T, fx GroupClaimsFixture) {
+	t.Helper()
+	claimsWorld(t, fx)
+	n := len(auditEntries(t, fx.Store))
+
+	refuse := func(context.Context, identity.Principal, string) principal.MemberCheck {
+		return func(context.Context, principal.GroupReads) error { return errCoverRefused }
+	}
+
+	res, err := fx.WithCover(refuse).ApplyGroupClaims(t.Context(), entry(), claims("eng-team"))
+	if err != nil {
+		t.Fatalf("ApplyGroupClaims: %v", err)
+	}
+
+	if !slices.Equal(res.Refused, []string{"grp-eng"}) || len(res.Added) != 0 {
+		t.Fatalf("result = %+v, want refused grp-eng", res)
+	}
+
+	if _, ok := memberOf(t, fx.Store, "grp-eng"); ok {
+		t.Fatal("a cover check that refuses added the membership in grp-eng")
+	}
+
+	got := entriesAfter(t, fx.Store, n)
+	if len(got) != 1 || got[0].Outcome != audit.OutcomeDenied {
+		t.Fatalf("entries = %+v, want one denied refusal", got)
+	}
+
+	if !hasReason(got[0].Changes, "the member does not cover the reach of the group") {
+		t.Fatalf("changes = %+v, want the cover reason", got[0].Changes)
+	}
+}
+
+// errNoSubjectReads is the failure of a cover check whose reads read no
+// subjects.
+var errNoSubjectReads = errors.New("the reads of the check read no subjects")
+
+// coverCall is what one run of the recording cover check saw.
+type coverCall struct {
+	group  string
+	caller identity.Principal
+	groups []string
+	err    error
+}
+
+// recordingCover returns a cover check that records, for each run, the
+// caller and the groups of the caller that the reads of the check see.
+func recordingCover(calls *[]coverCall) func(context.Context, identity.Principal, string) principal.MemberCheck {
+	return func(_ context.Context, caller identity.Principal, groupID string) principal.MemberCheck {
+		return func(ctx context.Context, r principal.GroupReads) error {
+			c := coverCall{group: groupID, caller: caller, groups: nil, err: nil}
+			c.groups, c.err = groupsSeen(ctx, r, caller.Subject)
+			*calls = append(*calls, c)
+
+			return c.err
+		}
+	}
+}
+
+// groupsSeen returns the groups of the subject that the reads r see.
+func groupsSeen(ctx context.Context, r principal.GroupReads, subject string) ([]string, error) {
+	reads, ok := r.(access.Callers)
+	if !ok {
+		return nil, errNoSubjectReads
+	}
+
+	subjects, err := reads.SubjectsOf(ctx, subject)
+	if err != nil {
+		return nil, fmt.Errorf("read the subjects of %s: %w", subject, err)
+	}
+
+	var groups []string
+
+	for _, sub := range subjects {
+		if sub.Kind == access.SubjectGroup {
+			groups = append(groups, sub.ID)
+		}
+	}
+
+	return groups, nil
+}
+
+// testCoverRunsAsMemberInTx proves that the store runs the cover check as
+// the person of the claims, with reads of the write transaction: the check
+// of the second add sees the first add of the same call, which no other
+// connection can see before the commit.
+func testCoverRunsAsMemberInTx(t *testing.T, fx GroupClaimsFixture) {
+	t.Helper()
+	claimsWorld(t, fx)
+
+	var calls []coverCall
+
+	res, err := fx.WithCover(recordingCover(&calls)).
+		ApplyGroupClaims(t.Context(), entry(), claims("eng-team", "ops-team"))
+	if err != nil {
+		t.Fatalf("ApplyGroupClaims: %v", err)
+	}
+
+	if len(res.Added) != 2 || len(calls) != 2 {
+		t.Fatalf("result = %+v, calls = %+v, want two adds and two checks", res, calls)
+	}
+
+	for i := range calls {
+		c := &calls[i]
+		if c.err != nil {
+			t.Fatalf("the check of %s failed: %v", c.group, c.err)
+		}
+
+		if c.caller.Subject != "alice" || c.caller.Admin || c.caller.Kind != identity.KindPerson {
+			t.Fatalf("the check of %s ran as %+v, want the person alice with no admin", c.group, c.caller)
+		}
+	}
+
+	if len(calls[0].groups) != 0 {
+		t.Fatalf("the first check saw the groups %v, want none", calls[0].groups)
+	}
+
+	if !slices.Equal(calls[1].groups, []string{calls[0].group}) {
+		t.Fatalf("the second check saw the groups %v, want %s from the same transaction",
+			calls[1].groups, calls[0].group)
 	}
 }

@@ -313,6 +313,15 @@ protected. A sign-in applies the group claims of the identity provider with
 this function. A claim for a protected group adds no membership. The server
 writes an audit entry with the action `group-claim:refuse-member` for it.
 
+A claim add also runs the cover check of a member add through the API. A group
+can hold `principal:manage-tokens` on a service principal of a namespace, and
+that group is not protected. The reach of the person that the claim adds must
+cover the reach of that service principal. If it does not, the claim adds no
+membership, and the audit entry `group-claim:refuse-member` has the reason
+`the member does not cover the reach of the group`. To let the person join,
+give the person the grants that the service holds, or add the member through
+`POST /api/server/groups/{id}/members` as a caller whose reach covers it.
+
 A read that can return secret material stays sensitive. A secret setting, for
 example the database URL or a credential, shows only whether it holds a value,
 never the value.

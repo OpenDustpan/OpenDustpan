@@ -170,14 +170,19 @@ func TestGroupClaimsConformance(t *testing.T) {
 		}
 
 		return principaltest.GroupClaimsFixture{
-			Applier: s.GroupClaimApplier(nil, notProtected),
+			Applier: s.GroupClaimApplier(nil, notProtected, allowCover),
 			Store:   s,
 			Mapping: groupMapperFixture(s, path),
 			WithMapper: func(m principal.GroupMapper) principal.GroupClaimApplier {
-				return s.GroupClaimApplier(m, notProtected)
+				return s.GroupClaimApplier(m, notProtected, allowCover)
 			},
 			WithProtected: func(fn func(ctx context.Context, ids []string) (map[string]bool, error)) principal.GroupClaimApplier {
-				return s.GroupClaimApplier(nil, fn)
+				return s.GroupClaimApplier(nil, fn, allowCover)
+			},
+			WithCover: func(
+				cover func(ctx context.Context, caller identity.Principal, groupID string) principal.MemberCheck,
+			) principal.GroupClaimApplier {
+				return s.GroupClaimApplier(nil, notProtected, cover)
 			},
 			MakeTempAdmin: func(t *testing.T, principalID string) {
 				t.Helper()
@@ -235,4 +240,10 @@ func TestGroupMappingStoreConformance(t *testing.T) {
 
 		return s
 	})
+}
+
+// allowCover is a cover check that allows each add. The tests that use it
+// cover other rules of the group claims, not the cover rule.
+func allowCover(context.Context, identity.Principal, string) principal.MemberCheck {
+	return func(context.Context, principal.GroupReads) error { return nil }
 }

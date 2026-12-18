@@ -375,11 +375,16 @@ type signInServiceInputs struct {
 	// reach is the reach config that the protected-group check reads. A reach
 	// config with a missing port makes every group protected.
 	reach access.ReachConfig
+	// cover gives the cover check of each add of a group claim sync. nil
+	// refuses each add.
+	cover groupclaims.CoverCheck
 }
 
 // groupClaimStore is the part of a store that gives the group claim applier.
 type groupClaimStore interface {
-	GroupClaimApplier(mapper principal.GroupMapper, protected groupclaims.ProtectedGroups) *groupclaims.Applier
+	GroupClaimApplier(
+		mapper principal.GroupMapper, protected groupclaims.ProtectedGroups, cover groupclaims.CoverCheck,
+	) *groupclaims.Applier
 }
 
 // protectedGroupsOf returns the protected-group check of a group claim sync.
@@ -395,8 +400,8 @@ func protectedGroupsOf(reach access.ReachConfig) groupclaims.ProtectedGroups {
 var errSignInStore = errors.New("the store cannot serve the sign-in service")
 
 // newSignInService builds the sign-in service of the console sign-in. Its
-// group applier is the one of the store. It applies the closed-group rule and
-// the protected-group rule. A store that gives no applier fails the build:
+// group applier is the one of the store. It applies the closed-group rule, the
+// protected-group rule and the cover rule. A store that gives no applier fails the build:
 // the sign-in never runs without one.
 func newSignInService(in signInServiceInputs) (*signinsvc.Service, error) {
 	records, ok := in.store.(principal.RecordStore)
@@ -414,7 +419,7 @@ func newSignInService(in signInServiceInputs) (*signinsvc.Service, error) {
 		return nil, fmt.Errorf("%w: it gives no group claim applier", errSignInStore)
 	}
 
-	applier := applierStore.GroupClaimApplier(nil, protectedGroupsOf(in.reach))
+	applier := applierStore.GroupClaimApplier(nil, protectedGroupsOf(in.reach), in.cover)
 	if applier == nil {
 		return nil, fmt.Errorf("%w: its group claim applier is nil", errSignInStore)
 	}

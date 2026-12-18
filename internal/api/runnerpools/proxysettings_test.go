@@ -39,6 +39,7 @@ type settingsEnv struct {
 	server  *httptest.Server
 	handler *runnerpools.Handler
 	pool    string
+	audit   *testAudit
 }
 
 // newSettingsEnv serves the management handler with the proxy session service
@@ -96,7 +97,7 @@ func newSettingsEnv(t *testing.T, authz identity.Authorizer) *settingsEnv {
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 
-	return &settingsEnv{t: t, server: srv, handler: h, pool: pool.ID}
+	return &settingsEnv{t: t, server: srv, handler: h, pool: pool.ID, audit: logAudit}
 }
 
 // settingsService builds the proxy session service over s.
@@ -414,8 +415,8 @@ func TestPoolProxySettingsRoutesEndpointChange(t *testing.T) {
 		{"other scheme", "http://upstream.example.com:3128", http.StatusOK, false},
 		{"other port", "https://upstream.example.com:3129", http.StatusOK, false},
 		{"default port instead of 3128", "https://upstream.example.com", http.StatusOK, false},
-		{"Unicode look-alike", "https://upstrеam.example.com:3128", http.StatusOK, false},
-		{"two trailing dots", "https://upstream.example.com..:3128", http.StatusOK, false},
+		{"Unicode look-alike", "https://upstrеam.example.com:3128", http.StatusBadRequest, true},
+		{"two trailing dots", "https://upstream.example.com..:3128", http.StatusBadRequest, true},
 		{"old host in the path", "https://evil.example.com/https://upstream.example.com:3128", http.StatusOK, false},
 		{"same host, other case", "HTTPS://UPSTREAM.EXAMPLE.COM:3128", http.StatusOK, true},
 		{"same host, trailing dot", "https://upstream.example.com.:3128", http.StatusOK, true},

@@ -19,9 +19,12 @@ These rules add to the rules in the root `AGENTS.md`. They do not replace them.
   `*pgxpool.Pool` outside a test. Put a fixed query in `queries.sql` instead.
 - The linter reads a call by the named type of its receiver. It cannot read a
   call on an anonymous interface, an anonymous struct or a type parameter: it
-  matches nothing for them. In a store package, never define such a type with
-  an SQL method (`Exec`, `Query`, `QueryRow` and the like). Use a named
-  interface, and a reviewer refuses the other forms.
+  matches nothing for them. `make semgrep` covers these forms with the rules
+  `store-no-raw-sql-call` (an `Exec`, `Query` or `QueryRow` call on any
+  receiver) and `store-no-anonymous-sql-type` (an anonymous interface with an
+  SQL method, or a struct that embeds a database handle). Both rules skip
+  `statement.go`, `unavailable.go`, `internal/db` and test files. In a store
+  package, use a named interface.
 
 ## Schema
 

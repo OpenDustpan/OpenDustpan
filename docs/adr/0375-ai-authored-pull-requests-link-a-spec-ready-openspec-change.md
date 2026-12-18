@@ -4,6 +4,7 @@ Status: accepted · 2026-11-08. Decided by the project owner
 
 Changed by:
 
+- ADR 423 changes decision 1: maintenance pull requests may give evidence instead of a change link.
 - ADR 421 extends decision 1: the author email `codex@openai.com` also marks
   a pull request as AI-authored.
 

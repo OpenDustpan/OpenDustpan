@@ -31,7 +31,9 @@ type nilApplierStore struct {
 }
 
 // GroupClaimApplier returns a nil applier.
-func (nilApplierStore) GroupClaimApplier(principal.GroupMapper, groupclaims.ProtectedGroups) *groupclaims.Applier {
+func (nilApplierStore) GroupClaimApplier(
+	principal.GroupMapper, groupclaims.ProtectedGroups, groupclaims.CoverCheck,
+) *groupclaims.Applier {
 	return nil
 }
 
@@ -70,7 +72,7 @@ func TestNewSignInServiceNeedsGroupApplier(t *testing.T) {
 
 			_, err := newSignInService(signInServiceInputs{
 				principals: nil, store: tc.store, sessions: nil, audit: nil,
-				logger: nil, onAuditFailure: nil, removals: nil, reach: emptyReach(),
+				logger: nil, onAuditFailure: nil, removals: nil, reach: emptyReach(), cover: nil,
 			})
 			if !errors.Is(err, errSignInStore) || !strings.Contains(err.Error(), tc.text) {
 				t.Fatalf("newSignInService = %v, want %v with %q", err, errSignInStore, tc.text)
@@ -94,7 +96,7 @@ func TestProtectedGroupsOfFailsClosed(t *testing.T) {
 
 	seedClaimWorld(t, st, at)
 
-	res, err := st.GroupClaimApplier(nil, protectedGroupsOf(emptyReach())).ApplyGroupClaims(
+	res, err := st.GroupClaimApplier(nil, protectedGroupsOf(emptyReach()), nil).ApplyGroupClaims(
 		t.Context(), storetest.ServerChange(at, "principal:prn-alice"),
 		principal.GroupClaims{
 			PrincipalID: "prn-alice", Source: principal.MembershipSourceClaim, SourceID: "oidc-1",

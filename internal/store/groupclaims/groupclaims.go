@@ -15,6 +15,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
 
@@ -29,13 +30,21 @@ type GroupInfo struct {
 type ProtectedGroups func(ctx context.Context, ids []string) (map[string]bool, error)
 
 // Target is the part of a principal record that decides whether an identity
-// provider may manage its groups.
+// provider may manage its groups. Subject is the subject of the principal: the
+// cover check of an add reads the reach of the principal by it.
 type Target struct {
+	Subject    string
 	Kind       principal.Kind
 	Namespace  string
 	BreakGlass bool
 	Disabled   bool
 }
+
+// CoverCheck returns the check that an add of the principal caller to the
+// group groupID runs in its write transaction: the reach of caller must cover
+// the reach of each delegation grant of the group. The access service gives
+// it (access.Service.GroupReachCheck). The check refuses with an error.
+type CoverCheck func(ctx context.Context, caller identity.Principal, groupID string) principal.MemberCheck
 
 // Reads is what the rules read about a principal.
 type Reads interface {
@@ -89,6 +98,11 @@ type Tx interface {
 	EndMember(ctx context.Context, groupID, principalID string, at time.Time) (bool, error)
 	// Append validates and appends one audit entry in the scope @server.
 	Append(ctx context.Context, e audit.Entry) error
+	// RunMemberCheck runs check with the reads of the transaction, the reads
+	// that a member add through the principal service gives to its check.
+	// They also implement the reach reads of the access package, so the
+	// cover check reads in the transaction.
+	RunMemberCheck(ctx context.Context, check principal.MemberCheck) error
 }
 
 // Runner runs the changes of one call in one transaction.
@@ -188,6 +202,7 @@ type Applier struct {
 	runner    Runner
 	mapper    principal.GroupMapper
 	protected ProtectedGroups
+	cover     CoverCheck
 }
 
 var _ principal.GroupClaimApplier = (*Applier)(nil)
@@ -195,24 +210,37 @@ var _ principal.GroupClaimApplier = (*Applier)(nil)
 // errProtectedUnavailable is the error of the default protected-groups check.
 var errProtectedUnavailable = errors.New("protected-groups check unavailable")
 
+// errCoverUnavailable is the error of the default cover check.
+var errCoverUnavailable = errors.New("cover check unavailable")
+
 // NewApplier returns an Applier that changes memberships with r and reads
 // the mapping with m. protected reports the groups that are protected. A nil
-// protected function treats every group as protected.
-func NewApplier(r Runner, m principal.GroupMapper, protected ProtectedGroups) *Applier {
+// protected function treats every group as protected. cover gives the cover
+// check of each add. A nil cover refuses each add.
+func NewApplier(r Runner, m principal.GroupMapper, protected ProtectedGroups, cover CoverCheck) *Applier {
 	if protected == nil {
 		protected = func(context.Context, []string) (map[string]bool, error) {
 			return nil, errProtectedUnavailable
 		}
 	}
 
-	return &Applier{runner: r, mapper: m, protected: protected}
+	if cover == nil {
+		cover = func(context.Context, identity.Principal, string) principal.MemberCheck {
+			return func(context.Context, principal.GroupReads) error { return errCoverUnavailable }
+		}
+	}
+
+	return &Applier{runner: r, mapper: m, protected: protected, cover: cover}
 }
 
 // ApplyGroupClaims implements principal.GroupClaimApplier. It applies the
-// closed-group rule and the protected-group rule for the sources scim, claim
-// and ldap. A closed group refuses the add. A protected group refuses the add.
-// The server derives "protected" from the reach of the group. An error of that
-// check counts as protected.
+// closed-group rule, the protected-group rule and the cover rule for the
+// sources scim, claim and ldap. A closed group refuses the add. A protected
+// group refuses the add. The server derives "protected" from the reach of the
+// group. An error of that check counts as protected. The cover rule refuses
+// an add when the reach of the member does not cover the reach of each
+// delegation grant of the group, as a member add through the API does. It runs
+// in the write transaction. An error of that check refuses the add too.
 func (a *Applier) ApplyGroupClaims(
 	ctx context.Context, e audit.Entry, c principal.GroupClaims,
 ) (principal.GroupClaimResult, error) {
@@ -247,11 +275,19 @@ func (a *Applier) ApplyGroupClaims(
 	plan := planGroups(values, mapped)
 	var res principal.GroupClaimResult
 
+	member, checks, err := a.coverChecks(ctx, c.PrincipalID, plan.groups)
+	if err != nil {
+		return none, err
+	}
+
 	err = a.runner.InTx(ctx, e, func(tx Tx) error {
 		protected, protectErr := a.protected(ctx, plan.groups)
-		r := &run{tx: tx, e: e, c: c, protected: protected, protectErr: protectErr, res: &principal.GroupClaimResult{
-			Added: nil, Removed: nil, Suspended: nil, Refused: nil, Unmapped: nil, NoMapping: false,
-		}}
+		r := &run{
+			tx: tx, e: e, c: c, protected: protected, protectErr: protectErr, member: member, checks: checks,
+			res: &principal.GroupClaimResult{
+				Added: nil, Removed: nil, Suspended: nil, Refused: nil, Unmapped: nil, NoMapping: false,
+			},
+		}
 
 		if applyErr := r.apply(ctx, plan); applyErr != nil {
 			return applyErr
@@ -268,6 +304,32 @@ func (a *Applier) ApplyGroupClaims(
 	return res, nil
 }
 
+// coverChecks reads the subject of the principal principalID and returns it
+// with the cover check of an add to each group of groups. The checks read the
+// installation setting before the transaction, as a member add through the API
+// does, and read the grants in the transaction.
+func (a *Applier) coverChecks(
+	ctx context.Context, principalID string, groups []string,
+) (string, map[string]principal.MemberCheck, error) {
+	t, err := a.runner.Principal(ctx, principalID)
+	if err != nil {
+		return "", nil, fmt.Errorf("read the principal: %w", err)
+	}
+
+	caller := identity.Principal{
+		Subject: t.Subject, DisplayName: t.Subject, Admin: false, TokenID: "", TokenExpiresAt: time.Time{},
+		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{}, Kind: identity.KindPerson,
+		Credential: "", JobID: "",
+	}
+
+	checks := make(map[string]principal.MemberCheck, len(groups))
+	for _, gid := range groups {
+		checks[gid] = a.cover(ctx, caller, gid)
+	}
+
+	return t.Subject, checks, nil
+}
+
 // noMapping fails closed for a source with no mapping: it joins no group,
 // changes no membership and writes one audit entry.
 func (a *Applier) noMapping(
@@ -278,7 +340,7 @@ func (a *Applier) noMapping(
 			return err
 		}
 
-		r := &run{tx: tx, e: e, c: c, protected: nil, protectErr: nil, res: nil}
+		r := &run{tx: tx, e: e, c: c, protected: nil, protectErr: nil, member: "", checks: nil, res: nil}
 
 		return tx.Append(ctx, r.entry(principal.AuditActionClaimNoMapping, audit.OutcomeDenied,
 			"principal:"+c.PrincipalID, change("valueCount", strconv.Itoa(len(values)))))
@@ -299,7 +361,12 @@ type run struct {
 	c          principal.GroupClaims
 	protected  map[string]bool
 	protectErr error
-	res        *principal.GroupClaimResult
+	// member is the subject of the principal that the cover checks read,
+	// before the transaction.
+	member string
+	// checks holds the cover check of an add to each planned group.
+	checks map[string]principal.MemberCheck
+	res    *principal.GroupClaimResult
 }
 
 // apply computes the adds and the removals and writes them with their audit
@@ -310,6 +377,19 @@ func (r *run) apply(ctx context.Context, plan groupPlan) error {
 	// never lets a disabled or special principal get a membership.
 	if err := checkTarget(ctx, r.tx, r.c.PrincipalID); err != nil {
 		return err
+	}
+
+	// The cover checks read the reach of the principal by the subject that
+	// was read before the transaction. A subject that changed since then
+	// would check another reach, so the call fails closed.
+	t, err := r.tx.Principal(ctx, r.c.PrincipalID)
+	if err != nil {
+		return fmt.Errorf("read the principal: %w", err)
+	}
+
+	if t.Subject != r.member {
+		return fmt.Errorf("%w: the subject of %s changed during the call", principal.ErrNotSignInTarget,
+			principal.Ref(r.c.PrincipalID))
 	}
 
 	current, err := r.tx.Memberships(ctx, r.c.PrincipalID)
@@ -367,6 +447,26 @@ func (r *run) protectionReason(gid string) string {
 	return ""
 }
 
+// coverReason returns the reason to refuse an add to the group gid when the
+// cover check refuses it, or an empty string. It fails closed: a group with no
+// check, and a check that fails, give a reason.
+//
+// Layer 4: authorization at the point of use, for the object. The check reads
+// the grants of the group in the transaction. It does not rely on the
+// protected-group rule, which refuses a different set of groups.
+func (r *run) coverReason(ctx context.Context, gid string) string {
+	check, ok := r.checks[gid]
+	if !ok || check == nil {
+		return "the member does not cover the reach of the group (no cover check)"
+	}
+
+	if err := r.tx.RunMemberCheck(ctx, check); err != nil {
+		return "the member does not cover the reach of the group"
+	}
+
+	return ""
+}
+
 // add adds the membership in gid, or refuses the group.
 func (r *run) add(ctx context.Context, gid string, held map[string]bool) error {
 	info, ok, err := r.tx.Group(ctx, gid)
@@ -394,6 +494,10 @@ func (r *run) add(ctx context.Context, gid string, held map[string]bool) error {
 	// keeps that membership and gets no second one.
 	if held[gid] {
 		return nil
+	}
+
+	if reason := r.coverReason(ctx, gid); reason != "" {
+		return r.refuse(ctx, gid, reason)
 	}
 
 	added, err := r.tx.AddMember(ctx, principal.Membership{
