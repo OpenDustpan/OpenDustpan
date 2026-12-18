@@ -1,15 +1,19 @@
 ## Structure
 
-The rule has one source: `localuser.SignInPath`. Its fields are unexported,
-and only `NewSignInPath` sets them. The zero value is the strictest rule (no
-identity provider of the configuration, no static value), so a caller that
-forgets the rule never allows more than the configured rule.
+The rule has one source: `signinpath.Rule` in `internal/signinpath`. Its
+fields are unexported, and only `signinpath.New` sets them. The zero value is
+the strictest rule (no identity provider of the configuration, no static
+value), and a nil guard gets the zero value, so a caller that forgets the
+rule never allows more than the configured rule.
 
-The settings package stays tool-neutral: it gets a generic `setting.Guard`
-that `setting.Change` calls in the transaction of the change. The guard of
-the rule asks the transaction for a `localuser.SignInPathReader`, and fails
-closed when the transaction is not one. Each store implements the reader on
-the queries of its transaction.
+The rule is a `setting.Guard`, a generic port of the tool-neutral settings
+package that `setting.Change` calls in the transaction of the change. The
+provider port, the provider admin and the restore take a `setting.Guard`
+too, so the public packages name no new type: the SDK check of `pkg/`
+refuses an exported type that no SDK root reaches. The guard asks the
+transaction for a `signinpath.Reader`, and fails closed when the
+transaction is not one. Each store implements the reader on the queries of
+its transaction. The sentinel errors stay in `pkg/localuser`.
 
 No structure removes the need for the check: the settings and the providers
 are two tables that two ports write. The check runs inside the transaction of
@@ -22,16 +26,16 @@ each write, and a mutation test proves each guard.
 var ErrNoSignInPath error          // refusal of the rule
 var ErrSignInPathUnavailable error // a read failed; fail closed
 
-type SignInPathReader interface {
+// internal/signinpath
+type Reader interface {
 	PasswordSignInStored(ctx context.Context) (value string, found bool, err error)
 	CountEnabledSignInProviders(ctx context.Context) (int64, error)
 }
-
-type SignInPath struct{ /* unexported */ }
-func NewSignInPath(configured bool, static *string) SignInPath
-func (p SignInPath) Check(ctx context.Context, r SignInPathReader) error // ErrNoSignInPath, ErrSignInPathUnavailable
-func (p SignInPath) StaticOff() bool
-func (p SignInPath) SettingGuard() setting.Guard
+type Rule struct{ /* unexported */ } // implements setting.Guard
+func New(configured bool, static *string) Rule
+func (r Rule) Check(ctx context.Context, rd Reader) error // ErrNoSignInPath, ErrSignInPathUnavailable
+func (r Rule) StaticOff() bool
+func CheckWrite(ctx context.Context, guard setting.Guard, rd Reader) error // nil guard: strictest rule
 
 // pkg/setting
 type Guard interface {
@@ -40,15 +44,15 @@ type Guard interface {
 ChangeInput.Guards []Guard
 func (s *Service) WithGuards(guards ...Guard) *Service
 
-// pkg/session (ProviderConfigStore): each method gets the rule as its last argument
-UpdateProviderConfig(ctx, p ProviderConfig, e audit.Entry, path localuser.SignInPath) error
-DisableProviderConfig(ctx, id string, version int64, updatedAt time.Time, e audit.Entry, path localuser.SignInPath) error
-DeleteProviderConfig(ctx, id string, e audit.Entry, path localuser.SignInPath) error
-ProviderAdminConfig.SignInPath localuser.SignInPath
+// pkg/session (ProviderConfigStore): each write that can remove a provider takes a guard
+UpdateProviderConfig(ctx, p ProviderConfig, e audit.Entry, guard setting.Guard) error
+DisableProviderConfig(ctx, p ProviderConfig, e audit.Entry, guard setting.Guard) error // p.ID, p.Version (stored+1), p.UpdatedAt
+DeleteProviderConfig(ctx, id string, e audit.Entry, guard setting.Guard) error
+ProviderAdminConfig.Guard setting.Guard
 
 // pkg/backup
-SwapDecision.SignInPath localuser.SignInPath // not recorded
-RestoreConfig.SignInPath localuser.SignInPath
+SwapDecision.Guard setting.Guard // not recorded
+RestoreConfig.Guard setting.Guard
 ```
 
 The swap returns an error that wraps `localuser.ErrNoSignInPath` and

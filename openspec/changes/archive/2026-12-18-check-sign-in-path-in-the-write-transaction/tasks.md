@@ -1,6 +1,6 @@
 ## 1. Check the rule in the write transaction
 
-- [x] 1.1 Add the rule `localuser.SignInPath` and its reader port, with the table of hostile cases. Test: `go test ./pkg/localuser/ -run 'TestSignInPathCheck|TestSettingGuard|TestSignInPathStaticOff'`.
+- [x] 1.1 Add the rule `signinpath.Rule` and its reader port, with the table of hostile cases. Test: `go test ./internal/signinpath/ -run 'TestSignInPathCheck|TestSettingGuard|TestSignInPathStaticOff|TestCheckWrite'`.
 - [x] 1.2 Add `setting.Guard`, call it in `setting.Change` before the write, and give the settings service of the server the guard of the rule. Removal test: `go test ./pkg/setting/ -run TestChangeRunsTheGuards`; conformance: `TestRestoreConformance/a_settings_change_applies_the_sign-in_path_rule_in_its_transaction` on SQLite and PostgreSQL.
 - [x] 1.3 Apply the rule in the transaction of the provider update that disables, the disable and the delete, on both dialects. Removal test and race: `TestRestoreConformance/a_disable,_an_update_and_a_delete_of_the_last_provider_apply_the_sign-in_path_rule` and `TestRestoreConformance/a_concurrent_settings_change_and_provider_disable_leave_a_sign-in_path`; the admin passes the rule: `go test ./pkg/session/ -run TestProviderAdminPassesTheSignInPath`.
 - [x] 1.4 Map a refusal of the store to 409 or 400 with `local-user.no-sign-in-path` and a denied entry. Test: `go test ./internal/api/server/ -run 'CheckedInTheTransaction|TestProviderLockoutError|TestSettingsErrorOfTheSignInPath'`.

@@ -41,8 +41,8 @@ User path and errors:
 
 ## Fix boundary
 
-1. One rule in `pkg/localuser` (`SignInPath`) with a reader port
-   (`SignInPathReader`). Each write applies it in its own transaction:
+1. One rule in `internal/signinpath` (`Rule`, a `setting.Guard`) with a
+   reader port (`Reader`). Each write applies it in its own transaction:
    - the settings change, as a `setting.Guard` that `setting.Change` calls
      after the checks of the edits and before the write;
    - the provider update that disables, the disable and the delete, in the
