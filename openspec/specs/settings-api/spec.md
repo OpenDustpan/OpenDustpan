@@ -143,7 +143,7 @@ The server SHALL apply the rule of a sign-in path in the database transaction of
 
 ### Requirement: Refuse a start with the password sign-in off and no identity provider
 
-The server SHALL NOT start when the static layer sets `signIn.localPassword.enabled` to `"false"`, the configuration sets no identity provider, and the store holds no enabled identity provider. The start error SHALL name the setting and the fix. The server SHALL write an audit entry with the outcome denied when it can, and the refusal SHALL NOT depend on that entry. When the server cannot read the providers, it SHALL NOT start.
+A server process that runs the api component SHALL NOT start when the static layer sets `signIn.localPassword.enabled` to `"false"`, the configuration sets no identity provider, and the store holds no enabled identity provider. The start error SHALL name the setting and the fix. The server SHALL write an audit entry with the outcome denied when it can, and the refusal SHALL NOT depend on that entry. When the server cannot read the providers, it SHALL NOT start.
 
 #### Scenario: Static false and no provider
 - **WHEN** the server starts with a static `"false"` and no identity provider
