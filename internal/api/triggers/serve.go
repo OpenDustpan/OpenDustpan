@@ -179,6 +179,7 @@ func (h *Handler) createTrigger(w http.ResponseWriter, r *http.Request, p identi
 	got, err := h.manager.Create(ctx, p, requestInfo(r), in)
 	if err != nil {
 		h.manageError(r, p, err)
+		h.recordLimitRefusal(r, p, t.obj, err)
 		h.writeError(ctx, w, err)
 
 		return
@@ -210,6 +211,7 @@ func (h *Handler) replaceTrigger(w http.ResponseWriter, r *http.Request, p ident
 	got, err := h.manager.Replace(ctx, p, requestInfo(r), t.trigger.ID, in)
 	if err != nil {
 		h.manageError(r, p, err)
+		h.recordLimitRefusal(r, p, t.obj, err)
 		h.writeError(ctx, w, err)
 
 		return
@@ -332,6 +334,25 @@ func (h *Handler) recordFireRefusal(r *http.Request, p identity.Principal, obj i
 
 	h.guard.Record(r.Context(), r, p, refusal.Denial{
 		Action: trigger.StartAction, Object: obj, Reason: answer.Code, ReasonWithin: nil, Window: 0,
+	})
+}
+
+// recordLimitRefusal writes the audit entry of a save that a trigger limit
+// refused. The entry names the effective limit, so an administrator can see
+// which limit stopped the save without a read of the settings.
+func (h *Handler) recordLimitRefusal(r *http.Request, p identity.Principal, obj identity.Object, err error) {
+	limitErr, ok := errors.AsType[*trigger.LimitError](err)
+	if !ok {
+		return
+	}
+
+	reason := fmt.Sprintf("trigger limit of the unit is %d", limitErr.Limit)
+	if limitErr.Followers {
+		reason = fmt.Sprintf("follower limit of the source is %d", limitErr.Limit)
+	}
+
+	h.guard.Record(r.Context(), r, p, refusal.Denial{
+		Action: trigger.SettingsAction, Object: obj, Reason: reason, ReasonWithin: nil, Window: 0,
 	})
 }
 

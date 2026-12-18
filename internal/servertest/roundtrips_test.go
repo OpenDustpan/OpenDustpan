@@ -1512,6 +1512,7 @@ func (h *rtHarness) runBackupAndRestoreWith(beforeRestore func() func()) backupR
 	out.restore = h.tracer.end()
 
 	finish()
+	checkSettingsStateBatch(h.t, out.restore)
 
 	return out
 }
@@ -1913,7 +1914,7 @@ func restoreModel() costModel {
 			breakGlassFloorTrips + breakGlassPasswordTrips + serverAuditLockTrips + checkpointSupersedesTrips +
 			droppedRunnerCredentialTrips + proxyRuleSetTrips + poolProxySettingsTrips + sharingRuleTrips + trustBundleTrips +
 			updateLeaseExpireTrips + swappedSettingTrips + settingChangeEntryTrips - eventReceiptTrips - profileOpenSessionTrips +
-			firstAdministratorTrips + claimTableTrips + housekeepingSeedTrips + agentConnectionTablesTrips +
+			firstAdministratorTrips + claimTableTrips + housekeepingSeedTrips + inheritedLockBatchTrips + agentConnectionTablesTrips +
 			redactionTablesTrips + stagedAgentRecordCheckTrips + replaySearchPathTrips +
 			totpStripClassTrips + mfaFactorStepTrips - mfaEmptiedTableTrips,
 		perTable:     7 + claimReadTrips,
@@ -1951,6 +1952,26 @@ const seedTables = 2
 // batchTransactionTrips is the number of statements of one batch transaction
 // of the load: begin, the bounds, the search path, the insert and the commit.
 const batchTransactionTrips = 5
+
+// The first start records the inherited IP allowlist lock, even when the
+// switch is unlocked. This gives settings_state its only row in this test.
+// The restore loads that row in one batch before the swap. A swap retry
+// repeats no part of the load.
+const inheritedLockBatchTrips = batchTransactionTrips
+
+func checkSettingsStateBatch(t *testing.T, trips []roundTrip) {
+	t.Helper()
+
+	batches := 0
+	for _, trip := range trips {
+		if trip.kind == "query" && strings.HasPrefix(trip.sql, `INSERT INTO "settings_state" `) {
+			batches++
+		}
+	}
+	if batches != 1 {
+		t.Errorf("restore inserted settings_state in %d batches, want 1", batches)
+	}
+}
 
 // loadBatchRows is the number of rows of one batch transaction of the load.
 // It is the same value as portableBatchRows of the store packages.

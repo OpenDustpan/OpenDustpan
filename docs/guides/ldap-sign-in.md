@@ -5,6 +5,8 @@ person at an LDAP directory, for example OpenLDAP or Active Directory. It
 gives each setting of an LDAP sign-in provider, the TLS rules, the choice
 of the subject, the lockout, and the groups.
 
+To try the commands on your machine, see [Start a local server for these guides](local-server.md).
+
 You set one LDAP provider in the configuration of the server: flags,
 environment variables or keys of the configuration file. The API cannot add
 or change an LDAP provider yet.
