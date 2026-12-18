@@ -4,6 +4,8 @@ This guide shows how to make, list, rotate and revoke access tokens. It covers
 the three kinds of token, the expiry and the inactivity rules, the warnings
 that a token gives before it expires, and the token policy of the installation.
 
+To try the commands on your machine, see [Start a local server for these guides](local-server.md).
+
 An access token is a secret string that a client sends as
 `Authorization: Bearer <token>`. A token acts as its principal, with every
 grant that the principal has. The server stores only a digest of the secret.

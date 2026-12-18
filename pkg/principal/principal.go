@@ -407,6 +407,13 @@ func ValidateSubject(s string) error {
 	return refuseNamespaceServiceSubject(s)
 }
 
+func refuseHousekeepingSubject(subject string) error {
+	if IsHousekeepingSubject(subject) {
+		return fmt.Errorf("%w: only the server can create a housekeeping principal", ErrReservedSubject)
+	}
+	return nil
+}
+
 // refuseNamespaceServiceSubject returns ErrReservedSubject for a subject that
 // starts with identity.NamespaceServicePrefix, in any case. Only the server
 // builds the namespace service principal, in its own process, and no record
@@ -435,6 +442,10 @@ func refuseBuiltinPrincipal(p Principal) error {
 // checkSubjectForm checks the form of a subject and that no bootstrap admin
 // token can use it. It does not check the prefix of the dev sign-in.
 func checkSubjectForm(s string) error {
+	if err := refuseHousekeepingSubject(s); err != nil {
+		return err
+	}
+
 	if !subjectPattern.MatchString(s) {
 		return fmt.Errorf("%w: subject %q: use 1 to 255 ASCII letters, digits and . _ @ + : / -, "+
 			"starting with a letter or a digit", ErrInvalid, s)
@@ -595,10 +606,16 @@ func validateText(field, s string, maxLen int) error {
 	return nil
 }
 
-// Validate reports whether p holds usable values. It does not check ID or
-// the times: the Service sets them. It returns ErrBreakGlassKind when a
+// Validate checks the ID of a built-in principal only. It does not check
+// the times. The service sets them. It returns ErrBreakGlassKind when a
 // principal that is not a person is marked as a break-glass account.
 func (p Principal) Validate() error {
+	// A stored principal can be a built-in record. Creation through the
+	// service and the store never accepts the source builtin.
+	if p.Source == SourceBuiltin && !IsBuiltinHousekeeping(p) {
+		return refuseBuiltinPrincipal(p)
+	}
+
 	// The subject of the agent record never goes through ValidateSubject,
 	// which reserves it: only the model connect request makes that record.
 	// The subject is then the constant AgentSubject, so no other check of
@@ -612,7 +629,7 @@ func (p Principal) Validate() error {
 			ErrInvalid, p.Kind, AgentSubject, p.Subject)
 	}
 
-	if p.Kind != KindAgent {
+	if p.Kind != KindAgent && p.Source != SourceBuiltin {
 		if err := ValidateSubject(p.Subject); err != nil {
 			return err
 		}

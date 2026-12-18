@@ -5,13 +5,17 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/dustpan"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/setting/settingtest"
 )
 
 func startLockServer(t *testing.T, p ports, opts ...dustpan.Option) http.Handler {
@@ -59,7 +63,7 @@ func TestLockEntryOncePerNamespace(t *testing.T) {
 	dustpan.SeedInstallationList(t, p.st, "0.0.0.0/0,::/0")
 	on, off := dustpan.WithIPAllowlists(true), dustpan.WithIPAllowlists(false)
 	plain := startLockServer(t, p)
-	createLockNamespace(t, plain)
+	createLockNamespace(t, plain, "gamma")
 	wantLockStates(t, p, "gamma")
 	wantLockStates(t, p, "alpha")
 	startLockServer(t, p, on)
@@ -81,17 +85,17 @@ func TestServerBuiltWithRecorders(t *testing.T) {
 	t.Parallel()
 	p := newPorts(t)
 	h := startLockServer(t, p, dustpan.WithIPAllowlists(false))
-	createLockNamespace(t, h)
+	createLockNamespace(t, h, "gamma")
 	wantLockStates(t, p, "gamma", "off")
 }
 
-func createLockNamespace(t *testing.T, h http.Handler) {
+func createLockNamespace(t *testing.T, h http.Handler, name string) {
 	t.Helper()
 	r := httptest.NewRequestWithContext(
 		t.Context(),
 		http.MethodPost,
 		"/api/server/namespaces",
-		strings.NewReader(`{"name":"gamma"}`),
+		strings.NewReader(`{"name":`+strconv.Quote(name)+`}`),
 	)
 	r.Header.Set("Authorization", "Bearer "+adminToken)
 	r.Header.Set("Content-Type", "application/json")
@@ -113,7 +117,7 @@ func TestNamespaceLockSettings(t *testing.T) {
 	// The stored switch is the opposite of each static value below, so a row
 	// built from the stored value shows it.
 	dustpan.SeedInstallationSetting(t, p.st, "ipAllowlist.enabled", "true")
-	plain := namespaceLockSettings(t, startLockServer(t, p), http.MethodGet)
+	plain := decodeLockSettings(t, getNamespaceSettings(t, startLockServer(t, p)))
 	for _, item := range plain.doc.Settings {
 		if item.Key == "ipAllowlist.enabled" {
 			t.Fatal("unlocked switch in namespace settings")
@@ -121,10 +125,13 @@ func TestNamespaceLockSettings(t *testing.T) {
 	}
 	for _, on := range []bool{false, true} {
 		h := startLockServer(t, p, dustpan.WithIPAllowlists(on))
-		for _, method := range []string{http.MethodGet, http.MethodPatch} {
-			doc := namespaceLockSettings(t, h, method)
-			wantLockRow(t, method, doc, on)
+		get := getNamespaceSettings(t, h)
+		wantLockRow(t, http.MethodGet, decodeLockSettings(t, get), on)
+		patch := patchNamespaceSettings(t, h, "{}", "lock-"+rand.Text(), get.Header().Get("ETag"))
+		if patch.Code != http.StatusOK {
+			t.Fatalf("PATCH = %d %s", patch.Code, patch.Body.String())
 		}
+		wantLockRow(t, http.MethodPatch, decodeLockSettings(t, patch), on)
 	}
 }
 
@@ -137,8 +144,8 @@ func TestNamespaceLockSettingsReplay(t *testing.T) {
 	dustpan.SeedInstallationList(t, p.st, dustpan.OpenInstallationList)
 	h := startLockServer(t, p, dustpan.WithIPAllowlists(true))
 	key := "lock-" + rand.Text()
-	first := sendNamespaceSettings(t, h, http.MethodPatch, "{}", key)
-	second := sendNamespaceSettings(t, h, http.MethodPatch, "{}", key)
+	first := patchNamespaceSettings(t, h, "{}", key, `"0"`)
+	second := patchNamespaceSettings(t, h, "{}", key, `"0"`)
 	if first.Code != http.StatusOK || second.Code != http.StatusOK {
 		t.Fatalf("PATCH = %d, %d %s", first.Code, second.Code, second.Body.String())
 	}
@@ -165,14 +172,14 @@ func TestNamespaceLockSettingsRefusesAWrite(t *testing.T) {
 		`{"ipAllowlist.enabled":true}`,
 		`{"ipAllowlist.enabled":null}`,
 	} {
-		w := sendNamespaceSettings(t, h, http.MethodPatch, body, "lock-"+rand.Text())
+		w := patchNamespaceSettings(t, h, body, "lock-"+rand.Text(), `"0"`)
 		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), `"settings.key-unknown"`) {
 			t.Fatalf("PATCH %s = %d %s, want 400 settings.key-unknown", body, w.Code, w.Body.String())
 		}
 		if got := settingsFailures(t, p); got != i+1 {
 			t.Fatalf("after PATCH %s: failure entries = %d, want %d", body, got, i+1)
 		}
-		doc := namespaceLockSettings(t, h, http.MethodGet)
+		doc := decodeLockSettings(t, getNamespaceSettings(t, h))
 		if doc.doc.Revision != 0 {
 			t.Fatalf("after PATCH %s: revision = %d, want 0", body, doc.doc.Revision)
 		}
@@ -223,29 +230,27 @@ func wantLockRow(t *testing.T, label string, doc lockSettings, want any) {
 	}
 }
 
-func namespaceLockSettings(t *testing.T, h http.Handler, method string) lockSettings {
+const lockSettingsPath = "/api/dustpan/v1/namespaces/alpha/settings"
+
+func getNamespaceSettings(t *testing.T, h http.Handler) *httptest.ResponseRecorder {
 	t.Helper()
-	body := ""
-	if method == http.MethodPatch {
-		body = "{}"
-	}
-	w := sendNamespaceSettings(t, h, method, body, "lock-"+rand.Text())
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, lockSettingsPath, http.NoBody)
+	r.Header.Set("Authorization", "Bearer "+adminToken)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
 	if w.Code != http.StatusOK {
-		t.Fatalf("%s settings = %d %s", method, w.Code, w.Body.String())
+		t.Fatalf("GET settings = %d %s", w.Code, w.Body.String())
 	}
-	return decodeLockSettings(t, w)
+	return w
 }
 
-func sendNamespaceSettings(t *testing.T, h http.Handler, method, body, key string) *httptest.ResponseRecorder {
+func patchNamespaceSettings(t *testing.T, h http.Handler, body, key, etag string) *httptest.ResponseRecorder {
 	t.Helper()
-	const path = "/api/dustpan/v1/namespaces/alpha/settings"
-	r := httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader(body))
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPatch, lockSettingsPath, strings.NewReader(body))
 	r.Header.Set("Authorization", "Bearer "+adminToken)
-	if method == http.MethodPatch {
-		r.Header.Set("Content-Type", "application/merge-patch+json")
-		r.Header.Set("Idempotency-Key", key)
-		r.Header.Set("If-Match", `"0"`)
-	}
+	r.Header.Set("Content-Type", "application/merge-patch+json")
+	r.Header.Set("Idempotency-Key", key)
+	r.Header.Set("If-Match", etag)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
 	return w
@@ -275,4 +280,76 @@ func decodeLockSettings(t *testing.T, w *httptest.ResponseRecorder) lockSettings
 	}
 	out.rows = rows.Settings
 	return out
+}
+
+func TestInheritedLockRevision(t *testing.T) {
+	t.Parallel()
+	t.Run("sqlite", func(t *testing.T) {
+		t.Parallel()
+		checkInheritedLockRevision(t, "sqlite:"+filepath.Join(t.TempDir(), "lock.db"))
+	})
+	t.Run("postgres", func(t *testing.T) {
+		t.Parallel()
+		base := os.Getenv(postgresURLEnv)
+		if base == "" {
+			t.Skipf("set %s to run PostgreSQL", postgresURLEnv)
+		}
+		checkInheritedLockRevision(t, isolatedPostgresURL(t, base))
+	})
+}
+
+func checkInheritedLockRevision(t *testing.T, database string) {
+	t.Helper()
+	st := openAdoptedStore(t, database)
+	t.Cleanup(func() {
+		if err := st.Close(); err != nil {
+			t.Errorf("close store: %v", err)
+		}
+	})
+	enableInstallationList(t, st.SettingStore(), dustpan.OpenInstallationList)
+	start := func(opts ...dustpan.Option) http.Handler {
+		t.Helper()
+		base := append(builtinServerOptions(t), dustpan.WithBuiltinStore(st),
+			dustpan.WithSettings(st.SettingStore(), settingtest.Declarations(), nil))
+		srv, err := dustpan.NewServer(append(base, opts...)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := srv.Close(); err != nil {
+				t.Errorf("close server: %v", err)
+			}
+		})
+		return startedHandler(t, srv)
+	}
+	h := start()
+	createLockNamespace(t, h, "alpha")
+	old := lockRevisionTag(t, h, 0)
+	off, on := dustpan.WithIPAllowlists(false), dustpan.WithIPAllowlists(true)
+	for i, opts := range [][]dustpan.Option{{off}, {on}, {off}, nil, {off}} {
+		h = start(opts...)
+		rev := int64(i + 1)
+		tag := lockRevisionTag(t, h, rev)
+		refused := patchNamespaceSettings(t, h, `{"test.nsLimit":8}`, "lock-"+rand.Text(), old)
+		if refused.Code != http.StatusPreconditionFailed {
+			t.Fatalf("stale PATCH = %d %s", refused.Code, refused.Body.String())
+		}
+		lockRevisionTag(t, h, rev)
+		lockRevisionTag(t, start(opts...), rev)
+		old = tag
+	}
+}
+
+func lockRevisionTag(t *testing.T, h http.Handler, rev int64) string {
+	t.Helper()
+	w := getNamespaceSettings(t, h)
+	tag := w.Header().Get("ETag")
+	doc := decodeLockSettings(t, w).doc
+	if tag != strconv.Quote(strconv.FormatInt(rev, 10)) || doc.Revision != rev {
+		t.Fatalf("ETag = %s, revision = %d, want %d", tag, doc.Revision, rev)
+	}
+	if got := itemOf(t, doc, settingtest.KeyNSLimit).Value; got != float64(5) {
+		t.Fatalf("namespace limit = %v, want 5", got)
+	}
+	return tag
 }

@@ -604,11 +604,6 @@ UPDATE stacks
 SET deleted_name = name, name = 'deleted:' || id, deleted_at_ms = ?
 WHERE id = ? AND deleted_at_ms IS NULL;
 
--- name: AppendEvent :exec
-INSERT INTO update_events (stack_id, update_id, sequence, timestamp_ms, payload)
-VALUES (?, ?, ?, ?, ?)
-ON CONFLICT DO NOTHING;
-
 -- name: ListEvents :many
 SELECT sequence, timestamp_ms, payload
 FROM update_events

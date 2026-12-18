@@ -170,6 +170,7 @@ func devWithProcess(ctx context.Context, args []string, stderr io.Writer, proc d
 
 	fs := flag.NewFlagSet("dev", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	setDevUsage(fs, stderr)
 	f.register(fs)
 
 	if err := fs.Parse(args); err != nil {

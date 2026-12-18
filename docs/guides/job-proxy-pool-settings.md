@@ -3,6 +3,8 @@
 This guide shows how to save the proxy settings of a runner pool, how to read
 the effective values, and what each error means.
 
+To try the commands on your machine, see [Start a local server for these guides](local-server.md).
+
 The proxy settings of a pool say which private networks the job proxy of the
 pool may open, and which upstream proxy it uses. The proxy rules of a
 namespace and of a unit say which connection a job can make. The settings of
