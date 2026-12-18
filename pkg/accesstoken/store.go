@@ -2,10 +2,32 @@ package accesstoken
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/ipallow"
 )
+
+// ErrListWidening refuses a change that admits more addresses.
+var ErrListWidening = fmt.Errorf("cannot widen the token IP allowlist: %w", identity.ErrDenied)
+
+// IPAllowlistError identifies the token for the denial entry. Its text
+// contains neither the token ID nor the stored value.
+type IPAllowlistError struct{ TokenID string }
+
+func (*IPAllowlistError) Error() string { return "invalid stored token IP allowlist" }
+func (*IPAllowlistError) Unwrap() error { return ipallow.ErrInvalidList }
+
+// WithIPAllowlist returns a copy with the parsed list from the store.
+func (t Token) WithIPAllowlist(list ipallow.List) Token {
+	t.ipAllowlist = list
+	return t
+}
+
+// IPAllowlist returns the stored list. An empty list imposes no restriction.
+func (t Token) IPAllowlist() ipallow.List { return t.ipAllowlist }
 
 // Store is the persistence port for access tokens. Tokens belong to the
 // installation, so no write carries a namespace fence.
@@ -57,6 +79,11 @@ type TokenStore interface {
 	// not active at e.At or a rotation replaced it, and the errors of
 	// CreateToken for r.Next.
 	RotateToken(ctx context.Context, r Replacement, e audit.Entry) error
+	// SetTokenIPAllowlist replaces the list, or clears it for a zero list.
+	// It returns ErrNotFound, ErrEnded, ErrUnknownKind or ipallow.ErrInvalidList
+	// for a missing, ended, unknown or corrupt row. With narrowOnly it returns
+	// ErrListWidening for a clear or a wider list on a restricted token.
+	SetTokenIPAllowlist(ctx context.Context, id string, list ipallow.List, narrowOnly bool, e audit.Entry) error
 	// TouchToken sets the last-used time of the token id to at, when no
 	// time is set or the set time is at or before at minus every. A touch
 	// writes no audit entry. It returns nil when the token does not exist

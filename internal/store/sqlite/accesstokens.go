@@ -10,9 +10,12 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
+	"opendustpan.org/opendustpan/internal/store/storeerr"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/maintenance"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
 
@@ -119,7 +122,7 @@ func (s *Store) GetTokenByDigest(ctx context.Context, d accesstoken.Digest) (acc
 		ID: row.ID, PrincipalID: row.PrincipalID, Name: row.Name, Kind: row.Kind,
 		CreatedAtMs: row.CreatedAtMs, ExpiresAtMs: row.ExpiresAtMs, LastUsedAtMs: row.LastUsedAtMs,
 		RevokedAtMs: row.RevokedAtMs, ReplacedBy: row.ReplacedBy, CreatedBy: row.CreatedBy, MakerID: row.MakerID,
-		DisabledAtMs: row.DisabledAtMs,
+		DisabledAtMs: row.DisabledAtMs, IpAllowlist: row.IpAllowlist,
 	}))
 	if err != nil {
 		return accesstoken.Match{}, fmt.Errorf("decode access token: %w", err)
@@ -361,6 +364,39 @@ func endedOrMissing(ctx context.Context, q *db.Queries, id string) error {
 	}
 
 	return accesstoken.ErrEnded
+}
+
+// SetTokenIPAllowlist implements accesstoken.Store. The server audit lock
+// serializes changes. The update also checks the previous list and status.
+func (s *Store) SetTokenIPAllowlist(ctx context.Context, id string, list ipallow.List, narrowOnly bool, e audit.Entry) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	return s.inAuditedTx(ctx, e, func(q *db.Queries) error {
+		row, err := q.GetAccessToken(ctx, id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return accesstoken.ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("read token IP allowlist: %w", storeerr.Sentinel(namespace.ErrUnavailable, err))
+		}
+
+		current := tokenRow(db.ListAccessTokensRow(row))
+		if err = codec.CheckTokenListChange(current, e.At, list, narrowOnly); err != nil {
+			return err
+		}
+
+		n, err := q.SetAccessTokenIPAllowlist(ctx, db.SetAccessTokenIPAllowlistParams{
+			ID: id, IpAllowlist: list.Encode(), PreviousList: current.IPAllowlist, AtMs: codec.Millis(e.At),
+		})
+		if err != nil {
+			return fmt.Errorf("write token IP allowlist: %w", storeerr.Sentinel(namespace.ErrUnavailable, err))
+		}
+		if n != 1 {
+			return accesstoken.ErrEnded
+		}
+		return nil
+	})
 }
 
 // TouchToken implements accesstoken.Store.
@@ -607,5 +643,6 @@ func tokenRow(r db.ListAccessTokensRow) codec.AccessTokenRow {
 		LastUsedAtMs: r.LastUsedAtMs.Int64,
 		RevokedAtMs:  r.RevokedAtMs.Int64,
 		DisabledAtMs: r.DisabledAtMs.Int64,
+		IPAllowlist:  r.IpAllowlist,
 	}
 }
