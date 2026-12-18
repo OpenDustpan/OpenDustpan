@@ -4,6 +4,8 @@ This guide shows the actions that read the outputs of a stack or a workspace,
 and the namespace setting that decides who can read the outputs of a new stack
 or workspace.
 
+To try the commands on your machine, see [Start a local server for these guides](local-server.md).
+
 A stack or a workspace can read the outputs of another one. A Pulumi stack
 reference and an OpenTofu `terraform_remote_state` data source do this. The
 stack or workspace that makes the outputs is the producer. The one that reads

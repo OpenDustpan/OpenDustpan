@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -486,16 +485,12 @@ func checkOneDocRoute(ctx context.Context, handler http.Handler, r docRoute) []s
 	return nil
 }
 
-// repoRoot returns the repository root above this file.
+// repoRoot returns the repository root. It starts from the package directory,
+// the working directory of go test, so that it also works with -trimpath.
 func repoRoot(t *testing.T) string {
 	t.Helper()
 
-	_, file, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("caller of the test file is unknown")
-	}
-
-	return filepath.Dir(filepath.Dir(filepath.Dir(file)))
+	return filepath.Join("..", "..")
 }
 
 // docTestServer builds a server with each optional feature turned on, so a

@@ -5,6 +5,8 @@ refuses a claim of a runner job when the claim overlaps an accepted claim on
 the same workspace. The job moves to the state `blocked`. A blocked job ends
 without a provider call, and it does not start again.
 
+To try the commands on your machine, see [Start a local server for these guides](local-server.md).
+
 This page explains the refusal. For the rules of the claims, read
 [Apply claims](claims.md).
 

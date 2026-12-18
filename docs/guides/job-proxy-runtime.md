@@ -4,6 +4,8 @@ This guide shows when the job proxy runs, how it reaches the server, which
 settings of a runner pool change where it can connect, what the blocked line in
 the job log means, and what happens when the proxy stops.
 
+To try the commands on your machine, see [Start a local server for these guides](local-server.md).
+
 **Status of this version.** This version builds the job proxy, but no runner
 starts it yet. Until the runner wiring lands, the proxy rules do not limit the
 connections of a job, and a job runs with no job proxy. You can save proxy

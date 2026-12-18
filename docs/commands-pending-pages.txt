@@ -31,6 +31,7 @@ docs/guides/kubernetes.md
 docs/guides/launcher-steps.md
 docs/guides/ldap-sign-in.md
 docs/guides/load.md
+docs/guides/local-server.md
 docs/guides/local-users.md
 docs/guides/manual-locks.md
 docs/guides/migrate-out.md

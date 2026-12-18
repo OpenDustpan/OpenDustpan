@@ -12,6 +12,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/dustpan"
+	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
 
@@ -387,6 +388,62 @@ func TestJobGroupsPrincipalIDs(t *testing.T) {
 			got, err := dustpan.NewJobApprovalReaders(tc.store).Principals.IDOf(t.Context(), tc.subject)
 			if got != tc.want || !errors.Is(err, tc.wantErr) {
 				t.Fatalf("IDOf = %q, %v, want %q, %v", got, err, tc.want, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestJobGroupsResolvesOwnerName(t *testing.T) {
+	t.Parallel()
+
+	st := openSQLite(t)
+	seedMemberships(t, st)
+	reader := dustpan.NewJobGroups(st)
+	if id, err := reader.GroupIDOf(t.Context(), "Platform"); err != nil || id != "grp-platform" {
+		t.Fatalf("group = %q, %v, want grp-platform", id, err)
+	}
+
+	if id, err := reader.GroupIDOf(t.Context(), "plat"); !errors.Is(err, job.ErrNotFound) || id != "" {
+		t.Fatalf("prefix = %q, %v, want no group", id, err)
+	}
+}
+
+// groupRowsStore is a principal.Store that returns the same group rows for
+// each list of groups.
+type groupRowsStore struct {
+	principal.Store
+
+	rows []principal.Group
+}
+
+func (s *groupRowsStore) ListGroups(context.Context, principal.Query) ([]principal.Group, int64, error) {
+	return s.rows, int64(len(s.rows)), nil
+}
+
+func TestJobGroupsRefusesAnInconsistentOwnerGroup(t *testing.T) {
+	t.Parallel()
+
+	group := func(id, name string) principal.Group {
+		return principal.Group{
+			CreatedAt: time.Time{}, UpdatedAt: time.Time{}, ID: id, Name: name, Description: "",
+			Source: principal.SourceLocal, MemberCount: 0, ClosedToIdentityProvider: false,
+		}
+	}
+
+	for _, tc := range []struct {
+		name string
+		rows []principal.Group
+	}{
+		{"row with another name", []principal.Group{group("grp-other", "platform-ops")}},
+		{"row with no ID", []principal.Group{group("", "platform")}},
+		{"two rows", []principal.Group{group("grp-1", "platform"), group("grp-2", "platform")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			reader := dustpan.NewJobGroups(&groupRowsStore{Store: nil, rows: tc.rows})
+			if id, err := reader.GroupIDOf(t.Context(), "platform"); !errors.Is(err, principal.ErrInvalid) || id != "" {
+				t.Fatalf("GroupIDOf = %q, %v, want no group and ErrInvalid", id, err)
 			}
 		})
 	}

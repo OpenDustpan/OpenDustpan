@@ -34,6 +34,7 @@ func Run(t *testing.T, newStore Factory) {
 		test func(t *testing.T, s principal.Store)
 		name string
 	}{
+		{name: "housekeeping principals are reserved", test: testHousekeepingReserved},
 		{name: "principal round trip", test: testPrincipalRoundTrip},
 		{name: "principal by subject", test: testPrincipalBySubject},
 		{name: "duplicate subject is ErrAlreadyExists", test: testDuplicateSubject},
@@ -1896,5 +1897,25 @@ func testBreakGlassKind(t *testing.T, s principal.Store) {
 
 		err := s.CreatePrincipal(ctx, p, entry())
 		wantErr(t, "create a break-glass "+string(kind), err, principal.ErrBreakGlassKind)
+	}
+}
+
+func testHousekeepingReserved(t *testing.T, s principal.Store) {
+	t.Helper()
+
+	ctx := t.Context()
+	for _, subject := range []string{"housekeeping:", "housekeeping:x", "housekeeping:token-sweep"} {
+		p := newPrincipal("prn-forged", subject, principal.KindService)
+		wantErr(t, "reserved create", s.CreatePrincipal(ctx, p, entry()), principal.ErrReservedSubject)
+	}
+	p := newPrincipal("prn-other", "ordinary", principal.KindPerson)
+	p.Source = principal.SourceBuiltin
+	wantErr(t, "builtin create", s.CreatePrincipal(ctx, p, entry()), principal.ErrReservedSubject)
+	for _, purpose := range principal.HousekeepingPurposes() {
+		wantErr(t, "builtin delete", s.DeletePrincipal(ctx, purpose.ID(), entry()), principal.ErrReservedSubject)
+		got, err := s.GetPrincipal(ctx, purpose.ID())
+		if err != nil || !principal.IsBuiltinHousekeeping(got) || got.ID != purpose.ID() {
+			t.Fatalf("read %s after delete: %v", purpose.Name(), err)
+		}
 	}
 }
