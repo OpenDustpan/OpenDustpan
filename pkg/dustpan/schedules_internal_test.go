@@ -526,7 +526,7 @@ func newArtifactSweepServer(t *testing.T) *Server {
 	}
 
 	sweeper, err := job.NewArtifactSweeper(job.ArtifactSweeperConfig{
-		Jobs: store.Jobs(), Names: store.Jobs(), Blobs: artifacts, Namespaces: store, Guard: store,
+		Jobs: store.Jobs(), Names: store.Jobs(), Cursors: store, Blobs: artifacts, Namespaces: store, Guard: store,
 		Clock: store, Operations: store.DurableOperations(), Audit: store,
 		Principal: housekeepingTestPrincipal(t, "artifact-sweep"), Authorizer: allowAllAuthorizer{},
 		Logger: nil, Now: nil, OnDeleteWait: nil,

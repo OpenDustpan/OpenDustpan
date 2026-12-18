@@ -1223,9 +1223,18 @@ func newArtifactSweeper(svc services, cfg *settings) (*job.ArtifactSweeper, bool
 	}
 
 	s, err := job.NewArtifactSweeper(job.ArtifactSweeperConfig{
-		Jobs: cfg.jobStore, Names: ports.names, Blobs: blobs, Namespaces: jobNamespaces{namespaces: svc.namespaces},
-		Guard: ports.guard, Clock: ports.clock, Operations: cfg.durableStore, Audit: ports.entries,
-		Principal: principal.Housekeeping(purpose), Authorizer: cfg.authorizer, Logger: log,
+		Jobs:         cfg.jobStore,
+		Names:        ports.names,
+		Cursors:      ports.cursors,
+		Blobs:        blobs,
+		Namespaces:   jobNamespaces{namespaces: svc.namespaces},
+		Guard:        ports.guard,
+		Clock:        ports.clock,
+		Operations:   cfg.durableStore,
+		Audit:        ports.entries,
+		Principal:    principal.Housekeeping(purpose),
+		Authorizer:   cfg.authorizer,
+		Logger:       log,
 		Now:          cfg.now,
 		OnDeleteWait: blobDeleteWait(cfg.observed),
 	})
@@ -1239,6 +1248,7 @@ func newArtifactSweeper(svc services, cfg *settings) (*job.ArtifactSweeper, bool
 // artifactSweepPorts are the ports of the stores that the artifact sweep needs.
 type artifactSweepPorts struct {
 	names   job.ArtifactKeyStore
+	cursors job.ArtifactSweepCursorStore
 	guard   blobguard.Leases
 	clock   blob.DatabaseClock
 	entries audit.ServerStore
@@ -1253,6 +1263,12 @@ func artifactSweepPortsOf(cfg *settings, log *slog.Logger) (artifactSweepPorts, 
 
 	if p.names, ok = cfg.jobStore.(job.ArtifactKeyStore); !ok {
 		log.Warn("the job store cannot read the names of the artifact blobs: the server deletes no artifact blob")
+
+		return p, false
+	}
+
+	if p.cursors, ok = cfg.namespaceStore.(job.ArtifactSweepCursorStore); !ok {
+		log.Warn("the store cannot keep the place of the walk of the sweep: the server deletes no artifact blob")
 
 		return p, false
 	}

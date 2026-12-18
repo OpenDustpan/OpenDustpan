@@ -6229,6 +6229,19 @@ JOIN namespaces AS n ON n.id = c.namespace_id
 WHERE n.name = sqlc.arg(namespace) AND l.job_id = sqlc.arg(job_id) AND c.confirmed = 1
 ORDER BY c.blob_key;
 
+-- name: GetJobArtifactSweepCursor :one
+-- The place of the walk of the job artifact sweep: the ID of the last job that
+-- the walk of a run read. No row means that the next walk starts at the newest
+-- job.
+SELECT after_job_id FROM job_artifact_sweep_cursor WHERE id = 1;
+
+-- name: SetJobArtifactSweepCursor :exec
+-- Stores the place of the walk of the job artifact sweep in the one row.
+INSERT INTO job_artifact_sweep_cursor (id, after_job_id, updated_at_ms)
+VALUES (1, ?, ?)
+ON CONFLICT (id) DO UPDATE
+SET after_job_id = excluded.after_job_id, updated_at_ms = excluded.updated_at_ms;
+
 -- name: InsertJobToken :exec
 INSERT INTO job_tokens (
     digest, namespace_id, starter_id, job_id, unit_tool, unit_id, claim_operation,
