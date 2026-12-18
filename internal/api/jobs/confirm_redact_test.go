@@ -2,6 +2,7 @@ package jobs_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -345,6 +346,54 @@ func TestJobActionRoutesConfirmRejectNeedsTheRequester(t *testing.T) {
 
 			checkConfirmDenied(t, r)
 		})
+	}
+}
+
+// TestConfirmRequesterCheckAlone sends each hostile pair of caller and starter
+// directly to the requester check of the handler, as if the service let every
+// verdict through.
+func TestConfirmRequesterCheckAlone(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		subject   string
+		startedBy string
+	}{
+		{"another person", "carol", "alice"},
+		{"no starter", "carol", ""},
+		{"no starter and a caller with no subject", "", ""},
+		{"a caller with no subject", "", "alice"},
+		{"a subject that differs in case", "Alice", "alice"},
+		{"a subject with a trailing space", "alice ", "alice"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			j := runningJob(t, testJob)
+			j.StartedBy = tc.startedBy
+
+			var p identity.Principal
+			p.Subject = tc.subject
+
+			err := jobsapi.CheckRequester(p, &j)
+			if !errors.Is(err, job.ErrNotRequester) {
+				t.Fatalf("CheckRequester(%q, starter %q) = %v, want ErrNotRequester", tc.subject, tc.startedBy, err)
+			}
+		})
+	}
+
+	j := runningJob(t, testJob)
+	j.StartedBy = "alice"
+
+	var starter identity.Principal
+	starter.Subject = "alice"
+
+	err := jobsapi.CheckRequester(starter, &j)
+	if err != nil {
+		t.Fatalf("CheckRequester(the starter) = %v, want nil", err)
 	}
 }
 

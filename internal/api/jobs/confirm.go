@@ -77,8 +77,8 @@ func (h *Handler) confirmJob(w http.ResponseWriter, r *http.Request, p identity.
 	// Defense in depth: the job service refuses a verdict of another person
 	// too. This check stays so that a service with a wrong requester check
 	// cannot let a person stop the job of another person without job:cancel.
-	if t.job.StartedBy == "" || p.Subject != t.job.StartedBy {
-		refused := fmt.Errorf("%w: only the person who started the job can confirm or reject it", job.ErrNotRequester)
+	refused := refuseNotRequester(p, &t.job)
+	if refused != nil {
 		h.recordConfirmRefusal(r, p, t, refused)
 		h.writeError(ctx, w, refused)
 
@@ -106,6 +106,16 @@ func (h *Handler) confirmJob(w http.ResponseWriter, r *http.Request, p identity.
 
 	setETag(w, &j)
 	h.answerStartedJob(ctx, w, http.StatusCreated, &j)
+}
+
+// refuseNotRequester returns job.ErrNotRequester when p did not start j. An empty
+// starter matches no one, also a principal with an empty subject.
+func refuseNotRequester(p identity.Principal, j *job.Job) error {
+	if j.StartedBy == "" || p.Subject != j.StartedBy {
+		return fmt.Errorf("%w: only the person who started the job can confirm or reject it", job.ErrNotRequester)
+	}
+
+	return nil
 }
 
 // recordConfirmRefusal writes one audit entry for a refusal of a confirmation

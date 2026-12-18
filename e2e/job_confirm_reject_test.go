@@ -17,15 +17,20 @@ import (
 // confirmRejectAgent is the User-Agent of the steps of the refused rejection.
 const confirmRejectAgent = "opendustpan-e2e-confirm-reject"
 
+// confirmApproveBody is a confirmation with a plan binding, so that the body
+// check passes and only the requester check can refuse it.
+const confirmApproveBody = `{"verdict":"approve","planBinding":{"plan":"pln-1","displaySha256":"d1",` +
+	`"applySha256":"a1","stateVersion":"sv-1"}}`
+
 // confirmRejectReason is the start of the reason of the audit entry of a
 // verdict by a person who did not start the job.
 const confirmRejectReason = "only the person who started the job"
 
 // TestConfirmRejectNeedsTheRequester drives the confirmation route on the
 // server of each store. A person who holds the start action of a plan job, and
-// not job:cancel, rejects the confirmation of a job that another principal
-// started. The server answers 403, writes one denied audit entry and keeps
-// the job.
+// not job:cancel, rejects and then confirms a job that another principal
+// started. The server answers 403 to each verdict, writes a denied audit
+// entry and keeps the job.
 func TestConfirmRejectNeedsTheRequester(t *testing.T) {
 	t.Parallel()
 
@@ -77,8 +82,14 @@ func confirmRejectScenario(t *testing.T, env *e2e.Env) {
 		Check: codeCheck("access.denied"),
 	})
 
+	env.APIStep(ctx, t, token, e2e.APIStepSpec{
+		UserAgent: confirmRejectAgent, Name: "refuse the confirmation of another person", Method: http.MethodPost,
+		Path: path + "/confirmations", Body: confirmApproveBody, Want: http.StatusForbidden, Scheme: "token",
+		Check: codeCheck("access.denied"),
+	})
+
 	env.APIStepA(ctx, t, e2e.APIStepSpec{
-		UserAgent: confirmRejectAgent, Name: "the refused rejection keeps the job", Method: http.MethodGet,
+		UserAgent: confirmRejectAgent, Name: "the refused verdicts keep the job", Method: http.MethodGet,
 		Path: path, Body: "", Want: http.StatusOK, Scheme: "token",
 		Check: func(body string) error {
 			var doc jobDoc
@@ -123,7 +134,9 @@ func confirmRejectPlanner(ctx context.Context, t *testing.T, env *e2e.Env) strin
 }
 
 // checkConfirmRejectDenial finds the one denied entry of the start action that
-// the refused rejection wrote.
+// the refused verdicts wrote. The two refusals have the same person, action,
+// unit and reason in one window, so the server writes the entry of the first
+// and counts the second in the limiter of denied entries.
 func checkConfirmRejectDenial(ctx context.Context, t *testing.T, env *e2e.Env) {
 	t.Helper()
 
@@ -143,6 +156,6 @@ func checkConfirmRejectDenial(ctx context.Context, t *testing.T, env *e2e.Env) {
 	}
 
 	if found != 1 {
-		t.Fatalf("denied unit:run-plan entries of the rejection = %d, want 1 among %d entries", found, len(entries))
+		t.Fatalf("denied unit:run-plan entries of the two verdicts = %d, want 1 among %d entries", found, len(entries))
 	}
 }
