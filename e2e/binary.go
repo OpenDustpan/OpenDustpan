@@ -643,8 +643,10 @@ func spawnUntilListening(
 
 	for {
 		cmd, out, err := spawn()
-		if err != nil {
-			tb.Fatalf("%v", err)
+		if err != nil || cmd == nil || out == nil {
+			tb.Fatalf("start server binary: %v", err)
+
+			continue
 		}
 
 		if !awaitBindOutcome(ctx, tb, out, deadline) {
