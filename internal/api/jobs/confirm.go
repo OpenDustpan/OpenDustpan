@@ -23,7 +23,7 @@ const confirmationsPath = jobPath + "/confirmations"
 
 // reasonNotRequester is the reason of the audit entry of a confirmation by a
 // person who did not start the job.
-const reasonNotRequester = "only the person who started the job can confirm it"
+const reasonNotRequester = "only the person who started the job can confirm or reject it"
 
 // confirmBody is the body of the request that confirms a job. A field that is
 // not in this type fails the request. The binding is what the person saw, as
@@ -41,7 +41,7 @@ type confirmBody struct {
 // This handler does not set Actor.ConfirmAuth or Actor.AuthAt: no part of this
 // API knows the fresh step of the session yet. So the confirmation of a job
 // fails closed until the server sets them from the sign-in. A rejection needs
-// no step.
+// no step, but only the person who started the job may give it.
 func (h *Handler) confirmJob(w http.ResponseWriter, r *http.Request, p identity.Principal, t *target) {
 	ctx := r.Context()
 
@@ -70,6 +70,17 @@ func (h *Handler) confirmJob(w http.ResponseWriter, r *http.Request, p identity.
 	)
 	if err != nil {
 		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	// Defense in depth: the job service refuses a verdict of another person
+	// too. This check stays so that a service with a wrong requester check
+	// cannot let a person stop the job of another person without job:cancel.
+	if t.job.StartedBy == "" || p.Subject != t.job.StartedBy {
+		refused := fmt.Errorf("%w: only the person who started the job can confirm or reject it", job.ErrNotRequester)
+		h.recordConfirmRefusal(r, p, t, refused)
+		h.writeError(ctx, w, refused)
 
 		return
 	}
