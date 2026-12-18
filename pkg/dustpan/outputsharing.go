@@ -119,14 +119,11 @@ func newOutputSharingParts(cfg *settings, svc services) (*outputsharesvc.Service
 // current saver of a trigger job.
 var errTriggerReadPorts = errors.New("a trigger store needs principal records and an authorizer to check output reads")
 
-// newTriggerReadCheck returns the saver check of output reads by trigger jobs.
-// With no trigger store, no job has a trigger and the answer is nil. A trigger
-// store without principal records or an authorizer is an error: it would
-// start jobs whose output reads always fail.
+// newTriggerReadCheck returns the saver check of output reads by trigger jobs
+// over the trigger store of cfg. A trigger store without principal records or
+// an authorizer is an error: it would start jobs whose output reads always
+// fail.
 func newTriggerReadCheck(cfg *settings) (*trigger.OutputReadCheck, error) {
-	if cfg.triggerStore == nil {
-		return nil, nil //nolint:nilnil // No trigger store: no job has a trigger to check.
-	}
 	records, ok := cfg.namespaceStore.(principal.RecordStore)
 	if !ok || cfg.authorizer == nil {
 		return nil, errTriggerReadPorts
@@ -150,10 +147,6 @@ func (s *services) addJobReads(cfg *settings) error {
 	if !ok {
 		return nil
 	}
-	triggers, err := newTriggerReadCheck(cfg)
-	if err != nil {
-		return err
-	}
 	reads, err := outputsharesvc.NewJobReads(
 		cfg.jobStore,
 		cfg.inventoryReader,
@@ -164,7 +157,15 @@ func (s *services) addJobReads(cfg *settings) error {
 	if err != nil {
 		return fmt.Errorf("job output checks: %w", err)
 	}
-	reads = reads.WithTriggers(triggers)
+	// With no trigger store, no job has a trigger: the reads refuse every
+	// trigger job.
+	if cfg.triggerStore != nil {
+		triggers, triggerErr := newTriggerReadCheck(cfg)
+		if triggerErr != nil {
+			return triggerErr
+		}
+		reads = reads.WithTriggers(triggers)
+	}
 	s.jobReads = reads
 	return nil
 }
