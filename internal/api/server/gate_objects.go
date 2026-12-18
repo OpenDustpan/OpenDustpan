@@ -713,7 +713,14 @@ func (h *Handler) checkLimitGroups(
 		return err
 	}
 
-	return h.limitPrincipalsExist(ctx, policy)
+	// A text that LimitGroupDirections refuses is not decided here: the save
+	// below refuses it with the membership rule or a diagnostic, and that
+	// answer comes before the check of the principals.
+	if _, shapeErr := cedargo.LimitGroupDirections(policy); shapeErr == nil {
+		return h.limitPrincipalsExist(ctx, policy)
+	}
+
+	return nil
 }
 
 // limitPrincipalsExist checks that each principal that the text of an access
