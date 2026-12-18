@@ -318,8 +318,9 @@ var Settings = []*Setting{
 		"private destinations that a profile provider can reach, each with its namespace IDs "+
 			"(DUSTPAN_PROFILE_PROVIDER_NETWORKS)",
 		"(none: a profile provider reaches public addresses only). Entries joined with `;`. Each entry is a "+
-			"CIDR range or a `host:port`, then `=` and the namespace IDs that can use it, joined with `,`, or `*` "+
-			"for each namespace, for example `vault.internal:8200=ns-a1b2;10.20.0.0/16=*`. An entry opens "+
+			"CIDR range or a `host:port`, then `=` and the namespaces that can use it. Give the namespace IDs "+
+			"joined with `,`, or `*` for each namespace, for example `vault.internal:8200=ns-a1b2;10.20.0.0/16=*`. "+
+			"An entry opens "+
 			"private-network addresses only. These are RFC 1918 and unique local addresses. An IPv4 range has at "+
 			"least 8 bits, and an IPv6 range has at least 32 bits. The server always refuses loopback, link-local, "+
 			"cloud metadata, unspecified and multicast addresses, also inside a range. It checks the resolved "+

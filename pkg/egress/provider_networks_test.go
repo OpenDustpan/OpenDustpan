@@ -104,7 +104,7 @@ func TestCheckProviderDial(t *testing.T) {
 	t.Parallel()
 
 	const networks = "vault.internal:8200=ns-team;10.30.0.0/16=ns-team,ns-ops;[fd00::5]:8200=*;" +
-		"10.40.0.5:443=*;fd00:ec2::/32=*"
+		"10.40.0.5:443=*;fd00:ec2::/32=*;100.64.0.0/16=*"
 
 	if err := egress.CheckProviderNetworks(networks); err != nil {
 		t.Fatalf("CheckProviderNetworks: %v", err)
@@ -133,7 +133,7 @@ func TestCheckProviderDial(t *testing.T) {
 		{egress.ErrRefused, team, "vault.internal", "tcp", "169.254.10.1:8200", "link-local for a listed host"},
 		{egress.ErrRefused, team, "vault.internal", "tcp6", "[fe80::1]:8200", "IPv6 link-local"},
 		{egress.ErrRefused, team, "x.internal", "tcp6", "[fd00:ec2::254]:80", "metadata inside a listed range"},
-		{egress.ErrRefused, team, "x.internal", "tcp", "100.64.0.1:443", "shared address space"},
+		{egress.ErrRefused, team, "x.internal", "tcp", "100.64.0.1:443", "shared address space in a listed range"},
 		{egress.ErrRefused, team, "x.internal", "tcp", "0.0.0.0:443", "unspecified address"},
 		{egress.ErrRefused, team, "x.internal", "tcp", "224.0.0.1:443", "multicast address"},
 		{egress.ErrRefused, team, "other.internal", "tcp", "192.168.1.10:443", "unlisted private address"},

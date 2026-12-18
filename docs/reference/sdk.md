@@ -101,3 +101,40 @@ in place of the API.
 A third-party store uses the `With...Store` options and the conformance
 suites of the ports. The store options of a built-in store apply after all
 other options, so they replace a `With...Store` option for the same port.
+
+## Profile provider and rotator adapters
+
+Package `pkg/profile/provider` holds two ports. A `Provider` gets a login,
+secrets or outputs for one block of a profile. A `Rotator` makes a new
+credential in one slot and retires an old one. `provider.NewRegistry` holds
+the adapters of an installation. It refuses two providers with one kind and
+one name, and two rotators with one name. The server then does not start.
+
+Each adapter runs its conformance suite in its tests, with a fake of its
+remote system:
+
+- `providertest.RunProvider` checks a provider.
+- `providertest.RunRotator` checks a rotator. The fake implements
+  `providertest.Remote`: it tells the suite if the remote system accepts a
+  credential, and how many credentials it made.
+
+The rules that `RunRotator` checks:
+
+- `Rotate` writes the slot of the request only. The credentials of the other
+  slots stay valid at the remote system.
+- A second `Rotate` with the same rotation ID returns the credential of the
+  first call and makes no second credential.
+- When the spec names server-made outputs, `Rotate` uses the credential of the
+  request and makes no other one.
+- A `Rotate` that fails returns no rotation and does not change the request
+  or the credentials of the remote system.
+- `Retire` of a credential that is already gone returns nil.
+- An error message holds no secret input and no credential.
+
+`Registry.Rotate` and `Registry.Retire` check each request before the call
+and each result after it. They stop a call after 30 seconds and remove each
+secret from the error message.
+
+The outbound calls of a provider follow the installation settings
+`profileProviderNetworks` and `profileCACertificates`. See
+[Configuration](configuration.md).

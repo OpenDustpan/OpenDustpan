@@ -97,6 +97,8 @@ func TestCACertificatesValue(t *testing.T) {
 		Type: "CERTIFICATE", Headers: map[string]string{"A": "b"}, Bytes: []byte("x"),
 	})
 	bad := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Headers: nil, Bytes: []byte("x")})
+	caBlock, _ := pem.Decode(ca)
+	wrongType := pem.EncodeToMemory(&pem.Block{Type: "TRUSTED CERTIFICATE", Headers: nil, Bytes: caBlock.Bytes})
 	many := bytes.Repeat(ca, providernet.MaxCACertificates+1)
 
 	d := declaration(t, providernet.SettingCACertificates)
@@ -119,6 +121,7 @@ func TestCACertificatesValue(t *testing.T) {
 		{"text after", encode(slices.Concat(ca, []byte("private-key-marker"))), false},
 		{"block with headers", encode(headers), false},
 		{"bad certificate", encode(bad), false},
+		{"CA under another block type", encode(wrongType), false},
 		{"too many", encode(many), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

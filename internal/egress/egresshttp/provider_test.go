@@ -106,8 +106,15 @@ func TestProviderClientRefusals(t *testing.T) {
 
 			t.Cleanup(c.CloseIdleConnections)
 
-			if err := get(t, c, tc.url); !errors.Is(err, egress.ErrRefused) {
+			err = get(t, c, tc.url)
+			if !errors.Is(err, egress.ErrRefused) {
 				t.Fatalf("Do = %v, want ErrRefused", err)
+			}
+
+			// A URL with no name to resolve is refused before any dial, by
+			// the check of the URL alone.
+			if !tc.answer.IsValid() && errors.Is(err, egresshttp.ErrDialRefused) {
+				t.Errorf("the dial guard refused %s, want a refusal of the URL check", tc.url)
 			}
 		})
 	}
