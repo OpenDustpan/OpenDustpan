@@ -903,3 +903,44 @@ func TestParseConnectionSpec_TrailingJSON(t *testing.T) {
 		})
 	}
 }
+
+// TestParseConnectionSpec_OwnedFields: the document refuses a field that the
+// adapter writes, and an end-user field, in providerFields, in
+// reasoning.keep and in headers.
+func TestParseConnectionSpec_OwnedFields(t *testing.T) {
+	t.Parallel()
+
+	withTail := func(tail string) string {
+		return `{"version":1,"format":"chat-completions","baseURL":"https://example.local/v1","model":"m",` +
+			`"auth":{"none":true},"outputTokens":{"field":"max_tokens","max":10},` +
+			`"tools":{"choice":"auto","parallel":"omit"},` + tail + `}`
+	}
+
+	cases := map[string]string{
+		"providerFields messages":      withTail(`"providerFields":{"messages":[]}`),
+		"providerFields output field":  withTail(`"providerFields":{"max_tokens":1}`),
+		"providerFields user":          withTail(`"providerFields":{"user":"x"}`),
+		"providerFields metadata user": withTail(`"providerFields":{"metadata":{"user_id":"x"}}`),
+		"providerFields cache_control": withTail(`"providerFields":{"a":{"cache_control":{}}}`),
+		"owned path is a value": withTail(
+			`"conversationKey":{"bodyField":"metadata.session"},"providerFields":{"metadata":"x"}`,
+		),
+		"reasoning keep content": withTail(`"reasoning":{"keep":["content"]}`),
+		"end-user header":        withTail(`"headers":{"X-User-Email":{"value":"x"}}`),
+	}
+
+	for name, raw := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			if _, err := agent.ParseConnectionSpec([]byte(raw)); !errors.Is(err, agent.ErrConnectionInvalid) {
+				t.Fatalf("ParseConnectionSpec() = %v, want ErrConnectionInvalid", err)
+			}
+		})
+	}
+
+	ok := withTail(`"providerFields":{"num_ctx":8192},"reasoning":{"keep":["reasoning_details"]}`)
+	if _, err := agent.ParseConnectionSpec([]byte(ok)); err != nil {
+		t.Fatalf("ParseConnectionSpec() = %v, want a valid document", err)
+	}
+}

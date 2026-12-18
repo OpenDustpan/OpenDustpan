@@ -4,6 +4,7 @@ go 1.27.5
 
 require (
 	github.com/ProtonMail/go-crypto v1.5.2
+	github.com/beevik/etree v1.8.1
 	github.com/cedar-policy/cedar-go v1.9.4
 	github.com/coreos/go-oidc/v3 v3.22.0
 	github.com/expr-lang/expr v1.18.1

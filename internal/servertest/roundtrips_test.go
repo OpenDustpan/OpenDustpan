@@ -1138,7 +1138,7 @@ func requestFlows() []requestFlow {
 				h.unlock()
 			},
 		},
-		{"lock", 34 + reachSettingReadTrips + 3*allowlistSwitchReadTrips, func(h *rtHarness) {
+		{"lock", 34 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			h.measure(h.lock)
 			h.unlock()
 		}},
@@ -1153,7 +1153,7 @@ func requestFlows() []requestFlow {
 		// post-commit answer path in internal/api/jobs/serve.go answerStartedJob
 		// and poolName, which reads the runner pool after the cancel commit; that
 		// step reads the reach setting again without the access request cache.
-		{"job cancel", 49 + 2*reachSettingReadTrips + 6*allowlistSwitchReadTrips, func(h *rtHarness) {
+		{"job cancel", 49 + 2*reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			jobID := h.startPlanJob()
 			h.measure(func() {
 				h.call(http.MethodPost, "/api/dustpan/v1/namespaces/acme/jobs/"+jobID+"/cancel",
@@ -1164,17 +1164,17 @@ func requestFlows() []requestFlow {
 		// operation, the job and its starter, checks the grant of the starter,
 		// and then issues the token and its audit entry in one transaction
 		// that rereads the job, the operation and the starter.
-		{"job session credentials", 43 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
+		{"job session credentials", 43 + reachSettingReadTrips + 2*allowlistSwitchReadTrips, func(h *rtHarness) {
 			sess := h.jobSession()
 			h.measure(func() { h.credentials(sess) })
 		}},
-		{"unlock", 13 + reachSettingReadTrips + 3*allowlistSwitchReadTrips, func(h *rtHarness) {
+		{"unlock", 13 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			h.lock()
 			h.measure(h.unlock)
 		}},
 		{
 			"lock, upload and unlock",
-			145 + 4*reachSettingReadTrips + 7*allowlistSwitchReadTrips + blobSweepAuthorizeTrips,
+			145 + 4*reachSettingReadTrips + 3*allowlistSwitchReadTrips + blobSweepAuthorizeTrips,
 			func(h *rtHarness) {
 				h.token = h.storedTokens()[0]
 				h.measure(func() {
@@ -1186,7 +1186,7 @@ func requestFlows() []requestFlow {
 		},
 		{
 			"pulumi checkpoint save",
-			14 + gateExactScopeTrips + reachSettingReadTrips + allowlistSwitchReadTrips,
+			14 + reachSettingReadTrips + allowlistSwitchReadTrips,
 			func(h *rtHarness) {
 				h.newStack()
 				run := h.startUpdate()
@@ -1206,7 +1206,7 @@ func requestFlows() []requestFlow {
 		// lock by the stable ID of the stack, not by its name.
 		{
 			"pulumi update cycle",
-			70 + 3*gateExactScopeTrips + 5*reachSettingReadTrips + 5*allowlistSwitchReadTrips,
+			70 + 5*reachSettingReadTrips + 3*allowlistSwitchReadTrips,
 			func(h *rtHarness) {
 				h.newStack()
 				h.measure(func() {
@@ -1224,7 +1224,7 @@ func requestFlows() []requestFlow {
 		// grow with the number of events.
 		{
 			"pulumi event batch of 1000 events",
-			11 + gateExactScopeTrips + reachSettingReadTrips + allowlistSwitchReadTrips,
+			11 + reachSettingReadTrips + allowlistSwitchReadTrips,
 			func(h *rtHarness) {
 				h.newStack()
 				run := h.startUpdate()
@@ -1264,7 +1264,7 @@ func requestFlows() []requestFlow {
 		// The rename appends its audit entry in the transaction of the rename:
 		// one read of the namespace, one read of the last entry of the chain and
 		// one insert.
-		{"pulumi stack rename", 42 + reachSettingReadTrips + 2*allowlistSwitchReadTrips, func(h *rtHarness) {
+		{"pulumi stack rename", 42 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			h.newStack()
 			body := `{"newName":"` + h.stack + `-renamed"}`
 			h.measureStackCall(http.MethodPost, "/rename", body, http.StatusOK)
@@ -1300,14 +1300,14 @@ func requestFlows() []requestFlow {
 		// stores the session and its audit entry in the fenced transaction
 		// of the namespace (11), which rereads the root and counts the live
 		// sessions of the owner.
-		{"profile open", 28 + reachSettingReadTrips + 2*allowlistSwitchReadTrips + 1, func(h *rtHarness) {
+		{"profile open", 28 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			name := h.nextProfile()
 			h.createProfile(name)
 			h.measure(func() { h.openProfile(name) })
 		}},
 		// The budget is 5. The read runs in a fenced transaction (4) and
 		// reads the data key of the root to unseal the session (1).
-		{"profile session read", 5 + reachSettingReadTrips + 2*allowlistSwitchReadTrips, func(h *rtHarness) {
+		{"profile session read", 5 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			name := h.nextProfile()
 			h.createProfile(name)
 			id := h.openProfile(name)
@@ -1755,14 +1755,6 @@ func backupModel() costModel {
 // a put under the directory of an attempt.
 const claimReadTrips = 4
 
-// gateExactScopeTrips is the number of round trips that the IP allowlist gate
-// adds for one object check of a Pulumi route: one more read of the update. The
-// gate reads the one switch of the lists at each call, so it cannot say that its
-// scope is exact (ipallow.Gate.ScopeExact). A checkpoint save and an event batch
-// make one such check, and an update cycle makes three. The numbers are
-// measured with PostgreSQL.
-const gateExactScopeTrips = 1
-
 // blobSweepAuthorizeTrips is the number of round trips of the check of the
 // grant of the blob sweep. A declare of an upload sweeps the unreferenced blobs
 // of the workspace, and the sweep asks the authorizer for server:sweep-blobs
@@ -1773,10 +1765,11 @@ const blobSweepAuthorizeTrips = 7
 
 // allowlistSwitchReadTrips is the number of round trips of the read of the
 // switch of the IP allowlists (ipAllowlist.enabled) for one credentialed
-// request. The gate reads the switch at each request, so a change of the
-// switch applies at once. The read is one setting read. The numbers of the
-// request flows are measured with PostgreSQL.
-const allowlistSwitchReadTrips = settingReadTrips
+// request. The step that admits the request reads the switch one time and
+// puts the value in the context of the request. The gate of each object check
+// of the request uses that value and does not read the switch again. The
+// numbers of the request flows are measured with PostgreSQL.
+const allowlistSwitchReadTrips = 1
 
 // settingReadTrips is the number of round trips of one read of a setting
 // through pkg/setting/service.go: ListSettings (Effective, :65) and then

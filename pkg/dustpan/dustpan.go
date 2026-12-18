@@ -4138,6 +4138,9 @@ func withRequestLog(
 
 		wrapped := &statusWriter{ResponseWriter: w, status: http.StatusOK, bytes: 0}
 		admitted := callers.admit(wrapped, r, resolved, logger)
+		// The IP allowlist gate of the object checks of this request uses the
+		// switch value that admit read.
+		r = admitted.withSwitch(r)
 
 		// The root mux pattern is known before the handler runs. The label is
 		// taken once here and used for the gauge, the counter and the log, so

@@ -892,9 +892,7 @@ func (h *Handler) rollbackState(
 		// A state that the client encrypted is a known condition. The facts
 		// are not available, the record says why, and the restore goes on
 		// under the gates that apply.
-		return &gate.StateChange{
-			Current: string(rc.Current), Resources: 0, Removed: nil, Unavailable: "state is client-encrypted",
-		}, nil
+		return gate.ClientEncryptedChange(string(rc.Current)), nil
 	}
 
 	return &gate.StateChange{

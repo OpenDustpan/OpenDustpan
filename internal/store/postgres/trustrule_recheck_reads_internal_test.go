@@ -89,7 +89,8 @@ func countTrustRecheckTokens(t *testing.T, s *Store, ns namespace.Name) int {
 	row := s.pool.QueryRow(t.Context(), `
 SELECT COUNT(*) FROM access_tokens AS t
 JOIN principals AS p ON p.id = t.principal_id
-WHERE p.namespace = $1`, ns.String())
+JOIN namespaces AS n ON n.id = p.namespace_id
+WHERE n.name = $1`, ns.String())
 	if err := row.Scan(&n); err != nil {
 		t.Fatalf("count tokens: %v", err)
 	}
