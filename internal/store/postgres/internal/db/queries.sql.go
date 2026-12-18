@@ -12892,7 +12892,7 @@ func (q *Queries) GetTempAdminBySubject(ctx context.Context, subject string) (Te
 
 const getTrigger = `-- name: GetTrigger :one
 SELECT n.name AS namespace, t.id, t.unit_tool, t.unit_id, t.kind, t.preset, t.cron, t.source_namespace,
-    t.source_tool, t.source_unit_id, t.enabled, t.last_saver_subject, t.last_saver_id, t.created_at_ms, t.updated_at_ms,
+    t.source_tool, t.source_unit_id, t.enabled, t.last_saver_subject, t.last_saver_id, t.run_as_id, t.created_at_ms, t.updated_at_ms,
     t.next_slot_ms
 FROM triggers AS t
 JOIN namespaces AS n ON n.id = t.namespace_id
@@ -12918,6 +12918,7 @@ type GetTriggerRow struct {
 	Enabled          int64
 	LastSaverSubject string
 	LastSaverID      string
+	RunAsID          string
 	CreatedAtMs      int64
 	UpdatedAtMs      int64
 	NextSlotMs       int64
@@ -12940,6 +12941,7 @@ func (q *Queries) GetTrigger(ctx context.Context, arg GetTriggerParams) (GetTrig
 		&i.Enabled,
 		&i.LastSaverSubject,
 		&i.LastSaverID,
+		&i.RunAsID,
 		&i.CreatedAtMs,
 		&i.UpdatedAtMs,
 		&i.NextSlotMs,
@@ -18080,7 +18082,7 @@ func (q *Queries) ListCurrentMembershipsOfPrincipal(ctx context.Context, princip
 
 const listDeclaredFollowers = `-- name: ListDeclaredFollowers :many
 WITH ranked AS (
-    SELECT n.name AS namespace, t.namespace_id, t.id, t.unit_tool, t.unit_id, t.kind, t.preset, t.cron, t.source_namespace, t.source_tool, t.source_unit_id, t.enabled, t.last_saver_subject, t.last_saver_id, t.created_at_ms, t.updated_at_ms, t.next_slot_ms,
+    SELECT n.name AS namespace, t.namespace_id, t.id, t.unit_tool, t.unit_id, t.kind, t.preset, t.cron, t.source_namespace, t.source_tool, t.source_unit_id, t.enabled, t.last_saver_subject, t.last_saver_id, t.run_as_id, t.created_at_ms, t.updated_at_ms, t.next_slot_ms,
         row_number() OVER (PARTITION BY t.namespace_id, t.source_tool, t.source_unit_id, t.unit_tool, t.unit_id
                            ORDER BY t.updated_at_ms DESC, t.id) AS position_in_pair
     FROM triggers AS t
@@ -18098,7 +18100,7 @@ WITH ranked AS (
                    WHERE d.namespace = n.name AND d.tool = t.unit_tool AND d.unit_id = t.unit_id))
 )
 SELECT namespace, id, unit_tool, unit_id, kind, preset, cron, source_namespace, source_tool,
-    source_unit_id, enabled, last_saver_subject, last_saver_id, created_at_ms, updated_at_ms, next_slot_ms
+    source_unit_id, enabled, last_saver_subject, last_saver_id, run_as_id, created_at_ms, updated_at_ms, next_slot_ms
 FROM ranked
 WHERE position_in_pair = 1
 ORDER BY (source_tool || ':' || namespace || '/' || source_unit_id) COLLATE "C",
@@ -18126,6 +18128,7 @@ type ListDeclaredFollowersRow struct {
 	Enabled          int64
 	LastSaverSubject string
 	LastSaverID      string
+	RunAsID          string
 	CreatedAtMs      int64
 	UpdatedAtMs      int64
 	NextSlotMs       int64
@@ -18155,6 +18158,7 @@ func (q *Queries) ListDeclaredFollowers(ctx context.Context, arg ListDeclaredFol
 			&i.Enabled,
 			&i.LastSaverSubject,
 			&i.LastSaverID,
+			&i.RunAsID,
 			&i.CreatedAtMs,
 			&i.UpdatedAtMs,
 			&i.NextSlotMs,
@@ -18333,7 +18337,7 @@ func (q *Queries) ListDurableSteps(ctx context.Context, ids []string) ([]Durable
 
 const listEnabledFollowTriggers = `-- name: ListEnabledFollowTriggers :many
 SELECT n.name AS namespace, t.id, t.unit_tool, t.unit_id, t.kind, t.preset, t.cron, t.source_namespace,
-    t.source_tool, t.source_unit_id, t.enabled, t.last_saver_subject, t.last_saver_id, t.created_at_ms, t.updated_at_ms,
+    t.source_tool, t.source_unit_id, t.enabled, t.last_saver_subject, t.last_saver_id, t.run_as_id, t.created_at_ms, t.updated_at_ms,
     t.next_slot_ms
 FROM triggers AS t
 JOIN namespaces AS n ON n.id = t.namespace_id
@@ -18355,6 +18359,7 @@ type ListEnabledFollowTriggersRow struct {
 	Enabled          int64
 	LastSaverSubject string
 	LastSaverID      string
+	RunAsID          string
 	CreatedAtMs      int64
 	UpdatedAtMs      int64
 	NextSlotMs       int64
@@ -18383,6 +18388,7 @@ func (q *Queries) ListEnabledFollowTriggers(ctx context.Context, namespace strin
 			&i.Enabled,
 			&i.LastSaverSubject,
 			&i.LastSaverID,
+			&i.RunAsID,
 			&i.CreatedAtMs,
 			&i.UpdatedAtMs,
 			&i.NextSlotMs,
@@ -23813,7 +23819,7 @@ func (q *Queries) ListTempAdminsAwaitingReview(ctx context.Context) ([]TempAdmin
 
 const listTriggerFollowers = `-- name: ListTriggerFollowers :many
 SELECT n.name AS namespace, t.id, t.unit_tool, t.unit_id, t.kind, t.preset, t.cron, t.source_namespace,
-    t.source_tool, t.source_unit_id, t.enabled, t.last_saver_subject, t.last_saver_id, t.created_at_ms, t.updated_at_ms,
+    t.source_tool, t.source_unit_id, t.enabled, t.last_saver_subject, t.last_saver_id, t.run_as_id, t.created_at_ms, t.updated_at_ms,
     t.next_slot_ms
 FROM triggers AS t
 JOIN namespaces AS n ON n.id = t.namespace_id
@@ -23844,6 +23850,7 @@ type ListTriggerFollowersRow struct {
 	Enabled          int64
 	LastSaverSubject string
 	LastSaverID      string
+	RunAsID          string
 	CreatedAtMs      int64
 	UpdatedAtMs      int64
 	NextSlotMs       int64
@@ -23877,6 +23884,7 @@ func (q *Queries) ListTriggerFollowers(ctx context.Context, arg ListTriggerFollo
 			&i.Enabled,
 			&i.LastSaverSubject,
 			&i.LastSaverID,
+			&i.RunAsID,
 			&i.CreatedAtMs,
 			&i.UpdatedAtMs,
 			&i.NextSlotMs,
@@ -23893,7 +23901,7 @@ func (q *Queries) ListTriggerFollowers(ctx context.Context, arg ListTriggerFollo
 
 const listTriggersOfUnit = `-- name: ListTriggersOfUnit :many
 SELECT n.name AS namespace, t.id, t.unit_tool, t.unit_id, t.kind, t.preset, t.cron, t.source_namespace,
-    t.source_tool, t.source_unit_id, t.enabled, t.last_saver_subject, t.last_saver_id, t.created_at_ms, t.updated_at_ms,
+    t.source_tool, t.source_unit_id, t.enabled, t.last_saver_subject, t.last_saver_id, t.run_as_id, t.created_at_ms, t.updated_at_ms,
     t.next_slot_ms
 FROM triggers AS t
 JOIN namespaces AS n ON n.id = t.namespace_id
@@ -23921,6 +23929,7 @@ type ListTriggersOfUnitRow struct {
 	Enabled          int64
 	LastSaverSubject string
 	LastSaverID      string
+	RunAsID          string
 	CreatedAtMs      int64
 	UpdatedAtMs      int64
 	NextSlotMs       int64
@@ -23949,6 +23958,7 @@ func (q *Queries) ListTriggersOfUnit(ctx context.Context, arg ListTriggersOfUnit
 			&i.Enabled,
 			&i.LastSaverSubject,
 			&i.LastSaverID,
+			&i.RunAsID,
 			&i.CreatedAtMs,
 			&i.UpdatedAtMs,
 			&i.NextSlotMs,
@@ -31332,19 +31342,19 @@ func (q *Queries) UpsertSettingsRevision(ctx context.Context, arg UpsertSettings
 const upsertTrigger = `-- name: UpsertTrigger :execrows
 INSERT INTO triggers (
     namespace_id, id, unit_tool, unit_id, kind, preset, cron, source_namespace, source_tool, source_unit_id, enabled,
-    last_saver_subject, last_saver_id, created_at_ms, updated_at_ms, next_slot_ms
+    last_saver_subject, last_saver_id, run_as_id, created_at_ms, updated_at_ms, next_slot_ms
 )
 SELECT
     n.id, $1, $2, $3, $4, $5, $6,
     $7, $8, $9, $10::bigint,
-    $11, $12, $13::bigint, $14::bigint,
-    $15::bigint
+    $11, $12, $13, $14::bigint, $15::bigint,
+    $16::bigint
 FROM namespaces AS n
-WHERE n.name = $16
+WHERE n.name = $17
 ON CONFLICT (namespace_id, id) DO UPDATE SET
     preset = excluded.preset, cron = excluded.cron, source_namespace = excluded.source_namespace,
     source_tool = excluded.source_tool, source_unit_id = excluded.source_unit_id, enabled = excluded.enabled,
-    last_saver_subject = excluded.last_saver_subject, last_saver_id = excluded.last_saver_id,
+    last_saver_subject = excluded.last_saver_subject, last_saver_id = excluded.last_saver_id, run_as_id = excluded.run_as_id,
     updated_at_ms = GREATEST(triggers.updated_at_ms, excluded.updated_at_ms), next_slot_ms = excluded.next_slot_ms
 `
 
@@ -31361,6 +31371,7 @@ type UpsertTriggerParams struct {
 	Enabled          int64
 	LastSaverSubject string
 	LastSaverID      string
+	RunAsID          string
 	CreatedAtMs      int64
 	UpdatedAtMs      int64
 	NextSlotMs       int64
@@ -31383,6 +31394,7 @@ func (q *Queries) UpsertTrigger(ctx context.Context, arg UpsertTriggerParams) (i
 		arg.Enabled,
 		arg.LastSaverSubject,
 		arg.LastSaverID,
+		arg.RunAsID,
 		arg.CreatedAtMs,
 		arg.UpdatedAtMs,
 		arg.NextSlotMs,
