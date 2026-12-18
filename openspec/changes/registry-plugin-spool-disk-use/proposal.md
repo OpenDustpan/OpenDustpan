@@ -14,7 +14,7 @@ An operator who sets `--max-plugin-spools` cannot read the largest disk use of t
 
 ## Fix boundary
 
-Add the total to the text of the setting in `internal/cli/settings.go` and regenerate the reference with `make generate`. The limit of slots for each principal (item 1 of the issue) is not part of this change: it needs edits to files that an open pull request changes, and a decision for provider downloads, which have no caller today. The issue stays open for it.
+Add the total to the text of the setting in `internal/cli/settings.go` and regenerate the reference with `make generate`. The change also limits the slots for each principal (item 1 of the issue). One principal can hold at most `--max-plugin-spools-per-principal` slots (default 2); the setting shows its effective value in the settings API. A provider download with a signed URL has no principal, so it counts against `--max-plugin-spools` only. A refusal for a principal over its share writes its own audit reason, `plugin download limit of the principal is in use (max-plugin-spools-per-principal)`, and answers like the other refusal: 503 `registry.spools-busy`.
 
 ## Check
 

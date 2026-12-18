@@ -415,6 +415,15 @@ var Settings = []*Setting{
 			"file of up to 512 MiB until the send ends. The spools hold up to 4 GiB of disk with the default: the number "+
 			"of slots times 512 MiB. A download over the bound answers 503 with `Retry-After`.",
 	).WithFile("max-plugin-spools"),
+	intSetting(
+		"max-plugin-spools-per-principal", "DUSTPAN_MAX_PLUGIN_SPOOLS_PER_PRINCIPAL", "2",
+		"concurrent plugin downloads of one principal that hold a spool file, 0 means the default of 2 "+
+			"plugin downloads, a negative value stops the start (DUSTPAN_MAX_PLUGIN_SPOOLS_PER_PRINCIPAL)",
+		"`2` plugin downloads at the same time for each principal. `0` means the same as `2`. "+
+			"A value above `--max-plugin-spools` has no more effect than that bound. A principal that holds all of its slots "+
+			"gets 503 with `Retry-After`, and the other principals keep the free slots. "+
+			"A download with a signed URL has no principal and counts against `--max-plugin-spools` only.",
+	).WithFile("max-plugin-spools-per-principal"),
 	stringSetting(
 		"soft-delete-retention", "DUSTPAN_SOFT_DELETE_RETENTION", "720h",
 		"how long a deleted stack or workspace stays before its final delete, at least 1h "+

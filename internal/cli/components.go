@@ -77,6 +77,7 @@ var componentOnly = map[string]string{
 	"max-state-bytes":                 ComponentAPI,
 	"max-body-bytes-in-flight":        ComponentAPI,
 	"max-plugin-spools":               ComponentAPI,
+	"max-plugin-spools-per-principal": ComponentAPI,
 }
 
 // UnreadFlags answers the names of the settings that a layer other than the

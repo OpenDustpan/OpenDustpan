@@ -438,9 +438,10 @@ func (s *Service) checkedProviderFile(
 	// The slot is taken before the blob store is called, so a download over the
 	// bound reads no byte and makes no temp file. The holder of a signed URL can
 	// repeat the request, so the entry goes through the shared denial limiter.
-	release, ok := s.spools.acquire()
-	if !ok {
-		busy := spoolsBusy()
+	// No principal holds this download: only the server-wide bound applies.
+	release, reason := s.spools.acquire("")
+	if reason != "" {
+		busy := spoolsBusy(reason)
 		s.denyServerLimitedWith(ctx, nil, serverDenial{
 			action: identity.ActionRegistryRead, outcome: busy.outcome, reason: busy.reason, changes: nil,
 		})

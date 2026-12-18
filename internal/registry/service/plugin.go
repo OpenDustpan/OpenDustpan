@@ -33,6 +33,9 @@ const (
 	reasonAuthorizeError = "authorize-failed"
 	// reasonSpoolsBusy names the setting that bounds the open spools.
 	reasonSpoolsBusy = "plugin download capacity is in use (max-plugin-spools)"
+	// reasonSpoolsPrincipalBusy names the setting that bounds the open spools of
+	// one principal.
+	reasonSpoolsPrincipalBusy = "plugin download limit of the principal is in use (max-plugin-spools-per-principal)"
 )
 
 // spoolChunkBytes is the size of one read of the copy of a blob to its spool.
@@ -450,7 +453,7 @@ func (s *Service) checkedSpool(
 	req PluginRequest,
 	dl *pluginDownload,
 ) (*spoolFile, string, error) {
-	spool, digest, refused := s.spoolChecked(ctx, dl)
+	spool, digest, refused := s.spoolChecked(ctx, c.Principal.Subject, dl)
 	if refused == nil {
 		return spool, digest, nil
 	}
@@ -487,42 +490,62 @@ func readFailed(err error) *pluginRefusal {
 	return &pluginRefusal{outcome: audit.OutcomeFailure, reason: reasonBlobRead, err: err, limited: false}
 }
 
-func spoolsBusy() *pluginRefusal {
+func spoolsBusy(reason string) *pluginRefusal {
 	return &pluginRefusal{
-		outcome: audit.OutcomeDenied, reason: reasonSpoolsBusy, err: registry.ErrSpoolsBusy, limited: true,
+		outcome: audit.OutcomeDenied, reason: reason, err: registry.ErrSpoolsBusy, limited: true,
 	}
 }
 
 // spoolGate bounds the plugin downloads that hold a spool file at the same
-// time, server-wide. A spool is a temp file of up to the archive limit that
-// lives until the send ends, so the bound limits the disk that downloads hold.
+// time, server-wide and for each principal. A spool is a temp file of up to the
+// archive limit that lives until the send ends, so the bounds limit the disk
+// that downloads hold, and the bound of a principal keeps one caller from
+// taking every slot.
 type spoolGate struct {
-	mu   sync.Mutex
-	open int
-	max  int
+	mu           sync.Mutex
+	open         int
+	max          int
+	maxPerHolder int
+	held         map[string]int
 }
 
-// newSpoolGate returns a gate with n slots. Zero or less means
-// DefaultMaxPluginSpools.
-func newSpoolGate(n int) *spoolGate {
+// newSpoolGate returns a gate with n slots and at most perHolder slots for each
+// principal. Zero or less means DefaultMaxPluginSpools and
+// DefaultMaxPluginSpoolsPerPrincipal.
+func newSpoolGate(n, perHolder int) *spoolGate {
 	if n <= 0 {
 		n = DefaultMaxPluginSpools
 	}
 
-	return &spoolGate{mu: sync.Mutex{}, open: 0, max: n}
+	if perHolder <= 0 {
+		perHolder = DefaultMaxPluginSpoolsPerPrincipal
+	}
+
+	return &spoolGate{mu: sync.Mutex{}, open: 0, max: n, maxPerHolder: perHolder, held: map[string]int{}}
 }
 
-// acquire takes one slot. It never blocks: it reports false when all slots are
-// in use. The returned func frees the slot; a second call does nothing.
-func (g *spoolGate) acquire() (func(), bool) {
+// acquire takes one slot for holder. It never blocks: it reports the reason of
+// the refusal when no slot is free, or when holder has its share of slots. An
+// empty holder is a download with no caller, for example a download with a
+// signed URL; it counts against the server-wide bound only. The returned func
+// frees the slot; a second call does nothing.
+func (g *spoolGate) acquire(holder string) (func(), string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
 	if g.open >= g.max {
-		return nil, false
+		return nil, reasonSpoolsBusy
+	}
+
+	if holder != "" && g.held[holder] >= g.maxPerHolder {
+		return nil, reasonSpoolsPrincipalBusy
 	}
 
 	g.open++
+
+	if holder != "" {
+		g.held[holder]++
+	}
 
 	var once sync.Once
 
@@ -532,8 +555,16 @@ func (g *spoolGate) acquire() (func(), bool) {
 			defer g.mu.Unlock()
 
 			g.open--
+
+			if holder != "" {
+				g.held[holder]--
+
+				if g.held[holder] <= 0 {
+					delete(g.held, holder)
+				}
+			}
 		})
-	}, true
+	}, ""
 }
 
 // spoolFile is a checked spool file that holds one slot of the spool gate. Its
@@ -599,13 +630,16 @@ func (s *Service) openPluginBlob(ctx context.Context, dl *pluginDownload) (io.Re
 // ones of the stored archive. It refuses with registry.ErrSpoolsBusy, before
 // the blob is opened, when all slots are in use. The returned spool holds the
 // slot until its Close; every refusal frees the slot before it returns, also
-// the refusal of a canceled request.
-func (s *Service) spoolChecked(ctx context.Context, dl *pluginDownload) (*spoolFile, string, *pluginRefusal) {
+// the refusal of a canceled request. It also refuses, with the same error, when
+// holder has all of its slots.
+func (s *Service) spoolChecked(
+	ctx context.Context, holder string, dl *pluginDownload,
+) (*spoolFile, string, *pluginRefusal) {
 	// The slot is taken before the blob store is called, so a download over the
 	// bound reads no byte and makes no temp file.
-	release, ok := s.spools.acquire()
-	if !ok {
-		return nil, "", spoolsBusy()
+	release, busy := s.spools.acquire(holder)
+	if busy != "" {
+		return nil, "", spoolsBusy(busy)
 	}
 
 	spool, digest, refused := s.fillSpool(ctx, dl)

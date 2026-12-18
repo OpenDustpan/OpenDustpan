@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync/atomic"
@@ -28,6 +29,16 @@ const spoolsBusyReason = "plugin download capacity is in use (max-plugin-spools)
 // spools, whose denial limiter reads *clock, and whose blob store counts its
 // calls. The archive streamData is seeded.
 func spoolEnv(t *testing.T, maxSpools int, clock *time.Time) (*dlEnv, *blobfault.Store) {
+	t.Helper()
+
+	// One principal holds every slot in these tests: the bound of a principal
+	// is far above the server-wide bound.
+	return spoolEnvPer(t, maxSpools, 1<<20, clock)
+}
+
+// spoolEnvPer is spoolEnv with a bound of perPrincipal open spools for each
+// principal.
+func spoolEnvPer(t *testing.T, maxSpools, perPrincipal int, clock *time.Time) (*dlEnv, *blobfault.Store) {
 	t.Helper()
 
 	dir, err := blobfs.Open(t.TempDir())
@@ -64,6 +75,7 @@ func spoolEnv(t *testing.T, maxSpools int, clock *time.Time) (*dlEnv, *blobfault
 	cfg.Store = store
 	cfg.Authorizer = testAuthz{deny: nil}
 	cfg.MaxPluginSpools = maxSpools
+	cfg.MaxPluginSpoolsPerPrincipal = perPrincipal
 	cfg.DenialLimiter = denylimit.New(denylimit.Config{
 		Window: time.Minute, MaxKeys: 0, MaxFlush: 0, MaxKeysPerPrincipal: 0,
 		Now: func() time.Time { return *clock },
@@ -139,6 +151,10 @@ func TestPluginDownload_SpoolBound(t *testing.T) {
 	t.Run("guard: a refused download frees its slot", testSpoolRefusalFrees)
 	t.Run("a bound of 0 means the default", testSpoolDefault)
 	t.Run("guard: a negative bound is refused", testSpoolNegative)
+	t.Run("guard: one principal cannot hold more than its share of slots", testSpoolPerPrincipal)
+	t.Run("guard: a closed spool frees the share of its principal", testSpoolPerPrincipalFrees)
+	t.Run("a share of 0 means the default", testSpoolPerPrincipalDefault)
+	t.Run("guard: a negative share is refused", testSpoolPerPrincipalNegative)
 }
 
 func testSpoolBusyBeforeBlob(t *testing.T) {
@@ -327,4 +343,164 @@ func testSpoolNegative(t *testing.T) {
 			t.Fatalf("new with MaxPluginSpools %d = %v, want a refusal that names the setting", n, err)
 		}
 	}
+}
+
+// spoolPrincipalBusyReason is the fixed reason of the entry of a download over
+// the bound of one principal. It names the setting.
+const spoolPrincipalBusyReason = "plugin download limit of the principal is in use (max-plugin-spools-per-principal)"
+
+// dlOpenAs opens a download for the caller of subject.
+func dlOpenAs(t *testing.T, e *dlEnv, who string) (*service.PluginArchive, error) {
+	t.Helper()
+
+	caller := callerOf(who)
+
+	ref, err := e.svc.ResolvePluginArchive(t.Context(), caller, dlRequest(acme))
+	if err != nil {
+		t.Fatalf("resolve for %s: %v", who, err)
+	}
+
+	got, err := e.svc.StreamPluginArchive(t.Context(), caller, ref)
+	if err != nil {
+		return nil, fmt.Errorf("stream: %w", err)
+	}
+
+	return got, nil
+}
+
+func testSpoolPerPrincipal(t *testing.T) {
+	t.Parallel()
+
+	clock := fixtureNow()
+	e, counted := spoolEnvPer(t, 4, 2, &clock)
+
+	for range 2 {
+		got, err := dlOpenAs(t, e, "greedy")
+		if err != nil {
+			t.Fatalf("download within the share: %v", err)
+		}
+
+		t.Cleanup(func() { closeQuietly(got) })
+	}
+
+	gets := counted.Calls("Get")
+
+	got, err := dlOpenAs(t, e, "greedy")
+
+	dlNoBytes(t, got)
+
+	if !errors.Is(err, registry.ErrSpoolsBusy) {
+		t.Fatalf("download over the share = %v, want ErrSpoolsBusy", err)
+	}
+
+	if n := counted.Calls("Get") - gets; n != 0 {
+		t.Fatalf("blob reads of the refused download = %d, want 0", n)
+	}
+
+	checkPrincipalDenial(t, e)
+
+	// The other principals keep the two free slots.
+	for _, who := range []string{"other-a", "other-b"} {
+		other, err := dlOpenAs(t, e, who)
+		if err != nil {
+			t.Fatalf("download of %s while another principal holds its share: %v", who, err)
+		}
+
+		t.Cleanup(func() { closeQuietly(other) })
+	}
+
+	// The server-wide bound still holds.
+	if _, err := dlOpenAs(t, e, "other-c"); !errors.Is(err, registry.ErrSpoolsBusy) {
+		t.Fatalf("download over the server-wide bound = %v, want ErrSpoolsBusy", err)
+	}
+}
+
+func testSpoolPerPrincipalFrees(t *testing.T) {
+	t.Parallel()
+
+	clock := fixtureNow()
+	e, _ := spoolEnvPer(t, 4, 1, &clock)
+
+	first, err := dlOpenAs(t, e, "greedy")
+	if err != nil {
+		t.Fatalf("first download: %v", err)
+	}
+
+	if _, err = dlOpenAs(t, e, "greedy"); !errors.Is(err, registry.ErrSpoolsBusy) {
+		t.Fatalf("second download = %v, want ErrSpoolsBusy", err)
+	}
+
+	if err = first.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	// A second close frees nothing more.
+	if err = first.Close(); err != nil {
+		t.Fatalf("second close: %v", err)
+	}
+
+	again, err := dlOpenAs(t, e, "greedy")
+	if err != nil {
+		t.Fatalf("download after the close: %v", err)
+	}
+
+	t.Cleanup(func() { closeQuietly(again) })
+
+	if _, err = dlOpenAs(t, e, "greedy"); !errors.Is(err, registry.ErrSpoolsBusy) {
+		t.Fatalf("download after a double close = %v, want ErrSpoolsBusy", err)
+	}
+}
+
+func testSpoolPerPrincipalDefault(t *testing.T) {
+	t.Parallel()
+
+	if service.DefaultMaxPluginSpoolsPerPrincipal != 2 {
+		t.Fatalf("DefaultMaxPluginSpoolsPerPrincipal = %d, want 2", service.DefaultMaxPluginSpoolsPerPrincipal)
+	}
+
+	clock := fixtureNow()
+	e, _ := spoolEnvPer(t, 8, 0, &clock)
+
+	for range service.DefaultMaxPluginSpoolsPerPrincipal {
+		got, err := dlOpenAs(t, e, "greedy")
+		if err != nil {
+			t.Fatalf("download within the default share: %v", err)
+		}
+
+		t.Cleanup(func() { closeQuietly(got) })
+	}
+
+	if _, err := dlOpenAs(t, e, "greedy"); !errors.Is(err, registry.ErrSpoolsBusy) {
+		t.Fatalf("download over the default share = %v, want ErrSpoolsBusy", err)
+	}
+}
+
+func testSpoolPerPrincipalNegative(t *testing.T) {
+	t.Parallel()
+
+	at := fixtureNow()
+	cfg := configAudit(newMemStore(), refBlobs{Store: nil, data: nil, gets: nil}, nsStub{}, at, auditSinks{
+		aud: newMemAudit(), logger: slog.New(slog.DiscardHandler), onFail: func() {},
+	})
+	cfg.MaxPluginSpoolsPerPrincipal = -1
+
+	if _, err := service.New(cfg); err == nil || !strings.Contains(err.Error(), "--max-plugin-spools-per-principal") {
+		t.Fatalf("new with a negative share = %v, want a refusal that names the setting", err)
+	}
+}
+
+// checkPrincipalDenial checks that the entries of the installation scope hold
+// the denial of the share of the principal "greedy".
+func checkPrincipalDenial(t *testing.T, e *dlEnv) {
+	t.Helper()
+
+	all := e.aud.serverEntries()
+	for i := range all {
+		if strings.HasPrefix(all[i].Reason, spoolPrincipalBusyReason) && all[i].Subject == "greedy" &&
+			all[i].Outcome == audit.OutcomeDenied {
+			return
+		}
+	}
+
+	t.Fatalf("no denial entry for the share of the principal: %+v", all)
 }

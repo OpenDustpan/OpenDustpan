@@ -117,7 +117,15 @@ type Config struct {
 	// same time, server-wide. Zero means DefaultMaxPluginSpools. New refuses a
 	// negative value.
 	MaxPluginSpools int
+	// MaxPluginSpoolsPerPrincipal bounds the plugin downloads that one principal holds
+	// at the same time. Zero means DefaultMaxPluginSpoolsPerPrincipal. A download with
+	// no caller counts against MaxPluginSpools only. New refuses a negative value.
+	MaxPluginSpoolsPerPrincipal int
 }
+
+// DefaultMaxPluginSpoolsPerPrincipal is the default bound of the plugin downloads
+// that one principal holds at the same time.
+const DefaultMaxPluginSpoolsPerPrincipal = 2
 
 // DefaultMaxPluginSpools is the default bound of the plugin and provider downloads that hold
 // a spool file at the same time. A spool holds up to DefaultMaxArchiveBytes.
@@ -125,7 +133,8 @@ const DefaultMaxPluginSpools = 8
 
 // errNegativeSpools reports a config with a negative MaxPluginSpools.
 var errNegativeSpools = errors.New(
-	"the plugin spool bound must not be negative: set --max-plugin-spools (DUSTPAN_MAX_PLUGIN_SPOOLS) to 0 or more",
+	"the plugin spool bound must not be negative: set --max-plugin-spools (DUSTPAN_MAX_PLUGIN_SPOOLS) " +
+		"and --max-plugin-spools-per-principal (DUSTPAN_MAX_PLUGIN_SPOOLS_PER_PRINCIPAL) to 0 or more",
 )
 
 // Auditor appends the entries of refused publishes. audit.Store satisfies it.
@@ -206,7 +215,7 @@ func checkConfig(cfg Config) error {
 	// Defense in depth: the start check of the server refuses a negative
 	// --max-plugin-spools too. This check stays so that a new caller of New
 	// cannot make a gate with no slot. It does not rely on the start check.
-	if cfg.MaxPluginSpools < 0 {
+	if cfg.MaxPluginSpools < 0 || cfg.MaxPluginSpoolsPerPrincipal < 0 {
 		return errNegativeSpools
 	}
 
@@ -242,7 +251,7 @@ func New(cfg Config) (*Service, error) {
 		maxRelease: cfg.MaxReleaseBytes,
 		maxModule:  cfg.MaxModuleArchiveBytes,
 		spoolBlob:  nil,
-		spools:     newSpoolGate(cfg.MaxPluginSpools),
+		spools:     newSpoolGate(cfg.MaxPluginSpools, cfg.MaxPluginSpoolsPerPrincipal),
 		spoolDir:   "",
 	}
 

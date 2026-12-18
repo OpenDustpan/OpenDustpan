@@ -239,7 +239,9 @@ with the command of step 3.
   provider downloads at the same time: 503 with the code
   `registry.spools-busy` and a `Retry-After` header. The server opens no
   stored file, reads no byte of it and writes an audit entry. Send the download again after the `Retry-After` time. The operator
-  sets the number with `--max-plugin-spools`.
+  sets the number with `--max-plugin-spools`. A principal that already holds
+  its share of downloads (`--max-plugin-spools-per-principal`) gets the same
+  answer, and the other principals keep the free slots.
 
 ## Limits
 
@@ -252,6 +254,7 @@ with the command of step 3.
 | Unpacked size of an archive, as a multiple of its compressed size | 100 |
 | Gzip streams in one archive | 1 |
 | Plugin and provider downloads at the same time, for the server | 8, set by `--max-plugin-spools` (`DUSTPAN_MAX_PLUGIN_SPOOLS`) |
+| Plugin downloads at the same time, for one principal | 2, set by `--max-plugin-spools-per-principal` (`DUSTPAN_MAX_PLUGIN_SPOOLS_PER_PRINCIPAL`) |
 
 The server keeps each download in a temporary file of up to 512 MiB until the
 send ends. The bound of plugin and provider downloads at the same time limits
