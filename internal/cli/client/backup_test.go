@@ -245,3 +245,75 @@ func TestBackupExpiryCountOnFailure(t *testing.T) {
 		t.Fatalf("backup check stdout = %q, want the claim expiries before the verdict", out.String())
 	}
 }
+
+// TestBackupStartConflictNamesTheRunningBackup proves that a 409 with the code
+// backup.already-running gives the text that the server continues the named
+// backup and the read of its state, and no advice to run the backup again. A
+// 409 with an ID outside the ID alphabet gets no such text: the ID goes to a
+// terminal and into a URL. The test sets the admin token, so it cannot run in
+// parallel.
+func TestBackupStartConflictNamesTheRunningBackup(t *testing.T) {
+	tests := []struct {
+		name       string
+		body       string
+		wantFields bool
+	}{
+		{
+			"valid ID",
+			`{"message":"x","code":409,"errorCode":"backup.already-running","errorArgs":{"backup":"bkp-run1"}}`,
+			true,
+		},
+		{
+			"hostile ID",
+			`{"message":"x","code":409,"errorCode":"backup.already-running","errorArgs":{"backup":"bkp-a\u001b[31m/../"}}`,
+			false,
+		},
+		{
+			"other code",
+			`{"message":"x","code":409,"errorCode":"restore.already-running","errorArgs":{"backup":"bkp-run1"}}`,
+			false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("DUSTPAN_ADMIN_TOKEN", "test-token")
+
+			text := conflictText(t, tt.body)
+			got := strings.Contains(text, "continues backup bkp-run1 on its own") &&
+				strings.Contains(text, "/api/dustpan/v1/backups/bkp-run1")
+
+			if got != tt.wantFields || strings.Contains(text, "\x1b") {
+				t.Errorf("error = %q, names the running backup = %v, want %v", text, got, tt.wantFields)
+			}
+
+			if tt.wantFields && strings.Contains(text, "again") {
+				t.Errorf("error = %q, want no advice to run the backup again", text)
+			}
+		})
+	}
+}
+
+// conflictText answers a backup start with the 409 body and returns the text
+// of the error of the command. The caller sets the admin token.
+func conflictText(t *testing.T, body string) string {
+	t.Helper()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusConflict)
+
+		if _, err := w.Write([]byte(body)); err != nil {
+			return
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	var stdout, stderr bytes.Buffer
+
+	err := client.BackupCommand(t.Context(), []string{"--server", srv.URL}, &stdout, &stderr)
+	if err == nil || !errors.Is(err, client.ErrBackupStart) {
+		t.Fatalf("backup = %v, want ErrBackupStart", err)
+	}
+
+	return err.Error()
+}
