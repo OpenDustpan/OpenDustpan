@@ -79,7 +79,7 @@ func (s *Service) PublishPlugin(ctx context.Context, c *Caller, req PluginPublis
 	// The check comes before any staged file is read or removed, and before any
 	// entry in the audit log of the namespace, so a caller without the action
 	// touches no file and writes no entry of the namespace.
-	if authErr := s.authorizePluginPublish(ctx, c, rec, req.Name); authErr != nil {
+	if authErr := s.authorizePublish(ctx, c, rec, registry.KindPlugin, req.Name); authErr != nil {
 		return registry.Release{}, authErr
 	}
 
@@ -140,9 +140,9 @@ func recordableVersion(version string) string {
 // that does not exist and for a namespace where the caller lacks the publish
 // action. The two give the same error, so the answer does not tell whether a
 // namespace exists; only the audit entry tells them apart.
-var errPublishRefused = fmt.Errorf("%w: no plugin publish in this namespace", identity.ErrDenied)
+var errPublishRefused = fmt.Errorf("%w: no publish in this namespace", identity.ErrDenied)
 
-// publishNamespace finds the namespace record of a plugin publish. A name that
+// publishNamespace finds the namespace record of a publish. A name that
 // does not parse, a namespace that does not exist and a failed read write a
 // denied entry in the installation scope with a fixed reason: no namespace
 // audit log is known, and the caller is not yet authorized for any namespace.
@@ -174,7 +174,7 @@ func (s *Service) publishNamespace(ctx context.Context, c *Caller, name namespac
 
 	if err != nil {
 		s.denyServer(ctx, c, identity.ActionRegistryPublish, audit.OutcomeFailure, reasonStoreRead)
-		s.logger.ErrorContext(ctx, "read of a namespace failed for a plugin publish", slog.Any("cause", err))
+		s.logger.ErrorContext(ctx, "read of a namespace failed for a publish", slog.Any("cause", err))
 
 		return none, ErrPublishFailed
 	}
@@ -182,17 +182,18 @@ func (s *Service) publishNamespace(ctx context.Context, c *Caller, name namespac
 	return rec, nil
 }
 
-// authorizePluginPublish checks the registry publish action of c on the
-// namespace rec. A denial returns errPublishRefused (it wraps
-// identity.ErrDenied), the error of a namespace that does not exist, and
+// authorizePublish checks the registry publish action of c on the namespace
+// rec for a publish of the given kind. A denial returns errPublishRefused (it
+// wraps identity.ErrDenied), the error of a namespace that does not exist, and
 // an authorizer failure returns registry.ErrAuthorizeFailed: the cause goes to
 // the log only. Each refusal writes one entry in the installation scope, and
 // none in the audit log of the namespace, because a caller that lacks the
 // action must not write there. The entry names the subject, the action and the
-// namespace as text, and the plugin when its name is valid. A caller can repeat
-// the refusal, so the entry goes through the shared denial limiter.
-func (s *Service) authorizePluginPublish(
-	ctx context.Context, c *Caller, rec namespace.Namespace, plugin string,
+// namespace as text, and the name of the provider or plugin when it is valid.
+// A caller can repeat the refusal, so the entry goes through the shared denial
+// limiter.
+func (s *Service) authorizePublish(
+	ctx context.Context, c *Caller, rec namespace.Namespace, kind registry.Kind, name string,
 ) error {
 	// Defense in depth: the route authorizes the publish action before it calls
 	// the service. This check stays so that a new caller of the service, or a
@@ -205,10 +206,10 @@ func (s *Service) authorizePluginPublish(
 
 	changes := []audit.Change{namespaceChange(rec.Name)}
 
-	addr := registry.Address{Namespace: rec.Name, Kind: registry.KindPlugin, Name: plugin, System: ""}
+	addr := registry.Address{Namespace: rec.Name, Kind: kind, Name: name, System: ""}
 	if addr.Validate() == nil {
 		changes = append(changes,
-			audit.Change{Key: "registry.plugin", Old: nil, New: plugin, Layer: "", TakesEffect: ""})
+			audit.Change{Key: "registry." + string(kind), Old: nil, New: name, Layer: "", TakesEffect: ""})
 	}
 
 	d := serverDenial{
@@ -219,7 +220,8 @@ func (s *Service) authorizePluginPublish(
 	}
 
 	if !errors.Is(err, identity.ErrDenied) {
-		s.logger.ErrorContext(ctx, "authorizer failed for a plugin publish", slog.Any("cause", err))
+		s.logger.ErrorContext(ctx, "authorizer failed for a publish",
+			slog.String("kind", string(kind)), slog.Any("cause", err))
 
 		d.outcome, d.reason = audit.OutcomeFailure, reasonAuthorizeError
 		s.denyServerLimitedWith(ctx, c, d)
@@ -230,56 +232,6 @@ func (s *Service) authorizePluginPublish(
 	s.denyServerLimitedWith(ctx, c, d)
 
 	return errPublishRefused
-}
-
-// authorizeProviderPublish checks the registry publish action of c on the
-// namespace rec for a provider publish. A denial returns an error that wraps
-// identity.ErrDenied, and an authorizer failure returns
-// registry.ErrAuthorizeFailed: the cause goes to the log only. Each refusal
-// writes one entry in the installation scope, and none in the audit log of the
-// namespace, because a caller that lacks the action must not write there. The
-// entry names the subject, the action, the namespace and, when it is valid, the
-// provider. A caller can repeat the refusal, so the entry goes through the
-// shared denial limiter.
-func (s *Service) authorizeProviderPublish(
-	ctx context.Context, c *Caller, rec namespace.Namespace, provider string,
-) error {
-	// Defense in depth: the route authorizes the publish action before it calls
-	// the service. This check stays so that a new caller of the service, or a
-	// route that lost its check, cannot publish without the action. It does not
-	// rely on the route, on the request check or on the signature check.
-	err := s.authorizer.Authorize(ctx, c.Principal, identity.ActionRegistryPublish, identity.NamespaceObject(rec.Name))
-	if err == nil {
-		return nil
-	}
-
-	changes := []audit.Change{namespaceChange(rec.Name)}
-
-	addr := registry.Address{Namespace: rec.Name, Kind: registry.KindProvider, Name: provider, System: ""}
-	if addr.Validate() == nil {
-		changes = append(changes,
-			audit.Change{Key: "registry.provider", Old: nil, New: provider, Layer: "", TakesEffect: ""})
-	}
-
-	d := serverDenial{
-		action:  identity.ActionRegistryPublish,
-		outcome: audit.OutcomeDenied,
-		reason:  reasonPublishDeny,
-		changes: changes,
-	}
-
-	if !errors.Is(err, identity.ErrDenied) {
-		s.logger.ErrorContext(ctx, "authorizer failed for a provider publish", slog.Any("cause", err))
-
-		d.outcome, d.reason = audit.OutcomeFailure, reasonAuthorizeError
-		s.denyServerLimitedWith(ctx, c, d)
-
-		return registry.ErrAuthorizeFailed
-	}
-
-	s.denyServerLimitedWith(ctx, c, d)
-
-	return fmt.Errorf("%w: no provider publish in this namespace", identity.ErrDenied)
 }
 
 // checkPluginRequest checks a plugin request before any read of the store or

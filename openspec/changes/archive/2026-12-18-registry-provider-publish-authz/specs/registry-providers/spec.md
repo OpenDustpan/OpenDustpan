@@ -12,6 +12,10 @@ When a principal publishes a provider or changes a signing key, the server SHALL
 - **WHEN** The service gets a provider publish from a caller without the publish grant, with no route in front.
 - **THEN** The service refuses the publish, reads and removes no staged file, stores no release and writes one denied entry in the installation scope.
 
+#### Scenario: Publish to a namespace that does not exist at the service
+- **WHEN** The service gets a provider publish for a namespace that does not exist, with no route in front.
+- **THEN** The service gives the same refusal as for a caller without the publish grant, stores no release and writes one denied entry in the installation scope.
+
 #### Scenario: Malformed publish body
 - **WHEN** A principal with the publish grant sends a provider publish whose body is not valid JSON.
 - **THEN** The server answers 400 and writes one denied entry with a fixed reason and no text of the body.
