@@ -186,13 +186,13 @@ func checkProxyRulesRefusals(ctx context.Context, t *testing.T, env approvalEnv,
 	call("render a bad operation", http.MethodGet, unit+"/rendered?operation=deploy", "", http.StatusBadRequest)
 
 	for _, path := range []string{namespace, unit} {
-		status, body, err := env.env.ServerAPIStatus(ctx, http.MethodPut, path, proxyRulesNamespaceDoc)
+		status, answer, err := env.env.ServerAPIStatus(ctx, http.MethodPut, path, proxyRulesNamespaceDoc)
 		if err != nil {
 			t.Fatalf("save %s with a token: %v", path, err)
 		}
 
-		if status != http.StatusForbidden || !strings.Contains(body, "recent sign-in") {
-			t.Fatalf("save %s with a token answers %d (%s), want 403 that asks for a sign-in", path, status, body)
+		if status != http.StatusForbidden || !strings.Contains(answer, "recent sign-in") {
+			t.Fatalf("save %s with a token answers %d (%s), want 403 that asks for a sign-in", path, status, answer)
 		}
 	}
 
