@@ -28,7 +28,8 @@
 
 ## Starter pack list only
 
-- [x] Ship the change-plan example in `pkg/gate/pack_change_plan_v1.go` with its two offline cases. Check: `TestStarterPacks` runs `gate.RunTestFile` with the linked engine. `TestStarterPackRefusals` and `TestRunTestFileRefusals` check the data and the expected matches.
+- [x] Ship the change-plan example in `internal/gatepack/change_plan_v1.go` with its two offline cases. Check: `TestStarterPacks` in `internal/gatepack/packs_test.go` runs `gate.RunTestFile` with the linked engine. `TestStarterPackRefusals` and `TestRunTestFileRefusals` check the data and the expected matches.
+- [x] Keep the pack and its test cases in `internal/gatepack/packs.go`. Check: `make sdk-surface` passes with the same baseline. The generated snapshot adds only `gate.RunTestFile` from `pkg/gate/packs.go`. `TestPackCopies` and `TestRunTestFileCopies` check independent lists and fact documents for the shipped cases.
 - [x] Check the list on both stores in `e2e/gate_packs_test.go`. Check: `TestGatePackCatalog` uses the same personal token before and after grant removal. The list needs no stored gate or decision record.
 - [x] Check `internal/api/server/gate_packs.go`, `gate_config.go` and `operations.go`. Check: remove the read action and run `TestListGatePacks` in `internal/api/server/gate_packs_test.go`. It must fail. That test and `TestGatePackFailedAuthorization` check the denial entries.
 - [x] Check the list example in `docs/reference/gate-config-api.md` with `make docs-lint`.

@@ -4,7 +4,7 @@ import (
 	"net/http"
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
-	"opendustpan.org/opendustpan/pkg/gate"
+	"opendustpan.org/opendustpan/internal/gatepack"
 	"opendustpan.org/opendustpan/pkg/identity"
 )
 
@@ -37,7 +37,7 @@ func gatePackLabel() apidesc.Label {
 }
 
 func (h *Handler) listGatePacks(w http.ResponseWriter, r *http.Request, _ identity.Principal, _ identity.Object) {
-	packs, err := gate.StarterPacks()
+	packs, err := gatepack.List()
 	if err != nil {
 		h.writeError(r.Context(), w, err)
 		return
