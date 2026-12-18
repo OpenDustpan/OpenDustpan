@@ -2,8 +2,10 @@ package backup_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"testing"
 
@@ -97,5 +99,51 @@ func TestRunPreparesSealedBlobsInPages(t *testing.T) {
 
 	if opener.direct != 0 {
 		t.Errorf("%d opens went around the page, want 0", opener.direct)
+	}
+}
+
+// errPageRead is the error of a failed page read.
+var errPageRead = errors.New("page read failed")
+
+// failingPageOpener is a streamOpener whose page read fails.
+type failingPageOpener struct {
+	*streamOpener
+
+	err error
+}
+
+func (o *failingPageOpener) PrepareStateBlobs(
+	context.Context, []blob.Key,
+) (func(context.Context, blob.Key) (io.ReadCloser, error), error) {
+	return nil, o.err
+}
+
+// TestRunStopsWhenThePageReadFails proves that a failed read of a page of
+// state rows and keys stops the backup with that error. The copy does not
+// continue without the page.
+func TestRunStopsWhenThePageReadFails(t *testing.T) {
+	t.Parallel()
+
+	plain := []byte("state")
+	hash := blob.NewMD5()
+	_, _ = hash.Write(plain)
+
+	sum := [16]byte(hash.Sum(nil))
+	key := "namespaces/ns-aaaaaaaaaaaaaaaaaaaa/tofu/ws1/sv0001/a1"
+	streams := &streamOpener{plain: map[string][]byte{key: plain}, fail: map[string]error{}}
+	opener := &failingPageOpener{streamOpener: streams, err: errPageRead}
+	ref := backup.BlobRef{Key: key, Size: int64(len(plain)), MD5: sum, Sealed: true}
+
+	fix := newStreamFixture(t, &stubExporter{sum: streamSummary(ref), data: []byte("sql"), err: nil}, opener)
+	seedSource(t, fix.source, map[string][]byte{key: append([]byte("sealed-v1:"), plain...)})
+
+	done, err := fix.service.Run(t.Context(), "bkp-page-fails")
+	if done.State == backup.StateSucceeded {
+		t.Fatalf("finished row = %+v, want a failed backup", done)
+	}
+
+	if !strings.Contains(done.Error, "prepare the state blobs") &&
+		(err == nil || !strings.Contains(err.Error(), "prepare the state blobs")) {
+		t.Errorf("run = %+v, %v; want the error of the page read", done, err)
 	}
 }

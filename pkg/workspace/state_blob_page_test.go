@@ -176,3 +176,46 @@ func TestStateBlobPageRefusesHostileKeys(t *testing.T) {
 		t.Errorf("open of a missing version: err = %v, want ErrStateVersionNotFound", err)
 	}
 }
+
+// TestOpenStateBlobRefusesAWorkspaceRowOfAnotherID sends the open a workspace
+// row whose ID is not the workspace of the state version, as a faulty store
+// could return it. The open refuses before it reads the blob: the error is
+// ErrStateVersionNotFound, and the refusal goes to the audit log.
+func TestOpenStateBlobRefusesAWorkspaceRowOfAnotherID(t *testing.T) {
+	t.Parallel()
+
+	f := newSealedFixture(t)
+	sv := uploadSealedStateAtSerial(
+		t,
+		f,
+		`{"version":4,"outputs":{"a":{"sensitive":true,"value":"state-a"}}}`,
+		"out-a",
+		1,
+	)
+
+	other := f.ws
+	other.ID = workspace.ID(ident.NewID("ws-"))
+
+	f.store.mu.Lock()
+	f.store.workspaces[f.ws.ID] = other
+	f.store.mu.Unlock()
+
+	before := len(f.refusals.All())
+
+	reader, err := f.svc.OpenStateBlob(t.Context(), sv.Content)
+	if err == nil {
+		if closeErr := reader.Close(); closeErr != nil {
+			t.Errorf("close: %v", closeErr)
+		}
+
+		t.Fatal("open with the row of another workspace succeeded, want a refusal")
+	}
+
+	if !errors.Is(err, workspace.ErrStateVersionNotFound) {
+		t.Errorf("open with the row of another workspace: err = %v, want ErrStateVersionNotFound", err)
+	}
+
+	if got := len(f.refusals.All()) - before; got != 1 {
+		t.Errorf("open with the row of another workspace recorded %d refusals, want 1", got)
+	}
+}

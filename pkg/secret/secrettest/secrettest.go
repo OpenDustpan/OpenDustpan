@@ -281,6 +281,8 @@ func testGetKeys(t *testing.T, s Store) {
 		keyed[st.ID] = key
 	}
 
+	other := createCrossedKeys(t, s, ns, first.ID)
+
 	if got, err := s.GetKeys(t.Context(), nil); err != nil || len(got) != 0 {
 		t.Fatalf("get keys of no scope = %v, %v; want none", got, err)
 	}
@@ -288,6 +290,7 @@ func testGetKeys(t *testing.T, s Store) {
 	scopes := []secret.Scope{
 		keyed[first.ID].Scope,
 		keyed[second.ID].Scope,
+		other.Scope,
 		newScope(t, ns.Name, "stk-aaaaaaaaaaaaaaaaaaaa"),
 		newScope(t, "ghost", first.ID),
 		keyed[first.ID].Scope,
@@ -298,8 +301,8 @@ func testGetKeys(t *testing.T, s Store) {
 		t.Fatalf("get keys: %v", err)
 	}
 
-	if len(got) != 2 {
-		t.Fatalf("get keys returned %d keys, want 2 (the named scopes that hold a key): %+v", len(got), got)
+	if len(got) != 3 {
+		t.Fatalf("get keys returned %d keys, want 3 (the named scopes that hold a key): %+v", len(got), got)
 	}
 
 	for _, key := range got {
@@ -310,12 +313,55 @@ func testGetKeys(t *testing.T, s Store) {
 			want = keyed[first.ID]
 		case keyed[second.ID].Scope:
 			want = keyed[second.ID]
+		case other.Scope:
+			want = other
 		default:
 			t.Fatalf("get keys returned the key of scope %s, which the caller did not name", key.Scope)
 		}
 
 		assertKey(t, key, want)
 	}
+}
+
+// createCrossedKeys makes the namespace beta with the key of a new stack ID,
+// and the keys of the two pairs that cross the namespaces acme and beta with
+// the IDs first and the new ID: (acme, new) and (beta, first). It returns the
+// key of beta. A read that names (acme, first) and (beta, new) gets neither
+// crossed key.
+func createCrossedKeys(t *testing.T, s Store, acme namespace.Namespace, first stack.ID) secret.WrappedKey {
+	t.Helper()
+
+	beta := namespace.Namespace{
+		ID:                  namespace.NewID(),
+		CreatedAt:           now(),
+		Name:                "beta",
+		PrimaryInstallation: "eu-west",
+		FailoverVersion:     1,
+		Overrides:           namespace.Overrides{Forced: false, Unlocked: false},
+	}
+	if err := s.CreateNamespace(t.Context(), beta); err != nil {
+		t.Fatalf("create namespace %q: %v", beta.Name, err)
+	}
+
+	other := stack.ID(ident.NewID("stk-"))
+	named := newKey(newScope(t, beta.Name, other), "kek-1", "wrapped-beta")
+
+	for _, key := range []secret.WrappedKey{
+		named,
+		newKey(newScope(t, acme.Name, other), "kek-1", "wrapped-crossed-acme"),
+		newKey(newScope(t, beta.Name, first), "kek-1", "wrapped-crossed-beta"),
+	} {
+		fence := acme.Fence()
+		if key.Scope.Namespace == beta.Name {
+			fence = beta.Fence()
+		}
+
+		if _, err := s.CreateKey(t.Context(), key, fence); err != nil {
+			t.Fatalf("create key of %s: %v", key.Scope, err)
+		}
+	}
+
+	return named
 }
 
 func testMissingKey(t *testing.T, s Store) {

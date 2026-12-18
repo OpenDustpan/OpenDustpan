@@ -4284,6 +4284,15 @@ func testGetWorkspacesByID(t *testing.T, s WorkspaceStore) {
 	first := createTestWorkspace(t, s, ns, "first")
 	second := createTestWorkspace(t, s, ns, "second")
 	_ = createTestWorkspace(t, s, ns, "unnamed")
+	gone := createTestWorkspace(t, s, ns, "gone")
+
+	deleteErr := s.DeleteWorkspace(
+		t.Context(), gone.Ref, ns.Fence(),
+		inventory.Deletion{Entry: workspaceDeleteEntry(ns.Name), PurgeAfter: purgeAt()},
+	)
+	if deleteErr != nil {
+		t.Fatalf("delete workspace %s: %v", gone.Ref, deleteErr)
+	}
 
 	if got, err := s.GetWorkspacesByID(t.Context(), nil); err != nil || len(got) != 0 {
 		t.Fatalf("get no workspaces = %v, %v; want none", got, err)
@@ -4291,7 +4300,7 @@ func testGetWorkspacesByID(t *testing.T, s WorkspaceStore) {
 
 	missing := workspace.ID(ident.NewID("ws-"))
 
-	got, err := s.GetWorkspacesByID(t.Context(), []workspace.ID{first.ID, second.ID, missing, first.ID})
+	got, err := s.GetWorkspacesByID(t.Context(), []workspace.ID{first.ID, second.ID, missing, gone.ID, first.ID})
 	if err != nil {
 		t.Fatalf("get workspaces: %v", err)
 	}
