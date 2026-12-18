@@ -102,6 +102,14 @@ const (
 	// StopModelError: the model failed with a final error, or failed more
 	// often than the retry limit allows.
 	StopModelError StopReason = "model-error"
+	// StopModelQuota: the plan of the model connection is used up.
+	StopModelQuota StopReason = "model-quota"
+	// StopModelRateLimited: the provider asked for a wait above the limit of
+	// the adapter.
+	StopModelRateLimited StopReason = "model-rate-limited"
+	// StopConnectionChanged: the format, the model or the base URL of the
+	// connection changed since the first turn.
+	StopConnectionChanged StopReason = "connection-changed"
 	// StopTurnFailed: the durable runner failed the turn operation for good,
 	// at its failure limit or its expiry limit, and the reaper ended the
 	// run.

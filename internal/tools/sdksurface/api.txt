@@ -1399,6 +1399,23 @@ const pkg/mfa.UnknownSource untyped string = "unknown"
 const pkg/mfa.VerificationPreferred pkg/mfa.UserVerification = "preferred"
 const pkg/mfa.VerificationRequired pkg/mfa.UserVerification = "required"
 const pkg/mfa/gowebauthn.DisplayName untyped string = "OpenDustpan"
+const pkg/modeladapter.CallTimeout time.Duration = 600000000000
+const pkg/modeladapter.DefaultUserAgent untyped string = "opendustpan-agent/1"
+const pkg/modeladapter.IdleTimeout time.Duration = 120000000000
+const pkg/modeladapter.KeyContent untyped string = "content"
+const pkg/modeladapter.KeyRole untyped string = "role"
+const pkg/modeladapter.KeyStream untyped string = "stream"
+const pkg/modeladapter.KeyText untyped string = "text"
+const pkg/modeladapter.KeyType untyped string = "type"
+const pkg/modeladapter.MaxBodyBytes untyped int = 4194304
+const pkg/modeladapter.MaxWait time.Duration = 300000000000
+const pkg/modeladapter.StatusEvent untyped int = 0
+const pkg/modeladapter.StreamScanBytes untyped int = 65536
+const pkg/modeladapter/adaptertest.Credential untyped string = "sk-canary-credential-91c2"
+const pkg/modeladapter/chatcompletions.Format untyped string = "chat-completions"
+const pkg/modeladapter/messages.Format untyped string = "messages"
+const pkg/modeladapter/ownedpath.FormatMessages untyped string = "messages"
+const pkg/modeladapter/ownedpath.MaxDepth untyped int = 8
 const pkg/namespace.MaxNameLength untyped int = 100
 const pkg/notify.ActionManage untyped string = "namespace:manage-notifications"
 const pkg/notify.ActionManageServer untyped string = "server:manage-notifications"
@@ -2812,6 +2829,12 @@ func (*pkg/mfa/gowebauthn.RelyingParty).RPID() string
 func (*pkg/mfa/gowebauthn.RelyingParty).RequestOptions(k pkg/mfa.Ceremony, c []byte, allow []pkg/mfa.Passkey) ([]byte, error)
 func (*pkg/mfa/gowebauthn.RelyingParty).VerifyAssertion(k pkg/mfa.Ceremony, owner pkg/mfa.Person, key pkg/mfa.Passkey, c []byte, response []byte) (pkg/mfa.Assertion, error)
 func (*pkg/mfa/gowebauthn.RelyingParty).VerifyCreation(p pkg/mfa.Person, c []byte, response []byte) (pkg/mfa.Registration, error)
+func (*pkg/modeladapter.Endpoint).ConversationKey(conversation internal/agent.RunID) string
+func (*pkg/modeladapter.Endpoint).Do(ctx context.Context, conversation internal/agent.RunID, body []byte) (*pkg/modeladapter.Reply, error)
+func (*pkg/modeladapter/chatcompletions.Adapter).Complete(ctx context.Context, req internal/agent.ModelRequest) (internal/agent.ModelResponse, error)
+func (*pkg/modeladapter/chatcompletions.Adapter).Info() internal/agent.ModelInfo
+func (*pkg/modeladapter/messages.Adapter).Complete(ctx context.Context, req internal/agent.ModelRequest) (internal/agent.ModelResponse, error)
+func (*pkg/modeladapter/messages.Adapter).Info() internal/agent.ModelInfo
 func (*pkg/namespace.Service).CountNamespaces(ctx context.Context, f pkg/namespace.Filter) (int64, error)
 func (*pkg/namespace.Service).Create(ctx context.Context, name pkg/namespace.Name) (pkg/namespace.Namespace, error)
 func (*pkg/namespace.Service).Get(ctx context.Context, name pkg/namespace.Name) (pkg/namespace.Namespace, error)
@@ -3362,6 +3385,7 @@ func (pkg/dustpan.Components).Has(name pkg/dustpan.Component) bool
 func (pkg/dustpan.Components).Names() []pkg/dustpan.Component
 func (pkg/dustpan.Components).String() string
 func (pkg/dustpan.Components).Strings() []string
+func (pkg/egress.Guard).Control(network string, address string, _ syscall.RawConn) error
 func (pkg/egress.Ports).Allows(port int) bool
 func (pkg/egress.Rules).CheckAddr(a net/netip.Addr) error
 func (pkg/egress.Rules).CheckRedirect(from *net/url.URL, to *net/url.URL, redirects pkg/egress.Redirects, s pkg/egress.Scheme) error
@@ -4091,6 +4115,7 @@ func pkg/dustpan.IsDevBuildVersion(version string) bool
 func pkg/dustpan.JobRetentionOf(opts ...pkg/dustpan.Option) pkg/history.RetentionSettings
 func pkg/dustpan.NewApprovalDirectories(groups pkg/gate.ApproverDirectory, store pkg/principal.Store) pkg/dustpan.ApprovalDirectories
 func pkg/dustpan.NewJobApprovalReaders(store pkg/principal.Store) pkg/dustpan.JobApprovalReaders
+func pkg/dustpan.NewModel(spec internal/agent.ConnectionSpec, deps pkg/dustpan.ModelDeps) (internal/agent.Model, error)
 func pkg/dustpan.NewServer(opts ...pkg/dustpan.Option) (*pkg/dustpan.Server, error)
 func pkg/dustpan.OpenStore(ctx context.Context, database string, opts ...pkg/dustpan.StoreOption) (*pkg/dustpan.BuiltinStore, error)
 func pkg/dustpan.ParseComponents(raw string) (#rv1 pkg/dustpan.Components, #rv2 error)
@@ -4207,6 +4232,7 @@ func pkg/egress.CheckModelURL(rawURL string, a pkg/egress.Allowlist, publicOnly 
 func pkg/egress.CheckPort(raw string, p pkg/egress.Ports) error
 func pkg/egress.CheckRedirect(from *net/url.URL, to *net/url.URL, r pkg/egress.Redirects, s pkg/egress.Scheme) error
 func pkg/egress.CheckURL(raw string, s pkg/egress.Scheme) error
+func pkg/egress.NewDialGuard(a pkg/egress.Allowlist, publicOnly pkg/egress.PublicOnly) pkg/egress.Guard
 func pkg/egress.NewPorts(extra ...int) (pkg/egress.Ports, error)
 func pkg/egress.ParseAllowedRanges(list []string) ([]net/netip.Prefix, error)
 func pkg/egress.ParseRanges(list []string) ([]net/netip.Prefix, error)
@@ -4633,6 +4659,38 @@ func pkg/mfa/mfatest.Run(t *testing.T, newStore pkg/mfa/mfatest.Factory)
 func pkg/mfa/mfatest.RunPasskeys(t *testing.T, newStore pkg/mfa/mfatest.PasskeyFactory)
 func pkg/mfa/mfatest.TestBreakGlassPasskeyKeyValidate(t *testing.T)
 func pkg/mfa/mfatest.ValidPublicKey() []byte
+func pkg/modeladapter.Breakpoints(s internal/agent.ModelSettings) bool
+func pkg/modeladapter.CacheControl(s internal/agent.ModelSettings) map[string]any
+func pkg/modeladapter.Canonical(raw []byte) encoding/json.RawMessage
+func pkg/modeladapter.ConversationKey(hmacKey []byte, conversation internal/agent.RunID) string
+func pkg/modeladapter.Discard(c io.Closer)
+func pkg/modeladapter.JoinText(parts []internal/agent.Part) string
+func pkg/modeladapter.Lookup(obj map[string]encoding/json.RawMessage, path string) (encoding/json.RawMessage, bool)
+func pkg/modeladapter.MapError(status int, h net/http.Header, body []byte, s internal/agent.ModelSettings, now time.Time) error
+func pkg/modeladapter.Marshal(v any) ([]byte, error)
+func pkg/modeladapter.MergeDelta(built any, delta any) any
+func pkg/modeladapter.NewClient(guard pkg/egress.DialGuard) *net/http.Client
+func pkg/modeladapter.OpaquePart(format string, data []byte) internal/agent.Part
+func pkg/modeladapter.OutputLimit(req internal/agent.ModelRequest, s internal/agent.ModelSettings) int64
+func pkg/modeladapter.ParseWait(h net/http.Header, names []string, now time.Time) time.Duration
+func pkg/modeladapter.ReadAll(ctx context.Context, r io.ReadCloser) ([]byte, error)
+func pkg/modeladapter.ReadError(ctx context.Context, err error) error
+func pkg/modeladapter.Response(parts []internal/agent.Part, stop internal/agent.StopKind, usage internal/agent.Usage, model string) internal/agent.ModelResponse
+func pkg/modeladapter.TextPart(text string) internal/agent.Part
+func pkg/modeladapter.ToolCallPart(id string, name string, args encoding/json.RawMessage) internal/agent.Part
+func pkg/modeladapter.ToolParameters(spec internal/agent.ToolSpec) map[string]any
+func pkg/modeladapter.Validate(req internal/agent.ModelRequest) error
+func pkg/modeladapter/adaptertest.Document(format string, baseURL string) map[string]any
+func pkg/modeladapter/adaptertest.Endpoint(t *testing.T, doc map[string]any) *pkg/modeladapter.Endpoint
+func pkg/modeladapter/adaptertest.HMACKey() []byte
+func pkg/modeladapter/chatcompletions.New(ep *pkg/modeladapter.Endpoint) (*pkg/modeladapter/chatcompletions.Adapter, error)
+func pkg/modeladapter/messages.New(ep *pkg/modeladapter.Endpoint) (*pkg/modeladapter/messages.Adapter, error)
+func pkg/modeladapter/ownedpath.Conflict(outputField string, bodyField string, fields map[string]any) error
+func pkg/modeladapter/ownedpath.HeaderConflict(name string) error
+func pkg/modeladapter/ownedpath.Merge(body map[string]any, extra map[string]any)
+func pkg/modeladapter/ownedpath.Owned(outputField string, bodyField string) []string
+func pkg/modeladapter/ownedpath.ReasoningConflict(format string, keep []string) error
+func pkg/modeladapter/ownedpath.Set(body map[string]any, path string, value any) error
 func pkg/namespace.EveryNamespace(except ...pkg/namespace.Name) pkg/namespace.Filter
 func pkg/namespace.NamedNamespaces(names ...pkg/namespace.Name) pkg/namespace.Filter
 func pkg/namespace.NewID() pkg/namespace.ID
@@ -5694,6 +5752,7 @@ type pkg/dustpan.JobApprovalReaders struct{Groups pkg/job.GroupReader; Principal
 type pkg/dustpan.JobClaimerFunc func(gates pkg/job.GateGuard) pkg/job.Claimer
 type pkg/dustpan.LDAPProvider struct{RootCAs *crypto/x509.CertPool; AllowedRanges []net/netip.Prefix; ID string; DisplayName string; URL string; BindDN string; BindPassword pkg/session.Password; BaseDN string; UserFilter string; UserNameAttribute string; EmailAttribute string; NameAttribute string; Subject string; DisabledAttribute string; Groups string; GroupBaseDN string; GroupFilter string; GroupMemberAttribute string; GroupMemberOfAttribute string; GroupNameAttribute string; DisabledValues []string; DisabledMask uint64; CAFile string; StartTLS bool; AutoCreate bool; SubjectFailureLimit int; SubjectFailureLimitSource string}
 type pkg/dustpan.LocalUserStorePorts interface{pkg/localuser.Store; pkg/localuser.PasswordStore; pkg/access.GrantStore; pkg/access.GrantLookups}
+type pkg/dustpan.ModelDeps struct{Open func(context.Context, internal/agent.SecretRef) ([]byte, error); HMACKey []byte; Allow pkg/egress.Allowlist; PublicOnly pkg/egress.PublicOnly; Now func() time.Time; Log *log/slog.Logger}
 type pkg/dustpan.OIDCProvider struct{HTTPClient *net/http.Client; ID string; DisplayName string; Issuer string; ClientID string; ClientSecret string; Scopes []string; AutoCreate bool}
 type pkg/dustpan.Option func(*pkg/dustpan.settings)
 type pkg/dustpan.OutputSharingSettingsStore interface{OutputSharingSettings() pkg/outputshare.Settings}
@@ -5704,6 +5763,8 @@ type pkg/dustpan.StorePorts interface{pkg/dustpan.UnitStorePorts; pkg/dustpan.Ac
 type pkg/dustpan.UnitStorePorts interface{pkg/namespace.Store; pkg/dustpan.stackStorePorts; pkg/secret.KeyStore; pkg/dustpan.workspaceStorePorts; pkg/collection.Store; pkg/collection.PlacementStore}
 type pkg/egress.Allowlist struct{Hosts []string; CIDRs []pkg/egress.CIDRRule}
 type pkg/egress.CIDRRule struct{CIDR net/netip.Prefix; Port int; HTTP bool}
+type pkg/egress.DialGuard interface{Control(network string, address string, c syscall.RawConn) error}
+type pkg/egress.Guard struct{}
 type pkg/egress.Ports struct{}
 type pkg/egress.PublicOnly bool
 type pkg/egress.Redirects int
@@ -6440,6 +6501,10 @@ type pkg/mfa/mfatest.PasskeyFactory func(t *testing.T) pkg/mfa/mfatest.PasskeySt
 type pkg/mfa/mfatest.PasskeyStore interface{pkg/mfa.PasskeyStore; pkg/audit.Store; pkg/principal.RecordStore; pkg/localuser.Store; pkg/localuser.PasswordStore; pkg/installation.KindStore}
 type pkg/mfa/mfatest.SessionReader interface{GetSession(ctx context.Context, id string) (pkg/session.Session, error)}
 type pkg/mfa/mfatest.Store interface{pkg/mfa.PasskeyStore; pkg/mfa.RecoveryCodeStore; pkg/mfa.PendingStore; pkg/audit.Store; pkg/principal.RecordStore; pkg/mfa/mfatest.SessionReader}
+type pkg/modeladapter.Endpoint struct{Settings internal/agent.ModelSettings; Path string; Open func(context.Context, internal/agent.SecretRef) ([]byte, error); Client *net/http.Client; Clock func() time.Time; Log *log/slog.Logger; HMACKey []byte; Accept string; IdleTimeout time.Duration}
+type pkg/modeladapter.Reply struct{Header net/http.Header; Body io.ReadCloser; RequestID string}
+type pkg/modeladapter/chatcompletions.Adapter struct{}
+type pkg/modeladapter/messages.Adapter struct{}
 type pkg/namespace.Config struct{Store pkg/namespace.Store; Now func() time.Time; Installation pkg/namespace.InstallationName}
 type pkg/namespace.Fence struct{Namespace pkg/namespace.Name; FailoverVersion int64}
 type pkg/namespace.Filter struct{}
@@ -8047,6 +8112,9 @@ var pkg/mfa.ErrVerification error
 var pkg/mfa.ErrVoid error
 var pkg/mfa.ErrWrongPerson error
 var pkg/mfa/gowebauthn.ErrConfig error
+var pkg/modeladapter.ErrBodyTooLarge error
+var pkg/modeladapter.ErrIdle error
+var pkg/modeladapter/ownedpath.ErrConflict error
 var pkg/namespace.ErrAlreadyExists error
 var pkg/namespace.ErrFenced error
 var pkg/namespace.ErrInvalidID error

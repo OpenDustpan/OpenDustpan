@@ -457,13 +457,18 @@ func CheckPort(raw string, p Ports) error {
 	return nil
 }
 
-// alwaysDeniedList returns the addresses that no allowlist entry may
-// open: loopback, link-local, cloud metadata, unspecified, broadcast and
-// multicast addresses, whatever the allowlist says.
+// alwaysDeniedList returns the addresses that no allowlist entry may open
+// for a model connection: link-local, cloud metadata, unspecified,
+// broadcast and multicast addresses, and the IPv6 ranges that embed an
+// IPv4 address, whatever the allowlist says. The IPv4 loopback range is not
+// in the list: a model server on the same host is reached only through a
+// CIDR entry that names the range and the port. The IPv6 loopback address
+// is in the embedding range ::/96 and stays denied. This list is for model
+// connections. The webhook and iCal checks use CheckAddr and CheckURL, which
+// deny loopback always.
 func alwaysDeniedList() []netip.Prefix {
 	return []netip.Prefix{
 		netip.MustParsePrefix("0.0.0.0/8"),
-		netip.MustParsePrefix("127.0.0.0/8"),
 		netip.MustParsePrefix("169.254.0.0/16"),
 		netip.MustParsePrefix("255.255.255.255/32"),
 		netip.MustParsePrefix("100.100.100.200/32"),
@@ -471,7 +476,6 @@ func alwaysDeniedList() []netip.Prefix {
 		netip.MustParsePrefix("192.0.0.192/32"),
 		netip.MustParsePrefix("224.0.0.0/4"),
 		netip.MustParsePrefix("::/128"),
-		netip.MustParsePrefix("::1/128"),
 		netip.MustParsePrefix("fe80::/10"),
 		netip.MustParsePrefix("fd00:ec2::254/128"),
 		netip.MustParsePrefix("ff00::/8"),
