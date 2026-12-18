@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"sync"
 
+	"opendustpan.org/opendustpan/internal/claimdenial"
 	"opendustpan.org/opendustpan/internal/store/postgres"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -419,7 +420,7 @@ func claimerOptions(cfg *settings, st any) []job.ClaimerOption {
 	// through the denial limiter. The built-in stores keep the installation
 	// scope; a store that does not leaves the give-back without an entry.
 	if server, ok := st.(audit.ServerStore); ok {
-		opts = append(opts, job.WithGiveBackAudit(server))
+		opts = append(opts, job.WithGiveBackAudit(server, claimdenial.New(nil)))
 	}
 
 	return opts

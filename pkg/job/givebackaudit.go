@@ -6,7 +6,6 @@ import (
 	"strconv"
 	"time"
 
-	"opendustpan.org/opendustpan/internal/denylimit"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/history"
 )
@@ -25,8 +24,44 @@ const (
 	GiveBackGatesUnread = "gates-unread"
 )
 
-// giveBackKind is the kind in the key of the limiter of a give-back entry.
-const giveBackKind = "claim-give-back"
+// GiveBackCounter counts the give-backs of a claimer in windows, as the shared
+// denial limiter does: the first give-back of a job and a cause in a window
+// writes an entry, and the later ones are counted. It is an interface so that
+// package job does not link the limiter: the launcher contract links this
+// package and must not.
+type GiveBackCounter interface {
+	// Count records one give-back of job with code, and says what to write.
+	Count(code string, job ID) GiveBackDecision
+	// Drain returns the counts that no entry carries yet, and clears them.
+	Drain() []GiveBackCount
+}
+
+// GiveBackDecision is the answer of GiveBackCounter.Count.
+type GiveBackDecision struct {
+	// Write is true when the caller writes the entry of this give-back.
+	Write bool
+	// Count is the number of give-backs that the entry stands for: this one and
+	// the ones that wrote no entry before it. It matters when Write is true.
+	Count int
+	// Overflow is true when the counter has no room for the key. The entry then
+	// names no job, and Count is the count of the give-backs beyond the room.
+	Overflow bool
+	// Earlier holds the counts of windows that ended. The caller writes an
+	// entry for each.
+	Earlier []GiveBackCount
+	// Release gives the write back, so that the next give-back of the key
+	// writes an entry that carries the count of this one. It is never nil.
+	Release func()
+}
+
+// GiveBackCount is the count of the give-backs of a job and a cause that no
+// entry carries yet.
+type GiveBackCount struct {
+	Code     string
+	Job      ID
+	Count    int
+	Overflow bool
+}
 
 // ServerDenialAuditor appends the audit entry of a denial in the installation
 // scope. audit.ServerStore implements it.
@@ -42,32 +77,24 @@ type ServerDenialAuditor interface {
 // would need, so a scoped append could fail for the same cause.
 type giveBackAudit struct {
 	auditor ServerDenialAuditor
-	limiter *denylimit.Limiter
+	counter GiveBackCounter
 	log     *slog.Logger
 }
 
 // WithGiveBackAudit gives the claimer the auditor that receives the denied
 // audit entry of each claim that it gives back after a read error: of the job,
-// of the namespace fence, or of the gates. The entries go through the shared
-// denial limiter: one entry for each job, cause and window (one minute), and
-// the next entry of the key carries the count of the give-backs that wrote no
-// entry. A nil auditor keeps the claimer as it was.
-func WithGiveBackAudit(auditor ServerDenialAuditor) ClaimerOption {
+// of the namespace fence, or of the gates. The counter holds the window of each
+// job and cause, so the auditor gets one entry for each, and the next entry of
+// the key carries the count of the give-backs that wrote no entry. A nil
+// auditor or a nil counter keeps the claimer as it was: it never writes the
+// entry of a give-back without a counter, so a flood cannot fill the log.
+func WithGiveBackAudit(auditor ServerDenialAuditor, counter GiveBackCounter) ClaimerOption {
 	return func(c *DurableClaimer) {
-		if auditor == nil {
+		if auditor == nil || counter == nil {
 			return
 		}
 
-		c.giveBacks = &giveBackAudit{
-			auditor: auditor,
-			limiter: denylimit.New(denylimit.Config{
-				Window: 0, MaxKeys: 0, MaxFlush: 0, MaxKeysPerPrincipal: 0,
-				// The clock of the claimer, read when the limiter needs it, so
-				// that the order of the options does not matter.
-				Now: func() time.Time { return c.now() },
-			}),
-			log: c.log,
-		}
+		c.giveBacks = &giveBackAudit{auditor: auditor, counter: counter, log: c.log}
 	}
 }
 
@@ -82,49 +109,54 @@ func (c *DurableClaimer) FlushGiveBackAudit(ctx context.Context) {
 	ctx, cancel := endContext(ctx)
 	defer cancel()
 
-	for _, p := range c.giveBacks.limiter.Drain() {
-		c.giveBacks.write(ctx, c.now(), ID(p.Key.Scope), p.Key.Principal, p.Suppressed)
+	for _, p := range c.giveBacks.counter.Drain() {
+		c.giveBacks.writeCount(ctx, c.now(), p)
 	}
 }
 
 // record writes, or counts, the denied entry of one give-back of the claim of
 // job on the read error with code. A failed append is logged and the count goes
-// back to the limiter, so a failed write never hides a give-back.
+// back to the counter, so a failed write never hides a give-back.
 //
 // Defense in depth: the callers pass a code from the constants above, and the
-// limiter bounds its keys. This function does not rely on either: the entry
-// carries the code only as text, and a full table of the limiter counts the
+// counter bounds its keys. This function does not rely on either: the entry
+// carries the code only as text, and a full table of the counter counts the
 // give-back in its overflow entry.
 func (g *giveBackAudit) record(ctx context.Context, at time.Time, job ID, code string) {
 	ctx, cancel := endContext(ctx)
 	defer cancel()
 
-	key := denylimit.Key{
-		Principal: code, Action: string(ActionRunnerClaim), Kind: giveBackKind, Scope: string(job),
-	}
-	d := g.limiter.Allow(key)
+	d := g.counter.Count(code, job)
 
-	for _, p := range d.Flush {
-		g.write(ctx, at, ID(p.Key.Scope), p.Key.Principal, p.Suppressed)
+	for _, p := range d.Earlier {
+		g.writeCount(ctx, at, p)
 	}
 
 	if !d.Write {
 		return
 	}
 
+	entryJob, entryCode := job, code
 	if d.Overflow {
 		// The table is full. One entry carries the count of the give-backs
 		// of the keys beyond it, and it names no job.
-		if !g.write(ctx, at, "", "overflow", d.Suppressed+1) {
-			g.limiter.Release(key, d)
-		}
+		entryJob, entryCode = "", "overflow"
+	}
+
+	if !g.write(ctx, at, entryJob, entryCode, d.Count) && d.Release != nil {
+		d.Release()
+	}
+}
+
+// writeCount writes the entry of a count that no entry carried.
+func (g *giveBackAudit) writeCount(ctx context.Context, at time.Time, p GiveBackCount) {
+	if p.Overflow {
+		g.write(ctx, at, "", "overflow", p.Count)
 
 		return
 	}
 
-	if !g.write(ctx, at, job, code, d.Suppressed+1) {
-		g.limiter.Release(key, d)
-	}
+	g.write(ctx, at, p.Job, p.Code, p.Count)
 }
 
 // write appends the denied entry of count give-backs of job with code. It

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/claimdenial"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/durable"
@@ -282,7 +283,7 @@ func newGiveBackClaimer(
 	ops := &giveBackOps{Store: nil, mu: sync.Mutex{}, gives: 0, next: ""}
 
 	return job.NewClaimer(jobs, ops, namespaces, gates,
-		job.WithClaimerClock(clock.now), job.WithGiveBackAudit(a)), ops
+		job.WithClaimerClock(clock.now), job.WithGiveBackAudit(a, claimdenial.New(clock.now))), ops
 }
 
 // pollGiveBacks polls n times and checks that each poll returns the error of
@@ -430,7 +431,7 @@ func TestGiveBackWithoutAuditorStillGivesBack(t *testing.T) {
 			unit, held := claimerUnit(t)
 			jobs, namespaces, gates := tc.build(unit, held)
 			ops := &giveBackOps{Store: nil, mu: sync.Mutex{}, gives: 0, next: ""}
-			c := job.NewClaimer(jobs, ops, namespaces, gates, job.WithGiveBackAudit(nil))
+			c := job.NewClaimer(jobs, ops, namespaces, gates, job.WithGiveBackAudit(nil, nil))
 
 			if err := pollOnce(t, c); !tc.matches(err) || ops.given() != 1 {
 				t.Fatalf("Claim = %v after %d give-backs, want %v after 1", err, ops.given(), tc.cause)
@@ -494,7 +495,7 @@ func TestGiveBackEntryPassesTheStore(t *testing.T) {
 	unit, held := claimerUnit(t)
 	jobs, namespaces, gates := tc.build(unit, held)
 	ops := &giveBackOps{Store: nil, mu: sync.Mutex{}, gives: 0, next: ""}
-	c := job.NewClaimer(jobs, ops, namespaces, gates, job.WithGiveBackAudit(st))
+	c := job.NewClaimer(jobs, ops, namespaces, gates, job.WithGiveBackAudit(st, claimdenial.New(nil)))
 
 	pollGiveBacks(t, tc, c, 3)
 	c.FlushGiveBackAudit(t.Context())
