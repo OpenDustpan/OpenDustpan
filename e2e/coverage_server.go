@@ -73,6 +73,7 @@ func coverageServerRoutes(tb testing.TB) []RouteRef {
 		IPAllowlists:       coverageIPAllowlists(tb),
 		Gates:              coverageGateConfig{},
 		SessionPolicy:      coverageSessionPolicies(tb),
+		SessionKeys:        nil,
 		SignIn:             nil,
 		CheckpointEpochs:   nil,
 		InstallationKind:   "",

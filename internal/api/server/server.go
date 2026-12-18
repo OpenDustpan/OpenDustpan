@@ -122,6 +122,9 @@ type Config struct {
 	// means the store keeps none: the session policy routes are not
 	// mounted. Both SQL adapters keep it.
 	SessionPolicy *session.Policies
+	// SessionKeys is the session key ring of this replica. Nil means no
+	// ring: the session key routes are not mounted.
+	SessionKeys *session.Ring
 	// CheckpointEpochs starts a new epoch of the signed audit checkpoints.
 	// Nil means signed checkpoints are off: the epoch route answers 409.
 	CheckpointEpochs CheckpointEpochs
@@ -283,21 +286,23 @@ type Handler struct {
 	ipAllowlists     *ipallow.Service
 	gates            GateConfig
 	sessions         *session.Policies
-	epochs           CheckpointEpochs
-	onAuditFailure   func()
-	deletedUnits     DeletedUnitSweeper
-	tempAdmins       tempadmin.Reader
-	now              func() time.Time
-	auditChain       AuditChain
-	auditSinks       AuditSinkSource
-	workers          WorkerSource
-	signIn           *signInState
-	kind             installation.Kind
-	stateWrite       stategate.Effective
-	preferences      *preferences.Service
-	gitHostLinks     *forgelinksvc.Service
-	localUsers       *localusersvc.Service
-	firstAdmin       FirstAdministratorService
+	// sessionKeys is the session key ring of this replica, or nil.
+	sessionKeys    *session.Ring
+	epochs         CheckpointEpochs
+	onAuditFailure func()
+	deletedUnits   DeletedUnitSweeper
+	tempAdmins     tempadmin.Reader
+	now            func() time.Time
+	auditChain     AuditChain
+	auditSinks     AuditSinkSource
+	workers        WorkerSource
+	signIn         *signInState
+	kind           installation.Kind
+	stateWrite     stategate.Effective
+	preferences    *preferences.Service
+	gitHostLinks   *forgelinksvc.Service
+	localUsers     *localusersvc.Service
+	firstAdmin     FirstAdministratorService
 	// passkeys is the passkey service of the console sign-in. With no
 	// sign-in there is no service.
 	passkeys      PasskeyService
@@ -379,6 +384,7 @@ func newHandlerFields(cfg *Config, signIn *signInState, guard *denials.Recorder)
 		ipAllowlists:     cfg.IPAllowlists,
 		gates:            cfg.Gates,
 		sessions:         cfg.SessionPolicy,
+		sessionKeys:      cfg.SessionKeys,
 		epochs:           cfg.CheckpointEpochs,
 		onAuditFailure:   cfg.OnAuditFailure,
 		now:              cfg.Now,

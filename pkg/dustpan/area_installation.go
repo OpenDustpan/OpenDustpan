@@ -68,6 +68,8 @@ type serverHandlerInputs struct {
 	// session policy. signIn is the console sign-in, nil with no provider.
 	policies *session.Policies
 	signIn   *serverapi.SignIn
+	// sessionKeys is the session key ring, or nil.
+	sessionKeys *session.Ring
 
 	// The parts that the assembly builds after the principals.
 	principals   *principal.Service
@@ -139,6 +141,7 @@ func newServerHandler(in *serverHandlerInputs) (http.Handler, error) {
 		IPAllowlists:       in.extras.allow,
 		Gates:              gatesPort(in.gates),
 		SessionPolicy:      in.policies,
+		SessionKeys:        in.sessionKeys,
 		Audit:              in.extras.audit,
 		CheckpointEpochs:   checkpointEpochsOf(in.chain),
 		OnAuditFailure:     in.observed.IncAuditAppendFailure,

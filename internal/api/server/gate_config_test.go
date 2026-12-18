@@ -269,6 +269,7 @@ func gateHandler(
 		IPAllowlists:       nil,
 		Gates:              port,
 		SessionPolicy:      nil,
+		SessionKeys:        nil,
 		DeletedUnits:       nil,
 		AuditChain:         nil,
 		AuditSinks:         nil,

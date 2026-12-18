@@ -628,12 +628,14 @@ type Server struct {
 	backups       *backup.Service
 	restores      *backup.RestoreService
 	storeChecks   *storecheck.Service
-	now           func() time.Time
-	registry      *metrics.Registry
-	tlsCertFile   string
-	tlsKeyFile    string
-	tlsPolicy     tlspolicy.Policy
-	observed      *metrics.ServerMetrics
+	// sessionKeys is the session key ring, or nil. Run reloads it.
+	sessionKeys *session.Ring
+	now         func() time.Time
+	registry    *metrics.Registry
+	tlsCertFile string
+	tlsKeyFile  string
+	tlsPolicy   tlspolicy.Policy
+	observed    *metrics.ServerMetrics
 	// chain is the audit chain of the store, or nil when the store keeps
 	// its own chain.
 	chain *auditChain
@@ -1229,6 +1231,7 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		backups:       early.backups,
 		restores:      mount.restores,
 		storeChecks:   mount.storeChecks,
+		sessionKeys:   mount.sessionKeys,
 		now:           cfg.now,
 		registry:      observed.Registry(),
 		tlsCertFile:   cfg.tlsCertFile,
@@ -1366,6 +1369,9 @@ type adapters struct {
 	chain       *auditChain
 	// signIn is the console sign-in, or nil with no provider.
 	signIn *serverapi.SignIn
+	// sessionKeys is the session key ring, or nil for a store with no
+	// session keys.
+	sessionKeys *session.Ring
 	// gitHostWebhook takes the deliveries of the webhook of a Git host. It is
 	// nil when no Git host store is set.
 	gitHostWebhook http.Handler
@@ -1403,6 +1409,11 @@ func newAdapters(
 
 	gate := bodygate.New(cfg.maxBodyBytesInFlight)
 
+	ring, err := newSessionRing(cfg)
+	if err != nil {
+		return adapters{}, err
+	}
+
 	sessionPolicies, signIn, err := newConsoleSignIn(cfg, svc.tokens, early.gates)
 	if err != nil {
 		return adapters{}, err
@@ -1430,7 +1441,7 @@ func newAdapters(
 
 	parts, err := newInstallationAPI(cfg, installationDeps{
 		services: svc, backups: early.backups, maint: maint, observed: observed, chain: chain,
-		policies: sessionPolicies, signIn: signIn,
+		policies: sessionPolicies, signIn: signIn, sessionKeys: ring,
 	})
 	if err != nil {
 		return adapters{}, err
@@ -1446,6 +1457,7 @@ func newAdapters(
 		storeChecks:    parts.storeChecks,
 		chain:          chain,
 		signIn:         signIn,
+		sessionKeys:    ring,
 		gitHostWebhook: parts.webhook,
 	}
 
@@ -2576,6 +2588,12 @@ func (s *Server) workerOnly(start func() func()) func() {
 // claims nothing. It makes sure that the schedules exist in the store, so
 // that a missing worker shows as a schedule that nobody claims.
 func (s *Server) startBackground(ctx context.Context, sweeps *sync.WaitGroup) error {
+	// Each replica reads the session key ring again, whatever its
+	// components, because each one seals and opens.
+	if s.sessionKeys != nil {
+		sweeps.Go(func() { _ = s.sessionKeys.Run(ctx) }) //nolint:errcheck // Run returns nil when ctx ends.
+	}
+
 	if s.watch != nil {
 		s.watch.begin(ctx)
 	}
@@ -3334,6 +3352,8 @@ type installationDeps struct {
 	// session policy. signIn is the console sign-in, nil with no provider.
 	policies *session.Policies
 	signIn   *serverapi.SignIn
+	// sessionKeys is the session key ring, or nil.
+	sessionKeys *session.Ring
 }
 
 // newInstallationAPI builds the restore service, the store check service, the
@@ -3385,7 +3405,8 @@ func newInstallationAPI(cfg *settings, deps installationDeps) (installationParts
 		cursors: cfg.secretWrapper, fresh: freshPolicyOf(cfg),
 		backups: deps.backups, restores: restores, checks: checks, maintenance: deps.maint,
 		observed: deps.observed, chain: deps.chain, policies: deps.policies, signIn: deps.signIn,
-		principals: principals, gates: svc.gates, proxyRules: svc.proxyRules, forgeService: svc.gitHost.service,
+		sessionKeys: deps.sessionKeys,
+		principals:  principals, gates: svc.gates, proxyRules: svc.proxyRules, forgeService: svc.gitHost.service,
 		agent:       svc.agent,
 		idempotency: svc.gitHost.idem, extras: svc.extras,
 		shipper: cfg.auditShipper, workers: cfg.watch, instances: cfg.instanceStore,
