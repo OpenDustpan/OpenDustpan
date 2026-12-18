@@ -5,6 +5,8 @@ and a password, with no identity provider. A local user is one person
 principal of the installation. The server keeps the user name and a hash of
 the password. No administrator chooses or sees the password of a person.
 
+To try the commands on your machine, see [Start a local server for these guides](local-server.md).
+
 ## What you need
 
 - The public URL of the server, with HTTPS. Set it with `--public-url`
