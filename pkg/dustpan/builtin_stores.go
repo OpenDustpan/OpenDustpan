@@ -380,6 +380,7 @@ func (b *builtinStoreSettings) closeFunc() func() error {
 type builtinStore interface {
 	StorePorts
 	builtinPortSource
+	triggerPortSource
 }
 
 // builtinPortSource holds the methods that return a port with the same type in
@@ -392,7 +393,13 @@ type builtinPortSource interface {
 	RegistryKeys() registry.KeyStore
 	SavedViews() savedview.Store
 	NotificationSinks() notify.SinkStore
+}
+
+// triggerPortSource holds the two ports of the trigger store: the store and
+// the read of its live limits, which WithTriggerStore takes together.
+type triggerPortSource interface {
 	Triggers() trigger.Store
+	TriggerLimits() trigger.LimitReader
 }
 
 // sharedStoreOptions returns the store options that both built-in stores set
@@ -417,7 +424,7 @@ func sharedStoreOptions(cfg *settings, st builtinStore, jobs job.Store) []Option
 			return job.NewClaimer(jobs, st.DurableOperationsPort(), st, g,
 				job.WithClaimerLogger(cfg.logger), job.WithClaimObserver(claimPollSkips(cfg.observed)))
 		}),
-		WithTriggerStore(st.Triggers()),
+		WithTriggerStore(st.Triggers(), st.TriggerLimits()),
 		WithSavedViewStore(st.SavedViews()),
 		WithDriftStore(st.DriftResults()),
 		WithGitHostStore(st.GitHost()),

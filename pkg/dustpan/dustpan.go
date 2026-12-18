@@ -219,8 +219,11 @@ type settings struct {
 	// the authenticator chain resolves a job token behind its own failure
 	// budget, and the authorizer chain bounds every action of the principal to
 	// the unit of its job.
-	jobTokenStore        jobtoken.Store
-	triggerStore         trigger.Store
+	jobTokenStore jobtoken.Store
+	triggerStore  trigger.Store
+	// triggerLimits reads the live trigger limits and counts of the trigger
+	// store, for the checks of a save before the write.
+	triggerLimits        trigger.LimitReader
 	unitSettingsStore    unitsettings.Store
 	driftStore           drift.Store
 	savedViewStore       savedview.Store
@@ -812,6 +815,7 @@ func defaultSettings() *settings {
 		jobStore:                nil,
 		jobTokenStore:           nil,
 		triggerStore:            nil,
+		triggerLimits:           nil,
 		unitSettingsStore:       nil,
 		driftStore:              nil,
 		savedViewStore:          nil,

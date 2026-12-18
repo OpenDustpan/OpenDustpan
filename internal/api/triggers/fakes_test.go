@@ -452,6 +452,10 @@ type rig struct {
 	savers *savers
 	disp   *dispatcher
 	inv    fakeInventory
+	// limits is the limit reader of the handler, and managerLimits the one of
+	// the manager, so that a test can turn off one layer.
+	limits        *fakeLimits
+	managerLimits *fakeLimits
 }
 
 func newRig(t *testing.T, authz identity.Authorizer) *rig {
@@ -499,7 +503,9 @@ func newRigGuarded(
 			subjs: nil,
 			err:   nil,
 		},
-		inv: fakeInventory{gone: map[string]bool{}, extra: map[string]coreinventory.Entry{}},
+		inv:           fakeInventory{gone: map[string]bool{}, extra: map[string]coreinventory.Entry{}},
+		limits:        newLimits(),
+		managerLimits: newLimits(),
 	}
 
 	namespaces, err := namespace.NewService(
@@ -513,7 +519,7 @@ func newRigGuarded(
 
 	manager, err := trigger.NewManager(trigger.ManagerConfig{
 		Store: r.store, Dispatcher: r.disp, Authorizer: authz, Savers: r.savers, Units: unitsPort{inv: r.inv},
-		Fences: fences{}, Now: func() time.Time { return time.Unix(1_800_000_000, 0) },
+		Fences: fences{}, Limits: r.managerLimits, Now: func() time.Time { return time.Unix(1_800_000_000, 0) },
 		NewID: func() trigger.ID {
 			n++
 
@@ -529,6 +535,7 @@ func newRigGuarded(
 		Units:          r.inv,
 		Store:          r.store,
 		Manager:        manager,
+		Limits:         r.limits,
 		Workers:        workers,
 		Authenticator:  tokenAuthenticator{},
 		Authorizer:     authz,
@@ -631,4 +638,58 @@ func (a *recordingAudit) denied() []audit.Entry {
 	defer a.mu.Unlock()
 
 	return slices.Clone(a.entries)
+}
+
+// fakeLimits is a trigger.LimitReader that gives usage, or err. It counts its
+// calls and keeps the last units that it read.
+type fakeLimits struct {
+	mu     sync.Mutex
+	usage  trigger.LimitUsage
+	err    error
+	calls  int
+	unit   graph.Unit
+	source graph.Unit
+}
+
+// newLimits returns a fakeLimits with the default limits and no saved rows.
+func newLimits() *fakeLimits {
+	return &fakeLimits{
+		mu:     sync.Mutex{},
+		usage:  trigger.LimitUsage{UnitLimit: 20, UnitCount: 0, SourceLimit: 50, SourceCount: 0},
+		err:    nil,
+		calls:  0,
+		unit:   graph.Unit{Namespace: "", Tool: "", ID: ""},
+		source: graph.Unit{Namespace: "", Tool: "", ID: ""},
+	}
+}
+
+// LimitUsage implements trigger.LimitReader.
+func (l *fakeLimits) LimitUsage(_ context.Context, unit, source graph.Unit) (trigger.LimitUsage, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.calls++
+	l.unit, l.source = unit, source
+
+	if l.err != nil {
+		return trigger.LimitUsage{}, l.err
+	}
+
+	return l.usage, nil
+}
+
+// set makes each later read give usage and err.
+func (l *fakeLimits) set(usage trigger.LimitUsage, err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.usage, l.err = usage, err
+}
+
+// count returns the number of reads.
+func (l *fakeLimits) count() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return l.calls
 }
