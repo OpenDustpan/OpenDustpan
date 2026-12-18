@@ -3,6 +3,8 @@
 This guide shows how to read the built-in roles, make a custom role, give a
 role to a principal or a group, and take a grant away.
 
+To try the commands on your machine, see [Start a local server for these guides](local-server.md).
+
 A role is a named set of actions. A grant gives a role to a holder on an
 object. The holder is a principal or a group. The object is the installation,
 a namespace, a collection, a unit or a service principal. Every permission is a
