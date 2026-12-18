@@ -1934,7 +1934,10 @@ CREATE TABLE workspace_claim_touches (
     seq bigint NOT NULL,
     version_id text NOT NULL,
     addresses text NOT NULL,
+    serial bigint NOT NULL,
+    all_addresses boolean NOT NULL,
     CONSTRAINT workspace_claim_touches_seq_check CHECK ((seq >= 1)),
+    CONSTRAINT workspace_claim_touches_serial_check CHECK ((serial >= 0)),
     CONSTRAINT workspace_claim_touches_version_id_check CHECK ((version_id <> ''::text))
 );
 

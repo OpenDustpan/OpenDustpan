@@ -227,13 +227,17 @@ func (f *claimFixture) list(t *testing.T, r *workspace.ClaimRegistry) []workspac
 	return got
 }
 
-// noteCommitted records a later version on the fixture workspace.
+// noteCommitted records a later version, of serial 2, on the fixture
+// workspace. The base of the fixture has a lower serial.
 func (f *claimFixture) noteCommitted(
 	t *testing.T, r *workspace.ClaimRegistry, id workspace.StateVersionID, addresses ...string,
 ) {
 	t.Helper()
 
-	if err := r.NoteCommitted(t.Context(), f.fence, f.ws, id, addresses); err != nil {
+	later := fixtureBaseVersion(id, f.ws)
+	later.Serial = 2
+
+	if err := r.NoteCommitted(t.Context(), f.fence, &later, addresses); err != nil {
 		t.Fatalf("note committed: %v", err)
 	}
 }
@@ -695,6 +699,41 @@ func TestClaimBadWorkspaceOrBase(t *testing.T) {
 			t.Fatalf("list holds %d claims, want none", len(got))
 		}
 	})
+}
+
+// TestClaimBaseOfAnotherVersion: a version store that answers with another
+// version, as if the read of the store failed, never gives the touched-base
+// check a wrong serial.
+func TestClaimBaseOfAnotherVersion(t *testing.T) {
+	t.Parallel()
+
+	for name, wrong := range map[string]func(sv *workspace.StateVersion){
+		"version store answers another version":   func(sv *workspace.StateVersion) { sv.ID = "sv-other" },
+		"version store answers another workspace": func(sv *workspace.StateVersion) { sv.Workspace = "ws-other" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newClaimFixture()
+			key := versionKey{ns: f.ns, ws: f.ws, id: f.base}
+			sv := f.versions.versions[key]
+			wrong(&sv)
+			f.versions.versions[key] = sv
+			r := f.registry()
+
+			_, err := r.Register(t.Context(), &workspace.RegisterClaimRequest{
+				ViaJobToken: false, Audit: claimAudit(), WorkspaceID: f.ws, Base: f.base,
+				Addresses: []string{"aws_instance.a"}, Principal: "ada", JobID: "job-1", Replace: false, Trigger: "",
+			}, f.fence)
+			if !errors.Is(err, workspace.ErrClaimBadBase) {
+				t.Fatalf("register = %v, want ErrClaimBadBase", err)
+			}
+
+			if got := f.list(t, r); len(got) != 0 {
+				t.Fatalf("list holds %d claims, want none", len(got))
+			}
+		})
+	}
 }
 
 // refuse registers a claim of job that the registry must refuse, and returns

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/e2e"
+	"opendustpan.org/opendustpan/pkg/runner/protocol"
 )
 
 func TestClaimMergeHistory(t *testing.T) {
@@ -144,6 +145,47 @@ func checkClaimMergeHistory(t *testing.T, env *e2e.Env) {
 		t.Fatal("merged state lost an instance")
 	}
 	run.readHistory(t, [2]string{second.id, first.id}, [2]string{b.job, a.job}, [2]string{claimB, claimA})
+	// Job A ends, so its claim ends and frees aws_instance.a for the claims of
+	// the stale-base step.
+	wantNoContent(t, "finish the phase of job A", func() (int, []byte) {
+		return a.launcher.Post(ctx, t, protocol.PathSessionFinish,
+			protocol.Finish{Succeeded: true, Message: "the merge of job A committed"})
+	})
+	run.checkStaleBase(t, second.id, "aws_instance.a")
+}
+
+// checkStaleBase registers claims with the access token of the harness, the
+// local wrapper path, after the two merges. The merge of job A touched
+// address after the first base, so a claim on that base and address is
+// refused with 422 claim-stale-base. A claim on the current version and the
+// same address is accepted: the touch is in its base.
+func (m mergeRun) checkStaleBase(t *testing.T, current, address string) {
+	t.Helper()
+	headers := map[string]string{"Dustpan-Release": claimsRelease, "Content-Type": "application/json"}
+	register := func(name, base string, want int, check func(string) error) {
+		m.env.APIStepWithHeaders(t.Context(), t, e2e.APIStepSpec{
+			UserAgent: claimsAgent,
+			Name:      name,
+			Method:    http.MethodPost,
+			Path:      "/runner/v1/workspaces/" + m.ws + "/claims",
+			Body:      fmt.Sprintf(`{"base":%q,"addresses":[%q]}`, base, address),
+			Want:      want,
+			Scheme:    "token",
+			Check:     check,
+		}, headers)
+	}
+	register("refuse a claim on a stale base", m.base, http.StatusUnprocessableEntity, func(body string) error {
+		if !strings.Contains(body, protocol.ErrorClaimStaleBase) {
+			return fmt.Errorf(
+				"%w: the refusal names no %s code: %s",
+				errDisjointClaims,
+				protocol.ErrorClaimStaleBase,
+				body,
+			)
+		}
+		return nil
+	})
+	register("accept a claim on the current version", current, http.StatusCreated, nil)
 }
 
 func (m mergeRun) readHistory(t *testing.T, versionsByJob, jobs, claims [2]string) {

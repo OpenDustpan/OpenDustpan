@@ -1915,7 +1915,7 @@ func restoreModel() costModel {
 			breakGlassFloorTrips + breakGlassPasswordTrips + serverAuditLockTrips + checkpointSupersedesTrips +
 			droppedRunnerCredentialTrips + proxyRuleSetTrips + poolProxySettingsTrips + sharingRuleTrips + trustBundleTrips +
 			updateLeaseExpireTrips + swappedSettingTrips + settingChangeEntryTrips - eventReceiptTrips - profileOpenSessionTrips +
-			firstAdministratorTrips + claimTableTrips + housekeepingSeedTrips + inheritedLockBatchTrips + agentConnectionTablesTrips +
+			firstAdministratorTrips + claimTableTrips + claimTouchRestoreTrips + housekeepingSeedTrips + inheritedLockBatchTrips + agentConnectionTablesTrips +
 			redactionTablesTrips + stagedAgentRecordCheckTrips + replaySearchPathTrips +
 			stagedAuditChainTrips +
 			totpStripClassTrips + mfaFactorStepTrips - mfaEmptiedTableTrips - sessionKeyTableTrips,
@@ -2057,6 +2057,12 @@ const eventReceiptTrips = 2
 // column check, 1 round trip, so each costs 1 less than the 2 that perOther
 // gives.
 const claimTableTrips = -2
+
+// claimTouchRestoreTrips is the number of round trips of the statement that
+// records a touch of every address for the current state version of each
+// workspace in the swap transaction. It is one statement for the restore, not
+// one for each workspace, so the count does not grow with the units.
+const claimTouchRestoreTrips = 1
 
 // profileOpenSessionTrips is the number of round trips that the table of the
 // open sessions of profiles takes off the fixed part. A restore leaves the

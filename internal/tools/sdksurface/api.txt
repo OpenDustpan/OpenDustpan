@@ -3195,14 +3195,16 @@ func (*pkg/unitsettings.Settings).Validate() error
 func (*pkg/workspace.ClaimRegistry).ApplyClaim(ctx context.Context, workspaceID pkg/workspace.ID, jobID string) error
 func (*pkg/workspace.ClaimRegistry).ExpireLeases(ctx context.Context, fence pkg/namespace.Fence, limit int) (int, error)
 func (*pkg/workspace.ClaimRegistry).List(ctx context.Context, workspace pkg/workspace.ID) ([]pkg/workspace.Claim, error)
-func (*pkg/workspace.ClaimRegistry).NoteCommitted(ctx context.Context, fence pkg/namespace.Fence, workspace pkg/workspace.ID, id pkg/workspace.StateVersionID, addresses []string) error
+func (*pkg/workspace.ClaimRegistry).NoteCommitted(ctx context.Context, fence pkg/namespace.Fence, sv *pkg/workspace.StateVersion, addresses []string) error
 func (*pkg/workspace.ClaimRegistry).Register(ctx context.Context, req *pkg/workspace.RegisterClaimRequest, fence pkg/namespace.Fence) (pkg/workspace.Claim, error)
 func (*pkg/workspace.ClaimRegistry).ReleaseByJob(ctx context.Context, fence pkg/namespace.Fence, jobID string, now time.Time) (int, error)
 func (*pkg/workspace.ClaimRegistry).Renew(ctx context.Context, ws pkg/workspace.ID, claimID string, principal string, fence pkg/namespace.Fence) (pkg/workspace.Claim, error)
 func (*pkg/workspace.ClaimRegistry).Workspace(ctx context.Context, id pkg/workspace.ID) (pkg/workspace.Workspace, error)
+func (*pkg/workspace.ClaimTouch).AfterBase(base *pkg/workspace.StateVersion) bool
+func (*pkg/workspace.ClaimTouch).Touches(set []string) (string, bool)
 func (*pkg/workspace.LockRefusedError).Error() string
 func (*pkg/workspace.LockRefusedError).Unwrap() error
-func (*pkg/workspace.MemoryClaimStore).AddClaimTouch(ctx context.Context, fence pkg/namespace.Fence, ws pkg/workspace.ID, version pkg/workspace.StateVersionID, addresses []string) error
+func (*pkg/workspace.MemoryClaimStore).AddClaimTouch(ctx context.Context, fence pkg/namespace.Fence, ws pkg/workspace.ID, touch pkg/workspace.ClaimTouch) error
 func (*pkg/workspace.MemoryClaimStore).EndClaimsByJob(ctx context.Context, fence pkg/namespace.Fence, jobID string, at time.Time) (int, error)
 func (*pkg/workspace.MemoryClaimStore).Entries() []pkg/audit.Entry
 func (*pkg/workspace.MemoryClaimStore).ExpireClaims(ctx context.Context, fence pkg/namespace.Fence, now time.Time, limit int) (int, error)
@@ -5365,6 +5367,7 @@ func pkg/workspace.RefusedOverride(err error) (pkg/workspace.Override, bool)
 func pkg/workspace.RefusingLock(err error) (pkg/workspace.Lock, bool)
 func pkg/workspace.RevealVersion(ctx context.Context, versions pkg/workspace.VersionReader, id pkg/workspace.StateVersionID, path string, logger *log/slog.Logger) (any, error)
 func pkg/workspace.StateBlobFamily() internal/scopeaudit.Family
+func pkg/workspace.ValidateClaimTouch(t *pkg/workspace.ClaimTouch) error
 func pkg/workspace.ValidateNewClaim(c pkg/workspace.Claim) error
 func pkg/workspace.WithBudget(ctx context.Context, b pkg/workspace.Budget) context.Context
 func pkg/workspace.WithJob(ctx context.Context, jobID string) context.Context
@@ -7357,6 +7360,7 @@ type pkg/store/storetest.BusyHarness struct{Hold func(t *testing.T) (release fun
 type pkg/store/storetest.ClaimFinalizeFactory func(t *testing.T) pkg/store/storetest.ClaimFinalizeStore
 type pkg/store/storetest.ClaimFinalizeStore interface{pkg/store/storetest.WorkspaceStore; pkg/workspace.ClaimStore}
 type pkg/store/storetest.ClaimLeaseForcer interface{ForceClaimLease(ctx context.Context, claimID string, endsAt time.Time) error}
+type pkg/store/storetest.ClaimTouchStore interface{pkg/workspace.ClaimStore; pkg/workspace.ClaimWorkspaces; pkg/workspace.ClaimVersions}
 type pkg/store/storetest.ControlAudit interface{pkg/audit.ServerStore; pkg/audit.ChainStore; pkg/audit.CheckStore; pkg/audit.SinkLeaser}
 type pkg/store/storetest.ControlBackups interface{FinishBackup(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.ID, state pkg/backup.State, errText string, endedAt time.Time, attempt string) (pkg/backup.Record, error); RecordBackupAttempt(ctx context.Context, f pkg/durable.StepFence, id pkg/backup.ID, attempt string) error; StartBackup(ctx context.Context, r pkg/backup.Record, start pkg/durable.StartRequest) error}
 type pkg/store/storetest.ControlDurable interface{pkg/durable.Store; pkg/durable.StepCanceler; pkg/durable.HeartbeatStore; pkg/durable.ScheduleStore}
@@ -7569,8 +7573,8 @@ type pkg/workspace.ClaimRegistry struct{}
 type pkg/workspace.ClaimRegistryConfig struct{Workspaces pkg/workspace.ClaimWorkspaces; Versions pkg/workspace.ClaimVersions; Deleted pkg/workspace.ClaimDeleted; Manual pkg/workspace.ManualLocks; Store pkg/workspace.ClaimStore; Now func() time.Time; Lease time.Duration}
 type pkg/workspace.ClaimRenewal struct{Workspace pkg/workspace.ID; ClaimID string; Principal string; Now time.Time; Lease time.Duration}
 type pkg/workspace.ClaimState string
-type pkg/workspace.ClaimStore interface{AddClaimTouch(ctx context.Context, fence pkg/namespace.Fence, ws pkg/workspace.ID, version pkg/workspace.StateVersionID, addresses []string) error; EndClaimsByJob(ctx context.Context, fence pkg/namespace.Fence, jobID string, at time.Time) (int, error); ExpireClaims(ctx context.Context, fence pkg/namespace.Fence, now time.Time, limit int) (int, error); ListClaims(ctx context.Context, ws pkg/workspace.ID) ([]pkg/workspace.Claim, error); RenewClaim(ctx context.Context, fence pkg/namespace.Fence, r pkg/workspace.ClaimRenewal) (pkg/workspace.Claim, error); WithClaims(ctx context.Context, ws pkg/workspace.ID, fence pkg/namespace.Fence, fn func(tx pkg/workspace.ClaimTx) error) error}
-type pkg/workspace.ClaimTouch struct{Version pkg/workspace.StateVersionID; Addresses []string}
+type pkg/workspace.ClaimStore interface{AddClaimTouch(ctx context.Context, fence pkg/namespace.Fence, ws pkg/workspace.ID, touch pkg/workspace.ClaimTouch) error; EndClaimsByJob(ctx context.Context, fence pkg/namespace.Fence, jobID string, at time.Time) (int, error); ExpireClaims(ctx context.Context, fence pkg/namespace.Fence, now time.Time, limit int) (int, error); ListClaims(ctx context.Context, ws pkg/workspace.ID) ([]pkg/workspace.Claim, error); RenewClaim(ctx context.Context, fence pkg/namespace.Fence, r pkg/workspace.ClaimRenewal) (pkg/workspace.Claim, error); WithClaims(ctx context.Context, ws pkg/workspace.ID, fence pkg/namespace.Fence, fn func(tx pkg/workspace.ClaimTx) error) error}
+type pkg/workspace.ClaimTouch struct{Version pkg/workspace.StateVersionID; Serial int64; Addresses []string; All bool}
 type pkg/workspace.ClaimTx interface{Claims(ctx context.Context) ([]pkg/workspace.Claim, error); Insert(ctx context.Context, c pkg/workspace.Claim, entry pkg/audit.Entry) error; ManualLocks(ctx context.Context) ([]pkg/manuallock.Lock, error); Touches(ctx context.Context) ([]pkg/workspace.ClaimTouch, error); Workspace(ctx context.Context) (pkg/workspace.Workspace, error)}
 type pkg/workspace.ClaimVersions interface{GetWorkspaceStateVersion(ctx context.Context, ns pkg/namespace.Name, ws pkg/workspace.ID, id pkg/workspace.StateVersionID) (pkg/workspace.StateVersion, error)}
 type pkg/workspace.ClaimWorkspaces interface{GetWorkspaceByID(ctx context.Context, id pkg/workspace.ID) (pkg/workspace.Workspace, error)}

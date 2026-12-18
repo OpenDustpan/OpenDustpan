@@ -563,7 +563,7 @@ func applyStagedFence(
 		return 0, errors.Join(err, tx.Rollback())
 	}
 
-	if err := deriveUnitState(ctx, tx, logger); err != nil {
+	if err := deriveRestoredRows(ctx, tx, logger); err != nil {
 		return 0, errors.Join(err, tx.Rollback())
 	}
 
@@ -676,6 +676,38 @@ func deriveUnitState(ctx context.Context, tx *sql.Tx, logger *slog.Logger) error
 		kind: unitStateWriteRestore, nsName: "", unitID: "", version: "", final: false,
 		origin: identity.StateOrigin{Job: "", Commit: ""}, atMs: 0, exec: tx, logger: logger,
 	})
+}
+
+// deriveRestoredRows writes the rows that a restore derives from the
+// restored rows of the staged file, in tx: the state version of each unit and
+// the claim touches of the restore.
+func deriveRestoredRows(ctx context.Context, tx *sql.Tx, logger *slog.Logger) error {
+	if err := deriveUnitState(ctx, tx, logger); err != nil {
+		return err
+	}
+
+	return deriveClaimTouches(ctx, tx)
+}
+
+// deriveClaimTouches records, in tx, one touch of every address for the
+// current state version of each workspace of the staged file. A restore
+// empties the touches and brings none back, so without this touch a claim
+// with a base before the restore would pass the touched-base check. With it,
+// such a claim is stale, and a claim on the current version is not. The write
+// is one statement. The touches table of the staged file is empty, so each
+// touch is the first of its workspace.
+func deriveClaimTouches(ctx context.Context, tx *sql.Tx) error {
+	const insert = `INSERT INTO main.workspace_claim_touches
+    (workspace_id, seq, version_id, addresses, serial, all_addresses)
+    SELECT w.id, 1, sv.id, '[]', sv.serial, 1
+    FROM main.workspaces AS w
+    JOIN main.state_versions AS sv ON sv.id = w.current_state_version_id AND sv.workspace_id = w.id`
+
+	if _, err := statementOf(insert).exec(ctx, tx); err != nil {
+		return fmt.Errorf("record the claim touches of the restore: %w", err)
+	}
+
+	return nil
 }
 
 // writeStagedBookkeeping writes the bookkeeping row keep of the live

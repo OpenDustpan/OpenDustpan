@@ -843,7 +843,7 @@ func sqliteClaimBackupTables() []sqliteBackupTable {
 	return []sqliteBackupTable{
 		{
 			table:   backup.TableWorkspaceClaimTouches,
-			columns: []string{backupColWorkspaceID, backupColSeq, "version_id", "addresses"},
+			columns: []string{backupColWorkspaceID, backupColSeq, "version_id", "addresses", "serial", "all_addresses"},
 		},
 		{
 			table: backup.TableWorkspaceClaims,

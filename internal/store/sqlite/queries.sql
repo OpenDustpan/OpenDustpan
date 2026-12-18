@@ -4153,11 +4153,11 @@ VALUES (
 );
 
 -- name: InsertWorkspaceClaimTouch :exec
-INSERT INTO workspace_claim_touches (workspace_id, seq, version_id, addresses)
+INSERT INTO workspace_claim_touches (workspace_id, seq, version_id, addresses, serial, all_addresses)
 VALUES (
     sqlc.arg(workspace_id),
     (SELECT COALESCE(MAX(t.seq), 0) + 1 FROM workspace_claim_touches AS t WHERE t.workspace_id = sqlc.arg(workspace_id)),
-    sqlc.arg(version_id), sqlc.arg(addresses)
+    sqlc.arg(version_id), sqlc.arg(addresses), sqlc.arg(serial), sqlc.arg(all_addresses)
 );
 
 -- name: GetDeletedWorkspaceRefByID :one
@@ -4186,7 +4186,7 @@ WHERE c.job_id = sqlc.arg(job_id) AND c.state = 'accepted' AND w.namespace = sql
 ORDER BY c.workspace_id, c.seq;
 
 -- name: ListWorkspaceClaimTouches :many
-SELECT version_id, addresses FROM workspace_claim_touches WHERE workspace_id = ? ORDER BY seq;
+SELECT version_id, addresses, serial, all_addresses FROM workspace_claim_touches WHERE workspace_id = ? ORDER BY seq;
 
 -- name: ListWorkspaceClaims :many
 SELECT id, workspace_id, base, addresses, principal, job_id, trigger_name, state, started_at_ms, ended_at_ms,

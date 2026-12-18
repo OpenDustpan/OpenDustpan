@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -255,6 +256,121 @@ VALUES ($1, $2, $3, 'sv-acme', '["a"]', 'ada', $4, '', 'accepted', 1, 0, $5, 0)`
 		if (execErr == nil) != c.ok {
 			t.Errorf("%s: insert = %v, want ok %v", c.name, execErr, c.ok)
 		}
+	}
+}
+
+// TestDamagedClaimTouchFailsClosed writes touch rows that no port writes
+// straight to the database: a touch of every address that names an address,
+// a touch with null addresses, and a touch with no address. The read of each
+// fails, so a registration on the workspace fails and stores no claim, and
+// never reads the damaged row as no touch.
+func TestDamagedClaimTouchFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL conformance suite", envURL)
+	}
+
+	for _, c := range []struct {
+		name      string
+		addresses string
+		all       bool
+	}{
+		{"every address with a named address", `["aws_instance.a"]`, true},
+		{"null addresses", `null`, false},
+		{"no address", `[]`, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			wantDamagedTouchRefused(t, base, c.addresses, c.all)
+		})
+	}
+}
+
+// wantDamagedTouchRefused writes one damaged touch row, then registers a
+// claim on the workspace and fails the test unless the registration fails
+// with ErrClaimRow and stores no claim.
+func wantDamagedTouchRefused(t *testing.T, base, addresses string, all bool) {
+	t.Helper()
+
+	schemaURL := isolatedURL(t, base)
+	s := openURL(t, schemaURL)
+	fence, ws := workspacetest.SeedClaimWorkspace(t, s)
+
+	conn, err := pgx.Connect(t.Context(), schemaURL)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if closeErr := conn.Close(context.Background()); closeErr != nil {
+			t.Errorf("close the connection: %v", closeErr)
+		}
+	})
+
+	const insert = `INSERT INTO workspace_claim_touches
+(workspace_id, seq, version_id, addresses, serial, all_addresses) VALUES ($1, 1, 'sv-9', $2, 9, $3)`
+
+	if _, err = conn.Exec(t.Context(), insert, ws.String(), addresses, all); err != nil {
+		t.Fatalf("insert the damaged touch: %v", err)
+	}
+
+	registry, err := workspace.NewClaimRegistry(workspace.ClaimRegistryConfig{
+		Workspaces: s, Versions: s, Deleted: s, Manual: nil, Store: s, Now: nil, Lease: 0,
+	})
+	if err != nil {
+		t.Fatalf("registry: %v", err)
+	}
+
+	_, err = registry.Register(t.Context(), &workspace.RegisterClaimRequest{
+		ViaJobToken: false, WorkspaceID: ws, Base: "sv-acme", Addresses: []string{"aws_instance.b"},
+		Replace: false, Principal: "ada", JobID: "", Trigger: "", Audit: workspacetest.AcceptEntry(fence),
+	}, fence)
+	if !errors.Is(err, codec.ErrClaimRow) {
+		t.Fatalf("register over a damaged touch = %v, want ErrClaimRow", err)
+	}
+
+	if got, listErr := registry.List(t.Context(), ws); listErr != nil || len(got) != 0 {
+		t.Fatalf("claims after the refusal = %+v, %v, want none", got, listErr)
+	}
+}
+
+// TestClaimTouchTableRefusesANegativeSerial sends a touch row with a negative
+// serial straight to the database: the CHECK of the table refuses it.
+func TestClaimTouchTableRefusesANegativeSerial(t *testing.T) {
+	t.Parallel()
+
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skipf("set %s to run the PostgreSQL conformance suite", envURL)
+	}
+
+	schemaURL := isolatedURL(t, base)
+	s := openURL(t, schemaURL)
+	_, ws := workspacetest.SeedClaimWorkspace(t, s)
+
+	conn, err := pgx.Connect(t.Context(), schemaURL)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if closeErr := conn.Close(context.Background()); closeErr != nil {
+			t.Errorf("close the connection: %v", closeErr)
+		}
+	})
+
+	const insert = `INSERT INTO workspace_claim_touches
+(workspace_id, seq, version_id, addresses, serial, all_addresses) VALUES ($1, $2, 'sv-9', '["a"]', $3, false)`
+
+	if _, err = conn.Exec(t.Context(), insert, ws.String(), 1, -1); err == nil {
+		t.Fatal("the table took a touch with a negative serial")
+	}
+
+	if _, err = conn.Exec(t.Context(), insert, ws.String(), 2, 0); err != nil {
+		t.Fatalf("the table refused a touch of serial 0: %v", err)
 	}
 }
 

@@ -730,7 +730,7 @@ func pgCopyClaimTables() []pgCopyTable {
 	return []pgCopyTable{
 		{
 			table:   backup.TableWorkspaceClaimTouches,
-			columns: []string{pgColWorkspaceID, pgColSeq, "version_id", "addresses"},
+			columns: []string{pgColWorkspaceID, pgColSeq, "version_id", "addresses", "serial", "all_addresses"},
 			orderBy: []string{pgColWorkspaceID, pgColSeq},
 		},
 		{

@@ -347,17 +347,21 @@ func NormalizeClaimAddresses(addresses []string) []string {
 func (r *ClaimRegistry) Register(
 	ctx context.Context, req *RegisterClaimRequest, fence namespace.Fence,
 ) (Claim, error) {
-	w, normalized, err := r.checkRequest(ctx, req, fence)
+	checked, err := r.checkRequest(ctx, req, fence)
 	if err != nil {
 		return Claim{}, err
 	}
+
+	w := checked.workspace
 
 	var out Claim
 
 	// The start of the phase of the job comes from the lock service, which has
 	// a store of its own: read it here, before the transaction, so that the
 	// check under the claim lock calls no service.
-	call := &registerCall{req: req, normalized: normalized, phaseStart: r.phaseStart(ctx, w, req.JobID)}
+	call := &registerCall{
+		req: req, normalized: checked.normalized, base: checked.base, phaseStart: r.phaseStart(ctx, w, req.JobID),
+	}
 
 	err = r.store.WithClaims(ctx, w.ID, fence, func(tx ClaimTx) error {
 		claim, txErr := r.registerIn(ctx, tx, w, call)
@@ -522,15 +526,17 @@ func (r *ClaimRegistry) Renew(
 	return claim, nil
 }
 
-// NoteCommitted records that version id committed on the workspace with
+// NoteCommitted records that the version sv committed on its workspace with
 // the touched addresses, so later claims with an older base fail the
-// touched-base check. The merge path calls it in its commit transaction;
-// tests call it to stand in for a later version.
+// touched-base check. The touch carries the serial of sv. The merge path calls
+// it right after its commit transaction; tests call it to stand in for a later
+// version.
 func (r *ClaimRegistry) NoteCommitted(
-	ctx context.Context, fence namespace.Fence, workspace ID, id StateVersionID, addresses []string,
+	ctx context.Context, fence namespace.Fence, sv *StateVersion, addresses []string,
 ) error {
-	if err := r.store.AddClaimTouch(ctx, fence, workspace, id, addresses); err != nil {
-		return fmt.Errorf("note committed version %s: %w", id, err)
+	touch := ClaimTouch{Version: sv.ID, Serial: sv.Serial, Addresses: addresses, All: false}
+	if err := r.store.AddClaimTouch(ctx, fence, sv.Workspace, touch); err != nil {
+		return fmt.Errorf("note committed version %s: %w", sv.ID, err)
 	}
 
 	return nil
@@ -541,6 +547,8 @@ func (r *ClaimRegistry) NoteCommitted(
 type registerCall struct {
 	req        *RegisterClaimRequest
 	normalized []string
+	// base is the base state version of the request, as checkBase read it.
+	base StateVersion
 	// phaseStart is when the phase of the job started, or the zero time.
 	phaseStart time.Time
 }
@@ -582,7 +590,7 @@ func (r *ClaimRegistry) registerIn(
 		return Claim{}, fmt.Errorf("read touches: %w", err)
 	}
 
-	disjointErr := checkClaimDisjoint(claims, touches, normalized)
+	disjointErr := checkClaimDisjoint(claims, touches, &call.base, normalized)
 	if overlap, ok := errors.AsType[*OverlapError](disjointErr); ok && req.JobID != "" {
 		// The refusal commits: the claim of a job is stored as refused, so that
 		// the job stays blocked and a retry gets the same answer. A claim with no
@@ -676,20 +684,28 @@ func (r *ClaimRegistry) checkLocksIn(ctx context.Context, tx ClaimTx, phaseStart
 	}
 }
 
+// checkedRequest is what checkRequest returns: the workspace, the normalized
+// set and the base state version of a register call.
+type checkedRequest struct {
+	workspace  Workspace
+	normalized []string
+	base       StateVersion
+}
+
 // checkRequest checks a register request before the store transaction: the
 // set is not empty, holds no replace and stays in bounds, and the workspace
 // and the base are valid. It returns the normalized set.
 func (r *ClaimRegistry) checkRequest(
 	ctx context.Context, req *RegisterClaimRequest, fence namespace.Fence,
-) (Workspace, []string, error) {
+) (checkedRequest, error) {
 	normalized := NormalizeClaimAddresses(req.Addresses)
 
 	if len(normalized) == 0 {
-		return Workspace{}, nil, ErrClaimEmptySet
+		return checkedRequest{}, ErrClaimEmptySet
 	}
 
 	if req.Replace {
-		return Workspace{}, nil, ErrClaimReplace
+		return checkedRequest{}, ErrClaimReplace
 	}
 
 	// Defense in depth: the handler binds a job token to its job too. This
@@ -697,30 +713,31 @@ func (r *ClaimRegistry) checkRequest(
 	// with no job: nothing would end it, and a retry could take the claim of
 	// the person who started the job.
 	if req.ViaJobToken && req.JobID == "" {
-		return Workspace{}, nil, fmt.Errorf("%w: a job token registers a claim for its job", ErrClaimInvalid)
+		return checkedRequest{}, fmt.Errorf("%w: a job token registers a claim for its job", ErrClaimInvalid)
 	}
 
 	// Defense in depth: the handler bounds the raw set too. This check stays
 	// so that a new caller of the registry cannot store a set that no store
 	// accepts, and the stores check the bound again.
 	if err := checkClaimBounds(normalized); err != nil {
-		return Workspace{}, nil, err
+		return checkedRequest{}, err
 	}
 
 	if err := ctx.Err(); err != nil {
-		return Workspace{}, nil, fmt.Errorf("register claim: %w", err)
+		return checkedRequest{}, fmt.Errorf("register claim: %w", err)
 	}
 
 	w, err := r.checkRegistration(ctx, req, fence)
 	if err != nil {
-		return Workspace{}, nil, err
+		return checkedRequest{}, err
 	}
 
-	if baseErr := r.checkBase(ctx, w, req.Base); baseErr != nil {
-		return Workspace{}, nil, baseErr
+	base, baseErr := r.checkBase(ctx, w, req.Base)
+	if baseErr != nil {
+		return checkedRequest{}, baseErr
 	}
 
-	return w, normalized, nil
+	return checkedRequest{workspace: w, normalized: normalized, base: base}, nil
 }
 
 // checkRegistration checks the workspace of a register call: the fence
@@ -776,13 +793,21 @@ func (r *ClaimRegistry) checkManual(ctx context.Context, w Workspace, jobID stri
 	}
 }
 
-// checkBase refuses an unknown base state version.
-func (r *ClaimRegistry) checkBase(ctx context.Context, w Workspace, base StateVersionID) error {
-	if _, err := r.versions.GetWorkspaceStateVersion(ctx, w.Ref.Namespace, w.ID, base); err != nil {
-		return fmt.Errorf("%w: %s: %w", ErrClaimBadBase, base, err)
+// checkBase refuses an unknown base state version, and returns the base.
+func (r *ClaimRegistry) checkBase(ctx context.Context, w Workspace, base StateVersionID) (StateVersion, error) {
+	sv, err := r.versions.GetWorkspaceStateVersion(ctx, w.Ref.Namespace, w.ID, base)
+	if err != nil {
+		return StateVersion{}, fmt.Errorf("%w: %s: %w", ErrClaimBadBase, base, err)
 	}
 
-	return nil
+	// Defense in depth: the version store reads the version of the workspace
+	// by its ID. This check stays so that a store that returns another
+	// version never gives the touched-base check a wrong serial.
+	if sv.ID != base || sv.Workspace != w.ID {
+		return StateVersion{}, fmt.Errorf("%w: %s is not a version of workspace %s", ErrClaimBadBase, base, w.ID)
+	}
+
+	return sv, nil
 }
 
 // findClaimRetry returns the stored claim when the same job sends the same
@@ -813,7 +838,7 @@ func findClaimRetry(
 
 // checkClaimDisjoint refuses a set that shares an address with an accepted
 // claim, or with a version committed after the base of the call.
-func checkClaimDisjoint(claims []Claim, touches []ClaimTouch, normalized []string) error {
+func checkClaimDisjoint(claims []Claim, touches []ClaimTouch, base *StateVersion, normalized []string) error {
 	for i := range claims {
 		if claims[i].State != ClaimAccepted {
 			continue
@@ -826,8 +851,15 @@ func checkClaimDisjoint(claims []Claim, touches []ClaimTouch, normalized []strin
 		}
 	}
 
-	for _, touch := range touches {
-		if firstShared(touch.Addresses, normalized) != "" {
+	// A touch at or before the base is in the base already. Only a touch
+	// after the base makes the base stale.
+	for i := range touches {
+		touch := &touches[i]
+		if !touch.AfterBase(base) {
+			continue
+		}
+
+		if _, shared := touch.Touches(normalized); shared {
 			return &TouchedBaseError{Version: touch.Version}
 		}
 	}
