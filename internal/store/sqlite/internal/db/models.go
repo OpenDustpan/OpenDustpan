@@ -10,6 +10,7 @@ import (
 
 type AccessToken struct {
 	ID           string
+	IpAllowlist  string
 	PrincipalID  string
 	Name         string
 	Kind         string

@@ -1006,6 +1006,7 @@ func sqliteIdentityBackupTables() []sqliteBackupTable {
 			table: "access_tokens",
 			columns: []string{
 				"id",
+				"ip_allowlist",
 				backupColPrincipalID,
 				backupColName,
 				backupColKind,

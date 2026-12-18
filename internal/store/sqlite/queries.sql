@@ -2514,14 +2514,14 @@ SELECT COUNT(*) FROM principals WHERE id = ? AND deleted_at_ms IS NULL;
 SELECT COUNT(*) FROM access_tokens WHERE id = ?;
 
 -- name: GetAccessToken :one
-SELECT id, principal_id, name, kind, created_at_ms, expires_at_ms, last_used_at_ms, revoked_at_ms, replaced_by, created_by, maker_id, disabled_at_ms
+SELECT id, principal_id, name, kind, created_at_ms, expires_at_ms, last_used_at_ms, revoked_at_ms, replaced_by, created_by, maker_id, disabled_at_ms, ip_allowlist
 FROM access_tokens WHERE id = ?;
 
 -- name: GetAccessTokenByDigest :one
 -- The token, its owner and the token policy of the installation in one read,
 -- so a policy change applies to the next lookup on every instance.
 SELECT t.id, t.principal_id, t.name, t.kind, t.digest, t.created_at_ms, t.expires_at_ms, t.last_used_at_ms,
-  t.revoked_at_ms, t.replaced_by, t.created_by, t.maker_id, t.disabled_at_ms, p.subject, p.display_name, p.kind AS principal_kind,
+  t.revoked_at_ms, t.replaced_by, t.created_by, t.maker_id, t.disabled_at_ms, t.ip_allowlist, p.subject, p.display_name, p.kind AS principal_kind,
   p.disabled_at_ms AS principal_disabled_at_ms, p.break_glass AS principal_break_glass,
   CAST(MAX(p.created_at_ms, p.last_active_at_ms, COALESCE(p.last_sign_in_at_ms, 0), COALESCE((
     SELECT MAX(MAX(o.created_at_ms, COALESCE(o.last_used_at_ms, 0))) FROM access_tokens o WHERE o.principal_id = p.id
@@ -2538,7 +2538,7 @@ CROSS JOIN access_token_policy ap
 WHERE t.digest = ? AND p.deleted_at_ms IS NULL AND ap.id = 1;
 
 -- name: ListAccessTokens :many
-SELECT id, principal_id, name, kind, created_at_ms, expires_at_ms, last_used_at_ms, revoked_at_ms, replaced_by, created_by, maker_id, disabled_at_ms
+SELECT id, principal_id, name, kind, created_at_ms, expires_at_ms, last_used_at_ms, revoked_at_ms, replaced_by, created_by, maker_id, disabled_at_ms, ip_allowlist
 FROM access_tokens
 WHERE (CAST(sqlc.arg('principal_id') AS TEXT) = '' OR principal_id = sqlc.arg('principal_id'))
   AND (CAST(sqlc.arg('status') AS INTEGER) = 0
@@ -2569,6 +2569,12 @@ SET expires_at_ms = MIN(expires_at_ms, CAST(sqlc.arg('ends_at_ms') AS INTEGER)),
   replaced_by = CAST(sqlc.arg('replaced_by') AS TEXT)
 WHERE id = sqlc.arg('id') AND revoked_at_ms IS NULL AND disabled_at_ms IS NULL AND replaced_by IS NULL
   AND expires_at_ms > sqlc.arg('now_ms');
+
+-- name: SetAccessTokenIPAllowlist :execrows
+UPDATE access_tokens SET ip_allowlist = sqlc.arg('ip_allowlist')
+WHERE id = sqlc.arg('id') AND ip_allowlist = sqlc.arg('previous_list')
+  AND revoked_at_ms IS NULL AND disabled_at_ms IS NULL AND replaced_by IS NULL
+  AND expires_at_ms > sqlc.arg('at_ms');
 
 -- name: TouchAccessToken :exec
 UPDATE access_tokens SET last_used_at_ms = CAST(sqlc.arg('at_ms') AS INTEGER)

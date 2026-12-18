@@ -6491,7 +6491,7 @@ func (q *Queries) GateUnitCollection(ctx context.Context, arg GateUnitCollection
 }
 
 const getAccessToken = `-- name: GetAccessToken :one
-SELECT id, principal_id, name, kind, created_at_ms, expires_at_ms, last_used_at_ms, revoked_at_ms, replaced_by, created_by, maker_id, disabled_at_ms
+SELECT id, principal_id, name, kind, created_at_ms, expires_at_ms, last_used_at_ms, revoked_at_ms, replaced_by, created_by, maker_id, disabled_at_ms, ip_allowlist
 FROM access_tokens WHERE id = ?
 `
 
@@ -6508,6 +6508,7 @@ type GetAccessTokenRow struct {
 	CreatedBy    string
 	MakerID      string
 	DisabledAtMs sql.NullInt64
+	IpAllowlist  string
 }
 
 func (q *Queries) GetAccessToken(ctx context.Context, id string) (GetAccessTokenRow, error) {
@@ -6526,13 +6527,14 @@ func (q *Queries) GetAccessToken(ctx context.Context, id string) (GetAccessToken
 		&i.CreatedBy,
 		&i.MakerID,
 		&i.DisabledAtMs,
+		&i.IpAllowlist,
 	)
 	return i, err
 }
 
 const getAccessTokenByDigest = `-- name: GetAccessTokenByDigest :one
 SELECT t.id, t.principal_id, t.name, t.kind, t.digest, t.created_at_ms, t.expires_at_ms, t.last_used_at_ms,
-  t.revoked_at_ms, t.replaced_by, t.created_by, t.maker_id, t.disabled_at_ms, p.subject, p.display_name, p.kind AS principal_kind,
+  t.revoked_at_ms, t.replaced_by, t.created_by, t.maker_id, t.disabled_at_ms, t.ip_allowlist, p.subject, p.display_name, p.kind AS principal_kind,
   p.disabled_at_ms AS principal_disabled_at_ms, p.break_glass AS principal_break_glass,
   CAST(MAX(p.created_at_ms, p.last_active_at_ms, COALESCE(p.last_sign_in_at_ms, 0), COALESCE((
     SELECT MAX(MAX(o.created_at_ms, COALESCE(o.last_used_at_ms, 0))) FROM access_tokens o WHERE o.principal_id = p.id
@@ -6563,6 +6565,7 @@ type GetAccessTokenByDigestRow struct {
 	CreatedBy                string
 	MakerID                  string
 	DisabledAtMs             sql.NullInt64
+	IpAllowlist              string
 	Subject                  string
 	DisplayName              string
 	PrincipalKind            string
@@ -6597,6 +6600,7 @@ func (q *Queries) GetAccessTokenByDigest(ctx context.Context, digest string) (Ge
 		&i.CreatedBy,
 		&i.MakerID,
 		&i.DisabledAtMs,
+		&i.IpAllowlist,
 		&i.Subject,
 		&i.DisplayName,
 		&i.PrincipalKind,
@@ -16067,7 +16071,7 @@ func (q *Queries) LatestWorkspaceStateFinalize(ctx context.Context, workspaceID 
 }
 
 const listAccessTokens = `-- name: ListAccessTokens :many
-SELECT id, principal_id, name, kind, created_at_ms, expires_at_ms, last_used_at_ms, revoked_at_ms, replaced_by, created_by, maker_id, disabled_at_ms
+SELECT id, principal_id, name, kind, created_at_ms, expires_at_ms, last_used_at_ms, revoked_at_ms, replaced_by, created_by, maker_id, disabled_at_ms, ip_allowlist
 FROM access_tokens
 WHERE (CAST(?1 AS TEXT) = '' OR principal_id = ?1)
   AND (CAST(?2 AS INTEGER) = 0
@@ -16105,6 +16109,7 @@ type ListAccessTokensRow struct {
 	CreatedBy    string
 	MakerID      string
 	DisabledAtMs sql.NullInt64
+	IpAllowlist  string
 }
 
 func (q *Queries) ListAccessTokens(ctx context.Context, arg ListAccessTokensParams) ([]ListAccessTokensRow, error) {
@@ -16138,6 +16143,7 @@ func (q *Queries) ListAccessTokens(ctx context.Context, arg ListAccessTokensPara
 			&i.CreatedBy,
 			&i.MakerID,
 			&i.DisabledAtMs,
+			&i.IpAllowlist,
 		); err != nil {
 			return nil, err
 		}
@@ -26998,6 +27004,33 @@ func (q *Queries) SaveWorkspace(ctx context.Context, arg SaveWorkspaceParams) (i
 		arg.LastReleaseAtMs,
 		arg.ID,
 		arg.ExpectedRevision,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const setAccessTokenIPAllowlist = `-- name: SetAccessTokenIPAllowlist :execrows
+UPDATE access_tokens SET ip_allowlist = ?1
+WHERE id = ?2 AND ip_allowlist = ?3
+  AND revoked_at_ms IS NULL AND disabled_at_ms IS NULL AND replaced_by IS NULL
+  AND expires_at_ms > ?4
+`
+
+type SetAccessTokenIPAllowlistParams struct {
+	IpAllowlist  string
+	ID           string
+	PreviousList string
+	AtMs         int64
+}
+
+func (q *Queries) SetAccessTokenIPAllowlist(ctx context.Context, arg SetAccessTokenIPAllowlistParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setAccessTokenIPAllowlist,
+		arg.IpAllowlist,
+		arg.ID,
+		arg.PreviousList,
+		arg.AtMs,
 	)
 	if err != nil {
 		return 0, err

@@ -30,6 +30,7 @@ CREATE TABLE access_token_policy (
 
 CREATE TABLE access_tokens (
     id text NOT NULL,
+    ip_allowlist text DEFAULT ''::text NOT NULL,
     principal_id text NOT NULL,
     name text NOT NULL,
     kind text NOT NULL,
