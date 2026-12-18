@@ -1,6 +1,7 @@
 package sessionauth_test
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -141,4 +142,55 @@ func TestCallerFreshHostile(t *testing.T) {
 			t.Fatalf("Authenticate = %+v, %v; want the passkey fact", caller.Fresh, err)
 		}
 	})
+}
+
+// errSealer is a sealer whose OpenAccess returns the claims of a bound
+// cookie together with an error, as a sealer of another version could.
+type errSealer struct {
+	session.Sealer
+
+	claims session.AccessClaims
+}
+
+// OpenAccess returns the claims and ErrCookieExpired.
+func (s errSealer) OpenAccess(_ context.Context, _ string, _ time.Time) (session.AccessClaims, error) {
+	return s.claims, session.ErrCookieExpired
+}
+
+// TestCallerFreshOpenError proves that a sealer that returns claims with an
+// error gives no fact: the checker does not use the claims of a failed open.
+func TestCallerFreshOpenError(t *testing.T) {
+	t.Parallel()
+
+	now := time.UnixMilli(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC).UnixMilli()).UTC()
+	m := freshMatch(now)
+	claims := session.AccessClaims{
+		Claims: sessionauth.ClaimsOf(m.Session, sessionauth.SignInPasskey, now), IssuedAt: now,
+		ExpiresAt: now.Add(session.AccessLifetime), KeyID: "",
+	}
+
+	c, err := sessionauth.New(clockSessions{fakeSessions: &fakeSessions{err: nil, match: m, calls: 0}, now: now},
+		[]string{consoleOrigin}, sessionauth.WithSealer(errSealer{Sealer: nil, claims: claims}))
+	if err != nil {
+		t.Fatalf("new checker: %v", err)
+	}
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/server/session", http.NoBody)
+	req.AddCookie(&http.Cookie{
+		Name: sessionauth.Cookie, Value: newSecret(t).Reveal(), Path: "/", Secure: true, HttpOnly: true,
+		SameSite: http.SameSiteStrictMode,
+	})
+	req.AddCookie(&http.Cookie{
+		Name: sessionauth.AccessCookie, Value: "v1.sk-aaaaaaaaaaaaaaaaaaaa.AAAA", Path: "/", Secure: true,
+		HttpOnly: true, SameSite: http.SameSiteStrictMode,
+	})
+
+	_, caller, err := c.Authenticate(req)
+	if err != nil {
+		t.Fatalf("Authenticate = %v, want the stored session to authenticate", err)
+	}
+
+	if !caller.Fresh.IsZero() || caller.Access != nil {
+		t.Fatalf("caller = %+v, want no fact and no claims after a failed open", caller.Fresh)
+	}
 }
