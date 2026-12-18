@@ -123,7 +123,7 @@ type gateEnv struct {
 }
 
 func newJobTokenStateGateServer(
-	t *testing.T, st *sqlite.Store, blobs *fs.Store, now time.Time, lists bool,
+	t *testing.T, st *sqlite.Store, blobs *fs.Store, now time.Time, extra ...dustpan.Option,
 ) (*dustpan.Server, *gateJobStore, *jobTokenStateTokenStore) {
 	t.Helper()
 
@@ -160,12 +160,7 @@ func newJobTokenStateGateServer(
 		dustpan.WithClock(func() time.Time { return now }),
 		dustpan.WithSettings(st.SettingStore(), access.SettingDeclarations(), nil),
 	}
-	if lists {
-		dustpan.SeedInstallationList(t, st, dustpan.OpenInstallationList)
-		opts = append(opts, dustpan.WithIPAllowlists(true), dustpan.WithIPAllowlistStore(st))
-	}
-
-	srv, err := dustpan.NewServer(opts...)
+	srv, err := dustpan.NewServer(append(opts, extra...)...)
 	if err != nil {
 		t.Fatalf("new server: %v", err)
 	}
@@ -179,10 +174,18 @@ func newJobTokenStateGateServer(
 // unlocked and forced writes are switched on.
 func setupJobTokenStateGate(t *testing.T) gateEnv {
 	t.Helper()
-	return setupJobGateWithLists(t, false)
+	return setupJobGate(t, func(st *sqlite.Store) (time.Time, []dustpan.Option) {
+		// Checkpoint writes need a start time close to the database clock.
+		now, err := st.DatabaseNow(t.Context())
+		if err != nil {
+			t.Fatalf("database now: %v", err)
+		}
+
+		return now.UTC().Truncate(time.Second), nil
+	})
 }
 
-func setupJobGateWithLists(t *testing.T, lists bool) gateEnv {
+func setupJobGate(t *testing.T, configure func(*sqlite.Store) (time.Time, []dustpan.Option)) gateEnv {
 	t.Helper()
 
 	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
@@ -205,19 +208,8 @@ func setupJobGateWithLists(t *testing.T, lists bool) gateEnv {
 		}
 	})
 
-	now := time.Date(2026, time.October, 8, 21, 0, 0, 0, time.UTC)
-	if !lists {
-		// The checkpoint tests need a start time close to the database
-		// clock. The namespace list test only reads the stack.
-		now, err = st.DatabaseNow(t.Context())
-		if err != nil {
-			t.Fatalf("database now: %v", err)
-		}
-
-		now = now.UTC().Truncate(time.Second)
-	}
-
-	srv, jobStore, tokenStore := newJobTokenStateGateServer(t, st, blobs, now, lists)
+	now, extra := configure(st)
+	srv, jobStore, tokenStore := newJobTokenStateGateServer(t, st, blobs, now, extra...)
 
 	ts := httptest.NewServer(startedHandler(t, srv))
 	t.Cleanup(ts.Close)

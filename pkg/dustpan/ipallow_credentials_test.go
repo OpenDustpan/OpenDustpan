@@ -1,24 +1,52 @@
 package dustpan_test
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/dustpan"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/stack"
 )
+
+type countedStackReads struct {
+	*sqlite.Store
+
+	reads *atomic.Int64
+}
+
+func (s countedStackReads) GetStack(ctx context.Context, ref stack.Ref) (stack.Stack, error) {
+	s.reads.Add(1)
+
+	return s.Store.GetStack(ctx, ref)
+}
 
 func TestIPAllowlistJobToken(t *testing.T) {
 	t.Parallel()
 
-	env := setupJobGateWithLists(t, true)
+	var reads atomic.Int64
+	env := setupJobGate(t, func(st *sqlite.Store) (time.Time, []dustpan.Option) {
+		dustpan.SeedInstallationList(t, st, dustpan.OpenInstallationList)
+		now := time.Date(2026, time.October, 8, 21, 0, 0, 0, time.UTC)
+
+		return now, []dustpan.Option{
+			dustpan.WithIPAllowlists(true),
+			dustpan.WithIPAllowlistStore(st),
+			dustpan.WithStackStore(countedStackReads{Store: st, reads: &reads}),
+		}
+	})
 	env.bindJobToStack(t)
 	st := env.f.store
 	seedIPNamespaceList(t, st, "acme")
 	checkNamespaceCredential(t, env.f.server.Config.Handler, st, namespaceCredential{
+		reads:         reads.Load,
 		path:          "/api/stacks/acme/web/prod",
 		authorization: "token " + env.token,
 		action:        "unit:read",
@@ -28,6 +56,7 @@ func TestIPAllowlistJobToken(t *testing.T) {
 }
 
 type namespaceCredential struct {
+	reads                                        func() int64
 	path, authorization, action, reason, subject string
 }
 
@@ -48,14 +77,21 @@ func checkNamespaceCredential(t *testing.T, handler http.Handler, st *sqlite.Sto
 		return rec
 	}
 
+	before := cred.reads()
 	denied := get(outside)
 	if denied.Code != http.StatusForbidden || strings.TrimSpace(denied.Body.String()) != refusal {
 		t.Fatalf("outside the list: status %d, want 403 with only the IP refusal", denied.Code)
+	}
+	if cred.reads() != before || denied.Header().Get("ETag") != "" {
+		t.Fatal("refusal read the resource or returned its revision")
 	}
 	checkCredentialDenial(t, st, outside, cred)
 
 	if allowed := get(inside); allowed.Code != http.StatusOK {
 		t.Fatalf("inside the list: status %d, want 200", allowed.Code)
+	}
+	if cred.reads() == before {
+		t.Fatal("allowed request did not read the resource")
 	}
 	requireNoDenial(t, st, inside)
 }

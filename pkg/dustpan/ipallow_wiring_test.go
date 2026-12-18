@@ -84,7 +84,9 @@ func newIPAllowlistServer(t *testing.T) *dustpan.Server {
 }
 
 // newIPAllowlistServerWith also returns the store.
-func newIPAllowlistServerWith(t *testing.T) (*dustpan.Server, *sqlite.Store) {
+func newIPAllowlistServerWith(
+	t *testing.T, extra ...func(*sqlite.Store) dustpan.Option,
+) (*dustpan.Server, *sqlite.Store) {
 	t.Helper()
 
 	st, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "dustpan.db"))
@@ -158,6 +160,10 @@ func newIPAllowlistServerWith(t *testing.T) (*dustpan.Server, *sqlite.Store) {
 		dustpan.WithSettings(st.SettingStore(), access.SettingDeclarations(), nil),
 		dustpan.WithClock(func() time.Time { return time.Date(2026, time.October, 8, 21, 0, 0, 0, time.UTC) }),
 	)
+
+	for _, option := range extra {
+		opts = append(opts, option(st))
+	}
 
 	dustpan.SeedInstallationList(t, st, dustpan.OpenInstallationList)
 
@@ -257,5 +263,4 @@ func seedIPNamespaceList(t *testing.T, st *sqlite.Store, nsName namespace.Name) 
 	if setErr := st.SetNamespaceList(ctx, nsName, list, fence, entry); setErr != nil {
 		t.Fatalf("set list: %v", setErr)
 	}
-
 }
