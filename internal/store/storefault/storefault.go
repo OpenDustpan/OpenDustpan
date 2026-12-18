@@ -88,6 +88,12 @@ type Fault struct {
 	Delay  time.Duration
 }
 
+// Only promote the trigger accessor. Calls that accept a context must
+// still pass through the fault checks on Store.
+type triggerProvider interface {
+	Triggers() trigger.Store
+}
+
 // Inner is every SQL port the wrapper covers. Both built-in adapters serve
 // these ports from one database handle.
 //
@@ -95,7 +101,7 @@ type Fault struct {
 type Inner interface {
 	authgate.NameLockRowCounter
 	graph.EdgeReader
-	Triggers() trigger.Store
+	triggerProvider
 	List(ctx context.Context, ns namespace.Name, page audit.Page) (audit.Listing, error)
 	namespace.Store
 	stack.Store
@@ -123,6 +129,8 @@ type Inner interface {
 // Store wraps an Inner store and applies faults before it delegates. The zero
 // value is not usable: call New. It is safe for concurrent use.
 type Store struct {
+	triggerProvider
+
 	inner  Inner
 	mu     sync.Mutex
 	faults []Fault
@@ -143,7 +151,13 @@ func New(inner Inner, faults ...Fault) (*Store, error) {
 		return nil, fmt.Errorf("%w", ErrNilStore)
 	}
 
-	return &Store{inner: inner, mu: sync.Mutex{}, faults: faults, calls: map[string]int{}}, nil
+	return &Store{
+		triggerProvider: inner,
+		inner:           inner,
+		mu:              sync.Mutex{},
+		faults:          faults,
+		calls:           map[string]int{},
+	}, nil
 }
 
 // Calls returns how many times method ran through the wrapper, whether a
@@ -931,11 +945,6 @@ func (s *Store) GetUnit(ctx context.Context, unitID string) (inventory.Entry, er
 
 	return s.inner.GetUnit(ctx, unitID)
 }
-
-// Triggers returns the trigger port of the same store.
-//
-//nolint:ireturn // The adapter provides the trigger port.
-func (s *Store) Triggers() trigger.Store { return s.inner.Triggers() }
 
 // Edges forwards a graph query unless a fault fires first.
 func (s *Store) Edges(
