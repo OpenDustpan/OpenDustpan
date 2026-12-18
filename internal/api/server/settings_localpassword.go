@@ -1,0 +1,220 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+
+	"opendustpan.org/opendustpan/internal/errcode"
+	"opendustpan.org/opendustpan/pkg/localuser"
+	"opendustpan.org/opendustpan/pkg/session"
+	"opendustpan.org/opendustpan/pkg/setting"
+)
+
+// passwordSignInOff is the value of the password sign-in setting that turns
+// the password sign-in off.
+const passwordSignInOff = "false"
+
+// errNoSignInPath refuses a change that turns the password sign-in off while
+// the installation has no identity provider. The text names the setting and
+// the recovery step.
+var errNoSignInPath = &codedError{
+	status: http.StatusBadRequest, code: errcode.LocalUserNoSignInPath, args: nil,
+	message: "the change turns the password sign-in off while the installation has no identity provider, so " +
+		"nobody could sign in to the console: add an identity provider first, or do not set " +
+		localuser.SettingEnabled + " to \"false\"",
+}
+
+// errSignInPathUnknown refuses the change when the server cannot list the
+// identity providers. It fails closed: a change that it cannot check does not
+// run.
+var errSignInPathUnknown = &codedError{
+	status: http.StatusServiceUnavailable, code: errcode.LocalUserUnavailable, args: nil,
+	message: "the server cannot read the identity providers, so it cannot check that a sign-in path remains: " +
+		"try again",
+}
+
+// checkLocalPasswordLockout refuses a change of the installation settings
+// that leaves signIn.localPassword.enabled at "false" while the installation
+// has no identity provider. An access token cannot give the fresh step that a
+// change back needs, so the change could not be undone through the API. The
+// change writes nothing.
+//
+// Defense in depth: the password sign-in route refuses a sign-in when the
+// setting is off. This check stays so that no change can put the
+// installation in that state. It does not rely on the route, on the fresh
+// step check of the change back, or on the check of one value.
+func (h *Handler) checkLocalPasswordLockout(
+	ctx context.Context, scope setting.Scope, patch setting.Patch,
+) error {
+	if scope.Level() != setting.LevelInstallation || !patchTouches(patch, localuser.SettingEnabled) {
+		return nil
+	}
+
+	current, err := h.settings.Get(ctx, scope)
+	if err != nil {
+		return settingsError(err)
+	}
+
+	if valueAfter(current.Items, patch, localuser.SettingEnabled) != passwordSignInOff {
+		return nil
+	}
+
+	has, err := h.hasIdentityProvider(ctx)
+	if err != nil {
+		return errSignInPathUnknown
+	}
+
+	if !has {
+		return errNoSignInPath
+	}
+
+	return nil
+}
+
+// hasIdentityProvider reports whether the installation has an identity
+// provider: a provider of the configuration, or an enabled stored provider.
+// A handler with no sign-in state has none.
+func (h *Handler) hasIdentityProvider(ctx context.Context) (bool, error) {
+	if h.signIn == nil {
+		return false, nil
+	}
+
+	if len(h.signIn.providers) > 0 || len(h.signIn.passwordProviders) > 0 {
+		return true, nil
+	}
+
+	if h.signIn.admin == nil {
+		return false, nil
+	}
+
+	stored, err := h.signIn.admin.List(ctx)
+	if err != nil {
+		return false, fmt.Errorf("list the sign-in providers: %w", err)
+	}
+
+	for i := range stored {
+		if stored[i].Enabled {
+			return true, nil
+		}
+	}
+
+	return false, nil
+}
+
+// patchTouches reports whether patch edits key.
+func patchTouches(patch setting.Patch, key string) bool {
+	for _, edit := range patch {
+		if edit.Key == key {
+			return true
+		}
+	}
+
+	return false
+}
+
+// isSettingsLockout reports whether err is the refusal of a change that would
+// lock people out.
+func isSettingsLockout(err error) bool {
+	return isIPAllowlistLockout(err) || errors.Is(err, errNoSignInPath) || errors.Is(err, errSignInPathUnknown)
+}
+
+// errProviderNoSignInPath refuses a disable or a delete of the last enabled
+// identity provider while the password sign-in is set to "false". The text
+// names the setting and the recovery steps.
+var errProviderNoSignInPath = &codedError{
+	status: http.StatusConflict, code: errcode.LocalUserNoSignInPath, args: nil,
+	message: "the change removes the last identity provider while " + localuser.SettingEnabled +
+		" is \"false\", so nobody could sign in to the console: add another identity provider first, or set " +
+		localuser.SettingEnabled + " to \"true\" or to null",
+}
+
+// checkProviderRemovalLockout refuses a change that disables or deletes the
+// stored provider id when no other identity provider stays enabled and the
+// password sign-in is set to "false". It fails closed: when the server cannot
+// read the providers or the setting, it refuses the change. The change writes
+// nothing.
+//
+// Defense in depth: the settings change refuses to set the password sign-in
+// to "false" with no identity provider. This check stays so that the other
+// order of the two changes cannot put the installation in that state. It does
+// not rely on the settings check or on the fresh step of the provider change.
+func (h *Handler) checkProviderRemovalLockout(ctx context.Context, id string) error {
+	if h.signIn == nil || len(h.signIn.providers) > 0 || len(h.signIn.passwordProviders) > 0 {
+		return nil
+	}
+
+	if h.signIn.admin == nil {
+		return errSignInPathUnknown
+	}
+
+	stored, err := h.signIn.admin.List(ctx)
+	if err != nil {
+		return errSignInPathUnknown
+	}
+
+	if !removesLastProvider(stored, id) {
+		return nil
+	}
+
+	off, err := h.localPasswordOff(ctx)
+	if err != nil {
+		return errSignInPathUnknown
+	}
+
+	if off {
+		return errProviderNoSignInPath
+	}
+
+	return nil
+}
+
+// removesLastProvider reports whether a disable or a delete of the stored
+// provider id leaves no enabled stored provider: id is enabled, and no other
+// stored provider is.
+func removesLastProvider(stored []session.ProviderConfig, id string) bool {
+	removes := false
+
+	for i := range stored {
+		if !stored[i].Enabled {
+			continue
+		}
+
+		if stored[i].ID != id {
+			return false
+		}
+
+		removes = true
+	}
+
+	return removes
+}
+
+// localPasswordOff reports whether the effective value of the password
+// sign-in setting is "false". With no settings service, or with no
+// declaration of the setting, the value is empty: the password sign-in is
+// then on when the installation has no identity provider, so no lock-out can
+// follow.
+func (h *Handler) localPasswordOff(ctx context.Context) (bool, error) {
+	if h.settings == nil {
+		return false, nil
+	}
+
+	if _, ok := h.settings.Registry().Lookup(setting.LevelInstallation, localuser.SettingEnabled); !ok {
+		return false, nil
+	}
+
+	item, err := h.settings.Effective(ctx, setting.InstallationScope(), localuser.SettingEnabled)
+	if err != nil {
+		return false, fmt.Errorf("read the setting %s: %w", localuser.SettingEnabled, err)
+	}
+
+	return item.Value == passwordSignInOff, nil
+}
+
+// isProviderLockout reports whether err is the refusal of a provider change
+// that would leave no sign-in path, or that the server could not check.
+func isProviderLockout(err error) bool {
+	return errors.Is(err, errProviderNoSignInPath) || errors.Is(err, errSignInPathUnknown)
+}

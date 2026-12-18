@@ -249,6 +249,8 @@ func runLocalPasswordOnStore(t *testing.T, env *e2e.Env) {
 		t.Fatalf("policy = %s, want the password sign-in on with a minimum of 15", policy.body)
 	}
 
+	checkNoSignInPath(t, c)
+
 	created := c.send(t, http.MethodPost, "/api/dustpan/v1/local-users",
 		`{"userName":"alice","displayName":"Alice Example","reason":"e2e"}`, asAdmin())
 	created.want(t, "create the local user", http.StatusCreated, "")
@@ -310,6 +312,34 @@ func runLocalPasswordOnStore(t *testing.T, env *e2e.Env) {
 		want(t, "sign in with the new password", http.StatusNoContent, "")
 
 	checkLockout(t, c, user.PrincipalID)
+}
+
+// checkNoSignInPath proves that the server of env, which has no identity
+// provider, refuses to turn the password sign-in off: the change answers 400
+// with local-user.no-sign-in-path, the revision stays, and the policy still
+// shows the password sign-in on.
+func checkNoSignInPath(t *testing.T, c localClient) {
+	t.Helper()
+
+	ctx := t.Context()
+
+	before, _ := settingsRead(ctx, t, c.env, settingsRoute)
+	tag := before.Header.Get("ETag")
+
+	settingsWant(ctx, t, c.env, settingsReq{settingsRoute, tag, `{"signIn.localPassword.enabled":"false"}`},
+		settingsAnswer{http.StatusBadRequest, "local-user.no-sign-in-path"})
+
+	if after, _ := settingsRead(ctx, t, c.env, settingsRoute); after.Header.Get("ETag") != tag {
+		t.Fatalf("ETag after the refusal = %q, want %q: the change must write nothing",
+			after.Header.Get("ETag"), tag)
+	}
+
+	policy := c.send(t, http.MethodGet, "/api/dustpan/v1/local-users/policy", "", asAdmin())
+	policy.want(t, "read the policy after the refusal", http.StatusOK, "")
+
+	if !strings.Contains(policy.body, `"enabled":true`) {
+		t.Fatalf("policy after the refusal = %s, want the password sign-in on", policy.body)
+	}
 }
 
 // lockoutLimit is the count of wrong passwords in a row that lock a user name

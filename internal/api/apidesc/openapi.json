@@ -2987,6 +2987,7 @@
           "local-user.hash-busy",
           "local-user.last-credential",
           "local-user.name-invalid",
+          "local-user.no-sign-in-path",
           "local-user.not-found",
           "local-user.outside-reach",
           "local-user.own-account",
