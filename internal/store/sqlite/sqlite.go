@@ -188,6 +188,17 @@ type Store struct {
 	// swap. Tests set it to prove that a retry of a swap starts again from the
 	// staged file. Nil in production.
 	swapAfterKeepHook func(ctx context.Context) error
+	// areaSwapMu makes the first pass of the copy of the durable control
+	// tables and the swap of one staging area of a restore run one after the
+	// other, so that a holder that lost its claim cannot write the staged file
+	// while another holder swaps it.
+	areaSwapMu sync.Mutex
+	// swapBeforeLockHook, when set, runs in the swap of a staging area of a
+	// restore after the first pass of the copy of the durable operations and
+	// steps and before the store write lock. Tests set it to hold the swap
+	// there and prove that the claim of the restore stays renewable. Nil in
+	// production.
+	swapBeforeLockHook func(ctx context.Context)
 	// beforeLockDelete, when set, runs in the removal of a manual lock between
 	// the read of the lock and the delete, inside the transaction. Tests change
 	// the lock there to reach the changed-lock check. Nil in production.
@@ -452,6 +463,8 @@ func newStore(conn *sql.DB, path string, guard *processGuard) *Store {
 		busyWarned:               false,
 		keepAccessHook:           nil,
 		swapAfterKeepHook:        nil,
+		areaSwapMu:               sync.Mutex{},
+		swapBeforeLockHook:       nil,
 		attemptDeadline:          secret.AttemptDeadline,
 		now:                      time.Now,
 		beforeLockDelete:         nil,

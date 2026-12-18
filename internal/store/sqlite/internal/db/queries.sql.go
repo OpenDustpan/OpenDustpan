@@ -2069,6 +2069,30 @@ func (q *Queries) CountRegistryKeys(ctx context.Context, namespace string) (int6
 	return count, err
 }
 
+const countRestoreSwap = `-- name: CountRestoreSwap :one
+UPDATE restores
+SET swap_tries = MIN(swap_tries + 1, CAST(?1 AS INTEGER))
+WHERE id = ?2 AND state = 'applying'
+RETURNING swap_tries
+`
+
+type CountRestoreSwapParams struct {
+	MaxTries int64
+	ID       string
+}
+
+// Counts one try of the swap of one applying restore. The count stops at
+// max_tries. A restore that is not applying matches no row.
+// Defense in depth: countSwapTry returns before this query when the count is
+// at the limit already. The MIN cap stays so that a caller that skips that
+// check cannot count past the limit; it does not rely on that check.
+func (q *Queries) CountRestoreSwap(ctx context.Context, arg CountRestoreSwapParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countRestoreSwap, arg.MaxTries, arg.ID)
+	var swap_tries int64
+	err := row.Scan(&swap_tries)
+	return swap_tries, err
+}
+
 const countReviewGrants = `-- name: CountReviewGrants :one
 SELECT COUNT(*)
 FROM grants g
@@ -10795,6 +10819,25 @@ func (q *Queries) GetRestoreMaintenance(ctx context.Context, id string) (GetRest
 	row := q.db.QueryRowContext(ctx, getRestoreMaintenance, id)
 	var i GetRestoreMaintenanceRow
 	err := row.Scan(&i.State, &i.MaintenanceEntered)
+	return i, err
+}
+
+const getRestoreSwapTries = `-- name: GetRestoreSwapTries :one
+SELECT state, swap_tries
+FROM restores
+WHERE id = ?
+`
+
+type GetRestoreSwapTriesRow struct {
+	State     string
+	SwapTries int64
+}
+
+// Reads the count of the swap tries of one restore and its state.
+func (q *Queries) GetRestoreSwapTries(ctx context.Context, id string) (GetRestoreSwapTriesRow, error) {
+	row := q.db.QueryRowContext(ctx, getRestoreSwapTries, id)
+	var i GetRestoreSwapTriesRow
+	err := row.Scan(&i.State, &i.SwapTries)
 	return i, err
 }
 

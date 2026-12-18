@@ -488,6 +488,22 @@ type RestoreOperations interface {
 		ctx context.Context, f durable.StepFence, id RestoreID, wait string, entries []audit.Entry,
 	) (int, error)
 
+	// CountRestoreSwap counts one try of the swap of the applying restore id
+	// and returns the count of the tries before it, in one transaction under
+	// the fence f of the swap step. It records no step. A swap that commits
+	// records its step, and the fence of a recorded step refuses this call, so
+	// each earlier try rolled back. The count stops at MaxSwapRollbacks + 1: a
+	// count at that limit stays, changes nothing and appends nothing. In the
+	// same transaction it appends entries[0] to the audit log when the count
+	// of earlier tries becomes 1, and entries[1] when it becomes
+	// MaxSwapRollbacks. It checks id and the count of entries with
+	// ValidateSwapTry, and f with the rules of durable.Store.RecordStep. It
+	// returns ErrRestoreSwapTryInvalid, the errors of the fence,
+	// ErrRestoreNotFound, ErrRestoreNotRunning for a restore that is not
+	// applying, and the error of an audit entry that is not valid, with no
+	// change.
+	CountRestoreSwap(ctx context.Context, f durable.StepFence, id RestoreID, entries []audit.Entry) (int, error)
+
 	// CheckRestoreFence checks, with no write, that f is the live claim of
 	// the operation of the checking or applying restore id. It records no
 	// step and changes no row. A restore calls it before it writes a live
@@ -649,6 +665,41 @@ var ErrRestoreBusy = errors.New("restore cleanup waits for a lock on the old dat
 // ends the session that holds the lock and a later restore cleans it.
 var ErrCleanupDeferralLimit = errors.New("restore cleanup stopped after 10 waits for a lock on the old data; " +
 	"the restored data is live; end the session that holds the lock, and the next restore drops the old data")
+
+// MaxSwapRollbacks is the number of swap tries of one restore that can roll
+// back. A swap try that does not commit changes no live data: for example, the
+// restore loses its claim while the swap waits for a lock, and the swap
+// transaction rolls back. The swap step that finds this many earlier tries
+// ends the restore failed before it swaps again. The limit is the limit of the
+// holders of a durable operation that stop with no end write.
+const MaxSwapRollbacks = durable.DefaultExpiryLimit
+
+// ErrSwapRollbackLimit reports a restore whose swap rolled back
+// MaxSwapRollbacks times. The restore ends failed, and the live data stays as
+// it was before the restore.
+var ErrSwapRollbackLimit = errors.New("restore swap rolled back " + strconv.Itoa(MaxSwapRollbacks) +
+	" times; the live data did not change; see the restore guide")
+
+// ErrRestoreSwapTryInvalid reports a swap try that ValidateSwapTry refuses.
+var ErrRestoreSwapTryInvalid = errors.New("restore swap try is not valid")
+
+// swapTryEntries is the count of audit entries of a swap try: the entry of
+// the first rollback and the entry of the limit.
+const swapTryEntries = 2
+
+// ValidateSwapTry checks the input of CountRestoreSwap: a valid restore ID
+// and two audit entries. It returns ErrRestoreSwapTryInvalid.
+func ValidateSwapTry(id RestoreID, entries []audit.Entry) error {
+	if _, err := ParseRestoreID(id.String()); err != nil {
+		return fmt.Errorf("%w: %w", ErrRestoreSwapTryInvalid, err)
+	}
+
+	if len(entries) != swapTryEntries {
+		return fmt.Errorf("%w: %d audit entries, want %d", ErrRestoreSwapTryInvalid, len(entries), swapTryEntries)
+	}
+
+	return nil
+}
 
 // ErrRestoreDeferralInvalid reports a cleanup deferral that
 // ValidateCleanupDeferral refuses.
