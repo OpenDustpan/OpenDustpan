@@ -32,4 +32,6 @@ Out of scope:
 
 ## Open questions
 
-none. Considered: the name of the package (the issue asks for internal, next to the gate; the gate is in `pkg/dustpan`, a public package, so the list goes to its own internal package that the gate and the middleware import); a change of the entries (none: the test of each direction passes on the same entries).
+none
+
+Considered: the name of the package (the issue asks for internal, next to the gate; the gate is in `pkg/dustpan`, a public package, so the list goes to its own internal package that the gate and the middleware import); a change of the entries (none: the test of each direction passes on the same entries).
