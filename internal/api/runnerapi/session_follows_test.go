@@ -531,6 +531,7 @@ func (p *followsPlan) checkStartAudit(t *testing.T, subject, reason string) {
 			continue
 		}
 		count++
+		checkActorMetadata(t, e, reason)
 		if e.Subject != subject || e.Namespace != p.row.Unit.Namespace || e.Outcome != audit.OutcomeDenied ||
 			e.ObjectID != p.row.Unit.ID ||
 			e.JobID != "" ||
@@ -572,4 +573,14 @@ func (p *followsPlan) refusalCase(t *testing.T, e *env, mode string) followsDeni
 		p.row.LastSaverID = newStarter(t, e.store, "other").ID
 	}
 	return followsDenial{subject: subject, reason: reason, cause: want}
+}
+
+func checkActorMetadata(t *testing.T, e *audit.Entry, reason string) {
+	t.Helper()
+	if reason != "trigger.run-as-denied" {
+		return
+	}
+	if len(e.Changes) != 1 || e.PrincipalKind != "" || e.TokenID != "" || e.IDPSubject != "" || e.Version != "final-1" {
+		t.Fatal("unexpected refusal metadata")
+	}
 }

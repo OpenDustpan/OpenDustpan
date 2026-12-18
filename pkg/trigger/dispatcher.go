@@ -285,7 +285,10 @@ func (d *dispatcher) start(ctx context.Context, t *Trigger, p startPlan) (job.ID
 
 	actor, err := d.actorOf(ctx, t, p.actor)
 	if err != nil {
-		return "", d.refuse(ctx, t, &actor, &p, err)
+		// A failed lookup supplies no actor or token metadata for the audit.
+		var refusal job.Actor
+		refusal.Principal.Subject = "system"
+		return "", d.refuse(ctx, t, &refusal, &p, err)
 	}
 
 	err = d.savers.CheckStart(ctx, *t)
@@ -335,9 +338,7 @@ func (d *dispatcher) actorOf(ctx context.Context, t *Trigger, given *job.Actor) 
 				return actor, nil
 			}
 		}
-		// The refusal has no authenticated actor. Never copy a failed lookup into the audit log.
-		actor.Principal.Subject = "system"
-		return actor, ErrRunAs
+		return job.Actor{}, ErrRunAs
 	}
 	p, err := identity.NamespaceService(t.Unit.Namespace)
 	if err != nil {
@@ -374,7 +375,7 @@ func (d *dispatcher) refuse(ctx context.Context, t *Trigger, actor *job.Actor, p
 }
 
 // recordDenial appends the entry of a refused start. It
-// names the trigger and its saver, and holds no text of the cause.
+// names the trigger. A failed actor lookup includes no principal from the row.
 func (d *dispatcher) recordDenial(
 	ctx context.Context,
 	t *Trigger,
@@ -389,28 +390,29 @@ func (d *dispatcher) recordDenial(
 	}
 
 	object := t.Unit.String()
-
+	changes := []audit.Change{{Key: changeTrigger, Old: nil, New: string(t.ID), Layer: "", TakesEffect: ""}}
 	if reason != "trigger.run-as-denied" {
+		changes = append(
+			changes,
+			audit.Change{Key: "trigger-saver", Old: nil, New: t.LastSaver, Layer: "", TakesEffect: ""},
+		)
 		if obj, lookup := d.units.Object(ctx, t.Unit); lookup == nil {
 			object = obj.String()
 		}
 	}
 
 	_, err = d.audit.Append(ctx, fence, audit.Entry{
-		At:         d.now().UTC(),
-		Namespace:  t.Unit.Namespace,
-		Subject:    actor.Principal.Subject,
-		IDPSubject: "",
-		TokenID:    actor.Principal.TokenID,
-		Action:     string(StartAction),
-		Object:     object,
-		Version:    plan.version,
-		ValuePath:  "",
-		ValueCount: nil,
-		Changes: []audit.Change{
-			{Key: changeTrigger, Old: nil, New: string(t.ID), Layer: "", TakesEffect: ""},
-			{Key: "trigger-saver", Old: nil, New: t.LastSaver, Layer: "", TakesEffect: ""},
-		},
+		At:            d.now().UTC(),
+		Namespace:     t.Unit.Namespace,
+		Subject:       actor.Principal.Subject,
+		IDPSubject:    "",
+		TokenID:       actor.Principal.TokenID,
+		Action:        string(StartAction),
+		Object:        object,
+		Version:       plan.version,
+		ValuePath:     "",
+		ValueCount:    nil,
+		Changes:       changes,
 		SourceIP:      req.SourceIP,
 		UserAgent:     req.UserAgent,
 		Channel:       channelOf(req),
