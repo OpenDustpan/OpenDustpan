@@ -220,3 +220,99 @@ func TestCheckStagedRowsRefusesAChangedAuditChain(t *testing.T) {
 		t.Fatalf("check = %v, want ErrCorrupt of the audit chain", err)
 	}
 }
+
+// seedAuditScopes makes the log of three scopes: acme from seedAuditChain,
+// @server with three chained entries and a change of the chain to on, and
+// the namespace beta with three chained entries.
+func seedAuditScopes(t *testing.T, s *Store) {
+	t.Helper()
+
+	seedAuditChain(t, s)
+
+	for i := range 3 {
+		if _, err := s.AppendServer(t.Context(), chainTestEntry(audit.ServerScope, i)); err != nil {
+			t.Fatalf("append server entry %d: %v", i, err)
+		}
+	}
+
+	change := audit.ChainChange{At: chainTestAt().Add(time.Minute), By: "alice", To: audit.ChainStateOn}
+	if _, err := s.AppendServer(t.Context(), audit.ChainSetEntry(chainTestEntry(audit.ServerScope, 0), change)); err != nil {
+		t.Fatalf("append the change: %v", err)
+	}
+
+	beta := namespace.Namespace{
+		ID: namespace.NewID(), CreatedAt: chainTestAt(), Name: "beta", PrimaryInstallation: "eu-west",
+		FailoverVersion: 1, Overrides: namespace.Overrides{Forced: false, Unlocked: false},
+	}
+	if err := s.CreateNamespace(t.Context(), beta); err != nil {
+		t.Fatalf("create namespace: %v", err)
+	}
+
+	fence := namespace.Fence{Namespace: "beta", FailoverVersion: 1}
+
+	for i := range 3 {
+		if _, err := s.Append(t.Context(), fence, chainTestEntry("beta", i)); err != nil {
+			t.Fatalf("append beta entry %d: %v", i, err)
+		}
+	}
+}
+
+// TestCheckStagedAuditChainWalksEachScope proves that the check walks every
+// scope of the staged log, @server too: a changed row in any one scope
+// refuses the backup, and the error names that scope. The test fails when
+// the check skips a scope.
+func TestCheckStagedAuditChainWalksEachScope(t *testing.T) {
+	t.Parallel()
+
+	t.Run("the rows that the store wrote pass", func(t *testing.T) {
+		t.Parallel()
+
+		s := openInternalTemplated(t)
+		seedAuditScopes(t, s)
+
+		if err := checkStagedAuditChain(t.Context(), s.conn); err != nil {
+			t.Fatalf("check = %v, want nil", err)
+		}
+	})
+
+	for _, scope := range []string{"@server", "acme", "beta"} {
+		t.Run(scope, func(t *testing.T) {
+			t.Parallel()
+
+			s := openInternalTemplated(t)
+			seedAuditScopes(t, s)
+
+			const change = `UPDATE audit_entries SET subject = 'mallory' WHERE namespace = ? AND sequence = 2`
+			if _, err := s.conn.ExecContext(t.Context(), change, scope); err != nil {
+				t.Fatalf("change the row: %v", err)
+			}
+
+			err := checkStagedAuditChain(t.Context(), s.conn)
+			if !errors.Is(err, backup.ErrCorrupt) || !strings.Contains(err.Error(), `"`+scope+`"`) {
+				t.Fatalf("check = %v, want ErrCorrupt for %q", err, scope)
+			}
+		})
+	}
+}
+
+// TestCheckStagedAuditChainRefusesAMalformedChainChange proves that a
+// change of the chain that does not read as an entry refuses the backup as
+// corrupt, before any scope is walked. A read error would let the restore
+// try again with the same backup.
+func TestCheckStagedAuditChainRefusesAMalformedChainChange(t *testing.T) {
+	t.Parallel()
+
+	s := openInternalTemplated(t)
+	seedAuditScopes(t, s)
+
+	const change = `UPDATE audit_entries SET tool = 'x'
+WHERE namespace = '@server' AND action = 'server:set-audit-chain'`
+	if _, err := s.conn.ExecContext(t.Context(), change); err != nil {
+		t.Fatalf("change the row: %v", err)
+	}
+
+	err := checkStagedAuditChain(t.Context(), s.conn)
+	if !errors.Is(err, backup.ErrCorrupt) || !strings.Contains(err.Error(), "chain change") {
+		t.Fatalf("check = %v, want ErrCorrupt of the chain change", err)
+	}
+}

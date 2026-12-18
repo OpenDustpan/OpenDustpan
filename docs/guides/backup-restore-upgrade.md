@@ -308,7 +308,10 @@ The error names the scope and the first sequence that does not match, for
 example `staged audit chain of scope "acme" fails at sequence 2`. A scope
 without a hash chain passes only when its first entry comes after the audit
 entry that turned the chain off. The check cannot see entries deleted from the
-end of a scope. A signed checkpoint of the audit log shows such a change.
+end of a scope. The hash takes no key, so a person who can write the backup can
+also compute the hashes again: the check finds a change that did not update
+the hashes, not every change. A signed checkpoint of the audit log shows such
+changes.
 
 The command refuses a backup with no manifest or with an unknown format
 number. The refusal does not change the live data.
