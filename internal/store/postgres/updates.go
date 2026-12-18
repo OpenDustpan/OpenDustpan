@@ -957,21 +957,36 @@ func (s *Store) AppendEvents(ctx context.Context, batch stack.EventBatch, fence 
 			return err
 		}
 
-		if err := checkLease(ctx, q, stackID, batch.Update, codec.EncodeDigest(batch.Lease)); err != nil {
-			return err
+		leaseErr := checkLease(ctx, q, stackID, batch.Update, codec.EncodeDigest(batch.Lease))
+		if leaseErr != nil {
+			return leaseErr
 		}
 
-		for _, e := range batch.Events {
-			err := q.AppendEvent(ctx, db.AppendEventParams{
-				StackID:     stackID,
-				UpdateID:    batch.Update.String(),
-				Sequence:    e.Sequence,
-				TimestampMs: codec.Millis(e.Timestamp),
-				Payload:     e.Payload,
-			})
-			if err != nil {
-				return fmt.Errorf("insert event %d: %w", e.Sequence, err)
-			}
+		// One statement writes all rows. A row whose sequence the update
+		// already has is skipped.
+		if len(batch.Events) == 0 {
+			return nil
+		}
+
+		sequences := make([]int64, len(batch.Events))
+		timestamps := make([]int64, len(batch.Events))
+		payloads := make([][]byte, len(batch.Events))
+
+		for i, e := range batch.Events {
+			sequences[i] = e.Sequence
+			timestamps[i] = codec.Millis(e.Timestamp)
+			payloads[i] = e.Payload
+		}
+
+		err = q.AppendEvents(ctx, db.AppendEventsParams{
+			StackID:      stackID,
+			UpdateID:     batch.Update.String(),
+			Sequences:    sequences,
+			TimestampsMs: timestamps,
+			Payloads:     payloads,
+		})
+		if err != nil {
+			return fmt.Errorf("insert %d events: %w", len(batch.Events), err)
 		}
 
 		return nil

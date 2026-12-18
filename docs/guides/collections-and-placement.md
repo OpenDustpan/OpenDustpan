@@ -3,6 +3,8 @@
 This guide shows how to make and delete a collection, how to move a unit into
 a collection, and how to write the placement rules of a namespace.
 
+To try the commands on your machine, see [Start a local server for these guides](local-server.md).
+
 A collection is a named set of units in one namespace. Each unit is in one
 collection at most. Collections do not nest. A grant on a collection gives its
 rights to the units in it. See [Roles and grants](roles-and-grants.md).

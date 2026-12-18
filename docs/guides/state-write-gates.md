@@ -5,6 +5,8 @@ CLI or Pulumi CLI, or a call of the tool-neutral API, write state. It shows whic
 server checks, the facts that a gate reads, what a refusal looks like, and what
 the server records.
 
+To try the commands on your machine, see [Start a local server for these guides](local-server.md).
+
 A gate or an access limit that nothing matches changes nothing. A server with no
 gate and no access limit lets every write go on, as before.
 

@@ -7,6 +7,8 @@ change of a grant needs a console session with a fresh sign-in. The one-time
 code of the first administrator closes this gap. You need no shell on the
 server.
 
+To try the commands on your machine, see [Start a local server for these guides](local-server.md).
+
 ## What you need
 
 - The bootstrap admin token, in `$TOKEN` in the commands below.

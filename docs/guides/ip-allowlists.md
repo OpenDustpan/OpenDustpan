@@ -4,6 +4,8 @@ This guide shows how to turn on IP allowlists for an installation, how to set
 the list of one namespace, how to read the effective state, and how to delete
 a list that locks people out.
 
+To try the commands on your machine, see [Start a local server for these guides](local-server.md).
+
 An IP allowlist limits the client addresses that may use an installation or a
 namespace. A request from another address gets `403`.
 

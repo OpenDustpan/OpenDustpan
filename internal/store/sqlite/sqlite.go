@@ -1708,6 +1708,26 @@ func (s *Store) inFencedTx(ctx context.Context, fence namespace.Fence, fn func(q
 	return s.fencedTx(ctx, fence, fn, s.inTx)
 }
 
+// inFencedTxHandle runs fn as inFencedTx does, and also gives fn the
+// transaction handle, for a statement that code must build.
+func (s *Store) inFencedTxHandle(
+	ctx context.Context, fence namespace.Fence, fn func(tx *sql.Tx, q *db.Queries) error,
+) error {
+	release, err := s.holdWrite(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+
+	return s.runTxHandle(ctx, func(tx *sql.Tx, q *db.Queries) error {
+		if err := checkNamespaceFence(ctx, q, fence); err != nil {
+			return err
+		}
+
+		return fn(tx, q)
+	}, s.checkWritable)
+}
+
 // inControlFencedTx runs fn as inFencedTx does, with no installation state
 // check. The audit chain markers of a chain change use it: the change holds
 // maintenance mode while it runs.
