@@ -29,8 +29,8 @@ func haSessionKeys(t *testing.T, env *e2e.Env) {
 		}
 
 		var doc ringDoc
-		if err := json.Unmarshal([]byte(body), &doc); err != nil {
-			t.Fatalf("instance %d: decode the ring %q: %v", i, body, err)
+		if decodeErr := json.Unmarshal([]byte(body), &doc); decodeErr != nil {
+			t.Fatalf("instance %d: decode the ring %q: %v", i, body, decodeErr)
 		}
 
 		if doc.Rotation.PeriodDays != 30 {

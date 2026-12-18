@@ -1230,12 +1230,11 @@ func assemble(cfg *settings, base baseurl.Resolver, svc services, early earlyPar
 		workspaces:    svc.workspaces,
 		backups:       early.backups,
 		restores:      mount.restores,
-		storeChecks:   mount.storeChecks,
-		sessionKeys:   mount.sessionKeys,
-		now:           cfg.now,
-		registry:      observed.Registry(),
-		tlsCertFile:   cfg.tlsCertFile,
-		tlsKeyFile:    cfg.tlsKeyFile, tlsPolicy: cfg.tlsPolicy,
+		storeChecks:   mount.storeChecks, sessionKeys: mount.sessionKeys,
+		now:         cfg.now,
+		registry:    observed.Registry(),
+		tlsCertFile: cfg.tlsCertFile,
+		tlsKeyFile:  cfg.tlsKeyFile, tlsPolicy: cfg.tlsPolicy,
 		observed: observed,
 		chain:    mount.chain,
 		ready:    mount.ready, drainPeriod: cfg.drainPeriod,
@@ -1409,12 +1408,7 @@ func newAdapters(
 
 	gate := bodygate.New(cfg.maxBodyBytesInFlight)
 
-	ring, err := newSessionRing(cfg)
-	if err != nil {
-		return adapters{}, err
-	}
-
-	sessionPolicies, signIn, err := newConsoleSignIn(cfg, svc.tokens, early.gates)
+	ring, sessionPolicies, signIn, err := newSessionKeysAndSignIn(cfg, svc, early)
 	if err != nil {
 		return adapters{}, err
 	}
@@ -1450,14 +1444,13 @@ func newAdapters(
 	mounted := adapters{
 		neutralHandlers: neutral,
 		pulumi:          api, tfe: tfeAPI, tofuHTTP: tofuHTTPAPI,
-		server:         parts.handler,
-		ready:          newReadiness(cfg, observed, chain),
-		maintenance:    watcher,
-		restores:       parts.restores,
-		storeChecks:    parts.storeChecks,
-		chain:          chain,
-		signIn:         signIn,
-		sessionKeys:    ring,
+		server:      parts.handler,
+		ready:       newReadiness(cfg, observed, chain),
+		maintenance: watcher,
+		restores:    parts.restores,
+		storeChecks: parts.storeChecks,
+		chain:       chain,
+		signIn:      signIn, sessionKeys: ring,
 		gitHostWebhook: parts.webhook,
 	}
 

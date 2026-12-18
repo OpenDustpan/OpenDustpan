@@ -18,17 +18,23 @@ import (
 // sessionKeysPath is the read of the session key ring.
 const sessionKeysPath = "/api/dustpan/v1/session-keys"
 
+// ringKeyDoc is one version of the ring.
+type ringKeyDoc struct {
+	KeyID string `json:"id"`
+	State string `json:"state"`
+}
+
+// ringRotationDoc is the part of the rotation values that the steps read.
+type ringRotationDoc struct {
+	PeriodLayer string `json:"periodLayer"`
+	PeriodDays  int    `json:"periodDays"`
+}
+
 // ringDoc is the part of the ring that the steps read.
 type ringDoc struct {
-	Keys []struct {
-		KeyID string `json:"keyId"`
-		State string `json:"state"`
-	} `json:"keys"`
-	Rotation struct {
-		PeriodDays  int    `json:"periodDays"`
-		PeriodLayer string `json:"periodLayer"`
-	} `json:"rotation"`
-	Purposes []string `json:"purposes"`
+	Keys     []ringKeyDoc    `json:"keys"`
+	Purposes []string        `json:"purposes"`
+	Rotation ringRotationDoc `json:"rotation"`
 }
 
 // readRing reads the ring of the server at base and fails t on a status other
@@ -52,8 +58,8 @@ func readRing(t *testing.T, base string) ringDoc {
 // keyIDs returns the key IDs of doc.
 func keyIDs(doc ringDoc) []string {
 	out := make([]string, 0, len(doc.Keys))
-	for _, k := range doc.Keys {
-		out = append(out, k.KeyID)
+	for i := range doc.Keys {
+		out = append(out, doc.Keys[i].KeyID)
 	}
 
 	return out
@@ -77,35 +83,7 @@ func TestSessionKeys(t *testing.T) {
 
 	defer server.stop(t)
 
-	// Read the ring: one version that seals, the default period.
-	first := readRing(t, server.url)
-	if len(first.Keys) != 1 || first.Keys[0].State != "sealing" || first.Rotation.PeriodDays != 30 ||
-		first.Rotation.PeriodLayer != "default" || !slices.Contains(first.Purposes, "opendustpan plugin-download-url v1") {
-		t.Fatalf("ring = %+v, want one sealing version, 30 days from the default and the purpose", first)
-	}
-
-	// The settings resource shows the period.
-	if status, body := get(t, server.url, "/api/dustpan/v1/settings"); status != http.StatusOK ||
-		!strings.Contains(body, "session.keyRotationDays") {
-		t.Fatalf("GET settings = %d, want 200 with session.keyRotationDays (%s)", status, body)
-	}
-
-	// A rotation with no reason changes nothing.
-	if status, body := post(t, server.url, sessionKeysPath+"/rotate", `{"reason":""}`); status !=
-		http.StatusBadRequest || !strings.Contains(body, "session.reason-required") {
-		t.Fatalf("rotate with no reason = %d, want 400 session.reason-required (%s)", status, body)
-	}
-
-	// A rotation adds a version that waits to seal.
-	if status, body := post(t, server.url, sessionKeysPath+"/rotate", `{"reason":"e2e rotation"}`); status !=
-		http.StatusOK {
-		t.Fatalf("rotate = %d, want 200 (%s)", status, body)
-	}
-
-	before := keyIDs(readRing(t, server.url))
-	if len(before) != 2 {
-		t.Fatalf("keys after a rotation = %v, want 2", before)
-	}
+	before := sessionKeysReadAndRotate(t, server.url)
 
 	// A backup and a restore through the API make a new ring.
 	out, err := runBinary(t, bin, "backup", "--server", server.url)
@@ -122,6 +100,44 @@ func TestSessionKeys(t *testing.T) {
 		!strings.Contains(body, "session:key-added") || !strings.Contains(body, `"restore"`) {
 		t.Fatalf("audit entries = %d, want session:key-added with the cause restore (%s)", status, body)
 	}
+}
+
+// sessionKeysReadAndRotate reads the ring and its setting, refuses a rotation
+// with no reason, rotates, and returns the key IDs after the rotation.
+func sessionKeysReadAndRotate(t *testing.T, base string) []string {
+	t.Helper()
+
+	// Read the ring: one version that seals, the default period.
+	first := readRing(t, base)
+	if len(first.Keys) != 1 || first.Keys[0].State != "sealing" || first.Rotation.PeriodDays != 30 ||
+		first.Rotation.PeriodLayer != "default" || !slices.Contains(first.Purposes, "opendustpan plugin-download-url v1") {
+		t.Fatalf("ring = %+v, want one sealing version, 30 days from the default and the purpose", first)
+	}
+
+	// The settings resource shows the period.
+	if status, body := get(t, base, "/api/dustpan/v1/settings"); status != http.StatusOK ||
+		!strings.Contains(body, "session.keyRotationDays") {
+		t.Fatalf("GET settings = %d, want 200 with session.keyRotationDays (%s)", status, body)
+	}
+
+	// A rotation with no reason changes nothing.
+	if status, body := post(t, base, sessionKeysPath+"/rotate", `{"reason":""}`); status !=
+		http.StatusBadRequest || !strings.Contains(body, "session.reason-required") {
+		t.Fatalf("rotate with no reason = %d, want 400 session.reason-required (%s)", status, body)
+	}
+
+	// A rotation adds a version that waits to seal.
+	if status, body := post(t, base, sessionKeysPath+"/rotate", `{"reason":"e2e rotation"}`); status !=
+		http.StatusOK {
+		t.Fatalf("rotate = %d, want 200 (%s)", status, body)
+	}
+
+	ids := keyIDs(readRing(t, base))
+	if len(ids) != 2 {
+		t.Fatalf("keys after a rotation = %v, want 2", ids)
+	}
+
+	return ids
 }
 
 // waitNewRing waits up to two reload intervals until the ring of the server
@@ -145,6 +161,10 @@ func waitNewRing(t *testing.T, base string, before []string) {
 			t.Fatalf("the ring after the restore = %d %s, want no key ID of %v", status, body, before)
 		}
 
-		time.Sleep(time.Second)
+		select {
+		case <-t.Context().Done():
+			t.Fatalf("wait for the new ring: %v", t.Context().Err())
+		case <-time.After(time.Second):
+		}
 	}
 }

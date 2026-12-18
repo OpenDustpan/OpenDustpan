@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/requestid"
@@ -117,8 +118,7 @@ func (h *Handler) buildRoutes() []Route {
 	routes = append(routes, h.tokenRoutes()...)
 	routes = append(routes, h.ownTokenRoutes()...)
 	routes = append(routes, h.tokenPolicyRoutes()...)
-	routes = append(routes, h.sessionPolicyRoutes()...)
-	routes = append(routes, h.sessionKeyRoutes()...)
+	routes = append(routes, slices.Concat(h.sessionPolicyRoutes(), h.sessionKeyRoutes())...)
 	routes = append(routes, h.localUserRoutes()...)
 	routes = append(routes, h.passkeyRoutes()...)
 	routes = append(routes, h.firstAdministratorRoutes()...)

@@ -27,8 +27,8 @@ labels:
 ```json
 {
   "keys": [
-    {"keyId": "sk-…", "state": "sealing", "createdAt": "…", "sealsFrom": "…"},
-    {"keyId": "sk-…", "state": "superseded", "createdAt": "…", "sealsFrom": "…",
+    {"id": "sk-…", "state": "sealing", "createdAt": "…", "sealsFrom": "…"},
+    {"id": "sk-…", "state": "superseded", "createdAt": "…", "sealsFrom": "…",
      "sealsUntil": "…", "retiresAt": "…"}
   ],
   "rotation": {

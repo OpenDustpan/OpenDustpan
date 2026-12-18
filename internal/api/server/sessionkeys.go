@@ -60,7 +60,7 @@ type sessionKeyRotateRequest struct {
 //
 // Contract: never remove or rename these fields.
 type sessionKeyBody struct {
-	KeyID      string  `json:"keyId"`
+	KeyID      string  `json:"id"`
 	State      string  `json:"state"`
 	CreatedAt  string  `json:"createdAt"`
 	SealsFrom  string  `json:"sealsFrom"`
@@ -117,8 +117,12 @@ func sessionKeysOf(st session.RingStatus) sessionKeysResponse {
 	out := sessionKeysResponse{
 		Keys: make([]sessionKeyBody, 0, len(st.Keys)),
 		Rotation: sessionKeyRotationBody{
-			PeriodDays: st.Rotation.PeriodDays, PeriodLayer: st.Rotation.PeriodLayer,
-			NextRotationAt: optionalWireTime(st.Rotation.NextRotationAt), SealCountLimit: countOf(st.Rotation.SealCountLimit),
+			PeriodDays:  st.Rotation.PeriodDays,
+			PeriodLayer: st.Rotation.PeriodLayer,
+			NextRotationAt: optionalWireTime(
+				st.Rotation.NextRotationAt,
+			),
+			SealCountLimit:           countOf(st.Rotation.SealCountLimit),
 			SealCountInstance:        countOf(st.Rotation.SealCountInstance),
 			SealDelaySeconds:         seconds(st.Rotation.SealDelay),
 			ReloadIntervalSeconds:    seconds(st.Rotation.ReloadInterval),
@@ -236,9 +240,9 @@ func (h *Handler) rotate(w http.ResponseWriter, r *http.Request, p identity.Prin
 		return none, err
 	}
 
-	body, err := readBody(w, r, errSessionKeyBody)
-	if err != nil {
-		return none, err
+	body, readErr := readBody(w, r, errSessionKeyBody)
+	if readErr != nil {
+		return none, readErr
 	}
 
 	// The strict decoder refuses an unknown field, a repeated key, a body

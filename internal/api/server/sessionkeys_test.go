@@ -22,24 +22,30 @@ import (
 	"opendustpan.org/opendustpan/pkg/setting"
 )
 
+// sessionKeyDoc is one version of the ring on the wire.
+type sessionKeyDoc struct {
+	KeyID     string `json:"id"`
+	State     string `json:"state"`
+	CreatedAt string `json:"createdAt"`
+	SealsFrom string `json:"sealsFrom"`
+}
+
+// sessionKeyRotationDoc is the rotation values of the ring on the wire.
+type sessionKeyRotationDoc struct {
+	PeriodLayer         string `json:"periodLayer"`
+	PeriodDays          int    `json:"periodDays"`
+	SealCountLimit      int64  `json:"sealCountLimit"`
+	SealDelaySeconds    int64  `json:"sealDelaySeconds"`
+	RetireAfterSeconds  int64  `json:"retireAfterSeconds"`
+	SealToRetireSeconds int64  `json:"sealToRetireSeconds"`
+	StaleAfterSeconds   int64  `json:"staleAfterSeconds"`
+}
+
 // sessionKeysDoc is the ring on the wire.
 type sessionKeysDoc struct {
-	Keys []struct {
-		KeyID     string `json:"keyId"`
-		State     string `json:"state"`
-		CreatedAt string `json:"createdAt"`
-		SealsFrom string `json:"sealsFrom"`
-	} `json:"keys"`
-	Rotation struct {
-		PeriodDays          int    `json:"periodDays"`
-		PeriodLayer         string `json:"periodLayer"`
-		SealCountLimit      int64  `json:"sealCountLimit"`
-		SealDelaySeconds    int64  `json:"sealDelaySeconds"`
-		RetireAfterSeconds  int64  `json:"retireAfterSeconds"`
-		SealToRetireSeconds int64  `json:"sealToRetireSeconds"`
-		StaleAfterSeconds   int64  `json:"staleAfterSeconds"`
-	} `json:"rotation"`
-	Purposes []string `json:"purposes"`
+	Keys     []sessionKeyDoc       `json:"keys"`
+	Purposes []string              `json:"purposes"`
+	Rotation sessionKeyRotationDoc `json:"rotation"`
 }
 
 // sessionKeysEnv is a handler with a ring and a settings service over one
@@ -202,7 +208,7 @@ func failures(t *testing.T, st *sqlite.Store) []audit.Entry {
 }
 
 // allowEach is an authorizer that allows each action.
-func allowEach() identity.Authorizer {
+func allowEach() selectiveAuthorizer {
 	return selectiveAuthorizer{deny: map[identity.Action]bool{}}
 }
 
@@ -233,11 +239,12 @@ func sessionKeysRead(t *testing.T) {
 		t.Fatalf("keys = %+v, want one sealing version", doc.Keys)
 	}
 
-	r := doc.Rotation
-	if r.PeriodDays != 30 || r.PeriodLayer != "default" || r.SealCountLimit != session.KeySealCountRotate ||
-		r.SealDelaySeconds != 300 || r.RetireAfterSeconds != 604860 || r.SealToRetireSeconds != 604800 ||
-		r.StaleAfterSeconds != 300 {
-		t.Fatalf("rotation = %+v", r)
+	want := sessionKeyRotationDoc{
+		PeriodLayer: "default", PeriodDays: 30, SealCountLimit: session.KeySealCountRotate, SealDelaySeconds: 300,
+		RetireAfterSeconds: 604860, SealToRetireSeconds: 604800, StaleAfterSeconds: 300,
+	}
+	if doc.Rotation != want {
+		t.Fatalf("rotation = %+v, want %+v", doc.Rotation, want)
 	}
 
 	if len(doc.Purposes) != 1 || doc.Purposes[0] != "opendustpan plugin-download-url v1" {
@@ -283,7 +290,16 @@ func sessionKeysHandlerDenied(t *testing.T) {
 	for _, path := range []string{"/api/dustpan/v1/session-keys", rotatePath} {
 		var calls atomic.Int64
 
-		e := newSessionKeysEnv(t, countingAuthorizer{selectiveAuthorizer: selectiveAuthorizer{deny: nil}, calls: &calls, action: identity.ActionServerManageSignIn, allow: 1}, false)
+		e := newSessionKeysEnv(
+			t,
+			countingAuthorizer{
+				deny:   nil,
+				calls:  &calls,
+				action: identity.ActionServerManageSignIn,
+				allow:  1,
+			},
+			false,
+		)
 		calls.Store(-100)
 		before := len(e.read(t).Keys)
 
@@ -294,7 +310,12 @@ func sessionKeysHandlerDenied(t *testing.T) {
 			method = http.MethodPost
 		}
 
-		wantKeyCode(t, e.send(t, method, path, `{"reason":"rotate","retireAll":true}`), http.StatusForbidden, "access.denied")
+		wantKeyCode(
+			t,
+			e.send(t, method, path, `{"reason":"rotate","retireAll":true}`),
+			http.StatusForbidden,
+			"access.denied",
+		)
 
 		if len(failures(t, e.st)) == 0 {
 			t.Fatalf("%s: the handler denial wrote no entry", path)

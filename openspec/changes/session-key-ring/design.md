@@ -35,7 +35,7 @@ contract and the tables below show the result.
     `POST /api/dustpan/v1/session-keys/rotate`, with the operations
     `getSessionKeys` and `rotateSessionKeys` in the API description. The
     description refuses a field name that is not camelCase, so the key ID is
-    `keyId` on the wire. The seal counts are `int64` on the wire, because the
+    `id` on the wire. The seal counts are `int64` on the wire, because the
     client generator has no `uint64`. The rotation takes no
     `Idempotency-Key` (ADR 210 decision 6: the key is optional for each
     route); a repeated rotation adds one more version and is safe.
@@ -208,8 +208,8 @@ type Rotation struct {
 ```json
 {
   "keys": [
-    {"keyId": "sk-…", "state": "sealing", "createdAt": "<RFC 3339>", "sealsFrom": "<RFC 3339>"},
-    {"keyId": "sk-…", "state": "superseded", "createdAt": "<RFC 3339>", "sealsFrom": "<RFC 3339>",
+    {"id": "sk-…", "state": "sealing", "createdAt": "<RFC 3339>", "sealsFrom": "<RFC 3339>"},
+    {"id": "sk-…", "state": "superseded", "createdAt": "<RFC 3339>", "sealsFrom": "<RFC 3339>",
      "sealsUntil": "<RFC 3339>", "retiresAt": "<RFC 3339>"}
   ],
   "rotation": {
