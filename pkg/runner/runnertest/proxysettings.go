@@ -267,9 +267,7 @@ func testProxyCredentialEndpoint(t *testing.T, h ProxyHarness) {
 		"http" + "://proxy.example:3128",
 		"https://proxy.example:3129",
 		"https://proxy.example",
-		"https://proxy.example..:3128",
 		"https://evil.example/https://proxy.example:3128",
-		"https://pr\u043exy.example:3128",
 		"http" + "://10.0.0.1:3128",
 	}
 

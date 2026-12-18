@@ -59,6 +59,9 @@ const (
 	// ReasonNoProxyOperation: the claim is a sweep, or its job has no proxy
 	// operation.
 	ReasonNoProxyOperation = "no-proxy-operation"
+	// ReasonSettingsInvalid: a save of the proxy settings did not pass a
+	// check. The entry names the field and never the value.
+	ReasonSettingsInvalid = "settings-invalid"
 	// ReasonUpstreamEndpointChanged: a save moved the upstream proxy to another
 	// endpoint and named no credential, so the save cleared the stored one.
 	ReasonUpstreamEndpointChanged = "upstream-endpoint-changed"
@@ -325,37 +328,83 @@ func (s *Service) Settings(ctx context.Context, pool runner.Pool) (Settings, err
 // for a stale fence. The store writes the audit entry in the transaction of
 // the save, so a save with no entry does not happen.
 func (s *Service) PutSettings(ctx context.Context, req *PutRequest) (Settings, error) {
-	settings, err := runner.NewProxySettings(req.AllowedRanges, req.UpstreamURL)
-	if err != nil {
-		return Settings{}, fmt.Errorf("save proxy settings: %w", err)
-	}
-
-	sealed, err := s.sealChange(ctx, req.Pool, req.Credential)
-	if err != nil {
-		return Settings{}, err
-	}
-
-	writable, err := s.namespaces.WritableHere(ctx, req.Pool.Namespace)
-	if err != nil {
-		return Settings{}, fmt.Errorf("save proxy settings: %w", err)
-	}
-
-	for range maxRetries {
-		stored, putErr := s.saveOnce(ctx, req, writable.Fence(), settings, sealed)
-
-		switch {
-		case putErr == nil:
-			return settingsOf(stored, SourceSet), nil
-		case errors.Is(putErr, runner.ErrConflict) && req.IfMatch == "":
-			// Another save came between the read and the write. With no
-			// If-Match, the last write wins: read the version again.
-			continue
-		default:
-			return Settings{}, fmt.Errorf("save proxy settings: %w", putErr)
+	out, err := s.saveChecked(ctx, req)
+	if err != nil && errors.Is(err, runner.ErrInvalid) {
+		field := FieldBody
+		if fe, ok := errors.AsType[*runner.FieldError](err); ok && fe != nil {
+			field = fe.Field()
 		}
+
+		// The check refused the save before any write, so the store wrote no
+		// entry. The entry names the field and holds no value.
+		s.RecordRefusedSave(ctx, req.Pool, &req.Entry, field)
 	}
 
-	return Settings{}, fmt.Errorf("save proxy settings: %w", runner.ErrConflict)
+	return out, err
+}
+
+// The fields that the entry of a refused save may name. The handler and the
+// service pick one of these. A field that is not in the list is written as
+// FieldOther, so an entry never holds text of a request.
+const (
+	// FieldBody names a refusal of the body: its text, its size or its shape.
+	FieldBody = "body"
+	// FieldContentType names a refusal of the content type.
+	FieldContentType = "contentType"
+	// FieldIfMatch names a refusal of the If-Match header.
+	FieldIfMatch = "ifMatch"
+	// FieldOther names a refusal of a field that the list does not hold.
+	FieldOther = "other"
+)
+
+// refusableField reports whether field is in the allowlist of the field
+// names of a refused save.
+func refusableField(field string) bool {
+	switch field {
+	case FieldBody, FieldContentType, FieldIfMatch, "allowedRanges", "upstreamProxy", "upstreamCredential",
+		"upstreamCredential.username", "upstreamCredential.password":
+		return true
+	default:
+		return false
+	}
+}
+
+// RecordRefusedSave writes one denied audit entry for a save of the proxy
+// settings of pool that a check refused. entry is the entry of the caller, as
+// in PutRequest. The entry names the field and holds no value of the request.
+// It returns nothing: the refusal stays when the append fails, and the log
+// line then holds the field only.
+//
+// Defense in depth: the handler and the service each call it for the refusals
+// that they make, so a new caller of PutSettings gets the entry too.
+func (s *Service) RecordRefusedSave(ctx context.Context, pool runner.Pool, entry *audit.Entry, field string) {
+	if !refusableField(field) {
+		field = FieldOther
+	}
+
+	rule := runner.AuditRules()[runner.EventPoolProxySettingsChanged]
+
+	e := *entry
+	e.At = s.now().UTC()
+	e.Namespace = pool.Namespace
+	e.Action = string(rule.Action)
+	e.Kind = rule.Kind
+	e.Outcome = audit.OutcomeDenied
+	e.Reason = ReasonSettingsInvalid
+	e.ObjectID = pool.ID
+	e.Changes = append(slices.Clone(entry.Changes),
+		change(changeEvent, string(runner.EventPoolProxySettingsChanged)),
+		change("reason", ReasonSettingsInvalid),
+		change("field", field),
+	)
+
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refusalTimeout)
+	defer cancel()
+
+	if err := s.append(ctx, pool.Namespace, e); err != nil {
+		s.logger.WarnContext(ctx, "audit entry of a refused proxy settings save not written",
+			slog.String("field", field), slog.String("error", err.Error()))
+	}
 }
 
 // Assignment returns the proxy assignment of the proxy session of req: the
@@ -445,6 +494,41 @@ func (s *Service) Credential(ctx context.Context, req *SessionRequest) (Credenti
 	}
 
 	return cred, nil
+}
+
+// saveChecked is PutSettings with no entry for a refusal of the checks.
+func (s *Service) saveChecked(ctx context.Context, req *PutRequest) (Settings, error) {
+	settings, err := runner.NewProxySettings(req.AllowedRanges, req.UpstreamURL)
+	if err != nil {
+		return Settings{}, fmt.Errorf("save proxy settings: %w", err)
+	}
+
+	sealed, err := s.sealChange(ctx, req.Pool, req.Credential)
+	if err != nil {
+		return Settings{}, err
+	}
+
+	writable, err := s.namespaces.WritableHere(ctx, req.Pool.Namespace)
+	if err != nil {
+		return Settings{}, fmt.Errorf("save proxy settings: %w", err)
+	}
+
+	for range maxRetries {
+		stored, putErr := s.saveOnce(ctx, req, writable.Fence(), settings, sealed)
+
+		switch {
+		case putErr == nil:
+			return settingsOf(stored, SourceSet), nil
+		case errors.Is(putErr, runner.ErrConflict) && req.IfMatch == "":
+			// Another save came between the read and the write. With no
+			// If-Match, the last write wins: read the version again.
+			continue
+		default:
+			return Settings{}, fmt.Errorf("save proxy settings: %w", putErr)
+		}
+	}
+
+	return Settings{}, fmt.Errorf("save proxy settings: %w", runner.ErrConflict)
 }
 
 // saveOnce reads the stored settings of req.Pool, checks req.IfMatch, and
