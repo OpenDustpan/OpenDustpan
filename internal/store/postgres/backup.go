@@ -1387,6 +1387,10 @@ func checkStaged(ctx context.Context, q db.DBTX, staging string, restoreAt time.
 		return memberErr
 	}
 
+	if memberErr := checkStagedHousekeepingMemberships(ctx, q, staging); memberErr != nil {
+		return memberErr
+	}
+
 	if markerErr := checkStagedRemovalAlerts(ctx, q, staging, restoreAt); markerErr != nil {
 		return markerErr
 	}

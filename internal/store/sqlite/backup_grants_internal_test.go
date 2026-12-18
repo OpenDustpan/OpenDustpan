@@ -325,3 +325,99 @@ func TestCheckStagedNamespacePrincipalMemberships(t *testing.T) {
 		})
 	}
 }
+
+// TestCheckStagedHousekeepingMemberships proves the restore check refuses a
+// current or removed membership of a housekeeping principal in a group, and
+// accepts a membership of each other principal.
+func TestCheckStagedHousekeepingMemberships(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		updates []string
+		refuse  bool
+	}{
+		{
+			name: "a current membership",
+			updates: []string{
+				`INSERT INTO group_members (group_id, principal_id, added_at_ms) VALUES ('grp-team', 'prn-housekeeping-token-sweep', 1)`,
+			},
+			refuse: true,
+		},
+		{
+			name: "a removed membership",
+			updates: []string{
+				`INSERT INTO group_members (group_id, principal_id, added_at_ms, removed_at_ms) VALUES ('grp-team', 'prn-housekeeping-blob-sweep', 1, 2)`,
+			},
+			refuse: true,
+		},
+		{
+			name: "a membership of a principal that is not a housekeeping principal",
+			updates: []string{
+				`INSERT INTO group_members (group_id, principal_id, added_at_ms) VALUES ('grp-team', 'prn-alice', 1)`,
+			},
+			refuse: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := stagedMembershipStore(t, tc.updates)
+
+			err := checkStagedHousekeepingMemberships(t.Context(), s.conn)
+			if !tc.refuse {
+				if err != nil {
+					t.Fatalf("check = %v, want nil", err)
+				}
+
+				return
+			}
+
+			if !errors.Is(err, backup.ErrCorrupt) || !strings.Contains(err.Error(), "prn-housekeeping-") {
+				t.Fatalf("check = %v, want ErrCorrupt that names the principal", err)
+			}
+		})
+	}
+}
+
+// TestCheckStagedHousekeepingMembership proves the row check refuses a
+// principal that looks like a housekeeping principal by its ID or by its
+// subject, in any case, without the read of the staged rows.
+func TestCheckStagedHousekeepingMembership(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		id, subject string
+		refuse      bool
+	}{
+		{id: "prn-housekeeping-token-sweep", subject: "housekeeping:token-sweep", refuse: true},
+		{id: "PRN-HOUSEKEEPING-unknown", subject: "", refuse: true},
+		{id: "prn-1", subject: "Housekeeping:blob-sweep", refuse: true},
+		{id: "prn-alice", subject: "alice", refuse: false},
+	} {
+		row := stagedMembershipRow{groupID: "grp-team", principalID: tc.id}
+
+		err := checkStagedHousekeepingMembership(row, tc.subject)
+		if tc.refuse != errors.Is(err, backup.ErrCorrupt) {
+			t.Fatalf("check %q %q = %v, want refused %v", tc.id, tc.subject, err, tc.refuse)
+		}
+	}
+}
+
+// TestCheckStagedRefusesAHousekeepingMembership calls the whole check of the
+// staged rows. It fails when the call of checkStagedHousekeepingMemberships
+// is removed from checkStagedRows.
+func TestCheckStagedRefusesAHousekeepingMembership(t *testing.T) {
+	t.Parallel()
+
+	restoreAt := time.UnixMilli(1_700_000_000_000).UTC()
+
+	s := stagedMembershipStore(t, []string{
+		`INSERT INTO group_members (group_id, principal_id, added_at_ms) VALUES ('grp-team', 'prn-housekeeping-grant-expiry', 1)`,
+	})
+
+	err := checkStagedRows(t.Context(), s.conn, restoreAt)
+	if !errors.Is(err, backup.ErrCorrupt) || !strings.Contains(err.Error(), "prn-housekeeping-grant-expiry") {
+		t.Fatalf("restore check = %v, want ErrCorrupt that names the principal", err)
+	}
+}

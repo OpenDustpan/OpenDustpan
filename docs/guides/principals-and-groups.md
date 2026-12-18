@@ -405,7 +405,9 @@ Add a member in the console. The add needs a fresh sign-in. The body holds the p
 A housekeeping principal cannot be a member of a group. It holds only the
 grants of its own task, and a membership gives it the grants of the group. The
 server also refuses an ID that starts with `prn-housekeeping-` in any case. The
-refusal writes an audit entry with the outcome `denied` on the membership. To
+refusal writes an audit entry with the outcome `denied` on the membership. A
+restore refuses a backup that holds a membership of a housekeeping principal,
+and the server ignores such a membership when it checks an action. To
 see what a housekeeping principal may do, read its access review (see
 [Find the housekeeping principals](#find-the-housekeeping-principals)).
 
