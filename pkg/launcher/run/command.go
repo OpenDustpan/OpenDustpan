@@ -75,17 +75,9 @@ func (r *phaseRun) command(step *protocol.Step) (*exec.Cmd, error) {
 		return nil, err
 	}
 
-	a := &r.sess.Assignment
-	dustpan := map[string]string{
-		launcher.EnvJob: a.Job, launcher.EnvPhase: a.Phase, launcher.EnvStep: step.Name, launcher.EnvUnit: a.Unit,
-		launcher.EnvNamespace: a.Namespace, launcher.EnvServer: a.ServerURL,
-	}
-
-	env, err := launcher.BuildEnv(launcher.EnvInput{
-		Path: r.cfg.Path, Home: r.home, Tmp: r.tmp, Dustpan: dustpan, Step: step.Env, Tool: nil,
-	})
+	env, err := r.stepEnv(step, nil)
 	if err != nil {
-		return nil, fmt.Errorf("%w: the environment of the step is not valid: %w", ErrStepRefused, err)
+		return nil, err
 	}
 
 	// No shell: the program gets the argument list as it is. The path is
@@ -105,6 +97,42 @@ func (r *phaseRun) command(step *protocol.Step) (*exec.Cmd, error) {
 		Path: prog, Args: checked.args, Env: env, Dir: dir, Stdin: nil, Stdout: nil, Stderr: nil, ExtraFiles: nil,
 		SysProcAttr: r.stepAttr(), Process: nil, ProcessState: nil, Err: nil, Cancel: nil, WaitDelay: 0,
 	}, nil
+}
+
+// toolEnv holds the variables that a tool step gets from its credentials: the
+// path of the helper socket and the paths of its credential files. Each value
+// is a path, never a credential. A nil toolEnv adds nothing.
+type toolEnv struct {
+	// socket is the path of the helper socket.
+	socket string
+	// files are the variables of the credential files, with their paths.
+	files map[string]string
+}
+
+// stepEnv returns the environment of the step. A tool step with credentials
+// passes tool: BuildEnv checks its variables like the others.
+func (r *phaseRun) stepEnv(step *protocol.Step, tool *toolEnv) ([]string, error) {
+	a := &r.sess.Assignment
+	dustpan := map[string]string{
+		launcher.EnvJob: a.Job, launcher.EnvPhase: a.Phase, launcher.EnvStep: step.Name, launcher.EnvUnit: a.Unit,
+		launcher.EnvNamespace: a.Namespace, launcher.EnvServer: a.ServerURL,
+	}
+
+	var files map[string]string
+
+	if tool != nil {
+		dustpan[launcher.EnvHelperSocket] = tool.socket
+		files = tool.files
+	}
+
+	env, err := launcher.BuildEnv(launcher.EnvInput{
+		Path: r.cfg.Path, Home: r.home, Tmp: r.tmp, Dustpan: dustpan, Step: step.Env, Tool: files,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("%w: the environment of the step is not valid: %w", ErrStepRefused, err)
+	}
+
+	return env, nil
 }
 
 // stepAttr returns the attributes of the step process: its own session, and the

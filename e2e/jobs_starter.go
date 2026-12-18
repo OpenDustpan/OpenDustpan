@@ -33,6 +33,20 @@ func (e *Env) SeedStarter(ctx context.Context, tb testing.TB, role string) {
 	e.withStore(ctx, tb, func(st namespace.Store) error { return seedStarter(ctx, st, role) })
 }
 
+// EnsureStarter is SeedStarter for a test that may run after another seed: a
+// starter that exists already is kept, and the call changes nothing then.
+func (e *Env) EnsureStarter(ctx context.Context, tb testing.TB, role string) {
+	tb.Helper()
+
+	e.withStore(ctx, tb, func(st namespace.Store) error {
+		if err := seedStarter(ctx, st, role); err != nil && !errors.Is(err, principal.ErrAlreadyExists) {
+			return err
+		}
+
+		return nil
+	})
+}
+
 // seedStarter stores the person of the token of the env and its grant.
 func seedStarter(ctx context.Context, st namespace.Store, role string) error {
 	rows, ok := st.(interface {

@@ -121,6 +121,37 @@ func checkNode(dir string, uid uint32, dev, ino uint64) error {
 	return nil
 }
 
+// checkNodeOrOwner checks the socket that the child sent. When the launcher
+// runs as the user uid, it checks the node in the step directory with
+// checkNode. When uid is another user, the step directory has mode 0700 and
+// belongs to that user, and the launcher has no capability that lets it search
+// the directory, so it cannot stat the node. The launcher then checks the
+// owner of the descriptor itself: the kernel gives a socket the user that made
+// it, so this is the user of the child that bound the socket. The child checked
+// the type, the mode and the owner of the node before it sent the descriptor.
+// This is the rule for a step user, not a fallback after a failed check.
+func checkNodeOrOwner(fd int, dir string, uid uint32, dev, ino uint64) error {
+	self, err := effectiveUID()
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrHelperSocket, err)
+	}
+
+	if self == uid {
+		return checkNode(dir, uid, dev, ino)
+	}
+
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil {
+		return fmt.Errorf("%w: stat the descriptor: %w", ErrHelperSocket, err)
+	}
+
+	if st.Uid != uid {
+		return fmt.Errorf("%w: the socket belongs to another user than the step user", ErrHelperSocket)
+	}
+
+	return nil
+}
+
 // soDomain is the option SO_DOMAIN of Linux.
 const soDomain = 0x27
 
@@ -215,7 +246,7 @@ func (c sockCalls) receive(fd int, dir string, uid uint32) (*net.UnixListener, e
 	dev := binary.LittleEndian.Uint64(buf[1:9])
 	ino := binary.LittleEndian.Uint64(buf[9:stepchild.PayloadLen])
 
-	if err = checkNode(dir, uid, dev, ino); err != nil {
+	if err = checkNodeOrOwner(received.fds[0], dir, uid, dev, ino); err != nil {
 		return nil, c.closeAll(received.fds, err)
 	}
 
