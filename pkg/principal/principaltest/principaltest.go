@@ -82,6 +82,7 @@ func Run(t *testing.T, newStore Factory) {
 		{name: "a membership with a bad source or state is ErrInvalid", test: testInvalidMembership},
 		{name: "a break-glass person round trips", test: testBreakGlassRoundTrip},
 		{name: "a break-glass account must be a person", test: testBreakGlassKind},
+		{name: "generic disable refuses break-glass", test: testGenericDisableRefused},
 		{name: "the working break-glass accounts count", test: testWorkingBreakGlassCount},
 		{name: "the last enabled break-glass account stays", test: testNoWorkingBreakGlassRefused},
 		{name: "a disabled or ended break-glass account does not count", test: testBreakGlassDisabledOrEndedDoNotCount},

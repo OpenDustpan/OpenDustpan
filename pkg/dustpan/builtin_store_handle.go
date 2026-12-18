@@ -72,10 +72,16 @@ type AccessStorePorts interface {
 	ipallow.Store
 	audit.ServerStore
 	audit.MultiAppender
-	principal.Store
+	principalStorePorts
 	accesstoken.Store
 	hostRecoveryStorePorts
 	tempadmin.Store
+}
+
+// principalStorePorts holds the principal records and the transactional disable.
+type principalStorePorts interface {
+	principal.Store
+	principal.BreakGlassNoticeStore
 }
 
 // hostRecoveryStorePorts holds the ports of a host recovery: the write of the

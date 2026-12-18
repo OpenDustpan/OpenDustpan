@@ -12,6 +12,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
@@ -101,7 +102,7 @@ func (r swapReader) WorkingInScope(ctx context.Context, side principal.Side, ns 
 // file and refuses a swap that lowers the working break-glass count below the
 // floor, or that puts in a break-glass account with a local password. It
 // reads the clock of the store once for both counts.
-func replayStagedRevocations(ctx context.Context, tx *sql.Tx) error {
+func replayStagedRevocations(ctx context.Context, tx *sql.Tx, restore backup.RestoreID) error {
 	nowMs, nowErr := storeNow(ctx, db.New(tx))
 	if nowErr != nil {
 		return nowErr
@@ -113,7 +114,7 @@ func replayStagedRevocations(ctx context.Context, tx *sql.Tx) error {
 		return err
 	}
 
-	if err := replayRevocations(ctx, tx); err != nil {
+	if err := replayRevocations(ctx, tx, restore); err != nil {
 		return err
 	}
 

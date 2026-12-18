@@ -4,8 +4,11 @@ import (
 	"os"
 	"testing"
 
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/notify/notifytest"
+	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/principal/principaltest"
 )
 
 func TestNotificationConformance(t *testing.T) {
@@ -68,4 +71,82 @@ func TestWiredSinkStoreConformance(t *testing.T) {
 
 		return notifytest.Harness{Outbox: st, Subscriptions: wired, Deliveries: st, Domain: sinkDomain{s: s}}
 	})
+}
+
+// DisableNotices reads one outbox of the revocation fixture.
+func (s *revocationStore) DisableNotices(t *testing.T, scope notify.Scope) []notify.Notification {
+	t.Helper()
+	rows, err := s.Notifications().After(t.Context(), scope, 0, 3)
+	if err != nil {
+		t.Fatal("read the server outbox")
+	}
+	return rows
+}
+
+func TestBreakGlassNoticeStore(t *testing.T) {
+	t.Parallel()
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skip("PostgreSQL test database is not configured")
+	}
+	principaltest.RunBreakGlassNoticeStore(t, func(t *testing.T) (principal.Store, notify.Outbox) {
+		t.Helper()
+		s := open(t, base)
+		out := s.Notifications()
+		return s, out
+	})
+}
+
+func TestBreakGlassNoticeStoreRollback(t *testing.T) {
+	t.Parallel()
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skip("PostgreSQL test database is not configured")
+	}
+	for table, ddl := range map[string]string{
+		"notifications": failNoticeInsert,
+		"audit_entries": `CREATE FUNCTION fail_disable() RETURNS trigger LANGUAGE plpgsql AS
+ $$ BEGIN RAISE EXCEPTION 'injected disable failure'; END $$;
+ CREATE TRIGGER fail_disable BEFORE INSERT ON audit_entries
+ FOR EACH ROW EXECUTE FUNCTION fail_disable()`,
+	} {
+		t.Run(table, func(t *testing.T) {
+			t.Parallel()
+			s := open(t, base)
+			principaltest.RunBreakGlassNoticeRollback(t, s, s.Notifications(), func() {
+				if err := s.ExecForTest(t.Context(), ddl); err != nil {
+					t.Fatal("create the failure trigger")
+				}
+			}, table)
+		})
+	}
+}
+
+const failNoticeInsert = `CREATE FUNCTION fail_disable() RETURNS trigger LANGUAGE plpgsql AS
+ $$ BEGIN RAISE EXCEPTION 'injected disable failure'; END $$;
+ CREATE TRIGGER fail_disable BEFORE INSERT ON notifications
+ FOR EACH ROW EXECUTE FUNCTION fail_disable()`
+
+// FailExpiryNotice aborts the outbox insert until the test retries the expiry.
+func (s *revocationStore) FailExpiryNotice(t *testing.T) func() {
+	t.Helper()
+	if err := s.ExecForTest(t.Context(), failNoticeInsert); err != nil {
+		t.Fatal("install notification failure")
+	}
+	return func() {
+		const drop = `DROP TRIGGER fail_disable ON notifications; DROP FUNCTION fail_disable()`
+		if err := s.ExecForTest(t.Context(), drop); err != nil {
+			t.Fatal("remove notification failure")
+		}
+	}
+}
+
+// SeedExpiryNotice stores an existing key before the backup.
+func (s *revocationStore) SeedExpiryNotice(t *testing.T, n notify.Notification) {
+	t.Helper()
+	var fence namespace.Fence
+	err := s.Notifications().Append(t.Context(), fence, []notify.Notification{n})
+	if err != nil {
+		t.Fatal(err)
+	}
 }

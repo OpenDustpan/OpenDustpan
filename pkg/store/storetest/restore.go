@@ -882,13 +882,18 @@ func runBreakGlassRestoreCase(t *testing.T, newStore RestoreFactory, tc breakGla
 		t.Skip("the store keeps no portable principals, passkeys or grants")
 	}
 
-	liveIDs, revoked := seedBreakGlassReplace(t, srcStore, dstStore, tc)
+	liveIDs, revoked, export := seedBreakGlassReplace(t, srcStore, dstStore, tc)
 
 	checkLiveBreakGlassCount(t, dstStore, tc.live)
 
 	live := breakGlassLiveStateOf(t, dstStore, liveIDs)
 
-	applyErr := dstStore.ApplyStaging(ctx)
+	var applyErr error
+	if tc.revoke {
+		_, applyErr = applyNoticeBackup(t, dstStore, export, backup.PlainSwap(false))
+	} else {
+		applyErr = dstStore.ApplyStaging(ctx)
+	}
 
 	if tc.refuse {
 		if !errors.Is(applyErr, principal.ErrNoWorkingBreakGlass) {
@@ -918,11 +923,9 @@ func runBreakGlassRestoreCase(t *testing.T, newStore RestoreFactory, tc breakGla
 // account that a revocation disables.
 func seedBreakGlassReplace(
 	t *testing.T, src, dst breakGlassRestoreStore, tc breakGlassRestoreCase,
-) ([]string, string) {
+) ([]string, string, revExport) {
 	t.Helper()
-
 	ctx := t.Context()
-
 	seedBackupStore(t, src)
 	seedBackupStore(t, dst)
 
@@ -940,17 +943,18 @@ func seedBreakGlassReplace(
 
 	sink, sum, files := exportPortable(t, src)
 
-	if _, err := dst.StagePortable(ctx, sink.read, sum, files, StageAs(t, dst)); err != nil {
-		t.Fatalf("stage restore: %v", err)
+	if !tc.revoke {
+		if _, err := dst.StagePortable(ctx, sink.read, sum, files, StageAs(t, dst)); err != nil {
+			t.Fatal(err)
+		}
 	}
-
 	revoked := ""
 	if tc.revoke {
 		revoked = stagedIDs[tc.live-1]
 		disableBreakGlassForRestore(t, dst, revoked)
 	}
 
-	return liveIDs, revoked
+	return liveIDs, revoked, revExport{sink: sink, sum: sum, files: files}
 }
 
 // runBreakGlassKeepAccessCase runs one row that keeps the access tables. The
@@ -997,11 +1001,16 @@ func runBreakGlassKeepAccessCase(t *testing.T, newStore RestoreFactory, tc break
 
 	live := breakGlassLiveStateOf(t, store, liveIDs)
 
-	if _, err := store.StagePortable(ctx, sink.read, sum, files, StageAs(t, store)); err != nil {
-		t.Fatalf("stage restore: %v", err)
+	var applyErr error
+	if tc.revoke {
+		_, applyErr = applyNoticeBackup(t, store, revExport{sink: sink, sum: sum, files: files}, backup.PlainSwap(true))
+	} else {
+		if _, err := store.StagePortable(ctx, sink.read, sum, files, StageAs(t, store)); err != nil {
+			t.Fatal(err)
+		}
+		_, applyErr = store.ApplyStagingKeepingAccess(ctx)
 	}
-
-	if _, applyErr := store.ApplyStagingKeepingAccess(ctx); applyErr != nil {
+	if applyErr != nil {
 		t.Fatalf("apply keeping the access tables: %v", applyErr)
 	}
 
@@ -1077,7 +1086,7 @@ func disableBreakGlassForRestore(t *testing.T, s breakGlassRestoreStore, id stri
 		t.Fatalf("enter maintenance mode: %v", err)
 	}
 
-	if err := s.DisablePrincipal(t.Context(), id, ServerChange(now(), "principal:"+id)); err != nil {
+	if err := disableForReplay(t, s, id, now()); err != nil {
 		t.Fatalf("disable staged break-glass account: %v", err)
 	}
 }

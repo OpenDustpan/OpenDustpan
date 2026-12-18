@@ -106,7 +106,15 @@ func (s *Store) ApplyStaging(ctx context.Context) error {
 
 	staging := s.stagingSchema
 
-	plan := swapPlan{staging: staging, previous: "", keepAccess: false, keepSettings: nil, before: nil, after: nil}
+	plan := swapPlan{
+		restore:      "",
+		staging:      staging,
+		previous:     "",
+		keepAccess:   false,
+		keepSettings: nil,
+		before:       nil,
+		after:        nil,
+	}
 	if _, err := s.swapStaging(ctx, plan); err != nil {
 		return err
 	}
@@ -118,6 +126,7 @@ func (s *Store) ApplyStaging(ctx context.Context) error {
 
 // swapPlan is one swap of a staging schema into the live schema.
 type swapPlan struct {
+	restore backup.RestoreID
 	// staging is the staging schema that goes live.
 	staging string
 	// previous is the name of the old live schema after the swap. Empty
@@ -333,7 +342,8 @@ func (s *Store) swapIn(
 	}
 
 	return s.finishSwap(ctx, tx, srv, swapNames{
-		live: in.live, previous: previous, staging: in.plan.staging, drop: drop,
+		restore: in.plan.restore,
+		live:    in.live, previous: previous, staging: in.plan.staging, drop: drop,
 	}, kept)
 }
 
@@ -352,6 +362,7 @@ func previousSchema(live, planned string) (string, bool) {
 // live schema, the staging schema, and whether the swap drops the old live
 // schema.
 type swapNames struct {
+	restore  backup.RestoreID
 	live     string
 	previous string
 	staging  string
@@ -402,7 +413,7 @@ func (s *Store) finishSwap(
 	// The restored access tables come from the backup. Apply again the
 	// revocations that ran in this stay in maintenance mode, so the swap does not
 	// bring back a session or a token that an operator ended.
-	if err := s.replayRevocations(ctx, srv, tx, live); err != nil {
+	if err := s.replayRevocations(ctx, srv, tx, live, names.restore); err != nil {
 		return err
 	}
 

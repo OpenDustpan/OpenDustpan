@@ -461,8 +461,14 @@ func (s *Service) EnablePrincipal(
 func (s *Service) DisablePrincipal(
 	ctx context.Context, e audit.Entry, caller identity.Principal, id string,
 ) error {
-	if _, err := s.loadGuardedPrincipal(ctx, caller, id, "disable principal"); err != nil {
+	p, err := s.loadGuardedPrincipal(ctx, caller, id, "disable principal")
+	if err != nil {
 		return err
+	}
+	// Defense in depth: neither the HTTP dispatch nor the store guard
+	// authorizes this service to disable a break-glass account directly.
+	if p.BreakGlass {
+		return ErrBreakGlassNeedsNotice
 	}
 
 	if err := s.refuseServiceRecord(ctx, id); err != nil {

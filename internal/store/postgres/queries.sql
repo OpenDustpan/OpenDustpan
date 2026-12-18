@@ -738,6 +738,14 @@ SELECT namespace, stack_id, wrapper_id, ciphertext, created_at_ms
 FROM secret_keys
 WHERE namespace = $1 AND stack_id = $2;
 
+-- name: GetSecretKeys :many
+-- One read of the keys of many scopes. The statement matches the namespaces
+-- and the stack IDs independently, so it can return a key of a pair that no
+-- caller asked for. The caller keeps the rows of its own scopes.
+SELECT namespace, stack_id, wrapper_id, ciphertext, created_at_ms
+FROM secret_keys
+WHERE namespace = ANY(@namespaces::text[]) AND stack_id = ANY(@stack_ids::text[]);
+
 -- name: ListSecretWrapperIDs :many
 SELECT DISTINCT wrapper_id
 FROM secret_keys
@@ -1136,6 +1144,14 @@ JOIN namespaces AS n ON n.name = w.namespace
 WHERE w.namespace = $1 AND w.deleted_at_ms IS NULL
 ORDER BY w.name;
 
+-- name: ReadWorkspacesByID :many
+-- The live check is num_nulls(deleted_at_ms) = 1, as in ReadWorkspaceByID.
+SELECT sqlc.embed(w), n.id AS namespace_id,
+       EXISTS (SELECT 1 FROM collection_members AS m WHERE m.unit_id = w.id AND m.namespace = w.namespace) AS in_collection
+FROM workspaces AS w
+JOIN namespaces AS n ON n.name = w.namespace
+WHERE w.id = ANY(@ids::text[]) AND num_nulls(w.deleted_at_ms) = 1;
+
 -- name: CountWorkspacePage :one
 -- The count of the live workspaces of a namespace whose name holds the
 -- search, for the total of a workspace page.
@@ -1240,6 +1256,14 @@ SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, output
        parent_version_id, base_version_id, claim_id
 FROM state_versions
 WHERE id = $1;
+
+-- name: GetStateVersions :many
+SELECT id, workspace_id, status, serial, lineage, md5, size, content_key, outputs,
+       force, upload_digest, upload_expires_at_ms, holder, lock_id, created_at_ms, finalized_at_ms,
+       restored_from, sealed, sensitive_marks, fenced_by, unlocked_write, origin_job, client_encrypted, received_md5, received_size,
+       parent_version_id, base_version_id, claim_id
+FROM state_versions
+WHERE id = ANY(@ids::text[]);
 
 -- name: GetUploadVersion :one
 -- Check the capability before returning the namespace to the caller.
@@ -2173,6 +2197,11 @@ JOIN namespaces n ON n.id = p.namespace_id
 WHERE p.break_glass
   AND p.kind = 'person'
   AND p.deleted_at_ms IS NULL;
+
+-- name: GetPrincipalDisableTarget :one
+-- Read the stored namespace ID before a disable. Never infer the scope from a label.
+SELECT kind, source, namespace_id, break_glass FROM principals
+WHERE id = $1 AND deleted_at_ms IS NULL FOR UPDATE;
 
 -- name: GetPrincipalNamespace :one
 -- The namespace of a current principal: empty for a principal of the

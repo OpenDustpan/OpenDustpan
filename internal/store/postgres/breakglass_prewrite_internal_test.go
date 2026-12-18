@@ -126,7 +126,12 @@ func preWriteEnds() []preWriteEnd {
 			name: "disable of the installation account",
 			ns:   "",
 			end: func(ctx context.Context, s *Store, id string, _ namespace.Namespace) error {
-				return s.DisablePrincipal(ctx, id, storetest.ServerChange(at, principal.Ref(id)))
+				const actor = principal.NoticeActorBootstrap
+				n, err := principal.BreakGlassDisableNotice(id, actor, actor, at)
+				if err != nil {
+					return err
+				}
+				return s.DisableBreakGlassWithNotice(ctx, id, storetest.ServerChange(at, principal.Ref(id)), n)
 			},
 		},
 		{

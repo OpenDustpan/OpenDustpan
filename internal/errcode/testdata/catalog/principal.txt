@@ -1,5 +1,8 @@
 principal.already-exists
 principal.break-glass-kind
+principal.break-glass-notice-failed
+principal.break-glass-notice-refused
+principal.break-glass-notice-unavailable
 principal.break-glass-password
 principal.disabled
 principal.invalid

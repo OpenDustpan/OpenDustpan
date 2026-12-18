@@ -290,7 +290,7 @@ func TestReplayRefusesTemporaryShadows(t *testing.T) {
 			}
 
 			tx := beginReplayTx(ctx, t, conn)
-			if err := replayRevocations(ctx, tx); !errors.Is(err, errReplayShadow) {
+			if err := replayRevocations(ctx, tx, ""); !errors.Is(err, errReplayShadow) {
 				t.Fatalf("replayRevocations with a temporary %s = %v, want errReplayShadow", tc.table, err)
 			}
 		})
@@ -312,7 +312,7 @@ func TestReplayRefusesTemporaryTrigger(t *testing.T) {
 	}
 
 	tx := beginReplayTx(ctx, t, conn)
-	if err := replayRevocations(ctx, tx); !errors.Is(err, errReplayShadow) {
+	if err := replayRevocations(ctx, tx, ""); !errors.Is(err, errReplayShadow) {
 		t.Fatalf("replayRevocations with a temporary trigger = %v, want errReplayShadow", err)
 	}
 }
