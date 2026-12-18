@@ -393,7 +393,8 @@ var Settings = []*Setting{
 	).WithFile("max-state-bytes"),
 	intSetting(
 		"max-body-bytes-in-flight", "DUSTPAN_MAX_BODY_BYTES_IN_FLIGHT", "134217728",
-		"concurrent large bodies in bytes, 0 means the default of 134217728 (128 MiB) (DUSTPAN_MAX_BODY_BYTES_IN_FLIGHT)",
+		"concurrent large bodies in bytes, 0 means the default of 134217728 (128 MiB) "+
+			"(DUSTPAN_MAX_BODY_BYTES_IN_FLIGHT)",
 		"`134217728` (128 MiB) of large request bodies of the Pulumi CLI and OpenTofu at the same time. "+
 			"The budget covers OpenTofu state uploads as well. An upload whose OpenTofu state has a large outputs "+
 			"document asks for more budget as the document grows. One encrypted state with 16 MiB of outputs takes "+
