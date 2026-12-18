@@ -112,6 +112,13 @@ func TestCheckStagedUnmanaged(t *testing.T) {
 		{"scopes of a sweep that are not JSON", `UPDATE unmanaged_scans SET scopes_json = '{'`},
 		{"counts of a sweep with an unknown field", `UPDATE unmanaged_scans SET counts_json = '{"records":1,"x":2}'`},
 		{"counts of a sweep that are not an object", `UPDATE unmanaged_scans SET counts_json = '[]'`},
+		{"a target with no ID", `UPDATE unmanaged_targets SET id = ''`},
+		{"a target ID without the prefix", `UPDATE unmanaged_targets SET id = 'abc123'`},
+		{"a target ID with only the prefix", `UPDATE unmanaged_targets SET id = 'utg-'`},
+		{"a target ID with a space", `UPDATE unmanaged_targets SET id = 'utg-a b'`},
+		{"a cloud sweep with no target ID", `UPDATE unmanaged_scans SET target_id = ''`},
+		{"a cloud sweep with a target ID of another form", `UPDATE unmanaged_scans SET target_id = 'aws'`},
+		{"a state check with a target ID", `UPDATE unmanaged_scans SET kind = 'state', target = ''`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

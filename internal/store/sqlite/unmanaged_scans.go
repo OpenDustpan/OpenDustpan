@@ -22,10 +22,6 @@ import (
 // operation of a cloud sweep, and that key is unique in the installation.
 const scanIDPrefix = "scn-"
 
-// targetIDPrefix starts the stable ID of a sweep target. A sweep stores this ID,
-// not the name of its target.
-const targetIDPrefix = "utg-"
-
 // UnmanagedScans returns the store of sweep targets and sweeps. Each write
 // checks the installation state and the fence of its namespace, and appends its
 // audit entry in its own transaction.
@@ -64,7 +60,7 @@ func (u *UnmanagedScans) CreateTarget(
 
 		// The ID is new, and a caller cannot choose it: a sweep matches its
 		// target by this ID.
-		t.ID = ident.NewID(targetIDPrefix)
+		t.ID = ident.NewID(unmanaged.TargetIDPrefix)
 
 		row, err := unmanagedstore.EncodeTarget(t, t.Pool)
 		if err != nil {

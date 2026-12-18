@@ -1345,7 +1345,7 @@ func (b badIDScans) Scan(_ context.Context, _ namespace.Name, _ string) (unmanag
 			Provider: "aws", Scope: "111111111111", Error: "", Regions: nil, Complete: true,
 		}},
 		Counts:   zeroCounts(),
-		TargetID: "",
+		TargetID: "utg-aws",
 	}, nil
 }
 
@@ -1361,7 +1361,7 @@ func (b badIDScans) Targets(_ context.Context, _ namespace.Name) ([]unmanaged.Ta
 		Every:   24 * time.Hour,
 		Timeout: 0,
 		Enabled: true,
-		ID:      "",
+		ID:      "utg-aws",
 	}}, nil
 }
 

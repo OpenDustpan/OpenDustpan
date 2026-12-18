@@ -723,6 +723,14 @@ func (s *sweepReportStore) claimedTarget(
 func (s *sweepReportStore) targetOf(
 	ctx context.Context, ns namespace.Name, sweep unmanaged.Scan,
 ) (unmanaged.Target, error) {
+	// Defense in depth: the store refuses to decode a cloud sweep without a
+	// valid target ID, and no stored target has an empty ID; this check stays
+	// so that a sweep without a target ID matches no target, also when a
+	// store or a fake does not apply those rules.
+	if !unmanaged.ValidTargetID(sweep.TargetID) {
+		return unmanaged.Target{}, fmt.Errorf("%w: the sweep %q names no target ID", unmanaged.ErrNotFound, sweep.ID)
+	}
+
 	targets, err := s.scans.Targets(ctx, ns)
 	if err != nil {
 		return unmanaged.Target{}, fmt.Errorf("read the targets of the sweep: %w", err)

@@ -54,6 +54,8 @@ func scanCases() []suiteCase {
 		{"sweeps: concurrent starts of a target leave one sweep", testStartScanRace},
 		{"sweeps: a delete cancels the sweep that did not end", testDeleteTargetCancelsScan},
 		{"sweeps: a target made again with the same name takes over no sweep", testRecreatedTargetTakesNoScan},
+		{"sweeps: the delete of a target cancels only the sweeps of its ID", testDeleteTargetCancelsOnlyItsScans},
+		{"sweeps: a target made again is not busy with a sweep of the old one", testRecreatedTargetIsNotBusy},
 		{"sweeps: the state table holds", testScanTable},
 		{"sweeps: a page size outside the bound is refused", testScansPageSize},
 		{
@@ -343,6 +345,67 @@ func testRecreatedTargetTakesNoScan(t *testing.T, h Harness) {
 
 	checkUpdateKeepsID(t, h, f, e, fresh)
 	checkOldScanStaysCanceled(t, h, old, fresh)
+}
+
+// testDeleteTargetCancelsOnlyItsScans proves that the delete of a target
+// cancels the open sweeps of that target only: the open sweep of another
+// target of the namespace stays open.
+func testDeleteTargetCancelsOnlyItsScans(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := h.Namespace(t, "acme")
+	e := auditOf("acme", "namespace:start-sweep")
+
+	must(t, "create target aws", h.Scans.CreateTarget(t.Context(), targetOf("acme", "aws"), f, e))
+	must(t, "create target gcp", h.Scans.CreateTarget(t.Context(), targetOf("acme", "gcp"), f, e))
+
+	aws, err := h.Scans.StartScan(t.Context(), scanOf(f.Namespace, unmanaged.ScanCloud, "aws"), f, e)
+	must(t, "start the sweep of aws", err)
+
+	gcp, err := h.Scans.StartScan(t.Context(), scanOf(f.Namespace, unmanaged.ScanCloud, "gcp"), f, e)
+	must(t, "start the sweep of gcp", err)
+
+	must(t, "delete target aws", h.Scans.DeleteTarget(t.Context(), "acme", "aws", f, e))
+
+	wantScanStatus(t, h, "sweep of the deleted target", aws.ID, unmanaged.ScanCanceled)
+
+	gcpNow, err := h.Scans.Scan(t.Context(), "acme", gcp.ID)
+	must(t, "sweep of gcp", err)
+
+	if gcpNow.Status.Terminal() {
+		t.Errorf("sweep of gcp status = %q, want a sweep that did not end", gcpNow.Status)
+	}
+}
+
+// testRecreatedTargetIsNotBusy proves that the open sweep of a deleted target
+// does not block a sweep of a target that a person made again with the same
+// name. A sweep in the match keeps its status after the delete of its target,
+// so it is the sweep that stays open.
+func testRecreatedTargetIsNotBusy(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := h.Namespace(t, "acme")
+	e := auditOf("acme", "namespace:start-sweep")
+	old := runningScan(t, h, f, "aws")
+
+	_, err := h.Scans.CompleteScan(t.Context(), completionOf(t, h, f.Namespace, old.ID, nil), f,
+		auditOf("acme", "namespace:complete-sweep"))
+	must(t, "complete the old sweep", err)
+
+	wantScanStatus(t, h, "old sweep in the match", old.ID, unmanaged.ScanMatching)
+
+	must(t, "delete target", h.Scans.DeleteTarget(t.Context(), "acme", "aws", f, e))
+
+	wantScanStatus(t, h, "old sweep after the delete", old.ID, unmanaged.ScanMatching)
+
+	must(t, "create the target again", h.Scans.CreateTarget(t.Context(), targetOf("acme", "aws"), f, e))
+
+	fresh, err := h.Scans.StartScan(t.Context(), scanOf(f.Namespace, unmanaged.ScanCloud, "aws"), f, e)
+	must(t, "start on the target made again", err)
+
+	if fresh.TargetID == old.TargetID {
+		t.Errorf("sweep target ID = %q, want the ID of the target made again", fresh.TargetID)
+	}
 }
 
 // checkUpdateKeepsID proves that an update keeps the stable ID of the target.

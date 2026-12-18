@@ -52,3 +52,34 @@ func TestTargetOfMatchesByStableID(t *testing.T) {
 		t.Fatalf("targetOf for a sweep of the live target = %+v, %v, want utg-new", got, err)
 	}
 }
+
+// TestTargetOfRefusesASweepWithoutATargetID proves that a sweep with an empty
+// or malformed target ID matches no target, also when a target in the store
+// has the same ID. The store refuses such rows on its own; this test sends them
+// to the service as if the store did not.
+func TestTargetOfRefusesASweepWithoutATargetID(t *testing.T) {
+	t.Parallel()
+
+	for _, id := range []string{"", "aws", "utg-", "utg-a b"} {
+		t.Run(id, func(t *testing.T) {
+			t.Parallel()
+
+			var target unmanaged.Target
+
+			target.ID, target.Namespace, target.Name = id, "acme", "aws"
+
+			store := &sweepReportStore{
+				blobs: nil, secrets: nil, operations: nil, pools: nil, denials: nil, log: nil,
+				scans: targetsOnly{ScanStore: nil, targets: []unmanaged.Target{target}},
+			}
+
+			var sweep unmanaged.Scan
+
+			sweep.ID, sweep.Namespace, sweep.Target, sweep.TargetID = "scn-1", "acme", "aws", id
+
+			if _, err := store.targetOf(t.Context(), "acme", sweep); !errors.Is(err, unmanaged.ErrNotFound) {
+				t.Fatalf("targetOf for the target ID %q = %v, want ErrNotFound", id, err)
+			}
+		})
+	}
+}

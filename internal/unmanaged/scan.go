@@ -34,6 +34,10 @@ const (
 	MaxScanTimeout = 24 * time.Hour
 	// maxNameLength bounds the name of a target and the ID of a pool.
 	maxNameLength = 100
+	// TargetIDPrefix starts the stable ID of a sweep target.
+	TargetIDPrefix = "utg-"
+	// maxTargetIDLength bounds the stable ID of a sweep target.
+	maxTargetIDLength = 64
 	// ScheduleTick is the period of the schedule row unmanaged.schedule. It
 	// starts the sweeps whose time came, the daily state checks, and ends the
 	// ignores and the pending actions whose time came.
@@ -536,4 +540,14 @@ func SweepReportPrefix(ns, id string) string {
 // UTF-8 with no hidden character.
 func validSubject(s string) bool {
 	return len(s) <= maxSubjectLength && utf8.ValidString(s) && !ident.HasHidden(s)
+}
+
+// ValidTargetID reports whether id has the form of the stable ID of a sweep
+// target: the prefix TargetIDPrefix, then at least one ASCII letter, digit,
+// '-', '_' or '.', with at most maxTargetIDLength characters in all. A sweep
+// matches its target by this ID, so a stored or restored ID of another form
+// is corrupt.
+func ValidTargetID(id string) bool {
+	return len(id) > len(TargetIDPrefix) && strings.HasPrefix(id, TargetIDPrefix) &&
+		ident.Valid(id, maxTargetIDLength)
 }

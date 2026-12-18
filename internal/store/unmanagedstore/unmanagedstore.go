@@ -14,6 +14,7 @@ import (
 	"io"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/unmanaged"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -200,10 +201,11 @@ func Target(ns namespace.Name, r TargetRow) (unmanaged.Target, error) {
 		return unmanaged.Target{}, err
 	}
 
-	// A stored target has a stable ID. A row without one cannot take part in
-	// the match of a sweep to its target.
-	if r.ID == "" {
-		return unmanaged.Target{}, fmt.Errorf("%w: target %q has no ID", ErrCorrupt, r.Name)
+	// A stored target has a stable ID of the form that the store makes. A row
+	// with another ID cannot take part in the match of a sweep to its target.
+	if !unmanaged.ValidTargetID(r.ID) {
+		return unmanaged.Target{}, fmt.Errorf("%w: target %q has the ID %s, which is not a target ID",
+			ErrCorrupt, r.Name, ident.Echo(r.ID))
 	}
 
 	t := unmanaged.Target{
@@ -239,9 +241,9 @@ func Scan(ns namespace.Name, r ScanRow) (unmanaged.Scan, error) {
 
 	// A sweep of a target names the stable ID of the target, and a state check
 	// names none.
-	if (r.Kind == string(unmanaged.ScanCloud)) == (r.TargetID == "") {
-		return unmanaged.Scan{}, fmt.Errorf("%w: sweep %q of kind %s has target ID %q",
-			ErrCorrupt, r.ID, r.Kind, r.TargetID)
+	if !scanTargetIDValid(r.Kind, r.TargetID) {
+		return unmanaged.Scan{}, fmt.Errorf("%w: sweep %q of kind %s has the target ID %s",
+			ErrCorrupt, r.ID, ident.Echo(r.Kind), ident.Echo(r.TargetID))
 	}
 
 	var scopes []reportScopeDoc
@@ -353,4 +355,14 @@ func timeOf(ms int64) time.Time {
 	}
 
 	return codec.FromMillis(ms)
+}
+
+// scanTargetIDValid reports whether a sweep of kind has a valid target ID: a
+// cloud sweep has the stable ID of its target, and a state check has none.
+func scanTargetIDValid(kind, targetID string) bool {
+	if kind == string(unmanaged.ScanCloud) {
+		return unmanaged.ValidTargetID(targetID)
+	}
+
+	return targetID == ""
 }
