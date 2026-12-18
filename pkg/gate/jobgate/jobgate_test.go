@@ -492,9 +492,6 @@ func TestDecideFailsClosed(t *testing.T) {
 	users := def(nsScope(), 1)
 	users.Approvers.Users = []string{"bo"}
 
-	owners := def(nsScope(), 1)
-	owners.Approvers.UnitOwners = true
-
 	fresh := def(nsScope(), 1)
 	fresh.FreshAuth = gate.FreshAuth{Set: true, Seconds: 0}
 
@@ -503,9 +500,6 @@ func TestDecideFailsClosed(t *testing.T) {
 
 	colUsers := def(colScope(), 1, "dba")
 	colUsers.Approvers.Users = []string{"bo"}
-
-	colOwners := def(colScope(), 1)
-	colOwners.Approvers.UnitOwners = true
 
 	colFresh := def(colScope(), 1, "dba")
 	colFresh.FreshAuth = gate.FreshAuth{Set: true, Seconds: 0}
@@ -524,11 +518,6 @@ func TestDecideFailsClosed(t *testing.T) {
 			gate.ErrUnavailable,
 		},
 		{
-			"unit owners in the second requirement",
-			[]gate.ApprovalDefault{def(nsScope(), 2, "platform"), colOwners},
-			gate.ErrUnavailable,
-		},
-		{
 			"fresh authentication in the second requirement",
 			[]gate.ApprovalDefault{def(nsScope(), 2, "platform"), colFresh},
 			gate.ErrUnavailable,
@@ -539,7 +528,6 @@ func TestDecideFailsClosed(t *testing.T) {
 			gate.ErrUnavailable,
 		},
 		{"users without IDs", []gate.ApprovalDefault{users}, gate.ErrUnavailable},
-		{"unit owners", []gate.ApprovalDefault{owners}, gate.ErrUnavailable},
 		{"fresh authentication", []gate.ApprovalDefault{fresh}, gate.ErrUnavailable},
 		{"unless body", []gate.ApprovalDefault{unless}, gate.ErrUnavailable},
 		{"count zero in a stored row", []gate.ApprovalDefault{def(nsScope(), 0)}, gate.ErrInvalid},
@@ -703,3 +691,26 @@ func TestNewNeedsPorts(t *testing.T) {
 
 // zeroTime returns the zero time, for the fields that a test leaves unset.
 func zeroTime() time.Time { return time.Time{} }
+
+func TestDecideScopesUnitOwners(t *testing.T) {
+	t.Parallel()
+
+	for _, scope := range []gate.Scope{nsScope(), colScope(), unitScope(t)} {
+		t.Run(scope.Key(), func(t *testing.T) {
+			t.Parallel()
+
+			owners := def(scope, 1)
+			owners.Approvers.UnitOwners = true
+			d := newDecider(t, withDefaults(owners), inCollection("prod"))
+			got, err := d.Decide(t.Context(), input(t, job.ExecutorRunner, job.OperationApply))
+			if err != nil || !got.Allow || len(got.Gates[job.PhaseApply]) != 1 {
+				t.Fatalf("Decide = %+v, %v, want one owner gate", got, err)
+			}
+
+			g := got.Gates[job.PhaseApply][0]
+			if !g.UnitOwners || g.Scope.Key() != scope.Key() || g.Name != string(gate.ScopedDefaultRequirement(scope)) {
+				t.Fatalf("gate = %+v, want owners at %s", g, scope.Key())
+			}
+		})
+	}
+}

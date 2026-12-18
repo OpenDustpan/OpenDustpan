@@ -4,7 +4,7 @@
 // The adapter reads the approval default of the namespace, of the collection
 // and of the unit of a job, and gives the phases that change a gate. With no
 // default set, a job needs no approval. Each requirement gives one gate
-// with a count and optional groups and users. If a job gate cannot enforce
+// with a count and optional groups, users and unit owners. If a job gate cannot enforce
 // a requirement, the start fails.
 package jobgate
 
@@ -62,7 +62,7 @@ const PolicyVersion = "approval-defaults"
 // collection and the unit of the job. A plan phase gets none.
 //
 // It returns an error, and so the start fails, when a requirement needs more
-// than this version enforces: unit owners, a fresh authentication window,
+// than this version enforces: a fresh authentication window,
 // groups or users with no IDs, or an unless body. The number of
 // requirements has no check here: a unit has one default for each of the
 // namespace, the collection and the unit, so the defaults give at most three
@@ -138,7 +138,7 @@ func (d *Decider) gatesOfUnit(ctx context.Context, unit identity.Object) ([]job.
 		return nil, err
 	}
 
-	return gatesOf(reqs)
+	return gatesOf(reqs, chain)
 }
 
 func allow(gates map[job.PhaseKind][]job.Gate) job.Decision {
@@ -164,16 +164,13 @@ func inChain(defaults []gate.ApprovalDefault, chain []gate.Scope) []gate.Approva
 
 // gatesOf returns one gate per requirement. Decide copies the approver
 // lists for each phase before it returns the gates.
-func gatesOf(reqs []gate.Requirement) ([]job.Gate, error) {
+func gatesOf(reqs []gate.Requirement, chain []gate.Scope) ([]job.Gate, error) {
 	out := make([]job.Gate, 0, len(reqs))
 
 	for i := range reqs {
 		r := &reqs[i]
 
 		switch {
-		case r.Approvers.UnitOwners:
-			return nil, fmt.Errorf("%w: the requirement %s names unit owners. Jobs do not support unit owners. "+
-				"Name groups or users instead", gate.ErrUnavailable, r.Name)
 		// Defense in depth: the approval default check and the job service
 		// refuse incomplete user IDs too. This check stays so that a stored
 		// default from another build cannot make a gate without IDs.
@@ -190,6 +187,11 @@ func gatesOf(reqs []gate.Requirement) ([]job.Gate, error) {
 				"and a job enforces groups by ID; save the rule again", gate.ErrUnavailable, r.Name)
 		}
 
+		scope, err := ownerScope(r, chain)
+		if err != nil {
+			return nil, err
+		}
+
 		out = append(out, job.Gate{
 			Type:       job.GateApproval,
 			Name:       string(r.Name),
@@ -201,10 +203,22 @@ func gatesOf(reqs []gate.Requirement) ([]job.Gate, error) {
 			BindPlan:   false,
 			Users:      r.Approvers.Users,
 			UserIDs:    r.Approvers.UserIDs,
-			UnitOwners: false,
-			Scope:      gate.Scope{},
+			UnitOwners: r.Approvers.UnitOwners,
+			Scope:      scope,
 		})
 	}
 
 	return out, nil
+}
+
+func ownerScope(r *gate.Requirement, chain []gate.Scope) (gate.Scope, error) {
+	if !r.Approvers.UnitOwners {
+		return gate.Scope{}, nil
+	}
+	for _, candidate := range chain {
+		if candidate.HoldsApprovalDefault() && gate.ScopedDefaultRequirement(candidate) == r.Name {
+			return candidate, nil
+		}
+	}
+	return gate.Scope{}, fmt.Errorf("%w: no owner scope for requirement %s", gate.ErrUnavailable, r.Name)
 }
