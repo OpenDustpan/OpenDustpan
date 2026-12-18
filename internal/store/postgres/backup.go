@@ -1352,8 +1352,8 @@ func (s *Store) buildChecked(ctx context.Context, in stagingInput) (backup.Summa
 
 // checkStaged runs the checks of the staged rows in q: the staging name, the
 // sealed state, the namespace IDs, the owned rows, the tag values, the grants and the
-// memberships of principals of a namespace, the removal alert markers and the
-// feature rows. q is the handle of the transaction, so a check can read the
+// memberships of principals of a namespace, the removal alert markers, the
+// feature rows and the hash chain of the audit log. q is the handle of the transaction, so a check can read the
 // clock of the store in it.
 func checkStaged(ctx context.Context, q db.DBTX, staging string, restoreAt time.Time) error {
 	if identErr := checkStagingIdent(staging); identErr != nil {
@@ -1396,7 +1396,11 @@ func checkStaged(ctx context.Context, q db.DBTX, staging string, restoreAt time.
 		return markerErr
 	}
 
-	return checkStagedFeatureRows(ctx, q, staging, restoreAt)
+	if featureErr := checkStagedFeatureRows(ctx, q, staging, restoreAt); featureErr != nil {
+		return featureErr
+	}
+
+	return checkStagedAuditChain(ctx, q, staging)
 }
 
 // summarizeStaging reads the summary of the staging schema: the dialect, the

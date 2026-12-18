@@ -974,7 +974,8 @@ func checkForeignKeys(ctx context.Context, conn *sql.DB) error {
 
 // checkStagedRows checks the rows of the staged database with the rules of
 // the store: the namespace IDs, the owned rows, the tag values, the grants and the
-// memberships of principals of a namespace, and the feature rows.
+// memberships of principals of a namespace, the feature rows and the hash
+// chain of the audit log.
 func checkStagedRows(ctx context.Context, conn *sql.DB, restoreAt time.Time) error {
 	if idsErr := checkStagedNamespaceIDs(ctx, conn); idsErr != nil {
 		return idsErr
@@ -1004,7 +1005,11 @@ func checkStagedRows(ctx context.Context, conn *sql.DB, restoreAt time.Time) err
 		return memberErr
 	}
 
-	return checkStagedFeatureRows(ctx, conn, restoreAt)
+	if featureErr := checkStagedFeatureRows(ctx, conn, restoreAt); featureErr != nil {
+		return featureErr
+	}
+
+	return checkStagedAuditChain(ctx, conn)
 }
 
 // checkStagedNamespaceIDs refuses a staged backup with a namespace whose ID is
