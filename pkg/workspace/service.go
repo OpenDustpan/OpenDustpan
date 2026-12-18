@@ -347,11 +347,12 @@ type Config struct {
 	// ManualLocks refuses a lock request on a workspace that a manual lock
 	// covers. Nil turns the check off.
 	ManualLocks ManualLocks
-	// BlobSweep names the principal that the sweep of unreferenced state blobs
-	// acts as, the authorizer that checks it, and the audit log that records
-	// its denials. It is required: a service with no principal, no authorizer
-	// or no audit log is a construction error, and the sweep has no default
-	// principal.
+	// BlobSweep names the principal that the sweep of state blobs acts as,
+	// the authorizer that checks it, and the audit log that records its
+	// denials. The sweep deletes the content of expired pending versions and
+	// the unreferenced blobs. It is required: a service with no principal, no
+	// authorizer or no audit log is a construction error, and the sweep has no
+	// default principal.
 	BlobSweep SweepAccess
 }
 

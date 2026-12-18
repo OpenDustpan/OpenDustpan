@@ -264,3 +264,64 @@ func TestBlobSweepRevokeStopsTheSweep(t *testing.T) {
 		t.Fatalf("audit entries after the allowed sweep = %d, want the %d denials only", got, denials)
 	}
 }
+
+// TestRevokedSweepKeepsExpiredContent proves the path of a declare that sweeps
+// an expired pending version while the grant of the blob sweep is revoked: the
+// row of the version goes, the content of the version stays in the blob store,
+// and the run writes one denial entry. The delete of the expired content and
+// the unreferenced pass do not each ask and record a denial. Remove the grant
+// check of the expired content and the blob is deleted. Remove the stop after
+// the refusal and the run writes two denials.
+func TestRevokedSweepKeepsExpiredContent(t *testing.T) {
+	t.Parallel()
+
+	blobs, dir := openSweepBlobs(t)
+	f := newFixtureWithBlobs(t, blobs)
+	self := workspacetest.BlobSweepPrincipal(t).Subject
+	log := housekeepingtest.NewAuditLog()
+
+	f = f.withBlobSweep(t, workspace.SweepAccess{
+		Principal: workspacetest.BlobSweepPrincipal(t), Authorizer: housekeepingtest.NewGrants(), Audit: log,
+	})
+
+	if _, err := f.svc.Lock(t.Context(), f.ws.ID, "alice", "apply"); err != nil {
+		t.Fatalf("lock: %v", err)
+	}
+
+	pending := unknownUpload(t, f, newState("l1", 1, "{\"v\":1}"))
+
+	before := listBlobDir(t, dir)
+	if len(before) == 0 {
+		t.Fatal("blob dir = empty, want the attempted content of the pending version")
+	}
+
+	// The first declare ran its own sweep, with no expired version, and wrote
+	// its denial already.
+	earlier := len(log.Entries())
+
+	*f.now = f.now.Add(workspace.UploadWindow + workspace.SweepGracePeriod + time.Second)
+
+	_, err := f.svc.BeginState(
+		t.Context(), f.ws.ID, "alice", newState("l1", 2, "{\"v\":2}"), authority(forcedOnly(), nil),
+	)
+	if err != nil {
+		t.Fatalf("begin after expiry: %v", err)
+	}
+
+	if _, getErr := f.store.GetStateVersion(t.Context(), pending.Version.ID); !errors.Is(
+		getErr, workspace.ErrStateVersionNotFound,
+	) {
+		t.Fatalf("get expired version: %v, want ErrStateVersionNotFound", getErr)
+	}
+
+	if after := listBlobDir(t, dir); !slices.Equal(after, before) {
+		t.Fatalf("blob dir = %v, want the content of the expired version kept: %v", after, before)
+	}
+
+	entries := log.Entries()[earlier:]
+	if len(entries) != 1 {
+		t.Fatalf("audit entries of the sweep after expiry = %d, want one denial", len(entries))
+	}
+
+	requireBlobSweepDenial(t, entries[0], self)
+}
