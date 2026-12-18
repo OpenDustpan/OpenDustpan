@@ -1,6 +1,8 @@
 package server_test
 
 import (
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -8,6 +10,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/store/sqlite"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
@@ -42,6 +45,8 @@ func grantTotal(t *testing.T, f accessFixture) int64 {
 	return list.Total
 }
 
+const expiryCanary = "invalid-expiry-canary"
+
 // TestCreateGrantRejectsHostileExpiry sends a bad expiresAt straight to the
 // route of a grant. Each answers 400 and stores no grant. The text of the
 // answer shows that the check of the route refused it, so the test fails when
@@ -62,6 +67,7 @@ func TestCreateGrantRejectsHostileExpiry(t *testing.T) {
 		{"a time in the past", `"expiresAt":"` + now.Add(-time.Hour).Format(time.RFC3339) + `"`, true},
 		{"the time now", `"expiresAt":"` + now.Format(time.RFC3339) + `"`, true},
 		{"367 days ahead", `"expiresAt":"` + now.Add(367*24*time.Hour).Format(time.RFC3339) + `"`, true},
+		{"input text", `"expiresAt":"` + expiryCanary + `"`, true},
 		{"an empty string", `"expiresAt":""`, true},
 		{"a number", `"expiresAt":` + strconv.FormatInt(now.Add(time.Hour).Unix(), 10), false},
 		{"year 10000", `"expiresAt":"10000-01-01T00:00:00Z"`, true},
@@ -93,11 +99,13 @@ func TestCreateGrantRejectsHostileExpiry(t *testing.T) {
 			before := grantTotal(t, f)
 
 			entriesBefore := len(grantServerEntries(t, f))
-			var answer apiError
+			var body json.RawMessage
 			f.asSessionCookie(t, cookie, csrf, apiCall{
 				http.MethodPost, "/api/server/grants",
 				`{"subject":"principal:prn-olga","role":"viewer",` + tc.body + `}`, http.StatusBadRequest,
-			}, &answer)
+			}, &body)
+
+			answer := grantExpiryError(t, body)
 
 			want := `invalid grant body: provide {"subject":"principal:<id>|group:<id>#member","role":"..."}`
 			wantCode := ""
@@ -119,6 +127,26 @@ func TestCreateGrantRejectsHostileExpiry(t *testing.T) {
 	}
 }
 
+func grantExpiryError(t *testing.T, body json.RawMessage) apiError {
+	t.Helper()
+
+	var fields map[string]json.RawMessage
+	decodeInto(t, string(body), &fields)
+	for key := range fields {
+		switch key {
+		case "code", "message", "errorCode", "errorArgs":
+		default:
+			t.Fatal("unexpected field in the grant refusal")
+		}
+	}
+	if strings.Contains(string(body), expiryCanary) {
+		t.Fatal("grant refusal includes the expiry input")
+	}
+	var answer apiError
+	decodeInto(t, string(body), &answer)
+	return answer
+}
+
 func checkGrantExpiryRefusalEntry(t *testing.T, f accessFixture, before int) {
 	t.Helper()
 
@@ -127,6 +155,9 @@ func checkGrantExpiryRefusalEntry(t *testing.T, f accessFixture, before int) {
 		t.Fatalf("new installation entries = %d, want one", len(entries)-before)
 	}
 	e := entries[0]
+	if strings.Contains(fmt.Sprintf("%+v", e), expiryCanary) {
+		t.Fatal("audit entry includes the expiry input")
+	}
 	if e.Outcome != audit.OutcomeFailure || e.Namespace != audit.ServerScope || e.Reason != "" ||
 		e.Subject != "ann" || e.Action != string(identity.ActionServerManageAccess) ||
 		e.Object != "grants "+identity.ServerObject().String() || e.ObjectID != "" {
@@ -239,6 +270,7 @@ func TestCreateGrantNormalizesExpiry(t *testing.T) {
 
 // expiryReviewRowDoc is a review row with its end time.
 type expiryReviewRowDoc struct {
+	ExpiresAt        string `json:"expiresAt"`
 	EffectiveUntilMs *int64 `json:"effectiveUntilMs"`
 	GrantID          string `json:"grantID"`
 }
@@ -254,12 +286,12 @@ func TestReviewHistoryEndsAnExpiredGrantAtItsExpiry(t *testing.T) {
 	t.Parallel()
 
 	f := newExpiryFixture(t)
-	expiry := expiryTestNow().Add(time.Hour).Truncate(time.Second)
+	expiry := expiryTestNow().Add(time.Hour + 123*time.Millisecond)
 
 	var created grantExpiryDoc
 	f.as(t, "ann", apiCall{
 		http.MethodPost, "/api/server/namespaces/acme/grants",
-		`{"subject":"principal:prn-olga","role":"viewer","expiresAt":"` + expiry.Format(time.RFC3339) + `"}`,
+		`{"subject":"principal:prn-olga","role":"viewer","expiresAt":"` + expiry.Format(time.RFC3339Nano) + `"}`,
 		http.StatusCreated,
 	}, &created)
 
@@ -286,6 +318,9 @@ func TestReviewHistoryEndsAnExpiredGrantAtItsExpiry(t *testing.T) {
 			continue
 		}
 
+		if row.ExpiresAt != expiry.Format(time.RFC3339Nano) {
+			t.Errorf("history expiresAt = %q, want %s", row.ExpiresAt, expiry.Format(time.RFC3339Nano))
+		}
 		if row.EffectiveUntilMs == nil || *row.EffectiveUntilMs != expiry.UnixMilli() {
 			t.Fatalf("effectiveUntilMs = %v, want %d", row.EffectiveUntilMs, expiry.UnixMilli())
 		}
@@ -294,4 +329,73 @@ func TestReviewHistoryEndsAnExpiredGrantAtItsExpiry(t *testing.T) {
 	}
 
 	t.Fatalf("no history row for grant %s in %d rows", created.ID, len(doc.Grants))
+}
+
+func TestSiteAdministratorCannotGiveGrantExpiryRole(t *testing.T) {
+	t.Parallel()
+
+	f := newExpiryFixture(t)
+	f.seed(t, "site", access.RoleSiteAdministrator, identity.ServerObject())
+	cookie, csrf := f.sessionOf(t, "site", f.sessions.Now())
+	before := grantTotal(t, f)
+	n := len(grantServerEntries(t, f))
+
+	var body json.RawMessage
+	f.asSessionCookie(t, cookie, csrf, apiCall{
+		http.MethodPost, "/api/server/grants",
+		`{"subject":"principal:prn-bob","role":"housekeeping-grant-expiry","expiresAt":"2031-03-05T05:06:07Z"}`,
+		http.StatusForbidden,
+	}, &body)
+	answer := grantExpiryError(t, body)
+	entries := grantServerEntries(t, f)
+	const want = `grant gives more than the granter holds: site does not hold server:expire-grants on "@server"`
+	if answer.Code != http.StatusForbidden || answer.Message != want || answer.ErrorCode != "" ||
+		len(answer.ErrorArgs) != 0 {
+		t.Error("want a refusal for the missing server:expire-grants action")
+	}
+	if grantTotal(t, f) != before {
+		t.Fatal("the refused grant changed the grant count")
+	}
+	if len(entries) <= n {
+		t.Fatal("no audit entry for the refused grant")
+	}
+	checkGrantExpiryDenial(t, entries[:len(entries)-n])
+}
+
+func checkGrantExpiryDenial(t *testing.T, entries []audit.Entry) {
+	t.Helper()
+	const reason = "outside the reach of the caller: server:expire-grants on the installation"
+	// A refused change can also have a failure entry. Count the denial separately.
+	denied, failed := 0, 0
+	for i := range entries {
+		e := &entries[i]
+		checkGrantExpiryActor(t, e)
+		switch e.Outcome {
+		case audit.OutcomeDenied:
+			denied++
+			if e.Object != "@server" || e.Reason != reason+" on POST /api/server/grants" {
+				t.Fatal("wrong object or reason for the grant denial")
+			}
+		case audit.OutcomeFailure:
+			failed++
+			if e.Object != "grants @server principal:prn-bob housekeeping-grant-expiry" || e.Reason != reason {
+				t.Fatal("wrong object or reason for the failed grant change")
+			}
+		case audit.OutcomeSuccess:
+			t.Fatal("success entry for the refused grant")
+		default:
+			t.Fatal("unexpected audit outcome for the refused grant")
+		}
+	}
+	if denied != 1 || failed > 1 {
+		t.Fatalf("got %d denials and %d failed changes, want one denial and at most one failed change", denied, failed)
+	}
+}
+
+func checkGrantExpiryActor(t *testing.T, e *audit.Entry) {
+	t.Helper()
+	if e.Namespace != audit.ServerScope || e.Subject != "site" ||
+		e.Action != string(identity.ActionServerManageAccess) || e.ObjectID != "" {
+		t.Fatal("wrong scope, caller, action or grant ID for the refused grant")
+	}
 }
