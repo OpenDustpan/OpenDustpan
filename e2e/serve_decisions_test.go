@@ -107,7 +107,7 @@ func TestServeDecisions(t *testing.T) {
 				return []string{"serve", "--database", database, "--key-encryption-key-file", keyFile, "--listen", ":0"}
 			},
 			env:  []string{"DUSTPAN_ALLOW_PLAIN_HTTP=yes"},
-			want: `opendustpan: --listen ":0" (DUSTPAN_LISTEN) is not a loopback address and has no TLS`,
+			want: `not a bool value: DUSTPAN_ALLOW_PLAIN_HTTP="yes"`,
 		},
 	}
 
