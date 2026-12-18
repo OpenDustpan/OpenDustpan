@@ -2376,6 +2376,7 @@ func (*pkg/accesstoken.Service).Policy(ctx context.Context) (pkg/accesstoken.Pol
 func (*pkg/accesstoken.Service).Revoke(ctx context.Context, caller pkg/identity.Principal, e pkg/audit.Entry, scope pkg/accesstoken.Scope, id string) error
 func (*pkg/accesstoken.Service).RevokeLostMakers(ctx context.Context, cause pkg/accesstoken.Cause) (pkg/accesstoken.RevokeResult, error)
 func (*pkg/accesstoken.Service).Rotate(ctx context.Context, caller pkg/identity.Principal, e pkg/audit.Entry, in pkg/accesstoken.RotateInput) (pkg/accesstoken.Rotation, pkg/accesstoken.Secret, error)
+func (*pkg/accesstoken.Service).RuleIssueCheck(ctx context.Context, caller pkg/identity.Principal, principalID string) pkg/accesstoken.IssueCheck
 func (*pkg/accesstoken.Service).SetPolicy(ctx context.Context, e pkg/audit.Entry, c pkg/accesstoken.PolicyChange) (pkg/accesstoken.Policy, error)
 func (*pkg/accesstoken.Service).SweepInactive(ctx context.Context, e pkg/audit.Entry) (pkg/accesstoken.SweepResult, error)
 func (*pkg/accesstoken.UnknownKindError).Error() string
@@ -7451,8 +7452,9 @@ type pkg/trustrule.KeyFetcher interface{Keys(ctx context.Context, issuer string,
 type pkg/trustrule.KeySet struct{}
 type pkg/trustrule.KeySource string
 type pkg/trustrule.Rule struct{CreatedAt time.Time; ID pkg/trustrule.ID; Namespace pkg/namespace.Name; Name string; Issuer string; Audience string; Keys pkg/trustrule.KeySource; StaticKeys string; PrincipalID string; CreatedBy string; Conditions []pkg/trustrule.Condition; Revision int64; SpiffeIDPattern string; Bundle string}
-type pkg/trustrule.Store interface{Create(ctx context.Context, r pkg/trustrule.Rule, fence pkg/namespace.Fence, e pkg/audit.Entry) error; Delete(ctx context.Context, ns pkg/namespace.Name, id pkg/trustrule.ID, fence pkg/namespace.Fence, e pkg/audit.Entry) error; Get(ctx context.Context, ns pkg/namespace.Name, id pkg/trustrule.ID) (pkg/trustrule.Rule, error); List(ctx context.Context, ns pkg/namespace.Name) ([]pkg/trustrule.Rule, error); Update(ctx context.Context, ns pkg/namespace.Name, r pkg/trustrule.Rule, fence pkg/namespace.Fence, e pkg/audit.Entry) (pkg/trustrule.Rule, error)}
+type pkg/trustrule.Store interface{Create(ctx context.Context, r pkg/trustrule.Rule, w pkg/trustrule.Write) error; Delete(ctx context.Context, ns pkg/namespace.Name, id pkg/trustrule.ID, fence pkg/namespace.Fence, e pkg/audit.Entry) error; Get(ctx context.Context, ns pkg/namespace.Name, id pkg/trustrule.ID) (pkg/trustrule.Rule, error); List(ctx context.Context, ns pkg/namespace.Name) ([]pkg/trustrule.Rule, error); Update(ctx context.Context, ns pkg/namespace.Name, r pkg/trustrule.Rule, w pkg/trustrule.Write) (pkg/trustrule.Rule, error)}
 type pkg/trustrule.Token struct{Claims map[string]encoding/json.RawMessage; Alg string; Kid string}
+type pkg/trustrule.Write struct{Fence pkg/namespace.Fence; Entry pkg/audit.Entry; Check pkg/accesstoken.IssueCheck}
 type pkg/trustrule/trustruletest.Factory func(t *testing.T) pkg/trustrule/trustruletest.Harness
 type pkg/trustrule/trustruletest.Harness struct{Store pkg/trustrule.Store; Bundles pkg/trustrule.BundleStore; Exchanges pkg/trustrule.ExchangeStore; Namespace func(t *testing.T, name string) pkg/namespace.Fence; Audit func(t *testing.T, ns string) []pkg/audit.Entry; Principal func(t *testing.T, ns pkg/namespace.Name, kind pkg/principal.Kind) string; DeletePrincipal func(t *testing.T, id string); DisablePrincipal func(t *testing.T, id string); Token func(t *testing.T, id string) (pkg/accesstoken.Token, bool)}
 type pkg/unitsettings.CodeLocation struct{Connection string "json:\"connection,omitempty\""; Repository string "json:\"repository,omitempty\""; Ref string "json:\"ref,omitempty\""; Directory string "json:\"directory,omitempty\""}

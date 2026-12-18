@@ -21,9 +21,25 @@ cannot decide whether a later issue can proceed.
    Run it under the installation lock before insertion or replacement.
    Read the installation setting before the lock, as for a member add.
    Read grants, roles, principals and memberships in the transaction without
-   the request cache. Do not change trust rules or grant authorization.
+   the request cache. Do not change grant authorization.
 4. Keep the existing refusal code, object visibility and audit detail.
    Include the group ID. A refused rotation leaves the old token unchanged.
+5. Apply the same check to a trust rule. ADR 70 decision 10 gives the author
+   of a rule an act-as edge, and decision 22 makes "a credential issue to a
+   principal in a protected group" a protected action. A rule gives the
+   tokens of its principal through the exchange. The owner rule of
+   18 Dec 2026 covers every path that gives a credential for a principal,
+   and every issuer, also a holder of `principal:manage-tokens` on the
+   principal alone. This supersedes the earlier text "Do not change trust
+   rules". The reach port of the trust rule service runs the protected group
+   check before the write, on each create and on each update. The trust rule
+   store takes the same check as the token store and runs it in the write
+   transaction: PostgreSQL takes the installation lock that orders the grant
+   and membership writes before the namespace row, and SQLite has one
+   writer. A nil check fails with `ErrInvalid`. The store refuses a
+   namespace principal as a group member, so no API makes this case. A
+   restored backup or a row of another version can, so the check does not
+   rely on that refusal.
 
 ## Risks and checks
 
@@ -33,9 +49,12 @@ cannot decide whether a later issue can proceed.
 | Token service | Check each protected membership | Failed group read, expired grant and late membership |
 | Store | Require the check in both writes | Absent or refused check, then verify both records |
 | HTTP | Keep authorization, fresh sign-in and audit | A grant on the principal alone cannot issue or rotate |
+| Trust rule service | Check before the write, and pass the check to the store | Refusal, failed read and denial from the store check, for create and update |
+| Trust rule store | Require the check in create and update, in the write transaction | Nil or refused check: no rule, no entry, the stored rule unchanged |
 
 ## ADR check
 
-ADR 70 decisions 1, 2, 22 and 32 apply. "A credential issue to a principal
-in a protected group is a protected action." The independent comparison
+ADR 70 decisions 1, 2, 10, 22 and 32 apply. "A credential issue to a
+principal in a protected group is a protected action." Decision 10: "The
+author of a trust rule has an act-as edge." The independent comparison
 refines decision 1 only for this check. Conflict: none.

@@ -345,12 +345,32 @@ func (s *Service) requireReach(ctx context.Context, caller identity.Principal, p
 // principal:manage-tokens on the installation only and does not hold each
 // action of the reach of the principal, with the same error as the create
 // and the rotate paths of a token. A holder of the action on the principal
-// itself is not compared here. Token issue also checks protected groups.
+// itself is not compared to the full reach of the principal.
+//
+// Each caller that is not the bootstrap administrator also needs a reach
+// that covers the reach of each protected group of the principal, as for a
+// token. A path through the principal does not count. This applies to a
+// holder of the action on the principal alone too: the author of a trust
+// rule can act as its principal.
 //
 // The check of the hold on the action stays with the caller: this method
 // compares the reaches alone.
 func (s *Service) CheckReach(ctx context.Context, caller identity.Principal, principalID string) error {
+	if !caller.Admin {
+		if err := s.requireProtectedGroups(ctx, caller, principalID); err != nil {
+			return err
+		}
+	}
+
 	return s.requireReach(ctx, caller, principalID)
+}
+
+// RuleIssueCheck returns the check that a trust rule store runs in the write
+// transaction of a rule for the service principal principalID. It repeats
+// the token decision of mayActFor with the reads of the transaction: the
+// action on the principal, the protected groups and the reach.
+func (s *Service) RuleIssueCheck(ctx context.Context, caller identity.Principal, principalID string) IssueCheck {
+	return s.issueCheckFor(ctx, caller, KindService, principalID)
 }
 
 // missingActions returns the reach of the caller and the actions of the

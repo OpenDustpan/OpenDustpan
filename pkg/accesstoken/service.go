@@ -1143,24 +1143,41 @@ func refuseNamespaceServiceOwner(subject string) error {
 // lock. Defense in depth: the route and mayActFor can both have seen a
 // membership or grant that has since changed.
 func (s *Service) issueCheck(ctx context.Context, caller identity.Principal, scope Scope, tok Token) IssueCheck {
-	// A person covers its own groups. The bootstrap administrator holds
-	// every action and has no principal record to walk.
-	if scope == ScopeOwn || caller.Admin {
-		return func(context.Context, access.ReachReads) error { return nil }
+	// A person covers its own groups.
+	if scope == ScopeOwn {
+		return passIssue
+	}
+
+	return s.issueCheckFor(ctx, caller, tok.Kind, tok.PrincipalID)
+}
+
+// passIssue is the check of an issue that needs no check in the write.
+func passIssue(context.Context, access.ReachReads) error { return nil }
+
+// issueCheckFor is issueCheck for a credential of kind for the principal
+// principalID that another principal issues: a service token or a trust
+// rule.
+func (s *Service) issueCheckFor(
+	ctx context.Context, caller identity.Principal, kind Kind, principalID string,
+) IssueCheck {
+	// The bootstrap administrator holds every action and has no principal
+	// record to walk.
+	if caller.Admin {
+		return passIssue
 	}
 	// Read the setting before the lock, as for a member add. Do not use
 	// pool connections or cached memberships inside the transaction.
 	enabled, err := access.InstallationGrantsReachNamespaces(access.WithoutRequestCache(ctx), s.reach.Settings)
 	return func(ctx context.Context, r access.ReachReads) error {
 		if err != nil {
-			return refuseReach(tok.PrincipalID, err)
+			return refuseReach(principalID, err)
 		}
 		if r == nil {
-			return refuseReach(tok.PrincipalID, access.ErrMissingDependency)
+			return refuseReach(principalID, access.ErrMissingDependency)
 		}
 		w := *s
 		w.principals = r
 		w.authz, w.reach = access.TokenWriteAccess(r, access.FixedSettings(enabled), s.Now)
-		return w.mayActFor(access.WithoutRequestCache(ctx), caller, tok.Kind, tok.PrincipalID)
+		return w.mayActFor(access.WithoutRequestCache(ctx), caller, kind, principalID)
 	}
 }

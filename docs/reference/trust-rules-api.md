@@ -135,6 +135,7 @@ client certificate](#token-exchange-with-a-client-certificate) says.
 | 428 | `request.precondition-required` | The request has no `If-Match`. To get the `ETag`, send `GET .../trust-rules/{rule_id}`. |
 | 400 | `request.if-match-invalid` | `If-Match` is not one revision in quotes. To get the `ETag`, send `GET .../trust-rules/{rule_id}`. |
 | 403 | `trust-rule.principal-refused` | The update points the rule at a principal of another namespace. |
+| 403 | `token.outside-reach` | The reach of the caller does not cover the reach of the principal of the updated rule, or of a protected group of that principal. The server checks each update, as it checks a create. |
 | 412 | `request.precondition-failed` | The rule changed since the read. The server keeps the stored rule. To get the new `ETag`, send `GET .../trust-rules/{rule_id}`. |
 
 ## Trust bundle
@@ -277,6 +278,7 @@ Errors have the body `{"message": "...", "code": 400, "errorCode": "..."}`.
 | 403 | `trust-rule.principal-refused` | The principal is a principal of another namespace. The write names an object outside the namespace of the path. The refusal writes an audit entry. |
 | 401 | | The request has no valid credential. |
 | 403 | `access.denied` | The caller lacks the action of the route, or `principal:manage-tokens` on the principal. To see the rules of the namespace, send `GET .../trust-rules`. |
+| 403 | `token.outside-reach` | The reach of the caller does not cover the reach of the principal, as for a service token. This includes each protected group of the principal. For a group, the server counts only the actions that the caller holds without a path through the principal. This applies also to a holder of `principal:manage-tokens` on the principal. The message names the group and the missing actions. To see the grants, send `GET /api/server/principals/{id}/access-review`. |
 | 403 | `trust-rule.sign-in-required` | The caller used an access token only to change a rule or a bundle. Sign in to the console. |
 | 403 | `mfa.fresh-step-required` | The caller signed in too long ago, or has no console session (for example the bootstrap admin token), to change a rule or a bundle. Sign in to the console again. To see the sign-in window, send `GET /api/dustpan/v1/me/preferences`. |
 | 404 | `namespace.not-found` | The namespace does not exist, or the caller cannot read it. The answer is the same for both. |
@@ -284,8 +286,10 @@ Errors have the body `{"message": "...", "code": 400, "errorCode": "..."}`.
 | 409 | `trust-rule.already-exists` | The namespace has a rule with the name. |
 | 409 | `trust-rule.limit` | The namespace has 100 rules. |
 
-A refused create stores nothing. A create that the server refused because it
-names the caller (a missing action or reach, a principal of another
+A refused create stores nothing. The server checks the reach of the caller
+before the write and again when it stores the rule, so a group membership
+that changes during the request cannot pass the check. A create that the
+server refused because it names the caller (a missing action or reach, a principal of another
 namespace, or no fresh authentication) writes one audit entry with the caller
 and the cause. A create that the server refused because its input is not
 valid writes no audit entry.

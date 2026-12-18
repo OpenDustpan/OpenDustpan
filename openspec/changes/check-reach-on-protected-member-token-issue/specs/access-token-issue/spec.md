@@ -26,3 +26,20 @@ all paths through the recipient from this comparison except for self-issue.
 
 - **WHEN** a protected membership takes effect before the write and the issuer lacks cover
 - **THEN** the server refuses the write and leaves any previous token unchanged
+
+### Requirement: A trust rule write checks the protected groups of its principal
+
+For a create of a trust rule, and for each update of one, the server SHALL
+apply the protected group check of a token issue to the principal of the
+rule, before the write and again in the write transaction. A holder of
+`principal:manage-tokens` on that principal alone SHALL get the check too.
+
+#### Scenario: The author lacks independent cover
+
+- **WHEN** a person who holds `principal:manage-tokens` on the principal alone makes a trust rule for a principal in a protected group
+- **THEN** the server returns 403 with `token.outside-reach`, identifies the group and the missing actions, audits the refusal and stores no rule
+
+#### Scenario: A membership changes during the write
+
+- **WHEN** a protected membership of the principal takes effect after the check before the write and before the store write of a create or an update
+- **THEN** the server refuses the write, stores no rule and keeps the stored rule unchanged

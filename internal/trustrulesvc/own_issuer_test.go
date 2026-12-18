@@ -32,7 +32,7 @@ func ownFixture(t *testing.T, own trustrulesvc.OwnIssuer) fixture {
 	authz := writerGrants()
 	people := fakePrincipals{"prn-worker": principalOf("prn-worker", principal.KindService, "acme")}
 
-	reach := &fakeReach{checked: nil, err: nil}
+	reach := newFakeReach()
 
 	svc, err := trustrulesvc.NewService(trustrulesvc.Config{
 		Store: store, Namespaces: fakeNamespaces{}, Principals: people, Authorizer: authz,

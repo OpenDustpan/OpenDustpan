@@ -3,10 +3,15 @@
 package e2e_test
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"opendustpan.org/opendustpan/e2e"
 )
@@ -40,6 +45,9 @@ func checkProtectedMemberIssue(t *testing.T, env *e2e.Env) {
 	restore := env.EnableFreshAuth(ctx, t)
 	defer restore()
 	madeID := checkInstallationIssue(t, env, issuer.ID, pat, req)
+	// Before the grant below: an act-as edge to the member svc covers the
+	// actions of the group.
+	checkProtectedMemberRule(t, env, issuer.ID, operators)
 	principalCall(ctx, t, env, principalStep{
 		http.MethodPost, "/api/server/principals/" + svc.ID + "/grants",
 		`{"subject":"principal:` + issuer.ID + `","role":"token-manager"}`, http.StatusCreated,
@@ -154,4 +162,81 @@ func checkInstallationIssue(
 		t.Fatalf("administrator issue status = %d, want 201 and a token ID", status)
 	}
 	return made.ID
+}
+
+// checkProtectedMemberRule proves that a holder of principal:manage-tokens
+// on the service principals of a namespace alone cannot make a trust rule
+// for one of them when the principal is in a protected group. A rule gives the tokens of
+// its principal. No API adds a principal of a namespace to a group, so the
+// step plants the row, as a restored backup or a row of another version
+// can hold it.
+func checkProtectedMemberRule(t *testing.T, env *e2e.Env, issuerID, groupID string) {
+	t.Helper()
+	ctx := t.Context()
+	var worker e2ePrincipal
+	principalCall(ctx, t, env, principalStep{
+		http.MethodPost, "/api/server/namespaces/" + e2e.Namespace + "/principals",
+		`{"subject":"ci-protected-rule"}`, http.StatusCreated,
+	}, &worker)
+	// The role admin on the namespace gives principal:manage-tokens on the
+	// principals of the namespace, and nothing on the installation.
+	principalCall(ctx, t, env, principalStep{
+		http.MethodPost, "/api/server/namespaces/" + e2e.Namespace + "/grants",
+		`{"subject":"principal:` + issuerID + `","role":"admin"}`, http.StatusCreated,
+	}, nil)
+	plantGroupMember(t, env, groupID, worker.ID)
+	status, body := env.SessionAPIStatus(ctx, t, issuerID, e2e.SessionRequest{
+		Method: http.MethodPost, Path: trustRulesPath,
+		Body: trustRuleBody("protected", worker.ID, trustRuleSubject),
+	})
+	if status != http.StatusForbidden || !strings.Contains(body, "token.outside-reach") ||
+		!strings.Contains(body, groupID) || !strings.Contains(body, "server:backup") {
+		t.Fatalf("trust rule for a protected member = %d %s, want the group reach refusal", status, body)
+	}
+	status, body = env.FreshAdminAPIStatus(ctx, t, e2e.SessionRequest{
+		Method: http.MethodGet, Path: trustRulesPath, Body: "",
+	})
+	if status != http.StatusOK || strings.Contains(body, worker.ID) {
+		t.Fatalf("rules after the refusal = %d %s, want no rule for %s", status, body, worker.ID)
+	}
+}
+
+// plantGroupMember stores a membership of the principal id in the group
+// with direct SQL on the database of the server.
+func plantGroupMember(t *testing.T, env *e2e.Env, groupID, id string) {
+	t.Helper()
+	ctx, dsn := t.Context(), env.DatabaseURL(t)
+	// A fixed time in the past: the membership is active from then on.
+	const at = int64(1_700_000_000_000)
+	if path, ok := strings.CutPrefix(dsn, "sqlite:"); ok {
+		query := url.Values{}
+		query.Add("_pragma", "busy_timeout(10000)")
+		conn, err := sql.Open("sqlite3", (&url.URL{Scheme: "file", Path: path, RawQuery: query.Encode()}).String())
+		if err != nil {
+			t.Fatalf("open the database: %v", err)
+		}
+		defer func() {
+			if closeErr := conn.Close(); closeErr != nil {
+				t.Errorf("close the database: %v", closeErr)
+			}
+		}()
+		const plant = `INSERT INTO group_members (group_id, principal_id, added_at_ms) VALUES (?, ?, ?)`
+		if _, err = conn.ExecContext(ctx, plant, groupID, id, at); err != nil {
+			t.Fatalf("plant the member %s: %v", id, err)
+		}
+		return
+	}
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatalf("connect to the database: %v", err)
+	}
+	defer func() {
+		if closeErr := conn.Close(context.WithoutCancel(ctx)); closeErr != nil {
+			t.Errorf("close the database: %v", closeErr)
+		}
+	}()
+	const plant = `INSERT INTO group_members (group_id, principal_id, added_at_ms) VALUES ($1, $2, $3)`
+	if _, err = conn.Exec(ctx, plant, groupID, id, at); err != nil {
+		t.Fatalf("plant the member %s: %v", id, err)
+	}
 }

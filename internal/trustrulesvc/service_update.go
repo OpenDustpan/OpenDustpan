@@ -61,7 +61,13 @@ func (s *Service) Update(
 		return trustrule.Rule{}, checkErr
 	}
 
-	updated, err := s.store.Update(ctx, ns, r, n.Fence(), s.updateEntry(e, &stored, &r))
+	check := s.issueCheck(ctx, caller, r.PrincipalID)
+	updated, err := s.store.Update(
+		ctx,
+		ns,
+		r,
+		trustrule.Write{Fence: n.Fence(), Entry: s.updateEntry(e, &stored, &r), Check: check},
+	)
 	if err != nil {
 		return trustrule.Rule{}, fmt.Errorf("update trust rule: %w", err)
 	}

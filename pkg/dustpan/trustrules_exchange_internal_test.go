@@ -27,7 +27,7 @@ type exchangeRuleStore struct {
 	rules []trustrule.Rule
 }
 
-func (s *exchangeRuleStore) Create(context.Context, trustrule.Rule, namespace.Fence, audit.Entry) error {
+func (s *exchangeRuleStore) Create(context.Context, trustrule.Rule, trustrule.Write) error {
 	return trustrule.ErrInvalid
 }
 
@@ -50,7 +50,7 @@ func (s *exchangeRuleStore) Delete(context.Context, namespace.Name, trustrule.ID
 }
 
 func (s *exchangeRuleStore) Update(
-	_ context.Context, _ namespace.Name, _ trustrule.Rule, _ namespace.Fence, _ audit.Entry,
+	_ context.Context, _ namespace.Name, _ trustrule.Rule, _ trustrule.Write,
 ) (trustrule.Rule, error) {
 	return trustrule.Rule{}, trustrule.ErrNotFound
 }

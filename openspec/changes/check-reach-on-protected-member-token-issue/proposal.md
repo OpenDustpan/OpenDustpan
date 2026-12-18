@@ -19,6 +19,16 @@ not use that right to prove cover of the group.
    No token changes. Read `GET /api/server/principals/{id}/access-review`.
 3. The guide explains the check. The end-to-end test uses the installation
    API with a fresh session. A personal access token cannot give a fresh sign-in.
+4. A create or an update of a trust rule runs the same check for the
+   principal of the rule, before the write and in the write transaction.
+   A rule gives the tokens of its principal through the exchange, so a
+   holder on the principal alone must not get them through a rule when the
+   token route refuses them.
+
+Separate fix in this change: the reach comparison of a token issue now
+ignores an expired grant of `principal:manage-tokens` on the principal
+(`tokenHolds`). Before, such a grant still exempted the caller from the
+comparison with the full reach of the principal.
 
 ## What main already does
 
@@ -40,11 +50,21 @@ the existing limit on the objects that the message can show.
 The project owner approved this decision on 13 Nov 2026 ("these are all approved as written"). It binds this change. It is quoted as written.
 
 - **Owner decision, 13 Nov 2026 (queue P18)**, Item 16: "Q2 (g) keep growth and flag each widened edge until a covering person acknowledges or revokes it; Q10 (iii) both: protect such groups and flag."
+- **Owner decision, 18 Dec 2026**: on any path that gives a credential for
+  principal P, the reach of the issuer must cover the reach of each
+  protected group that P belongs to, for every issuer, including a holder
+  of `principal:manage-tokens` on P alone. For this comparison only, the
+  reach of the issuer excludes every path through P. Self-issue applies no
+  exclusion. A failed read of protection refuses. A refusal names the group
+  and the missing actions, and is audited. This covers trust rules and
+  supersedes the earlier design text "Do not change trust rules".
 
 ## ADR check
 
-**ADR 70, decisions 1, 2, 22 and 32.** Decision 22 says "A credential issue
-to a principal in a protected group is a protected action." Decision 1
+**ADR 70, decisions 1, 2, 10, 22 and 32.** Decision 22 says "A credential issue
+to a principal in a protected group is a protected action." Decision 10
+says "The author of a trust rule has an act-as edge", so a trust rule
+write is a credential issue to its principal. Decision 1
 defines reach. Decision 2 limits the installation right. The row for
 ADR 67 decision 3 in decision 32 exempts a principal grant from that
 full comparison. It does not exempt the protected groups of the recipient.

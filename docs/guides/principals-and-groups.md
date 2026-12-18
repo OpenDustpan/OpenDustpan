@@ -410,10 +410,12 @@ API. Change the membership in the directory.
 
 ### Service tokens for group members
 
-When you make or rotate a service token, your reach must cover each
-protected group of the service principal. This rule also applies if you
-hold `principal:manage-tokens` on that principal. The server checks active
-memberships again when it stores the token.
+When you make or rotate a service token, or make or change a trust rule
+for a service principal, your reach must cover each protected group of the
+service principal. A trust rule gives the tokens of its principal, so the
+server checks it as a token. This rule also applies if you hold
+`principal:manage-tokens` on that principal. The server checks active
+memberships again when it stores the token or the rule.
 
 For example, a service principal gets `installation-operator` from a
 protected group. A token manager cannot use the grants of that principal
@@ -422,8 +424,9 @@ gives the manager those actions directly.
 
 If you lack an action, the server returns `403` with `token.outside-reach`.
 The message names the group, the principal and the missing actions on
-objects that you can read. The server stores no token. A refused rotation
-leaves the old token unchanged. Use
+objects that you can read. The server stores no token and no rule. A
+refused rotation leaves the old token unchanged, and a refused update leaves
+the stored rule unchanged. Use
 `GET /api/server/principals/{id}/access-review` to check the grants.
 
 ## The mass removal alert
