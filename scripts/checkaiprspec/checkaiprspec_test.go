@@ -914,3 +914,33 @@ func TestDeclarationPeriod(t *testing.T) {
 		})
 	}
 }
+
+func TestMaintenanceEvidence(t *testing.T) {
+	t.Parallel()
+	const evidence = "Failure: ECR rejected the pull.\nFix: Use the mirror.\nCheck: docker pull returned the pinned digest.\n"
+	const header = "Exemption: ci\n"
+	proposals := map[string]string{"blocked": notReadyProposal()}
+	for _, category := range []string{"bug-fix", "flaky-test", "test-fake", "test-fixture", "tooling", "ci", "lint", "behavior-preserving-refactor"} {
+		body := "Exemption: " + category + "\n" + evidence
+		out, err := runCheck(t, proposals, nil, strings.ReplaceAll(body, "\n", "\r\n"), "codex@openai.com\n")
+		if err != nil {
+			t.Errorf("%s refused: %v: %s", category, err, out)
+		}
+	}
+	for name, body := range map[string]string{
+		"feature":          "Exemption: feature\n" + evidence,
+		"missing category": evidence,
+		"duplicate":        header + header + evidence,
+		"no failure":       header + "Fix: mirror\nCheck: passed\n",
+		"no fix":           header + "Failure: outage\nCheck: passed\n",
+		"empty check":      header + "Failure: outage\nFix: mirror\nCheck:  <!-- todo -->\n",
+		"hidden":           "<!--\n" + header + evidence + "-->\n",
+		"example":          "  ~~~text\n" + header + evidence + "  ~~~\n",
+		"open questions":   header + evidence + "Change: openspec/changes/blocked\n",
+		"missing proposal": header + evidence + "Change: openspec/changes/missing\n",
+	} {
+		if out, err := runCheck(t, proposals, nil, "Tool: Codex\n"+body, ""); err == nil {
+			t.Errorf("%s passed: %s", name, out)
+		}
+	}
+}

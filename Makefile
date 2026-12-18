@@ -308,7 +308,7 @@ release-verify: ## Check the archives and SHA256SUMS of one version: VERSION=vX.
 # word and cannot escape into the command. The empty check and the two reads
 # use "$$VAR", which the shell expands; no value is pasted into the command.
 export PR_BODY_FILE PR_COMMITS_FILE
-ai-pr-spec-check: ## Fail an AI-authored pull request that names no spec-ready OpenSpec change (needs PR_BODY_FILE and PR_COMMITS_FILE).
+ai-pr-spec-check: ## Check the OpenSpec link or maintenance evidence of an AI-authored pull request (needs PR_BODY_FILE and PR_COMMITS_FILE).
 	@if [ -z "$$PR_BODY_FILE" ] || [ -z "$$PR_COMMITS_FILE" ]; then echo "usage: make ai-pr-spec-check PR_BODY_FILE=<body-file> PR_COMMITS_FILE=<commits-file>" >&2; exit 1; fi
 	bash scripts/check-ai-pr-spec.sh "$$PR_BODY_FILE" "$$PR_COMMITS_FILE"
 
