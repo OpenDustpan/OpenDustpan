@@ -1916,7 +1916,8 @@ const attemptClaimTrips = 23
 // model gives a table.
 //
 // The fixed part also holds agentConnectionTablesTrips, the measured change
-// for the seven tables of the agent connection together.
+// for the seven tables of the agent connection together. The separate
+// agentProbeTableTrips correction covers the probe table.
 //
 // The fixed part also holds redactionTablesTrips, the measured change for the
 // tables redactions and redaction_targets together.
@@ -1946,7 +1947,8 @@ func restoreModel() costModel {
 			breakGlassFloorTrips + breakGlassPasswordTrips + serverAuditLockTrips + checkpointSupersedesTrips +
 			droppedRunnerCredentialTrips + proxyRuleSetTrips + poolProxySettingsTrips + sharingRuleTrips + trustBundleTrips +
 			updateLeaseExpireTrips + swappedSettingTrips + settingChangeEntryTrips - eventReceiptTrips - profileOpenSessionTrips +
-			firstAdministratorTrips + claimTableTrips + claimTouchRestoreTrips + housekeepingSeedTrips + inheritedLockBatchTrips + agentConnectionTablesTrips +
+			firstAdministratorTrips + claimTableTrips + claimTouchRestoreTrips + housekeepingSeedTrips +
+			inheritedLockBatchTrips + agentConnectionTablesTrips - agentProbeTableTrips +
 			redactionTablesTrips + stagedAgentRecordCheckTrips + replaySearchPathTrips +
 			stagedAuditChainTrips +
 			totpStripClassTrips + mfaFactorStepTrips - mfaEmptiedTableTrips - sessionKeyTableTrips,
@@ -2289,6 +2291,12 @@ const poolProxySettingsTrips = -2
 // the model gave 1870. A backup matched the model at 932 round trips. No run
 // measured one table alone, so the constant holds only the sum.
 const agentConnectionTablesTrips = -13
+
+// agentProbeTableTrips removes the extra trip that perOther counts for
+// agent_probes. The portable export reads its columns once. The restore
+// leaves the table empty, so the swap neither deletes nor copies its rows.
+// A failed swap does not repeat the column check.
+const agentProbeTableTrips = 1
 
 // redactionTablesTrips is the change in the fixed part for the tables
 // redactions and redaction_targets, which are in Tables. The model gave 1744
