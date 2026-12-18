@@ -33,7 +33,9 @@ No ADR or RFC speaks about the tests of the swap lock. The change keeps the rule
 
 ## Open questions
 
-none. Questions that were considered:
+none
+
+Questions that were considered:
 
 - Is 5 s a new wall-clock bound? No. The server counts only the time that the read waits for a lock. A queued read waits until the long read ends, which the test holds open, so it fails at any value.
 - Does the session setting leak into other tests? No. The connection closes after the read, and the pool does not use it again.
