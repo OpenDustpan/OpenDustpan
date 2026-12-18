@@ -817,6 +817,7 @@ pkg/runner: Executor is not reachable
 pkg/runner: Handoff is not reachable
 pkg/runner: HandoffReason is not reachable
 pkg/runner: HandoffRefusal is not reachable
+pkg/runner: HandoffTokenChecker is not reachable
 pkg/runner: KubernetesJob is not reachable
 pkg/runner: Limits is not reachable
 pkg/runner: MemberLister is not reachable

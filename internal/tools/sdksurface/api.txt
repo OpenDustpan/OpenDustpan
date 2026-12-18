@@ -6860,6 +6860,7 @@ type pkg/runner.Handoff string
 type pkg/runner.HandoffReason string
 type pkg/runner.HandoffRefusal struct{Reason pkg/runner.HandoffReason; Runner string; Verified bool}
 type pkg/runner.HandoffToken struct{SHA256 string; Kind pkg/runner.SessionKind; Operation string; Token int64; Runner string; IssuedAt time.Time; ExpiresAt time.Time; UsedAt time.Time}
+type pkg/runner.HandoffTokenChecker interface{CheckHandoffToken(ctx context.Context, sha256 string, kind pkg/runner.SessionKind, now time.Time) error}
 type pkg/runner.Isolation string
 type pkg/runner.JoinAudit func(j *pkg/runner.Joined) []pkg/audit.Entry
 type pkg/runner.JoinRequest struct{Token string; Name string; Kind pkg/runner.Kind; Isolation pkg/runner.Isolation; Labels map[string]string; Release pkg/runner.Release; Key pkg/runner.Key; Proof []byte}
