@@ -64,6 +64,10 @@ type signInPathStart struct {
 	reader localuser.SignInPathReader
 	// audit is the audit store of the installation scope, or nil.
 	audit audit.ServerStore
+	// api is true when the process runs the api component. Only that
+	// component serves the console sign-in and reads the identity providers
+	// of the configuration, so only its start checks the rule.
+	api bool
 }
 
 // newSignInPathStart returns the start check of the rule of a sign-in path
@@ -82,7 +86,10 @@ func newSignInPathStart(cfg *settings) signInPathStart {
 
 	static, _ := staticSignInValue(cfg)
 
-	return signInPathStart{path: signInPathOf(cfg), static: static, reader: reader, audit: server}
+	return signInPathStart{
+		path: signInPathOf(cfg), static: static, reader: reader, audit: server,
+		api: cfg.components.Has(ComponentAPI),
+	}
 }
 
 // refuseSignInLockout refuses the start when the static layer sets the
@@ -97,7 +104,9 @@ func newSignInPathStart(cfg *settings) signInPathStart {
 // This check stays so that a change of the configuration cannot start the
 // server in that state. It does not rely on those checks.
 func (s *Server) refuseSignInLockout(ctx context.Context) error {
-	if !s.signInPath.path.StaticOff() {
+	// A process with no api component serves no sign-in and reads no
+	// identity provider of the configuration.
+	if !s.signInPath.api || !s.signInPath.path.StaticOff() {
 		return nil
 	}
 

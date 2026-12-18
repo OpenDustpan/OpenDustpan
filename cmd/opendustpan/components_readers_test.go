@@ -126,6 +126,10 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 		"identityProviders":     "api",
 		"newProviderAdmin":      "api",
 		"staticSignInProviders": "api",
+		// The rule of a sign-in path applies to the changes of the API, to
+		// the restore of the installation API and to the start of a process
+		// with the api component.
+		"signInPathOf": "api",
 	},
 	"ldapProviders": {
 		"bindingOf":         "api",
@@ -134,6 +138,10 @@ var readerComponent = map[string]map[string]string{ //nolint:gochecknoglobals //
 		"ldapIDs":           "api",
 		"newProviderAdmin":  "api",
 		"passwordProviders": "api",
+		// The rule of a sign-in path applies to the changes of the API, to
+		// the restore of the installation API and to the start of a process
+		// with the api component.
+		"signInPathOf": "api",
 	},
 	// The cache wraps the blob store that the purge of deleted objects also uses.
 	"blobCacheBytes":              {"wrapBlobCache": "all"},

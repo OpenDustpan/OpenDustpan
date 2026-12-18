@@ -91,6 +91,7 @@ func TestRefuseSignInLockout(t *testing.T) {
 
 			srv := signInStartServer(signInPathStart{
 				path: tc.path, static: static, reader: tc.reader, audit: recordingServerAudit{entries: &entries},
+				api: true,
 			})
 
 			err := srv.refuseSignInLockout(t.Context())
@@ -110,6 +111,23 @@ func TestRefuseSignInLockout(t *testing.T) {
 	}
 }
 
+// TestRefuseSignInLockoutOnlyWithTheAPIComponent proves that a process with
+// no api component starts: it serves no sign-in and reads no identity
+// provider of the configuration.
+func TestRefuseSignInLockoutOnlyWithTheAPIComponent(t *testing.T) {
+	t.Parallel()
+
+	off := "false"
+	srv := signInStartServer(signInPathStart{
+		path: localuser.NewSignInPath(false, &off), static: setting.StaticValue{Source: "", Value: "", By: ""},
+		reader: startReader{count: 0, err: nil}, audit: nil, api: false,
+	})
+
+	if err := srv.refuseSignInLockout(t.Context()); err != nil {
+		t.Fatalf("refuseSignInLockout of a worker-only process = %v, want nil", err)
+	}
+}
+
 // TestRefuseSignInLockoutDoesNotDependOnTheRecord proves that a start with no
 // audit store, or with an append that fails, is still refused.
 func TestRefuseSignInLockoutDoesNotDependOnTheRecord(t *testing.T) {
@@ -120,7 +138,7 @@ func TestRefuseSignInLockoutDoesNotDependOnTheRecord(t *testing.T) {
 	for _, store := range []audit.ServerStore{nil, failingServerAudit{}} {
 		srv := signInStartServer(signInPathStart{
 			path: localuser.NewSignInPath(false, &off), static: setting.StaticValue{Source: "", Value: "", By: ""},
-			reader: startReader{count: 0, err: nil}, audit: store,
+			reader: startReader{count: 0, err: nil}, audit: store, api: true,
 		})
 
 		if err := srv.refuseSignInLockout(t.Context()); !errors.Is(err, errSignInPathStart) {

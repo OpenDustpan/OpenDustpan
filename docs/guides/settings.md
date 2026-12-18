@@ -118,7 +118,8 @@ configuration file) sets the key to `"false"` and the installation has no
 identity provider. The start error names the key. Add an identity provider
 to the configuration, or delete the static value, then start the server
 again. The server writes an audit entry with the outcome `denied` for the
-refused start.
+refused start. A process that runs only the worker component serves no
+sign-in, so its start does not check the key.
 
 ## Refusals
 

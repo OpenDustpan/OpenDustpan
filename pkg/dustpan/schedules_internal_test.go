@@ -215,7 +215,7 @@ func testServer(durableStore DurableStore, owner string) *Server {
 		},
 		signInPath: signInPathStart{
 			path: localuser.SignInPath{}, static: setting.StaticValue{Source: "", Value: "", By: ""}, reader: nil,
-			audit: nil,
+			audit: nil, api: false,
 		},
 	}
 }
