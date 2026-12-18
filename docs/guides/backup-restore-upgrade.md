@@ -353,6 +353,37 @@ On SQLite the staging area is a file next to the database file, named
 `<database>.stage-rst-<id>-<n>`. A blob that the restore copies goes first to
 a temporary key under `restore-tmp/` in the live blob store.
 
+On PostgreSQL each lock request to drop an old schema waits up to five
+seconds. If a lock blocks the drop for longer, the worker releases its claim
+and waits before it tries cleanup again. The restore stays in `applying`
+after the swap. A lock timeout is not a failed try, and the worker does not
+repeat the swap.
+
+The cleanup waits 10 times at most. The `cleanup` object of
+`GET /api/dustpan/v1/restores/{id}` shows the count in `deferrals`, the limit
+in `limit` and the reason of the last wait in `lastWait`. The audit log gets
+one entry at the first wait and one entry at the tenth. At the tenth wait the
+restore ends `failed` with the error `restore cleanup stopped after 10 waits
+for a lock on the old data`. The swap stays: the restored data is live. The
+old data stays in the schema `restore_prev_<id>` until the cleanup of a later
+restore drops it.
+
+To find the session that holds the lock, run this query on the database as a
+role that can read `pg_stat_activity`:
+
+```sql
+SELECT a.pid, a.usename, a.application_name, a.state, a.xact_start, a.query
+FROM pg_locks l
+JOIN pg_class c ON c.oid = l.relation
+JOIN pg_namespace n ON n.oid = c.relnamespace
+JOIN pg_stat_activity a ON a.pid = l.pid
+WHERE n.nspname LIKE 'restore\_prev\_%' AND l.granted;
+```
+
+End the transaction in that client, or end the session with
+`SELECT pg_terminate_backend(<pid>);`. Before the tenth wait, the next try
+of the cleanup then drops the old data.
+
 The last steps of a restore drop its staging areas and delete its temporary
 keys. A restore that fails drops them too. A restore that stopped with no end
 can leave them: the next restore drops them. A restore that you cancel counts

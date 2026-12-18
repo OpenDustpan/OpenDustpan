@@ -680,3 +680,50 @@ func TestCheckSandboxSpecRefuses(t *testing.T) {
 		})
 	}
 }
+
+// TestHelpRequested checks which command lines ask for the usage text.
+func TestHelpRequested(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		argv []string
+		want bool
+	}{
+		{"--help", []string{"dustpan-launcher", "--help"}, true},
+		{"-h", []string{"dustpan-launcher", "-h"}, true},
+		{"run --help", []string{"dustpan-launcher", "run", "--help"}, true},
+		{"copy -h", []string{"dustpan-launcher", "copy", "-h"}, true},
+		{"no argument", []string{"dustpan-launcher"}, false},
+		{"help as a flag value", []string{"dustpan-launcher", "run", "--server", "--help"}, false},
+		{"too many arguments", []string{"dustpan-launcher", "run", "--help", "x"}, false},
+		{"another mode", []string{"dustpan-launcher", "step-child", "--help"}, false},
+		{"the OpenTofu helper", []string{"/x/" + launcher.HelperOpenTofu, "--help"}, false},
+		{"the git helper", []string{"/x/" + launcher.HelperGit, "-h"}, false},
+		{"the step child", []string{"/x/" + launcher.StepChild, "--help"}, false},
+	}
+
+	for _, tt := range tests {
+		if got := launcher.HelpRequested(tt.argv); got != tt.want {
+			t.Errorf("%s: HelpRequested(%q) = %t, want %t", tt.name, tt.argv, got, tt.want)
+		}
+	}
+}
+
+// TestUsageNamesEachFlagAndDefault checks that the usage text names each flag
+// that Parse accepts, and the defaults of the directories.
+func TestUsageNamesEachFlagAndDefault(t *testing.T) {
+	t.Parallel()
+
+	text := launcher.Usage()
+
+	for _, want := range []string{
+		"--server", "--handoff", "--coordinator", "--ca-file", "--token-file", "--work-dir", "--secrets-dir",
+		"--dest", "--step-uid", "--step-gid", "--allow-tls12", "--tls12-destinations",
+		launcher.DefaultWorkDir, launcher.DefaultSecretsDir,
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the usage text does not name %q", want)
+		}
+	}
+}

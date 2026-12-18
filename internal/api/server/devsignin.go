@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 
+	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -144,6 +145,7 @@ func (h *Handler) devCodeSignIn(w http.ResponseWriter, r *http.Request, _ identi
 	}
 
 	http.SetCookie(w, sessionCookie(secret.Reveal(), h.sessionLength(ctx, sess)))
+	h.setAccessCookie(ctx, w, &sess, sessionauth.SignInNoStep)
 	w.WriteHeader(http.StatusNoContent)
 }
 

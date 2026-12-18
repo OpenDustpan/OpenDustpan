@@ -390,3 +390,49 @@ func wantErr(t *testing.T, what string, err, want error) {
 		t.Errorf("%s: %v, want %v", what, err, want)
 	}
 }
+
+// fakeLimits is a trigger.LimitReader that gives usage, or err. It counts its
+// calls and keeps the last units that it read.
+type fakeLimits struct {
+	mu     sync.Mutex
+	usage  trigger.LimitUsage
+	err    error
+	calls  int
+	unit   graph.Unit
+	source graph.Unit
+}
+
+// newLimits returns a fakeLimits with the default limits and no saved rows.
+func newLimits() *fakeLimits {
+	return &fakeLimits{
+		mu:     sync.Mutex{},
+		usage:  trigger.LimitUsage{UnitLimit: 20, UnitCount: 0, SourceLimit: 50, SourceCount: 0},
+		err:    nil,
+		calls:  0,
+		unit:   graph.Unit{Namespace: "", Tool: "", ID: ""},
+		source: graph.Unit{Namespace: "", Tool: "", ID: ""},
+	}
+}
+
+// LimitUsage implements trigger.LimitReader.
+func (l *fakeLimits) LimitUsage(_ context.Context, unit, source graph.Unit) (trigger.LimitUsage, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.calls++
+	l.unit, l.source = unit, source
+
+	if l.err != nil {
+		return trigger.LimitUsage{}, l.err
+	}
+
+	return l.usage, nil
+}
+
+// set makes each later read give usage and err.
+func (l *fakeLimits) set(usage trigger.LimitUsage, err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.usage, l.err = usage, err
+}

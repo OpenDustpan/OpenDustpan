@@ -44,10 +44,15 @@ type addressCall struct {
 
 // memStore is registry.Store and registry.KeyStore in memory.
 type memStore struct {
-	mu       sync.Mutex
-	releases map[string]registry.Release
-	keys     map[namespace.Name][]registry.KeyRecord
-	audits   []audit.Entry
+	flagged map[string][]string
+	// flagsErr, when it is not nil, is the answer of each ProviderFileFlags call.
+	flagsErr error
+	// beforeFlag runs at the start of FlagProviderFile when it is not nil.
+	beforeFlag func()
+	mu         sync.Mutex
+	releases   map[string]registry.Release
+	keys       map[namespace.Name][]registry.KeyRecord
+	audits     []audit.Entry
 	// addressCalls records each Addresses call, oldest first.
 	addressCalls []addressCall
 	// beforeCommit, when it is not nil, runs at the start of Publish, before the
@@ -61,6 +66,7 @@ type memStore struct {
 
 func newMemStore() *memStore {
 	return &memStore{
+		flagged: map[string][]string{}, flagsErr: nil, beforeFlag: nil,
 		mu: sync.Mutex{}, releases: map[string]registry.Release{}, keys: map[namespace.Name][]registry.KeyRecord{},
 		audits: nil, addressCalls: nil, beforeCommit: nil, publishErr: nil,
 	}
@@ -655,4 +661,77 @@ func (m *memStore) Move(
 	m.releases[k] = rel
 	m.audits = append(m.audits, updated)
 	return nil
+}
+
+func (m *memStore) FlagProviderFile(
+	ctx context.Context,
+	ref registry.FileRef,
+	fence namespace.Fence,
+	e audit.Entry,
+) error {
+	addr, version, sum := ref.Address, ref.Version, ref.SHA256
+	m.mu.Lock()
+	hook := m.beforeFlag
+	m.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	// A SQL store fails a write on a canceled context. The fake does the same,
+	// so that a test sees a flag write that uses the request context.
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("flag the provider file: %w", err)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if fence.Namespace != addr.Namespace {
+		return namespace.ErrFenced
+	}
+	if e.Namespace != fence.Namespace || e.Validate() != nil {
+		return audit.ErrInvalidEntry
+	}
+	k := relKey(addr, version)
+	rel, ok := m.releases[k]
+	if !ok || !slices.Contains(rel.FileHashes(), sum) {
+		return registry.ErrNotFound
+	}
+	if slices.Contains(m.flagged[k], sum) {
+		return nil
+	}
+	m.flagged[k] = append(m.flagged[k], sum)
+	m.audits = append(m.audits, e)
+	return nil
+}
+
+func (m *memStore) ProviderFileFlags(_ context.Context, addr registry.Address, version string) ([]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.flagsErr != nil {
+		return nil, m.flagsErr
+	}
+	k := relKey(addr, version)
+	if _, ok := m.releases[k]; !ok {
+		return nil, registry.ErrNotFound
+	}
+	return slices.Clone(m.flagged[k]), nil
+}
+
+func (m *memStore) ListUnflagged(ctx context.Context, addr registry.Address) ([]registry.Release, error) {
+	rows, err := m.List(ctx, addr)
+	if err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.DeleteFunc(rows, func(rel registry.Release) bool {
+		version := rel.Version
+		return len(m.flagged[relKey(addr, version)]) > 0
+	}), nil
+}
+
+// clearFlags removes every file flag, so that a test can run the integrity
+// check of a damaged file again.
+func (m *memStore) clearFlags() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.flagged = map[string][]string{}
 }

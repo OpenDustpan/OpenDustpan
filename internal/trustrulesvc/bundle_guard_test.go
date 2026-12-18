@@ -74,7 +74,7 @@ func guardFixture(t *testing.T, bundles *guardBundleStore) *trustrulesvc.Service
 	t.Helper()
 
 	authz := writerGrants()
-	reach := &fakeReach{checked: nil, err: nil}
+	reach := newFakeReach()
 	people := fakePrincipals{"prn-worker": principalOf("prn-worker", principal.KindService, "acme")}
 
 	svc, err := trustrulesvc.NewService(trustrulesvc.Config{

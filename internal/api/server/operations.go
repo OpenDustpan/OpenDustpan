@@ -159,7 +159,7 @@ var allLabels = joinLabels()
 // storeCheckOperationLabels, of the local user routes, of the passkey routes,
 // of the break-glass routes, of the first administrator routes, of the backup
 // and restore routes, of the maintenance routes, of the directory sign-in
-// routes and of the model connection routes.
+// routes, of the model connection routes and of the session key routes.
 func joinLabels() map[string]apidesc.Label {
 	labels := maps.Clone(operationLabels)
 	maps.Copy(labels, gitHostOperationLabels)
@@ -176,6 +176,7 @@ func joinLabels() map[string]apidesc.Label {
 	maps.Copy(labels, directorySignInOperationLabels())
 	maps.Copy(labels, proxyRuleOperationLabels())
 	maps.Copy(labels, agentOperationLabels())
+	maps.Copy(labels, sessionKeyOperationLabels())
 
 	return labels
 }

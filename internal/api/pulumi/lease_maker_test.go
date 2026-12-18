@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
+	"opendustpan.org/opendustpan/pkg/accesstoken/accesstokentest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -89,8 +90,15 @@ func seedMakerToken(t *testing.T, st *sqlite.Store) {
 	}
 	digest := sha256.Sum256([]byte(makerToken))
 
-	if err := st.CreateToken(ctx, tok, digest, storetest.ServerChange(at, "token:"+makerToken)); err != nil {
-		t.Fatalf("create token: %v", err)
+	createErr := st.CreateToken(
+		ctx,
+		tok,
+		digest,
+		storetest.ServerChange(at, "token:"+makerToken),
+		accesstokentest.AllowFixture,
+	)
+	if createErr != nil {
+		t.Fatalf("create token: %v", createErr)
 	}
 }
 

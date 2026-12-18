@@ -85,6 +85,9 @@ func restoreRecord(row db.GetRestoreRow) (backup.RestoreRecord, error) {
 		StartedAtMs: row.StartedAtMs,
 		EndedAtMs:   codec.OptionalMillis(endedAt),
 		DevReport:   row.DevReport,
+		CleanupWait: row.CleanupWait,
+		// The column is an integer, so the value fits in int64.
+		CleanupDeferrals: int64(row.CleanupDeferrals),
 	})
 }
 
@@ -205,9 +208,16 @@ func (s *Store) swapLockedTx(
 		return fmt.Errorf("apply staging schema %q over %q: %w", plan.staging, live, backup.ErrCorrupt)
 	}
 
+	// Only a fenced restore has a durable holder. The two direct staging
+	// methods have no holder and keep their previous logging behavior.
+	var logger *slog.Logger
+	if plan.before != nil {
+		logger = s.logger
+	}
+
 	// The swap lock comes before the swap touches a live table, so that no
 	// snapshot read overlaps the swap.
-	if err := lockSwap(ctx, tx, live); err != nil {
+	if err := lockSwap(ctx, tx, live, logger); err != nil {
 		return err
 	}
 

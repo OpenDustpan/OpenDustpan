@@ -30,7 +30,8 @@ const haReportDirMode = 0o750
 // versions of the matrix, on PostgreSQL only, and it needs E2E_INSTANCES above
 // 1 (make e2e-ha). With one instance it skips.
 //
-// The steps run in order on one cluster per pair: alternation, a kill during
+// The steps run in order on one cluster per pair: alternation, the session
+// key ring that each instance reads, a kill during
 // work, a kill during a backup, a kill during a restore, a rolling deploy, the
 // job schedules, the prune of the decision records, a database outage and a
 // missing worker. The step for a missing worker runs last, because it
@@ -111,6 +112,7 @@ func runHighAvailability(t *testing.T, pair backupPair, store e2e.Store) {
 	t.Logf("pulumi %s with tofu %s on %d instances", pair.pulumi.Version, pair.tofu.Version, cluster.Size())
 
 	t.Run("1 alternation", func(t *testing.T) { haAlternation(t, env, pair) })
+	t.Run("1a session keys", func(t *testing.T) { haSessionKeys(t, env) })
 	t.Run("2 kill during work", func(t *testing.T) { haKillDuringWork(t, env, pair) })
 	t.Run("3 kill during backup", func(t *testing.T) { haKillDuringBackup(t, env, nil) })
 

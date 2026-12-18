@@ -178,7 +178,9 @@ func (s *Store) queryUnitPage(ctx context.Context, tx *sql.Tx, q inventory.UnitQ
 		byUnit[page[i].UnitID] = map[string]string{}
 	}
 
-	labels, err := s.queries.WithTx(tx).ListInventoryLabelsOfUnits(ctx, ids)
+	labels, err := s.queries.WithTx(tx).ListInventoryLabelsOfUnits(ctx, db.ListInventoryLabelsOfUnitsParams{
+		Namespace: q.Namespace.String(), UnitIds: ids,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("select inventory page labels: %w", err)
 	}
@@ -251,8 +253,11 @@ func unitPageQuery(q inventory.UnitQuery) (string, []any) {
 	}
 
 	for _, l := range labels {
+		// Defense in depth: the first label and the returned labels are scoped
+		// separately. A damaged row must not satisfy a later filter by unit ID alone.
 		b.WriteString(` AND EXISTS (SELECT 1 FROM inventory_labels AS lb
-    WHERE lb.unit_id = i.unit_id AND lb.label_key = ? AND lb.label_value = ?)`)
+    WHERE lb.unit_id = i.unit_id AND lb.namespace = i.namespace
+      AND lb.label_key = ? AND lb.label_value = ?)`)
 
 		args = append(args, l.Key, l.Value)
 	}

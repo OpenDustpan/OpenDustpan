@@ -27,3 +27,11 @@
 
 - [x] 3.6 Enforce both live installation limits at save in the namespace transaction. TestTriggerCaps exercises the 21st trigger, live changes, replacement above lowered limits and a loop on PUT. See docs/guides/trigger-limits.md.
 - [ ] 3.7 Add the depth example to the guide when the upstream trigger start carries depth. No depth guard ships with the save limits.
+
+## 4. A check of the limits in each layer
+
+- [x] 4.1 Add the port `trigger.LimitReader` and the shared rule `trigger.CheckLimits`. Both SQL adapters serve the port with the queries that the write transaction reads (`triggerstore.ReadUsage`). Check: the `limits:` cases of `pkg/trigger/triggertest` pass on the memory reference, SQLite and PostgreSQL.
+- [x] 4.2 Check the limits in the manager before the write. A failed read refuses the save. Check: `TestManagerRefusesSaveAboveLimit` and `TestManagerLimitReadFailsClosed` fail when the check is removed.
+- [x] 4.3 Check the limits in the HTTP adapter before it calls the manager, with the same answer and the same one audit entry. The adapter counts the followers of a source only for a caller that can read the source. Check: `TestHandlerRefusesSaveAboveLimit`, `TestHandlerLimitReadFailsClosed` and `TestHandlerCountsNoUnreadableSource` fail when the check is removed; `TestManagerLimitRefusalAuditedOnce` sees one entry.
+- [x] 4.4 Keep the check of the store in the fenced write transaction. It decides when two saves run at the same time. Check: the store cases and `TestApplyPutFailsClosedOnLimitReadErrors` fail when the check is removed.
+- [x] 4.5 Not applicable: the answers that a user sees do not change, so `docs/guides/trigger-limits.md` does not change.

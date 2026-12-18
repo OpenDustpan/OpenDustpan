@@ -709,3 +709,13 @@ func runPlanCommitRefusal(t *testing.T, b backend) {
 		t.Fatalf("session refusal entries = %d, want 2 on plan commit", n)
 	}
 }
+
+// CheckHandoffToken passes the check to the wrapped store.
+func (f failingSessions) CheckHandoffToken(
+	ctx context.Context,
+	sum string,
+	kind runner.SessionKind,
+	now time.Time,
+) error {
+	return forwardHandoffCheck(ctx, f.SessionStore, sum, kind, now)
+}

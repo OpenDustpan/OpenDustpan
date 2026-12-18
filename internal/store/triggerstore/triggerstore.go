@@ -392,9 +392,7 @@ type Tx interface {
 // PutTx reads trigger counts and limits under the same namespace fence as the save.
 type PutTx interface {
 	Tx
-	Limits(ctx context.Context) (map[string]string, error)
-	CountUnit(ctx context.Context, unit graph.Unit) (int64, error)
-	CountFollowers(ctx context.Context, source graph.Unit) (int64, error)
+	LimitTx
 }
 
 // ApplyPut writes t in tx, stamped with at. It refuses a replace that changes

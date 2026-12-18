@@ -55,6 +55,7 @@ func TestNewServerExtrasWithoutAccessRefusesRotation(t *testing.T) {
 
 	deps := installationDeps{
 		services: noServices, backups: nil, maint: nil, observed: nil, chain: nil, policies: nil, signIn: nil,
+		sessionKeys: nil,
 	}
 
 	extras, err := newServerExtras(cfg, deps, principals)

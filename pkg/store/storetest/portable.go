@@ -107,7 +107,7 @@ func (s *portableSink) open(path string) (io.WriteCloser, error) {
 
 // exportPortable runs one export into a fresh sink and returns the sink with the
 // summary and the descriptors.
-func exportPortable(t *testing.T, s PortableStore) (*portableSink, backup.Summary, []backup.PortableFile) {
+func exportPortable(t *testing.T, s backup.PortableExporter) (*portableSink, backup.Summary, []backup.PortableFile) {
 	t.Helper()
 
 	sink := &portableSink{files: make(map[string]*bytes.Buffer)}

@@ -4,7 +4,9 @@
 
 ## 1. Failing tests first
 
-- [ ] 1.1 Add the RunProvider cases in pkg/profile/provider/providertest/providertest.go:71 (func RunProvider) for Spec, Check, secret literal, Open, deadline, oversize answer, status table, non-JSON body, redirect and message mask. The task adds the NEW top-level test `TestRunProviderConformance` in a `_test.go` file of `pkg/profile/provider/providertest`, so that the Check runs it. Check: `go test ./pkg/profile/provider/providertest/ -run TestRunProviderConformance -count=1` fails on main
+- [ ] 1.1 Complete provider conformance in `pkg/profile/provider/providertest`. Run `go test ./pkg/profile/provider/providertest/ -run TestRunProviderConformance -count=1`. The base revision reports no test files.
+  - [x] Run Spec, Check, Open, failure and deadline cases against the OIDC adapter. Check the registry for secret literal refusal and message masking with a test adapter.
+  - [ ] Test an oversize HTTP answer, status mapping, a non-JSON body and a redirect when a provider makes an HTTP exchange. The OIDC adapter uses a token source.
 - [ ] 1.2 Add RunRotator (NEW) in NEW file pkg/profile/provider/providertest/rotator.go and its cases with a fake remote and goleak. The task adds the NEW top-level test `TestRunRotatorConformance` in a `_test.go` file of `pkg/profile/provider/providertest`, so that the Check runs it. Check: `go test ./pkg/profile/provider/providertest/ -run TestRunRotatorConformance -count=1` fails on main
 - [ ] 1.3 Add table tests in NEW file pkg/egress/dialguard_refusals_test.go for dial refusals, rebinding, redirect and listed host:port and CIDR. Check: `go test ./pkg/egress/... -run TestDialGuardRefusals -count=1` fails on main
 - [x] 1.4 Add registry tests in pkg/profile/provider/registry_test.go for Register and Lookup, with a duplicate pair and an unknown pair. Check: `go test ./pkg/profile/... -run TestProviderRegistry -count=1` fails on main

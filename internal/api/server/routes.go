@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/requestid"
@@ -117,7 +118,7 @@ func (h *Handler) buildRoutes() []Route {
 	routes = append(routes, h.tokenRoutes()...)
 	routes = append(routes, h.ownTokenRoutes()...)
 	routes = append(routes, h.tokenPolicyRoutes()...)
-	routes = append(routes, h.sessionPolicyRoutes()...)
+	routes = append(routes, slices.Concat(h.sessionPolicyRoutes(), h.sessionKeyRoutes())...)
 	routes = append(routes, h.localUserRoutes()...)
 	routes = append(routes, h.passkeyRoutes()...)
 	routes = append(routes, h.firstAdministratorRoutes()...)
@@ -362,6 +363,7 @@ func (h *Handler) enforceAuthorized(route Route) http.HandlerFunc {
 		ctx = withPrincipal(ctx, p)
 		if caller != nil {
 			ctx = context.WithValue(ctx, sessionKey{}, *caller)
+			h.reissueAccessCookie(ctx, w, caller)
 		}
 
 		r = r.WithContext(ctx)

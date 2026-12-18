@@ -1227,6 +1227,7 @@ type RegistryRelease struct {
 	ArchivesJson    string
 	PublishedAtMs   int64
 	StoredFilesJson string
+	CorruptFiles    string
 	ReleaseState    string
 }
 
@@ -1242,6 +1243,8 @@ type Restore struct {
 	DevReport          string
 	MaintenanceEntered int64
 	AuditEvents        string
+	CleanupDeferrals   int64
+	CleanupWait        string
 }
 
 type Role struct {
@@ -1408,6 +1411,16 @@ type Session struct {
 	SourceIp     string
 	UserAgent    string
 	Generation   int64
+}
+
+type SessionKey struct {
+	ID           string
+	WrapperID    string
+	Ciphertext   []byte
+	CreatedAtMs  int64
+	SealsFromMs  int64
+	SealsUntilMs sql.NullInt64
+	RetiredAtMs  sql.NullInt64
 }
 
 type SessionPolicy struct {

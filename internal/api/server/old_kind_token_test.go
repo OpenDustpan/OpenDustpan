@@ -11,6 +11,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
+	"opendustpan.org/opendustpan/pkg/accesstoken/accesstokentest"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
@@ -84,8 +85,15 @@ func TestBearerOfOldKindTokenAnswers401(t *testing.T) {
 
 	entry := storetest.ServerChange(at, "token:"+issued.Token.ID)
 
-	if err := st.CreateToken(t.Context(), issued.Token, issued.Digest, entry); err != nil {
-		t.Fatalf("store the token: %v", err)
+	createErr := st.CreateToken(
+		t.Context(),
+		issued.Token,
+		issued.Digest,
+		entry,
+		accesstokentest.AllowFixture,
+	)
+	if createErr != nil {
+		t.Fatalf("store the token: %v", createErr)
 	}
 
 	setStoredTokenKind(t, path, issued.Token.ID, "trust")
