@@ -20,6 +20,7 @@ What main already does (checked on the current main):
 - The e2e group mappings of the LDAP provider use the source `ldap`.
 - The removal count keeps the kind `identity-provider` with the provider ID. The removal log knows two kinds, `identity-provider` and `scim-token`, and an LDAP directory is an identity provider. The spec delta of `manage-ldap-sign-in-providers` said "source kind ldap"; this change brings it in line with the stored kinds.
 - The LDAP sign-in guide states the source of a membership and of a mapping.
+- The requirement "Groups are read and not applied" of `openspec/specs/ldap-sign-in/spec.md` is older than main, which applies the groups. It now says that the groups are applied with the source `ldap`.
 
 Upgrade path: none. No tag shipped LDAP group claims.
 
