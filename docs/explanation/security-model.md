@@ -325,7 +325,9 @@ these rules:
 | --- | --- | --- |
 | Each encrypted stream, with a random salt for each stream: the content of a Pulumi update or an OpenTofu state version, and other encrypted blobs | the key of the history item, or the data key of the stack or workspace | the server deletes that key |
 
-Planned: signed download URLs for private Pulumi plugins. Their key comes
+Planned: signed download URLs for private Pulumi plugins. The session key
+ring gives their key now, with the label `opendustpan plugin-download-url v1`
+(see [Session keys](../guides/session-keys.md)). Their key comes
 from the session key that seals console cookies now. A new session key
 does not end URLs already issued. A rotation that ends every session also
 ends every signed download URL within 1 minute, and a restore of a backup
@@ -344,6 +346,7 @@ disk encryption and with access rules on the S3 bucket.
 | Pulumi secret config values | Your stack configuration | Yes, as above |
 | Pulumi update events, for example the lines that a program prints | Database | Yes, each event with the key of its update. A printed line can hold a secret value in plain text, because the Pulumi CLI masks only the secret values that it knows |
 | Wrapped data keys | Database | Yes, by the key-encryption key |
+| Session key versions, which seal the console cookies | Database | Yes, by the key-encryption key. A backup holds none, and a restore makes new ones |
 | Audit entries, with no secret value | Database | No |
 | Backups | Backup target | Not as a whole. A backup holds the stored bytes: encrypted state stays encrypted. It holds no key-encryption key |
 

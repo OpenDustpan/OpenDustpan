@@ -1245,7 +1245,8 @@ func requestFlows() []requestFlow {
 		// state of a unit, so the item key transaction of each arms its attempt
 		// deadline with one set_config: one more round trip in each of their
 		// budgets.
-		{"pulumi stack rm", 41 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
+		// A stack delete counts declared followers inside the delete transaction.
+		{"pulumi stack rm", 42 + reachSettingReadTrips + allowlistSwitchReadTrips, func(h *rtHarness) {
 			h.newStack()
 			h.measureStackCall(http.MethodDelete, "", "", http.StatusNoContent)
 		}},
@@ -1316,8 +1317,10 @@ func requestFlows() []requestFlow {
 		// The sweep poll and report flow polls a sweep as a runner of a sweep
 		// pool and uploads its report, which ends the sweep. The budget counts
 		// the poll, the handoff, the session exchange and the report upload.
+		// The session exchange reads the handoff token and its claim once before
+		// it keeps the nonce (7 round trips), and again when it opens the session.
 		// It was set from a run on PostgreSQL; lower it when the count drops.
-		{"sweep poll and report", 143, func(h *rtHarness) {
+		{"sweep poll and report", 150, func(h *rtHarness) {
 			h.ensureSweepPool()
 			sweepID := h.startSweepScan()
 			h.measure(func() { h.pollAndReportSweep(sweepID) })
@@ -1896,6 +1899,9 @@ const attemptClaimTrips = 23
 // takes mfaEmptiedTableTrips off for the two emptied tables of the second
 // factors.
 //
+// The fixed part takes sessionKeyTableTrips off for session_keys, the table
+// of the session key ring, which a restore leaves empty.
+//
 // The fixed part also holds attemptClaimTrips, and perTable holds the
 // claimReadTrips of the claim read for the table file of each table: the
 // backup that the restore holds reads the claim before each put under
@@ -1911,7 +1917,7 @@ func restoreModel() costModel {
 			firstAdministratorTrips + claimTableTrips + housekeepingSeedTrips + inheritedLockBatchTrips + agentConnectionTablesTrips +
 			redactionTablesTrips + stagedAgentRecordCheckTrips + replaySearchPathTrips +
 			stagedAuditChainTrips +
-			totpStripClassTrips + mfaFactorStepTrips - mfaEmptiedTableTrips,
+			totpStripClassTrips + mfaFactorStepTrips - mfaEmptiedTableTrips - sessionKeyTableTrips,
 		perTable:     7 + claimReadTrips,
 		perOther:     2,
 		perMigration: 2,
@@ -2124,6 +2130,12 @@ const mfaFactorStepTrips = 10
 // The restore only reads each of them for its column check, 1 round trip,
 // and perOther gives 2, so the fixed part takes 1 off for each.
 const mfaEmptiedTableTrips = 2
+
+// sessionKeyTableTrips is the change in the fixed part for session_keys, the
+// table of the session key ring. A backup holds none of its rows, and the
+// restore only reads it for its column check, 1 round trip, where perOther
+// gives 2.
+const sessionKeyTableTrips = 1
 
 // blobDeleteLeaseTrips is the number of round trips that the waits for the
 // blob deleters add to a restore. The restore takes the exclusive lock of the

@@ -1668,6 +1668,33 @@ func (q *Queries) CountClaimableDurableOperations(ctx context.Context, arg Count
 	return count, err
 }
 
+const countDeclaredFollowers = `-- name: CountDeclaredFollowers :one
+SELECT count(*) FROM (
+    SELECT DISTINCT t.unit_tool, t.unit_id FROM triggers AS t
+    JOIN namespaces AS n ON n.id = t.namespace_id
+    WHERE n.name = $1 AND t.kind = 'follows' AND t.source_namespace = n.name
+      AND t.source_tool = $2 AND t.source_unit_id = $3
+      AND (EXISTS (SELECT 1 FROM inventory AS i
+                   WHERE i.namespace = n.name AND i.tool = t.unit_tool AND i.unit_id = t.unit_id)
+        OR EXISTS (SELECT 1 FROM inventory_deleted AS d
+                   WHERE d.namespace = n.name AND d.tool = t.unit_tool AND d.unit_id = t.unit_id))
+) AS followers
+`
+
+type CountDeclaredFollowersParams struct {
+	Namespace    string
+	SourceTool   string
+	SourceUnitID string
+}
+
+// Count distinct dependents for a delete, without the graph page limit.
+func (q *Queries) CountDeclaredFollowers(ctx context.Context, arg CountDeclaredFollowersParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countDeclaredFollowers, arg.Namespace, arg.SourceTool, arg.SourceUnitID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countEnabledBreakGlassTarget = `-- name: CountEnabledBreakGlassTarget :one
 SELECT COUNT(*) FROM principals
 WHERE id = $1 AND break_glass AND deleted_at_ms IS NULL AND disabled_at_ms IS NULL
@@ -12265,6 +12292,19 @@ func (q *Queries) GetSessionGeneration(ctx context.Context, id string) (int64, e
 	return generation, err
 }
 
+const getSessionKeyRetiredAt = `-- name: GetSessionKeyRetiredAt :one
+SELECT retired_at_ms FROM session_keys WHERE id = $1
+`
+
+// Reads the retirement time of one session key version, NULL while it is
+// not retired.
+func (q *Queries) GetSessionKeyRetiredAt(ctx context.Context, id string) (pgtype.Int8, error) {
+	row := q.db.QueryRow(ctx, getSessionKeyRetiredAt, id)
+	var retired_at_ms pgtype.Int8
+	err := row.Scan(&retired_at_ms)
+	return retired_at_ms, err
+}
+
 const getSessionPolicy = `-- name: GetSessionPolicy :one
 SELECT idle_ms, max_length_ms, updated_at_ms, token_freshness_ms FROM session_policy WHERE id = 1
 `
@@ -16299,6 +16339,35 @@ func (q *Queries) InsertSelfServiceBlueprintVersion(ctx context.Context, arg Ins
 	return err
 }
 
+const insertSessionKey = `-- name: InsertSessionKey :execrows
+INSERT INTO session_keys (id, wrapper_id, ciphertext, created_at_ms, seals_from_ms)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT DO NOTHING
+`
+
+type InsertSessionKeyParams struct {
+	ID          string
+	WrapperID   string
+	Ciphertext  []byte
+	CreatedAtMs int64
+	SealsFromMs int64
+}
+
+// Stores a new session key version. A taken ID writes no row.
+func (q *Queries) InsertSessionKey(ctx context.Context, arg InsertSessionKeyParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertSessionKey,
+		arg.ID,
+		arg.WrapperID,
+		arg.Ciphertext,
+		arg.CreatedAtMs,
+		arg.SealsFromMs,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const insertTicket = `-- name: InsertTicket :execrows
 INSERT INTO used_tickets (provider_id, ticket_digest, until_ms) VALUES ($1, $2, $3)
 ON CONFLICT DO NOTHING
@@ -17820,6 +17889,97 @@ func (q *Queries) ListCurrentMembershipsOfPrincipal(ctx context.Context, princip
 			&i.SourceID,
 			&i.State,
 			&i.Pinned,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listDeclaredFollowers = `-- name: ListDeclaredFollowers :many
+WITH ranked AS (
+    SELECT n.name AS namespace, t.namespace_id, t.id, t.unit_tool, t.unit_id, t.kind, t.preset, t.cron, t.source_namespace, t.source_tool, t.source_unit_id, t.enabled, t.last_saver_subject, t.last_saver_id, t.created_at_ms, t.updated_at_ms, t.next_slot_ms,
+        row_number() OVER (PARTITION BY t.namespace_id, t.source_tool, t.source_unit_id, t.unit_tool, t.unit_id
+                           ORDER BY t.updated_at_ms DESC, t.id) AS position_in_pair
+    FROM triggers AS t
+    JOIN namespaces AS n ON n.id = t.namespace_id
+    WHERE t.kind = 'follows' AND t.source_namespace = n.name
+      AND ((t.source_tool || ':' || n.name || '/' || t.source_unit_id) = ANY($2::text[])
+        OR (t.unit_tool || ':' || n.name || '/' || t.unit_id) = ANY($3::text[]))
+      AND (EXISTS (SELECT 1 FROM inventory AS i
+                   WHERE i.namespace = n.name AND i.tool = t.source_tool AND i.unit_id = t.source_unit_id)
+        OR EXISTS (SELECT 1 FROM inventory_deleted AS d
+                   WHERE d.namespace = n.name AND d.tool = t.source_tool AND d.unit_id = t.source_unit_id))
+      AND (EXISTS (SELECT 1 FROM inventory AS i
+                   WHERE i.namespace = n.name AND i.tool = t.unit_tool AND i.unit_id = t.unit_id)
+        OR EXISTS (SELECT 1 FROM inventory_deleted AS d
+                   WHERE d.namespace = n.name AND d.tool = t.unit_tool AND d.unit_id = t.unit_id))
+)
+SELECT namespace, id, unit_tool, unit_id, kind, preset, cron, source_namespace, source_tool,
+    source_unit_id, enabled, last_saver_subject, last_saver_id, created_at_ms, updated_at_ms, next_slot_ms
+FROM ranked
+WHERE position_in_pair = 1
+ORDER BY (source_tool || ':' || namespace || '/' || source_unit_id) COLLATE "C",
+         (unit_tool || ':' || namespace || '/' || unit_id) COLLATE "C"
+LIMIT $1
+`
+
+type ListDeclaredFollowersParams struct {
+	MaxRows    int32
+	Sources    []string
+	Dependents []string
+}
+
+type ListDeclaredFollowersRow struct {
+	Namespace        string
+	ID               string
+	UnitTool         string
+	UnitID           string
+	Kind             string
+	Preset           string
+	Cron             string
+	SourceNamespace  string
+	SourceTool       string
+	SourceUnitID     string
+	Enabled          int64
+	LastSaverSubject string
+	LastSaverID      string
+	CreatedAtMs      int64
+	UpdatedAtMs      int64
+	NextSlotMs       int64
+}
+
+// A disabled trigger keeps its declaration. Keep both ends through recovery.
+func (q *Queries) ListDeclaredFollowers(ctx context.Context, arg ListDeclaredFollowersParams) ([]ListDeclaredFollowersRow, error) {
+	rows, err := q.db.Query(ctx, listDeclaredFollowers, arg.MaxRows, arg.Sources, arg.Dependents)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListDeclaredFollowersRow
+	for rows.Next() {
+		var i ListDeclaredFollowersRow
+		if err := rows.Scan(
+			&i.Namespace,
+			&i.ID,
+			&i.UnitTool,
+			&i.UnitID,
+			&i.Kind,
+			&i.Preset,
+			&i.Cron,
+			&i.SourceNamespace,
+			&i.SourceTool,
+			&i.SourceUnitID,
+			&i.Enabled,
+			&i.LastSaverSubject,
+			&i.LastSaverID,
+			&i.CreatedAtMs,
+			&i.UpdatedAtMs,
+			&i.NextSlotMs,
 		); err != nil {
 			return nil, err
 		}
@@ -22610,6 +22770,50 @@ func (q *Queries) ListSelfServiceBlueprintLatest(ctx context.Context, namespace 
 	return items, nil
 }
 
+const listSessionKeys = `-- name: ListSessionKeys :many
+SELECT id, wrapper_id, ciphertext, created_at_ms, seals_from_ms, seals_until_ms
+FROM session_keys
+WHERE retired_at_ms IS NULL
+ORDER BY created_at_ms DESC, id COLLATE "C" DESC
+`
+
+type ListSessionKeysRow struct {
+	ID           string
+	WrapperID    string
+	Ciphertext   []byte
+	CreatedAtMs  int64
+	SealsFromMs  int64
+	SealsUntilMs pgtype.Int8
+}
+
+// Lists the session key versions that are not retired, newest first.
+func (q *Queries) ListSessionKeys(ctx context.Context) ([]ListSessionKeysRow, error) {
+	rows, err := q.db.Query(ctx, listSessionKeys)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListSessionKeysRow
+	for rows.Next() {
+		var i ListSessionKeysRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.WrapperID,
+			&i.Ciphertext,
+			&i.CreatedAtMs,
+			&i.SealsFromMs,
+			&i.SealsUntilMs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSettings = `-- name: ListSettings :many
 SELECT key, value
 FROM settings
@@ -27203,6 +27407,25 @@ func (q *Queries) RetireSelfServiceBlueprintVersion(ctx context.Context, arg Ret
 	return result.RowsAffected(), nil
 }
 
+const retireSessionKey = `-- name: RetireSessionKey :execrows
+UPDATE session_keys SET retired_at_ms = $1::bigint
+WHERE id = $2 AND retired_at_ms IS NULL
+`
+
+type RetireSessionKeyParams struct {
+	RetiredAtMs int64
+	ID          string
+}
+
+// Retires one session key version that is not retired.
+func (q *Queries) RetireSessionKey(ctx context.Context, arg RetireSessionKeyParams) (int64, error) {
+	result, err := q.db.Exec(ctx, retireSessionKey, arg.RetiredAtMs, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const reviewGrants = `-- name: ReviewGrants :many
 SELECT g.id, g.subject, g.subject_kind, g.subject_id, g.role, g.object, g.target, g.condition,
   g.created_at_ms, g.created_by, g.revoked_at_ms, g.revoked_by, g.expires_at_ms,
@@ -28692,6 +28915,21 @@ func (q *Queries) SetSelfServiceBlueprintExprVersion(ctx context.Context, arg Se
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const setSessionKeySealsUntil = `-- name: SetSessionKeySealsUntil :exec
+UPDATE session_keys SET seals_until_ms = $1::bigint WHERE id = $2
+`
+
+type SetSessionKeySealsUntilParams struct {
+	SealsUntilMs pgtype.Int8
+	ID           string
+}
+
+// Sets the end of the seal of one session key version, NULL for the newest.
+func (q *Queries) SetSessionKeySealsUntil(ctx context.Context, arg SetSessionKeySealsUntilParams) error {
+	_, err := q.db.Exec(ctx, setSessionKeySealsUntil, arg.SealsUntilMs, arg.ID)
+	return err
 }
 
 const setSessionPolicy = `-- name: SetSessionPolicy :execrows

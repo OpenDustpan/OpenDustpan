@@ -36,6 +36,7 @@ type Factory func(t *testing.T) access.Store
 // Run executes the conformance suite against stores produced by newStore.
 func Run(t *testing.T, newStore Factory) {
 	t.Helper()
+	t.Run("housekeeping integrity", func(t *testing.T) { testHousekeepingIntegrity(t, newStore) })
 
 	cases := []struct {
 		test func(t *testing.T, s access.Store)

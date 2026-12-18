@@ -127,6 +127,7 @@ func newSignInEnv(t *testing.T, autoCreate bool) signInEnv {
 	return newSignInEnvWith(t, signInEnvOptions{
 		autoCreate: autoCreate, noPolicyRoutes: false, noGateEngine: false, stored: nil, authz: nil, namespaces: nil,
 		hostile: nil, passwords: nil, failPolicyRead: nil, idempotency: false, failTempAdminRead: false,
+		wrapGates: nil,
 	})
 }
 
@@ -160,6 +161,24 @@ type signInEnvOptions struct {
 	// records fail in the principal service of the sign-in, as a store that
 	// is down does.
 	failTempAdminRead bool
+	// wrapGates, when set, wraps the gate configuration port of the handler,
+	// for example to make one of its writes fail.
+	wrapGates func(apiserver.GateConfig) apiserver.GateConfig
+}
+
+// gatePort is the gate configuration port of the handler of a signInEnv.
+type gatePort struct {
+	apiserver.GateConfig
+}
+
+// gatePortOf returns the gate configuration port of the handler: gates, or
+// what wrap returns for gates when wrap is set.
+func gatePortOf(gates apiserver.GateConfig, wrap func(apiserver.GateConfig) apiserver.GateConfig) gatePort {
+	if wrap == nil {
+		return gatePort{GateConfig: gates}
+	}
+
+	return gatePort{GateConfig: wrap(gates)}
 }
 
 // keysOf returns the Idempotency-Key middleware over st, or nil when opts
@@ -298,6 +317,7 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 	signIn := &apiserver.SignIn{
 		Service:         newTestSignInService(t, st, sessions, principals),
 		OnDevRefused:    nil,
+		Sealer:          testSealer(),
 		DevCode:         nil,
 		DevAdmin:        noBootstrapAdmin,
 		Sessions:        sessions,
@@ -360,9 +380,10 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 		AuditSinks:         nil,
 		AuditChain:         newFakeAuditChain(audit.ChainOn),
 		IPAllowlists:       allowlists,
-		Gates:              gates,
+		Gates:              gatePortOf(gates, opts.wrapGates),
 		ProxyRules:         proxyRules,
 		SessionPolicy:      policyRoutes,
+		SessionKeys:        nil,
 		InstallationKind:   "",
 		StateWriteGates:    stategate.Effective{Mode: "", Reason: "", Checked: nil, Unchecked: nil},
 		SignIn:             signIn,
@@ -1307,11 +1328,13 @@ func TestSignInProviderDown(t *testing.T) {
 		IPAllowlists:       nil,
 		Gates:              nil,
 		SessionPolicy:      policies,
+		SessionKeys:        nil,
 		InstallationKind:   "",
 		StateWriteGates:    stategate.Effective{Mode: "", Reason: "", Checked: nil, Unchecked: nil},
 		SignIn: &apiserver.SignIn{
 			Service:      newTestSignInService(t, st, sessions, principals),
 			OnDevRefused: nil,
+			Sealer:       testSealer(),
 			DevCode:      nil,
 			DevAdmin:     noBootstrapAdmin,
 			Sessions:     sessions, Stored: nil, Admin: nil,
@@ -1462,6 +1485,7 @@ func TestSignInFreshnessWithNoPolicyService(t *testing.T) {
 	e := newSignInEnvWith(t, signInEnvOptions{
 		autoCreate: true, noPolicyRoutes: true, noGateEngine: false, stored: nil, authz: nil, namespaces: nil,
 		hostile: nil, passwords: nil, failPolicyRead: nil, idempotency: false, failTempAdminRead: false,
+		wrapGates: nil,
 	})
 
 	created := e.postWithSession(t, e.signIn(t), "/api/dustpan/v1/me/tokens", ownTokenBody())
@@ -1888,6 +1912,7 @@ func TestSignInCallbackRefusesAHostileAssertion(t *testing.T) {
 				failPolicyRead:    nil,
 				idempotency:       false,
 				failTempAdminRead: false,
+				wrapGates:         nil,
 			})
 
 			binding, authURL := e.start(t, "/console/tokens")
@@ -1974,6 +1999,7 @@ func TestSignInCallbackRefusesAFailedTempAdminRead(t *testing.T) {
 		autoCreate: true, noPolicyRoutes: false, noGateEngine: false, stored: nil, authz: nil,
 		namespaces: nil, hostile: nil, passwords: nil, failPolicyRead: nil, idempotency: false,
 		failTempAdminRead: true,
+		wrapGates:         nil,
 	})
 
 	at := time.Date(2026, time.October, 13, 12, 0, 0, 0, time.UTC)

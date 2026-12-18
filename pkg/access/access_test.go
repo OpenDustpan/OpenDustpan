@@ -108,7 +108,18 @@ func newFixtureWithCollections(tb testing.TB, units access.UnitCollections) *fix
 func newFixtureWithSettings(tb testing.TB, units access.UnitCollections, settings access.Settings) *fixture {
 	tb.Helper()
 
-	st, err := sqlite.Open(tb.Context(), filepath.Join(tb.TempDir(), "dustpan.db"))
+	return newFixtureAt(tb, units, settings, filepath.Join(tb.TempDir(), "dustpan.db"), nil)
+}
+
+func newFixtureAt(
+	tb testing.TB,
+	units access.UnitCollections,
+	settings access.Settings,
+	path string,
+	now func() time.Time,
+) *fixture {
+	tb.Helper()
+	st, err := sqlite.Open(tb.Context(), path)
 	if err != nil {
 		tb.Fatalf("open store: %v", err)
 	}
@@ -142,7 +153,7 @@ func newFixtureWithSettings(tb testing.TB, units access.UnitCollections, setting
 			Collections: units, Units: st, Settings: reachSettings,
 			Now: nil,
 		},
-		Now: nil, NewID: nil,
+		Now: now, NewID: nil,
 		BootstrapAdmins: []string{"admin"}, Settings: settings, LimitGroups: nil,
 	})
 	if err != nil {

@@ -1413,6 +1413,16 @@ type Session struct {
 	Generation   int64
 }
 
+type SessionKey struct {
+	ID           string
+	WrapperID    string
+	Ciphertext   []byte
+	CreatedAtMs  int64
+	SealsFromMs  int64
+	SealsUntilMs pgtype.Int8
+	RetiredAtMs  pgtype.Int8
+}
+
 type SessionPolicy struct {
 	ID               int64
 	IdleMs           int64

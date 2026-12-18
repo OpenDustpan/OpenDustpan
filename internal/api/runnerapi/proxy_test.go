@@ -554,7 +554,9 @@ func TestProxyPaths(t *testing.T) {
 
 				return p.proxyExchange(x)
 			},
-			want: []result{{http.StatusUnauthorized, protocol.ErrorBadProof}},
+			// The token is used after the first exchange, and the check of the
+			// token comes before the nonce.
+			want: []result{{http.StatusUnauthorized, protocol.ErrorTokenUsed}},
 		},
 		{
 			name: "proxy session body past the limit",

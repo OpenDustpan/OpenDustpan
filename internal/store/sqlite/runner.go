@@ -1241,6 +1241,24 @@ func (r *Runners) OpenSession(
 	return out, nil
 }
 
+// CheckHandoffToken implements runner.SessionStore.
+func (r *Runners) CheckHandoffToken(ctx context.Context, sum string, kind runner.SessionKind, now time.Time) error {
+	// Defense in depth: the handler passes the kind of its path; this check
+	// stays so that a caller never checks a token for an unknown kind.
+	if _, err := runner.ParseSessionKind(string(kind)); err != nil {
+		return fmt.Errorf("session kind: %w", err)
+	}
+
+	r.store.mu.RLock()
+	defer r.store.mu.RUnlock()
+
+	return r.store.inTx(ctx, func(q *db.Queries) error {
+		_, err := openableHandoff(ctx, q, sum, kind, now)
+
+		return err
+	})
+}
+
 // openableHandoff returns the handoff token with the hash sum when a session
 // may open with it at now: the token is not used or expired, its claim is
 // live, and the session wait limit did not pass. A token of another kind than

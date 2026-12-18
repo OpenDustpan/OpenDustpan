@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/internal/baseurl"
 	"opendustpan.org/opendustpan/internal/oauth"
 	"opendustpan.org/opendustpan/internal/sessionauth"
+	"opendustpan.org/opendustpan/internal/sessionkeysvc"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/installation"
@@ -129,6 +130,7 @@ func newSignIn(
 		DevCode:             nil,
 		DevAdmin:            noDevAdmin,
 		OnDevRefused:        devRefusalAudit(cfg),
+		Sealer:              nil,
 	}
 
 	if cfg.devSignIn != nil {
@@ -225,7 +227,7 @@ func storedSignInReady(cfg *settings, policies *session.Policies) bool {
 // gates of the sign-in routes and of the password routes. Each result is nil
 // when cfg has none.
 func newConsoleSignIn(
-	cfg *settings, tokens *accesstoken.Service, gates signInGates,
+	cfg *settings, tokens *accesstoken.Service, gates signInGates, ring *sessionkeysvc.Ring,
 ) (*session.Policies, *serverapi.SignIn, error) {
 	policies, err := newSessionPolicyService(cfg)
 	if err != nil {
@@ -235,6 +237,17 @@ func newConsoleSignIn(
 	signIn, err := newSignIn(cfg, policies, tokens, gates)
 	if err != nil {
 		return nil, nil, err
+	}
+
+	if signIn != nil {
+		// The sign-in seals the access cookie with the ring. A store with no
+		// session key ring cannot carry a console sign-in.
+		if ring == nil {
+			return nil, nil, fmt.Errorf("%w: the console sign-in needs the session key ring of the store",
+				errSignInSetup)
+		}
+
+		signIn.Sealer = ring.Sealer()
 	}
 
 	if cfg.sessionCookies, err = sessionCookies(signIn, cfg); err != nil {
@@ -252,7 +265,7 @@ func sessionCookies(in *serverapi.SignIn, cfg *settings) (*sessionauth.Checker, 
 		return nil, nil //nolint:nilnil // No sign-in is a valid setup: the APIs take access tokens only.
 	}
 
-	var opts []sessionauth.Option
+	opts := []sessionauth.Option{sessionauth.WithSealer(in.Sealer)}
 	if cfg.installationKind != installation.KindDev {
 		opts = append(opts, sessionauth.RefuseDevSubjects(), sessionauth.OnDevRefused(devRefusalAudit(cfg)))
 	}
