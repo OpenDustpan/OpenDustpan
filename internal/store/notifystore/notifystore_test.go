@@ -275,3 +275,27 @@ func TestFilterUnitRowsAreUntrusted(t *testing.T) {
 		}
 	}
 }
+
+// TestFilterLookupRefusesNames is the removal test of notifystore.FilterLookup:
+// a name, a reference or a pattern never reaches the query, and the server
+// scope has no units.
+func TestFilterLookupRefusesNames(t *testing.T) {
+	t.Parallel()
+
+	scope := notify.NewNamespaceScope("ns-shop", "shop")
+
+	for _, id := range []string{"network", "opentofu:shop/network", "opentofu:shop/*", "", "ws-a\nb"} {
+		if err := notifystore.FilterLookup(scope, id, notify.ValidUnitID); !errors.Is(err, notify.ErrNotFound) {
+			t.Errorf("FilterLookup(%q) = %v, want notify.ErrNotFound", id, err)
+		}
+	}
+
+	if err := notifystore.FilterLookup(scope, "ws-a1", notify.ValidUnitID); err != nil {
+		t.Errorf("FilterLookup(ws-a1) = %v, want nil", err)
+	}
+
+	if err := notifystore.FilterLookup(notify.ServerScope(), "ws-a1", notify.ValidUnitID); !errors.Is(err,
+		notify.ErrInvalid) {
+		t.Errorf("FilterLookup(server scope) = %v, want notify.ErrInvalid", err)
+	}
+}
