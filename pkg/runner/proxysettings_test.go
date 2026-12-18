@@ -51,6 +51,7 @@ func TestNewProxySettings(t *testing.T) {
 		{"host label that ends with a hyphen", nil, "http://proxy-.example:3128"},
 		{"host with a percent escape", nil, "http://pro%78y.example:3128"},
 		{"host with a non-ASCII letter", nil, "http://pr\u00f6xy.example:3128"},
+		{"host with a Cyrillic letter that looks like a Latin one", nil, "https://pr\u043exy.example:3128"},
 		{"host with a control byte", nil, "http://proxy\x01.example:3128"},
 		{"host that is a short IPv4 spelling", nil, "http://127.1:3128"},
 		{"host that is an IPv4 address as one number", nil, "http://2130706433:3128"},
