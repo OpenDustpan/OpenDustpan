@@ -87,6 +87,9 @@ type Domain interface {
 	// CreatePrincipal creates a principal of kind with the subject. The store
 	// reads the kind of an approver from this row.
 	CreatePrincipal(ctx context.Context, subject string, kind identity.Kind) error
+	// DisablePrincipal disables the principal with the subject. The store
+	// refuses each verdict of a disabled principal.
+	DisablePrincipal(ctx context.Context, subject string) error
 	// CreateGroupWithMember creates a local group with one active member.
 	CreateGroupWithMember(ctx context.Context, name, subject string) (string, error)
 	// RemoveGroupMember removes the member and verifies that the membership ended.

@@ -181,6 +181,21 @@ func (m *memDB) CreatePrincipal(_ context.Context, subject string, kind identity
 	return nil
 }
 
+// DisablePrincipal implements jobtest.Domain. The fake keeps no disabled
+// row: it removes the principal, so its kind and its ID read as missing.
+func (m *memDB) DisablePrincipal(_ context.Context, subject string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if _, ok := m.principals[subject]; !ok {
+		return principal.ErrNotFound
+	}
+
+	delete(m.principals, subject)
+
+	return nil
+}
+
 // CreateGroupWithMember implements jobtest.Domain. Each fixture group has one member.
 func (m *memDB) CreateGroupWithMember(_ context.Context, _, subject string) (string, error) {
 	m.mu.Lock()

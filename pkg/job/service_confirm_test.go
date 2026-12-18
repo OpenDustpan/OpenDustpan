@@ -389,3 +389,52 @@ func TestConfirmationFailsClosedOnPrincipalRead(t *testing.T) {
 		t.Fatal("failed principal read must refuse the confirmation")
 	}
 }
+
+// TestServiceActionsConfirmNeedsAStarterID sends the verdicts of a requester
+// with no stable ID, on a job with no starter ID, straight to the service. An
+// empty ID on both sides matches no one, also with no principal reader.
+func TestServiceActionsConfirmNeedsAStarterID(t *testing.T) {
+	t.Parallel()
+
+	readers := []struct {
+		name string
+		ids  job.PrincipalIDs
+	}{
+		{"reader with no ID", &fakePrincipalIDs{id: "", err: nil, asked: nil}},
+		{"no reader", nil},
+	}
+
+	for _, reader := range readers {
+		for _, v := range []job.Verdict{job.VerdictApprove, job.VerdictReject} {
+			t.Run(reader.name+" "+string(v), func(t *testing.T) {
+				t.Parallel()
+				checkNoStarterID(t, reader.ids, v)
+			})
+		}
+	}
+}
+
+// checkNoStarterID wants the refusal of the verdict v of a requester on a job
+// with no starter ID, by a service with the principal reader ids.
+func checkNoStarterID(t *testing.T, ids job.PrincipalIDs, v job.Verdict) {
+	t.Helper()
+
+	r := newRig(t, func(cfg *job.ServiceConfig, r *rig) {
+		cfg.Approvers = openPolicy()
+		cfg.Principals = ids
+
+		for _, action := range []identity.Action{job.ActionJobRead, job.ActionUnitRunApply} {
+			r.authz.allow[string(action)+" "+r.unit.String()] = true
+		}
+	})
+	r.seedConfirm(func(j *job.Job) { j.StartedByID = "" })
+
+	_, err := r.svc.Confirm(t.Context(), r.requester(), approveID, v, r.binding())
+	if !errors.Is(err, job.ErrNotRequester) {
+		t.Fatalf("Confirm = %v, want ErrNotRequester", err)
+	}
+
+	if len(r.store.applies) != 0 {
+		t.Errorf("a refused verdict wrote %d changes", len(r.store.applies))
+	}
+}

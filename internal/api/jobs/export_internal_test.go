@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -48,6 +49,56 @@ func WriteErrorTo(
 // hostile test of the check alone.
 func CheckRequester(p identity.Principal, j *job.Job) error {
 	return matchRequester(p, "prn-1", j)
+}
+
+// CheckRequesterWith runs the requester check of the confirmation route of a
+// handler with the principal reader ids, for a hostile test of the check
+// alone. A nil ids is a handler with no principal reader.
+func CheckRequesterWith(r *http.Request, ids job.PrincipalIDs, p identity.Principal, j *job.Job) error {
+	var h Handler
+
+	h.principals = ids
+
+	var t target
+
+	t.job = *j
+
+	return h.refuseNotRequester(r, p, &t)
+}
+
+// VerdictActorOf runs the step mapping of an approve verdict for p, with an
+// MFA step of the session of owner at the time at, and a step requirement.
+// The clock of the handler reads now.
+func VerdictActorOf(ctx context.Context, now time.Time, p identity.Principal, owner string, at time.Time) job.Actor {
+	var h Handler
+
+	h.clock = func() time.Time { return now }
+
+	var proof verdictProof
+
+	proof.owner, proof.at, proof.auth, proof.window = owner, at, job.ConfirmAuthMFA, job.ConfirmFreshness
+
+	var t target
+
+	t.proof = &proof
+
+	return h.verdictActor(ctx, p, &t, job.VerdictApprove, true)
+}
+
+// StepOwnedBy reports whether the session step of owner may confirm j. An empty
+// owner is a request with no session step.
+func StepOwnedBy(owner string, j *job.Job) bool {
+	var t target
+
+	t.job = *j
+	if owner != "" {
+		var proof verdictProof
+
+		proof.owner = owner
+		t.proof = &proof
+	}
+
+	return ownsStep(&t)
 }
 
 // ErrNotFound is the not-found answer of the jobs API, for a test of its

@@ -70,6 +70,21 @@ func (d *jobDomain) IDOf(ctx context.Context, subject string) (string, error) {
 	return p.ID, nil
 }
 
+// DisablePrincipal disables a principal that the fixture created.
+func (d *jobDomain) DisablePrincipal(ctx context.Context, subject string) error {
+	p, err := d.s.GetPrincipalBySubject(ctx, subject)
+	if err != nil {
+		return fmt.Errorf("read fixture principal: %w", err)
+	}
+
+	at := time.UnixMilli(1_700_000_000_000).UTC()
+	if err := d.s.DisablePrincipal(ctx, p.ID, storetest.ServerChange(at, principal.Ref(p.ID))); err != nil {
+		return fmt.Errorf("disable principal: %w", err)
+	}
+
+	return nil
+}
+
 func (d *jobDomain) CreatePrincipal(ctx context.Context, subject string, kind identity.Kind) error {
 	at := time.UnixMilli(1_700_000_000_000).UTC()
 	p := principal.Principal{
