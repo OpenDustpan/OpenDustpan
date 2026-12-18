@@ -47,6 +47,10 @@ func TestStagedBackupRefusesADanglingTempAdmin(t *testing.T) {
 	)
 
 	err := checkForeignKeys(t.Context(), s.conn)
+	if err == nil {
+		t.Fatal("check of a dangling temp_admins row: got nil, want ErrCorrupt")
+	}
+
 	if !errors.Is(err, backup.ErrCorrupt) || !strings.Contains(err.Error(), "temp_admins") {
 		t.Fatalf("check of a dangling temp_admins row = %v, want ErrCorrupt that names temp_admins", err)
 	}
