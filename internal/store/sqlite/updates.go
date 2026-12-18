@@ -268,6 +268,58 @@ func (s *Store) ActiveUpdate(ctx context.Context, ref stack.Ref) (stack.Update, 
 	return codec.FromUpdateRow(fromActiveUpdateRow(row), ref)
 }
 
+// ActiveUpdatesInNamespace implements stack.UpdateStore. One statement reads
+// the running update of each live stack of the namespace.
+func (s *Store) ActiveUpdatesInNamespace(ctx context.Context, ns namespace.Name) ([]stack.Update, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	rows, err := s.queries.ActiveUpdatesInNamespace(ctx, ns.String())
+	if err != nil {
+		return nil, fmt.Errorf("select active updates of namespace: %w", err)
+	}
+
+	out := make([]stack.Update, 0, len(rows))
+
+	for i := range rows {
+		row := rows[i]
+
+		ref, err := stack.ParseRef(ns.String(), row.Project, row.StackName)
+		if err != nil {
+			return nil, fmt.Errorf("decode stack of update %s: %w", row.ID, err)
+		}
+
+		u, err := codec.FromUpdateRow(codec.UpdateRow{
+			StackID:          row.StackID,
+			ID:               row.ID,
+			Kind:             row.Kind,
+			Status:           row.Status,
+			LeaseDigest:      row.LeaseDigest,
+			Version:          row.Version,
+			Revision:         row.Revision,
+			LeaseExpiresAtMs: row.LeaseExpiresAtMs,
+			CreatedAtMs:      row.CreatedAtMs,
+			StartedAtMs:      row.StartedAtMs,
+			EndedAtMs:        row.EndedAtMs,
+			DryRun:           row.DryRun,
+			CreatedBy:        row.CreatedBy,
+			RestoredFrom:     row.RestoredFrom,
+			TokenID:          row.TokenID,
+			JobID:            row.JobID,
+			GitHead:          row.GitHead,
+			JournalVersion:   row.JournalVersion,
+			CheckpointBytes:  row.CheckpointBytes,
+		}, ref)
+		if err != nil {
+			return nil, err
+		}
+
+		out = append(out, u)
+	}
+
+	return out, nil
+}
+
 // CountRunningJournaledUpdates returns the count of updates that run now
 // with journal version 1 or higher. The upgrade check answers it, so the
 // report can warn before a downgrade to a binary without the journal route.
