@@ -91,11 +91,14 @@ func TestIdleTunnel(t *testing.T) {
 	}
 }
 
-// TestSlowHost checks that a host that answers too slowly gives a 504.
+// TestSlowHost checks that a host that answers too slowly gives a 504. Only
+// the response header timeout is short: a short handshake or header timeout
+// could end the request on a busy machine before the host is slow.
 func TestSlowHost(t *testing.T) {
 	t.Parallel()
 
-	limits := shortLimits()
+	limits := noLimits()
+	limits.DialTimeout = time.Second
 	limits.ResponseHeaderTimeout = 100 * time.Millisecond
 
 	e := newEnv(t, withLimits(limits), withHandler(func(http.ResponseWriter, *http.Request) {
