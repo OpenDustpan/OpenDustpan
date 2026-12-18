@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"opendustpan.org/opendustpan/internal/sessionkeysvc"
 	"strings"
 	"time"
 
@@ -124,7 +125,7 @@ type Config struct {
 	SessionPolicy *session.Policies
 	// SessionKeys is the session key ring of this replica. Nil means no
 	// ring: the session key routes are not mounted.
-	SessionKeys *session.Ring
+	SessionKeys *sessionkeysvc.Ring
 	// CheckpointEpochs starts a new epoch of the signed audit checkpoints.
 	// Nil means signed checkpoints are off: the epoch route answers 409.
 	CheckpointEpochs CheckpointEpochs
@@ -287,7 +288,7 @@ type Handler struct {
 	gates            GateConfig
 	sessions         *session.Policies
 	// sessionKeys is the session key ring of this replica, or nil.
-	sessionKeys    *session.Ring
+	sessionKeys    *sessionkeysvc.Ring
 	epochs         CheckpointEpochs
 	onAuditFailure func()
 	deletedUnits   DeletedUnitSweeper

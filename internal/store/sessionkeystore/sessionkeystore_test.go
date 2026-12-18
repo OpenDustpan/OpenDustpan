@@ -3,6 +3,7 @@ package sessionkeystore_test
 import (
 	"context"
 	"errors"
+	"opendustpan.org/opendustpan/internal/sessionkeysvc"
 	"testing"
 	"time"
 
@@ -41,7 +42,7 @@ func fixedTime() time.Time {
 func entry() audit.Entry {
 	return audit.Entry{
 		At: fixedTime(), Namespace: audit.ServerScope, Subject: "server", IDPSubject: "", TokenID: "",
-		Action: session.ActionKeyAdded, Object: "session-key:x", Version: "", ValuePath: "", ValueCount: nil,
+		Action: sessionkeysvc.ActionKeyAdded, Object: "session-key:x", Version: "", ValuePath: "", ValueCount: nil,
 		Changes: nil, SourceIP: "", UserAgent: "", Channel: audit.ChannelStartup, Kind: audit.KindChange,
 		Outcome: audit.OutcomeSuccess, RequestID: "", ObjectID: "", PrevHash: "", Hash: "", Sequence: 0,
 		FenceVersion: 0, PrincipalKind: "", JobID: "", Reason: "", Origin: nil,

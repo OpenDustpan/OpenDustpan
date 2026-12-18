@@ -1,4 +1,4 @@
-package sessiontest
+package sessionkeytest
 
 import (
 	"encoding/base64"
@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"opendustpan.org/opendustpan/internal/sessionkeysvc"
 	"reflect"
 	"strings"
 	"testing"
@@ -523,7 +524,7 @@ func wantOpenRefused(t *testing.T, err error) {
 func macTokenInCookieForm(t *testing.T, h RingHarness) string {
 	t.Helper()
 
-	k, err := h.Ring.PurposeKeys().SigningKey(t.Context(), session.PurposePluginDownloadURL())
+	k, err := h.Ring.PurposeKeys().SigningKey(t.Context(), sessionkeysvc.PurposePluginDownloadURL())
 	wantOK(t, err)
 
 	payload := []byte(`{"claims":{},"issuedAt":1,"expiresAt":99999999999999}`)
@@ -756,8 +757,8 @@ func sealerASealCountOverTheLimitAddsAVersion(t *testing.T, h RingHarness) {
 		t.Fatal("no version after the seal count passed its limit")
 	}
 
-	if got := lastCause(h.Store); got != string(session.KeyCauseSealCount) {
-		t.Fatalf("cause = %q, want %q", got, session.KeyCauseSealCount)
+	if got := lastCause(h.Store); got != string(sessionkeysvc.KeyCauseSealCount) {
+		t.Fatalf("cause = %q, want %q", got, sessionkeysvc.KeyCauseSealCount)
 	}
 }
 
@@ -770,11 +771,11 @@ func sealerAVersionThatDoesNotUnwrapStopsTheStart(t *testing.T, h RingHarness) {
 		ID: unknownID, WrapperID: "builtin-other", Ciphertext: make([]byte, 60),
 	})
 
-	_, err := session.NewRing(t.Context(), session.RingConfig{
+	_, err := sessionkeysvc.NewRing(t.Context(), sessionkeysvc.RingConfig{
 		Store: bad, Wrapper: h.Wrapper, Clock: h.Clock.Now,
 		Setting: defaultSetting, Logger: discardLogger(), SealCountLimit: 0,
 	})
-	wantIs(t, err, session.ErrKeyUnwrap)
+	wantIs(t, err, sessionkeysvc.ErrKeyUnwrap)
 
 	if !strings.Contains(err.Error(), unknownID) || !strings.Contains(err.Error(), "builtin-other") {
 		t.Fatalf("error %q does not name the key ID and the wrapper ID", err)

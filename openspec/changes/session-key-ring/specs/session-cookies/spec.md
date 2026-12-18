@@ -90,10 +90,10 @@ The ring SHALL give, for a declared purpose, a signing key from the version that
 
 ### Requirement: The purposes are a closed set and keys stay in the package
 
-Only `pkg/session` SHALL declare a purpose, and no purpose label SHALL be a cookie name or `dpop-nonce`. No method SHALL return the bytes of a version or of a purpose key.
+Only `internal/sessionkeysvc` SHALL declare a purpose, and no purpose label SHALL be a cookie name or `dpop-nonce`. No method SHALL return the bytes of a version or of a purpose key.
 
 #### Scenario: Labels of the declared purposes
-- **WHEN** the test reads `session.Purposes()`
+- **WHEN** the test reads `sessionkeysvc.Purposes()`
 - **THEN** it gets `opendustpan plugin-download-url v1` only, each label matches `^opendustpan [a-z][a-z0-9-]{2,40} v[1-9][0-9]*$`, and none is a cookie name or `dpop-nonce`
 
 ### Requirement: A session value and a URL token never stand for each other
@@ -171,7 +171,7 @@ When the last successful reload of a replica is more than 5 minutes old, the rin
 
 ### Requirement: The server does not start without a key-encryption key
 
-`session.NewRing` SHALL refuse a nil wrapper with `ErrInvalid`, so the server never runs without a ring.
+`sessionkeysvc.NewRing` SHALL refuse a nil wrapper with `ErrInvalid`, so the server never runs without a ring.
 
 #### Scenario: No wrapper
 - **WHEN** `NewRing` gets a nil wrapper

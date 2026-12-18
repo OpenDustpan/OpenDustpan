@@ -1,4 +1,4 @@
-package session
+package sessionkeysvc
 
 import (
 	"context"
@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"opendustpan.org/opendustpan/pkg/session"
 	"strings"
 	"time"
 )
@@ -59,23 +60,23 @@ type parsedValue struct {
 func parseSealed(raw string) (parsedValue, error) {
 	none := parsedValue{keyID: "", sealed: nil}
 
-	if raw == "" || len(raw) > MaxCookieValue {
-		return none, ErrCookieMalformed
+	if raw == "" || len(raw) > session.MaxCookieValue {
+		return none, session.ErrCookieMalformed
 	}
 
 	format, rest, ok := strings.Cut(raw, ".")
 	if !ok || format != sealFormat {
-		return none, ErrCookieMalformed
+		return none, session.ErrCookieMalformed
 	}
 
 	id, body, ok := strings.Cut(rest, ".")
-	if !ok || ValidKeyID(id) != nil {
-		return none, ErrCookieMalformed
+	if !ok || session.ValidKeyID(id) != nil {
+		return none, session.ErrCookieMalformed
 	}
 
 	sealed, err := sealedEncoding().DecodeString(body)
 	if err != nil || len(sealed) < gcmNonceSize+gcmTagSize {
-		return none, ErrCookieMalformed
+		return none, session.ErrCookieMalformed
 	}
 
 	return parsedValue{keyID: id, sealed: sealed}, nil
@@ -86,11 +87,11 @@ func parseSealed(raw string) (parsedValue, error) {
 func (r *Ring) seal(ctx context.Context, kind string, v any, extra ...string) (string, error) {
 	plain, err := json.Marshal(v)
 	if err != nil {
-		return "", fmt.Errorf("%w: encode the %s value", ErrInvalid, kind)
+		return "", fmt.Errorf("%w: encode the %s value", session.ErrInvalid, kind)
 	}
 
-	if len(plain) > MaxCookiePlaintext {
-		return "", fmt.Errorf("%w: the %s value is longer than %d bytes", ErrInvalid, kind, MaxCookiePlaintext)
+	if len(plain) > session.MaxCookiePlaintext {
+		return "", fmt.Errorf("%w: the %s value is longer than %d bytes", session.ErrInvalid, kind, session.MaxCookiePlaintext)
 	}
 
 	k, err := r.sealingKey(ctx)
@@ -119,7 +120,7 @@ func (r *Ring) open(ctx context.Context, kind, raw string, v any, extra ...strin
 	k, err := r.openingKey(ctx, p.keyID)
 	if err != nil {
 		if errors.Is(err, errKeyUnknown) {
-			return "", ErrCookieKeyUnknown
+			return "", session.ErrCookieKeyUnknown
 		}
 
 		return "", err
@@ -127,19 +128,19 @@ func (r *Ring) open(ctx context.Context, kind, raw string, v any, extra ...strin
 
 	plain, err := k.aead.Open(nil, p.sealed[:gcmNonceSize], p.sealed[gcmNonceSize:], sealAAD(kind, k.id, extra...))
 	if err != nil {
-		return "", ErrCookieOpen
+		return "", session.ErrCookieOpen
 	}
 
 	// Defense in depth: a seal never makes a plaintext over the limit, and
 	// the value limit bounds the plaintext too. This check stays so that a
 	// value of another seal code cannot give the decoder more.
-	if len(plain) > MaxCookiePlaintext {
-		return "", ErrCookieOpen
+	if len(plain) > session.MaxCookiePlaintext {
+		return "", session.ErrCookieOpen
 	}
 
 	// The decoder refuses an unknown member and a duplicate member.
 	if err := json.Unmarshal(plain, v, json.RejectUnknownMembers(true)); err != nil {
-		return "", ErrCookieOpen
+		return "", session.ErrCookieOpen
 	}
 
 	return k.id, nil
@@ -209,7 +210,7 @@ type wireClaims struct {
 	CSRF             []byte `json:"csrf,omitzero"`
 }
 
-func wireOfClaims(c Claims) wireClaims {
+func wireOfClaims(c session.Claims) wireClaims {
 	return wireClaims{
 		SignInAt: wireTime(c.SignInAt), AuthTime: wireTime(c.AuthTime), MFAAt: wireTime(c.MFAAt),
 		FreshAt: wireTime(c.FreshAt), IdleDeadline: wireTime(c.IdleDeadline),
@@ -219,22 +220,22 @@ func wireOfClaims(c Claims) wireClaims {
 	}
 }
 
-func (w wireClaims) claims() (Claims, error) {
+func (w wireClaims) claims() (session.Claims, error) {
 	refresh, okRefresh := fixed32(w.RefreshKey)
 	csrf, okCSRF := fixed32(w.CSRF)
 
 	if !okRefresh || !okCSRF {
-		var none Claims
+		var none session.Claims
 
-		return none, ErrCookieOpen
+		return none, session.ErrCookieOpen
 	}
 
-	return Claims{
+	return session.Claims{
 		SignInAt: timeOfWire(w.SignInAt), AuthTime: timeOfWire(w.AuthTime), MFAAt: timeOfWire(w.MFAAt),
 		FreshAt: timeOfWire(w.FreshAt), IdleDeadline: timeOfWire(w.IdleDeadline),
 		AbsoluteDeadline: timeOfWire(w.AbsoluteDeadline), PrincipalID: w.PrincipalID, SignInID: w.SignInID,
-		Provider: w.Provider, FreshKind: FreshKind(w.FreshKind), Restriction: Restriction(w.Restriction),
-		Generation: w.Generation, RefreshKey: refresh, CSRF: CSRF(csrf),
+		Provider: w.Provider, FreshKind: session.FreshKind(w.FreshKind), Restriction: session.Restriction(w.Restriction),
+		Generation: w.Generation, RefreshKey: refresh, CSRF: session.CSRF(csrf),
 	}, nil
 }
 
@@ -298,23 +299,23 @@ type RingSealer struct {
 
 // SealAccess implements Sealer. It returns ErrInvalid for an expiry that is
 // not after the time of issue, or that is more than AccessLifetime after it.
-func (s RingSealer) SealAccess(ctx context.Context, c AccessClaims) (string, error) {
-	if c.IssuedAt.IsZero() || !c.ExpiresAt.After(c.IssuedAt) || c.ExpiresAt.Sub(c.IssuedAt) > AccessLifetime {
-		return "", fmt.Errorf("%w: an access cookie expires after its issue and within %s", ErrInvalid, AccessLifetime)
+func (s RingSealer) SealAccess(ctx context.Context, c session.AccessClaims) (string, error) {
+	if c.IssuedAt.IsZero() || !c.ExpiresAt.After(c.IssuedAt) || c.ExpiresAt.Sub(c.IssuedAt) > session.AccessLifetime {
+		return "", fmt.Errorf("%w: an access cookie expires after its issue and within %s", session.ErrInvalid, session.AccessLifetime)
 	}
 
-	return s.r.seal(ctx, AccessCookie, wireAccess{
+	return s.r.seal(ctx, session.AccessCookie, wireAccess{
 		Claims: wireOfClaims(c.Claims), IssuedAt: wireTime(c.IssuedAt), ExpiresAt: wireTime(c.ExpiresAt),
 	})
 }
 
 // OpenAccess implements Sealer.
-func (s RingSealer) OpenAccess(ctx context.Context, raw string, now time.Time) (AccessClaims, error) {
+func (s RingSealer) OpenAccess(ctx context.Context, raw string, now time.Time) (session.AccessClaims, error) {
 	var w wireAccess
 
-	var none AccessClaims
+	var none session.AccessClaims
 
-	id, err := s.r.open(ctx, AccessCookie, raw, &w)
+	id, err := s.r.open(ctx, session.AccessCookie, raw, &w)
 	if err != nil {
 		return none, err
 	}
@@ -326,24 +327,24 @@ func (s RingSealer) OpenAccess(ctx context.Context, raw string, now time.Time) (
 
 	expires := timeOfWire(w.ExpiresAt)
 	if expires.IsZero() || !now.Before(expires) {
-		return none, ErrCookieExpired
+		return none, session.ErrCookieExpired
 	}
 
-	return AccessClaims{Claims: claims, IssuedAt: timeOfWire(w.IssuedAt), ExpiresAt: expires, KeyID: id}, nil
+	return session.AccessClaims{Claims: claims, IssuedAt: timeOfWire(w.IssuedAt), ExpiresAt: expires, KeyID: id}, nil
 }
 
 // SealRefresh implements Sealer.
-func (s RingSealer) SealRefresh(ctx context.Context, c RefreshClaims) (string, error) {
-	return s.r.seal(ctx, RefreshCookie, wireRefresh{Claims: wireOfClaims(c.Claims)})
+func (s RingSealer) SealRefresh(ctx context.Context, c session.RefreshClaims) (string, error) {
+	return s.r.seal(ctx, session.RefreshCookie, wireRefresh{Claims: wireOfClaims(c.Claims)})
 }
 
 // OpenRefresh implements Sealer.
-func (s RingSealer) OpenRefresh(ctx context.Context, raw string) (RefreshClaims, error) {
+func (s RingSealer) OpenRefresh(ctx context.Context, raw string) (session.RefreshClaims, error) {
 	var w wireRefresh
 
-	var none RefreshClaims
+	var none session.RefreshClaims
 
-	id, err := s.r.open(ctx, RefreshCookie, raw, &w)
+	id, err := s.r.open(ctx, session.RefreshCookie, raw, &w)
 	if err != nil {
 		return none, err
 	}
@@ -353,14 +354,14 @@ func (s RingSealer) OpenRefresh(ctx context.Context, raw string) (RefreshClaims,
 		return none, err
 	}
 
-	return RefreshClaims{Claims: claims, KeyID: id}, nil
+	return session.RefreshClaims{Claims: claims, KeyID: id}, nil
 }
 
 // validConnectionID returns ErrInvalid for an empty connection ID or one
 // with a zero byte, which the associated data cannot separate.
 func validConnectionID(id string) error {
 	if id == "" || strings.ContainsRune(id, 0) {
-		return fmt.Errorf("%w: a Git host connection ID", ErrInvalid)
+		return fmt.Errorf("%w: a Git host connection ID", session.ErrInvalid)
 	}
 
 	return nil
@@ -368,32 +369,32 @@ func validConnectionID(id string) error {
 
 // SealForge implements Sealer. It returns ErrInvalid for an empty connection
 // ID or a zero expiry.
-func (s RingSealer) SealForge(ctx context.Context, c ForgeClaims) (string, error) {
+func (s RingSealer) SealForge(ctx context.Context, c session.ForgeClaims) (string, error) {
 	if err := validConnectionID(c.ConnectionID); err != nil {
 		return "", err
 	}
 
 	if c.ExpiresAt.IsZero() {
-		return "", fmt.Errorf("%w: a Git host token cookie needs an expiry", ErrInvalid)
+		return "", fmt.Errorf("%w: a Git host token cookie needs an expiry", session.ErrInvalid)
 	}
 
-	return s.r.seal(ctx, ForgeCookiePrefix, wireForge{
+	return s.r.seal(ctx, session.ForgeCookiePrefix, wireForge{
 		ExpiresAt: wireTime(c.ExpiresAt), ConnectionID: c.ConnectionID, ForgeUserID: c.ForgeUserID,
 		SignInID: c.SignInID, Generation: c.Generation, Token: c.Token.Reveal(),
 	}, c.ConnectionID)
 }
 
 // OpenForge implements Sealer.
-func (s RingSealer) OpenForge(ctx context.Context, raw, connectionID string, now time.Time) (ForgeClaims, error) {
+func (s RingSealer) OpenForge(ctx context.Context, raw, connectionID string, now time.Time) (session.ForgeClaims, error) {
 	var w wireForge
 
-	var none ForgeClaims
+	var none session.ForgeClaims
 
 	if validConnectionID(connectionID) != nil {
-		return none, ErrCookieOpen
+		return none, session.ErrCookieOpen
 	}
 
-	id, err := s.r.open(ctx, ForgeCookiePrefix, raw, &w, connectionID)
+	id, err := s.r.open(ctx, session.ForgeCookiePrefix, raw, &w, connectionID)
 	if err != nil {
 		return none, err
 	}
@@ -402,17 +403,17 @@ func (s RingSealer) OpenForge(ctx context.Context, raw, connectionID string, now
 	// value of another connection does not open. This check stays so that a
 	// change of the associated data cannot let one through.
 	if w.ConnectionID != connectionID {
-		return none, ErrCookieOpen
+		return none, session.ErrCookieOpen
 	}
 
 	expires := timeOfWire(w.ExpiresAt)
 	if expires.IsZero() || !now.Before(expires) {
-		return none, ErrCookieExpired
+		return none, session.ErrCookieExpired
 	}
 
-	return ForgeClaims{
+	return session.ForgeClaims{
 		ExpiresAt: expires, ConnectionID: w.ConnectionID, ForgeUserID: w.ForgeUserID, SignInID: w.SignInID,
-		KeyID: id, Generation: w.Generation, Token: NewForgeToken(w.Token),
+		KeyID: id, Generation: w.Generation, Token: session.NewForgeToken(w.Token),
 	}, nil
 }
 
@@ -424,14 +425,14 @@ type RingStateSealer struct {
 
 // SealRequest implements StateSealer. It returns ErrInvalid for a zero
 // expiry.
-func (s RingStateSealer) SealRequest(ctx context.Context, c RequestClaims) (string, error) {
+func (s RingStateSealer) SealRequest(ctx context.Context, c session.RequestClaims) (string, error) {
 	if c.Request.ExpiresAt.IsZero() {
-		return "", fmt.Errorf("%w: a sign-in request needs an expiry", ErrInvalid)
+		return "", fmt.Errorf("%w: a sign-in request needs an expiry", session.ErrInvalid)
 	}
 
 	q := c.Request
 
-	return s.r.seal(ctx, SignInRequestCookie, wireRequest{
+	return s.r.seal(ctx, session.SignInRequestCookie, wireRequest{
 		CreatedAt: wireTime(q.CreatedAt), ExpiresAt: wireTime(q.ExpiresAt), Provider: q.Provider,
 		Nonce: q.Nonce, Verifier: q.Verifier, ReturnPath: q.ReturnPath, MaxAge: int64(q.MaxAge),
 		HasMaxAge: q.HasMaxAge, StateDigest: bytesOf32(c.StateDigest), RefreshKey: bytesOf32(c.RefreshKey),
@@ -439,12 +440,12 @@ func (s RingStateSealer) SealRequest(ctx context.Context, c RequestClaims) (stri
 }
 
 // OpenRequest implements StateSealer.
-func (s RingStateSealer) OpenRequest(ctx context.Context, raw string, now time.Time) (RequestClaims, error) {
+func (s RingStateSealer) OpenRequest(ctx context.Context, raw string, now time.Time) (session.RequestClaims, error) {
 	var w wireRequest
 
-	var none RequestClaims
+	var none session.RequestClaims
 
-	if _, err := s.r.open(ctx, SignInRequestCookie, raw, &w); err != nil {
+	if _, err := s.r.open(ctx, session.SignInRequestCookie, raw, &w); err != nil {
 		return none, err
 	}
 
@@ -452,31 +453,31 @@ func (s RingStateSealer) OpenRequest(ctx context.Context, raw string, now time.T
 	refresh, okRefresh := fixed32(w.RefreshKey)
 
 	if !okDigest || !okRefresh {
-		return none, ErrCookieOpen
+		return none, session.ErrCookieOpen
 	}
 
 	expires := timeOfWire(w.ExpiresAt)
 	if expires.IsZero() || !now.Before(expires) {
-		return none, ErrCookieExpired
+		return none, session.ErrCookieExpired
 	}
 
-	return RequestClaims{
-		Request: Request{
+	return session.RequestClaims{
+		Request: session.Request{
 			CreatedAt: timeOfWire(w.CreatedAt), ExpiresAt: expires, Provider: w.Provider, Nonce: w.Nonce,
 			Verifier: w.Verifier, ReturnPath: w.ReturnPath, MaxAge: time.Duration(w.MaxAge), HasMaxAge: w.HasMaxAge,
 		},
-		StateDigest: Digest(digest), RefreshKey: refresh,
+		StateDigest: session.Digest(digest), RefreshKey: refresh,
 	}, nil
 }
 
 // SealPending implements StateSealer. It returns ErrInvalid for a zero
 // expiry.
-func (s RingStateSealer) SealPending(ctx context.Context, c PendingClaims) (string, error) {
+func (s RingStateSealer) SealPending(ctx context.Context, c session.PendingClaims) (string, error) {
 	if c.ExpiresAt.IsZero() {
-		return "", fmt.Errorf("%w: a pending sign-in needs an expiry", ErrInvalid)
+		return "", fmt.Errorf("%w: a pending sign-in needs an expiry", session.ErrInvalid)
 	}
 
-	return s.r.seal(ctx, PendingCookie, wirePending{
+	return s.r.seal(ctx, session.PendingCookie, wirePending{
 		CreatedAt: wireTime(c.CreatedAt), ExpiresAt: wireTime(c.ExpiresAt), AuthTime: wireTime(c.AuthTime),
 		PrincipalID: c.PrincipalID, Provider: c.Provider, Restriction: string(c.Restriction),
 		Generation: c.Generation, RefreshKey: bytesOf32(c.RefreshKey),
@@ -484,28 +485,28 @@ func (s RingStateSealer) SealPending(ctx context.Context, c PendingClaims) (stri
 }
 
 // OpenPending implements StateSealer.
-func (s RingStateSealer) OpenPending(ctx context.Context, raw string, now time.Time) (PendingClaims, error) {
+func (s RingStateSealer) OpenPending(ctx context.Context, raw string, now time.Time) (session.PendingClaims, error) {
 	var w wirePending
 
-	var none PendingClaims
+	var none session.PendingClaims
 
-	if _, err := s.r.open(ctx, PendingCookie, raw, &w); err != nil {
+	if _, err := s.r.open(ctx, session.PendingCookie, raw, &w); err != nil {
 		return none, err
 	}
 
 	refresh, ok := fixed32(w.RefreshKey)
 	if !ok {
-		return none, ErrCookieOpen
+		return none, session.ErrCookieOpen
 	}
 
 	expires := timeOfWire(w.ExpiresAt)
 	if expires.IsZero() || !now.Before(expires) {
-		return none, ErrCookieExpired
+		return none, session.ErrCookieExpired
 	}
 
-	return PendingClaims{
+	return session.PendingClaims{
 		CreatedAt: timeOfWire(w.CreatedAt), ExpiresAt: expires, AuthTime: timeOfWire(w.AuthTime),
-		PrincipalID: w.PrincipalID, Provider: w.Provider, Restriction: Restriction(w.Restriction),
+		PrincipalID: w.PrincipalID, Provider: w.Provider, Restriction: session.Restriction(w.Restriction),
 		Generation: w.Generation, RefreshKey: refresh,
 	}, nil
 }
@@ -513,7 +514,7 @@ func (s RingStateSealer) OpenPending(ctx context.Context, raw string, now time.T
 // SealNonce implements StateSealer. It returns ErrInvalid for the zero time.
 func (s RingStateSealer) SealNonce(ctx context.Context, at time.Time) (string, error) {
 	if at.IsZero() {
-		return "", fmt.Errorf("%w: a nonce needs a time", ErrInvalid)
+		return "", fmt.Errorf("%w: a nonce needs a time", session.ErrInvalid)
 	}
 
 	return s.r.seal(ctx, nonceKind, wireNonce{At: wireTime(at)})
@@ -528,8 +529,8 @@ func (s RingStateSealer) OpenNonce(ctx context.Context, raw string, now time.Tim
 	}
 
 	at := timeOfWire(w.At)
-	if at.IsZero() || now.Sub(at) > NonceWindow || at.Sub(now) > NonceFutureTolerance {
-		return time.Time{}, ErrNonceStale
+	if at.IsZero() || now.Sub(at) > session.NonceWindow || at.Sub(now) > session.NonceFutureTolerance {
+		return time.Time{}, session.ErrNonceStale
 	}
 
 	return at, nil

@@ -5,12 +5,12 @@
 
 Numbered decisions:
 
-1. **The ring goes in `apiserver.Config`.** internal/api/server/server.go `Config` gets the NEW field `SessionKeys *session.Ring`. The routes `GET /api/dustpan/v1/session-keys` and `POST /api/dustpan/v1/session-keys/rotate` read it. A nil ring mounts neither route, as other optional fields of `Config` do. The ring is not a field of `apiserver.SignIn`, because many handlers run with `SignIn` nil, and the session-key routes are installation routes, not sign-in routes. `pkg/dustpan/area_installation.go` sets the field from the ring that `pkg/dustpan` makes at the start (task 2.8). (lead-approved 2026-12-07)
+1. **The ring goes in `apiserver.Config`.** internal/api/server/server.go `Config` gets the NEW field `SessionKeys *sessionkeysvc.Ring`. The routes `GET /api/dustpan/v1/session-keys` and `POST /api/dustpan/v1/session-keys/rotate` read it. A nil ring mounts neither route, as other optional fields of `Config` do. The ring is not a field of `apiserver.SignIn`, because many handlers run with `SignIn` nil, and the session-key routes are installation routes, not sign-in routes. `pkg/dustpan/area_installation.go` sets the field from the ring that `pkg/dustpan` makes at the start (task 2.8). (lead-approved 2026-12-07)
 2. **A purpose key comes from one version, with the label as the info.** (ADR 420 decisions 3 and 4) The signing key of a purpose is `hkdf.Key(sha256.New, secret = the version that seals now, salt = nil, info = the purpose label, length = 32)`. The verifying key of a key ID is the same derivation from that version, for each version that is not retired. A seal uses the version itself, never a derived key, so a cookie key and a purpose key are never the same key. The key is never stored: the ring computes it at each call (ADR 420 decision 3.4).
 3. **The purpose is in the MAC input too.** (ADR 420 decision 3.6) A purpose key gives an HMAC-SHA-256 only over `label 0x00 key ID 0x00 payload`. The caller gives only the payload. So a MAC of one purpose fails for another purpose even if one key were shared, and a payload of a token never collides with a seal, whose AEAD tag is over a different associated data.
-4. **The purposes are a closed set.** `session.Purpose` has one unexported field. Only `pkg/session` declares a value, one for each row of the catalog of ADR 420 decision 4 whose parent is a session key version: `PurposePluginDownloadURL` (`opendustpan plugin-download-url v1`). No function makes a `Purpose` from a string, so no label comes from input. The zero `Purpose` is refused with `ErrInvalid`. A test checks that each label matches `^opendustpan [a-z][a-z0-9-]{2,40} v[1-9][0-9]*$` and is not a cookie name, not `dpop-nonce`, and not the label of another purpose. The NEW file `pkg/session/export_test.go` declares a second purpose for the tests only (`opendustpan test-only v1`), so the tests of another purpose of the same parent run with one real purpose. A new use needs a new ADR row first (ADR 420 decision 4).
+4. **The purposes are a closed set.** `sessionkeysvc.Purpose` has one unexported field. Only `internal/sessionkeysvc` declares a value, one for each row of the catalog of ADR 420 decision 4 whose parent is a session key version: `PurposePluginDownloadURL` (`opendustpan plugin-download-url v1`). No function makes a `Purpose` from a string, so no label comes from input. The zero `Purpose` is refused with `ErrInvalid`. A test checks that each label matches `^opendustpan [a-z][a-z0-9-]{2,40} v[1-9][0-9]*$` and is not a cookie name, not `dpop-nonce`, and not the label of another purpose. The NEW file `internal/sessionkeysvc/export_test.go` declares a second purpose for the tests only (`opendustpan test-only v1`), so the tests of another purpose of the same parent run with one real purpose. A new use needs a new ADR row first (ADR 420 decision 4).
 5a. **The seal-to-retire gap is readable.** `PurposeKeys.SealToRetire` gives the guaranteed gap from the last signing with a version to its retirement: `MaxLengthBound` (7 days). Design decision 8b makes this a guarantee: a replica signs with a version only while it reloaded the ring within `KeySealDelay`, so it knows each successor before that successor seals. A consumer uses it so that a consumer such as the signer of `pulumi-plugin-signed-url` refuses to start when its validity (360 seconds) is not shorter (ADR 420 decision 5: a normal rotation never ends a valid value early). The read route shows it as `rotation.sealToRetireSeconds` (604800). `rotation.retireAfterSeconds` (604860) is the time from the `SealsFrom` of the successor to the retirement, which is longer by the reload interval.
-5. **The key never leaves `pkg/session`.** `session.PurposeKey` has unexported fields, and no method returns the key bytes. Its `String`, `GoString` and `LogValue` give the purpose label and the key ID only. `Ring` keeps each unwrapped version in an unexported field and gives no method that returns a version. So the only code that reads a version or a purpose key is in `pkg/session`.
+5. **The key never leaves `internal/sessionkeysvc`.** `sessionkeysvc.PurposeKey` has unexported fields, and no method returns the key bytes. Its `String`, `GoString` and `LogValue` give the purpose label and the key ID only. `Ring` keeps each unwrapped version in an unexported field and gives no method that returns a version. So the only code that reads a version or a purpose key is in `pkg/session`.
 6. **The sealer and the purpose keys refuse before the open.** Each key ID must match `^sk-[a-z0-9]{20}$` (the form of `ident.NewID`), checked by the NEW `session.ValidKeyID`. A key ID outside the form is `ErrCookieMalformed` for a cookie and `ErrInvalid` for a purpose key, and never starts a reload.
 7. **Rotation.** The reload loop of each replica adds a version when the version that seals is older than `session.keyRotationDays` days, or when this replica's seal count of it passes `KeySealCountRotate`. Two replicas that add at the same time both succeed: the newest version is the one with the latest `CreatedAt`, then the greater ID (decision 12), and the earlier one seals at most until the `SealsFrom` of the newer one (its `SealsUntil`). The first version at an empty start seals at once, with the cause `first-start`. A rotation without `retireAll` makes a version that seals after `KeySealDelay`.
 8. **Retirement.** A version retires when the time since the `SealsFrom` of its successor is more than the longest maximum length of a session that the setting allows (`session.MaxLengthBound`, 7 days, `pkg/session/policy.go:21`), plus the reload interval: 7 days and 60 seconds. The ring stops opening it and stops giving its purpose key at that time in memory, whatever the result of the write, and retries a failed write at each reload. `retireAll` adds a version that seals at once and retires each earlier version in one transaction.
@@ -80,7 +80,7 @@ contract and the tables below show the result.
 17. **The test purpose lives in `export_internal_test.go`.** The linter
     `testpackage` refuses a file `export_test.go` in the package itself.
 18. **The suites take a harness.** `RunSealer`, `RunStateSealer` and
-    `RunPurposeKeys` take a factory of `sessiontest.RingHarness` (a ring over
+    `RunPurposeKeys` take a factory of `sessionkeytest.RingHarness` (a ring over
     `MemKeyStore`, a clock that a case moves, and a planted key for the cases
     that seal a hostile plaintext in the documented format). `RunKeyStore`
     takes a `KeyStoreHarness` with a reader of the entries of `@server`.
@@ -100,6 +100,19 @@ contract and the tables below show the result.
     implement the ports; the case maps of the suites are named functions; and
     a store with no session keys answers `errNoSessionKeys` in `pkg/dustpan`
     in place of a nil ring with no error.
+22. **The ring is a service in `internal/sessionkeysvc`.** The project puts
+    the service that uses a port in `internal/<domain>svc` and keeps the port
+    in `pkg/<domain>`. CI refuses a new line in the SDK baseline, and each
+    exported type of `pkg/session` that `pkg/dustpan` cannot reach adds one.
+    So `Ring`, the sealers, the purpose keys and their types are in
+    `internal/sessionkeysvc`, and the ring harness, `MemKeyStore` and the
+    suites `RunSealer`, `RunStateSealer`, `RunPurposeKeys` and `RunKeyStore`
+    are in `internal/sessionkeysvc/sessionkeytest`. `pkg/session` keeps the
+    ports, the errors, `ValidKeyID`, `SortKeys`, `WrappedKey.Validate` and the
+    rotation setting. The `depguard` rule of decision 10 allows HKDF in
+    `internal/sessionkeysvc` and `pkg/secret` only. The test lists in the
+    tasks keep their names; the suites of the key ring run from
+    `TestKeySuites` in place of `TestCookieSuites`.
 
 ## Contract
 
@@ -112,7 +125,7 @@ var ErrRingStale = errors.New("session key ring was not reloaded within its boun
 const RingStaleAfter = KeySealDelay                                                            // NEW
 func ValidKeyID(id string) error // NEW; ErrInvalid
 
-// pkg/session/purpose.go (NEW)
+// internal/sessionkeysvc/purpose.go (NEW)
 type Purpose struct{ /* unexported label */ }
 
 func PurposePluginDownloadURL() Purpose // "opendustpan plugin-download-url v1" (decision 21)
@@ -149,7 +162,7 @@ type PurposeKeys interface {
 	SealToRetire() time.Duration
 }
 
-// pkg/session/keyring.go (NEW)
+// internal/sessionkeysvc/keyring.go (NEW)
 type Ring struct{ /* unexported */ }
 
 type RingConfig struct {
@@ -284,7 +297,7 @@ The server never runs without a ring, because it never runs without a key-encryp
 
 - `opendustpan serve` refuses to start with no key-encryption key, before it opens the database (`cmd/opendustpan/main.go:930`, `requireDecisions`, the error `errNoKey`).
 - `dustpan.NewServer` refuses to build with no wrapper (`pkg/dustpan/dustpan.go:1967`, `ErrMissingOption`).
-- `session.NewRing` refuses a nil `Wrapper` with `ErrInvalid` (defense in depth: the two checks above stay, and this one does not rely on them).
+- `sessionkeysvc.NewRing` refuses a nil `Wrapper` with `ErrInvalid` (defense in depth: the two checks above stay, and this one does not rely on them).
 
 So no route answers "no key configured" for a session cookie or a purpose key: that state does not exist.
 
@@ -292,7 +305,7 @@ So no route answers "no key configured" for a session cookie or a purpose key: t
 
 One table for each layer. Each row is a hostile test that sends the input straight to that layer, as if each other layer had failed.
 
-**Sealer and state sealer** (`pkg/session/sealer_test.go`, and `sessiontest.RunSealer`, `RunStateSealer`):
+**Sealer and state sealer** (`internal/sessionkeysvc/sealer_test.go`, and `sessionkeytest.RunSealer`, `RunStateSealer`):
 
 | Step | Check | Hostile case |
 |---|---|---|
@@ -302,7 +315,7 @@ One table for each layer. Each row is a hostile test that sends the input straig
 | Authorize at use | a retired version never opens | a cookie of a retired version |
 | Fail closed | each error is one sentinel; no error holds the value | an error text holds no byte of the value |
 
-**Purpose keys** (`pkg/session/purpose_test.go`, and `sessiontest.RunPurposeKeys`):
+**Purpose keys** (`internal/sessionkeysvc/purpose_test.go`, and `sessionkeytest.RunPurposeKeys`):
 
 | Step | Check | Hostile case |
 |---|---|---|
@@ -312,7 +325,7 @@ One table for each layer. Each row is a hostile test that sends the input straig
 | Authorize at use | a retired or unknown version gives no key | key ID of a retired version, of an unknown version |
 | Fail closed | `ErrPurposeMAC` on each mismatch; no key in a format | `%v`, `%#v`, `%+v` and `slog` of a key |
 
-**Ring** (`pkg/session/keyring_test.go`):
+**Ring** (`internal/sessionkeysvc/keyring_test.go`):
 
 | Step | Check | Hostile case |
 |---|---|---|
@@ -323,7 +336,7 @@ One table for each layer. Each row is a hostile test that sends the input straig
 | Authorize at use | a version past the retire time stops opening in memory | the retire write fails; the version still does not open |
 | Fail closed | a version that seals early is refused | a version before its `SealsFrom` does not seal and does not sign |
 
-**Store** (`sessiontest.RunKeyStore`, both dialects):
+**Store** (`sessionkeytest.RunKeyStore`, both dialects):
 
 | Step | Check | Hostile case |
 |---|---|---|

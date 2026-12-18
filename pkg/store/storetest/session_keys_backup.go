@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"opendustpan.org/opendustpan/internal/sessionkeysvc"
 	"os"
 	"path/filepath"
 	"testing"
@@ -47,7 +48,7 @@ func RunSessionKeyBackup(t *testing.T, newRig ItemKeyBackupFactory) {
 	}
 
 	ring := newBackupRing(t, keys, wrapper)
-	_, err = ring.Rotate(t.Context(), session.RotateRequest{Reason: "backup", RetireAll: false}, sessionKeyEntry())
+	_, err = ring.Rotate(t.Context(), sessionkeysvc.RotateRequest{Reason: "backup", RetireAll: false}, sessionKeyEntry())
 	if err != nil {
 		t.Fatalf("rotate: %v", err)
 	}
@@ -118,13 +119,13 @@ func openBackupTarget(t *testing.T, dir string) *blobfs.Store {
 }
 
 // newBackupRing returns a ring over keys, which makes the first version.
-func newBackupRing(t *testing.T, keys session.KeyStore, wrapper secret.Wrapper) *session.Ring {
+func newBackupRing(t *testing.T, keys session.KeyStore, wrapper secret.Wrapper) *sessionkeysvc.Ring {
 	t.Helper()
 
-	ring, err := session.NewRing(t.Context(), session.RingConfig{
+	ring, err := sessionkeysvc.NewRing(t.Context(), sessionkeysvc.RingConfig{
 		Store: keys, Wrapper: wrapper, Clock: time.Now,
-		Setting: func(_ context.Context) (session.RotationSetting, error) {
-			return session.RotationSetting{Layer: "default", Days: session.DefaultKeyRotationDays}, nil
+		Setting: func(_ context.Context) (sessionkeysvc.RotationSetting, error) {
+			return sessionkeysvc.RotationSetting{Layer: "default", Days: session.DefaultKeyRotationDays}, nil
 		},
 		Logger: slog.New(slog.DiscardHandler), SealCountLimit: 0,
 	})
@@ -139,7 +140,7 @@ func newBackupRing(t *testing.T, keys session.KeyStore, wrapper secret.Wrapper) 
 func sessionKeyEntry() audit.Entry {
 	return audit.Entry{
 		At: time.Now(), Namespace: audit.ServerScope, Subject: "user:admin", IDPSubject: "", TokenID: "",
-		Action: session.ActionKeysRotated, Object: "session-keys", Version: "", ValuePath: "", ValueCount: nil,
+		Action: sessionkeysvc.ActionKeysRotated, Object: "session-keys", Version: "", ValuePath: "", ValueCount: nil,
 		Changes: nil, SourceIP: "", UserAgent: "", Channel: audit.ChannelAPI, Kind: audit.KindChange,
 		Outcome: audit.OutcomeSuccess, RequestID: "", ObjectID: "", PrevHash: "", Hash: "", Sequence: 0,
 		FenceVersion: 0, PrincipalKind: "", JobID: "", Reason: "", Origin: nil,

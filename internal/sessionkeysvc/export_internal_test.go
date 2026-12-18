@@ -1,4 +1,4 @@
-package session
+package sessionkeysvc
 
 // PurposeTestOnly returns a second purpose of the same parent, for the tests
 // only, so that the tests of another purpose run with one real purpose.

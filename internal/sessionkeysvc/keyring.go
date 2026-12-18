@@ -1,7 +1,6 @@
-package session
+package sessionkeysvc
 
 import (
-	"cmp"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -9,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"opendustpan.org/opendustpan/pkg/session"
 	"slices"
 	"strconv"
 	"strings"
@@ -32,10 +32,10 @@ const (
 	// KeyRetireAfter is the time from the SealsFrom of the successor of a
 	// version to its retirement: the longest maximum length of a session and
 	// one reload interval.
-	KeyRetireAfter = MaxLengthBound + KeyReloadInterval
+	KeyRetireAfter = session.MaxLengthBound + session.KeyReloadInterval
 	// KeySealToRetire is the shortest time from the last seal or signing with
 	// a version to its retirement.
-	KeySealToRetire = MaxLengthBound
+	KeySealToRetire = session.MaxLengthBound
 	// MaxRotationReason is the longest reason of a rotation, in characters.
 	MaxRotationReason = 500
 	// keyBytes is the length of a session key version.
@@ -104,7 +104,7 @@ type RotationSetting struct {
 
 // RingConfig holds the dependencies of a Ring. Each field is required.
 type RingConfig struct {
-	Store   KeyStore
+	Store   session.KeyStore
 	Wrapper secret.Wrapper
 	Clock   func() time.Time
 	// Setting reads session.keyRotationDays. A read that fails makes the
@@ -150,7 +150,7 @@ func newer(a, b *ringKey) bool {
 // StateSealer and PurposeKeys, and gives no method that returns the bytes of
 // a version.
 type Ring struct {
-	store    KeyStore
+	store    session.KeyStore
 	wrapper  secret.Wrapper
 	clock    func() time.Time
 	setting  func(ctx context.Context) (RotationSetting, error)
@@ -188,16 +188,16 @@ func NewRing(ctx context.Context, c RingConfig) (*Ring, error) {
 func BuildRing(c RingConfig) (*Ring, error) {
 	if c.Store == nil || c.Wrapper == nil || c.Clock == nil || c.Setting == nil || c.Logger == nil {
 		return nil, fmt.Errorf("%w: the session key ring needs a store, a key-encryption key, a clock, "+
-			"a setting and a logger", ErrInvalid)
+			"a setting and a logger", session.ErrInvalid)
 	}
 
 	limit := c.SealCountLimit
 	if limit == 0 {
-		limit = KeySealCountRotate
+		limit = session.KeySealCountRotate
 	}
 
-	if limit > KeySealCountRotate {
-		return nil, fmt.Errorf("%w: the seal count limit is at most %d", ErrInvalid, KeySealCountRotate)
+	if limit > session.KeySealCountRotate {
+		return nil, fmt.Errorf("%w: the seal count limit is at most %d", session.ErrInvalid, session.KeySealCountRotate)
 	}
 
 	r := &Ring{
@@ -238,7 +238,7 @@ func (r *Ring) PurposeKeys() RingPurposeKeys { return RingPurposeKeys{r: r} }
 // count passes its limit, until ctx ends. A reload that fails is logged and
 // tried again at the next interval. It returns nil when ctx ends.
 func (r *Ring) Run(ctx context.Context) error {
-	tick := time.NewTicker(KeyReloadInterval)
+	tick := time.NewTicker(session.KeyReloadInterval)
 	defer tick.Stop()
 
 	for {
@@ -294,7 +294,7 @@ func createdAfter(now, latest time.Time) time.Time {
 }
 
 // latestCreated returns the latest CreatedAt of stored.
-func latestCreated(stored []WrappedKey) time.Time {
+func latestCreated(stored []session.WrappedKey) time.Time {
 	var out time.Time
 	for i := range stored {
 		if stored[i].CreatedAt.After(out) {
@@ -408,9 +408,9 @@ func (r *Ring) Status(ctx context.Context) (RingStatus, error) {
 		Keys: make([]KeyStatus, 0, len(r.keys)), Purposes: Purposes(),
 		Rotation: Rotation{
 			NextRotationAt: time.Time{}, LastReloadAt: r.lastReload, PeriodLayer: rot.Layer, PeriodDays: rot.Days,
-			SealCountLimit: r.sealLimit, SealCountInstance: r.sealCounts[sealing], SealDelay: KeySealDelay,
-			ReloadInterval: KeyReloadInterval, OnDemandReloadMin: KeyOnDemandReloadEvery,
-			RetireAfter: KeyRetireAfter, SealToRetire: KeySealToRetire, StaleAfter: RingStaleAfter,
+			SealCountLimit: r.sealLimit, SealCountInstance: r.sealCounts[sealing], SealDelay: session.KeySealDelay,
+			ReloadInterval: session.KeyReloadInterval, OnDemandReloadMin: session.KeyOnDemandReloadEvery,
+			RetireAfter: KeyRetireAfter, SealToRetire: KeySealToRetire, StaleAfter: session.RingStaleAfter,
 		},
 	}
 
@@ -448,11 +448,11 @@ func (r *Ring) Status(ctx context.Context) (RingStatus, error) {
 // MaxRotationReason characters, or one that audit.ValidateReason refuses.
 func ValidRotationReason(reason string) error {
 	if strings.TrimSpace(reason) == "" || utf8.RuneCountInString(reason) > MaxRotationReason {
-		return fmt.Errorf("%w: the rotation needs a reason of 1 to %d characters", ErrInvalid, MaxRotationReason)
+		return fmt.Errorf("%w: the rotation needs a reason of 1 to %d characters", session.ErrInvalid, MaxRotationReason)
 	}
 
 	if err := audit.ValidateReason(reason); err != nil {
-		return fmt.Errorf("%w: %w", ErrInvalid, err)
+		return fmt.Errorf("%w: %w", session.ErrInvalid, err)
 	}
 
 	return nil
@@ -501,7 +501,7 @@ func (r *Ring) Rotate(ctx context.Context, req RotateRequest, e audit.Entry) (Ri
 
 	created := createdAfter(now, latestCreated(stored))
 
-	delay := KeySealDelay
+	delay := session.KeySealDelay
 	if retireAll {
 		delay = 0
 	}
@@ -605,7 +605,7 @@ func (r *Ring) readStore(ctx context.Context, emptyCause KeyCause) error {
 
 // unwrapAll returns the versions of stored: the one that r holds, or the
 // one that unwraps. A version that does not unwrap fails the call.
-func (r *Ring) unwrapAll(ctx context.Context, stored []WrappedKey) ([]*ringKey, error) {
+func (r *Ring) unwrapAll(ctx context.Context, stored []session.WrappedKey) ([]*ringKey, error) {
 	held := r.heldByID()
 	keys := make([]*ringKey, 0, len(stored))
 
@@ -642,11 +642,11 @@ func (r *Ring) heldByID() map[string]*ringKey {
 
 // unwrap unwraps the stored version w. The error names the key ID and the
 // wrapper ID, never a part of the key.
-func (r *Ring) unwrap(ctx context.Context, w *WrappedKey) (*ringKey, error) {
+func (r *Ring) unwrap(ctx context.Context, w *session.WrappedKey) (*ringKey, error) {
 	// Defense in depth: the store checks the key ID at each add. This check
 	// stays so that a row that another version wrote cannot reach the
 	// associated data or a log.
-	if ValidKeyID(w.ID) != nil {
+	if session.ValidKeyID(w.ID) != nil {
 		return nil, fmt.Errorf("%w: a stored session key has an ID outside its form", ErrKeyUnwrap)
 	}
 
@@ -675,7 +675,7 @@ func (r *Ring) unwrap(ctx context.Context, w *WrappedKey) (*ringKey, error) {
 func (r *Ring) addKey(
 	ctx context.Context, now time.Time, delay time.Duration, cause KeyCause, e audit.Entry,
 ) (string, error) {
-	id := ident.NewID(KeyIDPrefix)
+	id := ident.NewID(session.KeyIDPrefix)
 	sealsFrom := now.Add(delay)
 
 	key := make([]byte, keyBytes)
@@ -704,7 +704,7 @@ func (r *Ring) addKey(
 		audit.Change{Key: "cause", Old: nil, New: string(cause), Layer: "", TakesEffect: ""},
 	)
 
-	w := WrappedKey{
+	w := session.WrappedKey{
 		CreatedAt: now, SealsFrom: sealsFrom, SealsUntil: time.Time{}, RetiredAt: time.Time{}, ID: id,
 		WrapperID: r.wrapper.ID(), Ciphertext: wrapped,
 	}
@@ -770,7 +770,7 @@ func (r *Ring) maintain(ctx context.Context) (bool, error) {
 
 	created := createdAfter(now, newest.createdAt)
 
-	if _, err := r.addKey(ctx, created, KeySealDelay, cause, r.serverEntry(now)); err != nil {
+	if _, err := r.addKey(ctx, created, session.KeySealDelay, cause, r.serverEntry(now)); err != nil {
 		return wrote, err
 	}
 
@@ -814,16 +814,16 @@ func (r *Ring) retireDue(ctx context.Context, keys []*ringKey, now time.Time) bo
 func (r *Ring) rotationSetting(ctx context.Context) RotationSetting {
 	s, err := r.setting(ctx)
 	if err != nil {
-		r.logger.ErrorContext(ctx, "read the setting "+SettingKeyRotationDays, slog.String("error", err.Error()))
+		r.logger.ErrorContext(ctx, "read the setting "+session.SettingKeyRotationDays, slog.String("error", err.Error()))
 
-		return RotationSetting{Layer: "default", Days: DefaultKeyRotationDays}
+		return RotationSetting{Layer: "default", Days: session.DefaultKeyRotationDays}
 	}
 
 	// Defense in depth: the setting declaration refuses a value outside the
 	// bounds at the write. This check stays so that a row that another
 	// version wrote cannot make the period longer than the seal budget.
-	if s.Days < MinKeyRotationDays || s.Days > MaxKeyRotationDays {
-		return RotationSetting{Layer: "default", Days: DefaultKeyRotationDays}
+	if s.Days < session.MinKeyRotationDays || s.Days > session.MaxKeyRotationDays {
+		return RotationSetting{Layer: "default", Days: session.DefaultKeyRotationDays}
 	}
 
 	return s
@@ -837,7 +837,7 @@ func (r *Ring) period(ctx context.Context) time.Duration {
 // fresh returns ErrRingStale when the last reload of r is older than
 // RingStaleAfter at now. The caller holds r.mu.
 func (r *Ring) freshLocked(ctx context.Context, now time.Time) error {
-	if now.Sub(r.lastReload) <= RingStaleAfter {
+	if now.Sub(r.lastReload) <= session.RingStaleAfter {
 		return nil
 	}
 
@@ -848,7 +848,7 @@ func (r *Ring) freshLocked(ctx context.Context, now time.Time) error {
 			slog.Time("last_reload", r.lastReload))
 	}
 
-	return ErrRingStale
+	return session.ErrRingStale
 }
 
 // sealingKey returns the version that seals now: the newest version whose
@@ -872,13 +872,13 @@ func (r *Ring) sealingKey(ctx context.Context) (*ringKey, error) {
 		// superseded, so the loop stops before a retired one. This check
 		// stays so that a version past its retire time never seals.
 		if at, ok := retireAt(r.keys, i); ok && !now.Before(at) {
-			return nil, ErrNoSealingKey
+			return nil, session.ErrNoSealingKey
 		}
 
 		return k, nil
 	}
 
-	return nil, ErrNoSealingKey
+	return nil, session.ErrNoSealingKey
 }
 
 // lookupLocked returns the version id when r holds it and it is not past its
@@ -905,7 +905,7 @@ func (r *Ring) lookupLocked(id string, now time.Time) (*ringKey, bool) {
 func (r *Ring) openingKey(ctx context.Context, id string) (*ringKey, error) {
 	// Defense in depth: each caller checks the form of the key ID first.
 	// This check stays so that no ID of another form starts a reload.
-	if ValidKeyID(id) != nil {
+	if session.ValidKeyID(id) != nil {
 		return nil, errKeyUnknown
 	}
 
@@ -926,7 +926,7 @@ func (r *Ring) openingKey(ctx context.Context, id string) (*ringKey, error) {
 	}
 
 	held := slices.ContainsFunc(r.keys, func(k *ringKey) bool { return k.id == id })
-	onDemand := !held && now.Sub(r.lastOnDemand) >= KeyOnDemandReloadEvery
+	onDemand := !held && now.Sub(r.lastOnDemand) >= session.KeyOnDemandReloadEvery
 
 	if onDemand {
 		r.lastOnDemand = now
@@ -1031,14 +1031,14 @@ func (p RingPurposeKeys) VerifyingKey(ctx context.Context, purpose Purpose, keyI
 		return none, err
 	}
 
-	if err := ValidKeyID(keyID); err != nil {
+	if err := session.ValidKeyID(keyID); err != nil {
 		return none, err
 	}
 
 	k, err := p.r.openingKey(ctx, keyID)
 	if err != nil {
 		if errors.Is(err, errKeyUnknown) {
-			return none, ErrPurposeKeyUnknown
+			return none, session.ErrPurposeKeyUnknown
 		}
 
 		return none, err
@@ -1050,42 +1050,4 @@ func (p RingPurposeKeys) VerifyingKey(ctx context.Context, purpose Purpose, keyI
 // SealToRetire implements PurposeKeys.
 func (RingPurposeKeys) SealToRetire() time.Duration {
 	return KeySealToRetire
-}
-
-// keyOrder sorts stored versions newest first: a later CreatedAt, then a
-// greater ID. A KeyStore lists them in this order.
-func keyOrder(a, b WrappedKey) int {
-	if c := b.CreatedAt.Compare(a.CreatedAt); c != 0 {
-		return c
-	}
-
-	return cmp.Compare(b.ID, a.ID)
-}
-
-// SortKeys sorts ks newest first, in the order of KeyStore.ListKeys.
-func SortKeys(ks []WrappedKey) {
-	slices.SortFunc(ks, keyOrder)
-}
-
-// Validate returns ErrInvalid when k cannot be stored as a new version: an
-// ID outside ValidKeyID, a zero creation time, a SealsFrom before the
-// creation, a SealsUntil or a RetiredAt, an empty wrapper ID, or an empty
-// ciphertext.
-func (k WrappedKey) Validate() error {
-	switch {
-	case ValidKeyID(k.ID) != nil:
-		return ValidKeyID(k.ID)
-	case k.CreatedAt.IsZero():
-		return fmt.Errorf("%w: a session key needs a creation time", ErrInvalid)
-	case k.SealsFrom.Before(k.CreatedAt):
-		return fmt.Errorf("%w: a session key cannot seal before its creation", ErrInvalid)
-	case !k.SealsUntil.IsZero() || !k.RetiredAt.IsZero():
-		return fmt.Errorf("%w: a new session key has no end of seal and no retirement", ErrInvalid)
-	case k.WrapperID == "" || len(k.WrapperID) > 128 || ident.HasHidden(k.WrapperID):
-		return fmt.Errorf("%w: a session key needs the ID of its key-encryption key", ErrInvalid)
-	case len(k.Ciphertext) == 0:
-		return fmt.Errorf("%w: a session key needs its wrapped key", ErrInvalid)
-	default:
-		return nil
-	}
 }

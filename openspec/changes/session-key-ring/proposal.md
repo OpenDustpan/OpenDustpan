@@ -75,20 +75,20 @@ Each command ran on main at 7da9559 on 16 Dec 2026.
 
 - A table `session_keys` in the baseline of each dialect (`internal/store/sqlite/migrations/0168_baseline.sql`, `internal/store/postgres/migrations/0168_baseline.sql`), and the adapters of `session.KeyStore` that run the filled conformance suite.
 - The implementation of `session.Sealer` and `session.StateSealer`: AES-256-GCM with the associated data of ADR 297 decision 9, the in-memory ring, the reload and the seal count. Their conformance suites, filled.
-- The purpose-key derivation: the NEW port `session.PurposeKeys`, the NEW types `session.Purpose` and `session.PurposeKey`, one purpose label (`opendustpan plugin-download-url v1`, the catalog of ADR 420 decision 4), and the NEW conformance suite `sessiontest.RunPurposeKeys`.
+- The purpose-key derivation: the NEW port `sessionkeysvc.PurposeKeys`, the NEW types `sessionkeysvc.Purpose` and `sessionkeysvc.PurposeKey`, one purpose label (`opendustpan plugin-download-url v1`, the catalog of ADR 420 decision 4), and the NEW conformance suite `sessionkeytest.RunPurposeKeys`.
 - The rotation (decision 11): each `session.keyRotationDays` days, at the seal count, the retirement of a superseded version, and `retireAll`. The audit entries `session:key-added`, `session:key-retired` and `session:keys-rotated` (ADR 297 decision 21).
 - The NEW routes `GET /api/dustpan/v1/session-keys` and `POST /api/dustpan/v1/session-keys/rotate` of the installation API, with the effective rotation values in the read.
 
 Not in this change:
 
 - The cookies of a console session and the routes that issue them (`session-fresh-cookie`).
-- The format of a URL token, its routes, its checks and the audit entry of each refused verify (`pulumi-plugin-signed-url`). That change uses `session.PurposeKeys`. ADR 420 decision 3.6 requires that its token prefix differs from the prefix `v1.` of a sealed session value.
+- The format of a URL token, its routes, its checks and the audit entry of each refused verify (`pulumi-plugin-signed-url`). That change uses `sessionkeysvc.PurposeKeys`. ADR 420 decision 3.6 requires that its token prefix differs from the prefix `v1.` of a sealed session value.
 
 ## Files
 
-- `pkg/session/cookie.go` (the NEW errors and the NEW key ID check only; the ports do not change), `pkg/session/sealer.go` (NEW), `pkg/session/keyring.go` (NEW), `pkg/session/purpose.go` (NEW) and their tests `pkg/session/sealer_test.go`, `pkg/session/keyring_test.go`, `pkg/session/purpose_test.go` (NEW)
-- `pkg/session/sessiontest/cookie.go`, `pkg/session/sessiontest/cookie_test.go`, `pkg/session/sessiontest/purpose.go` (NEW), `pkg/session/sessiontest/memkeystore.go` (NEW, the `MemKeyStore` test fake)
-- `pkg/session/export_test.go` (NEW, a purpose of the tests only), `pkg/session/keyrotation_setting_test.go` (NEW), `.golangci.yml` (the `depguard` rule for `crypto/hkdf`), `internal/errcode/catalog_session.go` (the NEW code `session.reason-required`)
+- `pkg/session/cookie.go` (the NEW errors and the NEW key ID check only; the ports do not change), `internal/sessionkeysvc/sealer.go` (NEW), `internal/sessionkeysvc/keyring.go` (NEW), `internal/sessionkeysvc/purpose.go` (NEW) and their tests `internal/sessionkeysvc/sealer_test.go`, `internal/sessionkeysvc/keyring_test.go`, `internal/sessionkeysvc/purpose_test.go` (NEW)
+- `pkg/session/sessiontest/cookie.go`, `pkg/session/sessiontest/cookie_test.go`, `internal/sessionkeysvc/sessionkeytest/purpose.go` (NEW), `internal/sessionkeysvc/sessionkeytest/memkeystore.go` (NEW, the `MemKeyStore` test fake)
+- `internal/sessionkeysvc/export_test.go` (NEW, a purpose of the tests only), `pkg/session/keyrotation_setting_test.go` (NEW), `.golangci.yml` (the `depguard` rule for `crypto/hkdf`), `internal/errcode/catalog_session.go` (the NEW code `session.reason-required`)
 - `internal/store/sqlite/migrations/0168_baseline.sql`, `internal/store/postgres/migrations/0168_baseline.sql`, `internal/store/sqlite/queries.sql`, `internal/store/postgres/queries.sql`, `internal/db` (generated)
 - `internal/store/sqlite/sessionkeys.go` (NEW), `internal/store/postgres/sessionkeys.go` (NEW), `internal/store/sqlite/session_keys_test.go` (NEW), `internal/store/postgres/session_keys_test.go` (NEW)
 - `pkg/backup/coverage.go`, `internal/store/sqlite/backup_columns.go`, `internal/store/postgres/backup.go`, `pkg/store/storetest/backup_test.go`
@@ -115,7 +115,7 @@ Not in this change:
 
 - **ADR 297** (owner direction of 31 October 2026, so owner-tagged; "Changed by": ADR 301 extends decision 1, ADR 333 extends decision 4; neither touches decisions 9 to 11 or 21; ADR 420 changes decision 10; Current rule: "this ADR, with ADR 301, 333", and ADR 420 when its pull request #5100 merges).
   - Decision 9: "The seal is AES-256-GCM from the Go standard library, with a random 96-bit nonce. The associated data holds the format version, the name of the cookie (or `dpop-nonce`) and the key ID". "When its count passes 2^27, it adds a new version at once". This change implements it.
-  - Decision 10: "A session key version is a random 256-bit key, with an ID with the prefix `sk-`. The key-encryption key wraps each version (ADR 217) … No key comes from another key, as ADR 217 says. Only the sealer opens a version, and its keys never leave the memory of the process." ADR 420 decision 5 changes this decision: "The ring gives a purpose key through a port (`session.PurposeKeys`) … It never returns the raw bytes of a version." and "only the ring code reads the raw bytes of a version". This change follows ADR 420. The versions stay random (ADR 420 decision 2).
+  - Decision 10: "A session key version is a random 256-bit key, with an ID with the prefix `sk-`. The key-encryption key wraps each version (ADR 217) … No key comes from another key, as ADR 217 says. Only the sealer opens a version, and its keys never leave the memory of the process." ADR 420 decision 5 changes this decision: "The ring gives a purpose key through a port (`sessionkeysvc.PurposeKeys`) … It never returns the raw bytes of a version." and "only the ring code reads the raw bytes of a version". This change follows ADR 420. The versions stay random (ADR 420 decision 2).
   - Decision 11: "The period is a setting (`session.keyRotationDays`), and the API shows its effective value." "Each change writes an audit entry." "A backup holds no session key version, and a restore makes a new ring." This change implements it.
   - Decision 21: "`session:key-added`, `session:key-retired`, `session:keys-rotated`." This change writes these three.
 - **ADR 217** (owner-tagged: the title carries "(owner)"; "Changed by": ADR 220 changes decision 18 only; Current rule: "this ADR, with ADR 220"). Decision 1: "A namespace key version is a random 256-bit key. The server never derives one key from another key." ADR 420 changes decision 1: "'The server never derives one key from another key' now applies to key versions. A purpose key under this ADR can come from a key version." No conflict remains. `pkg/secret/stream.go:134` (read only) is the other purpose key of the catalog; this change does not change it.
@@ -125,7 +125,7 @@ Not in this change:
 - **ADR 420** (owner-tagged: each decision carries "(owner)"; accepted 2026-12-16 in pull request #5100; changed by nothing). The decisions that apply:
   - Decision 3.2: "The HKDF info is one purpose label. The label is a constant in code, from a closed set, and it ends with a version (`v1`)." The design uses the label as the whole info, with no salt.
   - Decision 3.4: "The server never writes a purpose key to SQL, a blob, a backup, a file, a log, an audit entry, an error, a metric or an API answer." Task 1.3b tests it.
-  - Decision 3.5: "The purpose key goes to its user in an unexported type that gives an operation (a MAC, an AEAD), not the bytes". `session.PurposeKey` gives `MAC` and `Verify` only.
+  - Decision 3.5: "The purpose key goes to its user in an unexported type that gives an operation (a MAC, an AEAD), not the bytes". `sessionkeysvc.PurposeKey` gives `MAC` and `Verify` only.
   - Decision 3.6: "The MAC input or the associated data holds the purpose label." The MAC input holds the label and the key ID.
   - Decision 4: the catalog row "`opendustpan plugin-download-url v1` | the session key version that seals now (verify: any version that is not retired) | none | HMAC-SHA-256". This change declares this label only.
   - Decision 5: "A retire of each version (`retireAll`) ends each value of each purpose within one reload interval" and "a restore ends each value of each purpose of the ring". "A MAC with a purpose key uses no nonce and does not count."

@@ -1,4 +1,4 @@
-package sessiontest
+package sessionkeytest
 
 import (
 	"context"

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"opendustpan.org/opendustpan/internal/sessionkeysvc"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/agentsvc"
@@ -69,7 +70,7 @@ type serverHandlerInputs struct {
 	policies *session.Policies
 	signIn   *serverapi.SignIn
 	// sessionKeys is the session key ring, or nil.
-	sessionKeys *session.Ring
+	sessionKeys *sessionkeysvc.Ring
 
 	// The parts that the assembly builds after the principals.
 	principals   *principal.Service

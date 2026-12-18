@@ -1,4 +1,4 @@
-package session_test
+package sessionkeysvc_test
 
 import (
 	"bytes"
@@ -6,11 +6,12 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"fmt"
+	"opendustpan.org/opendustpan/internal/sessionkeysvc"
+	"opendustpan.org/opendustpan/internal/sessionkeysvc/sessionkeytest"
 	"strings"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/session"
-	"opendustpan.org/opendustpan/pkg/session/sessiontest"
 )
 
 // TestPurposeKey is the hostile table of the purpose keys. The purpose of
@@ -20,7 +21,7 @@ func TestPurposeKey(t *testing.T) {
 
 	payload := []byte("plugin/resource-aws/6.0.0/linux-amd64")
 
-	keys := func(t *testing.T, h sessiontest.RingHarness, p session.Purpose) (session.PurposeKey, session.PurposeKey) {
+	keys := func(t *testing.T, h sessionkeytest.RingHarness, p sessionkeysvc.Purpose) (sessionkeysvc.PurposeKey, sessionkeysvc.PurposeKey) {
 		t.Helper()
 
 		s, err := h.Ring.PurposeKeys().SigningKey(t.Context(), p)
@@ -35,9 +36,9 @@ func TestPurposeKey(t *testing.T) {
 	t.Run("AMACOfTheTestPurposeDoesNotVerifyAsThePluginPurpose", func(t *testing.T) {
 		t.Parallel()
 
-		h := sessiontest.NewRingHarness(t)
-		test, _ := keys(t, h, session.PurposeTestOnly())
-		_, plugin := keys(t, h, session.PurposePluginDownloadURL())
+		h := sessionkeytest.NewRingHarness(t)
+		test, _ := keys(t, h, sessionkeysvc.PurposeTestOnly())
+		_, plugin := keys(t, h, sessionkeysvc.PurposePluginDownloadURL())
 
 		is(t, plugin.Verify(payload, test.MAC(payload)), session.ErrPurposeMAC)
 	})
@@ -45,9 +46,9 @@ func TestPurposeKey(t *testing.T) {
 	t.Run("AMACOfThePluginPurposeDoesNotVerifyAsTheTestPurpose", func(t *testing.T) {
 		t.Parallel()
 
-		h := sessiontest.NewRingHarness(t)
-		plugin, _ := keys(t, h, session.PurposePluginDownloadURL())
-		_, test := keys(t, h, session.PurposeTestOnly())
+		h := sessionkeytest.NewRingHarness(t)
+		plugin, _ := keys(t, h, sessionkeysvc.PurposePluginDownloadURL())
+		_, test := keys(t, h, sessionkeysvc.PurposeTestOnly())
 
 		is(t, test.Verify(payload, plugin.MAC(payload)), session.ErrPurposeMAC)
 	})
@@ -55,9 +56,9 @@ func TestPurposeKey(t *testing.T) {
 	t.Run("ThePurposesHaveDifferentKeys", func(t *testing.T) {
 		t.Parallel()
 
-		h := sessiontest.NewRingHarness(t)
-		plugin, _ := keys(t, h, session.PurposePluginDownloadURL())
-		test, _ := keys(t, h, session.PurposeTestOnly())
+		h := sessionkeytest.NewRingHarness(t)
+		plugin, _ := keys(t, h, sessionkeysvc.PurposePluginDownloadURL())
+		test, _ := keys(t, h, sessionkeysvc.PurposeTestOnly())
 
 		if bytes.Equal(plugin.MAC(payload), test.MAC(payload)) {
 			t.Fatal("two purposes give the same MAC")
@@ -67,12 +68,12 @@ func TestPurposeKey(t *testing.T) {
 	t.Run("TheZeroPurposeAndTheZeroKey", func(t *testing.T) {
 		t.Parallel()
 
-		h := sessiontest.NewRingHarness(t)
+		h := sessionkeytest.NewRingHarness(t)
 
-		_, err := h.Ring.PurposeKeys().SigningKey(t.Context(), session.Purpose{})
+		_, err := h.Ring.PurposeKeys().SigningKey(t.Context(), sessionkeysvc.Purpose{})
 		is(t, err, session.ErrInvalid)
 
-		var zero session.PurposeKey
+		var zero sessionkeysvc.PurposeKey
 		if zero.MAC(payload) != nil {
 			t.Fatal("the zero key gives a MAC")
 		}
@@ -83,8 +84,8 @@ func TestPurposeKey(t *testing.T) {
 	t.Run("AMACOf31Or33Bytes", func(t *testing.T) {
 		t.Parallel()
 
-		h := sessiontest.NewRingHarness(t)
-		s, v := keys(t, h, session.PurposePluginDownloadURL())
+		h := sessionkeytest.NewRingHarness(t)
+		s, v := keys(t, h, sessionkeysvc.PurposePluginDownloadURL())
 		mac := s.MAC(payload)
 
 		is(t, v.Verify(payload, mac[:31]), session.ErrPurposeMAC)
@@ -95,12 +96,12 @@ func TestPurposeKey(t *testing.T) {
 	t.Run("ARetiredOrUnknownParent", func(t *testing.T) {
 		t.Parallel()
 
-		h := sessiontest.NewRingHarness(t)
-		s, _ := keys(t, h, session.PurposePluginDownloadURL())
+		h := sessionkeytest.NewRingHarness(t)
+		s, _ := keys(t, h, sessionkeysvc.PurposePluginDownloadURL())
 		h.Rotate(t, true)
 
 		for _, id := range []string{s.KeyID(), "sk-bbbbbbbbbbbbbbbbbbbb"} {
-			_, err := h.Ring.PurposeKeys().VerifyingKey(t.Context(), session.PurposePluginDownloadURL(), id)
+			_, err := h.Ring.PurposeKeys().VerifyingKey(t.Context(), sessionkeysvc.PurposePluginDownloadURL(), id)
 			is(t, err, session.ErrPurposeKeyUnknown)
 		}
 	})
@@ -108,8 +109,8 @@ func TestPurposeKey(t *testing.T) {
 	t.Run("NoKeyInAFormat", func(t *testing.T) {
 		t.Parallel()
 
-		h := sessiontest.NewRingHarness(t)
-		s, _ := keys(t, h, session.PurposeTestOnly())
+		h := sessionkeytest.NewRingHarness(t)
+		s, _ := keys(t, h, sessionkeysvc.PurposeTestOnly())
 		want := "purpose key opendustpan test-only v1 " + s.KeyID()
 
 		for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%x", "%d"} {
@@ -134,10 +135,10 @@ func TestPurposeKey(t *testing.T) {
 func TestPurposeKeyDerivation(t *testing.T) {
 	t.Parallel()
 
-	h := sessiontest.NewRingHarness(t)
+	h := sessionkeytest.NewRingHarness(t)
 	payload := []byte("plugin/resource-aws/6.0.0/linux-amd64")
 
-	k, err := h.Ring.PurposeKeys().SigningKey(t.Context(), session.PurposePluginDownloadURL())
+	k, err := h.Ring.PurposeKeys().SigningKey(t.Context(), sessionkeysvc.PurposePluginDownloadURL())
 	ok(t, err)
 
 	w := h.Store.Raw()[0]
@@ -145,11 +146,11 @@ func TestPurposeKeyDerivation(t *testing.T) {
 	version, err := h.Wrapper.Unwrap(t.Context(), w.Ciphertext, []byte("session-key\x00"+w.ID))
 	ok(t, err)
 
-	key, err := hkdf.Key(sha256.New, version, nil, session.PurposePluginDownloadURL().String(), 32)
+	key, err := hkdf.Key(sha256.New, version, nil, sessionkeysvc.PurposePluginDownloadURL().String(), 32)
 	ok(t, err)
 
 	m := hmac.New(sha256.New, key)
-	m.Write([]byte(session.PurposePluginDownloadURL().String() + "\x00" + k.KeyID() + "\x00"))
+	m.Write([]byte(sessionkeysvc.PurposePluginDownloadURL().String() + "\x00" + k.KeyID() + "\x00"))
 	m.Write(payload)
 
 	if !bytes.Equal(k.MAC(payload), m.Sum(nil)) {
@@ -162,8 +163,8 @@ func TestPurposeKeyDerivation(t *testing.T) {
 func TestPurposeLabelForm(t *testing.T) {
 	t.Parallel()
 
-	h := sessiontest.NewRingHarness(t)
+	h := sessionkeytest.NewRingHarness(t)
 
-	_, err := h.Ring.PurposeKeys().SigningKey(t.Context(), session.PurposeBadLabel())
+	_, err := h.Ring.PurposeKeys().SigningKey(t.Context(), sessionkeysvc.PurposeBadLabel())
 	is(t, err, session.ErrInvalid)
 }
