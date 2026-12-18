@@ -1,11 +1,15 @@
 package dustpan
 
 import (
+	"errors"
 	"fmt"
 
 	"opendustpan.org/opendustpan/internal/outputsharesvc"
+	"opendustpan.org/opendustpan/internal/triggersvc"
 	"opendustpan.org/opendustpan/pkg/outputshare"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/stack"
+	"opendustpan.org/opendustpan/pkg/trigger"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
@@ -111,6 +115,27 @@ func newOutputSharingParts(cfg *settings, svc services) (*outputsharesvc.Service
 	return sharing, outputs, nil
 }
 
+// errTriggerReadPorts reports a trigger store without the ports that check the
+// current saver of a trigger job.
+var errTriggerReadPorts = errors.New("a trigger store needs principal records and an authorizer to check output reads")
+
+// newTriggerReadCheck returns the saver check of output reads by trigger jobs
+// over the trigger store of cfg. A trigger store without principal records or
+// an authorizer is an error: it would start jobs whose output reads always
+// fail.
+func newTriggerReadCheck(cfg *settings) (*trigger.OutputReadCheck, error) {
+	records, ok := cfg.namespaceStore.(principal.RecordStore)
+	if !ok || cfg.authorizer == nil {
+		return nil, errTriggerReadPorts
+	}
+	resolver := triggersvc.SaverRecords{Records: records}
+	check, err := trigger.NewOutputReadCheck(cfg.triggerStore, resolver, cfg.authorizer)
+	if err != nil {
+		return nil, fmt.Errorf("trigger output checks: %w", err)
+	}
+	return check, nil
+}
+
 // addJobReads gives all output adapters one denial budget per job. A custom
 // store without the rule or job ports can serve personal reads only.
 func (s *services) addJobReads(cfg *settings) error {
@@ -131,6 +156,15 @@ func (s *services) addJobReads(cfg *settings) error {
 	)
 	if err != nil {
 		return fmt.Errorf("job output checks: %w", err)
+	}
+	// With no trigger store, no job has a trigger: the reads refuse every
+	// trigger job.
+	if cfg.triggerStore != nil {
+		triggers, triggerErr := newTriggerReadCheck(cfg)
+		if triggerErr != nil {
+			return triggerErr
+		}
+		reads = reads.WithTriggers(triggers)
 	}
 	s.jobReads = reads
 	return nil

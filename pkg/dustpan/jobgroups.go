@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -83,4 +84,34 @@ func (g jobGroups) MemberOfAny(ctx context.Context, subject string, groupIDs []s
 	}
 
 	return member, nil
+}
+
+// GroupIDOf resolves a group owner at approval time. The exact key sorts
+// first among keys at or above it. A longer name never grants access.
+func (g jobGroups) GroupIDOf(ctx context.Context, name string) (string, error) {
+	if g.principals == nil {
+		return "", errNoPrincipalStore
+	}
+
+	if err := principal.ValidateGroupName(name); err != nil {
+		return "", fmt.Errorf("owner group: %w", err)
+	}
+
+	key := strings.ToLower(name)
+	rows, _, err := g.principals.ListGroups(ctx, principal.Query{
+		Low: key, High: key + "\x01", After: "", Limit: 1, InstallationOnly: false,
+	})
+	if err != nil {
+		return "", fmt.Errorf("read owner group: %w", err)
+	}
+
+	if len(rows) == 0 {
+		return "", job.ErrNotFound
+	}
+
+	if len(rows) != 1 || !strings.EqualFold(rows[0].Name, key) || rows[0].ID == "" {
+		return "", fmt.Errorf("%w: inconsistent owner group", principal.ErrInvalid)
+	}
+
+	return rows[0].ID, nil
 }

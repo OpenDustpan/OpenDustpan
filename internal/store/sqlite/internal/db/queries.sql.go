@@ -353,31 +353,6 @@ func (q *Queries) AdvanceWorkspaceBlameCursor(ctx context.Context, arg AdvanceWo
 	return result.RowsAffected()
 }
 
-const appendEvent = `-- name: AppendEvent :exec
-INSERT INTO update_events (stack_id, update_id, sequence, timestamp_ms, payload)
-VALUES (?, ?, ?, ?, ?)
-ON CONFLICT DO NOTHING
-`
-
-type AppendEventParams struct {
-	StackID     string
-	UpdateID    string
-	Sequence    int64
-	TimestampMs int64
-	Payload     []byte
-}
-
-func (q *Queries) AppendEvent(ctx context.Context, arg AppendEventParams) error {
-	_, err := q.db.ExecContext(ctx, appendEvent,
-		arg.StackID,
-		arg.UpdateID,
-		arg.Sequence,
-		arg.TimestampMs,
-		arg.Payload,
-	)
-	return err
-}
-
 const blobKeyNamed = `-- name: BlobKeyNamed :one
 SELECT CAST(EXISTS (
     SELECT 1 FROM checkpoints AS c
@@ -1759,7 +1734,7 @@ func (q *Queries) CountOpenUnmanagedScansOfTarget(ctx context.Context, arg Count
 const countOtherEnabledBreakGlassInScope = `-- name: CountOtherEnabledBreakGlassInScope :one
 SELECT COUNT(*) FROM principals o
 JOIN principals t ON t.id = ?
-WHERE o.id <> t.id AND o.namespace = t.namespace AND o.break_glass = 1 AND o.kind = 'person'
+WHERE o.id <> t.id AND o.namespace_id IS t.namespace_id AND o.break_glass = 1 AND o.kind = 'person'
   AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL
 `
 
@@ -1827,8 +1802,8 @@ WHERE deleted_at_ms IS NULL
   AND subject >= ?1
   AND (CAST(?2 AS TEXT) = '' OR subject < ?2)
   AND (CAST(?3 AS TEXT) = '' OR kind = ?3)
-  AND (CAST(?4 AS TEXT) = '' OR namespace = ?4)
-  AND (CAST(?5 AS INTEGER) = 0 OR namespace = '')
+  AND (CAST(?4 AS TEXT) = '' OR namespace_id = (SELECT pn.id FROM namespaces pn WHERE pn.name = ?4))
+  AND (CAST(?5 AS INTEGER) = 0 OR namespace_id IS NULL)
   AND (CAST(?6 AS TEXT) = '' OR source = ?6)
 `
 
@@ -2207,7 +2182,7 @@ func (q *Queries) CountSignInProvider(ctx context.Context, providerID string) (i
 
 const countSiteAdministrators = `-- name: CountSiteAdministrators :one
 SELECT COUNT(*) FROM principals p
-WHERE p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL AND p.namespace = '' AND p.kind = 'person'
+WHERE p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL AND p.namespace_id IS NULL AND p.kind = 'person'
   AND EXISTS (
     SELECT 1 FROM grants g
     WHERE g.role = ? AND g.object_kind = 'installation' AND g.revoked_at_ms IS NULL
@@ -2373,27 +2348,27 @@ const countWorkingBreakGlassPrincipals = `-- name: CountWorkingBreakGlassPrincip
 SELECT COUNT(*) FROM principals p
 WHERE p.break_glass = 1
   AND p.kind = 'person'
-  AND p.namespace = ?2
+  AND p.namespace_id IS (CASE WHEN CAST(?1 AS TEXT) = '' THEN NULL ELSE COALESCE((SELECT pn.id FROM namespaces pn WHERE pn.name = ?1), '') END)
   AND p.deleted_at_ms IS NULL
   AND p.disabled_at_ms IS NULL
   AND p.source = 'local'
-  AND p.created_at_ms <= ?1
+  AND p.created_at_ms <= ?2
   AND EXISTS (
     SELECT 1 FROM passkeys pk
     WHERE pk.principal_id = p.id AND pk.suspended_at_ms = 0
-      AND pk.created_at_ms <= ?1
+      AND pk.created_at_ms <= ?2
   )
   AND EXISTS (
     SELECT 1 FROM grants g
     WHERE g.object_kind = ?3
-      AND g.namespace = ?2
+      AND g.namespace = ?1
       AND (
         (g.object_kind = 'installation' AND g.role IN ('site-administrator', 'account-administrator'))
         OR (g.object_kind = 'namespace' AND g.role = 'admin')
       )
       AND g.revoked_at_ms IS NULL
       AND g.condition IS NULL
-      AND g.created_at_ms <= ?1
+      AND g.created_at_ms <= ?2
       AND (
         (g.subject_kind = 'principal' AND g.subject_id = p.id)
         OR (g.subject_kind = 'group' AND EXISTS (
@@ -2404,25 +2379,25 @@ WHERE p.break_glass = 1
             AND m.removed_at_ms IS NULL
             AND m.state = 'active'
             AND pg.deleted_at_ms IS NULL
-            AND m.added_at_ms <= ?1
-            AND pg.created_at_ms <= ?1
+            AND m.added_at_ms <= ?2
+            AND pg.created_at_ms <= ?2
         ))
       )
   )
 `
 
 type CountWorkingBreakGlassPrincipalsParams struct {
-	CreatedAtMs int64
-	Namespace   string
-	ObjectKind  string
+	Namespace  string
+	AtMs       int64
+	ObjectKind string
 }
 
 // The working break-glass accounts of one scope at one time, for the write
-// that can lower the count. ?1 is the time in milliseconds, ?2 the namespace
-// of the scope (empty for the installation) and ?3 the object kind of its
+// that can lower the count. at_ms is the time in milliseconds, namespace the namespace
+// of the scope (empty for the installation) and object_kind the object kind of its
 // grants. It reads the same rows as the count of the store port.
 func (q *Queries) CountWorkingBreakGlassPrincipals(ctx context.Context, arg CountWorkingBreakGlassPrincipalsParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countWorkingBreakGlassPrincipals, arg.CreatedAtMs, arg.Namespace, arg.ObjectKind)
+	row := q.db.QueryRowContext(ctx, countWorkingBreakGlassPrincipals, arg.Namespace, arg.AtMs, arg.ObjectKind)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -2663,7 +2638,7 @@ SELECT ?1, p.id, ?2, ?3, ?4,
 FROM principals p
 JOIN temp_admins t ON t.principal_id = p.id
 WHERE p.id = ?9 AND p.deleted_at_ms IS NULL AND p.disabled_at_ms IS NULL
-  AND p.kind = 'person' AND p.namespace = ''
+  AND p.kind = 'person' AND p.namespace_id IS NULL
   AND p.created_at_ms <= CAST(?5 AS INTEGER)
   AND p.created_at_ms >= CAST(?5 AS INTEGER) - CAST(?10 AS INTEGER)
   AND t.expires_at_ms > CAST(?5 AS INTEGER)
@@ -3083,8 +3058,9 @@ func (q *Queries) CreatePlacementRule(ctx context.Context, arg CreatePlacementRu
 }
 
 const createPrincipal = `-- name: CreatePrincipal :execrows
-INSERT INTO principals (id, subject, display_name, kind, source, created_at_ms, updated_at_ms, namespace, break_glass)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO principals (id, subject, display_name, kind, source, created_at_ms, updated_at_ms, namespace_id, break_glass)
+VALUES (?1, ?2, ?3, ?4, ?5,
+  ?6, ?7, (CASE WHEN CAST(?8 AS TEXT) = '' THEN NULL ELSE COALESCE((SELECT pn.id FROM namespaces pn WHERE pn.name = ?8), '') END), ?9)
 ON CONFLICT DO NOTHING
 `
 
@@ -4889,11 +4865,11 @@ func (q *Queries) DeletePlacementRulesOfCollection(ctx context.Context, arg Dele
 }
 
 const deletePrincipal = `-- name: DeletePrincipal :execrows
-UPDATE principals SET deleted_at_ms = ?
-WHERE principals.id = ? AND principals.namespace = ? AND principals.deleted_at_ms IS NULL
+UPDATE principals SET deleted_at_ms = ?1
+WHERE principals.id = ?2 AND principals.namespace_id IS (CASE WHEN CAST(?3 AS TEXT) = '' THEN NULL ELSE COALESCE((SELECT pn.id FROM namespaces pn WHERE pn.name = ?3), '') END) AND principals.deleted_at_ms IS NULL
   AND (principals.break_glass = 0 OR principals.disabled_at_ms IS NOT NULL OR EXISTS (
     SELECT 1 FROM principals o
-    WHERE o.id <> principals.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace = principals.namespace
+    WHERE o.id <> principals.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace_id IS principals.namespace_id
       AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL
   ))
 `
@@ -5534,7 +5510,7 @@ UPDATE principals SET disabled_at_ms = CAST(?1 AS INTEGER),
 WHERE principals.id = ?2 AND principals.deleted_at_ms IS NULL AND principals.disabled_at_ms IS NULL
   AND (principals.break_glass = 0 OR EXISTS (
     SELECT 1 FROM principals o
-    WHERE o.id <> principals.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace = principals.namespace
+    WHERE o.id <> principals.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace_id IS principals.namespace_id
       AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL
   ))
 `
@@ -5563,7 +5539,7 @@ UPDATE principals SET disabled_at_ms = CAST(?1 AS INTEGER),
 WHERE principals.id = ?2 AND principals.deleted_at_ms IS NULL AND principals.disabled_at_ms IS NULL
   AND (principals.break_glass = 0 OR EXISTS (
     SELECT 1 FROM principals o
-    WHERE o.id <> principals.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace = principals.namespace
+    WHERE o.id <> principals.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace_id IS principals.namespace_id
       AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL
   ))
 `
@@ -7624,9 +7600,9 @@ func (q *Queries) GetDurableSchedule(ctx context.Context, name string) (DurableS
 }
 
 const getExchangePrincipal = `-- name: GetExchangePrincipal :one
-SELECT kind, namespace, COALESCE(deleted_at_ms, 0) AS deleted_at_ms, COALESCE(disabled_at_ms, 0) AS disabled_at_ms
+SELECT kind, CAST(CASE WHEN principals.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = principals.namespace_id) END AS TEXT) AS namespace, COALESCE(deleted_at_ms, 0) AS deleted_at_ms, COALESCE(disabled_at_ms, 0) AS disabled_at_ms
 FROM principals
-WHERE id = ?1
+WHERE principals.id = ?1
 `
 
 type GetExchangePrincipalRow struct {
@@ -9915,7 +9891,7 @@ func (q *Queries) GetPlacementRule(ctx context.Context, arg GetPlacementRulePara
 }
 
 const getPrincipal = `-- name: GetPrincipal :one
-SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, p.namespace,
+SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, CAST(CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END AS TEXT) AS namespace,
   p.break_glass,
   (SELECT COUNT(*) FROM group_members m WHERE m.principal_id = p.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS group_count
 FROM principals p WHERE p.id = ? AND p.deleted_at_ms IS NULL
@@ -9955,7 +9931,7 @@ func (q *Queries) GetPrincipal(ctx context.Context, id string) (GetPrincipalRow,
 }
 
 const getPrincipalBySubject = `-- name: GetPrincipalBySubject :one
-SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, p.namespace,
+SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, CAST(CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END AS TEXT) AS namespace,
   p.break_glass,
   (SELECT COUNT(*) FROM group_members m WHERE m.principal_id = p.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS group_count
 FROM principals p WHERE p.subject = ?1 AND p.deleted_at_ms IS NULL
@@ -9995,7 +9971,7 @@ func (q *Queries) GetPrincipalBySubject(ctx context.Context, subject string) (Ge
 }
 
 const getPrincipalNamespace = `-- name: GetPrincipalNamespace :one
-SELECT namespace FROM principals WHERE id = ? AND deleted_at_ms IS NULL
+SELECT CAST(CASE WHEN principals.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = principals.namespace_id) END AS TEXT) AS namespace FROM principals WHERE principals.id = ? AND principals.deleted_at_ms IS NULL
 `
 
 // The namespace of a current principal: empty for a principal of the
@@ -11757,9 +11733,9 @@ func (q *Queries) GetTrustRule(ctx context.Context, arg GetTrustRuleParams) (Get
 }
 
 const getTrustRulePrincipal = `-- name: GetTrustRulePrincipal :one
-SELECT kind, namespace, COALESCE(deleted_at_ms, 0) AS deleted_at_ms
+SELECT kind, CAST(CASE WHEN principals.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = principals.namespace_id) END AS TEXT) AS namespace, COALESCE(deleted_at_ms, 0) AS deleted_at_ms
 FROM principals
-WHERE id = ?1
+WHERE principals.id = ?1
 `
 
 type GetTrustRulePrincipalRow struct {
@@ -17870,7 +17846,7 @@ func (q *Queries) ListGroupMappings(ctx context.Context, arg ListGroupMappingsPa
 }
 
 const listGroupMembers = `-- name: ListGroupMembers :many
-SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, p.namespace,
+SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, CAST(CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END AS TEXT) AS namespace,
   p.break_glass,
   (SELECT COUNT(*) FROM group_members o WHERE o.principal_id = p.id AND o.removed_at_ms IS NULL AND o.state = 'active') AS group_count,
   m.added_at_ms, m.source AS member_source, m.source_id AS member_source_id, m.state AS member_state,
@@ -20755,7 +20731,7 @@ func (q *Queries) ListPlacementRulesOfCollection(ctx context.Context, arg ListPl
 }
 
 const listPrincipals = `-- name: ListPrincipals :many
-SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, p.namespace,
+SELECT p.id, p.subject, p.display_name, p.kind, p.source, p.created_at_ms, p.updated_at_ms, p.disabled_at_ms, CAST(CASE WHEN p.namespace_id IS NULL THEN '' ELSE (SELECT pn.name FROM namespaces pn WHERE pn.id = p.namespace_id) END AS TEXT) AS namespace,
   p.break_glass,
   (SELECT COUNT(*) FROM group_members m WHERE m.principal_id = p.id AND m.removed_at_ms IS NULL AND m.state = 'active') AS group_count
 FROM principals p
@@ -20764,8 +20740,8 @@ WHERE p.deleted_at_ms IS NULL
   AND p.subject >= ?2
   AND (CAST(?3 AS TEXT) = '' OR p.subject < ?3)
   AND (CAST(?4 AS TEXT) = '' OR p.kind = ?4)
-  AND (CAST(?5 AS TEXT) = '' OR p.namespace = ?5)
-  AND (CAST(?6 AS INTEGER) = 0 OR p.namespace = '')
+  AND (CAST(?5 AS TEXT) = '' OR p.namespace_id = (SELECT pn.id FROM namespaces pn WHERE pn.name = ?5))
+  AND (CAST(?6 AS INTEGER) = 0 OR p.namespace_id IS NULL)
   AND (CAST(?7 AS TEXT) = '' OR p.source = ?7)
 ORDER BY p.subject
 LIMIT ?8
@@ -25725,7 +25701,7 @@ UPDATE principals SET disabled_at_ms = CAST(?1 AS INTEGER), updated_at_ms = CAST
 WHERE principals.id = ?2 AND principals.deleted_at_ms IS NULL AND principals.disabled_at_ms IS NULL
   AND (principals.break_glass = 0 OR EXISTS (
     SELECT 1 FROM principals o
-    WHERE o.id <> principals.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace = principals.namespace
+    WHERE o.id <> principals.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace_id IS principals.namespace_id
       AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL
   ))
 `
@@ -25931,7 +25907,7 @@ UPDATE principals SET disabled_at_ms = CAST(?1 AS INTEGER)
 WHERE principals.id = ?2 AND principals.deleted_at_ms IS NULL AND principals.disabled_at_ms IS NULL
   AND (principals.break_glass = 0 OR EXISTS (
     SELECT 1 FROM principals o
-    WHERE o.id <> principals.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace = principals.namespace
+    WHERE o.id <> principals.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace_id IS principals.namespace_id
       AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL))
 `
 
@@ -25963,7 +25939,7 @@ WHERE principal_id = ?2 AND removed_at_ms IS NULL
     WHERE t.id = ?2 AND t.break_glass = 1 AND t.deleted_at_ms IS NULL AND t.disabled_at_ms IS NULL
       AND NOT EXISTS (
         SELECT 1 FROM principals o
-        WHERE o.id <> t.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace = t.namespace
+        WHERE o.id <> t.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace_id IS t.namespace_id
           AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL))
 `
 
@@ -25995,7 +25971,7 @@ WHERE subject_kind = 'principal' AND subject_id = ?3 AND revoked_at_ms IS NULL
     WHERE t.id = ?3 AND t.break_glass = 1 AND t.deleted_at_ms IS NULL AND t.disabled_at_ms IS NULL
       AND NOT EXISTS (
         SELECT 1 FROM principals o
-        WHERE o.id <> t.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace = t.namespace
+        WHERE o.id <> t.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace_id IS t.namespace_id
           AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL))
 `
 
@@ -26029,7 +26005,7 @@ WHERE principal_id = ?2 AND revoked_at_ms IS NULL AND disabled_at_ms IS NULL
     WHERE t.id = ?2 AND t.break_glass = 1 AND t.deleted_at_ms IS NULL AND t.disabled_at_ms IS NULL
       AND NOT EXISTS (
         SELECT 1 FROM principals o
-        WHERE o.id <> t.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace = t.namespace
+        WHERE o.id <> t.id AND o.break_glass = 1 AND o.kind = 'person' AND o.namespace_id IS t.namespace_id
           AND o.deleted_at_ms IS NULL AND o.disabled_at_ms IS NULL))
 `
 
@@ -29064,8 +29040,8 @@ func (q *Queries) UpdatePlacementRuleContent(ctx context.Context, arg UpdatePlac
 }
 
 const updatePrincipal = `-- name: UpdatePrincipal :execrows
-UPDATE principals SET display_name = ?, updated_at_ms = ?
-WHERE id = ? AND namespace = ? AND deleted_at_ms IS NULL
+UPDATE principals SET display_name = ?1, updated_at_ms = ?2
+WHERE principals.id = ?3 AND namespace_id IS (CASE WHEN CAST(?4 AS TEXT) = '' THEN NULL ELSE COALESCE((SELECT pn.id FROM namespaces pn WHERE pn.name = ?4), '') END) AND principals.deleted_at_ms IS NULL
 `
 
 type UpdatePrincipalParams struct {

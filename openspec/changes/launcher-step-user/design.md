@@ -200,7 +200,7 @@ Stored data (B4, lead, 2026-12-06), both values durable:
 The log lines of the launcher, which the e2e step asserts:
 
 - `steps run as the launcher user <uid>:<gid>.`
-- `steps run as the step user <uid>:<gid>.`
+- `msg="steps run as a step user"` with the attributes `uid` and `gid` (the form of the launcher log, as built).
 
 ## Layers (defense in depth)
 

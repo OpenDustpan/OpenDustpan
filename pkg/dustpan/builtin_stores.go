@@ -400,6 +400,22 @@ type builtinPortSource interface {
 // claimer counts the operations that one claim poll skips past its bound on the
 // metrics of the server. A server that has no metrics yet counts nothing, so
 // the observer is nil-safe and the default no-op stays.
+// claimerOptions returns the options of the job claimer. The count of the
+// jobs that a runner poll skips needs a store read before each poll, so the
+// claimer counts only when the server has metrics to record it on. A method
+// value of a nil pointer is a func that is not nil, so the check is on the
+// metrics, not on the func.
+func claimerOptions(cfg *settings) []job.ClaimerOption {
+	opts := []job.ClaimerOption{
+		job.WithClaimerLogger(cfg.logger), job.WithClaimObserver(claimPollSkips(cfg.observed)),
+	}
+	if cfg.observed != nil {
+		opts = append(opts, job.WithPollSkipCounter(cfg.observed.AddRunnerPollSkippedJobs))
+	}
+
+	return opts
+}
+
 func sharedStoreOptions(cfg *settings, st builtinStore, jobs job.Store) []Option {
 	return []Option{
 		WithNamespaceStore(st),
@@ -414,8 +430,7 @@ func sharedStoreOptions(cfg *settings, st builtinStore, jobs job.Store) []Option
 		WithIPAllowlistStore(st),
 		WithJobStore(jobs),
 		WithJobClaimer(func(g job.GateGuard) job.Claimer {
-			return job.NewClaimer(jobs, st.DurableOperationsPort(), st, g,
-				job.WithClaimerLogger(cfg.logger), job.WithClaimObserver(claimPollSkips(cfg.observed)))
+			return job.NewClaimer(jobs, st.DurableOperationsPort(), st, g, claimerOptions(cfg)...)
 		}),
 		WithTriggerStore(st.Triggers()),
 		WithSavedViewStore(st.SavedViews()),

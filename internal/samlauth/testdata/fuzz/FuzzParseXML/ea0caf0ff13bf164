@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("<a><![CDATA[x]]>amp&#xd;</a>")

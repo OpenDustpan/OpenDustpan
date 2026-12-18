@@ -1342,6 +1342,16 @@ func testFinalizeForce(t *testing.T, s WorkspaceStore) {
 	assertStateVersion(t, got, forced)
 
 	// Force never skips the lock check: released or foreign locks still fail.
+	// Both versions are declared under the lock of alice, because the create
+	// refuses a version whose lock is gone. The lock changes before the finalize.
+	unlocked := finalizedVersion(createPendingVersion(t, s, ns, newPendingVersion(
+		t, locked, locked.Lock.ID, forcedInput("l9", "v2", 2),
+	)), now().Add(5*time.Hour), "v2")
+
+	foreign := finalizedVersion(createPendingVersion(t, s, ns, newPendingVersion(
+		t, locked, locked.Lock.ID, forcedInput("l9", "v3", 3),
+	)), now().Add(6*time.Hour), "v3")
+
 	released := locked
 	released.Lock = clearedLock()
 	released.UpdatedAt = now().Add(4 * time.Hour)
@@ -1351,21 +1361,13 @@ func testFinalizeForce(t *testing.T, s WorkspaceStore) {
 		t.Fatalf("release the lock: %v", saveErr)
 	}
 
-	unlocked := finalizedVersion(createPendingVersion(t, s, ns, newPendingVersion(
-		t, released, locked.Lock.ID, forcedInput("l9", "v2", 2),
-	)), now().Add(5*time.Hour), "v2")
-
 	if finalErr := finalizeRecorded(t, s, ns.Fence(), unlocked); !errors.Is(
 		finalErr, workspace.ErrNotLocked,
 	) {
 		t.Errorf("forced finalize without a lock: err = %v, want ErrNotLocked", finalErr)
 	}
 
-	retaken := lockTestWorkspace(t, s, ns, released, "bob")
-
-	foreign := finalizedVersion(createPendingVersion(t, s, ns, newPendingVersion(
-		t, retaken, locked.Lock.ID, forcedInput("l9", "v3", 3),
-	)), now().Add(6*time.Hour), "v3")
+	lockTestWorkspace(t, s, ns, released, "bob")
 
 	if foreignErr := finalizeRecorded(t, s, ns.Fence(), foreign); !errors.Is(
 		foreignErr, workspace.ErrLockedByOther,
@@ -2976,6 +2978,101 @@ func finalizeRacesSweepOnce(t *testing.T, s WorkspaceStore, ns namespace.Namespa
 // another workspace is unaffected, a finalize frees a slot, a missing
 // workspace reports ErrNotFound, and a non-positive limit refuses every
 // version.
+// testCreateStateVersionLockChanged proves that the create reads the lock in
+// its own transaction. A version built under a lock is refused after the lock
+// is gone, held by another principal or taken again by the same principal. A
+// version that names a lock needs it also when it is marked as an unlocked
+// write. An unlocked version is refused after another principal took the lock.
+func testCreateStateVersionLockChanged(t *testing.T, s WorkspaceStore) {
+	t.Helper()
+
+	ns := newWorkspaceNamespace(t, s, "lockchange")
+
+	// The workspace is force-unlocked after the version was built under its lock.
+	w := createTestWorkspace(t, s, ns, "released")
+	locked := lockTestWorkspace(t, s, ns, w, "alice")
+	underLock := newPendingVersion(t, locked, locked.Lock.ID, stateInput("l1", "v1", 1))
+
+	unlockTestWorkspace(t, s, ns, locked.Ref)
+
+	if err := s.CreateStateVersion(t.Context(), underLock, ns.Fence(), 2); !errors.Is(err, workspace.ErrNotLocked) {
+		t.Fatalf("create under a released lock: err = %v, want ErrNotLocked", err)
+	}
+
+	// Another principal took the lock after the version was built.
+	w = createTestWorkspace(t, s, ns, "retaken")
+	locked = lockTestWorkspace(t, s, ns, w, "alice")
+	underLock = newPendingVersion(t, locked, locked.Lock.ID, stateInput("l1", "v1", 1))
+
+	unlockTestWorkspace(t, s, ns, locked.Ref)
+
+	released, getErr := s.GetWorkspace(t.Context(), locked.Ref)
+	if getErr != nil {
+		t.Fatalf("get workspace: %v", getErr)
+	}
+
+	lockTestWorkspace(t, s, ns, released, "bob")
+
+	if err := s.CreateStateVersion(t.Context(), underLock, ns.Fence(), 2); !errors.Is(err, workspace.ErrLockedByOther) {
+		t.Fatalf("create under a lock of another principal: err = %v, want ErrLockedByOther", err)
+	}
+
+	// An unlocked version, built while no one held the lock.
+	w = createTestWorkspace(t, s, ns, "taken")
+	unlocked := newPendingVersion(t, w, "", stateInput("l1", "v1", 1))
+	unlocked.UnlockedWrite = true
+
+	current, err := s.GetWorkspace(t.Context(), w.Ref)
+	if err != nil {
+		t.Fatalf("get workspace: %v", err)
+	}
+
+	lockTestWorkspace(t, s, ns, current, "bob")
+
+	if err := s.CreateStateVersion(t.Context(), unlocked, ns.Fence(), 2); !errors.Is(err, workspace.ErrLockedByOther) {
+		t.Fatalf("unlocked create under a lock: err = %v, want ErrLockedByOther", err)
+	}
+
+	// The same principal holds a new lock: the version names an earlier lock of
+	// that principal (another token or job, or a lock taken before a
+	// force-unlock).
+	w = createTestWorkspace(t, s, ns, "relocked")
+	locked = lockTestWorkspace(t, s, ns, w, "alice")
+	earlier := newPendingVersion(t, locked, "lock-alice-earlier", stateInput("l1", "v1", 1))
+
+	if err := s.CreateStateVersion(t.Context(), earlier, ns.Fence(), 2); !errors.Is(err, workspace.ErrLockedByOther) {
+		t.Fatalf("create under an earlier lock of the same holder: err = %v, want ErrLockedByOther", err)
+	}
+
+	// A version that names a lock and is marked as an unlocked write still
+	// needs that lock: the mark does not turn it into a write that no lock
+	// check covers.
+	w = createTestWorkspace(t, s, ns, "marked")
+	locked = lockTestWorkspace(t, s, ns, w, "alice")
+	marked := newPendingVersion(t, locked, locked.Lock.ID, stateInput("l1", "v1", 1))
+	marked.UnlockedWrite = true
+
+	unlockTestWorkspace(t, s, ns, locked.Ref)
+
+	if err := s.CreateStateVersion(t.Context(), marked, ns.Fence(), 2); !errors.Is(err, workspace.ErrNotLocked) {
+		t.Fatalf("unlocked create that names a released lock: err = %v, want ErrNotLocked", err)
+	}
+
+	for _, name := range []string{"released", "retaken", "taken", "relocked", "marked"} {
+		ref := workspace.Ref{Namespace: ns.Name, Name: mustWorkspaceName(t, name)}
+
+		got, getErr := s.GetWorkspace(t.Context(), ref)
+		if getErr != nil {
+			t.Fatalf("get workspace %s: %v", name, getErr)
+		}
+
+		pending, countErr := s.CountPendingStateVersions(t.Context(), got.ID)
+		if countErr != nil || pending != 0 {
+			t.Fatalf("pending versions of %s = %d, err %v, want none", name, pending, countErr)
+		}
+	}
+}
+
 func testCreateStateVersionCap(t *testing.T, s WorkspaceStore) {
 	t.Helper()
 
@@ -3034,6 +3131,8 @@ func testCreateStateVersionCap(t *testing.T, s WorkspaceStore) {
 			t.Fatalf("create with limit %d: err = %v, want ErrTooManyPending", limit, err)
 		}
 	}
+
+	testCreateStateVersionLockChanged(t, s)
 }
 
 // testCreateStateVersionConcurrentCap declares several versions at once with
@@ -4706,8 +4805,9 @@ func pushThrough(
 	}
 
 	pending, err := svc.BeginState(t.Context(), id, "alice", in, workspace.Authority{
-		Allow:  namespace.Overrides{Forced: false, Unlocked: false},
-		Record: nil,
+		Allow:      namespace.Overrides{Forced: false, Unlocked: false},
+		Record:     nil,
+		HeldLockID: "",
 	})
 	if err != nil {
 		t.Fatalf("begin serial %d: %v", serial, err)

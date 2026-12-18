@@ -152,6 +152,8 @@ type gateBody struct {
 	GroupIDs     []string `json:"groupIds"`
 	Users        []string `json:"users"`
 	UserIDs      []string `json:"userIds"`
+	UnitOwners   bool     `json:"unitOwners"`
+	Scope        string   `json:"scope"`
 	AllowSelf    bool     `json:"allowSelf"`
 	TimeoutNanos int64    `json:"timeoutNanos"`
 	BindPlan     bool     `json:"bindPlan"`
@@ -464,7 +466,7 @@ func encodePhase(p *job.Phase) phaseBody {
 		g := &p.Gates[i]
 		out.Gates = append(out.Gates, gateBody{
 			Type: string(g.Type), Name: g.Name, Approvals: g.Approvals, Groups: g.Groups, GroupIDs: g.GroupIDs,
-			Users: g.Users, UserIDs: g.UserIDs,
+			Users: g.Users, UserIDs: g.UserIDs, UnitOwners: g.UnitOwners, Scope: g.Scope.Key(),
 			AllowSelf: g.AllowSelf, TimeoutNanos: int64(g.Timeout), BindPlan: g.BindPlan,
 		})
 	}
@@ -480,7 +482,35 @@ func encodePhase(p *job.Phase) phaseBody {
 	return out
 }
 
-func decodePhase(b *phaseBody) job.Phase {
+// storedGateScope checks the scope against the requirement and the job.
+// The scope key carries the name of a unit but omits its stable ID. A unit
+// scope gets the ID from the job only after its tool and name match.
+func storedGateScope(g *gateBody, unit identity.Object) (gate.Scope, bool) {
+	if g.Scope == "" {
+		return gate.Scope{}, !g.UnitOwners
+	}
+
+	scope, err := gate.ParseScopeKey(g.Scope)
+	if err != nil || !scope.HoldsApprovalDefault() || scope.Namespace() != unit.Namespace() ||
+		g.Name != string(gate.ScopedDefaultRequirement(scope)) {
+		return gate.Scope{}, false
+	}
+
+	if scope.Level() != gate.LevelUnit {
+		return scope, true
+	}
+
+	ref, ok := scope.Unit()
+	if !ok || ref.Tool() != unit.Tool() || ref.UnitName() != unit.UnitName() {
+		return gate.Scope{}, false
+	}
+
+	scope, err = scope.WithUnitID(unit.UnitID())
+
+	return scope, err == nil
+}
+
+func decodePhase(b *phaseBody, unit identity.Object) (job.Phase, error) {
 	out := job.Phase{
 		Kind: job.PhaseKind(b.Kind), Operation: b.Operation, Claims: b.Claims, Executor: b.Executor, Steps: nil,
 		StateVersion: b.StateVersion, Plan: decodePlan(b.Plan), Gates: nil, Approvals: nil, StartedAt: b.StartedAt,
@@ -510,13 +540,18 @@ func decodePhase(b *phaseBody) job.Phase {
 
 	for i := range b.Gates {
 		g := &b.Gates[i]
+		scope, ok := storedGateScope(g, unit)
+		if !ok {
+			return job.Phase{}, fmt.Errorf("%w: %w: gate scope", errBodyValue, ErrDamaged)
+		}
+
 		out.Gates = append(out.Gates, job.Gate{
 			Type: job.GateType(g.Type), Name: g.Name, Approvals: g.Approvals, Groups: g.Groups, GroupIDs: g.GroupIDs,
 			AllowSelf: g.AllowSelf, Timeout: time.Duration(g.TimeoutNanos), BindPlan: g.BindPlan,
 			Users:      g.Users,
 			UserIDs:    g.UserIDs,
-			UnitOwners: false,
-			Scope:      gate.Scope{},
+			UnitOwners: g.UnitOwners,
+			Scope:      scope,
 		})
 	}
 
@@ -529,7 +564,7 @@ func decodePhase(b *phaseBody) job.Phase {
 		})
 	}
 
-	return out
+	return out, nil
 }
 
 func encodeStateVersion(v *job.StateVersion) *stateVersionBody {
@@ -578,7 +613,16 @@ func encodeBody(j *job.Job) (string, error) {
 	}
 
 	for i := range j.Phases {
-		b.Phases = append(b.Phases, encodePhase(&j.Phases[i]))
+		phase := encodePhase(&j.Phases[i])
+		// Defense in depth: a restore can bypass the writer, so decodePhase
+		// checks again. Never write a gate whose scope would change on reload.
+		for k := range phase.Gates {
+			scope, ok := storedGateScope(&phase.Gates[k], j.Spec.Unit)
+			if !ok || scope != j.Phases[i].Gates[k].Scope {
+				return "", fmt.Errorf("encode job %s: %w: gate scope", j.ID, job.ErrInvalid)
+			}
+		}
+		b.Phases = append(b.Phases, phase)
 	}
 
 	if j.BreakGlass != nil {
@@ -718,7 +762,10 @@ func decodeBody(body string, j *job.Job) error {
 	j.Phases = make([]job.Phase, len(b.Phases))
 
 	for i := range b.Phases {
-		j.Phases[i] = decodePhase(&b.Phases[i])
+		j.Phases[i], err = decodePhase(&b.Phases[i], spec.Unit)
+		if err != nil {
+			return fmt.Errorf("decode job %s: %w", j.ID, err)
+		}
 	}
 
 	if b.Trigger != nil {
