@@ -44,7 +44,7 @@ func NewChainReadiness(
 	rd := newComponentReadiness(readinessSettings{
 		streamStop: nil, components: Components{api: true, worker: false},
 		store: okPinger{}, blobs: okPinger{},
-		watch: nil, chainSource: chain, minimum: nil, writable: nil, timeout: timeout,
+		watch: nil, chainSource: chain, minimum: stubMinimum{err: nil}, writable: nil, timeout: timeout,
 		failures: metrics.NewRegistry().NewCounter(readinessFailuresName, "Failed readiness probes.", nil, 0),
 		logger:   logger,
 	})
