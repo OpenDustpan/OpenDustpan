@@ -36,17 +36,7 @@ func RunSessionKeyBackup(t *testing.T, newRig ItemKeyBackupFactory) {
 	}
 
 	dir := t.TempDir()
-
-	target, err := blobfs.Open(dir)
-	if err != nil {
-		t.Fatalf("open backup target: %v", err)
-	}
-
-	t.Cleanup(func() {
-		if closeErr := target.Close(); closeErr != nil {
-			t.Errorf("close the backup target: %v", closeErr)
-		}
-	})
+	target := openBackupTarget(t, dir)
 
 	in := ItemKeyBackupInput{Key: wrapper, Target: target}
 	source := newRig(t, in)
@@ -106,6 +96,25 @@ func RunSessionKeyBackup(t *testing.T, newRig ItemKeyBackupFactory) {
 	if len(after) != 0 {
 		t.Fatalf("the restore left %d session keys, want none", len(after))
 	}
+}
+
+// openBackupTarget opens the backup target in dir, and closes it at the end
+// of the test.
+func openBackupTarget(t *testing.T, dir string) *blobfs.Store {
+	t.Helper()
+
+	target, err := blobfs.Open(dir)
+	if err != nil {
+		t.Fatalf("open backup target: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if closeErr := target.Close(); closeErr != nil {
+			t.Errorf("close the backup target: %v", closeErr)
+		}
+	})
+
+	return target
 }
 
 // newBackupRing returns a ring over keys, which makes the first version.
@@ -177,14 +186,14 @@ func checkNoKeyInFiles(t *testing.T, dir string, stored []session.WrappedKey) {
 
 		files++
 
-		rel, err := filepath.Rel(dir, path)
-		if err != nil {
-			return fmt.Errorf("name %s under %s: %w", path, dir, err)
+		rel, relErr := filepath.Rel(dir, path)
+		if relErr != nil {
+			return fmt.Errorf("name %s under %s: %w", path, dir, relErr)
 		}
 
-		body, err := root.ReadFile(rel)
-		if err != nil {
-			return fmt.Errorf("read %s: %w", path, err)
+		body, readErr := root.ReadFile(rel)
+		if readErr != nil {
+			return fmt.Errorf("read %s: %w", path, readErr)
 		}
 
 		checkNoKeyIn(t, path, body, stored)

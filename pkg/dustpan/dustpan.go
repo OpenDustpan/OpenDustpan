@@ -2586,7 +2586,11 @@ func (s *Server) startBackground(ctx context.Context, sweeps *sync.WaitGroup) er
 	if s.sessionKeys != nil {
 		sweeps.Go(func() {
 			if err := s.sessionKeys.Run(ctx); err != nil {
-				s.logger.ErrorContext(ctx, "the reload of the session key ring stopped", slog.String("error", err.Error()))
+				s.logger.ErrorContext(
+					ctx,
+					"the reload of the session key ring stopped",
+					slog.String("error", err.Error()),
+				)
 			}
 		})
 	}
