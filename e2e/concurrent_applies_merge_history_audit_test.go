@@ -47,7 +47,7 @@ func (u mergeUpload) put(t *testing.T, env *e2e.Env) {
 	t.Helper()
 	status, _, err := env.TFEStatus(t.Context(), "", http.MethodPut, u.path, u.content)
 	if err != nil || status != http.StatusOK {
-		t.Fatalf("upload %s returned %d", u.id, status)
+		t.Fatalf("state upload returned %d", status)
 	}
 }
 
@@ -98,11 +98,11 @@ func declareMergeContent(t *testing.T, env *e2e.Env, ws, credential, content str
 		t.Fatal("decode version")
 	}
 	raw := doc.Data.Attributes.UploadURL
-	u, err := url.Parse(raw)
-	if err != nil || !strings.HasPrefix(u.Path, "/api/v2/state-uploads/") {
-		t.Fatal("missing upload URL")
+	path, ok := mergeUploadPath(raw, doc.Data.ID)
+	if !ok {
+		t.Fatal("invalid state upload URL")
 	}
-	return mergeUpload{id: doc.Data.ID, path: u.Path, content: content}
+	return mergeUpload{id: doc.Data.ID, path: path, content: content}
 }
 
 type mergeRun struct {
@@ -470,16 +470,17 @@ func publishMerge(t *testing.T, env *e2e.Env, ws, token, body string) mergeUploa
 	defer mergeLock(t, env, ws, "unlock", token)
 	defer env.Recorder.BeforeRequest(nil)
 	create := observeMergeRequest(
-		env,
+		env.Recorder,
 		http.MethodPost,
 		"/api/v2/workspaces/"+ws+"/state-versions",
 		[]string{"Bearer " + token},
 	)
 	upload := declareMergeContent(t, env, ws, token, body)
-	create(t)
-	put := observeMergeRequest(env, http.MethodPut, upload.path, nil)
+	put := observeMergeRequest(env.Recorder, http.MethodPut, upload.path, nil)
 	upload.put(t, env)
-	put(t)
+	if !create() || !put() {
+		t.Fatal("expected one authenticated state create and one capability-only upload")
+	}
 	return upload
 }
 
