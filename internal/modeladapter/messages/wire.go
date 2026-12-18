@@ -167,6 +167,9 @@ func (st *streamState) finish() error {
 
 	for _, i := range indexes {
 		blk := st.blocks[i]
+		if blk == nil {
+			return fmt.Errorf("%w: a block has no start event", agent.ErrModelUnavailable)
+		}
 
 		if joined := strings.Join(st.partial[i], ""); joined != "" {
 			blk["input"] = json.RawMessage(joined)
