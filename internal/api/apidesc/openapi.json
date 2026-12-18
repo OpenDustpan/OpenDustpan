@@ -9299,7 +9299,7 @@
           "createdAt": {
             "type": "string"
           },
-          "keyId": {
+          "id": {
             "type": "string"
           },
           "retiresAt": {
@@ -9317,7 +9317,7 @@
         },
         "required": [
           "createdAt",
-          "keyId",
+          "id",
           "sealsFrom",
           "state"
         ],
