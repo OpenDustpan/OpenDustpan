@@ -3855,6 +3855,7 @@ func pkg/access.Actions(f pkg/access.Family) []pkg/identity.Action
 func pkg/access.ActsAs(ctx context.Context, r pkg/access.GrantReads, subject pkg/access.Subject, now time.Time) ([]string, error)
 func pkg/access.BuiltInRole(id string) (pkg/access.Role, bool)
 func pkg/access.BuiltInRoles() []pkg/access.Role
+func pkg/access.CheckNamespaceHousekeeping(ctx context.Context, grants []pkg/access.Grant, read func(context.Context, string) (pkg/principal.Principal, error)) error
 func pkg/access.DiscoveryGrantID(ctx context.Context, authz pkg/identity.Authorizer, p pkg/identity.Principal, ns pkg/namespace.Name) (string, bool, error)
 func pkg/access.ExpiredGrantEntry(e pkg/audit.Entry, id string, subject string, role string, object string) pkg/audit.Entry
 func pkg/access.FamilyOf(action pkg/identity.Action) (pkg/access.Family, bool)
@@ -3864,6 +3865,7 @@ func pkg/access.GrantRef(g pkg/access.Grant) string
 func pkg/access.GroupReachOf(ctx context.Context, cfg pkg/access.ReachConfig, groupID string) (pkg/access.Reach, error)
 func pkg/access.HousekeepingSubject(s pkg/access.Subject) bool
 func pkg/access.InstallationGrantsReachNamespaces(ctx context.Context, settings pkg/access.Settings) (bool, error)
+func pkg/access.IsHousekeepingRefusal(err error) bool
 func pkg/access.IsProtectedRole(role pkg/access.Role) bool
 func pkg/access.IsSensitive(action pkg/identity.Action) bool
 func pkg/access.KindOf(obj pkg/identity.Object) (pkg/access.ObjectKind, bool)
