@@ -54,7 +54,12 @@ func testTokenIPAllowlist(t *testing.T, s Store) {
 			t.Fatalf("after %q want %q on both reads", tc.value, tc.want)
 		}
 	}
-	wantErr(t, "invalid audit", s.SetTokenIPAllowlist(t.Context(), id, tokenList(t, initial), false, refused(id)), audit.ErrInvalidEntry)
+	wantErr(
+		t,
+		"invalid audit",
+		s.SetTokenIPAllowlist(t.Context(), id, tokenList(t, initial), false, refused(id)),
+		audit.ErrInvalidEntry,
+	)
 	if !mustGet(t, s, id).IPAllowlist().IsEmpty() {
 		t.Fatal("failed audit changed the list")
 	}

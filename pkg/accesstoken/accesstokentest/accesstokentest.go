@@ -444,6 +444,12 @@ func testRotate(t *testing.T, s Store) {
 
 	old.ExpiresAt = at(30)
 	old.ReplacedBy = "tok-2"
+	wantErr(
+		t,
+		"change a replaced token",
+		s.SetTokenIPAllowlist(ctx, old.ID, tokenList(t, "192.0.2.1"), false, entry(old.ID)),
+		accesstoken.ErrEnded,
+	)
 	equalToken(t, mustGet(t, s, "tok-1"), old)
 	equalToken(t, mustGet(t, s, "tok-2"), next)
 

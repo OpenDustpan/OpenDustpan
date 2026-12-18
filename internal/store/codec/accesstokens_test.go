@@ -7,12 +7,13 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
+	"opendustpan.org/opendustpan/pkg/ipallow"
 )
 
 // knownRow returns a row with the stored kind and no other field but the ID.
 func knownRow(kind string) codec.AccessTokenRow {
 	return codec.AccessTokenRow{
-		ID: "tok-1", PrincipalID: "", Name: "", Kind: kind, ReplacedBy: "", CreatedBy: "", MakerID: "",
+		IPAllowlist: "", ID: "tok-1", PrincipalID: "", Name: "", Kind: kind, ReplacedBy: "", CreatedBy: "", MakerID: "",
 		CreatedAtMs: 0, ExpiresAtMs: 0, LastUsedAtMs: 0, RevokedAtMs: 0, DisabledAtMs: 0,
 	}
 }
@@ -111,5 +112,14 @@ func TestFromAccessTokenRowRefusesAHostileMakerID(t *testing.T) {
 				t.Fatalf("maker ID %q: returned %+v, want the zero token", tc.makerID, tok)
 			}
 		})
+	}
+}
+
+func TestFromAccessTokenRowRefusesOversizeList(t *testing.T) {
+	t.Parallel()
+	row := knownRow(string(accesstoken.KindPersonal))
+	row.IPAllowlist = strings.Repeat("192.0.2.1,", ipallow.MaxListBytes/10+1) + "192.0.2.1"
+	if _, err := codec.FromAccessTokenRow(row); !errors.Is(err, ipallow.ErrInvalidList) {
+		t.Fatal("accepted a list over the byte limit")
 	}
 }

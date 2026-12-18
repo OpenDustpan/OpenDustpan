@@ -46,6 +46,9 @@ func FromAccessTokenRow(row AccessTokenRow) (accesstoken.Token, error) {
 		return accesstoken.Token{}, fmt.Errorf("access token %q: %w", row.ID, accesstoken.ErrInvalidMakerID)
 	}
 
+	if len(row.IPAllowlist) > ipallow.MaxListBytes {
+		return accesstoken.Token{}, &accesstoken.IPAllowlistError{TokenID: row.ID}
+	}
 	list, err := ipallow.DecodeList(row.IPAllowlist)
 	if err != nil {
 		return accesstoken.Token{}, &accesstoken.IPAllowlistError{TokenID: row.ID}
@@ -67,8 +70,14 @@ func FromAccessTokenRow(row AccessTokenRow) (accesstoken.Token, error) {
 	}.WithIPAllowlist(list), nil
 }
 
-// CheckTokenListChange checks the locked row before the write.
-func CheckTokenListChange(row AccessTokenRow, at time.Time, next ipallow.List, narrowOnly bool) error {
+// TokenListChange holds the proposed list and the restriction on the write.
+type TokenListChange struct {
+	Next       ipallow.List
+	NarrowOnly bool
+}
+
+// Check compares the proposed list with the locked row before the write.
+func (change TokenListChange) Check(row AccessTokenRow, at time.Time) error {
 	tok, err := FromAccessTokenRow(row)
 	if err != nil {
 		return err
@@ -80,7 +89,8 @@ func CheckTokenListChange(row AccessTokenRow, at time.Time, next ipallow.List, n
 	// Defense in depth: compare with the current row in the write transaction.
 	// A caller can have read a list that another request has since narrowed.
 	old := tok.IPAllowlist()
-	if narrowOnly && !old.IsEmpty() && (next.IsEmpty() || !old.Covers(next)) {
+	widens := !old.IsEmpty() && (change.Next.IsEmpty() || !old.Covers(change.Next))
+	if widens && change.NarrowOnly {
 		return accesstoken.ErrListWidening
 	}
 	return nil

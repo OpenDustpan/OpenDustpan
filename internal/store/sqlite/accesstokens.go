@@ -368,7 +368,13 @@ func endedOrMissing(ctx context.Context, q *db.Queries, id string) error {
 
 // SetTokenIPAllowlist implements accesstoken.Store. The server audit lock
 // serializes changes. The update also checks the previous list and status.
-func (s *Store) SetTokenIPAllowlist(ctx context.Context, id string, list ipallow.List, narrowOnly bool, e audit.Entry) error {
+func (s *Store) SetTokenIPAllowlist(
+	ctx context.Context,
+	id string,
+	list ipallow.List,
+	narrowOnly bool,
+	e audit.Entry,
+) error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -382,8 +388,9 @@ func (s *Store) SetTokenIPAllowlist(ctx context.Context, id string, list ipallow
 		}
 
 		current := tokenRow(db.ListAccessTokensRow(row))
-		if err = codec.CheckTokenListChange(current, e.At, list, narrowOnly); err != nil {
-			return err
+		change := codec.TokenListChange{Next: list, NarrowOnly: narrowOnly}
+		if checkErr := change.Check(current, e.At); checkErr != nil {
+			return checkErr
 		}
 
 		n, err := q.SetAccessTokenIPAllowlist(ctx, db.SetAccessTokenIPAllowlistParams{

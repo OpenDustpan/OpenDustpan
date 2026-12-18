@@ -195,7 +195,10 @@ func (s *rawTokenStore) CorruptTokenList(ctx context.Context, id string) (err er
 	defer func() { err = errors.Join(err, conn.Close(ctx)) }()
 
 	_, err = conn.Exec(ctx, "UPDATE access_tokens SET ip_allowlist = 'invalid' WHERE id = $1", id)
-	return err
+	if err != nil {
+		return fmt.Errorf("corrupt token list: %w", err)
+	}
+	return nil
 }
 
 // InsertRawToken writes the row of t without any check of its kind.

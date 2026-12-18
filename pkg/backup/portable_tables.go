@@ -5,6 +5,7 @@ import "slices"
 // Column names that more than one table holds. goconst keeps each one a
 // constant.
 const (
+	portColIPAllowlist   = "ip_allowlist"
 	portColName          = "name"
 	portColIssuer        = "issuer"
 	portColNameKey       = "name_key"
@@ -88,7 +89,7 @@ func portableSpec() []PortableTable {
 				{Name: portColCreatedAtMs, Kind: KindTime},
 				{Name: "allow_forced_writes", Kind: KindBool},
 				{Name: "allow_unlocked_writes", Kind: KindBool},
-				{Name: "ip_allowlist", Kind: KindText},
+				{Name: portColIPAllowlist, Kind: KindText},
 				{Name: "id", Kind: KindText},
 				{Name: portColOutputSharingDefault, Kind: KindText},
 				{Name: portColSourceFilter, Kind: KindText},
@@ -655,6 +656,7 @@ func portableSpec() []PortableTable {
 			OrderBy: []string{"id"},
 			Columns: []Column{
 				{Name: "id", Kind: KindText},
+				{Name: portColIPAllowlist, Kind: KindText},
 				{Name: portColPrincipalID, Kind: KindText},
 				{Name: portColName, Kind: KindText},
 				{Name: portColKind, Kind: KindText},
