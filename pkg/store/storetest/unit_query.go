@@ -632,7 +632,10 @@ func testQueryUnitsForeignLabels(
 	// stay empty with a filter on this label.
 	writeLabel(t, s, ns.Name, string(foreign[0].ID), "env", "prod")
 
-	q := inventory.UnitQuery{Namespace: ns.Name, Limit: 10} //nolint:exhaustruct_v5 // Labels only.
+	q := inventory.UnitQuery{
+		Namespace: ns.Name, After: "", Labels: nil, Units: nil, States: nil, Limit: 10,
+		RestrictUnits: false, RestrictStates: false,
+	}
 
 	got := queryUnits(t, s, q)
 	if len(got) != 1 || !maps.Equal(got[0].Labels, map[string]string{"team": "blue"}) {
