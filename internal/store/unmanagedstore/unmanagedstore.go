@@ -28,6 +28,7 @@ var ErrCorrupt = errors.New("stored sweep target or sweep is not valid")
 // EveryMs and TimeoutMs are milliseconds. A zero EveryMs means a target that
 // sweeps only on request.
 type TargetRow struct {
+	ID          string
 	Namespace   string
 	Name        string
 	Pool        string
@@ -47,6 +48,7 @@ type ScanRow struct {
 	Namespace   string
 	Seq         int64
 	Target      string
+	TargetID    string
 	Kind        string
 	Status      string
 	StartedBy   string
@@ -129,7 +131,8 @@ func EncodeCounts(c unmanaged.ScanCounts) (string, error) {
 }
 
 // EncodeTarget returns the row of t, whose pool has the name pool. The caller
-// has validated t and has read the pool.
+// has validated t and has read the pool. The row holds t.ID: the caller sets
+// it to the new stable ID of a target, or to the stored ID of an update.
 func EncodeTarget(t unmanaged.Target, pool string) (TargetRow, error) {
 	scopes, err := EncodeScopes(t.Scopes)
 	if err != nil {
@@ -142,7 +145,7 @@ func EncodeTarget(t unmanaged.Target, pool string) (TargetRow, error) {
 	}
 
 	return TargetRow{
-		Namespace: t.Namespace.String(), Name: t.Name, Pool: pool, ScopesJSON: scopes, CommandJSON: command,
+		ID: t.ID, Namespace: t.Namespace.String(), Name: t.Name, Pool: pool, ScopesJSON: scopes, CommandJSON: command,
 		EveryMs: t.Every.Milliseconds(), TimeoutMs: t.Timeout.Milliseconds(), Enabled: t.Enabled,
 	}, nil
 }
@@ -161,9 +164,20 @@ func EncodeScan(s unmanaged.Scan, seq int64) (ScanRow, error) {
 	}
 
 	return ScanRow{
-		ID: s.ID, Namespace: s.Namespace.String(), Seq: seq, Target: s.Target, Kind: string(s.Kind),
-		Status: string(s.Status), StartedBy: s.StartedBy, Reason: s.Reason, ScopesJSON: scopes, CountsJSON: counts,
-		ReportKey: "", CreatedAtMs: millis(s.CreatedAt), EndedAtMs: millis(s.EndedAt),
+		ID:          s.ID,
+		Namespace:   s.Namespace.String(),
+		Seq:         seq,
+		Target:      s.Target,
+		TargetID:    s.TargetID,
+		Kind:        string(s.Kind),
+		Status:      string(s.Status),
+		StartedBy:   s.StartedBy,
+		Reason:      s.Reason,
+		ScopesJSON:  scopes,
+		CountsJSON:  counts,
+		ReportKey:   "",
+		CreatedAtMs: millis(s.CreatedAt),
+		EndedAtMs:   millis(s.EndedAt),
 	}, nil
 }
 
@@ -186,8 +200,14 @@ func Target(ns namespace.Name, r TargetRow) (unmanaged.Target, error) {
 		return unmanaged.Target{}, err
 	}
 
+	// A stored target has a stable ID. A row without one cannot take part in
+	// the match of a sweep to its target.
+	if r.ID == "" {
+		return unmanaged.Target{}, fmt.Errorf("%w: target %q has no ID", ErrCorrupt, r.Name)
+	}
+
 	t := unmanaged.Target{
-		Namespace: ns, Name: r.Name, Pool: r.Pool, Scopes: make([]unmanaged.TargetScope, 0, len(scopes)),
+		ID: r.ID, Namespace: ns, Name: r.Name, Pool: r.Pool, Scopes: make([]unmanaged.TargetScope, 0, len(scopes)),
 		Command: command, Every: time.Duration(r.EveryMs) * time.Millisecond,
 		Timeout: time.Duration(r.TimeoutMs) * time.Millisecond, Enabled: r.Enabled,
 	}
@@ -217,6 +237,13 @@ func Scan(ns namespace.Name, r ScanRow) (unmanaged.Scan, error) {
 			ErrCorrupt, r.ID, r.Kind, r.Status, r.Seq)
 	}
 
+	// A sweep of a target names the stable ID of the target, and a state check
+	// names none.
+	if (r.Kind == string(unmanaged.ScanCloud)) == (r.TargetID == "") {
+		return unmanaged.Scan{}, fmt.Errorf("%w: sweep %q of kind %s has target ID %q",
+			ErrCorrupt, r.ID, r.Kind, r.TargetID)
+	}
+
 	var scopes []reportScopeDoc
 	if err := decode("scopes", r.ScopesJSON, &scopes); err != nil {
 		return unmanaged.Scan{}, err
@@ -228,9 +255,17 @@ func Scan(ns namespace.Name, r ScanRow) (unmanaged.Scan, error) {
 	}
 
 	s := unmanaged.Scan{
-		CreatedAt: timeOf(r.CreatedAtMs), EndedAt: timeOf(r.EndedAtMs), ID: r.ID, Namespace: ns,
-		Target: r.Target, Kind: unmanaged.ScanKind(r.Kind), Status: unmanaged.ScanStatus(r.Status),
-		StartedBy: r.StartedBy, Reason: r.Reason, Scopes: make([]unmanaged.ReportScope, 0, len(scopes)),
+		CreatedAt: timeOf(r.CreatedAtMs),
+		EndedAt:   timeOf(r.EndedAtMs),
+		ID:        r.ID,
+		Namespace: ns,
+		Target:    r.Target,
+		TargetID:  r.TargetID,
+		Kind:      unmanaged.ScanKind(r.Kind),
+		Status:    unmanaged.ScanStatus(r.Status),
+		StartedBy: r.StartedBy,
+		Reason:    r.Reason,
+		Scopes:    make([]unmanaged.ReportScope, 0, len(scopes)),
 		Counts: unmanaged.ScanCounts{
 			Records: counts.Records, Managed: counts.Managed, Elsewhere: counts.Elsewhere,
 			NotInAnyUnit: counts.NotInAnyUnit, LeftBehind: counts.LeftBehind, ManagedTwice: counts.ManagedTwice,

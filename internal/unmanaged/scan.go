@@ -79,6 +79,11 @@ type TargetScope struct {
 // runner names in the variable DUSTPAN_SWEEP_REPORT. Every is zero for a
 // target that sweeps only on request.
 type Target struct {
+	// ID is the stable ID that the store gives the target when it creates the
+	// target. A sweep keeps this ID, so a target that a person deletes and
+	// creates again with the same name takes over no sweep. A write ignores
+	// the ID that a caller sets, and a read returns the ID that is stored.
+	ID        string
 	Namespace namespace.Name
 	Name      string
 	Pool      string
@@ -346,7 +351,12 @@ type ScanCounts struct {
 }
 
 // Scan is one sweep of one target, or one state check of a namespace.
-// Target is empty for a state check. Scopes holds the scopes of the header
+// Target is the name of the target when the sweep started, a label for people:
+// it is empty for a state check. TargetID is the stable ID of the target, and
+// every match of a sweep to its target uses it, so a target that a person
+// deletes and creates again with the same name takes over no sweep. The store
+// sets it when a sweep starts and ignores the value of a caller; it is empty
+// for a state check. Scopes holds the scopes of the header
 // of the report, after the upload. Reason is the reason of a failure.
 // StartedBy is the principal subject of a person who started it, or empty
 // for a sweep from the schedule.
@@ -356,6 +366,7 @@ type Scan struct {
 	ID        string
 	Namespace namespace.Name
 	Target    string
+	TargetID  string
 	Kind      ScanKind
 	Status    ScanStatus
 	StartedBy string

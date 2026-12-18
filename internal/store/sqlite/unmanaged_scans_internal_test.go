@@ -51,6 +51,7 @@ func seedUnmanaged(t *testing.T, s *Store) {
 		Namespace: ns.Name, Name: "aws", Pool: "sweepers",
 		Scopes:  []unmanaged.TargetScope{{Provider: "aws", Scope: "111111111111", Regions: nil}},
 		Command: []string{"inventory-sweep"}, Every: 24 * time.Hour, Timeout: 0, Enabled: true,
+		ID: "",
 	}
 	if targetErr := s.UnmanagedScans().CreateTarget(t.Context(), target, fence, e); targetErr != nil {
 		t.Fatalf("create sweep target: %v", targetErr)
@@ -64,6 +65,7 @@ func seedUnmanaged(t *testing.T, s *Store) {
 			Records: 0, Managed: 0, Elsewhere: 0, NotInAnyUnit: 0, LeftBehind: 0, ManagedTwice: 0, Resolved: 0,
 			Rejected: 0, OutOfScope: 0,
 		},
+		TargetID: "",
 	}, fence, unmanagedEntry(ns.Name, "namespace:start-sweep"))
 	if err != nil {
 		t.Fatalf("start sweep: %v", err)
@@ -265,6 +267,7 @@ func foreignTarget() unmanaged.Target {
 		Namespace: "other", Name: "aws", Pool: "sweepers",
 		Scopes:  []unmanaged.TargetScope{{Provider: "aws", Scope: "111111111111", Regions: nil}},
 		Command: []string{"inventory-sweep"}, Every: 24 * time.Hour, Timeout: 0, Enabled: true,
+		ID: "",
 	}
 }
 
@@ -286,6 +289,7 @@ func cloudScanIn(ns string) unmanaged.Scan {
 			Records: 0, Managed: 0, Elsewhere: 0, NotInAnyUnit: 0, LeftBehind: 0, ManagedTwice: 0, Resolved: 0,
 			Rejected: 0, OutOfScope: 0,
 		},
+		TargetID: "",
 	}
 }
 
@@ -560,6 +564,7 @@ func TestCheckTargetPool(t *testing.T) {
 			name: "a pool of this namespace that runs sweeps",
 			row: db.GetUnmanagedTargetRow{
 				PoolID: "rpl-1", Purpose: string(runner.PurposeSweeps), PoolNamespaceID: "ns-1",
+				ID: "",
 			},
 			want: nil,
 		},
@@ -567,6 +572,7 @@ func TestCheckTargetPool(t *testing.T) {
 			name: "a pool of another namespace",
 			row: db.GetUnmanagedTargetRow{
 				PoolID: "rpl-1", Purpose: string(runner.PurposeSweeps), PoolNamespaceID: "ns-2",
+				ID: "",
 			},
 			want: unmanaged.ErrInvalidTarget,
 		},
@@ -574,6 +580,7 @@ func TestCheckTargetPool(t *testing.T) {
 			name: "a pool that runs jobs",
 			row: db.GetUnmanagedTargetRow{
 				PoolID: "rpl-1", Purpose: string(runner.PurposeJobs), PoolNamespaceID: "ns-1",
+				ID: "",
 			},
 			want: unmanaged.ErrInvalidTarget,
 		},
@@ -581,6 +588,7 @@ func TestCheckTargetPool(t *testing.T) {
 			name: "a pool with no namespace",
 			row: db.GetUnmanagedTargetRow{
 				PoolID: "rpl-1", Purpose: string(runner.PurposeSweeps), PoolNamespaceID: "",
+				ID: "",
 			},
 			want: unmanaged.ErrInvalidTarget,
 		},

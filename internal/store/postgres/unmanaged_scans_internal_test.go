@@ -27,12 +27,12 @@ func unmanagedSeedStatements() []string {
 		`INSERT INTO runner_pools (id, namespace_id, name, purpose, lease_ms, concurrency, isolation, git_mode, ` +
 			`git_helper, created_at_ms, updated_at_ms) SELECT 'rpl-1', id, 'sweepers', 'sweeps', 90000, 2, ` +
 			`'["kubernetes"]', 'forge', '', 1800000000000, 1800000000000 FROM namespaces WHERE name = 'acme'`,
-		`INSERT INTO unmanaged_targets (namespace_id, name, pool_id, scopes_json, command_json, every_ms, ` +
-			`timeout_ms, enabled) SELECT id, 'aws', 'rpl-1', ` +
+		`INSERT INTO unmanaged_targets (id, namespace_id, name, pool_id, scopes_json, command_json, every_ms, ` +
+			`timeout_ms, enabled) SELECT 'utg-1', id, 'aws', 'rpl-1', ` +
 			`'[{"provider":"aws","scope":"111111111111","regions":[]}]', '["inventory-sweep"]', 86400000, 0, ` +
 			`true FROM namespaces WHERE name = 'acme'`,
-		`INSERT INTO unmanaged_scans (id, namespace_id, seq, target, kind, status, started_by, reason, ` +
-			`scopes_json, counts_json, created_at_ms, ended_at_ms) SELECT 'scn-1', id, 1, 'aws', 'cloud', ` +
+		`INSERT INTO unmanaged_scans (id, namespace_id, seq, target, target_id, kind, status, started_by, reason, ` +
+			`scopes_json, counts_json, created_at_ms, ended_at_ms) SELECT 'scn-1', id, 1, 'aws', 'utg-1', 'cloud', ` +
 			`'queued', 'user:ada', '', '[]', '{"records":0,"managed":0,"elsewhere":0,"notInAnyUnit":0,` +
 			`"leftBehind":0,"managedTwice":0,"resolved":0,"rejected":0,"outOfScope":0}', 1800000000000, 0 ` +
 			`FROM namespaces WHERE name = 'acme'`,
@@ -271,6 +271,7 @@ func TestCheckTargetPool(t *testing.T) {
 			name: "a pool of this namespace that runs sweeps",
 			row: db.GetUnmanagedTargetRow{
 				PoolID: "rpl-1", Purpose: string(runner.PurposeSweeps), PoolNamespaceID: "ns-1",
+				ID: "",
 			},
 			want: nil,
 		},
@@ -278,6 +279,7 @@ func TestCheckTargetPool(t *testing.T) {
 			name: "a pool of another namespace",
 			row: db.GetUnmanagedTargetRow{
 				PoolID: "rpl-1", Purpose: string(runner.PurposeSweeps), PoolNamespaceID: "ns-2",
+				ID: "",
 			},
 			want: unmanaged.ErrInvalidTarget,
 		},
@@ -285,6 +287,7 @@ func TestCheckTargetPool(t *testing.T) {
 			name: "a pool that runs jobs",
 			row: db.GetUnmanagedTargetRow{
 				PoolID: "rpl-1", Purpose: string(runner.PurposeJobs), PoolNamespaceID: "ns-1",
+				ID: "",
 			},
 			want: unmanaged.ErrInvalidTarget,
 		},
@@ -292,6 +295,7 @@ func TestCheckTargetPool(t *testing.T) {
 			name: "a pool with no namespace",
 			row: db.GetUnmanagedTargetRow{
 				PoolID: "rpl-1", Purpose: string(runner.PurposeSweeps), PoolNamespaceID: "",
+				ID: "",
 			},
 			want: unmanaged.ErrInvalidTarget,
 		},
@@ -374,6 +378,7 @@ func cloudScanInPg(ns string) unmanaged.Scan {
 			Records: 0, Managed: 0, Elsewhere: 0, NotInAnyUnit: 0, LeftBehind: 0, ManagedTwice: 0, Resolved: 0,
 			Rejected: 0, OutOfScope: 0,
 		},
+		TargetID: "",
 	}
 }
 
