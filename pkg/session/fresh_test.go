@@ -1,0 +1,187 @@
+package session_test
+
+import (
+	"testing"
+	"time"
+
+	"opendustpan.org/opendustpan/pkg/session"
+)
+
+// freshNow is the time of the cases.
+func freshNow() time.Time {
+	return time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC)
+}
+
+// startedSession returns a stored session that a sign-in started at the time
+// of the cases, with the authentication time auth.
+func startedSession(auth time.Time) session.Session {
+	now := freshNow()
+
+	return session.Session{
+		CreatedAt: now, LastSeenAt: now, AuthTime: auth, EndedAt: time.Time{}, ID: "ses-aaaaaaaaaaaaaaaaaaaa",
+		PrincipalID: "prn-alice", Provider: "local", EndReason: "", SourceIP: "", UserAgent: "", Generation: 3,
+	}
+}
+
+func TestClaimsOf(t *testing.T) {
+	t.Parallel()
+
+	now := freshNow()
+
+	cases := map[string]struct {
+		how     session.SignInMethod
+		auth    time.Time
+		kind    session.FreshKind
+		freshAt time.Time
+		mfaAt   time.Time
+	}{
+		"passkey":            {how: session.SignInPasskey, auth: now, kind: session.FreshPasskey, freshAt: now, mfaAt: now},
+		"password and MFA":   {how: session.SignInPasswordMFA, auth: now, kind: session.FreshMFA, freshAt: now, mfaAt: now},
+		"password alone":     {how: session.SignInPassword, auth: now, kind: session.FreshPassword, freshAt: now},
+		"SSO with its time":  {how: session.SignInSSO, auth: now.Add(-time.Minute), kind: session.FreshSSO, freshAt: now.Add(-time.Minute)},
+		"dev sign-in":        {how: session.SignInNoStep, auth: now, kind: session.FreshNone},
+		"an unknown method":  {how: "totp-of-the-future", auth: now, kind: session.FreshNone},
+		"SSO in the future":  {how: session.SignInSSO, auth: now.Add(time.Second), kind: session.FreshNone},
+		"SSO with no time":   {how: session.SignInSSO, auth: time.Time{}, kind: session.FreshNone},
+		"SSO older than 15m": {how: session.SignInSSO, auth: now.Add(-session.MaxTokenFreshness - time.Millisecond), kind: session.FreshNone},
+	}
+
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			s := startedSession(c.auth)
+			got := session.ClaimsOf(s, c.how, now)
+
+			if got.FreshKind != c.kind || !got.FreshAt.Equal(c.freshAt) || !got.MFAAt.Equal(c.mfaAt) {
+				t.Fatalf("ClaimsOf = kind %q at %v, MFA at %v; want %q at %v, MFA at %v",
+					got.FreshKind, got.FreshAt, got.MFAAt, c.kind, c.freshAt, c.mfaAt)
+			}
+
+			if got.PrincipalID != s.PrincipalID || got.SignInID != s.ID || !got.SignInAt.Equal(s.CreatedAt) {
+				t.Fatalf("ClaimsOf does not bind the session: %+v", got)
+			}
+		})
+	}
+}
+
+// bound returns access claims of the session s with the method how, issued
+// at the time of the cases.
+func bound(s session.Session, how session.SignInMethod) session.AccessClaims {
+	now := freshNow()
+
+	return session.AccessClaims{
+		Claims: session.ClaimsOf(s, how, now), IssuedAt: now, ExpiresAt: now.Add(session.AccessLifetime), KeyID: "",
+	}
+}
+
+// matchOf returns the stored session s as a request finds it.
+func matchOf(s session.Session) session.Match {
+	return session.Match{
+		Session: s, Owner: session.Owner{}, Digest: session.Digest{}, Policy: session.Policy{},
+		Accounts: session.AccountPolicy{}, Generation: s.Generation,
+	}
+}
+
+func TestBindFact(t *testing.T) {
+	t.Parallel()
+
+	now := freshNow()
+	s := startedSession(now)
+
+	got := session.BindFact(bound(s, session.SignInPasskey), matchOf(s), now.Add(time.Minute))
+	if got.Kind != session.FreshPasskey || !got.At.Equal(now) || !got.MFAAt.Equal(now) {
+		t.Fatalf("BindFact = %+v, want the passkey fact of the sign-in", got)
+	}
+
+	// A session that a store gave the generation 0 at the sign-in still binds.
+	zero := s
+	zero.Generation = 0
+
+	if got := session.BindFact(bound(zero, session.SignInSSO), matchOf(s), now); got.Kind != session.FreshSSO {
+		t.Fatalf("BindFact with no generation in the claims = %+v, want the SSO fact", got)
+	}
+}
+
+// TestBindFactHostile sends each mismatch straight to the binding: each one
+// gives no fact.
+func TestBindFactHostile(t *testing.T) {
+	t.Parallel()
+
+	now := freshNow()
+	s := startedSession(now)
+
+	cases := map[string]func(c *session.AccessClaims, m *session.Match) time.Time{
+		"another person": func(c *session.AccessClaims, _ *session.Match) time.Time {
+			c.PrincipalID = "prn-mallory"
+
+			return now
+		},
+		"another stored session": func(c *session.AccessClaims, _ *session.Match) time.Time {
+			c.SignInID = "ses-bbbbbbbbbbbbbbbbbbbb"
+
+			return now
+		},
+		"no stored session in the claims": func(c *session.AccessClaims, _ *session.Match) time.Time {
+			c.SignInID = ""
+
+			return now
+		},
+		"an older generation": func(_ *session.AccessClaims, m *session.Match) time.Time {
+			m.Generation = 4
+			m.Session.Generation = 4
+
+			return now
+		},
+		"another sign-in time": func(c *session.AccessClaims, _ *session.Match) time.Time {
+			c.SignInAt = c.SignInAt.Add(time.Millisecond)
+
+			return now
+		},
+		"an expired cookie": func(c *session.AccessClaims, _ *session.Match) time.Time {
+			return c.ExpiresAt
+		},
+		"a cookie with no expiry": func(c *session.AccessClaims, _ *session.Match) time.Time {
+			c.ExpiresAt = time.Time{}
+
+			return now
+		},
+		"a fresh time in the future": func(c *session.AccessClaims, _ *session.Match) time.Time {
+			c.FreshAt = now.Add(time.Minute)
+
+			return now
+		},
+		"an MFA time in the future": func(c *session.AccessClaims, _ *session.Match) time.Time {
+			c.MFAAt = now.Add(time.Minute)
+
+			return now
+		},
+		"an unknown kind": func(c *session.AccessClaims, _ *session.Match) time.Time {
+			c.FreshKind = "root"
+
+			return now
+		},
+		"a kind with no time": func(c *session.AccessClaims, _ *session.Match) time.Time {
+			c.FreshAt = time.Time{}
+
+			return now
+		},
+	}
+
+	for name, change := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			c, m := bound(s, session.SignInPasskey), matchOf(s)
+			at := change(&c, &m)
+
+			if got := session.BindFact(c, m, at); !got.IsZero() {
+				t.Fatalf("BindFact = %+v, want no fact", got)
+			}
+		})
+	}
+
+	if got := session.BindFact(bound(s, session.SignInNoStep), matchOf(s), now); !got.IsZero() {
+		t.Fatalf("BindFact of a renewal = %+v, want no fact", got)
+	}
+}

@@ -86,6 +86,11 @@ func TestLocalUserSuccessPaths(t *testing.T) {
 	}
 
 	cookie := sessionCookieOf(t, signedIn)
+	access := wantAccessCookie(t, "local password sign-in", signedIn)
+
+	if _, fact := readFresh(t, f.handler, cookie, access); fact.FreshKind != string(session.FreshPassword) {
+		t.Fatalf("fact of the local password = %+v, want the kind password", fact)
+	}
 
 	read := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/server/session", http.NoBody)
 	read.AddCookie(cookie)
@@ -115,9 +120,12 @@ func TestLocalUserSuccessPaths(t *testing.T) {
 		t.Fatalf("change = %d: %s", changeRec.Code, changeRec.Body)
 	}
 
-	if renewed := sessionCookieOf(t, changeRec); renewed.Value == cookie.Value {
+	renewed := sessionCookieOf(t, changeRec)
+	if renewed.Value == cookie.Value {
 		t.Fatal("the change kept the old session cookie, want a new one")
 	}
+
+	checkRenewalHasNoFact(t, f.handler, renewed, wantAccessCookie(t, "renewal", changeRec), access)
 
 	var reset struct {
 		ResetCode string `json:"resetCode"`
@@ -566,4 +574,19 @@ func lastRefusalReason(entries []audit.Entry) (string, bool) {
 	}
 
 	return "", false
+}
+
+// checkRenewalHasNoFact proves that the renewal after a password change sets
+// an access cookie with no fact, and that the cookie of the earlier sign-in
+// gives no fact with the renewed session.
+func checkRenewalHasNoFact(t *testing.T, h http.Handler, renewed, access, earlier *http.Cookie) {
+	t.Helper()
+
+	if _, fact := readFresh(t, h, renewed, access); fact.FreshKind != "" || fact.FreshAt != nil {
+		t.Fatalf("fact of the renewal = %+v, want none", fact)
+	}
+
+	if _, fact := readFresh(t, h, renewed, earlier); fact.FreshKind != "" || fact.FreshAt != nil {
+		t.Fatalf("fact of the earlier cookie with the renewed session = %+v, want none", fact)
+	}
 }

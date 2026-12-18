@@ -203,6 +203,7 @@ func (d devDeps) handler(t *testing.T, parts devParts) testHandler {
 		SignIn: &apiserver.SignIn{
 			Service:             newTestSignInService(t, d.st, d.sessions, d.principals),
 			OnDevRefused:        nil,
+			Sealer:              testSealer(),
 			Sessions:            d.sessions,
 			Limiter:             d.limiter,
 			Stored:              nil,
@@ -760,6 +761,11 @@ func TestCapabilitiesWithDevSession(t *testing.T) {
 
 	if cookie == nil {
 		t.Fatalf("sign-in set no session cookie: status %d", signedIn.Code)
+	}
+
+	// The dev sign-in is no fresh step.
+	if _, fact := readFresh(t, env.handler, cookie, wantAccessCookie(t, "dev sign-in", signedIn)); fact.FreshKind != "" {
+		t.Fatalf("fact of the dev sign-in = %+v, want none", fact)
 	}
 
 	rec := env.get(t, capabilitiesRoute, "", cookie)

@@ -1,0 +1,123 @@
+package session
+
+import (
+	"time"
+)
+
+// The fresh fact of a console session. The stored session answers who the
+// person is. The access cookie answers how and when the person last gave a
+// fresh authentication. Only a sign-in writes the fact, and a request never
+// moves it.
+
+// FreshFact is the fresh authentication that a request carries: its kind,
+// its time and the time of the last MFA step. The zero FreshFact is no fact.
+type FreshFact struct {
+	MFAAt time.Time
+	At    time.Time
+	Kind  FreshKind
+}
+
+// IsZero reports whether f is no fact.
+func (f FreshFact) IsZero() bool {
+	return f.Kind == FreshNone && f.At.IsZero() && f.MFAAt.IsZero()
+}
+
+// SignInMethod names how a sign-in authenticated the person, for the fresh
+// fact of its access cookie.
+type SignInMethod string
+
+// Methods of a sign-in.
+const (
+	// SignInPasskey is a passkey with user verification.
+	SignInPasskey SignInMethod = "passkey"
+	// SignInPasswordMFA is a password and a second factor.
+	SignInPasswordMFA SignInMethod = "password-mfa"
+	// SignInPassword is a password alone, at the installation or at a
+	// directory.
+	SignInPassword SignInMethod = "password"
+	// SignInSSO is an authentication at the SSO identity provider that gave
+	// its time. The time is the AuthTime of the session.
+	SignInSSO SignInMethod = "sso"
+	// SignInNoStep is a start of a session with no step of this sign-in: a
+	// dev sign-in, an SSO sign-in whose provider gave no time, or the
+	// renewal of a session after a password change.
+	SignInNoStep SignInMethod = "none"
+)
+
+// ClaimsOf builds the claims of an access cookie from the stored session s
+// that a sign-in started at now, and from the method of the sign-in. It sets
+// a kind and a time only for a step that happened in this sign-in. An SSO
+// time that is zero, after now, or older than MaxTokenFreshness gives no
+// fact. An unknown method gives no fact.
+func ClaimsOf(s Session, how SignInMethod, now time.Time) Claims {
+	c := Claims{
+		SignInAt: wireMilli(s.CreatedAt), AuthTime: wireMilli(s.AuthTime), MFAAt: time.Time{},
+		FreshAt: time.Time{}, IdleDeadline: time.Time{}, AbsoluteDeadline: time.Time{}, PrincipalID: s.PrincipalID,
+		SignInID: s.ID, Provider: s.Provider, FreshKind: FreshNone, Restriction: RestrictionNone,
+		Generation: s.Generation, RefreshKey: Thumbprint{}, CSRF: CSRF{},
+	}
+
+	now = wireMilli(now)
+
+	switch how {
+	case SignInPasskey:
+		c.FreshKind, c.FreshAt, c.MFAAt = FreshPasskey, now, now
+	case SignInPasswordMFA:
+		c.FreshKind, c.FreshAt, c.MFAAt = FreshMFA, now, now
+	case SignInPassword:
+		c.FreshKind, c.FreshAt = FreshPassword, now
+	case SignInSSO:
+		at := wireMilli(s.AuthTime)
+		if !at.IsZero() && !at.After(now) && now.Sub(at) <= MaxTokenFreshness {
+			c.FreshKind, c.FreshAt = FreshSSO, at
+		}
+	case SignInNoStep:
+	default:
+	}
+
+	return c
+}
+
+// BindFact returns the fact of the access claims c when c belongs to the
+// stored session m at now: the same stored session ID (in SignInID), the
+// same principal, the same sign-in time, the same generation when the claims
+// name one, an expiry after now, and a fact that is complete. It returns the
+// zero FreshFact otherwise. The stored session authenticates only while its
+// generation is the stored one, so a bump ends the fact with the session.
+func BindFact(c AccessClaims, m Match, now time.Time) FreshFact {
+	var none FreshFact
+
+	switch {
+	case c.PrincipalID == "" || c.PrincipalID != m.Session.PrincipalID:
+		return none
+	case c.SignInID == "" || c.SignInID != m.Session.ID:
+		return none
+	case c.Generation != 0 && (c.Generation != m.Session.Generation || c.Generation != m.Generation):
+		return none
+	case c.SignInAt.IsZero() || !c.SignInAt.Equal(wireMilli(m.Session.CreatedAt)):
+		return none
+	case c.ExpiresAt.IsZero() || !now.Before(c.ExpiresAt):
+		// Defense in depth: OpenAccess refuses an expired cookie. This check
+		// stays, so that a caller with claims from another source cannot use
+		// them after the expiry, and it does not rely on the sealer.
+		return none
+	}
+
+	switch c.FreshKind {
+	case FreshPasskey, FreshMFA, FreshPassword, FreshSSO:
+	default:
+		return none
+	}
+
+	if c.FreshAt.IsZero() || c.FreshAt.After(now) || c.MFAAt.After(now) {
+		return none
+	}
+
+	return FreshFact{MFAAt: c.MFAAt, At: c.FreshAt, Kind: c.FreshKind}
+}
+
+// wireMilli returns t at a whole millisecond in UTC, as a sealed value keeps
+// it, or the zero time.
+func wireMilli(t time.Time) time.Time {
+	return timeOfWire(wireTime(t))
+}

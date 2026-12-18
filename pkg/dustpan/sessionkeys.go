@@ -87,7 +87,7 @@ func newConsoleParts(cfg *settings, svc services, early earlyParts) (consolePart
 		return none, err
 	}
 
-	policies, signIn, err := newConsoleSignIn(cfg, svc.tokens, early.gates)
+	policies, signIn, err := newConsoleSignIn(cfg, svc.tokens, early.gates, ring)
 	if err != nil {
 		return none, err
 	}

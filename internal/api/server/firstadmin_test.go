@@ -317,7 +317,7 @@ func newFAFixture(t *testing.T) faFixture {
 		SessionPolicy:    policies,
 		SessionKeys:      nil,
 		SignIn: &apiserver.SignIn{
-			Service: newTestSignInService(t, st, sessions, principals), OnDevRefused: nil, DevCode: nil,
+			Service: newTestSignInService(t, st, sessions, principals), OnDevRefused: nil, Sealer: testSealer(), DevCode: nil,
 			DevAdmin: noBootstrapAdmin, Sessions: sessions, Limiter: limiter, Stored: nil, Admin: nil,
 			PasswordProviders: nil, Origins: []string{signInBase}, Providers: nil, PasswordLimiter: nil, Passkeys: nil,
 			PasskeySignIn: nil, PasskeyBeginLimiter: nil, PasskeyLimiter: nil,

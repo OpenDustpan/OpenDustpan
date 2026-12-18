@@ -323,6 +323,14 @@ func (h *Handler) completePasskey(
 		}
 
 		http.SetCookie(w, sessionCookie(res.Secret.Reveal(), length))
+
+		// A passkey with user verification is a fresh step.
+		how := session.SignInNoStep
+		if signed.UserVerified {
+			how = session.SignInPasskey
+		}
+
+		h.setAccessCookie(ctx, w, &res.Session, how)
 		w.WriteHeader(http.StatusNoContent)
 	case errors.Is(err, signinsvc.ErrReasonRequired):
 		// The sign-in service refused the sign-in of the break-glass account

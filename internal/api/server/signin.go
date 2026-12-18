@@ -154,6 +154,9 @@ type SignIn struct {
 	// OnDevRefused is called with the subject of each dev person whose session
 	// a server of another kind refuses. Nil means no call.
 	OnDevRefused func(ctx context.Context, subject string)
+	// Sealer seals the access cookie of each sign-in and opens it on each
+	// request that the session cookie authenticated. Required.
+	Sealer session.Sealer
 }
 
 // StoredProviders finds the sign-in providers that the API keeps.
@@ -185,6 +188,8 @@ type signInState struct {
 	checker           *sessionauth.Checker
 	devCode           *devcode.Code
 	devAdmin          identity.Principal
+	// sealer seals the access cookie of each sign-in.
+	sealer session.Sealer
 }
 
 // provider returns the sign-in provider id: a provider of the
@@ -230,6 +235,12 @@ func newSignInState(cfg *SignIn, kind installation.Kind) (*signInState, error) {
 		return nil, fmt.Errorf("%w: sign-in service", ErrMissingDependency)
 	}
 
+	// A sign-in with no sealer fails at the start, never later with no
+	// access cookie.
+	if cfg.Sealer == nil {
+		return nil, fmt.Errorf("%w: sign-in sealer of the access cookie", ErrMissingDependency)
+	}
+
 	providers := make(map[string]SignInProvider, len(cfg.Providers))
 	for _, p := range cfg.Providers {
 		if p.Method == nil {
@@ -244,7 +255,7 @@ func newSignInState(cfg *SignIn, kind installation.Kind) (*signInState, error) {
 		return nil, err
 	}
 
-	var opts []sessionauth.Option
+	opts := []sessionauth.Option{sessionauth.WithSealer(cfg.Sealer)}
 	if kind != installation.KindDev {
 		opts = append(opts, sessionauth.RefuseDevSubjects(), sessionauth.OnDevRefused(cfg.OnDevRefused))
 	}
@@ -267,6 +278,7 @@ func newSignInState(cfg *SignIn, kind installation.Kind) (*signInState, error) {
 		providers:         providers,
 		passwordProviders: passwordProviders,
 		checker:           checker,
+		sealer:            cfg.Sealer,
 		devCode:           cfg.DevCode,
 		devAdmin:          cfg.DevAdmin,
 	}, nil
@@ -447,6 +459,14 @@ func (h *Handler) finishSignIn(w http.ResponseWriter, r *http.Request, _ identit
 	}
 
 	http.SetCookie(w, sessionCookie(res.Secret.Reveal(), h.sessionLength(ctx, res.Session)))
+
+	// The provider gives the time of an SSO step only when it proved it.
+	how := session.SignInNoStep
+	if res.AuthTimeKnown {
+		how = session.SignInSSO
+	}
+
+	h.setAccessCookie(ctx, w, &res.Session, how)
 	// The return path passed session.ValidReturnPath when the request was
 	// stored: it is a path of this server.
 	http.Redirect(w, r, cb.returnPath, http.StatusSeeOther)
@@ -587,17 +607,22 @@ func signInEntry(r *http.Request, subject, action string) audit.Entry {
 }
 
 // sessionResponse is the console session of the caller on the wire.
-// CSRFToken is the value of the X-Dustpan-CSRF header.
+// CSRFToken is the value of the X-Dustpan-CSRF header. FreshKind and FreshAt
+// are the fresh fact of the access cookie of the request: the kind of the
+// last fresh authentication of the sign-in and its time. An empty kind and
+// a null time are no fact.
 //
 // Contract: never remove or rename these fields.
 type sessionResponse struct {
-	Subject     string `json:"subject"`
-	DisplayName string `json:"displayName"`
-	Provider    string `json:"provider"`
-	CreatedAt   string `json:"createdAt"`
-	AuthTime    string `json:"authTime"`
-	ExpiresAt   string `json:"expiresAt"`
-	CSRFToken   string `json:"csrfToken"`
+	Subject     string  `json:"subject"`
+	DisplayName string  `json:"displayName"`
+	Provider    string  `json:"provider"`
+	CreatedAt   string  `json:"createdAt"`
+	AuthTime    string  `json:"authTime"`
+	ExpiresAt   string  `json:"expiresAt"`
+	CSRFToken   string  `json:"csrfToken"`
+	FreshKind   string  `json:"freshKind"`
+	FreshAt     *string `json:"freshAt"`
 }
 
 // readSession answers the console session of the caller and its CSRF
@@ -636,6 +661,8 @@ func (h *Handler) readSession(w http.ResponseWriter, r *http.Request, _ identity
 		AuthTime:    s.AuthTime.UTC().Format(time.RFC3339Nano),
 		ExpiresAt:   s.CreatedAt.Add(limits.MaxLength).UTC().Format(time.RFC3339Nano),
 		CSRFToken:   session.CSRFValue(caller.Secret),
+		FreshKind:   string(caller.Fresh.Kind),
+		FreshAt:     optionalWireTime(caller.Fresh.At),
 	})
 }
 

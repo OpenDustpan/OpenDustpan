@@ -188,6 +188,10 @@ type Result struct {
 	// BreakGlass reports a session of a break-glass account. The adapter
 	// limits the cookie of such a session to the break-glass limit.
 	BreakGlass bool
+	// AuthTimeKnown reports that the method proved the time of the
+	// authentication, the AuthTime of the session. Only then can the access
+	// cookie carry an SSO fact.
+	AuthTimeKnown bool
 }
 
 // Principals finds or makes the principal of a sign-in.
@@ -572,7 +576,7 @@ func (s *Service) started(ctx context.Context, req *Request, idpSubject string, 
 	case out.err == nil:
 		return Result{
 			Session: out.sess, Secret: out.secret, Method: req.Assertion.Method, ChangeRequired: false,
-			BreakGlass: false,
+			BreakGlass: false, AuthTimeKnown: req.Assertion.AuthTimeKnown,
 		}, nil
 	case errors.Is(out.err, session.ErrProviderDisabled), errors.Is(out.err, session.ErrProviderNotFound):
 		// The provider was disabled or deleted after the lookup of this

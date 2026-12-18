@@ -32,6 +32,7 @@ const (
 	errorCodeSchema = "ErrorCode"
 	bearerScheme    = "bearerAuth"
 	cookieScheme    = "sessionCookie"
+	accessScheme    = "accessCookie"
 	csrfScheme      = "csrfHeader"
 	idempotencyName = "IdempotencyKey"
 	keyCode         = "code"
@@ -224,6 +225,13 @@ func componentsObject(bodies object, codes []string, variants []ErrorVariant) ob
 			cookieScheme: object{
 				keyType: "apiKey", "in": "cookie", keyName: SessionCookie,
 				keyDescription: "The session of the console. A request that uses it also sends the csrfHeader scheme.",
+			},
+			accessScheme: object{
+				keyType: "apiKey", "in": "cookie", keyName: AccessCookie,
+				keyDescription: "The sealed access cookie of the session of the console. The server sets it at " +
+					"each sign-in, and it carries the time and the kind of the last fresh authentication. It " +
+					"authenticates nothing alone: the server reads it only after the session cookie authenticated " +
+					"the request.",
 			},
 			csrfScheme: object{
 				keyType: "apiKey", "in": "header", keyName: CSRFHeader,

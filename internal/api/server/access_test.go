@@ -377,6 +377,7 @@ func newAccessFixtureAll(t *testing.T, parts accessFixtureParts) accessFixture {
 	signIn := &apiserver.SignIn{
 		Service:             newTestSignInService(t, st, sessions, principals),
 		OnDevRefused:        nil,
+		Sealer:              testSealer(),
 		DevCode:             nil,
 		DevAdmin:            noBootstrapAdmin,
 		Sessions:            sessions,
