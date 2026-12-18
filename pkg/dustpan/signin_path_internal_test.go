@@ -23,7 +23,9 @@ type startReader struct {
 
 func (startReader) PasswordSignInStored(context.Context) (string, bool, error) { return "", false, nil }
 
-func (r startReader) CountEnabledSignInProviders(context.Context) (int64, error) { return r.count, r.err }
+func (r startReader) CountEnabledSignInProviders(context.Context) (int64, error) {
+	return r.count, r.err
+}
 
 // signInStartServer returns a server that has only what refuseSignInLockout
 // uses.
@@ -121,7 +123,7 @@ func TestSignInPathStartErrorNamesTheSettingAndTheFix(t *testing.T) {
 	t.Parallel()
 
 	text := errSignInPathStart.Error()
-	for _, want := range []string{localuser.SettingEnabled, "add an identity provider", "remove the static value"} {
+	for _, want := range []string{localuser.SettingEnabled, "add an identity provider", "delete the static value"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("start error %q does not name %q", text, want)
 		}

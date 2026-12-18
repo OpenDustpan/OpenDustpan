@@ -125,10 +125,10 @@ func (plainTx) Load(context.Context, setting.Scope) (setting.Stored, error) {
 	return setting.Stored{Values: nil, Revision: 0, Digest: ""}, nil
 }
 func (plainTx) Put(context.Context, setting.Scope, string, string, int64) error { return nil }
-func (plainTx) Remove(context.Context, setting.Scope, string) error            { return nil }
-func (plainTx) SetRevision(context.Context, setting.Scope, int64) error        { return nil }
-func (plainTx) SetDigest(context.Context, string, int64) error                 { return nil }
-func (plainTx) Append(context.Context, audit.Entry) error                      { return nil }
+func (plainTx) Remove(context.Context, setting.Scope, string) error             { return nil }
+func (plainTx) SetRevision(context.Context, setting.Scope, int64) error         { return nil }
+func (plainTx) SetDigest(context.Context, string, int64) error                  { return nil }
+func (plainTx) Append(context.Context, audit.Entry) error                       { return nil }
 
 // readerTx is a setting.Tx that also reads the providers.
 type readerTx struct {
