@@ -4528,6 +4528,7 @@ func pkg/jobtoken.StepDeadline(stepStart time.Time, stepTimeout time.Duration, g
 func pkg/jobtoken/jobtokentest.CaseNames() []string
 func pkg/jobtoken/jobtokentest.Run(t *testing.T, newHarness pkg/jobtoken/jobtokentest.Factory)
 func pkg/launcher.BuildEnv(in pkg/launcher.EnvInput) ([]string, error)
+func pkg/launcher.CheckSandboxSpec(iso pkg/runner.Isolation, spec *pkg/runner.SandboxSpec) error
 func pkg/launcher.Command(bin string, a *pkg/launcher.Args) []string
 func pkg/launcher.CopyBinary(src string, dest string) error
 func pkg/launcher.DeliveryFor(t pkg/launcher.Tool) (pkg/launcher.Delivery, error)
@@ -4883,6 +4884,7 @@ func pkg/runner.CheckProof(k pkg/runner.Key, p pkg/runner.Proof, r pkg/runner.Si
 func pkg/runner.CheckRunnerRenew(claimedAt time.Time, sessionOpen bool, now time.Time) error
 func pkg/runner.CheckSessionRenew(cancel pkg/runner.SessionCancel, now time.Time) error
 func pkg/runner.CheckSkew(server pkg/runner.Release, client pkg/runner.Release) error
+func pkg/runner.CheckStepUser(iso pkg/runner.Isolation, uid uint32, gid uint32) error
 func pkg/runner.CheckSweepClaim(p pkg/runner.Pool, req pkg/durable.ClaimRequest, fence pkg/namespace.Fence) error
 func pkg/runner.CheckSweepPool(p pkg/runner.Pool, fence pkg/namespace.Fence) error
 func pkg/runner.CheckUpdate(old *pkg/runner.Pool, next *pkg/runner.Pool) error
@@ -6887,7 +6889,7 @@ type pkg/runner.Rotation struct{Runner string; Signer string; Next pkg/runner.Ke
 type pkg/runner.Runner struct{ID string; Pool string; Namespace pkg/namespace.Name; Name string; Kind pkg/runner.Kind; Isolation pkg/runner.Isolation; Labels map[string]string; Release pkg/runner.Release; Key pkg/runner.Key; PreviousKey pkg/runner.Key; RotatedAt time.Time; JoinedWith string; Draining bool; RetiredAt time.Time; LastSeenAt time.Time; JoinedAt time.Time}
 type pkg/runner.Sandbox interface{Check(ctx context.Context) error; Isolation() pkg/runner.Isolation; Start(ctx context.Context, spec pkg/runner.SandboxSpec, handoffToken io.Reader) (pkg/runner.SandboxHandle, error)}
 type pkg/runner.SandboxHandle interface{Destroy(ctx context.Context) error; Interrupt(ctx context.Context) error; Wait(ctx context.Context) (int, error)}
-type pkg/runner.SandboxSpec struct{Name string; Image string; Args []string; Env []string; Deadline time.Duration; Grace time.Duration; MemoryVolumeSize int64; CPU int; Memory int64}
+type pkg/runner.SandboxSpec struct{Name string; Image string; Args []string; Env []string; Deadline time.Duration; Grace time.Duration; MemoryVolumeSize int64; CPU int; Memory int64; StepUID uint32; StepGID uint32}
 type pkg/runner.ServiceAccounts struct{Own string; Sweep string; Default string; Allowed []string}
 type pkg/runner.Session struct{ID string; Kind pkg/runner.SessionKind; Operation string; Token int64; Runner string; Key pkg/runner.Key; CreatedAt time.Time; StepUser *pkg/runner.StepUser}
 type pkg/runner.SessionCancel struct{Requested bool; At time.Time}
