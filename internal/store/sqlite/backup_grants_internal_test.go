@@ -417,6 +417,10 @@ func TestCheckStagedRefusesAHousekeepingMembership(t *testing.T) {
 	})
 
 	err := checkStagedRows(t.Context(), s.conn, restoreAt)
+	if err == nil {
+		t.Fatal("restore check = nil, want ErrCorrupt")
+	}
+
 	if !errors.Is(err, backup.ErrCorrupt) || !strings.Contains(err.Error(), "prn-housekeeping-grant-expiry") {
 		t.Fatalf("restore check = %v, want ErrCorrupt that names the principal", err)
 	}
