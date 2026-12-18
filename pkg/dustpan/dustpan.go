@@ -4052,7 +4052,11 @@ func callerForRequest(ctx context.Context, authn identity.Authenticator, r *http
 		return none, identity.ErrUnauthenticated
 	}
 
-	return authn.AuthenticateToken(ctx, raw)
+	caller, err := authn.AuthenticateToken(ctx, raw)
+	if err != nil || caller.Subject == "" {
+		return none, err
+	}
+	return caller, nil
 }
 
 // withRequestLog resolves the client address, mints a request ID, stores

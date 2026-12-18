@@ -103,6 +103,26 @@ func (c *allowChecker) check(ctx context.Context, addr netip.Addr) allowDecision
 	return allowDecision{Scope: allowScopeInstallation, Denied: true, Unavailable: false}
 }
 
+// tokenDenial records both an address outside the list and an unreadable
+// list. The response names only the scope. The audit entry holds the ID.
+func (c *allowChecker) tokenDenial(ctx context.Context, addr netip.Addr, err error) allowDecision {
+	var invalid *accesstoken.IPAllowlistError
+	var denied *accesstoken.AddressDeniedError
+	var id string
+	switch {
+	case errors.As(err, &invalid):
+		id = invalid.TokenID
+	case errors.As(err, &denied):
+		id = denied.TokenID
+	default:
+		return allowDecision{Scope: "", Denied: false, Unavailable: false}
+	}
+	if c != nil && c.record != nil {
+		c.record(ctx, allowDenial{Scope: allowScopeToken, Address: addr, TokenID: id})
+	}
+	return allowDecision{Scope: allowScopeToken, Denied: true, Unavailable: false}
+}
+
 // allowlistGate reads the installation list from the settings resource on
 // each request and records a refusal. A nil settings service means the server
 // has no settings resource, so the installation list is off.
@@ -487,6 +507,7 @@ func (c requestCaller) admit(
 	w http.ResponseWriter, r *http.Request, addr netip.Addr, logger *slog.Logger,
 ) admission {
 	ctx := r.Context()
+	var tokenCheck *allowChecker
 
 	// A probe path is outside the list and also has no authentication. A
 	// token from an address that the list refuses must not reach the token
@@ -497,8 +518,7 @@ func (c requestCaller) admit(
 		return admission{caller: none, signedIn: false, refused: false}
 	}
 
-	checker := c.allow.checker(ctx, r)
-	if checker != nil {
+	if checker := c.allow.checker(ctx, r); checker != nil {
 		if decision := checker.check(ctx, addr); decision.Denied {
 			writeAllowlistDenial(ctx, w, logger, decision)
 
@@ -506,43 +526,27 @@ func (c requestCaller) admit(
 
 			return admission{caller: none, signedIn: false, refused: true}
 		}
+
+		tokenCheck = checker
 	}
 
 	// The authenticator checks the list of the same row as the digest.
 	// The request gate caches its answer for the adapter of this request.
-	var none identity.Principal
-	ctx = accesstoken.WithTokenAddress(ctx, addr, checker != nil && checker.enabled)
+	ctx = accesstoken.WithTokenAddress(ctx, addr, tokenCheck != nil && tokenCheck.enabled)
 	caller, err := callerForRequest(ctx, c.authn, r)
-	if decision := checker.tokenDenial(ctx, addr, err); decision.Denied {
+	if decision := tokenCheck.tokenDenial(ctx, addr, err); decision.Denied {
 		writeAllowlistDenial(ctx, w, logger, decision)
-		return admission{caller: none, signedIn: false, refused: true}
+		var refused admission
+		refused.refused = true
+		return refused
 	}
 
-	if err != nil || caller.Subject == "" {
-		return admission{caller: none, signedIn: false, refused: false}
+	signedIn := err == nil && caller.Subject != ""
+	if signedIn {
+		warnTokenExpiry(w, caller, time.Now())
 	}
-	warnTokenExpiry(w, caller, time.Now())
-	return admission{caller: caller, signedIn: true, refused: false}
-}
 
-// tokenDenial records both an address outside the list and an unreadable
-// list. The response names only the scope. The audit entry holds the ID.
-func (c *allowChecker) tokenDenial(ctx context.Context, addr netip.Addr, err error) allowDecision {
-	var invalid *accesstoken.IPAllowlistError
-	var denied *accesstoken.AddressDeniedError
-	var id string
-	switch {
-	case errors.As(err, &invalid):
-		id = invalid.TokenID
-	case errors.As(err, &denied):
-		id = denied.TokenID
-	default:
-		return allowDecision{Scope: "", Denied: false, Unavailable: false}
-	}
-	if c != nil && c.record != nil {
-		c.record(ctx, allowDenial{Scope: allowScopeToken, Address: addr, TokenID: id})
-	}
-	return allowDecision{Scope: allowScopeToken, Denied: true, Unavailable: false}
+	return admission{caller: caller, signedIn: signedIn, refused: false}
 }
 
 // writeAllowlistDenial writes the answer of a denial. A refusal gets a 403
