@@ -111,7 +111,7 @@ func TestSlowRestoreSwapKeepsItsClaim(t *testing.T) {
 	}{
 		{"before the renames", func(s *Store, hold func(context.Context)) { s.swapHook = hold }},
 		{"after the first pass of the copy", func(s *Store, hold func(context.Context)) {
-			s.swapBeforeControlLockHook = hold
+			s.swapBeforeLockHook = hold
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

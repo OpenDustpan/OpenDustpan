@@ -57,7 +57,7 @@ func TestKeepControlTablesCopiesTheChangesOfTheFirstPass(t *testing.T) {
 
 	s := new(Store)
 	hooked := false
-	s.swapBeforeControlLockHook = func(ctx context.Context) {
+	s.swapBeforeLockHook = func(ctx context.Context) {
 		hooked = true
 
 		for _, stmt := range changes {

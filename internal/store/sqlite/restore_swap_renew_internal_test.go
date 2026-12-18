@@ -136,7 +136,7 @@ func TestSlowRestoreSwapKeepsItsClaim(t *testing.T) {
 
 // durableRows reads the durable operations and steps of the live database of
 // s, as text, sorted, without the rows of the operation skip.
-func durableRows(t *testing.T, s *Store, skip durable.ID) []string {
+func durableRows(ctx context.Context, t *testing.T, s *Store, skip durable.ID) []string {
 	t.Helper()
 
 	const query = `SELECT 'op|' || id || '|' || state || '|' || claim_token || '|' || ifnull(claim_expires_at_ms, '') ||
@@ -145,10 +145,16 @@ UNION ALL
 SELECT 'step|' || operation_id || '|' || name || '|' || seq || '|' || hex(result) || '|' || done_at_ms
 FROM durable_steps WHERE operation_id <> ?1`
 
-	rows, err := statementOf(query).query(t.Context(), s.conn, string(skip))
+	rows, err := statementOf(query).query(ctx, s.conn, string(skip))
 	if err != nil {
 		t.Fatalf("read durable rows: %v", err)
 	}
+
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil {
+			t.Errorf("close durable rows: %v", closeErr)
+		}
+	}()
 
 	var out []string
 
@@ -159,10 +165,6 @@ FROM durable_steps WHERE operation_id <> ?1`
 		}
 
 		out = append(out, row)
-	}
-
-	if closeErr := rows.Close(); closeErr != nil {
-		t.Fatalf("close durable rows: %v", closeErr)
 	}
 
 	if rowsErr := rows.Err(); rowsErr != nil {
@@ -222,14 +224,14 @@ VALUES ('op-new', 'new', 'kind-a', x'02', 0, 'pending', 0, '', NULL, 0, NULL, 0,
 			}
 		}
 
-		want = durableRows(t, s, staged.Swap.Operation)
+		want = durableRows(ctx, t, s, staged.Swap.Operation)
 	}
 
 	if _, err := s.ApplyRestoreArea(t.Context(), staged.Swap, staged.Area, backup.PlainSwap(false)); err != nil {
 		t.Fatalf("swap the restore area: %v", err)
 	}
 
-	got := durableRows(t, s, staged.Swap.Operation)
+	got := durableRows(t.Context(), t, s, staged.Swap.Operation)
 
 	if !slices.Equal(got, want) || len(want) == 0 {
 		t.Fatalf("durable rows after the swap = %q, want the live rows at the lock %q", got, want)

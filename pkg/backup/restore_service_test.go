@@ -404,8 +404,8 @@ func (l *restoreServiceLive) stageCallCount() int {
 // when non-nil, holds FinishRestore open, so tests prove the single-restore
 // slot stays held until the row reaches its end state.
 type restoreServiceRegistry struct {
-	mu          sync.Mutex
-	rows        map[backup.RestoreID]backup.RestoreRecord
+	mu   sync.Mutex
+	rows map[backup.RestoreID]backup.RestoreRecord
 	// swapTries counts the swap tries of each restore, as the swap_tries
 	// column of a store does.
 	swapTries   map[backup.RestoreID]int

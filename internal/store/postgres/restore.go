@@ -587,12 +587,12 @@ func (s *Store) keepControlTables(
 		return err
 	}
 
-	if err := execControlCopy(ctx, tx, durableBulkCopy(live, previous, kept)); err != nil {
-		return err
+	if bulkErr := execControlCopy(ctx, tx, durableBulkCopy(live, previous, kept)); bulkErr != nil {
+		return bulkErr
 	}
 
-	if s.swapBeforeControlLockHook != nil {
-		s.swapBeforeControlLockHook(ctx)
+	if s.swapBeforeLockHook != nil {
+		s.swapBeforeLockHook(ctx)
 	}
 
 	locks := make([]string, 0, len(kept))
@@ -617,8 +617,8 @@ func (s *Store) keepControlTables(
 		return err
 	}
 
-	if err := execControlCopy(ctx, tx, lockedControlCopy(live, previous, kept)); err != nil {
-		return err
+	if copyErr := execControlCopy(ctx, tx, lockedControlCopy(live, previous, kept)); copyErr != nil {
+		return copyErr
 	}
 
 	return appendDroppedRunnerCredentials(ctx, srv, dropped)
@@ -635,13 +635,17 @@ func execControlCopy(ctx context.Context, tx pgx.Tx, stmts []string) error {
 	return nil
 }
 
+// statementsPerTable is the count of statements of the copy of one table: a
+// delete and a copy.
+const statementsPerTable = 2
+
 // durableDeltaKeys names the key columns of the control tables that the swap
 // copies in two passes: the durable operations and their steps.
 //
 //nolint:gochecknoglobals // A fixed map of table names to key columns.
 var durableDeltaKeys = map[string][]string{
 	backup.TableDurableOperations: {"id"},
-	backup.TableDurableSteps:      {"operation_id", "name"},
+	backup.TableDurableSteps:      {pgColOperationID, pgColName},
 }
 
 // durableBulkCopy returns the statements of the first pass of the copy of
@@ -650,7 +654,7 @@ var durableDeltaKeys = map[string][]string{
 // operations. The pass takes no lock, so its rows can be older than the last
 // committed rows. The second pass of lockedControlCopy makes them equal.
 func durableBulkCopy(live, previous string, kept []pgCopyTable) []string {
-	stmts := make([]string, 0, len(durableDeltaKeys)*2)
+	stmts := make([]string, 0, len(durableDeltaKeys)*statementsPerTable)
 
 	for _, spec := range slices.Backward(kept) {
 		if _, ok := durableDeltaKeys[spec.table]; ok {
@@ -680,7 +684,7 @@ func durableBulkCopy(live, previous string, kept []pgCopyTable) []string {
 // rows the first pass left. The deletes run children first, the copies
 // parents first: backup.ControlTables lists the parents first.
 func lockedControlCopy(live, previous string, kept []pgCopyTable) []string {
-	stmts := make([]string, 0, 2*len(kept))
+	stmts := make([]string, 0, statementsPerTable*len(kept))
 
 	for _, spec := range slices.Backward(kept) {
 		target := pgIdent(live) + "." + spec.table

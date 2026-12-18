@@ -487,7 +487,9 @@ func countSwapTry(ctx context.Context, q *db.Queries, f durable.StepFence, id ba
 		return int(row.SwapTries), false, nil
 	}
 
-	next, err := q.CountRestoreSwap(ctx, db.CountRestoreSwapParams{MaxTries: backup.MaxSwapRollbacks + 1, ID: id.String()})
+	next, err := q.CountRestoreSwap(ctx, db.CountRestoreSwapParams{
+		MaxTries: backup.MaxSwapRollbacks + 1, ID: id.String(),
+	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, false, backup.ErrRestoreNotRunning
 	}
@@ -1082,8 +1084,8 @@ func (s *Store) ApplyRestoreArea(
 	s.areaSwapMu.Lock()
 	defer s.areaSwapMu.Unlock()
 
-	if err := s.copyDurableFirstPass(ctx, f, a, path); err != nil {
-		return backup.KeepAccessResult{}, err
+	if passErr := s.copyDurableFirstPass(ctx, f, a, path); passErr != nil {
+		return backup.KeepAccessResult{}, passErr
 	}
 
 	if s.swapBeforeLockHook != nil {

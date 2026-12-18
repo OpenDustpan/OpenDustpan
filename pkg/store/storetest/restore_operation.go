@@ -1379,22 +1379,29 @@ func (d swapTry) run(ctx context.Context, ops backup.RestoreOperations, f durabl
 	return earlier, nil
 }
 
-// mustCountSwap counts one swap try and fails unless the count of the earlier
-// tries is want and the last server entry has the sequence of before plus
-// added.
-func mustCountSwap(
-	t *testing.T, s RestoreStore, f durable.StepFence, d swapTry, want int, before audit.Entry, added int64,
-) audit.Entry {
+// swapTryRun counts the swap tries of one restore under one fence, from the
+// last server entry before the first try.
+type swapTryRun struct {
+	s      RestoreStore
+	fence  durable.StepFence
+	d      swapTry
+	before audit.Entry
+}
+
+// mustCount counts one swap try and fails unless the count of the earlier
+// tries is want and the last server entry has the sequence of the entry
+// before the first try plus added.
+func (r *swapTryRun) mustCount(t *testing.T, want int, added int64) audit.Entry {
 	t.Helper()
 
-	got, err := d.run(t.Context(), restorePortsOf(t, s).ops, f)
+	got, err := r.d.run(t.Context(), restorePortsOf(t, r.s).ops, r.fence)
 	if err != nil || got != want {
 		t.Fatalf("swap try after %d earlier tries: count %d, error %v", want, got, err)
 	}
 
-	last := lastServerEntry(t, s)
-	if last.Sequence != before.Sequence+added {
-		t.Fatalf("entry after the swap try after %d = %+v, want sequence %d", want, last, before.Sequence+added)
+	last := lastServerEntry(t, r.s)
+	if last.Sequence != r.before.Sequence+added {
+		t.Fatalf("entry after the swap try after %d = %+v, want sequence %d", want, last, r.before.Sequence+added)
 	}
 
 	return last
@@ -1407,26 +1414,26 @@ func testRestoreOpCountSwap(t *testing.T, newStore RestoreFactory) {
 	r := mustApplyingRestoreOp(t, s)
 	fence := r.held.Claim.Step(backup.RestoreStepSwap)
 	d := validSwapTry(r.id)
-	before := lastServerEntry(t, s)
+	run := swapTryRun{s: s, fence: fence, d: d, before: lastServerEntry(t, s)}
 
 	// The first try has no earlier try and adds no entry.
-	mustCountSwap(t, s, fence, d, 0, before, 0)
+	run.mustCount(t, 0, 0)
 
-	if last := mustCountSwap(t, s, fence, d, 1, before, 1); last.Object != d.entries[0].Object {
+	if last := run.mustCount(t, 1, 1); last.Object != d.entries[0].Object {
 		t.Fatalf("entry after the first rollback = %+v, want the first entry", last)
 	}
 
 	for want := 2; want < backup.MaxSwapRollbacks; want++ {
-		mustCountSwap(t, s, fence, d, want, before, 1)
+		run.mustCount(t, want, 1)
 	}
 
-	if last := mustCountSwap(t, s, fence, d, backup.MaxSwapRollbacks, before, 2); last.Object != d.entries[1].Object {
+	if last := run.mustCount(t, backup.MaxSwapRollbacks, 2); last.Object != d.entries[1].Object {
 		t.Fatalf("entry at the limit = %+v, want the last entry", last)
 	}
 
 	// Past the limit the count stays and no entry is added.
-	mustCountSwap(t, s, fence, d, backup.MaxSwapRollbacks+1, before, 2)
-	mustCountSwap(t, s, fence, d, backup.MaxSwapRollbacks+1, before, 2)
+	run.mustCount(t, backup.MaxSwapRollbacks+1, 2)
+	run.mustCount(t, backup.MaxSwapRollbacks+1, 2)
 
 	// A swap try records no step.
 	mustLackStep(t, s.DurableOperationsPort(), r.held.ID, backup.RestoreStepSwap)

@@ -626,7 +626,9 @@ func countSwapTry(ctx context.Context, q *db.Queries, f durable.StepFence, id ba
 		return int(row.SwapTries), false, nil
 	}
 
-	next, err := q.CountRestoreSwap(ctx, db.CountRestoreSwapParams{MaxTries: backup.MaxSwapRollbacks + 1, ID: id.String()})
+	next, err := q.CountRestoreSwap(ctx, db.CountRestoreSwapParams{
+		MaxTries: backup.MaxSwapRollbacks + 1, ID: id.String(),
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, false, backup.ErrRestoreNotRunning
 	}
