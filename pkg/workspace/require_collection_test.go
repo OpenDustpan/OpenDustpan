@@ -79,6 +79,40 @@ func TestLockForJobInCollection(t *testing.T) {
 	}
 }
 
+// TestLockForJobInCollectionRechecksOnTheWriteRead proves that the write of
+// the lock checks the membership on its own read. A removal that commits after
+// the first read, and before the read of the write, takes no lock. Removing the
+// check inside the write makes this test fail.
+func TestLockForJobInCollectionRechecksOnTheWriteRead(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	putInCollection(f)
+
+	f.store.mu.Lock()
+	f.store.afterGetByID = func(call int) {
+		if call == 1 {
+			removeFromCollection(f)
+		}
+	}
+	f.store.getByIDCalls = 0
+	f.store.mu.Unlock()
+
+	_, err := f.svc.LockForJobInCollection(t.Context(), f.ws.ID, "alice", "plan", "")
+	if !errors.Is(err, collection.ErrNoCollection) {
+		t.Fatalf("err = %v, want %v", err, collection.ErrNoCollection)
+	}
+
+	got, getErr := f.svc.GetByID(t.Context(), f.ws.ID)
+	if getErr != nil {
+		t.Fatalf("get: %v", getErr)
+	}
+
+	if got.Lock.Locked() {
+		t.Error("the workspace is locked after a refused lock")
+	}
+}
+
 // TestBeginStateRequireCollection proves a declare that requires a collection
 // writes no state version for a workspace in no collection, and that a declare
 // that does not require one is unchanged.
