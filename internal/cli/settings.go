@@ -291,18 +291,11 @@ var Settings = []*Setting{
 		"(none: no lock). Without the option, an administrator turns the lists on with the setting "+
 			"`ipAllowlist.enabled`. `true` locks the switch on and `false` locks it off, so the setting "+
 			"does not change until the next start. A namespace opts in with its own list. "+
+			"The list applies to the bootstrap admin token too. "+
 			"The server needs `--trusted-proxies` and `--trusted-proxy-header` when a proxy sits in front of it, "+
 			"or every client reads as the address of the proxy. "+
 			"See Recovery in docs/explanation/security-model.md for the recovery path.",
 	).WithFile("ipAllowlist.enabled"),
-	boolSetting(
-		"ip-allowlists-include-bootstrap",
-		"DUSTPAN_IP_ALLOWLISTS_INCLUDE_BOOTSTRAP",
-		"apply the IP allowlists of the namespaces to the bootstrap admin token too (DUSTPAN_IP_ALLOWLISTS_INCLUDE_BOOTSTRAP)",
-		"(none: the bootstrap admin token is exempt from the lists of the namespaces, so an administrator cannot lock themselves out). "+
-			"Set `true` to apply them to it as well. The exemption never covers the installation list. "+
-			"See Recovery in docs/explanation/security-model.md for the recovery path.",
-	).WithFile("ip-allowlists-include-bootstrap"),
 	stringSetting(
 		"git-host-allowed-ranges", "DUSTPAN_GIT_HOST_ALLOWED_RANGES", "",
 		"comma-separated CIDRs that a connection to a Git host may reach, in addition to public addresses "+
@@ -415,6 +408,15 @@ var Settings = []*Setting{
 			"file of up to 512 MiB until the send ends. The spools hold up to 4 GiB of disk with the default: the number "+
 			"of slots times 512 MiB. A download over the bound answers 503 with `Retry-After`.",
 	).WithFile("max-plugin-spools"),
+	intSetting(
+		"max-plugin-spools-per-principal", "DUSTPAN_MAX_PLUGIN_SPOOLS_PER_PRINCIPAL", "2",
+		"concurrent plugin downloads of one principal that hold a spool file, 0 means the default of 2 "+
+			"plugin downloads, a negative value stops the start (DUSTPAN_MAX_PLUGIN_SPOOLS_PER_PRINCIPAL)",
+		"`2` plugin downloads at the same time for each principal. `0` means the same as `2`. "+
+			"A value above `--max-plugin-spools` has no more effect than that bound. A principal that holds all of its slots "+
+			"gets 503 with `Retry-After`, and the other principals keep the free slots. "+
+			"A download with a signed URL has no principal and counts against `--max-plugin-spools` only.",
+	).WithFile("max-plugin-spools-per-principal"),
 	stringSetting(
 		"soft-delete-retention", "DUSTPAN_SOFT_DELETE_RETENTION", "720h",
 		"how long a deleted stack or workspace stays before its final delete, at least 1h "+

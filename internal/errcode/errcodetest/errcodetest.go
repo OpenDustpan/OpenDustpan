@@ -56,7 +56,7 @@ func Causes(tb testing.TB) []Cause {
 
 	gate, err := ipallow.NewGate(nil, rules{list: list}, func(context.Context) (bool, error) {
 		return true, nil
-	}, false, nil)
+	}, nil)
 	if err != nil {
 		tb.Fatalf("new gate: %v", err)
 	}

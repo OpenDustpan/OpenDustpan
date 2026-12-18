@@ -80,6 +80,7 @@ func testJob(unit identity.Object, updatedAt time.Time) job.Job {
 		Trigger: nil, Delivery: nil, Closed: nil, Verification: job.VerificationNone, IdempotencyKey: "",
 		RequestHash: "", Version: 1, CreatedAt: updatedAt.Add(-time.Hour), UpdatedAt: updatedAt,
 		StateChangedAt: time.Time{},
+		StartedByID:    "",
 	}
 }
 

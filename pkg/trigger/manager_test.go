@@ -2,6 +2,7 @@ package trigger_test
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -321,6 +322,16 @@ func createRefusals(t *testing.T) []createRefusal {
 			setup:  func(r *managerRig) { r.store.putErr = namespace.ErrFenced },
 			want:   namespace.ErrFenced,
 			action: "",
+		},
+		{
+			name:   "a source that a delete removed before the write",
+			caller: person(ada),
+			in:     func(*testing.T) trigger.SaveInput { return followsInput("a", "b") },
+			setup: func(r *managerRig) {
+				r.store.putErr = fmt.Errorf("put trigger: the source: %w", trigger.ErrUnitGone)
+			},
+			want:   identity.ErrDenied,
+			action: trigger.SettingsAction,
 		},
 		{
 			name:   "a fence that fails",

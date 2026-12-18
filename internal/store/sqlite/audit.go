@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 
+	"opendustpan.org/opendustpan/internal/store/auditbatch"
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -15,6 +17,7 @@ import (
 
 var (
 	_ audit.Store               = (*Store)(nil)
+	_ audit.MultiAppender       = (*Store)(nil)
 	_ audit.ServerStore         = (*Store)(nil)
 	_ audit.ConditionalAppender = (*Store)(nil)
 	_ audit.NamespaceRecorder   = (*Store)(nil)
@@ -51,6 +54,37 @@ func (s *Store) Append(ctx context.Context, fence namespace.Fence, e audit.Entry
 	}
 
 	return stored, nil
+}
+
+// AppendAll holds the namespace fence for the entire batch.
+func (s *Store) AppendAll(ctx context.Context, fence namespace.Fence, entries []audit.Entry) ([]audit.Entry, error) {
+	if fence.Namespace == audit.ServerScope {
+		return nil, audit.ErrInvalidEntry
+	}
+	if err := auditbatch.Validate(fence.Namespace, entries); err != nil {
+		return nil, err
+	}
+
+	stored := slices.Clone(entries)
+	err := s.inControlFencedTx(ctx, fence, func(q *db.Queries) error {
+		return auditbatch.Write(ctx, q, stored, appendAuditEntry)
+	})
+
+	return auditbatch.Result(stored, err)
+}
+
+// AppendServerAll holds the server audit lock for the entire batch.
+func (s *Store) AppendServerAll(ctx context.Context, entries []audit.Entry) ([]audit.Entry, error) {
+	if err := auditbatch.Validate(audit.ServerScope, entries); err != nil {
+		return nil, err
+	}
+
+	stored := slices.Clone(entries)
+	err := s.inControlTx(ctx, func(q *db.Queries) error {
+		return auditbatch.Write(ctx, q, stored, appendAuditEntry)
+	})
+
+	return auditbatch.Result(stored, err)
 }
 
 // AppendIfNewestDiffers implements audit.ConditionalAppender: it reads the
@@ -386,6 +420,10 @@ func insertAuditEntry(
 func insertPlacedEntry(
 	ctx context.Context, q *db.Queries, e audit.Entry, prevHash string, mode hashMode,
 ) (audit.Entry, error) {
+	if err := auditbatch.CheckInsert(e); err != nil {
+		return audit.Entry{}, err
+	}
+
 	e.PrevHash, e.Hash = "", ""
 
 	// With the chain off, the entry holds no hash. A start entry begins a
@@ -553,7 +591,7 @@ func (s *Store) CheckEach(ctx context.Context, scopes []namespace.Name) ([]audit
 		}
 
 		for _, ns := range scopes {
-			result, err := checkScope(ctx, q, ns, rec)
+			result, err := checkScope(ctx, q, ns, rec, (*audit.ChainWalk).Finish)
 			if err != nil {
 				return err
 			}
@@ -575,12 +613,16 @@ func (s *Store) CheckEach(ctx context.Context, scopes []namespace.Name) ([]audit
 var errCheckCount = errors.New("the check answered no result")
 
 // checkScope walks the chain of ns in q against the record rec (see
-// audit.ChainWalk), from sequence 1, in pages of audit.CheckPageSize.
+// audit.ChainWalk), from sequence 1, in pages of audit.CheckPageSize. finish
+// decides after the last entry whether the scope ends as it must: the check
+// of a live log uses audit.ChainWalk.Finish, and the check of a restored log
+// uses audit.ChainWalk.FinishRestored.
 func checkScope(
 	ctx context.Context,
 	q *db.Queries,
 	ns namespace.Name,
 	rec audit.ChainRecord,
+	finish func(*audit.ChainWalk) bool,
 ) (audit.CheckResult, error) {
 	lowest, err := q.MinAuditSequence(ctx, ns.String())
 	if err != nil {
@@ -627,7 +669,7 @@ func checkScope(
 		return audit.CheckResult{}, err
 	}
 
-	if bad == 0 && !walk.Finish() {
+	if bad == 0 && !finish(walk) {
 		bad = checked
 	}
 

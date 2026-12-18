@@ -225,7 +225,8 @@ func reconcileDispatchDenial(t *testing.T, unit identity.Object, tt struct {
 	}
 
 	cfg := job.ReconcilerConfig{
-		Store: jobs, Namespaces: acmeNamespaces{}, Principal: reconcilePrincipalOf(t), Authorizer: allowAll{},
+		Recheck: noDefaults,
+		Store:   jobs, Namespaces: acmeNamespaces{}, Principal: reconcilePrincipalOf(t), Authorizer: allowAll{},
 		QueueTimeout: 0, DispatchTimeout: 0, StateTimeout: 0,
 		MaxPlanAge: 0, Approvers: gate.ApproverPolicy{Production: false, IsDev: nil}, Batch: 0, Now: nil,
 		FreshGuard: freshstep.Guard{}, Log: nil,
@@ -274,7 +275,8 @@ func TestReconcileDispatchNoDedupeTwoPasses(t *testing.T) {
 	}}, err: nil}
 
 	cfg := job.ReconcilerConfig{
-		Store: freezingStore{queuedStore: store, listedFreezes: freezes}, Namespaces: acmeNamespaces{},
+		Recheck: noDefaults,
+		Store:   freezingStore{queuedStore: store, listedFreezes: freezes}, Namespaces: acmeNamespaces{},
 		Principal: reconcilePrincipalOf(t), Authorizer: allowAll{},
 		QueueTimeout: 0, DispatchTimeout: 0, StateTimeout: 0, MaxPlanAge: 0,
 		Approvers: gate.ApproverPolicy{Production: false, IsDev: nil}, Batch: 0, Now: nil,
@@ -312,7 +314,8 @@ func TestReconcileFrozenDispatchWritesOneDenial(t *testing.T) {
 	}}, err: nil}
 
 	r, err := job.NewReconciler(job.ReconcilerConfig{
-		Store: freezingStore{queuedStore: store, listedFreezes: freezes}, Namespaces: acmeNamespaces{},
+		Recheck: noDefaults,
+		Store:   freezingStore{queuedStore: store, listedFreezes: freezes}, Namespaces: acmeNamespaces{},
 		Principal: reconcilePrincipalOf(t), Authorizer: allowAll{},
 		QueueTimeout: 0, DispatchTimeout: 0, StateTimeout: 0, MaxPlanAge: 0,
 		Approvers: gate.ApproverPolicy{Production: false, IsDev: nil}, Batch: 0, Now: nil,
@@ -356,6 +359,7 @@ func TestReconcileReadFailureWithALineBreakWritesAValidDenial(t *testing.T) {
 	store := &queuedStore{Store: nil, queued: *newFreezeJob(unit), applied: atomic.Int32{}, denied: nil, denyErr: nil}
 
 	r, err := job.NewReconciler(job.ReconcilerConfig{
+		Recheck: noDefaults,
 		Store: freezingStore{queuedStore: store, listedFreezes: listedFreezes{
 			FreezeStore: nil, freezes: nil, err: readErr,
 		}}, Namespaces: acmeNamespaces{},
@@ -410,7 +414,8 @@ func TestReconcileNeedsAStoreThatRecordsDenials(t *testing.T) {
 	freezes := listedFreezes{FreezeStore: nil, freezes: nil, err: nil}
 
 	cfg := job.ReconcilerConfig{
-		Store: freezingStoreNoDenier{Store: store, listedFreezes: freezes}, Namespaces: acmeNamespaces{},
+		Recheck: noDefaults,
+		Store:   freezingStoreNoDenier{Store: store, listedFreezes: freezes}, Namespaces: acmeNamespaces{},
 		Principal: reconcilePrincipalOf(t), Authorizer: failingAuthorizer{},
 		QueueTimeout: 0, DispatchTimeout: 0, StateTimeout: 0, MaxPlanAge: 0,
 		Approvers: gate.ApproverPolicy{Production: false, IsDev: nil}, Batch: 0, Now: nil,
@@ -473,7 +478,8 @@ func TestFreezeGateRefusalEntryFailureKeepsRefusal(t *testing.T) {
 			}
 
 			r, err := job.NewReconciler(job.ReconcilerConfig{
-				Store: freezingStore{queuedStore: store, listedFreezes: tt.freezes}, Namespaces: acmeNamespaces{},
+				Recheck: noDefaults,
+				Store:   freezingStore{queuedStore: store, listedFreezes: tt.freezes}, Namespaces: acmeNamespaces{},
 				Principal: reconcilePrincipalOf(t), Authorizer: allowAll{},
 				QueueTimeout: 0, DispatchTimeout: 0, StateTimeout: 0, MaxPlanAge: 0,
 				Approvers: gate.ApproverPolicy{Production: false, IsDev: nil}, Batch: 0, Now: nil,
@@ -536,7 +542,8 @@ func TestReconcileFrozenDispatchWhenTheFenceFails(t *testing.T) {
 	}}, err: nil}
 
 	r, err := job.NewReconciler(job.ReconcilerConfig{
-		Store: freezingStore{queuedStore: store, listedFreezes: freezes}, Namespaces: brokenNamespaces{},
+		Recheck: noDefaults,
+		Store:   freezingStore{queuedStore: store, listedFreezes: freezes}, Namespaces: brokenNamespaces{},
 		Principal: reconcilePrincipalOf(t), Authorizer: allowAll{},
 		QueueTimeout: 0, DispatchTimeout: 0, StateTimeout: 0, MaxPlanAge: 0,
 		Approvers: gate.ApproverPolicy{Production: false, IsDev: nil}, Batch: 0, Now: nil,

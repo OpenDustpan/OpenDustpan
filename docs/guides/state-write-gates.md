@@ -298,8 +298,14 @@ not a fact stops the write with the error `gate.rule-failed`.
 
 An access limit is one Cedar `forbid` policy over the principal, the action and
 the unit. The server checks it with the action of the route, for example
-`unit:write` for a lock. The groups of the principal are the names of its
-groups. The server knows the time of the last authentication only for a
+`unit:write` for a lock. A limit names a principal and a group by the stable
+ID of the record, for example `OpenDustpan::Principal::"prn-..."` and
+`OpenDustpan::Group::"grp-..."`, never by a subject or a name. A principal that
+someone made again with the same subject has a new ID, so it does not meet a
+limit that names the old principal. A rename of a group changes no limit. The
+server refuses to save a limit that names a principal ID or a group ID that no
+record has, with the code `gate.invalid`. The
+server shows the ID of each principal and group in its API. The server knows the time of the last authentication only for a
 session. A session of a break-glass account is outside the access limits, and
 an access token of that account is not.
 
@@ -317,14 +323,17 @@ when { context.principal.credential == "job-token" && not context.refProtected }
 ```
 
 A limit can test the group of the principal: `principal in
-OpenDustpan::Group::"sre"`. The right side of that test must name a group: one
+OpenDustpan::Group::"grp-..."`. The right side of that test must name a group: one
 group entity, or a set of group entities. The save refuses any other right side
 with `400` and the code `gate.limit-membership`, for example `principal in
 resource.owners`. The server cannot check a change of the members of a group
 against such a limit, so it refuses to store one.
 
 A limit can name a group only when its author may manage groups with
-`server:manage-groups`, or is the bootstrap administrator.
+`server:manage-groups`, or is the bootstrap administrator. The save refuses a
+limit that names a group ID that no group has, with `422` and the code
+`gate.invalid`. A principal with no record, for example the bootstrap
+administrator, has no ID: its subject is the ID that a limit names.
 
 ## What a refusal looks like
 

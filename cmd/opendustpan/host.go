@@ -13,9 +13,10 @@ package main
 //	opendustpan host create-temp-admin --database sqlite:<path> --reason <text> <person>
 //
 // The command refuses when DUSTPAN_DISABLE_HOST_RECOVERY turns it off, when
-// that variable holds a value that is not a bool, and when the recovery mode
-// of the installation is none. It needs a reason: --reason, or a prompt on a
-// terminal. It applies no migration: it refuses a database with a pending
+// that variable holds a value that is not a bool, when the recovery mode of
+// the installation is none, and while a restore checks or applies: the
+// restore can replace the access tables. It needs a reason: --reason, or a
+// prompt on a terminal. It applies no migration: it refuses a database with a pending
 // migration, so the server stays the one process that changes the schema.
 // In one store transaction it makes a new person principal, grants it the
 // site-administrator role on the installation, records the temporary
@@ -470,12 +471,20 @@ type hostMade struct {
 }
 
 // createTempAdmin makes in.person a temporary administrator through the
-// store st. It sweeps the records that ended first, then makes the person,
+// store st. It refuses while a restore checks or applies. It sweeps the
+// records that ended first, then makes the person,
 // its site-administrator grant, its record and its token in one store
 // transaction, so a crash leaves all of them or none. The record and the
 // token share one lifetime: the token policy maximum when that is below
 // the fixed temporary administrator lifetime, or that lifetime otherwise.
 func createTempAdmin(ctx context.Context, st store, in hostInput, stderr io.Writer) (hostMade, error) {
+	// Defense in depth: the issuer and the store refuse a recovery during a
+	// restore too; this check stays so that the sweep below writes nothing
+	// while a restore runs.
+	if err := refuseHostDuringRestore(ctx, st); err != nil {
+		return hostMade{}, err
+	}
+
 	temps, err := tempadmin.NewService(tempadmin.Config{Store: st, Reviews: nil, Now: nil, Logger: nil})
 	if err != nil {
 		return hostMade{}, fmt.Errorf("temporary administrator service: %w", err)
@@ -502,7 +511,7 @@ func createTempAdmin(ctx context.Context, st store, in hostInput, stderr io.Writ
 		return hostMade{}, err
 	}
 
-	issuer, err := accesstoken.NewHostIssuer(tokens, st)
+	issuer, err := accesstoken.NewHostIssuer(tokens, st, st)
 	if err != nil {
 		return hostMade{}, fmt.Errorf("host token issuer: %w", err)
 	}
@@ -519,15 +528,47 @@ func createTempAdmin(ctx context.Context, st store, in hostInput, stderr io.Writ
 		Subject: in.person, Reason: in.reason, CreatedBy: hostOperator(),
 		SessionLimit: limit,
 	})
-	if errors.Is(err, principal.ErrAlreadyExists) {
-		return hostMade{}, personExists(in.person)
-	}
-
 	if err != nil {
-		return hostMade{}, err
+		return hostMade{}, recoverError(err, in.person)
 	}
 
 	return hostMade{subject: in.person, secret: got.Secret.Reveal(), expires: got.Token.ExpiresAt}, nil
+}
+
+// recoverError returns the error of a failed recovery of person, with the
+// step that helps for a known refusal.
+func recoverError(err error, person string) error {
+	switch {
+	case errors.Is(err, principal.ErrAlreadyExists):
+		return personExists(person)
+	case errors.Is(err, accesstoken.ErrRestoreRunning):
+		return restoreRunning(err)
+	default:
+		return err
+	}
+}
+
+// refuseHostDuringRestore refuses the host command while a restore checks or
+// applies: the restore can replace the access tables, and the temporary
+// administrator would then be lost when the restore ends. It fails closed:
+// an error of the read refuses the command too.
+func refuseHostDuringRestore(ctx context.Context, st store) error {
+	ids, err := st.RunningRestores(ctx)
+	if err != nil {
+		return fmt.Errorf("host create-temp-admin: read running restores: %w", err)
+	}
+
+	if len(ids) > 0 {
+		return restoreRunning(fmt.Errorf("%w: %s", accesstoken.ErrRestoreRunning, strings.Join(ids, ", ")))
+	}
+
+	return nil
+}
+
+// restoreRunning returns the refusal of a host run during a restore, with
+// the step that helps.
+func restoreRunning(err error) error {
+	return fmt.Errorf("host create-temp-admin: %w: wait until the restore ends, then run the command again", err)
 }
 
 // hostSettings returns the settings reader of a host command: the stored value

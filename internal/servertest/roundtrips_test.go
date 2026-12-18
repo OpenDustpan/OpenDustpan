@@ -1909,13 +1909,16 @@ const attemptClaimTrips = 23
 func restoreModel() costModel {
 	return costModel{
 		fixed: 331 + 1 - maintenanceScanSavedTrips + attemptClaimTrips + reachSettingReadTrips + forgeStripClassTrips + blobDeleteLeaseTrips - breakGlassReviewTrips + stagedJobCheckTrips +
-			removalAlertTrips + stagedPrincipalCheckTrips + stagedHousekeepingMemberCheckTrips + stagedGrantIDCheckTrips + stagedStackTagCheckTrips + stagedTriggerClockTrips +
+			removalAlertTrips + stagedPrincipalCheckTrips + stagedHousekeepingMemberCheckTrips +
+			stagedHousekeepingTrips + swapHousekeepingTrips +
+			stagedGrantIDCheckTrips + stagedStackTagCheckTrips + stagedTriggerClockTrips +
 			unitStateTrips +
 			breakGlassFloorTrips + breakGlassPasswordTrips + serverAuditLockTrips + checkpointSupersedesTrips +
 			droppedRunnerCredentialTrips + proxyRuleSetTrips + poolProxySettingsTrips + sharingRuleTrips + trustBundleTrips +
 			updateLeaseExpireTrips + swappedSettingTrips + settingChangeEntryTrips - eventReceiptTrips - profileOpenSessionTrips +
 			firstAdministratorTrips + claimTableTrips + housekeepingSeedTrips + inheritedLockBatchTrips + agentConnectionTablesTrips +
 			redactionTablesTrips + stagedAgentRecordCheckTrips + replaySearchPathTrips +
+			stagedAuditChainTrips +
 			totpStripClassTrips + mfaFactorStepTrips - mfaEmptiedTableTrips - sessionKeyTableTrips,
 		perTable:     7 + claimReadTrips,
 		perOther:     2,
@@ -2012,6 +2015,21 @@ func TestHousekeepingSeedFitsOneBatch(t *testing.T) {
 // sponsors, and a principal of the kind agent without a record. It does not
 // grow with the units or the tables.
 const stagedAgentRecordCheckTrips = 4
+
+// stagedAuditChainTrips is the number of round trips of the staged check of
+// the audit chain (checkStagedAuditChain): one read of the newest change of
+// the chain, one read of the scopes, and for each scope the lowest sequence,
+// the last start entry and one page of the chain. The log of this test has
+// the scopes @server and acme, and each scope holds fewer entries than one
+// page (audit.CheckPageSize). The count does not grow with the units.
+const stagedAuditChainTrips = 2 + stagedAuditScopes*stagedAuditScopeTrips
+
+// stagedAuditScopes is the number of scopes of the audit log of this test.
+const stagedAuditScopes = 2
+
+// stagedAuditScopeTrips is the number of round trips of the staged check of
+// the chain of one scope that holds fewer entries than one page.
+const stagedAuditScopeTrips = 3
 
 // swappedSettingTrips is the number of round trips of the read of the restore
 // access setting row in the swap transaction: one SELECT after the swap and
@@ -2154,6 +2172,13 @@ const stagedPrincipalCheckTrips = 2
 // once for each restore. The count is fixed: it does not grow with the units
 // or the tables.
 const stagedHousekeepingMemberCheckTrips = 1
+
+// The stage reads all built-in and reserved principals in one query.
+const stagedHousekeepingTrips = 1
+
+// Each swap attempt locks the staged principals and reads them again.
+// A retry can reuse a completed stage.
+const swapHousekeepingTrips = 2
 
 // stagedGrantIDCheckTrips is the number of round trips of the staged check of
 // the grant IDs: checkStagedGrantIDs reads the IDs of the staging schema in

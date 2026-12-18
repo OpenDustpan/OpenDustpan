@@ -646,14 +646,14 @@ func (q *Queries) CallerGrants(ctx context.Context, arg CallerGrantsParams) ([]C
 const cancelUnmanagedScansOfTarget = `-- name: CancelUnmanagedScansOfTarget :execrows
 
 UPDATE unmanaged_scans SET status = 'canceled', ended_at_ms = ?1
-WHERE namespace_id = ?2 AND target = ?3
+WHERE namespace_id = ?2 AND target_id = ?3
   AND status IN ('queued', 'dispatched', 'running')
 `
 
 type CancelUnmanagedScansOfTargetParams struct {
 	EndedAtMs   int64
 	NamespaceID string
-	Target      string
+	TargetID    string
 }
 
 // Sweep targets and sweeps. A target names a runner pool of its namespace and
@@ -661,10 +661,11 @@ type CancelUnmanagedScansOfTargetParams struct {
 // state check of the namespace, and it keeps the name of a target that a person
 // deleted. A row holds the namespace ID, and the reads join the name of the
 // namespace, because a caller names a namespace by its name.
-// Cancels the sweeps of target that a cancel event allows: a sweep in the match
-// keeps its status. The caller appends one audit entry for the delete.
+// Cancels the sweeps of the target with the stable ID target_id that a cancel
+// event allows: a sweep in the match keeps its status. The caller appends one
+// audit entry for the delete.
 func (q *Queries) CancelUnmanagedScansOfTarget(ctx context.Context, arg CancelUnmanagedScansOfTargetParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, cancelUnmanagedScansOfTarget, arg.EndedAtMs, arg.NamespaceID, arg.Target)
+	result, err := q.db.ExecContext(ctx, cancelUnmanagedScansOfTarget, arg.EndedAtMs, arg.NamespaceID, arg.TargetID)
 	if err != nil {
 		return 0, err
 	}
@@ -1480,6 +1481,27 @@ func (q *Queries) CountLiveCollectionMembers(ctx context.Context, arg CountLiveC
 	return count, err
 }
 
+const countLiveInventoryUnit = `-- name: CountLiveInventoryUnit :one
+SELECT count(*) FROM inventory
+WHERE namespace = ?1 AND tool = ?2 AND unit_id = ?3
+`
+
+type CountLiveInventoryUnitParams struct {
+	Namespace string
+	Tool      string
+	UnitID    string
+}
+
+// Counts the live entries of one unit by its stable ID. A soft delete removes
+// the entry in its own transaction, so a save under the namespace fence reads
+// the answer of the last delete.
+func (q *Queries) CountLiveInventoryUnit(ctx context.Context, arg CountLiveInventoryUnitParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countLiveInventoryUnit, arg.Namespace, arg.Tool, arg.UnitID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countLivePasskeys = `-- name: CountLivePasskeys :one
 SELECT COUNT(*) FROM passkeys WHERE principal_id = ? AND suspended_at_ms = 0
 `
@@ -1824,20 +1846,20 @@ func (q *Queries) CountOpenRunnerJoinTokens(ctx context.Context, arg CountOpenRu
 
 const countOpenUnmanagedScansOfTarget = `-- name: CountOpenUnmanagedScansOfTarget :one
 SELECT COUNT(*) FROM unmanaged_scans
-WHERE namespace_id = ?1 AND target = ?2 AND kind = ?3
+WHERE namespace_id = ?1 AND target_id = ?2 AND kind = ?3
   AND status NOT IN ('succeeded', 'failed', 'canceled', 'expired')
 `
 
 type CountOpenUnmanagedScansOfTargetParams struct {
 	NamespaceID string
-	Target      string
+	TargetID    string
 	Kind        string
 }
 
-// The sweeps of target that did not end. A start of a sweep refuses while one
-// exists.
+// The sweeps of the target with the stable ID target_id that did not end. A
+// start of a sweep refuses while one exists.
 func (q *Queries) CountOpenUnmanagedScansOfTarget(ctx context.Context, arg CountOpenUnmanagedScansOfTargetParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countOpenUnmanagedScansOfTarget, arg.NamespaceID, arg.Target, arg.Kind)
+	row := q.db.QueryRowContext(ctx, countOpenUnmanagedScansOfTarget, arg.NamespaceID, arg.TargetID, arg.Kind)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -2537,11 +2559,11 @@ func (q *Queries) CountWorkspacePage(ctx context.Context, arg CountWorkspacePage
 
 const createAccessToken = `-- name: CreateAccessToken :execrows
 
-INSERT INTO access_tokens (id, principal_id, name, kind, digest, created_at_ms, expires_at_ms, created_by, maker_id)
+INSERT INTO access_tokens (id, principal_id, name, kind, digest, created_at_ms, expires_at_ms, created_by, maker_id, ip_allowlist)
 SELECT ?1, p.id, ?2, ?3, ?4,
-  ?5, ?6, ?7, ?8
+  ?5, ?6, ?7, ?8, ?9
 FROM principals p
-WHERE p.id = ?9 AND p.deleted_at_ms IS NULL
+WHERE p.id = ?10 AND p.deleted_at_ms IS NULL
 ON CONFLICT DO NOTHING
 `
 
@@ -2554,6 +2576,7 @@ type CreateAccessTokenParams struct {
 	ExpiresAtMs int64
 	CreatedBy   string
 	MakerID     string
+	IpAllowlist string
 	PrincipalID string
 }
 
@@ -2568,6 +2591,7 @@ func (q *Queries) CreateAccessToken(ctx context.Context, arg CreateAccessTokenPa
 		arg.ExpiresAtMs,
 		arg.CreatedBy,
 		arg.MakerID,
+		arg.IpAllowlist,
 		arg.PrincipalID,
 	)
 	if err != nil {
@@ -5466,8 +5490,9 @@ func (q *Queries) DeleteUnitSettingsOfUnit(ctx context.Context, arg DeleteUnitSe
 	return err
 }
 
-const deleteUnmanagedTarget = `-- name: DeleteUnmanagedTarget :execrows
+const deleteUnmanagedTarget = `-- name: DeleteUnmanagedTarget :one
 DELETE FROM unmanaged_targets WHERE namespace_id = ?1 AND name = ?2
+RETURNING id
 `
 
 type DeleteUnmanagedTargetParams struct {
@@ -5475,12 +5500,13 @@ type DeleteUnmanagedTargetParams struct {
 	Name        string
 }
 
-func (q *Queries) DeleteUnmanagedTarget(ctx context.Context, arg DeleteUnmanagedTargetParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, deleteUnmanagedTarget, arg.NamespaceID, arg.Name)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
+// It returns the stable ID of the deleted target, and no row when the target is
+// not there.
+func (q *Queries) DeleteUnmanagedTarget(ctx context.Context, arg DeleteUnmanagedTargetParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, deleteUnmanagedTarget, arg.NamespaceID, arg.Name)
+	var id string
+	err := row.Scan(&id)
+	return id, err
 }
 
 const deleteUpdatesOfStack = `-- name: DeleteUpdatesOfStack :exec
@@ -6640,7 +6666,7 @@ func (q *Queries) GateUnitCollection(ctx context.Context, arg GateUnitCollection
 }
 
 const getAccessToken = `-- name: GetAccessToken :one
-SELECT id, principal_id, name, kind, created_at_ms, expires_at_ms, last_used_at_ms, revoked_at_ms, replaced_by, created_by, maker_id, disabled_at_ms
+SELECT id, principal_id, name, kind, created_at_ms, expires_at_ms, last_used_at_ms, revoked_at_ms, replaced_by, created_by, maker_id, disabled_at_ms, ip_allowlist
 FROM access_tokens WHERE id = ?
 `
 
@@ -6657,6 +6683,7 @@ type GetAccessTokenRow struct {
 	CreatedBy    string
 	MakerID      string
 	DisabledAtMs sql.NullInt64
+	IpAllowlist  string
 }
 
 func (q *Queries) GetAccessToken(ctx context.Context, id string) (GetAccessTokenRow, error) {
@@ -6675,13 +6702,14 @@ func (q *Queries) GetAccessToken(ctx context.Context, id string) (GetAccessToken
 		&i.CreatedBy,
 		&i.MakerID,
 		&i.DisabledAtMs,
+		&i.IpAllowlist,
 	)
 	return i, err
 }
 
 const getAccessTokenByDigest = `-- name: GetAccessTokenByDigest :one
 SELECT t.id, t.principal_id, t.name, t.kind, t.digest, t.created_at_ms, t.expires_at_ms, t.last_used_at_ms,
-  t.revoked_at_ms, t.replaced_by, t.created_by, t.maker_id, t.disabled_at_ms, p.subject, p.display_name, p.kind AS principal_kind,
+  t.revoked_at_ms, t.replaced_by, t.created_by, t.maker_id, t.disabled_at_ms, t.ip_allowlist, p.subject, p.display_name, p.kind AS principal_kind,
   p.disabled_at_ms AS principal_disabled_at_ms, p.break_glass AS principal_break_glass,
   CAST(MAX(p.created_at_ms, p.last_active_at_ms, COALESCE(p.last_sign_in_at_ms, 0), COALESCE((
     SELECT MAX(MAX(o.created_at_ms, COALESCE(o.last_used_at_ms, 0))) FROM access_tokens o WHERE o.principal_id = p.id
@@ -6712,6 +6740,7 @@ type GetAccessTokenByDigestRow struct {
 	CreatedBy                string
 	MakerID                  string
 	DisabledAtMs             sql.NullInt64
+	IpAllowlist              string
 	Subject                  string
 	DisplayName              string
 	PrincipalKind            string
@@ -6746,6 +6775,7 @@ func (q *Queries) GetAccessTokenByDigest(ctx context.Context, digest string) (Ge
 		&i.CreatedBy,
 		&i.MakerID,
 		&i.DisabledAtMs,
+		&i.IpAllowlist,
 		&i.Subject,
 		&i.DisplayName,
 		&i.PrincipalKind,
@@ -8924,7 +8954,7 @@ LEFT JOIN workspaces AS ws
 JOIN durable_operations AS o ON o.id = t.claim_operation AND o.claim_token = t.claim_token
 JOIN jobs AS j ON j.id = t.job_id
 JOIN namespaces AS jn ON jn.id = j.namespace_id
-JOIN principals AS js ON js.subject = json_extract(j.body, '$.startedBy') AND js.deleted_at_ms IS NULL
+JOIN principals AS js ON js.id = json_extract(j.body, '$.startedByID') AND js.deleted_at_ms IS NULL
 JOIN principals AS s ON s.id = t.starter_id AND s.deleted_at_ms IS NULL
 WHERE t.digest = ?1 AND (st.id IS NOT NULL OR ws.id IS NOT NULL)
 `
@@ -12156,7 +12186,7 @@ func (q *Queries) GetUnitState(ctx context.Context, arg GetUnitStateParams) (Get
 }
 
 const getUnmanagedScan = `-- name: GetUnmanagedScan :one
-SELECT s.id, n.name AS namespace, s.seq, s.target, s.kind, s.status, s.started_by, s.reason, s.scopes_json,
+SELECT s.id, n.name AS namespace, s.seq, s.target, s.target_id, s.kind, s.status, s.started_by, s.reason, s.scopes_json,
        s.counts_json, s.report_key, s.created_at_ms, s.ended_at_ms
 FROM unmanaged_scans AS s
 JOIN namespaces AS n ON n.id = s.namespace_id
@@ -12173,6 +12203,7 @@ type GetUnmanagedScanRow struct {
 	Namespace   string
 	Seq         int64
 	Target      string
+	TargetID    string
 	Kind        string
 	Status      string
 	StartedBy   string
@@ -12192,6 +12223,7 @@ func (q *Queries) GetUnmanagedScan(ctx context.Context, arg GetUnmanagedScanPara
 		&i.Namespace,
 		&i.Seq,
 		&i.Target,
+		&i.TargetID,
 		&i.Kind,
 		&i.Status,
 		&i.StartedBy,
@@ -12206,7 +12238,7 @@ func (q *Queries) GetUnmanagedScan(ctx context.Context, arg GetUnmanagedScanPara
 }
 
 const getUnmanagedTarget = `-- name: GetUnmanagedTarget :one
-SELECT t.pool_id, p.purpose, p.namespace_id AS pool_namespace_id
+SELECT t.id, t.pool_id, p.purpose, p.namespace_id AS pool_namespace_id
 FROM unmanaged_targets AS t
 JOIN runner_pools AS p ON p.id = t.pool_id
 WHERE t.namespace_id = ?1 AND t.name = ?2
@@ -12219,6 +12251,7 @@ type GetUnmanagedTargetParams struct {
 }
 
 type GetUnmanagedTargetRow struct {
+	ID              string
 	PoolID          string
 	Purpose         string
 	PoolNamespaceID string
@@ -12230,7 +12263,12 @@ type GetUnmanagedTargetRow struct {
 func (q *Queries) GetUnmanagedTarget(ctx context.Context, arg GetUnmanagedTargetParams) (GetUnmanagedTargetRow, error) {
 	row := q.db.QueryRowContext(ctx, getUnmanagedTarget, arg.NamespaceID, arg.Name)
 	var i GetUnmanagedTargetRow
-	err := row.Scan(&i.PoolID, &i.Purpose, &i.PoolNamespaceID)
+	err := row.Scan(
+		&i.ID,
+		&i.PoolID,
+		&i.Purpose,
+		&i.PoolNamespaceID,
+	)
 	return i, err
 }
 
@@ -15735,12 +15773,12 @@ func (q *Queries) InsertUnitSettings(ctx context.Context, arg InsertUnitSettings
 
 const insertUnmanagedScan = `-- name: InsertUnmanagedScan :exec
 INSERT INTO unmanaged_scans (
-    id, namespace_id, seq, target, kind, status, started_by, reason, scopes_json, counts_json, report_key,
+    id, namespace_id, seq, target, target_id, kind, status, started_by, reason, scopes_json, counts_json, report_key,
     created_at_ms, ended_at_ms
 ) VALUES (
-    ?1, ?2, ?3, ?4, ?5, ?6,
-    ?7, ?8, ?9, ?10, ?11,
-    ?12, ?13
+    ?1, ?2, ?3, ?4, ?5, ?6, ?7,
+    ?8, ?9, ?10, ?11, ?12,
+    ?13, ?14
 )
 `
 
@@ -15749,6 +15787,7 @@ type InsertUnmanagedScanParams struct {
 	NamespaceID string
 	Seq         int64
 	Target      string
+	TargetID    string
 	Kind        string
 	Status      string
 	StartedBy   string
@@ -15766,6 +15805,7 @@ func (q *Queries) InsertUnmanagedScan(ctx context.Context, arg InsertUnmanagedSc
 		arg.NamespaceID,
 		arg.Seq,
 		arg.Target,
+		arg.TargetID,
 		arg.Kind,
 		arg.Status,
 		arg.StartedBy,
@@ -15781,15 +15821,17 @@ func (q *Queries) InsertUnmanagedScan(ctx context.Context, arg InsertUnmanagedSc
 
 const insertUnmanagedTarget = `-- name: InsertUnmanagedTarget :execrows
 INSERT INTO unmanaged_targets (
-    namespace_id, name, pool_id, scopes_json, command_json, every_ms, timeout_ms, enabled
+    id, namespace_id, name, pool_id, scopes_json, command_json, every_ms, timeout_ms, enabled
 ) VALUES (
     ?1, ?2, ?3, ?4, ?5,
-    ?6, ?7, ?8
+    ?6,
+    ?7, ?8, ?9
 )
 ON CONFLICT (namespace_id, name) DO NOTHING
 `
 
 type InsertUnmanagedTargetParams struct {
+	ID          string
 	NamespaceID string
 	Name        string
 	PoolID      string
@@ -15804,6 +15846,7 @@ type InsertUnmanagedTargetParams struct {
 // name in the namespace is not written.
 func (q *Queries) InsertUnmanagedTarget(ctx context.Context, arg InsertUnmanagedTargetParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, insertUnmanagedTarget,
+		arg.ID,
 		arg.NamespaceID,
 		arg.Name,
 		arg.PoolID,
@@ -16292,7 +16335,7 @@ func (q *Queries) LatestWorkspaceStateFinalize(ctx context.Context, workspaceID 
 }
 
 const listAccessTokens = `-- name: ListAccessTokens :many
-SELECT id, principal_id, name, kind, created_at_ms, expires_at_ms, last_used_at_ms, revoked_at_ms, replaced_by, created_by, maker_id, disabled_at_ms
+SELECT id, principal_id, name, kind, created_at_ms, expires_at_ms, last_used_at_ms, revoked_at_ms, replaced_by, created_by, maker_id, disabled_at_ms, ip_allowlist
 FROM access_tokens
 WHERE (CAST(?1 AS TEXT) = '' OR principal_id = ?1)
   AND (CAST(?2 AS INTEGER) = 0
@@ -16330,6 +16373,7 @@ type ListAccessTokensRow struct {
 	CreatedBy    string
 	MakerID      string
 	DisabledAtMs sql.NullInt64
+	IpAllowlist  string
 }
 
 func (q *Queries) ListAccessTokens(ctx context.Context, arg ListAccessTokensParams) ([]ListAccessTokensRow, error) {
@@ -16363,6 +16407,7 @@ func (q *Queries) ListAccessTokens(ctx context.Context, arg ListAccessTokensPara
 			&i.CreatedBy,
 			&i.MakerID,
 			&i.DisabledAtMs,
+			&i.IpAllowlist,
 		); err != nil {
 			return nil, err
 		}
@@ -16377,28 +16422,30 @@ func (q *Queries) ListAccessTokens(ctx context.Context, arg ListAccessTokensPara
 	return items, nil
 }
 
-const listActiveGroupNamesOfPrincipal = `-- name: ListActiveGroupNamesOfPrincipal :many
-SELECT g.name
+const listActiveGroupIDsOfPrincipal = `-- name: ListActiveGroupIDsOfPrincipal :many
+SELECT g.id
 FROM group_members m JOIN principal_groups g ON g.id = m.group_id
 WHERE m.principal_id = ?1 AND m.removed_at_ms IS NULL
   AND m.state = 'active' AND g.deleted_at_ms IS NULL
-GROUP BY g.name, g.name_key
+GROUP BY g.id, g.name_key
 ORDER BY g.name_key
 `
 
-func (q *Queries) ListActiveGroupNamesOfPrincipal(ctx context.Context, principalID string) ([]string, error) {
-	rows, err := q.db.QueryContext(ctx, listActiveGroupNamesOfPrincipal, principalID)
+// The IDs, not the names: a policy names a group by its stable ID. The order is
+// the order of the names, so that a read is stable.
+func (q *Queries) ListActiveGroupIDsOfPrincipal(ctx context.Context, principalID string) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listActiveGroupIDsOfPrincipal, principalID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var items []string
 	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
+		var id string
+		if err := rows.Scan(&id); err != nil {
 			return nil, err
 		}
-		items = append(items, name)
+		items = append(items, id)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -22015,6 +22062,39 @@ func (q *Queries) ListRunners(ctx context.Context, poolID string) ([]ListRunners
 	return items, nil
 }
 
+const listRunningRestoreIDs = `-- name: ListRunningRestoreIDs :many
+SELECT id
+FROM restores
+WHERE state IN ('checking', 'applying')
+ORDER BY id
+`
+
+// Lists the IDs of the restores in the checking or applying state. A host
+// recovery reads it in its transaction and refuses while a restore runs:
+// the restore can replace the access tables.
+func (q *Queries) ListRunningRestoreIDs(ctx context.Context) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listRunningRestoreIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSavedViewIDsOfOwner = `-- name: ListSavedViewIDsOfOwner :many
 SELECT v.id
 FROM saved_views AS v
@@ -23482,12 +23562,20 @@ func (q *Queries) ListUnitGateObjectKeys(ctx context.Context, arg ListUnitGateOb
 }
 
 const listUnmanagedScans = `-- name: ListUnmanagedScans :many
-SELECT s.id, n.name AS namespace, s.seq, s.target, s.kind, s.status, s.started_by, s.reason, s.scopes_json,
+SELECT s.id, n.name AS namespace, s.seq, s.target, s.target_id, s.kind, s.status, s.started_by, s.reason, s.scopes_json,
        s.counts_json, s.report_key, s.created_at_ms, s.ended_at_ms
 FROM unmanaged_scans AS s
 JOIN namespaces AS n ON n.id = s.namespace_id
 WHERE n.name = ?1
-  AND (CAST(?2 AS TEXT) = '' OR s.target = ?2)
+  AND (CAST(?2 AS TEXT) = ''
+      OR s.target_id = COALESCE((
+          SELECT t.id FROM unmanaged_targets AS t
+          WHERE t.namespace_id = s.namespace_id AND t.name = ?2), '')
+      OR (s.target = ?2
+          AND NOT EXISTS (SELECT 1 FROM unmanaged_targets AS t WHERE t.id = s.target_id)
+          AND NOT EXISTS (
+              SELECT 1 FROM unmanaged_targets AS t
+              WHERE t.namespace_id = s.namespace_id AND t.name = ?2)))
   AND (CAST(?3 AS TEXT) = '' OR s.seq < (
       SELECT c.seq FROM unmanaged_scans AS c
       WHERE c.namespace_id = s.namespace_id AND c.id = ?3))
@@ -23507,6 +23595,7 @@ type ListUnmanagedScansRow struct {
 	Namespace   string
 	Seq         int64
 	Target      string
+	TargetID    string
 	Kind        string
 	Status      string
 	StartedBy   string
@@ -23518,8 +23607,11 @@ type ListUnmanagedScansRow struct {
 	EndedAtMs   int64
 }
 
-// The sweeps of a namespace for target, newest first, or of every target when
-// target is empty. It starts after the sweep whose ID is after, and an unknown
+// The sweeps of a namespace for the target name target, newest first, or of
+// every target when target is empty. A name that a live target holds gives the
+// sweeps with the stable ID of that target: a target that a person deleted and
+// created again with the same name takes over no sweep. A name that no live
+// target holds gives the sweeps of the deleted targets with that name. It starts after the sweep whose ID is after, and an unknown
 // after gives no row.
 func (q *Queries) ListUnmanagedScans(ctx context.Context, arg ListUnmanagedScansParams) ([]ListUnmanagedScansRow, error) {
 	rows, err := q.db.QueryContext(ctx, listUnmanagedScans,
@@ -23540,6 +23632,7 @@ func (q *Queries) ListUnmanagedScans(ctx context.Context, arg ListUnmanagedScans
 			&i.Namespace,
 			&i.Seq,
 			&i.Target,
+			&i.TargetID,
 			&i.Kind,
 			&i.Status,
 			&i.StartedBy,
@@ -23564,7 +23657,7 @@ func (q *Queries) ListUnmanagedScans(ctx context.Context, arg ListUnmanagedScans
 }
 
 const listUnmanagedTargets = `-- name: ListUnmanagedTargets :many
-SELECT n.name AS namespace, t.name, p.name AS pool_name, t.scopes_json, t.command_json, t.every_ms,
+SELECT t.id, n.name AS namespace, t.name, p.name AS pool_name, t.scopes_json, t.command_json, t.every_ms,
        t.timeout_ms, t.enabled
 FROM unmanaged_targets AS t
 JOIN namespaces AS n ON n.id = t.namespace_id
@@ -23575,6 +23668,7 @@ ORDER BY t.name
 `
 
 type ListUnmanagedTargetsRow struct {
+	ID          string
 	Namespace   string
 	Name        string
 	PoolName    string
@@ -23597,6 +23691,7 @@ func (q *Queries) ListUnmanagedTargets(ctx context.Context, namespace string) ([
 	for rows.Next() {
 		var i ListUnmanagedTargetsRow
 		if err := rows.Scan(
+			&i.ID,
 			&i.Namespace,
 			&i.Name,
 			&i.PoolName,
@@ -27398,6 +27493,37 @@ func (q *Queries) SaveWorkspace(ctx context.Context, arg SaveWorkspaceParams) (i
 		arg.LastReleaseAtMs,
 		arg.ID,
 		arg.ExpectedRevision,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const setAccessTokenIPAllowlist = `-- name: SetAccessTokenIPAllowlist :execrows
+UPDATE access_tokens SET ip_allowlist = ?1
+WHERE id = ?2 AND ip_allowlist = ?3
+  AND revoked_at_ms IS NULL AND disabled_at_ms IS NULL AND replaced_by IS NULL
+  AND expires_at_ms > ?4
+`
+
+type SetAccessTokenIPAllowlistParams struct {
+	IpAllowlist  string
+	ID           string
+	PreviousList string
+	AtMs         int64
+}
+
+// Defense in depth: codec.TokenListChange.Check refuses an ended row and the
+// store reads the previous list in the same transaction. These predicates
+// stay so that the write does not rely on that check: a stale previous list
+// or an ended row (revoked, disabled, replaced or expired) changes 0 rows.
+func (q *Queries) SetAccessTokenIPAllowlist(ctx context.Context, arg SetAccessTokenIPAllowlistParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setAccessTokenIPAllowlist,
+		arg.IpAllowlist,
+		arg.ID,
+		arg.PreviousList,
+		arg.AtMs,
 	)
 	if err != nil {
 		return 0, err

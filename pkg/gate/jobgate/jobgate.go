@@ -73,12 +73,25 @@ const PolicyVersion = "approval-defaults"
 //
 //nolint:gocritic // The signature is fixed by job.Decider, which takes the input by value.
 func (d *Decider) Decide(ctx context.Context, in job.DecisionInput) (job.Decision, error) {
-	unit := in.Spec.Unit
+	return d.evaluateSpec(ctx, &in.Spec, d.config)
+}
+
+// Recheck refuses an incomplete or foreign snapshot instead of treating
+// it as an empty set of defaults.
+func (d *Decider) Recheck(ctx context.Context, j *job.Job) (job.Decision, error) {
+	if j == nil || j.Spec.Unit.UnitID() == "" {
+		return job.Decision{}, gate.ErrInvalid
+	}
+	return d.evaluateSpec(ctx, &j.Spec, checkedSnapshot{source: d.config})
+}
+
+func (d *Decider) evaluateSpec(ctx context.Context, spec *job.Spec, source Snapshotter) (job.Decision, error) {
+	unit := spec.Unit
 	if !unit.IsUnit() {
 		return job.Decision{}, fmt.Errorf("%w: %q is not a unit", gate.ErrInvalid, unit.String())
 	}
 
-	kinds, err := job.PhasesFor(in.Spec.Executor, in.Spec.Operation, in.Spec.Purpose)
+	kinds, err := job.PhasesFor(spec.Executor, spec.Operation, spec.Purpose)
 	if err != nil {
 		return job.Decision{}, fmt.Errorf("phases of the job: %w", err)
 	}
@@ -87,7 +100,7 @@ func (d *Decider) Decide(ctx context.Context, in job.DecisionInput) (job.Decisio
 		return allow(nil), nil
 	}
 
-	unitGates, err := d.gatesOfUnit(ctx, unit)
+	unitGates, err := d.gatesOfUnit(ctx, unit, source)
 	if err != nil {
 		return job.Decision{}, fmt.Errorf("approval defaults of %s: %w", unit.String(), err)
 	}
@@ -117,7 +130,7 @@ func (d *Decider) Decide(ctx context.Context, in job.DecisionInput) (job.Decisio
 
 // gatesOfUnit reads the approval defaults of the scopes of unit and returns
 // their gates, one for each requirement, or none when no default is set.
-func (d *Decider) gatesOfUnit(ctx context.Context, unit identity.Object) ([]job.Gate, error) {
+func (d *Decider) gatesOfUnit(ctx context.Context, unit identity.Object, source Snapshotter) ([]job.Gate, error) {
 	col, err := d.members.Collection(ctx, unit)
 	if err != nil && !errors.Is(err, gate.ErrNotFound) {
 		return nil, fmt.Errorf("collection: %w", err)
@@ -128,7 +141,7 @@ func (d *Decider) gatesOfUnit(ctx context.Context, unit identity.Object) ([]job.
 		return nil, fmt.Errorf("scopes: %w", err)
 	}
 
-	snapshot, err := d.config.Snapshot(ctx, chain)
+	snapshot, err := source.Snapshot(ctx, chain)
 	if err != nil {
 		return nil, fmt.Errorf("read: %w", err)
 	}
@@ -221,4 +234,26 @@ func ownerScope(r *gate.Requirement, chain []gate.Scope) (gate.Scope, error) {
 		}
 	}
 	return gate.Scope{}, fmt.Errorf("%w: no owner scope for requirement %s", gate.ErrUnavailable, r.Name)
+}
+
+type checkedSnapshot struct{ source Snapshotter }
+
+func (s checkedSnapshot) Snapshot(ctx context.Context, chain []gate.Scope) (gate.Config, error) {
+	snapshot, err := s.source.Snapshot(ctx, slices.Clone(chain))
+	if err != nil {
+		return gate.Config{}, fmt.Errorf("read approval defaults: %w", err)
+	}
+
+	// Defense in depth: the snapshot store selects these scopes. A
+	// foreign or duplicate row cannot stand for a missing default.
+	seen := make(map[gate.Scope]bool)
+	for i := range snapshot.ApprovalDefaults {
+		a := &snapshot.ApprovalDefaults[i]
+		if !a.Scope.HoldsApprovalDefault() || !slices.Contains(chain, a.Scope) || seen[a.Scope] || a.Version < 1 {
+			return gate.Config{}, gate.ErrUnavailable
+		}
+		seen[a.Scope] = true
+	}
+
+	return snapshot, nil
 }

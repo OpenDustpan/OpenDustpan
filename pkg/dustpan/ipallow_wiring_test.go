@@ -74,19 +74,18 @@ func TestIPAllowlistsLockOnNeedsSettings(t *testing.T) {
 }
 
 // newIPAllowlistServer opens a store with a namespace acme holding the list
-// 198.51.100.0/24 and returns a server over it with the bootstrap switch.
-func newIPAllowlistServer(t *testing.T, includeBootstrap bool) *dustpan.Server {
+// 198.51.100.0/24 and returns a server over it with IP allowlists on.
+func newIPAllowlistServer(t *testing.T) *dustpan.Server {
 	t.Helper()
 
-	srv, _ := newIPAllowlistServerWith(t, includeBootstrap)
+	srv, _ := newIPAllowlistServerWith(t)
 
 	return srv
 }
 
-// newIPAllowlistServerWith is newIPAllowlistServer with more options. It also
-// returns the store.
+// newIPAllowlistServerWith also returns the store.
 func newIPAllowlistServerWith(
-	t *testing.T, includeBootstrap bool,
+	t *testing.T, extra ...func(*sqlite.Store) dustpan.Option,
 ) (*dustpan.Server, *sqlite.Store) {
 	t.Helper()
 
@@ -140,45 +139,7 @@ func newIPAllowlistServerWith(
 
 	seedCatchAllPlacement(t, st, nsName)
 
-	list, err := ipallow.ParseList([]string{"198.51.100.0/24"})
-	if err != nil {
-		t.Fatalf("parse list: %v", err)
-	}
-
-	entry := audit.Entry{
-		At:            time.Date(2026, time.October, 8, 21, 0, 0, 0, time.UTC),
-		Namespace:     nsName,
-		Subject:       "alice@example.com",
-		IDPSubject:    "",
-		ObjectID:      "",
-		TokenID:       "",
-		Action:        "namespace:set-ip-allowlist",
-		Object:        nsName.String(),
-		Version:       "",
-		ValuePath:     "",
-		ValueCount:    nil,
-		Changes:       nil,
-		SourceIP:      "192.0.2.1",
-		UserAgent:     "storetest",
-		Channel:       audit.ChannelAPI,
-		Kind:          audit.KindChange,
-		Outcome:       audit.OutcomeSuccess,
-		RequestID:     "",
-		PrevHash:      "",
-		Hash:          "",
-		Sequence:      0,
-		FenceVersion:  0,
-		Reason:        "",
-		PrincipalKind: "",
-		JobID:         "",
-		Origin:        nil,
-	}
-
-	fence := namespace.Fence{Namespace: nsName, FailoverVersion: 1}
-
-	if setErr := st.SetNamespaceList(ctx, nsName, list, fence, entry); setErr != nil {
-		t.Fatalf("set list: %v", setErr)
-	}
+	seedIPNamespaceList(t, st, nsName)
 
 	opts := append(signInOptions(t, st),
 		dustpan.WithInstallation(installationName),
@@ -195,11 +156,14 @@ func newIPAllowlistServerWith(
 		dustpan.WithInventoryReader(st),
 		dustpan.WithAuthenticator(authn),
 		dustpan.WithIPAllowlists(true),
-		dustpan.WithIPAllowlistsIncludeBootstrap(includeBootstrap),
 		dustpan.WithIPAllowlistStore(st),
 		dustpan.WithSettings(st.SettingStore(), access.SettingDeclarations(), nil),
 		dustpan.WithClock(func() time.Time { return time.Date(2026, time.October, 8, 21, 0, 0, 0, time.UTC) }),
 	)
+
+	for _, option := range extra {
+		opts = append(opts, option(st))
+	}
 
 	dustpan.SeedInstallationList(t, st, dustpan.OpenInstallationList)
 
@@ -240,9 +204,9 @@ func serveNamespaceRead(t *testing.T, srv *dustpan.Server, remote string) (int, 
 func TestIPAllowlistsGateThroughHandler(t *testing.T) {
 	t.Parallel()
 
-	included := newIPAllowlistServer(t, true)
+	srv := newIPAllowlistServer(t)
 
-	code, body := serveNamespaceRead(t, included, "192.0.2.10")
+	code, body := serveNamespaceRead(t, srv, "192.0.2.10")
 	if code != http.StatusForbidden {
 		t.Fatalf("outside address status = %d, want %d; body %s", code, http.StatusForbidden, body)
 	}
@@ -251,15 +215,52 @@ func TestIPAllowlistsGateThroughHandler(t *testing.T) {
 		t.Fatalf("403 body %q leaks the list", body)
 	}
 
-	exempt := newIPAllowlistServer(t, false)
-
-	code, _ = serveNamespaceRead(t, exempt, "192.0.2.10")
-	if code != http.StatusOK {
-		t.Fatalf("exempt bootstrap status = %d, want %d", code, http.StatusOK)
-	}
-
-	code, _ = serveNamespaceRead(t, included, "198.51.100.7:1234")
+	code, _ = serveNamespaceRead(t, srv, "198.51.100.7:1234")
 	if code != http.StatusOK {
 		t.Fatalf("inside address status = %d, want %d", code, http.StatusOK)
+	}
+}
+
+func seedIPNamespaceList(t *testing.T, st *sqlite.Store, nsName namespace.Name) {
+	t.Helper()
+	ctx := t.Context()
+	list, err := ipallow.ParseList([]string{"198.51.100.0/24"})
+	if err != nil {
+		t.Fatalf("parse list: %v", err)
+	}
+
+	entry := audit.Entry{
+		At:            time.Date(2026, time.October, 8, 21, 0, 0, 0, time.UTC),
+		Namespace:     nsName,
+		Subject:       "alice@example.com",
+		IDPSubject:    "",
+		ObjectID:      "",
+		TokenID:       "",
+		Action:        "namespace:set-ip-allowlist",
+		Object:        nsName.String(),
+		Version:       "",
+		ValuePath:     "",
+		ValueCount:    nil,
+		Changes:       nil,
+		SourceIP:      "192.0.2.1",
+		UserAgent:     "storetest",
+		Channel:       audit.ChannelAPI,
+		Kind:          audit.KindChange,
+		Outcome:       audit.OutcomeSuccess,
+		RequestID:     "",
+		PrevHash:      "",
+		Hash:          "",
+		Sequence:      0,
+		FenceVersion:  0,
+		Reason:        "",
+		PrincipalKind: "",
+		JobID:         "",
+		Origin:        nil,
+	}
+
+	fence := namespace.Fence{Namespace: nsName, FailoverVersion: 1}
+
+	if setErr := st.SetNamespaceList(ctx, nsName, list, fence, entry); setErr != nil {
+		t.Fatalf("set list: %v", setErr)
 	}
 }

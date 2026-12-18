@@ -169,7 +169,7 @@ func badLeaseToken(t *testing.T, lease string) string {
 func TestIPAllowlistLeaseTokenBeforeGate(t *testing.T) {
 	t.Parallel()
 
-	srv := newIPAllowlistServer(t, true)
+	srv := newIPAllowlistServer(t)
 	inside := "198.51.100.7:1234"
 	outside := "192.0.2.10:5678"
 
@@ -234,7 +234,7 @@ func TestIPAllowlistLeaseTokenBeforeGate(t *testing.T) {
 func TestIPAllowlistCapabilityRoutes(t *testing.T) {
 	t.Parallel()
 
-	srv, st := newIPAllowlistServerWith(t, true)
+	srv, st := newIPAllowlistServerWith(t)
 	inside := "198.51.100.7:1234"
 	outside := "192.0.2.10:5678"
 

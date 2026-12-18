@@ -253,6 +253,11 @@ func newUnmanagedHarness(t *testing.T) unmanagedtest.Harness {
 
 			return claimSweep(t, s, id)
 		},
+		ClaimScanFor: func(t *testing.T, _ namespace.Name, id string, lease time.Duration) durable.Claim {
+			t.Helper()
+
+			return claimSweepFor(t, s, id, lease)
+		},
 		// FailAudit proves that each write appends its entry in its own
 		// transaction, so the suite needs no audit reader here.
 		Audited: nil,
@@ -266,10 +271,17 @@ func newUnmanagedHarness(t *testing.T) unmanagedtest.Harness {
 func claimSweep(t *testing.T, s *sqlite.Store, id string) durable.Claim {
 	t.Helper()
 
+	return claimSweepFor(t, s, id, time.Minute)
+}
+
+// claimSweepFor is claimSweep with the lease of the claim.
+func claimSweepFor(t *testing.T, s *sqlite.Store, id string, lease time.Duration) durable.Claim {
+	t.Helper()
+
 	ops := s.DurableOperations()
 	req := durable.ClaimRequest{
 		Owner: id, Kinds: []durable.Kind{sweepKind(t, ops, id)}, MaxVersions: nil,
-		Lease: time.Minute, TakeCanceled: false,
+		Lease: lease, TakeCanceled: false,
 	}
 
 	var claim durable.Claim
@@ -580,6 +592,7 @@ func unmanagedTargetOf(ns, name string) unmanaged.Target {
 		Namespace: namespace.Name(ns), Name: name, Pool: unmanagedtest.Pool,
 		Scopes:  []unmanaged.TargetScope{{Provider: "aws", Scope: "111111111111", Regions: []string{"eu-west-1"}}},
 		Command: []string{"inventory-sweep"}, Every: 24 * time.Hour, Timeout: 0, Enabled: true,
+		ID: "",
 	}
 }
 
@@ -601,6 +614,7 @@ func unmanagedScanOf(k unmanaged.ScanKind, target string) unmanaged.Scan {
 			Records: 0, Managed: 0, Elsewhere: 0, NotInAnyUnit: 0, LeftBehind: 0, ManagedTwice: 0, Resolved: 0,
 			Rejected: 0, OutOfScope: 0,
 		},
+		TargetID: "",
 	}
 }
 
@@ -787,11 +801,11 @@ func (c sqlTextCase) targetName(t *testing.T) {
 	t.Helper()
 
 	plant := `INSERT INTO unmanaged_targets
-(namespace_id, name, pool_id, scopes_json, command_json, every_ms, timeout_ms, enabled)
-SELECT namespace_id, ?, pool_id, scopes_json, command_json, every_ms, timeout_ms, enabled
+(id, namespace_id, name, pool_id, scopes_json, command_json, every_ms, timeout_ms, enabled)
+SELECT 'utg-' || ?, namespace_id, ?, pool_id, scopes_json, command_json, every_ms, timeout_ms, enabled
 FROM unmanaged_targets WHERE name = 'aws' AND namespace_id = ` + sqlTextAcmeID
 
-	err := c.s.ExecForTest(t.Context(), plant, c.text)
+	err := c.s.ExecForTest(t.Context(), plant, c.text, c.text)
 	if err != nil {
 		t.Fatalf("%q: plant the target: %v", c.text, err)
 	}

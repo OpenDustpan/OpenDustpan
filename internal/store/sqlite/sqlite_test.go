@@ -186,6 +186,22 @@ type rawTokenStore struct {
 	path string
 }
 
+// CorruptTokenList simulates a row from another version.
+func (s *rawTokenStore) CorruptTokenList(ctx context.Context, id string) (err error) {
+	conn, err := openRawDB(s.path)
+	if err != nil {
+		return err
+	}
+
+	defer func() { err = errors.Join(err, conn.Close()) }()
+
+	_, err = conn.ExecContext(ctx, "UPDATE access_tokens SET ip_allowlist = 'invalid' WHERE id = ?", id)
+	if err != nil {
+		return fmt.Errorf("corrupt token list: %w", err)
+	}
+	return nil
+}
+
 // InsertRawToken writes the row of t without any check of its kind.
 func (s *rawTokenStore) InsertRawToken(
 	ctx context.Context, t accesstoken.Token, d accesstoken.Digest,
@@ -215,6 +231,76 @@ func (s *rawTokenStore) InsertRawToken(
 	}
 
 	return nil
+}
+
+// rawRestoreStartMs is the fixed start time of a raw restore row, in Unix
+// milliseconds. No case reads it.
+const rawRestoreStartMs = 1_760_000_000_000
+
+// InsertRawRestore writes a restore row with the ID id and the state that
+// the call names, with direct SQL, so a case can make a restore that runs without the
+// restore steps.
+func (s *rawTokenStore) InsertRawRestore(ctx context.Context, id, state string) (err error) {
+	conn, err := openRawDB(s.path)
+	if err != nil {
+		return err
+	}
+
+	defer func() { err = errors.Join(err, conn.Close()) }()
+
+	_, err = conn.ExecContext(
+		ctx,
+		`INSERT INTO restores (id, state, backup_id, started_at_ms) VALUES (?, ?, ?, ?)`,
+		id, state, "bkp-raw", rawRestoreStartMs,
+	)
+	if err != nil {
+		return fmt.Errorf("insert raw restore: %w", err)
+	}
+
+	return nil
+}
+
+// BreakRestores renames the restores table, so each later read of the
+// restores fails.
+func (s *rawTokenStore) BreakRestores(ctx context.Context) (err error) {
+	conn, err := openRawDB(s.path)
+	if err != nil {
+		return err
+	}
+
+	defer func() { err = errors.Join(err, conn.Close()) }()
+
+	if _, err = conn.ExecContext(ctx, `ALTER TABLE restores RENAME TO restores_broken`); err != nil {
+		return fmt.Errorf("rename restores: %w", err)
+	}
+
+	return nil
+}
+
+// HoldRestoreStart begins a transaction that writes the checking row of
+// restore id, as the start of a restore does, and keeps it open until commit
+// runs. The insert takes the write lock of the database.
+func (s *rawTokenStore) HoldRestoreStart(ctx context.Context, id string) (func() error, error) {
+	conn, err := openRawDB(s.path)
+	if err != nil {
+		return nil, err
+	}
+
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("begin: %w", err), conn.Close())
+	}
+
+	_, err = tx.ExecContext(
+		ctx,
+		`INSERT INTO restores (id, state, backup_id, started_at_ms) VALUES (?, 'checking', ?, ?)`,
+		id, "bkp-raw", rawRestoreStartMs,
+	)
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("insert held restore: %w", err), tx.Rollback(), conn.Close())
+	}
+
+	return func() error { return errors.Join(tx.Commit(), conn.Close()) }, nil
 }
 
 // TestSessionConformance runs the session store suite. Its entries carry the
@@ -473,6 +559,15 @@ func TestAuditChainConformance(t *testing.T) {
 
 		return audittest.ChainTestStore{
 			Store: &chainApprovalStore{Store: s, path: path},
+			FailLastInsert: func(t *testing.T) {
+				t.Helper()
+
+				execRawSQL(t, path, `CREATE TRIGGER fail_last BEFORE INSERT ON audit_entries
+WHEN NEW.request_id = 'last' AND EXISTS (
+    SELECT 1 FROM audit_entries WHERE namespace = NEW.namespace
+    AND sequence = NEW.sequence - 1 AND request_id = 'first')
+BEGIN SELECT RAISE(ABORT, 'last audit insert'); END;`)
+			},
 			TamperEntry: func(t *testing.T, ns namespace.Name, seq int64, field, value string) {
 				t.Helper()
 

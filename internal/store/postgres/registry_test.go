@@ -97,7 +97,30 @@ func registryKeyHarness(base string) registrytest.KeyFactory {
 		s := open(t, base)
 		h := newRegistryHarness(t, s)
 
-		return registrytest.KeyHarness{Store: s.RegistryKeys(), Namespace: h.Namespace, Entries: h.Entries}
+		return registrytest.KeyHarness{
+			Store: s.RegistryKeys(), Namespace: h.Namespace, Entries: h.Entries,
+			Rename: func(t *testing.T, name, newName namespace.Name) {
+				t.Helper()
+
+				err := s.ExecForTest(t.Context(),
+					`UPDATE namespaces SET name = $1 WHERE name = $2`, newName.String(), name.String())
+				if err != nil {
+					t.Fatalf("rename namespace %s: %v", name, err)
+				}
+			},
+			Purge: func(t *testing.T, name namespace.Name) {
+				t.Helper()
+
+				for _, q := range []string{
+					`DELETE FROM registry_keys WHERE namespace_id = (SELECT id FROM namespaces WHERE name = $1)`,
+					`DELETE FROM namespaces WHERE name = $1`,
+				} {
+					if err := s.ExecForTest(t.Context(), q, name.String()); err != nil {
+						t.Fatalf("purge namespace %s: %v", name, err)
+					}
+				}
+			},
+		}
 	}
 }
 

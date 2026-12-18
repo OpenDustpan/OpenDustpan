@@ -703,6 +703,33 @@ func TestServeSizeFlagDefaults(t *testing.T) {
 	}
 }
 
+// TestServeRefusesNegativePluginSpoolsPerPrincipal proves that serve and dev
+// refuse a negative --max-plugin-spools-per-principal. It fails when the check
+// is removed.
+func TestServeRefusesNegativePluginSpoolsPerPrincipal(t *testing.T) {
+	t.Parallel()
+
+	var f serveFlags
+
+	fs := newTestFlagSet(&f)
+	if err := fs.Parse([]string{"--max-plugin-spools-per-principal=-1"}); err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+
+	if err := f.check(); !errors.Is(err, errPluginSpools) {
+		t.Fatalf("serve check = %v, want errPluginSpools", err)
+	}
+
+	var d devFlags
+
+	d.listen, d.logLevel, d.logFormat = "127.0.0.1:0", f.logLevel, f.logFormat
+	d.pluginSpoolsPerPrincipal = f.maxPluginSpoolsPerPrincipal
+
+	if err := d.check(); !errors.Is(err, errPluginSpools) {
+		t.Fatalf("dev check = %v, want errPluginSpools", err)
+	}
+}
+
 // TestServeRefusesNegativePluginSpools proves the start check of serve and of
 // dev: a negative --max-plugin-spools is refused with the error that names the
 // setting, and 0 (the default) and a positive value pass. It fails when the

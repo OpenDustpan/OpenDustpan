@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 )
 
@@ -37,9 +38,20 @@ func (s *Store) checkTxMinimum(ctx context.Context, tx pgx.Tx) error {
 
 // checkSwap runs the checks that come before the first write of a swap, in the
 // swap transaction: the minimum binary version of the live schema, and then
-// the dev data rules over the whole staging area.
+// the housekeeping principals and dev data in the staging area.
 func (s *Store) checkSwap(ctx context.Context, tx pgx.Tx, staging string) error {
 	if err := s.checkSwapMinimum(ctx, tx); err != nil {
+		return err
+	}
+
+	// Defense in depth: a retry can use a schema that changed after the stage.
+	// Block writes to the staged principals from this read through the swap.
+	table := stagingTable(staging, backup.TablePrincipals)
+	if _, err := statementOf("LOCK TABLE "+table+" IN SHARE MODE").exec(ctx, tx); err != nil {
+		return fmt.Errorf("lock staged housekeeping principals: %w", backup.ErrExportRead)
+	}
+
+	if err := checkStagedHousekeepingPrincipals(ctx, tx, staging); err != nil {
 		return err
 	}
 

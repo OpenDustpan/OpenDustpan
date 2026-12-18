@@ -479,6 +479,38 @@ type decided struct {
 	kinds  []PhaseKind
 	gates  [][]Gate
 	bg     *BreakGlass
+	// starterID is the stable ID of the principal record of the starter, or
+	// empty when the starter has no record.
+	starterID string
+}
+
+// starterIDOf reads the stable ID of the principal record of the starter of a
+// start. A starter with no record, or a service with no principal reader,
+// gives an empty ID: the job then gets no job token, because the token path
+// resolves the starter by this ID only. A read error fails the start.
+func (s *service) starterIDOf(ctx context.Context, a Actor) (string, error) {
+	if s.principals == nil {
+		return "", nil
+	}
+
+	id, err := s.principals.IDOf(ctx, a.Principal.Subject)
+	if err != nil {
+		return "", fmt.Errorf("read the ID of the starter: %w", err)
+	}
+
+	return id, nil
+}
+
+// checkAllGates returns the first error of checkGates over the gates of each
+// phase.
+func checkAllGates(gates [][]Gate) error {
+	for i := range gates {
+		if err := checkGates(gates[i]); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 // create decides, builds the job and stores it.
@@ -524,18 +556,22 @@ func (s *service) create(
 
 	gates := PolicyGates(kinds, decision)
 
-	for i := range gates {
-		err = checkGates(gates[i])
-		if err != nil {
-			return Job{}, false, err
-		}
+	if gateErr := checkAllGates(gates); gateErr != nil {
+		return Job{}, false, gateErr
 	}
 
 	if confirm {
 		gates = WithConfirmations(kinds, gates)
 	}
 
-	j := s.newJob(a, &decided{source: source, req: req, spec: spec, kinds: kinds, gates: gates, bg: bg})
+	starterID, err := s.starterIDOf(ctx, a)
+	if err != nil {
+		return Job{}, false, err
+	}
+
+	j := s.newJob(a, &decided{
+		source: source, req: req, spec: spec, kinds: kinds, gates: gates, bg: bg, starterID: starterID,
+	})
 
 	e, err := s.entry(a, req, &j, decision.PolicyVersion)
 	if err != nil {
@@ -648,12 +684,32 @@ func editKeys(spec *Spec) []string {
 // gates.
 func (s *service) newJob(a Actor, c *decided) Job {
 	j := Job{
-		ID: s.newID(), NamespaceID: "", Spec: c.spec, State: StateQueued, Wait: WaitNone, Reason: "",
-		Phases: make([]Phase, len(c.kinds)), Current: 0, StartedBy: a.Principal.Subject, Source: c.source,
-		Agent: string(a.Agent), AgentMode: a.Mode, BreakGlass: c.bg, Trigger: copyTrigger(c.req.Trigger), Delivery: nil,
-		Closed:       nil,
-		Verification: VerificationNone, IdempotencyKey: scopedKey(a.Principal.Subject, c.req.IdempotencyKey),
-		RequestHash: requestHash(c.source, c.req), Version: 0, CreatedAt: time.Time{}, UpdatedAt: time.Time{},
+		ID:          s.newID(),
+		NamespaceID: "",
+		Spec:        c.spec,
+		State:       StateQueued,
+		Wait:        WaitNone,
+		Reason:      "",
+		Phases: make(
+			[]Phase,
+			len(c.kinds),
+		),
+		Current:        0,
+		StartedBy:      a.Principal.Subject,
+		StartedByID:    c.starterID,
+		Source:         c.source,
+		Agent:          string(a.Agent),
+		AgentMode:      a.Mode,
+		BreakGlass:     c.bg,
+		Trigger:        copyTrigger(c.req.Trigger),
+		Delivery:       nil,
+		Closed:         nil,
+		Verification:   VerificationNone,
+		IdempotencyKey: scopedKey(a.Principal.Subject, c.req.IdempotencyKey),
+		RequestHash:    requestHash(c.source, c.req),
+		Version:        0,
+		CreatedAt:      time.Time{},
+		UpdatedAt:      time.Time{},
 		StateChangedAt: time.Time{},
 	}
 

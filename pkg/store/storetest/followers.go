@@ -80,7 +80,9 @@ func testDeclaredFollowers(t *testing.T, store Store) {
 	checkStaleFollowerDelete(t, s, ns, a)
 	checkForeignDeleteFence(t, s, a.Ref, c.Ref)
 	tr.Source.ID = "missing"
-	put()
+	if putErr := s.Triggers().Put(ctx, tr, ns.Fence(), entry); !errors.Is(putErr, trigger.ErrUnitGone) {
+		t.Fatalf("missing source: put = %v, want ErrUnitGone", putErr)
+	}
 	upstream, err := s.Edges(ctx, []graph.Unit{follower}, graph.Upstream, now(), 1)
 	if err != nil || len(upstream) != 0 {
 		t.Fatalf("missing source: %v, %v", upstream, err)

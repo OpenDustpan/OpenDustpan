@@ -966,9 +966,9 @@ func (s *Store) IsActiveMemberOfAny(ctx context.Context, principalID string, gro
 	return count > 0, nil
 }
 
-// ListActiveGroupNamesOf implements principal.Store. It reads the principal
-// and the names in one transaction.
-func (s *Store) ListActiveGroupNamesOf(ctx context.Context, principalID string) ([]string, error) {
+// ListActiveGroupIDsOf implements principal.Store. It reads the principal
+// and the group IDs in one transaction.
+func (s *Store) ListActiveGroupIDsOf(ctx context.Context, principalID string) ([]string, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -984,9 +984,9 @@ func (s *Store) ListActiveGroupNamesOf(ctx context.Context, principalID string) 
 			return principal.ErrNotFound
 		}
 
-		out, err = q.ListActiveGroupNamesOfPrincipal(ctx, principalID)
+		out, err = q.ListActiveGroupIDsOfPrincipal(ctx, principalID)
 		if err != nil {
-			return fmt.Errorf("select active group names of principal: %w", err)
+			return fmt.Errorf("select active group IDs of principal: %w", err)
 		}
 
 		return nil

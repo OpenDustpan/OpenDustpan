@@ -303,6 +303,7 @@ CREATE TABLE inventory_deleted (
 
 CREATE TABLE access_tokens (
     id              TEXT    NOT NULL PRIMARY KEY,
+    ip_allowlist    TEXT    NOT NULL DEFAULT '',
     principal_id    TEXT    NOT NULL REFERENCES principals (id),
     name            TEXT    NOT NULL,
     kind            TEXT    NOT NULL,
@@ -1962,10 +1963,14 @@ CREATE TABLE gate_references (
 -- Sweep targets and sweeps. A target names a runner pool of its namespace and
 -- the account scopes that a sweep reads. A sweep is one run of a target, or one
 -- state check of the namespace. A target holds no time of its own: the audit
--- entry of each change holds the time. A sweep of a target that a person
--- deleted keeps the name of its target, because a sweep is history. Times are
--- Unix milliseconds, and a zero in ended_at_ms means that the sweep did not end.
+-- entry of each change holds the time. A target has a stable ID, and a sweep
+-- stores that ID in target_id, so a target that a person deletes and creates
+-- again with the same name takes over no sweep. A sweep keeps the name of its
+-- target as a label, and keeps both after the delete of the target, because a
+-- sweep is history; target_id is empty for a state check. Times are Unix
+-- milliseconds, and a zero in ended_at_ms means that the sweep did not end.
 CREATE TABLE unmanaged_targets (
+    id           TEXT    NOT NULL UNIQUE,
     namespace_id TEXT    NOT NULL REFERENCES namespaces (id),
     name         TEXT    NOT NULL,
     pool_id      TEXT    NOT NULL REFERENCES runner_pools (id),
@@ -1982,6 +1987,7 @@ CREATE TABLE unmanaged_scans (
     namespace_id  TEXT    NOT NULL REFERENCES namespaces (id),
     seq           INTEGER NOT NULL CHECK (seq >= 1),
     target        TEXT    NOT NULL,
+    target_id     TEXT    NOT NULL,
     kind          TEXT    NOT NULL CHECK (kind IN ('cloud', 'state')),
     status        TEXT    NOT NULL CHECK (status IN ('queued', 'dispatched', 'running', 'matching',
                                                      'succeeded', 'failed', 'canceled', 'expired')),
@@ -2253,7 +2259,7 @@ CREATE INDEX quota_reservation_keys_key ON quota_reservation_keys (namespace_id,
 
 CREATE INDEX quota_requests_window ON quota_requests (namespace_id, blueprint, kind, scope, at_ms);
 
-CREATE INDEX unmanaged_scans_target ON unmanaged_scans (namespace_id, target, seq DESC);
+CREATE INDEX unmanaged_scans_target ON unmanaged_scans (namespace_id, target_id, seq DESC);
 
 CREATE TRIGGER namespaces_id_insert BEFORE INSERT ON namespaces
 WHEN NEW.id NOT GLOB 'ns-?*'

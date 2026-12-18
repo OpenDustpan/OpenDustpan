@@ -71,10 +71,18 @@ type AccessStorePorts interface {
 	inventory.Reader
 	ipallow.Store
 	audit.ServerStore
+	audit.MultiAppender
 	principal.Store
 	accesstoken.Store
-	accesstoken.HostStore
+	hostRecoveryStorePorts
 	tempadmin.Store
+}
+
+// hostRecoveryStorePorts holds the ports of a host recovery: the write of the
+// recovery and the read of the running restores that refuse it.
+type hostRecoveryStorePorts interface {
+	accesstoken.HostStore
+	accesstoken.RunningRestoreReader
 }
 
 // LocalUserStorePorts holds the ports of the local users, their passwords and

@@ -67,6 +67,35 @@ One sweep repeats at most 64 rounds and at most 5 seconds. At the bound, the
 sweep fails closed. A sweep also fails when three rounds in a row leave the same
 processes, for example a process of another user that the launcher cannot end.
 
+## The sweep helper
+
+When the steps run as a separate step user, the launcher has no `CAP_KILL`, so
+it cannot end a process of that user. In each round, after its own kill, the
+launcher starts itself under the name `dustpan-sweep-helper` as the step user.
+The helper has one argument, `pid1` or `subreaper`, and no other list.
+
+- The helper starts from `/proc/self/exe` with an empty environment, its own
+  session and `SIGKILL` when the launcher ends. It never starts from a file that
+  a step can write.
+- Before any signal, the helper sets `no_new_privs`, sets the process not
+  dumpable, and refuses an environment or a session that is not its own.
+- In mode `pid1`, the helper calls `kill(-1)` only when its parent is process 1.
+  In mode `subreaper`, it refuses a parent that is process 1, signals each child
+  of the launcher through a pidfd, skips itself, and stops when its parent
+  changes.
+- The helper reads only `/proc`.
+- The launcher waits for the helper at most for the rest of the bound of the
+  sweep. It cannot signal the helper. A helper that does not end in time fails
+  the sweep with the reason `helper`. The goroutine of the wait can stay until
+  the helper ends. In mode `pid1`, the launcher ends then. In mode `subreaper`,
+  `SIGKILL` on the end of the launcher ends the helper.
+- The group kill of a step of a separate step user goes through the step child,
+  not through the sweep helper. Each wait for the step child, and the wait for
+  the step command after the kill, stops at 5 seconds. Then the step fails with
+  the reason `helper`.
+
+The new scan, not the exit code of the helper, proves the result.
+
 ## When a sweep fails
 
 The launcher writes a record, finishes the phase as failed, and starts no next
@@ -79,6 +108,7 @@ step. It ends with exit code 0, because the server has the outcome. In mode
 | `cap-rounds` | `step <name>: the process sweep stopped at its cap of 64 rounds` | A step forks without a stop. |
 | `cap-time` | `step <name>: the process sweep stopped at its cap of 5 seconds after <n> rounds` | The processes did not end in time. |
 | `proc` | `the process sweep cannot see every process of the step: <check>.` | See "The proof". |
+| `helper` | `the sweep helper did not end the processes of the step user: <error>.` | A sweep helper, or a step child, did not end in its bound of 5 seconds, ended with an error, or ended by a signal. See "The sweep helper". |
 | `subreaper` | `the launcher could not set the child subreaper flag: <error>.` | On Linux, the launcher is not process 1 and the `prctl` call fails, for example under a `seccomp` profile. The launcher refuses the first step. |
 
 On Linux, a failed subreaper call has no fallback mode. The launcher fails the

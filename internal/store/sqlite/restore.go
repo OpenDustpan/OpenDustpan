@@ -151,6 +151,20 @@ type swapPlan struct {
 	after func(ctx context.Context, tx *sql.Tx, kept backup.KeepAccessResult) error
 }
 
+// checkSwapLocked checks the live minimum and the whole staging area before
+// any write, including the access tables that a swap can discard.
+func (s *Store) checkSwapLocked(ctx context.Context, staged string) error {
+	if err := s.checkSwapMinimumLocked(ctx); err != nil {
+		return err
+	}
+
+	if err := checkSwapHousekeeping(ctx, staged); err != nil {
+		return err
+	}
+
+	return s.checkSwapDevLocked(ctx, staged)
+}
+
 // swapStaged fences the staged file of plan, copies the control tables of
 // the live database into it, and swaps it live with one file rename. With
 // plan.keepAccess it keeps the current rows of the access tables first. The
@@ -187,16 +201,7 @@ func (s *Store) swapStaged(ctx context.Context, plan swapPlan) (backup.KeepAcces
 		}
 	}
 
-	// A binary below the minimum of the live database must not swap in a
-	// file that it built.
-	if minErr := s.checkSwapMinimumLocked(ctx); minErr != nil {
-		return backup.KeepAccessResult{}, minErr
-	}
-
-	// The check covers the whole staging area, also the access tables that
-	// a swap that keeps them does not take, and runs before any write to the
-	// staged file.
-	if checkErr := s.checkSwapDevLocked(ctx, plan.staged); checkErr != nil {
+	if checkErr := s.checkSwapLocked(ctx, plan.staged); checkErr != nil {
 		return backup.KeepAccessResult{}, checkErr
 	}
 
@@ -235,12 +240,25 @@ func (s *Store) swapStaged(ctx context.Context, plan swapPlan) (backup.KeepAcces
 		return backup.KeepAccessResult{}, err
 	}
 
+	s.dropSwappedGuard(ctx, work)
+
 	if work != plan.staged {
 		// The copy is live now. The staged file has no more use.
 		removeSnapshot(plan.staged)
 	}
 
 	return backup.KeepAccessResult{ExpiredUpdateLeases: expired}, nil
+}
+
+// dropSwappedGuard removes the guard file of the staged file work after the
+// rename moved work to the live path: the guard file stays at the old name.
+// The swap succeeded, and a guard that stays costs one empty file, so a
+// failure is a warning and does not fail the restore.
+func (s *Store) dropSwappedGuard(ctx context.Context, work string) {
+	if err := removeFreeGuard(work); err != nil {
+		s.logger.LogAttrs(ctx, slog.LevelWarn, "remove the guard file of a swapped staging file",
+			slog.String("error", err.Error()))
+	}
 }
 
 // keepOnWorkCopy makes the file that one swap attempt changes, keeps the live

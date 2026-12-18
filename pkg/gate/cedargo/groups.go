@@ -18,7 +18,7 @@ type GroupDirections struct {
 	Remove bool
 }
 
-// LimitGroupDirections returns, for each group name that the text of an
+// LimitGroupDirections returns, for each group ID that the text of an
 // access limit names, the changes of its members that can lift the forbid.
 //
 // A forbid holds for a principal when its scope matches, each when clause is
@@ -52,7 +52,7 @@ func LimitGroupDirections(text string) (map[string]GroupDirections, error) {
 
 	p := policies[0]
 
-	directions := &groupDirections{byName: map[string]GroupDirections{}, gatePath: false}
+	directions := &groupDirections{byID: map[string]GroupDirections{}, gatePath: false}
 
 	// The scope of a policy is not a condition, so the walk below never
 	// sees it: read the scope of each of the three variables too.
@@ -74,10 +74,10 @@ func LimitGroupDirections(text string) (map[string]GroupDirections, error) {
 		}
 	}
 
-	return directions.byName, nil
+	return directions.byID, nil
 }
 
-// GateGroupDirections returns, for each group name that the condition or the
+// GateGroupDirections returns, for each group ID that the condition or the
 // unless of a gate names, the changes of its members that can lift the gate.
 //
 // A gate matches when its condition is true and its unless is false. So an
@@ -99,7 +99,7 @@ func LimitGroupDirections(text string) (map[string]GroupDirections, error) {
 //
 // It returns errPolicy for a clause that the engine refuses.
 func GateGroupDirections(condition, unless string) (map[string]GroupDirections, error) {
-	directions := &groupDirections{byName: map[string]GroupDirections{}, gatePath: true}
+	directions := &groupDirections{byID: map[string]GroupDirections{}, gatePath: true}
 
 	for _, clause := range []struct {
 		template string
@@ -120,7 +120,7 @@ func GateGroupDirections(condition, unless string) (map[string]GroupDirections, 
 		}
 	}
 
-	return directions.byName, nil
+	return directions.byID, nil
 }
 
 // polarity is the polarity of a node of a clause: a when clause starts
@@ -144,9 +144,9 @@ func (p polarity) flip() polarity {
 }
 
 // groupDirections collects the changes that can lift the forbid of one
-// policy for each group name that the policy names.
+// policy for each group ID that the policy names.
 type groupDirections struct {
-	byName map[string]GroupDirections
+	byID map[string]GroupDirections
 	// gatePath reports whether the directions are for a gate. The gate
 	// schema has no attribute of a group type, so a membership test of
 	// principal whose right side holds no group literal cannot name a group.
@@ -431,10 +431,10 @@ func (d *groupDirections) add(uid types.EntityUID, directions GroupDirections) {
 		return
 	}
 
-	current := d.byName[string(uid.ID)]
+	current := d.byID[string(uid.ID)]
 	current.Add = current.Add || directions.Add
 	current.Remove = current.Remove || directions.Remove
-	d.byName[string(uid.ID)] = current
+	d.byID[string(uid.ID)] = current
 }
 
 // isPrincipal reports whether n is the variable principal.

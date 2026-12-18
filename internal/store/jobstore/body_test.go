@@ -137,6 +137,7 @@ func fullJob(t *testing.T) job.Job {
 		CreatedAt:      at,
 		UpdatedAt:      at,
 		StateChangedAt: time.Time{},
+		StartedByID:    "prn-alice",
 	}
 }
 
@@ -329,6 +330,9 @@ func TestBodyRefusesDamagedEnumValues(t *testing.T) {
 		{"agent mode", `"agentMode":"direct"`, `"agentMode":"bogus"`, "bogus"},
 		{"verification", `"verification":"pending"`, `"verification":"bogus"`, "bogus"},
 		{"source", `"source":"schedule"`, `"source":""`, ""},
+		{"starter ID", `"startedByID":"prn-alice"`, `"startedByID":"alice"`, "alice"},
+		{"starter ID", `"startedByID":"prn-alice"`, `"startedByID":"prn-a b"`, "prn-a b"},
+		{"starter ID", `"startedByID":"prn-alice"`, `"startedByID":"prn-"`, "prn-"},
 	}
 
 	for _, tt := range tests {

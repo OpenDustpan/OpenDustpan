@@ -39,7 +39,6 @@ var componentOnly = map[string]string{
 	"public-url":                      ComponentAPI,
 	"issuer-base-url":                 ComponentAPI,
 	"ip-allowlists":                   ComponentAPI,
-	"ip-allowlists-include-bootstrap": ComponentAPI,
 	"git-host-allowed-ranges":         ComponentAPI,
 	"oidc-issuer":                     ComponentAPI,
 	"oidc-provider":                   ComponentAPI,
@@ -77,6 +76,7 @@ var componentOnly = map[string]string{
 	"max-state-bytes":                 ComponentAPI,
 	"max-body-bytes-in-flight":        ComponentAPI,
 	"max-plugin-spools":               ComponentAPI,
+	"max-plugin-spools-per-principal": ComponentAPI,
 }
 
 // UnreadFlags answers the names of the settings that a layer other than the

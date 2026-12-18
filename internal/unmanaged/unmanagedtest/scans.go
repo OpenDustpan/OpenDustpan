@@ -53,6 +53,9 @@ func scanCases() []suiteCase {
 		{"sweeps: one sweep of a target at a time", testScanBusy},
 		{"sweeps: concurrent starts of a target leave one sweep", testStartScanRace},
 		{"sweeps: a delete cancels the sweep that did not end", testDeleteTargetCancelsScan},
+		{"sweeps: a target made again with the same name takes over no sweep", testRecreatedTargetTakesNoScan},
+		{"sweeps: the delete of a target cancels only the sweeps of its ID", testDeleteTargetCancelsOnlyItsScans},
+		{"sweeps: a target made again is not busy with a sweep of the old one", testRecreatedTargetIsNotBusy},
 		{"sweeps: the state table holds", testScanTable},
 		{"sweeps: a page size outside the bound is refused", testScansPageSize},
 		{
@@ -81,6 +84,7 @@ func scanOf(ns namespace.Name, k unmanaged.ScanKind, target string) unmanaged.Sc
 			Records: 0, Managed: 0, Elsewhere: 0, NotInAnyUnit: 0, LeftBehind: 0, ManagedTwice: 0, Resolved: 0,
 			Rejected: 0, OutOfScope: 0,
 		},
+		TargetID: "",
 	}
 }
 
@@ -271,6 +275,173 @@ func testDeleteTargetCancelsScan(t *testing.T, h Harness) {
 	}
 }
 
+// testRecreatedTargetTakesNoScan proves that a sweep matches its target by the
+// stable ID: a target that a person deletes and creates again with the same name
+// is a new target. The sweep of the old target neither blocks a start nor shows
+// in the sweeps of the new target, and the old sweeps stay as history.
+func testRecreatedTargetTakesNoScan(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := h.Namespace(t, "acme")
+	e := auditOf("acme", "namespace:start-sweep")
+
+	must(t, "create target", h.Scans.CreateTarget(t.Context(), targetOf("acme", "aws"), f, e))
+
+	targets, err := h.Scans.Targets(t.Context(), "acme")
+	must(t, "targets", err)
+
+	if len(targets) != 1 || targets[0].ID == "" {
+		t.Fatalf("targets = %+v, want one target with a stable ID", targets)
+	}
+
+	oldID := targets[0].ID
+
+	old, err := h.Scans.StartScan(t.Context(), scanOf(f.Namespace, unmanaged.ScanCloud, "aws"), f, e)
+	must(t, "start the old sweep", err)
+
+	if old.TargetID != oldID {
+		t.Errorf("sweep target ID = %q, want %q", old.TargetID, oldID)
+	}
+
+	// A caller cannot choose the target ID of a sweep.
+	forged := scanOf(f.Namespace, unmanaged.ScanCloud, "aws")
+	forged.TargetID = "utg-forged"
+
+	_, err = h.Scans.StartScan(t.Context(), forged, f, e)
+	wantErr(t, "start with a forged target ID", err, unmanaged.ErrScanBusy)
+
+	must(t, "delete target", h.Scans.DeleteTarget(t.Context(), "acme", "aws", f, e))
+
+	// The sweeps of the deleted target stay as history under its name.
+	history, err := h.Scans.Scans(t.Context(), "acme", "aws", "", unmanaged.MaxPage)
+	must(t, "sweeps of the deleted target", err)
+
+	if len(history) != 1 || history[0].ID != old.ID {
+		t.Fatalf("sweeps of the deleted target = %+v, want the old sweep", history)
+	}
+
+	must(t, "create the target again", h.Scans.CreateTarget(t.Context(), targetOf("acme", "aws"), f, e))
+
+	targets, err = h.Scans.Targets(t.Context(), "acme")
+	must(t, "targets again", err)
+
+	if len(targets) != 1 || targets[0].ID == "" || targets[0].ID == oldID {
+		t.Fatalf("targets = %+v, want one target with a new stable ID", targets)
+	}
+
+	fresh, err := h.Scans.StartScan(t.Context(), scanOf(f.Namespace, unmanaged.ScanCloud, "aws"), f, e)
+	must(t, "start on the target made again", err)
+
+	if fresh.TargetID != targets[0].ID {
+		t.Errorf("sweep target ID = %q, want %q", fresh.TargetID, targets[0].ID)
+	}
+
+	got, err := h.Scans.Scans(t.Context(), "acme", "aws", "", unmanaged.MaxPage)
+	must(t, "sweeps of the target made again", err)
+
+	if len(got) != 1 || got[0].ID != fresh.ID {
+		t.Errorf("sweeps of the target made again = %+v, want only the new sweep", got)
+	}
+
+	checkUpdateKeepsID(t, h, f, e, fresh)
+	checkOldScanStaysCanceled(t, h, old, fresh)
+}
+
+// testDeleteTargetCancelsOnlyItsScans proves that the delete of a target
+// cancels the open sweeps of that target only: the open sweep of another
+// target of the namespace stays open.
+func testDeleteTargetCancelsOnlyItsScans(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := h.Namespace(t, "acme")
+	e := auditOf("acme", "namespace:start-sweep")
+
+	must(t, "create target aws", h.Scans.CreateTarget(t.Context(), targetOf("acme", "aws"), f, e))
+	must(t, "create target gcp", h.Scans.CreateTarget(t.Context(), targetOf("acme", "gcp"), f, e))
+
+	aws, err := h.Scans.StartScan(t.Context(), scanOf(f.Namespace, unmanaged.ScanCloud, "aws"), f, e)
+	must(t, "start the sweep of aws", err)
+
+	gcp, err := h.Scans.StartScan(t.Context(), scanOf(f.Namespace, unmanaged.ScanCloud, "gcp"), f, e)
+	must(t, "start the sweep of gcp", err)
+
+	must(t, "delete target aws", h.Scans.DeleteTarget(t.Context(), "acme", "aws", f, e))
+
+	wantScanStatus(t, h, "sweep of the deleted target", aws.ID, unmanaged.ScanCanceled)
+
+	gcpNow, err := h.Scans.Scan(t.Context(), "acme", gcp.ID)
+	must(t, "sweep of gcp", err)
+
+	if gcpNow.Status.Terminal() {
+		t.Errorf("sweep of gcp status = %q, want a sweep that did not end", gcpNow.Status)
+	}
+}
+
+// testRecreatedTargetIsNotBusy proves that the open sweep of a deleted target
+// does not block a sweep of a target that a person made again with the same
+// name. A sweep in the match keeps its status after the delete of its target,
+// so it is the sweep that stays open.
+func testRecreatedTargetIsNotBusy(t *testing.T, h Harness) {
+	t.Helper()
+
+	f := h.Namespace(t, "acme")
+	e := auditOf("acme", "namespace:start-sweep")
+	old := runningScan(t, h, f, "aws")
+
+	_, err := h.Scans.CompleteScan(t.Context(), completionOf(t, h, f.Namespace, old.ID, nil), f,
+		auditOf("acme", "namespace:complete-sweep"))
+	must(t, "complete the old sweep", err)
+
+	wantScanStatus(t, h, "old sweep in the match", old.ID, unmanaged.ScanMatching)
+
+	must(t, "delete target", h.Scans.DeleteTarget(t.Context(), "acme", "aws", f, e))
+
+	wantScanStatus(t, h, "old sweep after the delete", old.ID, unmanaged.ScanMatching)
+
+	must(t, "create the target again", h.Scans.CreateTarget(t.Context(), targetOf("acme", "aws"), f, e))
+
+	fresh, err := h.Scans.StartScan(t.Context(), scanOf(f.Namespace, unmanaged.ScanCloud, "aws"), f, e)
+	must(t, "start on the target made again", err)
+
+	if fresh.TargetID == old.TargetID {
+		t.Errorf("sweep target ID = %q, want the ID of the target made again", fresh.TargetID)
+	}
+}
+
+// checkUpdateKeepsID proves that an update keeps the stable ID of the target.
+func checkUpdateKeepsID(t *testing.T, h Harness, f namespace.Fence, e audit.Entry, fresh unmanaged.Scan) {
+	t.Helper()
+
+	must(t, "update", h.Scans.UpdateTarget(t.Context(), targetOf("acme", "aws"), f, e))
+
+	targets, err := h.Scans.Targets(t.Context(), "acme")
+	must(t, "targets after the update", err)
+
+	if len(targets) != 1 || targets[0].ID != fresh.TargetID {
+		t.Errorf("targets after the update = %+v, want the ID %q", targets, fresh.TargetID)
+	}
+}
+
+// checkOldScanStaysCanceled proves that the first delete canceled the old sweep
+// and that the sweep of the new target did not end.
+func checkOldScanStaysCanceled(t *testing.T, h Harness, old, fresh unmanaged.Scan) {
+	t.Helper()
+
+	oldNow, err := h.Scans.Scan(t.Context(), "acme", old.ID)
+	must(t, "old sweep", err)
+
+	if oldNow.Status != unmanaged.ScanCanceled {
+		t.Errorf("old sweep status = %q, want canceled by the first delete", oldNow.Status)
+	}
+
+	freshNow, err := h.Scans.Scan(t.Context(), "acme", fresh.ID)
+	must(t, "new sweep", err)
+
+	if freshNow.Status.Terminal() {
+		t.Errorf("new sweep status = %q, want a sweep that did not end", freshNow.Status)
+	}
+}
+
 func testScanBusy(t *testing.T, h Harness) {
 	t.Helper()
 
@@ -303,6 +474,7 @@ func testScanBusy(t *testing.T, h Harness) {
 				Rejected:     0,
 				OutOfScope:   0,
 			},
+			TargetID: "",
 		},
 		f,
 		e,
@@ -337,6 +509,7 @@ func testScanBusy(t *testing.T, h Harness) {
 				Rejected:     0,
 				OutOfScope:   0,
 			},
+			TargetID: "",
 		},
 		f,
 		e,
@@ -367,6 +540,7 @@ func testScanBusy(t *testing.T, h Harness) {
 				Rejected:     0,
 				OutOfScope:   0,
 			},
+			TargetID: "",
 		},
 		f,
 		e,
@@ -410,6 +584,7 @@ func testScanBusy(t *testing.T, h Harness) {
 				Rejected:     0,
 				OutOfScope:   0,
 			},
+			TargetID: "",
 		},
 		f,
 		e,
@@ -500,6 +675,7 @@ func testScanTable(t *testing.T, h Harness) {
 				Rejected:     0,
 				OutOfScope:   0,
 			},
+			TargetID: "",
 		},
 		f,
 		e,
@@ -1744,6 +1920,46 @@ func testCompleteScanLostClaim(t *testing.T, h Harness) {
 	if key != "" {
 		t.Errorf("report key after a lost claim = %q, want empty", key)
 	}
+
+	// This case goes last: its claim ends in the store, and the next claim
+	// of the suite would take that operation over.
+	testCompleteScanStoredLeaseEnded(t, h, f)
+}
+
+// testCompleteScanStoredLeaseEnded proves that the stored lease holds the
+// claim: a claim whose stored lease ended is lost, also when the caller
+// presents a copy with a fresh expiry. The sweep stays running.
+func testCompleteScanStoredLeaseEnded(t *testing.T, h Harness, f namespace.Fence) {
+	t.Helper()
+
+	if h.ClaimScanFor == nil {
+		t.Fatal("the harness has no ClaimScanFor: the check of the stored lease would not run")
+	}
+
+	const lease = 100 * time.Millisecond
+
+	s := runningScan(t, h, f, "stale-stored-lease")
+	claim := h.ClaimScanFor(t, f.Namespace, s.ID, lease)
+
+	select {
+	case <-time.After(3 * lease):
+	case <-t.Context().Done():
+		t.Fatal("the test ended while it waited for the lease to end")
+	}
+
+	// The claim of this sweep is the one that ClaimScanFor made, so the
+	// completion is built here and not through completionOf, which claims again.
+	claim.ExpiresAt = time.Now().Add(time.Hour)
+
+	c := unmanaged.ScanCompletion{
+		Namespace: f.Namespace, ID: s.ID, Claim: claim, Event: unmanaged.ScanEventUploaded,
+		ReportKey: unmanaged.SweepReportPrefix(f.Namespace.String(), s.ID) + "attempt-1",
+		Update:    unmanaged.ScanUpdate{Scopes: nil, Counts: nil, Reason: ""},
+	}
+
+	_, err := h.Scans.CompleteScan(t.Context(), c, f, auditOf("acme", "namespace:complete-sweep"))
+	wantErr(t, "fresh copy of an ended stored lease", err, durable.ErrClaimLost)
+	wantScanStatus(t, h, "fresh copy of an ended stored lease", s.ID, unmanaged.ScanRunning)
 }
 
 // completeWith runs one completion of the sweep id with change and returns its

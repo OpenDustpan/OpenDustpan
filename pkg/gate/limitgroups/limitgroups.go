@@ -37,12 +37,12 @@ func New(store gate.Store, groups Directory) *Reader {
 	return &Reader{store: store, groups: groups}
 }
 
-// LimitLiftedBy implements access.LimitGroups. The schema names a group in a
-// policy by its name, so the reader compares the name of the group. A rename
-// removes the members of the group from its old name and adds them to the
-// name newName, so an object that names either name can lift. It reports
-// false and nil for a group that does not exist, and for a change that no
-// access limit, gate or approval rule of any scope can lift.
+// LimitLiftedBy implements access.LimitGroups. A policy names a group by its
+// stable ID, so the reader compares the ID of the group. A rename changes the
+// name of the group, a label, and no membership, so it lifts nothing and the
+// reader ignores the new name. It reports false and nil for a group that does
+// not exist, and for a change that no access limit, gate or approval rule of
+// any scope can lift.
 //
 // It reads every gate, whatever its decision point, mode or state: each gate
 // restricts its members at its own point, so a change that can lift any gate
@@ -55,9 +55,9 @@ func New(store gate.Store, groups Directory) *Reader {
 // names no group in a membership test of principal. A caller refuses the
 // change then.
 func (r *Reader) LimitLiftedBy(
-	ctx context.Context, groupID, newName string, change principal.GroupChange,
+	ctx context.Context, groupID, _ string, change principal.GroupChange,
 ) (access.LimitRef, bool, error) {
-	group, err := r.groups.GetGroup(ctx, groupID)
+	_, err := r.groups.GetGroup(ctx, groupID)
 	if errors.Is(err, principal.ErrNotFound) {
 		return access.LimitRef{ID: "", Scope: "", Kind: ""}, false, nil
 	}
@@ -66,12 +66,18 @@ func (r *Reader) LimitLiftedBy(
 		return access.LimitRef{ID: "", Scope: "", Kind: ""}, false, fmt.Errorf("read the group %q: %w", groupID, err)
 	}
 
-	ref, lifted, err := r.accessLimitLiftedBy(ctx, group.Name, newName, change)
+	// A rename moves no member and no policy names the label, so no object
+	// can lift for it.
+	if change == principal.GroupChangeRename {
+		return access.LimitRef{ID: "", Scope: "", Kind: ""}, false, nil
+	}
+
+	ref, lifted, err := r.accessLimitLiftedBy(ctx, groupID, change)
 	if err != nil || lifted {
 		return ref, lifted, err
 	}
 
-	ref, lifted, err = r.gateLiftedBy(ctx, group.Name, newName, change)
+	ref, lifted, err = r.gateLiftedBy(ctx, groupID, change)
 	if err != nil || lifted {
 		return ref, lifted, err
 	}
@@ -83,10 +89,10 @@ func (r *Reader) LimitLiftedBy(
 	return r.ruleLiftedBy(ctx, groupID)
 }
 
-// accessLimitLiftedBy returns the access limit that the change can lift for a
-// group with the name name.
+// accessLimitLiftedBy returns the access limit that the change can lift for the
+// group with the ID groupID.
 func (r *Reader) accessLimitLiftedBy(
-	ctx context.Context, name, newName string, change principal.GroupChange,
+	ctx context.Context, groupID string, change principal.GroupChange,
 ) (access.LimitRef, bool, error) {
 	limits, err := r.store.AccessLimits().ListEveryScope(ctx)
 	if err != nil {
@@ -101,7 +107,7 @@ func (r *Reader) accessLimitLiftedBy(
 			)
 		}
 
-		if !liftsNames(directions, name, newName, change) {
+		if !lifts(directions[groupID], change) {
 			continue
 		}
 
@@ -113,10 +119,10 @@ func (r *Reader) accessLimitLiftedBy(
 	return access.LimitRef{ID: "", Scope: "", Kind: ""}, false, nil
 }
 
-// gateLiftedBy returns the gate that the change can lift for a group with the
-// name name.
+// gateLiftedBy returns the gate that the change can lift for the group with the
+// ID groupID.
 func (r *Reader) gateLiftedBy(
-	ctx context.Context, name, newName string, change principal.GroupChange,
+	ctx context.Context, groupID string, change principal.GroupChange,
 ) (access.LimitRef, bool, error) {
 	gates, err := r.store.Gates().ListEveryScope(ctx)
 	if err != nil {
@@ -131,7 +137,7 @@ func (r *Reader) gateLiftedBy(
 			)
 		}
 
-		if !liftsNames(directions, name, newName, change) {
+		if !lifts(directions[groupID], change) {
 			continue
 		}
 
@@ -164,21 +170,6 @@ func (r *Reader) ruleLiftedBy(ctx context.Context, groupID string) (access.Limit
 	return access.LimitRef{ID: "", Scope: "", Kind: ""}, false, nil
 }
 
-// liftsNames reports whether change can lift the access limit or gate that
-// directions names for the group that is named name. A rename removes the
-// members from the old name and adds them to newName, so it can lift an
-// object that names either name.
-func liftsNames(
-	directions map[string]cedargo.GroupDirections, name, newName string, change principal.GroupChange,
-) bool {
-	if change == principal.GroupChangeRename {
-		return lifts(directions[name], principal.GroupChangeRemoveMember) ||
-			lifts(directions[newName], principal.GroupChangeAddMember)
-	}
-
-	return lifts(directions[name], change)
-}
-
 // lifts reports whether the change can lift the access limit or gate that
 // directions names for one group. The delete of a group removes all its
 // members, so it counts as a remove. The zero directions are of a group that
@@ -190,10 +181,10 @@ func lifts(directions cedargo.GroupDirections, change principal.GroupChange) boo
 	case principal.GroupChangeRemoveMember, principal.GroupChangeDelete:
 		return directions.Remove
 	case principal.GroupChangeRename:
-		// A rename removes the members from the name and adds them to
-		// another, so either direction can lift the forbid.
-		return lifts(directions, principal.GroupChangeRemoveMember) ||
-			lifts(directions, principal.GroupChangeAddMember)
+		// A rename moves no member, so it lifts nothing. LimitLiftedBy answers
+		// it before this function; this case stays so that a new caller does
+		// not read a rename as an unknown change.
+		return false
 	default:
 		// Defense in depth: the service passes one of the four changes.
 		// An unknown change counts as one that can lift a limit that names

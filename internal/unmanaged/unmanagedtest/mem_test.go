@@ -609,6 +609,7 @@ func (m *mem) CreateTarget(_ context.Context, t unmanaged.Target, fence namespac
 		m.targets[t.Namespace] = map[string]unmanaged.Target{}
 	}
 
+	t.ID = m.id("utg")
 	m.targets[t.Namespace][t.Name] = t
 	m.audited = append(m.audited, e)
 
@@ -635,7 +636,8 @@ func (m *mem) UpdateTarget(_ context.Context, t unmanaged.Target, fence namespac
 		return err
 	}
 
-	if _, ok := m.targets[t.Namespace][t.Name]; !ok {
+	old, ok := m.targets[t.Namespace][t.Name]
+	if !ok {
 		return unmanaged.ErrNotFound
 	}
 
@@ -643,6 +645,7 @@ func (m *mem) UpdateTarget(_ context.Context, t unmanaged.Target, fence namespac
 		return fmt.Errorf("%w: the pool is not a sweep pool of the namespace", unmanaged.ErrInvalidTarget)
 	}
 
+	t.ID = old.ID
 	m.targets[t.Namespace][t.Name] = t
 	m.audited = append(m.audited, e)
 
@@ -678,14 +681,15 @@ func (m *mem) DeleteTarget(
 		return err
 	}
 
-	if _, ok := m.targets[ns][name]; !ok {
+	gone, ok := m.targets[ns][name]
+	if !ok {
 		return unmanaged.ErrNotFound
 	}
 
 	delete(m.targets[ns], name)
 
 	for _, s := range m.scans[ns] {
-		if s.Target == name && !s.Status.Terminal() {
+		if s.TargetID == gone.ID && !s.Status.Terminal() {
 			if to, err := unmanaged.NextScan(s.Kind, s.Status, unmanaged.ScanEventCancel); err == nil {
 				s.Status = to
 			}
@@ -739,6 +743,8 @@ func (m *mem) StartScan(
 		return unmanaged.Scan{}, err
 	}
 
+	s.TargetID = ""
+
 	if s.Kind == unmanaged.ScanCloud {
 		t, ok := m.targets[s.Namespace][s.Target]
 		if !ok {
@@ -750,10 +756,12 @@ func (m *mem) StartScan(
 			return unmanaged.Scan{}, fmt.Errorf("%w: the pool is not a sweep pool of the namespace",
 				unmanaged.ErrInvalidTarget)
 		}
+
+		s.TargetID = t.ID
 	}
 
 	for _, x := range m.scans[s.Namespace] {
-		if x.Target == s.Target && x.Kind == s.Kind && !x.Status.Terminal() {
+		if x.TargetID == s.TargetID && x.Kind == s.Kind && !x.Status.Terminal() {
 			return unmanaged.Scan{}, unmanaged.ErrScanBusy
 		}
 	}
@@ -863,7 +871,7 @@ func (m *mem) Scans(_ context.Context, ns namespace.Name, target, after string, 
 			continue
 		}
 
-		if target == "" || s.Target == target {
+		if target == "" || m.matchesTarget(ns, s, target) {
 			out = append(out, *s)
 		}
 
@@ -1007,8 +1015,9 @@ func (m *mem) CompleteScan(
 		return unmanaged.Scan{}, durable.ErrClaimLost
 	}
 
-	// A claim that expired, or that has no expiry, is lost.
-	if !c.Claim.ExpiresAt.After(m.clock()) {
+	// A claim that expired, or that has no expiry, is lost. The stored lease
+	// holds the claim: a fresh copy of a lease that ended is lost too.
+	if m.scanClaimExpired(ck, c.Claim) {
 		return unmanaged.Scan{}, durable.ErrClaimLost
 	}
 
@@ -1055,6 +1064,12 @@ func (m *mem) liveScanClaim(ck string, got durable.Claim) bool {
 	// Authorization at the point of use: the claim must name the operation of
 	// this sweep, not another operation that happens to hold the same token.
 	return got.Operation == claim.Operation
+}
+
+// scanClaimExpired reports whether the claim got, or the stored claim ck, has
+// no expiry after the clock.
+func (m *mem) scanClaimExpired(ck string, got durable.Claim) bool {
+	return !got.ExpiresAt.After(m.clock()) || !m.scanClaims[ck].ExpiresAt.After(m.clock())
 }
 
 // applyScanUpdate writes the parts of u that are set to s.
@@ -1314,6 +1329,22 @@ func (m *mem) extendClaim(_ *testing.T, c durable.Claim) error {
 	return durable.ErrClaimLost
 }
 
+// claimScan claims the sweep id of ns with the lease.
+func (m *mem) claimScan(ns namespace.Name, id string, lease time.Duration) durable.Claim {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	c := durable.Claim{
+		Operation: durable.ID(id), Owner: "runner-1", Token: int64(m.next + 1),
+		ExpiresAt: m.clock().Add(lease),
+	}
+	m.next++
+	m.scanClaims[scanClaimKey(ns, id)] = c
+	m.opStates[c.Operation] = durable.StateRunning
+
+	return c
+}
+
 func TestMem(t *testing.T) {
 	t.Parallel()
 
@@ -1342,17 +1373,10 @@ func TestMem(t *testing.T) {
 				return namespace.Fence{Namespace: ns, FailoverVersion: 1}
 			},
 			ClaimScan: func(_ *testing.T, ns namespace.Name, id string) durable.Claim {
-				m.mu.Lock()
-				defer m.mu.Unlock()
-				c := durable.Claim{
-					Operation: durable.ID(id), Owner: "runner-1", Token: int64(m.next + 1),
-					ExpiresAt: m.clock().Add(time.Hour),
-				}
-				m.next++
-				m.scanClaims[scanClaimKey(ns, id)] = c
-				m.opStates[c.Operation] = durable.StateRunning
-
-				return c
+				return m.claimScan(ns, id, time.Hour)
+			},
+			ClaimScanFor: func(_ *testing.T, ns namespace.Name, id string, lease time.Duration) durable.Claim {
+				return m.claimScan(ns, id, lease)
 			},
 			PurgeNamespace: func(_ *testing.T, name string) {
 				m.mu.Lock()
@@ -1411,4 +1435,25 @@ func TestMem(t *testing.T) {
 			},
 		}
 	})
+}
+
+// matchesTarget reports whether the sweep s is a sweep of the target name: the
+// sweeps of the live target of that name, or, when no live target has the name,
+// the sweeps of the deleted targets that had it.
+func (m *mem) matchesTarget(ns namespace.Name, s *unmanaged.Scan, name string) bool {
+	if live, ok := m.targets[ns][name]; ok {
+		return s.TargetID == live.ID
+	}
+
+	if s.Target != name {
+		return false
+	}
+
+	for name := range m.targets[ns] {
+		if m.targets[ns][name].ID == s.TargetID {
+			return false
+		}
+	}
+
+	return true
 }

@@ -243,7 +243,7 @@ func (f *fakePrincipalReads) GetPrincipalBySubject(
 	return f.record, nil
 }
 
-func (f *fakePrincipalReads) ListActiveGroupNamesOf(
+func (f *fakePrincipalReads) ListActiveGroupIDsOf(
 	_ context.Context, principalID string,
 ) ([]string, error) {
 	f.calls++
@@ -359,6 +359,29 @@ func TestSubjectRefusesAgentKind(t *testing.T) {
 					s, err, reads.calls, identity.ErrDenied)
 			}
 		})
+	}
+}
+
+// TestSubjectRefusesARecordlessSubjectWithAPrincipalID proves that a
+// principal with no record whose subject has the form of a principal ID is
+// denied. The policy names it by its subject, so it could meet a limit or an
+// exemption that names the principal with that ID.
+func TestSubjectRefusesARecordlessSubjectWithAPrincipalID(t *testing.T) {
+	t.Parallel()
+
+	reads := &fakePrincipalReads{
+		record: principal.Principal{
+			CreatedAt: time.Time{}, UpdatedAt: time.Time{}, DisabledAt: time.Time{}, ID: "", Subject: "",
+			DisplayName: "", Kind: "", Source: "", Namespace: "", GroupCount: 0, BreakGlass: false,
+		},
+		recordErr: principal.ErrNotFound, groups: nil, groupsErr: nil, calls: 0,
+	}
+
+	s, err := principalSubjects{principals: reads}.Subject(
+		t.Context(), gatePrincipal(principal.IDPrefix+"alice", "", identity.CredentialAccessToken),
+	)
+	if !errors.Is(err, identity.ErrDenied) {
+		t.Fatalf("Subject() = %+v, %v, want %v", s, err, identity.ErrDenied)
 	}
 }
 
@@ -497,7 +520,7 @@ func TestPrincipalSubjectsResolveTheRecordGroupsAndAuthentication(t *testing.T) 
 			})
 
 			if reads.calls != tc.wantGroupsRead {
-				t.Fatalf("ListActiveGroupNamesOf() calls = %d, want %d", reads.calls, tc.wantGroupsRead)
+				t.Fatalf("ListActiveGroupIDsOf() calls = %d, want %d", reads.calls, tc.wantGroupsRead)
 			}
 		})
 	}
@@ -513,7 +536,7 @@ func checkSubjectError(t *testing.T, err, want error, calls, wantCalls int) {
 	}
 
 	if calls != wantCalls {
-		t.Fatalf("ListActiveGroupNamesOf() calls = %d, want %d", calls, wantCalls)
+		t.Fatalf("ListActiveGroupIDsOf() calls = %d, want %d", calls, wantCalls)
 	}
 }
 
@@ -529,7 +552,7 @@ type subjectWant struct {
 func checkSubject(t *testing.T, s gate.Subject, want subjectWant) {
 	t.Helper()
 
-	if s.ID != want.id || !slices.Equal(s.Groups, want.groups) || !s.AuthAt.Equal(want.authAt) ||
+	if s.ID != want.id || !slices.Equal(s.GroupIDs, want.groups) || !s.AuthAt.Equal(want.authAt) ||
 		s.BreakGlassAccount != want.breakGlass {
 		t.Fatalf("Subject() = %+v, want ID %q, groups %v, auth at %v and break-glass %v",
 			s, want.id, want.groups, want.authAt, want.breakGlass)

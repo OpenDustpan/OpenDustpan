@@ -83,6 +83,7 @@ var devSettings = []*Setting{
 	DevByFlagFromServe("max-state-bytes"),
 	DevByFlagFromServe("max-body-bytes-in-flight"),
 	DevByFlagFromServe("max-plugin-spools"),
+	DevByFlagFromServe("max-plugin-spools-per-principal"),
 	DevByFlagFromServe("blob-cache-bytes"),
 }
 

@@ -576,7 +576,7 @@ func testMemberAddLiftingLimitNeedsSiteAdministrator(t *testing.T, d *delegation
 				Scope: gate.NamespaceScope("acme"), ID: gate.ID(tc.limit), Version: 0,
 				Policy: fmt.Sprintf(
 					`forbid (principal, action, resource) unless { principal in OpenDustpan::Group::%q };`,
-					tc.group,
+					group.ID,
 				),
 			})
 

@@ -62,6 +62,7 @@ func matchingScan(
 			Rejected:     0,
 			OutOfScope:   0,
 		},
+		TargetID: "",
 	}
 
 	if k == unmanaged.ScanCloud {
@@ -114,6 +115,7 @@ func targetOf(ns, name string) unmanaged.Target {
 		},
 		Command: []string{"inventory-sweep"}, Every: 24 * time.Hour, Enabled: true,
 		Timeout: 0,
+		ID:      "",
 	}
 }
 
@@ -512,6 +514,7 @@ func testResolveUnseen(t *testing.T, h Harness) {
 			Rejected:     0,
 			OutOfScope:   0,
 		},
+		TargetID: "",
 	}
 	second, err = h.Scans.StartScan(t.Context(), second, f, auditOf("acme", "namespace:start-sweep"))
 	must(t, "start second", err)

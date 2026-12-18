@@ -1,3 +1,4 @@
+restore.already-running restore:identifier
 restore.blobs-missing
 restore.ended restore:identifier
 restore.live-blobs-damaged

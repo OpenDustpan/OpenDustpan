@@ -464,7 +464,8 @@ type Job struct {
 	Wait WaitReason
 	// Reason tells why a terminal job ended, for example the reason of a
 	// failure. A job that stays queued keeps the reason of its last replan,
-	// which names the state versions that made its plan stale.
+	// which names the state versions that made its plan stale. A recheck
+	// that adds an approval wait records ReasonApprovalDefault.
 	Reason string
 	// Phases are the phases of the job, in order. Executor.Phases fixes
 	// them at start.
@@ -475,6 +476,12 @@ type Job struct {
 	// StartedBy is the subject of the principal that started the job. A
 	// user who starts a job through an agent is the starter.
 	StartedBy string
+	// StartedByID is the stable ID of the principal record of the starter. A
+	// person can delete a principal and make a new one with the same subject,
+	// so the job names its starter by this ID, never by the subject alone.
+	// The service sets it at the start. It is empty when the starter has no
+	// principal record, and a job with no starter ID gets no job token.
+	StartedByID string
 	// Source tells where the start came from. Service.Start always sets it.
 	Source SourceKind
 	// Agent names the agent that started the job for StartedBy, or is

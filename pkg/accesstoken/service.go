@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/tempadmin"
 )
@@ -514,6 +515,12 @@ func (s *Service) Rotate(
 		return Rotation{}, Secret{}, err
 	}
 
+	// The new token keeps the IP allowlist of the old token, so a rotation
+	// never removes a restriction. Defense in depth: the store copies the
+	// list of the old row in its own transaction too; this copy stays so
+	// that the answer shows the list without a read after the write.
+	n.token = n.token.WithIPAllowlist(old.IPAllowlist())
+
 	r := Replacement{OldEndsAt: oldEndsAt, OldID: id, Next: n.token, Digest: n.digest}
 	entry := change(e, at, TokenRef(old.PrincipalID, id))
 	check := s.issueCheck(ctx, caller, in.Scope, n.token)
@@ -706,7 +713,7 @@ func (s *Service) AuthenticateToken(ctx context.Context, raw string) (identity.P
 		return identity.Principal{}, fmt.Errorf("authenticate access token: %w", err)
 	}
 
-	if !m.Digest.Equal(digest) {
+	if !m.matchesCredential(digest) {
 		return identity.Principal{}, refuse(ReasonUnknown, "", nil)
 	}
 
@@ -743,19 +750,7 @@ func (s *Service) AuthenticateToken(ctx context.Context, raw string) (identity.P
 		return identity.Principal{}, err
 	}
 
-	s.touch(ctx, m.Token, now)
-
-	return identity.Principal{
-		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{},
-		Subject:        m.Owner.Subject,
-		DisplayName:    m.Owner.DisplayName,
-		Admin:          false,
-		TokenID:        m.Token.ID,
-		TokenExpiresAt: m.Token.ExpiresAt,
-		Kind:           identity.Kind(m.Owner.Kind),
-		Credential:     credential,
-		JobID:          "",
-	}, nil
+	return s.admitToken(ctx, m, credential, now)
 }
 
 // credentialOf returns the credential of a token of the kind k: a token of a
@@ -850,6 +845,33 @@ func (s *Service) tempAdminExempt(ctx context.Context, subject string, now time.
 	}
 
 	return rec.ActiveAt(now), nil
+}
+
+// admitToken checks the list from this digest lookup after all credential
+// checks. A refusal must not update the last use of the token.
+func (s *Service) admitToken(
+	ctx context.Context,
+	m Match,
+	credential identity.Credential,
+	now time.Time,
+) (identity.Principal, error) {
+	if err := checkTokenAddress(ctx, m.Token); err != nil {
+		return identity.Principal{}, err
+	}
+
+	s.touch(ctx, m.Token, now)
+
+	return identity.Principal{
+		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{},
+		Subject:        m.Owner.Subject,
+		DisplayName:    m.Owner.DisplayName,
+		Admin:          false,
+		TokenID:        m.Token.ID,
+		TokenExpiresAt: m.Token.ExpiresAt,
+		Kind:           identity.Kind(m.Owner.Kind),
+		Credential:     credential,
+		JobID:          "",
+	}, nil
 }
 
 // touch records the use of t at now, at most once for each touchEvery. A
@@ -1072,6 +1094,7 @@ func (s *Service) newToken(ctx context.Context, spec tokenSpec) (issued, error) 
 	}
 
 	t := Token{
+		ipAllowlist: ipallow.List{},
 		CreatedAt:   spec.at,
 		ExpiresAt:   spec.expiresAt,
 		LastUsedAt:  time.Time{},

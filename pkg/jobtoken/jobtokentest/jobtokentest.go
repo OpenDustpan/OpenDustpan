@@ -149,7 +149,7 @@ const (
 	// oneMillisecond is one millisecond.
 	oneMillisecond = time.Millisecond
 	// caseCount is the number of cases of the suite.
-	caseCount = 62
+	caseCount = 63
 )
 
 // issueTime returns the time of the cases.

@@ -87,3 +87,29 @@ func checkLimitDenial(t *testing.T, got []audit.Entry, answer limitAnswer, metho
 		t.Fatalf("want one denied save with reason %q, got %+v", reason, got)
 	}
 }
+
+// TestSaveOfAGoneSourceIsADeniedRefusal checks a save that the store refuses
+// because a delete removed the source after the manager found it. The answer
+// is a 403 that names no unit and no driver text, and the refusal writes one
+// denied entry.
+func TestSaveOfAGoneSourceIsADeniedRefusal(t *testing.T) {
+	t.Parallel()
+
+	store := &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil}
+	r := newRigGuarded(t, newAuthorizer(holdsAll()...), slog.New(slog.DiscardHandler), nil,
+		guardOptions{records: store, limiter: writingLimiter()})
+	r.store.mu.Lock()
+	r.store.putErr = fmt.Errorf("put trigger: the source: %w", trigger.ErrUnitGone)
+	r.store.mu.Unlock()
+
+	code, body, _ := do(t, r, http.MethodPost, basePath, `{"kind":"follows","source":{"id":"`+appID+`"}}`)
+	if code != http.StatusForbidden || strings.Contains(body, appID) || strings.Contains(body, "unit not found") {
+		t.Fatalf("status = %d %s, want 403 that names no unit", code, body)
+	}
+
+	got := store.denied()
+	if len(got) != 1 || got[0].Outcome != audit.OutcomeDenied || got[0].Namespace != "acme" ||
+		got[0].Action != string(trigger.SettingsAction) {
+		t.Fatalf("want one denied save, got %+v", got)
+	}
+}
