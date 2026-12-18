@@ -36,6 +36,8 @@ func claimerCases() []suiteCase {
 		{"claimer: an unknown release reason is refused and releases nothing", testReleaseUnknownReason},
 		{"claimer: a give-back does not count a refusal", testReleaseGiveBackCountsNothing},
 		{"claimer: the third refusal fails the phase", testReleaseRefusalBound},
+		{"claimer: a refusal during a cancel keeps the cancel", testReleaseRefusalCancel},
+		{"store: a refusal on an event that is not a release or a failure is refused", testRefusalOnOtherEvent},
 		{"claimer: finish moves the job by the state machine", testFinish},
 		{"claimer: finish by a claim that is not live is ErrClaimLost", testFinishLost},
 		{"claimer: finish during a cancel never hides a failure", testFinishCancel},
