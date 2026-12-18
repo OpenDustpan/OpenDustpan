@@ -291,6 +291,15 @@ func newReachPrincipalHandlerWith(
 ) testHandler {
 	t.Helper()
 
+	return principalHandlerWithPolicy(t, principals, entries, reach, opts, selectiveAuthorizer{deny: map[identity.Action]bool{}})
+}
+
+func principalHandlerWithPolicy(
+	t *testing.T, principals *principal.Service, entries audit.ServerStore, reach access.ReachConfig,
+	opts principalHandlerOptions, authz identity.Authorizer,
+) testHandler {
+	t.Helper()
+
 	if entries == nil {
 		entries = newTestAudit()
 	}
@@ -327,7 +336,7 @@ func newReachPrincipalHandlerWith(
 		Now:                opts.now,
 		TempAdmins:         opts.tempAdmins,
 		Authenticator:      opts.authenticator,
-		Authorizer:         selectiveAuthorizer{deny: map[identity.Action]bool{}},
+		Authorizer:         authz,
 		Logger:             opts.logger,
 		Namespaces:         newTestNamespaces(t),
 		Backups:            nil,

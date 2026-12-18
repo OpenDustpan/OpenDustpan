@@ -11,6 +11,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/tempadmin"
 )
@@ -492,5 +493,57 @@ func testRestoreKeepsBreakGlassOfScopeAtTempAdminExpiry(t *testing.T, s Revocati
 		kept.Object != tempadmin.Ref(a) {
 		t.Fatalf("entry of the expiry that kept the account = outcome %q, reason %q, object %q; want denied, %q, %q",
 			kept.Outcome, kept.Reason, kept.Object, maintenance.ReasonNoWorkingBreakGlass, tempadmin.Ref(a))
+	}
+}
+
+// testBreakGlassSweepNotice exercises the scheduled expiry and its retry.
+// The second account keeps the expiry above the last enabled account.
+func testBreakGlassSweepNotice(t *testing.T, s RevocationStore) {
+	t.Helper()
+	out, ok := s.(interface {
+		DisableNotices(*testing.T) []notify.Notification
+	})
+	if !ok {
+		t.Fatal("the fixture must expose the disable notices")
+	}
+	const target = "prn-expire-a"
+	revBreakGlass(t, s, target)
+	revBreakGlass(t, s, "prn-expire-b")
+	revBreakGlassTempAdmin(t, s, target)
+	now := revAt(2).Add(tempadmin.Lifetime + time.Minute)
+	svc, err := tempadmin.NewService(tempadmin.Config{Store: s, Reviews: nil, Now: func() time.Time { return now }, Logger: nil})
+	if err != nil {
+		t.Fatal("create the expiry service")
+	}
+	before := revAuditTotal(t, s)
+	var e audit.Entry
+	e.Channel = audit.ChannelAPI
+	done, err := svc.Sweep(t.Context(), e)
+	if err != nil || len(done) != 1 || done[0] != target {
+		t.Fatal("want one expired account")
+	}
+	account, err := s.GetPrincipal(t.Context(), target)
+	if err != nil || !account.DisabledAt.Equal(now) {
+		t.Fatal("sweep time does not match the stored disable")
+	}
+	entries := revExpiryEntries(t, s, target)
+	if len(entries) != 2 || entries[1].Subject != tempadmin.SweepSubject || entries[1].Action != tempadmin.Action ||
+		entries[1].Outcome != audit.OutcomeSuccess || entries[1].Reason != "" {
+		t.Fatal("want one successful expiry entry for the sweep")
+	}
+	rows := out.DisableNotices(t)
+	if len(rows) != 1 {
+		t.Errorf("expiry notices = %d, want one", len(rows))
+	} else {
+		n := rows[0]
+		if n.Type != "break-glass.disabled" || !n.Scope.IsServer() || n.Attributes["principal.id"] != target ||
+			n.Attributes["working.remaining"] != "0" || n.Severity != notify.SeverityWarning || len(n.Recipients) != 1 ||
+			n.Recipients[0] != (notify.Recipient{Principal: "", Group: "", Admins: true}) || n.Subject != "" || n.Agent != "" || len(n.Links) != 0 {
+			t.Error("invalid disable notice for the sweep")
+		}
+	}
+	again, err := svc.Sweep(t.Context(), e)
+	if err != nil || len(again) != 0 || revAuditTotal(t, s) != before+1 || len(out.DisableNotices(t)) != len(rows) {
+		t.Fatal("the retry must keep the audit and notice counts")
 	}
 }

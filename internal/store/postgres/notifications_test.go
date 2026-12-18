@@ -69,3 +69,13 @@ func TestWiredSinkStoreConformance(t *testing.T) {
 		return notifytest.Harness{Outbox: st, Subscriptions: wired, Deliveries: st, Domain: sinkDomain{s: s}}
 	})
 }
+
+// DisableNotices reads the server outbox of the revocation fixture.
+func (s *revocationStore) DisableNotices(t *testing.T) []notify.Notification {
+	t.Helper()
+	rows, err := s.Notifications().After(t.Context(), notify.ServerScope(), 0, 2)
+	if err != nil {
+		t.Fatal("read the server outbox")
+	}
+	return rows
+}

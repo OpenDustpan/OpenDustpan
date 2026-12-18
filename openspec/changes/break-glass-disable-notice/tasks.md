@@ -139,3 +139,23 @@
 - [ ] 4.2 `go test -race -timeout 60m ./pkg/principal/... ./internal/signinsvc/... ./pkg/store/... ./internal/store/postgres/... ./internal/store/sqlite/... ./internal/api/server/... ./pkg/notify/... ./pkg/dustpan/...` passes.
 - [ ] 4.3 `make e2e` passes, with the step of task 1.10.
 - [ ] 4.4 The pull request body holds the output of the checks.
+
+## 5. Resolve the disable paths on c46e425b9 before wiring the notice
+
+- [ ] 5.1 Reconcile design decision 13 with temporary administrator expiry. Both stores
+  use `DisablePrincipalForExpiry` and replay `RevokedTempAdmin` separately from
+  `RevokedPrincipal`. The current expiry tests require the disable when another
+  account is enabled. Keep the existing floor, revocation and retry behavior.
+- [ ] 5.2 Specify the stable notice actor for the scheduled sweep, expiry on use
+  and the host sweep. The service uses reserved audit subjects for these calls.
+  They have no principal ID. Never put the audit subject in the notice or
+  attribute the change to the bootstrap token. Cover replay and a failed append.
+- [ ] 5.3 Update the missing namespace fixture of 1.4. Both baselines now have a
+  foreign key from `principals.namespace_id` to `namespaces.id`. Keep the foreign
+  key enabled. Verify the stored ID, including after a rename or name reuse.
+- [ ] 5.4 Check the complete bootstrap identity against the current
+  `firstadminsvc.IsBootstrap`. Check the actor, grant reach, namespace and proof
+  at the write. Document any interval between the checks and the commit.
+- [ ] 5.5 Give each scope copy a distinct notification ID. Both adapters check
+  notification IDs across all scopes. Keep the same dedupe key in both scopes.
+  Prove rollback when the second append fails.
