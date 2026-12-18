@@ -223,14 +223,9 @@ func (f *flowRunner) poll(waitMillis int64) *protocol.Work {
 func (f *flowRunner) release(operation string) {
 	f.tb.Helper()
 
-	st := f.stamp()
-	raw := encodeFlow(f.tb, protocol.ReleaseRequest{Reason: "test"})
-	sum := sha256.Sum256(raw)
-	proof := f.proof(http.MethodPost, opPathFlow(operation, "/release"), sum[:], st)
-
-	status, body := f.send(http.MethodPost, opPathFlow(operation, "/release"), raw, proof, "0.0.1")
+	status, body := f.releaseWith(operation, protocol.ReleaseRequest{Reason: "test", ExitCode: nil})
 	if status != http.StatusOK && status != http.StatusNoContent {
-		f.tb.Fatalf("release = %d %s, want 200 or 204", status, body)
+		f.tb.Fatalf("release = %d %s, want 204", status, body)
 	}
 }
 
@@ -573,6 +568,53 @@ func TestSweepClaimFlow(t *testing.T) {
 	if reportKey == "" {
 		t.Fatal("report key is empty, want the stored key")
 	}
+}
+
+// releaseWith sends a release of the claim of operation with req, and returns
+// the status and the body of the answer.
+func (f *flowRunner) releaseWith(operation string, req protocol.ReleaseRequest) (int, []byte) {
+	f.tb.Helper()
+
+	st := f.stamp()
+	raw := encodeFlow(f.tb, req)
+	sum := sha256.Sum256(raw)
+	proof := f.proof(http.MethodPost, opPathFlow(operation, "/release"), sum[:], st)
+
+	return f.send(http.MethodPost, opPathFlow(operation, "/release"), raw, proof, "0.0.1")
+}
+
+// TestSweepClaimRefusesARefusalReason proves that a sweep claim has no step
+// user and no launcher exit: a release with either reason gets 400 and leaves
+// the sweep running, and a plain release still moves it back to dispatched.
+func TestSweepClaimRefusesARefusalReason(t *testing.T) {
+	t.Parallel()
+
+	s := newSweepFlowServer(t)
+	pool := seedSweepPool(t, s.store)
+	scan := seedSweep(t, s.store)
+
+	runnerClient := newFlowRunner(t, s.handler)
+	runnerClient.join(pool)
+
+	work := runnerClient.poll(2000)
+	if work == nil {
+		t.Fatal("poll got no work, want the sweep")
+	}
+
+	exit := 67
+	for _, req := range []protocol.ReleaseRequest{
+		{Reason: protocol.ReleaseReasonStepUserRefused, ExitCode: nil},
+		{Reason: protocol.ReleaseReasonLauncherExit, ExitCode: &exit},
+	} {
+		if status, body := runnerClient.releaseWith(work.Operation, req); status != http.StatusBadRequest {
+			t.Fatalf("release with %s = %d %s, want 400", req.Reason, status, body)
+		}
+
+		requireSweepStatus(t, s, scan.ID, unmanaged.ScanRunning)
+	}
+
+	runnerClient.release(work.Operation)
+	requireSweepStatus(t, s, scan.ID, unmanaged.ScanDispatched)
 }
 
 // TestSweepClaimFlowWithoutScanStore proves that a server with no sweep store

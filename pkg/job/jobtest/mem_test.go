@@ -1224,6 +1224,22 @@ func (m *memDB) followUp(ctx context.Context, id job.ID, k durable.Kind) error {
 
 // change makes the fields of c on next, and checks the rules of its event.
 // It keeps nothing on an error.
+// countRefusal adds 1 to Phase.Refusals when the end of c asks for it, as the
+// SQL adapters do. Only a release or a failed phase takes it.
+func countRefusal(next *job.Job, c *job.Change) error {
+	if c.End == nil || !c.End.Refusal {
+		return nil
+	}
+
+	if c.Event != job.EventRelease && c.Event != job.EventPhaseFailed || next.Current >= len(next.Phases) {
+		return fmt.Errorf("%w: event %s cannot count a refusal", job.ErrInvalid, c.Event)
+	}
+
+	next.Phases[next.Current].Refusals++
+
+	return nil
+}
+
 func (m *memDB) change(ctx context.Context, next *job.Job, c *job.Change, now time.Time) error {
 	// The kind of the approver comes from its principal row. A missing row gives
 	// the zero kind, which is no kind of a principal, so the check refuses it.
@@ -1233,6 +1249,10 @@ func (m *memDB) change(ctx context.Context, next *job.Job, c *job.Change, now ti
 	}
 
 	if err := checkDestroyProof(next, c.Approval, kind, now); err != nil {
+		return err
+	}
+
+	if err := countRefusal(next, c); err != nil {
 		return err
 	}
 

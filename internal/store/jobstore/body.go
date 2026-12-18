@@ -183,6 +183,7 @@ type phaseBody struct {
 	Kind         string           `json:"kind"`
 	Operation    string           `json:"operation"`
 	Claims       int              `json:"claims"`
+	Refusals     int              `json:"refusals"`
 	Executor     string           `json:"executor"`
 	Steps        []stepRecordBody `json:"steps"`
 	StateVersion string           `json:"stateVersion"`
@@ -440,9 +441,20 @@ func decodeBinding(b *bindingBody) *job.PlanBinding {
 
 func encodePhase(p *job.Phase) phaseBody {
 	out := phaseBody{
-		Kind: string(p.Kind), Operation: p.Operation, Claims: p.Claims, Executor: p.Executor, Steps: nil,
-		StateVersion: p.StateVersion, Plan: encodePlan(p.Plan), Gates: nil, Approvals: nil, StartedAt: p.StartedAt,
-		FinishedAt: p.FinishedAt,
+		Kind: string(
+			p.Kind,
+		),
+		Operation:    p.Operation,
+		Claims:       p.Claims,
+		Refusals:     p.Refusals,
+		Executor:     p.Executor,
+		Steps:        nil,
+		StateVersion: p.StateVersion,
+		Plan:         encodePlan(p.Plan),
+		Gates:        nil,
+		Approvals:    nil,
+		StartedAt:    p.StartedAt,
+		FinishedAt:   p.FinishedAt,
 	}
 
 	for i := range p.Steps {
@@ -515,7 +527,7 @@ func decodePhase(b *phaseBody, unit identity.Object) (job.Phase, error) {
 		Kind: job.PhaseKind(b.Kind), Operation: b.Operation, Claims: b.Claims, Executor: b.Executor, Steps: nil,
 		StateVersion: b.StateVersion, Plan: decodePlan(b.Plan), Gates: nil, Approvals: nil, StartedAt: b.StartedAt,
 		FinishedAt: b.FinishedAt,
-		Refusals:   0,
+		Refusals:   b.Refusals,
 	}
 
 	for i := range b.Steps {

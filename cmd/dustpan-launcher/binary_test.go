@@ -274,3 +274,63 @@ func TestHelpPrintsTheFlagsAndStopsWithZero(t *testing.T) {
 		}
 	}
 }
+
+// TestTheBinaryRefusesAStepUserWithoutCapabilities starts the real binary with
+// a step user as a user that holds no capability. The launcher ends with
+// ExitSandbox and names the missing capability, and that exit code has the
+// disposition release, so a coordinator releases the claim with it. The test
+// skips for user 0, which holds the capabilities of the host.
+func TestTheBinaryRefusesAStepUserWithoutCapabilities(t *testing.T) {
+	t.Parallel()
+
+	if runtime.GOOS != "linux" {
+		t.Skip("the mode run needs Linux")
+	}
+
+	if os.Getuid() == 0 {
+		t.Skip("user 0 holds the capabilities of the host: run the test as another user")
+	}
+
+	if !onMemory("/dev/shm") {
+		t.Skip("needs /dev/shm on tmpfs")
+	}
+
+	pr := handoffPipe(t, "dph_"+"0123456789abcdef")
+
+	code, stderr := startLauncher(t, buildLauncher(t), pr, "run", "--server", "https://127.0.0.1:1",
+		"--handoff", "pipe", "--secrets-dir", "/dev/shm", "--work-dir", t.TempDir(),
+		"--step-uid", "3000", "--step-gid", "3000")
+
+	if got := launcher.ExitCode(code); got != launcher.ExitSandbox ||
+		launcher.DispositionFor(got) != launcher.DispositionRelease ||
+		!strings.Contains(stderr, "capability CAP_SETUID is missing from the effective set.") {
+		t.Fatalf("exit %d %q, want %d (release) and the missing capability", code, stderr, launcher.ExitSandbox)
+	}
+}
+
+// handoffPipe returns the read end of a pipe that holds token. The caller gives
+// it to the launcher as descriptor 3.
+func handoffPipe(t *testing.T, token string) *os.File {
+	t.Helper()
+
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if closeErr := pr.Close(); closeErr != nil {
+			t.Errorf("close the pipe: %v", closeErr)
+		}
+	})
+
+	if _, err = pw.WriteString(token); err != nil {
+		t.Fatal(err)
+	}
+
+	if err = pw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	return pr
+}

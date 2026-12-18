@@ -130,7 +130,7 @@ func testBlockRunning(t *testing.T, h Harness) {
 	}
 
 	// The job is terminal, so the holder cannot end the phase.
-	if err := h.Claimer.Release(t.Context(), a.Claim); err == nil {
+	if err := h.Claimer.Release(t.Context(), a.Claim, job.ReleaseGiveBack); err == nil {
 		t.Fatal("Release of the phase of a blocked job succeeded, want an error")
 	}
 

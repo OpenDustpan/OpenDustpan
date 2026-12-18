@@ -86,6 +86,10 @@ type OperationEnd struct {
 	Kind  EndKind
 	// Failure is the failure of EndFail, and empty for the other kinds.
 	Failure durable.Failure
+	// Refusal adds 1 to Phase.Refusals of the current phase in the
+	// transaction of the end. Only EventRelease and EventPhaseFailed accept
+	// it.
+	Refusal bool
 }
 
 // Validate returns ErrInvalid for an end that names no operation, no owner or
