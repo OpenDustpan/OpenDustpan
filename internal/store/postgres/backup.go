@@ -860,6 +860,7 @@ func pgCopyPrincipalTables() []pgCopyTable {
 			table: backup.TableAccessTokens,
 			columns: []string{
 				"id",
+				"ip_allowlist",
 				pgColPrincipalID,
 				pgColName,
 				pgColKind,

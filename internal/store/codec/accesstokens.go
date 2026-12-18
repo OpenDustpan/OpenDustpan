@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/accesstoken"
+	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
 
@@ -12,6 +13,7 @@ import (
 // its digest. A nullable time is 0 when the column is NULL, and an absent
 // replaced_by is "".
 type AccessTokenRow struct {
+	IPAllowlist  string
 	ID           string
 	PrincipalID  string
 	Name         string
@@ -44,6 +46,14 @@ func FromAccessTokenRow(row AccessTokenRow) (accesstoken.Token, error) {
 		return accesstoken.Token{}, fmt.Errorf("access token %q: %w", row.ID, accesstoken.ErrInvalidMakerID)
 	}
 
+	if len(row.IPAllowlist) > ipallow.MaxListBytes {
+		return accesstoken.Token{}, &accesstoken.IPAllowlistError{TokenID: row.ID}
+	}
+	list, err := ipallow.DecodeList(row.IPAllowlist)
+	if err != nil {
+		return accesstoken.Token{}, &accesstoken.IPAllowlistError{TokenID: row.ID}
+	}
+
 	return accesstoken.Token{
 		CreatedAt:   FromMillis(row.CreatedAtMs),
 		ExpiresAt:   FromMillis(row.ExpiresAtMs),
@@ -57,7 +67,33 @@ func FromAccessTokenRow(row AccessTokenRow) (accesstoken.Token, error) {
 		ReplacedBy:  row.ReplacedBy,
 		CreatedBy:   row.CreatedBy,
 		MakerID:     row.MakerID,
-	}, nil
+	}.WithIPAllowlist(list), nil
+}
+
+// TokenListChange holds the proposed list and the restriction on the write.
+type TokenListChange struct {
+	Next       ipallow.List
+	NarrowOnly bool
+}
+
+// Check compares the proposed list with the locked row before the write.
+func (change TokenListChange) Check(row AccessTokenRow, at time.Time) error {
+	tok, err := FromAccessTokenRow(row)
+	if err != nil {
+		return err
+	}
+	if tok.StatusAt(at) != accesstoken.StatusActive || tok.ReplacedBy != "" {
+		return accesstoken.ErrEnded
+	}
+
+	// Defense in depth: compare with the current row in the write transaction.
+	// A caller can have read a list that another request has since narrowed.
+	old := tok.IPAllowlist()
+	widens := !old.IsEmpty() && (change.Next.IsEmpty() || !old.Covers(change.Next))
+	if widens && change.NarrowOnly {
+		return accesstoken.ErrListWidening
+	}
+	return nil
 }
 
 // AccessTokenOwnerRow is the column representation of the owner of a

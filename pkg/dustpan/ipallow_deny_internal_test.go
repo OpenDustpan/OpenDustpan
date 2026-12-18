@@ -256,7 +256,7 @@ func TestAdmitProbeUsesNoToken(t *testing.T) {
 			t.Parallel()
 
 			authn := &countingAuthn{calls: atomic.Int32{}}
-			caller := requestCaller{authn: authn, allow: newTestGate(t, store)}
+			caller := requestCaller{acceptsBasic: nil, authn: authn, allow: newTestGate(t, store)}
 			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, http.NoBody)
 			r.Header.Set("Authorization", "Bearer token")
 
@@ -272,7 +272,7 @@ func TestAdmitProbeUsesNoToken(t *testing.T) {
 		t.Parallel()
 
 		authn := &countingAuthn{calls: atomic.Int32{}}
-		caller := requestCaller{authn: authn, allow: newTestGate(t, store)}
+		caller := requestCaller{acceptsBasic: nil, authn: authn, allow: newTestGate(t, store)}
 		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/dustpan/v1/namespaces", http.NoBody)
 		r.Header.Set("Authorization", "Bearer token")
 
@@ -289,7 +289,7 @@ func TestAdmitProbeUsesNoToken(t *testing.T) {
 		t.Parallel()
 
 		authn := &countingAuthn{calls: atomic.Int32{}}
-		caller := requestCaller{authn: authn, allow: newTestGate(t, store)}
+		caller := requestCaller{acceptsBasic: nil, authn: authn, allow: newTestGate(t, store)}
 		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/dustpan/v1/namespaces", http.NoBody)
 		r.Header.Set("Authorization", "Bearer token")
 
@@ -318,7 +318,7 @@ func TestAdmitAnswersUnavailableForAStoppedDatabase(t *testing.T) {
 	gate.audit = server
 
 	authn := &countingAuthn{calls: atomic.Int32{}}
-	caller := requestCaller{authn: authn, allow: gate}
+	caller := requestCaller{acceptsBasic: nil, authn: authn, allow: gate}
 	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/dustpan/v1/namespaces", http.NoBody)
 	r.Header.Set("Authorization", "Bearer token")
 
@@ -929,7 +929,7 @@ func TestAdmitCarriesOnlyASuccessfulSwitchRead(t *testing.T) {
 		gate := newTestGate(t, &failingSettingsStore{
 			Store: nil, values: nil, err: wrappedOutage(), failFrom: 1, calls: atomic.Int32{},
 		})
-		caller := requestCaller{authn: &countingAuthn{calls: atomic.Int32{}}, allow: gate}
+		caller := requestCaller{acceptsBasic: nil, authn: &countingAuthn{calls: atomic.Int32{}}, allow: gate}
 		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/dustpan/v1/namespaces", http.NoBody)
 		r.Header.Set("Authorization", "Bearer token")
 
@@ -952,7 +952,7 @@ func TestAdmitCarriesOnlyASuccessfulSwitchRead(t *testing.T) {
 			Store: nil, err: nil, calls: atomic.Int32{}, failFrom: 1 << 20,
 			values: map[string]string{ipallow.SettingEnabled: "false"},
 		})
-		caller := requestCaller{authn: &countingAuthn{calls: atomic.Int32{}}, allow: gate}
+		caller := requestCaller{acceptsBasic: nil, authn: &countingAuthn{calls: atomic.Int32{}}, allow: gate}
 		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/dustpan/v1/namespaces", http.NoBody)
 		r.Header.Set("Authorization", "Bearer token")
 

@@ -186,6 +186,22 @@ type rawTokenStore struct {
 	path string
 }
 
+// CorruptTokenList simulates a row from another version.
+func (s *rawTokenStore) CorruptTokenList(ctx context.Context, id string) (err error) {
+	conn, err := openRawDB(s.path)
+	if err != nil {
+		return err
+	}
+
+	defer func() { err = errors.Join(err, conn.Close()) }()
+
+	_, err = conn.ExecContext(ctx, "UPDATE access_tokens SET ip_allowlist = 'invalid' WHERE id = ?", id)
+	if err != nil {
+		return fmt.Errorf("corrupt token list: %w", err)
+	}
+	return nil
+}
+
 // InsertRawToken writes the row of t without any check of its kind.
 func (s *rawTokenStore) InsertRawToken(
 	ctx context.Context, t accesstoken.Token, d accesstoken.Digest,
