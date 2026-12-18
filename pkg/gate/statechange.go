@@ -44,7 +44,19 @@ type StateChange struct {
 	// empty and state.available is false. Current is still set, so that the
 	// adapter can check it before it writes. The decision record names the
 	// reason.
-	Unavailable string
+	Unavailable      string
+	encryptedVersion string
+}
+
+const encryptedReason = "state is client-encrypted"
+
+// ClientEncryptedChange returns the change for a restore after the adapter
+// verified the encryption envelope in the current or restored state.
+// Never call it on the basis of a flag or reason from the client.
+func ClientEncryptedChange(current string) *StateChange {
+	return &StateChange{
+		Current: current, Resources: 0, Removed: nil, Unavailable: encryptedReason, encryptedVersion: current,
+	}
 }
 
 // MaxUnavailableBytes is the largest size of the reason in StateChange.

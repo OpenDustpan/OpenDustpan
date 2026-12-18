@@ -5,13 +5,16 @@
 ## 1. Failing tests first
 
 - [ ] 1.1 Add failing tests for state.resources and state.removed in pkg/gate/statewrite_test.go. Check: TestStateWriteFactsHaveResourcesAndRemoved fails on main
-- [ ] 1.2 Add failing tests for encrypted bodies in pkg/gate/statewrite_test.go. Check: TestStateWriteEncryptedBodyContinues fails on main
+- [x] 1.2 Test the client-encrypted exception in pkg/gate/statewrite_test.go. TestStateWriteEncryptedBodyContinues checks the warning and a denial on availability. The case with a false encryption claim failed on main.
 - [ ] 1.3 Add failing tests for records and fixed controls in pkg/gate/statewrite_test.go. Check: TestStateWriteRecordInStepTransaction fails on main
 - [ ] 1.4 Add failing tests for approval defaults and limits in pkg/gate/service_test.go. Check: TestLimitedAuthorizerEveryRoute fails on main
 
 ## 2. Implementation
 
-- [ ] 2.5 SECURITY. Make the state.write guard in pkg/gate/statewrite.go refuse the write when an enforce gate needs state facts and the facts are unavailable for a reason other than a client-encrypted body. Check: `go test ./pkg/gate/...` passes
+- [x] 2.5 SECURITY. Make the state.write guard in pkg/gate/statewrite.go refuse the write when an enforce gate needs state facts and the facts are unavailable for a reason other than a client-encrypted body. Check: `go test ./pkg/gate/...` passes
+
+- [ ] 2.5a Check new state producers before they supply facts. Only the TFE restore supplies a StateChange today. A nil change gives no evidence of a failed read. Preserve the rules for operations with no comparison.
+- [ ] 2.5b Verify dependency reports for any additional policy engine. Only the linked Cedar adapter reports which gates can run without state contents. If this information is missing after a read failure, the guard refuses the write.
 
 - [ ] 2.1 Fill facts, write records and list fixed controls in pkg/gate/statewrite.go:284 and pkg/gate/statechange.go:28. Check: `go test ./pkg/gate/...` passes
 - [ ] 2.2 Wire LimitedAuthorizer (pkg/gate/service.go:322) for every route. Name the route table of the adapter package (`go test ./pkg/dustpan -run TestAPIDescriptionGolden -update-api-description` then writes internal/api/apidesc/openapi.json; never edit it by hand) and the adapter file internal/api/pulumi/ (NEW file internal/api/pulumi/limited_authorizer.go). Check: `go test ./...` passes for touched packages

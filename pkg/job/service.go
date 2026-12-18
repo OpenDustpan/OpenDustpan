@@ -165,6 +165,27 @@ type PrincipalIDs interface {
 	IDOf(ctx context.Context, subject string) (string, error)
 }
 
+// UnitOwner names one principal or group eligible through the context.
+// The reader excludes text owners and sets exactly one field.
+type UnitOwner struct {
+	PrincipalID string
+	GroupName   string
+}
+
+// UnitOwnerReader reads the owners of a unit at approval time.
+type UnitOwnerReader interface {
+	// UnitOwners returns the owners at scope and wider scopes. A read or
+	// parse error denies the approval.
+	UnitOwners(ctx context.Context, unit identity.Object, scope gate.Scope) ([]UnitOwner, error)
+}
+
+// GroupNames resolves group names in the owners of a unit.
+type GroupNames interface {
+	// GroupIDOf returns the current ID of name. ErrNotFound means the
+	// group has no members to count. Any other error denies the approval.
+	GroupIDOf(ctx context.Context, name string) (string, error)
+}
+
 // ServiceConfig holds the ports of a service.
 type ServiceConfig struct {
 	Store   Store
@@ -210,6 +231,10 @@ type ServiceConfig struct {
 	// Principals resolves the approver at approval time. Without this reader
 	// the service refuses approvals for a phase that names users.
 	Principals PrincipalIDs
+	// Owners is required for a gate that names unit owners.
+	Owners UnitOwnerReader
+	// GroupNames is required when a unit owner names a group.
+	GroupNames GroupNames
 	// MaxPlanAge is the oldest plan that Approve accepts. Zero takes
 	// DefaultMaxPlanAge. The state version of the plan is checked against the
 	// plan itself at approval: a state change after the plan is caught by the
@@ -266,6 +291,8 @@ type service struct {
 	approvers    gate.ApproverPolicy
 	groups       GroupReader
 	principals   PrincipalIDs
+	owners       UnitOwnerReader
+	groupNames   GroupNames
 	maxPlanAge   time.Duration
 	artifacts    ArtifactStore
 	fresh        freshstep.Guard
@@ -315,6 +342,8 @@ func NewService(cfg ServiceConfig) (Starter, error) { //nolint:ireturn // The po
 		approvers:  gate.ApproverPolicy{Production: true, IsDev: nil},
 		groups:     cfg.Groups,
 		principals: cfg.Principals,
+		owners:     cfg.Owners,
+		groupNames: cfg.GroupNames,
 		maxPlanAge: DefaultMaxPlanAge,
 		artifacts:  cfg.Artifacts,
 		fresh:      cfg.FreshGuard,

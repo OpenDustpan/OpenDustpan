@@ -5,7 +5,7 @@ Final state versions exist in the job store. Dispatcher.Upstream fans out to fol
 ## Decisions
 
 1. **One verified version, one plan per follower.** Upstream verifies the final version, then starts one plan per follows trigger with when applied, with an idempotency key per trigger and version. A refusal for one trigger is recorded and does not stop others.
-2. **Saver check at each read.** The job carries the trigger ID. The read handler resolves the last saver by stable ID at each read and checks current grants. Deny on missing, deleted or disabled.
+2. **Saver check at each read.** The job carries the trigger ID. The read handler resolves the last saver by stable ID at each read and checks current grants. Deny on missing, deleted or disabled. The check fails closed: a job that the namespace service started without a trigger reference (a schedule or forge job) gets no grants for a shared output of another unit and the hidden 404 answer. The audit entry of a refusal names the cause class, so an operator can tell a saver that is gone from a lost grant and from a store error.
 3. **Newer version wins.** An older version returns ErrVersionMismatch. A skipped version gets no backfill; a manual fire starts it.
 
 ## Structure
