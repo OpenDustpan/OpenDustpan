@@ -32,9 +32,9 @@ const (
 
 // sealedEncoding is the base64 encoding of the sealed part: URL-safe, no
 // padding, and strict, so each value has one text.
-//
-//nolint:gochecknoglobals // A fixed encoding, set once.
-var sealedEncoding = base64.RawURLEncoding.Strict()
+func sealedEncoding() *base64.Encoding {
+	return base64.RawURLEncoding.Strict()
+}
 
 // sealAAD returns the associated data of a seal of kind with the key id and
 // the extra parts. None of the parts holds a zero byte: the kind is a
@@ -73,7 +73,7 @@ func parseSealed(raw string) (parsedValue, error) {
 		return none, ErrCookieMalformed
 	}
 
-	sealed, err := sealedEncoding.DecodeString(body)
+	sealed, err := sealedEncoding().DecodeString(body)
 	if err != nil || len(sealed) < gcmNonceSize+gcmTagSize {
 		return none, ErrCookieMalformed
 	}
@@ -104,7 +104,7 @@ func (r *Ring) seal(ctx context.Context, kind string, v any, extra ...string) (s
 	sealed := k.aead.Seal(nonce, nonce, plain, sealAAD(kind, k.id, extra...))
 	r.countSeal(k.id)
 
-	return sealFormat + "." + k.id + "." + sealedEncoding.EncodeToString(sealed), nil
+	return sealFormat + "." + k.id + "." + sealedEncoding().EncodeToString(sealed), nil
 }
 
 // open opens raw as a value of kind into v, and returns the key ID of the
@@ -291,14 +291,14 @@ type wireNonce struct {
 	At int64 `json:"at"`
 }
 
-// ringSealer is the Sealer of a Ring.
-type ringSealer struct {
+// RingSealer is the Sealer of a Ring. Only Ring.Sealer makes one.
+type RingSealer struct {
 	r *Ring
 }
 
 // SealAccess implements Sealer. It returns ErrInvalid for an expiry that is
 // not after the time of issue, or that is more than AccessLifetime after it.
-func (s ringSealer) SealAccess(ctx context.Context, c AccessClaims) (string, error) {
+func (s RingSealer) SealAccess(ctx context.Context, c AccessClaims) (string, error) {
 	if c.IssuedAt.IsZero() || !c.ExpiresAt.After(c.IssuedAt) || c.ExpiresAt.Sub(c.IssuedAt) > AccessLifetime {
 		return "", fmt.Errorf("%w: an access cookie expires after its issue and within %s", ErrInvalid, AccessLifetime)
 	}
@@ -309,7 +309,7 @@ func (s ringSealer) SealAccess(ctx context.Context, c AccessClaims) (string, err
 }
 
 // OpenAccess implements Sealer.
-func (s ringSealer) OpenAccess(ctx context.Context, raw string, now time.Time) (AccessClaims, error) {
+func (s RingSealer) OpenAccess(ctx context.Context, raw string, now time.Time) (AccessClaims, error) {
 	var w wireAccess
 
 	var none AccessClaims
@@ -333,12 +333,12 @@ func (s ringSealer) OpenAccess(ctx context.Context, raw string, now time.Time) (
 }
 
 // SealRefresh implements Sealer.
-func (s ringSealer) SealRefresh(ctx context.Context, c RefreshClaims) (string, error) {
+func (s RingSealer) SealRefresh(ctx context.Context, c RefreshClaims) (string, error) {
 	return s.r.seal(ctx, RefreshCookie, wireRefresh{Claims: wireOfClaims(c.Claims)})
 }
 
 // OpenRefresh implements Sealer.
-func (s ringSealer) OpenRefresh(ctx context.Context, raw string) (RefreshClaims, error) {
+func (s RingSealer) OpenRefresh(ctx context.Context, raw string) (RefreshClaims, error) {
 	var w wireRefresh
 
 	var none RefreshClaims
@@ -368,7 +368,7 @@ func validConnectionID(id string) error {
 
 // SealForge implements Sealer. It returns ErrInvalid for an empty connection
 // ID or a zero expiry.
-func (s ringSealer) SealForge(ctx context.Context, c ForgeClaims) (string, error) {
+func (s RingSealer) SealForge(ctx context.Context, c ForgeClaims) (string, error) {
 	if err := validConnectionID(c.ConnectionID); err != nil {
 		return "", err
 	}
@@ -384,7 +384,7 @@ func (s ringSealer) SealForge(ctx context.Context, c ForgeClaims) (string, error
 }
 
 // OpenForge implements Sealer.
-func (s ringSealer) OpenForge(ctx context.Context, raw, connectionID string, now time.Time) (ForgeClaims, error) {
+func (s RingSealer) OpenForge(ctx context.Context, raw, connectionID string, now time.Time) (ForgeClaims, error) {
 	var w wireForge
 
 	var none ForgeClaims
@@ -416,14 +416,15 @@ func (s ringSealer) OpenForge(ctx context.Context, raw, connectionID string, now
 	}, nil
 }
 
-// ringStateSealer is the StateSealer of a Ring.
-type ringStateSealer struct {
+// RingStateSealer is the StateSealer of a Ring. Only Ring.StateSealer makes
+// one.
+type RingStateSealer struct {
 	r *Ring
 }
 
 // SealRequest implements StateSealer. It returns ErrInvalid for a zero
 // expiry.
-func (s ringStateSealer) SealRequest(ctx context.Context, c RequestClaims) (string, error) {
+func (s RingStateSealer) SealRequest(ctx context.Context, c RequestClaims) (string, error) {
 	if c.Request.ExpiresAt.IsZero() {
 		return "", fmt.Errorf("%w: a sign-in request needs an expiry", ErrInvalid)
 	}
@@ -438,7 +439,7 @@ func (s ringStateSealer) SealRequest(ctx context.Context, c RequestClaims) (stri
 }
 
 // OpenRequest implements StateSealer.
-func (s ringStateSealer) OpenRequest(ctx context.Context, raw string, now time.Time) (RequestClaims, error) {
+func (s RingStateSealer) OpenRequest(ctx context.Context, raw string, now time.Time) (RequestClaims, error) {
 	var w wireRequest
 
 	var none RequestClaims
@@ -470,7 +471,7 @@ func (s ringStateSealer) OpenRequest(ctx context.Context, raw string, now time.T
 
 // SealPending implements StateSealer. It returns ErrInvalid for a zero
 // expiry.
-func (s ringStateSealer) SealPending(ctx context.Context, c PendingClaims) (string, error) {
+func (s RingStateSealer) SealPending(ctx context.Context, c PendingClaims) (string, error) {
 	if c.ExpiresAt.IsZero() {
 		return "", fmt.Errorf("%w: a pending sign-in needs an expiry", ErrInvalid)
 	}
@@ -483,7 +484,7 @@ func (s ringStateSealer) SealPending(ctx context.Context, c PendingClaims) (stri
 }
 
 // OpenPending implements StateSealer.
-func (s ringStateSealer) OpenPending(ctx context.Context, raw string, now time.Time) (PendingClaims, error) {
+func (s RingStateSealer) OpenPending(ctx context.Context, raw string, now time.Time) (PendingClaims, error) {
 	var w wirePending
 
 	var none PendingClaims
@@ -510,7 +511,7 @@ func (s ringStateSealer) OpenPending(ctx context.Context, raw string, now time.T
 }
 
 // SealNonce implements StateSealer. It returns ErrInvalid for the zero time.
-func (s ringStateSealer) SealNonce(ctx context.Context, at time.Time) (string, error) {
+func (s RingStateSealer) SealNonce(ctx context.Context, at time.Time) (string, error) {
 	if at.IsZero() {
 		return "", fmt.Errorf("%w: a nonce needs a time", ErrInvalid)
 	}
@@ -519,7 +520,7 @@ func (s ringStateSealer) SealNonce(ctx context.Context, at time.Time) (string, e
 }
 
 // OpenNonce implements StateSealer.
-func (s ringStateSealer) OpenNonce(ctx context.Context, raw string, now time.Time) (time.Time, error) {
+func (s RingStateSealer) OpenNonce(ctx context.Context, raw string, now time.Time) (time.Time, error) {
 	var w wireNonce
 
 	if _, err := s.r.open(ctx, nonceKind, raw, &w); err != nil {

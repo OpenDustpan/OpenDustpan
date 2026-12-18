@@ -54,7 +54,11 @@ func TestSessionKeyBackup(t *testing.T) {
 			t.Fatalf("open live blob store: %v", err)
 		}
 
-		t.Cleanup(func() { _ = live.Close() }) //nolint:errcheck // Test cleanup.
+		t.Cleanup(func() {
+			if closeErr := live.Close(); closeErr != nil {
+				t.Errorf("close the live blob store: %v", closeErr)
+			}
+		})
 
 		backups, restores := itemKeyServices(t, st, live, in)
 

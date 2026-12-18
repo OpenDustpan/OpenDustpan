@@ -2584,7 +2584,11 @@ func (s *Server) startBackground(ctx context.Context, sweeps *sync.WaitGroup) er
 	// Each replica reads the session key ring again, whatever its
 	// components, because each one seals and opens.
 	if s.sessionKeys != nil {
-		sweeps.Go(func() { _ = s.sessionKeys.Run(ctx) }) //nolint:errcheck // Run returns nil when ctx ends.
+		sweeps.Go(func() {
+			if err := s.sessionKeys.Run(ctx); err != nil {
+				s.logger.ErrorContext(ctx, "the reload of the session key ring stopped", slog.String("error", err.Error()))
+			}
+		})
 	}
 
 	if s.watch != nil {

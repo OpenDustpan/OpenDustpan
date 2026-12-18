@@ -42,7 +42,11 @@ func RunSessionKeyBackup(t *testing.T, newRig ItemKeyBackupFactory) {
 		t.Fatalf("open backup target: %v", err)
 	}
 
-	t.Cleanup(func() { _ = target.Close() }) //nolint:errcheck // Test cleanup.
+	t.Cleanup(func() {
+		if closeErr := target.Close(); closeErr != nil {
+			t.Errorf("close the backup target: %v", closeErr)
+		}
+	})
 
 	in := ItemKeyBackupInput{Key: wrapper, Target: target}
 	source := newRig(t, in)
@@ -153,16 +157,32 @@ func checkNoKeyIn(t *testing.T, path string, body []byte, stored []session.Wrapp
 func checkNoKeyInFiles(t *testing.T, dir string, stored []session.WrappedKey) {
 	t.Helper()
 
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatalf("open the backup directory: %v", err)
+	}
+
+	defer func() {
+		if closeErr := root.Close(); closeErr != nil {
+			t.Errorf("close the backup directory: %v", closeErr)
+		}
+	}()
+
 	files := 0
 
-	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, walkErr error) error {
+	err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil || d.IsDir() {
 			return walkErr
 		}
 
 		files++
 
-		body, err := os.ReadFile(path) //nolint:gosec // The path is under the temporary directory of the test.
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return fmt.Errorf("name %s under %s: %w", path, dir, err)
+		}
+
+		body, err := root.ReadFile(rel)
 		if err != nil {
 			return fmt.Errorf("read %s: %w", path, err)
 		}

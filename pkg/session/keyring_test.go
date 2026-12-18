@@ -197,7 +197,7 @@ type macOf struct {
 func pluginMAC(t *testing.T, r *session.Ring) macOf {
 	t.Helper()
 
-	k, err := r.PurposeKeys().SigningKey(t.Context(), session.PurposePluginDownloadURL)
+	k, err := r.PurposeKeys().SigningKey(t.Context(), session.PurposePluginDownloadURL())
 	ok(t, err)
 
 	return macOf{id: k.KeyID(), mac: k.MAC([]byte("payload"))}
@@ -248,7 +248,7 @@ func TestRestoreEndsTheRing(t *testing.T) {
 	_, err := h.Ring.Sealer().OpenAccess(t.Context(), v, h.Clock.Now())
 	is(t, err, session.ErrCookieKeyUnknown)
 
-	_, err = h.Ring.PurposeKeys().VerifyingKey(t.Context(), session.PurposePluginDownloadURL, mac.id)
+	_, err = h.Ring.PurposeKeys().VerifyingKey(t.Context(), session.PurposePluginDownloadURL(), mac.id)
 	is(t, err, session.ErrPurposeKeyUnknown)
 
 	if got := pluginMAC(t, h.Ring).id; got == mac.id {
@@ -294,10 +294,10 @@ func TestStaleRingFailsClosed(t *testing.T) {
 	_, err = h.Ring.StateSealer().SealNonce(t.Context(), h.Clock.Now())
 	is(t, err, session.ErrRingStale)
 
-	_, err = h.Ring.PurposeKeys().SigningKey(t.Context(), session.PurposePluginDownloadURL)
+	_, err = h.Ring.PurposeKeys().SigningKey(t.Context(), session.PurposePluginDownloadURL())
 	is(t, err, session.ErrRingStale)
 
-	_, err = h.Ring.PurposeKeys().VerifyingKey(t.Context(), session.PurposePluginDownloadURL, mac.id)
+	_, err = h.Ring.PurposeKeys().VerifyingKey(t.Context(), session.PurposePluginDownloadURL(), mac.id)
 	is(t, err, session.ErrRingStale)
 
 	h.Store.SetFailList(false)
@@ -335,7 +335,7 @@ func material(t *testing.T, h sessiontest.RingHarness) []string {
 		ok(t, err)
 		add(key)
 
-		for _, p := range append(session.Purposes(), session.PurposeTestOnly) {
+		for _, p := range append(session.Purposes(), session.PurposeTestOnly()) {
 			pk, err := hkdf.Key(sha256.New, key, nil, p.String(), 32)
 			ok(t, err)
 			add(pk)
@@ -362,7 +362,7 @@ func TestNoKeyMaterialInOutput(t *testing.T) {
 	h := sessiontest.NewRingHarness(t)
 	*h.Days = 1
 
-	k, err := h.Ring.PurposeKeys().SigningKey(t.Context(), session.PurposePluginDownloadURL)
+	k, err := h.Ring.PurposeKeys().SigningKey(t.Context(), session.PurposePluginDownloadURL())
 	ok(t, err)
 
 	h.Advance(t, 24*time.Hour)
@@ -378,7 +378,7 @@ func TestNoKeyMaterialInOutput(t *testing.T) {
 	_, unwrapErr := session.NewRing(t.Context(), config(bad, other.Wrapper, h.Clock))
 	is(t, unwrapErr, session.ErrKeyUnwrap)
 
-	_, verifyErr := h.Ring.PurposeKeys().VerifyingKey(t.Context(), session.PurposePluginDownloadURL, k.KeyID())
+	_, verifyErr := h.Ring.PurposeKeys().VerifyingKey(t.Context(), session.PurposePluginDownloadURL(), k.KeyID())
 
 	texts := []string{
 		h.Logs.String(), unwrapErr.Error(), verifyErr.Error(), fmt.Sprintf("%+v", status(t, h.Ring)),
@@ -544,7 +544,7 @@ func retireSupersededAtTheBoundAndNotBefore(t *testing.T) {
 	_, err := h.Ring.Sealer().OpenAccess(t.Context(), old, h.Clock.Now())
 	is(t, err, session.ErrCookieExpired)
 
-	_, err = h.Ring.PurposeKeys().VerifyingKey(t.Context(), session.PurposePluginDownloadURL, oldMAC.id)
+	_, err = h.Ring.PurposeKeys().VerifyingKey(t.Context(), session.PurposePluginDownloadURL(), oldMAC.id)
 	ok(t, err)
 
 	h.Advance(t, time.Millisecond)
@@ -552,7 +552,7 @@ func retireSupersededAtTheBoundAndNotBefore(t *testing.T) {
 	_, err = h.Ring.Sealer().OpenAccess(t.Context(), old, h.Clock.Now())
 	is(t, err, session.ErrCookieKeyUnknown)
 
-	_, err = h.Ring.PurposeKeys().VerifyingKey(t.Context(), session.PurposePluginDownloadURL, oldMAC.id)
+	_, err = h.Ring.PurposeKeys().VerifyingKey(t.Context(), session.PurposePluginDownloadURL(), oldMAC.id)
 	is(t, err, session.ErrPurposeKeyUnknown)
 
 	if !hasCause(h.Store, session.ActionKeyRetired, session.KeyCauseSuperseded) {
@@ -592,7 +592,7 @@ func retireSupersededAFailedWriteStillRefusesAndIsRetried(t *testing.T) {
 	h.Clock.Advance(session.KeyReloadInterval)
 	ok(t, h.Ring.Reload(t.Context()))
 
-	_, err := h.Ring.PurposeKeys().VerifyingKey(t.Context(), session.PurposePluginDownloadURL, mac.id)
+	_, err := h.Ring.PurposeKeys().VerifyingKey(t.Context(), session.PurposePluginDownloadURL(), mac.id)
 	is(t, err, session.ErrPurposeKeyUnknown)
 
 	if len(h.Store.Raw()) != 2 || !h.Store.Raw()[0].RetiredAt.IsZero() {
@@ -673,7 +673,7 @@ func ringStartAKeyIDOutsideTheFormMakesNoReload(t *testing.T) {
 			base64.RawURLEncoding.EncodeToString(make([]byte, 40)))
 		is(t, err, session.ErrCookieMalformed)
 
-		_, err = h.Ring.PurposeKeys().VerifyingKey(t.Context(), session.PurposePluginDownloadURL, id)
+		_, err = h.Ring.PurposeKeys().VerifyingKey(t.Context(), session.PurposePluginDownloadURL(), id)
 		is(t, err, session.ErrInvalid)
 	}
 

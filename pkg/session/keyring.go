@@ -129,7 +129,9 @@ type ringKey struct {
 
 // Format writes the key ID only, so no verb prints the key.
 func (k *ringKey) Format(f fmt.State, _ rune) {
-	_, _ = fmt.Fprint(f, "session key "+k.id) //nolint:errcheck // Format has no error to return.
+	if _, err := fmt.Fprint(f, "session key "+k.id); err != nil {
+		return
+	}
 }
 
 // newer reports whether a is newer than b: a later creation, then a greater
@@ -218,23 +220,19 @@ func (r *Ring) Load(ctx context.Context) error {
 
 // Format writes a fixed text, so no verb prints a version.
 func (r *Ring) Format(f fmt.State, _ rune) {
-	_, _ = fmt.Fprint(f, "session key ring") //nolint:errcheck // Format has no error to return.
+	if _, err := fmt.Fprint(f, "session key ring"); err != nil {
+		return
+	}
 }
 
 // Sealer returns the cookie sealer of r.
-//
-//nolint:ireturn // The method gives the port that the ring implements.
-func (r *Ring) Sealer() Sealer { return ringSealer{r: r} }
+func (r *Ring) Sealer() RingSealer { return RingSealer{r: r} }
 
 // StateSealer returns the state sealer of r.
-//
-//nolint:ireturn // The method gives the port that the ring implements.
-func (r *Ring) StateSealer() StateSealer { return ringStateSealer{r: r} }
+func (r *Ring) StateSealer() RingStateSealer { return RingStateSealer{r: r} }
 
 // PurposeKeys returns the purpose keys of r.
-//
-//nolint:ireturn // The method gives the port that the ring implements.
-func (r *Ring) PurposeKeys() PurposeKeys { return ringPurposeKeys{r: r} }
+func (r *Ring) PurposeKeys() RingPurposeKeys { return RingPurposeKeys{r: r} }
 
 // Run reads the ring again each KeyReloadInterval, and at once when a seal
 // count passes its limit, until ctx ends. A reload that fails is logged and
@@ -1003,13 +1001,14 @@ func rotationEntry(e audit.Entry, now time.Time, req RotateRequest, earlier []st
 	return e
 }
 
-// ringPurposeKeys is the PurposeKeys of a Ring.
-type ringPurposeKeys struct {
+// RingPurposeKeys is the PurposeKeys of a Ring. Only Ring.PurposeKeys
+// makes one.
+type RingPurposeKeys struct {
 	r *Ring
 }
 
 // SigningKey implements PurposeKeys.
-func (p ringPurposeKeys) SigningKey(ctx context.Context, purpose Purpose) (PurposeKey, error) {
+func (p RingPurposeKeys) SigningKey(ctx context.Context, purpose Purpose) (PurposeKey, error) {
 	none := PurposeKey{purpose: Purpose{label: ""}, keyID: "", key: nil}
 
 	if err := validPurpose(purpose); err != nil {
@@ -1025,7 +1024,7 @@ func (p ringPurposeKeys) SigningKey(ctx context.Context, purpose Purpose) (Purpo
 }
 
 // VerifyingKey implements PurposeKeys.
-func (p ringPurposeKeys) VerifyingKey(ctx context.Context, purpose Purpose, keyID string) (PurposeKey, error) {
+func (p RingPurposeKeys) VerifyingKey(ctx context.Context, purpose Purpose, keyID string) (PurposeKey, error) {
 	none := PurposeKey{purpose: Purpose{label: ""}, keyID: "", key: nil}
 
 	if err := validPurpose(purpose); err != nil {
@@ -1049,7 +1048,7 @@ func (p ringPurposeKeys) VerifyingKey(ctx context.Context, purpose Purpose, keyI
 }
 
 // SealToRetire implements PurposeKeys.
-func (ringPurposeKeys) SealToRetire() time.Duration {
+func (RingPurposeKeys) SealToRetire() time.Duration {
 	return KeySealToRetire
 }
 
