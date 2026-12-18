@@ -1,0 +1,43 @@
+package jobgate
+
+import (
+	"errors"
+	"testing"
+
+	"opendustpan.org/opendustpan/pkg/gate"
+)
+
+// TestGatesOfRefusesAnOwnerRequirementOutsideTheChain sends a unit-owner
+// requirement straight to gatesOf. The default reader cannot make such a
+// requirement, so only an internal test can reach this guard.
+func TestGatesOfRefusesAnOwnerRequirementOutsideTheChain(t *testing.T) {
+	t.Parallel()
+
+	unit, err := gate.UnitScope("acme", "opentofu", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	unit, err = unit.WithUnitID("u-web")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	chain := []gate.Scope{gate.InstallationScope(), gate.NamespaceScope("acme"), unit}
+	for _, name := range []gate.RequirementName{
+		gate.ScopedDefaultRequirement(gate.CollectionScope("acme", "prod")),
+		gate.ScopedDefaultRequirement(gate.NamespaceScope("other")),
+		gate.ScopedDefaultRequirement(gate.InstallationScope()),
+	} {
+		t.Run(string(name), func(t *testing.T) {
+			t.Parallel()
+
+			var r gate.Requirement
+			r.Name, r.Count, r.Approvers.UnitOwners = name, 1, true
+			got, err := gatesOf([]gate.Requirement{r}, chain)
+			if !errors.Is(err, gate.ErrUnavailable) || got != nil {
+				t.Fatalf("gatesOf = %+v, %v, want ErrUnavailable", got, err)
+			}
+		})
+	}
+}

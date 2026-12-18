@@ -353,31 +353,6 @@ func (q *Queries) AdvanceWorkspaceBlameCursor(ctx context.Context, arg AdvanceWo
 	return result.RowsAffected()
 }
 
-const appendEvent = `-- name: AppendEvent :exec
-INSERT INTO update_events (stack_id, update_id, sequence, timestamp_ms, payload)
-VALUES (?, ?, ?, ?, ?)
-ON CONFLICT DO NOTHING
-`
-
-type AppendEventParams struct {
-	StackID     string
-	UpdateID    string
-	Sequence    int64
-	TimestampMs int64
-	Payload     []byte
-}
-
-func (q *Queries) AppendEvent(ctx context.Context, arg AppendEventParams) error {
-	_, err := q.db.ExecContext(ctx, appendEvent,
-		arg.StackID,
-		arg.UpdateID,
-		arg.Sequence,
-		arg.TimestampMs,
-		arg.Payload,
-	)
-	return err
-}
-
 const blobKeyNamed = `-- name: BlobKeyNamed :one
 SELECT CAST(EXISTS (
     SELECT 1 FROM checkpoints AS c

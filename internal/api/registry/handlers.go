@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/api/idempotent"
 	"opendustpan.org/opendustpan/internal/api/problem"
+	"opendustpan.org/opendustpan/internal/api/refusal"
 	"opendustpan.org/opendustpan/internal/api/route"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/pagetoken"
@@ -267,12 +268,22 @@ func (h *Handler) stage(w http.ResponseWriter, r *http.Request, p identity.Princ
 	)
 }
 
+// malformedProviderPublishReason is the fixed reason of a provider publish whose
+// body cannot be read or decoded.
+const malformedProviderPublishReason = "provider publish with a body that is not valid"
+
 // publish serves PUT .../registry/providers/{name}/versions/{version}.
 func (h *Handler) publish(w http.ResponseWriter, r *http.Request, p identity.Principal, obj identity.Object) {
 	ctx := r.Context()
 
 	var body publishBody
 	if err := readBody(w, r, &body); err != nil {
+		// The refusal of the body writes its denied entry before the answer. The
+		// entry has a fixed reason and no text of the body.
+		h.guard.Record(ctx, r, p, refusal.Denial{
+			Action: identity.ActionRegistryPublish, Object: obj, Reason: malformedProviderPublishReason,
+			ReasonWithin: nil, Window: 0,
+		})
 		h.writeError(ctx, w, err)
 
 		return

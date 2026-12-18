@@ -13,7 +13,7 @@ import (
 	"opendustpan.org/opendustpan/internal/registry/releasecheck"
 	"opendustpan.org/opendustpan/internal/registry/service"
 	"opendustpan.org/opendustpan/pkg/blob"
-	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/registry"
 )
 
@@ -270,7 +270,7 @@ func refusals() []refusal {
 		{
 			name:  "unknown namespace",
 			build: withRequest(func(req *service.PublishRequest) { req.Namespace = "gamma" }),
-			want:  namespace.ErrNotFound,
+			want:  identity.ErrDenied,
 		},
 		{
 			name:  "token of another namespace",

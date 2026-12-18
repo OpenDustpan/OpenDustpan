@@ -23,8 +23,8 @@ func HostCreateTempAdminCommand(run RunFunc) Command {
 	}
 }
 
-// ErrBadBool reports a bool variable with a value that is not true, 1,
-// false, 0 or empty.
+// ErrBadBool reports a bool variable with a value that is not accepted:
+// for a setting, strconv.ParseBool must accept it; for the host switch, only true, 1, false, 0 or empty.
 var ErrBadBool = errors.New("not a bool value")
 
 // HostRecoveryOff reads the off switch of the host command with lookup:

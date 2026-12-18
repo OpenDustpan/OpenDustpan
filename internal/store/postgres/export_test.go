@@ -291,3 +291,9 @@ func RegistryFileFlagsText(ctx context.Context, s *Store, addr registry.Address,
 		Version: version,
 	})
 }
+
+// SetTransactionPoolForTest lets a test inject a driver error below the store's
+// transaction guard. The caller must have exclusive use of s.
+func SetTransactionPoolForTest(s *Store, pool txBeginner) {
+	s.txs.pool = pool
+}
