@@ -204,6 +204,10 @@ func purposeAValueThatTheVersionSealedDoesNotVerifyAsAMAC(t *testing.T, h RingHa
 	sealed, err := base64.RawURLEncoding.DecodeString(bodyOf(v))
 	wantOK(t, err)
 
+	if len(sealed) < 32 {
+		t.Fatalf("sealed value of %d bytes, want 32 or more", len(sealed))
+	}
+
 	k := verifyingKey(t, h, keyIDOf(v))
 	n := len(sealed) - 16
 	wantIs(t, k.Verify(sealed[:n], sealed[n:]), session.ErrPurposeMAC)
@@ -258,6 +262,10 @@ func purposeAMACOf31Or33BytesDoesNotVerify(t *testing.T, h RingHarness) {
 	k := signingKey(t, h)
 	mac := k.MAC(purposePayload())
 	v := verifyingKey(t, h, k.KeyID())
+
+	if len(mac) != 32 {
+		t.Fatalf("MAC of %d bytes, want 32", len(mac))
+	}
 
 	wantIs(t, v.Verify(purposePayload(), mac[:31]), session.ErrPurposeMAC)
 	wantIs(t, v.Verify(purposePayload(), append(mac, 0)), session.ErrPurposeMAC)
@@ -386,7 +394,15 @@ func purposeAnErrorHoldsNoPartOfTheKeyOrTheMAC(t *testing.T, h RingHarness) {
 	k := signingKey(t, h)
 	mac := k.MAC(purposePayload())
 
+	if len(mac) != 32 {
+		t.Fatalf("MAC of %d bytes, want 32", len(mac))
+	}
+
 	err := verifyingKey(t, h, k.KeyID()).Verify(purposePayload(), append([]byte{0}, mac[1:]...))
+	if err == nil {
+		t.Fatal("Verify of a changed MAC = nil, want ErrPurposeMAC")
+	}
+
 	wantIs(t, err, session.ErrPurposeMAC)
 
 	for _, part := range []string{hex.EncodeToString(mac[1:9]), base64.RawURLEncoding.EncodeToString(mac[1:9])} {
