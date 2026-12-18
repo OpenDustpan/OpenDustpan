@@ -9,9 +9,11 @@ import (
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/localusersvc"
 	"opendustpan.org/opendustpan/internal/mfasvc"
+	"opendustpan.org/opendustpan/internal/sessionauth"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
@@ -82,6 +84,8 @@ func ServeAccessLimitSaveForTest(
 
 	caller.Match.Session.AuthTime = h.signIn.sessions.Now()
 	caller.Match.Session.Provider = "corp"
+	caller.Match.Owner.Kind = principal.KindPerson
+	caller.Fresh = sessionauth.FreshFact{At: h.signIn.sessions.Now(), Kind: session.FreshSSO, MFAAt: time.Time{}}
 
 	ctx := context.WithValue(r.Context(), sessionKey{}, caller)
 	h.fresh(identity.ActionNamespaceManageGates, h.writeAccessLimit)(w, r.WithContext(ctx), p, obj)
@@ -362,4 +366,23 @@ func RefineRestoreStartErrorForTest(ctx context.Context, h *Handler, err error) 
 // check of the entry alone.
 func AuditRefusedRestoreForTest(r *http.Request, h *Handler, p identity.Principal, backupID string, err error) {
 	h.auditRefusedRestore(r, p, backupID, err)
+}
+
+// CheckSignInFreshnessForTest runs the fresh step check of h on r as the
+// console session caller. The session checker never gives the session of a
+// principal that is not a person, so a test reaches that guard of the handler
+// only through this function.
+func CheckSignInFreshnessForTest(h *Handler, r *http.Request, caller *sessionauth.Caller) error {
+	return h.checkSignInFreshness(r.WithContext(context.WithValue(r.Context(), sessionKey{}, *caller)))
+}
+
+// LimitStepForTest returns the verdict v of a step under the window d, as the
+// fresh step check of the handler limits it.
+func LimitStepForTest(d time.Duration, v sessionauth.StepVerdict) sessionauth.StepVerdict {
+	w, ok := newFreshWindow(d)
+	if !ok {
+		return sessionauth.StepRefused
+	}
+
+	return w.limit(v)
 }

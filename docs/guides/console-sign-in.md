@@ -193,29 +193,16 @@ The rules:
 
 A plain OAuth 2.0 provider has no `max_age` and no `auth_time`. So the
 server cannot make the provider ask the person for a password or a second
-factor again. The server also cannot read when the person last gave them.
-The server takes the time of the sign-in as the time of the
-authentication.
+factor again, and it cannot read when the person last gave them. A new
+sign-in with `fresh=1` proves only that the person has a live session at
+the provider.
 
-This gives less protection than an OpenID provider. A new sign-in with
-`fresh=1` proves only that the person has a live session at the provider.
-Many providers sign the person in again from that session, with no
-password and no second factor. Thus a person or a process with access to
-a browser that has a live session at the provider can start a fresh
-console session. Then it can create access tokens for that person.
-
-OpenDustpan has no second factor of its own. For people who sign in
-through a plain OAuth 2.0 provider, do these steps:
-
-- Make the provider require a second factor for each of these people, for
-  example in the settings of your GitHub organization.
-- Give these people only the roles that they need.
-- Use an OpenID provider for people with administration roles, if you
-  can.
-
-If you do not do these steps, you accept this risk: a person or a process
-with access to a live session at the provider can create access tokens in
-the name of that person.
+Thus a sign-in through a plain OAuth 2.0 provider never gives a fresh
+step. A person of such a provider does a fresh step with a passkey that the
+person enrolled with the server (see [Passkeys](passkeys.md)). A person
+with no passkey cannot do a change that needs a fresh step: the change
+answers 403 with `mfa.fresh-step-required`, and the message names the route
+that enrolls a passkey. See "Which sign-in gives a fresh step".
 
 ## Keep the provider ID
 
@@ -365,9 +352,9 @@ a rotation answers 403 with the field `reauthenticate`, for example
 path, with its own `return` parameter. With `fresh=1`, the server asks the
 identity provider for a new authentication (`max_age=0`), and the callback
 refuses an authentication that is older. The new session then creates the
-token. For a plain OAuth 2.0 provider, see "Plain OAuth 2.0 providers":
-the window then counts from the last sign-in round trip. Under a window
-of 0, each step asks again, also after a new sign-in.
+token. A plain OAuth 2.0 provider gives no fresh step (see "A fresh sign-in
+through a plain OAuth 2.0 provider"). Under a window of 0, each step asks
+again, also after a new sign-in.
 
 A session of the password sign-in has no start route. Its `reauthenticate`
 field is `/api/dustpan/v1/sign-in/password`: the person signs in again with
@@ -392,6 +379,31 @@ The same rule holds for these changes:
   sign-in on (see [Settings](settings.md#changes-that-need-a-fresh-sign-in))
 - the reveal of a secret value in the console, for a Pulumi stack, for an
   OpenTofu state version and for a profile (`showSecrets=true`)
+
+### Which sign-in gives a fresh step
+
+At each sign-in, the server records how and when the person authenticated
+in the access cookie `__Host-dustpan_access`, next to the session cookie.
+The fresh step reads that record. It does not read the time of the sign-in
+alone. A missing, changed or expired access cookie, or the access cookie of
+another session, gives no fresh step. GET `/api/server/session` shows the
+record in the fields `freshKind` and `freshAt`.
+
+| Sign-in of the session | Gives a fresh step |
+| --- | --- |
+| A passkey with user verification | Yes, for each sign-in method. |
+| A password and a second factor | Yes, for each sign-in method. |
+| A new authentication at an OpenID, SAML or CAS provider | Yes. |
+| A password alone, local or LDAP | Only for a person with no passkey, when the installation has no identity provider and `mfa.requireForAll` is off. |
+| A plain OAuth 2.0 provider or the trusted header of a proxy | No. Do the step with a passkey. |
+| A dev sign-in, or a session renewed after a password change | No. |
+
+An agent never does a fresh step.
+
+A person who has no step that counts gets 403 with `mfa.fresh-step-required`
+and the message `this change needs a fresh step with a factor, and this
+person has no factor`. Enroll a passkey with
+`POST /api/dustpan/v1/me/passkeys/register/begin`, then sign in with it.
 
 An access token answers 403 with `mfa.fresh-step-required`. A session with an
 old sign-in, and a session under a window of 0, answer 403 with

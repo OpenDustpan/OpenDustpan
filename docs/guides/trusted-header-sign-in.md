@@ -144,6 +144,13 @@ A proxy does not prove the time of the authentication. A step that needs a
 fresh authentication asks the person for a passkey, a TOTP code or an SSH
 signature that the person enrolled with the server.
 
+A sign-in through the proxy never gives a fresh step. A person with no
+passkey gets 403 with `mfa.fresh-step-required` and the message `this change
+needs a fresh step with a factor, and this person has no factor`. Enroll a
+passkey with `POST /api/dustpan/v1/me/passkeys/register/begin` (see
+[Passkeys](passkeys.md)). See "Which sign-in gives a fresh step" in
+[Console sign-in](console-sign-in.md#which-sign-in-gives-a-fresh-step).
+
 ## Errors
 
 | Error | Cause |
