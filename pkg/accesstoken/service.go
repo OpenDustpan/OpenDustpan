@@ -15,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/tempadmin"
 )
@@ -63,7 +64,8 @@ type Config struct {
 	// roles, the callers and the principals of the installation. A make or
 	// a rotation of a service token by a caller that holds
 	// principal:manage-tokens on the installation compares the reach of
-	// the principal with the reach of the caller. A zero or incomplete
+	// the principal with the reach of the caller. Each issuer also needs
+	// independent cover of the protected groups of the recipient. An incomplete
 	// config refuses each such change: the check never skips.
 	Reach access.ReachConfig
 	// Makers decides whether the maker of a service token still has an
@@ -237,7 +239,9 @@ func (s *Service) Create(
 		return Token{}, Secret{}, err
 	}
 
-	if err := s.store.CreateToken(ctx, n.token, n.digest, change(e, at, TokenRef(p.ID, n.token.ID))); err != nil {
+	entry := change(e, at, TokenRef(p.ID, n.token.ID))
+	check := s.issueCheck(ctx, caller, scope, n.token)
+	if err := s.store.CreateToken(ctx, n.token, n.digest, entry, check); err != nil {
 		return Token{}, Secret{}, fmt.Errorf("create access token %q: %w", in.Name, err)
 	}
 
@@ -511,8 +515,16 @@ func (s *Service) Rotate(
 		return Rotation{}, Secret{}, err
 	}
 
+	// The new token keeps the IP allowlist of the old token, so a rotation
+	// never removes a restriction. Defense in depth: the store copies the
+	// list of the old row in its own transaction too; this copy stays so
+	// that the answer shows the list without a read after the write.
+	n.token = n.token.WithIPAllowlist(old.IPAllowlist())
+
 	r := Replacement{OldEndsAt: oldEndsAt, OldID: id, Next: n.token, Digest: n.digest}
-	if err := s.store.RotateToken(ctx, r, change(e, at, TokenRef(old.PrincipalID, id))); err != nil {
+	entry := change(e, at, TokenRef(old.PrincipalID, id))
+	check := s.issueCheck(ctx, caller, in.Scope, n.token)
+	if err := s.store.RotateToken(ctx, r, entry, check); err != nil {
 		return Rotation{}, Secret{}, fmt.Errorf("rotate access token %q: %w", id, err)
 	}
 
@@ -701,7 +713,7 @@ func (s *Service) AuthenticateToken(ctx context.Context, raw string) (identity.P
 		return identity.Principal{}, fmt.Errorf("authenticate access token: %w", err)
 	}
 
-	if !m.Digest.Equal(digest) {
+	if !m.matchesCredential(digest) {
 		return identity.Principal{}, refuse(ReasonUnknown, "", nil)
 	}
 
@@ -738,19 +750,7 @@ func (s *Service) AuthenticateToken(ctx context.Context, raw string) (identity.P
 		return identity.Principal{}, err
 	}
 
-	s.touch(ctx, m.Token, now)
-
-	return identity.Principal{
-		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{},
-		Subject:        m.Owner.Subject,
-		DisplayName:    m.Owner.DisplayName,
-		Admin:          false,
-		TokenID:        m.Token.ID,
-		TokenExpiresAt: m.Token.ExpiresAt,
-		Kind:           identity.Kind(m.Owner.Kind),
-		Credential:     credential,
-		JobID:          "",
-	}, nil
+	return s.admitToken(ctx, m, credential, now)
 }
 
 // credentialOf returns the credential of a token of the kind k: a token of a
@@ -845,6 +845,33 @@ func (s *Service) tempAdminExempt(ctx context.Context, subject string, now time.
 	}
 
 	return rec.ActiveAt(now), nil
+}
+
+// admitToken checks the list from this digest lookup after all credential
+// checks. A refusal must not update the last use of the token.
+func (s *Service) admitToken(
+	ctx context.Context,
+	m Match,
+	credential identity.Credential,
+	now time.Time,
+) (identity.Principal, error) {
+	if err := checkTokenAddress(ctx, m.Token); err != nil {
+		return identity.Principal{}, err
+	}
+
+	s.touch(ctx, m.Token, now)
+
+	return identity.Principal{
+		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{},
+		Subject:        m.Owner.Subject,
+		DisplayName:    m.Owner.DisplayName,
+		Admin:          false,
+		TokenID:        m.Token.ID,
+		TokenExpiresAt: m.Token.ExpiresAt,
+		Kind:           identity.Kind(m.Owner.Kind),
+		Credential:     credential,
+		JobID:          "",
+	}, nil
 }
 
 // touch records the use of t at now, at most once for each touchEvery. A
@@ -1067,6 +1094,7 @@ func (s *Service) newToken(ctx context.Context, spec tokenSpec) (issued, error) 
 	}
 
 	t := Token{
+		ipAllowlist: ipallow.List{},
 		CreatedAt:   spec.at,
 		ExpiresAt:   spec.expiresAt,
 		LastUsedAt:  time.Time{},
@@ -1132,4 +1160,47 @@ func refuseNamespaceServiceOwner(subject string) error {
 	}
 
 	return nil
+}
+
+// issueCheck repeats the service token decision under the installation
+// lock. Defense in depth: the route and mayActFor can both have seen a
+// membership or grant that has since changed.
+func (s *Service) issueCheck(ctx context.Context, caller identity.Principal, scope Scope, tok Token) IssueCheck {
+	// A person covers its own groups.
+	if scope == ScopeOwn {
+		return passIssue
+	}
+
+	return s.issueCheckFor(ctx, caller, tok.Kind, tok.PrincipalID)
+}
+
+// passIssue is the check of an issue that needs no check in the write.
+func passIssue(context.Context, access.ReachReads) error { return nil }
+
+// issueCheckFor is issueCheck for a credential of kind for the principal
+// principalID that another principal issues: a service token or a trust
+// rule.
+func (s *Service) issueCheckFor(
+	ctx context.Context, caller identity.Principal, kind Kind, principalID string,
+) IssueCheck {
+	// The bootstrap administrator holds every action and has no principal
+	// record to walk.
+	if caller.Admin {
+		return passIssue
+	}
+	// Read the setting before the lock, as for a member add. Do not use
+	// pool connections or cached memberships inside the transaction.
+	enabled, err := access.InstallationGrantsReachNamespaces(access.WithoutRequestCache(ctx), s.reach.Settings)
+	return func(ctx context.Context, r access.ReachReads) error {
+		if err != nil {
+			return refuseReach(principalID, err)
+		}
+		if r == nil {
+			return refuseReach(principalID, access.ErrMissingDependency)
+		}
+		w := *s
+		w.principals = r
+		w.authz, w.reach = access.TokenWriteAccess(r, access.FixedSettings(enabled), s.Now)
+		return w.mayActFor(access.WithoutRequestCache(ctx), caller, kind, principalID)
+	}
 }

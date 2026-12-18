@@ -45,6 +45,38 @@ func schedule(id trigger.ID, f trigger.Frequency) trigger.Trigger {
 	}
 }
 
+func TestDeclaredEdge(t *testing.T) {
+	t.Parallel()
+	valid := follows("follow", "app", "net")
+	foreign := valid
+	foreign.Source.Namespace = "elsewhere"
+	for _, tc := range []struct {
+		name string
+		tr   trigger.Trigger
+		want bool
+	}{
+		{"enabled", valid, true},
+		{"disabled", disabled(valid), true},
+		{"cross namespace", foreign, false},
+		{"self", follows("self", "app", "app"), false},
+		{"missing ID", follows("missing", "app", ""), false},
+		{"schedule", schedule("timer", trigger.Frequency{Preset: cron.PresetDaily, Cron: ""}), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			updated := time.Unix(123, 0)
+			edge, ok := tc.tr.DeclaredEdge(updated)
+			if ok != tc.want {
+				t.Fatalf("declared = %t", ok)
+			}
+			if ok &&
+				(edge.Source != valid.Source || edge.Dependent != valid.Unit || edge.Evidence != "declared" || edge.Kind != "follows" || !edge.LastSeen.Equal(updated)) {
+				t.Fatal("wrong declaration")
+			}
+		})
+	}
+}
+
 func TestIDValidate(t *testing.T) {
 	t.Parallel()
 

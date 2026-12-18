@@ -9,6 +9,7 @@ import (
 
 	"opendustpan.org/opendustpan/internal/trustrulesvc"
 	"opendustpan.org/opendustpan/pkg/access"
+	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -22,6 +23,10 @@ var errReachRead = fmt.Errorf("%w: the store is not available", identity.ErrDeni
 type failingReach struct{ err error }
 
 func (f failingReach) CheckReach(context.Context, identity.Principal, string) error { return f.err }
+
+func (f failingReach) RuleIssueCheck(context.Context, identity.Principal, string) accesstoken.IssueCheck {
+	return func(context.Context, access.ReachReads) error { return f.err }
+}
 
 // createFailureEntries returns the failure entries of a create in the audit
 // store of the handler.

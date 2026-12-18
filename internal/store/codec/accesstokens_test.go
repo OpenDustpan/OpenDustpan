@@ -7,12 +7,13 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
+	"opendustpan.org/opendustpan/pkg/ipallow"
 )
 
 // knownRow returns a row with the stored kind and no other field but the ID.
 func knownRow(kind string) codec.AccessTokenRow {
 	return codec.AccessTokenRow{
-		ID: "tok-1", PrincipalID: "", Name: "", Kind: kind, ReplacedBy: "", CreatedBy: "", MakerID: "",
+		IPAllowlist: "", ID: "tok-1", PrincipalID: "", Name: "", Kind: kind, ReplacedBy: "", CreatedBy: "", MakerID: "",
 		CreatedAtMs: 0, ExpiresAtMs: 0, LastUsedAtMs: 0, RevokedAtMs: 0, DisabledAtMs: 0,
 	}
 }
@@ -109,6 +110,56 @@ func TestFromAccessTokenRowRefusesAHostileMakerID(t *testing.T) {
 
 			if tc.refused && tok.ID != "" {
 				t.Fatalf("maker ID %q: returned %+v, want the zero token", tc.makerID, tok)
+			}
+		})
+	}
+}
+
+func TestFromAccessTokenRowRefusesOversizeList(t *testing.T) {
+	t.Parallel()
+	row := knownRow(string(accesstoken.KindPersonal))
+	row.IPAllowlist = strings.Repeat("192.0.2.1,", ipallow.MaxListBytes/10+1) + "192.0.2.1"
+	if _, err := codec.FromAccessTokenRow(row); !errors.Is(err, ipallow.ErrInvalidList) {
+		t.Fatal("accepted a list over the byte limit")
+	}
+}
+
+// TestTokenListChangeRefusesAnEndedRow sends an ended row straight to Check,
+// as if the SQL predicates of the write did not refuse it. Each ended state
+// gives ErrEnded; the active control row passes.
+func TestTokenListChangeRefusesAnEndedRow(t *testing.T) {
+	t.Parallel()
+
+	const atMs = 1_700_000_000_000
+	at := codec.FromMillis(atMs)
+	next, err := ipallow.DecodeList("192.0.2.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		edit func(*codec.AccessTokenRow)
+		want error
+	}{
+		{"active", func(*codec.AccessTokenRow) {}, nil},
+		{"revoked", func(r *codec.AccessTokenRow) { r.RevokedAtMs = atMs - 1 }, accesstoken.ErrEnded},
+		{"expired", func(r *codec.AccessTokenRow) { r.ExpiresAtMs = atMs }, accesstoken.ErrEnded},
+		{"disabled", func(r *codec.AccessTokenRow) { r.DisabledAtMs = atMs - 1 }, accesstoken.ErrEnded},
+		{"replaced", func(r *codec.AccessTokenRow) { r.ReplacedBy = "tok-2" }, accesstoken.ErrEnded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			row := knownRow(string(accesstoken.KindService))
+			row.CreatedAtMs, row.ExpiresAtMs = atMs-1000, atMs+1000
+			tc.edit(&row)
+
+			for _, narrowOnly := range []bool{false, true} {
+				err := codec.TokenListChange{Next: next, NarrowOnly: narrowOnly}.Check(row, at)
+				if !errors.Is(err, tc.want) || (tc.want == nil && err != nil) {
+					t.Fatalf("narrowOnly %v: Check = %v, want %v", narrowOnly, err, tc.want)
+				}
 			}
 		})
 	}

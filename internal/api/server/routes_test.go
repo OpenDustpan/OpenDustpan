@@ -29,6 +29,7 @@ import (
 	"opendustpan.org/opendustpan/internal/storecheck"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
+	"opendustpan.org/opendustpan/pkg/accesstoken/accesstokentest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	blobfs "opendustpan.org/opendustpan/pkg/blob/fs"
@@ -414,9 +415,11 @@ func newServiceBackedHandlerAt(
 		IPAllowlists:     allow,
 		Gates:            nil,
 		SessionPolicy:    sessionPolicies,
+		SessionKeys:      nil,
 		SignIn: &apiserver.SignIn{
 			Service:      newTestSignInService(t, st, sessions, routePrincipals),
 			OnDevRefused: nil,
+			Sealer:       testSealer(),
 			Sessions:     sessions, Limiter: nil, Stored: nil, Admin: nil, PasswordProviders: nil, Origins: nil,
 			PasswordLimiter: &fakeLimiter{mu: sync.Mutex{}, failures: 0, refuse: false},
 			Passkeys:        nil, PasskeySignIn: nil, PasskeyBeginLimiter: nil, PasskeyLimiter: nil,
@@ -544,8 +547,15 @@ func seedRouteTokens(t *testing.T, st *sqlite.Store) *accesstoken.Service {
 		}
 
 		d := accesstoken.Digest{byte(i + 1)}
-		if err := st.CreateToken(ctx, tok, d, storetest.ServerChange(at, accesstoken.Ref(seed.id))); err != nil {
-			t.Fatalf("seed token %s: %v", seed.id, err)
+		createErr := st.CreateToken(
+			ctx,
+			tok,
+			d,
+			storetest.ServerChange(at, accesstoken.Ref(seed.id)),
+			accesstokentest.AllowFixture,
+		)
+		if createErr != nil {
+			t.Fatalf("seed token %s: %v", seed.id, createErr)
 		}
 	}
 
@@ -1019,6 +1029,9 @@ func seedRouteTestRows(t *testing.T, st *sqlite.Store, seeds []backup.Record) {
 		Error:       "",
 		State:       backup.RestoreChecking,
 		DevReport:   nil,
+
+		CleanupWait:      "",
+		CleanupDeferrals: 0,
 	}
 
 	start := durable.StartRequest{
@@ -1800,6 +1813,7 @@ func TestNewHandlerRequiresDependencies(t *testing.T) {
 		IPAllowlists:       nil,
 		Gates:              nil,
 		SessionPolicy:      nil,
+		SessionKeys:        nil,
 		SignIn:             nil,
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
@@ -1993,6 +2007,7 @@ func TestNewHandlerKeepsBackupService(t *testing.T) {
 		IPAllowlists:       nil,
 		Gates:              nil,
 		SessionPolicy:      nil,
+		SessionKeys:        nil,
 		SignIn:             nil,
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
@@ -2048,6 +2063,7 @@ func TestNewHandlerKeepsBackupService(t *testing.T) {
 		IPAllowlists:       nil,
 		Gates:              nil,
 		SessionPolicy:      nil,
+		SessionKeys:        nil,
 		SignIn:             nil,
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,

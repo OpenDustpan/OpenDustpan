@@ -248,7 +248,8 @@ func stateWriteJob(t *testing.T, s *postgres.Store, fence namespace.Fence, unit 
 			Pool: "rpl-default", Profile: "prf-default", Edits: nil, Delivery: "", Defaulted: nil,
 			RefProtected: false,
 		},
-		Phases: make([]job.Phase, len(phases)),
+		Phases:      make([]job.Phase, len(phases)),
+		StartedByID: "",
 	}
 
 	for i, kind := range phases {

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -42,6 +43,7 @@ func (c *refusalClock) Advance(d time.Duration) {
 type refusalRoutes struct {
 	handler http.Handler
 	store   *sqlite.Store
+	path    string
 	// secrets maps the name of a case to the raw token.
 	secrets map[string]string
 	// ids maps the name of a case to the ID of its token.
@@ -52,17 +54,16 @@ type refusalRoutes struct {
 // disabled token, and an active one.
 func newRefusalRoutes(t *testing.T) refusalRoutes {
 	t.Helper()
+	return tokenRoutes(t, nil)
+}
 
-	st, blobs, authn := requireServerPorts(t)
+func tokenRoutes(t *testing.T, seed switchSeed) refusalRoutes {
+	t.Helper()
 
-	// The sweep reads the clock of the database, so the tokens start one
-	// inactivity period and one hour before the time of the database.
-	dbNow, err := st.DatabaseNow(t.Context())
-	if err != nil {
-		t.Fatalf("database now: %v", err)
-	}
+	path := filepath.Join(t.TempDir(), "dustpan.db")
+	st, blobs, authn := serverPortsAt(t, path)
 
-	start := dbNow.UTC().Truncate(time.Millisecond).Add(-accesstoken.DefaultInactivity - time.Hour)
+	start := tokenFixtureStart(t, st, seed)
 	clock := &refusalClock{mu: sync.Mutex{}, now: start}
 
 	tokens, err := accesstoken.NewService(accesstoken.Config{
@@ -99,7 +100,7 @@ func newRefusalRoutes(t *testing.T) refusalRoutes {
 	}
 
 	r := refusalRoutes{
-		handler: nil, store: st, secrets: map[string]string{
+		handler: nil, store: st, path: path, secrets: map[string]string{
 			"unknown": accesstoken.SecretPrefix + strings.Repeat("A", 43),
 		}, ids: map[string]string{"unknown": ""},
 	}
@@ -140,7 +141,7 @@ func newRefusalRoutes(t *testing.T) refusalRoutes {
 	}
 
 	for name, life := range map[string]time.Duration{
-		"revoked": 30 * 24 * time.Hour, "expired": time.Hour, "active": 30 * 24 * time.Hour,
+		"revoked": 30 * 24 * time.Hour, "expired": time.Hour, "active": accesstoken.ExpiryWarningImminent,
 	} {
 		tok, secret, createErr := tokens.Create(t.Context(), own, entry, accesstoken.ScopeOwn, accesstoken.Input{
 			ExpiresAt: clock.Now().Add(life), PrincipalID: alice.ID, Name: name,
@@ -158,7 +159,9 @@ func newRefusalRoutes(t *testing.T) refusalRoutes {
 
 	clock.Advance(2 * time.Hour)
 
-	srv, err := dustpan.NewServer(append(fullServerOptions(t, st, blobs, authn), dustpan.WithClock(clock.Now))...)
+	opts := append(fullServerOptions(t, st, blobs, authn), dustpan.WithClock(clock.Now))
+	opts = append(opts, tokenListOptions(t, st, seed)...)
+	srv, err := dustpan.NewServer(opts...)
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
@@ -294,4 +297,21 @@ func (r refusalRoutes) refusalEntries(t *testing.T) []audit.Entry {
 	}
 
 	return out
+}
+
+// The address tests need a fixed credential lifetime. Only the inactivity
+// tests need to put their idle token before the database clock.
+func tokenFixtureStart(t *testing.T, st *sqlite.Store, seed switchSeed) time.Time {
+	t.Helper()
+	if seed != nil {
+		return time.Date(2026, time.October, 14, 12, 0, 0, 0, time.UTC).Add(-accesstoken.DefaultInactivity - time.Hour)
+	}
+	// The sweep reads the clock of the database, so the tokens start one
+	// inactivity period and one hour before the time of the database.
+	dbNow, err := st.DatabaseNow(t.Context())
+	if err != nil {
+		t.Fatalf("database now: %v", err)
+	}
+
+	return dbNow.UTC().Truncate(time.Millisecond).Add(-accesstoken.DefaultInactivity - time.Hour)
 }

@@ -132,6 +132,7 @@ func TestNewTriggerManagerReadsFinalVersionFromJobStore(t *testing.T) {
 
 			cfg := new(settings)
 			cfg.triggerStore = noTriggers{Store: nil}
+			cfg.triggerLimits = struct{ trigger.LimitReader }{nil}
 			cfg.jobStore = js
 			cfg.authorizer = identity.AdminOnly{}
 			cfg.logger = slog.New(slog.DiscardHandler)
@@ -208,6 +209,7 @@ func TestTriggerDispatcherReadsFinalVersionFromJobStore(t *testing.T) {
 			doubles := triggertest.NewDoubles()
 			cfg := new(settings)
 			cfg.triggerStore = noTriggers{Store: nil}
+			cfg.triggerLimits = struct{ trigger.LimitReader }{nil}
 			cfg.jobStore = js
 			cfg.logger = slog.New(slog.DiscardHandler)
 			ports := &triggerPorts{records: nil, entries: noAudit{Store: nil}}

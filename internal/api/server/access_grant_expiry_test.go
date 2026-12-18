@@ -1,7 +1,6 @@
 package server_test
 
 import (
-	"encoding/json"
 	"net/http"
 	"strconv"
 	"strings"
@@ -9,6 +8,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/store/sqlite"
+	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
@@ -88,22 +88,49 @@ func TestCreateGrantRejectsHostileExpiry(t *testing.T) {
 			t.Parallel()
 
 			f := newExpiryFixture(t)
+			f.seedSessionAdmin(t, "ann")
+			cookie, csrf := f.sessionOf(t, "ann", f.sessions.Now())
 			before := grantTotal(t, f)
 
-			var answer json.RawMessage
-			f.as(t, "ann", apiCall{
+			entriesBefore := len(grantServerEntries(t, f))
+			var answer apiError
+			f.asSessionCookie(t, cookie, csrf, apiCall{
 				http.MethodPost, "/api/server/grants",
 				`{"subject":"principal:prn-olga","role":"viewer",` + tc.body + `}`, http.StatusBadRequest,
 			}, &answer)
 
-			if tc.byHandler && !strings.Contains(string(answer), "invalid expiresAt") {
-				t.Fatalf("answer = %s, want the refusal of the route (invalid expiresAt)", answer)
+			want := `invalid grant body: provide {"subject":"principal:<id>|group:<id>#member","role":"..."}`
+			wantCode := ""
+			if tc.byHandler {
+				wantCode = "request.body-invalid"
+				want = "invalid expiresAt: provide an RFC 3339 time after the server time and at most 366 days after it"
 			}
+			if answer.Code != http.StatusBadRequest || answer.Message != want || len(answer.ErrorArgs) != 0 ||
+				answer.ErrorCode != wantCode {
+				t.Error("wrong grant refusal status, message, error code or arguments")
+			}
+
+			checkGrantExpiryRefusalEntry(t, f, entriesBefore)
 
 			if after := grantTotal(t, f); after != before {
 				t.Fatalf("grants = %d after the refusal, want %d", after, before)
 			}
 		})
+	}
+}
+
+func checkGrantExpiryRefusalEntry(t *testing.T, f accessFixture, before int) {
+	t.Helper()
+
+	entries := grantServerEntries(t, f)
+	if len(entries) != before+1 {
+		t.Fatalf("new installation entries = %d, want one", len(entries)-before)
+	}
+	e := entries[0]
+	if e.Outcome != audit.OutcomeFailure || e.Namespace != audit.ServerScope || e.Reason != "" ||
+		e.Subject != "ann" || e.Action != string(identity.ActionServerManageAccess) ||
+		e.Object != "grants "+identity.ServerObject().String() || e.ObjectID != "" {
+		t.Fatal("want one failed grant creation on the installation without a grant ID or input text")
 	}
 }
 

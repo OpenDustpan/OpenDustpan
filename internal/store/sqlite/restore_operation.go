@@ -451,6 +451,124 @@ func (s *Store) RestoreMaintenanceEntered(ctx context.Context, id backup.Restore
 	return row.MaintenanceEntered != 0, nil
 }
 
+// DeferRestoreCleanup implements backup.RestoreOperations.
+func (s *Store) DeferRestoreCleanup(
+	ctx context.Context, f durable.StepFence, id backup.RestoreID, wait string, entries []audit.Entry,
+) (int, error) {
+	// Defense in depth: the service passes a valid ID, reason and entries;
+	// these checks stay so that no caller stores a reason outside the bounds,
+	// a count of entries other than two, or an audit entry that is not valid.
+	// They do not rely on the service.
+	if err := backup.ValidateCleanupDeferral(id, wait, entries); err != nil {
+		return 0, err
+	}
+
+	for i := range entries {
+		if err := validServerEntry(entries[i]); err != nil {
+			return 0, err
+		}
+	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	var count int
+
+	err := s.inControlTx(ctx, func(q *db.Queries) error {
+		var (
+			changed  bool
+			deferErr error
+		)
+
+		count, changed, deferErr = countCleanupWait(ctx, q, f, id, wait)
+		if deferErr != nil || !changed {
+			return deferErr
+		}
+
+		return appendCleanupEntries(ctx, q, count, entries)
+	})
+	if err != nil {
+		return 0, err
+	}
+
+	return count, nil
+}
+
+// appendCleanupEntries appends entries[0] when count is 1 and entries[1]
+// when count is MaxCleanupDeferrals, in the transaction of q.
+func appendCleanupEntries(ctx context.Context, q *db.Queries, count int, entries []audit.Entry) error {
+	if count == 1 {
+		if _, err := appendAuditEntry(ctx, q, entries[0]); err != nil {
+			return err
+		}
+	}
+
+	if count == backup.MaxCleanupDeferrals {
+		if _, err := appendAuditEntry(ctx, q, entries[1]); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// countCleanupWait counts one cleanup wait of the applying restore id under
+// the fence f and stores wait, in the transaction of q. It returns the new
+// count and true, or the count and false when the count is at
+// MaxCleanupDeferrals already: that count stays as it is.
+func countCleanupWait(
+	ctx context.Context, q *db.Queries, f durable.StepFence, id backup.RestoreID, wait string,
+) (int, bool, error) {
+	if _, _, err := fencedRestore(ctx, q, f, id); err != nil {
+		return 0, false, err
+	}
+
+	if _, err := runningRestore(ctx, q, id); err != nil {
+		return 0, false, err
+	}
+
+	row, err := q.GetRestore(ctx, id.String())
+	if err != nil {
+		return 0, false, fmt.Errorf("select restore: %w", err)
+	}
+
+	if row.State != string(backup.RestoreApplying) {
+		return 0, false, backup.ErrRestoreNotRunning
+	}
+
+	if row.CleanupDeferrals >= backup.MaxCleanupDeferrals {
+		return int(row.CleanupDeferrals), false, nil
+	}
+
+	next, err := deferCleanupRow(ctx, q, id, wait)
+	if err != nil {
+		return 0, false, err
+	}
+
+	return next, true, nil
+}
+
+// deferCleanupRow runs the DeferRestoreCleanup query for the applying restore
+// id and returns the new count. It returns backup.ErrRestoreNotRunning when
+// no applying row matches, for example when the state of the restore changed
+// after the read of countCleanupWait.
+func deferCleanupRow(ctx context.Context, q *db.Queries, id backup.RestoreID, wait string) (int, error) {
+	next, err := q.DeferRestoreCleanup(ctx, db.DeferRestoreCleanupParams{
+		MaxDeferrals: backup.MaxCleanupDeferrals,
+		Wait:         wait,
+		ID:           id.String(),
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, backup.ErrRestoreNotRunning
+	}
+
+	if err != nil {
+		return 0, fmt.Errorf("count the cleanup wait of restore %s: %w", id, err)
+	}
+
+	return int(next), nil
+}
+
 // AppendRestoreAudit implements backup.RestoreOperations.
 func (s *Store) AppendRestoreAudit(
 	ctx context.Context, f durable.StepFence, id backup.RestoreID, entries []audit.Entry,

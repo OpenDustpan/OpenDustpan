@@ -2,6 +2,8 @@ package runnerapi_test
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -16,6 +18,8 @@ import (
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/job/jobtest"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/runner"
+	"opendustpan.org/opendustpan/pkg/runner/protocol"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
@@ -123,6 +127,7 @@ func dispatchJob(t *testing.T, e *env, id job.ID, pool string, unit identity.Obj
 		CreatedAt:      time.Time{},
 		UpdatedAt:      time.Time{},
 		StateChangedAt: time.Time{},
+		StartedByID:    "",
 	}
 
 	start := &durable.StartRequest{Key: job.PhaseKey(j.ID, 0), Kind: job.RunnerKind(pool), Version: 1, Input: nil}
@@ -207,6 +212,7 @@ func newJobEnv(t *testing.T, open func(t *testing.T) stores) *env {
 type fixedGates struct {
 	mu       sync.Mutex
 	enforced []job.EnforcedGate
+	err      error
 }
 
 // Enforced implements job.GateGuard.
@@ -214,7 +220,15 @@ func (g *fixedGates) Enforced(context.Context, identity.Object) ([]job.EnforcedG
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	return g.enforced, nil
+	return g.enforced, g.err
+}
+
+// fail makes err the next answer of the guard. A nil err ends the failure.
+func (g *fixedGates) fail(err error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	g.err = err
 }
 
 // set makes enforced the next answer.
@@ -244,7 +258,7 @@ func TestPollMeetsTheGatesOfTheUnit(t *testing.T) {
 func pollMeetsGates(t *testing.T, open func(t *testing.T) stores) {
 	t.Helper()
 
-	guard := &fixedGates{mu: sync.Mutex{}, enforced: nil}
+	guard := &fixedGates{mu: sync.Mutex{}, enforced: nil, err: nil}
 	e := newEnvWith(t, open, func(s stores) job.Claimer {
 		return job.NewClaimer(s.jobs, s.operations, s.namespaces, guard)
 	})
@@ -492,6 +506,73 @@ func wantClaimCounts(t *testing.T, claims claimListDoc, accepted string) {
 
 	if acceptedCount != 1 || refusedCount != 1 {
 		t.Fatalf("claims = %+v, want 1 accepted and 1 refused", claims.Claims)
+	}
+}
+
+// errGatesDown is the error of a guard that cannot read the gates.
+var errGatesDown = errors.New("store is down")
+
+// TestPollKeepsThePhaseWhenTheGatesCannotBeRead proves, through the runner
+// protocol, that a guard that cannot read the gates does not fail the job and
+// does not let the claim run: the phase has no claim, and the poll after the
+// guard recovers takes it.
+func TestPollKeepsThePhaseWhenTheGatesCannotBeRead(t *testing.T) {
+	t.Parallel()
+
+	for _, b := range backends() {
+		t.Run(b.name, func(t *testing.T) {
+			t.Parallel()
+
+			pollKeepsPhaseOnGateReadError(t, b.open)
+		})
+	}
+}
+
+func pollKeepsPhaseOnGateReadError(t *testing.T, open func(t *testing.T) stores) {
+	t.Helper()
+
+	var logs syncBuffer
+
+	log := slog.New(slog.NewTextHandler(&logs, nil))
+	guard := &fixedGates{mu: sync.Mutex{}, enforced: nil, err: errGatesDown}
+	e := newEnvWith(t, open, func(s stores) job.Claimer {
+		return job.NewClaimer(s.jobs, s.operations, s.namespaces, guard, job.WithClaimerLogger(log))
+	})
+	pool := e.createPool()
+	r := e.newRunner("builder-1")
+
+	if status, body := r.join(pool, e.joinToken(pool)); status != http.StatusOK {
+		t.Fatalf("join = %d %s, want 200", status, body)
+	}
+
+	j := dispatchPlan(t, e, pool, unitOf(t, e.store, e.fence, "network"))
+
+	// The poll answers with the generic unavailable error: the text of the
+	// cause stays in the log.
+	status, body := r.call(protocol.PathPoll, protocol.PollRequest{
+		Wait: protocol.FromStd(0), AssignmentVersion: runner.AssignmentVersion,
+	})
+	if status != http.StatusInternalServerError || strings.Contains(string(body), "store is down") {
+		t.Fatalf("poll with an unreadable gate = %d %s, want 500 with no cause", status, body)
+	}
+
+	got, err := e.store.jobs.Get(t.Context(), j.ID)
+	if err != nil || got.State == job.StateFailed || got.Phases[0].Claims != 0 {
+		t.Fatalf("job after the failed read = %s, %d claims, %v; want not failed and no claim",
+			got.State, got.Phases[0].Claims, err)
+	}
+
+	// The log holds the cause, the job and the unit at error level.
+	for _, want := range []string{"level=ERROR", "store is down", "job=" + string(j.ID), "unit="} {
+		if !strings.Contains(logs.String(), want) {
+			t.Fatalf("log = %q, want %q", logs.String(), want)
+		}
+	}
+
+	guard.fail(nil)
+
+	if work := r.poll(2 * time.Second); work == nil || work.Job != string(j.ID) {
+		t.Fatalf("poll after the guard recovers = %+v, want the phase of job %s", work, j.ID)
 	}
 }
 

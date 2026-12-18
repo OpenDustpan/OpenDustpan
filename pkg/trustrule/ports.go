@@ -3,6 +3,7 @@ package trustrule
 import (
 	"context"
 
+	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
@@ -30,7 +31,12 @@ type Store interface {
 	//   - ErrLimit when the namespace holds MaxPerNamespace rules.
 	//   - namespace.ErrFenced when the fence is stale or belongs to another
 	//     namespace than r.
-	Create(ctx context.Context, r Rule, fence namespace.Fence, e audit.Entry) error
+	//   - ErrInvalid for a nil w.Check.
+	//
+	// w.Check runs in the transaction of the write, under the lock that
+	// orders the grant and membership writes, before the insert. A check
+	// error comes back unchanged and stores neither the rule nor w.Entry.
+	Create(ctx context.Context, r Rule, w Write) error
 	// Get returns the rule id of the namespace ns. It returns ErrNotFound for
 	// an unknown ID and for a rule of another namespace, and ErrInvalid for
 	// an ID or a namespace that fails validation. A stored row that fails
@@ -47,7 +53,7 @@ type Store interface {
 	// validation, and namespace.ErrFenced.
 	Delete(ctx context.Context, ns namespace.Name, id ID, fence namespace.Fence, e audit.Entry) error
 	// Update stores r over the rule id of the namespace ns when its revision
-	// is one past the stored revision, and appends e in the transaction. The
+	// is one past the stored revision, and appends w.Entry in the transaction. The
 	// name, the issuer, the audience, the key source, the conditions, the
 	// principal, the SPIFFE ID pattern and the bundle may change; the
 	// namespace, the creator and the creation time never change. In the
@@ -64,7 +70,21 @@ type Store interface {
 	//     revision.
 	//   - namespace.ErrFenced when the fence is stale or belongs to another
 	//     namespace than ns.
-	Update(ctx context.Context, ns namespace.Name, r Rule, fence namespace.Fence, e audit.Entry) (Rule, error)
+	//   - ErrInvalid for a nil w.Check.
+	//
+	// w.Check runs as for Create, before the stored rule changes. A check
+	// error comes back unchanged and keeps the stored rule.
+	Update(ctx context.Context, ns namespace.Name, r Rule, w Write) (Rule, error)
+}
+
+// Write is what a create or an update of a rule carries with the rule: the
+// fence of the namespace, the audit entry of the change, and the issue check
+// that the store runs in the transaction of the write. A rule gives the
+// tokens of its principal, so a rule write is a credential issue.
+type Write struct {
+	Fence namespace.Fence
+	Entry audit.Entry
+	Check accesstoken.IssueCheck
 }
 
 // BundleStore keeps the trust bundle of each namespace: one bundle per

@@ -23,16 +23,26 @@ import (
 	"opendustpan.org/opendustpan/pkg/trustrule"
 )
 
-// fakeStore records the writes that reach it.
+// fakeStore records the writes that reach it. It runs the issue check of a
+// create or an update first, as the SQL stores do, and stores nothing when
+// the check fails.
 type fakeStore struct {
 	created []trustrule.Rule
 	entries []audit.Entry
 	deleted []trustrule.ID
 }
 
-func (f *fakeStore) Create(_ context.Context, r trustrule.Rule, _ namespace.Fence, e audit.Entry) error {
+func (f *fakeStore) Create(ctx context.Context, r trustrule.Rule, w trustrule.Write) error {
+	if w.Check == nil {
+		return trustrule.ErrInvalid
+	}
+
+	if err := w.Check(ctx, nil); err != nil {
+		return err
+	}
+
 	f.created = append(f.created, r)
-	f.entries = append(f.entries, e)
+	f.entries = append(f.entries, w.Entry)
 
 	return nil
 }
@@ -59,10 +69,18 @@ func (f *fakeStore) Delete(
 }
 
 func (f *fakeStore) Update(
-	_ context.Context, _ namespace.Name, r trustrule.Rule, _ namespace.Fence, e audit.Entry,
+	ctx context.Context, _ namespace.Name, r trustrule.Rule, w trustrule.Write,
 ) (trustrule.Rule, error) {
+	if w.Check == nil {
+		return trustrule.Rule{}, trustrule.ErrInvalid
+	}
+
+	if err := w.Check(ctx, nil); err != nil {
+		return trustrule.Rule{}, err
+	}
+
 	f.created = append(f.created, r)
-	f.entries = append(f.entries, e)
+	f.entries = append(f.entries, w.Entry)
 
 	return r, nil
 }
@@ -126,16 +144,35 @@ func (g *grants) ListObjects(context.Context, identity.Principal, identity.Actio
 	return identity.Scope{Namespaces: nil, Collections: nil, Units: nil, Principals: nil}, nil
 }
 
-// fakeReach records the reach checks of a create and answers err.
+// fakeReach records the reach checks of a create and answers err. The
+// issue check that the store runs records each run in issued and answers
+// issueErr.
 type fakeReach struct {
-	checked []string
-	err     error
+	checked  []string
+	issued   []string
+	err      error
+	issueErr error
+}
+
+// newFakeReach returns a reach port that passes each check.
+func newFakeReach() *fakeReach {
+	return &fakeReach{checked: nil, issued: nil, err: nil, issueErr: nil}
 }
 
 func (f *fakeReach) CheckReach(_ context.Context, caller identity.Principal, principalID string) error {
 	f.checked = append(f.checked, caller.Subject+" "+principalID)
 
 	return f.err
+}
+
+func (f *fakeReach) RuleIssueCheck(
+	_ context.Context, caller identity.Principal, principalID string,
+) accesstoken.IssueCheck {
+	return func(context.Context, access.ReachReads) error {
+		f.issued = append(f.issued, caller.Subject+" "+principalID)
+
+		return f.issueErr
+	}
 }
 
 // reachRefusalError is a refusal of the reach check that names the actions
@@ -170,7 +207,7 @@ func newFixture(t *testing.T) fixture {
 
 	store := &fakeStore{created: nil, entries: nil, deleted: nil}
 	authz := writerGrants()
-	reach := &fakeReach{checked: nil, err: nil}
+	reach := newFakeReach()
 
 	disabled := principalOf("prn-disabled", principal.KindService, "acme")
 	disabled.DisabledAt = time.Unix(1, 0)
@@ -659,7 +696,7 @@ func TestNewServiceNeedsItsPorts(t *testing.T) {
 			Namespaces:       fakeNamespaces{},
 			Principals:       fakePrincipals{},
 			Authorizer:       &grants{allow: nil, checked: nil, err: nil},
-			Reach:            &fakeReach{checked: nil, err: nil},
+			Reach:            newFakeReach(),
 			InstallationURLs: nil, OwnIssuer: nil, CheckURL: nil, Bundles: nil, Sessions: nil,
 			Now: nil,
 		}

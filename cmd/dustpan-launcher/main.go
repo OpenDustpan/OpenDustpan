@@ -19,6 +19,7 @@ import (
 	"opendustpan.org/opendustpan/internal/logguard"
 	"opendustpan.org/opendustpan/pkg/launcher"
 	"opendustpan.org/opendustpan/pkg/launcher/helper"
+	"opendustpan.org/opendustpan/pkg/launcher/procwalk"
 	"opendustpan.org/opendustpan/pkg/launcher/run"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
 	"opendustpan.org/opendustpan/pkg/launcher/stepchild"
@@ -36,7 +37,22 @@ const helperFailed = 1
 var errWorkDirFlag = errors.New("the work directory is not valid")
 
 func main() {
-	os.Exit(int(launch(os.Args, os.Stderr)))
+	os.Exit(int(start(os.Args, os.Stdout, os.Stderr)))
+}
+
+// start prints the usage text for a request for help, and else runs the
+// launcher. The usage text needs no hardening and no environment: it reads
+// nothing and starts nothing.
+func start(argv []string, stdout, stderr io.Writer) launcher.ExitCode {
+	if launcher.HelpRequested(argv) {
+		if _, err := io.WriteString(stdout, launcher.Usage()); err != nil {
+			return launcher.ExitInternal
+		}
+
+		return launcher.ExitOK
+	}
+
+	return launch(argv, stderr)
 }
 
 // newLogger answers the logger of the launcher: text on stderr, through the
@@ -78,6 +94,8 @@ func launch(argv []string, stderr io.Writer) launcher.ExitCode {
 		return helperMode(&args, log)
 	case launcher.ModeStepChild:
 		return stepChildMode(&args, stderr)
+	case launcher.ModeSweepHelper:
+		return sweepHelperMode(&args, stderr)
 	case launcher.ModeRun:
 		return runMode(&args, log)
 	default:
@@ -142,6 +160,24 @@ func stepChildMode(args *launcher.Args, stderr io.Writer) launcher.ExitCode {
 	case <-timer.C:
 		return helperFailed
 	}
+}
+
+// sweepHelperMode ends the processes of the step user that a step left. The
+// launcher starts it through the name launcher.SweepHelper, with no
+// environment. It reads only /proc.
+func sweepHelperMode(args *launcher.Args, stderr io.Writer) launcher.ExitCode {
+	sys, err := procwalk.RealHelperSystem()
+	if err != nil {
+		if _, werr := fmt.Fprintln(stderr, "dustpan-sweep-helper: "+err.Error()); werr != nil {
+			return helperFailed
+		}
+
+		return helperFailed
+	}
+
+	return launcher.ExitCode(procwalk.HelperMain(args.HelperArgs, stderr, &procwalk.HelperIO{
+		Environ: os.Environ(), Sys: sys,
+	}))
 }
 
 // runMode runs one claimed phase.

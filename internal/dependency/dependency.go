@@ -21,6 +21,9 @@ import (
 
 // Sentinel errors of the dependency ports.
 var (
+	// ErrReadFollowers reports a failed read of the declarations during deletion.
+	ErrReadFollowers = errors.New("cannot read declared followers")
+
 	// ErrHasDependents reports a delete or a purge that is not forced, of a
 	// unit with a blocking edge.
 	ErrHasDependents = errors.New("unit has dependents")
@@ -34,6 +37,13 @@ var (
 // RecordInterval is the shortest time between two writes of one edge. A
 // read within it after the last write changes nothing.
 const RecordInterval = time.Hour
+
+// DependentsError reports the number of blocking units without their names.
+type DependentsError struct{ Count int64 }
+
+func (e *DependentsError) Error() string { return fmt.Sprintf("%s: %d", ErrHasDependents, e.Count) }
+
+func (e *DependentsError) Unwrap() error { return ErrHasDependents }
 
 // DefaultWindow is how long an edge blocks a delete after the last time
 // seen. The setting --dependents-window changes it.
@@ -166,14 +176,14 @@ func Due(stored Edge, now time.Time) bool {
 }
 
 // Blocks reports whether e blocks a delete that is not forced at now, with
-// the dependents window window: its evidence is a job, a lock that is not
-// ambiguous, or a declaration, and its last time seen is within the window.
+// the specified dependents window. A declaration lasts until removal. A job
+// or unambiguous lock edge must be within the window.
 func Blocks(e Edge, now time.Time, window time.Duration) bool {
 	if e.Evidence == EvidencePrincipal || (e.Evidence == EvidenceLock && e.Ambiguous) {
 		return false
 	}
 
-	return now.Before(e.LastSeen.Add(window))
+	return e.Evidence == EvidenceDeclared || now.Before(e.LastSeen.Add(window))
 }
 
 // Blocking returns the edges of edges that block a delete at now, in their

@@ -465,6 +465,7 @@ func TestBreakGlassFloorGroupHostileCallers(t *testing.T) {
 			ports: accessPorts{collections: nil, settings: nil, authzSettings: nil},
 			now:   nil, logger: nil, noSignIn: false, getGrantErr: nil, afterRevoke: nil, tokenList: nil,
 			principalReadFails: "", groupCountFails: true,
+			beforeTokenWrite: nil,
 		})
 		f.seed(t, "boss", access.RoleSiteAdministrator, identity.ServerObject())
 		f.seedFloorGroup(t, "bg-a", "bg-b")
@@ -520,7 +521,8 @@ func TestBreakGlassFloorGroupAuditFailure(t *testing.T) {
 				ports: accessPorts{collections: nil, settings: nil, authzSettings: nil},
 				now:   nil, logger: slog.New(slog.NewTextHandler(&logs, nil)), noSignIn: false,
 				getGrantErr: nil, afterRevoke: nil, tokenList: nil, principalReadFails: "",
-				groupCountFails: false,
+				groupCountFails:  false,
+				beforeTokenWrite: nil,
 			})
 			f.seed(t, "boss", access.RoleSiteAdministrator, identity.ServerObject())
 			f.seedFloorGroup(t, "bg-a", "bg-b")

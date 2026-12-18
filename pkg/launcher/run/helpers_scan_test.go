@@ -12,13 +12,14 @@ import (
 )
 
 // processStarters lists the files that may start a process: the command of a
-// step, and the step child of a step user (identity_child.go). The file that
-// starts the sweep helper is added by the change that adds the helper. The
+// step, and the step child of a step user (identity_child.go) and the sweep helper
+// (sweephelper.go). The
 // launcher starts no other process of its own, because the kill(-1) of a sweep
 // in mode pid1 would end it.
 func processStarters() []string {
 	return []string{
 		"pkg/launcher/run/command.go", "pkg/launcher/run/step.go", "pkg/launcher/run/identity_child.go",
+		"pkg/launcher/run/sweephelper.go",
 	}
 }
 

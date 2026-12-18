@@ -540,3 +540,80 @@ func TestParseRefusesALongSecretsDir(t *testing.T) {
 		})
 	}
 }
+
+// TestParseSelectsTheSweepHelperByName checks that the base name of the
+// program selects the sweep helper with the two allowed lists, refuses each
+// other list, and that the helper never starts as a flag mode.
+func TestParseSelectsTheSweepHelperByName(t *testing.T) {
+	t.Parallel()
+
+	for _, list := range []string{"pid1", "subreaper"} {
+		got, err := launcher.Parse([]string{"/proc/self/" + launcher.SweepHelper, list})
+		if err != nil || got.Mode != launcher.ModeSweepHelper || len(got.HelperArgs) != 1 || got.HelperArgs[0] != list {
+			t.Fatalf("Parse %q = %+v, %v, want the sweep helper mode", list, got, err)
+		}
+	}
+
+	refused := [][]string{
+		nil, {"all"}, {"pid1", "pid1"}, {"group", "77", "KILL"}, {"group", "1", "KILL"}, {"PID1"}, {""},
+	}
+
+	for _, rest := range refused {
+		_, err := launcher.Parse(append([]string{launcher.SweepHelper}, rest...))
+		if !errors.Is(err, launcher.ErrUsage) {
+			t.Errorf("Parse %q: %v, want ErrUsage", rest, err)
+		}
+	}
+
+	if _, err := launcher.Parse([]string{launcher.Binary, "sweep-helper", "pid1"}); !errors.Is(err, launcher.ErrUsage) {
+		t.Errorf("Parse by mode name: %v, want ErrUsage", err)
+	}
+}
+
+// TestHelpRequested checks which command lines ask for the usage text.
+func TestHelpRequested(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		argv []string
+		want bool
+	}{
+		{"--help", []string{"dustpan-launcher", "--help"}, true},
+		{"-h", []string{"dustpan-launcher", "-h"}, true},
+		{"run --help", []string{"dustpan-launcher", "run", "--help"}, true},
+		{"copy -h", []string{"dustpan-launcher", "copy", "-h"}, true},
+		{"no argument", []string{"dustpan-launcher"}, false},
+		{"help as a flag value", []string{"dustpan-launcher", "run", "--server", "--help"}, false},
+		{"too many arguments", []string{"dustpan-launcher", "run", "--help", "x"}, false},
+		{"another mode", []string{"dustpan-launcher", "step-child", "--help"}, false},
+		{"the OpenTofu helper", []string{"/x/" + launcher.HelperOpenTofu, "--help"}, false},
+		{"the git helper", []string{"/x/" + launcher.HelperGit, "-h"}, false},
+		{"the step child", []string{"/x/" + launcher.StepChild, "--help"}, false},
+		{"the sweep helper", []string{"/x/" + launcher.SweepHelper, "--help"}, false},
+	}
+
+	for _, tt := range tests {
+		if got := launcher.HelpRequested(tt.argv); got != tt.want {
+			t.Errorf("%s: HelpRequested(%q) = %t, want %t", tt.name, tt.argv, got, tt.want)
+		}
+	}
+}
+
+// TestUsageNamesEachFlagAndDefault checks that the usage text names each flag
+// that Parse accepts, and the defaults of the directories.
+func TestUsageNamesEachFlagAndDefault(t *testing.T) {
+	t.Parallel()
+
+	text := launcher.Usage()
+
+	for _, want := range []string{
+		"--server", "--handoff", "--coordinator", "--ca-file", "--token-file", "--work-dir", "--secrets-dir",
+		"--dest", "--step-uid", "--step-gid", "--allow-tls12", "--tls12-destinations",
+		launcher.DefaultWorkDir, launcher.DefaultSecretsDir,
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the usage text does not name %q", want)
+		}
+	}
+}

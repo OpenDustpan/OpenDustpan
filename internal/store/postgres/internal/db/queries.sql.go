@@ -902,14 +902,14 @@ func (q *Queries) CancelDurableOperation(ctx context.Context, arg CancelDurableO
 const cancelUnmanagedScansOfTarget = `-- name: CancelUnmanagedScansOfTarget :execrows
 
 UPDATE unmanaged_scans SET status = 'canceled', ended_at_ms = $1
-WHERE namespace_id = $2 AND target = $3
+WHERE namespace_id = $2 AND target_id = $3
   AND status IN ('queued', 'dispatched', 'running')
 `
 
 type CancelUnmanagedScansOfTargetParams struct {
 	EndedAtMs   int64
 	NamespaceID string
-	Target      string
+	TargetID    string
 }
 
 // Sweep targets and sweeps. A target names a runner pool of its namespace and
@@ -917,10 +917,11 @@ type CancelUnmanagedScansOfTargetParams struct {
 // state check of the namespace, and it keeps the name of a target that a person
 // deleted. A row holds the namespace ID, and the reads join the name of the
 // namespace, because a caller names a namespace by its name.
-// Cancels the sweeps of target that a cancel event allows: a sweep in the match
-// keeps its status. The caller appends one audit entry for the delete.
+// Cancels the sweeps of the target with the stable ID target_id that a cancel
+// event allows: a sweep in the match keeps its status. The caller appends one
+// audit entry for the delete.
 func (q *Queries) CancelUnmanagedScansOfTarget(ctx context.Context, arg CancelUnmanagedScansOfTargetParams) (int64, error) {
-	result, err := q.db.Exec(ctx, cancelUnmanagedScansOfTarget, arg.EndedAtMs, arg.NamespaceID, arg.Target)
+	result, err := q.db.Exec(ctx, cancelUnmanagedScansOfTarget, arg.EndedAtMs, arg.NamespaceID, arg.TargetID)
 	if err != nil {
 		return 0, err
 	}
@@ -1668,6 +1669,33 @@ func (q *Queries) CountClaimableDurableOperations(ctx context.Context, arg Count
 	return count, err
 }
 
+const countDeclaredFollowers = `-- name: CountDeclaredFollowers :one
+SELECT count(*) FROM (
+    SELECT DISTINCT t.unit_tool, t.unit_id FROM triggers AS t
+    JOIN namespaces AS n ON n.id = t.namespace_id
+    WHERE n.name = $1 AND t.kind = 'follows' AND t.source_namespace = n.name
+      AND t.source_tool = $2 AND t.source_unit_id = $3
+      AND (EXISTS (SELECT 1 FROM inventory AS i
+                   WHERE i.namespace = n.name AND i.tool = t.unit_tool AND i.unit_id = t.unit_id)
+        OR EXISTS (SELECT 1 FROM inventory_deleted AS d
+                   WHERE d.namespace = n.name AND d.tool = t.unit_tool AND d.unit_id = t.unit_id))
+) AS followers
+`
+
+type CountDeclaredFollowersParams struct {
+	Namespace    string
+	SourceTool   string
+	SourceUnitID string
+}
+
+// Count distinct dependents for a delete, without the graph page limit.
+func (q *Queries) CountDeclaredFollowers(ctx context.Context, arg CountDeclaredFollowersParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countDeclaredFollowers, arg.Namespace, arg.SourceTool, arg.SourceUnitID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countEnabledBreakGlassTarget = `-- name: CountEnabledBreakGlassTarget :one
 SELECT COUNT(*) FROM principals
 WHERE id = $1 AND break_glass AND deleted_at_ms IS NULL AND disabled_at_ms IS NULL
@@ -2240,20 +2268,20 @@ func (q *Queries) CountOpenRunnerJoinTokens(ctx context.Context, arg CountOpenRu
 
 const countOpenUnmanagedScansOfTarget = `-- name: CountOpenUnmanagedScansOfTarget :one
 SELECT COUNT(*) FROM unmanaged_scans
-WHERE namespace_id = $1 AND target = $2 AND kind = $3
+WHERE namespace_id = $1 AND target_id = $2 AND kind = $3
   AND status NOT IN ('succeeded', 'failed', 'canceled', 'expired')
 `
 
 type CountOpenUnmanagedScansOfTargetParams struct {
 	NamespaceID string
-	Target      string
+	TargetID    string
 	Kind        string
 }
 
-// The sweeps of target that did not end. A start of a sweep refuses while one
-// exists.
+// The sweeps of the target with the stable ID target_id that did not end. A
+// start of a sweep refuses while one exists.
 func (q *Queries) CountOpenUnmanagedScansOfTarget(ctx context.Context, arg CountOpenUnmanagedScansOfTargetParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countOpenUnmanagedScansOfTarget, arg.NamespaceID, arg.Target, arg.Kind)
+	row := q.db.QueryRow(ctx, countOpenUnmanagedScansOfTarget, arg.NamespaceID, arg.TargetID, arg.Kind)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -2955,11 +2983,11 @@ func (q *Queries) CountWorkspacePage(ctx context.Context, arg CountWorkspacePage
 
 const createAccessToken = `-- name: CreateAccessToken :execrows
 
-INSERT INTO access_tokens (id, principal_id, name, kind, digest, created_at_ms, expires_at_ms, created_by, maker_id)
+INSERT INTO access_tokens (id, principal_id, name, kind, digest, created_at_ms, expires_at_ms, created_by, maker_id, ip_allowlist)
 SELECT $1, p.id, $2, $3, $4,
-  $5, $6, $7, $8
+  $5, $6, $7, $8, $9
 FROM principals p
-WHERE p.id = $9 AND p.deleted_at_ms IS NULL
+WHERE p.id = $10 AND p.deleted_at_ms IS NULL
 ON CONFLICT DO NOTHING
 `
 
@@ -2972,6 +3000,7 @@ type CreateAccessTokenParams struct {
 	ExpiresAtMs int64
 	CreatedBy   string
 	MakerID     string
+	IpAllowlist string
 	PrincipalID string
 }
 
@@ -2986,6 +3015,7 @@ func (q *Queries) CreateAccessToken(ctx context.Context, arg CreateAccessTokenPa
 		arg.ExpiresAtMs,
 		arg.CreatedBy,
 		arg.MakerID,
+		arg.IpAllowlist,
 		arg.PrincipalID,
 	)
 	if err != nil {
@@ -4196,6 +4226,33 @@ func (q *Queries) DatabaseNowMs(ctx context.Context) (int64, error) {
 	var now_ms int64
 	err := row.Scan(&now_ms)
 	return now_ms, err
+}
+
+const deferRestoreCleanup = `-- name: DeferRestoreCleanup :one
+UPDATE restores
+SET cleanup_deferrals = LEAST(cleanup_deferrals + 1, $1::integer),
+    cleanup_wait = $2
+WHERE id = $3 AND state = 'applying'
+RETURNING cleanup_deferrals
+`
+
+type DeferRestoreCleanupParams struct {
+	MaxDeferrals int32
+	Wait         string
+	ID           string
+}
+
+// Counts one cleanup wait of one applying restore and stores the reason of the
+// wait. The count stops at max_deferrals. A restore that is not applying
+// matches no row.
+// Defense in depth: countCleanupWait returns before this query when the count
+// is at MaxCleanupDeferrals already. The LEAST cap stays so that a caller that
+// skips that check cannot count past the limit; it does not rely on that check.
+func (q *Queries) DeferRestoreCleanup(ctx context.Context, arg DeferRestoreCleanupParams) (int32, error) {
+	row := q.db.QueryRow(ctx, deferRestoreCleanup, arg.MaxDeferrals, arg.Wait, arg.ID)
+	var cleanup_deferrals int32
+	err := row.Scan(&cleanup_deferrals)
+	return cleanup_deferrals, err
 }
 
 const deleteActiveTOTPFactor = `-- name: DeleteActiveTOTPFactor :execrows
@@ -5872,8 +5929,9 @@ func (q *Queries) DeleteUnitSettingsOfUnit(ctx context.Context, arg DeleteUnitSe
 	return err
 }
 
-const deleteUnmanagedTarget = `-- name: DeleteUnmanagedTarget :execrows
+const deleteUnmanagedTarget = `-- name: DeleteUnmanagedTarget :one
 DELETE FROM unmanaged_targets WHERE namespace_id = $1 AND name = $2
+RETURNING id
 `
 
 type DeleteUnmanagedTargetParams struct {
@@ -5881,12 +5939,13 @@ type DeleteUnmanagedTargetParams struct {
 	Name        string
 }
 
-func (q *Queries) DeleteUnmanagedTarget(ctx context.Context, arg DeleteUnmanagedTargetParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteUnmanagedTarget, arg.NamespaceID, arg.Name)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+// It returns the stable ID of the deleted target, and no row when the target is
+// not there.
+func (q *Queries) DeleteUnmanagedTarget(ctx context.Context, arg DeleteUnmanagedTargetParams) (string, error) {
+	row := q.db.QueryRow(ctx, deleteUnmanagedTarget, arg.NamespaceID, arg.Name)
+	var id string
+	err := row.Scan(&id)
+	return id, err
 }
 
 const deleteUpdatesOfStack = `-- name: DeleteUpdatesOfStack :exec
@@ -7151,7 +7210,7 @@ func (q *Queries) GateUnitCollection(ctx context.Context, arg GateUnitCollection
 }
 
 const getAccessToken = `-- name: GetAccessToken :one
-SELECT id, principal_id, name, kind, created_at_ms, expires_at_ms, last_used_at_ms, revoked_at_ms, replaced_by, created_by, maker_id, disabled_at_ms
+SELECT id, principal_id, name, kind, created_at_ms, expires_at_ms, last_used_at_ms, revoked_at_ms, replaced_by, created_by, maker_id, disabled_at_ms, ip_allowlist
 FROM access_tokens WHERE id = $1
 `
 
@@ -7168,6 +7227,7 @@ type GetAccessTokenRow struct {
 	CreatedBy    string
 	MakerID      string
 	DisabledAtMs pgtype.Int8
+	IpAllowlist  string
 }
 
 func (q *Queries) GetAccessToken(ctx context.Context, id string) (GetAccessTokenRow, error) {
@@ -7186,13 +7246,14 @@ func (q *Queries) GetAccessToken(ctx context.Context, id string) (GetAccessToken
 		&i.CreatedBy,
 		&i.MakerID,
 		&i.DisabledAtMs,
+		&i.IpAllowlist,
 	)
 	return i, err
 }
 
 const getAccessTokenByDigest = `-- name: GetAccessTokenByDigest :one
 SELECT t.id, t.principal_id, t.name, t.kind, t.digest, t.created_at_ms, t.expires_at_ms, t.last_used_at_ms,
-  t.revoked_at_ms, t.replaced_by, t.created_by, t.maker_id, t.disabled_at_ms, p.subject, p.display_name, p.kind AS principal_kind,
+  t.revoked_at_ms, t.replaced_by, t.created_by, t.maker_id, t.disabled_at_ms, t.ip_allowlist, p.subject, p.display_name, p.kind AS principal_kind,
   p.disabled_at_ms AS principal_disabled_at_ms, p.break_glass AS principal_break_glass,
   GREATEST(p.created_at_ms, p.last_active_at_ms, COALESCE(p.last_sign_in_at_ms, 0), COALESCE((
     SELECT MAX(GREATEST(o.created_at_ms, COALESCE(o.last_used_at_ms, 0))) FROM access_tokens o WHERE o.principal_id = p.id
@@ -7223,6 +7284,7 @@ type GetAccessTokenByDigestRow struct {
 	CreatedBy                string
 	MakerID                  string
 	DisabledAtMs             pgtype.Int8
+	IpAllowlist              string
 	Subject                  string
 	DisplayName              string
 	PrincipalKind            string
@@ -7260,6 +7322,7 @@ func (q *Queries) GetAccessTokenByDigest(ctx context.Context, digest string) (Ge
 		&i.CreatedBy,
 		&i.MakerID,
 		&i.DisabledAtMs,
+		&i.IpAllowlist,
 		&i.Subject,
 		&i.DisplayName,
 		&i.PrincipalKind,
@@ -9565,7 +9628,7 @@ JOIN LATERAL (
 JOIN durable_operations AS o ON o.id = t.claim_operation AND o.claim_token = t.claim_token
 JOIN jobs AS j ON j.id = t.job_id
 JOIN namespaces AS jn ON jn.id = j.namespace_id
-JOIN principals AS js ON js.subject COLLATE "C" = (j.body::jsonb ->> 'startedBy') AND js.deleted_at_ms IS NULL
+JOIN principals AS js ON js.id = (j.body::jsonb ->> 'startedByID') AND js.deleted_at_ms IS NULL
 JOIN principals AS s ON s.id = t.starter_id AND s.deleted_at_ms IS NULL
 WHERE t.digest = $1
 `
@@ -11472,21 +11535,24 @@ func (q *Queries) GetRegistryRelease(ctx context.Context, arg GetRegistryRelease
 }
 
 const getRestore = `-- name: GetRestore :one
-SELECT id, state, backup_id, pre_backup_id, requested_by, started_at_ms, ended_at_ms, error, dev_report
+SELECT id, state, backup_id, pre_backup_id, requested_by, started_at_ms, ended_at_ms, error, dev_report,
+       cleanup_deferrals, cleanup_wait
 FROM restores
 WHERE id = $1
 `
 
 type GetRestoreRow struct {
-	ID          string
-	State       string
-	BackupID    string
-	PreBackupID string
-	RequestedBy string
-	StartedAtMs int64
-	EndedAtMs   pgtype.Int8
-	Error       string
-	DevReport   string
+	ID               string
+	State            string
+	BackupID         string
+	PreBackupID      string
+	RequestedBy      string
+	StartedAtMs      int64
+	EndedAtMs        pgtype.Int8
+	Error            string
+	DevReport        string
+	CleanupDeferrals int32
+	CleanupWait      string
 }
 
 func (q *Queries) GetRestore(ctx context.Context, id string) (GetRestoreRow, error) {
@@ -11502,6 +11568,8 @@ func (q *Queries) GetRestore(ctx context.Context, id string) (GetRestoreRow, err
 		&i.EndedAtMs,
 		&i.Error,
 		&i.DevReport,
+		&i.CleanupDeferrals,
+		&i.CleanupWait,
 	)
 	return i, err
 }
@@ -12271,6 +12339,19 @@ func (q *Queries) GetSessionGeneration(ctx context.Context, id string) (int64, e
 	var generation int64
 	err := row.Scan(&generation)
 	return generation, err
+}
+
+const getSessionKeyRetiredAt = `-- name: GetSessionKeyRetiredAt :one
+SELECT retired_at_ms FROM session_keys WHERE id = $1
+`
+
+// Reads the retirement time of one session key version, NULL while it is
+// not retired.
+func (q *Queries) GetSessionKeyRetiredAt(ctx context.Context, id string) (pgtype.Int8, error) {
+	row := q.db.QueryRow(ctx, getSessionKeyRetiredAt, id)
+	var retired_at_ms pgtype.Int8
+	err := row.Scan(&retired_at_ms)
+	return retired_at_ms, err
 }
 
 const getSessionPolicy = `-- name: GetSessionPolicy :one
@@ -13084,7 +13165,7 @@ func (q *Queries) GetUnitState(ctx context.Context, arg GetUnitStateParams) (Get
 }
 
 const getUnmanagedScan = `-- name: GetUnmanagedScan :one
-SELECT s.id, n.name AS namespace, s.seq, s.target, s.kind, s.status, s.started_by, s.reason, s.scopes_json,
+SELECT s.id, n.name AS namespace, s.seq, s.target, s.target_id, s.kind, s.status, s.started_by, s.reason, s.scopes_json,
        s.counts_json, s.report_key, s.created_at_ms, s.ended_at_ms
 FROM unmanaged_scans AS s
 JOIN namespaces AS n ON n.id = s.namespace_id
@@ -13101,6 +13182,7 @@ type GetUnmanagedScanRow struct {
 	Namespace   string
 	Seq         int64
 	Target      string
+	TargetID    string
 	Kind        string
 	Status      string
 	StartedBy   string
@@ -13120,6 +13202,7 @@ func (q *Queries) GetUnmanagedScan(ctx context.Context, arg GetUnmanagedScanPara
 		&i.Namespace,
 		&i.Seq,
 		&i.Target,
+		&i.TargetID,
 		&i.Kind,
 		&i.Status,
 		&i.StartedBy,
@@ -13134,7 +13217,7 @@ func (q *Queries) GetUnmanagedScan(ctx context.Context, arg GetUnmanagedScanPara
 }
 
 const getUnmanagedTarget = `-- name: GetUnmanagedTarget :one
-SELECT t.pool_id, p.purpose, p.namespace_id AS pool_namespace_id
+SELECT t.id, t.pool_id, p.purpose, p.namespace_id AS pool_namespace_id
 FROM unmanaged_targets AS t
 JOIN runner_pools AS p ON p.id = t.pool_id
 WHERE t.namespace_id = $1 AND t.name = $2
@@ -13147,6 +13230,7 @@ type GetUnmanagedTargetParams struct {
 }
 
 type GetUnmanagedTargetRow struct {
+	ID              string
 	PoolID          string
 	Purpose         string
 	PoolNamespaceID string
@@ -13158,7 +13242,12 @@ type GetUnmanagedTargetRow struct {
 func (q *Queries) GetUnmanagedTarget(ctx context.Context, arg GetUnmanagedTargetParams) (GetUnmanagedTargetRow, error) {
 	row := q.db.QueryRow(ctx, getUnmanagedTarget, arg.NamespaceID, arg.Name)
 	var i GetUnmanagedTargetRow
-	err := row.Scan(&i.PoolID, &i.Purpose, &i.PoolNamespaceID)
+	err := row.Scan(
+		&i.ID,
+		&i.PoolID,
+		&i.Purpose,
+		&i.PoolNamespaceID,
+	)
 	return i, err
 }
 
@@ -16365,6 +16454,35 @@ func (q *Queries) InsertSelfServiceBlueprintVersion(ctx context.Context, arg Ins
 	return err
 }
 
+const insertSessionKey = `-- name: InsertSessionKey :execrows
+INSERT INTO session_keys (id, wrapper_id, ciphertext, created_at_ms, seals_from_ms)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT DO NOTHING
+`
+
+type InsertSessionKeyParams struct {
+	ID          string
+	WrapperID   string
+	Ciphertext  []byte
+	CreatedAtMs int64
+	SealsFromMs int64
+}
+
+// Stores a new session key version. A taken ID writes no row.
+func (q *Queries) InsertSessionKey(ctx context.Context, arg InsertSessionKeyParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertSessionKey,
+		arg.ID,
+		arg.WrapperID,
+		arg.Ciphertext,
+		arg.CreatedAtMs,
+		arg.SealsFromMs,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const insertTicket = `-- name: InsertTicket :execrows
 INSERT INTO used_tickets (provider_id, ticket_digest, until_ms) VALUES ($1, $2, $3)
 ON CONFLICT DO NOTHING
@@ -16548,12 +16666,12 @@ func (q *Queries) InsertUnitSettings(ctx context.Context, arg InsertUnitSettings
 
 const insertUnmanagedScan = `-- name: InsertUnmanagedScan :exec
 INSERT INTO unmanaged_scans (
-    id, namespace_id, seq, target, kind, status, started_by, reason, scopes_json, counts_json, report_key,
+    id, namespace_id, seq, target, target_id, kind, status, started_by, reason, scopes_json, counts_json, report_key,
     created_at_ms, ended_at_ms
 ) VALUES (
-    $1, $2, $3, $4, $5, $6,
-    $7, $8, $9, $10, $11,
-    $12, $13
+    $1, $2, $3, $4, $5, $6, $7,
+    $8, $9, $10, $11, $12,
+    $13, $14
 )
 `
 
@@ -16562,6 +16680,7 @@ type InsertUnmanagedScanParams struct {
 	NamespaceID string
 	Seq         int64
 	Target      string
+	TargetID    string
 	Kind        string
 	Status      string
 	StartedBy   string
@@ -16579,6 +16698,7 @@ func (q *Queries) InsertUnmanagedScan(ctx context.Context, arg InsertUnmanagedSc
 		arg.NamespaceID,
 		arg.Seq,
 		arg.Target,
+		arg.TargetID,
 		arg.Kind,
 		arg.Status,
 		arg.StartedBy,
@@ -16594,15 +16714,17 @@ func (q *Queries) InsertUnmanagedScan(ctx context.Context, arg InsertUnmanagedSc
 
 const insertUnmanagedTarget = `-- name: InsertUnmanagedTarget :execrows
 INSERT INTO unmanaged_targets (
-    namespace_id, name, pool_id, scopes_json, command_json, every_ms, timeout_ms, enabled
+    id, namespace_id, name, pool_id, scopes_json, command_json, every_ms, timeout_ms, enabled
 ) VALUES (
     $1, $2, $3, $4, $5,
-    $6, $7, $8
+    $6,
+    $7, $8, $9
 )
 ON CONFLICT (namespace_id, name) DO NOTHING
 `
 
 type InsertUnmanagedTargetParams struct {
+	ID          string
 	NamespaceID string
 	Name        string
 	PoolID      string
@@ -16617,6 +16739,7 @@ type InsertUnmanagedTargetParams struct {
 // name in the namespace is not written.
 func (q *Queries) InsertUnmanagedTarget(ctx context.Context, arg InsertUnmanagedTargetParams) (int64, error) {
 	result, err := q.db.Exec(ctx, insertUnmanagedTarget,
+		arg.ID,
 		arg.NamespaceID,
 		arg.Name,
 		arg.PoolID,
@@ -17093,7 +17216,7 @@ func (q *Queries) LatestWorkspaceStateFinalize(ctx context.Context, workspaceID 
 }
 
 const listAccessTokens = `-- name: ListAccessTokens :many
-SELECT id, principal_id, name, kind, created_at_ms, expires_at_ms, last_used_at_ms, revoked_at_ms, replaced_by, created_by, maker_id, disabled_at_ms
+SELECT id, principal_id, name, kind, created_at_ms, expires_at_ms, last_used_at_ms, revoked_at_ms, replaced_by, created_by, maker_id, disabled_at_ms, ip_allowlist
 FROM access_tokens
 WHERE ($1::text = '' OR principal_id = $1::text)
   AND ($2::bigint = 0
@@ -17131,6 +17254,7 @@ type ListAccessTokensRow struct {
 	CreatedBy    string
 	MakerID      string
 	DisabledAtMs pgtype.Int8
+	IpAllowlist  string
 }
 
 func (q *Queries) ListAccessTokens(ctx context.Context, arg ListAccessTokensParams) ([]ListAccessTokensRow, error) {
@@ -17164,6 +17288,7 @@ func (q *Queries) ListAccessTokens(ctx context.Context, arg ListAccessTokensPara
 			&i.CreatedBy,
 			&i.MakerID,
 			&i.DisabledAtMs,
+			&i.IpAllowlist,
 		); err != nil {
 			return nil, err
 		}
@@ -17886,6 +18011,97 @@ func (q *Queries) ListCurrentMembershipsOfPrincipal(ctx context.Context, princip
 			&i.SourceID,
 			&i.State,
 			&i.Pinned,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listDeclaredFollowers = `-- name: ListDeclaredFollowers :many
+WITH ranked AS (
+    SELECT n.name AS namespace, t.namespace_id, t.id, t.unit_tool, t.unit_id, t.kind, t.preset, t.cron, t.source_namespace, t.source_tool, t.source_unit_id, t.enabled, t.last_saver_subject, t.last_saver_id, t.created_at_ms, t.updated_at_ms, t.next_slot_ms,
+        row_number() OVER (PARTITION BY t.namespace_id, t.source_tool, t.source_unit_id, t.unit_tool, t.unit_id
+                           ORDER BY t.updated_at_ms DESC, t.id) AS position_in_pair
+    FROM triggers AS t
+    JOIN namespaces AS n ON n.id = t.namespace_id
+    WHERE t.kind = 'follows' AND t.source_namespace = n.name
+      AND ((t.source_tool || ':' || n.name || '/' || t.source_unit_id) = ANY($2::text[])
+        OR (t.unit_tool || ':' || n.name || '/' || t.unit_id) = ANY($3::text[]))
+      AND (EXISTS (SELECT 1 FROM inventory AS i
+                   WHERE i.namespace = n.name AND i.tool = t.source_tool AND i.unit_id = t.source_unit_id)
+        OR EXISTS (SELECT 1 FROM inventory_deleted AS d
+                   WHERE d.namespace = n.name AND d.tool = t.source_tool AND d.unit_id = t.source_unit_id))
+      AND (EXISTS (SELECT 1 FROM inventory AS i
+                   WHERE i.namespace = n.name AND i.tool = t.unit_tool AND i.unit_id = t.unit_id)
+        OR EXISTS (SELECT 1 FROM inventory_deleted AS d
+                   WHERE d.namespace = n.name AND d.tool = t.unit_tool AND d.unit_id = t.unit_id))
+)
+SELECT namespace, id, unit_tool, unit_id, kind, preset, cron, source_namespace, source_tool,
+    source_unit_id, enabled, last_saver_subject, last_saver_id, created_at_ms, updated_at_ms, next_slot_ms
+FROM ranked
+WHERE position_in_pair = 1
+ORDER BY (source_tool || ':' || namespace || '/' || source_unit_id) COLLATE "C",
+         (unit_tool || ':' || namespace || '/' || unit_id) COLLATE "C"
+LIMIT $1
+`
+
+type ListDeclaredFollowersParams struct {
+	MaxRows    int32
+	Sources    []string
+	Dependents []string
+}
+
+type ListDeclaredFollowersRow struct {
+	Namespace        string
+	ID               string
+	UnitTool         string
+	UnitID           string
+	Kind             string
+	Preset           string
+	Cron             string
+	SourceNamespace  string
+	SourceTool       string
+	SourceUnitID     string
+	Enabled          int64
+	LastSaverSubject string
+	LastSaverID      string
+	CreatedAtMs      int64
+	UpdatedAtMs      int64
+	NextSlotMs       int64
+}
+
+// A disabled trigger keeps its declaration. Keep both ends through recovery.
+func (q *Queries) ListDeclaredFollowers(ctx context.Context, arg ListDeclaredFollowersParams) ([]ListDeclaredFollowersRow, error) {
+	rows, err := q.db.Query(ctx, listDeclaredFollowers, arg.MaxRows, arg.Sources, arg.Dependents)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListDeclaredFollowersRow
+	for rows.Next() {
+		var i ListDeclaredFollowersRow
+		if err := rows.Scan(
+			&i.Namespace,
+			&i.ID,
+			&i.UnitTool,
+			&i.UnitID,
+			&i.Kind,
+			&i.Preset,
+			&i.Cron,
+			&i.SourceNamespace,
+			&i.SourceTool,
+			&i.SourceUnitID,
+			&i.Enabled,
+			&i.LastSaverSubject,
+			&i.LastSaverID,
+			&i.CreatedAtMs,
+			&i.UpdatedAtMs,
+			&i.NextSlotMs,
 		); err != nil {
 			return nil, err
 		}
@@ -22178,21 +22394,24 @@ func (q *Queries) ListRegistryReleases(ctx context.Context, arg ListRegistryRele
 }
 
 const listRestores = `-- name: ListRestores :many
-SELECT id, state, backup_id, pre_backup_id, requested_by, started_at_ms, ended_at_ms, error, dev_report
+SELECT id, state, backup_id, pre_backup_id, requested_by, started_at_ms, ended_at_ms, error, dev_report,
+       cleanup_deferrals, cleanup_wait
 FROM restores
 ORDER BY started_at_ms DESC, id ASC
 `
 
 type ListRestoresRow struct {
-	ID          string
-	State       string
-	BackupID    string
-	PreBackupID string
-	RequestedBy string
-	StartedAtMs int64
-	EndedAtMs   pgtype.Int8
-	Error       string
-	DevReport   string
+	ID               string
+	State            string
+	BackupID         string
+	PreBackupID      string
+	RequestedBy      string
+	StartedAtMs      int64
+	EndedAtMs        pgtype.Int8
+	Error            string
+	DevReport        string
+	CleanupDeferrals int32
+	CleanupWait      string
 }
 
 func (q *Queries) ListRestores(ctx context.Context) ([]ListRestoresRow, error) {
@@ -22214,6 +22433,8 @@ func (q *Queries) ListRestores(ctx context.Context) ([]ListRestoresRow, error) {
 			&i.EndedAtMs,
 			&i.Error,
 			&i.DevReport,
+			&i.CleanupDeferrals,
+			&i.CleanupWait,
 		); err != nil {
 			return nil, err
 		}
@@ -22660,6 +22881,50 @@ func (q *Queries) ListSelfServiceBlueprintLatest(ctx context.Context, namespace 
 			&i.PublishedBy,
 			&i.PublishedAtMs,
 			&i.Retired,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSessionKeys = `-- name: ListSessionKeys :many
+SELECT id, wrapper_id, ciphertext, created_at_ms, seals_from_ms, seals_until_ms
+FROM session_keys
+WHERE retired_at_ms IS NULL
+ORDER BY created_at_ms DESC, id COLLATE "C" DESC
+`
+
+type ListSessionKeysRow struct {
+	ID           string
+	WrapperID    string
+	Ciphertext   []byte
+	CreatedAtMs  int64
+	SealsFromMs  int64
+	SealsUntilMs pgtype.Int8
+}
+
+// Lists the session key versions that are not retired, newest first.
+func (q *Queries) ListSessionKeys(ctx context.Context) ([]ListSessionKeysRow, error) {
+	rows, err := q.db.Query(ctx, listSessionKeys)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListSessionKeysRow
+	for rows.Next() {
+		var i ListSessionKeysRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.WrapperID,
+			&i.Ciphertext,
+			&i.CreatedAtMs,
+			&i.SealsFromMs,
+			&i.SealsUntilMs,
 		); err != nil {
 			return nil, err
 		}
@@ -23795,12 +24060,20 @@ func (q *Queries) ListUnitGateObjectKeys(ctx context.Context, arg ListUnitGateOb
 }
 
 const listUnmanagedScans = `-- name: ListUnmanagedScans :many
-SELECT s.id, n.name AS namespace, s.seq, s.target, s.kind, s.status, s.started_by, s.reason, s.scopes_json,
+SELECT s.id, n.name AS namespace, s.seq, s.target, s.target_id, s.kind, s.status, s.started_by, s.reason, s.scopes_json,
        s.counts_json, s.report_key, s.created_at_ms, s.ended_at_ms
 FROM unmanaged_scans AS s
 JOIN namespaces AS n ON n.id = s.namespace_id
 WHERE n.name = $1
-  AND ($2::text = '' OR s.target = $2)
+  AND ($2::text = ''
+      OR s.target_id = COALESCE((
+          SELECT t.id FROM unmanaged_targets AS t
+          WHERE t.namespace_id = s.namespace_id AND t.name = $2), '')
+      OR (s.target = $2
+          AND NOT EXISTS (SELECT 1 FROM unmanaged_targets AS t WHERE t.id = s.target_id)
+          AND NOT EXISTS (
+              SELECT 1 FROM unmanaged_targets AS t
+              WHERE t.namespace_id = s.namespace_id AND t.name = $2)))
   AND ($3::text = '' OR s.seq < (
       SELECT c.seq FROM unmanaged_scans AS c
       WHERE c.namespace_id = s.namespace_id AND c.id = $3))
@@ -23820,6 +24093,7 @@ type ListUnmanagedScansRow struct {
 	Namespace   string
 	Seq         int64
 	Target      string
+	TargetID    string
 	Kind        string
 	Status      string
 	StartedBy   string
@@ -23831,8 +24105,11 @@ type ListUnmanagedScansRow struct {
 	EndedAtMs   int64
 }
 
-// The sweeps of a namespace for target, newest first, or of every target when
-// target is empty. It starts after the sweep whose ID is after, and an unknown
+// The sweeps of a namespace for the target name target, newest first, or of
+// every target when target is empty. A name that a live target holds gives the
+// sweeps with the stable ID of that target: a target that a person deleted and
+// created again with the same name takes over no sweep. A name that no live
+// target holds gives the sweeps of the deleted targets with that name. It starts after the sweep whose ID is after, and an unknown
 // after gives no row.
 func (q *Queries) ListUnmanagedScans(ctx context.Context, arg ListUnmanagedScansParams) ([]ListUnmanagedScansRow, error) {
 	rows, err := q.db.Query(ctx, listUnmanagedScans,
@@ -23853,6 +24130,7 @@ func (q *Queries) ListUnmanagedScans(ctx context.Context, arg ListUnmanagedScans
 			&i.Namespace,
 			&i.Seq,
 			&i.Target,
+			&i.TargetID,
 			&i.Kind,
 			&i.Status,
 			&i.StartedBy,
@@ -23874,7 +24152,7 @@ func (q *Queries) ListUnmanagedScans(ctx context.Context, arg ListUnmanagedScans
 }
 
 const listUnmanagedTargets = `-- name: ListUnmanagedTargets :many
-SELECT n.name AS namespace, t.name, p.name AS pool_name, t.scopes_json, t.command_json, t.every_ms,
+SELECT t.id, n.name AS namespace, t.name, p.name AS pool_name, t.scopes_json, t.command_json, t.every_ms,
        t.timeout_ms, t.enabled
 FROM unmanaged_targets AS t
 JOIN namespaces AS n ON n.id = t.namespace_id
@@ -23885,6 +24163,7 @@ ORDER BY t.name
 `
 
 type ListUnmanagedTargetsRow struct {
+	ID          string
 	Namespace   string
 	Name        string
 	PoolName    string
@@ -23907,6 +24186,7 @@ func (q *Queries) ListUnmanagedTargets(ctx context.Context, namespace string) ([
 	for rows.Next() {
 		var i ListUnmanagedTargetsRow
 		if err := rows.Scan(
+			&i.ID,
 			&i.Namespace,
 			&i.Name,
 			&i.PoolName,
@@ -27324,6 +27604,25 @@ func (q *Queries) RetireSelfServiceBlueprintVersion(ctx context.Context, arg Ret
 	return result.RowsAffected(), nil
 }
 
+const retireSessionKey = `-- name: RetireSessionKey :execrows
+UPDATE session_keys SET retired_at_ms = $1::bigint
+WHERE id = $2 AND retired_at_ms IS NULL
+`
+
+type RetireSessionKeyParams struct {
+	RetiredAtMs int64
+	ID          string
+}
+
+// Retires one session key version that is not retired.
+func (q *Queries) RetireSessionKey(ctx context.Context, arg RetireSessionKeyParams) (int64, error) {
+	result, err := q.db.Exec(ctx, retireSessionKey, arg.RetiredAtMs, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const reviewGrants = `-- name: ReviewGrants :many
 SELECT g.id, g.subject, g.subject_kind, g.subject_id, g.role, g.object, g.target, g.condition,
   g.created_at_ms, g.created_by, g.revoked_at_ms, g.revoked_by, g.expires_at_ms,
@@ -28041,6 +28340,37 @@ func (q *Queries) SaveWorkspace(ctx context.Context, arg SaveWorkspaceParams) (i
 		arg.LastReleaseAtMs,
 		arg.ID,
 		arg.ExpectedRevision,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const setAccessTokenIPAllowlist = `-- name: SetAccessTokenIPAllowlist :execrows
+UPDATE access_tokens SET ip_allowlist = $1
+WHERE id = $2 AND ip_allowlist = $3
+  AND revoked_at_ms IS NULL AND disabled_at_ms IS NULL AND replaced_by IS NULL
+  AND expires_at_ms > $4::bigint
+`
+
+type SetAccessTokenIPAllowlistParams struct {
+	IpAllowlist  string
+	ID           string
+	PreviousList string
+	AtMs         int64
+}
+
+// Defense in depth: codec.TokenListChange.Check refuses an ended row and the
+// store reads the previous list in the same transaction. These predicates
+// stay so that the write does not rely on that check: a stale previous list
+// or an ended row (revoked, disabled, replaced or expired) changes 0 rows.
+func (q *Queries) SetAccessTokenIPAllowlist(ctx context.Context, arg SetAccessTokenIPAllowlistParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setAccessTokenIPAllowlist,
+		arg.IpAllowlist,
+		arg.ID,
+		arg.PreviousList,
+		arg.AtMs,
 	)
 	if err != nil {
 		return 0, err
@@ -28813,6 +29143,21 @@ func (q *Queries) SetSelfServiceBlueprintExprVersion(ctx context.Context, arg Se
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const setSessionKeySealsUntil = `-- name: SetSessionKeySealsUntil :exec
+UPDATE session_keys SET seals_until_ms = $1::bigint WHERE id = $2
+`
+
+type SetSessionKeySealsUntilParams struct {
+	SealsUntilMs pgtype.Int8
+	ID           string
+}
+
+// Sets the end of the seal of one session key version, NULL for the newest.
+func (q *Queries) SetSessionKeySealsUntil(ctx context.Context, arg SetSessionKeySealsUntilParams) error {
+	_, err := q.db.Exec(ctx, setSessionKeySealsUntil, arg.SealsUntilMs, arg.ID)
+	return err
 }
 
 const setSessionPolicy = `-- name: SetSessionPolicy :execrows

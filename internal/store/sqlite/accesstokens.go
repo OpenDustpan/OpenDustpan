@@ -10,9 +10,12 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
+	"opendustpan.org/opendustpan/internal/store/storeerr"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/maintenance"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
 
@@ -20,11 +23,20 @@ var _ accesstoken.Store = (*Store)(nil)
 
 // CreateToken implements accesstoken.Store. When ctx carries an idempotency
 // completion, the transaction also stores its answer for t.
-func (s *Store) CreateToken(ctx context.Context, t accesstoken.Token, d accesstoken.Digest, e audit.Entry) error {
+func (s *Store) CreateToken(
+	ctx context.Context, t accesstoken.Token, d accesstoken.Digest, e audit.Entry, check accesstoken.IssueCheck,
+) error {
+	// Defense in depth: require the check even if a caller bypasses the token service.
+	if check == nil {
+		return accesstoken.ErrInvalid
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	return s.inAuditedTx(ctx, e, func(q *db.Queries) error {
+		if err := check(ctx, grantReads{q: q}); err != nil {
+			return err
+		}
 		if err := insertToken(ctx, q, t, d); err != nil {
 			return err
 		}
@@ -52,6 +64,7 @@ func insertToken(ctx context.Context, q *db.Queries, t accesstoken.Token, d acce
 		ExpiresAtMs: codec.Millis(t.ExpiresAt),
 		CreatedBy:   t.CreatedBy,
 		MakerID:     t.MakerID,
+		IpAllowlist: t.IPAllowlist().Encode(),
 		PrincipalID: t.PrincipalID,
 	})
 	if err != nil {
@@ -119,7 +132,7 @@ func (s *Store) GetTokenByDigest(ctx context.Context, d accesstoken.Digest) (acc
 		ID: row.ID, PrincipalID: row.PrincipalID, Name: row.Name, Kind: row.Kind,
 		CreatedAtMs: row.CreatedAtMs, ExpiresAtMs: row.ExpiresAtMs, LastUsedAtMs: row.LastUsedAtMs,
 		RevokedAtMs: row.RevokedAtMs, ReplacedBy: row.ReplacedBy, CreatedBy: row.CreatedBy, MakerID: row.MakerID,
-		DisabledAtMs: row.DisabledAtMs,
+		DisabledAtMs: row.DisabledAtMs, IpAllowlist: row.IpAllowlist,
 	}))
 	if err != nil {
 		return accesstoken.Match{}, fmt.Errorf("decode access token: %w", err)
@@ -324,11 +337,23 @@ func (s *Store) RevokeToken(ctx context.Context, id string, e audit.Entry) error
 
 // RotateToken implements accesstoken.Store. When ctx carries an idempotency
 // completion, the transaction also stores its answer for the new token.
-func (s *Store) RotateToken(ctx context.Context, r accesstoken.Replacement, e audit.Entry) error {
+func (s *Store) RotateToken(
+	ctx context.Context,
+	r accesstoken.Replacement,
+	e audit.Entry,
+	check accesstoken.IssueCheck,
+) error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	return s.inAuditedTx(ctx, e, func(q *db.Queries) error {
+		// Defense in depth: require a check before a caller can replace the old token.
+		if check == nil {
+			return accesstoken.ErrInvalid
+		}
+		if err := check(ctx, grantReads{q: q}); err != nil {
+			return err
+		}
 		n, err := q.EndRotatedAccessToken(ctx, db.EndRotatedAccessTokenParams{
 			EndsAtMs: codec.Millis(r.OldEndsAt), ReplacedBy: r.Next.ID, ID: r.OldID, NowMs: codec.Millis(e.At),
 		})
@@ -340,12 +365,39 @@ func (s *Store) RotateToken(ctx context.Context, r accesstoken.Replacement, e au
 			return endedOrMissing(ctx, q, r.OldID)
 		}
 
-		if err := insertToken(ctx, q, r.Next, r.Digest); err != nil {
+		next, err := rotatedToken(ctx, q, r)
+		if err != nil {
 			return err
 		}
 
-		return finishCompletion(ctx, q, r.Next)
+		if err := insertToken(ctx, q, next, r.Digest); err != nil {
+			return err
+		}
+
+		return finishCompletion(ctx, q, next)
 	})
+}
+
+// rotatedToken returns the new token of r with the IP allowlist of the old
+// token, read in the transaction of q after the old row is ended. So a
+// rotation never gives a token that admits more addresses than the old one,
+// also when another request changed the list after the service read it.
+func rotatedToken(ctx context.Context, q *db.Queries, r accesstoken.Replacement) (accesstoken.Token, error) {
+	row, err := q.GetAccessToken(ctx, r.OldID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return accesstoken.Token{}, accesstoken.ErrNotFound
+	}
+	if err != nil {
+		return accesstoken.Token{}, fmt.Errorf("select rotated access token: %w", err)
+	}
+
+	// Fail closed: a stored list that does not decode stops the rotation.
+	old, err := codec.FromAccessTokenRow(tokenRow(db.ListAccessTokensRow(row)))
+	if err != nil {
+		return accesstoken.Token{}, fmt.Errorf("rotate access token: %w", err)
+	}
+
+	return r.Next.WithIPAllowlist(old.IPAllowlist()), nil
 }
 
 // endedOrMissing returns ErrEnded when the token id exists, and
@@ -361,6 +413,46 @@ func endedOrMissing(ctx context.Context, q *db.Queries, id string) error {
 	}
 
 	return accesstoken.ErrEnded
+}
+
+// SetTokenIPAllowlist implements accesstoken.Store. The server audit lock
+// serializes changes. The update also checks the previous list and status.
+func (s *Store) SetTokenIPAllowlist(
+	ctx context.Context,
+	id string,
+	list ipallow.List,
+	narrowOnly bool,
+	e audit.Entry,
+) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	return s.inAuditedTx(ctx, e, func(q *db.Queries) error {
+		row, err := q.GetAccessToken(ctx, id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return accesstoken.ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("read token IP allowlist: %w", storeerr.Sentinel(namespace.ErrUnavailable, err))
+		}
+
+		current := tokenRow(db.ListAccessTokensRow(row))
+		change := codec.TokenListChange{Next: list, NarrowOnly: narrowOnly}
+		if checkErr := change.Check(current, e.At); checkErr != nil {
+			return checkErr
+		}
+
+		n, err := q.SetAccessTokenIPAllowlist(ctx, db.SetAccessTokenIPAllowlistParams{
+			ID: id, IpAllowlist: list.Encode(), PreviousList: current.IPAllowlist, AtMs: codec.Millis(e.At),
+		})
+		if err != nil {
+			return fmt.Errorf("write token IP allowlist: %w", storeerr.Sentinel(namespace.ErrUnavailable, err))
+		}
+		if n != 1 {
+			return accesstoken.ErrEnded
+		}
+		return nil
+	})
 }
 
 // TouchToken implements accesstoken.Store.
@@ -607,5 +699,6 @@ func tokenRow(r db.ListAccessTokensRow) codec.AccessTokenRow {
 		LastUsedAtMs: r.LastUsedAtMs.Int64,
 		RevokedAtMs:  r.RevokedAtMs.Int64,
 		DisabledAtMs: r.DisabledAtMs.Int64,
+		IPAllowlist:  r.IpAllowlist,
 	}
 }

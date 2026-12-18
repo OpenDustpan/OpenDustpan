@@ -87,15 +87,17 @@ func restoreFromRow(row db.GetRestoreRow) (backup.RestoreRecord, error) {
 	}
 
 	return codec.FromRestoreRow(codec.RestoreRow{
-		ID:          row.ID,
-		State:       row.State,
-		BackupID:    row.BackupID,
-		PreBackupID: row.PreBackupID,
-		RequestedBy: row.RequestedBy,
-		Error:       row.Error,
-		StartedAtMs: row.StartedAtMs,
-		EndedAtMs:   codec.OptionalMillis(endedAt),
-		DevReport:   row.DevReport,
+		ID:               row.ID,
+		State:            row.State,
+		BackupID:         row.BackupID,
+		PreBackupID:      row.PreBackupID,
+		RequestedBy:      row.RequestedBy,
+		Error:            row.Error,
+		StartedAtMs:      row.StartedAtMs,
+		EndedAtMs:        codec.OptionalMillis(endedAt),
+		DevReport:        row.DevReport,
+		CleanupWait:      row.CleanupWait,
+		CleanupDeferrals: row.CleanupDeferrals,
 	})
 }
 
@@ -149,6 +151,20 @@ type swapPlan struct {
 	after func(ctx context.Context, tx *sql.Tx, kept backup.KeepAccessResult) error
 }
 
+// checkSwapLocked checks the live minimum and the whole staging area before
+// any write, including the access tables that a swap can discard.
+func (s *Store) checkSwapLocked(ctx context.Context, staged string) error {
+	if err := s.checkSwapMinimumLocked(ctx); err != nil {
+		return err
+	}
+
+	if err := checkSwapHousekeeping(ctx, staged); err != nil {
+		return err
+	}
+
+	return s.checkSwapDevLocked(ctx, staged)
+}
+
 // swapStaged fences the staged file of plan, copies the control tables of
 // the live database into it, and swaps it live with one file rename. With
 // plan.keepAccess it keeps the current rows of the access tables first. The
@@ -185,16 +201,7 @@ func (s *Store) swapStaged(ctx context.Context, plan swapPlan) (backup.KeepAcces
 		}
 	}
 
-	// A binary below the minimum of the live database must not swap in a
-	// file that it built.
-	if minErr := s.checkSwapMinimumLocked(ctx); minErr != nil {
-		return backup.KeepAccessResult{}, minErr
-	}
-
-	// The check covers the whole staging area, also the access tables that
-	// a swap that keeps them does not take, and runs before any write to the
-	// staged file.
-	if checkErr := s.checkSwapDevLocked(ctx, plan.staged); checkErr != nil {
+	if checkErr := s.checkSwapLocked(ctx, plan.staged); checkErr != nil {
 		return backup.KeepAccessResult{}, checkErr
 	}
 
@@ -734,7 +741,7 @@ const backupColumns = `id, state, started_at_ms, ended_at_ms, target, error, att
 // restoreColumns lists the columns of restores, for the copy of the control
 // tables.
 const restoreColumns = `id, state, backup_id, pre_backup_id, requested_by, started_at_ms, ended_at_ms, error, dev_report, ` +
-	`maintenance_entered, audit_events`
+	`maintenance_entered, audit_events, cleanup_deferrals, cleanup_wait`
 
 // keepControlStatements replace the rows of each table of
 // backup.ControlTables in the staged file (main) with the rows of the live

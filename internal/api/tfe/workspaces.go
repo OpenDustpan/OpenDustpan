@@ -233,6 +233,7 @@ func (h *Handler) deleteWorkspace(
 
 	entry := changeEntry(r, p, obj, identity.ActionUnitManage)
 	if err := h.workspaces.Delete(ctx, workspace.Ref{Namespace: ns, Name: name}, entry); err != nil {
+		h.guard.RecordFollowerRefusal(r, p, obj, err)
 		h.writeError(ctx, w, err)
 
 		return

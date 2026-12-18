@@ -19,9 +19,18 @@ type restoreStartDoc struct {
 
 // restoreStateDoc decodes GET /api/dustpan/v1/restores/{id}: the restore state.
 type restoreStateDoc struct {
-	ID    string `json:"id"`
-	State string `json:"state"`
-	Error string `json:"error"`
+	ID      string            `json:"id"`
+	State   string            `json:"state"`
+	Error   string            `json:"error"`
+	Cleanup restoreCleanupDoc `json:"cleanup"`
+}
+
+// restoreCleanupDoc decodes the cleanup waits of a restore: the count of
+// tries that waited for a lock on the old data, and the limit.
+type restoreCleanupDoc struct {
+	Deferrals int    `json:"deferrals"`
+	Limit     int    `json:"limit"`
+	LastWait  string `json:"lastWait"`
 }
 
 // checkOperatorRestoreKeepsRevokedToken proves an installation-operator

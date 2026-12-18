@@ -467,6 +467,49 @@ func TestNewHandlerRefusesARecorderWithoutAJobReader(t *testing.T) {
 	}
 }
 
+// TestNewHandlerRefusesASessionStoreWithoutTheTokenCheck proves the check of
+// validate: a session store without the handoff token check does not start a
+// server, and the error is the one of validate. Without the check of
+// validate, the error is the one of the second check in NewHandler and the
+// test fails.
+func TestNewHandlerRefusesASessionStoreWithoutTheTokenCheck(t *testing.T) {
+	t.Parallel()
+
+	cfg, _ := configFor(t, wiringBackends()[0].open(t), serveOptions{
+		now: time.Now, authz: identity.AdminOnly{}, claimer: nil, recorder: nil,
+		jobs: nil, logger: nil, mutate: nil,
+	})
+	cfg.Handoffs = struct{ runner.SessionStore }{SessionStore: cfg.Handoffs}
+
+	h, err := runnerapi.NewHandler(cfg)
+	if h != nil || !errors.Is(err, runnerapi.ErrMissingDependency) ||
+		!strings.Contains(err.Error(), "runner session store with a handoff token check") {
+		t.Fatalf("NewHandler = %v, %v; want no handler and ErrMissingDependency of the session store from validate",
+			h, err)
+	}
+}
+
+// TestHandoffCheckOfRefusesAStoreWithoutTheCheck proves the second check in
+// NewHandler alone, without validate: a session store without the handoff
+// token check gives ErrMissingDependency, and a store with it gives no error.
+func TestHandoffCheckOfRefusesAStoreWithoutTheCheck(t *testing.T) {
+	t.Parallel()
+
+	cfg, _ := configFor(t, wiringBackends()[0].open(t), serveOptions{
+		now: time.Now, authz: identity.AdminOnly{}, claimer: nil, recorder: nil,
+		jobs: nil, logger: nil, mutate: nil,
+	})
+
+	if err := runnerapi.HandoffCheckOf(cfg.Handoffs); err != nil {
+		t.Fatalf("HandoffCheckOf of the store = %v, want nil", err)
+	}
+
+	hidden := struct{ runner.SessionStore }{SessionStore: cfg.Handoffs}
+	if err := runnerapi.HandoffCheckOf(hidden); !errors.Is(err, runnerapi.ErrMissingDependency) {
+		t.Fatalf("HandoffCheckOf of a store without the check = %v, want ErrMissingDependency", err)
+	}
+}
+
 // isError reports whether err wraps target.
 func isError(err, target error) bool {
 	return errors.Is(err, target)
@@ -652,4 +695,14 @@ func TestApplyPhaseCallsDeniedWithoutAcceptedClaim(t *testing.T) {
 			})
 		}
 	}
+}
+
+// CheckHandoffToken passes the check to the wrapped store.
+func (w fixedLookup) CheckHandoffToken(ctx context.Context, sum string, kind runner.SessionKind, now time.Time) error {
+	return forwardHandoffCheck(ctx, w.SessionStore, sum, kind, now)
+}
+
+// CheckHandoffToken passes the check to the wrapped store.
+func (p phaseLookup) CheckHandoffToken(ctx context.Context, sum string, kind runner.SessionKind, now time.Time) error {
+	return forwardHandoffCheck(ctx, p.SessionStore, sum, kind, now)
 }

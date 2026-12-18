@@ -209,6 +209,7 @@ func restoreJob(unit identity.Object) job.Job {
 		Source: job.SourceAPI, Agent: "", AgentMode: "", BreakGlass: nil, Delivery: nil, Closed: nil,
 		Verification: job.VerificationNone, IdempotencyKey: "", RequestHash: "", Version: 0, Trigger: nil,
 		CreatedAt: time.Time{}, UpdatedAt: time.Time{}, StateChangedAt: time.Time{},
+		StartedByID: "",
 	}
 }
 

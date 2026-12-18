@@ -7,6 +7,7 @@
 package durabletest_test
 
 import (
+	"errors"
 	"os"
 	"slices"
 	"strings"
@@ -50,6 +51,50 @@ func TestMemHeartbeats(t *testing.T) {
 
 		return durabletest.NewMem().HeartbeatHarness()
 	})
+}
+
+// TestMemAtTakesTimesFromItsClock proves that a store from NewMemAt stamps
+// and checks each time with its injected clock: a retry waits until a move of
+// that clock passes the delay.
+func TestMemAtTakesTimesFromItsClock(t *testing.T) {
+	t.Parallel()
+
+	at := time.Date(2026, time.March, 4, 5, 6, 7, 0, time.UTC)
+	store := durabletest.NewMemAt(func() time.Time { return at }).Store()
+	ctx := t.Context()
+	req := durable.ClaimRequest{
+		Owner: "a", Kinds: []durable.Kind{"k"}, MaxVersions: nil, Lease: time.Minute,
+		TakeCanceled: false,
+	}
+
+	op, _, err := store.Start(ctx, durable.StartRequest{Key: "op", Kind: "k", Version: 0, Input: nil})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	if !op.CreatedAt.Equal(at) {
+		t.Fatalf("CreatedAt = %v, want the injected time %v", op.CreatedAt, at)
+	}
+
+	held, err := store.Claim(ctx, req)
+	if err != nil {
+		t.Fatalf("Claim: %v", err)
+	}
+
+	err = store.Fail(ctx, held.Claim, durable.Failure{Message: "timeout", Final: false, RetryAfter: time.Hour})
+	if err != nil {
+		t.Fatalf("Fail with a retry: %v", err)
+	}
+
+	if _, err := store.Claim(ctx, req); !errors.Is(err, durable.ErrNoWork) {
+		t.Fatalf("Claim before the clock passes the retry delay: error = %v, want ErrNoWork", err)
+	}
+
+	at = at.Add(time.Hour)
+
+	if _, err := store.Claim(ctx, req); err != nil {
+		t.Fatalf("Claim after the clock passes the retry delay: %v", err)
+	}
 }
 
 // TestMemBeatPrunesStaleOwners proves that a beat deletes the beats that are

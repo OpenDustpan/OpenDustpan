@@ -16,6 +16,7 @@ func pgCopyUnmanagedTables() []pgCopyTable {
 		{
 			table: "unmanaged_targets",
 			columns: []string{
+				"id",
 				pgColNamespaceID,
 				pgColName,
 				pgColPoolID,
@@ -34,6 +35,7 @@ func pgCopyUnmanagedTables() []pgCopyTable {
 				pgColNamespaceID,
 				pgColSeq,
 				pgColTarget,
+				"target_id",
 				pgColKind,
 				pgColStatus,
 				"started_by",
@@ -65,11 +67,7 @@ func checkStagedUnmanaged(ctx context.Context, pool pgQuerier, staging string) e
 }
 
 func checkStagedUnmanagedTargets(ctx context.Context, pool pgQuerier, staging string) error {
-	query := "SELECT n.name, t.name, p.name, t.scopes_json, t.command_json, t.every_ms, t.timeout_ms, t.enabled, " +
-		"t.namespace_id, p.namespace_id FROM " + stagingTable(staging, "unmanaged_targets") +
-		" AS t LEFT JOIN " + stagingTable(staging, "namespaces") +
-		" AS n ON n.id = t.namespace_id LEFT JOIN " + stagingTable(staging, "runner_pools") +
-		" AS p ON p.id = t.pool_id"
+	query := stagedTargetsQuery(staging)
 
 	rows, err := statementOf(query).query(ctx, pool)
 	if err != nil {
@@ -88,8 +86,17 @@ func checkStagedUnmanagedTargets(ctx context.Context, pool pgQuerier, staging st
 		)
 
 		scanErr := rows.Scan(
-			&ns, &row.Name, &pool, &row.ScopesJSON, &row.CommandJSON, &row.EveryMs, &row.TimeoutMs, &row.Enabled,
-			&targetNS, &poolNS,
+			&row.ID,
+			&ns,
+			&row.Name,
+			&pool,
+			&row.ScopesJSON,
+			&row.CommandJSON,
+			&row.EveryMs,
+			&row.TimeoutMs,
+			&row.Enabled,
+			&targetNS,
+			&poolNS,
 		)
 		if scanErr != nil {
 			return fmt.Errorf("read staged sweep targets: %w", backup.ErrExportRead)
@@ -106,12 +113,8 @@ func checkStagedUnmanagedTargets(ctx context.Context, pool pgQuerier, staging st
 			return fmt.Errorf("staged sweep target %q has no runner pool: %w", row.Name, backup.ErrCorrupt)
 		}
 
-		// Defense in depth: the read query joins the pool by namespace too;
-		// this check stays so that a damaged row fails the restore and does
-		// not wait for a reader.
-		if targetNS == nil || poolNS == nil || *targetNS != *poolNS {
-			return fmt.Errorf("staged sweep target %q names a runner pool of another namespace: %w",
-				row.Name, backup.ErrCorrupt)
+		if poolErr := checkStagedTargetPoolNamespace(row.Name, targetNS, poolNS); poolErr != nil {
+			return poolErr
 		}
 
 		row.Namespace, row.Pool = *ns, *pool
@@ -129,9 +132,15 @@ func checkStagedUnmanagedTargets(ctx context.Context, pool pgQuerier, staging st
 }
 
 func checkStagedUnmanagedScans(ctx context.Context, pool pgQuerier, staging string) error {
-	query := "SELECT n.name, s.id, s.seq, s.target, s.kind, s.status, s.started_by, s.reason, s.scopes_json, " +
-		"s.counts_json, s.report_key, s.created_at_ms, s.ended_at_ms FROM " + stagingTable(staging, "unmanaged_scans") +
-		" AS s LEFT JOIN " + stagingTable(staging, "namespaces") + " AS n ON n.id = s.namespace_id"
+	query := "SELECT n.name, s.id, s.seq, s.target, s.target_id, s.kind, s.status, s.started_by, s.reason, s.scopes_json, " +
+		"s.counts_json, s.report_key, s.created_at_ms, s.ended_at_ms FROM " + stagingTable(
+		staging,
+		"unmanaged_scans",
+	) +
+		" AS s LEFT JOIN " + stagingTable(
+		staging,
+		"namespaces",
+	) + " AS n ON n.id = s.namespace_id"
 
 	rows, err := statementOf(query).query(ctx, pool)
 	if err != nil {
@@ -147,7 +156,7 @@ func checkStagedUnmanagedScans(ctx context.Context, pool pgQuerier, staging stri
 		)
 
 		scanErr := rows.Scan(
-			&ns, &row.ID, &row.Seq, &row.Target, &row.Kind, &row.Status, &row.StartedBy, &row.Reason,
+			&ns, &row.ID, &row.Seq, &row.Target, &row.TargetID, &row.Kind, &row.Status, &row.StartedBy, &row.Reason,
 			&row.ScopesJSON, &row.CountsJSON, &row.ReportKey, &row.CreatedAtMs, &row.EndedAtMs,
 		)
 		if scanErr != nil {
@@ -172,4 +181,26 @@ func checkStagedUnmanagedScans(ctx context.Context, pool pgQuerier, staging stri
 	}
 
 	return nil
+}
+
+// checkStagedTargetPoolNamespace returns backup.ErrCorrupt when the pool of a
+// staged target row belongs to another namespace than the row. Defense in
+// depth: the read query joins the pool by namespace too; this check stays so
+// that a damaged row fails the restore and does not wait for a reader.
+func checkStagedTargetPoolNamespace(name string, targetNS, poolNS *string) error {
+	if targetNS == nil || poolNS == nil || *targetNS != *poolNS {
+		return fmt.Errorf("staged sweep target %q names a runner pool of another namespace: %w",
+			name, backup.ErrCorrupt)
+	}
+
+	return nil
+}
+
+// stagedTargetsQuery returns the read of the staged sweep targets with the name
+// of their namespace and of their runner pool.
+func stagedTargetsQuery(staging string) string {
+	return "SELECT t.id, n.name, t.name, p.name, t.scopes_json, t.command_json, t.every_ms, t.timeout_ms, " +
+		"t.enabled, t.namespace_id, p.namespace_id FROM " + stagingTable(staging, "unmanaged_targets") +
+		" AS t LEFT JOIN " + stagingTable(staging, "namespaces") + " AS n ON n.id = t.namespace_id LEFT JOIN " +
+		stagingTable(staging, "runner_pools") + " AS p ON p.id = t.pool_id"
 }

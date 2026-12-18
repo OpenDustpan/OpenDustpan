@@ -988,6 +988,10 @@ func checkStagedRows(ctx context.Context, conn *sql.DB, restoreAt time.Time) err
 		return tagsErr
 	}
 
+	if err := checkStagedHousekeepingPrincipals(ctx, conn); err != nil {
+		return err
+	}
+
 	if idErr := checkStagedGrantIDs(ctx, conn); idErr != nil {
 		return idErr
 	}

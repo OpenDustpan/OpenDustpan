@@ -20,7 +20,8 @@
 ## 2a. hostile tests
 
 - [x] 2.6 SECURITY. Extend the hostile table `TestCreateGrantRejectsHostileExpiry` in internal/api/server/access_grant_expiry_test.go with malformed offsets, comma fractions and one-digit hours alongside the past, now, 367 days ahead, empty string, number and year 10000 cases. Check: each case gets 400 and no grant is stored; with the handler bound removed, the test fails.
-- [ ] 2.7 SECURITY. For each layer, remove its guard once and record the test that fails: the service bound in pkg/access/service.go (`TestGrantRefusesExpiryOutOfBounds`), `liveGrants` in pkg/access/grant_expiry.go (`TestAuthorizerDropsExpiredGrant`), the handler bound in internal/api/server/access.go (`TestCreateGrantRejectsHostileExpiry`), and the `revoked_at_ms IS NULL` and fence conditions of the `ExpireGrants` (NEW) query in internal/store/sqlite/queries.sql and internal/store/postgres/queries.sql (the 1.1 cases), and the authorizer check of the sweep in pkg/dustpan/grant_expiry_sweep.go (the denied case of `TestGrantExpirySweep`). Check: the pull request body names the removed guard and the failing test for each layer.
+- [x] 2.7 SECURITY. Remove each expiry guard in a disposable copy and record the failing tests in the pull request. Focused tests failed when the copies bypassed the service and HTTP bounds, the authorization and reach filters, or the sweep authorization. On SQLite and PostgreSQL 18, `TestAccessConformance` caught changes to the revoked, namespace and due-time predicates and to the transaction fence and audit scope checks. The namespace predicate is in SQL. The stale version check is in the fenced transaction.
+  - [ ] Unproved by 2.7. A revocation after the sweep authorizes the run may precede a later write. No test establishes atomic authorization across the run or validates a restored grant whose stored object disagrees with its namespace.
 
 ## 3. Side effects (computed from main)
 

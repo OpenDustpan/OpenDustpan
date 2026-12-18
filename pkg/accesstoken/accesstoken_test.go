@@ -1212,6 +1212,15 @@ func TestServiceTokensNeedManageTokens(t *testing.T) {
 		t.Fatalf("create principal: %v", err)
 	}
 
+	// The write checks the stored grant independently of the recording authorizer.
+	f.grant(
+		t,
+		"grt-deploy",
+		principalSubject(f.person),
+		access.RoleTokenManager,
+		identity.PrincipalObject(f.service.ID),
+	)
+
 	want := string(identity.ActionPrincipalManageTokens) + " principal:" + f.service.ID
 	authz := &recordAuthorizer{allowed: map[string]bool{want: true}, checked: nil, mu: sync.Mutex{}}
 	svc := newCheckedService(t, &f, authz)
@@ -1964,6 +1973,13 @@ func TestNamespacePrincipalTokens(t *testing.T) {
 
 	f := newFixture(t, nil)
 	ctx := t.Context()
+	f.grant(
+		t,
+		"grt-deploy",
+		principalSubject(f.person),
+		access.RoleTokenManager,
+		identity.PrincipalObject(f.service.ID),
+	)
 	reader := namespacedReader{PrincipalReader: f.store, id: f.service.ID}
 	manage := string(identity.ActionPrincipalManageTokens) + " principal:" + f.service.ID
 	alice := as(f.person)

@@ -50,9 +50,11 @@ type Store interface {
 	// namespace and the unit by their stable IDs. The store resolves their
 	// current names in the same read. The store reads the starter principal by
 	// Token.StarterID and sets Claim.StarterRecordID to the ID of that record.
-	// The store resolves the subject in job.StartedBy to the ID of its
-	// principal record and sets Claim.JobStarterID to that ID; a subject with
-	// no principal gives ErrNotFound. Claim.JobStarterID comes from the job,
+	// The store reads the live principal record with the ID in
+	// job.StartedByID and sets Claim.JobStarterID to that ID; an ID that no
+	// live principal has, or an empty ID, gives ErrNotFound. A principal that
+	// someone made again with the subject of the starter has another ID and
+	// does not match. Claim.JobStarterID comes from the job,
 	// never from the token row. It returns ErrNotFound when no record has the
 	// digest, when the namespace or the live unit of the row no longer exists,
 	// when the namespace differs from the namespace of the unit or the job,

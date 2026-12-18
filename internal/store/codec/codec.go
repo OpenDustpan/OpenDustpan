@@ -209,6 +209,10 @@ type RestoreRow struct {
 	EndedAtMs   int64
 	// DevReport is the JSON of the dev data report, or empty for none.
 	DevReport string
+	// CleanupWait is the reason of the last cleanup wait, or empty.
+	CleanupWait string
+	// CleanupDeferrals is the number of cleanup tries that waited.
+	CleanupDeferrals int64
 }
 
 // ToRestoreRow converts a domain restore record into a row.
@@ -223,6 +227,9 @@ func ToRestoreRow(r backup.RestoreRecord) RestoreRow {
 		StartedAtMs: Millis(r.StartedAt),
 		EndedAtMs:   OptionalMillis(r.EndedAt),
 		DevReport:   "",
+
+		CleanupWait:      r.CleanupWait,
+		CleanupDeferrals: int64(r.CleanupDeferrals),
 	}
 }
 
@@ -261,15 +268,17 @@ func FromRestoreRow(row RestoreRow) (backup.RestoreRecord, error) {
 		}
 
 		return backup.RestoreRecord{
-			StartedAt:   FromMillis(row.StartedAtMs),
-			EndedAt:     FromOptionalMillis(row.EndedAtMs),
-			ID:          backup.RestoreID(row.ID),
-			BackupID:    backup.ID(row.BackupID),
-			PreBackupID: backup.ID(row.PreBackupID),
-			RequestedBy: row.RequestedBy,
-			Error:       row.Error,
-			State:       state,
-			DevReport:   report,
+			StartedAt:        FromMillis(row.StartedAtMs),
+			EndedAt:          FromOptionalMillis(row.EndedAtMs),
+			ID:               backup.RestoreID(row.ID),
+			BackupID:         backup.ID(row.BackupID),
+			PreBackupID:      backup.ID(row.PreBackupID),
+			RequestedBy:      row.RequestedBy,
+			Error:            row.Error,
+			State:            state,
+			DevReport:        report,
+			CleanupWait:      row.CleanupWait,
+			CleanupDeferrals: int(row.CleanupDeferrals),
 		}, nil
 	default:
 		return backup.RestoreRecord{}, fmt.Errorf("%w: unknown restore state %q", ErrCorruptRow, row.State)

@@ -27,6 +27,7 @@ const (
 	backupColBlobKey     = "blob_key"
 	backupColReason      = "reason"
 	backupColWrapperID   = "wrapper_id"
+	backupColRetiredAtMs = "retired_at_ms"
 	backupColSequence    = "sequence"
 	backupColSize        = "size"
 	backupColStackID     = "stack_id"
@@ -640,6 +641,8 @@ func sqliteControlTables() []sqliteBackupTable {
 				"dev_report",
 				"maintenance_entered",
 				"audit_events",
+				"cleanup_deferrals",
+				"cleanup_wait",
 			},
 		},
 		{
@@ -727,8 +730,26 @@ func sqliteBlobDeleteLeaseControlTables() []sqliteBackupTable {
 // backup.EmptiedTables. CheckCoverage compares each list with the live schema.
 func sqliteEmptiedTables() []sqliteBackupTable {
 	return slices.Concat(
-		sqliteEmptiedBaseTables(), sqliteClaimBackupTables(), sqliteAgentEmptiedTables(), sqliteMFAEmptiedTables(),
+		sqliteEmptiedBaseTables(),
+		sqliteSessionKeyTables(),
+		sqliteClaimBackupTables(),
+		sqliteAgentEmptiedTables(),
+		sqliteMFAEmptiedTables(),
 	)
+}
+
+// sqliteSessionKeyTables lists the table of the session key ring: a backup
+// leaves it out, and a restore empties it.
+func sqliteSessionKeyTables() []sqliteBackupTable {
+	return []sqliteBackupTable{
+		{
+			table: backup.TableSessionKeys,
+			columns: []string{
+				"id", backupColWrapperID, sinkColCiphertext, backupColCreatedAtMs, "seals_from_ms", "seals_until_ms",
+				backupColRetiredAtMs,
+			},
+		},
+	}
 }
 
 // sqliteEmptiedBaseTables lists the emptied tables that are not claim tables.
@@ -1006,6 +1027,7 @@ func sqliteIdentityBackupTables() []sqliteBackupTable {
 			table: "access_tokens",
 			columns: []string{
 				"id",
+				"ip_allowlist",
 				backupColPrincipalID,
 				backupColName,
 				backupColKind,

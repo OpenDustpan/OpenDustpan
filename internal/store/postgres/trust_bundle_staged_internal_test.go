@@ -6,6 +6,7 @@ package postgres
 // The test skips without a PostgreSQL database.
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -17,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -124,7 +126,8 @@ func seedStagedTrustRule(
 		},
 	}
 
-	if err := s.TrustRules().Create(t.Context(), r, fence, stagedTrustEntry(ns)); err != nil {
+	w := trustrule.Write{Fence: fence, Entry: stagedTrustEntry(ns), Check: allowTrustRuleIssue}
+	if err := s.TrustRules().Create(t.Context(), r, w); err != nil {
 		t.Fatalf("create trust rule: %v", err)
 	}
 
@@ -267,3 +270,7 @@ func runStagedTrustTampering(t *testing.T, stmts []string, args []any, resolve f
 // withStagedOtherBundle resolves the tamper value to the bundle of the other
 // namespace.
 func withStagedOtherBundle(other string) []any { return []any{other} }
+
+// allowTrustRuleIssue is the issue check of a rule write that the test does
+// not refuse.
+func allowTrustRuleIssue(context.Context, access.ReachReads) error { return nil }

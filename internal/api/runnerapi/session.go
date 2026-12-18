@@ -52,7 +52,7 @@ const maxSessionID = 128
 // its own transaction. These checks stay so that a request without the new
 // key never reaches the store, and so that a request that has the token but
 // not the key never uses it.
-func (h *Handler) checkHandoff(r *http.Request, c *call) error {
+func (h *Handler) checkHandoff(r *http.Request, rt Route, c *call) error {
 	if err := h.checkRelease(r); err != nil {
 		return h.refuseSession(r, sessionRefusedRelease, err)
 	}
@@ -95,6 +95,10 @@ func (h *Handler) checkHandoff(r *http.Request, c *call) error {
 		return h.refuseSession(r, sessionRefusedProofKey, errProofRefused)
 	}
 
+	if tokenErr := h.checkHandoffToken(r, rt, subject, now); tokenErr != nil {
+		return tokenErr
+	}
+
 	if err = h.handoffs.UseNonce(r.Context(), subject, proof.Nonce, runner.NonceExpiry(proof), now); err != nil {
 		reason = sessionRefusedStore
 		if errors.Is(err, runner.ErrReplay) {
@@ -105,6 +109,40 @@ func (h *Handler) checkHandoff(r *http.Request, c *call) error {
 	}
 
 	c.handoff = req
+
+	return nil
+}
+
+// checkHandoffToken checks that the handoff token with the hash subject may
+// open a session of the kind of the route at now, and changes nothing.
+//
+// Only a handoff token that may open a session keeps a nonce row. The proof
+// proves possession of the new key, not of the token, so any caller can pass
+// the checks above with a made-up token. Without this check, one request
+// would write one row until its nonce expires. An unknown, used, expired or
+// lost token is refused here, with the entry that OpenSession would write.
+//
+// Defense in depth: OpenSession checks the token again when it opens the
+// session. This check does not rely on that one, and that one does not rely
+// on this one.
+func (h *Handler) checkHandoffToken(r *http.Request, rt Route, subject string, now time.Time) error {
+	kind := runner.SessionKindLauncher
+	if rt.Scope == ScopeProxyHandoffToken {
+		kind = runner.SessionKindProxy
+	}
+
+	if err := h.handoffCheck.CheckHandoffToken(r.Context(), subject, kind, now); err != nil {
+		h.recordUnverifiedHandoffRefusal(r.Context(), r, err)
+
+		// A launcher handoff token is unknown to a proxy session. The answer is
+		// the one of a token that does not authenticate this path, as the
+		// exchange of the proxy session answers it.
+		if kind == runner.SessionKindProxy && errors.Is(err, runner.ErrNotFound) {
+			return errProofRefused
+		}
+
+		return fmt.Errorf("check handoff token: %w", err)
+	}
 
 	return nil
 }
@@ -1246,13 +1284,32 @@ const invalidStepLabel = "(invalid)"
 // read leaves the namespace empty, so the entry lands in the installation
 // scope. The entry is written in each case.
 func (h *Handler) recordUnphasedEndRefusal(r *http.Request, c *call, why string) {
-	// Defense in depth: the audit recorder writes the entry with a context that
-	// the client cannot cancel, but the reads of the runner and of the claim run
-	// before it. This context stays so that a client that closes the request
-	// cannot make the entry lose its job and its namespace. It does not rely on
-	// the context of the recorder or on the store of the sessions.
-	ctx := context.WithoutCancel(r.Context())
-	sess := &c.session
+	ns, jobID := h.unphasedEndRefusalFacts(r.Context(), &c.session)
+
+	step, err := stepOf(r)
+	if err != nil {
+		step = invalidStepLabel
+	}
+
+	h.recordEndRefusal(r, c, endRefusal{job: jobID, namespace: ns, step: step, why: why})
+}
+
+// unphasedEndRefusalFacts returns the namespace of the runner of sess and the
+// job of its claim, for the entry of a refused exit report. The reads run on a
+// context that the client cannot cancel and that has its own deadline: a store
+// that does not answer holds the request for at most endRefusalReadTimeout,
+// and the entry then has the placeholder job and no namespace.
+//
+// Defense in depth: the audit recorder writes the entry with a context that
+// the client cannot cancel, but these reads run before it. The detached
+// context stays so that a client that closes the request cannot make the entry
+// lose its job and its namespace, and the deadline stays so that a store that
+// does not answer cannot hold the goroutine of the request without a limit.
+// Neither relies on the context of the recorder or on the store of the
+// sessions.
+func (h *Handler) unphasedEndRefusalFacts(ctx context.Context, sess *runner.Session) (namespace.Name, string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), endRefusalReadTimeout)
+	defer cancel()
 
 	var ns namespace.Name
 
@@ -1274,13 +1331,12 @@ func (h *Handler) recordUnphasedEndRefusal(r *http.Request, c *call, why string)
 		jobID = rec.Job
 	}
 
-	step, err := stepOf(r)
-	if err != nil {
-		step = invalidStepLabel
-	}
-
-	h.recordEndRefusal(r, c, endRefusal{job: jobID, namespace: ns, step: step, why: why})
+	return ns, jobID
 }
+
+// endRefusalReadTimeout bounds the reads of the runner and of the claim for
+// the entry of a refused exit report. It is the bound of the pre-proof entry.
+const endRefusalReadTimeout = handoffAuditTimeout
 
 // readRunAs checks the runAs of the step end. It answers 400 and writes the
 // denial entry when the check refuses, and returns false then. It returns nil

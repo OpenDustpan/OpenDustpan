@@ -103,17 +103,25 @@ func (f *fakeRuleStore) List(context.Context, namespace.Name) ([]trustrule.Rule,
 }
 
 func (f *fakeRuleStore) Update(
-	_ context.Context, _ namespace.Name, r trustrule.Rule, _ namespace.Fence, e audit.Entry,
+	ctx context.Context, _ namespace.Name, r trustrule.Rule, w trustrule.Write,
 ) (trustrule.Rule, error) {
 	if f.err != nil {
 		return trustrule.Rule{}, f.err
 	}
 
-	if err := e.Validate(); err != nil {
+	if w.Check == nil {
+		return trustrule.Rule{}, trustrule.ErrInvalid
+	}
+
+	if err := w.Check(ctx, nil); err != nil {
 		return trustrule.Rule{}, err
 	}
 
-	f.entries = append(f.entries, e)
+	if err := w.Entry.Validate(); err != nil {
+		return trustrule.Rule{}, err
+	}
+
+	f.entries = append(f.entries, w.Entry)
 
 	return r, nil
 }

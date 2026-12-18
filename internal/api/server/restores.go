@@ -29,6 +29,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
@@ -163,6 +164,18 @@ type getRestoreResponse struct {
 	NotHeld *blobFindingsJSON `json:"notHeld,omitempty"`
 	// MissingBlobLimit is the effective bound on missing live blobs.
 	MissingBlobLimit missingBlobLimitJSON `json:"missingBlobLimit"`
+	// Cleanup is the count of cleanup tries that waited for a lock on the
+	// old data, with the effective limit and the reason of the last wait.
+	Cleanup restoreCleanupJSON `json:"cleanup"`
+}
+
+// restoreCleanupJSON states the waits of the cleanup of a restore for a lock
+// on the old data. At limit waits the restore ends failed, and the restored
+// data stays live. LastWait is empty while no try waited.
+type restoreCleanupJSON struct {
+	Deferrals int    `json:"deferrals"`
+	Limit     int    `json:"limit"`
+	LastWait  string `json:"lastWait,omitempty"`
 }
 
 // startRestore starts a restore in the background and answers 202 with its
@@ -373,6 +386,13 @@ func (h *Handler) getRestore(w http.ResponseWriter, r *http.Request, _ identity.
 		return
 	}
 
+	cleanup, err := cleanupOf(record)
+	if err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
 	doc := getRestoreResponse{
 		ID:          record.ID.String(),
 		State:       string(record.State),
@@ -390,6 +410,7 @@ func (h *Handler) getRestore(w http.ResponseWriter, r *http.Request, _ identity.
 		PreBackupFound:   preBackupFoundOf(record),
 		NotHeld:          notHeldOf(record),
 		MissingBlobLimit: missingBlobLimit(),
+		Cleanup:          cleanup,
 	}
 
 	if record.PreBackupID != "" {
@@ -442,6 +463,28 @@ func summarizeRestore(record backup.RestoreRecord) restoreSummaryJSON {
 	}
 
 	return doc
+}
+
+// cleanupOf renders the cleanup waits of a restore row with the effective
+// limit. It returns backup.ErrCorrupt for a stored wait reason that holds a
+// byte that is not printable ASCII.
+func cleanupOf(record backup.RestoreRecord) (restoreCleanupJSON, error) {
+	// Defense in depth: the store refuses such a reason when it writes it;
+	// this check stays so that a damaged row or a row of another version
+	// never sends a control, separator or bidi character to a client. The
+	// escape of the JSON encoder does not rely on it.
+	for i := range len(record.CleanupWait) {
+		if c := record.CleanupWait[i]; c < 0x20 || c > 0x7e {
+			return restoreCleanupJSON{},
+				fmt.Errorf("stored cleanup wait of restore %s: %w", record.ID, backup.ErrCorrupt)
+		}
+	}
+
+	return restoreCleanupJSON{
+		Deferrals: record.CleanupDeferrals,
+		Limit:     backup.MaxCleanupDeferrals,
+		LastWait:  record.CleanupWait,
+	}, nil
 }
 
 // warningsJSON renders the warnings of a restore row as a list that is never

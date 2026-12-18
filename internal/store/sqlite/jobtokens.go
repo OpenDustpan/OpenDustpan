@@ -192,11 +192,6 @@ func loadIssueWorld(ctx context.Context, q *db.Queries, tok jobtoken.Token) (iss
 
 	w.job = jobRow
 
-	startedBy, err := jobStartedBy(jobRow.Body)
-	if err != nil {
-		return w, fmt.Errorf("decode job %s: %w", tok.JobID, err)
-	}
-
 	claim, err := q.GetDurableOperation(ctx, string(tok.ClaimOperation))
 	if errors.Is(err, sql.ErrNoRows) {
 		return w, jobtoken.ErrNotFound
@@ -223,19 +218,10 @@ func loadIssueWorld(ctx context.Context, q *db.Queries, tok jobtoken.Token) (iss
 
 	w.starter = starter
 
-	jobStarter, err := q.GetPrincipalBySubject(ctx, startedBy)
-	if errors.Is(err, sql.ErrNoRows) {
-		// Defense in depth: Service.Issue checks the starter against the job
-		// too; this check stays so that a caller that skips the service
-		// cannot issue a token under another principal.
-		return w, fmt.Errorf("%w: the starter is not the job starter", jobtoken.ErrInvalid)
-	}
-
+	w.jobStarterID, err = jobStarterOf(ctx, q, tok.JobID, jobRow.Body)
 	if err != nil {
-		return w, fmt.Errorf("select job starter principal: %w", err)
+		return w, err
 	}
-
-	w.jobStarterID = jobStarter.ID
 
 	if err := loadIssueNamespaces(ctx, q, tok, &w); err != nil {
 		return w, err
@@ -370,18 +356,48 @@ func insertJobToken(ctx context.Context, q *db.Queries, tok jobtoken.Token) erro
 	return nil
 }
 
-// jobStartedBy returns the subject of the principal that started the job
-// whose body is body.
-func jobStartedBy(body string) (string, error) {
+// jobStarterOf returns the ID of the live principal record that started the
+// job whose body is body. The job names its starter by the stable ID of the
+// principal record, so a principal that someone made again with the same
+// subject is another principal. A job that stores no ID, or whose starter is
+// deleted, has no starter that a token can name: it returns ErrInvalid.
+func jobStarterOf(ctx context.Context, q *db.Queries, jobID job.ID, body string) (string, error) {
+	startedByID, err := jobStarterRecordID(body)
+	if err != nil {
+		return "", fmt.Errorf("decode job %s: %w", jobID, err)
+	}
+
+	if startedByID == "" {
+		return "", fmt.Errorf("%w: the job records no starter ID", jobtoken.ErrInvalid)
+	}
+
+	jobStarter, err := q.GetPrincipal(ctx, startedByID)
+	if errors.Is(err, sql.ErrNoRows) {
+		// Defense in depth: Service.Issue checks the starter against the job
+		// too; this check stays so that a caller that skips the service
+		// cannot issue a token under another principal.
+		return "", fmt.Errorf("%w: the starter is not the job starter", jobtoken.ErrInvalid)
+	}
+
+	if err != nil {
+		return "", fmt.Errorf("select job starter principal: %w", err)
+	}
+
+	return jobStarter.ID, nil
+}
+
+// jobStarterRecordID returns the stable ID of the principal record of the
+// starter of the job whose body is body, or "" when the body records none.
+func jobStarterRecordID(body string) (string, error) {
 	var b struct {
-		StartedBy string `json:"startedBy"`
+		StartedByID string `json:"startedByID"`
 	}
 
 	if err := json.Unmarshal([]byte(body), &b); err != nil {
 		return "", fmt.Errorf("decode job body: %w", err)
 	}
 
-	return b.StartedBy, nil
+	return b.StartedByID, nil
 }
 
 // leaseEnd returns the end of a claim lease, or the zero time for no lease.

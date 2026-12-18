@@ -196,7 +196,35 @@ func (h *Handler) issueToken(
 		return none, &credentialsFailure{err: err, job: jobID, reason: reasonNoUnit}
 	}
 
-	starter, err := h.starters.GetPrincipalBySubject(ctx, j.StartedBy)
+	starter, failure := h.starterOf(ctx, &j)
+	if failure != nil {
+		return none, failure
+	}
+
+	if grantFailure := h.checkStarterGrant(ctx, &j, &starter); grantFailure != nil {
+		return none, grantFailure
+	}
+
+	return h.issue(r, &issueInput{sess: sess, phase: &sp, job: &j, starter: &starter, step: st})
+}
+
+// starterOf reads the principal record of the starter of the job. The job
+// names its starter by the stable ID of the principal record. A job with no
+// ID, or an ID that no live principal has, is a job whose starter is gone: a
+// new principal with the same subject is another principal and gets no token
+// for this job.
+func (h *Handler) starterOf(ctx context.Context, j *job.Job) (principal.Principal, *credentialsFailure) {
+	var none principal.Principal
+
+	jobID := string(j.ID)
+
+	if j.StartedByID == "" {
+		err := fmt.Errorf("%w: the job records no starter ID", runner.ErrNotFound)
+
+		return none, &credentialsFailure{err: err, job: jobID, reason: reasonStarterGone}
+	}
+
+	starter, err := h.starters.GetPrincipal(ctx, j.StartedByID)
 	if errors.Is(err, principal.ErrNotFound) {
 		err = fmt.Errorf("%w: the starter of the job has no record", runner.ErrNotFound)
 
@@ -207,11 +235,17 @@ func (h *Handler) issueToken(
 		return none, &credentialsFailure{err: fmt.Errorf("get starter: %w", err), job: jobID, reason: ""}
 	}
 
-	if failure := h.checkStarterGrant(ctx, &j, &starter); failure != nil {
-		return none, failure
+	// Defense in depth: the store read the principal by the ID of the job. This
+	// check stays so that a store that returns another record cannot give a
+	// token to a principal that did not start the job. It does not rely on the
+	// store or on the token store.
+	if starter.ID != j.StartedByID {
+		err = fmt.Errorf("%w: the starter record is not the starter of the job", runner.ErrNotFound)
+
+		return none, &credentialsFailure{err: err, job: jobID, reason: reasonStarterGone}
 	}
 
-	return h.issue(r, &issueInput{sess: sess, phase: &sp, job: &j, starter: &starter, step: st})
+	return starter, nil
 }
 
 // checkStarterGrant refuses the token of a starter that is disabled or that no

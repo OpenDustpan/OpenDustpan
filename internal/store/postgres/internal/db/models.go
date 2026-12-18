@@ -10,6 +10,7 @@ import (
 
 type AccessToken struct {
 	ID           string
+	IpAllowlist  string
 	PrincipalID  string
 	Name         string
 	Kind         string
@@ -1243,6 +1244,8 @@ type Restore struct {
 	DevReport          string
 	MaintenanceEntered bool
 	AuditEvents        string
+	CleanupDeferrals   int32
+	CleanupWait        string
 }
 
 type Role struct {
@@ -1409,6 +1412,16 @@ type Session struct {
 	SourceIp     string
 	UserAgent    string
 	Generation   int64
+}
+
+type SessionKey struct {
+	ID           string
+	WrapperID    string
+	Ciphertext   []byte
+	CreatedAtMs  int64
+	SealsFromMs  int64
+	SealsUntilMs pgtype.Int8
+	RetiredAtMs  pgtype.Int8
 }
 
 type SessionPolicy struct {
@@ -1624,6 +1637,7 @@ type UnmanagedScan struct {
 	NamespaceID string
 	Seq         int64
 	Target      string
+	TargetID    string
 	Kind        string
 	Status      string
 	StartedBy   string
@@ -1636,6 +1650,7 @@ type UnmanagedScan struct {
 }
 
 type UnmanagedTarget struct {
+	ID          string
 	NamespaceID string
 	Name        string
 	PoolID      string

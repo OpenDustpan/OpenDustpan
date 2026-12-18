@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/accesstoken"
+	"opendustpan.org/opendustpan/pkg/accesstoken/accesstokentest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -54,8 +55,15 @@ func plantServiceToken(t *testing.T, f *fixture, p principal.Principal) accessto
 	e.At, e.Namespace, e.Kind, e.Outcome, e.Object = at, audit.ServerScope, audit.KindChange,
 		audit.OutcomeSuccess, accesstoken.TokenRef(p.ID, tok.ID)
 
-	if err := f.store.CreateToken(t.Context(), tok, accesstoken.DigestOf(secret), e); err != nil {
-		t.Fatalf("plant token: %v", err)
+	createErr := f.store.CreateToken(
+		t.Context(),
+		tok,
+		accesstoken.DigestOf(secret),
+		e,
+		accesstokentest.AllowFixture,
+	)
+	if createErr != nil {
+		t.Fatalf("plant token: %v", createErr)
 	}
 
 	return secret

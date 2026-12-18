@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/accesstoken"
+	"opendustpan.org/opendustpan/pkg/accesstoken/accesstokentest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/identity/identitytest"
@@ -25,8 +26,15 @@ func storeTrust(t *testing.T, f *fixture) (accesstoken.Issued, error) {
 	e.At, e.Namespace, e.Object = f.clock.Now(), audit.ServerScope, accesstoken.TokenRef(f.service.ID, issued.Token.ID)
 	e.Kind, e.Outcome = audit.KindChange, audit.OutcomeSuccess
 
-	if err := f.store.CreateToken(t.Context(), issued.Token, issued.Digest, e); err != nil {
-		t.Fatalf("store the trust token: %v", err)
+	createErr := f.store.CreateToken(
+		t.Context(),
+		issued.Token,
+		issued.Digest,
+		e,
+		accesstokentest.AllowFixture,
+	)
+	if createErr != nil {
+		t.Fatalf("store the trust token: %v", createErr)
 	}
 
 	return issued, nil

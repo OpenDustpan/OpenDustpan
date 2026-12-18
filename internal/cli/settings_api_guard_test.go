@@ -36,6 +36,7 @@ func TestOnlyKnownSettingsTakeDatabaseValues(t *testing.T) {
 		"principal.removalAlertWindow",
 		"restore.replace-access-tables",
 		"session.breakGlassMaxLength",
+		"session.keyRotationDays",
 		"signIn.localPassword.enabled",
 		"tempadmin.session-limit",
 	}
