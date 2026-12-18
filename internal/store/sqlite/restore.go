@@ -813,15 +813,15 @@ func qualifiedColumns(columns, alias string) string {
 // the claim of the restore stays renewable, and its rows can be older than
 // the last committed rows. The second pass in keepControlStatements, under
 // the lock, makes them equal.
-//
-//nolint:gochecknoglobals // A fixed list of SQL statements: Go has no constant slices.
-var durableBulkCopy = []string{
-	`DELETE FROM main.durable_steps`,
-	`DELETE FROM main.durable_operations`,
-	`INSERT INTO main.durable_operations (` + durableOperationColumns + `) ` +
-		`SELECT ` + durableOperationColumns + ` FROM live.durable_operations`,
-	`INSERT INTO main.durable_steps (` + durableStepColumns + `) ` +
-		`SELECT ` + durableStepColumns + ` FROM live.durable_steps`,
+func durableBulkCopy() []string {
+	return []string{
+		`DELETE FROM main.durable_steps`,
+		`DELETE FROM main.durable_operations`,
+		`INSERT INTO main.durable_operations (` + durableOperationColumns + `) ` +
+			`SELECT ` + durableOperationColumns + ` FROM live.durable_operations`,
+		`INSERT INTO main.durable_steps (` + durableStepColumns + `) ` +
+			`SELECT ` + durableStepColumns + ` FROM live.durable_steps`,
+	}
 }
 
 // durableScheduleColumns lists every column of durable_schedules, for the

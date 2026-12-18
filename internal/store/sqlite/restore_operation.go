@@ -1145,7 +1145,7 @@ func (s *Store) copyDurableFirstPass(
 		return fmt.Errorf("copy durable operations into the staging area %s: %w", a, err)
 	}
 
-	for _, stmt := range durableBulkCopy {
+	for _, stmt := range durableBulkCopy() {
 		if _, execErr := statementOf(stmt).exec(ctx, tx); execErr != nil {
 			return errors.Join(fmt.Errorf("copy durable operations into the staging area %s: %w", a, execErr),
 				tx.Rollback())

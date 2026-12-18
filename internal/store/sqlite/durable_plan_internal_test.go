@@ -84,8 +84,9 @@ func TestKeepControlStatementsCoverControlTables(t *testing.T) {
 
 	for _, table := range backup.ControlTables {
 		clears := slices.ContainsFunc(keepControlStatements, func(stmt string) bool {
-			return stmt == "DELETE FROM main."+table ||
-				strings.HasPrefix(stmt, "DELETE FROM main."+table+" AS t WHERE NOT EXISTS (SELECT 1 FROM live."+table+" ")
+			delta := "DELETE FROM main." + table + " AS t WHERE NOT EXISTS (SELECT 1 FROM live." + table + " "
+
+			return stmt == "DELETE FROM main."+table || strings.HasPrefix(stmt, delta)
 		})
 		copies := slices.ContainsFunc(keepControlStatements, func(stmt string) bool {
 			return strings.HasPrefix(stmt, "INSERT INTO main."+table+" ") &&

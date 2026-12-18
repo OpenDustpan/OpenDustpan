@@ -639,13 +639,22 @@ func execControlCopy(ctx context.Context, tx pgx.Tx, stmts []string) error {
 // delete and a copy.
 const statementsPerTable = 2
 
-// durableDeltaKeys names the key columns of the control tables that the swap
-// copies in two passes: the durable operations and their steps.
-//
-//nolint:gochecknoglobals // A fixed map of table names to key columns.
-var durableDeltaKeys = map[string][]string{
-	backup.TableDurableOperations: {"id"},
-	backup.TableDurableSteps:      {pgColOperationID, pgColName},
+// durableDeltaTables is the count of the control tables that the swap
+// copies in two passes.
+const durableDeltaTables = 2
+
+// durableDeltaKey returns the key columns of the control table, and true,
+// when the swap copies it in two passes: the durable operations and their
+// steps.
+func durableDeltaKey(table string) ([]string, bool) {
+	switch table {
+	case backup.TableDurableOperations:
+		return []string{"id"}, true
+	case backup.TableDurableSteps:
+		return []string{pgColOperationID, pgColName}, true
+	default:
+		return nil, false
+	}
 }
 
 // durableBulkCopy returns the statements of the first pass of the copy of
@@ -654,16 +663,16 @@ var durableDeltaKeys = map[string][]string{
 // operations. The pass takes no lock, so its rows can be older than the last
 // committed rows. The second pass of lockedControlCopy makes them equal.
 func durableBulkCopy(live, previous string, kept []pgCopyTable) []string {
-	stmts := make([]string, 0, len(durableDeltaKeys)*statementsPerTable)
+	stmts := make([]string, 0, durableDeltaTables*statementsPerTable)
 
 	for _, spec := range slices.Backward(kept) {
-		if _, ok := durableDeltaKeys[spec.table]; ok {
+		if _, ok := durableDeltaKey(spec.table); ok {
 			stmts = append(stmts, "DELETE FROM "+pgIdent(live)+"."+spec.table)
 		}
 	}
 
 	for _, spec := range kept {
-		if _, ok := durableDeltaKeys[spec.table]; ok {
+		if _, ok := durableDeltaKey(spec.table); ok {
 			columns := strings.Join(spec.columns, ", ")
 
 			stmts = append(stmts, "INSERT INTO "+pgIdent(live)+"."+spec.table+" ("+columns+") SELECT "+
@@ -675,7 +684,7 @@ func durableBulkCopy(live, previous string, kept []pgCopyTable) []string {
 }
 
 // lockedControlCopy returns the statements of the copy under the lock. Each
-// control table that durableDeltaKeys does not name gets all its rows again:
+// control table that durableDeltaKey does not name gets all its rows again:
 // those tables stay small. The durable operations and steps get the second
 // pass: delete each row of the restored schema live that no row of the schema
 // previous equals in all columns, and insert each row of previous whose key
@@ -689,7 +698,7 @@ func lockedControlCopy(live, previous string, kept []pgCopyTable) []string {
 	for _, spec := range slices.Backward(kept) {
 		target := pgIdent(live) + "." + spec.table
 
-		key, delta := durableDeltaKeys[spec.table]
+		key, delta := durableDeltaKey(spec.table)
 		if !delta {
 			stmts = append(stmts, "DELETE FROM "+target)
 
@@ -705,7 +714,7 @@ func lockedControlCopy(live, previous string, kept []pgCopyTable) []string {
 		columns := strings.Join(spec.columns, ", ")
 		target := pgIdent(live) + "." + spec.table
 
-		key, delta := durableDeltaKeys[spec.table]
+		key, delta := durableDeltaKey(spec.table)
 		if !delta {
 			stmts = append(stmts, "INSERT INTO "+target+" ("+columns+") SELECT "+
 				keepSelect(live, spec)+" FROM "+keepFrom(live, previous, spec))
