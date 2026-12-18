@@ -600,10 +600,9 @@ func serveArgs(cfg backendConfig, port string) []string {
 func launchBinaryBackend(ctx context.Context, tb testing.TB, cfg backendConfig, port string) *binaryHandle {
 	tb.Helper()
 
-	cmd, out, err := spawnBinaryBackend(ctx, cfg, port)
-	if err != nil {
-		tb.Fatalf("%v", err)
-	}
+	cmd, out := spawnUntilListening(ctx, tb, func() (*exec.Cmd, *lockedBuffer, error) {
+		return spawnBinaryBackend(ctx, cfg, port)
+	})
 
 	tb.Cleanup(func() {
 		_ = cmd.Process.Kill() //nolint:errcheck // The serve process ends with the kill signal.
@@ -620,6 +619,77 @@ func launchBinaryBackend(ctx context.Context, tb testing.TB, cfg backendConfig, 
 	waitForBackend(ctx, tb, backendURL, out)
 
 	return &binaryHandle{cmd: cmd, port: port, logs: out, url: backendURL}
+}
+
+// bindInUse is the text of the refusal that the server writes when it cannot
+// bind its port because another socket holds it.
+const bindInUse = "address already in use"
+
+// spawnUntilListening runs spawn, and runs it again while the new process
+// refuses to bind its port. A restart binds the port of the server that the
+// test killed. While no server holds that port, another process of the
+// machine can take it, for example as the local port of an outgoing
+// connection, and the restart then exits with a bind refusal. That state
+// ends when the other socket closes, so the start tries again until
+// binaryStartTimeout. Each refused process is reaped and its output is
+// logged. Any other outcome returns the process: the caller waits for its
+// health answer, and a process that fails in another way fails there.
+func spawnUntilListening(
+	ctx context.Context, tb testing.TB, spawn func() (*exec.Cmd, *lockedBuffer, error),
+) (*exec.Cmd, *lockedBuffer) {
+	tb.Helper()
+
+	deadline := time.Now().Add(binaryStartTimeout)
+
+	for {
+		cmd, out, err := spawn()
+		if err != nil {
+			tb.Fatalf("%v", err)
+		}
+
+		if !awaitBindOutcome(ctx, tb, out, deadline) {
+			return cmd, out
+		}
+
+		_ = cmd.Process.Kill() //nolint:errcheck // The refused process has exited or ends with the signal.
+		_ = cmd.Wait()         //nolint:errcheck // The refused process reports an error.
+
+		tb.Logf("server binary refused its port, starting it again:\n%s", out.String())
+
+		if !time.Now().Before(deadline) {
+			tb.Fatalf("server binary did not start in time: its port stays in use\n%s", out.String())
+		}
+	}
+}
+
+// awaitBindOutcome waits until out holds the listening line, the bind refusal
+// or until the deadline. It reports true for the bind refusal. At the deadline
+// it reports false, so that the caller keeps the process and its own wait
+// reports the failure.
+func awaitBindOutcome(ctx context.Context, tb testing.TB, out *lockedBuffer, deadline time.Time) bool {
+	tb.Helper()
+
+	for time.Now().Before(deadline) {
+		logs := out.String()
+
+		if _, ok := listeningPortFromLogs(logs); ok {
+			return false
+		}
+
+		if strings.Contains(logs, bindInUse) {
+			return true
+		}
+
+		timer := time.NewTimer(binaryStartPoll)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			tb.Fatalf("context done while waiting for the server binary\n%s", out.String())
+		case <-timer.C:
+		}
+	}
+
+	return false
 }
 
 // spawnBinaryBackend starts `opendustpan serve` for cfg on port and returns
