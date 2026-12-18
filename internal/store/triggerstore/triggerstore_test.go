@@ -24,21 +24,21 @@ func noOne() graph.Unit { return graph.Unit{Namespace: "", Tool: "", ID: ""} }
 func follows(id trigger.ID, unit, source graph.Unit) trigger.Trigger {
 	return trigger.Trigger{
 		ID: id, Unit: unit, Kind: trigger.KindFollows, Frequency: trigger.Frequency{Preset: "", Cron: ""},
-		Source: source, Enabled: true, LastSaver: "user:ada", LastSaverID: "prn-user:ada",
+		Source: source, Enabled: true, LastSaver: "user:ada", RunAsID: "", LastSaverID: "prn-user:ada",
 	}
 }
 
 func schedule(id trigger.ID, unit graph.Unit, f trigger.Frequency) trigger.Trigger {
 	return trigger.Trigger{
 		ID: id, Unit: unit, Kind: trigger.KindSchedule, Frequency: f, Source: noOne(), Enabled: true,
-		LastSaver: "user:ada", LastSaverID: "prn-user:ada",
+		LastSaver: "user:ada", RunAsID: "", LastSaverID: "prn-user:ada",
 	}
 }
 
 func review(id trigger.ID, unit graph.Unit) trigger.Trigger {
 	return trigger.Trigger{
 		ID: id, Unit: unit, Kind: trigger.KindReviewRequestPush, Frequency: trigger.Frequency{Preset: "", Cron: ""},
-		Source: noOne(), Enabled: false, LastSaver: "user:ada", LastSaverID: "prn-user:ada",
+		Source: noOne(), Enabled: false, LastSaver: "user:ada", RunAsID: "", LastSaverID: "prn-user:ada",
 	}
 }
 
