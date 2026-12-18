@@ -656,9 +656,22 @@ func (s *Service) AddMember(
 		return Membership{}, fmt.Errorf("add principal %q to group %q: %w", principalID, groupID, err)
 	}
 
-	kind, kindErr := s.memberKind(ctx, principalID)
-	if kindErr != nil {
-		return Membership{}, fmt.Errorf("add principal %q to group %q: %w", principalID, groupID, kindErr)
+	member, memberErr := s.member(ctx, principalID)
+	if memberErr != nil {
+		return Membership{}, fmt.Errorf("add principal %q to group %q: %w", principalID, groupID, memberErr)
+	}
+
+	kind := member.Kind
+
+	// Defense in depth: the HTTP handler refuses a housekeeping principal,
+	// and the store refuses it again in the transaction of the write. This
+	// check stays so that a caller that skips the route cannot give a
+	// housekeeping principal the grants of a group: it holds only the grants
+	// of its purpose. The check uses the ID of the request too, so that a
+	// principal that the read does not find is refused on its ID.
+	if err := RefuseHousekeepingMember(principalID, member.Subject); err != nil {
+		return Membership{}, s.refuse(ctx, e, MemberRef(groupID, principalID), housekeepingMemberCause,
+			fmt.Errorf("add principal %q to group %q: %w", principalID, groupID, err))
 	}
 
 	// Defense in depth: the grant service refuses the kind agent too, and
@@ -705,6 +718,13 @@ func (s *Service) AddMember(
 
 	check := s.groupReachCheckForMemberAdd(ctx, caller, groupID)
 	err := s.store.AddMember(ctx, m, entry, check, actsAsChange(groupID))
+	if errors.Is(err, ErrHousekeepingMember) {
+		// The store refused a housekeeping principal in its transaction and
+		// wrote nothing, so the service writes the denied entry.
+		return Membership{}, s.refuse(ctx, e, MemberRef(groupID, principalID), housekeepingMemberCause,
+			fmt.Errorf("add principal %q to group %q: %w", principalID, groupID, err))
+	}
+
 	if errors.Is(err, ErrAlreadyExists) {
 		return Membership{}, fmt.Errorf("add principal %q to group %q: %w: the principal is a member of the group, "+
 			"or it left the group in this millisecond. If it is not a member, try again", principalID, groupID, err)
@@ -963,31 +983,35 @@ func (s *Service) signIn(
 	return p, true, nil
 }
 
-// memberKind returns the kind of the principal with the ID principalID, for
-// the add of a member, and empty when no such principal exists: the store
+// housekeepingMemberCause is the cause of the denied entry of a membership
+// of a housekeeping principal.
+const housekeepingMemberCause = "a housekeeping principal holds no membership"
+
+// member returns the principal with the ID principalID, for the add of a
+// member, and the zero Principal when no such principal exists: the store
 // refuses the membership then. It refuses a principal that cannot be a
 // member of a group: a principal of a namespace, and a record with the
 // subject of the namespace service principal.
-func (s *Service) memberKind(ctx context.Context, principalID string) (Kind, error) {
+func (s *Service) member(ctx context.Context, principalID string) (Principal, error) {
 	p, err := s.store.GetPrincipal(ctx, principalID)
 	if errors.Is(err, ErrNotFound) {
-		return "", nil
+		return Principal{}, nil
 	}
 
 	if err != nil {
-		return "", err
+		return Principal{}, err
 	}
 
 	if refuseErr := refuseNamespaceServiceSubject(p.Subject); refuseErr != nil {
-		return "", refuseErr
+		return Principal{}, refuseErr
 	}
 
 	if p.Namespace != "" {
-		return "", fmt.Errorf("%w: a principal of a namespace cannot be a member of a group, "+
+		return Principal{}, fmt.Errorf("%w: a principal of a namespace cannot be a member of a group, "+
 			"because a group belongs to the whole installation", ErrInvalid)
 	}
 
-	return p.Kind, nil
+	return p, nil
 }
 
 // refuseServiceRecord returns ErrReservedSubject when the principal with the

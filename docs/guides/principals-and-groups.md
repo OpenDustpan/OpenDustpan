@@ -400,6 +400,14 @@ Add a member in the console. The add needs a fresh sign-in. The body holds the p
 | The principal is already a member | `409` | `principal.already-exists` |
 | The group or the principal does not exist | `404` | `principal.not-found` |
 | The group is managed by a directory | `409` | `principal.managed-by-directory` |
+| The principal is a housekeeping principal | `400` | `principal.reserved-subject` |
+
+A housekeeping principal cannot be a member of a group. It holds only the
+grants of its own task, and a membership gives it the grants of the group. The
+server also refuses an ID that starts with `prn-housekeeping-` in any case. The
+refusal writes an audit entry with the outcome `denied` on the membership. To
+see what a housekeeping principal may do, read its access review (see
+[Find the housekeeping principals](#find-the-housekeeping-principals)).
 
 A membership gives the grants of the group. A group that holds a delegation
 role, such as `token-manager`, on a service principal gives each member the
