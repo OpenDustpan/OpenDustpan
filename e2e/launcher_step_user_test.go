@@ -4,6 +4,7 @@ package e2e_test
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -20,6 +21,9 @@ import (
 
 // stepUserID is the user and the group of the steps in this file.
 const stepUserID = 3000
+
+// executableMode is the mode of the files that the step user executes.
+const executableMode os.FileMode = 0o755
 
 // stepUserShim prints the user, the groups and the effective capabilities of
 // the step process on one line each.
@@ -43,7 +47,7 @@ func TestLauncherStepUser(t *testing.T) {
 		t.Skip("the step user test needs setpriv to drop the capabilities: " + err.Error())
 	}
 
-	if !onMemoryVolume(memoryDir) {
+	if !onMemoryVolume() {
 		t.Skip("the launcher needs " + memoryDir + " on tmpfs")
 	}
 
@@ -85,9 +89,10 @@ type stepUserDirs struct {
 func stepUserTree(t *testing.T) stepUserDirs {
 	t.Helper()
 
-	// The step user must search the path, and t.TempDir has mode 0700.
-	base, err := os.MkdirTemp("/var/tmp", "step-user-e2e-") //nolint:usetesting // see above
-	if err != nil {
+	// The step user must search the path, and the parent of t.TempDir has
+	// mode 0700. os.Mkdir fails when the random name exists already.
+	base := "/var/tmp/step-user-e2e-" + rand.Text()
+	if err := os.Mkdir(base, 0o700); err != nil {
 		t.Fatalf("make the test directory: %v", err)
 	}
 
@@ -97,7 +102,7 @@ func stepUserTree(t *testing.T) stepUserDirs {
 		}
 	})
 
-	secrets, err := os.MkdirTemp(memoryDir, "step-user-e2e-") //nolint:usetesting // The launcher needs a memory volume.
+	secrets, err := (launcher.TmpfsVolume{}).Prepare(memoryDir)
 	if err != nil {
 		t.Fatalf("make the memory volume directory: %v", err)
 	}
@@ -147,13 +152,19 @@ func buildLauncherTo(t *testing.T, out string) {
 		t.Fatalf("build the launcher: %v\n%s", runErr, msg)
 	}
 
-	if err = os.Chmod(out, 0o755); err != nil { //nolint:gosec // The step user must execute it.
+	// The step user must execute the launcher copy.
+	if err = os.Chmod(out, executableMode); err != nil {
 		t.Fatalf("chmod the launcher: %v", err)
 	}
 }
 
+// launcherGroup is a supplementary group of the launcher. The identity row
+// checks that the step does not keep it.
+const launcherGroup = "0"
+
 // startStepUserLauncher starts the launcher through setpriv, so that its
-// bounding set and its permitted set hold CAP_SETUID and CAP_SETGID only.
+// bounding set and its permitted set hold CAP_SETUID and CAP_SETGID only, and
+// its group list holds launcherGroup.
 func startStepUserLauncher(t *testing.T, env *e2e.Env, handoff string, uid int) (int, string) {
 	t.Helper()
 
@@ -162,8 +173,8 @@ func startStepUserLauncher(t *testing.T, env *e2e.Env, handoff string, uid int) 
 
 	shim := filepath.Join(dirs.tools, "tofu")
 
-	//nolint:gosec // The step user must execute the shim.
-	if err := os.Chmod(shim, 0o755); err != nil {
+	// The step user must execute the shim.
+	if err := os.Chmod(shim, executableMode); err != nil {
 		t.Fatalf("chmod the shim: %v", err)
 	}
 
@@ -191,6 +202,7 @@ func startStepUserLauncher(t *testing.T, env *e2e.Env, handoff string, uid int) 
 
 	cmd := process(setpriv, []string{
 		"--bounding-set=-all,+setuid,+setgid", "--inh-caps=-all", "--ambient-caps=-all", "--no-new-privs",
+		"--groups=" + launcherGroup,
 		dirs.launcher, "run", "--server", env.URL, "--handoff", "pipe",
 		"--work-dir", dirs.work, "--secrets-dir", dirs.secrets,
 		"--step-uid", id, "--step-gid", id,
@@ -233,10 +245,11 @@ func stepRunsAsTheStepUser(t *testing.T, env *e2e.Env) {
 	// The step log is read last: it stops the binary server.
 	log := env.JobStepLog(t.Context(), t, e2e.Namespace, c.job, "init")
 
-	for _, want := range []string{"\n3000\n", "\n3000\n", "CapEff:\t0000000000000000"} {
-		if !strings.Contains(log, want) {
-			t.Fatalf("stored log of init = %q, want %q", log, want)
-		}
+	// One block in the order of the shim: the user, then the group list with
+	// no other group (no group of user 0 stays), then no effective capability.
+	const want = "3000\n3000\nCapEff:\t0000000000000000\n"
+	if !strings.Contains(log, want) {
+		t.Fatalf("stored log of init = %q, want %q", log, want)
 	}
 }
 
