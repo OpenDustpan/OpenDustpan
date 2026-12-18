@@ -2,6 +2,7 @@ package sqlite //nolint:testpackage // The connection is unexported, so the expo
 
 import (
 	"context"
+	"errors"
 	"fmt"
 )
 
@@ -26,9 +27,7 @@ func (s *Store) HoldForTest(ctx context.Context, query string) (func() error, er
 	}
 
 	if _, err := tx.ExecContext(ctx, query); err != nil {
-		_ = tx.Rollback()
-
-		return nil, fmt.Errorf("hold for test: %w", err)
+		return nil, errors.Join(fmt.Errorf("hold for test: %w", err), tx.Rollback())
 	}
 
 	return tx.Commit, nil

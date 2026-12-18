@@ -2,6 +2,7 @@ package postgres //nolint:testpackage // The pool is unexported, so the exporter
 
 import (
 	"context"
+	"errors"
 	"fmt"
 )
 
@@ -25,9 +26,7 @@ func (s *Store) HoldForTest(ctx context.Context, query string) (func() error, er
 	}
 
 	if _, err := tx.Exec(ctx, query); err != nil {
-		_ = tx.Rollback(ctx)
-
-		return nil, fmt.Errorf("hold for test: %w", err)
+		return nil, errors.Join(fmt.Errorf("hold for test: %w", err), tx.Rollback(ctx))
 	}
 
 	return func() error { return tx.Commit(ctx) }, nil

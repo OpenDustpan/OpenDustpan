@@ -30,7 +30,12 @@ func testHousekeepingIntegrity(t *testing.T, newStore Factory) {
 		{"deleted", "UPDATE principals SET deleted_at_ms = 1 WHERE id = 'prn-housekeeping-saved-view-cleanup'", nil},
 		{"subject", "UPDATE principals SET subject = 'hostile' WHERE id = 'prn-housekeeping-saved-view-cleanup'", nil},
 		{"source", "UPDATE principals SET source = 'local' WHERE id = 'prn-housekeeping-saved-view-cleanup'", nil},
-		{"namespace", "UPDATE principals SET namespace = 'beta' WHERE id = 'prn-housekeeping-saved-view-cleanup'", nil},
+		{
+			"namespace",
+			"UPDATE principals SET namespace_id = (SELECT id FROM namespaces WHERE name = 'beta') " +
+				"WHERE id = 'prn-housekeeping-saved-view-cleanup'",
+			nil,
+		},
 		{"break glass", "UPDATE principals SET break_glass = TRUE WHERE id = 'prn-housekeeping-saved-view-cleanup'", nil},
 		{"another purpose", "", func(g *access.Grant) { g.Subject.ID = "prn-housekeeping-job-reconcile" }},
 		{"wrong holder", "", func(g *access.Grant) { g.Subject.ID = "hostile" }},

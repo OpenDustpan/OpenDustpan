@@ -2,6 +2,7 @@ package accesstest
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,6 +18,11 @@ type rowHolder interface {
 	// SQLite, the write lock of the database) until that function runs.
 	HoldForTest(ctx context.Context, query string) (func() error, error)
 }
+
+// rowRaceResult checks the result err of the namespace creation that raced
+// a principal change. serverCount is the number of server audit entries
+// before the creation.
+type rowRaceResult func(t *testing.T, s integrityStore, grants []access.Grant, serverCount int, err error)
 
 // housekeepingLockCases returns the cases where a change of the
 // housekeeping principal row that is not committed races a namespace
@@ -34,25 +40,30 @@ func housekeepingLockCases() []struct {
 	}{
 		{
 			name: "a namespace creation waits for a subject change of a housekeeping principal",
-			test: testHousekeepingRowRace("UPDATE principals SET subject = 'hostile' WHERE id = "+id, true),
+			test: testHousekeepingRowRace(
+				"UPDATE principals SET subject = 'hostile' WHERE id = "+id, wantIntegrityRefusal,
+			),
 		},
 		{
 			name: "a namespace creation waits for a delete of a housekeeping principal",
-			test: testHousekeepingRowRace("UPDATE principals SET deleted_at_ms = 1 WHERE id = "+id, true),
+			test: testHousekeepingRowRace(
+				"UPDATE principals SET deleted_at_ms = 1 WHERE id = "+id, wantIntegrityRefusal,
+			),
 		},
 		{
 			name: "a namespace creation waits for a no-op update of a housekeeping principal",
-			test: testHousekeepingRowRace("UPDATE principals SET subject = subject WHERE id = "+id, false),
+			test: testHousekeepingRowRace(
+				"UPDATE principals SET subject = subject WHERE id = "+id, wantNamespaceCreated,
+			),
 		},
 	}
 }
 
 // testHousekeepingRowRace holds query on handle b, starts a namespace
 // creation on handle a, checks that the creation waits for the
-// transaction of b, and commits it. The creation then fails with
-// access.ErrInvalid and writes nothing when refused is true, and succeeds
-// when it is false.
-func testHousekeepingRowRace(query string, refused bool) func(t *testing.T, a, b access.Store) {
+// transaction of b, commits it, and checks the result of the creation
+// with want.
+func testHousekeepingRowRace(query string, want rowRaceResult) func(t *testing.T, a, b access.Store) {
 	return func(t *testing.T, a, b access.Store) {
 		t.Helper()
 
@@ -63,64 +74,78 @@ func testHousekeepingRowRace(query string, refused bool) func(t *testing.T, a, b
 			t.Skip("store has no test access to principal rows")
 		}
 
-		ctx := t.Context()
-
-		before, err := ia.List(ctx, audit.ServerScope, audit.Page{Size: audit.MaxPageSize, Before: 0})
+		before, err := ia.List(t.Context(), audit.ServerScope, audit.Page{Size: audit.MaxPageSize, Before: 0})
 		if err != nil {
 			t.Fatal(err)
 		}
 
-		commit, err := hb.HoldForTest(ctx, query)
-		if err != nil {
-			t.Fatalf("hold the principal row: %v", err)
-		}
-
-		committed := false
-
-		t.Cleanup(func() {
-			if !committed {
-				_ = commit()
-			}
-		})
-
+		commit := holdRow(t, hb, query)
 		ns := newNamespace("acme")
 		grants := housekeepingNamespaceGrants(ns)
 		d := newNamespaceDefault(ns.Name)
 		done := make(chan error, 1)
 
-		go func() { done <- ia.CreateNamespaceWithGrants(ctx, ns, grants, d, d.Entry) }()
+		go func() { done <- ia.CreateNamespaceWithGrants(t.Context(), ns, grants, d, d.Entry) }()
 
 		// A create that does not wait for the row ends in a few
 		// milliseconds. One that waits stays blocked until the commit.
 		select {
-		case err := <-done:
-			t.Errorf("create did not wait for the principal lock (err = %v)", err)
-			done <- err
+		case raceErr := <-done:
+			t.Errorf("create did not wait for the principal lock (err = %v)", raceErr)
+			done <- raceErr
 		case <-time.After(waitWindow):
 		}
 
-		committed = true
-
-		if err := commit(); err != nil {
-			t.Fatalf("commit the principal change: %v", err)
+		if commitErr := commit(); commitErr != nil {
+			t.Fatalf("commit the principal change: %v", commitErr)
 		}
 
-		err = awaitRace(t, done)
+		want(t, ia, grants, len(before.Entries), awaitRace(t, done))
+	}
+}
 
-		if refused {
-			wantIntegrityRefusal(t, ia, grants, len(before.Entries), err)
+// holdRow runs query on s in a transaction that stays open, and returns
+// the function that commits it. A test that ends before the commit commits
+// in its cleanup, so that no transaction stays open.
+func holdRow(t *testing.T, s rowHolder, query string) func() error {
+	t.Helper()
 
-			return
+	commit, err := s.HoldForTest(t.Context(), query)
+	if err != nil {
+		t.Fatalf("hold the principal row: %v", err)
+	}
+
+	var once sync.Once
+
+	var commitErr error
+
+	run := func() error {
+		once.Do(func() { commitErr = commit() })
+
+		return commitErr
+	}
+
+	t.Cleanup(func() {
+		if err := run(); err != nil {
+			t.Logf("commit in cleanup: %v", err)
 		}
+	})
 
-		if err != nil {
-			t.Fatalf("create after a no-op principal change: %v", err)
-		}
+	return run
+}
 
-		for i := range grants {
-			if _, getErr := ia.GetGrant(ctx, grants[i].ID); getErr != nil {
-				t.Fatalf("grant %s after create: %v", grants[i].ID, getErr)
-			}
+// wantNamespaceCreated checks that the creation succeeded and stored each
+// grant.
+func wantNamespaceCreated(t *testing.T, s integrityStore, grants []access.Grant, _ int, err error) {
+	t.Helper()
+
+	if err != nil {
+		t.Fatalf("create after a no-op principal change: %v", err)
+	}
+
+	for i := range grants {
+		if _, getErr := s.GetGrant(t.Context(), grants[i].ID); getErr != nil {
+			t.Fatalf("grant %s after create: %v", grants[i].ID, getErr)
 		}
 	}
 }
