@@ -1217,14 +1217,14 @@ func requestFlows() []requestFlow {
 				})
 			},
 		},
-		// The budget is 1010. The batch opens the item key of the update one
+		// The budget is 11. The batch opens the item key of the update one
 		// time for all its events: a read of the key record and a read of
 		// the namespace, then one seal for each event in memory. The store
-		// writes each event with its own insert, so 1000 of the round trips
-		// are the inserts of the rows.
+		// writes all rows of the batch with one insert, so the count does not
+		// grow with the number of events.
 		{
 			"pulumi event batch of 1000 events",
-			1010 + gateExactScopeTrips + reachSettingReadTrips + allowlistSwitchReadTrips,
+			11 + gateExactScopeTrips + reachSettingReadTrips + allowlistSwitchReadTrips,
 			func(h *rtHarness) {
 				h.newStack()
 				run := h.startUpdate()
