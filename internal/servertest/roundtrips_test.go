@@ -104,6 +104,8 @@ const (
 	// traceRequest counts the round trips on the HTTP serve goroutine of a
 	// request. A background poller runs on another goroutine, so it does not count.
 	traceRequest
+	// Each readiness check runs on its own goroutine. Count only the sink probe.
+	traceSinkProbe
 	// traceBackup counts the round trips with a pkg/backup frame on a
 	// goroutine that does not serve a request. The poll of the status of an
 	// operation serves a request, so it does not count.
@@ -270,8 +272,9 @@ func (*roundTripTracer) TraceCopyFromEnd(context.Context, *pgx.Conn, pgx.TraceCo
 
 // stackFacts is what the tracer reads in the stack of a round trip.
 type stackFacts struct {
-	serving bool
-	backing bool
+	serving   bool
+	sinkProbe bool
+	backing   bool
 	// polling is true for a round trip of a loop whose turn count follows the
 	// clock: a claim attempt or a heartbeat of the durable runner.
 	polling bool
@@ -290,6 +293,7 @@ func inspectStack() stackFacts {
 	for {
 		frame, more := frames.Next()
 
+		facts.sinkProbe = facts.sinkProbe || strings.HasSuffix(frame.Function, "/pkg/dustpan.(*sinkLagProbe).Ping")
 		facts.serving = facts.serving || strings.HasPrefix(frame.Function, serveFrame)
 		facts.backing = facts.backing || strings.Contains(frame.Function, backupFrame)
 		facts.polling = facts.polling || isTimerLoopFrame(frame.Function)
@@ -324,6 +328,8 @@ var timerLoopMethod = regexp.MustCompile(`\)\.(?:Claim|Beat)(?:\.func\d+(?:\.\d+
 // accepts reports whether a round trip with the facts counts in the mode.
 func (m traceMode) accepts(facts stackFacts) bool {
 	switch m {
+	case traceSinkProbe:
+		return facts.sinkProbe
 	case traceRequest:
 		return facts.serving
 	case traceBackup:

@@ -17721,6 +17721,68 @@ func (q *Queries) ListAuditEntriesBefore(ctx context.Context, arg ListAuditEntri
 	return items, nil
 }
 
+const listAuditSinkPending = `-- name: ListAuditSinkPending :many
+SELECT pending.at_ms, pending.agent_run, pending.agent_session, pending.tool,
+       pending.args_digest, pending.break_glass, pending.delegation_id, pending.secret_stage
+FROM (SELECT name FROM namespaces UNION ALL SELECT $1::text) AS scope
+LEFT JOIN audit_sink_cursors c ON c.namespace = scope.name AND c.sink = $2
+CROSS JOIN LATERAL (
+    SELECT e.at_ms, e.agent_run, e.agent_session, e.tool, e.args_digest,
+           e.break_glass, e.delegation_id, e.secret_stage
+    FROM audit_entries e
+    WHERE e.namespace = scope.name AND e.sequence > COALESCE(c.sequence, 0)
+    ORDER BY e.sequence
+    LIMIT 1
+) AS pending
+`
+
+type ListAuditSinkPendingParams struct {
+	Installation string
+	Sink         string
+}
+
+type ListAuditSinkPendingRow struct {
+	AtMs         int64
+	AgentRun     string
+	AgentSession string
+	Tool         string
+	ArgsDigest   string
+	BreakGlass   bool
+	DelegationID string
+	SecretStage  string
+}
+
+// Read the first undelivered entry by sequence in each scope. An absent
+// cursor starts at zero. Keep the origin fields for the same check as After.
+func (q *Queries) ListAuditSinkPending(ctx context.Context, arg ListAuditSinkPendingParams) ([]ListAuditSinkPendingRow, error) {
+	rows, err := q.db.Query(ctx, listAuditSinkPending, arg.Installation, arg.Sink)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAuditSinkPendingRow
+	for rows.Next() {
+		var i ListAuditSinkPendingRow
+		if err := rows.Scan(
+			&i.AtMs,
+			&i.AgentRun,
+			&i.AgentSession,
+			&i.Tool,
+			&i.ArgsDigest,
+			&i.BreakGlass,
+			&i.DelegationID,
+			&i.SecretStage,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAwaitingJobsOfUnit = `-- name: ListAwaitingJobsOfUnit :many
 SELECT j.id, n.name AS namespace, j.namespace_id, j.unit_id, j.seq, j.state, j.wait, j.current_phase, j.current_changes,
        j.current_operation, j.idempotency_key, j.version, j.body, j.created_at_ms, j.updated_at_ms,
