@@ -74,7 +74,7 @@ The "Changed by" chains and the "Current rule" are from `docs/adr/INDEX.md`.
 
 ## Open questions
 
-None. The questions that were considered:
+Open questions: none. The questions that were considered:
 
 - Does the refusal come before or after the gates? Before. The owner decision names 409, and a 403 of a gate would hide the lock. Answered by the owner decision.
 - Does a lock with no stored token change? No. The owner decision keeps the subject rule of ADR 44 for it.
