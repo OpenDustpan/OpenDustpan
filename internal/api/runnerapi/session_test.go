@@ -436,8 +436,9 @@ func checkAssignment(t *testing.T, a *protocol.Assignment) {
 }
 
 // TestOpenSessionUsesTheTokenOnce proves that a second exchange of one
-// handoff token fails with token-used, and that a replay of one proof fails
-// with bad-proof and opens nothing.
+// handoff token fails with token-used, and that a replay of one proof opens
+// nothing. The token check comes before the nonce, so the replay of a proof of
+// a used token answers token-used.
 func TestOpenSessionUsesTheTokenOnce(t *testing.T) {
 	t.Parallel()
 
@@ -454,8 +455,8 @@ func TestOpenSessionUsesTheTokenOnce(t *testing.T) {
 			}
 
 			status, body := s.sendExchange(first)
-			if status != http.StatusUnauthorized || errorCode(t, body) != protocol.ErrorBadProof {
-				t.Fatalf("replayed exchange = %d %s, want 401 bad-proof", status, body)
+			if status != http.StatusUnauthorized || errorCode(t, body) != protocol.ErrorTokenUsed {
+				t.Fatalf("replayed exchange = %d %s, want 401 token-used", status, body)
 			}
 
 			second := s.newExchange(token)

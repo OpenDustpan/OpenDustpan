@@ -144,6 +144,8 @@ type MemberStore interface {
 // token of the claim, and its lease did not pass on the clock of the
 // database. A lease that passed ends the claim for every method of this
 // port, as an expiry does.
+//
+//nolint:interfacebloat // One port for the session layer: the exchange, the claim and the session use one store.
 type SessionStore interface {
 	// RecordClaim records the claim c of its runner, with the job and the
 	// phase that it works on (job is empty for a sweep), and the claim time:
@@ -183,6 +185,15 @@ type SessionStore interface {
 	// session and returns it in Session.StepUser. It refuses a step user for a
 	// session of the kind proxy with ErrInvalid.
 	OpenSession(ctx context.Context, sha256 string, open SessionOpen, now time.Time) (Session, error)
+	// CheckHandoffToken reports whether OpenSession would accept the handoff
+	// token whose secret has the hash sha256, for a session of the given
+	// kind, at now. It changes nothing and stores no nonce. It returns nil
+	// for a token that may open a session, and the errors of OpenSession
+	// for any other: ErrNotFound for an unknown hash and for a token of
+	// another kind, ErrTokenUsed and ErrTokenExpired, and ErrClaimLost. The
+	// protocol adapter calls it before UseNonce, so that only a token that is
+	// live keeps a nonce row.
+	CheckHandoffToken(ctx context.Context, sha256 string, kind SessionKind, now time.Time) error
 	// RunnerRenew is the renewal of the claim c by its runner, before the
 	// launcher opens a session. In one transaction, with the rules of
 	// CheckRunnerRenew, it checks the fence (namespace.ErrFenced for a stale

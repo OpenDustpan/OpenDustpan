@@ -1006,6 +1006,31 @@ func (m *mem) LookupClaim(_ context.Context, c durable.Claim) (runner.ClaimRecor
 	}, nil
 }
 
+func (m *mem) CheckHandoffToken(_ context.Context, sum string, kind runner.SessionKind, now time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	t, ok := m.launches[sum]
+	if !ok || t.Kind != kind {
+		return runner.ErrNotFound
+	}
+
+	if err := t.CheckUse(now); err != nil {
+		return err
+	}
+
+	op := durable.ID(t.Operation)
+	if !liveClaim(m, durable.Claim{Operation: op, Owner: t.Runner, Token: t.Token, ExpiresAt: time.Time{}}) {
+		return runner.ErrClaimLost
+	}
+
+	if !m.ops[op].recorded || now.Sub(m.ops[op].claimedAt) > runner.MaxSessionWait {
+		return runner.ErrClaimLost
+	}
+
+	return nil
+}
+
 func (m *mem) OpenSession(
 	_ context.Context, sum string, open runner.SessionOpen, now time.Time,
 ) (runner.Session, error) {
