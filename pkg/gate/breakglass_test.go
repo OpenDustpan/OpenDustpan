@@ -369,6 +369,25 @@ func TestBreakGlassEngineFailureStillRefuses(t *testing.T) {
 	}
 }
 
+// A break-glass pass covers a gate error, not a gate that reads state facts
+// that the server could not read.
+func TestBreakGlassMissingStateStillRefuses(t *testing.T) {
+	t.Parallel()
+
+	e := newBGEnv(t)
+	e.putGate(t, newSWGate(atUnit, "keep", "context.state.available && context.state.resources > 0",
+		gate.OutcomeDeny, "keep"))
+	e.issue(t, "alice", gate.OperationRollback, bgUnit(t, "web", "ws-test-web"))
+
+	c := e.change(t)
+	c.Operation = gate.OperationRollback
+	c.State = &gate.StateChange{Current: "sv-current", Resources: 0, Removed: nil, Unavailable: "state read failed"}
+
+	if _, err := e.svc.Evaluate(t.Context(), c); !errors.Is(err, gate.ErrRuleFailed) {
+		t.Fatalf("Evaluate(missing state, valid pass) = %v, want ErrRuleFailed", err)
+	}
+}
+
 func TestBreakGlassWrongUnitOrKindRefuses(t *testing.T) {
 	t.Parallel()
 

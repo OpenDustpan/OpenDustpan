@@ -630,15 +630,21 @@ func (r *stateWriteRun) unitResult(i int) (UnitResult, *unitEffect) {
 
 // missingState applies only to a failed read. A write with no state
 // comparison has no read failure. A reason alone cannot prove encryption.
+// With no answer (an engine error) no gate is known to be independent of the
+// state facts, so each enforced gate fails.
 func (r *stateWriteRun) missingState(u *unitEval, answer *Answer, g *Gate) string {
 	sc := r.change.State
-	if sc == nil || sc.Unavailable == "" || answer == nil || g.Mode != ModeEnforce || g.State != StateValid {
+	if sc == nil || sc.Unavailable == "" || g.Mode != ModeEnforce || g.State != StateValid {
 		return ""
 	}
+	// Defense in depth: only the TFE adapter makes a client-encrypted change,
+	// and the unexported version binds it to the current state. This check
+	// stays so that a change for a unit of another tool cannot skip the gate,
+	// even if a new adapter or a caller makes such a change.
 	if sc.Unavailable == encryptedReason && sc.encryptedVersion == sc.Current && u.unit.Tool() == "opentofu" {
 		return ""
 	}
-	if slices.Contains(answer.StateIndependent, g.PolicyID()) {
+	if answer != nil && slices.Contains(answer.StateIndependent, g.PolicyID()) {
 		return ""
 	}
 	return sc.Unavailable
@@ -818,6 +824,10 @@ func renderMessage(template string, doc map[string]any) (string, error) {
 			return m
 		}
 
+		if stateFactUnavailable(doc, path) {
+			return "unavailable"
+		}
+
 		return factText(v)
 	})
 
@@ -826,6 +836,21 @@ func renderMessage(template string, doc map[string]any) (string, error) {
 	}
 
 	return out, nil
+}
+
+// stateFactUnavailable returns true when path names a state fact other than
+// state.available and the server read no state. The zero value of such a fact
+// is not a count, so a message must not show it as one.
+func stateFactUnavailable(doc map[string]any, path string) bool {
+	group, field, ok := strings.Cut(path, ".")
+	if !ok || Group(group) != GroupState || field == "available" {
+		return false
+	}
+
+	v, _ := lookup(doc, string(GroupState)+".available")
+	available, isBool := v.(bool)
+
+	return !isBool || !available
 }
 
 // lookup returns the value at the dotted path in doc.

@@ -1382,6 +1382,7 @@ func TestStateWriteEnforceRefusesWhenFactsUnavailable(t *testing.T) {
 		{"removed", `context["state"].available && context.state["removed"].contains("a.x")`, "", "state read failed"},
 		{"unless", "false", count, "state read failed"},
 		{"whole record", "context.state.available && context.state == context.state", "", "state read failed"},
+		{"whole context", "context.state.available && context == context", "", "state read failed"},
 		{"claimed encryption", count, "", "state is client-encrypted"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1456,5 +1457,70 @@ func TestStateWriteEncryptionIsBoundToCurrentVersion(t *testing.T) {
 	sc.Current = "sv-current"
 	if _, err := e.svc.GuardStateWrite(t.Context(), rollbackWrite(t, sc)); !errors.Is(err, gate.ErrRuleFailed) {
 		t.Fatalf("changed version gave %v, want a rule failure", err)
+	}
+
+	sc = gate.ClientEncryptedChange("sv-current")
+	sc.Unavailable = "state read failed"
+	if _, err := e.svc.GuardStateWrite(t.Context(), rollbackWrite(t, sc)); !errors.Is(err, gate.ErrRuleFailed) {
+		t.Fatalf("other reason gave %v, want a rule failure", err)
+	}
+}
+
+// Only an OpenTofu unit has client-encrypted state. An encrypted change for a
+// Pulumi stack does not let a gate on state facts pass.
+func TestStateWriteEncryptionIsBoundToOpenTofu(t *testing.T) {
+	t.Parallel()
+
+	e := newSWEnv(t, swUnitsOfTests(), nil)
+	e.putGate(t, newSWGate(atNamespace, "keep", "context.state.available && context.state.resources > 0",
+		gate.OutcomeDeny, "keep"))
+
+	unit, err := identity.UnitObject("pulumi", "acme", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	w := rollbackWrite(t, gate.ClientEncryptedChange("sv-current"))
+	w.Unit = unit
+	if _, err = e.svc.GuardStateWrite(t.Context(), w); !errors.Is(err, gate.ErrRuleFailed) {
+		t.Fatalf("encrypted Pulumi state gave %v, want a rule failure", err)
+	}
+}
+
+// With an engine error, no gate is known to be independent of the state
+// facts, so each enforced gate fails on the missing state, also with onError
+// skip.
+func TestStateWriteEngineErrorFailsOnMissingState(t *testing.T) {
+	t.Parallel()
+
+	e := newSWEnv(t, swUnitsOfTests(), errEngineDown)
+	e.putGate(t, newSWGate(atUnit, "keep", "true", gate.OutcomeDeny, "keep").skippingErrors())
+	sc := &gate.StateChange{Current: "sv-current", Resources: 0, Removed: nil, Unavailable: "state read failed"}
+	if _, err := e.svc.GuardStateWrite(t.Context(), rollbackWrite(t, sc)); !errors.Is(err, gate.ErrUnavailable) {
+		t.Fatalf("engine error gave %v, want ErrUnavailable", err)
+	}
+
+	pr := e.newestRecord(t).Units[0].Gates[0]
+	if !pr.Error || !strings.Contains(pr.Diagnostic, "state facts are not available") {
+		t.Fatalf("gate result = %+v, want the missing state", pr)
+	}
+}
+
+// A message never shows a state fact that the server could not read as a
+// count.
+func TestStateWriteMessageShowsUnavailableState(t *testing.T) {
+	t.Parallel()
+
+	e := newSWEnv(t, swUnitsOfTests(), nil)
+	e.putGate(t, newSWGate(atUnit, "count", `context.unit.tool == "opentofu"`, gate.OutcomeWarn,
+		"{{state.resources}} resources, removes {{state.removed}}, available {{state.available}}"))
+	sc := &gate.StateChange{Current: "sv-current", Resources: 0, Removed: nil, Unavailable: "state read failed"}
+	if _, err := e.svc.GuardStateWrite(t.Context(), rollbackWrite(t, sc)); err != nil {
+		t.Fatal(err)
+	}
+
+	const want = "unavailable resources, removes unavailable, available false"
+	if got := e.newestRecord(t).Units[0].Gates[0].Message; got != want {
+		t.Fatalf("message = %q, want %q", got, want)
 	}
 }
