@@ -227,7 +227,8 @@ func (h *Handler) createStateVersion(
 	// Defense in depth: the domain refuses an unlocked write without the
 	// switch and the permission. This check does not rely on that refusal: a
 	// token with an access limit meets the limit here all the same.
-	if !holdsLock(ws, p) && !h.guardStateWrite(
+	held := holdsLock(ws, p)
+	if !held && !h.guardStateWrite(
 		w, r, p, obj, newStateCheck(identity.ActionUnitWriteUnlocked, gate.OperationUnlockedWrite),
 	) {
 		return
@@ -241,7 +242,10 @@ func (h *Handler) createStateVersion(
 		return h.appendOverrideAudit(r, p, obj, tofuunit.OverrideAction(override), version)
 	}
 
-	auth := workspace.Authority{Allow: allow, Record: record}
+	// GatesSkipped tells the domain that the gates did not run because the
+	// caller held the lock at the read above. The domain refuses the declare if
+	// the lock changed since then.
+	auth := workspace.Authority{Allow: allow, Record: record, GatesSkipped: held}
 
 	// The job of a job token is the origin of the declared version, which the
 	// finalize of that version reads. Any other token passes no job.

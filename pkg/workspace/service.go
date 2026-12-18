@@ -1268,6 +1268,12 @@ type Authority struct {
 	// Record writes the audit entry of one override. A declare that uses an
 	// override while Record is nil is refused with ErrNoRecorder.
 	Record func(Override) error
+	// GatesSkipped is true when the adapter skipped the gates of an unlocked
+	// write because the caller held the lock of the workspace when it read the
+	// workspace. The declare then needs that lock still held by the caller. A
+	// declare that finds the lock released or held by another principal is
+	// refused, and it never turns into an unlocked write that no gate checked.
+	GatesSkipped bool
 }
 
 // Override names an override that a declare uses. The domain reports each use
@@ -3361,7 +3367,7 @@ func (s *Service) declareState(ctx context.Context, req declareRequest) (Pending
 		known = &current
 	}
 
-	unlocked, used, err := declareOverrides(w, holder, in, known, auth.Allow)
+	unlocked, used, err := declareOverridesGated(w, holder, in, known, auth)
 	if err != nil {
 		return PendingState{}, fmt.Errorf("new state for %s: %w", w.Ref, err)
 	}
@@ -3394,6 +3400,36 @@ func (s *Service) declareState(ctx context.Context, req declareRequest) (Pending
 	return s.createPending(ctx, w, in, sum, pendingDeclare{
 		restoredFrom: "", unlocked: unlocked, origin: originFrom(ctx),
 	})
+}
+
+// declareOverridesGated is declareOverrides after the check of refuseLostLock.
+func declareOverridesGated(
+	w Workspace, holder string, in NewState, current *StateVersion, auth Authority,
+) (bool, []Override, error) {
+	if err := refuseLostLock(w, holder, auth); err != nil {
+		return false, nil, err
+	}
+
+	return declareOverrides(w, holder, in, current, auth.Allow)
+}
+
+// refuseLostLock refuses a declare whose adapter skipped the gates of an
+// unlocked write because the caller held the lock, when the lock is gone or
+// held by another principal. The declare does not become an unlocked write that
+// met no gate.
+//
+// Defense in depth: the store checks the lock again in the transaction of the
+// declare. This check does not rely on that check.
+func refuseLostLock(w Workspace, holder string, auth Authority) error {
+	if !auth.GatesSkipped {
+		return nil
+	}
+
+	if lockErr := w.heldBy(holder); lockErr != nil {
+		return fmt.Errorf("lock changed since the gate check: %w", lockErr)
+	}
+
+	return nil
 }
 
 // uploadHeld checks the capability under the upload stripe lock, including

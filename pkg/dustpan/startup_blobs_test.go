@@ -194,7 +194,7 @@ func seedSealedState(
 		Outputs: nil,
 		Serial:  1,
 		Force:   false,
-	}, workspace.Authority{Allow: namespace.Overrides{Forced: false, Unlocked: false}, Record: nil})
+	}, workspace.Authority{Allow: namespace.Overrides{Forced: false, Unlocked: false}, Record: nil, GatesSkipped: false})
 	if err != nil {
 		t.Fatalf("begin state: %v", err)
 	}

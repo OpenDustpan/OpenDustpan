@@ -614,6 +614,10 @@ func (m *memStore) CreateStateVersion(
 		return workspace.ErrNotFound
 	}
 
+	if err := checkDeclareLock(w, sv); err != nil {
+		return err
+	}
+
 	if err := m.checkDeclareSwitches(w, sv); err != nil {
 		return err
 	}
@@ -5737,6 +5741,29 @@ func enableForced(t *testing.T, f fixture) {
 
 	if _, err := f.svc.SetOverrides(t.Context(), f.ws.ID, forcedOnly()); err != nil {
 		t.Fatalf("turn on the unit switch: %v", err)
+	}
+}
+
+// checkDeclareLock mirrors the lock check that the SQL stores run in the
+// transaction of a declare. A version under a lock needs that lock ID and
+// holder. An unlocked write needs a workspace that no other principal holds. A
+// fence version is staged under the lock of another principal.
+func checkDeclareLock(w workspace.Workspace, sv workspace.StateVersion) error {
+	switch {
+	case sv.FenceBy != "":
+		return nil
+	case sv.UnlockedWrite:
+		if w.Lock.Locked() && w.Lock.Holder != sv.Holder {
+			return workspace.ErrLockedByOther
+		}
+
+		return nil
+	case !w.Lock.Locked():
+		return workspace.ErrNotLocked
+	case w.Lock.ID != sv.LockID || w.Lock.Holder != sv.Holder:
+		return workspace.ErrLockedByOther
+	default:
+		return nil
 	}
 }
 

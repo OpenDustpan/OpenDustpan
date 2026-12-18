@@ -2,6 +2,7 @@ package workspace_test
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -253,7 +254,7 @@ func noRecord(workspace.Override) error { return nil }
 // authority returns the caller's side of a declare: the overrides it may use
 // and the callback that records each override it uses.
 func authority(allow namespace.Overrides, record func(workspace.Override) error) workspace.Authority {
-	return workspace.Authority{Allow: allow, Record: record}
+	return workspace.Authority{Allow: allow, Record: record, GatesSkipped: false}
 }
 
 // TestForceUnlockStopsWhenItsAuditEntryFails proves that an unfenced release
@@ -511,5 +512,84 @@ func checkRefusalText(t *testing.T, msg, word, action string) {
 		if !strings.Contains(msg, route) {
 			t.Errorf("err = %q, want route %q", msg, route)
 		}
+	}
+}
+
+// lockLostFixture returns a fixture whose caller alice took the lock and lost it
+// to a force-unlock, and whose unlocked-write switches are on. When newHolder
+// is not empty, that principal holds the lock after the force-unlock.
+func lockLostFixture(t *testing.T, newHolder string) fixture {
+	t.Helper()
+
+	f := newFixture(t)
+	ctx := t.Context()
+	allow := namespace.Overrides{Forced: false, Unlocked: true}
+
+	if _, err := f.namespaces.SetOverrides(ctx, f.ws.Ref.Namespace, allow); err != nil {
+		t.Fatalf("turn on the namespace switch: %v", err)
+	}
+
+	if _, err := f.svc.SetOverrides(ctx, f.ws.ID, allow); err != nil {
+		t.Fatalf("turn on the unit switch: %v", err)
+	}
+
+	if _, err := f.svc.Lock(ctx, f.ws.ID, "alice", "apply"); err != nil {
+		t.Fatalf("lock: %v", err)
+	}
+
+	if _, _, err := f.svc.ForceUnlock(ctx, f.ws.ID, "admin", noOverrides(), nil, forceEntry()); err != nil {
+		t.Fatalf("force-unlock: %v", err)
+	}
+
+	if newHolder != "" {
+		if _, err := f.svc.Lock(ctx, f.ws.ID, newHolder, "apply"); err != nil {
+			t.Fatalf("lock by %s: %v", newHolder, err)
+		}
+	}
+
+	return f
+}
+
+// TestDeclareRefusedWhenTheLockChangedAfterTheGateDecision proves that a declare
+// whose adapter skipped the gates because the caller held the lock is refused
+// when the lock is gone at the declare. Without GatesSkipped the same declare
+// is an unlocked write that the caller may make.
+func TestDeclareRefusedWhenTheLockChangedAfterTheGateDecision(t *testing.T) {
+	t.Parallel()
+
+	allow := namespace.Overrides{Forced: false, Unlocked: true}
+
+	for _, newHolder := range []string{"", "bob"} {
+		t.Run(fmt.Sprintf("new holder %q", newHolder), func(t *testing.T) {
+			t.Parallel()
+
+			f := lockLostFixture(t, newHolder)
+			in := newState("lin-old", 1, smallDoc)
+
+			auth := authority(allow, noRecord)
+			auth.GatesSkipped = true
+
+			_, err := f.svc.BeginState(t.Context(), f.ws.ID, "alice", in, auth)
+			if !errors.Is(err, workspace.ErrNotLocked) && !errors.Is(err, workspace.ErrLockedByOther) {
+				t.Fatalf("declare after the lock changed: err = %v, want ErrNotLocked or ErrLockedByOther", err)
+			}
+
+			if errors.Is(err, workspace.ErrOverrideRefused) {
+				t.Fatalf("declare after the lock changed: err = %v, want no override refusal", err)
+			}
+		})
+	}
+}
+
+// TestDeclareWithTheGatesRunIsAnUnlockedWrite is the control of the test above:
+// the same declare with no skipped gates is an unlocked write.
+func TestDeclareWithTheGatesRunIsAnUnlockedWrite(t *testing.T) {
+	t.Parallel()
+
+	f := lockLostFixture(t, "")
+	auth := authority(namespace.Overrides{Forced: false, Unlocked: true}, noRecord)
+
+	if _, err := f.svc.BeginState(t.Context(), f.ws.ID, "alice", newState("lin-old", 1, smallDoc), auth); err != nil {
+		t.Fatalf("unlocked declare with the gates run: %v", err)
 	}
 }

@@ -388,6 +388,16 @@ func (s *Store) CreateStateVersion(
 			return fmt.Errorf("read workspace: %w", err)
 		}
 
+		// The declare reads the lock again in its own transaction. A force-unlock
+		// between the read of the caller and this write must not turn a write
+		// under a lock into an unlocked write that no gate checked.
+		//
+		// Defense in depth: the service and the HTTP handler check the lock
+		// too. This check does not rely on them.
+		if lockErr := checkDeclareLock(sv, wrow); lockErr != nil {
+			return lockErr
+		}
+
 		if switchErr := checkDeclareSwitches(ctx, q, sv, wrow); switchErr != nil {
 			return switchErr
 		}
@@ -1300,6 +1310,27 @@ func checkForcedSwitches(ctx context.Context, q *db.Queries, wrow db.Workspace) 
 			"%s: the forced-write switch of the namespace or of the workspace is off",
 			workspace.ErrOverrideRefused,
 		))
+	}
+
+	return nil
+}
+
+// checkDeclareLock checks that the workspace still has the lock that the
+// declared version names. A version under a lock needs that lock ID and holder.
+// An unlocked write needs a workspace that no other principal holds. A fence
+// version is staged by a force-unlock under the lock of another principal, so
+// it is not checked here.
+func checkDeclareLock(sv workspace.StateVersion, wrow db.Workspace) error {
+	if sv.FenceBy != "" {
+		return nil
+	}
+
+	if !sv.UnlockedWrite {
+		return checkFinalizeLock(wrow, sv.LockID, sv.Holder)
+	}
+
+	if wrow.LockHolder != "" && wrow.LockHolder != sv.Holder {
+		return workspace.ErrLockedByOther
 	}
 
 	return nil
