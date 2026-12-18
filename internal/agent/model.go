@@ -29,6 +29,10 @@ var (
 	// ErrContextTooLong reports a request that is longer than the context
 	// window of the model. The loop stops the run.
 	ErrContextTooLong = errors.New("agent run is longer than the context window of the model")
+	// ErrModelQuota reports a provider that refused the request because the
+	// plan of the connection is used up. Time does not help, so the loop does
+	// not retry. It stops the run with StopModelQuota.
+	ErrModelQuota = errors.New("model provider quota is used up")
 	// ErrModelRefused reports a model that refused to answer. The loop
 	// stops the run and shows the refusal to the person.
 	ErrModelRefused = errors.New("model refused to answer")
@@ -102,6 +106,10 @@ const (
 	PartText       PartKind = "text"
 	PartToolCall   PartKind = "tool-call"
 	PartToolResult PartKind = "tool-result"
+	// PartOpaque is a reasoning part that goes back to the provider byte
+	// for byte. Nothing reads it, and its readable record holds its size and
+	// its format only.
+	PartOpaque PartKind = "opaque"
 )
 
 // Message is one message of a conversation.
@@ -111,12 +119,22 @@ type Message struct {
 }
 
 // Part is one part of a message. Kind tells which field holds its content:
-// Text for PartText, Call for PartToolCall and Result for PartToolResult.
+// Text for PartText, Call for PartToolCall, Result for PartToolResult and
+// Opaque for PartOpaque.
 type Part struct {
 	Kind   PartKind
 	Text   string
 	Call   ToolCall
 	Result ToolResult
+	Opaque OpaqueData
+}
+
+// OpaqueData is the content of an opaque part. Format names the wire format
+// of the adapter that made it, so an adapter returns only its own parts to
+// its provider. Bytes is the JSON value that the provider sent.
+type OpaqueData struct {
+	Format string
+	Bytes  []byte
 }
 
 // ToolCall is a call of a tool by the model. ID is the ID that the model
@@ -143,6 +161,10 @@ type ModelRequest struct {
 	Messages        []Message
 	Tools           []ToolSpec
 	MaxOutputTokens int64
+	// Conversation is the ID of the first run of the conversation. An
+	// adapter derives the conversation key of the provider from it. It is
+	// empty for no key.
+	Conversation RunID
 }
 
 // StopKind tells why the model ended its answer.
@@ -169,4 +191,8 @@ type ModelResponse struct {
 	Stop    StopKind
 	Usage   Usage
 	Model   string
+	// RequestID is the request ID that the provider sent, or empty. The
+	// provider sends it, so the adapter checks it with an allowlist of
+	// characters and drops a value that fails.
+	RequestID string
 }

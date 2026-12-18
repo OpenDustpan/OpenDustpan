@@ -41,24 +41,13 @@ func TestCheckModelURL_DeniedRanges(t *testing.T) {
 
 	urls := map[string]string{
 		// Loopback.
-		"loopback v4":                    "https://127.0.0.1/",
-		"loopback v4 end":                "https://127.255.255.254/v1",
-		"loopback v4 port":               "https://127.0.0.1:8443/",
-		"loopback v4 http":               "http://127.0.0.1/",
-		"loopback v6":                    "https://[::1]/",
-		"loopback v6 http port":          "http://[::1]:8443/",
-		"loopback mapped":                "https://[::ffff:127.0.0.1]/",
-		"loopback mapped hex":            "https://[::ffff:7f00:1]/",
-		"loopback mapped upper":          "https://[::FFFF:127.0.0.1]/",
-		"loopback compatible v6":         "https://[::127.0.0.1]/",
-		"loopback in nat64":              "https://[64:ff9b::7f00:1]/",
-		"loopback in 6to4":               "https://[2002:7f00:1::]/",
-		"loopback trailing dot":          "https://127.0.0.1./",
-		"loopback with path and query":   "https://127.0.0.1/a/b?c=d",
-		"loopback in nat64 local":        "https://[64:ff9b:1::7f00:1]/",
-		"loopback in teredo":             "https://[2001::7f00:1]/",
-		"loopback mapped compressed":     "https://[0:0:0:0:0:ffff:7f00:1]/",
-		"loopback mapped expanded zeros": "https://[0000:0000:0000:0000:0000:ffff:7f00:0001]/",
+		"loopback v6":             "https://[::1]/",
+		"loopback v6 http port":   "http://[::1]:8443/",
+		"loopback compatible v6":  "https://[::127.0.0.1]/",
+		"loopback in nat64":       "https://[64:ff9b::7f00:1]/",
+		"loopback in 6to4":        "https://[2002:7f00:1::]/",
+		"loopback in nat64 local": "https://[64:ff9b:1::7f00:1]/",
+		"loopback in teredo":      "https://[2001::7f00:1]/",
 		// Link-local and metadata.
 		"metadata aws":              "https://169.254.169.254/latest/meta-data/",
 		"metadata aws http":         "http://169.254.169.254/",
@@ -397,9 +386,6 @@ func TestAllowlist_CannotAllowDeniedRange(t *testing.T) {
 		cidr string
 		raw  string
 	}{
-		{"loopback v4 exact", "127.0.0.1/32", "https://127.0.0.1/"},
-		{"loopback v4 range", "127.0.0.0/8", "https://127.0.0.1/"},
-		{"loopback v4 all", "0.0.0.0/0", "https://127.0.0.1/"},
 		{"loopback v6 exact", "::1/128", "https://[::1]/"},
 		{"loopback v6 all", "::/0", "https://[::1]/"},
 		{"loopback mapped range", "::ffff:0:0/96", "https://[::ffff:127.0.0.1]/"},
@@ -597,4 +583,43 @@ func TestModelURL_UserInformation(t *testing.T) {
 			t.Fatalf("CheckModelAddrs error = %q, want the user-information refusal", err)
 		}
 	})
+}
+
+// TestCheckModelURL_Loopback: the IPv4 loopback range is not in the
+// always-denied list of a model connection. It passes with a CIDR entry that
+// names the range and the port, and it is refused with no entry, with an entry
+// for another port, and with --egress-public-only.
+func TestCheckModelURL_Loopback(t *testing.T) {
+	t.Parallel()
+
+	loop := allow(rule("127.0.0.0/8", 8443))
+
+	tests := []struct {
+		name       string
+		raw        string
+		allow      egress.Allowlist
+		publicOnly egress.PublicOnly
+		wantErr    bool
+	}{
+		{"rule", "https://127.0.0.1:8443/v1", loop, false, false},
+		{"rule http", "http://127.0.0.1:8443/v1", loop, false, false},
+		{"rule mapped", "https://[::ffff:127.0.0.1]:8443/", loop, false, false},
+		{"no rule", "https://127.0.0.1/", allow(), false, true},
+		{"no rule port", "https://127.0.0.1:8443/", allow(), false, true},
+		{"other port", "https://127.0.0.1:9000/", loop, false, true},
+		{"public only", "https://127.0.0.1:8443/", loop, true, true},
+		{"v6 loopback with rule", "https://[::1]:8443/", allow(rule("::1/128", 8443)), false, true},
+		{"metadata with rule", "https://169.254.169.254:8443/", allow(rule("169.254.0.0/16", 8443)), false, true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := egress.CheckModelURL(tt.raw, tt.allow, tt.publicOnly)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("CheckModelURL(%q) = %v, wantErr %v", tt.raw, err, tt.wantErr)
+			}
+		})
+	}
 }

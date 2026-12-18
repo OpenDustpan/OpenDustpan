@@ -97,6 +97,7 @@ func (m fakeModel) Complete(ctx context.Context, req agent.ModelRequest) (agent.
 		agenttest.ScenarioBadRequest:  agent.ErrModelRequest,
 		agenttest.ScenarioTooLong:     agent.ErrContextTooLong,
 		agenttest.ScenarioRefusal:     agent.ErrModelRefused,
+		agenttest.ScenarioQuota:       agent.ErrModelQuota,
 	}
 	if err, ok := errs[m.scenario]; ok {
 		return zero, err
@@ -119,17 +120,19 @@ func (m fakeModel) Complete(ctx context.Context, req agent.ModelRequest) (agent.
 		}
 
 		return agent.ModelResponse{
-			Message: agent.Message{Role: agent.RoleAssistant, Parts: []agent.Part{part}},
-			Stop:    agent.StopToolUse,
-			Usage:   usage,
-			Model:   "fake-1",
+			Message:   agent.Message{Role: agent.RoleAssistant, Parts: []agent.Part{part}},
+			Stop:      agent.StopToolUse,
+			Usage:     usage,
+			Model:     "fake-1",
+			RequestID: "",
 		}, nil
 	default:
 		return agent.ModelResponse{
-			Message: agent.Message{Role: agent.RoleAssistant, Parts: []agent.Part{agenttest.TextPart("It failed.")}},
-			Stop:    agent.StopEnd,
-			Usage:   usage,
-			Model:   "fake-1",
+			Message:   agent.Message{Role: agent.RoleAssistant, Parts: []agent.Part{agenttest.TextPart("It failed.")}},
+			Stop:      agent.StopEnd,
+			Usage:     usage,
+			Model:     "fake-1",
+			RequestID: "",
 		}, nil
 	}
 }
