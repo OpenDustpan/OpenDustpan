@@ -163,9 +163,16 @@ func TestCheckStagedAuditChainAcceptsAScopeAfterTheChainWentOff(t *testing.T) {
 
 	fence := namespace.Fence{Namespace: "beta", FailoverVersion: 1}
 	// The server append stamps the change with the clock of the store, so
-	// the first entry of beta comes after now.
+	// the first entry of beta comes after the stored time of the change.
+	var setAtMs int64
+
+	const setAt = `SELECT at_ms FROM audit_entries WHERE namespace = '@server' AND action = 'server:set-audit-chain'`
+	if err := s.pool.QueryRow(t.Context(), setAt).Scan(&setAtMs); err != nil {
+		t.Fatalf("read the time of the change: %v", err)
+	}
+
 	first := chainTestEntry("beta", 0)
-	first.At = time.Now().Add(time.Hour)
+	first.At = time.UnixMilli(setAtMs).Add(time.Minute).UTC()
 
 	if _, err := s.Append(t.Context(), fence, first); err != nil {
 		t.Fatalf("append after the change: %v", err)

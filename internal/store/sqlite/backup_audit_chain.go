@@ -89,7 +89,9 @@ func stagedAuditScopes(ctx context.Context, conn *sql.DB) ([]namespace.Name, err
 	}
 
 	defer func() {
-		_ = rows.Close() //nolint:errcheck // Read-only check handle.
+		if closeErr := rows.Close(); closeErr != nil {
+			_ = closeErr
+		}
 	}()
 
 	var scopes []namespace.Name
