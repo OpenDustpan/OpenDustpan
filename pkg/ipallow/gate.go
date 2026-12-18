@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"opendustpan.org/opendustpan/internal/allowlistswitch"
 	"opendustpan.org/opendustpan/internal/clientip"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -170,8 +171,11 @@ func (g Gate) CheckAddress(ctx context.Context, ns namespace.Name) error {
 }
 
 func (g Gate) readSwitch(ctx context.Context) (bool, error) {
-	if v, ok := switchFrom(ctx); ok {
-		return v.on, nil
+	// The admit step stores the value of a successful read of the switch in
+	// the context. A missing, stale or wrong-typed value is not trusted: the
+	// gate then reads the switch itself, and a failed read denies.
+	if v, ok := allowlistswitch.From(ctx); ok {
+		return v.On, nil
 	}
 
 	on, err := g.enabled(ctx)

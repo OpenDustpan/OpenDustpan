@@ -4415,7 +4415,6 @@ func pkg/ipallow.NewService(cfg pkg/ipallow.Config) (*pkg/ipallow.Service, error
 func pkg/ipallow.ParseList(items []string) (pkg/ipallow.List, error)
 func pkg/ipallow.RecordLock(ctx context.Context, store pkg/audit.ConditionalAppender, fence pkg/namespace.Fence, on bool) error
 func pkg/ipallow.SettingDeclarations() []pkg/setting.Declaration
-func pkg/ipallow.WithSwitch(ctx context.Context, on bool) context.Context
 func pkg/job.AfterLostClaim(steps []pkg/job.Step, records []pkg/job.StepRecord, ev pkg/job.Event) (pkg/job.Event, string)
 func pkg/job.AfterOperationEnded(o *pkg/job.Orphan) (pkg/job.Event, string, error)
 func pkg/job.AllowsEnd(ev pkg/job.Event) bool

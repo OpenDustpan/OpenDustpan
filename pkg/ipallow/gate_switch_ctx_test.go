@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/allowlistswitch"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/ipallow"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -54,7 +55,7 @@ func TestGateUsesSwitchOfContext(t *testing.T) {
 		var reads int
 
 		gate := switchCtxGate(t, countingSwitch(&reads, false))
-		ctx := ipallow.WithSwitch(outside, true)
+		ctx := allowlistswitch.With(outside, true)
 
 		err := gate.Authorize(ctx, user, identity.ActionNamespaceRead, obj)
 		if !errors.Is(err, ipallow.ErrAddressNotAllowed) {
@@ -76,7 +77,7 @@ func TestGateUsesSwitchOfContext(t *testing.T) {
 		var reads int
 
 		gate := switchCtxGate(t, countingSwitch(&reads, false))
-		ctx := ipallow.WithSwitch(inside, true)
+		ctx := allowlistswitch.With(inside, true)
 
 		if err := gate.Authorize(ctx, user, identity.ActionNamespaceRead, obj); err != nil {
 			t.Fatalf("Authorize = %v, want nil", err)
@@ -93,7 +94,7 @@ func TestGateUsesSwitchOfContext(t *testing.T) {
 		var reads int
 
 		gate := switchCtxGate(t, countingSwitch(&reads, true))
-		ctx := ipallow.WithSwitch(outside, false)
+		ctx := allowlistswitch.With(outside, false)
 
 		if err := gate.Authorize(ctx, user, identity.ActionNamespaceRead, obj); err != nil {
 			t.Fatalf("Authorize = %v, want nil", err)

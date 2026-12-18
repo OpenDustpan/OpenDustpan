@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/allowlistswitch"
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	"opendustpan.org/opendustpan/internal/api/problem"
 	"opendustpan.org/opendustpan/internal/denylimit"
@@ -499,7 +500,7 @@ func (a admission) withSwitch(r *http.Request) *http.Request {
 		return r
 	}
 
-	return r.WithContext(ipallow.WithSwitch(r.Context(), a.switchOn))
+	return r.WithContext(allowlistswitch.With(r.Context(), a.switchOn))
 }
 
 // admit checks the installation list before the credential is used, so a
