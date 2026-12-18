@@ -674,10 +674,11 @@ func TestServeSizeFlagDefaults(t *testing.T) {
 		t.Fatalf("parse defaults: %v", err)
 	}
 
-	if f.maxCheckpointBytes != 0 || f.maxSecretBatchBytes != 0 || f.maxStateBytes != 0 || f.maxBodyBytesInFlight != 0 ||
-		f.blobCacheBytes != 0 {
+	// The four limits show their effective value; the blob cache is off at 0.
+	if f.maxCheckpointBytes != 32<<20 || f.maxSecretBatchBytes != 32<<20 || f.maxStateBytes != 32<<20 ||
+		f.maxBodyBytesInFlight != 128<<20 || f.blobCacheBytes != 0 {
 		t.Fatalf(
-			"size flags = %d %d %d %d %d, want all zero for domain defaults",
+			"size flags = %d %d %d %d %d, want 32 MiB, 32 MiB, 32 MiB, 128 MiB and 0",
 			f.maxCheckpointBytes, f.maxSecretBatchBytes, f.maxStateBytes, f.maxBodyBytesInFlight, f.blobCacheBytes,
 		)
 	}
