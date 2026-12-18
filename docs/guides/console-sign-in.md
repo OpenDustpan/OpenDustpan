@@ -354,7 +354,7 @@ on the same routes as with a token. An access token never creates or
 rotates a token: the request answers 403 with the error code
 `mfa.fresh-step-required`, and changes nothing. The bootstrap admin token is
 an access token for this rule, also on every change in the list below. The sign-in of the session
-must be fresh: the token freshness window of the session policy sets how old it
+must be fresh: the fresh-authentication window of the session policy sets how old it
 can be. The default is 15 minutes. A window of 0 asks for a fresh
 authentication at each step, so no sign-in passes. The other values are 60
 to 900 seconds.
@@ -401,7 +401,7 @@ example one that ended, answers 401 as before. A refused
 change adds a failure entry to the audit log.
 
 Set the window with `PATCH /api/server/session-policy` and the field
-`tokenFreshnessSeconds` (action `server:manage-sign-in`): 0, or 60 to
+`freshAuthSeconds` (action `server:manage-sign-in`): 0, or 60 to
 900 seconds. A change of the session policy from a console session
 also needs a sign-in inside the window, so an old session cannot change
 the window.
