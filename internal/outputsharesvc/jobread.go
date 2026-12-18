@@ -24,10 +24,43 @@ var ErrJobReadLimited = errors.New("too many denied output reads for this job to
 // ErrJobReadAudit reports a job read whose audit entry could not be written.
 var ErrJobReadAudit = errors.New("could not record the output read of the job")
 
+// triggerDenialError is the class of a refused read by a trigger job. The audit
+// entry and the cause of the denial name it. No class names a subject.
+type triggerDenialError string
+
+// The classes of a refused read by a trigger job.
+const (
+	errTriggerStart     triggerDenialError = "the job has no valid trigger start"
+	errTriggerGone      triggerDenialError = "the trigger of the job is gone"
+	errTriggerSaverGone triggerDenialError = "the last saver of the trigger is gone"
+	errTriggerGrant     triggerDenialError = "a grant for the read is missing"
+	errTriggerStore     triggerDenialError = "the trigger check could not complete"
+)
+
+func (d triggerDenialError) Error() string { return identity.ErrDenied.Error() + ": " + string(d) }
+
+// Unwrap returns identity.ErrDenied: each class denies.
+func (triggerDenialError) Unwrap() error { return identity.ErrDenied }
+
+// triggerCause returns the class of a refusal of trigger.OutputReadCheck.
+// An unknown cause is a store error: it still denies.
+func triggerCause(err error) triggerDenialError {
+	switch {
+	case errors.Is(err, trigger.ErrNotFound):
+		return errTriggerGone
+	case errors.Is(err, trigger.ErrSaverGone):
+		return errTriggerSaverGone
+	case errors.Is(err, trigger.ErrReadGrant):
+		return errTriggerGrant
+	default:
+		return errTriggerStore
+	}
+}
+
 // JobReads shares one denial budget across the routes that serve jobs.
 type JobReads struct {
-	// Triggers checks the current saver. Nil refuses trigger jobs.
-	Triggers    *trigger.OutputReadCheck
+	// triggers checks the current saver. Nil refuses trigger jobs.
+	triggers    *trigger.OutputReadCheck
 	jobs        job.Store
 	units       inventory.Reader
 	collections *collection.Service
@@ -36,7 +69,8 @@ type JobReads struct {
 }
 
 // NewJobReads returns the ports of the job checks. A partial set cannot decide
-// a read. now is the clock of the denial budget; nil means time.Now.
+// a read. The answer refuses every trigger job until WithTriggers gives it
+// the saver check. now is the clock of the denial budget; nil means time.Now.
 func NewJobReads(
 	jobs job.Store,
 	units inventory.Reader,
@@ -48,7 +82,7 @@ func NewJobReads(
 		return nil, fmt.Errorf("%w: jobs, units, collections and sharing rules", ErrMissingDependency)
 	}
 	return &JobReads{
-		Triggers:    nil,
+		triggers:    nil,
 		jobs:        jobs,
 		units:       units,
 		collections: collections,
@@ -57,6 +91,21 @@ func NewJobReads(
 			denylimit.Config{Window: 0, MaxKeys: 0, MaxFlush: 0, MaxKeysPerPrincipal: 0, Now: now},
 		),
 	}, nil
+}
+
+// WithTriggers returns a copy of s that checks the current saver of a trigger
+// job with triggers. A nil check refuses every trigger job. The copy shares
+// the denial budget of s.
+func (s *JobReads) WithTriggers(triggers *trigger.OutputReadCheck) *JobReads {
+	out := *s
+	out.triggers = triggers
+	return &out
+}
+
+// ChecksTriggers reports whether the reads check the current saver of a
+// trigger job. When it is false, every read by a trigger job is refused.
+func (s *JobReads) ChecksTriggers() bool {
+	return s != nil && s.triggers != nil
 }
 
 // placement reads membership by stable ID on each call. The name in a saved job
@@ -181,10 +230,10 @@ func (c *Checker) jobGrants(
 	}
 	var g probe
 	g.state, g.stateErr = c.states.Latest(ctx, req.Producer.Unit)
-	g.outputsErr = identity.ErrDenied
+	g.outputsErr = errTriggerStart
 	// Defense in depth: the job store also validates the reference. A
 	// missing or damaged reference must never select the starter's grants.
-	if j.Trigger == nil || j.Trigger.Validate() != nil || c.jobs.Triggers == nil {
+	if j.Trigger == nil || j.Trigger.Validate() != nil || c.jobs.triggers == nil {
 		return g
 	}
 	u := j.Spec.Unit
@@ -207,9 +256,14 @@ func (c *Checker) jobGrants(
 	default:
 		return g
 	}
-	if validStart && c.jobs.Triggers.Allow(ctx, in) == nil {
-		g.outputsErr = nil
+	if !validStart {
+		return g
 	}
+	if err := c.jobs.triggers.Allow(ctx, in); err != nil {
+		g.outputsErr = triggerCause(err)
+		return g
+	}
+	g.outputsErr = nil
 	return g
 }
 
@@ -256,7 +310,7 @@ func (c *Checker) checkJob(
 	// A pinned read checks the live rule again after loading the checkpoint.
 	// Record a refusal immediately and a success only at the final check.
 	if check != "" || phase == finalRead {
-		if auditErr := c.recordJob(ctx, req, &p, check); auditErr != nil {
+		if auditErr := c.recordJob(ctx, req, &p, check, cause); auditErr != nil {
 			return outputshare.Decision{}, auditErr
 		}
 	}
@@ -321,13 +375,18 @@ func (p *jobProbe) matches() bool {
 
 // recordJob must succeed before a job can receive outputs. An unavailable
 // producer namespace has no audit log and can never serve an allowed read.
-func (c *Checker) recordJob(ctx context.Context, req *outputshare.ReadRequest, p *jobProbe, check string) error {
+func (c *Checker) recordJob(
+	ctx context.Context, req *outputshare.ReadRequest, p *jobProbe, check string, cause error,
+) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), denialWriteTimeout)
 	defer cancel()
 	entry := c.readEntry(req.Caller, req.Producer.Unit)
 	withRequestFacts(ctx, &entry)
 	if check != "" {
 		entry.Reason = denialReasonPrefix + check + " for " + p.consumer.Unit.UnitID()
+		if class, ok := errors.AsType[triggerDenialError](cause); ok {
+			entry.Reason += ": " + string(class)
+		}
 		return c.writeLimited(ctx, c.jobs.limiter, jobKey(req.Caller, p.consumer.Unit.Namespace()), entry)
 	}
 	entry.Outcome = audit.OutcomeSuccess

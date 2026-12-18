@@ -8359,6 +8359,7 @@ var pkg/trigger.ErrDisabled error
 var pkg/trigger.ErrInvalid error
 var pkg/trigger.ErrNotDue error
 var pkg/trigger.ErrNotFound error
+var pkg/trigger.ErrReadGrant error
 var pkg/trigger.ErrSaverDenied error
 var pkg/trigger.ErrSaverGone error
 var pkg/trigger.ErrUnitGone error

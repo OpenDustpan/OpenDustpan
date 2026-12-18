@@ -17,6 +17,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/job"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/outputshare"
+	"opendustpan.org/opendustpan/pkg/trigger"
 )
 
 type liveJob struct {
@@ -114,6 +115,12 @@ func (c *moveClock) Add(d time.Duration) {
 
 func newJobReadFixture(t *testing.T) *jobReadFixture {
 	t.Helper()
+	return newJobReadFixtureWith(t, nil)
+}
+
+// newJobReadFixtureWith builds the fixture with the saver check triggers.
+func newJobReadFixtureWith(t *testing.T, triggers *trigger.OutputReadCheck) *jobReadFixture {
+	t.Helper()
 	req := personRequest(latestID, false)
 	req.Caller.Credential = identity.CredentialJobToken
 	req.Caller.TokenID = ""
@@ -148,6 +155,7 @@ func newJobReadFixture(t *testing.T) *jobReadFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
+	reads = reads.WithTriggers(triggers)
 	rig := newCheckerRig(t)
 	rig.checker, err = outputsharesvc.NewChecker(outputsharesvc.CheckerConfig{
 		Authorizer: rig.authz,

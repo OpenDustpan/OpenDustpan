@@ -1,6 +1,7 @@
 package dustpan
 
 import (
+	"errors"
 	"fmt"
 
 	"opendustpan.org/opendustpan/internal/outputsharesvc"
@@ -114,6 +115,30 @@ func newOutputSharingParts(cfg *settings, svc services) (*outputsharesvc.Service
 	return sharing, outputs, nil
 }
 
+// errTriggerReadPorts reports a trigger store without the ports that check the
+// current saver of a trigger job.
+var errTriggerReadPorts = errors.New("a trigger store needs principal records and an authorizer to check output reads")
+
+// newTriggerReadCheck returns the saver check of output reads by trigger jobs.
+// With no trigger store, no job has a trigger and the answer is nil. A trigger
+// store without principal records or an authorizer is an error: it would
+// start jobs whose output reads always fail.
+func newTriggerReadCheck(cfg *settings) (*trigger.OutputReadCheck, error) {
+	if cfg.triggerStore == nil {
+		return nil, nil //nolint:nilnil // No trigger store: no job has a trigger to check.
+	}
+	records, ok := cfg.namespaceStore.(principal.RecordStore)
+	if !ok || cfg.authorizer == nil {
+		return nil, errTriggerReadPorts
+	}
+	resolver := triggersvc.SaverRecords{Records: records}
+	check, err := trigger.NewOutputReadCheck(cfg.triggerStore, resolver, cfg.authorizer)
+	if err != nil {
+		return nil, fmt.Errorf("trigger output checks: %w", err)
+	}
+	return check, nil
+}
+
 // addJobReads gives all output adapters one denial budget per job. A custom
 // store without the rule or job ports can serve personal reads only.
 func (s *services) addJobReads(cfg *settings) error {
@@ -125,6 +150,10 @@ func (s *services) addJobReads(cfg *settings) error {
 	if !ok {
 		return nil
 	}
+	triggers, err := newTriggerReadCheck(cfg)
+	if err != nil {
+		return err
+	}
 	reads, err := outputsharesvc.NewJobReads(
 		cfg.jobStore,
 		cfg.inventoryReader,
@@ -135,14 +164,7 @@ func (s *services) addJobReads(cfg *settings) error {
 	if err != nil {
 		return fmt.Errorf("job output checks: %w", err)
 	}
-	records, hasRecords := cfg.namespaceStore.(principal.RecordStore)
-	if hasRecords && cfg.triggerStore != nil && cfg.authorizer != nil {
-		resolver := triggersvc.SaverRecords{Records: records}
-		reads.Triggers, err = trigger.NewOutputReadCheck(cfg.triggerStore, resolver, cfg.authorizer)
-		if err != nil {
-			return fmt.Errorf("trigger output checks: %w", err)
-		}
-	}
+	reads = reads.WithTriggers(triggers)
 	s.jobReads = reads
 	return nil
 }
