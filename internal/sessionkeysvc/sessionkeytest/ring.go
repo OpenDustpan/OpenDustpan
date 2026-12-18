@@ -1,4 +1,4 @@
-package sessiontest
+package sessionkeytest
 
 import (
 	"bytes"
@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"log/slog"
+	"opendustpan.org/opendustpan/internal/sessionkeysvc"
 	"strings"
 	"sync"
 	"testing"
@@ -53,7 +54,7 @@ func (c *Clock) Advance(d time.Duration) {
 // Days sets the rotation period that each ring of the harness reads, and
 // Logs holds the log records of each ring of the harness.
 type RingHarness struct {
-	Ring    *session.Ring
+	Ring    *sessionkeysvc.Ring
 	Store   *MemKeyStore
 	Clock   *Clock
 	Wrapper secret.Wrapper
@@ -119,15 +120,15 @@ func NewRingHarness(t *testing.T) RingHarness {
 
 // NewReplica returns another ring over the store and the key-encryption key
 // of h, with clock and a seal count limit (0 for the default).
-func (h RingHarness) NewReplica(t *testing.T, clock *Clock, limit uint64) *session.Ring {
+func (h RingHarness) NewReplica(t *testing.T, clock *Clock, limit uint64) *sessionkeysvc.Ring {
 	t.Helper()
 
 	days := h.Days
 
-	r, err := session.NewRing(t.Context(), session.RingConfig{
+	r, err := sessionkeysvc.NewRing(t.Context(), sessionkeysvc.RingConfig{
 		Store: h.Store, Wrapper: h.Wrapper, Clock: clock.Now,
-		Setting: func(context.Context) (session.RotationSetting, error) {
-			return session.RotationSetting{Layer: "default", Days: *days}, nil
+		Setting: func(context.Context) (sessionkeysvc.RotationSetting, error) {
+			return sessionkeysvc.RotationSetting{Layer: "default", Days: *days}, nil
 		},
 		Logger: slog.New(slog.NewJSONHandler(h.Logs, nil)), SealCountLimit: limit,
 	})
@@ -160,7 +161,7 @@ func (h RingHarness) Rotate(t *testing.T, retireAll bool) string {
 
 	st, err := h.Ring.Rotate(
 		t.Context(),
-		session.RotateRequest{Reason: "a test rotation", RetireAll: retireAll},
+		sessionkeysvc.RotateRequest{Reason: "a test rotation", RetireAll: retireAll},
 		AdminEntry(h.Clock.Now()),
 	)
 	if err != nil {
@@ -262,8 +263,8 @@ func (p PlantedKey) rawMAC(in []byte) []byte {
 }
 
 // defaultSetting answers the default rotation period.
-func defaultSetting(context.Context) (session.RotationSetting, error) {
-	return session.RotationSetting{Layer: "default", Days: session.DefaultKeyRotationDays}, nil
+func defaultSetting(context.Context) (sessionkeysvc.RotationSetting, error) {
+	return sessionkeysvc.RotationSetting{Layer: "default", Days: session.DefaultKeyRotationDays}, nil
 }
 
 // discardLogger returns a logger that writes nothing.

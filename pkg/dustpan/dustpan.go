@@ -40,6 +40,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"opendustpan.org/opendustpan/internal/sessionkeysvc"
 	"slices"
 	"strings"
 	"sync"
@@ -629,7 +630,7 @@ type Server struct {
 	restores      *backup.RestoreService
 	storeChecks   *storecheck.Service
 	// sessionKeys is the session key ring, or nil. Run reloads it.
-	sessionKeys *session.Ring
+	sessionKeys *sessionkeysvc.Ring
 	now         func() time.Time
 	registry    *metrics.Registry
 	tlsCertFile string
@@ -1370,7 +1371,7 @@ type adapters struct {
 	signIn *serverapi.SignIn
 	// sessionKeys is the session key ring, or nil for a store with no
 	// session keys.
-	sessionKeys *session.Ring
+	sessionKeys *sessionkeysvc.Ring
 	// gitHostWebhook takes the deliveries of the webhook of a Git host. It is
 	// nil when no Git host store is set.
 	gitHostWebhook http.Handler
@@ -3354,7 +3355,7 @@ type installationDeps struct {
 	policies *session.Policies
 	signIn   *serverapi.SignIn
 	// sessionKeys is the session key ring, or nil.
-	sessionKeys *session.Ring
+	sessionKeys *sessionkeysvc.Ring
 }
 
 // newInstallationAPI builds the restore service, the store check service, the

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"opendustpan.org/opendustpan/internal/sessionkeysvc"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -106,17 +107,17 @@ func newSessionKeysEnv(t *testing.T, authz identity.Authorizer, fresh bool) sess
 		t.Fatalf("wrapper: %v", err)
 	}
 
-	ring, err := session.NewRing(t.Context(), session.RingConfig{
+	ring, err := sessionkeysvc.NewRing(t.Context(), sessionkeysvc.RingConfig{
 		Store: st, Wrapper: wrapper, Clock: time.Now,
-		Setting: func(ctx context.Context) (session.RotationSetting, error) {
+		Setting: func(ctx context.Context) (sessionkeysvc.RotationSetting, error) {
 			item, readErr := settings.Effective(ctx, setting.InstallationScope(), session.SettingKeyRotationDays)
 			if readErr != nil {
-				return session.RotationSetting{}, readErr
+				return sessionkeysvc.RotationSetting{}, readErr
 			}
 
 			days, parseErr := session.ParseKeyRotationDays(item.Value)
 
-			return session.RotationSetting{Layer: string(item.Source), Days: days}, parseErr
+			return sessionkeysvc.RotationSetting{Layer: string(item.Source), Days: days}, parseErr
 		},
 		Logger: slog.New(slog.DiscardHandler), SealCountLimit: 0,
 	})

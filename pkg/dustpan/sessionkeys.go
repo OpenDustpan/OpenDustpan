@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"opendustpan.org/opendustpan/internal/sessionkeysvc"
 
 	serverapi "opendustpan.org/opendustpan/internal/api/server"
 	"opendustpan.org/opendustpan/pkg/session"
@@ -17,7 +18,7 @@ var errNoSessionKeys = errors.New("the store keeps no session keys")
 // newSessionRing builds the session key ring of the store, or returns nil for
 // a store that keeps no session keys. The start-up step loadSessionKeys loads
 // it, and the ring refuses each seal and each open until then.
-func newSessionRing(cfg *settings) (*session.Ring, error) {
+func newSessionRing(cfg *settings) (*sessionkeysvc.Ring, error) {
 	// A store with no session keys gives a nil ring and the error
 	// errNoSessionKeys, which the caller reads as no ring.
 	keys, ok := cfg.namespaceStore.(session.KeyStore)
@@ -25,7 +26,7 @@ func newSessionRing(cfg *settings) (*session.Ring, error) {
 		return nil, errNoSessionKeys
 	}
 
-	ring, err := session.BuildRing(session.RingConfig{
+	ring, err := sessionkeysvc.BuildRing(sessionkeysvc.RingConfig{
 		Store: keys, Wrapper: cfg.secretWrapper, Clock: cfg.now,
 		Setting: keyRotationOf(newSettingService(cfg, nil)), Logger: cfg.logger, SealCountLimit: 0,
 	})
@@ -54,32 +55,32 @@ func (s *Server) loadSessionKeys(ctx context.Context) error {
 // keyRotationOf returns the reader of the setting session.keyRotationDays
 // from the settings service: the effective value and its layer. With no
 // settings service the default applies.
-func keyRotationOf(svc *setting.Service) func(context.Context) (session.RotationSetting, error) {
-	return func(ctx context.Context) (session.RotationSetting, error) {
+func keyRotationOf(svc *setting.Service) func(context.Context) (sessionkeysvc.RotationSetting, error) {
+	return func(ctx context.Context) (sessionkeysvc.RotationSetting, error) {
 		if svc == nil {
-			return session.RotationSetting{
+			return sessionkeysvc.RotationSetting{
 				Layer: string(setting.SourceDefault), Days: session.DefaultKeyRotationDays,
 			}, nil
 		}
 
 		item, err := svc.Effective(ctx, setting.InstallationScope(), session.SettingKeyRotationDays)
 		if err != nil {
-			return session.RotationSetting{}, fmt.Errorf("read the setting %s: %w", session.SettingKeyRotationDays, err)
+			return sessionkeysvc.RotationSetting{}, fmt.Errorf("read the setting %s: %w", session.SettingKeyRotationDays, err)
 		}
 
 		days, err := session.ParseKeyRotationDays(item.Value)
 		if err != nil {
-			return session.RotationSetting{}, err
+			return sessionkeysvc.RotationSetting{}, err
 		}
 
-		return session.RotationSetting{Layer: string(item.Source), Days: days}, nil
+		return sessionkeysvc.RotationSetting{Layer: string(item.Source), Days: days}, nil
 	}
 }
 
 // consoleParts are the session key ring, the session policy service and the
 // console sign-in.
 type consoleParts struct {
-	ring     *session.Ring
+	ring     *sessionkeysvc.Ring
 	policies *session.Policies
 	signIn   *serverapi.SignIn
 }

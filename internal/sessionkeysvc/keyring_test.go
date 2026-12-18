@@ -1,4 +1,4 @@
-package session_test
+package sessionkeysvc_test
 
 import (
 	"context"
@@ -9,13 +9,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"opendustpan.org/opendustpan/internal/sessionkeysvc"
+	"opendustpan.org/opendustpan/internal/sessionkeysvc/sessionkeytest"
 	"strings"
 	"testing"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/session"
-	"opendustpan.org/opendustpan/pkg/session/sessiontest"
 )
 
 // access returns access claims issued at now.
@@ -32,7 +33,7 @@ func access(now time.Time) session.AccessClaims {
 }
 
 // seal returns an access value of the ring r at the time of clock.
-func seal(t *testing.T, r *session.Ring, clock *sessiontest.Clock) string {
+func seal(t *testing.T, r *sessionkeysvc.Ring, clock *sessionkeytest.Clock) string {
 	t.Helper()
 
 	v, err := r.Sealer().SealAccess(t.Context(), access(clock.Now()))
@@ -68,7 +69,7 @@ func ok(t *testing.T, err error) {
 
 // causes returns the action and the cause of each entry of s, as
 // "action cause".
-func causes(s *sessiontest.MemKeyStore) []string {
+func causes(s *sessionkeytest.MemKeyStore) []string {
 	entries := s.Entries()
 	out := make([]string, 0, len(entries))
 
@@ -89,7 +90,7 @@ func causes(s *sessiontest.MemKeyStore) []string {
 }
 
 // hasCause reports whether s holds an entry "action cause".
-func hasCause(s *sessiontest.MemKeyStore, action string, cause session.KeyCause) bool {
+func hasCause(s *sessionkeytest.MemKeyStore, action string, cause sessionkeysvc.KeyCause) bool {
 	for _, c := range causes(s) {
 		if c == strings.TrimSpace(action+" "+string(cause)) {
 			return true
@@ -100,7 +101,7 @@ func hasCause(s *sessiontest.MemKeyStore, action string, cause session.KeyCause)
 }
 
 // status returns the status of r.
-func status(t *testing.T, r *session.Ring) session.RingStatus {
+func status(t *testing.T, r *sessionkeysvc.Ring) sessionkeysvc.RingStatus {
 	t.Helper()
 
 	st, err := r.Status(t.Context())
@@ -128,12 +129,12 @@ func TestRotation(t *testing.T) {
 func TestRingAudit(t *testing.T) {
 	t.Parallel()
 
-	h := sessiontest.NewRingHarness(t)
+	h := sessionkeytest.NewRingHarness(t)
 	*h.Days = 1
 
 	h.Advance(t, 24*time.Hour)
 	h.Advance(t, session.KeySealDelay)
-	h.Advance(t, session.KeyRetireAfter)
+	h.Advance(t, sessionkeysvc.KeyRetireAfter)
 	h.Rotate(t, true)
 	h.Store.Empty()
 	h.Advance(t, session.KeyReloadInterval)
@@ -167,7 +168,7 @@ func TestRingAudit(t *testing.T) {
 	var rotated audit.Entry
 
 	for _, e := range h.Store.Entries() {
-		if e.Action == session.ActionKeysRotated {
+		if e.Action == sessionkeysvc.ActionKeysRotated {
 			rotated = e
 		}
 	}
@@ -194,10 +195,10 @@ type macOf struct {
 }
 
 // pluginMAC returns a MAC of the plugin purpose with the signing key of r.
-func pluginMAC(t *testing.T, r *session.Ring) macOf {
+func pluginMAC(t *testing.T, r *sessionkeysvc.Ring) macOf {
 	t.Helper()
 
-	k, err := r.PurposeKeys().SigningKey(t.Context(), session.PurposePluginDownloadURL())
+	k, err := r.PurposeKeys().SigningKey(t.Context(), sessionkeysvc.PurposePluginDownloadURL())
 	ok(t, err)
 
 	return macOf{id: k.KeyID(), mac: k.MAC([]byte("payload"))}
@@ -224,12 +225,12 @@ func config(store session.KeyStore, wrapper interface {
 	ID() string
 	Wrap(ctx context.Context, key, aad []byte) ([]byte, error)
 	Unwrap(ctx context.Context, ciphertext, aad []byte) ([]byte, error)
-}, clock *sessiontest.Clock,
-) session.RingConfig {
-	return session.RingConfig{
+}, clock *sessionkeytest.Clock,
+) sessionkeysvc.RingConfig {
+	return sessionkeysvc.RingConfig{
 		Store: store, Wrapper: wrapper, Clock: clock.Now,
-		Setting: func(context.Context) (session.RotationSetting, error) {
-			return session.RotationSetting{Layer: "default", Days: session.DefaultKeyRotationDays}, nil
+		Setting: func(context.Context) (sessionkeysvc.RotationSetting, error) {
+			return sessionkeysvc.RotationSetting{Layer: "default", Days: session.DefaultKeyRotationDays}, nil
 		},
 		Logger: slog.New(slog.DiscardHandler), SealCountLimit: 0,
 	}
@@ -238,7 +239,7 @@ func config(store session.KeyStore, wrapper interface {
 func TestRestoreEndsTheRing(t *testing.T) {
 	t.Parallel()
 
-	h := sessiontest.NewRingHarness(t)
+	h := sessionkeytest.NewRingHarness(t)
 	v := seal(t, h.Ring, h.Clock)
 	mac := pluginMAC(t, h.Ring)
 
@@ -248,14 +249,14 @@ func TestRestoreEndsTheRing(t *testing.T) {
 	_, err := h.Ring.Sealer().OpenAccess(t.Context(), v, h.Clock.Now())
 	is(t, err, session.ErrCookieKeyUnknown)
 
-	_, err = h.Ring.PurposeKeys().VerifyingKey(t.Context(), session.PurposePluginDownloadURL(), mac.id)
+	_, err = h.Ring.PurposeKeys().VerifyingKey(t.Context(), sessionkeysvc.PurposePluginDownloadURL(), mac.id)
 	is(t, err, session.ErrPurposeKeyUnknown)
 
 	if got := pluginMAC(t, h.Ring).id; got == mac.id {
 		t.Fatal("SigningKey names the version of before the restore")
 	}
 
-	if !hasCause(h.Store, session.ActionKeyAdded, session.KeyCauseRestore) {
+	if !hasCause(h.Store, sessionkeysvc.ActionKeyAdded, sessionkeysvc.KeyCauseRestore) {
 		t.Fatalf("entries = %v", causes(h.Store))
 	}
 }
@@ -263,7 +264,7 @@ func TestRestoreEndsTheRing(t *testing.T) {
 func TestStaleRingFailsClosed(t *testing.T) {
 	t.Parallel()
 
-	h := sessiontest.NewRingHarness(t)
+	h := sessionkeytest.NewRingHarness(t)
 	v, err := h.Ring.Sealer().
 		SealRefresh(t.Context(), session.RefreshClaims{Claims: access(h.Clock.Now()).Claims, KeyID: ""})
 	ok(t, err)
@@ -294,10 +295,10 @@ func TestStaleRingFailsClosed(t *testing.T) {
 	_, err = h.Ring.StateSealer().SealNonce(t.Context(), h.Clock.Now())
 	is(t, err, session.ErrRingStale)
 
-	_, err = h.Ring.PurposeKeys().SigningKey(t.Context(), session.PurposePluginDownloadURL())
+	_, err = h.Ring.PurposeKeys().SigningKey(t.Context(), sessionkeysvc.PurposePluginDownloadURL())
 	is(t, err, session.ErrRingStale)
 
-	_, err = h.Ring.PurposeKeys().VerifyingKey(t.Context(), session.PurposePluginDownloadURL(), mac.id)
+	_, err = h.Ring.PurposeKeys().VerifyingKey(t.Context(), sessionkeysvc.PurposePluginDownloadURL(), mac.id)
 	is(t, err, session.ErrRingStale)
 
 	h.Store.SetFailList(false)
@@ -316,7 +317,7 @@ func TestStaleRingFailsClosed(t *testing.T) {
 // material returns the texts of each key of the store of h: each version,
 // its wrapped form, and the key of each purpose of it, raw, in hex and in
 // base64.
-func material(t *testing.T, h sessiontest.RingHarness) []string {
+func material(t *testing.T, h sessionkeytest.RingHarness) []string {
 	t.Helper()
 
 	var out []string
@@ -335,7 +336,7 @@ func material(t *testing.T, h sessiontest.RingHarness) []string {
 		ok(t, err)
 		add(key)
 
-		for _, p := range append(session.Purposes(), session.PurposeTestOnly()) {
+		for _, p := range append(sessionkeysvc.Purposes(), sessionkeysvc.PurposeTestOnly()) {
 			pk, err := hkdf.Key(sha256.New, key, nil, p.String(), 32)
 			ok(t, err)
 			add(pk)
@@ -346,7 +347,7 @@ func material(t *testing.T, h sessiontest.RingHarness) []string {
 }
 
 // noKeyMaterial fails t when text holds a key of the store of h.
-func noKeyMaterial(t *testing.T, h sessiontest.RingHarness, text string) {
+func noKeyMaterial(t *testing.T, h sessionkeytest.RingHarness, text string) {
 	t.Helper()
 
 	for _, m := range material(t, h) {
@@ -359,26 +360,26 @@ func noKeyMaterial(t *testing.T, h sessiontest.RingHarness, text string) {
 func TestNoKeyMaterialInOutput(t *testing.T) {
 	t.Parallel()
 
-	h := sessiontest.NewRingHarness(t)
+	h := sessionkeytest.NewRingHarness(t)
 	*h.Days = 1
 
-	k, err := h.Ring.PurposeKeys().SigningKey(t.Context(), session.PurposePluginDownloadURL())
+	k, err := h.Ring.PurposeKeys().SigningKey(t.Context(), sessionkeysvc.PurposePluginDownloadURL())
 	ok(t, err)
 
 	h.Advance(t, 24*time.Hour)
-	h.Advance(t, session.KeySealDelay+session.KeyRetireAfter)
+	h.Advance(t, session.KeySealDelay+sessionkeysvc.KeyRetireAfter)
 	h.Rotate(t, true)
 
-	bad := sessiontest.NewMemKeyStore()
+	bad := sessionkeytest.NewMemKeyStore()
 	for _, w := range h.Store.Raw() {
 		bad.Put(w)
 	}
 
-	other := sessiontest.NewRingHarness(t)
-	_, unwrapErr := session.NewRing(t.Context(), config(bad, other.Wrapper, h.Clock))
-	is(t, unwrapErr, session.ErrKeyUnwrap)
+	other := sessionkeytest.NewRingHarness(t)
+	_, unwrapErr := sessionkeysvc.NewRing(t.Context(), config(bad, other.Wrapper, h.Clock))
+	is(t, unwrapErr, sessionkeysvc.ErrKeyUnwrap)
 
-	_, verifyErr := h.Ring.PurposeKeys().VerifyingKey(t.Context(), session.PurposePluginDownloadURL(), k.KeyID())
+	_, verifyErr := h.Ring.PurposeKeys().VerifyingKey(t.Context(), sessionkeysvc.PurposePluginDownloadURL(), k.KeyID())
 
 	texts := []string{
 		h.Logs.String(), unwrapErr.Error(), verifyErr.Error(), fmt.Sprintf("%+v", status(t, h.Ring)),
@@ -394,7 +395,7 @@ func TestNoKeyMaterialInOutput(t *testing.T) {
 func rotationAVersionAfterThePeriod(t *testing.T) {
 	t.Parallel()
 
-	h := sessiontest.NewRingHarness(t)
+	h := sessionkeytest.NewRingHarness(t)
 	*h.Days = 1
 	first := h.NewestID(t)
 
@@ -407,7 +408,7 @@ func rotationAVersionAfterThePeriod(t *testing.T) {
 	h.Advance(t, time.Millisecond)
 
 	st := status(t, h.Ring)
-	if st.Keys[0].ID == first || st.Keys[0].State != session.KeyOpening {
+	if st.Keys[0].ID == first || st.Keys[0].State != sessionkeysvc.KeyOpening {
 		t.Fatalf("keys = %+v, want a new version that waits to seal", st.Keys)
 	}
 
@@ -415,7 +416,7 @@ func rotationAVersionAfterThePeriod(t *testing.T) {
 		t.Fatalf("SealsFrom = %v, want 5 minutes after now", st.Keys[0].SealsFrom)
 	}
 
-	if !hasCause(h.Store, session.ActionKeyAdded, session.KeyCausePeriod) {
+	if !hasCause(h.Store, sessionkeysvc.ActionKeyAdded, sessionkeysvc.KeyCausePeriod) {
 		t.Fatalf("entries = %v, want an add with the cause period", causes(h.Store))
 	}
 
@@ -430,7 +431,7 @@ func rotationAVersionAfterThePeriod(t *testing.T) {
 func rotationAVersionAtTheSealCount(t *testing.T) {
 	t.Parallel()
 
-	h := sessiontest.NewRingHarness(t)
+	h := sessionkeytest.NewRingHarness(t)
 	r := h.NewReplica(t, h.Clock, 2)
 
 	for range 3 {
@@ -439,7 +440,7 @@ func rotationAVersionAtTheSealCount(t *testing.T) {
 
 	ok(t, r.Reload(t.Context()))
 
-	if !hasCause(h.Store, session.ActionKeyAdded, session.KeyCauseSealCount) {
+	if !hasCause(h.Store, sessionkeysvc.ActionKeyAdded, sessionkeysvc.KeyCauseSealCount) {
 		t.Fatalf("entries = %v, want an add with the cause seal-count", causes(h.Store))
 	}
 }
@@ -447,13 +448,13 @@ func rotationAVersionAtTheSealCount(t *testing.T) {
 func rotationRetireAllRetiresEachEarlierVersion(t *testing.T) {
 	t.Parallel()
 
-	h := sessiontest.NewRingHarness(t)
+	h := sessionkeytest.NewRingHarness(t)
 	h.Rotate(t, false)
 	h.Rotate(t, false)
 	id := h.Rotate(t, true)
 
 	st := status(t, h.Ring)
-	if len(st.Keys) != 1 || st.Keys[0].ID != id || st.Keys[0].State != session.KeySealing {
+	if len(st.Keys) != 1 || st.Keys[0].ID != id || st.Keys[0].State != sessionkeysvc.KeySealing {
 		t.Fatalf("keys = %+v, want only %s, sealing", st.Keys, id)
 	}
 
@@ -465,7 +466,7 @@ func rotationRetireAllRetiresEachEarlierVersion(t *testing.T) {
 func rotationTwoReplicasOpenEachOthersCookies(t *testing.T) {
 	t.Parallel()
 
-	h := sessiontest.NewRingHarness(t)
+	h := sessionkeytest.NewRingHarness(t)
 	other := h.NewReplica(t, h.Clock, 0)
 
 	_, err := other.Sealer().OpenAccess(t.Context(), seal(t, h.Ring, h.Clock), h.Clock.Now())
@@ -478,15 +479,15 @@ func rotationTwoReplicasOpenEachOthersCookies(t *testing.T) {
 func rotationTwoReplicasThatAddAtOnceAgreeOnOneNewest(t *testing.T) {
 	t.Parallel()
 
-	h := sessiontest.NewRingHarness(t)
+	h := sessionkeytest.NewRingHarness(t)
 	other := h.NewReplica(t, h.Clock, 0)
 	h.Clock.Advance(time.Millisecond)
 
-	for _, r := range []*session.Ring{h.Ring, other} {
+	for _, r := range []*sessionkeysvc.Ring{h.Ring, other} {
 		_, err := r.Rotate(
 			t.Context(),
-			session.RotateRequest{Reason: "replica", RetireAll: false},
-			sessiontest.AdminEntry(h.Clock.Now()),
+			sessionkeysvc.RotateRequest{Reason: "replica", RetireAll: false},
+			sessionkeytest.AdminEntry(h.Clock.Now()),
 		)
 		ok(t, err)
 	}
@@ -499,7 +500,7 @@ func rotationTwoReplicasThatAddAtOnceAgreeOnOneNewest(t *testing.T) {
 		t.Fatalf("replicas disagree: %s and %s", a.Keys[0].ID, b.Keys[0].ID)
 	}
 
-	if a.Keys[1].State != session.KeySuperseded {
+	if a.Keys[1].State != sessionkeysvc.KeySuperseded {
 		t.Fatalf("the other new version is %s, want superseded", a.Keys[1].State)
 	}
 }
@@ -507,10 +508,10 @@ func rotationTwoReplicasThatAddAtOnceAgreeOnOneNewest(t *testing.T) {
 func rotationTheFirstVersionSealsAtOnce(t *testing.T) {
 	t.Parallel()
 
-	h := sessiontest.NewRingHarness(t)
+	h := sessionkeytest.NewRingHarness(t)
 
 	st := status(t, h.Ring)
-	if len(st.Keys) != 1 || st.Keys[0].State != session.KeySealing || !st.Keys[0].SealsFrom.Equal(h.Clock.Now()) {
+	if len(st.Keys) != 1 || st.Keys[0].State != sessionkeysvc.KeySealing || !st.Keys[0].SealsFrom.Equal(h.Clock.Now()) {
 		t.Fatalf("keys = %+v, want one version that seals now", st.Keys)
 	}
 
@@ -522,7 +523,7 @@ func rotationTheFirstVersionSealsAtOnce(t *testing.T) {
 func retireSupersededAtTheBoundAndNotBefore(t *testing.T) {
 	t.Parallel()
 
-	h := sessiontest.NewRingHarness(t)
+	h := sessionkeytest.NewRingHarness(t)
 	old := seal(t, h.Ring, h.Clock)
 	oldMAC := pluginMAC(t, h.Ring)
 
@@ -544,7 +545,7 @@ func retireSupersededAtTheBoundAndNotBefore(t *testing.T) {
 	_, err := h.Ring.Sealer().OpenAccess(t.Context(), old, h.Clock.Now())
 	is(t, err, session.ErrCookieExpired)
 
-	_, err = h.Ring.PurposeKeys().VerifyingKey(t.Context(), session.PurposePluginDownloadURL(), oldMAC.id)
+	_, err = h.Ring.PurposeKeys().VerifyingKey(t.Context(), sessionkeysvc.PurposePluginDownloadURL(), oldMAC.id)
 	ok(t, err)
 
 	h.Advance(t, time.Millisecond)
@@ -552,10 +553,10 @@ func retireSupersededAtTheBoundAndNotBefore(t *testing.T) {
 	_, err = h.Ring.Sealer().OpenAccess(t.Context(), old, h.Clock.Now())
 	is(t, err, session.ErrCookieKeyUnknown)
 
-	_, err = h.Ring.PurposeKeys().VerifyingKey(t.Context(), session.PurposePluginDownloadURL(), oldMAC.id)
+	_, err = h.Ring.PurposeKeys().VerifyingKey(t.Context(), sessionkeysvc.PurposePluginDownloadURL(), oldMAC.id)
 	is(t, err, session.ErrPurposeKeyUnknown)
 
-	if !hasCause(h.Store, session.ActionKeyRetired, session.KeyCauseSuperseded) {
+	if !hasCause(h.Store, sessionkeysvc.ActionKeyRetired, sessionkeysvc.KeyCauseSuperseded) {
 		t.Fatalf("entries = %v", causes(h.Store))
 	}
 }
@@ -563,7 +564,7 @@ func retireSupersededAtTheBoundAndNotBefore(t *testing.T) {
 func retireSupersededTheNewestNeverRetires(t *testing.T) {
 	t.Parallel()
 
-	h := sessiontest.NewRingHarness(t)
+	h := sessionkeytest.NewRingHarness(t)
 	*h.Days = session.MaxKeyRotationDays
 	id := h.NewestID(t)
 
@@ -579,7 +580,7 @@ func retireSupersededTheNewestNeverRetires(t *testing.T) {
 func retireSupersededAFailedWriteStillRefusesAndIsRetried(t *testing.T) {
 	t.Parallel()
 
-	h := sessiontest.NewRingHarness(t)
+	h := sessionkeytest.NewRingHarness(t)
 	mac := pluginMAC(t, h.Ring)
 	h.Rotate(t, false)
 	h.Advance(t, session.KeySealDelay)
@@ -592,7 +593,7 @@ func retireSupersededAFailedWriteStillRefusesAndIsRetried(t *testing.T) {
 	h.Clock.Advance(session.KeyReloadInterval)
 	ok(t, h.Ring.Reload(t.Context()))
 
-	_, err := h.Ring.PurposeKeys().VerifyingKey(t.Context(), session.PurposePluginDownloadURL(), mac.id)
+	_, err := h.Ring.PurposeKeys().VerifyingKey(t.Context(), sessionkeysvc.PurposePluginDownloadURL(), mac.id)
 	is(t, err, session.ErrPurposeKeyUnknown)
 
 	if len(h.Store.Raw()) != 2 || !h.Store.Raw()[0].RetiredAt.IsZero() {
@@ -614,11 +615,11 @@ func retireSupersededAFailedWriteStillRefusesAndIsRetried(t *testing.T) {
 func ringStartAVersionThatDoesNotUnwrapStopsTheStart(t *testing.T) {
 	t.Parallel()
 
-	h := sessiontest.NewRingHarness(t)
-	other := sessiontest.NewRingHarness(t)
+	h := sessionkeytest.NewRingHarness(t)
+	other := sessionkeytest.NewRingHarness(t)
 
-	_, err := session.NewRing(t.Context(), config(h.Store, other.Wrapper, h.Clock))
-	is(t, err, session.ErrKeyUnwrap)
+	_, err := sessionkeysvc.NewRing(t.Context(), config(h.Store, other.Wrapper, h.Clock))
+	is(t, err, sessionkeysvc.ErrKeyUnwrap)
 
 	w := h.Store.Raw()[0]
 	if !strings.Contains(err.Error(), w.ID) || !strings.Contains(err.Error(), w.WrapperID) {
@@ -631,24 +632,24 @@ func ringStartAVersionThatDoesNotUnwrapStopsTheStart(t *testing.T) {
 func ringStartACiphertextMovedToAnotherIDDoesNotUnwrap(t *testing.T) {
 	t.Parallel()
 
-	h := sessiontest.NewRingHarness(t)
+	h := sessionkeytest.NewRingHarness(t)
 	h.Rotate(t, false)
 
 	raw := h.Store.Raw()
-	moved := sessiontest.NewMemKeyStore()
+	moved := sessionkeytest.NewMemKeyStore()
 	a, b := raw[0], raw[1]
 	a.Ciphertext, b.Ciphertext = b.Ciphertext, a.Ciphertext
 	moved.Put(a)
 	moved.Put(b)
 
-	_, err := session.NewRing(t.Context(), config(moved, h.Wrapper, h.Clock))
-	is(t, err, session.ErrKeyUnwrap)
+	_, err := sessionkeysvc.NewRing(t.Context(), config(moved, h.Wrapper, h.Clock))
+	is(t, err, sessionkeysvc.ErrKeyUnwrap)
 }
 
 func ringStartUnknownKeyIDsMakeOneReloadEach10Seconds(t *testing.T) {
 	t.Parallel()
 
-	h := sessiontest.NewRingHarness(t)
+	h := sessionkeytest.NewRingHarness(t)
 	before := h.Store.Lists()
 
 	for i := range 100 {
@@ -665,7 +666,7 @@ func ringStartUnknownKeyIDsMakeOneReloadEach10Seconds(t *testing.T) {
 func ringStartAKeyIDOutsideTheFormMakesNoReload(t *testing.T) {
 	t.Parallel()
 
-	h := sessiontest.NewRingHarness(t)
+	h := sessionkeytest.NewRingHarness(t)
 	before := h.Store.Lists()
 
 	for _, id := range []string{"sk-AAAA", "sk-aaaaaaaaaaaaaaaaaaa", "sk-aaaaaaaaaaaaaaaaaaaa'", "xx-aaaaaaaaaaaaaaaaaaaa"} {
@@ -673,7 +674,7 @@ func ringStartAKeyIDOutsideTheFormMakesNoReload(t *testing.T) {
 			base64.RawURLEncoding.EncodeToString(make([]byte, 40)))
 		is(t, err, session.ErrCookieMalformed)
 
-		_, err = h.Ring.PurposeKeys().VerifyingKey(t.Context(), session.PurposePluginDownloadURL(), id)
+		_, err = h.Ring.PurposeKeys().VerifyingKey(t.Context(), sessionkeysvc.PurposePluginDownloadURL(), id)
 		is(t, err, session.ErrInvalid)
 	}
 
@@ -685,7 +686,7 @@ func ringStartAKeyIDOutsideTheFormMakesNoReload(t *testing.T) {
 func ringStartAVersionBeforeItsSealsFromDoesNotSealOrSign(t *testing.T) {
 	t.Parallel()
 
-	h := sessiontest.NewRingHarness(t)
+	h := sessionkeytest.NewRingHarness(t)
 	id := h.Rotate(t, false)
 
 	if keyIDOf(seal(t, h.Ring, h.Clock)) == id || pluginMAC(t, h.Ring).id == id {
@@ -696,21 +697,21 @@ func ringStartAVersionBeforeItsSealsFromDoesNotSealOrSign(t *testing.T) {
 func ringStartEachNilFieldIsInvalid(t *testing.T) {
 	t.Parallel()
 
-	h := sessiontest.NewRingHarness(t)
+	h := sessionkeytest.NewRingHarness(t)
 
-	for name, change := range map[string]func(c *session.RingConfig){
-		"wrapper": func(c *session.RingConfig) { c.Wrapper = nil },
-		"store":   func(c *session.RingConfig) { c.Store = nil },
-		"clock":   func(c *session.RingConfig) { c.Clock = nil },
-		"setting": func(c *session.RingConfig) { c.Setting = nil },
-		"logger":  func(c *session.RingConfig) { c.Logger = nil },
-		"limit":   func(c *session.RingConfig) { c.SealCountLimit = session.KeySealCountRotate + 1 },
+	for name, change := range map[string]func(c *sessionkeysvc.RingConfig){
+		"wrapper": func(c *sessionkeysvc.RingConfig) { c.Wrapper = nil },
+		"store":   func(c *sessionkeysvc.RingConfig) { c.Store = nil },
+		"clock":   func(c *sessionkeysvc.RingConfig) { c.Clock = nil },
+		"setting": func(c *sessionkeysvc.RingConfig) { c.Setting = nil },
+		"logger":  func(c *sessionkeysvc.RingConfig) { c.Logger = nil },
+		"limit":   func(c *sessionkeysvc.RingConfig) { c.SealCountLimit = session.KeySealCountRotate + 1 },
 	} {
-		store := sessiontest.NewMemKeyStore()
+		store := sessionkeytest.NewMemKeyStore()
 		c := config(store, h.Wrapper, h.Clock)
 		change(&c)
 
-		if _, err := session.NewRing(t.Context(), c); !errors.Is(err, session.ErrInvalid) {
+		if _, err := sessionkeysvc.NewRing(t.Context(), c); !errors.Is(err, session.ErrInvalid) {
 			t.Fatalf("%s: NewRing = %v, want %v", name, err, session.ErrInvalid)
 		}
 
@@ -726,11 +727,11 @@ func ringStartEachNilFieldIsInvalid(t *testing.T) {
 func TestRotateReason(t *testing.T) {
 	t.Parallel()
 
-	h := sessiontest.NewRingHarness(t)
+	h := sessionkeytest.NewRingHarness(t)
 
-	for _, reason := range []string{"", "   ", strings.Repeat("r", session.MaxRotationReason+1), "a\u200bb"} {
-		_, err := h.Ring.Rotate(t.Context(), session.RotateRequest{Reason: reason, RetireAll: true},
-			sessiontest.AdminEntry(h.Clock.Now()))
+	for _, reason := range []string{"", "   ", strings.Repeat("r", sessionkeysvc.MaxRotationReason+1), "a\u200bb"} {
+		_, err := h.Ring.Rotate(t.Context(), sessionkeysvc.RotateRequest{Reason: reason, RetireAll: true},
+			sessionkeytest.AdminEntry(h.Clock.Now()))
 		is(t, err, session.ErrInvalid)
 	}
 

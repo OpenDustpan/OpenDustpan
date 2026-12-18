@@ -1,12 +1,12 @@
 package sqlite_test
 
 import (
+	"opendustpan.org/opendustpan/internal/sessionkeysvc/sessionkeytest"
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob/fs"
 	"opendustpan.org/opendustpan/pkg/installation"
-	"opendustpan.org/opendustpan/pkg/session/sessiontest"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
@@ -14,12 +14,12 @@ import (
 func TestSessionKeyConformance(t *testing.T) {
 	t.Parallel()
 
-	sessiontest.RunKeyStore(t, func(t *testing.T) sessiontest.KeyStoreHarness {
+	sessionkeytest.RunKeyStore(t, func(t *testing.T) sessionkeytest.KeyStoreHarness {
 		t.Helper()
 
 		s := open(t)
 
-		return sessiontest.KeyStoreHarness{Store: s, Entries: func(t *testing.T) []audit.Entry {
+		return sessionkeytest.KeyStoreHarness{Store: s, Entries: func(t *testing.T) []audit.Entry {
 			t.Helper()
 
 			l, err := s.List(t.Context(), audit.ServerScope, audit.Page{Size: audit.MaxPageSize, Before: 0})

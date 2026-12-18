@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"opendustpan.org/opendustpan/internal/sessionkeysvc"
 	"time"
 
 	"opendustpan.org/opendustpan/internal/errcode"
@@ -113,7 +114,7 @@ func seconds(d time.Duration) int64 {
 
 // sessionKeysOf maps the status of the ring to the wire. It copies the IDs,
 // the states and the times only: the status holds no key material.
-func sessionKeysOf(st session.RingStatus) sessionKeysResponse {
+func sessionKeysOf(st sessionkeysvc.RingStatus) sessionKeysResponse {
 	out := sessionKeysResponse{
 		Keys: make([]sessionKeyBody, 0, len(st.Keys)),
 		Rotation: sessionKeyRotationBody{
@@ -233,8 +234,8 @@ func (h *Handler) rotateSessionKeys(w http.ResponseWriter, r *http.Request, p id
 }
 
 // rotate decodes the body of r, checks it, and rotates the ring.
-func (h *Handler) rotate(w http.ResponseWriter, r *http.Request, p identity.Principal) (session.RingStatus, error) {
-	var none session.RingStatus
+func (h *Handler) rotate(w http.ResponseWriter, r *http.Request, p identity.Principal) (sessionkeysvc.RingStatus, error) {
+	var none sessionkeysvc.RingStatus
 
 	if err := h.authorizeSessionKeys(r.Context(), p); err != nil {
 		return none, err
@@ -255,7 +256,7 @@ func (h *Handler) rotate(w http.ResponseWriter, r *http.Request, p identity.Prin
 	// Defense in depth: Ring.Rotate refuses the same reason. This check
 	// stays, so that the answer has its own code, and it does not rely on
 	// the ring.
-	if session.ValidRotationReason(req.Reason) != nil {
+	if sessionkeysvc.ValidRotationReason(req.Reason) != nil {
 		return none, errSessionKeyReason
 	}
 
@@ -265,7 +266,7 @@ func (h *Handler) rotate(w http.ResponseWriter, r *http.Request, p identity.Prin
 		}
 	}
 
-	st, err := h.sessionKeys.Rotate(r.Context(), session.RotateRequest{Reason: req.Reason, RetireAll: req.RetireAll},
+	st, err := h.sessionKeys.Rotate(r.Context(), sessionkeysvc.RotateRequest{Reason: req.Reason, RetireAll: req.RetireAll},
 		callerEntry(r, p, identity.ActionServerManageSignIn))
 	if errors.Is(err, session.ErrInvalid) {
 		return none, errSessionKeyReason

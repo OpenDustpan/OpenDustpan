@@ -6,6 +6,8 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"opendustpan.org/opendustpan/internal/sessionkeysvc"
+	"opendustpan.org/opendustpan/internal/sessionkeysvc/sessionkeytest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -388,7 +390,7 @@ func coverageSessionPolicies(tb testing.TB) *session.Policies {
 
 // coverageSessionKeys returns a session key ring over a store in memory, so
 // that the route table mounts the session key routes.
-func coverageSessionKeys(tb testing.TB) *session.Ring {
+func coverageSessionKeys(tb testing.TB) *sessionkeysvc.Ring {
 	tb.Helper()
 
 	t, ok := tb.(*testing.T)
@@ -396,7 +398,7 @@ func coverageSessionKeys(tb testing.TB) *session.Ring {
 		tb.Fatal("the session key ring of the coverage needs a *testing.T")
 	}
 
-	return sessiontest.NewRingHarness(t).Ring
+	return sessionkeytest.NewRingHarness(t).Ring
 }
 
 // sessionKeyAllowEntries returns the session key routes. No CLI reads or

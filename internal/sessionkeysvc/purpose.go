@@ -1,4 +1,4 @@
-package session
+package sessionkeysvc
 
 import (
 	"context"
@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"log/slog"
+	"opendustpan.org/opendustpan/pkg/session"
 	"regexp"
 	"time"
 )
@@ -50,14 +51,14 @@ func Purposes() []Purpose {
 // outside the form of a purpose label.
 func validPurpose(p Purpose) error {
 	if p.label == "" {
-		return fmt.Errorf("%w: no purpose", ErrInvalid)
+		return fmt.Errorf("%w: no purpose", session.ErrInvalid)
 	}
 
 	// Defense in depth: only this package declares a Purpose, and a test
 	// checks each label. This check stays so that a label that a later edit
 	// gets wrong cannot derive a key.
 	if !purposeLabelForm.MatchString(p.label) {
-		return fmt.Errorf("%w: a purpose label outside its form", ErrInvalid)
+		return fmt.Errorf("%w: a purpose label outside its form", session.ErrInvalid)
 	}
 
 	return nil
@@ -78,7 +79,7 @@ func derivePurposeKey(p Purpose, id string, version []byte) (PurposeKey, error) 
 	key, err := hkdf.Key(sha256.New, version, nil, p.label, purposeKeyLength)
 	if err != nil {
 		return PurposeKey{purpose: Purpose{label: ""}, keyID: "", key: nil},
-			fmt.Errorf("derive the purpose key %s of %s: %w", p.label, id, ErrInvalid)
+			fmt.Errorf("derive the purpose key %s of %s: %w", p.label, id, session.ErrInvalid)
 	}
 
 	return PurposeKey{purpose: p, keyID: id, key: key}, nil
@@ -114,11 +115,11 @@ func (k PurposeKey) Verify(payload, mac []byte) error {
 	// check stays so that a short MAC never reaches the comparison, and the
 	// zero key never verifies.
 	if len(mac) != purposeKeyLength || len(k.key) != purposeKeyLength {
-		return ErrPurposeMAC
+		return session.ErrPurposeMAC
 	}
 
 	if !hmac.Equal(k.MAC(payload), mac) {
-		return ErrPurposeMAC
+		return session.ErrPurposeMAC
 	}
 
 	return nil

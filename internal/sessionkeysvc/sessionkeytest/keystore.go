@@ -1,10 +1,11 @@
-package sessiontest
+package sessionkeytest
 
 import (
 	"bytes"
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"opendustpan.org/opendustpan/internal/sessionkeysvc"
 	"slices"
 	"strconv"
 	"sync"
@@ -57,7 +58,7 @@ func keyEntry(action, id string) audit.Entry {
 
 // badEntry returns an entry that fails validation: it has no subject.
 func badEntry() audit.Entry {
-	e := keyEntry(session.ActionKeyAdded, unknownID)
+	e := keyEntry(sessionkeysvc.ActionKeyAdded, unknownID)
 	e.Subject = ""
 
 	return e
@@ -66,7 +67,7 @@ func badEntry() audit.Entry {
 // add stores k with a good entry, and fails t on an error.
 func add(t *testing.T, s session.KeyStore, k session.WrappedKey) {
 	t.Helper()
-	wantOK(t, s.AddKey(t.Context(), k, keyEntry(session.ActionKeyAdded, k.ID)))
+	wantOK(t, s.AddKey(t.Context(), k, keyEntry(sessionkeysvc.ActionKeyAdded, k.ID)))
 }
 
 // list returns the versions of s.
@@ -178,7 +179,7 @@ func keyStoreAddWithSealsFromBeforeTheCreationIsInvalid(t *testing.T, h KeyStore
 
 	k := wrapped(keyStoreStart())
 	k.SealsFrom = k.CreatedAt.Add(-time.Millisecond)
-	wantIs(t, h.Store.AddKey(t.Context(), k, keyEntry(session.ActionKeyAdded, k.ID)), session.ErrInvalid)
+	wantIs(t, h.Store.AddKey(t.Context(), k, keyEntry(sessionkeysvc.ActionKeyAdded, k.ID)), session.ErrInvalid)
 }
 
 func keyStoreAddOfATakenIDIsAlreadyExists(t *testing.T, h KeyStoreHarness) {
@@ -186,7 +187,7 @@ func keyStoreAddOfATakenIDIsAlreadyExists(t *testing.T, h KeyStoreHarness) {
 
 	k := wrapped(keyStoreStart())
 	add(t, h.Store, k)
-	wantIs(t, h.Store.AddKey(t.Context(), k, keyEntry(session.ActionKeyAdded, k.ID)), session.ErrAlreadyExists)
+	wantIs(t, h.Store.AddKey(t.Context(), k, keyEntry(sessionkeysvc.ActionKeyAdded, k.ID)), session.ErrAlreadyExists)
 }
 
 func keyStoreAddOfAnInvalidKeyIsInvalid(t *testing.T, h KeyStoreHarness) {
@@ -202,7 +203,7 @@ func keyStoreAddOfAnInvalidKeyIsInvalid(t *testing.T, h KeyStoreHarness) {
 		k := wrapped(keyStoreStart())
 		change(&k)
 
-		if err := h.Store.AddKey(t.Context(), k, keyEntry(session.ActionKeyAdded, k.ID)); !errors.Is(err,
+		if err := h.Store.AddKey(t.Context(), k, keyEntry(sessionkeysvc.ActionKeyAdded, k.ID)); !errors.Is(err,
 			session.ErrInvalid) {
 			t.Fatalf("%s: AddKey = %v, want %v", name, err, session.ErrInvalid)
 		}
@@ -221,7 +222,7 @@ func keyStoreAddOfAnIDOutsideThePatternIsInvalid(t *testing.T, h KeyStoreHarness
 		k.ID = id
 		wantIs(
 			t,
-			h.Store.AddKey(t.Context(), k, keyEntry(session.ActionKeyAdded, unknownID)),
+			h.Store.AddKey(t.Context(), k, keyEntry(sessionkeysvc.ActionKeyAdded, unknownID)),
 			session.ErrInvalid,
 		)
 	}
@@ -232,10 +233,10 @@ func keyStoreAnIDWithQuotesAndSemicolonsIsInvalid(t *testing.T, h KeyStoreHarnes
 
 	k := wrapped(keyStoreStart())
 	k.ID = "sk-a';drop table x;--aa"
-	wantIs(t, h.Store.AddKey(t.Context(), k, keyEntry(session.ActionKeyAdded, unknownID)), session.ErrInvalid)
+	wantIs(t, h.Store.AddKey(t.Context(), k, keyEntry(sessionkeysvc.ActionKeyAdded, unknownID)), session.ErrInvalid)
 
 	wantIs(t, h.Store.RetireKeys(t.Context(), []string{k.ID}, keyStoreStart(),
-		keyEntry(session.ActionKeyRetired, unknownID)), session.ErrInvalid)
+		keyEntry(sessionkeysvc.ActionKeyRetired, unknownID)), session.ErrInvalid)
 
 	if len(list(t, h.Store)) != 0 {
 		t.Fatal("a key with a hostile ID was stored")
@@ -259,8 +260,8 @@ func keyStoreAddAppendsTheEntryInTheSameTransaction(t *testing.T, h KeyStoreHarn
 	k := wrapped(keyStoreStart())
 	add(t, h.Store, k)
 
-	if !hasEntry(h.Entries(t), session.ActionKeyAdded, "session-key:"+k.ID) {
-		t.Fatalf("no entry %s of %s", session.ActionKeyAdded, k.ID)
+	if !hasEntry(h.Entries(t), sessionkeysvc.ActionKeyAdded, "session-key:"+k.ID) {
+		t.Fatalf("no entry %s of %s", sessionkeysvc.ActionKeyAdded, k.ID)
 	}
 }
 
@@ -271,13 +272,13 @@ func keyStoreListOmitsRetiredKeys(t *testing.T, h KeyStoreHarness) {
 	add(t, h.Store, a)
 	add(t, h.Store, b)
 	wantOK(t, h.Store.RetireKeys(t.Context(), []string{a.ID}, keyStoreStart().Add(2*time.Hour),
-		keyEntry(session.ActionKeyRetired, a.ID)))
+		keyEntry(sessionkeysvc.ActionKeyRetired, a.ID)))
 
 	if got := ids(list(t, h.Store)); !slices.Equal(got, []string{b.ID}) {
 		t.Fatalf("ListKeys = %v, want %v", got, []string{b.ID})
 	}
 
-	if !hasEntry(h.Entries(t), session.ActionKeyRetired, "session-key:"+a.ID) {
+	if !hasEntry(h.Entries(t), sessionkeysvc.ActionKeyRetired, "session-key:"+a.ID) {
 		t.Fatal("the retire wrote no entry")
 	}
 }
@@ -287,7 +288,7 @@ func keyStoreRetireOfAnUnknownKeyIsNotFound(t *testing.T, h KeyStoreHarness) {
 
 	add(t, h.Store, wrapped(keyStoreStart()))
 	wantIs(t, h.Store.RetireKeys(t.Context(), []string{unknownID}, keyStoreStart(),
-		keyEntry(session.ActionKeyRetired, unknownID)), session.ErrKeyNotFound)
+		keyEntry(sessionkeysvc.ActionKeyRetired, unknownID)), session.ErrKeyNotFound)
 }
 
 func keyStoreRetireOfARetiredKeyIsRetired(t *testing.T, h KeyStoreHarness) {
@@ -297,7 +298,7 @@ func keyStoreRetireOfARetiredKeyIsRetired(t *testing.T, h KeyStoreHarness) {
 	add(t, h.Store, a)
 	add(t, h.Store, b)
 
-	e := keyEntry(session.ActionKeyRetired, a.ID)
+	e := keyEntry(sessionkeysvc.ActionKeyRetired, a.ID)
 	wantOK(t, h.Store.RetireKeys(t.Context(), []string{a.ID}, keyStoreStart(), e))
 	wantIs(t, h.Store.RetireKeys(t.Context(), []string{a.ID}, keyStoreStart(), e), session.ErrKeyRetired)
 }
@@ -309,7 +310,7 @@ func keyStoreRetireOfTheNewestKeyIsInvalid(t *testing.T, h KeyStoreHarness) {
 	add(t, h.Store, a)
 	add(t, h.Store, b)
 	wantIs(t, h.Store.RetireKeys(t.Context(), []string{b.ID}, keyStoreStart(),
-		keyEntry(session.ActionKeyRetired, b.ID)), session.ErrInvalid)
+		keyEntry(sessionkeysvc.ActionKeyRetired, b.ID)), session.ErrInvalid)
 }
 
 func keyStoreRetireWithOneBadIDChangesNothing(t *testing.T, h KeyStoreHarness) {
@@ -326,7 +327,7 @@ func keyStoreRetireWithOneBadIDChangesNothing(t *testing.T, h KeyStoreHarness) {
 	add(t, h.Store, b)
 	add(t, h.Store, c)
 	wantIs(t, h.Store.RetireKeys(t.Context(), []string{a.ID, unknownID}, keyStoreStart(),
-		keyEntry(session.ActionKeyRetired, a.ID)), session.ErrKeyNotFound)
+		keyEntry(sessionkeysvc.ActionKeyRetired, a.ID)), session.ErrKeyNotFound)
 
 	if got := len(list(t, h.Store)); got != 3 {
 		t.Fatalf("ListKeys has %d keys after a failed retire, want 3", got)
@@ -357,7 +358,7 @@ func keyStoreRetireThenAddKeepsTheRetiredVersionOutOfList(t *testing.T, h KeySto
 	add(t, h.Store, a)
 	add(t, h.Store, b)
 	wantOK(t, h.Store.RetireKeys(t.Context(), []string{a.ID}, keyStoreStart().Add(2*time.Hour),
-		keyEntry(session.ActionKeyRetired, a.ID)))
+		keyEntry(sessionkeysvc.ActionKeyRetired, a.ID)))
 
 	c := wrapped(keyStoreStart().Add(3 * time.Hour))
 	add(t, h.Store, c)
@@ -382,7 +383,7 @@ func keyStoreConcurrentAddsKeepOneNewest(t *testing.T, h KeyStoreHarness) {
 	for i := range 8 {
 		wg.Go(func() {
 			k := wrapped(keyStoreStart().Add(time.Duration(i%3) * time.Minute))
-			errs <- h.Store.AddKey(t.Context(), k, keyEntry(session.ActionKeyAdded, k.ID))
+			errs <- h.Store.AddKey(t.Context(), k, keyEntry(sessionkeysvc.ActionKeyAdded, k.ID))
 		})
 	}
 
