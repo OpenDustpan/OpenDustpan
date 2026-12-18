@@ -19,7 +19,10 @@ func TestNotificationConformance(t *testing.T) {
 		s := open(t)
 		st := s.Notifications()
 
-		return notifytest.Harness{Outbox: st, Subscriptions: st, Deliveries: st, Domain: sinkDomain{s: s}}
+		return notifytest.Harness{
+			Outbox: st, Subscriptions: st, Deliveries: st, Domain: sinkDomain{s: s},
+			Objects: nil, Units: nil,
+		}
 	})
 }
 
@@ -53,7 +56,10 @@ func TestWiredSinkStoreConformance(t *testing.T) {
 			t.Fatal("the wired sink store is not a notify.Subscriptions")
 		}
 
-		return notifytest.Harness{Outbox: st, Subscriptions: wired, Deliveries: st, Domain: sinkDomain{s: s}}
+		return notifytest.Harness{
+			Outbox: st, Subscriptions: wired, Deliveries: st, Domain: sinkDomain{s: s},
+			Objects: nil, Units: nil,
+		}
 	})
 }
 
@@ -129,26 +135,14 @@ func (s *revocationStore) SeedExpiryNotice(t *testing.T, n notify.Notification) 
 func TestNotificationFilterObjectsConformance(t *testing.T) {
 	t.Parallel()
 
-	notifytest.RunFilterObjects(t, func(t *testing.T) notifytest.FilterObjectsHarness {
+	notifytest.RunFilterObjects(t, func(t *testing.T) notifytest.Harness {
 		t.Helper()
 
 		s := open(t)
+		st := s.Notifications()
 
-		return notifytest.FilterObjectsHarness{
-			Objects: s.Notifications(),
-			Units:   s,
-			Namespace: func(t *testing.T, name namespace.Name) namespace.Namespace {
-				t.Helper()
-
-				ensureNamespace(t, s, name)
-
-				ns, err := s.GetNamespace(t.Context(), name)
-				if err != nil {
-					t.Fatalf("read namespace %s: %v", name, err)
-				}
-
-				return ns
-			},
+		return notifytest.Harness{
+			Outbox: st, Subscriptions: st, Deliveries: st, Domain: sinkDomain{s: s}, Objects: st, Units: s,
 		}
 	})
 }

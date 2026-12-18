@@ -1434,6 +1434,9 @@ const pkg/notify.DeliveryDone pkg/notify.DeliveryState = "delivered"
 const pkg/notify.DeliveryIDPrefix untyped string = "dlv-"
 const pkg/notify.DeliveryPending pkg/notify.DeliveryState = "pending"
 const pkg/notify.DeliverySkipped pkg/notify.DeliveryState = "skipped"
+const pkg/notify.EntryCollection pkg/notify.EntryKind = "collection"
+const pkg/notify.EntrySettings pkg/notify.EntryKind = "settings"
+const pkg/notify.EntryUnit pkg/notify.EntryKind = "unit"
 const pkg/notify.FirstRetry time.Duration = 30000000000
 const pkg/notify.FreezeEnded pkg/notify.Type = "freeze.ended"
 const pkg/notify.FreezeStarted pkg/notify.Type = "freeze.started"
@@ -1466,6 +1469,8 @@ const pkg/notify.MaxAddressLen untyped int = 254
 const pkg/notify.MaxAttempts untyped int = 15
 const pkg/notify.MaxAttributeLen untyped int = 200
 const pkg/notify.MaxAttributes untyped int = 20
+const pkg/notify.MaxEntryIDLen untyped int = 64
+const pkg/notify.MaxEntryReferenceLen untyped int = 512
 const pkg/notify.MaxFilterEntries untyped int = 50
 const pkg/notify.MaxLinkTitleLen untyped int = 200
 const pkg/notify.MaxLinkURLLen untyped int = 2048
@@ -1502,6 +1507,8 @@ const pkg/notify.SubscriptionStateActive pkg/notify.SubscriptionState = "active"
 const pkg/notify.SubscriptionStateSuspended pkg/notify.SubscriptionState = "suspended"
 const pkg/notify.SubscriptionSuspended pkg/notify.Type = "subscription.suspended"
 const pkg/notify.SuspendAfter time.Duration = 86400000000000
+const pkg/notify.ToolOpenTofu untyped string = "opentofu"
+const pkg/notify.ToolPulumi untyped string = "pulumi"
 const pkg/notify/chat.DefaultProduct untyped string = "OpenDustpan"
 const pkg/notify/chat.Matrix pkg/notify/chat.Platform = "matrix"
 const pkg/notify/chat.Mattermost pkg/notify/chat.Platform = "mattermost"
@@ -3660,10 +3667,17 @@ func (pkg/notify.Attempt).Validate() error
 func (pkg/notify.ClaimRequest).Validate() error
 func (pkg/notify.Delivery).Validate() error
 func (pkg/notify.Denial).Entry() pkg/audit.Entry
-func (pkg/notify.Filter).Match(n pkg/notify.Notification) bool
+func (pkg/notify.Filter).Match(n pkg/notify.Notification, u pkg/notify.FilterUnit) bool
+func (pkg/notify.Filter).NeedsUnit() bool
 func (pkg/notify.Filter).Validate() error
 func (pkg/notify.Notification).Fit() pkg/notify.Notification
 func (pkg/notify.Notification).Validate() error
+func (pkg/notify.ObjectEntry).AsMissing() pkg/notify.ObjectEntry
+func (pkg/notify.ObjectEntry).ID() string
+func (pkg/notify.ObjectEntry).Kind() pkg/notify.EntryKind
+func (pkg/notify.ObjectEntry).Missing() bool
+func (pkg/notify.ObjectEntry).Reference() string
+func (pkg/notify.ObjectEntry).WithReference(ref string) (pkg/notify.ObjectEntry, error)
 func (pkg/notify.Scope).ID() pkg/namespace.ID
 func (pkg/notify.Scope).IsServer() bool
 func (pkg/notify.Scope).IsZero() bool
@@ -4195,6 +4209,7 @@ func pkg/dustpan.WithDrainPeriod(period time.Duration) pkg/dustpan.Option
 func pkg/dustpan.WithDriftStore(st pkg/drift.Store) pkg/dustpan.Option
 func pkg/dustpan.WithDurableStore(s pkg/dustpan.DurableStore) pkg/dustpan.Option
 func pkg/dustpan.WithEventStore(s pkg/stack.EventStore) pkg/dustpan.Option
+func pkg/dustpan.WithFilterObjects(objects pkg/notify.FilterObjects) pkg/dustpan.Option
 func pkg/dustpan.WithGitHostAllowedRanges(ranges ...net/netip.Prefix) pkg/dustpan.Option
 func pkg/dustpan.WithGitHostCheckLimits(limits pkg/forge.CheckLimits) pkg/dustpan.Option
 func pkg/dustpan.WithGitHostLoopbackForTests() pkg/dustpan.Option
@@ -4727,7 +4742,9 @@ func pkg/notify.BeforeAttempt(ctx context.Context, d pkg/notify.Delivery, sub pk
 func pkg/notify.ChatHost(raw string) (string, error)
 func pkg/notify.ChatPlatforms() []string
 func pkg/notify.Class(err error) string
+func pkg/notify.FilterTools() []string
 func pkg/notify.NewNamespaceScope(id pkg/namespace.ID, name pkg/namespace.Name) pkg/notify.Scope
+func pkg/notify.NewObjectEntry(kind pkg/notify.EntryKind, id string) (pkg/notify.ObjectEntry, error)
 func pkg/notify.NotificationsObject(scope pkg/notify.Scope) string
 func pkg/notify.ParseRetryAfter(h string, now time.Time) (time.Duration, bool)
 func pkg/notify.Quiet(s pkg/notify.Severity, now time.Time, next func(time.Time) (time.Time, error)) (time.Time, error)
@@ -4736,7 +4753,7 @@ func pkg/notify.RedeliverableAt(d pkg/notify.Delivery) (time.Time, bool)
 func pkg/notify.RedeliveriesRemaining(d pkg/notify.Delivery) int
 func pkg/notify.RetryAt(n int, at time.Time, err error) (time.Time, bool)
 func pkg/notify.RetryWait(n int) time.Duration
-func pkg/notify.Route(ctx context.Context, n pkg/notify.Notification, subs []pkg/notify.Subscription, r pkg/notify.Reader, deny pkg/notify.DenialWriter) ([]pkg/notify.Subscription, error)
+func pkg/notify.Route(ctx context.Context, n pkg/notify.Notification, subs []pkg/notify.Subscription, r pkg/notify.Reader, deny pkg/notify.DenialWriter, objects pkg/notify.FilterObjects) ([]pkg/notify.Subscription, error)
 func pkg/notify.ScopeActions(n pkg/notify.Notification) []string
 func pkg/notify.SendsFor(sub pkg/notify.Subscription, d pkg/notify.Delivery) bool
 func pkg/notify.ServerScope() pkg/notify.Scope
@@ -4748,7 +4765,9 @@ func pkg/notify.StoredSecret(scope pkg/namespace.Name, sink string, ref string, 
 func pkg/notify.SubscriptionFailingNotice(sub pkg/notify.Subscription, version int64, e pkg/audit.Entry) pkg/notify.Notification
 func pkg/notify.Types() []pkg/notify.Type
 func pkg/notify.ValidAccessToken(token []byte) bool
+func pkg/notify.ValidCollectionID(id string) bool
 func pkg/notify.ValidDeliveryID(id string) bool
+func pkg/notify.ValidUnitID(id string) bool
 func pkg/notify.Verify(secrets [][]byte, h pkg/notify.Headers, body []byte, now time.Time) error
 func pkg/notify.WebhookHost(raw string) (string, error)
 func pkg/notify/chat.NewSender(p pkg/tlspolicy.Policy, renderers []pkg/notify/chat.Renderer, opts ...pkg/notify/chat.Option) *pkg/notify/chat.Sender
@@ -4768,6 +4787,7 @@ func pkg/notify/notifytest.LegacyWebhookURL() string
 func pkg/notify/notifytest.Run(t *testing.T, newHarness pkg/notify/notifytest.Factory)
 func pkg/notify/notifytest.RunContacts(t *testing.T, newHarness pkg/notify/notifytest.ContactsFactory)
 func pkg/notify/notifytest.RunFetcher(t *testing.T, newHarness func(*testing.T) pkg/notify/notifytest.FetcherHarness)
+func pkg/notify/notifytest.RunFilterObjects(t *testing.T, newHarness pkg/notify/notifytest.Factory)
 func pkg/notify/notifytest.RunSender(t *testing.T, newHarness pkg/notify/notifytest.SenderFactory)
 func pkg/notify/notifytest.RunSinks(t *testing.T, newHarness pkg/notify/notifytest.SinkFactory)
 func pkg/notify/notifytest.Sealer() pkg/notify.SinkSealer
@@ -6577,14 +6597,18 @@ type pkg/notify.DeliveryState string
 type pkg/notify.Denial struct{At time.Time; Scope pkg/notify.Scope; Actor string; Action string; Object string; ObjectID string; Reason string}
 type pkg/notify.DenialWriter func(ctx context.Context, e pkg/audit.Entry) error
 type pkg/notify.Destination struct{URL string; Keys [][]byte; AuthSecret []byte}
+type pkg/notify.EntryKind string
 type pkg/notify.Fetcher interface{Notification(ctx context.Context, scope pkg/notify.Scope, id string) (pkg/notify.Notification, error)}
-type pkg/notify.Filter struct{Types []string; Objects []string; MinSeverity pkg/notify.Severity}
+type pkg/notify.Filter struct{Types []string; Objects []pkg/notify.ObjectEntry; Tools []string; MinSeverity pkg/notify.Severity}
+type pkg/notify.FilterObjects interface{FilterReference(ctx context.Context, scope pkg/notify.Scope, e pkg/notify.ObjectEntry) (string, error); FilterUnit(ctx context.Context, scope pkg/notify.Scope, id string) (pkg/notify.FilterUnit, error)}
+type pkg/notify.FilterUnit struct{ID string; Tool string; Reference string; CollectionID string}
 type pkg/notify.Headers struct{NotificationID string; Timestamp string; Signature string}
 type pkg/notify.InstallationSealer interface{Open(ctx context.Context, id string, ciphertext []byte) ([]byte, error); Seal(ctx context.Context, id string, plaintext []byte) ([]byte, error)}
 type pkg/notify.Link struct{Title string; URL string; Kind pkg/notify.LinkKind}
 type pkg/notify.LinkKind string
 type pkg/notify.Message struct{Notification pkg/notify.Notification; Sink pkg/notify.Sink; Secrets [][]byte; To string; Actions []pkg/notify.ActionLink}
 type pkg/notify.Notification struct{ID string; Type pkg/notify.Type; Scope pkg/notify.Scope; Object string; ObjectID string; Subject string; Agent string; Severity pkg/notify.Severity; Summary string; Links []pkg/notify.Link; Attributes map[string]string; Recipients []pkg/notify.Recipient; DedupeKey string; At time.Time; Sequence int64}
+type pkg/notify.ObjectEntry struct{}
 type pkg/notify.Outbox interface{After(ctx context.Context, scope pkg/notify.Scope, seq int64, limit int) ([]pkg/notify.Notification, error); Append(ctx context.Context, fence pkg/namespace.Fence, ns []pkg/notify.Notification) error; Cursor(ctx context.Context, name string, scope pkg/notify.Scope) (int64, error); MoveCursor(ctx context.Context, fence pkg/namespace.Fence, m pkg/notify.CursorMove) error; Scopes(ctx context.Context, name string) ([]pkg/notify.Scope, error)}
 type pkg/notify.Reader interface{CanRead(ctx context.Context, id string, n pkg/notify.Notification) (bool, error)}
 type pkg/notify.Recipient struct{Principal string; Group string; Admins bool}
@@ -6623,7 +6647,7 @@ type pkg/notify/notifytest.ContactsHarness struct{Contacts pkg/notify.Contacts; 
 type pkg/notify/notifytest.Domain interface{AuditEntries(ctx context.Context, scope pkg/namespace.Name) ([]pkg/audit.Entry, error); BumpFence(ctx context.Context, fence pkg/namespace.Fence) (pkg/namespace.Fence, error); CreateNamespace(ctx context.Context, name pkg/namespace.Name) (pkg/namespace.Fence, error); RemakeNamespace(ctx context.Context, name pkg/namespace.Name) (pkg/namespace.Namespace, error)}
 type pkg/notify/notifytest.Factory func(t *testing.T) pkg/notify/notifytest.Harness
 type pkg/notify/notifytest.FetcherHarness struct{Outbox pkg/notify.Outbox; Fetcher pkg/notify.Fetcher; Domain pkg/notify/notifytest.Domain}
-type pkg/notify/notifytest.Harness struct{Outbox pkg/notify.Outbox; Subscriptions pkg/notify.Subscriptions; Deliveries pkg/notify.Deliveries; Domain pkg/notify/notifytest.Domain}
+type pkg/notify/notifytest.Harness struct{Outbox pkg/notify.Outbox; Subscriptions pkg/notify.Subscriptions; Deliveries pkg/notify.Deliveries; Domain pkg/notify/notifytest.Domain; Objects pkg/notify.FilterObjects; Units pkg/notify/notifytest.filterUnitStore}
 type pkg/notify/notifytest.LegacyShape struct{ID string; Target string; Want string}
 type pkg/notify/notifytest.People interface{AddGroup(ctx context.Context, name string, ids []string) error; AddPerson(ctx context.Context, id string, cs []pkg/notify.Contact) error; Disable(ctx context.Context, id string) error; Grant(ctx context.Context, id string, action string, scope pkg/namespace.Name) error}
 type pkg/notify/notifytest.SenderFactory func(t *testing.T) pkg/notify/notifytest.SenderHarness

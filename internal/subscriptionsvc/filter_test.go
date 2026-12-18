@@ -50,12 +50,21 @@ func (f fakeObjects) FilterUnit(_ context.Context, scope notify.Scope, id string
 	return u, nil
 }
 
-func (f fakeObjects) FilterCollection(_ context.Context, scope notify.Scope, id string) (string, error) {
-	if id != acmeCol || scope.ID() != "ns-acme" || f.gone {
-		return "", notify.ErrNotFound
-	}
+func (f fakeObjects) FilterReference(ctx context.Context, scope notify.Scope, e notify.ObjectEntry) (string, error) {
+	switch e.Kind() {
+	case notify.EntryUnit:
+		u, err := f.FilterUnit(ctx, scope, e.ID())
 
-	return "acme/core", nil
+		return u.Reference, err
+	case notify.EntryCollection:
+		if e.ID() != acmeCol || scope.ID() != "ns-acme" || f.gone {
+			return "", notify.ErrNotFound
+		}
+
+		return "acme/core", nil
+	default:
+		return "", nil
+	}
 }
 
 // recordingSubs is a notify.Subscriptions that holds one sink and keeps each

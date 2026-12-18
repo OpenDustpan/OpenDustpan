@@ -29,12 +29,16 @@ import (
 	"opendustpan.org/opendustpan/pkg/notify"
 )
 
-// Harness is one fresh, empty database for one case.
+// Harness is one fresh, empty database for one case. Objects and Units are
+// for RunFilterObjects only: Run does not read them, and they can be nil.
+// Units makes the units and the collections in the database of Objects.
 type Harness struct {
 	Outbox        notify.Outbox
 	Subscriptions notify.Subscriptions
 	Deliveries    notify.Deliveries
 	Domain        Domain
+	Objects       notify.FilterObjects
+	Units         filterUnitStore
 }
 
 // Domain makes the rows that notifications need and that other ports own,

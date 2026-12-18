@@ -18,10 +18,10 @@ import (
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
-// FilterUnitStore is the part of a SQL store that makes, renames and deletes
-// the units and the collections that the suite reads through
+// filterUnitStore is the part of a SQL store that makes, renames and deletes
+// the units and the collections that RunFilterObjects reads through
 // notify.FilterObjects.
-type FilterUnitStore interface {
+type filterUnitStore interface {
 	CreateWorkspace(ctx context.Context, w workspace.Workspace, fence namespace.Fence) error
 	DeleteWorkspace(ctx context.Context, ref workspace.Ref, fence namespace.Fence, d inventory.Deletion) error
 	CreateStack(ctx context.Context, st stack.Stack, fence namespace.Fence) error
@@ -31,30 +31,16 @@ type FilterUnitStore interface {
 	SetUnitCollection(ctx context.Context, m collection.Move, fence namespace.Fence, e audit.Entry) error
 }
 
-// FilterObjectsHarness is one fresh, empty database for one case of
-// RunFilterObjects.
-type FilterObjectsHarness struct {
-	// Objects is the adapter under test.
-	Objects notify.FilterObjects
-	// Units makes the units and the collections, in the same database.
-	Units FilterUnitStore
-	// Namespace makes the namespace name when it does not exist, and
-	// returns it with its stable ID.
-	Namespace func(t *testing.T, name namespace.Name) namespace.Namespace
-}
-
-// FilterObjectsFactory returns a fresh harness for one case.
-type FilterObjectsFactory func(t *testing.T) FilterObjectsHarness
-
-// RunFilterObjects executes the conformance suite of notify.FilterObjects.
-// Each case sends the port an ID that must not reach an entity of the scope,
-// as if every other layer had failed.
-func RunFilterObjects(t *testing.T, newHarness FilterObjectsFactory) {
+// RunFilterObjects executes the conformance suite of notify.FilterObjects. It
+// reads h.Objects, makes units and collections through h.Units and makes
+// namespaces through h.Domain. Each case sends the port an ID that must not
+// reach an entity of the scope, as if every other layer had failed.
+func RunFilterObjects(t *testing.T, newHarness Factory) {
 	t.Helper()
 
 	cases := []struct {
 		name string
-		run  func(t *testing.T, h FilterObjectsHarness)
+		run  func(t *testing.T, h Harness)
 	}{
 		{"a unit answers its ID, its tool and its reference", testFilterUnit},
 		{"a unit answers the ID of its collection", testFilterUnitCollection},
@@ -78,12 +64,26 @@ func RunFilterObjects(t *testing.T, newHarness FilterObjectsFactory) {
 // filterAt is the time of each row that the suite makes.
 var filterAt = time.UnixMilli(1_700_000_000_000).UTC()
 
-func filterScope(t *testing.T, h FilterObjectsHarness, name namespace.Name) (notify.Scope, namespace.Fence) {
+func filterScope(t *testing.T, h Harness, name namespace.Name) (notify.Scope, namespace.Fence) {
 	t.Helper()
 
-	ns := h.Namespace(t, name)
+	fence, err := h.Domain.CreateNamespace(t.Context(), name)
+	if err != nil {
+		t.Fatalf("make namespace %s: %v", name, err)
+	}
 
-	return notify.NewNamespaceScope(ns.ID, ns.Name), ns.Fence()
+	return scopeFor(name), fence
+}
+
+func collectionEntry(t *testing.T, id string) notify.ObjectEntry {
+	t.Helper()
+
+	e, err := notify.NewObjectEntry(notify.EntryCollection, id)
+	if err != nil {
+		t.Fatalf("collection entry %s: %v", id, err)
+	}
+
+	return e
 }
 
 func filterEntry(ns namespace.Name, object string) audit.Entry {
@@ -95,7 +95,7 @@ func filterEntry(ns namespace.Name, object string) audit.Entry {
 	return e
 }
 
-func makeFilterWorkspace(t *testing.T, h FilterObjectsHarness, fence namespace.Fence, name string) string {
+func makeFilterWorkspace(t *testing.T, h Harness, fence namespace.Fence, name string) string {
 	t.Helper()
 
 	wn, err := workspace.ParseName(name)
@@ -119,7 +119,7 @@ func makeFilterWorkspace(t *testing.T, h FilterObjectsHarness, fence namespace.F
 	return w.ID.String()
 }
 
-func deleteFilterWorkspace(t *testing.T, h FilterObjectsHarness, fence namespace.Fence, name string) {
+func deleteFilterWorkspace(t *testing.T, h Harness, fence namespace.Fence, name string) {
 	t.Helper()
 
 	d := inventory.Deletion{PurgeAfter: filterAt.Add(time.Hour), Entry: filterEntry(fence.Namespace, name)}
@@ -130,7 +130,7 @@ func deleteFilterWorkspace(t *testing.T, h FilterObjectsHarness, fence namespace
 	}
 }
 
-func makeFilterStack(t *testing.T, h FilterObjectsHarness, fence namespace.Fence, project, name string) string {
+func makeFilterStack(t *testing.T, h Harness, fence namespace.Fence, project, name string) string {
 	t.Helper()
 
 	ref, err := stack.ParseRef(fence.Namespace.String(), project, name)
@@ -150,7 +150,7 @@ func makeFilterStack(t *testing.T, h FilterObjectsHarness, fence namespace.Fence
 	return st.ID.String()
 }
 
-func makeFilterCollection(t *testing.T, h FilterObjectsHarness, fence namespace.Fence, name string) collection.Ref {
+func makeFilterCollection(t *testing.T, h Harness, fence namespace.Fence, name string) collection.Ref {
 	t.Helper()
 
 	ref := collection.Ref{Namespace: fence.Namespace, Name: collection.Name(name)}
@@ -164,7 +164,7 @@ func makeFilterCollection(t *testing.T, h FilterObjectsHarness, fence namespace.
 }
 
 func moveFilterUnit(
-	t *testing.T, h FilterObjectsHarness, fence namespace.Fence, unit collection.UnitRef, to collection.Ref, toID string,
+	t *testing.T, h Harness, fence namespace.Fence, unit collection.UnitRef, to collection.Ref, toID string,
 ) {
 	t.Helper()
 
@@ -182,7 +182,7 @@ func wantFilterNotFound(t *testing.T, what string, err error) {
 	}
 }
 
-func testFilterUnit(t *testing.T, h FilterObjectsHarness) {
+func testFilterUnit(t *testing.T, h Harness) {
 	scope, fence := filterScope(t, h, shop)
 	ws := makeFilterWorkspace(t, h, fence, "network")
 	st := makeFilterStack(t, h, fence, "web", "prod")
@@ -205,7 +205,7 @@ func testFilterUnit(t *testing.T, h FilterObjectsHarness) {
 	}
 }
 
-func testFilterUnitCollection(t *testing.T, h FilterObjectsHarness) {
+func testFilterUnitCollection(t *testing.T, h Harness) {
 	scope, fence := filterScope(t, h, shop)
 	ws := makeFilterWorkspace(t, h, fence, "network")
 	colID := ident.NewID("col-")
@@ -232,7 +232,7 @@ func testFilterUnitCollection(t *testing.T, h FilterObjectsHarness) {
 	}
 }
 
-func testFilterUnitRename(t *testing.T, h FilterObjectsHarness) {
+func testFilterUnitRename(t *testing.T, h Harness) {
 	scope, fence := filterScope(t, h, shop)
 	id := makeFilterStack(t, h, fence, "web", "prod")
 
@@ -254,9 +254,18 @@ func testFilterUnitRename(t *testing.T, h FilterObjectsHarness) {
 	if got.ID != id || got.Reference != "pulumi:shop/web/live" {
 		t.Errorf("FilterUnit after the rename = %+v, want ID %s and reference pulumi:shop/web/live", got, id)
 	}
+
+	e, err := notify.NewObjectEntry(notify.EntryUnit, id)
+	if err != nil {
+		t.Fatalf("unit entry: %v", err)
+	}
+
+	if ref, refErr := h.Objects.FilterReference(t.Context(), scope, e); refErr != nil || ref != "pulumi:shop/web/live" {
+		t.Errorf("FilterReference after the rename = %q, %v; want pulumi:shop/web/live", ref, refErr)
+	}
 }
 
-func testFilterUnitRemade(t *testing.T, h FilterObjectsHarness) {
+func testFilterUnitRemade(t *testing.T, h Harness) {
 	scope, fence := filterScope(t, h, shop)
 	old := makeFilterWorkspace(t, h, fence, "network")
 	deleteFilterWorkspace(t, h, fence, "network")
@@ -278,7 +287,7 @@ func testFilterUnitRemade(t *testing.T, h FilterObjectsHarness) {
 	}
 }
 
-func testFilterOtherNamespace(t *testing.T, h FilterObjectsHarness) {
+func testFilterOtherNamespace(t *testing.T, h Harness) {
 	scope, _ := filterScope(t, h, shop)
 	_, otherFence := filterScope(t, h, other)
 	ws := makeFilterWorkspace(t, h, otherFence, "network")
@@ -293,11 +302,11 @@ func testFilterOtherNamespace(t *testing.T, h FilterObjectsHarness) {
 	_, err := h.Objects.FilterUnit(t.Context(), scope, ws)
 	wantFilterNotFound(t, "a unit of another namespace", err)
 
-	_, err = h.Objects.FilterCollection(t.Context(), scope, colID)
+	_, err = h.Objects.FilterReference(t.Context(), scope, collectionEntry(t, colID))
 	wantFilterNotFound(t, "a collection of another namespace", err)
 }
 
-func testFilterOtherScopeID(t *testing.T, h FilterObjectsHarness) {
+func testFilterOtherScopeID(t *testing.T, h Harness) {
 	_, fence := filterScope(t, h, shop)
 	ws := makeFilterWorkspace(t, h, fence, "network")
 	stale := notify.NewNamespaceScope(namespace.NewID(), shop)
@@ -306,7 +315,7 @@ func testFilterOtherScopeID(t *testing.T, h FilterObjectsHarness) {
 	wantFilterNotFound(t, "a scope with the name of the namespace and another ID", err)
 }
 
-func testFilterNotAnID(t *testing.T, h FilterObjectsHarness) {
+func testFilterNotAnID(t *testing.T, h Harness) {
 	scope, fence := filterScope(t, h, shop)
 	makeFilterWorkspace(t, h, fence, "network")
 	makeFilterCollection(t, h, fence, "core")
@@ -318,12 +327,10 @@ func testFilterNotAnID(t *testing.T, h FilterObjectsHarness) {
 		_, err := h.Objects.FilterUnit(t.Context(), scope, id)
 		wantFilterNotFound(t, "FilterUnit("+ident.Echo(id)+")", err)
 
-		_, err = h.Objects.FilterCollection(t.Context(), scope, id)
-		wantFilterNotFound(t, "FilterCollection("+ident.Echo(id)+")", err)
 	}
 }
 
-func testFilterServerScope(t *testing.T, h FilterObjectsHarness) {
+func testFilterServerScope(t *testing.T, h Harness) {
 	_, fence := filterScope(t, h, shop)
 	ws := makeFilterWorkspace(t, h, fence, "network")
 
@@ -331,13 +338,18 @@ func testFilterServerScope(t *testing.T, h FilterObjectsHarness) {
 		t.Errorf("FilterUnit(server scope) err = %v, want notify.ErrInvalid", err)
 	}
 
-	if _, err := h.Objects.FilterCollection(t.Context(), notify.ServerScope(), "col-a"); !errors.Is(err,
+	_, err := h.Objects.FilterReference(t.Context(), notify.ServerScope(), collectionEntry(t, "col-a"))
+	if !errors.Is(err, notify.ErrInvalid) {
+		t.Errorf("FilterReference(server scope) err = %v, want notify.ErrInvalid", err)
+	}
+
+	if _, err = h.Objects.FilterReference(t.Context(), scopeFor(shop), notify.ObjectEntry{}); !errors.Is(err,
 		notify.ErrInvalid) {
-		t.Errorf("FilterCollection(server scope) err = %v, want notify.ErrInvalid", err)
+		t.Errorf("FilterReference(the zero entry) err = %v, want notify.ErrInvalid", err)
 	}
 }
 
-func testFilterCollection(t *testing.T, h FilterObjectsHarness) {
+func testFilterCollection(t *testing.T, h Harness) {
 	scope, fence := filterScope(t, h, shop)
 	ref := collection.Ref{Namespace: shop, Name: collection.Name("core")}
 	id := ident.NewID("col-")
@@ -347,9 +359,9 @@ func testFilterCollection(t *testing.T, h FilterObjectsHarness) {
 		t.Fatalf("make collection: %v", err)
 	}
 
-	got, err := h.Objects.FilterCollection(t.Context(), scope, id)
+	got, err := h.Objects.FilterReference(t.Context(), scope, collectionEntry(t, id))
 	if err != nil || got != "shop/core" {
-		t.Fatalf("FilterCollection = %q, %v; want shop/core", got, err)
+		t.Fatalf("FilterReference = %q, %v; want shop/core", got, err)
 	}
 
 	if err = h.Units.DeleteCollection(t.Context(), ref, fence, filterEntry(shop, ref.String())); err != nil {
@@ -358,6 +370,6 @@ func testFilterCollection(t *testing.T, h FilterObjectsHarness) {
 
 	makeFilterCollection(t, h, fence, "core")
 
-	_, err = h.Objects.FilterCollection(t.Context(), scope, id)
+	_, err = h.Objects.FilterReference(t.Context(), scope, collectionEntry(t, id))
 	wantFilterNotFound(t, "the ID of a collection made again", err)
 }

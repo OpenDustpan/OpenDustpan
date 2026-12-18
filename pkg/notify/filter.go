@@ -310,10 +310,12 @@ type FilterObjects interface {
 	// unit is in another namespace or in a namespace with the same name and
 	// another ID. It returns ErrInvalid for the server scope.
 	FilterUnit(ctx context.Context, scope Scope, id string) (FilterUnit, error)
-	// FilterCollection returns the reference "<namespace>/<name>" of the
-	// collection with the stable ID id in the namespace of scope. It
-	// returns ErrNotFound and ErrInvalid as FilterUnit does.
-	FilterCollection(ctx context.Context, scope Scope, id string) (string, error)
+	// FilterReference returns the current reference of the unit or the
+	// collection that e names in the namespace of scope: "<tool>:<namespace>/
+	// <name>" for a unit and "<namespace>/<name>" for a collection, and ""
+	// for a settings entry. It returns ErrNotFound and ErrInvalid as
+	// FilterUnit does, and ErrInvalid for an entry of an unknown kind.
+	FilterReference(ctx context.Context, scope Scope, e ObjectEntry) (string, error)
 }
 
 // ValidUnitID reports whether id has the grammar of the stable ID of a unit.

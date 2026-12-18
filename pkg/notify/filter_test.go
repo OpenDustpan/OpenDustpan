@@ -211,7 +211,7 @@ func (o objects) FilterUnit(_ context.Context, _ notify.Scope, id string) (notif
 	return u, nil
 }
 
-func (objects) FilterCollection(context.Context, notify.Scope, string) (string, error) {
+func (objects) FilterReference(context.Context, notify.Scope, notify.ObjectEntry) (string, error) {
 	return "", notify.ErrNotFound
 }
 

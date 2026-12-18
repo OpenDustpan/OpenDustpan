@@ -452,26 +452,12 @@ func (s *Service) showFilter(ctx context.Context, scope notify.Scope, f notify.F
 // settings entry. It returns notify.ErrNotFound when the namespace holds no
 // such entity.
 func (s *Service) reference(ctx context.Context, scope notify.Scope, e notify.ObjectEntry) (string, error) {
-	switch e.Kind() {
-	case notify.EntryUnit:
-		u, err := s.objects.FilterUnit(ctx, scope, e.ID())
-		if err != nil {
-			return "", fmt.Errorf("read unit %s: %w", e.ID(), err)
-		}
-
-		return u.Reference, nil
-	case notify.EntryCollection:
-		ref, err := s.objects.FilterCollection(ctx, scope, e.ID())
-		if err != nil {
-			return "", fmt.Errorf("read collection %s: %w", e.ID(), err)
-		}
-
-		return ref, nil
-	case notify.EntrySettings:
-		return "", nil
-	default:
-		return "", fmt.Errorf("%w: unknown filter entry kind %q", notify.ErrInvalid, e.Kind())
+	ref, err := s.objects.FilterReference(ctx, scope, e)
+	if err != nil {
+		return "", fmt.Errorf("read the %s entry %s: %w", e.Kind(), e.ID(), err)
 	}
+
+	return ref, nil
 }
 
 // checkSink returns ErrSinkNotInNamespace when ns holds no sink with the ID.
