@@ -424,6 +424,9 @@ type env struct {
 	addr string
 	up   *upstream
 	sink *sink
+	// pipe, when set, is the listener of a proxy on in-memory pipes: the
+	// client connects through it and not through addr.
+	pipe *pipeListener
 }
 
 // options changes the default configuration of newEnv.
@@ -534,7 +537,7 @@ func newEnv(t *testing.T, opts ...option) *env {
 	}
 
 	up := newUpstream(t, o.handler, o.maxTLS)
-	e := &env{p: nil, addr: "", up: up, sink: newSink()}
+	e := &env{p: nil, addr: "", up: up, sink: newSink(), pipe: nil}
 
 	cfg := baseConfig(e.sink)
 	cfg.Rendered = render(t, o.rules(up.port))
@@ -618,6 +621,26 @@ func dialRaw(t *testing.T, addr string) net.Conn {
 	return c
 }
 
+// dialProxy opens a connection to the proxy, with the bound of dialRaw.
+func (e *env) dialProxy(t *testing.T) net.Conn {
+	t.Helper()
+
+	if e.pipe == nil {
+		return dialRaw(t, e.addr)
+	}
+
+	c, err := e.pipe.dial(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	closeAfter(t, c)
+
+	bound(t, c, 2*ioWait)
+
+	return c
+}
+
 // caPool returns the pool with the CA of the proxy.
 func (e *env) caPool() *x509.CertPool {
 	pool := x509.NewCertPool()
@@ -648,6 +671,10 @@ func (e *env) client(t *testing.T, proto protocol) *http.Client {
 		TLSClientConfig:   &tls.Config{RootCAs: e.caPool(), MinVersion: tls.VersionTLS12},
 		ForceAttemptHTTP2: proto == http2,
 	}
+	if e.pipe != nil {
+		tr.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) { return e.pipe.dial(ctx) }
+	}
+
 	if proto == http1 {
 		tr.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
 	}
@@ -739,7 +766,7 @@ func (e *env) get(t *testing.T, proto protocol, path string) reply {
 func (e *env) connectRaw(t *testing.T, target string) (net.Conn, *bufio.Reader, int) {
 	t.Helper()
 
-	c := dialRaw(t, e.addr)
+	c := e.dialProxy(t)
 	send(t, c, "CONNECT "+target+" HTTP/1.1\r\nHost: "+target+"\r\n\r\n")
 
 	br := bufio.NewReader(c)

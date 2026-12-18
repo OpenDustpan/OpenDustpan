@@ -188,11 +188,17 @@ func startedLauncherArgs(t *testing.T, iso runner.Isolation, handoff runner.Hand
 
 	sb := newFakeSandbox(iso)
 	claim := claimWith(newLogBuf())
-	claim.Spec.Args = launcher.Command(launcher.DefaultBinDir, &launcher.Args{
+	cmd := launcher.Args{
 		Mode: launcher.ModeRun, Server: "https://dustpan.example.com", Handoff: handoff,
 		Coordinator: "", CAFile: "", TokenFile: "", WorkDir: "", SecretsDir: "", Dest: "",
 		HelperArgs: nil, StepUser: nil, AllowTLS12: false, TLS12Destinations: nil,
-	})
+	}
+
+	if handoff == runner.HandoffKubernetes {
+		cmd.Coordinator, cmd.CAFile, cmd.TokenFile = "https://coordinator.example.com", "/dustpan/ca.pem", "/dustpan/token"
+	}
+
+	claim.Spec.Args = launcher.Command(launcher.DefaultBinDir, &cmd)
 
 	ph, err := coordinatorFor(sb, op).Start(t.Context(), claim)
 	if err != nil {

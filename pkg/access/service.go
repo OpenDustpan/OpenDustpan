@@ -800,7 +800,7 @@ func (plan namespacePlan) persist(
 	case errors.Is(err, principal.ErrNotFound) && creator.Admin:
 		entry := change(e, s.Now(), "namespace:"+ns.Name.String())
 		if createErr := plan.write(ctx, ns, grants, def, entry); createErr != nil {
-			return nil, fmt.Errorf("create namespace %q: %w", ns.Name, createErr)
+			return nil, fmt.Errorf("create namespace %q: %w", ns.Name, s.namespaceWriteError(ctx, e, createErr))
 		}
 
 		return nil, nil //nolint:nilnil // The bootstrap admin gets no grant, and nothing failed.
@@ -819,7 +819,7 @@ func (plan namespacePlan) persist(
 	grants = append([]Grant{g}, grants...)
 
 	if err := plan.write(ctx, ns, grants, def, creatorEntry); err != nil {
-		return nil, fmt.Errorf("create namespace %q: %w", ns.Name, err)
+		return nil, fmt.Errorf("create namespace %q: %w", ns.Name, s.namespaceWriteError(ctx, e, err))
 	}
 
 	return &g, nil

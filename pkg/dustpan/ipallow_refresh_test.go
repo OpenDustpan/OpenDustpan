@@ -38,7 +38,7 @@ func TestRefreshDeniedOutsideList(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			srv, st := newIPAllowlistServerWith(t, true)
+			srv, st := newIPAllowlistServerWith(t)
 			dustpan.SeedInstallationList(t, st, refreshInstallationList)
 
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, refreshPath, http.NoBody)

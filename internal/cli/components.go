@@ -39,7 +39,6 @@ var componentOnly = map[string]string{
 	"public-url":                      ComponentAPI,
 	"issuer-base-url":                 ComponentAPI,
 	"ip-allowlists":                   ComponentAPI,
-	"ip-allowlists-include-bootstrap": ComponentAPI,
 	"git-host-allowed-ranges":         ComponentAPI,
 	"oidc-issuer":                     ComponentAPI,
 	"oidc-provider":                   ComponentAPI,

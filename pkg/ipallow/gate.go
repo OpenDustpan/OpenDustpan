@@ -9,7 +9,6 @@ import (
 	"opendustpan.org/opendustpan/internal/clientip"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
-	"opendustpan.org/opendustpan/pkg/principal"
 )
 
 // Rules reads the lists of the namespaces. The Store port of this package
@@ -30,17 +29,16 @@ type Rules interface {
 // The fields are unexported: only NewGate builds a Gate, so no Gate exists
 // without a switch.
 type Gate struct {
-	next             identity.Authorizer
-	rules            Rules
-	enabled          func(context.Context) (bool, error)
-	includeBootstrap bool
+	next    identity.Authorizer
+	rules   Rules
+	enabled func(context.Context) (bool, error)
 	// onSwitchError records that the switch could not be read. When nil, the
 	// gate still denies.
 	onSwitchError func(context.Context, error)
 }
 
 var _ identity.Authorizer = Gate{
-	next: nil, rules: nil, enabled: nil, includeBootstrap: false, onSwitchError: nil,
+	next: nil, rules: nil, enabled: nil, onSwitchError: nil,
 }
 
 // errGateNoSwitch reports a gate without a switch. A gate with no switch cannot
@@ -52,18 +50,16 @@ func NewGate(
 	next identity.Authorizer,
 	rules Rules,
 	enabled func(context.Context) (bool, error),
-	includeBootstrap bool,
 	onSwitchError func(context.Context, error),
 ) (Gate, error) {
 	if enabled == nil {
-		return Gate{next: nil, rules: nil, enabled: nil, includeBootstrap: false, onSwitchError: nil}, errGateNoSwitch
+		return Gate{next: nil, rules: nil, enabled: nil, onSwitchError: nil}, errGateNoSwitch
 	}
 	return Gate{
-		next:             next,
-		rules:            rules,
-		enabled:          enabled,
-		includeBootstrap: includeBootstrap,
-		onSwitchError:    onSwitchError,
+		next:          next,
+		rules:         rules,
+		enabled:       enabled,
+		onSwitchError: onSwitchError,
 	}, nil
 }
 
@@ -81,10 +77,6 @@ func (g Gate) Authorize(ctx context.Context, p identity.Principal, action identi
 		return err
 	}
 	if !on {
-		return nil
-	}
-
-	if g.bootstrapExempt(p) {
 		return nil
 	}
 
@@ -122,7 +114,7 @@ func (g Gate) ListObjects(
 	if err != nil {
 		return none, err
 	}
-	if !on || g.bootstrapExempt(p) {
+	if !on {
 		return scope, nil
 	}
 
@@ -153,8 +145,7 @@ func (g Gate) ListObjects(
 // CheckAddress refuses the request when the namespace ns holds a list that
 // does not contain the client address in ctx. It is the address-only check
 // for routes with no principal and no authorization object, such as the
-// update-lease and upload-capability routes: there is no bootstrap exemption
-// here because no principal exists on these routes. Callers check the
+// update-lease and upload-capability routes. Callers check the
 // capability token before they call it, so a caller without the token gets
 // the same answer with and without a list. A store error fails closed, like
 // in Authorize.
@@ -243,14 +234,6 @@ func (g Gate) checkNamespace(ctx context.Context, ns namespace.Name) error {
 	}
 
 	return checkAddr(ctx, ns, list)
-}
-
-// bootstrapExempt reports whether p is the bootstrap admin and the gate
-// exempts it from the namespace lists. The exemption never covers the
-// installation list: that list is checked by the authentication layer, not by
-// this gate.
-func (g Gate) bootstrapExempt(p identity.Principal) bool {
-	return p.Admin && principal.IsBootstrapSubject(p.Subject) && !g.includeBootstrap
 }
 
 // rulesList returns the list of ns. An unknown namespace reads as no rule:

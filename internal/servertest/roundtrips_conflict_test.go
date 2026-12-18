@@ -35,7 +35,7 @@ import (
 // runs before the swap fails, which adds mfaFactorStepTrips.
 const swapRetryTrips = 47 + forgeStripClassTrips + serverAuditLockTrips +
 	breakGlassFloorRetryTrips + breakGlassScopeListRetryTrips + agentStripClassTrips + swapAccessSettingReadTrips +
-	totpStripClassTrips + mfaFactorStepTrips
+	totpStripClassTrips + mfaFactorStepTrips + swapHousekeepingTrips
 
 // swapAccessSettingReadTrips is the number of round trips of the reads of the
 // restore access setting in the swap decision of one attempt: readAccessSetting

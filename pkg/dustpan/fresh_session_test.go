@@ -89,6 +89,7 @@ func providerOf(t *testing.T, st consoleBackend, publicURL string) *oauthtest.Pr
 			AlgNone: false, UnknownKey: false, SkipPKCE: false, ExtraAudience: false, AuthorizedParty: "",
 			IssuedIn: 0, IgnoreMaxAge: false, TokenType: "", UserinfoStatus: 0, UserinfoBody: "",
 			UserinfoType: "", UserinfoRedirect: "", TokenRedirect: "", AuthTime: time.Time{},
+			NoAuthTime: false,
 		},
 		TLS: true,
 	})

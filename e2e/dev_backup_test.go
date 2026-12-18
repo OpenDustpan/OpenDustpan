@@ -128,15 +128,24 @@ func signInToDev(t *testing.T, bin string) devSignIn {
 	}
 
 	status, cookies := devPost(t.Context(), t, server.url, match[1])
-	if status != http.StatusNoContent || len(cookies) != 1 {
-		t.Fatalf("sign-in: status %d with %d cookies, want 204 and the session cookie", status, len(cookies))
+	if status != http.StatusNoContent || len(cookies) != 2 {
+		t.Fatalf("sign-in: status %d with %d cookies, want 204, the session cookie and the access cookie",
+			status, len(cookies))
 	}
 
 	if err := server.stop(t); err != nil {
 		t.Fatalf("stop dev: %v", err)
 	}
 
-	return devSignIn{dir: server.dir, session: cookies[0]}
+	for _, c := range cookies {
+		if c.Name == "__Host-dustpan_session" {
+			return devSignIn{dir: server.dir, session: c}
+		}
+	}
+
+	t.Fatalf("sign-in set no session cookie: %v", cookies)
+
+	return devSignIn{dir: server.dir, session: nil}
 }
 
 // backupDev takes a backup of the database of the dev installation in dir into

@@ -755,6 +755,70 @@ func TestStepEndsWithLogNotStored(t *testing.T) {
 	}
 }
 
+// wantReady fails the test when the read of the ready FIFO failed. A nil
+// channel means the step does not use one.
+func wantReady(t *testing.T, ready <-chan error) {
+	t.Helper()
+
+	if ready == nil {
+		return
+	}
+
+	if err := <-ready; err != nil {
+		t.Fatalf("ready FIFO: %v", err)
+	}
+}
+
+// readyStep returns a step that writes to a FIFO when its process runs, and
+// the stop channel that closes at that write. The open of the FIFO blocks
+// until the step writes, so no timer decides when the stop comes. A stop
+// that comes before the process starts ends the step with the exit code -1.
+func readyStep(t *testing.T) (protocol.Step, chan struct{}, <-chan error) {
+	t.Helper()
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "ready")
+
+	if err := syscall.Mkfifo(path, 0o600); err != nil {
+		t.Fatalf("mkfifo: %v", err)
+	}
+
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatalf("open root: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if err := root.Close(); err != nil {
+			t.Errorf("close root: %v", err)
+		}
+	})
+
+	stop, done := make(chan struct{}), make(chan error, 1)
+
+	go func() {
+		// On an error, the stop still closes and the test fails on the
+		// exit code of the step.
+		defer close(stop)
+
+		fifo, err := root.Open("ready")
+		if err != nil {
+			done <- err
+
+			return
+		}
+
+		_, err = fifo.Read(make([]byte, 1))
+		if cerr := fifo.Close(); err == nil {
+			err = cerr
+		}
+
+		done <- err
+	}()
+
+	return step("slow", "sh", "-c", `echo up > "$1"; exec sleep 30`, "sh", path), stop, done
+}
+
 func TestTheLauncherStopsAStep(t *testing.T) {
 	t.Parallel()
 
@@ -775,31 +839,48 @@ func TestTheLauncherStopsAStep(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			f := newFake(tc.step)
+			st := tc.step
+
+			var (
+				stop  chan struct{}
+				ready <-chan error
+			)
+
+			if tc.stop {
+				st, stop, ready = readyStep(t)
+			}
+
+			f := newFake(st)
 			cfg := config(t, f)
 
 			if tc.stop {
-				stop := make(chan struct{})
 				cfg.Stop = stop
-
-				time.AfterFunc(200*time.Millisecond, func() { close(stop) })
 			}
 
 			started := time.Now()
 			wantExit(t, cfg, launcher.ExitOK)
+			wantReady(t, ready)
 
-			if time.Since(started) > 10*time.Second {
-				t.Fatalf("the step ran for %v", time.Since(started))
-			}
-
-			if f.finish == nil || f.finish.Succeeded || f.finish.Message != tc.message {
-				t.Fatalf("finish = %+v, want %q", f.finish, tc.message)
-			}
-
-			if f.ends["slow"].ExitCode != signalExitBase+int(syscall.SIGINT) {
-				t.Fatalf("end = %+v, want the exit code of SIGINT", f.ends["slow"])
-			}
+			wantStopped(t, f, tc.message, time.Since(started))
 		})
+	}
+}
+
+// wantStopped checks that the launcher stopped the step with SIGINT, with the
+// message, and in less than 10 seconds.
+func wantStopped(t *testing.T, f *fakeServer, message string, ran time.Duration) {
+	t.Helper()
+
+	if ran > 10*time.Second {
+		t.Fatalf("the step ran for %v", ran)
+	}
+
+	if f.finish == nil || f.finish.Succeeded || f.finish.Message != message {
+		t.Fatalf("finish = %+v, want %q", f.finish, message)
+	}
+
+	if f.ends["slow"].ExitCode != signalExitBase+int(syscall.SIGINT) {
+		t.Fatalf("end = %+v, want the exit code of SIGINT", f.ends["slow"])
 	}
 }
 

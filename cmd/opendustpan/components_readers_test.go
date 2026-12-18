@@ -29,7 +29,6 @@ var settingFields = map[string]string{ //nolint:gochecknoglobals // A fixed decl
 	"trusted-proxies":                 "proxies",
 	"trusted-proxy-header":            "proxies",
 	"ip-allowlists":                   "ipAllowlists",
-	"ip-allowlists-include-bootstrap": "ipAllowlists",
 	"git-host-allowed-ranges":         "gitHost",
 	"oidc-issuer":                     "oidcProviders",
 	"oidc-provider":                   "oidcProviders",

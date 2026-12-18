@@ -317,6 +317,7 @@ func newSignInEnvWith(t *testing.T, opts signInEnvOptions) signInEnv {
 	signIn := &apiserver.SignIn{
 		Service:         newTestSignInService(t, st, sessions, principals),
 		OnDevRefused:    nil,
+		Sealer:          testSealer(),
 		DevCode:         nil,
 		DevAdmin:        noBootstrapAdmin,
 		Sessions:        sessions,
@@ -1333,6 +1334,7 @@ func TestSignInProviderDown(t *testing.T) {
 		SignIn: &apiserver.SignIn{
 			Service:      newTestSignInService(t, st, sessions, principals),
 			OnDevRefused: nil,
+			Sealer:       testSealer(),
 			DevCode:      nil,
 			DevAdmin:     noBootstrapAdmin,
 			Sessions:     sessions, Stored: nil, Admin: nil,

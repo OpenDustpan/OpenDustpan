@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -170,7 +171,7 @@ func TestProtectedMemberRotateLateGroup(t *testing.T) {
 		t.Fatalf("get old token: %v", err)
 	}
 
-	if got != old {
+	if !reflect.DeepEqual(got, old) {
 		t.Fatalf("old token = %+v, want it unchanged %+v", got, old)
 	}
 

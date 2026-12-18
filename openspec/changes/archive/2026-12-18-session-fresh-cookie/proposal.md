@@ -42,7 +42,7 @@ Out of scope:
 
 ## Files
 
-- `pkg/session/fresh.go` (NEW), `pkg/session/fresh_test.go` (NEW)
+- `internal/sessionauth/freshfact.go` (NEW), `internal/sessionauth/freshfact_test.go` (NEW)
 - `internal/sessionauth/sessionauth.go`, `internal/sessionauth/fresh_test.go` (NEW)
 - `internal/api/apidesc/request.go`, `internal/api/apidesc/request_test.go`, `internal/api/apidesc/document.go`, `internal/api/apidesc/openapi.json` (generated)
 - `pkg/dustpan/signin.go`
@@ -51,7 +51,7 @@ Out of scope:
 
 ## Check
 
-- `go test ./pkg/session ./internal/sessionauth ./internal/api/server -count=1`
+- `go test ./internal/sessionauth ./internal/api/server -count=1`
 - `make e2e` with a sign-in and a read of the fresh fact
 
 ## What main already does

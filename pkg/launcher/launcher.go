@@ -65,6 +65,10 @@ const (
 	// the child of the step user. The child makes and removes the files that
 	// the step user owns. It reads no flag: its arguments are an operation.
 	StepChild = "dustpan-step-child"
+	// SweepHelper is the base name under which the launcher starts itself as
+	// the sweep helper of a separate step user. Its arguments are "pid1" or
+	// "subreaper". It has no other list.
+	SweepHelper = "dustpan-sweep-helper"
 )
 
 // Mode is what one start of the launcher binary does.
@@ -85,6 +89,9 @@ const (
 	// ModeStepChild does one file operation as the step user. The launcher
 	// starts it through the name StepChild only.
 	ModeStepChild Mode = "step-child"
+	// ModeSweepHelper ends the processes of the step user that a step left.
+	// The launcher starts it through the name SweepHelper only.
+	ModeSweepHelper Mode = "sweep-helper"
 )
 
 // Default paths inside a Kubernetes pod or a sandbox.
@@ -179,6 +186,8 @@ func Parse(argv []string) (Args, error) {
 		return helperArgs(ModeGitHelper, argv[1:]), nil
 	case StepChild:
 		return helperArgs(ModeStepChild, argv[1:]), nil
+	case SweepHelper:
+		return sweepHelperArgs(argv[1:])
 	}
 
 	if len(argv) < minArgs {
@@ -195,11 +204,22 @@ func Parse(argv []string) (Args, error) {
 		return runArgs(flags)
 	case ModeCopy:
 		return copyArgs(flags)
-	case ModeOpenTofuHelper, ModeGitHelper, ModeStepChild:
+	case ModeOpenTofuHelper, ModeGitHelper, ModeStepChild, ModeSweepHelper:
 		return Args{}, fmt.Errorf("%w: mode %s starts through the name of its link only", ErrUsage, argv[1])
 	default:
 		return Args{}, fmt.Errorf("%w: unknown mode %q", ErrUsage, argv[1])
 	}
+}
+
+// sweepHelperArgs returns the arguments of the sweep helper. Only the lists
+// "pid1" and "subreaper" are on the allowlist. A list of the group kill, such
+// as "group 77 KILL", is refused: the group kill goes through the step child.
+func sweepHelperArgs(rest []string) (Args, error) {
+	if len(rest) != 1 || (rest[0] != "pid1" && rest[0] != "subreaper") {
+		return Args{}, fmt.Errorf("%w: the sweep helper takes pid1 or subreaper", ErrUsage)
+	}
+
+	return helperArgs(ModeSweepHelper, rest), nil
 }
 
 // helperArgs returns the arguments of a helper mode.
@@ -635,4 +655,37 @@ func stepID(name, text string) (uint32, error) {
 	}
 
 	return uint32(n), nil
+}
+
+// CheckSandboxSpec checks that the command line of the launcher in spec and the
+// step user of spec name the same step user, on the isolation iso. It returns
+// an error that wraps runner.ErrInvalid for a step user that CheckStepUser
+// refuses, for a command line that Parse refuses and for two step users that
+// differ.
+//
+// Defense in depth: Parse and the step identity of the launcher check the same
+// flags again when the launcher starts; this check stays so that a coordinator
+// never starts a sandbox whose spec and command line disagree. It does not rely
+// on the launcher.
+func CheckSandboxSpec(iso runner.Isolation, spec *runner.SandboxSpec) error {
+	if err := runner.CheckStepUser(iso, spec.StepUID, spec.StepGID); err != nil {
+		return fmt.Errorf("check the step user of the sandbox: %w", err)
+	}
+
+	args, err := Parse(spec.Args)
+	if err != nil {
+		return fmt.Errorf("%w: the command line of the launcher is not valid: %w", runner.ErrInvalid, err)
+	}
+
+	var uid, gid uint32
+	if args.StepUser != nil {
+		uid, gid = args.StepUser.UID, args.StepUser.GID
+	}
+
+	if uid != spec.StepUID || gid != spec.StepGID {
+		return fmt.Errorf("%w: the command line names the step user %d:%d, and the spec names %d:%d",
+			runner.ErrInvalid, uid, gid, spec.StepUID, spec.StepGID)
+	}
+
+	return nil
 }

@@ -151,7 +151,6 @@ func newIPAllowlistBenchServer(b *testing.B, on bool) (*dustpan.Server, *sqlite.
 		dustpan.WithInventoryReader(st),
 		dustpan.WithAuthenticator(authn),
 		dustpan.WithIPAllowlists(on),
-		dustpan.WithIPAllowlistsIncludeBootstrap(true),
 		dustpan.WithIPAllowlistStore(st),
 		dustpan.WithSettings(st.SettingStore(), access.SettingDeclarations(), nil),
 		dustpan.WithClock(func() time.Time { return time.Date(2026, time.October, 8, 21, 0, 0, 0, time.UTC) }),
@@ -227,7 +226,6 @@ func BenchmarkIPAllowlistAuthorize1000Stacks(b *testing.B) {
 		benchAllowAll{},
 		st,
 		func(context.Context) (bool, error) { return true, nil },
-		true,
 		nil,
 	)
 	if err != nil {

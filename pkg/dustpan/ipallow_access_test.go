@@ -73,6 +73,11 @@ func storePrincipal(t *testing.T, st *sqlite.Store, subject string) {
 func storeGrant(t *testing.T, st *sqlite.Store, subject, role string, obj identity.Object) {
 	t.Helper()
 
+	storePrincipalGrant(t, st, "prn-"+subject, role, obj)
+}
+
+func storePrincipalGrant(t *testing.T, st *sqlite.Store, id, role string, obj identity.Object) {
+	t.Helper()
 	fence, e := storetest.GrantWrite(t, st, obj, time.Unix(0, 0), "grant:test")
 
 	g := access.Grant{
@@ -80,10 +85,10 @@ func storeGrant(t *testing.T, st *sqlite.Store, subject, role string, obj identi
 		CreatedAt: time.Unix(0, 0),
 		Condition: nil,
 		Object:    obj,
-		ID:        "grt-" + subject + "-" + role,
+		ID:        "grt-" + id + "-" + role,
 		Role:      role,
 		CreatedBy: "admin",
-		Subject:   access.Subject{Kind: access.SubjectPrincipal, ID: "prn-" + subject},
+		Subject:   access.Subject{Kind: access.SubjectPrincipal, ID: id},
 	}
 
 	if err := st.CreateGrant(t.Context(), g, fence, e, nil); err != nil {

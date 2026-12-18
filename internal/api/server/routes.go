@@ -363,6 +363,7 @@ func (h *Handler) enforceAuthorized(route Route) http.HandlerFunc {
 		ctx = withPrincipal(ctx, p)
 		if caller != nil {
 			ctx = context.WithValue(ctx, sessionKey{}, *caller)
+			h.reissueAccessCookie(ctx, w, caller)
 		}
 
 		r = r.WithContext(ctx)

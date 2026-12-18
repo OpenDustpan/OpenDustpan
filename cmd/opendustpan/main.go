@@ -346,44 +346,43 @@ type serveFlags struct {
 	// dustpan.DefaultDrainPeriod; no flag sets it.
 	drainPeriod time.Duration
 
-	config                       string
-	listen                       string
-	consoleDir                   string
-	origins                      string
-	consoleContentTypeOptions    string
-	consoleFrameOptions          string
-	consoleCSP                   string
-	consoleHSTS                  string
-	tlsCert                      string
-	tlsKey                       string
-	publicURL                    string
-	allowPlainHTTP               bool
-	allowTLS12                   bool
-	tls12Destinations            string
-	issuerBaseURL                string
-	oidcIssuer                   string
-	oidcProvider                 string
-	oidcDisplayName              string
-	oidcClientID                 string
-	oidcScopes                   string
-	oidcNoAutoCreate             bool
-	ldap                         ldapFlags
-	trustedProxies               string
-	trustedProxyHeader           string
-	ipAllowlists                 bool
-	ipAllowlistsIncludeBootstrap bool
-	gitHostAllowedRanges         string
-	allowPlainConnections        bool
-	egressPublicOnly             bool
-	blobDir                      string
-	blobStore                    string
-	s3Endpoint                   string
-	s3Region                     string
-	backupTarget                 string
-	allowDevBackups              bool
-	logLevel                     string
-	logFormat                    string
-	brandingPreset               string
+	config                    string
+	listen                    string
+	consoleDir                string
+	origins                   string
+	consoleContentTypeOptions string
+	consoleFrameOptions       string
+	consoleCSP                string
+	consoleHSTS               string
+	tlsCert                   string
+	tlsKey                    string
+	publicURL                 string
+	allowPlainHTTP            bool
+	allowTLS12                bool
+	tls12Destinations         string
+	issuerBaseURL             string
+	oidcIssuer                string
+	oidcProvider              string
+	oidcDisplayName           string
+	oidcClientID              string
+	oidcScopes                string
+	oidcNoAutoCreate          bool
+	ldap                      ldapFlags
+	trustedProxies            string
+	trustedProxyHeader        string
+	ipAllowlists              bool
+	gitHostAllowedRanges      string
+	allowPlainConnections     bool
+	egressPublicOnly          bool
+	blobDir                   string
+	blobStore                 string
+	s3Endpoint                string
+	s3Region                  string
+	backupTarget              string
+	allowDevBackups           bool
+	logLevel                  string
+	logFormat                 string
+	brandingPreset            string
 	// layer is the static layer of the settings resource. settingsSync records
 	// it in the store.
 	layer                       *cli.StaticLayer
@@ -675,7 +674,6 @@ func (f *serveFlags) registerNet(fs *flag.FlagSet) {
 	cli.ByFlag("trusted-proxies").String(fs, &f.trustedProxies)
 	cli.ByFlag("trusted-proxy-header").String(fs, &f.trustedProxyHeader)
 	cli.ByFlag("ip-allowlists").Bool(fs, &f.ipAllowlists)
-	cli.ByFlag("ip-allowlists-include-bootstrap").Bool(fs, &f.ipAllowlistsIncludeBootstrap)
 	cli.ByFlag("git-host-allowed-ranges").String(fs, &f.gitHostAllowedRanges)
 	cli.ByFlag("allow-plain-connections").Bool(fs, &f.allowPlainConnections)
 	cli.ByFlag("egress-public-only").Bool(fs, &f.egressPublicOnly)
@@ -1382,7 +1380,6 @@ func (f *serveFlags) serverOptions(
 		dustpan.WithRetention(f.jobRetention),
 		// The flag --ip-allowlists is the static lock of the switch ipAllowlist.enabled:
 		// the static layer of the settings resource carries it, not an option.
-		dustpan.WithIPAllowlistsIncludeBootstrap(f.ipAllowlistsIncludeBootstrap),
 		dustpan.WithInstanceID(f.instanceID),
 	}, append(signIn, checkpoints...)...)
 
