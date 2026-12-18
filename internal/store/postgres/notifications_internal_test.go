@@ -64,6 +64,21 @@ func TestCheckStagedNotificationsRefusesBadRows(t *testing.T) {
 			"staged notification",
 		},
 		{
+			"a notification whose scope is the name of a live namespace", true,
+			[]string{
+				`INSERT INTO notification_sequences (scope, last_sequence) VALUES ('acme', 1)`,
+				`INSERT INTO notifications ` + notificationColumns + `
+					VALUES ('acme', 1, 'ntf-1', 'job.failed', 'o', '', '', '', 2, 'x', '[]', '{}', '[]', 'k', 1)`,
+			},
+			"a scope that names no namespace of the backup",
+		},
+		{
+			"a subscription whose scope is the name of a live namespace", true,
+			[]string{`INSERT INTO notification_subscriptions ` + subscriptionColumns + `
+					VALUES ('sub-1', 'acme', 'snk-aaaaaaaa', '[]', '[]', 0, 'active', '', 'prn-alice', 1)`},
+			"a scope that names no namespace of the backup",
+		},
+		{
 			"a cursor above the counter of its scope", false,
 			[]string{
 				insertServerCounter,
@@ -302,6 +317,65 @@ func TestAppendNotificationsRefusesAnotherScope(t *testing.T) {
 	got, afterErr = s.Notifications().After(t.Context(), notify.NewNamespaceScope("ns-acme", "acme"), 0, 10)
 	if afterErr != nil || len(got) != 0 {
 		t.Fatalf("After in acme = %v (%v), want none", got, afterErr)
+	}
+}
+
+// TestAppendNotificationsKeysTheScopeByID proves that an append matches a
+// scope by its ID: the display name is a label. A notification with the ID
+// of the scope and another display name is stored under that ID, and a
+// notification with the name of the scope and another ID is ErrInvalid and
+// stores nothing. Make SameID compare the name and the first case fails;
+// make it compare the name only and the second case fails.
+func TestAppendNotificationsKeysTheScopeByID(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		scope   notify.Scope
+		wantErr error
+		want    int
+	}{
+		{"same ID, other name", notify.NewNamespaceScope("ns-acme", "renamed"), nil, 1},
+		{"other ID, same name", notify.NewNamespaceScope("ns-other", "acme"), notify.ErrInvalid, 0},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := openForSavedViews(t)
+			seedSink(t, s)
+
+			n := notify.Notification{
+				ID: "ntf-1", Type: notify.JobFailed, Scope: tc.scope, Object: "o", ObjectID: "", Subject: "",
+				Agent:    "",
+				Severity: notify.SeverityWarning, Summary: "x", Links: nil, Attributes: nil, Recipients: nil,
+				DedupeKey: "k", At: time.UnixMilli(1).UTC(), Sequence: 0,
+			}
+
+			err := s.inTx(t.Context(), func(q *db.Queries) error {
+				return appendNotifications(t.Context(), q, notify.NewNamespaceScope("ns-acme", "acme"),
+					[]notify.Notification{n})
+			})
+			if !errors.Is(err, tc.wantErr) || (tc.wantErr == nil && err != nil) {
+				t.Fatalf("append = %v, want %v", err, tc.wantErr)
+			}
+
+			var rows, other int
+
+			scanErr := s.pool.QueryRow(
+				t.Context(),
+				`SELECT COUNT(*) FILTER (WHERE scope = 'ns-acme'),
+				COUNT(*) FILTER (WHERE scope <> 'ns-acme') FROM notifications`,
+			).Scan(&rows, &other)
+			if scanErr != nil {
+				t.Fatalf("count the notifications: %v", scanErr)
+			}
+
+			if rows != tc.want || other != 0 {
+				t.Fatalf("notifications = %d in ns-acme, %d elsewhere, want %d and 0", rows, other, tc.want)
+			}
+		})
 	}
 }
 
