@@ -5,6 +5,7 @@ Status: accepted · 2026-10-18. Supersedes parts of ADRs 120 and 121 (see "What 
 Changed by:
 
 - ADR 210 changes: the route paths and the server: action names.
+- ADR 272 changes decision 8: the adapters live in `internal/modeladapter`.
 
 ## Context
 

@@ -75,6 +75,9 @@ The `Location` header names the job.
 
 A start writes one audit entry in the same transaction as the job. Each refusal of
 a start by a caller who may read the workspace writes an entry of the refusal.
+A location whose repository the server refuses (400, `job.invalid`) also writes
+an entry. It has the action `unit:run-plan`, the workspace and the reason "the
+repository of the code location is not valid". It does not hold the repository.
 
 ## Read the latest drift result
 

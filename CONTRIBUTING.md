@@ -106,8 +106,9 @@ You can use AI tools to help you write code, tests and text. These rules
 apply:
 
 - **Say that you used AI.** In the pull request or the issue, name the tool
-  and say which parts it wrote. An AI-authored pull request names its
-  OpenSpec change with the line `Change: openspec/changes/<id>`.
+  and say which parts it wrote. An AI-authored pull request for a new
+  or changed capability names its change with the line
+  `Change: openspec/changes/<id>`. For maintenance only, see below.
 - **Understand every change.** A human submits the change, understands all
   of it, and can explain what it does and how it works with the rest of the
   system, without the help of the tool. If you cannot do this, do not submit
@@ -141,6 +142,25 @@ an agent signs off each commit
 with its own commit author identity. After the first tag, an agent commit
 carries the sign-off of the project owner. An agent pastes the output of its checks into
 the description of each pull request that it opens.
+
+### Maintenance without an OpenSpec change
+
+If the whole pull request fits one of the exemptions in `openspec/project.md`,
+give one category and three nonempty evidence fields in the body (ADR 423).
+Write each field on its own line outside comments and code blocks. Include
+the command output or log that shows the result.
+
+```text
+Exemption: ci
+Failure: The runner reported "Data limit exceeded" on the PostgreSQL pull.
+Fix: Pull the same image from the project mirror.
+Check: docker pull returned the same digest as the original image.
+```
+
+Choose one of `bug-fix`, `flaky-test`, `test-fake`, `test-fixture`, `tooling`,
+`ci`, `lint` and `behavior-preserving-refactor`. Reviewers check the scope
+and the evidence. Feature work still needs a ready change. If you include
+a change link, CI checks it as usual.
 
 ## Conduct and security
 
