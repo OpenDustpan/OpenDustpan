@@ -185,7 +185,7 @@ func TestCheckStagedAuditChainAcceptsAScopeAfterTheChainWentOff(t *testing.T) {
 	}
 
 	err := checkStagedAuditChain(t.Context(), s.conn)
-	if !errors.Is(err, backup.ErrCorrupt) || !strings.Contains(err.Error(), `"beta"`) {
+	if err == nil || !errors.Is(err, backup.ErrCorrupt) || !strings.Contains(err.Error(), `"beta"`) {
 		t.Fatalf("check after the cut = %v, want ErrCorrupt for beta", err)
 	}
 }
@@ -209,7 +209,7 @@ func TestCheckStagedRowsRefusesAChangedAuditChain(t *testing.T) {
 	}
 
 	err := checkStagedRows(t.Context(), s.conn, chainTestAt())
-	if !errors.Is(err, backup.ErrCorrupt) || !strings.Contains(err.Error(), "audit chain") {
+	if err == nil || !errors.Is(err, backup.ErrCorrupt) || !strings.Contains(err.Error(), "audit chain") {
 		t.Fatalf("check = %v, want ErrCorrupt of the audit chain", err)
 	}
 }
