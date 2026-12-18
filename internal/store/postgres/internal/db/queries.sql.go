@@ -373,27 +373,33 @@ func (q *Queries) AdvanceWorkspaceBlameCursor(ctx context.Context, arg AdvanceWo
 	return result.RowsAffected(), nil
 }
 
-const appendEvent = `-- name: AppendEvent :exec
+const appendEvents = `-- name: AppendEvents :exec
 INSERT INTO update_events (stack_id, update_id, sequence, timestamp_ms, payload)
-VALUES ($1, $2, $3, $4, $5)
+SELECT $1::text, $2::text, s.sequence, t.timestamp_ms, p.payload
+FROM unnest($3::bigint[]) WITH ORDINALITY AS s (sequence, n)
+JOIN unnest($4::bigint[]) WITH ORDINALITY AS t (timestamp_ms, n) ON t.n = s.n
+JOIN unnest($5::bytea[]) WITH ORDINALITY AS p (payload, n) ON p.n = s.n
+ORDER BY s.n
 ON CONFLICT DO NOTHING
 `
 
-type AppendEventParams struct {
-	StackID     string
-	UpdateID    string
-	Sequence    int64
-	TimestampMs int64
-	Payload     []byte
+type AppendEventsParams struct {
+	StackID      string
+	UpdateID     string
+	Sequences    []int64
+	TimestampsMs []int64
+	Payloads     [][]byte
 }
 
-func (q *Queries) AppendEvent(ctx context.Context, arg AppendEventParams) error {
-	_, err := q.db.Exec(ctx, appendEvent,
+// Writes the rows of one batch with one statement. A row whose sequence the
+// update already has is skipped, so a retried batch stays harmless.
+func (q *Queries) AppendEvents(ctx context.Context, arg AppendEventsParams) error {
+	_, err := q.db.Exec(ctx, appendEvents,
 		arg.StackID,
 		arg.UpdateID,
-		arg.Sequence,
-		arg.TimestampMs,
-		arg.Payload,
+		arg.Sequences,
+		arg.TimestampsMs,
+		arg.Payloads,
 	)
 	return err
 }
