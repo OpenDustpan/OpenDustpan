@@ -2,6 +2,7 @@ package runnertest
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -545,6 +546,57 @@ func testHandoffTokenSingleUse(t *testing.T, h Harness) {
 		now,
 	)
 	wantErr(t, "OpenSession with an unknown token", err, runner.ErrNotFound)
+}
+
+// handoffTokenChecker is the check of a handoff token that the session stores
+// implement next to runner.SessionStore.
+type handoffTokenChecker interface {
+	CheckHandoffToken(ctx context.Context, sha256 string, kind runner.SessionKind, now time.Time) error
+}
+
+// testCheckHandoffToken checks that CheckHandoffToken gives the answer that
+// OpenSession would give, and changes nothing: a live token passes any number
+// of checks and still opens one session, a token of the other kind or an
+// unknown token is not found, an unknown kind is invalid, a token after its
+// expiry is expired, and a used token is used.
+func testCheckHandoffToken(t *testing.T, h Harness) {
+	t.Helper()
+
+	l := handoffSetUp(t, h)
+	sum := hash(l.secret)
+
+	checker, ok := h.Sessions.(handoffTokenChecker)
+	if !ok {
+		t.Fatal("the session store has no CheckHandoffToken")
+	}
+
+	for range 2 {
+		if err := checker.CheckHandoffToken(t.Context(), sum, runner.SessionKindLauncher, now); err != nil {
+			t.Fatalf("CheckHandoffToken of a live token = %v, want nil", err)
+		}
+	}
+
+	wantErr(t, "CheckHandoffToken of the other kind",
+		checker.CheckHandoffToken(t.Context(), sum, runner.SessionKindProxy, now), runner.ErrNotFound)
+	wantErr(t, "CheckHandoffToken of an unknown token",
+		checker.CheckHandoffToken(t.Context(), hash(runner.HandoffTokenPrefix+"unknown"),
+			runner.SessionKindLauncher, now), runner.ErrNotFound)
+	wantErr(t, "CheckHandoffToken of an unknown kind",
+		checker.CheckHandoffToken(t.Context(), sum, runner.SessionKind("unknown"), now), runner.ErrInvalid)
+	wantErr(t, "CheckHandoffToken after the expiry",
+		checker.CheckHandoffToken(t.Context(), sum, runner.SessionKindLauncher,
+			now.Add(runner.HandoffTokenTTL+time.Second)), runner.ErrTokenExpired)
+
+	_, err := h.Sessions.OpenSession(
+		t.Context(), sum,
+		runner.SessionOpen{Kind: runner.SessionKindLauncher, Key: newKey(t), StepUser: nil}, now,
+	)
+	if err != nil {
+		t.Fatalf("OpenSession after the checks = %v, want a session: a check must not use the token", err)
+	}
+
+	wantErr(t, "CheckHandoffToken of a used token",
+		checker.CheckHandoffToken(t.Context(), sum, runner.SessionKindLauncher, now), runner.ErrTokenUsed)
 }
 
 // testSessionStepUser checks that OpenSession stores the step user and that

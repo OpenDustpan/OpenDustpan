@@ -30,6 +30,7 @@ CREATE TABLE access_token_policy (
 
 CREATE TABLE access_tokens (
     id text NOT NULL,
+    ip_allowlist text DEFAULT ''::text NOT NULL,
     principal_id text NOT NULL,
     name text NOT NULL,
     kind text NOT NULL,
@@ -1565,6 +1566,17 @@ CREATE TABLE self_service_blueprints (
     CONSTRAINT self_service_blueprints_draft_version_check CHECK ((draft_version >= 1))
 );
 
+CREATE TABLE session_keys (
+    id text NOT NULL,
+    wrapper_id text NOT NULL,
+    ciphertext bytea NOT NULL,
+    created_at_ms bigint NOT NULL,
+    seals_from_ms bigint NOT NULL,
+    seals_until_ms bigint,
+    retired_at_ms bigint,
+    CONSTRAINT session_keys_check CHECK ((seals_from_ms >= created_at_ms))
+);
+
 CREATE TABLE session_policy (
     id bigint NOT NULL,
     idle_ms bigint NOT NULL,
@@ -1801,6 +1813,7 @@ CREATE TABLE unmanaged_scans (
     namespace_id text NOT NULL,
     seq bigint NOT NULL,
     target text NOT NULL,
+    target_id text NOT NULL,
     kind text NOT NULL,
     status text NOT NULL,
     started_by text NOT NULL,
@@ -1816,6 +1829,7 @@ CREATE TABLE unmanaged_scans (
 );
 
 CREATE TABLE unmanaged_targets (
+    id text NOT NULL,
     namespace_id text NOT NULL,
     name text NOT NULL,
     pool_id text NOT NULL,
@@ -2419,6 +2433,9 @@ ALTER TABLE ONLY self_service_blueprint_versions
 ALTER TABLE ONLY self_service_blueprints
     ADD CONSTRAINT self_service_blueprints_pkey PRIMARY KEY (namespace_id, name);
 
+ALTER TABLE ONLY session_keys
+    ADD CONSTRAINT session_keys_pkey PRIMARY KEY (id);
+
 ALTER TABLE ONLY session_policy
     ADD CONSTRAINT session_policy_pkey PRIMARY KEY (id);
 
@@ -2484,6 +2501,9 @@ ALTER TABLE ONLY unmanaged_scans
 
 ALTER TABLE ONLY unmanaged_scans
     ADD CONSTRAINT unmanaged_scans_namespace_id_seq_key UNIQUE (namespace_id, seq);
+
+ALTER TABLE ONLY unmanaged_targets
+    ADD CONSTRAINT unmanaged_targets_id_key UNIQUE (id);
 
 ALTER TABLE ONLY unmanaged_targets
     ADD CONSTRAINT unmanaged_targets_pkey PRIMARY KEY (namespace_id, name);
@@ -2723,6 +2743,8 @@ CREATE UNIQUE INDEX saved_views_owner_name ON saved_views USING btree (namespace
 
 CREATE UNIQUE INDEX self_service_blueprint_versions_draft ON self_service_blueprint_versions USING btree (namespace_id, name, draft_version);
 
+CREATE INDEX session_keys_open ON session_keys USING btree (created_at_ms DESC, id COLLATE "C" DESC) WHERE (retired_at_ms IS NULL);
+
 CREATE UNIQUE INDEX sessions_digest ON sessions USING btree (digest);
 
 CREATE INDEX sessions_principal ON sessions USING btree (principal_id, created_at_ms DESC, id COLLATE "C" DESC);
@@ -2751,7 +2773,7 @@ CREATE INDEX trust_rules_spiffe ON trust_rules USING btree (namespace, bundle_id
 
 CREATE INDEX unit_settings_namespace ON unit_settings USING btree (namespace_id);
 
-CREATE INDEX unmanaged_scans_target ON unmanaged_scans USING btree (namespace_id, target, seq DESC);
+CREATE INDEX unmanaged_scans_target ON unmanaged_scans USING btree (namespace_id, target_id, seq DESC);
 
 CREATE INDEX updates_history ON updates USING btree (stack_id, version) WHERE ((status <> 'not started'::text) AND (NOT dry_run) AND (kind <> 'preview'::text));
 

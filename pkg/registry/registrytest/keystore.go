@@ -16,10 +16,17 @@ import (
 // KeyHarness is one fresh, empty key store for one subtest. Namespace makes
 // the namespace name and returns its current fence. Entries returns the audit
 // entries that the store wrote for the namespace, oldest first.
+//
+// Rename changes the name of a namespace and keeps its stable ID. Purge removes
+// a namespace and its keys, as the purge of a namespace does, so that Namespace
+// can make the name again with a new ID. A store that has no such operation
+// leaves them nil, and the cases that need them are skipped.
 type KeyHarness struct {
 	Store     registry.KeyStore
 	Namespace func(t *testing.T, name namespace.Name) namespace.Fence
 	Entries   func(t *testing.T, name namespace.Name) []audit.Entry
+	Rename    func(t *testing.T, name, newName namespace.Name)
+	Purge     func(t *testing.T, name namespace.Name)
 }
 
 // KeyFactory returns a fresh key harness for one subtest.
@@ -96,6 +103,8 @@ func keyCases() []keyCase {
 		{"remove with a stale fence", testKeyRemoveStale},
 		{"add and remove write one audit entry each", testKeyAudit},
 		{"list with a bad namespace", testKeyListBad},
+		{"a rename keeps the keys", testKeyRename},
+		{"a namespace made again does not see the old keys", testKeyRecreate},
 	}
 }
 
@@ -402,4 +411,49 @@ func testKeyListBad(t *testing.T, h KeyHarness) {
 	if _, err := h.Store.Keys(t.Context(), "../acme"); !errors.Is(err, registry.ErrInvalid) {
 		t.Fatalf("Keys = %v, want ErrInvalid", err)
 	}
+}
+
+func testKeyRename(t *testing.T, h KeyHarness) {
+	t.Helper()
+
+	if h.Rename == nil {
+		t.Skip("the store has no rename of a namespace")
+	}
+
+	f := h.Namespace(t, acme)
+	mustAddKey(t, h, keyRecord(acme, keyOne), f)
+
+	h.Rename(t, acme, beta)
+
+	got, err := h.Store.Keys(t.Context(), beta)
+	if err != nil || len(got) != 1 || got[0].Key.Fingerprint != keyFingerprint(keyOne) {
+		t.Fatalf("Keys(beta) = %+v, %v; want the key of the renamed namespace", got, err)
+	}
+
+	old, err := h.Store.Keys(t.Context(), acme)
+	if err != nil || len(old) != 0 {
+		t.Fatalf("Keys(acme) = %+v, %v; want no key under the old name", old, err)
+	}
+}
+
+func testKeyRecreate(t *testing.T, h KeyHarness) {
+	t.Helper()
+
+	if h.Purge == nil {
+		t.Skip("the store has no purge of a namespace")
+	}
+
+	mustAddKey(t, h, keyRecord(acme, keyOne), h.Namespace(t, acme))
+
+	h.Purge(t, acme)
+
+	f := h.Namespace(t, acme)
+
+	got, err := h.Store.Keys(t.Context(), acme)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("Keys(acme) = %+v, %v; want no key of the removed namespace", got, err)
+	}
+
+	// The new namespace trusts the same key again only when a person adds it.
+	mustAddKey(t, h, keyRecord(acme, keyOne), f)
 }

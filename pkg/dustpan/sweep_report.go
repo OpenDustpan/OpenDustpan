@@ -723,14 +723,24 @@ func (s *sweepReportStore) claimedTarget(
 func (s *sweepReportStore) targetOf(
 	ctx context.Context, ns namespace.Name, sweep unmanaged.Scan,
 ) (unmanaged.Target, error) {
+	// Defense in depth: the store refuses to decode a cloud sweep without a
+	// valid target ID, and no stored target has an empty ID; this check stays
+	// so that a sweep without a target ID matches no target, also when a
+	// store or a fake does not apply those rules.
+	if !unmanaged.ValidTargetID(sweep.TargetID) {
+		return unmanaged.Target{}, fmt.Errorf("%w: the sweep %q names no target ID", unmanaged.ErrNotFound, sweep.ID)
+	}
+
 	targets, err := s.scans.Targets(ctx, ns)
 	if err != nil {
 		return unmanaged.Target{}, fmt.Errorf("read the targets of the sweep: %w", err)
 	}
 
-	for _, t := range targets {
-		if t.Name == sweep.Target {
-			return t, nil
+	// A target that a person deleted and made again with the same name is
+	// another target: the sweep names its target by the stable ID.
+	for i := range targets {
+		if targets[i].ID == sweep.TargetID {
+			return targets[i], nil
 		}
 	}
 

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/store/sqlite"
+	"opendustpan.org/opendustpan/internal/store/storetest"
 	"opendustpan.org/opendustpan/internal/store/triggerstore"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/graph"
@@ -138,6 +139,24 @@ func triggerHarness(t *testing.T, starter trigger.Starter) triggertest.Harness {
 			setSetting(t, s, key, value)
 		},
 	}
+}
+
+func TestFollowerDeleteFailures(t *testing.T) {
+	t.Parallel()
+	s := open(t)
+	source := makeUnit(t, s, "acme", "pulumi", "web/prod")
+	follower := makeUnit(t, s, "acme", "opentofu", "app")
+	a := graph.Unit{Namespace: "acme", Tool: "pulumi", ID: source.UnitID()}
+	b := graph.Unit{Namespace: "acme", Tool: "opentofu", ID: follower.UnitID()}
+	foreign := triggerOf("foreign", trigger.KindFollows, b, a)
+	foreign.Source.Namespace = "other"
+	plantTrigger(t, s, foreign)
+	wrongOwner := triggerOf("owner", trigger.KindFollows, b, a)
+	wrongOwner.Unit.Tool = "pulumi"
+	plantTrigger(t, s, wrongOwner)
+	storetest.CheckFollowerDeleteFailures(t, s, a, triggerEntry(), func() error {
+		return s.ExecForTest(t.Context(), "ALTER TABLE triggers RENAME TO unavailable_triggers")
+	})
 }
 
 func TestTriggerConformance(t *testing.T) {

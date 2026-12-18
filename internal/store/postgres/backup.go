@@ -59,6 +59,7 @@ const (
 	pgColSize        = "size"
 	pgColStackID     = "stack_id"
 	pgColWrapperID   = "wrapper_id"
+	pgColRetiredAtMs = "retired_at_ms"
 	pgColScopeID     = "scope_id"
 	pgColStartedAtMs = "started_at_ms"
 	pgColState       = "state"
@@ -615,7 +616,28 @@ func pgProfileOpenSessionColumns() []string {
 // backup.EmptiedTables. CheckCoverage compares each list with the live
 // columns.
 func pgEmptiedTables() []pgCopyTable {
-	return slices.Concat(pgEmptiedBaseTables(), pgEmptiedAgentTables(), pgCopyClaimTables(), pgMFAEmptiedTables())
+	return slices.Concat(
+		pgEmptiedBaseTables(),
+		pgSessionKeyTables(),
+		pgEmptiedAgentTables(),
+		pgCopyClaimTables(),
+		pgMFAEmptiedTables(),
+	)
+}
+
+// pgSessionKeyTables lists the table of the session key ring: a backup
+// leaves it out, and a restore empties it.
+func pgSessionKeyTables() []pgCopyTable {
+	return []pgCopyTable{
+		{
+			table: backup.TableSessionKeys,
+			columns: []string{
+				"id", pgColWrapperID, sinkColCiphertext, pgColCreatedAtMs, "seals_from_ms", "seals_until_ms",
+				pgColRetiredAtMs,
+			},
+			orderBy: []string{"id"},
+		},
+	}
 }
 
 // pgEmptiedBaseTables lists the emptied tables that are not claim tables.
@@ -838,6 +860,7 @@ func pgCopyPrincipalTables() []pgCopyTable {
 			table: backup.TableAccessTokens,
 			columns: []string{
 				"id",
+				"ip_allowlist",
 				pgColPrincipalID,
 				pgColName,
 				pgColKind,
@@ -1351,6 +1374,10 @@ func checkStaged(ctx context.Context, q db.DBTX, staging string, restoreAt time.
 
 	if tagsErr := checkStagedStackTags(ctx, q, staging); tagsErr != nil {
 		return tagsErr
+	}
+
+	if err := checkStagedHousekeepingPrincipals(ctx, q, staging); err != nil {
+		return err
 	}
 
 	if idErr := checkStagedGrantIDs(ctx, q, staging); idErr != nil {

@@ -164,7 +164,7 @@ func (m *memWorld) GetByDigest(_ context.Context, d jobtoken.Digest) (jobtoken.M
 	mch.Claim.JobOperation = currentOperation(j)
 	mch.Claim.JobUnitID = j.Spec.Unit.UnitID()
 
-	jobStarterID, ok := m.bySubject[j.StartedBy]
+	jobStarterID, ok := m.liveStarterID(j)
 	if !ok {
 		return mch, jobtoken.ErrNotFound
 	}
@@ -214,13 +214,8 @@ func (m *memWorld) issueLocked(tok jobtoken.Token, fence namespace.Fence, e audi
 		return jobtoken.ErrNotFound
 	}
 
-	starter, ok := m.principals[tok.StarterID]
-	if !ok || starter.deleted || starter.disabled {
-		return jobtoken.ErrNotLive
-	}
-
-	if m.bySubject[j.StartedBy] != tok.StarterID {
-		return fmt.Errorf("%w: the starter is not the job starter", jobtoken.ErrInvalid)
+	if err := m.checkIssueStarter(tok, j); err != nil {
+		return err
 	}
 
 	if err := m.checkIssueNamespaces(tok, namespaceID); err != nil {
@@ -233,6 +228,21 @@ func (m *memWorld) issueLocked(tok jobtoken.Token, fence namespace.Fence, e audi
 
 	m.tokens[tok.Digest] = memToken{token: tok, namespaceID: namespaceID}
 	m.audit[tok.Namespace] = append(m.audit[tok.Namespace], e)
+
+	return nil
+}
+
+// checkIssueStarter refuses an issue whose starter is deleted or disabled, or is
+// not the principal that the job names by ID. The caller holds the lock.
+func (m *memWorld) checkIssueStarter(tok jobtoken.Token, j *job.Job) error {
+	starter, ok := m.principals[tok.StarterID]
+	if !ok || starter.deleted || starter.disabled {
+		return jobtoken.ErrNotLive
+	}
+
+	if id, ok := m.liveStarterID(j); !ok || id != tok.StarterID {
+		return fmt.Errorf("%w: the starter is not the job starter", jobtoken.ErrInvalid)
+	}
 
 	return nil
 }
@@ -553,6 +563,7 @@ func (m *memWorld) makeJob(
 	j.Phases = []job.Phase{phase}
 	j.Current = 0
 	j.StartedBy = starter.Principal.Subject
+	j.StartedByID = starter.ID
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -790,7 +801,7 @@ func TestReadRefusesAJobStarterSubjectWithoutAPrincipal(t *testing.T) {
 	f.world.mu.Lock()
 	j, ok := f.world.jobs[f.job.ID]
 	if ok && j != nil {
-		j.StartedBy = "nobody"
+		j.StartedByID = "prn-nobody"
 	}
 	f.world.mu.Unlock()
 
@@ -1161,4 +1172,15 @@ func TestAuthenticateRefusalText(t *testing.T) {
 	all := append(escalationCases(), restoredCases()...)
 
 	runRefusals(t, all)
+}
+
+// liveStarterID returns the ID of the live principal record that the job names
+// as its starter, by ID and never by subject. The caller holds the lock.
+func (m *memWorld) liveStarterID(j *job.Job) (string, bool) {
+	p, ok := m.principals[j.StartedByID]
+	if !ok || p.deleted {
+		return "", false
+	}
+
+	return p.id, true
 }

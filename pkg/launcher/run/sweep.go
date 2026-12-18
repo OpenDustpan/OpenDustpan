@@ -119,6 +119,9 @@ type sweeper struct {
 	mode protocol.CleanupMode
 	// sweep ends the processes that a step left and proves it with a scan.
 	sweep func(ctx context.Context) (sweepResult, error)
+	// setHelper gives the sweeper the runner of the sweep helper. It is nil
+	// in mode process-group, which has no sweep.
+	setHelper func(h *helperRunner)
 }
 
 // sleepCtx waits for d or for the end of ctx.
@@ -147,6 +150,12 @@ type sweepCore struct {
 	// pause waits between two rounds, so that a process that got SIGKILL has
 	// time to end. A test replaces it.
 	pause func(ctx context.Context, d time.Duration)
+	// helper runs the sweep helper of a separate step user in each round, after
+	// the kill of the launcher. It is nil when the steps run as the launcher
+	// user, so that no helper starts.
+	helper *helperRunner
+	// helperMode is the argument list of the helper: "pid1" or "subreaper".
+	helperMode string
 }
 
 // pid1Sweeper ends every process of the PID namespace. Only its constructor
@@ -161,11 +170,13 @@ func newPID1Sweeper(sys procSys, now func() time.Time) (*pid1Sweeper, error) {
 		return nil, errNotPID1
 	}
 
-	return &pid1Sweeper{core: sweepCore{sys: sys, now: now, pause: sleepCtx}}, nil
+	return &pid1Sweeper{core: sweepCore{sys: sys, now: now, pause: sleepCtx, helper: nil, helperMode: ""}}, nil
 }
 
 func (p *pid1Sweeper) asSweeper() sweeper {
-	return sweeper{mode: protocol.CleanupPID1, sweep: p.sweep}
+	p.core.helperMode = "pid1"
+
+	return sweeper{mode: protocol.CleanupPID1, sweep: p.sweep, setHelper: func(h *helperRunner) { p.core.helper = h }}
 }
 
 func (p *pid1Sweeper) sweep(ctx context.Context) (sweepResult, error) {
@@ -193,7 +204,11 @@ type subreaperSweeper struct {
 }
 
 func (s *subreaperSweeper) asSweeper() sweeper {
-	return sweeper{mode: protocol.CleanupSubreaper, sweep: s.sweep}
+	s.core.helperMode = "subreaper"
+
+	return sweeper{
+		mode: protocol.CleanupSubreaper, sweep: s.sweep, setHelper: func(h *helperRunner) { s.core.helper = h },
+	}
 }
 
 func (s *subreaperSweeper) sweep(ctx context.Context) (sweepResult, error) {
@@ -263,7 +278,7 @@ func selectSweeper(sys procSys, now func() time.Time) (sweeper, error) {
 		return p.asSweeper(), nil
 	}
 
-	sub := &subreaperSweeper{core: sweepCore{sys: sys, now: now, pause: sleepCtx}}
+	sub := &subreaperSweeper{core: sweepCore{sys: sys, now: now, pause: sleepCtx, helper: nil, helperMode: ""}}
 
 	err := sys.setChildSubreaper()
 
@@ -271,7 +286,7 @@ func selectSweeper(sys procSys, now func() time.Time) (sweeper, error) {
 	case err == nil:
 		return sub.asSweeper(), nil
 	case errors.Is(err, errNoSubreaper):
-		return sweeper{mode: protocol.CleanupProcessGroup, sweep: processGroupSweep}, nil
+		return sweeper{mode: protocol.CleanupProcessGroup, sweep: processGroupSweep, setHelper: nil}, nil
 	default:
 		return sub.asSweeper(), fmt.Errorf("%w: %w", errSubreaperRefused, err)
 	}
@@ -304,7 +319,7 @@ func (c *sweepCore) run(
 
 		res.Rounds = round
 
-		done, err := c.round(st, kill, mine, &res)
+		done, err := c.round(ctx, st, kill, mine, &res)
 		if err != nil || done {
 			return res, err
 		}
@@ -339,7 +354,7 @@ func (c *sweepCore) checkCap(st *sweepState, round int, res *sweepResult) error 
 // round runs one round: the visibility check, the kill, the reap and the new
 // scan. It returns true when the scan is empty.
 func (c *sweepCore) round(
-	st *sweepState, kill func() error, mine func(procEntry, int) bool, res *sweepResult,
+	ctx context.Context, st *sweepState, kill func() error, mine func(procEntry, int) bool, res *sweepResult,
 ) (bool, error) {
 	if err := c.checkVisible(st.self); err != nil {
 		return false, failProc(res, err)
@@ -348,6 +363,10 @@ func (c *sweepCore) round(
 	killErr := kill()
 	if errors.Is(killErr, errNotPID1) {
 		return false, killErr
+	}
+
+	if err := c.helperPart(ctx, st, res); err != nil {
+		return false, err
 	}
 
 	reaped, err := c.reapAll()
@@ -385,6 +404,82 @@ func (c *sweepCore) round(
 	st.previous = left
 
 	return false, nil
+}
+
+// helperPart is part (b) of a round: with a separate step user, run the sweep
+// helper, check that the scan sees it, and reap it. A failed helper fails the
+// sweep with the reason helper, and no next round runs.
+func (c *sweepCore) helperPart(ctx context.Context, st *sweepState, res *sweepResult) error {
+	if c.helper == nil {
+		return nil
+	}
+
+	h, err := c.runHelper(ctx, c.helperMode, st)
+	if err == nil && h != nil {
+		err = c.checkHelperVisible(st.self, h)
+	}
+
+	if rerr := c.reapHelper(h); rerr != nil && err == nil {
+		err = rerr
+	}
+
+	if err == nil {
+		return nil
+	}
+
+	if errors.Is(err, errProcView) || errors.Is(err, errSweepProc) {
+		return failProc(res, err)
+	}
+
+	res.Failure = protocol.SweepFailureHelper
+	res.Detail = "the sweep helper did not end the processes of the step user: " + err.Error()
+
+	return err
+}
+
+// reapHelper reaps the helper that ended, so that the next scan does not count
+// it and the reap of the orphans does not record it as a kill. A nil helper has
+// nothing to reap.
+func (c *sweepCore) reapHelper(h *helperProc) error {
+	if h == nil {
+		return nil
+	}
+
+	if err := c.sys.reap(h.PID); err != nil {
+		return fmt.Errorf("%w: reap: %w", errSweepHelper, err)
+	}
+
+	if h.Done == nil {
+		return nil
+	}
+
+	if err := h.Done(); err != nil {
+		return fmt.Errorf("%w: %w", errSweepHelper, err)
+	}
+
+	return nil
+}
+
+// checkHelperVisible proves that the scan lists the helper as a child of the
+// launcher with the start time that the launcher read after the start. A /proc
+// that hides the processes of the step user would not list it.
+func (c *sweepCore) checkHelperVisible(self int, h *helperProc) error {
+	entries, err := c.scan()
+	if err != nil {
+		return fmt.Errorf("%w: %w", errSweepProc, err)
+	}
+
+	for _, e := range entries {
+		if e.pid == h.PID {
+			if e.start != h.Start || e.ppid != self {
+				return fmt.Errorf("%w: the scan lists process %d with another start time or parent", errProcView, h.PID)
+			}
+
+			return nil
+		}
+	}
+
+	return fmt.Errorf("%w: the scan does not list the sweep helper, process %d", errProcView, h.PID)
 }
 
 // failProc records the failure of a scan that cannot see.

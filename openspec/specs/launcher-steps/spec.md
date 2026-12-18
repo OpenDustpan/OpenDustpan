@@ -132,3 +132,15 @@ The launcher SHALL print each mode and each flag with its default on standard ou
 #### Scenario: A helper gets the flag
 - **WHEN** A tool starts the launcher under the name `git-credential-dustpan` with the argument `--help`.
 - **THEN** The launcher runs as the helper and prints no usage text.
+
+### Requirement: The stop test stops a running step
+
+The test that proves the stop of a running step SHALL send the stop signal only after the process of the step runs, and SHALL NOT use a wall-clock timer to choose that moment.
+
+#### Scenario: Stop of a running step
+- **WHEN** the launcher gets the stop signal while the process of a step runs
+- **THEN** the step ends with the exit code of SIGINT and the launcher reports the stop message
+
+#### Scenario: Slow start of the launcher
+- **WHEN** the launcher needs a long time to reach the process start of the step
+- **THEN** the test sends no stop before the process runs, and the test result does not change

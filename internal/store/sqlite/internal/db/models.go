@@ -10,6 +10,7 @@ import (
 
 type AccessToken struct {
 	ID           string
+	IpAllowlist  string
 	PrincipalID  string
 	Name         string
 	Kind         string
@@ -1413,6 +1414,16 @@ type Session struct {
 	Generation   int64
 }
 
+type SessionKey struct {
+	ID           string
+	WrapperID    string
+	Ciphertext   []byte
+	CreatedAtMs  int64
+	SealsFromMs  int64
+	SealsUntilMs sql.NullInt64
+	RetiredAtMs  sql.NullInt64
+}
+
 type SessionPolicy struct {
 	ID               int64
 	IdleMs           int64
@@ -1626,6 +1637,7 @@ type UnmanagedScan struct {
 	NamespaceID string
 	Seq         int64
 	Target      string
+	TargetID    string
 	Kind        string
 	Status      string
 	StartedBy   string
@@ -1638,6 +1650,7 @@ type UnmanagedScan struct {
 }
 
 type UnmanagedTarget struct {
+	ID          string
 	NamespaceID string
 	Name        string
 	PoolID      string

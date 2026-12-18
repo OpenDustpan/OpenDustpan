@@ -2818,9 +2818,9 @@ SELECT id, namespace, name FROM workspaces WHERE id = ANY(@ids::text[]) AND dele
 -- Access tokens (ADR 53).
 
 -- name: CreateAccessToken :execrows
-INSERT INTO access_tokens (id, principal_id, name, kind, digest, created_at_ms, expires_at_ms, created_by, maker_id)
+INSERT INTO access_tokens (id, principal_id, name, kind, digest, created_at_ms, expires_at_ms, created_by, maker_id, ip_allowlist)
 SELECT sqlc.arg('id'), p.id, sqlc.arg('name'), sqlc.arg('kind'), sqlc.arg('digest'),
-  sqlc.arg('created_at_ms'), sqlc.arg('expires_at_ms'), sqlc.arg('created_by'), sqlc.arg('maker_id')
+  sqlc.arg('created_at_ms'), sqlc.arg('expires_at_ms'), sqlc.arg('created_by'), sqlc.arg('maker_id'), sqlc.arg('ip_allowlist')
 FROM principals p
 WHERE p.id = sqlc.arg('principal_id') AND p.deleted_at_ms IS NULL
 ON CONFLICT DO NOTHING;
@@ -2832,7 +2832,7 @@ SELECT COUNT(*) FROM principals WHERE id = $1 AND deleted_at_ms IS NULL;
 SELECT COUNT(*) FROM access_tokens WHERE id = $1;
 
 -- name: GetAccessToken :one
-SELECT id, principal_id, name, kind, created_at_ms, expires_at_ms, last_used_at_ms, revoked_at_ms, replaced_by, created_by, maker_id, disabled_at_ms
+SELECT id, principal_id, name, kind, created_at_ms, expires_at_ms, last_used_at_ms, revoked_at_ms, replaced_by, created_by, maker_id, disabled_at_ms, ip_allowlist
 FROM access_tokens WHERE id = $1;
 
 -- name: GetAccessTokenByDigest :one
@@ -2842,7 +2842,7 @@ FROM access_tokens WHERE id = $1;
 -- partial index of the live rows can serve this lookup by ID.
 -- Only NULL reads as live: a stored -1 or 0 does not, as with IS NULL.
 SELECT t.id, t.principal_id, t.name, t.kind, t.digest, t.created_at_ms, t.expires_at_ms, t.last_used_at_ms,
-  t.revoked_at_ms, t.replaced_by, t.created_by, t.maker_id, t.disabled_at_ms, p.subject, p.display_name, p.kind AS principal_kind,
+  t.revoked_at_ms, t.replaced_by, t.created_by, t.maker_id, t.disabled_at_ms, t.ip_allowlist, p.subject, p.display_name, p.kind AS principal_kind,
   p.disabled_at_ms AS principal_disabled_at_ms, p.break_glass AS principal_break_glass,
   GREATEST(p.created_at_ms, p.last_active_at_ms, COALESCE(p.last_sign_in_at_ms, 0), COALESCE((
     SELECT MAX(GREATEST(o.created_at_ms, COALESCE(o.last_used_at_ms, 0))) FROM access_tokens o WHERE o.principal_id = p.id
@@ -2859,7 +2859,7 @@ CROSS JOIN access_token_policy ap
 WHERE t.digest = $1 AND num_nulls(p.deleted_at_ms) = 1 AND ap.id = 1;
 
 -- name: ListAccessTokens :many
-SELECT id, principal_id, name, kind, created_at_ms, expires_at_ms, last_used_at_ms, revoked_at_ms, replaced_by, created_by, maker_id, disabled_at_ms
+SELECT id, principal_id, name, kind, created_at_ms, expires_at_ms, last_used_at_ms, revoked_at_ms, replaced_by, created_by, maker_id, disabled_at_ms, ip_allowlist
 FROM access_tokens
 WHERE (sqlc.arg('principal_id')::text = '' OR principal_id = sqlc.arg('principal_id')::text)
   AND (sqlc.arg('status')::bigint = 0
@@ -2889,6 +2889,16 @@ UPDATE access_tokens
 SET expires_at_ms = LEAST(expires_at_ms, sqlc.arg('ends_at_ms')::bigint), replaced_by = sqlc.arg('replaced_by')::text
 WHERE id = sqlc.arg('id') AND revoked_at_ms IS NULL AND disabled_at_ms IS NULL AND replaced_by IS NULL
   AND expires_at_ms > sqlc.arg('now_ms')::bigint;
+
+-- name: SetAccessTokenIPAllowlist :execrows
+-- Defense in depth: codec.TokenListChange.Check refuses an ended row and the
+-- store reads the previous list in the same transaction. These predicates
+-- stay so that the write does not rely on that check: a stale previous list
+-- or an ended row (revoked, disabled, replaced or expired) changes 0 rows.
+UPDATE access_tokens SET ip_allowlist = sqlc.arg('ip_allowlist')
+WHERE id = sqlc.arg('id') AND ip_allowlist = sqlc.arg('previous_list')
+  AND revoked_at_ms IS NULL AND disabled_at_ms IS NULL AND replaced_by IS NULL
+  AND expires_at_ms > sqlc.arg('at_ms')::bigint;
 
 -- name: TouchAccessToken :exec
 UPDATE access_tokens SET last_used_at_ms = sqlc.arg('at_ms')::bigint
@@ -3410,6 +3420,33 @@ ON CONFLICT DO NOTHING;
 
 -- name: PruneUsedTickets :execrows
 DELETE FROM used_tickets WHERE until_ms <= $1;
+
+-- name: GetSessionKeyRetiredAt :one
+-- Reads the retirement time of one session key version, NULL while it is
+-- not retired.
+SELECT retired_at_ms FROM session_keys WHERE id = $1;
+
+-- name: InsertSessionKey :execrows
+-- Stores a new session key version. A taken ID writes no row.
+INSERT INTO session_keys (id, wrapper_id, ciphertext, created_at_ms, seals_from_ms)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT DO NOTHING;
+
+-- name: ListSessionKeys :many
+-- Lists the session key versions that are not retired, newest first.
+SELECT id, wrapper_id, ciphertext, created_at_ms, seals_from_ms, seals_until_ms
+FROM session_keys
+WHERE retired_at_ms IS NULL
+ORDER BY created_at_ms DESC, id COLLATE "C" DESC;
+
+-- name: RetireSessionKey :execrows
+-- Retires one session key version that is not retired.
+UPDATE session_keys SET retired_at_ms = sqlc.arg('retired_at_ms')::bigint
+WHERE id = sqlc.arg('id') AND retired_at_ms IS NULL;
+
+-- name: SetSessionKeySealsUntil :exec
+-- Sets the end of the seal of one session key version, NULL for the newest.
+UPDATE session_keys SET seals_until_ms = sqlc.narg('seals_until_ms')::bigint WHERE id = sqlc.arg('id');
 
 -- name: GetSessionPolicy :one
 SELECT idle_ms, max_length_ms, updated_at_ms, token_freshness_ms FROM session_policy WHERE id = 1;
@@ -6328,6 +6365,19 @@ SELECT count(*) FROM triggers AS t
 JOIN namespaces AS n ON n.id = t.namespace_id
 WHERE n.name = sqlc.arg(namespace) AND t.unit_tool = sqlc.arg(unit_tool) AND t.unit_id = sqlc.arg(unit_id);
 
+-- name: CountDeclaredFollowers :one
+-- Count distinct dependents for a delete, without the graph page limit.
+SELECT count(*) FROM (
+    SELECT DISTINCT t.unit_tool, t.unit_id FROM triggers AS t
+    JOIN namespaces AS n ON n.id = t.namespace_id
+    WHERE n.name = sqlc.arg(namespace) AND t.kind = 'follows' AND t.source_namespace = n.name
+      AND t.source_tool = sqlc.arg(source_tool) AND t.source_unit_id = sqlc.arg(source_unit_id)
+      AND (EXISTS (SELECT 1 FROM inventory AS i
+                   WHERE i.namespace = n.name AND i.tool = t.unit_tool AND i.unit_id = t.unit_id)
+        OR EXISTS (SELECT 1 FROM inventory_deleted AS d
+                   WHERE d.namespace = n.name AND d.tool = t.unit_tool AND d.unit_id = t.unit_id))
+) AS followers;
+
 -- name: CountTriggerFollowers :one
 -- Count saved followers, including disabled ones, before adding an edge.
 SELECT count(*) FROM triggers AS t
@@ -6355,6 +6405,34 @@ WHERE n.name = sqlc.arg(namespace) AND t.kind = 'follows' AND t.enabled = 1
   AND t.source_namespace = sqlc.arg(source_namespace) AND t.source_tool = sqlc.arg(source_tool)
   AND t.source_unit_id = sqlc.arg(source_unit_id)
 ORDER BY t.id COLLATE "C";
+
+-- name: ListDeclaredFollowers :many
+-- A disabled trigger keeps its declaration. Keep both ends through recovery.
+WITH ranked AS (
+    SELECT n.name AS namespace, t.*,
+        row_number() OVER (PARTITION BY t.namespace_id, t.source_tool, t.source_unit_id, t.unit_tool, t.unit_id
+                           ORDER BY t.updated_at_ms DESC, t.id) AS position_in_pair
+    FROM triggers AS t
+    JOIN namespaces AS n ON n.id = t.namespace_id
+    WHERE t.kind = 'follows' AND t.source_namespace = n.name
+      AND ((t.source_tool || ':' || n.name || '/' || t.source_unit_id) = ANY(sqlc.arg(sources)::text[])
+        OR (t.unit_tool || ':' || n.name || '/' || t.unit_id) = ANY(sqlc.arg(dependents)::text[]))
+      AND (EXISTS (SELECT 1 FROM inventory AS i
+                   WHERE i.namespace = n.name AND i.tool = t.source_tool AND i.unit_id = t.source_unit_id)
+        OR EXISTS (SELECT 1 FROM inventory_deleted AS d
+                   WHERE d.namespace = n.name AND d.tool = t.source_tool AND d.unit_id = t.source_unit_id))
+      AND (EXISTS (SELECT 1 FROM inventory AS i
+                   WHERE i.namespace = n.name AND i.tool = t.unit_tool AND i.unit_id = t.unit_id)
+        OR EXISTS (SELECT 1 FROM inventory_deleted AS d
+                   WHERE d.namespace = n.name AND d.tool = t.unit_tool AND d.unit_id = t.unit_id))
+)
+SELECT namespace, id, unit_tool, unit_id, kind, preset, cron, source_namespace, source_tool,
+    source_unit_id, enabled, last_saver_subject, last_saver_id, created_at_ms, updated_at_ms, next_slot_ms
+FROM ranked
+WHERE position_in_pair = 1
+ORDER BY (source_tool || ':' || namespace || '/' || source_unit_id) COLLATE "C",
+         (unit_tool || ':' || namespace || '/' || unit_id) COLLATE "C"
+LIMIT sqlc.arg(max_rows);
 
 -- name: ListEnabledFollowTriggers :many
 SELECT n.name AS namespace, t.id, t.unit_tool, t.unit_id, t.kind, t.preset, t.cron, t.source_namespace,
@@ -6701,7 +6779,7 @@ JOIN LATERAL (
 JOIN durable_operations AS o ON o.id = t.claim_operation AND o.claim_token = t.claim_token
 JOIN jobs AS j ON j.id = t.job_id
 JOIN namespaces AS jn ON jn.id = j.namespace_id
-JOIN principals AS js ON js.subject COLLATE "C" = (j.body::jsonb ->> 'startedBy') AND js.deleted_at_ms IS NULL
+JOIN principals AS js ON js.id = (j.body::jsonb ->> 'startedByID') AND js.deleted_at_ms IS NULL
 JOIN principals AS s ON s.id = t.starter_id AND s.deleted_at_ms IS NULL
 WHERE t.digest = sqlc.arg(digest);
 
@@ -7770,17 +7848,18 @@ WHERE p.id = $1 AND num_nulls(p.deleted_at_ms) = 1 AND sp.id = 1 AND ap.id = 1;
 -- namespace, because a caller names a namespace by its name.
 
 -- name: CancelUnmanagedScansOfTarget :execrows
--- Cancels the sweeps of target that a cancel event allows: a sweep in the match
--- keeps its status. The caller appends one audit entry for the delete.
+-- Cancels the sweeps of the target with the stable ID target_id that a cancel
+-- event allows: a sweep in the match keeps its status. The caller appends one
+-- audit entry for the delete.
 UPDATE unmanaged_scans SET status = 'canceled', ended_at_ms = sqlc.arg(ended_at_ms)
-WHERE namespace_id = sqlc.arg(namespace_id) AND target = sqlc.arg(target)
+WHERE namespace_id = sqlc.arg(namespace_id) AND target_id = sqlc.arg(target_id)
   AND status IN ('queued', 'dispatched', 'running');
 
 -- name: CountOpenUnmanagedScansOfTarget :one
--- The sweeps of target that did not end. A start of a sweep refuses while one
--- exists.
+-- The sweeps of the target with the stable ID target_id that did not end. A
+-- start of a sweep refuses while one exists.
 SELECT COUNT(*) FROM unmanaged_scans
-WHERE namespace_id = sqlc.arg(namespace_id) AND target = sqlc.arg(target) AND kind = sqlc.arg(kind)
+WHERE namespace_id = sqlc.arg(namespace_id) AND target_id = sqlc.arg(target_id) AND kind = sqlc.arg(kind)
   AND status NOT IN ('succeeded', 'failed', 'canceled', 'expired');
 
 -- name: CountUnmanagedTargets :one
@@ -7792,11 +7871,14 @@ SELECT COUNT(*) FROM unmanaged_targets WHERE namespace_id = sqlc.arg(namespace_i
 -- exists.
 SELECT COUNT(*) FROM unmanaged_targets WHERE pool_id = sqlc.arg(pool_id);
 
--- name: DeleteUnmanagedTarget :execrows
-DELETE FROM unmanaged_targets WHERE namespace_id = sqlc.arg(namespace_id) AND name = sqlc.arg(name);
+-- name: DeleteUnmanagedTarget :one
+-- It returns the stable ID of the deleted target, and no row when the target is
+-- not there.
+DELETE FROM unmanaged_targets WHERE namespace_id = sqlc.arg(namespace_id) AND name = sqlc.arg(name)
+RETURNING id;
 
 -- name: GetUnmanagedScan :one
-SELECT s.id, n.name AS namespace, s.seq, s.target, s.kind, s.status, s.started_by, s.reason, s.scopes_json,
+SELECT s.id, n.name AS namespace, s.seq, s.target, s.target_id, s.kind, s.status, s.started_by, s.reason, s.scopes_json,
        s.counts_json, s.report_key, s.created_at_ms, s.ended_at_ms
 FROM unmanaged_scans AS s
 JOIN namespaces AS n ON n.id = s.namespace_id
@@ -7806,7 +7888,7 @@ WHERE n.name = sqlc.arg(namespace) AND s.id = sqlc.arg(id);
 -- The pool of a target and its purpose, for a write of the target and for the
 -- kind of the durable operation of a sweep. A target whose pool belongs to
 -- another namespace gives no row.
-SELECT t.pool_id, p.purpose, p.namespace_id AS pool_namespace_id
+SELECT t.id, t.pool_id, p.purpose, p.namespace_id AS pool_namespace_id
 FROM unmanaged_targets AS t
 JOIN runner_pools AS p ON p.id = t.pool_id
 WHERE t.namespace_id = sqlc.arg(namespace_id) AND t.name = sqlc.arg(name)
@@ -7814,10 +7896,10 @@ WHERE t.namespace_id = sqlc.arg(namespace_id) AND t.name = sqlc.arg(name)
 
 -- name: InsertUnmanagedScan :exec
 INSERT INTO unmanaged_scans (
-    id, namespace_id, seq, target, kind, status, started_by, reason, scopes_json, counts_json, report_key,
+    id, namespace_id, seq, target, target_id, kind, status, started_by, reason, scopes_json, counts_json, report_key,
     created_at_ms, ended_at_ms
 ) VALUES (
-    sqlc.arg(id), sqlc.arg(namespace_id), sqlc.arg(seq), sqlc.arg(target), sqlc.arg(kind), sqlc.arg(status),
+    sqlc.arg(id), sqlc.arg(namespace_id), sqlc.arg(seq), sqlc.arg(target), sqlc.arg(target_id), sqlc.arg(kind), sqlc.arg(status),
     sqlc.arg(started_by), sqlc.arg(reason), sqlc.arg(scopes_json), sqlc.arg(counts_json), sqlc.arg(report_key),
     sqlc.arg(created_at_ms), sqlc.arg(ended_at_ms)
 );
@@ -7826,23 +7908,35 @@ INSERT INTO unmanaged_scans (
 -- The caller checks the fence in the same transaction. A target of the same
 -- name in the namespace is not written.
 INSERT INTO unmanaged_targets (
-    namespace_id, name, pool_id, scopes_json, command_json, every_ms, timeout_ms, enabled
+    id, namespace_id, name, pool_id, scopes_json, command_json, every_ms, timeout_ms, enabled
 ) VALUES (
-    sqlc.arg(namespace_id), sqlc.arg(name), sqlc.arg(pool_id), sqlc.arg(scopes_json), sqlc.arg(command_json),
+    sqlc.arg(id), sqlc.arg(namespace_id), sqlc.arg(name), sqlc.arg(pool_id), sqlc.arg(scopes_json),
+    sqlc.arg(command_json),
     sqlc.arg(every_ms), sqlc.arg(timeout_ms), sqlc.arg(enabled)
 )
 ON CONFLICT (namespace_id, name) DO NOTHING;
 
 -- name: ListUnmanagedScans :many
--- The sweeps of a namespace for target, newest first, or of every target when
--- target is empty. It starts after the sweep whose ID is after, and an unknown
+-- The sweeps of a namespace for the target name target, newest first, or of
+-- every target when target is empty. A name that a live target holds gives the
+-- sweeps with the stable ID of that target: a target that a person deleted and
+-- created again with the same name takes over no sweep. A name that no live
+-- target holds gives the sweeps of the deleted targets with that name. It starts after the sweep whose ID is after, and an unknown
 -- after gives no row.
-SELECT s.id, n.name AS namespace, s.seq, s.target, s.kind, s.status, s.started_by, s.reason, s.scopes_json,
+SELECT s.id, n.name AS namespace, s.seq, s.target, s.target_id, s.kind, s.status, s.started_by, s.reason, s.scopes_json,
        s.counts_json, s.report_key, s.created_at_ms, s.ended_at_ms
 FROM unmanaged_scans AS s
 JOIN namespaces AS n ON n.id = s.namespace_id
 WHERE n.name = sqlc.arg(namespace)
-  AND (sqlc.arg(target)::text = '' OR s.target = sqlc.arg(target))
+  AND (sqlc.arg(target)::text = ''
+      OR s.target_id = COALESCE((
+          SELECT t.id FROM unmanaged_targets AS t
+          WHERE t.namespace_id = s.namespace_id AND t.name = sqlc.arg(target)), '')
+      OR (s.target = sqlc.arg(target)
+          AND NOT EXISTS (SELECT 1 FROM unmanaged_targets AS t WHERE t.id = s.target_id)
+          AND NOT EXISTS (
+              SELECT 1 FROM unmanaged_targets AS t
+              WHERE t.namespace_id = s.namespace_id AND t.name = sqlc.arg(target))))
   AND (sqlc.arg(after)::text = '' OR s.seq < (
       SELECT c.seq FROM unmanaged_scans AS c
       WHERE c.namespace_id = s.namespace_id AND c.id = sqlc.arg(after)))
@@ -7852,7 +7946,7 @@ LIMIT sqlc.arg(page_size);
 -- name: ListUnmanagedTargets :many
 -- The targets of a namespace with the name of their pool, ordered by name. A
 -- target whose pool belongs to another namespace gives no row.
-SELECT n.name AS namespace, t.name, p.name AS pool_name, t.scopes_json, t.command_json, t.every_ms,
+SELECT t.id, n.name AS namespace, t.name, p.name AS pool_name, t.scopes_json, t.command_json, t.every_ms,
        t.timeout_ms, t.enabled
 FROM unmanaged_targets AS t
 JOIN namespaces AS n ON n.id = t.namespace_id

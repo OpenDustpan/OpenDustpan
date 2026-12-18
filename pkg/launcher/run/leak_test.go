@@ -24,6 +24,13 @@ func TestMain(m *testing.M) {
 		}))
 	}
 
+	// The sweep helper starts as the test binary under its own name. Only the
+	// report list runs: the real lists would signal the other children of the
+	// test process.
+	if path.Base(os.Args[0]) == launcher.SweepHelper {
+		syscall.Exit(sweepHelperProgram(os.Args[1:]))
+	}
+
 	if mode := os.Getenv(helperVar); mode != "" {
 		stepProgram(mode)
 

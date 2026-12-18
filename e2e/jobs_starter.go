@@ -16,7 +16,7 @@ import (
 )
 
 // starterID is the ID of the person that SeedStarter makes.
-const starterID = "e2e-starter"
+const starterID = "prn-e2e-starter"
 
 // errNoStarterRows reports a store that keeps no principals or grants.
 var errNoStarterRows = errors.New("the store keeps no principals or grants")

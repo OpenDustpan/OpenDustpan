@@ -731,6 +731,47 @@ func checkPlanAuditChanges(t *testing.T, changes []audit.Change) {
 	}
 }
 
+// TestStartRecordsTheStarterID proves that a start stores the stable ID of the
+// principal record of the starter next to its subject, and that a starter with
+// no record stores no ID. A read error of the principal store fails the start.
+func TestStartRecordsTheStarterID(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		ids     *fakePrincipalIDs
+		want    string
+		wantErr error
+	}{
+		{"a starter with a record", &fakePrincipalIDs{id: "prn-ada", err: nil, asked: nil}, "prn-ada", nil},
+		{"a starter with no record", &fakePrincipalIDs{id: "", err: nil, asked: nil}, "", nil},
+		{"a read error", &fakePrincipalIDs{id: "", err: errGroupsDown, asked: nil}, "", errGroupsDown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newRig(t, func(cfg *job.ServiceConfig, _ *rig) { cfg.Principals = tc.ids })
+
+			j, _, err := r.svc.StartOnce(t.Context(), actorOf("ada"), r.plan("client-key"))
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("StartOnce = %v, want %v", err, tc.wantErr)
+			}
+
+			if err != nil {
+				return
+			}
+
+			if j.StartedBy != "ada" || j.StartedByID != tc.want {
+				t.Fatalf("starter = %q with ID %q, want ada with ID %q", j.StartedBy, j.StartedByID, tc.want)
+			}
+
+			if got := tc.ids.asked; len(got) != 1 || got[0] != "ada" {
+				t.Fatalf("the principal store was asked for %v, want ada once", got)
+			}
+		})
+	}
+}
+
 func TestStartSource(t *testing.T) {
 	t.Parallel()
 

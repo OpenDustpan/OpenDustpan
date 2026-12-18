@@ -66,6 +66,7 @@ func (s *Server) Start(ctx context.Context) error {
 func (s *Server) startSteps(ctx context.Context) error {
 	steps := []func(context.Context) error{
 		s.startUp,
+		s.loadSessionKeys,
 		s.startUpAuditChain,
 		s.recordStateWriteGates,
 		s.recordIPAllowlistLock,

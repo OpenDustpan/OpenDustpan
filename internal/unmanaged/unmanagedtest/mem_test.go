@@ -609,6 +609,7 @@ func (m *mem) CreateTarget(_ context.Context, t unmanaged.Target, fence namespac
 		m.targets[t.Namespace] = map[string]unmanaged.Target{}
 	}
 
+	t.ID = m.id("utg")
 	m.targets[t.Namespace][t.Name] = t
 	m.audited = append(m.audited, e)
 
@@ -635,7 +636,8 @@ func (m *mem) UpdateTarget(_ context.Context, t unmanaged.Target, fence namespac
 		return err
 	}
 
-	if _, ok := m.targets[t.Namespace][t.Name]; !ok {
+	old, ok := m.targets[t.Namespace][t.Name]
+	if !ok {
 		return unmanaged.ErrNotFound
 	}
 
@@ -643,6 +645,7 @@ func (m *mem) UpdateTarget(_ context.Context, t unmanaged.Target, fence namespac
 		return fmt.Errorf("%w: the pool is not a sweep pool of the namespace", unmanaged.ErrInvalidTarget)
 	}
 
+	t.ID = old.ID
 	m.targets[t.Namespace][t.Name] = t
 	m.audited = append(m.audited, e)
 
@@ -678,14 +681,15 @@ func (m *mem) DeleteTarget(
 		return err
 	}
 
-	if _, ok := m.targets[ns][name]; !ok {
+	gone, ok := m.targets[ns][name]
+	if !ok {
 		return unmanaged.ErrNotFound
 	}
 
 	delete(m.targets[ns], name)
 
 	for _, s := range m.scans[ns] {
-		if s.Target == name && !s.Status.Terminal() {
+		if s.TargetID == gone.ID && !s.Status.Terminal() {
 			if to, err := unmanaged.NextScan(s.Kind, s.Status, unmanaged.ScanEventCancel); err == nil {
 				s.Status = to
 			}
@@ -739,6 +743,8 @@ func (m *mem) StartScan(
 		return unmanaged.Scan{}, err
 	}
 
+	s.TargetID = ""
+
 	if s.Kind == unmanaged.ScanCloud {
 		t, ok := m.targets[s.Namespace][s.Target]
 		if !ok {
@@ -750,10 +756,12 @@ func (m *mem) StartScan(
 			return unmanaged.Scan{}, fmt.Errorf("%w: the pool is not a sweep pool of the namespace",
 				unmanaged.ErrInvalidTarget)
 		}
+
+		s.TargetID = t.ID
 	}
 
 	for _, x := range m.scans[s.Namespace] {
-		if x.Target == s.Target && x.Kind == s.Kind && !x.Status.Terminal() {
+		if x.TargetID == s.TargetID && x.Kind == s.Kind && !x.Status.Terminal() {
 			return unmanaged.Scan{}, unmanaged.ErrScanBusy
 		}
 	}
@@ -863,7 +871,7 @@ func (m *mem) Scans(_ context.Context, ns namespace.Name, target, after string, 
 			continue
 		}
 
-		if target == "" || s.Target == target {
+		if target == "" || m.matchesTarget(ns, s, target) {
 			out = append(out, *s)
 		}
 
@@ -1411,4 +1419,25 @@ func TestMem(t *testing.T) {
 			},
 		}
 	})
+}
+
+// matchesTarget reports whether the sweep s is a sweep of the target name: the
+// sweeps of the live target of that name, or, when no live target has the name,
+// the sweeps of the deleted targets that had it.
+func (m *mem) matchesTarget(ns namespace.Name, s *unmanaged.Scan, name string) bool {
+	if live, ok := m.targets[ns][name]; ok {
+		return s.TargetID == live.ID
+	}
+
+	if s.Target != name {
+		return false
+	}
+
+	for name := range m.targets[ns] {
+		if m.targets[ns][name].ID == s.TargetID {
+			return false
+		}
+	}
+
+	return true
 }

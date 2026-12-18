@@ -25,6 +25,8 @@ const denyHTTPInstallationList = "203.0.113.0/24,198.51.100.0/25"
 func TestDenyAnyListDeniesOverHTTP(t *testing.T) {
 	t.Parallel()
 
+	checkTokenAndInstallation(t)
+
 	for _, tc := range []struct {
 		name string
 		addr string
@@ -127,5 +129,27 @@ func requireNoDenial(t *testing.T, st *sqlite.Store, addr string) {
 		if got := denialEntries(t, st, scope, addr); len(got) != 0 {
 			t.Fatalf("%s: %d denial entries of the scope %s, want 0", addr, len(got), scope)
 		}
+	}
+}
+
+func checkTokenAndInstallation(t *testing.T) {
+	t.Helper()
+	for _, tc := range []struct{ addr, scope string }{
+		{"198.51.100.7", "token"},
+		{"198.51.100.200", "installation"},
+	} {
+		t.Run("token and installation refuse at "+tc.scope, func(t *testing.T) {
+			t.Parallel()
+			r := tokenRoutes(t, seedSwitchOn)
+			dustpan.SeedInstallationList(t, r.store, denyHTTPInstallationList)
+			setTokenList(t, r, "198.51.100.128/25")
+			checkTokenDenial(
+				t,
+				r,
+				tokenRequest(t, r, tc.addr, "Bearer", "/api/dustpan/v1/me/tokens"),
+				tc.addr,
+				tc.scope,
+			)
+		})
 	}
 }

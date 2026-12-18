@@ -1,6 +1,7 @@
 package runnerapi_test
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -176,7 +177,7 @@ func TestPollLimitWithUseNonceOnly(t *testing.T) {
 	t.Parallel()
 	now := fresh(t).at
 	e, _ := observedPollEnv(t, func(cfg *runnerapi.Config) {
-		cfg.Handoffs = struct{ runner.SessionStore }{SessionStore: cfg.Handoffs}
+		cfg.Handoffs = useNonceOnly{SessionStore: cfg.Handoffs}
 		cfg.Now = func() time.Time { return now }
 	})
 	r := joinedBuilder(t, e, e.createPool(), "builder")
@@ -203,4 +204,15 @@ func TestPollLimitWithUseNonceOnly(t *testing.T) {
 	now = now.Add(time.Second)
 	poll(used, http.StatusUnauthorized)
 	poll(unused, http.StatusNoContent)
+}
+
+// useNonceOnly hides the conditional nonce of the wrapped store. It keeps the
+// handoff token check, which every session store of the handler needs.
+type useNonceOnly struct {
+	runner.SessionStore
+}
+
+// CheckHandoffToken passes the check to the wrapped store.
+func (w useNonceOnly) CheckHandoffToken(ctx context.Context, sum string, kind runner.SessionKind, now time.Time) error {
+	return forwardHandoffCheck(ctx, w.SessionStore, sum, kind, now)
 }

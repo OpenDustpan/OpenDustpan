@@ -99,12 +99,8 @@ func (s *Service) Issue(ctx context.Context, req *IssueRequest) (Secret, error) 
 		return Secret{}, fmt.Errorf("issue job token: %w", err)
 	}
 
-	// Defense in depth: Store.Issue refuses a starter that is not the
-	// principal that started the job. This check stays so that a caller
-	// cannot ask for a token under another principal or with no starter
-	// subject.
-	if req.StarterSubject == "" || req.StarterSubject != req.Job.StartedBy {
-		return Secret{}, fmt.Errorf("%w: the starter is not the job starter", ErrInvalid)
+	if err := checkStarter(req); err != nil {
+		return Secret{}, err
 	}
 
 	// Defense in depth: Store.Issue refuses a claim of another operation
@@ -329,4 +325,21 @@ func (s *Service) AuthenticateToken(ctx context.Context, raw string) (identity.P
 	}
 
 	return p, nil
+}
+
+// checkStarter returns ErrInvalid when the starter of req is not the starter
+// of its job, by the stable ID and by the subject.
+//
+// Defense in depth: Store.Issue refuses a starter that is not the principal
+// that started the job, and the credentials route reads the starter by the ID
+// of the job. This check stays so that a caller cannot ask for a token under
+// another principal, with no starter ID, or for a principal that someone made
+// again with the subject of the starter.
+func checkStarter(req *IssueRequest) error {
+	if req.StarterID == "" || req.StarterID != req.Job.StartedByID ||
+		req.StarterSubject == "" || req.StarterSubject != req.Job.StartedBy {
+		return fmt.Errorf("%w: the starter is not the job starter", ErrInvalid)
+	}
+
+	return nil
 }
