@@ -139,12 +139,18 @@ its own lock and does not meet the check.
 The TFE-compatible API sends no lock ID, so the server stores the access token
 that took the lock. A job token has no stored token ID, so the server stores
 the ID of its job instead. Only that token or that job writes a state version
-under the lock. A state version from another token of the same principal, or
-from another job, gets 409 with the code `workspace.locked`, and the server
-writes a denied `unit:write` entry to the audit log. The refusal comes before
-the check, so the version is not written. OpenTofu shows the error of a locked
-workspace. The same rule applies to a `POST` of the HTTP backend that names
-the ID of such a lock: it gets 423 with the lock info.
+under the lock. A state version or a restore from another token of the same
+principal, or from another job, gets 409 with the code `workspace.locked`, and
+the server writes a denied `unit:write` entry to the audit log. The refusal
+comes before the check, so the version is not written. OpenTofu shows the
+error of a locked workspace:
+
+```text
+Error saving state: error uploading state: conflict Workspace ws-... is locked by User ...
+```
+
+The same rule applies to a `POST` of the HTTP backend that names the ID of
+such a lock: it gets 423 with the lock info.
 
 To write from the other token, end the lock first. The run of the token that
 took the lock releases it when the run ends. If that run stopped, a principal

@@ -487,14 +487,41 @@ func (h *Handler) restoreStateVersion(
 		return
 	}
 
+	// A restore under a lock that another token or job of the same subject
+	// took is refused with 409 before the gates run, as a declare is.
+	//
+	// Defense in depth: the workspace service refuses this restore too. This
+	// check does not rely on that refusal or on the gates.
+	ws, err := h.workspaces.GetByID(ctx, src.Workspace)
+	if err != nil {
+		h.writeError(ctx, w, err)
+
+		return
+	}
+
+	if lockTakenByOtherToken(ws, p) {
+		h.recordLockBindingDenied(r, p, obj)
+		h.writeClassError(ctx, w, lockConflict(src.Workspace, ws.Lock.Holder))
+
+		return
+	}
+
 	expect, ok := h.guardRestore(w, r, p, obj, src)
 	if !ok {
 		return
 	}
 
-	restored, err := h.restoreVersion(ctx, src.Workspace, from, p.Subject, expect)
+	// The stored token and the job of the caller let the domain check the
+	// binding of the lock again.
+	restoreCtx := workspace.WithLockToken(workspace.WithJob(ctx, p.JobTokenID()), p.TokenID)
+
+	restored, err := h.restoreVersion(restoreCtx, src.Workspace, from, p.Subject, expect)
 	if err != nil {
 		h.recordChangedRestore(r, p, obj, expect, err)
+
+		if errors.Is(err, workspace.ErrLockTokenMismatch) {
+			h.recordLockBindingDenied(r, p, obj)
+		}
 
 		if errors.Is(err, workspace.ErrLockedByOther) {
 			holder := h.refusingHolder(ctx, src.Workspace, err)

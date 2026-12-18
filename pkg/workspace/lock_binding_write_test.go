@@ -172,3 +172,31 @@ func TestStreamedWriteUnderABoundLockNeedsItsTokenOrJob(t *testing.T) {
 		})
 	}
 }
+
+// TestRestoreUnderABoundLockNeedsItsTokenOrJob is the same table for the
+// restore of a state version. The restore under the lock of its subject makes
+// a forced version, so only the token or the job that took the lock restores.
+// The service runs alone here. It fails when the restore stops comparing the
+// binding of the lock.
+func TestRestoreUnderABoundLockNeedsItsTokenOrJob(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range bindingCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFixture(t)
+
+			mustLock(t, f, "alice")
+
+			first := pushVersion(t, f, 1, "{\"v\":1}")
+			pushVersion(t, f, 2, "{\"v\":2}")
+
+			mustUnlock(t, f)
+			lockFor(t, f, tc)
+
+			_, err := f.svc.Restore(callerContext(t, tc), f.ws.ID, first.ID, "alice")
+			checkBindingErr(t, tc, err)
+		})
+	}
+}

@@ -2193,6 +2193,16 @@ func (s *Service) takeRestoreLock(ctx context.Context, w Workspace, holder strin
 	case w.Lock.Holder != holder:
 		return Workspace{}, false, fmt.Errorf("restore %s: %w", w.ID, w.heldBy(holder))
 	default:
+		// A restore under a lock that another token or job of the same
+		// subject took is refused, as a declare is.
+		//
+		// Defense in depth: the TFE handler refuses this restore too, from
+		// its own read of the workspace. This check does not rely on that
+		// refusal or on the gates.
+		if bindErr := w.refuseOtherBinding(holder, LockTokenFrom(ctx), JobFrom(ctx)); bindErr != nil {
+			return Workspace{}, false, fmt.Errorf("restore %s: %w", w.ID, bindErr)
+		}
+
 		return w, false, nil
 	}
 }
