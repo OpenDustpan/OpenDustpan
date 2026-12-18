@@ -150,3 +150,21 @@ func checkScope(scope Scope) error {
 
 	return nil
 }
+
+// SyncInherited records the state of a switch that namespaces inherit.
+// An unlocked switch has no row in the namespace resource.
+func (s *Service) SyncInherited(ctx context.Context, item Item) error {
+	state := "unlocked"
+	if item.Locked {
+		// Only a switch can supply the inherited state. Do not copy
+		// arbitrary setting values into the revision record.
+		if item.Value != "true" && item.Value != "false" {
+			return fmt.Errorf("%w: the inherited switch needs true or false", ErrInvalidValue)
+		}
+		state = item.Value
+	}
+	if err := s.store.SyncInherited(ctx, state); err != nil {
+		return fmt.Errorf("record the inherited settings revision: %w", err)
+	}
+	return nil
+}
