@@ -439,9 +439,8 @@ func (s *Service) checkedProviderFile(
 	// bound reads no byte and makes no temp file. The holder of a signed URL can
 	// repeat the request, so the entry goes through the shared denial limiter.
 	// No principal holds this download: only the server-wide bound applies.
-	release, reason := s.spools.acquire("")
-	if reason != "" {
-		busy := spoolsBusy(reason)
+	release, busy := s.spools.acquireUnowned()
+	if busy != nil {
 		s.denyServerLimitedWith(ctx, nil, serverDenial{
 			action: identity.ActionRegistryRead, outcome: busy.outcome, reason: busy.reason, changes: nil,
 		})

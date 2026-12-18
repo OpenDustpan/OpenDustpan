@@ -36,6 +36,9 @@ const (
 	// reasonSpoolsPrincipalBusy names the setting that bounds the open spools of
 	// one principal.
 	reasonSpoolsPrincipalBusy = "plugin download limit of the principal is in use (max-plugin-spools-per-principal)"
+	// reasonSpoolNoPrincipal is the refusal of a download of a principal with
+	// no name.
+	reasonSpoolNoPrincipal = "plugin download has no principal"
 )
 
 // spoolChunkBytes is the size of one read of the copy of a blob to its spool.
@@ -496,6 +499,13 @@ func spoolsBusy(reason string) *pluginRefusal {
 	}
 }
 
+// spoolNoPrincipal is the refusal of a download of a principal with no name.
+func spoolNoPrincipal() *pluginRefusal {
+	return &pluginRefusal{
+		outcome: audit.OutcomeDenied, reason: reasonSpoolNoPrincipal, err: identity.ErrUnauthenticated, limited: true,
+	}
+}
+
 // spoolGate bounds the plugin downloads that hold a spool file at the same
 // time, server-wide and for each principal. A spool is a temp file of up to the
 // archive limit that lives until the send ends, so the bounds limit the disk
@@ -524,21 +534,41 @@ func newSpoolGate(n, perHolder int) *spoolGate {
 	return &spoolGate{mu: sync.Mutex{}, open: 0, max: n, maxPerHolder: perHolder, held: map[string]int{}}
 }
 
-// acquire takes one slot for holder. It never blocks: it reports the reason of
-// the refusal when no slot is free, or when holder has its share of slots. An
-// empty holder is a download with no caller, for example a download with a
-// signed URL; it counts against the server-wide bound only. The returned func
-// frees the slot; a second call does nothing.
-func (g *spoolGate) acquire(holder string) (func(), string) {
+// acquireFor takes one slot for the download of the principal holder. It
+// never blocks: it returns the refusal when no slot is free, or when holder has
+// its share of slots. The returned func frees the slot; a second call does
+// nothing.
+func (g *spoolGate) acquireFor(holder string) (func(), *pluginRefusal) {
+	// Defense in depth: the service refuses a caller with no subject before the
+	// download. This check stays so that a download of a principal can never
+	// skip the share of the principal with an empty name. It does not rely on
+	// the check of the caller or on the route.
+	if holder == "" {
+		return nil, spoolNoPrincipal()
+	}
+
+	return g.take(holder)
+}
+
+// acquireUnowned takes one slot for a download that no principal holds, for
+// example a download with a signed URL. It counts against the server-wide
+// bound only. The rules are the ones of acquireFor.
+func (g *spoolGate) acquireUnowned() (func(), *pluginRefusal) {
+	return g.take("")
+}
+
+// take takes one slot for holder, or for no principal when holder is empty.
+// Only acquireFor and acquireUnowned call it.
+func (g *spoolGate) take(holder string) (func(), *pluginRefusal) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
 	if g.open >= g.max {
-		return nil, reasonSpoolsBusy
+		return nil, spoolsBusy(reasonSpoolsBusy)
 	}
 
 	if holder != "" && g.held[holder] >= g.maxPerHolder {
-		return nil, reasonSpoolsPrincipalBusy
+		return nil, spoolsBusy(reasonSpoolsPrincipalBusy)
 	}
 
 	g.open++
@@ -564,7 +594,7 @@ func (g *spoolGate) acquire(holder string) (func(), string) {
 				}
 			}
 		})
-	}, ""
+	}, nil
 }
 
 // spoolFile is a checked spool file that holds one slot of the spool gate. Its
@@ -637,9 +667,9 @@ func (s *Service) spoolChecked(
 ) (*spoolFile, string, *pluginRefusal) {
 	// The slot is taken before the blob store is called, so a download over the
 	// bound reads no byte and makes no temp file.
-	release, busy := s.spools.acquire(holder)
-	if busy != "" {
-		return nil, "", spoolsBusy(busy)
+	release, busy := s.spools.acquireFor(holder)
+	if busy != nil {
+		return nil, "", busy
 	}
 
 	spool, digest, refused := s.fillSpool(ctx, dl)

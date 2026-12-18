@@ -504,3 +504,132 @@ func checkPrincipalDenial(t *testing.T, e *dlEnv) {
 
 	t.Fatalf("no denial entry for the share of the principal: %+v", all)
 }
+
+// TestSpoolGate checks the gate of the open spools alone, as if every check in
+// front of it failed. Each case fails when its guard is removed.
+func TestSpoolGate(t *testing.T) {
+	t.Parallel()
+
+	t.Run("guard: a principal with no name is refused", testGateNoPrincipal)
+	t.Run("guard: the share of a principal holds", testGateShare)
+	t.Run("guard: a download with no principal counts against the server-wide bound", testGateUnowned)
+	t.Run("guard: a release frees the share once", testGateReleaseShareOnce)
+	t.Run("guard: a release frees the server-wide slot once", testGateReleaseSlotOnce)
+	t.Run("a share above the server-wide bound has no more effect", testGateHugeShare)
+}
+
+func testGateNoPrincipal(t *testing.T) {
+	t.Parallel()
+
+	g := service.NewSpoolGateForTest(4, 1)
+
+	for range 3 {
+		release, reason, err := g.AcquireFor("")
+		if !errors.Is(err, identity.ErrUnauthenticated) || release != nil ||
+			reason != "plugin download has no principal" {
+			t.Fatalf("acquire with no principal = %v %q, want ErrUnauthenticated", err, reason)
+		}
+	}
+
+	// The refusals took no slot.
+	for i := range 4 {
+		if _, _, err := g.AcquireFor(fmt.Sprintf("p%d", i)); err != nil {
+			t.Fatalf("acquire %d after the refusals: %v", i, err)
+		}
+	}
+}
+
+func testGateShare(t *testing.T) {
+	t.Parallel()
+
+	g := service.NewSpoolGateForTest(4, 2)
+
+	for range 2 {
+		if _, _, err := g.AcquireFor("greedy"); err != nil {
+			t.Fatalf("acquire within the share: %v", err)
+		}
+	}
+
+	if _, reason, err := g.AcquireFor("greedy"); !errors.Is(err, registry.ErrSpoolsBusy) ||
+		reason != spoolPrincipalBusyReason {
+		t.Fatalf("acquire over the share = %v %q, want the share refusal", err, reason)
+	}
+}
+
+func testGateUnowned(t *testing.T) {
+	t.Parallel()
+
+	g := service.NewSpoolGateForTest(2, 1)
+
+	if _, _, err := g.AcquireUnowned(); err != nil {
+		t.Fatalf("first unowned acquire: %v", err)
+	}
+
+	if _, _, err := g.AcquireUnowned(); err != nil {
+		t.Fatalf("second unowned acquire: %v", err)
+	}
+
+	if _, reason, err := g.AcquireFor("p"); !errors.Is(err, registry.ErrSpoolsBusy) || reason != spoolsBusyReason {
+		t.Fatalf("acquire over the server-wide bound = %v %q, want the server-wide refusal", err, reason)
+	}
+}
+
+func testGateReleaseShareOnce(t *testing.T) {
+	t.Parallel()
+
+	g := service.NewSpoolGateForTest(4, 1)
+
+	release, _, err := g.AcquireFor("p")
+	if err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+
+	release()
+	release()
+
+	if _, _, err = g.AcquireFor("p"); err != nil {
+		t.Fatalf("acquire after the release: %v", err)
+	}
+
+	if _, _, err = g.AcquireFor("p"); !errors.Is(err, registry.ErrSpoolsBusy) {
+		t.Fatalf("acquire after a double release = %v, want ErrSpoolsBusy", err)
+	}
+}
+
+func testGateReleaseSlotOnce(t *testing.T) {
+	t.Parallel()
+
+	g := service.NewSpoolGateForTest(1, 1<<20)
+
+	release, _, err := g.AcquireFor("p")
+	if err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+
+	release()
+	release()
+
+	if _, _, err = g.AcquireFor("q"); err != nil {
+		t.Fatalf("acquire after the release: %v", err)
+	}
+
+	if _, _, err = g.AcquireFor("r"); !errors.Is(err, registry.ErrSpoolsBusy) {
+		t.Fatalf("acquire after a double release = %v, want ErrSpoolsBusy", err)
+	}
+}
+
+func testGateHugeShare(t *testing.T) {
+	t.Parallel()
+
+	g := service.NewSpoolGateForTest(2, 1<<62)
+
+	for range 2 {
+		if _, _, err := g.AcquireFor("p"); err != nil {
+			t.Fatalf("acquire within the bound: %v", err)
+		}
+	}
+
+	if _, reason, err := g.AcquireFor("p"); !errors.Is(err, registry.ErrSpoolsBusy) || reason != spoolsBusyReason {
+		t.Fatalf("acquire over the bound = %v %q, want the server-wide refusal", err, reason)
+	}
+}
