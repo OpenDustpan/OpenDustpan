@@ -67,9 +67,12 @@ type Harness struct {
 	RenameNamespace func(t *testing.T, ns, newName string)
 	FailAudit       func(t *testing.T)
 	ClaimScan       func(t *testing.T, ns namespace.Name, id string) durable.Claim
-	Audited         func(t *testing.T, ns namespace.Name) []audit.Entry
-	OperationState  func(t *testing.T, id durable.ID) durable.State
-	ExtendClaim     func(t *testing.T, c durable.Claim) error
+	// ClaimScanFor is ClaimScan with the lease of the claim. The suite uses a
+	// short lease to end the stored lease while the caller keeps a fresh copy.
+	ClaimScanFor   func(t *testing.T, ns namespace.Name, id string, lease time.Duration) durable.Claim
+	Audited        func(t *testing.T, ns namespace.Name) []audit.Entry
+	OperationState func(t *testing.T, id durable.ID) durable.State
+	ExtendClaim    func(t *testing.T, c durable.Claim) error
 }
 
 // Factory returns a fresh harness for one subtest.
