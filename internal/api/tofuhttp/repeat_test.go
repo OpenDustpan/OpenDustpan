@@ -19,6 +19,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/backup/blobguard/blobguardtest"
 	"opendustpan.org/opendustpan/pkg/blob/fs"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/workspace"
 	"opendustpan.org/opendustpan/pkg/workspace/workspacetest"
 )
@@ -36,6 +37,16 @@ func (noSealer) SealState(context.Context, namespace.Name, string, string, io.Re
 
 func (noSealer) OpenState(context.Context, namespace.Name, string, string, io.Reader) (io.ReadCloser, error) {
 	return nil, errNoSeal
+}
+
+// errNoStateKeys is the answer of a fake sealer that loads no key.
+var errNoStateKeys = errors.New("fake sealer loads no state keys")
+
+func (noSealer) LoadStateKeys(
+	context.Context,
+	[]secret.Scope,
+) (func(context.Context, namespace.Name, string, string, io.Reader) (io.ReadCloser, error), error) {
+	return nil, errNoStateKeys
 }
 
 func (noSealer) SealOutputs(context.Context, namespace.Name, string, string, []byte) ([]byte, error) {

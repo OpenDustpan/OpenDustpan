@@ -313,6 +313,18 @@ The server SHALL refuse a missing or null `registryFiles` field before staging a
 - **WHEN** an embedder supplies a nil section
 - **THEN** the restore returns ErrCorrupt and writes no files.
 
+### Requirement: Flat read count of the state blob check
+
+A backup SHALL read the state versions, the workspaces and the data keys of the sealed state blobs that it checks with one store read of each kind for each page of at most 500 blobs, so that the number of reads does not grow with the number of state versions.
+
+#### Scenario: Backup on 3 and on 30 state versions
+- **WHEN** a backup runs on an installation with 3 workspaces that hold state and on one with 30
+- **THEN** both runs make the same number of store reads for the state versions, the workspaces and the keys
+
+#### Scenario: Blob that the page did not load
+- **WHEN** the check opens a state blob whose version or workspace does not exist
+- **THEN** the open fails with the same error as an open without a page
+
 ### Requirement: Second start names the running operation
 
 When a backup start or a restore start finds an operation of its kind that runs, the server SHALL answer 409 with the code `backup.already-running` or `restore.already-running` and the ID of the running operation. The answer SHALL NOT name an operation of the other kind, because each kind has its own action.
