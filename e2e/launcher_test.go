@@ -46,7 +46,7 @@ func TestLauncher(t *testing.T) {
 		t.Skip("the launcher runs steps on Linux only")
 	}
 
-	if !onMemoryVolume(memoryDir) {
+	if !onMemoryVolume() {
 		t.Skip("the launcher needs " + memoryDir + " on tmpfs")
 	}
 
@@ -296,10 +296,10 @@ func process(prog string, args, env []string) *exec.Cmd {
 	}
 }
 
-// onMemoryVolume reports whether dir passes the check of the launcher for a
-// memory-backed volume.
-func onMemoryVolume(dir string) bool {
-	made, err := (launcher.TmpfsVolume{}).Prepare(dir)
+// onMemoryVolume reports whether memoryDir passes the check of the launcher
+// for a memory-backed volume.
+func onMemoryVolume() bool {
+	made, err := (launcher.TmpfsVolume{}).Prepare(memoryDir)
 	if err != nil {
 		return false
 	}
@@ -346,7 +346,7 @@ func TestLauncherSweepsASetsidEscapee(t *testing.T) {
 		t.Skip("the launcher runs steps on Linux only")
 	}
 
-	if !onMemoryVolume(memoryDir) {
+	if !onMemoryVolume() {
 		t.Skip("the launcher needs " + memoryDir + " on tmpfs")
 	}
 
@@ -455,7 +455,7 @@ func launcherStores(t *testing.T) []e2e.Store {
 		t.Skip("the launcher runs steps on Linux only")
 	}
 
-	if !onMemoryVolume(memoryDir) {
+	if !onMemoryVolume() {
 		t.Skip("the launcher needs " + memoryDir + " on tmpfs")
 	}
 

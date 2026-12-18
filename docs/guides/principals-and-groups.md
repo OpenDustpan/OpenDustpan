@@ -3,6 +3,8 @@
 This guide shows how to create, read, change, disable and delete principals,
 and how to make groups and manage their members.
 
+To try the commands on your machine, see [Start a local server for these guides](local-server.md).
+
 A principal is a party that can hold a grant. A principal is a person, a
 service or a workload. A group holds principals. A grant that names a group
 gives each member of the group the rights of the grant. See

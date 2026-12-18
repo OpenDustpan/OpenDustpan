@@ -63,9 +63,11 @@ records each refusal.
 
 ## Give the role
 
-Make a grant with the role `planner` on the installation. A grant with the role
-`planner` on a namespace, a collection or a unit answers 400 with the message
-'role planner holds job:read-logs, which only a grant on the installation can
-give'.
+Make a grant with the role `planner` on the installation, a namespace, a
+collection or a unit. The role holds only data actions, so a grant below the
+installation is accepted and answers 201. The person can then plan and read the
+logs of the units under that object only. The 400 answer "which only a grant on
+the installation can give" is for a role that holds an action of another family,
+for example `site-administrator`.
 The grant is a stored record. You can list it, audit it and revoke it like
 each other grant. `GET /api/server/roles` lists the role with its actions.
