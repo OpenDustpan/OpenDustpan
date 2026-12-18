@@ -1220,11 +1220,13 @@ const pkg/launcher.ModeOpenTofuHelper pkg/launcher.Mode = "opentofu-helper"
 const pkg/launcher.ModeRun pkg/launcher.Mode = "run"
 const pkg/launcher.ModeSocket untyped int = 384
 const pkg/launcher.ModeStepChild pkg/launcher.Mode = "step-child"
+const pkg/launcher.ModeSweepHelper pkg/launcher.Mode = "sweep-helper"
 const pkg/launcher.SocketFixedBytes int = 52
 const pkg/launcher.SocketHelper untyped string = "helper.sock"
 const pkg/launcher.StepChild untyped string = "dustpan-step-child"
 const pkg/launcher.StepDirBytes int = 6
 const pkg/launcher.StepRootBytes int = 32
+const pkg/launcher.SweepHelper untyped string = "dustpan-sweep-helper"
 const pkg/launcher.ToolOpenTofu pkg/launcher.Tool = "opentofu"
 const pkg/launcher.ToolPulumi pkg/launcher.Tool = "pulumi"
 const pkg/launcher/helper.KindGit untyped string = "git"
@@ -1270,6 +1272,8 @@ const pkg/launcher/stepchild.MaxWriteBytes untyped int = 65536
 const pkg/launcher/stepchild.Name untyped string = "dustpan-step-child"
 const pkg/launcher/stepchild.PayloadLen untyped int = 17
 const pkg/launcher/stepchild.SocketPayload untyped rune = 76
+const pkg/launcher/sweephelper.ModePID1 untyped string = "pid1"
+const pkg/launcher/sweephelper.ModeSubreaper untyped string = "subreaper"
 const pkg/localuser.AlgorithmArgon2id pkg/localuser.Algorithm = "argon2id"
 const pkg/localuser.DefaultHashMemoryBudgetKiB untyped int = 81920
 const pkg/localuser.DefaultIterations untyped int = 2
@@ -4558,6 +4562,9 @@ func pkg/launcher/session.Sign(key crypto/ed25519.PrivateKey, subject string, si
 func pkg/launcher/session.StepPath(pattern string, step string, seq int) string
 func pkg/launcher/stepchild.Main(args []string, stderr io.Writer, in *pkg/launcher/stepchild.IO) int
 func pkg/launcher/stepchild.Real() pkg/launcher/stepchild.System
+func pkg/launcher/sweephelper.CheckArgs(args []string) (string, error)
+func pkg/launcher/sweephelper.Main(args []string, stderr io.Writer, in *pkg/launcher/sweephelper.IO) int
+func pkg/launcher/sweephelper.Real() (pkg/launcher/sweephelper.System, error)
 func pkg/localuser.DefaultHashParams() pkg/localuser.HashParams
 func pkg/localuser.DigestOf(code string) pkg/localuser.Digest
 func pkg/localuser.FoldUserName(name string) string
@@ -6343,6 +6350,8 @@ type pkg/launcher/session.Session struct{ID string; ExpiresAt time.Time; Lease t
 type pkg/launcher/session.Transport interface{Do(ctx context.Context, req *pkg/launcher/session.Request) (*pkg/launcher/session.Response, error)}
 type pkg/launcher/stepchild.IO struct{Stdin io.Reader; Stdout io.Writer; Environ []string; Sys pkg/launcher/stepchild.System}
 type pkg/launcher/stepchild.System struct{Harden func() error; Umask func(mask int) int; Kill func(pid int, sig syscall.Signal) error; Euid func() int}
+type pkg/launcher/sweephelper.IO struct{Environ []string; Sys pkg/launcher/sweephelper.System}
+type pkg/launcher/sweephelper.System struct{SetNoNewPrivs func() error; SetNotDumpable func() error; Getpid func() int; Getppid func() int; Getsid func() (int, error); KillAll func() error; ReadFile func(name string) ([]byte, error); ReadDir func(name string) ([]string, error); PidfdOpen func(pid int) (pkg/launcher/procwalk.Pidfd, error)}
 type pkg/localuser.Algorithm string
 type pkg/localuser.Blocklist interface{Blocked(ctx context.Context, candidate string) (bool, error)}
 type pkg/localuser.Credential struct{User pkg/localuser.User; Hash pkg/localuser.PasswordHash; SessionGeneration uint64}
@@ -7980,6 +7989,13 @@ var pkg/launcher/stepchild.ErrOwner error
 var pkg/launcher/stepchild.ErrSocketNode error
 var pkg/launcher/stepchild.ErrSocketPath error
 var pkg/launcher/stepchild.ErrTooLarge error
+var pkg/launcher/sweephelper.ErrArgs error
+var pkg/launcher/sweephelper.ErrEnvironment error
+var pkg/launcher/sweephelper.ErrHarden error
+var pkg/launcher/sweephelper.ErrParent error
+var pkg/launcher/sweephelper.ErrParentChanged error
+var pkg/launcher/sweephelper.ErrProc error
+var pkg/launcher/sweephelper.ErrSession error
 var pkg/localuser.ErrAlreadyExists error
 var pkg/localuser.ErrBreakGlass error
 var pkg/localuser.ErrCurrentPasswordRequired error
