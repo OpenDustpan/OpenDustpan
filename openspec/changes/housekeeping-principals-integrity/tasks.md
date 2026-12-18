@@ -27,3 +27,9 @@
 
 - [ ] 4.1 E2e: `POST /api/dustpan/v1/restores` with the bootstrap admin token, for a backup in which a housekeeping row is changed, in `e2e/backup_cross_test.go`, expects the refusal `backup data is corrupt`. Check: `make e2e` passes.
 - [ ] 4.2 Full check. Check: `make check` reports zero findings. Confirmed by: CI (the agent runs the fast checks only).
+
+## Restore verification
+
+- [x] 1.1 and 2.2. Both stores reject corrupt portable exports and changes after staging. SQLite calls the check in `checkStagedRows`. PostgreSQL calls it in `checkStaged`. Both check again before the swap.
+- [x] 2.5. The restore guide lists the error and the recovery step. `make docs-lint` passes.
+- [ ] 4.1. The focused binary test covers the bootstrap administrator on SQLite. The POST returns 202. The worker reports `backup data is corrupt` and leaves the live principal unchanged. The full `make e2e` check remains open.

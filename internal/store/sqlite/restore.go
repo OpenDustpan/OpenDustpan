@@ -194,6 +194,10 @@ func (s *Store) swapStaged(ctx context.Context, plan swapPlan) (backup.KeepAcces
 	// The check covers the whole staging area, also the access tables that
 	// a swap that keeps them does not take, and runs before any write to the
 	// staged file.
+	if checkErr := checkSwapHousekeeping(ctx, plan.staged); checkErr != nil {
+		return backup.KeepAccessResult{}, checkErr
+	}
+
 	if checkErr := s.checkSwapDevLocked(ctx, plan.staged); checkErr != nil {
 		return backup.KeepAccessResult{}, checkErr
 	}

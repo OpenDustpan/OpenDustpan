@@ -1,0 +1,55 @@
+package postgres
+
+import (
+	"context"
+	"fmt"
+
+	"opendustpan.org/opendustpan/pkg/backup"
+	"opendustpan.org/opendustpan/pkg/principal"
+)
+
+// Defense in depth: a backup can bypass principal creation. Check each reserved
+// ID and each built-in row before the restore can use the grants of that ID.
+func checkStagedHousekeepingPrincipals(ctx context.Context, conn pgQuerier, staging string) error {
+	rows, queryErr := statementOf(`SELECT id, subject, kind, source, namespace, break_glass, deleted_at_ms IS NOT NULL
+FROM `+stagingTable(staging, backup.TablePrincipals)+`
+WHERE starts_with(id, 'prn-housekeeping-') OR source = 'builtin'`).query(ctx, conn)
+	if queryErr != nil {
+		return fmt.Errorf("read staged housekeeping principals: %w", backup.ErrExportRead)
+	}
+	defer rows.Close()
+
+	purposes := principal.HousekeepingPurposes()
+	required := make(map[string]bool, len(purposes))
+	for _, purpose := range purposes {
+		required[purpose.ID()] = true
+	}
+
+	for rows.Next() {
+		var p principal.Principal
+		var deleted bool
+		scanErr := rows.Scan(&p.ID, &p.Subject, &p.Kind, &p.Source, &p.Namespace, &p.BreakGlass, &deleted)
+		if scanErr != nil {
+			return fmt.Errorf("read staged housekeeping principal: %w", backup.ErrExportRead)
+		}
+
+		// Only a known ID can appear in the error of the restore.
+		if !required[p.ID] {
+			return fmt.Errorf("unexpected staged housekeeping principal: %w", backup.ErrCorrupt)
+		}
+		if deleted || !principal.IsBuiltinHousekeeping(p) {
+			return fmt.Errorf("invalid staged housekeeping principal %s: %w", p.ID, backup.ErrCorrupt)
+		}
+		delete(required, p.ID)
+	}
+	if rows.Err() != nil {
+		return fmt.Errorf("read staged housekeeping principals: %w", backup.ErrExportRead)
+	}
+
+	for _, purpose := range purposes {
+		if required[purpose.ID()] {
+			return fmt.Errorf("missing staged housekeeping principal %s: %w", purpose.ID(), backup.ErrCorrupt)
+		}
+	}
+	return nil
+}

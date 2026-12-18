@@ -4,14 +4,18 @@ package e2e_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/e2e"
 )
@@ -205,4 +209,115 @@ func copyFile(src, dst string) error {
 	closeErr := out.Close()
 
 	return errors.Join(copyErr, closeErr)
+}
+
+// TestRestoreRefusesChangedHousekeepingPrincipal drives the production server
+// with its bootstrap administrator. The backup has valid checksums.
+func TestRestoreRefusesChangedHousekeepingPrincipal(t *testing.T) {
+	t.Parallel()
+	t.Cleanup(http.DefaultClient.CloseIdleConnections)
+	ctx := t.Context()
+	bin := e2e.BuildBinaryWithVersion(ctx, t, t.TempDir(), "")
+	dir := t.TempDir()
+	server := startProduction(t, bin, dir, filepath.Join(t.TempDir(), "backups"))
+	defer server.stop(t)
+
+	path := filepath.Join(dir, "serve.db")
+	const change = "UPDATE principals SET subject = ? WHERE id = 'prn-housekeeping-history-retention'"
+	execServerSQLite(ctx, t, path, change, "untrusted-subject")
+	out, err := runBinary(t, bin, "backup", "--server", server.url)
+	if err != nil {
+		t.Fatal("backup failed")
+	}
+	backupID := backupIDOf(t, out)
+	execServerSQLite(ctx, t, path, change, "housekeeping:history-retention")
+
+	id := startRestore(t, server, backupID)
+	waitHousekeepingRefusal(t, server, id, backupID)
+	conn := openServerSQLite(t, path)
+	defer func() {
+		if closeErr := conn.Close(); closeErr != nil {
+			t.Fatal(closeErr)
+		}
+	}()
+	var subject string
+	const read = "SELECT subject FROM principals WHERE id = 'prn-housekeeping-history-retention'"
+	err = conn.QueryRowContext(ctx, read).Scan(&subject)
+	if err != nil || subject != "housekeeping:history-retention" {
+		t.Fatal("restore changed the live principal")
+	}
+}
+
+// The worker appends the failure entry after it records the terminal state.
+func waitHousekeepingRefusal(t *testing.T, server *productionServer, id, backupID string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	poll := time.NewTicker(100 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			t.Fatal("no restore refusal and audit entry")
+		case <-poll.C:
+		}
+		status, body := get(t, server.url, "/api/dustpan/v1/restores/"+id)
+		var doc struct {
+			ID          string          `json:"id"`
+			BackupID    string          `json:"backupID"`
+			Manifest    json.RawMessage `json:"manifest"`
+			State       string          `json:"state"`
+			Error       string          `json:"error"`
+			PreBackupID string          `json:"preBackupID"`
+		}
+		if status != http.StatusOK || json.Unmarshal([]byte(body), &doc) != nil {
+			t.Fatal("cannot read restore")
+		}
+		if doc.State == "checking" {
+			continue
+		}
+		if doc.ID != id || doc.BackupID != backupID || doc.Manifest != nil || doc.PreBackupID != "" {
+			t.Fatal("unexpected restore metadata")
+		}
+		if doc.State != "failed" || doc.Error != "backup data is corrupt" ||
+			strings.Contains(body, "untrusted-subject") {
+			t.Fatal("expected a corrupt backup before the pre-restore backup")
+		}
+		if hasHousekeepingRefusal(t, server, id, backupID) {
+			return
+		}
+	}
+}
+
+func hasHousekeepingRefusal(t *testing.T, server *productionServer, id, backupID string) bool {
+	t.Helper()
+	status, body := get(t, server.url, "/api/audit/entries?organization=@server")
+	var page struct {
+		Entries []auditListItem `json:"entries"`
+	}
+	if status != http.StatusOK || json.Unmarshal([]byte(body), &page) != nil ||
+		strings.Contains(body, "untrusted-subject") {
+		t.Fatal("invalid server audit response")
+	}
+	prefix := "restore " + id + " of backup " + backupID
+	want := prefix + " failed before the swap. The live state, history and access tables did not change."
+	requests, count := 0, 0
+	for _, entry := range page.Entries {
+		if entry.Action != "server:restore" || !strings.Contains(entry.Object, id) {
+			continue
+		}
+		if entry.Outcome == "success" &&
+			strings.HasPrefix(entry.Object, prefix+" requested (the caller holds server:restore-access)") {
+			requests++
+			continue
+		}
+		if entry.Outcome != "failure" || entry.Object != want {
+			t.Fatal("unexpected restore audit entry")
+		}
+		count++
+	}
+	if requests != 1 || count > 1 {
+		t.Fatal("expected one request and at most one restore refusal")
+	}
+	return count == 1
 }

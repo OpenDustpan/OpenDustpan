@@ -125,6 +125,13 @@ still `checking`. Use the same key-encryption key and the same schema version as
 source. The database may differ: a backup of SQLite restores into PostgreSQL
 and a backup of PostgreSQL restores into SQLite.
 
+| Restore error | Cause | What to do |
+| --- | --- | --- |
+| `backup data is corrupt` | A housekeeping principal is missing, deleted or has a different identity. An unknown built-in principal or reserved ID also causes this error. | Restore an unchanged copy that has all the built-in housekeeping principals. |
+
+The server checks the staged principals before maintenance mode and again before the swap.
+If either check fails, the server does not swap the staged data into the installation.
+
 Run the restore command. It calls the server and waits until the restore
 leaves the running state. The token comes from `DUSTPAN_ADMIN_TOKEN` or from
 the file in `DUSTPAN_ADMIN_TOKEN_FILE`. It never comes from a flag.

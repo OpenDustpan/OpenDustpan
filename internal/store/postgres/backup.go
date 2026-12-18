@@ -1346,6 +1346,10 @@ func checkStaged(ctx context.Context, q db.DBTX, staging string, restoreAt time.
 		return tagsErr
 	}
 
+	if err := checkStagedHousekeepingPrincipals(ctx, q, staging); err != nil {
+		return err
+	}
+
 	if idErr := checkStagedGrantIDs(ctx, q, staging); idErr != nil {
 		return idErr
 	}
