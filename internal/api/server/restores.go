@@ -228,6 +228,8 @@ func (h *Handler) startRestore(
 		KeepAccessTables: keepAccess,
 	})
 	if startErr != nil {
+		startErr = h.refineStartError(ctx, startErr)
+		h.auditRefusedRestore(r, p, req.BackupID, startErr)
 		h.writeError(ctx, w, startErr)
 
 		return
@@ -250,6 +252,31 @@ func (h *Handler) startRestore(
 	h.writeJSON(ctx, w, http.StatusAccepted, startRestoreResponse{
 		ID: id.String(), Warnings: warnings, MissingBlobLimit: missingBlobLimit(),
 	})
+}
+
+// auditRefusedRestore writes the entry of a restore start that the service
+// refused. The backup ID is valid here: parseStartRestoreRequest refuses an
+// invalid one before the start. A refusal of the request (4xx) has the outcome
+// denied, and a failure of the server (5xx) has the outcome failure. The
+// reason is the fixed text of the answer, so the entry holds no pointer text,
+// no object key and no driver text.
+func (h *Handler) auditRefusedRestore(r *http.Request, p identity.Principal, backupID string, err error) {
+	refusal := classify(err)
+	if coded, ok := errors.AsType[*codedError](err); ok {
+		refusal = fail(coded.status, coded.message)
+	}
+
+	outcome := audit.OutcomeDenied
+	if refusal.status >= http.StatusInternalServerError {
+		outcome = audit.OutcomeFailure
+	}
+
+	h.appendServerChangeReason(r, p, serverChange{
+		at:      time.Now().UTC(),
+		action:  identity.ActionServerRestore,
+		object:  "restore of backup " + backupID + " refused",
+		outcome: outcome,
+	}, refusal.message)
 }
 
 // canReplaceAccess reports whether p may replace the access tables in a

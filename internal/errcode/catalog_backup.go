@@ -4,6 +4,11 @@ package errcode
 // example a manifest that is missing, cut or of another format.
 const BackupCorrupt = "backup.corrupt"
 
+// BackupAlreadyRunning is a backup start that the server refused because
+// another backup runs. The answer names the running backup, which the server
+// continues on its own, so the caller reads its state and does not start again.
+const BackupAlreadyRunning = "backup.already-running"
+
 // BackupEndedFailed is a backup that ended with an error. A restore and a
 // check need a backup that succeeded.
 const BackupEndedFailed = "backup.ended-failed"
@@ -27,6 +32,11 @@ const BackupRegistryFilesTooLarge = "backup.registry-files-too-large"
 // backupSpecs are the codes of the backups of the installation.
 func backupSpecs() []Spec {
 	return []Spec{
+		{
+			Code:    BackupAlreadyRunning,
+			Meaning: "another backup runs, so the start is refused; the answer names the running backup",
+			Args:    []Arg{{Name: "backup", Kind: KindIdentifier}},
+		},
 		{
 			Code:    BackupCorrupt,
 			Meaning: "the stored data of the backup is missing, cut or does not match its manifest",

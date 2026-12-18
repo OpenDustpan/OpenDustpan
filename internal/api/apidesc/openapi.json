@@ -476,6 +476,47 @@
         ],
         "type": "object"
       },
+      "BackupAlreadyRunningError": {
+        "description": "The error answer with the code backup.already-running.",
+        "properties": {
+          "code": {
+            "description": "The HTTP status.",
+            "type": "integer"
+          },
+          "errorArgs": {
+            "$ref": "#/components/schemas/BackupAlreadyRunningErrorArgs"
+          },
+          "errorCode": {
+            "enum": [
+              "backup.already-running"
+            ],
+            "type": "string"
+          },
+          "message": {
+            "description": "A text for a person.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "errorCode",
+          "errorArgs"
+        ],
+        "type": "object"
+      },
+      "BackupAlreadyRunningErrorArgs": {
+        "description": "The arguments of the text of the error with the code backup.already-running.",
+        "properties": {
+          "backup": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "backup"
+        ],
+        "type": "object"
+      },
       "BackupCorruptError": {
         "description": "The error answer with the code backup.corrupt.",
         "properties": {
@@ -2680,6 +2721,7 @@
         "discriminator": {
           "mapping": {
             "access.collection-unit-cap": "#/components/schemas/AccessCollectionUnitCapError",
+            "backup.already-running": "#/components/schemas/BackupAlreadyRunningError",
             "backup.corrupt": "#/components/schemas/BackupCorruptError",
             "backup.registry-files-too-large": "#/components/schemas/BackupRegistryFilesTooLargeError",
             "backup.too-many-unverified": "#/components/schemas/BackupTooManyUnverifiedError",
@@ -2694,6 +2736,7 @@
             "registry.spools-busy": "#/components/schemas/RegistrySpoolsBusyError",
             "request.body-too-large": "#/components/schemas/RequestBodyTooLargeError",
             "request.idempotency-key-replayed-secret": "#/components/schemas/RequestIdempotencyKeyReplayedSecretError",
+            "restore.already-running": "#/components/schemas/RestoreAlreadyRunningError",
             "restore.ended": "#/components/schemas/RestoreEndedError",
             "restore.swapped": "#/components/schemas/RestoreSwappedError",
             "runner.pool-required": "#/components/schemas/RunnerPoolRequiredError",
@@ -2716,6 +2759,9 @@
         "oneOf": [
           {
             "$ref": "#/components/schemas/AccessCollectionUnitCapError"
+          },
+          {
+            "$ref": "#/components/schemas/BackupAlreadyRunningError"
           },
           {
             "$ref": "#/components/schemas/BackupCorruptError"
@@ -2758,6 +2804,9 @@
           },
           {
             "$ref": "#/components/schemas/RequestIdempotencyKeyReplayedSecretError"
+          },
+          {
+            "$ref": "#/components/schemas/RestoreAlreadyRunningError"
           },
           {
             "$ref": "#/components/schemas/RestoreEndedError"
@@ -2832,6 +2881,7 @@
           "audit.reason-invalid",
           "auth.rate-limited",
           "auth.unauthenticated",
+          "backup.already-running",
           "backup.corrupt",
           "backup.ended-failed",
           "backup.registry-files-too-large",
@@ -3085,6 +3135,7 @@
           "request.page-token-invalid",
           "request.precondition-failed",
           "request.precondition-required",
+          "restore.already-running",
           "restore.blobs-missing",
           "restore.ended",
           "restore.live-blobs-damaged",
@@ -7972,6 +8023,47 @@
         "required": [
           "expiresAt",
           "resetCode"
+        ],
+        "type": "object"
+      },
+      "RestoreAlreadyRunningError": {
+        "description": "The error answer with the code restore.already-running.",
+        "properties": {
+          "code": {
+            "description": "The HTTP status.",
+            "type": "integer"
+          },
+          "errorArgs": {
+            "$ref": "#/components/schemas/RestoreAlreadyRunningErrorArgs"
+          },
+          "errorCode": {
+            "enum": [
+              "restore.already-running"
+            ],
+            "type": "string"
+          },
+          "message": {
+            "description": "A text for a person.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "errorCode",
+          "errorArgs"
+        ],
+        "type": "object"
+      },
+      "RestoreAlreadyRunningErrorArgs": {
+        "description": "The arguments of the text of the error with the code restore.already-running.",
+        "properties": {
+          "restore": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "restore"
         ],
         "type": "object"
       },

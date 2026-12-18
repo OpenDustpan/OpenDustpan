@@ -38,7 +38,7 @@ A backup holds OpenTofu state that the server encrypted: protect the target.
 
 A backup of an installation with no registry release prints `registry files: 0 files, 0 bytes`.
 
-The two warnings name two risks. Without the key-encryption key, the backup keeps secrets unreadable. It holds OpenTofu state that the server encrypted, so protect the target. Only one backup runs at a time. A second start while one runs answers 409.
+The two warnings name two risks. Without the key-encryption key, the backup keeps secrets unreadable. It holds OpenTofu state that the server encrypted, so protect the target. Only one backup runs at a time. A second start while one runs answers 409 with the code `backup.already-running` and the ID of the running backup. The server continues that backup on its own, so do not start again. Read its state with `GET /api/dustpan/v1/backups/{id}`.
 
 If the command cannot read the state of a backup that started, it names the backup ID. The server continues the backup on its own. Do not run the command again. To read the state of the backup, send `GET /api/dustpan/v1/backups/{id}`.
 
@@ -144,7 +144,7 @@ backup before restore: bkp-cnsz7imkyfh4mcrk5n3z
 It ends with `restore rst-aaa succeeded`. Only one restore runs
 at a time. A second start while one runs answers 409.
 
-A start for a backup that is still running answers 409 with the code `backup.still-running`. A start for a backup that ended with an error answers 409 with the code `backup.ended-failed`. Each answer has a text that names the state. A start for a backup ID that the server does not know answers 404 with the text `backup not found`. A backup that has no record on this installation starts when the target holds its live pointer. Use this to restore into a new installation. If the target holds a live pointer that the server cannot read, the start is refused and makes no restore.
+A second restore start while a restore runs answers 409 with the code `restore.already-running` and the ID of the running restore. Read its state with `GET /api/dustpan/v1/restores/{id}`. A start for a backup that is still running answers 409 with the code `backup.still-running`. A start for a backup that ended with an error answers 409 with the code `backup.ended-failed`. Each answer has a text that names the state. A start for a backup ID that the server does not know answers 404 with the text `backup not found`. A backup that has no record on this installation starts when the target holds its live pointer. Use this to restore into a new installation. If the target holds a live pointer that the server cannot read, the start is refused and makes no restore. Each refused start writes an audit entry of the action `server:restore` with the backup ID and the outcome `denied`, or `failure` for a server error.
 
 The server answers the start with 202 and the restore ID. A `worker` process
 runs the restore in steps, and records the result of each step in the
