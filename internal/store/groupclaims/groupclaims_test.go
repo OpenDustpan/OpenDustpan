@@ -11,6 +11,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/groupclaims"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 )
@@ -41,7 +42,9 @@ type fakeStore struct {
 
 func newFakeStore() *fakeStore {
 	return &fakeStore{
-		target:      groupclaims.Target{Kind: principal.KindPerson, Namespace: "", BreakGlass: false, Disabled: false},
+		target: groupclaims.Target{
+			Subject: "alice", Kind: principal.KindPerson, Namespace: "", BreakGlass: false, Disabled: false,
+		},
 		groupSource: map[string]string{},
 		current:     nil,
 		live:        nil,
@@ -109,8 +112,20 @@ func (f *fakeStore) Append(_ context.Context, e audit.Entry) error {
 	return nil
 }
 
+// RunMemberCheck runs check with no reads: the cover checks of these tests
+// read nothing.
+func (f *fakeStore) RunMemberCheck(ctx context.Context, check principal.MemberCheck) error {
+	return check(ctx, nil)
+}
+
 func (f *fakeStore) InTx(_ context.Context, _ audit.Entry, fn func(groupclaims.Tx) error) error {
 	return fn(f)
+}
+
+// allowCover is a cover check that allows each add. The tests that use it
+// cover other rules.
+func allowCover(context.Context, identity.Principal, string) principal.MemberCheck {
+	return func(context.Context, principal.GroupReads) error { return nil }
 }
 
 // fakeMapper is a principal.GroupMapper with a fixed answer.
@@ -222,7 +237,7 @@ func TestApplierRefusesAGroupThatTheMapperReturns(t *testing.T) {
 			out[id] = false
 		}
 		return out, nil
-	}).ApplyGroupClaims(t.Context(), testEntry(), testClaims("v"))
+	}, allowCover).ApplyGroupClaims(t.Context(), testEntry(), testClaims("v"))
 	if err != nil {
 		t.Fatalf("ApplyGroupClaims: %v", err)
 	}
@@ -281,7 +296,7 @@ func TestApplierProtectedCheckFailsClosed(t *testing.T) {
 			f.groupSource["g-local"] = string(principal.SourceLocal)
 			mapper := fakeMapper{out: map[string][]string{"v": {"g-local"}}, err: nil}
 
-			res, err := groupclaims.NewApplier(f, mapper, tc.check).
+			res, err := groupclaims.NewApplier(f, mapper, tc.check, allowCover).
 				ApplyGroupClaims(t.Context(), testEntry(), testClaims("v"))
 			if err != nil {
 				t.Fatalf("ApplyGroupClaims: %v", err)
@@ -330,7 +345,7 @@ func TestApplierEndsOnlyItsOwnMemberships(t *testing.T) {
 
 	mapper := fakeMapper{out: map[string][]string{}, err: nil}
 
-	res, err := groupclaims.NewApplier(f, mapper, func(context.Context, []string) (map[string]bool, error) { return map[string]bool{}, nil }).
+	res, err := groupclaims.NewApplier(f, mapper, func(context.Context, []string) (map[string]bool, error) { return map[string]bool{}, nil }, allowCover).
 		ApplyGroupClaims(t.Context(), testEntry(), testClaims())
 	if err != nil {
 		t.Fatalf("ApplyGroupClaims: %v", err)
@@ -371,7 +386,7 @@ func TestApplierKeepsAMembershipThatTheStoreWillNotEnd(t *testing.T) {
 	store := endRefusingStore{fakeStore: f}
 	mapper := fakeMapper{out: map[string][]string{}, err: nil}
 
-	res, err := groupclaims.NewApplier(store, mapper, func(context.Context, []string) (map[string]bool, error) { return map[string]bool{}, nil }).
+	res, err := groupclaims.NewApplier(store, mapper, func(context.Context, []string) (map[string]bool, error) { return map[string]bool{}, nil }, allowCover).
 		ApplyGroupClaims(t.Context(), testEntry(), testClaims())
 	if err != nil {
 		t.Fatalf("ApplyGroupClaims: %v", err)
@@ -399,7 +414,7 @@ func TestApplierChecksThePrincipalAgainInTheTransaction(t *testing.T) {
 	runner := splitRunner{Reads: outside, tx: inside}
 	mapper := fakeMapper{out: map[string][]string{"v": {"g1"}}, err: nil}
 
-	_, err := groupclaims.NewApplier(runner, mapper, func(context.Context, []string) (map[string]bool, error) { return map[string]bool{}, nil }).
+	_, err := groupclaims.NewApplier(runner, mapper, func(context.Context, []string) (map[string]bool, error) { return map[string]bool{}, nil }, allowCover).
 		ApplyGroupClaims(t.Context(), testEntry(), testClaims("v"))
 	if !errors.Is(err, principal.ErrDisabled) {
 		t.Fatalf("ApplyGroupClaims error = %v, want ErrDisabled", err)
@@ -433,7 +448,7 @@ func TestApplierReturnsAnAuditFailure(t *testing.T) {
 
 	mapper := fakeMapper{out: map[string][]string{"v": {"g1"}}, err: nil}
 
-	_, err := groupclaims.NewApplier(f, mapper, func(context.Context, []string) (map[string]bool, error) { return map[string]bool{}, nil }).
+	_, err := groupclaims.NewApplier(f, mapper, func(context.Context, []string) (map[string]bool, error) { return map[string]bool{}, nil }, allowCover).
 		ApplyGroupClaims(t.Context(), testEntry(), testClaims("v"))
 	if !errors.Is(err, namespace.ErrUnavailable) {
 		t.Fatalf("ApplyGroupClaims error = %v, want the error of the audit append", err)
