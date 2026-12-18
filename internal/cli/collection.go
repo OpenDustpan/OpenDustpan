@@ -433,13 +433,11 @@ func readInventory(resp *http.Response, call inventoryCall) error {
 // the body into call.out.
 func checkInventoryAnswer(resp *http.Response, call inventoryCall) error {
 	if resp.StatusCode != call.want {
-		hint := "check the server log and run opendustpan " + call.command + " again"
-
 		return fmt.Errorf(
 			"%w: %s: %s",
 			ErrInventoryRequest,
 			call.command,
-			inventoryAnswerText(resp.StatusCode, decodeInventoryError(resp), hint),
+			inventoryAnswerText(resp.StatusCode, decodeInventoryError(resp), call.command),
 		)
 	}
 
@@ -487,14 +485,26 @@ func decodeInventoryError(resp *http.Response) string {
 
 // inventoryAnswerText returns the text of a server answer with an unexpected
 // status: message, which holds the status and the message of the server once,
-// and then hint, the step that can help. A 4xx answer has its cause in the
-// request, so the text of a 4xx answer has no hint.
-func inventoryAnswerText(status int, message, hint string) string {
+// and then one step that can help. The step depends on the status: a 401,
+// 403 or 404 answer has its cause in the token or in the name of the request,
+// so the step names that cause. Any other answer points to the server log.
+func inventoryAnswerText(status int, message, command string) string {
+	again := "run opendustpan " + command + " again"
+
+	switch status {
+	case http.StatusUnauthorized:
+		return message + ": set DUSTPAN_ADMIN_TOKEN or DUSTPAN_ADMIN_TOKEN_FILE to a valid token and " + again
+	case http.StatusForbidden:
+		return message + ": ask a site administrator for a grant on this object for the token, then " + again
+	case http.StatusNotFound:
+		return message + ": check the namespace and the name in the command, then " + again
+	}
+
 	if status >= http.StatusBadRequest && status < http.StatusInternalServerError {
 		return message
 	}
 
-	return message + ": " + hint
+	return message + ": check the server log and " + again
 }
 
 // decodeCappedInventoryJSON decodes one installation API answer from r,
