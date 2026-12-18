@@ -21,6 +21,7 @@ import (
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
+	"opendustpan.org/opendustpan/pkg/accesstoken/accesstokentest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -858,8 +859,15 @@ func seedUsedToken(t *testing.T, f accessFixture, principalID string, used time.
 	}
 	e := storetest.ServerChange(tok.CreatedAt, "token:"+tok.ID)
 
-	if err := f.store.CreateToken(t.Context(), tok, sha256.Sum256([]byte(principalID)), e); err != nil {
-		t.Fatalf("create token: %v", err)
+	createErr := f.store.CreateToken(
+		t.Context(),
+		tok,
+		sha256.Sum256([]byte(principalID)),
+		e,
+		accesstokentest.AllowFixture,
+	)
+	if createErr != nil {
+		t.Fatalf("create token: %v", createErr)
 	}
 
 	if err := f.store.TouchToken(t.Context(), tok.ID, used, time.Minute); err != nil {

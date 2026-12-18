@@ -1,5 +1,5 @@
 // Package triggertest is the conformance suite of the ports of package
-// trigger: Store and Dispatcher. A new adapter runs Run with a Factory.
+// trigger: Store, LimitReader and Dispatcher. A new adapter runs Run with a Factory.
 //
 // The cases run on the memory reference in this package's tests. The cases
 // for the audit entry run when the harness gives the hook that reads them.
@@ -48,6 +48,12 @@ type Harness struct {
 	// use it: the store reads its own clock, which a case cannot move, so a case
 	// moves the stored slot into the past instead. It must be set.
 	SetNextSlot func(t *testing.T, ns namespace.Name, id trigger.ID, slot time.Time)
+	// Limits reads the live trigger limits and counts of the same store. The
+	// limit cases need it, with SetLimit.
+	Limits trigger.LimitReader
+	// SetLimit stores value as the installation setting key, with no check, as
+	// an administrator or a restore would. The limit cases need it.
+	SetLimit func(t *testing.T, key, value string)
 	// Now gives the current time of the clock that the store reads (for a SQL
 	// store, the database clock). The claim cases build their expected slots
 	// from it. It must be set.
@@ -67,7 +73,7 @@ type suiteCase struct {
 func Run(t *testing.T, newHarness Factory) {
 	t.Helper()
 
-	cases := slices.Concat(storeCases(), claimCases(), dispatcherCases())
+	cases := slices.Concat(storeCases(), limitCases(), claimCases(), dispatcherCases())
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

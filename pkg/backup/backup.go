@@ -104,6 +104,11 @@ const (
 	// holds a result that is sealed with the data key of a profile and that
 	// ends within hours. A backup leaves it out and a restore empties it.
 	TableProfileOpenSessions = "profile_open_sessions"
+	// TableSessionKeys holds the session key versions, wrapped by the
+	// key-encryption key. A backup leaves it out, and a restore empties it:
+	// the running server then makes a new ring, so each session and each
+	// value of a purpose key of the earlier ring ends.
+	TableSessionKeys = "session_keys"
 	// TableBlobDeleteLeases holds the lease of a blob deleter that runs now.
 	// The swap keeps the live rows, so the restore waits for the deleters.
 	TableBlobDeleteLeases = "blob_delete_leases"

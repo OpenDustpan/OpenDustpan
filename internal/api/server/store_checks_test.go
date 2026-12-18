@@ -101,6 +101,7 @@ func newStoreCheckFixtureWithTarget(
 		IPAllowlists:       nil,
 		Gates:              nil,
 		SessionPolicy:      nil,
+		SessionKeys:        nil,
 		CheckpointEpochs:   nil,
 		OnAuditFailure:     nil,
 		AuditChain:         nil,

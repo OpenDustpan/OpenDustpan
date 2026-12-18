@@ -23,9 +23,21 @@ type Mem struct {
 	db *memDB
 }
 
-// NewMem returns an empty store in memory.
+// NewMem returns an empty store in memory. Its clock is time.Now.
 func NewMem() *Mem {
 	return &Mem{db: newMemDB("")}
+}
+
+// NewMemAt returns an empty store in memory whose clock is now. A test moves
+// now to pass a retry delay or a lease without a wait on the wall clock. A
+// nil now means time.Now.
+func NewMemAt(now func() time.Time) *Mem {
+	db := newMemDB("")
+	if now != nil {
+		db.nowFunc = now
+	}
+
+	return &Mem{db: db}
 }
 
 // Store returns a handle on m. Every handle shares the operations of m, as
@@ -160,6 +172,8 @@ type memDB struct {
 	mu        sync.Mutex
 	nextID    int
 	lastStamp time.Time
+	// nowFunc is the source of the times of the store.
+	nowFunc func() time.Time
 }
 
 func newMemDB(broken string) *memDB {
@@ -175,6 +189,7 @@ func newMemDB(broken string) *memDB {
 		mu:        sync.Mutex{},
 		nextID:    0,
 		lastStamp: time.Time{},
+		nowFunc:   time.Now,
 	}
 }
 
@@ -188,7 +203,7 @@ func (m *memDB) harness() Harness {
 // now is the clock of the store. It keeps milliseconds, as the SQL stores
 // do, and never goes back.
 func (m *memDB) now() time.Time {
-	t := time.Now().UTC().Truncate(time.Millisecond)
+	t := m.nowFunc().UTC().Truncate(time.Millisecond)
 	if t.Before(m.lastStamp) {
 		t = m.lastStamp
 	}

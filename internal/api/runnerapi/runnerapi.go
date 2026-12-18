@@ -158,14 +158,17 @@ type Handler struct {
 	pools      runner.PoolStore
 	members    runner.MemberStore
 	handoffs   runner.SessionStore
-	claimer    job.Claimer
-	sweeps     runner.SweepClaimer
-	operations durable.Store
-	recorder   job.CheckedRecorder
-	jobs       JobReader
-	jobBlocker JobBlocker
-	tokens     *jobtoken.Service
-	starters   StarterRecords
+	// handoffCheck is the read-only check of a handoff token. It is the same
+	// store as handoffs: validate refuses a Handoffs store that lacks it.
+	handoffCheck handoffTokenChecker
+	claimer      job.Claimer
+	sweeps       runner.SweepClaimer
+	operations   durable.Store
+	recorder     job.CheckedRecorder
+	jobs         JobReader
+	jobBlocker   JobBlocker
+	tokens       *jobtoken.Service
+	starters     StarterRecords
 	// authorizer checks that the starter of a job still holds the grant to
 	// run it, before the credentials path issues a token.
 	authorizer identity.Authorizer
@@ -194,6 +197,42 @@ type Handler struct {
 	authenticator identity.Authenticator
 }
 
+// handlerClock returns the clock of the handler. The store keeps a time at
+// millisecond precision. The clock of the handler gives the same precision, so
+// the answer of a create or a change holds the time that a later read gives.
+func (cfg Config) handlerClock() func() time.Time {
+	clock := cfg.Now
+	if clock == nil {
+		clock = time.Now
+	}
+
+	return func() time.Time { return clock().UTC().Truncate(time.Millisecond) }
+}
+
+// handoffTokenChecker is the read-only check of a handoff token. The session
+// stores implement it next to runner.SessionStore, and the exchange needs both.
+// The handler defines the interface, not the runner package, because the SDK
+// surface of the runner package holds no new type for it.
+type handoffTokenChecker interface {
+	// CheckHandoffToken reports whether OpenSession would accept the handoff
+	// token whose secret has the hash sha256, for a session of the given
+	// kind, at now. It changes nothing and stores no nonce. It returns nil
+	// for a token that may open a session, and the errors of OpenSession
+	// for any other: ErrNotFound for an unknown hash and for a token of
+	// another kind, ErrTokenUsed and ErrTokenExpired, and ErrClaimLost. The
+	// handler calls it before UseNonce, so that only a token that is live
+	// keeps a nonce row.
+	CheckHandoffToken(ctx context.Context, sha256 string, kind runner.SessionKind, now time.Time) error
+}
+
+// hasHandoffCheck reports whether s is a session store that implements the
+// handoff token check.
+func hasHandoffCheck(s runner.SessionStore) bool {
+	_, ok := s.(handoffTokenChecker)
+
+	return ok
+}
+
 // validate returns ErrMissingDependency when cfg lacks a required dependency.
 func (cfg Config) validate() error {
 	switch {
@@ -205,8 +244,10 @@ func (cfg Config) validate() error {
 		return fmt.Errorf("%w: runner pool store", ErrMissingDependency)
 	case cfg.Members == nil:
 		return fmt.Errorf("%w: runner member store", ErrMissingDependency)
-	case cfg.Handoffs == nil:
-		return fmt.Errorf("%w: runner session store", ErrMissingDependency)
+	case !hasHandoffCheck(cfg.Handoffs):
+		// The exchange checks the handoff token before it keeps a nonce, so a
+		// store without the check runs no exchange.
+		return fmt.Errorf("%w: runner session store with a handoff token check", ErrMissingDependency)
 	case cfg.Authenticator == nil:
 		return fmt.Errorf("%w: authenticator", ErrMissingDependency)
 	case cfg.Authorizer == nil:
@@ -287,15 +328,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		return nil, err
 	}
 
-	clock := cfg.Now
-	if clock == nil {
-		clock = time.Now
-	}
-
-	// The store keeps a time at millisecond precision. The clock of the
-	// handler gives the same precision, so the answer of a create or a change
-	// holds the time that a later read gives.
-	now := func() time.Time { return clock().UTC().Truncate(time.Millisecond) }
+	now := cfg.handlerClock()
 
 	interval := cfg.PollInterval
 	if interval <= 0 {
@@ -307,6 +340,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		pools:               cfg.Pools,
 		members:             cfg.Members,
 		handoffs:            cfg.Handoffs,
+		handoffCheck:        nil,
 		claimer:             cfg.Claimer,
 		sweeps:              cfg.Sweeps,
 		operations:          cfg.Operations,
@@ -338,6 +372,10 @@ func NewHandler(cfg Config) (*Handler, error) {
 		authenticator:       cfg.Authenticator,
 	}
 
+	if err := h.setHandoffCheck(cfg.Handoffs); err != nil {
+		return nil, err
+	}
+
 	h.routes = h.buildRoutes()
 	for _, route := range h.routes {
 		h.mux.HandleFunc(route.Method+" "+route.Path, h.enforce(route))
@@ -350,4 +388,20 @@ func NewHandler(cfg Config) (*Handler, error) {
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Dustpan-Release", h.release.String())
 	h.mux.ServeHTTP(w, r)
+}
+
+// setHandoffCheck sets the handoff token check of h to the one of the session
+// store s.
+//
+// Defense in depth: validate refuses a store without the check too. This check
+// stays so that a caller that skips validate cannot get a handler without it.
+func (h *Handler) setHandoffCheck(s runner.SessionStore) error {
+	check, ok := s.(handoffTokenChecker)
+	if !ok {
+		return fmt.Errorf("%w: handoff token check", ErrMissingDependency)
+	}
+
+	h.handoffCheck = check
+
+	return nil
 }

@@ -16,6 +16,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
+	"opendustpan.org/opendustpan/pkg/accesstoken/accesstokentest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -422,7 +423,7 @@ func mustToken(t *testing.T, s Store, id, name string) {
 
 	d := sha256.Sum256([]byte("secret of " + id))
 
-	if err := s.CreateToken(t.Context(), tok, d, entry(accesstoken.Ref(id))); err != nil {
+	if err := s.CreateToken(t.Context(), tok, d, entry(accesstoken.Ref(id)), accesstokentest.AllowFixture); err != nil {
 		t.Fatalf("create token %q: %v", id, err)
 	}
 }

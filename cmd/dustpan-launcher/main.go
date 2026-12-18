@@ -36,7 +36,22 @@ const helperFailed = 1
 var errWorkDirFlag = errors.New("the work directory is not valid")
 
 func main() {
-	os.Exit(int(launch(os.Args, os.Stderr)))
+	os.Exit(int(start(os.Args, os.Stdout, os.Stderr)))
+}
+
+// start prints the usage text for a request for help, and else runs the
+// launcher. The usage text needs no hardening and no environment: it reads
+// nothing and starts nothing.
+func start(argv []string, stdout, stderr io.Writer) launcher.ExitCode {
+	if launcher.HelpRequested(argv) {
+		if _, err := io.WriteString(stdout, launcher.Usage()); err != nil {
+			return launcher.ExitInternal
+		}
+
+		return launcher.ExitOK
+	}
+
+	return launch(argv, stderr)
 }
 
 // newLogger answers the logger of the launcher: text on stderr, through the

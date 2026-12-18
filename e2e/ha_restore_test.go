@@ -103,6 +103,8 @@ func haWaitRestoreSucceeded(ctx context.Context, t *testing.T, env *e2e.Env, id 
 				t.Fatalf("decode restore %s %q: %v", id, body, err)
 			}
 
+			haCheckRestoreCleanup(t, id, doc.Cleanup)
+
 			switch doc.State {
 			case "succeeded":
 				return
@@ -121,6 +123,17 @@ func haWaitRestoreSucceeded(ctx context.Context, t *testing.T, env *e2e.Env, id 
 
 	t.Fatalf("restore %s did not end succeeded within the lease period (%s) and %s of the kill",
 		id, haLease, haBackupGrace)
+}
+
+// haCheckRestoreCleanup fails the test unless the cleanup waits of the
+// restore id show with their effective limit, and a wait shows its reason.
+func haCheckRestoreCleanup(t *testing.T, id string, cleanup restoreCleanupDoc) {
+	t.Helper()
+
+	if cleanup.Limit != 10 || cleanup.Deferrals < 0 || cleanup.Deferrals > cleanup.Limit ||
+		(cleanup.Deferrals == 0) != (cleanup.LastWait == "") {
+		t.Fatalf("restore %s cleanup reads %+v, want at most 10 waits, each with its reason", id, cleanup)
+	}
 }
 
 // haWaitRestoreOperationEnd waits until the durable operation id has ended.

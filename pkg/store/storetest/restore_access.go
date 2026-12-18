@@ -9,6 +9,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
+	"opendustpan.org/opendustpan/pkg/accesstoken/accesstokentest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -1194,8 +1195,15 @@ func createLiveOnlyPrincipal(t *testing.T, ports keepAccessPorts) {
 
 	entry := ServerChange(at, "token:tok-live-only")
 
-	if err := ports.tokens.CreateToken(ctx, token, accesstoken.Digest{4}, entry); err != nil {
-		t.Fatalf("create live-only token: %v", err)
+	createErr := ports.tokens.CreateToken(
+		ctx,
+		token,
+		accesstoken.Digest{4},
+		entry,
+		accesstokentest.AllowFixture,
+	)
+	if createErr != nil {
+		t.Fatalf("create live-only token: %v", createErr)
 	}
 
 	ses := session.Session{

@@ -59,6 +59,7 @@ const (
 	pgColSize        = "size"
 	pgColStackID     = "stack_id"
 	pgColWrapperID   = "wrapper_id"
+	pgColRetiredAtMs = "retired_at_ms"
 	pgColScopeID     = "scope_id"
 	pgColStartedAtMs = "started_at_ms"
 	pgColState       = "state"
@@ -465,6 +466,16 @@ func pgCopyMFATables() []pgCopyTable {
 	}
 }
 
+// pgRestoreColumns lists the columns of restores, for the copy of the
+// control tables.
+func pgRestoreColumns() []string {
+	return []string{
+		"id", pgColState, "backup_id", "pre_backup_id", "requested_by",
+		pgColStartedAtMs, pgColEndedAtMs, "error", "dev_report", "maintenance_entered", "audit_events",
+		"cleanup_deferrals", "cleanup_wait",
+	}
+}
+
 // pgControlTables lists the column list of every table of
 // backup.ControlTables: the durable tables live in the live schema, the
 // installation, backups and restores tables in the control schema. CheckCoverage
@@ -513,11 +524,8 @@ func pgControlTables() []pgCopyTable {
 			orderBy: []string{"id"},
 		},
 		{
-			table: backup.TableRestores,
-			columns: []string{
-				"id", pgColState, "backup_id", "pre_backup_id", "requested_by",
-				pgColStartedAtMs, pgColEndedAtMs, "error", "dev_report", "maintenance_entered", "audit_events",
-			},
+			table:   backup.TableRestores,
+			columns: pgRestoreColumns(),
 			orderBy: []string{pgColStartedAtMs, "id"},
 		},
 		{
@@ -608,7 +616,28 @@ func pgProfileOpenSessionColumns() []string {
 // backup.EmptiedTables. CheckCoverage compares each list with the live
 // columns.
 func pgEmptiedTables() []pgCopyTable {
-	return slices.Concat(pgEmptiedBaseTables(), pgEmptiedAgentTables(), pgCopyClaimTables(), pgMFAEmptiedTables())
+	return slices.Concat(
+		pgEmptiedBaseTables(),
+		pgSessionKeyTables(),
+		pgEmptiedAgentTables(),
+		pgCopyClaimTables(),
+		pgMFAEmptiedTables(),
+	)
+}
+
+// pgSessionKeyTables lists the table of the session key ring: a backup
+// leaves it out, and a restore empties it.
+func pgSessionKeyTables() []pgCopyTable {
+	return []pgCopyTable{
+		{
+			table: backup.TableSessionKeys,
+			columns: []string{
+				"id", pgColWrapperID, sinkColCiphertext, pgColCreatedAtMs, "seals_from_ms", "seals_until_ms",
+				pgColRetiredAtMs,
+			},
+			orderBy: []string{"id"},
+		},
+	}
 }
 
 // pgEmptiedBaseTables lists the emptied tables that are not claim tables.

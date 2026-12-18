@@ -47,6 +47,10 @@ func (s RestoreState) String() string {
 // dev data that the restore removed, or, for a check-only restore, the dev
 // data that it would remove, and the codes of the warnings that the answer
 // carries. CreateRestore ignores it.
+//
+// CleanupDeferrals counts the cleanup tries that waited for a lock on the old
+// data, and CleanupWait is the reason of the last wait. Both are zero until
+// DeferRestoreCleanup counts a wait. CreateRestore ignores them.
 type RestoreRecord struct {
 	StartedAt   time.Time
 	EndedAt     time.Time
@@ -57,6 +61,10 @@ type RestoreRecord struct {
 	Error       string
 	State       RestoreState
 	DevReport   *DevStripReport
+	// CleanupWait is the reason of the last cleanup wait, or empty.
+	CleanupWait string
+	// CleanupDeferrals is the number of cleanup tries that waited.
+	CleanupDeferrals int
 }
 
 // Sentinel errors returned by the restore registry.

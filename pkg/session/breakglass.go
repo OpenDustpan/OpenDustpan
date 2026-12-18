@@ -46,6 +46,12 @@ func ParseBreakGlassMaxLength(value string) (time.Duration, error) {
 // sessions, for the settings resource of the installation. The database layer
 // holds each one, and the static layer can lock each one.
 func SettingDeclarations() []setting.Declaration {
+	return append(breakGlassSettingDeclarations(), KeyRotationSettingDeclarations()...)
+}
+
+// breakGlassSettingDeclarations returns the declaration of the break-glass
+// session limit.
+func breakGlassSettingDeclarations() []setting.Declaration {
 	return []setting.Declaration{
 		{
 			Key: SettingBreakGlassMaxLength, Level: setting.LevelInstallation, Kind: setting.KindString,

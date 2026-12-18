@@ -47,7 +47,11 @@ func testCreateStaleFence(t *testing.T, h Harness) {
 	fence := h.Namespace(t, nsAcme)
 	r := newRule(nsAcme, "deploy", workload(t, h, nsAcme))
 
-	err := h.Store.Create(t.Context(), r, staleFence(fence), auditEntry(nsAcme, "create", r.ID))
+	err := h.Store.Create(
+		t.Context(),
+		r,
+		trustrule.Write{Fence: staleFence(fence), Entry: auditEntry(nsAcme, "create", r.ID), Check: allowIssue},
+	)
 	if !errors.Is(err, namespace.ErrFenced) {
 		t.Fatalf("create with a stale fence = %v, want ErrFenced", err)
 	}
@@ -68,7 +72,11 @@ func testCreateOtherFence(t *testing.T, h Harness) {
 
 	// The entry names the namespace of the fence, so only the check of the
 	// namespace of the rule against the fence can refuse the write.
-	err := h.Store.Create(t.Context(), r, other, auditEntry(nsOther, "create", r.ID))
+	err := h.Store.Create(
+		t.Context(),
+		r,
+		trustrule.Write{Fence: other, Entry: auditEntry(nsOther, "create", r.ID), Check: allowIssue},
+	)
 	if !errors.Is(err, namespace.ErrFenced) {
 		t.Fatalf("create with the fence of another namespace = %v, want ErrFenced", err)
 	}
@@ -87,7 +95,11 @@ func testCreateOtherEntry(t *testing.T, h Harness) {
 	h.Namespace(t, nsOther)
 	r := newRule(nsAcme, "deploy", workload(t, h, nsAcme))
 
-	err := h.Store.Create(t.Context(), r, fence, auditEntry(nsOther, "create", r.ID))
+	err := h.Store.Create(
+		t.Context(),
+		r,
+		trustrule.Write{Fence: fence, Entry: auditEntry(nsOther, "create", r.ID), Check: allowIssue},
+	)
 	if !errors.Is(err, audit.ErrInvalidEntry) {
 		t.Fatalf("create with an entry of another namespace = %v, want audit.ErrInvalidEntry", err)
 	}

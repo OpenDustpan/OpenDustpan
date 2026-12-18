@@ -501,3 +501,31 @@ func (s *Service) checkUnitCollection(
 
 	return nil
 }
+
+// TokenWriteAccess builds the authorizer and reach for a service token
+// issue. Both read grants, memberships and principals in the same write.
+// The caller supplies the installation setting it read before the write.
+func TokenWriteAccess(r ReachReads, settings Settings, now func() time.Time) (*Authorizer, ReachConfig) {
+	tx := writeReach{reads: r}
+	st := readsStore{Store: nil, reads: r}
+	authz := &Authorizer{
+		store:       st,
+		callers:     r,
+		collections: tx,
+		units:       tx,
+		principals:  tx,
+		settings:    settings,
+		now:         now,
+		chains:      nil,
+	}
+	return authz, ReachConfig{
+		Grants:      st,
+		Roles:       st,
+		Callers:     r,
+		Principals:  tx,
+		Collections: tx,
+		Units:       tx,
+		Settings:    settings,
+		Now:         now,
+	}
+}
