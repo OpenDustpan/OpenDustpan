@@ -5,6 +5,8 @@ runner, how to list the runners of a pool, and how to drain and retire a
 runner. It also shows how to give a job required labels, how to find why a job
 stays queued, and why the server refuses a TFE agent token.
 
+To try the commands on your machine, see [Start a local server for these guides](local-server.md).
+
 A runner pool is a set of runners in one namespace. A runner joins a pool with
 a join token. The server serves these routes only when the installation has a
 public URL. The [runner API reference](../reference/runner-api.md) has the

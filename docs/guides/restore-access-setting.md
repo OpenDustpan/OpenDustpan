@@ -3,6 +3,8 @@
 This guide shows how to let each holder of `server:restore` replace the access
 tables in a restore, how to read the value, and how to turn it off again.
 
+To try the commands on your machine, see [Start a local server for these guides](local-server.md).
+
 The access tables hold principals, temporary administrators, roles, grants,
 tokens and sign-in providers. A restore replaces them only when the caller holds
 `server:restore-access`, which only the site administrator holds. Any other
