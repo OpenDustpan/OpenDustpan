@@ -1481,6 +1481,27 @@ func (q *Queries) CountLiveCollectionMembers(ctx context.Context, arg CountLiveC
 	return count, err
 }
 
+const countLiveInventoryUnit = `-- name: CountLiveInventoryUnit :one
+SELECT count(*) FROM inventory
+WHERE namespace = ?1 AND tool = ?2 AND unit_id = ?3
+`
+
+type CountLiveInventoryUnitParams struct {
+	Namespace string
+	Tool      string
+	UnitID    string
+}
+
+// Counts the live entries of one unit by its stable ID. A soft delete removes
+// the entry in its own transaction, so a save under the namespace fence reads
+// the answer of the last delete.
+func (q *Queries) CountLiveInventoryUnit(ctx context.Context, arg CountLiveInventoryUnitParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countLiveInventoryUnit, arg.Namespace, arg.Tool, arg.UnitID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countLivePasskeys = `-- name: CountLivePasskeys :one
 SELECT COUNT(*) FROM passkeys WHERE principal_id = ? AND suspended_at_ms = 0
 `

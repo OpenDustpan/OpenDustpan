@@ -38,6 +38,19 @@ func seedTriggers(t *testing.T, s *Store) {
 	b := graph.Unit{Namespace: "acme", Tool: "opentofu", ID: "b"}
 	none := graph.Unit{Namespace: "", Tool: "", ID: ""}
 
+	// A follows trigger needs a live source unit.
+	liveErr := s.ExecForTest(
+		t.Context(),
+		`INSERT INTO inventory (namespace, tool, name, unit_id, display_name, last_changed_ms)
+VALUES ($1, $2, $3, $3, $3, 0) ON CONFLICT DO NOTHING`,
+		"acme",
+		"opentofu",
+		"a",
+	)
+	if liveErr != nil {
+		t.Fatalf("make the source live: %v", liveErr)
+	}
+
 	for _, tr := range []*trigger.Trigger{
 		{
 			ID: "f1", Unit: b, Kind: trigger.KindFollows, Frequency: trigger.Frequency{Preset: "", Cron: ""},
