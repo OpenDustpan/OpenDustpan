@@ -125,10 +125,19 @@ func (t *workspaceClaimTx) Touches(ctx context.Context) ([]workspace.ClaimTouch,
 			return nil, parseErr
 		}
 
-		out = append(
-			out,
-			workspace.ClaimTouch{Version: workspace.StateVersionID(rows[i].VersionID), Addresses: addresses},
-		)
+		touch := workspace.ClaimTouch{
+			Version: workspace.StateVersionID(rows[i].VersionID), FinalizedAt: codec.FromMillis(rows[i].FinalizedAtMs),
+			Addresses: addresses,
+			All:       rows[i].AllAddresses,
+		}
+
+		// A damaged row fails the read, so the touched-base check fails
+		// closed and never reads it as no touch.
+		if validErr := workspace.ValidateClaimTouch(&touch); validErr != nil {
+			return nil, fmt.Errorf("%w: touch of version %s: %w", codec.ErrClaimRow, touch.Version, validErr)
+		}
+
+		out = append(out, touch)
 	}
 
 	return out, nil
@@ -445,13 +454,22 @@ func endClaims(
 
 // AddClaimTouch implements workspace.ClaimStore.
 func (s *Store) AddClaimTouch(
-	ctx context.Context, fence namespace.Fence, ws workspace.ID, version workspace.StateVersionID, addresses []string,
+	ctx context.Context, fence namespace.Fence, ws workspace.ID, touch workspace.ClaimTouch,
 ) error {
-	if version == "" {
-		return fmt.Errorf("%w: a touch names its version", workspace.ErrClaimInvalid)
+	touch.Addresses = workspace.NormalizeClaimAddresses(touch.Addresses)
+	if touch.Addresses == nil {
+		touch.Addresses = []string{}
 	}
 
-	text, err := codec.ClaimAddressesText(workspace.NormalizeClaimAddresses(addresses))
+	// Defense in depth: the registry builds each touch with a version, the
+	// finalize time of that version and its addresses. This check stays so
+	// that a new caller of the store cannot record a touch that the read
+	// refuses, and the schema checks the version and the time again.
+	if err := workspace.ValidateClaimTouch(&touch); err != nil {
+		return err
+	}
+
+	text, err := codec.ClaimAddressesText(touch.Addresses)
 	if err != nil {
 		return err
 	}
@@ -462,7 +480,9 @@ func (s *Store) AddClaimTouch(
 		}
 
 		return q.InsertWorkspaceClaimTouch(ctx, db.InsertWorkspaceClaimTouchParams{
-			WorkspaceID: ws.String(), VersionID: version.String(), Addresses: text,
+			WorkspaceID: ws.String(), VersionID: touch.Version.String(), Addresses: text,
+			FinalizedAtMs: codec.Millis(touch.FinalizedAt),
+			AllAddresses:  touch.All,
 		})
 	})
 }

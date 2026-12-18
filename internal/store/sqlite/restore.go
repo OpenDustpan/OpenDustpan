@@ -563,7 +563,7 @@ func applyStagedFence(
 		return 0, errors.Join(err, tx.Rollback())
 	}
 
-	if err := deriveUnitState(ctx, tx, logger); err != nil {
+	if err := deriveRestoredRows(ctx, tx, logger); err != nil {
 		return 0, errors.Join(err, tx.Rollback())
 	}
 
@@ -676,6 +676,48 @@ func deriveUnitState(ctx context.Context, tx *sql.Tx, logger *slog.Logger) error
 		kind: unitStateWriteRestore, nsName: "", unitID: "", version: "", final: false,
 		origin: identity.StateOrigin{Job: "", Commit: ""}, atMs: 0, exec: tx, logger: logger,
 	})
+}
+
+// deriveRestoredRows writes the rows that a restore derives from the
+// restored rows of the staged file, in tx: the state version of each unit and
+// the claim touches of the restore.
+func deriveRestoredRows(ctx context.Context, tx *sql.Tx, logger *slog.Logger) error {
+	if err := deriveUnitState(ctx, tx, logger); err != nil {
+		return err
+	}
+
+	return deriveClaimTouches(ctx, tx)
+}
+
+// deriveClaimTouches records, in tx, one touch of every address for each
+// workspace of the staged file that has a state version. A restore empties the
+// touches and brings none back, so without this touch a claim with a base
+// before the restore would pass the touched-base check. The touch names the
+// current version, or the version that was finalized last when no version is
+// current, and the latest finalize time of the workspace, at least 1. So a
+// claim on any other version of the staged file is stale, a claim on the
+// current version is not, and a version that commits after the restore gets a
+// later finalize time. The write is one statement. The touches table of the
+// staged file is empty, so each touch is the first of its workspace.
+func deriveClaimTouches(ctx context.Context, tx *sql.Tx) error {
+	const insert = `INSERT INTO main.workspace_claim_touches
+    (workspace_id, seq, version_id, addresses, finalized_at_ms, all_addresses)
+    SELECT w.id, 1,
+        CASE WHEN w.current_state_version_id <> '' THEN w.current_state_version_id ELSE
+            (SELECT l.id FROM main.state_versions AS l WHERE l.workspace_id = w.id
+             ORDER BY l.finalized_at_ms DESC, l.id ASC LIMIT 1) END,
+        '[]',
+        max(1, (SELECT COALESCE(MAX(l.finalized_at_ms), 0) FROM main.state_versions AS l
+                WHERE l.workspace_id = w.id)),
+        1
+    FROM main.workspaces AS w
+    WHERE EXISTS (SELECT 1 FROM main.state_versions AS l WHERE l.workspace_id = w.id)`
+
+	if _, err := statementOf(insert).exec(ctx, tx); err != nil {
+		return fmt.Errorf("record the claim touches of the restore: %w", err)
+	}
+
+	return nil
 }
 
 // writeStagedBookkeeping writes the bookkeeping row keep of the live

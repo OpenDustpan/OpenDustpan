@@ -76,6 +76,14 @@ const (
 	claimExpireBatch = 100
 	// claimTouchVersion is the ID of the later version in the touch cases.
 	claimTouchVersion = "sv-2"
+	// claimTouchAtMs is the finalize time of the later version, in Unix
+	// milliseconds: an hour after the time of the suite.
+	claimTouchAtMs = claimNowMs + 3_600_000
+	// claimTouchedAddress is the address of the touch cases.
+	claimTouchedAddress = "aws_instance.a"
+	// claimEarlierVersion is the ID of a version before the base in the touch
+	// cases.
+	claimEarlierVersion = "sv-0"
 )
 
 // claimNow returns the fixed time of the suite.
@@ -135,6 +143,8 @@ func RunClaimStore(t *testing.T, newBackend ClaimBackendFactory) {
 		{"renew a lease", claimRenew},
 		{"renew by a clock that is behind", claimRenewClockBack},
 		{"touched base", claimTouchedBase},
+		{"touch of the base and the finalize time of a touch", claimTouchAtTheBase},
+		{"touch of every address after the base", claimTouchOfEveryAddress},
 		{"ended claim frees its addresses", claimEndedFrees},
 		{"lock taken after the pre-check", claimLockAfterPreCheck},
 		{"manual lock taken after the pre-check", claimManualAfterPreCheck},
@@ -842,7 +852,7 @@ func claimStaleFence(t *testing.T, w *claimWorld) {
 			return renewErr
 		}},
 		{"AddClaimTouch", func() error {
-			return w.backend.AddClaimTouch(t.Context(), stale, w.wsAcme, claimTouchVersion, []string{"aws_instance.b"})
+			return w.backend.AddClaimTouch(t.Context(), stale, w.wsAcme, touchOf(claimTouchVersion, "aws_instance.b"))
 		}},
 	}
 
@@ -892,22 +902,49 @@ func claimHostileStore(t *testing.T, w *claimWorld) {
 
 	w.wantCount(t, w.wsAcme, 1)
 
-	for _, c := range []struct {
-		name    string
-		fence   namespace.Fence
-		ws      workspace.ID
-		version workspace.StateVersionID
-		want    error
+	every := touchOf(claimTouchVersion)
+	every.All = true
+	everyNamed := every
+	everyNamed.Addresses = []string{"a"}
+	untimed := touchOf(claimTouchVersion, "a")
+	untimed.FinalizedAt = time.Time{}
+	epoch := touchOf(claimTouchVersion, "a")
+	epoch.FinalizedAt = time.UnixMilli(0).UTC()
+
+	touchCases := []struct {
+		name  string
+		fence namespace.Fence
+		ws    workspace.ID
+		touch workspace.ClaimTouch
+		want  error
 	}{
-		{"unknown workspace", w.acme, "ws-missing", claimTouchVersion, workspace.ErrNotFound},
-		{"no version", w.acme, w.wsAcme, "", workspace.ErrClaimInvalid},
-		{"workspace of another namespace", w.acme, w.wsOther, claimTouchVersion, workspace.ErrNotFound},
-	} {
-		err := w.backend.AddClaimTouch(t.Context(), c.fence, c.ws, c.version, []string{"a"})
+		{"unknown workspace", w.acme, "ws-missing", touchOf(claimTouchVersion, "a"), workspace.ErrNotFound},
+		{"no version", w.acme, w.wsAcme, touchOf("", "a"), workspace.ErrClaimInvalid},
+		{"no finalize time", w.acme, w.wsAcme, untimed, workspace.ErrClaimInvalid},
+		{"finalize time at the epoch", w.acme, w.wsAcme, epoch, workspace.ErrClaimInvalid},
+		{"no address", w.acme, w.wsAcme, touchOf(claimTouchVersion), workspace.ErrClaimInvalid},
+		{"every address with a named address", w.acme, w.wsAcme, everyNamed, workspace.ErrClaimInvalid},
+		{"workspace of another namespace", w.acme, w.wsOther, touchOf(claimTouchVersion, "a"), workspace.ErrNotFound},
+	}
+	for i := range touchCases {
+		c := &touchCases[i]
+
+		err := w.backend.AddClaimTouch(t.Context(), c.fence, c.ws, c.touch)
 		if !errors.Is(err, c.want) {
 			t.Errorf("touch with %s = %v, want %v", c.name, err, c.want)
 		}
 	}
+
+	// A refused touch writes nothing.
+	w.wantTouches(t, 0)
+
+	// The valid touch of every address goes in, so that the cases above are
+	// not a store that refuses every touch.
+	if err := w.backend.AddClaimTouch(t.Context(), w.acme, w.wsAcme, every); err != nil {
+		t.Fatalf("touch of every address = %v", err)
+	}
+
+	w.wantTouches(t, 1)
 }
 
 // recordCase is one hostile claim record and the error that the store
@@ -1387,18 +1424,40 @@ func (w *claimWorld) wantNoRenewalAfterTheLease(t *testing.T, claimID string) {
 	}
 }
 
+// wantTouches reads the touches of the acme workspace and fails the test when
+// their count is not want.
+func (w *claimWorld) wantTouches(t *testing.T, want int) {
+	t.Helper()
+
+	err := w.backend.WithClaims(t.Context(), w.wsAcme, w.acme, func(tx workspace.ClaimTx) error {
+		touches, readErr := tx.Touches(t.Context())
+		if readErr == nil && len(touches) != want {
+			t.Errorf("touches = %+v, want %d", touches, want)
+		}
+
+		return readErr
+	})
+	if err != nil {
+		t.Fatalf("read the touches: %v", err)
+	}
+}
+
+// claimTouchAt returns the finalize time of the later version of the touch
+// cases.
+func claimTouchAt() time.Time { return time.UnixMilli(claimTouchAtMs).UTC() }
+
+// touchOf returns the touch of the later version id, finalized an hour after
+// the time of the suite, over the addresses.
+func touchOf(id workspace.StateVersionID, addresses ...string) workspace.ClaimTouch {
+	return workspace.ClaimTouch{Version: id, FinalizedAt: claimTouchAt(), Addresses: addresses, All: false}
+}
+
 func claimTouchedBase(t *testing.T, w *claimWorld) {
 	t.Helper()
 
-	err := w.registry.NoteCommitted(
-		t.Context(),
-		w.acme,
-		w.wsAcme,
-		claimTouchVersion,
-		[]string{"aws_instance.a"},
-	)
+	err := w.backend.AddClaimTouch(t.Context(), w.acme, w.wsAcme, touchOf(claimTouchVersion, "aws_instance.a"))
 	if err != nil {
-		t.Fatalf("note committed: %v", err)
+		t.Fatalf("add touch: %v", err)
 	}
 
 	_, err = w.registry.Register(t.Context(), w.request(claimJob1, "aws_instance.a"), w.acme)
@@ -1413,6 +1472,129 @@ func claimTouchedBase(t *testing.T, w *claimWorld) {
 
 	w.wantCount(t, w.wsAcme, 0)
 	w.register(t, claimJob1, "aws_instance.untouched")
+}
+
+// claimTouchAtTheBase proves that the store keeps the finalize time of a
+// touch to the millisecond, that the touch of the base itself is in the base,
+// and that the touch of another version counts for a base with no finalize
+// time: the base of the suite is a pending version, so the store cannot order
+// a touch before it, and the check fails closed.
+func claimTouchAtTheBase(t *testing.T, w *claimWorld) {
+	t.Helper()
+
+	own := workspace.ClaimTouch{
+		Version: w.baseAcme, FinalizedAt: claimNow(), Addresses: []string{claimTouchedAddress}, All: false,
+	}
+	if err := w.backend.AddClaimTouch(t.Context(), w.acme, w.wsAcme, own); err != nil {
+		t.Fatalf("touch of the base: %v", err)
+	}
+
+	w.register(t, claimJob1, claimTouchedAddress)
+
+	earlier := workspace.ClaimTouch{
+		Version:     claimEarlierVersion,
+		FinalizedAt: claimNow().Add(-time.Hour),
+		Addresses:   []string{"aws_instance.b"},
+		All:         false,
+	}
+	if err := w.backend.AddClaimTouch(t.Context(), w.acme, w.wsAcme, earlier); err != nil {
+		t.Fatalf("touch of an earlier version: %v", err)
+	}
+
+	_, err := w.registry.Register(t.Context(), w.request(claimJob2, "aws_instance.b"), w.acme)
+	touched, _ := errors.AsType[*workspace.TouchedBaseError](err)
+	if touched == nil || touched.Version != claimEarlierVersion {
+		t.Fatalf("claim on a base with no finalize time = %v, want a TouchedBaseError of sv-0", err)
+	}
+
+	w.wantTouchTimes(t, map[workspace.StateVersionID]time.Time{
+		w.baseAcme: claimNow(), claimEarlierVersion: claimNow().Add(-time.Hour),
+	})
+}
+
+// wantTouchTimes reads the touches of the acme workspace and fails the test
+// unless each version of want has one touch with its finalize time.
+func (w *claimWorld) wantTouchTimes(t *testing.T, want map[workspace.StateVersionID]time.Time) {
+	t.Helper()
+
+	err := w.backend.WithClaims(t.Context(), w.wsAcme, w.acme, func(tx workspace.ClaimTx) error {
+		touches, readErr := tx.Touches(t.Context())
+		if readErr != nil {
+			return readErr
+		}
+
+		if len(touches) != len(want) {
+			t.Errorf("touches = %+v, want %d", touches, len(want))
+		}
+
+		for i := range touches {
+			if at, ok := want[touches[i].Version]; !ok || !touches[i].FinalizedAt.Equal(at) {
+				t.Errorf("touch of %s finalized at %v, want %v", touches[i].Version, touches[i].FinalizedAt, at)
+			}
+		}
+
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("read the touches: %v", err)
+	}
+}
+
+// claimTouchOfEveryAddress proves that a touch of every address after the
+// base, as a restore records, refuses each claim on that base, and that the
+// store keeps the flag.
+func claimTouchOfEveryAddress(t *testing.T, w *claimWorld) {
+	t.Helper()
+
+	every := touchOf(claimTouchVersion)
+	every.All = true
+
+	if err := w.backend.AddClaimTouch(t.Context(), w.acme, w.wsAcme, every); err != nil {
+		t.Fatalf("touch of every address: %v", err)
+	}
+
+	for _, address := range []string{claimTouchedAddress, "module.net.aws_vpc.main"} {
+		_, err := w.registry.Register(t.Context(), w.request(claimJob1, address), w.acme)
+		if touched, _ := errors.AsType[*workspace.TouchedBaseError](err); touched == nil ||
+			touched.Version != claimTouchVersion {
+			t.Fatalf("claim on %s after a touch of every address = %v, want a TouchedBaseError", address, err)
+		}
+	}
+
+	w.wantCount(t, w.wsAcme, 0)
+
+	// The other workspace has no touch: its claim is accepted.
+	req := w.request(claimJob1, claimTouchedAddress)
+	req.WorkspaceID, req.Base = w.wsAcme2, w.baseAcme+"-2"
+
+	if _, err := w.registry.Register(t.Context(), req, w.acme); err != nil {
+		t.Fatalf("claim on the workspace with no touch = %v", err)
+	}
+
+	w.wantEveryTouch(t)
+}
+
+// wantEveryTouch reads the touches of the acme workspace and fails the test
+// unless they are the one touch of every address of the later version.
+func (w *claimWorld) wantEveryTouch(t *testing.T) {
+	t.Helper()
+
+	err := w.backend.WithClaims(t.Context(), w.wsAcme, w.acme, func(tx workspace.ClaimTx) error {
+		touches, readErr := tx.Touches(t.Context())
+		if readErr != nil {
+			return readErr
+		}
+
+		if len(touches) != 1 || !touches[0].All || !touches[0].FinalizedAt.Equal(claimTouchAt()) ||
+			touches[0].Version != claimTouchVersion || len(touches[0].Addresses) != 0 {
+			t.Errorf("touches = %+v, want the one touch of every address", touches)
+		}
+
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("read the touches: %v", err)
+	}
 }
 
 func claimEndedFrees(t *testing.T, w *claimWorld) {
@@ -1743,7 +1925,7 @@ func claimDeletedWorkspace(t *testing.T, w *claimWorld) {
 		t.Fatalf("WithClaims on a deleted workspace = %v, want ErrNotFound", err)
 	}
 
-	err = w.backend.AddClaimTouch(t.Context(), w.acme, gone.ID, claimTouchVersion, []string{"a"})
+	err = w.backend.AddClaimTouch(t.Context(), w.acme, gone.ID, touchOf(claimTouchVersion, "a"))
 	if !errors.Is(err, workspace.ErrNotFound) {
 		t.Fatalf("AddClaimTouch on a deleted workspace = %v, want ErrNotFound", err)
 	}

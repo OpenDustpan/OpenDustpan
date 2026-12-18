@@ -16877,22 +16877,30 @@ func (q *Queries) InsertWorkspaceClaim(ctx context.Context, arg InsertWorkspaceC
 }
 
 const insertWorkspaceClaimTouch = `-- name: InsertWorkspaceClaimTouch :exec
-INSERT INTO workspace_claim_touches (workspace_id, seq, version_id, addresses)
+INSERT INTO workspace_claim_touches (workspace_id, seq, version_id, addresses, finalized_at_ms, all_addresses)
 VALUES (
     $1,
     (SELECT COALESCE(MAX(t.seq), 0) + 1 FROM workspace_claim_touches AS t WHERE t.workspace_id = $1),
-    $2, $3
+    $2, $3, $4, $5
 )
 `
 
 type InsertWorkspaceClaimTouchParams struct {
-	WorkspaceID string
-	VersionID   string
-	Addresses   string
+	WorkspaceID   string
+	VersionID     string
+	Addresses     string
+	FinalizedAtMs int64
+	AllAddresses  bool
 }
 
 func (q *Queries) InsertWorkspaceClaimTouch(ctx context.Context, arg InsertWorkspaceClaimTouchParams) error {
-	_, err := q.db.Exec(ctx, insertWorkspaceClaimTouch, arg.WorkspaceID, arg.VersionID, arg.Addresses)
+	_, err := q.db.Exec(ctx, insertWorkspaceClaimTouch,
+		arg.WorkspaceID,
+		arg.VersionID,
+		arg.Addresses,
+		arg.FinalizedAtMs,
+		arg.AllAddresses,
+	)
 	return err
 }
 
@@ -24428,12 +24436,14 @@ func (q *Queries) ListWorkspaceBlameSummaries(ctx context.Context, arg ListWorks
 }
 
 const listWorkspaceClaimTouches = `-- name: ListWorkspaceClaimTouches :many
-SELECT version_id, addresses FROM workspace_claim_touches WHERE workspace_id = $1 ORDER BY seq
+SELECT version_id, addresses, finalized_at_ms, all_addresses FROM workspace_claim_touches WHERE workspace_id = $1 ORDER BY seq
 `
 
 type ListWorkspaceClaimTouchesRow struct {
-	VersionID string
-	Addresses string
+	VersionID     string
+	Addresses     string
+	FinalizedAtMs int64
+	AllAddresses  bool
 }
 
 func (q *Queries) ListWorkspaceClaimTouches(ctx context.Context, workspaceID string) ([]ListWorkspaceClaimTouchesRow, error) {
@@ -24445,7 +24455,12 @@ func (q *Queries) ListWorkspaceClaimTouches(ctx context.Context, workspaceID str
 	var items []ListWorkspaceClaimTouchesRow
 	for rows.Next() {
 		var i ListWorkspaceClaimTouchesRow
-		if err := rows.Scan(&i.VersionID, &i.Addresses); err != nil {
+		if err := rows.Scan(
+			&i.VersionID,
+			&i.Addresses,
+			&i.FinalizedAtMs,
+			&i.AllAddresses,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

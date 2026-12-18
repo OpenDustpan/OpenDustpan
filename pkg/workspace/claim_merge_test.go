@@ -1028,13 +1028,13 @@ func (h *hostileClaimStore) ListClaims(ctx context.Context, ws workspace.ID) ([]
 
 // AddClaimTouch implements workspace.ClaimStore.
 func (h *hostileClaimStore) AddClaimTouch(
-	ctx context.Context, fence namespace.Fence, ws workspace.ID, version workspace.StateVersionID, addresses []string,
+	ctx context.Context, fence namespace.Fence, ws workspace.ID, touch workspace.ClaimTouch,
 ) error {
 	if h.touchErr != nil {
 		return h.touchErr
 	}
 
-	return h.MemoryClaimStore.AddClaimTouch(ctx, fence, ws, version, addresses)
+	return h.MemoryClaimStore.AddClaimTouch(ctx, fence, ws, touch)
 }
 
 func checkStrictProviderChanged(t *testing.T) {
