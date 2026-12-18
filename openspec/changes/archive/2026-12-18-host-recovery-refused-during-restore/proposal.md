@@ -81,7 +81,9 @@ that the command printed no longer works, and nothing told the operator.
 
 ## Open questions
 
-none. Considered: refuse in each maintenance mode (answered above: no,
+none
+
+Considered: refuse in each maintenance mode (answered above: no,
 the audit-chain hold needs an administrator); an audit entry for the
 refusal (answered above: no server call and no write); a running check-only
 restore (answered above: refused, one rule).

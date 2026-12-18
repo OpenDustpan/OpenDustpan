@@ -216,6 +216,10 @@ func (s *rawTokenStore) InsertRawToken(
 	return nil
 }
 
+// rawRestoreStartMs is the fixed start time of a raw restore row, in Unix
+// milliseconds. No case reads it.
+const rawRestoreStartMs = 1_760_000_000_000
+
 // InsertRawRestore writes a restore row with the ID id and the state that
 // the call names, with direct SQL, so a case can make a restore that runs without the
 // restore steps.
@@ -238,7 +242,7 @@ func (s *rawTokenStore) InsertRawRestore(ctx context.Context, id, state string) 
 	_, err = conn.Exec(
 		ctx,
 		`INSERT INTO restores (id, state, backup_id, started_at_ms) VALUES ($1, $2, $3, $4)`,
-		id, state, "bkp-raw", time.Now().UnixMilli(),
+		id, state, "bkp-raw", rawRestoreStartMs,
 	)
 	if err != nil {
 		return fmt.Errorf("insert raw restore: %w", err)
