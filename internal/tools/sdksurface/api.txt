@@ -4321,6 +4321,7 @@ func pkg/gate/approverdirectorytest.Run(t *testing.T, newFixture pkg/gate/approv
 func pkg/gate/approverdirectorytest.RunUsers(t *testing.T, newFixture pkg/gate/approverdirectorytest.Factory)
 func pkg/gate/cedargo.GateGroupDirections(condition string, unless string) (map[string]pkg/gate/cedargo.GroupDirections, error)
 func pkg/gate/cedargo.LimitGroupDirections(text string) (map[string]pkg/gate/cedargo.GroupDirections, error)
+func pkg/gate/cedargo.LimitPrincipalIDs(text string) ([]string, error)
 func pkg/gate/cedargo.New(opts ...pkg/gate/cedargo.Option) *pkg/gate/cedargo.Engine
 func pkg/gate/cedargo.WithAccessActions(actions ...string) pkg/gate/cedargo.Option
 func pkg/gate/gatetest.EngineAccessActions() []string
