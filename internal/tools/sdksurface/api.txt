@@ -2620,7 +2620,7 @@ func (*pkg/gate/cedargo.Engine).CheckLimitMembership(ctx context.Context, text s
 func (*pkg/gate/cedargo.Engine).Evaluate(ctx context.Context, set pkg/gate.PolicySet, requests []pkg/gate.Request) ([]pkg/gate.Answer, error)
 func (*pkg/gate/cedargo.Engine).Version() string
 func (*pkg/gate/jobgate.Decider).Decide(ctx context.Context, in pkg/job.DecisionInput) (pkg/job.Decision, error)
-func (*pkg/gate/limitgroups.Reader).LimitLiftedBy(ctx context.Context, groupID string, newName string, change pkg/principal.GroupChange) (pkg/access.LimitRef, bool, error)
+func (*pkg/gate/limitgroups.Reader).LimitLiftedBy(ctx context.Context, groupID string, _ string, change pkg/principal.GroupChange) (pkg/access.LimitRef, bool, error)
 func (*pkg/history.Expirer).Expire(ctx context.Context, unit pkg/identity.Object, r pkg/history.Redaction, targets []string, fence pkg/namespace.Fence) (pkg/history.Redaction, error)
 func (*pkg/housekeepingtest.AuditLog).AppendServer(_ context.Context, e pkg/audit.Entry) (pkg/audit.Entry, error)
 func (*pkg/housekeepingtest.AuditLog).Entries() []pkg/audit.Entry
@@ -3441,6 +3441,7 @@ func (pkg/gate.Scope).String() string
 func (pkg/gate.Scope).Unit() (pkg/identity.Object, bool)
 func (pkg/gate.Scope).UnitID() string
 func (pkg/gate.Scope).WithUnitID(id string) (pkg/gate.Scope, error)
+func (pkg/gate.Subject).PolicyPrincipal() string
 func (pkg/gate.UnitRef).MarshalText() ([]byte, error)
 func (pkg/graph.Completeness).Complete() bool
 func (pkg/graph.Direction).Valid() bool
@@ -5936,7 +5937,7 @@ type pkg/gate.StateChange struct{Current string; Resources int64; Removed []stri
 type pkg/gate.StateFacts struct{Available bool "json:\"available\""; Resources int64 "json:\"resources\""; Removed []string "json:\"removed\""}
 type pkg/gate.StateWrite struct{Principal pkg/identity.Principal; Unit pkg/identity.Object; Operation pkg/gate.OperationKind; Action pkg/identity.Action; Source pkg/gate.SourceKind; PlanLock bool; State *pkg/gate.StateChange}
 type pkg/gate.Store interface{AccessLimits() pkg/gate.Objects[pkg/gate.AccessLimit]; ApprovalRules() pkg/gate.Objects[pkg/gate.ApprovalRule]; Gates() pkg/gate.Objects[pkg/gate.Gate]; OwnershipRules() pkg/gate.Objects[pkg/gate.OwnershipRule]; PathSets() pkg/gate.Objects[pkg/gate.PathSet]; Records() pkg/gate.Records; Settings() pkg/gate.Settings; Snapshot(ctx context.Context, scopes []pkg/gate.Scope) (pkg/gate.Config, error)}
-type pkg/gate.Subject struct{ID string; Groups []string; Kind pkg/gate.PrincipalKind; Credential pkg/gate.CredentialKind; AuthAt time.Time; BreakGlassAccount bool; Job *pkg/gate.JobClaim}
+type pkg/gate.Subject struct{ID string; PrincipalID string; GroupIDs []string; Kind pkg/gate.PrincipalKind; Credential pkg/gate.CredentialKind; AuthAt time.Time; BreakGlassAccount bool; Job *pkg/gate.JobClaim}
 type pkg/gate.SubjectSource interface{Subject(ctx context.Context, p pkg/identity.Principal) (pkg/gate.Subject, error)}
 type pkg/gate.UnitFacts struct{Tool string "json:\"tool\""; Collection string "json:\"collection\""; Labels []string "json:\"labels\""}
 type pkg/gate.UnitInfo struct{Collection pkg/collection.Name; Labels []string}
@@ -6672,7 +6673,7 @@ type pkg/principal.Kind string
 type pkg/principal.Member struct{AddedAt time.Time; SuspendedAt time.Time; Principal pkg/principal.Principal; GroupID string; PrincipalID string; Source pkg/principal.MembershipSource; SourceID string; State pkg/principal.MembershipState; Pinned bool}
 type pkg/principal.MemberAudit func(ctx context.Context, r pkg/principal.GroupReads) ([]pkg/audit.Change, error)
 type pkg/principal.MemberCheck func(ctx context.Context, r pkg/principal.GroupReads) error
-type pkg/principal.MemberStore interface{AddMember(ctx context.Context, m pkg/principal.Membership, e pkg/audit.Entry, check pkg/principal.MemberCheck, more pkg/principal.MemberAudit) error; IsActiveMemberOfAny(ctx context.Context, principalID string, groupIDs []string) (bool, error); ListActiveGroupNamesOf(ctx context.Context, principalID string) ([]string, error); ListGroupsOf(ctx context.Context, principalID string, q pkg/principal.Query) ([]pkg/principal.Group, int64, error); ListMembers(ctx context.Context, groupID string, q pkg/principal.Query) ([]pkg/principal.Member, int64, error); RemoveMember(ctx context.Context, groupID string, principalID string, e pkg/audit.Entry) error}
+type pkg/principal.MemberStore interface{AddMember(ctx context.Context, m pkg/principal.Membership, e pkg/audit.Entry, check pkg/principal.MemberCheck, more pkg/principal.MemberAudit) error; IsActiveMemberOfAny(ctx context.Context, principalID string, groupIDs []string) (bool, error); ListActiveGroupIDsOf(ctx context.Context, principalID string) ([]string, error); ListGroupsOf(ctx context.Context, principalID string, q pkg/principal.Query) ([]pkg/principal.Group, int64, error); ListMembers(ctx context.Context, groupID string, q pkg/principal.Query) ([]pkg/principal.Member, int64, error); RemoveMember(ctx context.Context, groupID string, principalID string, e pkg/audit.Entry) error}
 type pkg/principal.Membership struct{AddedAt time.Time; SuspendedAt time.Time; GroupID string; PrincipalID string; Source pkg/principal.MembershipSource; SourceID string; State pkg/principal.MembershipState; Pinned bool}
 type pkg/principal.MembershipSource string
 type pkg/principal.MembershipState string
