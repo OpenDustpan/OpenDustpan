@@ -1,6 +1,7 @@
 package dustpan
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 	"strconv"
@@ -57,7 +58,7 @@ func TestClaimSkipsMoveTheMetric(t *testing.T) {
 		t.Fatalf("claim gates: %v", guardErr)
 	}
 
-	seedClaimSkips(t, cfg.durableStore, claimObserverBound)
+	seedClaimSkips(t, cfg.durableStore, claimObserverBound+6)
 
 	_, claimErr := cfg.jobClaimer(guard).Claim(t.Context(), job.ClaimRequest{
 		Owner: "runner-1", Kinds: []durable.Kind{job.KindWriteBack}, MaxVersions: nil, Lease: time.Minute,
@@ -68,7 +69,12 @@ func TestClaimSkipsMoveTheMetric(t *testing.T) {
 	}
 
 	want := "dustpan_job_claim_poll_skipped_total " + strconv.Itoa(claimObserverBound)
-	if got := scrapeClaimObserverMetrics(t, cfg.observed); !strings.Contains(got, want) {
+	got := scrapeClaimObserverMetrics(t, cfg.observed)
+	if !strings.Contains(got, "\ndustpan_runner_poll_skipped_jobs_total 6\n") {
+		t.Fatal("the poll must count only the six candidates after the bound")
+	}
+
+	if !strings.Contains(got, want) {
 		t.Fatalf("the registry does not hold %q:\n%s", want, got)
 	}
 }
@@ -98,4 +104,59 @@ func scrapeClaimObserverMetrics(t *testing.T, observed *metrics.ServerMetrics) s
 	}
 
 	return out.String()
+}
+
+// countingOperations is a durable.Store with no work that counts the calls of
+// CountClaimable. Any other method panics on the nil embedded interface.
+type countingOperations struct {
+	durable.Store
+
+	counts int
+}
+
+// CountClaimable implements durable.Store.
+func (c *countingOperations) CountClaimable(context.Context, durable.ClaimRequest, int) (int64, error) {
+	c.counts++
+
+	return 0, nil
+}
+
+// Claim implements durable.Store. It holds no work.
+func (*countingOperations) Claim(context.Context, durable.ClaimRequest) (durable.Operation, error) {
+	return durable.Operation{}, durable.ErrNoWork
+}
+
+// TestClaimerCountsPollSkipsOnlyWithMetrics proves that the claimer reads the
+// count of the poll candidates only when the server has metrics. A server
+// without metrics must not pay for a store read that it cannot record.
+func TestClaimerCountsPollSkipsOnlyWithMetrics(t *testing.T) {
+	t.Parallel()
+
+	for name, tt := range map[string]struct {
+		observed *metrics.ServerMetrics
+		want     int
+	}{
+		"no metrics":   {observed: nil, want: 0},
+		"with metrics": {observed: metrics.NewServerMetrics("test", time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)), want: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			cfg := defaultSettings()
+			cfg.observed = tt.observed
+			ops := &countingOperations{Store: nil, counts: 0}
+
+			_, err := job.NewClaimer(nil, ops, nil, nil, claimerOptions(cfg)...).Claim(t.Context(), job.ClaimRequest{
+				Owner: "runner-1", Kinds: []durable.Kind{job.KindWriteBack}, MaxVersions: nil, Lease: time.Minute,
+				Labels: nil,
+			})
+			if !errors.Is(err, durable.ErrNoWork) {
+				t.Fatalf("Claim = %v, want durable.ErrNoWork", err)
+			}
+
+			if ops.counts != tt.want {
+				t.Fatalf("CountClaimable calls = %d, want %d", ops.counts, tt.want)
+			}
+		})
+	}
 }

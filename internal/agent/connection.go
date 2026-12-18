@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/internal/modeladapter/ownedpath"
 	"opendustpan.org/opendustpan/internal/textbody"
 	"opendustpan.org/opendustpan/pkg/audit"
 )
@@ -308,6 +309,10 @@ func ParseConnectionSpec(raw []byte) (ConnectionSpec, error) {
 	}
 
 	if err := c.validateNames(); err != nil {
+		return ConnectionSpec{}, err
+	}
+
+	if err := c.validateOwnedPaths(); err != nil {
 		return ConnectionSpec{}, err
 	}
 
@@ -872,6 +877,26 @@ func (c ConnectionSpec) SecretRefs() ([]SecretRef, error) {
 	slices.Sort(refs)
 
 	return slices.Compact(refs), nil
+}
+
+// validateOwnedPaths refuses a field of providerFields, a reasoning entry or
+// a header that the adapter owns or that names an end user.
+func (c ConnectionSpec) validateOwnedPaths() error {
+	if err := ownedpath.Conflict(c.outputTokens.field, c.conversationKey.bodyField, c.providerFields); err != nil {
+		return fmt.Errorf("%w: %w", ErrConnectionInvalid, err)
+	}
+
+	if err := ownedpath.ReasoningConflict(c.format, c.reasoning.keep); err != nil {
+		return fmt.Errorf("%w: %w", ErrConnectionInvalid, err)
+	}
+
+	for name := range c.headers {
+		if err := ownedpath.HeaderConflict(name); err != nil {
+			return fmt.Errorf("%w: %w", ErrConnectionInvalid, err)
+		}
+	}
+
+	return nil
 }
 
 // marshalValue builds the canonical map that Marshal writes. The map holds

@@ -1222,7 +1222,7 @@ CREATE TABLE principals (
     disabled_at_ms bigint,
     last_active_at_ms bigint DEFAULT 0 NOT NULL,
     last_sign_in_at_ms bigint,
-    namespace text DEFAULT ''::text NOT NULL,
+    namespace_id text,
     break_glass boolean DEFAULT false NOT NULL
 );
 
@@ -2561,6 +2561,8 @@ CREATE INDEX durable_operations_created ON durable_operations USING btree (creat
 
 CREATE INDEX durable_operations_open ON durable_operations USING btree (created_at_ms, id) WHERE (state = ANY (ARRAY['pending'::text, 'running'::text]));
 
+CREATE INDEX durable_operations_open_kind ON durable_operations USING btree (kind, created_at_ms, id) WHERE (state = ANY (ARRAY['pending'::text, 'running'::text]));
+
 CREATE INDEX forge_account_links_principal ON forge_account_links USING btree (principal_id);
 
 CREATE INDEX forge_link_requests_principal ON forge_link_requests USING btree (principal_id, expires_at_ms);
@@ -2693,7 +2695,7 @@ CREATE INDEX placement_rules_order ON placement_rules USING btree (namespace, "p
 
 CREATE UNIQUE INDEX principal_groups_name_key ON principal_groups USING btree (name_key COLLATE "C") WHERE (deleted_at_ms IS NULL);
 
-CREATE INDEX principals_namespace ON principals USING btree (namespace, subject COLLATE "C") WHERE (deleted_at_ms IS NULL);
+CREATE INDEX principals_namespace ON principals USING btree (namespace_id, subject COLLATE "C") WHERE (deleted_at_ms IS NULL);
 
 CREATE UNIQUE INDEX principals_subject ON principals USING btree (subject COLLATE "C") WHERE (deleted_at_ms IS NULL);
 
@@ -2921,6 +2923,9 @@ ALTER TABLE ONLY placement_rules
 
 ALTER TABLE ONLY principal_session_generations
     ADD CONSTRAINT principal_session_generations_principal_id_fkey FOREIGN KEY (principal_id) REFERENCES principals(id);
+
+ALTER TABLE ONLY principals
+    ADD CONSTRAINT principals_namespace_id_fkey FOREIGN KEY (namespace_id) REFERENCES namespaces(id);
 
 ALTER TABLE ONLY profile_open_sessions
     ADD CONSTRAINT profile_open_sessions_namespace_id_fkey FOREIGN KEY (namespace_id) REFERENCES namespaces(id);
