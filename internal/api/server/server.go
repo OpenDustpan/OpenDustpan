@@ -27,6 +27,7 @@ import (
 	"opendustpan.org/opendustpan/internal/forgelinksvc"
 	"opendustpan.org/opendustpan/internal/jobproxysvc"
 	"opendustpan.org/opendustpan/internal/localusersvc"
+	"opendustpan.org/opendustpan/internal/sessionkeysvc"
 	"opendustpan.org/opendustpan/internal/store/schema"
 	"opendustpan.org/opendustpan/internal/storecheck"
 	"opendustpan.org/opendustpan/pkg/access"
@@ -122,6 +123,9 @@ type Config struct {
 	// means the store keeps none: the session policy routes are not
 	// mounted. Both SQL adapters keep it.
 	SessionPolicy *session.Policies
+	// SessionKeys is the session key ring of this replica. Nil means no
+	// ring: the session key routes are not mounted.
+	SessionKeys *sessionkeysvc.Ring
 	// CheckpointEpochs starts a new epoch of the signed audit checkpoints.
 	// Nil means signed checkpoints are off: the epoch route answers 409.
 	CheckpointEpochs CheckpointEpochs
@@ -283,21 +287,23 @@ type Handler struct {
 	ipAllowlists     *ipallow.Service
 	gates            GateConfig
 	sessions         *session.Policies
-	epochs           CheckpointEpochs
-	onAuditFailure   func()
-	deletedUnits     DeletedUnitSweeper
-	tempAdmins       tempadmin.Reader
-	now              func() time.Time
-	auditChain       AuditChain
-	auditSinks       AuditSinkSource
-	workers          WorkerSource
-	signIn           *signInState
-	kind             installation.Kind
-	stateWrite       stategate.Effective
-	preferences      *preferences.Service
-	gitHostLinks     *forgelinksvc.Service
-	localUsers       *localusersvc.Service
-	firstAdmin       FirstAdministratorService
+	// sessionKeys is the session key ring of this replica, or nil.
+	sessionKeys    *sessionkeysvc.Ring
+	epochs         CheckpointEpochs
+	onAuditFailure func()
+	deletedUnits   DeletedUnitSweeper
+	tempAdmins     tempadmin.Reader
+	now            func() time.Time
+	auditChain     AuditChain
+	auditSinks     AuditSinkSource
+	workers        WorkerSource
+	signIn         *signInState
+	kind           installation.Kind
+	stateWrite     stategate.Effective
+	preferences    *preferences.Service
+	gitHostLinks   *forgelinksvc.Service
+	localUsers     *localusersvc.Service
+	firstAdmin     FirstAdministratorService
 	// passkeys is the passkey service of the console sign-in. With no
 	// sign-in there is no service.
 	passkeys      PasskeyService
@@ -326,6 +332,12 @@ func NewHandler(cfg *Config) (*Handler, error) {
 		var zero Config
 
 		cfg = &zero
+	}
+
+	// A console sign-in seals the access cookie of each sign-in, so a
+	// sign-in with no sealer fails at the start, never later with no cookie.
+	if cfg.SignIn != nil && cfg.SignIn.Sealer == nil {
+		return nil, fmt.Errorf("%w: sign-in sealer of the access cookie", ErrMissingDependency)
 	}
 
 	if err := cfg.validate(); err != nil {
@@ -379,6 +391,7 @@ func newHandlerFields(cfg *Config, signIn *signInState, guard *denials.Recorder)
 		ipAllowlists:     cfg.IPAllowlists,
 		gates:            cfg.Gates,
 		sessions:         cfg.SessionPolicy,
+		sessionKeys:      cfg.SessionKeys,
 		epochs:           cfg.CheckpointEpochs,
 		onAuditFailure:   cfg.OnAuditFailure,
 		now:              cfg.Now,
@@ -598,6 +611,8 @@ const maintenanceRetryAfter = 30 * time.Second
 // A path that has no code of the catalog keeps its own body, the same as before.
 // Every error answer carries Cache-Control: no-store.
 func (h *Handler) writeError(ctx context.Context, w http.ResponseWriter, err error) {
+	noteGateRefusal(ctx, err)
+
 	if f, ok := uncodedFailure(err); ok {
 		h.writeJSON(ctx, w, f.status, errorResponse{Code: f.status, Message: f.message})
 

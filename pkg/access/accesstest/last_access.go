@@ -9,6 +9,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
+	"opendustpan.org/opendustpan/pkg/accesstoken/accesstokentest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
@@ -17,7 +18,13 @@ import (
 // tokenStore is what the last-access case needs next to access.Store: the
 // token writes and the principal records that own the tokens.
 type tokenStore interface {
-	CreateToken(ctx context.Context, t accesstoken.Token, d accesstoken.Digest, e audit.Entry) error
+	CreateToken(
+		ctx context.Context,
+		t accesstoken.Token,
+		d accesstoken.Digest,
+		e audit.Entry,
+		check accesstoken.IssueCheck,
+	) error
 	RevokeToken(ctx context.Context, id string, e audit.Entry) error
 	TouchToken(ctx context.Context, id string, at time.Time, every time.Duration) error
 	CreatePrincipal(ctx context.Context, p principal.Principal, e audit.Entry) error
@@ -137,8 +144,15 @@ func tokenEntry(id string, when time.Time) audit.Entry {
 func mustCreateAccessToken(t *testing.T, ts tokenStore, tok accesstoken.Token, n int) {
 	t.Helper()
 
-	if err := ts.CreateToken(t.Context(), tok, accessDigest(n), tokenEntry(tok.ID, tok.CreatedAt)); err != nil {
-		t.Fatalf("create token %q: %v", tok.ID, err)
+	createErr := ts.CreateToken(
+		t.Context(),
+		tok,
+		accessDigest(n),
+		tokenEntry(tok.ID, tok.CreatedAt),
+		accesstokentest.AllowFixture,
+	)
+	if createErr != nil {
+		t.Fatalf("create token %q: %v", tok.ID, createErr)
 	}
 }
 

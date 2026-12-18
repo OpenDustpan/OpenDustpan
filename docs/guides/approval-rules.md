@@ -328,6 +328,37 @@ the unit changed after the plan, the dispatch refuses the approvals, and the job
 again. The
 [jobs API reference](../reference/jobs-api.md) lists the errors.
 
+### The fresh fact of a console session
+
+Each sign-in to the console sets two cookies. The session cookie
+`__Host-dustpan_session` says who you are. The sealed access cookie
+`__Host-dustpan_access` says how and when you last gave a fresh
+authentication in this sign-in: its kind and its time. The access cookie lives
+5 minutes. A request near its end gets a new one with the same kind and time.
+A request never moves them.
+
+| Sign-in | Kind | Time |
+| --- | --- | --- |
+| Passkey with user verification | `passkey` | The sign-in |
+| Password and a second factor | `mfa` | The sign-in |
+| Password alone, local or at a directory | `password` | The sign-in |
+| SSO identity provider that gives the time of the authentication | `sso` | The time from the provider, when it is not in the future and not older than 15 minutes |
+| SSO with no time from the provider, the dev sign-in, or the new session after a password change | none | none |
+
+Read the fact of your session with `GET /api/server/session`: the fields
+`freshKind` and `freshAt`. An empty kind and a null time are no fact.
+
+To make a fresh step, sign in again: start the sign-in at the identity
+provider with `/api/server/sign-in/{provider}?fresh=1`, or sign in again with
+your passkey or your password. The new sign-in sets a new access cookie with a
+new time.
+
+The server reads the access cookie only after the session cookie
+authenticated the request, and uses its fact only when the cookie belongs to
+that session. An access cookie of another session or of another person, a
+changed value, or an expired cookie gives no fact. The request itself still
+works, with the refusals of a request with no fact.
+
 ### The setting freshAuthEnabled
 
 The installation setting `freshAuthEnabled` turns the fresh step on and off for

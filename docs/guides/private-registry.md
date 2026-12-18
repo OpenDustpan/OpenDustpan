@@ -289,6 +289,61 @@ the namespace, so remove it at once.
 A publish of a release that only a removed key signed is refused with 422,
 also when you published the same files before the removal.
 
+## When a stored file is damaged
+
+The server checks the size and the SHA-256 of each provider file before it
+sends a byte. When the stored bytes of a file do not match, the download fails
+with 500. The server then flags the file on the release. Every server that
+uses the same database reads the flag.
+
+A release with a flagged file:
+
+- is not in the version list of the registry protocol or in the mirror index.
+  `tofu init` selects another version.
+- gets 404 for its download document and its mirror version document, also
+  when you pin the version or a lock file names it.
+- gets 404 for each of its files, also for a file that is intact, and for a
+  signed address that the server gave out before the flag.
+
+Each refusal writes a denied audit entry with the reason. The flag writes one
+audit entry with the subject `registry-integrity-check`, the reason
+`digest mismatch: the server flagged the provider file` and the SHA-256 of the
+file in the change `registry.corruptFile`.
+
+The management document shows the flag:
+
+```sh
+curl -H "Authorization: token $DUSTPAN_TOKEN" \
+  https://dustpan.example.com/api/dustpan/v1/namespaces/acme/registry/providers/payments/versions/1.2.0
+```
+
+```json
+{
+  "version": "1.2.0",
+  "served": false,
+  "notServedReason": "file_corrupt",
+  "corruptFiles": ["<sha256 of the damaged file>"]
+}
+```
+
+`notServedReason` is `file_corrupt` when a file is flagged, `not_indexed` for a
+retracted or revoked release, and `key_removed` when the namespace no longer
+trusts the signing key. When more than one cause applies, the first cause in
+this order shows. It is empty for a release that the registry serves.
+
+To recover:
+
+1. Find the cause of the damage in the blob store, for example a failed disk or
+   a write by another process.
+2. Publish a new version of the provider from your build. The registry serves
+   it at once.
+3. Update the version constraints and the lock files that pin the flagged
+   version.
+
+The flag stays on the release, also after you fix the blob or restore a
+backup: a backup holds the flags too. This release has no route to remove a
+flag.
+
 ## Publish a module
 
 A module is one archive. The registry stores the archive as you send it, and
@@ -478,3 +533,5 @@ A request has at most one manifest file. To find the cause, run
   with the option `WithRegistryURLKey` of the library.
 - The registry does not copy a provider from a public registry. To use a
   provider that you do not build, keep using the public registry.
+- The registry has no route to remove the flag of a damaged provider file. Publish
+  a new version instead.

@@ -380,6 +380,7 @@ func (b *builtinStoreSettings) closeFunc() func() error {
 type builtinStore interface {
 	StorePorts
 	builtinPortSource
+	Triggers() trigger.Store
 }
 
 // builtinPortSource holds the methods that return a port with the same type in
@@ -392,11 +393,11 @@ type builtinPortSource interface {
 	RegistryKeys() registry.KeyStore
 	SavedViews() savedview.Store
 	NotificationSinks() notify.SinkStore
-	Triggers() trigger.Store
 }
 
 // sharedStoreOptions returns the store options that both built-in stores set
-// the same way: the ports of st, and the job store jobs with its claimer. The
+// the same way: the ports of st, the read of the trigger limits, and the job
+// store jobs with its claimer. The
 // claimer counts the operations that one claim poll skips past its bound on the
 // metrics of the server. A server that has no metrics yet counts nothing, so
 // the observer is nil-safe and the default no-op stays.
@@ -416,7 +417,7 @@ func claimerOptions(cfg *settings) []job.ClaimerOption {
 	return opts
 }
 
-func sharedStoreOptions(cfg *settings, st builtinStore, jobs job.Store) []Option {
+func sharedStoreOptions(cfg *settings, st builtinStore, jobs job.Store, limits trigger.LimitReader) []Option {
 	return []Option{
 		WithNamespaceStore(st),
 		WithStackStore(st),
@@ -432,7 +433,7 @@ func sharedStoreOptions(cfg *settings, st builtinStore, jobs job.Store) []Option
 		WithJobClaimer(func(g job.GateGuard) job.Claimer {
 			return job.NewClaimer(jobs, st.DurableOperationsPort(), st, g, claimerOptions(cfg)...)
 		}),
-		WithTriggerStore(st.Triggers()),
+		WithTriggerStore(st.Triggers(), limits),
 		WithSavedViewStore(st.SavedViews()),
 		WithDriftStore(st.DriftResults()),
 		WithGitHostStore(st.GitHost()),
@@ -445,7 +446,7 @@ func sharedStoreOptions(cfg *settings, st builtinStore, jobs job.Store) []Option
 
 // sqliteStoreOptions returns the store options of the built-in SQLite store.
 func sqliteStoreOptions(cfg *settings, st *sqlite.Store) []Option {
-	return append(sharedStoreOptions(cfg, st, st.Jobs()),
+	return append(sharedStoreOptions(cfg, st, st.Jobs(), st.TriggerLimits()),
 		WithDurableStore(st.DurableOperations()),
 		WithRunners(st.Runners()),
 		WithScanStore(st.UnmanagedScans()),
@@ -464,7 +465,7 @@ func sqliteStoreOptions(cfg *settings, st *sqlite.Store) []Option {
 // postgresStoreOptions returns the store options of the built-in PostgreSQL
 // store.
 func postgresStoreOptions(cfg *settings, st *postgres.Store) []Option {
-	return append(sharedStoreOptions(cfg, st, st.Jobs()),
+	return append(sharedStoreOptions(cfg, st, st.Jobs(), st.TriggerLimits()),
 		WithDurableStore(st.DurableOperations()),
 		WithRunners(st.Runners()),
 		WithScanStore(st.UnmanagedScans()),

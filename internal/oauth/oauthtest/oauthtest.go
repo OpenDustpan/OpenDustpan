@@ -110,6 +110,8 @@ type Faults struct {
 	// AuthTime sets the auth_time claim of an ID token when it is not the
 	// zero time.
 	AuthTime time.Time
+	// NoAuthTime leaves the auth_time claim out of an ID token.
+	NoAuthTime bool
 }
 
 // User is the person whom the provider signs in.
@@ -689,6 +691,10 @@ func (p *Provider) idToken(g grant, now time.Time, f Faults) (string, error) {
 
 // applyClaimFaults breaks the claims as f asks.
 func applyClaimFaults(claims map[string]any, f Faults, now time.Time) {
+	if f.NoAuthTime {
+		delete(claims, claimAuthTime)
+	}
+
 	if f.WrongIssuer {
 		claims["iss"] = "https://other-issuer.example"
 	}

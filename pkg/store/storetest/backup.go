@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
+	"opendustpan.org/opendustpan/pkg/accesstoken/accesstokentest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/backup/blobguard"
@@ -1165,8 +1166,15 @@ func seedBackupTokens(t *testing.T, s BackupStore) {
 		backupToken("tok-old", "prn-deploy", accesstoken.KindService),
 	}
 	for i, d := range []accesstoken.Digest{{1}, {2}, {3}} {
-		if err := ts.CreateToken(ctx, tokens[i], d, ServerChange(now(), "token:"+tokens[i].ID)); err != nil {
-			t.Fatalf("create token %q: %v", tokens[i].ID, err)
+		createErr := ts.CreateToken(
+			ctx,
+			tokens[i],
+			d,
+			ServerChange(now(), "token:"+tokens[i].ID),
+			accesstokentest.AllowFixture,
+		)
+		if createErr != nil {
+			t.Fatalf("create token %q: %v", tokens[i].ID, createErr)
 		}
 	}
 
@@ -1184,7 +1192,7 @@ func seedBackupTokens(t *testing.T, s BackupStore) {
 	}
 	rotation := ServerChange(now().Add(time.Hour), "token:tok-old")
 
-	if err := ts.RotateToken(ctx, r, rotation); err != nil {
+	if err := ts.RotateToken(ctx, r, rotation, accesstokentest.AllowFixture); err != nil {
 		t.Fatalf("rotate token: %v", err)
 	}
 

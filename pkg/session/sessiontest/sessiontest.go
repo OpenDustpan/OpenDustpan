@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/accesstoken"
+	"opendustpan.org/opendustpan/pkg/accesstoken/accesstokentest"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -852,7 +853,7 @@ func mustOldToken(t *testing.T, s Store, principalID string, created time.Time) 
 	}
 	d := accesstoken.Digest(digest(9))
 
-	if err := s.CreateToken(t.Context(), tok, d, entry("tok-1", created)); err != nil {
+	if err := s.CreateToken(t.Context(), tok, d, entry("tok-1", created), accesstokentest.AllowFixture); err != nil {
 		t.Fatalf("create token: %v", err)
 	}
 

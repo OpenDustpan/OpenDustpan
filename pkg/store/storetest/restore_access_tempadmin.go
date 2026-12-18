@@ -7,6 +7,7 @@ import (
 
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
+	"opendustpan.org/opendustpan/pkg/accesstoken/accesstokentest"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -101,8 +102,15 @@ func createKeepTempAdmin(t *testing.T, ports keepAccessPorts) {
 	}
 	digest := accesstoken.Digest(sha256.Sum256([]byte(keepTempAdminToken)))
 
-	if err := ports.tokens.CreateToken(ctx, token, digest, ServerChange(now(), accesstoken.Ref(token.ID))); err != nil {
-		t.Fatalf("create the administrator token: %v", err)
+	createErr := ports.tokens.CreateToken(
+		ctx,
+		token,
+		digest,
+		ServerChange(now(), accesstoken.Ref(token.ID)),
+		accesstokentest.AllowFixture,
+	)
+	if createErr != nil {
+		t.Fatalf("create the administrator token: %v", createErr)
 	}
 }
 

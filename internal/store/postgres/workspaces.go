@@ -11,9 +11,11 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/postgres/internal/db"
+	"opendustpan.org/opendustpan/internal/store/triggerstore"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
 	"opendustpan.org/opendustpan/pkg/collection"
+	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -240,24 +242,18 @@ func (s *Store) SaveWorkspace(ctx context.Context, w workspace.Workspace, fence 
 func (s *Store) DeleteWorkspace(
 	ctx context.Context, ref workspace.Ref, fence namespace.Fence, d inventory.Deletion,
 ) error {
+	// Defense in depth: the transaction checks the audit scope against the
+	// fence. A direct caller can still supply a reference in another namespace.
+	if ref.Namespace != fence.Namespace {
+		return namespace.ErrFenced
+	}
+
 	e := d.Entry
 
 	return s.inFencedAuditedTx(ctx, fence, &e, func(q *db.Queries) error {
-		found, getErr := q.GetWorkspace(ctx, db.GetWorkspaceParams{
-			Namespace: ref.Namespace.String(),
-			Name:      ref.Name.String(),
-		})
-		if errors.Is(getErr, pgx.ErrNoRows) {
-			return workspace.ErrNotFound
-		}
-
-		if getErr != nil {
-			return fmt.Errorf("select workspace: %w", getErr)
-		}
-
-		row, lockErr := lockWorkspace(ctx, q, found.ID)
-		if lockErr != nil {
-			return lockErr
+		row, err := lockWorkspaceForDelete(ctx, q, ref)
+		if err != nil {
+			return err
 		}
 
 		if lockErr := refuseWorkspaceDeleteUnderLock(ctx, q, ref); lockErr != nil {
@@ -266,6 +262,12 @@ func (s *Store) DeleteWorkspace(
 
 		if busyErr := refuseBusyWorkspace(ctx, q, row.LockID, row.ID); busyErr != nil {
 			return busyErr
+		}
+
+		// The workspace DELETE operation is forced. Record the count for the audit entry.
+		source := graph.Unit{Namespace: ref.Namespace, Tool: workspace.InventoryTool, ID: row.ID}
+		if err := checkFollowers(ctx, q, &e, source, triggerstore.ForcedDelete); err != nil {
+			return err
 		}
 
 		n, deleteErr := q.SoftDeleteWorkspace(ctx, db.SoftDeleteWorkspaceParams{
@@ -284,6 +286,22 @@ func (s *Store) DeleteWorkspace(
 
 		return moveWorkspaceInventoryToDeleted(ctx, q, ref, row.ID, d)
 	})
+}
+
+func lockWorkspaceForDelete(ctx context.Context, q *db.Queries, ref workspace.Ref) (db.Workspace, error) {
+	found, getErr := q.GetWorkspace(ctx, db.GetWorkspaceParams{
+		Namespace: ref.Namespace.String(),
+		Name:      ref.Name.String(),
+	})
+	if errors.Is(getErr, pgx.ErrNoRows) {
+		return db.Workspace{}, workspace.ErrNotFound
+	}
+
+	if getErr != nil {
+		return db.Workspace{}, fmt.Errorf("select workspace: %w", getErr)
+	}
+
+	return lockWorkspace(ctx, q, found.ID)
 }
 
 // refuseBusyWorkspace returns ErrLocked while the workspace holds a lock, and

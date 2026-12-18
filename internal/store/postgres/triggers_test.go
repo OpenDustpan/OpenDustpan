@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/store/postgres"
+	"opendustpan.org/opendustpan/internal/store/storetest"
 	"opendustpan.org/opendustpan/internal/store/triggerstore"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/graph"
@@ -134,8 +135,36 @@ func triggerHarness(base string) triggertest.Factory {
 
 				plantTrigger(t, s, tr)
 			},
+			Limits: s.TriggerLimits(),
+			SetLimit: func(t *testing.T, key, value string) {
+				t.Helper()
+
+				setSetting(t, s, key, value)
+			},
 		}
 	}
+}
+
+func TestFollowerDeleteFailures(t *testing.T) {
+	t.Parallel()
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skip("PostgreSQL test database not configured")
+	}
+	s := open(t, base)
+	source := makeUnit(t, s, "acme", "pulumi", "web/prod")
+	follower := makeUnit(t, s, "acme", "opentofu", "app")
+	a := graph.Unit{Namespace: "acme", Tool: "pulumi", ID: source.UnitID()}
+	b := graph.Unit{Namespace: "acme", Tool: "opentofu", ID: follower.UnitID()}
+	foreign := triggerOf("foreign", trigger.KindFollows, b, a)
+	foreign.Source.Namespace = "other"
+	plantTrigger(t, s, foreign)
+	wrongOwner := triggerOf("owner", trigger.KindFollows, b, a)
+	wrongOwner.Unit.Tool = "pulumi"
+	plantTrigger(t, s, wrongOwner)
+	storetest.CheckFollowerDeleteFailures(t, s, a, triggerEntry(), func() error {
+		return s.ExecForTest(t.Context(), "ALTER TABLE triggers RENAME TO unavailable_triggers")
+	})
 }
 
 func TestTriggerConformance(t *testing.T) {
@@ -359,5 +388,18 @@ func TestTriggerRowsMatchTheMigration(t *testing.T) {
 		if err := s.ExecForTest(t.Context(), update); err == nil {
 			t.Errorf("%s: the database accepted it", update)
 		}
+	}
+}
+
+// setSetting writes value as the installation setting key with raw SQL, with
+// no check of the value, as a restore of another version could.
+func setSetting(t *testing.T, s *postgres.Store, key, value string) {
+	t.Helper()
+
+	err := s.ExecForTest(t.Context(), `INSERT INTO settings (scope_id, key, value, updated_at_ms)
+VALUES ($1, $2, $3, 1) ON CONFLICT (scope_id, key) DO UPDATE SET value = excluded.value`,
+		string(audit.ServerScope), key, value)
+	if err != nil {
+		t.Fatalf("set setting %s: %v", key, err)
 	}
 }

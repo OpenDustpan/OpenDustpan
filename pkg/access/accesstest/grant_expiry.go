@@ -29,6 +29,8 @@ func RunGrantExpiry(t *testing.T, newStore Factory) {
 		test func(t *testing.T, s access.Store)
 	}{
 		{name: "expired grant ends with expiry time and housekeeping subject", test: testExpireGrantEnds},
+		{name: "namespace call refuses an entry of another namespace", test: testExpireGrantWrongEntry},
+		{name: "expired grant ends at the exact cutoff", test: testExpireGrantAtCutoff},
 		{name: "future grant stays", test: testExpireGrantFutureStays},
 		{name: "revoked grant keeps its first end", test: testExpireGrantRevokedKeepsEnd},
 		{name: "grant of another namespace stays", test: testExpireGrantOtherNamespace},
@@ -101,9 +103,20 @@ func expiryOf(fence namespace.Fence) expiryCall {
 func testExpireGrantEnds(t *testing.T, s access.Store) {
 	t.Helper()
 
+	checkExpiredGrantEnd(t, s, at(5))
+}
+
+func testExpireGrantAtCutoff(t *testing.T, s access.Store) {
+	t.Helper()
+
+	checkExpiredGrantEnd(t, s, at(10))
+}
+
+func checkExpiredGrantEnd(t *testing.T, s access.Store, expiry time.Time) {
+	t.Helper()
+
 	ctx := t.Context()
 	ns := namespace.Name("acme")
-	expiry := at(5)
 	g := newGrant("grt-exp", principalSubject("prn-a"), access.RoleViewer, identity.NamespaceObject(ns))
 	g.ExpiresAt = &expiry
 	mustCreateGrant(t, s, g)
@@ -278,9 +291,13 @@ func testExpireGrantStaleFence(t *testing.T, s access.Store) {
 	stale := fence
 	stale.FailoverVersion++
 
-	_, err := expireGrants(t, s, expiryOf(stale))
+	before := len(auditEntries(t, s, ns))
+	ids, err := expireGrants(t, s, expiryOf(stale))
 	if !errors.Is(err, namespace.ErrFenced) {
 		t.Fatalf("ExpireGrants stale fence err = %v, want ErrFenced", err)
+	}
+	if len(ids) != 0 || len(auditEntries(t, s, ns)) != before {
+		t.Fatal("stale fence returned grant IDs or wrote an entry")
 	}
 	if _, err := s.GetGrant(ctx, g.ID); err != nil {
 		t.Fatalf("GetGrant after stale fence: %v", err)

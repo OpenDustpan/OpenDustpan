@@ -55,7 +55,11 @@ func testCreateInvalid(t *testing.T, h Harness) {
 		r := newRule(nsAcme, "deploy", p)
 		tc.change(&r)
 
-		err := h.Store.Create(t.Context(), r, fence, auditEntry(nsAcme, "create", r.ID))
+		err := h.Store.Create(
+			t.Context(),
+			r,
+			trustrule.Write{Fence: fence, Entry: auditEntry(nsAcme, "create", r.ID), Check: allowIssue},
+		)
 		if !errors.Is(err, trustrule.ErrInvalid) {
 			t.Errorf("%s: create = %v, want ErrInvalid", tc.name, err)
 		}
@@ -82,7 +86,11 @@ func testCreateNameTaken(t *testing.T, h Harness) {
 
 	second := newRule(nsAcme, "deploy", p)
 
-	err := h.Store.Create(t.Context(), second, fence, auditEntry(nsAcme, "create", second.ID))
+	err := h.Store.Create(
+		t.Context(),
+		second,
+		trustrule.Write{Fence: fence, Entry: auditEntry(nsAcme, "create", second.ID), Check: allowIssue},
+	)
 	if !errors.Is(err, trustrule.ErrExists) {
 		t.Fatalf("create with a taken name = %v, want ErrExists", err)
 	}
@@ -118,7 +126,11 @@ func testCreateIDTaken(t *testing.T, h Harness) {
 	second := newRule(nsOther, "other name", workload(t, h, nsOther))
 	second.ID = first.ID
 
-	err := h.Store.Create(t.Context(), second, fence, auditEntry(nsOther, "create", second.ID))
+	err := h.Store.Create(
+		t.Context(),
+		second,
+		trustrule.Write{Fence: fence, Entry: auditEntry(nsOther, "create", second.ID), Check: allowIssue},
+	)
 	if !errors.Is(err, trustrule.ErrExists) {
 		t.Fatalf("create with a taken ID = %v, want ErrExists", err)
 	}
@@ -154,7 +166,11 @@ func testCreatePrincipal(t *testing.T, h Harness) {
 	for _, tc := range tests {
 		r := newRule(nsAcme, "deploy", tc.id)
 
-		err := h.Store.Create(t.Context(), r, fence, auditEntry(nsAcme, "create", r.ID))
+		err := h.Store.Create(
+			t.Context(),
+			r,
+			trustrule.Write{Fence: fence, Entry: auditEntry(nsAcme, "create", r.ID), Check: allowIssue},
+		)
 		if !errors.Is(err, trustrule.ErrPrincipal) {
 			t.Errorf("%s: create = %v, want ErrPrincipal", tc.name, err)
 		}
@@ -177,7 +193,11 @@ func testCreateLimit(t *testing.T, h Harness) {
 
 	last := newRule(nsAcme, "one too many", p)
 
-	err := h.Store.Create(t.Context(), last, fence, auditEntry(nsAcme, "create", last.ID))
+	err := h.Store.Create(
+		t.Context(),
+		last,
+		trustrule.Write{Fence: fence, Entry: auditEntry(nsAcme, "create", last.ID), Check: allowIssue},
+	)
 	if !errors.Is(err, trustrule.ErrLimit) {
 		t.Fatalf("create after the limit = %v, want ErrLimit", err)
 	}
@@ -214,7 +234,11 @@ func testCreateBundleOfAnotherNamespace(t *testing.T, h Harness) {
 	none := newRule(nsAcme, "deploy", p)
 	none.Bundle = string(foreign.ID)
 
-	err = h.Store.Create(t.Context(), none, fence, auditEntry(nsAcme, "create", none.ID))
+	err = h.Store.Create(
+		t.Context(),
+		none,
+		trustrule.Write{Fence: fence, Entry: auditEntry(nsAcme, "create", none.ID), Check: allowIssue},
+	)
 	if !errors.Is(err, trustrule.ErrBundle) {
 		t.Fatalf("create over no bundle of the namespace = %v, want ErrBundle", err)
 	}
@@ -231,7 +255,11 @@ func testCreateBundleOfAnotherNamespace(t *testing.T, h Harness) {
 	other := newRule(nsAcme, "deploy", p)
 	other.Bundle = string(foreign.ID)
 
-	err = h.Store.Create(t.Context(), other, fence, auditEntry(nsAcme, "create", other.ID))
+	err = h.Store.Create(
+		t.Context(),
+		other,
+		trustrule.Write{Fence: fence, Entry: auditEntry(nsAcme, "create", other.ID), Check: allowIssue},
+	)
 	if !errors.Is(err, trustrule.ErrBundle) {
 		t.Fatalf("create over the bundle of the namespace = %v, want ErrBundle", err)
 	}

@@ -36,6 +36,9 @@ type mem struct {
 	next     map[key]time.Time
 	audited  map[namespace.Name]int
 	last     map[namespace.Name]audit.Entry
+	// settings holds the installation settings as text, as the settings table
+	// does. A missing key gives the default limit.
+	settings map[string]string
 	// now is the clock of the store. The harness injects a fixed clock, and
 	// Harness.Now reads the same one. A mem without a clock fails its writes.
 	now func() time.Time
@@ -49,6 +52,7 @@ func newMem() *mem {
 		next:     map[key]time.Time{},
 		audited:  map[namespace.Name]int{},
 		last:     map[namespace.Name]audit.Entry{},
+		settings: map[string]string{},
 		now:      nil,
 		mu:       sync.Mutex{},
 	}
@@ -316,6 +320,45 @@ func (m *mem) ClaimDue(_ context.Context, c trigger.Claim, fence namespace.Fence
 	return nil
 }
 
+// LimitUsage implements trigger.LimitReader.
+func (m *mem) LimitUsage(_ context.Context, u, source graph.Unit) (trigger.LimitUsage, error) {
+	if err := u.Validate(); err != nil {
+		return trigger.LimitUsage{}, fmt.Errorf("%w: unit: %w", trigger.ErrInvalid, err)
+	}
+
+	zero := graph.Unit{Namespace: "", Tool: "", ID: ""}
+	if source != zero {
+		if err := source.Validate(); err != nil {
+			return trigger.LimitUsage{}, fmt.Errorf("%w: source: %w", trigger.ErrInvalid, err)
+		}
+
+		if source.Namespace != u.Namespace {
+			return trigger.LimitUsage{}, fmt.Errorf("%w: source of another namespace", trigger.ErrInvalid)
+		}
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	usage, err := m.limits()
+	if err != nil {
+		return trigger.LimitUsage{}, err
+	}
+
+	for k := range m.triggers {
+		row := m.triggers[k]
+		if row.Unit == u {
+			usage.UnitCount++
+		}
+
+		if source != zero && row.Kind == trigger.KindFollows && row.Source == source {
+			usage.SourceCount++
+		}
+	}
+
+	return usage, nil
+}
+
 // nowTime returns the injected clock of the fake. A mem without a clock is a
 // setup error: its writes fail instead of reading the clock of the process.
 func (m *mem) nowTime() (time.Time, error) {
@@ -399,6 +442,13 @@ func TestConformance(t *testing.T) {
 				return namespace.Fence{Namespace: namespace.Name(name), FailoverVersion: 1}
 			},
 			StoreRaw: func(_ *testing.T, tr trigger.Trigger) { m.storeRaw(tr) },
+			Limits:   m,
+			SetLimit: func(_ *testing.T, k, value string) {
+				m.mu.Lock()
+				defer m.mu.Unlock()
+
+				m.settings[k] = value
+			},
 			SetNextSlot: func(t *testing.T, ns namespace.Name, id trigger.ID, slot time.Time) {
 				t.Helper()
 
@@ -429,14 +479,50 @@ func (m *mem) checkCaps(k key, tr trigger.Trigger) error {
 		return fmt.Errorf("%w: a trigger keeps its unit and its kind", trigger.ErrInvalid)
 	}
 
-	counts := m.countAssignments(tr)
-	if !found && counts.units >= triggerlimit.UnitDefault {
-		return &trigger.LimitError{Limit: triggerlimit.UnitDefault, Followers: false}
+	limits, err := m.limits()
+	if err != nil {
+		return err
 	}
-	if tr.Kind == trigger.KindFollows && old.Source != tr.Source && counts.followers >= triggerlimit.SourceDefault {
-		return &trigger.LimitError{Limit: triggerlimit.SourceDefault, Followers: true}
+
+	unitLimit, sourceLimit := limits.UnitLimit, limits.SourceLimit
+	counts := m.countAssignments(tr)
+	if !found && counts.units >= unitLimit {
+		return &trigger.LimitError{Limit: unitLimit, Followers: false}
+	}
+	if tr.Kind == trigger.KindFollows && old.Source != tr.Source && counts.followers >= sourceLimit {
+		return &trigger.LimitError{Limit: sourceLimit, Followers: true}
 	}
 	return nil
+}
+
+// limits returns both effective limits. A stored value that is not a
+// positive whole number fails, as in a SQL adapter.
+func (m *mem) limits() (trigger.LimitUsage, error) {
+	read := func(k string, fallback int) (int, error) {
+		raw, ok := m.settings[k]
+		if !ok {
+			return fallback, nil
+		}
+
+		n, parseErr := triggerlimit.Parse(raw)
+		if parseErr != nil {
+			return 0, fmt.Errorf("invalid stored %s: %w", k, parseErr)
+		}
+
+		return n, nil
+	}
+
+	unitLimit, err := read(triggerlimit.UnitKey, triggerlimit.UnitDefault)
+	if err != nil {
+		return trigger.LimitUsage{}, err
+	}
+
+	sourceLimit, err := read(triggerlimit.SourceKey, triggerlimit.SourceDefault)
+	if err != nil {
+		return trigger.LimitUsage{}, err
+	}
+
+	return trigger.LimitUsage{UnitLimit: unitLimit, UnitCount: 0, SourceLimit: sourceLimit, SourceCount: 0}, nil
 }
 
 type assignmentCounts struct {

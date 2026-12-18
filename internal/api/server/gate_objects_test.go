@@ -1614,6 +1614,7 @@ func installationWriteStaleSession(t *testing.T) {
 		autoCreate: true, noPolicyRoutes: false, noGateEngine: false, stored: nil, authz: nil,
 		namespaces: []namespace.Name{"acme"}, hostile: nil, passwords: nil, failPolicyRead: nil,
 		idempotency: false, failTempAdminRead: false,
+		wrapGates: nil,
 	})
 	stale := e.staleSession(t)
 

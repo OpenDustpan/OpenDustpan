@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/big"
 	"strconv"
 	"time"
@@ -141,6 +142,39 @@ func journalRevocation(ctx context.Context, q *db.Queries, rev revocation, e aud
 	return nil
 }
 
+const swapWarningDelay = 500 * time.Millisecond
+
+// A holderWait spans all lock attempts and the delays between them.
+// The timer can fire during either one. The first attempt starts the clock.
+type holderWait struct {
+	start  time.Time
+	timer  *time.Timer
+	warn   func()
+	warned chan struct{}
+}
+
+func newHolderWait(ctx context.Context, logger *slog.Logger) *holderWait {
+	w := &holderWait{start: time.Now(), timer: nil, warn: nil, warned: make(chan struct{})}
+	w.warn = func() {
+		defer close(w.warned)
+		// The fence check follows the lock. Do not log any caller or row data.
+		logger.WarnContext(ctx, "Restore has waited 500 ms for the swap lock. A backup can hold this lock.")
+	}
+	w.timer = time.AfterFunc(swapWarningDelay, w.warn)
+
+	return w
+}
+
+// stop joins a callback that already started, so it cannot outlive the wait.
+func (w *holderWait) stop() {
+	if !w.timer.Stop() {
+		<-w.warned
+	} else if time.Since(w.start) >= swapWarningDelay {
+		// The timer was due, but the scheduler had not started the callback.
+		w.warn()
+	}
+}
+
 // lockSwap takes the swap lock in ACCESS EXCLUSIVE mode for the rest of the
 // swap transaction tx. The lock is the revocation journal, in the control
 // schema, which the swap never renames. A swap takes it before it touches a
@@ -161,26 +195,39 @@ func journalRevocation(ctx context.Context, q *db.Queries, rev revocation, e aud
 // short lock timeout, and a failed attempt leaves the queue. The swap tries
 // again, with backoff and jitter, until ctx ends. Then it returns an error
 // that names the cause: a long snapshot read, for example a backup.
-func lockSwap(ctx context.Context, tx pgx.Tx, live string) error {
+func lockSwap(ctx context.Context, tx pgx.Tx, live string, logger *slog.Logger) error {
 	var previous string
 	if err := statementOf("SELECT current_setting('lock_timeout')").queryRow(ctx, tx).Scan(&previous); err != nil {
 		return fmt.Errorf("read lock timeout: %w", err)
 	}
 
 	query := "LOCK TABLE " + swapLockTable(live) + " IN ACCESS EXCLUSIVE MODE"
+	if err := waitForSwapLock(ctx, tx, query, logger); err != nil {
+		return err
+	}
+
+	// The attempt set the timeout for this transaction. Put the
+	// earlier value back for the rest of the swap.
+	reset := statementOf("SELECT set_config('lock_timeout', $1, true)")
+
+	if _, resetErr := reset.exec(ctx, tx, previous); resetErr != nil {
+		return fmt.Errorf("restore lock timeout: %w", resetErr)
+	}
+
+	return nil
+}
+
+func waitForSwapLock(ctx context.Context, tx pgx.Tx, query string, logger *slog.Logger) error {
 	backoff := swapLockBackoffStart
+
+	if logger != nil {
+		wait := newHolderWait(ctx, logger)
+		defer wait.stop()
+	}
 
 	for {
 		err := tryLockSwap(ctx, tx, query)
 		if err == nil {
-			// The attempt set the timeout for this transaction. Put the
-			// earlier value back for the rest of the swap.
-			reset := statementOf("SELECT set_config('lock_timeout', $1, true)")
-
-			if _, resetErr := reset.exec(ctx, tx, previous); resetErr != nil {
-				return fmt.Errorf("restore lock timeout: %w", resetErr)
-			}
-
 			return nil
 		}
 

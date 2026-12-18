@@ -37,9 +37,15 @@ func TestSaverOKFollowsTheSourceRead(t *testing.T) {
 			}
 
 			m, err := trigger.NewManager(trigger.ManagerConfig{
-				Store: newStore(), Dispatcher: newDispatcher(), Authorizer: a, Savers: savers, Units: u,
-				Fences: newFences(), Now: func() time.Time { return time.UnixMilli(1_800_000_000_000).UTC() },
-				NewID: func() trigger.ID { return "trg-1" },
+				Store:      newStore(),
+				Dispatcher: newDispatcher(),
+				Authorizer: a,
+				Savers:     savers,
+				Units:      u,
+				Fences:     newFences(),
+				Limits:     newLimits(),
+				Now:        func() time.Time { return time.UnixMilli(1_800_000_000_000).UTC() },
+				NewID:      func() trigger.ID { return "trg-1" },
 			})
 			if err != nil {
 				t.Fatalf("NewManager = %v", err)

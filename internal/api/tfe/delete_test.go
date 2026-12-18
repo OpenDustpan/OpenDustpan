@@ -6,12 +6,14 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 
 	"opendustpan.org/opendustpan/internal/api/stategate"
 	"opendustpan.org/opendustpan/internal/api/tfe"
 	"opendustpan.org/opendustpan/internal/baseurl"
+	"opendustpan.org/opendustpan/internal/dependency"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/workspace"
@@ -31,6 +33,10 @@ type recordingDeleter struct {
 
 func (d recordingDeleter) Delete(ctx context.Context, ref workspace.Ref, e audit.Entry) error {
 	*d.entries = append(*d.entries, e)
+
+	if ref.Name.String() == "followers" {
+		return dependency.ErrReadFollowers
+	}
 
 	if ref.Name.String() == "broken" {
 		return errAppendBoom
@@ -57,6 +63,7 @@ func TestDeleteWorkspace(t *testing.T) {
 		{name: "locked", workspace: "locked", wantCode: http.StatusConflict},
 		{name: "pending state version", workspace: "pending", wantCode: http.StatusConflict},
 		{name: "unknown", workspace: "ghost", wantCode: http.StatusNotFound},
+		{name: "failed follower read", workspace: "followers", wantCode: http.StatusInternalServerError},
 		{name: "failed append", workspace: "broken", wantCode: http.StatusInternalServerError},
 	}
 
@@ -108,12 +115,31 @@ func TestDeleteWorkspace(t *testing.T) {
 				t.Fatalf("delete answers %d, want %d (body %s)", rec.Code, tc.wantCode, rec.Body.String())
 			}
 
-			if len(appended.entries) != 0 {
+			if tc.workspace == "followers" {
+				checkFollowerRefusal(t, rec, appended.entries)
+			} else if len(appended.entries) != 0 {
 				t.Fatalf("entries appended by the handler = %d, want 0: the store appends", len(appended.entries))
 			}
 
 			checkPassedChangeEntry(t, passed, "opentofu:acme/"+tc.workspace)
 		})
+	}
+}
+
+func checkFollowerRefusal(t *testing.T, rec *httptest.ResponseRecorder, entries []audit.Entry) {
+	t.Helper()
+	const want = `{"errors":[{"status":"500","code":"server.internal","title":"internal error","detail":"internal error"}]}`
+	if strings.TrimSpace(rec.Body.String()) != want || len(entries) != 1 {
+		t.Fatal("want one internal error and one refusal")
+	}
+	e := entries[0]
+	if e.Namespace != "acme" || e.Object != "opentofu:acme/followers" || e.Action != "unit:manage" ||
+		e.TokenID != storedTokenID ||
+		e.Kind != audit.KindChange ||
+		e.Outcome != audit.OutcomeDenied ||
+		len(e.Changes) != 0 ||
+		e.Reason != "cannot read declared followers on DELETE /api/v2/organizations/{organization}/workspaces/{workspace}" {
+		t.Fatal("wrong denial scope, outcome or reason")
 	}
 }
 

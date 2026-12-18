@@ -25,6 +25,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/mfa/gowebauthn"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/session"
 )
 
 // The routes of the passkey sign-in.
@@ -288,7 +289,13 @@ func TestPasskeySignInLocalUser(t *testing.T) {
 
 	e := newPasskeySignInEnv(t)
 
-	cookie := signedIn(t, "sign-in", e.signIn(t, e.lena, "", nil, nil))
+	res := e.signIn(t, e.lena, "", nil, nil)
+	cookie := signedIn(t, "sign-in", res)
+
+	if _, fact := readFresh(t, e.f.handler, cookie, wantAccessCookie(t, "passkey sign-in", res)); fact.FreshKind !=
+		string(session.FreshPasskey) {
+		t.Fatalf("fact of the passkey = %+v, want the kind passkey", fact)
+	}
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/server/session", nil)
 	req.AddCookie(cookie)
