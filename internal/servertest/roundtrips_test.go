@@ -1316,8 +1316,10 @@ func requestFlows() []requestFlow {
 		// The sweep poll and report flow polls a sweep as a runner of a sweep
 		// pool and uploads its report, which ends the sweep. The budget counts
 		// the poll, the handoff, the session exchange and the report upload.
+		// The session exchange reads the handoff token and its claim once before
+		// it keeps the nonce (7 round trips), and again when it opens the session.
 		// It was set from a run on PostgreSQL; lower it when the count drops.
-		{"sweep poll and report", 143, func(h *rtHarness) {
+		{"sweep poll and report", 150, func(h *rtHarness) {
 			h.ensureSweepPool()
 			sweepID := h.startSweepScan()
 			h.measure(func() { h.pollAndReportSweep(sweepID) })
