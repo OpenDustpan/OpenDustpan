@@ -77,6 +77,8 @@ func testDeclaredFollowers(t *testing.T, store Store) {
 	original := tr
 	check := func(n, hidden int) { t.Helper(); checkDependents(t, sources, original, n, hidden) }
 	checkInvalidFollowers(t, s, ns, tr)
+	checkStaleFollowerDelete(t, s, ns, a)
+	checkForeignDeleteFence(t, s, a.Ref, c.Ref)
 	tr.Source.ID = "missing"
 	put()
 	upstream, err := s.Edges(ctx, []graph.Unit{follower}, graph.Upstream, now(), 1)
@@ -91,10 +93,7 @@ func testDeclaredFollowers(t *testing.T, store Store) {
 	d := inventory.Deletion{Entry: deleteEntry(ns.Name), PurgeAfter: purgeAt()}
 	refuse := func() {
 		t.Helper()
-		deleteErr := s.DeleteStack(ctx, a.Ref, ns.Fence(), stack.EmptyGuard(), d)
-		if !errors.Is(deleteErr, dependency.ErrHasDependents) {
-			t.Fatalf("delete: %v", deleteErr)
-		}
+		checkBlockedStack(t, s, a, ns.Fence(), d)
 	}
 	refuse()
 	visible[follower] = true
@@ -130,6 +129,57 @@ func testDeclaredFollowers(t *testing.T, store Store) {
 	checkReplacementStack(t, s, ns, tr)
 }
 
+func checkBlockedStack(t *testing.T, s followerStore, a stack.Stack, fence namespace.Fence, d inventory.Deletion) {
+	t.Helper()
+	before := lastFollowerSequence(t, s, a.Ref.Namespace)
+	deleteErr := s.DeleteStack(t.Context(), a.Ref, fence, stack.EmptyGuard(), d)
+	if lastFollowerSequence(t, s, a.Ref.Namespace) != before {
+		t.Fatal("refusal committed a change entry")
+	}
+	if !errors.Is(deleteErr, dependency.ErrHasDependents) {
+		t.Fatalf("delete: %v", deleteErr)
+	}
+}
+
+func checkForeignDeleteFence(t *testing.T, s followerStore, st stack.Ref, ws workspace.Ref) {
+	t.Helper()
+	foreign := newNamespace(t, s, "elsewhere")
+	fence := foreign.Fence()
+	d := inventory.Deletion{Entry: deleteEntry(foreign.Name), PurgeAfter: purgeAt()}
+	ctx := t.Context()
+	for _, tc := range []struct {
+		name   string
+		remove func() error
+	}{
+		{"stack", func() error { return s.DeleteStack(ctx, st, fence, stack.EmptyGuard(), d) }},
+		{"forced stack", func() error { return s.ForceDeleteStack(ctx, st, fence, d) }},
+		{"workspace", func() error { return s.DeleteWorkspace(ctx, ws, fence, d) }},
+	} {
+		if err := tc.remove(); !errors.Is(err, namespace.ErrFenced) {
+			t.Errorf("%s accepted a fence for another namespace", tc.name)
+		}
+	}
+	page, err := s.List(ctx, foreign.Name, audit.Page{Size: 1, Before: 0})
+	if err != nil || len(page.Entries) != 0 {
+		t.Fatal("delete wrote to the other namespace")
+	}
+}
+
+func checkStaleFollowerDelete(t *testing.T, s followerStore, ns namespace.Namespace, a stack.Stack) {
+	t.Helper()
+	stale := ns.Fence()
+	stale.FailoverVersion++
+	d := inventory.Deletion{Entry: deleteEntry(ns.Name), PurgeAfter: purgeAt()}
+	err := s.DeleteStack(t.Context(), a.Ref, stale, stack.EmptyGuard(), d)
+	if !errors.Is(err, namespace.ErrFenced) {
+		t.Fatalf("stale delete: %v", err)
+	}
+	err = s.ForceDeleteStack(t.Context(), a.Ref, stale, d)
+	if !errors.Is(err, namespace.ErrFenced) {
+		t.Fatalf("stale forced delete: %v", err)
+	}
+}
+
 // A new stack with the old name has a different ID. Only a declaration
 // that names the new ID can block its delete.
 func checkReplacementStack(t *testing.T, s followerStore, ns namespace.Namespace, tr trigger.Trigger) {
@@ -158,6 +208,15 @@ func checkReplacementStack(t *testing.T, s followerStore, ns namespace.Namespace
 	if err := remove(); err != nil {
 		t.Fatalf("delete after removal: %v", err)
 	}
+}
+
+func lastFollowerSequence(t *testing.T, s followerStore, ns namespace.Name) int64 {
+	t.Helper()
+	page, err := s.List(t.Context(), ns, audit.Page{Size: 1, Before: 0})
+	if err != nil || len(page.Entries) != 1 {
+		t.Fatal("cannot read last audit entry")
+	}
+	return page.Entries[0].Sequence
 }
 
 func checkFollowerAudit(t *testing.T, s followerStore, source graph.Unit) {

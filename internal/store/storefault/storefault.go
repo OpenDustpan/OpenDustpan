@@ -7,9 +7,8 @@
 // A fault names a port method, for example "PutCheckpoint" or
 // "FinalizeStateVersion", and the 1-based call count at which it fires. A
 // non-positive call count fires on every call. When several faults match one
-// call, the first one in the list wins. Every method of Inner is a valid
-// name: the namespace, stack, update, checkpoint, event, workspace, state,
-// inventory and maintenance ports.
+// call, the first one in the list wins. A fault can target the context
+// methods of Inner. Triggers returns the original port without a fault.
 //
 // An injected failure keeps the port contract. SQL faults default to
 // namespace.ErrUnavailable, the domain sentinel for a store that does not
@@ -39,10 +38,12 @@ import (
 	"opendustpan.org/opendustpan/internal/authgate"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
+	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/stack"
+	"opendustpan.org/opendustpan/pkg/trigger"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
@@ -93,6 +94,9 @@ type Fault struct {
 //nolint:interfacebloat // One wrapper for the whole store: every SQL port shares one fault table.
 type Inner interface {
 	authgate.NameLockRowCounter
+	graph.EdgeReader
+	Triggers() trigger.Store
+	List(ctx context.Context, ns namespace.Name, page audit.Page) (audit.Listing, error)
 	namespace.Store
 	stack.Store
 	stack.UpdateStore
@@ -926,6 +930,35 @@ func (s *Store) GetUnit(ctx context.Context, unitID string) (inventory.Entry, er
 	}
 
 	return s.inner.GetUnit(ctx, unitID)
+}
+
+// Triggers returns the trigger port of the same store.
+//
+//nolint:ireturn // The adapter provides the trigger port.
+func (s *Store) Triggers() trigger.Store { return s.inner.Triggers() }
+
+// Edges forwards a graph query unless a fault fires first.
+func (s *Store) Edges(
+	ctx context.Context,
+	units []graph.Unit,
+	dir graph.Direction,
+	since time.Time,
+	limit int,
+) ([]graph.Edge, error) {
+	if err := s.before(ctx, "Edges"); err != nil {
+		return nil, err
+	}
+
+	return s.inner.Edges(ctx, units, dir, since, limit)
+}
+
+// List forwards an audit page request unless a fault fires first.
+func (s *Store) List(ctx context.Context, ns namespace.Name, page audit.Page) (audit.Listing, error) {
+	if err := s.before(ctx, "List"); err != nil {
+		return audit.Listing{}, err
+	}
+
+	return s.inner.List(ctx, ns, page)
 }
 
 // ListUnits returns the inventory entries of ns, unless a fault fires first.

@@ -920,6 +920,12 @@ func (s *Store) DeleteStack(
 	guard stack.DeleteGuard,
 	d inventory.Deletion,
 ) error {
+	// Defense in depth: the transaction checks the audit scope against the
+	// fence. A direct caller can still supply a reference in another namespace.
+	if ref.Namespace != fence.Namespace {
+		return namespace.ErrFenced
+	}
+
 	e := d.Entry
 
 	return s.inFencedAuditedTx(ctx, fence, &e, func(q *db.Queries) error {
@@ -963,6 +969,12 @@ func (s *Store) DeleteStack(
 func (s *Store) ForceDeleteStack(
 	ctx context.Context, ref stack.Ref, fence namespace.Fence, d inventory.Deletion,
 ) error {
+	// Defense in depth: the transaction checks the audit scope against the
+	// fence. A direct caller can still supply a reference in another namespace.
+	if ref.Namespace != fence.Namespace {
+		return namespace.ErrFenced
+	}
+
 	e := d.Entry
 
 	return s.inFencedAuditedTx(ctx, fence, &e, func(q *db.Queries) error {

@@ -21,6 +21,9 @@ import (
 
 // Sentinel errors of the dependency ports.
 var (
+	// ErrReadFollowers reports a failed read of the declarations during deletion.
+	ErrReadFollowers = errors.New("cannot read declared followers")
+
 	// ErrHasDependents reports a delete or a purge that is not forced, of a
 	// unit with a blocking edge.
 	ErrHasDependents = errors.New("unit has dependents")
@@ -173,7 +176,7 @@ func Due(stored Edge, now time.Time) bool {
 }
 
 // Blocks reports whether e blocks a delete that is not forced at now, with
-// the dependents window window. A declaration lasts until removal. A job
+// the specified dependents window. A declaration lasts until removal. A job
 // or unambiguous lock edge must be within the window.
 func Blocks(e Edge, now time.Time, window time.Duration) bool {
 	if e.Evidence == EvidencePrincipal || (e.Evidence == EvidenceLock && e.Ambiguous) {

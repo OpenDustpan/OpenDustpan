@@ -7,6 +7,7 @@ import (
 	"math"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/dependency"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/internal/store/triggerstore"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -42,7 +43,7 @@ func (s *Store) Edges(
 	}
 	rows, err := s.queries.ListDeclaredFollowers(ctx, params)
 	if err != nil {
-		return nil, fmt.Errorf("read follower edges: %w", err)
+		return nil, dependency.ErrReadFollowers
 	}
 	edges := make([]graph.Edge, 0, len(rows))
 	for i := range rows {
@@ -72,7 +73,7 @@ func checkFollowers(
 		},
 	)
 	if err != nil {
-		return fmt.Errorf("count declared followers: %w", err)
+		return dependency.ErrReadFollowers
 	}
 
 	return triggerstore.CheckDeleteFollowers(e, count, mode)

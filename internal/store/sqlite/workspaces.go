@@ -263,6 +263,12 @@ func (s *Store) SaveWorkspace(ctx context.Context, w workspace.Workspace, fence 
 func (s *Store) DeleteWorkspace(
 	ctx context.Context, ref workspace.Ref, fence namespace.Fence, d inventory.Deletion,
 ) error {
+	// Defense in depth: the transaction checks the audit scope against the
+	// fence. A direct caller can still supply a reference in another namespace.
+	if ref.Namespace != fence.Namespace {
+		return namespace.ErrFenced
+	}
+
 	e := d.Entry
 
 	s.mu.RLock()

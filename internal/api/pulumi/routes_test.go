@@ -2009,14 +2009,48 @@ func TestDeleteStack(t *testing.T) {
 
 func TestDeleteStackWithHiddenFollowers(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := newDeleteHandler(t, fmt.Errorf("private-name: %w", &dependency.DependentsError{Count: 2}))
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, deleteRequest(t, "/api/stacks/acme/web/prod"))
-	body := rec.Body.String()
-	if rec.Code != http.StatusConflict || strings.Contains(body, "private-name") ||
-		!strings.Contains(body, "workspaces: 2") ||
-		!strings.Contains(body, "pulumi stack rm --force") {
-		t.Fatal("expected a count and a force command without names")
+	for _, tc := range []struct {
+		name   string
+		cause  error
+		status int
+		reason string
+		body   string
+	}{
+		{
+			"blocked", &dependency.DependentsError{Count: 2}, http.StatusConflict, "trigger.dependents",
+			`{"message":"Dependent stacks and workspaces: 2. To delete this stack, use pulumi stack rm --force.","code":409,"errorCode":"trigger.dependents"}`,
+		},
+		{
+			"read failure", dependency.ErrReadFollowers, http.StatusInternalServerError, "cannot read declared followers",
+			`{"message":"internal error","code":500,"errorCode":"server.internal"}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			log := &memAuditStore{entries: nil, err: nil, mu: sync.Mutex{}}
+			handler, stores, _ := newDeleteHandlerWithAudit(t, fmt.Errorf("private-name: %w", tc.cause), log)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, deleteRequest(t, "/api/stacks/acme/web/prod?ignored=private-name"))
+			if rec.Code != tc.status || strings.TrimSpace(rec.Body.String()) != tc.body {
+				t.Fatal("unexpected delete response")
+			}
+			if len(stores.deleted) != 1 || len(stores.forced) != 0 || len(log.entries) != 1 {
+				t.Fatal("want one attempt and one refusal")
+			}
+			checkFollowerDenial(t, log.entries[0], tc.reason)
+		})
+	}
+}
+
+func checkFollowerDenial(t *testing.T, e audit.Entry, reason string) {
+	t.Helper()
+	if e.Namespace != "acme" || e.Object != "pulumi:acme/web/prod" || e.Action != "unit:manage" ||
+		e.Subject != "tester" ||
+		e.Kind != audit.KindChange ||
+		e.Outcome != audit.OutcomeDenied ||
+		len(e.Changes) != 0 ||
+		e.Reason != reason+" on DELETE /api/stacks/{namespace}/{project}/{stack}" {
+		t.Fatal("wrong denial scope, outcome or reason")
 	}
 }
 

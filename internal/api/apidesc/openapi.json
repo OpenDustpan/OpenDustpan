@@ -3201,6 +3201,7 @@
           "token.unsupported",
           "token.wrong-kind",
           "trigger.cycle",
+          "trigger.dependents",
           "trigger.disabled",
           "trigger.fire-conflict",
           "trigger.invalid",
