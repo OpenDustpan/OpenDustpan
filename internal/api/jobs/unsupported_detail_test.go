@@ -19,7 +19,7 @@ func TestStartUnsupportedAnswersTheDetailOnly(t *testing.T) {
 
 	starter := newFakeStarter(t)
 	starter.err = fmt.Errorf("start plan of opentofu:qa/ws-1: plan job: %w: %s", job.ErrUnsupported, detail)
-	h := newStartHandler(t, newAuthorizer(readsNamespace()...), newFakeJobs(), starter, nil)
+	h := newStartHandler(t, newAuthorizer(startsPlan()...), newFakeJobs(), starter, nil)
 
 	rec := post(t, h, testToken, goodBody)
 	if rec.Code != http.StatusUnprocessableEntity {

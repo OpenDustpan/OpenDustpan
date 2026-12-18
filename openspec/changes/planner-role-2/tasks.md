@@ -1,12 +1,12 @@
 ## 0. Confirm against the code first
 
-- [ ] 0.1 Confirm against the code first: read each fact of "What main already does" at its file, line and function on the current main, and record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
+- [x] 0.1 Confirm against the code first: read each fact of "What main already does" at its file, line and function on the current main, and record each difference in the pull request body before the first test. Check: the pull request body lists the differences, or says that there are none.
 
 ## 1. Failing tests
 
-- [ ] 1.1 Add failing service test for planner plan start in NEW file pkg/job/planner_role_test.go. Check: TestPlanAsPlannerStartsJob fails on main before the fix and passes after.
-- [ ] 1.2 Add failing service test for planner apply refusal in NEW file pkg/job/planner_role_test.go. Check: TestApplyAsPlannerGives403 fails on main before the fix and passes after.
-- [ ] 1.3 Add failing service test for planner destroy refusal in NEW file pkg/job/planner_role_test.go. Check: TestDestroyAsPlannerGives403 fails on main before the fix and passes after.
+- [x] 1.1 Add failing service test for planner plan start in NEW file pkg/job/planner_role_test.go. Check: TestPlanAsPlannerStartsJob fails on main before the fix and passes after.
+- [x] 1.2 Add failing service test for planner apply refusal in NEW file pkg/job/planner_role_test.go. Check: TestApplyAsPlannerGives403 fails on main before the fix and passes after.
+- [x] 1.3 Add failing service test for planner destroy refusal in NEW file pkg/job/planner_role_test.go. Check: TestDestroyAsPlannerGives403 fails on main before the fix and passes after.
 - [ ] 1.4 Add failing service tests for secrets by pinned SHA in NEW file pkg/job/planner_role_test.go. Check: TestPlannerSecretsByPinnedSHA fails on main before the fix and passes after.
 - [ ] 1.5 Add failing service test for planner plan read in NEW file pkg/job/planner_role_test.go. Check: TestPlannerReadsMaskedPlan fails on main before the fix and passes after.
 - [ ] 1.6 Add failing access test for changeorder:author through the stored planner grant in pkg/access/planner_role_test.go. Check: TestPlannerAuthorsChangeOrder fails on main before the fix and passes after.
@@ -19,8 +19,10 @@
 
 ## 2. Implementation
 
-- [ ] 2.1 Wire operation-to-action check in job start path in NEW file pkg/job/operation_actions.go. Route: POST /api/dustpan/v1/namespaces/{namespace}/jobs. Declare the route in the existing file internal/api/jobs/routes.go and extend it for the operation check. Adapt the route in the existing file internal/api/jobs/start.go and extend it for the operation check. Check: Route test lists POST jobs with unit:run-plan for plan, the apply action for apply, the destroy action for destroy, and 400 for unknown operations.
+- [x] 2.1 Wire operation-to-action check in job start path in NEW file pkg/job/operation_actions.go. Route: POST /api/dustpan/v1/namespaces/{namespace}/jobs. Declare the route in the existing file internal/api/jobs/routes.go and extend it for the operation check. Adapt the route in the existing file internal/api/jobs/start.go and extend it for the operation check. Check: Route test lists POST jobs with unit:run-plan for plan, the apply action for apply, the destroy action for destroy, and 400 for unknown operations.
+  - The service already maps operations by executor and purpose. The handler uses that mapping for runner jobs. The server still refuses unsupported operations. The tests use stored grants and a recording job store.
 - [ ] 2.2 Record job decision and audit entry together in pkg/job/service.go:136. Check: Audit entry names starter, operation and decision in the same transaction as the queue insert.
+  - The final grant and starter ID reads precede each create attempt. A change between those reads and the store transaction can still race the write. This slice does not change later dispatch or runner claims.
 - [ ] 2.4 SECURITY. Build the branch protection read at job start in NEW file pkg/job/branch_protection.go. The read checks the pinned commit SHA. A read error, a timeout or a missing commit opens the job masked, with no secret value. Check: TestBranchProtectionReadFailsMasked passes for a read error, a timeout and a missing commit.
 - [ ] 2.3 Write docs page for the planner role with the workstation caveat in NEW file docs/planner-role.md. Check: Docs page runs as written and warns that workstation plans read state with state actions outside this role. Confirmed by: CI (an e2e step in the NEW file e2e/planner_role_2_docs_test.go runs each command of the docs page against the e2e test server).
 
