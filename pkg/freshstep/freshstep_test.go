@@ -66,6 +66,10 @@ func freshCallSites() []freshSite {
 		{"internal/mfasvc/service.go", "Service.checkFreshSignIn", "Fresh"},
 		{"internal/api/server/localusers.go", "Handler.changeOwnPassword", "checkSignInFreshness"},
 
+		// The verdict guard checks the session window for required approvals
+		// and always checks it for requester confirmations.
+		{"internal/api/jobs/verdict_proof.go", "Handler.verdictActor", "Fresh"},
+
 		// A gated check (see gatedFreshChecks) that calls the age check after
 		// the guard.
 		{"internal/api/server/freshness.go", "Handler.checkTokenFreshness", "checkSignInFreshness"},
@@ -100,6 +104,7 @@ func freshCallSites() []freshSite {
 // fails when one of them is not in the code, or no longer asks the guard.
 func gatedFreshChecks() []freshSite {
 	return []freshSite{
+		{"internal/api/jobs/verdict_proof.go", "Handler.verdictActor", ""},
 		{"pkg/accesstoken/service.go", "Service.requireFresh", ""},
 		{"pkg/profile/service.go", "Service.requireFresh", ""},
 		{"internal/trustrulesvc/service.go", "requireFresh", ""},
