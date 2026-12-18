@@ -9,6 +9,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/tempadmin"
 )
 
 func TestReplayDisableIdentity(t *testing.T) {
@@ -24,6 +25,14 @@ func TestReplayDisableIdentity(t *testing.T) {
 		Object:    principal.Ref(target),
 		At:        time.Unix(100, 0),
 	}
+	checkReplayIdentity(t, r, id)
+	r.Kind = maintenance.RevokedTempAdmin
+	r.Object = tempadmin.Ref(target)
+	checkReplayIdentity(t, r, id)
+}
+
+func checkReplayIdentity(t *testing.T, r maintenance.Revocation, id backup.RestoreID) {
+	t.Helper()
 	n, err := notifystore.ReplayDisable(r, id)
 	if err != nil || n.Attributes[principal.NoticeAttrRestoreID] != string(id) ||
 		n.Attributes[principal.NoticeAttrActorID] != principal.NoticeActorRestoreReplay {
@@ -39,6 +48,7 @@ func TestReplayDisableIdentity(t *testing.T) {
 		{"invalid restore", "malformed", r.Object, r.ID},
 		{"wrong object", id, principal.Ref("prn-other"), r.ID},
 		{"missing journal", id, r.Object, 0},
+		{"different kind", id, "token:" + r.Target, r.ID},
 	} {
 		row := r
 		row.Object = tc.object

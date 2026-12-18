@@ -4,6 +4,7 @@ import (
 	"os"
 	"testing"
 
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/notify/notifytest"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -103,10 +104,7 @@ func TestBreakGlassNoticeStoreRollback(t *testing.T) {
 		t.Skip("PostgreSQL test database is not configured")
 	}
 	for table, ddl := range map[string]string{
-		"notifications": `CREATE FUNCTION fail_disable() RETURNS trigger LANGUAGE plpgsql AS
- $$ BEGIN RAISE EXCEPTION 'injected disable failure'; END $$;
- CREATE TRIGGER fail_disable BEFORE INSERT ON notifications
- FOR EACH ROW EXECUTE FUNCTION fail_disable()`,
+		"notifications": failNoticeInsert,
 		"audit_entries": `CREATE FUNCTION fail_disable() RETURNS trigger LANGUAGE plpgsql AS
  $$ BEGIN RAISE EXCEPTION 'injected disable failure'; END $$;
  CREATE TRIGGER fail_disable BEFORE INSERT ON audit_entries
@@ -121,5 +119,34 @@ func TestBreakGlassNoticeStoreRollback(t *testing.T) {
 				}
 			}, table)
 		})
+	}
+}
+
+const failNoticeInsert = `CREATE FUNCTION fail_disable() RETURNS trigger LANGUAGE plpgsql AS
+ $$ BEGIN RAISE EXCEPTION 'injected disable failure'; END $$;
+ CREATE TRIGGER fail_disable BEFORE INSERT ON notifications
+ FOR EACH ROW EXECUTE FUNCTION fail_disable()`
+
+// FailExpiryNotice aborts the outbox insert until the test retries the expiry.
+func (s *revocationStore) FailExpiryNotice(t *testing.T) func() {
+	t.Helper()
+	if err := s.ExecForTest(t.Context(), failNoticeInsert); err != nil {
+		t.Fatal("install notification failure")
+	}
+	return func() {
+		const drop = `DROP TRIGGER fail_disable ON notifications; DROP FUNCTION fail_disable()`
+		if err := s.ExecForTest(t.Context(), drop); err != nil {
+			t.Fatal("remove notification failure")
+		}
+	}
+}
+
+// SeedExpiryNotice stores an existing key before the backup.
+func (s *revocationStore) SeedExpiryNotice(t *testing.T, n notify.Notification) {
+	t.Helper()
+	var fence namespace.Fence
+	err := s.Notifications().Append(t.Context(), fence, []notify.Notification{n})
+	if err != nil {
+		t.Fatal(err)
 	}
 }

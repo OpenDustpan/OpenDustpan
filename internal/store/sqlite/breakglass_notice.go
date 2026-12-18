@@ -16,6 +16,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/tempadmin"
 )
 
 var _ principal.BreakGlassNoticeStore = (*Store)(nil)
@@ -75,6 +76,55 @@ func disableTarget(ctx context.Context, q *db.Queries, id string) (db.GetPrincip
 	return row, nil
 }
 
+// checkExpiryOwner binds the stored expiry to the account that changed.
+// Defense in depth: a restored record can bypass the sign-in owner check.
+func checkExpiryOwner(ctx context.Context, q *db.Queries, id, object string) error {
+	if object != tempadmin.Ref(id) {
+		return principal.ErrBreakGlassNoticeFailed
+	}
+	rec, err := q.GetTempAdmin(ctx, id)
+	if err != nil {
+		return fmt.Errorf("%w: read expiry: %w", principal.ErrBreakGlassNoticeFailed, err)
+	}
+	owner, err := q.GetPrincipalBySubject(ctx, rec.Subject)
+	if err != nil {
+		return fmt.Errorf("%w: read expiry owner: %w", principal.ErrBreakGlassNoticeFailed, err)
+	}
+	if owner.ID != id || rec.PrincipalID != id {
+		return principal.ErrBreakGlassNoticeFailed
+	}
+	return nil
+}
+
+func checkOrphanExpiry(ctx context.Context, q *db.Queries, id string) error {
+	row, err := disableTarget(ctx, q, id)
+	if err != nil {
+		return err
+	}
+	if row.BreakGlass {
+		return principal.ErrBreakGlassNoticeFailed
+	}
+	return nil
+}
+
+func expiryDisableNotice(ctx context.Context, q *db.Queries, id string, e *audit.Entry, disabled int64) error {
+	if disabled == 0 {
+		return nil
+	}
+	row, err := disableTarget(ctx, q, id)
+	if err != nil || !row.BreakGlass {
+		return err
+	}
+	if ownerErr := checkExpiryOwner(ctx, q, id, e.Object); ownerErr != nil {
+		return ownerErr
+	}
+	n, err := notifystore.ExpiryDisable(id, e.At)
+	if err != nil {
+		return err
+	}
+	return writeDisableNotices(ctx, q, row, e, n)
+}
+
 func replayDisableNotice(
 	ctx context.Context,
 	q *db.Queries,
@@ -82,12 +132,17 @@ func replayDisableNotice(
 	restore backup.RestoreID,
 	e *audit.Entry,
 ) error {
-	if r.Kind != maintenance.RevokedPrincipal || e.Outcome != audit.OutcomeSuccess {
+	if e.Outcome != audit.OutcomeSuccess {
 		return nil
 	}
 	row, err := disableTarget(ctx, q, r.Target)
 	if err != nil || !row.BreakGlass {
 		return err
+	}
+	if r.Kind == maintenance.RevokedTempAdmin {
+		if ownerErr := checkExpiryOwner(ctx, q, r.Target, r.Object); ownerErr != nil {
+			return ownerErr
+		}
 	}
 	n, err := notifystore.ReplayDisable(r, restore)
 	if err != nil {

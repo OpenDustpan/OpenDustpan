@@ -142,9 +142,8 @@
 
 ## 5. Scope and outstanding checks
 
-This change covers manual disable and successful `RevokedPrincipal` replay
-only. Decision 13 applies to the generic disable. The dedicated expiry
-write and `RevokedTempAdmin` replay stay separate. Do not block expiry.
+This change covers manual disable, automatic expiry and restore replay.
+Only a change from enabled to disabled produces a notice.
 A task that combines implementation with missing evidence stays open.
 
 The HTTP gate checks the installation action before dispatch. The service
@@ -156,14 +155,14 @@ the decision and commit. The store does not receive a fresh proof.
 The transaction queues notices. Delivery uses the existing outbox worker.
 
 
-- [ ] 5.1 Reconcile design decision 13 with temporary administrator expiry. Both stores
+- [x] 5.1 Reconcile design decision 13 with temporary administrator expiry. Both stores
   use `DisablePrincipalForExpiry` and replay `RevokedTempAdmin` separately from
   `RevokedPrincipal`. The current expiry tests require the disable when another
   account is enabled. Keep the existing floor, revocation and retry behavior.
-- [ ] 5.2 Specify the stable notice actor for the scheduled sweep, expiry on use
-  and the host sweep. The service uses reserved audit subjects for these calls.
-  They have no principal ID. Never put the audit subject in the notice or
-  attribute the change to the bootstrap token. Cover replay and a failed append.
+- [x] 5.2 Resolve the service principal for `temp-admin-expiry` from the
+  housekeeping catalog for the scheduled sweep, expiry on use and the host
+  sweep. Keep audit attribution. Cover failed inserts, denied use, retry and
+  replay with the original dedupe key in both stores.
 - [ ] 5.3 Update the missing namespace fixture of 1.4. Both baselines now have a
   foreign key from `principals.namespace_id` to `namespaces.id`. Keep the foreign
   key enabled. Verify the stored ID, including after a rename or name reuse.
@@ -174,67 +173,14 @@ The transaction queues notices. Delivery uses the existing outbox worker.
   notification IDs across all scopes. Keep the same dedupe key in both scopes.
   Prove rollback when the second append fails.
 
-### Deferred test for 5.1 and 5.2
+### Expiry regression checks
 
-The draft at a59685a1e includes this speculative test. Run it there with a
-PostgreSQL test database and the command below. Both stores disabled the
-account, recorded success and wrote zero notices. The actor decision is open.
-This slice leaves expiry and RevokedTempAdmin replay unchanged.
+The test from a59685a1e runs in `testBreakGlassSweepNotice` with the
+current scoped outbox fixture. The host case uses the same checks.
+`testExpiryRetry` forces an insert failure through the authentication
+decorator and the sweep. The next use retries the transaction. The
+credential stays denied. The audit log and outbox each gain one entry.
 
 ```sh
-go test -timeout 60m -count=1 ./internal/store/sqlite ./internal/store/postgres -run TestRevocationConformance/the_sweep_disables
-```
-
-```go
-// testBreakGlassSweepNotice exercises the scheduled expiry and its retry.
-// The second account keeps the expiry above the last enabled account.
-func testBreakGlassSweepNotice(t *testing.T, s RevocationStore) {
-	t.Helper()
-	out, ok := s.(interface {
-		DisableNotices(*testing.T) []notify.Notification
-	})
-	if !ok {
-		t.Fatal("the fixture must expose the disable notices")
-	}
-	const target = "prn-expire-a"
-	revBreakGlass(t, s, target)
-	revBreakGlass(t, s, "prn-expire-b")
-	revBreakGlassTempAdmin(t, s, target)
-	now := revAt(2).Add(tempadmin.Lifetime + time.Minute)
-	svc, err := tempadmin.NewService(tempadmin.Config{Store: s, Reviews: nil, Now: func() time.Time { return now }, Logger: nil})
-	if err != nil {
-		t.Fatal("create the expiry service")
-	}
-	before := revAuditTotal(t, s)
-	var e audit.Entry
-	e.Channel = audit.ChannelAPI
-	done, err := svc.Sweep(t.Context(), e)
-	if err != nil || len(done) != 1 || done[0] != target {
-		t.Fatal("want one expired account")
-	}
-	account, err := s.GetPrincipal(t.Context(), target)
-	if err != nil || !account.DisabledAt.Equal(now) {
-		t.Fatal("sweep time does not match the stored disable")
-	}
-	entries := revExpiryEntries(t, s, target)
-	if len(entries) != 2 || entries[1].Subject != tempadmin.SweepSubject || entries[1].Action != tempadmin.Action ||
-		entries[1].Outcome != audit.OutcomeSuccess || entries[1].Reason != "" {
-		t.Fatal("want one successful expiry entry for the sweep")
-	}
-	rows := out.DisableNotices(t)
-	if len(rows) != 1 {
-		t.Errorf("expiry notices = %d, want one", len(rows))
-	} else {
-		n := rows[0]
-		if n.Type != "break-glass.disabled" || !n.Scope.IsServer() || n.Attributes["principal.id"] != target ||
-			n.Attributes["working.remaining"] != "0" || n.Severity != notify.SeverityWarning || len(n.Recipients) != 1 ||
-			n.Recipients[0] != (notify.Recipient{Principal: "", Group: "", Admins: true}) || n.Subject != "" || n.Agent != "" || len(n.Links) != 0 {
-			t.Error("invalid disable notice for the sweep")
-		}
-	}
-	again, err := svc.Sweep(t.Context(), e)
-	if err != nil || len(again) != 0 || revAuditTotal(t, s) != before+1 || len(out.DisableNotices(t)) != len(rows) {
-		t.Fatal("the retry must keep the audit and notice counts")
-	}
-}
+go test -timeout 60m -count=1 ./internal/store/sqlite ./internal/store/postgres -run 'TestRevocationConformance/.*(sweep_disables|expiry)'
 ```

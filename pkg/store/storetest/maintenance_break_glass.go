@@ -143,13 +143,18 @@ func testRestoreKeepsOneBreakGlass(t *testing.T, s RevocationStore) {
 func revBreakGlassTempAdmin(t *testing.T, s RevocationStore, id string) {
 	t.Helper()
 
+	seedTemporaryOwner(t, s, id, "subject-"+id)
+}
+
+func seedTemporaryOwner(t *testing.T, s RevocationStore, id, subject string) {
+	t.Helper()
 	record := tempadmin.TempAdmin{
 		CreatedAt:      revAt(2),
 		ExpiresAt:      revAt(2).Add(tempadmin.Lifetime),
 		EndedAt:        time.Time{},
 		ReviewOpenedAt: time.Time{},
 		PrincipalID:    id,
-		Subject:        "subject-" + id,
+		Subject:        subject,
 		CreatedBy:      "admin",
 		Reason:         "every administrator lost access",
 	}
@@ -190,7 +195,11 @@ func testRestoreKeepsOneBreakGlassAtTempAdminExpiry(t *testing.T, s RevocationSt
 		}
 	}
 
-	revStageAndApply(t, s, export)
+	restore, applyErr := applyNoticeBackup(t, s, export, backup.PlainSwap(false))
+	if applyErr != nil {
+		t.Fatal(applyErr)
+	}
+	checkReplayNotice(t, s, restore, "prn-bg-a", "")
 
 	if got := countEnabledBreakGlass(t, s, "prn-bg-a", "prn-bg-b"); got != 1 {
 		t.Fatalf("enabled break-glass accounts after the restore = %d, want exactly one", got)
@@ -390,7 +399,11 @@ func testRestoreKeepsAccessOfKeptBreakGlassAtTempAdminExpiry(t *testing.T, s Rev
 		}
 	}
 
-	revStageAndApply(t, s, export)
+	restore, applyErr := applyNoticeBackup(t, s, export, backup.PlainSwap(false))
+	if applyErr != nil {
+		t.Fatal(applyErr)
+	}
+	checkReplayNotice(t, s, restore, "prn-bg-a", "")
 
 	if got := countEnabledBreakGlass(t, s, "prn-bg-a", "prn-bg-b"); got < 1 {
 		t.Fatalf("enabled break-glass accounts after the restore = %d, want at least one", got)
@@ -600,7 +613,8 @@ func checkReplayNotice(t *testing.T, s RevocationStore, restore backup.RestoreID
 func checkReplayChanges(t *testing.T, s RevocationStore, n notify.Notification) {
 	t.Helper()
 	replay := revReplayEntries(t, s)
-	if len(replay) != 2 {
+	if len(replay) != 2 || replay[1].Outcome != audit.OutcomeDenied ||
+		replay[1].Reason != maintenance.ReasonNoWorkingBreakGlass {
 		t.Fatal("want one applied entry and one floor refusal")
 	}
 	for _, key := range []string{"restore.id", "journal.id"} {

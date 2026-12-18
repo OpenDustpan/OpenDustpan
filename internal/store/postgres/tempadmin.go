@@ -135,7 +135,7 @@ func (s *Store) ExpireTempAdmin(ctx context.Context, principalID string, e audit
 	rev := revocation{kind: maintenance.RevokedTempAdmin, target: principalID, endReason: ""}
 
 	return s.inRevokingTxOf(ctx, &e, rev, func(q *db.Queries) error {
-		kept, err := expireTempAdminTx(ctx, q, principalID, e)
+		kept, err := expireTempAdminTx(ctx, q, principalID, &e)
 		if kept {
 			e = maintenance.KeptExpiryEntry(e)
 		}
@@ -150,7 +150,7 @@ func (s *Store) ExpireTempAdmin(ctx context.Context, principalID string, e audit
 // last enabled break-glass person of its scope: the record ends, and the
 // account stays enabled with its grants, group memberships and tokens, so the
 // scope keeps a way in. The caller then writes a denied entry.
-func expireTempAdminTx(ctx context.Context, q *db.Queries, principalID string, e audit.Entry) (bool, error) {
+func expireTempAdminTx(ctx context.Context, q *db.Queries, principalID string, e *audit.Entry) (bool, error) {
 	if _, err := q.GetTempAdmin(ctx, principalID); errors.Is(err, pgx.ErrNoRows) {
 		return false, tempadmin.ErrNotFound
 	} else if err != nil {
@@ -191,7 +191,7 @@ func expireTempAdminTx(ctx context.Context, q *db.Queries, principalID string, e
 		}
 	}
 
-	if err := revokeGrantsOf(ctx, q, access.Subject{Kind: access.SubjectPrincipal, ID: principalID}, e); err != nil {
+	if err := revokeGrantsOf(ctx, q, access.Subject{Kind: access.SubjectPrincipal, ID: principalID}, *e); err != nil {
 		return false, err
 	}
 
@@ -204,7 +204,7 @@ func expireTempAdminTx(ctx context.Context, q *db.Queries, principalID string, e
 		return false, fmt.Errorf("end tokens of %q: %w", principalID, err)
 	}
 
-	return false, nil
+	return false, expiryDisableNotice(ctx, q, principalID, e, disabled)
 }
 
 // tempAdminOf converts a row into its domain record.

@@ -5,6 +5,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -14,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/notify"
 	"opendustpan.org/opendustpan/pkg/principal"
+	"opendustpan.org/opendustpan/pkg/tempadmin"
 )
 
 // CheckDisable refuses a forged target, actor or payload before the write.
@@ -63,13 +65,39 @@ func CheckActor(e audit.Entry, n notify.Notification, p *principal.Principal) er
 	return nil
 }
 
+// ExpiryDisable names the catalog identity for all expiry callers. The
+// subject of the audit entry still identifies the original caller.
+func ExpiryDisable(id string, at time.Time) (notify.Notification, error) {
+	purpose, ok := principal.HousekeepingPurposeNamed("temp-admin-expiry")
+	if !ok {
+		return notify.Notification{}, principal.ErrBreakGlassNoticeFailed
+	}
+	actor := principal.Housekeeping(purpose)
+	n, err := principal.BreakGlassDisableNotice(id, string(actor.Kind), purpose.ID(), at)
+	if err != nil {
+		return notify.Notification{}, fmt.Errorf("%w: %w", principal.ErrBreakGlassNoticeFailed, err)
+	}
+	return n, nil
+}
+
+func replayObjectMatches(r maintenance.Revocation) bool {
+	switch r.Kind {
+	case maintenance.RevokedPrincipal:
+		return r.Object == principal.Ref(r.Target)
+	case maintenance.RevokedTempAdmin:
+		return r.Object == tempadmin.Ref(r.Target)
+	default:
+		return false
+	}
+}
+
 // ReplayDisable uses the journal time for deduplication. Never use the
 // subject of a journal entry as the actor ID.
 func ReplayDisable(r maintenance.Revocation, restore backup.RestoreID) (notify.Notification, error) {
 	// Defense in depth: the swap can be called without a durable operation.
 	// Refuse an absent or malformed ID even if the caller checked the claim.
 	_, parseErr := backup.ParseRestoreID(string(restore))
-	if parseErr != nil || r.ID <= 0 || r.Object != principal.Ref(r.Target) {
+	if parseErr != nil || r.ID <= 0 || !replayObjectMatches(r) {
 		return notify.Notification{}, principal.ErrBreakGlassNoticeFailed
 	}
 	const actor = principal.NoticeActorRestoreReplay
