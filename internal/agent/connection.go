@@ -15,9 +15,9 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/ident"
+	"opendustpan.org/opendustpan/internal/modeladapter/ownedpath"
 	"opendustpan.org/opendustpan/internal/textbody"
 	"opendustpan.org/opendustpan/pkg/audit"
-	"opendustpan.org/opendustpan/pkg/modeladapter/ownedpath"
 )
 
 // The largest connection document the server accepts, before the JSON

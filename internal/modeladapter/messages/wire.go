@@ -10,7 +10,7 @@ import (
 	"strings"
 
 	"opendustpan.org/opendustpan/internal/agent"
-	"opendustpan.org/opendustpan/pkg/modeladapter"
+	"opendustpan.org/opendustpan/internal/modeladapter"
 )
 
 // The members of an answer are read by name from a modeladapter.Object. The

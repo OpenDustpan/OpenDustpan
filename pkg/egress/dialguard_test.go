@@ -18,7 +18,7 @@ func rule(cidr string, port int) egress.CIDRRule {
 	return egress.CIDRRule{CIDR: netip.MustParsePrefix(cidr), Port: port, HTTP: true}
 }
 
-func TestDialGuard_Table(t *testing.T) {
+func TestCheckDialAddr_Table(t *testing.T) {
 	t.Parallel()
 
 	loop := allow(rule("127.0.0.0/8", 8080), rule("169.254.0.0/16", 80))
@@ -50,7 +50,7 @@ func TestDialGuard_Table(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 
-			err := egress.NewDialGuard(c.allow, c.publicOnly).Control(c.network, c.addr, nil)
+			err := egress.CheckDialAddr(c.allow, c.publicOnly, c.network, c.addr)
 			if (err != nil) != c.wantErr {
 				t.Fatalf("Control(%q) = %v, wantErr %v", c.addr, err, c.wantErr)
 			}
@@ -65,16 +65,16 @@ func TestDialGuard_Table(t *testing.T) {
 // TestDialGuard_Rebinding: a name that resolved to a public address at the
 // URL check resolves to loopback at the dial. The guard sees only the
 // address of the dial and refuses it.
-func TestDialGuard_Rebinding(t *testing.T) {
+func TestCheckDialAddr_Rebinding(t *testing.T) {
 	t.Parallel()
 
-	g := egress.NewDialGuard(egress.Allowlist{Hosts: []string{"model.example.com"}, CIDRs: nil}, false)
+	a := egress.Allowlist{Hosts: []string{"model.example.com"}, CIDRs: nil}
 
-	if err := g.Control("tcp", "93.184.216.34:443", nil); err != nil {
+	if err := egress.CheckDialAddr(a, false, "tcp", "93.184.216.34:443"); err != nil {
 		t.Fatalf("first address: %v", err)
 	}
 
-	if err := g.Control("tcp", "127.0.0.1:443", nil); err == nil {
+	if err := egress.CheckDialAddr(a, false, "tcp", "127.0.0.1:443"); err == nil {
 		t.Fatal("rebound loopback address passed")
 	}
 }

@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/agent"
+	"opendustpan.org/opendustpan/internal/modeladapter"
 	"opendustpan.org/opendustpan/pkg/egress"
-	"opendustpan.org/opendustpan/pkg/modeladapter"
 )
 
 func now() time.Time { return time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC) }
@@ -216,7 +216,7 @@ func TestClient_IgnoresProxyEnv(t *testing.T) {
 	t.Setenv("https_proxy", "http://proxy.example.com:3128")
 	t.Setenv("http_proxy", "http://proxy.example.com:3128")
 
-	tr, ok := modeladapter.NewClient(egress.NewDialGuard(egress.Allowlist{Hosts: nil, CIDRs: nil}, false)).
+	tr, ok := modeladapter.NewClient(modeladapter.NewDialGuard(egress.Allowlist{Hosts: nil, CIDRs: nil}, false)).
 		Transport.(*http.Transport)
 	if !ok {
 		t.Fatal("the transport is not an http.Transport")

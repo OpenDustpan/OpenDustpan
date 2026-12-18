@@ -1,4 +1,4 @@
-package dustpan_test
+package connect_test
 
 import (
 	"context"
@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/agent"
-	"opendustpan.org/opendustpan/pkg/dustpan"
+	"opendustpan.org/opendustpan/internal/modeladapter/connect"
 	"opendustpan.org/opendustpan/pkg/egress"
 )
 
@@ -31,8 +31,8 @@ func open(context.Context, agent.SecretRef) ([]byte, error) { return nil, nil }
 
 func now() time.Time { return time.Time{} }
 
-func deps(key []byte, allow egress.Allowlist) dustpan.ModelDeps {
-	return dustpan.ModelDeps{
+func deps(key []byte, allow egress.Allowlist) connect.ModelDeps {
+	return connect.ModelDeps{
 		Open: open, HMACKey: key, Allow: allow, PublicOnly: false, Now: now, Log: slog.Default(),
 	}
 }
@@ -45,7 +45,7 @@ func TestNewModel_Formats(t *testing.T) {
 	t.Parallel()
 
 	for _, format := range []string{"chat-completions", "messages"} {
-		m, err := dustpan.NewModel(spec(t, format, "https://models.example.com/v1"), deps([]byte("k"), hostAllowlist()))
+		m, err := connect.NewModel(spec(t, format, "https://models.example.com/v1"), deps([]byte("k"), hostAllowlist()))
 		if err != nil {
 			t.Fatalf("NewModel(%s) = %v", format, err)
 		}
@@ -90,7 +90,7 @@ func TestNewModel_FailsClosed(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 
-			_, err := dustpan.NewModel(c.spec, deps(c.key, c.allow))
+			_, err := connect.NewModel(c.spec, deps(c.key, c.allow))
 			if err == nil || (c.want != nil && !errors.Is(err, c.want)) {
 				t.Fatalf("NewModel() = %v, want %v", err, c.want)
 			}

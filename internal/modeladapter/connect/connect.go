@@ -1,4 +1,6 @@
-package dustpan
+// Package connect picks the model adapter for a connection document and
+// checks the base URL against the egress rules before it returns the model.
+package connect
 
 import (
 	"context"
@@ -8,10 +10,10 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/agent"
+	"opendustpan.org/opendustpan/internal/modeladapter"
+	"opendustpan.org/opendustpan/internal/modeladapter/chatcompletions"
+	"opendustpan.org/opendustpan/internal/modeladapter/messages"
 	"opendustpan.org/opendustpan/pkg/egress"
-	"opendustpan.org/opendustpan/pkg/modeladapter"
-	"opendustpan.org/opendustpan/pkg/modeladapter/chatcompletions"
-	"opendustpan.org/opendustpan/pkg/modeladapter/messages"
 )
 
 // errNoHMACKey reports a call of NewModel with no key for the conversation
@@ -75,7 +77,7 @@ func NewModel(spec agent.ConnectionSpec, deps ModelDeps) (*ConnectedModel, error
 		Settings:    settings,
 		Path:        "",
 		Open:        deps.Open,
-		Client:      modeladapter.NewClient(egress.NewDialGuard(deps.Allow, deps.PublicOnly)),
+		Client:      modeladapter.NewClient(modeladapter.NewDialGuard(deps.Allow, deps.PublicOnly)),
 		Clock:       deps.Now,
 		Log:         deps.Log,
 		HMACKey:     deps.HMACKey,

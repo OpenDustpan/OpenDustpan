@@ -14,9 +14,9 @@ import (
 
 	"opendustpan.org/opendustpan/internal/agent"
 	"opendustpan.org/opendustpan/internal/agent/agenttest"
-	"opendustpan.org/opendustpan/pkg/modeladapter"
-	"opendustpan.org/opendustpan/pkg/modeladapter/adaptertest"
-	"opendustpan.org/opendustpan/pkg/modeladapter/chatcompletions"
+	"opendustpan.org/opendustpan/internal/modeladapter"
+	"opendustpan.org/opendustpan/internal/modeladapter/adaptertest"
+	"opendustpan.org/opendustpan/internal/modeladapter/chatcompletions"
 )
 
 // fake is a server of the chat completions format. It keeps the last request.

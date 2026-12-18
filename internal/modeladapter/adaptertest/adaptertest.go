@@ -14,8 +14,8 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/agent"
+	"opendustpan.org/opendustpan/internal/modeladapter"
 	"opendustpan.org/opendustpan/pkg/egress"
-	"opendustpan.org/opendustpan/pkg/modeladapter"
 )
 
 // Canary is the secret value that the test reader returns. No log, error
@@ -69,7 +69,7 @@ func Endpoint(t *testing.T, doc map[string]any) *modeladapter.Endpoint {
 		t.Fatalf("port of %q: %v", base, err)
 	}
 
-	guard := egress.NewDialGuard(egress.Allowlist{Hosts: nil, CIDRs: []egress.CIDRRule{
+	guard := modeladapter.NewDialGuard(egress.Allowlist{Hosts: nil, CIDRs: []egress.CIDRRule{
 		{CIDR: netip.MustParsePrefix("127.0.0.0/8"), Port: port, HTTP: true},
 	}}, false)
 

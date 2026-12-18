@@ -5,7 +5,7 @@ import (
 	"reflect"
 	"testing"
 
-	"opendustpan.org/opendustpan/pkg/modeladapter/ownedpath"
+	"opendustpan.org/opendustpan/internal/modeladapter/ownedpath"
 )
 
 func obj(kv ...any) map[string]any {

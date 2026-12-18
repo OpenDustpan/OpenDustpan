@@ -37,7 +37,7 @@ const (
 // and at use. These settings stay so that the client alone refuses a
 // redirect to another host, a proxy from the environment and an address that
 // the resolver answers at the dial.
-func NewClient(guard egress.DialGuard) *http.Client {
+func NewClient(guard DialGuard) *http.Client {
 	dialer := new(net.Dialer)
 	dialer.Timeout = dialTimeout
 	dialer.Control = guard.Control

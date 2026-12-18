@@ -249,15 +249,13 @@ pkg/durable: Step is not reachable
 pkg/durable: StepCanceler is not reachable
 pkg/durable: StepContext is not reachable
 pkg/durable: StepFunc is not reachable
-pkg/dustpan: ConnectedModel.Model names internal/agent.Model
-pkg/dustpan: ModelDeps.Open names internal/agent.SecretRef
-pkg/dustpan: NewModel names internal/agent.ConnectionSpec
 pkg/dustpan: Server.Metrics names internal/metrics.ServerMetrics
 pkg/dustpan: WithScanStore names internal/unmanaged.ScanStore
 pkg/dustpan: WithSelfServiceBlueprints names internal/selfservice.BlueprintStore
 pkg/egress/plainconn: no type is reachable from pkg/dustpan or a store port
-pkg/egress: DialGuard is not reachable
-pkg/egress: Guard is not reachable
+pkg/egress: Allowlist is not reachable
+pkg/egress: CIDRRule is not reachable
+pkg/egress: PublicOnly is not reachable
 pkg/egress: Redirects is not reachable
 pkg/egress: Rules is not reachable
 pkg/egress: Scheme is not reachable
@@ -623,37 +621,6 @@ pkg/manuallock: Unit is not reachable
 pkg/mfa/gowebauthn: no type is reachable from pkg/dustpan or a store port
 pkg/mfa/mfatest: suite parent is outside the SDK
 pkg/mfa: no type is reachable from pkg/dustpan or a store port
-pkg/modeladapter/adaptertest: suite parent is outside the SDK
-pkg/modeladapter/chatcompletions: Adapter.Complete names internal/agent.ModelRequest
-pkg/modeladapter/chatcompletions: Adapter.Complete names internal/agent.ModelResponse
-pkg/modeladapter/chatcompletions: Adapter.Info names internal/agent.ModelInfo
-pkg/modeladapter/chatcompletions: no type is reachable from pkg/dustpan or a store port
-pkg/modeladapter/messages: Adapter.Complete names internal/agent.ModelRequest
-pkg/modeladapter/messages: Adapter.Complete names internal/agent.ModelResponse
-pkg/modeladapter/messages: Adapter.Info names internal/agent.ModelInfo
-pkg/modeladapter/messages: no type is reachable from pkg/dustpan or a store port
-pkg/modeladapter/ownedpath: no type is reachable from pkg/dustpan or a store port
-pkg/modeladapter: Breakpoints names internal/agent.ModelSettings
-pkg/modeladapter: CacheControl names internal/agent.ModelSettings
-pkg/modeladapter: ConversationKey names internal/agent.RunID
-pkg/modeladapter: Endpoint.ConversationKey names internal/agent.RunID
-pkg/modeladapter: Endpoint.Do names internal/agent.RunID
-pkg/modeladapter: Endpoint.Open names internal/agent.SecretRef
-pkg/modeladapter: Endpoint.Settings names internal/agent.ModelSettings
-pkg/modeladapter: JoinText names internal/agent.Part
-pkg/modeladapter: MapError names internal/agent.ModelSettings
-pkg/modeladapter: OpaquePart names internal/agent.Part
-pkg/modeladapter: OutputLimit names internal/agent.ModelRequest
-pkg/modeladapter: OutputLimit names internal/agent.ModelSettings
-pkg/modeladapter: Response names internal/agent.ModelResponse
-pkg/modeladapter: Response names internal/agent.Part
-pkg/modeladapter: Response names internal/agent.StopKind
-pkg/modeladapter: Response names internal/agent.Usage
-pkg/modeladapter: TextPart names internal/agent.Part
-pkg/modeladapter: ToolCallPart names internal/agent.Part
-pkg/modeladapter: ToolParameters names internal/agent.ToolSpec
-pkg/modeladapter: Validate names internal/agent.ModelRequest
-pkg/modeladapter: no type is reachable from pkg/dustpan or a store port
 pkg/namespace: Config is not reachable
 pkg/namespace: Filter is not reachable
 pkg/namespace: PageQuery is not reachable

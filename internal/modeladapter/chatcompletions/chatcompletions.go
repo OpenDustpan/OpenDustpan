@@ -13,8 +13,8 @@ import (
 	"strings"
 
 	"opendustpan.org/opendustpan/internal/agent"
-	"opendustpan.org/opendustpan/pkg/modeladapter"
-	"opendustpan.org/opendustpan/pkg/modeladapter/ownedpath"
+	"opendustpan.org/opendustpan/internal/modeladapter"
+	"opendustpan.org/opendustpan/internal/modeladapter/ownedpath"
 )
 
 // Format is the name of the format in a connection document.

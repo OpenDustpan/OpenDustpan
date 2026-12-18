@@ -12,8 +12,8 @@ import (
 
 	"opendustpan.org/opendustpan/internal/agent"
 	"opendustpan.org/opendustpan/internal/agent/agenttest"
-	"opendustpan.org/opendustpan/pkg/modeladapter/adaptertest"
-	"opendustpan.org/opendustpan/pkg/modeladapter/messages"
+	"opendustpan.org/opendustpan/internal/modeladapter/adaptertest"
+	"opendustpan.org/opendustpan/internal/modeladapter/messages"
 )
 
 type fake struct {
