@@ -3134,7 +3134,10 @@ CREATE TABLE restores (
     error text DEFAULT ''::text NOT NULL,
     dev_report text DEFAULT ''::text NOT NULL,
     maintenance_entered boolean DEFAULT false NOT NULL,
-    audit_events text DEFAULT '[]'::text NOT NULL
+    audit_events text DEFAULT '[]'::text NOT NULL,
+    cleanup_deferrals integer DEFAULT 0 NOT NULL,
+    cleanup_wait text DEFAULT ''::text NOT NULL,
+    CONSTRAINT restores_cleanup_deferrals CHECK ((cleanup_deferrals >= 0))
 );
 
 CREATE TABLE store_checks (

@@ -640,6 +640,8 @@ func sqliteControlTables() []sqliteBackupTable {
 				"dev_report",
 				"maintenance_entered",
 				"audit_events",
+				"cleanup_deferrals",
+				"cleanup_wait",
 			},
 		},
 		{
