@@ -283,11 +283,17 @@ func checkKeptAccessReferences(ctx context.Context, tx pgx.Tx, live, staging str
 		stagedUnits[id] = true
 	}
 
+	stagedNSIDs, err := stringSet(ctx, tx, "namespaces",
+		"SELECT "+pgIdent("id")+" FROM "+pgIdent(staging)+".namespaces")
+	if err != nil {
+		return err
+	}
+
 	if err := checkKeptGrants(ctx, tx, live, stagedNS, stagedUnits); err != nil {
 		return err
 	}
 
-	return checkKeptPrincipals(ctx, tx, live, stagedNS)
+	return checkKeptPrincipals(ctx, tx, live, stagedNSIDs)
 }
 
 // stringSet returns the distinct text values of a one-column query over the
@@ -366,12 +372,13 @@ func checkKeptGrants(
 }
 
 // checkKeptPrincipals reports ErrRestoreAccessMismatch when a current kept
-// namespace-scoped principal names a namespace the staged backup does not
-// hold.
+// namespace-scoped principal names a namespace ID the staged backup does not
+// hold. The check reads the ID, not the name: a staged namespace of the same
+// name with another ID is another namespace.
 func checkKeptPrincipals(
-	ctx context.Context, tx pgx.Tx, live string, stagedNS map[string]bool,
+	ctx context.Context, tx pgx.Tx, live string, stagedNSIDs map[string]bool,
 ) error {
-	rows, err := statementOf("SELECT "+pgIdent("id")+", "+pgIdent("namespace")+
+	rows, err := statementOf("SELECT "+pgIdent("id")+", "+pgIdent("namespace_id")+
 		" FROM "+pgIdent(live)+".principals WHERE deleted_at_ms IS NULL").query(ctx, tx)
 	if err != nil {
 		return fmt.Errorf("check kept principals: %w", backup.ErrExportRead)
@@ -380,17 +387,25 @@ func checkKeptPrincipals(
 	defer rows.Close()
 
 	for rows.Next() {
-		var id, ns string
+		var (
+			id string
+			// A principal of the installation has a NULL namespace ID.
+			nsID *string
+		)
 
-		if scanErr := rows.Scan(&id, &ns); scanErr != nil {
+		if scanErr := rows.Scan(&id, &nsID); scanErr != nil {
 			return fmt.Errorf("check kept principals: %w", backup.ErrExportRead)
 		}
 
-		if ns != "" && !stagedNS[ns] {
+		if nsID == nil {
+			continue
+		}
+
+		if !stagedNSIDs[*nsID] {
 			return fmt.Errorf(
-				"kept principal %q names missing namespace %q: %w",
+				"kept principal %q names missing namespace ID %q: %w",
 				id,
-				ns,
+				*nsID,
 				backup.ErrRestoreAccessMismatch,
 			)
 		}

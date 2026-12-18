@@ -18,8 +18,8 @@ func TestBreakGlassColumnRefusesOtherValues(t *testing.T) {
 	ctx := t.Context()
 
 	const insert = `INSERT INTO principals (id, subject, display_name, kind, source, created_at_ms, updated_at_ms,
-		namespace, break_glass, last_active_at_ms)
-		VALUES (?, ?, 'Check', 'person', 'local', 1000, 1000, '', ?, 0)`
+		namespace_id, break_glass, last_active_at_ms)
+		VALUES (?, ?, 'Check', 'person', 'local', 1000, 1000, NULL, ?, 0)`
 
 	for _, value := range []any{2, -1, 1000} {
 		_, err := s.conn.ExecContext(ctx, insert, "prn-check-new", "check-new", value)
