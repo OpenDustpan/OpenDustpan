@@ -742,33 +742,6 @@ func (s *Service) AuthenticateToken(ctx context.Context, raw string) (identity.P
 	return s.admitToken(ctx, m, credential, now)
 }
 
-// admitToken checks the list from this digest lookup after all credential
-// checks. A refusal must not update the last use of the token.
-func (s *Service) admitToken(
-	ctx context.Context,
-	m Match,
-	credential identity.Credential,
-	now time.Time,
-) (identity.Principal, error) {
-	if err := checkTokenAddress(ctx, m.Token); err != nil {
-		return identity.Principal{}, err
-	}
-
-	s.touch(ctx, m.Token, now)
-
-	return identity.Principal{
-		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{},
-		Subject:        m.Owner.Subject,
-		DisplayName:    m.Owner.DisplayName,
-		Admin:          false,
-		TokenID:        m.Token.ID,
-		TokenExpiresAt: m.Token.ExpiresAt,
-		Kind:           identity.Kind(m.Owner.Kind),
-		Credential:     credential,
-		JobID:          "",
-	}, nil
-}
-
 // credentialOf returns the credential of a token of the kind k: a token of a
 // token exchange is a trust token, so no check reads it as a token of a person.
 // A kind that this version does not know has no credential: the answer is
@@ -861,6 +834,33 @@ func (s *Service) tempAdminExempt(ctx context.Context, subject string, now time.
 	}
 
 	return rec.ActiveAt(now), nil
+}
+
+// admitToken checks the list from this digest lookup after all credential
+// checks. A refusal must not update the last use of the token.
+func (s *Service) admitToken(
+	ctx context.Context,
+	m Match,
+	credential identity.Credential,
+	now time.Time,
+) (identity.Principal, error) {
+	if err := checkTokenAddress(ctx, m.Token); err != nil {
+		return identity.Principal{}, err
+	}
+
+	s.touch(ctx, m.Token, now)
+
+	return identity.Principal{
+		TemporaryAdministrator: false, TemporaryExpiresAt: time.Time{},
+		Subject:        m.Owner.Subject,
+		DisplayName:    m.Owner.DisplayName,
+		Admin:          false,
+		TokenID:        m.Token.ID,
+		TokenExpiresAt: m.Token.ExpiresAt,
+		Kind:           identity.Kind(m.Owner.Kind),
+		Credential:     credential,
+		JobID:          "",
+	}, nil
 }
 
 // touch records the use of t at now, at most once for each touchEvery. A
