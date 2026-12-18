@@ -106,3 +106,21 @@ func checkPackDenial(t *testing.T, env *e2e.Env) {
 		t.Fatalf("gate read entries = %d, want 1", count)
 	}
 }
+
+// TestGatePackCoverage checks that the report uses the real catalog test for
+// the namespace route. Neither CLI sends a request for this list.
+func TestGatePackCoverage(t *testing.T) {
+	t.Parallel()
+	const path = "/api/dustpan/v1/namespaces/{namespace}/gate-packs"
+	route := e2e.RouteRef{Method: http.MethodGet, Path: path}
+	allowed := e2e.CoverageAllowlist()
+	if missing := e2e.UncoveredRoutes([]e2e.RouteRef{route}, allowed, nil); len(missing) != 0 {
+		t.Fatalf("uncovered route: %s", route)
+	}
+	for _, entry := range allowed {
+		if entry.Method == route.Method && entry.Path == path && entry.CoveringTest == "TestGatePackCatalog" {
+			return
+		}
+	}
+	t.Fatal("the starter pack list needs TestGatePackCatalog")
+}
