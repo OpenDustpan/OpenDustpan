@@ -62,6 +62,8 @@ The path after this change:
 
 ## Open questions
 
-none. Considered: which name wins (the owner decided `freshAuthSeconds`); an
-alias for the old name (no tag shipped it, ADR 72); a rename of the stored
-column (not on the API, no user gain).
+none
+
+Considered and answered: which name wins (the owner decided
+`freshAuthSeconds`); an alias for the old name (no tag shipped it, ADR 72); a
+rename of the stored column (not on the API, no user gain).
