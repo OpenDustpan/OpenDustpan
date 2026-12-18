@@ -160,6 +160,10 @@ func TestCheckEntryFencesRefusesAnUnnamedNamespaceItself(t *testing.T) {
 	fences := map[string]namespace.Fence{"acme": {Namespace: "acme", FailoverVersion: 1}}
 
 	err := checkEntryFences([]audit.Entry{fenceTestEntry("other", "agent:prn-agent")}, fences)
+	if err == nil {
+		t.Fatal("checkEntryFences of a namespace that no grant names = nil, want the refusal of that check")
+	}
+
 	if !errors.Is(err, audit.ErrInvalidEntry) || !strings.Contains(err.Error(), "which no ceiling grant names") {
 		t.Fatalf("checkEntryFences of a namespace that no grant names = %v, want the refusal of that check", err)
 	}
