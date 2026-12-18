@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -80,6 +81,7 @@ func RunChain(t *testing.T, newStore ChainFactory) {
 		name string
 	}{
 		{name: "a new store keeps the chain on from the first entry", test: testChainDefaultOn},
+		{name: "step changes", test: testChainStepChanges},
 		{name: "an oversized user agent leaves the chain head unchanged", test: testChainUserAgentLimit},
 		{name: "a missing chain state row is ErrChainStateMissing", test: testChainStateMissing},
 		{name: "an end entry closes the chain and later entries hold no hash", test: testChainEnd},
@@ -250,6 +252,159 @@ func listScope(t *testing.T, s ChainStore, ns namespace.Name) []audit.Entry {
 	}
 
 	return out
+}
+
+func testChainStepChanges(t *testing.T, ts ChainTestStore) {
+	t.Helper()
+
+	s := ts.Store
+	ns := newNamespace(t, s)
+	entry := newEntry(ns.Name, "admin", "denial", now())
+	server := newServerEntry("admin", "denial")
+	for _, e := range []*audit.Entry{&entry, &server} {
+		e.Outcome = audit.OutcomeDenied
+		e.Reason = "unknown approval"
+		e.Changes = []audit.Change{
+			{Key: "callReason", New: strings.Repeat("é", audit.MaxReasonLen), Old: nil, Layer: "", TakesEffect: ""},
+		}
+	}
+
+	base := serverEntryCount(t, s)
+	appendEntry(t, s, ns.Fence(), entry)
+	if _, err := s.AppendServer(t.Context(), server); err != nil {
+		t.Fatal("server append refused a valid call reason")
+	}
+
+	before := listScope(t, s, ns.Name)
+	serverBefore := listScope(t, s, audit.ServerScope)
+	if len(before) != 1 || len(serverBefore) != base+1 {
+		t.Fatal("want one denial per scope")
+	}
+
+	for _, tc := range hostileStepChanges() {
+		bad := entry
+		bad.Changes = []audit.Change{
+			{Key: "notes", New: "one\ntwo\tthree", Old: nil, Layer: "", TakesEffect: ""},
+			{Key: tc.key, New: tc.value, Old: tc.old, Layer: "", TakesEffect: ""},
+		}
+		got, err := s.Append(t.Context(), ns.Fence(), bad)
+		checkStepRefusal(t, tc, "", err, got)
+
+		checkConditionalStepRefusal(t, s, ns.Fence(), bad, tc)
+
+		badServer := server
+		badServer.Changes = bad.Changes
+		got, err = s.AppendServer(t.Context(), badServer)
+		checkStepRefusal(t, tc, "audit entry: ", err, got)
+
+		if !reflect.DeepEqual(listScope(t, s, ns.Name), before) ||
+			!reflect.DeepEqual(listScope(t, s, audit.ServerScope), serverBefore) {
+			t.Fatalf("%s: refusal changed the chain", tc.name)
+		}
+	}
+
+	// Until the store reserves stepEntry, use the existing append paths
+	// to check the stored value. Move these writes to the outcome port then.
+	entry.Changes = stepLink(len(before))
+	server.Changes = stepLink(len(serverBefore))
+	entry.Outcome, server.Outcome = audit.OutcomeFailure, audit.OutcomeFailure
+	entry.Reason, server.Reason = "failed", "failed"
+	appendEntry(t, s, ns.Fence(), entry)
+	if _, err := s.AppendServer(t.Context(), server); err != nil {
+		t.Fatal("server append refused a valid step number")
+	}
+
+	checkStepRoundTrip(t, s, ns.Name, len(before))
+	checkStepRoundTrip(t, s, audit.ServerScope, len(serverBefore))
+}
+
+func checkConditionalStepRefusal(
+	t *testing.T, s ChainStore, fence namespace.Fence, e audit.Entry, tc hostileStepChange,
+) {
+	t.Helper()
+
+	ca, ok := s.(audit.ConditionalAppender)
+	if !ok {
+		t.Fatal("store does not implement audit.ConditionalAppender")
+	}
+
+	got, appended, err := ca.AppendIfNewestDiffers(t.Context(), fence, e, func(audit.Entry, bool) bool {
+		t.Errorf("%s: compared an invalid entry", tc.name)
+		return true
+	})
+	checkStepRefusal(t, tc, "audit entry: ", err, got)
+	if appended {
+		t.Errorf("%s: reported an append", tc.name)
+	}
+}
+
+func checkStepRoundTrip(t *testing.T, s ChainStore, scope namespace.Name, seq int) {
+	t.Helper()
+
+	rows := listScope(t, s, scope)
+	if seq < 1 || len(rows) != seq+1 {
+		t.Fatal("unexpected entry count")
+	}
+
+	first, last := rows[seq-1], rows[seq]
+	if first.Reason != "unknown approval" || first.Outcome != audit.OutcomeDenied ||
+		len(first.Changes) != 1 || first.Changes[0].Key != "callReason" || first.Changes[0].Old != nil ||
+		first.Changes[0].New != strings.Repeat("é", audit.MaxReasonLen) ||
+		!reflect.DeepEqual(last.Changes, stepLink(seq)) {
+		t.Fatal("stored step changes differ from the input")
+	}
+
+	checkValidChain(t, rows)
+	wantValid(t, check(t, s, scope))
+}
+
+func stepLink(seq int) []audit.Change {
+	return []audit.Change{{Key: "stepEntry", New: strconv.Itoa(seq), Old: nil, Layer: "", TakesEffect: ""}}
+}
+
+func checkStepRefusal(t *testing.T, tc hostileStepChange, prefix string, err error, got audit.Entry) {
+	t.Helper()
+
+	if !errors.Is(err, audit.ErrInvalidEntry) || !reflect.ValueOf(got).IsZero() {
+		t.Errorf("%s: want ErrInvalidEntry and no entry", tc.name)
+		return
+	}
+
+	want := "invalid audit entry: invalid " + tc.key + " change"
+	if tc.name == "CR" || tc.name == "separator" || tc.name == "override" || tc.name == "invalid UTF-8" {
+		want = "invalid audit entry: change \"callReason\" holds text that is not valid or has a hidden character"
+	}
+
+	if err.Error() != prefix+want {
+		t.Errorf("%s: unexpected error text", tc.name)
+	}
+}
+
+type hostileStepChange struct {
+	name, key, value string
+	old              *string
+}
+
+func hostileStepChanges() []hostileStepChange {
+	return []hostileStepChange{
+		{"CR", "callReason", "a\rb", nil},
+		{"LF", "callReason", "a\nb", nil},
+		{"tab", "callReason", "a\tb", nil},
+		{"separator", "callReason", "a\u2028b", nil},
+		{"override", "callReason", "a\u202eb", nil},
+		{"too long", "callReason", strings.Repeat("é", audit.MaxReasonLen+1), nil},
+		{"invalid UTF-8", "callReason", "a\xffb", nil},
+		{"old reason", "callReason", "read", new("")},
+		{"empty", "stepEntry", "", nil},
+		{"zero", "stepEntry", "0", nil},
+		{"negative", "stepEntry", "-1", nil},
+		{"plus", "stepEntry", "+1", nil},
+		{"leading zero", "stepEntry", "01", nil},
+		{"letter", "stepEntry", "x", nil},
+		{"space", "stepEntry", " 1", nil},
+		{"overflow", "stepEntry", "9223372036854775808", nil},
+		{"old step", "stepEntry", "1", new("")},
+	}
 }
 
 func testChainUserAgentLimit(t *testing.T, ts ChainTestStore) {

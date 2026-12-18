@@ -81,7 +81,7 @@ func (s *Service) checkLimits(ctx context.Context, subject Subject, call AccessC
 		subject: subject,
 		call:    call,
 		limits:  cfg.AccessLimits,
-		answer:  Answer{RequestID: "", Matched: nil, Diagnostics: nil},
+		answer:  Answer{RequestID: "", Matched: nil, Diagnostics: nil, StateIndependent: nil},
 		facts: AccessFacts{
 			Schema:         accessSchema(),
 			Principal:      PrincipalFacts{Kind: subject.Kind, Credential: subject.Credential},

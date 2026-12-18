@@ -288,18 +288,25 @@ func EnvBool(key string) bool {
 		return false
 	}
 
-	return parseEnvBool(raw)
-}
-
-// parseEnvBool answers the value of a bool variable: true when the trimmed
-// value is true or 1, else false.
-func parseEnvBool(raw string) bool {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case valueTrue, "1":
-		return true
-	default:
+	value, err := parseEnvBool(raw)
+	if err != nil {
+		// Resolve refuses the same value with an error that names the variable.
 		return false
 	}
+
+	return value
+}
+
+// parseEnvBool answers the value of a bool variable: the result of
+// strconv.ParseBool on the trimmed, lower-case value, as for a flag value. A
+// value that ParseBool does not accept returns ErrBadBool.
+func parseEnvBool(raw string) (bool, error) {
+	value, err := strconv.ParseBool(strings.ToLower(strings.TrimSpace(raw)))
+	if err != nil {
+		return false, ErrBadBool
+	}
+
+	return value, nil
 }
 
 // EnvInt answers the int64 variable key in decimal, or def when it is unset

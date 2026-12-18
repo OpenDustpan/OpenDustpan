@@ -8,6 +8,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/stack"
 )
 
@@ -28,11 +29,20 @@ func namespacePrincipalGrantRow(id, role string, obj identity.Object, target str
 }
 
 // namespacePrincipalRow returns a principals row of the service principal
-// ci-acme of the namespace acme.
-func namespacePrincipalRow() map[string]any {
+// ci-acme of the namespace acme of src. The row holds the ID of the
+// namespace, not its name.
+func namespacePrincipalRow(t *testing.T, src namespace.Store) map[string]any {
+	t.Helper()
+
 	row := DevPrincipalRow("prn-ci-acme", "ci-acme")
 	row["kind"] = "service"
-	row["namespace"] = "acme"
+
+	ns, err := src.GetNamespace(t.Context(), "acme")
+	if err != nil {
+		t.Fatalf("get namespace acme: %v", err)
+	}
+
+	row["namespace_id"] = string(ns.ID)
 
 	return row
 }
@@ -110,7 +120,7 @@ func testRestoreStagingRefusesNamespacePrincipalGrants(t *testing.T, newStore Re
 	// The principal that the grants name. No port writes the principal of a
 	// namespace and a grant of it outside the namespace together, so the
 	// test writes the row into the export by hand.
-	files, descs, sum = AddPortableRows(t, files, descs, sum, backup.TablePrincipals, namespacePrincipalRow())
+	files, descs, sum = AddPortableRows(t, files, descs, sum, backup.TablePrincipals, namespacePrincipalRow(t, ps.src))
 
 	seedBackupStore(t, ps.dst)
 
@@ -274,7 +284,7 @@ func testRestoreStagingRefusesNamespacePrincipalMemberships(t *testing.T, newSto
 	// No port writes a principal of a namespace as a member of a group, so
 	// the test writes the rows into the export by hand.
 	files, descs, sum = AddPortableRows(
-		t, files, descs, sum, backup.TablePrincipals, namespacePrincipalRow(),
+		t, files, descs, sum, backup.TablePrincipals, namespacePrincipalRow(t, ps.src),
 	)
 	files, descs, sum = AddPortableRows(
 		t, files, descs, sum, backup.TablePrincipalGroups, DevGroupRow("grp-team"),
