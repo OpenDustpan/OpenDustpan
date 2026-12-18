@@ -411,7 +411,12 @@ func TestFilterModel_Identifiers(t *testing.T) {
 func TestFilterModel_AnswerMetadata(t *testing.T) {
 	t.Parallel()
 	var spy filterSpy
-	spy.resp = modeladapter.Response([]agent.Part{modeladapter.TextPart("ok")}, agent.StopEnd, usage(1, 2, 3, 4), canary)
+	spy.resp = modeladapter.Response(
+		[]agent.Part{modeladapter.TextPart("ok")},
+		agent.StopEnd,
+		usage(1, 2, 3, 4),
+		canary,
+	)
 	spy.resp.RequestID = "req-" + canary
 	got, err := wrapSpy(&spy).Complete(t.Context(), agenttest.Request())
 	if err != nil || got.Model != marker || got.RequestID != "req-"+marker {
@@ -419,10 +424,13 @@ func TestFilterModel_AnswerMetadata(t *testing.T) {
 	}
 }
 
+// errProviderText is a provider failure of a kind that the wrapper does not know.
+var errProviderText = errors.New("provider said")
+
 func TestFilterModel_UnknownErrorHidesText(t *testing.T) {
 	t.Parallel()
 	var spy filterSpy
-	spy.err = errors.New("provider said " + canary)
+	spy.err = fmt.Errorf("%w: %s", errProviderText, canary)
 	got, err := wrapSpy(&spy).Complete(t.Context(), agenttest.Request())
 	if !exactError(err, agent.ErrModelUnavailable) || strings.Contains(err.Error(), canary) ||
 		!reflect.ValueOf(got).IsZero() {
