@@ -4207,6 +4207,7 @@ func pkg/dustpan.WithInstallation(r pkg/namespace.InstallationName) pkg/dustpan.
 func pkg/dustpan.WithInstallationKind(kind pkg/installation.Kind) pkg/dustpan.Option
 func pkg/dustpan.WithInstallationKindStore(store pkg/installation.KindStore) pkg/dustpan.Option
 func pkg/dustpan.WithInstanceID(id string) pkg/dustpan.Option
+func pkg/dustpan.WithInstanceName(name string) pkg/dustpan.Option
 func pkg/dustpan.WithInstanceStore(store pkg/installation.InstanceStore) pkg/dustpan.Option
 func pkg/dustpan.WithInventoryReader(r pkg/inventory.Reader) pkg/dustpan.Option
 func pkg/dustpan.WithIssuerBaseURL(raw string) pkg/dustpan.Option
