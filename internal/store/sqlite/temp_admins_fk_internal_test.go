@@ -1,8 +1,11 @@
 package sqlite
 
 import (
+	"errors"
 	"strings"
 	"testing"
+
+	"opendustpan.org/opendustpan/pkg/backup"
 )
 
 // TestTempAdminsRefuseAPrincipalThatDoesNotExist proves that the schema holds
@@ -25,5 +28,26 @@ func TestTempAdminsRefuseAPrincipalThatDoesNotExist(t *testing.T) {
 
 	if !strings.Contains(strings.ToLower(err.Error()), "foreign key") {
 		t.Fatalf("insert of a dangling temp_admins row = %v, want a foreign key failure", err)
+	}
+}
+
+// TestStagedBackupRefusesADanglingTempAdmin proves that the restore check of
+// the staged database refuses a backup with a temp_admins row whose principal
+// is not in the backup. Remove the foreign key from the baseline and the
+// check passes, so this test fails.
+func TestStagedBackupRefusesADanglingTempAdmin(t *testing.T) {
+	t.Parallel()
+
+	s := openInternalTemplated(t)
+
+	execWithoutForeignKeys(
+		t, s,
+		`INSERT INTO temp_admins (principal_id, subject, expires_at_ms, created_at_ms, created_by, reason)
+		 VALUES ('prn-gone', 'user:gone', 2, 1, 'user:host', 'test')`,
+	)
+
+	err := checkForeignKeys(t.Context(), s.conn)
+	if !errors.Is(err, backup.ErrCorrupt) || !strings.Contains(err.Error(), "temp_admins") {
+		t.Fatalf("check of a dangling temp_admins row = %v, want ErrCorrupt that names temp_admins", err)
 	}
 }
