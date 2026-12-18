@@ -55,6 +55,22 @@ type listJobsResponse struct {
 	// of Jobs and never dispatches, expires or closes them. A row that sits
 	// between the jobs of two pages can be in the count of both.
 	Damaged int `json:"damaged"`
+	// DamagedJobs names each row of the count: its job ID, the kind of the
+	// damage, its state and its unit. A person reads the reason and cancels
+	// the job by its ID with the cancel route.
+	DamagedJobs []damagedJobResponse `json:"damagedJobs"`
+}
+
+// damagedJobResponse is one stored job row that the server cannot decode. Each
+// value comes from a column of the row or from the inventory, never from the
+// body: the body did not decode.
+type damagedJobResponse struct {
+	ID string `json:"id"`
+	// Reason names the kind of the damage, for example that the body is not
+	// JSON. It holds no value of the body.
+	Reason string       `json:"reason"`
+	State  string       `json:"state"`
+	Unit   unitResponse `json:"unit"`
 }
 
 // pageTokenWire is the opaque page token of the job list: the ID of the last
@@ -288,7 +304,7 @@ func (h *Handler) listJobs(w http.ResponseWriter, r *http.Request, p identity.Pr
 		}
 	}
 
-	page := jobPage{ns: t.ns.Name, jobs: nil, next: "", damaged: 0, fingerprint: fingerprint}
+	page := jobPage{ns: t.ns.Name, jobs: nil, next: "", damaged: nil, fingerprint: fingerprint}
 	if err := h.scanJobs(ctx, p, &q, &page); err != nil {
 		h.writeError(ctx, w, err)
 
@@ -301,7 +317,7 @@ func (h *Handler) listJobs(w http.ResponseWriter, r *http.Request, p identity.Pr
 // scanJobs reads the store until the page holds q.size jobs and one more, or
 // the list ends, or maxScanned rows are read. It fills the jobs of the page,
 // the job ID after which the next page starts (or "" at the end of the list),
-// and the number of damaged rows of units that the caller may list.
+// and the damaged rows of units that the caller may list.
 func (h *Handler) scanJobs(ctx context.Context, p identity.Principal, q *listQuery, page *jobPage) error {
 	jobs := make([]job.Job, 0, q.size+1)
 	filter := job.Filter{
@@ -321,9 +337,9 @@ func (h *Handler) scanJobs(ctx context.Context, p identity.Principal, q *listQue
 		}
 
 		// A damaged row of a unit that the caller may not list is not
-		// counted, but it is a row read too: it counts against the scan
+		// listed, but it is a row read too: it counts against the scan
 		// limit either way.
-		page.damaged += h.countDamaged(ctx, p, page.ns, read.Damaged)
+		page.damaged = append(page.damaged, h.listDamaged(ctx, p, page.ns, read.Damaged)...)
 		scanned += len(read.Damaged)
 
 		for i := range read.Jobs {
@@ -364,34 +380,41 @@ func (h *Handler) mayList(ctx context.Context, p identity.Principal, j *job.Job)
 	return h.mayListUnit(ctx, p, j.Spec.Unit)
 }
 
-// countDamaged returns the number of the damaged rows that p may list.
-func (h *Handler) countDamaged(
+// listDamaged returns the wire shape of each damaged row of rows that p may
+// list.
+func (h *Handler) listDamaged(
 	ctx context.Context, p identity.Principal, ns namespace.Name, rows []job.DamagedRow,
-) int {
-	n := 0
+) []damagedJobResponse {
+	var out []damagedJobResponse
 
 	for i := range rows {
-		if h.mayListDamaged(ctx, p, ns, &rows[i]) {
-			n++
+		unit, ok := h.mayListDamaged(ctx, p, ns, &rows[i])
+		if !ok {
+			continue
 		}
+
+		out = append(out, damagedJobResponse{
+			ID: string(rows[i].ID), Reason: rows[i].Reason, State: string(rows[i].State),
+			Unit: unitResponse{ID: unit.UnitID(), Tool: toolLabel(unit.Tool()), Name: unit.UnitName()},
+		})
 	}
 
-	return n
+	return out
 }
 
-// mayListDamaged reports whether p may list the unit of the damaged row row.
-// The purpose and the trigger filters of the query cannot apply to a damaged
-// row: its body did not decode. Any error, of the unit lookup or of the
-// authorizer, leaves the row out of the count.
+// mayListDamaged returns the unit of the damaged row and true when p may
+// list that unit. The purpose and the trigger filters of the query cannot
+// apply to a damaged row: its body did not decode. Any error, of the unit
+// lookup or of the authorizer, leaves the row out of the list.
 func (h *Handler) mayListDamaged(
 	ctx context.Context, p identity.Principal, ns namespace.Name, row *job.DamagedRow,
-) bool {
+) (identity.Object, bool) {
 	unit, err := h.unitRef(ctx, ns, row.UnitID)
 	if err != nil {
-		return false
+		return identity.Object{}, false
 	}
 
-	return h.mayListUnit(ctx, p, unit)
+	return unit, h.mayListUnit(ctx, p, unit)
 }
 
 // mayListUnit reports whether p passes every filter action of the list on the
@@ -440,7 +463,7 @@ type jobPage struct {
 	ns          namespace.Name
 	jobs        []job.Job
 	next        job.ID
-	damaged     int
+	damaged     []damagedJobResponse
 	fingerprint string
 }
 
@@ -448,7 +471,11 @@ type jobPage struct {
 // pool ID.
 func (h *Handler) answerJobList(w http.ResponseWriter, r *http.Request, p *jobPage) {
 	ctx := r.Context()
-	out := listJobsResponse{Jobs: make([]jobResponse, 0, len(p.jobs)), NextPageToken: "", Damaged: p.damaged}
+	out := listJobsResponse{
+		Jobs: make([]jobResponse, 0, len(p.jobs)), NextPageToken: "", Damaged: len(p.damaged),
+		DamagedJobs: make([]damagedJobResponse, 0, len(p.damaged)),
+	}
+	out.DamagedJobs = append(out.DamagedJobs, p.damaged...)
 	names := map[string]string{}
 	// One read of the setting for the page: each job shows the same answer.
 	freshRequired := h.freshGuard.Required(ctx)

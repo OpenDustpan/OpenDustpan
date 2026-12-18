@@ -115,7 +115,9 @@ var jobSchema = apidesc.Typed[jobResponse]("Job", jobDeclarations...)
 //
 //nolint:gochecknoglobals // A fixed value; Go has no constant structs.
 var jobListSchema = apidesc.Typed[listJobsResponse](
-	"ListJobsResponse", append([]apidesc.Declaration{apidesc.Named[jobResponse]("Job")}, jobDeclarations...)...,
+	"ListJobsResponse", append([]apidesc.Declaration{
+		apidesc.Named[jobResponse]("Job"), apidesc.Named[damagedJobResponse]("DamagedJob"),
+	}, jobDeclarations...)...,
 )
 
 // Operations returns the routes of this adapter that the description of the

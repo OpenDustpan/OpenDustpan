@@ -2045,6 +2045,29 @@
         ],
         "type": "object"
       },
+      "DamagedJob": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "unit": {
+            "$ref": "#/components/schemas/JobUnit"
+          }
+        },
+        "required": [
+          "id",
+          "reason",
+          "state",
+          "unit"
+        ],
+        "type": "object"
+      },
       "DecisionRecord": {
         "properties": {
           "action": {
@@ -4988,6 +5011,12 @@
             "format": "int64",
             "type": "integer"
           },
+          "damagedJobs": {
+            "items": {
+              "$ref": "#/components/schemas/DamagedJob"
+            },
+            "type": "array"
+          },
           "jobs": {
             "items": {
               "$ref": "#/components/schemas/Job"
@@ -5000,6 +5029,7 @@
         },
         "required": [
           "damaged",
+          "damagedJobs",
           "jobs"
         ],
         "type": "object"

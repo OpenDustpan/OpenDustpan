@@ -21,10 +21,36 @@ type listedID struct {
 }
 
 type listAnswer struct {
-	Jobs          []listedID `json:"jobs"`
-	NextPageToken string     `json:"nextPageToken"`
-	Damaged       int        `json:"damaged"`
-	ErrorCode     string     `json:"errorCode"`
+	Jobs          []listedID      `json:"jobs"`
+	NextPageToken string          `json:"nextPageToken"`
+	Damaged       int             `json:"damaged"`
+	DamagedJobs   []damagedListed `json:"damagedJobs"`
+	ErrorCode     string          `json:"errorCode"`
+}
+
+// damagedListed is one damaged row of a job list answer.
+type damagedListed struct {
+	ID     string      `json:"id"`
+	Reason string      `json:"reason"`
+	State  string      `json:"state"`
+	Unit   damagedUnit `json:"unit"`
+}
+
+// damagedUnit is the unit of a damaged row of a job list answer.
+type damagedUnit struct {
+	ID   string `json:"id"`
+	Tool string `json:"tool"`
+	Name string `json:"name"`
+}
+
+// damagedIDs returns the job IDs of the damaged rows of a list answer.
+func damagedIDs(a listAnswer) []string {
+	out := make([]string, 0, len(a.DamagedJobs))
+	for _, d := range a.DamagedJobs {
+		out = append(out, d.ID)
+	}
+
+	return out
 }
 
 // listedJob returns a job of the unit unitID in the namespace ns.
@@ -335,10 +361,10 @@ func TestListJobsPages(t *testing.T) {
 	})
 }
 
-// TestListJobsCountsDamagedRows proves that the list answers the jobs that
-// read and the number of rows that did not decode, without the reason of a
-// row.
-func TestListJobsCountsDamagedRows(t *testing.T) {
+// TestListJobsListsDamagedRows proves that the list answers the jobs that
+// read, the number of rows that did not decode, and the ID, the reason, the
+// state and the unit of each such row, so that a person can cancel it.
+func TestListJobsListsDamagedRows(t *testing.T) {
 	t.Parallel()
 
 	good := listedJob(t, "acme", "job-aaaaaaaaaaaaaaaaaaaa", "unt-a")
@@ -352,14 +378,14 @@ func TestListJobsCountsDamagedRows(t *testing.T) {
 					ID:      "job-bbbbbbbbbbbbbbbbbbbb",
 					UnitID:  "unt-a",
 					Reason:  "the body is not JSON",
-					State:   "",
+					State:   job.StateRunning,
 					Version: 0,
 				},
 				{
 					ID:      "job-cccccccccccccccccccc",
 					UnitID:  "unt-a",
 					Reason:  "the body names an unknown source",
-					State:   "",
+					State:   job.StateQueued,
 					Version: 0,
 				},
 			},
@@ -374,6 +400,22 @@ func TestListJobsCountsDamagedRows(t *testing.T) {
 	code, got := getList(t, h, "")
 	if code != http.StatusOK || !slices.Equal(ids(got), []string{string(good.ID)}) || got.Damaged != 2 {
 		t.Fatalf("page = %d %v with %d damaged rows, want the good job and 2", code, ids(got), got.Damaged)
+	}
+
+	want := []struct{ id, reason, state string }{
+		{"job-bbbbbbbbbbbbbbbbbbbb", "the body is not JSON", string(job.StateRunning)},
+		{"job-cccccccccccccccccccc", "the body names an unknown source", string(job.StateQueued)},
+	}
+	if len(got.DamagedJobs) != len(want) {
+		t.Fatalf("damagedJobs = %+v, want %d rows", got.DamagedJobs, len(want))
+	}
+
+	for i, w := range want {
+		d := got.DamagedJobs[i]
+		if d.ID != w.id || d.Reason != w.reason || d.State != w.state || d.Unit.ID != "unt-a" ||
+			d.Unit.Tool != "OpenTofu" || d.Unit.Name != "net-unt-a" {
+			t.Errorf("damagedJobs[%d] = %+v, want %s, %q, %s on the unit unt-a", i, d, w.id, w.reason, w.state)
+		}
 	}
 }
 
@@ -486,8 +528,8 @@ func TestListJobsDamagedRowsFollowTheReadableUnits(t *testing.T) {
 				t.Fatalf("status = %d, want 200", code)
 			}
 
-			if got.Damaged != tc.want {
-				t.Errorf("damaged = %d, want %d", got.Damaged, tc.want)
+			if got.Damaged != tc.want || len(got.DamagedJobs) != tc.want {
+				t.Errorf("damaged = %d with the rows %v, want %d", got.Damaged, damagedIDs(got), tc.want)
 			}
 		})
 	}
