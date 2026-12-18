@@ -79,6 +79,12 @@ func checkSameOriginRedirect(t *testing.T, policy egress.Redirects, status int, 
 		t.Fatalf("Do = %v, want nil", err)
 	}
 
+	checkRedirectResponse(t, resp, policy, status)
+}
+
+func checkRedirectResponse(t *testing.T, resp *http.Response, policy egress.Redirects, status int) {
+	t.Helper()
+
 	if resp == nil {
 		t.Fatal("missing response")
 	}

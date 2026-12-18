@@ -68,13 +68,19 @@ func TestDialGuardRefusals(t *testing.T) {
 			t.Parallel()
 
 			err := egress.CheckDialAddr(list, false, "tcp4", tc.address)
-			if tc.refuse {
-				if !errors.Is(err, egress.ErrRefused) {
-					t.Fatalf("CheckDialAddr = %v, want ErrRefused", err)
-				}
-			} else if err != nil {
-				t.Fatalf("CheckDialAddr = %v, want nil", err)
-			}
+			checkDialResult(t, tc.refuse, err)
 		})
+	}
+}
+
+func checkDialResult(t *testing.T, refuse bool, err error) {
+	t.Helper()
+
+	if refuse {
+		if !errors.Is(err, egress.ErrRefused) {
+			t.Fatalf("CheckDialAddr = %v, want ErrRefused", err)
+		}
+	} else if err != nil {
+		t.Fatalf("CheckDialAddr = %v, want nil", err)
 	}
 }
