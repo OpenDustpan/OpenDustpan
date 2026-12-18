@@ -4,6 +4,8 @@
 
 The prerequisite is archived. On main, the 4096-byte limit is in `pkg/ipallow/settings.go`. The namespace gate runs separately. The HTTP table is in `pkg/dustpan/ipallow_deny_http_test.go`. The token in the digest match carries the parsed list in a private field. Existing token literals use its zero value. No token creation path sets a list.
 
+The digest lookup reads the list in the same row. The service checks the address after it checks the credential and the maker. The HTTP adapter uses the authentication result for this request. A list change after the lookup takes effect on the next request, including a retry. The adapter still checks the permissions for the object. Only a matching HTTP backend route uses a Basic password.
+
 The store and request checks use the store port for setup. Tasks 1.3, 1.4, 2.3 and section 3 remain open. No management API is available. Section 4 remains open for the real clients, generated API files, usability and full checks.
 
 ## 1. Failing tests

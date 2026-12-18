@@ -21,10 +21,22 @@ func newPatternMux() *patternMux {
 	return &patternMux{servemux: http.NewServeMux(), patterns: nil}
 }
 
+// backendRoute distinguishes the registered handlers from redirects and
+// method errors that ServeMux generates. A redirect can have the same
+// pattern as the route at its destination.
+type backendRoute struct{ http.Handler }
+
+// AcceptsBasic reports whether this request reaches a backend route.
+func (h *Handler) AcceptsBasic(r *http.Request) bool {
+	handler, _ := h.mux.servemux.Handler(r)
+	_, ok := handler.(backendRoute)
+	return ok
+}
+
 // HandleFunc registers pattern and records it.
 func (m *patternMux) HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request)) {
 	m.patterns = append(m.patterns, pattern)
-	m.servemux.Handle(pattern, requestid.WithRoute(pattern, http.HandlerFunc(handler)))
+	m.servemux.Handle(pattern, backendRoute{Handler: requestid.WithRoute(pattern, http.HandlerFunc(handler))})
 }
 
 // ServeHTTP implements http.Handler.

@@ -702,7 +702,7 @@ func (s *Service) AuthenticateToken(ctx context.Context, raw string) (identity.P
 		return identity.Principal{}, fmt.Errorf("authenticate access token: %w", err)
 	}
 
-	if !m.Digest.Equal(digest) {
+	if !m.matchesCredential(digest) {
 		return identity.Principal{}, refuse(ReasonUnknown, "", nil)
 	}
 

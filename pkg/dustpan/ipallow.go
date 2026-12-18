@@ -485,8 +485,9 @@ func allowlistDenialEntry(now func() time.Time, r *http.Request, denial allowDen
 // requestCaller finds the caller of a request after the installation list
 // lets the client address in.
 type requestCaller struct {
-	authn identity.Authenticator
-	allow allowlistRequestGate
+	acceptsBasic func(*http.Request) bool
+	authn        identity.Authenticator
+	allow        allowlistRequestGate
 }
 
 // admission is the result of admit: the caller of the request, or a refusal
@@ -533,7 +534,7 @@ func (c requestCaller) admit(
 	// The authenticator checks the list of the same row as the digest.
 	// The request gate caches its answer for the adapter of this request.
 	ctx = accesstoken.WithTokenAddress(ctx, addr, tokenCheck != nil && tokenCheck.enabled)
-	caller, err := callerForRequest(ctx, c.authn, r)
+	caller, err := c.callerForRequest(ctx, r)
 	if decision := tokenCheck.tokenDenial(ctx, addr, err); decision.Denied {
 		writeAllowlistDenial(ctx, w, logger, decision)
 		var refused admission
@@ -543,7 +544,11 @@ func (c requestCaller) admit(
 
 	signedIn := err == nil && caller.Subject != ""
 	if signedIn {
-		warnTokenExpiry(w, caller, time.Now())
+		now := c.allow.now
+		if now == nil {
+			now = time.Now
+		}
+		warnTokenExpiry(w, caller, now())
 	}
 
 	return admission{caller: caller, signedIn: signedIn, refused: false}

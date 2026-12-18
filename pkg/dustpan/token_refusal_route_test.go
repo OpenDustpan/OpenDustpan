@@ -63,14 +63,7 @@ func tokenRoutes(t *testing.T, seed switchSeed) refusalRoutes {
 	path := filepath.Join(t.TempDir(), "dustpan.db")
 	st, blobs, authn := serverPortsAt(t, path)
 
-	// The sweep reads the clock of the database, so the tokens start one
-	// inactivity period and one hour before the time of the database.
-	dbNow, err := st.DatabaseNow(t.Context())
-	if err != nil {
-		t.Fatalf("database now: %v", err)
-	}
-
-	start := dbNow.UTC().Truncate(time.Millisecond).Add(-accesstoken.DefaultInactivity - time.Hour)
+	start := tokenFixtureStart(t, st, seed)
 	clock := &refusalClock{mu: sync.Mutex{}, now: start}
 
 	tokens, err := accesstoken.NewService(accesstoken.Config{
@@ -148,7 +141,7 @@ func tokenRoutes(t *testing.T, seed switchSeed) refusalRoutes {
 	}
 
 	for name, life := range map[string]time.Duration{
-		"revoked": 30 * 24 * time.Hour, "expired": time.Hour, "active": 30 * 24 * time.Hour,
+		"revoked": 30 * 24 * time.Hour, "expired": time.Hour, "active": accesstoken.ExpiryWarningImminent,
 	} {
 		tok, secret, createErr := tokens.Create(t.Context(), own, entry, accesstoken.ScopeOwn, accesstoken.Input{
 			ExpiresAt: clock.Now().Add(life), PrincipalID: alice.ID, Name: name,
@@ -304,4 +297,21 @@ func (r refusalRoutes) refusalEntries(t *testing.T) []audit.Entry {
 	}
 
 	return out
+}
+
+// The address tests need a fixed credential lifetime. Only the inactivity
+// tests need to put their idle token before the database clock.
+func tokenFixtureStart(t *testing.T, st *sqlite.Store, seed switchSeed) time.Time {
+	t.Helper()
+	if seed != nil {
+		return time.Date(2026, time.October, 14, 12, 0, 0, 0, time.UTC).Add(-accesstoken.DefaultInactivity - time.Hour)
+	}
+	// The sweep reads the clock of the database, so the tokens start one
+	// inactivity period and one hour before the time of the database.
+	dbNow, err := st.DatabaseNow(t.Context())
+	if err != nil {
+		t.Fatalf("database now: %v", err)
+	}
+
+	return dbNow.UTC().Truncate(time.Millisecond).Add(-accesstoken.DefaultInactivity - time.Hour)
 }

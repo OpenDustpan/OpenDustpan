@@ -7,12 +7,17 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/store/sqlite"
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/dustpan"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/ipallow"
+	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/store/storetest"
 )
 
 func tokenListOptions(t *testing.T, st *sqlite.Store, seed switchSeed) []dustpan.Option {
@@ -94,13 +99,175 @@ func TestDenyTokenOutsideTokenList(t *testing.T) {
 
 func TestTokenListAdapters(t *testing.T) {
 	t.Parallel()
-	r := tokenRoutes(t, seedSwitchOn)
-	dustpan.SeedInstallationList(t, r.store, "192.0.2.0/24")
-	setTokenList(t, r, "192.0.2.128/25")
 	for _, route := range []struct{ scheme, path string }{
-		{"Bearer", "/api/dustpan/v1/me/tokens"}, {"Bearer", "/api/v2/organizations/acme/entitlement-set"}, {"Basic", "/tofu/state/acme/main"},
+		{"Bearer", "/api/dustpan/v1/me/tokens"},
+		{"Bearer", "/api/v2/organizations/acme/entitlement-set"},
+		{"Basic", "/tofu/state/acme/main"},
+		{"Basic", "/%74ofu/state/acme/main"},
 	} {
-		checkAllowlistRefusal(t, tokenRequest(t, r, "192.0.2.1", route.scheme, route.path), "token")
+		t.Run(route.path, func(t *testing.T) {
+			t.Parallel()
+			r := tokenRoutes(t, seedSwitchOn)
+			dustpan.SeedInstallationList(t, r.store, "192.0.2.0/24")
+			setTokenList(t, r, "192.0.2.128/25")
+			const outside = "192.0.2.1"
+			rec := tokenRequest(t, r, outside, route.scheme, route.path)
+			checkTokenDenial(t, r, rec, outside, "token")
+			requireUnusedToken(t, r, rec)
+		})
+	}
+}
+
+func requireUnusedToken(t *testing.T, r refusalRoutes, rec *httptest.ResponseRecorder) {
+	t.Helper()
+	tok, err := r.store.GetToken(t.Context(), r.ids["active"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !tok.LastUsedAt.IsZero() || rec.Header().Get(accesstoken.ExpiryHeader) != "" {
+		t.Fatal("unexpected token use or expiry warning")
+	}
+}
+
+func TestBasicPasswordOutsideBackend(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		method, path string
+		status       int
+	}{
+		{"GET", "/api/user", http.StatusUnauthorized},
+		{"GET", "/api/dustpan/v1/me/tokens", http.StatusUnauthorized},
+		{"GET", "/tofu/state/acme/main/extra", http.StatusNotFound},
+		{"DELETE", "/tofu/state/acme/main", http.StatusMethodNotAllowed},
+		{"GET", "/tofu/state/acme/./main", http.StatusTemporaryRedirect},
+		{"GET", "/tofu/state//acme/main", http.StatusTemporaryRedirect},
+		{"GET", "/tofu%2fstate/acme/main", http.StatusNotFound},
+	} {
+		t.Run(tc.method+tc.path, func(t *testing.T) {
+			t.Parallel()
+			r := tokenRoutes(t, seedSwitchOn)
+			dustpan.SeedInstallationList(t, r.store, "192.0.2.0/24")
+			setTokenList(t, r, "192.0.2.1")
+			for _, addr := range []string{"192.0.2.2", "192.0.2.1"} {
+				req := httptest.NewRequestWithContext(t.Context(), tc.method, tc.path, http.NoBody)
+				req.RemoteAddr = net.JoinHostPort(addr, "4000")
+				req.SetBasicAuth("ci", r.secrets["active"])
+				rec := httptest.NewRecorder()
+				r.handler.ServeHTTP(rec, req)
+				if rec.Code != tc.status {
+					t.Fatalf("status = %d, want %d", rec.Code, tc.status)
+				}
+				requireUnusedToken(t, r, rec)
+				if len(denialEntries(t, r.store, "installation", addr)) != 0 {
+					t.Fatal("unexpected token denial")
+				}
+			}
+		})
+	}
+}
+
+func TestAllowedTokenAdapters(t *testing.T) {
+	t.Parallel()
+	const addr = "192.0.2.1"
+	for _, scheme := range []string{"Bearer", "Basic"} {
+		t.Run(scheme, func(t *testing.T) {
+			t.Parallel()
+			r := tokenRoutes(t, seedSwitchOn)
+			dustpan.SeedInstallationList(t, r.store, "192.0.2.0/24")
+			setTokenList(t, r, addr)
+			if scheme == "Bearer" {
+				rec := tokenRequest(t, r, addr, scheme, "/api/dustpan/v1/me/tokens")
+				if rec.Code != http.StatusOK {
+					t.Fatalf("status = %d, want 200", rec.Code)
+				}
+				requireTokenUse(t, r, rec, addr)
+				return
+			}
+			seedTokenWorkspace(t, r)
+			rec := tokenRequest(t, r, addr, scheme, "/%74ofu/state/acme/main")
+			if rec.Code != http.StatusOK || rec.Body.String() != gateState || rec.Header().Get("Content-MD5") == "" {
+				t.Fatalf("status = %d, want 200 and the stored state", rec.Code)
+			}
+			requireTokenUse(t, r, rec, addr)
+			checkRevokedBackendGrant(t, r)
+		})
+	}
+}
+
+func requireTokenUse(t *testing.T, r refusalRoutes, rec *httptest.ResponseRecorder, addr string) {
+	t.Helper()
+	requireNoDenial(t, r.store, addr)
+	tok, err := r.store.GetToken(t.Context(), r.ids["active"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := tok.ExpiresAt.UTC().Format(time.RFC3339)
+	if tok.LastUsedAt.IsZero() || rec.Header().Get(accesstoken.ExpiryHeader) != want {
+		t.Fatal("missing token use or incorrect expiry warning")
+	}
+}
+
+func checkRevokedBackendGrant(t *testing.T, r refusalRoutes) {
+	t.Helper()
+	tok, err := r.store.GetToken(t.Context(), r.ids["active"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	fence, entry := storetest.GrantWrite(t, r.store, identity.NamespaceObject("acme"), tok.CreatedAt, "grant:test")
+	id := "grt-" + tok.PrincipalID + "-" + access.RoleAdmin
+	if revokeErr := r.store.RevokeGrant(t.Context(), id, fence, entry, nil); revokeErr != nil {
+		t.Fatal(revokeErr)
+	}
+	const addr = "192.0.2.1"
+	rec := tokenRequest(t, r, addr, "Basic", "/tofu/state/acme/main")
+	if rec.Code != http.StatusForbidden || rec.Body.String() != "permission denied\n" ||
+		rec.Header().Get("Content-MD5") != "" {
+		t.Fatalf("status = %d, want 403 without state", rec.Code)
+	}
+	entries := denialEntries(t, r.store, "namespace", addr)
+	if len(entries) != 1 || entries[0].Action != string(identity.ActionUnitRead) ||
+		entries[0].Reason != "denied by policy on GET /tofu/state/{namespace}/{workspace}" ||
+		entries[0].TokenID != tok.ID {
+		t.Fatal("wrong namespace denial for the revoked grant")
+	}
+	if len(denialEntries(t, r.store, "installation", addr)) != 0 {
+		t.Fatal("unexpected second denial")
+	}
+}
+
+func seedTokenWorkspace(t *testing.T, r refusalRoutes) {
+	t.Helper()
+	tok, err := r.store.GetToken(t.Context(), r.ids["active"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns := namespace.Namespace{
+		ID:                  namespace.NewID(),
+		CreatedAt:           tok.CreatedAt,
+		Name:                "acme",
+		PrimaryInstallation: installationName,
+		FailoverVersion:     1,
+		Overrides:           namespace.Overrides{Forced: false, Unlocked: false},
+	}
+	if err = r.store.CreateNamespace(t.Context(), ns); err != nil {
+		t.Fatal(err)
+	}
+	seedToolPlacement(t, r.store, ns.Name, "opentofu")
+	storePrincipalGrant(t, r.store, tok.PrincipalID, access.RoleAdmin, identity.NamespaceObject(ns.Name))
+	const path = "/tofu/state/acme/main"
+	for _, op := range []struct{ method, path, body string }{
+		{"LOCK", path, `{"ID":"seed"}`},
+		{"POST", path + "?ID=seed", gateState},
+		{"UNLOCK", path, `{"ID":"seed"}`},
+	} {
+		req := httptest.NewRequestWithContext(t.Context(), op.method, op.path, strings.NewReader(op.body))
+		req.Header.Set("Authorization", "Bearer "+adminToken)
+		req.RemoteAddr = "192.0.2.9:4000"
+		rec := httptest.NewRecorder()
+		r.handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("setup %s status = %d", op.method, rec.Code)
+		}
 	}
 }
 
@@ -114,6 +281,10 @@ func checkTokenDenial(t *testing.T, r refusalRoutes, rec *httptest.ResponseRecor
 	entries := denialEntries(t, r.store, "installation", addr)
 	if len(entries) != 1 || entries[0].Object != scope {
 		t.Fatal("missing or incorrect denial entry")
+	}
+	if entries[0].Action != "installation:deny-ip-allowlist" ||
+		entries[0].Reason != "the client address is outside an IP allowlist" {
+		t.Fatal("wrong denial action or reason")
 	}
 	if scope == "token" && entries[0].TokenID != r.ids["active"] {
 		t.Fatal("missing token ID in the denial entry")
@@ -165,5 +336,25 @@ func TestTokenListSwitchAndAuthorization(t *testing.T) {
 	}
 	if got := r.serve(t, path, "token", r.secrets["revoked"], 3).Code; got != http.StatusUnauthorized {
 		t.Fatalf("revoked: status = %d, want 401", got)
+	}
+}
+
+func TestMalformedBackendBasic(t *testing.T) {
+	t.Parallel()
+	r := tokenRoutes(t, seedSwitchOn)
+	dustpan.SeedInstallationList(t, r.store, "192.0.2.0/24")
+	const addr = "192.0.2.1"
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/tofu/state/acme/main", http.NoBody)
+	req.Header.Set("Authorization", "Basic !")
+	req.RemoteAddr = net.JoinHostPort(addr, "4000")
+	rec := httptest.NewRecorder()
+	r.handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized || rec.Body.String() != "unauthenticated\n" ||
+		rec.Header().Get("WWW-Authenticate") != `Basic realm="OpenDustpan"` {
+		t.Fatal("wrong response to a malformed Basic credential")
+	}
+	requireUnusedToken(t, r, rec)
+	if len(denialEntries(t, r.store, "installation", addr)) != 0 {
+		t.Fatal("unexpected IP denial for a malformed credential")
 	}
 }

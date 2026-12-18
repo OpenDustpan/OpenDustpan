@@ -133,6 +133,12 @@ type Match struct {
 	Policy Policy
 }
 
+// Defense in depth: the SQL stores join the token to its owner. Check
+// the binding here too, before using the owner's authority or token list.
+func (m Match) matchesCredential(d Digest) bool {
+	return m.Digest.Equal(d) && m.Token.PrincipalID != "" && m.Token.PrincipalID == m.Owner.ID
+}
+
 // Replacement is one rotation as a store writes it: the old token, its new
 // end time, and the new token with the digest of its secret.
 type Replacement struct {
