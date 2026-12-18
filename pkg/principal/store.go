@@ -210,12 +210,12 @@ type MemberStore interface {
 	// name as the key. It returns ErrNotFound when the principal does not
 	// exist.
 	ListGroupsOf(ctx context.Context, principalID string, q Query) ([]Group, int64, error)
-	// ListActiveGroupNamesOf returns the names of the groups in which the
+	// ListActiveGroupIDsOf returns the stable IDs of the groups in which the
 	// principal principalID has an active membership that is not removed, in
-	// groups that are not deleted, ordered by name without regard to case,
-	// each once. It returns ErrNotFound when the principal does not exist or
-	// was deleted.
-	ListActiveGroupNamesOf(ctx context.Context, principalID string) ([]string, error)
+	// groups that are not deleted, ordered by the name of the group without
+	// regard to case, each once. It returns ErrNotFound when the principal
+	// does not exist or was deleted.
+	ListActiveGroupIDsOf(ctx context.Context, principalID string) ([]string, error)
 	// IsActiveMemberOfAny reports whether the principal principalID has an
 	// active membership in at least one of the groups with these IDs. A
 	// membership counts when it is not ended and its state is

@@ -117,7 +117,7 @@ func (s *Service) askLimits(ctx context.Context, lc *limitCheck) error {
 
 	set := PolicySet{Schema: Schema{Version: accessSchema(), PathSets: nil}, Policies: policies}
 	req := Request{
-		ID: lc.call.Object.String(), Principal: lc.subject.ID, Groups: lc.subject.Groups,
+		ID: lc.call.Object.String(), Principal: lc.subject.PolicyPrincipal(), Groups: lc.subject.GroupIDs,
 		Action: string(lc.call.Action), Resource: lc.call.Object, Facts: nil, Access: &lc.facts,
 	}
 

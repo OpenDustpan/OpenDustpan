@@ -46,8 +46,14 @@ func (swSubjects) Subject(_ context.Context, p identity.Principal) (gate.Subject
 	}
 
 	s := gate.Subject{
-		ID: p.Subject, Groups: nil, Kind: gate.PrincipalPerson, Credential: gate.CredentialAccessToken,
-		AuthAt: time.Now(), BreakGlassAccount: false, Job: nil,
+		ID:                p.Subject,
+		PrincipalID:       "",
+		GroupIDs:          nil,
+		Kind:              gate.PrincipalPerson,
+		Credential:        gate.CredentialAccessToken,
+		AuthAt:            time.Now(),
+		BreakGlassAccount: false,
+		Job:               nil,
 	}
 
 	switch p.Subject {
@@ -750,7 +756,7 @@ func swChange(t *testing.T, fence namespace.Fence) gate.Change {
 	return gate.Change{
 		Point: gate.PointStateWrite, Namespace: "acme", Ref: gate.ChangeRef{Kind: gate.ChangeStateWrite, ID: ""},
 		Subject: gate.Subject{
-			ID: "alice", Groups: nil, Kind: gate.PrincipalPerson, Credential: gate.CredentialSession,
+			ID: "alice", PrincipalID: "", GroupIDs: nil, Kind: gate.PrincipalPerson, Credential: gate.CredentialSession,
 			AuthAt: time.Time{}, BreakGlassAccount: false, Job: nil,
 		},
 		Source: gate.SourceCLI, Author: "alice", Operation: gate.OperationLock,

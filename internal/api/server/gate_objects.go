@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 
 	"opendustpan.org/opendustpan/internal/api/apidesc"
 	denials "opendustpan.org/opendustpan/internal/api/refusal"
@@ -13,6 +15,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/gate/cedargo"
 	"opendustpan.org/opendustpan/pkg/identity"
+	"opendustpan.org/opendustpan/pkg/principal"
 )
 
 // The paths that hold the gates and the access limits. The scope is part of
@@ -646,27 +649,10 @@ func (h *Handler) writeAccessLimit(
 		return
 	}
 
-	// A text that LimitGroupDirections refuses is not decided here: it goes
-	// to PutAccessLimit below, whose check refuses each such text too, with
-	// the membership rule or a diagnostic.
-	if groups, groupsErr := cedargo.LimitGroupDirections(in.Policy); groupsErr == nil && len(groups) > 0 {
-		if reachErr := h.limitGroupReach(ctx, p); reachErr != nil {
-			action := identity.ActionNamespaceManageGates
-			if scope.Level() == gate.LevelInstallation {
-				action = identity.ActionInstallationManageGates
-			}
+	if groupErr := h.checkLimitGroups(r, p, obj, scope, in.Policy); groupErr != nil {
+		h.writeError(ctx, w, groupErr)
 
-			h.guard.Record(ctx, r, p, denials.Denial{
-				Action:       action,
-				Object:       obj,
-				Reason:       "access limit names a group that the author cannot manage",
-				ReasonWithin: nil,
-				Window:       0,
-			})
-			h.writeError(ctx, w, reachErr)
-
-			return
-		}
+		return
 	}
 
 	prev, err := h.expectedVersion(r, func() (int64, error) {
@@ -691,6 +677,66 @@ func (h *Handler) writeAccessLimit(
 
 	w.Header().Set("ETag", etag(stored.Version))
 	h.writeJSON(ctx, w, http.StatusOK, accessLimitOf(stored))
+}
+
+// checkLimitGroups checks the groups that the text of an access limit names:
+// the author may manage groups, and each group ID exists. The refusal of an
+// author who may not manage groups is recorded as a denial.
+func (h *Handler) checkLimitGroups(
+	r *http.Request, p identity.Principal, obj identity.Object, scope gate.Scope, policy string,
+) error {
+	ctx := r.Context()
+
+	// A text that LimitGroupDirections refuses is not decided here: it goes
+	// to PutAccessLimit, whose check refuses each such text too, with the
+	// membership rule or a diagnostic.
+	if groups, groupsErr := cedargo.LimitGroupDirections(policy); groupsErr == nil && len(groups) > 0 {
+		if reachErr := h.limitGroupReach(ctx, p); reachErr != nil {
+			action := identity.ActionNamespaceManageGates
+			if scope.Level() == gate.LevelInstallation {
+				action = identity.ActionInstallationManageGates
+			}
+
+			h.guard.Record(ctx, r, p, denials.Denial{
+				Action:       action,
+				Object:       obj,
+				Reason:       "access limit names a group that the author cannot manage",
+				ReasonWithin: nil,
+				Window:       0,
+			})
+
+			return reachErr
+		}
+	}
+
+	return h.limitGroupsExist(ctx, policy)
+}
+
+// limitGroupsExist checks that each group that the text of an access limit
+// names by ID is a group that exists. A limit names a group by its stable ID,
+// so an ID that no group has would name no one: a forbid that was meant to hold
+// for a group would hold for nobody, and the save refuses it instead. It
+// returns gate.ErrInvalid for such an ID. A text that LimitGroupDirections
+// refuses is not decided here: the save below refuses it with its own error.
+func (h *Handler) limitGroupsExist(ctx context.Context, policy string) error {
+	groups, err := cedargo.LimitGroupDirections(policy)
+	if err != nil {
+		// Not decided here: the save below refuses the text with its own error.
+		groups = nil
+	}
+
+	for _, id := range slices.Sorted(maps.Keys(groups)) {
+		_, getErr := h.principals.GetGroup(ctx, id)
+		if errors.Is(getErr, principal.ErrNotFound) {
+			return fmt.Errorf("%w: the access limit names the group %q, and no group has this ID", gate.ErrInvalid, id)
+		}
+
+		if getErr != nil {
+			return fmt.Errorf("read the group %q of the access limit: %w", id, getErr)
+		}
+	}
+
+	return nil
 }
 
 // limitGroupReach checks that p may manage the groups of the installation,

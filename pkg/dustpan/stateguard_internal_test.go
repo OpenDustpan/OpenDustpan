@@ -243,7 +243,7 @@ func (f *fakePrincipalReads) GetPrincipalBySubject(
 	return f.record, nil
 }
 
-func (f *fakePrincipalReads) ListActiveGroupNamesOf(
+func (f *fakePrincipalReads) ListActiveGroupIDsOf(
 	_ context.Context, principalID string,
 ) ([]string, error) {
 	f.calls++
@@ -497,7 +497,7 @@ func TestPrincipalSubjectsResolveTheRecordGroupsAndAuthentication(t *testing.T) 
 			})
 
 			if reads.calls != tc.wantGroupsRead {
-				t.Fatalf("ListActiveGroupNamesOf() calls = %d, want %d", reads.calls, tc.wantGroupsRead)
+				t.Fatalf("ListActiveGroupIDsOf() calls = %d, want %d", reads.calls, tc.wantGroupsRead)
 			}
 		})
 	}
@@ -513,7 +513,7 @@ func checkSubjectError(t *testing.T, err, want error, calls, wantCalls int) {
 	}
 
 	if calls != wantCalls {
-		t.Fatalf("ListActiveGroupNamesOf() calls = %d, want %d", calls, wantCalls)
+		t.Fatalf("ListActiveGroupIDsOf() calls = %d, want %d", calls, wantCalls)
 	}
 }
 
@@ -529,7 +529,7 @@ type subjectWant struct {
 func checkSubject(t *testing.T, s gate.Subject, want subjectWant) {
 	t.Helper()
 
-	if s.ID != want.id || !slices.Equal(s.Groups, want.groups) || !s.AuthAt.Equal(want.authAt) ||
+	if s.ID != want.id || !slices.Equal(s.GroupIDs, want.groups) || !s.AuthAt.Equal(want.authAt) ||
 		s.BreakGlassAccount != want.breakGlass {
 		t.Fatalf("Subject() = %+v, want ID %q, groups %v, auth at %v and break-glass %v",
 			s, want.id, want.groups, want.authAt, want.breakGlass)

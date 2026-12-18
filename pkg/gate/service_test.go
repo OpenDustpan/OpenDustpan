@@ -38,7 +38,7 @@ type subjects struct{}
 
 func (subjects) Subject(_ context.Context, p identity.Principal) (gate.Subject, error) {
 	return gate.Subject{
-		ID: p.Subject, Groups: nil, Kind: gate.PrincipalPerson, Credential: gate.CredentialSession,
+		ID: p.Subject, PrincipalID: "", GroupIDs: nil, Kind: gate.PrincipalPerson, Credential: gate.CredentialSession,
 		AuthAt: time.Time{}, BreakGlassAccount: p.Subject == "breakglass", Job: nil,
 	}, nil
 }
@@ -107,8 +107,13 @@ func jobWrite(t *testing.T, unit string, passedApply, planLock bool) gate.Change
 		Point: gate.PointStateWrite, Namespace: "acme",
 		Ref: gate.ChangeRef{Kind: gate.ChangeStateWrite, ID: ""}, Source: "",
 		Subject: gate.Subject{
-			ID: "job:42", Groups: nil, Kind: gate.PrincipalService, Credential: gate.CredentialJobToken,
-			AuthAt: time.Time{}, BreakGlassAccount: false,
+			ID:                "job:42",
+			PrincipalID:       "",
+			GroupIDs:          nil,
+			Kind:              gate.PrincipalService,
+			Credential:        gate.CredentialJobToken,
+			AuthAt:            time.Time{},
+			BreakGlassAccount: false,
 			Job: &gate.JobClaim{
 				Job: "42", Phase: "apply", PassedApply: passedApply, Units: []identity.Object{unitObject(t, "net")},
 				Ref: "", RefProtected: false, EventSource: "",

@@ -543,7 +543,7 @@ func (s *Service) askEngine(ctx context.Context, c Change, units []unitEval, gat
 	for i := range units {
 		f := units[i].facts
 		requests = append(requests, Request{
-			ID: units[i].unit.String(), Principal: c.Subject.ID, Groups: c.Subject.Groups,
+			ID: units[i].unit.String(), Principal: c.Subject.PolicyPrincipal(), Groups: c.Subject.GroupIDs,
 			Action: string(PointStateWrite), Resource: units[i].unit, Facts: &f, Access: nil,
 		})
 	}

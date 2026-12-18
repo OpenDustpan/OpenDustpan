@@ -1998,12 +1998,14 @@ FROM group_members m JOIN principals p ON p.id = m.principal_id
 WHERE m.group_id = ? AND m.removed_at_ms IS NULL AND m.state = 'active'
   AND p.break_glass = 1 AND p.kind = 'person' AND p.deleted_at_ms IS NULL;
 
--- name: ListActiveGroupNamesOfPrincipal :many
-SELECT g.name
+-- name: ListActiveGroupIDsOfPrincipal :many
+-- The IDs, not the names: a policy names a group by its stable ID. The order is
+-- the order of the names, so that a read is stable.
+SELECT g.id
 FROM group_members m JOIN principal_groups g ON g.id = m.group_id
 WHERE m.principal_id = sqlc.arg('principal_id') AND m.removed_at_ms IS NULL
   AND m.state = 'active' AND g.deleted_at_ms IS NULL
-GROUP BY g.name, g.name_key
+GROUP BY g.id, g.name_key
 ORDER BY g.name_key;
 
 -- name: ListGroupsOfPrincipal :many

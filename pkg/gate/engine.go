@@ -57,7 +57,8 @@ type PolicySet struct {
 type Request struct {
 	// ID is unique in one Evaluate call. The answer echoes it.
 	ID string
-	// Principal is the subject, with Groups as its parents.
+	// Principal is the ID of the principal entity, with Groups as the IDs of
+	// its parents. A policy names a principal and a group by these stable IDs.
 	Principal string
 	Groups    []string
 	// Action is the decision point of a gate, or the action of a call.

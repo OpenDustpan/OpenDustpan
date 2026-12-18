@@ -384,11 +384,12 @@ type principalReads interface {
 	// It returns principal.ErrNotFound when no such principal exists or it
 	// was deleted.
 	GetPrincipalBySubject(ctx context.Context, subject string) (principal.Principal, error)
-	// ListActiveGroupNamesOf returns the names of the groups in which the
+	// ListActiveGroupIDsOf returns the stable IDs of the groups in which the
 	// principal with the ID principalID has an active membership that is not
-	// removed, ordered by name without regard to case. It returns
+	// removed, ordered by the name of the group without regard to case. It
+	// returns
 	// principal.ErrNotFound when no such principal exists or it was deleted.
-	ListActiveGroupNamesOf(ctx context.Context, principalID string) ([]string, error)
+	ListActiveGroupIDsOf(ctx context.Context, principalID string) ([]string, error)
 }
 
 // principalSubjects gives the Subject of a principal from its credential and
@@ -427,8 +428,8 @@ func (s principalSubjects) Subject(ctx context.Context, p identity.Principal) (g
 		}
 
 		return gate.Subject{
-			ID: p.Subject, Groups: nil, Kind: kind, Credential: credential, AuthAt: authAt(ctx, credential),
-			BreakGlassAccount: false, Job: nil,
+			ID: p.Subject, PrincipalID: "", GroupIDs: nil, Kind: kind, Credential: credential,
+			AuthAt: authAt(ctx, credential), BreakGlassAccount: false, Job: nil,
 		}, nil
 	}
 
@@ -453,8 +454,8 @@ func (s principalSubjects) Subject(ctx context.Context, p identity.Principal) (g
 	breakGlass := record.BreakGlass && credential == gate.CredentialSession
 
 	return gate.Subject{
-		ID: p.Subject, Groups: groups, Kind: kind, Credential: credential, AuthAt: authAt(ctx, credential),
-		BreakGlassAccount: breakGlass, Job: nil,
+		ID: p.Subject, PrincipalID: record.ID, GroupIDs: groups, Kind: kind, Credential: credential,
+		AuthAt: authAt(ctx, credential), BreakGlassAccount: breakGlass, Job: nil,
 	}, nil
 }
 
@@ -526,30 +527,30 @@ func credentialKind(c identity.Credential) (gate.CredentialKind, error) {
 	}
 }
 
-// groupsOf returns the sorted names of the active groups of the principal
+// groupsOf returns the sorted stable IDs of the active groups of the principal
 // with the ID principalID, each once.
 func groupsOf(ctx context.Context, reads principalReads, principalID string) ([]string, error) {
-	groups, err := reads.ListActiveGroupNamesOf(ctx, principalID)
+	groups, err := reads.ListActiveGroupIDsOf(ctx, principalID)
 	if err != nil {
 		return nil, fmt.Errorf("active groups of principal %q: %w", principalID, err)
 	}
 
 	seen := make(map[string]struct{}, len(groups))
-	var names []string
+	var ids []string
 
-	for _, name := range groups {
-		if _, ok := seen[name]; ok {
+	for _, id := range groups {
+		if _, ok := seen[id]; ok {
 			continue
 		}
 
-		seen[name] = struct{}{}
+		seen[id] = struct{}{}
 
-		names = append(names, name)
+		ids = append(ids, id)
 	}
 
-	slices.Sort(names)
+	slices.Sort(ids)
 
-	return names, nil
+	return ids, nil
 }
 
 // authAt returns the time of the last authentication of a session, or the zero

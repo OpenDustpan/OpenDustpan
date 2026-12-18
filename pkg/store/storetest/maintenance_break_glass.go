@@ -386,7 +386,7 @@ func testRestoreKeepsAccessOfKeptBreakGlassAtTempAdminExpiry(t *testing.T, s Rev
 	revTokenActive(t, s, "tok-prn-bg-b")
 
 	revWantActiveGroups(t, s, "prn-bg-a", nil)
-	revWantActiveGroups(t, s, "prn-bg-b", []string{"Bg"})
+	revWantActiveGroups(t, s, "prn-bg-b", []string{"grp-bg"})
 }
 
 // revMustGroupWithMembers creates a local group with the ID id and the name
@@ -426,7 +426,7 @@ func revMustGroupWithMembers(t *testing.T, s RevocationStore, id string, princip
 func revWantActiveGroups(t *testing.T, s RevocationStore, id string, want []string) {
 	t.Helper()
 
-	got, err := s.ListActiveGroupNamesOf(t.Context(), id)
+	got, err := s.ListActiveGroupIDsOf(t.Context(), id)
 	if err != nil {
 		t.Fatalf("active groups of %q: %v", id, err)
 	}

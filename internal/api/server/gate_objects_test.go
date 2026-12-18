@@ -21,7 +21,9 @@ import (
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/inventory"
 	"opendustpan.org/opendustpan/pkg/namespace"
+	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/stack"
+	"opendustpan.org/opendustpan/pkg/store/storetest"
 	"opendustpan.org/opendustpan/pkg/workspace"
 )
 
@@ -636,7 +638,7 @@ func TestGateRoutesAnswerCodes(t *testing.T) {
 			nil,
 			http.MethodPut,
 			"/access-limits/x",
-			`{"policy":"forbid (principal in OpenDustpan::Group::\"ops\", action, resource);"}`,
+			`{"policy":"forbid (principal in OpenDustpan::Group::\"grp-ops\", action, resource);"}`,
 			"",
 			http.StatusForbidden,
 			"gate.limit-group-reach",
@@ -843,11 +845,11 @@ func TestAccessLimitNamesOnlyManagedGroups(t *testing.T) {
 
 	const reason = "access limit names a group that the author cannot manage"
 
-	groupInPrincipal := `{"policy":"forbid (principal in OpenDustpan::Group::\"ops\", action, resource);"}`
+	groupInPrincipal := `{"policy":"forbid (principal in OpenDustpan::Group::\"grp-ops\", action, resource);"}`
 	groupInWhen := `{"policy":"forbid (principal, action, resource) when { principal in ` +
-		`OpenDustpan::Group::\"ops\" };"}`
+		`OpenDustpan::Group::\"grp-ops\" };"}`
 	groupInUnless := `{"policy":"forbid (principal, action, resource) unless { principal in ` +
-		`OpenDustpan::Group::\"ops\" };"}`
+		`OpenDustpan::Group::\"grp-ops\" };"}`
 
 	tests := []accessLimitGroupCase{
 		{"group in the principal scope", adminGates(), groupInPrincipal, http.StatusForbidden, false, true},
@@ -876,6 +878,36 @@ func TestAccessLimitNamesOnlyManagedGroups(t *testing.T) {
 	}
 }
 
+// TestAccessLimitNamesGroupsByExistingID proves that the save refuses a limit
+// that names a group that has no such ID. The name of a group is a label: a
+// limit that names the group "ops", and a limit that names an ID that no group
+// has, would name no one, so the forbid would hold for nobody.
+func TestAccessLimitNamesGroupsByExistingID(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct{ name, group string }{
+		{"the name of a group", "ops"},
+		{"an ID that no group has", "grp-missing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			_, h := newGateHandler(t, groupManagerGates())
+			item := gateBase + "acme/access-limits/limit"
+			policy := `{"policy":"forbid (principal in OpenDustpan::Group::\"` + tc.group + `\", action, resource);"}`
+
+			rec := saveAccessLimit(t, h, item, policy, noBootstrapAdmin)
+			wantStatus(t, rec, http.StatusUnprocessableEntity)
+
+			if !strings.Contains(rec.Body.String(), `"errorCode":"gate.invalid"`) {
+				t.Errorf("body = %s, want the code gate.invalid", rec.Body.String())
+			}
+
+			wantStatus(t, serveGate(t, h, gateCall{http.MethodGet, item, "", ""}), http.StatusNotFound)
+		})
+	}
+}
+
 // runAccessLimitGroupCase sends one save of an access limit and checks its
 // answer, its audit entry and the stored limit.
 func runAccessLimitGroupCase(t *testing.T, tt accessLimitGroupCase, reason string) {
@@ -883,6 +915,18 @@ func runAccessLimitGroupCase(t *testing.T, tt accessLimitGroupCase, reason strin
 
 	st, h := newGateHandler(t, tt.authz)
 	item := gateBase + "acme/access-limits/limit"
+
+	// A limit names a group by its stable ID, and the save refuses an ID that
+	// no group has.
+	at := time.UnixMilli(1_700_000_000_000).UTC()
+	group := principal.Group{
+		CreatedAt: at, UpdatedAt: at, ID: "grp-ops", Name: "limit-team", Description: "", Source: principal.SourceLocal,
+		MemberCount: 0, ClosedToIdentityProvider: false,
+	}
+
+	if err := st.CreateGroup(t.Context(), group, storetest.ServerChange(at, principal.Ref(group.ID))); err != nil {
+		t.Fatalf("create the group: %v", err)
+	}
 
 	p := noBootstrapAdmin
 	if c, ok := tt.authz.(caseCaller); ok {
