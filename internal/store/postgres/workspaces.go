@@ -821,6 +821,17 @@ func (s *Store) FinalizeStateVersionExpecting(
 	return newStateCommit(s, fence).FinalizeStateVersionExpecting(ctx, sv, expect)
 }
 
+// FinalizeRestore implements workspace.StateStore. It runs the checks of
+// FinalizeStateVersionExpecting when expect is set, else those of
+// FinalizeStateVersion, and appends the audit entry e of the restore in the
+// same transaction.
+func (s *Store) FinalizeRestore(
+	ctx context.Context, sv workspace.StateVersion, fence namespace.Fence,
+	expect *workspace.StateVersionID, e audit.Entry,
+) error {
+	return newStateCommit(s, fence).finalizeRestore(ctx, sv, expect, e)
+}
+
 // FinalizeStateVersionForClaim implements workspace.StateStore. It runs the
 // checks of FinalizeStateVersionExpecting and also checks, in the same
 // transaction and under the workspace row lock, that the claim of the merge is

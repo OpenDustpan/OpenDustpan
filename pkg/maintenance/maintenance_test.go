@@ -256,6 +256,12 @@ func (*fakeUpdates) StartUpdate(
 	return u, nil
 }
 
+func (f *fakeUpdates) SaveUpdateWithEntry(
+	ctx context.Context, u stack.Update, fence namespace.Fence, _ audit.Entry,
+) error {
+	return f.SaveUpdate(ctx, u, fence)
+}
+
 func (f *fakeUpdates) SaveUpdate(_ context.Context, u stack.Update, _ namespace.Fence) error {
 	stored, ok := f.updates[u.ID]
 	if !ok {
@@ -496,6 +502,12 @@ func (fakeStates) FinalizeStateVersion(context.Context, workspace.StateVersion, 
 
 func (fakeStates) FinalizeStateVersionExpecting(
 	context.Context, workspace.StateVersion, namespace.Fence, workspace.StateVersionID,
+) error {
+	return nil
+}
+
+func (fakeStates) FinalizeRestore(
+	context.Context, workspace.StateVersion, namespace.Fence, *workspace.StateVersionID, audit.Entry,
 ) error {
 	return nil
 }
