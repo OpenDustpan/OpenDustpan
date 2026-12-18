@@ -55,21 +55,21 @@ func TestRegistryProviderFlagPersistence(t *testing.T) {
 func TestRegistryRawFileFlags(t *testing.T) {
 	t.Parallel()
 	s := open(t)
-	registrytest.RunRawFileFlags(t, newRegistryHarness(t, s), registrytest.RawFlags{
-		Flag: func(ctx context.Context, addr registry.Address, version, digest string) (int64, error) {
+	registrytest.RunRawFileFlags(t, newRegistryHarness(t, s),
+		func(ctx context.Context, addr registry.Address, version, digest string) (int64, error) {
 			return sqlite.FlagRegistryFileSQL(ctx, s, addr, version, digest)
 		},
-		Text: func(ctx context.Context, addr registry.Address, version string) (string, error) {
+		func(ctx context.Context, addr registry.Address, version string) (string, error) {
 			return sqlite.RegistryFileFlagsText(ctx, s, addr, version)
 		},
-		Set: func(ctx context.Context, text string) error {
+		func(ctx context.Context, text string) error {
 			_, err := sqlite.DB(s).ExecContext(ctx, `UPDATE registry_releases SET corrupt_files = ?`, text)
 			if err != nil {
 				return fmt.Errorf("set the file flags: %w", err)
 			}
 			return nil
 		},
-	})
+	)
 }
 
 func TestRegistryConformance(t *testing.T) {

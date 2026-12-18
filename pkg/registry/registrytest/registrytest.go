@@ -1385,9 +1385,9 @@ func testPublishUnknownKey(t *testing.T, h Harness) {
 	expectNoReleases(t, h, r.Address)
 }
 
-// RawFlags runs the file flag queries of an SQL adapter with no check in
+// rawFlags runs the file flag queries of an SQL adapter with no check in
 // front of them, so that the suite can send a digest that the store refuses.
-type RawFlags struct {
+type rawFlags struct {
 	// Flag runs the flag update for the digest and returns the count of
 	// changed rows.
 	Flag func(ctx context.Context, addr registry.Address, version, digest string) (int64, error)
@@ -1403,8 +1403,20 @@ type RawFlags struct {
 // digest as one literal key: a dot, a quote or a path in a digest selects no
 // other member and adds no other key. A read through the store must then fail
 // closed, because a stored key that is not a SHA-256 is not valid.
-func RunRawFileFlags(t *testing.T, h Harness, raw RawFlags) {
+//
+// flagSQL runs the flag update for the digest and returns the count of changed
+// rows. readText reads the stored text of the file flags of the release.
+// setText writes a text as the file flags of every release, with no check in
+// front of the schema.
+func RunRawFileFlags(
+	t *testing.T,
+	h Harness,
+	flagSQL func(ctx context.Context, addr registry.Address, version, digest string) (int64, error),
+	readText func(ctx context.Context, addr registry.Address, version string) (string, error),
+	setText func(ctx context.Context, text string) error,
+) {
 	t.Helper()
+	raw := rawFlags{Flag: flagSQL, Text: readText, Set: setText}
 	ctx := t.Context()
 	f := homed(t, h, acme)
 	rel := provider("payments", v100)
@@ -1453,7 +1465,7 @@ func RunRawFileFlags(t *testing.T, h Harness, raw RawFlags) {
 
 // checkFlagsSchema checks that the schema refuses stored file flags that are
 // not a JSON object or that are over registry.MaxFileFlagsBytes.
-func checkFlagsSchema(t *testing.T, raw RawFlags) {
+func checkFlagsSchema(t *testing.T, raw rawFlags) {
 	t.Helper()
 	ctx := t.Context()
 	big := `{"` + strings.Repeat("a", registry.MaxFileFlagsBytes) + `":1}`

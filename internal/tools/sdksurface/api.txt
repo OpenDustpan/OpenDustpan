@@ -4859,7 +4859,7 @@ func pkg/registry.ValidateSHA256(sum string) error
 func pkg/registry.ValidateVersion(v string) error
 func pkg/registry/registrytest.RunKeyStore(t *testing.T, newHarness pkg/registry/registrytest.KeyFactory)
 func pkg/registry/registrytest.RunProviderFlagPersistence(t *testing.T, open func(*testing.T) (pkg/registry/registrytest.Harness, pkg/registry.Store))
-func pkg/registry/registrytest.RunRawFileFlags(t *testing.T, h pkg/registry/registrytest.Harness, raw pkg/registry/registrytest.RawFlags)
+func pkg/registry/registrytest.RunRawFileFlags(t *testing.T, h pkg/registry/registrytest.Harness, flagSQL func(ctx context.Context, addr pkg/registry.Address, version string, digest string) (int64, error), readText func(ctx context.Context, addr pkg/registry.Address, version string) (string, error), setText func(ctx context.Context, text string) error)
 func pkg/registry/registrytest.RunStore(t *testing.T, newHarness pkg/registry/registrytest.StoreFactory)
 func pkg/registry/registrytest.RunVerifier(t *testing.T, newHarness pkg/registry/registrytest.VerifierFactory)
 func pkg/reviewrequest.IsPlanAddress(s string) bool
@@ -6817,7 +6817,6 @@ type pkg/registry/pgpverify.Verifier struct{Now func() time.Time}
 type pkg/registry/registrytest.Harness struct{Store pkg/registry.Store; Keys pkg/registry.KeyStore; Namespace func(t *testing.T, name pkg/namespace.Name) pkg/namespace.Fence; Entries func(t *testing.T, name pkg/namespace.Name) []pkg/audit.Entry}
 type pkg/registry/registrytest.KeyFactory func(t *testing.T) pkg/registry/registrytest.KeyHarness
 type pkg/registry/registrytest.KeyHarness struct{Store pkg/registry.KeyStore; Namespace func(t *testing.T, name pkg/namespace.Name) pkg/namespace.Fence; Entries func(t *testing.T, name pkg/namespace.Name) []pkg/audit.Entry}
-type pkg/registry/registrytest.RawFlags struct{Flag func(ctx context.Context, addr pkg/registry.Address, version string, digest string) (int64, error); Text func(ctx context.Context, addr pkg/registry.Address, version string) (string, error); Set func(ctx context.Context, text string) error}
 type pkg/registry/registrytest.StoreFactory func(t *testing.T) pkg/registry/registrytest.Harness
 type pkg/registry/registrytest.VerifierFactory func(t *testing.T) pkg/registry/registrytest.VerifierHarness
 type pkg/registry/registrytest.VerifierHarness struct{Verifier pkg/registry.SignatureVerifier; Key pkg/registry.TrustedKey; Sums []byte; Signature []byte; OtherKey pkg/registry.TrustedKey}
