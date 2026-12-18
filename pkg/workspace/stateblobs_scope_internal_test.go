@@ -12,6 +12,8 @@ import (
 	"opendustpan.org/opendustpan/internal/scopeaudit"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/blob"
+	"opendustpan.org/opendustpan/pkg/housekeepingtest"
+	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/namespace"
 )
 
@@ -92,6 +94,7 @@ func newScopeService(t *testing.T) *scopeServices {
 	svc.blobs = &stateBlobs{store: store, refusals: rec}
 	svc.states = states
 	svc.now = func() time.Time { return at }
+	svc.blobSweep = allowedBlobSweep(t)
 
 	var ws Workspace
 
@@ -325,5 +328,25 @@ func TestStateBlobCallsReadNoNamespace(t *testing.T) {
 
 	if n := nsStore.reads.Load() - before; n != 0 {
 		t.Errorf("DeletePurgedBlobs read the namespace %d times, want 0", n)
+	}
+}
+
+// allowedBlobSweep returns the access of a blob sweep that holds its grant, for
+// a test that does not test the grants of the sweep.
+func allowedBlobSweep(t *testing.T) SweepAccess {
+	t.Helper()
+
+	// The package principal imports this package, so the test names the
+	// principal of the purpose blob-sweep by hand.
+	p := identity.Principal{
+		Subject: "housekeeping:blob-sweep", DisplayName: "housekeeping:blob-sweep", Admin: false,
+		TokenID: "", TokenExpiresAt: time.Time{}, TemporaryAdministrator: false,
+		TemporaryExpiresAt: time.Time{}, Kind: identity.KindService, Credential: "", JobID: "",
+	}
+
+	return SweepAccess{
+		Principal:  p,
+		Authorizer: housekeepingtest.Allowing(p.Subject, identity.ActionServerSweepBlobs),
+		Audit:      housekeepingtest.NewAuditLog(),
 	}
 }

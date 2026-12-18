@@ -9,6 +9,7 @@ import (
 	"hash"
 	"io"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -346,11 +347,12 @@ type Config struct {
 	// ManualLocks refuses a lock request on a workspace that a manual lock
 	// covers. Nil turns the check off.
 	ManualLocks ManualLocks
-	// BlobSweep names the principal that the sweep of unreferenced state blobs
-	// acts as, the authorizer that checks it, and the audit log that records
-	// its denials. It is required: a service with no principal, no authorizer
-	// or no audit log is a construction error, and the sweep has no default
-	// principal.
+	// BlobSweep names the principal that the sweep of state blobs acts as,
+	// the authorizer that checks it, and the audit log that records its
+	// denials. The sweep deletes the content of expired pending versions and
+	// the unreferenced blobs. It is required: a service with no principal, no
+	// authorizer or no audit log is a construction error, and the sweep has no
+	// default principal.
 	BlobSweep SweepAccess
 }
 
@@ -2537,6 +2539,11 @@ func (s *Service) sweepExpired(ctx context.Context, w Workspace) error {
 	}
 
 	cleanupErr := s.deleteExpiredBlobs(ctx, w, expired)
+	if errors.Is(cleanupErr, errBlobSweepRefused) {
+		// The authorizer refused the sweep and the denial is recorded. The
+		// unreferenced pass would ask again and record a second denial.
+		return fmt.Errorf("sweep expired state of %s: %w", w.Ref, cleanupErr)
+	}
 
 	// A blob delete above may have failed, or the process may have crashed
 	// between an earlier row delete and its blob delete: the unreferenced
@@ -2595,7 +2602,22 @@ func (s *Service) expirePending(ctx context.Context, w Workspace) ([]StateVersio
 // deleteExpiredBlobs deletes the attempted content of the expired versions.
 // A blob that is already gone counts as done, with no error, so two sweeps
 // that overlap on one blob do not fail.
+//
+// The delete acts as the principal of Config.BlobSweep. Before it deletes a
+// blob, it asks the authorizer for identity.ActionServerSweepBlobs on the
+// installation, as the unreferenced pass does. A denied delete keeps each blob
+// and writes an audit entry with the outcome denied. The rows of the expired
+// versions are gone already, so the unreferenced pass deletes the kept blobs
+// after the grant comes back.
 func (s *Service) deleteExpiredBlobs(ctx context.Context, w Workspace, expired []StateVersion) error {
+	if !slices.ContainsFunc(expired, func(v StateVersion) bool { return v.Content != "" }) {
+		return nil
+	}
+
+	if err := s.authorizeBlobSweep(ctx); err != nil {
+		return err
+	}
+
 	var cleanupErr error
 
 	for i := range expired {
