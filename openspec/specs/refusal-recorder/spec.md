@@ -7,7 +7,7 @@ Define how the refusal recorder writes the audit entry of a refused request when
 
 ### Requirement: append-backoff
 
-When the audit store fails three appends in a row, the refusal recorder SHALL pause all its appends for one second, and SHALL double the pause after each failed probe up to 15 seconds. A paused refusal SHALL stay in the count of the limiter, and the recorder SHALL write one log line for each pause. The answer to the caller SHALL stay a refusal.
+When the audit store fails three appends in a row, the refusal recorder SHALL pause all its appends for one second, and SHALL double the pause after each failed probe up to 15 seconds. A paused refusal SHALL stay in the count of the limiter, and the recorder SHALL write one log line for each pause. One probe SHALL run at a time, and an append that started before a pause and fails during it SHALL NOT lengthen the pause. A count that the recorder cannot write SHALL go back to the shared limiter. The answer to the caller SHALL stay a refusal.
 
 #### Scenario: A store that is down
 - **WHEN** the audit store fails and many requests are refused
@@ -20,3 +20,11 @@ When the audit store fails three appends in a row, the refusal recorder SHALL pa
 #### Scenario: A window ends in a pause
 - **WHEN** the window of a key ends while the appends are paused
 - **THEN** the count of that window is written when an append works
+
+#### Scenario: Concurrent failures
+- **WHEN** several appends are in the store when the pause starts, and they all fail
+- **THEN** the log holds one line about the pause, and the probe comes after one second
+
+#### Scenario: The server stops during a pause
+- **WHEN** the server stops while the counts of ended windows wait for an append
+- **THEN** the flush at shutdown writes those counts

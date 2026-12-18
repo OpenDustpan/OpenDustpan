@@ -359,6 +359,7 @@ The server starts no background task for the limit, so the count of a quiet key 
 
 When the audit store fails three appends in a row, the server pauses the appends of denial entries for 1 second.
 Each failed probe at the end of a pause doubles the pause, up to 15 seconds.
+One probe runs at a time: while it waits for the store, no other append starts.
 The server writes one log line for each pause: `audit appends of refused requests paused`.
 The answer to the caller stays a refusal, and the server still counts each denial.
 When an append works again, the next entry carries the count of the denials that wrote no entry.

@@ -68,6 +68,7 @@ type backoffRig struct {
 	clock    *backoffClock
 	log      *bytes.Buffer
 	failures int
+	limiter  *denylimit.Limiter
 }
 
 func newBackoffRig(t *testing.T, window time.Duration) *backoffRig {
@@ -77,7 +78,7 @@ func newBackoffRig(t *testing.T, window time.Duration) *backoffRig {
 		t:     t,
 		store: &countingStore{fakeStore: newFakeStore(errDiskFull), appends: 0},
 		clock: &backoffClock{mu: sync.Mutex{}, at: time.Date(2031, time.March, 4, 5, 6, 7, 0, time.UTC)},
-		log:   new(bytes.Buffer), rec: nil, failures: 0,
+		log:   new(bytes.Buffer), rec: nil, failures: 0, limiter: nil,
 	}
 
 	lim := denylimit.New(denylimit.Config{
@@ -90,6 +91,7 @@ func newBackoffRig(t *testing.T, window time.Duration) *backoffRig {
 		t.Fatalf("New: %v", err)
 	}
 
+	rig.limiter = lim
 	rig.rec = rec.WithLimiter(lim).WithClock(rig.clock.now)
 
 	return rig
@@ -381,5 +383,224 @@ func TestOneProbeAtTheEndOfAPause(t *testing.T) {
 
 	if err := <-done; err == nil {
 		t.Fatal("a failed probe turned a refusal into a success")
+	}
+}
+
+// TestHeldCountsReachTheShutdownFlush proves that the count that a paused
+// recorder could not write goes back to the shared limiter: the flush at
+// shutdown, which uses another recorder over the same limiter, writes it.
+func TestHeldCountsReachTheShutdownFlush(t *testing.T) {
+	t.Parallel()
+
+	const window = 500 * time.Millisecond
+
+	rig := newBackoffRig(t, window)
+	rig.store.failWith = nil
+
+	// Two refusals of one key: one entry and one count that no entry carries.
+	rig.refuse("a@example.com")
+	rig.refuse("a@example.com")
+
+	rig.store.failWith = errDiskFull
+	rig.trip()
+
+	// The window of the key ends during the pause. The flush of this refusal
+	// cannot write the count.
+	rig.clock.advance(window + time.Millisecond)
+	rig.refuse("later")
+
+	// The paused recorder gets no further refusal. The shutdown flush uses a
+	// fresh recorder over the same limiter and a store that works.
+	flushStore := newFakeStore(nil)
+
+	flusher, err := refusal.New(nil, flushStore, fakeNamespaces{}, slog.New(slog.DiscardHandler), nil)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	flusher.WithLimiter(rig.limiter).Flush(t.Context())
+
+	for i := range flushStore.entries {
+		e := &flushStore.entries[i]
+		if e.Subject == "a@example.com" && strings.Contains(e.Reason, "1 further refusals in the last window") {
+			return
+		}
+	}
+
+	t.Fatalf("the shutdown flush lost the count of the paused recorder; entries: %d", len(flushStore.entries))
+}
+
+// raceStore fails each append. The appends that the test names wait in the
+// store until the test releases them; the others fail at once.
+type raceStore struct {
+	*fakeStore
+
+	mu      sync.Mutex
+	appends int
+	hold    map[int]bool
+	started chan struct{}
+	release chan struct{}
+}
+
+func newRaceStore(hold ...int) *raceStore {
+	s := &raceStore{
+		fakeStore: newFakeStore(errDiskFull), mu: sync.Mutex{}, appends: 0, hold: make(map[int]bool),
+		started: make(chan struct{}, 64), release: make(chan struct{}),
+	}
+
+	for _, n := range hold {
+		s.hold[n] = true
+	}
+
+	return s
+}
+
+func (s *raceStore) Append(context.Context, namespace.Fence, audit.Entry) (audit.Entry, error) {
+	s.mu.Lock()
+	s.appends++
+	wait := s.hold[s.appends]
+	s.mu.Unlock()
+
+	if wait {
+		s.started <- struct{}{}
+		<-s.release
+	}
+
+	return audit.Entry{}, errDiskFull
+}
+
+func (s *raceStore) count() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.appends
+}
+
+// lockedBuffer is a log buffer that concurrent writers can share.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	b.buf.Write(p)
+
+	return len(p), nil
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return b.buf.String()
+}
+
+// TestConcurrentFailuresStartOnePause proves that appends that are in the store
+// when a pause starts, and fail after it, neither lengthen the pause nor write
+// more lines: a pause writes one line, and its probe comes after basePause.
+func TestConcurrentFailuresStartOnePause(t *testing.T) {
+	t.Parallel()
+
+	const inFlight = 8
+
+	held := make([]int, inFlight)
+	for i := range held {
+		held[i] = i + 1
+	}
+
+	store := newRaceStore(held...)
+	clock := &backoffClock{mu: sync.Mutex{}, at: time.Date(2031, time.March, 4, 5, 6, 7, 0, time.UTC)}
+	log := new(lockedBuffer)
+
+	rec, err := refusal.New(fakeAuthorizer{err: identity.ErrDenied}, store, fakeNamespaces{},
+		slog.New(slog.NewTextHandler(log, nil)), nil)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	rec = rec.WithClock(clock.now)
+
+	var wg sync.WaitGroup
+
+	for i := range inFlight {
+		wg.Go(func() {
+			deny(t, rec, request(t, "/api/x"), person("c-"+strconv.Itoa(i)), identity.NamespaceObject("team"))
+		})
+	}
+
+	for range inFlight {
+		<-store.started
+	}
+
+	close(store.release)
+	wg.Wait()
+
+	if n := strings.Count(log.String(), "paused"); n != 1 {
+		t.Fatalf("%d pause lines for %d concurrent failures, want 1:\n%s", n, inFlight, log.String())
+	}
+
+	// The failures before the pause write their own lines; the failures after
+	// it write none.
+	if n := strings.Count(strings.TrimSpace(log.String()), "\n") + 1; n != pauseAfter {
+		t.Fatalf("%d lines for %d concurrent failures, want %d:\n%s", n, inFlight, pauseAfter, log.String())
+	}
+
+	// The pause is basePause, not a pause that each late failure doubled.
+	clock.advance(basePause)
+
+	before := store.count()
+	deny(t, rec, request(t, "/api/x"), person("probe"), identity.NamespaceObject("team"))
+
+	if got := store.count(); got != before+1 {
+		t.Fatalf("appends = %d after a pause of %v, want %d: the pause grew past basePause", got, basePause, before+1)
+	}
+}
+
+// TestStuckProbeKeepsOthersOut proves that while the probe is in a store that
+// does not answer, no other append starts, also after the pause ends.
+func TestStuckProbeKeepsOthersOut(t *testing.T) {
+	t.Parallel()
+
+	store := newRaceStore(pauseAfter + 1)
+	clock := &backoffClock{mu: sync.Mutex{}, at: time.Date(2031, time.March, 4, 5, 6, 7, 0, time.UTC)}
+
+	rec, err := refusal.New(fakeAuthorizer{err: identity.ErrDenied}, store, fakeNamespaces{},
+		slog.New(slog.DiscardHandler), nil)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	rec = rec.WithClock(clock.now)
+
+	for i := range pauseAfter {
+		deny(t, rec, request(t, "/api/x"), person("trip-"+strconv.Itoa(i)), identity.NamespaceObject("team"))
+	}
+
+	clock.advance(basePause)
+
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+
+		deny(t, rec, request(t, "/api/x"), person("probe"), identity.NamespaceObject("team"))
+	}()
+
+	<-store.started
+
+	// The probe waits in the store for longer than any pause.
+	clock.advance(2 * maxPause)
+	deny(t, rec, request(t, "/api/x"), person("second"), identity.NamespaceObject("team"))
+
+	got := store.count()
+
+	close(store.release)
+	<-done
+
+	if got != pauseAfter+1 {
+		t.Fatalf("appends = %d while the probe was in the store, want %d", got, pauseAfter+1)
 	}
 }

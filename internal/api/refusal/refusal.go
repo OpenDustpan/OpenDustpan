@@ -427,7 +427,7 @@ func clientNetwork(addr string) string {
 // context that has a short timeout. Flush returns after the writes ended or
 // ctx is done.
 func (r *Recorder) Flush(ctx context.Context) {
-	r.writeAll(ctx, r.pause.take(r.limiter.Drain()))
+	r.writeAll(ctx, r.limiter.Drain())
 }
 
 // limiterKey returns the key of the limiter for one refusal.
@@ -451,9 +451,6 @@ func (r *Recorder) limiterKey(
 // timeout of its own. It does not use the deadline of ctx, so the entry of
 // the refusal and the flush entries each get the full writeTimeout.
 func (r *Recorder) flushAfter(ctx context.Context, pending []denylimit.Pending) {
-	// The counts that an earlier pause held go out first, also when this
-	// refusal has no count of its own.
-	pending = r.pause.take(pending)
 	if len(pending) == 0 {
 		return
 	}
@@ -465,13 +462,15 @@ func (r *Recorder) flushAfter(ctx context.Context, pending []denylimit.Pending) 
 }
 
 // writeAll appends the entry of each count. It stops at the first count that it cannot write, because ctx is
-// done, a pause is on, or the append failed, and holds that count and the rest
-// until an append works. The flush has no decision of the limiter to give
-// back, so no count is lost.
+// done, a pause is on, or the append failed, and gives that count and the rest
+// back to the limiter, which returns them in a later flush. The limiter is
+// shared by the recorders of all adapters, so a count of a paused recorder is
+// not lost when that recorder gets no further refusal, and the flush at
+// shutdown still writes it.
 func (r *Recorder) writeAll(ctx context.Context, pending []denylimit.Pending) {
 	for i := range pending {
 		if ctx.Err() != nil || !r.write(ctx, flushEntry(pending[i])) {
-			r.pause.hold(pending[i:])
+			r.limiter.Hold(pending[i:])
 
 			return
 		}
@@ -555,12 +554,13 @@ func (r *Recorder) write(ctx context.Context, entry audit.Entry) bool {
 func (r *Recorder) guarded(ctx context.Context, do func() error) bool {
 	// A store that kept failing gets no append during a pause. The caller
 	// treats the refusal as a failed append, so the limiter keeps its count.
-	if !r.pause.allow(r.now()) {
+	admit := r.pause.allow(r.now())
+	if admit == admitNone {
 		return false
 	}
 
 	if err := do(); err != nil {
-		r.fail(ctx, err)
+		r.fail(ctx, err, admit == admitProbe)
 
 		return false
 	}
@@ -572,23 +572,28 @@ func (r *Recorder) guarded(ctx context.Context, do func() error) bool {
 
 // fail counts an append that failed, and starts or lengthens a pause after
 // failuresBeforePause failures in a row. A failure that starts a pause writes
-// the line of the pause in place of its own line, so a pause writes one line.
-func (r *Recorder) fail(ctx context.Context, err error) {
-	if pause, failures := r.pause.failed(r.now()); pause > 0 {
+// the line of the pause in place of its own line, and a failure during a pause
+// or during its probe writes no line, so a pause writes one line. probe is true
+// for the probe of the end of a pause.
+func (r *Recorder) fail(ctx context.Context, err error, probe bool) {
+	pause, failures, line := r.pause.failed(r.now(), probe)
+
+	// A failure during a pause writes no line: the line of the pause is
+	// written. Any other answer writes the line of the failure.
+	if line == logPause {
 		r.logPause(ctx, pause, failures)
-	} else {
-		faultlog.LogFault(
-			ctx,
-			r.logger,
-			"audit append failed for a refused request",
-			faultlog.Cause(err),
-			"refusal.audit",
-		)
+	} else if line != logNone {
+		r.logFault(ctx, err)
 	}
 
 	if r.onFailure != nil {
 		r.onFailure()
 	}
+}
+
+// logFault writes the line of one failed append.
+func (r *Recorder) logFault(ctx context.Context, err error) {
+	faultlog.LogFault(ctx, r.logger, "audit append failed for a refused request", faultlog.Cause(err), "refusal.audit")
 }
 
 // append writes entry in its namespace, or in the installation scope. A
