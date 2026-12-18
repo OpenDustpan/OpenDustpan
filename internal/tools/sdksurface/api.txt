@@ -4165,7 +4165,6 @@ func pkg/dustpan.WithGitHostRootCAs(pool *crypto/x509.CertPool) pkg/dustpan.Opti
 func pkg/dustpan.WithGitHostStore(st pkg/forge.Store) pkg/dustpan.Option
 func pkg/dustpan.WithIPAllowlistStore(s pkg/ipallow.Store) pkg/dustpan.Option
 func pkg/dustpan.WithIPAllowlists(on bool) pkg/dustpan.Option
-func pkg/dustpan.WithIPAllowlistsIncludeBootstrap(on bool) pkg/dustpan.Option
 func pkg/dustpan.WithIdempotencyStore(st pkg/idempotency.Store) pkg/dustpan.Option
 func pkg/dustpan.WithInstallation(r pkg/namespace.InstallationName) pkg/dustpan.Option
 func pkg/dustpan.WithInstallationKind(kind pkg/installation.Kind) pkg/dustpan.Option
@@ -4446,7 +4445,7 @@ func pkg/inventory.ValidStateList() string
 func pkg/inventory/inventorytest.RunHistory(t *testing.T, newFixture func(t *testing.T) pkg/inventory/inventorytest.Fixture)
 func pkg/ipallow.DecodeList(s string) (pkg/ipallow.List, error)
 func pkg/ipallow.LockEntry(on bool, name pkg/namespace.Name) pkg/audit.Conditional
-func pkg/ipallow.NewGate(next pkg/identity.Authorizer, rules pkg/ipallow.Rules, enabled func(context.Context) (bool, error), includeBootstrap bool, onSwitchError func(context.Context, error)) (pkg/ipallow.Gate, error)
+func pkg/ipallow.NewGate(next pkg/identity.Authorizer, rules pkg/ipallow.Rules, enabled func(context.Context) (bool, error), onSwitchError func(context.Context, error)) (pkg/ipallow.Gate, error)
 func pkg/ipallow.NewService(cfg pkg/ipallow.Config) (*pkg/ipallow.Service, error)
 func pkg/ipallow.ParseList(items []string) (pkg/ipallow.List, error)
 func pkg/ipallow.RecordLock(ctx context.Context, store pkg/audit.ConditionalAppender, fence pkg/namespace.Fence, on bool) error
