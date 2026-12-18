@@ -15,3 +15,20 @@ func (s *Store) ExecForTest(ctx context.Context, query string, args ...any) erro
 
 	return nil
 }
+
+// HoldForTest begins a transaction, runs query in it and returns the
+// function that commits it. The row locks of query stay held until then.
+func (s *Store) HoldForTest(ctx context.Context, query string) (func() error, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin for test: %w", err)
+	}
+
+	if _, err := tx.Exec(ctx, query); err != nil {
+		_ = tx.Rollback(ctx)
+
+		return nil, fmt.Errorf("hold for test: %w", err)
+	}
+
+	return func() error { return tx.Commit(ctx) }, nil
+}

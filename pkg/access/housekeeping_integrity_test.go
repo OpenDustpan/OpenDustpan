@@ -169,3 +169,50 @@ func checkHousekeepingDenial(t *testing.T, got audit.Entry, ns namespace.Namespa
 		t.Fatal("wrong denial")
 	}
 }
+
+func TestCreateNamespaceHousekeepingRefusalAppendFails(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "dustpan.db")
+	ctx := t.Context()
+	ns := housekeepingNamespace("gamma")
+	ns.CreatedAt = time.Date(2100, time.January, 1, 0, 0, 0, 0, time.UTC)
+	now := func() time.Time { return ns.CreatedAt }
+	f := newFixtureAt(t, collections{}, nil, path, now)
+	creator := f.person(t, "account")
+	const id = "prn-housekeeping-saved-view-cleanup"
+	changeSeed(t, path, id, "direct")
+	svc, err := access.NewService(access.ServiceConfig{
+		Store: failingAppendStore{Store: f.store}, Directory: f.store, Namespaces: f.store, Authorizer: f.authz,
+		Reach: access.ReachConfig{
+			Grants: f.store, Roles: f.store, Callers: f.store, Principals: f.store,
+			Collections: collections{}, Units: f.store, Settings: access.FixedSettings(true),
+			Now: nil,
+		},
+		Now: now, NewID: nil,
+		BootstrapAdmins: []string{"admin"}, Settings: nil, LimitGroups: nil,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := audit.Page{Size: audit.MaxPageSize, Before: 0}
+	before, err := f.store.List(ctx, audit.ServerScope, page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := testEntry()
+	e.Action = string(identity.ActionServerCreateNamespace)
+	e.Subject = creator.Subject
+	g, err := svc.CreateNamespace(ctx, e, creator, ns, access.CreateOptions{DefaultPlacement: true})
+	const want = `create namespace "gamma": cannot record the namespace refusal: ` +
+		`invalid role or grant: housekeeping principal ` + id
+	if g != nil || !errors.Is(err, access.ErrInvalid) || err.Error() != want {
+		t.Fatalf("want no grant and the refusal that was not recorded, got %v", err)
+	}
+	if _, getErr := f.store.GetNamespace(ctx, ns.Name); !errors.Is(getErr, namespace.ErrNotFound) {
+		t.Fatal("namespace after refusal")
+	}
+	after, err := f.store.List(ctx, audit.ServerScope, page)
+	if err != nil || len(after.Entries) != len(before.Entries) {
+		t.Fatal("server audit after a failed append")
+	}
+}

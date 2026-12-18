@@ -407,6 +407,8 @@ func RunConcurrent(t *testing.T, newPair PairFactory) {
 		{name: "a grant check sees a unit move that committed first", test: testCheckSeesMove},
 	}
 
+	cases = append(cases, housekeepingLockCases()...)
+
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
