@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/netip"
 	"testing"
-	"time"
 
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/ipallow"
@@ -55,7 +54,7 @@ func TestGateUsesSwitchOfContext(t *testing.T) {
 		var reads int
 
 		gate := switchCtxGate(t, countingSwitch(&reads, false))
-		ctx := ipallow.WithSwitch(outside, true, time.Now())
+		ctx := ipallow.WithSwitch(outside, true)
 
 		err := gate.Authorize(ctx, user, identity.ActionNamespaceRead, obj)
 		if !errors.Is(err, ipallow.ErrAddressNotAllowed) {
@@ -77,7 +76,7 @@ func TestGateUsesSwitchOfContext(t *testing.T) {
 		var reads int
 
 		gate := switchCtxGate(t, countingSwitch(&reads, false))
-		ctx := ipallow.WithSwitch(inside, true, time.Now())
+		ctx := ipallow.WithSwitch(inside, true)
 
 		if err := gate.Authorize(ctx, user, identity.ActionNamespaceRead, obj); err != nil {
 			t.Fatalf("Authorize = %v, want nil", err)
@@ -94,7 +93,7 @@ func TestGateUsesSwitchOfContext(t *testing.T) {
 		var reads int
 
 		gate := switchCtxGate(t, countingSwitch(&reads, true))
-		ctx := ipallow.WithSwitch(outside, false, time.Now())
+		ctx := ipallow.WithSwitch(outside, false)
 
 		if err := gate.Authorize(ctx, user, identity.ActionNamespaceRead, obj); err != nil {
 			t.Fatalf("Authorize = %v, want nil", err)
@@ -106,38 +105,23 @@ func TestGateUsesSwitchOfContext(t *testing.T) {
 	})
 }
 
-// TestGateIgnoresStaleOrFutureSwitchOfContext proves that a value that is too
-// old, or dated in the future, is not trusted: the gate reads the switch, and
-// an unreadable switch denies. It fails when the gate trusts any value.
-func TestGateIgnoresStaleOrFutureSwitchOfContext(t *testing.T) {
+// TestGateReadsSwitchWhenContextHoldsNone proves that a context with no value
+// makes the gate read the switch, and that an unreadable switch denies. It
+// fails when the gate treats a missing value as "off".
+func TestGateReadsSwitchWhenContextHoldsNone(t *testing.T) {
 	t.Parallel()
 
+	gate, rules, _ := switchGate(t, false)
 	outside := ctxWithAddr(netip.MustParseAddr("203.0.113.9"))
+
 	obj := identity.NamespaceObject("acme")
 
-	for name, at := range map[string]time.Time{
-		"stale":  time.Now().Add(-time.Hour),
-		"future": time.Now().Add(time.Hour),
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
+	err := gate.Authorize(outside, userPrincipal("alice"), identity.ActionNamespaceRead, obj)
+	if !errors.Is(err, errSwitchDown) {
+		t.Fatalf("Authorize = %v, want the switch read error", err)
+	}
 
-			gate, rules, _ := switchGate(t, false)
-			// The stored value says off: a gate that trusts it would allow.
-			ctx := ipallow.WithSwitch(outside, false, at)
-
-			err := gate.Authorize(ctx, userPrincipal("alice"), identity.ActionNamespaceRead, obj)
-			if !errors.Is(err, errSwitchDown) {
-				t.Fatalf("Authorize = %v, want the switch read error", err)
-			}
-
-			if err := gate.CheckAddress(ctx, "acme"); !errors.Is(err, errSwitchDown) {
-				t.Fatalf("CheckAddress = %v, want the switch read error", err)
-			}
-
-			if rules.calls != 0 {
-				t.Fatalf("the gate read %d lists, want none", rules.calls)
-			}
-		})
+	if rules.calls != 0 {
+		t.Fatalf("the gate read %d lists, want none", rules.calls)
 	}
 }

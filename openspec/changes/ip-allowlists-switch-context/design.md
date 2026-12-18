@@ -11,7 +11,7 @@ The admit step reads `ipAllowlist.enabled` one time for each credentialed reques
 
 | Item | Value |
 | --- | --- |
-| Function | `ipallow.WithSwitch(ctx, on, at)` in `pkg/ipallow/switch_ctx.go`. |
+| Function | `ipallow.WithSwitch(ctx, on)` in `pkg/ipallow/switch_ctx.go`. |
 | Maximum age | 30 seconds. |
 
 ## Layers (defense in depth)

@@ -21,12 +21,12 @@ type switchValue struct {
 }
 
 // WithSwitch returns a context that carries the value of the switch of the
-// lists that the caller read without an error at the time at. The gate uses the
+// lists that the caller read without an error just now. The gate uses the
 // value for up to 30 seconds and does not read the switch again. Only a
 // successful read may call this: an error must never be stored as "off", so
 // that a failed read keeps the fail-closed read of the gate.
-func WithSwitch(ctx context.Context, on bool, at time.Time) context.Context {
-	return context.WithValue(ctx, switchKey{}, switchValue{on: on, at: at})
+func WithSwitch(ctx context.Context, on bool) context.Context {
+	return context.WithValue(ctx, switchKey{}, switchValue{on: on, at: time.Now()})
 }
 
 // switchFrom returns the switch value of ctx. It answers false when ctx holds

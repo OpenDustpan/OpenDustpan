@@ -499,7 +499,7 @@ func (a admission) withSwitch(r *http.Request) *http.Request {
 		return r
 	}
 
-	return r.WithContext(ipallow.WithSwitch(r.Context(), a.switchOn, time.Now()))
+	return r.WithContext(ipallow.WithSwitch(r.Context(), a.switchOn))
 }
 
 // admit checks the installation list before the credential is used, so a
