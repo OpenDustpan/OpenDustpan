@@ -1,6 +1,7 @@
 package postgres_test
 
 import (
+	"context"
 	"errors"
 	"os"
 	"testing"
@@ -65,6 +66,41 @@ func TestAgentProbeStoredVersion(t *testing.T) {
 		)
 		if updateErr != nil {
 			t.Fatal("change version")
+		}
+	})
+}
+
+func TestAgentProbeStoredRows(t *testing.T) {
+	t.Parallel()
+	base := os.Getenv(envURL)
+	if base == "" {
+		t.Skip("PostgreSQL is not configured")
+	}
+	agenttest.ProbeStoredRows(t, func(t *testing.T) agenttest.ProbeRowsHarness {
+		t.Helper()
+		url := isolatedURL(t, base)
+		s := openURL(t, url)
+		conn, err := pgx.Connect(t.Context(), url)
+		if err != nil {
+			t.Fatal("open database")
+		}
+		t.Cleanup(func() {
+			if closeErr := conn.Close(context.Background()); closeErr != nil {
+				t.Error("close database")
+			}
+		})
+		exec := func(t *testing.T, statement string) {
+			t.Helper()
+			if _, execErr := conn.Exec(t.Context(), statement); execErr != nil {
+				t.Fatalf("exec: %v", execErr)
+			}
+		}
+		exec(t, "ALTER TABLE agent_probes DROP CONSTRAINT agent_probes_state_check")
+		exec(t, "ALTER TABLE agent_probes DROP CONSTRAINT agent_probes_started_at_ms_check")
+		return agenttest.ProbeRowsHarness{
+			Probes:      s.AgentProbes(func() time.Time { return time.Unix(1700000000, 0) }),
+			Connections: s.AgentConnections(),
+			Exec:        exec,
 		}
 	})
 }

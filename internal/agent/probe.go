@@ -67,7 +67,9 @@ func CheckProbeStarts(now int64, starts []int64) error {
 	if now <= 0 || len(starts) > 0 && starts[0] > now {
 		return ErrProbeStore
 	}
-	if len(starts) == probeStartLimit {
+	// Defense in depth: the query reads at most six starts. A longer list
+	// counts as over the limit, so that a changed query cannot open the limit.
+	if len(starts) >= probeStartLimit {
 		return &ProbeRateLimitError{
 			RetryAfter: time.Minute - time.Duration(now-starts[probeStartLimit-1])*time.Millisecond,
 		}

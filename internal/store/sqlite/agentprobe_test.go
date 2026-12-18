@@ -59,3 +59,37 @@ func TestAgentProbeStoredVersion(t *testing.T) {
 		}
 	})
 }
+
+func TestAgentProbeStoredRows(t *testing.T) {
+	t.Parallel()
+	agenttest.ProbeStoredRows(t, func(t *testing.T) agenttest.ProbeRowsHarness {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "probe.db")
+		s := openPath(t, path)
+		raw, err := openRawDB(path)
+		if err != nil {
+			t.Fatal("open database")
+		}
+		conn, err := raw.Conn(t.Context())
+		if err != nil {
+			t.Fatal("open connection")
+		}
+		t.Cleanup(func() {
+			if closeErr := errors.Join(conn.Close(), raw.Close()); closeErr != nil {
+				t.Error("close database")
+			}
+		})
+		exec := func(t *testing.T, statement string) {
+			t.Helper()
+			if _, execErr := conn.ExecContext(t.Context(), statement); execErr != nil {
+				t.Fatalf("exec: %v", execErr)
+			}
+		}
+		exec(t, "PRAGMA ignore_check_constraints = ON")
+		return agenttest.ProbeRowsHarness{
+			Probes:      s.AgentProbes(func() time.Time { return time.Unix(1700000000, 0) }),
+			Connections: s.AgentConnections(),
+			Exec:        exec,
+		}
+	})
+}

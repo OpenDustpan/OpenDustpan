@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -39,6 +40,83 @@ func ProbesSuite(t *testing.T, open ProbeStores) {
 	t.Run("Disconnect", func(t *testing.T) { t.Parallel(); probeDisconnect(t, open) })
 	t.Run("Invalid", func(t *testing.T) { t.Parallel(); probeInvalid(t, open) })
 	t.Run("Window", func(t *testing.T) { t.Parallel(); probeWindow(t, open) })
+	t.Run("Current", func(t *testing.T) { t.Parallel(); probeCurrent(t, open) })
+}
+
+// probeCurrent checks the If-Match version against a current connection.
+func probeCurrent(t *testing.T, open ProbeStores) {
+	t.Helper()
+	h := open(t, probeClock)
+	a, c := h.First, h.Connections
+	putProbe(t, c, "probe-A", "original")
+	if err := c.Promote(t.Context(), "probe-A", probeEntry()); err != nil {
+		t.Fatal("promote")
+	}
+	in := putProbe(t, c, "probe-B", "replacement")
+	for _, ifMatch := range []int64{0, 2} {
+		in.IfMatch = ifMatch
+		refuseStart(t, a, in, agent.ErrProbeStale)
+	}
+	in.IfMatch = 1
+	if id, err := a.Start(t.Context(), in); err != nil || id != "probe-B" {
+		t.Fatal("start against the current version")
+	}
+}
+
+// ProbeRowsHarness opens one store whose rows a test can change directly.
+// Exec runs one statement and bypasses the check constraints of the table.
+type ProbeRowsHarness struct {
+	Probes      agent.Probes
+	Connections agent.ConnectionStore
+	Exec        func(t *testing.T, statement string)
+}
+
+// ProbeStoredRows checks that the adapter refuses stored rows that the
+// schema and the adapter writes cannot make. Each case opens a new store.
+func ProbeStoredRows(t *testing.T, open func(t *testing.T) ProbeRowsHarness) {
+	t.Helper()
+	t.Run("CurrentVersion", func(t *testing.T) {
+		t.Parallel()
+		h := open(t)
+		putProbe(t, h.Connections, "probe-A", "original")
+		if err := h.Connections.Promote(t.Context(), "probe-A", probeEntry()); err != nil {
+			t.Fatal("promote")
+		}
+		h.Exec(t, "UPDATE agent_connection_current SET version = 2")
+		in := putProbe(t, h.Connections, "probe-B", "replacement")
+		in.IfMatch = 2
+		refuseStart(t, h.Probes, in, agent.ErrProbeStore)
+	})
+	for name, statement := range map[string]string{
+		"State":     "UPDATE agent_probes SET state = 'running'",
+		"StartedAt": "UPDATE agent_probes SET started_at_ms = 0",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := open(t)
+			id, err := h.Probes.Start(t.Context(), agent.ProbeInput{Pending: nil, IfMatch: 0})
+			if err != nil {
+				t.Fatal("inline start")
+			}
+			h.Exec(t, statement)
+			if _, err = h.Probes.Get(t.Context(), id); !errors.Is(err, agent.ErrProbeStore) {
+				t.Fatal("read a corrupt probe row")
+			}
+			if err = h.Probes.Cancel(t.Context(), id); !errors.Is(err, agent.ErrProbeStore) {
+				t.Fatal("canceled a corrupt probe row")
+			}
+		})
+	}
+	t.Run("PendingID", func(t *testing.T) {
+		t.Parallel()
+		h := open(t)
+		h.Exec(t, "INSERT INTO agent_probes (probe_id, started_at_ms, document_hash, state) VALUES "+
+			"('canary/bad', 1, '"+strings.Repeat("0", 64)+"', 'pending')")
+		refuseStart(t, h.Probes, putProbe(t, h.Connections, "probe-A", "original"), agent.ErrProbeStore)
+		if _, _, err := h.Connections.Pending(t.Context(), "probe-A"); err != nil {
+			t.Fatal("refused start changed the pending document")
+		}
+	})
 }
 
 func probeClock() time.Time { return time.Unix(1700000000, 0) }
