@@ -4,6 +4,8 @@ A platform team writes a blueprint as a draft, and publishes it as a version.
 A requester uses only a published version. This guide uses the HTTP API. The
 routes are in the [self-service API reference](../reference/self-service-api.md).
 
+To try the commands on your machine, see [Start a local server for these guides](local-server.md).
+
 Grants apply at namespace level today: the token needs `blueprint:publish` on
 the namespace that holds the blueprint. A grant on one blueprint comes in a
 later change.

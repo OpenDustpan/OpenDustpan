@@ -3,6 +3,8 @@
 This guide tells you how the server keeps and deletes the decision records of
 state writes.
 
+To try the commands on your machine, see [Start a local server for these guides](local-server.md).
+
 ## What the server records
 
 Each state write is one evaluation of the decision point `state.write`. This

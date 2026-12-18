@@ -5,6 +5,8 @@ trusts the issuer of a namespace lets a job of that namespace in without a
 stored secret. The cloud holds the issuer URL, and the server proves who it is
 with a short-lived token that it signs.
 
+To try the commands on your machine, see [Start a local server for these guides](local-server.md).
+
 This page shows how to set up the issuer, how the keys change, and what to do
 when the keys leak. The routes are in the [issuer API](../reference/issuer-api.md).
 

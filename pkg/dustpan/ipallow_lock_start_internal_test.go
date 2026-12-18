@@ -252,3 +252,17 @@ func TestRecordIPAllowlistLockOnWithAListStarts(t *testing.T) {
 		t.Fatalf("recordIPAllowlistLock = %v with %d entries, want nil and none", err, len(entries))
 	}
 }
+
+type failedInheritedSync struct{ fixedSettingStore }
+
+func (failedInheritedSync) SyncInherited(context.Context, string) error { return errLockTestDown }
+
+func TestRecordIPAllowlistLockRequiresRevision(t *testing.T) {
+	t.Parallel()
+	var entries []audit.Entry
+	store := failedInheritedSync{fixedSettingStore: fixedSettingStore{}}
+	srv := testServerWith(lockedOffStart(store, recordingServerAudit{entries: &entries}))
+	if err := srv.recordIPAllowlistLock(t.Context()); !errors.Is(err, errLockTestDown) {
+		t.Fatalf("record the lock = %v, want the sync error", err)
+	}
+}
