@@ -16,6 +16,13 @@ includes readable reasoning in text parts and the arguments of tool calls.
 It checks decoded JSON strings, including keys, and numbers. It replaces a
 number that matches with a JSON string that holds the marker.
 
+A tool call ID, a tool name and the call ID of a tool result link a call to
+its result, so the wrapper does not replace a part of them. If one of them
+matches, the wrapper refuses the call before the model gets it, or refuses
+the answer. It also checks the model name and the request ID of the answer.
+A failure of the model that the wrapper does not know gives a general error
+without the text of the provider.
+
 An opaque part goes back to the model unchanged. The filter does not
 interpret its bytes or make a readable copy.
 

@@ -373,3 +373,72 @@ func TestFilterModel_Zero(t *testing.T) {
 		t.Fatal("empty model accepted")
 	}
 }
+
+func TestFilterModel_Identifiers(t *testing.T) {
+	t.Parallel()
+	call := func(id, name string) agent.Part {
+		return modeladapter.ToolCallPart(id, name, json.RawMessage("{}"))
+	}
+	var result agent.Part
+	result.Kind = agent.PartToolResult
+	result.Result = agent.ToolResult{CallID: canary, Content: json.RawMessage("{}"), IsError: false}
+	for _, tc := range []struct {
+		name string
+		part agent.Part
+	}{
+		{"call id", call("id-"+canary, "read")},
+		{"tool name", call("id", "read-"+canary)},
+		{"result call id", result},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var spy filterSpy
+			req := agenttest.Request()
+			req.Messages = append(req.Messages, agent.Message{Role: agent.RoleAssistant, Parts: []agent.Part{tc.part}})
+			got, err := wrapSpy(&spy).Complete(t.Context(), req)
+			if !exactError(err, agent.ErrInvalid) || spy.calls != 0 || !reflect.ValueOf(got).IsZero() {
+				t.Fatal("request with a secret in an identifier reached the model")
+			}
+			spy.resp.Message.Parts = []agent.Part{tc.part}
+			got, err = wrapSpy(&spy).Complete(t.Context(), agenttest.Request())
+			if !exactError(err, agent.ErrModelUnavailable) || spy.calls != 1 || !reflect.ValueOf(got).IsZero() {
+				t.Fatal("answer with a secret in an identifier reached the caller")
+			}
+		})
+	}
+}
+
+func TestFilterModel_AnswerMetadata(t *testing.T) {
+	t.Parallel()
+	var spy filterSpy
+	spy.resp = modeladapter.Response([]agent.Part{modeladapter.TextPart("ok")}, agent.StopEnd, usage(1, 2, 3, 4), canary)
+	spy.resp.RequestID = "req-" + canary
+	got, err := wrapSpy(&spy).Complete(t.Context(), agenttest.Request())
+	if err != nil || got.Model != marker || got.RequestID != "req-"+marker {
+		t.Fatal("answer metadata kept the secret")
+	}
+}
+
+func TestFilterModel_UnknownErrorHidesText(t *testing.T) {
+	t.Parallel()
+	var spy filterSpy
+	spy.err = errors.New("provider said " + canary)
+	got, err := wrapSpy(&spy).Complete(t.Context(), agenttest.Request())
+	if !exactError(err, agent.ErrModelUnavailable) || strings.Contains(err.Error(), canary) ||
+		!reflect.ValueOf(got).IsZero() {
+		t.Fatal("unknown provider failure exposed its text")
+	}
+}
+
+func TestCheckNoSecretValue_Number(t *testing.T) {
+	t.Parallel()
+	raw := strings.Replace(validDocument(), "{", "{\"providerFields\":{\"n\":12345678},", 1)
+	spec, err := agent.ParseConnectionSpec([]byte(raw))
+	if err != nil {
+		t.Fatal("invalid fixture")
+	}
+	err = agent.CheckNoSecretValue(spec, [][]byte{[]byte("12345678")})
+	if !errors.Is(err, agent.ErrPlainSecret) {
+		t.Fatal("numeric secret value accepted")
+	}
+}

@@ -182,6 +182,10 @@ func (m FilteredModel) Complete(ctx context.Context, req ModelRequest) (ModelRes
 	if err != nil {
 		return ModelResponse{}, ErrModelUnavailable
 	}
+	// The provider sends the model name and the request ID. Both go to the
+	// record, so they pass the filter like the message.
+	resp.Model, _ = m.filter.Filter(resp.Model)
+	resp.RequestID, _ = m.filter.Filter(resp.RequestID)
 	return resp, nil
 }
 
@@ -210,10 +214,16 @@ func (f SecretFilter) message(msg Message) (Message, error) {
 			clean.Text, _ = f.Filter(p.Text)
 		case PartToolCall:
 			clean.Call = p.Call
-			clean.Call.Arguments, err = f.document(p.Call.Arguments)
+			err = f.identifiers(p.Call.ID, string(p.Call.Name))
+			if err == nil {
+				clean.Call.Arguments, err = f.document(p.Call.Arguments)
+			}
 		case PartToolResult:
 			clean.Result = p.Result
-			clean.Result.Content, err = f.document(p.Result.Content)
+			err = f.identifiers(p.Result.CallID)
+			if err == nil {
+				clean.Result.Content, err = f.document(p.Result.Content)
+			}
 		case PartOpaque:
 			clean.Opaque = OpaqueData{Format: p.Opaque.Format, Bytes: slices.Clone(p.Opaque.Bytes)}
 		default:
@@ -225,6 +235,18 @@ func (f SecretFilter) message(msg Message) (Message, error) {
 		msg.Parts[i] = clean
 	}
 	return msg, nil
+}
+
+// identifiers refuses a call ID or a tool name that holds secret-like text.
+// An ID links a call to its result, so the filter cannot replace a part of
+// it. It fails closed instead.
+func (f SecretFilter) identifiers(ids ...string) error {
+	for _, id := range ids {
+		if _, n := f.Filter(id); n != 0 {
+			return ErrInvalid
+		}
+	}
+	return nil
 }
 
 // Match complete JSON strings (including keys) and numbers only after
