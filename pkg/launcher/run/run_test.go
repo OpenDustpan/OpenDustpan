@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -999,6 +1000,30 @@ func TestCredentialFileContentMasked(t *testing.T) {
 
 	if !strings.Contains(got, launcher.MaskText) {
 		t.Fatalf("log = %q, want the mask %q", got, launcher.MaskText)
+	}
+}
+
+// TestToolStepReportsHelperDenials proves that the step end carries the
+// denials of the helper socket of the tool step: a request line that is not
+// valid is refused and counted, and the server gets the count.
+//
+// Removal test: send no denials in the step end, and the count is missing.
+func TestToolStepReportsHelperDenials(t *testing.T) {
+	t.Parallel()
+
+	tool := selfStep(t, "tool", "helper-bad")
+	tool.Role = string(job.RoleTool)
+
+	f := newFake(tool)
+	wantExit(t, config(t, f), launcher.ExitOK)
+
+	if got := f.log("tool"); !strings.Contains(got, "helper-closed") {
+		t.Fatalf("log = %q, want the closed helper connection", got)
+	}
+
+	want := []protocol.HelperDenial{{Reason: protocol.HelperDeniedRequest, Count: 1}}
+	if got := f.ends["tool"].HelperDenials; !slices.Equal(got, want) {
+		t.Fatalf("helper denials = %+v, want %+v", got, want)
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -23,6 +24,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/launcher"
+	"opendustpan.org/opendustpan/pkg/launcher/helper"
 	"opendustpan.org/opendustpan/pkg/launcher/run"
 	"opendustpan.org/opendustpan/pkg/launcher/session"
 	"opendustpan.org/opendustpan/pkg/runner"
@@ -43,8 +45,12 @@ const (
 //   - pid-wait: print its own process ID, then wait until a signal ends it.
 //   - names: print the names of the variables of the environment, never
 //     their values.
+//   - helper-bad: send a line that is not a request to the helper socket, and
+//     print helper-closed when the launcher closes the connection.
 func stepProgram(mode string) {
 	switch mode {
+	case "helper-bad":
+		badHelperRequest()
 	case "pid-wait":
 		if _, err := fmt.Fprintf(os.Stdout, "pid=%d\n", os.Getpid()); err != nil {
 			return
@@ -79,6 +85,37 @@ func stepProgram(mode string) {
 		}
 	default:
 		sweepProgram(mode)
+	}
+}
+
+// badHelperRequest sends a line that is not a request to the helper socket of
+// the step, reads until the launcher closes the connection, and prints
+// helper-closed. It prints nothing when it cannot connect.
+func badHelperRequest() {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+
+	conn, err := helper.UnixDialer(ctx, os.Getenv(launcher.EnvHelperSocket))
+	if err != nil {
+		return
+	}
+
+	defer func() {
+		if cerr := conn.Close(); cerr != nil {
+			return
+		}
+	}()
+
+	if _, err = conn.Write([]byte("not a request\n")); err != nil {
+		return
+	}
+
+	if _, err = io.Copy(io.Discard, conn); err != nil {
+		return
+	}
+
+	if _, err = fmt.Fprintln(os.Stdout, "helper-closed"); err != nil {
+		return
 	}
 }
 
