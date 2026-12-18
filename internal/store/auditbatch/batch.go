@@ -28,7 +28,13 @@ func CheckInsert(e audit.Entry) error {
 
 // Validate checks the whole batch before the store takes the scope lock.
 // Return a fixed error because a validation error can name input text.
+// An empty batch is an error, not a success with nothing written. A batch
+// of more than audit.MaxBatchEntries entries is an error because the store
+// holds the scope lock for the whole batch.
 func Validate(scope namespace.Name, entries []audit.Entry) error {
+	if len(entries) == 0 || len(entries) > audit.MaxBatchEntries {
+		return audit.ErrInvalidEntry
+	}
 	for i := range entries {
 		if entries[i].Namespace != scope || entries[i].Validate() != nil {
 			return audit.ErrInvalidEntry

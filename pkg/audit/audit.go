@@ -838,10 +838,19 @@ type ServerStore interface {
 	AppendServer(ctx context.Context, e Entry) (Entry, error)
 }
 
+// MaxBatchEntries is the largest number of entries that one MultiAppender
+// call accepts. The store holds the lock of the scope (the namespace row, the
+// server lock or the write lock of the database) while it writes the whole
+// batch, so a small limit keeps that lock short. The only caller writes two
+// entries: a tool entry and its reveal entry. 16 leaves room for later
+// callers and still bounds the lock time.
+const MaxBatchEntries = 16
+
 // MultiAppender writes entries in input order in one transaction. It returns
 // the stored entries with consecutive sequence numbers in one scope. On any
 // error it writes and returns no entries. An invalid entry, a reserved
-// stepEntry change or a different scope gives ErrInvalidEntry.
+// stepEntry change, a different scope, an empty batch or a batch of more than
+// MaxBatchEntries entries gives ErrInvalidEntry.
 type MultiAppender interface {
 	// AppendAll checks fence in the transaction. A missing namespace gives
 	// namespace.ErrNotFound and a stale version gives namespace.ErrFenced.

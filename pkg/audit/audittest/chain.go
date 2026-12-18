@@ -436,20 +436,28 @@ func checkBatchWrites(t *testing.T, s, second ChainStore, fence namespace.Fence)
 	start := make(chan struct{})
 	stores := []ChainStore{s, second, s, second}
 	results := make([][]audit.Entry, len(stores))
+	singles := make([]audit.Entry, len(stores))
 	var wg sync.WaitGroup
 	for i, store := range stores {
 		wg.Go(func() {
 			<-start
 			results[i] = concurrentBatch(t, store, fence, strconv.Itoa(i))
 		})
+		// A single append runs at the same time as the batches. It must
+		// not take a sequence number between the entries of one batch.
+		wg.Go(func() {
+			<-start
+			singles[i] = concurrentSingle(t, store, fence, "single"+strconv.Itoa(i))
+		})
 	}
 	close(start)
 	wg.Wait()
 
 	rows := listScope(t, s, fence.Namespace)
-	if len(rows) != base+2*len(stores) {
-		t.Fatal("want two new entries per batch")
+	if len(rows) != base+3*len(stores) {
+		t.Fatal("want two new entries per batch and one per single append")
 	}
+	checkStoredSingles(t, rows, base, singles)
 	for _, result := range results {
 		for i := range result {
 			e := result[i]
@@ -463,6 +471,35 @@ func checkBatchWrites(t *testing.T, s, second ChainStore, fence namespace.Fence)
 	}
 	checkValidChain(t, rows)
 	wantValid(t, check(t, s, fence.Namespace))
+}
+
+func checkStoredSingles(t *testing.T, rows []audit.Entry, base int, singles []audit.Entry) {
+	t.Helper()
+
+	for i := range singles {
+		seq := singles[i].Sequence
+		if seq <= int64(base) || seq > int64(len(rows)) || !reflect.DeepEqual(rows[seq-1], singles[i]) {
+			t.Fatal("single entry differs from the stored entry")
+		}
+	}
+}
+
+func concurrentSingle(t *testing.T, store ChainStore, fence namespace.Fence, id string) audit.Entry {
+	t.Helper()
+
+	e := batchFor(fence.Namespace)[0]
+	e.RequestID = id
+	var got audit.Entry
+	var err error
+	if fence.Namespace == audit.ServerScope {
+		got, err = store.AppendServer(t.Context(), e)
+	} else {
+		got, err = store.Append(t.Context(), fence, e)
+	}
+	if err != nil || got.RequestID != id {
+		t.Error("want the single entry stored")
+	}
+	return got
 }
 
 func concurrentBatch(t *testing.T, store ChainStore, fence namespace.Fence, id string) []audit.Entry {
@@ -522,7 +559,23 @@ func testBatchInvalid(t *testing.T, ts ChainTestStore) {
 		}
 		entries[1].Changes = stepLink(1)
 		refuseBatch(t, ts.Store, fence, entries, audit.ErrInvalidEntry)
+		checkBatchSize(t, ts.Store, fence)
 	}
+}
+
+// checkBatchSize refuses an empty batch and a batch of one entry more than
+// audit.MaxBatchEntries. Each refusal writes nothing.
+func checkBatchSize(t *testing.T, s ChainStore, fence namespace.Fence) {
+	t.Helper()
+
+	refuseBatch(t, s, fence, nil, audit.ErrInvalidEntry)
+	refuseBatch(t, s, fence, []audit.Entry{}, audit.ErrInvalidEntry)
+	large := make([]audit.Entry, 0, audit.MaxBatchEntries+1)
+	for i := range audit.MaxBatchEntries + 1 {
+		large = append(large, batchFor(fence.Namespace)[0])
+		large[i].RequestID = "large" + strconv.Itoa(i)
+	}
+	refuseBatch(t, s, fence, large, audit.ErrInvalidEntry)
 }
 
 func testBatchFence(t *testing.T, ts ChainTestStore) {

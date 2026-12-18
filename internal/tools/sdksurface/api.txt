@@ -151,6 +151,7 @@ const pkg/audit.KindReveal pkg/audit.Kind = "reveal"
 const pkg/audit.KindSecurity pkg/audit.Kind = "security"
 const pkg/audit.KindToolOperation pkg/audit.Kind = "tool-operation"
 const pkg/audit.MaxAgentFieldLen untyped int = 256
+const pkg/audit.MaxBatchEntries untyped int = 16
 const pkg/audit.MaxChangeKeyLen untyped int = 256
 const pkg/audit.MaxChangeValueLen untyped int = 1048576
 const pkg/audit.MaxChanges untyped int = 256
