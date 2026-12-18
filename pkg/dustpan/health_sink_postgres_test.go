@@ -72,10 +72,7 @@ func TestReadinessAfterPostgresWorker(t *testing.T) {
 
 	// The start wrote the entry of the first session key: read the scope
 	// again, so the worker clears each entry.
-	entries, err = st.After(t.Context(), audit.ServerScope, 0, 100)
-	if err != nil {
-		t.Fatalf("installation entries after the start: %v", err)
-	}
+	entries = serverEntries(t, st)
 	check := func(elapsed time.Duration, want int) {
 		t.Helper()
 		clock.now = start.Add(elapsed)
@@ -96,6 +93,18 @@ func TestReadinessAfterPostgresWorker(t *testing.T) {
 	check(time.Second, http.StatusServiceUnavailable)
 	check(30*time.Second, http.StatusServiceUnavailable)
 	check(31*time.Second, http.StatusOK)
+}
+
+// serverEntries returns the entries of the installation scope of st.
+func serverEntries(t *testing.T, st *postgres.Store) []audit.Entry {
+	t.Helper()
+
+	entries, err := st.After(t.Context(), audit.ServerScope, 0, 100)
+	if err != nil {
+		t.Fatalf("installation entries: %v", err)
+	}
+
+	return entries
 }
 
 func postgresFileSink(t *testing.T) dustpan.Option {
