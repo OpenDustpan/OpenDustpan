@@ -43,7 +43,9 @@ var errUnitOrder = errors.New("store answered a unit out of order")
 
 // errMissingOrganization reports a list request without the organization
 // query value. classify maps it to the 400 response the console expects.
-var errMissingOrganization = errors.New("missing organization query parameter")
+var errMissingOrganization = errors.New(
+	"the organization query parameter is empty: set organization to a namespace name",
+)
 
 // Config holds the dependencies of a Handler. Deleted reads the deleted
 // units, and Lifecycles maps each stored tool code to the restore and purge
