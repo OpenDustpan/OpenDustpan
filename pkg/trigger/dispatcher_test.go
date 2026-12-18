@@ -177,8 +177,9 @@ func TestDispatcherUpstreamUsesTheLastFinalVersion(t *testing.T) {
 	}
 
 	out, err := r.d.Upstream(t.Context(), trigger.Applied{Unit: unit("a"), Version: "v-2"})
-	if err != nil || len(out) != 1 || out[0].Err != nil || out[0].Job == "" {
-		t.Errorf("Upstream = %+v, %v; want one started plan", out, err)
+	if err != nil || len(out) != 1 || !errors.Is(out[0].Err, trigger.ErrRunAs) || out[0].Job != "" ||
+		r.starter.started != 0 {
+		t.Errorf("Upstream = %+v, %v; want one denied plan", out, err)
 	}
 }
 
@@ -190,7 +191,7 @@ func TestDispatcherUpstreamRefusesAFollowerOfAnotherSource(t *testing.T) {
 	row.RunAsID = "prn-ci"
 	r.store.triggers["f1"] = row
 	// A faulty store returns a row that follows another unit. It gets its own
-	// refusal, and the follower after it still starts.
+	// refusal, and the next follower gets its own check.
 	r.store.stray = []trigger.Trigger{follows("f0", "c", "x")}
 
 	out, err := r.d.Upstream(t.Context(), trigger.Applied{Unit: unit("a"), Version: "v-2"})
@@ -199,12 +200,12 @@ func TestDispatcherUpstreamRefusesAFollowerOfAnotherSource(t *testing.T) {
 	}
 
 	if len(out) != 2 || out[0].Trigger != "f0" || out[0].Job != "" || !errors.Is(out[0].Err, trigger.ErrInvalid) ||
-		out[1].Trigger != "f1" || out[1].Job == "" || out[1].Err != nil {
-		t.Errorf("outcomes = %+v, want a refusal of f0 and a start of f1", out)
+		out[1].Trigger != "f1" || out[1].Job != "" || !errors.Is(out[1].Err, trigger.ErrRunAs) {
+		t.Errorf("outcomes = %+v, want a refusal of f0 and a run-as refusal of f1", out)
 	}
 
-	if r.starter.started != 1 {
-		t.Errorf("started %d plans, want 1", r.starter.started)
+	if r.starter.started != 0 {
+		t.Errorf("started %d plans, want none", r.starter.started)
 	}
 }
 

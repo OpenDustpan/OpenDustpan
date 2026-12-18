@@ -153,6 +153,34 @@ func (s lateBinding) PutBound(
 	return s.Store.PutBound(ctx, row, f, e, b)
 }
 
+// Defense in depth: bypass the manager and try to replace a bound row
+// with an unbound row through the ordinary store method.
+func TestFollowsBindingCannotBeCleared(t *testing.T) {
+	t.Parallel()
+	for _, b := range backends() {
+		t.Run(b.name, func(t *testing.T) {
+			t.Parallel()
+			session := newFollowsSession(t, b)
+			p := newFollowsPlan(t, session.env, session.st, createTokenPool(t, session.env, 0))
+			p.wire(t, session.env, session.auth, "manual")
+			row := p.row
+			row.RunAsID = ""
+			f, entry := storetest.GrantWrite(
+				t,
+				p.records,
+				identity.NamespaceObject(row.Unit.Namespace),
+				followsNow(),
+				"trigger:put",
+			)
+			entry.Subject = row.LastSaver
+			if err := p.Put(t.Context(), row, f, entry); !errors.Is(err, trigger.ErrRunAs) {
+				t.Fatal("ordinary put did not refuse a cleared binding")
+			}
+			p.checkUnchanged(t)
+		})
+	}
+}
+
 func TestFollowsBindingAtWrite(t *testing.T) {
 	t.Parallel()
 	for _, b := range backends() {

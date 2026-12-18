@@ -419,16 +419,12 @@ func ApplyPut(ctx context.Context, tx PutTx, t trigger.Trigger, at time.Time, on
 		return err
 	}
 
-	if found && old.RunAsID != "" && t.RunAsID == "" {
-		return trigger.ErrRunAs
-	}
-	if found && (old.UnitTool != t.Unit.Tool || old.UnitID != t.Unit.ID || old.Kind != string(t.Kind)) {
-		return fmt.Errorf("%w: a trigger keeps its unit and its kind", trigger.ErrInvalid)
-	}
-
 	var prev *trigger.Trigger
 
 	if found {
+		if replaceErr := checkReplacement(old, t); replaceErr != nil {
+			return replaceErr
+		}
 		stored := Stored(old)
 		prev = &stored
 	}
@@ -465,6 +461,17 @@ func ApplyPut(ctx context.Context, tx PutTx, t trigger.Trigger, at time.Time, on
 	r.NextSlotMs = toMs(slot)
 
 	return tx.Upsert(ctx, r)
+}
+
+// Defense in depth: check the current row even if the manager read an older one.
+func checkReplacement(old Row, t trigger.Trigger) error {
+	if old.RunAsID != "" && t.RunAsID == "" {
+		return trigger.ErrRunAs
+	}
+	if old.UnitTool != t.Unit.Tool || old.UnitID != t.Unit.ID || old.Kind != string(t.Kind) {
+		return fmt.Errorf("%w: a trigger keeps its unit and its kind", trigger.ErrInvalid)
+	}
+	return nil
 }
 
 // checkSave runs the checks of a save that read the store before the loop check:

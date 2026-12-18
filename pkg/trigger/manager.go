@@ -388,9 +388,6 @@ func (m *Manager) save(ctx context.Context, c *saveCall) (Trigger, error) {
 		return Trigger{}, err
 	}
 
-	if c.old != nil && c.old.RunAsID != "" && c.in.RunAsID == "" {
-		return Trigger{}, ErrRunAs
-	}
 	t, obj, err := m.build(ctx, c)
 	if err != nil {
 		return Trigger{}, err
@@ -448,6 +445,9 @@ func (m *Manager) save(ctx context.Context, c *saveCall) (Trigger, error) {
 // returns the trigger that the call saves, not yet validated, and the reference
 // of its unit.
 func (m *Manager) build(ctx context.Context, c *saveCall) (Trigger, identity.Object, error) {
+	if c.old != nil && c.old.RunAsID != "" && c.in.RunAsID == "" {
+		return Trigger{}, identity.Object{}, ErrRunAs
+	}
 	unit, obj, err := m.findUnit(ctx, c.in.Namespace, c.in.UnitID)
 	if err != nil {
 		return Trigger{}, identity.Object{}, err

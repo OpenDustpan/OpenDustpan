@@ -79,7 +79,7 @@ func (*mem) PutBound(context.Context, trigger.Trigger, namespace.Fence, audit.En
 	return trigger.ErrRunAs
 }
 
-func (m *mem) Put(_ context.Context, t trigger.Trigger, fence namespace.Fence, e audit.Entry) error {
+func checkUnbound(t trigger.Trigger) error {
 	if t.RunAsID != "" {
 		return trigger.ErrRunAs
 	}
@@ -87,6 +87,13 @@ func (m *mem) Put(_ context.Context, t trigger.Trigger, fence namespace.Fence, e
 		return fmt.Errorf("put: %w", err)
 	}
 
+	return nil
+}
+
+func (m *mem) Put(_ context.Context, t trigger.Trigger, fence namespace.Fence, e audit.Entry) error {
+	if err := checkUnbound(t); err != nil {
+		return err
+	}
 	if err := checkEntry(e, t.Unit.Namespace); err != nil {
 		return err
 	}

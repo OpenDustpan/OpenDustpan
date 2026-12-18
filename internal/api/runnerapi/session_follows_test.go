@@ -299,7 +299,7 @@ func (s *starterProbe) Issue(ctx context.Context, tok jobtoken.Token, f namespac
 func TestSessionCredentialsFollows(t *testing.T) {
 	t.Parallel()
 	for _, b := range backends() {
-		for _, mode := range []string{"restored", "manual", "revoked", "foreign saver", "missing", "disabled", "unwired"} {
+		for _, mode := range []string{"restored", "manual", "revoked", "foreign saver", "missing", "disabled", "unwired", "bound"} {
 			t.Run(b.name+"/"+mode, func(t *testing.T) {
 				t.Parallel()
 				testFollowsCredentials(t, b, mode)
@@ -506,8 +506,8 @@ func (p *followsPlan) checkRefused(t *testing.T, e *env, mode string) {
 	want := p.refusalCase(t, e, mode)
 	out, err := p.dispatch.Upstream(t.Context(), trigger.Applied{Unit: p.row.Source, Version: "final-1"})
 	if err != nil || len(out) != 1 || !errors.Is(out[0].Err, want.cause) || out[0].Job != "" ||
-		p.sourceReads != 0 {
-		t.Fatal("want one start refusal before the source lookup")
+		(mode != "bound" && p.sourceReads != 0) {
+		t.Fatal("want one start refusal")
 	}
 	var filter job.Filter
 	filter.Namespace = ns
@@ -563,6 +563,8 @@ func (p *followsPlan) refusalCase(t *testing.T, e *env, mode string) followsDeni
 		if mode == "disabled" {
 			p.disableActor(t)
 		}
+	case "bound":
+		want, reason = trigger.ErrRunAs, "trigger.run-as-denied"
 	case "revoked":
 		f, entry := storetest.GrantWrite(t, p.records, identity.NamespaceObject(ns), followsNow(), "grant:test")
 		if err := p.records.RevokeGrant(t.Context(), "grt-"+access.RolePlanner, f, entry, nil); err != nil {
@@ -580,7 +582,13 @@ func checkActorMetadata(t *testing.T, e *audit.Entry, reason string) {
 	if reason != "trigger.run-as-denied" {
 		return
 	}
-	if len(e.Changes) != 1 || e.PrincipalKind != "" || e.TokenID != "" || e.IDPSubject != "" || e.Version != "final-1" {
+	kind := ""
+	if e.Subject == "ci-plan" {
+		kind = string(identity.KindService)
+	}
+	if len(e.Changes) != 1 || e.PrincipalKind != kind || e.TokenID != "" ||
+		e.IDPSubject != "" ||
+		e.Version != "final-1" {
 		t.Fatal("unexpected refusal metadata")
 	}
 }

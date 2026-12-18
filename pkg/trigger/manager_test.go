@@ -76,15 +76,20 @@ func reqInfo() trigger.RequestInfo {
 
 func scheduleInput(unitID string) trigger.SaveInput {
 	return trigger.SaveInput{
-		Namespace: acme, UnitID: unitID, Kind: trigger.KindSchedule,
+		RunAsID: "", Namespace: acme, UnitID: unitID, Kind: trigger.KindSchedule,
 		Frequency: trigger.Frequency{Preset: cron.PresetDaily, Cron: ""}, SourceID: "", Enabled: true,
 	}
 }
 
 func followsInput(unitID, sourceID string) trigger.SaveInput {
 	return trigger.SaveInput{
-		Namespace: acme, UnitID: unitID, Kind: trigger.KindFollows, Frequency: trigger.Frequency{Preset: "", Cron: ""},
-		SourceID: sourceID, Enabled: true,
+		RunAsID:   "",
+		Namespace: acme,
+		UnitID:    unitID,
+		Kind:      trigger.KindFollows,
+		Frequency: trigger.Frequency{Preset: "", Cron: ""},
+		SourceID:  sourceID,
+		Enabled:   true,
 	}
 }
 

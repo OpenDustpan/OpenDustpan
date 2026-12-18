@@ -37,7 +37,7 @@ type AuditAppender interface {
 
 // DispatcherConfig holds the ports of a Dispatcher.
 type DispatcherConfig struct {
-	// Follows resolves the stored actor of an automatic follows plan. Nil denies it.
+	// Follows resolves the service for audit only. Automatic starts remain closed.
 	Follows runAsRecords
 	Store   Store
 	Starter Starter
@@ -151,10 +151,10 @@ func (d *dispatcher) Upstream(ctx context.Context, applied Applied) ([]Outcome, 
 		// applied.Unit. A row with another source gets its own refusal. Else
 		// the version check of start reads the other unit, sees a mismatch and
 		// stops the later followers.
-		if t.Source != applied.Unit {
+		if t.Kind != KindFollows || t.Source != applied.Unit {
 			out = append(out, Outcome{
 				Trigger: t.ID, Job: "",
-				Err: fmt.Errorf("%w: trigger %s follows %s, not %s", ErrInvalid, t.ID, t.Source, applied.Unit),
+				Err: fmt.Errorf("%w: trigger %s is not a follower of %s", ErrInvalid, t.ID, applied.Unit),
 			})
 
 			continue
@@ -308,14 +308,25 @@ func (d *dispatcher) start(ctx context.Context, t *Trigger, p startPlan) (job.ID
 		}
 	}
 
-	id, err := d.starter.StartPlan(ctx, actor, t.Unit, PlanRequest{
+	// Defense in depth: a configured resolver can identify the actor for
+	// audit, but neither jobs nor source reads enforce this binding yet.
+	// A manual fire carries its own caller.
+	if t.Kind == KindFollows && p.actor == nil {
+		return "", d.refuse(ctx, t, &actor, &p, ErrRunAs)
+	}
+
+	return d.startAuthorized(ctx, t, &p, &actor)
+}
+
+func (d *dispatcher) startAuthorized(ctx context.Context, t *Trigger, p *startPlan, actor *job.Actor) (job.ID, error) {
+	id, err := d.starter.StartPlan(ctx, *actor, t.Unit, PlanRequest{
 		Trigger: t.ID, Kind: t.Kind, IdempotencyKey: p.key,
 		Reason: fmt.Sprintf("trigger %s (%s): %s", t.ID, t.Kind, p.cause), Source: p.source, Saver: t.LastSaver,
 		Location: p.location, Request: p.request,
 	})
 	if err != nil {
 		if p.auditPoolRefusal && errors.Is(err, runner.ErrPoolRequired) && !errors.Is(err, identity.ErrDenied) {
-			return "", d.refuse(ctx, t, &actor, &p, err)
+			return "", d.refuse(ctx, t, actor, p, err)
 		}
 		return "", fmt.Errorf("start the plan of trigger %s: %w", t.ID, err)
 	}
