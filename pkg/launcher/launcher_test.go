@@ -622,6 +622,22 @@ func TestCheckSandboxSpecRefuses(t *testing.T) {
 			0,
 			false,
 		},
+		{
+			"flags name another user",
+			runner.IsolationGVisor,
+			run("--step-uid", "4000", "--step-gid", "3000"),
+			3000,
+			3000,
+			false,
+		},
+		{
+			"flags name another group",
+			runner.IsolationGVisor,
+			run("--step-uid", "3000", "--step-gid", "4000"),
+			3000,
+			3000,
+			false,
+		},
 		{"spec user with no flags", runner.IsolationGVisor, run(), 3000, 3000, false},
 		{
 			"kubernetes with matching values",
