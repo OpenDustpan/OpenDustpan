@@ -540,7 +540,7 @@ func (r *Ring) reloadWith(ctx context.Context, emptyCause KeyCause) error {
 	r.reloadMu.Lock()
 	defer r.reloadMu.Unlock()
 
-	if err := r.load(ctx, emptyCause); err != nil {
+	if err := r.readStore(ctx, emptyCause); err != nil {
 		return err
 	}
 
@@ -550,17 +550,17 @@ func (r *Ring) reloadWith(ctx context.Context, emptyCause KeyCause) error {
 	}
 
 	if changed {
-		return r.load(ctx, emptyCause)
+		return r.readStore(ctx, emptyCause)
 	}
 
 	return nil
 }
 
-// load lists the store, adds a version that seals at once when it lists
+// readStore lists the store, adds a version that seals at once when it lists
 // none, unwraps each version that r does not hold yet, and swaps the
 // versions of r. A version that does not unwrap fails the load, so the ring
 // keeps its earlier versions and goes stale.
-func (r *Ring) load(ctx context.Context, emptyCause KeyCause) error {
+func (r *Ring) readStore(ctx context.Context, emptyCause KeyCause) error {
 	stored, err := r.store.ListKeys(ctx)
 	if err != nil {
 		return fmt.Errorf("list the session keys: %w", err)
