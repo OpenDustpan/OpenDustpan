@@ -131,15 +131,11 @@ func testRevokeCheckReadsBuiltinHolder(t *testing.T, s access.Store) {
 	}
 
 	ctx := t.Context()
-	id := "prn-builtin-check"
-
-	err := ps.CreatePrincipal(ctx, principal.Principal{
-		CreatedAt: at(0), UpdatedAt: at(0), DisabledAt: time.Time{}, ID: id,
-		Subject: "housekeeping:check", DisplayName: "housekeeping:check", Kind: principal.KindService,
-		Source: principal.SourceBuiltin, Namespace: "", GroupCount: 0, BreakGlass: false,
-	}, entry())
-	if err != nil {
-		t.Fatalf("create builtin principal: %v", err)
+	// Use an installed holder. The store reserves the source builtin.
+	const id = "prn-housekeeping-token-sweep"
+	holder, err := ps.GetPrincipal(ctx, id)
+	if err != nil || !principal.IsBuiltinHousekeeping(holder) {
+		t.Fatalf("read built-in holder %s: %v", id, err)
 	}
 
 	g := newGrant("grt-builtin-check", principalSubject(id), access.RoleViewer, identity.ServerObject())

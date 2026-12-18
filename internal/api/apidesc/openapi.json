@@ -4304,6 +4304,9 @@
           "type": {
             "type": "string"
           },
+          "unitOwners": {
+            "type": "boolean"
+          },
           "users": {
             "items": {
               "type": "string"
@@ -4317,7 +4320,8 @@
           "bindPlan",
           "filled",
           "name",
-          "type"
+          "type",
+          "unitOwners"
         ],
         "type": "object"
       },

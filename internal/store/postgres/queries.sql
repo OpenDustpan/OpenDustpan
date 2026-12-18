@@ -681,9 +681,15 @@ UPDATE stacks
 SET deleted_name = name, name = 'deleted:' || id, deleted_at_ms = $1
 WHERE id = $2 AND deleted_at_ms IS NULL;
 
--- name: AppendEvent :exec
+-- name: AppendEvents :exec
+-- Writes the rows of one batch with one statement. A row whose sequence the
+-- update already has is skipped, so a retried batch stays harmless.
 INSERT INTO update_events (stack_id, update_id, sequence, timestamp_ms, payload)
-VALUES ($1, $2, $3, $4, $5)
+SELECT @stack_id::text, @update_id::text, s.sequence, t.timestamp_ms, p.payload
+FROM unnest(@sequences::bigint[]) WITH ORDINALITY AS s (sequence, n)
+JOIN unnest(@timestamps_ms::bigint[]) WITH ORDINALITY AS t (timestamp_ms, n) ON t.n = s.n
+JOIN unnest(@payloads::bytea[]) WITH ORDINALITY AS p (payload, n) ON p.n = s.n
+ORDER BY s.n
 ON CONFLICT DO NOTHING;
 
 -- name: ListEvents :many
@@ -820,13 +826,6 @@ SELECT s.namespace, t.stack_id, t.name, t.value
 FROM stack_tags AS t
 JOIN stacks AS s ON s.id = t.stack_id
 WHERE t.stack_id = $1;
-
--- name: ListInventoryLabelsOfUnits :many
--- Every label of the live units with the IDs, for one page of the unit list.
-SELECT unit_id, label_key, label_value
-FROM inventory_labels
-WHERE unit_id = ANY(sqlc.arg(unit_ids)::text[])
-ORDER BY unit_id, label_key;
 
 -- name: ListInventoryLabels :many
 -- Every label of the live units of a namespace.
