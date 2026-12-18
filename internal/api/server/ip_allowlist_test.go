@@ -133,6 +133,7 @@ func newIPAllowHandler(
 		IPAllowlists:       svc,
 		Gates:              nil,
 		SessionPolicy:      nil,
+		SessionKeys:        nil,
 		DeletedUnits:       nil,
 		AuditChain:         nil,
 		AuditSinks:         nil,

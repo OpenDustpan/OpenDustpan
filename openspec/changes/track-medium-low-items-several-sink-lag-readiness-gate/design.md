@@ -11,6 +11,8 @@ Several `opendustpan serve` instances share one PostgreSQL database. Restore swa
 
 Unexported `dropLiveStep` with constructor `newDropLiveStep(store, timeoutMs)`; constructor rejects empty schema name and non-positive timeout so no caller builds an unbounded DROP.
 
+The store port `RestoreOperations.DeferRestoreCleanup(ctx, fence, id, wait, entries []audit.Entry)` counts one wait. It adds no new exported type: the port is not part of the SDK surface, and a new argument struct would be new SDK surface. `entries` holds exactly two audit entries: `entries[0]` goes to the audit log at the first wait and `entries[1]` at the wait that reaches `MaxCleanupDeferrals`. The limit is the constant `MaxCleanupDeferrals` (10) in each store, not an argument, because no caller needs another limit. `ValidateCleanupDeferral(id, wait, entries)` checks the ID, the reason text and the count of entries at each store, and each store checks the content of both audit entries. The count, its cap, the reason and the audit entries are written in one store transaction under the fence.
+
 ## Risks
 
 - Lock wait blocks worker slot during contention

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/profile"
@@ -60,20 +61,13 @@ type Harness struct {
 	Errors []ErrorCase
 }
 
-// deadline is the deadline of the case Slow, and wait is how long the suite
-// waits for Open to return after it.
-const (
-	deadline = 100 * time.Millisecond
-	wait     = 5 * time.Second
-)
-
 // RunProvider runs the conformance suite on the adapter of h.
 func RunProvider(t *testing.T, h *Harness) {
 	t.Helper()
 
 	t.Run("spec", func(t *testing.T) { t.Parallel(); testSpec(t, h) })
-	t.Run("check refuses each bad input", func(t *testing.T) { t.Parallel(); testCheckInputs(t, h) })
-	t.Run("refused input calls no network", func(t *testing.T) { t.Parallel(); testRefused(t, h) })
+	t.Run("invalid inputs", func(t *testing.T) { t.Parallel(); testCheckInputs(t, h) })
+	t.Run("refused inputs request no token", func(t *testing.T) { t.Parallel(); testRefused(t, h) })
 	t.Run("open", func(t *testing.T) { t.Parallel(); testOpen(t, h) })
 	t.Run("errors", func(t *testing.T) { t.Parallel(); testErrors(t, h) })
 	t.Run("deadline", func(t *testing.T) { t.Parallel(); testDeadline(t, h) })
@@ -86,19 +80,19 @@ func testSpec(t *testing.T, h *Harness) {
 	spec := p.Spec()
 
 	if !p.Kind().Valid() {
-		t.Fatalf("Kind = %q, want a valid kind", p.Kind())
+		t.Fatal("the provider kind is invalid")
 	}
 
 	if err := provider.CheckSpec(p.Kind(), &spec); err != nil {
-		t.Fatalf("CheckSpec: %v", err)
+		t.Fatal("CheckSpec refused the adapter spec")
 	}
 
 	if _, err := provider.NewRegistry(h.Now, p); err != nil {
-		t.Fatalf("NewRegistry: %v", err)
+		t.Fatal("NewRegistry refused the adapter")
 	}
 
 	if spec.MintsTokens != (h.Audience != "") {
-		t.Errorf("MintsTokens = %v, but the harness audience is %q", spec.MintsTokens, h.Audience)
+		t.Error("MintsTokens does not match the harness audience")
 	}
 }
 
@@ -123,7 +117,11 @@ func badInputs(spec *provider.Spec, valid provider.Value) map[string]provider.Va
 
 		if f.Secret {
 			in := maps.Clone(valid)
-			leaf := in[f.Name]
+			leaf, ok := in[f.Name]
+			if !ok {
+				continue
+			}
+
 			leaf.Secret = false
 			in[f.Name] = leaf
 			out["plain secret "+f.Name] = in
@@ -154,18 +152,14 @@ func testCheckInputs(t *testing.T, h *Harness) {
 	env := h.Valid(t)
 
 	if err := p.Check(env.Inputs); err != nil {
-		t.Fatalf("Check of the valid inputs: %v", err)
+		t.Fatal("Check refused valid inputs")
 	}
 
 	for name, in := range badInputs(&spec, env.Inputs) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			// The generic check of the runtime refuses these inputs too.
-			// The adapter must refuse them alone.
-			if err := p.Check(in); !errors.Is(err, profile.ErrInvalid) {
-				t.Errorf("Check = %v, want profile.ErrInvalid", err)
-			}
+			checkRefusal(t, h.New(t), in, secrets(env, nil))
 		})
 	}
 }
@@ -173,23 +167,37 @@ func testCheckInputs(t *testing.T, h *Harness) {
 func testRefused(t *testing.T, h *Harness) {
 	t.Helper()
 
-	p := h.New(t)
-
 	for i, in := range h.Refused {
-		if err := p.Check(in); !errors.Is(err, profile.ErrInvalid) {
-			t.Errorf("refused %d: Check = %v, want profile.ErrInvalid", i, err)
-		}
+		t.Run(fmt.Sprintf("case %d", i), func(t *testing.T) {
+			t.Parallel()
+			checkRefusal(t, h.New(t), in, nil)
+		})
+	}
+}
 
-		tokens := &Recorder{Next: nil, mu: sync.Mutex{}, calls: nil, values: nil}
+// Call Open directly so that neither Check nor the registry can hide a missing guard.
+func checkRefusal(t *testing.T, p provider.Provider, in provider.Value, hidden []string) {
+	t.Helper()
 
-		_, err := p.Open(t.Context(), provider.Request{Inputs: in, Claims: nil, Tokens: tokens, Login: nil})
-		if !errors.Is(err, profile.ErrInvalid) {
-			t.Errorf("refused %d: Open = %v, want profile.ErrInvalid", i, err)
-		}
+	tokens := &Recorder{Next: nil, mu: sync.Mutex{}, calls: nil, values: nil}
+	env := Env{Inputs: in, Tokens: nil, Secrets: hidden}
+	err := p.Check(maps.Clone(in))
+	checkFailure(t, "Check", err, profile.ErrInvalid, secrets(env, tokens.Values()))
 
-		if n := len(tokens.Audiences()); n != 0 {
-			t.Errorf("refused %d: Open asked for %d tokens, want none", i, n)
-		}
+	res, err := p.Open(t.Context(), provider.Request{Inputs: maps.Clone(in), Claims: nil, Tokens: tokens, Login: nil})
+	checkFailure(t, "Open", err, profile.ErrInvalid, secrets(env, tokens.Values()))
+	checkEmpty(t, res)
+
+	if len(tokens.Audiences()) != 0 {
+		t.Error("Open requested a token for invalid inputs")
+	}
+}
+
+func checkEmpty(t *testing.T, res provider.Result) {
+	t.Helper()
+
+	if res.Value != nil || res.Identity != "" || !res.Expires.IsZero() {
+		t.Error("Open returned a partial result on failure")
 	}
 }
 
@@ -203,30 +211,42 @@ func testOpen(t *testing.T, h *Harness) {
 
 	res, err := p.Open(t.Context(), provider.Request{Inputs: env.Inputs, Claims: nil, Tokens: tokens, Login: nil})
 	if err != nil {
-		t.Fatalf("Open: %v", err)
+		t.Fatal("Open failed for valid inputs")
 	}
 
 	if err := provider.CheckResult(p.Kind(), &spec, &res, h.Now()); err != nil {
-		t.Errorf("CheckResult: %v", err)
+		t.Error("CheckResult refused the result")
 	}
+
+	checkRequiredOutputs(t, &spec, res.Value)
 
 	got := tokens.Audiences()
 	if h.Audience == "" && len(got) != 0 {
-		t.Errorf("the adapter asked for tokens %q, want none", got)
+		t.Error("the adapter requested an unexpected token")
 	}
 
 	if h.Audience != "" && !slices.Equal(got, []string{h.Audience}) {
-		t.Errorf("the adapter asked for tokens for %q, want one for %q", got, h.Audience)
+		t.Error("the adapter must request one token for the expected audience")
 	}
 
-	for _, s := range secrets(env, tokens) {
+	for _, s := range secrets(env, tokens.Values()) {
 		if strings.Contains(res.Identity, s) {
-			t.Errorf("Identity %q holds a secret", res.Identity)
+			t.Error("Identity holds a secret")
 		}
 	}
 
 	if h.CheckResult != nil {
 		h.CheckResult(t, env, res)
+	}
+}
+
+func checkRequiredOutputs(t *testing.T, spec *provider.Spec, value provider.Value) {
+	t.Helper()
+
+	for _, f := range spec.Outputs {
+		if _, ok := value[f.Name]; f.Required && !ok {
+			t.Error("Open omitted a required output")
+		}
 	}
 }
 
@@ -241,12 +261,12 @@ func testErrors(t *testing.T, h *Harness) {
 			env := tc.Env(t)
 			tokens := &Recorder{Next: env.Tokens, mu: sync.Mutex{}, calls: nil, values: nil}
 
-			_, err := p.Open(t.Context(), provider.Request{Inputs: env.Inputs, Claims: nil, Tokens: tokens, Login: nil})
-			if !errors.Is(err, tc.Want) {
-				t.Fatalf("Open = %v, want %v", err, tc.Want)
-			}
-
-			checkErrorText(t, err, secrets(env, tokens))
+			res, err := p.Open(
+				t.Context(),
+				provider.Request{Inputs: env.Inputs, Claims: nil, Tokens: tokens, Login: nil},
+			)
+			checkFailure(t, "Open", err, tc.Want, secrets(env, tokens.Values()))
+			checkEmpty(t, res)
 		})
 	}
 }
@@ -258,22 +278,40 @@ func testDeadline(t *testing.T, h *Harness) {
 	env := h.Slow(t)
 	tokens := &Recorder{Next: env.Tokens, mu: sync.Mutex{}, calls: nil, values: nil}
 
-	ctx, cancel := context.WithTimeout(t.Context(), deadline)
-	defer cancel()
+	synctest.Test(t, func(t *testing.T) {
+		const deadline = time.Second
+		const grace = 5 * time.Second
 
-	start := time.Now()
+		ctx, cancel := context.WithTimeout(t.Context(), deadline)
+		defer cancel()
 
-	_, err := p.Open(ctx, provider.Request{Inputs: env.Inputs, Claims: nil, Tokens: tokens, Login: nil})
-	if !errors.Is(err, provider.ErrUnavailable) {
-		t.Errorf("Open past the deadline = %v, want provider.ErrUnavailable", err)
-	}
+		// Both deadlines use the virtual clock. A late failure must not pass.
+		limit, stop := context.WithTimeout(t.Context(), deadline+grace)
+		defer stop()
 
-	if took := time.Since(start); took > wait {
-		t.Errorf("Open returned %s after the deadline, want at most %s", took-deadline, wait)
+		res, err := p.Open(ctx, provider.Request{Inputs: env.Inputs, Claims: nil, Tokens: tokens, Login: nil})
+		if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			t.Error("Open returned before the deadline")
+		}
+
+		if limit.Err() != nil {
+			t.Error("Open took at least five seconds to return after the deadline")
+		}
+
+		checkFailure(t, "Open", err, provider.ErrUnavailable, secrets(env, tokens.Values()))
+		checkEmpty(t, res)
+	})
+}
+
+func checkFailure(t *testing.T, method string, err, want error, hidden []string) {
+	t.Helper()
+
+	if !errors.Is(err, want) {
+		t.Errorf("%s did not return the expected error class", method)
 	}
 
 	if err != nil {
-		checkErrorText(t, err, secrets(env, tokens))
+		checkErrorText(t, err, hidden)
 	}
 }
 
@@ -289,12 +327,12 @@ func checkErrorText(t *testing.T, err error, secrets []string) {
 
 	for _, s := range secrets {
 		if strings.Contains(msg, s) {
-			t.Errorf("the error message holds a secret: %q", msg)
+			t.Error("the error message holds a secret")
 		}
 	}
 }
 
-func secrets(env Env, r *Recorder) []string {
+func secrets(env Env, values []string) []string {
 	out := slices.Clone(env.Secrets)
 
 	for _, leaf := range env.Inputs {
@@ -303,7 +341,7 @@ func secrets(env Env, r *Recorder) []string {
 		}
 	}
 
-	return append(out, r.Values()...)
+	return append(out, values...)
 }
 
 // Recorder is a TokenSource that records the audience of each call and the

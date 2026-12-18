@@ -21,7 +21,8 @@ func coverageTriggerRoutes(tb testing.TB, namespaces *namespace.Service) []Route
 	manager, err := trigger.NewManager(trigger.ManagerConfig{
 		Store: struct{ trigger.Store }{nil}, Dispatcher: struct{ trigger.Dispatcher }{nil},
 		Authorizer: coverageAuthorizer{}, Savers: struct{ trigger.SaverCheck }{nil},
-		Units: struct{ trigger.Units }{nil}, Fences: struct{ trigger.Fences }{nil}, Now: nil, NewID: nil,
+		Units: struct{ trigger.Units }{nil}, Fences: struct{ trigger.Fences }{nil},
+		Limits: struct{ trigger.LimitReader }{nil}, Now: nil, NewID: nil,
 	})
 	if err != nil {
 		tb.Fatalf("trigger manager: %v", err)
@@ -33,6 +34,7 @@ func coverageTriggerRoutes(tb testing.TB, namespaces *namespace.Service) []Route
 		Units:          coverageReader{},
 		Store:          struct{ trigger.Store }{nil},
 		Manager:        manager,
+		Limits:         struct{ trigger.LimitReader }{nil},
 		Authenticator:  coverageAuthenticator{},
 		Authorizer:     coverageAuthorizer{},
 		Audit:          coverageAuditStore{},

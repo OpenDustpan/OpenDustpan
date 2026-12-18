@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"opendustpan.org/opendustpan/internal/cron"
 	"opendustpan.org/opendustpan/pkg/audit"
@@ -20,6 +21,7 @@ func storeCases() []suiteCase {
 		{"store: unit cap counts new rows only", caseUnitCap},
 		{"store: concurrent saves share the last trigger slot", caseConcurrentCap},
 		{"store: source cap counts moved followers", caseSourceCap},
+		{"store: preset spread on save and re-enable", casePresetSpread},
 		{"store: put and get round trip each kind", caseRoundTrip},
 		{"store: put refuses an invalid trigger", casePutInvalid},
 		{"store: put replaces a trigger of the same ID", casePutReplace},
@@ -787,4 +789,57 @@ func concurrentPuts(t *testing.T, h Harness, fence namespace.Fence, triggers []t
 	wg.Wait()
 
 	return errs
+}
+
+// casePresetSpread checks the daily offsets of two stable unit IDs. A
+// second trigger and a different saver must use the same offset for a.
+func casePresetSpread(t *testing.T, h Harness, _ *Recorder) {
+	t.Helper()
+
+	fence := h.Namespace(t, string(acme))
+	for _, tc := range []struct {
+		id     trigger.ID
+		unitID string
+		offset time.Duration
+	}{
+		{"s1", "a", 9*time.Hour + 16*time.Minute},
+		{"s2", "b", 19*time.Hour + 49*time.Minute},
+		{"s3", "a", 9*time.Hour + 16*time.Minute},
+	} {
+		tr := scheduleTrigger(tc.id, unit(acme, tc.unitID))
+		put := func() {
+			t.Helper()
+
+			entry := auditOf("trigger:put")
+			entry.Object, entry.Subject = tr.Unit.String(), tr.LastSaver
+			must(t, "put "+string(tr.ID), h.Store.Put(t.Context(), tr, fence, entry))
+		}
+		save := func() {
+			t.Helper()
+
+			before := h.Now(t).UTC()
+			put()
+			after := h.Now(t).UTC()
+			got := nextSlot(t, h, tr.ID)
+
+			// The store reads its clock inside Put. The first slot must
+			// follow that read, and the previous slot cannot follow it.
+			const day = 24 * time.Hour
+			if !got.Equal(got.UTC().Truncate(day).Add(tc.offset)) || !got.After(before) || got.Add(-day).After(after) {
+				t.Fatalf("%s: slot = %v, want daily offset %v after a clock read in [%v, %v]",
+					tr.ID, got, tc.offset, before, after)
+			}
+		}
+
+		save()
+		tr.Enabled = false
+		put()
+		if got := nextSlot(t, h, tr.ID); !got.IsZero() {
+			t.Fatalf("%s: disabled slot = %v, want none", tr.ID, got)
+		}
+
+		tr.Enabled = true
+		tr.LastSaver, tr.LastSaverID = grace, SaverIDOf(grace)
+		save()
+	}
 }

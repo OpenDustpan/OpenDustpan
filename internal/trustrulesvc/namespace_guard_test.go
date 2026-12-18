@@ -153,7 +153,7 @@ func checkNamespaceGuard(t *testing.T, op string, allowIn namespace.Name, nsErr,
 	svc, err := trustrulesvc.NewService(trustrulesvc.Config{
 		Store: countingStore{seededStore: seeded, counter: counter}, Namespaces: countingNamespaces{counter: counter},
 		Principals: countingPrincipals{fakePrincipals: servicePrincipals(), counter: counter}, Authorizer: authz,
-		Reach: &fakeReach{checked: nil, err: nil}, InstallationURLs: nil, OwnIssuer: nil, CheckURL: nil,
+		Reach: newFakeReach(), InstallationURLs: nil, OwnIssuer: nil, CheckURL: nil,
 		Bundles: countingBundles{guardBundleStore: bundles, counter: counter}, Sessions: nil, Now: exchangeNow,
 	})
 	if err != nil {

@@ -12,6 +12,8 @@ import (
 
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/internal/store/storefault"
+	"opendustpan.org/opendustpan/pkg/audit"
+	"opendustpan.org/opendustpan/pkg/graph"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/store/storetest"
@@ -27,6 +29,29 @@ func TestTransparency(t *testing.T) {
 
 		return wrapWithNamespacePurge(t)
 	})
+}
+
+func TestFollowerReadFaults(t *testing.T) {
+	t.Parallel()
+	s := wrap(
+		t,
+		storefault.Fault{Method: "Edges", Call: 1, Kind: storefault.KindFail, Err: namespace.ErrFenced, Delay: 0},
+		storefault.Fault{Method: "List", Call: 1, Kind: storefault.KindFail, Err: namespace.ErrFenced, Delay: 0},
+	)
+	units := []graph.Unit{{Namespace: "acme", Tool: "pulumi", ID: "source"}}
+	at := time.Unix(42, 0)
+	edges, err := s.Edges(t.Context(), units, graph.Upstream, at, 1)
+	if !errors.Is(err, namespace.ErrFenced) || edges != nil {
+		t.Fatal("edge fault did not stop the read")
+	}
+	_, err = s.Edges(t.Context(), units, graph.Upstream, at, 0)
+	if !errors.Is(err, graph.ErrInvalidQuery) || s.Calls("Edges") != 2 {
+		t.Fatal("the second query did not forward the limit")
+	}
+	page, err := s.List(t.Context(), "acme", audit.Page{Size: 1, Before: 0})
+	if !errors.Is(err, namespace.ErrFenced) || len(page.Entries) != 0 || s.Calls("List") != 1 {
+		t.Fatal("audit fault did not stop the read")
+	}
 }
 
 // TestUpdatesTransparency runs the update-cycle suite through the wrapper

@@ -82,15 +82,18 @@ func testWindow(t *testing.T, newReader NewEdgeReader) {
 	t.Helper()
 
 	a, b, c := Unit("acme", "a"), Unit("acme", "b"), Unit("acme", "c")
-	r := newReader(t, []graph.Edge{Edge(a, b, time.Hour), Edge(a, c, 100*24*time.Hour)})
+	declared := Edge(a, Unit("acme", "d"), 100*24*time.Hour)
+	declared.Evidence = "declared"
+	declared.Kind = "follows"
+	r := newReader(t, []graph.Edge{Edge(a, b, time.Hour), Edge(a, c, 100*24*time.Hour), declared})
 
 	got, err := r.Edges(t.Context(), []graph.Unit{a}, graph.Downstream, base().Add(-graph.DefaultWindow), 100)
 	if err != nil {
 		t.Fatalf("Edges: %v", err)
 	}
 
-	if pairs := pairsOf(got); !slices.Equal(pairs, [][2]graph.Unit{{a, b}}) {
-		t.Errorf("edges %v, want only the edge seen within the window", pairs)
+	if pairs := pairsOf(got); !slices.Equal(pairs, [][2]graph.Unit{{a, b}, {a, declared.Dependent}}) {
+		t.Errorf("edges %v, want the recent read and the declaration", pairs)
 	}
 }
 

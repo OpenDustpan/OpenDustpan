@@ -192,6 +192,7 @@ func (d devDeps) handler(t *testing.T, parts devParts) testHandler {
 		IPAllowlists:       nil,
 		Gates:              nil,
 		SessionPolicy:      d.policies,
+		SessionKeys:        nil,
 		CheckpointEpochs:   nil,
 		OnAuditFailure:     nil,
 		AuditChain:         nil,

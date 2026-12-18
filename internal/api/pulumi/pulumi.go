@@ -41,6 +41,7 @@ import (
 	"opendustpan.org/opendustpan/internal/baseurl"
 	"opendustpan.org/opendustpan/internal/bodygate"
 	"opendustpan.org/opendustpan/internal/denylimit"
+	"opendustpan.org/opendustpan/internal/dependency"
 	"opendustpan.org/opendustpan/internal/errcode"
 	"opendustpan.org/opendustpan/internal/ident"
 	"opendustpan.org/opendustpan/internal/sessionauth"
@@ -1036,6 +1037,7 @@ func (h *Handler) deleteStack(
 	}
 
 	if err != nil {
+		h.guard.RecordFollowerRefusal(r, principal, obj, err)
 		h.writeError(ctx, w, err)
 
 		return
@@ -1334,7 +1336,7 @@ func classifyAuth(err error) (failure, bool) {
 // material.
 func classify(err error) failure {
 	for _, try := range []func(error) (failure, bool){
-		classifyAuth, classifyNamespace, classifyRequest, classifyMinimum, classifyStack, classifyPlacement,
+		classifyAuth, classifyNamespace, classifyRequest, classifyMinimum, classifyStackInput, classifyStack, classifyPlacement,
 	} {
 		if f, ok := try(err); ok {
 			return f
@@ -1418,10 +1420,6 @@ func classifyStackInput(err error) (failure, bool) {
 // classifyStack maps the errors of the stacks. ok is false for any other
 // error.
 func classifyStack(err error) (failure, bool) {
-	if f, ok := classifyStackInput(err); ok {
-		return f, true
-	}
-
 	switch {
 	case errors.Is(err, stack.ErrNotFound):
 		return coded(http.StatusNotFound, err.Error(), errcode.StackNotFound), true
@@ -1440,6 +1438,8 @@ func classifyStack(err error) (failure, bool) {
 		return coded(http.StatusNotFound, err.Error(), errcode.StackResourceNotFound), true
 	case errors.Is(err, stack.ErrStateBound):
 		return coded(http.StatusRequestEntityTooLarge, err.Error(), errcode.StackStateTooComplex), true
+	case errors.Is(err, dependency.ErrHasDependents):
+		return classifyFollowerConflict(err), true
 	case errors.Is(err, stack.ErrHasResources):
 		return coded(http.StatusBadRequest, hasResourcesMessage, errcode.StackHasResources), true
 	case errors.Is(err, stack.ErrAlreadyExists):
@@ -1449,6 +1449,19 @@ func classifyStack(err error) (failure, bool) {
 	}
 
 	return unmatched(), false
+}
+
+func classifyFollowerConflict(err error) failure {
+	message := "Other stacks or workspaces depend on this stack."
+	blocked, ok := errors.AsType[*dependency.DependentsError](err)
+	if ok {
+		message = fmt.Sprintf("Dependent stacks and workspaces: %d.", blocked.Count)
+	}
+	return coded(
+		http.StatusConflict,
+		message+" To delete this stack, use pulumi stack rm --force.",
+		errcode.TriggerDependents,
+	)
 }
 
 // classifyPlacement maps the errors of the placement of a new stack. ok is

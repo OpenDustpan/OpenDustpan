@@ -1,6 +1,7 @@
 package trustruletest
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -99,7 +101,8 @@ func mustCreate(t *testing.T, h Harness, r trustrule.Rule) {
 
 	fence := h.Namespace(t, r.Namespace.String())
 
-	if err := h.Store.Create(t.Context(), r, fence, auditEntry(r.Namespace, "create", r.ID)); err != nil {
+	w := trustrule.Write{Fence: fence, Entry: auditEntry(r.Namespace, "create", r.ID), Check: allowIssue}
+	if err := h.Store.Create(t.Context(), r, w); err != nil {
 		t.Fatalf("create rule %q: %v", r.Name, err)
 	}
 }
@@ -204,3 +207,6 @@ func sameRule(t *testing.T, got, want trustrule.Rule) {
 		t.Errorf("rule = %+v\nwant %+v", got, want)
 	}
 }
+
+// allowIssue is the issue check of a write that the test does not refuse.
+func allowIssue(context.Context, access.ReachReads) error { return nil }

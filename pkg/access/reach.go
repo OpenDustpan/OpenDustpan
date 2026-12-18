@@ -444,11 +444,29 @@ func reachAdd(r *Reach, obj identity.Object, action identity.Action) {
 // through the grant that gives the action. The issuer of a rule is outside
 // the installation and holds no grant.
 func ReachOf(ctx context.Context, cfg ReachConfig, id string) (Reach, error) {
+	return walkPrincipal(ctx, cfg, id, "")
+}
+
+// TokenIssuerReach returns the reach for the protected group comparison.
+// No path through the recipient can prove that the issuer has independent
+// authority. A person who makes a personal token keeps its own reach.
+func TokenIssuerReach(ctx context.Context, cfg ReachConfig, issuer, recipient string) (Reach, error) {
+	if !validSubjectID(recipient) || !validSubjectID(issuer) {
+		return Reach{}, fmt.Errorf("%w: invalid principal ID", ErrInvalid)
+	}
+	if issuer == recipient {
+		return ReachOf(ctx, cfg, issuer)
+	}
+	return walkPrincipal(ctx, cfg, issuer, recipient)
+}
+
+func walkPrincipal(ctx context.Context, cfg ReachConfig, id, excluded string) (Reach, error) {
 	if err := checkReachConfig(cfg); err != nil {
 		return Reach{}, err
 	}
 
 	w := newReachWalker(cfg, id)
+	w.excluded = excluded
 	w.enqueue(id)
 
 	if err := w.close(ctx); err != nil {
@@ -551,6 +569,7 @@ func emptyReach(cfg ReachConfig) Reach {
 type reachWalker struct {
 	cfg           ReachConfig
 	root          string
+	excluded      string
 	queue         []string
 	visited       map[string]bool
 	queued        map[string]bool
@@ -564,7 +583,7 @@ type reachWalker struct {
 // newReachWalker returns a walker over cfg for the principal root.
 func newReachWalker(cfg ReachConfig, root string) *reachWalker {
 	return &reachWalker{
-		cfg: cfg, root: root, queue: nil,
+		cfg: cfg, root: root, excluded: "", queue: nil,
 		visited: map[string]bool{}, queued: map[string]bool{}, disabled: map[string]bool{},
 		grants: map[string]Grant{}, roles: map[string]Role{},
 		namespaceBots: map[namespace.Name][]string{}, namespaces: map[namespace.Name]bool{},
@@ -573,7 +592,7 @@ func newReachWalker(cfg ReachConfig, root string) *reachWalker {
 
 // enqueue adds id to the queue once.
 func (w *reachWalker) enqueue(id string) {
-	if id == "" || w.visited[id] || w.queued[id] {
+	if id == "" || id == w.excluded || w.visited[id] || w.queued[id] {
 		return
 	}
 
@@ -1028,4 +1047,48 @@ func (r Reach) withUnitID(ctx context.Context, obj identity.Object) (identity.Ob
 	}
 
 	return obj.WithUnitID(id), nil
+}
+
+// ProtectedTokenGroups returns the reach of each protected group of the
+// recipient. SubjectsOf reads active memberships. Check protection on the
+// same reach that the issuer must cover. A failed read refuses the issue.
+func ProtectedTokenGroups(
+	ctx context.Context,
+	cfg ReachConfig,
+	recipient principal.Principal,
+) (map[string]Reach, error) {
+	if err := checkReachConfig(cfg); err != nil {
+		return nil, err
+	}
+	subjects, err := cfg.Callers.SubjectsOf(ctx, recipient.Subject)
+	if err != nil {
+		return nil, fmt.Errorf("read token recipient memberships: %w", err)
+	}
+	// Defense in depth: the store resolves a subject to a stable ID. A
+	// deleted and recreated principal must not supply another membership set.
+	id, _, err := principalSubjectOf(subjects)
+	if err != nil {
+		return nil, err
+	}
+	if id == "" || id != recipient.ID {
+		return nil, fmt.Errorf("%w: token recipient changed", ErrInvalid)
+	}
+	groups := make(map[string]Reach)
+	for _, subject := range subjects {
+		if subject.Kind != SubjectGroup {
+			continue
+		}
+		reach, err := GroupReachOf(ctx, cfg, subject.ID)
+		if err != nil {
+			return nil, err
+		}
+		protected, err := reach.protected(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if protected {
+			groups[subject.ID] = reach
+		}
+	}
+	return groups, nil
 }

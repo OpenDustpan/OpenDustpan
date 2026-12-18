@@ -34,7 +34,7 @@ func sqliteProfileBackupTables() []sqliteBackupTable {
 				"sealed",
 				backupColCreatedAtMs,
 				"activated_at_ms",
-				"retired_at_ms",
+				backupColRetiredAtMs,
 				"deleted_at_ms",
 			},
 		},

@@ -61,6 +61,9 @@ type Config struct {
 	// Manager saves, reads, deletes and fires triggers, and checks the actions
 	// of the caller at each call.
 	Manager *trigger.Manager
+	// Limits reads the live trigger limits and counts, for the check of a save
+	// before the manager is called.
+	Limits trigger.LimitReader
 	// Workers tells the start of a durable operation whether a worker runs.
 	// Nil admits every start.
 	Workers       admit.Source
@@ -87,6 +90,7 @@ type Handler struct {
 	units      coreinventory.Reader
 	store      trigger.Store
 	manager    *trigger.Manager
+	limits     trigger.LimitReader
 	workers    admit.Source
 	authn      identity.Authenticator
 	sessions   *sessionauth.Checker
@@ -110,6 +114,8 @@ func NewHandler(cfg Config) (*Handler, error) {
 		return nil, fmt.Errorf("%w: trigger store", ErrMissingDependency)
 	case cfg.Manager == nil:
 		return nil, fmt.Errorf("%w: trigger manager", ErrMissingDependency)
+	case cfg.Limits == nil:
+		return nil, fmt.Errorf("%w: trigger limit reader", ErrMissingDependency)
 	case cfg.Authenticator == nil:
 		return nil, fmt.Errorf("%w: authenticator", ErrMissingDependency)
 	case cfg.Authorizer == nil:
@@ -128,6 +134,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		units:      cfg.Units,
 		store:      cfg.Store,
 		manager:    cfg.Manager,
+		limits:     cfg.Limits,
 		workers:    cfg.Workers,
 		authn:      cfg.Authenticator,
 		sessions:   cfg.Sessions,

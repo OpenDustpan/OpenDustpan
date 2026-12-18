@@ -1,6 +1,7 @@
 package server_test
 
 import (
+	"database/sql"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -69,7 +70,17 @@ type lockSetup struct{ access, store bool }
 
 func checkLockCreate(t *testing.T, setup lockSetup, rec apiserver.LockRecorder, want int) {
 	t.Helper()
-	st := openServerTemplateStore(t, filepath.Join(t.TempDir(), "dustpan.db"))
+	st, h := lockHandler(t, setup, rec, filepath.Join(t.TempDir(), "dustpan.db"))
+	w := postLockedNamespace(t, h)
+	if w.Code != want {
+		t.Fatalf("access=%t: create = %d, want %d", setup.access, w.Code, want)
+	}
+	checkLockResult(t, st, setup, want)
+}
+
+func lockHandler(t *testing.T, setup lockSetup, rec apiserver.LockRecorder, path string) (*sqlite.Store, http.Handler) {
+	t.Helper()
+	st := openServerTemplateStore(t, path)
 	ns, err := namespace.NewService(namespace.Config{Store: st, Now: nil, Installation: "test"})
 	if err != nil {
 		t.Fatal(err)
@@ -94,6 +105,11 @@ func checkLockCreate(t *testing.T, setup lockSetup, rec apiserver.LockRecorder, 
 	if err != nil {
 		t.Fatal(err)
 	}
+	return st, h
+}
+
+func postLockedNamespace(t *testing.T, h http.Handler) *httptest.ResponseRecorder {
+	t.Helper()
 	r := httptest.NewRequestWithContext(
 		t.Context(),
 		http.MethodPost,
@@ -104,10 +120,61 @@ func checkLockCreate(t *testing.T, setup lockSetup, rec apiserver.LockRecorder, 
 	r.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
-	if w.Code != want {
-		t.Fatalf("access=%t: create = %d %s, want %d", setup.access, w.Code, w.Body.String(), want)
+	return w
+}
+
+func TestNamespaceCreateLockedHousekeepingRefusal(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "dustpan.db")
+	st, h := lockHandler(t, lockSetup{access: true, store: true}, lockTestRecorder{fail: false}, path)
+	db, err := sql.Open("sqlite3", path)
+	if err != nil {
+		t.Fatal(err)
 	}
-	checkLockResult(t, st, setup, want)
+	t.Cleanup(func() {
+		if closeErr := db.Close(); closeErr != nil {
+			t.Error(closeErr)
+		}
+	})
+	const id = "prn-housekeeping-issuer-rotation"
+	_, execErr := db.ExecContext(
+		t.Context(),
+		"UPDATE principals SET subject = 'hostile' WHERE id = ?",
+		id,
+	)
+	if execErr != nil {
+		t.Fatal(execErr)
+	}
+	page := audit.Page{Size: audit.MaxPageSize, Before: 0}
+	before, err := st.List(t.Context(), audit.ServerScope, page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := postLockedNamespace(t, h)
+	const body = `{"message":"create namespace \"gamma\": invalid role or grant: housekeeping principal prn-housekeeping-issuer-rotation","code":400}`
+	if w.Code != http.StatusBadRequest || strings.TrimSpace(w.Body.String()) != body {
+		t.Fatalf("unexpected refusal, status %d", w.Code)
+	}
+	checkLockResult(t, st, lockSetup{access: true, store: true}, http.StatusBadRequest)
+	checkHousekeepingAudit(t, st, id, len(before.Entries))
+}
+
+func checkHousekeepingAudit(t *testing.T, st *sqlite.Store, id string, before int) {
+	t.Helper()
+	page := audit.Page{Size: audit.MaxPageSize, Before: 0}
+	after, err := st.List(t.Context(), audit.ServerScope, page)
+	if err != nil || len(after.Entries) != before+1 {
+		t.Fatal("want one server audit entry")
+	}
+	got := after.Entries[0]
+	if got.Object != id || got.Reason != "invalid housekeeping principal" || got.Outcome != audit.OutcomeDenied ||
+		got.Action != string(identity.ActionServerCreateNamespace) {
+		t.Fatal("wrong denial")
+	}
+	local, err := st.List(t.Context(), "gamma", page)
+	if err != nil || len(local.Entries) != 0 {
+		t.Fatal("unexpected namespace audit")
+	}
 }
 
 func checkLockResult(t *testing.T, st *sqlite.Store, setup lockSetup, want int) {

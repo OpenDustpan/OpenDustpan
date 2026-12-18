@@ -1243,6 +1243,8 @@ type Restore struct {
 	DevReport          string
 	MaintenanceEntered bool
 	AuditEvents        string
+	CleanupDeferrals   int32
+	CleanupWait        string
 }
 
 type Role struct {
@@ -1409,6 +1411,16 @@ type Session struct {
 	SourceIp     string
 	UserAgent    string
 	Generation   int64
+}
+
+type SessionKey struct {
+	ID           string
+	WrapperID    string
+	Ciphertext   []byte
+	CreatedAtMs  int64
+	SealsFromMs  int64
+	SealsUntilMs pgtype.Int8
+	RetiredAtMs  pgtype.Int8
 }
 
 type SessionPolicy struct {

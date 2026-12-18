@@ -452,6 +452,13 @@ type rig struct {
 	savers *savers
 	disp   *dispatcher
 	inv    fakeInventory
+	// limits is the limit reader of the handler, and managerLimits the one of
+	// the manager, so that a test can turn off one layer.
+	limits        *fakeLimits
+	managerLimits *fakeLimits
+	// parts are the other parts of the handler, so that a test can build
+	// the handler again with one part changed.
+	parts *rigParts
 }
 
 func newRig(t *testing.T, authz identity.Authorizer) *rig {
@@ -499,7 +506,10 @@ func newRigGuarded(
 			subjs: nil,
 			err:   nil,
 		},
-		inv: fakeInventory{gone: map[string]bool{}, extra: map[string]coreinventory.Entry{}},
+		inv:           fakeInventory{gone: map[string]bool{}, extra: map[string]coreinventory.Entry{}},
+		limits:        newLimits(),
+		managerLimits: newLimits(),
+		parts:         nil,
 	}
 
 	namespaces, err := namespace.NewService(
@@ -513,7 +523,7 @@ func newRigGuarded(
 
 	manager, err := trigger.NewManager(trigger.ManagerConfig{
 		Store: r.store, Dispatcher: r.disp, Authorizer: authz, Savers: r.savers, Units: unitsPort{inv: r.inv},
-		Fences: fences{}, Now: func() time.Time { return time.Unix(1_800_000_000, 0) },
+		Fences: fences{}, Limits: r.managerLimits, Now: func() time.Time { return time.Unix(1_800_000_000, 0) },
 		NewID: func() trigger.ID {
 			n++
 
@@ -524,25 +534,45 @@ func newRigGuarded(
 		t.Fatalf("manager: %v", err)
 	}
 
-	r.h, err = triggers.NewHandler(triggers.Config{
-		Namespaces:     namespaces,
-		Units:          r.inv,
-		Store:          r.store,
-		Manager:        manager,
-		Workers:        workers,
-		Authenticator:  tokenAuthenticator{},
-		Authorizer:     authz,
-		Audit:          guard.records,
-		OnAuditFailure: nil,
-		DenialLimiter:  guard.limiter,
-		Sessions:       nil,
-		Logger:         logger,
-	})
+	r.parts = &rigParts{
+		namespaces: namespaces, manager: manager, authz: authz, logger: logger, workers: workers, guard: guard,
+	}
+
+	r.h, err = triggers.NewHandler(rigConfig(r, r.parts))
 	if err != nil {
 		t.Fatalf("handler: %v", err)
 	}
 
 	return r
+}
+
+// rigParts are the parts of the handler of a rig that are not fakes of the rig.
+type rigParts struct {
+	namespaces *namespace.Service
+	manager    *trigger.Manager
+	authz      identity.Authorizer
+	logger     *slog.Logger
+	workers    admit.Source
+	guard      guardOptions
+}
+
+// rigConfig returns the handler config of r.
+func rigConfig(r *rig, p *rigParts) triggers.Config {
+	return triggers.Config{
+		Namespaces:     p.namespaces,
+		Units:          r.inv,
+		Store:          r.store,
+		Manager:        p.manager,
+		Limits:         r.limits,
+		Workers:        p.workers,
+		Authenticator:  tokenAuthenticator{},
+		Authorizer:     p.authz,
+		Audit:          p.guard.records,
+		OnAuditFailure: nil,
+		DenialLimiter:  p.guard.limiter,
+		Sessions:       nil,
+		Logger:         p.logger,
+	}
 }
 
 // request is one call of a test.
@@ -631,4 +661,58 @@ func (a *recordingAudit) denied() []audit.Entry {
 	defer a.mu.Unlock()
 
 	return slices.Clone(a.entries)
+}
+
+// fakeLimits is a trigger.LimitReader that gives usage, or err. It counts its
+// calls and keeps the last units that it read.
+type fakeLimits struct {
+	mu     sync.Mutex
+	usage  trigger.LimitUsage
+	err    error
+	calls  int
+	unit   graph.Unit
+	source graph.Unit
+}
+
+// newLimits returns a fakeLimits with the default limits and no saved rows.
+func newLimits() *fakeLimits {
+	return &fakeLimits{
+		mu:     sync.Mutex{},
+		usage:  trigger.LimitUsage{UnitLimit: 20, UnitCount: 0, SourceLimit: 50, SourceCount: 0},
+		err:    nil,
+		calls:  0,
+		unit:   graph.Unit{Namespace: "", Tool: "", ID: ""},
+		source: graph.Unit{Namespace: "", Tool: "", ID: ""},
+	}
+}
+
+// LimitUsage implements trigger.LimitReader.
+func (l *fakeLimits) LimitUsage(_ context.Context, unit, source graph.Unit) (trigger.LimitUsage, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.calls++
+	l.unit, l.source = unit, source
+
+	if l.err != nil {
+		return trigger.LimitUsage{}, l.err
+	}
+
+	return l.usage, nil
+}
+
+// set makes each later read give usage and err.
+func (l *fakeLimits) set(usage trigger.LimitUsage, err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.usage, l.err = usage, err
+}
+
+// count returns the number of reads.
+func (l *fakeLimits) count() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return l.calls
 }

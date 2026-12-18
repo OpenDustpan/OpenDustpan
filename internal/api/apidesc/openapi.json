@@ -3122,6 +3122,7 @@
           "server.route-not-found",
           "session.csrf",
           "session.other-site",
+          "session.reason-required",
           "settings.key-unknown",
           "settings.locked",
           "settings.patch-invalid",
@@ -3201,6 +3202,7 @@
           "token.unsupported",
           "token.wrong-kind",
           "trigger.cycle",
+          "trigger.dependents",
           "trigger.disabled",
           "trigger.fire-conflict",
           "trigger.invalid",
@@ -3564,6 +3566,9 @@
           "backupID": {
             "type": "string"
           },
+          "cleanup": {
+            "$ref": "#/components/schemas/RestoreCleanup"
+          },
           "devData": {
             "$ref": "#/components/schemas/DevData"
           },
@@ -3612,6 +3617,7 @@
         },
         "required": [
           "backupID",
+          "cleanup",
           "id",
           "missingBlobLimit",
           "requestedBy",
@@ -7971,6 +7977,26 @@
         ],
         "type": "object"
       },
+      "RestoreCleanup": {
+        "properties": {
+          "deferrals": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "lastWait": {
+            "type": "string"
+          },
+          "limit": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "deferrals",
+          "limit"
+        ],
+        "type": "object"
+      },
       "RestoreEndedError": {
         "description": "The error answer with the code restore.ended.",
         "properties": {
@@ -9305,6 +9331,137 @@
         },
         "required": [
           "versions"
+        ],
+        "type": "object"
+      },
+      "SessionKey": {
+        "properties": {
+          "createdAt": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "retiresAt": {
+            "type": "string"
+          },
+          "sealsFrom": {
+            "type": "string"
+          },
+          "sealsUntil": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "createdAt",
+          "id",
+          "sealsFrom",
+          "state"
+        ],
+        "type": "object"
+      },
+      "SessionKeyRotateRequest": {
+        "properties": {
+          "reason": {
+            "type": "string"
+          },
+          "retireAll": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "reason",
+          "retireAll"
+        ],
+        "type": "object"
+      },
+      "SessionKeyRotation": {
+        "properties": {
+          "lastReloadAt": {
+            "type": "string"
+          },
+          "nextRotationAt": {
+            "type": "string"
+          },
+          "onDemandReloadMinSeconds": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "periodDays": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "periodLayer": {
+            "type": "string"
+          },
+          "reloadIntervalSeconds": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "retireAfterSeconds": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "sealCountInstance": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "sealCountLimit": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "sealDelaySeconds": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "sealToRetireSeconds": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "staleAfterSeconds": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "onDemandReloadMinSeconds",
+          "periodDays",
+          "periodLayer",
+          "reloadIntervalSeconds",
+          "retireAfterSeconds",
+          "sealCountInstance",
+          "sealCountLimit",
+          "sealDelaySeconds",
+          "sealToRetireSeconds",
+          "staleAfterSeconds"
+        ],
+        "type": "object"
+      },
+      "SessionKeys": {
+        "properties": {
+          "keys": {
+            "items": {
+              "$ref": "#/components/schemas/SessionKey"
+            },
+            "type": "array"
+          },
+          "purposes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "rotation": {
+            "$ref": "#/components/schemas/SessionKeyRotation"
+          }
+        },
+        "required": [
+          "keys",
+          "purposes",
+          "rotation"
         ],
         "type": "object"
       },
@@ -28008,6 +28165,88 @@
         ]
       }
     },
+    "/api/dustpan/v1/session-keys": {
+      "get": {
+        "operationId": "getSessionKeys",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionKeys"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "session-keys"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "server:manage-sign-in",
+            "object": "server"
+          }
+        ]
+      }
+    },
+    "/api/dustpan/v1/session-keys/rotate": {
+      "post": {
+        "operationId": "rotateSessionKeys",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionKeyRotateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionKeys"
+                }
+              }
+            },
+            "description": "The request succeeded."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorAnswer"
+                }
+              }
+            },
+            "description": "The request failed."
+          }
+        },
+        "tags": [
+          "session-keys"
+        ],
+        "x-dustpan-actions": [
+          {
+            "action": "server:manage-sign-in",
+            "object": "server"
+          }
+        ]
+      }
+    },
     "/api/dustpan/v1/settings": {
       "get": {
         "operationId": "getSettings",
@@ -28719,6 +28958,9 @@
     },
     {
       "name": "self-service"
+    },
+    {
+      "name": "session-keys"
     },
     {
       "name": "settings"

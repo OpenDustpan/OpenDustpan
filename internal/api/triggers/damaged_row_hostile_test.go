@@ -174,6 +174,7 @@ func newSpyRigLogged(
 		Savers:     &savers{err: nil},
 		Units:      lenientUnits{inv: liar},
 		Fences:     fences{},
+		Limits:     newLimits(),
 		Now:        func() time.Time { return time.Unix(1_800_000_000, 0) },
 		NewID:      func() trigger.ID { return "trg-1" },
 	})
@@ -182,7 +183,7 @@ func newSpyRigLogged(
 	}
 
 	h, err := triggers.NewHandler(triggers.Config{
-		Namespaces: namespaces, Units: liar, Store: spy, Manager: manager,
+		Namespaces: namespaces, Units: liar, Store: spy, Manager: manager, Limits: newLimits(),
 		Workers: nil, Authenticator: tokenAuthenticator{}, Authorizer: authz,
 		Audit:          &recordingAudit{Store: nil, mu: sync.Mutex{}, entries: nil},
 		OnAuditFailure: nil, DenialLimiter: nil, Sessions: nil, Logger: logger,

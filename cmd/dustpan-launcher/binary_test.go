@@ -247,3 +247,30 @@ func TestTheBinaryDispatchesTheProxyMode(t *testing.T) {
 		t.Fatalf("exit %d, stderr %q: the proxy mode did not run", code, stderr)
 	}
 }
+
+// TestHelpPrintsTheFlagsAndStopsWithZero starts the built binary with each
+// help flag. It prints each flag with its default on standard output and stops
+// with exit code 0, and it needs no server and no handoff.
+func TestHelpPrintsTheFlagsAndStopsWithZero(t *testing.T) {
+	t.Parallel()
+
+	bin := buildLauncher(t)
+
+	for _, args := range [][]string{{"--help"}, {"-h"}, {"run", "--help"}} {
+		var stdout, stderr bytes.Buffer
+
+		cmd := command(bin, args...)
+		cmd.Env = []string{}
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+
+		if err := cmd.Run(); err != nil {
+			t.Fatalf("%v: %v, stderr %q", args, err, stderr.String())
+		}
+
+		for _, want := range []string{"--work-dir", launcher.DefaultWorkDir, "--secrets-dir", launcher.DefaultSecretsDir} {
+			if !strings.Contains(stdout.String(), want) {
+				t.Errorf("%v: stdout does not name %q", args, want)
+			}
+		}
+	}
+}

@@ -6,7 +6,8 @@
 
 - [x] 1.1 Verify the existing cases for double claims, foreign slots and missed slots in `pkg/trigger/triggertest/claim.go`. `TestTriggerConformance` passed on SQLite and PostgreSQL.
 - [x] 1.2 Verify that `Dispatcher.Scheduled` refuses both a different minute and a fractional instant with `ErrInvalid` before the starter runs. Both started jobs before the fix. `go test -race ./pkg/trigger/...` passes the dispatcher conformance suite in memory, and `TestTriggerConformance` passes on SQLite and on a local PostgreSQL 18.
-- [ ] 1.3 Add cron tests for parser, Next, presets and spread in the new cron package, by extending in place the existing file internal/cron/cron_test.go (main has it; add only the new cases). Check: TestSchedulePresetSpread fails on main
+- [x] 1.3a Add parser and Next cases to `internal/cron/cron_test.go`. Check the spread of all four presets in `TestSchedulePresetSpread`. Check the first daily slot on save and re-enable on SQLite and PostgreSQL. Check the exact clock boundary in the shared store transaction.
+- [ ] 1.3 Verify the expected failure of `TestSchedulePresetSpread` on main. The new test passes with the code on main. It fails when the last run of the six-hour preset moves one hour earlier.
 - [ ] 1.4 Add the failing tests `TestScheduleTriggerRefusedWithoutRunnerPool` and `TestDueSlotWithoutRunnerPoolStartsNoJob` in pkg/trigger/schedule_pool_test.go for the requirements of a missing runner pool: the 409 answer with `runner.pool-required` and its errorArgs, and no write. The due test reads the audit entry with the code. One row: a caller without the action, in a namespace with no runner pool, gets the existing denial (403 or 404), never 409. A mutant that moves the pool check before the authorization check fails that row. Check: `go test ./pkg/trigger/... -run 'TestScheduleTriggerRefusedWithoutRunnerPool|TestDueSlotWithoutRunnerPoolStartsNoJob'` fails on main.
 
 ## 2. Build

@@ -24,7 +24,7 @@ func updateRefusalFixture(
 	underlying := &fakeStore{created: nil, entries: nil, deleted: nil}
 	store := &seededStore{fakeStore: underlying, stored: stored}
 	authz := writerGrants()
-	reach := &fakeReach{checked: nil, err: nil}
+	reach := newFakeReach()
 
 	disabled := principalOf("prn-disabled", principal.KindService, "acme")
 	disabled.DisabledAt = time.Unix(1, 0)

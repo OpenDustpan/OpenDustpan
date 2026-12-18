@@ -131,6 +131,15 @@ type restoreDoc struct {
 	Warnings         []restoreWarningDoc `json:"warnings"`
 	PreBackupFound   *findingsDoc        `json:"preBackupFound"`
 	MissingBlobLimit limitDoc            `json:"missingBlobLimit"`
+	Cleanup          cleanupDoc          `json:"cleanup"`
+}
+
+// cleanupDoc is the count of cleanup tries that waited for a lock on the old
+// data, with the limit.
+type cleanupDoc struct {
+	Deferrals int    `json:"deferrals"`
+	Limit     int    `json:"limit"`
+	LastWait  string `json:"lastWait"`
 }
 
 // startRestore starts a restore of backupID on server 0 and returns its ID.
@@ -198,6 +207,7 @@ func waitRestoreEnd(t *testing.T, c *servertest.Cluster, id string) restoreDoc {
 	return restoreDoc{
 		ID: id, State: "", PreBackupID: "", Error: "", Warnings: nil, PreBackupFound: nil,
 		MissingBlobLimit: limitDoc{Count: 0, Percent: 0, PercentAbove: 0},
+		Cleanup:          cleanupDoc{Deferrals: 0, Limit: 0, LastWait: ""},
 	}
 }
 
@@ -320,6 +330,10 @@ func TestRestoreWritesAMissingStateBlob(t *testing.T) {
 
 	if doc.MissingBlobLimit != (limitDoc{Count: 10, Percent: 20, PercentAbove: 1}) {
 		t.Fatalf("missingBlobLimit = %+v, want 10 blobs, or 20 percent when more than 1", doc.MissingBlobLimit)
+	}
+
+	if doc.Cleanup != (cleanupDoc{Deferrals: 0, Limit: 10, LastWait: ""}) {
+		t.Fatalf("cleanup = %+v, want no wait of a limit of 10", doc.Cleanup)
 	}
 
 	if got := readFile(t, r.root, r.victim); !bytes.Equal(got, r.first) {

@@ -1770,12 +1770,14 @@ VALUES ($1, 'checking', $2, '', $3, $4, NULL, '', $5)
 ON CONFLICT DO NOTHING;
 
 -- name: GetRestore :one
-SELECT id, state, backup_id, pre_backup_id, requested_by, started_at_ms, ended_at_ms, error, dev_report
+SELECT id, state, backup_id, pre_backup_id, requested_by, started_at_ms, ended_at_ms, error, dev_report,
+       cleanup_deferrals, cleanup_wait
 FROM restores
 WHERE id = $1;
 
 -- name: ListRestores :many
-SELECT id, state, backup_id, pre_backup_id, requested_by, started_at_ms, ended_at_ms, error, dev_report
+SELECT id, state, backup_id, pre_backup_id, requested_by, started_at_ms, ended_at_ms, error, dev_report,
+       cleanup_deferrals, cleanup_wait
 FROM restores
 ORDER BY started_at_ms DESC, id ASC;
 
@@ -1785,6 +1787,19 @@ ORDER BY started_at_ms DESC, id ASC;
 SELECT state, maintenance_entered
 FROM restores
 WHERE id = $1;
+
+-- name: DeferRestoreCleanup :one
+-- Counts one cleanup wait of one applying restore and stores the reason of the
+-- wait. The count stops at max_deferrals. A restore that is not applying
+-- matches no row.
+-- Defense in depth: countCleanupWait returns before this query when the count
+-- is at MaxCleanupDeferrals already. The LEAST cap stays so that a caller that
+-- skips that check cannot count past the limit; it does not rely on that check.
+UPDATE restores
+SET cleanup_deferrals = LEAST(cleanup_deferrals + 1, sqlc.arg(max_deferrals)::integer),
+    cleanup_wait = sqlc.arg(wait)
+WHERE id = sqlc.arg(id) AND state = 'applying'
+RETURNING cleanup_deferrals;
 
 -- name: EndRestore :execrows
 -- Moves one running restore to its end state with its final dev report, and
@@ -3386,6 +3401,33 @@ ON CONFLICT DO NOTHING;
 
 -- name: PruneUsedTickets :execrows
 DELETE FROM used_tickets WHERE until_ms <= $1;
+
+-- name: GetSessionKeyRetiredAt :one
+-- Reads the retirement time of one session key version, NULL while it is
+-- not retired.
+SELECT retired_at_ms FROM session_keys WHERE id = $1;
+
+-- name: InsertSessionKey :execrows
+-- Stores a new session key version. A taken ID writes no row.
+INSERT INTO session_keys (id, wrapper_id, ciphertext, created_at_ms, seals_from_ms)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT DO NOTHING;
+
+-- name: ListSessionKeys :many
+-- Lists the session key versions that are not retired, newest first.
+SELECT id, wrapper_id, ciphertext, created_at_ms, seals_from_ms, seals_until_ms
+FROM session_keys
+WHERE retired_at_ms IS NULL
+ORDER BY created_at_ms DESC, id COLLATE "C" DESC;
+
+-- name: RetireSessionKey :execrows
+-- Retires one session key version that is not retired.
+UPDATE session_keys SET retired_at_ms = sqlc.arg('retired_at_ms')::bigint
+WHERE id = sqlc.arg('id') AND retired_at_ms IS NULL;
+
+-- name: SetSessionKeySealsUntil :exec
+-- Sets the end of the seal of one session key version, NULL for the newest.
+UPDATE session_keys SET seals_until_ms = sqlc.narg('seals_until_ms')::bigint WHERE id = sqlc.arg('id');
 
 -- name: GetSessionPolicy :one
 SELECT idle_ms, max_length_ms, updated_at_ms, token_freshness_ms FROM session_policy WHERE id = 1;
@@ -6304,6 +6346,19 @@ SELECT count(*) FROM triggers AS t
 JOIN namespaces AS n ON n.id = t.namespace_id
 WHERE n.name = sqlc.arg(namespace) AND t.unit_tool = sqlc.arg(unit_tool) AND t.unit_id = sqlc.arg(unit_id);
 
+-- name: CountDeclaredFollowers :one
+-- Count distinct dependents for a delete, without the graph page limit.
+SELECT count(*) FROM (
+    SELECT DISTINCT t.unit_tool, t.unit_id FROM triggers AS t
+    JOIN namespaces AS n ON n.id = t.namespace_id
+    WHERE n.name = sqlc.arg(namespace) AND t.kind = 'follows' AND t.source_namespace = n.name
+      AND t.source_tool = sqlc.arg(source_tool) AND t.source_unit_id = sqlc.arg(source_unit_id)
+      AND (EXISTS (SELECT 1 FROM inventory AS i
+                   WHERE i.namespace = n.name AND i.tool = t.unit_tool AND i.unit_id = t.unit_id)
+        OR EXISTS (SELECT 1 FROM inventory_deleted AS d
+                   WHERE d.namespace = n.name AND d.tool = t.unit_tool AND d.unit_id = t.unit_id))
+) AS followers;
+
 -- name: CountTriggerFollowers :one
 -- Count saved followers, including disabled ones, before adding an edge.
 SELECT count(*) FROM triggers AS t
@@ -6331,6 +6386,34 @@ WHERE n.name = sqlc.arg(namespace) AND t.kind = 'follows' AND t.enabled = 1
   AND t.source_namespace = sqlc.arg(source_namespace) AND t.source_tool = sqlc.arg(source_tool)
   AND t.source_unit_id = sqlc.arg(source_unit_id)
 ORDER BY t.id COLLATE "C";
+
+-- name: ListDeclaredFollowers :many
+-- A disabled trigger keeps its declaration. Keep both ends through recovery.
+WITH ranked AS (
+    SELECT n.name AS namespace, t.*,
+        row_number() OVER (PARTITION BY t.namespace_id, t.source_tool, t.source_unit_id, t.unit_tool, t.unit_id
+                           ORDER BY t.updated_at_ms DESC, t.id) AS position_in_pair
+    FROM triggers AS t
+    JOIN namespaces AS n ON n.id = t.namespace_id
+    WHERE t.kind = 'follows' AND t.source_namespace = n.name
+      AND ((t.source_tool || ':' || n.name || '/' || t.source_unit_id) = ANY(sqlc.arg(sources)::text[])
+        OR (t.unit_tool || ':' || n.name || '/' || t.unit_id) = ANY(sqlc.arg(dependents)::text[]))
+      AND (EXISTS (SELECT 1 FROM inventory AS i
+                   WHERE i.namespace = n.name AND i.tool = t.source_tool AND i.unit_id = t.source_unit_id)
+        OR EXISTS (SELECT 1 FROM inventory_deleted AS d
+                   WHERE d.namespace = n.name AND d.tool = t.source_tool AND d.unit_id = t.source_unit_id))
+      AND (EXISTS (SELECT 1 FROM inventory AS i
+                   WHERE i.namespace = n.name AND i.tool = t.unit_tool AND i.unit_id = t.unit_id)
+        OR EXISTS (SELECT 1 FROM inventory_deleted AS d
+                   WHERE d.namespace = n.name AND d.tool = t.unit_tool AND d.unit_id = t.unit_id))
+)
+SELECT namespace, id, unit_tool, unit_id, kind, preset, cron, source_namespace, source_tool,
+    source_unit_id, enabled, last_saver_subject, last_saver_id, created_at_ms, updated_at_ms, next_slot_ms
+FROM ranked
+WHERE position_in_pair = 1
+ORDER BY (source_tool || ':' || namespace || '/' || source_unit_id) COLLATE "C",
+         (unit_tool || ':' || namespace || '/' || unit_id) COLLATE "C"
+LIMIT sqlc.arg(max_rows);
 
 -- name: ListEnabledFollowTriggers :many
 SELECT n.name AS namespace, t.id, t.unit_tool, t.unit_id, t.kind, t.preset, t.cron, t.source_namespace,

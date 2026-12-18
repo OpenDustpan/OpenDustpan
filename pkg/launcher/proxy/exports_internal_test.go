@@ -117,3 +117,15 @@ func ProbeGuardedDial(
 
 	return g.DialContext
 }
+
+// WithPipeDial returns cfg with a connect function that calls dial in place
+// of a socket connect, so a test can give the proxy an in-memory connection.
+// The resolve and the address checks of the guard still run first. The
+// Control check of the socket does not run, because no socket opens.
+func WithPipeDial(cfg Config, dial func(ctx context.Context) (net.Conn, error)) Config {
+	cfg.dial = func(ctx context.Context, _ *net.Dialer, _ netip.AddrPort) (net.Conn, error) {
+		return dial(ctx)
+	}
+
+	return cfg
+}

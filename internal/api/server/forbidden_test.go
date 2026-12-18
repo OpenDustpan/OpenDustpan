@@ -70,6 +70,7 @@ func forbiddenHandler(t *testing.T, err error) testHandler {
 		IPAllowlists:       nil,
 		Gates:              nil,
 		SessionPolicy:      nil,
+		SessionKeys:        nil,
 		SignIn:             nil,
 		CheckpointEpochs:   nil,
 		DenialLimiter:      nil,
