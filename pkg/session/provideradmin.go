@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/audit"
-	"opendustpan.org/opendustpan/pkg/localuser"
+	"opendustpan.org/opendustpan/pkg/setting"
 )
 
 // ErrProviderStatic reports a change of a provider ID that the flags, the
@@ -115,15 +115,16 @@ func (c OAuthChange) apply(s OAuthSettings) OAuthSettings {
 
 // ProviderAdminConfig holds the dependencies of ProviderAdmin. Static
 // lists the provider IDs that the configuration of the server sets.
-// SignInPath is the rule that each disable and each delete applies in its
-// transaction; its zero value is the strictest rule.
+// Guard is the rule of the settings that each update, disable and delete
+// applies in its transaction, for example that a sign-in path remains; nil
+// makes the store apply its strictest rule.
 type ProviderAdminConfig struct {
-	Store      ProviderConfigStore
-	Binder     ProviderStore
-	Secrets    SecretSealer
-	Now        func() time.Time
-	Static     []string
-	SignInPath localuser.SignInPath
+	Store   ProviderConfigStore
+	Binder  ProviderStore
+	Secrets SecretSealer
+	Now     func() time.Time
+	Guard   setting.Guard
+	Static  []string
 }
 
 // ProviderAdmin manages the sign-in providers that the API keeps. It binds
@@ -138,7 +139,7 @@ type ProviderAdmin struct {
 	secrets SecretSealer
 	now     func() time.Time
 	static  []string
-	path    localuser.SignInPath
+	guard   setting.Guard
 }
 
 // NewProviderAdmin returns a ProviderAdmin. Store, Binder and Secrets are
@@ -160,7 +161,7 @@ func NewProviderAdmin(cfg ProviderAdminConfig) (*ProviderAdmin, error) {
 
 	return &ProviderAdmin{
 		store: cfg.Store, binder: cfg.Binder, secrets: cfg.Secrets, now: now, static: slices.Clone(cfg.Static),
-		path: cfg.SignInPath,
+		guard: cfg.Guard,
 	}, nil
 }
 
@@ -348,7 +349,7 @@ func (a *ProviderAdmin) Delete(ctx context.Context, e audit.Entry, id string) er
 	}
 
 	at := a.now().UTC()
-	if err := a.store.DeleteProviderConfig(ctx, id, providerEntry(e, at, id, nil), a.path); err != nil {
+	if err := a.store.DeleteProviderConfig(ctx, id, providerEntry(e, at, id, nil), a.guard); err != nil {
 		if errors.Is(err, ErrProviderInUse) {
 			return inUseError{id: id, err: err}
 		}
@@ -397,10 +398,9 @@ func (a *ProviderAdmin) write(ctx context.Context, e audit.Entry, in *writeInput
 	// disables and changes a setting, takes the general write.
 	var storeErr error
 	if disable {
-		d := ProviderDisable{ID: id, Version: old.Version, UpdatedAt: p.UpdatedAt}
-		storeErr = a.store.DisableProviderConfig(ctx, d, entry, a.path)
+		storeErr = a.store.DisableProviderConfig(ctx, p, entry, a.guard)
 	} else {
-		storeErr = a.store.UpdateProviderConfig(ctx, p, entry, a.path)
+		storeErr = a.store.UpdateProviderConfig(ctx, p, entry, a.guard)
 	}
 
 	if storeErr != nil {

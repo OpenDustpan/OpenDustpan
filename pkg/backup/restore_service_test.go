@@ -23,7 +23,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/durable/durabletest"
 	"opendustpan.org/opendustpan/pkg/installation"
-	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/secret"
 )
@@ -793,7 +792,7 @@ func newRestoreServiceSetupOn(
 		Logger:              nil,
 		AccessSetting:       nil,
 		AccessSettingStatic: nil,
-		SignInPath:          localuser.SignInPath{},
+		Guard:               nil,
 	}
 	change(&cfg)
 
@@ -979,7 +978,7 @@ func TestRestoreSecondStartWhileRunningConflicts(t *testing.T) {
 		RetryBase:           time.Millisecond,
 		AccessSetting:       nil,
 		AccessSettingStatic: nil,
-		SignInPath:          localuser.SignInPath{},
+		Guard:               nil,
 	})
 	if err != nil {
 		t.Fatalf("new second service: %v", err)
@@ -1102,7 +1101,7 @@ func TestRestoreMutatedTargetCannotApply(t *testing.T) {
 		RetryBase:           time.Millisecond,
 		AccessSetting:       nil,
 		AccessSettingStatic: nil,
-		SignInPath:          localuser.SignInPath{},
+		Guard:               nil,
 	})
 	if err != nil {
 		t.Fatalf("new restore service: %v", err)
@@ -1337,7 +1336,7 @@ func TestRestoreFailureLogsCauseWithoutDriverDetail(t *testing.T) {
 		RetryBase:           time.Millisecond,
 		AccessSetting:       nil,
 		AccessSettingStatic: nil,
-		SignInPath:          localuser.SignInPath{},
+		Guard:               nil,
 	})
 	if err != nil {
 		t.Fatalf("new restore service: %v", err)
@@ -1476,7 +1475,7 @@ func TestRestorePreservesPreBackupAcrossSwap(t *testing.T) {
 		RetryBase:           time.Millisecond,
 		AccessSetting:       nil,
 		AccessSettingStatic: nil,
-		SignInPath:          localuser.SignInPath{},
+		Guard:               nil,
 	})
 	if err != nil {
 		t.Fatalf("new restore service: %v", err)
@@ -1566,7 +1565,7 @@ func restoreServiceWithHook(
 		RetryBase:           time.Millisecond,
 		AccessSetting:       nil,
 		AccessSettingStatic: nil,
-		SignInPath:          localuser.SignInPath{},
+		Guard:               nil,
 	})
 	if err != nil {
 		t.Fatalf("new restore service with a hook: %v", err)
@@ -1606,7 +1605,7 @@ func restoreServiceAdmitting(
 		RetryBase:           time.Millisecond,
 		AccessSetting:       nil,
 		AccessSettingStatic: nil,
-		SignInPath:          localuser.SignInPath{},
+		Guard:               nil,
 	})
 	if err != nil {
 		t.Fatalf("new restore service with an admit hook: %v", err)
@@ -1799,7 +1798,7 @@ func TestRestoreRefusesForeignDescriptorPath(t *testing.T) {
 		RetryBase:           time.Millisecond,
 		AccessSetting:       nil,
 		AccessSettingStatic: nil,
-		SignInPath:          localuser.SignInPath{},
+		Guard:               nil,
 	})
 	if err != nil {
 		t.Fatalf("new restore service: %v", err)
@@ -1903,7 +1902,7 @@ func TestRestoreRefusesOtherFormat(t *testing.T) {
 		RetryBase:           time.Millisecond,
 		AccessSetting:       nil,
 		AccessSettingStatic: nil,
-		SignInPath:          localuser.SignInPath{},
+		Guard:               nil,
 	})
 	if err != nil {
 		t.Fatalf("new restore service: %v", err)

@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"opendustpan.org/opendustpan/pkg/audit"
-	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/session"
 )
 
@@ -35,14 +34,14 @@ func testProviderDisableEndsSessions(t *testing.T, s Store) {
 	}
 
 	corp.Version, corp.UpdatedAt, corp.DisplayName = 2, at(6), "Corp SSO"
-	if err := s.UpdateProviderConfig(ctx, corp, providerEntry("corp", at(6)), localuser.SignInPath{}); err != nil {
+	if err := s.UpdateProviderConfig(ctx, corp, providerEntry("corp", at(6)), nil); err != nil {
 		t.Fatalf("rename: %v", err)
 	}
 
 	checkSessionActive(t, s, "ses-alice1", "ses-alice2", "ses-bob")
 
 	corp.Version, corp.UpdatedAt, corp.Enabled = 3, at(7), false
-	if err := s.UpdateProviderConfig(ctx, corp, providerEntry("corp", at(7)), localuser.SignInPath{}); err != nil {
+	if err := s.UpdateProviderConfig(ctx, corp, providerEntry("corp", at(7)), nil); err != nil {
 		t.Fatalf("disable: %v", err)
 	}
 
@@ -145,7 +144,7 @@ func testProviderSessionNeedsEnabled(t *testing.T, s Store) {
 	checkSessionActive(t, s, "ses-first")
 
 	corp.Version, corp.UpdatedAt, corp.Enabled = 2, at(7), false
-	if err := s.UpdateProviderConfig(ctx, corp, providerEntry("corp", at(7)), localuser.SignInPath{}); err != nil {
+	if err := s.UpdateProviderConfig(ctx, corp, providerEntry("corp", at(7)), nil); err != nil {
 		t.Fatalf("disable: %v", err)
 	}
 

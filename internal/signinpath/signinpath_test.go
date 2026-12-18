@@ -1,10 +1,11 @@
-package localuser_test
+package signinpath_test
 
 import (
 	"context"
 	"errors"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/setting"
@@ -13,7 +14,7 @@ import (
 // errReadDown is the error of a read that fails.
 var errReadDown = errors.New("read down")
 
-// pathReader is a localuser.SignInPathReader with fixed answers.
+// pathReader is a signinpath.Reader with fixed answers.
 type pathReader struct {
 	value    string
 	found    bool
@@ -39,67 +40,67 @@ func TestSignInPathCheck(t *testing.T) {
 
 	tests := []struct {
 		name   string
-		path   localuser.SignInPath
-		reader localuser.SignInPathReader
+		path   signinpath.Rule
+		reader signinpath.Reader
 		want   error
 	}{
 		{
-			name: "stored false and no provider is refused", path: localuser.NewSignInPath(false, nil), reader: off,
+			name: "stored false and no provider is refused", path: signinpath.New(false, nil), reader: off,
 			want: localuser.ErrNoSignInPath,
 		},
 		{
-			name: "the zero rule is the strictest", path: localuser.SignInPath{}, reader: off,
+			name: "the zero rule is the strictest", path: signinpath.Rule{}, reader: off,
 			want: localuser.ErrNoSignInPath,
 		},
 		{
-			name: "a negative count is no provider", path: localuser.SignInPath{},
+			name: "a negative count is no provider", path: signinpath.Rule{},
 			reader: pathReader{value: "false", found: true, valueErr: nil, count: -1, countErr: nil},
 			want:   localuser.ErrNoSignInPath,
 		},
 		{
-			name: "an enabled provider keeps a path", path: localuser.SignInPath{},
+			name: "an enabled provider keeps a path", path: signinpath.Rule{},
 			reader: pathReader{value: "false", found: true, valueErr: nil, count: 1, countErr: nil}, want: nil,
 		},
 		{
-			name: "a provider of the configuration keeps a path", path: localuser.NewSignInPath(true, nil),
+			name: "a provider of the configuration keeps a path", path: signinpath.New(true, nil),
 			reader: off, want: nil,
 		},
 		{
-			name: "a provider of the configuration needs no reader", path: localuser.NewSignInPath(true, nil),
+			name: "a provider of the configuration needs no reader", path: signinpath.New(true, nil),
 			reader: nil, want: nil,
 		},
 		{
-			name: "the static value wins over the stored value", path: localuser.NewSignInPath(false, new("true")),
+			name: "the static value wins over the stored value", path: signinpath.New(false, new("true")),
 			reader: off, want: nil,
 		},
 		{
-			name: "a static false is refused with a stored true", path: localuser.NewSignInPath(false, new("false")),
+			name: "a static false is refused with a stored true", path: signinpath.New(false, new("false")),
 			reader: pathReader{value: "true", found: true, valueErr: nil, count: 0, countErr: nil},
 			want:   localuser.ErrNoSignInPath,
 		},
 		{
-			name: "stored true keeps a path", path: localuser.SignInPath{},
+			name: "stored true keeps a path", path: signinpath.Rule{},
 			reader: pathReader{value: "true", found: true, valueErr: nil, count: 0, countErr: nil}, want: nil,
 		},
 		{
-			name: "no stored value keeps a path", path: localuser.SignInPath{},
+			name: "no stored value keeps a path", path: signinpath.Rule{},
 			reader: pathReader{value: "", found: false, valueErr: nil, count: 0, countErr: nil}, want: nil,
 		},
 		{
-			name: "a stored value that the declaration refuses is the default", path: localuser.SignInPath{},
+			name: "a stored value that the declaration refuses is the default", path: signinpath.Rule{},
 			reader: pathReader{value: "FALSE", found: true, valueErr: nil, count: 0, countErr: nil}, want: nil,
 		},
 		{
-			name: "a nil reader fails closed", path: localuser.SignInPath{}, reader: nil,
+			name: "a nil reader fails closed", path: signinpath.Rule{}, reader: nil,
 			want: localuser.ErrSignInPathUnavailable,
 		},
 		{
-			name: "a failed read of the setting fails closed", path: localuser.SignInPath{},
+			name: "a failed read of the setting fails closed", path: signinpath.Rule{},
 			reader: pathReader{value: "", found: false, valueErr: errReadDown, count: 1, countErr: nil},
 			want:   localuser.ErrSignInPathUnavailable,
 		},
 		{
-			name: "a failed count fails closed", path: localuser.SignInPath{},
+			name: "a failed count fails closed", path: signinpath.Rule{},
 			reader: pathReader{value: "false", found: true, valueErr: nil, count: 1, countErr: errReadDown},
 			want:   localuser.ErrSignInPathUnavailable,
 		},
@@ -123,14 +124,14 @@ func TestSignInPathStaticOff(t *testing.T) {
 
 	tests := []struct {
 		name string
-		path localuser.SignInPath
+		path signinpath.Rule
 		want bool
 	}{
-		{name: "static false and no provider", path: localuser.NewSignInPath(false, new("false")), want: true},
-		{name: "static false and a provider", path: localuser.NewSignInPath(true, new("false")), want: false},
-		{name: "static true", path: localuser.NewSignInPath(false, new("true")), want: false},
-		{name: "no static value", path: localuser.NewSignInPath(false, nil), want: false},
-		{name: "the zero rule", path: localuser.SignInPath{}, want: false},
+		{name: "static false and no provider", path: signinpath.New(false, new("false")), want: true},
+		{name: "static false and a provider", path: signinpath.New(true, new("false")), want: false},
+		{name: "static true", path: signinpath.New(false, new("true")), want: false},
+		{name: "no static value", path: signinpath.New(false, nil), want: false},
+		{name: "the zero rule", path: signinpath.Rule{}, want: false},
 	}
 
 	for _, tc := range tests {
@@ -211,39 +212,39 @@ func TestSettingGuard(t *testing.T) {
 
 	tests := []struct {
 		name  string
-		path  localuser.SignInPath
+		path  signinpath.Rule
 		tx    setting.Tx
 		scope setting.Scope
 		after setting.Resource
 		want  error
 	}{
 		{
-			name: "false with no provider is refused", path: localuser.SignInPath{}, tx: none,
+			name: "false with no provider is refused", path: signinpath.Rule{}, tx: none,
 			scope: setting.InstallationScope(), after: resourceWith(t, "false"), want: localuser.ErrNoSignInPath,
 		},
 		{
-			name: "false with an enabled provider passes", path: localuser.SignInPath{}, tx: one,
+			name: "false with an enabled provider passes", path: signinpath.Rule{}, tx: one,
 			scope: setting.InstallationScope(), after: resourceWith(t, "false"), want: nil,
 		},
 		{
-			name: "true passes", path: localuser.SignInPath{}, tx: none,
+			name: "true passes", path: signinpath.Rule{}, tx: none,
 			scope: setting.InstallationScope(), after: resourceWith(t, "true"), want: nil,
 		},
 		{
-			name: "a provider of the configuration passes", path: localuser.NewSignInPath(true, nil), tx: none,
+			name: "a provider of the configuration passes", path: signinpath.New(true, nil), tx: none,
 			scope: setting.InstallationScope(), after: resourceWith(t, "false"), want: nil,
 		},
 		{
-			name: "a namespace scope has no such setting", path: localuser.SignInPath{}, tx: none,
+			name: "a namespace scope has no such setting", path: signinpath.Rule{}, tx: none,
 			scope: setting.Scope{Namespace: "acme"}, after: resourceWith(t, "false"), want: nil,
 		},
 		{
-			name: "a resource with no declaration passes", path: localuser.SignInPath{}, tx: none,
+			name: "a resource with no declaration passes", path: signinpath.Rule{}, tx: none,
 			scope: setting.InstallationScope(), after: setting.Resource{Items: nil, Revision: 1}, want: nil,
 		},
 		{
 			name:  "a transaction that reads no provider fails closed",
-			path:  localuser.SignInPath{},
+			path:  signinpath.Rule{},
 			tx:    plainTx{},
 			scope: setting.InstallationScope(),
 			after: resourceWith(t, "false"),
@@ -251,7 +252,7 @@ func TestSettingGuard(t *testing.T) {
 		},
 		{
 			name:  "a nil transaction fails closed",
-			path:  localuser.SignInPath{},
+			path:  signinpath.Rule{},
 			tx:    nil,
 			scope: setting.InstallationScope(),
 			after: resourceWith(t, "false"),
@@ -259,14 +260,14 @@ func TestSettingGuard(t *testing.T) {
 		},
 		{
 			name:  "a failed count fails closed",
-			path:  localuser.SignInPath{},
+			path:  signinpath.Rule{},
 			tx:    broken,
 			scope: setting.InstallationScope(),
 			after: resourceWith(t, "false"),
 			want:  localuser.ErrSignInPathUnavailable,
 		},
 		{
-			name: "a transaction that reads no provider passes for true", path: localuser.SignInPath{}, tx: plainTx{},
+			name: "a transaction that reads no provider passes for true", path: signinpath.Rule{}, tx: plainTx{},
 			scope: setting.InstallationScope(), after: resourceWith(t, "true"), want: nil,
 		},
 	}
@@ -275,9 +276,42 @@ func TestSettingGuard(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			err := tc.path.SettingGuard().CheckChange(t.Context(), tc.tx, tc.scope, tc.after)
+			err := tc.path.CheckChange(t.Context(), tc.tx, tc.scope, tc.after)
 			if !errors.Is(err, tc.want) || (tc.want == nil && err != nil) {
 				t.Fatalf("CheckChange = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+// TestCheckWrite proves that a write with no guard gets the strictest rule,
+// and that the guard of a write reads the stored value through the reader.
+func TestCheckWrite(t *testing.T) {
+	t.Parallel()
+
+	off := pathReader{value: "false", found: true, valueErr: nil, count: 0, countErr: nil}
+
+	tests := []struct {
+		name  string
+		guard setting.Guard
+		rd    signinpath.Reader
+		want  error
+	}{
+		{name: "no guard is the strictest rule", guard: nil, rd: off, want: localuser.ErrNoSignInPath},
+		{name: "the zero rule", guard: signinpath.Rule{}, rd: off, want: localuser.ErrNoSignInPath},
+		{name: "a provider of the configuration", guard: signinpath.New(true, nil), rd: off, want: nil},
+		{name: "a stored true", guard: nil,
+			rd: pathReader{value: "true", found: true, valueErr: nil, count: 0, countErr: nil}, want: nil},
+		{name: "no reader fails closed", guard: nil, rd: nil, want: localuser.ErrSignInPathUnavailable},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := signinpath.CheckWrite(t.Context(), tc.guard, tc.rd)
+			if !errors.Is(err, tc.want) || (tc.want == nil && err != nil) {
+				t.Fatalf("CheckWrite = %v, want %v", err, tc.want)
 			}
 		})
 	}

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/pkg/localuser"
 )
 
@@ -46,16 +47,16 @@ func TestRestoreRefusalOfTheSignInPath(t *testing.T) {
 func TestSwapDecisionCarriesTheSignInPath(t *testing.T) {
 	t.Parallel()
 
-	path := localuser.NewSignInPath(true, nil)
+	path := signinpath.New(true, nil)
 	s := new(RestoreService)
-	s.signInPath = path
+	s.guard = path
 
 	d := s.swapDecision(t.Context(), restoreInput{
 		ID: "", BackupID: "", PreBackupID: "", CheckOnly: false, Force: false, RequestedBy: "",
 		KeepAccessTables: false,
 	})
-	if d.SignInPath != path {
-		t.Fatalf("decision rule = %+v, want the rule of the configuration", d.SignInPath)
+	if d.Guard != path {
+		t.Fatalf("decision rule = %+v, want the rule of the configuration", d.Guard)
 	}
 
 	got, err := DecodeRestoreSwapDecision(EncodeRestoreSwap(KeepAccessResult{ExpiredUpdateLeases: 0}, d))
@@ -63,7 +64,7 @@ func TestSwapDecisionCarriesTheSignInPath(t *testing.T) {
 		t.Fatalf("decode: %v", err)
 	}
 
-	if got.SignInPath != (localuser.SignInPath{}) {
-		t.Fatalf("recorded rule = %+v, want none", got.SignInPath)
+	if got.Guard != nil {
+		t.Fatalf("recorded rule = %+v, want none", got.Guard)
 	}
 }

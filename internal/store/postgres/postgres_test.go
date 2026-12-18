@@ -39,7 +39,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/idempotency/idempotencytest"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/installation"
-	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
@@ -1402,7 +1401,7 @@ func newRestoreAuditServices(
 		Logger:              nil,
 		AccessSetting:       nil,
 		AccessSettingStatic: nil,
-		SignInPath:          localuser.SignInPath{},
+		Guard:               nil,
 	})
 	if err != nil {
 		t.Fatalf("new restore service: %v", err)

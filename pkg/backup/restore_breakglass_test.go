@@ -19,7 +19,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/installation"
-	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/mfa"
 	"opendustpan.org/opendustpan/pkg/mfa/mfatest"
 	"opendustpan.org/opendustpan/pkg/namespace"
@@ -432,7 +431,7 @@ func newBreakGlassRestoreRig(t *testing.T, target *fs.Store) breakGlassRestoreRi
 		Owner: "", Lease: 0, CleanupLockWait: 0, RetryBase: time.Millisecond, Now: nil, Logger: nil,
 		AccessSetting:       nil,
 		AccessSettingStatic: nil,
-		SignInPath:          localuser.SignInPath{},
+		Guard:               nil,
 	})
 	if err != nil {
 		t.Fatalf("new restore service: %v", err)

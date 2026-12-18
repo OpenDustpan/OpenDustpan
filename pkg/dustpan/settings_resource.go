@@ -204,7 +204,7 @@ func newSettingService(cfg *settings, namespaces setting.Namespaces) *setting.Se
 	// transaction, so a change and a concurrent disable or delete of the last
 	// identity provider cannot both pass.
 	return setting.NewService(cfg.settingsConfig.store, registry, ipAllowlistStatic(cfg), namespaces, cfg.now).
-		WithGuards(signInPathOf(cfg).SettingGuard())
+		WithGuards(signInPathOf(cfg))
 }
 
 // restoreAccessSettingStaticReader returns the reader that says whether the

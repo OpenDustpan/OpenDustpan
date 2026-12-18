@@ -11,7 +11,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/durable"
 	"opendustpan.org/opendustpan/pkg/identity"
-	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/setting"
@@ -68,7 +67,7 @@ func settingKeepCases() []settingKeepCase {
 	unlisted := backup.SwapDecision{
 		KeepAccessTables: true, Widened: false, KeepSettingKeys: []string{"settings.freshAuthSeconds"},
 		SettingBefore: "", SettingAfter: "", SettingStatic: false,
-		SignInPath: localuser.SignInPath{},
+		Guard: nil,
 	}
 
 	// The decisions below break the rule of the decision: the swap keeps or
@@ -81,7 +80,7 @@ func settingKeepCases() []settingKeepCase {
 		SettingBefore:    "",
 		SettingAfter:     "",
 		SettingStatic:    false,
-		SignInPath:       localuser.SignInPath{},
+		Guard:            nil,
 	}
 	widensNoKey := backup.SwapDecision{
 		KeepAccessTables: false,
@@ -90,12 +89,12 @@ func settingKeepCases() []settingKeepCase {
 		SettingBefore:    "",
 		SettingAfter:     "",
 		SettingStatic:    false,
-		SignInPath:       localuser.SignInPath{},
+		Guard:            nil,
 	}
 	keptAndWidened := backup.SwapDecision{
 		KeepAccessTables: true, Widened: true, KeepSettingKeys: backup.KeptSettingKeys(), SettingBefore: "",
 		SettingAfter: "", SettingStatic: false,
-		SignInPath: localuser.SignInPath{},
+		Guard: nil,
 	}
 
 	return []settingKeepCase{

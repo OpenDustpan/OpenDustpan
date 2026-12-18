@@ -1000,7 +1000,7 @@ func newRouteTestRestores(
 		Logger:              nil,
 		AccessSetting:       nil,
 		AccessSettingStatic: nil,
-		SignInPath:          localuser.SignInPath{},
+		Guard:               nil,
 	})
 	if err != nil {
 		t.Fatalf("new restore service: %v", err)

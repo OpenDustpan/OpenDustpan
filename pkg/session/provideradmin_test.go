@@ -9,9 +9,10 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/pkg/audit"
-	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/session"
+	"opendustpan.org/opendustpan/pkg/setting"
 )
 
 // memProviderConfigs is a ProviderConfigStore in memory. inUse lists the
@@ -23,7 +24,7 @@ type memProviderConfigs struct {
 	disables  int
 	// paths holds the rule of a sign-in path of each update, disable and
 	// delete, in call order.
-	paths []localuser.SignInPath
+	paths []setting.Guard
 }
 
 func newMemProviderConfigs() *memProviderConfigs {
@@ -68,7 +69,7 @@ func (m *memProviderConfigs) ListProviderConfigs(_ context.Context) ([]session.P
 }
 
 func (m *memProviderConfigs) UpdateProviderConfig(
-	_ context.Context, p session.ProviderConfig, e audit.Entry, path localuser.SignInPath,
+	_ context.Context, p session.ProviderConfig, e audit.Entry, path setting.Guard,
 ) error {
 	m.paths = append(m.paths, path)
 	old, ok := m.providers[p.ID]
@@ -88,9 +89,9 @@ func (m *memProviderConfigs) UpdateProviderConfig(
 }
 
 func (m *memProviderConfigs) DisableProviderConfig(
-	_ context.Context, d session.ProviderDisable, e audit.Entry, path localuser.SignInPath,
+	_ context.Context, p session.ProviderConfig, e audit.Entry, path setting.Guard,
 ) error {
-	id, version, updatedAt := d.ID, d.Version, d.UpdatedAt
+	id, version, updatedAt := p.ID, p.Version-1, p.UpdatedAt
 	m.paths = append(m.paths, path)
 	old, ok := m.providers[id]
 
@@ -110,7 +111,7 @@ func (m *memProviderConfigs) DisableProviderConfig(
 }
 
 func (m *memProviderConfigs) DeleteProviderConfig(
-	_ context.Context, id string, e audit.Entry, path localuser.SignInPath,
+	_ context.Context, id string, e audit.Entry, path setting.Guard,
 ) error {
 	m.paths = append(m.paths, path)
 	if _, ok := m.providers[id]; !ok {
@@ -171,7 +172,7 @@ func newAdminFixture(t *testing.T, static ...string) adminFixture {
 
 	admin, err := session.NewProviderAdmin(session.ProviderAdminConfig{
 		Store: store, Binder: binder, Secrets: xorSealer{}, Now: func() time.Time { return at }, Static: static,
-		SignInPath: localuser.SignInPath{},
+		Guard: nil,
 	})
 	if err != nil {
 		t.Fatalf("provider admin: %v", err)
@@ -436,7 +437,7 @@ func TestProviderAdminCreateWithNoKeyBindsNothing(t *testing.T) {
 
 	admin, err := session.NewProviderAdmin(session.ProviderAdminConfig{
 		Store: store, Binder: binder, Secrets: failSealer{}, Now: time.Now, Static: nil,
-		SignInPath: localuser.SignInPath{},
+		Guard: nil,
 	})
 	if err != nil {
 		t.Fatalf("provider admin: %v", err)
@@ -539,11 +540,11 @@ func TestProviderAdminPassesTheSignInPath(t *testing.T) {
 
 	ctx := t.Context()
 	store := newMemProviderConfigs()
-	path := localuser.NewSignInPath(true, nil)
+	path := signinpath.New(true, nil)
 
 	admin, err := session.NewProviderAdmin(session.ProviderAdminConfig{
 		Store: store, Binder: &memoryProviders{err: nil, issuers: map[string]string{}}, Secrets: xorSealer{},
-		Now: time.Now, Static: nil, SignInPath: path,
+		Now: time.Now, Static: nil, Guard: path,
 	})
 	if err != nil {
 		t.Fatalf("provider admin: %v", err)

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/identity"
 	"opendustpan.org/opendustpan/pkg/localuser"
@@ -31,15 +32,15 @@ var errSignInPathStart = errors.New(
 // signInPathOf returns the rule of a sign-in path for the configuration of
 // cfg: the identity providers of the configuration, and the value of the
 // password sign-in setting in the static layer.
-func signInPathOf(cfg *settings) localuser.SignInPath {
+func signInPathOf(cfg *settings) signinpath.Rule {
 	configured := len(cfg.oidcProviders) > 0 || len(cfg.ldapProviders) > 0
 
 	static, ok := staticSignInValue(cfg)
 	if !ok {
-		return localuser.NewSignInPath(configured, nil)
+		return signinpath.New(configured, nil)
 	}
 
-	return localuser.NewSignInPath(configured, &static.Value)
+	return signinpath.New(configured, &static.Value)
 }
 
 // staticSignInValue returns the value of the password sign-in setting in the
@@ -55,13 +56,13 @@ func staticSignInValue(cfg *settings) (setting.StaticValue, bool) {
 // signInPathStart is what the start needs to check the rule of a sign-in
 // path.
 type signInPathStart struct {
-	path localuser.SignInPath
+	path signinpath.Rule
 	// static is the value of the static layer: By names the flag, the
 	// variable or the file key that sets it.
 	static setting.StaticValue
 	// reader reads the stored providers and the stored value. It is nil when
 	// the store does not keep the sign-in providers.
-	reader localuser.SignInPathReader
+	reader signinpath.Reader
 	// audit is the audit store of the installation scope, or nil.
 	audit audit.ServerStore
 	// api is true when the process runs the api component. Only that
@@ -78,7 +79,7 @@ func newSignInPathStart(cfg *settings) signInPathStart {
 		server = nil
 	}
 
-	var reader localuser.SignInPathReader
+	var reader signinpath.Reader
 
 	if providers, stored := cfg.namespaceStore.(session.ProviderConfigStore); stored {
 		reader = startSignInReader{providers: providers, settings: cfg.settingsConfig.store}
@@ -168,14 +169,14 @@ func signInPathStartEntry(static setting.StaticValue, at time.Time) audit.Entry 
 	}
 }
 
-// startSignInReader is localuser.SignInPathReader over the stores of the
+// startSignInReader is signinpath.Reader over the stores of the
 // start. The start reads outside a write transaction: it writes nothing.
 type startSignInReader struct {
 	providers session.ProviderConfigStore
 	settings  setting.Store
 }
 
-// PasswordSignInStored implements localuser.SignInPathReader.
+// PasswordSignInStored implements signinpath.Reader.
 func (r startSignInReader) PasswordSignInStored(ctx context.Context) (string, bool, error) {
 	if r.settings == nil {
 		return "", false, nil
@@ -191,7 +192,7 @@ func (r startSignInReader) PasswordSignInStored(ctx context.Context) (string, bo
 	return value, ok, nil
 }
 
-// CountEnabledSignInProviders implements localuser.SignInPathReader.
+// CountEnabledSignInProviders implements signinpath.Reader.
 func (r startSignInReader) CountEnabledSignInProviders(ctx context.Context) (int64, error) {
 	list, err := r.providers.ListProviderConfigs(ctx)
 	if err != nil {

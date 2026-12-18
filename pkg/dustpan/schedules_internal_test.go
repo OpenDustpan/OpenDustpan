@@ -14,6 +14,7 @@ import (
 	"opendustpan.org/opendustpan/internal/localusersvc"
 	"opendustpan.org/opendustpan/internal/metrics"
 	"opendustpan.org/opendustpan/internal/scopeaudit"
+	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
@@ -23,7 +24,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/freshstep"
 	"opendustpan.org/opendustpan/pkg/gate"
 	"opendustpan.org/opendustpan/pkg/job"
-	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/namespace"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/session"
@@ -214,7 +214,7 @@ func testServer(durableStore DurableStore, owner string) *Server {
 			audit:     nil,
 		},
 		signInPath: signInPathStart{
-			path: localuser.SignInPath{}, static: setting.StaticValue{Source: "", Value: "", By: ""}, reader: nil,
+			path: signinpath.Rule{}, static: setting.StaticValue{Source: "", Value: "", By: ""}, reader: nil,
 			audit: nil, api: false,
 		},
 	}

@@ -25,6 +25,7 @@ import (
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/principal"
 	"opendustpan.org/opendustpan/pkg/secret"
+	"opendustpan.org/opendustpan/pkg/setting"
 )
 
 // RestoreLive is the live store ports that a restore needs: the export that
@@ -155,10 +156,10 @@ type RestoreConfig struct {
 	// installation keeps no settings. A read error counts as not set, so the
 	// audit entry of the restore shows the change instead of dropping it.
 	AccessSettingStatic func(ctx context.Context) (bool, error)
-	// SignInPath is the rule of a sign-in path of the configuration. The
-	// swap applies it to the restored rows. The zero value is the strictest
-	// rule.
-	SignInPath localuser.SignInPath
+	// Guard is the rule of the settings of the configuration, for example
+	// that a sign-in path remains. The swap applies it to the restored rows.
+	// nil makes the store apply its strictest rule.
+	Guard setting.Guard
 }
 
 // DefaultCleanupLockWait bounds the wait of each drop of the cleanup step for
@@ -194,8 +195,8 @@ type RestoreService struct {
 	accessSetting func(ctx context.Context) (string, error)
 	// accessSettingStatic is AccessSettingStatic of the config.
 	accessSettingStatic func(ctx context.Context) (bool, error)
-	// signInPath is SignInPath of the config.
-	signInPath localuser.SignInPath
+	// guard is Guard of the config.
+	guard setting.Guard
 	// decide makes the swap decision. It is nil in production, and the swap
 	// step then uses swapDecision. A test sets it to prove that the step
 	// refuses a decision that ValidateSwapDecision refuses.
@@ -257,7 +258,7 @@ func NewRestoreService(cfg RestoreConfig) (*RestoreService, error) {
 		decide:       nil,
 
 		accessSetting: cfg.AccessSetting, accessSettingStatic: cfg.AccessSettingStatic,
-		signInPath: cfg.SignInPath,
+		guard: cfg.Guard,
 	}
 
 	runner, err := s.newRunner(cfg)

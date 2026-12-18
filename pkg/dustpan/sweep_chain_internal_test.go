@@ -9,11 +9,11 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/internal/api/stategate"
+	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
 	"opendustpan.org/opendustpan/pkg/accesstoken"
 	"opendustpan.org/opendustpan/pkg/audit"
-	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/setting"
 	"opendustpan.org/opendustpan/pkg/tlspolicy"
 )
@@ -91,7 +91,7 @@ func sweepChainServer(
 			audit:     nil,
 		},
 		signInPath: signInPathStart{
-			path: localuser.SignInPath{}, static: setting.StaticValue{Source: "", Value: "", By: ""}, reader: nil,
+			path: signinpath.Rule{}, static: setting.StaticValue{Source: "", Value: "", By: ""}, reader: nil,
 			audit: nil, api: false,
 		},
 	}

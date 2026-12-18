@@ -6,13 +6,14 @@ import (
 	"errors"
 	"fmt"
 
+	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/internal/store/codec"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/pkg/audit"
-	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/maintenance"
 	"opendustpan.org/opendustpan/pkg/secret"
 	"opendustpan.org/opendustpan/pkg/session"
+	"opendustpan.org/opendustpan/pkg/setting"
 )
 
 var (
@@ -196,7 +197,7 @@ func (s *Store) ListProviderConfigs(ctx context.Context) ([]session.ProviderConf
 
 // UpdateProviderConfig implements session.ProviderConfigStore.
 func (s *Store) UpdateProviderConfig(
-	ctx context.Context, p session.ProviderConfig, e audit.Entry, path localuser.SignInPath,
+	ctx context.Context, p session.ProviderConfig, e audit.Entry, guard setting.Guard,
 ) error {
 	row, err := providerRowOf(p)
 	if err != nil {
@@ -248,7 +249,7 @@ func (s *Store) UpdateProviderConfig(
 
 			e = session.WithSessionsEnded(e, ended)
 
-			if pathErr := path.Check(ctx, signInPathReader{q: q}); pathErr != nil {
+			if pathErr := signinpath.CheckWrite(ctx, guard, signInPathReader{q: q}); pathErr != nil {
 				return fmt.Errorf("disable sign-in provider %s: %w", p.ID, pathErr)
 			}
 		}
@@ -262,9 +263,9 @@ func (s *Store) UpdateProviderConfig(
 // journals it there. It cannot enable a provider or change its issuer or
 // client: it sets one flag.
 func (s *Store) DisableProviderConfig(
-	ctx context.Context, d session.ProviderDisable, e audit.Entry, path localuser.SignInPath,
+	ctx context.Context, p session.ProviderConfig, e audit.Entry, guard setting.Guard,
 ) error {
-	id := d.ID
+	id, version := p.ID, p.Version-1
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -273,7 +274,7 @@ func (s *Store) DisableProviderConfig(
 
 	return s.inRevokingTxOf(ctx, &e, rev, func(q *db.Queries) error {
 		n, err := q.DisableSignInProvider(ctx, db.DisableSignInProviderParams{
-			UpdatedAtMs: codec.Millis(d.UpdatedAt), Version: d.Version, ProviderID: id,
+			UpdatedAtMs: codec.Millis(p.UpdatedAt), Version: version, ProviderID: id,
 		})
 		if err != nil {
 			return fmt.Errorf("disable sign-in provider: %w", err)
@@ -292,7 +293,7 @@ func (s *Store) DisableProviderConfig(
 
 		e = session.WithSessionsEnded(e, ended)
 
-		if pathErr := path.Check(ctx, signInPathReader{q: q}); pathErr != nil {
+		if pathErr := signinpath.CheckWrite(ctx, guard, signInPathReader{q: q}); pathErr != nil {
 			return fmt.Errorf("disable sign-in provider %s: %w", id, pathErr)
 		}
 
@@ -305,7 +306,7 @@ func (s *Store) DisableProviderConfig(
 // it there as the disable of the provider: a restore applies that disable
 // again to the restored provider.
 func (s *Store) DeleteProviderConfig(
-	ctx context.Context, id string, e audit.Entry, path localuser.SignInPath,
+	ctx context.Context, id string, e audit.Entry, guard setting.Guard,
 ) error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -334,7 +335,7 @@ func (s *Store) DeleteProviderConfig(
 			return fmt.Errorf("delete sign-in provider: %w", err)
 		}
 
-		if pathErr := path.Check(ctx, signInPathReader{q: q}); pathErr != nil {
+		if pathErr := signinpath.CheckWrite(ctx, guard, signInPathReader{q: q}); pathErr != nil {
 			return fmt.Errorf("delete sign-in provider %s: %w", id, pathErr)
 		}
 

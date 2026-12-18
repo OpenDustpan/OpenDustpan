@@ -8,13 +8,14 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/localuser"
 	"opendustpan.org/opendustpan/pkg/setting"
 	"opendustpan.org/opendustpan/pkg/setting/settingtest"
 )
 
-// startReader is a localuser.SignInPathReader with a fixed count of enabled
+// startReader is a signinpath.Reader with a fixed count of enabled
 // providers.
 type startReader struct {
 	count int64
@@ -50,34 +51,34 @@ func TestRefuseSignInLockout(t *testing.T) {
 
 	tests := []struct {
 		name      string
-		path      localuser.SignInPath
-		reader    localuser.SignInPathReader
+		path      signinpath.Rule
+		reader    signinpath.Reader
 		want      error
 		wantEntry bool
 	}{
 		{
-			name: "static false and no provider", path: localuser.NewSignInPath(false, &off),
+			name: "static false and no provider", path: signinpath.New(false, &off),
 			reader: startReader{count: 0, err: nil}, want: errSignInPathStart, wantEntry: true,
 		},
 		{
-			name: "static false and an enabled stored provider", path: localuser.NewSignInPath(false, &off),
+			name: "static false and an enabled stored provider", path: signinpath.New(false, &off),
 			reader: startReader{count: 1, err: nil}, want: nil, wantEntry: false,
 		},
 		{
-			name: "static false and a provider of the configuration", path: localuser.NewSignInPath(true, &off),
+			name: "static false and a provider of the configuration", path: signinpath.New(true, &off),
 			reader: nil, want: nil, wantEntry: false,
 		},
-		{name: "static true", path: localuser.NewSignInPath(false, &on), reader: nil, want: nil, wantEntry: false},
+		{name: "static true", path: signinpath.New(false, &on), reader: nil, want: nil, wantEntry: false},
 		{
-			name: "no static value", path: localuser.NewSignInPath(false, nil), reader: nil, want: nil,
+			name: "no static value", path: signinpath.New(false, nil), reader: nil, want: nil,
 			wantEntry: false,
 		},
 		{
-			name: "a store that keeps no providers fails closed", path: localuser.NewSignInPath(false, &off),
+			name: "a store that keeps no providers fails closed", path: signinpath.New(false, &off),
 			reader: nil, want: localuser.ErrSignInPathUnavailable, wantEntry: false,
 		},
 		{
-			name: "a failed read fails closed", path: localuser.NewSignInPath(false, &off),
+			name: "a failed read fails closed", path: signinpath.New(false, &off),
 			reader: startReader{count: 1, err: errLockTestDown}, want: localuser.ErrSignInPathUnavailable,
 			wantEntry: false,
 		},
@@ -119,7 +120,7 @@ func TestRefuseSignInLockoutOnlyWithTheAPIComponent(t *testing.T) {
 
 	off := "false"
 	srv := signInStartServer(signInPathStart{
-		path: localuser.NewSignInPath(false, &off), static: setting.StaticValue{Source: "", Value: "", By: ""},
+		path: signinpath.New(false, &off), static: setting.StaticValue{Source: "", Value: "", By: ""},
 		reader: startReader{count: 0, err: nil}, audit: nil, api: false,
 	})
 
@@ -137,7 +138,7 @@ func TestRefuseSignInLockoutDoesNotDependOnTheRecord(t *testing.T) {
 
 	for _, store := range []audit.ServerStore{nil, failingServerAudit{}} {
 		srv := signInStartServer(signInPathStart{
-			path: localuser.NewSignInPath(false, &off), static: setting.StaticValue{Source: "", Value: "", By: ""},
+			path: signinpath.New(false, &off), static: setting.StaticValue{Source: "", Value: "", By: ""},
 			reader: startReader{count: 0, err: nil}, audit: store, api: true,
 		})
 
@@ -167,7 +168,7 @@ func TestSignInPathOf(t *testing.T) {
 	t.Parallel()
 
 	cfg := defaultSettings()
-	if signInPathOf(cfg) != localuser.NewSignInPath(false, nil) {
+	if signInPathOf(cfg) != signinpath.New(false, nil) {
 		t.Fatalf("rule of an empty configuration = %+v", signInPathOf(cfg))
 	}
 
@@ -175,7 +176,7 @@ func TestSignInPathOf(t *testing.T) {
 		HTTPClient: nil, ID: "corp", DisplayName: "Corp", Issuer: "https://idp.example", ClientID: "dustpan",
 		ClientSecret: "", Scopes: nil, AutoCreate: false,
 	})
-	if signInPathOf(cfg) != localuser.NewSignInPath(true, nil) {
+	if signInPathOf(cfg) != signinpath.New(true, nil) {
 		t.Fatalf("rule with an OIDC provider = %+v", signInPathOf(cfg))
 	}
 
@@ -183,7 +184,7 @@ func TestSignInPathOf(t *testing.T) {
 	cfg = defaultSettings()
 	cfg.settingsConfig.static = settingtest.StaticMap{localuser.SettingEnabled: settingtest.File(off)}
 
-	if got := signInPathOf(cfg); got != localuser.NewSignInPath(false, &off) || !got.StaticOff() {
+	if got := signInPathOf(cfg); got != signinpath.New(false, &off) || !got.StaticOff() {
 		t.Fatalf("rule with a static false = %+v", got)
 	}
 }

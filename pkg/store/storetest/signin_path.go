@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/identity"
@@ -82,6 +83,19 @@ func createSignInProvider(t *testing.T, ports signInPathPorts, id string, enable
 
 	if err := ports.providers.CreateProviderConfig(t.Context(), p, signInEntry(id)); err != nil {
 		t.Fatalf("create sign-in provider %s: %v", id, err)
+	}
+}
+
+// disableOf returns the change of a disable of the provider id at its stored
+// version: DisableProviderConfig reads the ID, the new version and the update
+// time of it.
+func disableOf(id string, version int64, at time.Time) session.ProviderConfig {
+	return session.ProviderConfig{
+		CreatedAt: time.Time{}, UpdatedAt: at, ID: id, Mode: "", Issuer: "", DisplayName: "", ClientID: "",
+		SealedSecret: nil, Scopes: nil, OAuth: session.OAuthSettings{
+			AuthorizationURL: "", TokenURL: "", UserinfoURL: "", SubjectClaim: "", NameClaim: "", UsernameClaim: "",
+			EmailClaim: "",
+		}, Version: version + 1, AutoCreate: false, Enabled: false,
 	}
 }
 
@@ -173,9 +187,9 @@ func disableAllProviders(t *testing.T, ports signInPathPorts) {
 
 		err := ports.providers.DisableProviderConfig(
 			t.Context(),
-			session.ProviderDisable{ID: list[i].ID, Version: list[i].Version, UpdatedAt: now()},
+			disableOf(list[i].ID, list[i].Version, now()),
 			signInEntry(list[i].ID),
-			localuser.NewSignInPath(false, nil),
+			signinpath.New(false, nil),
 		)
 		if err != nil {
 			t.Fatalf("disable provider %s: %v", list[i].ID, err)
@@ -185,8 +199,8 @@ func disableAllProviders(t *testing.T, ports signInPathPorts) {
 
 // strictGuard is the guard of the strictest rule: no identity provider of the
 // configuration and no static value.
-func strictGuard() localuser.SettingGuard {
-	return localuser.NewSignInPath(false, nil).SettingGuard()
+func strictGuard() signinpath.Rule {
+	return signinpath.New(false, nil)
 }
 
 // testSignInPathSettings proves that the transaction of a settings change
@@ -209,7 +223,7 @@ func testSignInPathSettings(t *testing.T, newStore RestoreFactory) {
 		t.Fatalf("stored value after the refusal = %q, want none", got)
 	}
 
-	configured := localuser.NewSignInPath(true, nil).SettingGuard()
+	configured := signinpath.New(true, nil)
 	if err := writeSignInSetting(t, ports.settings, "false", configured); err != nil {
 		t.Fatalf("set false with a provider of the configuration = %v, want nil", err)
 	}
@@ -238,7 +252,7 @@ func testSignInPathProviders(t *testing.T, newStore RestoreFactory) {
 
 	ports := signInPathPortsOf(t, newStore(t))
 	ctx := t.Context()
-	strict := localuser.NewSignInPath(false, nil)
+	strict := signinpath.New(false, nil)
 
 	createSignInProvider(t, ports, signInPathProvider, true)
 
@@ -247,7 +261,7 @@ func testSignInPathProviders(t *testing.T, newStore RestoreFactory) {
 	}
 
 	entry := signInEntry(signInPathProvider)
-	disable := session.ProviderDisable{ID: signInPathProvider, Version: 1, UpdatedAt: now()}
+	disable := disableOf(signInPathProvider, 1, now())
 
 	err := ports.providers.DisableProviderConfig(ctx, disable, entry, strict)
 	if !errors.Is(err, localuser.ErrNoSignInPath) {
@@ -277,7 +291,7 @@ func testSignInPathProviders(t *testing.T, newStore RestoreFactory) {
 	}
 
 	// A provider of the configuration keeps a sign-in path.
-	err = ports.providers.DisableProviderConfig(ctx, disable, entry, localuser.NewSignInPath(true, nil))
+	err = ports.providers.DisableProviderConfig(ctx, disable, entry, signinpath.New(true, nil))
 	if err != nil {
 		t.Fatalf("disable with a provider of the configuration = %v, want nil", err)
 	}
@@ -287,7 +301,7 @@ func testSignInPathProviders(t *testing.T, newStore RestoreFactory) {
 		ctx,
 		signInPathProvider,
 		entry,
-		localuser.NewSignInPath(false, new("true")),
+		signinpath.New(false, new("true")),
 	)
 	if err != nil {
 		t.Fatalf("delete with the static value true = %v, want nil", err)
@@ -325,9 +339,9 @@ func testSignInPathConcurrent(t *testing.T, newStore RestoreFactory) {
 
 			disabErr = ports.providers.DisableProviderConfig(
 				t.Context(),
-				session.ProviderDisable{ID: signInPathProvider, Version: 1, UpdatedAt: now()},
+				disableOf(signInPathProvider, 1, now()),
 				signInEntry(signInPathProvider),
-				localuser.NewSignInPath(false, nil),
+				signinpath.New(false, nil),
 			)
 		})
 
@@ -360,16 +374,16 @@ func testSignInPathRestore(t *testing.T, newStore RestoreFactory) {
 
 	cases := []struct {
 		name    string
-		path    localuser.SignInPath
+		path    setting.Guard
 		wantErr error
 	}{
-		{name: "the strictest rule", path: localuser.SignInPath{}, wantErr: localuser.ErrNoSignInPath},
+		{name: "the strictest rule", path: nil, wantErr: localuser.ErrNoSignInPath},
 		{
-			name: "no provider of the configuration", path: localuser.NewSignInPath(false, nil),
+			name: "no provider of the configuration", path: signinpath.New(false, nil),
 			wantErr: localuser.ErrNoSignInPath,
 		},
-		{name: "a provider of the configuration", path: localuser.NewSignInPath(true, nil), wantErr: nil},
-		{name: "the static value true", path: localuser.NewSignInPath(false, new("true")), wantErr: nil},
+		{name: "a provider of the configuration", path: signinpath.New(true, nil), wantErr: nil},
+		{name: "the static value true", path: signinpath.New(false, new("true")), wantErr: nil},
 	}
 
 	for _, tc := range cases {
@@ -384,7 +398,7 @@ func testSignInPathRestore(t *testing.T, newStore RestoreFactory) {
 // runSignInPathRestore swaps in a backup that holds the setting at "false"
 // with no enabled provider, under the rule path, and checks the result:
 // wantErr and no change, or the swapped value.
-func runSignInPathRestore(t *testing.T, newStore RestoreFactory, path localuser.SignInPath, wantErr error) {
+func runSignInPathRestore(t *testing.T, newStore RestoreFactory, path setting.Guard, wantErr error) {
 	t.Helper()
 
 	r := newStagedRestoreWith(t, newStore, func(t *testing.T, s BackupStore) {
@@ -408,7 +422,7 @@ func runSignInPathRestore(t *testing.T, newStore RestoreFactory, path localuser.
 	}
 
 	d := backup.PlainSwap(false)
-	d.SignInPath = path
+	d.Guard = path
 
 	_, err := r.staging.ApplyRestoreArea(t.Context(), r.held.Claim.Step(backup.RestoreStepSwap), area, d)
 

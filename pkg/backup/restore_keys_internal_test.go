@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"opendustpan.org/opendustpan/pkg/durable"
-	"opendustpan.org/opendustpan/pkg/localuser"
 )
 
 // eventLive is a RestoreLive that records the audit events and nothing else.
@@ -43,7 +42,7 @@ func keyService(live RestoreLive) *RestoreService {
 		key:    nil, installation: "", afterApply: nil, admit: nil, allowDev: false, devHint: "", lease: 0,
 		lockWait: 0, now: nil, logger: nil, runner: nil,
 		accessSetting: nil, accessSettingStatic: nil, decide: nil,
-		signInPath: localuser.SignInPath{},
+		guard: nil,
 	}
 }
 

@@ -5,21 +5,22 @@ import (
 	"errors"
 	"fmt"
 
+	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/internal/store/sqlite/internal/db"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/localuser"
 )
 
-// signInPathReader is localuser.SignInPathReader over the queries of one
+// signInPathReader is signinpath.Reader over the queries of one
 // transaction, so the rule of a sign-in path reads the rows that the write
 // of the transaction commits with.
 type signInPathReader struct {
 	q *db.Queries
 }
 
-var _ localuser.SignInPathReader = signInPathReader{q: nil}
+var _ signinpath.Reader = signInPathReader{q: nil}
 
-// PasswordSignInStored implements localuser.SignInPathReader.
+// PasswordSignInStored implements signinpath.Reader.
 func (r signInPathReader) PasswordSignInStored(ctx context.Context) (string, bool, error) {
 	rows, err := r.q.ListSettings(ctx, serverScopeID)
 	if err != nil {
@@ -35,7 +36,7 @@ func (r signInPathReader) PasswordSignInStored(ctx context.Context) (string, boo
 	return "", false, nil
 }
 
-// CountEnabledSignInProviders implements localuser.SignInPathReader.
+// CountEnabledSignInProviders implements signinpath.Reader.
 func (r signInPathReader) CountEnabledSignInProviders(ctx context.Context) (int64, error) {
 	rows, err := r.q.ListSignInProviders(ctx)
 	if err != nil {
@@ -53,14 +54,14 @@ func (r signInPathReader) CountEnabledSignInProviders(ctx context.Context) (int6
 	return n, nil
 }
 
-// PasswordSignInStored implements localuser.SignInPathReader, so the guard of
+// PasswordSignInStored implements signinpath.Reader, so the guard of
 // the password sign-in reads the providers in the transaction of a change of
 // the settings.
 func (t settingTx) PasswordSignInStored(ctx context.Context) (string, bool, error) {
 	return signInPathReader{q: t.q}.PasswordSignInStored(ctx)
 }
 
-// CountEnabledSignInProviders implements localuser.SignInPathReader.
+// CountEnabledSignInProviders implements signinpath.Reader.
 func (t settingTx) CountEnabledSignInProviders(ctx context.Context) (int64, error) {
 	return signInPathReader{q: t.q}.CountEnabledSignInProviders(ctx)
 }
@@ -77,7 +78,7 @@ func (t settingTx) CountEnabledSignInProviders(ctx context.Context) (int64, erro
 // installation wrote, cannot bring back that state. It does not rely on
 // those checks.
 func checkRestoredSignInPath(ctx context.Context, q *db.Queries, d backup.SwapDecision) error {
-	err := d.SignInPath.Check(ctx, signInPathReader{q: q})
+	err := signinpath.CheckWrite(ctx, d.Guard, signInPathReader{q: q})
 
 	switch {
 	case err == nil:

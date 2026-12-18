@@ -12,7 +12,6 @@ import (
 	"opendustpan.org/opendustpan/pkg/audit"
 	"opendustpan.org/opendustpan/pkg/backup"
 	"opendustpan.org/opendustpan/pkg/identity"
-	"opendustpan.org/opendustpan/pkg/localuser"
 )
 
 var errSwapAttempt = errors.New("fake swap failure before any change")
@@ -430,7 +429,7 @@ func decisionOf(keepAccess, widened bool, keys []string) backup.SwapDecision {
 	return backup.SwapDecision{
 		KeepAccessTables: keepAccess, Widened: widened, KeepSettingKeys: keys, SettingBefore: "", SettingAfter: "",
 		SettingStatic: false,
-		SignInPath:    localuser.SignInPath{},
+		Guard:         nil,
 	}
 }
 

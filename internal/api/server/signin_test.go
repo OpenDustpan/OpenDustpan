@@ -22,6 +22,7 @@ import (
 	"opendustpan.org/opendustpan/internal/jobproxysvc"
 	"opendustpan.org/opendustpan/internal/oauth"
 	"opendustpan.org/opendustpan/internal/oauth/oauthtest"
+	"opendustpan.org/opendustpan/internal/signinpath"
 	"opendustpan.org/opendustpan/internal/signinsvc"
 	"opendustpan.org/opendustpan/internal/store/sqlite"
 	"opendustpan.org/opendustpan/pkg/access"
@@ -209,7 +210,7 @@ func lockoutSettings(
 
 	// The server applies the rule of a sign-in path in the transaction of
 	// each change, as the built server does.
-	return setting.NewService(store, reg, nil, st, nil).WithGuards(localuser.NewSignInPath(false, nil).SettingGuard())
+	return setting.NewService(store, reg, nil, st, nil).WithGuards(signinpath.New(false, nil))
 }
 
 // gatePort is the gate configuration port of the handler of a signInEnv.
