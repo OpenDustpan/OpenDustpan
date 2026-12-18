@@ -1812,6 +1812,7 @@ CREATE TABLE unmanaged_scans (
     namespace_id text NOT NULL,
     seq bigint NOT NULL,
     target text NOT NULL,
+    target_id text NOT NULL,
     kind text NOT NULL,
     status text NOT NULL,
     started_by text NOT NULL,
@@ -1827,6 +1828,7 @@ CREATE TABLE unmanaged_scans (
 );
 
 CREATE TABLE unmanaged_targets (
+    id text NOT NULL,
     namespace_id text NOT NULL,
     name text NOT NULL,
     pool_id text NOT NULL,
@@ -2500,6 +2502,9 @@ ALTER TABLE ONLY unmanaged_scans
     ADD CONSTRAINT unmanaged_scans_namespace_id_seq_key UNIQUE (namespace_id, seq);
 
 ALTER TABLE ONLY unmanaged_targets
+    ADD CONSTRAINT unmanaged_targets_id_key UNIQUE (id);
+
+ALTER TABLE ONLY unmanaged_targets
     ADD CONSTRAINT unmanaged_targets_pkey PRIMARY KEY (namespace_id, name);
 
 ALTER TABLE ONLY update_events
@@ -2767,7 +2772,7 @@ CREATE INDEX trust_rules_spiffe ON trust_rules USING btree (namespace, bundle_id
 
 CREATE INDEX unit_settings_namespace ON unit_settings USING btree (namespace_id);
 
-CREATE INDEX unmanaged_scans_target ON unmanaged_scans USING btree (namespace_id, target, seq DESC);
+CREATE INDEX unmanaged_scans_target ON unmanaged_scans USING btree (namespace_id, target_id, seq DESC);
 
 CREATE INDEX updates_history ON updates USING btree (stack_id, version) WHERE ((status <> 'not started'::text) AND (NOT dry_run) AND (kind <> 'preview'::text));
 

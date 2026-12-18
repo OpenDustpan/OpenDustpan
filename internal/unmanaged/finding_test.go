@@ -522,6 +522,7 @@ func TestTargetValidate(t *testing.T) {
 		Command: []string{"inventory-sweep", "--format", "opendustpan"}, Every: 24 * time.Hour,
 		Timeout: 0,
 		Enabled: false,
+		ID:      "",
 	}
 
 	cases := []struct {

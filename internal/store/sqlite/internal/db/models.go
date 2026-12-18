@@ -1636,6 +1636,7 @@ type UnmanagedScan struct {
 	NamespaceID string
 	Seq         int64
 	Target      string
+	TargetID    string
 	Kind        string
 	Status      string
 	StartedBy   string
@@ -1648,6 +1649,7 @@ type UnmanagedScan struct {
 }
 
 type UnmanagedTarget struct {
+	ID          string
 	NamespaceID string
 	Name        string
 	PoolID      string
